@@ -54,6 +54,7 @@ PRIMITIVE(launch) {
   USE(ok);
   ASSERT(ok);
 
+#ifdef TOIT_HAS_NATIVE
   // Programs that are native code come as images.
   ProgramImage image = NativeRuntime::load_image_with_id(program_id.address());
   if (!image.is_valid()) {
@@ -61,6 +62,10 @@ PRIMITIVE(launch) {
     image = snapshot.read_image(program_id.address());
     if (!image.is_valid()) FAIL(INVALID_ARGUMENT);
   }
+#else
+  Snapshot snapshot(bytes.address(), bytes.length());
+  auto image = snapshot.read_image(program_id.address());
+#endif
   Program* program = image.program();
   ProcessGroup* process_group = ProcessGroup::create(gid, program, image.memory());
   ASSERT(process_group);  // Allocations only fail on devices.
