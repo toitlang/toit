@@ -5,7 +5,19 @@
 # Compiles some of the tests to native code and runs them. Native code relies
 # on tail calls for everything, so we need a compiler that guarantees them.
 find_program(TOIT_NATIVE_CXX clang++)
-if (NOT TOIT_NATIVE_CXX OR NOT TARGET toit_native_main OR WIN32)
+if (NOT TOIT_NATIVE_SUPPORTED OR NOT TARGET toit_native_main)
+  return()
+endif()
+# These configurations are for testing other things.
+if (DEFINED ENV{TOIT_CHECK_PROPAGATED_TYPES} OR DEFINED ENV{TOIT_OPTIMIZATION_OVERRIDE} OR
+    DEFINED ENV{TOIT_ASSERT_OVERRIDE})
+  return()
+endif()
+if (NOT TOIT_NATIVE_CXX)
+  # Don't let CI pass because it silently skipped everything.
+  if (DEFINED ENV{CI})
+    message(FATAL_ERROR "Testing native code needs clang++")
+  endif()
   return()
 endif()
 
