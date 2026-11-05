@@ -47,7 +47,7 @@ int Interpreter::return_bci(Program* program, uint8* return_address) {
   return NativeRuntime::return_bci(program, return_address);
 }
 
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
 // The programs in the executable have their images compiled in. Other
 // programs can only run as bytecodes.
 ProgramImage Interpreter::spawn_image(const uint8* id, const uint8* snapshot, word length) {
