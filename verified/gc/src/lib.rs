@@ -62,6 +62,7 @@ pub mod dest;
 pub mod update;
 pub mod slide;
 pub mod inplace;
+pub mod itrace;
 #[cfg(all(verus_keep_ghost, toit_gc_bridge))]
 pub mod bridge;
 
