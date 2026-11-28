@@ -40,6 +40,13 @@ into the VM yet (M5). The C++ prototype it ports is `src/sandbox_gc.cc`.
 - `src/places.rs`: the placement phase: the spec (next fit, the line rule;
   disjoint, within a page, never later, order kept), the walk `places`
   (bits of all words, line words) proving `dest::placed`.
+- `src/places.rs`: the placement (next fit with the line rule, the line words).
+- `src/inplace.rs`: the in-place result as the copying collector's state
+  (`ip_st`, `ip_collected`), `finish`, `collect_inplace` (no nodes).
+- `src/itrace.rs`: the in-place trace: hiding, marking, the weak pass, the
+  finalizer pass and the VM nodes with alive = marked (`trace_ip`).
+- `src/icollect.rs`: the in-place collection with nodes (`collect_ip`,
+  `ip_done`).
 - `src/update.rs`, `src/slide.rs`: the update (`updated`, `roots_upd`) and
   the slide (`slid_pages`) of the in-place collector.
 - `src/bridge.rs` (Verus only): `collected` implies the core's

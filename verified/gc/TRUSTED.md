@@ -410,3 +410,31 @@ space (the null page; on the ESP32 the lowest internal RAM address is
 0x3ffa0000 or above), and the check fails the collection otherwise. The
 page order of the placement is the table's order (`ftab`), as in the C++
 (chunk list order); the proof does not need the table sorted.
+
+## 9. The in-place collector's entry (`icollect::collect_ip`)
+
+`collect_ip` is the whole in-place collection. Its preconditions are the
+copying collector's entry facts minus the page source and the to-space
+tables, plus the in-place inputs:
+
+- shared with `statement::collect` (sections 2, 5, 6): `ctx_ok`,
+  `ftab_ok`, `ctab_ok`, `heap_ok`, `others_ok` (used by the shared
+  `weak::hide_maps`), `from_ok`, `roots_in`, `keys_ok`, `map_cid !=
+  list_cid`, the node array (`nodes_mem`, `node_in`, kinds, slots); the
+  completeness of the root and node arrays (section 5) is the same C++
+  obligation;
+- the bitmap and line-word tables and their permissions (section 8,
+  `mctx_ok`, `mtab_ok`, `mperm`, `lctx_ok`, `ltab_ok`, `lshape`) and the
+  exclusivity obligation of section 8;
+- the `tused` table (`nf` words, the new top of each page) and `nf >= 1`;
+- `pages_high` is not a precondition: `collect_ip` checks it
+  (`places::check_pages_high`) and returns `None` with nothing changed if a
+  page starts below `32 * W` bytes (never on a device or host).
+
+Its statement (`icollect::ip_done`) is the copying collector's `Ok` case
+with the in-place state (`inplace::ip_st`) and the in-place pages
+(`inplace::ip_pages`) for `collected`'s pages part; the bridge theorem
+(`bridge::lemma_spec_collection_core_ip_w`) has exactly the copying
+collector's hypotheses about the core's state. The bridge's other
+theorems now need `collected_objs` only (section 3's hypotheses are
+otherwise unchanged).
