@@ -377,11 +377,14 @@ Waits for the service's notifications when the stream has nothing to read
   well, at most $MAX-RETRIES times in a row; the stream calls can be
   repeated (see $READ-INDEX). So is closing the stream: a close that is lost
   would leave the connection open in the provider until the session ends.
+  A call has no timeout: the provider answers every call at once, and a
+  reply that can't be delivered fails the call with QUOTA_EXCEEDED (see
+  docs/sandbox-policy.md, "Replies that can't be sent"). Retried calls wait
+  10 ms more after each failure (no notification comes for them).
 */
 class SandboxStream extends ServiceResourceProxy:
   static POLL-MS ::= 500
   static MAX-RETRIES ::= 20
-  static CALL-TIMEOUT-MS ::= 30_000
   /** The notifications of all streams of this process (for measurements). */
   static notifications/int := 0
   /**
@@ -422,14 +425,16 @@ class SandboxStream extends ServiceResourceProxy:
       seen := changes_.count
       result := null
       exception := catch --unwind=(: not is-retryable_ it or retries >= MAX-RETRIES):
-        result = with-timeout --ms=CALL-TIMEOUT-MS block
+        result = block.call
       wait-ms := POLL-MS
       if exception:
         retries++
         retried++
-        // Out of memory: try again soon, giving the process's other tasks
-        // (and the device) a moment to free some.
-        if exception == "OUT_OF_MEMORY": wait-ms = 10 * retries
+        // Try again soon (no notification comes for a refused call), giving
+        // the process's other tasks and the device a moment to free memory:
+        // below the sandbox heap floor the system refuses the sandbox's
+        // messages (QUOTA_EXCEEDED) only while it is short.
+        wait-ms = 10 * retries
       else:
         retries = 0
       if result != 0 and result != false and result != null: return result
