@@ -1168,10 +1168,10 @@ fn x_wr(o: usize, n: usize, Ghost(len): Ghost<int>) -> (r: (usize, usize))
 /// The footprints of the object at `a` (`fp_of`), if they lie inside the
 /// image; `None` otherwise or if the object cannot be one (no class, an
 /// instance class without a header word): the object is rejected.
-fn x_extent(start: usize, s: &[u8], cb: &[u16], a: usize) -> (r: Option<((usize, usize), (usize, usize))>)
+fn x_extent(start: usize, s: &[u8], cb: &[u16], a: usize) -> (r: Result<((usize, usize), (usize, usize)), u32>)
     requires addr_ok(start, s@.len() as int, a), start + s@.len() <= usize::MAX,
     ensures
-        r matches Some((m, e)) ==> {
+        r matches Ok((m, e)) ==> {
             &&& (m.0 as int, m.1 as int) == wr(off_of(start, a), main_bytes(start, s@, cb@, a))
             &&& (e.0 as int, e.1 as int) == wr(ext_bytes(start, s@, a).0, ext_bytes(start, s@, a).1)
             &&& m.0 <= m.1 && m.1 <= (s@.len() as int) / (WS as int) + 1
@@ -1181,7 +1181,7 @@ fn x_extent(start: usize, s: &[u8], cb: &[u16], a: usize) -> (r: Option<((usize,
 {
     let len = s.len();
     if len > usize::MAX - WS {
-        return None;
+        return Err(R_EXTENT);
     }
     let o = a - HEAP_TAG_I - start;
     let h = x_lew(s, o);
@@ -1191,59 +1191,59 @@ fn x_extent(start: usize, s: &[u8], cb: &[u16], a: usize) -> (r: Option<((usize,
     let room = len - o;
     let mb: usize = if tag == INSTANCE_T || tag == TASK_T {
         if cid < 0 || cid as usize >= cb.len() {
-            return None;
+            return Err(R_CLASS);
         }
         let n = ((ix(cb, cid as usize) >> 5u16) & 0x7ffu16) as usize;
         if n == 0 || n > room / WS {
-            return None;
+            return Err(R_EXTENT);
         }
         proof { assert(n * WS <= room) by (nonlinear_arith) requires n <= (room as int) / (WS as int), WS >= 4; }
         n * WS
     } else if tag == ARRAY_T {
         if room < 2 * WS {
-            return None;
+            return Err(R_EXTENT);
         }
         let n = x_lew(s, o + WS);
         if n > room / WS - 2 {
-            return None;
+            return Err(R_EXTENT);
         }
         proof { assert((2 + n) * WS <= room) by (nonlinear_arith) requires n <= (room as int) / (WS as int) - 2, WS >= 4; }
         (2 + n) * WS
     } else if tag == BYTE_ARRAY_T {
         if room < 2 * WS {
-            return None;
+            return Err(R_EXTENT);
         }
         let raw = x_lew(s, o + WS);
         if raw <= SMAX {
             if room < BA_CONTENT || raw > room - BA_CONTENT {
-                return None;
+                return Err(R_EXTENT);
             }
             BA_CONTENT + raw
         } else {
             if room < 4 * WS {
-                return None;
+                return Err(R_EXTENT);
             }
             4 * WS
         }
     } else if tag == STRING_T {
         if room < STR_CONTENT {
-            return None;
+            return Err(R_EXTENT);
         }
         let lh = x_half(s, o + STR_LENGTH);
         if lh != STR_SENTINEL {
             if lh >= room - STR_CONTENT {
-                return None;
+                return Err(R_EXTENT);
             }
             STR_CONTENT + lh + 1
         } else {
             if room < 4 * WS {
-                return None;
+                return Err(R_EXTENT);
             }
             4 * WS
         }
     } else if tag == DOUBLE_T || tag == LARGE_INTEGER_T {
         if room < WS + 8 {
-            return None;
+            return Err(R_EXTENT);
         }
         WS + 8
     } else {
@@ -1260,21 +1260,21 @@ fn x_extent(start: usize, s: &[u8], cb: &[u16], a: usize) -> (r: Option<((usize,
         let addr = x_lew(s, o + BA_EXT_ADDRESS_W * WS);
         let cl = usize::MAX - x_lew(s, o + WS);
         if addr < start || addr - start > len || cl > len - (addr - start) {
-            return None;
+            return Err(R_EXTENT);
         }
         (addr - start, cl)
     } else if tag == STRING_T && x_half(s, o + STR_LENGTH) == STR_SENTINEL {
         let addr = x_lew(s, o + STR_EXT_ADDRESS_W * WS);
         let cl = x_lew(s, o + STR_EXT_LENGTH_W * WS);
         if addr < start || addr - start > len || cl >= len - (addr - start) {
-            return None;
+            return Err(R_EXTENT);
         }
         (addr - start, cl + 1)
     } else {
         (0, 0)
     };
     let e = x_wr(eo, el, Ghost(len as int));
-    Some((m, e))
+    Ok((m, e))
 }
 
 /// Marks the word range `[a, b)`, if none of its words is marked yet
@@ -1586,8 +1586,8 @@ fn x_val(start: usize, s: &[u8], cb: &[u16], Ghost(l): Ghost<Layout>, c: &mut Co
     let n = s.len();
     proof { assert(addr_ok(start, n as int, w)); }
     let ((ma, mb), (ea, eb)) = match x_extent(start, s, cb, w) {
-        Some(x) => x,
-        None => return Err(Bad { reason: R_EXTENT, detail: o }),
+        Ok(x) => x,
+        Err(reason) => return Err(Bad { reason, detail: o }),
     };
     proof {
         assert(mb <= c.seen@.len() * 8 && eb <= c.seen@.len() * 8) by (nonlinear_arith)

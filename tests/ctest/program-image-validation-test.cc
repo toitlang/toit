@@ -300,6 +300,34 @@ static void test_layout(Fixture* f) {
   expect_refused(f, "the method-table literal as a literal", "overlap",
                  [&]() { literals[0] = literals[last]; },
                  [&]() { literals[0] = saved_first; });
+  // An object whose class id is past the class table.
+  uword saved_header = WORD_FIELD(f->instance, HeapObject::HEADER_OFFSET);
+  expect_refused(f, "an instance of a class past the class table", "class id outside the class table",
+                 [&]() {
+                   word cid = program->class_bits.length_;
+                   WORD_FIELD(f->instance, HeapObject::HEADER_OFFSET) = reinterpret_cast<uword>(
+                       Smi::from((cid << HeapObject::CLASS_ID_OFFSET) | INSTANCE_TAG));
+                 },
+                 [&]() { WORD_FIELD(f->instance, HeapObject::HEADER_OFFSET) = saved_header; });
+  // A truncated image at install (the launch reads the size from the
+  // header): shorter than its Program, and cut in half.
+  for (word size : { static_cast<word>(sizeof(Program)) - 1, f->size / 2 }) {
+    const char* error = null;
+    std::string output = capture([&]() {
+      uint8 metadata[FlashAllocation::Header::METADATA_SIZE] = { 0 };
+      metadata[0] = FlashAllocation::Header::FLAGS_PROGRAM_UNTRUSTED_MASK;
+      error = V2Verifier::install_verdict(f->program, size, metadata, null, 0, null);
+    });
+    char name[64];
+    snprintf(name, sizeof(name), "an image truncated to %zd bytes", static_cast<size_t>(size));
+    expect(error != null && output.find("malformed program memory") != std::string::npos, "refused", name, __LINE__);
+  }
+  // A dispatch-table entry past the method table (the verifier's tables
+  // check).
+  int32 saved_entry = program->dispatch_table.data_[0];
+  expect_refused(f, "a dispatch entry past the method table", "program rejected",
+                 [&]() { program->dispatch_table.data_[0] = 0x7fff0000; },
+                 [&]() { program->dispatch_table.data_[0] = saved_entry; });
   Object** roots = program->roots_;
   Object* saved_root = roots[Program::app_sdk_version_INDEX];
   expect_refused(f, "a reference into an instance", "malformed program memory",
