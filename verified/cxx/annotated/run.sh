@@ -400,6 +400,7 @@ fi
 # LP64 now, ILP32 in the second phase.
 entry() {
   [ "$TIER" = fast ] || return 0
+  [ "$2" = fail ] && echo "$1" >> "$JOBS/negative-names"
   spawn entry_run LP64 "$@"
   defer entry_run ILP32 "$@"
 }
@@ -439,6 +440,8 @@ mutant() {
   [ "$QUICK" = 1 ] && return
   [ "$TIER" = fast ] || return
   [[ -n "$filter" && "$1" != *"$filter"* ]] && return
+  # The evidence summary (below) counts its verdicts.
+  echo "$1" >> "$JOBS/mutant-names"
   defer ./mutant.sh "$@"
 }
 
@@ -743,6 +746,7 @@ cpp_equivalence() {
 cpp_violation() {
   local job="$1" name="$1/$2" bits="$3" harness="$4" file="$5" property="$6" from="$7" to="$8"
   mc_select "$name" || return 0
+  echo "$job" >> "$JOBS/mutant-names"
   shift 8
   local src="$ACXX_WORK/mutant-src/$job-$bits"
   rm -rf "$src"
@@ -2979,6 +2983,58 @@ for i in "${!pids[@]}"; do
     printf 'FAIL  %-40s exited with %d before a verdict, see above and %s\n' "job $i" "$s" "$JOBS/$i.log"
   fi
 done
+# The evidence of this run, machine-readable (verified/check.sh copies it
+# into the gate's log directory as cxx-evidence.txt): the drift check, the
+# constant checks, the entries, the mutants (each must be killed: an `ok`
+# line is a killed mutant, a FAIL a surviving or broken one) and the
+# model-checker jobs, counted from the verdict lines. A mutant that was
+# started but printed no verdict line at all is a failure here.
+EVIDENCE="$ACXX_WORK/logs/evidence-$TIER.txt"
+cat "$JOBS"/[0-9]*.log 2> /dev/null | grep -E '^(ok|FAIL|NOVERDICT|SKIP) ' > "$JOBS/verdicts.txt"
+sort -u "$JOBS/mutant-names" 2> /dev/null > "$JOBS/mutants.txt"
+sort -u "$JOBS/negative-names" 2> /dev/null > "$JOBS/negatives.txt"
+awk -v mutants="$JOBS/mutants.txt" -v negatives="$JOBS/negatives.txt" '
+  BEGIN {
+    while ((getline n < mutants) > 0) { mut[n] = 1; nmut++ }
+    while ((getline n < negatives) > 0) neg[n] = 1
+  }
+  {
+    verdict = $1; name = $2
+    base = name; sub(/\/(LP64|ILP32)$/, "", base)
+    if (name == "render") { render = verdict; render_detail = $3; next }
+    if (name == "constants") { c[verdict]++; next }
+    if (base in mut) { m[verdict]++; seen[base] = 1; if (base ~ /^drift-/) d[verdict]++; next }
+    if (base in neg) { g[verdict]++; next }
+    o[verdict]++
+  }
+  END {
+    for (n in mut) if (!(n in seen)) { silent++; print "silent_mutant=" n }
+    printf "render=%s\n", render == "" ? "not run" : (render == "ok" ? "ok (" render_detail " sidecars match the sources)" : "FAIL")
+    printf "drift_selftests_detected=%d\ndrift_selftests_failed=%d\n", d["ok"], d["FAIL"]
+    printf "constants_ok=%d\nconstants_failed=%d\n", c["ok"], c["FAIL"]
+    printf "entries_ok=%d\nentries_failed=%d\nentries_noverdict=%d\nentries_skipped=%d\n", o["ok"], o["FAIL"], o["NOVERDICT"], o["SKIP"]
+    printf "negative_entries_ok=%d\nnegative_entries_failed=%d\n", g["ok"], g["FAIL"]
+    printf "mutants_started=%d\nmutant_lines_killed=%d\nmutant_lines_survived_or_failed=%d\nmutant_lines_noverdict=%d\nmutants_without_verdict=%d\n", nmut, m["ok"], m["FAIL"], m["NOVERDICT"], silent
+  }' "$JOBS/verdicts.txt" > "$JOBS/evidence.body"
+silent_mutants=$(grep -c '^silent_mutant=' "$JOBS/evidence.body")
+if [ "$silent_mutants" -gt 0 ]; then
+  grep '^silent_mutant=' "$JOBS/evidence.body" | sed 's/^silent_mutant=/FAIL  mutant without a verdict line: /'
+  failures=$((failures + silent_mutants))
+fi
+{
+  echo "# The residual C++ matrix's evidence (verified/cxx/annotated/run.sh)."
+  echo "commit=$(git -C "$REPO_ROOT" rev-parse HEAD 2> /dev/null)$( [ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no 2> /dev/null)" ] && echo '+changes')"
+  echo "date=$(date -Is)"
+  echo "tier=$TIER"
+  echo "filter=$filter"
+  echo "quick=$QUICK"
+  echo "mutant_definitions_in_run_sh=$(grep -c '^mutant ' "$ANNOTATED_DIR/run.sh")"
+  cat "$JOBS/evidence.body"
+  echo "lines_ok=$(grep -c '^ok ' "$JOBS/verdicts.txt")"
+  echo "lines_failed=$(grep -c '^FAIL ' "$JOBS/verdicts.txt")"
+  echo "lines_noverdict=$(grep -c '^NOVERDICT ' "$JOBS/verdicts.txt")"
+  echo "lines_skipped=$(grep -c '^SKIP ' "$JOBS/verdicts.txt")"
+} > "$EVIDENCE"
 noverdicts=$(cat "$JOBS"/*.log 2> /dev/null | grep -c '^NOVERDICT')
 slow_jobs=0
 for name in "${!SLOW_MEM[@]}"; do
@@ -2989,6 +3045,9 @@ if [ "$TIER" = fast ]; then
 else
   echo "failures: $failures, no verdict: $noverdicts (slow tier: $slow_jobs jobs; times and peaks in $MC_STATS)"
 fi
+if [ "$failures" -gt 0 ]; then result=FAILED; elif [ "$noverdicts" -gt 0 ]; then result=NOVERDICT; else result=passed; fi
+echo "failures=$failures" >> "$EVIDENCE"
+echo "result=$result" >> "$EVIDENCE"
 if [ "$failures" -gt 0 ]; then exit 1; fi
 if [ "$noverdicts" -gt 0 ]; then exit 4; fi
 # A successful fast-tier run leaves its logs (and the 32-bit renderings,

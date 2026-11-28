@@ -278,6 +278,43 @@ work on the machine some took up to 314 s (gc-compaction-card-rank/LP64),
 within the fast tier's 600 s timeout. Their peaks were below 2.3 GB,
 except the five with a `fast_cap` (2.4 to 7.0 GB resident).
 
+### Evidence at every gate run
+
+Since 2026-11-28 every run of the matrix writes its evidence,
+machine-readable, to `$ACXX_WORK/logs/evidence-TIER.txt`: the commit (with
+`+changes` for a dirty tree), the drift check's result (`render`: how many
+sidecars match their sources) and the drift self-tests, the constant
+checks, the entries (positive and negative), the mutants (how many were
+started, how many verdict lines killed them, survived or failed, gave no
+verdict, and how many printed no verdict line at all) and the totals.
+`verified/check.sh` copies it into its log directory (sections `cxx` and
+`cxx-slow`); `verified/gate.sh` copies it next to its summary as
+`cxx-evidence.txt` and prints it, and `tools/gate-commit.sh` prints it at
+the end of the run (also into `commit.txt`), so a gate log under
+`opentoit-sandbox-artifacts/gate-logs/<commit>/` always says what the
+renderer's evidence was at that commit. What was already right is
+unchanged: a mutant that is not killed is a `FAIL` line and fails `run.sh`
+(exit status 1) and the gate. New: a mutant that was started but printed
+no verdict line is a failure too, and the gate also fails when section
+`cxx` passed but its evidence does not say `result=passed` with no
+surviving mutant.
+
+`slow-tier.sh [ILP32|LP64]` runs the slow tier of one word width as one
+command (`run.sh --slow /ABI`, through the memory queue) and prints a
+table of this run's jobs (verdict, wall time, peak resident and virtual
+memory, cap) with the totals; ILP32 is the width of every device.
+
+The renderings' constant checks are also compiled with each device's
+compiler and flags (classic ESP32, ESP32-S3, ESP32-C6) by
+`verified/tools/device_layout_check.sh` (section `layout-device`). Six
+assertions fail there on every device: the proofs of `heap/limits`,
+`heap/object_move`, `heap/scavenge_roots` and `model/objects` were made
+with the host page size `TOIT_PAGE_SIZE` = 32768 (src/top.h gives devices
+4096), and the local-time proofs with a 32-bit `time_t` (newlib's is 64
+bits). They are listed in `device-constants.txt`, which the check keeps
+exact (an unlisted failure or a stale entry fails), and those results hold
+for the host configuration only.
+
 ## The rendering: generated, not hand-written
 
 Decision: **a mechanical translator**, `verified/tools/cxx_render.toit`. For
@@ -3610,6 +3647,9 @@ model is revised.
 * `render.sh` (translator, both widths), `prefetch-ast.sh` (Clang dumps in
   parallel), `clang-ast.sh`, `constants-check.sh`, `mutant.sh`, `run.sh`,
   `metrics.sh`, `vf.sh`; `model-check-jobs.sh` (the slow tier and the
-  per-job memory caps, "Two tiers").
+  per-job memory caps, "Two tiers"); `slow-tier.sh` (the slow tier of one
+  word width as one command, with a summary table, "Two tiers");
+  `device-constants.txt` (the constants the proofs use with the host's value
+  where the devices have another, "Evidence at every gate run").
 * `probes/`, `shim/`, `fcshim/`, `framac.sh`, `cn.sh`, `cxx-ast.sh`: the
   pilot's probes of other tools and of the C++ front end.

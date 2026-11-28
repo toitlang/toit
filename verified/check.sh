@@ -482,6 +482,21 @@ sec_layout_device() {
   esac
 }
 
+# The matrix run's evidence (run.sh writes it into its work directory):
+# copied into the log directory (the gate's: tools/gate-commit.sh prints
+# it) and its counts printed. TIER, DESTINATION.
+cxx_evidence() {
+  local work
+  work="$(bash -c 'source "$1" > /dev/null 2>&1; echo "$ACXX_WORK"' _ "$VERIFIED/cxx/annotated/env.sh")"
+  if [ -f "$work/logs/evidence-$1.txt" ] && [ "$work/logs/evidence-$1.txt" -nt "$LOGS/.cxx-$1-start" ]; then
+    cp "$work/logs/evidence-$1.txt" "$2"
+    grep -E "^(render|drift_|constants_|entries_|negative_|mutant|result)" "$2" | tr "\n" " " | fold -s -w 100
+    echo
+  else
+    echo "no evidence file of this run ($work/logs/evidence-$1.txt)"
+  fi
+}
+
 sec_cxx() {
   section "VeriFast proofs of the residual C++ (verified/cxx/annotated/run.sh)"
   # The renderings must match the sources (drift fails), the constants the
@@ -494,8 +509,10 @@ sec_cxx() {
   # run.sh's stderr stays on the terminal: a job that waits for
   # model-checker memory (or the run for another run of this checkout)
   # says so there while it waits.
+  touch "$LOGS/.cxx-fast-start"
   TOIT="$TOIT_BIN" "$VERIFIED/cxx/annotated/run.sh" > "$LOGS/verifast.log"
   local vf_status=$?
+  cxx_evidence fast "$LOGS/cxx-evidence.txt"
   if [ $vf_status -eq 3 ]; then
     grep '^SKIP' "$LOGS/verifast.log"
     SECTION_SKIPPED=1
@@ -517,8 +534,10 @@ sec_cxx_slow() {
     fail "slow tier: cannot run verified/tools/cxx_render.toit"
     return
   fi
+  touch "$LOGS/.cxx-slow-start"
   TOIT="$TOIT_BIN" "$VERIFIED/cxx/annotated/run.sh" --slow > "$LOGS/slow.log"
   local slow_status=$?
+  cxx_evidence slow "$LOGS/cxx-slow-evidence.txt"
   grep -v '^ok' "$LOGS/slow.log" | head -60
   if [ $slow_status -eq 4 ]; then
     fail "slow tier: no verdict for some jobs (out of time or memory; nothing refuted)"

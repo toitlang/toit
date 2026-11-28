@@ -412,6 +412,31 @@ done
 {
   for p in "${PARTS[@]}"; do printf '%s\t%s\t%s\n' "$p" "${STATE[$p]}" "${SECS[$p]:-0}"; done
 } > "$LOGS/summary.tsv"
+# The residual C++ matrix's evidence (section cxx: run.sh's counts of the
+# drift check, the constant checks, the entries and the mutants), next to
+# the summary. A passed section whose evidence does not say "passed" with
+# every mutant killed fails the gate (a second look at run.sh's own exit
+# status).
+for tier in "" slow-; do
+  ev="$CHECK_LOGS/cxx-${tier}evidence.txt"
+  [ -f "$ev" ] || continue
+  cp "$ev" "$LOGS/cxx-${tier}evidence.txt"
+  echo
+  echo "=== residual C++ evidence (cxx-${tier}evidence.txt)"
+  grep -v '^#' "$ev" | sed 's/^/  /'
+  part=cxx; [ -n "$tier" ] && part=cxx-slow
+  if [ "${STATE[$part]:-}" = passed ]; then
+    if ! grep -qx 'result=passed' "$ev" || ! grep -qx 'mutant_lines_survived_or_failed=0' "$ev" \
+        || ! grep -qx 'mutants_without_verdict=0' "$ev"; then
+      echo "gate: $part passed, but its evidence does not show every check passed and every mutant killed"
+      bad=1
+    fi
+  fi
+done
+if [ -n "${STATE[cxx]+x}" ] && [ "${STATE[cxx]}" = passed ] && [ ! -f "$CHECK_LOGS/cxx-evidence.txt" ]; then
+  echo "gate: cxx passed without an evidence file ($CHECK_LOGS/cxx-evidence.txt)"
+  bad=1
+fi
 echo "gate: load $(cut -d' ' -f1-3 /proc/loadavg) at the end"
 if (( bad )); then
   echo "gate: FAILED (a part failed, was skipped or did not run)"
