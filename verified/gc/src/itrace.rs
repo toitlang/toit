@@ -29,6 +29,7 @@
 
 use vstd::prelude::*;
 use vstd::raw_ptr::*;
+use vstd::set_lib::*;
 use crate::*;
 use crate::model::*;
 use crate::layout::*;
@@ -1493,5 +1494,260 @@ pub fn vm_ip(c: &Ctx, m: &MCtx, nptr: *mut usize, ncb: usize, nn: usize, Ghost(h
         }
         i += 1;
     }
+}
+
+// ---------------------------------------------------------------------------
+// The trace.
+
+/// What the in-place trace delivers (heaps `hs` hidden, `hw` after the weak
+/// pass, `hf` after the finalizer pass; `main` marked when the finalizer
+/// pass began).
+pub open spec fn traced(c: Ctx, m: MCtx, h: H, hs: H, hw: H, hf: H, mk: Mk, main: Set<int>, rv: Seq<AVal>,
+                        nodes: Seq<Node>, nodes2: Seq<Node>, nodesw: Seq<Node>, nm: Map<int, PointsTo<usize>>,
+                        ncb: int, nn: int, st: St, rptr: *mut usize) -> bool {
+    let rvp = fin_roots(rv, nodesw);
+    &&& hide_ok(c, h, hs, nodes, nodes2, ncb) && weak_ok(c, hs, hw, nodes2, nodesw, ncb)
+    &&& heap_ok(c, hs) && heap_ok(c, hw) && heap_ok(c, hf) && heap_from(c, hw, hf)
+    &&& hf.loc == hw.loc && hf.addr == hw.addr && hf.objs.len() == hw.objs.len()
+    &&& hw.loc == h.loc && hw.addr == h.addr && hw.objs.len() == h.objs.len()
+    &&& forall|x: int| 0 <= x < hw.objs.len() ==> #[trigger] changed_ok(c, hw, hf, nodesw, ncb, main, x)
+    &&& forall|j: int| from(hw, j) && !main.contains(j) ==> !#[trigger] reachable(hw, rv, j)
+    &&& forall|j: int| #[trigger] main.contains(j) ==> marked(mk, j)
+    &&& mark_base(c, m, hf, mk, rvp)
+    &&& forall|j: int| #[trigger] from(hf, j) && reachable(hf, rv, j) ==> marked(mk, j)
+    &&& forall|i: int| 0 <= i < rv.len() && #[trigger] rv[i] is Ref && from(hf, rv[i]->Ref_0) ==> marked(mk, rv[i]->Ref_0)
+    &&& from_ok(c, hf, st.fp) && roots_in(c, hf, st.rp, rptr, rv)
+    &&& nodesw.len() == nn
+    &&& forall|q: int| 0 <= q < nn ==> #[trigger] inode_out(c, hw, hf, mk, main, nm, nodesw[q], q)
+    &&& forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
+            && nodesw[q].kind == nodes[q].kind
+}
+
+/// THE IN-PLACE TRACE: the weak maps hidden, the roots marked, the weak
+/// pass, the finalizer pass, the VM nodes.
+pub fn trace_ip(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize,
+                Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(nodes): Ghost<Seq<Node>>,
+                Tracked(st): Tracked<&mut St>, Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
+                Tracked(mb): Tracked<Map<(int, int), PointsTo<u32>>>, Tracked(nm): Tracked<&mut Map<int, PointsTo<usize>>>)
+    -> (r: (Ghost<H>, Ghost<Seq<Node>>, Ghost<H>, Ghost<Seq<Node>>, Ghost<H>, Ghost<Set<int>>, Tracked<Mk>))
+    requires
+        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), others_ok(h, ro.others),
+        from_ok(*c, h, old(st).fp), roots_in(*c, h, old(st).rp, rptr, rv), rv.len() == rlen,
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), mperm(*c, *m, mb),
+        c.map_cid != c.list_cid, keys_ok(h, nodes, ncb as int),
+        ncb <= nn, nodes.len() == nn,
+        forall|q: int| 0 <= q < ncb ==> (#[trigger] nodes[q]).kind <= KIND_WEAK_QUEUED,
+        forall|q: int| ncb <= q < nn ==> (#[trigger] nodes[q]).kind == KIND_VM,
+        forall|q: int| 0 <= q < nn ==> slot_ok(*c, h.objs.len() as int, (#[trigger] nodes[q]).key)
+            && slot_ok(*c, h.objs.len() as int, nodes[q].lam) && !nodes[q].hid && !nodes[q].zap,
+        nodes_mem(*old(nm), nptr, nn as int),
+        forall|q: int| 0 <= q < nn ==> #[trigger] node_in(*old(nm), h, nodes[q], q),
+    ensures ({
+        let (hs, nodes2, hw, nodesw, hf, mainx, mk) = (r.0@, r.1@, r.2@, r.3@, r.4@, r.5@, r.6@);
+        &&& traced(*c, *m, h, hs, hw, hf, mk, mainx, rv, nodes, nodes2, nodesw, *final(nm), ncb as int, nn as int, *final(st), rptr)
+        &&& nodes_mem(*final(nm), nptr, nn as int)
+    }),
+{
+    let ghost rvp0 = fin_roots(rv, nodes);
+    let ghost nm0 = *nm;
+    proof {
+        let tracked empty = Map::<(int, int), PointsTo<usize>>::tracked_empty();
+        st.tp = empty;
+        st.order = Seq::empty();
+        st.tloc = Seq::empty();
+        st.pos = Map::empty();
+        st.addr2 = h.addr;
+        st.used = Set::empty();
+        st.words = 0;
+        st.parent = Seq::empty();
+        st.tss = Seq::empty();
+        st.tus = Seq::empty();
+    }
+    let t = Tos { ttab: rptr, tused: rptr, tcap: 0, rs: 2 * c.nf + 1, mx: Ghost(c.pw as int - 1), tn: 0, top: 0, cur: 0 };
+    proof {
+        let s = *st;
+        assert(bk_ok(h, s));
+        assert(from_inv(*c, h, s));
+        assert(tcopies_ok(*c, h, s, t));
+        assert(tpages_ok(*c, h, s, t));
+        assert(to_inv(*c, h, s, 0, 0));
+        assert forall|j: int| #[trigger] from(h, j) implies size(h, j) <= t.mx@ by { lemma_from_obj(*c, h, j); }
+        assert(set_int_range(0, c.nf * c.pw).len() >= 0);
+        assert(cap_ok(*c, h, s, t));
+        assert(par_ok(h, s, rvp0));
+        assert forall|i: int| 0 <= i < rv.len() implies (#[trigger] s.rp[i]).is_init()
+            && s.rp[i].value() == enc(if i < 0 { s.addr2 } else { h.addr }, rv[i]) by {
+            assert(wperm_ok(s.rp, i, rptr, i) && s.rp[i].is_init());
+        }
+        assert forall|i: int| 0 <= i < rv.len() implies #[trigger] wperm_ok(s.rp, i, rptr, i) by {}
+        assert(roots_ok(*c, h, s, rptr, rv, 0));
+    }
+    let (hsr, n2r) = hide_maps(c, &t, nptr, ncb, nn, Ghost(h), Ghost(nodes), Ghost(rptr), Ghost(rv), Ghost(rvp0),
+                               Tracked(st), Tracked(ro), Tracked(nm));
+    let ghost hs = hsr@;
+    let ghost nodes2 = n2r@;
+    let ghost rvp = fin_roots(rv, nodes2);
+    let ghost nm1 = *nm;
+    proof { lemma_inv_rvp(*c, hs, *st, t, rvp0, rvp); lemma_nocopy_from(*c, hs, *st, t, rvp); }
+    // The roots.
+    let tracked mut mb = mb;
+    clear_bits(c, m, Tracked(mtp), Tracked(&mut mb));
+    let tracked mut mk = Mk { order: Seq::empty(), pos: Map::empty(), parent: Seq::empty(), black: Set::empty(), sid: Seq::empty(), mb: mb };
+    let mut stk: [usize; MSTACK] = [0usize; MSTACK];
+    let mut sp: usize = 0;
+    let mut ovf = false;
+    proof {
+        lemma_bits_empty(*c, *m, hs, mk);
+        assert(stk@.len() == MSTACK);
+    }
+    let mut i: usize = 0;
+    while i < rlen
+        invariant
+            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, hs), from_ok(*c, hs, st.fp),
+            mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+            roots_ok(*c, hs, *st, rptr, rv, 0), rv.len() == rlen, i <= rlen, rvp == fin_roots(rv, nodes2),
+            mk_inv(*c, *m, hs, mk, rvp, stk@, sp as int),
+            pend_ok(hs, mk, ovf, c.nf as int, 0, -1),
+            forall|i2: int| 0 <= i2 < i && #[trigger] rv[i2] is Ref && from(hs, rv[i2]->Ref_0) ==> marked(mk, rv[i2]->Ref_0),
+        decreases rlen - i,
+    {
+        proof {
+            lemma_w();
+            assert(wperm_ok(st.rp, i as int, rptr, i as int));
+            assert(i * W <= rlen * W) by (nonlinear_arith) requires i <= rlen, W >= 1;
+            assert(st.rp[i as int].is_init());
+            assert(slot_ok(*c, hs.objs.len() as int, rv[i as int]));
+            assert(rvp[i as int] == rv[i as int]);
+        }
+        let w = rd(rptr, i, Ghost(i as int), Tracked(&st.rp));
+        let ghost mk1 = mk;
+        mark_val(c, m, w, &mut stk, &mut sp, &mut ovf, Ghost(hs), Ghost(rv[i as int]), Ghost((-1 - i, 0int)), Ghost(rvp),
+                 Ghost(c.nf as int), Ghost(0), Ghost(-1), Tracked(&mut mk), Tracked(ro), Tracked(mtp));
+        proof {
+            assert forall|i2: int| 0 <= i2 < i + 1 && #[trigger] rv[i2] is Ref && from(hs, rv[i2]->Ref_0) implies marked(mk, rv[i2]->Ref_0) by {
+                if i2 < i { assert(marked(mk1, rv[i2]->Ref_0)); }
+            }
+        }
+        i += 1;
+    }
+    let ghost mkr = mk;
+    drain_all(c, m, &mut stk, &mut sp, &mut ovf, Ghost(hs), Ghost(rvp), Tracked(&mut mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
+    proof {
+        assert forall|q: int| 0 <= q < ncb implies (#[trigger] nm[6 * q + 1]).is_init() && nm[6 * q + 1].value() == enc(h.addr, nodes[q].key) by {
+            assert(node_in(nm0, h, nodes[q], q));
+            assert(nm[6 * q] == nm0[6 * q]);
+            assert(nm[6 * q + 1] == nm0[6 * q + 1]);
+        }
+        assert(wnodes_in(*nm, h, nodes, nodes2, ncb as int));
+    }
+    let ghost mkd = mk;
+    let (hwr, nwr) = weak_ip(c, m, &t, nptr, ncb, nn, &mut stk, &mut sp, &mut ovf, Ghost(h), Ghost(hs), Ghost(nodes), Ghost(nodes2),
+                             Ghost(rptr), Ghost(rv), Ghost(rvp), Tracked(st), Tracked(&mut mk), Tracked(ro), Tracked(mtp), Tracked(nm));
+    let ghost hw = hwr@;
+    let ghost nodesw = nwr@;
+    let gmain: Ghost<Set<int>> = Ghost(mk.pos.dom());
+    let ghost mkw = mk;
+    proof {
+        assert(fin_roots(rv, nodesw) =~= rvp) by {
+            assert forall|q: int| 0 <= q < rvp.len() implies #[trigger] fin_roots(rv, nodesw)[q] == rvp[q] by {
+                if q >= rv.len() {
+                    let mq = (q - rv.len()) / 4;
+                    assert(nodesw[mq] == (Node { zap: nodesw[mq].zap, ..nodes2[mq] }));
+                }
+            }
+        }
+        assert forall|q: int| 0 <= q < nn implies #[trigger] nodesw[q].key == nodes[q].key && nodesw[q].lam == nodes[q].lam
+            && nodesw[q].kind == nodes[q].kind by {
+            assert(nodesw[q] == (Node { zap: nodesw[q].zap, ..nodes2[q] }));
+            assert(nodes2[q] == (Node { ix: nodes2[q].ix, bk: nodes2[q].bk, hid: nodes2[q].hid, ..nodes[q] }));
+        }
+        assert forall|q: int| 0 <= q < nn implies #[trigger] node_in(*nm, hw, nodesw[q], q) by {
+            assert(node_in(nm0, h, nodes[q], q));
+            assert(nodesw[q] == (Node { zap: nodesw[q].zap, ..nodes2[q] }));
+            assert(nodes2[q] == (Node { ix: nodes2[q].ix, bk: nodes2[q].bk, hid: nodes2[q].hid, ..nodes[q] }));
+            assert(!mark_word(6 * q, ncb as int) && !mark_word(6 * q + 1, ncb as int) && !mark_word(6 * q + 2, ncb as int));
+            assert(nm[6 * q] == nm1[6 * q] && nm[6 * q + 1] == nm1[6 * q + 1] && nm[6 * q + 2] == nm1[6 * q + 2]);
+            assert(nm1[6 * q] == nm0[6 * q] && nm1[6 * q + 1] == nm0[6 * q + 1] && nm1[6 * q + 2] == nm0[6 * q + 2]);
+            if q >= ncb {
+                assert(!mark_word(6 * q + 3, ncb as int));
+                assert(nm[6 * q + 3] == nm1[6 * q + 3]);
+                assert(nm1[6 * q + 3] == nm0[6 * q + 3]);
+                assert(!nodesw[q].zap);
+            }
+        }
+        // Complete in hw: what the strong roots reach is marked.
+        lemma_mgrow_trans(mkr, mkd, mk);
+        assert forall|i2: int| 0 <= i2 < rv.len() && #[trigger] rv[i2] is Ref && from(hw, rv[i2]->Ref_0) implies marked(mk, rv[i2]->Ref_0) by {
+            assert(marked(mkr, rv[i2]->Ref_0));
+        }
+        lemma_mark_complete(*c, hw, mk, rv, rvp);
+        assert forall|j: int| from(hw, j) && !gmain@.contains(j) implies !#[trigger] reachable(hw, rv, j) by {}
+        assert forall|q: int| 0 <= q < nn implies slot_ok(*c, hw.objs.len() as int, (#[trigger] nodesw[q]).key)
+            && slot_ok(*c, hw.objs.len() as int, nodesw[q].lam) by {}
+        lemma_nocopy_from(*c, hw, *st, t, rvp);
+    }
+    let hfr = fin_ip(c, m, &t, nptr, ncb, nn, &mut stk, &mut sp, &mut ovf, Ghost(hw), Ghost(nodesw), gmain, Ghost(rptr), Ghost(rv),
+                     Ghost(fin_roots(rv, nodesw)), Tracked(st), Tracked(&mut mk), Tracked(ro), Tracked(mtp), Tracked(nm));
+    let ghost hf = hfr@;
+    let ghost nmf = *nm;
+    proof { lemma_nocopy_from(*c, hf, *st, t, fin_roots(rv, nodesw)); }
+    vm_ip(c, m, nptr, ncb, nn, Ghost(hf), Ghost(hw), Ghost(nodesw), Ghost(mk), gmain, Tracked(ro), Tracked(mtp), Tracked(&mk.mb),
+          Tracked(&st.fp), Tracked(nm));
+    proof {
+        let rvf = fin_roots(rv, nodesw);
+        lemma_mgrow_trans(mkr, mkw, mk);
+        assert forall|i2: int| 0 <= i2 < rv.len() && #[trigger] rv[i2] is Ref && from(hf, rv[i2]->Ref_0) implies marked(mk, rv[i2]->Ref_0) by {
+            assert(marked(mkr, rv[i2]->Ref_0));
+        }
+        lemma_mark_complete(*c, hf, mk, rv, rvf);
+        assert forall|j: int| #[trigger] gmain@.contains(j) implies marked(mk, j) by { assert(marked(mkw, j)); }
+        assert forall|q: int| 0 <= q < nn implies #[trigger] inode_out(*c, hw, hf, mk, gmain@, *nm, nodesw[q], q) by {
+            if q < ncb {
+                assert(inode_out(*c, hw, hf, mk, gmain@, nmf, nodesw[q], q));
+                assert(nm[6 * q] == nmf[6 * q] && nm[6 * q + 1] == nmf[6 * q + 1] && nm[6 * q + 2] == nmf[6 * q + 2] && nm[6 * q + 3] == nmf[6 * q + 3]);
+            }
+        }
+        // The roots are unchanged.
+        assert forall|i2: int| 0 <= i2 < rv.len() implies #[trigger] wperm_ok(st.rp, i2, rptr, i2) && st.rp[i2].is_init()
+            && st.rp[i2].value() == enc(hf.addr, rv[i2]) by {
+            assert(wperm_ok(st.rp, i2, rptr, i2));
+            assert(st.rp[i2].is_init() && st.rp[i2].value() == enc(if i2 < 0 { st.addr2 } else { hf.addr }, rv[i2]));
+        }
+        assert forall|i2: int| 0 <= i2 < rv.len() implies #[trigger] slot_ok(*c, hf.objs.len() as int, rv[i2]) by {}
+    }
+    (Ghost(hs), Ghost(nodes2), Ghost(hw), Ghost(nodesw), Ghost(hf), gmain, Tracked(mk))
+}
+
+/// The cleared bitmap and the empty marking: the mark invariant's bits.
+pub proof fn lemma_bits_empty(c: Ctx, m: MCtx, h: H, mk: Mk)
+    requires
+        ctx_ok(c), heap_ok(c, h), mctx_ok(c, m), mshape(c, m, mk.mb),
+        forall|i: int, w: int| 0 <= i < c.nf && 0 <= w < mwords(c) ==> (#[trigger] mk.mb[(i, w)]).value() == 0u32,
+        mk.order.len() == 0, mk.pos == Map::<int, int>::empty(), mk.parent.len() == 0, mk.black == Set::<int>::empty(),
+        mk.sid.len() == 0,
+    ensures bits_ok(c, m, h, mk),
+{
+    assert forall|j: int| #[trigger] from(h, j) implies (mbit(mk.mb, fpg(h, j), foff(h, j)) <==> marked(mk, j)) by {
+        lemma_from_obj(c, h, j);
+        vstd::arithmetic::div_mod::lemma_div_is_ordered(foff(h, j), c.pw as int - 1, 32);
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(c.pw as int, 32);
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(c.pw as int - 1, 32);
+        assert(mk.mb[(fpg(h, j), foff(h, j) / 32)].value() == 0u32);
+        lemma_zero_bits((foff(h, j) % 32) as u32);
+    }
+    assert forall|i: int, k: int| 0 <= i < c.nf && 0 <= k < c.pw && #[trigger] mbit(mk.mb, i, k) implies
+        exists|j: int| #[trigger] from(h, j) && h.loc[j] == (i, k) by {
+        vstd::arithmetic::div_mod::lemma_div_is_ordered(k, c.pw as int - 1, 32);
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(c.pw as int, 32);
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(c.pw as int - 1, 32);
+        assert(mk.mb[(i, k / 32)].value() == 0u32);
+        lemma_zero_bits((k % 32) as u32);
+    }
+}
+
+pub proof fn lemma_set_int_range_empty()
+    ensures set_int_range(0, 0) == Set::<int>::empty(),
+{
+    assert(set_int_range(0, 0) =~= Set::<int>::empty());
 }
 } // verus!
