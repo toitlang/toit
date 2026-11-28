@@ -296,6 +296,11 @@ target_include_directories(toit_vm PRIVATE "${TOIT_SDK_SOURCE_DIR}/third_party/d
 if (NOT TOIT_SANDBOX_ENABLED)
   target_compile_definitions(toit_vm PUBLIC TOIT_NO_SANDBOX)
 endif()
+# The proved in-place collector for sandboxed heaps (verified/CMakeLists.txt,
+# TOIT_SANDBOX_RUST_GC; src/sandbox_gc.cc).
+if (TOIT_SANDBOX_RUST_GC_ENABLED)
+  target_compile_definitions(toit_vm PRIVATE TOIT_SANDBOX_RUST_GC)
+endif()
 if (TOIT_VERIFIED_CORE_ENABLED)
   target_compile_definitions(toit_vm PRIVATE TOIT_VERIFIED_CORE)
   if (TOIT_VERIFIED_CORE_INFER_ENABLED)

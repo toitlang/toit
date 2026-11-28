@@ -40,7 +40,7 @@
 //!   to `toit_verified_core::gcbridge::collected`.
 
 #![no_std]
-#![allow(unused_imports)]
+#![allow(unused_imports, unused_variables, unused_assignments, unused_braces, unused_mut, dead_code)]
 
 use vstd::prelude::*;
 use vstd::raw_ptr::*;
@@ -65,7 +65,8 @@ pub mod slide;
 pub mod inplace;
 pub mod itrace;
 pub mod icollect;
-#[cfg(all(verus_keep_ghost, toit_gc_bridge))]
+pub mod entry;
+#[cfg(toit_gc_bridge)]
 pub mod bridge;
 
 verus! {

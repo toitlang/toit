@@ -140,6 +140,7 @@ class TwoSpaceHeap {
   friend class ScavengeVisitor;
   friend class SandboxCopyingCollector;
   friend class SandboxInPlaceCollector;
+  friend class SandboxRustCollector;
 
   void do_scavenge(ScavengeVisitor* visitor);
   void record_direct_old_allocation(uword address, uword size);
@@ -167,6 +168,12 @@ class TwoSpaceHeap {
   // TOIT_SANDBOX_GC=inplace: collections of this copying-mode heap use the
   // in-place collector (src/sandbox_gc.cc), a prototype.
   bool inplace_ = false;
+#endif
+#ifdef TOIT_SANDBOX_RUST_GC
+  // TOIT_SANDBOX_GC=rust-inplace (hosts) or Kconfig TOIT_SANDBOX_RUST_GC
+  // (devices): collections of this copying-mode heap use the proved in-place
+  // collector (verified/gc, src/sandbox_gc.cc).
+  bool rust_inplace_ = false;
 #endif
   // Allocated at the first collection when TOIT_GC_STATS is set (hosts only).
   GcStats* stats_ = null;

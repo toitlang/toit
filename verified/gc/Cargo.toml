@@ -13,9 +13,11 @@
 # The license can be found in the file `LICENSE` in the top level
 # directory of this repository.
 
-# The proved copying collector for sandboxed processes (README.md): a
-# page-granular Cheney copy in Rust, verified with Verus (check.sh).
-# Not linked into the VM yet (milestone M5).
+# The proved collectors for sandboxed processes (README.md): a page-granular
+# Cheney copy and an in-place mark-compact collector in Rust, verified with
+# Verus (check.sh). The in-place collector is linked into the VM with
+# TOIT_SANDBOX_RUST_GC (its entry: src/entry.rs; the VM's Rust library
+# verified/vmverify/staticlib, feature `sandbox-gc`).
 
 [package]
 name = "toit_gc"
@@ -25,6 +27,9 @@ publish = false
 
 [lib]
 crate-type = ["rlib"]
+
+[package.metadata.verus]
+verify = true
 
 [dependencies]
 vstd = { version = "=0.0.0-2026-11-01-0251", default-features = false }
@@ -38,3 +43,9 @@ debug = false
 
 [profile.dev]
 panic = "abort"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+  'cfg(verus_keep_ghost)',
+  'cfg(toit_gc_bridge)',
+] }

@@ -1,9 +1,12 @@
-# verified/gc: the proved copying collector for sandboxed processes
+# verified/gc: the proved collectors for sandboxed processes
 
-A page-granular Cheney copy in Rust, verified with Verus 0.2026.11.02 for
-64- and 32-bit words: milestones M1 to M4 of the plan in
-`opentoit-sandbox-artifacts/gc-stage1/README.md` (section 6). Not linked
-into the VM yet (M5). The C++ prototype it ports is `src/sandbox_gc.cc`.
+A page-granular Cheney copy and an in-place mark-compact collector in Rust,
+verified with Verus 0.2026.11.02 for 64- and 32-bit words: milestones M1 to
+M4 of the plan in `opentoit-sandbox-artifacts/gc-stage1/README.md`
+(section 6) and the in-place collector of round 4. The in-place collector
+is linked into the VM with TOIT_SANDBOX_RUST_GC (CMake on hosts, Kconfig on
+devices; default off): `src/entry.rs`, TRUSTED.md section 10. The C++
+prototypes it ports are in `src/sandbox_gc.cc`.
 
 - `src/model.rs`: the abstract heap (object ids stable; an object is its
   words, each a reference to an object id or a raw word), the from-space
@@ -40,7 +43,6 @@ into the VM yet (M5). The C++ prototype it ports is `src/sandbox_gc.cc`.
 - `src/places.rs`: the placement phase: the spec (next fit, the line rule;
   disjoint, within a page, never later, order kept), the walk `places`
   (bits of all words, line words) proving `dest::placed`.
-- `src/places.rs`: the placement (next fit with the line rule, the line words).
 - `src/inplace.rs`: the in-place result as the copying collector's state
   (`ip_st`, `ip_collected`), `finish`, `collect_inplace` (no nodes).
 - `src/itrace.rs`: the in-place trace: hiding, marking, the weak pass, the
@@ -49,6 +51,8 @@ into the VM yet (M5). The C++ prototype it ports is `src/sandbox_gc.cc`.
   `ip_done`).
 - `src/update.rs`, `src/slide.rs`: the update (`updated`, `roots_upd`) and
   the slide (`slid_pages`) of the in-place collector.
+- `src/entry.rs`: the VM's entry `toit_gc_collect_inplace`: the derivation
+  point `derive` (trusted, `entry_ok`) and the verified `collect_inplace`.
 - `src/bridge.rs` (Verus only): `collected` implies the core's
   `gcbridge::collected` and a collection of the spec; from the core's state
   with the C++ roots (M3); with the finalizer pass, the reset weak maps
@@ -62,7 +66,8 @@ into the VM yet (M5). The C++ prototype it ports is `src/sandbox_gc.cc`.
 - `nopanic/`: a C entry point, linked for riscv32imac and thumbv7m to show
   that no panic machinery survives and to measure the code size.
 
-`TRUSTED.md` lists the trusted base; `TRUSTED.toml` the escape hatches.
+`TRUSTED.md` lists the trusted base; the crate's entries of `verified/TRUSTED.toml`
+the escape hatches.
 
 Run everything: `verified/gc/check.sh` (Verus for both widths with the
 bridge, the escape-hatch audit, the tests for both widths, the no-panic

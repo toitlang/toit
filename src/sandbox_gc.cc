@@ -45,11 +45,18 @@ enum SandboxGcMode {
   SANDBOX_GC_COPYING_ALL,  // Every process (testing the collector).
   SANDBOX_GC_INPLACE,      // Untrusted processes, the in-place collector (hosts).
   SANDBOX_GC_INPLACE_ALL,  // Every process, the in-place collector (hosts).
+  SANDBOX_GC_RUST_INPLACE,      // Untrusted processes, the proved in-place collector.
+  SANDBOX_GC_RUST_INPLACE_ALL,  // Every format-2 process, the proved collector (hosts, testing).
 };
 
 static SandboxGcMode sandbox_gc_mode() {
 #ifdef TOIT_FREERTOS
+#ifdef TOIT_SANDBOX_RUST_GC
+  // Kconfig TOIT_SANDBOX_RUST_GC: the proved collector for untrusted processes.
+  return SANDBOX_GC_RUST_INPLACE;
+#else
   return SANDBOX_GC_GENERATIONAL;
+#endif
 #else
   static int mode = -1;
   if (mode < 0) {
@@ -62,6 +69,14 @@ static SandboxGcMode sandbox_gc_mode() {
       mode = SANDBOX_GC_INPLACE;
     } else if (value != null && strcmp(value, "inplace-all") == 0) {
       mode = SANDBOX_GC_INPLACE_ALL;
+    } else if (value != null && (strcmp(value, "rust-inplace") == 0 || strcmp(value, "rust-inplace-all") == 0)) {
+#ifdef TOIT_SANDBOX_RUST_GC
+      mode = strcmp(value, "rust-inplace") == 0 ? SANDBOX_GC_RUST_INPLACE : SANDBOX_GC_RUST_INPLACE_ALL;
+#else
+      fprintf(stderr, "TOIT_SANDBOX_GC=%s: this VM is built without TOIT_SANDBOX_RUST_GC;"
+                      " using the generational collector\n", value);
+      mode = SANDBOX_GC_GENERATIONAL;
+#endif
     } else {
       mode = SANDBOX_GC_GENERATIONAL;
     }
@@ -75,6 +90,13 @@ static bool sandbox_inplace_gc_selected() {
   return mode == SANDBOX_GC_INPLACE || mode == SANDBOX_GC_INPLACE_ALL;
 }
 
+#ifdef TOIT_SANDBOX_RUST_GC
+static bool sandbox_rust_gc_selected() {
+  SandboxGcMode mode = sandbox_gc_mode();
+  return mode == SANDBOX_GC_RUST_INPLACE || mode == SANDBOX_GC_RUST_INPLACE_ALL;
+}
+#endif
+
 bool sandbox_copying_gc_wanted(Process* process) {
   if (process->program() == null) return false;
   switch (sandbox_gc_mode()) {
@@ -83,6 +105,10 @@ bool sandbox_copying_gc_wanted(Process* process) {
     case SANDBOX_GC_COPYING_ALL: return true;
     case SANDBOX_GC_INPLACE: return process->policy()->is_untrusted();
     case SANDBOX_GC_INPLACE_ALL: return true;
+    // The proved collector knows format 2's stacks (untrusted programs are
+    // always format 2).
+    case SANDBOX_GC_RUST_INPLACE: return process->policy()->is_untrusted() && process->program()->is_format2();
+    case SANDBOX_GC_RUST_INPLACE_ALL: return process->program()->is_format2();
   }
   return false;
 }
@@ -974,11 +1000,265 @@ void SandboxInPlaceCollector::collect() {
 }
 #endif  // TOIT_FREERTOS
 
+#ifdef TOIT_SANDBOX_RUST_GC
+// --- The proved in-place collector (verified/gc) ----------------------------
+//
+// TOIT_SANDBOX_GC=rust-inplace on hosts, Kconfig TOIT_SANDBOX_RUST_GC on
+// devices (untrusted processes): the algorithm of the prototype above
+// (mark with a fixed stack and rescans, places by the line rule, update,
+// slide, stacks shrunk at their places), proved in Verus and called through
+// one C entry. This class is the C++ side of that entry: it builds the
+// tables the collector reads, and afterwards writes the roots back, acts on
+// the finalizer verdicts and rebuilds the page list. Each table and what
+// the collector assumes of it is verified/gc/TRUSTED.md section 10; the
+// comments below name the clauses (E1-E6) of entry.rs's `entry_ok`.
+
+extern "C" uword toit_gc_collect_inplace(uword* base, uword* ftab, uword nf, uword pw, uint16* ctab, uword ncls,
+                                         uword sw, uword null, uword smin, uword map_cid, uword list_cid,
+                                         uword tomb_cid, uword* mtab, uint32* mbase, uword* ltab, uword* lbase,
+                                         uword* roots, uword nroots, uword* nodes, uword ncb, uword nn,
+                                         uword* tused);
+
+class SandboxRustCollector {
+ public:
+  explicit SandboxRustCollector(TwoSpaceHeap* heap)
+      : program_(heap->program_)
+      , heap_(heap)
+      , space_(heap->new_space()) {}
+
+  ~SandboxRustCollector() { free(block_); }
+
+  void collect();
+
+  uword pages_before() const { return nf_; }
+  uword pages_after() const { return tn_; }
+  uword live_bytes() const { return live_bytes_; }
+
+ private:
+  // Every root slot ObjectHeap::iterate_roots visits, in its order (E2).
+  class RootSlots : public RootCallback {
+   public:
+    Object*** slots = null;  // Null: only count.
+    word count = 0;
+    void do_roots(Object** roots, word length) override {
+      for (word i = 0; i < length; i++) {
+        if (slots != null) slots[count] = &roots[i];
+        count++;
+      }
+    }
+  };
+
+  Program* program_;
+  TwoSpaceHeap* heap_;
+  SemiSpace* space_;
+  void* block_ = null;  // One allocation for all the tables.
+  uword nf_ = 0;
+  uword tn_ = 0;
+  uword live_bytes_ = 0;
+
+#ifndef TOIT_FREERTOS
+  void verify_and_poison(Chunk** chunks, uword* tused);
+#endif
+};
+
+void SandboxRustCollector::collect() {
+  ObjectHeap* roots = heap_->process_heap_;
+  space_->flush();
+  for (auto chunk : space_->chunk_list_) {
+    USE(chunk);
+    nf_++;
+  }
+  if (nf_ == 0) {
+    // No page yet: nothing to collect; one page for the allocation window.
+    Chunk* chunk = ObjectMemory::allocate_chunk(space_, TOIT_PAGE_SIZE);
+    if (chunk == null) FATAL("sandbox Rust GC: no page for the heap");
+    space_->chunk_list_.append(chunk);
+    space_->top_ = chunk->start();
+    space_->limit_ = chunk->end();
+    write_sentinel_at(space_->top_);
+    tn_ = 1;
+    return;
+  }
+  RootSlots counter;
+  roots->iterate_roots(&counter);
+  word nroots = counter.count;
+  word ncb = 0;
+  word nn = roots->rust_gc_node_count(&ncb);
+  // The tables, all of words: pages (chunk, start, mark words, line words,
+  // new top), roots (slot, value), nodes (six words; at least one node's
+  // room, so the pointer is valid), the VM nodes' external memory.
+  uword words = 5 * nf_ + 2 * nroots + 6 * Utils::max<word>(nn, 1) + 2 * (nn - ncb);
+  block_ = malloc(words * WORD_SIZE);
+  if (block_ == null) FATAL("sandbox Rust GC: no memory for the collector's tables (%zu words)", static_cast<size_t>(words));
+  uword* next = static_cast<uword*>(block_);
+  auto take = [&](uword n) { uword* result = next; next += n; return result; };
+  Chunk** chunks = reinterpret_cast<Chunk**>(take(nf_));
+  uword* ftab = take(nf_);
+  uword* mtab = take(nf_);
+  uword* ltab = take(nf_);
+  uword* tused = take(nf_);
+  Object*** slots = reinterpret_cast<Object***>(take(nroots));
+  uword* values = take(nroots);
+  uword* nodes = take(6 * Utils::max<word>(nn, 1));
+  uword* external = take(2 * (nn - ncb));
+
+  // E1, E3: the pages in address order (the collector checks the order:
+  // space::check_ftab), each of TOIT_PAGE_SIZE bytes, with their GC
+  // metadata: the mark words (one bit per heap word) and the line words (one
+  // per 32 heap words) that GcMetadata keeps for every heap page.
+  word count = 0;
+  for (auto chunk : space_->chunk_list_) {
+    if (chunk->size() != static_cast<uword>(TOIT_PAGE_SIZE)) FATAL("sandbox Rust GC: a page of %zu bytes", static_cast<size_t>(chunk->size()));
+    word j = count++;
+    while (j > 0 && chunks[j - 1]->start() > chunk->start()) {
+      chunks[j] = chunks[j - 1];
+      j--;
+    }
+    chunks[j] = chunk;
+  }
+  for (uword i = 0; i < nf_; i++) {
+    uword start = chunks[i]->start();
+    ftab[i] = start;
+    mtab[i] = reinterpret_cast<uword>(GcMetadata::mark_bits_for(start));
+    ltab[i] = reinterpret_cast<uword>(GcMetadata::cumulative_mark_bits_for(start));
+    tused[i] = 0;
+  }
+  // E2: the root slots and their values.
+  RootSlots recorder;
+  recorder.slots = slots;
+  roots->iterate_roots(&recorder);
+  ASSERT(recorder.count == nroots);
+  for (word i = 0; i < nroots; i++) values[i] = reinterpret_cast<uword>(*slots[i]);
+  // E4: the finalizer nodes.
+  roots->rust_gc_fill_nodes(nodes, external);
+
+  word height = program_->global_max_stack_height();
+  uword smin = height >= 0
+      ? static_cast<uword>(2 * height + RESERVED_STACK_FOR_CALLS + Stack::V2_FRAME_WORDS + Stack::V2_STACK_RESERVE)
+      : ~static_cast<uword>(0);
+  uword pw = TOIT_PAGE_SIZE / WORD_SIZE;
+  tn_ = toit_gc_collect_inplace(reinterpret_cast<uword*>(ftab[0]), ftab, nf_, pw,
+                                program_->class_bits.data(), program_->class_bits.length(),
+                                Stack::v2_array_word(), reinterpret_cast<uword>(program_->null_object()), smin,
+                                Smi::value(program_->map_class_id()), Smi::value(program_->list_class_id()),
+                                Smi::value(program_->tombstone_class_id()),
+                                mtab, reinterpret_cast<uint32*>(mtab[0]), ltab, reinterpret_cast<uword*>(ltab[0]),
+                                values, nroots, nodes, ncb, nn, tused);
+  if (tn_ == 0 || tn_ > nf_) FATAL("sandbox Rust GC: the page table was refused (%zu)", static_cast<size_t>(tn_));
+
+  // The results: the roots written back into their slots, the verdicts
+  // acted on (TRUSTED.md section 10, "after the call").
+  for (word i = 0; i < nroots; i++) *slots[i] = reinterpret_cast<Object*>(values[i]);
+  roots->rust_gc_apply_verdicts(nodes, external);
+  uword closed = 0;
+  for (uword i = 0; i < tn_; i++) {
+    if (tused[i] >= pw) FATAL("sandbox Rust GC: page %zu used to its last word", static_cast<size_t>(i));
+    uword top = chunks[i]->start() + (tused[i] << WORD_SHIFT);
+    write_sentinel_at(top);
+    live_bytes_ += tused[i] << WORD_SHIFT;
+    if (i + 1 < tn_) closed += tused[i] << WORD_SHIFT;
+  }
+#ifndef TOIT_FREERTOS
+  verify_and_poison(chunks, tused);
+#endif
+  // The page list: the first tn pages in address order, the others freed.
+  // Every page's mark bits are cleared (the next owner of a freed page finds
+  // them clear; ObjectMemory::allocate_chunk clears them too).
+  while (space_->chunk_list_.remove_first() != null) {}
+  for (uword i = 0; i < nf_; i++) {
+    GcMetadata::clear_mark_bits_for_chunk(chunks[i]);
+    if (i < tn_) {
+      space_->chunk_list_.append(chunks[i]);
+    } else {
+      ObjectMemory::free_chunk(chunks[i]);
+    }
+  }
+  space_->top_ = chunks[tn_ - 1]->start() + (tused[tn_ - 1] << WORD_SHIFT);
+  space_->limit_ = chunks[tn_ - 1]->end();
+  heap_->copying_closed_used_ = closed;
+}
+
+#ifndef TOIT_FREERTOS
+// TOIT_SANDBOX_GC_VERIFY=1: after the collection, every reference the
+// runtime holds into the heap's pages (roots, finalizer nodes, the fields of
+// every object in the kept pages) must be the start of an object below the
+// top of a kept page; then the rest of each kept page and every freed page
+// get the poison word. The object starts are recorded in the mark bits,
+// which the caller clears afterwards.
+class RustGcChecker : public RootCallback {
+ public:
+  RustGcChecker(Chunk** chunks, uword* tused, uword nf, uword tn)
+      : chunks_(chunks), tused_(tused), nf_(nf), tn_(tn) {}
+  void do_roots(Object** roots, word length) override {
+    for (word i = 0; i < length; i++) {
+      Object* value = roots[i];
+      if (!is_heap_object(value)) continue;
+      uword address = reinterpret_cast<uword>(value) - Object::HEAP_TAG;
+      word low = 0;
+      word high = nf_;
+      while (low < high) {
+        word mid = (low + high) >> 1;
+        if (address < chunks_[mid]->start()) {
+          high = mid;
+        } else if (address >= chunks_[mid]->end()) {
+          low = mid + 1;
+        } else {
+          bool ok = static_cast<uword>(mid) < tn_ &&
+                    address < chunks_[mid]->start() + (tused_[mid] << WORD_SHIFT) &&
+                    (*GcMetadata::mark_bits_for(address) & (1u << ((address >> WORD_SHIFT) & 31))) != 0;
+          if (!ok) FATAL("sandbox Rust GC: slot %p holds %p, not an object of the heap", roots + i, value);
+          break;
+        }
+      }
+    }
+  }
+
+ private:
+  Chunk** chunks_;
+  uword* tused_;
+  uword nf_;
+  uword tn_;
+};
+
+void SandboxRustCollector::verify_and_poison(Chunk** chunks, uword* tused) {
+  if (!gc_verify_enabled()) return;
+  for (uword i = 0; i < nf_; i++) GcMetadata::clear_mark_bits_for_chunk(chunks[i]);
+  for (uword i = 0; i < tn_; i++) {
+    uword top = chunks[i]->start() + (tused[i] << WORD_SHIFT);
+    for (uword current = chunks[i]->start(); current < top; ) {
+      *GcMetadata::mark_bits_for(current) |= 1u << ((current >> WORD_SHIFT) & 31);
+      current += HeapObject::from_address(current)->size(program_);
+    }
+  }
+  RustGcChecker checker(chunks, tused, nf_, tn_);
+  heap_->process_heap_->iterate_roots(&checker);
+  heap_->process_heap_->iterate_finalization_roots(&checker);
+  for (uword i = 0; i < tn_; i++) {
+    uword top = chunks[i]->start() + (tused[i] << WORD_SHIFT);
+    for (uword current = chunks[i]->start(); current < top; ) {
+      HeapObject* object = HeapObject::from_address(current);
+      object->roots_do(program_, &checker);
+      current += object->size(program_);
+    }
+  }
+  for (uword i = 0; i < nf_; i++) {
+    uword from = i < tn_ ? chunks[i]->start() + (tused[i] << WORD_SHIFT) + WORD_SIZE : chunks[i]->start();
+    for (uword p = from; p < chunks[i]->end(); p += WORD_SIZE) {
+      *reinterpret_cast<uword*>(p) = static_cast<uword>(0xb1b1b1b1b1b1b1b1ULL);
+    }
+  }
+}
+#endif  // TOIT_FREERTOS
+#endif  // TOIT_SANDBOX_RUST_GC
+
 // --- TwoSpaceHeap's copying mode ----------------------------------------------
 
 void TwoSpaceHeap::enable_copying_gc() {
   ASSERT(old_space_.is_empty());
   copying_ = true;
+#ifdef TOIT_SANDBOX_RUST_GC
+  rust_inplace_ = sandbox_rust_gc_selected();
+#endif
 #ifndef TOIT_FREERTOS
   inplace_ = sandbox_inplace_gc_selected();
   const char* budget = getenv("TOIT_SANDBOX_GC_BUDGET");
@@ -1244,6 +1524,10 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
 #ifndef TOIT_FREERTOS
     stats_->inplace = inplace_;
 #endif
+#ifdef TOIT_SANDBOX_RUST_GC
+    stats_->rust_inplace = rust_inplace_;
+    if (rust_inplace_) stats_->inplace = true;
+#endif
     stats_->note_pages(size() / TOIT_PAGE_SIZE);
     start_us = OS::get_monotonic_time();
     instructions = GcStats::instructions();
@@ -1252,6 +1536,32 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
   if (copying_) {
     malloc_failed_ = false;
     total_bytes_allocated_.fetch_add(new_space_used(), std::memory_order_relaxed);
+#ifdef TOIT_SANDBOX_RUST_GC
+    if (rust_inplace_) {
+#ifndef TOIT_FREERTOS
+      dump_copying_heap("before");
+#endif
+      SandboxRustCollector collector(this);
+      collector.collect();
+#ifndef TOIT_FREERTOS
+      dump_copying_heap("after");
+      if (getenv("TOIT_GC_DUMP") != null) copying_dump_count_++;
+#endif
+      copying_pages_since_gc_ = 0;
+      copying_cut_window();
+      total_bytes_allocated_.fetch_sub(new_space_used(), std::memory_order_relaxed);
+      if (stats) {
+        stats_->record_inplace(collector.pages_before(), collector.pages_after(), collector.live_bytes(), 0, 0, 0);
+        if (Flags::tracegc) {
+          printf("[sandbox rust gc %d: %zu -> %zu pages, live %zu]\n", stats_->pid,
+                 static_cast<size_t>(collector.pages_before()), static_cast<size_t>(collector.pages_after()),
+                 static_cast<size_t>(collector.live_bytes()));
+        }
+      }
+      type = FULL_GC;
+      goto done;
+    }
+#endif
 #ifndef TOIT_FREERTOS
     dump_copying_heap("before");
     if (inplace_) {
@@ -1310,7 +1620,7 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
       stats_->note_pages(size() / TOIT_PAGE_SIZE + 1);
     }
   }
-#ifndef TOIT_FREERTOS
+#if !defined(TOIT_FREERTOS) || defined(TOIT_SANDBOX_RUST_GC)
 done:
 #endif
   if (stats) {
@@ -1332,7 +1642,7 @@ void GcStats::print(TwoSpaceHeap* heap) {
          " gc_instr=%llu max_gc_instr=%llu gc_us=%llu max_gc_us=%llu peak_pages=%zu"
          " max_from_pages=%zu max_to_pages=%zu max_to_over_from=%d to_waste=%llu allocated=%llu full_instr=%llu full_live=%llu full_space=%llu"
          " inplace=%zu live=%llu max_live=%zu moved=%llu rescans=%zu max_mark_depth=%zu max_kept_pages=%zu phase_instr=%llu,%llu,%llu,%llu line_loss=%llu max_line_loss=%zu\n",
-         pid, untrusted ? 1 : 0, inplace ? "inplace" : copying ? "copying" : "generational",
+         pid, untrusted ? 1 : 0, rust_inplace ? "rust-inplace" : inplace ? "inplace" : copying ? "copying" : "generational",
          static_cast<size_t>(collections), static_cast<size_t>(scavenges),
          static_cast<size_t>(full_gcs), static_cast<size_t>(compacting_gcs),
          static_cast<size_t>(copying_gcs),

@@ -115,6 +115,13 @@ if (CONFIG_TOIT_SANDBOX)
 else()
     set(TOIT_SANDBOX OFF CACHE BOOL "" FORCE)
 endif()
+# The proved in-place collector for the heaps of sandboxed processes (Kconfig
+# TOIT_SANDBOX_RUST_GC; verified/CMakeLists.txt).
+if (CONFIG_TOIT_SANDBOX_RUST_GC)
+    set(TOIT_SANDBOX_RUST_GC ON CACHE BOOL "" FORCE)
+else()
+    set(TOIT_SANDBOX_RUST_GC OFF CACHE BOOL "" FORCE)
+endif()
 
 # The bytecode format of the firmware's own programs (the system snapshot
 # and the entry program) and whether the C++ interpreter for format 1 is

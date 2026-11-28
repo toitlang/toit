@@ -71,9 +71,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "toit_gc"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
 name = "toit_rust"
 version = "0.1.0"
 dependencies = [
+ "toit_gc",
  "toit_vmverify",
 ]
 

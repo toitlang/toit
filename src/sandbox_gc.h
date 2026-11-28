@@ -32,6 +32,10 @@
 // TOIT_SANDBOX_GC=inplace (inplace-all) keeps this heap shape but collects
 // without taking pages: mark, compute places, update, slide (a prototype
 // for small devices, hosts only; src/sandbox_gc.cc).
+// TOIT_SANDBOX_GC=rust-inplace (rust-inplace-all: every format-2 process, a
+// test) runs the same algorithm proved in Verus (verified/gc, entry.rs) in
+// a VM built with TOIT_SANDBOX_RUST_GC (CMake, default off); on devices
+// Kconfig TOIT_SANDBOX_RUST_GC selects it for every untrusted process.
 //
 // Statistics: TOIT_GC_STATS=1 prints one GCSTATS line per process heap when
 // it is destroyed (both collectors).
@@ -77,6 +81,7 @@ struct GcStats {
   uint64 to_space_waste = 0;      // Copying: unused bytes at the end of to-space pages.
   // In-place collector (TOIT_SANDBOX_GC=inplace, hosts).
   bool inplace = false;
+  bool rust_inplace = false;     // The proved in-place collector (TOIT_SANDBOX_GC=rust-inplace).
   uword inplace_gcs = 0;
   uint64 live_bytes = 0;          // In place: bytes marked.
   uword max_live_bytes = 0;

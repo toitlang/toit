@@ -1,13 +1,14 @@
 # Trusted base of the proved collector (verified/gc)
 
 Everything the collector's proof relies on without proving it. The
-machine-checked list of escape hatches is `TRUSTED.toml` next to this file,
-enforced by `check.sh --only audit` (counts per file and kind, cross-checked
-with `verus --no-cheating`). The crate is not in
-`verified/tools/trust_audit.toit`'s crate list yet: it is not linked into the
-VM before milestone M5, when it joins that list and `verified/TRUSTED.toml`.
-This file explains the contracts behind the entries and the boundaries that
-are not escape hatches. The list must only shrink.
+machine-checked list of escape hatches is the crate's entries (`crate =
+"gc"`) of `verified/TRUSTED.toml`, enforced by the repository's audit
+(`verified/tools/trust_audit.toit`, `verified/check.sh --only audit`) and by
+`check.sh --only audit` here (counts per file and kind, cross-checked with
+`verus --no-cheating`). The in-place collector is linked into the VM with
+TOIT_SANDBOX_RUST_GC (section 10). This file explains the contracts behind
+the entries and the boundaries that are not escape hatches. The list must
+only shrink.
 
 ## 0. On one page
 
@@ -22,7 +23,8 @@ are not escape hatches. The list must only shrink.
 | The C++ root obligation (section 5) | `sandbox_gc_roots`: the root array and the finalizer nodes are every reference the C++ holds into the process heap | one statement about the C++ runtime (proposed CONTRACTS.toml text); checked empirically by `TOIT_SANDBOX_GC_VERIFY` (from-space checked and poisoned after every collection) |
 | The finalizer pass (section 6) | the C++ acts on the verdicts; `weak_keys_maps`; the null object | the node array is what the C++ lists hold; the C++ unlinks, queues and frees as the verdicts say; weak-map keys are maps; `Ctx::null` is the program's null |
 | The tail bound and stack shrinking (section 7) | `tail::tiled` when `Ctx::tail`; `Ctx::smin`; `stack_copy_equiv` | the C++ gives each from-space page's used words and they are tiled by objects and one-word fillers; `smin` only decides how much a stack shrinks (any value is safe); the core reads a shrunk stack as the same state (the existing CONTRACTS.toml assumption) |
-| Not verified | `nopanic/` (a C entry point: `unsafe` extern calls, `assume_new` for the ghost arguments), `tests/` | measurement and tests only; nothing in the VM |
+| The VM's entry (section 10) | `entry::derive` (`external_body`, 16 `assume_new`): the crate's one derivation point; `toit_gc_collect_inplace` (a plain Rust forwarder, outside `verus!` for `no_mangle`) | the C++ hands over a heap satisfying `entry::entry_ok`, which is `icollect::collect_ip`'s precondition; what the C++ must do before and after the call (`sandbox_gc_roots`, `sandbox_gc_verdicts`, verified/CONTRACTS.toml) |
+| Not verified | `nopanic/` (C entry points for size measurements: `unsafe` extern calls, `assume_new` for the ghost arguments), `tests/` | measurement and tests only; nothing in the VM |
 
 What is checked at run time instead of trusted: the from-space table (word
 aligned, in the address space with room above each page, sorted, disjoint:
@@ -438,3 +440,91 @@ with the in-place state (`inplace::ip_st`) and the in-place pages
 collector's hypotheses about the core's state. The bridge's other
 theorems now need `collected_objs` only (section 3's hypotheses are
 otherwise unchanged).
+
+## 10. The VM's entry (`entry.rs`, TOIT_SANDBOX_RUST_GC)
+
+With the CMake option TOIT_SANDBOX_RUST_GC (hosts; default off; the
+environment then selects it per run: `TOIT_SANDBOX_GC=rust-inplace` for
+untrusted processes, `rust-inplace-all` for every format-2 process, a test)
+or Kconfig TOIT_SANDBOX_RUST_GC (devices; default n, depends on
+TOIT_SANDBOX; then every untrusted process), the heap of an untrusted
+process has the copying mode's shape and every collection of it is one
+call of the C function `toit_gc_collect_inplace` (entry.rs) from
+`SandboxRustCollector::collect` (src/sandbox_gc.cc). Trusted processes keep
+the generational collector. Without the option the crate is not built
+(the VM's Rust library takes it as the optional dependency of its feature
+`sandbox-gc`, verified/vmverify/staticlib).
+
+**The derivation point.** `entry::derive` is the crate's one trusted
+function (`external_body`; its body is 16 `assume_new`, verified/
+TRUSTED.toml). Its postcondition: the contexts' executable fields are the
+C++'s arguments, and `entry::entry_ok` holds, which is `icollect::
+collect_ip`'s precondition word for word (Verus checks that: the verified
+`entry::collect_inplace` calls `collect_ip` with what `derive` returns). Its
+clauses, with the C++ that establishes each (src/sandbox_gc.cc unless
+noted):
+
+- **E1, the heap.** `ctx_ok`, `ftab_ok`, `ctab_ok`, `heap_ok`, `others_ok`,
+  `from_ok` (sections 2 and 9): `ftab` is the heap's pages
+  (`SemiSpace::chunk_list_` after `flush`), sorted by address (insertion
+  sort; `check_ftab` checks it at run time and the call returns 0 with
+  nothing written otherwise, and the glue then stops the VM), each of
+  `TOIT_PAGE_SIZE` bytes (checked, `pw = TOIT_PAGE_SIZE / WORD_SIZE`); the
+  heap is well formed between collections (the C++ heap invariant, as for
+  the copying collector); `ctab` is `program->class_bits`, `sw` is
+  `Stack::v2_array_word()`, `null` the program's null object, `smin` the
+  C++ shrink room, `map_cid`, `list_cid`, `tomb_cid` the program's classes;
+  `base` is the first page's address: the collector forms page addresses
+  from it with `with_addr`, so its provenance stands for every page's (an
+  FFI pointer: the Rust compiler cannot see where it came from);
+- **E2, the roots.** `roots_in`, `rv.len() == rlen`: the root array is
+  the values of every slot `ObjectHeap::iterate_roots` visits, in its order
+  (task, globals, external roots, object notifiers): the assumption
+  **`sandbox_gc_roots`** (verified/CONTRACTS.toml; section 5 has the
+  argument);
+- **E3, the side tables and exclusivity.** `mctx_ok`, `mtab_ok`, `mperm`,
+  `lctx_ok`, `ltab_ok`, `lshape` (section 8): `mtab[i] = GcMetadata::
+  mark_bits_for(page i)`, `ltab[i] = GcMetadata::cumulative_mark_bits_for
+  (page i)`, `mbase`/`lbase` the first of them (their provenance); the
+  metadata covers every heap page from boot (section 8, device coverage;
+  on hosts `GcMetadata::in_metadata_range`); the permissions being
+  distinct says these words are distinct from each other and from the
+  heap, root, node and table words. **Exclusivity**: for the duration of
+  the call nothing else reads or writes the pages, the root slots, the
+  nodes, the tables or these metadata words: the collection runs inside
+  `TwoSpaceHeap::collect` under the heap's lock with the process not
+  running, and collections of other heaps on the other core touch only
+  their own chunks' metadata (section 8, including the `is_grey`
+  analysis);
+- **E4, the finalizer nodes.** `keys_ok`, `map_cid != list_cid`, the kinds,
+  `slot_ok` of keys and lambdas, `nodes_mem`, `node_in` (sections 6 and 9):
+  the node array is `ObjectHeap::rust_gc_fill_nodes` (src/heap.cc): six
+  words per node of the three lists (kind, key, lambda, verdict word
+  KEEP, two zero words), the registered callback finalizers, then the queue,
+  then the VM finalizers, `ncb` the first two lists' length; completeness
+  is part of `sandbox_gc_roots`;
+- **E5, the new tops.** `nf >= 1` (a heap without pages is not collected:
+  the glue gives it its first page), the `tused` table (`nf` words).
+
+**What the C++ does with the results**, the assumption
+**`sandbox_gc_verdicts`** (verified/CONTRACTS.toml): it writes every root
+value back into its slot; acts on each node's verdict
+(`ObjectHeap::rust_gc_apply_verdicts`: KEEP writes key and lambda back,
+QUEUE also moves a registered node to the end of the queue, DELETE unlinks
+and deletes, FREE frees the key's external block with the address and
+size read before the call, since the collection overwrites the dead key,
+then deletes; any other value stops the VM); keeps the first `tn` pages in
+table order, writes a sentinel at each one's new top (checked to be below
+the page's last word), sets the allocation top and the closed pages'
+byte count, clears every page's mark bits and frees the other chunks.
+
+**Checked at run time** (hosts, `TOIT_SANDBOX_GC_VERIFY=1`): after every
+collection every reference slot of the runtime (roots, finalizer nodes)
+and of every object of the kept pages must be the start of an object
+below its page's new top (the starts recorded in the mark bits), and the
+rest of every page is then overwritten with a poison word.
+
+**Memory**: the glue's tables are one `malloc` per collection of `5 nf + 2
+nroots + 6 max(nn, 1) + 2 nvm` words (a 64 kB heap of 4 kB pages: 80 words, plus
+two per root, the globals included, and eight per finalizer node); if it fails the VM stops (a device run
+must confirm the headroom, or the tables move to a preallocated buffer).

@@ -19,8 +19,10 @@
 #            core crates imported from their exported metadata; they are
 #            verified by verified/check.sh, here only exported).
 #   verus32  The same with 32-bit words (i686, verified/tools/verus_target.sh).
-#   audit    The escape hatches of src/ against TRUSTED.toml (counts per file
-#            and kind; unlisted or changed counts fail), cross-checked with
+#   audit    The escape hatches of src/ against the crate's entries in
+#            verified/TRUSTED.toml (counts per file and kind; unlisted or
+#            changed counts fail; verified/tools/trust_audit.toit checks the
+#            same entries with the repository's audit), cross-checked with
 #            `verus --no-cheating`: every location it rejects must be listed.
 #   test     cargo test, 64-bit and i686.
 #   nopanic  The collector behind a C entry (nopanic/) linked for riscv32imac
@@ -134,24 +136,27 @@ if want audit; then
   for f in "$HERE"/src/*.rs; do
     rel="src/$(basename "$f")"
     code="$(sed -e 's://.*$::' "$f")"
-    for pat in 'external_body:external_body' 'external_fn_specification:external_fn_specification' \
-               'assume_specification:assume_specification' 'verifier::external\b:external' \
-               '\bassume\(:assume' '\badmit\(:admit' 'assume_new:assume_new' '\bunsafe\b:unsafe' \
-               'global size_of:global_layout' 'verifier::truncate:truncate' 'inline_air:inline_air' \
-               'assume_termination:assume_termination' 'exec_allows_no_decreases_clause:no_decreases'; do
-      re="${pat%%:*}"; kind="${pat##*:}"
-      n=$(grep -cE "$re" <<< "$code" || true)
+    # PATTERN@KIND; occurrences, not lines.
+    for pat in 'external_body@external_body' 'external_fn_specification@external_fn_specification' \
+               'assume_specification@assume_specification' 'verifier::external\b@external' \
+               '\bassume\(@assume' '\badmit\(@admit' 'assume_new@assume_new' '\bunsafe\b@unsafe' \
+               'global size_of@global_layout' 'verifier::truncate@truncate' 'inline_air@inline_air' \
+               'assume_termination@assume_termination' 'exec_allows_no_decreases_clause@no_decreases'; do
+      re="${pat%@*}"; kind="${pat##*@}"
+      n=$(grep -oE "$re" <<< "$code" | wc -l)
       if [ "$n" -gt 0 ]; then echo "$rel $kind $n" >> "$found"; fi
     done
   done
   listed="$BUILD/listed.txt"
-  awk -F' = ' '/^file/ {gsub(/"/, "", $2); f=$2} /^kind/ {gsub(/"/, "", $2); k=$2} /^count/ {print f, k, $2}' \
-    "$HERE/TRUSTED.toml" > "$listed"
+  # The crate's entries of the kinds scanned above.
+  awk -F' = ' '/^crate/ {gsub(/"/, "", $2); c=$2} /^file/ {gsub(/"/, "", $2); f=$2} /^kind/ {gsub(/"/, "", $2); k=$2}
+       /^count/ {if (c == "gc" && k != "plain_rust_item") print f, k, $2}' \
+    "$REPO/verified/TRUSTED.toml" > "$listed"
   if diff <(sort "$found") <(sort "$listed") > "$BUILD/hatches.diff"; then
-    echo "escape hatches match TRUSTED.toml ($(wc -l < "$found") entries)"
+    echo "escape hatches match verified/TRUSTED.toml ($(wc -l < "$found") entries)"
   else
     cat "$BUILD/hatches.diff"
-    fail "escape hatches differ from TRUSTED.toml (< found, > listed)"
+    fail "escape hatches differ from verified/TRUSTED.toml (< found, > listed)"
   fi
   # Verus' own detector: each rejected location must be a listed file.
   D64="$REPO/build/gcdeps/$HASH/w64"

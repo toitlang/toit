@@ -396,6 +396,20 @@ menu "Toit"
             "Firmware without sandboxes"); select it only for devices that
             run third-party code.
 
+    config TOIT_SANDBOX_RUST_GC
+        bool "Proved in-place collector for sandboxed heaps (experimental)"
+        default n
+        depends on TOIT_SANDBOX
+        help
+            Collects the heaps of sandboxed (untrusted) processes with the
+            Verus-proved in-place collector (verified/gc): mark, compute
+            places, update, slide, within the heap's own pages, with the
+            VM's GC metadata as side tables, so a collection needs no free
+            page. The heap has the copying mode's shape (one space of
+            pages, bump allocation). Trusted processes keep the
+            generational collector. About 5 KB of flash; no IRAM.
+            Not yet run on a device (verified/gc/TRUSTED.md, section 10).
+
     config TOIT_VERIFIED_CORE_OPT_LEVEL
         string "Rust opt-level of the verified core (3, s or z)"
         default "s" if IDF_TARGET_ARCH_XTENSA

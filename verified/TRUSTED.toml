@@ -1049,6 +1049,38 @@ count = 1
 justification = "core::hint::unreachable_unchecked in a function whose precondition is false (never executed if the callers' proofs are sound)."
 
 [[trusted]]
+crate = "gc"
+file = "src/entry.rs"
+item = "derive"
+kind = "assume_new"
+count = 16
+justification = "The ghost state of derive's postcondition: the contexts' ghost fields (page starts, class bits, null id, mark and line word addresses), the heap description, the root and node values, and the permissions of the pages, the tables, the mark and line words, the node and new-top words (gc/TRUSTED.md section 10)."
+
+[[trusted]]
+crate = "gc"
+file = "src/entry.rs"
+item = "derive"
+kind = "external_body"
+count = 1
+justification = "TRUSTED derivation point of the in-place collector (gc/TRUSTED.md section 10), the crate's only one: the C++ caller (SandboxRustCollector, src/sandbox_gc.cc; Kconfig/CMake TOIT_SANDBOX_RUST_GC) hands over a heap satisfying entry::entry_ok, which is icollect::collect_ip's precondition: E1 the heap well formed (heap_ok, from_ok, the pages in address order), E2 the roots complete (sandbox_gc_roots), E3 each page's mark and line words (GcMetadata) and exclusive access to everything described for the call, E4 the finalizer nodes complete with their kinds, E5 the new-top table; the contexts' executable fields are the arguments (postcondition). What the C++ does with the results is the assumption sandbox_gc_verdicts (CONTRACTS.toml)."
+
+[[trusted]]
+crate = "gc"
+file = "src/entry.rs"
+item = "toit_gc_collect_inplace"
+kind = "plain_rust_item"
+count = 1
+justification = "The C entry, outside verus! because Verus does not take no_mangle: forwards its arguments unchanged to the verified entry::collect_inplace."
+
+[[trusted]]
+crate = "gc"
+file = "src/lib.rs"
+item = "size_of"
+kind = "global_layout"
+count = 2
+justification = "usize is the target's word: 8 bytes for target_pointer_width 64, 4 for 32 (one declaration each, as verified/core/src/abs.rs); Verus checks each with a compile-time assertion for the target it verifies for, and gc/check.sh verifies both widths."
+
+[[trusted]]
 crate = "spec"
 file = "src/bin/toit_spec_mutate.rs"
 item = "*"

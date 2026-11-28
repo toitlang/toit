@@ -139,6 +139,8 @@ pub proof fn lemma_naddr_distinct(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>
 }
 
 /// The in-place result satisfies the copying collector's object statement.
+/// In a Z3 instance of its own: its proof depends on the context otherwise.
+#[verifier::spinoff_prover]
 pub proof fn lemma_ip_objs(c: Ctx, m: MCtx, l: LCtx, h: H, mk: Mk, lw: Map<(int, int), PointsTo<usize>>, pl: Map<int, (int, int)>,
                            rv: Seq<AVal>, rvp: Seq<AVal>, fp: Map<(int, int), PointsTo<usize>>, rp: Map<int, PointsTo<usize>>,
                            rptr: *mut usize, tused: *mut usize, tup: Map<int, PointsTo<usize>>, tn: int)

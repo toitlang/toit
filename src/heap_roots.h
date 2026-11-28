@@ -35,6 +35,9 @@ class FinalizerNode : public FinalizerNodeFifo::Element {
   virtual ~FinalizerNode();
 
   HeapObject* key() const { return key_; }
+  // The proved collector of sandboxed heaps writes the moved key back
+  // (ObjectHeap::rust_gc_apply_verdicts).
+  void set_key(HeapObject* key) { key_ = key; }
 
   // Called at the end of compaction and at other times where all pointers
   // should be visited with no weakness/finalization processing.
@@ -55,6 +58,7 @@ class CallableFinalizerNode : public FinalizerNode {
     : FinalizerNode(key, heap), lambda_(lambda) {}
 
   Object* lambda() const { return lambda_; }
+  void set_lambda(Object* lambda) { lambda_ = lambda; }
 
   virtual bool keep_after_callback() const = 0;
 
@@ -101,6 +105,13 @@ class VmFinalizerNode : public FinalizerNode {
     if (key_->has_active_finalizer()) free_external_memory();
   }
   virtual bool weak_processing(bool in_closure_queue, RootCallback* visitor, LivenessOracle* oracle);
+
+  // The external memory a key owns (null if none or a mapped file) and its
+  // accounted size; and freeing it. The proved collector of sandboxed heaps
+  // reads them before the collection overwrites dead keys
+  // (ObjectHeap::rust_gc_fill_nodes).
+  static void external_memory(HeapObject* key, uint8** memory, word* accounting_size);
+  void free_external_memory(uint8* memory, word accounting_size);
 
  private:
   void free_external_memory();
