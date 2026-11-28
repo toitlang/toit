@@ -113,7 +113,7 @@ class Profile:
 
   static SMALL ::= Profile --name="small"
       --max-connections=2
-      --chunk-size=2048
+      --chunk-size=1024
       --read-buffers=1
       --min-free=20 * 1024
       --idle-close-ms=30_000

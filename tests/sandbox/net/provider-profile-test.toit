@@ -9,7 +9,7 @@ The provider's profiles (the small one for devices like a classic ESP32,
   normal above, or as configured; settings change single values and are
   checked;
 - the small profile allows 2 connections in total, whatever the policy,
-  and hands out chunks of at most 2 KB, the data intact;
+  and hands out chunks of at most 1 KB, the data intact;
 - a new connection is refused (NETWORK_QUOTA_EXCEEDED) while the system
   has less free memory than the profile's minimum, in both profiles (the
   provider here sees a fake free-memory figure).
@@ -43,14 +43,14 @@ main args:
       first := network.tcp-connect "127.0.0.1" port
       second := network.tcp-connect "127.0.0.1" port
       expect-equals "NETWORK_QUOTA_EXCEEDED" (catch: network.tcp-connect "127.0.0.1" port)
-      // Chunks of at most 2 KB, the data intact.
+      // Chunks of at most 1 KB, the data intact.
       data := pattern 20_000
       task:: first.out.write data
       received := []
       size := 0
       while size < data.size:
         chunk := first.in.read
-        expect chunk.size <= 2048
+        expect chunk.size <= 1024
         received.add chunk
         size += chunk.size
       all := ByteArray size
@@ -79,7 +79,7 @@ main args:
     expect-equals "normal" (Profile.select "normal" --free=0).name
     expect-equals "INVALID_ARGUMENT" (catch: Profile.select "tiny" --free=0)
     expect-equals 2 Profile.SMALL.max-connections
-    expect Profile.SMALL.chunk-size <= 2048
+    expect-equals 1024 Profile.SMALL.chunk-size
     expect-equals 1 Profile.SMALL.read-buffers
     expect-equals 8 Profile.NORMAL.max-connections
     expect-equals CHUNK-SIZE Profile.NORMAL.chunk-size

@@ -50,7 +50,7 @@ Sandboxes then use it when they may use its services:
   uuids, `SandboxSocketService.SELECTOR` and `SandboxHttpService.SELECTOR`).
 
 The provider's own bounds come from a profile (see `Profile` in core.toit):
-  "small" (2 connections in total, 2 KB chunks, one read buffer per
+  "small" (2 connections in total, 1 KB chunks, one read buffer per
   connection, new connections refused below 20 KB of free system memory,
   the network opened before the services are offered) on devices with less
   than 192 KB free at its start, such as a classic ESP32; "normal" (8
