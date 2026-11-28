@@ -164,7 +164,7 @@ pub open spec fn running_stack(s: State2) -> int {
 pub open spec fn saved(s: State2) -> State2 {
     let sid = running_stack(s);
     State2 {
-        heap: s.heap.update(sid, HeapObj { body: Body::Stack2(s.stack, s.frames, s.tries, s.fins, s.bci), ..s.heap[sid] }),
+        heap: s.heap.update(sid, HeapObj { body: Body::Stack2(s.stack, s.frames, s.bci), ..s.heap[sid] }),
         ..s
     }
 }
@@ -243,7 +243,7 @@ pub proof fn lemma_roots_core_live(ap: Program2, cb: Seq<u16>, s: State2,
     assert(val_live(h, st, obj(h, t).words[k0]));
     assert(live(h, st, sid));
     // The stack's values: reference slots of the stack object.
-    assert(sh[sid].body == Body::Stack2(s.stack, s.frames, s.tries, s.fins, s.bci));
+    assert(sh[sid].body == Body::Stack2(s.stack, s.frames, s.bci));
     assert(obj_rep(sh[sid], h.objs[sid], cb, sh.len() as int));
     assert forall|j: int| 0 <= j < s.stack.len() && (#[trigger] s.stack[j]) is Obj implies val_live(h, st, aval(s.stack[j])) by {
         assert(obj_vals(sh[sid])[j] == s.stack[j]);
@@ -523,6 +523,9 @@ pub open spec fn aval(v: Value) -> AVal {
         Value::Obj(id) => AVal::Ref(id as int),
         Value::Smi(i) => AVal::Raw(toit_verified_core::abs::smi_word(i)),
         Value::BlockRef(f, s) => AVal::Raw(toit_verified_core::abs::block_word(f, s)),
+        // Format 3: a pending unwinding's two token words (smis on the object stack).
+        Value::Token(false, d, _, _) => AVal::Raw(toit_verified_core::abs::token_a(d)),
+        Value::Token(true, d, _, _) => AVal::Raw(toit_verified_core::abs::token_b(d)),
         _ => AVal::Raw(0),
     }
 }
@@ -550,7 +553,7 @@ pub open spec fn obj_struct(o: HeapObj, a: AObj, cb: Seq<u16>) -> bool {
             #[trigger] a.words[1 + j] == AVal::Raw(toit_verified_core::view::value_word(toit_verified_core::view::value64(o), j)),
         Body::Stack(w, _) => forall|j: int| 0 <= j < w.len() && (#[trigger] w[j]) is Obj ==>
             exists|k: int| is_ref(a, k) && #[trigger] a.words[k] == AVal::Ref(w[j]->Obj_0 as int),
-        Body::Stack2(w, _, _, _, _) => forall|j: int| 0 <= j < w.len() && (#[trigger] w[j]) is Obj ==>
+        Body::Stack2(w, _, _) => forall|j: int| 0 <= j < w.len() && (#[trigger] w[j]) is Obj ==>
             exists|k: int| is_ref(a, k) && #[trigger] a.words[k] == AVal::Ref(w[j]->Obj_0 as int),
         _ => true,
     }
@@ -619,6 +622,10 @@ pub proof fn lemma_struct_words(o: HeapObj, a: AObj, cb: Seq<u16>, n: int, z: Se
             Body::Array(e) => {
                 assert(a.words[2 + j] == aval(e[j]));
                 assert(is_ref(a, 2 + j));
+            },
+            Body::Stack2(w, _, _) => {
+                assert(obj_vals(o) == w);
+                assert(w[j] is Obj);
             },
             _ => {},
         }
@@ -735,7 +742,7 @@ pub proof fn lemma_struct_cleared(o: HeapObj, a: AObj, cb: Seq<u16>)
                 assert(is_ref(a2, k) && a2.words[k] == a.words[k]);
             }
         },
-        Body::Stack2(w, _, _, _, _) => {
+        Body::Stack2(w, _, _) => {
             assert forall|j: int| 0 <= j < w.len() && (#[trigger] w[j]) is Obj implies
                 exists|k: int| is_ref(a2, k) && #[trigger] a2.words[k] == AVal::Ref(w[j]->Obj_0 as int) by {
                 let k = choose|k: int| is_ref(a, k) && #[trigger] a.words[k] == AVal::Ref(w[j]->Obj_0 as int);
@@ -1283,6 +1290,9 @@ pub proof fn lemma_fin_rep_w(ap: Program2, cb: Seq<u16>, s: State2, c: Ctx, h: H
                 if obj(hs, y) != obj(h, y) {
                     let m3 = choose|m3: int| 0 <= m3 < ncb && (#[trigger] nodes2[m3]).hid && nodes[m3].key == AVal::Ref(y);
                     assert(obj(hs, y) == hidden(obj(h, y)));
+                    assert(weak_map(c, obj(h, y)));
+                    lemma_from_obj(c, h, y);
+                    assert(obj(h, y).words.len() >= 5);
                     assert(hidden(obj(h, y)).words[0] == obj(h, y).words[0]);
                 }
             }
