@@ -51,6 +51,7 @@ Sandboxes then use it when they may use its services:
 */
 
 import encoding.json
+import encoding.tison
 import system.assets
 
 import .provider
@@ -67,6 +68,11 @@ main arguments:
 asset-network_ -> any:
   catch:
     value := assets.decode.get "network"
-    if value is ByteArray: return json.decode value
-    return value
+    if value is not ByteArray: return value
+    // `toit tool assets add --format=tison` (the documented install) stores
+    // TISON; a JSON file added with `--format=binary` stores the JSON text.
+    tison-value := null
+    exception := catch: tison-value = tison.decode value
+    if not exception: return tison-value
+    return json.decode value
   return null
