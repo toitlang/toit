@@ -187,7 +187,11 @@ each, cacheable) it also runs the differential compile for #139, ignoring
 commuted `add` operands. Tested both ways: clean on the tree at opt 3 and
 z; with three probe functions added temporarily (low byte of a static's
 address, an align-64 local, a 9-argument call with `u16`s) it reports
-all of them.
+all of them. Since 2026-11-28 it runs in the gate (`verified/check.sh` section
+`xtensa-codegen`: `--firmware`, every default configuration of both
+chips, with the toolchain pinned and an IR rule for #139), after a
+self-test of every rule against the bugs' reproductions
+(`verified/vmverify/tests/xtensa-codegen/`).
 
 **The combination.** Today's fork with our current flags (core opt 3 or z,
 `toit_spec` z, panic=abort, `codegen-units = 1`, no frame pointers) plus

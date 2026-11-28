@@ -108,7 +108,10 @@ accepts any release, for trying another build):
 
 `-DTOIT_XTENSA_RUST_TOOLCHAIN=esp -DTOIT_XTENSA_RUST_RELEASE=` builds with
 the esp-rs release instead. `verified/vmverify/tests/xtensa_codegen_check.sh`
-(`XTENSA_RUST_TOOLCHAIN`) and `device_size.sh` use `toit-esp` too.
+(`XTENSA_RUST_TOOLCHAIN`) and `device_size.sh` use `toit-esp` too; the
+check runs in the gate (`verified/check.sh` section `xtensa-codegen`, every
+default firmware configuration of both chips) and refuses a toolchain that
+does not report the pinned release.
 
 ## Validation of toit-esp-1.99.0.0-1
 
@@ -232,8 +235,8 @@ Open upstream reports that our patches do not address, and our exposure:
 Espressif closed #141, #143 and #144 (crashes, global_asm parsing) in
 November 2026 and #142 on 2026-11-25; no fix is in a public release yet.
 Our patch for #142 stays until one is. Unknown bugs remain the main risk
-of a single-maintainer backend; `xtensa_codegen_check.sh` (passes at opt
-s and 3 with `+toit-esp`) and the QEMU checks above guard against new
+of a single-maintainer backend; `xtensa_codegen_check.sh` (in the gate since 2026-11-28, on the
+firmware's configurations) and the QEMU checks above guard against new
 exposure to the known ones.
 
 ## Updating to a newer upstream release
