@@ -262,7 +262,7 @@ pub proof fn lemma_bridge(ap: Program2, cb: Seq<u16>, s1: State2, n0: int,
                           c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>, ttab: *mut usize, tused: *mut usize, w: Window)
     requires
         heap_ok(c, h),
-        collected(c, h, st, rptr, rv, rvp, ttab, tused, w),
+        collected_objs(c, h, st, rptr, rv, rvp, w.pages as int),
         rep(s1.heap, h, cb),
         heap_model_ok(s1.heap, h.addr, cb),
         0 <= n0 <= s1.heap.len(),
@@ -354,7 +354,7 @@ pub proof fn lemma_spec_collection(ap: Program2, cb: Seq<u16>, s: State2, n0: in
                                    w: Window)
     requires
         heap_ok(c, h),
-        collected(c, h, st, rptr, rv, rvp, ttab, tused, w),
+        collected_objs(c, h, st, rptr, rv, rvp, w.pages as int),
         rep(s.heap, h, cb),
         heap_model_ok(s.heap, h.addr, cb),
         0 <= n0 <= s.heap.len(),
@@ -398,7 +398,7 @@ pub proof fn lemma_spec_collection_core(ap: Program2, cb: Seq<u16>, s: State2, n
                                         w: Window)
     requires
         heap_ok(c, h),
-        collected(c, h, st, rptr, rv, rvp, ttab, tused, w),
+        collected_objs(c, h, st, rptr, rv, rvp, w.pages as int),
         toit_spec::v2::sound::running_ok(ap, s),
         roots_core(s, rv),
         rep(saved(s).heap, h, cb),
@@ -861,7 +861,7 @@ pub proof fn lemma_spec_collection_fin(ap: Program2, cb: Seq<u16>, s: State2, n0
                                        ttab: *mut usize, tused: *mut usize, w: Window)
     requires
         heap_ok(c, h), heap_ok(c, hf),
-        collected(c, hf, st, rptr, rv, fin_roots(rv, nodes), ttab, tused, w),
+        collected_objs(c, hf, st, rptr, rv, fin_roots(rv, nodes), w.pages as int),
         fin_done(c, h, hf, st, rv, nodes, nm, ncb, nn, main),
         h.objs.len() == s.heap.len(),
         forall|i: int| 0 <= i < s.heap.len() ==> #[trigger] obj_struct(s.heap[i], h.objs[i], cb),
@@ -919,7 +919,7 @@ pub proof fn lemma_spec_collection_core_fin(ap: Program2, cb: Seq<u16>, s: State
                                             ttab: *mut usize, tused: *mut usize, w: Window)
     requires
         heap_ok(c, h), heap_ok(c, hf),
-        collected(c, hf, st, rptr, rv, fin_roots(rv, nodes), ttab, tused, w),
+        collected_objs(c, hf, st, rptr, rv, fin_roots(rv, nodes), w.pages as int),
         fin_done(c, h, hf, st, rv, nodes, nm, ncb, nn, main),
         toit_spec::v2::sound::running_ok(ap, s),
         roots_core(s, rv),
@@ -1329,7 +1329,7 @@ pub proof fn lemma_spec_collection_core_w(ap: Program2, cb: Seq<u16>, s: State2,
     requires
         heap_ok(c, h), heap_ok(c, hs), heap_ok(c, hw), heap_ok(c, hf),
         hide_ok(c, h, hs, nodes, nodes2, ncb), weak_ok(c, hs, hw, nodes2, nodesw, ncb),
-        collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), ttab, tused, w),
+        collected_objs(c, hf, st, rptr, rv, fin_roots(rv, nodesw), w.pages as int),
         fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main),
         nodesw.len() == nodes.len(),
         forall|m: int| 0 <= m < nodes.len() ==> (#[trigger] nodesw[m]).key == nodes[m].key && nodesw[m].kind == nodes[m].kind,
