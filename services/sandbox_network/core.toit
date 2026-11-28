@@ -115,7 +115,7 @@ class Profile:
       --max-connections=2
       --chunk-size=2048
       --read-buffers=1
-      --min-free=32 * 1024
+      --min-free=20 * 1024
       --idle-close-ms=30_000
       --heap=0
       --open-first=true
@@ -378,7 +378,7 @@ class SandboxNetworkCore:
     connections.
   */
   stats -> List:
-    heap := system.process-stats
+    heap := system.process-stats --gc
     return roots.stats + [
       network-opens,
       network-closes,

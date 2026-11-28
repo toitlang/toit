@@ -27,13 +27,13 @@ LOW-MEMORY-ROLE ::= "low-memory-provider"
 main args:
   if args is Map and args["role"] == LOW-MEMORY-ROLE:
     // The start and the first connection see plenty of free memory, later
-    // connections 20 KB.
+    // connections 10 KB.
     calls := 0
     run-sandbox-network --network=args["network"] --profile=args["profile"]
         --settings=args["settings"]
         --free-memory=::
           calls++
-          calls <= 2 ? 1 << 20 : 20 * 1024
+          calls <= 2 ? 1 << 20 : 10 * 1024
     return
   run-test args --roles={
     "two": :: | arguments/Map |
