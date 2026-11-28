@@ -1256,3 +1256,164 @@ fn mark_stack_overflow() {
         run_mark(&mut arena, &h);
     }
 }
+
+// ---------------------------------------------------------------------------
+// The update and the slide of the in-place collector (src/update.rs,
+// src/slide.rs), with the placement computed here (the C++ prototype's
+// rule: next fit in page order, a line's objects in one page).
+
+/// Marks (proved), places (here), updates and slides; checks every
+/// reachable object's words at its destination under the new addresses,
+/// the roots, the tops and the sentinels.
+fn run_inplace(arena: &mut Arena, h: &Heap) {
+    use toit_gc::mark::{mark, MCtx};
+    use toit_gc::dest::LCtx;
+    use toit_gc::update::{update_heap, update_roots};
+    use toit_gc::slide::slide;
+    let pw = arena.pw;
+    let nf = h.fpages.len();
+    assert!(pw % 32 == 0 && nf >= 1);
+    let mut cb = class_table();
+    let mut ftab = h.fpages.clone();
+    let mut rootw: Vec<usize> = h.roots.iter().map(|v| enc(h, v)).collect();
+    let mut fused = vec![0usize; nf];
+    let mw = pw / 32;
+    let mut bits = vec![0u32; nf * mw];
+    let mbase = bits.as_mut_ptr();
+    let mut mtab: Vec<usize> = (0..nf).map(|i| mbase as usize + i * mw * 4).collect();
+    let mut lines = vec![0usize; nf * mw];
+    let lbase = lines.as_mut_ptr();
+    let mut ltab: Vec<usize> = (0..nf).map(|i| lbase as usize + i * mw * W).collect();
+    let mut tused = vec![0x55usize; nf];
+    let c = Ctx { base: arena.base(), ftab: ftab.as_mut_ptr(), nf, pw, ctab: cb.as_mut_ptr(), ncls: cb.len(), sw: h.sw,
+                  null: NULL, nullid: Ghost::assume_new(), fused: fused.as_mut_ptr(), tail: false, smin: usize::MAX,
+                  map_cid: CLS_MAP, list_cid: CLS_LIST, tomb_cid: CLS_TOMB, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
+    let m = MCtx { mtab: mtab.as_mut_ptr(), mbase, mss: Ghost::assume_new() };
+    let _ = mark(&c, &m, rootw.as_mut_ptr(), rootw.len(), Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(),
+                 Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
+    // The placement.
+    let live = reachable(h);
+    let loc = |i: usize| -> (usize, usize) {
+        let a = h.addr[i] - 1;
+        let p = h.fpages.iter().position(|s| a >= *s && a < *s + pw * W).unwrap();
+        (p, (a - h.fpages[p]) / W)
+    };
+    let mut order: Vec<usize> = live.iter().copied().collect();
+    order.sort_by_key(|i| loc(*i));
+    let mut dest: HashMap<usize, (usize, usize)> = HashMap::new();
+    let (mut cp, mut cur) = (0usize, 0usize);
+    let mut line = (usize::MAX, usize::MAX);
+    let mut line_start = (0usize, 0usize);
+    let mut in_line: Vec<usize> = vec![];
+    for &i in &order {
+        let (p, k) = loc(i);
+        let sz = h.objs[i].words.len();
+        if (p, k / 32) != line {
+            line = (p, k / 32);
+            line_start = (cp, cur);
+            in_line.clear();
+        }
+        if cur + sz > pw - 1 {
+            let moved = cur - line_start.1;
+            cp += 1;
+            cur = moved;
+            for &i2 in &in_line {
+                let (_, o) = dest[&i2];
+                dest.insert(i2, (cp, o - line_start.1));
+            }
+            line_start = (cp, 0);
+        }
+        assert!(cp < nf, "placement past the heap");
+        dest.insert(i, (cp, cur));
+        in_line.push(i);
+        cur += sz;
+    }
+    for &i in &order {
+        let (p, k) = loc(i);
+        for t in 0..h.objs[i].words.len() {
+            bits[p * mw + (k + t) / 32] |= 1 << ((k + t) % 32);
+        }
+    }
+    for &i in &order {
+        let (p, k) = loc(i);
+        let (dp, doff) = dest[&i];
+        let below = (bits[p * mw + k / 32] & ((1u32 << (k % 32)) - 1)).count_ones() as usize;
+        lines[p * mw + k / 32] = h.fpages[dp] + doff * W - below * W;
+    }
+    let newaddr = |i: usize| -> usize {
+        if let Some((dp, doff)) = dest.get(&i) { h.fpages[*dp] + doff * W + 1 } else { h.addr[i] }
+    };
+    let l = LCtx { ltab: ltab.as_mut_ptr(), lbase, lss: Ghost::assume_new() };
+    update_heap(&c, &m, &l, Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(),
+                Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+                Tracked::assume_new());
+    update_roots(&c, &m, &l, rootw.as_mut_ptr(), rootw.len(), Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(),
+                 Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+                 Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
+    let tn = slide(&c, &m, &l, tused.as_mut_ptr(), Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(),
+                   Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+                   Tracked::assume_new(), Tracked::assume_new());
+    // The objects at their destinations.
+    let want_tn = order.iter().map(|i| dest[i].0 + 1).max().unwrap_or(1);
+    assert_eq!(tn, want_tn, "pages in use");
+    for &i in &order {
+        let (dp, doff) = dest[&i];
+        let o = &h.objs[i];
+        for (t, v) in o.words.iter().enumerate() {
+            let want = match v { V::Ref(x) => newaddr(*x), V::Smi(w) | V::Raw(w) => *w };
+            let got = arena.read(h.fpages[dp] + (doff + t) * W);
+            assert_eq!(got, want, "object {} word {}", i, t);
+        }
+        assert!(doff + o.words.len() <= tused[dp], "top of page {}", dp);
+    }
+    for (r, v) in h.roots.iter().enumerate() {
+        let want = match v { V::Ref(x) => newaddr(*x), V::Smi(w) | V::Raw(w) => *w };
+        assert_eq!(rootw[r], want, "root {}", r);
+    }
+    for p in 0..tn {
+        assert!(tused[p] <= pw - 1);
+        assert_eq!(arena.read(h.fpages[p] + tused[p] * W), 0, "sentinel of page {}", p);
+    }
+}
+
+#[test]
+fn inplace_random_graphs() {
+    for seed in 1..500u64 {
+        let mut rng = Rng(seed * 0x2545_f491_4f6c_dd1d + 5);
+        let sw = if rng.below(2) == 0 { 10 } else { 14 };
+        let pw = [32, 64, 128][rng.below(3)];
+        let n = 2 + rng.below(150);
+        let nprog = 1 + rng.below(n.min(8) - 0).min(n - 1);
+        let nroots = rng.below(12);
+        let maxw = 3 + rng.below(pw - 4);
+        let (objs, roots) = random_heap(&mut rng, n, nprog, nroots, maxw, sw);
+        if objs.len() == nprog { continue; }
+        let mut arena = Arena::new(1200, pw);
+        let h = build(&mut arena, objs, nprog, roots, sw, &mut rng, seed % 2 == 0);
+        if h.fpages.is_empty() { continue; }
+        run_inplace(&mut arena, &h);
+    }
+}
+
+#[test]
+fn inplace_wide() {
+    for (width, depth) in [(70usize, 1usize), (200, 2), (65, 5)] {
+        let mut objs = vec![oddball()];
+        let first = 2;
+        let mut elems = vec![];
+        for w in 0..width { elems.push(V::Ref(first + w * depth)); }
+        objs.push(arr(elems));
+        for w in 0..width {
+            for d in 0..depth {
+                let i = first + w * depth + d;
+                let next = if d + 1 < depth { V::Ref(i + 1) } else { V::Ref(1) };
+                objs.push(inst(vec![next, V::Smi(2 * i)]));
+                if w % 3 == 0 { objs.push(arr(vec![V::Smi(4), V::Ref(i)])); }
+            }
+        }
+        let mut arena = Arena::new(400, 512);
+        let mut rng = Rng(width as u64 + 7);
+        let h = build(&mut arena, objs, 1, vec![V::Ref(1)], SW, &mut rng, true);
+        run_inplace(&mut arena, &h);
+    }
+}
