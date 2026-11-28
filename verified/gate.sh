@@ -28,6 +28,8 @@
 #     layout-table, audit-test, redteam4-A-cert
 #   audit                                      host-sdk, verus
 #   layout-check, sandbox-ctests               host-tests-build
+#   layout-device                              - (configures its own
+#                                              device builds)
 #   sandbox-off                                host-sdk (builds its own
 #                                              VM without sandboxes)
 #   redteam3-heap, redteam3-asm,               host-sdk, asan-build
@@ -134,6 +136,7 @@ declare -A DEPS=(
   [no-python-self-test]=""
   [epoch-self-test]=""
   [layout-check]="host-tests-build"
+  [layout-device]=""
   [cxx]="host-sdk"
   [cxx-slow]="host-sdk"
   [spec-tests]="host-sdk"

@@ -80,7 +80,7 @@ done
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
 BASE_SECTIONS=(verus verus32 audit contracts layout-table no-python epoch)
-TEST_SECTIONS=(ieee audit-test no-python-self-test epoch-self-test layout-check cxx cxx-slow spec-tests vmverify
+TEST_SECTIONS=(ieee audit-test no-python-self-test epoch-self-test layout-check layout-device cxx cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
@@ -432,6 +432,31 @@ sec_layout_check() {
   else
     skip "no build in $BUILD_DIR (run tools/worktree-setup.sh or make sdk)"
   fi
+}
+
+# The layout check on the device configurations, without hardware
+# (verified/tools/device_layout_check.sh): for the classic ESP32, the
+# ESP32-S3 and the ESP32-C6, the core's table of constants, FFI struct
+# layouts, opcodes and primitive arities as the device's Rust toolchain
+# builds it against the C++ as the firmware's GCC and flags compile it
+# (verified/layout_probe.cc), LAYOUT.toml's 32-bit values, and the
+# static assertions of LAYOUT.toml and of every rendering's constants
+# (the known device differences: verified/cxx/annotated/device-constants.txt).
+sec_layout_device() {
+  section "Layout check on the device configurations (device_layout_check.sh)"
+  local check="$VERIFIED/tools/device_layout_check.sh"
+  if ! "$check" --self-test > "$LOGS/layout-device-self-test.log" 2>&1; then
+    cat "$LOGS/layout-device-self-test.log"
+    fail "device layout check: self-test (the comparison misses a planted difference)"
+  fi
+  "$check" --out "$REPO/build/device-layout" > "$LOGS/layout-device.log" 2>&1
+  local status=$?
+  grep -E '^(ok|FAIL|SKIP|note|---|device layout)' "$LOGS/layout-device.log"
+  case $status in
+    0) ;;
+    3) SECTION_SKIPPED=1 ;;
+    *) fail "device layout check (see above and $LOGS/layout-device.log)" ;;
+  esac
 }
 
 sec_cxx() {

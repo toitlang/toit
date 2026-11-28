@@ -1539,6 +1539,19 @@ lengths, the failure-literal count, the table limit, the longest
 instruction, and `Stack::max_length() < 2^BLOCK_SLOT_BITS`. 237 constants
 plus behavioral checks.
 
+That program runs on the host only. For the device configurations
+(classic ESP32, ESP32-S3, ESP32-C6) `verified/check.sh` section
+`layout-device` (verified/tools/device_layout_check.sh) compares the same
+table without running anything: the core built by the device's Rust
+toolchain for its target (with the firmware's features) against the C++
+compiled by the firmware's GCC with the firmware's flags
+(verified/layout_probe.cc), both read from the objects' symbol tables:
+409 values (constants, FFI struct sizes and offsets, opcode numbers and
+lengths) and the 186 core primitive arities, plus LAYOUT.toml's 32-bit
+values. All agree, and every value is the same as on i686 (2026-11-28).
+The behavioral offsets are taken there from LAYOUT.toml's constants, which
+are statically asserted for the device too.
+
 ## 4. Plain Rust (`src/machine.rs`)
 
 The checked run loop (`run_checked`) and its handlers are plain Rust
