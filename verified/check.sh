@@ -414,8 +414,31 @@ sec_no_python_self_test() {
 
 sec_epoch_self_test() {
   section "Verification-epoch gate self-test (verified/tools/verification-epoch-self-test.cmake)"
-  if ! cmake -DWORK="$LOGS/epoch-self-test" -P "$VERIFIED/tools/verification-epoch-self-test.cmake"; then
+  # The include closure of the epoch's C++ inputs (the host build's flags,
+  # as the renderings see the code), for the coverage audit.
+  local closure="$LOGS/epoch-include-closure.txt" args=() f
+  if command -v clang++ > /dev/null; then
+    # shellcheck disable=SC1091
+    source "$VERIFIED/cxx/annotated/env.sh" > /dev/null 2>&1
+    vm_cxx_flags "$REPO"
+    : > "$closure.raw"
+    while read -r f; do
+      clang++ -M -MT x "${VM_CXX_FLAGS[@]}" -DTOIT_VERIFICATION_EPOCH=0 "$REPO/$f" >> "$closure.raw" 2> "$LOGS/epoch-closure.err" \
+        || { cat "$LOGS/epoch-closure.err"; fail "epoch coverage: clang++ -M $f"; }
+    done < <(cmake -DMODE=print -P "$VERIFIED/verification-epoch.cmake" 2>&1 | sed -n 's/^  \(src\/.*\.cc\)$/\1/p')
+    tr ' \\' '\n\n' < "$closure.raw" | grep -v '^$' | grep -v '^x:$' | while read -r f; do
+      realpath -m --relative-to="$REPO" "$f"
+    done | grep -E '^src/' | sort -u > "$closure"
+    args=(-DINCLUDE_CLOSURE="$closure")
+  fi
+  cmake -DWORK="$LOGS/epoch-self-test" "${args[@]}" -P "$VERIFIED/tools/verification-epoch-self-test.cmake" \
+    > "$LOGS/epoch-self-test.log" 2>&1
+  local status=$?
+  cat "$LOGS/epoch-self-test.log"
+  if [ $status -ne 0 ]; then
     fail "verification-epoch gate self-test"
+  elif grep -q '^SKIP' "$LOGS/epoch-self-test.log"; then
+    skip "verification-epoch coverage audit: no clang++ for the include closure"
   fi
 }
 

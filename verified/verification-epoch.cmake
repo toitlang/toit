@@ -68,7 +68,7 @@ set(TOIT_VERIFICATION_EPOCH_MANUAL 1)
 
 # The digest of the inputs at the last review (MODE=update writes it); its
 # first 8 digits are the epoch.
-set(TOIT_VERIFICATION_EPOCH_RECORDED "cdec93ada3964734ff5a1f7b85c492818b33ed43e1279ae4b610e3244d9f997a")
+set(TOIT_VERIFICATION_EPOCH_RECORDED "f27c03c68be58f263053f7e28ff105a996a9b062fffa3c5793b485568ad04d40")
 
 # Paths relative to the repository root; a pattern with a '*' is a recursive
 # glob and must match a file, any other path must exist.
@@ -94,7 +94,10 @@ set(TOIT_VERIFICATION_EPOCH_INPUTS
   src/primitive_policy.cc
   src/program.h
   src/objects.h
+  src/objects_inline.h
   src/tags.h
+  src/top.h
+  src/entry_points.h
   src/primitive.h
   src/bytecodes.h
   src/flash_allocation.h
@@ -107,6 +110,114 @@ set(TOIT_VERIFICATION_EPOCH_EXCLUDES
   "^verified/spec/src/bin/"
   "^verified/vmverify/src/bin/"
 )
+
+# The coverage audit (roadmap item 6a, 2026-11-28). What carries the
+# install-time contract, and why each part is or is not an input:
+#   - inputs: the verifier (spec crate, vmverify), the core's statement of
+#     what it assumes (theorem.rs `loaded`, exec.rs `inv`/`refines`/
+#     `policy_rel`, abs.rs `prog_rel`, view.rs and layout.rs, ffi.rs's entry
+#     that takes the verdict), the C++ install checks and decoder
+#     (verifier_v2.*, v2_*), the context the core gets (interpreter_v2.*),
+#     the policy tables (primitive_policy.*, primitive.h), the image layout
+#     and the layout facts (program.h, objects.h, objects_inline.h: the
+#     accessors the decoder and the context code read, tags.h, bytecodes.h,
+#     top.h: the word size, page size and integer types every layout fact is
+#     stated in, entry_points.h: the entry-point table tables_ok checks),
+#     and the verdict's binding to the image (flash_allocation.*).
+#   - the core's other modules (step.rs with run_post, the handlers,
+#     primitive ports, process.rs): proved against the inputs; they are the
+#     implementation, not what a verdict means, so a change that keeps the
+#     proofs keeps every verdict valid (and a change that breaks them fails
+#     the gate). Likewise the crates' Cargo.toml features and opt-levels
+#     (verified/core/Cargo.toml, vmverify/staticlib, .cargo/config.toml):
+#     configurations of proved code.
+#   - the compiler's certificate emitter (src/compiler): the certificate is
+#     attacker-supplied input to the check; how it was made does not matter.
+#   - verified/LAYOUT.toml and layout_check.cc: checks of layout.rs against
+#     the C++ (run by every build), not sources of the contract.
+#   - every other C++ header the inputs include (the list below, checked by
+#     verified/tools/verification-epoch-self-test.cmake against the include
+#     closure of the C++ inputs, so a new one cannot stay unreviewed).
+# Each entry: a header in the include closure of the C++ inputs that is
+# deliberately not an input.
+set(TOIT_VERIFICATION_EPOCH_REVIEWED
+  # The VM's runtime around the checks: process and group state, the
+  # scheduler, heaps, resources, OS, flags, printing, profiling. The values
+  # the context gets from them (program-heap range, allocation window) are
+  # the loader's and the derivation points' assumptions (TRUSTED.md),
+  # checked by the core (ro_ok) and the layout check; how they are computed
+  # does not change which programs are accepted or what one may do.
+  src/process.h
+  src/process_group.h
+  src/scheduler.h
+  src/heap.h
+  src/heap_report.h
+  src/heap_roots.h
+  src/resource.h
+  src/vm.h
+  src/mutex.h
+  src/os.h
+  src/flags.h
+  src/printing.h
+  src/profiler.h
+  src/hw_perf.h
+  src/out_of_memory.h
+  src/entropy_mixer.h
+  src/embedded_data.h
+  src/uuid.h
+  src/linked.h
+  src/utils.h
+  # Messages between processes: outside the theorem (docs/sandbox-guarantee.md 1.3).
+  src/encoder.h
+  src/messaging.h
+  # The collector: trusted GC-class code under the GC assumptions
+  # (CONTRACTS.toml), whatever the verdict; the card-table bias the context
+  # gets is a derivation-point assumption.
+  src/third_party/dartino/gc_metadata.h
+  src/third_party/dartino/object_memory.h
+  src/third_party/dartino/two_space_heap.h
+  # Format 1 (no build runs an untrusted format-1 program): the C++
+  # interpreter (its Result values are layout facts, compared with the core
+  # by the layout check on every build), its entry table and verifier.
+  src/interpreter.h
+  src/method_entries.h
+  src/verifier.h
+  # Image storage: the registry that finds an allocation (the verdict's
+  # binding to the image is flash_allocation.*), the VM's program memory and
+  # the host-side snapshot reader (installed images are not snapshots; their
+  # program heap is checked by image_layout_error and x_loaded_ok).
+  src/flash_registry.h
+  src/program_heap.h
+  src/program_memory.h
+  src/snapshot.h
+  src/snapshot_bundle.h
+)
+
+# The coverage check: [closure] is a list of repository-relative paths (the
+# include closure of the C++ inputs); sets [out_problems] to a list of
+# problems: a header that is neither an input nor reviewed, a reviewed one
+# that is no longer in the closure (stale), a reviewed one that is an input.
+function(toit_verification_epoch_coverage closure inputs out_problems)
+  set(problems)
+  foreach(path ${closure})
+    list(FIND inputs "${path}" in_inputs)
+    list(FIND TOIT_VERIFICATION_EPOCH_REVIEWED "${path}" in_reviewed)
+    if (in_inputs EQUAL -1 AND in_reviewed EQUAL -1)
+      list(APPEND problems "unreviewed: ${path} (included by the C++ inputs; add it to the inputs or to TOIT_VERIFICATION_EPOCH_REVIEWED with a reason)")
+    endif()
+  endforeach()
+  foreach(path ${TOIT_VERIFICATION_EPOCH_REVIEWED})
+    list(FIND closure "${path}" in_closure)
+    list(FIND inputs "${path}" in_inputs)
+    if (in_closure EQUAL -1)
+      list(APPEND problems "stale: ${path} is reviewed but not included by the C++ inputs")
+    endif()
+    if (NOT in_inputs EQUAL -1)
+      list(APPEND problems "both: ${path} is an input and reviewed")
+    endif()
+  endforeach()
+  set(${out_problems} "${problems}" PARENT_SCOPE)
+endfunction()
 
 # Computes the epoch of the sources under [root]: sets [out_epoch] to the
 # epoch as 8 hex digits, [out_digest] to the full digest and [out_files] to
