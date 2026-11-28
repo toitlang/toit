@@ -105,10 +105,11 @@ pub fn reason_text(reason: u32) -> &'static str {
         image::R_HEADER => "object header is not a smi",
         image::R_CLASS => "object class id outside the class table, or its tag differs from its class's",
         image::R_FINALIZER => "object with the finalizer flag in the program image",
-        image::R_EXTENT => "object extends past the program image",
+        image::R_EXTENT => "object, or its external content, extends past the program image (or is an external byte array without an address)",
         image::R_BYTE_ARRAY => "external byte array with another tag than raw bytes, without an address, or outside the image",
         image::R_STRING => "string content or terminator outside the image",
         image::R_MACHINE => "object of a machine class in the program image",
+        image::R_OVERLAP => "two tables or objects of the image overlap (or a reference points into one)",
         _ => "malformed program image",
     }
 }

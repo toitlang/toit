@@ -1004,9 +1004,25 @@ pub proof fn lemma_obj_header(start: usize, s: Seq<u8>, cb: Seq<u16>, q: Seq<usi
 
 pub struct Conv {
     pub queue: Vec<usize>,
+    /// The coverage bitmap: one bit per word of the image, set for every
+    /// word of a marked region (a table, an object, an external content).
     pub seen: Vec<u8>,
     pub slots: Vec<u32>,
     pub used: usize,
+    /// The marked regions (word ranges), in order: the tables, then each
+    /// object's own words and its external content.
+    pub regs: Ghost<Seq<(int, int)>>,
+}
+
+/// Word `k` is in the word range `r`.
+pub open spec fn in_reg(r: (int, int), k: int) -> bool {
+    r.0 <= k < r.1
+}
+
+/// The word ranges `r1` and `r2` do not overlap (an empty one overlaps
+/// nothing).
+pub open spec fn disjoint(r1: (int, int), r2: (int, int)) -> bool {
+    r1.1 <= r1.0 || r2.1 <= r2.0 || r1.1 <= r2.0 || r2.1 <= r1.0
 }
 
 /// The most objects a program heap may have (the heap check's bound).
@@ -1027,6 +1043,331 @@ pub open spec fn conv_ok(start: usize, n: int, c: &Conv) -> bool {
     &&& forall|i: int| 0 <= i < c.queue@.len() ==> #[trigger] bit(c.seen@, word_of(start, c.queue@[i]))
     &&& forall|i: int, j: int| 0 <= i < c.queue@.len() && 0 <= j < c.queue@.len() && i != j
             ==> #[trigger] c.queue@[i] != #[trigger] c.queue@[j]
+    // Every word of a marked region is marked, and the marked regions do
+    // not overlap.
+    &&& forall|i: int, k: int| 0 <= i < c.regs@.len() && #[trigger] in_reg(c.regs@[i], k)
+            ==> 0 <= k < c.seen@.len() * 8 && bit(c.seen@, k)
+    &&& forall|i: int, j: int| 0 <= i < c.regs@.len() && 0 <= j < c.regs@.len() && i != j
+            ==> #[trigger] disjoint(c.regs@[i], c.regs@[j])
+}
+
+// ---------------------------------------------------------------------------
+// Footprints: the words each table and each object occupies. The verifier
+// accepts only an image whose footprints do not overlap (`regions_ok`), so
+// that the permissions the core derives for the tables (`Table::from_slice`)
+// and the heap model's permissions of the program-heap objects are of
+// distinct memory.
+
+/// The number of tables with a footprint (`table_fp`).
+pub const NT: usize = 11;
+
+/// The words of the bytes `[o, o + n)`.
+pub open spec fn wr(o: int, n: int) -> (int, int) {
+    if n <= 0 { (0, 0) } else { (o / WS as int, (o + n + WS - 1) / WS as int) }
+}
+
+/// The footprint of table `t`: the bytecodes, the method records, the
+/// dispatch table, the class bits, class-check ids, interface-check
+/// offsets, the literals, the invoke offsets, entry points, builtin ids and
+/// roots (the last four inside the `Program` fields).
+pub open spec fn table_fp(l: Layout, t: int) -> (int, int) {
+    if t == 0 { wr(l.bytecodes.off as int, l.bytecodes.n as int) }
+    else if t == 1 { wr(l.records.off as int, 4 * l.records.n) }
+    else if t == 2 { wr(l.dispatch.off as int, 4 * l.dispatch.n) }
+    else if t == 3 { wr(l.class_bits.off as int, 2 * l.class_bits.n) }
+    else if t == 4 { wr(l.class_check_ids.off as int, 2 * l.class_check_ids.n) }
+    else if t == 5 { wr(l.interface_check_offsets.off as int, 2 * l.interface_check_offsets.n) }
+    else if t == 6 { wr(l.literals.off as int, WS * l.literals.n) }
+    else if t == 7 { wr(fo(P_INVOKE), 4 * INVOKE_N) }
+    else if t == 8 { wr(fo(P_ENTRY), 4 * ENTRY_N) }
+    else if t == 9 { wr(fo(P_BUILTIN), WS * BUILTIN_N) }
+    else { wr(fo(P_ROOTS), WS * ROOTS_N) }
+}
+
+/// The bytes of the object at `a` from its header on (its own words; an
+/// external content is separate).
+pub open spec fn main_bytes(start: usize, s: Seq<u8>, cb: Seq<u16>, a: usize) -> int {
+    let o = off_of(start, a);
+    let h = lew(s, o);
+    let cid = (hval(h) >> 5usize) as int;
+    let tag = (hval(h) as usize) & TAG_MASK;
+    if tag == INSTANCE_T || tag == TASK_T {
+        if 0 <= cid < cb.len() { (((cb[cid] >> 5u16) & 0x7ffu16) as int) * WS } else { WS as int }
+    } else if tag == ARRAY_T {
+        (2 + lew(s, o + WS) as int) * WS
+    } else if tag == BYTE_ARRAY_T {
+        if lew(s, o + WS) <= SMAX { BA_CONTENT + lew(s, o + WS) as int } else { 4 * WS as int }
+    } else if tag == STRING_T {
+        if half(s, o + STR_LENGTH) != STR_SENTINEL { STR_CONTENT + half(s, o + STR_LENGTH) + 1 } else { 4 * WS as int }
+    } else if tag == DOUBLE_T || tag == LARGE_INTEGER_T {
+        WS + 8
+    } else {
+        WS as int
+    }
+}
+
+/// The external content of the object at `a` (offset and length; the
+/// terminator of a string included), or nothing.
+pub open spec fn ext_bytes(start: usize, s: Seq<u8>, a: usize) -> (int, int) {
+    let o = off_of(start, a);
+    let h = lew(s, o);
+    let tag = (hval(h) as usize) & TAG_MASK;
+    if tag == BYTE_ARRAY_T && lew(s, o + WS) > SMAX {
+        (lew(s, o + BA_EXT_ADDRESS_W * WS) - start, usize::MAX - lew(s, o + WS))
+    } else if tag == STRING_T && half(s, o + STR_LENGTH) == STR_SENTINEL {
+        (lew(s, o + STR_EXT_ADDRESS_W * WS) - start, lew(s, o + STR_EXT_LENGTH_W * WS) + 1)
+    } else {
+        (0, 0)
+    }
+}
+
+/// Footprint `i`: the tables, then for each object its own words and its
+/// external content.
+pub open spec fn fp_of(start: usize, s: Seq<u8>, cb: Seq<u16>, l: Layout, q: Seq<usize>, i: int) -> (int, int) {
+    if i < NT {
+        table_fp(l, i)
+    } else if (i - NT) % 2 == 0 {
+        wr(off_of(start, q[(i - NT) / 2]), main_bytes(start, s, cb, q[(i - NT) / 2]))
+    } else {
+        wr(ext_bytes(start, s, q[(i - NT) / 2]).0, ext_bytes(start, s, q[(i - NT) / 2]).1)
+    }
+}
+
+/// The marked regions are the footprints of the tables and the queued
+/// objects.
+pub open spec fn fps_ok(start: usize, s: Seq<u8>, cb: Seq<u16>, l: Layout, c: &Conv) -> bool {
+    &&& c.regs@.len() == NT + 2 * c.queue@.len()
+    &&& forall|i: int| 0 <= i < c.regs@.len() ==> #[trigger] c.regs@[i] == fp_of(start, s, cb, l, c.queue@, i)
+}
+
+/// No two footprints of the image's tables and objects overlap.
+pub open spec fn regions_ok(start: usize, s: Seq<u8>, w: Witness) -> bool {
+    forall|i: int, j: int| 0 <= i < NT + 2 * w.addrs.len() && 0 <= j < NT + 2 * w.addrs.len() && i != j
+        ==> #[trigger] disjoint(fp_of(start, s, w.ap.class_bits, w.l, w.addrs, i), fp_of(start, s, w.ap.class_bits, w.l, w.addrs, j))
+}
+
+/// `wr` in exec code, for a range inside the image.
+fn x_wr(o: usize, n: usize, Ghost(len): Ghost<int>) -> (r: (usize, usize))
+    requires o + n <= len, len + WS <= usize::MAX,
+    ensures
+        (r.0 as int, r.1 as int) == wr(o as int, n as int),
+        r.0 <= r.1, r.1 <= len / WS as int + 1,
+{
+    if n == 0 {
+        return (0, 0);
+    }
+    proof {
+        assert((o + n + WS - 1) / (WS as int) <= len / (WS as int) + 1) by (nonlinear_arith)
+            requires o + n <= len, WS >= 4;
+        assert((o as int) / (WS as int) <= (o + n + WS - 1) / (WS as int)) by (nonlinear_arith)
+            requires n >= 1, WS >= 4, o >= 0;
+    }
+    (o / WS, (o + n + WS - 1) / WS)
+}
+
+/// The footprints of the object at `a` (`fp_of`), if they lie inside the
+/// image; `None` otherwise or if the object cannot be one (no class, an
+/// instance class without a header word): the object is rejected.
+fn x_extent(start: usize, s: &[u8], cb: &[u16], a: usize) -> (r: Option<((usize, usize), (usize, usize))>)
+    requires addr_ok(start, s@.len() as int, a), start + s@.len() <= usize::MAX,
+    ensures
+        r matches Some((m, e)) ==> {
+            &&& (m.0 as int, m.1 as int) == wr(off_of(start, a), main_bytes(start, s@, cb@, a))
+            &&& (e.0 as int, e.1 as int) == wr(ext_bytes(start, s@, a).0, ext_bytes(start, s@, a).1)
+            &&& m.0 <= m.1 && m.1 <= (s@.len() as int) / (WS as int) + 1
+            &&& e.0 <= e.1 && e.1 <= (s@.len() as int) / (WS as int) + 1
+            &&& m.0 as int == word_of(start, a) && m.0 < m.1
+        },
+{
+    let len = s.len();
+    if len > usize::MAX - WS {
+        return None;
+    }
+    let o = a - HEAP_TAG_I - start;
+    let h = x_lew(s, o);
+    let hv = (h as isize) >> 1usize;
+    let cid = hv >> 5usize;
+    let tag = (hv as usize) & TAG_MASK;
+    let room = len - o;
+    let mb: usize = if tag == INSTANCE_T || tag == TASK_T {
+        if cid < 0 || cid as usize >= cb.len() {
+            return None;
+        }
+        let n = ((ix(cb, cid as usize) >> 5u16) & 0x7ffu16) as usize;
+        if n == 0 || n > room / WS {
+            return None;
+        }
+        proof { assert(n * WS <= room) by (nonlinear_arith) requires n <= (room as int) / (WS as int), WS >= 4; }
+        n * WS
+    } else if tag == ARRAY_T {
+        if room < 2 * WS {
+            return None;
+        }
+        let n = x_lew(s, o + WS);
+        if n > room / WS - 2 {
+            return None;
+        }
+        proof { assert((2 + n) * WS <= room) by (nonlinear_arith) requires n <= (room as int) / (WS as int) - 2, WS >= 4; }
+        (2 + n) * WS
+    } else if tag == BYTE_ARRAY_T {
+        if room < 2 * WS {
+            return None;
+        }
+        let raw = x_lew(s, o + WS);
+        if raw <= SMAX {
+            if room < BA_CONTENT || raw > room - BA_CONTENT {
+                return None;
+            }
+            BA_CONTENT + raw
+        } else {
+            if room < 4 * WS {
+                return None;
+            }
+            4 * WS
+        }
+    } else if tag == STRING_T {
+        if room < STR_CONTENT {
+            return None;
+        }
+        let lh = x_half(s, o + STR_LENGTH);
+        if lh != STR_SENTINEL {
+            if lh >= room - STR_CONTENT {
+                return None;
+            }
+            STR_CONTENT + lh + 1
+        } else {
+            if room < 4 * WS {
+                return None;
+            }
+            4 * WS
+        }
+    } else if tag == DOUBLE_T || tag == LARGE_INTEGER_T {
+        if room < WS + 8 {
+            return None;
+        }
+        WS + 8
+    } else {
+        WS
+    };
+    let m = x_wr(o, mb, Ghost(len as int));
+    proof {
+        assert((o as int) % (WS as int) == 0);
+        assert((o + mb + WS - 1) / (WS as int) > (o as int) / (WS as int)) by (nonlinear_arith)
+            requires mb >= 1, (o as int) % (WS as int) == 0, WS >= 4, o >= 0;
+    }
+    // The external content.
+    let (eo, el): (usize, usize) = if tag == BYTE_ARRAY_T && x_lew(s, o + WS) > SMAX {
+        let addr = x_lew(s, o + BA_EXT_ADDRESS_W * WS);
+        let cl = usize::MAX - x_lew(s, o + WS);
+        if addr < start || addr - start > len || cl > len - (addr - start) {
+            return None;
+        }
+        (addr - start, cl)
+    } else if tag == STRING_T && x_half(s, o + STR_LENGTH) == STR_SENTINEL {
+        let addr = x_lew(s, o + STR_EXT_ADDRESS_W * WS);
+        let cl = x_lew(s, o + STR_EXT_LENGTH_W * WS);
+        if addr < start || addr - start > len || cl >= len - (addr - start) {
+            return None;
+        }
+        (addr - start, cl + 1)
+    } else {
+        (0, 0)
+    };
+    let e = x_wr(eo, el, Ghost(len as int));
+    Some((m, e))
+}
+
+/// Marks the word range `[a, b)`, if none of its words is marked yet
+/// (else `false`: it overlaps a marked region).
+fn x_mark(Ghost(start): Ghost<usize>, Ghost(n): Ghost<int>, c: &mut Conv, a: usize, b: usize) -> (r: bool)
+    requires conv_ok(start, n, old(c)), a <= b, b <= old(c).seen@.len() * 8,
+    ensures
+        final(c).queue@ == old(c).queue@,
+        r ==> conv_ok(start, n, final(c)) && final(c).regs@ == old(c).regs@.push((a as int, b as int)),
+{
+    let mut k = a;
+    while k < b
+        invariant
+            a <= k <= b, b <= c.seen@.len() * 8, c.seen@ == old(c).seen@, c.queue@ == old(c).queue@,
+            forall|j: int| a <= j < k ==> !bit(c.seen@, j),
+        decreases b - k,
+    {
+        if x_bit(&c.seen, k) {
+            return false;
+        }
+        k += 1;
+    }
+    let ghost m0 = c.seen@;
+    let ghost r0 = c.regs@;
+    proof {
+        // The range is disjoint from every marked region: a common word
+        // would be marked.
+        assert forall|i: int| 0 <= i < r0.len() implies #[trigger] disjoint(r0[i], (a as int, b as int)) by {
+            if !disjoint(r0[i], (a as int, b as int)) {
+                let k0 = if r0[i].0 > a { r0[i].0 } else { a as int };
+                assert(in_reg(r0[i], k0));
+                assert(bit(m0, k0));
+            }
+        }
+    }
+    let mut k = a;
+    while k < b
+        invariant
+            a <= k <= b, b <= c.seen@.len() * 8, c.seen@.len() == m0.len(), c.queue@ == old(c).queue@,
+            c.regs@ == r0,
+            forall|j: int| 0 <= j < m0.len() * 8 && !(a <= j < k) ==> #[trigger] bit(c.seen@, j) == bit(m0, j),
+            forall|j: int| a <= j < k ==> #[trigger] bit(c.seen@, j),
+        decreases b - k,
+    {
+        proof {
+            assert(k / 8 < c.seen@.len()) by (nonlinear_arith) requires k < c.seen@.len() * 8;
+        }
+        let ghost before = c.seen@;
+        x_set_bit(&mut c.seen, k);
+        proof {
+            assert forall|j: int| 0 <= j < m0.len() * 8 && !(a <= j < k + 1) implies #[trigger] bit(c.seen@, j) == bit(m0, j) by {
+                assert(bit(c.seen@, j) == bit(before, j));
+            }
+            assert forall|j: int| a <= j < k + 1 implies #[trigger] bit(c.seen@, j) by {
+                if j < k {
+                    assert(bit(before, j));
+                }
+            }
+        }
+        k += 1;
+    }
+    c.regs = Ghost(r0.push((a as int, b as int)));
+    proof {
+        let r1 = c.regs@;
+        assert forall|i: int, kk: int| 0 <= i < r1.len() && #[trigger] in_reg(r1[i], kk)
+            implies 0 <= kk < c.seen@.len() * 8 && bit(c.seen@, kk) by {
+            if i < r0.len() {
+                assert(r1[i] == r0[i]);
+                assert(bit(m0, kk));
+            }
+        }
+        assert forall|i: int, j: int| 0 <= i < r1.len() && 0 <= j < r1.len() && i != j
+            implies #[trigger] disjoint(r1[i], r1[j]) by {
+            if i < r0.len() && j < r0.len() {
+                assert(r1[i] == r0[i] && r1[j] == r0[j]);
+            } else if i < r0.len() {
+                assert(r1[i] == r0[i]);
+                assert(disjoint(r0[i], (a as int, b as int)));
+            } else {
+                assert(r1[j] == r0[j]);
+                assert(disjoint(r0[j], (a as int, b as int)));
+            }
+        }
+        assert forall|i: int| 0 <= i < c.queue@.len() implies #[trigger] bit(c.seen@, word_of(start, c.queue@[i])) by {
+            assert(bit(m0, word_of(start, c.queue@[i])));
+            assert(addr_ok(start, n, c.queue@[i]));
+            assert(word_of(start, c.queue@[i]) < m0.len() * 8) by (nonlinear_arith)
+                requires word_of(start, c.queue@[i]) == off_of(start, c.queue@[i]) / WS as int,
+                    off_of(start, c.queue@[i]) < n, m0.len() * 8 > n / WS as int, WS >= 4,
+                    off_of(start, c.queue@[i]) >= 0;
+        }
+    }
+    true
 }
 
 proof fn lemma_set_bit_u8(b: u8, j: u8, i: u8)
@@ -1069,10 +1410,11 @@ fn x_bit(m: &Vec<u8>, k: usize) -> (r: bool)
 impl Conv {
     /// An empty state for an image of `n` bytes.
     pub fn new(n: usize) -> (r: Result<Conv, Oom>)
-        ensures r matches Ok(c) ==> c.queue@.len() == 0 && c.seen@.len() * 8 > (n as int) / (WS as int),
+        ensures r matches Ok(c) ==> c.queue@.len() == 0 && c.seen@.len() * 8 > (n as int) / (WS as int)
+            && c.regs@.len() == 0 && c.seen@ == Seq::new(c.seen@.len(), |i: int| 0u8),
     {
         let seen = try_filled(0u8, n / WS / 8 + 1)?;
-        Ok(Conv { queue: Vec::new(), seen, slots: Vec::new(), used: 0 })
+        Ok(Conv { queue: Vec::new(), seen, slots: Vec::new(), used: 0, regs: Ghost(Seq::empty()) })
     }
 
     /// The id of the object at `a` if the hash table knows it.
@@ -1132,7 +1474,7 @@ impl Conv {
     /// fuller).
     fn insert_last(&mut self) -> (r: Result<(), Oom>)
         requires old(self).queue@.len() <= MAX_OBJECTS, old(self).queue@.len() >= 1,
-        ensures final(self).queue@ == old(self).queue@, final(self).seen@ == old(self).seen@,
+        ensures final(self).queue@ == old(self).queue@, final(self).seen@ == old(self).seen@, final(self).regs@ == old(self).regs@,
     {
         let n = self.queue.len();
         let len = self.slots.len();
@@ -1175,6 +1517,7 @@ pub const R_BYTE_ARRAY: u32 = 10;
 pub const R_STRING: u32 = 11;
 pub const R_MACHINE: u32 = 12;
 pub const R_OOM: u32 = 13;
+pub const R_OVERLAP: u32 = 14;
 
 #[derive(Clone, Copy)]
 pub struct Bad {
@@ -1188,13 +1531,29 @@ impl Bad {
     }
 }
 
+/// The footprints stay those of a prefix-extended queue.
+proof fn lemma_fp_mono(start: usize, s: Seq<u8>, cb: Seq<u16>, l: Layout, q: Seq<usize>, q2: Seq<usize>, i: int)
+    requires extends(q, q2), 0 <= i < NT + 2 * q.len(),
+    ensures fp_of(start, s, cb, l, q2, i) == fp_of(start, s, cb, l, q, i),
+{
+    if i >= NT {
+        let j = (i - NT) / 2;
+        assert(0 <= j < q.len());
+        assert(q2.subrange(0, q.len() as int)[j] == q2[j]);
+    }
+}
+
 /// The value of word `w`: a smi, or a reference to an object of the image
-/// (queued when first seen).
-fn x_val(start: usize, s: &[u8], c: &mut Conv, w: usize) -> (r: Result<Value, Bad>)
-    requires conv_ok(start, s@.len() as int, old(c)), start + s@.len() <= usize::MAX,
+/// (queued when first seen, with its footprints marked: a reference into a
+/// marked region other than an object's first word is rejected).
+fn x_val(start: usize, s: &[u8], cb: &[u16], Ghost(l): Ghost<Layout>, c: &mut Conv, w: usize) -> (r: Result<Value, Bad>)
+    requires
+        conv_ok(start, s@.len() as int, old(c)), start + s@.len() <= usize::MAX,
+        fps_ok(start, s@, cb@, l, old(c)),
     ensures
         r matches Ok(v) ==> val_of(final(c).queue@, w, v),
-        r is Ok ==> conv_ok(start, s@.len() as int, final(c)) && extends(old(c).queue@, final(c).queue@),
+        r is Ok ==> conv_ok(start, s@.len() as int, final(c)) && extends(old(c).queue@, final(c).queue@)
+            && fps_ok(start, s@, cb@, l, final(c)),
 {
     proof { assert(c.queue@.subrange(0, c.queue@.len() as int) =~= c.queue@); }
     if w & 1 == 0 {
@@ -1223,26 +1582,35 @@ fn x_val(start: usize, s: &[u8], c: &mut Conv, w: usize) -> (r: Result<Value, Ba
     }
     let ghost q0 = c.queue@;
     let ghost m0 = c.seen@;
+    let ghost r0 = c.regs@;
+    let n = s.len();
+    proof { assert(addr_ok(start, n as int, w)); }
+    let ((ma, mb), (ea, eb)) = match x_extent(start, s, cb, w) {
+        Some(x) => x,
+        None => return Err(Bad { reason: R_EXTENT, detail: o }),
+    };
+    proof {
+        assert(mb <= c.seen@.len() * 8 && eb <= c.seen@.len() * 8) by (nonlinear_arith)
+            requires mb <= (n as int) / (WS as int) + 1, eb <= (n as int) / (WS as int) + 1, c.seen@.len() * 8 > (n as int) / (WS as int);
+    }
+    if !x_mark(Ghost(start), Ghost(n as int), c, ma, mb) || !x_mark(Ghost(start), Ghost(n as int), c, ea, eb) {
+        return Err(Bad { reason: R_OVERLAP, detail: o });
+    }
+    let ghost m1 = c.seen@;
     let id = c.queue.len();
     if try_push(&mut c.queue, w).is_err() {
         return Err(Bad::oom());
     }
-    x_set_bit(&mut c.seen, k);
     proof {
-        let n = s@.len() as int;
-        assert(addr_ok(start, n, w));
+        let nn = n as int;
         assert(word_of(start, w) == k);
+        // The new object's first word is in its own (marked) footprint.
+        assert(c.regs@ == r0.push((ma as int, mb as int)).push((ea as int, eb as int)));
+        assert(in_reg(c.regs@[r0.len() as int], k as int));
+        assert(bit(m1, k as int));
         assert forall|i: int| 0 <= i < c.queue@.len() implies #[trigger] bit(c.seen@, word_of(start, c.queue@[i])) by {
             if i < id {
                 assert(c.queue@[i] == q0[i]);
-                assert(addr_ok(start, n, q0[i]));
-                assert(bit(m0, word_of(start, q0[i])));
-                assert(word_of(start, q0[i]) < m0.len() * 8) by (nonlinear_arith)
-                    requires word_of(start, q0[i]) == off_of(start, q0[i]) / WS as int, off_of(start, q0[i]) < n,
-                        m0.len() * 8 > n / WS as int, WS >= 4, off_of(start, q0[i]) >= 0;
-                if word_of(start, q0[i]) == k {
-                    assert(!bit(m0, k as int));
-                }
             }
         }
         assert forall|i: int, j: int| 0 <= i < c.queue@.len() && 0 <= j < c.queue@.len() && i != j
@@ -1262,6 +1630,18 @@ fn x_val(start: usize, s: &[u8], c: &mut Conv, w: usize) -> (r: Result<Value, Ba
             }
         }
         assert(c.queue@.subrange(0, q0.len() as int) =~= q0);
+        assert forall|i: int| 0 <= i < c.regs@.len() implies #[trigger] c.regs@[i] == fp_of(start, s@, cb@, l, c.queue@, i) by {
+            if i < r0.len() {
+                assert(c.regs@[i] == r0[i]);
+                lemma_fp_mono(start, s@, cb@, l, q0, c.queue@, i);
+            } else if i == r0.len() {
+                assert((i - NT) / 2 == q0.len() as int);
+                assert((i - NT) % 2 == 0);
+            } else {
+                assert((i - NT) / 2 == q0.len() as int);
+                assert((i - NT) % 2 == 1);
+            }
+        }
     }
     if c.insert_last().is_err() {
         return Err(Bad::oom());
@@ -1314,12 +1694,12 @@ fn x_str_content(start: usize, s: &[u8], o: usize) -> (r: Option<(usize, usize)>
 }
 
 /// The words of `n` values from offset `o`, appended to `vs`.
-fn x_vals(start: usize, s: &[u8], c: &mut Conv, o: usize, n: usize) -> (r: Result<Vec<Value>, Bad>)
+fn x_vals(start: usize, s: &[u8], cb: &[u16], Ghost(l): Ghost<Layout>, c: &mut Conv, o: usize, n: usize) -> (r: Result<Vec<Value>, Bad>)
     requires
-        conv_ok(start, s@.len() as int, old(c)), start + s@.len() <= usize::MAX,
+        conv_ok(start, s@.len() as int, old(c)), start + s@.len() <= usize::MAX, fps_ok(start, s@, cb@, l, old(c)),
         o + WS * n <= s@.len(),
     ensures
-        r is Ok ==> conv_ok(start, s@.len() as int, final(c)) && extends(old(c).queue@, final(c).queue@),
+        r is Ok ==> conv_ok(start, s@.len() as int, final(c)) && extends(old(c).queue@, final(c).queue@) && fps_ok(start, s@, cb@, l, final(c)),
         r matches Ok(vs) ==> vs@.len() == n && vals_at(final(c).queue@, s@, o as int, vs@),
 {
     let mut vs: Vec<Value> = match try_with_capacity(n) { Ok(v) => v, Err(_) => return Err(Bad::oom()) };
@@ -1328,7 +1708,7 @@ fn x_vals(start: usize, s: &[u8], c: &mut Conv, o: usize, n: usize) -> (r: Resul
     while k < n
         invariant
             k <= n, o + WS * n <= s@.len(), start + s@.len() <= usize::MAX,
-            conv_ok(start, s@.len() as int, c), extends(old(c).queue@, c.queue@),
+            conv_ok(start, s@.len() as int, c), extends(old(c).queue@, c.queue@), fps_ok(start, s@, cb@, l, c),
             vs@.len() == k, vals_at(c.queue@, s@, o as int, vs@),
         decreases n - k,
     {
@@ -1337,7 +1717,7 @@ fn x_vals(start: usize, s: &[u8], c: &mut Conv, o: usize, n: usize) -> (r: Resul
         }
         let w = x_lew(s, o + WS * k);
         let ghost q = c.queue@;
-        let v = x_val(start, s, c, w)?;
+        let v = x_val(start, s, cb, Ghost(l), c, w)?;
         if try_push(&mut vs, v).is_err() {
             return Err(Bad::oom());
         }
@@ -1356,12 +1736,12 @@ fn x_vals(start: usize, s: &[u8], c: &mut Conv, o: usize, n: usize) -> (r: Resul
 }
 
 /// The object at tagged address `a` (queued, so `addr_ok`).
-fn x_obj(start: usize, s: &[u8], cb: &[u16], c: &mut Conv, a: usize) -> (r: Result<ExecObj, Bad>)
+fn x_obj(start: usize, s: &[u8], cb: &[u16], Ghost(l): Ghost<Layout>, c: &mut Conv, a: usize) -> (r: Result<ExecObj, Bad>)
     requires
-        conv_ok(start, s@.len() as int, old(c)), start + s@.len() <= usize::MAX,
+        conv_ok(start, s@.len() as int, old(c)), start + s@.len() <= usize::MAX, fps_ok(start, s@, cb@, l, old(c)),
         addr_ok(start, s@.len() as int, a),
     ensures
-        r is Ok ==> conv_ok(start, s@.len() as int, final(c)) && extends(old(c).queue@, final(c).queue@),
+        r is Ok ==> conv_ok(start, s@.len() as int, final(c)) && extends(old(c).queue@, final(c).queue@) && fps_ok(start, s@, cb@, l, final(c)),
         r matches Ok(o) ==> obj_at(start, s@, cb@, final(c).queue@, a, o@),
 {
     let len = s.len();
@@ -1394,7 +1774,7 @@ fn x_obj(start: usize, s: &[u8], cb: &[u16], c: &mut Conv, a: usize) -> (r: Resu
             assert(off + WS * n <= len) by (nonlinear_arith) requires (len - off) / (WS as int) >= n, off <= len, WS >= 4;
             assert(off + WS + WS * (n - 1) == off + WS * n) by (nonlinear_arith) requires n >= 1;
         }
-        let f = x_vals(start, s, c, off + WS, n - 1)?;
+        let f = x_vals(start, s, cb, Ghost(l), c, off + WS, n - 1)?;
         ExecBody::Instance(f)
     } else if tag == ARRAY_T {
         if len - off < 2 * WS {
@@ -1409,7 +1789,7 @@ fn x_obj(start: usize, s: &[u8], cb: &[u16], c: &mut Conv, a: usize) -> (r: Resu
                 requires (len - off) / (WS as int) - 2 >= n, off <= len, WS >= 4;
             assert(off + 2 * WS + WS * n == off + WS * (2 + n)) by (nonlinear_arith);
         }
-        let e = x_vals(start, s, c, off + 2 * WS, n)?;
+        let e = x_vals(start, s, cb, Ghost(l), c, off + 2 * WS, n)?;
         ExecBody::Array(e)
     } else if tag == BYTE_ARRAY_T {
         proof { assert((start + off + HEAP_TAG_I) as usize == a); }
@@ -1571,10 +1951,76 @@ fn layout_err() -> (r: Bad) {
     Bad { reason: R_LAYOUT, detail: 0 }
 }
 
+/// Marks the footprints of the tables (the first `NT` regions): `false` if
+/// two of them overlap.
+fn x_mark_tables(start: usize, s: &[u8], l: &Layout, c: &mut Conv) -> (r: bool)
+    requires
+        conv_ok(start, s@.len() as int, old(c)), old(c).regs@.len() == 0, old(c).queue@.len() == 0,
+        layout_bounds(start, s@, *l),
+    ensures
+        final(c).queue@.len() == 0,
+        r ==> conv_ok(start, s@.len() as int, final(c)) && final(c).regs@.len() == NT
+            && forall|t: int| 0 <= t < NT ==> #[trigger] final(c).regs@[t] == table_fp(*l, t),
+{
+    let len = s.len();
+    if len > usize::MAX - WS {
+        return false;
+    }
+    let ghost n = len as int;
+    proof {
+        assert(c.seen@.len() * 8 >= n / (WS as int) + 1);
+    }
+    let mut t: usize = 0;
+    while t < NT
+        invariant
+            t <= NT, len == s@.len(), n == len as int, len + WS <= usize::MAX, layout_bounds(start, s@, *l),
+            conv_ok(start, n, c), c.queue@.len() == 0, c.regs@.len() == t,
+            c.seen@.len() * 8 >= n / (WS as int) + 1,
+            forall|u: int| 0 <= u < t ==> #[trigger] c.regs@[u] == table_fp(*l, u),
+        decreases NT - t,
+    {
+        let (o, bytes): (usize, usize) =
+            if t == 0 { (l.bytecodes.off, l.bytecodes.n) }
+            else if t == 1 { (l.records.off, 4 * l.records.n) }
+            else if t == 2 { (l.dispatch.off, 4 * l.dispatch.n) }
+            else if t == 3 { (l.class_bits.off, 2 * l.class_bits.n) }
+            else if t == 4 { (l.class_check_ids.off, 2 * l.class_check_ids.n) }
+            else if t == 5 { (l.interface_check_offsets.off, 2 * l.interface_check_offsets.n) }
+            else if t == 6 { (l.literals.off, WS * l.literals.n) }
+            else if t == 7 { (P_INVOKE - IMAGE_HEADER, 4 * INVOKE_N) }
+            else if t == 8 { (P_ENTRY - IMAGE_HEADER, 4 * ENTRY_N) }
+            else if t == 9 { (P_BUILTIN - IMAGE_HEADER, WS * BUILTIN_N) }
+            else { (P_ROOTS - IMAGE_HEADER, WS * ROOTS_N) };
+        proof {
+            if t == 0 { assert(o + bytes <= len); } else if t == 1 { assert(o + bytes <= len); }
+            else if t == 2 { assert(o + bytes <= len); } else if t == 3 { assert(o + bytes <= len); }
+            else if t == 4 { assert(o + bytes <= len); } else if t == 5 { assert(o + bytes <= len); }
+            else if t == 6 { assert(o + bytes <= len); } else if t == 7 { assert(o + bytes <= len); }
+            else if t == 8 { assert(o + bytes <= len); } else if t == 9 { assert(o + bytes <= len); }
+            else { assert(o + bytes <= len); }
+        }
+        let (a, b) = x_wr(o, bytes, Ghost(n));
+        let ghost r0 = c.regs@;
+        if !x_mark(Ghost(start), Ghost(n), c, a, b) {
+            return false;
+        }
+        proof {
+            assert(c.regs@[t as int] == table_fp(*l, t as int));
+            assert forall|u: int| 0 <= u < t + 1 implies #[trigger] c.regs@[u] == table_fp(*l, u) by {
+                if u < t {
+                    assert(c.regs@[u] == r0[u]);
+                }
+            }
+        }
+        t += 1;
+    }
+    true
+}
+
 /// Reads the image's tables and values: `Err` if it is malformed.
 pub fn x_read<'a>(start: usize, s: &'a [u8]) -> (r: Result<(Tables<'a>, Conv), Bad>)
     ensures
-        r matches Ok((t, c)) ==> tables_ok(start, s@, &t, c.queue@) && conv_ok(start, s@.len() as int, &c)
+        r matches Ok((t, c)) ==> tables_ok(start, s@, &t, c.queue@) && conv_ok(start, s@.len() as int, &c) && fps_ok(start, s@, t.class_bits@, t.l, &c)
             && layout_bounds(start, s@, t.l),
 {
     let l = match x_layout(start, s) { Some(l) => l, None => return Err(layout_err()) };
@@ -1609,16 +2055,22 @@ pub fn x_read<'a>(start: usize, s: &'a [u8]) -> (r: Result<(Tables<'a>, Conv), B
         k += 1;
     }
     let mut c = match Conv::new(s.len()) { Ok(c) => c, Err(_) => return Err(Bad::oom()) };
+    if !x_mark_tables(start, s, &l, &mut c) {
+        return Err(Bad { reason: R_OVERLAP, detail: 0 });
+    }
+    proof {
+        assert forall|i: int| 0 <= i < c.regs@.len() implies #[trigger] c.regs@[i] == fp_of(start, s@, class_bits@, l, c.queue@, i) by {}
+    }
     // The order of the dump (and of the former conversion): roots,
     // globals, literals.
-    let roots = x_vals(start, s, &mut c, P_ROOTS - IMAGE_HEADER, ROOTS_N)?;
+    let roots = x_vals(start, s, class_bits, Ghost(l), &mut c, P_ROOTS - IMAGE_HEADER, ROOTS_N)?;
     let ghost q1 = c.queue@;
     proof {
         assert(l.globals.off + WS * l.globals.n <= s@.len());
     }
-    let globals = x_vals(start, s, &mut c, l.globals.off, l.globals.n)?;
+    let globals = x_vals(start, s, class_bits, Ghost(l), &mut c, l.globals.off, l.globals.n)?;
     let ghost q2 = c.queue@;
-    let literals = x_vals(start, s, &mut c, l.literals.off, l.literals.n)?;
+    let literals = x_vals(start, s, class_bits, Ghost(l), &mut c, l.literals.off, l.literals.n)?;
     proof {
         lemma_vals_mono(q1, q2, s@, fo(P_ROOTS), roots@);
         lemma_vals_mono(q2, c.queue@, s@, fo(P_ROOTS), roots@);
@@ -1634,17 +2086,17 @@ pub fn x_read<'a>(start: usize, s: &'a [u8]) -> (r: Result<(Tables<'a>, Conv), B
 /// Object `i` of the queue.
 pub fn x_next(start: usize, s: &[u8], t: &Tables, c: &mut Conv, i: usize) -> (r: Result<ExecObj, Bad>)
     requires
-        tables_ok(start, s@, t, old(c).queue@), conv_ok(start, s@.len() as int, old(c)),
+        tables_ok(start, s@, t, old(c).queue@), conv_ok(start, s@.len() as int, old(c)), fps_ok(start, s@, t.class_bits@, t.l, old(c)),
         layout_bounds(start, s@, t.l), i < old(c).queue@.len(),
     ensures
         r is Ok ==> conv_ok(start, s@.len() as int, final(c)) && extends(old(c).queue@, final(c).queue@)
-            && tables_ok(start, s@, t, final(c).queue@),
+            && tables_ok(start, s@, t, final(c).queue@) && fps_ok(start, s@, t.class_bits@, t.l, final(c)),
         r matches Ok(o) ==> obj_at(start, s@, t.class_bits@, final(c).queue@, old(c).queue@[i as int], o@),
 {
     let a = vix(&c.queue, i);
     proof { assert(addr_ok(start, s@.len() as int, c.queue@[i as int])); }
     let ghost q = c.queue@;
-    let o = x_obj(start, s, t.class_bits, c, a)?;
+    let o = x_obj(start, s, t.class_bits, Ghost(t.l), c, a)?;
     proof { lemma_tables_mono(start, s@, t, q, c.queue@); }
     Ok(o)
 }
@@ -1738,6 +2190,21 @@ pub open spec fn roots_ok(p: Program2, heap0: Seq<HeapObj>) -> bool {
     &&& forall|i: int| ROOT_FIRST_STRING_I <= i < ROOTS_N ==> #[trigger] string_root(p, heap0, i)
 }
 
+/// The marked regions are the footprints, which do not overlap.
+proof fn lemma_regions(start: usize, s: Seq<u8>, cb: Seq<u16>, l: Layout, c: &Conv)
+    requires conv_ok(start, s.len() as int, c), fps_ok(start, s, cb, l, c),
+    ensures
+        forall|i: int, j: int| 0 <= i < NT + 2 * c.queue@.len() && 0 <= j < NT + 2 * c.queue@.len() && i != j
+            ==> #[trigger] disjoint(fp_of(start, s, cb, l, c.queue@, i), fp_of(start, s, cb, l, c.queue@, j)),
+{
+    assert forall|i: int, j: int| 0 <= i < NT + 2 * c.queue@.len() && 0 <= j < NT + 2 * c.queue@.len() && i != j
+        implies #[trigger] disjoint(fp_of(start, s, cb, l, c.queue@, i), fp_of(start, s, cb, l, c.queue@, j)) by {
+        assert(c.regs@[i] == fp_of(start, s, cb, l, c.queue@, i));
+        assert(c.regs@[j] == fp_of(start, s, cb, l, c.queue@, j));
+        assert(disjoint(c.regs@[i], c.regs@[j]));
+    }
+}
+
 /// The verifier accepted the image with `w`: `w` is its meaning, the
 /// abstract program is accepted with `w.c`, a certificate for the primitive
 /// table `pa`, its heap and globals satisfy the loader's contract, the
@@ -1750,6 +2217,7 @@ pub open spec fn witness_ok(start: usize, s: Seq<u8>, trusted: bool, pa: Seq<Seq
     &&& loaded_ok(w.ap, w.c, w.heap0, w.globals0)
     &&& table_ok(w.ap.bytecodes, le32s(s, w.l.records.off as int, w.l.records.n as int))
     &&& roots_ok(w.ap, w.heap0)
+    &&& regions_ok(start, s, w)
 }
 
 /// The image at `start` with bytes `s` is accepted under the rules
@@ -1948,6 +2416,7 @@ fn malformed(b: Bad) -> (v: Verdict)
 /// `ACCEPTED` only if `image_ok`. The objects are checked one at a time as
 /// they are read (none is kept); the work list is freed before the
 /// certificate is checked.
+#[verifier::rlimit(40)]
 pub fn verify_image<P: Progress>(start: usize, s: &[u8], trusted: bool, cert: &[u8], prim_arity: &[Vec<u8>], progress: P) -> (v: Verdict)
     ensures v.code == V_ACCEPTED ==> image_ok(start, s@, trusted, prim_view(prim_arity@)),
 {
@@ -1970,7 +2439,7 @@ pub fn verify_image<P: Progress>(start: usize, s: &[u8], trusted: bool, cert: &[
     let mut bound: usize = 0;
     while count < c.queue.len()
         invariant
-            tables_ok(start, s@, &t, c.queue@), conv_ok(start, s@.len() as int, &c),
+            tables_ok(start, s@, &t, c.queue@), conv_ok(start, s@.len() as int, &c), fps_ok(start, s@, t.class_bits@, t.l, &c),
             layout_bounds(start, s@, t.l),
             wf_program2(pv), pv == tview(&t, trusted),
             h.len() == count, count <= c.queue@.len(),
@@ -2047,6 +2516,7 @@ pub fn verify_image<P: Progress>(start: usize, s: &[u8], trusted: bool, cert: &[
         return v;
     }
     let ghost addrs = c.queue@;
+    proof { lemma_regions(start, s@, t.class_bits@, t.l, &c); }
     // The work list is not needed any more (the checker's peak memory).
     release(c);
     let res = {

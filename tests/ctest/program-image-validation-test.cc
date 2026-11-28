@@ -280,6 +280,34 @@ static void test_layout(Fixture* f) {
   expect_refused(f, "last literal outside the image", "layout",
                  [&]() { literals[last] = reinterpret_cast<Object*>(reinterpret_cast<uword>(outside) + Object::HEAP_TAG); },
                  [&]() { literals[last] = saved_last; });
+
+  // Overlaps (format note 24, the verifier's coverage bitmap): two tables
+  // over the same words; the method-table literal reached as an object
+  // (its content is the method records, a table of the core); a reference
+  // into the middle of an object.
+  uint16* saved_check_ids = program->class_check_ids.data_;
+  word saved_check_length = program->class_check_ids.length_;
+  expect_refused(f, "class check ids over the class bits", "overlap",
+                 [&]() {
+                   program->class_check_ids.data_ = program->class_bits.data_;
+                   program->class_check_ids.length_ = 2;
+                 },
+                 [&]() {
+                   program->class_check_ids.data_ = saved_check_ids;
+                   program->class_check_ids.length_ = saved_check_length;
+                 });
+  Object* saved_first = literals[0];
+  expect_refused(f, "the method-table literal as a literal", "overlap",
+                 [&]() { literals[0] = literals[last]; },
+                 [&]() { literals[0] = saved_first; });
+  Object** roots = program->roots_;
+  Object* saved_root = roots[Program::app_sdk_version_INDEX];
+  expect_refused(f, "a reference into an instance", "malformed program memory",
+                 [&]() {
+                   roots[Program::app_sdk_version_INDEX] =
+                       reinterpret_cast<Object*>(reinterpret_cast<uword>(f->instance) + WORD_SIZE);
+                 },
+                 [&]() { roots[Program::app_sdk_version_INDEX] = saved_root; });
 }
 
 static bool has_objects_of_class(Fixture* f, Smi* class_id) {

@@ -194,7 +194,8 @@ impl<T: Copy> Table<T> {
     /// loader makes it with `image::cast_*` from the image's byte slice),
     /// immutable while the view lives and covered by no other view (no
     /// two tables of the image overlap, nor a table and a program-heap
-    /// object; the method-table literal is no object of the heap model,
+    /// object: `image::regions_ok`, part of the verdict of an untrusted
+    /// image; the method-table literal is no object of the heap model,
     /// format note 24): the permissions of its elements, whose
     /// values are the slice's. Replaces `Table::from_raw` for the program's
     /// tables (the policy tables keep it).

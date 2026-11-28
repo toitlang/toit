@@ -1014,7 +1014,7 @@ file = "src/view.rs"
 item = "Table::from_slice"
 kind = "assume_new"
 count = 1
-justification = "DERIVATION POINT of a program table (format note 24): the permissions of the elements of a slice of the program image (made by image::cast_* from the image's byte slice), immutable while the view lives, with the slice's values. Assumed: no other live view covers it (no two tables of the image overlap, nor a table and a program-heap object; the method-table literal is no object of the heap model). Replaces Table::from_raw for the program's tables, whose values were unconstrained."
+justification = "DERIVATION POINT of a program table (format note 24): the permissions of the elements of a slice of the program image (made by image::cast_* from the image's byte slice), immutable while the view lives, with the slice's values. Assumed: no other live view covers it (no two tables of the image overlap, nor a table and a program-heap object: image::regions_ok, part of image_ok, which the verifier checks with a coverage bitmap for untrusted images; for trusted programs on trust in the compiler). Replaces Table::from_raw for the program's tables, whose values were unconstrained."
 
 [[trusted]]
 crate = "core"
