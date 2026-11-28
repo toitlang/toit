@@ -1583,6 +1583,215 @@ pub fn check_pages_high(c: &Ctx, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>
     true
 }
 
+/// The marking with the bits `mb`.
+pub open spec fn mk_with(mk0: Mk, mb: Map<(int, int), PointsTo<u32>>) -> Mk {
+    Mk { order: mk0.order, pos: mk0.pos, parent: mk0.parent, black: mk0.black, sid: mk0.sid, mb: mb }
+}
+
+/// THE PLACEMENT MAP: each marked object to its destination.
+pub open spec fn pmap(c: Ctx, h: H, mk: Mk) -> Map<int, (int, int)> {
+    Map::new(mk.pos.dom(), |j: int| place_spec(c, h, mk, j))
+}
+
+/// The walk over all the pages establishes what the later phases need.
+pub proof fn lemma_placed(c: Ctx, m: MCtx, l: LCtx, h: H, mk0: Mk, mb: Map<(int, int), PointsTo<u32>>,
+                          lw: Map<(int, int), PointsTo<usize>>, rv: Seq<AVal>, dp: int, cur: int, kp: int)
+    requires
+        pl_ok(c, h, mk0), mark_done(c, m, h, mk0, rv), mshape(c, m, mb), lshape(c, l, lw),
+        head_ok(c, h, mk0, mb, lw, c.nf as int, 0, dp, cur, kp),
+    ensures
+        placed(c, m, l, h, mk_with(mk0, mb), lw, pmap(c, h, mk0), rv),
+{
+    let mk1 = mk_with(mk0, mb);
+    let pl = pmap(c, h, mk0);
+    let pw = pwi(c);
+    let nfi = c.nf as int;
+    assert(pw * 0 == 0int);
+    assert(nfi * pw + 32 * 0 == nfi * pw);
+    assert(mk1.order == mk0.order && mk1.pos == mk0.pos && mk1.parent == mk0.parent && mk1.black == mk0.black && mk1.sid == mk0.sid);
+    assert(forall|j: int| marked(mk1, j) <==> marked(mk0, j));
+    assert(mbk_ok(h, mk1));
+    assert forall|k: int| 0 <= k < mk1.order.len() implies #[trigger] mparent_ok(h, mk1, rv, k) by {
+        assert(mparent_ok(h, mk0, rv, k));
+    }
+    assert(mpar_ok(h, mk1, rv));
+    assert(black_ok(h, mk1));
+    // Everything marked is below the end.
+    assert forall|j: int| #[trigger] marked(mk0, j) implies src_u(c, h, j) < nfi * pw && lid(c, h, j) < nfi * nl(c) by {
+        lemma_ssz_of(c, h, mk0, j);
+        lemma_line_bound(c, foff(h, j));
+        lemma_lin_lt(fpg(h, j), nfi, foff(h, j), pw);
+        lemma_lin_lt(fpg(h, j), nfi, foff(h, j) / 32, nl(c));
+    }
+    // fbits_ok.
+    assert forall|j: int, t: int| #[trigger] marked(mk1, j) && 0 <= t < size(h, j) implies #[trigger] mbit(mb, fpg(h, j), foff(h, j) + t) by {
+        lemma_ssz_of(c, h, mk0, j);
+        assert(w1(c, h, mk0, mb, nfi * pw));
+        let q = foff(h, j) + t;
+        assert(0 <= q < c.pw);
+        assert(cov_below(c, h, mk0, nfi * pw, fpg(h, j), q));
+    }
+    assert forall|i: int, k: int| 0 <= i < c.nf && 0 <= k < c.pw && #[trigger] mbit(mb, i, k) implies
+        exists|j: int| #[trigger] marked(mk1, j) && fpg(h, j) == i && foff(h, j) <= k < foff(h, j) + size(h, j) by {
+        assert(w1(c, h, mk0, mb, nfi * pw));
+        if mstart(h, mk0, i, k) {
+            let j = oat(h, mk0, i, k);
+            lemma_ssz_of(c, h, mk0, j);
+            assert(marked(mk1, j) && fpg(h, j) == i && foff(h, j) <= k < foff(h, j) + size(h, j));
+        } else {
+            let j = choose|j: int| #[trigger] marked(mk0, j) && fpg(h, j) == i && foff(h, j) <= k && k < foff(h, j) + size(h, j)
+                && src_u(c, h, j) < nfi * pw;
+            assert(marked(mk1, j));
+        }
+    }
+    assert(fbits_ok(c, m, h, mk1));
+    // place_ok.
+    assert forall|j: int| #[trigger] marked(mk1, j) implies pl.contains_key(j)
+        && 0 <= dpg(pl, j) < c.nf && 0 <= doff(pl, j) && doff(pl, j) + size(h, j) <= c.pw - 1 by {
+        lemma_place_props(c, h, mk0, j);
+        assert(pl[j] == place_spec(c, h, mk0, j));
+    }
+    assert forall|j: int| #[trigger] marked(mk1, j) implies le2(pl[j], h.loc[j]) by {
+        lemma_place_props(c, h, mk0, j);
+        assert(pl[j] == place_spec(c, h, mk0, j));
+        assert(h.loc[j] == (fpg(h, j), foff(h, j)));
+    }
+    assert forall|j1: int, j2: int| marked(mk1, j1) && marked(mk1, j2) && j1 != j2 && #[trigger] dpg(pl, j1) == #[trigger] dpg(pl, j2) implies
+        doff(pl, j1) + size(h, j1) <= doff(pl, j2) || doff(pl, j2) + size(h, j2) <= doff(pl, j1) by {
+        lemma_place_disjoint(c, h, mk0, j1, j2);
+        assert(pl[j1] == place_spec(c, h, mk0, j1) && pl[j2] == place_spec(c, h, mk0, j2));
+    }
+    assert forall|j1: int, j2: int| marked(mk1, j1) && marked(mk1, j2) && #[trigger] lt2(h.loc[j1], h.loc[j2]) implies
+        #[trigger] lt2(pl[j1], pl[j2]) by {
+        lemma_ssz_of(c, h, mk0, j1);
+        lemma_ssz_of(c, h, mk0, j2);
+        assert(h.loc[j1] == (fpg(h, j1), foff(h, j1)) && h.loc[j2] == (fpg(h, j2), foff(h, j2)));
+        if fpg(h, j1) < fpg(h, j2) {
+            lemma_lin_lt(fpg(h, j1), fpg(h, j2), foff(h, j1), pw);
+        }
+        assert(src_u(c, h, j1) < src_u(c, h, j2));
+        lemma_place_order_lex(c, h, mk0, j1, j2);
+        assert(pl[j1] == place_spec(c, h, mk0, j1) && pl[j2] == place_spec(c, h, mk0, j2));
+    }
+    assert(place_ok(c, h, mk1, pl));
+    // lines_ok.
+    assert forall|j: int| #[trigger] marked(mk1, j) implies
+        lw[(fpg(h, j), foff(h, j) / 32)].value() + W * pop_below(mk1.mb[(fpg(h, j), foff(h, j) / 32)].value(), foff(h, j) % 32)
+            == fs(c, dpg(pl, j)) + doff(pl, j) * W by {
+        assert(pl[j] == place_spec(c, h, mk0, j));
+        assert(lid(c, h, j) < nfi * nl(c));
+    }
+    assert(lines_ok(c, l, h, mk1, lw, pl));
+}
+
+/// Everything that holds while the objects of a line are placed, besides
+/// the bits' own invariant: the scan position `e`, `first`, the set bits
+/// `strd` of the line word below the first object, the cursor `(dp, cur)`
+/// and the line's place `lp`.
+pub open spec fn line_inv(c: Ctx, h: H, mk: Mk, mb: Map<(int, int), PointsTo<u32>>, lw0: Map<(int, int), PointsTo<usize>>,
+                          pi: int, li: int, e: int, first: bool, strd: int, dp: int, cur: int, lp: int) -> bool {
+    let n = pi * nl(c) + li;
+    let s0 = pst(c, h, mk, n);
+    let a = lsum(h, mk, pi, 32 * li, e - 32 * li);
+    &&& 32 * li + 32 <= c.pw
+    &&& e <= cap(c)
+    &&& 0 <= s0.1 <= cap(c)
+    &&& 0 <= s0.0
+    &&& inner_inv(c, h, mk, mb, pi, li, e, a, first, strd)
+    &&& 0 <= strd <= 31
+    &&& o3(c, h, mk, mb, lw0, n)
+    &&& 0 <= a <= lt(c, h, mk, n)
+    &&& lt(c, h, mk, n) <= cap(c)
+    &&& (dp, lp) == (if s0.1 + a <= cap(c) { (s0.0, s0.1) } else { (s0.0 + 1, 0int) })
+    &&& cur == lp + a
+    &&& 0 <= lp <= cap(c)
+}
+
+/// Places the object that starts at `r` in line `li` of page `pi` (found by
+/// the scan): its bits, its place.
+pub fn do_obj(c: &Ctx, m: &MCtx, pi: usize, li: usize, ms: usize, s: usize, r: usize,
+              e: &mut usize, first: &mut bool, strd: &mut u32, dp: &mut usize, cur: &mut usize, lp: &mut usize,
+              Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>, Ghost(lw0): Ghost<Map<(int, int), PointsTo<usize>>>,
+              Tracked(ro): Tracked<&Ro>, Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>,
+              Tracked(mb): Tracked<&mut Map<(int, int), PointsTo<u32>>>)
+    requires
+        pl_ok(*c, h, mk), fpages_ok(*c), ctab_ok(*c, ro.ctp), from_ok(*c, h, *fp), mctx_ok(*c, *m),
+        mshape(*c, *m, *old(mb)), pi < c.nf, (li as int) < nl(*c), ms == m.mss@[pi as int], s == fs(*c, pi as int),
+        line_inv(*c, h, mk, *old(mb), lw0, pi as int, li as int, *old(e) as int, *old(first), *old(strd) as int,
+                 *old(dp) as int, *old(cur) as int, *old(lp) as int),
+        *old(e) <= r, r < li * 32 + 32,
+        forall|k: int| *old(e) <= k < r ==> !#[trigger] mbit(*old(mb), pi as int, k),
+        mbit(*old(mb), pi as int, r as int),
+    ensures
+        mshape(*c, *m, *final(mb)),
+        line_inv(*c, h, mk, *final(mb), lw0, pi as int, li as int, *final(e) as int, *final(first), *final(strd) as int,
+                 *final(dp) as int, *final(cur) as int, *final(lp) as int),
+        *final(e) > *old(e), !*final(first),
+{
+    let ghost n = pi as int * nl(*c) + li as int;
+    let ghost e0 = *e as int;
+    let ghost a = lsum(h, mk, pi as int, 32 * li as int, e0 - 32 * li as int);
+    let ghost s0 = pst(*c, h, mk, n);
+    let b: usize = li * 32;
+    proof {
+        lemma_w();
+        assert(e0 <= r as int && r < c.pw);
+        lemma_found(*c, h, mk, *mb, pi as int, e0, r as int);
+    }
+    let ghost o = oat(h, mk, pi as int, r as int);
+    proof {
+        lemma_ssz(*c, h, mk, pi as int, r as int);
+        lemma_ssz_of(*c, h, mk, o);
+        assert(marked(mk, o) && h.loc[o] == (pi as int, r as int));
+        lemma_marked_from(h, mk, o);
+        lemma_from_obj(*c, h, o);
+        lemma_raw_at(*c, h, *fp, o);
+        assert(fs(*c, pi as int) + pbytes(*c) < usize::MAX);
+    }
+    let page = c.base.with_addr(s);
+    proof { assert(page == fptr(*c, pi as int)); }
+    let (z, _lo, _hi) = obj_layout(c, page, r, Ghost(pi as int), Tracked(fp), Ghost(obj(h, o)), Ghost(c.pw as int), Tracked(&ro.ctp));
+    proof {
+        assert(z as int == size(h, o));
+        assert(z as int == ssz(h, mk, pi as int, r as int));
+        assert(mb.contains_key((pi as int, li as int)));
+    }
+    // The line's mark word before the bits are set.
+    let mp = mword_ptr(c, m, ms, li, Ghost(pi as int));
+    let x0: u32 = *ptr_ref(mp, Tracked(mb.tracked_borrow((pi as int, li as int))));
+    let ghost mb1 = *mb;
+    fill_bits(c, m, pi, ms, r, z, Tracked(mb));
+    proof { lemma_pop_bounds(x0, (r - b) as int); }
+    let strd2: u32 = if *first { popcount_below(x0, (r - b) as u32) } else { *strd };
+    proof {
+        assert(x0 == mb1[(pi as int, li as int)].value());
+        lemma_inner_step(*c, *m, h, mk, mb1, *mb, pi as int, li as int, e0, a, *first, *strd as int, r as int, z as int, strd2 as int);
+        lemma_o3_keep(*c, *m, h, mk, mb1, *mb, lw0, pi as int, li as int, r as int, z as int);
+        lemma_dest(*c, h, mk, o);
+        lemma_lt_cap(*c, h, mk, n);
+        assert(lsum(h, mk, pi as int, 32 * li as int, (r + z) as int - 32 * li as int) == a + z as int);
+        assert(*cur as int + z as int <= 2 * c.pw);
+    }
+    // The destination: the line's objects share a page; when the block no
+    // longer fits, it moves to the next page.
+    if *cur + z > c.pw - 1 {
+        proof {
+            assert(bpg(*c, h, mk, n) == s0.0 + 1);
+            assert(s0.0 + 1 <= pi as int);
+        }
+        *dp = *dp + 1;
+        *cur = *cur - *lp;
+        *lp = 0;
+    }
+    *cur = *cur + z;
+    *e = r + z;
+    *first = false;
+    *strd = strd2;
+    proof {
+        assert(pi as int * nl(*c) + li as int == n);
+    }
+}
+
 /// Places the objects that start in line `li` of page `pi`: for each, in
 /// address order, sets the bits of its words, and gives it the next place
 /// (the cursor `(dp, cur)`; the line's objects go to one page); then writes
@@ -1616,11 +1825,11 @@ pub fn do_line(c: &Ctx, m: &MCtx, l: &LCtx, pi: usize, li: usize, ms: usize, ls:
     let mut e: usize = if *kp > b { *kp } else { b };
     let mut first = true;
     let mut strd: u32 = 0;
-    let ghost mut a: int = 0;
     let mut lp: usize = *cur;
     proof {
         lemma_head_inner(*c, *m, h, mk, *mb, *lw, pi as int, li as int, *dp as int, *cur as int, *kp as int, e as int);
         assert(s0 == (*dp as int, *cur as int));
+        assert(lsum(h, mk, pi as int, 32 * li as int, e as int - 32 * li as int) == 0);
     }
     loop
         invariant
@@ -1629,13 +1838,7 @@ pub fn do_line(c: &Ctx, m: &MCtx, l: &LCtx, pi: usize, li: usize, ms: usize, ls:
             mshape(*c, *m, *mb), *lw == lw0, lshape(*c, *l, *lw),
             pi < c.nf, (li as int) < nl(*c), ms == m.mss@[pi as int], ls == l.lss@[pi as int], s == fs(*c, pi as int),
             n == pi as int * nl(*c) + li as int, s0 == pst(*c, h, mk, n), b == 32 * li,
-            32 * li + 32 <= c.pw, e <= cap(*c), 0 <= s0.1 <= cap(*c), 0 <= s0.0,
-            inner_inv(*c, h, mk, *mb, pi as int, li as int, e as int, a, first, strd as int),
-            strd <= 31,
-            o3(*c, h, mk, *mb, lw0, n),
-            0 <= a <= lt(*c, h, mk, n), lt(*c, h, mk, n) <= cap(*c),
-            (*dp as int, lp as int) == (if s0.1 + a <= cap(*c) { (s0.0, s0.1) } else { (s0.0 + 1, 0int) }),
-            *cur as int == lp as int + a, lp <= cap(*c),
+            line_inv(*c, h, mk, *mb, lw0, pi as int, li as int, e as int, first, strd as int, *dp as int, *cur as int, lp as int),
         ensures forall|k: int| e <= k < 32 * li + 32 ==> !#[trigger] mbit(*mb, pi as int, k),
         decreases c.pw as int - e as int,
     {
@@ -1643,64 +1846,10 @@ pub fn do_line(c: &Ctx, m: &MCtx, l: &LCtx, pi: usize, li: usize, ms: usize, ls:
         if r >= b + 32 {
             break;
         }
-        proof {
-            assert(e <= r && r < c.pw);
-            lemma_found(*c, h, mk, *mb, pi as int, e as int, r as int);
-        }
-        let ghost o = oat(h, mk, pi as int, r as int);
-        proof {
-            lemma_ssz(*c, h, mk, pi as int, r as int);
-            lemma_ssz_of(*c, h, mk, o);
-            assert(marked(mk, o) && h.loc[o] == (pi as int, r as int));
-            lemma_marked_from(h, mk, o);
-            lemma_from_obj(*c, h, o);
-            lemma_raw_at(*c, h, *fp, o);
-            assert(fs(*c, pi as int) + pbytes(*c) < usize::MAX);
-        }
-        let page = c.base.with_addr(s);
-        proof { assert(page == fptr(*c, pi as int)); }
-        let (z, _lo, _hi) = obj_layout(c, page, r, Ghost(pi as int), Tracked(fp), Ghost(obj(h, o)), Ghost(c.pw as int), Tracked(&ro.ctp));
-        proof {
-            assert(z as int == size(h, o));
-            assert(z as int == ssz(h, mk, pi as int, r as int));
-            assert(mb.contains_key((pi as int, li as int)));
-        }
-        // The line's mark word before the bits are set.
-        let mp = mword_ptr(c, m, ms, li, Ghost(pi as int));
-        let x0: u32 = *ptr_ref(mp, Tracked(mb.tracked_borrow((pi as int, li as int))));
-        let ghost mb1 = *mb;
-        fill_bits(c, m, pi, ms, r, z, Tracked(mb));
-        proof {
-            lemma_pop_bounds(x0, (r - b) as int);
-        }
-        let strd2: u32 = if first { popcount_below(x0, (r - b) as u32) } else { strd };
-        proof {
-            assert(x0 == mb1[(pi as int, li as int)].value());
-            lemma_inner_step(*c, *m, h, mk, mb1, *mb, pi as int, li as int, e as int, a, first, strd as int, r as int, z as int, strd2 as int);
-            lemma_o3_keep(*c, *m, h, mk, mb1, *mb, lw0, pi as int, li as int, r as int, z as int);
-            lemma_dest(*c, h, mk, o);
-            lemma_pop_bounds(x0, (r - b) as int);
-        }
-        // The destination: the line's objects share a page; when the
-        // block no longer fits, it moves to the next page.
-        proof {
-            assert(*cur + z <= 2 * c.pw);
-        }
-        if *cur + z > c.pw - 1 {
-            proof {
-                assert(bpg(*c, h, mk, n) == s0.0 + 1);
-                assert(s0.0 + 1 <= pi as int);
-            }
-            *dp = *dp + 1;
-            *cur = *cur - lp;
-            lp = 0;
-        }
-        *cur = *cur + z;
-        e = r + z;
-        first = false;
-        strd = strd2;
-        proof { a = a + z as int; }
+        do_obj(c, m, pi, li, ms, s, r, &mut e, &mut first, &mut strd, dp, cur, &mut lp,
+               Ghost(h), Ghost(mk), Ghost(lw0), Tracked(ro), Tracked(fp), Tracked(&mut *mb));
     }
+    let ghost a = lsum(h, mk, pi as int, 32 * li as int, e as int - 32 * li as int);
     proof {
         lemma_inner_head(*c, *m, h, mk, *mb, *lw, pi as int, li as int, *dp as int, *cur as int, e as int, a, first, strd as int);
         lemma_pst_next(*c, h, mk, n, a, *dp as int, lp as int, *cur as int);
