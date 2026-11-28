@@ -4,11 +4,20 @@
 # (sourced by run.sh; see the README, "Two tiers"):
 #   slow NAME/ABI CAP-GB TIMEOUT-S
 # a job of the slow tier (run.sh --slow), which the fast tier (the gate)
-# does not run: it took more than 90 s in the measurements of the README's
-# slow-tier table. CAP-GB is its memory cap (ulimit -v on the virtual
-# size, about 1.5 times the measured peak) and what it holds of the memory
-# budget while it runs; TIMEOUT-S its timeout (4 times the measured time,
-# at least 30 minutes).
+# does not run. The tier rule (2026-11-28): a job is in the slow tier when
+# its CPU time alone exceeds a quarter of the fast tier's timeout (150 of
+# 600 s), so that every fast job has four times its own time as margin.
+# Timeouts are CPU time (run.sh mc_run; the wall clock only bounds a job at
+# four times that), so a loaded machine makes the gate slower instead of
+# making a job a no-verdict; the gate still fails on any no-verdict of the
+# tier it runs. The times: verified/tools/mc_times.sh over the timing
+# tables (the gate logs' copies and the work directories), and the
+# candidates run alone (opentoit-sandbox-artifacts/gate-hardening/
+# fast-tier/). Entries before 2026-11-28 followed the README's slow-tier
+# table (more than 90 s of wall time then). CAP-GB is its memory cap
+# (ulimit -v on the virtual size, about 1.5 times the measured peak, at
+# least 3) and what it holds of the memory budget while it runs; TIMEOUT-S
+# its timeout (4 times the measured time, at least 30 minutes).
 #   known_noverdict NAME/ABI REASON
 # a slow job known not to finish: the slow tier prints NOVERDICT for it
 # without running it (RUN_KNOWN_NOVERDICT=1 runs it with a 40 GB cap).
@@ -98,3 +107,15 @@ slow gc-current-task/LP64 3 1800
 # 600 s in two gate runs that day (b51967f0, 25a01a7d). ILP32 stays fast.
 slow byte-array-initialization/LP64 3 4400
 known_noverdict install-image-layout/LP64 "no verdict within 1800 s (Boolector, 2026-11-25); ILP32 passes"
+
+# By the tier rule (CPU time alone above 150 s), measured alone (one job at
+# a time, 2026-11-28, other work on the machine at load 23-45): wall s, CPU
+# s, peak resident / virtual GB. The gate of d0ff833cc failed on the first
+# (600.6 s of wall time at load 60-75, under the old wall-clock timeout).
+# The others measured alone stay fast: scheduler-notify/LP64 CPU 148 s and
+# 20 more between 21 and 125 s (gate-hardening/fast-tier/alone.tsv).
+slow gc-external-finalizer-raw/ILP32  3 1800   # 169 s, CPU 187 s, 1.45 / 2.16 GB
+slow gc-remembered-card/ILP32         3 1800   # 156 s, CPU 163 s, 0.21 / 0.80 GB
+slow gc-compaction-card-rank/LP64     3 1800   # 181 s, CPU 196 s, 0.22 / 0.81 GB
+slow gc-ec618-split/ILP32             3 1800   # 251 s, CPU 250 s, 0.89 / 1.01 GB
+slow task-transfer/ILP32              3 1800   # 264 s, CPU 196 s, 0.64 / 1.26 GB

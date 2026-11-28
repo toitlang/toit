@@ -79,7 +79,14 @@ checkers, for VeriFast iterations). Each job's verdict, time and peak
 memory (resident and virtual, of its process tree, sampled every second)
 are appended to `$ACXX_WORK/logs/model-check-fast.tsv` or `-slow.tsv`.
 
-A job is in the slow tier when it took more than 90 s when measured. The
+A job is in the slow tier when its CPU time alone exceeds a quarter of
+the fast tier's timeout (150 of 600 s; until 2026-11-28: more than 90 s of
+wall time when measured). Since 2026-11-28 every timeout is CPU time
+(`ulimit -t`), with a wall-clock bound of four times that
+(`RUN_WALL_FACTOR`): load makes a run slower, not a job a no-verdict; each
+row of the timing tables records the load at the start and the CPU time
+(`load=`, `cpu=` in the detail column), and `verified/tools/mc_times.sh`
+summarizes the tables per job (min, median, max). The
 measurements below (2026-11-23, 32 cores shared with unrelated work,
 up to six model-checker jobs at once, ESBMC 8.6.0) are the last record of
 each job in the `.tsv` files; "Cap then" is the cap it ran under
