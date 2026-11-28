@@ -20,9 +20,12 @@ static int pid, message_type, boot;
 static bool admitted, size_ok, write_ok, buffer_ok, message_ok;
 static bool size_hit_quota;
 static word bytes, external_bytes;
+static unsigned externals;
 static unsigned passes, allocations, publications, deliveries, errors, boot_reads;
 static message_err_t delivery_result;
-static uint8 buffer_identity;
+// The message buffer: room for the header and the largest table (the
+// encoding itself is never written by the stubbed encode_any).
+static uint8 buffer_identity[MESSAGING_HEADER_SIZE + MESSAGING_ENCODING_MAX_EXTERNALS * (sizeof(uint8*) + sizeof(uint32))];
 
 int Scheduler::next_process_id() { return 17; }
 int Scheduler::boot_process_id() {
@@ -39,34 +42,43 @@ bool MessageEncoder::encode_any(Object* object) {
   CXXV_ASSERT(admitted && object == payload && process_ == sender && format_ == MESSAGE_FORMAT_IPC,
               "both encoding passes receive the authorized sender and original payload");
   bool sizing = passes == 0;
-  CXXV_ASSERT(passes < 2 && (sizing ? buffer_ == nullptr : buffer_ == &buffer_identity && allocations == 1),
-              "size first and write only into the allocated buffer");
+  CXXV_ASSERT(passes < 2 && (sizing ? message_ == nullptr && buffer_ == nullptr :
+                                      message_ == buffer_identity && table_size_ == externals &&
+                                      buffer_ == buffer_identity + messaging_encoding_offset(externals) &&
+                                      capacity_ == bytes && allocations == 1),
+              "size first and write only into the allocated buffer, after its header and table");
   CXXV_ASSERT(max_total_size_ == (sizing ? sender->policy()->quotas().max_message_bytes : 0),
               "apply the sender's quota during the size pass");
   ++passes;
   cursor_ = bytes;
   external_bytes_ = external_bytes;
+  // The size pass reserves the blocks; the write pass enters them.
+  if (sizing) externals_count_ = externals; else blocks_ = table_size_;
   if (sizing && !size_ok && size_hit_quota) over_limit_ = true;
   return sizing ? size_ok : write_ok;
 }
 
 Object* MessageEncoder::create_error_object(Process* process) {
   CXXV_ASSERT(process == sender && (passes == 1 || passes == 2), "obtain an encoding error from the failing pass");
-  CXXV_ASSERT(buffer_ == (passes == 1 ? nullptr : &buffer_identity), "consult the encoder for the failing pass");
+  CXXV_ASSERT(message_ == (passes == 1 ? nullptr : buffer_identity), "consult the encoder for the failing pass");
   ++errors;
   return passes == 1 ? size_error_value : write_error_value;
 }
 
 static void* allocate_buffer(size_t size) {
-  CXXV_ASSERT(passes == 1 && allocations == 0 && size == static_cast<size_t>(bytes),
-              "allocate exactly the in-buffer bytes after sizing");
+  CXXV_ASSERT(passes == 1 && allocations == 0 && size == static_cast<size_t>(messaging_encoding_offset(externals) + bytes),
+              "allocate exactly the header, the table and the in-buffer bytes after sizing");
   ++allocations;
-  return buffer_ok ? &buffer_identity : nullptr;
+  return buffer_ok ? buffer_identity : nullptr;
 }
 
 uint8* MessageEncoder::take_buffer() {
-  CXXV_ASSERT(passes == 2 && write_ok && buffer_ == &buffer_identity, "publish only a successfully encoded buffer");
-  uint8* result = buffer_;
+  CXXV_ASSERT(passes == 2 && write_ok && message_ == buffer_identity, "publish only a successfully encoded and finished message");
+  uint32 header[2];
+  memcpy(header, message_, sizeof(header));
+  CXXV_ASSERT(header[0] == static_cast<uint32>(bytes) && header[1] == externals, "finish wrote the header: the encoding and the blocks");
+  uint8* result = message_;
+  message_ = nullptr;
   buffer_ = nullptr;
   ++publications;
   return result;
@@ -77,7 +89,7 @@ message_err_t Scheduler::send_message_from(Process* process, int target, SystemM
   CXXV_ASSERT(this == &scheduler && process == sender && target == pid && publications == 1 && deliveries == 0,
               "deliver the published message once to the requested pid");
   CXXV_ASSERT(message->type() == message_type && message->gid() == sender->group()->id() &&
-              message->pid() == sender->id() && message->data() == &buffer_identity && message->size() == bytes + external_bytes,
+              message->pid() == sender->id() && message->data() == buffer_identity && message->size() == bytes + external_bytes,
               "deliver the sender identity, message type and total mailbox charge");
   CXXV_ASSERT(message->is_restricted() == sender->policy()->restricts_messaging() &&
               (!message->is_restricted() || (message->restricted_max_count() == quotas.max_mailbox_messages &&
@@ -148,7 +160,9 @@ int main() {
   admitted = arg_error < 0 && (!restricted || permitted_type) && (!direct_trace || pid == boot);
   bytes = nondet_word();
   external_bytes = nondet_word();
-  CXXV_ASSUME(bytes >= 0 && external_bytes >= 0 && external_bytes <= INTPTR_MAX - bytes);
+  externals = nondet_uint();
+  CXXV_ASSUME(bytes >= 0 && external_bytes >= 0 && external_bytes <= INTPTR_MAX - bytes &&
+              externals <= MESSAGING_ENCODING_MAX_EXTERNALS && bytes <= INTPTR_MAX - messaging_encoding_offset(externals));
   word total = bytes + external_bytes;
   bool exceeds_quota = quota > 0 && total > quota;
   size_hit_quota = exceeds_quota && nondet_bool();

@@ -108,13 +108,12 @@ heap = [
 # that VeriFast takes as axioms. contract_check.toit finds each one in its
 # rendering, checks that it has no body and that its contract is the one
 # written here (conjunct by conjunct), and fails on a bodiless lemma of a
-# rendering's verbatim section that is not listed.
-[[assumption]]
-name = "two_pass_room"
-rendering = "cxx/annotated/encoder/message_encoder.gen.c"
-requires = "[?f1]e->buffer_ |-> ?b &*& [?f2]enc_buf(b, ?cap) &*& [?f3]e->cursor_ |-> ?c &*& 0 <= n"
-ensures = "[f1]e->buffer_ |-> b &*& [f2]enc_buf(b, cap) &*& [f3]e->cursor_ |-> c &*& (b == 0 || c + n <= cap)"
-note = "The message encoder's two passes: the write pass (a buffer of the size the size pass returned, on the same heap) writes no further than the size pass counted. README, 'The two-pass assumption'."
+# rendering's verbatim section that is not listed. (The message encoder's
+# two_pass_room and the decoder's ipc_begin, ipc_room, ipc_pointer,
+# ipc_external, ipc_length and ipc_end were removed by branch
+# ipc/prove-assumptions: the message format's header and table of blocks
+# make every write and read of the IPC path checked; README, "The message
+# format".)
 
 # The C++ side of the boundary (cxx/annotated/ffi, wave 6): the VM state
 # is `vm(p, v, n)` (the current stack, its header fields and bytes, the
@@ -592,53 +591,12 @@ verus = "r != 0 ==> appended(old(heap), final(heap), r, p.ro_start, p.ro_size) &
 verifast = "(result == 0 ? objs2 == objs &*& H2 == H : objs2 == cons(head(objs2), objs) &*& result == (uword)head(objs2) &*& mem(head(objs2), objs) == false &*& forall(objs, (same_obj)(H, H2)) == true &*& in_program_heap((Process *)raw_process, head(objs2)) == false &*& has_tag(H2, head(objs2), BYTE_ARRAY_TAG) == true &*& blob_ok(H2, head(objs2), STRINGS_OR_BYTE_ARRAYS) == true &*& blob_len(H2, head(objs2)) == length)"
 note = "The VeriFast heap model leaves the bytes unconstrained. ESBMC checks the native FFI and process allocation paths, including the request to clear external bytes. The byte-array-initialization check verifies the in-heap and external constructor calls to memset, including their exact addresses and extents, under the raw reservation and libc contracts."
 
-# The decoder's assumptions (verified/cxx/annotated/decoder): the
-# inter-process path only (TISON, the untrusted input, needs none). Wave 5
-# split them by what each says and added the ownership of the out-of-line
-# blocks: the message owns its buffer and blocks (`msg_whole`); no
-# assumption creates ownership, they only say which block a pointer is.
-[[assumption]]
-name = "ipc_begin"
-rendering = "cxx/annotated/decoder/message_decoder.gen.c"
-requires = "[_]encoded(b, ?cap, ?ps)"
-ensures = "[_]ipc_msg(d, b, cap, ps) &*& ipc_pos(d, 0)"
-note = "A decoder constructed over an encoded message reads it from the start (the decoders' constructors). Names the message and starts the pointer count; claims nothing about memory."
-
-[[assumption]]
-name = "ipc_room"
-rendering = "cxx/annotated/decoder/message_decoder.gen.c"
-requires = "[_]ipc_msg(d, ?b, ?cap, ?ps) &*& [?f]d->cursor_ |-> ?c &*& 0 <= n"
-ensures = "[f]d->cursor_ |-> c &*& c + n <= cap"
-note = "An inter-process message is the encoder's output, decoded in step with the encoding: every read of the decoder lies in the message (the readers, with the read's size; inline contents). README, 'The decoder's assumptions'."
-
-[[assumption]]
-name = "ipc_pointer"
-rendering = "cxx/annotated/decoder/message_decoder.gen.c"
-requires = "[_]ipc_msg(d, ?b, ?cap, ?ps) &*& ipc_pos(d, ?j)"
-ensures = "ipc_pos(d, j + 1) &*& j < length(ps) &*& nth(j, ps) == p"
-note = "The j-th out-of-line pointer a decoder reads is the message's j-th block (read_pointer, the only reader of pointers). The ownership comes from the message (msg_blocks), so a wrong position can not create a block: each is handed out once."
-
-[[assumption]]
-name = "ipc_external"
-rendering = "cxx/annotated/decoder/message_decoder.gen.c"
-requires = "[_]ipc_msg(d, ?b, ?cap, ?ps) &*& [?f]d->cursor_ |-> ?c"
-ensures = "[f]d->cursor_ |-> c &*& 0 <= length &*& length < MESSAGING_ENCODING_MAX_SIZE"
-note = "The length written before an out-of-line pointer is a content length (the out-of-line branches of the decoders). Wave 5: no longer creates the block (it comes from the message)."
-
-[[assumption]]
-name = "ipc_length"
-rendering = "cxx/annotated/decoder/message_decoder.gen.c"
-requires = "[_]ipc_msg(d, ?b, ?cap, ?ps) &*& [?f]d->cursor_ |-> ?c"
-ensures = "[f]d->cursor_ |-> c &*& 0 <= n &*& c + n <= cap"
-note = "A length MessageDecoder::deallocate's walk reads (inline content, array, map) is that of what follows, at least a byte per element (the walk has no checks: it frees what the encoder wrote)."
-
-[[assumption]]
-name = "ipc_end"
-rendering = "cxx/annotated/decoder/message_decoder.gen.c"
-requires = "[_]ipc_msg(d, ?b, ?cap, ?ps) &*& [?f]ipc_pos(d, ?j) &*& [?g]d->process_ |-> ?p &*& [?h]d->status_ |-> ?st &*& (p == 0 || st == MessageDecoder_DECODE_SUCCESS)"
-ensures = "[f]ipc_pos(d, j) &*& [g]d->process_ |-> p &*& [h]d->status_ |-> st &*& j == length(ps)"
-note = "A decoder that has read the message's value (a process's decoder: with success; the deallocation walk: always) has read every pointer. Used after a successful decode (dec_finish) and after the walk; without the success condition the malformed-message leak would verify (mutants receive-malformed-delivered, arguments-malformed-delivered)."
-
+# The decoder's assumption (verified/cxx/annotated/decoder): the GC's side
+# of the receive path. (Its six IPC assumptions, ipc_begin, ipc_room,
+# ipc_pointer, ipc_external, ipc_length and ipc_end, which said that a
+# message is the encoder's output, are gone since branch
+# ipc/prove-assumptions: the decoder reads the message's header and table
+# and checks every read and every block.)
 [[assumption]]
 name = "gc_owns"
 rendering = "cxx/annotated/decoder/message_decoder.gen.c"

@@ -12,7 +12,7 @@
 // toit_msg_notify and toit_msg_request_reply) rely on that: when the
 // SystemMessage can't be allocated, send_ returns "since the destructor of
 // the encoder already takes care of" the buffer. But the one-argument
-// constructor they use, `MessageEncoder(uint8* buffer)`, left
+// constructor they use, `MessageEncoder(uint8* buffer)` (since replaced by the write-pass constructor), left
 // take_ownership_of_buffer_ false: every such failure leaked the encoded
 // buffer.
 //
@@ -44,7 +44,7 @@ static void test_destructor_frees_buffer() {
   { uint8* buffer = unvoid_cast<uint8*>(malloc(LARGE));
     if (buffer == null) FATAL("malloc failed");
     if (mapped() < before + LARGE) FATAL("the buffer is not mapped: the test can't see it");
-    MessageEncoder encoder(buffer);  // Takes over buffer.
+    MessageEncoder encoder(null, buffer, LARGE, 0);  // Takes over buffer.
     // The SystemMessage allocation fails here in send_: no take_buffer.
   }
   if (mapped() != before) FATAL("the encoder did not free its buffer (leak)");
@@ -55,7 +55,7 @@ static void test_take_buffer_keeps_buffer() {
   uint8* buffer = unvoid_cast<uint8*>(malloc(16));
   if (buffer == null) FATAL("malloc failed");
   uint8* taken;
-  { MessageEncoder encoder(buffer);
+  { MessageEncoder encoder(null, buffer, 16, 0);
     taken = encoder.take_buffer();
   }
   if (taken != buffer) FATAL("take_buffer returned another buffer");

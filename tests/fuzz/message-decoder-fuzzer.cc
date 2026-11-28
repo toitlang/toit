@@ -23,9 +23,11 @@
 // register_external_allocations, and freeing the buffer. Both values are
 // then TISON-encoded again and must produce identical bytes.
 //
-// Raw bytes are not fed to the IPC decoder directly: IPC buffers carry raw
-// pointers (external strings and byte arrays) by design and are only ever
-// produced by the VM's own encoder.
+// The input is also decoded as the encoding of an inter-process message
+// without out-of-line blocks: the IPC decoder checks every read against the
+// length in the message's header and every block against its table, so
+// any encoding is safe to decode (the blocks themselves, raw pointers, are
+// only ever produced by the VM's own encoder).
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -77,7 +79,7 @@ static uint8* tison_encode(Object* object, word* length_return) {
   if (!size_encoder.encode(object)) return null;
   word size = size_encoder.size();
   uint8* buffer = unvoid_cast<uint8*>(malloc(size));
-  TisonEncoder encoder(process, buffer, size_encoder.payload_size());
+  TisonEncoder encoder(process, buffer, size, size_encoder.payload_size());
   if (!encoder.encode(object)) {
     // The size pass succeeded, so this must succeed too.
     abort();
@@ -86,8 +88,28 @@ static uint8* tison_encode(Object* object, word* length_return) {
   return buffer;
 }
 
+static void fuzz_ipc(const uint8* data, size_t size) {
+  if (size > MESSAGING_ENCODING_MAX_SIZE) return;
+  uint8* message = unvoid_cast<uint8*>(malloc(MESSAGING_HEADER_SIZE + size));
+  if (message == null) abort();
+  uint32 header[2] = { static_cast<uint32>(size), 0 };
+  memcpy(message, header, sizeof(header));
+  memcpy(message + MESSAGING_HEADER_SIZE, data, size);
+  MessageDecoder receiver(process, message);
+  receiver.decode();
+  if (receiver.success()) {
+    receiver.register_external_allocations();
+    free(message);
+  } else {
+    receiver.remove_disposing_finalizers();
+    MessageDecoder::deallocate(message);
+  }
+}
+
 static void fuzz(const uint8* data, size_t size) {
   if (process == null || ++uses > USES_PER_PROCESS) new_process();
+
+  fuzz_ipc(data, size);
 
   TisonDecoder decoder(process, data, static_cast<word>(size));
   Object* decoded = decoder.decode();
@@ -99,12 +121,14 @@ static void fuzz(const uint8* data, size_t size) {
 
   // Send the value through the IPC encoder and decoder.
   word buffer_size;
-  { MessageEncoder size_encoder(process, null);
+  unsigned externals;
+  { MessageEncoder size_encoder(process);
     if (!size_encoder.encode(decoded)) abort();
-    buffer_size = size_encoder.size();
+    buffer_size = size_encoder.buffer_size();
+    externals = size_encoder.externals_count();
   }
   uint8* buffer = unvoid_cast<uint8*>(malloc(buffer_size));
-  MessageEncoder encoder(process, buffer);
+  MessageEncoder encoder(process, buffer, buffer_size, externals);
   if (!encoder.encode(decoded)) abort();
   uint8* message = encoder.take_buffer();
 

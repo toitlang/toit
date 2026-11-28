@@ -217,6 +217,7 @@
 
 // The encoders' limits and formats (src/messaging.h, messaging.cc).
 #define MESSAGING_ENCODING_MAX_SIZE 0x3fffffff
+#define MESSAGING_HEADER_SIZE 8
 #define MESSAGING_ENCODING_MAX_EXTERNALS 8
 #define MESSAGING_ENCODING_MAX_INLINED_SIZE 128
 #define MESSAGING_DECODING_MAX_NESTING 64

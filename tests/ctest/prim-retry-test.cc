@@ -556,27 +556,30 @@ static const uint8 TAG_POSITIVE_SMI = 1;
 static const uint8 TAG_ARRAY = 6;
 static const uint8 TAG_BYTE_ARRAY = 12;
 
-// An encoded message: [5, an out-of-line byte array of 300 bytes, [0, 0]].
+// An encoded message (src/messaging.h, the format): [5, an out-of-line
+// byte array of 300 bytes, [0, 0]].
 static uint8* message() {
-  uint8* buffer = unvoid_cast<uint8*>(__real_malloc(64));
-  word i = 0;
+  const word offset = messaging_encoding_offset(1);
+  uint8* buffer = unvoid_cast<uint8*>(__real_malloc(offset + 64));
+  uint8* block = unvoid_cast<uint8*>(__real_malloc(300));
+  memset(block, 0x55, 300);
+  uint32 length = 300;
+  memcpy(&buffer[MESSAGING_HEADER_SIZE], &block, sizeof(block));
+  memcpy(&buffer[MESSAGING_HEADER_SIZE + sizeof(block)], &length, sizeof(length));
+  word i = offset;
   buffer[i++] = TAG_ARRAY;
   buffer[i++] = 3;
   buffer[i++] = TAG_POSITIVE_SMI;
   buffer[i++] = 5;
   buffer[i++] = TAG_BYTE_ARRAY;
-  buffer[i++] = 300 % 128 + 128;
-  buffer[i++] = 300 / 128;
-  uint8* block = unvoid_cast<uint8*>(__real_malloc(300));
-  memset(block, 0x55, 300);
-  memcpy(&buffer[i], &block, sizeof(block));
-  i += sizeof(block);
   buffer[i++] = TAG_ARRAY;
   buffer[i++] = 2;
   buffer[i++] = TAG_POSITIVE_SMI;
   buffer[i++] = 0;
   buffer[i++] = TAG_POSITIVE_SMI;
   buffer[i++] = 0;
+  uint32 header[2] = { static_cast<uint32>(i - offset), 1 };
+  memcpy(buffer, header, sizeof(header));
   return buffer;
 }
 

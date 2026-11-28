@@ -175,31 +175,37 @@ void Process::set_main_arguments(char** argv) {
     while (argv[argc] != null) argc++;
   }
 
-  int size;
+  word size;
   { MessageEncoder encoder(null);
     encoder.encode_arguments(argv, argc);
-    size = encoder.size();
+    size = encoder.buffer_size();
   }
 
   uint8* buffer = unvoid_cast<uint8*>(malloc(size));  // Never fails on host.
   ASSERT(buffer != null)
-  MessageEncoder encoder(buffer);  // Takes over buffer.
-  encoder.encode_arguments(argv, argc);
+  MessageEncoder encoder(null, buffer, size, 0);  // Takes over buffer.
+  bool ok = encoder.encode_arguments(argv, argc);
+  USE(ok);
+  ASSERT(ok);
   main_arguments_ = encoder.take_buffer();
 }
 
 void Process::set_spawn_arguments(SnapshotBundle system, SnapshotBundle application) {
   ASSERT(spawn_arguments_ == null);
-  int size;
+  word size;
+  unsigned externals;
   { MessageEncoder encoder(null);
     encoder.encode_bundles(system, application);
-    size = encoder.size();
+    size = encoder.buffer_size();
+    externals = encoder.externals_count();
   }
 
   uint8* buffer = unvoid_cast<uint8*>(malloc(size));  // Never fails on host.
   ASSERT(buffer != null)
-  MessageEncoder encoder(buffer);  // Takes over buffer.
-  encoder.encode_bundles(system, application);
+  MessageEncoder encoder(null, buffer, size, externals);  // Takes over buffer.
+  bool ok = encoder.encode_bundles(system, application);
+  USE(ok);
+  ASSERT(ok);
   spawn_arguments_ = encoder.take_buffer();
 }
 #endif
