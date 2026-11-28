@@ -26,6 +26,8 @@ use toit_gc::model::Ctx;
 use toit_gc::space::PageSource;
 use toit_gc::statement::collect;
 use toit_gc::mark::{mark, MCtx};
+use toit_gc::dest::LCtx;
+use toit_gc::inplace::finish;
 use vstd::prelude::*;
 
 extern "C" {
@@ -84,6 +86,22 @@ pub extern "C" fn toit_gc_mark(base: *mut usize, ftab: *mut usize, nf: usize, pw
     let m = MCtx { mtab, mbase, mss: Ghost::assume_new() };
     let _ = mark(&c, &m, roots, nroots, Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
                  Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
+}
+
+/// The in-place collector after placement (src/inplace.rs): update and
+/// slide; returns the pages in use.
+#[no_mangle]
+pub extern "C" fn toit_gc_inplace_finish(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize,
+                                         ctab: *mut u16, ncls: usize, sw: usize, null: usize, smin: usize,
+                                         mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
+                                         roots: *mut usize, nroots: usize, tused: *mut usize) -> usize {
+    let c = Ctx { base, ftab, nf, pw, ctab, ncls, sw, null, nullid: Ghost::assume_new(), fused: core::ptr::null_mut(), tail: false,
+                  smin, map_cid: 0, list_cid: 0, tomb_cid: 0, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
+    let m = MCtx { mtab, mbase, mss: Ghost::assume_new() };
+    let l = LCtx { ltab, lbase, lss: Ghost::assume_new() };
+    finish(&c, &m, &l, roots, nroots, tused, Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(),
+           Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+           Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new())
 }
 
 #[panic_handler]

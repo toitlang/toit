@@ -211,6 +211,20 @@ if want nopanic; then
       text=$("$size" -A "$elf" | awk '$1 == ".text" {print $2}')
       echo "$target: no panic paths; collector .text $((text - stubs)) bytes"
     fi
+    felf="$BUILD/nopanic-finish-$target.elf"
+    # shellcheck disable=SC2086
+    if "$gcc" $flags -nostdlib -Os -ffunction-sections -Wl,--gc-sections -Wl,-e,toit_gc_inplace_finish -Wl,-u,toit_gc_inplace_finish \
+        -o "$felf" "$HERE/nopanic/stubs.c" "$tdir/$target/release/libtoit_gc_nopanic.a" >> "$BUILD/nopanic-$target.log" 2>&1; then
+      if "$nm" -C "$felf" | grep -E "$FORBIDDEN"; then
+        fail "$target: panic machinery linked (in-place finish)"
+      else
+        stubs=$("$nm" -S --defined-only "$felf" | awk '/ toit_gc_page_| toit_gc_panic/ {s += strtonum("0x" $2)} END {print s + 0}')
+        text=$("$size" -A "$felf" | awk '$1 == ".text" {print $2}')
+        echo "$target: no panic paths; in-place update+slide .text $((text - stubs)) bytes"
+      fi
+    else
+      fail "$target: link (in-place finish)"
+    fi
     melf="$BUILD/nopanic-mark-$target.elf"
     # shellcheck disable=SC2086
     if ! "$gcc" $flags -nostdlib -Os -ffunction-sections -Wl,--gc-sections -Wl,-e,toit_gc_mark -Wl,-u,toit_gc_mark \

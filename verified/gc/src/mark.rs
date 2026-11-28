@@ -1159,28 +1159,56 @@ pub fn mark(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, Ghost(h): Ghost<H>
         i += 1;
     }
     let ghost mkr = mk;
-    empty_stack(c, m, &mut stk, &mut sp, &mut ovf, Ghost(h), Ghost(rv), Ghost(c.nf as int), Ghost(0),
-                Tracked(&mut mk), Tracked(ro), Tracked(mtp), Tracked(fp));
-    proof { lemma_mbound(h, mk); }
-    while ovf
+    drain_all(c, m, &mut stk, &mut sp, &mut ovf, Ghost(h), Ghost(rv), Tracked(&mut mk), Tracked(ro), Tracked(mtp), Tracked(fp));
+    proof {
+        assert forall|i2: int| 0 <= i2 < rv.len() && #[trigger] rv[i2] is Ref && from(h, rv[i2]->Ref_0) implies marked(mk, rv[i2]->Ref_0) by {
+            assert(marked(mkr, rv[i2]->Ref_0));
+        }
+        lemma_mark_complete(*c, h, mk, rv, rv);
+    }
+    Tracked(mk)
+}
+
+/// Empties the stack, then walks the marked objects again while the stack
+/// overflowed: afterwards every marked object is black.
+pub fn drain_all(c: &Ctx, m: &MCtx, stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
+                 Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>,
+                 Tracked(mk): Tracked<&mut Mk>, Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
+                 Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>)
+    requires
+        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+        mk_inv(*c, *m, h, *old(mk), rv, old(stk)@, *old(sp) as int),
+        pend_ok(h, *old(mk), *old(ovf), c.nf as int, 0, -1),
+    ensures
+        mk_inv(*c, *m, h, *final(mk), rv, final(stk)@, *final(sp) as int),
+        mgrow(*old(mk), *final(mk)),
+        *final(sp) == 0, !*final(ovf),
+        forall|j: int| #[trigger] marked(*final(mk), j) ==> final(mk).black.contains(j),
+{
+    let ghost mk0 = *mk;
+    empty_stack(c, m, stk, sp, ovf, Ghost(h), Ghost(rv), Ghost(c.nf as int), Ghost(0), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(fp));
+    proof { lemma_mbound(h, *mk); }
+    let ghost mkr = *mk;
+    while *ovf
         invariant
             ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
             mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
-            mk_inv(*c, *m, h, mk, rv, stk@, sp as int),
-            pend_ok(h, mk, ovf, c.nf as int, 0, -1),
-            sp == 0, mgrow(mkr, mk), mk.order.len() <= h.objs.len(),
-        decreases h.objs.len() - mk.order.len() + (if ovf { 1int } else { 0int }),
+            mk_inv(*c, *m, h, *mk, rv, stk@, *sp as int),
+            pend_ok(h, *mk, *ovf, c.nf as int, 0, -1),
+            *sp == 0, mgrow(mk0, *mk), mk.order.len() <= h.objs.len(),
+        decreases h.objs.len() - mk.order.len() + (if *ovf { 1int } else { 0int }),
     {
-        ovf = false;
-        let ghost mk1 = mk;
-        rescan(c, m, &mut stk, &mut sp, &mut ovf, Ghost(h), Ghost(rv), Tracked(&mut mk), Tracked(ro), Tracked(mtp), Tracked(fp));
+        *ovf = false;
+        let ghost mk1 = *mk;
+        rescan(c, m, stk, sp, ovf, Ghost(h), Ghost(rv), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(fp));
         proof {
-            lemma_mgrow_trans(mkr, mk1, mk);
-            lemma_mbound(h, mk);
+            lemma_mgrow_trans(mk0, mk1, *mk);
+            lemma_mbound(h, *mk);
         }
     }
     proof {
-        assert forall|j: int| #[trigger] marked(mk, j) implies mk.black.contains(j) by {
+        assert forall|j: int| #[trigger] marked(*mk, j) implies mk.black.contains(j) by {
             if !mk.black.contains(j) {
                 assert(mk.sid.len() == 0);
                 assert(from(h, j));
@@ -1188,19 +1216,29 @@ pub fn mark(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, Ghost(h): Ghost<H>
                 assert(!after(h, j, c.nf as int, 0));
             }
         }
-        assert forall|i2: int| 0 <= i2 < rv.len() && #[trigger] rv[i2] is Ref && from(h, rv[i2]->Ref_0) implies marked(mk, rv[i2]->Ref_0) by {
-            assert(marked(mkr, rv[i2]->Ref_0));
-        }
-        assert forall|j: int| #[trigger] from(h, j) implies (marked(mk, j) <==> reachable(h, rv, j)) by {
-            if marked(mk, j) {
-                lemma_mreach(*c, h, mk, rv, mk.pos[j]);
-            }
-            if reachable(h, rv, j) {
-                let p = choose|p: Seq<int>| #[trigger] path(h, rv, p, j);
-                lemma_mpath(*c, h, mk, rv, p, j, p.len() - 1);
-            }
-        }
     }
-    Tracked(mk)
+}
+
+/// Complete marking: with every marked object black and the referents of
+/// the roots `rv` marked, the marked from-space objects are exactly those
+/// reachable from `rv` (the parents are roots of `rvp`, which starts with
+/// `rv`: `rvp == rv`, or a longer root sequence for the finalizer pass).
+pub proof fn lemma_mark_complete(c: Ctx, h: H, mk: Mk, rv: Seq<AVal>, rvp: Seq<AVal>)
+    requires
+        heap_ok(c, h), mbk_ok(h, mk), mpar_ok(h, mk, rvp), black_ok(h, mk),
+        forall|j: int| #[trigger] marked(mk, j) ==> mk.black.contains(j),
+        forall|i: int| 0 <= i < rv.len() && #[trigger] rv[i] is Ref && from(h, rv[i]->Ref_0) ==> marked(mk, rv[i]->Ref_0),
+    ensures
+        forall|j: int| #[trigger] from(h, j) && reachable(h, rv, j) ==> marked(mk, j),
+        forall|j: int| #[trigger] marked(mk, j) ==> from(h, j) && reachable(h, rvp, j),
+        rvp == rv ==> forall|j: int| #[trigger] from(h, j) ==> (marked(mk, j) <==> reachable(h, rv, j)),
+{
+    assert forall|j: int| #[trigger] from(h, j) && reachable(h, rv, j) implies marked(mk, j) by {
+        let p = choose|p: Seq<int>| #[trigger] path(h, rv, p, j);
+        lemma_mpath(c, h, mk, rv, p, j, p.len() - 1);
+    }
+    assert forall|j: int| #[trigger] marked(mk, j) implies from(h, j) && reachable(h, rvp, j) by {
+        lemma_mreach(c, h, mk, rvp, mk.pos[j]);
+    }
 }
 } // verus!
