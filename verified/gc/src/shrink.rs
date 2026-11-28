@@ -130,7 +130,7 @@ pub open spec fn hs(tp: Map<(int, int), PointsTo<usize>>, pg: int, so: int, page
 }
 
 /// One word of `holds`.
-proof fn lemma_holds_at(tp: Map<(int, int), PointsTo<usize>>, pg: int, so: int, page: *mut usize, n: int, v: spec_fn(int) -> usize, q: int)
+pub proof fn lemma_holds_at(tp: Map<(int, int), PointsTo<usize>>, pg: int, so: int, page: *mut usize, n: int, v: spec_fn(int) -> usize, q: int)
     requires holds(tp, pg, so, page, n, v), 0 <= q < n,
     ensures wperm_ok(tp, (pg, so + q), page, so + q), tp[(pg, so + q)].is_init(), tp[(pg, so + q)].value() == v(q),
 {
@@ -147,7 +147,7 @@ proof fn lemma_holds_ext(tp: Map<(int, int), PointsTo<usize>>, pg: int, so: int,
 }
 
 /// `holds` from its words.
-proof fn lemma_holds_intro(tp: Map<(int, int), PointsTo<usize>>, pg: int, so: int, page: *mut usize, n: int, v: spec_fn(int) -> usize)
+pub proof fn lemma_holds_intro(tp: Map<(int, int), PointsTo<usize>>, pg: int, so: int, page: *mut usize, n: int, v: spec_fn(int) -> usize)
     requires
         n >= 0,
         forall|q: int| 0 <= q < n ==> #[trigger] wperm_ok(tp, (pg, so + q), page, so + q) && tp[(pg, so + q)].is_init()

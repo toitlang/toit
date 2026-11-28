@@ -37,11 +37,18 @@ use crate::statement::*;
 use crate::mark::*;
 use crate::dest::*;
 use crate::update::*;
+use crate::shrink::*;
 
 verus! {
 
 /// Word `t` of marked object `j`'s destination.
 pub open spec fn dkey(pl: Map<int, (int, int)>, j: int, t: int) -> (int, int) { (dpg(pl, j), doff(pl, j) + t) }
+
+/// The image of marked object `j` at its destination once moved (`cur` past
+/// it): its stack shrunk (`shrink::cimg`, the identity for other objects).
+pub open spec fn mimg(c: Ctx, h: H, j: int, cur: (int, int)) -> AObj {
+    if lt2(h.loc[j], cur) { cimg(c, obj(h, j)) } else { obj(h, j) }
+}
 
 /// The slide's state at `cur` (page order), within object `js` at word
 /// `sk`: the objects before `cur` (and `js`'s first `sk` words) are at their
@@ -51,7 +58,7 @@ pub open spec fn swords(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, fp: Map<
     let a2 = naddr(c, h, mk, pl);
     &&& fshape(c, fp)
     &&& forall|j: int, t: int| #[trigger] marked(mk, j) && 0 <= t < size(h, j) && (lt2(h.loc[j], cur) || (j == js && t < sk)) ==>
-            (#[trigger] fp[dkey(pl, j, t)]).is_init() && fp[dkey(pl, j, t)].value() == wval(obj(h, j), a2, t)
+            (#[trigger] fp[dkey(pl, j, t)]).is_init() && fp[dkey(pl, j, t)].value() == wval(mimg(c, h, j, cur), a2, t)
     &&& forall|j: int, t: int| #[trigger] marked(mk, j) && 0 <= t < size(h, j) && !lt2(h.loc[j], cur) && !(j == js && t < sk) ==>
             (#[trigger] fp[fkey(h, j, t)]).is_init() && fp[fkey(h, j, t)].value() == wval(obj(h, j), a2, t)
 }
@@ -60,7 +67,7 @@ pub open spec fn swords(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, fp: Map<
 pub open spec fn slid(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, fp: Map<(int, int), PointsTo<usize>>) -> bool {
     &&& fshape(c, fp)
     &&& forall|j: int, t: int| #[trigger] marked(mk, j) && 0 <= t < size(h, j) ==>
-            (#[trigger] fp[dkey(pl, j, t)]).is_init() && fp[dkey(pl, j, t)].value() == wval(obj(h, j), naddr(c, h, mk, pl), t)
+            (#[trigger] fp[dkey(pl, j, t)]).is_init() && fp[dkey(pl, j, t)].value() == wval(cimg(c, obj(h, j)), naddr(c, h, mk, pl), t)
 }
 
 /// The new tops: `tused` holds, for each of the `tn` pages in use, a used
@@ -165,7 +172,7 @@ pub fn slide_obj(c: &Ctx, pi: usize, s: usize, off: usize, dp: usize, ds: usize,
             assert(fp1[key].value() == wval(o, a2, t as int));
             assert forall|j2: int, t2: int| #[trigger] marked(mk, j2) && 0 <= t2 < size(h, j2)
                 && (lt2(h.loc[j2], cur) || (j2 == j && t2 < t + 1)) implies
-                (#[trigger] fp1[dkey(pl, j2, t2)]).is_init() && fp1[dkey(pl, j2, t2)].value() == wval(obj(h, j2), a2, t2) by {
+                (#[trigger] fp1[dkey(pl, j2, t2)]).is_init() && fp1[dkey(pl, j2, t2)].value() == wval(mimg(*c, h, j2, cur), a2, t2) by {
                 if !(j2 == j && t2 == t) {
                     assert(from(h, j2));
                     if j2 != j {
@@ -195,6 +202,54 @@ pub fn slide_obj(c: &Ctx, pi: usize, s: usize, off: usize, dp: usize, ds: usize,
         }
         t += 1;
     }
+    // A stack is shrunk at its destination.
+    let ghost fpc = *fp;
+    proof {
+        lemma_w();
+        assert(fp[dkey(pl, j, 0)].is_init());
+        assert(dkey(pl, j, 0) == (dp as int, dof as int));
+        assert(wperm_ok(*fp, (dp as int, dof as int), fptr(*c, dp as int), dof as int));
+        assert(dof * W <= c.pw * W) by (nonlinear_arith) requires dof <= c.pw, W > 0;
+        assert(o.words[0] is Raw);
+        assert(mimg(*c, h, j, cur) == o);
+    }
+    let hd = rd(dpage, dof, Ghost((dp as int, dof as int)), Tracked(&*fp));
+    proof { assert(hd == hdr(o)); }
+    if (hd >> 1) & 15 == STACK_TAG {
+        proof {
+            assert(cls_ok(*c, o));
+            assert(o.sw == c.sw);
+            assert forall|q: int| 0 <= q < sz implies #[trigger] wperm_ok(*fp, (dp as int, dof + q), dpage, dof + q)
+                && fp[(dp as int, dof + q)].is_init() && fp[(dp as int, dof + q)].value() == wval(o, a2, q) by {
+                assert(dkey(pl, j, q) == (dp as int, dof + q));
+                assert(wperm_ok(*fp, (dp as int, dof + q), fptr(*c, dp as int), dof + q));
+            }
+            lemma_holds_intro(*fp, dp as int, dof as int, dpage, sz as int, |q: int| wval(o, a2, q));
+        }
+        shrink_one(c, dpage, dof, Ghost(dp as int), Ghost(o), Ghost(a2), Tracked(fp));
+    } else {
+        proof { assert(htag(hdr(o)) != STACK_TAG); assert(red(*c, o) == 0); assert(cimg(*c, o) == o); }
+    }
+    let ghost fps = *fp;
+    proof {
+        assert forall|q: int| 0 <= q < sz implies (#[trigger] fps[(dp as int, dof + q)]).is_init()
+            && fps[(dp as int, dof + q)].value() == wval(cimg(*c, o), a2, q) by {
+            if htag(hdr(o)) == STACK_TAG {
+                lemma_holds_at(fps, dp as int, dof as int, dpage, sz as int, |q: int| wval(cimg(*c, o), a2, q), q);
+            } else {
+                assert(dkey(pl, j, q) == (dp as int, dof + q));
+            }
+        }
+        assert forall|key: (int, int)| !(key.0 == dp as int && dof <= key.1 < dof + sz) implies #[trigger] fps[key] == fpc[key] by {}
+        assert forall|i: int, k: int| 0 <= i < c.nf && 0 <= k < c.pw implies #[trigger] wperm_ok(fps, (i, k), fptr(*c, i), k) by {
+            assert(wperm_ok(fpc, (i, k), fptr(*c, i), k));
+            if i == dp as int && dof <= k < dof + sz {
+                if htag(hdr(o)) == STACK_TAG {
+                    lemma_holds_at(fps, dp as int, dof as int, dpage, sz as int, |q: int| wval(cimg(*c, o), a2, q), k - dof);
+                }
+            }
+        }
+    }
     // The destination page's top.
     proof {
         lemma_w();
@@ -222,9 +277,18 @@ pub fn slide_obj(c: &Ctx, pi: usize, s: usize, off: usize, dp: usize, ds: usize,
             }
         }
         assert forall|j2: int, t2: int| #[trigger] marked(mk, j2) && 0 <= t2 < size(h, j2) && lt2(h.loc[j2], ncur) implies
-            (#[trigger] fp1[dkey(pl, j2, t2)]).is_init() && fp1[dkey(pl, j2, t2)].value() == wval(obj(h, j2), a2, t2) by {
+            (#[trigger] fp1[dkey(pl, j2, t2)]).is_init() && fp1[dkey(pl, j2, t2)].value() == wval(mimg(*c, h, j2, ncur), a2, t2) by {
             assert(from(h, j2));
-            if j2 != j && !lt2(h.loc[j2], cur) { assert(fdisjoint(h, j2, j)); lemma_from_obj(*c, h, j2); }
+            lemma_from_obj(*c, h, j2);
+            if j2 == j {
+                assert(dkey(pl, j, t2) == (dp as int, dof + t2));
+            } else {
+                if !lt2(h.loc[j2], cur) { assert(fdisjoint(h, j2, j)); }
+                assert(lt2(h.loc[j2], cur));
+                lemma_before(*c, h, mk, pl, j2, j);
+                assert(fps[dkey(pl, j2, t2)] == fpc[dkey(pl, j2, t2)]);
+                assert(fpc[dkey(pl, j2, t2)].value() == wval(mimg(*c, h, j2, cur), a2, t2));
+            }
         }
         assert forall|j2: int, t2: int| #[trigger] marked(mk, j2) && 0 <= t2 < size(h, j2) && !lt2(h.loc[j2], ncur) implies
             (#[trigger] fp1[fkey(h, j2, t2)]).is_init() && fp1[fkey(h, j2, t2)].value() == wval(obj(h, j2), a2, t2) by {
@@ -232,6 +296,10 @@ pub fn slide_obj(c: &Ctx, pi: usize, s: usize, off: usize, dp: usize, ds: usize,
             lemma_from_obj(*c, h, j2);
             assert(j2 != j);
             assert(!lt2(h.loc[j2], cur));
+            assert(lt2(h.loc[j], h.loc[j2]) || h.loc[j2] == h.loc[j]);
+            if h.loc[j2] == h.loc[j] { lemma_one_obj(*c, h, j2, j); }
+            lemma_before(*c, h, mk, pl, j, j2);
+            assert(fps[fkey(h, j2, t2)] == fpc[fkey(h, j2, t2)]);
         }
     }
     sz
@@ -292,7 +360,7 @@ pub fn slide(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>,
         assert forall|j: int, t: int| #[trigger] marked(mk, j) && 0 <= t < size(h, j) && !lt2(h.loc[j], (0int, 0int)) && !(j == -1 && t < 0) implies
             (#[trigger] fp[fkey(h, j, t)]).is_init() && fp[fkey(h, j, t)].value() == wval(obj(h, j), naddr(*c, h, mk, pl), t) by {}
         assert forall|j: int, t: int| #[trigger] marked(mk, j) && 0 <= t < size(h, j) && (lt2(h.loc[j], (0int, 0int)) || (j == -1 && t < 0)) implies
-            (#[trigger] fp[dkey(pl, j, t)]).is_init() && fp[dkey(pl, j, t)].value() == wval(obj(h, j), naddr(*c, h, mk, pl), t) by {
+            (#[trigger] fp[dkey(pl, j, t)]).is_init() && fp[dkey(pl, j, t)].value() == wval(mimg(*c, h, j, (0int, 0int)), naddr(*c, h, mk, pl), t) by {
             assert(from(h, j));
             lemma_from_obj(*c, h, j);
         }
@@ -426,7 +494,7 @@ pub fn slide(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>,
                 assert(wperm_ok(fp0, (i, k), fptr(*c, i), k));
             }
             assert forall|j: int, t: int| #[trigger] marked(mk, j) && 0 <= t < size(h, j) && (lt2(h.loc[j], (c.nf as int, 0int)) || (j == -1 && t < 0)) implies
-                (#[trigger] fp1[dkey(pl, j, t)]).is_init() && fp1[dkey(pl, j, t)].value() == wval(obj(h, j), naddr(*c, h, mk, pl), t) by {
+                (#[trigger] fp1[dkey(pl, j, t)]).is_init() && fp1[dkey(pl, j, t)].value() == wval(mimg(*c, h, j, (c.nf as int, 0int)), naddr(*c, h, mk, pl), t) by {
                 assert(from(h, j));
                 lemma_from_obj(*c, h, j);
                 assert(lt2(h.loc[j], (c.nf as int, 0int)));
@@ -449,7 +517,7 @@ pub fn slide(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>,
     }
     proof {
         assert forall|j: int, t: int| #[trigger] marked(mk, j) && 0 <= t < size(h, j) implies
-            (#[trigger] fp[dkey(pl, j, t)]).is_init() && fp[dkey(pl, j, t)].value() == wval(obj(h, j), naddr(*c, h, mk, pl), t) by {
+            (#[trigger] fp[dkey(pl, j, t)]).is_init() && fp[dkey(pl, j, t)].value() == wval(cimg(*c, obj(h, j)), naddr(*c, h, mk, pl), t) by {
             assert(from(h, j));
             lemma_from_obj(*c, h, j);
             assert(lt2(h.loc[j], (c.nf as int, 0int)));
