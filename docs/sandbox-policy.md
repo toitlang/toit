@@ -163,7 +163,8 @@ exists or not. The message type must be one of `SYSTEM_TRACE` (only to the
 system process), `SYSTEM_RPC_REQUEST`, `SYSTEM_RPC_REPLY`,
 `SYSTEM_RPC_CANCEL`, `SYSTEM_RPC_NOTIFY_RESOURCE`, or a type
 `>= RESERVED-MESSAGE-TYPES_` (64). The encoded size of a message
-(including out-of-line byte arrays and strings) is capped.
+(including out-of-line byte arrays and strings; not the message's header
+and table of blocks, 8 bytes and 8 to 12 bytes per block) is capped.
 
 Grants to the allowed-target set are issued:
 

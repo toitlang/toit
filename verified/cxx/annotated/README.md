@@ -495,12 +495,12 @@ lemmas).
 | Finalizers (`prims/finalizers.render`) | add_finalizer, remove_finalizer, ObjectHeap::add_callable_finalizer/prepend_callable_finalizer/remove_callable_finalizer, all four callback-node constructors, the three finalizer nodes’ roots_do methods and RootCallback::do_root, HeapObject::has_active_finalizer/set_has_active_finalizer/clear_has_active_finalizer, _set_header, has_forwarding_address, forwarding_address | VeriFast checks argument decoding, the exact outcome on each path, the original argument slots, and the effect on the object header and callback registrations. Reading a forwarded header observes its destination. | VeriFast assumes successful allocation supplies fresh storage of the requested dynamic type, and assumes native deletion releases a detached node. VeriFast proves the ownership transfer on insertion and checks a hand-specialized removal loop for every finite queue. ESBMC compares the modeled link updates with native prepend on symbolic endpoints. The native unlink method and the removal proof body adapted to native types emit identical code in the two Clang -O1 checks. The header writes and preservation of the VM heap are verified separately. The shared process, program and heap contracts apply. | 120 / 96 / 33 / 160 | removes the read-only or instance guard, reverses the duplicate check, requests an ordinary callback for a weak map, changes the allocation error, skips the forwarding pointer, drops either header write, sets the wrong bit, allocates the wrong node kind, stores the key as the callback, overwrites the tail of a nonempty queue, skips tail repair on removal, reverses the removal key test |
 | Blob decoding (`blob/byte_content.render`) | Object::byte_content (the recursive 5-argument one, the 4-argument one, the Blob one), Blob ctor, HeapObject::can_be_toit_finalized | verified: a successful result lies in the content of ONE live string or byte array (internal, or raw external: never a proxy's struct), a string for STRINGS_ONLY; recursion depth bounded by MAX_BYTE_CONTENT_DEPTH; heap read-only | the loaded image supplies a table of tagged class IDs that agree with its heap objects | 79 / 43 / 1 / 28 | 357d1127 (#3373): without the depth limit the recursive call fails at `depth + 1 <= 8`; without the slice's `to <= length`: the pointer leaves the blob |
 | MutableBlob decoding (`blob/mutable_byte_content.render`) | Object::mutable_byte_content (5-argument, 4-argument, MutableBlob), MutableBlob ctor; model: Instance::at_put (with the heap update), HeapObject::_at_put, on_program_heap, heap growth and blob hole lemmas | verified: a successful result lies in the content of ONE live byte array (internal or raw external) outside the program heap; the heap only grows (the copy-on-write branch allocates, copies the immutable content with a legal memcpy and stores the new backing and `true`); recursion bounded | the allocator (`Process::allocate_byte_array`: a fresh byte array of the asked length outside the program heap, nothing else changed), `Process::on_program_heap` (an address range: `in_program_heap`), the true object is a heap object, the write barrier (card table outside the model), the error roots | 76 / 54 / 4 / 2 | 357d1127 reverted here too: the recursive call; without the program-heap check: `in_program_heap == false`; without the external tag check (both decoders): `blob_ok` |
-| Message encoder (`encoder/`) | encode_any (all branches), encode_array, encode_list, encode_map, encode_copy (inline, out-of-line copy with its malloc and terminator), encode_byte_array (transfer, deduplication), reserve_external, is_too_large, size, total_size, encoding_for_size, encoding_tison, the writers write_uint8/cardinal/pointer/uint32/uint64, TisonEncoder::encode and payload_size, NestingTracker ctor/dtor; the cardinal's byte bound (`cardinal.c`, Z3) | verified: memory safety (reads inside objects, blob copies inside the blob found by the proven byte_content, writes inside the buffer, the tables copied_/transferred_ written below MESSAGING_ENCODING_MAX_EXTERNALS), no overflow or lossy conversion on either width (cursor_ + external_bytes_ stays below the limit plus ENC_SLACK = 32), heap read-only | **ONE assumption: `two_pass_room`** (below); contract only: `Process::policy`, `PrimitivePolicy::restricts_messaging`, HeapTagScope, `bit_cast`; the malloced copies are leaked into the table (ownership not modelled) | 334 / 230 / 51 / 116 | f708ad5d: count (underflow at `to - from`), read past the backing (loop bound), map past the backing; the 32-bit size fix weakened in encode_copy and in the transfer (the size bound fails; on ILP32 the sum overflows); one reservation too many (the table bound fails); the terminator read from the content (memcpy past the blob) |
-| Message decoder (`decoder/`) | TisonDecoder::decode (tison_decode's untrusted input), MessageDecoder::decode (IPC), decode_any (the switch, every tag), decode_string, decode_byte_array (both inline: copies; out of line: IPC blocks), decode_array, decode_map, decode_double, decode_large_integer, decode_integer (wave 4: canonical integers), decode_external_data and decode_rpc_request_external (wave 4: the external message handlers; the data handed out is an out-of-line block of the message or a malloced copy, `ext_data`), read_uint8/cardinal/cardinal_64/uint32/uint64/pointer, register_external, success, decoding_tison, overflown, remaining, externals_count, mark_malformed, mark_allocation_failed, NestingTracker; the digits' bound (`radix.c`, Z3); model: Array::at_put, Instance::at_put(Smi*), Smi::zero, the allocator's contracts | verified: for any input bytes (TISON) every read is inside the input (past the end the readers return 0), the cursor stays below the length + 16 on both widths, every length is checked against what is left before the copy or the allocation of that size (`length <= cap - c`, asserted), the recursion is bounded (64), a cardinal fits 64 bits and a length the word, integers are canonical (a large integer only outside the smi range: the allocator contract requires it), the externals table is written below its bound (the FATAL), the heap only grows (new objects; the new array's elements, the new list's two fields and the map's fields written; a map's backing is a list wrapping the array, as in maps made by Toit code), a success is a good reference and TISON consumed its input exactly; a failure leaves a well-formed heap | TISON: none beyond the model and the allocator; IPC: **two named assumptions, `ipc_room` and `ipc_external`** (below); contract only: the allocator (CONTRACTS.toml, C++-only contracts), `bit_cast`, `fail`, `Array::max_length_in_process` | 587 / 619 / 70 / 694 | seventeen checks taken out, each rejected on both widths unless noted: the length checks before the inline string and byte-array copies, before the array and map allocations, the nesting limit (#3362), the fixed-size readers' bound (read_uint64; read_uint8 in the header), read_cardinal_64's size check (#3362) and digit check (wave 3), read_cardinal's word check (ILP32 only: dead on LP64), the two smi magnitude checks and decode_integer's smi range check, decode_external_data's two inline length checks (wave 4), the externals table bound |
-| Receive path (`decoder/`, wave 5: the ownership of the out-of-line blocks) | the primitives task_receive_message, main_arguments, spawn_arguments (every path: finalizer to run, no message, monitor notification, system message decoded / allocation failure / malformed / allocation of the result array failed); MessageDecoder's three constructors (delegating, default member initializers), allocation_failed, malformed_input, register_external_allocations, remove_disposing_finalizers, deallocate (static, and the recursive walk); SystemMessage's destructor, free_data_and_externals, free_data_but_keep_externals, data/type/gid/pid; the decoder's out-of-line branches, read_pointer, register_external and mark_allocation_failed with ownership | verified: no leak and no double free of a message's buffer and blocks on every path. The message (`msg_whole`) owns its buffer and its blocks; read_pointer hands out block j of the message (in order), a decoder for a process lends it to the object it allocates (`finalized`: the VM finalizer frees it), keeps it when the allocation fails; on a failure remove_disposing_finalizers takes every lent block back (the message is whole again: retried or deleted), on a success every block was lent and only the buffer is freed; deallocate frees each block once and all of them. The primitive heap contract up to finalizer bits (`grows_class`: classes and lengths kept). Since wave 8: a result the retry protocol retries (`oom_error`) leaves the mailbox (its first message queued and whole) or the arguments slot unchanged | **the IPC assumptions, now seven narrow ones** (`ipc_begin`, `ipc_room`, `ipc_pointer`, `ipc_external`, `ipc_length`, `ipc_end`; none creates ownership) and the GC's `gc_owns` (CONTRACTS.toml); contract only: the mailbox and the arguments slots of a process (`mailbox`, `queued`, `dying`, `main_args`, `spawn_args`: a queued system message owns encoded data, its type, gid and pid are smis), `HeapObject::clear_has_active_finalizer` (gives the block back: the GC side, which 05159afd fixed), the allocator's external string and byte array, register_external_allocation, callback root validity, virtual callback dispatch, native node deletion, ObjectNotifier | (in the decoder's row) | receive-malformed-delivered and arguments-malformed-delivered (the 05159afd fix taken out: `st != MALFORMED` fails), receive-no-give-back, receive-give-back-bound (one finalizer bit left), arguments-drop-leak, receive-success-free-all (blocks freed under the objects), decoder-unregistered-block, deallocate-double-free, deallocate-leak, receive-oom-drops-message, arguments-oom-drops-slot |
+| Message encoder (`encoder/`) | the constructor (size pass, TISON and IPC write passes), encode, encode_any (all branches), encode_array, encode_list, encode_map, encode_copy (inline, out-of-line copy with its malloc and terminator), encode_byte_array (transfer, deduplication), reserve_external, finish (the header), fits, is_too_large, size, total_size, encoding_for_size, encoding_tison, the writers write_uint8/cardinal/bytes/block/uint32/uint64, messaging_encoding_offset, TisonEncoder::encode and payload_size, NestingTracker ctor/dtor; the cardinal's byte bound (`cardinal.c`, Z3) | verified: memory safety (reads inside objects, blob copies inside the blob found by the proven byte_content, writes inside the buffer the constructor was given: each writer checks its room, the table and the header are written inside the message, since branch ipc/prove-assumptions; the tables copied_/transferred_ written below MESSAGING_ENCODING_MAX_EXTERNALS), no overflow or lossy conversion on either width (cursor_ + external_bytes_ stays below the limit plus ENC_SLACK = 32), heap read-only | none (`two_pass_room` removed by branch ipc/prove-assumptions, "The message format"); contract only: `Process::policy`, `PrimitivePolicy::restricts_messaging`, HeapTagScope, `bit_cast`; the malloced copies are leaked into the table (ownership not modelled) | 390 / 276 / 55 / 147 | f708ad5d: count (underflow at `to - from`), read past the backing (loop bound), map past the backing; the 32-bit size fix weakened in encode_copy and in the transfer (the size bound fails; on ILP32 the sum overflows); one reservation too many (the table bound fails); the terminator read from the content (memcpy past the blob); the room checks of write_uint8, write_bytes and the table, the constructor's header room, finish without its buffer check |
+| Message decoder (`decoder/`) | TisonDecoder::decode (tison_decode's untrusted input), MessageDecoder::decode (IPC: the all-blocks-taken check), read_header and the IPC constructors, read_block, decode_any (the switch, every tag), decode_string, decode_byte_array (both inline: copies; out of line: IPC blocks), decode_array, decode_map, decode_double, decode_large_integer, decode_integer (wave 4: canonical integers), decode_external_data and decode_rpc_request_external (wave 4: the external message handlers; the data handed out is an out-of-line block of the message or a malloced copy, `ext_data`), read_uint8/cardinal/cardinal_64/uint32/uint64, register_external, success, decoding_tison, overflown, remaining, externals_count, mark_malformed, mark_allocation_failed, NestingTracker; the digits' bound (`radix.c`, Z3); model: Array::at_put, Instance::at_put(Smi*), Smi::zero, the allocator's contracts | verified: for any input bytes (TISON; IPC: any encoding of any header) every read is inside the input (past the end the readers return 0), the cursor stays below the length + 16 on both widths, every length is checked against what is left before the copy or the allocation of that size (`length <= cap - c`, asserted), the recursion is bounded (64), a cardinal fits 64 bits and a length the word, integers are canonical (a large integer only outside the smi range: the allocator contract requires it), the externals table is written below its bound (the FATAL), the heap only grows (new objects; the new array's elements, the new list's two fields and the map's fields written; a map's backing is a list wrapping the array, as in maps made by Toit code), a success is a good reference and TISON consumed its input exactly; a failure leaves a well-formed heap | TISON and IPC: none beyond the model, the allocator and the message's header and table (`msg_head`, from the mailbox model; the IPC assumptions were removed by branch ipc/prove-assumptions, "The message format"); contract only: the allocator (CONTRACTS.toml, C++-only contracts), `bit_cast`, `fail`, `Array::max_length_in_process` | 617 / 671 / 72 / 728 | seventeen checks taken out, each rejected on both widths unless noted: the length checks before the inline string and byte-array copies, before the array and map allocations, the nesting limit (#3362), the fixed-size readers' bound (read_uint64; read_uint8 in the header), read_cardinal_64's size check (#3362) and digit check (wave 3), read_cardinal's word check (ILP32 only: dead on LP64), the two smi magnitude checks and decode_integer's smi range check, decode_external_data's two inline length checks (wave 4), the externals table bound; the header's two checks, read_block's table bound and length check, decode's and the external decoders' block count checks (branch ipc/prove-assumptions) |
+| Receive path (`decoder/`, wave 5: the ownership of the out-of-line blocks) | the primitives task_receive_message, main_arguments, spawn_arguments (every path: finalizer to run, no message, monitor notification, system message decoded / allocation failure / malformed / allocation of the result array failed); MessageDecoder's three constructors (default member initializers; the two IPC ones read the header), allocation_failed, malformed_input, register_external_allocations, remove_disposing_finalizers, deallocate (frees the blocks of the table); SystemMessage's destructor, free_data_and_externals, free_data_but_keep_externals, data/type/gid/pid; the decoder's out-of-line branches, read_block, register_external and mark_allocation_failed with ownership | verified: no leak and no double free of a message's buffer and blocks on every path. The message (`msg_whole`) owns its buffer and the blocks of its table; read_block hands out block j of the table (checked against its length), a decoder for a process lends it to the object it allocates (`finalized`: the VM finalizer frees it), keeps it when the allocation fails; on a failure remove_disposing_finalizers takes every lent block back (the message is whole again: retried or deleted), on a success every block was lent (decode checks that every block was taken) and only the buffer is freed; deallocate frees each block of the table once. The primitive heap contract up to finalizer bits (`grows_class`: classes and lengths kept). Since wave 8: a result the retry protocol retries (`oom_error`) leaves the mailbox (its first message queued and whole) or the arguments slot unchanged | the GC's `gc_owns` (CONTRACTS.toml; the six IPC assumptions were removed by branch ipc/prove-assumptions); contract only: the mailbox and the arguments slots of a process (`mailbox`, `queued`, `dying`, `main_args`, `spawn_args`: a queued system message owns a message, `msg_whole`: its buffer with the header and table, and the table's blocks, its type, gid and pid are smis), `HeapObject::clear_has_active_finalizer` (gives the block back: the GC side, which 05159afd fixed), the allocator's external string and byte array, register_external_allocation, callback root validity, virtual callback dispatch, native node deletion, ObjectNotifier | (in the decoder's row) | receive-malformed-delivered and arguments-malformed-delivered (the 05159afd fix taken out: `st != MALFORMED` fails), receive-no-give-back, receive-give-back-bound (one finalizer bit left), arguments-drop-leak, receive-success-free-all (blocks freed under the objects), decoder-unregistered-block, deallocate-double-free, deallocate-leak, receive-oom-drops-message, arguments-oom-drops-slot |
 | The Rust/C++ boundary (`ffi/interpreter_v2.render`, wave 6; stack growth since wave 1, formerly `grow/`) | toit_v2_grow_stack, Stack::v2_copy_to, Stack::v2_set_records; toit_v2_allocate_instance and toit_v2_allocate_double with their lambdas and the two instances of `v2_allocate` (closure rules); toit_v2_try_allocate_large_integer, _double, _array, _string, _byte_array; toit_v2_current_stack, ObjectHeap::task, Task::stack and Task::set_stack; toit_v2_primitive and v2_primitive_failed (the retry protocol), Primitive::unmark_from_error; v2_process | verified against both sides of CONTRACTS.toml's gc_grow_stack, gc_allocate_instance, gc_allocate_double, gc_call_primitive and allocator_* (contract_check.toit compares every conjunct): the VM state at a GC point is `vm(p, v, n)` (stack object, header fields, bytes, heap, epoch count), the GC's guarantee `gc_equiv`; at most three collections per call (the loop bounds), so an unchanged epoch word means nothing moved (the core keeps its views on that); a primitive runs only with its table arity on its frame's slots, the retry re-reads the current stack after each GC; the results are the allocator's objects (`alloc_post`) or the primitive's completion (`prim_done`) with the status and word the core gets | **three named assumptions** (`gc_equiv_trans`, `stack_copy_equiv`: the `stack` bridge as a lemma, `prim_retry`: a call that failed for want of memory has no visible effect, classified per primitive since wave 7, "The retry obligation"); contract only: Scheduler::gc (at most one collection, `gc_equiv` or nothing), the allocator (the model's, plus Process::allocate_string(word)), allocate_stack, the policy table (`PrimitivePolicy::at`: an entry's arity is what its function reads), the primitives (function type `Primitive_Entry`: prim_out, at most PRIM_EPOCHS task switches, an out-of-memory failure leaves the stack alone), v2_validate (debug aid), the write barrier | 332 / 322 / 35 / 374 | grow-stack-unbounded, grow-stack-word-range; ffi-primitive-arity (the arity check: the primitive's precondition fails), ffi-primitive-stale-stack (the stack read before the GC: the arguments' address is not the current stack's), ffi-primitive-retries and ffi-allocate-retries (a loop bound: more collections than the epoch accounting allows); wave 7: ffi-allocate-string-bound (wave 6's check back: its conversion of a length above INTPTR_MAX fails) and ffi-allocate-string-unbounded (lengths up to INTPTR_MAX let through: the allocator's blob bound fails), and no length precondition on the string and byte-array entry points any more |
 | Array initialization (`ffi/array_init.render`) | `Array::_initialize_no_write_barrier`, both slot writers and the length setter | from uninitialized storage, sets the length and initializes every slot to the supplied filler | allocation of the fresh object and its header | see metrics.sh | skip the last slot |
-| The external handlers' sender side (`sender/external_send.render`, wave 6) | ExternalSystemMessageHandler::send_ (data and encoder), reply_rpc; the encoder they use: the one-argument constructor, the destructor, take_buffer, encode_bytes_external, encode_rpc_reply_external, reserve_external, write_uint8/cardinal/pointer, size, encoding_for_size/tison; SystemMessage's constructor from an encoder (with its base class) and free_data_but_keep_externals | verified: the encoded buffer is freed once or handed over inside the message, the caller's data (a malloced block) goes to the receiver with a sent message, is freed on a failure with free_on_failure and stays the caller's otherwise, on every path (no message allocated, no receiver, quota); the write pass fits the buffer the size pass measured (exact byte counts: `card_len`, `reply_size`; no assumption), memory safety, no overflow, both widths | contract only: the scheduler's send_message (queues the message, or deletes it with free_on_failure, or gives it back), the message's allocation and deletion (only without a buffer: its references are the caller's), the process and VM accessors, strnlen; an external handler's encoder transfers nothing (neuter: `requires false`) | 166 / 145 / 64 / 256 | sender-encoder-owns-buffer (the fix reverted), sender-free-callers-data, sender-delete-with-buffer |
+| The external handlers' sender side (`sender/external_send.render`, wave 6) | ExternalSystemMessageHandler::send_ (data and encoder), reply_rpc; the encoder they use: the three constructors, the destructor, take_buffer, finish, encode_bytes_external, encode_rpc_reply_external, reserve_external, write_uint8/cardinal/bytes/block, size, buffer_size, externals_count, messaging_encoding_offset, encoding_for_size/tison; SystemMessage's constructor from an encoder (with its base class) and free_data_but_keep_externals | verified: the encoded buffer is freed once or handed over inside the message, the caller's data (a malloced block) goes to the receiver with a sent message, is freed on a failure with free_on_failure and stays the caller's otherwise, on every path (no message allocated, no receiver, quota); every write lies in the buffer (the writers check their room; the header and the table in the message) and the write pass fits the buffer the size pass measured (exact byte counts: `card_len`, `reply_size`; finish succeeds except for data the format cannot hold, a length at the size limit or an exception above the inline limit, where both passes fail and nothing is sent), memory safety, no overflow, both widths | contract only: the scheduler's send_message (queues the message, or deletes it with free_on_failure, or gives it back), the message's allocation and deletion (only without a buffer: its references are the caller's), the process and VM accessors, strnlen; an external handler's encoder transfers nothing (neuter: `requires false`) | 231 / 206 / 68 / 302 | sender-encoder-owns-buffer (the fix reverted; since branch ipc/prove-assumptions the write-pass constructor's flag), sender-block-length, sender-free-callers-data, sender-delete-with-buffer |
 | Primitive `string_write_to_byte_array` (`prims/`) | the primitive with the ARGS/FAIL expansion (Blob and MutableBlob decoding by the proven byte_content / mutable_byte_content, word arguments), Blob/MutableBlob constructors and accessors | verified: the primitive heap contract in VeriFast terms (the heap only grows, objects keep class, length and external address), the copy inside the two contents (source: a string or byte array; destination: a writable byte array outside the program heap; the source range survives the destination's copy-on-write), legal memmove, and the retry rule (`oom_unchanged`, wave 8: an out-of-memory error leaves every old object unchanged) | the loader's error_roots_ok (the `process` predicate) | 15 / 60 / 4 / 21 | af4ba7ab: memcpy fails at its precondition; verifies with the two byte arrays assumed distinct; string-write-oom-after-copy |
 | Primitive `time_info` (`prims/time_info.render`, wave 4) | the primitive with the ARGS expansion (int64 and bool), floor_div, floor_mod, is_leap_year, days_from_civil, weekday_from_days, utc_fields, os_localtime, equivalent_year, local_fields, Smi::is_valid32; model: Array::at_put(Smi*) | verified: for every int64 timestamp no signed overflow and no lossy conversion (coarse bounds of every step, lemmas per step so that the proof sees bounds, not division equations), every stored field a smi, the primitive heap contract; not the correctness of the dates | the C library's `localtime_r` (fields in their C11 ranges), memset of the struct, the implicit constructors (do nothing), `Process::false_object`, `fail` (UNREACHABLE) | 135 / 72 / 32 / 109 | the red-team round 4 overflow reverted (`days * SECONDS_PER_DAY` underflows); local_fields without its year check (the shift overflows); the primitive without its year check (not a smi; on ILP32 the conversion to word) |
 | Primitive bitmap `byte_zap` (`prims/byte_zap.render`) | the primitive with the ARGS expansion (MutableBlob by the proven decoder; the int argument with its round-trip check, `truncating`), MutableBlob ctor and accessors | verified: the primitive heap contract, the memset covers exactly the destination's range in a writable byte array, a smi result, the retry rule (`oom_unchanged`, wave 8) | the shared argument-error proof, the loader's error_roots_ok | 12 / 30 / 4 / 2 | one byte past the end: the memset fails; byte-zap-oom-after-copy |
@@ -538,10 +538,8 @@ Not attempted, in order of exposure, with what blocks each:
 
 | C++ | Blocker | Estimate |
 |---|---|---|
-| the two-pass assumption of the encoder, proved | a ghost encoding function (fixpoint over the heap and the encoder state: cursor, externals, transfers, the early stops) shown to be what both passes compute, the write pass ahead by TISON's payload cardinal | 5-7 days |
 | take_buffer, the destructor, encode_bytes_external, encode_rpc_reply_external, encode_arguments, encode_bundles | trusted callers (C or the boot), not reachable with untrusted data; the copied_ table would need its ownership modelled (the malloced copies) | 1-2 days |
 | the decoder's remaining callers and the rest of the sender side: tison_decode (the Blob argument is the content of a heap object, which the allocations must not touch: the allocator's contracts over `heap_holes`), ExternalSystemMessageHandler::run (the handed-out block: decode_external_data gets it from the message, wave 5), process_send and spawn (the encoder's copies of any object graph and its transfers: take_buffer neuters byte arrays, a heap change; the scheduler's send_message_from with its policy checks; the mailbox quota accounting of Process::_append_message and remove_first_message). Wave 6 did the external handlers' sender side (`sender/`): its encoder model (`ext_encoder`, copies owned in the table) is the start for the general encoder | the encoder unit's tables with ownership of the copies (enc_tables) and of the transferred bytes; the holes form of the allocator's contracts. Wave 7: reviewed (the mailbox quota accounting, ExternalSystemMessageHandler::run, process_send's failure paths with the allocation-failure test): no bug; not proved | 3-4 days |
-| the IPC assumptions (`ipc_room`, `ipc_external`), proved | the encoder's ghost encoding (the two-pass assumption's) as the decoder's input: decoding it reads what the encoding wrote | with the two-pass proof, 3-4 days more |
 | ProgramOrientedEncoder / EncodeVisitor (encode_error, encoder.cc) | Object traversal and the program and stack data used to produce a trace. The native output buffer has a separate LP64 and ILP32 proof. | 4-5 days |
 | toit_v2_allocate_exception (Verus contract gc_allocate_exception), toit_v2_allocate_array (the checked loop only) | a word from Rust stored as an object reference (the exception's value or the checked loop's filler): in VeriFast's C model an integer-to-pointer cast has no provenance, the model's references are pointers with provenance; either an address-based `good` in the model or `-assume_no_provenance` for these functions alone (the exposed-provenance semantics the Rust side has, `IsExposed`); the exception also needs encode_error. Wave 7: VeriFast 26.10 documents `-assume_no_provenance` as unsound even at -O0, so the route is a translator rule rendering `reinterpret_cast<Object*>(w)` as a contract-only conversion (`requires` the word encodes a member of objs or a smi, `ensures good(objs, result) && (uword)result == w`: the exposed-provenance step, one named assumption) | 1-2 days (the provenance), 4-5 days with encode_error |
 | the fields of a new instance (null), a double's bits, a byte array's zeros (Verus `new_instance`, `Body::Double(bits)`, `Body::Bytes(0...)`) | outside the VeriFast heap model (only the header of a double is modelled; blob contents unconstrained): the allocator's contract cannot say them. Why it is harmless (wave 7): the Verus side's payload clauses are claims about the allocator (src/heap.cc writes the null object into every field before the header, `_initialize(value)` the double, `_initialize_no_write_barrier(length, filler)` the elements, the byte arrays are cleared: the `byte-array-initialization` check), which is GC-class trusted code like the `heap` bridge itself; no rendered C++ reads a payload it did not write, so no VeriFast proof depends on them | 1 day (payload words in the model) |
@@ -877,12 +875,15 @@ shortage of live pairs is detected after the last complete pair. Child
 encoding still supplies its byte and ownership contracts.
 
 `ipc-smi` follows a tagged integer through the native IPC sizing pass,
-writing pass, and either decoding or disposal. For every Smi on each word
+writing pass (a whole message: the header {size, 0} and the tag after it,
+`buffer_size()` the header plus the encoding), and either decoding (the
+message constructor; the cursor ends at the header's length, no block) or
+deallocation (the message freed once, nothing else). For every Smi on each word
 size and every permitted starting encoder depth, the writer fits an envelope
 of exactly the measured length. The decoder recovers the original value,
 including its sign, without allocating a boxed integer. Decoding and disposal
 each consume the whole leaf. The harness checks that no external owner is
-registered and no owned storage is released. Recursive container alternatives
+registered and that only the message is released. Recursive container alternatives
 have explicit unreachability assertions in this leaf proof.
 
 `ipc-fixed-scalar` follows null, both booleans, doubles and boxed integers
@@ -892,8 +893,7 @@ occupies nine bytes. Integers in the receiver's Smi range become Smis.
 For other integers and for doubles the proof checks the value passed to the
 box allocator, the returned object and the allocation-failure status. Every
 non-NaN double must preserve its bits, including the sign of zero. A NaN must
-remain a NaN. The cleanup walk consumes each complete leaf without freeing
-an external owner. The separate `boxed-allocation` check follows the native
+remain a NaN. Deallocating the message frees it once and no block. The separate `boxed-allocation` check follows the native
 constructors from a fresh raw reservation (or exhaustion) through the class
 header and numeric payload.
 
@@ -912,41 +912,13 @@ array uses the decoder's `clear_content=false` path. A symbolic payload
 index checks preservation of every input byte. These checks assume that raw
 reservation returns fresh storage of the requested size or reports failure.
 
-`ipc-tree-disposal` checks the native recursive disposal walk against a
-description of one complete IPC value. Each child starts at the previous
-child's end offset, and every external string or byte array carries exclusive
-ownership of its allocation. VeriFast checks that the walk reaches the end
-offset and consumes all those owners, for any finite tree satisfying the
-description. It checks the concrete tag, fixed-width, pointer and cardinal
-reads. For a cardinal, the proof reads the actual bytes, sums the seven-bit
-digits at their base-128 positions and stops just after the terminal byte.
-
-The native tag, cardinal, fixed-width and pointer writers now supply the
-byte chunks for this description at any starting offset. The cardinal proof
-uses exactly the required space, constructs the reader's digit predicate
-with the original value, and gives the same final offset in sizing mode.
-Scalar and external-leaf lemmas assemble cleanup nodes from those fields.
-The external case also consumes the caller's ownership of the allocation.
-The tagged-integer branch of `encode_any` calls the native `encode_smi`
-writer. From any valid offset with room for its sign tag and magnitude,
-its sizing and writing passes end at the same byte. The field readers
-recover the original sign and magnitude, and the cleanup walk consumes
-exactly that leaf. The proof leaves the rest of the envelope and existing
-external ownership with the caller.
-
-The native array loop writes its tag and length and joins the completed
-children in slot order. Given the byte boundaries of successful child calls,
-both modes reach the predicted final offset. The writing pass produces the
-node the disposal walk consumes. Invalid slices leave the cursor and buffer
-unchanged. If a child fails, the array proof returns the header, the complete
-prefix with its external owners, and the failing child's state. This requires
-a contract for each recursive call and enough space for the array header.
-For an empty slice, the proof runs both native array passes and the disposal
-walk from the same arbitrary offset, with no recursive-call assumption.
-All three cursors advance exactly two bytes.
-Deriving those contracts for arbitrary nested inputs and reclaiming partial
-outputs on failure remain open. The enclosing buffer release is checked
-separately.
+`ipc-tree-disposal` (retired by branch ipc/prove-assumptions) checked the
+recursive disposal walk of the old format against a description of one
+complete IPC value, and the native writers' lemmas producing that
+description. The walk is gone: MessageDecoder::deallocate frees the blocks
+of the message's table without reading the encoding ("The message
+format"), so neither the description nor its assumption `ipc_length` is
+needed.
 
 `ipc-cardinal-wire` checks both passes of the native cardinal writer for
 every unsigned machine word. It verifies the payload and continuation bit
@@ -1026,10 +998,12 @@ and finalizer clearing at their call sites. `byte-array-neuter` checks both
 operations on a concrete tagged byte array.
 
 `ipc-transferred-array` follows one owned external byte array from its
-size pass into a buffer of exactly the measured length. It checks the
-native reader's tag, length, pointer and final cursor, then checks the
-writer-abort and message-disposal paths. An assertion excludes recursive
-array/map cleanup for this leaf. Native storage release and external-byte
+size pass (one tag byte, one external, `buffer_size()` the header, the
+table entry and the tag) into a buffer of exactly that size. It checks the
+header finish() writes ({1, 1}), the tag, and that read_block hands out
+exactly the array's bytes and length as the table's only block (a second
+read_block is refused), then checks the writer-abort and message-disposal
+paths (the block freed before the buffer, refunded once). Native storage release and external-byte
 refunds are observed through contracts. The heap accounting operation has
 its own proof above. For general nested messages, connecting the traversal and
 cleanup contracts to the bytes and owners produced by both passes remains open.
@@ -2108,24 +2082,25 @@ with unaligned access uses little-endian words.
 
 ### The externals' ownership (wave 5, done)
 
-A message (`msg_whole(b)`) owns its malloced buffer and its out-of-line
-blocks `ps` (the order of their pointers; `encoded(b, cap, ps)` is the
-abstract fact that the encoder wrote it). The decoder's predicate `dec`
-holds, for IPC, the blocks after the j pointers read (`ipc_pos`), and for
+A message (`msg_whole(m)`) owns its malloced buffer and its out-of-line
+blocks `ps` (since branch ipc/prove-assumptions: the blocks of its table,
+`msg_head`; before, the order of the pointers in the encoding, with the
+abstract fact `encoded(b, cap, ps)` that the encoder wrote it). The decoder's predicate `dec`
+holds, for IPC, the blocks after the j it has taken (`blocks_read_`), and for
 a decoder with a process the `lent` tokens of the first k (one per entry
 of the externals table: `finalized(o, p)`, from allocate_external_*), and
 block k when its allocation failed (status ALLOCATION_FAILED).
-read_pointer hands block j to its caller (`ipc_pointer`: the j-th pointer
-is the j-th block; ownership is never created, only moved), so the walk
-of MessageDecoder::deallocate frees each block once, and a decoder for a
+read_block hands block j to its caller (entry j of the table, checked
+against its length; ownership is never created, only moved), MessageDecoder::deallocate
+frees each block of the table once, and a decoder for a
 process holds it out (`dec_out`) until register_external records the
 token or mark_allocation_failed takes it back (`dec_af`).
 remove_disposing_finalizers turns every token back into its block
 (`clear_has_active_finalizer`) and gives the whole message back
-(`dec_back`); on a success `ipc_end` says every block was read, hence
-lent, and the tokens go to the GC (`gc_owns`). The "reads stop at the
+(`dec_back`); on a success every block was taken (decode checks it),
+hence lent, and the tokens go to the GC (`gc_owns`). The "reads stop at the
 first failure" fact is the condition `not_failed` on the decoder's reads
-and marks (a decoder for a process reads no pointer after an allocation
+and marks (a decoder for a process takes no block after an allocation
 failure). The finalizer bit is in the header word, so the receive
 primitives keep `grows_class` (classes, lengths and aux words), not
 `grows`. The malformed path of the three primitives fails the proof
@@ -2340,74 +2315,67 @@ clears only their finalizer bits (they say the heap grows and keeps
 classes). The test covers their failure points (the result array, the
 decoder's allocations).
 
-### The two-pass assumption
+### The message format (branch ipc/prove-assumptions)
 
-Every caller of the encoder (process_send, spawn, the program registry's
-spawn, tison_encode) runs it twice on the same heap: a size pass without a
-buffer, then a write pass into a buffer of the size the size pass
-returned. The encoder never checks a write against the buffer: a write is
-in bounds only because the size pass counted it. This is the encoder's one
-assumption, the bodiless lemma `two_pass_room` (encoder/message_encoder,
-CONTRACTS.toml `[[assumption]]`, checked by contract_check.toit: listed,
-bodiless, its contract as written; an unlisted bodiless lemma of a
-rendering fails the check): at a write of n bytes at cursor c in the write
-pass, `c + n <= cap`. Why it holds: both passes decide the same way (the
-heap, the policy and the encoder's inputs are the same; between the
-passes the callers only allocate the buffer); the write pass can stop
-earlier, never later (its only extra failure is a failed malloc; TISON
-writes the payload's cardinal before the payload instead of after, so the
-write pass's sizes are ahead by at most that cardinal and its size checks
-fire first); so it writes a prefix of what the size pass counted. To prove
-it: a ghost encoding function over the heap and the encoder state (the
-early stops depend on the cursor, the externals and the transfers),
-shown equal for both passes (5-7 days). Everything else about the buffer
-is proved: the writers keep `cursor_ + external_bytes_` below the limit
-plus ENC_SLACK on both widths (the predicate `enc_out`), and every write
-goes to `uchars_(buffer, cap)` at the cursor.
+Until this branch the message proofs rested on seven named assumptions:
+the encoder's `two_pass_room` (the write pass writes no further than the
+size pass counted: the writers did not check the buffer) and six of the
+decoder's (`ipc_begin`, `ipc_room`, `ipc_pointer`, `ipc_external`,
+`ipc_length`, `ipc_end`: an inter-process message is the encoder's output,
+so a decoder whose bound was INT_MAX reads in step with what was written,
+and the raw pointers and lengths of out-of-line strings and byte arrays in
+the encoding are the message's blocks). Proving them meant a ghost encoding
+shared by both passes and by the decoder (estimated 5-7 days, then 3-4
+more). Messages never leave the device, so the format was changed instead
+(src/messaging.h, "The format of an inter-process message"), and every one
+of the seven is now a run-time check that VeriFast proves sufficient:
 
-### The decoder's assumptions
+```
+offset 0       uint32  L, the length of the encoding
+offset 4       uint32  k, the number of out-of-line blocks (at most 8)
+offset 8       k pointers (the blocks: malloced copies, transferred
+               external byte arrays), then k uint32 content lengths
+offset 8+k*(W+4)  L bytes: the encoding; an out-of-line string or byte
+               array is only its tag, its content is the next block
+```
 
-The untrusted path, TISON (`tison_decode`: the bytes of a blob, `size_` its
-length), needs none: every reader checks the cursor against `size_`. The
-inter-process path decodes a message the encoder wrote, with `size_` set
-to INT_MAX: the readers' checks do not bound the reads by the message.
-Bodiless lemmas (CONTRACTS.toml `[[assumption]]`, checked by
-contract_check.toit like `two_pass_room`) state what that path relies on
-(wave 5 split the old `ipc_external`, which created a block's ownership
-out of nothing, into narrower facts; ownership now comes from the message,
-"The externals' ownership"):
+| Assumption | Replaced by (proved) |
+|---|---|
+| `two_pass_room` | every writer checks its room: `write_uint8` writes only below `capacity_`, `write_bytes` (inline content, the TISON marker, doubles and large integers) only a whole run that fits, `write_block` a table entry only below the table's size (`table_size_`, from the size pass's count of externals); the constructor gives the write pass the encoding's room of the buffer after the header and the table (none when they do not fit); `finish` writes the header only after checking that the encoding fit and that the table was filled, and TisonEncoder::encode returns `fits()`. The encoder proof's `enc_out` owns exactly the buffer (`uchars_` of the room, `chars_` of the header and the table); nothing is assumed of the two passes agreeing: a write pass that does not fit fails (create_error_object, MESSAGE_OOM for the external handlers) and is not sent. Mutants encoder-byte-room, -bytes-room, -table-room, -header-room, -finish-room |
+| `ipc_begin` | the decoder's constructors read the header (`read_header`): a count above 8 or a length above MESSAGING_ENCODING_MAX_SIZE is malformed (status set, nothing read); `msg_head` is the header and the table as typed chunks (`uints`, `pointers`), half of it with the decoder (`ipc_own`), half with its caller. Mutants decoder-header-count, -header-size |
+| `ipc_room` | the encoding's length is the decoder's `size_`: the IPC path is bounded like TISON's (every reader checks the cursor against it; the IPC-only disjuncts of the readers' contracts are gone) |
+| `ipc_pointer` | `read_block` hands out table entry j, checked against the table's length (`blocks_read_ < block_count_`); the ownership of block j comes from the message (`msg_blocks(drop(j, ps))`). Mutant decoder-block-table-bound |
+| `ipc_external` | `read_block` checks the entry's length against MESSAGING_ENCODING_MAX_SIZE before the external string or byte array is allocated over it. Mutant decoder-block-length (the encoder: `encode_bytes_external` refuses such data, sender-block-length) |
+| `ipc_end` | `decode` checks that a success took every block (`blocks_read_ == block_count_`; decode's postcondition gives `k == n`, dec_finish needs it); the external handlers' decoder checks that the data is the message's only block, or inline with no block (decode_external_data's postcondition: `n == (copied ? 0 : 1)`). Mutants decoder-blocks-left, -external-only-block, -external-inline-no-block |
+| `ipc_length` | MessageDecoder::deallocate no longer walks the encoding: it frees the k blocks of the table and the buffer. Mutants deallocate-double-free, deallocate-leak |
 
-* `ipc_begin(d, b)`: a decoder constructed over an encoded message reads it
-  from the start (names the message, `[_]ipc_msg(d, b, cap, ps)`, and
-  starts the pointer count `ipc_pos(d, 0)`).
-* `ipc_room(d, n)`: a read of n bytes at the cursor lies in the message.
-  Used at each read of the IPC path, with the read's size.
-* `ipc_pointer(d, p)`: the j-th pointer read is the j-th block.
-* `ipc_external(d, length)`: the length before a pointer is a content
-  length, below MESSAGING_ENCODING_MAX_SIZE.
-* `ipc_length(d, n)`: a length the deallocation walk reads is that of what
-  follows (a byte per element at least).
-* `ipc_end(d)`: after the message's value (a process's decoder: with
-  success; the walk: always) every pointer was read.
+What remains of the seam is ownership, not content. A message
+(`msg_whole(m)`) is its buffer (`msg_buf`: the malloced block, the header
+and table, the encoding of L initialized bytes and the rest of the block)
+and the blocks of its table; the mailbox model and the arguments slots hand
+it from the sender to the receiver (trusted like the scheduler, as before).
+The receiver needs nothing more: any encoding of any header with any table
+decodes safely. On the sender side the external handlers' proof
+(`sender/`) builds the message with the header and the table (its
+`sys_msg` stands for `msg_whole` as before: the trusted mailbox seam); the
+encoder proof (`encoder/`) shows that the general encoder's writes stay in
+the buffer it is given. process_send and spawn, which give the encoder its
+buffer (malloc of the size pass's `buffer_size()`) and hand the message to
+the scheduler, are not rendered (as before).
 
-and the GC's `gc_owns` (an object with an active finalizer owns its block).
+The cost: 8 bytes of header per message (included in neither the message
+size quota nor the mailbox accounting, which count the encoding and the
+out-of-line data as before) and 4 bytes per block on 32-bit devices (W + 4
+in the table instead of the old in-stream pointer and length cardinal: on
+LP64 the table entry is 12 bytes, the old in-stream field 9-13). The
+deallocation of a message reads only its header (no walk). Measurements:
+/home/flo/work/opentoit-sandbox-artifacts/ipc-proofs/README.md.
 
-Why they hold: the encoder writes the message, the decoder reads it in the
-same VM with the same tags and limits (nesting 8 against 64, the smi
-range, array and map lengths: since this branch the encoder refuses arrays
-and maps longer than a process heap holds, "Findings"), so it reads
-exactly what was written; each out-of-line block is written once, after
-reserve_external (at most 8). Proving them takes the encoder's ghost
-encoding (the two-pass assumption's) as the decoder's input. Like
-`two_pass_room`, each is used only at the reads it describes (an
-assumption with a large `n` would give false: review the calls, they are
-in the reader functions and the two out-of-line branches).
-
-The proof's model of the input is a chunk separate from the heap. For
-tison_decode the bytes are the content of a heap object (Blob): the
-allocations must leave it alone, which the allocator does (it only adds
-objects) but which the contracts state over `heap(objs, H)` as a whole;
-the primitive's glue is not rendered yet ("Not attempted").
+`ipc-tree-disposal` (`decoder/ipc_disposal.render`: a description of an
+encoded value as a tree of nodes and the writers' lemmas producing it, to
+discharge `ipc_length` for the deallocation walk) is retired with the walk:
+deallocate no longer reads the encoding. The cardinal round trip it also
+covered is the ESBMC job `ipc-cardinal-wire` (every machine word).
 
 Past bugs of the upstream series #3361-#3382 in the covered code are
 mutants (byte_content depth 357d1127, the encoder bounds f708ad5d, the
@@ -2419,6 +2387,37 @@ of #3378, malformed system messages of #3381) become mutants with them.
 
 
 ## Findings
+
+Branch ipc/prove-assumptions (the message format, "The message format"):
+
+* **The external handlers sent a truncated RPC error reply** (FIXED
+  here). encode_rpc_reply_external returned false for an exception string
+  longer than MESSAGING_ENCODING_MAX_INLINED_SIZE after it had written the
+  array tag, its length 4, the id and `true`; ExternalSystemMessageHandler::
+  reply_rpc ignored the result of both passes and sent the five bytes. The
+  receiver (a Toit process: task_receive_message, the decoder's bound
+  INT_MAX) decoded an array of four elements from them and read past the
+  malloced buffer. Reachable by native code through toit_msg_request_fail
+  with a long error string. Now reply_rpc and send_ check both passes and
+  finish(): such a reply is not sent (MESSAGE_OOM), and the decoder is
+  bounded by the header anyway.
+* **The snapshot launcher used a buffer its write pass had failed on**
+  (FIXED here, src/resources/primitive_snapshot.cc, host only): it ignored
+  the result of the write pass (a failed malloc of a copy) and handed the
+  partly written, partly uninitialized buffer to the new process as its
+  arguments. Now it returns the encoder's error.
+* **Data of the external handlers was not checked against the size
+  limit**: encode_bytes_external took any length (toit_msg_notify's int)
+  although the decoder assumed (ipc_external) a content length below
+  MESSAGING_ENCODING_MAX_SIZE. Now it refuses such data (the table holds
+  uint32 lengths below the limit; mutant sender-block-length).
+* **A message with a block left over leaked it in the external
+  handlers**: ExternalSystemMessageHandler::run frees only the buffer
+  after decode_external_data succeeds; the data was the first out-of-line
+  value, so a further block (not producible by the encoder for such data,
+  but not excluded by a proof) leaked. Now the data must be the message's
+  only block (or inline data with none): decode_external_data's contract
+  says so (`n == (copied ? 0 : 1)`).
 
 Wave 12 (the install-time checks proved, the tested-only retry
 classifications, the reachable contract-only fallbacks):
@@ -3143,7 +3142,8 @@ Wave 5:
   allocation failure, a malformed message, success) the message's buffer
   and blocks are freed exactly once (or kept whole for the retry), and
   the walk of MessageDecoder::deallocate frees every block once (under
-  the IPC assumptions).
+  the IPC assumptions; since branch ipc/prove-assumptions deallocate frees
+  the table's blocks, no walk and no assumption).
 
 Wave 4:
 
@@ -3197,7 +3197,7 @@ Wave 4:
   n))` one byte and `memcpy(copy, ..., n)` a copy of almost SIZE_MAX bytes
   (heap overflow), and a length of INT_MAX overflowed `encoded_length + 1`
   (undefined behaviour). Unreachable from the encoder (it writes inline
-  only small contents; the proof's `ipc_room` assumption covers it), so not
+  only small contents; the proof's `ipc_room` assumption covered it), so not
   a reachable bug; the check (`length < 0 || length > remaining()`, as in
   decode_byte_array) makes the proof independent of the assumption for
   these two values. Mutants decoder-external-inline-length and
@@ -3543,11 +3543,10 @@ model is revised.
   message's block: CONTRACTS.toml),
   `Array::max_length_in_process`, `Process::true_object`,
   the write barrier and the error roots, the named
-  assumptions (CONTRACTS.toml `[[assumption]]`: the encoder's
-  `two_pass_room`, the decoder's `ipc_begin`, `ipc_room`, `ipc_pointer`,
-  `ipc_external`, `ipc_length`, `ipc_end` for inter-process messages only,
-  the GC's `gc_owns`, and at the boundary `gc_equiv_trans`, `stack_copy_equiv`,
-  `prim_retry`), the boundary's model (Scheduler::gc, the policy table, each
+  assumptions (CONTRACTS.toml `[[assumption]]`: the GC's `gc_owns`;
+  at the boundary `gc_equiv_trans`, `stack_copy_equiv`, `prim_retry`;
+  the encoder's `two_pass_room` and the decoder's six IPC assumptions
+  were removed by branch ipc/prove-assumptions), the boundary's model (Scheduler::gc, the policy table, each
   primitive's contract `Primitive_Entry`), the receive side's model (a process's mailbox and
   arguments slots, `HeapObject::clear_has_active_finalizer` giving a block
   back, the finalizer queue), the

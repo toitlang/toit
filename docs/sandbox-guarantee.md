@@ -493,7 +493,7 @@ section at this commit.
 | Collector | VeriFast (unbounded, both widths): marking, scavenging, root processing, object moves, stack relocation, mark bits; Frama-C/WP: page scan; many ESBMC fixtures (bounded) | **that a collection is `gc_steps`**: root completeness, preservation of the reachable graph, all live references registered; the assumptions `gc_equiv_trans`, `stack_copy_equiv`, `gc_owns`; the heap and stack bridges of CONTRACTS.toml. A Rust young-generation copy was proved in a pilot (`gcbridge::lemma_collected`); the plan is a Rust+Verus collector |
 | Allocator | VeriFast: semispace, young allocation, free lists, remembered cards, limits; ESBMC fixtures | raw space and its relation to the abstract heap (establishing `heap_model_ok`), address-to-metadata mapping, OS page providers, contract-only `allocate_instance`, `allocate_double`, `allocate_large_integer` |
 | Scheduler | VeriFast: ready queue, workers, targets; ESBMC (bounded): GC barrier, delivery, teardown, spawn, notify, timer dispatch | `resumed` as a whole; notifier locking and lifetime; locks and the OS modelled at call boundaries |
-| Messages | VeriFast: encoder, decoder, receive ownership, sender | 7 decoder assumptions (`ipc_begin`, `ipc_room`, `ipc_pointer`, `ipc_external`, `ipc_length`, `ipc_end`, `gc_owns`), `two_pass_room` (encoder), the encoders of `process_send` and spawn |
+| Messages | VeriFast: encoder (every write checks the buffer it is given), decoder (any message: the header bounds every read, the table every block), receive ownership, sender; since branch ipc/prove-assumptions without the seven IPC assumptions (`two_pass_room`, `ipc_begin`, `ipc_room`, `ipc_pointer`, `ipc_external`, `ipc_length`, `ipc_end`), replaced by a message format with a header and a table of blocks (docs: verified/cxx/annotated/README.md, "The message format") | `gc_owns` (GC-class); the mailbox model handing a message (`msg_whole`: buffer, header and table, blocks) from sender to receiver; the encoders of `process_send` and spawn (their buffer and hand-over not rendered; their writes are proved to stay in the buffer they give the encoder) |
 | Install-time checks | VeriFast: `builtin_classes_error`, `has_valid_error_roots`; ESBMC: image checks part 2 (both widths), part 1 (`image_layout_error`) on ILP32 only; Frama-C/WP: the record validation loop; Verus: the whole verifier (`cert::verify_shipped` accepts only if `accepts` holds: the single-pass `v2::walk`; `x_loaded_ok == loaded_ok`) | `builtin_roots_error` (no verdict in 30 min); `image_layout_error` on LP64 (no verdict); that every untrusted process runs a table that passed `v2_verify` (reviewed) |
 | FFI glue | VeriFast: `interpreter_v2` glue; ESBMC: core entry (bounded) | `gc_allocate_exception` and the exception encoder (not rendered) |
 | Primitives (150 in the untrusted set) | 106 are ported to Rust and proved in Verus against `prim_spec`; of their C++ fallbacks, 62 are proved with VeriFast and 42 are proved unreachable from untrusted code (the list `prims::never_falls_back` has 45 ports, 3 of them with VeriFast-proved C++ too; 35 and 34 before branch prims/trust-round); of the 44 primitives that stay in C++, 33 are VeriFast-proved and 11 have bounded ESBMC body checks | 2 reachable contract-only fallbacks (`number_to_integer`, `smi_multiply`, both only after an allocation that did not fit; 10 before branch prims/trust-round, which made the ports of `blob_equals`, `blob_index_of`, `byte_array_at`, `byte_array_length`, `compare_simple_json_string`, `list_add`, `size_of_json_number` and `string_rune_count` total, the `list_add` one fixing a VM crash in the C++ `Interpreter::fast_at`); open parts of proved ones (`process_send`'s graph correspondence, byte preservation in three string conversions) |
@@ -503,10 +503,11 @@ section at this commit.
 
 ### 2.5 Assumptions and trusted specifications
 
-* `[[assumption]]` entries in `verified/CONTRACTS.toml`: 11
-  (`two_pass_room`, `gc_equiv_trans`, `stack_copy_equiv`, `prim_retry`,
-  the six `ipc_*`, `gc_owns`), each checked to be bodiless with exactly
-  the listed contract; the gate fails on an unlisted bodiless lemma.
+* `[[assumption]]` entries in `verified/CONTRACTS.toml`: 4
+  (`gc_equiv_trans`, `stack_copy_equiv`, `prim_retry`, `gc_owns`; 11
+  before branch ipc/prove-assumptions removed `two_pass_room` and the six
+  `ipc_*`), each checked to be bodiless with exactly the listed contract;
+  the gate fails on an unlisted bodiless lemma.
 * Bridges: `stack`, `primitive`, `heap` (CONTRACTS.toml, "the remaining
   reviewed assumption of the seam"); not checked by a tool.
 * Trusted VeriFast specifications (README, "What remains trusted in the
@@ -692,7 +693,7 @@ the effort. Sizes: small (hours to a day), days, weeks.
 | 9 | Prove the loader conversion `from_vm.rs` and the binding of the initial state | the loader contract from trusted to proved, except the flash binding | weeks | none | proof; a format change that lets the verifier read the very tables the core runs (one representation, read through the same views) removes the conversion |
 | 10 | Rendering trust: record mutant verdicts at every gate run; render the device configuration; extend the machine-code comparison; reduce `-assume_left_to_right_evaluation` dependence | the C++ proofs mean what they say for device builds | days | none | gate, proof hygiene |
 | 11 | The collector and allocator in Rust and Verus, delivering `gc_steps` and establishing `heap_model_ok` | removes `gc_equiv_trans`, `stack_copy_equiv`, `gc_owns`, the heap and stack bridges, the GC part of `resumed`, the derivation points after collections | weeks to months | the pilot (`gcbridge`) | redesign |
-| 12 | IPC: prove the 7 decoder assumptions and `two_pass_room`, or a message format that a single-pass encoder and a self-bounding decoder handle | removes 8 of the 11 assumptions | weeks | none | proof, or a new message format |
+| 12 | ~~IPC: prove the 7 decoder assumptions and `two_pass_room`, or a message format that a single-pass encoder and a self-bounding decoder handle~~ **Done 2026-11-28** (branch ipc/prove-assumptions): a message format with a header (the encoding's length, the number of blocks) and a table of the out-of-line blocks; the writers check their room, the decoder checks every read against the length and every block against the table, deallocate frees the table; 7 assumptions removed (`gc_owns` stays: GC-class, item 11) | removes 7 of the 11 assumptions | weeks | none | new message format, proof |
 | 13 | The 5 no-verdict LP64 jobs and the ILP32 slow tier in a regular run | removes "for 32-bit words only" from the host statement | days (restructure fixtures) | none | proof engineering |
 | 14 | Resource bounds as theorems (heap quota, mailbox, run time) | moves quotas from "enforced and tested" to "proved" | weeks | 11 for the heap | proof |
 
@@ -711,8 +712,9 @@ the effort. Sizes: small (hours to a day), days, weeks.
   format-1 untrusted path of item 1 is removed), and whether a host build
   that finds no cargo should fail instead of building without the core
   (such a build refuses every untrusted program either way).
-* Whether to change the bytecode, certificate or message format where
-  section 5 says it would remove an item (8, 9, 12).
+* Whether to change the bytecode or certificate format where section 5
+  says it would remove an item (8, 9; the message format of item 12 was
+  changed, approved, 2026-11-28).
 * Whether trusted containers running unverified on the same core are
   acceptable in the TCB, or whether trusted programs should be verified
   at launch too (they can be: debug builds do).
@@ -772,7 +774,8 @@ Between prose and theorems:
 
 Between documents (not changed here; see the reports of this review):
 `verified/cxx/annotated/README.md` has stale counts (constants checks,
-proof runs, the decoder's assumptions), says "unbounded" in its
+proof runs; the decoder's assumptions: gone since branch
+ipc/prove-assumptions), says "unbounded" in its
 introduction while many parts are bounded, and discusses 3 of the 5
 no-verdict jobs; docs/format2-migration.md describes 16-byte method
 records (`TMT1`) where the code has 4-byte records (`TMT2`); round 4 of
