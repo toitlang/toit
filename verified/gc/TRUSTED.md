@@ -536,7 +536,13 @@ and of every object of the kept pages must be the start of an object
 below its page's new top (the starts recorded in the mark bits), and the
 rest of every page is then overwritten with a poison word.
 
-**Memory**: the glue's tables are one `malloc` per collection of `5 nf + 2
-nroots + 6 max(nn, 1) + 2 nvm` words (a 64 kB heap of 4 kB pages: 80 words, plus
-two per root, the globals included, and eight per finalizer node); if it fails the VM stops (a device run
-must confirm the headroom, or the tables move to a preallocated buffer).
+**Memory**: the glue's tables, `5 nf + 2 nroots + 6 max(nn, 1) + 2 nvm` words
+(a 64 kB heap of 4 kB pages: 80 words, plus two per root, the globals
+included, and eight per finalizer node), belong to the heap
+(`TwoSpaceHeap::rust_gc_tables_`): kept from one collection to the next and
+grown, with room for 16 more roots and 4 more nodes, when a page is added,
+so a collection normally allocates nothing. A collection whose tables must
+grow and can't is skipped before anything is written: the heap is unchanged
+and the allocation that asked for it fails with OUT_OF_MEMORY
+(tests/sandbox/rust-gc/table-oom-test.toit); a page whose tables can't grow
+is not added. Nothing in the glue stops the VM for want of memory.
