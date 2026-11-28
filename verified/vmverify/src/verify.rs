@@ -123,6 +123,7 @@ pub fn reason_text(reason: u32) -> &'static str {
 pub fn verify(start: usize, s: &[u8], trusted: bool, prim_arity: Vec<Vec<u8>>, cert: Option<&[u8]>,
               progress: VmProgress) -> Verdict {
     let mut infer_ns = 0;
+    let shipped = cert.is_some();
     #[cfg(feature = "infer")]
     let inferred: Vec<u8>;
     let cert: &[u8] = match cert {
@@ -161,7 +162,8 @@ pub fn verify(start: usize, s: &[u8], trusted: bool, prim_arity: Vec<Vec<u8>>, c
         image::V_HEAP => Verdict::new(HEAP, text!("loader contract (loaded_ok)",
             "loader contract (loaded_ok); {} objects read", r.objects)),
         image::V_TABLES => tables_verdict(start, s, trusted),
-        _ => diagnose_shipped(start, s, cert, r.method, r.offset, prim_arity, trusted),
+        _ if shipped => diagnose_shipped(start, s, cert, r.method, r.offset, prim_arity, trusted),
+        _ => diagnose_inferred(start, s, r.method, prim_arity, trusted),
     };
     v.objects = r.objects;
     v.infer_ns = infer_ns;
@@ -207,6 +209,24 @@ fn infer_certificate(start: usize, s: &[u8], prim_arity: &[Vec<u8>], trusted: bo
             Err(diagnose(&p, &global, m, trusted))
         }
     }
+}
+
+/// Why the checker rejected the inferred certificate at method `at` (the
+/// method count: the tables): the inference's view (diagnostics only).
+#[cfg(feature = "infer")]
+fn diagnose_inferred(start: usize, s: &[u8], at: usize, prim_arity: Vec<Vec<u8>>, trusted: bool) -> Verdict {
+    crate::counting::stop_failing();
+    let Ok((t, _)) = image::x_read(start, s) else {
+        return Verdict::new(CERTIFICATE, Cow::Borrowed("the inferred certificate is rejected"));
+    };
+    let p = t.program(trusted);
+    let global = infer::infer_global(&p, t.globals.len() as u64, prim_arity, trusted);
+    diagnose(&p, &global, at, trusted)
+}
+
+#[cfg(not(feature = "infer"))]
+fn diagnose_inferred(_start: usize, _s: &[u8], _at: usize, _prim_arity: Vec<Vec<u8>>, _trusted: bool) -> Verdict {
+    Verdict::new(CERTIFICATE, Cow::Borrowed("the certificate is rejected"))
 }
 
 /// What `cert::x_header_error` reports, in words.
