@@ -31,17 +31,18 @@ class SandboxSocketServiceProvider extends SandboxNetworkProvider:
 
   handle-open index/int arguments/any --gid/int --client/int -> any:
     if index != SandboxSocketService.CONNECT-INDEX: throw "INVALID_ARGUMENT"
-    if arguments is not List or arguments.size != 4: throw "WRONG_OBJECT_TYPE"
+    if arguments is not List or arguments.size != 5: throw "WRONG_OBJECT_TYPE"
     host := arguments[0]
     port := arguments[1]
     use-tls := arguments[2]
     ids := arguments[3]
+    token := arguments[4]
     if host is not string or port is not int or use-tls is not bool
-        or (ids != null and ids is not List):
+        or (ids != null and ids is not List) or token is not int:
       throw "WRONG_OBJECT_TYPE"
     grant := core.grant gid
     // Sockets: rules with a path never apply.
     if not grant.allows host port --path=null: throw "NETWORK_DENIED"
     roots := use-tls ? (core.tls-roots client ids grant host port --path=null) : []
-    return open-stream_ grant:
+    return open-stream_ grant client token:
       SandboxConnection this client core grant host port use-tls --roots=roots

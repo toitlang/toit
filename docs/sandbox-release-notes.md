@@ -90,7 +90,21 @@ three off; none has an effect without `TOIT_SANDBOX`):
   primitives and the network service refuses them. The network is offered
   by an installable trusted container, `services/sandbox_network/main.toit`,
   with two services (TCP/TLS streams, and HTTP requests). A sandbox needs
-  it on its service list (or `--services="all"`). It is experimental
-  and has not passed a device test yet: its tests
-  (`tests/sandbox/net/`) run on the host. See docs/sandbox-policy.md,
-  "Network access (experimental)".
+  it on its service list (or `--services="all"`). It is experimental. Its
+  tests (`tests/sandbox/net/`) run on the host; on a classic ESP32 (no
+  SPIRAM) a sandboxed client ran 30 minutes without dying (about 28 KB/s
+  over sockets and 31 KB/s over HTTP for 16 KB bodies, the host-list
+  policy enforced every time); a second sandboxed workload next to it
+  does not fit in that memory, and a WiFi drop while a socket holds
+  received data crashed the device once (an ESP-IDF buffer freed after
+  the WiFi interface was gone; not fixed). On such small devices the
+  provider runs a "small" profile by default (2 connections in total,
+  1 KB chunks, one read buffer per connection, no new connections below
+  20 KB of free memory); it gives connections back when they end even
+  if a sandbox short of memory loses its close, reopens the network after
+  the WiFi was closed and closes it when idle (30 s). `read-all` on an
+  HTTP response body is bounded (8 KB by default, `sandbox-http.open
+  --read-all-limit`; larger bodies throw `BODY_TOO_LARGE`, read them in
+  chunks). The service's calls changed (stream opens carry a token):
+  providers and client libraries of this release only work with each
+  other. See docs/sandbox-policy.md, "Network access (experimental)".

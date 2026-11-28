@@ -40,6 +40,8 @@ run-test args/any --roles/Map [driver] -> none:
     role := args["role"]
     if role == PROVIDER-ROLE:
       run-sandbox-network --network=args["network"]
+          --profile=(args.get "profile")
+          --settings=(args.get "settings")
       return
     (roles[role]).call args
     return
@@ -63,9 +65,11 @@ Starts the sandbox network provider with the given $network policy as a
   trusted container from this image (with a heap quota) and waits until it
   serves.
 */
-start-provider --network/any --heap/int=4_000_000 -> containers.Container:
+start-provider --network/any --heap/int=4_000_000 --profile/string?=null --settings/Map?=null
+    --role/string=PROVIDER-ROLE -> containers.Container:
   if network == NO-POLICY: network = null
-  container := containers.start containers.current {"role": PROVIDER-ROLE, "network": network}
+  container := containers.start containers.current
+      {"role": role, "network": network, "profile": profile, "settings": settings}
       --quotas={"heap": heap}
   wait-for-provider
   return container
@@ -83,6 +87,32 @@ stop-provider -> none:
   provider_.stop
   provider_ = null
   provider-policy_ = null
+
+/**
+The provider's stats (for a trusted client): a map with "opens" (times
+  it opened the network), "idle-closes" (times it closed it when idle),
+  "heap-allocated" and "heap-reserved" (its heap) and "connections" (open
+  connections).
+*/
+provider-stats -> Map:
+  client := SandboxNetworkClient SandboxSocketService.SELECTOR
+  client.open
+  try:
+    s := client.stats
+    return {
+      "opens": s[s.size - 5],
+      "idle-closes": s[s.size - 4],
+      "heap-allocated": s[s.size - 3],
+      "heap-reserved": s[s.size - 2],
+      "connections": s[s.size - 1],
+    }
+  finally:
+    client.close
+
+/** Waits (at most 10 s) until the provider has $count open connections. */
+wait-for-connections count/int -> none:
+  with-timeout --ms=10_000:
+    while (provider-stats)["connections"] != count: sleep --ms=20
 
 wait-for-provider -> none:
   [SandboxSocketService.SELECTOR, SandboxHttpService.SELECTOR].do: | selector |

@@ -20,7 +20,7 @@ main args:
   run-test args --roles={
     "requests": :: | arguments/Map |
       base := "http://127.0.0.1:$arguments["port"]"
-      client := sandbox-http.open
+      client := sandbox-http.open --read-all-limit=64 * 1024  // The bodies are read whole.
       response := client.get "$base/small"
       expect-equals 200 response.status-code
       expect-equals "hello" response.body.read-all.to-string
