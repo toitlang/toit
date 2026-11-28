@@ -45,6 +45,7 @@ use crate::space::*;
 use crate::copy::*;
 use crate::mark::*;
 use crate::pop::*;
+use crate::dest::*;
 
 verus! {
 
@@ -795,57 +796,6 @@ pub proof fn lemma_place_props(c: Ctx, h: H, mk: Mk, j: int)
     }
 }
 
-// ---------------------------------------------------------------------------
-// The line words: the VM's per-line word of the GC metadata ("cumulative
-// mark bits"), one machine word per 32 heap words. The caller gives a table
-// of each from-space page's line words (the C++ passes
-// `GcMetadata::cumulative_mark_bits_for(page start)`), `pw / 32` words per
-// page, and the permission of each such word; the values are not trusted
-// (the placement writes the line words it uses and says which they are).
-
-pub struct LCtx {
-    pub ltab: *mut usize,
-    pub lbase: *mut usize,
-    pub lss: Ghost<Seq<usize>>,
-}
-
-/// The pointer to the first line word of page `i`.
-pub open spec fn lpage(l: LCtx, i: int) -> *mut usize {
-    ptr_mut_from_data::<usize>(PtrData::<usize> { addr: l.lss@[i], provenance: l.lbase@.provenance, metadata: () })
-}
-
-pub open spec fn lctx_ok(c: Ctx, l: LCtx) -> bool {
-    &&& l.lss@.len() == c.nf
-    &&& c.pw % 32 == 0
-    &&& l.ltab@.addr + c.nf * W <= usize::MAX
-    &&& forall|i: int| 0 <= i < c.nf ==> #[trigger] l.lss@[i] + nl(c) * W <= usize::MAX
-}
-
-/// The line table's permissions: its `nf` words hold the page line-word
-/// addresses.
-pub open spec fn ltab_ok(c: Ctx, l: LCtx, ltp: Map<int, PointsTo<usize>>) -> bool {
-    forall|i: int| 0 <= i < c.nf ==> #[trigger] wperm_ok(ltp, i, l.ltab, i) && ltp[i].is_init() && ltp[i].value() == l.lss@[i]
-}
-
-/// The permissions of every line word (their values may be anything, or
-/// uninitialized).
-pub open spec fn lperm(c: Ctx, l: LCtx, lw: Map<(int, int), PointsTo<usize>>) -> bool {
-    forall|i: int, w: int| 0 <= i < c.nf && 0 <= w < nl(c) ==> #[trigger] wperm_ok(lw, (i, w), lpage(l, i), w)
-}
-
-/// Reads entry `i` of the line table.
-#[inline(always)]
-pub fn ltab_at(c: &Ctx, l: &LCtx, i: usize, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>) -> (s: usize)
-    requires ctx_ok(*c), lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp), i < c.nf,
-    ensures s == l.lss@[i as int],
-{
-    proof {
-        lemma_w();
-        assert(wperm_ok(*ltp, i as int, l.ltab, i as int));
-        assert(i * W <= c.nf * W) by (nonlinear_arith) requires i <= c.nf, W > 0;
-    }
-    rd(l.ltab, i, Ghost(i as int), Tracked(ltp))
-}
 
 // ---------------------------------------------------------------------------
 // Setting a range of mark bits.

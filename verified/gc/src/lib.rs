@@ -59,6 +59,9 @@ pub mod weak;
 pub mod mark;
 pub mod pop;
 pub mod places;
+pub mod dest;
+pub mod update;
+pub mod slide;
 #[cfg(all(verus_keep_ghost, toit_gc_bridge))]
 pub mod bridge;
 
