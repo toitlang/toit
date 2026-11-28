@@ -51,14 +51,6 @@ justification = "ASSUMED: toit_v2_allocate_instance (may GC): the stack, header,
 [[trusted]]
 crate = "core"
 file = "src/ffi.rs"
-item = "Accepted::trusted_program"
-kind = "external_body"
-count = 1
-justification = "EXPERIMENT (verified/core/EXPERIMENT-trusted.md): the verified-loop token for a trusted program the launch did not verify (TOIT_V2_TRUSTED, written by Interpreter::run_v2 only for a process whose policy is not untrusted); the loader's assume_new then rests on the compiler for first-party code (its output would be accepted under the trusted rules: debug builds and -Xverify check it). Untrusted processes never get it; TRUSTED.md section 6, Loader."
-
-[[trusted]]
-crate = "core"
-file = "src/ffi.rs"
 item = "Allocator"
 kind = "external_body"
 count = 1
@@ -444,17 +436,9 @@ justification = "Rust declaration of a C++ function of src/interpreter_v2.cc (ex
 crate = "core"
 file = "src/ffi.rs"
 item = "toit_v2_run"
-kind = "assume_new"
-count = 3
-justification = "The abstract program, certificate and verifier mode of the loaded program: the loader's contract (S2), named by the run loop's precondition (theorem.rs); ghost only. The certificate's primitive table is the one the verdict was computed with, the verifier table of the process' policy (PrimitivePolicy::verifier_arities; V2MethodTable::runs_verified takes a verdict only for the policy it was computed for), and the context's policy table, which the core reads to decide whether a primitive runs, is that table (theorem::loaded: policy_rel)."
-
-[[trusted]]
-crate = "core"
-file = "src/ffi.rs"
-item = "toit_v2_run"
 kind = "plain_rust_item"
 count = 1
-justification = "C entry point: builds Program, views and Runtime from the context Interpreter::run_v2 filled; checks table sizes; DESIGN.md run-loop contract."
+justification = "C entry point: derives the image byte slice (DERIVATION POINT of the core's side, format note 24: the program's allocation after its header, mapped and unchanged while the program is loaded), the policy tables, globals, heap and Runtime from the context Interpreter::run_v2 filled, builds the verdict record's Recorded and calls the verified loader (loader::load_accepted); DESIGN.md run-loop contract."
 
 [[trusted]]
 crate = "core"
@@ -462,7 +446,7 @@ file = "src/ffi.rs"
 item = "toit_v2_run"
 kind = "unsafe"
 count = 1
-justification = "C entry point: builds Program, views and Runtime from the context Interpreter::run_v2 filled; checks table sizes; DESIGN.md run-loop contract."
+justification = "C entry point: derives the image byte slice (DERIVATION POINT of the core's side, format note 24: the program's allocation after its header, mapped and unchanged while the program is loaded), the policy tables, globals, heap and Runtime from the context Interpreter::run_v2 filled, builds the verdict record's Recorded and calls the verified loader (loader::load_accepted); DESIGN.md run-loop contract."
 
 [[trusted]]
 crate = "core"
@@ -567,6 +551,22 @@ item = "toit_vcore_prim_entry"
 kind = "unsafe"
 count = 1
 justification = "Writes the caller's out-parameters (the layout check passes valid pointers)."
+
+[[trusted]]
+crate = "core"
+file = "src/loader.rs"
+item = "Recorded::trusted_program"
+kind = "external_body"
+count = 1
+justification = "EXPERIMENT (verified/core/EXPERIMENT-trusted.md): image_ok of a trusted program's image under the trusted rules, which the launch did not verify (TOIT_V2_TRUSTED only for a process whose policy is not untrusted; we trust the compiler for first-party code; debug builds and -Xverify check it). Replaces Accepted::trusted_program and, for trusted programs, the loader's three assume_new."
+
+[[trusted]]
+crate = "core"
+file = "src/loader.rs"
+item = "Recorded::untrusted"
+kind = "external_body"
+count = 1
+justification = "THE VERDICT RECORD (format note 24): image_ok of these image bytes (after the allocation header) under the untrusted rules, for the primitive table the context's policy tables describe. Rests on: TOIT_V2_ACCEPTED only for a table V2Verifier's accept path or accept_recorded marked; accept_recorded only for an allocation whose verdict bit has this VM's epoch; the checksum covers the bytes; flash is written only by the install path, which verifies (image::verify_image, proven: ACCEPTED ==> image_ok) before it commits; the install size is the size the header records; the verdict was computed with the untrusted policy's verifier table. Replaces the three assume_new of toit_v2_run (abstract program, certificate, mode), which assumed what is now derived from image_ok."
 
 [[trusted]]
 crate = "core"
@@ -1007,6 +1007,38 @@ item = "Table::from_raw"
 kind = "unsafe"
 count = 1
 justification = "Constructor of the Table view from C++ pointers, called only by toit_v2_run / Runtime::stack (TRUSTED.md section 1)."
+
+[[trusted]]
+crate = "core"
+file = "src/view.rs"
+item = "Table::from_slice"
+kind = "assume_new"
+count = 1
+justification = "DERIVATION POINT of a program table (format note 24): the permissions of the elements of a slice of the program image (made by image::cast_* from the image's byte slice), immutable while the view lives, with the slice's values. Assumed: no other live view covers it (no two tables of the image overlap, nor a table and a program-heap object; the method-table literal is no object of the heap model). Replaces Table::from_raw for the program's tables, whose values were unconstrained."
+
+[[trusted]]
+crate = "core"
+file = "src/view.rs"
+item = "Table::from_slice"
+kind = "external_body"
+count = 1
+justification = "The derivation point above: makes the Table from the slice's pointer and length (the permissions are assumed, the values are the slice's)."
+
+[[trusted]]
+crate = "core"
+file = "src/view.rs"
+item = "Table::from_slice_even"
+kind = "assume_new"
+count = 1
+justification = "DERIVATION POINT (as Table::from_slice) for the bytecodes, at an even address (the body tests the parity: u16 header fields are read with aligned loads)."
+
+[[trusted]]
+crate = "core"
+file = "src/view.rs"
+item = "Table::from_slice_even"
+kind = "external_body"
+count = 1
+justification = "The derivation point above, for the bytecodes; None at an odd address."
 
 [[trusted]]
 crate = "core"

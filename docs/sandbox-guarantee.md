@@ -28,7 +28,11 @@ Every number is computed from the repository at commit `cab636881`
 (2026-11-26) plus the commit that adds this document and
 `verified/core/src/process.rs`. Branch prims/trust-round (2026-11-26)
 updated the numbers and statements of roadmap items 4, 5 and 6 (sections
-1.2, 1.3, 1.5, 2.4, 2.7, 5, 6, 7). Where a number comes from a document
+1.2, 1.3, 1.5, 2.4, 2.7, 5, 6, 7). Branch loader/proved (2026-11-28,
+format note 24) updated sections 1.1, 1.2, 2.3, 2.4, 2.6 and roadmap
+items 8 and 9: the program image is read in place by one proven reader
+shared by the verifier and the core, and the loader's contract is
+derived instead of assumed. Where a number comes from a document
 rather than from code, the document is named.
 
 Contents:
@@ -104,8 +108,10 @@ every verified exec function, among them `step::run_loop`, whose contract
 `theorem_process` uses. Clause 5 is part of `accepts`.
 
 The hypotheses of the theorem are contracts of the code around the core:
-the loader's (`theorem::loaded`), the scheduler's and collector's between
-runs (`theorem::resumed`), and, inside `run_loop`'s proof, the leaf
+the loader's (`theorem::loaded`; since format note 24 derived, see
+`theorem_process_image` below: what remains assumed is the verdict
+record's meaning and the C++ initial state), the scheduler's and
+collector's between runs (`theorem::resumed`), and, inside `run_loop`'s proof, the leaf
 contracts of the C++ calls a run makes (allocation, stack growth,
 exception allocation, C++ primitives, each stated as an instance of a
 spec transition). Section 2 lists them and what they rest on.
@@ -122,11 +128,20 @@ representatives, dispatch entries, method table, interface-check
 offsets, the builtin classes and entry points the machine uses), every
 method satisfies the per-instruction rules against its stack maps
 (`method_ok`), and the unchecked mode is used only if `trusted`.
-On the device, `cert::verify_shipped` (a verified exec function, the
-single-pass checker `v2::walk`) returns "accepted" only if some `c` with
-the program's global count and the primitive table of its policy
-satisfies `accepts(vview(p), c, trusted)`; `vview(p)` is the abstract view
-of the tables vmverify read from VM memory. `accepts` takes a PRIMITIVE
+On the device, `image::verify_image` (a verified exec function in the
+spec crate, format note 24) returns `V_ACCEPTED` only if `image_ok(start,
+s, trusted, pa)` holds for the image bytes `s` after the allocation
+header: some layout, abstract program `ap`, program heap `heap0`,
+initial globals and object addresses are exactly what the bytes mean
+(`image_rel`: the tables, builtin ids, roots, literals and globals read
+in place, every reachable object decoded as the core's heap model reads
+the same memory), and some certificate `c` with the program's global
+count and the policy's primitive table `pa` satisfies `accepts(ap, c,
+trusted)`, with `loaded_ok(ap, c, heap0, globals0)`, `table_ok` and the
+builtin roots' kinds (`roots_ok`). The certificate check inside it is
+`cert::verify_shipped` (the single-pass checker `v2::walk`). Until format
+note 24 the abstract program was the view of a copy that plain Rust
+(`from_vm.rs`) built from tables C++ computed. `accepts` takes a PRIMITIVE
 only for a primitive that table lists (`prim_listed`: allowed with the
 method's arity, denied, or absent).
 
@@ -233,6 +248,22 @@ composition over any number of runs was stated only in prose
 `wf`, which `inv` carries and collections keep. The theorem adds no
 trusted item; `process.rs` is deliberately not an input of the
 verification epoch, so it does not invalidate installed verdicts.
+
+**`theorem_process_image`** (`verified/core/src/process.rs`, format note
+24): `theorem_process` with the hypothesis `loaded` replaced by
+`loader::from_image(p)` and `loader::started(p, ms[0])` (and `!p.trusted@`
+for `!p.ap@.unchecked`). `from_image(p)` is what `loader::load_accepted`,
+the core's loader, ensures: the core's tables are views of the image
+bytes `p.img@` at the offsets of their layout, and its abstract program,
+certificate and mode are a witness of `image_ok` of those bytes for the
+policy table the core reads; `load_accepted` gets `image_ok` from
+`loader::Recorded::untrusted`, the trusted meaning of the verdict record.
+`started(p, m)` is the C++ contract of the initial state: the machine
+represents `initial_state` of the witness's program, heap and globals
+(`refines` without `prog_rel`) and the heap model's first objects are the
+program heap at the image's addresses. `loader::theorem_loaded`
+(`from_image ∧ started ⟹ loaded`) proves `prog_rel` (`lemma_prog_rel`),
+`accepts`, `loaded_ok` and `policy_rel` from them.
 
 ### 1.3 What "confined" means today
 
@@ -425,19 +456,31 @@ What they amount to (verified/core/TRUSTED.md section 0 and 6):
   spec's effect". Their C++ sides are partly proved (section 2.4); the
   contract table (`verified/CONTRACTS.toml`) is checked against both
   sides by the gate.
-* **Loader** (`ffi::toit_v2_run`'s `Ghost::assume_new` of the abstract
-  program, certificate and mode): the tables the core runs are the ones
-  vmverify accepted. Rests on `from_vm.rs` (plain Rust), the binding of
-  the verdict to the image (allocation checksum, epoch), and
-  `prepare_process_v2` building the initial state.
-  Not machine-checked either: that `from_vm.rs`'s object numbering is the
-  one `Heap::new` and `prog_rel` use; that the context's `unchecked`
-  field is 0 for untrusted processes; that the context's policy table is
-  the one the verdict was computed with (`policy_rel` in `loaded`; until
-  2026-11-26 the trusted fact here was that `core_arities` agrees with
-  the policy, on which confinement rested: a denied primitive must not
-  run as its Rust port; now the proof shows that no primitive runs unless
-  the verified table allows it).
+* **Loader** (since format note 24, branch loader/proved): the verifier
+  and the core read the same image bytes with the same proven reader
+  (`toit_spec::v2::image`); the core's tables are views of those bytes
+  and its abstract program, certificate and mode come from `image_ok`,
+  so `prog_rel` and `loaded` are proved (`loader::theorem_loaded`), not
+  assumed. What stays trusted: (1) the verdict record's meaning
+  (`loader::Recorded::untrusted`): the bytes after the allocation header
+  are the bytes `image::verify_image` accepted, under this epoch, with
+  the policy table the context passes (binding: the verdict bit and its
+  epoch in the header, the checksum over the bytes, flash written only by
+  the install path, the install size equal to the header's size; hosts
+  verify at launch); for trusted programs `Recorded::trusted_program`
+  (the compiler); (2) the derivation of the image memory: one byte slice
+  per side (`vmverify::ffi::image`, `core::ffi::image_slice`), the typed
+  views `image::cast_*` (an aligned in-bounds part of the slice is the
+  little-endian array of its elements) and `Table::from_slice` (the
+  permissions of a table are those of its slice, and no other live view
+  covers it: the image's tables and program-heap objects do not overlap);
+  (3) `loader::started`: `prepare_process_v2`, the copy of the initial
+  globals and `Heap::new` give the initial state, with the program heap
+  at the image's addresses. No longer trusted: `from_vm.rs` (deleted),
+  the C++-computed table pointers (`v2_program_tables` passes only the
+  image and the globals), the agreement of object numberings, the
+  context's `unchecked` field (the mode is the verdict's), the three
+  `assume_new`s of `toit_v2_run`.
 * **Between runs** (`machine::run`'s `assume_new` of the ghost state): the
   scheduler resumes the state it saved, after collections, and nothing
   but collections touches a suspended process' state.

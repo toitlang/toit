@@ -31,7 +31,8 @@
 #     (the format-2 opcodes, `accepts`, `loaded_ok`, the certificate format
 #     and its check, the image reader v2/image.rs) and the verifier glue
 #     that derives the image and runs it (verified/vmverify);
-#   - what the verified core assumes of an accepted program (the loader
+#   - what the verified core assumes of an accepted program (loader.rs:
+#     the verdict record's meaning and the tables read from the image; the loader
 #     theorem and the FFI entry that takes the verdict; the relation of the
 #     machine to the abstract program, prog_rel in abs.rs, refines and inv
 #     in exec.rs, the views and layouts of view.rs and layout.rs; and the
@@ -68,7 +69,7 @@ set(TOIT_VERIFICATION_EPOCH_MANUAL 1)
 
 # The digest of the inputs at the last review (MODE=update writes it); its
 # first 8 digits are the epoch.
-set(TOIT_VERIFICATION_EPOCH_RECORDED "fe69c3cc637528e61e73cbaaf67f7972cdc2109ec98c6de44e11abbabeba9c57")
+set(TOIT_VERIFICATION_EPOCH_RECORDED "12912da32c81a422685114f0ac1fec7960a7914f6c8ae96e9a9d48d0202423a7")
 
 # Paths relative to the repository root; a pattern with a '*' is a recursive
 # glob and must match a file, any other path must exist.
@@ -78,6 +79,7 @@ set(TOIT_VERIFICATION_EPOCH_INPUTS
   verified/vmverify/Cargo.toml
   verified/vmverify/src/*.rs
   verified/core/src/theorem.rs
+  verified/core/src/loader.rs
   verified/core/src/ffi.rs
   verified/core/src/abs.rs
   verified/core/src/exec.rs

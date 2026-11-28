@@ -1833,7 +1833,7 @@ fn x_root_kind(start: usize, s: &[u8], t: &Tables, c: &Conv, Ghost(h): Ghost<Seq
 
 /// `roots_ok`, from the objects' headers in the image: every object of
 /// the queue is described by `h` (`obj_at`).
-fn x_roots_ok(start: usize, s: &[u8], t: &Tables, c: &Conv, Ghost(h): Ghost<Seq<HeapObj>>, unchecked: bool) -> (r: bool)
+fn x_roots_ok(start: usize, s: &[u8], t: &Tables, c: &Conv, Ghost(h): Ghost<Seq<HeapObj>>, Ghost(unchecked): Ghost<bool>) -> (r: bool)
     requires read_all(start, s@, t, c, h), t.builtin@.len() == BUILTIN_N,
     ensures r ==> roots_ok(tview(t, unchecked), h),
 {
@@ -2041,7 +2041,7 @@ pub fn verify_image<P: Progress>(start: usize, s: &[u8], trusted: bool, cert: &[
         return v;
     }
     proof { lemma_read_all(start, s@, &t, &c, h); }
-    if !x_roots_ok(start, s, &t, &c, Ghost(h), trusted) {
+    if !x_roots_ok(start, s, &t, &c, Ghost(h), Ghost(trusted)) {
         let mut v = verdict(V_ROOTS);
         v.objects = objects;
         return v;

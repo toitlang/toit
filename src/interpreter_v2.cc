@@ -58,34 +58,13 @@ namespace toit {
 
 // The method table itself (decoding, the table literal): v2_method_table.cc.
 
-V2_HOT void v2_program_tables(Program* program, const V2MethodTable* table, Object** globals,
-                       toit_v2_program* p) {
+V2_HOT void v2_program_tables(Program* program, Object** globals, toit_v2_program* p) {
   memset(p, 0, sizeof(*p));
-  p->bytecodes = program->bytecodes.data();
-  p->bytecodes_length = program->bytecodes.length();
-  p->methods = table->records();
-  p->methods_length = table->length();
-  p->dispatch = program->dispatch_table.data();
-  p->dispatch_length = program->dispatch_table.length();
-  p->class_bits = program->class_bits.data();
-  p->class_bits_length = program->class_bits.length();
-  p->class_check_ids = program->class_check_ids.data();
-  p->class_check_ids_length = program->class_check_ids.length();
-  p->interface_check_offsets = program->interface_check_offsets.data();
-  p->interface_check_offsets_length = program->interface_check_offsets.length();
-  p->invoke_offsets = reinterpret_cast<const int32*>(program->invoke_bytecode_offsets());
-  p->entry_points = reinterpret_cast<const int32*>(program->entry_point_indexes());
-  p->builtin_class_ids = reinterpret_cast<const uword*>(program->builtin_class_ids());
-  p->roots = reinterpret_cast<const uword*>(program->roots());
-  p->roots_length = Program::ROOT_COUNT;
-  p->literals = reinterpret_cast<const uword*>(program->literals.array());
-  p->literals_length = program->literals.length();
+  p->program = reinterpret_cast<const uint8*>(program);
+  p->program_size = program->size_no_assets();
   p->globals = reinterpret_cast<uword*>(globals);
   p->globals_length = program->global_variables.length();
-  p->program_heap_start = reinterpret_cast<uword>(program);
-  p->program_heap_size = program->size_no_assets();
   p->remembered_set_bias = GcMetadata::remembered_set_bias();
-  p->global_max_height = program->global_max_stack_height();
   p->stack_array_word = Stack::v2_array_word();
 }
 
@@ -185,7 +164,7 @@ V2_HOT Interpreter::Result Interpreter::run_v2() {
   toit_v2_context context;
   memset(&context, 0, sizeof(context));
   context.process = process_;
-  v2_program_tables(program, table, process_->object_heap()->global_variables(), &context.program);
+  v2_program_tables(program, process_->object_heap()->global_variables(), &context.program);
   context.watermark = &watermark_;
   context.preempt_a_lot = Flags::preempt_a_lot ? 1 : 0;
   // The verified loop for a table the launch-time verifier accepted, under

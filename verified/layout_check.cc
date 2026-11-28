@@ -386,16 +386,9 @@ int main() {
     { "MAX_BYTECODES", V2_MAX_BYTECODES, false },
 #define FIELD(prefix, type, name) { prefix #name, offsetof(type, name), false },
     { "PROGRAM_SIZE", sizeof(toit_v2_program), false },
-    FIELD("PROGRAM_", toit_v2_program, bytecodes) FIELD("PROGRAM_", toit_v2_program, methods)
-    FIELD("PROGRAM_", toit_v2_program, dispatch) FIELD("PROGRAM_", toit_v2_program, class_bits)
-    FIELD("PROGRAM_", toit_v2_program, class_check_ids)
-    FIELD("PROGRAM_", toit_v2_program, interface_check_offsets)
-    FIELD("PROGRAM_", toit_v2_program, invoke_offsets) FIELD("PROGRAM_", toit_v2_program, entry_points)
-    FIELD("PROGRAM_", toit_v2_program, builtin_class_ids) FIELD("PROGRAM_", toit_v2_program, roots)
-    FIELD("PROGRAM_", toit_v2_program, literals) FIELD("PROGRAM_", toit_v2_program, globals)
-    FIELD("PROGRAM_", toit_v2_program, program_heap_start) FIELD("PROGRAM_", toit_v2_program, program_heap_size)
+    FIELD("PROGRAM_", toit_v2_program, program) FIELD("PROGRAM_", toit_v2_program, program_size)
+    FIELD("PROGRAM_", toit_v2_program, globals) FIELD("PROGRAM_", toit_v2_program, globals_length)
     FIELD("PROGRAM_", toit_v2_program, remembered_set_bias)
-    FIELD("PROGRAM_", toit_v2_program, global_max_height)
     FIELD("PROGRAM_", toit_v2_program, stack_array_word)
     { "CONTEXT_SIZE", sizeof(toit_v2_context), false },
     FIELD("CONTEXT_", toit_v2_context, process) FIELD("CONTEXT_", toit_v2_context, program)
