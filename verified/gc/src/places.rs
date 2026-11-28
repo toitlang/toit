@@ -795,4 +795,277 @@ pub proof fn lemma_place_props(c: Ctx, h: H, mk: Mk, j: int)
     }
 }
 
+// ---------------------------------------------------------------------------
+// The line words: the VM's per-line word of the GC metadata ("cumulative
+// mark bits"), one machine word per 32 heap words. The caller gives a table
+// of each from-space page's line words (the C++ passes
+// `GcMetadata::cumulative_mark_bits_for(page start)`), `pw / 32` words per
+// page, and the permission of each such word; the values are not trusted
+// (the placement writes the line words it uses and says which they are).
+
+pub struct LCtx {
+    pub ltab: *mut usize,
+    pub lbase: *mut usize,
+    pub lss: Ghost<Seq<usize>>,
+}
+
+/// The pointer to the first line word of page `i`.
+pub open spec fn lpage(l: LCtx, i: int) -> *mut usize {
+    ptr_mut_from_data::<usize>(PtrData::<usize> { addr: l.lss@[i], provenance: l.lbase@.provenance, metadata: () })
+}
+
+pub open spec fn lctx_ok(c: Ctx, l: LCtx) -> bool {
+    &&& l.lss@.len() == c.nf
+    &&& c.pw % 32 == 0
+    &&& l.ltab@.addr + c.nf * W <= usize::MAX
+    &&& forall|i: int| 0 <= i < c.nf ==> #[trigger] l.lss@[i] + nl(c) * W <= usize::MAX
+}
+
+/// The line table's permissions: its `nf` words hold the page line-word
+/// addresses.
+pub open spec fn ltab_ok(c: Ctx, l: LCtx, ltp: Map<int, PointsTo<usize>>) -> bool {
+    forall|i: int| 0 <= i < c.nf ==> #[trigger] wperm_ok(ltp, i, l.ltab, i) && ltp[i].is_init() && ltp[i].value() == l.lss@[i]
+}
+
+/// The permissions of every line word (their values may be anything, or
+/// uninitialized).
+pub open spec fn lperm(c: Ctx, l: LCtx, lw: Map<(int, int), PointsTo<usize>>) -> bool {
+    forall|i: int, w: int| 0 <= i < c.nf && 0 <= w < nl(c) ==> #[trigger] wperm_ok(lw, (i, w), lpage(l, i), w)
+}
+
+/// Reads entry `i` of the line table.
+#[inline(always)]
+pub fn ltab_at(c: &Ctx, l: &LCtx, i: usize, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>) -> (s: usize)
+    requires ctx_ok(*c), lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp), i < c.nf,
+    ensures s == l.lss@[i as int],
+{
+    proof {
+        lemma_w();
+        assert(wperm_ok(*ltp, i as int, l.ltab, i as int));
+        assert(i * W <= c.nf * W) by (nonlinear_arith) requires i <= c.nf, W > 0;
+    }
+    rd(l.ltab, i, Ghost(i as int), Tracked(ltp))
+}
+
+// ---------------------------------------------------------------------------
+// Setting a range of mark bits.
+
+/// The mask of `take` bits from bit `b` (`b + take <= 32`).
+pub open spec fn rmask(b: u32, take: u32) -> u32 {
+    if take == 32 { 0xffff_ffffu32 } else { (((1u32 << take) - 1u32) as u32) << b }
+}
+
+pub proof fn lemma_rmask(b: u32, take: u32, t: u32)
+    requires b < 32, 1 <= take, b + take <= 32, t < 32,
+    ensures (rmask(b, take) >> t) & 1u32 == 1u32 <==> (b <= t && t < b + take),
+{
+    if take == 32 {
+        assert(b == 0);
+        assert((0xffff_ffffu32 >> t) & 1u32 == 1u32) by (bit_vector) requires t < 32u32;
+    } else {
+        assert(((((((1u32 << take) - 1u32) as u32) << b) >> t) & 1u32 == 1u32) <==> (b <= t && t < b + take)) by (bit_vector)
+            requires b < 32u32, 1u32 <= take, take < 32u32, b + take <= 32u32, t < 32u32;
+    }
+}
+
+/// Setting a mask in a word sets exactly the bits of the mask.
+pub proof fn lemma_or_bits(x: u32, mask: u32, t: u32)
+    requires t < 32,
+    ensures ((x | mask) >> t) & 1u32 == 1u32 <==> ((x >> t) & 1u32 == 1u32 || (mask >> t) & 1u32 == 1u32),
+{
+    assert(((x | mask) >> t) & 1u32 == 1u32 <==> ((x >> t) & 1u32 == 1u32 || (mask >> t) & 1u32 == 1u32)) by (bit_vector)
+        requires t < 32u32;
+}
+
+/// Sets the mark bits of words `r + 1 .. r + z` of page `pi` (`z >= 1`,
+/// word by word); no other bit changes.
+pub fn fill_bits(c: &Ctx, m: &MCtx, pi: usize, ms: usize, r: usize, z: usize, Tracked(mb): Tracked<&mut Map<(int, int), PointsTo<u32>>>)
+    requires
+        ctx_ok(*c), mctx_ok(*c, *m), mshape(*c, *m, *old(mb)), pi < c.nf, ms == m.mss@[pi as int],
+        1 <= z, r + z <= c.pw,
+    ensures
+        mshape(*c, *m, *final(mb)),
+        forall|i: int, q: int| 0 <= i < c.nf && 0 <= q < c.pw ==>
+            (#[trigger] mbit(*final(mb), i, q) <==> (mbit(*old(mb), i, q) || (i == pi && r < q < r + z))),
+{
+    let ghost mb0 = *mb;
+    let end = r + z;
+    let mut q = r + 1;
+    while q < end
+        invariant
+            ctx_ok(*c), mctx_ok(*c, *m), mshape(*c, *m, *mb), pi < c.nf, ms == m.mss@[pi as int],
+            end == r + z, end <= c.pw, r + 1 <= q <= end,
+            forall|i: int, q2: int| 0 <= i < c.nf && 0 <= q2 < c.pw ==>
+                (#[trigger] mbit(*mb, i, q2) <==> (mbit(mb0, i, q2) || (i == pi && r < q2 < q))),
+        decreases end - q,
+    {
+        let wi = q / 32;
+        let b = (q % 32) as u32;
+        proof {
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(q as int, 32);
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(c.pw as int, 32);
+            assert(wi < mwords(*c)) by (nonlinear_arith)
+                requires q < c.pw, q == 32 * (q / 32) + q % 32, c.pw == 32 * (c.pw / 32) + c.pw % 32, c.pw % 32 == 0, 0 <= q % 32 < 32,
+                    wi == q / 32, mwords(*c) == c.pw / 32;
+            assert(mb.contains_key((pi as int, wi as int)));
+        }
+        let room = 32 - b;
+        let left = end - q;
+        let take: u32 = if (left as u64) < (room as u64) { left as u32 } else { room };
+        proof { assert(take < 32 ==> (1u32 << take) >= 1u32) by (bit_vector); }
+        let mask: u32 = if take == 32 { 0xffff_ffffu32 } else { ((1u32 << take) - 1u32) << b };
+        proof {
+            assert(take >= 1 && b + take <= 32);
+            assert(take <= left);
+            assert(mask == rmask(b, take));
+        }
+        let p = mword_ptr(c, m, ms, wi, Ghost(pi as int));
+        let x: u32 = *ptr_ref(p, Tracked(mb.tracked_borrow((pi as int, wi as int))));
+        let nx: u32 = x | mask;
+        let ghost mb1 = *mb;
+        ptr_mut_write(p, Tracked(mb.tracked_borrow_mut((pi as int, wi as int))), nx);
+        proof {
+            assert forall|i: int, w: int| 0 <= i < c.nf && 0 <= w < mwords(*c) implies
+                #[trigger] mb.contains_key((i, w)) && mb[(i, w)].ptr() == mptr(*m, i, w) && mb[(i, w)].is_init() by {
+                assert(mb1.contains_key((i, w)));
+                assert(mb1[(i, w)].is_init());
+            }
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(q as int, 32);
+            assert forall|i: int, q2: int| 0 <= i < c.nf && 0 <= q2 < c.pw implies
+                (#[trigger] mbit(*mb, i, q2) <==> (mbit(mb0, i, q2) || (i == pi && r < q2 < q + take))) by {
+                vstd::arithmetic::div_mod::lemma_fundamental_div_mod(q2, 32);
+                if i == pi && q2 / 32 == wi {
+                    let t = (q2 % 32) as u32;
+                    lemma_or_bits(x, mask, t);
+                    lemma_rmask(b, take, t);
+                    assert(mbit(mb1, i, q2) == bit(x, t as int));
+                    assert(mbit(*mb, i, q2) == bit(nx, t as int));
+                    // q2 is in the range iff its bit is in the mask: q2 = 32 wi + t, q = 32 wi + b
+                    assert(q == 32 * wi + b);
+                    assert(q2 == 32 * wi + t);
+                    assert(mbit(mb1, i, q2) <==> (mbit(mb0, i, q2) || (i == pi && r < q2 < q)));
+                } else {
+                    assert(mb1.contains_key((i, q2 / 32)));
+                    assert(mbit(*mb, i, q2) == mbit(mb1, i, q2));
+                    assert(mbit(mb1, i, q2) <==> (mbit(mb0, i, q2) || (i == pi && r < q2 < q)));
+                    if i == pi {
+                        assert(q2 < 32 * wi || q2 >= 32 * wi + 32) by (nonlinear_arith)
+                            requires q2 == 32 * (q2 / 32) + q2 % 32, 0 <= q2 % 32 < 32, q2 / 32 != wi;
+                        assert(q == 32 * wi + b);
+                    }
+                }
+            }
+        }
+        q = q + take as usize;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The bits during the walk.
+
+/// Word `q` of page `i` is covered by a marked object that starts before the
+/// linear position `u`.
+pub open spec fn cov_below(c: Ctx, h: H, mk: Mk, u: int, i: int, q: int) -> bool {
+    exists|j: int| #[trigger] marked(mk, j) && fpg(h, j) == i && foff(h, j) <= q && q < foff(h, j) + size(h, j)
+        && src_u(c, h, j) < u
+}
+
+/// Word `q` of page `i` is covered by a marked object.
+pub open spec fn covered(h: H, mk: Mk, i: int, q: int) -> bool {
+    exists|j: int| #[trigger] marked(mk, j) && fpg(h, j) == i && foff(h, j) <= q && q < foff(h, j) + size(h, j)
+}
+
+/// THE BITS WHILE WALKING: a bit is set iff a marked object starts at its
+/// word, or covers it and starts before the linear position `u`.
+pub open spec fn w1(c: Ctx, h: H, mk: Mk, mb: Map<(int, int), PointsTo<u32>>, u: int) -> bool {
+    forall|i: int, q: int| 0 <= i < c.nf && 0 <= q < c.pw ==>
+        (#[trigger] mbit(mb, i, q) <==> (mstart(h, mk, i, q) || cov_below(c, h, mk, u, i, q)))
+}
+
+/// Moving the position over no object start changes nothing.
+pub proof fn lemma_w1_same(c: Ctx, h: H, mk: Mk, mb: Map<(int, int), PointsTo<u32>>, u1: int, u2: int)
+    requires
+        w1(c, h, mk, mb, u1),
+        forall|j: int| #[trigger] marked(mk, j) ==> (src_u(c, h, j) < u1 <==> src_u(c, h, j) < u2),
+    ensures w1(c, h, mk, mb, u2),
+{
+    assert forall|i: int, q: int| 0 <= i < c.nf && 0 <= q < c.pw implies
+        (#[trigger] mbit(mb, i, q) <==> (mstart(h, mk, i, q) || cov_below(c, h, mk, u2, i, q))) by {
+        assert(mbit(mb, i, q) <==> (mstart(h, mk, i, q) || cov_below(c, h, mk, u1, i, q)));
+        if cov_below(c, h, mk, u1, i, q) {
+            let j = choose|j: int| #[trigger] marked(mk, j) && fpg(h, j) == i && foff(h, j) <= q && q < foff(h, j) + size(h, j)
+                && src_u(c, h, j) < u1;
+            assert(marked(mk, j) && src_u(c, h, j) < u2);
+        }
+        if cov_below(c, h, mk, u2, i, q) {
+            let j = choose|j: int| #[trigger] marked(mk, j) && fpg(h, j) == i && foff(h, j) <= q && q < foff(h, j) + size(h, j)
+                && src_u(c, h, j) < u2;
+            assert(marked(mk, j) && src_u(c, h, j) < u1);
+        }
+    }
+}
+
+/// A marked object whose position lies in `pi * pw + x1 .. pi * pw + x2`
+/// is in page `pi` at an offset in `x1 .. x2`.
+pub proof fn lemma_src_in_page(c: Ctx, h: H, mk: Mk, j: int, pi: int, x1: int, x2: int)
+    requires
+        pl_ok(c, h, mk), marked(mk, j), 0 <= x1, x2 <= pwi(c),
+        pi * pwi(c) + x1 <= src_u(c, h, j), src_u(c, h, j) < pi * pwi(c) + x2,
+    ensures fpg(h, j) == pi, x1 <= foff(h, j) < x2,
+{
+    lemma_ssz_of(c, h, mk, j);
+    let p = fpg(h, j);
+    let k = foff(h, j);
+    let pw = pwi(c);
+    assert(0 <= k < pw);
+    if p < pi {
+        lemma_lin_lt(p, pi, k, pw);
+    }
+    if p > pi {
+        lemma_mul_le(pi + 1, p, pw);
+        assert((pi + 1) * pw == pi * pw + pw) by (nonlinear_arith);
+    }
+}
+
+/// The word `32 * li + t` of a page is bit `t` of mark word `li`.
+pub proof fn lemma_mbit_word(mb: Map<(int, int), PointsTo<u32>>, pi: int, li: int, t: int)
+    requires 0 <= t < 32, 0 <= li,
+    ensures mbit(mb, pi, 32 * li + t) == bit(mb[(pi, li)].value(), t),
+{
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse(32 * li + t, 32, li, t);
+}
+
+/// The next set bit found is the start of a marked object, and no object
+/// starts between the position and it.
+pub proof fn lemma_found(c: Ctx, h: H, mk: Mk, mb: Map<(int, int), PointsTo<u32>>, pi: int, e: int, r: int)
+    requires
+        pl_ok(c, h, mk), 0 <= pi < c.nf, 0 <= e <= r < c.pw,
+        w1(c, h, mk, mb, pi * pwi(c) + e),
+        forall|j: int| #[trigger] marked(mk, j) && fpg(h, j) == pi && src_u(c, h, j) < pi * pwi(c) + e ==> foff(h, j) + size(h, j) <= e,
+        forall|k: int| e <= k < r ==> !#[trigger] mbit(mb, pi, k),
+        mbit(mb, pi, r),
+    ensures
+        mstart(h, mk, pi, r),
+        forall|k: int| e <= k < r ==> #[trigger] ssz(h, mk, pi, k) == 0,
+{
+    assert(mbit(mb, pi, r) <==> (mstart(h, mk, pi, r) || cov_below(c, h, mk, pi * pwi(c) + e, pi, r)));
+    if !mstart(h, mk, pi, r) {
+        let j = choose|j: int| #[trigger] marked(mk, j) && fpg(h, j) == pi && foff(h, j) <= r && r < foff(h, j) + size(h, j)
+            && src_u(c, h, j) < pi * pwi(c) + e;
+        assert(foff(h, j) + size(h, j) <= e);
+    }
+    assert forall|k: int| e <= k < r implies #[trigger] ssz(h, mk, pi, k) == 0 by {
+        assert(mbit(mb, pi, k) <==> (mstart(h, mk, pi, k) || cov_below(c, h, mk, pi * pwi(c) + e, pi, k)));
+    }
+}
+
+/// Zero terms sum to zero.
+pub proof fn lemma_lsum_zero(h: H, mk: Mk, p: int, b: int, n: int)
+    requires forall|k: int| b <= k < b + n ==> #[trigger] ssz(h, mk, p, k) == 0,
+    ensures lsum(h, mk, p, b, n) == 0,
+    decreases n,
+{
+    if n > 0 { lemma_lsum_zero(h, mk, p, b, n - 1); }
+}
+
 } // verus!
