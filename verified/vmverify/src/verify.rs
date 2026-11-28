@@ -13,33 +13,25 @@
 // The license can be found in the file `LICENSE` in the top level
 // directory of this repository.
 
-//! TRUSTED: the verdict. Accepts exactly when the two proven checks of
-//! SOUNDNESS.md accept, on the program converted from VM memory:
+//! The verdict and its diagnostics. The verdict itself is the proven
+//! `toit_spec::v2::image::verify_image` (format note 24): it reads the program
+//! image in place (no conversion), checks the program heap (`loaded_ok`),
+//! the tables (`wf_program2`, `table_ok`), the builtin roots and the shipped
+//! certificate (`cert::verify_shipped`, the single-pass checker), and
+//! returns `V_ACCEPTED` only if `image_ok` holds: some certificate with the
+//! policy's primitive table and the program's global count is accepted for
+//! the abstract program the image bytes mean, whose heap satisfies the
+//! loader's contract. Everything here maps its result to the VM's codes
+//! and, after a rejection, explains it (hosts: the inference's view).
 //!
-//! * `cert::verify_shipped(p, cert, global_count, prim_arity, trusted)`
-//!   (with progress reports: `progress::verify_shipped_progress`), proven to
-//!   return true only if some certificate `c` with these trusted fields is
-//!   accepted (`accepts(vview(p), c, trusted)`): the single-pass checker
-//!   `v2::walk` establishes `split_ok(vview(p), g@, ms, trusted)` for ghost
-//!   maps `ms`, and `v2::split::lemma_split_sound` gives `accepts` of
-//!   `with_maps(g@, ms)`;
-//! * `heap_check::x_loaded_ok_stream(p, objects, global_count, globals)`,
-//!   which accepts only if the heap the converted objects form satisfies
-//!   `loaded_ok` for every certificate with that global count, so for
-//!   that `c` as well. The objects are checked one at a time as
-//!   `from_vm` converts them (none is kept); the conversion must also end
-//!   without error with every object found converted (`complete`).
+//! Without a shipped certificate, hosts infer one (`infer` feature) and
+//! encode it as the toolchain ships it; the encoded certificate is then
+//! checked by `verify_image` like a shipped one. The certificate is untrusted
+//! input either way.
 //!
-//! So `theorem_soundness` applies to `c`. The certificate comes from the
-//! untrusted toolchain (shipped) or, on hosts, the untrusted inference
-//! (encoded and checked the same way), except its trusted fields (`global_count`, `prim_arity`),
-//! which are set here from the program's globals and the VM's table.
-//! `x_wf_program2` runs first (the inference needs it). Everything after
-//! the verdict is diagnostics.
-//!
-//! A failed allocation anywhere in the conversion, the heap check or the
-//! checker rejects the program (OUT_OF_MEMORY); nothing here panics or
-//! allocates infallibly on devices (README.md, "No panics on devices").
+//! A failed allocation anywhere rejects the program (OUT_OF_MEMORY);
+//! nothing here panics or allocates infallibly on devices (README.md, "No
+//! panics on devices").
 
 use alloc::borrow::Cow;
 #[cfg(feature = "infer")]
@@ -47,18 +39,17 @@ use alloc::format;
 #[cfg(feature = "infer")]
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use toit_spec::v2::check;
+use toit_spec::v2::image;
 use toit_spec::v2::vprog::VProgram;
 use crate::clock::Clock;
-use toit_spec::v2::{cert, heap_check};
+use crate::ffi::VmProgress;
 #[cfg(feature = "infer")]
 use toit_spec::v2::infer;
-use crate::from_vm::Converted;
-use crate::ffi::VmProgress;
-use toit_spec::progress::verify_shipped_progress;
+use toit_spec::v2::cert;
 
 pub const ACCEPTED: usize = 0;
-/// The VM memory could not be converted (from_vm::Malformed).
+/// The image is malformed (`image::verify_image`'s reader: layout, references,
+/// object headers, builtin roots).
 pub const MALFORMED: usize = 1;
 /// The program heap violates the loader contract (`loaded_ok`).
 pub const HEAP: usize = 2;
@@ -83,17 +74,19 @@ pub struct Verdict {
     pub method: isize,
     pub offset: isize,
     pub message: Text,
+    /// Program-heap objects read.
+    pub objects: usize,
     pub heap_ns: u64,
     /// The inference: the global phase and the per-method maps the checker
     /// asked for.
     pub infer_ns: u64,
-    /// The proven checker, without the time of the maps it asked for.
+    /// The proven verdict (reading, heap check, certificate check).
     pub check_ns: u64,
 }
 
 impl Verdict {
     pub fn new(code: usize, message: Text) -> Verdict {
-        Verdict { code, method: -1, offset: -1, message, heap_ns: 0, infer_ns: 0, check_ns: 0 }
+        Verdict { code, method: -1, offset: -1, message, objects: 0, heap_ns: 0, infer_ns: 0, check_ns: 0 }
     }
 
     pub fn out_of_memory() -> Verdict {
@@ -101,107 +94,118 @@ impl Verdict {
     }
 }
 
-/// The verdict on a converted program. With a shipped certificate `cert`
-/// (format/18-shipped-certificate.md) the proven
-/// `progress::verify_shipped_progress` decides (`cert::verify_shipped` with
-/// `progress` told before each method: same postcondition); without one
-/// the inference computes the certificate (the `infer` feature, hosts);
-/// without both the program is rejected.
-pub fn verify(c: &mut Converted, trusted: bool, cert: Option<&[u8]>, progress: VmProgress) -> Verdict {
-    let global_count = c.globals.len() as u64;
-    // Taken, not copied: the conversion does not need it any more.
-    let prim_arity = core::mem::take(&mut c.prim_arity);
-    let globals = core::mem::take(&mut c.globals);
-    let (mut p, objects) = c.split();
-    // The unchecked twins of the field accesses (format note 20) are for
-    // trusted programs only.
-    p.unchecked = trusted;
-    let p = &p;
-    // The inference and the heap check require well-formed tables.
-    if !check::x_wf_program2(p) {
-        return Verdict::new(TABLES, "table sizes or method bounds (wf_program2)".into());
+/// What a reason of the image reader (`image::Bad`) means.
+pub fn reason_text(reason: u32) -> &'static str {
+    match reason {
+        image::R_LAYOUT => "the program's tables are not inside the image, or not aligned (layout)",
+        image::R_TABLE => "a table of the image is not aligned for its elements",
+        image::R_BUILTIN => "a builtin class id is not a class id",
+        image::R_REFERENCE => "a word is neither a smi nor a reference to an object of the image",
+        image::R_TOO_MANY => "too many objects",
+        image::R_HEADER => "object header is not a smi",
+        image::R_CLASS => "object class id outside the class table, or its tag differs from its class's",
+        image::R_FINALIZER => "object with the finalizer flag in the program image",
+        image::R_EXTENT => "object extends past the program image",
+        image::R_BYTE_ARRAY => "external byte array with another tag than raw bytes, without an address, or outside the image",
+        image::R_STRING => "string content or terminator outside the image",
+        image::R_MACHINE => "object of a machine class in the program image",
+        _ => "malformed program image",
     }
-    // The method headers lie inside the bytecodes (format note 21): the
-    // core reads them without bounds checks (`table_ok`, part of the
-    // loader's contract, which the loader checks too).
-    if !toit_spec::v2::vprog::x_table_ok(p.methods.code, p.methods.recs) {
-        return Verdict::new(TABLES, "method headers outside the bytecodes (table_ok)".into());
-    }
-    // The loader's contract, one object at a time.
-    let t = Clock::start();
-    let (heap_ok, _, bad_string) = heap_check::x_loaded_ok_stream(p, objects, global_count, &globals);
-    let complete = objects.complete();
-    mem_trace!("heap checked");
-    let heap_ns = t.ns();
-    if !heap_ok || !complete {
-        let mut v = match &objects.error {
-            Some(e) if e.oom => Verdict::out_of_memory(),
-            Some(e) => Verdict::new(MALFORMED, text!("malformed program memory", "{} ({})", e.what, e.detail)),
-            None if bad_string => Verdict::new(HEAP, text!("a string literal isn't valid UTF-8 (loaded_ok)", "a string literal isn't valid UTF-8 (loaded_ok); object {}", objects.count().saturating_sub(1))),
-            None => Verdict::new(HEAP, text!("loader contract (loaded_ok)", "loader contract (loaded_ok); {} objects converted", objects.count())),
-        };
-        v.heap_ns = heap_ns;
-        return v;
-    }
-    objects.release();
-    drop(globals);
-    mem_trace!("work list released");
-    let mut v = match cert {
-        Some(cert) => {
-            let t = Clock::start();
-            // Proven: true only if a certificate with these trusted fields
-            // is accepted.
-            let verdict = verify_shipped_progress(p, cert, global_count, &prim_arity, trusted, progress);
-            mem_trace!("shipped certificate checked");
-            let check_ns = t.ns();
-            let mut v = match verdict {
-                Ok((true, _, _)) => Verdict::new(ACCEPTED, Cow::Borrowed("")),
-                Ok((false, at, off)) => diagnose_shipped(p, cert, at, off, global_count, prim_arity, trusted),
-                Err(_) => Verdict::out_of_memory(),
-            };
-            v.check_ns = check_ns;
-            v
+}
+
+/// The verdict on the image at `start` with bytes `s` (after the
+/// allocation header). With a shipped certificate `cert`
+/// (format/18-shipped-certificate.md) the proven `image::verify_image` decides
+/// with `progress` told before each method; without one the inference
+/// computes the certificate (the `infer` feature, hosts); without both the
+/// program is rejected.
+pub fn verify(start: usize, s: &[u8], trusted: bool, prim_arity: Vec<Vec<u8>>, cert: Option<&[u8]>,
+              progress: VmProgress) -> Verdict {
+    let mut infer_ns = 0;
+    #[cfg(feature = "infer")]
+    let inferred: Vec<u8>;
+    let cert: &[u8] = match cert {
+        Some(c) => c,
+        None => {
+            #[cfg(feature = "infer")]
+            {
+                let t = Clock::start();
+                inferred = match infer_certificate(start, s, &prim_arity, trusted) {
+                    Ok(c) => c,
+                    Err(v) => return v,
+                };
+                infer_ns = t.ns();
+                &inferred
+            }
+            #[cfg(not(feature = "infer"))]
+            {
+                return Verdict::new(NO_CERTIFICATE, "no certificate (this VM does not infer one)".into());
+            }
         }
-        None => verify_inferred(p, global_count, prim_arity, trusted),
     };
-    v.heap_ns = heap_ns;
-    v
-}
-
-#[cfg(not(feature = "infer"))]
-fn verify_inferred(_p: &VProgram, _global_count: u64, _prim_arity: Vec<Vec<u8>>, _trusted: bool) -> Verdict {
-    Verdict::new(NO_CERTIFICATE, "no certificate (this VM does not infer one)".into())
-}
-
-#[cfg(feature = "infer")]
-fn verify_inferred(p: &VProgram, global_count: u64, prim_arity: Vec<Vec<u8>>, trusted: bool) -> Verdict {
-    // The inference allocates infallibly (hosts).
-    crate::counting::stop_failing();
     let t = Clock::start();
-    // The trusted fields of the certificate (x_loaded_ok_stream checked the
-    // globals against this count) are the inference's inputs.
-    let global = infer::infer_global(p, global_count, prim_arity, trusted);
-    let mut infer_ns = t.ns();
-    // The certificate as the toolchain ships it (the encoder computes each
-    // method's maps), checked by the proven checker of shipped
-    // certificates as a device checks it.
-    let t = Clock::start();
-    let encoded = toit_spec::v2::encode::encode(p, &global, trusted);
-    infer_ns += t.ns();
-    let t = Clock::start();
-    let verdict = match &encoded {
-        Ok((cert, _)) => cert::verify_shipped(p, cert, global.g.global_count, &global.g.prim_arity, trusted),
-        Err(_) => Ok((false, p.methods.len(), 0)),
-    };
+    let r = image::verify_image(start, s, trusted, cert, &prim_arity, progress);
+    mem_trace!("verdict");
     let check_ns = t.ns();
-    let mut v = match verdict {
-        Ok((true, _, _)) => Verdict::new(ACCEPTED, Cow::Borrowed("")),
-        Ok((false, at, _)) => diagnose(p, &global, at, trusted),
-        Err(_) => Verdict::out_of_memory(),
+    let mut v = match r.code {
+        image::V_ACCEPTED => Verdict::new(ACCEPTED, Cow::Borrowed("")),
+        image::V_OOM => Verdict::out_of_memory(),
+        image::V_MALFORMED => Verdict::new(MALFORMED, text!("malformed program memory", "malformed program memory: {} ({})",
+                                                           reason_text(r.reason), r.detail)),
+        image::V_ROOTS => Verdict::new(MALFORMED, Cow::Borrowed(
+            "builtin root: null, true or false is not the oddball of its class, empty_array is not an empty array, \
+             out_of_memory_error is not an exception or a string root is not a string")),
+        image::V_HEAP if r.bad_string => Verdict::new(HEAP, text!("a string literal isn't valid UTF-8 (loaded_ok)",
+            "a string literal isn't valid UTF-8 (loaded_ok); object {}", r.objects)),
+        image::V_HEAP => Verdict::new(HEAP, text!("loader contract (loaded_ok)",
+            "loader contract (loaded_ok); {} objects read", r.objects)),
+        image::V_TABLES => tables_verdict(start, s, trusted),
+        _ => diagnose_shipped(start, s, cert, r.method, r.offset, prim_arity, trusted),
     };
+    v.objects = r.objects;
     v.infer_ns = infer_ns;
     v.check_ns = check_ns;
     v
+}
+
+/// The tables were rejected: which check (diagnostics only).
+fn tables_verdict(start: usize, s: &[u8], trusted: bool) -> Verdict {
+    if let Ok((t, _)) = image::x_read(start, s) {
+        let p = t.program(trusted);
+        if toit_spec::v2::check::x_wf_program2(&p) {
+            return Verdict::new(TABLES, "method headers outside the bytecodes (table_ok)".into());
+        }
+    }
+    Verdict::new(TABLES, "table sizes or method bounds (wf_program2)".into())
+}
+
+/// The certificate of the program (the inference, encoded as the
+/// toolchain ships it).
+#[cfg(feature = "infer")]
+fn infer_certificate(start: usize, s: &[u8], prim_arity: &[Vec<u8>], trusted: bool) -> Result<Vec<u8>, Verdict> {
+    // The inference allocates infallibly (hosts).
+    crate::counting::stop_failing();
+    let (t, _) = match image::x_read(start, s) {
+        Ok(x) => x,
+        Err(b) if b.reason == image::R_OOM => return Err(Verdict::out_of_memory()),
+        Err(b) => return Err(Verdict::new(MALFORMED, text!("malformed program memory", "malformed program memory: {} ({})",
+                                                          reason_text(b.reason), b.detail))),
+    };
+    let p = t.program(trusted);
+    if !toit_spec::v2::check::x_wf_program2(&p) {
+        return Err(Verdict::new(TABLES, "table sizes or method bounds (wf_program2)".into()));
+    }
+    let global = infer::infer_global(&p, t.globals.len() as u64, prim_arity.to_vec(), trusted);
+    match toit_spec::v2::encode::encode(&p, &global, trusted) {
+        Ok((cert, _)) => Ok(cert),
+        Err(_) => {
+            let m = match infer::check(&p, &global, trusted) {
+                (false, Some((m, _))) => m,
+                _ => p.methods.len(),
+            };
+            Err(diagnose(&p, &global, m, trusted))
+        }
+    }
 }
 
 /// What `cert::x_header_error` reports, in words.
@@ -218,7 +222,11 @@ pub fn header_error_text(code: u32) -> &'static str {
 
 /// Why the shipped certificate was rejected (diagnostics only): the method
 /// the checker stopped at, and on hosts what the inference says about it.
-fn diagnose_shipped(p: &VProgram, cert: &[u8], at: usize, off: usize, global_count: u64, prim_arity: Vec<Vec<u8>>, trusted: bool) -> Verdict {
+fn diagnose_shipped(start: usize, s: &[u8], cert: &[u8], at: usize, off: usize, prim_arity: Vec<Vec<u8>>, trusted: bool) -> Verdict {
+    let Ok((t, _)) = image::x_read(start, s) else {
+        return Verdict::new(CERTIFICATE, Cow::Borrowed("the shipped certificate is rejected"));
+    };
+    let p = t.program(trusted);
     let header = cert::x_header_error(cert, p.methods.len(), &prim_arity);
     if header != cert::HEADER_OK {
         return Verdict::new(CERTIFICATE, Cow::Borrowed(header_error_text(header)));
@@ -226,15 +234,15 @@ fn diagnose_shipped(p: &VProgram, cert: &[u8], at: usize, off: usize, global_cou
     #[cfg(feature = "infer")]
     {
         crate::counting::stop_failing();
-        let global = infer::infer_global(p, global_count, prim_arity, trusted);
-        if let (false, at2) = infer::check(p, &global, trusted) {
-            let mut v = diagnose(p, &global, at2.map(|x| x.0).unwrap_or(p.methods.len()), trusted);
+        let global = infer::infer_global(&p, t.globals.len() as u64, prim_arity, trusted);
+        if let (false, at2) = infer::check(&p, &global, trusted) {
+            let mut v = diagnose(&p, &global, at2.map(|x| x.0).unwrap_or(p.methods.len()), trusted);
             v.message = format!("{} (shipped certificate rejected at method {})", v.message, at).into();
             return v;
         }
     }
     #[cfg(not(feature = "infer"))]
-    let _ = trusted;
+    let _ = (trusted, prim_arity);
     let mut v = Verdict::new(CERTIFICATE, text!("the shipped certificate is rejected", "the shipped certificate is rejected (method {} +{})", at, off));
     if at < p.methods.len() {
         v.method = at as isize;

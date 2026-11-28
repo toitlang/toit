@@ -63,4 +63,5 @@ pub mod gbuf;
 #[cfg(all(not(verus_keep_ghost), feature = "infer"))]
 pub mod encode;
 pub mod heap_check;
+pub mod image;
 pub mod prim_arity;

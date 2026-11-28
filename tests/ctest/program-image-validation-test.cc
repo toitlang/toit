@@ -10,8 +10,8 @@
 // read_content: the header word as the snapshot gives it, external byte
 // arrays as raw bytes in the image) or from a flash image, whose words are
 // installed as they are (src/resources/image.cc). Both are checked by the
-// format-2 verifier's conversion of the program memory
-// (verified/vmverify/src/from_vm.rs) before the program can run; format-1
+// format-2 verifier's image reader (toit_spec::v2::image, format note 24)
+// before the program can run; format-1
 // programs (never run untrusted; toit.run --verify) by the C++ verifier's
 // heap walk (src/verifier.cc walk_heap). The allow-list for an external byte
 // array: the raw-bytes tag, a non-null address, the content inside the
@@ -211,8 +211,8 @@ static std::string expect_refused(Fixture* f, const char* name, const char* reas
   (*reinterpret_cast<uword*>(reinterpret_cast<uword>(object) - Object::HEAP_TAG + (offset)))
 
 // Format 2: the tables the Program points to lie inside the image
-// (V2Verifier::image_layout_error), checked before V2MethodTable::compute
-// and the verifier's conversion read them; and the method table literal is
+// (the proven image::x_layout: V2Verifier::image_layout_ok), checked before V2MethodTable::compute
+// and the verifier read them; and the method table literal is
 // raw bytes inside the image.
 alignas(16) static uint8 outside[64];  // Memory that is not part of the image.
 
@@ -237,17 +237,17 @@ static void expect_list_refused(Fixture* f, const char* name, T* data_field, con
 
 static void test_layout(Fixture* f) {
   Program* program = f->program;
-  expect_list_refused(f, "global variables", &program->global_variables.array_, "global variables outside the image");
-  expect_list_refused(f, "literals", &program->literals.array_, "literals outside the image");
-  expect_list_refused(f, "dispatch table", &program->dispatch_table.data_, "dispatch table outside the image");
-  expect_list_refused(f, "class bits", &program->class_bits.data_, "class bits outside the image");
-  expect_list_refused(f, "class check ids", &program->class_check_ids.data_, "class check ids outside the image");
+  expect_list_refused(f, "global variables", &program->global_variables.array_, "layout");
+  expect_list_refused(f, "literals", &program->literals.array_, "layout");
+  expect_list_refused(f, "dispatch table", &program->dispatch_table.data_, "layout");
+  expect_list_refused(f, "class bits", &program->class_bits.data_, "layout");
+  expect_list_refused(f, "class check ids", &program->class_check_ids.data_, "layout");
   expect_list_refused(f, "interface check offsets", &program->interface_check_offsets.data_,
-                      "interface check offsets outside the image");
-  expect_list_refused(f, "bytecodes", &program->bytecodes.data_, "bytecodes outside the image");
+                      "layout");
+  expect_list_refused(f, "bytecodes", &program->bytecodes.data_, "layout");
   // A length that runs past the image.
   word saved_length = program->bytecodes.length_;
-  expect_refused(f, "bytecodes longer than the image", "bytecodes outside the image",
+  expect_refused(f, "bytecodes longer than the image", "layout",
                  [&]() { program->bytecodes.length_ = f->size; },
                  [&]() { program->bytecodes.length_ = saved_length; });
 
@@ -259,25 +259,25 @@ static void test_layout(Fixture* f) {
   uword address_word = WORD_FIELD(table, ByteArray::EXTERNAL_ADDRESS_OFFSET);
   uword length_word = WORD_FIELD(table, ByteArray::LENGTH_OFFSET);
   for (word tag : { static_cast<word>(MappedFileTag), static_cast<word>(ResourceMinTag + 1), static_cast<word>(-1) }) {
-    expect_refused(f, "method table literal with another tag", "method table literal is not raw bytes",
+    expect_refused(f, "method table literal with another tag", "layout",
                    [&]() { WORD_FIELD(table, ByteArray::EXTERNAL_TAG_OFFSET) = static_cast<uword>(tag); },
                    [&]() { WORD_FIELD(table, ByteArray::EXTERNAL_TAG_OFFSET) = tag_word; });
   }
-  expect_refused(f, "method table literal at address 0", "method table literal outside the image",
+  expect_refused(f, "method table literal at address 0", "layout",
                  [&]() { WORD_FIELD(table, ByteArray::EXTERNAL_ADDRESS_OFFSET) = 0; },
                  [&]() { WORD_FIELD(table, ByteArray::EXTERNAL_ADDRESS_OFFSET) = address_word; });
-  expect_refused(f, "method table literal at an absolute address", "method table literal outside the image",
+  expect_refused(f, "method table literal at an absolute address", "layout",
                  [&]() { WORD_FIELD(table, ByteArray::EXTERNAL_ADDRESS_OFFSET) = reinterpret_cast<uword>(outside); },
                  [&]() { WORD_FIELD(table, ByteArray::EXTERNAL_ADDRESS_OFFSET) = address_word; });
   // External lengths are stored as -1 - length.
-  expect_refused(f, "method table literal longer than the image", "method table literal outside the image",
+  expect_refused(f, "method table literal longer than the image", "layout",
                  [&]() { WORD_FIELD(table, ByteArray::LENGTH_OFFSET) = static_cast<uword>(-1 - f->size); },
                  [&]() { WORD_FIELD(table, ByteArray::LENGTH_OFFSET) = length_word; });
   // The last literal outside the image.
   Object** literals = program->literals.array_;
   int last = program->literals.length_ - 1;
   Object* saved_last = literals[last];
-  expect_refused(f, "last literal outside the image", "last literal outside the image",
+  expect_refused(f, "last literal outside the image", "layout",
                  [&]() { literals[last] = reinterpret_cast<Object*>(reinterpret_cast<uword>(outside) + Object::HEAP_TAG); },
                  [&]() { literals[last] = saved_last; });
 }
@@ -384,7 +384,6 @@ static void test_builtin_classes(Fixture* f) {
       expect(error != null && strstr(error, "too large for a header") != null, "refused", name, __LINE__);
     }
     expect(V2Verifier::builtin_classes_error(program) == null, "the original classes are accepted", "", __LINE__);
-    expect(V2Verifier::builtin_roots_error(program) == null, "the original roots are accepted", "", __LINE__);
   }
 
   // The roots the C++ reads without checks.

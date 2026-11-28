@@ -51,30 +51,6 @@ justification = "ASSUMED: toit_v2_allocate_instance (may GC): the stack, header,
 [[trusted]]
 crate = "core"
 file = "src/ffi.rs"
-item = "Runtime::allocation_window"
-kind = "assume_new"
-count = 1
-justification = "Derives the exclusive semispace word permissions for a single allocation before any call that may collect."
-
-[[trusted]]
-crate = "core"
-file = "src/ffi.rs"
-item = "Runtime::allocation_window"
-kind = "external_body"
-count = 1
-justification = "Supplies ownership of the current semispace window and the top and limit slots at the addresses supplied by the C++ context."
-
-[[trusted]]
-crate = "core"
-file = "src/view.rs"
-item = "inline_page_metadata"
-kind = "external_body"
-count = 1
-justification = "Supplies write ownership of a missing card byte, with no assumption about its initial contents. On 64-bit targets the object-count bound is needed only at the model limit. The 32-bit bound follows from header extent, alignment and uniqueness."
-
-[[trusted]]
-crate = "core"
-file = "src/ffi.rs"
 item = "Accepted::trusted_program"
 kind = "external_body"
 count = 1
@@ -255,6 +231,22 @@ item = "Runtime::allocate_instance"
 kind = "unsafe"
 count = 3
 justification = "FFI call to toit_v2_allocate_instance (src/interpreter_v2.cc; plain words) and the two reads of the epoch word (as Runtime::call_primitive); DESIGN.md FFI contract."
+
+[[trusted]]
+crate = "core"
+file = "src/ffi.rs"
+item = "Runtime::allocation_window"
+kind = "assume_new"
+count = 1
+justification = "Derives the exclusive semispace word permissions for a single allocation before any call that may collect."
+
+[[trusted]]
+crate = "core"
+file = "src/ffi.rs"
+item = "Runtime::allocation_window"
+kind = "external_body"
+count = 1
+justification = "Supplies ownership of the current semispace window and the top and limit slots at the addresses supplied by the C++ context."
 
 [[trusted]]
 crate = "core"
@@ -611,14 +603,6 @@ justification = "IEEE-754 add/sub/mul/div/fmod on bit patterns (Rust std, same a
 [[trusted]]
 crate = "core"
 file = "src/prims/fp.rs"
-item = "native_widen_nan"
-kind = "external_body"
-count = 1
-justification = "Obtains the native NaN payload for raw32_to_float. The verified caller checks the result is a NaN. All numeric values and infinities are widened with verified integer operations."
-
-[[trusted]]
-crate = "core"
-file = "src/prims/fp.rs"
 item = "libm::ceil"
 kind = "plain_rust_item"
 count = 1
@@ -659,14 +643,6 @@ justification = "Declaration of the C library's trunc (no_std core)."
 [[trusted]]
 crate = "core"
 file = "src/prims/fp.rs"
-item = "native_narrow_nan"
-kind = "external_body"
-count = 1
-justification = "Obtains the native NaN payload for float_to_raw32. The verified caller checks that the result encodes a binary32 NaN."
-
-[[trusted]]
-crate = "core"
-file = "src/prims/fp.rs"
 item = "libm_unop"
 kind = "external_body"
 count = 1
@@ -679,6 +655,22 @@ item = "libm_unop"
 kind = "unsafe"
 count = 1
 justification = "Calls C sqrt, or ceil/floor/trunc only on a NaN: the functions the C++ primitives call; validated against them by verified/core/tests/prim_diff.sh (64-bit and 32-bit hosts)."
+
+[[trusted]]
+crate = "core"
+file = "src/prims/fp.rs"
+item = "native_narrow_nan"
+kind = "external_body"
+count = 1
+justification = "Obtains the native NaN payload for float_to_raw32. The verified caller checks that the result encodes a binary32 NaN."
+
+[[trusted]]
+crate = "core"
+file = "src/prims/fp.rs"
+item = "native_widen_nan"
+kind = "external_body"
+count = 1
+justification = "Obtains the native NaN payload for raw32_to_float. The verified caller checks the result is a NaN. All numeric values and infinities are widened with verified integer operations."
 
 [[trusted]]
 crate = "core"
@@ -1035,6 +1027,14 @@ justification = "Reads *(pre + (i + PRE)) as *const u16 = ptr + i: inside ptr[0.
 [[trusted]]
 crate = "core"
 file = "src/view.rs"
+item = "inline_page_metadata"
+kind = "external_body"
+count = 1
+justification = "Supplies write ownership of a missing card byte, with no assumption about its initial contents. On 64-bit targets the object-count bound is needed only at the model limit. The 32-bit bound follows from header extent, alignment and uniqueness."
+
+[[trusted]]
+crate = "core"
+file = "src/view.rs"
 item = "proven_unreachable"
 kind = "external_body"
 count = 1
@@ -1282,6 +1282,70 @@ justification = "Message only: toit_spec_verify's early wording of a heap reject
 
 [[trusted]]
 crate = "spec"
+file = "src/v2/image.rs"
+item = "cast_i32"
+kind = "external_body"
+count = 1
+justification = "TRUSTED (format note 24): a 4-aligned in-bounds part of the image's byte slice is the array of its i32 elements, each the little-endian value of its four bytes (lei32s; every target is little endian); the body checks the bounds and the alignment itself and returns None otherwise. Replaces from_vm.rs's unspecified table()."
+
+[[trusted]]
+crate = "spec"
+file = "src/v2/image.rs"
+item = "cast_i32"
+kind = "unsafe"
+count = 1
+justification = "slice::from_raw_parts over the part of the slice the body checked in bounds and 4-aligned (i32 has no invalid values)."
+
+[[trusted]]
+crate = "spec"
+file = "src/v2/image.rs"
+item = "cast_u16"
+kind = "external_body"
+count = 1
+justification = "TRUSTED (format note 24): as cast_i32, for a 2-aligned part and u16 elements (le16s)."
+
+[[trusted]]
+crate = "spec"
+file = "src/v2/image.rs"
+item = "cast_u16"
+kind = "unsafe"
+count = 1
+justification = "slice::from_raw_parts over the part of the slice the body checked in bounds and 2-aligned (u16 has no invalid values)."
+
+[[trusted]]
+crate = "spec"
+file = "src/v2/image.rs"
+item = "cast_u32"
+kind = "external_body"
+count = 1
+justification = "TRUSTED (format note 24): as cast_i32, for u32 elements (le32s: the method records)."
+
+[[trusted]]
+crate = "spec"
+file = "src/v2/image.rs"
+item = "cast_u32"
+kind = "unsafe"
+count = 1
+justification = "slice::from_raw_parts over the part of the slice the body checked in bounds and 4-aligned (u32 has no invalid values)."
+
+[[trusted]]
+crate = "spec"
+file = "src/v2/image.rs"
+item = "cast_usize"
+kind = "external_body"
+count = 1
+justification = "TRUSTED (format note 24): as cast_i32, for a word-aligned part and usize elements (lews: builtin ids, roots, literals of the core's tables)."
+
+[[trusted]]
+crate = "spec"
+file = "src/v2/image.rs"
+item = "cast_usize"
+kind = "unsafe"
+count = 1
+justification = "slice::from_raw_parts over the part of the slice the body checked in bounds and word-aligned (usize has no invalid values)."
+
+[[trusted]]
+crate = "spec"
 file = "src/v2/infer.rs"
 item = "*"
 kind = "plain_rust_file"
@@ -1493,15 +1557,23 @@ crate = "vmverify"
 file = "src/bin/toit_vmverify_fuzz.rs"
 item = "certificate"
 kind = "unsafe"
-count = 4
+count = 3
 justification = "Test tool: FFI calls of toit_vmverify_certify and toit_vmverify_free_certificate on tables loaded by tables.rs, and a slice of the returned buffer with the returned length."
+
+[[trusted]]
+crate = "vmverify"
+file = "src/bin/toit_vmverify_fuzz.rs"
+item = "image_bytes"
+kind = "unsafe"
+count = 1
+justification = "Test support: the loaded image buffer (image_bytes bytes of its words) as a byte slice."
 
 [[trusted]]
 crate = "vmverify"
 file = "src/bin/toit_vmverify_fuzz.rs"
 item = "main"
 kind = "unsafe"
-count = 2
+count = 1
 justification = "Test tool: zero-initializes a ProgramTables (plain integers and pointers) that Tables::input fills, and saves a finding with tables::save over buffers it owns."
 
 [[trusted]]
@@ -1509,7 +1581,7 @@ crate = "vmverify"
 file = "src/bin/toit_vmverify_fuzz.rs"
 item = "run_raw"
 kind = "unsafe"
-count = 2
+count = 1
 justification = "Test tool: zero-initialized ProgramTables filled by Tables::input; calls the C ABI entry point with pointers into buffers that live across the call."
 
 [[trusted]]
@@ -1667,10 +1739,18 @@ justification = "Calls the VM's progress callback with the context the VM passed
 [[trusted]]
 crate = "vmverify"
 file = "src/ffi.rs"
-item = "arities"
+item = "image"
 kind = "unsafe"
 count = 1
-justification = "Slices over the VM's primitive arity tables (static arrays in src/verifier_v2.cc) with the lengths C++ passes."
+justification = "DERIVATION POINT of the verifier (format note 24): the program's allocation after its allocation header as one byte slice, mapped and unchanged during the call (toit_vmverify_verify's contract); the arithmetic is checked (no wrap-around)."
+
+[[trusted]]
+crate = "vmverify"
+file = "src/ffi.rs"
+item = "input_prim_table"
+kind = "unsafe"
+count = 1
+justification = "Reads the VM's primitive table (counts and arities, valid for their lengths: toit_vmverify_input's contract), as from_vm::convert did."
 
 [[trusted]]
 crate = "vmverify"
@@ -1707,6 +1787,14 @@ justification = "FFI: rebuilds the Box from the pointer and length toit_vmverify
 [[trusted]]
 crate = "vmverify"
 file = "src/ffi.rs"
+item = "toit_vmverify_layout"
+kind = "unsafe"
+count = 1
+justification = "C entry point (replaces the C++ image_layout_error): derives the image slice as toit_vmverify_verify does and runs the proven image::x_layout."
+
+[[trusted]]
+crate = "vmverify"
+file = "src/ffi.rs"
 item = "toit_vmverify_layout_entry"
 kind = "unsafe"
 count = 1
@@ -1719,46 +1807,6 @@ item = "toit_vmverify_verify"
 kind = "unsafe"
 count = 1
 justification = "C entry point: dereferences the input and result structs C++ passes (verifier_v2.cc, stack locals valid for the call)."
-
-[[trusted]]
-crate = "vmverify"
-file = "src/from_vm.rs"
-item = "*"
-kind = "plain_rust_file"
-count = 1
-justification = "TRUSTED: builds the abstract program and heap from the tables the core executes (the tables borrowed as slices, plus a bounds-checked breadth-first walk of the program image); equal to the dump path's on every suite program (verified/tools/vmverify_differential.toit)."
-
-[[trusted]]
-crate = "vmverify"
-file = "src/from_vm.rs"
-item = "Fixture::convert"
-kind = "unsafe"
-count = 1
-justification = "Unit test only: converts a fixture whose tables and image are live vectors of the test."
-
-[[trusted]]
-crate = "vmverify"
-file = "src/from_vm.rs"
-item = "Image::range"
-kind = "unsafe"
-count = 1
-justification = "Raw read of program-image bytes, only after checking [addr, addr+len) lies inside [program_heap_start, +program_heap_size), which the VM keeps mapped and immutable."
-
-[[trusted]]
-crate = "vmverify"
-file = "src/from_vm.rs"
-item = "convert"
-kind = "unsafe"
-count = 1
-justification = "Borrows the toit_v2_program tables through their pointers and lengths, as the core's Table views do (v2_program_tables fills both); the V2Method array is viewed as VMethod, whose size, alignment and field offsets are asserted equal at compile time."
-
-[[trusted]]
-crate = "vmverify"
-file = "src/from_vm.rs"
-item = "table"
-kind = "unsafe"
-count = 1
-justification = "slice::from_raw_parts over a VM table with its length (empty slice for length 0, where the pointer may be null)."
 
 [[trusted]]
 crate = "vmverify"

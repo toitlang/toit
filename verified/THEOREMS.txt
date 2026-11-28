@@ -280,7 +280,7 @@ fn clone(&self) -> (r: Self)
     ensures r == *self,
 
 ==============================================================================
-Verified exec entry points: crate spec (15)
+Verified exec entry points: crate spec (14)
 ==============================================================================
 
 --- step_verified  (spec/src/exec_step.rs)
@@ -291,14 +291,6 @@ pub fn step_verified(p: &ExecProgram, s: &mut ExecState) -> (r: Option<ExecOutco
             Some(o) => matches(step(p@, old(s)@), o, final(s)@),
             None => final(s)@ == old(s)@,
         },
-
---- verify_shipped_progress  (spec/src/progress.rs)
-pub fn verify_shipped_progress<P: Progress>(p: &VProgram, cert: &[u8], global_count: u64, prim_arity: &[Vec<u8>],
-                                            trusted: bool, progress: P)
-    -> (res: Result<(bool, usize, usize), Oom>)
-    ensures
-        res matches Ok(r) ==> (r.0 ==> exists|c: Cert| accepts(vview(p), c, trusted) && #[trigger] c.global_count == global_count as int
-            && c.prim_arity == prim_view(prim_arity@)),
 
 --- verify_shipped  (spec/src/v2/cert.rs)
 pub fn verify_shipped(p: &VProgram, cert: &[u8], global_count: u64, prim_arity: &[Vec<u8>], trusted: bool)
@@ -349,13 +341,13 @@ pub fn x_loaded_ok_stream<S: ObjStream>(p: &VProgram, s: &mut S, global_count: u
     requires wf_program2(vview(p)),
     ensures r.0 ==> forall|c: Cert| c.global_count == global_count as int ==> #[trigger] loaded_ok(vview(p), c, r.1@, globals@),
 
---- MTable::get  (spec/src/v2/vprog.rs)
-pub fn get(&self, i: usize) -> (r: Option<VMethod>)
-    ensures r is Some <==> i < self@.len(), r is Some ==> r->0 == self@[i as int],
+--- x_bytecodes_in  (spec/src/v2/image.rs)
+pub fn x_bytecodes_in(start: usize, s: &[u8]) -> (r: bool)
+    ensures r == bytecodes_in(start, s@),
 
---- x_table_ok  (spec/src/v2/vprog.rs)
-pub fn x_table_ok(code: &[u8], recs: &[u32]) -> (r: bool)
-    ensures r == table_ok(code@, recs@),
+--- verify_image  (spec/src/v2/image.rs)
+pub fn verify_image<P: Progress>(start: usize, s: &[u8], trusted: bool, cert: &[u8], prim_arity: &[Vec<u8>], progress: P) -> (v: Verdict)
+    ensures v.code == V_ACCEPTED ==> image_ok(start, s@, trusted, prim_view(prim_arity@)),
 
 --- vmethods_of  (spec/src/v2/vprog.rs)
 pub fn vmethods_of<'a>(e: &'a ExecProgram, h: u16) -> (r: Option<MTable<'a>>)
