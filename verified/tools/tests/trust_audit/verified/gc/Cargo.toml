@@ -1,0 +1,8 @@
+# Fixture: the gc crate (verified/gc): verify = true is not a hatch.
+
+[package]
+name = "fixture_gc"
+version = "0.1.0"
+
+[package.metadata.verus]
+verify = true
