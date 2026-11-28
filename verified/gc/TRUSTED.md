@@ -392,3 +392,21 @@ phases take the placement as hypotheses (`dest::placed`: `place_ok`,
 phase's postcondition, to be proved there (`places.rs`), so the final
 in-place collector has no hypothesis beyond the trusted inputs listed
 here.
+
+**Placement** (`places.rs`, stage 1b). `places::places` proves `dest::placed`
+from `mark_done` and the inputs above; the line words may hold anything
+before the call (they must be initialized: `lshape`), the placement writes
+the line word of every line that has a live object and the bitmap's
+remaining bits, and reads the heap only. One new input, a precondition on
+what the caller hands in, checked by an executable function
+(`places::check_pages_high`, proved to establish it): **`pages_high`**,
+every from-space page starts at an address of at least `32 * W` bytes.
+Why it is needed: the line word of a line is its first object's destination
+address less `W` times the live words of the line before that object
+(the tail of an object that starts in an earlier line, at most 31 words);
+`dest::lines_ok` states the equation in integers, so the line word must not
+be negative. Heap pages are never in the lowest 256 bytes of the address
+space (the null page; on the ESP32 the lowest internal RAM address is
+0x3ffa0000 or above), and the check fails the collection otherwise. The
+page order of the placement is the table's order (`ftab`), as in the C++
+(chunk list order); the proof does not need the table sorted.

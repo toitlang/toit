@@ -238,6 +238,19 @@ if want nopanic; then
       text=$("$size" -A "$melf" | awk '$1 == ".text" {print $2}')
       echo "$target: no panic paths; mark phase .text $((text - stubs)) bytes"
     fi
+    pelf="$BUILD/nopanic-places-$target.elf"
+    # shellcheck disable=SC2086
+    if ! "$gcc" $flags -nostdlib -Os -ffunction-sections -Wl,--gc-sections -Wl,-e,toit_gc_places -Wl,-u,toit_gc_places \
+        -o "$pelf" "$HERE/nopanic/stubs.c" "$tdir/$target/release/libtoit_gc_nopanic.a" >> "$BUILD/nopanic-$target.log" 2>&1; then
+      tail -20 "$BUILD/nopanic-$target.log"; fail "$target: link (places)"; continue
+    fi
+    if "$nm" -C "$pelf" | grep -E "$FORBIDDEN"; then
+      fail "$target: panic machinery linked (places)"
+    else
+      stubs=$("$nm" -S --defined-only "$pelf" | awk '/ toit_gc_page_| toit_gc_panic/ {s += strtonum("0x" $2)} END {print s + 0}')
+      text=$("$size" -A "$pelf" | awk '$1 == ".text" {print $2}')
+      echo "$target: no panic paths; mark + places .text $((text - stubs)) bytes"
+    fi
   done
 fi
 
