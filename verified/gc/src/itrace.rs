@@ -1073,9 +1073,16 @@ pub open spec fn ifate(c: Ctx, h0: H, h: H, mk: Mk, main: Set<int>, nd: Node, d:
     }
 }
 
+/// The value a node's key word holds after the finalizer pass: the key, or
+/// null for a queued Toit finalizer whose key died.
+pub open spec fn kval(c: Ctx, nd: Node, d: usize) -> AVal {
+    if nd.kind == KIND_TOIT && d == QUEUE { AVal::Ref(c.nullid@) } else { nd.key }
+}
+
 pub open spec fn inode_out(c: Ctx, h0: H, h: H, mk: Mk, main: Set<int>, np: Map<int, PointsTo<usize>>, nd: Node, i: int) -> bool {
     &&& np[6 * i].is_init() && np[6 * i].value() == nd.kind
     &&& np[6 * i + 1].is_init() && np[6 * i + 2].is_init() && np[6 * i + 3].is_init()
+    &&& np[6 * i + 1].value() == enc(h.addr, kval(c, nd, np[6 * i + 3].value())) && np[6 * i + 2].value() == enc(h.addr, nd.lam)
     &&& ifate(c, h0, h, mk, main, nd, np[6 * i + 3].value(), np[6 * i + 1].value(), np[6 * i + 2].value())
 }
 

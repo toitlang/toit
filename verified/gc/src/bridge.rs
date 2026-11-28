@@ -1432,4 +1432,52 @@ pub proof fn lemma_spec_collection_core_w(ap: Program2, cb: Seq<u16>, s: State2,
     gcbridge::lemma_collected(ap, cb, s0, s1, live_seq(hf, st), st.addr2, n0);
 }
 
+
+/// THE BRIDGE FOR THE IN-PLACE COLLECTOR WITH FINALIZERS AND WEAK MAPS: the
+/// in-place statement (`icollect::ip_done`, its witnesses here) gives the
+/// same spec collection as the copying collector's, through
+/// `lemma_spec_collection_core_w`.
+pub proof fn lemma_spec_collection_core_ip_w(ap: Program2, cb: Seq<u16>, s: State2, n0: int,
+                                             c: Ctx, h: H, hs: H, hw: H, hf: H, st: St, rptr: *mut usize, rv: Seq<AVal>,
+                                             nodes: Seq<Node>, nodes2: Seq<Node>, nodesw: Seq<Node>, nm: Map<int, PointsTo<usize>>,
+                                             ncb: int, nn: int, main: Set<int>, tused: *mut usize, tn: int)
+    requires
+        ctx_ok(c), heap_ok(c, h), heap_ok(c, hs), heap_ok(c, hw), heap_ok(c, hf),
+        hide_ok(c, h, hs, nodes, nodes2, ncb), weak_ok(c, hs, hw, nodes2, nodesw, ncb),
+        ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, tn),
+        fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main),
+        nodesw.len() == nodes.len(),
+        forall|m: int| 0 <= m < nodes.len() ==> (#[trigger] nodesw[m]).key == nodes[m].key && nodesw[m].kind == nodes[m].kind,
+        keys_ok(h, nodes, ncb), c.map_cid != c.list_cid, 0 <= ncb <= nodes.len(),
+        toit_spec::v2::sound::running_ok(ap, s),
+        roots_core(s, rv),
+        h.objs.len() == s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> #[trigger] obj_struct(saved(s).heap[i], h.objs[i], cb),
+        heap_model_ok(s.heap, h.addr, cb),
+        0 <= n0 <= s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] s.heap[i].ro <==> i < n0),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] from(h, i) <==> i >= n0),
+        forall|i: int| 0 <= i < ap.roots.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.roots[i]),
+        forall|i: int| 0 <= i < ap.literals.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.literals[i]),
+        null2(ap) == Value::Obj(c.nullid@ as usize),
+        weak_keys_maps(ap, saved(s), h, nodes, ncb), cids_ok(ap, c),
+    ensures ({
+        let s1 = fin_state_w(ap, c, saved(s), h, hf);
+        let lv = live_seq(hf, st);
+        let ren = gcbridge::ren_of(lv);
+        let back = gcbridge::back_of(lv);
+        let s2 = renamed(s1, ren, back);
+        let a2 = Seq::new(back.len(), |k: int| st.addr2[back[k]]);
+        &&& zapped(ap, saved(s), s1)
+        &&& collection(ap, saved(s), s2)
+        &&& heap_model_ok(s2.heap, a2, cb)
+        &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
+        &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
+    }),
+{
+    let w = Window { pages: tn as usize, top: 0 };
+    assert(w.pages as int == tn);
+    lemma_spec_collection_core_w(ap, cb, s, n0, c, h, hs, hw, hf, st, rptr, rv, nodes, nodes2, nodesw, nm, ncb, nn, main, tused, tused, w);
+}
+
 } // verus!
