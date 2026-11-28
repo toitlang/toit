@@ -53,6 +53,15 @@ class TwoSpaceHeap;
 // collector.
 bool sandbox_copying_gc_wanted(Process* process);
 
+#ifdef TOIT_SANDBOX_RUST_GC
+// The proved collector's counters over all heaps: collections, longest and
+// total time in microseconds, pages kept by the last collection and the
+// most kept, collections skipped for want of memory for the tables (printed
+// with the device heartbeat, Kconfig TOIT_HEARTBEAT_S).
+void sandbox_rust_gc_counters(uint32* collections, uint32* max_us, uint32* sum_us,
+                              uint32* last_kept, uint32* max_kept, uint32* table_failures);
+#endif
+
 // Per-heap collection statistics (only printed with TOIT_GC_STATS).
 struct GcStats {
   static bool enabled();

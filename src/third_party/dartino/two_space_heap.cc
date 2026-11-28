@@ -30,6 +30,9 @@ TwoSpaceHeap::~TwoSpaceHeap() {
   // This chunk was removed from the semispace during scavenging, so neither
   // space's destructor owns it anymore.
   if (spare_chunk_) ObjectMemory::free_chunk(spare_chunk_);
+#ifdef TOIT_SANDBOX_RUST_GC
+  free(rust_gc_tables_);
+#endif
 }
 
 word TwoSpaceHeap::max_external_allocation() {

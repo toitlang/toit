@@ -47,6 +47,19 @@ foreach(file ${SANDBOX_TESTS})
   endif()
 endforeach()
 
+# The proved in-place collector (CMake TOIT_SANDBOX_RUST_GC): its tests are
+# in rust-gc/, registered only when it is linked.
+if (TOIT_SANDBOX_RUST_GC_ENABLED)
+  set(file "tests/sandbox/rust-gc/table-oom-test.toit")
+  add_test(
+    NAME ${file}
+    COMMAND $<TARGET_FILE:toit.run> ${file}
+    WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+    )
+  set_tests_properties(${file} PROPERTIES TIMEOUT 40 ENVIRONMENT
+      "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0;TOIT_SANDBOX_GC=rust-inplace;TOIT_SANDBOX_GC_TABLE_FAIL=1")
+endif()
+
 # The sandbox network services (experimental, docs/sandbox-policy.md,
 # "Network access"). The tests are their own project (they use the http
 # package and start the provider container from their own image).

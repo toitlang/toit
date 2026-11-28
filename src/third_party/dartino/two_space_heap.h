@@ -174,6 +174,16 @@ class TwoSpaceHeap {
   // (devices): collections of this copying-mode heap use the proved in-place
   // collector (verified/gc, src/sandbox_gc.cc).
   bool rust_inplace_ = false;
+  // The proved collector's tables (SandboxRustCollector): kept from one
+  // collection to the next and grown when a page is added
+  // (copying_allocate_slow), so that a collection normally allocates
+  // nothing. A collection whose tables cannot be had is skipped: the heap
+  // is unchanged and the allocation that asked for it fails with
+  // OUT_OF_MEMORY.
+  uword* rust_gc_tables_ = null;
+  uword rust_gc_capacity_ = 0;  // Words.
+  bool rust_gc_reserve(uword words);
+  uword rust_gc_table_words(uword pages);
 #endif
   // Allocated at the first collection when TOIT_GC_STATS is set (hosts only).
   GcStats* stats_ = null;

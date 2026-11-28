@@ -21,6 +21,7 @@
 #include "os.h"
 #include "process.h"
 #include "process_group.h"
+#include "sandbox_gc.h"
 #include "scheduler.h"
 #include "vm.h"
 
@@ -1159,6 +1160,15 @@ void Scheduler::tick(Locker& locker, int64 now) {
            static_cast<int>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
            static_cast<int>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
            num_processes_);
+#ifdef TOIT_SANDBOX_RUST_GC
+    // The proved collector of sandboxed heaps (src/sandbox_gc.cc).
+    uint32 collections, max_us, sum_us, last_kept, max_kept, table_failures;
+    sandbox_rust_gc_counters(&collections, &max_us, &sum_us, &last_kept, &max_kept, &table_failures);
+    printf("[rust-gc] collections=%u max_us=%u sum_ms=%u kept=%u max_kept=%u table_failures=%u\n",
+           static_cast<unsigned>(collections), static_cast<unsigned>(max_us),
+           static_cast<unsigned>(sum_us / 1000), static_cast<unsigned>(last_kept),
+           static_cast<unsigned>(max_kept), static_cast<unsigned>(table_failures));
+#endif
   }
 #endif
   tick_schedule(locker, now, true);
