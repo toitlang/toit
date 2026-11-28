@@ -3547,6 +3547,62 @@ Recommended: VeriFast now for the bodies (automating the copy-out with the
 sidecar check), Verus permissions as the long-term step when the heap
 model is revised.
 
+## The device configuration
+
+The renderings are made from Clang's AST of the host build (`env.sh`,
+`vm_cxx_flags`: LP64 and i686), so what VeriFast proves is the host's
+preprocessed text with the host's constants. `device-check.sh`
+(`verified/check.sh` section `cxx-device`, about 2 minutes) compares that
+with what the firmware compiles, for the ESP32, ESP32-C6 and ESP32-S3
+configurations of `verified/tools/device_config.sh` (an ESP-IDF build of
+the firmware with the verified core, format 2 and sandboxes, configured
+but not built: the device GCC, every define and include path of the
+toit_vm component, the generated sdkconfig.h), in three ways:
+
+* **Tokens.** For every `@render` (651 sections, 571 distinct
+  definitions; the translator's self-test under `tests/` excluded), the
+  sidecar's copy locates the definition's lines in its source file (the
+  drift check makes the copy the source's tokens); the function's
+  translation unit is preprocessed with the host 32-bit flags and with each
+  device's compile command, and the tokens of those lines are compared
+  (`verified/tools/device_render_check.toit`). Two differences that do not
+  change the meaning are normalized first: section attributes (IRAM
+  placement) are dropped, and integer literals are compared by value and
+  type class on a 32-bit target (glibc writes `INT_MAX` as `2147483647`,
+  newlib as `0x7fffffff`; newlib's `INTPTR_MAX` is a `long`).
+* **Constants.** The renderings' constant checks (`*.gen.constants.cc`,
+  `*.abi.cc`), compiled for x86_64 and i686 by `constants-check.sh`, are
+  compiled with each device's compile command; a failed assertion is a
+  constant the proof used with the host's value.
+* **ABI facts.** `abi-probe.cc`, compiled (not run) for the host and each
+  device: sizes, alignments, signedness and the C types of the typedefs,
+  read from symbol sizes.
+
+Every difference is listed in `device-differences.toml` with its digest
+and a reason; an unlisted difference fails, and so does a listed one that is
+gone or has changed. The self-test plants a conditional on TOIT_FREERTOS
+in `FreeList::add_region` (copies of src/ and of the sidecar) and a
+macro that the device defines otherwise (USE, in top.h), and adds a stale
+entry: each must be reported.
+
+Result (2026-11-28, all three chips alike, 1938 function/target pairs
+compared):
+
+| Function (sidecar) | Device difference | Status |
+|---|---|---|
+| `v2_validate` (ffi/interpreter_v2) | `#ifdef TOIT_FREERTOS`: the device compiles an empty definition | host debugging aid; the device's empty body is not rendered |
+| `primitive_seconds_since_epoch_local` (prims/local_epoch) | `#ifdef TOIT_LINUX`: mktime failure by errno on the device, by the tm_wday sentinel on the host | proved for the host configuration only |
+| `OS::get_platform`, `OS::get_architecture` (prims/platform) | host OS layer (os_linux.cc, os_posix.cc); the device's are in os_esp32.cc | proved for the host configuration only |
+| `shortest_significand` (prims/shortest_decimal) | `#ifdef TOIT_FREERTOS`: dragonbox's compact cache | rendered `trusted` in either configuration |
+| constants `TOIT_PAGE_SIZE`, `TOIT_PAGE_SIZE_LOG2` (heap/limits, heap/object_move, heap/scavenge_roots, model/objects) | 32 KB pages on the hosts, 4 KB on the devices | **proved with the device values too**: run.sh `device_entries` verifies the four ILP32 renderings again with `device-constants.txt` in `model/constants.h` (the ghost exponent `TOIT_PAGE_SIZE_LOG2_NAT` follows; a mismatch must fail, the self-test `device-ghost-exponent-mismatch`) |
+| `time_t matches the proof model` (prims/local_time.abi.cc) | time_t is 32 bits on i686, 64 on newlib | the local-time proofs (os_localtime, primitive_seconds_since_epoch_local) hold for the host configuration only |
+| ABI | char unsigned on the devices; int64/double aligned to 8 (4 in i686 structs); int32_t/uint32_t are long; long double, wchar_t differ | reviewed (reasons in the table): the plain-char uses are sign-independent, the typedefs have the same width and conversions, the VeriFast model has no padding facts, no rendering uses long double or wchar_t |
+
+What the check does not compare: the declarations around a function
+(class layouts beyond the constants the renderings use), callees that are
+not rendered (their contracts are trusted on either configuration), and
+the device compiler's translation of the same tokens.
+
 ## What remains trusted in the C++
 
 * VeriFast itself; Clang's AST (the translator prints what Clang parsed);

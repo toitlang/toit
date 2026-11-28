@@ -1,0 +1,14 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# The constants of the C renderings (model/constants.h) whose value is
+# another on the devices, with the devices' value: `NAME VALUE`. The
+# renderings' constant checks (*.gen.constants.cc) fail for them on the
+# devices (device-differences.toml, [[constant]]); device-check.sh checks
+# every value here against each device's compile command, and run.sh's
+# `device_entries` verifies the renderings that use them once more for
+# 32-bit words with these values. `ghost NAME VALUE`: a macro of ghost code
+# that follows from them (not a C++ constant; a wrong value fails the proof
+# that uses it).
+TOIT_PAGE_SIZE_LOG2 12
+TOIT_PAGE_SIZE 4096
+ghost TOIT_PAGE_SIZE_LOG2_NAT N12

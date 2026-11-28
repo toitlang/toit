@@ -361,8 +361,8 @@ void GcMetadata_mark_pages_for_chunk(Chunk *chunk, PageType page_type)
   if (index >= GcMetadata_singleton_.heap_extent_) {
     return;
   }
-  //@ shiftright_div(hi-lo,N15);
-  //@ shiftright_div(index,N15);
+  //@ shiftright_div(hi-lo,TOIT_PAGE_SIZE_LOG2_NAT);
+  //@ shiftright_div(index,TOIT_PAGE_SIZE_LOG2_NAT);
   uword size = Chunk_size(chunk) >> TOIT_PAGE_SIZE_LOG2;
   memset((void *)(GcMetadata_singleton_.page_type_bytes_ + (index >> TOIT_PAGE_SIZE_LOG2)), (int)page_type, size);
   //@ close page_mapping(lo,hi,mapped,_);

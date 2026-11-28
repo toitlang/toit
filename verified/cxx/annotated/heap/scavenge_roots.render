@@ -361,8 +361,8 @@ Chunk::Chunk(Space* owner, uword start, uword size)
     uword index = chunk->start() - singleton_.lowest_address_;
     //@ if (!mapped) close page_mapping(lo,hi,mapped,before);
     if (index >= singleton_.heap_extent_) return;
-    //@ shiftright_div(hi-lo,N15);
-    //@ shiftright_div(index,N15);
+    //@ shiftright_div(hi-lo,TOIT_PAGE_SIZE_LOG2_NAT);
+    //@ shiftright_div(index,TOIT_PAGE_SIZE_LOG2_NAT);
     uword size = chunk->size() >> TOIT_PAGE_SIZE_LOG2;
     memset(singleton_.page_type_bytes_ + (index >> TOIT_PAGE_SIZE_LOG2),
            page_type, size);

@@ -29,7 +29,8 @@
 #   3. With --tests: the self-tests of the audit, the no-Python check and
 #      the verification-epoch gate,
 #      layout check, the VeriFast proofs of the residual C++
-#      (verified/cxx/annotated), spec differential tests, the device
+#      (verified/cxx/annotated) and their device-configuration check, spec
+#      differential tests, the device
 #      library's no-panic check, the Xtensa code-generation check, sandbox ctests, the VM without sandboxes
 #      (built and tested next to the main build), and (optional, when a
 #      second build exists) the red-team batteries. The residual C++ matrix
@@ -80,7 +81,7 @@ done
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
 BASE_SECTIONS=(verus verus32 audit contracts layout-table no-python epoch)
-TEST_SECTIONS=(ieee audit-test no-python-self-test epoch-self-test layout-check layout-device cxx cxx-slow spec-tests vmverify
+TEST_SECTIONS=(ieee audit-test no-python-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
@@ -523,6 +524,30 @@ sec_cxx() {
     fail "VeriFast proofs of the residual C++ (a proof failed or a rendering drifted)"
   else
     echo "$(grep -c '^ok' "$LOGS/verifast.log") checks passed ($(tail -1 "$LOGS/verifast.log"))"
+  fi
+}
+
+sec_cxx_device() {
+  section "The proved C++ under the device configuration (verified/cxx/annotated/device-check.sh)"
+  # Every rendered function's preprocessed tokens, host 32-bit against the
+  # ESP32, ESP32-C6 and ESP32-S3 firmware configurations, the renderings'
+  # constant checks and the ABI facts on the devices, against
+  # device-differences.toml (an unlisted or a stale difference fails), with
+  # its self-test. Skipped (exit status 3) without ESP-IDF or its compilers.
+  if ! tools_ready; then
+    fail "device check: cannot run verified/tools/device_render_check.toit"
+    return
+  fi
+  TOIT="$TOIT_BIN" "$VERIFIED/cxx/annotated/device-check.sh" --self-test > "$LOGS/cxx-device.log" 2>&1
+  local status=$?
+  if [ $status -eq 3 ]; then
+    grep '^SKIP' "$LOGS/cxx-device.log"
+    SECTION_SKIPPED=1
+  elif [ $status -ne 0 ]; then
+    grep -E '^(FAIL|self-test FAIL)' "$LOGS/cxx-device.log" | awk 'NR <= 40'
+    fail "the proved C++ differs on a device from what device-differences.toml lists, or the check's self-test failed"
+  else
+    grep -E '^(ok|self-test ok)|^device check' "$LOGS/cxx-device.log"
   fi
 }
 

@@ -1,0 +1,664 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# The proved C++ that the devices compile otherwise (device-check.sh, README,
+# "The device configuration"): one entry per difference, each with what the
+# check computes, so that a new difference fails until it is listed here and
+# a listed one fails when it is gone or has changed.
+#   [[difference]]: a rendered function whose preprocessed tokens differ
+#     between the host 32-bit configuration and a device (digest of both
+#     token sequences; host, device: the differing middle, in the canonical
+#     form of verified/tools/device_render_check.toit);
+#   [[constant]]: a constant check of a rendering that fails on a device (the
+#     proof used the host's value);
+#   [[abi]]: an ABI fact of abi-probe.cc that differs.
+# reason: why, and what it means for the proof (written by hand).
+
+[[difference]]
+sidecar = "ffi/interpreter_v2.render"
+function = "v2_validate"
+target = "esp32"
+source = "src/interpreter_v2.cc:274-307"
+digest = "134babaa1c578c17"
+host = ""
+device = "<the device unit has no line of it>"
+reason = "#ifdef TOIT_FREERTOS (src/interpreter_v2.cc:271): the device compiles the empty definition before this one; this is the host's TOIT_V2_VALIDATE debugging aid (getenv). Its lines are absent from the device unit. The device's v2_validate has an empty body: it reads and writes nothing, so it is not rendered, and has nothing to prove."
+
+[[difference]]
+sidecar = "prims/local_epoch.render"
+function = "toit::primitive_seconds_since_epoch_local"
+target = "esp32"
+source = "src/primitive_core.cc:1348-1385"
+digest = "3af1ad51602c7fbf"
+host = "decomposed . tm_wday = - 1:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && decomposed . tm_wday == - 1:i32"
+device = "( * __errno ( ) ) = 0:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && ( * __errno ( ) ) != 0:i32"
+reason = "#ifdef TOIT_LINUX: the host detects a failed mktime by the tm_wday sentinel; the device (newlib) clears errno and tests it after mktime. The device branch is not rendered or proved: proved for the host configuration only."
+
+[[difference]]
+sidecar = "prims/platform.render"
+function = "toit::OS::get_platform"
+target = "esp32"
+source = "src/os_linux.cc:57-59"
+digest = "e1efef4e6e0ac642"
+host = ""
+device = "<the device unit has no line of it>"
+reason = "Host OS layer: the firmware does not compile src/os_linux.cc (its lines are absent from the device unit); the device's OS::get_platform is in src/os_esp32.cc and is not rendered: proved for the host configuration only."
+
+[[difference]]
+sidecar = "prims/platform.render"
+function = "toit::OS::get_architecture"
+target = "esp32"
+source = "src/os_posix.cc:318-332"
+digest = "6a95b0aee07c81d7"
+host = ""
+device = "<the device unit has no line of it>"
+reason = "Host OS layer: the firmware does not compile src/os_posix.cc (its lines are absent from the device unit); the device's OS::get_architecture is in src/os_esp32.cc and is not rendered: proved for the host configuration only."
+
+[[difference]]
+sidecar = "prims/shortest_decimal.render"
+function = "toit::shortest_significand"
+target = "esp32"
+source = "src/dtoa.cc:114-123"
+digest = "c7d8d19237f9493c"
+host = ""
+device = ", jkj :: dragonbox :: policy :: cache :: compact"
+reason = "#ifdef TOIT_FREERTOS: the device calls dragonbox with the compact cache policy (smaller tables, same results). Rendered `trusted` on the host too: its body is assumed, not proved, in either configuration."
+
+[[difference]]
+sidecar = "ffi/interpreter_v2.render"
+function = "v2_validate"
+target = "esp32c6"
+source = "src/interpreter_v2.cc:274-307"
+digest = "134babaa1c578c17"
+host = ""
+device = "<the device unit has no line of it>"
+reason = "#ifdef TOIT_FREERTOS (src/interpreter_v2.cc:271): the device compiles the empty definition before this one; this is the host's TOIT_V2_VALIDATE debugging aid (getenv). Its lines are absent from the device unit. The device's v2_validate has an empty body: it reads and writes nothing, so it is not rendered, and has nothing to prove."
+
+[[difference]]
+sidecar = "prims/local_epoch.render"
+function = "toit::primitive_seconds_since_epoch_local"
+target = "esp32c6"
+source = "src/primitive_core.cc:1348-1385"
+digest = "3af1ad51602c7fbf"
+host = "decomposed . tm_wday = - 1:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && decomposed . tm_wday == - 1:i32"
+device = "( * __errno ( ) ) = 0:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && ( * __errno ( ) ) != 0:i32"
+reason = "#ifdef TOIT_LINUX: the host detects a failed mktime by the tm_wday sentinel; the device (newlib) clears errno and tests it after mktime. The device branch is not rendered or proved: proved for the host configuration only."
+
+[[difference]]
+sidecar = "prims/platform.render"
+function = "toit::OS::get_platform"
+target = "esp32c6"
+source = "src/os_linux.cc:57-59"
+digest = "e1efef4e6e0ac642"
+host = ""
+device = "<the device unit has no line of it>"
+reason = "Host OS layer: the firmware does not compile src/os_linux.cc (its lines are absent from the device unit); the device's OS::get_platform is in src/os_esp32.cc and is not rendered: proved for the host configuration only."
+
+[[difference]]
+sidecar = "prims/platform.render"
+function = "toit::OS::get_architecture"
+target = "esp32c6"
+source = "src/os_posix.cc:318-332"
+digest = "6a95b0aee07c81d7"
+host = ""
+device = "<the device unit has no line of it>"
+reason = "Host OS layer: the firmware does not compile src/os_posix.cc (its lines are absent from the device unit); the device's OS::get_architecture is in src/os_esp32.cc and is not rendered: proved for the host configuration only."
+
+[[difference]]
+sidecar = "prims/shortest_decimal.render"
+function = "toit::shortest_significand"
+target = "esp32c6"
+source = "src/dtoa.cc:114-123"
+digest = "c7d8d19237f9493c"
+host = ""
+device = ", jkj :: dragonbox :: policy :: cache :: compact"
+reason = "#ifdef TOIT_FREERTOS: the device calls dragonbox with the compact cache policy (smaller tables, same results). Rendered `trusted` on the host too: its body is assumed, not proved, in either configuration."
+
+[[difference]]
+sidecar = "ffi/interpreter_v2.render"
+function = "v2_validate"
+target = "esp32s3"
+source = "src/interpreter_v2.cc:274-307"
+digest = "134babaa1c578c17"
+host = ""
+device = "<the device unit has no line of it>"
+reason = "#ifdef TOIT_FREERTOS (src/interpreter_v2.cc:271): the device compiles the empty definition before this one; this is the host's TOIT_V2_VALIDATE debugging aid (getenv). Its lines are absent from the device unit. The device's v2_validate has an empty body: it reads and writes nothing, so it is not rendered, and has nothing to prove."
+
+[[difference]]
+sidecar = "prims/local_epoch.render"
+function = "toit::primitive_seconds_since_epoch_local"
+target = "esp32s3"
+source = "src/primitive_core.cc:1348-1385"
+digest = "3af1ad51602c7fbf"
+host = "decomposed . tm_wday = - 1:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && decomposed . tm_wday == - 1:i32"
+device = "( * __errno ( ) ) = 0:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && ( * __errno ( ) ) != 0:i32"
+reason = "#ifdef TOIT_LINUX: the host detects a failed mktime by the tm_wday sentinel; the device (newlib) clears errno and tests it after mktime. The device branch is not rendered or proved: proved for the host configuration only."
+
+[[difference]]
+sidecar = "prims/platform.render"
+function = "toit::OS::get_platform"
+target = "esp32s3"
+source = "src/os_linux.cc:57-59"
+digest = "e1efef4e6e0ac642"
+host = ""
+device = "<the device unit has no line of it>"
+reason = "Host OS layer: the firmware does not compile src/os_linux.cc (its lines are absent from the device unit); the device's OS::get_platform is in src/os_esp32.cc and is not rendered: proved for the host configuration only."
+
+[[difference]]
+sidecar = "prims/platform.render"
+function = "toit::OS::get_architecture"
+target = "esp32s3"
+source = "src/os_posix.cc:318-332"
+digest = "6a95b0aee07c81d7"
+host = ""
+device = "<the device unit has no line of it>"
+reason = "Host OS layer: the firmware does not compile src/os_posix.cc (its lines are absent from the device unit); the device's OS::get_architecture is in src/os_esp32.cc and is not rendered: proved for the host configuration only."
+
+[[difference]]
+sidecar = "prims/shortest_decimal.render"
+function = "toit::shortest_significand"
+target = "esp32s3"
+source = "src/dtoa.cc:114-123"
+digest = "c7d8d19237f9493c"
+host = ""
+device = ", jkj :: dragonbox :: policy :: cache :: compact"
+reason = "#ifdef TOIT_FREERTOS: the device calls dragonbox with the compact cache policy (smaller tables, same results). Rendered `trusted` on the host too: its body is assumed, not proved, in either configuration."
+
+[[abi]]
+target = "esp32"
+fact = "alignof_double"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32"
+fact = "alignof_int64"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32"
+fact = "alignof_long_double"
+host = 4
+device = 8
+reason = "long double differs; no rendered function uses long double."
+
+[[abi]]
+target = "esp32"
+fact = "alignof_long_long"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32"
+fact = "alignof_uint64"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32"
+fact = "alignof_wchar_t"
+host = 4
+device = 2
+reason = "wchar_t is 16 bits and unsigned on Xtensa; no rendered function uses wchar_t."
+
+[[abi]]
+target = "esp32"
+fact = "char_is_signed"
+host = 1
+device = 0
+reason = "Plain char is signed on i686, unsigned on the ESP32 chips. Reviewed: the rendered bodies that use a plain char value use it sign-independently (compute_hash_code_for casts to uint8; format_fixed_double, format_shortest_decimal compare ASCII digits; string_from_rune stores bytes); the rest use char only as a pointer target. Not mechanically checked."
+
+[[abi]]
+target = "esp32"
+fact = "int32_is_int"
+host = 1
+device = 0
+reason = "newlib's int32_t/uint32_t are long/unsigned long, glibc's int/unsigned int: the same width and conversions on a 32-bit target; the template instances of the rendered calls (Utils::clz etc.) branch on sizeof only."
+
+[[abi]]
+target = "esp32"
+fact = "int32_is_long"
+host = 0
+device = 1
+reason = "newlib's int32_t/uint32_t are long/unsigned long, glibc's int/unsigned int: the same width and conversions on a 32-bit target; the template instances of the rendered calls (Utils::clz etc.) branch on sizeof only."
+
+[[abi]]
+target = "esp32"
+fact = "offset_after_char_double"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32"
+fact = "offset_after_char_int64"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32"
+fact = "offset_after_char_long_double"
+host = 4
+device = 8
+reason = "long double differs; no rendered function uses long double."
+
+[[abi]]
+target = "esp32"
+fact = "offset_after_char_long_long"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32"
+fact = "offset_after_char_uint64"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32"
+fact = "offset_after_char_wchar_t"
+host = 4
+device = 2
+reason = "wchar_t is 16 bits and unsigned on Xtensa; no rendered function uses wchar_t."
+
+[[abi]]
+target = "esp32"
+fact = "sizeof_long_double"
+host = 12
+device = 8
+reason = "long double differs; no rendered function uses long double."
+
+[[abi]]
+target = "esp32"
+fact = "sizeof_wchar_t"
+host = 4
+device = 2
+reason = "wchar_t is 16 bits and unsigned on Xtensa; no rendered function uses wchar_t."
+
+[[abi]]
+target = "esp32"
+fact = "uint32_is_unsigned"
+host = 1
+device = 0
+reason = "newlib's int32_t/uint32_t are long/unsigned long, glibc's int/unsigned int: the same width and conversions on a 32-bit target; the template instances of the rendered calls (Utils::clz etc.) branch on sizeof only."
+
+[[abi]]
+target = "esp32"
+fact = "uint32_is_unsigned_long"
+host = 0
+device = 1
+reason = "newlib's int32_t/uint32_t are long/unsigned long, glibc's int/unsigned int: the same width and conversions on a 32-bit target; the template instances of the rendered calls (Utils::clz etc.) branch on sizeof only."
+
+[[abi]]
+target = "esp32"
+fact = "wchar_t_is_signed"
+host = 1
+device = 0
+reason = "wchar_t is 16 bits and unsigned on Xtensa; no rendered function uses wchar_t."
+
+[[abi]]
+target = "esp32c6"
+fact = "alignof_double"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32c6"
+fact = "alignof_int64"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32c6"
+fact = "alignof_long_double"
+host = 4
+device = 16
+reason = "long double differs; no rendered function uses long double."
+
+[[abi]]
+target = "esp32c6"
+fact = "alignof_long_long"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32c6"
+fact = "alignof_uint64"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32c6"
+fact = "char_is_signed"
+host = 1
+device = 0
+reason = "Plain char is signed on i686, unsigned on the ESP32 chips. Reviewed: the rendered bodies that use a plain char value use it sign-independently (compute_hash_code_for casts to uint8; format_fixed_double, format_shortest_decimal compare ASCII digits; string_from_rune stores bytes); the rest use char only as a pointer target. Not mechanically checked."
+
+[[abi]]
+target = "esp32c6"
+fact = "int32_is_int"
+host = 1
+device = 0
+reason = "newlib's int32_t/uint32_t are long/unsigned long, glibc's int/unsigned int: the same width and conversions on a 32-bit target; the template instances of the rendered calls (Utils::clz etc.) branch on sizeof only."
+
+[[abi]]
+target = "esp32c6"
+fact = "int32_is_long"
+host = 0
+device = 1
+reason = "newlib's int32_t/uint32_t are long/unsigned long, glibc's int/unsigned int: the same width and conversions on a 32-bit target; the template instances of the rendered calls (Utils::clz etc.) branch on sizeof only."
+
+[[abi]]
+target = "esp32c6"
+fact = "offset_after_char_double"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32c6"
+fact = "offset_after_char_int64"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32c6"
+fact = "offset_after_char_long_double"
+host = 4
+device = 16
+reason = "long double differs; no rendered function uses long double."
+
+[[abi]]
+target = "esp32c6"
+fact = "offset_after_char_long_long"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32c6"
+fact = "offset_after_char_uint64"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32c6"
+fact = "sizeof_long_double"
+host = 12
+device = 16
+reason = "long double differs; no rendered function uses long double."
+
+[[abi]]
+target = "esp32c6"
+fact = "uint32_is_unsigned"
+host = 1
+device = 0
+reason = "newlib's int32_t/uint32_t are long/unsigned long, glibc's int/unsigned int: the same width and conversions on a 32-bit target; the template instances of the rendered calls (Utils::clz etc.) branch on sizeof only."
+
+[[abi]]
+target = "esp32c6"
+fact = "uint32_is_unsigned_long"
+host = 0
+device = 1
+reason = "newlib's int32_t/uint32_t are long/unsigned long, glibc's int/unsigned int: the same width and conversions on a 32-bit target; the template instances of the rendered calls (Utils::clz etc.) branch on sizeof only."
+
+[[abi]]
+target = "esp32s3"
+fact = "alignof_double"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32s3"
+fact = "alignof_int64"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32s3"
+fact = "alignof_long_double"
+host = 4
+device = 8
+reason = "long double differs; no rendered function uses long double."
+
+[[abi]]
+target = "esp32s3"
+fact = "alignof_long_long"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32s3"
+fact = "alignof_uint64"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32s3"
+fact = "alignof_wchar_t"
+host = 4
+device = 2
+reason = "wchar_t is 16 bits and unsigned on Xtensa; no rendered function uses wchar_t."
+
+[[abi]]
+target = "esp32s3"
+fact = "char_is_signed"
+host = 1
+device = 0
+reason = "Plain char is signed on i686, unsigned on the ESP32 chips. Reviewed: the rendered bodies that use a plain char value use it sign-independently (compute_hash_code_for casts to uint8; format_fixed_double, format_shortest_decimal compare ASCII digits; string_from_rune stores bytes); the rest use char only as a pointer target. Not mechanically checked."
+
+[[abi]]
+target = "esp32s3"
+fact = "int32_is_int"
+host = 1
+device = 0
+reason = "newlib's int32_t/uint32_t are long/unsigned long, glibc's int/unsigned int: the same width and conversions on a 32-bit target; the template instances of the rendered calls (Utils::clz etc.) branch on sizeof only."
+
+[[abi]]
+target = "esp32s3"
+fact = "int32_is_long"
+host = 0
+device = 1
+reason = "newlib's int32_t/uint32_t are long/unsigned long, glibc's int/unsigned int: the same width and conversions on a 32-bit target; the template instances of the rendered calls (Utils::clz etc.) branch on sizeof only."
+
+[[abi]]
+target = "esp32s3"
+fact = "offset_after_char_double"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32s3"
+fact = "offset_after_char_int64"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32s3"
+fact = "offset_after_char_long_double"
+host = 4
+device = 8
+reason = "long double differs; no rendered function uses long double."
+
+[[abi]]
+target = "esp32s3"
+fact = "offset_after_char_long_long"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32s3"
+fact = "offset_after_char_uint64"
+host = 4
+device = 8
+reason = "64-bit integers and doubles are 8-byte aligned on the devices, 4-byte inside i686 structs. The VeriFast model has no padding facts for them (struct fields are separate chunks); the FFI struct that has one (toit_v2_context.result_value) is compared between the C++ and the Rust of the device builds by the device layout check (verified/check.sh, roadmap 6b)."
+
+[[abi]]
+target = "esp32s3"
+fact = "offset_after_char_wchar_t"
+host = 4
+device = 2
+reason = "wchar_t is 16 bits and unsigned on Xtensa; no rendered function uses wchar_t."
+
+[[abi]]
+target = "esp32s3"
+fact = "sizeof_long_double"
+host = 12
+device = 8
+reason = "long double differs; no rendered function uses long double."
+
+[[abi]]
+target = "esp32s3"
+fact = "sizeof_wchar_t"
+host = 4
+device = 2
+reason = "wchar_t is 16 bits and unsigned on Xtensa; no rendered function uses wchar_t."
+
+[[abi]]
+target = "esp32s3"
+fact = "uint32_is_unsigned"
+host = 1
+device = 0
+reason = "newlib's int32_t/uint32_t are long/unsigned long, glibc's int/unsigned int: the same width and conversions on a 32-bit target; the template instances of the rendered calls (Utils::clz etc.) branch on sizeof only."
+
+[[abi]]
+target = "esp32s3"
+fact = "uint32_is_unsigned_long"
+host = 0
+device = 1
+reason = "newlib's int32_t/uint32_t are long/unsigned long, glibc's int/unsigned int: the same width and conversions on a 32-bit target; the template instances of the rendered calls (Utils::clz etc.) branch on sizeof only."
+
+[[abi]]
+target = "esp32s3"
+fact = "wchar_t_is_signed"
+host = 1
+device = 0
+reason = "wchar_t is 16 bits and unsigned on Xtensa; no rendered function uses wchar_t."
+
+[[constant]]
+target = "esp32"
+file = "heap/limits.gen.constants.cc"
+check = "TOIT_PAGE_SIZE"
+reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the devices (src/top.h: TOIT_FREERTOS and 32-bit). Proved with the devices' value too: run.sh device_entries verifies this rendering for 32-bit words with device-constants.txt (model/ILP32-device, gc-scavenge-roots/ILP32-device, gc-compaction-object-move/ILP32-device, heap-limits/ILP32-device), whose values device-check.sh checks against each device."
+
+[[constant]]
+target = "esp32"
+file = "heap/object_move.gen.constants.cc"
+check = "TOIT_PAGE_SIZE"
+reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the devices (src/top.h: TOIT_FREERTOS and 32-bit). Proved with the devices' value too: run.sh device_entries verifies this rendering for 32-bit words with device-constants.txt (model/ILP32-device, gc-scavenge-roots/ILP32-device, gc-compaction-object-move/ILP32-device, heap-limits/ILP32-device), whose values device-check.sh checks against each device."
+
+[[constant]]
+target = "esp32"
+file = "heap/scavenge_roots.gen.constants.cc"
+check = "TOIT_PAGE_SIZE"
+reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the devices (src/top.h: TOIT_FREERTOS and 32-bit). Proved with the devices' value too: run.sh device_entries verifies this rendering for 32-bit words with device-constants.txt (model/ILP32-device, gc-scavenge-roots/ILP32-device, gc-compaction-object-move/ILP32-device, heap-limits/ILP32-device), whose values device-check.sh checks against each device."
+
+[[constant]]
+target = "esp32"
+file = "heap/scavenge_roots.gen.constants.cc"
+check = "TOIT_PAGE_SIZE_LOG2"
+reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the devices (src/top.h: TOIT_FREERTOS and 32-bit). Proved with the devices' value too: run.sh device_entries verifies this rendering for 32-bit words with device-constants.txt (model/ILP32-device, gc-scavenge-roots/ILP32-device, gc-compaction-object-move/ILP32-device, heap-limits/ILP32-device), whose values device-check.sh checks against each device."
+
+[[constant]]
+target = "esp32"
+file = "model/objects.gen.constants.cc"
+check = "TOIT_PAGE_SIZE"
+reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the devices (src/top.h: TOIT_FREERTOS and 32-bit). Proved with the devices' value too: run.sh device_entries verifies this rendering for 32-bit words with device-constants.txt (model/ILP32-device, gc-scavenge-roots/ILP32-device, gc-compaction-object-move/ILP32-device, heap-limits/ILP32-device), whose values device-check.sh checks against each device."
+
+[[constant]]
+target = "esp32"
+file = "prims/local_time.abi.cc"
+check = "time_t matches the proof model"
+reason = "time_t is long (32 bits) on i686 glibc, 64 bits (long long) on the devices' newlib. The local-time proofs (prims/time_info.render os_localtime, prims/local_epoch.render primitive_seconds_since_epoch_local) model a 32-bit time_t: on the device the narrowing test of os_localtime is never taken and mktime returns 64 bits. Proved for the host configuration only."
+
+[[constant]]
+target = "esp32c6"
+file = "heap/limits.gen.constants.cc"
+check = "TOIT_PAGE_SIZE"
+reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the devices (src/top.h: TOIT_FREERTOS and 32-bit). Proved with the devices' value too: run.sh device_entries verifies this rendering for 32-bit words with device-constants.txt (model/ILP32-device, gc-scavenge-roots/ILP32-device, gc-compaction-object-move/ILP32-device, heap-limits/ILP32-device), whose values device-check.sh checks against each device."
+
+[[constant]]
+target = "esp32c6"
+file = "heap/object_move.gen.constants.cc"
+check = "TOIT_PAGE_SIZE"
+reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the devices (src/top.h: TOIT_FREERTOS and 32-bit). Proved with the devices' value too: run.sh device_entries verifies this rendering for 32-bit words with device-constants.txt (model/ILP32-device, gc-scavenge-roots/ILP32-device, gc-compaction-object-move/ILP32-device, heap-limits/ILP32-device), whose values device-check.sh checks against each device."
+
+[[constant]]
+target = "esp32c6"
+file = "heap/scavenge_roots.gen.constants.cc"
+check = "TOIT_PAGE_SIZE"
+reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the devices (src/top.h: TOIT_FREERTOS and 32-bit). Proved with the devices' value too: run.sh device_entries verifies this rendering for 32-bit words with device-constants.txt (model/ILP32-device, gc-scavenge-roots/ILP32-device, gc-compaction-object-move/ILP32-device, heap-limits/ILP32-device), whose values device-check.sh checks against each device."
+
+[[constant]]
+target = "esp32c6"
+file = "heap/scavenge_roots.gen.constants.cc"
+check = "TOIT_PAGE_SIZE_LOG2"
+reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the devices (src/top.h: TOIT_FREERTOS and 32-bit). Proved with the devices' value too: run.sh device_entries verifies this rendering for 32-bit words with device-constants.txt (model/ILP32-device, gc-scavenge-roots/ILP32-device, gc-compaction-object-move/ILP32-device, heap-limits/ILP32-device), whose values device-check.sh checks against each device."
+
+[[constant]]
+target = "esp32c6"
+file = "model/objects.gen.constants.cc"
+check = "TOIT_PAGE_SIZE"
+reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the devices (src/top.h: TOIT_FREERTOS and 32-bit). Proved with the devices' value too: run.sh device_entries verifies this rendering for 32-bit words with device-constants.txt (model/ILP32-device, gc-scavenge-roots/ILP32-device, gc-compaction-object-move/ILP32-device, heap-limits/ILP32-device), whose values device-check.sh checks against each device."
+
+[[constant]]
+target = "esp32c6"
+file = "prims/local_time.abi.cc"
+check = "time_t matches the proof model"
+reason = "time_t is long (32 bits) on i686 glibc, 64 bits (long long) on the devices' newlib. The local-time proofs (prims/time_info.render os_localtime, prims/local_epoch.render primitive_seconds_since_epoch_local) model a 32-bit time_t: on the device the narrowing test of os_localtime is never taken and mktime returns 64 bits. Proved for the host configuration only."
+
+[[constant]]
+target = "esp32s3"
+file = "heap/limits.gen.constants.cc"
+check = "TOIT_PAGE_SIZE"
+reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the devices (src/top.h: TOIT_FREERTOS and 32-bit). Proved with the devices' value too: run.sh device_entries verifies this rendering for 32-bit words with device-constants.txt (model/ILP32-device, gc-scavenge-roots/ILP32-device, gc-compaction-object-move/ILP32-device, heap-limits/ILP32-device), whose values device-check.sh checks against each device."
+
+[[constant]]
+target = "esp32s3"
+file = "heap/object_move.gen.constants.cc"
+check = "TOIT_PAGE_SIZE"
+reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the devices (src/top.h: TOIT_FREERTOS and 32-bit). Proved with the devices' value too: run.sh device_entries verifies this rendering for 32-bit words with device-constants.txt (model/ILP32-device, gc-scavenge-roots/ILP32-device, gc-compaction-object-move/ILP32-device, heap-limits/ILP32-device), whose values device-check.sh checks against each device."
+
+[[constant]]
+target = "esp32s3"
+file = "heap/scavenge_roots.gen.constants.cc"
+check = "TOIT_PAGE_SIZE"
+reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the devices (src/top.h: TOIT_FREERTOS and 32-bit). Proved with the devices' value too: run.sh device_entries verifies this rendering for 32-bit words with device-constants.txt (model/ILP32-device, gc-scavenge-roots/ILP32-device, gc-compaction-object-move/ILP32-device, heap-limits/ILP32-device), whose values device-check.sh checks against each device."
+
+[[constant]]
+target = "esp32s3"
+file = "heap/scavenge_roots.gen.constants.cc"
+check = "TOIT_PAGE_SIZE_LOG2"
+reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the devices (src/top.h: TOIT_FREERTOS and 32-bit). Proved with the devices' value too: run.sh device_entries verifies this rendering for 32-bit words with device-constants.txt (model/ILP32-device, gc-scavenge-roots/ILP32-device, gc-compaction-object-move/ILP32-device, heap-limits/ILP32-device), whose values device-check.sh checks against each device."
+
+[[constant]]
+target = "esp32s3"
+file = "model/objects.gen.constants.cc"
+check = "TOIT_PAGE_SIZE"
+reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the devices (src/top.h: TOIT_FREERTOS and 32-bit). Proved with the devices' value too: run.sh device_entries verifies this rendering for 32-bit words with device-constants.txt (model/ILP32-device, gc-scavenge-roots/ILP32-device, gc-compaction-object-move/ILP32-device, heap-limits/ILP32-device), whose values device-check.sh checks against each device."
+
+[[constant]]
+target = "esp32s3"
+file = "prims/local_time.abi.cc"
+check = "time_t matches the proof model"
+reason = "time_t is long (32 bits) on i686 glibc, 64 bits (long long) on the devices' newlib. The local-time proofs (prims/time_info.render os_localtime, prims/local_epoch.render primitive_seconds_since_epoch_local) model a 32-bit time_t: on the device the narrowing test of os_localtime is never taken and mktime returns 64 bits. Proved for the host configuration only."

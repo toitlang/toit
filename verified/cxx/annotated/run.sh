@@ -2979,6 +2979,53 @@ verus_trial() {
 [ "$TIER" = fast ] && spawn verus_trial
 [ "$TIER" = fast ] && spawn rust_entries
 
+# The device configuration (README, "The device configuration"): the
+# renderings whose constants have another value on the devices
+# (device-constants.txt; device-check.sh checks the values against each
+# device's compile command) verified once more for 32-bit words with the
+# devices' values, in a copy of the 32-bit renderings with those values in
+# model/constants.h. Then the self-test: the ghost exponent left at the
+# host's value while the page size is the device's must fail.
+device_entries() {
+  [ "$TIER" = fast ] || return 0
+  local d="$ACXX_WORK/gen/ilp32-device" failures=0 kind name value line
+  rm -rf "$d"
+  cp -r "$GEN32" "$d" || return 1
+  while read -r line; do
+    case "$line" in ''|'#'*) continue ;; esac
+    set -- $line
+    [ "$1" = ghost ] && shift
+    name="$1" value="$2"
+    NAME="$name" VALUE="$value" perl -0pi -e '$n = s/^#define \Q$ENV{NAME}\E .*$/#define $ENV{NAME} $ENV{VALUE}/mg; END { exit($n == 1 ? 0 : 1) }' \
+      "$d/model/constants.h" || { printf 'FAIL  %-40s no single #define %s in model/constants.h\n' device-constants "$name"; return 1; }
+  done < device-constants.txt
+  # device_one NAME EXPECT FILE [OPTIONS...]
+  device_one() {
+    local name="$1" expect="$2" file="$3" out status verdict first
+    shift 3
+    [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+    out=$(cd "$d" && "$VERIFAST" -c -target ILP32 "${OPTS[@]}" "$@" "$file" 2>&1)
+    status=$?
+    verdict=pass
+    [ $status -ne 0 ] && verdict=fail
+    first=$(echo "$out" | grep -m1 -E "error|errors found" || true)
+    if [ "$verdict" = "$expect" ]; then
+      printf 'ok    %-40s %s: %s\n' "$name" "$verdict" "$first"
+    else
+      printf 'FAIL  %-40s %s (expected %s): %s\n' "$name" "$verdict" "$expect" "$first"
+      failures=$((failures + 1))
+    fi
+  }
+  device_one model/ILP32-device pass model/objects.gen.c
+  device_one gc-scavenge-roots/ILP32-device pass heap/scavenge_roots.gen.c
+  device_one gc-compaction-object-move/ILP32-device pass heap/object_move.gen.c -prover z3v4.5
+  device_one heap-limits/ILP32-device pass heap/limits.gen.c -prover z3v4.5
+  sed -i 's/^#define TOIT_PAGE_SIZE_LOG2_NAT .*/#define TOIT_PAGE_SIZE_LOG2_NAT N15/' "$d/model/constants.h"
+  device_one device-ghost-exponent-mismatch fail heap/scavenge_roots.gen.c
+  return $failures
+}
+defer device_entries
+
 # The second phase.
 render_status=0
 if [ -n "$render_pid" ]; then

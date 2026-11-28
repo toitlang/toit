@@ -24,7 +24,8 @@
 #     nopanic, ec618-nopanic, ec618-codegen,
 #     xtensa-codegen
 #   host-tests-build, host32-build             host-sdk
-#   cxx, spec-tests, vmverify, contracts,      host-sdk
+#   cxx, cxx-device, spec-tests, vmverify,     host-sdk
+#     contracts,
 #     layout-table, audit-test, redteam4-A-cert
 #   audit                                      host-sdk, verus
 #   layout-check, sandbox-ctests               host-tests-build
@@ -139,6 +140,7 @@ declare -A DEPS=(
   [layout-device]=""
   [cxx]="host-sdk"
   [cxx-slow]="host-sdk"
+  [cxx-device]="host-sdk"
   [spec-tests]="host-sdk"
   [vmverify]="host-sdk"
   [nopanic]=""
