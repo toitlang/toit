@@ -47,6 +47,7 @@ run-sandbox-network --network/any --socket/bool=true --http/bool=true
   selected := Profile.select profile --free=free-memory.call
   if settings: selected = selected.with-settings settings
   if selected.heap > 0: set-max-heap-size_ selected.heap
+  catch: print_ "[sandbox network: profile $selected]"
   core := SandboxNetworkCore
       --policy=(network == null ? null : network-policy-list network)
       --profile=selected
