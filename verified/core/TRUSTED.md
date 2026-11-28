@@ -1512,6 +1512,21 @@ and their remaining assumptions. Trusted format-2 programs used by the
 test suite can reach every primitive. The checked loop for programs
 outside the accepted set calls only C++ primitives.
 
+Rules for the Xtensa code generator (classic ESP32, ESP32-S3; the known
+wrong-code bugs of the esp-rs toolchain, verified/XTENSA-RUST-FIXES.md,
+fixed in the Toit toolchain `toit-esp`, docs/xtensa-rust-toolchain.md).
+The device library keeps out of the code the bugs miscompile, so that it
+does not depend on the fixes: no FFI function with more than six argument
+words and a sub-word integer or a byval object in a stack position
+(rust#278), no stack object aligned above 16 bytes (llvm#140), no frame
+pointer or variable-size stack object (llvm#142), no arithmetic on parts of
+a static's or function's address (llvm#139). `verified/check.sh` section
+`xtensa-codegen` checks every rule on every change, on the library as the
+firmware links it (every default configuration of both chips:
+`xtensa_codegen_check.sh --firmware`), together with the toolchain's
+identity (the release the firmware build pins) and the #139 differential
+compile, after a self-test of each rule against the bug's reproduction.
+
 ## 3. Layout constants (`src/layout.rs`)
 
 Every constant is compared with the C++ headers by verified/layout_check.cc

@@ -1,0 +1,33 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# llvm#142 as the stock llc compiles it: the reproduction
+# r142-frame-pointer.ll compiled as r140-stock.dis was (stock llc of
+# esp-22.1.4_20260825, -O2, 2026-11-28). With a frame pointer the call
+# frame is not reserved, and SP moves by 12 (not a multiple of 16) with
+# movsp around the call: the callee runs with SP at 4 mod 16.
+
+Disassembly of section .text:
+
+00000000 <outer_fp>:
+   0:	entry	a1, 32
+   3:	mov.n	a7, a1
+   5:	mov.n	a10, a2
+   7:	addi	a8, a1, -12
+   a:	movsp	a1, a8
+   d:	movi.n	a8, 9
+   f:	s32i.n	a8, a1, 8
+  11:	movi.n	a8, 8
+  13:	s32i.n	a8, a1, 4
+  15:	movi.n	a8, 7
+  17:	s32i.n	a8, a1, 0
+  19:	movi.n	a11, 2
+  1b:	movi.n	a12, 3
+  1d:	movi.n	a13, 4
+  1f:	movi.n	a14, 5
+  21:	movi.n	a15, 6
+  23:	l32r	a8, 20 <outer_fp+0x20> (816f0c5e <outer_fp+0x816f0c5e>)
+  26:	callx8	a8
+  29:	addi.n	a8, a1, 12
+  2b:	movsp	a1, a8
+  2e:	mov.n	a2, a10
+  30:	retw.n

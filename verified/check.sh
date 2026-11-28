@@ -30,7 +30,7 @@
 #      the verification-epoch gate,
 #      layout check, the VeriFast proofs of the residual C++
 #      (verified/cxx/annotated), spec differential tests, the device
-#      library's no-panic check, sandbox ctests, the VM without sandboxes
+#      library's no-panic check, the Xtensa code-generation check, sandbox ctests, the VM without sandboxes
 #      (built and tested next to the main build), and (optional, when a
 #      second build exists) the red-team batteries. The residual C++ matrix
 #      runs its fast tier.
@@ -81,7 +81,8 @@ done
 # --tests, `cxx-slow` needs --slow.
 BASE_SECTIONS=(verus verus32 audit contracts layout-table no-python epoch)
 TEST_SECTIONS=(ieee audit-test no-python-self-test epoch-self-test layout-check cxx cxx-slow spec-tests vmverify
-               nopanic ec618-nopanic ec618-codegen sandbox-ctests sandbox-off
+               nopanic ec618-nopanic ec618-codegen xtensa-codegen
+               sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
                redteam4-A redteam4-A-cert redteam4-B redteam4-C redteam4-D redteam4-E redteam4-F
                redteam5-T)
@@ -565,6 +566,54 @@ sec_ec618_codegen() {
     fail "thumbv7m code generation (thumb_codegen_check.sh)"
   else
     grep -E '^thumb codegen ok' "$LOGS/thumb-codegen.log"
+  fi
+}
+
+# The Xtensa chips (classic ESP32, ESP32-S3): the device library as the
+# firmware links it, built with the Toit Rust toolchain (rustup `toit-esp`,
+# docs/xtensa-rust-toolchain.md) in every configuration the firmware builds
+# by default, scanned for the code of the four wrong-code bugs that
+# toolchain fixes (xtensa_codegen_check.sh --firmware), after the
+# scanners' self-test against saved code with each bug. The llvm#139
+# differential needs two llc builds (XTENSA_LLC_STOCK, XTENSA_LLC_FIXED;
+# default: the fix round's, under the artifacts directory).
+XTENSA_FIXES="${XTENSA_FIXES:-/home/flo/work/opentoit-sandbox-artifacts/xtensa-fixes}"
+sec_xtensa_codegen() {
+  section "Xtensa (ESP32, ESP32-S3): code generation (xtensa_codegen_check.sh)"
+  local check="$VERIFIED/vmverify/tests/xtensa_codegen_check.sh"
+  if ! command -v llvm-dis > /dev/null && [ -z "${LLVM_DIS:-}" ]; then
+    skip "no llvm-dis (LLVM_DIS): neither the self-test nor the check can read bitcode"
+    return
+  fi
+  if ! "$check" --self-test > "$LOGS/xtensa-self-test.log" 2>&1; then
+    cat "$LOGS/xtensa-self-test.log"
+    fail "Xtensa code-generation check: self-test (a rule misses its bug or fires on clean code)"
+  else
+    tail -1 "$LOGS/xtensa-self-test.log"
+  fi
+  if ! rustup run "${XTENSA_RUST_TOOLCHAIN:-toit-esp}" rustc -V > /dev/null 2>&1; then
+    skip "no rustup toolchain ${XTENSA_RUST_TOOLCHAIN:-toit-esp} (docs/xtensa-rust-toolchain.md): the library was not checked"
+    return
+  fi
+  if ! command -v xtensa-esp32-elf-objdump > /dev/null \
+      && ! ls "$HOME"/.espressif/tools/xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32-elf-objdump > /dev/null 2>&1; then
+    skip "no xtensa-esp-elf GCC (ESP-IDF toolchain): the library was not checked"
+    return
+  fi
+  local stock="${XTENSA_LLC_STOCK:-$XTENSA_FIXES/llvm-build-stock/bin/llc}"
+  local fixed="${XTENSA_LLC_FIXED:-$XTENSA_FIXES/llc-bin/fix-139/bin/llc}"
+  local env=()
+  if [ -x "$stock" ] && [ -x "$fixed" ]; then
+    env=(XTENSA_LLC_STOCK="$stock" XTENSA_LLC_FIXED="$fixed")
+  fi
+  if ! env "${env[@]}" OUT="$REPO/build/xtensa-codegen-check" "$check" --firmware > "$LOGS/xtensa-codegen.log" 2>&1; then
+    grep -v -E '^(warning|note|help| *[|=]| *-->| *[0-9]+ [|])' "$LOGS/xtensa-codegen.log" | grep -v '^ *$' | tail -60
+    fail "Xtensa code generation (xtensa_codegen_check.sh --firmware)"
+  else
+    grep -E '^(toolchain|xtensa codegen ok|llvm#139 differential)' "$LOGS/xtensa-codegen.log"
+  fi
+  if [ ${#env[@]} -eq 0 ]; then
+    skip "llvm#139 differential: no stock and fixed llc ($stock, $fixed; XTENSA_LLC_STOCK, XTENSA_LLC_FIXED); the IR rule for #139 ran"
   fi
 }
 

@@ -1,0 +1,22 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# llvm#140 as the fixed llc compiles it: r140-realign64.ll compiled with
+# the llc of the fix round's LLVM with all four fixes (the patches of
+# toit-esp-1.99.0.0-1), otherwise as r140-stock.dis (2026-11-28). The
+# realignment is a movsp now; the check refuses it all the same, because
+# no function of ours needs a realigned frame.
+
+Disassembly of section .text:
+
+00000000 <realign64>:
+   0:	entry	a1, 160
+   3:	mov.n	a7, a1
+   5:	movi.n	a8, 63
+   7:	add.n	a8, a1, a8
+   9:	movi	a9, -64
+   c:	and	a8, a8, a9
+   f:	movsp	a1, a8
+  12:	addi	a10, a1, 0
+  15:	l32r	a8, 14 <realign64+0x14> (ffff8100 <realign64+0xffff8100>)
+  18:	callx8	a8
+  1b:	retw.n

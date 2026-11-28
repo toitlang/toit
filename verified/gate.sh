@@ -21,7 +21,8 @@
 #   host-sdk, asan-build, verus, verus32,      -
 #     ieee, no-python, no-python-self-test,
 #     epoch, epoch-self-test,
-#     nopanic, ec618-nopanic, ec618-codegen
+#     nopanic, ec618-nopanic, ec618-codegen,
+#     xtensa-codegen
 #   host-tests-build, host32-build             host-sdk
 #   cxx, spec-tests, vmverify, contracts,      host-sdk
 #     layout-table, audit-test, redteam4-A-cert
@@ -140,6 +141,7 @@ declare -A DEPS=(
   [nopanic]=""
   [ec618-nopanic]=""
   [ec618-codegen]=""
+  [xtensa-codegen]=""
   [sandbox-ctests]="host-tests-build"
   [sandbox-off]="host-sdk"
   [redteam3-heap]="host-sdk asan-build"

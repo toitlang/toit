@@ -1,0 +1,24 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# llvm#140 as the stock llc compiles it: the reproduction r140-realign64.ll
+# (the commit message of the fix, toitlang/llvm-project ffd977c2)
+# compiled with the llc of espressif/llvm-project esp-22.1.4_20260825 (the
+# esp-rs 1.99.0.0 toolchain's LLVM, without our fixes),
+# `llc -mtriple=xtensa -mcpu=esp32 -O2 -filetype=obj`, then
+# `xtensa-esp32-elf-objdump -d --no-show-raw-insn` (2026-11-28). SP is
+# realigned with add.n a1 after entry: a window spill in between corrupts
+# the caller.
+
+Disassembly of section .text:
+
+00000000 <realign64>:
+   0:	entry	a1, 160
+   3:	movi.n	a8, 63
+   5:	movi.n	a9, 64
+   7:	and	a8, a1, a8
+   a:	sub	a8, a9, a8
+   d:	add.n	a1, a1, a8
+   f:	addi	a10, a1, 0
+  12:	l32r	a8, 10 <realign64+0x10> (ff8100c1 <realign64+0xff8100c1>)
+  15:	callx8	a8
+  18:	retw.n
