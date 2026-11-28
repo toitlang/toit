@@ -1922,6 +1922,75 @@ pub fn do_line(c: &Ctx, m: &MCtx, l: &LCtx, pi: usize, li: usize, ms: usize, ls:
     *kp = e;
 }
 
+/// THE PLACEMENT PHASE: one walk over the from-space pages, in table
+/// order, over the marked objects in address order. Each gets the bits of
+/// all its words, and the next place in the heap's own pages (next fit; the
+/// objects that start in one 32-word line go to one page), and each line
+/// gets its line word. The heap is only read. Afterwards `placed` holds
+/// (`dest.rs`) for the ghost placement map `pl`.
+pub fn places(c: &Ctx, m: &MCtx, l: &LCtx, Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>,
+              Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,
+              Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>,
+              Tracked(mk): Tracked<&mut Mk>, Tracked(lw): Tracked<&mut Map<(int, int), PointsTo<usize>>>) -> (pl: Ghost<Map<int, (int, int)>>)
+    requires
+        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp), lshape(*c, *l, *old(lw)),
+        mark_done(*c, *m, h, *old(mk), rv), pages_high(*c),
+    ensures
+        placed(*c, *m, *l, h, *final(mk), *final(lw), pl@, rv),
+        pl@ == pmap(*c, h, *old(mk)),
+        final(mk).order == old(mk).order, final(mk).pos == old(mk).pos, final(mk).parent == old(mk).parent,
+        final(mk).black == old(mk).black, final(mk).sid == old(mk).sid,
+{
+    let ghost mk0 = *mk;
+    proof {
+        assert(pl_ok(*c, h, mk0));
+        lemma_head_init(*c, *m, h, mk0, *lw);
+        assert(*mk == mk_with(mk0, mk.mb));
+    }
+    let mut dp: usize = 0;
+    let mut cur: usize = 0;
+    let mut pi: usize = 0;
+    let nlines = c.pw / 32;
+    while pi < c.nf
+        invariant
+            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+            mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp), pages_high(*c),
+            pl_ok(*c, h, mk0), mark_done(*c, *m, h, mk0, rv), nlines as int == nl(*c),
+            mshape(*c, *m, mk.mb), lshape(*c, *l, *lw), *mk == mk_with(mk0, mk.mb),
+            pi <= c.nf,
+            head_ok(*c, h, mk0, mk.mb, *lw, pi as int, 0, dp as int, cur as int, 0),
+        decreases c.nf - pi,
+    {
+        let s = ftab_at(c, pi, Tracked(&ro.ftp));
+        let ms = mtab_at(c, m, pi, Tracked(mtp));
+        let ls = ltab_at(c, l, pi, Tracked(ltp));
+        let mut kp: usize = 0;
+        let mut li: usize = 0;
+        while li < nlines
+            invariant
+                ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+                mctx_ok(*c, *m), lctx_ok(*c, *l), pages_high(*c),
+                pl_ok(*c, h, mk0), nlines as int == nl(*c),
+                mshape(*c, *m, mk.mb), lshape(*c, *l, *lw), *mk == mk_with(mk0, mk.mb),
+                pi < c.nf, ms == m.mss@[pi as int], ls == l.lss@[pi as int], s == fs(*c, pi as int),
+                li <= nlines,
+                head_ok(*c, h, mk0, mk.mb, *lw, pi as int, li as int, dp as int, cur as int, kp as int),
+            decreases nlines - li,
+        {
+            do_line(c, m, l, pi, li, ms, ls, s, &mut dp, &mut cur, &mut kp, Ghost(h), Ghost(mk0), Tracked(ro), Tracked(fp),
+                    Tracked(&mut mk.mb), Tracked(&mut *lw));
+            li += 1;
+        }
+        proof { lemma_head_page(*c, h, mk0, mk.mb, *lw, pi as int, dp as int, cur as int, kp as int); }
+        pi += 1;
+    }
+    proof {
+        lemma_placed(*c, *m, *l, h, mk0, mk.mb, *lw, rv, dp as int, cur as int, 0);
+    }
+    Ghost(pmap(*c, h, mk0))
+}
+
 /// Zero terms sum to zero.
 pub proof fn lemma_lsum_zero(h: H, mk: Mk, p: int, b: int, n: int)
     requires forall|k: int| b <= k < b + n ==> #[trigger] ssz(h, mk, p, k) == 0,
