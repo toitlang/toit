@@ -148,13 +148,15 @@ run-client args/Map -> none:
     client := sandbox-http.open --timeout=(Duration --s=5)
     fetch = ::
       response := client.get "http://$host:$port/big?n=$body"
-      size := 0
-      if mode == "HS":
-        while chunk := response.body.read: size += chunk.size
-      else:
-        size = response.body.read-all.size
-      response.close
-      if size != body: throw "wrong size $size"
+      try:
+        size := 0
+        if mode == "HS":
+          while chunk := response.body.read: size += chunk.size
+        else:
+          size = response.body.read-all.size
+        if size != body: throw "wrong size $size"
+      finally:
+        response.close
   measure := args.get "measure"
   if measure:
     // Trusted: the heap after a collection at rest and the bytes allocated
