@@ -1009,6 +1009,535 @@ pub proof fn lemma_found(c: Ctx, h: H, mk: Mk, mb: Map<(int, int), PointsTo<u32>
     }
 }
 
+/// The words of the marked objects that start in a line before object `j`,
+/// in its line.
+pub open spec fn ppre(c: Ctx, h: H, mk: Mk, j: int) -> int {
+    lsum(h, mk, fpg(h, j), 32 * (foff(h, j) / 32), foff(h, j) % 32)
+}
+
+/// Line `li` of page `pi` is line number `pi * nl + li`.
+pub proof fn lemma_n_split(c: Ctx, pi: int, li: int)
+    requires ctx_ok(c), c.pw % 32 == 0, 0 <= li < nl(c),
+    ensures (pi * nl(c) + li) / nl(c) == pi, (pi * nl(c) + li) % nl(c) == li,
+{
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse(pi * nl(c) + li, nl(c), pi, li);
+    assert(nl(c) * pi + li == pi * nl(c) + li) by (nonlinear_arith);
+}
+
+/// A sum of non-negative terms that is zero has zero terms.
+pub proof fn lemma_lsum_zero_rev(c: Ctx, h: H, mk: Mk, p: int, b: int, n: int)
+    requires pl_ok(c, h, mk), lsum(h, mk, p, b, n) == 0,
+    ensures forall|k: int| b <= k < b + n ==> #[trigger] ssz(h, mk, p, k) == 0,
+    decreases n,
+{
+    if n > 0 {
+        lemma_lsum_nonneg(c, h, mk, p, b, n - 1);
+        lemma_ssz(c, h, mk, p, b + n - 1);
+        lemma_lsum_zero_rev(c, h, mk, p, b, n - 1);
+    }
+}
+
+/// Objects before the position `pi * pw + r + z` are those before
+/// `pi * pw + e` and the object at `r`.
+pub proof fn lemma_proc_extend(c: Ctx, h: H, mk: Mk, pi: int, e: int, r: int, z: int, o: int)
+    requires
+        pl_ok(c, h, mk), 0 <= e <= r, r + z <= cap(c), z >= 1,
+        marked(mk, o), fpg(h, o) == pi, foff(h, o) == r, size(h, o) == z,
+        forall|k: int| e <= k < r ==> #[trigger] ssz(h, mk, pi, k) == 0,
+    ensures
+        forall|j: int| #[trigger] marked(mk, j) ==>
+            (src_u(c, h, j) < pi * pwi(c) + r + z <==> (src_u(c, h, j) < pi * pwi(c) + e || j == o)),
+{
+    lemma_ssz_of(c, h, mk, o);
+    assert forall|j: int| #[trigger] marked(mk, j) implies
+        (src_u(c, h, j) < pi * pwi(c) + r + z <==> (src_u(c, h, j) < pi * pwi(c) + e || j == o)) by {
+        lemma_ssz_of(c, h, mk, j);
+        if src_u(c, h, j) < pi * pwi(c) + r + z && src_u(c, h, j) >= pi * pwi(c) + e {
+            lemma_src_in_page(c, h, mk, j, pi, e, r + z);
+            let k = foff(h, j);
+            if k < r {
+                assert(ssz(h, mk, pi, k) == 0);
+            } else if k == r {
+                assert(oat(h, mk, pi, r) == o && oat(h, mk, pi, k) == j);
+            } else {
+                lemma_ssz_dis(c, h, mk, pi, r, k);
+            }
+        }
+        if j == o {
+            assert(src_u(c, h, o) == pi * pwi(c) + r);
+        }
+    }
+}
+
+/// The bits' cover grows by the object.
+pub proof fn lemma_cov_extend(c: Ctx, h: H, mk: Mk, pi: int, e: int, r: int, z: int, o: int)
+    requires
+        pl_ok(c, h, mk), 0 <= e <= r, r + z <= cap(c), z >= 1,
+        marked(mk, o), fpg(h, o) == pi, foff(h, o) == r, size(h, o) == z,
+        forall|k: int| e <= k < r ==> #[trigger] ssz(h, mk, pi, k) == 0,
+    ensures
+        forall|i: int, q: int| #[trigger] cov_below(c, h, mk, pi * pwi(c) + r + z, i, q) <==>
+            (cov_below(c, h, mk, pi * pwi(c) + e, i, q) || (i == pi && r <= q < r + z)),
+{
+    lemma_proc_extend(c, h, mk, pi, e, r, z, o);
+    assert forall|i: int, q: int| #[trigger] cov_below(c, h, mk, pi * pwi(c) + r + z, i, q) <==>
+        (cov_below(c, h, mk, pi * pwi(c) + e, i, q) || (i == pi && r <= q < r + z)) by {
+        if cov_below(c, h, mk, pi * pwi(c) + r + z, i, q) {
+            let j = choose|j: int| #[trigger] marked(mk, j) && fpg(h, j) == i && foff(h, j) <= q && q < foff(h, j) + size(h, j)
+                && src_u(c, h, j) < pi * pwi(c) + r + z;
+            if j != o {
+                assert(src_u(c, h, j) < pi * pwi(c) + e);
+            }
+        }
+        if cov_below(c, h, mk, pi * pwi(c) + e, i, q) {
+            let j = choose|j: int| #[trigger] marked(mk, j) && fpg(h, j) == i && foff(h, j) <= q && q < foff(h, j) + size(h, j)
+                && src_u(c, h, j) < pi * pwi(c) + e;
+            assert(marked(mk, j) && src_u(c, h, j) < pi * pwi(c) + r + z);
+        }
+        if i == pi && r <= q < r + z {
+            assert(marked(mk, o) && src_u(c, h, o) < pi * pwi(c) + r + z) by { lemma_ssz_of(c, h, mk, o); }
+        }
+    }
+}
+
+/// The invariant while the objects starting in line `li` of page `pi` are
+/// placed: `e` is the scan position (the end of the last object placed, or
+/// the line's start), `a` the words placed from this line, `first` that
+/// none was, `strd` the set bits of the line word below its first object.
+pub open spec fn inner_inv(c: Ctx, h: H, mk: Mk, mb: Map<(int, int), PointsTo<u32>>, pi: int, li: int, e: int, a: int,
+                           first: bool, strd: int) -> bool {
+    let b = 32 * li;
+    let n = pi * nl(c) + li;
+    let w = mb[(pi, li)].value();
+    &&& b <= e && e <= cap(c)
+    &&& a == lsum(h, mk, pi, b, e - b)
+    &&& (first <==> a == 0)
+    &&& w1(c, h, mk, mb, pi * pwi(c) + e)
+    &&& forall|j: int| #[trigger] marked(mk, j) && fpg(h, j) == pi && src_u(c, h, j) < pi * pwi(c) + e ==>
+            foff(h, j) + size(h, j) <= e && foff(h, j) < b + 32
+    &&& (!first && e <= b + 32 ==> pop_below(w, e - b) == strd + a)
+    &&& forall|j: int| #[trigger] marked(mk, j) && lid(c, h, j) == n && src_u(c, h, j) < pi * pwi(c) + e ==>
+            pop_below(w, foff(h, j) % 32) == strd + ppre(c, h, mk, j)
+}
+
+/// Placing the object at `r` (size `z`, found by the scan) keeps the
+/// invariant, with the bits it sets.
+pub proof fn lemma_inner_step(c: Ctx, m: MCtx, h: H, mk: Mk, mb: Map<(int, int), PointsTo<u32>>, mb2: Map<(int, int), PointsTo<u32>>,
+                              pi: int, li: int, e: int, a: int, first: bool, strd: int, r: int, z: int, strd2: int)
+    requires
+        pl_ok(c, h, mk), mshape(c, m, mb), mshape(c, m, mb2), 0 <= pi < c.nf, 0 <= li < nl(c),
+        inner_inv(c, h, mk, mb, pi, li, e, a, first, strd),
+        e <= r < 32 * li + 32, mstart(h, mk, pi, r), z == ssz(h, mk, pi, r), r + z <= cap(c),
+        forall|k: int| e <= k < r ==> #[trigger] ssz(h, mk, pi, k) == 0,
+        forall|k: int| e <= k < r ==> !#[trigger] mbit(mb, pi, k),
+        mbit(mb, pi, r),
+        forall|i: int, q: int| 0 <= i < c.nf && 0 <= q < c.pw ==>
+            (#[trigger] mbit(mb2, i, q) <==> (mbit(mb, i, q) || (i == pi && r < q < r + z))),
+        strd2 == if first { pop_below(mb[(pi, li)].value(), r - 32 * li) } else { strd },
+    ensures
+        inner_inv(c, h, mk, mb2, pi, li, r + z, a + z, false, strd2),
+        a + z <= lt(c, h, mk, pi * nl(c) + li),
+        a + z == lsum(h, mk, pi, 32 * li, r + z - 32 * li),
+{
+    let b = 32 * li;
+    let n = pi * nl(c) + li;
+    let w = mb[(pi, li)].value();
+    let w2 = mb2[(pi, li)].value();
+    let t0 = r - b;
+    let o = oat(h, mk, pi, r);
+    lemma_ssz(c, h, mk, pi, r);
+    lemma_ssz_of(c, h, mk, o);
+    assert(marked(mk, o) && h.loc[o] == (pi, r));
+    assert(z >= 1 && size(h, o) == z);
+    lemma_n_split(c, pi, li);
+    lemma_line_bound(c, r);
+    assert(r / 32 == li) by (nonlinear_arith) requires b <= r < b + 32, 32 * (r / 32) <= r < 32 * (r / 32) + 32, b == 32 * li;
+    // The sums.
+    lemma_lsum_split(h, mk, pi, b, e - b, r + z - e);
+    lemma_lsum_split(h, mk, pi, e, r - e, z);
+    lemma_lsum_split(h, mk, pi, r, 1, z - 1);
+    lemma_lsum_zero(h, mk, pi, e, r - e);
+    assert forall|k: int| r + 1 <= k < r + 1 + (z - 1) implies #[trigger] ssz(h, mk, pi, k) == 0 by {
+        lemma_ssz(c, h, mk, pi, k);
+        if ssz(h, mk, pi, k) > 0 { lemma_ssz_dis(c, h, mk, pi, r, k); }
+    }
+    lemma_lsum_zero(h, mk, pi, r + 1, z - 1);
+    assert(lsum(h, mk, pi, r, 0) == 0);
+    assert(lsum(h, mk, pi, r, 1) == ssz(h, mk, pi, r));
+    assert(lsum(h, mk, pi, b, r + z - b) == a + z);
+    // The preceding words of the line.
+    lemma_lsum_split(h, mk, pi, b, e - b, r - e);
+    assert(lsum(h, mk, pi, b, r - b) == a);
+    assert(ppre(c, h, mk, o) == a);
+    lemma_dest(c, h, mk, o);
+    assert(lid(c, h, o) == n);
+    assert(a + z <= lt(c, h, mk, n));
+    // The processed objects.
+    lemma_proc_extend(c, h, mk, pi, e, r, z, o);
+    lemma_cov_extend(c, h, mk, pi, e, r, z, o);
+    // The bits.
+    assert(w1(c, h, mk, mb2, pi * pwi(c) + r + z)) by {
+        assert forall|i: int, q: int| 0 <= i < c.nf && 0 <= q < c.pw implies
+            (#[trigger] mbit(mb2, i, q) <==> (mstart(h, mk, i, q) || cov_below(c, h, mk, pi * pwi(c) + r + z, i, q))) by {
+            assert(mbit(mb, i, q) <==> (mstart(h, mk, i, q) || cov_below(c, h, mk, pi * pwi(c) + e, i, q)));
+            assert(cov_below(c, h, mk, pi * pwi(c) + r + z, i, q) <==>
+                (cov_below(c, h, mk, pi * pwi(c) + e, i, q) || (i == pi && r <= q < r + z)));
+        }
+    }
+    // The words: below r nothing changed, from r on z set bits.
+    assert forall|t: int| 0 <= t < t0 implies bit(w2, t) == bit(w, t) by {
+        lemma_mbit_word(mb, pi, li, t);
+        lemma_mbit_word(mb2, pi, li, t);
+        assert(mbit(mb2, pi, b + t) <==> (mbit(mb, pi, b + t) || (r < b + t < r + z)));
+    }
+    lemma_pop_agree(w2, w, t0);
+    assert forall|t: int| e - b <= t < t0 implies !bit(w, t) by {
+        lemma_mbit_word(mb, pi, li, t);
+        assert(!mbit(mb, pi, b + t));
+    }
+    lemma_pop_clear(w, e - b, t0);
+    assert(pop_below(w, t0) == strd2 + a) by {
+        if !first { assert(e <= b + 32); }
+    }
+    assert(pop_below(w2, t0) == strd2 + a);
+    if r + z <= b + 32 {
+        assert forall|t: int| t0 <= t < t0 + z implies bit(w2, t) by {
+            lemma_mbit_word(mb2, pi, li, t);
+            if t == t0 { lemma_mbit_word(mb, pi, li, t); }
+            assert(mbit(mb2, pi, b + t));
+        }
+        lemma_pop_set(w2, t0, t0 + z);
+    }
+    // The first object of the line: nothing before it was placed here.
+    if first {
+        lemma_lsum_zero_rev(c, h, mk, pi, b, e - b);
+    }
+    assert forall|j: int| #[trigger] marked(mk, j) && lid(c, h, j) == n && src_u(c, h, j) < pi * pwi(c) + r + z implies
+        pop_below(w2, foff(h, j) % 32) == strd2 + ppre(c, h, mk, j) by {
+        lemma_lid_split(c, h, mk, j);
+        lemma_ssz_of(c, h, mk, j);
+        assert(fpg(h, j) == pi && foff(h, j) / 32 == li);
+        lemma_line_bound(c, foff(h, j));
+        if j != o {
+            assert(src_u(c, h, j) < pi * pwi(c) + e);
+            lemma_src_in_page(c, h, mk, j, pi, 0, e);
+            assert(foff(h, j) < e);
+            if first {
+                assert(b <= foff(h, j) < e);
+                assert(ssz(h, mk, pi, foff(h, j)) == 0);
+            }
+            assert forall|t: int| 0 <= t < foff(h, j) % 32 implies bit(w2, t) == bit(w, t) by {
+                assert(t < t0);
+            }
+            lemma_pop_agree(w2, w, foff(h, j) % 32);
+        }
+    }
+}
+
+pub proof fn lemma_line_room(c: Ctx, li: int)
+    requires ctx_ok(c), c.pw % 32 == 0, 0 <= li < nl(c),
+    ensures 32 * li + 32 <= pwi(c), 32 * li + 32 <= cap(c) + 1,
+{
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(c.pw as int, 32);
+}
+
+/// The destination address (untagged) of marked object `j`.
+pub open spec fn paddr(c: Ctx, h: H, mk: Mk, j: int) -> int {
+    fs(c, place_spec(c, h, mk, j).0) + place_spec(c, h, mk, j).1 * (W as int)
+}
+
+/// The state between two lines: the cursor, the end of the last object
+/// placed in this page (`kp`), the bits, the line words of the lines
+/// before.
+pub open spec fn head_ok(c: Ctx, h: H, mk: Mk, mb: Map<(int, int), PointsTo<u32>>, lw: Map<(int, int), PointsTo<usize>>,
+                         pi: int, li: int, dp: int, cur: int, kp: int) -> bool {
+    let n = pi * nl(c) + li;
+    &&& pst(c, h, mk, n) == (dp, cur)
+    &&& 0 <= kp <= cap(c)
+    &&& w1(c, h, mk, mb, pi * pwi(c) + 32 * li)
+    &&& forall|j: int| #[trigger] marked(mk, j) && fpg(h, j) == pi && src_u(c, h, j) < pi * pwi(c) + 32 * li ==>
+            foff(h, j) + size(h, j) <= kp
+    &&& forall|k: int| 32 * li <= k < kp ==> #[trigger] ssz(h, mk, pi, k) == 0
+    &&& forall|j: int| #[trigger] marked(mk, j) && lid(c, h, j) < n ==>
+            lw[(fpg(h, j), foff(h, j) / 32)].value()
+                + (W as int) * pop_below(mb[(fpg(h, j), foff(h, j) / 32)].value(), foff(h, j) % 32) == paddr(c, h, mk, j)
+}
+
+/// The place of an object: its block's page and offset, plus the words
+/// before it in its line.
+pub proof fn lemma_place_parts(c: Ctx, h: H, mk: Mk, j: int)
+    requires pl_ok(c, h, mk), marked(mk, j),
+    ensures
+        place_spec(c, h, mk, j) == (bpg(c, h, mk, lid(c, h, j)), boff(c, h, mk, lid(c, h, j)) + ppre(c, h, mk, j)),
+{
+    lemma_dest(c, h, mk, j);
+    lemma_ssz_of(c, h, mk, j);
+    let n = lid(c, h, j);
+    lemma_pst_inv(c, h, mk, n);
+    let off = boff(c, h, mk, n) + ppre(c, h, mk, j);
+    assert(0 <= bpg(c, h, mk, n));
+    assert(off + size(h, j) <= cap(c));
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse(dest_u(c, h, mk, j), pwi(c), bpg(c, h, mk, n), off);
+    assert(dest_u(c, h, mk, j) == pwi(c) * bpg(c, h, mk, n) + off) by (nonlinear_arith)
+        requires dest_u(c, h, mk, j) == bpg(c, h, mk, n) * pwi(c) + off;
+}
+
+/// From the state between lines to the invariant inside the line.
+pub proof fn lemma_head_inner(c: Ctx, m: MCtx, h: H, mk: Mk, mb: Map<(int, int), PointsTo<u32>>, lw: Map<(int, int), PointsTo<usize>>,
+                              pi: int, li: int, dp: int, cur: int, kp: int, e: int)
+    requires
+        pl_ok(c, h, mk), 0 <= pi < c.nf, 0 <= li < nl(c), head_ok(c, h, mk, mb, lw, pi, li, dp, cur, kp),
+        e == if kp > 32 * li { kp } else { 32 * li },
+    ensures inner_inv(c, h, mk, mb, pi, li, e, 0, true, 0),
+{
+    let b = 32 * li;
+    lemma_line_room(c, li);
+    assert forall|k: int| b <= k < e implies #[trigger] ssz(h, mk, pi, k) == 0 by {}
+    lemma_lsum_zero(h, mk, pi, b, e - b);
+    assert forall|j: int| #[trigger] marked(mk, j) implies
+        (src_u(c, h, j) < pi * pwi(c) + b <==> src_u(c, h, j) < pi * pwi(c) + e) by {
+        if src_u(c, h, j) < pi * pwi(c) + e && src_u(c, h, j) >= pi * pwi(c) + b {
+            lemma_src_in_page(c, h, mk, j, pi, b, e);
+            lemma_ssz_of(c, h, mk, j);
+            assert(ssz(h, mk, pi, foff(h, j)) == 0);
+        }
+    }
+    lemma_w1_same(c, h, mk, mb, pi * pwi(c) + b, pi * pwi(c) + e);
+    assert forall|j: int| #[trigger] marked(mk, j) && fpg(h, j) == pi && src_u(c, h, j) < pi * pwi(c) + e implies
+        foff(h, j) + size(h, j) <= e && foff(h, j) < b + 32 by {
+        lemma_src_in_page(c, h, mk, j, pi, 0, b);
+    }
+    assert forall|j: int| #[trigger] marked(mk, j) && lid(c, h, j) == pi * nl(c) + li && src_u(c, h, j) < pi * pwi(c) + e implies
+        false by {
+        lemma_lid_split(c, h, mk, j);
+        lemma_n_split(c, pi, li);
+        lemma_ssz_of(c, h, mk, j);
+        lemma_line_bound(c, foff(h, j));
+        lemma_src_in_page(c, h, mk, j, pi, 0, b);
+    }
+}
+
+/// From the invariant inside the line, with no object start left in it, to
+/// the state before the next line.
+pub proof fn lemma_inner_head(c: Ctx, m: MCtx, h: H, mk: Mk, mb: Map<(int, int), PointsTo<u32>>, lw: Map<(int, int), PointsTo<usize>>,
+                              pi: int, li: int, dp: int, cur: int, e: int, a: int, first: bool, strd: int)
+    requires
+        pl_ok(c, h, mk), mshape(c, m, mb), 0 <= pi < c.nf, 0 <= li < nl(c),
+        inner_inv(c, h, mk, mb, pi, li, e, a, first, strd),
+        forall|k: int| e <= k < 32 * li + 32 ==> !#[trigger] mbit(mb, pi, k),
+        forall|j: int| #[trigger] marked(mk, j) && lid(c, h, j) < pi * nl(c) + li ==>
+            lw[(fpg(h, j), foff(h, j) / 32)].value()
+                + (W as int) * pop_below(mb[(fpg(h, j), foff(h, j) / 32)].value(), foff(h, j) % 32) == paddr(c, h, mk, j),
+    ensures
+        a == lt(c, h, mk, pi * nl(c) + li),
+        forall|j: int| #[trigger] marked(mk, j) && lid(c, h, j) == pi * nl(c) + li ==> src_u(c, h, j) < pi * pwi(c) + e,
+        w1(c, h, mk, mb, pi * pwi(c) + 32 * (li + 1)),
+        forall|j: int| #[trigger] marked(mk, j) && fpg(h, j) == pi && src_u(c, h, j) < pi * pwi(c) + 32 * (li + 1) ==>
+            foff(h, j) + size(h, j) <= e,
+        forall|k: int| 32 * (li + 1) <= k < e ==> #[trigger] ssz(h, mk, pi, k) == 0,
+{
+    let b = 32 * li;
+    let n = pi * nl(c) + li;
+    lemma_n_split(c, pi, li);
+    lemma_line_room(c, li);
+    assert(e <= cap(c));
+    // No start between the scan position and the line's end, or between
+    // the line's end and the scan position.
+    assert forall|k: int| e <= k < b + 32 implies #[trigger] ssz(h, mk, pi, k) == 0 by {
+        assert(w1(c, h, mk, mb, pi * pwi(c) + e));
+        assert(mbit(mb, pi, k) <==> (mstart(h, mk, pi, k) || cov_below(c, h, mk, pi * pwi(c) + e, pi, k)));
+        assert(0 <= k < c.pw);
+    }
+    assert forall|k: int| b + 32 <= k < e implies #[trigger] ssz(h, mk, pi, k) == 0 by {
+        lemma_ssz(c, h, mk, pi, k);
+        if ssz(h, mk, pi, k) > 0 {
+            assert(mstart(h, mk, pi, k));
+            let j = oat(h, mk, pi, k);
+            lemma_ssz_of(c, h, mk, j);
+            assert(src_u(c, h, j) < pi * pwi(c) + e);
+        }
+    }
+    // The line's total is what was placed.
+    if e <= b + 32 {
+        lemma_lsum_split(h, mk, pi, b, e - b, b + 32 - e);
+        lemma_lsum_zero(h, mk, pi, e, b + 32 - e);
+    } else {
+        lemma_lsum_split(h, mk, pi, b, 32, e - b - 32);
+        lemma_lsum_zero(h, mk, pi, b + 32, e - b - 32);
+    }
+    assert(a == lt(c, h, mk, n));
+    assert forall|j: int| #[trigger] marked(mk, j) && lid(c, h, j) == n implies src_u(c, h, j) < pi * pwi(c) + e by {
+        lemma_lid_split(c, h, mk, j);
+        lemma_ssz_of(c, h, mk, j);
+        lemma_line_bound(c, foff(h, j));
+        assert(fpg(h, j) == pi && foff(h, j) / 32 == li);
+        lemma_line_bound(c, foff(h, j));
+        assert(foff(h, j) < b + 32);
+        if foff(h, j) >= e { assert(ssz(h, mk, pi, foff(h, j)) == 0); }
+    }
+    // The next line's threshold passes no object.
+    assert forall|j: int| #[trigger] marked(mk, j) implies
+        (src_u(c, h, j) < pi * pwi(c) + e <==> src_u(c, h, j) < pi * pwi(c) + b + 32) by {
+        lemma_ssz_of(c, h, mk, j);
+        if e <= b + 32 {
+            if src_u(c, h, j) < pi * pwi(c) + b + 32 && src_u(c, h, j) >= pi * pwi(c) + e {
+                lemma_src_in_page(c, h, mk, j, pi, e, b + 32);
+                assert(ssz(h, mk, pi, foff(h, j)) == 0);
+            }
+        } else {
+            if src_u(c, h, j) < pi * pwi(c) + e && src_u(c, h, j) >= pi * pwi(c) + b + 32 {
+                lemma_src_in_page(c, h, mk, j, pi, b + 32, e);
+                assert(foff(h, j) < b + 32);
+            }
+        }
+    }
+    lemma_w1_same(c, h, mk, mb, pi * pwi(c) + e, pi * pwi(c) + 32 * (li + 1));
+}
+
+/// The line word written for line `li` gives the destinations of the
+/// objects that start in it.
+pub proof fn lemma_line_dests(c: Ctx, h: H, mk: Mk, mb: Map<(int, int), PointsTo<u32>>, pi: int, li: int, dp: int, lp: int,
+                              a: int, strd: int, lbv: int)
+    requires
+        pl_ok(c, h, mk), 0 <= pi < c.nf, 0 <= li < nl(c),
+        a == lt(c, h, mk, pi * nl(c) + li),
+        forall|j: int| #[trigger] marked(mk, j) && lid(c, h, j) == pi * nl(c) + li ==>
+            pop_below(mb[(pi, li)].value(), foff(h, j) % 32) == strd + ppre(c, h, mk, j),
+        dp == bpg(c, h, mk, pi * nl(c) + li), lp == boff(c, h, mk, pi * nl(c) + li),
+        lbv + (W as int) * strd == fs(c, dp) + lp * (W as int),
+    ensures
+        forall|j: int| #[trigger] marked(mk, j) && lid(c, h, j) == pi * nl(c) + li ==>
+            lbv + (W as int) * pop_below(mb[(pi, li)].value(), foff(h, j) % 32) == paddr(c, h, mk, j),
+{
+    assert forall|j: int| #[trigger] marked(mk, j) && lid(c, h, j) == pi * nl(c) + li implies
+        lbv + (W as int) * pop_below(mb[(pi, li)].value(), foff(h, j) % 32) == paddr(c, h, mk, j) by {
+        lemma_place_parts(c, h, mk, j);
+        assert(pop_below(mb[(pi, li)].value(), foff(h, j) % 32) == strd + ppre(c, h, mk, j));
+    }
+}
+
+/// The line words of the lines before line `li`, as the clause of `head_ok`.
+pub open spec fn o3(c: Ctx, h: H, mk: Mk, mb: Map<(int, int), PointsTo<u32>>, lw: Map<(int, int), PointsTo<usize>>, n: int) -> bool {
+    forall|j: int| #[trigger] marked(mk, j) && lid(c, h, j) < n ==>
+        lw[(fpg(h, j), foff(h, j) / 32)].value()
+            + (W as int) * pop_below(mb[(fpg(h, j), foff(h, j) / 32)].value(), foff(h, j) % 32) == paddr(c, h, mk, j)
+}
+
+/// An earlier line's bits are not changed by setting bits from `r` on in a
+/// later line.
+pub proof fn lemma_o3_keep(c: Ctx, m: MCtx, h: H, mk: Mk, mb: Map<(int, int), PointsTo<u32>>, mb2: Map<(int, int), PointsTo<u32>>,
+                           lw: Map<(int, int), PointsTo<usize>>, pi: int, li: int, r: int, z: int)
+    requires
+        pl_ok(c, h, mk), mshape(c, m, mb), mshape(c, m, mb2), 0 <= pi < c.nf, 0 <= li < nl(c), 32 * li <= r,
+        o3(c, h, mk, mb, lw, pi * nl(c) + li),
+        forall|i: int, q: int| 0 <= i < c.nf && 0 <= q < c.pw ==>
+            (#[trigger] mbit(mb2, i, q) <==> (mbit(mb, i, q) || (i == pi && r < q < r + z))),
+    ensures o3(c, h, mk, mb2, lw, pi * nl(c) + li),
+{
+    assert forall|j: int| #[trigger] marked(mk, j) && lid(c, h, j) < pi * nl(c) + li implies
+        lw[(fpg(h, j), foff(h, j) / 32)].value()
+            + (W as int) * pop_below(mb2[(fpg(h, j), foff(h, j) / 32)].value(), foff(h, j) % 32) == paddr(c, h, mk, j) by {
+        lemma_ssz_of(c, h, mk, j);
+        lemma_lid_split(c, h, mk, j);
+        lemma_line_bound(c, foff(h, j));
+        lemma_lid_cmp(nl(c), fpg(h, j), foff(h, j) / 32, pi, li);
+        let p2 = fpg(h, j);
+        let w2 = foff(h, j) / 32;
+        let x = mb[(p2, w2)].value();
+        let x2 = mb2[(p2, w2)].value();
+        assert forall|t: int| 0 <= t < foff(h, j) % 32 implies bit(x2, t) == bit(x, t) by {
+            lemma_mbit_word(mb, p2, w2, t);
+            lemma_mbit_word(mb2, p2, w2, t);
+            assert(mbit(mb2, p2, 32 * w2 + t) <==> (mbit(mb, p2, 32 * w2 + t) || (p2 == pi && r < 32 * w2 + t < r + z)));
+        }
+        lemma_pop_agree(x2, x, foff(h, j) % 32);
+    }
+}
+
+/// A line with objects has its block in a page of the heap.
+pub proof fn lemma_bpg_lt_nf(c: Ctx, h: H, mk: Mk, pi: int, li: int)
+    requires pl_ok(c, h, mk), 0 <= pi < c.nf, 0 <= li < nl(c), lt(c, h, mk, pi * nl(c) + li) > 0,
+    ensures bpg(c, h, mk, pi * nl(c) + li) < c.nf,
+{
+    lemma_n_split(c, pi, li);
+    lemma_lsum_pos(c, h, mk, pi, 32 * li, 32);
+    let k = choose|k: int| 32 * li <= k < 32 * li + 32 && #[trigger] ssz(h, mk, pi, k) > 0;
+    lemma_ssz(c, h, mk, pi, k);
+    let j = choose|j: int| #[trigger] marked(mk, j) && from(h, j) && h.loc[j] == (pi, k)
+        && size(h, j) == ssz(h, mk, pi, k) && 0 <= pi < c.nf && 0 <= k && k + ssz(h, mk, pi, k) <= cap(c);
+    lemma_ssz_of(c, h, mk, j);
+    lemma_line_bound(c, k);
+    assert(k / 32 == li) by { assert(32 * (k / 32) <= k < 32 * (k / 32) + 32); }
+    assert(lid(c, h, j) == pi * nl(c) + li);
+    lemma_dest(c, h, mk, j);
+}
+
+/// The cursor after a line, from the placement state at its end.
+pub proof fn lemma_pst_next(c: Ctx, h: H, mk: Mk, n: int, a: int, dp: int, lp: int, cur: int)
+    requires
+        pl_ok(c, h, mk), n >= 0, a == lt(c, h, mk, n),
+        (dp, lp) == (if pst(c, h, mk, n).1 + a <= cap(c) { (pst(c, h, mk, n).0, pst(c, h, mk, n).1) }
+                     else { (pst(c, h, mk, n).0 + 1, 0int) }),
+        cur == lp + a,
+    ensures
+        pst(c, h, mk, n + 1) == (dp, cur),
+        dp == bpg(c, h, mk, n), lp == boff(c, h, mk, n),
+{
+    lemma_pst_inv(c, h, mk, n);
+    lemma_line_split(c, n);
+    lemma_lsum_nonneg(c, h, mk, n / nl(c), 32 * (n % nl(c)), 32);
+}
+
+/// Before the first line nothing is set but the start bits.
+pub proof fn lemma_head_init(c: Ctx, m: MCtx, h: H, mk: Mk, lw: Map<(int, int), PointsTo<usize>>)
+    requires pl_ok(c, h, mk), bits_ok(c, m, h, mk), ctx_ok(c), c.pw % 32 == 0,
+    ensures head_ok(c, h, mk, mk.mb, lw, 0, 0, 0, 0, 0),
+{
+    assert(pst(c, h, mk, 0) == (0int, 0int));
+    assert(pwi(c) * 0 == 0int);
+    assert forall|i: int, q: int| 0 <= i < c.nf && 0 <= q < c.pw implies
+        (#[trigger] mbit(mk.mb, i, q) <==> (mstart(h, mk, i, q) || cov_below(c, h, mk, 0 * pwi(c) + 32 * 0, i, q))) by {
+        if cov_below(c, h, mk, 0 * pwi(c) + 32 * 0, i, q) {
+            let j = choose|j: int| #[trigger] marked(mk, j) && fpg(h, j) == i && foff(h, j) <= q && q < foff(h, j) + size(h, j)
+                && src_u(c, h, j) < 0 * pwi(c) + 32 * 0;
+            lemma_ssz_of(c, h, mk, j);
+            assert(fpg(h, j) * pwi(c) >= 0) by (nonlinear_arith) requires fpg(h, j) >= 0, pwi(c) >= 0;
+        }
+        if mbit(mk.mb, i, q) {
+            let j = choose|j: int| #[trigger] from(h, j) && h.loc[j] == (i, q);
+            assert(mbit(mk.mb, fpg(h, j), foff(h, j)));
+            assert(marked(mk, j));
+            assert(marked(mk, j) && from(h, j) && h.loc[j] == (i, q));
+        }
+        if mstart(h, mk, i, q) {
+            let j = choose|j: int| #[trigger] marked(mk, j) && from(h, j) && h.loc[j] == (i, q);
+            lemma_marked_from(h, mk, j);
+            assert(mbit(mk.mb, fpg(h, j), foff(h, j)) <==> marked(mk, j));
+        }
+    }
+    assert forall|j: int| #[trigger] marked(mk, j) && lid(c, h, j) < 0 implies false by {
+        lemma_lid_split(c, h, mk, j);
+    }
+}
+
+/// From the end of a page to the start of the next.
+pub proof fn lemma_head_page(c: Ctx, h: H, mk: Mk, mb: Map<(int, int), PointsTo<u32>>, lw: Map<(int, int), PointsTo<usize>>,
+                             pi: int, dp: int, cur: int, kp: int)
+    requires pl_ok(c, h, mk), 0 <= pi, head_ok(c, h, mk, mb, lw, pi, nl(c), dp, cur, kp),
+    ensures head_ok(c, h, mk, mb, lw, pi + 1, 0, dp, cur, 0),
+{
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(c.pw as int, 32);
+    assert(32 * nl(c) == pwi(c));
+    assert(pi * nl(c) + nl(c) == (pi + 1) * nl(c)) by (nonlinear_arith);
+    assert(pi * pwi(c) + 32 * nl(c) == (pi + 1) * pwi(c) + 32 * 0) by (nonlinear_arith) requires 32 * nl(c) == pwi(c);
+    assert forall|j: int| #[trigger] marked(mk, j) && fpg(h, j) == pi + 1 && src_u(c, h, j) < (pi + 1) * pwi(c) + 32 * 0 implies
+        foff(h, j) + size(h, j) <= 0 by {
+        lemma_ssz_of(c, h, mk, j);
+        assert(src_u(c, h, j) >= (pi + 1) * pwi(c)) by (nonlinear_arith)
+            requires fpg(h, j) == pi + 1, foff(h, j) >= 0;
+    }
+}
+
 /// Zero terms sum to zero.
 pub proof fn lemma_lsum_zero(h: H, mk: Mk, p: int, b: int, n: int)
     requires forall|k: int| b <= k < b + n ==> #[trigger] ssz(h, mk, p, k) == 0,
