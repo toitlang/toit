@@ -266,4 +266,56 @@ pub fn finish(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, tused:
     tn
 }
 
+
+/// The roots' from-space referents are reachable, hence marked.
+pub proof fn lemma_roots_marked(c: Ctx, h: H, mk: Mk, rv: Seq<AVal>)
+    requires heap_ok(c, h), forall|j: int| #[trigger] from(h, j) ==> (marked(mk, j) <==> reachable(h, rv, j)),
+    ensures forall|i: int| 0 <= i < rv.len() && #[trigger] rv[i] is Ref && from(h, rv[i]->Ref_0) ==> marked(mk, rv[i]->Ref_0),
+{
+    assert forall|i: int| 0 <= i < rv.len() && #[trigger] rv[i] is Ref && from(h, rv[i]->Ref_0) implies marked(mk, rv[i]->Ref_0) by {
+        let x = rv[i]->Ref_0;
+        let p = seq![x];
+        assert(rv[i] == AVal::Ref(p[0]));
+        assert(path(h, rv, p, x));
+    }
+}
+
+/// THE IN-PLACE COLLECTION (without finalizer nodes): checks the page
+/// tables, marks, places, updates and slides. Either it returns the number
+/// of pages in use and the in-place statement holds, or it changed nothing.
+pub fn collect_inplace(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, tused: *mut usize,
+                       Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>,
+                       Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,
+                       Tracked(mb): Tracked<Map<(int, int), PointsTo<u32>>>, Tracked(lw): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
+                       Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>, Tracked(rp): Tracked<&mut Map<int, PointsTo<usize>>>,
+                       Tracked(tup): Tracked<&mut Map<int, PointsTo<usize>>>) -> (r: Option<(usize, Tracked<Mk>, Ghost<Map<int, (int, int)>>)>)
+    requires
+        ctx_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *old(fp)),
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), mperm(*c, *m, mb),
+        lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp), lshape(*c, *l, *old(lw)),
+        roots_in(*c, h, *old(rp), rptr, rv), rv.len() == rlen,
+        c.nf >= 1, tused@.addr + c.nf * W <= usize::MAX,
+        forall|p: int| 0 <= p < c.nf ==> #[trigger] wperm_ok(*old(tup), p, tused, p),
+    ensures
+        match r {
+            Some((tn, mk, pl)) => ip_collected(*c, h, ip_st(*c, h, mk@, pl@, *final(fp), *final(rp), *final(tup), tn as int), rptr, rv, rv, tused, tn as int),
+            None => *final(fp) == *old(fp) && *final(rp) == *old(rp),
+        },
+{
+    if !check_ftab(c, Tracked(&ro.ftp)) {
+        return None;
+    }
+    if !crate::places::check_pages_high(c, Tracked(&ro.ftp)) {
+        return None;
+    }
+    let Tracked(mut mk) = mark(c, m, rptr, rlen, Ghost(h), Ghost(rv), Tracked(ro), Tracked(mtp), Tracked(&*fp), Tracked(&*rp), Tracked(mb));
+    let pl = crate::places::places(c, m, l, Ghost(h), Ghost(rv), Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(&*fp),
+                                   Tracked(&mut mk), Tracked(lw));
+    proof {
+        lemma_roots_marked(*c, h, mk, rv);
+    }
+    let tn = finish(c, m, l, rptr, rlen, tused, Ghost(h), Ghost(mk), Ghost(pl@), Ghost(rv), Ghost(rv), Tracked(ro), Tracked(mtp), Tracked(ltp),
+                    Tracked(&mk.mb), Tracked(&*lw), Tracked(fp), Tracked(rp), Tracked(tup));
+    Some((tn, Tracked(mk), pl))
+}
 } // verus!

@@ -594,3 +594,143 @@ fn analyze(before: &Dump, live_words: usize, a: &mut Analysis) {
     let t = if used == 0 { 0 } else { (live_words * 10 / used).min(10) };
     a.live_tenths[t] += 1;
 }
+
+// ---------------------------------------------------------------------------
+// The in-place collector against the C++ in-place prototype
+// (TOIT_SANDBOX_GC=inplace dumps): the same places, word for word.
+
+#[derive(Default, Debug)]
+struct IpStats {
+    pairs: usize,
+    skipped_nodes: usize,
+    objects: usize,
+    words: usize,
+    pages_before: usize,
+    pages_after: usize,
+}
+
+/// Runs the proved in-place collector (mark, places, update, slide) on
+/// `before` and compares with the prototype's `after`: the same number of
+/// pages, the same used words per page, every object at the same address
+/// (page index and offset; the arena's pages stand for the dump's in
+/// address order) with the same words.
+fn diff_ip(before: &Dump, after: &Dump, st: &mut IpStats) -> Result<(), String> {
+    use toit_gc::mark::MCtx;
+    use toit_gc::dest::LCtx;
+    use toit_gc::inplace::collect_inplace;
+    if !before.nodes.is_empty() { st.skipped_nodes += 1; return Ok(()); }
+    let nf = before.pages.len();
+    let bytes = before.pages[0].bytes;
+    if before.pages.iter().any(|p| p.bytes != bytes) { return Err("pages of different sizes".into()); }
+    let pw = bytes / W;
+    let mut arena = Arena { words: vec![0x5a5a_5a5b; (nf + 1) * pw], pw, free: vec![] };
+    let mut order: Vec<usize> = (0..nf).collect();
+    order.sort_by_key(|&i| before.pages[i].start);
+    let starts: Vec<usize> = order.iter().map(|&i| before.pages[i].start).collect();
+    let mut ftab = vec![];
+    for (k, &i) in order.iter().enumerate() {
+        let a = arena.addr(k);
+        for (j, w) in before.pages[i].words.iter().enumerate() { arena.write(a + j * W, *w); }
+        ftab.push(a);
+    }
+    let base = arena.addr(0);
+    let to_arena = |w: usize| -> usize {
+        for (k, s) in starts.iter().enumerate() { if w > *s && w < *s + bytes { return base + k * bytes + (w - s); } }
+        w
+    };
+    let from_arena = |w: usize| -> usize {
+        if w % 2 == 1 && w > base && w < base + nf * bytes { let k = (w - base) / bytes; return starts[k] + (w - base - k * bytes); }
+        w
+    };
+    // Relocate the references of the objects the roots reach.
+    let bword = |a: usize| before.word(a).unwrap();
+    let mut seen = std::collections::HashSet::new();
+    let mut work: Vec<usize> = before.roots.iter().filter(|r| before.in_pages(**r)).cloned().collect();
+    while let Some(r) = work.pop() {
+        if !seen.insert(r) { continue; }
+        let (_, lo, hi) = layout(&bword, &before.cb, before.sw, r - 1);
+        for k in lo..hi {
+            let v = bword(r - 1 + k * W);
+            if before.in_pages(v) { work.push(v); arena.write(to_arena(r) - 1 + k * W, to_arena(v)); }
+        }
+    }
+    let mut roots: Vec<usize> = before.roots.iter().map(|r| if before.in_pages(*r) { to_arena(*r) } else { *r }).collect();
+    let mut cb = before.cb.clone();
+    let mw = pw / 32;
+    let mut bits = vec![0u32; nf * mw];
+    let mbase = bits.as_mut_ptr();
+    let mut mtab: Vec<usize> = (0..nf).map(|i| mbase as usize + i * mw * 4).collect();
+    let mut lines = vec![0usize; nf * mw];
+    let lbase = lines.as_mut_ptr();
+    let mut ltab: Vec<usize> = (0..nf).map(|i| lbase as usize + i * mw * W).collect();
+    let mut tused = vec![0usize; nf];
+    let mut fused = vec![0usize; nf];
+    let c = Ctx { base: arena.base(), ftab: ftab.as_mut_ptr(), nf, pw, ctab: cb.as_mut_ptr(), ncls: cb.len(), sw: before.sw,
+                  null: before.null, nullid: Ghost::assume_new(), fused: fused.as_mut_ptr(), tail: false, smin: before.smin,
+                  map_cid: before.cids[0], list_cid: before.cids[1], tomb_cid: before.cids[2], fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
+    let m = MCtx { mtab: mtab.as_mut_ptr(), mbase, mss: Ghost::assume_new() };
+    let l = LCtx { ltab: ltab.as_mut_ptr(), lbase, lss: Ghost::assume_new() };
+    let r = collect_inplace(&c, &m, &l, roots.as_mut_ptr(), roots.len(), tused.as_mut_ptr(), Ghost::assume_new(), Ghost::assume_new(),
+                            Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+                            Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
+    let Some((tn, _, _)) = r else { return Err("the collection did not start".into()) };
+    st.pages_before += nf;
+    st.pages_after += tn;
+    if tn != after.pages.len() { return Err(format!("{} pages, C++ {}", tn, after.pages.len())); }
+    for (i, (rv, cv)) in roots.iter().zip(after.roots.iter()).enumerate() {
+        if from_arena(*rv) != *cv { return Err(format!("root {}: {:#x}, C++ {:#x}", i, from_arena(*rv), cv)); }
+    }
+    let rword = |a: usize| arena.read(a);
+    let aword = |a: usize| after.word(a).unwrap();
+    for k in 0..tn {
+        let ap = &after.pages[k];
+        if ap.start != starts[k] { return Err(format!("page {} at {:#x}, C++ {:#x}", k, starts[k], ap.start)); }
+        let top = tused[k];
+        if k + 1 == tn && top != ap.used / W { return Err(format!("page {}: top {}, C++ {}", k, top, ap.used / W)); }
+        if ap.words[top] != 0 { return Err(format!("page {}: no C++ sentinel at the top {}", k, top)); }
+        let mut off = 0;
+        while off < top {
+            let ra = base + k * bytes + off * W;
+            let ca = ap.start + off * W;
+            let hd = rword(ra);
+            if hd != aword(ca) { return Err(format!("page {} offset {}: header {:#x}, C++ {:#x}", k, off, hd, aword(ca))); }
+            if hd == usize::MAX - 107 { off += 1; continue; }
+            let (size, lo, hi) = layout(&rword, &cb, before.sw, ra);
+            st.objects += 1;
+            st.words += size;
+            for t in 1..size {
+                let (x, y) = (rword(ra + t * W), aword(ca + t * W));
+                let x = if t >= lo && t < hi { from_arena(x) } else { x };
+                if x != y { return Err(format!("page {} offset {} word {}: {:#x}, C++ {:#x}", k, off, t, x, y)); }
+            }
+            off += size;
+        }
+    }
+    st.pairs += 1;
+    Ok(())
+}
+
+#[test]
+fn differential_inplace() {
+    let Ok(dir) = std::env::var("TOIT_GC_DIFF_IP") else {
+        eprintln!("TOIT_GC_DIFF_IP not set: no in-place differential test");
+        return;
+    };
+    let mut files = vec![];
+    dumps(Path::new(&dir), &mut files);
+    files.sort();
+    let mut st = IpStats::default();
+    let mut failures = vec![];
+    for f in &files {
+        let a = PathBuf::from(f.to_string_lossy().replace("-before.bin", "-after.bin"));
+        let Some(before) = read_dump(f) else { continue };
+        let Some(after) = read_dump(&a) else { continue };
+        if before.pages.is_empty() { continue; }
+        if let Err(e) = diff_ip(&before, &after, &mut st) {
+            failures.push(format!("{}: {}", f.display(), e));
+        }
+    }
+    eprintln!("differential in place: {:?}", st);
+    for f in failures.iter().take(10) { eprintln!("MISMATCH {}", f); }
+    assert!(failures.is_empty(), "{} mismatches", failures.len());
+}

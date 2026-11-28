@@ -506,7 +506,9 @@ class SandboxInPlaceCollector : public RootCallback, public LivenessOracle {
   void do_roots(Object** roots, word length) override {
     for (word i = 0; i < length; i++) mark(roots[i]);
   }
-  bool shrink_stacks() const override { return true; }
+  // Stacks are shrunk after the slide, at their places (as the proved
+  // collector does): the places do not depend on it.
+  bool shrink_stacks() const override { return false; }
   bool skip_marking(HeapObject* object) const override {
     if (!object->has_active_finalizer()) return false;
     if (!is_instance(object)) return false;
@@ -616,6 +618,7 @@ class SandboxInPlaceCollector : public RootCallback, public LivenessOracle {
   void update();
   void slide();
   void verify_and_poison();
+  void shrink_moved_stacks();
 };
 
 void SandboxInPlaceCollector::set_up() {
@@ -627,19 +630,22 @@ void SandboxInPlaceCollector::set_up() {
   pages_ = static_cast<Page*>(malloc(page_count_ * sizeof(Page)));
   ranges_ = static_cast<uword*>(malloc(2 * page_count_ * sizeof(uword)));
   if (pages_ == null || ranges_ == null) FATAL("sandbox in-place GC: no memory for the page table");
+  // The pages in address order: the order the objects are compacted into
+  // (as the proved collector, whose page table is sorted).
   word i = 0;
   for (auto chunk : space_->chunk_list_) {
-    pages_[i].chunk = chunk;
-    pages_[i].new_top = chunk->start();
     GcMetadata::clear_mark_bits_for_chunk(chunk);
     word j = i;
     while (j > 0 && ranges_[2 * (j - 1)] > chunk->start()) {
       ranges_[2 * j] = ranges_[2 * (j - 1)];
       ranges_[2 * j + 1] = ranges_[2 * (j - 1) + 1];
+      pages_[j] = pages_[j - 1];
       j--;
     }
     ranges_[2 * j] = chunk->start();
     ranges_[2 * j + 1] = chunk->end();
+    pages_[j].chunk = chunk;
+    pages_[j].new_top = chunk->start();
     i++;
   }
 }
@@ -881,6 +887,29 @@ void SandboxInPlaceCollector::thread_roots() {
   roots->iterate_finalization_roots(&threader);
 }
 
+// Shrinks a stack in place (Stack::roots_do with shrink_stacks()), visiting
+// nothing.
+class StackShrinker : public RootCallback {
+ public:
+  void do_roots(Object** roots, word length) override {}
+  bool shrink_stacks() const override { return true; }
+};
+
+// After the slide: every stack shrunk at its place, the words given up
+// filled with one-word fillers (the extent stays).
+void SandboxInPlaceCollector::shrink_moved_stacks() {
+  StackShrinker shrinker;
+  for (word i = 0; i < kept_; i++) {
+    uword current = pages_[i].chunk->start();
+    while (current < pages_[i].new_top) {
+      HeapObject* object = HeapObject::from_address(current);
+      uword size = object->size(program_);
+      if (is_stack(object)) object->roots_do(program_, &shrinker);
+      current += size;
+    }
+  }
+}
+
 void SandboxInPlaceCollector::verify_and_poison() {
   if (!gc_verify_enabled()) return;
   // The rest of each kept page and every freed page get the poison word.
@@ -922,6 +951,7 @@ void SandboxInPlaceCollector::collect() {
   }
   if (GcStats::enabled()) phase_instructions_[3] = GcStats::instructions();
 
+  shrink_moved_stacks();
   for (word i = 0; i < kept_; i++) write_sentinel_at(pages_[i].new_top);
   verify_and_poison();
   uword closed = 0;
