@@ -154,7 +154,7 @@ property was neither proved nor refuted at that cap or timeout.
 | gc-sweep-chunk-uncounted/ILP32 | ok (violation) | 240 | 1.4 | 2.0 | 4 | mutant |
 | gc-sweep-chunk-no-sentinel/ILP32 | ok (violation) | 429 | 1.4 | 2.0 | 4 | mutant |
 | gc-sweep-chunk-no-sentinel/LP64 | ok (violation) | 258 | 2.7 | 3.3 | 4 | mutant |
-| gc-sweep-chunk-uncounted/LP64 | NOVERDICT | 601 | 2.7 | 3.4 | 4 | mutant; timeout after 600 s, not measured longer |
+| gc-sweep-chunk-uncounted/LP64 | ok (violation) | 1456 | 3.1 | not recorded | 4 | mutant; 2026-11-28, same options, measured outside run.sh on a loaded machine; before: timeout after 600 s |
 
 **No verdict.** These jobs still prove nothing; the results that cite
 them hold on ILP32 only, and this README and `verified/core/TRUSTED.md`
@@ -275,7 +275,7 @@ the machine:
   ILP32 407 properties, 478 s, peak 1.41 GB; LP64 402 properties, about 75 CPU-minutes, peak 3.3 GB (virtual 3.9 GB), measured outside run.sh because the machine was suspended for about 6 h during the run (its wall clock read 25346 s). Mutants (each
   must report its property violated): `gc-sweep-chunk-uncounted` leaves a
   marked line after a gap out of the count ("count exactly the marked
-  payload bytes"; ILP32 240 s, LP64 no verdict within the fast tier's 600 s, not measured longer: it is listed as known not to finish), `gc-sweep-chunk-no-sentinel`
+  payload bytes"; ILP32 240 s, LP64 1456 s with the same options, 2026-11-28: no verdict within the fast tier's 600 s before, so it is a slow-tier job), `gc-sweep-chunk-no-sentinel`
   does not repair the chunk-end sentinel ("restore the sentinel and clear
   the consumed mark table"; ILP32 429 s, LP64 258 s).
 

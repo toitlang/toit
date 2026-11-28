@@ -82,13 +82,16 @@ slow timer-dispatch/LP64                         9  1800
 known_noverdict gc-compaction-overhang/LP64 "out of time after 2 h (Bitwuzla, Boolector); see the README, No verdict"
 known_noverdict gc-metadata-layout/LP64 "out of time after 3 h (Bitwuzla), 2 h (Boolector); see the README, No verdict"
 known_noverdict free-list-selection/LP64 "out of time after 2 h, out of memory at 8-24 GB; see the README, No verdict"
-known_noverdict gc-sweep-chunk-uncounted/LP64 "the mutant gave no verdict within 600 s; not measured longer"
 # gc-sweep-chunk with fill_unmarked_words by contract and Boolector
 # (2026-11-24), and its mutants (README, "Restructured").
 slow gc-sweep-chunk/ILP32                        3  1920
 # LP64: about 75 CPU-minutes, 3.9 GB virtual (measured outside run.sh).
 slow gc-sweep-chunk/LP64                         6  18000
 slow gc-sweep-chunk-uncounted/ILP32              3  1800
+# LP64: the expected violation in 1456 s with Boolector, peak 3.14 GB resident
+# (2026-11-28, measured outside run.sh on a loaded machine; before: no
+# verdict within the fast tier's 600 s).
+slow gc-sweep-chunk-uncounted/LP64               5  5900
 slow gc-sweep-chunk-no-sentinel/ILP32            3  1800
 slow gc-sweep-chunk-no-sentinel/LP64             5  1800
 # The native image layout check (wave 12, ../harness/install_image_checks.cc
