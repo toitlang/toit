@@ -422,4 +422,343 @@ pub fn zap_ip(c: &Ctx, m: &MCtx, t: &Tos, s: usize, off: usize, Ghost(stk): Ghos
     }
     (zapped, Ghost(hcur))
 }
+
+/// `zapped_arr` is reflexive for arrays.
+pub proof fn lemma_zapped_refl(c: Ctx, h: H, o: AObj)
+    requires htag(hdr(o)) == ARRAY_TAG,
+    ensures zapped_arr(c, h, o, o),
+{
+}
+
+/// The weak pass's state relative to the hidden heap: every object
+/// unchanged, a hidden map restored or reset, or an array of a hidden map's
+/// backing list zapped.
+pub open spec fn wstate(c: Ctx, hs: H, hc: H, nodes2: Seq<Node>, ncb: int) -> bool {
+    &&& same_cids(hs, hc)
+    &&& forall|x: int| 0 <= x < hs.objs.len() ==> #[trigger] wchanged(c, hs, hc, nodes2, ncb, x)
+}
+
+/// The dead values of the backing array of the map whose backing field
+/// holds `bk` (the word `bkw`; node `m0` hides it): if `bk` is a from-space
+/// list whose array field holds a from-space array, that array is zapped
+/// (`zap_ip`). Returns whether a value was nulled.
+pub fn weak_backing(c: &Ctx, m: &MCtx, t: &Tos, bkw: usize, Ghost(stk): Ghost<Seq<usize>>, Ghost(sp): Ghost<int>,
+                    Ghost(hs): Ghost<H>, Ghost(hc): Ghost<H>, Ghost(nodes2): Ghost<Seq<Node>>, Ghost(ncb): Ghost<int>, Ghost(m0): Ghost<int>,
+                    Ghost(mk): Ghost<Mk>,
+                    Ghost(rptr): Ghost<*mut usize>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(rvp): Ghost<Seq<AVal>>,
+                    Tracked(st): Tracked<&mut St>, Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
+                    Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>) -> (r: (bool, Ghost<H>))
+    requires
+        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, hc), heap_ok(*c, hs),
+        nocopy(*c, hc, *old(st), *t, rvp), roots_ok(*c, hc, *old(st), rptr, rv, 0),
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), *mb == mk.mb,
+        mk_inv(*c, *m, hc, mk, rvp, stk, sp), forall|j: int| #[trigger] marked(mk, j) ==> mk.black.contains(j),
+        wstate(*c, hs, hc, nodes2, ncb), c.map_cid != c.list_cid,
+        0 <= m0 < ncb, nodes2[m0].hid, bkw == enc(hc.addr, nodes2[m0].bk), slot_ok(*c, hc.objs.len() as int, nodes2[m0].bk),
+        forall|m2: int| 0 <= m2 < ncb && (#[trigger] nodes2[m2]).hid ==> nodes2[m2].key is Ref && from(hs, nodes2[m2].key->Ref_0)
+            && hcid(hdr(obj(hs, nodes2[m2].key->Ref_0))) == c.map_cid && htag(hdr(obj(hs, nodes2[m2].key->Ref_0))) == INSTANCE_TAG,
+    ensures ({
+        let h2 = r.1@;
+        &&& heap_ok(*c, h2) && nocopy(*c, h2, *final(st), *t, rvp) && roots_ok(*c, h2, *final(st), rptr, rv, 0)
+        &&& mk_inv(*c, *m, h2, mk, rvp, stk, sp)
+        &&& wstate(*c, hs, h2, nodes2, ncb) && same_cids(hc, h2)
+        &&& forall|y: int| #![trigger obj(h2, y)] 0 <= y < hc.objs.len() && obj(h2, y) != obj(hc, y) ==>
+                htag(hdr(obj(hc, y))) == ARRAY_TAG
+    }),
+{
+    let ghost n = hc.objs.len() as int;
+    let ghost bk = nodes2[m0].bk;
+    proof { lemma_nocopy_from(*c, hc, *st, *t, rvp); }
+    let (isl, lpi, ls, loff) = locate(c, bkw, Ghost(hc), Ghost(bk), Tracked(ro));
+    if !isl {
+        return (false, Ghost(hc));
+    }
+    let ghost l = bk->Ref_0;
+    proof {
+        lemma_from_obj(*c, hc, l);
+        assert(obj(hc, l).words[0] is Raw);
+        lemma_raw_at(*c, hc, st.fp, l);
+        assert(fs(*c, lpi as int) + pbytes(*c) < usize::MAX);
+    }
+    let lhd = oword(c, ls, loff, 0, Ghost(hc), Ghost(l), Tracked(&st.fp));
+    let lpage = c.base.with_addr(ls);
+    proof { assert(lpage == fptr(*c, lpi as int)); }
+    let (lsz, llo, lhi) = obj_layout(c, lpage, loff, Ghost(lpi as int), Tracked(&st.fp), Ghost(obj(hc, l)), Ghost(c.pw as int), Tracked(&ro.ctp));
+    if !((lhd >> 1) & 15 == INSTANCE_TAG && (lhd >> 6) == c.list_cid && llo == 1 && lhi >= 2) {
+        return (false, Ghost(hc));
+    }
+    // The list is not a hidden map (its class is the list class), nor an
+    // array: it is as in the hidden heap.
+    proof {
+        assert(lhd == hdr(obj(hc, l)));
+        assert(wchanged(*c, hs, hc, nodes2, ncb, l));
+        assert(hcid(hdr(obj(hc, l))) == hcid(hdr(obj(hs, l))) && htag(hdr(obj(hc, l))) == htag(hdr(obj(hs, l))));
+        if obj(hc, l) != obj(hs, l) {
+            if exists|m2: int| 0 <= m2 < ncb && (#[trigger] nodes2[m2]).hid && nodes2[m2].key == AVal::Ref(l) {
+                let m2 = choose|m2: int| 0 <= m2 < ncb && (#[trigger] nodes2[m2]).hid && nodes2[m2].key == AVal::Ref(l);
+                assert(hcid(hdr(obj(hs, l))) == c.map_cid);
+            } else {
+                assert(zapped_arr(*c, hs, obj(hs, l), obj(hc, l)));
+            }
+        }
+        assert(obj(hc, l) == obj(hs, l));
+        assert(lay(obj(hc, l)).lo == 1 && lay(obj(hc, l)).hi >= 2);
+        assert(slots_ok(*c, hc, l));
+        assert(slot_ok(*c, n, obj(hc, l).words[1]));
+    }
+    let aw = oword(c, ls, loff, 1, Ghost(hc), Ghost(l), Tracked(&st.fp));
+    let ghost av = obj(hc, l).words[1];
+    let (isa, api, as_, aoff) = locate(c, aw, Ghost(hc), Ghost(av), Tracked(ro));
+    if !isa {
+        return (false, Ghost(hc));
+    }
+    let ghost a = av->Ref_0;
+    proof {
+        lemma_from_obj(*c, hc, a);
+        assert(obj(hc, a).words[0] is Raw);
+    }
+    let ahd = oword(c, as_, aoff, 0, Ghost(hc), Ghost(a), Tracked(&st.fp));
+    if (ahd >> 1) & 15 != ARRAY_TAG {
+        return (false, Ghost(hc));
+    }
+    proof {
+        assert(ahd == hdr(obj(hc, a)));
+        assert(backing(*c, hs, bk, a));
+        assert(wchanged(*c, hs, hc, nodes2, ncb, a));
+        assert(htag(hdr(obj(hs, a))) == ARRAY_TAG);
+        if obj(hc, a) == obj(hs, a) {
+            lemma_zapped_refl(*c, hs, obj(hs, a));
+        } else if exists|m2: int| 0 <= m2 < ncb && (#[trigger] nodes2[m2]).hid && nodes2[m2].key == AVal::Ref(a)
+            && (obj(hc, a) == unhide(obj(hs, a), nodes2[m2].ix, nodes2[m2].bk) || obj(hc, a) == killed(obj(hs, a), c.nullid@, true)) {
+            let m2 = choose|m2: int| 0 <= m2 < ncb && (#[trigger] nodes2[m2]).hid && nodes2[m2].key == AVal::Ref(a);
+            assert(hcid(hdr(obj(hs, a))) == c.map_cid);
+            assert(htag(hdr(obj(hs, a))) == INSTANCE_TAG);
+        }
+        assert(zapped_arr(*c, hs, obj(hs, a), obj(hc, a)));
+    }
+    let (z, h2r) = zap_ip(c, m, t, as_, aoff, Ghost(stk), Ghost(sp), Ghost(hs), Ghost(hc), Ghost(a), Ghost(mk), Ghost(rptr), Ghost(rv), Ghost(rvp),
+                          Tracked(st), Tracked(ro), Tracked(mtp), Tracked(mb));
+    let ghost h2 = h2r@;
+    proof {
+        assert forall|x: int| 0 <= x < hs.objs.len() implies #[trigger] wchanged(*c, hs, h2, nodes2, ncb, x) by {
+            if x == a {
+                assert(from(hs, a) && zapped_arr(*c, hs, obj(hs, a), obj(h2, a)) && nodes2[m0].hid && backing(*c, hs, nodes2[m0].bk, a));
+            } else {
+                assert(obj(h2, x) == obj(hc, x));
+                assert(wchanged(*c, hs, hc, nodes2, ncb, x));
+            }
+        }
+    }
+    (z, h2r)
+}
+
+/// The marking state between the passes: the stack empty, no overflow,
+/// every marked object black.
+pub open spec fn mquiet(c: Ctx, m: MCtx, h: H, mk: Mk, rvp: Seq<AVal>, stk: Seq<usize>, sp: int, ovf: bool) -> bool {
+    &&& mk_inv(c, m, h, mk, rvp, stk, sp)
+    &&& sp == 0 && !ovf
+    &&& forall|j: int| #[trigger] marked(mk, j) ==> mk.black.contains(j)
+}
+
+/// A marked weak map gets its hidden fields back (`ix`, `bk`: the words
+/// `ixw`, `bkw`), they are marked as its slots 3 and 4, and the marking is
+/// drained.
+pub fn restore_ip(c: &Ctx, m: &MCtx, t: &Tos, s: usize, off: usize, ixw: usize, bkw: usize,
+                  stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
+                  Ghost(hc): Ghost<H>, Ghost(k): Ghost<int>, Ghost(ix): Ghost<AVal>, Ghost(bk): Ghost<AVal>,
+                  Ghost(rptr): Ghost<*mut usize>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(rvp): Ghost<Seq<AVal>>,
+                  Tracked(st): Tracked<&mut St>, Tracked(mk): Tracked<&mut Mk>, Tracked(ro): Tracked<&Ro>,
+                  Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>) -> (r: Ghost<H>)
+    requires
+        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, hc),
+        nocopy(*c, hc, *old(st), *t, rvp), roots_ok(*c, hc, *old(st), rptr, rv, 0),
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+        mquiet(*c, *m, hc, *old(mk), rvp, old(stk)@, *old(sp) as int, *old(ovf)),
+        from(hc, k), marked(*old(mk), k), s == fs(*c, fpg(hc, k)), off == foff(hc, k),
+        lay(obj(hc, k)).lo == 1, lay(obj(hc, k)).hi >= 5,
+        obj(hc, k).words[3] == AVal::Raw(0), obj(hc, k).words[4] == AVal::Raw(0),
+        ixw == enc(hc.addr, ix), bkw == enc(hc.addr, bk),
+        slot_ok(*c, hc.objs.len() as int, ix), slot_ok(*c, hc.objs.len() as int, bk),
+    ensures ({
+        let h2 = r@;
+        &&& h2 == with_obj(hc, k, unhide(obj(hc, k), ix, bk))
+        &&& heap_ok(*c, h2) && nocopy(*c, h2, *final(st), *t, rvp) && roots_ok(*c, h2, *final(st), rptr, rv, 0)
+        &&& mquiet(*c, *m, h2, *final(mk), rvp, final(stk)@, *final(sp) as int, *final(ovf))
+        &&& mgrow(*old(mk), *final(mk))
+        &&& ix is Ref && from(h2, ix->Ref_0) ==> marked(*final(mk), ix->Ref_0)
+        &&& bk is Ref && from(h2, bk->Ref_0) ==> marked(*final(mk), bk->Ref_0)
+    }),
+{
+    let ghost o = obj(hc, k);
+    let ghost o2 = unhide(o, ix, bk);
+    let ghost n = hc.objs.len() as int;
+    let ghost s0 = *st;
+    let ghost mk0 = *mk;
+    proof {
+        lemma_nocopy_from(*c, hc, *st, *t, rvp);
+        lemma_from_obj(*c, hc, k);
+        lemma_w();
+        assert(fs(*c, fpg(hc, k)) + pbytes(*c) < usize::MAX);
+        assert(fkey(hc, k, 3) == (fpg(hc, k), off + 3));
+        assert(fkey(hc, k, 4) == (fpg(hc, k), off + 4));
+        assert(wperm_ok(st.fp, (fpg(hc, k), off + 3), fptr(*c, fpg(hc, k)), off + 3));
+        assert(wperm_ok(st.fp, (fpg(hc, k), off + 4), fptr(*c, fpg(hc, k)), off + 4));
+        assert((off + 4) * W <= c.pw * W) by (nonlinear_arith) requires off + 4 <= c.pw, W > 0;
+        assert((off + 3) * W <= c.pw * W) by (nonlinear_arith) requires off + 3 <= c.pw, W > 0;
+    }
+    let page = c.base.with_addr(s);
+    proof { assert(page == fptr(*c, fpg(hc, k))); }
+    wr(page, off + 3, ixw, Ghost((fpg(hc, k), off + 3)), Tracked(&mut st.fp));
+    proof { assert(wperm_ok(st.fp, (fpg(hc, k), off + 4), fptr(*c, fpg(hc, k)), off + 4)); }
+    wr(page, off + 4, bkw, Ghost((fpg(hc, k), off + 4)), Tracked(&mut st.fp));
+    let ghost h2 = with_obj(hc, k, o2);
+    proof {
+        let s2 = *st;
+        assert(lay(o2) == lay(o));
+        assert(o2.words[0] == o.words[0]);
+        assert(cls_ok(*c, o));
+        assert(same_shape(*c, n, o, o2)) by {
+            assert(obj_ok(o));
+            assert forall|kk: int| lay(o2).lo <= kk < lay(o2).hi implies #[trigger] slot_ok(*c, n, o2.words[kk]) by {
+                if kk != 3 && kk != 4 { assert(slots_ok(*c, hc, k)); assert(slot_ok(*c, n, o.words[kk])); }
+            }
+            assert forall|kk: int| 0 <= kk < lay(o2).size && !(lay(o2).lo <= kk < lay(o2).hi) implies #[trigger] o2.words[kk] is Raw by {
+                assert(o.words[kk] is Raw);
+            }
+        }
+        assert forall|i: int, kk: int| 0 <= i < c.nf && 0 <= kk < c.pw implies #[trigger] wperm_ok(s2.fp, (i, kk), fptr(*c, i), kk) by {
+            assert(wperm_ok(s0.fp, (i, kk), fptr(*c, i), kk));
+        }
+        assert forall|q: (int, int)| !(q.0 == fpg(hc, k) && foff(hc, k) <= q.1 < foff(hc, k) + size(hc, k)) implies
+            #[trigger] s2.fp[q] == s0.fp[q] by {}
+        assert forall|kk: int| 0 <= kk < size(hc, k) implies (#[trigger] s2.fp[fkey(hc, k, kk)]).is_init()
+            && s2.fp[fkey(hc, k, kk)].value() == wval(o2, hc.addr, kk) by {
+            assert(fkey(hc, k, kk) == (fpg(hc, k), off + kk));
+            if kk != 3 && kk != 4 { assert(s0.fp[fkey(hc, k, kk)].is_init()); }
+        }
+        lemma_nocopy_from(*c, hc, s0, *t, rvp);
+        lemma_modify(*c, hc, s0, s2, *t, 0, 0, rv, rvp, rptr, 0, k, o2);
+        assert forall|y: int| #![trigger obj(h2, y)] 0 <= y < n && y != k implies obj(h2, y) == obj(hc, y) by {}
+        assert forall|ss: int| 0 <= ss < o.words.len() && ss != 3 && ss != 4 implies #[trigger] o2.words[ss] == o.words[ss] by {}
+        assert(!mk.sid.contains(k)) by { if mk.sid.contains(k) { let q = choose|q: int| 0 <= q < mk.sid.len() && mk.sid[q] == k; } }
+        lemma_mk_restore(*c, *m, hc, h2, mk0, rvp, stk@, *sp as int, k);
+        mk.black = mk0.black.remove(k);
+        let mk1 = *mk;
+        assert(pend_ok(h2, mk1, *ovf, c.nf as int, 0, k)) by {
+            assert forall|jj: int| #[trigger] marked(mk1, jj) && !mk1.black.contains(jj) && jj != k implies
+                mk1.sid.contains(jj) || *ovf || after(h2, jj, c.nf as int, 0) by {
+                assert(marked(mk0, jj) && mk0.black.contains(jj));
+            }
+        }
+        assert(mk1.order[mk1.pos[k]] == k);
+        assert(obj(h2, k) == o2);
+        assert(is_ref(o2, 3) && is_ref(o2, 4));
+        lemma_nocopy_from(*c, h2, *st, *t, rvp);
+    }
+    let ghost mk1 = *mk;
+    mark_val(c, m, ixw, stk, sp, ovf, Ghost(h2), Ghost(ix), Ghost((mk1.pos[k], 3int)), Ghost(rvp),
+             Ghost(c.nf as int), Ghost(0), Ghost(k), Tracked(mk), Tracked(ro), Tracked(mtp));
+    let ghost mk2 = *mk;
+    proof { assert(mk2.order[mk2.pos[k]] == k); assert(marked(mk1, k)); }
+    mark_val(c, m, bkw, stk, sp, ovf, Ghost(h2), Ghost(bk), Ghost((mk2.pos[k], 4int)), Ghost(rvp),
+             Ghost(c.nf as int), Ghost(0), Ghost(k), Tracked(mk), Tracked(ro), Tracked(mtp));
+    proof {
+        let mk3 = *mk;
+        lemma_mgrow_trans(mk1, mk2, mk3);
+        assert(marked(mk3, k));
+        if ix is Ref && from(h2, ix->Ref_0) { assert(marked(mk2, ix->Ref_0)); }
+        // k is black again: its slots 3 and 4 are marked now, the others were.
+        mk.black = mk3.black.insert(k);
+        let mk4 = *mk;
+        assert(black_ok(h2, mk4)) by {
+            assert forall|jj: int| #[trigger] mk4.black.contains(jj) implies marked(mk4, jj) by {
+                if jj != k { assert(mk3.black.contains(jj)); }
+            }
+            assert forall|jj: int, ss: int| mk4.black.contains(jj) && is_ref(obj(h2, jj), ss) && #[trigger] obj(h2, jj).words[ss] is Ref
+                && from(h2, obj(h2, jj).words[ss]->Ref_0) implies marked(mk4, obj(h2, jj).words[ss]->Ref_0) by {
+                if jj == k {
+                    if ss != 3 && ss != 4 {
+                        assert(o2.words[ss] == o.words[ss]);
+                        assert(mk0.black.contains(k));
+                        assert(obj(hc, k).words[ss] is Ref);
+                        assert(from(hc, obj(hc, k).words[ss]->Ref_0));
+                        assert(marked(mk0, obj(hc, k).words[ss]->Ref_0));
+                        assert(marked(mk1, obj(hc, k).words[ss]->Ref_0));
+                    } else if ss == 3 {
+                        assert(marked(mk2, ix->Ref_0));
+                    }
+                } else {
+                    assert(mk3.black.contains(jj));
+                }
+            }
+        }
+        assert(stack_ok(h2, mk4, stk@, *sp as int)) by {
+            assert forall|q: int| 0 <= q < *sp implies marked(mk4, #[trigger] mk4.sid[q]) && !mk4.black.contains(mk4.sid[q])
+                && stk@[q] == h2.addr[mk4.sid[q]] by {
+                assert(mk4.sid[q] != k) by {
+                    // Only objects newly marked were pushed; k was marked before.
+                    assert(mk0.sid.len() == 0);
+                    assert(marked(mk3, mk3.sid[q]) && !mk3.black.contains(mk3.sid[q]));
+                    if mk3.sid[q] == k {
+                        assert(q < mk3.sid.len());
+                        if q < mk2.sid.len() {
+                            assert(mk2.sid[q] == k);
+                            assert(mk1.sid.len() == 0);
+                            assert(!marked(mk1, mk2.sid[mk2.sid.len() - 1]));
+                        } else {
+                            assert(!marked(mk2, mk3.sid[mk3.sid.len() - 1]));
+                        }
+                    }
+                }
+            }
+        }
+        assert(mpar_ok(h2, mk4, rvp)) by {
+            assert forall|kk: int| 0 <= kk < mk4.order.len() implies #[trigger] mparent_ok(h2, mk4, rvp, kk) by {
+                assert(mparent_ok(h2, mk3, rvp, kk));
+            }
+        }
+        assert(mbk_ok(h2, mk4)) by {
+            assert forall|jj: int| #[trigger] marked(mk4, jj) implies 0 <= mk4.pos[jj] < mk4.order.len() && mk4.order[mk4.pos[jj]] == jj by {
+                assert(marked(mk3, jj));
+            }
+            assert forall|kk: int| 0 <= kk < mk4.order.len() implies from(h2, #[trigger] mk4.order[kk]) && mk4.pos.contains_key(mk4.order[kk])
+                && mk4.pos[mk4.order[kk]] == kk by {
+                assert(mk3.order[kk] == mk4.order[kk]);
+            }
+        }
+        assert(bits_ok(*c, *m, h2, mk4));
+        assert(pend_ok(h2, mk4, *ovf, c.nf as int, 0, -1)) by {
+            assert forall|jj: int| #[trigger] marked(mk4, jj) && !mk4.black.contains(jj) && jj != -1 implies
+                mk4.sid.contains(jj) || *ovf || after(h2, jj, c.nf as int, 0) by {
+                assert(jj != k);
+                assert(marked(mk3, jj) && !mk3.black.contains(jj));
+            }
+        }
+    }
+    let ghost mk4 = *mk;
+    proof {
+        lemma_mgrow_trans(mk1, mk2, *mk);
+        assert(mgrow(mk0, mk4)) by {
+            assert forall|kk: int| 0 <= kk < mk0.order.len() implies mk4.order[kk] == mk0.order[kk] && mk4.parent[kk] == mk0.parent[kk] by {
+                assert(mk1.order[kk] == mk0.order[kk]);
+            }
+            assert forall|jj: int| #[trigger] marked(mk0, jj) implies marked(mk4, jj) && mk4.pos[jj] == mk0.pos[jj] by {
+                assert(marked(mk1, jj));
+            }
+            assert(mk0.black.subset_of(mk4.black)) by {
+                assert forall|jj: int| mk0.black.contains(jj) implies mk4.black.contains(jj) by {
+                    if jj != k { assert(mk1.black.contains(jj)); }
+                }
+            }
+        }
+        lemma_nocopy_from(*c, h2, *st, *t, rvp);
+    }
+    drain_all(c, m, stk, sp, ovf, Ghost(h2), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
+    proof {
+        lemma_mgrow_trans(mk0, mk4, *mk);
+        if ix is Ref && from(h2, ix->Ref_0) { assert(marked(mk4, ix->Ref_0)); }
+        if bk is Ref && from(h2, bk->Ref_0) { assert(marked(mk4, bk->Ref_0)); }
+    }
+    Ghost(h2)
+}
 } // verus!
