@@ -20,8 +20,9 @@
 # then compares every dumped collection.
 #
 # Usage: verified/gc/difftest.sh BUILD-DIR OUT-DIR [PROGRAM [ARGS...]]
-#   BUILD-DIR: a host build (build/host, or build/host32-4k for 32-bit words
-#   with 4 kB pages). Without PROGRAM: the sandbox ctests of BUILD-DIR
+#   BUILD-DIR: a host build configured with -DTOIT_SANDBOX_GC_PROTOTYPES=ON
+#   (the C++ prototypes and the dumps are not in a default build), 64-bit
+#   or 32-bit (toolchains/host32.cmake). Without PROGRAM: the sandbox ctests of BUILD-DIR
 #   (needs its ctest configuration). With PROGRAM: that program, run by
 #   BUILD-DIR's toit.run (for example the stage-1 workloads, gcload.toit).
 #   The dumps go to OUT-DIR (a new directory per run is best: files of

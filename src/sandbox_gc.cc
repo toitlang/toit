@@ -37,6 +37,8 @@
 
 namespace toit {
 
+#ifdef TOIT_SANDBOX_COPYING_HEAP
+
 // --- Selection ---------------------------------------------------------------
 
 enum SandboxGcMode {
@@ -61,34 +63,40 @@ static SandboxGcMode sandbox_gc_mode() {
   static int mode = -1;
   if (mode < 0) {
     const char* value = getenv("TOIT_SANDBOX_GC");
-    if (value != null && strcmp(value, "copying") == 0) {
+    mode = SANDBOX_GC_GENERATIONAL;
+    if (value == null) {
+      // The generational collector.
+#ifdef TOIT_SANDBOX_GC_PROTOTYPES
+    } else if (strcmp(value, "copying") == 0) {
       mode = SANDBOX_GC_COPYING;
-    } else if (value != null && strcmp(value, "copying-all") == 0) {
+    } else if (strcmp(value, "copying-all") == 0) {
       mode = SANDBOX_GC_COPYING_ALL;
-    } else if (value != null && strcmp(value, "inplace") == 0) {
+    } else if (strcmp(value, "inplace") == 0) {
       mode = SANDBOX_GC_INPLACE;
-    } else if (value != null && strcmp(value, "inplace-all") == 0) {
+    } else if (strcmp(value, "inplace-all") == 0) {
       mode = SANDBOX_GC_INPLACE_ALL;
-    } else if (value != null && (strcmp(value, "rust-inplace") == 0 || strcmp(value, "rust-inplace-all") == 0)) {
-#ifdef TOIT_SANDBOX_RUST_GC
-      mode = strcmp(value, "rust-inplace") == 0 ? SANDBOX_GC_RUST_INPLACE : SANDBOX_GC_RUST_INPLACE_ALL;
-#else
-      fprintf(stderr, "TOIT_SANDBOX_GC=%s: this VM is built without TOIT_SANDBOX_RUST_GC;"
-                      " using the generational collector\n", value);
-      mode = SANDBOX_GC_GENERATIONAL;
 #endif
-    } else {
-      mode = SANDBOX_GC_GENERATIONAL;
+#ifdef TOIT_SANDBOX_RUST_GC
+    } else if (strcmp(value, "rust-inplace") == 0) {
+      mode = SANDBOX_GC_RUST_INPLACE;
+    } else if (strcmp(value, "rust-inplace-all") == 0) {
+      mode = SANDBOX_GC_RUST_INPLACE_ALL;
+#endif
+    } else if (strcmp(value, "generational") != 0) {
+      fprintf(stderr, "TOIT_SANDBOX_GC=%s: not a collector this VM has (CMake TOIT_SANDBOX_RUST_GC,"
+                      " TOIT_SANDBOX_GC_PROTOTYPES); using the generational collector\n", value);
     }
   }
   return static_cast<SandboxGcMode>(mode);
 #endif
 }
 
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
 static bool sandbox_inplace_gc_selected() {
   SandboxGcMode mode = sandbox_gc_mode();
   return mode == SANDBOX_GC_INPLACE || mode == SANDBOX_GC_INPLACE_ALL;
 }
+#endif
 
 #ifdef TOIT_SANDBOX_RUST_GC
 static bool sandbox_rust_gc_selected() {
@@ -113,7 +121,21 @@ bool sandbox_copying_gc_wanted(Process* process) {
   return false;
 }
 
-// --- The collector -----------------------------------------------------------
+#ifndef TOIT_FREERTOS
+// TOIT_SANDBOX_GC_VERIFY=1 (hosts): the collectors check and poison after
+// every collection.
+static bool gc_verify_enabled() {
+  static int enabled = -1;
+  if (enabled < 0) {
+    const char* value = getenv("TOIT_SANDBOX_GC_VERIFY");
+    enabled = (value != null && value[0] != '0') ? 1 : 0;
+  }
+  return enabled == 1;
+}
+#endif
+
+#ifdef TOIT_SANDBOX_GC_PROTOTYPES
+// --- The collector (C++ prototype, TOIT_SANDBOX_GC_PROTOTYPES) ---------------
 
 // One collection. The interface it needs from the runtime is what a Rust
 // port would get through its FFI: the space (its page list and allocation
@@ -392,15 +414,6 @@ class FromSpaceCheck : public RootCallback {
   const char* where_;
 };
 
-static bool gc_verify_enabled() {
-  static int enabled = -1;
-  if (enabled < 0) {
-    const char* value = getenv("TOIT_SANDBOX_GC_VERIFY");
-    enabled = (value != null && value[0] != '0') ? 1 : 0;
-  }
-  return enabled == 1;
-}
-
 void SandboxCopyingCollector::verify_and_poison() {
   if (!gc_verify_enabled()) return;
   ObjectHeap* roots = heap_->process_heap_;
@@ -466,7 +479,9 @@ void SandboxCopyingCollector::collect() {
   }
 }
 
-#ifndef TOIT_FREERTOS
+#endif  // TOIT_SANDBOX_GC_PROTOTYPES
+
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
 // --- The in-place collector (prototype, hosts only) ----------------------------
 //
 // TOIT_SANDBOX_GC=inplace (untrusted processes) or inplace-all: the heap
@@ -998,7 +1013,7 @@ void SandboxInPlaceCollector::collect() {
   space_->limit_ = last->end();
   heap_->copying_closed_used_ = closed;
 }
-#endif  // TOIT_FREERTOS
+#endif  // TOIT_SANDBOX_GC_PROTOTYPES && !TOIT_FREERTOS
 
 #ifdef TOIT_SANDBOX_RUST_GC
 // --- The proved in-place collector (verified/gc) ----------------------------
@@ -1359,7 +1374,9 @@ void TwoSpaceHeap::enable_copying_gc() {
   rust_inplace_ = sandbox_rust_gc_selected();
 #endif
 #ifndef TOIT_FREERTOS
+#ifdef TOIT_SANDBOX_GC_PROTOTYPES
   inplace_ = sandbox_inplace_gc_selected();
+#endif
   const char* budget = getenv("TOIT_SANDBOX_GC_BUDGET");
   if (budget != null && atol(budget) > 0) copying_page_budget_ = static_cast<uword>(atol(budget));
   const char* stress = getenv("TOIT_SANDBOX_GC_STRESS");
@@ -1431,13 +1448,16 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
   semi_space_.top_ = chunk->start();
   semi_space_.limit_ = chunk->end();
   write_sentinel_at(semi_space_.top_);
+#ifdef TOIT_SANDBOX_GC_PROTOTYPES
   if (stats_ != null) stats_->note_pages(this->size() / TOIT_PAGE_SIZE);
+#endif
   uword result = semi_space_.try_allocate(size);
   copying_cut_window();
   return result;
 }
 
-// --- Statistics ----------------------------------------------------------------
+#ifdef TOIT_SANDBOX_GC_PROTOTYPES
+// --- Statistics (TOIT_SANDBOX_GC_PROTOTYPES) ----------------------------------
 
 bool GcStats::enabled() {
 #ifdef TOIT_FREERTOS
@@ -1500,9 +1520,11 @@ void GcStats::record_copying(uword from_pages, uword to_pages, uword copied, uwo
   note_pages(from_pages + to_pages);
 }
 
+#endif  // TOIT_SANDBOX_GC_PROTOTYPES
+
 // --- Heap dumps for the differential test of the proved collector -----------
 
-#ifndef TOIT_FREERTOS
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
 // With TOIT_GC_DUMP=DIR, every copying collection writes the heap before it
 // (DIR/gc-OSPID-PID-N-before.bin) and after it (-after.bin), up to
 // TOIT_GC_DUMP_MAX (default 50) collections per process: the pages, the
@@ -1625,6 +1647,7 @@ void TwoSpaceHeap::dump_copying_heap(const char* phase) {
 #endif
 
 GcType TwoSpaceHeap::collect(bool try_hard) {
+#ifdef TOIT_SANDBOX_GC_PROTOTYPES
   if (stats_ == null && GcStats::enabled()) stats_ = _new GcStats();
   bool stats = stats_ != null;
   uint64 instructions = 0;
@@ -1647,13 +1670,14 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
     start_us = OS::get_monotonic_time();
     instructions = GcStats::instructions();
   }
+#endif
   GcType type;
   if (copying_) {
     malloc_failed_ = false;
     total_bytes_allocated_.fetch_add(new_space_used(), std::memory_order_relaxed);
 #ifdef TOIT_SANDBOX_RUST_GC
     if (rust_inplace_) {
-#ifndef TOIT_FREERTOS
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
       dump_copying_heap("before");
 #endif
       SandboxRustCollector collector(this);
@@ -1667,13 +1691,14 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
         rust_gc_last_kept.store(static_cast<uint32>(collector.pages_after()), std::memory_order_relaxed);
         atomic_max(&rust_gc_max_kept, static_cast<uint32>(collector.pages_after()));
       }
-#ifndef TOIT_FREERTOS
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
       dump_copying_heap("after");
       if (getenv("TOIT_GC_DUMP") != null) copying_dump_count_++;
 #endif
       copying_pages_since_gc_ = 0;
       copying_cut_window();
       total_bytes_allocated_.fetch_sub(new_space_used(), std::memory_order_relaxed);
+#ifdef TOIT_SANDBOX_GC_PROTOTYPES
       if (stats && !collector.skipped()) {
         stats_->record_inplace(collector.pages_before(), collector.pages_after(), collector.live_bytes(), 0, 0, 0);
         if (Flags::tracegc) {
@@ -1682,11 +1707,12 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
                  static_cast<size_t>(collector.live_bytes()));
         }
       }
+#endif
       type = FULL_GC;
       goto done;
     }
 #endif
-#ifndef TOIT_FREERTOS
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
     dump_copying_heap("before");
     if (inplace_) {
       SandboxInPlaceCollector collector(this);
@@ -1715,6 +1741,7 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
       goto done;
     }
 #endif
+#ifdef TOIT_SANDBOX_GC_PROTOTYPES
     SandboxCopyingCollector collector(this);
     collector.collect();
 #ifndef TOIT_FREERTOS
@@ -1737,16 +1764,24 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
       }
     }
     type = FULL_GC;
+#else
+    // A copying-mode heap always has its sandbox collector (sandbox_gc_mode
+    // selects only the ones this VM has).
+    UNREACHABLE();
+#endif
   } else {
     type = collect_new_space(try_hard);
+#ifdef TOIT_SANDBOX_GC_PROTOTYPES
     if (stats) {
       // The scavenge used the spare chunk (one page) next to from-space.
       stats_->note_pages(size() / TOIT_PAGE_SIZE + 1);
     }
+#endif
   }
-#if !defined(TOIT_FREERTOS) || defined(TOIT_SANDBOX_RUST_GC)
+#if defined(TOIT_SANDBOX_RUST_GC) || (defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS))
 done:
 #endif
+#ifdef TOIT_SANDBOX_GC_PROTOTYPES
   if (stats) {
     uint64 spent = GcStats::instructions() - instructions;
     uint64 us = OS::get_monotonic_time() - start_us;
@@ -1756,9 +1791,11 @@ done:
     stats_->gc_us += us;
     if (us > stats_->max_gc_us) stats_->max_gc_us = us;
   }
+#endif
   return type;
 }
 
+#ifdef TOIT_SANDBOX_GC_PROTOTYPES
 void GcStats::print(TwoSpaceHeap* heap) {
   if (!enabled() || pid < 0) return;
   printf("GCSTATS pid=%d untrusted=%d mode=%s collections=%zu scavenges=%zu full=%zu compacting=%zu copying=%zu"
@@ -1792,5 +1829,8 @@ void GcStats::print(TwoSpaceHeap* heap) {
          static_cast<unsigned long long>(line_loss_bytes), static_cast<size_t>(max_line_loss_bytes));
   fflush(stdout);
 }
+#endif  // TOIT_SANDBOX_GC_PROTOTYPES
+
+#endif  // TOIT_SANDBOX_COPYING_HEAP
 
 }  // namespace toit

@@ -53,7 +53,7 @@ Instance* ObjectHeap::allocate_instance(Smi* class_id) {
 
 Array* ObjectHeap::allocate_array(word length, Object* filler) {
   if (length < 0 || length > Array::max_length_in_process()) return null;
-  HeapObject* result = _allocate_raw(Array::allocation_size(length));
+  HeapObject* result = allocate_raw(Array::allocation_size(length));
   if (result == null) {
     return null;  // Allocation failure.
   }
@@ -66,7 +66,7 @@ Array* ObjectHeap::allocate_array(word length, Object* filler) {
 ByteArray* ObjectHeap::allocate_internal_byte_array(word length) {
   // Byte array should fit within one heap block.
   if (length < 0 || length > ByteArray::max_internal_size_in_process()) return null;
-  ByteArray* result = unvoid_cast<ByteArray*>(_allocate_raw(ByteArray::internal_allocation_size(length)));
+  ByteArray* result = unvoid_cast<ByteArray*>(allocate_raw(ByteArray::internal_allocation_size(length)));
   if (result == null) return null;  // Allocation failure.
   // Initialize object.
   result->_set_header(program_, program_->byte_array_class_id());
@@ -75,7 +75,7 @@ ByteArray* ObjectHeap::allocate_internal_byte_array(word length) {
 }
 
 Double* ObjectHeap::allocate_double(double value) {
-  HeapObject* result = _allocate_raw(Double::allocation_size());
+  HeapObject* result = allocate_raw(Double::allocation_size());
   if (result == null) return null;  // Allocation failure.
   // Initialize object.
   result->_set_header(program_, program_->double_class_id());
@@ -84,7 +84,7 @@ Double* ObjectHeap::allocate_double(double value) {
 }
 
 LargeInteger* ObjectHeap::allocate_large_integer(int64 value) {
-  HeapObject* result = _allocate_raw(LargeInteger::allocation_size());
+  HeapObject* result = allocate_raw(LargeInteger::allocation_size());
   if (result == null) return null;  // Allocation failure.
   // Initialize object.
   result->_set_header(program_, program_->large_integer_class_id());
@@ -95,7 +95,7 @@ LargeInteger* ObjectHeap::allocate_large_integer(int64 value) {
 String* ObjectHeap::allocate_internal_string(word length) {
   ASSERT(length >= 0);
   ASSERT(length <= String::max_internal_size_in_process());
-  HeapObject* result = _allocate_raw(String::internal_allocation_size(length));
+  HeapObject* result = allocate_raw(String::internal_allocation_size(length));
   if (result == null) return null;
   // Initialize object.
   Smi* string_id = program()->string_class_id();
@@ -146,8 +146,10 @@ ObjectHeap::ObjectHeap(Program* program, Process* owner, Chunk* initial_chunk, O
     , global_variables_(global_variables)
     , mutex_(mutex) {
   if (!initial_chunk) return;
-  // Opt-in (src/sandbox_gc.h): a sandboxed process may use the copying collector.
+#ifdef TOIT_SANDBOX_COPYING_HEAP
+  // Opt-in (src/sandbox_gc.h): a sandboxed process may use a sandbox collector.
   if (owner != null && sandbox_copying_gc_wanted(owner)) two_space_heap_.enable_copying_gc();
+#endif
   task_ = allocate_task();
   ASSERT(task_);  // ProcessGroup::create checked both objects fit on the initial page.
   // Currently the heap is empty and it has one block allocated for objects.
@@ -231,7 +233,7 @@ void ObjectHeap::unregister_external_allocation(word size) {
 }
 
 ByteArray* ObjectHeap::allocate_external_byte_array(word length, uint8* memory, bool dispose, bool clear_content) {
-  ByteArray* result = unvoid_cast<ByteArray*>(_allocate_raw(ByteArray::external_allocation_size()));
+  ByteArray* result = unvoid_cast<ByteArray*>(allocate_raw(ByteArray::external_allocation_size()));
   if (result == null) return null;  // Allocation failure.
   // Initialize object.
   result->_set_header(program_, program_->byte_array_class_id());
@@ -250,7 +252,7 @@ ByteArray* ObjectHeap::allocate_external_byte_array(word length, uint8* memory, 
 }
 
 String* ObjectHeap::allocate_external_string(word length, uint8* memory, bool dispose) {
-  String* result = unvoid_cast<String*>(_allocate_raw(String::external_allocation_size()));
+  String* result = unvoid_cast<String*>(allocate_raw(String::external_allocation_size()));
   if (result == null) return null;  // Allocation failure.
   // Initialize object.
   result->_set_header(program(), program()->string_class_id());
@@ -295,7 +297,7 @@ Task* ObjectHeap::allocate_task() {
 
 Stack* ObjectHeap::allocate_stack(word length) {
   word size = Stack::allocation_size(length);
-  Stack* result = unvoid_cast<Stack*>(_allocate_raw(size));
+  Stack* result = unvoid_cast<Stack*>(allocate_raw(size));
   if (result == null) return null;  // Allocation failure.
   // Initialize object.
   result->_set_header(program(), program()->stack_class_id());
@@ -340,7 +342,11 @@ void ObjectHeap::record_gc(GcType type) {
 
 GcType ObjectHeap::gc(bool try_hard) {
   Locker locker(mutex_);
+#ifdef TOIT_SANDBOX_COPYING_HEAP
   GcType type = two_space_heap_.collect(try_hard);
+#else
+  GcType type = two_space_heap_.collect_new_space(try_hard);
+#endif
   record_gc(type);
   advance_v2_epoch();
   if (type != NEW_SPACE_GC) {
@@ -387,7 +393,7 @@ void ObjectHeap::process_registered_finalizers_helper(FinalizerNodeFifo* list, R
   });
 }
 
-#ifndef TOIT_FREERTOS
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
 void ObjectHeap::dump_finalizer_nodes(void* context, void (*f)(void* context, int list, int kind, void* node, Object* key, Object* lambda)) {
   for (auto node : registered_callback_finalizers_) {
     auto callable = static_cast<CallableFinalizerNode*>(node);

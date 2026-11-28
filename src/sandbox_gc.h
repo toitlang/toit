@@ -37,6 +37,13 @@
 // a VM built with TOIT_SANDBOX_RUST_GC (CMake, default off); on devices
 // Kconfig TOIT_SANDBOX_RUST_GC selects it for every untrusted process.
 //
+// Build options: the copying and in-place prototypes, the heap dumps and the
+// statistics are compiled only with the host CMake option
+// TOIT_SANDBOX_GC_PROTOTYPES (default off); the copying-mode heap
+// (TOIT_SANDBOX_COPYING_HEAP) with it or with TOIT_SANDBOX_RUST_GC. A default
+// build has none of this: its generational collector is the code the C++
+// proofs (verified/cxx) check, text for text.
+//
 // Statistics: TOIT_GC_STATS=1 prints one GCSTATS line per process heap when
 // it is destroyed (both collectors).
 
@@ -62,7 +69,9 @@ void sandbox_rust_gc_counters(uint32* collections, uint32* max_us, uint32* sum_u
                               uint32* last_kept, uint32* max_kept, uint32* table_failures);
 #endif
 
-// Per-heap collection statistics (only printed with TOIT_GC_STATS).
+#ifdef TOIT_SANDBOX_GC_PROTOTYPES
+// Per-heap collection statistics (only printed with TOIT_GC_STATS; the host
+// prototypes' build option TOIT_SANDBOX_GC_PROTOTYPES).
 struct GcStats {
   static bool enabled();
 
@@ -129,5 +138,6 @@ struct GcStats {
   }
   void print(TwoSpaceHeap* heap);
 };
+#endif  // TOIT_SANDBOX_GC_PROTOTYPES
 
 }  // namespace toit

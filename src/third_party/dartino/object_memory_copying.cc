@@ -164,8 +164,7 @@ uword SemiSpace::allocate(uword size) {
 }
 
 uword SemiSpace::used() const {
-  // The current (last) chunk; the copying mode of sandboxed processes
-  // (src/sandbox_gc.h) counts its earlier pages itself.
+  ASSERT(chunk_list_.first() == chunk_list_.last());
   return (top() - chunk_list_.last()->start());
 }
 

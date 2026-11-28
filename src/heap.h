@@ -84,7 +84,7 @@ class ObjectHeap {
   void process_registered_vm_finalizers(RootCallback* cb, LivenessOracle* oracle);
 
   void iterate_finalization_roots(RootCallback* cb);
-#ifndef TOIT_FREERTOS
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
   // The heap dumps of the differential test (src/sandbox_gc.cc, TOIT_GC_DUMP):
   // calls [f] for every finalizer node: list (0 registered callback, 1
   // runnable, 2 VM), kind (0 Toit, 1 weak map, 4 VM), the node, its key and
@@ -236,6 +236,16 @@ class ObjectHeap {
   Program* const program_;
   HeapObject* _allocate_raw(word byte_size) {
     return two_space_heap_.allocate(byte_size);
+  }
+
+  // The raw allocation of the allocators in heap.cc. In the copying mode of
+  // sandboxed processes (src/sandbox_gc.h) the space grows by a page before
+  // a collection is asked for and old space is never used.
+  HeapObject* allocate_raw(word byte_size) {
+#ifdef TOIT_SANDBOX_COPYING_HEAP
+    if (two_space_heap_.is_copying()) return two_space_heap_.copying_allocate(byte_size);
+#endif
+    return _allocate_raw(byte_size);
   }
 
   inline uword allocate_new_space(word byte_size) {
