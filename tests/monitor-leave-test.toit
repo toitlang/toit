@@ -131,7 +131,8 @@ monitor M:
 
   return-try-await-result value/bool -> bool:
     enter_
-    return try-await --deadline=(Time.monotonic-us + 1_000): value
+    deadline := value ? null : (Time.monotonic-us + 1_000)
+    return try-await --deadline=deadline: value
 
   return-private-result:
     enter_
