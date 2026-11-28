@@ -301,8 +301,15 @@ mc_sample() {
   done
 }
 
+# The CPU time (user + system, seconds) of the waited-for children in the
+# output of `times` (written to a file by the shell itself: a command
+# substitution would run it in a fresh subshell, which has no children).
+children_cpu() {
+  awk 'NR == 2 { split($1, u, "m"); split($2, s, "m"); printf "%.1f", u[1] * 60 + u[2] + s[1] * 60 + s[2] }' "$1"
+}
+
 # mc_run NAME LOG COMMAND...: runs COMMAND (output to LOG) under the cap and
-# timeout mc_select set, and classifies it: MC_VERDICT pass, fail or
+# the CPU-time timeout mc_select set, and classifies it: MC_VERDICT pass, fail or
 # noverdict, MC_REASON, and MC_USAGE (time and peak memory).
 mc_run() {
   local name="$1" log="$2"
@@ -311,7 +318,16 @@ mc_run() {
   mem_acquire "$MC_CAP_MB" "$name"
   start=$(date +%s%N)
   echo "0 0" > "$peak"
-  ( ulimit -v "$cap_kb"; exec timeout -k 30 "$MC_TIMEOUT" "$@" ) > "$log" 2>&1 &
+  # The timeout is CPU time (ulimit -t: the model checkers are single
+  # threaded), so that a loaded machine makes the run slower, not the
+  # verdict a no-verdict; the wall clock only bounds a job that does not
+  # get the CPU at all (RUN_WALL_FACTOR times the timeout, 4).
+  local wall_limit=$((MC_TIMEOUT * ${RUN_WALL_FACTOR:-4})) load
+  load=$(cut -d" " -f1 /proc/loadavg)
+  local cpu0 cpu
+  times > "$log.times"
+  cpu0=$(children_cpu "$log.times")
+  ( ulimit -v "$cap_kb"; ulimit -H -t "$((MC_TIMEOUT + 30))"; ulimit -S -t "$MC_TIMEOUT"; exec timeout -k 30 "$wall_limit" "$@" ) > "$log" 2>&1 &
   pid=$!
   # Stopped (run.sh interrupted or killed with TERM): stop the model
   # checker too; it holds memory that would no longer be reserved.
@@ -323,6 +339,8 @@ mc_run() {
   trap - TERM INT HUP
   wait "$sampler"
   end=$(date +%s%N)
+  times > "$log.times"
+  cpu=$(awk -v a="$cpu0" -v b="$(children_cpu "$log.times")" 'BEGIN { printf "%.1f", b - a }')
   mem_release
   read -r rss vm < "$peak"
   local tenths=$(((end - start) / 100000000))
@@ -333,7 +351,7 @@ mc_run() {
   # verdict, run after the job (outside the cap and the measurement) with
   # LOG and the exit status appended; its exit status replaces the job's,
   # unless the job timed out. Its output goes to LOG.
-  if [ -n "${MC_CHECK:-}" ] && [ $status -ne 124 ] && ! { [ $status -eq 137 ] && (( tenths >= MC_TIMEOUT * 10 )); }; then
+  if [ -n "${MC_CHECK:-}" ] && [ $status -ne 124 ] && [ $status -ne 152 ] && ! { [ $status -eq 137 ] && awk -v c="$cpu" -v t="$MC_TIMEOUT" 'BEGIN { exit !(c >= t) }'; } && ! { [ $status -eq 137 ] && (( tenths >= wall_limit * 10 )); }; then
     # shellcheck disable=SC2086
     $MC_CHECK "$log" "$status" >> "$log" 2>&1
     status=$?
@@ -342,9 +360,12 @@ mc_run() {
   if [ $status -eq 0 ]; then
     MC_VERDICT=pass
     MC_REASON=""
-  elif [ $status -eq 124 ] || { [ $status -eq 137 ] && (( tenths >= MC_TIMEOUT * 10 )); }; then
+  elif [ $status -eq 152 ] || { [ $status -eq 137 ] && awk -v c="$cpu" -v t="$MC_TIMEOUT" 'BEGIN { exit !(c >= t) }'; }; then
     MC_VERDICT=noverdict
-    MC_REASON="timeout after $MC_TIMEOUT s"
+    MC_REASON="out of CPU time ($MC_TIMEOUT s, load $load at the start)"
+  elif [ $status -eq 124 ] || { [ $status -eq 137 ] && (( tenths >= wall_limit * 10 )); }; then
+    MC_VERDICT=noverdict
+    MC_REASON="wall-clock timeout after $wall_limit s (load $load at the start)"
   elif grep -q 'VERIFICATION FAILED' "$log"; then
     MC_REASON="property violated"
   elif (( vm * 100 >= cap_kb * 85 )) || grep -qE 'bad_alloc|[Oo]ut of memory|Memory exhausted|Cannot allocate memory' "$log"; then
@@ -357,7 +378,7 @@ mc_run() {
     MC_REASON="error (exit $status)"
   fi
   printf '%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%s\t%s\n' "$name" "$TIER" "$MC_VERDICT" "$secs" $((rss / 1024)) $((vm / 1024)) \
-    "$MC_CAP_MB" "$MC_TIMEOUT" "$(date -Is)" "$MC_REASON" >> "$MC_STATS"
+    "$MC_CAP_MB" "$MC_TIMEOUT" "$(date -Is)" "load=$load cpu=$cpu${MC_REASON:+; $MC_REASON}" >> "$MC_STATS"
 }
 
 # mc_report NAME DETAIL LOG: prints the line for the last mc_run; returns 1
