@@ -22,12 +22,14 @@ struct vf_probe_5 : MessageEncoder { static_assert((MESSAGE_FORMAT_IPC) == (0), 
 struct vf_probe_6 : MessageEncoder { static_assert((MESSAGE_FORMAT_TISON) == (1), "MESSAGE_FORMAT_TISON"); };
 struct vf_probe_7 : MessageEncoder { static_assert((MESSAGING_ENCODING_MAX_EXTERNALS) == (8), "MESSAGING_ENCODING_MAX_EXTERNALS"); };
 struct vf_probe_8 : MessageEncoder { static_assert((MESSAGING_ENCODING_MAX_INLINED_SIZE) == (128), "MESSAGING_ENCODING_MAX_INLINED_SIZE"); };
-struct vf_probe_9 : MessageEncoder { static_assert((TAG_ARRAY) == (6), "TAG_ARRAY"); };
-struct vf_probe_10 : MessageEncoder { static_assert((TAG_BYTE_ARRAY) == (12), "TAG_BYTE_ARRAY"); };
-struct vf_probe_11 : MessageEncoder { static_assert((TAG_FALSE) == (5), "TAG_FALSE"); };
-struct vf_probe_12 : MessageEncoder { static_assert((TAG_NULL) == (3), "TAG_NULL"); };
-struct vf_probe_13 : MessageEncoder { static_assert((TAG_POSITIVE_SMI) == (1), "TAG_POSITIVE_SMI"); };
-struct vf_probe_14 : MessageEncoder { static_assert((TAG_STRING_INLINE) == (11), "TAG_STRING_INLINE"); };
-struct vf_probe_15 : MessageEncoder { static_assert((TAG_TRUE) == (4), "TAG_TRUE"); };
-struct vf_probe_16 : MessageEncoder { static_assert((WORD_SIZE) == (((int)sizeof(word))), "WORD_SIZE"); static_assert(vf_same<decltype(WORD_SIZE), decltype(((int)sizeof(word)))>::value, "type of WORD_SIZE"); };
+struct vf_probe_9 : MessageEncoder { static_assert((MESSAGING_ENCODING_MAX_SIZE) == (0x3fffffff), "MESSAGING_ENCODING_MAX_SIZE"); };
+struct vf_probe_10 : MessageEncoder { static_assert((MESSAGING_HEADER_SIZE) == (8), "MESSAGING_HEADER_SIZE"); };
+struct vf_probe_11 : MessageEncoder { static_assert((TAG_ARRAY) == (6), "TAG_ARRAY"); };
+struct vf_probe_12 : MessageEncoder { static_assert((TAG_BYTE_ARRAY) == (12), "TAG_BYTE_ARRAY"); };
+struct vf_probe_13 : MessageEncoder { static_assert((TAG_FALSE) == (5), "TAG_FALSE"); };
+struct vf_probe_14 : MessageEncoder { static_assert((TAG_NULL) == (3), "TAG_NULL"); };
+struct vf_probe_15 : MessageEncoder { static_assert((TAG_POSITIVE_SMI) == (1), "TAG_POSITIVE_SMI"); };
+struct vf_probe_16 : MessageEncoder { static_assert((TAG_STRING_INLINE) == (11), "TAG_STRING_INLINE"); };
+struct vf_probe_17 : MessageEncoder { static_assert((TAG_TRUE) == (4), "TAG_TRUE"); };
+static_assert((MESSAGING_HEADER_SIZE) == (8), "MESSAGING_HEADER_SIZE");
 }  // namespace toit

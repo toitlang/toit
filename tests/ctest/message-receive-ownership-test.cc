@@ -84,16 +84,14 @@ class Writer {
     byte(static_cast<uint8>(value));
   }
 
-  void pointer(void* value) {
-    for (unsigned i = 0; i < sizeof(value); i++) byte(0);
-    memcpy(&buffer_[cursor_ - sizeof(value)], &value, sizeof(value));
-  }
-
-  // An out-of-line byte array, as the encoder writes a transferred one.
+  // An out-of-line byte array, as the encoder writes a transferred one:
+  // its tag, and the block in the table.
   void external_byte_array(uint8* block, word length) {
+    if (blocks_ == MESSAGING_ENCODING_MAX_EXTERNALS) FATAL("too many blocks");
     byte(TAG_BYTE_ARRAY);
-    cardinal(length);
-    pointer(block);
+    block_data_[blocks_] = block;
+    block_lengths_[blocks_] = static_cast<uint32>(length);
+    blocks_++;
   }
 
   // An array of `length` zeros.
@@ -106,12 +104,29 @@ class Writer {
     }
   }
 
-  uint8* buffer() const { return buffer_; }
+  // The message (src/messaging.h, the format): the header, the table and
+  // the encoding, in a new malloced buffer.
+  uint8* message() const {
+    word offset = messaging_encoding_offset(blocks_);
+    uint8* result = unvoid_cast<uint8*>(malloc(offset + cursor_));
+    if (result == null) FATAL("malloc failed");
+    uint32 header[2] = { static_cast<uint32>(cursor_), blocks_ };
+    memcpy(result, header, sizeof(header));
+    memcpy(result + MESSAGING_HEADER_SIZE, block_data_, blocks_ * sizeof(uint8*));
+    memcpy(result + MESSAGING_HEADER_SIZE + blocks_ * sizeof(uint8*), block_lengths_, blocks_ * sizeof(uint32));
+    memcpy(result + offset, buffer_, cursor_);
+    return result;
+  }
+
+  ~Writer() { free(buffer_); }
 
  private:
   uint8* buffer_;
   word capacity_;
   word cursor_ = 0;
+  unsigned blocks_ = 0;
+  uint8* block_data_[MESSAGING_ENCODING_MAX_EXTERNALS];
+  uint32 block_lengths_[MESSAGING_ENCODING_MAX_EXTERNALS];
 };
 
 static uint8* new_block(word size) {
@@ -165,7 +180,7 @@ static uint8* message(word length, word count) {
   writer.external_byte_array(new_block(SMALL), SMALL);
   for (word i = 0; i < count; i++) writer.zeros(length);
   writer.external_byte_array(new_block(LARGE), LARGE);
-  return writer.buffer();
+  return writer.message();
 }
 
 static Object* main_arguments(Process* process) {
