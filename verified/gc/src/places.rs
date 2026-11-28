@@ -1538,6 +1538,241 @@ pub proof fn lemma_head_page(c: Ctx, h: H, mk: Mk, mb: Map<(int, int), PointsTo<
     }
 }
 
+/// A line's objects fit a page.
+pub proof fn lemma_lt_cap(c: Ctx, h: H, mk: Mk, n: int)
+    requires pl_ok(c, h, mk), n >= 0,
+    ensures 0 <= lt(c, h, mk, n) <= cap(c),
+{
+    lemma_line_split(c, n);
+    let p = n / nl(c);
+    let l = n % nl(c);
+    lemma_lsum_nonneg(c, h, mk, p, 32 * l, 32);
+    assert forall|k: int| 32 * l <= k < 32 * l + 32 && #[trigger] ssz(h, mk, p, k) > 0 implies
+        0 <= k && k + ssz(h, mk, p, k) <= cap(c) by {
+        lemma_ssz(c, h, mk, p, k);
+    }
+    lemma_lt_le(c, h, mk, n, 0, cap(c));
+}
+
+/// The pages' addresses leave room below them for the line words' offsets
+/// (the line word of a line is its first object's destination less the
+/// words of the line before it, at most 31): checked by the caller.
+pub open spec fn pages_high(c: Ctx) -> bool {
+    forall|i: int| 0 <= i < c.nf ==> #[trigger] fs(c, i) >= 32 * (W as int)
+}
+
+/// Checks `pages_high`.
+pub fn check_pages_high(c: &Ctx, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>) -> (r: bool)
+    requires ctx_ok(*c), ftab_ok(*c, *ftp),
+    ensures r ==> pages_high(*c),
+{
+    let mut i: usize = 0;
+    while i < c.nf
+        invariant
+            ctx_ok(*c), ftab_ok(*c, *ftp), i <= c.nf,
+            forall|j: int| 0 <= j < i ==> #[trigger] fs(*c, j) >= 32 * (W as int),
+        decreases c.nf - i,
+    {
+        let s = ftab_at(c, i, Tracked(ftp));
+        proof { lemma_w(); }
+        if s < 32 * W {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Places the objects that start in line `li` of page `pi`: for each, in
+/// address order, sets the bits of its words, and gives it the next place
+/// (the cursor `(dp, cur)`; the line's objects go to one page); then writes
+/// the line word. `kp` is the end of the last object placed in this page.
+pub fn do_line(c: &Ctx, m: &MCtx, l: &LCtx, pi: usize, li: usize, ms: usize, ls: usize, s: usize,
+               dp: &mut usize, cur: &mut usize, kp: &mut usize,
+               Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
+               Tracked(ro): Tracked<&Ro>, Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>,
+               Tracked(mb): Tracked<&mut Map<(int, int), PointsTo<u32>>>, Tracked(lw): Tracked<&mut Map<(int, int), PointsTo<usize>>>)
+    requires
+        pl_ok(*c, h, mk), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), from_ok(*c, h, *fp),
+        mctx_ok(*c, *m), lctx_ok(*c, *l), pages_high(*c),
+        mshape(*c, *m, *old(mb)), lshape(*c, *l, *old(lw)),
+        pi < c.nf, (li as int) < nl(*c), ms == m.mss@[pi as int], ls == l.lss@[pi as int], s == fs(*c, pi as int),
+        head_ok(*c, h, mk, *old(mb), *old(lw), pi as int, li as int, *old(dp) as int, *old(cur) as int, *old(kp) as int),
+    ensures
+        mshape(*c, *m, *final(mb)), lshape(*c, *l, *final(lw)),
+        head_ok(*c, h, mk, *final(mb), *final(lw), pi as int, li as int + 1, *final(dp) as int, *final(cur) as int, *final(kp) as int),
+{
+    let ghost n = pi as int * nl(*c) + li as int;
+    let ghost lw0 = *lw;
+    let ghost s0 = pst(*c, h, mk, n);
+    proof {
+        lemma_line_room(*c, li as int);
+        lemma_pst_inv(*c, h, mk, n);
+        lemma_lt_cap(*c, h, mk, n);
+        lemma_n_split(*c, pi as int, li as int);
+        lemma_w();
+    }
+    let b: usize = li * 32;
+    let mut e: usize = if *kp > b { *kp } else { b };
+    let mut first = true;
+    let mut strd: u32 = 0;
+    let ghost mut a: int = 0;
+    let mut lp: usize = *cur;
+    proof {
+        lemma_head_inner(*c, *m, h, mk, *mb, *lw, pi as int, li as int, *dp as int, *cur as int, *kp as int, e as int);
+        assert(s0 == (*dp as int, *cur as int));
+    }
+    loop
+        invariant
+            pl_ok(*c, h, mk), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), from_ok(*c, h, *fp),
+            mctx_ok(*c, *m), lctx_ok(*c, *l), pages_high(*c),
+            mshape(*c, *m, *mb), *lw == lw0, lshape(*c, *l, *lw),
+            pi < c.nf, (li as int) < nl(*c), ms == m.mss@[pi as int], ls == l.lss@[pi as int], s == fs(*c, pi as int),
+            n == pi as int * nl(*c) + li as int, s0 == pst(*c, h, mk, n), b == 32 * li,
+            32 * li + 32 <= c.pw, e <= cap(*c), 0 <= s0.1 <= cap(*c), 0 <= s0.0,
+            inner_inv(*c, h, mk, *mb, pi as int, li as int, e as int, a, first, strd as int),
+            strd <= 31,
+            o3(*c, h, mk, *mb, lw0, n),
+            0 <= a <= lt(*c, h, mk, n), lt(*c, h, mk, n) <= cap(*c),
+            (*dp as int, lp as int) == (if s0.1 + a <= cap(*c) { (s0.0, s0.1) } else { (s0.0 + 1, 0int) }),
+            *cur as int == lp as int + a, lp <= cap(*c),
+        ensures forall|k: int| e <= k < 32 * li + 32 ==> !#[trigger] mbit(*mb, pi as int, k),
+        decreases c.pw as int - e as int,
+    {
+        let r = next_marked(c, m, pi, ms, e, Tracked(&*mb));
+        if r >= b + 32 {
+            break;
+        }
+        proof {
+            assert(e <= r && r < c.pw);
+            lemma_found(*c, h, mk, *mb, pi as int, e as int, r as int);
+        }
+        let ghost o = oat(h, mk, pi as int, r as int);
+        proof {
+            lemma_ssz(*c, h, mk, pi as int, r as int);
+            lemma_ssz_of(*c, h, mk, o);
+            assert(marked(mk, o) && h.loc[o] == (pi as int, r as int));
+            lemma_marked_from(h, mk, o);
+            lemma_from_obj(*c, h, o);
+            lemma_raw_at(*c, h, *fp, o);
+            assert(fs(*c, pi as int) + pbytes(*c) < usize::MAX);
+        }
+        let page = c.base.with_addr(s);
+        proof { assert(page == fptr(*c, pi as int)); }
+        let (z, _lo, _hi) = obj_layout(c, page, r, Ghost(pi as int), Tracked(fp), Ghost(obj(h, o)), Ghost(c.pw as int), Tracked(&ro.ctp));
+        proof {
+            assert(z as int == size(h, o));
+            assert(z as int == ssz(h, mk, pi as int, r as int));
+            assert(mb.contains_key((pi as int, li as int)));
+        }
+        // The line's mark word before the bits are set.
+        let mp = mword_ptr(c, m, ms, li, Ghost(pi as int));
+        let x0: u32 = *ptr_ref(mp, Tracked(mb.tracked_borrow((pi as int, li as int))));
+        let ghost mb1 = *mb;
+        fill_bits(c, m, pi, ms, r, z, Tracked(mb));
+        proof {
+            lemma_pop_bounds(x0, (r - b) as int);
+        }
+        let strd2: u32 = if first { popcount_below(x0, (r - b) as u32) } else { strd };
+        proof {
+            assert(x0 == mb1[(pi as int, li as int)].value());
+            lemma_inner_step(*c, *m, h, mk, mb1, *mb, pi as int, li as int, e as int, a, first, strd as int, r as int, z as int, strd2 as int);
+            lemma_o3_keep(*c, *m, h, mk, mb1, *mb, lw0, pi as int, li as int, r as int, z as int);
+            lemma_dest(*c, h, mk, o);
+            lemma_pop_bounds(x0, (r - b) as int);
+        }
+        // The destination: the line's objects share a page; when the
+        // block no longer fits, it moves to the next page.
+        proof {
+            assert(*cur + z <= 2 * c.pw);
+        }
+        if *cur + z > c.pw - 1 {
+            proof {
+                assert(bpg(*c, h, mk, n) == s0.0 + 1);
+                assert(s0.0 + 1 <= pi as int);
+            }
+            *dp = *dp + 1;
+            *cur = *cur - lp;
+            lp = 0;
+        }
+        *cur = *cur + z;
+        e = r + z;
+        first = false;
+        strd = strd2;
+        proof { a = a + z as int; }
+    }
+    proof {
+        lemma_inner_head(*c, *m, h, mk, *mb, *lw, pi as int, li as int, *dp as int, *cur as int, e as int, a, first, strd as int);
+        lemma_pst_next(*c, h, mk, n, a, *dp as int, lp as int, *cur as int);
+    }
+    if !first {
+        proof {
+            assert(a > 0);
+            lemma_bpg_lt_nf(*c, h, mk, pi as int, li as int);
+        }
+        let sd = ftab_at(c, *dp, Tracked(&ro.ftp));
+        proof {
+            lemma_w();
+            assert(lp * W <= pbytes(*c)) by (nonlinear_arith) requires lp <= cap(*c), cap(*c) < c.pw, W > 0;
+            assert((strd as usize) * W <= 31 * W) by (nonlinear_arith) requires strd <= 31, W > 0;
+            assert(sd >= 32 * W);
+        }
+        let addr = sd + lp * W;
+        let lbv = addr - (strd as usize) * W;
+        let wp = l.lbase.with_addr(ls + W * li);
+        proof {
+            assert(l.lss@[pi as int] + W * mwords(*c) <= usize::MAX);
+            assert((li as int) < mwords(*c));
+            assert(wp == lptr(*l, pi as int, li as int));
+            assert(lw.contains_key((pi as int, li as int)));
+        }
+        let ghost lw1 = *lw;
+        ptr_mut_write(wp, Tracked(lw.tracked_borrow_mut((pi as int, li as int))), lbv);
+        proof {
+            assert forall|i: int, w: int| 0 <= i < c.nf && 0 <= w < mwords(*c) implies
+                #[trigger] lw.contains_key((i, w)) && lw[(i, w)].ptr() == lptr(*l, i, w) && lw[(i, w)].is_init() by {
+                assert(lw1.contains_key((i, w)));
+            }
+            assert(lbv as int + W * strd as int == fs(*c, *dp as int) + lp as int * W);
+            lemma_line_dests(*c, h, mk, *mb, pi as int, li as int, *dp as int, lp as int, a, strd as int, lbv as int);
+            assert forall|j: int| #[trigger] marked(mk, j) && lid(*c, h, j) < n + 1 implies
+                lw[(fpg(h, j), foff(h, j) / 32)].value()
+                    + (W as int) * pop_below(mb[(fpg(h, j), foff(h, j) / 32)].value(), foff(h, j) % 32) == paddr(*c, h, mk, j) by {
+                lemma_ssz_of(*c, h, mk, j);
+                lemma_lid_split(*c, h, mk, j);
+                if lid(*c, h, j) < n {
+                    assert(lid(*c, h, j) != n);
+                    assert((fpg(h, j), foff(h, j) / 32) != (pi as int, li as int));
+                    assert(lw1[(fpg(h, j), foff(h, j) / 32)] == lw[(fpg(h, j), foff(h, j) / 32)]);
+                } else {
+                    assert(lid(*c, h, j) == n);
+                    lemma_line_bound(*c, foff(h, j));
+                    assert(fpg(h, j) == pi as int && foff(h, j) / 32 == li as int);
+                }
+            }
+        }
+    } else {
+        proof {
+            assert(lt(*c, h, mk, n) == 0);
+            lemma_line_split(*c, n);
+            lemma_lsum_zero_rev(*c, h, mk, n / nl(*c), 32 * (n % nl(*c)), 32);
+            assert forall|j: int| #[trigger] marked(mk, j) && lid(*c, h, j) < n + 1 implies
+                lw[(fpg(h, j), foff(h, j) / 32)].value()
+                    + (W as int) * pop_below(mb[(fpg(h, j), foff(h, j) / 32)].value(), foff(h, j) % 32) == paddr(*c, h, mk, j) by {
+                lemma_ssz_of(*c, h, mk, j);
+                lemma_lid_split(*c, h, mk, j);
+                if lid(*c, h, j) == n {
+                    lemma_line_bound(*c, foff(h, j));
+                    assert(fpg(h, j) == pi as int && foff(h, j) / 32 == li as int);
+                    assert(32 * li <= foff(h, j) < 32 * li + 32);
+                    assert(ssz(h, mk, pi as int, foff(h, j)) == 0);
+                }
+            }
+        }
+    }
+    *kp = e;
+}
+
 /// Zero terms sum to zero.
 pub proof fn lemma_lsum_zero(h: H, mk: Mk, p: int, b: int, n: int)
     requires forall|k: int| b <= k < b + n ==> #[trigger] ssz(h, mk, p, k) == 0,
