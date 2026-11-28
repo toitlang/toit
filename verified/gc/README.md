@@ -34,6 +34,11 @@ into the VM yet (M5). The C++ prototype it ports is `src/sandbox_gc.cc`.
   (hide, roots, scan, weak pass, scan).
 - `src/mark.rs`: the in-place collector's mark phase: the VM's mark
   bitmap, a 64-entry mark stack with overflow rescans; `mark_done`.
+- `src/pop.rs`: popcount below a bit position (from the placement branch).
+- `src/dest.rs`: the placement interface (`placed`: `place_ok`, `fbits_ok`,
+  `lines_ok`) and `dest_of`.
+- `src/update.rs`, `src/slide.rs`: the update (`updated`, `roots_upd`) and
+  the slide (`slid_pages`) of the in-place collector.
 - `src/bridge.rs` (Verus only): `collected` implies the core's
   `gcbridge::collected` and a collection of the spec; from the core's state
   with the C++ roots (M3); with the finalizer pass, the reset weak maps

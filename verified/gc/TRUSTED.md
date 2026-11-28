@@ -376,3 +376,19 @@ copying collector's entry facts it shares (`ctx_ok`, `fpages_ok`,
   bits and line words the in-place collector uses are 6.25 % of the
   range. Derived from the code; not measured on a classic ESP32 (no such
   board is on the test rig I may use).
+
+**Update and slide** (`update.rs`, `slide.rs`, stage 1b). New inputs, of
+the same kind as the bitmap's: the line words' description (`dest::LCtx`,
+`lctx_ok`, `ltab_ok`, `lshape`: a table of each page's line-word address,
+`pw / 32` words per page, the C++'s `GcMetadata::cumulative_mark_bits_for
+(page start)`, and their permissions) and the `tused` table (`nf` words,
+the C++'s new top of each page). The exclusivity obligation above covers
+the line words as it covers the mark words: same allocation, same
+per-page slicing (one line word per 32 heap words, so a page's line words
+never share a word with another page's), written only by the collection
+of the heap that owns the page. Until the placement branch lands, the
+phases take the placement as hypotheses (`dest::placed`: `place_ok`,
+`fbits_ok`, `lines_ok`); these are not trusted facts but the placement
+phase's postcondition, to be proved there (`places.rs`), so the final
+in-place collector has no hypothesis beyond the trusted inputs listed
+here.
