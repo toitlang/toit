@@ -353,15 +353,27 @@ copying collector's entry facts it shares (`ctx_ok`, `fpages_ok`,
     chunk_start`'s sentinel bit, `mark_stack_overflow`); pages are 4 kB
     aligned, so a page's mark words (32 heap words each) and line words
     never share a word with another page's;
-  - one cross-page access exists: the generational collector's
-    `GcMetadata::is_grey` may read the first mark bit of the page after
-    its chunk when the chunk ends with a one-word object (documented in
-    gc_metadata.h as harmless: it ignores the answer for one-word objects).
-    If that page belongs to a sandbox heap being marked on the other core,
-    this is a read racing with a write of the same 32-bit word: a C++ data
-    race on paper, an aligned word load on the device; it changes nothing
-    for either collector. Removing it (stop the look-ahead at the chunk
-    end) is a one-line upstream change, not made;
+  - no access crosses a page. Round 4 suspected one: the generational
+    collector's `GcMetadata::is_grey(object)` reads the mark bit of
+    `object + W`, and gc_metadata.h said that "if a chunk ends with a
+    one-word object" this bit could be the next chunk's. Analysed at
+    integration (round 6), that case cannot arise: `is_grey`'s only caller,
+    `scan_overflow_card` (object_memory.cc, the mark-stack overflow rescan),
+    stops at the chunk-end sentinel before calling it, and every chunk
+    keeps its sentinel inside it: an old-space chunk's last word
+    (`OldSpace::use_whole_chunk` writes it at `end - W`, the free-list
+    regions end at `usable_end`, the sweep repairs it), a new-space or
+    copying-mode chunk's at the allocation top, which `try_allocate` keeps
+    below the end (the in-place collector's glue checks `tused < pw` and
+    writes it there). So an object starts at most at `sentinel - W`, the bit
+    read is at most the sentinel's, in the same chunk, and since pages are
+    `TOIT_PAGE_SIZE`-aligned and a mark word covers 32 heap words the mark
+    word read is the chunk's too. The other look-ahead of the generational
+    collector, `mark_all`'s unaligned word write, already stays within the
+    page's mark bytes (its `granule` test, gc_metadata.h), and the
+    compactor's end marker is the chunk's own last bit (`CompactingVisitor::
+    chunk_start`). No data race with a sandbox collection on the other
+    core; the gc_metadata.h comment is corrected;
   - freed pages: the in-place collector clears a page's mark bits before
     it frees it (and `ObjectMemory::allocate_chunk` clears them for the
     next owner anyway).

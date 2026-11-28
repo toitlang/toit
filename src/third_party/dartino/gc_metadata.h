@@ -286,8 +286,15 @@ class GcMetadata {
   // For one-word objects this function may return either true or false for
   // grey or black objects.  This is not important since one-word objects
   // cannot contain any pointers, and it is therefore not relevant whether
-  // they are grey or black.  If a chunk ends with a one-word object this
-  // routine may harmlessly read one bit from the mark bits of the next chunk.
+  // they are grey or black.  The bit of the word after the object is always
+  // in the object's own chunk: the only caller (scan_overflow_card) stops at
+  // the chunk-end sentinel, and every chunk keeps that sentinel inside it
+  // (old space: its last word, OldSpace::use_whole_chunk; new space: at the
+  // allocation top, below the chunk's end), so no object covers the chunk's
+  // last word.  Pages are aligned and a mark word covers 32 heap words, so
+  // the mark word read belongs to the chunk too (a collection of another
+  // heap on another core may be writing the next chunk's mark words:
+  // verified/gc/TRUSTED.md section 8).
   static bool is_grey(HeapObject* object) {
     return is_marked(object) &&
            !is_marked(reinterpret_cast<HeapObject*>(
