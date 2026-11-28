@@ -50,6 +50,7 @@ use toit_spec::v2::spec::null2;
 use crate::fin::*;
 use crate::shrink::cimg;
 use crate::weak::*;
+use crate::inplace::ip_collected;
 #[cfg(verus_keep_ghost)]
 use crate::copy::lemma_from_obj;
 use toit_verified_core::abs::{obj_model_ok, heap_model_ok, encodable, enc_seq};
@@ -439,6 +440,41 @@ pub proof fn lemma_spec_collection_core(ap: Program2, cb: Seq<u16>, s: State2, n
         if ap.literals[i] is Obj { assert(s0.heap[ap.literals[i]->Obj_0 as int].ro == s.heap[ap.literals[i]->Obj_0 as int].ro); }
     }
     lemma_spec_collection(ap, cb, s0, n0, c, h, st, rptr, rv, rvp, ttab, tused, w);
+}
+
+/// THE BRIDGE FOR THE IN-PLACE COLLECTOR (without finalizer nodes): its
+/// result described as the copying collector's state (`inplace::ip_st`), for
+/// which the in-place statement holds, gives the same spec collection as
+/// the copying collector's, through the same theorem.
+pub proof fn lemma_spec_collection_core_ip(ap: Program2, cb: Seq<u16>, s: State2, n0: int,
+                                           c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>, tused: *mut usize, tn: int)
+    requires
+        ctx_ok(c), heap_ok(c, h),
+        ip_collected(c, h, st, rptr, rv, rvp, tused, tn),
+        toit_spec::v2::sound::running_ok(ap, s),
+        roots_core(s, rv),
+        rep(saved(s).heap, h, cb),
+        heap_model_ok(s.heap, h.addr, cb),
+        0 <= n0 <= s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] s.heap[i].ro <==> i < n0),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] from(h, i) <==> i >= n0),
+        forall|i: int| 0 <= i < ap.roots.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.roots[i]),
+        forall|i: int| 0 <= i < ap.literals.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.literals[i]),
+    ensures ({
+        let lv = live_seq(h, st);
+        let ren = gcbridge::ren_of(lv);
+        let back = gcbridge::back_of(lv);
+        let s2 = renamed(saved(s), ren, back);
+        let a2 = Seq::new(back.len(), |k: int| st.addr2[back[k]]);
+        &&& collection(ap, saved(s), s2)
+        &&& heap_model_ok(s2.heap, a2, cb)
+        &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
+        &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
+    }),
+{
+    let w = Window { pages: tn as usize, top: 0 };
+    assert(w.pages as int == tn);
+    lemma_spec_collection_core(ap, cb, s, n0, c, h, st, rptr, rv, rvp, tused, tused, w);
 }
 
 // ---------------------------------------------------------------------------
