@@ -463,8 +463,7 @@ sec_layout_check() {
 # layouts, opcodes and primitive arities as the device's Rust toolchain
 # builds it against the C++ as the firmware's GCC and flags compile it
 # (verified/layout_probe.cc), LAYOUT.toml's 32-bit values, and the
-# static assertions of LAYOUT.toml and of every rendering's constants
-# (the known device differences: verified/cxx/annotated/device-constants.txt).
+# static assertions of LAYOUT.toml (model/layout.gen.constants.cc).
 sec_layout_device() {
   section "Layout check on the device configurations (device_layout_check.sh)"
   local check="$VERIFIED/tools/device_layout_check.sh"

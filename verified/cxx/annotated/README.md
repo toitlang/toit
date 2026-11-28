@@ -305,15 +305,8 @@ table of this run's jobs (verdict, wall time, peak resident and virtual
 memory, cap) with the totals; ILP32 is the width of every device.
 
 The renderings' constant checks are also compiled with each device's
-compiler and flags (classic ESP32, ESP32-S3, ESP32-C6) by
-`verified/tools/device_layout_check.sh` (section `layout-device`). Six
-assertions fail there on every device: the proofs of `heap/limits`,
-`heap/object_move`, `heap/scavenge_roots` and `model/objects` were made
-with the host page size `TOIT_PAGE_SIZE` = 32768 (src/top.h gives devices
-4096), and the local-time proofs with a 32-bit `time_t` (newlib's is 64
-bits). They are listed in `device-constants.txt`, which the check keeps
-exact (an unlisted failure or a stale entry fails), and those results hold
-for the host configuration only.
+compiler and flags by section `cxx-device` ("The device configuration",
+below), which lists every device difference.
 
 ## The rendering: generated, not hand-written
 
@@ -3648,8 +3641,7 @@ model is revised.
   parallel), `clang-ast.sh`, `constants-check.sh`, `mutant.sh`, `run.sh`,
   `metrics.sh`, `vf.sh`; `model-check-jobs.sh` (the slow tier and the
   per-job memory caps, "Two tiers"); `slow-tier.sh` (the slow tier of one
-  word width as one command, with a summary table, "Two tiers");
-  `device-constants.txt` (the constants the proofs use with the host's value
-  where the devices have another, "Evidence at every gate run").
+  word width as one command, with a summary table, "Evidence at every
+  gate run").
 * `probes/`, `shim/`, `fcshim/`, `framac.sh`, `cn.sh`, `cxx-ast.sh`: the
   pilot's probes of other tools and of the C++ front end.

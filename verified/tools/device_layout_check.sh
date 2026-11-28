@@ -36,9 +36,9 @@
 # value, when a C++ constant of layout_check.cc's table is not in the
 # core's, or when a value differs from verified/LAYOUT.toml's 32-bit value.
 # It also compiles, for each target, the static assertions that tie
-# LAYOUT.toml and every rendering's constants to the C++
-# (verified/cxx/annotated/*/*.gen.constants.cc and *.abi.cc, which
-# constants-check.sh compiles for x86-64 and i686). And it prints where a
+# LAYOUT.toml's facts to the C++ (model/layout.gen.constants.cc, which
+# constants-check.sh compiles for x86-64 and i686; the renderings' other
+# constant files are section cxx-device's). And it prints where a
 # device layout differs from the host's 32-bit one (i686: the same probes
 # with clang and rustc for i686-linux), which the proofs' 32-bit width
 # stands for: such a difference is not a failure as long as both sides of
@@ -237,63 +237,21 @@ cxx_opcode_lengths() {
     >> "$OUT/$label-cxx.values"
   sort -o "$OUT/$label-cxx.values" "$OUT/$label-cxx.values"
 }
-# The C++ static assertions of LAYOUT.toml and the renderings, for a
-# target. An assertion that fails on the device must be listed in
-# verified/cxx/annotated/device-constants.txt (the constants a proof used
-# with the host's value: "proved for the host configuration only"); a
-# listed one that holds now, or any other compile error, fails.
+# The static assertions of LAYOUT.toml's facts (the C++ expressions and the
+# VeriFast model's macros against the table's values;
+# verified/cxx/annotated/model/layout.gen.constants.cc), for a target: all
+# must hold. (The renderings' own constant files are compiled for each
+# device by section cxx-device, verified/cxx/annotated/device-check.sh,
+# which lists their device differences.)
 compile_static_asserts() {
   local label="$1" cxx="$2"; shift 2
-  local files=() f n=0 asserts=0 errors=0
-  mapfile -t files < <(cd "$VERIFIED/cxx/annotated" && ls */*.gen.constants.cc */*.abi.cc)
-  local dir="$OUT/$label-asserts"
-  rm -rf "$dir"
-  mkdir -p "$dir"
-  local running=0
-  for f in "${files[@]}"; do
-    local log="$dir/${f//\//_}.log"
-    ( cd "$VERIFIED/cxx/annotated" && "$cxx" "$@" -fsyntax-only -fno-access-control -Wno-error -fdiagnostics-color=never "$f" > "$log" 2>&1; echo $? > "$log.status" ) &
-    n=$((n + 1))
-    asserts=$((asserts + $(grep -c static_assert "$VERIFIED/cxx/annotated/$f")))
-    running=$((running + 1))
-    if [ $running -ge 16 ]; then wait -n; running=$((running - 1)); fi
-  done
-  wait
-  # "FILE<TAB>ASSERTION" of every failed static assertion; other errors.
-  local failed="$dir/failed.txt"
-  : > "$failed"
-  for f in "${files[@]}"; do
-    local log="$dir/${f//\//_}.log"
-    [ "$(cat "$log.status")" = 0 ] && continue
-    grep -o 'static assertion failed: .*' "$log" | sed "s|^static assertion failed: |$f\t|" >> "$failed"
-    if grep 'error' "$log" | grep -qv 'static assertion failed'; then
-      echo "FAIL  $label: $f: a compile error other than a static assertion:"
-      grep 'error' "$log" | grep -v 'static assertion failed' | awk 'NR <= 8'
-      errors=$((errors + 1))
-    fi
-  done
-  sort -u -o "$failed" "$failed"
-  # The expected failures of this target: TARGET<TAB>FILE<TAB>ASSERTION<TAB>REASON.
-  local expected="$dir/expected.txt"
-  awk -F'\t' -v t="$label" '!/^#/ && NF >= 4 && ($1 == t || $1 == "*") { print $2 "\t" $3 }' \
-    "$VERIFIED/cxx/annotated/device-constants.txt" | sort -u > "$expected"
-  local new stale
-  new="$(comm -23 "$failed" "$expected")"
-  stale="$(comm -13 "$failed" "$expected")"
-  local known
-  known="$(comm -12 "$failed" "$expected" | wc -l)"
-  if [ -n "$new" ]; then
-    printf '%s\n' "$new" | sed "s|^|FAIL  $label: a constant differs on the device (not in verified/cxx/annotated/device-constants.txt): |; s|\t| |"
-    errors=$((errors + $(printf '%s\n' "$new" | wc -l)))
-  fi
-  if [ -n "$stale" ]; then
-    printf '%s\n' "$stale" | sed "s|^|FAIL  $label: listed in verified/cxx/annotated/device-constants.txt but holds on the device now (remove the entry): |; s|\t| |"
-    errors=$((errors + $(printf '%s\n' "$stale" | wc -l)))
-  fi
-  if [ $errors -ne 0 ]; then
-    fail "$label: the constants of LAYOUT.toml or the renderings ($n files)"
+  local f=model/layout.gen.constants.cc log="$OUT/$label-layout-constants.log" n
+  n="$(grep -c static_assert "$VERIFIED/cxx/annotated/$f")"
+  if ( cd "$VERIFIED/cxx/annotated" && "$cxx" "$@" -fsyntax-only -fno-access-control -Wno-error -fdiagnostics-color=never "$f" ) > "$log" 2>&1; then
+    echo "ok    $label: the $n static assertions of LAYOUT.toml ($f) hold"
   else
-    echo "ok    $label: $n constant files ($asserts static assertions: LAYOUT.toml and the renderings' constants) hold, except the $known listed in device-constants.txt (the host's value: proved for the host only)"
+    grep -E 'error|evaluates to' "$log" | awk 'NR <= 12'
+    fail "$label: LAYOUT.toml's static assertions ($f) do not hold with the device flags"
   fi
 }
 
