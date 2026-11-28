@@ -153,8 +153,9 @@ ADD-ROOT-INDEX ::= 6
 
 /**
 `stats -> List`: the distinct root certificates the provider stores and
-  their bytes, and the open connections. Only for trusted clients (tests and
-  measurements).
+  their bytes, the times the provider opened the network and closed it when
+  idle, the provider's heap (allocated and reserved bytes), and (last) the
+  open connections. Only for trusted clients (tests and measurements).
 */
 STATS-INDEX ::= 7
 
@@ -174,8 +175,12 @@ interface SandboxSocketService:
     background (see $STATE-INDEX). Throws NETWORK_DENIED if the network
     policy doesn't allow the destination and NETWORK_QUOTA_EXCEEDED if the
     container has too many connections or made too many attempts.
+
+  The $token identifies the call: a repeated call (after a lost request or
+    reply) with the token of the client's previous open returns the stream
+    that one opened, if it is still open.
   */
-  connect host/string port/int tls/bool roots/List? -> int
+  connect host/string port/int tls/bool roots/List? token/int -> int
   static CONNECT-INDEX /int ::= 0
 
 interface SandboxHttpService:
@@ -195,9 +200,10 @@ interface SandboxHttpService:
     stream; the status and headers with $RESPONSE-INDEX. Redirects are not
     followed: the client gets the 3xx response. An https request verifies
     the server with the client's registered roots ($roots as for
-    $SandboxSocketService.connect).
+    $SandboxSocketService.connect). The $token as for
+    $SandboxSocketService.connect.
   */
-  request method/string url/string headers/List content-length/int? roots/List? -> int
+  request method/string url/string headers/List content-length/int? roots/List? token/int -> int
   static REQUEST-INDEX /int ::= 0
 
   /**
@@ -249,15 +255,86 @@ class SandboxNetworkClient extends ServiceClient:
   constructor selector/ServiceSelector:
     super selector
 
+  // The token of the last stream this client opened (see $open-stream_).
+  token_/int := 0
+  // The handles of streams whose close failed, to be closed later.
+  deferred-closes_/List := []
+  static MAX-DEFERRED-CLOSES_ ::= 16
+
+  /**
+  Closes the stream resource with the $handle, trying again (at most
+    $retries times) after QUOTA_EXCEEDED, OUT_OF_MEMORY or a full queue at the
+    provider (closing a closed resource does nothing in the provider).
+    Returns whether it was closed.
+  */
+  close-resource_ handle/int --retries/int -> bool:
+    attempt := 0
+    while true:
+      calls++
+      exception := catch: _close-resource_ handle
+      if not exception: return true
+      SandboxStream.last-close-error = exception
+      if not SandboxStream.is-retryable_ exception or attempt >= retries: return false
+      attempt++
+      SandboxStream.retried++
+      catch: sleep --ms=10 * attempt
+
+  /**
+  Keeps the $handle of a stream whose close failed: the close is tried
+    again before this client opens its next stream, when the sandbox may
+    have memory again and its stack is shallower.
+  */
+  defer-close_ handle/int -> none:
+    if deferred-closes_.size >= MAX-DEFERRED-CLOSES_:
+      SandboxStream.lost-closes++
+      return
+    catch:
+      deferred-closes_.add handle
+      SandboxStream.deferred-closes++
+      return
+    SandboxStream.lost-closes++
+
+  retry-deferred-closes_ --retries/int -> none:
+    if deferred-closes_.is-empty: return
+    remaining := []
+    deferred-closes_.do: | handle/int |
+      if not close-resource_ handle --retries=retries: remaining.add handle
+    deferred-closes_ = remaining
+
   invoke_ index/int arguments/any -> any:
     calls++
     return super index arguments
 
   connect host/string port/int tls/bool roots/List?=null -> int:
-    return invoke_ SandboxSocketService.CONNECT-INDEX [host, port, tls, roots]
+    return open-stream_ SandboxSocketService.CONNECT-INDEX [host, port, tls, roots]
 
   request method/string url/string headers/List content-length/int? roots/List?=null -> int:
-    return invoke_ SandboxHttpService.REQUEST-INDEX [method, url, headers, content-length, roots]
+    return open-stream_ SandboxHttpService.REQUEST-INDEX [method, url, headers, content-length, roots]
+
+  /**
+  Opens a stream with the call $index and the $arguments, followed by a
+    token: a call that is repeated after its request or reply was lost
+    (QUOTA_EXCEEDED, OUT_OF_MEMORY, or a full queue at the provider) carries
+    the same token, and the provider returns the stream it opened for it
+    instead of opening another one, which would stay open, unknown to the
+    client, until the session ends.
+  */
+  open-stream_ index/int arguments/List -> int:
+    retry-deferred-closes_ --retries=2
+    token_++
+    arguments.add token_
+    retries := 0
+    while true:
+      exception := catch --unwind=(: not SandboxStream.is-retryable_ it or retries >= SandboxStream.MAX-RETRIES):
+        catch --unwind=(: it != "NETWORK_QUOTA_EXCEEDED" or deferred-closes_.is-empty):
+          return invoke_ index arguments
+        // At a connection limit while streams of this client wait to be
+        // closed: close them (harder) and try once more.
+        retry-deferred-closes_ --retries=SandboxStream.MAX-RETRIES
+        return invoke_ index arguments
+      retries++
+      SandboxStream.retried++
+      sleep --ms=10 * retries
 
   /**
   Registers the root certificate $root (DER or PEM) with this client's
@@ -295,8 +372,11 @@ Waits for the service's notifications when the stream has nothing to read
   or can't take data. A notification can be lost (the sandbox's mailbox is
   full), so a wait also ends after $POLL-MS and the call is tried again.
   A call whose request or reply doesn't fit the sandbox's message quotas
-  (QUOTA_EXCEEDED) is tried again as well, at most $MAX-RETRIES times in a
-  row.
+  (QUOTA_EXCEEDED), or that ran out of memory (OUT_OF_MEMORY: the sandbox's
+  heap can't grow while the device is short of memory), is tried again as
+  well, at most $MAX-RETRIES times in a row; the stream calls can be
+  repeated (see $READ-INDEX). So is closing the stream: a close that is lost
+  would leave the connection open in the provider until the session ends.
 */
 class SandboxStream extends ServiceResourceProxy:
   static POLL-MS ::= 500
@@ -304,12 +384,22 @@ class SandboxStream extends ServiceResourceProxy:
   static CALL-TIMEOUT-MS ::= 30_000
   /** The notifications of all streams of this process (for measurements). */
   static notifications/int := 0
-  /** The calls tried again after QUOTA_EXCEEDED (for measurements and tests). */
+  /**
+  The calls tried again after QUOTA_EXCEEDED or OUT_OF_MEMORY (for
+    measurements and tests).
+  */
   static retried/int := 0
+  /** The closes that failed and were tried again later (for measurements). */
+  static deferred-closes/int := 0
+  /** The closes that were given up (for measurements and tests). */
+  static lost-closes/int := 0
+  /** The last error of a close (for measurements). */
+  static last-close-error/any := null
 
   changes_ ::= StreamChanges_
   received_/int := 0
   sent_/int := 0
+  ended_/bool := false  // The read returned the end of the stream.
 
   constructor client/SandboxNetworkClient handle/int:
     super client handle
@@ -331,15 +421,28 @@ class SandboxStream extends ServiceResourceProxy:
       if is-closed: throw "ALREADY_CLOSED"
       seen := changes_.count
       result := null
-      exception := catch --unwind=(: it != "QUOTA_EXCEEDED" or retries >= MAX-RETRIES):
+      exception := catch --unwind=(: not is-retryable_ it or retries >= MAX-RETRIES):
         result = with-timeout --ms=CALL-TIMEOUT-MS block
+      wait-ms := POLL-MS
       if exception:
         retries++
         retried++
+        // Out of memory: try again soon, giving the process's other tasks
+        // (and the device) a moment to free some.
+        if exception == "OUT_OF_MEMORY": wait-ms = 10 * retries
       else:
         retries = 0
       if result != 0 and result != false and result != null: return result
-      changes_.wait-change seen (Time.monotonic-us + POLL-MS * 1000)
+      changes_.wait-change seen (Time.monotonic-us + wait-ms * 1000)
+
+  /**
+  Whether a call that failed with $exception can be tried again: the
+    sandbox's message quotas refused its request or reply, it ran out of
+    memory, or the provider's queue for the sandbox was full.
+  */
+  static is-retryable_ exception -> bool:
+    return exception == "QUOTA_EXCEEDED" or exception == "OUT_OF_MEMORY"
+        or exception == "Cannot enqueue more requests"
 
   /** Waits until the stream is connected; throws its error. */
   wait-connected -> none:
@@ -347,10 +450,15 @@ class SandboxStream extends ServiceResourceProxy:
 
   /** Reads the next chunk; null at the end of the stream. */
   read-chunk -> ByteArray?:
+    // The provider has released the connection after the end: don't ask
+    // again.
+    if ended_: return null
     result := wait-for:
       chunk := network.read handle_ received_
       chunk == null ? -1 : chunk
-    if result == -1: return null
+    if result == -1:
+      ended_ = true
+      return null
     received_ += result.size
     return result
 
@@ -362,11 +470,22 @@ class SandboxStream extends ServiceResourceProxy:
     wait-for: network.write handle_ sent_ data.copy
     sent_ += data.size
 
-  // Closing the resource is one more call.
+  /**
+  Closes the stream: one more call, tried again after QUOTA_EXCEEDED or
+    OUT_OF_MEMORY (closing a closed stream does nothing in the provider).
+    If it still fails, the provider has released the connection already if
+    the stream had ended in both directions; otherwise the close is tried
+    again before the session opens its next stream (and the provider
+    releases the connection when the session ends).
+  */
   close -> none:
-    if not is-closed: SandboxNetworkClient.calls++
-    super
+    handle := close-handle_
+    if not handle: return
+    if not network.close-resource_ handle --retries=MAX-RETRIES:
+      network.defer-close_ handle
 
   /** Ends the data sent on the stream. */
   end-writes -> none:
-    network.close-write handle_
+    wait-for:
+      network.close-write handle_
+      true
