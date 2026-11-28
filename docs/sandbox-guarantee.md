@@ -362,12 +362,13 @@ existing tests are to notice, and what would remove it.
 | Z3 (the solver Verus uses; also the IEEE binary64 checks of section `ieee`) | as above | none in this repository | accept |
 | VeriFast (C) and its options `-fno-strict-aliasing -assume_left_to_right_evaluation` | a C++ proof that does not hold for the compiled code (C++11 leaves argument evaluation order unspecified; the VM is not built with `-fno-strict-aliasing`) | mutants (below); verified/CXX-ANNOTATED-PILOT.md argues each object word is accessed at one type | accept the tool; remove the options' gap by review rules or by porting the code |
 | ESBMC, Frama-C/WP | bounded results only (below) | mutants for some jobs | accept the tools |
-| The rendering tool `verified/tools/cxx_render.toit` (2609 lines, Toit, no proof) | the C that VeriFast proved is not what the C++ means | drift check (each sidecar's copy compared token by token with the source; committed renderings regenerated in the gate); 826 `static_assert`s on constants in 87 files, compiled for x86-64 and i686; 2 drift self-tests; 5 rule-refusal mutants; 367 mutant definitions in `run.sh` (353 must fail on both widths), each a reverted bug fix or a weakened check, last recorded fast-tier run "1413 checks ok, 0 FAIL" at 923316f3 (2026-11-25); one machine-code comparison (the finalizer unlink loop, Clang -O1, x86 only) | port the C++ to Rust (each port removes its rendering); an independent semantic check of the printer (compile rendered C and source C++ and compare behaviour on generated inputs) |
-| What the AST is of | the C++ was rendered from Clang's AST of the **host** build (`-DTOIT_DEPLOY -DTOIT_VERIFIED_CORE`, x86-64 and i686); device `#ifdef` paths and the device compilers are not what was proved | device runs of the suites | render the device configuration too |
+| The rendering tool `verified/tools/cxx_render.toit` (2609 lines, Toit, no proof) | the C that VeriFast proved is not what the C++ means | drift check (each sidecar's copy compared token by token with the source; committed renderings regenerated in the gate); 826 `static_assert`s on constants in 87 files, compiled for x86-64 and i686 (and for the three device configurations by section `cxx-device`); 2 drift self-tests; 5 rule-refusal mutants; 367 mutant definitions in `run.sh` (353 must fail on both widths), each a reverted bug fix or a weakened check; one machine-code comparison (the finalizer unlink loop, Clang -O1, x86 only). Since 2026-11-28 every gate run records the counts (`cxx-evidence.txt` in the gate's log directory, printed by `tools/gate-commit.sh`; the gate fails unless every started mutant is killed): on branch gate/hardening, render ok (83 sidecars), 2 of 2 drift self-tests, 174 constant checks, 502 entries, 378 mutants started, 748 mutant lines killed, 0 surviving, 1425 checks ok, 0 FAIL, 0 no verdict | port the C++ to Rust (each port removes its rendering); an independent semantic check of the printer (compile rendered C and source C++ and compare behaviour on generated inputs) |
+| What the AST is of | the C++ was rendered from Clang's AST of the **host** build (`-DTOIT_DEPLOY -DTOIT_VERIFIED_CORE`, x86-64 and i686); the device compilers are not what was proved | since 2026-11-28 `verified/check.sh` section `cxx-device` compares on every change every rendered function's preprocessed tokens, host i686 against the ESP32, ESP32-C6 and ESP32-S3 firmware configurations (`verified/tools/device_config.sh`: the firmware's GCC and flags), the renderings' constant checks compiled for each device, and the ABI facts; every difference is listed in `verified/cxx/annotated/device-differences.toml` (an unlisted or stale one fails). Of 571 definitions 5 differ, alike on all chips: `v2_validate` (empty on the device), `primitive_seconds_since_epoch_local` (errno instead of the tm_wday sentinel), `OS::get_platform` and `OS::get_architecture` (host OS layer; the device's are in os_esp32.cc, not rendered), `shortest_significand` (trusted either way). The page size (4 KB on the devices, 32 KB on every host build) is proved with the device values too (`run.sh` `device_entries`: heap/limits, heap/object_move, heap/scavenge_roots, model/objects). **Proved for the host configuration only:** `primitive_seconds_since_epoch_local`, `OS::get_platform`, `OS::get_architecture` and the local-time proofs (`time_t` is 32 bits on i686, 64 in newlib). Reviewed, not mechanically checked: plain `char` is unsigned on the devices, int64 and double are 8-aligned, `int32_t` is `long` (56 ABI facts listed); device runs of the suites | render the remaining device variants (needs a Clang AST of the device configuration) |
 
 The gate (`verified/check.sh`) runs Verus (both widths), the audit, the
 contract table, the layout table and the epoch on every change; with
-`--tests` the C++ matrix's fast tier and the test batteries. The slow
+`--tests` the C++ matrix's fast tier, the device checks (`layout-device`,
+`cxx-device`, `xtensa-codegen`) and the test batteries. The slow
 tier (`--slow`) cannot pass today (section 2.6).
 
 ### 2.2 Compilers, runtime, hardware
@@ -375,7 +376,7 @@ tier (`--slow`) cannot pass today (section 2.6).
 | Item | If wrong | Evidence | Removal |
 |---|---|---|---|
 | rustc / LLVM for x86-64 and RISC-V | wrong code for verified Rust | none beyond tests (as for every Verus project) | accept |
-| The Xtensa Rust fork (espup) | known wrong-code bugs (llvm#139, #140, #142, rust#278; verified/XTENSA-RUST-FIXES.md) | checked once, 2026-11-11, that our code does not trigger them (differential llc, assembly and IR scans, 15,000 QEMU verdicts); `verified/vmverify/tests/xtensa_codegen_check.sh` exists but no gate runs it | run the check in the gate on every change (small); accept the fork otherwise |
+| The Xtensa Rust toolchain (`toit-esp`, our fork of esp-rs with the four fixes, docs/xtensa-rust-toolchain.md) | known wrong-code bugs of the esp-rs fork (llvm#139, #140, #142, rust#278; verified/XTENSA-RUST-FIXES.md); unknown ones | since 2026-11-28 on every change (`verified/check.sh` section `xtensa-codegen`): the library as the firmware links it, in every default configuration of both Xtensa chips (ESP32 core and verifier at opt s, whole and split loop; ESP32-S3 core s, verifier z), built with the pinned toolchain release (another toolchain is refused), scanned for the code each bug miscompiles (IR: over-aligned locals, frame pointers, variable allocas, parts of a global's address, FFI signatures; assembly: SP writes and moves) plus the #139 differential compile, after a self-test of every rule against the bugs' reproductions; the rules are in verified/core/TRUSTED.md section 2. Before, the check was not in the gate and built the library without the rustflags of `.cargo/config.toml` (1,340 bytes of text different from the firmware's) | accept the fork |
 | GCC (ESP-IDF toolchains), Clang (host) for the C++ | wrong code for the C++ that the proofs assume or prove | tests | accept |
 | ESP-IDF, FreeRTOS, drivers behind the allowed timer/event/clock primitives | memory corruption from below | tests, device soaks | accept as TCB |
 | The chip (memory, MMU/flash mapping, no faults) | anything | none | accept; hardware faults are out of scope |
@@ -444,15 +445,26 @@ What they amount to (verified/core/TRUSTED.md section 0 and 6):
 * **Configuration**: Verus checks the core with the features
   `checked-loop`, `layout-tables` and `preempt-a-lot`; device builds leave
   them out (which only removes code). The layout check runs on host
-  builds only; device constants rely on the i686 check and on both sides
-  following the target's C ABI.
+  builds; since 2026-11-28 section `layout-device` also compares, for the
+  ESP32, ESP32-S3 and ESP32-C6 and without hardware, the core's whole
+  layout table as the device's Rust toolchain builds it with the C++ as
+  the firmware's GCC and flags compile it (409 values: constants, FFI
+  struct sizes and offsets, opcode numbers and lengths; 186 primitive
+  arities; LAYOUT.toml's 32-bit values): all agree, and all equal i686's.
 * **The verification epoch** (installed verdicts are valid only under the
   epoch that computed them) hashes the spec crate, vmverify, the core's
   `theorem.rs`, `ffi.rs`, `abs.rs` (`prog_rel`), `exec.rs` (`refines`,
   `inv`, `policy_rel`), `view.rs` and `layout.rs`, the C++ install-time
   checks, `src/interpreter_v2.cc` (the context the core gets) and
-  `src/primitive_policy.*` (the policies' verifier tables); since
-  2026-11-26 (roadmap item 6a).
+  `src/primitive_policy.*` (the policies' verifier tables) since
+  2026-11-26, and since 2026-11-28 (coverage audit) `src/top.h`,
+  `src/entry_points.h` and `src/objects_inline.h`. Every other header the
+  C++ inputs include is listed with the reason it is not an input (33:
+  runtime, messages, collector, format 1, image storage), and the epoch
+  self-test checks that list against the include closure (a new header
+  must be reviewed). Not inputs by design: the core's implementation
+  modules (proved against the inputs), build configurations, the
+  certificate emitter (its output is attacker input). Epoch f27c03c6.
 * **Not memory**: preemption watermark, floating point (`prims/fp.rs`,
   the spec's uninterpreted float functions), the word size, pointer
   arithmetic provenance (`assume_specification` of `wrapping_add`,
@@ -534,6 +546,12 @@ section at this commit.
   are not rechecked on every change.
 * No verdict either: `builtin_roots_error`, the mutant
   `install-image-classes-range`.
+* Since 2026-11-28 a model-checker job's timeout is CPU time (a loaded
+  machine slows the gate instead of making a job a no-verdict), and a job
+  is in the fast tier only when its CPU time alone is at most a quarter of
+  the fast timeout (150 of 600 s; `model-check-jobs.sh`). The gate still
+  fails on any no-verdict of the tier it runs. The ILP32 slow tier runs as
+  one command with a summary: `verified/cxx/annotated/slow-tier.sh`.
 
 ### 2.7 The specification
 
@@ -559,8 +577,9 @@ section at this commit.
   which for a C++ primitive is an assumption (section 2.4).
 * **The bridge to real memory** is `refines`, with the heap model
   (`heap_model_ok`, `view::word_val`, the layout facts) tied to the C++
-  object layout by `verified/LAYOUT.toml` and `layout_check.cc` (host
-  builds only; 170 entries). That the C++ allocator and collector
+  object layout by `verified/LAYOUT.toml` and `layout_check.cc` (run on
+  host builds; compared without running for the three device
+  configurations by section `layout-device`). That the C++ allocator and collector
   maintain the heap model is assumed (2.4). Separation from other
   processes' memory follows only from these assumptions: the abstract
   heap is per process, and the permissions the core gets are assumed to
@@ -685,12 +704,12 @@ the effort. Sizes: small (hours to a day), days, weeks.
 | 4 | ~~Strengthen `prim_heap_ok`: read-only objects and the `ro` flag unchanged~~ **Done 2026-11-26** (branch prims/trust-round): `prim_heap_ok` keeps every read-only object and every `ro` flag; the 106 Rust ports are proved against it, for the C++ primitives it is part of the assumed contract (section 2.4); hardening tests of the refusal. Not exported as a run-level theorem: that needs the program heap as a fixed prefix of read-only objects referring only to read-only objects (an invariant `refines` and `loaded` do not carry yet) to cross collections, and suspended stacks and tasks known to be mutable for `task_step` | "never modifies read-only program data" holds for primitives within their contract (C++ primitives assumed, Rust ports proved) | small | new epoch (taken on the branch) | spec change |
 | 5 | ~~Export what `step_post` already proves into `run_post`: a run never stops on a spec-stuck state, only on the resource limit~~ **Done 2026-11-26** (branch prims/trust-round): `run_loop` returns a ghost `RunEnd` (an exit of a step, or the reason of its one stuck report) and `run_post` says a stuck report is `stuck::LIMIT`, or `stuck::FATAL` before the first instruction for a program heap whose address range wraps (`stop_ok`); what remains is that wrap check, which the C++ loader's allocation never triggers | the theorem says the defensive checks never fire, not only that every reported state is fine | small | `run_loop` change | proof |
 | 6 | The reachable contract-only fallbacks (10; 2 since branch prims/trust-round: eight ports made total, `number_to_integer` and `smi_multiply` remain, blocked by VeriFast floating point and `__builtin_mul_overflow`), the 9 test-only and 2 review-only retry rules (unchanged) | "every primitive an untrusted program can reach is proved against its contract" | days to weeks | none | proof, or code removal (port to Rust, or make the fallback unreachable) |
-| 6a | ~~Make the epoch's inputs the whole contract the core assumes~~ **Done 2026-11-26**: `abs.rs`, `exec.rs`, `view.rs`, `layout.rs`, `src/interpreter_v2.cc` and `src/primitive_policy.*` are inputs | "a verdict is used only by the checks and contract that computed it" without a manual step | small | one epoch change | gate |
-| 6b | Run the layout check on device builds (or generate the device constants from the target headers) | removes "device layout from the i686 check" | days | device toolchains in the gate | gate |
-| 7 | Run the Xtensa code-generation check in the gate; record its rules (FFI of at most 6 words, no over-aligned locals) in TRUSTED.md | the Xtensa compiler item from "checked once" to "checked on every change" | small | toolchain in the gate machine | gate |
+| 6a | ~~Make the epoch's inputs the whole contract the core assumes~~ **Done 2026-11-26**: `abs.rs`, `exec.rs`, `view.rs`, `layout.rs`, `src/interpreter_v2.cc` and `src/primitive_policy.*` are inputs; **coverage audit 2026-11-28** (branch gate/hardening): `src/top.h`, `src/entry_points.h`, `src/objects_inline.h` added, every other header of the C++ inputs' include closure reviewed with its reason in verified/verification-epoch.cmake, checked against the closure by the epoch self-test (new epoch f27c03c6) | "a verdict is used only by the checks and contract that computed it" without a manual step | small | one epoch change | gate |
+| 6b | ~~Run the layout check on device builds~~ **Done 2026-11-28** (branch gate/hardening): section `layout-device` compares the core's layout table built by each device's Rust toolchain with the C++ compiled by the firmware's GCC and flags, without hardware (ESP32, ESP32-S3, ESP32-C6: all 409 values and 186 arities agree, equal to i686) | removes "device layout from the i686 check" | days | device toolchains in the gate | gate |
+| 7 | ~~Run the Xtensa code-generation check in the gate; record its rules in TRUSTED.md~~ **Done 2026-11-28** (branch gate/hardening): section `xtensa-codegen`, every default firmware configuration of both chips, toolchain pinned, a self-test per rule; it had checked a library built without the firmware's rustflags | the Xtensa compiler item from "checked once" to "checked on every change" | small | toolchain in the gate machine | gate |
 | 8 | Close the install-time checks: prove `builtin_roots_error`; get a verdict for `install-image-layout` on LP64 or move the layout check into vmverify (Verus) | "the install-time checks are proved" without word-size qualification | days | none | proof; a format change could make the layout check part of the Rust verifier and remove the C++ check |
 | 9 | Prove the loader conversion `from_vm.rs` and the binding of the initial state | the loader contract from trusted to proved, except the flash binding | weeks | none | proof; a format change that lets the verifier read the very tables the core runs (one representation, read through the same views) removes the conversion |
-| 10 | Rendering trust: record mutant verdicts at every gate run; render the device configuration; extend the machine-code comparison; reduce `-assume_left_to_right_evaluation` dependence | the C++ proofs mean what they say for device builds | days | none | gate, proof hygiene |
+| 10 | Rendering trust: ~~record mutant verdicts at every gate run~~ (**done 2026-11-28**: `cxx-evidence.txt` per gate run, the gate fails unless every mutant is killed); ~~render the device configuration~~ (**compared 2026-11-28**: section `cxx-device`, 5 of 571 definitions differ, all listed, the page-size proofs run with the device values; host-only: 3 primitives and the local-time proofs); open: render the differing device variants, extend the machine-code comparison, reduce `-assume_left_to_right_evaluation` dependence | the C++ proofs mean what they say for device builds | days | none | gate, proof hygiene |
 | 11 | The collector and allocator in Rust and Verus, delivering `gc_steps` and establishing `heap_model_ok` | removes `gc_equiv_trans`, `stack_copy_equiv`, `gc_owns`, the heap and stack bridges, the GC part of `resumed`, the derivation points after collections | weeks to months | the pilot (`gcbridge`) | redesign |
 | 12 | IPC: prove the 7 decoder assumptions and `two_pass_room`, or a message format that a single-pass encoder and a self-bounding decoder handle | removes 8 of the 11 assumptions | weeks | none | proof, or a new message format |
 | 13 | The 5 no-verdict LP64 jobs and the ILP32 slow tier in a regular run | removes "for 32-bit words only" from the host statement | days (restructure fixtures) | none | proof engineering |
