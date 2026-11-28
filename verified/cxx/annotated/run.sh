@@ -1735,8 +1735,10 @@ spawn cpp_equivalence program-class-ids-native ILP32 32 program_class_ids
 # (install-image-layout, slow tier); builtin_classes_error reads the class
 # bits only at checked ids (install-image-classes). No ESBMC mutant: the
 # range check taken out or one too weak gave no verdict in 600 s (the
-# VeriFast mutants builtin-classes-* cover the check).
-spawn cpp_equivalence install-image-layout LP64 64 install_image_checks -DCXXV_PART=1 --boolector
+# VeriFast mutants builtin-classes-* cover the check). LP64 with Bitwuzla:
+# Boolector gave no verdict in 1800 s, Bitwuzla verifies it in about 17
+# minutes (2026-11-28; README, slow-tier table).
+spawn cpp_equivalence install-image-layout LP64 64 install_image_checks -DCXXV_PART=1 --bitwuzla
 spawn cpp_equivalence install-image-layout ILP32 32 install_image_checks -DCXXV_PART=1 --boolector
 spawn cpp_equivalence install-image-classes LP64 64 install_image_checks -DCXXV_PART=2 --boolector
 spawn cpp_equivalence install-image-classes ILP32 32 install_image_checks -DCXXV_PART=2 --boolector

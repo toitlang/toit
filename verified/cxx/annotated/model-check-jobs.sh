@@ -94,8 +94,11 @@ slow gc-sweep-chunk-no-sentinel/LP64             5  1800
 # The native image layout check (wave 12, ../harness/install_image_checks.cc
 # part 1): ILP32 389 s (measured outside run.sh, 2026-11-25; the LP64 run
 # stayed below 1 GB resident);
-# LP64 no verdict in 1800 s with Boolector.
+# LP64: no verdict in 1800 s with Boolector (2026-11-25); with Bitwuzla 317
+# properties in 1040 s, peak 1.35 GB resident (2026-11-28, measured outside
+# run.sh on a loaded machine).
 slow install-image-layout/ILP32                  3  1800
+slow install-image-layout/LP64                   3  4200
 
 # 121 s alone, 325-330 s inside a gate run, and no verdict within the fast
 # tier's 600 s when the machine was loaded (gate of e11f847d, 2026-11-26):
@@ -106,7 +109,6 @@ slow gc-current-task/LP64 3 1800
 # peak 0.61 GB resident (1.24 GB virtual); no verdict within the fast tier's
 # 600 s in two gate runs that day (b51967f0, 25a01a7d). ILP32 stays fast.
 slow byte-array-initialization/LP64 3 4400
-known_noverdict install-image-layout/LP64 "no verdict within 1800 s (Boolector, 2026-11-25); ILP32 passes"
 
 # By the tier rule (CPU time alone above 150 s), measured alone (one job at
 # a time, 2026-11-28, other work on the machine at load 23-45): wall s, CPU

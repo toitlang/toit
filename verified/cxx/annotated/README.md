@@ -145,7 +145,7 @@ property was neither proved nor refuted at that cap or timeout.
 | timer-delete/LP64 | PASS | 153 | 2.2 | 2.9 | 6 |  |
 | timer-dispatch/LP64 | PASS | 203 | 4.8 | 5.6 | 6 |  |
 | install-image-layout/ILP32 | PASS | 389 | not recorded | not recorded | 12 | 2026-11-25, wave 12, measured outside run.sh |
-| install-image-layout/LP64 | NOVERDICT | 1800 | 0.9 | not recorded | 12 | 2026-11-25, wave 12, measured outside run.sh; timeout after 1800 s (Boolector) |
+| install-image-layout/LP64 | PASS | 1040 | 1.35 | not recorded | 4 | 2026-11-28, Bitwuzla (317 properties), measured outside run.sh on a loaded machine; before: no verdict in 1800 s with Boolector (2026-11-25, peak 0.9 GB) |
 | free-list-selection/LP64 | NOVERDICT | 3601 | 18.9 | 21.0 | 24 | timeout after 3600 s; at a 16 GB cap out of memory after 175 s |
 | gc-compaction-overhang/LP64 | NOVERDICT | 7200 | 5.1 | 6.2 | 12 | timeout after 7200 s |
 | gc-metadata-layout/LP64 | NOVERDICT | 10800 | 0.5 | 1.1 | 4 | timeout after 10800 s |
