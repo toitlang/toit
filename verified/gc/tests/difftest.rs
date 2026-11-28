@@ -602,7 +602,7 @@ fn analyze(before: &Dump, live_words: usize, a: &mut Analysis) {
 #[derive(Default, Debug)]
 struct IpStats {
     pairs: usize,
-    skipped_nodes: usize,
+    nodes: usize,
     objects: usize,
     words: usize,
     pages_before: usize,
@@ -617,8 +617,7 @@ struct IpStats {
 fn diff_ip(before: &Dump, after: &Dump, st: &mut IpStats) -> Result<(), String> {
     use toit_gc::mark::MCtx;
     use toit_gc::dest::LCtx;
-    use toit_gc::inplace::collect_inplace;
-    if !before.nodes.is_empty() { st.skipped_nodes += 1; return Ok(()); }
+    use toit_gc::icollect::collect_ip;
     let nf = before.pages.len();
     let bytes = before.pages[0].bytes;
     if before.pages.iter().any(|p| p.bytes != bytes) { return Err("pages of different sizes".into()); }
@@ -646,6 +645,9 @@ fn diff_ip(before: &Dump, after: &Dump, st: &mut IpStats) -> Result<(), String> 
     let bword = |a: usize| before.word(a).unwrap();
     let mut seen = std::collections::HashSet::new();
     let mut work: Vec<usize> = before.roots.iter().filter(|r| before.in_pages(**r)).cloned().collect();
+    for n in &before.nodes {
+        for v in [n[3], n[4]] { if before.in_pages(v) { work.push(v); } }
+    }
     while let Some(r) = work.pop() {
         if !seen.insert(r) { continue; }
         let (_, lo, hi) = layout(&bword, &before.cb, before.sw, r - 1);
@@ -670,15 +672,51 @@ fn diff_ip(before: &Dump, after: &Dump, st: &mut IpStats) -> Result<(), String> 
                   map_cid: before.cids[0], list_cid: before.cids[1], tomb_cid: before.cids[2], fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
     let m = MCtx { mtab: mtab.as_mut_ptr(), mbase, mss: Ghost::assume_new() };
     let l = LCtx { ltab: ltab.as_mut_ptr(), lbase, lss: Ghost::assume_new() };
-    let r = collect_inplace(&c, &m, &l, roots.as_mut_ptr(), roots.len(), tused.as_mut_ptr(), Ghost::assume_new(), Ghost::assume_new(),
-                            Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
-                            Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
+    let rel = |v: usize| if before.in_pages(v) { to_arena(v) } else { v };
+    let mut order: Vec<usize> = (0..before.nodes.len()).collect();
+    order.sort_by_key(|&i| before.nodes[i][0]);
+    let mut nodew = vec![];
+    for &i in &order {
+        let n = before.nodes[i];
+        let kind = if n[0] == 1 { n[1] + 2 } else { n[1] };
+        nodew.extend([kind, rel(n[3]), if n[0] == 2 { 0 } else { rel(n[4]) }, 99, 0, 0]);
+    }
+    nodew.push(0);
+    let ncb = order.iter().filter(|&&i| before.nodes[i][0] != 2).count();
+    let nn = order.len();
+    let r = collect_ip(&c, &m, &l, roots.as_mut_ptr(), roots.len(), nodew.as_mut_ptr(), ncb, nn, tused.as_mut_ptr(),
+                       Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+                       Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+                       Tracked::assume_new());
     let Some((tn, _, _)) = r else { return Err("the collection did not start".into()) };
     st.pages_before += nf;
     st.pages_after += tn;
     if tn != after.pages.len() { return Err(format!("{} pages, C++ {}", tn, after.pages.len())); }
     for (i, (rv, cv)) in roots.iter().zip(after.roots.iter()).enumerate() {
         if from_arena(*rv) != *cv { return Err(format!("root {}: {:#x}, C++ {:#x}", i, from_arena(*rv), cv)); }
+    }
+    // The finalizer nodes: the verdict and, for kept and queued nodes, the
+    // key and lambda words, at the same addresses as the prototype's.
+    let after_nodes: HashMap<usize, [usize; 5]> = after.nodes.iter().map(|n| (n[2], *n)).collect();
+    for (mi, &i) in order.iter().enumerate() {
+        let n = before.nodes[i];
+        let d = nodew[6 * mi + 3];
+        let a = after_nodes.get(&n[2]);
+        let fbit = before.word(n[3] - 1).map_or(false, |hd| hd & 32 != 0);
+        let cpp = match (n[0], a) {
+            (0, Some(x)) if x[0] == 0 => 0,
+            (0, Some(_)) => 1,
+            (_, Some(_)) => 0,
+            (2, None) => if fbit { 3 } else { 2 },
+            (_, None) => 2,
+        };
+        st.nodes += 1;
+        if d != cpp { return Err(format!("node {} (list {} kind {}): verdict {}, C++ {}", mi, n[0], n[1], d, cpp)); }
+        if d == 0 || d == 1 {
+            let x = a.unwrap();
+            if from_arena(nodew[6 * mi + 1]) != x[3] { return Err(format!("key of node {}: {:#x}, C++ {:#x}", mi, from_arena(nodew[6 * mi + 1]), x[3])); }
+            if n[0] != 2 && from_arena(nodew[6 * mi + 2]) != x[4] { return Err(format!("lambda of node {}: {:#x}, C++ {:#x}", mi, from_arena(nodew[6 * mi + 2]), x[4])); }
+        }
     }
     let rword = |a: usize| arena.read(a);
     let aword = |a: usize| after.word(a).unwrap();
