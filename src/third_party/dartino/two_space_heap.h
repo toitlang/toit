@@ -9,7 +9,9 @@
 #include "../../objects.h"
 #include "object_memory.h"
 #include "gc_metadata.h"
+#ifdef TOIT_SANDBOX_COPYING_HEAP
 #include "../../sandbox_gc.h"
+#endif
 
 namespace toit {
 
@@ -42,21 +44,35 @@ class TwoSpaceHeap {
 
   // Allocate raw object. Returns null if new space is full.
   inline uword allocate_new_space(uword size) {
+#ifdef TOIT_SANDBOX_COPYING_HEAP
     uword result = semi_space_.try_allocate(size);
     // The copying mode of sandboxed processes (src/sandbox_gc.h) grows its
     // single space by a page before asking for a collection.
     if (result == 0 && copying_) result = copying_allocate_slow(size);
     return result;
+#else
+    return semi_space_.try_allocate(size);
+#endif
   }
 
-  // Sandboxed processes only (src/sandbox_gc.h): the whole heap is one
-  // copying space of pages, every collection copies all live objects.
+#ifdef TOIT_SANDBOX_COPYING_HEAP
+  // Sandboxed processes only (src/sandbox_gc.h; CMake TOIT_SANDBOX_RUST_GC or
+  // the host prototypes TOIT_SANDBOX_GC_PROTOTYPES): the whole heap is one
+  // space of pages, collected by a sandbox collector.
   void enable_copying_gc();
   bool is_copying() const { return copying_; }
+  // The allocation of the copying mode (ObjectHeap::allocate_raw): the
+  // space grows by a page within the limit, else null asks for a
+  // collection; old space is never used.
+  HeapObject* copying_allocate(uword size) {
+    uword result = allocate_new_space(size);
+    return result == 0 ? null : HeapObject::from_address(result);
+  }
 
-  // The entry of every collection (ObjectHeap::gc): dispatches to the
-  // copying collector or the generational one and records statistics.
+  // The entry of every collection with sandbox collectors (ObjectHeap::gc):
+  // dispatches to the sandbox collector or the generational one.
   GcType collect(bool try_hard);
+#endif
 
   SemiSpace* new_space() { return &semi_space_; }
   const SemiSpace* new_space() const { return &semi_space_; }
@@ -107,12 +123,19 @@ class TwoSpaceHeap {
   }
 
   // Returns the number of bytes allocated in the space.
+#ifdef TOIT_SANDBOX_COPYING_HEAP
   word used() const { return old_space_.used() + new_space_used(); }
 
-  // The used bytes of the new space (in copying mode: of all its pages).
+  // The used bytes of the new space (in copying mode: of all its pages, the
+  // last one up to the top).
   word new_space_used() const {
-    return copying_ ? copying_closed_used_ + semi_space_.used() : semi_space_.used();
+    if (!copying_) return semi_space_.used();
+    if (semi_space_.chunk_list_.is_empty()) return copying_closed_used_;
+    return copying_closed_used_ + (semi_space_.top() - semi_space_.chunk_list_.last()->start());
   }
+#else
+  word used() const { return old_space_.used() + semi_space_.used(); }
+#endif
 
   HeapObject* new_space_allocation_failure(uword size);
 
@@ -145,6 +168,7 @@ class TwoSpaceHeap {
   void do_scavenge(ScavengeVisitor* visitor);
   void record_direct_old_allocation(uword address, uword size);
 
+#ifdef TOIT_SANDBOX_COPYING_HEAP
   // Copying mode (src/sandbox_gc.cc): a new page for an allocation that does
   // not fit the current one, within the heap limit; 0 asks for a collection.
   uword copying_allocate_slow(uword size);
@@ -161,7 +185,7 @@ class TwoSpaceHeap {
   uword copying_page_budget_ = 0;
   uword copying_pages_since_gc_ = 0;
   void copying_cut_window();
-#ifndef TOIT_FREERTOS
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
   // The heap dumps of the differential test (src/sandbox_gc.cc, TOIT_GC_DUMP).
   void dump_copying_heap(const char* phase);
   int copying_dump_count_ = 0;
@@ -185,8 +209,11 @@ class TwoSpaceHeap {
   bool rust_gc_reserve(uword words);
   uword rust_gc_table_words(uword pages);
 #endif
+#endif  // TOIT_SANDBOX_COPYING_HEAP
+#ifdef TOIT_SANDBOX_GC_PROTOTYPES
   // Allocated at the first collection when TOIT_GC_STATS is set (hosts only).
   GcStats* stats_ = null;
+#endif
 
   Program* program_;
   ObjectHeap* process_heap_;

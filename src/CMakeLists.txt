@@ -299,7 +299,17 @@ endif()
 # The proved in-place collector for sandboxed heaps (verified/CMakeLists.txt,
 # TOIT_SANDBOX_RUST_GC; src/sandbox_gc.cc).
 if (TOIT_SANDBOX_RUST_GC_ENABLED)
-  target_compile_definitions(toit_vm PRIVATE TOIT_SANDBOX_RUST_GC)
+  target_compile_definitions(toit_vm PRIVATE TOIT_SANDBOX_RUST_GC TOIT_SANDBOX_COPYING_HEAP)
+endif()
+# The C++ prototypes of the sandbox collectors (src/sandbox_gc.cc: the
+# copying and the in-place collector, TOIT_SANDBOX_GC=copying|inplace, the
+# heap dumps of verified/gc's differential test, TOIT_GC_STATS): hosts
+# only, for measurements and tests; default off, so that a default build
+# has the generational collector's code exactly as the C++ proofs see it
+# (verified/cxx).
+option(TOIT_SANDBOX_GC_PROTOTYPES "Link the C++ prototypes of the sandbox collectors (hosts)" OFF)
+if (TOIT_SANDBOX_GC_PROTOTYPES AND TOIT_SANDBOX_ENABLED AND NOT ${TOIT_IS_EMBEDDED})
+  target_compile_definitions(toit_vm PRIVATE TOIT_SANDBOX_GC_PROTOTYPES TOIT_SANDBOX_COPYING_HEAP)
 endif()
 if (TOIT_VERIFIED_CORE_ENABLED)
   target_compile_definitions(toit_vm PRIVATE TOIT_VERIFIED_CORE)
