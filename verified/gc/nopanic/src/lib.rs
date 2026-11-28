@@ -26,6 +26,8 @@ use toit_gc::model::Ctx;
 use toit_gc::space::PageSource;
 use toit_gc::statement::collect;
 use toit_gc::mark::{mark, MCtx};
+use toit_gc::dest::LCtx;
+use toit_gc::places::{check_pages_high, places};
 use vstd::prelude::*;
 
 extern "C" {
@@ -84,6 +86,30 @@ pub extern "C" fn toit_gc_mark(base: *mut usize, ftab: *mut usize, nf: usize, pw
     let m = MCtx { mtab, mbase, mss: Ghost::assume_new() };
     let _ = mark(&c, &m, roots, nroots, Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
                  Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
+}
+
+/// The placement phase of the in-place collector (src/places.rs) after the
+/// mark phase: the bits of all the words of the live objects and the line
+/// words. `ltab`: the address of each page's line words; `lbase`: a pointer
+/// with their provenance. Returns whether the pages are high enough
+/// (`places::pages_high`); nothing is placed otherwise.
+#[no_mangle]
+pub extern "C" fn toit_gc_places(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize,
+                                 ctab: *mut u16, ncls: usize, sw: usize, null: usize,
+                                 mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
+                                 roots: *mut usize, nroots: usize) -> bool {
+    let c = Ctx { base, ftab, nf, pw, ctab, ncls, sw, null, nullid: Ghost::assume_new(), fused: core::ptr::null_mut(), tail: false,
+                  smin: usize::MAX, map_cid: 0, list_cid: 0, tomb_cid: 0, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
+    let m = MCtx { mtab, mbase, mss: Ghost::assume_new() };
+    let l = LCtx { ltab, lbase, lss: Ghost::assume_new() };
+    if !check_pages_high(&c, Tracked::assume_new()) {
+        return false;
+    }
+    let _ = mark(&c, &m, roots, nroots, Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+                 Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
+    let _ = places(&c, &m, &l, Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+                   Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
+    true
 }
 
 #[panic_handler]

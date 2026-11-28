@@ -37,6 +37,9 @@ into the VM yet (M5). The C++ prototype it ports is `src/sandbox_gc.cc`.
 - `src/pop.rs`: popcount below a bit position (from the placement branch).
 - `src/dest.rs`: the placement interface (`placed`: `place_ok`, `fbits_ok`,
   `lines_ok`) and `dest_of`.
+- `src/places.rs`: the placement phase: the spec (next fit, the line rule;
+  disjoint, within a page, never later, order kept), the walk `places`
+  (bits of all words, line words) proving `dest::placed`.
 - `src/update.rs`, `src/slide.rs`: the update (`updated`, `roots_upd`) and
   the slide (`slid_pages`) of the in-place collector.
 - `src/bridge.rs` (Verus only): `collected` implies the core's

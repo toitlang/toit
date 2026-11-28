@@ -1265,6 +1265,14 @@ fn mark_stack_overflow() {
 /// Marks (proved), places (here), updates and slides; checks every
 /// reachable object's words at its destination under the new addresses,
 /// the roots, the tops and the sentinels.
+use std::sync::atomic::{AtomicUsize, Ordering};
+/// How often the reference placement met each case (see `inplace_rule_coverage`).
+static COUNT_STRADDLE: AtomicUsize = AtomicUsize::new(0);
+static COUNT_MULTI: AtomicUsize = AtomicUsize::new(0);
+static COUNT_FULL: AtomicUsize = AtomicUsize::new(0);
+static COUNT_BREAK: AtomicUsize = AtomicUsize::new(0);
+static COUNT_LINE_MOVE: AtomicUsize = AtomicUsize::new(0);
+
 fn run_inplace(arena: &mut Arena, h: &Heap) {
     use toit_gc::mark::{mark, MCtx};
     use toit_gc::dest::LCtx;
@@ -1291,7 +1299,10 @@ fn run_inplace(arena: &mut Arena, h: &Heap) {
     let m = MCtx { mtab: mtab.as_mut_ptr(), mbase, mss: Ghost::assume_new() };
     let _ = mark(&c, &m, rootw.as_mut_ptr(), rootw.len(), Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(),
                  Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
-    // The placement.
+    let l = LCtx { ltab: ltab.as_mut_ptr(), lbase, lss: Ghost::assume_new() };
+    toit_gc::places::places(&c, &m, &l, Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+                            Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
+    // The placement, computed here as the reference.
     let live = reachable(h);
     let loc = |i: usize| -> (usize, usize) {
         let a = h.addr[i] - 1;
@@ -1308,6 +1319,9 @@ fn run_inplace(arena: &mut Arena, h: &Heap) {
     for &i in &order {
         let (p, k) = loc(i);
         let sz = h.objs[i].words.len();
+        if (k % 32) + sz > 32 { COUNT_STRADDLE.fetch_add(1, Ordering::Relaxed); }
+        if !in_line.is_empty() && (p, k / 32) == line { COUNT_MULTI.fetch_add(1, Ordering::Relaxed); }
+        if cur + sz == pw - 1 { COUNT_FULL.fetch_add(1, Ordering::Relaxed); }
         if (p, k / 32) != line {
             line = (p, k / 32);
             line_start = (cp, cur);
@@ -1315,6 +1329,8 @@ fn run_inplace(arena: &mut Arena, h: &Heap) {
         }
         if cur + sz > pw - 1 {
             let moved = cur - line_start.1;
+            if !in_line.is_empty() { COUNT_LINE_MOVE.fetch_add(1, Ordering::Relaxed); }
+            COUNT_BREAK.fetch_add(1, Ordering::Relaxed);
             cp += 1;
             cur = moved;
             for &i2 in &in_line {
@@ -1328,22 +1344,26 @@ fn run_inplace(arena: &mut Arena, h: &Heap) {
         in_line.push(i);
         cur += sz;
     }
+    // The proved placement phase agrees with the reference: the bits are
+    // exactly the words of the live objects, and every live object's line
+    // word plus the set bits below it give its reference destination.
+    let mut want_bits = vec![0u32; nf * mw];
     for &i in &order {
         let (p, k) = loc(i);
         for t in 0..h.objs[i].words.len() {
-            bits[p * mw + (k + t) / 32] |= 1 << ((k + t) % 32);
+            want_bits[p * mw + (k + t) / 32] |= 1 << ((k + t) % 32);
         }
     }
+    assert_eq!(bits, want_bits, "mark bits after the placement");
     for &i in &order {
         let (p, k) = loc(i);
         let (dp, doff) = dest[&i];
         let below = (bits[p * mw + k / 32] & ((1u32 << (k % 32)) - 1)).count_ones() as usize;
-        lines[p * mw + k / 32] = h.fpages[dp] + doff * W - below * W;
+        assert_eq!(lines[p * mw + k / 32] + below * W, h.fpages[dp] + doff * W, "line word of object {}", i);
     }
     let newaddr = |i: usize| -> usize {
         if let Some((dp, doff)) = dest.get(&i) { h.fpages[*dp] + doff * W + 1 } else { h.addr[i] }
     };
-    let l = LCtx { ltab: ltab.as_mut_ptr(), lbase, lss: Ghost::assume_new() };
     update_heap(&c, &m, &l, Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(),
                 Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
                 Tracked::assume_new());
@@ -1415,5 +1435,33 @@ fn inplace_wide() {
         let mut rng = Rng(width as u64 + 7);
         let h = build(&mut arena, objs, 1, vec![V::Ref(1)], SW, &mut rng, true);
         run_inplace(&mut arena, &h);
+    }
+}
+
+/// Dense small heaps of 64-word pages (two lines per page): the placement
+/// phase meets objects straddling a line boundary, lines with several
+/// object starts, destination pages filled exactly, and the line rule
+/// moving a line's objects to the next page (the reference counts each).
+#[test]
+fn inplace_rule_coverage() {
+    for seed in 1..700u64 {
+        let mut rng = Rng(seed * 0x9e37_79b9_7f4a_7c15 + 3);
+        let sw = if rng.below(2) == 0 { 10 } else { 14 };
+        let pw = 64;
+        let n = 20 + rng.below(140);
+        let nprog = 1;
+        let nroots = 6 + rng.below(8);
+        let maxw = 3 + rng.below(40);
+        let (objs, roots) = random_heap(&mut rng, n, nprog, nroots, maxw, sw);
+        if objs.len() == nprog { continue; }
+        let mut arena = Arena::new(1200, pw);
+        let h = build(&mut arena, objs, nprog, roots, sw, &mut rng, seed % 2 == 0);
+        if h.fpages.is_empty() { continue; }
+        run_inplace(&mut arena, &h);
+    }
+    for (name, count) in [("straddle", &COUNT_STRADDLE), ("several starts in a line", &COUNT_MULTI),
+                          ("page filled exactly", &COUNT_FULL), ("page break", &COUNT_BREAK),
+                          ("line moved to the next page", &COUNT_LINE_MOVE)] {
+        assert!(count.load(Ordering::Relaxed) > 0, "the tests never met: {}", name);
     }
 }
