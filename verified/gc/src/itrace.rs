@@ -1028,4 +1028,470 @@ pub proof fn lemma_mgrow_refl_mk(mk: Mk)
     ensures mgrow(mk, mk),
 {
 }
+
+// ---------------------------------------------------------------------------
+// The finalizer pass.
+
+/// A value refers to an object that survives (outside from-space, or marked).
+pub open spec fn mlive(h: H, mk: Mk, v: AVal) -> bool {
+    match v {
+        AVal::Ref(i) => 0 <= i < h.objs.len() && (!from(h, i) || marked(mk, i)),
+        _ => true,
+    }
+}
+
+/// A key that dies: an unmarked from-space object.
+pub open spec fn mdead(h: H, mk: Mk, v: AVal) -> bool {
+    match v {
+        AVal::Ref(j) => from(h, j) && !marked(mk, j),
+        _ => false,
+    }
+}
+
+/// The fate of a node in place (`fin::fate` with "alive = marked", before
+/// the key and lambda words get the new addresses: they still hold the
+/// old ones, or null for a queued Toit finalizer's dead key).
+pub open spec fn ifate(c: Ctx, h0: H, h: H, mk: Mk, main: Set<int>, nd: Node, d: usize, kw: usize, lw: usize) -> bool {
+    let kv = nd.key;
+    let lv = nd.lam;
+    if nd.kind == KIND_TOIT_QUEUED {
+        d == KEEP && mlive(h, mk, kv) && kw == enc(h.addr, kv) && mlive(h, mk, lv) && lw == enc(h.addr, lv)
+    } else if nd.kind == KIND_VM {
+        ||| (d == KEEP && key_active(h, kv) && mlive(h, mk, kv) && kw == enc(h.addr, kv))
+        ||| (d == DELETE && !key_active(h, kv))
+        ||| (d == FREE && key_active(h, kv) && mdead(h, mk, kv))
+    } else {
+        ||| (d == (if nd.kind == KIND_WEAK && nd.zap { QUEUE } else { KEEP }) && key_active(h, kv) && mlive(h, mk, kv)
+                && kw == enc(h.addr, kv) && mlive(h, mk, lv) && lw == enc(h.addr, lv))
+        ||| (d == DELETE && !key_active(h, kv))
+        ||| (d == QUEUE && nd.kind == KIND_TOIT && dead_main(h0, kv, main) && key_active(h0, kv)
+                && obj(h, kv->Ref_0) == killed(obj(h0, kv->Ref_0), c.nullid@, false)
+                && kw == c.null && mlive(h, mk, lv) && lw == enc(h.addr, lv))
+        ||| (d == DELETE && nd.kind != KIND_TOIT && dead_main(h0, kv, main) && key_active(h0, kv)
+                && obj(h, kv->Ref_0) == killed(obj(h0, kv->Ref_0), c.nullid@, true))
+    }
+}
+
+pub open spec fn inode_out(c: Ctx, h0: H, h: H, mk: Mk, main: Set<int>, np: Map<int, PointsTo<usize>>, nd: Node, i: int) -> bool {
+    &&& np[6 * i].is_init() && np[6 * i].value() == nd.kind
+    &&& np[6 * i + 1].is_init() && np[6 * i + 2].is_init() && np[6 * i + 3].is_init()
+    &&& ifate(c, h0, h, mk, main, nd, np[6 * i + 3].value(), np[6 * i + 1].value(), np[6 * i + 2].value())
+}
+
+/// A fate stays true when the marking grows and dead active keys are killed.
+pub proof fn lemma_ifate_frame(c: Ctx, h0: H, h: H, mk: Mk, h2: H, mk2: Mk, main: Set<int>, nd: Node, d: usize, kw: usize, lw: usize)
+    requires
+        ifate(c, h0, h, mk, main, nd, d, kw, lw), nd.kind != KIND_VM, mgrow(mk, mk2),
+        h2.loc == h.loc, h2.addr == h.addr, h2.objs.len() == h.objs.len(), h0.objs.len() == h.objs.len(),
+        forall|x: int| 0 <= x < h.objs.len() && #[trigger] obj(h2, x) != obj(h, x) ==> active(obj(h, x)) && from(h, x) && !marked(mk, x),
+        forall|x: int| 0 <= x < h0.objs.len() ==> (#[trigger] obj(h0, x)).words.len() >= 1,
+        nd.key matches AVal::Ref(j) ==> 0 <= j < h.objs.len(),
+    ensures ifate(c, h0, h2, mk2, main, nd, d, kw, lw),
+{
+    assert forall|v: AVal| #[trigger] mlive(h, mk, v) implies mlive(h2, mk2, v) by {
+        if v is Ref { if marked(mk, v->Ref_0) { assert(marked(mk2, v->Ref_0)); } }
+    }
+    if nd.key is Ref {
+        let j = nd.key->Ref_0;
+        if key_active(h, nd.key) && mlive(h, mk, nd.key) {
+            assert(obj(h2, j) == obj(h, j));
+        }
+        if !key_active(h, nd.key) && from(h, j) {
+            assert(obj(h2, j) == obj(h, j));
+        }
+        if (d == QUEUE || d == DELETE) && dead_main(h0, nd.key, main) && key_active(h0, nd.key)
+            && (obj(h, j) == killed(obj(h0, j), c.nullid@, false) || obj(h, j) == killed(obj(h0, j), c.nullid@, true)) {
+            lemma_clear_bit(hdr(obj(h0, j)));
+            assert(obj(h0, j).words.len() >= 1);
+            if resettable(obj(h0, j)) { assert(hdr(reset(obj(h0, j), c.nullid@)) == hdr(obj(h0, j))); }
+            assert(!active(obj(h, j)));
+            assert(obj(h2, j) == obj(h, j));
+        }
+    }
+}
+
+/// The key a node word designates: in from-space (page start and offset),
+/// with its finalizer bit, marked.
+pub fn key_info(c: &Ctx, m: &MCtx, kw: usize, Ghost(h): Ghost<H>, Ghost(v): Ghost<AVal>, Ghost(mk): Ghost<Mk>,
+                Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>,
+                Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>) -> (r: (bool, bool, bool, usize, usize))
+    requires
+        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), heap_ok(*c, h), from_ok(*c, h, *fp),
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), *mb == mk.mb, bits_ok(*c, *m, h, mk),
+        kw == enc(h.addr, v), slot_ok(*c, h.objs.len() as int, v),
+    ensures
+        r.0 == (v is Ref && from(h, v->Ref_0)),
+        r.1 == key_active(h, v),
+        r.0 ==> r.2 == marked(mk, v->Ref_0) && r.3 == fs(*c, fpg(h, v->Ref_0)) && r.4 == foff(h, v->Ref_0),
+{
+    let (isf, pi, s, off) = locate(c, kw, Ghost(h), Ghost(v), Tracked(ro));
+    if !isf {
+        return (false, false, false, 0, 0);
+    }
+    proof {
+        lemma_from_obj(*c, h, v->Ref_0);
+        assert(obj(h, v->Ref_0).words[0] is Raw);
+    }
+    let hd = oword(c, s, off, 0, Ghost(h), Ghost(v->Ref_0), Tracked(fp));
+    let mkd = mbit_at(c, m, pi, off, Tracked(mtp), Tracked(mb));
+    proof { assert(mbit(mk.mb, fpg(h, v->Ref_0), foff(h, v->Ref_0)) <==> marked(mk, v->Ref_0)); }
+    (true, (hd / 32) % 2 == 1, mkd, s, off)
+}
+
+/// The root index of node `i`'s key in `fin_roots` (its lambda: one more).
+pub proof fn lemma_fin_roots_at(rv: Seq<AVal>, nodes: Seq<Node>, i: int)
+    requires 0 <= i < nodes.len(),
+    ensures
+        fin_roots(rv, nodes).len() == rv.len() + 4 * nodes.len(),
+        fin_roots(rv, nodes)[rv.len() + 4 * i] == nodes[i].key,
+        fin_roots(rv, nodes)[rv.len() + 4 * i + 1] == nodes[i].lam,
+{
+    assert((4 * i) / 4 == i && (4 * i) % 4 == 0) by (nonlinear_arith) requires i >= 0;
+    assert((4 * i + 1) / 4 == i && (4 * i + 1) % 4 == 1) by (nonlinear_arith) requires i >= 0;
+}
+
+/// Marks a root of the finalizer pass (a node's key or lambda) and drains.
+pub fn mark_root(c: &Ctx, m: &MCtx, w: usize, ri: Ghost<int>, stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
+                 Ghost(h): Ghost<H>, Ghost(v): Ghost<AVal>, Ghost(rvp): Ghost<Seq<AVal>>,
+                 Tracked(mk): Tracked<&mut Mk>, Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
+                 Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>)
+    requires
+        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+        mquiet(*c, *m, h, *old(mk), rvp, old(stk)@, *old(sp) as int, *old(ovf)),
+        w == enc(h.addr, v), slot_ok(*c, h.objs.len() as int, v),
+        0 <= ri@ < rvp.len(), rvp[ri@] == v,
+    ensures
+        mquiet(*c, *m, h, *final(mk), rvp, final(stk)@, *final(sp) as int, *final(ovf)),
+        mgrow(*old(mk), *final(mk)),
+        mlive(h, *final(mk), v),
+{
+    let ghost mk0 = *mk;
+    mark_val(c, m, w, stk, sp, ovf, Ghost(h), Ghost(v), Ghost((-1 - ri@, 0int)), Ghost(rvp),
+             Ghost(c.nf as int), Ghost(0), Ghost(-1), Tracked(mk), Tracked(ro), Tracked(mtp));
+    let ghost mk1 = *mk;
+    proof {
+        assert(pend_ok(h, mk1, *ovf, c.nf as int, 0, -1));
+    }
+    drain_all(c, m, stk, sp, ovf, Ghost(h), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(fp));
+    proof {
+        lemma_mgrow_trans(mk0, mk1, *mk);
+        if v is Ref && from(h, v->Ref_0) { assert(marked(mk1, v->Ref_0)); }
+    }
+}
+
+/// One callback node in place (`fin::fin_node` with "alive = marked"): a
+/// queued node keeps its key and lambda alive; a node whose key has no
+/// finalizer bit is deleted; a marked key keeps the node (a zapped live weak
+/// map's goes to the queue) and its lambda alive; an unmarked key is killed:
+/// a Toit finalizer goes to the queue with its key nulled and its lambda
+/// alive, a weak map's node is deleted with the map reset.
+pub fn fin_node_ip(c: &Ctx, m: &MCtx, t: &Tos, nptr: *mut usize, i: usize, nn: usize,
+                   stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
+                   Ghost(h0): Ghost<H>, Ghost(h): Ghost<H>, Ghost(nodes): Ghost<Seq<Node>>, Ghost(main): Ghost<Set<int>>,
+                   Ghost(rptr): Ghost<*mut usize>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(rvp): Ghost<Seq<AVal>>,
+                   Tracked(st): Tracked<&mut St>, Tracked(mk): Tracked<&mut Mk>, Tracked(ro): Tracked<&Ro>,
+                   Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(np): Tracked<&mut Map<int, PointsTo<usize>>>) -> (r: Ghost<H>)
+    requires
+        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h0), heap_ok(*c, h),
+        heap_from(*c, h0, h), nocopy(*c, h, *old(st), *t, rvp), roots_ok(*c, h, *old(st), rptr, rv, 0),
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+        mquiet(*c, *m, h, *old(mk), rvp, old(stk)@, *old(sp) as int, *old(ovf)),
+        forall|j: int| #[trigger] main.contains(j) ==> marked(*old(mk), j),
+        i < nn, nodes.len() == nn, nodes[i as int].kind <= KIND_WEAK_QUEUED,
+        slot_ok(*c, h0.objs.len() as int, nodes[i as int].key), slot_ok(*c, h0.objs.len() as int, nodes[i as int].lam),
+        rvp == fin_roots(rv, nodes),
+        nodes_mem(*old(np), nptr, nn as int), node_in(*old(np), h0, nodes[i as int], i as int),
+    ensures ({
+        let h2 = r@;
+        &&& heap_from(*c, h0, h2) && heap_ok(*c, h2) && nocopy(*c, h2, *final(st), *t, rvp) && roots_ok(*c, h2, *final(st), rptr, rv, 0)
+        &&& mquiet(*c, *m, h2, *final(mk), rvp, final(stk)@, *final(sp) as int, *final(ovf))
+        &&& mgrow(*old(mk), *final(mk))
+        &&& forall|x: int| 0 <= x < h.objs.len() && #[trigger] obj(h2, x) != obj(h, x) ==>
+                active(obj(h, x)) && from(h, x) && !marked(*old(mk), x)
+                && nodes[i as int].key == AVal::Ref(x) && obj(h, x) == obj(h0, x)
+                && obj(h2, x) == killed(obj(h0, x), c.nullid@, nodes[i as int].kind != KIND_TOIT)
+        &&& h2.loc == h.loc && h2.addr == h.addr && h2.objs.len() == h.objs.len()
+        &&& inode_out(*c, h0, h2, *final(mk), main, *final(np), nodes[i as int], i as int)
+        &&& nodes_mem(*final(np), nptr, nn as int)
+        &&& forall|q: int| !(6 * i <= q < 6 * i + 6) ==> #[trigger] final(np)[q] == old(np)[q]
+        &&& final(np)[6 * i as int] == old(np)[6 * i as int]
+    }),
+{
+    let ghost nd = nodes[i as int];
+    let ghost ki = rv.len() + 4 * i;
+    let ghost mk0 = *mk;
+    let ghost n = h.objs.len() as int;
+    proof {
+        lemma_fin_roots_at(rv, nodes, i as int);
+        assert(h.addr == h0.addr);
+        lemma_nocopy_from(*c, h, *st, *t, rvp);
+    }
+    let kind = nword(nptr, 6 * i, Ghost(nn as int), Tracked(&*np));
+    let kw = nword(nptr, 6 * i + 1, Ghost(nn as int), Tracked(&*np));
+    let lw = nword(nptr, 6 * i + 2, Ghost(nn as int), Tracked(&*np));
+    let zw = nword(nptr, 6 * i + 3, Ghost(nn as int), Tracked(&*np));
+    let (isf, act, mkd, s, off) = key_info(c, m, kw, Ghost(h), Ghost(nd.key), Ghost(*mk), Tracked(ro), Tracked(mtp), Tracked(&mk.mb), Tracked(&st.fp));
+    let ghost mut hr = h;
+    let k2: usize;
+    let verdict: usize;
+    if kind == KIND_TOIT_QUEUED {
+        mark_root(c, m, kw, Ghost(ki), stk, sp, ovf, Ghost(h), Ghost(nd.key), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
+        let ghost mk1 = *mk;
+        mark_root(c, m, lw, Ghost(ki + 1), stk, sp, ovf, Ghost(h), Ghost(nd.lam), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
+        proof {
+            lemma_mgrow_trans(mk0, mk1, *mk);
+            if nd.key is Ref && from(h, nd.key->Ref_0) { assert(marked(mk1, nd.key->Ref_0)); }
+        }
+        k2 = kw;
+        verdict = KEEP;
+    } else if !act {
+        proof { lemma_mgrow_refl_mk(*mk); }
+        k2 = kw;
+        verdict = DELETE;
+    } else if mkd {
+        mark_root(c, m, lw, Ghost(ki + 1), stk, sp, ovf, Ghost(h), Ghost(nd.lam), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
+        proof {
+            assert(marked(*mk, nd.key->Ref_0));
+            assert(zw == ZAPPED <==> nd.zap);
+        }
+        k2 = kw;
+        verdict = if kind == KIND_WEAK && zw == ZAPPED { QUEUE } else { KEEP };
+    } else {
+        let ghost j = nd.key->Ref_0;
+        let rst = kind != KIND_TOIT;
+        proof {
+            assert(isf && act);
+            assert(active(obj(h, j)));
+            assert(obj(h, j) == obj(h0, j));
+            assert(!copied(*st, j));
+        }
+        kill_key(c, s, off, rst, Ghost(h), Ghost(j), Ghost(*t), Ghost(0), Ghost(0), Ghost(rv), Ghost(rvp), Ghost(rptr), Ghost(0),
+                 Tracked(st), Tracked(ro));
+        proof {
+            hr = with_obj(h, j, killed(obj(h, j), c.nullid@, rst));
+            assert(st.order.len() == 0);
+            lemma_mk_change(*c, *m, h, hr, *mk, rvp, stk@, *sp as int, j);
+            lemma_from_obj(*c, h, j);
+            lemma_clear_bit(hdr(obj(h, j)));
+            if rst && resettable(obj(h, j)) { assert(hdr(reset(obj(h, j), c.nullid@)) == hdr(obj(h, j))); }
+            assert(hdr(obj(hr, j)) == (hdr(obj(h, j)) - 32) as usize);
+            assert(!active(obj(hr, j)));
+            assert forall|x: int| 0 <= x < hr.objs.len() implies #[trigger] obj(hr, x) == obj(h0, x) || !active(obj(hr, x)) by {
+                if x != j { assert(obj(h, x) == obj(h0, x) || !active(obj(h, x))); }
+            }
+        }
+        if kind == KIND_TOIT {
+            proof { lemma_nocopy_from(*c, hr, *st, *t, rvp); }
+            mark_root(c, m, lw, Ghost(ki + 1), stk, sp, ovf, Ghost(hr), Ghost(nd.lam), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
+            k2 = c.null;
+            verdict = QUEUE;
+        } else {
+            proof { lemma_mgrow_refl_mk(*mk); }
+            k2 = kw;
+            verdict = DELETE;
+        }
+        proof {
+            assert(!main.contains(j));
+            assert(dead_main(h0, nd.key, main));
+        }
+    }
+    set_nword(nptr, 6 * i + 1, k2, Ghost(nn as int), Tracked(np));
+    set_nword(nptr, 6 * i + 3, verdict, Ghost(nn as int), Tracked(np));
+    proof {
+        assert(np[6 * i as int].value() == nd.kind);
+        assert(np[6 * i + 2].value() == lw);
+    }
+    Ghost(hr)
+}
+
+/// The callback nodes `0..ncb` in place (`fin::fin_pass`'s order).
+pub fn fin_ip(c: &Ctx, m: &MCtx, t: &Tos, nptr: *mut usize, ncb: usize, nn: usize,
+              stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
+              Ghost(h0): Ghost<H>, Ghost(nodes): Ghost<Seq<Node>>, Ghost(main): Ghost<Set<int>>,
+              Ghost(rptr): Ghost<*mut usize>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(rvp): Ghost<Seq<AVal>>,
+              Tracked(st): Tracked<&mut St>, Tracked(mk): Tracked<&mut Mk>, Tracked(ro): Tracked<&Ro>,
+              Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(np): Tracked<&mut Map<int, PointsTo<usize>>>) -> (r: Ghost<H>)
+    requires
+        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h0),
+        nocopy(*c, h0, *old(st), *t, rvp), roots_ok(*c, h0, *old(st), rptr, rv, 0),
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+        mquiet(*c, *m, h0, *old(mk), rvp, old(stk)@, *old(sp) as int, *old(ovf)),
+        forall|j: int| #[trigger] main.contains(j) ==> marked(*old(mk), j),
+        ncb <= nn, nodes.len() == nn,
+        forall|m2: int| 0 <= m2 < ncb ==> (#[trigger] nodes[m2]).kind <= KIND_WEAK_QUEUED,
+        forall|m2: int| 0 <= m2 < nn ==> slot_ok(*c, h0.objs.len() as int, (#[trigger] nodes[m2]).key)
+            && slot_ok(*c, h0.objs.len() as int, nodes[m2].lam),
+        rvp == fin_roots(rv, nodes),
+        nodes_mem(*old(np), nptr, nn as int),
+        forall|m2: int| 0 <= m2 < nn ==> #[trigger] node_in(*old(np), h0, nodes[m2], m2),
+    ensures ({
+        let hf = r@;
+        &&& heap_from(*c, h0, hf) && heap_ok(*c, hf) && nocopy(*c, hf, *final(st), *t, rvp) && roots_ok(*c, hf, *final(st), rptr, rv, 0)
+        &&& mquiet(*c, *m, hf, *final(mk), rvp, final(stk)@, *final(sp) as int, *final(ovf))
+        &&& mgrow(*old(mk), *final(mk))
+        &&& hf.loc == h0.loc && hf.addr == h0.addr && hf.objs.len() == h0.objs.len()
+        &&& forall|x: int| 0 <= x < h0.objs.len() ==> #[trigger] changed_ok(*c, h0, hf, nodes, ncb as int, main, x)
+        &&& forall|m2: int| 0 <= m2 < ncb ==> #[trigger] inode_out(*c, h0, hf, *final(mk), main, *final(np), nodes[m2], m2)
+        &&& forall|m2: int| ncb <= m2 < nn ==> #[trigger] node_in(*final(np), h0, nodes[m2], m2)
+        &&& nodes_mem(*final(np), nptr, nn as int)
+    }),
+{
+    let ghost mut hc = h0;
+    let ghost mk0 = *mk;
+    let mut i: usize = 0;
+    proof {
+        assert forall|x: int| 0 <= x < h0.objs.len() implies #[trigger] changed_ok(*c, h0, hc, nodes, 0, main, x) by {}
+        lemma_mgrow_refl_mk(*mk);
+    }
+    while i < ncb
+        invariant
+            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h0),
+            heap_from(*c, h0, hc), heap_ok(*c, hc), nocopy(*c, hc, *st, *t, rvp), roots_ok(*c, hc, *st, rptr, rv, 0),
+            mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+            mquiet(*c, *m, hc, *mk, rvp, stk@, *sp as int, *ovf), mgrow(mk0, *mk),
+            forall|j: int| #[trigger] main.contains(j) ==> marked(*mk, j),
+            hc.loc == h0.loc, hc.addr == h0.addr, hc.objs.len() == h0.objs.len(),
+            i <= ncb, ncb <= nn, nodes.len() == nn,
+            forall|m2: int| 0 <= m2 < ncb ==> (#[trigger] nodes[m2]).kind <= KIND_WEAK_QUEUED,
+            forall|m2: int| 0 <= m2 < nn ==> slot_ok(*c, h0.objs.len() as int, (#[trigger] nodes[m2]).key)
+                && slot_ok(*c, h0.objs.len() as int, nodes[m2].lam),
+            rvp == fin_roots(rv, nodes),
+            nodes_mem(*np, nptr, nn as int),
+            forall|m2: int| i <= m2 < nn ==> #[trigger] node_in(*np, h0, nodes[m2], m2),
+            forall|m2: int| 0 <= m2 < i ==> #[trigger] inode_out(*c, h0, hc, *mk, main, *np, nodes[m2], m2),
+            forall|x: int| 0 <= x < h0.objs.len() ==> #[trigger] changed_ok(*c, h0, hc, nodes, i as int, main, x),
+        decreases ncb - i,
+    {
+        let ghost h1 = hc;
+        let ghost mk1 = *mk;
+        let ghost np1 = *np;
+        proof { assert(node_in(*np, h0, nodes[i as int], i as int)); }
+        let r = fin_node_ip(c, m, t, nptr, i, nn, stk, sp, ovf, Ghost(h0), Ghost(hc), Ghost(nodes), Ghost(main), Ghost(rptr), Ghost(rv), Ghost(rvp),
+                            Tracked(st), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(np));
+        proof {
+            let h2 = r@;
+            let mk2 = *mk;
+            lemma_mgrow_trans(mk0, mk1, mk2);
+            assert forall|j: int| #[trigger] main.contains(j) implies marked(mk2, j) by { assert(marked(mk1, j)); }
+            assert forall|m2: int| 0 <= m2 < i + 1 implies #[trigger] inode_out(*c, h0, h2, mk2, main, *np, nodes[m2], m2) by {
+                if m2 < i {
+                    assert(inode_out(*c, h0, h1, mk1, main, np1, nodes[m2], m2));
+                    assert(np[6 * m2] == np1[6 * m2] && np[6 * m2 + 1] == np1[6 * m2 + 1]);
+                    assert(np[6 * m2 + 2] == np1[6 * m2 + 2] && np[6 * m2 + 3] == np1[6 * m2 + 3]);
+                    assert forall|x: int| 0 <= x < h0.objs.len() implies (#[trigger] obj(h0, x)).words.len() >= 1 by {
+                        assert(obj_ok(obj(h0, x)));
+                    }
+                    lemma_ifate_frame(*c, h0, h1, mk1, h2, mk2, main, nodes[m2], np1[6 * m2 + 3].value(),
+                                      np1[6 * m2 + 1].value(), np1[6 * m2 + 2].value());
+                }
+            }
+            assert forall|m2: int| i + 1 <= m2 < nn implies #[trigger] node_in(*np, h0, nodes[m2], m2) by {
+                assert(node_in(np1, h0, nodes[m2], m2));
+                assert(np[6 * m2] == np1[6 * m2] && np[6 * m2 + 1] == np1[6 * m2 + 1] && np[6 * m2 + 2] == np1[6 * m2 + 2]);
+                assert(np[6 * m2 + 3] == np1[6 * m2 + 3]);
+            }
+            assert forall|x: int| 0 <= x < h0.objs.len() implies #[trigger] changed_ok(*c, h0, h2, nodes, i + 1, main, x) by {
+                if obj(h2, x) != obj(h1, x) {
+                    assert(nodes[i as int].key == AVal::Ref(x));
+                    if main.contains(x) { assert(marked(mk1, x)); }
+                } else {
+                    assert(changed_ok(*c, h0, h1, nodes, i as int, main, x));
+                    if obj(h1, x) != obj(h0, x) {
+                        let m3 = choose|m3: int| 0 <= m3 < i && #[trigger] nodes[m3].key == AVal::Ref(x) && nodes[m3].kind <= KIND_WEAK_QUEUED
+                            && obj(h1, x) == killed(obj(h0, x), c.nullid@, nodes[m3].kind != KIND_TOIT);
+                        assert(0 <= m3 < i + 1 && nodes[m3].key == AVal::Ref(x));
+                    }
+                }
+            }
+            hc = h2;
+        }
+        i += 1;
+    }
+    Ghost(hc)
+}
+
+/// One VM finalizer node in place: keep it if its key is marked, free the
+/// key's external memory if it is not, delete it if the key has no
+/// finalizer bit. The key word stays (it gets the new address later).
+pub fn vm_node_ip(c: &Ctx, m: &MCtx, nptr: *mut usize, i: usize, nn: usize, Ghost(h): Ghost<H>, Ghost(h0): Ghost<H>, Ghost(nodes): Ghost<Seq<Node>>,
+                  Ghost(mk): Ghost<Mk>, Ghost(main): Ghost<Set<int>>,
+                  Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>,
+                  Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>, Tracked(np): Tracked<&mut Map<int, PointsTo<usize>>>)
+    requires
+        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), heap_ok(*c, h), from_ok(*c, h, *fp),
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), *mb == mk.mb, bits_ok(*c, *m, h, mk),
+        i < nn, nodes.len() == nn, nodes[i as int].kind == KIND_VM, h.addr == h0.addr,
+        slot_ok(*c, h.objs.len() as int, nodes[i as int].key),
+        nodes_mem(*old(np), nptr, nn as int), node_in(*old(np), h0, nodes[i as int], i as int),
+    ensures
+        nodes_mem(*final(np), nptr, nn as int),
+        forall|q: int| !(6 * i <= q < 6 * i + 6) ==> #[trigger] final(np)[q] == old(np)[q],
+        inode_out(*c, h0, h, mk, main, *final(np), nodes[i as int], i as int),
+{
+    let ghost kv = nodes[i as int].key;
+    let kw = nword(nptr, 6 * i + 1, Ghost(nn as int), Tracked(&*np));
+    let (isf, act, mkd, _s, _off) = key_info(c, m, kw, Ghost(h), Ghost(kv), Ghost(mk), Tracked(ro), Tracked(mtp), Tracked(mb), Tracked(fp));
+    let verdict = if !act { DELETE } else if !mkd { FREE } else { KEEP };
+    set_nword(nptr, 6 * i + 3, verdict, Ghost(nn as int), Tracked(np));
+}
+
+/// The VM nodes `ncb..nn`.
+pub fn vm_ip(c: &Ctx, m: &MCtx, nptr: *mut usize, ncb: usize, nn: usize, Ghost(h): Ghost<H>, Ghost(h0): Ghost<H>, Ghost(nodes): Ghost<Seq<Node>>,
+             Ghost(mk): Ghost<Mk>, Ghost(main): Ghost<Set<int>>,
+             Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>,
+             Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>, Tracked(np): Tracked<&mut Map<int, PointsTo<usize>>>)
+    requires
+        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), heap_ok(*c, h), from_ok(*c, h, *fp),
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), *mb == mk.mb, bits_ok(*c, *m, h, mk),
+        ncb <= nn, nodes.len() == nn, h.addr == h0.addr,
+        forall|m2: int| ncb <= m2 < nn ==> (#[trigger] nodes[m2]).kind == KIND_VM,
+        forall|m2: int| 0 <= m2 < nn ==> slot_ok(*c, h.objs.len() as int, (#[trigger] nodes[m2]).key),
+        nodes_mem(*old(np), nptr, nn as int),
+        forall|m2: int| ncb <= m2 < nn ==> #[trigger] node_in(*old(np), h0, nodes[m2], m2),
+    ensures
+        nodes_mem(*final(np), nptr, nn as int),
+        forall|q: int| q < 6 * ncb ==> #[trigger] final(np)[q] == old(np)[q],
+        forall|m2: int| ncb <= m2 < nn ==> #[trigger] inode_out(*c, h0, h, mk, main, *final(np), nodes[m2], m2),
+{
+    let ghost np0 = *np;
+    let mut i = ncb;
+    while i < nn
+        invariant
+            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), heap_ok(*c, h), from_ok(*c, h, *fp),
+            mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), *mb == mk.mb, bits_ok(*c, *m, h, mk),
+            ncb <= i <= nn, nodes.len() == nn, h.addr == h0.addr,
+            forall|m2: int| ncb <= m2 < nn ==> (#[trigger] nodes[m2]).kind == KIND_VM,
+            forall|m2: int| 0 <= m2 < nn ==> slot_ok(*c, h.objs.len() as int, (#[trigger] nodes[m2]).key),
+            nodes_mem(*np, nptr, nn as int),
+            forall|q: int| q < 6 * i ==> q < 6 * ncb ==> #[trigger] np[q] == np0[q],
+            forall|m2: int| i <= m2 < nn ==> #[trigger] np[6 * m2] == np0[6 * m2] && np[6 * m2 + 1] == np0[6 * m2 + 1]
+                && np[6 * m2 + 2] == np0[6 * m2 + 2] && np[6 * m2 + 3] == np0[6 * m2 + 3],
+            forall|m2: int| ncb <= m2 < nn ==> #[trigger] node_in(np0, h0, nodes[m2], m2),
+            forall|m2: int| ncb <= m2 < i ==> #[trigger] inode_out(*c, h0, h, mk, main, *np, nodes[m2], m2),
+        decreases nn - i,
+    {
+        let ghost np1 = *np;
+        proof { assert(node_in(np0, h0, nodes[i as int], i as int)); }
+        vm_node_ip(c, m, nptr, i, nn, Ghost(h), Ghost(h0), Ghost(nodes), Ghost(mk), Ghost(main), Tracked(ro), Tracked(mtp), Tracked(mb), Tracked(fp), Tracked(np));
+        proof {
+            assert forall|m2: int| ncb <= m2 < i + 1 implies #[trigger] inode_out(*c, h0, h, mk, main, *np, nodes[m2], m2) by {
+                if m2 < i {
+                    assert(inode_out(*c, h0, h, mk, main, np1, nodes[m2], m2));
+                    assert(6 * m2 + 3 < 6 * i);
+                    assert(np[6 * m2] == np1[6 * m2] && np[6 * m2 + 1] == np1[6 * m2 + 1]);
+                    assert(np[6 * m2 + 2] == np1[6 * m2 + 2] && np[6 * m2 + 3] == np1[6 * m2 + 3]);
+                }
+            }
+            assert forall|m2: int| i + 1 <= m2 < nn implies #[trigger] np[6 * m2] == np0[6 * m2] && np[6 * m2 + 1] == np0[6 * m2 + 1]
+                && np[6 * m2 + 2] == np0[6 * m2 + 2] && np[6 * m2 + 3] == np0[6 * m2 + 3] by {
+                assert(np[6 * m2] == np1[6 * m2]);
+                assert(np[6 * m2 + 1] == np1[6 * m2 + 1]);
+                assert(np[6 * m2 + 2] == np1[6 * m2 + 2]);
+                assert(np[6 * m2 + 3] == np1[6 * m2 + 3]);
+            }
+        }
+        i += 1;
+    }
+}
 } // verus!
