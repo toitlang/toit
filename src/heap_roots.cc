@@ -197,6 +197,35 @@ bool VmFinalizerNode::weak_processing(bool in_closure_queue, RootCallback* cb, L
   return true;  // Unlink me.
 }
 
+#ifndef TOIT_SANDBOX_RUST_GC
+// Without the proved collector's glue: one function, as before the split
+// below (the firmware is byte for byte the same without the option).
+void VmFinalizerNode::free_external_memory() {
+  uint8* memory = null;
+  word accounting_size = 0;
+  if (is_byte_array(key_)) {
+    ByteArray* byte_array = ByteArray::cast(key_);
+    if (byte_array->external_tag() == MappedFileTag) return;  // TODO(erik): release mapped file, so flash storage can be reclaimed.
+    ASSERT(byte_array->has_external_address());
+    ByteArray::Bytes bytes(byte_array);
+    memory = bytes.address();
+    accounting_size = bytes.length();
+    // Accounting size is 0 if the byte array is tagged, since we don't account
+    // memory for Resources etc.
+    ASSERT(byte_array->external_tag() == RawByteTag || byte_array->external_tag() == NullStructTag);
+  } else if (is_string(key_)) {
+    String* string = String::cast(key_);
+    memory = string->as_external();
+    // Add one because the strings are allocated with a null termination byte.
+    accounting_size = string->length() + 1;
+  }
+  if (memory != null) {
+    if (Flags::allocation) printf("Deleting external memory for string %p\n", memory);
+    free(memory);
+    heap_->owner()->unregister_external_allocation(accounting_size);
+  }
+}
+#else
 void VmFinalizerNode::free_external_memory() {
   uint8* memory = null;
   word accounting_size = 0;
@@ -232,5 +261,6 @@ void VmFinalizerNode::free_external_memory(uint8* memory, word accounting_size) 
     heap_->owner()->unregister_external_allocation(accounting_size);
   }
 }
+#endif  // TOIT_SANDBOX_RUST_GC
 
 }  // namespace.
