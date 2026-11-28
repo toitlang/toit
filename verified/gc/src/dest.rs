@@ -149,7 +149,6 @@ pub open spec fn placed(c: Ctx, m: MCtx, l: LCtx, h: H, mk: Mk, lw: Map<(int, in
     &&& mpar_ok(h, mk, rv)
     &&& black_ok(h, mk)
     &&& forall|j: int| #[trigger] marked(mk, j) ==> mk.black.contains(j)
-    &&& forall|j: int| #[trigger] from(h, j) ==> (marked(mk, j) <==> reachable(h, rv, j))
     &&& fbits_ok(c, m, h, mk)
     &&& place_ok(c, h, mk, pl)
     &&& lines_ok(c, l, h, mk, lw, pl)

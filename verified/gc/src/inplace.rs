@@ -163,7 +163,7 @@ pub proof fn lemma_ip_objs(c: Ctx, m: MCtx, l: LCtx, h: H, mk: Mk, lw: Map<(int,
     // The objects.
     assert forall|j: int| 0 <= j < n implies (from(h, j) && reachable(h, rv, j) ==> #[trigger] copied(st, j))
         && (copied(st, j) ==> from(h, j) && reachable(h, rvp, j)) by {
-        if copied(st, j) { assert(marked(mk, j)); assert(from(h, j)); }
+        if copied(st, j) { assert(marked(mk, j)); assert(from(h, j)); lemma_mreach(c, h, mk, rvp, mk.pos[j]); }
     }
     assert forall|j: int| 0 <= j < n && live(h, st, j) implies #[trigger] st.addr2[j] % 4 == 1 by {
         if from(h, j) {

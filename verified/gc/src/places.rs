@@ -1597,7 +1597,7 @@ pub open spec fn pmap(c: Ctx, h: H, mk: Mk) -> Map<int, (int, int)> {
 pub proof fn lemma_placed(c: Ctx, m: MCtx, l: LCtx, h: H, mk0: Mk, mb: Map<(int, int), PointsTo<u32>>,
                           lw: Map<(int, int), PointsTo<usize>>, rv: Seq<AVal>, dp: int, cur: int, kp: int)
     requires
-        pl_ok(c, h, mk0), mark_done(c, m, h, mk0, rv), mshape(c, m, mb), lshape(c, l, lw),
+        pl_ok(c, h, mk0), mark_base(c, m, h, mk0, rv), mshape(c, m, mb), lshape(c, l, lw),
         head_ok(c, h, mk0, mb, lw, c.nf as int, 0, dp, cur, kp),
     ensures
         placed(c, m, l, h, mk_with(mk0, mb), lw, pmap(c, h, mk0), rv),
@@ -1935,7 +1935,7 @@ pub fn places(c: &Ctx, m: &MCtx, l: &LCtx, Ghost(h): Ghost<H>, Ghost(rv): Ghost<
     requires
         ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp), lshape(*c, *l, *old(lw)),
-        mark_done(*c, *m, h, *old(mk), rv), pages_high(*c),
+        mark_base(*c, *m, h, *old(mk), rv), pages_high(*c),
     ensures
         placed(*c, *m, *l, h, *final(mk), *final(lw), pl@, rv),
         pl@ == pmap(*c, h, *old(mk)),
@@ -1956,7 +1956,7 @@ pub fn places(c: &Ctx, m: &MCtx, l: &LCtx, Ghost(h): Ghost<H>, Ghost(rv): Ghost<
         invariant
             ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
             mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp), pages_high(*c),
-            pl_ok(*c, h, mk0), mark_done(*c, *m, h, mk0, rv), nlines as int == nl(*c),
+            pl_ok(*c, h, mk0), mark_base(*c, *m, h, mk0, rv), nlines as int == nl(*c),
             mshape(*c, *m, mk.mb), lshape(*c, *l, *lw), *mk == mk_with(mk0, mk.mb),
             pi <= c.nf,
             head_ok(*c, h, mk0, mk.mb, *lw, pi as int, 0, dp as int, cur as int, 0),

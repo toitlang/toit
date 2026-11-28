@@ -1090,6 +1090,17 @@ pub open spec fn mark_done(c: Ctx, m: MCtx, h: H, mk: Mk, rv: Seq<AVal>) -> bool
     &&& forall|j: int| #[trigger] from(h, j) ==> (marked(mk, j) <==> reachable(h, rv, j))
 }
 
+/// A complete marking whose parents are roots of `rv` (the finalizer pass
+/// marks more than the strong roots reach: then `rv` is the roots with the
+/// nodes' slots, and not every object they reach is marked).
+pub open spec fn mark_base(c: Ctx, m: MCtx, h: H, mk: Mk, rv: Seq<AVal>) -> bool {
+    &&& mbk_ok(h, mk)
+    &&& mpar_ok(h, mk, rv)
+    &&& bits_ok(c, m, h, mk)
+    &&& black_ok(h, mk)
+    &&& forall|j: int| #[trigger] marked(mk, j) ==> mk.black.contains(j)
+}
+
 /// THE MARK PHASE: clears the bitmap, marks the roots' referents, empties
 /// the stack, and walks the marked objects again while the stack
 /// overflowed. Afterwards the bits are exactly the start words of the
