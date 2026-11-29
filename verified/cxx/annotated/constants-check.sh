@@ -19,6 +19,18 @@ mkdir -p "$ACXX_WORK/logs"
 pids=()
 logs=()
 for f in "$@"; do
+  # A `@device` sidecar's checks (`// device: TARGET`): in that firmware
+  # configuration only (env.sh's device_cxx_flags), as its rendering is.
+  device="$(sed -n 's|^// device: \([a-z0-9]*\)$|\1|p' "$f")"
+  if [ -n "$device" ]; then
+    target="device-$device"
+    log="$ACXX_WORK/logs/constants-$(basename "$f")-$target.log"
+    (device_cxx_flags "$REPO_ROOT" "$device" src/objects.cc > "$log" 2>&1 \
+      && "$CLANG" -fsyntax-only -fno-access-control "${DEVICE_CXX_FLAGS[@]}" -I "$REPO_ROOT/src" "$f" >> "$log" 2>&1) &
+    pids+=($!)
+    logs+=("$f|$target|$log")
+    continue
+  fi
   for target in x86_64-linux-gnu i686-linux-gnu; do
     log="$ACXX_WORK/logs/constants-$(basename "$f")-$target.log"
     "$CLANG" --target="$target" -fsyntax-only -fno-access-control "${VM_CXX_FLAGS[@]}" "$f" > "$log" 2>&1 &

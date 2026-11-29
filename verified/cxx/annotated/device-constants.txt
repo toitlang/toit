@@ -6,9 +6,14 @@
 # devices (device-differences.toml, [[constant]]); device-check.sh checks
 # every value here against each device's compile command, and run.sh's
 # `device_entries` verifies the renderings that use them once more for
-# 32-bit words with these values. `ghost NAME VALUE`: a macro of ghost code
+# 32-bit words with these values (device-model.sh writes them into a copy
+# of the 32-bit renderings). `ghost NAME VALUE`: a macro of ghost code
 # that follows from them (not a C++ constant; a wrong value fails the proof
-# that uses it).
+# that uses it). `type NAME HEADER TYPE...`: a C library type that the
+# hand-written model header HEADER declares with the host's type (its
+# *.abi.cc check fails on the devices), with the devices' type
+# (device-check.sh: std::is_same with each device's compile command).
 TOIT_PAGE_SIZE_LOG2 12
 TOIT_PAGE_SIZE 4096
 ghost TOIT_PAGE_SIZE_LOG2_NAT N12
+type time_t prims/local_time.h long long

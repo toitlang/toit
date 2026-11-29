@@ -14,19 +14,27 @@ mkdir -p "$scratch"
 declare -A seen=()
 pids=()
 for sidecar in "$@"; do
+  # A `@device TARGET` sidecar is rendered from that configuration only.
+  device="$(sed -n 's/^@device \([a-z0-9]*\)$/\1/p' "$sidecar")"
+  targets=(host i686-linux-gnu)
+  [ -n "$device" ] && targets=("device-$device")
   while read -r _ path qname rest; do
     tu="$path"
     for opt in $rest; do
       case "$opt" in tu=*) tu="${opt#tu=}" ;; esac
     done
     if [[ "$qname" == toit::* ]]; then filter="toit::"; else filter="$qname"; fi
-    for target in host i686-linux-gnu; do
+    for target in "${targets[@]}"; do
       tag="${filter//::/}"
       out="$scratch/ast-$(basename "$tu")-$target-${tag//\//_}.json"
       [ -n "${seen[$out]:-}" ] && continue
       seen[$out]=1
       targs=()
-      [ "$target" != host ] && targs=(--target "$target")
+      case "$target" in
+        host) ;;
+        device-*) targs=(--device "${target#device-}") ;;
+        *) targs=(--target "$target") ;;
+      esac
       bash "$ANNOTATED_DIR/clang-ast.sh" "${targs[@]}" --repo "$repo" "$tu" "$filter" "$out" &
       pids+=($!)
     done

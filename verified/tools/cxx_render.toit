@@ -223,7 +223,11 @@ Configuration: `@raii CLASS`, `@overloaded CLASS::NAME`,
   (the typedef is written as the type it stands for on the rendering's
   target, e.g. `uhalf_word`), `@constants FILE`
   (the constant table), `@header FILE` (also write a header), `@include
-  FILE` (read the configuration directives of another file).
+  FILE` (read the configuration directives of another file), `@device
+  TARGET` (every function is rendered from the AST of that firmware
+  configuration, clang-ast.sh --device, one rendering for every target,
+  with a signature table of its own: verified/cxx/annotated/README.md,
+  "The device configuration").
 */
 class Sidecar:
   path/string
@@ -236,6 +240,9 @@ class Sidecar:
   expanded/Set := {}
   constants-path/string? := null
   header/string? := null
+  // `@device TARGET`: every function is rendered from the AST of that
+  // firmware configuration (clang-ast.sh --device), for every target.
+  device/string? := null
 
   constructor .path:
     lines := (file.read-contents path).to-string.split "\n"
@@ -281,6 +288,9 @@ class Sidecar:
       constants-path = "$dir/$words[1]"
     else if directive == "header":
       header = words[1]
+    else if directive == "device":
+      if words.size != 2: fail "@device TARGET, not $(words[1..].join " ")"
+      device = words[1]
     else if directive == "include":
       included := "$dir/$words[1]"
       ((file.read-contents included).to-string.split "\n").do: | line/string |
@@ -349,7 +359,9 @@ class AstCache:
     return units_.get key --init=:
       out := "$scratch/ast-$(fs.basename tu)-$(target or "host")-$((filter.replace --all "::" "").replace --all "/" "_").json"
       args := ["bash", "$annotated-dir/clang-ast.sh", "--repo", repo]
-      if target: args += ["--target", target]
+      // "device-TARGET": a firmware configuration (a `@device` sidecar).
+      if target and target.starts-with "device-": args += ["--device", target[7..]]
+      else if target: args += ["--target", target]
       args += [tu, filter, out]
       // With --ast-ready, prefetch-ast.sh has made the dumps (in parallel).
       if not (ast-ready and file.is-file out and file.is-file "$(out).index"):
@@ -2515,6 +2527,9 @@ class Unit:
     out := banner
     out.add "// Each constant the rendering uses, with the value of the model's"
     out.add "// constant table, evaluated by the C++ compiler at the place of use."
+    if sidecar.device:
+      // constants-check.sh compiles it in that configuration.
+      out.add "// device: $sidecar.device"
     out.add "#include <stdint.h>"
     out.add "#include <type_traits>"
     out.add "#include <top.h>"
@@ -2574,8 +2589,15 @@ run invocation/cli.Invocation:
     exception := catch --trace=(: it is not RenderError) --unwind=(: it is not RenderError):
       sidecar := Sidecar path
       NESTED-TYPES = sidecar.nested-types
-      unit := Unit sidecar repo cache
-      texts := unit.render null
+      // A `@device` sidecar: one rendering, of the device's AST, for every
+      // target, with the device's own signature table (its `word` is
+      // another C type than the host's).
+      device-target := sidecar.device ? "device-$sidecar.device" : null
+      unit-cache := device-target
+          ? (target-caches.get device-target --init=: AstCache repo annotated-dir scratch {:} --ast-ready=ast-ready)
+          : cache
+      unit := Unit sidecar repo unit-cache
+      texts := unit.render device-target
       // Other targets: the implicit conversions differ (on a 32-bit target
       // an int is a word), so each target gets its own rendering, written
       // under DIR with the sidecar's relative path.
@@ -2584,9 +2606,9 @@ run invocation/cli.Invocation:
         if eq < 0: fail "--target wants TRIPLE=DIR, not $spec"
         t := spec[..eq]
         dir := spec[eq + 1..]
-        target-cache := target-caches.get t --init=: AstCache repo annotated-dir scratch {:} --ast-ready=ast-ready
+        target-cache := target-caches.get (device-target or t) --init=: AstCache repo annotated-dir scratch {:} --ast-ready=ast-ready
         other-unit := Unit sidecar repo target-cache
-        other := other-unit.render t
+        other := other-unit.render (device-target or t)
         out-c := "$dir/$other-unit.c-path"
         directory.mkdir --recursive (fs.dirname out-c)
         file.write-contents other[0] --path=out-c

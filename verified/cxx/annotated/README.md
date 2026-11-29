@@ -3628,16 +3628,55 @@ compared):
 |---|---|---|
 | `v2_validate` (ffi/interpreter_v2) | `#ifdef TOIT_FREERTOS`: the device compiles an empty definition | host debugging aid; the device's empty body is not rendered |
 | ~~`primitive_seconds_since_epoch_local` (prims/local_epoch)~~ | ~~`#ifdef TOIT_LINUX`: mktime failure by errno on the device, by the tm_wday sentinel on the host~~ | **gone** (branch proofs/primitive-leftovers): the errno test was a bug on the device (newlib does not set errno, "Findings"); the device uses the sentinel, the same tokens as the host |
-| `OS::get_platform`, `OS::get_architecture` (prims/platform) | host OS layer (os_linux.cc, os_posix.cc); the device's are in os_esp32.cc | proved for the host configuration only |
+| `OS::get_platform`, `OS::get_architecture` (prims/platform) | host OS layer (os_linux.cc, os_posix.cc); the device's are in os_esp32.cc | **the device's proved too** (branch proofs/primitive-leftovers): `prims/platform_esp32.render`, `platform_esp32c6.render`, `platform_esp32s3.render` (`@device` sidecars, below) render os_esp32.cc's definitions and the two primitives from each firmware configuration; `platform-names-esp32*` (ILP32), mutants `platform-names-esp32-provider`, `-esp32-name`, `-esp32c6-name`, `-esp32s3-name` |
 | `shortest_significand` (prims/shortest_decimal) | `#ifdef TOIT_FREERTOS`: dragonbox's compact cache | rendered `trusted` in either configuration |
 | constants `TOIT_PAGE_SIZE`, `TOIT_PAGE_SIZE_LOG2` (heap/limits, heap/object_move, heap/scavenge_roots, model/objects) | 32 KB pages on the hosts, 4 KB on the devices | **proved with the device values too**: run.sh `device_entries` verifies the four ILP32 renderings again with `device-constants.txt` in `model/constants.h` (the ghost exponent `TOIT_PAGE_SIZE_LOG2_NAT` follows; a mismatch must fail, the self-test `device-ghost-exponent-mismatch`) |
-| `time_t matches the proof model` (prims/local_time.abi.cc) | time_t is 32 bits on i686, 64 on newlib | the local-time proofs (os_localtime, primitive_seconds_since_epoch_local) hold for the host configuration only |
+| `time_t matches the proof model` (prims/local_time.abi.cc) | time_t is 32 bits on i686, 64 on newlib | **proved with the device type too** (branch proofs/primitive-leftovers): `device-constants.txt` line `type time_t prims/local_time.h long long` (device-check.sh: `std::is_same` with each device's compile command); run.sh verifies prims/local_epoch and prims/time_info again in that copy (`local-epoch/ILP32-device`, `time-info/ILP32-device`; localtime_r's contract is a points-to of either width); the device mutants `local-epoch-sentinel` and `time-info-seconds-of-day` must fail there too (`device_mutant`, mutant.sh `MUTANT_DEVICE=1`). The C library contracts (mktime's weekday, localtime_r's field ranges) are then newlib's as well: mktime's checked in the toolchain's libc.a ("Findings") |
 | ABI | char unsigned on the devices; int64/double aligned to 8 (4 in i686 structs); int32_t/uint32_t are long; long double, wchar_t differ | reviewed (reasons in the table): the plain-char uses are sign-independent, the typedefs have the same width and conversions, the VeriFast model has no padding facts, no rendering uses long double or wchar_t |
 
 What the check does not compare: the declarations around a function
 (class layouts beyond the constants the renderings use), callees that are
 not rendered (their contracts are trusted on either configuration), and
 the device compiler's translation of the same tokens.
+
+**Device variants** (branch proofs/primitive-leftovers). Where the device
+compiles other code, three routes, each without a new assumption:
+
+* *The same text.* A device branch that was a bug (the mktime failure
+  test, "Findings") now takes the host's code path: no difference left.
+* *Another value or C library type, the same text*: `device-constants.txt`
+  (the page size; since this branch also `type time_t prims/local_time.h
+  long long`, newlib's 64-bit time_t); `device-model.sh` writes the
+  devices' values into a copy of the 32-bit renderings, run.sh verifies the
+  affected renderings there (`*/ILP32-device`, the `device_entries`
+  groups), mutants marked `device_mutant` must fail there too, and
+  device-check.sh checks each value against every device's compile
+  command (`static_assert`, `std::is_same` for a type).
+* *Other functions*: a sidecar with `@device TARGET` (one of the
+  configurations of `verified/tools/device_config.sh`) is rendered from
+  the AST of that firmware configuration instead of the host's:
+  `clang-ast.sh --device` runs Clang with the unit's defines and include
+  paths from the firmware's compile command, the device GCC's predefined
+  macros (`-dM` under the unit's options; less GCC's `_FloatN` ones, which
+  libstdc++ would declare overloads for) and system include directories in
+  place of Clang's own (`-undef -nostdinc`), its language standard, and the
+  32-bit target i686-unknown-elf for the C types those macros name (Clang
+  has no Xtensa target; ESP-IDF's headers parse without an error there).
+  The rendering is one for every target (the committed `.gen.c` and the
+  32-bit copy are the same), verified for ILP32 only (`device_entry`;
+  mutant.sh verifies a `@device` sidecar's mutants for ILP32 only), and
+  its constant checks are compiled in that configuration
+  (constants-check.sh, `// device: TARGET`). device-check.sh compares its
+  functions on that target only: Clang's preprocessed tokens in the
+  emulated configuration (`clang-TARGET/`) against the device GCC's, so
+  that a divergence of the emulation (a feature test `-undef` does not
+  remove, say) fails; the self-test `device-clang-divergence` plants one
+  (`__has_builtin(__builtin_ia32_pause)`: true for Clang's i686, false
+  for the Xtensa GCC). Used for the OS layer of the platform and
+  architecture primitives (`prims/platform_esp32*.render`). The trusted
+  part is the same as for the host renderings (Clang's AST, the
+  translator), with the emulated configuration checked token by token
+  against the firmware's preprocessor.
 
 ## What remains trusted in the C++
 
@@ -3655,6 +3694,11 @@ the device compiler's translation of the same tokens.
   (total, as IEC 60559 defines it); since wave 10 libm's fmod, sqrt,
   ceil, floor and trunc (`prims/float_ops.render`: `requires true; ensures
   true;`, they touch no memory; float_round's `round` was the first).
+  The same contracts are the devices' C library's (newlib) where a proof
+  runs in the device configuration: since branch proofs/primitive-leftovers
+  the local-time ones (mktime: the weekday stored only on success,
+  checked in the toolchain's libc.a; localtime_r: C11's field ranges), the
+  same contracts the host proofs state for glibc, not new ones.
 * The bridges `stack` and `heap` (CONTRACTS.toml): that the predicates are
   what the allocator and GC establish (TRUSTED.md V2).
 * The contract-only functions: `Double::value`,

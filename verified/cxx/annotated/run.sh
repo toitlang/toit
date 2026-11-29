@@ -456,6 +456,15 @@ entry_run() {
   return $failures
 }
 
+# device_entry NAME EXPECT EXPECTED-ERROR-REGEX FILE [EXTRA OPTIONS...]: the
+# rendering of a `@device` sidecar (a 32-bit firmware configuration's AST,
+# README "The device configuration"), verified for ILP32 only.
+device_entry() {
+  [ "$TIER" = fast ] || return 0
+  [ "$2" = fail ] && echo "$1" >> "$JOBS/negative-names"
+  defer entry_run ILP32 "$@"
+}
+
 # mutant NAME SIDECAR SOURCE PATTERN "VERIFAST OPTIONS" FROM TO [FROM TO]...
 mutant() {
   [ "$QUICK" = 1 ] && return
@@ -464,6 +473,16 @@ mutant() {
   # The evidence summary (below) counts its verdicts.
   echo "$1" >> "$JOBS/mutant-names"
   defer ./mutant.sh "$@"
+}
+# device_mutant: as mutant, and the 32-bit verdict also in the device
+# configuration (mutant.sh with MUTANT_DEVICE=1; the renderings device_entries
+# verifies with the devices' constants and types).
+device_mutant() {
+  [ "$QUICK" = 1 ] && return
+  [ "$TIER" = fast ] || return
+  [[ -n "$filter" && "$1" != *"$filter"* ]] && return
+  echo "$1" >> "$JOBS/mutant-names"
+  defer env MUTANT_DEVICE=1 ./mutant.sh "$@"
 }
 
 # The correspondence check's self-tests: a rendered function changed in the
@@ -2660,6 +2679,19 @@ mutant platform-names-alloc-error model/objects.render src/process.cc "Cannot pr
   "if (result == null) return Error::from(program()->allocation_failed());" "if (result == null) return result;"
 mutant platform-names-copy model/objects.render src/process.cc "Cannot prove|No matching" "" \
   "String* Process::allocate_string(const char* content, word length)@@  bytes._initialize(content);" ""
+# The devices' OS layer and primitives (`@device` sidecars, README "The
+# device configuration"): 32-bit words only.
+device_entry platform-names-esp32 pass "" prims/platform_esp32.gen.c -prover z3v4.5
+mutant platform-names-esp32-provider prims/platform_esp32.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \
+  "const char* platform_name = OS::get_platform();" "const char* platform_name = OS::get_architecture();"
+mutant platform-names-esp32-name prims/platform_esp32.render src/os_esp32.cc "Cannot prove" "-prover z3v4.5" \
+  "  return \"esp32\";" "  return \"esp\";"
+device_entry platform-names-esp32c6 pass "" prims/platform_esp32c6.gen.c -prover z3v4.5
+mutant platform-names-esp32c6-name prims/platform_esp32c6.render src/os_esp32.cc "Cannot prove" "-prover z3v4.5" \
+  "  return \"esp32c6\";" "  return \"esp32\";"
+device_entry platform-names-esp32s3 pass "" prims/platform_esp32s3.gen.c -prover z3v4.5
+mutant platform-names-esp32s3-name prims/platform_esp32s3.render src/os_esp32.cc "Cannot prove" "-prover z3v4.5" \
+  "  return \"FreeRTOS\";" "  return \"FreeRTOS \";"
 entry heap-limits           pass "" heap/limits.gen.c -prover z3v4.5
 mutant heap-limits-mutable-range heap/limits.render src/third_party/dartino/object_memory.cc "RENDER:the linked-list range is not a variable or member" "" \
   "uword Space::size() const@@for (auto chunk : chunk_list_)" "for (auto chunk : const_cast<Space*>(this)->chunk_list_)"
@@ -2901,7 +2933,7 @@ mutant blit-oom-after-copy prims/blit.render src/primitive_bitmap.cc "Cannot pro
 # time_t round trip check of os_localtime is dead on LP64; UNREACHABLE.
 TI_OPTS="-allow_dead_code -prover z3v4.5"
 entry local-epoch pass "" prims/local_epoch.gen.c -prover z3v4.5
-mutant local-epoch-sentinel prims/local_epoch.render src/primitive_core.cc "Cannot prove|No matching" "-prover z3v4.5" \
+device_mutant local-epoch-sentinel prims/local_epoch.render src/primitive_core.cc "Cannot prove|No matching" "-prover z3v4.5" \
   "result == -1 && decomposed.tm_wday == -1" "result == -1"
 mutant local-epoch-year prims/local_epoch.render src/primitive_core.cc "overflow|underflow|Cannot prove|No matching" "-prover z3v4.5" \
   "tm_year += 0x100000000LL" "tm_year += 0xffffffffLL"
@@ -2911,7 +2943,7 @@ mutant local-epoch-weekday prims/local_epoch.render src/primitive_core.cc "Canno
   "decomposed.tm_wday = -1;" "decomposed.tm_wday = 0;"
 entry time-info             pass "" prims/time_info.gen.c -allow_dead_code -prover z3v4.5
 # The fix reverted: `days * SECONDS_PER_DAY` overflows near INT64_MIN.
-mutant time-info-seconds-of-day prims/time_info.render src/primitive_core.cc "overflow|underflow" "$TI_OPTS" \
+device_mutant time-info-seconds-of-day prims/time_info.render src/primitive_core.cc "overflow|underflow" "$TI_OPTS" \
   "int seconds_of_day = static_cast<int>(floor_mod(timestamp, SECONDS_PER_DAY));" "int seconds_of_day = static_cast<int>(timestamp - days * SECONDS_PER_DAY);"
 # local_fields without its year check: the shift into the equivalent year
 # overflows (the year is unbounded).
@@ -3002,25 +3034,19 @@ verus_trial() {
 [ "$TIER" = fast ] && spawn rust_entries
 
 # The device configuration (README, "The device configuration"): the
-# renderings whose constants have another value on the devices
+# renderings whose constants or C library types are others on the devices
 # (device-constants.txt; device-check.sh checks the values against each
 # device's compile command) verified once more for 32-bit words with the
-# devices' values, in a copy of the 32-bit renderings with those values in
-# model/constants.h. Then the self-test: the ghost exponent left at the
-# host's value while the page size is the device's must fail.
+# devices' values, in a copy of the 32-bit renderings with those values
+# (device-model.sh). Then the self-test: the ghost exponent left at the
+# host's value while the page size is the device's must fail. One job per
+# group, each in its own copy.
+# device_entries GROUP NAME EXPECT FILE [OPTIONS...] [-- NAME EXPECT FILE ...]
 device_entries() {
   [ "$TIER" = fast ] || return 0
-  local d="$ACXX_WORK/gen/ilp32-device" failures=0 kind name value line
-  rm -rf "$d"
-  cp -r "$GEN32" "$d" || return 1
-  while read -r line; do
-    case "$line" in ''|'#'*) continue ;; esac
-    set -- $line
-    [ "$1" = ghost ] && shift
-    name="$1" value="$2"
-    NAME="$name" VALUE="$value" perl -0pi -e '$n = s/^#define \Q$ENV{NAME}\E .*$/#define $ENV{NAME} $ENV{VALUE}/mg; END { exit($n == 1 ? 0 : 1) }' \
-      "$d/model/constants.h" || { printf 'FAIL  %-40s no single #define %s in model/constants.h\n' device-constants "$name"; return 1; }
-  done < device-constants.txt
+  local d="$ACXX_WORK/gen/ilp32-device-$1" failures=0
+  shift
+  ./device-model.sh "$GEN32" "$d" || return 1
   # device_one NAME EXPECT FILE [OPTIONS...]
   device_one() {
     local name="$1" expect="$2" file="$3" out status verdict first
@@ -3038,15 +3064,34 @@ device_entries() {
       failures=$((failures + 1))
     fi
   }
-  device_one model/ILP32-device pass model/objects.gen.c
-  device_one gc-scavenge-roots/ILP32-device pass heap/scavenge_roots.gen.c
-  device_one gc-compaction-object-move/ILP32-device pass heap/object_move.gen.c -prover z3v4.5
-  device_one heap-limits/ILP32-device pass heap/limits.gen.c -prover z3v4.5
-  sed -i 's/^#define TOIT_PAGE_SIZE_LOG2_NAT .*/#define TOIT_PAGE_SIZE_LOG2_NAT N15/' "$d/model/constants.h"
-  device_one device-ghost-exponent-mismatch fail heap/scavenge_roots.gen.c
+  local args=()
+  while [ $# -gt 0 ]; do
+    if [ "$1" = -- ]; then
+      [ ${#args[@]} -gt 0 ] && device_one "${args[@]}"
+      args=()
+    elif [ "$1" = --ghost-mismatch ]; then
+      sed -i 's/^#define TOIT_PAGE_SIZE_LOG2_NAT .*/#define TOIT_PAGE_SIZE_LOG2_NAT N15/' "$d/model/constants.h"
+    else
+      args+=("$1")
+    fi
+    shift
+  done
+  [ ${#args[@]} -gt 0 ] && device_one "${args[@]}"
   return $failures
 }
-defer device_entries
+# The page size.
+defer device_entries pages \
+  model/ILP32-device pass model/objects.gen.c -- \
+  gc-scavenge-roots/ILP32-device pass heap/scavenge_roots.gen.c -- \
+  gc-compaction-object-move/ILP32-device pass heap/object_move.gen.c -prover z3v4.5 -- \
+  heap-limits/ILP32-device pass heap/limits.gen.c -prover z3v4.5 -- \
+  --ghost-mismatch -- \
+  device-ghost-exponent-mismatch fail heap/scavenge_roots.gen.c
+# The local-time primitives with the devices' 64-bit time_t (newlib): the
+# narrowing check of os_localtime is dead there, and mktime's result is an
+# int64 as it is.
+defer device_entries local-epoch local-epoch/ILP32-device pass prims/local_epoch.gen.c -prover z3v4.5
+defer device_entries time-info time-info/ILP32-device pass prims/time_info.gen.c -allow_dead_code -prover z3v4.5
 
 # The second phase.
 render_status=0
@@ -3090,7 +3135,7 @@ awk -v mutants="$JOBS/mutants.txt" -v negatives="$JOBS/negatives.txt" '
   }
   {
     verdict = $1; name = $2
-    base = name; sub(/\/(LP64|ILP32)$/, "", base)
+    base = name; sub(/\/(LP64|ILP32|ILP32-device)$/, "", base)
     if (name == "render") { render = verdict; render_detail = $3; next }
     if (name == "constants") { c[verdict]++; next }
     if (base in mut) { m[verdict]++; seen[base] = 1; if (base ~ /^drift-/) d[verdict]++; next }
@@ -3118,7 +3163,7 @@ fi
   echo "tier=$TIER"
   echo "filter=$filter"
   echo "quick=$QUICK"
-  echo "mutant_definitions_in_run_sh=$(grep -c '^mutant ' "$ANNOTATED_DIR/run.sh")"
+  echo "mutant_definitions_in_run_sh=$(grep -cE '^(device_)?mutant ' "$ANNOTATED_DIR/run.sh")"
   cat "$JOBS/evidence.body"
   echo "lines_ok=$(grep -c '^ok ' "$JOBS/verdicts.txt")"
   echo "lines_failed=$(grep -c '^FAIL ' "$JOBS/verdicts.txt")"
