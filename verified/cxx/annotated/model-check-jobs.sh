@@ -113,7 +113,12 @@ slow byte-array-initialization/LP64 3 4400
 # s, peak resident / virtual GB. The gate of d0ff833cc failed on the first
 # (600.6 s of wall time at load 60-75, under the old wall-clock timeout).
 # The others measured alone stay fast: scheduler-notify/LP64 CPU 148 s and
-# 20 more between 21 and 125 s (gate-hardening/fast-tier/alone.tsv).
+# 20 more between 21 and 125 s (gate-hardening/fast-tier/alone.tsv). After
+# the merge of wip/collector-proofs a598374dc (2026-11-29) the rule was
+# applied again to the merged job list: no fast job without a measurement
+# alone has a recorded time above 60 s since 2026-11-26 but four, measured
+# alone at load 11: CPU 53-65 s (old-chunk-expansion/LP64,
+# snapshot-image-layout/ILP32, old-chunk-install/LP64, gc-scavenge-start/LP64).
 slow gc-external-finalizer-raw/ILP32  3 1800   # 169 s, CPU 187 s, 1.45 / 2.16 GB
 slow gc-remembered-card/ILP32         3 1800   # 156 s, CPU 163 s, 0.21 / 0.80 GB
 slow gc-compaction-card-rank/LP64     3 1800   # 181 s, CPU 196 s, 0.22 / 0.81 GB

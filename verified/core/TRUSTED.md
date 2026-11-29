@@ -1546,7 +1546,7 @@ table without running anything: the core built by the device's Rust
 toolchain for its target (with the firmware's features) against the C++
 compiled by the firmware's GCC with the firmware's flags
 (verified/layout_probe.cc), both read from the objects' symbol tables:
-409 values (constants, FFI struct sizes and offsets, opcode numbers and
+398 values (constants, FFI struct sizes and offsets, opcode numbers and
 lengths) and the 186 core primitive arities, plus LAYOUT.toml's 32-bit
 values. All agree, and every value is the same as on i686 (2026-11-28).
 The behavioral offsets are taken there from LAYOUT.toml's constants, which
