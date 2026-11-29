@@ -2493,6 +2493,39 @@ to 1,500 instructions per `toit_v2_run`, callgrind of a yield loop:
 replaces the conversion at about the same cost; the coverage bitmap is
 one bit per image word.
 
+## The load record (branch loader/entry-cost, 2026-11-29, format note 24)
+
+On the classic ESP32 the per-entry load made RPC calls 26-37 % slower
+(the 2.3 KB loader ran from flash on a path that already overflows the
+flash cache; in IRAM it used up the IRAM reserve and RPC stayed 15 %
+slower: opentoit-sandbox-artifacts/device-regressions). Now the core
+loads the program once per process group (`ProcessGroup::create` ->
+`V2MethodTable::prepare_load` -> `toit_v2_prepare` -> the verified
+`loader::prepare`) into the group's load record, whose type invariant
+(`LoadRecord::inv`: a stored record holds a program with `load_ok` for
+its key) is proved; every entry reads it back and the verified
+`loader::recall` checks its key against the entry's context. The loader
+left IRAM (number_to_integer and rebuild_hash_index are back).
+
+Measured (host x86-64, callgrind, sdk-no-failing-primitives' taskbench;
+before = wip 642e32325, after = this branch, same machine, two runs):
+
+| | before | after |
+|---|---:|---:|
+| instructions per process entry outside the run loop (`toit_v2_run` without `machine::run`) | 1,533 | 174 |
+| rpc per call ((Ir(200) - Ir(0)) / 200) | 82,358 / 82,166 | 79,540 / 79,989 |
+| echo per call (50 calls, 15-element list) | 93,171 / 96,000 | 91,473 / 91,054 |
+
+Classic ESP32 firmware (f2, sandbox on, the device-regressions
+configuration; never flashed): toit.bin 1,463,248 -> 1,463,600 B; IRAM
+used 131,002 -> 128,798 B (free 70 -> 2,274 B); `toit_v2_run` 611 -> 264
+B (IRAM; the entry's record check and copy: about 90 instructions and
+one ROM memcpy of the 216-byte program), `Interpreter::run_v2` 421 ->
+305 B plus `v2_load_context` 106 B (IRAM); `toit_v2_prepare` 609 B,
+`loader::build` 1,034 B and the image reader in flash (cold: once per
+group). The record is 256 B of heap per process group (32-bit words;
+`V2_LOAD_RECORD_WORDS` = 72 allocated).
+
 ## In progress / next
 
 1. Performance: the core executes 3.5-4.1x the instructions of the C++
