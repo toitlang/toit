@@ -32,7 +32,9 @@ updated the numbers and statements of roadmap items 4, 5 and 6 (sections
 format note 24) updated sections 1.1, 1.2, 2.3, 2.4, 2.6 and roadmap
 items 8 and 9: the program image is read in place by one proven reader
 shared by the verifier and the core, and the loader's contract is
-derived instead of assumed. Where a number comes from a document
+derived instead of assumed. Branch proofs/read-only-theorem
+(2026-11-29) added clause 7 (section 1.1), its statement (1.2), and
+updated 1.3, 2.4, roadmap items 4 and 4a and section 6. Where a number comes from a document
 rather than from code, the document is named.
 
 Contents:
@@ -96,7 +98,20 @@ size (32 or 64 bits):
    and completes a denied one with PERMISSION_DENIED and an absent one
    with PRIMITIVE_LOOKUP_FAILED without calling anything (since
    2026-11-26, branch verifier/single-pass).
+7. **Read-only program data, over whole runs.** In every state of every
+   run (any number of steps, task switches, primitive calls, retries and
+   collections), every object of *P*'s program heap (the objects the
+   image check decoded) has the id, class, read-only flag and contents it
+   was loaded with, lies in the program-heap address range, and holds
+   only small integers and references to program-heap objects, which are
+   read-only (since 2026-11-29, branch proofs/read-only-theorem;
+   `theorem_process_program_heap`). For the C++ primitives this rests on
+   the read-only clause of their contract, which is assumed (section 2.4,
+   "Read-only objects").
 
+Clause 7 is its own Verus theorem (`theorem_process_program_heap`,
+`verified/core/src/readonly.rs`), under the hypotheses of
+`theorem_process_image`.
 Clauses 1, 2, 4 and 6 are one Verus theorem, `theorem_process`
 (`verified/core/src/process.rs`, listed in `verified/THEOREMS.txt`;
 clause 6 is its conclusion `prim_listed` together with the
@@ -269,6 +284,44 @@ program heap at the image's addresses. `loader::theorem_loaded`
 (`from_image ∧ started ⟹ loaded`) proves `prog_rel` (`lemma_prog_rel`),
 `accepts`, `loaded_ok` and `policy_rel` from them.
 
+**`theorem_process_program_heap`** (`verified/core/src/readonly.rs`,
+branch proofs/read-only-theorem, 2026-11-29): under the hypotheses of
+`theorem_process_image` (`scheduled`, `from_image(p)`, `started(p,
+ms[0])`, `!p.trusted@`), for every run `i`,
+`program_heap_kept(p.wit@.heap0, ms[i].g@)` and every program-heap object
+of `ms[i]` lies in the program-heap address range (`in_ro`), and the same
+for `es[i]`, the machine a run returns with when the process continues.
+`program_heap_kept(h0, s)`: `h0.len() <= s.heap.len()`, `s.heap[k] ==
+h0[k] && s.heap[k].ro` for every `k < h0.len()`, and every value an
+object `k < h0.len()` holds (`gc::obj_vals`) is a smi or the id of an
+object `id < h0.len()` that is read-only (`ph_ref`).
+`theorem_program_heap_reached` is the same for every state the spec
+reaches (`reaches`, so every intermediate state of a run, not only the
+states between runs) from the initial state of a program heap with
+`program_heap_ok` (its objects read-only, neither suspended stacks nor
+tasks, their values smis or ids of its objects; `lemma_program_heap_ok`
+derives it from `from_image`: `image::obj_at` decodes every object as
+read-only, `loaded_ok` gives the rest). The proof is an invariant over
+`reaches` ("the heap starts with `heap0`, unchanged"), one lemma per
+transition kind: the step (`lemma_step_ro`: its stores are guarded by
+`field_writable`, `is_ro` or `fast_at`'s `ro` checks, its other heap
+change is allocation), a primitive's return (the clause `h[i].ro ==>
+h2[i] == h[i]` of `prim_heap_ok`, with `h.len() <= h2.len()`: the one
+per-primitive fact it consumes), the task primitives (they write the
+running task and its stack object, which the program heap does not
+contain), raises (`heap_extended` keeps the old heap as a prefix),
+resource throws (no heap change), and collections (`v2::gc::collection`:
+weak processing changes only mutable objects, the compaction keeps the
+ids of read-only objects, and a program-heap object refers only to
+those). It holds for both collectors, since both are seen only through
+`gc_steps`. No new trusted item or assumption; `readonly.rs`, like
+`process.rs`, is not an epoch input. What it does not say: that every
+read-only object is in the program heap. The spec's primitive contract
+does not constrain the `ro` flag of the objects a primitive creates
+(nor does `heap_extended`), so the spec does not exclude a new
+read-only object outside the program heap; the machine allocates none
+(section 5, item 4a).
+
 ### 1.3 What "confined" means today
 
 What the theorem gives about what an untrusted program can reach:
@@ -285,7 +338,10 @@ What the theorem gives about what an untrusted program can reach:
   primitive within its contract: `prim_heap_ok` keeps every read-only
   object unchanged and every object's `ro` flag. The 106 Rust ports are
   proved against it; for the C++ primitives it is part of their assumed
-  contract (section 2.4, "Read-only objects").
+  contract (section 2.4, "Read-only objects"). Since 2026-11-29 (branch
+  proofs/read-only-theorem) this is a theorem over whole runs, collections
+  included (`theorem_process_program_heap`, clause 7), conditional on that
+  contract for the C++ primitives.
 * **Machine-owned state.** It cannot read or write a task's stack field
   or id, and no primitive may create stack or task objects or change
   the machine-owned fields (`prim_heap_ok`); the machine's own task
@@ -581,7 +637,7 @@ section at this commit.
 | Install-time checks | VeriFast: `builtin_classes_error`, `has_valid_error_roots`; ESBMC: the builtin-class check on both widths; Frama-C/WP: the record validation loop; Verus: the whole verifier, since format note 24 including the reading of the image (`image::verify_image` accepts only if `image_ok`: the layout of every table, every object decoded in place, no overlapping tables or objects, the builtin roots, `loaded_ok`, `table_ok` and `accepts` by the single-pass `v2::walk`), and the C++ runs the same proven layout check (`toit_vmverify_layout`) before it reads an image | that every untrusted process runs a table that passed `v2_verify` (reviewed); the deleted `builtin_roots_error` (no verdict) and `image_layout_error` (no LP64 verdict) are not needed any more |
 | FFI glue | VeriFast: `interpreter_v2` glue; ESBMC: core entry (bounded) | `gc_allocate_exception` and the exception encoder (not rendered) |
 | Primitives (150 in the untrusted set) | 106 are ported to Rust and proved in Verus against `prim_spec`; of their C++ fallbacks, 64 are proved with VeriFast (62 before branch proofs/primitive-leftovers; `number_to_integer` and `smi_multiply` with one conversion each whose contract an ESBMC job proves against its body for every input, both widths) and 42 are proved unreachable from untrusted code (the list `prims::never_falls_back` has 45 ports, 3 of them with VeriFast-proved C++ too; 35 and 34 before branch prims/trust-round); of the 44 primitives that stay in C++, 33 are VeriFast-proved and 11 have bounded ESBMC body checks | no reachable contract-only fallback (2 before branch proofs/primitive-leftovers, `number_to_integer` and `smi_multiply`; 10 before branch prims/trust-round, which made the ports of `blob_equals`, `blob_index_of`, `byte_array_at`, `byte_array_length`, `compare_simple_json_string`, `list_add`, `size_of_json_number` and `string_rune_count` total, the `list_add` one fixing a VM crash in the C++ `Interpreter::fast_at`); open parts of proved ones (`process_send`'s graph correspondence, byte preservation in three string conversions) |
-| Read-only objects (`prim_heap_ok` keeps them, since 2026-11-26) | the 106 Rust ports (Verus: every heap update of a port goes through `prims::lemma_post_update`/`lemma_post_content`/`array::lemma_post_set_*`, which require a mutable object, and a writable content view is of a mutable object, `view::content_ok`); write-site facts of the VeriFast proofs: the destination of `byte_zap`, `blit`, `byte_array_replace`, `string_write_to_byte_array`, `put_uint_big_endian`, `put_uint_little_endian`, `put_float_32_little_endian` and `put_float_64_little_endian` comes from the proved `mutable_byte_content` (`mutable_result`: outside the program heap, also the copy-on-write wrapper it switches to its copy), `byte_array_at_put` asserts it at the write (a mutant leaves the check out), `add_finalizer`/`remove_finalizer` leave program-heap keys alone | an assumption for every C++ primitive: VeriFast's heap model abstracts byte contents (`uchars(.., _)`) and owns program-heap objects like any other, so no C++ proof states "the program heap is unchanged" as a postcondition; the write-site facts cover the writes those proofs show, and the other proved C++ bodies write no existing object (they read and allocate). Without a write-site proof: `process_send` (neuters only byte arrays with an active finalizer, which no program-heap object has: the loader refuses the flag, `add_finalizer` refuses program-heap keys), `timer.delete` and the events primitives (resource proxies only, which an image cannot contain: `from_vm.rs` refuses external byte arrays not tagged RawByteTag), `task_new`/`task_transfer` (machine-completed: `task_step`, not the primitive contract). Hardening tests: `tests/sandbox/cli/program-heap-write-main.toit` (every writer aimed at program-heap bytes and string literals: refused, unchanged) |
+| Read-only objects (`prim_heap_ok` keeps them, since 2026-11-26) | the 106 Rust ports (Verus: every heap update of a port goes through `prims::lemma_post_update`/`lemma_post_content`/`array::lemma_post_set_*`, which require a mutable object, and a writable content view is of a mutable object, `view::content_ok`); write-site facts of the VeriFast proofs: the destination of `byte_zap`, `blit`, `byte_array_replace`, `string_write_to_byte_array`, `put_uint_big_endian`, `put_uint_little_endian`, `put_float_32_little_endian` and `put_float_64_little_endian` comes from the proved `mutable_byte_content` (`mutable_result`: outside the program heap, also the copy-on-write wrapper it switches to its copy), `byte_array_at_put` asserts it at the write (a mutant leaves the check out), `add_finalizer`/`remove_finalizer` leave program-heap keys alone | an assumption for every C++ primitive: VeriFast's heap model abstracts byte contents (`uchars(.., _)`) and owns program-heap objects like any other, so no C++ proof states "the program heap is unchanged" as a postcondition; the write-site facts cover the writes those proofs show, and the other proved C++ bodies write no existing object (they read and allocate). Without a write-site proof: `process_send` (neuters only byte arrays with an active finalizer, which no program-heap object has: the loader refuses the flag, `add_finalizer` refuses program-heap keys), `timer.delete` and the events primitives (resource proxies only, which an image cannot contain: `from_vm.rs` refuses external byte arrays not tagged RawByteTag), `task_new`/`task_transfer` (machine-completed: `task_step`, not the primitive contract). Hardening tests: `tests/sandbox/cli/program-heap-write-main.toit` (every writer aimed at program-heap bytes and string literals: refused, unchanged). Since 2026-11-29 the run-level theorem `theorem_process_program_heap` (clause 7) consumes exactly this clause (`h[i].ro ==> h2[i] == h[i]` of `prim_heap_ok`, with `h.len() <= h2.len()`) and nothing else of the primitives' heap contract beyond what `theorem_process` already uses. Survey of the C++ proofs' postconditions (branch proofs/read-only-theorem, artifacts read-only-theorem): 11 primitives show their writes avoid the program heap (the 8 writers through `mutable_result`, `byte_array_at_put`, the 2 finalizer primitives), 12 hand the heap back unchanged or own none; for the others VeriFast's `grows` keeps every object's header, length and auxiliary words but not its fields or bytes, so the clause is not a consequence of their contracts (their bodies read and allocate, by inspection), and the 11 primitives with ESBMC jobs only have no proof of it. What would discharge it: a postcondition `forall(objs, (ph_same)(process, H, H2))` (`in_program_heap(process, o) ==> H2(o) == H(o)`, and the bytes of a program-heap blob unchanged) in `Primitive_Entry`'s contract, proved per primitive; or the Rust ports for all reachable primitives. |
 | Retry rule (a primitive that ran out of memory, a GC, the retry: one completion) | 88 of the 150: 82 by VeriFast (`oom_clean`, `oom_unchanged`; the receive primitives task_receive_message, main_arguments and spawn_arguments since branch proofs/receive-retry: the message stays in the mailbox or the arguments slot, whole, its out-of-line blocks given back by the decoded objects, every object of the heap before the call unchanged), 6 by ESBMC jobs of the body on both widths (process_send, timer.init, timer.create, events.register_monitor_notifier, task_new, encode_error: the caller process and every object the primitive reaches unchanged after an out-of-memory result, nothing registered, sent or kept; branch proofs/retry-rules) | 62 by a textual check ("cannot fail for want of memory", not a proof), 0 by test only (3 before branch proofs/receive-retry), 0 by review; the ESBMC jobs' stubbed callees are contracts (each harness names its proof: the encoder's VeriFast proof, the allocator's contract, event-monitor code included as is; encode_error's trace traversal is proved read-only on the heap by 11 ESBMC jobs of its functions, both widths, branch proofs/receive-retry; format-1 traces, unreachable from untrusted processes, only for a 3-slot stack); the composition itself is the assumption `prim_retry` |
 | The policy table | contract table checks it covers the same 150 primitives as the retry classification; since 2026-11-26 the core runs a primitive only where the verifier table of the policy allows it (proven) | `PrimitivePolicy::verifier_arities` lists the policy as intended (made by one function from `UNTRUSTED_CORE`, `UNTRUSTED_BITMAP` and the whole modules); index (m, i) names the C++ table's primitive at (m, i) (`PrimitivePolicy::at`, `build_partial_table`: an allowed entry is the VM's own); reviewed and tested |
 
@@ -786,7 +842,8 @@ the effort. Sizes: small (hours to a day), days, weeks.
 | 1 | Done: `-Xuntrusted_format1` / `TOIT_UNTRUSTED_FORMAT1` removed from every build (untrusted format-1 programs are refused at install, spawn and launch); a build without the core refuses every untrusted program (it still builds, with a warning, when cargo is missing) | drops "unless configured otherwise" | small | – | code removal |
 | 2 | Decide whether the verified core is the default for device firmware (`TOIT_VERIFIED_CORE`) | the claim applies to the shipped firmware, not a variant | small (decision), size issue on classic ESP32 | none | decision |
 | 3 | ~~Check the allowed primitive set in the verifier~~ **Done 2026-11-26** (branch verifier/single-pass): `accepts` checks every PRIMITIVE against the policy's table (allowed with the arity, denied or absent: programs contain denied calls by design, so they are completed with PERMISSION_DENIED or PRIMITIVE_LOOKUP_FAILED by the core, not rejected); the core runs a primitive only where the table allows it (`prim_allowed` required by `gc_call_primitive` and `prims::call`) | "can call only the primitives of its policy" is a theorem; the `core_arities` trust is gone (replaced by `policy_rel`: the core gets the table the verdict was computed with) | days | new epoch | proof, verifier change |
-| 4 | ~~Strengthen `prim_heap_ok`: read-only objects and the `ro` flag unchanged~~ **Done 2026-11-26** (branch prims/trust-round): `prim_heap_ok` keeps every read-only object and every `ro` flag; the 106 Rust ports are proved against it, for the C++ primitives it is part of the assumed contract (section 2.4); hardening tests of the refusal. Not exported as a run-level theorem: that needs the program heap as a fixed prefix of read-only objects referring only to read-only objects (an invariant `refines` and `loaded` do not carry yet) to cross collections, and suspended stacks and tasks known to be mutable for `task_step` | "never modifies read-only program data" holds for primitives within their contract (C++ primitives assumed, Rust ports proved) | small | new epoch (taken on the branch) | spec change |
+| 4 | ~~Strengthen `prim_heap_ok`: read-only objects and the `ro` flag unchanged~~ **Done 2026-11-26** (branch prims/trust-round): `prim_heap_ok` keeps every read-only object and every `ro` flag; the 106 Rust ports are proved against it, for the C++ primitives it is part of the assumed contract (section 2.4); hardening tests of the refusal. **Run-level theorem done 2026-11-29** (branch proofs/read-only-theorem): `theorem_process_program_heap` (clause 7), a separate proof layer (`verified/core/src/readonly.rs`: the invariant "the heap starts with the program heap, unchanged" over `reaches`, a lemma per transition kind, collections included); no change to `refines`, `loaded`, the spec or executable code, no new epoch | "never modifies read-only program data" holds over whole runs for primitives within their contract (C++ primitives assumed, Rust ports proved) | small | new epoch (taken on the branch) | spec change |
+| 4a | Proposal (not applied): narrow the read-only contract. (a) Discharge the C++ part of `prim_heap_ok`'s read-only clause: a program-heap postcondition in `Primitive_Entry`'s VeriFast contract, proved per primitive (11 show it at their write sites, 12 own no heap or return it unchanged; section 2.4), or Rust ports; then the theorem of clause 7 loses its one primitive assumption. (b) Add "new objects are not read-only" to `prim_heap_ok` (and so to `heap_extended`), true of every C++ and Rust allocation (they allocate outside the program heap), so that the theorem can say every read-only object is a program-heap object | (a) removes "C++ primitives assumed" from clause 7; (b) "no read-only object refers to a mutable one" for all objects, not only the program heap's | (a) weeks; (b) small | (b) re-proving the 106 ports' allocations | (a) proof engineering; (b) spec change, new epoch |
 | 5 | ~~Export what `step_post` already proves into `run_post`: a run never stops on a spec-stuck state, only on the resource limit~~ **Done 2026-11-26** (branch prims/trust-round): `run_loop` returns a ghost `RunEnd` (an exit of a step, or the reason of its one stuck report) and `run_post` says a stuck report is `stuck::LIMIT`, or `stuck::FATAL` before the first instruction for a program heap whose address range wraps (`stop_ok`); what remains is that wrap check, which the C++ loader's allocation never triggers | the theorem says the defensive checks never fire, not only that every reported state is fine | small | `run_loop` change | proof |
 | 6 | ~~The reachable contract-only fallbacks~~ (10; 2 since branch prims/trust-round: eight ports made total; **0 since branch proofs/primitive-leftovers**, 2026-11-29: `number_to_integer` and `smi_multiply` VeriFast-proved, each with its one conversion, which VeriFast cannot express (floating point; `__builtin_mul_overflow`), split into a function whose contract an ESBMC job proves against the body for every input, both widths: `prims/checked_conversions.render`, `checked-by`), the test-only retry rules (**0 since branch proofs/receive-retry**, which proved the 3 receive primitives with VeriFast; 9 before branch proofs/primitive-leftovers, 7 before branch proofs/retry-rules, which proved process_send, timer.init, timer.create and events.register_monitor_notifier by ESBMC jobs of their bodies; the 2 review-only rules, task_new and encode_error, likewise: 0 left) | "every primitive an untrusted program can reach is proved against its contract" | days to weeks | none | proof, or code removal (port to Rust, or make the fallback unreachable) |
 | 6a | ~~Make the epoch's inputs the whole contract the core assumes~~ **Done 2026-11-26**: `abs.rs`, `exec.rs`, `view.rs`, `layout.rs`, `src/interpreter_v2.cc` and `src/primitive_policy.*` are inputs; **coverage audit 2026-11-28** (branch gate/hardening): `src/top.h`, `src/entry_points.h`, `src/objects_inline.h` added, every other header of the C++ inputs' include closure reviewed with its reason in verified/verification-epoch.cmake, checked against the closure by the epoch self-test (new epoch f27c03c6, 5b1bb88e after the merge of a598374dc) | "a verdict is used only by the checks and contract that computed it" without a manual step | small | one epoch change | gate |
@@ -818,6 +875,11 @@ the effort. Sizes: small (hours to a day), days, weeks.
 * Whether to change the bytecode or certificate format where section 5
   says it would remove an item (8, 9; the message format of item 12 was
   changed, approved, 2026-11-28).
+* Whether to sign off the read-only clause of the C++ primitives'
+  contract as an assumption (accepted provisionally with item 4; clause 7
+  is conditional on it), or to discharge it (item 4a (a)); and whether to
+  narrow `prim_heap_ok` to new objects that are not read-only (item 4a
+  (b), a spec change and a new epoch).
 * Whether trusted containers running unverified on the same core are
   acceptable in the TCB, or whether trusted programs should be verified
   at launch too (they can be: debug builds do).

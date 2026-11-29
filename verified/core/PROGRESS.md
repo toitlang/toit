@@ -1,5 +1,31 @@
 # Phase 4a progress (verified core, format 2 on x86-64)
 
+## Read-only program heap over whole runs (branch proofs/read-only-theorem, 2026-11-29)
+
+New module `readonly.rs` (proof only, not an epoch input, like
+process.rs). Theorems (THEOREMS.txt):
+`theorem_process_program_heap` (the hypotheses of
+`theorem_process_image`; for every run `i`, `ms[i]` and, when the process
+continues, `es[i]`: `program_heap_kept(p.wit@.heap0, _)`, every program-heap
+object at its loaded index unchanged and read-only, its values smis or
+references to read-only program-heap objects, and in the program-heap
+address range) and `theorem_program_heap_reached` (the same for every state
+`reaches` gives from the initial state, for a program heap with
+`program_heap_ok`). Invariant `keeps(h0, s)`: the heap starts with `h0`.
+Preservation per transition kind: `lemma_step_ro` (`step` revealed once,
+broadcast lemmas for `unwind` and `fast_at`), `lemma_completion_keeps`
+(primitive returns: `prim_heap_ok`'s read-only clause; `task_step`),
+`lemma_raised_keeps` (`heap_extended`, `raised_gc`), `lemma_resource_keeps`,
+`lemma_collection_keeps` (weak processing, compaction). The per-primitive
+fact consumed is `prim_heap_ok`'s `h[i].ro ==> h2[i] == h[i]` (with
+`h.len() <= h2.len()`): proved for the Rust ports, assumed for the C++
+primitives (docs/sandbox-guarantee.md 2.4, item 4a). No executable code,
+spec, trusted item or assumption changed; no new epoch (lib.rs and
+readonly.rs are not epoch inputs).
+
+Proofs: spec 1249, core 1085 -> 1113, core-split 1087 -> 1115 (32-bit:
+1249, 1087 -> 1115, 1089 -> 1117) verified, 0 errors.
+
 ## Format 3, step 3: TRY as a flagged block call (branch format3/try, 2026-11-26)
 
 TRY calls the try block with the handler flag in its frame record (the
