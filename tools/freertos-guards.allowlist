@@ -1,5 +1,3 @@
-src/blake2s.cc:#endif  // !defined(TOIT_FREERTOS) || defined(CONFIG_TOIT_CRYPTO)
-src/blake2s.cc:#if !defined(TOIT_FREERTOS) || defined(CONFIG_TOIT_CRYPTO_EXTRA)
 src/event_sources/ble_esp32.cc:#endif // TOIT_FREERTOS && CONFIG_BT_ENABLED
 src/event_sources/ble_esp32.cc:#if defined(TOIT_FREERTOS) && CONFIG_BT_ENABLED
 src/event_sources/lwip_esp32.cc:#else // (defined(TOIT_FREERTOS) && defined(CONFIG_TOIT_ENABLE_IP)) || defined(TOIT_USE_LWIP)
@@ -41,8 +39,6 @@ src/resources/udp_esp32.cc:#endif // (defined(TOIT_FREERTOS) && defined(CONFIG_T
 src/resources/udp_esp32.cc:#if (defined(TOIT_FREERTOS) && defined(CONFIG_TOIT_ENABLE_IP)) || defined(TOIT_USE_LWIP)
 src/scheduler.cc:#endif  // TOIT_FREERTOS
 src/scheduler.cc:#ifdef TOIT_FREERTOS
-src/siphash.cc:#endif  // !defined(TOIT_FREERTOS) || defined(CONFIG_TOIT_CRYPTO)
-src/siphash.cc:#if !defined(TOIT_FREERTOS) || defined(CONFIG_TOIT_CRYPTO_EXTRA)
 src/top.h:#define TOIT_FREERTOS
-src/top.h:#if defined(TOIT_FREERTOS)
+src/top.h:#if defined(TOIT_FREERTOS) || defined(TOIT_ZEPHYR)
 src/top.h://  TOIT_FREERTOS : FreeRTOS
