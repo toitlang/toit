@@ -402,6 +402,45 @@ In detail:
 Still not covered: a sandbox's resources (bounded by the quotas above and
 the resource-group limit).
 
+### System memory outside the VM (classic ESP32; proposal)
+
+The levels are free-memory levels; what the system holds outside the VM
+moves them. Measured on a classic ESP32 without SPIRAM (format-2
+firmware with sandboxes, two-worker soak, heap report rows; wifi-memory
+round, opentoit-sandbox-artifacts/wifi-memory/README.md):
+
+| | "untagged" (ESP-IDF, WiFi driver, FreeRTOS) | "wifi" (driver setup in the system process) | "lwip" |
+|---|---:|---:|---:|
+| boot until the first WiFi connect | 23.4 KB | 0 | 5.3 KB |
+| from the first connect on, WiFi up or down (the driver is never deinitialized) | 42.3 KB (6 static RX buffers; 48.7-49.1 KB with 10) | 11.3 KB | 5.5 KB |
+| while connected (idle socket) | 45.0 KB (51.6-51.7 KB with 10) | 11.8 KB | 6.2 KB |
+| each failed first driver initialization, before the fix above | + 1,664 B per RX buffer it got (up to 9) | | |
+
+So the system takes about 30 KB more (37 KB with 10 RX buffers) from the
+first connect on than at boot, and keeps it. The heap floor (16 KB), the growth mark (32 KB) and the
+start mark (48 KB) are budgets for transients of the system (the
+verifier's 26 KB, message buffers, WiFi bursts), which don't scale with
+that base; they stay absolute. Proposed (not implemented; the defaults
+are unchanged):
+
+- Count the WiFi driver's resident memory as taken before it is: on a
+  device with WiFi configured, until the driver has come up once, the
+  start mark (and only it) is raised by the driver's resident size (about
+  37 KB with 10 static RX buffers, 30 KB with 6), so that sandboxes started
+  before the first connect don't hold what the driver will keep; or bring
+  the driver up (`esp_wifi_init`, without connecting) at boot, before
+  containers start, which makes the base the same before and after.
+- Budget no leaks: the base after the first connect is fixed (42.3 KB
+  untagged with 6 RX buffers, 48.7-49.1 KB with 10, across firmware
+  versions; variation under 0.5 KB) once failed
+  initializations keep nothing; a larger figure is a bug to fix, as the
+  RX buffers were. A heartbeat or health report could print the untagged
+  figure after the first connect to catch it.
+- With the WiFi up, the worst observed non-VM total is about 63 KB (45.0
+  untagged + 11.8 wifi + 6.2 lwip; 70 KB with 10 RX buffers); the dynamic RX/TX buffers come on top
+  only in bursts (each up to 16 x 1.6 KB) and are what the floor's
+  headroom is for.
+
 An allocation that still fails after the collections prints a heap report
 (`report_allocation_failure` in `src/out_of_memory.cc`; on a device
 `OS::heap_summary_report` walks the whole heap and prints for about 100 ms;
