@@ -393,7 +393,7 @@ existing tests are to notice, and what would remove it.
 | Z3 (the solver Verus uses; also the IEEE binary64 checks of section `ieee`) | as above | none in this repository | accept |
 | VeriFast (C) and its options `-fno-strict-aliasing -assume_left_to_right_evaluation` | a C++ proof that does not hold for the compiled code (C++11 leaves argument evaluation order unspecified; the VM is not built with `-fno-strict-aliasing`) | mutants (below); verified/CXX-ANNOTATED-PILOT.md argues each object word is accessed at one type | accept the tool; remove the options' gap by review rules or by porting the code |
 | ESBMC, Frama-C/WP | bounded results only (below) | mutants for some jobs | accept the tools |
-| The rendering tool `verified/tools/cxx_render.toit` (2609 lines, Toit, no proof) | the C that VeriFast proved is not what the C++ means | drift check (each sidecar's copy compared token by token with the source; committed renderings regenerated in the gate); 826 `static_assert`s on constants in 87 files, compiled for x86-64 and i686 (and for the three device configurations by section `cxx-device`); 2 drift self-tests; 5 rule-refusal mutants; 367 mutant definitions in `run.sh` (353 must fail on both widths), each a reverted bug fix or a weakened check; one machine-code comparison (the finalizer unlink loop, Clang -O1, x86 only). Since 2026-11-28 every gate run records the counts (`cxx-evidence.txt` in the gate's log directory, printed by `tools/gate-commit.sh`; the gate fails unless every started mutant is killed): on branch gate/hardening, render ok (83 sidecars), 2 of 2 drift self-tests, 174 constant checks, 502 entries, 378 mutants started, 748 mutant lines killed, 0 surviving, 1425 checks ok, 0 FAIL, 0 no verdict | port the C++ to Rust (each port removes its rendering); an independent semantic check of the printer (compile rendered C and source C++ and compare behaviour on generated inputs) |
+| The rendering tool `verified/tools/cxx_render.toit` (2609 lines, Toit, no proof) | the C that VeriFast proved is not what the C++ means | drift check (each sidecar's copy compared token by token with the source; committed renderings regenerated in the gate); 826 `static_assert`s on constants in 87 files, compiled for x86-64 and i686 (and for the three device configurations by section `cxx-device`); 2 drift self-tests; 5 rule-refusal mutants; 367 mutant definitions in `run.sh` (353 must fail on both widths), each a reverted bug fix or a weakened check; one machine-code comparison (the finalizer unlink loop, Clang -O1, x86 only). Since 2026-11-28 every gate run records the counts (`cxx-evidence.txt` in the gate's log directory, printed by `tools/gate-commit.sh`; the gate fails unless every started mutant is killed): at 69abaa45b (gate/hardening with wip/collector-proofs a598374dc), render ok (82 sidecars), 2 of 2 drift self-tests, 500 entries, 384 mutants started (373 definitions), 760 mutant lines killed, 0 surviving, 1433 checks ok, 0 FAIL, 0 no verdict | port the C++ to Rust (each port removes its rendering); an independent semantic check of the printer (compile rendered C and source C++ and compare behaviour on generated inputs) |
 | What the AST is of | the C++ was rendered from Clang's AST of the **host** build (`-DTOIT_DEPLOY -DTOIT_VERIFIED_CORE`, x86-64 and i686); the device compilers are not what was proved | since 2026-11-28 `verified/check.sh` section `cxx-device` compares on every change every rendered function's preprocessed tokens, host i686 against the ESP32, ESP32-C6 and ESP32-S3 firmware configurations (`verified/tools/device_config.sh`: the firmware's GCC and flags), the renderings' constant checks compiled for each device, and the ABI facts; every difference is listed in `verified/cxx/annotated/device-differences.toml` (an unlisted or stale one fails). Of 571 definitions 5 differ, alike on all chips: `v2_validate` (empty on the device), `primitive_seconds_since_epoch_local` (errno instead of the tm_wday sentinel), `OS::get_platform` and `OS::get_architecture` (host OS layer; the device's are in os_esp32.cc, not rendered), `shortest_significand` (trusted either way). The page size (4 KB on the devices, 32 KB on every host build) is proved with the device values too (`run.sh` `device_entries`: heap/limits, heap/object_move, heap/scavenge_roots, model/objects). **Proved for the host configuration only:** `primitive_seconds_since_epoch_local`, `OS::get_platform`, `OS::get_architecture` and the local-time proofs (`time_t` is 32 bits on i686, 64 in newlib). Reviewed, not mechanically checked: plain `char` is unsigned on the devices, int64 and double are 8-aligned, `int32_t` is `long` (56 ABI facts listed); device runs of the suites | render the remaining device variants (needs a Clang AST of the device configuration) |
 
 The gate (`verified/check.sh`) runs Verus (both widths), the audit, the
@@ -593,15 +593,22 @@ section at this commit.
 * Every ESBMC job is bounded (`--unwind` 2 to 65); structural fixtures
   are small (a few list nodes, a few table entries). They show the
   absence of bugs up to the bound, not in general.
-* Four jobs have no verdict, all on LP64 (`known_noverdict` in
+* Three jobs have no verdict, all on LP64 (`known_noverdict` in
   `verified/cxx/annotated/model-check-jobs.sh`): `gc-compaction-overhang`,
-  `gc-metadata-layout`, `free-list-selection`,
-  and the mutant `gc-sweep-chunk-uncounted`. The results that cite them
+  `gc-metadata-layout`, `free-list-selection` (the mutant
+  `gc-sweep-chunk-uncounted` found its violation on LP64 on 2026-11-28,
+  Boolector, 1456 s; new attempts with other solvers and decompositions
+  for the three: verified/cxx/annotated/README.md, "No verdict"). The results that cite them
   hold for 32-bit words only, which is the width of every device; on the
   64-bit host they are unchecked. Because `run.sh --slow` reports them
   as NOVERDICT, `check.sh --slow` cannot pass while they exist, and the
   default gate runs only the fast tier, so the 21 ILP32 slow-tier jobs
-  are not rechecked on every change.
+  are not rechecked on every change. The ILP32 slow tier on fbb327f0b
+  (2026-11-28, `slow-tier.sh ILP32`, load 25-93): 26 jobs, 24 ok, 2 out of
+  CPU time: `gc-scavenge-alias` now needs 2401 s of CPU time (165 s on
+  2026-11-23; its timeout is now 9600 s) and `gc-compaction-overhang`
+  (5760 s; 1429 s on 2026-11-23): both got much slower since their
+  measurements, unnoticed because the slow tier is not in the regular gate.
 * No verdict either: the mutant
   `install-image-classes-range`.
 * Since 2026-11-28 a model-checker job's timeout is CPU time (a loaded
