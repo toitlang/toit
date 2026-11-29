@@ -98,7 +98,9 @@ endif()
 # IRAM_FUNCTIONS (Kconfig TOIT_VERIFIED_CORE_IRAM_FUNCTIONS): more functions
 # of the library for IRAM, each given by the end of its mangled name: a C
 # name (toit_v2_run) or the v0-mangled path inside the crate (for
-# toit_verified_core::rhash::op_hash_find_v: 5rhash14op_hash_find_v). The
+# toit_verified_core::rhash::op_hash_find_v: 5rhash14op_hash_find_v; the
+# spec crate's functions the core calls likewise, e.g.
+# toit_spec::v2::image::x_layout: 2v25image8x_layout). The
 # hot paths outside the loop on the boards: docs/format2-migration.md,
 # "Devices: hardware results".
 if (IRAM_FUNCTIONS)
@@ -117,7 +119,7 @@ if (IRAM_FUNCTIONS)
   foreach (function IN LISTS iram_functions)
     set(found FALSE)
     foreach (line IN LISTS objdump_lines)
-      if (line MATCHES " (\\.(text|literal|rodata|srodata)\\.([^ ]*18toit_verified_core)?${function}) ")
+      if (line MATCHES " (\\.(text|literal|rodata|srodata)\\.([^ ]*(18toit_verified_core|9toit_spec))?${function}) ")
         set(section "${CMAKE_MATCH_1}")
         set(kind "${CMAKE_MATCH_2}")
         if (kind STREQUAL "text")
