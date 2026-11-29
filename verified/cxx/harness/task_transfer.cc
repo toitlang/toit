@@ -11,6 +11,7 @@ using std::fpclassify;
 #include "primitive_core.cc"
 #include "v2_method_table.cc"
 #include "interpreter_v2.cc"
+#include "oom_clean.h"
 
 using namespace toit;
 
@@ -93,7 +94,12 @@ int main() {
   Object* selected = same ? running : target;
   Object* invalid_task = nondet_bool() ? static_cast<Object*>(caller.false_object_) : Smi::zero();
   Object* args[] = {valid_bool ? image.boolean(detach) : Smi::zero(), valid_task ? selected : invalid_task};
+  // The read-only clause: the boolean roots are program-heap objects (the
+  // false object is also passed as a task that is not one).
+  cxxv::Snapshot<sizeof(false_header)> false_before(&false_header);
+  cxxv::Snapshot<sizeof(true_header)> true_before(&true_header);
   Object* result = primitive_task_transfer(&caller, args + 1);
+  CXXV_RO_KEPT(false_before.same() && true_before.same(), "the program-heap roots are unchanged");
   bool wrong = !valid_task || !valid_bool;
   bool dead = !wrong && !same && !live;
   bool switched = !wrong && !same && live;

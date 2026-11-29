@@ -86,9 +86,21 @@ int main() {
   heap_failure = nondet_bool();
   permitted = nondet_bool();
   group_failure = nondet_bool();
+  // The read-only clause: timer.init takes no heap argument and reads no
+  // program object; its one heap write goes to the proxy the allocator
+  // returns (new, outside the program heap: the allocator's contract). A
+  // program-heap byte array of arbitrary contents next to it must keep
+  // every word.
+  static uword image_object[4];
+  image_object[0] = 2 * BYTE_ARRAY_TAG;
+  image_object[1] = nondet_ulong();
+  image_object[2] = nondet_ulong();
+  image_object[3] = nondet_ulong();
+  cxxv::Snapshot<sizeof(image_object)> image_before(image_object);
   cxxv::Snapshot<sizeof(Process)> caller_before(&caller);
   cxxv::Snapshot<sizeof(TimerEventSource)> source_before(&clock_source);
   Object* result = primitive_init(&caller, nullptr);
+  CXXV_RO_KEPT(image_before.same(), "a program-heap object is unchanged");
   if (cxxv::is_oom_result(result)) {
     CXXV_OOM_CLEAN(registrations == 0, "no group registered");
     CXXV_OOM_CLEAN(caller_before.same() && source_before.same(), "the caller process and the timer source are unchanged");

@@ -1009,3 +1009,95 @@ primitives = [
   "core.float_greater_than_or_equal", "core.float_equals",
   "core.compare_to", "core.min_special_compare_to",
 ]
+
+# The read-only clause of the primitive heap contract (the spec's
+# prim_heap_ok: `h[i].ro ==> h2[i] == h[i]`, with `h.len() <= h2.len()`;
+# the one fact of the primitives' contract that the run-level theorem
+# theorem_process_program_heap consumes; branch proofs/prims-read-only,
+# README "The read-only clause"). Its C++ statement is
+# model/objects.render `ro_kept(process, objs, H, H2)`: every object of
+# the heap before the call that lies in the program heap
+# (Process::on_program_heap, `in_program_heap`: the range the core's heap
+# model calls read-only) has the same `oinfo` after it (header, length,
+# fields or elements, auxiliary words, number), for every result.
+# contract_check.toit derives the evidence per primitive of the untrusted
+# set and prints the tally (the "objects" and "bytes" columns):
+#   verifast     the contract of every rendered definition of the
+#                primitive's body states `ro_kept(`, hands the heap back
+#                unchanged (`heap(objs, H)`) or holds no heap, and a
+#                rendering is a `pass` entry of run.sh; bytes "verifast"
+#                when the contract holds no heap or only a fraction of it
+#                (no write permission at all: VeriFast's `oinfo` holds no
+#                bytes, so a full heap could write them unseen);
+#   esbmc        an entry of `esbmc` below: a model-checker harness of the
+#                body states CXXV_RO_KEPT (cxx/harness/oom_clean.h) over
+#                snapshots of the objects that can be read-only, its jobs
+#                run at both widths, its mutant violates it; `bytes = true`
+#                when the snapshots cover those objects' bytes too;
+#   unreachable  the C++ behind a port of [unreachable] (never runs for
+#                untrusted code; the Rust port is proved in Verus, bytes
+#                included);
+#   assumed      an entry of `assumed` with its reason (none);
+# bytes "assumed" otherwise. `byte_writers`: the primitives that write
+# bytes of an existing object at all, with where VeriFast proves the
+# destination outside the program heap. `mutants`: the run.sh mutants of
+# the renderings (each writes a program-heap object on a success path;
+# every rendering that proves the clause for a primitive has one).
+[prim_readonly]
+esbmc = [
+  # The pid and type arguments (a large integer or an instance can be a
+  # program-heap object); the payload goes to the encoder only, whose
+  # VeriFast proof holds a fraction of the heap (no write) and which
+  # transfers only byte arrays with an active finalizer, which no
+  # program-heap object has (image check R_FINALIZER; add_finalizer leaves
+  # program-heap keys alone; byte-array-ownership).
+  { name = "core.process_send", harness = "cxx/harness/process_send.cc", jobs = ["process-send-body"], mutant = "ro-kept-process-send" },
+  # The timer family (mutant ro-kept-timer-delete): every proxy argument
+  # that can be a program-heap object (any object but an external byte
+  # array tagged other than RawByteTag, which the image check refuses:
+  # spec v2/image.rs ba_content) keeps every word; timer.init takes no heap
+  # argument (a program-heap byte array next to its proxy keeps its words).
+  { name = "timer.init", harness = "cxx/harness/timer_init.cc", jobs = ["timer-init"], mutant = "ro-kept-timer-delete", bytes = true },
+  { name = "timer.create", harness = "cxx/harness/timer_create.cc", jobs = ["timer-create"], mutant = "ro-kept-timer-delete", bytes = true },
+  { name = "timer.arm", harness = "cxx/harness/timer_arm.cc", jobs = ["timer-arm"], mutant = "ro-kept-timer-delete", uncovered = "the deadline, a large integer it only reads: its snapshot took the LP64 job from 125 to 347 s CPU, beyond the fast tier" },
+  { name = "timer.delete", harness = "cxx/harness/timer_delete.cc", jobs = ["timer-delete"], mutant = "ro-kept-timer-delete", bytes = true },
+  # The events family (mutant ro-kept-events-read-state): as the timers'.
+  # The monitor of register_monitor_notifier is an arbitrary reference the
+  # body passes on without dereferencing it (a dereference would be a
+  # pointer violation of the job).
+  { name = "events.read_state", harness = "cxx/harness/event_read_state.cc", jobs = ["event-read-state"], mutant = "ro-kept-events-read-state", bytes = true },
+  { name = "events.register_monitor_notifier", harness = "cxx/harness/event_notifiers.cc", jobs = ["event-notifiers"], mutant = "ro-kept-events-read-state" },
+  { name = "events.unregister_monitor_notifier", harness = "cxx/harness/event_notifiers.cc", jobs = ["event-notifiers"], mutant = "ro-kept-events-read-state", bytes = true },
+  # The task family (mutant ro-kept-task-new): task_new's code argument
+  # (a lambda of the image); task_transfer's boolean roots, the false
+  # object also passed as a task that is not one. Both are completed by
+  # the machine in the spec (task_step); the clause holds of their C++ too.
+  { name = "core.task_new", harness = "cxx/harness/task_new.cc", jobs = ["task-new"], mutant = "ro-kept-task-new", bytes = true },
+  { name = "core.task_transfer", harness = "cxx/harness/task_transfer.cc", jobs = ["task-transfer"], mutant = "ro-kept-task-new", bytes = true },
+  # Either argument a program-heap object; the trace encoder's traversal
+  # writes no heap object (encode-trace-* jobs, encode_trace_readonly.cc).
+  { name = "core.encode_error", harness = "cxx/harness/encode_error.cc", jobs = ["encode-error-body"], mutant = "ro-kept-encode-error", bytes = true },
+]
+assumed = []
+byte_writers = [
+  { name = "core.byte_array_at_put", why = "asserts the destination is outside the program heap at the write (byte_array_access.render; mutant byte-array-at-put-program-heap)" },
+  { name = "core.byte_array_replace", why = "destination from mutable_byte_content (mutable_result: outside the program heap)" },
+  { name = "core.put_uint_big_endian", why = "destination from mutable_byte_content (mutable_result)" },
+  { name = "core.put_uint_little_endian", why = "destination from mutable_byte_content (mutable_result)" },
+  { name = "core.put_float_32_little_endian", why = "destination from mutable_byte_content (mutable_result)" },
+  { name = "core.put_float_64_little_endian", why = "destination from mutable_byte_content (mutable_result)" },
+  { name = "core.string_write_to_byte_array", why = "destination from mutable_byte_content (mutable_result)" },
+  { name = "bitmap.byte_zap", why = "destination from mutable_byte_content (mutable_result)" },
+  { name = "bitmap.blit", why = "destination from mutable_byte_content (mutable_result)" },
+]
+mutants = [
+  "ro-kept-finalizers", "ro-kept-array-expand", "ro-kept-array-new", "ro-kept-byte-array-access",
+  "ro-kept-blob-validation", "ro-kept-allocating", "ro-kept-put-bytes", "ro-kept-strings",
+  "ro-kept-float-ops", "ro-kept-float-round", "ro-kept-float-parse", "ro-kept-float-format",
+  "ro-kept-float-raw", "ro-kept-format-integer", "ro-kept-int-ops", "ro-kept-int-bits",
+  "ro-kept-integer-division", "ro-kept-checked-conversions", "ro-kept-string-write",
+  "ro-kept-message-decoder", "ro-kept-time", "ro-kept-int-parse", "ro-kept-read-bytes",
+  "ro-kept-put-float", "ro-kept-time-info", "ro-kept-local-epoch", "ro-kept-string-from-rune",
+  "ro-kept-crc", "ro-kept-platform", "ro-kept-platform-esp32", "ro-kept-platform-esp32c6",
+  "ro-kept-platform-esp32s3", "ro-kept-blit", "ro-kept-byte-zap",
+]

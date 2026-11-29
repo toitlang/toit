@@ -5,6 +5,7 @@
 #include "primitive_events.cc"
 #undef private
 #include "event_proxy.h"
+#include "oom_clean.h"
 
 using namespace toit;
 
@@ -57,6 +58,8 @@ int main() {
   update_succeeds = nondet_bool();
   operation = nondet_bool() ? Operation::REGISTER : Operation::UNREGISTER;
   bool registering = operation == Operation::REGISTER;
+  group_proxy.save();
+  resource_proxy.save();
   Object* result;
   if (registering) {
     Object* frame[] = {r.object, group_proxy.object, monitor};
@@ -85,5 +88,6 @@ int main() {
   Object* expected = error < 0 ? static_cast<Object*>(program_null) :
       reinterpret_cast<Object*>((static_cast<uword>(error) << Error::ERROR_SHIFT) | Error::ERROR_TAG);
   CXXV_ASSERT(result == expected, "return the specified error or program null");
+  CXXV_RO_KEPT(group_proxy.ro_kept() && resource_proxy.ro_kept(), "an argument that can be a program-heap object is unchanged");
   CXXV_ASSERT(calls == static_cast<unsigned>(invoke), "call the event source exactly once only for an open matching pair");
 }

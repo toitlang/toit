@@ -119,6 +119,9 @@ int main() {
   Object* expected = error < 0 ? static_cast<Object*>(fresh) :
       reinterpret_cast<Object*>((static_cast<uword>(error) << Error::ERROR_SHIFT) | Error::ERROR_TAG);
   CXXV_ASSERT(result == expected && frame[0] == code && caller.task() == running, "return the exact task or error with the caller restored");
+  // The read-only clause: the code argument can be a program-heap object
+  // (a lambda of the image); the new task only refers to it.
+  CXXV_RO_KEPT(code_before.same(), "the code argument is unchanged");
   CXXV_ASSERT(phase == (!valid ? 0u : error >= 0 || format2 ? 1u : 6u), "execute only the required allocation and interpreter calls");
   CXXV_ASSERT(caller.object_heap()->v2_epoch_ == epoch + (error < 0 && !format2 ? 2u : 0u), "switch the active task only for legacy preparation");
   if (error < 0 && format2) {

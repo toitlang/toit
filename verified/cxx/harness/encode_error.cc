@@ -155,6 +155,22 @@ int main() {
   failed_allocation = nondet_bool();
   args[0] = reinterpret_cast<Object*>(nondet_ulong());
   args[1] = reinterpret_cast<Object*>(nondet_ulong());
+  // The read-only clause: either argument can be a program-heap object (the
+  // message a string literal of the image, say). The body hands both to
+  // the trace encoder only (its traversal reads, writes no heap object:
+  // the encode-trace-* jobs, encode_trace_readonly.cc).
+  static uword image_object[4];
+  image_object[0] = nondet_ulong() & ~uword{1};
+  image_object[1] = nondet_ulong();
+  image_object[2] = nondet_ulong();
+  image_object[3] = nondet_ulong();
+  if (nondet_bool()) args[nondet_bool() ? 0 : 1] = HeapObject::from_address(reinterpret_cast<uword>(image_object));
+#ifdef CXXV_RO_MUTANT
+  // The read-only mutant (run.sh ro-kept-encode-error) writes its message
+  // argument: here always the program-heap object.
+  args[0] = HeapObject::from_address(reinterpret_cast<uword>(image_object));
+#endif
+  cxxv::Snapshot<sizeof(image_object)> image_before(image_object);
   Object* frame[] = {args[0], args[1]};
   task_words[1] = reinterpret_cast<uword>(saved_stack);
   cxxv::Snapshot<sizeof(Process)> caller_before(&caller);
@@ -184,6 +200,7 @@ int main() {
   CXXV_ASSERT(buffer_requests == 1 && releases == 1, "one native buffer request and destructor on every return");
   CXXV_ASSERT(phase == expected_phase && result == expected, "exact result and call sequence on all four outcomes");
   CXXV_ASSERT(frame[0] == args[0] && frame[1] == args[1], "preserve the argument frame");
+  CXXV_RO_KEPT(image_before.same(), "a program-heap argument is unchanged");
   if (error < 0 && witness < produced) CXXV_ASSERT(destination[witness] == value, "every result byte matches the encoding");
   free(external_storage);
   free(array_storage);

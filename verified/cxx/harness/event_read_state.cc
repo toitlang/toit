@@ -7,6 +7,7 @@
 #include "resources/timer.cc"
 #undef private
 #include "event_proxy.h"
+#include "oom_clean.h"
 
 using namespace toit;
 
@@ -62,6 +63,8 @@ int main() {
   at_acquisition = nondet_uint();
   after_release = nondet_uint();
 
+  group_proxy.save();
+  resource_proxy.save();
   Object* frame[] = {r.object, group_proxy.object};
   Object* result = primitive_read_state(&caller, frame + 1);
   int error = -1;
@@ -73,6 +76,7 @@ int main() {
 
   CXXV_ASSERT(!held && acquisitions == (error < 0 ? 1u : 0u), "lock exactly once on success and never on rejection");
   CXXV_ASSERT(frame[0] == r.object && frame[1] == group_proxy.object, "read preserves both argument slots");
+  CXXV_RO_KEPT(group_proxy.ro_kept() && resource_proxy.ro_kept(), "an argument that can be a program-heap object is unchanged");
   if (error >= 0) {
     uword marked = (static_cast<uword>(error) << Error::ERROR_SHIFT) | Error::ERROR_TAG;
     CXXV_ASSERT(reinterpret_cast<uword>(result) == marked && resource.state() == before,

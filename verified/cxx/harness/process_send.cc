@@ -200,9 +200,19 @@ int main() {
   write_error_value = reinterpret_cast<Object*>(nondet_ulong() | Error::ERROR_TAG);
   payload = reinterpret_cast<Object*>(nondet_ulong());
   Object* args[] = {payload, type.object, target.object};
+  // The read-only clause: the pid and type arguments can be program-heap
+  // objects (a large integer or an instance of the image). The payload
+  // goes to the encoder only, which reads it (MessageEncoder::encode:
+  // `[f]heap(objs, H)` in and out) and transfers only byte arrays with an
+  // active finalizer, which no program-heap object has (the image check
+  // refuses the bit, R_FINALIZER; add_finalizer leaves program-heap keys
+  // alone; byte-array-ownership: transfer exactly with the bit).
+  cxxv::Snapshot<sizeof(pid_header)> pid_before(&pid_header);
+  cxxv::Snapshot<sizeof(type_header)> type_before(&type_header);
   cxxv::Snapshot<sizeof(Process)> sender_before(sender);
   cxxv::Snapshot<sizeof(ProcessGroup)> group_before(group);
   Object* result = primitive_process_send(sender, args + 2);
+  CXXV_RO_KEPT(pid_before.same() && type_before.same(), "the pid and type arguments are unchanged");
   if (cxxv::is_oom_result(result)) {
     CXXV_OOM_CLEAN(publications == 0 && deliveries == 0, "no message published or delivered, no byte array neutered");
     CXXV_OOM_CLEAN(releases == static_cast<unsigned>(allocations == 1 && buffer_ok), "the obtained message buffer is released");
