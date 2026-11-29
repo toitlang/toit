@@ -81,7 +81,7 @@ done
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
 BASE_SECTIONS=(verus verus32 audit contracts layout-table no-python epoch)
-TEST_SECTIONS=(ieee audit-test no-python-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+TEST_SECTIONS=(ieee audit-test no-python-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
@@ -410,6 +410,13 @@ sec_no_python_self_test() {
   section "No-Python check self-test (verified/tools/no_python_check.sh --self-test)"
   if ! "$VERIFIED/tools/no_python_check.sh" --self-test; then
     fail "no-Python check self-test"
+  fi
+}
+
+sec_ctest_accept_self_test() {
+  section "ctest accept self-test (verified/tools/ctest_accept.sh --self-test)"
+  if ! "$VERIFIED/tools/ctest_accept.sh" --self-test; then
+    fail "ctest accept self-test (the gate's decision on failed ctest tests is wrong)"
   fi
 }
 
