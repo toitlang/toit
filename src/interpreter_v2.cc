@@ -68,6 +68,48 @@ V2_HOT void v2_program_tables(Program* program, Object** globals, toit_v2_progra
   p->stack_array_word = Stack::v2_array_word();
 }
 
+#ifdef TOIT_VERIFIED_CORE
+// The fields of a context that say what the core loads (the load record's
+// key, loader::LoadKey): the program, the verdict, the unchecked mode and
+// the policy's verifier table. Interpreter::run_v2 fills them at every
+// process entry and V2MethodTable::prepare_load once for the group, with
+// this one function, so that the core finds the record it loaded.
+V2_HOT static void v2_load_context(Program* program, const PrimitivePolicy* policy, const V2MethodTable* table,
+                                   Object** globals, toit_v2_context* context) {
+  v2_program_tables(program, globals, &context->program);
+  // The verified loop for a table the launch-time verifier accepted, under
+  // the untrusted rules for an untrusted process; and for any trusted
+  // process (TOIT_V2_TRUSTED: we trust the compiler for first-party code).
+  bool untrusted = policy->is_untrusted();
+  bool accepted = table->runs_verified(untrusted);
+  bool trusted = !accepted && !untrusted && V2MethodTable::trusted_on_verified_loop();
+  context->accepted = accepted ? TOIT_V2_ACCEPTED : (trusted ? TOIT_V2_TRUSTED : 0);
+  // The verifier table of the process' policy, the one its verdict was
+  // computed with (V2MethodTable::runs_verified takes a verdict only for the
+  // process' own policy): the core runs only the primitives it allows.
+  context->policy_arities = policy->verifier_arities();
+  context->policy_arities_length = PrimitivePolicy::verifier_arities_length();
+  context->policy_counts = PrimitivePolicy::verifier_counts();
+  context->policy_starts = PrimitivePolicy::verifier_starts();
+  context->policy_modules = PrimitivePolicy::verifier_module_count();
+  // Trusted programs may use the unchecked twins of the field accesses
+  // (format note 20; the compiler emits them with -Xv2_unchecked). Never an
+  // untrusted process: its launch verification rejects them.
+  context->unchecked = !untrusted ? 1 : 0;
+}
+
+bool V2MethodTable::prepare_load(Program* program, const PrimitivePolicy* policy) {
+  ASSERT(load_record_ == null);
+  load_record_ = unvoid_cast<uword*>(calloc(TOIT_V2_LOAD_RECORD_WORDS, sizeof(uword)));
+  if (load_record_ == null) return false;
+  toit_v2_context context;
+  memset(&context, 0, sizeof(context));
+  v2_load_context(program, policy, this, null, &context);
+  toit_v2_prepare(&context, load_record_);
+  return true;
+}
+#endif
+
 
 // --------------------------------------------------------------------------
 // Running format-2 processes.
@@ -164,36 +206,19 @@ V2_HOT Interpreter::Result Interpreter::run_v2() {
   toit_v2_context context;
   memset(&context, 0, sizeof(context));
   context.process = process_;
-  v2_program_tables(program, process_->object_heap()->global_variables(), &context.program);
+  v2_load_context(program, process_->policy(), table, process_->object_heap()->global_variables(), &context);
   context.watermark = &watermark_;
   context.preempt_a_lot = Flags::preempt_a_lot ? 1 : 0;
-  // The verified loop for a table the launch-time verifier accepted, under
-  // the untrusted rules for an untrusted process; and for any trusted
-  // process (TOIT_V2_TRUSTED: we trust the compiler for first-party code).
-  bool untrusted = process_->policy()->is_untrusted();
-  bool accepted = table->runs_verified(untrusted);
-  bool trusted = !accepted && !untrusted && V2MethodTable::trusted_on_verified_loop();
   // Without the checked loop (devices) ProcessGroup::create admits only
   // programs that run on the verified loop.
-  if (!accepted && !trusted && !V2MethodTable::checked_loop_linked()) {
+  if (context.accepted == 0 && !V2MethodTable::checked_loop_linked()) {
     FATAL("format-2 program not verified and no checked loop");
   }
-  context.accepted = accepted ? TOIT_V2_ACCEPTED : (trusted ? TOIT_V2_TRUSTED : 0);
-  // The verifier table of the process' policy, the one its verdict was
-  // computed with (V2MethodTable::runs_verified takes a verdict only for the
-  // process' own policy): the core runs only the primitives it allows.
-  context.policy_arities = process_->policy()->verifier_arities();
-  context.policy_arities_length = PrimitivePolicy::verifier_arities_length();
-  context.policy_counts = PrimitivePolicy::verifier_counts();
-  context.policy_starts = PrimitivePolicy::verifier_starts();
-  context.policy_modules = PrimitivePolicy::verifier_module_count();
   context.epoch = process_->object_heap()->v2_epoch_address();
   context.new_space_top = process_->object_heap()->v2_new_space_top_address();
   context.new_space_limit = process_->object_heap()->v2_new_space_limit_address();
-  // Trusted programs may use the unchecked twins of the field accesses
-  // (format note 20; the compiler emits them with -Xv2_unchecked). Never an
-  // untrusted process: its launch verification rejects them.
-  context.unchecked = !untrusted ? 1 : 0;
+  // The program the core loaded when the group was created.
+  context.load_record = table->load_record();
 
   v2_validate(process_, "run entry");
   toit_v2_run(&context);

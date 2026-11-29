@@ -32,8 +32,9 @@
 #     and its check, the image reader v2/image.rs) and the verifier glue
 #     that derives the image and runs it (verified/vmverify);
 #   - what the verified core assumes of an accepted program (loader.rs:
-#     the verdict record's meaning and the tables read from the image; the loader
-#     theorem and the FFI entry that takes the verdict; the relation of the
+#     the verdict record's meaning, the tables read from the image and the
+#     load record; the loader theorem and the FFI entries that take the
+#     verdict, toit_v2_prepare and toit_v2_run; the relation of the
 #     machine to the abstract program, prog_rel in abs.rs, refines and inv
 #     in exec.rs, the views and layouts of view.rs and layout.rs; and the
 #     C++ that fills the core's context, src/interpreter_v2.cc);
@@ -69,7 +70,7 @@ set(TOIT_VERIFICATION_EPOCH_MANUAL 1)
 
 # The digest of the inputs at the last review (MODE=update writes it); its
 # first 8 digits are the epoch.
-set(TOIT_VERIFICATION_EPOCH_RECORDED "5b1bb88e3293146506202505eab0b2b9488ff2c1baad5795143533e69ca5833f")
+set(TOIT_VERIFICATION_EPOCH_RECORDED "d7b46f7608f55b2b8e04ab5ab56f8787d9d16cdc7c2822a7d53c9a347fbefc2d")
 
 # Paths relative to the repository root; a pattern with a '*' is a recursive
 # glob and must match a file, any other path must exist.

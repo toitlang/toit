@@ -1847,7 +1847,7 @@ for abi in LP64 ILP32; do
   spawn cpp_equivalence core-entry-checked "$abi" "$bits" core_entry --unwind 3 -DTOIT_VERIFIED_CORE_CHECKED_LOOP
   # Broken hand-offs the entry harness must reject: a copy of the epoch
   # instead of the live word, the verified loop for a table accepted only
-  # under the trusted rules, no exit barrier.
+  # under the trusted rules, no load record, no exit barrier.
   spawn cpp_violation core-entry-stale-epoch "$abi" "$bits" core_entry interpreter_v2.cc \
     "the core observes this process's epoch and allocation window in place" \
     "context.epoch = process_->object_heap()->v2_epoch_address();" \
@@ -1861,6 +1861,10 @@ for abi in LP64 ILP32; do
     "untrusted execution uses only the admitted verified or checked loop" \
     "bool accepted = table->runs_verified(untrusted);" "bool accepted = table->runs_verified(false);" \
     --unwind 3 -DTOIT_VERIFIED_CORE_CHECKED_LOOP
+  spawn cpp_violation core-entry-no-load-record "$abi" "$bits" core_entry interpreter_v2.cc \
+    "hand over the group's load record, the program the core loaded for the group" \
+    "context.load_record = table->load_record();" "context.load_record = null;" \
+    --unwind 3
   spawn cpp_violation core-entry-no-exit-barrier "$abi" "$bits" core_entry interpreter_v2.cc \
     "remember the stack of the task running when the core returns" \
     "  GcMetadata::insert_into_remembered_set(process_->task()->stack());

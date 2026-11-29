@@ -64,7 +64,17 @@ pub struct Context {
     pub new_space_limit: *const usize,
     pub result_state: usize,
     pub result_value: i64,
+    /// The load record of the process' group (`V2MethodTable::load_record`,
+    /// `V2_LOAD_RECORD_WORDS` words): what `toit_v2_prepare` wrote when the
+    /// group was created.
+    pub load_record: *const u8,
 }
+
+// The load record fits the words the C++ allocates for it (calloc: aligned
+// for any word).
+const _: () = assert!(
+    core::mem::size_of::<crate::loader::LoadRecord>() <= V2_LOAD_RECORD_WORDS * core::mem::size_of::<usize>()
+        && core::mem::align_of::<crate::loader::LoadRecord>() <= core::mem::size_of::<usize>());
 
 extern "C" {
     fn toit_v2_current_stack(process: *mut c_void) -> usize;
@@ -90,16 +100,19 @@ verus! {
 /// Evidence that the program the core runs was loaded from an image whose
 /// verdict record accepts it (`loader::load_accepted`, format note 24): the verified
 /// run loop (`step::run_loop`) takes it. Its field is private to this
-/// module; only `loader::load_accepted` makes one, from a `loader::Recorded` (the
-/// verdict record's meaning: `Recorded::untrusted` for `TOIT_V2_ACCEPTED`,
-/// `Recorded::trusted_program` for `TOIT_V2_TRUSTED`), with the program
-/// whose tables are the image's (`loader::from_image`).
+/// module; only the loader makes one: `loader::load_accepted`, from a
+/// `loader::Recorded` (the verdict record's meaning: `Recorded::untrusted`
+/// for `TOIT_V2_ACCEPTED`, `Recorded::trusted_program` for
+/// `TOIT_V2_TRUSTED`), and `loader::recall`, for the program a load record
+/// holds (which `load_accepted` loaded: the record's invariant), in both
+/// cases with the program whose tables are the image's
+/// (`loader::from_image`).
 pub struct Accepted {
     _private: (),
 }
 
 impl Accepted {
-    /// The token (for `loader::load_accepted` only).
+    /// The token (for the loader only).
     pub(crate) fn new() -> (r: Accepted) {
         Accepted { _private: () }
     }
@@ -817,49 +830,24 @@ impl Runtime {
 pub unsafe extern "C" fn toit_v2_run(context: *mut Context) -> usize {
     let c = &mut *context;
     let p = &c.program;
-    // The verifier table of the process' policy
-    // (PrimitivePolicy::verifier_arities), the one the verdict was computed
-    // with: a primitive runs only if it allows it.
-    let policy = Table::from_raw(c.policy_arities, if c.policy_arities.is_null() { 0 } else { c.policy_arities_length });
-    let policy_counts = Table::from_raw(c.policy_counts, if c.policy_counts.is_null() { 0 } else { c.policy_modules });
-    let policy_starts = Table::from_raw(c.policy_starts, if c.policy_starts.is_null() { 0 } else { c.policy_modules });
-    let preempt_a_lot = c.preempt_a_lot != 0;
-    // The program's tables are views of its image, read with the
-    // verifier's reader (loader.rs). The verified run loop needs an
-    // `Accepted` token, which only `loader::load_accepted` makes, from the verdict
-    // record of the image: TOIT_V2_ACCEPTED (Interpreter::run_v2 writes it
-    // only for a method table V2Verifier's accept path or accept_recorded
-    // marked) or, for a trusted program the launch did not verify,
-    // TOIT_V2_TRUSTED (on trust in the compiler: `Recorded::trusted_program`).
-    // The image of the program: its bytes after the allocation header, as
-    // one slice. DERIVATION POINT of the core's side (format note 24): the
-    // program's allocation (`Interpreter::run_v2`: the process' Program and
-    // its size_no_assets), mapped and unchanged while the program is loaded:
-    // the bytes the verdict was computed for (`loader::Recorded`). `None` if
-    // the allocation is smaller than its header or wraps around.
-    let header = toit_spec::v2::image::IMAGE_HEADER;
-    let image = match ((p.program as usize).checked_add(header), p.program_size.checked_sub(header)) {
-        (Some(start), Some(len)) if start.checked_add(len).is_some() =>
-            Some((start, core::slice::from_raw_parts(start as *const u8, len))),
-        _ => None,
-    };
-    let loaded = match image {
-        None => None,
-        Some((start, img)) => {
-            if c.accepted == V2_ACCEPTED {
-                let r = crate::loader::Recorded::untrusted(img, start, policy, policy_counts, policy_starts);
-                crate::loader::load_accepted(r, preempt_a_lot).map(|(program, token)| (program, Some(token)))
-            } else if c.accepted == V2_TRUSTED {
-                let r = crate::loader::Recorded::trusted_program(img, start, policy, policy_counts, policy_starts);
-                crate::loader::load_accepted(r, preempt_a_lot).map(|(program, token)| (program, Some(token)))
-            } else {
-                crate::loader::load_unverified(img, start, c.unchecked != 0, policy, policy_counts, policy_starts,
-                                               preempt_a_lot).map(|program| (program, None))
-            }
-        }
+    // The program `toit_v2_prepare` loaded when the process' group was
+    // created (format note 24, "The load record"): the group's load record,
+    // read back as the value `loader::prepare` made (TRUSTED: the C++ hands
+    // back the record unmodified; the image and the policy tables it
+    // describes do not change while the group lives). `loader::recall`
+    // checks that it was loaded from this context's key and gives the
+    // program with `load_ok` (for an accepted or trusted verdict:
+    // `from_image`) and the verified run loop's token.
+    let key = load_key(c);
+    let record = c.load_record as *const crate::loader::LoadRecord;
+    let loaded = if record.is_null() || *(record as *const usize) != crate::loader::LOAD_STORED {
+        None
+    } else {
+        crate::loader::recall(core::ptr::read(record), &key, c.preempt_a_lot != 0)
     };
     let Some((program, accepted)) = loaded else {
-        // No layout (or no policy table shape): nothing runs.
+        // No program (the image had no layout, the policy tables no shape)
+        // or a record of another key: nothing runs.
         c.result_state = RESULT_TERMINATED;
         c.result_value = 1;
         return RESULT_TERMINATED;
@@ -873,6 +861,70 @@ pub unsafe extern "C" fn toit_v2_run(context: *mut Context) -> usize {
     c.result_state = state;
     c.result_value = value;
     state
+}
+
+/// What the program of the context is loaded from (`loader::LoadKey`).
+#[inline(always)]
+fn load_key(c: &Context) -> crate::loader::LoadKey {
+    crate::loader::LoadKey {
+        program: c.program.program as usize,
+        program_size: c.program.program_size,
+        accepted: c.accepted,
+        unchecked: c.unchecked,
+        policy_arities: c.policy_arities as usize,
+        policy_arities_length: c.policy_arities_length,
+        policy_counts: c.policy_counts as usize,
+        policy_starts: c.policy_starts as usize,
+        policy_modules: c.policy_modules,
+    }
+}
+
+/// Loads the program of a process group once, when the group is created
+/// (`V2MethodTable::prepare_load`, src/interpreter_v2.cc), and writes the
+/// group's load record (`V2_LOAD_RECORD_WORDS` words at `record`), which
+/// `toit_v2_run` reads at every process entry. Returns 1 if the record
+/// holds a program, else 0 (then the group's processes are terminated
+/// without running).
+///
+/// # Safety
+/// `context` must be filled by `V2MethodTable::prepare_load` (the
+/// program, verdict, mode and policy fields, as `Interpreter::run_v2` fills
+/// them for the group's processes); `record` must be valid for writes of
+/// `V2_LOAD_RECORD_WORDS` words and word-aligned.
+#[no_mangle]
+pub unsafe extern "C" fn toit_v2_prepare(context: *const Context, record: *mut u8) -> usize {
+    let c = &*context;
+    let p = &c.program;
+    // The verifier table of the group's policy
+    // (PrimitivePolicy::verifier_arities), the one the verdict was computed
+    // with: a primitive runs only if it allows it.
+    let policy = Table::from_raw(c.policy_arities, if c.policy_arities.is_null() { 0 } else { c.policy_arities_length });
+    let policy_counts = Table::from_raw(c.policy_counts, if c.policy_counts.is_null() { 0 } else { c.policy_modules });
+    let policy_starts = Table::from_raw(c.policy_starts, if c.policy_starts.is_null() { 0 } else { c.policy_modules });
+    // The program's tables are views of its image, read with the
+    // verifier's reader (loader.rs). The verified run loop needs an
+    // `Accepted` token, which only the loader makes, from the verdict
+    // record of the image: TOIT_V2_ACCEPTED (V2MethodTable::prepare_load
+    // writes it only for a method table V2Verifier's accept path or
+    // accept_recorded marked) or, for a trusted program the launch did not
+    // verify, TOIT_V2_TRUSTED (on trust in the compiler:
+    // `Recorded::trusted_program`).
+    // The image of the program: its bytes after the allocation header, as
+    // one slice. DERIVATION POINT of the core's side (format note 24): the
+    // program's allocation (the group's Program and its size_no_assets),
+    // mapped and unchanged while the program is loaded: the bytes the
+    // verdict was computed for (`loader::Recorded`). `None` if the
+    // allocation is smaller than its header or wraps around.
+    let header = toit_spec::v2::image::IMAGE_HEADER;
+    let image = match ((p.program as usize).checked_add(header), p.program_size.checked_sub(header)) {
+        (Some(start), Some(len)) if start.checked_add(len).is_some() =>
+            Some(core::slice::from_raw_parts(start as *const u8, len)),
+        _ => None,
+    };
+    let r = crate::loader::prepare(load_key(c), image, policy, policy_counts, policy_starts);
+    let stored = r.is_stored();
+    core::ptr::write(record as *mut crate::loader::LoadRecord, r);
+    stored as usize
 }
 
 /// Instruction length of a format-2 opcode (for the layout check).
@@ -919,7 +971,7 @@ layout_table!(
     RESULT_PREEMPTED, RESULT_YIELDED, RESULT_TERMINATED, RESULT_RESET, RESULT_DEEP_SLEEP,
     PREEMPTION_MARKER,
     V2_OK, V2_STACK_OVERFLOW, V2_OUT_OF_MEMORY, V2_PRIMITIVE_SUCCESS, V2_PRIMITIVE_FAILURE,
-    V2_PRIMITIVE_THROW, V2_PRIMITIVE_MISSING, V2_PRIMITIVE_FOUND, V2_PRIMITIVE_ABSENT, V2_ACCEPTED, V2_TRUSTED, V2_REPORT_STUCK,
+    V2_PRIMITIVE_THROW, V2_PRIMITIVE_MISSING, V2_PRIMITIVE_FOUND, V2_PRIMITIVE_ABSENT, V2_ACCEPTED, V2_TRUSTED, V2_LOAD_RECORD_WORDS, V2_REPORT_STUCK,
     V2_REPORT_UNCAUGHT, V2_REPORT_TASK_RETURNED, V2_REPORT_TRACE,
     V2_MESSAGE_NONE, V2_MESSAGE_WORD, V2_MESSAGE_ARRAY, V2_MESSAGE_PRIMITIVE, V2_MESSAGE_MAX_WORDS,
     KIND_METHOD, KIND_FIELD_ACCESSOR, KIND_LAMBDA, KIND_BLOCK, NO_VALUE, BLOCK_SLOT_BITS,
@@ -954,6 +1006,7 @@ const STRUCT_LAYOUT: &[(&[u8], usize)] = &[
     (b"CONTEXT_new_space_limit\0", core::mem::offset_of!(Context, new_space_limit)),
     (b"CONTEXT_result_state\0", core::mem::offset_of!(Context, result_state)),
     (b"CONTEXT_result_value\0", core::mem::offset_of!(Context, result_value)),
+    (b"CONTEXT_load_record\0", core::mem::offset_of!(Context, load_record)),
 ];
 
 /// The opcode numbers the core uses (compared with src/bytecodes.h and the

@@ -354,6 +354,7 @@ int main() {
     { "V2_PRIMITIVE_ABSENT", TOIT_V2_PRIMITIVE_ABSENT, false },
     { "V2_ACCEPTED", TOIT_V2_ACCEPTED, false },
     { "V2_TRUSTED", TOIT_V2_TRUSTED, false },
+    { "V2_LOAD_RECORD_WORDS", TOIT_V2_LOAD_RECORD_WORDS, false },
     { "V2_REPORT_STUCK", TOIT_V2_REPORT_STUCK, false },
     { "V2_REPORT_UNCAUGHT", TOIT_V2_REPORT_UNCAUGHT, false },
     { "V2_REPORT_TASK_RETURNED", TOIT_V2_REPORT_TASK_RETURNED, false },
@@ -401,6 +402,7 @@ int main() {
     FIELD("CONTEXT_", toit_v2_context, unchecked)
     FIELD("CONTEXT_", toit_v2_context, new_space_top) FIELD("CONTEXT_", toit_v2_context, new_space_limit)
     FIELD("CONTEXT_", toit_v2_context, result_state) FIELD("CONTEXT_", toit_v2_context, result_value)
+    FIELD("CONTEXT_", toit_v2_context, load_record)
 #undef FIELD
   };
   const int expected_count = sizeof(expected) / sizeof(expected[0]);

@@ -90,6 +90,11 @@ impl<'a> Recorded<'a> {
         image_ok(self.start, self.img@, self.trusted, policy_view(self.policy@, self.counts@, self.starts@))
     }
 
+    /// The image's address, its bytes and the verifier's mode.
+    pub closed spec fn rstart(&self) -> usize { self.start }
+    pub closed spec fn rimg(&self) -> Seq<u8> { self.img@ }
+    pub closed spec fn rtrusted(&self) -> bool { self.trusted }
+
     /// TRUSTED (the verdict record, format note 24): the bytes `img` of the
     /// image at `start` (after its allocation header) are the bytes the
     /// install-time verification (`image::verify_image`, proven: it
@@ -105,9 +110,12 @@ impl<'a> Recorded<'a> {
     /// untrusted policy's verifier table, which the context passes
     /// (`V2MethodTable::runs_verified` takes a verdict only for the policy
     /// it was computed for). On hosts the launch verifies the same bytes
-    /// in memory before the process starts.
+    /// in memory before the process starts. (The record's fields are the
+    /// arguments.)
     #[verifier::external_body]
-    pub fn untrusted(img: &'a [u8], start: usize, policy: Table<u8>, counts: Table<u32>, starts: Table<u32>) -> Recorded<'a> {
+    pub fn untrusted(img: &'a [u8], start: usize, policy: Table<u8>, counts: Table<u32>, starts: Table<u32>) -> (r: Recorded<'a>)
+        ensures r.rstart() == start, r.rimg() == img@, !r.rtrusted(),
+    {
         Recorded { img, start, trusted: false, policy, counts, starts }
     }
 
@@ -118,9 +126,12 @@ impl<'a> Recorded<'a> {
     /// builds and -Xverify check it). `Interpreter::run_v2` passes
     /// `TOIT_V2_TRUSTED` only for a process whose policy is not untrusted;
     /// untrusted processes never get here. (Replaces
-    /// `Accepted::trusted_program` and the loader's `assume_new`s.)
+    /// `Accepted::trusted_program` and the loader's `assume_new`s. The
+    /// record's fields are the arguments.)
     #[verifier::external_body]
-    pub fn trusted_program(img: &'a [u8], start: usize, policy: Table<u8>, counts: Table<u32>, starts: Table<u32>) -> Recorded<'a> {
+    pub fn trusted_program(img: &'a [u8], start: usize, policy: Table<u8>, counts: Table<u32>, starts: Table<u32>) -> (r: Recorded<'a>)
+        ensures r.rstart() == start, r.rimg() == img@, r.rtrusted(),
+    {
         Recorded { img, start, trusted: true, policy, counts, starts }
     }
 }
@@ -205,7 +216,7 @@ fn build(img: &[u8], start: usize, unchecked: bool, policy: Table<u8>, counts: T
         r matches Some(p) ==> tables_of_image(&p) && p.img@ == img@ && p.ro_start == start
             && p.ap@ == ap && p.cert@ == cert && p.trusted@ == trusted && p.wit@ == wit
             && p.unchecked == unchecked && p.policy@ == policy@ && p.policy_counts@ == counts@
-            && p.policy_starts@ == starts@
+            && p.policy_starts@ == starts@ && p.preempt_a_lot == preempt_a_lot
             && p.methods@.len() >= 1 && p.methods@.len() < MAX_TABLE && p.code@.len() < MAX_TABLE
             && p.literals@.len() >= FAILURE_LITERALS,
 {
@@ -287,7 +298,9 @@ fn build(img: &[u8], start: usize, unchecked: bool, policy: Table<u8>, counts: T
 /// `None` if the image's layout or the policy tables do not have the shape
 /// the core needs (the process is terminated without running).
 pub fn load_accepted(r: Recorded, preempt_a_lot: bool) -> (res: Option<(Program, Accepted)>)
-    ensures res matches Some(x) ==> from_image(&x.0),
+    ensures
+        res matches Some(x) ==> from_image(&x.0) && x.0.ro_start == r.rstart() && x.0.img@ == r.rimg()
+            && x.0.trusted@ == r.rtrusted() && x.0.preempt_a_lot == preempt_a_lot,
 {
     proof { use_type_invariant(&r); }
     let ghost pa = policy_view(r.policy@, r.counts@, r.starts@);
@@ -310,9 +323,146 @@ pub fn load_accepted(r: Recorded, preempt_a_lot: bool) -> (res: Option<(Program,
 /// checks every stuck state at run time).
 pub fn load_unverified(img: &[u8], start: usize, unchecked: bool, policy: Table<u8>, counts: Table<u32>,
                        starts: Table<u32>, preempt_a_lot: bool) -> (r: Option<Program>)
+    ensures
+        r matches Some(p) ==> p.ro_start == start && p.ro_size == img@.len() && p.unchecked == unchecked
+            && p.preempt_a_lot == preempt_a_lot,
 {
     build(img, start, unchecked, policy, counts, starts, preempt_a_lot, Ghost(arbitrary()), Ghost(arbitrary()),
           Ghost(arbitrary()), Ghost(arbitrary()))
+}
+
+// ---------------------------------------------------------------------------
+// The load record: the program loaded once, when the process group is
+// created (format note 24, "The load record").
+
+/// `LoadRecord::stored` of a record that holds a program.
+pub const LOAD_STORED: usize = 0x4c4f4144;  // "LOAD"
+
+/// What a program is loaded from: the context's program allocation, the
+/// verdict (`V2_ACCEPTED`, `V2_TRUSTED` or neither), the unchecked mode and
+/// the policy tables, as `toit_v2_context` has them (addresses as words).
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct LoadKey {
+    pub program: usize,
+    pub program_size: usize,
+    pub accepted: usize,
+    pub unchecked: usize,
+    pub policy_arities: usize,
+    pub policy_arities_length: usize,
+    pub policy_counts: usize,
+    pub policy_starts: usize,
+    pub policy_modules: usize,
+}
+
+impl LoadKey {
+    /// The two keys are the same.
+    #[inline(always)]
+    pub fn same(&self, o: &LoadKey) -> (r: bool)
+        ensures r ==> *self == *o,
+    {
+        self.program == o.program && self.program_size == o.program_size && self.accepted == o.accepted
+            && self.unchecked == o.unchecked && self.policy_arities == o.policy_arities
+            && self.policy_arities_length == o.policy_arities_length && self.policy_counts == o.policy_counts
+            && self.policy_starts == o.policy_starts && self.policy_modules == o.policy_modules
+    }
+}
+
+/// What the loader established for a program loaded from `key`: the
+/// program's image is the key's allocation after its header, and for an
+/// accepted (trusted) verdict the program was loaded from that image as the
+/// verifier accepted it under the untrusted (trusted) rules (`from_image`);
+/// what `load_accepted` and `load_unverified` give `toit_v2_run` before
+/// the load record.
+pub open spec fn load_ok(key: LoadKey, p: &Program) -> bool {
+    &&& p.ro_start as int == key.program as int + im::IMAGE_HEADER as int
+    &&& p.ro_size as int + im::IMAGE_HEADER as int == key.program_size as int
+    &&& key.accepted == V2_ACCEPTED ==> from_image(p) && !p.trusted@
+    &&& key.accepted == V2_TRUSTED ==> from_image(p) && p.trusted@
+}
+
+/// The load record of a process group (`V2MethodTable::load_record`, C++):
+/// the program `prepare` loaded when the group was created, with the key it
+/// was loaded from. Its meaning is its type invariant, which the
+/// constructions here establish (`prepare`) and `recall` uses: a stored
+/// record holds a program with `load_ok` for its key.
+#[repr(C)]
+pub struct LoadRecord {
+    stored: usize,
+    key: LoadKey,
+    program: Option<Program>,
+}
+
+impl LoadRecord {
+    #[verifier::type_invariant]
+    spec fn inv(&self) -> bool {
+        self.stored == LOAD_STORED ==> (self.program matches Some(p) && load_ok(self.key, &p))
+    }
+
+    /// Whether the record holds a program.
+    pub fn is_stored(&self) -> (r: bool) {
+        self.stored == LOAD_STORED
+    }
+
+    /// The record of a program that could not be loaded.
+    pub fn none(key: LoadKey) -> (r: LoadRecord) {
+        LoadRecord { stored: 0, key, program: None }
+    }
+}
+
+/// Loads the program of `key` (its image `img`, the allocation's bytes
+/// after its header, as `toit_v2_prepare` derives them; `None` if they
+/// cannot be derived) once, for the record of its process group: with the
+/// verdict record's meaning (`Recorded`) for an accepted or trusted
+/// program, as `toit_v2_run` did at every entry before the record.
+pub fn prepare(key: LoadKey, img: Option<&[u8]>, policy: Table<u8>, counts: Table<u32>, starts: Table<u32>)
+    -> (r: LoadRecord)
+{
+    let img = match img { Some(s) => s, None => return LoadRecord::none(key) };
+    let start = match key.program.checked_add(im::IMAGE_HEADER) { Some(s) => s, None => return LoadRecord::none(key) };
+    if key.program_size < im::IMAGE_HEADER || img.len() != key.program_size - im::IMAGE_HEADER {
+        return LoadRecord::none(key);
+    }
+    let loaded = if key.accepted == V2_ACCEPTED {
+        let r = Recorded::untrusted(img, start, policy, counts, starts);
+        match load_accepted(r, false) { Some((p, _)) => Some(p), None => None }
+    } else if key.accepted == V2_TRUSTED {
+        let r = Recorded::trusted_program(img, start, policy, counts, starts);
+        match load_accepted(r, false) { Some((p, _)) => Some(p), None => None }
+    } else {
+        load_unverified(img, start, key.unchecked != 0, policy, counts, starts, false)
+    };
+    match loaded {
+        Some(p) => LoadRecord { stored: LOAD_STORED, key, program: Some(p) },
+        None => LoadRecord::none(key),
+    }
+}
+
+/// The program of a load record, for a run of a process of the record's
+/// group whose context has the key `key`, with the run's `preempt_a_lot`
+/// flag; `None` if the record holds no program or was loaded from another
+/// key (then nothing runs). The program is the one `prepare` loaded, with
+/// `load_ok` for `key`; the token of the verified run loop for an accepted
+/// or trusted program.
+pub fn recall(r: LoadRecord, key: &LoadKey, preempt_a_lot: bool) -> (res: Option<(Program, Option<Accepted>)>)
+    ensures
+        res matches Some(x) ==> load_ok(*key, &x.0) && x.0.preempt_a_lot == preempt_a_lot
+            && (x.1 is Some <==> (key.accepted == V2_ACCEPTED || key.accepted == V2_TRUSTED)),
+{
+    proof { use_type_invariant(&r); }
+    if r.stored != LOAD_STORED || !r.key.same(key) {
+        return None;
+    }
+    let LoadRecord { program, .. } = r;
+    match program {
+        Some(p) => {
+            let mut p = p;
+            p.preempt_a_lot = preempt_a_lot;
+            let token = if key.accepted == V2_ACCEPTED || key.accepted == V2_TRUSTED { Some(Accepted::new()) } else { None };
+            Some((p, token))
+        }
+        None => None,
+    }
 }
 
 // ---------------------------------------------------------------------------

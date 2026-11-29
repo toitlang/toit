@@ -435,10 +435,42 @@ justification = "Rust declaration of a C++ function of src/interpreter_v2.cc (ex
 [[trusted]]
 crate = "core"
 file = "src/ffi.rs"
+item = "_"
+kind = "plain_rust_item"
+count = 1
+justification = "Compile-time assertion that loader::LoadRecord fits the V2_LOAD_RECORD_WORDS words the C++ allocates for a group's load record and needs no more than word alignment (calloc); no code."
+
+[[trusted]]
+crate = "core"
+file = "src/ffi.rs"
+item = "load_key"
+kind = "plain_rust_item"
+count = 1
+justification = "Copies the context's program, verdict, unchecked and policy fields into a loader::LoadKey (addresses as words): the key toit_v2_prepare loads from and toit_v2_run's entry is checked against (loader::recall); no other effect."
+
+[[trusted]]
+crate = "core"
+file = "src/ffi.rs"
+item = "toit_v2_prepare"
+kind = "plain_rust_item"
+count = 1
+justification = "C entry point, once per process group (V2MethodTable::prepare_load, ProcessGroup::create, once the verdict is final): derives the image byte slice (DERIVATION POINT of the core's side, format note 24: the program's allocation after its header, mapped and unchanged while the program is loaded) and the policy tables from the context prepare_load filled (the same fields Interpreter::run_v2 fills, one function: v2_load_context), calls the verified loader::prepare (the verdict record's Recorded and loader::load_accepted, as toit_v2_run did at every entry before the load record) and writes the LoadRecord it returns to the group's record (V2_LOAD_RECORD_WORDS words, word-aligned)."
+
+[[trusted]]
+crate = "core"
+file = "src/ffi.rs"
+item = "toit_v2_prepare"
+kind = "unsafe"
+count = 1
+justification = "C entry point, once per process group (V2MethodTable::prepare_load, ProcessGroup::create, once the verdict is final): derives the image byte slice (DERIVATION POINT of the core's side, format note 24: the program's allocation after its header, mapped and unchanged while the program is loaded) and the policy tables from the context prepare_load filled (the same fields Interpreter::run_v2 fills, one function: v2_load_context), calls the verified loader::prepare (the verdict record's Recorded and loader::load_accepted, as toit_v2_run did at every entry before the load record) and writes the LoadRecord it returns to the group's record (V2_LOAD_RECORD_WORDS words, word-aligned)."
+
+[[trusted]]
+crate = "core"
+file = "src/ffi.rs"
 item = "toit_v2_run"
 kind = "plain_rust_item"
 count = 1
-justification = "C entry point: derives the image byte slice (DERIVATION POINT of the core's side, format note 24: the program's allocation after its header, mapped and unchanged while the program is loaded), the policy tables, globals, heap and Runtime from the context Interpreter::run_v2 filled, builds the verdict record's Recorded and calls the verified loader (loader::load_accepted); DESIGN.md run-loop contract."
+justification = "C entry point, at every process entry: reads the load record of the process' group (V2MethodTable::load_record) back as the loader::LoadRecord value toit_v2_prepare wrote when the group was created (TRUSTED, format note 24 'The load record': the C++ hands back that record unmodified, and the image and policy tables it describes do not change while the group lives; read only if its stored word says it holds a program) and passes it to the verified loader::recall, which checks its key against this context's and gives the program with load_ok (from_image for an accepted or trusted verdict) and the run loop's token; derives the globals, heap and Runtime from the context Interpreter::run_v2 filled; DESIGN.md run-loop contract."
 
 [[trusted]]
 crate = "core"
@@ -446,7 +478,7 @@ file = "src/ffi.rs"
 item = "toit_v2_run"
 kind = "unsafe"
 count = 1
-justification = "C entry point: derives the image byte slice (DERIVATION POINT of the core's side, format note 24: the program's allocation after its header, mapped and unchanged while the program is loaded), the policy tables, globals, heap and Runtime from the context Interpreter::run_v2 filled, builds the verdict record's Recorded and calls the verified loader (loader::load_accepted); DESIGN.md run-loop contract."
+justification = "C entry point, at every process entry: reads the load record of the process' group (V2MethodTable::load_record) back as the loader::LoadRecord value toit_v2_prepare wrote when the group was created (TRUSTED, format note 24 'The load record': the C++ hands back that record unmodified, and the image and policy tables it describes do not change while the group lives; read only if its stored word says it holds a program) and passes it to the verified loader::recall, which checks its key against this context's and gives the program with load_ok (from_image for an accepted or trusted verdict) and the run loop's token; derives the globals, heap and Runtime from the context Interpreter::run_v2 filled; DESIGN.md run-loop contract."
 
 [[trusted]]
 crate = "core"
@@ -566,7 +598,7 @@ file = "src/loader.rs"
 item = "Recorded::untrusted"
 kind = "external_body"
 count = 1
-justification = "THE VERDICT RECORD (format note 24): image_ok of these image bytes (after the allocation header) under the untrusted rules, for the primitive table the context's policy tables describe. Rests on: TOIT_V2_ACCEPTED only for a table V2Verifier's accept path or accept_recorded marked; accept_recorded only for an allocation whose verdict bit has this VM's epoch; the checksum covers the bytes; flash is written only by the install path, which verifies (image::verify_image, proven: ACCEPTED ==> image_ok) before it commits; the install size is the size the header records; the verdict was computed with the untrusted policy's verifier table. Replaces the three assume_new of toit_v2_run (abstract program, certificate, mode), which assumed what is now derived from image_ok."
+justification = "THE VERDICT RECORD (format note 24): image_ok of these image bytes (after the allocation header) under the untrusted rules, for the primitive table the context's policy tables describe. Taken once per process group, when it is created (toit_v2_prepare; the group's processes run the program loaded then, the load record). Rests on: TOIT_V2_ACCEPTED only for a table V2Verifier's accept path or accept_recorded marked; accept_recorded only for an allocation whose verdict bit has this VM's epoch; the checksum covers the bytes; flash is written only by the install path, which verifies (image::verify_image, proven: ACCEPTED ==> image_ok) before it commits; the install size is the size the header records; the verdict was computed with the untrusted policy's verifier table. Replaces the three assume_new of toit_v2_run (abstract program, certificate, mode), which assumed what is now derived from image_ok."
 
 [[trusted]]
 crate = "core"
@@ -998,7 +1030,7 @@ file = "src/view.rs"
 item = "Table::from_raw"
 kind = "plain_rust_item"
 count = 1
-justification = "Constructor of the Table view from C++ pointers, called only by toit_v2_run / Runtime::stack (TRUSTED.md section 1)."
+justification = "Constructor of the Table view from C++ pointers (the policy tables), called only by toit_v2_prepare (TRUSTED.md section 1)."
 
 [[trusted]]
 crate = "core"
@@ -1006,7 +1038,7 @@ file = "src/view.rs"
 item = "Table::from_raw"
 kind = "unsafe"
 count = 1
-justification = "Constructor of the Table view from C++ pointers, called only by toit_v2_run / Runtime::stack (TRUSTED.md section 1)."
+justification = "Constructor of the Table view from C++ pointers (the policy tables), called only by toit_v2_prepare (TRUSTED.md section 1)."
 
 [[trusted]]
 crate = "core"

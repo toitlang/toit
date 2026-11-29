@@ -103,6 +103,10 @@ foreach(MODE positive negative)
       # Inspect the native storage and the exact slots passed to the visitor.
       target_compile_options(${exe} PRIVATE -fno-access-control)
     endif()
+    if (exe STREQUAL "v2-load-record-test" AND TOIT_VERIFIED_CORE_ENABLED)
+      # Calls the core's entry (toit_v2_run) directly.
+      target_compile_definitions(${exe} PRIVATE TOIT_VERIFIED_CORE)
+    endif()
     if (exe STREQUAL "verdict-epoch-test")
       # The epoch the build computed (src/CMakeLists.txt).
       target_compile_definitions(${exe} PRIVATE EXPECTED_VERIFICATION_EPOCH=0x${TOIT_VERIFICATION_EPOCH}u)

@@ -258,6 +258,10 @@ pub const V2_ACCEPTED: usize = 0x56455249;
 /// assumption that the verifier would accept it (`ffi::Accepted::trusted`,
 /// verified/core/EXPERIMENT-trusted.md).
 pub const V2_TRUSTED: usize = 0x54525354;
+/// `TOIT_V2_LOAD_RECORD_WORDS`: the words the C++ allocates for a process
+/// group's load record (`loader::LoadRecord`, which must fit: checked at
+/// compile time in ffi.rs).
+pub const V2_LOAD_RECORD_WORDS: usize = 72;
 pub const V2_REPORT_STUCK: usize = 0;
 pub const V2_REPORT_UNCAUGHT: usize = 1;
 pub const V2_REPORT_TASK_RETURNED: usize = 2;
