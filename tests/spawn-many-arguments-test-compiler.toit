@@ -27,4 +27,5 @@ main args:
       exit-value := process.wait
       exit-code := pipe.exit-code exit-value
       expect (exit-code == 0) --message="size $size, count $count: $stderr"
+      stdout = stdout.replace --all "\r\n" "\n"
       expect-equals "SIZES $(List count: size)\n" stdout
