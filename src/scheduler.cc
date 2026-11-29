@@ -1160,14 +1160,28 @@ void Scheduler::tick(Locker& locker, int64 now) {
            static_cast<int>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
            static_cast<int>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
            num_processes_);
+    // The generational collector in untrusted heaps (src/heap.cc).
+    uint32 scavenges, full_gcs, gen_max_us, gen_sum_us;
+    ObjectHeap::heartbeat_gc_counters(&scavenges, &full_gcs, &gen_max_us, &gen_sum_us);
+    printf("[gen-gc] scavenges=%u full=%u max_us=%u sum_ms=%u\n",
+           static_cast<unsigned>(scavenges), static_cast<unsigned>(full_gcs),
+           static_cast<unsigned>(gen_max_us), static_cast<unsigned>(gen_sum_us / 1000));
 #ifdef TOIT_SANDBOX_RUST_GC
     // The proved collector of sandboxed heaps (src/sandbox_gc.cc).
-    uint32 collections, max_us, sum_us, last_kept, max_kept, table_failures;
-    sandbox_rust_gc_counters(&collections, &max_us, &sum_us, &last_kept, &max_kept, &table_failures);
-    printf("[rust-gc] collections=%u max_us=%u sum_ms=%u kept=%u max_kept=%u table_failures=%u\n",
-           static_cast<unsigned>(collections), static_cast<unsigned>(max_us),
-           static_cast<unsigned>(sum_us / 1000), static_cast<unsigned>(last_kept),
-           static_cast<unsigned>(max_kept), static_cast<unsigned>(table_failures));
+    SandboxRustGcCounters c;
+    sandbox_rust_gc_counters(&c);
+    printf("[rust-gc] collections=%u max_us=%u sum_ms=%u kept=%u max_kept=%u table_failures=%u"
+           " long=%u migrated=%u max_pages=%u pages_at_max=%u max_build_us=%u max_call_us=%u max_apply_us=%u"
+           " at_max=%u,%u,%u by_limit=%u by_floor=%u\n",
+           static_cast<unsigned>(c.collections), static_cast<unsigned>(c.max_us),
+           static_cast<unsigned>(c.sum_us / 1000), static_cast<unsigned>(c.last_kept),
+           static_cast<unsigned>(c.max_kept), static_cast<unsigned>(c.table_failures),
+           static_cast<unsigned>(c.long_collections), static_cast<unsigned>(c.migrated),
+           static_cast<unsigned>(c.max_pages), static_cast<unsigned>(c.pages_at_max),
+           static_cast<unsigned>(c.max_build_us), static_cast<unsigned>(c.max_call_us),
+           static_cast<unsigned>(c.max_apply_us), static_cast<unsigned>(c.build_at_max),
+           static_cast<unsigned>(c.call_at_max), static_cast<unsigned>(c.apply_at_max),
+           static_cast<unsigned>(c.by_limit), static_cast<unsigned>(c.by_floor));
 #endif
   }
 #endif
