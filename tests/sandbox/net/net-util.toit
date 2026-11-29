@@ -157,6 +157,7 @@ class EchoServer:
   changed ::= monitor.Signal
   task_/Task? := null
   connections_ ::= []  // The open connections (sockets have no hash code).
+  closing_/bool := false
 
   constructor:
     network_ = net.open
@@ -164,7 +165,12 @@ class EchoServer:
     port = socket_.local-address.port
     task_ = task::
       while true:
-        connection := socket_.accept
+        connection := null
+        exception := catch: connection = socket_.accept
+        // $close cancels this task and closes the socket: the accept can
+        // wake with ALREADY_CLOSED before the task sees the cancelation.
+        if exception and closing_: break
+        if exception: throw exception
         // Null: no connection after all (the state was cleared).
         if not connection: continue
         accepted++
@@ -194,6 +200,7 @@ class EchoServer:
     connections_.do: | connection | catch: connection.out.close
 
   close -> none:
+    closing_ = true
     task_.cancel
     socket_.close
     network_.close
@@ -219,6 +226,7 @@ class HttpServer:
   requests/int := 0
   task_/Task? := null
   patterns_ ::= {:}  // The server's cost stays out of the measurements.
+  closing_/bool := false
 
   constructor --certificate/tls.Certificate?=null:
     network_ = net.open
@@ -228,9 +236,13 @@ class HttpServer:
         ? http.Server.tls --certificate=certificate --max-tasks=8 --logger=(log-nothing_)
         : http.Server --max-tasks=8 --logger=(log-nothing_)
     task_ = task::
-      server.listen socket_:: | request/http.RequestIncoming writer/http.ResponseWriter |
-        requests++
-        handle_ request writer
+      // As for EchoServer: the listen can end with ALREADY_CLOSED when
+      // $close closes the socket.
+      exception := catch:
+        server.listen socket_:: | request/http.RequestIncoming writer/http.ResponseWriter |
+          requests++
+          handle_ request writer
+      if exception and not closing_: throw exception
 
   static log-nothing_:
     return (log.Logger log.FATAL-LEVEL log.DefaultTarget)
@@ -267,6 +279,7 @@ class HttpServer:
       writer.out.write path
 
   close -> none:
+    closing_ = true
     task_.cancel
     socket_.close
     network_.close
