@@ -390,6 +390,8 @@ tool never guesses):
 | `while (auto p = expression)` with a pointer condition variable | A fresh local is initialized and tested at the start of each iteration. A null pointer exits the loop before the body runs. |
 | a reference spelled in a macro | named by its declaring class (Clang's declaration ids) |
 | `@render ... trusted` | the prototype and contract only; the body is still compared with the source |
+| `@render ... checked-by=JOB` | as `trusted`, for a function whose contract the model-checker job JOB of run.sh proves against its body (both widths; run.sh fails when there is no such job) |
+| `@device TARGET` (a sidecar) | every function rendered from the AST of that firmware configuration ("The device configuration") |
 | nested class `A::B` | struct `A_B`, members `A_B_m`, constructor `A_B_ctor`; an unqualified constant of an enclosing class is `A_N` (checked as `A::N`) |
 | `a = C(x)` with the implicit assignment operator (Clang's `isImplicit`) | `{ C tmp; C_ctor(&tmp, x); (a).f = tmp.f; ... }`: member-wise, what the implicit copy and move assignments do |
 | `@expand-typedef T` | the typedef written as the type it stands for on the rendering's target (`uhalf_word`: unsigned int on LP64, unsigned short on ILP32) |
@@ -564,6 +566,7 @@ lemmas).
 | Array expansion (`prims/array_expand.render`, wave 10) | array_expand, Array::copy_from, Array::content, Array::fill, Array::at_put_no_write_barrier, Utils::min (the C++ behind the Rust port) | the copy of min(length, old_length) words reads inside `old` (old_length checked against its length) and writes inside the new array (memcpy of the words as bytes: the prelude's exact pointer/char round trips), the fill writes inside it; the result's elements are the copied prefix and the filler (all good references: the heap invariant), every old object unchanged; `grows`, `oom_clean` | the allocator's contract (`ObjectHeap::allocate_array`), the write barrier's | see metrics.sh | old_length unchecked against the old array, one word more copied |
 | String concatenation and slicing (`prims/strings.render`, wave 10) | string_add, concat_strings (the static helper and the primitive), string_slice, is_validated_string, utf_8_continuation_byte, String::MutableBytes::_initialize (both copy overloads), String::Bytes::at (the C++ behind the Rust ports) | every read inside the parts (the proven Blob decoder) and the receiver, every write inside the new string, the sum of the parts' lengths checked against MAX_CONCATENATION_LENGTH before it is added (no overflow, at most MAX_BLOB), the result's length (the sum; to - from), concat_strings' two decodings of each part equal, the primitive heap contract, `oom_clean` | the allocator's contract (`Process::allocate_string`), the Blob decoder's | see metrics.sh | the bound one byte higher (both), a failed part used, the slice's copy one byte longer |
 | Boxed doubles (`prims/float_ops.render`, wave 10) | the eleven float primitives that box one double (the C++ behind the Rust ports) | the argument decoding (double, or smi / large integer / double for number_to_float), the result a new double or the allocation-failure error with the heap unchanged, `grows`, `oom_clean`; not the value | binary64 arithmetic, libm's fmod, sqrt, ceil, floor, trunc (contracts `requires true; ensures true`: no memory), the allocator's double | see metrics.sh | float_add returning its receiver |
+| The last contract-only fallbacks (`prims/checked_conversions.render`, branch proofs/primitive-leftovers) | number_to_integer, smi_multiply, Utils::wrapping_mul; double_to_int64 and smi_product `checked-by` (the C++ behind the Rust ports) | the argument decoding (NaN, a double outside int64), the result the receiver, a good reference (Primitive::integer, a smi from smi_product) or an error with the heap unchanged, `grows`, `oom_clean`; the two conversions' contracts by ESBMC for every input (double_to_int64 also its value); not smi_product's exact product | Primitive::integer's proof, the allocator's contract, Double::value's, libm's isnan | see metrics.sh | the conversion's verdict ignored, two boxings (VeriFast); the range one too weak, the smi tag lost (ESBMC) |
 | Integer arithmetic (`prims/int_ops.render`, wave 10) | ten integer primitives and Utils::wrapping_add, _sub, _mul, _negate, _shift_left (the C++ behind the Rust ports) | the argument decoding, the modular uint64 arithmetic of the wrapping helpers (`truncating`), every shift count in [0, 63], the result a good reference (Primitive::integer: a smi or a new large integer) or an error with the heap unchanged, `grows`, `oom_clean`; not which integer | Primitive::integer's proof and the allocator's contract | see metrics.sh | a shift count unchecked (two) |
 | Bitwise and additive integers (`prims/int_bits.render`, wave 12) | smi_and, smi_or, smi_xor, large_integer_and, large_integer_or, large_integer_xor, smi_add, smi_subtract, large_integer_shift_right, Utils::wrapping_add, wrapping_sub (the C++ behind the Rust ports) | the argument decoding, a bitwise operation of two smis a smi and of two int64s an int64 (the range lemma of `^` proved from the Z definitions: bitops.gh's `bitxor_signed_limits` states `|`), smi_add's `goto overflow` (both paths), every shift count in [0, 63] (asr_int64), the result a good reference or an error with the heap unchanged, `grows`, `oom_clean`; not which integer | Primitive::integer's proof, the allocator's contract | 93 / 106 / 9 / 170 | the shift count check left out, smi_xor's large path stored in a smi |
 | Raw float conversions (`prims/float_raw.render`, wave 12) | float_to_raw, float_to_raw32, raw_to_float, raw32_to_float (the C++ behind the Rust ports) | the argument decoding, raw32_to_float's 32-bit check (the modular conversion and shift, so that the uint32 conversion is exact), the result a new double, a good reference or an error with the heap unchanged, `grows`, `oom_clean`; not the values | bit_cast (contract only, as in the encoder and decoder), VeriFast's double/float conversions, Primitive::integer and the allocator's double | 25 / 30 / 9 / 47 | raw32's range check left out, raw_to_float returning its argument |
@@ -850,22 +853,24 @@ audit).
 
 Of the 150 allowed primitives, 106 have Rust ports with proofs, 33 have
 VeriFast body proofs and 11 have ESBMC body proofs.
-Behind the 106 ports, the C++ of 62 has a VeriFast body proof (wave 9:
-9 more; wave 10: 27 more; wave 12: 18 more, below), the other 44 are
-contract-only. Counted by `metrics.sh`
+Behind the 106 ports, the C++ of 64 has a VeriFast body proof (wave 9:
+9 more; wave 10: 27 more; wave 12: 18 more, below; branch
+proofs/primitive-leftovers: number_to_integer and smi_multiply), the other
+42 are contract-only. Counted by `metrics.sh`
 (its last line: the primitives of CONTRACTS.toml's [prim_retry] whose
 `primitive_NAME` has a rendered, not contract-only, definition, split by
 `family` in verified/core/src/prims/mod.rs). Wave 8's "2 of the 106" was
 an undercount: array_new, the four integer divisions and
 string_write_to_byte_array, listed above with their C++ proofs, have Rust
 ports too (8 before wave 9).
-Of the 44, 42 are unreachable from untrusted code (proved in Verus:
+All 42 are unreachable from untrusted code (proved in Verus:
 `prims::never_falls_back`, the ensures of `prims::call` and
 `rarrays::rust_primitive_r`; the list has 45 ports: smi_mod,
 byte_array_is_raw_bytes and byte_array_at_put are VeriFast-proved too),
-so 2 are contract-only and reachable, number_to_integer and smi_multiply
-(10 before branch prims/trust-round, 28 before wave 12, 55 before wave 10; the list and
-what blocks each: "The reachable contract-only fallbacks (wave 12)"
+so none is contract-only and reachable (2 before branch
+proofs/primitive-leftovers, number_to_integer and smi_multiply; 10 before
+branch prims/trust-round, 28 before wave 12, 55 before wave 10; the list
+and what blocked each: "The reachable contract-only fallbacks (wave 12)"
 below). Counted by
 `contract_check.toit` (verified/check.sh section contracts), which checks
 CONTRACTS.toml `[unreachable]` against the Verus list.
@@ -1311,11 +1316,12 @@ put_uint_big_endian, put_uint_little_endian, put_float_32_little_endian,
 put_float_64_little_endian, byte_array_at_put and byte_array_is_raw_bytes
 (`prims/read_bytes.render`, `prims/byte_array_access.render`,
 `prims/put_bytes.render`, `prims/put_float.render`). Memory safety of the
-C++ behind the 106 ports: 62 VeriFast-verified, 44 contract-only
-(`metrics.sh`; 44 and 62 before wave 12, 17 and 89 before wave 10, 8 and
-98 before wave 9), of which 42 are unreachable from untrusted code
-(proved in Verus; below), leaving 2 (10 before branch prims/trust-round,
-28 before wave 12, 55 before wave 10). Wave 10 added byte_array_new,
+C++ behind the 106 ports: 64 VeriFast-verified, 42 contract-only
+(`metrics.sh`; 62 and 44 before branch proofs/primitive-leftovers, 44 and
+62 before wave 12, 17 and 89 before wave 10, 8 and 98 before wave 9), all
+42 unreachable from untrusted code (proved in Verus; below), leaving none
+(2 before branch proofs/primitive-leftovers, 10 before branch
+prims/trust-round, 28 before wave 12, 55 before wave 10). Wave 10 added byte_array_new,
 array_expand, string_at, string_add, concat_strings, string_slice, the
 eleven boxed-double float primitives and ten integer primitives
 (`prims/allocating.render`, `array_expand.render`, `string_at.render`,
@@ -1328,9 +1334,11 @@ json_skip_whitespace (`prims/blob_helpers.render`).
 
 ### The reachable contract-only fallbacks (wave 12)
 
-The 2 primitives behind Rust ports whose C++ an untrusted program can
-reach and that have no body proof (both only after an allocation that
-did not fit, `NeedsGc`), grouped by what blocks each (the
+None since branch proofs/primitive-leftovers (the last two rows of the
+table below: proved, see the end of this section). Before, the 2
+primitives behind Rust ports whose C++ an untrusted program can
+reach and that had no body proof (both only after an allocation that
+did not fit, `NeedsGc`), grouped by what blocked each (the
 fallback conditions are "When the C++ behind a port runs" below). Since
 branch prims/trust-round byte_array_at, byte_array_length and list_add
 are no longer among them: their ports never fall back (the opaque byte
@@ -1356,8 +1364,35 @@ unproved, but no untrusted program reaches it); the last two remain:
 | `static const` locals (no rendering rule; its loop is over pointers into the blob) | size_of_json_number |
 | intrinsics: blob_index_of's SSE loop (x86-64 hosts) | blob_index_of |
 | reads outside the blob by design: string_rune_count's word-sized aligned loads read the bytes before and after the blob in the same word (they cannot fault, AddressSanitizer builds count byte by byte); the model has no chunk for them | string_rune_count |
-| VeriFast's floating point (no double-to-integer conversion, uninterpreted comparisons) | number_to_integer |
-| `__builtin_mul_overflow`, and the parity of a product through the modular conversions to a word and to an address | smi_multiply |
+| VeriFast's floating point (no double-to-integer conversion, uninterpreted comparisons) | ~~number_to_integer~~ (proved, below) |
+| `__builtin_mul_overflow`, and the parity of a product through the modular conversions to a word and to an address | ~~smi_multiply~~ (proved, below) |
+
+Branch proofs/primitive-leftovers proves the last two
+(`prims/checked_conversions.render`, run.sh `checked-conversions`, both
+widths): what VeriFast cannot express is one conversion in each, now a
+function of its own (the C++ otherwise unchanged, the same results):
+`double_to_int64` (the range check and the cast: `!(value >= (double)
+INT64_MIN && value < (double) INT64_MAX)` is the old test for every
+non-NaN value, and NaN is checked before) and `smi_product` (the tagged
+product with `__builtin_mul_overflow`). They are rendered
+`checked-by=JOB`: VeriFast uses the contract, as for `trusted`, and the
+ESBMC job JOB (fast tier, both widths, ../harness/double_to_int64.cc and
+smi_product.cc) proves it against the body for every input: one symbolic
+double (all bit patterns, the solver's floating-point theory) or two
+symbolic words, no loop, so no bound. double-to-int64 proves more than
+the contract (no undefined cast; success exactly for [-2^63, 2^63); the
+value truncated toward zero; no write on failure); smi-product proves
+the contract (no undefined behaviour; on success a smi; no write on
+failure). That the product is the exact one (`CXXV_SMI_PRODUCT_EXACT` in
+the harness) is not proved: it relates the builtin's word-sized product
+to the exact double-width one, an equivalence of two multipliers, which
+gave no verdict for 32-bit words in 10 minutes (the default solver) or
+15 minutes (Z3); VeriFast's contract does not need it, and the other proved
+fallbacks do not prove which integer either. run.sh checks that every
+`checked-by` names a job of both widths (`checked-by`). Mutants:
+checked-conversions-smi-verdict, checked-conversions-box-twice (VeriFast),
+double-to-int64-range, smi-product-tag (ESBMC). Both primitives' retry
+rules are now proved (CONTRACTS.toml `verifast`).
 
 ### When the C++ behind a port runs (wave 9)
 
@@ -2182,7 +2217,7 @@ classified):
 | Class | Count | Evidence |
 |---|---|---|
 | (a) cannot fail for want of memory | 62 | the primitive's body (or its macro) has no allocation, allocating argument kind (MutableBlob, cstring) or out-of-memory error: checked by contract_check.toit (a tripwire for helpers that allocate; reviewed) |
-| (b) fails for want of memory only before any visible effect | 88 | 86 by tests/ctest/prim-retry-test.cc (below), 77 of them also proved with VeriFast (`oom_clean` or `oom_unchanged`, below; 63 before wave 12, 37 before wave 10, 30 before wave 9, 25 before wave 8), 9 tested only (23 before wave 12, 49 before wave 10, 56 before wave 9); 2 reviewed (task_new: a format-1 path needs an interpreter; encode_error: needs a scheduler thread), the arguments in the table |
+| (b) fails for want of memory only before any visible effect | 88 | 86 by tests/ctest/prim-retry-test.cc (below), 79 of them also proved with VeriFast (`oom_clean` or `oom_unchanged`, below; 77 before branch proofs/primitive-leftovers, 63 before wave 12, 37 before wave 10, 30 before wave 9, 25 before wave 8), 7 tested only (9 before branch proofs/primitive-leftovers, 23 before wave 12, 49 before wave 10, 56 before wave 9); 2 reviewed (task_new: a format-1 path needs an interpreter; encode_error: needs a scheduler thread), the arguments in the table |
 | (c) violates it | 0 | |
 
 tests/ctest/prim-retry-test.cc makes every allocation of a call fail in
@@ -3676,7 +3711,9 @@ compiles other code, three routes, each without a new assumption:
   architecture primitives (`prims/platform_esp32*.render`). The trusted
   part is the same as for the host renderings (Clang's AST, the
   translator), with the emulated configuration checked token by token
-  against the firmware's preprocessor.
+  against the firmware's preprocessor. Rendering such a sidecar needs
+  ESP-IDF and the device toolchains (render.sh fails without them, where
+  device-check.sh skips).
 
 ## What remains trusted in the C++
 
@@ -3701,6 +3738,12 @@ compiles other code, three routes, each without a new assumption:
   same contracts the host proofs state for glibc, not new ones.
 * The bridges `stack` and `heap` (CONTRACTS.toml): that the predicates are
   what the allocator and GC establish (TRUSTED.md V2).
+* Not among them: the `checked-by` functions (double_to_int64,
+  smi_product, branch proofs/primitive-leftovers), whose contracts
+  VeriFast uses and ESBMC jobs prove against their bodies for every input
+  (what is trusted there is the model checker's C semantics, as for every
+  model-checker job, and that the job's assertions state the contract:
+  reviewed, the harness comments name them).
 * The contract-only functions: `Double::value`,
   `unsigned_cast`, `Scheduler::gc`, `v2_report_allocation_failure`, the allocator (`allocate_stack`,
   `allocate_byte_array`, and for the decoder `allocate_string`,

@@ -186,7 +186,10 @@ A sidecar: a sequence of sections, each opened by a directive line (a
 * `@render FILE QUALIFIED-NAME [tu=FILE] [params=N] [type=T] [trusted] [truncating] [unsigned-word-conversion]`:
   the section holds the annotated copy of the function. `trusted`: only
   the prototype and contract are emitted (the body is not verified, but
-  still compared with the sources). `type=T` picks an overload by its
+  still compared with the sources). `checked-by=JOB`: as `trusted`, for a
+  function whose contract the model-checker job JOB of run.sh proves
+  against the body (run.sh fails when JOB is not one of its jobs).
+  `type=T` picks an overload by its
   Clang type with the spaces removed. `truncating`: the implicit
   conversions of a word or a uword to int and of a uword to word are VeriFast's
   truncating casts (the modular conversions GCC and Clang define and
@@ -2139,6 +2142,7 @@ class Prepared:
   trusted/bool
   c-name/string
   closures/List := []  // [Closure, its Renderer] of the lambdas in the function.
+  checked-by/string? := null  // `checked-by=JOB`: the model-checker job that proves the contract.
   constructor .section .renderer .decl .body .path .source .trusted .c-name:
 
 class Unit:
@@ -2265,7 +2269,10 @@ class Unit:
         prepared.do: | r/Prepared |
           if not done.contains r.c-name:
             done.add r.c-name
-            shared.add "// C++: $r.path $r.section.args[1]$(r.trusted ? " (trusted: contract only)" : "")"
+            note := r.checked-by
+                ? " (contract only: proved against the body by the model-checker job $r.checked-by of run.sh)"
+                : (r.trusted ? " (trusted: contract only)" : "")
+            shared.add "// C++: $r.path $r.section.args[1]$note"
             shared.add (prototype r)
             shared.add ""
         if s.text.trim != "": shared.add (s.text.trim --right)
@@ -2305,12 +2312,16 @@ class Unit:
     truncating := false
     unsigned-word-conversion := false
     lambda-of/string? := null
+    checked-by/string? := null
     s.args[2..].do: | a/string |
       if a.starts-with "tu=": tu = a[3..]
       else if a.starts-with "params=": params = int.parse a[7..]
       else if a.starts-with "type=": type = a[5..]
       else if a.starts-with "lambda=": lambda-of = a[7..]
       else if a == "trusted": trusted = true
+      else if a.starts-with "checked-by=":
+        trusted = true
+        checked-by = a[11..]
       else if a == "truncating": truncating = true
       else if a == "unsigned-word-conversion": unsigned-word-conversion = true
       else: fail "$sidecar.path:$s.line: unknown option $a"
@@ -2394,6 +2405,7 @@ class Unit:
       ((inner decl).filter: it["kind"] == "ParmVarDecl" and (it["type"]["qualType"].contains "(lambda at ")).do: | p/Map |
         only-called body-node p["id"] null null
     result := Prepared s renderer decl body-node path source trusted (renderer.c-name decl)
+    result.checked-by = checked-by
     // The lambdas of the function (the closure rules). A trusted function's
     // body is not rendered (only compared with the source): no closures.
     lambdas := []

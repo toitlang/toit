@@ -2869,6 +2869,51 @@ mutant int-bits-shift-count prims/int_bits.render src/primitive_core.cc "Cannot 
 mutant int-bits-xor-smi prims/int_bits.render src/primitive_core.cc "Cannot prove|overflow" "-allow_dead_code -prover z3v4.5" \
   "return Primitive::integer(((int64) receiver) ^ LargeInteger::cast(arg)->value() , process);" \
   "return Smi::from(((int64) receiver) ^ LargeInteger::cast(arg)->value());"
+# The last two contract-only fallbacks (prims/checked_conversions.render):
+# VeriFast proves number_to_integer and smi_multiply given the contracts of
+# their conversions (`checked-by`), the model checker proves those contracts
+# (and the conversions' functional specifications) against their bodies
+# for every input, both widths. Mutants: smi_multiply returning the
+# conversion's product without its verdict (unset on overflow);
+# number_to_integer boxing twice (an out-of-memory result after the heap
+# grew: oom_clean); the conversions' range check one too weak (the cast
+# overflows) and the product's tag lost.
+entry checked-conversions   pass "" prims/checked_conversions.gen.c -prover z3v4.5
+mutant checked-conversions-smi-verdict prims/checked_conversions.render src/primitive_core.cc "Cannot prove|No matching" "-prover z3v4.5" \
+  "    if (smi_product(receiver, arg, &r)) return r;" "    if (smi_product(receiver, arg, &r) || true) return r;"
+mutant checked-conversions-box-twice prims/checked_conversions.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \
+  "    return Primitive::integer(truncated, process);" "    Primitive::integer(truncated, process);\n    return Primitive::integer(truncated, process);"
+spawn cpp_equivalence double-to-int64 LP64 64 double_to_int64
+spawn cpp_equivalence double-to-int64 ILP32 32 double_to_int64
+spawn cpp_violation double-to-int64-range LP64 64 double_to_int64 primitive_core.cc \
+  "floating-point conversion out of range of signedbv on typecast" \
+  "value < (double) INT64_MAX))" "value <= (double) INT64_MAX))"
+spawn cpp_equivalence smi-product LP64 64 smi_product
+spawn cpp_equivalence smi-product ILP32 32 smi_product
+spawn cpp_violation smi-product-tag LP64 64 smi_product primitive_core.cc \
+  "P3: the result is tagged as a smi" \
+  "*product = reinterpret_cast<Smi*>(result);" "*product = reinterpret_cast<Smi*>(result | 1);"
+# Every `checked-by=JOB` of a sidecar names a model-checker job of this
+# file (both widths): a contract VeriFast uses without a body proof is
+# proved by that job.
+checked_by_jobs() {
+  [ "$TIER" = fast ] || return 0
+  [ -z "$filter" ] || return 0
+  local failures=0 n=0 sidecar job abi
+  while IFS=: read -r sidecar job; do
+    job="${job#checked-by=}"
+    n=$((n + 1))
+    for abi in LP64 ILP32; do
+      if ! grep -qE "^spawn cpp_equivalence $job $abi " run.sh; then
+        printf 'FAIL  %-40s %s: no model-checker job %s/%s in run.sh\n' checked-by "$sidecar" "$job" "$abi"
+        failures=$((failures + 1))
+      fi
+    done
+  done < <(grep -oE 'checked-by=[a-z0-9-]+' */*.render)
+  [ $failures -eq 0 ] && printf 'ok    %-40s %d contracts proved by model-checker jobs of both widths\n' checked-by "$n"
+  return $failures
+}
+spawn checked_by_jobs
 # The raw float conversions (wave 12): raw32_to_float without its 32-bit
 # check (its uint32 conversion lossy); raw_to_float returning its
 # argument's raw word after the allocation.
