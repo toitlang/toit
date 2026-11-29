@@ -1062,6 +1062,7 @@ static std::atomic<uint32> rust_gc_table_failures{0};
 static std::atomic<uint32> rust_gc_long{0};
 static std::atomic<uint32> rust_gc_by_limit{0};
 static std::atomic<uint32> rust_gc_by_floor{0};
+static std::atomic<uint32> rust_gc_spare_kept{0};
 static std::atomic<uint32> rust_gc_migrated{0};
 static std::atomic<uint32> rust_gc_max_pages{0};
 static std::atomic<uint32> rust_gc_max_build_us{0};
@@ -1095,6 +1096,7 @@ void sandbox_rust_gc_counters(SandboxRustGcCounters* c) {
   c->migrated = get(rust_gc_migrated);
   c->by_limit = get(rust_gc_by_limit);
   c->by_floor = get(rust_gc_by_floor);
+  c->spare_kept = get(rust_gc_spare_kept);
   c->max_pages = get(rust_gc_max_pages);
   c->pages_at_max = get(rust_gc_pages_at_max);
   c->max_build_us = get(rust_gc_max_build_us);
@@ -1204,7 +1206,61 @@ class SandboxRustCollector {
 #ifndef TOIT_FREERTOS
   void verify_and_poison(Chunk** chunks, uword* tused);
 #endif
+  bool keep_spare_page(ObjectHeap* roots, uword last_used_words);
 };
+
+// The spare page (SandboxRustCollector::collect): a collection that frees
+// pages keeps the first of them empty and goes on allocating there, so that
+// the free space after a collection is a whole page, as the generational
+// collector's new space after a scavenge. A stack grows to 1.5 times its
+// length (toit_v2_grow_stack), up to a page; the new stack must fit in one
+// page, and a heap at the sandbox heap floor's growth mark can't add one:
+// without the spare page such heaps died with "out of memory in 'stack
+// grow'" (gc-device, two workers; reply-to-full-sandbox-test on 4 kB
+// pages). Not when the system is below the floor itself: the trusted side's
+// memory comes first, and the page goes back.
+// The rule is "always" (measured on 4 kB pages, gc-device README: "half",
+// keeping it only when the last page's tail is under half a page, also
+// passes the tests but leaves stacks of 2 to 4 kB without room, and "task",
+// sized by the running task's next stack, misses the other tasks' stacks).
+// Host knob TOIT_SANDBOX_GC_SPARE: always (default), half, task, never.
+enum RustGcSpareRule { SPARE_TASK, SPARE_ALWAYS, SPARE_NEVER, SPARE_HALF };
+
+static RustGcSpareRule rust_gc_spare_rule() {
+#ifdef TOIT_FREERTOS
+  return SPARE_ALWAYS;
+#else
+  static int rule = -1;
+  if (rule < 0) {
+    const char* value = getenv("TOIT_SANDBOX_GC_SPARE");
+    rule = SPARE_ALWAYS;
+    if (value != null && strcmp(value, "task") == 0) rule = SPARE_TASK;
+    if (value != null && strcmp(value, "never") == 0) rule = SPARE_NEVER;
+    if (value != null && strcmp(value, "half") == 0) rule = SPARE_HALF;
+  }
+  return static_cast<RustGcSpareRule>(rule);
+#endif
+}
+
+bool SandboxRustCollector::keep_spare_page(ObjectHeap* roots, uword last_used_words) {
+  RustGcSpareRule rule = rust_gc_spare_rule();
+  if (rule == SPARE_NEVER) return false;
+  word floor = Process::sandbox_heap_floor();
+  if (floor > 0 && Process::system_free_bytes() < floor) return false;
+  if (rule == SPARE_ALWAYS) return true;
+  uword tail = TOIT_PAGE_SIZE - SENTINEL_SIZE - (last_used_words << WORD_SHIFT);
+  uword need = TOIT_PAGE_SIZE / 2;
+  if (rule == SPARE_TASK) {
+    need = 0;
+    Task* task = roots->task();
+    if (task != null && task->has_stack()) {
+      word length = task->stack()->length();
+      need = Stack::allocation_size(length + (length >> 1));
+    }
+    if (need > TOIT_PAGE_SIZE - SENTINEL_SIZE) need = TOIT_PAGE_SIZE - SENTINEL_SIZE;
+  }
+  return tail < need;
+}
 
 void SandboxRustCollector::collect() {
   t_start_ = OS::get_monotonic_time();
@@ -1331,20 +1387,36 @@ void SandboxRustCollector::collect() {
 #ifndef TOIT_FREERTOS
   verify_and_poison(chunks, tused);
 #endif
-  // The page list: the first tn pages in address order, the others freed.
-  // Every page's mark bits are cleared (the next owner of a freed page finds
-  // them clear; ObjectMemory::allocate_chunk clears them too).
+  // The page list: the first tn pages in address order and, if the
+  // collection freed pages, the first of them kept empty (the spare page),
+  // the others freed. With the spare page the allocation goes on in a whole
+  // free page, as the generational collector's after a scavenge (its new
+  // space is a fresh page): an object of up to a page (a stack that grows)
+  // then fits without the heap growing, which the sandbox heap floor may
+  // refuse; the rest of the last used page stays free until the next
+  // collection. The spare page stays in the heap's size (the floor counts
+  // it). Every page's mark bits are cleared (the next owner of a freed page
+  // finds them clear; ObjectMemory::allocate_chunk clears them too).
+  bool spare = tn_ < nf_ && keep_spare_page(roots, tused[tn_ - 1]);
   while (space_->chunk_list_.remove_first() != null) {}
   for (uword i = 0; i < nf_; i++) {
     GcMetadata::clear_mark_bits_for_chunk(chunks[i]);
-    if (i < tn_) {
+    if (i < tn_ || (spare && i == tn_)) {
       space_->chunk_list_.append(chunks[i]);
     } else {
       ObjectMemory::free_chunk(chunks[i]);
     }
   }
-  space_->top_ = chunks[tn_ - 1]->start() + (tused[tn_ - 1] << WORD_SHIFT);
-  space_->limit_ = chunks[tn_ - 1]->end();
+  if (spare) {
+    closed += tused[tn_ - 1] << WORD_SHIFT;
+    space_->top_ = chunks[tn_]->start();
+    space_->limit_ = chunks[tn_]->end();
+    write_sentinel_at(space_->top_);
+    rust_gc_spare_kept.fetch_add(1, std::memory_order_relaxed);
+  } else {
+    space_->top_ = chunks[tn_ - 1]->start() + (tused[tn_ - 1] << WORD_SHIFT);
+    space_->limit_ = chunks[tn_ - 1]->end();
+  }
   heap_->copying_closed_used_ = closed;
   t_end_ = OS::get_monotonic_time();
 }

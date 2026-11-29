@@ -1172,7 +1172,7 @@ void Scheduler::tick(Locker& locker, int64 now) {
     sandbox_rust_gc_counters(&c);
     printf("[rust-gc] collections=%u max_us=%u sum_ms=%u kept=%u max_kept=%u table_failures=%u"
            " long=%u migrated=%u max_pages=%u pages_at_max=%u max_build_us=%u max_call_us=%u max_apply_us=%u"
-           " at_max=%u,%u,%u by_limit=%u by_floor=%u\n",
+           " at_max=%u,%u,%u by_limit=%u by_floor=%u spare=%u\n",
            static_cast<unsigned>(c.collections), static_cast<unsigned>(c.max_us),
            static_cast<unsigned>(c.sum_us / 1000), static_cast<unsigned>(c.last_kept),
            static_cast<unsigned>(c.max_kept), static_cast<unsigned>(c.table_failures),
@@ -1181,7 +1181,8 @@ void Scheduler::tick(Locker& locker, int64 now) {
            static_cast<unsigned>(c.max_build_us), static_cast<unsigned>(c.max_call_us),
            static_cast<unsigned>(c.max_apply_us), static_cast<unsigned>(c.build_at_max),
            static_cast<unsigned>(c.call_at_max), static_cast<unsigned>(c.apply_at_max),
-           static_cast<unsigned>(c.by_limit), static_cast<unsigned>(c.by_floor));
+           static_cast<unsigned>(c.by_limit), static_cast<unsigned>(c.by_floor),
+           static_cast<unsigned>(c.spare_kept));
 #endif
   }
 #endif
