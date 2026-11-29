@@ -52,16 +52,23 @@ Sandboxes then use it when they may use its services:
 The provider's own bounds come from a profile (see `Profile` in core.toit):
   "small" (2 connections in total, 1 KB chunks, one read buffer per
   connection, new connections refused below 20 KB of free system memory,
-  the network opened before the services are offered) on devices with less
+  new TLS connections below 32 KB, a heap quota of 24 KB on itself, the
+  network opened before the services are offered) on devices with less
   than 192 KB free at its start, such as a classic ESP32; "normal" (8
-  connections, 4 KB chunks, two read buffers, refused below 32 KB)
-  otherwise. Both close the network after 30 s without connections. The
-  key "heap" sets a heap quota the provider puts on itself (none by
-  default). The key "profile" of the arguments ("small" or "normal")
-  chooses one, and the keys "max-connections", "chunk-size",
-  "read-buffers", "min-free", "idle-close-ms", "heap" and "open-first"
-  change single values. An envelope container takes them from its asset
-  "provider" (a map, TISON or JSON, like the asset "network").
+  connections, 4 KB chunks, two read buffers, refused below 32 KB, TLS
+  below 48 KB, no heap quota) otherwise. Both close the network after 30 s
+  without connections. The key "profile" of the arguments ("small" or
+  "normal") chooses one, and the keys "max-connections", "chunk-size",
+  "read-buffers", "min-free", "tls-min-free", "idle-close-ms", "heap" (the
+  heap quota, 0 for none) and "open-first" change single values. An
+  envelope container takes them from its asset "provider" (a map, TISON or
+  JSON, like the asset "network").
+
+TLS runs in the provider, with the roots the client brings (see roots.toit):
+  on a classic ESP32 a handshake takes about 25 KB for less than a second
+  (mbedTLS and its record buffers outside the provider's heap, and the
+  provider's heap), a session afterwards about 8 KB more than a plain
+  connection (opentoit-sandbox-artifacts/net-device-tls).
 */
 
 import encoding.json
@@ -70,7 +77,7 @@ import system.assets
 
 import .provider
 
-SETTINGS-KEYS_ ::= ["max-connections", "chunk-size", "read-buffers", "min-free",
+SETTINGS-KEYS_ ::= ["max-connections", "chunk-size", "read-buffers", "min-free", "tls-min-free",
     "idle-close-ms", "heap", "open-first"]
 
 main arguments:

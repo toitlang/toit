@@ -12,6 +12,7 @@ import expect show *
 import net.sandbox-http
 import system.api.sandbox-network show SandboxHttpService
 import .net-util
+import .test-certificate
 import ..sandbox show provider-ids open-without-discovery
 
 main args:
@@ -29,6 +30,9 @@ main args:
       expect-equals "NETWORK_DENIED" (catch: client.get "http://127.0.0.1:$(port + 1)/api/x")
       expect-equals "NETWORK_DENIED" (catch: client.get "http://localhost:$port/api/x")
       // The policy doesn't restrict the scheme: TLS to the plain server fails.
+      // A client without roots gets TLS_NO_ROOTS before anything is connected.
+      expect-equals "TLS_NO_ROOTS" (catch: client.get "https://127.0.0.1:$port/api/x")
+      client.add-root-certificate TEST-CERTIFICATE
       expect-equals "TLS_FAILED" (catch: client.get "https://127.0.0.1:$port/api/x")
       expect-equals "INVALID_ARGUMENT" (catch: client.get "ftp://127.0.0.1:$port/api/x")
       expect-equals "INVALID_ARGUMENT" (catch: client.get "http://user@127.0.0.1:$port/api/x")

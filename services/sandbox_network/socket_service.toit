@@ -44,5 +44,5 @@ class SandboxSocketServiceProvider extends SandboxNetworkProvider:
     // Sockets: rules with a path never apply.
     if not grant.allows host port --path=null: throw "NETWORK_DENIED"
     roots := use-tls ? (core.tls-roots client ids grant host port --path=null) : []
-    return open-stream_ grant client token:
+    return open-stream_ grant client token --tls=use-tls:
       SandboxConnection this client core grant host port use-tls --roots=roots
