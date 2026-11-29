@@ -50,8 +50,11 @@ lemma void same_live_root(void *arg, void *root)
 predicate mktime_observation(int year, int month, int day, int hour, int min, int sec, int dst, option<int> outcome);
 @*/
 
-// Linux mktime normalizes the weekday on success and leaves it untouched
-// on failure. A successful conversion may return timestamp -1.
+// mktime normalizes the weekday on success and leaves it untouched on
+// failure: glibc's, and the devices' (ESP-IDF's newlib, mktime.c: its one
+// failure, a year out of range, returns -1 before the weekday is stored;
+// README, "The device configuration"). A successful conversion may return
+// timestamp -1.
 time_t mktime(struct tm *t);
 /*@ requires t->tm_year |-> ?y &*& t->tm_mon |-> ?m &*& t->tm_mday |-> ?d &*&
              t->tm_hour |-> ?h &*& t->tm_min |-> ?min &*& t->tm_sec |-> ?s &*& t->tm_isdst |-> ?dst &*&

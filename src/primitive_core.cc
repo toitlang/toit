@@ -1369,9 +1369,11 @@ PRIMITIVE(seconds_since_epoch_local) {
   } else {
     FAIL(WRONG_OBJECT_TYPE);
   }
-#ifdef TOIT_LINUX
+#if defined(TOIT_LINUX) || defined(TOIT_ESP32)
   // A successful mktime can set errno while reading the timezone. It sets
-  // the weekday even when the timestamp itself is -1.
+  // the weekday even when the timestamp itself is -1. A failed one leaves
+  // the weekday as it was: glibc, and ESP-IDF's newlib, which fails for a
+  // year outside [-10000, 10000] (after 1900) without setting errno.
   decomposed.tm_wday = -1;
   int64 result = mktime(&decomposed);
   bool failed = result == -1 && decomposed.tm_wday == -1;

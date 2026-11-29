@@ -2429,6 +2429,24 @@ of #3378, malformed system messages of #3381) become mutants with them.
 
 ## Findings
 
+Branch proofs/primitive-leftovers (the device configuration):
+
+* **A local time the ESP32 cannot convert was the timestamp -1** (FIXED
+  here, src/primitive_core.cc `seconds_since_epoch_local`). The device
+  detected a failed mktime by errno (cleared before, tested after), but
+  ESP-IDF's newlib (the toolchain's libc.a, mktime.c:174) fails for a
+  `tm_year` outside [-10000, 10000] without setting errno, before it
+  stores the weekday. So `Time.local 13000 1 1` on a device was
+  1969-12-31T23:59:59 local time instead of the null the primitive
+  returns for a date the C library cannot convert. The weekday sentinel
+  the host uses holds for newlib too (the weekday is stored once, on
+  success), so the ESP32 now uses it: the device compiles the proved text
+  (device-differences.toml lists no difference for it any more).
+  Regression tests: tests/time-local-range-test.toit (every platform:
+  null or the date asked for) and tests/hw/esp32/time-local-range-test.toit
+  (the device: null for the years newlib rejects; not run here, no
+  hardware). Upstream has the errno test on every platform but Windows.
+
 Branch ipc/prove-assumptions (the message format, "The message format"):
 
 * **The external handlers sent a truncated RPC error reply** (FIXED
@@ -3387,6 +3405,13 @@ Waves 1-2:
 
 Drafts, not filed (no issue or PR has been opened).
 
+* Branch proofs/primitive-leftovers: upstream's `seconds_since_epoch_local`
+  (src/primitive_core.cc) detects a failed mktime by errno; ESP-IDF's
+  newlib does not set it (a year outside [-8100, 11900]), so the ESP32
+  returns -1 instead of null. Fix: the weekday sentinel (set tm_wday to
+  -1, failure is -1 with the weekday unchanged), as on Linux here.
+  "Findings".
+
 * Wave 11: upstream's snapshot reader copies an object's header word
   (src/snapshot.cc `read_object`), finalizer flag included, and
   `MessageEncoder::encode_byte_array` transfers an external byte array
@@ -3602,7 +3627,7 @@ compared):
 | Function (sidecar) | Device difference | Status |
 |---|---|---|
 | `v2_validate` (ffi/interpreter_v2) | `#ifdef TOIT_FREERTOS`: the device compiles an empty definition | host debugging aid; the device's empty body is not rendered |
-| `primitive_seconds_since_epoch_local` (prims/local_epoch) | `#ifdef TOIT_LINUX`: mktime failure by errno on the device, by the tm_wday sentinel on the host | proved for the host configuration only |
+| ~~`primitive_seconds_since_epoch_local` (prims/local_epoch)~~ | ~~`#ifdef TOIT_LINUX`: mktime failure by errno on the device, by the tm_wday sentinel on the host~~ | **gone** (branch proofs/primitive-leftovers): the errno test was a bug on the device (newlib does not set errno, "Findings"); the device uses the sentinel, the same tokens as the host |
 | `OS::get_platform`, `OS::get_architecture` (prims/platform) | host OS layer (os_linux.cc, os_posix.cc); the device's are in os_esp32.cc | proved for the host configuration only |
 | `shortest_significand` (prims/shortest_decimal) | `#ifdef TOIT_FREERTOS`: dragonbox's compact cache | rendered `trusted` in either configuration |
 | constants `TOIT_PAGE_SIZE`, `TOIT_PAGE_SIZE_LOG2` (heap/limits, heap/object_move, heap/scavenge_roots, model/objects) | 32 KB pages on the hosts, 4 KB on the devices | **proved with the device values too**: run.sh `device_entries` verifies the four ILP32 renderings again with `device-constants.txt` in `model/constants.h` (the ghost exponent `TOIT_PAGE_SIZE_LOG2_NAT` follows; a mismatch must fail, the self-test `device-ghost-exponent-mismatch`) |

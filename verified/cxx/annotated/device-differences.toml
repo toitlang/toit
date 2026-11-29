@@ -24,16 +24,6 @@ device = "<the device unit has no line of it>"
 reason = "#ifdef TOIT_FREERTOS (src/interpreter_v2.cc:271): the device compiles the empty definition before this one; this is the host's TOIT_V2_VALIDATE debugging aid (getenv). Its lines are absent from the device unit. The device's v2_validate has an empty body: it reads and writes nothing, so it is not rendered, and has nothing to prove."
 
 [[difference]]
-sidecar = "prims/local_epoch.render"
-function = "toit::primitive_seconds_since_epoch_local"
-target = "esp32"
-source = "src/primitive_core.cc:1348-1385"
-digest = "3af1ad51602c7fbf"
-host = "decomposed . tm_wday = - 1:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && decomposed . tm_wday == - 1:i32"
-device = "( * __errno ( ) ) = 0:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && ( * __errno ( ) ) != 0:i32"
-reason = "#ifdef TOIT_LINUX: the host detects a failed mktime by the tm_wday sentinel; the device (newlib) clears errno and tests it after mktime. The device branch is not rendered or proved: proved for the host configuration only."
-
-[[difference]]
 sidecar = "prims/platform.render"
 function = "toit::OS::get_platform"
 target = "esp32"
@@ -74,16 +64,6 @@ device = "<the device unit has no line of it>"
 reason = "#ifdef TOIT_FREERTOS (src/interpreter_v2.cc:271): the device compiles the empty definition before this one; this is the host's TOIT_V2_VALIDATE debugging aid (getenv). Its lines are absent from the device unit. The device's v2_validate has an empty body: it reads and writes nothing, so it is not rendered, and has nothing to prove."
 
 [[difference]]
-sidecar = "prims/local_epoch.render"
-function = "toit::primitive_seconds_since_epoch_local"
-target = "esp32c6"
-source = "src/primitive_core.cc:1348-1385"
-digest = "3af1ad51602c7fbf"
-host = "decomposed . tm_wday = - 1:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && decomposed . tm_wday == - 1:i32"
-device = "( * __errno ( ) ) = 0:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && ( * __errno ( ) ) != 0:i32"
-reason = "#ifdef TOIT_LINUX: the host detects a failed mktime by the tm_wday sentinel; the device (newlib) clears errno and tests it after mktime. The device branch is not rendered or proved: proved for the host configuration only."
-
-[[difference]]
 sidecar = "prims/platform.render"
 function = "toit::OS::get_platform"
 target = "esp32c6"
@@ -122,16 +102,6 @@ digest = "134babaa1c578c17"
 host = ""
 device = "<the device unit has no line of it>"
 reason = "#ifdef TOIT_FREERTOS (src/interpreter_v2.cc:271): the device compiles the empty definition before this one; this is the host's TOIT_V2_VALIDATE debugging aid (getenv). Its lines are absent from the device unit. The device's v2_validate has an empty body: it reads and writes nothing, so it is not rendered, and has nothing to prove."
-
-[[difference]]
-sidecar = "prims/local_epoch.render"
-function = "toit::primitive_seconds_since_epoch_local"
-target = "esp32s3"
-source = "src/primitive_core.cc:1348-1385"
-digest = "3af1ad51602c7fbf"
-host = "decomposed . tm_wday = - 1:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && decomposed . tm_wday == - 1:i32"
-device = "( * __errno ( ) ) = 0:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && ( * __errno ( ) ) != 0:i32"
-reason = "#ifdef TOIT_LINUX: the host detects a failed mktime by the tm_wday sentinel; the device (newlib) clears errno and tests it after mktime. The device branch is not rendered or proved: proved for the host configuration only."
 
 [[difference]]
 sidecar = "prims/platform.render"
