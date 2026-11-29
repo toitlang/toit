@@ -155,6 +155,9 @@ set(TOIT_VERIFICATION_EPOCH_REVIEWED
   src/scheduler.h
   src/heap.h
   src/heap_report.h
+  # The diagnostic breakdown of non-VM memory the heap report prints when
+  # TOIT_HEAP_REPORT_IDF_DETAIL is set (default off): declarations only.
+  src/idf_detail_esp32.h
   src/heap_roots.h
   src/resource.h
   src/vm.h
