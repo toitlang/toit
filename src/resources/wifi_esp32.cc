@@ -217,7 +217,7 @@ uint32 WifiResourceGroup::on_event_wifi(Resource* resource, word data, uint32 st
       events->set_state(WifiEvents::CONNECTED);
       reconnects_remaining_ = 0;
       state |= WIFI_CONNECTED;
-      cache_wifi_channel();
+      cache_wifi_channel(); TOIT_IDF_DETAIL_ON_WIFI_CONNECTED();
       break;
     }
 
@@ -559,7 +559,7 @@ PRIMITIVE(init) {
     return Primitive::os_error(err, process);
   }
 
-  err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
+  TOIT_IDF_DETAIL_TAG_TASKS(); err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
   if (err != ESP_OK) {
     FATAL_IF_NOT_ESP_OK(esp_wifi_deinit());
     esp_netif_destroy_default_wifi(netif);

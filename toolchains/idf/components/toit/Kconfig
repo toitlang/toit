@@ -585,6 +585,34 @@ menu "Toit"
             the dead-lock check, the only hang detector: no watchdog is
             armed) stops it. For device runs only.
 
+    config TOIT_HEAP_REPORT_IDF_DETAIL
+        bool "Break down the system memory not allocated by the VM (diagnostic)"
+        default n
+        help
+            Every heap report (system.serial-print-heap-report) is followed
+            by "[idf]" lines about the memory the heap report counts as
+            "untagged" (ESP-IDF, the WiFi driver, LwIP outside its thread,
+            FreeRTOS): split by the ESP-IDF task that allocated it (the
+            WiFi, event, timer and IPC tasks are tagged when the WiFi
+            driver is initialized), by size, the largest blocks; the heap
+            capabilities' free and minimum free sizes; the WiFi driver's
+            buffer counters and the association (capability bits, channel
+            width, PHY mode, RSSI; never the SSID or BSSID); and the stack
+            high-water marks of the tasks. For device runs only; the
+            default build is unchanged without it.
+
+    config TOIT_HEAP_REPORT_IDF_TRACE
+        bool "Record the call sites of untagged allocations (diagnostic)"
+        default n
+        depends on TOIT_HEAP_REPORT_IDF_DETAIL && HEAP_USE_HOOKS
+        help
+            With TOIT_HEAP_REPORT_IDF_DETAIL and HEAP_USE_HOOKS: from the
+            WiFi driver's initialization on, every allocation of at least
+            128 bytes that the heap report would count as untagged is
+            recorded with five return addresses (64 records, 2 KB), and the
+            live records are printed with every heap report ("[idf-trace]",
+            code addresses only; decode them with addr2line on toit.elf).
+
     config TOIT_SANDBOX_START_KB
         int "Free heap (KB) above the growth mark that starting a sandboxed container needs"
         default 16
