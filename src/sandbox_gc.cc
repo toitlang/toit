@@ -29,6 +29,11 @@
 #include "utils.h"
 #include "third_party/dartino/two_space_heap.h"
 
+#ifdef TOIT_FREERTOS
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#endif
+
 #if defined(TOIT_LINUX)
 #include <linux/perf_event.h>
 #include <sys/syscall.h>
@@ -1054,20 +1059,61 @@ static std::atomic<uint32> rust_gc_sum_us{0};
 static std::atomic<uint32> rust_gc_last_kept{0};
 static std::atomic<uint32> rust_gc_max_kept{0};
 static std::atomic<uint32> rust_gc_table_failures{0};
+static std::atomic<uint32> rust_gc_long{0};
+static std::atomic<uint32> rust_gc_by_limit{0};
+static std::atomic<uint32> rust_gc_by_floor{0};
+static std::atomic<uint32> rust_gc_spare_kept{0};
+static std::atomic<uint32> rust_gc_migrated{0};
+static std::atomic<uint32> rust_gc_max_pages{0};
+static std::atomic<uint32> rust_gc_max_build_us{0};
+static std::atomic<uint32> rust_gc_max_call_us{0};
+static std::atomic<uint32> rust_gc_max_apply_us{0};
+// The longest collection's parts and heap size (written by the collection
+// that set the maximum; a diagnostic, not updated atomically as a whole).
+static std::atomic<uint32> rust_gc_pages_at_max{0};
+static std::atomic<uint32> rust_gc_build_at_max{0};
+static std::atomic<uint32> rust_gc_call_at_max{0};
+static std::atomic<uint32> rust_gc_apply_at_max{0};
 
-static void atomic_max(std::atomic<uint32>* cell, uint32 value) {
+// Whether [value] became the new maximum.
+static bool atomic_max(std::atomic<uint32>* cell, uint32 value) {
   uint32 old = cell->load(std::memory_order_relaxed);
-  while (value > old && !cell->compare_exchange_weak(old, value, std::memory_order_relaxed)) {}
+  while (value > old) {
+    if (cell->compare_exchange_weak(old, value, std::memory_order_relaxed)) return true;
+  }
+  return false;
 }
 
-void sandbox_rust_gc_counters(uint32* collections, uint32* max_us, uint32* sum_us,
-                              uint32* last_kept, uint32* max_kept, uint32* table_failures) {
-  *collections = rust_gc_collections.load(std::memory_order_relaxed);
-  *max_us = rust_gc_max_us.load(std::memory_order_relaxed);
-  *sum_us = rust_gc_sum_us.load(std::memory_order_relaxed);
-  *last_kept = rust_gc_last_kept.load(std::memory_order_relaxed);
-  *max_kept = rust_gc_max_kept.load(std::memory_order_relaxed);
-  *table_failures = rust_gc_table_failures.load(std::memory_order_relaxed);
+void sandbox_rust_gc_counters(SandboxRustGcCounters* c) {
+  auto get = [](std::atomic<uint32>& cell) { return cell.load(std::memory_order_relaxed); };
+  c->collections = get(rust_gc_collections);
+  c->max_us = get(rust_gc_max_us);
+  c->sum_us = get(rust_gc_sum_us);
+  c->last_kept = get(rust_gc_last_kept);
+  c->max_kept = get(rust_gc_max_kept);
+  c->table_failures = get(rust_gc_table_failures);
+  c->long_collections = get(rust_gc_long);
+  c->migrated = get(rust_gc_migrated);
+  c->by_limit = get(rust_gc_by_limit);
+  c->by_floor = get(rust_gc_by_floor);
+  c->spare_kept = get(rust_gc_spare_kept);
+  c->max_pages = get(rust_gc_max_pages);
+  c->pages_at_max = get(rust_gc_pages_at_max);
+  c->max_build_us = get(rust_gc_max_build_us);
+  c->max_call_us = get(rust_gc_max_call_us);
+  c->max_apply_us = get(rust_gc_max_apply_us);
+  c->build_at_max = get(rust_gc_build_at_max);
+  c->call_at_max = get(rust_gc_call_at_max);
+  c->apply_at_max = get(rust_gc_apply_at_max);
+}
+
+// The core a collection runs on (devices), to see preemptions.
+static int rust_gc_core() {
+#ifdef TOIT_FREERTOS
+  return static_cast<int>(xPortGetCoreID());
+#else
+  return 0;
+#endif
 }
 
 #ifndef TOIT_FREERTOS
@@ -1125,6 +1171,11 @@ class SandboxRustCollector {
   // The collection was skipped (no memory for its tables or the first page):
   // nothing changed.
   bool skipped() const { return skipped_; }
+  // The phases of the collection in microseconds (wall clock): building the
+  // tables, the Rust call, acting on the results.
+  uint32 build_us() const { return static_cast<uint32>(t_call_ - t_start_); }
+  uint32 call_us() const { return static_cast<uint32>(t_return_ - t_call_); }
+  uint32 apply_us() const { return static_cast<uint32>(t_end_ - t_return_); }
 
  private:
   // Every root slot ObjectHeap::iterate_roots visits, in its order (E2).
@@ -1144,6 +1195,10 @@ class SandboxRustCollector {
   TwoSpaceHeap* heap_;
   SemiSpace* space_;
   bool skipped_ = false;
+  int64 t_start_ = 0;
+  int64 t_call_ = 0;
+  int64 t_return_ = 0;
+  int64 t_end_ = 0;
   uword nf_ = 0;
   uword tn_ = 0;
   uword live_bytes_ = 0;
@@ -1151,9 +1206,64 @@ class SandboxRustCollector {
 #ifndef TOIT_FREERTOS
   void verify_and_poison(Chunk** chunks, uword* tused);
 #endif
+  bool keep_spare_page(ObjectHeap* roots, uword last_used_words);
 };
 
+// The spare page (SandboxRustCollector::collect): a collection that frees
+// pages keeps the first of them empty and goes on allocating there, so that
+// the free space after a collection is a whole page, as the generational
+// collector's new space after a scavenge. A stack grows to 1.5 times its
+// length (toit_v2_grow_stack), up to a page; the new stack must fit in one
+// page, and a heap at the sandbox heap floor's growth mark can't add one:
+// without the spare page such heaps died with "out of memory in 'stack
+// grow'" (gc-device, two workers; reply-to-full-sandbox-test on 4 kB
+// pages). Not when the system is below the floor itself: the trusted side's
+// memory comes first, and the page goes back.
+// The rule is "always" (measured on 4 kB pages, gc-device README: "half",
+// keeping it only when the last page's tail is under half a page, also
+// passes the tests but leaves stacks of 2 to 4 kB without room, and "task",
+// sized by the running task's next stack, misses the other tasks' stacks).
+// Host knob TOIT_SANDBOX_GC_SPARE: always (default), half, task, never.
+enum RustGcSpareRule { SPARE_TASK, SPARE_ALWAYS, SPARE_NEVER, SPARE_HALF };
+
+static RustGcSpareRule rust_gc_spare_rule() {
+#ifdef TOIT_FREERTOS
+  return SPARE_ALWAYS;
+#else
+  static int rule = -1;
+  if (rule < 0) {
+    const char* value = getenv("TOIT_SANDBOX_GC_SPARE");
+    rule = SPARE_ALWAYS;
+    if (value != null && strcmp(value, "task") == 0) rule = SPARE_TASK;
+    if (value != null && strcmp(value, "never") == 0) rule = SPARE_NEVER;
+    if (value != null && strcmp(value, "half") == 0) rule = SPARE_HALF;
+  }
+  return static_cast<RustGcSpareRule>(rule);
+#endif
+}
+
+bool SandboxRustCollector::keep_spare_page(ObjectHeap* roots, uword last_used_words) {
+  RustGcSpareRule rule = rust_gc_spare_rule();
+  if (rule == SPARE_NEVER) return false;
+  word floor = Process::sandbox_heap_floor();
+  if (floor > 0 && Process::system_free_bytes() < floor) return false;
+  if (rule == SPARE_ALWAYS) return true;
+  uword tail = TOIT_PAGE_SIZE - SENTINEL_SIZE - (last_used_words << WORD_SHIFT);
+  uword need = TOIT_PAGE_SIZE / 2;
+  if (rule == SPARE_TASK) {
+    need = 0;
+    Task* task = roots->task();
+    if (task != null && task->has_stack()) {
+      word length = task->stack()->length();
+      need = Stack::allocation_size(length + (length >> 1));
+    }
+    if (need > TOIT_PAGE_SIZE - SENTINEL_SIZE) need = TOIT_PAGE_SIZE - SENTINEL_SIZE;
+  }
+  return tail < need;
+}
+
 void SandboxRustCollector::collect() {
+  t_start_ = OS::get_monotonic_time();
   ObjectHeap* roots = heap_->process_heap_;
   space_->flush();
   for (auto chunk : space_->chunk_list_) {
@@ -1251,6 +1361,7 @@ void SandboxRustCollector::collect() {
       ? static_cast<uword>(2 * height + RESERVED_STACK_FOR_CALLS + Stack::V2_FRAME_WORDS + Stack::V2_STACK_RESERVE)
       : ~static_cast<uword>(0);
   uword pw = TOIT_PAGE_SIZE / WORD_SIZE;
+  t_call_ = OS::get_monotonic_time();
   tn_ = toit_gc_collect_inplace(reinterpret_cast<uword*>(ftab[0]), ftab, nf_, pw,
                                 program_->class_bits.data(), program_->class_bits.length(),
                                 Stack::v2_array_word(), reinterpret_cast<uword>(program_->null_object()), smin,
@@ -1258,6 +1369,7 @@ void SandboxRustCollector::collect() {
                                 Smi::value(program_->tombstone_class_id()),
                                 mtab, reinterpret_cast<uint32*>(mtab[0]), ltab, reinterpret_cast<uword*>(ltab[0]),
                                 values, nroots, nodes, ncb, nn, tused);
+  t_return_ = OS::get_monotonic_time();
   if (tn_ == 0 || tn_ > nf_) FATAL("sandbox Rust GC: the page table was refused (%zu)", static_cast<size_t>(tn_));
 
   // The results: the roots written back into their slots, the verdicts
@@ -1275,21 +1387,38 @@ void SandboxRustCollector::collect() {
 #ifndef TOIT_FREERTOS
   verify_and_poison(chunks, tused);
 #endif
-  // The page list: the first tn pages in address order, the others freed.
-  // Every page's mark bits are cleared (the next owner of a freed page finds
-  // them clear; ObjectMemory::allocate_chunk clears them too).
+  // The page list: the first tn pages in address order and, if the
+  // collection freed pages, the first of them kept empty (the spare page),
+  // the others freed. With the spare page the allocation goes on in a whole
+  // free page, as the generational collector's after a scavenge (its new
+  // space is a fresh page): an object of up to a page (a stack that grows)
+  // then fits without the heap growing, which the sandbox heap floor may
+  // refuse; the rest of the last used page stays free until the next
+  // collection. The spare page stays in the heap's size (the floor counts
+  // it). Every page's mark bits are cleared (the next owner of a freed page
+  // finds them clear; ObjectMemory::allocate_chunk clears them too).
+  bool spare = tn_ < nf_ && keep_spare_page(roots, tused[tn_ - 1]);
   while (space_->chunk_list_.remove_first() != null) {}
   for (uword i = 0; i < nf_; i++) {
     GcMetadata::clear_mark_bits_for_chunk(chunks[i]);
-    if (i < tn_) {
+    if (i < tn_ || (spare && i == tn_)) {
       space_->chunk_list_.append(chunks[i]);
     } else {
       ObjectMemory::free_chunk(chunks[i]);
     }
   }
-  space_->top_ = chunks[tn_ - 1]->start() + (tused[tn_ - 1] << WORD_SHIFT);
-  space_->limit_ = chunks[tn_ - 1]->end();
+  if (spare) {
+    closed += tused[tn_ - 1] << WORD_SHIFT;
+    space_->top_ = chunks[tn_]->start();
+    space_->limit_ = chunks[tn_]->end();
+    write_sentinel_at(space_->top_);
+    rust_gc_spare_kept.fetch_add(1, std::memory_order_relaxed);
+  } else {
+    space_->top_ = chunks[tn_ - 1]->start() + (tused[tn_ - 1] << WORD_SHIFT);
+    space_->limit_ = chunks[tn_ - 1]->end();
+  }
   heap_->copying_closed_used_ = closed;
+  t_end_ = OS::get_monotonic_time();
 }
 
 #ifndef TOIT_FREERTOS
@@ -1417,7 +1546,24 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
     return 0;  // Collect before growing further.
   }
   word room = max_external_allocation();
-  if (room < TOIT_PAGE_SIZE) return 0;  // Over the limit (-1) or too close: collect.
+  if (room < TOIT_PAGE_SIZE) {
+    // Over the limit (-1) or too close: collect.
+#ifdef TOIT_SANDBOX_RUST_GC
+    // Which bound asked for it (diagnostic, the heartbeat's [rust-gc]): the
+    // heap's own limit (ObjectHeap::max_external_allocation: twice the
+    // heap after the last collection, or the quota) or the sandbox heap
+    // floor (Process::sandbox_heap_room).
+    if (rust_inplace_) {
+      word heap_room = process_heap_->max_external_allocation();
+      if (heap_room < TOIT_PAGE_SIZE) {
+        rust_gc_by_limit.fetch_add(1, std::memory_order_relaxed);
+      } else {
+        rust_gc_by_floor.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+#endif
+    return 0;
+  }
 #ifdef TOIT_SANDBOX_RUST_GC
   if (rust_inplace_) {
     // The proved collector's tables for one page more (rust_gc_tables_):
@@ -1681,13 +1827,26 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
       dump_copying_heap("before");
 #endif
       SandboxRustCollector collector(this);
+      int core = rust_gc_core();
       int64 rust_start = OS::get_monotonic_time();
       collector.collect();
-      if (!collector.skipped()) {
+      if (!collector.skipped() && collector.pages_before() > 0) {
         uint32 us = static_cast<uint32>(OS::get_monotonic_time() - rust_start);
+        uint32 pages = static_cast<uint32>(collector.pages_before());
         rust_gc_collections.fetch_add(1, std::memory_order_relaxed);
         rust_gc_sum_us.fetch_add(us, std::memory_order_relaxed);
-        atomic_max(&rust_gc_max_us, us);
+        if (us > 20000) rust_gc_long.fetch_add(1, std::memory_order_relaxed);
+        if (rust_gc_core() != core) rust_gc_migrated.fetch_add(1, std::memory_order_relaxed);
+        atomic_max(&rust_gc_max_pages, pages);
+        atomic_max(&rust_gc_max_build_us, collector.build_us());
+        atomic_max(&rust_gc_max_call_us, collector.call_us());
+        atomic_max(&rust_gc_max_apply_us, collector.apply_us());
+        if (atomic_max(&rust_gc_max_us, us)) {
+          rust_gc_pages_at_max.store(pages, std::memory_order_relaxed);
+          rust_gc_build_at_max.store(collector.build_us(), std::memory_order_relaxed);
+          rust_gc_call_at_max.store(collector.call_us(), std::memory_order_relaxed);
+          rust_gc_apply_at_max.store(collector.apply_us(), std::memory_order_relaxed);
+        }
         rust_gc_last_kept.store(static_cast<uint32>(collector.pages_after()), std::memory_order_relaxed);
         atomic_max(&rust_gc_max_kept, static_cast<uint32>(collector.pages_after()));
       }

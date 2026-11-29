@@ -527,8 +527,17 @@ and deletes, FREE frees the key's external block with the address and
 size read before the call, since the collection overwrites the dead key,
 then deletes; any other value stops the VM); keeps the first `tn` pages in
 table order, writes a sentinel at each one's new top (checked to be below
-the page's last word), sets the allocation top and the closed pages'
-byte count, clears every page's mark bits and frees the other chunks.
+the page's last word), and, if `tn < nf` and `keep_spare_page` says so,
+keeps page `tn` as an empty page (a sentinel at its start, the allocation
+top there, the previous page's tail closed: the free space after a
+collection is then a whole page, as the generational collector's new
+space, which a stack that must grow at the sandbox heap floor needs);
+sets the allocation top and the closed pages' byte count, clears every
+page's mark bits and frees the other chunks. The statement allows the spare
+page without a change: `slide::tops_ok` and `inplace::ip_pages` say page
+`tn` and the later ones hold no object of the heap after the collection,
+so what the glue does with them (free, or keep one empty with a sentinel at
+its start) changes no object.
 
 **Checked at run time** (hosts, `TOIT_SANDBOX_GC_VERIFY=1`): after every
 collection every reference slot of the runtime (roots, finalizer nodes)

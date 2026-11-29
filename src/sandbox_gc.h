@@ -65,8 +65,22 @@ bool sandbox_copying_gc_wanted(Process* process);
 // total time in microseconds, pages kept by the last collection and the
 // most kept, collections skipped for want of memory for the tables (printed
 // with the device heartbeat, Kconfig TOIT_HEARTBEAT_S).
-void sandbox_rust_gc_counters(uint32* collections, uint32* max_us, uint32* sum_us,
-                              uint32* last_kept, uint32* max_kept, uint32* table_failures);
+// The phases (wall clock, OS::get_monotonic_time): building the tables, the
+// Rust call, acting on the results; their maxima, the parts of the longest
+// collection, its heap size, the collections over 20 ms and those that ended
+// on another core than they started on (devices: a preemption).
+struct SandboxRustGcCounters {
+  uint32 collections, max_us, sum_us, last_kept, max_kept, table_failures;
+  uint32 long_collections, migrated, max_pages, pages_at_max;
+  // Page additions refused by the heap's limit or by the sandbox heap floor
+  // (each asks for a collection; the other collections are cross-process).
+  uint32 by_limit, by_floor;
+  // Collections that kept a spare page (SandboxRustCollector::keep_spare_page).
+  uint32 spare_kept;
+  uint32 max_build_us, max_call_us, max_apply_us;
+  uint32 build_at_max, call_at_max, apply_at_max;
+};
+void sandbox_rust_gc_counters(SandboxRustGcCounters* counters);
 #endif
 
 #ifdef TOIT_SANDBOX_GC_PROTOTYPES

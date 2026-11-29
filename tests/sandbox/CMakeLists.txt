@@ -74,6 +74,20 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
     )
   set_tests_properties(${file} PROPERTIES TIMEOUT 40 ENVIRONMENT
       "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0;TOIT_SANDBOX_GC=rust-inplace;TOIT_SANDBOX_GC_TABLE_FAIL=1")
+  # A sandbox at the sandbox heap floor's growth mark whose stack must grow
+  # right after a collection (reply-to-full-sandbox-test's second part: its
+  # mailbox fills the simulated system heap): with the proved collector, the
+  # stack fits only thanks to the spare page (SandboxRustCollector::
+  # keep_spare_page; with TOIT_SANDBOX_GC_SPARE=never it ends with "out of
+  # memory in 'stack grow'" on 4 kB pages, tools/host-small-pages.sh).
+  set(file "tests/sandbox/reply-to-full-sandbox-test.toit")
+  add_test(
+    NAME "${file}-rust-gc"
+    COMMAND $<TARGET_FILE:toit.run> ${file} $<TARGET_FILE:toit.run> $<TARGET_FILE:toit.compile>
+    WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+    )
+  set_tests_properties("${file}-rust-gc" PROPERTIES TIMEOUT 120 ENVIRONMENT
+      "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0;TOIT_SANDBOX_GC=rust-inplace")
 endif()
 
 # The sandbox network services (experimental, docs/sandbox-policy.md,

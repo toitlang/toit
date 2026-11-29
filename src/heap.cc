@@ -30,9 +30,38 @@
 
 #ifdef TOIT_ESP32
 #include "esp_heap_caps.h"
+#include <sdkconfig.h>
 #endif
 
 namespace toit {
+
+#if defined(TOIT_ESP32) && CONFIG_TOIT_HEARTBEAT_S > 0
+// Diagnostic (with the heartbeat, src/scheduler.cc): the collections of the
+// generational collector in the heaps of untrusted processes, by kind, and
+// their time (ObjectHeap::gc).
+static std::atomic<uint32> heartbeat_scavenges{0};
+static std::atomic<uint32> heartbeat_full_gcs{0};
+static std::atomic<uint32> heartbeat_gc_max_us{0};
+static std::atomic<uint32> heartbeat_gc_sum_us{0};
+
+void ObjectHeap::heartbeat_gc_counters(uint32* scavenges, uint32* full, uint32* max_us, uint32* sum_us) {
+  *scavenges = heartbeat_scavenges.load(std::memory_order_relaxed);
+  *full = heartbeat_full_gcs.load(std::memory_order_relaxed);
+  *max_us = heartbeat_gc_max_us.load(std::memory_order_relaxed);
+  *sum_us = heartbeat_gc_sum_us.load(std::memory_order_relaxed);
+}
+
+static void heartbeat_note_gc(GcType type, uint32 us) {
+  if (type == NEW_SPACE_GC) {
+    heartbeat_scavenges.fetch_add(1, std::memory_order_relaxed);
+  } else {
+    heartbeat_full_gcs.fetch_add(1, std::memory_order_relaxed);
+  }
+  heartbeat_gc_sum_us.fetch_add(us, std::memory_order_relaxed);
+  uint32 old = heartbeat_gc_max_us.load(std::memory_order_relaxed);
+  while (us > old && !heartbeat_gc_max_us.compare_exchange_weak(old, us, std::memory_order_relaxed)) {}
+}
+#endif
 
 Instance* ObjectHeap::allocate_instance(Smi* class_id) {
   word size = program()->allocation_instance_size_for(class_id);
@@ -342,10 +371,22 @@ void ObjectHeap::record_gc(GcType type) {
 
 GcType ObjectHeap::gc(bool try_hard) {
   Locker locker(mutex_);
+#if defined(TOIT_ESP32) && CONFIG_TOIT_HEARTBEAT_S > 0
+  int64 heartbeat_start = OS::get_monotonic_time();
+#endif
 #ifdef TOIT_SANDBOX_COPYING_HEAP
   GcType type = two_space_heap_.collect(try_hard);
 #else
   GcType type = two_space_heap_.collect_new_space(try_hard);
+#endif
+#if defined(TOIT_ESP32) && CONFIG_TOIT_HEARTBEAT_S > 0
+  bool heartbeat_copying = false;
+#ifdef TOIT_SANDBOX_COPYING_HEAP
+  heartbeat_copying = two_space_heap_.is_copying();
+#endif
+  if (!heartbeat_copying && owner_ != null && owner_->policy()->is_untrusted()) {
+    heartbeat_note_gc(type, static_cast<uint32>(OS::get_monotonic_time() - heartbeat_start));
+  }
 #endif
   record_gc(type);
   advance_v2_epoch();

@@ -108,6 +108,12 @@ class ObjectHeap {
   void rust_gc_apply_verdicts(const uword* nodes, const uword* external);
 #endif
 
+#ifdef TOIT_ESP32
+  // Diagnostic counters of the generational collector in untrusted heaps,
+  // printed with the heartbeat (Kconfig TOIT_HEARTBEAT_S; defined only then).
+  static void heartbeat_gc_counters(uint32* scavenges, uint32* full, uint32* max_us, uint32* sum_us);
+#endif
+
   Program* program() const { return program_; }
 
   int64 total_bytes_allocated() const {
