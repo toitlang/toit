@@ -156,6 +156,7 @@ class EchoServer:
   accepted/int := 0
   changed ::= monitor.Signal
   task_/Task? := null
+  connections_ ::= []  // The open connections (sockets have no hash code).
 
   constructor:
     network_ = net.open
@@ -168,6 +169,7 @@ class EchoServer:
         if not connection: continue
         accepted++
         open++
+        connections_.add connection
         changed.raise
         task::
           catch:
@@ -175,6 +177,7 @@ class EchoServer:
               connection.out.write data
             connection.out.close
           connection.close
+          connections_.remove connection
           open--
           changed.raise
 
@@ -182,6 +185,13 @@ class EchoServer:
   wait-open count/int -> none:
     with-timeout --ms=20_000:
       changed.wait: open == count
+
+  /**
+  Ends the server's half of the open connections: their clients read the
+    end of the stream (and the server echoes until they close theirs).
+  */
+  end-connections -> none:
+    connections_.do: | connection | catch: connection.out.close
 
   close -> none:
     task_.cancel
