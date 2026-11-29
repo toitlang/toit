@@ -182,6 +182,7 @@ PROBE(V2_PRIMITIVE_FOUND, TOIT_V2_PRIMITIVE_FOUND)
 PROBE(V2_PRIMITIVE_ABSENT, TOIT_V2_PRIMITIVE_ABSENT)
 PROBE(V2_ACCEPTED, TOIT_V2_ACCEPTED)
 PROBE(V2_TRUSTED, TOIT_V2_TRUSTED)
+PROBE(V2_LOAD_RECORD_WORDS, TOIT_V2_LOAD_RECORD_WORDS)
 PROBE(V2_REPORT_STUCK, TOIT_V2_REPORT_STUCK)
 PROBE(V2_REPORT_UNCAUGHT, TOIT_V2_REPORT_UNCAUGHT)
 PROBE(V2_REPORT_TASK_RETURNED, TOIT_V2_REPORT_TASK_RETURNED)
@@ -232,6 +233,7 @@ FIELD(CONTEXT_, toit_v2_context, epoch)
 FIELD(CONTEXT_, toit_v2_context, unchecked)
 FIELD(CONTEXT_, toit_v2_context, new_space_top) FIELD(CONTEXT_, toit_v2_context, new_space_limit)
 FIELD(CONTEXT_, toit_v2_context, result_state) FIELD(CONTEXT_, toit_v2_context, result_value)
+FIELD(CONTEXT_, toit_v2_context, load_record)
 #undef FIELD
 
 // The opcode numbers: the format-1 names, plus the format-2 renames.
