@@ -1,0 +1,6 @@
+tests/hw/esp32/pin-hold1-board2.toit:74:8: warning: Deprecated 'deep-sleep'. Use 'power.deep-sleep'
+  esp32.deep-sleep (Duration --ms=300)
+       ^~~~~~~~~~~
+tests/hw/esp32/pin-hold1-board2.toit:80:8: warning: Deprecated 'deep-sleep'. Use 'power.deep-sleep'
+  esp32.deep-sleep Duration.ZERO
+       ^~~~~~~~~~~

@@ -15,6 +15,7 @@ Connect pin 32 to 3.3V. The device should wake up again.
 */
 
 import esp32
+import system.power
 
 WAKEUP-PIN ::= 32
 
@@ -32,4 +33,4 @@ main:
   esp32.enable-external-wakeup mask true
 
   print "Sleeping for up to 30 seconds"
-  esp32.deep-sleep (Duration --s=30)
+  power.deep-sleep (Duration --s=30)

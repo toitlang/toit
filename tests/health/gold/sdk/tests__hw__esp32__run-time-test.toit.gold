@@ -1,0 +1,3 @@
+tests/hw/esp32/run-time-test.toit:46:10: warning: Deprecated 'deep-sleep'. Use 'power.deep-sleep'
+    esp32.deep-sleep Duration.ZERO
+         ^~~~~~~~~~~
