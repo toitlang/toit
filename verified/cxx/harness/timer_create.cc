@@ -6,6 +6,14 @@
 #include "event_sources/timer.h"
 #undef private
 #include "event_proxy.h"
+#include "oom_clean.h"
+
+// The retry rule (oom_clean.h, CONTRACTS.toml [prim_retry]): an
+// out-of-memory result (the proxy's or the timer's allocation failed)
+// leaves the state as it was: no timer registered with the group, the
+// caller process (its timer count: the quota slot taken before the timer's
+// allocation is given back), the group and the argument proxy unchanged,
+// the argument slot preserved.
 
 using namespace toit;
 
@@ -66,9 +74,13 @@ void ResourceGroup::register_resource(Resource* r) {
 
 int main() {
   static_assert(WORD_BIT_SIZE == CXXV_WORD_BITS, "target word width");
-  void* process_storage = malloc(sizeof(Process));
-  CXXV_ASSUME(process_storage != nullptr);
-  caller = new (process_storage) Process(nullptr, nullptr, nullptr);
+  // A typed object, not one constructed in malloced storage: ESBMC 8.6
+  // reads the words of a placement-constructed Process inconsistently (the
+  // snapshot comparison fails with no write in between;
+  // verified/CXX-VERIFICATION-PILOT.md, T5). The fields the constructor
+  // leaves start out zero.
+  static Process caller_object(nullptr, nullptr, nullptr);
+  caller = &caller_object;
   initial_count = nondet_word();
   limit = nondet_word();
   CXXV_ASSUME(initial_count >= 0 && limit >= 0);
@@ -89,7 +101,16 @@ int main() {
   heap_failure = nondet_bool();
   timer_failure = nondet_bool();
   Object* frame[] = {input.object};
+  cxxv::Snapshot<sizeof(Process)> caller_before(caller);
+  cxxv::Snapshot<sizeof(TimerResourceGroup)> group_before(&group);
+  cxxv::Snapshot<sizeof(input.words)> input_before(input.words);
   Object* result = primitive_create(caller, frame);
+  if (cxxv::is_oom_result(result)) {
+    CXXV_OOM_CLEAN(registrations == 0, "no timer registered");
+    CXXV_OOM_CLEAN(caller_before.same(), "the caller process is unchanged");
+    CXXV_OOM_CLEAN(group_before.same() && input_before.same(), "the group and its proxy are unchanged");
+    CXXV_OOM_CLEAN(frame[0] == input.object, "the argument slot is unchanged");
+  }
 
   bool typed = input.has_type(TimerResourceGroup::tag_min, TimerResourceGroup::tag_max);
   bool admitted = limit == 0 || initial_count < limit;

@@ -365,6 +365,32 @@ are in `verified/cxx/feas` and the scripts under `$CXXV_HOME/feas`.
   (5-argument overload) together, although each part alone converts. Work-
   around: verbatim extraction of the needed functions (`esbmc.sh`, `awk`
   from the function's first line to the next lone `}`).
+* **T4 (ESBMC 8.6): a destructor defined outside its class is not run**
+  at the end of a local's scope (found by branch proofs/retry-rules, 2026-11-29).
+  Reproducer: `struct D { ~D(); ... }; D::~D() { ++n; }` and a function
+  with a local `D`: after the call `n` is still 0 (VERIFICATION FAILED on
+  `n == 1`); the same destructor defined in the class runs. The jobs that
+  rely on a destructor's effect either spell it out (event-monitor-lifetime,
+  monitor-notifier-oom: `destroy_root`) or define it in the class in a
+  copy of the header (process-send-body: run.sh `process_send_model` for
+  `~MessageEncoder`, so the job sees the message buffer released).
+* **T5 (ESBMC 8.6): the words of some objects read differently at two
+  points with no write in between** (branch proofs/retry-rules). Seen with
+  a Process constructed by placement new in malloced storage (timer-create),
+  an `extern Process` whose notifier list was written and restored
+  (monitor-notifier-oom; with no write, as in task-new, it passes), and an
+  `extern SchedulerThread` (task-new, encode-error-body): a word-wise
+  snapshot of the object (harness/oom_clean.h) compared after a call that
+  provably does not touch it fails, while each word compared on its own,
+  or the same object as a typed static, passes. Not reduced to a small
+  reproducer (a struct with pointer, padding, atomic and virtual members,
+  static, extern or placement-constructed, passes). Over-approximation: a
+  false alarm, never a false proof. Work-around: the snapshots cover typed
+  objects (timer-create's Process is a static) or the sub-objects the code
+  can reach (monitor-notifier-oom: the notifier list's anchor and the
+  mailbox), not the scheduler thread. A snapshot of an extern object of
+  arbitrary contents is also expensive (timer-init/LP64: 3.2 GB against
+  0.2 GB without it); timer-init's caller is a defined object instead.
 * ESBMC's C/C++ library model lacks `strnlen`, `flockfile`,
   `fwrite_unlocked`, `putenv`, global `isfinite`/`signbit`, and its
   `std::function` cannot be copied: the harnesses declare the functions

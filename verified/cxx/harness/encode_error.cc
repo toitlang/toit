@@ -19,10 +19,27 @@ static void* result_copy(void*, const void*, size_t);
 #define memcpy result_copy
 #include "primitive_core.cc"
 #undef memcpy
+#include "oom_clean.h"
+
+// The retry rule (oom_clean.h, CONTRACTS.toml [prim_retry]): an
+// out-of-memory result (the native buffer's or the result's allocation
+// failed: MALLOC_FAILED, ALLOCATION_FAILED) leaves the state as it was: the
+// caller process, the current task and its stack unchanged, the native
+// buffer released, the argument slots preserved. The task's stack is the
+// one store_stack saves the interpreter into (a format-1 program; for
+// format 2, the untrusted programs' format, store_stack and load_stack do
+// nothing: src/interpreter.cc). The callees are contracts: the trace
+// encoder (ProgramOrientedEncoder::encode_error, EncodeVisitor) writes only
+// its native buffer, read-only on the heap by review (not proved: README,
+// "What is not done"); allocate_byte_array is the allocator's contract.
 
 using namespace toit;
 
-extern Process caller;
+// A defined object of static storage (its constructor has no body in this
+// unit, so the fields the harness does not set are zero), not an extern one
+// of arbitrary contents, which the snapshot below costs ESBMC 8.6 gigabytes
+// for and reads inconsistently (verified/CXX-VERIFICATION-PILOT.md, T5).
+Process caller(static_cast<ProcessRunner*>(nullptr), nullptr, nullptr);
 extern Program image;
 extern SchedulerThread thread;
 static Object* args[2];
@@ -137,7 +154,17 @@ int main() {
   args[0] = reinterpret_cast<Object*>(nondet_ulong());
   args[1] = reinterpret_cast<Object*>(nondet_ulong());
   Object* frame[] = {args[0], args[1]};
+  task_words[1] = reinterpret_cast<uword>(saved_stack);
+  cxxv::Snapshot<sizeof(Process)> caller_before(&caller);
+  cxxv::Snapshot<sizeof(task_words)> task_before(task_words);
+  cxxv::Snapshot<sizeof(stack_header)> stack_before(&stack_header);
   Object* result = primitive_encode_error(&caller, frame + 1);
+  if (cxxv::is_oom_result(result)) {
+    CXXV_OOM_CLEAN(caller_before.same(), "the caller process is unchanged");
+    CXXV_OOM_CLEAN(task_before.same() && stack_before.same(), "the current task and its stack are unchanged");
+    CXXV_OOM_CLEAN(releases == buffer_requests, "the native buffer is released");
+    CXXV_OOM_CLEAN(frame[0] == args[0] && frame[1] == args[1], "the argument slots are unchanged");
+  }
   int error = -1;
   unsigned expected_phase = 6;
   if (!buffer_allocated) {

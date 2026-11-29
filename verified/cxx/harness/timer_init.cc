@@ -1,12 +1,24 @@
 // Copyright (C) 2026 Toit contributors.
 
 #include "prelude.h"
+#define private public
 #include "resource.cc"
+#undef private
 #include "event_sources/timer.h"
+#include "oom_clean.h"
+
+// The retry rule (oom_clean.h, CONTRACTS.toml [prim_retry]): an
+// out-of-memory result (the proxy's or the group's allocation failed)
+// leaves the state as it was: no group registered with the process or the
+// timer source, the caller process and the timer source unchanged.
 
 using namespace toit;
 
-extern Process caller;
+// A defined object of static storage (its constructor has no body in this
+// unit, so its fields are zero), not an extern one of arbitrary contents:
+// the snapshot of an extern Process costs ESBMC 8.6 3 GB at LP64 (0.2 GB
+// before the snapshot); the primitive reads only its heap and quota.
+Process caller(static_cast<ProcessRunner*>(nullptr), nullptr, nullptr);
 extern TimerEventSource clock_source;
 
 static uword proxy_words[4];
@@ -61,6 +73,9 @@ void Process::add_resource_group(ResourceGroup* group) {
 
 int main() {
   static_assert(WORD_BIT_SIZE == CXXV_WORD_BITS, "target word width");
+  // Any timer count (the quota counter a wrong undo would change).
+  caller.timer_count_ = nondet_word();
+  CXXV_ASSUME(caller.timer_count_ >= 0);
   group_storage = malloc(sizeof(TimerResourceGroup));
   CXXV_ASSUME(group_storage != nullptr);
   proxy_words[0] = 2 * BYTE_ARRAY_TAG;
@@ -71,7 +86,13 @@ int main() {
   heap_failure = nondet_bool();
   permitted = nondet_bool();
   group_failure = nondet_bool();
+  cxxv::Snapshot<sizeof(Process)> caller_before(&caller);
+  cxxv::Snapshot<sizeof(TimerEventSource)> source_before(&clock_source);
   Object* result = primitive_init(&caller, nullptr);
+  if (cxxv::is_oom_result(result)) {
+    CXXV_OOM_CLEAN(registrations == 0, "no group registered");
+    CXXV_OOM_CLEAN(caller_before.same() && source_before.same(), "the caller process and the timer source are unchanged");
+  }
   int error = -1;
   if (heap_failure) error = Program::ALLOCATION_FAILED_INDEX;
   else if (!permitted) error = Program::QUOTA_EXCEEDED_INDEX;

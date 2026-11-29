@@ -304,8 +304,10 @@ Checks the [prim_retry] table: every C++ primitive the untrusted policy
   exactly once, and nothing else is: (a) cannot fail for want of memory
   (its body has none of ALLOCATING-TOKENS), (b) fails for want of memory
   only before any visible effect (evidence: "test", a case of the
-  prim-retry ctest; "verifast", a rendering that proves it; "review",
-  with the argument), (c) violates it (must name its fix).
+  prim-retry ctest; "verifast", a rendering that proves it; "esbmc", a
+  model-checker harness of the body that states it, run at both widths,
+  with a mutant it catches; "review", with the argument), (c) violates it
+  (must name its fix).
 */
 check-prim-retry root/string table/Map? -> int:
   if not table:
@@ -314,6 +316,7 @@ check-prim-retry root/string table/Map? -> int:
   repo := fs.dirname root
   test := (file.read-contents "$repo/$table["test"]").to-string
   run-sh := (file.read-contents "$root/cxx/annotated/run.sh").to-string
+  mc-jobs := "\n" + (file.read-contents "$root/cxx/annotated/model-check-jobs.sh").to-string
   allowed := untrusted-set repo table
   sources := table["sources"]
   failures := 0
@@ -364,6 +367,37 @@ check-prim-retry root/string table/Map? -> int:
           prefix := "cxx/annotated/"
           if not (path.starts-with prefix) or not (run-sh.contains " pass \"\" $path[prefix.size..] "):
             problem.call "$name: $path is not proved by cxx/annotated/run.sh (no `pass` entry)"
+        else if evidence == "esbmc":
+          // A model-checker harness of the primitive's body states the
+          // rule (CXXV_OOM_CLEAN, verified/cxx/harness/oom_clean.h); its
+          // jobs run at both widths in a tier of run.sh (not a known
+          // no-verdict); its mutant (a state change before an
+          // out-of-memory return) must violate an oom_clean property.
+          path := entry.get "harness" --if-absent=: ""
+          harness := path == "" or not file.is-file "$root/$path" ? null : (file.read-contents "$root/$path").to-string
+          if not harness:
+            problem.call "$name: no harness `$path`"
+          else:
+            if not harness.contains "primitive_$primitive(": problem.call "$name: $path does not call primitive_$primitive"
+            if not harness.contains "CXXV_OOM_CLEAN(": problem.call "$name: $path states no oom_clean property (CXXV_OOM_CLEAN)"
+          jobs := entry.get "jobs" --if-absent=: []
+          if jobs.is-empty: problem.call "$name: an esbmc evidence names its jobs"
+          stem := fs.basename path
+          if stem.ends-with ".cc": stem = stem[..stem.size - 3]
+          jobs.do: | job |
+            ["LP64", "ILP32"].do: | abi |
+              if not (job-spawned run-sh job abi stem):
+                problem.call "$name: no model-checker job $job/$abi of harness $stem in cxx/annotated/run.sh"
+              if mc-jobs.contains "\nknown_noverdict $job/$abi ":
+                problem.call "$name: $job/$abi is a known no-verdict job"
+              tier := (mc-jobs.contains "\nslow $job/$abi ") ? "esbmc slow" : "esbmc fast"
+              counts[tier] = (counts.get tier --if-absent=: 0) + 1
+          mutant := entry.get "mutant" --if-absent=: ""
+          at := mutant == "" ? -1 : run-sh.index-of "cpp_violation $mutant "
+          if at < 0:
+            problem.call "$name: no mutant `$mutant` (cpp_violation) in cxx/annotated/run.sh"
+          else if not (command-at run-sh at).contains "\"oom_clean: ":
+            problem.call "$name: the mutant $mutant does not expect an oom_clean property"
         else if evidence == "review":
           if (entry.get "why" --if-absent=: "") == "": problem.call "$name: a review needs its argument (why)"
         else if evidence != "test":
@@ -376,8 +410,45 @@ check-prim-retry root/string table/Map? -> int:
     if not allowed.contains name: problem.call "$name is classified but not in the untrusted set"
   if failures == 0:
     count := : | key | counts.get key --if-absent=: 0
-    print "ok    prim_retry: $allowed.size primitives of the untrusted set classified: $(count.call "a") (a), $(count.call "b") (b: $(count.call "b verifast") proved and tested, $(count.call "b test") tested, $(count.call "b review") reviewed), $(count.call "c") (c)"
+    print "ok    prim_retry: $allowed.size primitives of the untrusted set classified: $(count.call "a") (a), $(count.call "b") (b: $(count.call "b verifast") proved and tested, $(count.call "b esbmc") proved by model-checker jobs ($(count.call "esbmc fast") fast, $(count.call "esbmc slow") slow job-widths), $(count.call "b test") tested, $(count.call "b review") reviewed), $(count.call "c") (c)"
   return failures
+
+/**
+Whether cxx/annotated/run.sh ($run-sh) runs the model-checker job $job
+  of the harness $harness at $abi: a line `spawn cpp_equivalence JOB ABI
+  BITS HARNESS ...`, or a function whose body runs `cpp_equivalence JOB
+  "$abi" "$bits" HARNESS` and a line `spawn FUNCTION ABI ...`.
+*/
+job-spawned run-sh/string job/string abi/string harness/string -> bool:
+  lines := run-sh.split "\n"
+  direct := "spawn cpp_equivalence $job $abi "
+  in-function := "cpp_equivalence $job \"\$abi\" \"\$bits\" $harness"
+  functions := []
+  function := null
+  lines.do: | l/string |
+    if l.starts-with direct:
+      words := l.split " "
+      if words.size > 5 and words[5] == harness: return true
+    if l.ends-with "() {" and not l.starts-with " ":
+      function = l[..l.size - 4]
+    else if l.starts-with "}":
+      function = null
+    else if function and (l.trim.starts-with in-function):
+      functions.add function
+  functions.do: | f/string |
+    spawned := "spawn $f $abi "
+    lines.do: | l/string |
+      if l.starts-with spawned: return true
+  return false
+
+/** The shell command of $text that starts at $at, with its continuation lines. */
+command-at text/string at/int -> string:
+  end := at
+  while true:
+    nl := text.index-of "\n" end
+    if nl < 0: return text[at..]
+    if nl == 0 or text[nl - 1] != '\\': return text[at..nl]
+    end = nl + 1
 
 /**
 The C++ primitives the untrusted policy allows (src/primitive_policy.cc:

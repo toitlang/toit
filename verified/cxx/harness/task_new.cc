@@ -7,10 +7,24 @@
 #undef private
 using std::fpclassify;
 #include "primitive_core.cc"
+#include "oom_clean.h"
+
+// The retry rule (oom_clean.h, CONTRACTS.toml [prim_retry]): an
+// out-of-memory result (allocate_task failed: ALLOCATION_FAILED) leaves the
+// state as it was: the caller process (its current task and the core's
+// epoch), the running task and the code argument unchanged, no interpreter
+// call (the phase count: none before the allocation), the argument slot
+// preserved. allocate_task is the allocator's contract (a failure leaves
+// at most an unreachable stack: allocate-task, task-all-fields,
+// task-retry-fields).
 
 using namespace toit;
 
-extern Process caller;
+// A defined object of static storage (its constructor has no body in this
+// unit, so the fields the harness does not set are zero), not an extern one
+// of arbitrary contents, which the snapshot below costs ESBMC 8.6 gigabytes
+// for and reads inconsistently (verified/CXX-VERIFICATION-PILOT.md, T5).
+Process caller(static_cast<ProcessRunner*>(nullptr), nullptr, nullptr);
 extern Program image;
 extern SchedulerThread thread;
 GcMetadata GcMetadata::singleton_;
@@ -91,7 +105,16 @@ int main() {
   bool valid = heap && ((header >> 1) & 15) == INSTANCE_TAG;
   allocation_failed = nondet_bool();
   Object* frame[] = {code};
+  cxxv::Snapshot<sizeof(Process)> caller_before(&caller);
+  cxxv::Snapshot<sizeof(old_task)> running_before(old_task);
+  cxxv::Snapshot<sizeof(header)> code_before(&header);
   Object* result = primitive_task_new(&caller, frame);
+  if (cxxv::is_oom_result(result)) {
+    CXXV_OOM_CLEAN(caller_before.same(), "the caller process is unchanged");
+    CXXV_OOM_CLEAN(phase == 1, "no interpreter call");
+    CXXV_OOM_CLEAN(running_before.same() && code_before.same(), "the running task and the code are unchanged");
+    CXXV_OOM_CLEAN(frame[0] == code, "the argument slot is unchanged");
+  }
   int error = !valid ? Program::WRONG_OBJECT_TYPE_INDEX : allocation_failed ? Program::ALLOCATION_FAILED_INDEX : -1;
   Object* expected = error < 0 ? static_cast<Object*>(fresh) :
       reinterpret_cast<Object*>((static_cast<uword>(error) << Error::ERROR_SHIFT) | Error::ERROR_TAG);
