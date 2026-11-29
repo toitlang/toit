@@ -15,11 +15,20 @@ A reply that a sandbox's mailbox refuses (its quotas, or the memory floor)
   sees the exit code and can restart it.
 
 Here a sandboxed client calls a trusted provider and doesn't process its
-  messages for a while. The provider fills the client's mailbox (16
+  messages from then on. The provider fills the client's mailbox (16
   messages), sends it 9 replies the mailbox refuses (8 get error replies,
   the 9th is lost), then its real reply. Before: the client got the error
   replies, its call failed after its 3 s timeout and it ended with 0. Now:
   it is ended with 244.
+
+The client stops processing its messages before the provider fills its
+  mailbox: it tells the provider with a "go" message (sending doesn't
+  process messages) once its task has suspended to wait for the reply, and
+  the provider fills only then. Then it spins until the VM ends it (for at
+  most 30 s, which only detects a VM that doesn't). Before, the client spun
+  for 1.5 s right after its task sent the request: the fill could arrive
+  while the task still processed the messages, or after the spin (2 of 300
+  runs on a loaded machine: no reply was refused).
 */
 
 import expect show *
@@ -45,14 +54,27 @@ class TestClient extends ServiceClient implements TestService:
   call pid/int -> int:
     return invoke_ TestService.CALL-INDEX pid
 
+// The message the client sends to the provider when it has stopped
+// processing its messages.
+GO-TYPE ::= 102
+
+class GoHandler implements SystemMessageHandler_:
+  go/monitor.Latch ::= monitor.Latch
+  on-message type gid pid message -> none:
+    if not go.has-value: go.set true
+
 class TestProvider extends ServiceProvider implements ServiceHandler:
+  go-handler/GoHandler ::= GoHandler
   constructor:
     super "test/reply-lost" --major=1 --minor=0
     provides TestService.SELECTOR --handler=this
+    set-system-message-handler_ GO-TYPE go-handler
   accepts-untrusted-clients -> bool:
     return true
   handle index/int arguments/any --gid/int --client/int -> any:
     pid/int := arguments
+    // Fills the mailbox only once the client doesn't process it.
+    go-handler.go.get
     sent := 0
     while process-send_ pid 100 #[1, 2, 3]: sent++
     print "fill: \$sent"
@@ -87,10 +109,15 @@ client -> none:
       with-timeout --ms=3_000:
         done.set (service.call pid)
     if exception: done.set exception
-  // Let the task send the request, then don't process messages for a while.
+  // Lets the task send the request; it processes the messages one last time
+  // when it suspends to wait for the reply. From here on, nothing processes
+  // them: the VM ends this process (it is killed when it is preempted).
   yield
-  deadline := Time.monotonic-us + 1_500_000
-  while Time.monotonic-us < deadline: null
+  if not process-send_ service._pid_ GO-TYPE null: throw "the go message was not delivered"
+  // Only a VM that doesn't end it gets out of here.
+  deadline := Time.monotonic-us + 30_000_000
+  while Time.monotonic-us < deadline:
+    10_000.repeat: null
   print "call: \$done.get"
 """
 
