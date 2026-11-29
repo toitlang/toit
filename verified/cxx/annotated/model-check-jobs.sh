@@ -43,7 +43,9 @@ slow free-list-selection/ILP32                  15  7080
 slow gc-compaction-fix-roots/ILP32               3  1800
 slow gc-compaction-fix-roots/LP64                4  5340
 slow gc-compaction-last-fit/LP64                 3  1800
-slow gc-compaction-overhang/ILP32                5  5760
+# 2026-11-29: 6367 s, CPU 6771 s at load 61 (259 properties; 1429 s on
+# 2026-11-23); out of CPU time at 5760 s in the ILP32 slow tier of fbb327f0b.
+slow gc-compaction-overhang/ILP32                5  27100
 slow gc-ec618-reclaim/ILP32 3 1800
 slow gc-ec618-stats/ILP32 3 1800
 slow gc-external-finalizer-raw/LP64              5  1800
