@@ -161,6 +161,9 @@ class Heap extends Memory:
   /** Map from snapshot.ToitHeapObjects to their addresses. */
   contained-objects_ /Map := {:}
 
+  /** Map from the values of the large integers to their addresses. */
+  large-integers_ /Map := {:}
+
   constructor --word-size/int --.page-size bytes/ByteArray from/int to/int relocation-bits/ByteArray:
     top_ = from
     super --word-size=word-size bytes from to relocation-bits
@@ -186,20 +189,17 @@ class Heap extends Memory:
       return contained-objects_.get o --init=if-absent
 
     // Integers are either going to be encoded as Smis, or as LargeIntegers.
-    // The only way they are large integers is, if they are literals, in which
-    // case they are already deduplicated (only once in the literal table).
-    // As such it's safe to just create call the `write_to_` function as often
-    // as we want.
-    result := if-absent.call
-    // The following 'if' only serves as safeguard against future changes.
-    if not ToitInteger.is-smi-address result:
-      value := (o as snapshot.ToitInteger).value
-      // A large integer.
-      if contained-objects_.contains value:
-        throw "Large integers should be deduplicated"
-      contained-objects_[value] = result
+    // Smis are encoded inline, so computing them again is free.
+    value := (o as snapshot.ToitInteger).value
+    if ToitInteger.is-valid-smi value --word-size=word-size:
+      return if-absent.call
 
-    return result
+    // A large integer. The snapshot has no identity for integers that are
+    // Smis on 64-bit machines, so the same value can occur several times:
+    // for example once in the literal table and once as the initial value of
+    // a global variable. Integers are immutable and compared by value, so all
+    // occurrences share one object.
+    return large-integers_.get value --init=if-absent
 
   /**
   Allocates space for an object of the given size in $bytes.
