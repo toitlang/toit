@@ -793,6 +793,13 @@ cpp_violation() {
   mkdir -p "$src" && cp -rs "$REPO_ROOT/src" "$src/src" && rm "$src/src/$file" || return 1
   FROM="$from" TO="$to" perl -0pe '$n = s/\Q$ENV{FROM}\E/$ENV{TO}/g; END { exit($n == 1 ? 0 : 1) }' \
     "$REPO_ROOT/src/$file" > "$src/src/$file" || { echo "FAIL  $name: the mutation does not apply once to src/$file"; return 1; }
+  # MUTANT_PREPARE: a command (words; {SRC} stands for the mutated copy of
+  # src/) that makes the job's other inputs from the mutated sources.
+  if [ -n "${MUTANT_PREPARE:-}" ]; then
+    local word prepare=()
+    for word in $MUTANT_PREPARE; do prepare+=("${word//\{SRC\}/$src/src}"); done
+    "${prepare[@]}" || { echo "FAIL  $name: $MUTANT_PREPARE failed"; return 1; }
+  fi
   local CXXV_SRC="$src/src"
   source ../env.sh
   local log="$ACXX_WORK/logs/$job-$bits.log"
@@ -1357,6 +1364,17 @@ spawn cpp_equivalence timer-init LP64 64 timer_init
 spawn cpp_equivalence timer-init ILP32 32 timer_init
 spawn cpp_equivalence timer-create LP64 64 timer_create
 spawn cpp_equivalence timer-create ILP32 32 timer_create
+# The retry rule's mutants (CONTRACTS.toml [prim_retry], evidence esbmc): a
+# state change before an out-of-memory return. timer.init: timer.create's
+# undo copied into init, giving back a quota slot it never took;
+# timer.create: the quota slot not given back when the timer's allocation
+# fails.
+spawn cpp_violation timer-init-oom-gives-back LP64 64 timer_init resources/timer.cc \
+  "oom_clean: the caller process and the timer source are unchanged" \
+  "  if (!resource_group) FAIL(MALLOC_FAILED);" $'  if (!resource_group) {\n    process->remove_timer();\n    FAIL(MALLOC_FAILED);\n  }'
+spawn cpp_violation timer-create-oom-keeps-slot LP64 64 timer_create resources/timer.cc \
+  "oom_clean: the caller process is unchanged" \
+  $'    process->remove_timer();\n    FAIL(MALLOC_FAILED);' "    FAIL(MALLOC_FAILED);"
 spawn cpp_equivalence encoder-buffer LP64 64 encoder_buffer --memory-leak-check
 spawn cpp_equivalence encoder-buffer ILP32 32 encoder_buffer --memory-leak-check
 spawn cpp_equivalence encoder-byte-array LP64 64 encoder_byte_array --unwind 41
@@ -1371,6 +1389,20 @@ spawn cpp_equivalence encoder-scalar LP64 64 encoder_scalar --fp2bv --unwind 9
 spawn cpp_equivalence encoder-scalar ILP32 32 encoder_scalar --fp2bv --unwind 9
 spawn cpp_equivalence encode-error-body LP64 64 encode_error -DRAW --memory-leak-check
 spawn cpp_equivalence encode-error-body ILP32 32 encode_error -DRAW --memory-leak-check
+# The retry rule's mutant: a task switch (the core's epoch advanced) before
+# the out-of-memory return of the result's allocation.
+spawn cpp_violation encode-error-oom-switches LP64 64 encode_error primitive_core.cc \
+  "oom_clean: the caller process is unchanged" \
+  "  bool success = encoder.encode_error(type, message, process->task()->stack());
+  process->scheduler_thread()->interpreter()->load_stack();
+  if (!success) FAIL(OUT_OF_BOUNDS);
+  ByteArray* result = process->allocate_byte_array(buffer.size());
+  if (result == null) FAIL(ALLOCATION_FAILED);" \
+  "  bool success = encoder.encode_error(type, message, process->task()->stack());
+  process->scheduler_thread()->interpreter()->load_stack();
+  if (!success) FAIL(OUT_OF_BOUNDS);
+  ByteArray* result = process->allocate_byte_array(buffer.size());
+  if (result == null) { process->object_heap()->set_task(process->task()); FAIL(ALLOCATION_FAILED); }" -DRAW --memory-leak-check
 spawn cpp_equivalence encoder-frames LP64 64 encoder_frames --unwind 9
 spawn cpp_equivalence encoder-frames ILP32 32 encoder_frames --unwind 9
 spawn cpp_equivalence encoder-frames-freertos ILP32 32 encoder_frames --unwind 9 -DCXXV_FREERTOS_TRACE
@@ -1518,26 +1550,65 @@ spawn ipc_scalar_leaf ipc-smi ipc_smi LP64 64
 spawn ipc_scalar_leaf ipc-smi ipc_smi ILP32 32
 spawn ipc_scalar_leaf ipc-fixed-scalar ipc_fixed_scalar LP64 64
 spawn ipc_scalar_leaf ipc-fixed-scalar ipc_fixed_scalar ILP32 32
-process_send_body() {
-  local abi="$1" bits="$2" name="process-send-body/$1"
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
-  local inc="$ACXX_WORK/process-send-body-$bits"
+# process_send_model SRC INC: the inputs of the process-send-body harness
+# from the sources SRC (a copy of src/ of links, src/ or a mutant's) into
+# INC. ESBMC 8.6 does not run a destructor defined outside its class at the
+# end of a local's scope (CXX-VERIFICATION-PILOT.md, T4: the encoder's buffer
+# would never be released), so SRC/messaging.h becomes a file whose
+# ~MessageEncoder is defined in the class, with the body of
+# src/messaging.cc's definition (the harness counts what it frees). Its
+# loop over the copied blocks (none: copied_count_ stays 0, which ESBMC's
+# symbolic execution does not see without a bound) is unwound once; the
+# unwinding assertion checks that once is enough.
+PROCESS_SEND_UNWIND='N@toit@S@MessageEncoder@~MessageEncoder:0:1'
+process_send_model() {
+  local src="$1" inc="$2"
   mkdir -p "$inc" || return 1
   awk '/^PRIMITIVE\(process_send\) \{/ { active=1; found++ }
        active { print }
        active && /^}$/ { active=0 }
-       END { if (found != 1 || active) exit 1 }' "$REPO_ROOT/src/primitive_core.cc" > "$inc/process_send.inc" || return 1
+       END { if (found != 1 || active) exit 1 }' "$src/primitive_core.cc" > "$inc/process_send.inc" || return 1
   # The encoder's constructor and finish (to the closing brace of the
   # function), and the SystemMessage constructor (a one-line body).
   awk '/^MessageEncoder::MessageEncoder\(Process\*/ || /^bool MessageEncoder::finish\(\)/ { active=1; block=1; found++ }
        /^SystemMessage::SystemMessage\(.*MessageEncoder\*/ { active=1; block=0; found++ }
        active { print }
        active && ((block && /^}$/) || (!block && /}[[:space:]]*$/)) { active=0 }
-       END { if (found != 3 || active) exit 1 }' "$REPO_ROOT/src/messaging.cc" > "$inc/process_send_constructors.inc" || return 1
-  cpp_equivalence process-send-body "$abi" "$bits" process_send "-I$inc"
+       END { if (found != 3 || active) exit 1 }' "$src/messaging.cc" > "$inc/process_send_constructors.inc" || return 1
+  awk '/^MessageEncoder::~MessageEncoder\(\) \{$/ { active=1; found++; next }
+       active && /^}$/ { active=0 }
+       active { print }
+       END { if (found != 1 || active) exit 1 }' "$src/messaging.cc" > "$inc/process_send_destructor.inc" || return 1
+  local header
+  header="$(FROM='  ~MessageEncoder();' TO='  ~MessageEncoder() {
+#define free cxxv_release_buffer
+#include "process_send_destructor.inc"
+#undef free
+  }' perl -0pe '$n = s/\Q$ENV{FROM}\E/$ENV{TO}/g; END { exit($n == 1 ? 0 : 1) }' "$src/messaging.h")" || {
+    echo "FAIL  process-send-body: no one declaration of ~MessageEncoder in src/messaging.h"; return 1; }
+  rm -f "$src/messaging.h" && printf '%s\n' "$header" > "$src/messaging.h"
+}
+process_send_body() {
+  local abi="$1" bits="$2" name="process-send-body/$1"
+  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  local inc="$ACXX_WORK/process-send-body-$bits"
+  rm -rf "$inc" && mkdir -p "$inc" && cp -rs "$REPO_ROOT/src" "$inc/src" || return 1
+  process_send_model "$inc/src" "$inc" || return 1
+  local CXXV_SRC="$inc/src"
+  cpp_equivalence process-send-body "$abi" "$bits" process_send "-I$inc" --unwindsetname "$PROCESS_SEND_UNWIND"
 }
 spawn process_send_body LP64 64
 spawn process_send_body ILP32 32
+# Its mutant: the message published (the transferred byte arrays neutered)
+# before the out-of-memory return of a failed SystemMessage allocation.
+process_send_oom_mutant() {
+  local inc="$ACXX_WORK/process-send-oom-publishes-$2"
+  rm -rf "$inc"
+  MUTANT_PREPARE="process_send_model {SRC} $inc" cpp_violation process-send-oom-publishes "$1" "$2" process_send primitive_core.cc \
+    "oom_clean: no message published or delivered, no byte array neutered" \
+    "  if (message == null) FAIL(MALLOC_FAILED);" "  if (message == null) { encoder.take_buffer(); FAIL(MALLOC_FAILED); }" "-I$inc" --unwindsetname "$PROCESS_SEND_UNWIND"
+}
+spawn process_send_oom_mutant LP64 64
 # Check the production routing bodies with observers for lookup, wakeup and
 # shutdown. Each C++ delete of the incoming message invokes the
 # ownership observer (ESBMC cannot dispatch its virtual destructor).
@@ -1563,6 +1634,44 @@ event_monitor_lifetime() {
 }
 spawn event_monitor_lifetime LP64 64
 spawn event_monitor_lifetime ILP32 32
+# The retry rule of register_monitor_notifier (CONTRACTS.toml [prim_retry]):
+# the primitive with the real registration, either allocation failing
+# (harness/monitor_notifier_oom.cc). monitor_notifier_oom_inc SRC INC
+# [DELETES]: SRC is src/ or a mutant's copy, DELETES the number of
+# `delete notifier;` it has (each is replaced, 2 in src/).
+monitor_notifier_oom_inc() {
+  local src="$1" inc="$2" deletes="${3:-2}"
+  mkdir -p "$inc" || return 1
+  awk -v deletes="$deletes" '/^bool EventSource::update_resource_monitor\(/ { active=1; reg++ }
+       /^void EventSource::delete_resource_monitor\(/ { active=1; unreg++ }
+       /^ObjectNotifier::ObjectNotifier\(/ { active=1; ctor++ }
+       /^ObjectNotifier::~ObjectNotifier\(/ { active=1; dtor++ }
+       active { root_alloc += sub(/_new ObjectNotifier\(process, monitor\)/, "allocate_root(process, monitor)");
+                msg_alloc += sub(/_new ObjectNotifyMessage\(notifier\)/, "allocate_message(notifier)");
+                release += sub(/delete notifier;/, "destroy_root(notifier);"); print }
+       active && /^}$/ { active=0 }
+       END { if (release != deletes || root_alloc != 1 || msg_alloc != 1 || reg != 1 || unreg != 1 || ctor != 1 || dtor != 1 || active) exit 1 }' \
+       "$src/resource.cc" "$src/heap.cc" > "$inc/monitor_notifier_oom.inc"
+}
+monitor_notifier_oom() {
+  local abi="$1" bits="$2" inc="$ACXX_WORK/monitor-notifier-oom-$2"
+  [[ -n "$filter" && "monitor-notifier-oom/$abi" != *"$filter"* ]] && return 0
+  monitor_notifier_oom_inc "$REPO_ROOT/src" "$inc" || return 1
+  cpp_equivalence monitor-notifier-oom "$abi" "$bits" monitor_notifier_oom "-I$inc" --unwind 3 --memory-leak-check
+}
+spawn monitor_notifier_oom LP64 64
+spawn monitor_notifier_oom ILP32 32
+# Its mutant: the notifier the failed message allocation leaves registered
+# on the process (its deletion dropped).
+monitor_notifier_oom_mutant() {
+  local inc="$ACXX_WORK/monitor-notifier-oom-keeps-$2"
+  rm -rf "$inc"
+  MUTANT_PREPARE="monitor_notifier_oom_inc {SRC} $inc 1" cpp_violation monitor-notifier-oom-keeps "$1" "$2" monitor_notifier_oom resource.cc \
+    "oom_clean: the caller's notifiers and mailbox are unchanged" \
+    $'    if (message == null) {\n      delete notifier;\n      return false;\n    }' $'    if (message == null) {\n      return false;\n    }' \
+    "-I$inc" --unwind 3
+}
+spawn monitor_notifier_oom_mutant LP64 64
 monitor_scavenge() {
   local abi="$1" bits="$2" mode="$3" name="monitor-scavenge-${3,,}" inc="$ACXX_WORK/monitor-scavenge-${3,,}-$2"
   [[ -n "$filter" && "$name/$abi" != *"$filter"* ]] && return 0
@@ -1728,6 +1837,12 @@ spawn cpp_equivalence task-id-exhaustion LP64 64 task_id_exhaustion --unwind 2
 spawn cpp_equivalence task-id-exhaustion ILP32 32 task_id_exhaustion --unwind 2
 spawn cpp_equivalence task-new LP64 64 task_new -DRAW
 spawn cpp_equivalence task-new ILP32 32 task_new -DRAW
+# The retry rule's mutant: the new (null) task installed before the
+# out-of-memory return of its allocation.
+spawn cpp_violation task-new-oom-installs LP64 64 task_new primitive_core.cc \
+  "oom_clean: the caller process is unchanged" \
+  "  if (task == null) FAIL(ALLOCATION_FAILED);" \
+  "  if (task == null) { process->object_heap()->set_task(task); FAIL(ALLOCATION_FAILED); }" -DRAW
 for target in LP64 ILP32; do
   if [ "$TIER" = fast ] && [[ "v2-table-loop/$target" == *"$filter"* ]]; then spawn ./loader/wp.sh "$target"; fi
   if [ "$TIER" = fast ] && [[ "gc-page-scan-wp/$target" == *"$filter"* ]]; then spawn ./heap/page-scan-wp.sh "$target"; fi

@@ -2217,7 +2217,7 @@ classified):
 | Class | Count | Evidence |
 |---|---|---|
 | (a) cannot fail for want of memory | 62 | the primitive's body (or its macro) has no allocation, allocating argument kind (MutableBlob, cstring) or out-of-memory error: checked by contract_check.toit (a tripwire for helpers that allocate; reviewed) |
-| (b) fails for want of memory only before any visible effect | 88 | 86 by tests/ctest/prim-retry-test.cc (below), 79 of them also proved with VeriFast (`oom_clean` or `oom_unchanged`, below; 77 before branch proofs/primitive-leftovers, 63 before wave 12, 37 before wave 10, 30 before wave 9, 25 before wave 8), 7 tested only (9 before branch proofs/primitive-leftovers, 23 before wave 12, 49 before wave 10, 56 before wave 9); 2 reviewed (task_new: a format-1 path needs an interpreter; encode_error: needs a scheduler thread), the arguments in the table |
+| (b) fails for want of memory only before any visible effect | 88 | 86 by tests/ctest/prim-retry-test.cc (below), 79 of them also proved with VeriFast (`oom_clean` or `oom_unchanged`, below; 77 before branch proofs/primitive-leftovers, 63 before wave 12, 37 before wave 10, 30 before wave 9, 25 before wave 8), 4 of them proved by ESBMC jobs of the body (evidence "esbmc", below: process_send, timer.init, timer.create, events.register_monitor_notifier; branch proofs/retry-rules), 3 tested only (the receive primitives; 7 before branch proofs/retry-rules, 9 before branch proofs/primitive-leftovers, 23 before wave 12, 49 before wave 10, 56 before wave 9); task_new and encode_error (not in the ctest: a format-1 path needs an interpreter, encode_error a scheduler thread) proved by ESBMC jobs of the body since branch proofs/retry-rules (reviewed before) |
 | (c) violates it | 0 | |
 
 tests/ctest/prim-retry-test.cc makes every allocation of a call fail in
@@ -2390,6 +2390,50 @@ it writes only the objects it allocates and that remove_disposing_finalizers
 clears only their finalizer bits (they say the heap grows and keeps
 classes). The test covers their failure points (the result array, the
 decoder's allocations).
+
+### The retry obligation by model-checker jobs (branch proofs/retry-rules)
+
+Six primitives whose bodies VeriFast does not render (scheduler, timer,
+event-source and interpreter calls) had ESBMC jobs of their bodies that
+checked the failure paths' results and call sequences, not the retry rule
+as such. Their harnesses now state it (`harness/oom_clean.h`): on an
+out-of-memory result (`cxxv::is_oom_result`: FAIL(MALLOC_FAILED),
+FAIL(ALLOCATION_FAILED), FAIL(CROSS_PROCESS_GC)) the properties
+`CXXV_OOM_CLEAN` (messages starting "oom_clean: ") check that the caller
+process and every object the primitive reaches are word for word as a
+snapshot taken before the call (`cxxv::Snapshot`, unrolled at compile
+time, no loop), and that nothing was registered, published, sent or kept.
+Evidence "esbmc" in CONTRACTS.toml names the harness, the jobs and a
+mutant; contract_check.toit checks that the harness calls the primitive
+and states an oom_clean property, that run.sh runs each job at LP64 and
+ILP32 (directly or through a function it spawns at both widths) and not
+as a known no-verdict job, and that the mutant (a `cpp_violation`)
+expects an oom_clean property.
+
+| Primitive | Job | Statement on an out-of-memory result | Stubbed callees (their backing) | Mutant (violates) |
+|---|---|---|---|---|
+| process_send | process-send-body | no message published (the encoder's take_buffer, which neuters the transferred byte arrays, not called) or delivered; the message buffer released by the encoder's own destructor (in the class: run.sh `process_send_model`, CXX-VERIFICATION-PILOT.md T4); the sender process and its group unchanged; the argument slots | encode_any (VeriFast: MessageEncoder_encode keeps `[f]heap(objs, H)`), the scheduler's send_message_from and boot_process_id (not reached / read only) | process-send-oom-publishes: take_buffer before the MALLOC_FAILED of the SystemMessage allocation |
+| timer.init | timer-init | no group registered; the caller process and the timer source unchanged | the proxy allocation (the allocator's contract), may_add_permanent_resource_group (read only, by review) | timer-init-oom-gives-back: a remove_timer() on the failed group allocation (a slot it never took) |
+| timer.create | timer-create | no timer registered; the caller process (its timer count: the slot taken before the timer's allocation given back), the group and the argument proxy unchanged; the argument slot | the proxy allocation (allocator), register_resource (not reached) | timer-create-oom-keeps-slot: the remove_timer() dropped |
+| events.register_monitor_notifier | monitor-notifier-oom (new, harness/monitor_notifier_oom.cc) | with the real update_resource_monitor and ObjectNotifier constructor and destructor, either allocation failing: the resource has no notifier (its state and group kept); the caller's notifier list (its anchor) and mailbox, a notifier it already had, the group's fields, the event source's mutex and the argument proxies unchanged (the registration reaches the process only through the list and the mailbox); nothing sent; no leak (`--memory-leak-check`) | the mutex (Locker), send_notify_message (not reached) | monitor-notifier-oom-keeps: the `delete notifier` of the failed message allocation dropped |
+| task_new | task-new | the caller process (its task, the core's epoch), the running task and the code unchanged; no interpreter call; the argument slot | allocate_task (the allocator's contract; allocate-task, task-retry-fields) | task-new-oom-installs: the (null) task installed before the ALLOCATION_FAILED return |
+| encode_error | encode-error-body | the caller process, the current task and its stack unchanged; the native buffer released; the argument slots | the trace encoder (read-only on the heap by review only: "What is not done"), store_stack/load_stack (nothing for format 2, the untrusted programs' format), allocate_byte_array (allocator) | encode-error-oom-switches: a task switch (the epoch advanced) before the ALLOCATION_FAILED return |
+
+The statement is the out-of-memory case only (VeriFast's `oom_clean` is
+stated for every error): process_send hands the message over before its
+last errors (PERMISSION_DENIED, QUOTA_EXCEEDED after delivery), which are
+not retried. The snapshots cover defined objects: ESBMC 8.6 reads the words
+of a placement-constructed Process, of an extern Process written and
+restored, and of an `extern SchedulerThread` inconsistently, and a snapshot
+of an extern object of arbitrary contents costs it gigabytes
+(CXX-VERIFICATION-PILOT.md T5). So the callers of timer-init, timer-create,
+task-new and encode-error-body are Process objects of static storage (the
+fields the harness does not set are zero; the primitives read only those
+it sets), monitor-notifier-oom compares the sub-objects of its extern
+Process the registration can reach (the notifier list's anchor, the
+mailbox), and no job snapshots the scheduler thread (task_new and
+encode_error reach it only through the interpreter stubs, which change
+nothing: task-new checks that none is called).
 
 ### The message format (branch ipc/prove-assumptions)
 

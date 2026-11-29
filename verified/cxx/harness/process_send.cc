@@ -1,12 +1,26 @@
 // Copyright (C) 2026 Toit contributors.
 
 #include "prelude.h"
+// What the encoder's destructor frees (run.sh process_send_model).
+void cxxv_release_buffer(void* data);
 #define private public
 #include "process.cc"
 #include "process_group.cc"
 #include "primitive_policy.cc"
 #include "primitive.cc"
 #undef private
+#include "oom_clean.h"
+
+// The retry rule (oom_clean.h, CONTRACTS.toml [prim_retry]): an
+// out-of-memory result (the message buffer's or the SystemMessage's
+// allocation failed) leaves the state as it was: no message published (the
+// encoder's take_buffer, which neuters the transferred byte arrays and
+// clears their finalizers, not called) or delivered, the buffer the call
+// obtained released again, the sender process and its group unchanged,
+// the argument slots preserved. The encoding passes keep the heap
+// unchanged by the VeriFast proof of the encoder (MessageEncoder_encode:
+// `[f]heap(objs, H)` in and out, encoder/message_encoder.render), which is
+// why encode_any is stubbed here.
 
 using namespace toit;
 extern VM vm;
@@ -36,7 +50,15 @@ int Scheduler::boot_process_id() {
 }
 
 #include "process_send_constructors.inc"
-MessageEncoder::~MessageEncoder() {}
+// The encoder's own destructor (src/messaging.cc's body, in the class: see
+// run.sh process_send_model) frees the copied blocks (none in this model)
+// and the message buffer it still owns.
+static unsigned releases;
+void cxxv_release_buffer(void* data) {
+  if (data == nullptr) return;
+  CXXV_ASSERT(data == buffer_identity && allocations == 1 && releases == 0, "release only the obtained buffer, once");
+  ++releases;
+}
 
 bool MessageEncoder::encode_any(Object* object) {
   CXXV_ASSERT(admitted && object == payload && process_ == sender && format_ == MESSAGE_FORMAT_IPC,
@@ -178,7 +200,15 @@ int main() {
   write_error_value = reinterpret_cast<Object*>(nondet_ulong() | Error::ERROR_TAG);
   payload = reinterpret_cast<Object*>(nondet_ulong());
   Object* args[] = {payload, type.object, target.object};
+  cxxv::Snapshot<sizeof(Process)> sender_before(sender);
+  cxxv::Snapshot<sizeof(ProcessGroup)> group_before(group);
   Object* result = primitive_process_send(sender, args + 2);
+  if (cxxv::is_oom_result(result)) {
+    CXXV_OOM_CLEAN(publications == 0 && deliveries == 0, "no message published or delivered, no byte array neutered");
+    CXXV_OOM_CLEAN(releases == static_cast<unsigned>(allocations == 1 && buffer_ok), "the obtained message buffer is released");
+    CXXV_OOM_CLEAN(sender_before.same() && group_before.same(), "the sender process and its group are unchanged");
+    CXXV_OOM_CLEAN(args[0] == payload && args[1] == type.object && args[2] == target.object, "the argument slots are unchanged");
+  }
   CXXV_ASSERT(args[0] == payload && args[1] == type.object && args[2] == target.object, "preserve all caller argument slots");
   bool over = size_ok ? exceeds_quota : size_hit_quota;
   bool size_error = !size_ok || total > MESSAGING_ENCODING_MAX_SIZE;
