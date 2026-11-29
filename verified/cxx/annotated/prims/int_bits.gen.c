@@ -220,7 +220,7 @@ int64 asr_int64(int64 x, int64 n)
 Object *primitive_smi_and(Process *process, Object **__args);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 
@@ -228,7 +228,7 @@ Object *primitive_smi_and(Process *process, Object **__args);
 Object *primitive_smi_or(Process *process, Object **__args);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 
@@ -236,7 +236,7 @@ Object *primitive_smi_or(Process *process, Object **__args);
 Object *primitive_smi_xor(Process *process, Object **__args);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 
@@ -244,7 +244,7 @@ Object *primitive_smi_xor(Process *process, Object **__args);
 Object *primitive_large_integer_and(Process *process, Object **__args);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 
@@ -252,7 +252,7 @@ Object *primitive_large_integer_and(Process *process, Object **__args);
 Object *primitive_large_integer_or(Process *process, Object **__args);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 
@@ -260,7 +260,7 @@ Object *primitive_large_integer_or(Process *process, Object **__args);
 Object *primitive_large_integer_xor(Process *process, Object **__args);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 
@@ -268,7 +268,7 @@ Object *primitive_large_integer_xor(Process *process, Object **__args);
 Object *primitive_large_integer_shift_right(Process *process, Object **__args);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 
@@ -286,7 +286,7 @@ int64 Utils_wrapping_add(int64 x, int64 y);
 Object *primitive_smi_add(Process *process, Object **__args);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 
@@ -294,7 +294,7 @@ Object *primitive_smi_add(Process *process, Object **__args);
 Object *primitive_smi_subtract(Process *process, Object **__args);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 
@@ -302,7 +302,7 @@ Object *primitive_smi_subtract(Process *process, Object **__args);
 Object *primitive_smi_and(Process *process, Object **__args)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 {
@@ -332,7 +332,7 @@ Object *primitive_smi_and(Process *process, Object **__args)
 Object *primitive_smi_or(Process *process, Object **__args)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 {
@@ -362,7 +362,7 @@ Object *primitive_smi_or(Process *process, Object **__args)
 Object *primitive_smi_xor(Process *process, Object **__args)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 {
@@ -392,7 +392,7 @@ Object *primitive_smi_xor(Process *process, Object **__args)
 Object *primitive_large_integer_and(Process *process, Object **__args)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 {
@@ -425,7 +425,7 @@ Object *primitive_large_integer_and(Process *process, Object **__args)
 Object *primitive_large_integer_or(Process *process, Object **__args)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 {
@@ -458,7 +458,7 @@ Object *primitive_large_integer_or(Process *process, Object **__args)
 Object *primitive_large_integer_xor(Process *process, Object **__args)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 {
@@ -491,7 +491,7 @@ Object *primitive_large_integer_xor(Process *process, Object **__args)
 Object *primitive_large_integer_shift_right(Process *process, Object **__args)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 {
@@ -546,7 +546,7 @@ int64 Utils_wrapping_add(int64 x, int64 y)
 Object *primitive_smi_add(Process *process, Object **__args)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 {
@@ -581,7 +581,7 @@ Object *primitive_smi_add(Process *process, Object **__args)
 Object *primitive_smi_subtract(Process *process, Object **__args)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             int_result(objs, H, objs2, H2, result) == true; @*/
 {

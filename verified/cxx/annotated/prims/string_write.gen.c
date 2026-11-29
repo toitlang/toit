@@ -77,7 +77,7 @@ Object *primitive_string_write_to_byte_array(Process *process, Object **__args);
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& pointer(__args - 2, ?a2) &*&
              pointer(__args - 3, ?a3) &*& pointer(__args - 4, ?a4) &*&
              good(objs, a0) == true &*& good(objs, a1) == true; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_unchanged(prog, objs, H, objs2, H2, result) == true &*&
             pointer(__args, a0) &*& pointer(__args - 1, a1) &*& pointer(__args - 2, a2) &*&
             pointer(__args - 3, a3) &*& pointer(__args - 4, a4); @*/
@@ -113,7 +113,7 @@ Object *primitive_string_write_to_byte_array(Process *process, Object **__args)
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& pointer(__args - 2, ?a2) &*&
              pointer(__args - 3, ?a3) &*& pointer(__args - 4, ?a4) &*&
              good(objs, a0) == true &*& good(objs, a1) == true; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_unchanged(prog, objs, H, objs2, H2, result) == true &*&
             pointer(__args, a0) &*& pointer(__args - 1, a1) &*& pointer(__args - 2, a2) &*&
             pointer(__args - 3, a3) &*& pointer(__args - 4, a4); @*/

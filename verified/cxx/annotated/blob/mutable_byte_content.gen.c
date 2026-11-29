@@ -24,7 +24,7 @@ bool Object_mutable_byte_content__Processp_uint8pp_wordp_Errorpp_int(Object *sel
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& good(objs, self) == true &*&
              pointer_((void **)content, ?oc0) &*& intptr_(length, ?ol0) &*& pointer_((void **)error, _) &*&
              0 <= depth &*& depth <= Object_MAX_BYTE_CONTENT_DEPTH; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& ro_kept(process, objs, H, H2) == true &*&
             pointer((void **)error, ?err) &*& (uword)err % 4 == 3 &*&
             (!oom_error(prog, err) || (!result && objs2 == objs && H2 == H && !has_tag(H, self, BYTE_ARRAY_TAG))) &*&
             result ? *content |-> ?a &*& *length |-> ?l &*& [_]mutable_result(objs2, H2, process, a, l, _) :
@@ -109,10 +109,13 @@ bool Object_mutable_byte_content__Processp_uint8pp_wordp_Errorpp_int(Object *sel
     //@ assert heap(objs2, ?H4);
     //@ grows_trans(objs, H, objs2, H2, objs2, H3);
     //@ grows_trans(objs, H, objs2, H3, objs2, H4);
+    //@ ro_kept_write(process, objs, H, H2, H3, instance);
+    //@ ro_kept_write(process, objs, H, H3, H4, instance);
     {
       bool result0 = Object_mutable_byte_content__Processp_uint8pp_wordp_Errorpp(new_backing, process, content, length, error);
       //@ assert heap(?objs5, ?H5);
       //@ grows_trans(objs, H, objs2, H4, objs5, H5);
+      //@ ro_kept_trans(process, objs, H, objs2, H4, H5);
       return result0;
     }
   } else if (HeapObject_class_id(instance) == Program_byte_array_slice_class_id(program)) {
@@ -154,7 +157,7 @@ bool Object_mutable_byte_content__Processp_uint8pp_wordp_Errorpp_int(Object *sel
 bool Object_mutable_byte_content__Processp_uint8pp_wordp_Errorpp(Object *self, Process *process, uint8 **content, word *length, Error **error)
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& good(objs, self) == true &*&
              pointer_((void **)content, ?oc0) &*& intptr_(length, ?ol0) &*& pointer_((void **)error, _); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& ro_kept(process, objs, H, H2) == true &*&
             pointer((void **)error, ?err) &*& (uword)err % 4 == 3 &*&
             (!oom_error(prog, err) || (!result && objs2 == objs && H2 == H && !has_tag(H, self, BYTE_ARRAY_TAG))) &*&
             result ? *content |-> ?a &*& *length |-> ?l &*& [_]mutable_result(objs2, H2, process, a, l, _) :
@@ -167,7 +170,7 @@ bool Object_mutable_byte_content__Processp_uint8pp_wordp_Errorpp(Object *self, P
 bool Object_mutable_byte_content__Processp_MutableBlobp_Errorpp(Object *self, Process *process, MutableBlob *blob, Error **error)
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& good(objs, self) == true &*&
              blob->address_ |-> _ &*& blob->length_ |-> _ &*& pointer_((void **)error, _); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& ro_kept(process, objs, H, H2) == true &*&
             pointer((void **)error, ?err) &*& (uword)err % 4 == 3 &*& blob->address_ |-> ?a &*& blob->length_ |-> ?l &*&
             (!oom_error(prog, err) || (!result && objs2 == objs && H2 == H && !has_tag(H, self, BYTE_ARRAY_TAG))) &*&
             result ? [_]mutable_result(objs2, H2, process, a, l, _) : true; @*/
