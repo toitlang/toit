@@ -22,7 +22,8 @@
 #   proof must fail with REGEX for that target only and verify for the
 #   other (a check that is dead on one width). PATTERN `RENDER:REGEX`: the
 #   rendering must fail with REGEX (a rule's check, e.g. the closure
-#   rules').
+#   rules'). With MUTANT_DEVICE=1 in the environment the 32-bit verdict
+#   is also required of the device configuration's copy (device-model.sh).
 # Prints one line `ok` / `FAIL` like run.sh; exit status 0 when the proof
 # failed with PATTERN on both LP64 and ILP32 (or as a target prefix says).
 
@@ -165,13 +166,24 @@ if [[ "$pattern" =~ ^(LP64|ILP32):(.*)$ ]]; then
   only="${BASH_REMATCH[1]}"
   pattern="${BASH_REMATCH[2]}"
 fi
-for target in LP64 ILP32; do
+# MUTANT_DEVICE=1 (run.sh's device_mutant): also the 32-bit rendering in the
+# device configuration (device-model.sh: the devices' constants and C
+# library types), with the 32-bit verdict.
+targets="LP64 ILP32"
+# A `@device` sidecar's rendering is of a 32-bit firmware configuration.
+grep -q '^@device ' "$M/annotated/$sidecar" && targets="ILP32"
+if [ "${MUTANT_DEVICE:-0}" = 1 ]; then
+  "$ANNOTATED_DIR/device-model.sh" "$M/gen32" "$M/gen32-device" || exit 1
+  targets="$targets ILP32-device"
+fi
+for target in $targets; do
   expect="$pattern"
-  [ -n "$only" ] && [ "$target" != "$only" ] && expect=PASS
+  [ -n "$only" ] && [ "${target%-device}" != "$only" ] && expect=PASS
   dir="$M/annotated"
   [ "$target" = ILP32 ] && dir="$M/gen32"
+  [ "$target" = ILP32-device ] && dir="$M/gen32-device"
   # shellcheck disable=SC2086
-  out=$(cd "$dir" && "$VERIFAST" -c -target "$target" -fno-strict-aliasing -assume_left_to_right_evaluation $vfopts "$gen" 2>&1)
+  out=$(cd "$dir" && "$VERIFAST" -c -target "${target%-device}" -fno-strict-aliasing -assume_left_to_right_evaluation $vfopts "$gen" 2>&1)
   vstatus=$?
   first=$(echo "$out" | grep -m1 -E "error|errors found" || true)
   if [ "$expect" = PASS ] && [ $vstatus -eq 0 ]; then

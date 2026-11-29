@@ -24,16 +24,6 @@ device = "<the device unit has no line of it>"
 reason = "#ifdef TOIT_FREERTOS (src/interpreter_v2.cc:271): the device compiles the empty definition before this one; this is the host's TOIT_V2_VALIDATE debugging aid (getenv). Its lines are absent from the device unit. The device's v2_validate has an empty body: it reads and writes nothing, so it is not rendered, and has nothing to prove."
 
 [[difference]]
-sidecar = "prims/local_epoch.render"
-function = "toit::primitive_seconds_since_epoch_local"
-target = "esp32"
-source = "src/primitive_core.cc:1348-1385"
-digest = "3af1ad51602c7fbf"
-host = "decomposed . tm_wday = - 1:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && decomposed . tm_wday == - 1:i32"
-device = "( * __errno ( ) ) = 0:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && ( * __errno ( ) ) != 0:i32"
-reason = "#ifdef TOIT_LINUX: the host detects a failed mktime by the tm_wday sentinel; the device (newlib) clears errno and tests it after mktime. The device branch is not rendered or proved: proved for the host configuration only."
-
-[[difference]]
 sidecar = "prims/platform.render"
 function = "toit::OS::get_platform"
 target = "esp32"
@@ -41,7 +31,7 @@ source = "src/os_linux.cc:57-59"
 digest = "e1efef4e6e0ac642"
 host = ""
 device = "<the device unit has no line of it>"
-reason = "Host OS layer: the firmware does not compile src/os_linux.cc (its lines are absent from the device unit); the device's OS::get_platform is in src/os_esp32.cc and is not rendered: proved for the host configuration only."
+reason = "Host OS layer: the firmware does not compile src/os_linux.cc (its lines are absent from the device unit); the device's OS::get_platform is in src/os_esp32.cc and is rendered from the esp32 firmware configuration and proved in prims/platform_esp32.render (with the primitives platform and architecture: run.sh platform-names-esp32)."
 
 [[difference]]
 sidecar = "prims/platform.render"
@@ -51,7 +41,7 @@ source = "src/os_posix.cc:318-332"
 digest = "6a95b0aee07c81d7"
 host = ""
 device = "<the device unit has no line of it>"
-reason = "Host OS layer: the firmware does not compile src/os_posix.cc (its lines are absent from the device unit); the device's OS::get_architecture is in src/os_esp32.cc and is not rendered: proved for the host configuration only."
+reason = "Host OS layer: the firmware does not compile src/os_posix.cc (its lines are absent from the device unit); the device's OS::get_architecture is in src/os_esp32.cc and is rendered from the esp32 firmware configuration and proved in prims/platform_esp32.render (with the primitives platform and architecture: run.sh platform-names-esp32)."
 
 [[difference]]
 sidecar = "prims/shortest_decimal.render"
@@ -74,16 +64,6 @@ device = "<the device unit has no line of it>"
 reason = "#ifdef TOIT_FREERTOS (src/interpreter_v2.cc:271): the device compiles the empty definition before this one; this is the host's TOIT_V2_VALIDATE debugging aid (getenv). Its lines are absent from the device unit. The device's v2_validate has an empty body: it reads and writes nothing, so it is not rendered, and has nothing to prove."
 
 [[difference]]
-sidecar = "prims/local_epoch.render"
-function = "toit::primitive_seconds_since_epoch_local"
-target = "esp32c6"
-source = "src/primitive_core.cc:1348-1385"
-digest = "3af1ad51602c7fbf"
-host = "decomposed . tm_wday = - 1:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && decomposed . tm_wday == - 1:i32"
-device = "( * __errno ( ) ) = 0:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && ( * __errno ( ) ) != 0:i32"
-reason = "#ifdef TOIT_LINUX: the host detects a failed mktime by the tm_wday sentinel; the device (newlib) clears errno and tests it after mktime. The device branch is not rendered or proved: proved for the host configuration only."
-
-[[difference]]
 sidecar = "prims/platform.render"
 function = "toit::OS::get_platform"
 target = "esp32c6"
@@ -91,7 +71,7 @@ source = "src/os_linux.cc:57-59"
 digest = "e1efef4e6e0ac642"
 host = ""
 device = "<the device unit has no line of it>"
-reason = "Host OS layer: the firmware does not compile src/os_linux.cc (its lines are absent from the device unit); the device's OS::get_platform is in src/os_esp32.cc and is not rendered: proved for the host configuration only."
+reason = "Host OS layer: the firmware does not compile src/os_linux.cc (its lines are absent from the device unit); the device's OS::get_platform is in src/os_esp32.cc and is rendered from the esp32c6 firmware configuration and proved in prims/platform_esp32c6.render (with the primitives platform and architecture: run.sh platform-names-esp32c6)."
 
 [[difference]]
 sidecar = "prims/platform.render"
@@ -101,7 +81,7 @@ source = "src/os_posix.cc:318-332"
 digest = "6a95b0aee07c81d7"
 host = ""
 device = "<the device unit has no line of it>"
-reason = "Host OS layer: the firmware does not compile src/os_posix.cc (its lines are absent from the device unit); the device's OS::get_architecture is in src/os_esp32.cc and is not rendered: proved for the host configuration only."
+reason = "Host OS layer: the firmware does not compile src/os_posix.cc (its lines are absent from the device unit); the device's OS::get_architecture is in src/os_esp32.cc and is rendered from the esp32c6 firmware configuration and proved in prims/platform_esp32c6.render (with the primitives platform and architecture: run.sh platform-names-esp32c6)."
 
 [[difference]]
 sidecar = "prims/shortest_decimal.render"
@@ -124,16 +104,6 @@ device = "<the device unit has no line of it>"
 reason = "#ifdef TOIT_FREERTOS (src/interpreter_v2.cc:271): the device compiles the empty definition before this one; this is the host's TOIT_V2_VALIDATE debugging aid (getenv). Its lines are absent from the device unit. The device's v2_validate has an empty body: it reads and writes nothing, so it is not rendered, and has nothing to prove."
 
 [[difference]]
-sidecar = "prims/local_epoch.render"
-function = "toit::primitive_seconds_since_epoch_local"
-target = "esp32s3"
-source = "src/primitive_core.cc:1348-1385"
-digest = "3af1ad51602c7fbf"
-host = "decomposed . tm_wday = - 1:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && decomposed . tm_wday == - 1:i32"
-device = "( * __errno ( ) ) = 0:i32 ; int64 result = mktime ( & decomposed ) ; bool failed = result == - 1:i32 && ( * __errno ( ) ) != 0:i32"
-reason = "#ifdef TOIT_LINUX: the host detects a failed mktime by the tm_wday sentinel; the device (newlib) clears errno and tests it after mktime. The device branch is not rendered or proved: proved for the host configuration only."
-
-[[difference]]
 sidecar = "prims/platform.render"
 function = "toit::OS::get_platform"
 target = "esp32s3"
@@ -141,7 +111,7 @@ source = "src/os_linux.cc:57-59"
 digest = "e1efef4e6e0ac642"
 host = ""
 device = "<the device unit has no line of it>"
-reason = "Host OS layer: the firmware does not compile src/os_linux.cc (its lines are absent from the device unit); the device's OS::get_platform is in src/os_esp32.cc and is not rendered: proved for the host configuration only."
+reason = "Host OS layer: the firmware does not compile src/os_linux.cc (its lines are absent from the device unit); the device's OS::get_platform is in src/os_esp32.cc and is rendered from the esp32s3 firmware configuration and proved in prims/platform_esp32s3.render (with the primitives platform and architecture: run.sh platform-names-esp32s3)."
 
 [[difference]]
 sidecar = "prims/platform.render"
@@ -151,7 +121,7 @@ source = "src/os_posix.cc:318-332"
 digest = "6a95b0aee07c81d7"
 host = ""
 device = "<the device unit has no line of it>"
-reason = "Host OS layer: the firmware does not compile src/os_posix.cc (its lines are absent from the device unit); the device's OS::get_architecture is in src/os_esp32.cc and is not rendered: proved for the host configuration only."
+reason = "Host OS layer: the firmware does not compile src/os_posix.cc (its lines are absent from the device unit); the device's OS::get_architecture is in src/os_esp32.cc and is rendered from the esp32s3 firmware configuration and proved in prims/platform_esp32s3.render (with the primitives platform and architecture: run.sh platform-names-esp32s3)."
 
 [[difference]]
 sidecar = "prims/shortest_decimal.render"
@@ -589,7 +559,7 @@ reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the de
 target = "esp32"
 file = "prims/local_time.abi.cc"
 check = "time_t matches the proof model"
-reason = "time_t is long (32 bits) on i686 glibc, 64 bits (long long) on the devices' newlib. The local-time proofs (prims/time_info.render os_localtime, prims/local_epoch.render primitive_seconds_since_epoch_local) model a 32-bit time_t: on the device the narrowing test of os_localtime is never taken and mktime returns 64 bits. Proved for the host configuration only."
+reason = "time_t is long (32 bits) on i686 glibc, 64 bits (long long) on the devices' newlib. The local-time proofs (prims/time_info.render os_localtime, prims/local_epoch.render primitive_seconds_since_epoch_local) model the host's time_t (prims/local_time.h). Proved with the devices' type too: run.sh device_entries verifies both renderings for 32-bit words with a 64-bit time_t (device-constants.txt `type time_t`, device-model.sh; local-epoch/ILP32-device, time-info/ILP32-device; the narrowing test of os_localtime is dead there), and device-check.sh checks that type against each device."
 
 [[constant]]
 target = "esp32c6"
@@ -625,7 +595,7 @@ reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the de
 target = "esp32c6"
 file = "prims/local_time.abi.cc"
 check = "time_t matches the proof model"
-reason = "time_t is long (32 bits) on i686 glibc, 64 bits (long long) on the devices' newlib. The local-time proofs (prims/time_info.render os_localtime, prims/local_epoch.render primitive_seconds_since_epoch_local) model a 32-bit time_t: on the device the narrowing test of os_localtime is never taken and mktime returns 64 bits. Proved for the host configuration only."
+reason = "time_t is long (32 bits) on i686 glibc, 64 bits (long long) on the devices' newlib. The local-time proofs (prims/time_info.render os_localtime, prims/local_epoch.render primitive_seconds_since_epoch_local) model the host's time_t (prims/local_time.h). Proved with the devices' type too: run.sh device_entries verifies both renderings for 32-bit words with a 64-bit time_t (device-constants.txt `type time_t`, device-model.sh; local-epoch/ILP32-device, time-info/ILP32-device; the narrowing test of os_localtime is dead there), and device-check.sh checks that type against each device."
 
 [[constant]]
 target = "esp32s3"
@@ -661,4 +631,4 @@ reason = "The page size: 32 KB on the hosts (both verified ABIs), 4 KB on the de
 target = "esp32s3"
 file = "prims/local_time.abi.cc"
 check = "time_t matches the proof model"
-reason = "time_t is long (32 bits) on i686 glibc, 64 bits (long long) on the devices' newlib. The local-time proofs (prims/time_info.render os_localtime, prims/local_epoch.render primitive_seconds_since_epoch_local) model a 32-bit time_t: on the device the narrowing test of os_localtime is never taken and mktime returns 64 bits. Proved for the host configuration only."
+reason = "time_t is long (32 bits) on i686 glibc, 64 bits (long long) on the devices' newlib. The local-time proofs (prims/time_info.render os_localtime, prims/local_epoch.render primitive_seconds_since_epoch_local) model the host's time_t (prims/local_time.h). Proved with the devices' type too: run.sh device_entries verifies both renderings for 32-bit words with a 64-bit time_t (device-constants.txt `type time_t`, device-model.sh; local-epoch/ILP32-device, time-info/ILP32-device; the narrowing test of os_localtime is dead there), and device-check.sh checks that type against each device."

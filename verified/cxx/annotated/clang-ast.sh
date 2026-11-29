@@ -6,17 +6,21 @@
 # flags of src/CMakeLists.txt that change what the code means: the
 # language standard and the defines; the include paths of the build).
 #
-# Usage: clang-ast.sh [--target TRIPLE] [--repo DIR] FILE FILTER OUT
+# Usage: clang-ast.sh [--target TRIPLE | --device TARGET] [--repo DIR] FILE FILTER OUT
 #   FILE is relative to the repository root. Without --target, the host.
+#   --device: the firmware configuration TARGET as env.sh's device_cxx_flags
+#   gives it (a `@device` sidecar's renderings).
 # The cxx_render.toit translator calls this; it can also be run by hand.
 
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
 TARGET=()
+DEVICE=""
 while [ $# -gt 3 ]; do
   case "$1" in
     --target) TARGET=(--target="$2"); shift 2 ;;
+    --device) DEVICE="$2"; shift 2 ;;
     # Another source tree (a mutant: mutant.sh).
     --repo) REPO_ROOT="$(cd "$2" && pwd)"; shift 2 ;;
     *) echo "clang-ast.sh: unknown option $1" >&2; exit 2 ;;
@@ -28,7 +32,12 @@ out="$3"
 CLANG="${CLANGXX:-clang++}"
 
 cd "$REPO_ROOT"
-vm_cxx_flags "$REPO_ROOT"
+if [ -n "$DEVICE" ]; then
+  device_cxx_flags "$REPO_ROOT" "$DEVICE" "$file" || exit 1
+  VM_CXX_FLAGS=("${DEVICE_CXX_FLAGS[@]}")
+else
+  vm_cxx_flags "$REPO_ROOT"
+fi
 "$CLANG" "${TARGET[@]}" -fsyntax-only "${VM_CXX_FLAGS[@]}" \
   -Xclang -ast-dump=json -Xclang "-ast-dump-filter=$filter" \
   "$file" > "$out"

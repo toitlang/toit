@@ -6,7 +6,8 @@
 // equivalent_year, local_fields, with the ARGS expansion (an int64 and a
 // bool argument).
 //
-// Proved, for every int64 timestamp, on both widths: no signed overflow
+// Proved, for every int64 timestamp, on both widths (and on 32-bit words
+// with the devices' 64-bit time_t: run.sh device_entries): no signed overflow
 // and no lossy conversion anywhere in the calendar arithmetic (red-team
 // round 4: utc_fields computed the seconds of the day as `timestamp - days
 // * SECONDS_PER_DAY`, which overflows near INT64_MIN), every field stored
@@ -132,10 +133,11 @@ predicate fields_(TimeFields *f;) =
   f->second |-> _ &*& f->weekday |-> _ &*& f->yearday |-> _ &*& f->is_dst |-> _;
 @*/
 
-// The C library: null, or the fields of the time in their ranges.
+// The C library: null, or the fields of the time in their ranges. (A
+// time_t of either width: the devices' is 64 bits, local_time.h.)
 struct tm *localtime_r(time_t *timer, struct tm *buf);
-//@ requires [?f]long_integer(timer, ?t) &*& tm_fields(buf);
-//@ ensures [f]long_integer(timer, t) &*& result == 0 ? tm_fields(buf) : result == buf &*& tm_ok(buf, _);
+//@ requires [?f]*timer |-> ?t &*& tm_fields(buf);
+//@ ensures [f]*timer |-> t &*& result == 0 ? tm_fields(buf) : result == buf &*& tm_ok(buf, _);
 
 // The implicit default constructors of TimeFields and struct tm (structs
 // of scalars: they initialize nothing).

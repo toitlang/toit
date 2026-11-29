@@ -777,17 +777,25 @@ PRIMITIVE(smi_subtract) {
   return Primitive::integer(Utils::wrapping_sub(receiver, other), process);
 }
 
+// The product of `receiver` and the smi `arg` as a smi in *product, if the
+// product is one.
+static bool smi_product(word receiver, Object* arg, Smi** product) {
+  // The tagged smi is `other << 1`, so the product is the tagged result.
+  // Using it avoids shifting a negative value.
+  word tagged_other = reinterpret_cast<word>(arg);
+  word result;
+  if (__builtin_mul_overflow(receiver, tagged_other, &result)) return false;
+  *product = reinterpret_cast<Smi*>(result);
+  ASSERT(*product == Smi::from(result >> 1));
+  return true;
+}
+
 PRIMITIVE(smi_multiply) {
   ARGS(word, receiver, Object, arg);
   if (is_smi(arg)) {
-    // The tagged smi is `other << 1`, so the product is the tagged result.
-    // Using it avoids shifting a negative value.
-    word tagged_other = reinterpret_cast<word>(arg);
-    word result;
-    if (__builtin_mul_overflow(receiver, tagged_other, &result)) goto overflow;
-    Smi* r = reinterpret_cast<Smi*>(result);
-    ASSERT(r == Smi::from(result >> 1));
-    return r;
+    Smi* r;
+    if (smi_product(receiver, arg, &r)) return r;
+    goto overflow;
   }
   if (!is_large_integer(arg)) FAIL(WRONG_OBJECT_TYPE);
   overflow:
@@ -1369,9 +1377,11 @@ PRIMITIVE(seconds_since_epoch_local) {
   } else {
     FAIL(WRONG_OBJECT_TYPE);
   }
-#ifdef TOIT_LINUX
+#if defined(TOIT_LINUX) || defined(TOIT_ESP32)
   // A successful mktime can set errno while reading the timezone. It sets
-  // the weekday even when the timestamp itself is -1.
+  // the weekday even when the timestamp itself is -1. A failed one leaves
+  // the weekday as it was: glibc, and ESP-IDF's newlib, which fails for a
+  // year outside [-10000, 10000] (after 1900) without setting errno.
   decomposed.tm_wday = -1;
   int64 result = mktime(&decomposed);
   bool failed = result == -1 && decomposed.tm_wday == -1;
@@ -1832,14 +1842,23 @@ PRIMITIVE(float_is_finite) {
   return BOOL(isfinite(receiver));
 }
 
+// The integer `value` truncates to in *out, if it has one in int64's range
+// (C++'s conversion is undefined otherwise; NaN has none).
+static bool double_to_int64(double value, int64* out) {
+  if (!(value >= (double) INT64_MIN && value < (double) INT64_MAX)) return false;
+  *out = (int64) value;
+  return true;
+}
+
 PRIMITIVE(number_to_integer) {
   ARGS(Object, receiver);
   if (is_smi(receiver) || is_large_integer(receiver)) return receiver;
   if (is_double(receiver)) {
     double value = Double::cast(receiver)->value();
     if (isnan(value)) FAIL(INVALID_ARGUMENT);
-    if (value < (double) INT64_MIN || value >= (double) INT64_MAX) FAIL(OUT_OF_RANGE);
-    return Primitive::integer((int64) value, process);
+    int64 truncated;
+    if (!double_to_int64(value, &truncated)) FAIL(OUT_OF_RANGE);
+    return Primitive::integer(truncated, process);
   }
   FAIL(WRONG_OBJECT_TYPE);
 }

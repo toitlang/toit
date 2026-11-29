@@ -33,6 +33,13 @@ The definition is located in its source file by the sidecar's copy of it
   of both token sequences. The check fails on an unlisted difference and on
   a listed one that is gone or has another digest.
 
+A sidecar with `@device TARGET` is rendered from the AST of that firmware
+  configuration (clang-ast.sh --device: Clang with the firmware's defines,
+  include paths and GCC macros), not the host's: its functions are
+  compared on TARGET only, Clang's preprocessed tokens in that
+  configuration (DIR/clang-TARGET) against the device GCC's, so that what
+  was rendered is what the firmware compiles.
+
 What this does not compare: the meaning of the same tokens under another
   ABI (type widths, alignment, char signedness: device_render_check.sh
   compares the ABI facts separately), and the declarations around the
@@ -139,9 +146,10 @@ class Rendered:
   qname/string
   tu/string
   copy/List         // The copy's tokens (strings), annotations dropped.
+  device/string?    // `@device TARGET`: rendered from that configuration's AST.
   first/int := 0    // The definition's lines in $path.
   last/int := 0
-  constructor .sidecar .line .path .qname .tu .copy:
+  constructor .sidecar .line .path .qname .tu .copy .device:
   key -> string: return "$sidecar|$qname|$line"
 
 /** The `@render` sections of the sidecars listed in $list (paths relative to $dir). */
@@ -152,6 +160,9 @@ read-sidecars dir/string list/string -> List:
     if name != "": sidecars.add name
   sidecars.do: | rel/string |
     lines := (file.read-contents "$dir/$rel").to-string.split "\n"
+    device/string? := null
+    lines.do: | l/string |
+      if l.starts-with "@device ": device = l[8..].trim
     current/List? := null
     body := []
     flush := ::
@@ -162,7 +173,7 @@ read-sidecars dir/string list/string -> List:
         tu := path
         words[3..].do: if it.starts-with "tu=": tu = it[3..]
         copy := ((tokenize (body.join "\n") --keep-ghosts).filter: not it.ghost).map: it.text
-        result.add (Rendered rel current[1] path qname tu copy)
+        result.add (Rendered rel current[1] path qname tu copy device)
       current = null
       body = []
     lines.size.repeat: | index/int |
@@ -377,8 +388,11 @@ run parsed:
   work := parsed["work"]
   rendered := read-sidecars annotated "$work/sidecars"
   if parsed["list-units"]:
+    // The host configuration's units; a `@device` sidecar's as `TARGET UNIT`
+    // (preprocessed by Clang in that configuration, compared with that
+    // target only).
     units := {}
-    rendered.do: | r/Rendered | units.add r.tu
+    rendered.do: | r/Rendered | units.add (r.device ? "$r.device $r.tu" : r.tu)
     units.do: print it
     return
   failures := 0
@@ -413,9 +427,14 @@ run parsed:
     units-cache.get "$name|$tu" --init=: read-preprocessed (unit-file dir tu) repo
   targets.do: | target/string |
     located.do: | r/Rendered |
-      host := tokens-of (unit.call "host" host-dir r.tu) r.path r.first r.last
+      // A `@device` sidecar: its own configuration as Clang preprocessed it
+      // for the rendering, against the device GCC's, on that target only.
+      if r.device and r.device != target: continue.do
+      host := r.device
+          ? tokens-of (unit.call "clang-$target" "$work/clang-$target" r.tu) r.path r.first r.last
+          : tokens-of (unit.call "host" host-dir r.tu) r.path r.first r.last
       if not host:
-        print "FAIL  $r.sidecar:$r.line: $r.qname: no line $r.first..$r.last of $r.path in the host unit $r.tu"
+        print "FAIL  $r.sidecar:$r.line: $r.qname: no line $r.first..$r.last of $r.path in the $(r.device ? "Clang $r.device" : "host") unit $r.tu"
         failures++
         continue.do
       device := tokens-of (unit.call target pps[target] r.tu) r.path r.first r.last
@@ -522,7 +541,7 @@ run parsed:
     file.write-contents (report.join "\n") --path=parsed["report"]
   functions := {}
   located.do: | r/Rendered | functions.add "$r.path|$r.first"
-  print "$(failures == 0 ? "ok  " : "FAIL")  device rendering: $rendered.size rendered functions ($functions.size distinct definitions) on $(targets.join ", "): $same same as the host 32-bit configuration, $differ different ($table-entries.size listed); ABI facts: $abi-differ different ($abi-listed.size listed); constant checks: $constant-differ failing ($constant-listed.size listed)"
+  print "$(failures == 0 ? "ok  " : "FAIL")  device rendering: $rendered.size rendered functions ($functions.size distinct definitions) on $(targets.join ", "): $same same as the rendered configuration (the host's 32-bit one; a `@device` sidecar's own), $differ different ($table-entries.size listed); ABI facts: $abi-differ different ($abi-listed.size listed); constant checks: $constant-differ failing ($constant-listed.size listed)"
   exit (failures == 0 ? 0 : 1)
 
 /** The facts of a file of `fact value` lines. */

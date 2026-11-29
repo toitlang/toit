@@ -186,7 +186,10 @@ A sidecar: a sequence of sections, each opened by a directive line (a
 * `@render FILE QUALIFIED-NAME [tu=FILE] [params=N] [type=T] [trusted] [truncating] [unsigned-word-conversion]`:
   the section holds the annotated copy of the function. `trusted`: only
   the prototype and contract are emitted (the body is not verified, but
-  still compared with the sources). `type=T` picks an overload by its
+  still compared with the sources). `checked-by=JOB`: as `trusted`, for a
+  function whose contract the model-checker job JOB of run.sh proves
+  against the body (run.sh fails when JOB is not one of its jobs).
+  `type=T` picks an overload by its
   Clang type with the spaces removed. `truncating`: the implicit
   conversions of a word or a uword to int and of a uword to word are VeriFast's
   truncating casts (the modular conversions GCC and Clang define and
@@ -223,7 +226,11 @@ Configuration: `@raii CLASS`, `@overloaded CLASS::NAME`,
   (the typedef is written as the type it stands for on the rendering's
   target, e.g. `uhalf_word`), `@constants FILE`
   (the constant table), `@header FILE` (also write a header), `@include
-  FILE` (read the configuration directives of another file).
+  FILE` (read the configuration directives of another file), `@device
+  TARGET` (every function is rendered from the AST of that firmware
+  configuration, clang-ast.sh --device, one rendering for every target,
+  with a signature table of its own: verified/cxx/annotated/README.md,
+  "The device configuration").
 */
 class Sidecar:
   path/string
@@ -236,6 +243,9 @@ class Sidecar:
   expanded/Set := {}
   constants-path/string? := null
   header/string? := null
+  // `@device TARGET`: every function is rendered from the AST of that
+  // firmware configuration (clang-ast.sh --device), for every target.
+  device/string? := null
 
   constructor .path:
     lines := (file.read-contents path).to-string.split "\n"
@@ -281,6 +291,9 @@ class Sidecar:
       constants-path = "$dir/$words[1]"
     else if directive == "header":
       header = words[1]
+    else if directive == "device":
+      if words.size != 2: fail "@device TARGET, not $(words[1..].join " ")"
+      device = words[1]
     else if directive == "include":
       included := "$dir/$words[1]"
       ((file.read-contents included).to-string.split "\n").do: | line/string |
@@ -349,7 +362,9 @@ class AstCache:
     return units_.get key --init=:
       out := "$scratch/ast-$(fs.basename tu)-$(target or "host")-$((filter.replace --all "::" "").replace --all "/" "_").json"
       args := ["bash", "$annotated-dir/clang-ast.sh", "--repo", repo]
-      if target: args += ["--target", target]
+      // "device-TARGET": a firmware configuration (a `@device` sidecar).
+      if target and target.starts-with "device-": args += ["--device", target[7..]]
+      else if target: args += ["--target", target]
       args += [tu, filter, out]
       // With --ast-ready, prefetch-ast.sh has made the dumps (in parallel).
       if not (ast-ready and file.is-file out and file.is-file "$(out).index"):
@@ -2127,6 +2142,7 @@ class Prepared:
   trusted/bool
   c-name/string
   closures/List := []  // [Closure, its Renderer] of the lambdas in the function.
+  checked-by/string? := null  // `checked-by=JOB`: the model-checker job that proves the contract.
   constructor .section .renderer .decl .body .path .source .trusted .c-name:
 
 class Unit:
@@ -2253,7 +2269,10 @@ class Unit:
         prepared.do: | r/Prepared |
           if not done.contains r.c-name:
             done.add r.c-name
-            shared.add "// C++: $r.path $r.section.args[1]$(r.trusted ? " (trusted: contract only)" : "")"
+            note := r.checked-by
+                ? " (contract only: proved against the body by the model-checker job $r.checked-by of run.sh)"
+                : (r.trusted ? " (trusted: contract only)" : "")
+            shared.add "// C++: $r.path $r.section.args[1]$note"
             shared.add (prototype r)
             shared.add ""
         if s.text.trim != "": shared.add (s.text.trim --right)
@@ -2293,12 +2312,16 @@ class Unit:
     truncating := false
     unsigned-word-conversion := false
     lambda-of/string? := null
+    checked-by/string? := null
     s.args[2..].do: | a/string |
       if a.starts-with "tu=": tu = a[3..]
       else if a.starts-with "params=": params = int.parse a[7..]
       else if a.starts-with "type=": type = a[5..]
       else if a.starts-with "lambda=": lambda-of = a[7..]
       else if a == "trusted": trusted = true
+      else if a.starts-with "checked-by=":
+        trusted = true
+        checked-by = a[11..]
       else if a == "truncating": truncating = true
       else if a == "unsigned-word-conversion": unsigned-word-conversion = true
       else: fail "$sidecar.path:$s.line: unknown option $a"
@@ -2382,6 +2405,7 @@ class Unit:
       ((inner decl).filter: it["kind"] == "ParmVarDecl" and (it["type"]["qualType"].contains "(lambda at ")).do: | p/Map |
         only-called body-node p["id"] null null
     result := Prepared s renderer decl body-node path source trusted (renderer.c-name decl)
+    result.checked-by = checked-by
     // The lambdas of the function (the closure rules). A trusted function's
     // body is not rendered (only compared with the source): no closures.
     lambdas := []
@@ -2515,6 +2539,9 @@ class Unit:
     out := banner
     out.add "// Each constant the rendering uses, with the value of the model's"
     out.add "// constant table, evaluated by the C++ compiler at the place of use."
+    if sidecar.device:
+      // constants-check.sh compiles it in that configuration.
+      out.add "// device: $sidecar.device"
     out.add "#include <stdint.h>"
     out.add "#include <type_traits>"
     out.add "#include <top.h>"
@@ -2574,8 +2601,15 @@ run invocation/cli.Invocation:
     exception := catch --trace=(: it is not RenderError) --unwind=(: it is not RenderError):
       sidecar := Sidecar path
       NESTED-TYPES = sidecar.nested-types
-      unit := Unit sidecar repo cache
-      texts := unit.render null
+      // A `@device` sidecar: one rendering, of the device's AST, for every
+      // target, with the device's own signature table (its `word` is
+      // another C type than the host's).
+      device-target := sidecar.device ? "device-$sidecar.device" : null
+      unit-cache := device-target
+          ? (target-caches.get device-target --init=: AstCache repo annotated-dir scratch {:} --ast-ready=ast-ready)
+          : cache
+      unit := Unit sidecar repo unit-cache
+      texts := unit.render device-target
       // Other targets: the implicit conversions differ (on a 32-bit target
       // an int is a word), so each target gets its own rendering, written
       // under DIR with the sidecar's relative path.
@@ -2584,9 +2618,9 @@ run invocation/cli.Invocation:
         if eq < 0: fail "--target wants TRIPLE=DIR, not $spec"
         t := spec[..eq]
         dir := spec[eq + 1..]
-        target-cache := target-caches.get t --init=: AstCache repo annotated-dir scratch {:} --ast-ready=ast-ready
+        target-cache := target-caches.get (device-target or t) --init=: AstCache repo annotated-dir scratch {:} --ast-ready=ast-ready
         other-unit := Unit sidecar repo target-cache
-        other := other-unit.render t
+        other := other-unit.render (device-target or t)
         out-c := "$dir/$other-unit.c-path"
         directory.mkdir --recursive (fs.dirname out-c)
         file.write-contents other[0] --path=out-c

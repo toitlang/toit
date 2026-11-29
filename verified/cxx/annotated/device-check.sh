@@ -18,7 +18,8 @@
 #                        [--table FILE] [--work DIR] [--report FILE]
 #   --self-test  also checks that the check catches a conditional and a
 #                device-only macro planted in a rendered function (copies
-#                of src/ and of a sidecar), and a stale table entry.
+#                of src/ and of a sidecar), the device's mktime test back to
+#                errno, and a stale table entry.
 # Exit status: 0 when every difference is listed; 1 otherwise; 3 (a SKIP
 # line) when ESP-IDF or a device compiler is missing.
 
@@ -79,6 +80,13 @@ pp_host() {
   vm_cxx_flags "$root"
   (cd "$root" && "$CLANG" --target=i686-linux-gnu -E "${VM_CXX_FLAGS[@]}" "$unit" -o "$out")
 }
+# pp_clang_device TARGET ROOT UNIT OUT: as Clang preprocesses UNIT for a
+# `@device TARGET` sidecar's rendering (env.sh's device_cxx_flags).
+pp_clang_device() {
+  local target="$1" root="$2" unit="$3" out="$4"
+  device_cxx_flags "$root" "$target" "$unit" || return 1
+  (cd "$root" && "$CLANG" -E "${DEVICE_CXX_FLAGS[@]}" "$unit" -o "$out")
+}
 
 # abi_facts NAME OUT: the facts of abi-probe.cc, "fact value" lines.
 abi_facts() {
@@ -109,11 +117,29 @@ check() {
   (cd "$annotated" && ls */*.render | grep -v '^tests/') > "$dir/sidecars"
   mapfile -t units < <(acxx_toit run "$TOOL" -- --repo "$root" --annotated "$annotated" --work "$dir" --list-units)
   [ ${#units[@]} -gt 0 ] || { echo "FAIL  no translation units"; return 1; }
+  local -A started=()
   for unit in "${units[@]}"; do
+    if [[ "$unit" == *" "* ]]; then
+      # A `@device TARGET` sidecar's unit: Clang in that configuration and
+      # the device GCC, on TARGET only (and only when it is checked).
+      t="${unit%% *}" unit="${unit#* }"
+      [[ " $TARGETS " == *" $t "* ]] || continue
+      mkdir -p "$dir/clang-$t" "$dir/$t"
+      pp_clang_device "$t" "$root" "$unit" "$dir/clang-$t/${unit//\//_}.i" > "$dir/clang-$t/${unit//\//_}.log" 2>&1 &
+      pids+=($!)
+      if [ -z "${started[$t/$unit]:-}" ]; then
+        started[$t/$unit]=1
+        pp_device "$t" "$root" "$unit" "$dir/$t/${unit//\//_}.i" > "$dir/$t/${unit//\//_}.log" 2>&1 &
+        pids+=($!)
+      fi
+      continue
+    fi
     pp_host "$root" "$unit" "$dir/host/${unit//\//_}.i" > "$dir/host/${unit//\//_}.log" 2>&1 &
     pids+=($!)
     for t in $TARGETS; do
       mkdir -p "$dir/$t"
+      [ -n "${started[$t/$unit]:-}" ] && continue
+      started[$t/$unit]=1
       pp_device "$t" "$root" "$unit" "$dir/$t/${unit//\//_}.i" > "$dir/$t/${unit//\//_}.log" 2>&1 &
       pids+=($!)
     done
@@ -152,13 +178,19 @@ constants() {
     pids+=($!)
   done
   # The devices' values of device-constants.txt (run.sh's device_entries
-  # proves with them), as static assertions in namespace toit.
+  # proves with them), as static assertions in namespace toit; a type as
+  # the identity of the C library's type with the one given.
   {
     echo '#include <top.h>'
     echo '#include <objects.h>'
+    echo '#include <ctime>'
+    echo '#include <type_traits>'
     echo 'namespace toit {'
-    grep -v -E '^(#|ghost |$)' "$ANNOTATED_DIR/device-constants.txt" | while read -r name value; do
+    grep -v -E '^(#|ghost |type |$)' "$ANNOTATED_DIR/device-constants.txt" | while read -r name value; do
       echo "static_assert(($name) == ($value), \"device-constants.txt: $name\");"
+    done
+    grep -E '^type ' "$ANNOTATED_DIR/device-constants.txt" | while read -r _ name _ type; do
+      echo "static_assert(std::is_same<::$name, $type>::value, \"device-constants.txt: type $name\");"
     done
     echo '}'
   } > "$dir/device-constants.cc"
@@ -252,6 +284,24 @@ mutant macro src/top.h "" \
 #define USE(x) (void)(x)
 #endif" \
   "FAIL  .* differs on esp32 and is not in the table"
+# The device's mktime failure test back to errno (the bug fixed on branch
+# proofs/primitive-leftovers, README "Findings"): the device would compile
+# text that is not proved.
+mutant local-epoch-errno src/primitive_core.cc prims/local_epoch.render \
+  "#if defined(TOIT_LINUX) || defined(TOIT_ESP32)" \
+  "#ifdef TOIT_LINUX" \
+  "FAIL  toit::primitive_seconds_since_epoch_local .* differs on esp32 and is not in the table"
+# A `@device` sidecar's function that Clang's emulation of the firmware
+# configuration preprocesses otherwise than the device GCC (a feature test
+# -undef does not remove): its rendering would not be what the firmware
+# compiles.
+mutant device-clang-divergence src/os_esp32.cc prims/platform_esp32.render \
+  '  return "FreeRTOS";' \
+  '#if __has_builtin(__builtin_ia32_pause)
+  return "FreeRTOS?";
+#endif
+  return "FreeRTOS";' \
+  "FAIL  toit::OS::get_platform .* differs on esp32 and is not in the table"
 # A stale entry: a difference the table lists that does not exist.
 m="$WORK/self-test/stale"
 mkdir -p "$m"
