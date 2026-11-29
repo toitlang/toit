@@ -391,6 +391,28 @@ are in `verified/cxx/feas` and the scripts under `$CXXV_HOME/feas`.
   mailbox), not the scheduler thread. A snapshot of an extern object of
   arbitrary contents is also expensive (timer-init/LP64: 3.2 GB against
   0.2 GB without it); timer-init's caller is a defined object instead.
+* **T6 (ESBMC 8.6): every virtual call on a local `EncodeVisitor` is an
+  invalid pointer dereference** (branch proofs/receive-retry, 2026-11-29;
+  encode-trace-*). EncodeVisitor (src/encoder_visitor.h) defines its
+  virtual methods in the class except `visit_stack` (encoder.cc); a call
+  `visitor.visit_oddball(...)` on a local of that class fails with
+  "dereference failure: invalid pointer" at the call, a qualified (non-
+  virtual) call passes, and a subclass that overrides `visit_stack` in the
+  class by a call of `EncodeVisitor::visit_stack` is dispatched correctly
+  (encoder_scalar.cc's ScalarVisitor, which overrides it too, never met
+  it). Not reduced: a small hierarchy with one virtual method defined
+  outside the class passes. Probably the virtual-table side of T4. A false
+  alarm, never a false proof. Work-around: encode_trace_readonly.cc's
+  TraceVisitor (the override only forwards).
+* **T7 (ESBMC 8.6): pointers stored into raw word storage are rebuilt from
+  bytes** (same branch). An encoder whose two pointer fields were written
+  through a `reinterpret_cast` of a static `uword` array made the visit_stack
+  job run out of memory at 6 GB (the program and buffer pointers read back
+  as integer-to-pointer conversions resolved against every object, as with
+  the memset of core-entry); the same fields in typed storage (a union
+  member) verify in about a minute. Work-around: typed storage for C++
+  objects; raw words only for heap objects, which the VM itself addresses
+  through words.
 * ESBMC's C/C++ library model lacks `strnlen`, `flockfile`,
   `fwrite_unlocked`, `putenv`, global `isfinite`/`signbit`, and its
   `std::function` cannot be copied: the harnesses declare the functions

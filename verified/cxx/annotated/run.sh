@@ -1403,6 +1403,44 @@ spawn cpp_violation encode-error-oom-switches LP64 64 encode_error primitive_cor
   if (!success) FAIL(OUT_OF_BOUNDS);
   ByteArray* result = process->allocate_byte_array(buffer.size());
   if (result == null) { process->object_heap()->set_task(process->task()); FAIL(ALLOCATION_FAILED); }" -DRAW --memory-leak-check
+# encode_error's trace encoder writes no heap object and no program data
+# (../harness/encode_trace_readonly.cc: one job per function, the recursion
+# through accept by induction; the encode-error-body job stubs the trace
+# with this property). STACK unwinds the walk's loop for the model's 3
+# frame records (FRAME_STEP covers its body for any number). Mutant:
+# visit_instance writes the instance it encodes.
+spawn cpp_equivalence encode-trace-accept LP64 64 encode_trace_readonly -DCXXV_TRACE_ACCEPT
+spawn cpp_equivalence encode-trace-accept ILP32 32 encode_trace_readonly -DCXXV_TRACE_ACCEPT
+spawn cpp_equivalence encode-trace-scalar LP64 64 encode_trace_readonly -DCXXV_TRACE_SCALAR --unwind 9
+spawn cpp_equivalence encode-trace-scalar ILP32 32 encode_trace_readonly -DCXXV_TRACE_SCALAR --unwind 9
+spawn cpp_equivalence encode-trace-string LP64 64 encode_trace_readonly -DCXXV_TRACE_STRING --unwind 257
+spawn cpp_equivalence encode-trace-string ILP32 32 encode_trace_readonly -DCXXV_TRACE_STRING --unwind 257
+spawn cpp_equivalence encode-trace-byte-array LP64 64 encode_trace_readonly -DCXXV_TRACE_BYTE_ARRAY --unwind 41
+spawn cpp_equivalence encode-trace-byte-array ILP32 32 encode_trace_readonly -DCXXV_TRACE_BYTE_ARRAY --unwind 41
+spawn cpp_equivalence encode-trace-array LP64 64 encode_trace_readonly -DCXXV_TRACE_ARRAY --unwind 11
+spawn cpp_equivalence encode-trace-array ILP32 32 encode_trace_readonly -DCXXV_TRACE_ARRAY --unwind 11
+spawn cpp_equivalence encode-trace-instance LP64 64 encode_trace_readonly -DCXXV_TRACE_INSTANCE --unwind 11
+spawn cpp_equivalence encode-trace-instance ILP32 32 encode_trace_readonly -DCXXV_TRACE_INSTANCE --unwind 11
+spawn cpp_equivalence encode-trace-task LP64 64 encode_trace_readonly -DCXXV_TRACE_TASK --unwind 9
+spawn cpp_equivalence encode-trace-task ILP32 32 encode_trace_readonly -DCXXV_TRACE_TASK --unwind 9
+spawn cpp_equivalence encode-trace-stack LP64 64 encode_trace_readonly -DCXXV_TRACE_STACK --unwind 9 --unwindsetname N@toit@S@Stack@v2_frames_do:0:4
+spawn cpp_equivalence encode-trace-stack ILP32 32 encode_trace_readonly -DCXXV_TRACE_STACK --unwind 9 --unwindsetname N@toit@S@Stack@v2_frames_do:0:4
+spawn cpp_equivalence encode-trace-frame-step LP64 64 encode_trace_readonly -DCXXV_TRACE_FRAME_STEP --unwind 9
+spawn cpp_equivalence encode-trace-frame-step ILP32 32 encode_trace_readonly -DCXXV_TRACE_FRAME_STEP --unwind 9
+spawn cpp_equivalence encode-trace-format1 LP64 64 encode_trace_readonly -DCXXV_TRACE_FORMAT1 --unwind 9
+spawn cpp_equivalence encode-trace-format1 ILP32 32 encode_trace_readonly -DCXXV_TRACE_FORMAT1 --unwind 9
+spawn cpp_equivalence encode-trace-error-body LP64 64 encode_trace_readonly -DCXXV_TRACE_ERROR_BODY --unwind 17
+spawn cpp_equivalence encode-trace-error-body ILP32 32 encode_trace_readonly -DCXXV_TRACE_ERROR_BODY --unwind 17
+spawn cpp_violation encode-trace-writes-instance LP64 64 encode_trace_readonly encoder_visitor.h \
+  "trace_readonly: the array and the instance are unchanged" \
+  "      encoder_->write_header(1, 'I');" \
+  "      instance->at_put(0, class_id);
+      encoder_->write_header(1, 'I');" -DCXXV_TRACE_INSTANCE --unwind 11
+spawn cpp_violation encode-trace-writes-instance ILP32 32 encode_trace_readonly encoder_visitor.h \
+  "trace_readonly: the array and the instance are unchanged" \
+  "      encoder_->write_header(1, 'I');" \
+  "      instance->at_put(0, class_id);
+      encoder_->write_header(1, 'I');" -DCXXV_TRACE_INSTANCE --unwind 11
 spawn cpp_equivalence encoder-frames LP64 64 encoder_frames --unwind 9
 spawn cpp_equivalence encoder-frames ILP32 32 encoder_frames --unwind 9
 spawn cpp_equivalence encoder-frames-freertos ILP32 32 encoder_frames --unwind 9 -DCXXV_FREERTOS_TRACE

@@ -29,9 +29,11 @@ static void* result_copy(void*, const void*, size_t);
 // one store_stack saves the interpreter into (a format-1 program; for
 // format 2, the untrusted programs' format, store_stack and load_stack do
 // nothing: src/interpreter.cc). The callees are contracts: the trace
-// encoder (ProgramOrientedEncoder::encode_error, EncodeVisitor) writes only
-// its native buffer, read-only on the heap by review (not proved: README,
-// "What is not done"); allocate_byte_array is the allocator's contract.
+// encoder (ProgramOrientedEncoder's constructor and encode_error,
+// EncodeVisitor, Stack::frames_do) writes only its native buffer, no heap
+// object and no program data (proved by the jobs encode-trace-*,
+// encode_trace_readonly.cc, both widths); allocate_byte_array is the
+// allocator's contract.
 
 using namespace toit;
 

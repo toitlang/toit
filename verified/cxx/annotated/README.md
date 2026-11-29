@@ -829,7 +829,7 @@ audit).
 | `spawn_method` | VeriFast-verified | An invalid method returns the tagged integer -1. A valid legacy method returns its bytecode offset. A valid format-2 method returns its index in the loaded table, or -1 when its entry is absent. The legacy offset must fit a tagged integer. |
 | `task_new` | ESBMC-verified | Checks the argument and allocation errors, the sole initial code slot and empty frame state on format 2, and the legacy interpreter call order, dispatch entry and restoration of the calling task. Successful allocation supplies a fresh task with a valid stack. The legacy interpreter operations are modeled. Separate checks cover task ID representability and rejection before allocation on exhaustion, plus stack initialization for every supported stack length given a valid card mapping. |
 | `task_transfer` | ESBMC-verified | Checks argument errors, self-transfer, the dead-target error, detachment, the active task and epoch, legacy save/load ordering and format-2 stack card writes. The first-transfer proof checks each destination word for every supported stack length, the two frame records, saved bci, preserved code and early rejections. The transfer assumes a saved running stack, valid task layouts and GC card mapping. Legacy interpreter operations are modeled. |
-| `encode_error` | ESBMC-verified | The [primitive body](../harness/encode_error.cc) passes the original arguments and stored stack to the encoder, reloads the stack on both encoder outcomes, and returns the exact marked error or a fresh byte array containing the encoded bytes. Checks both internal and external result layouts and native-buffer release on every return. Traversal, interpreter stack operations, result allocation and libc supply contracts. |
+| `encode_error` | ESBMC-verified | The [primitive body](../harness/encode_error.cc) passes the original arguments and stored stack to the encoder, reloads the stack on both encoder outcomes, and returns the exact marked error or a fresh byte array containing the encoded bytes. Checks both internal and external result layouts and native-buffer release on every return. Traversal, interpreter stack operations, result allocation and libc supply contracts; the traversal's (ProgramOrientedEncoder, EncodeVisitor, Stack::frames_do) is proved by the encode-trace-* jobs ([harness](../harness/encode_trace_readonly.cc): it writes no heap object and no program data). |
 | `process_current_id`, `process_system_id` | VeriFast-verified | A live process returns its tagged ID. The system ID is the boot ID observed under the scheduler mutex, or -1 when absent. ID assignment stops at the representable limit and exhaustion persists. The VM singleton, process lifetime and lock contracts remain assumptions. |
 | `gc_count` | VeriFast-verified | Reads the process heap’s total collection count as an exact tagged integer. The update proof covers all three collection types and rollover at the representable limit. It assumes a live heap with valid counters and the collection type supplied by the collector. |
 | `seconds_since_epoch_local` | VeriFast-verified on Linux | Checks six signed 32-bit calendar arguments in order, the wrapped year offset and the null/true/false DST flag passed to libc. A successful `mktime` result, including -1, goes through integer boxing. Failure returns the process null object. Linux libc supplies the calendar conversion and its weekday success indicator. The cached roots and allocator supply their shared contracts. |
@@ -2481,7 +2481,7 @@ expects an oom_clean property.
 | timer.create | timer-create | no timer registered; the caller process (its timer count: the slot taken before the timer's allocation given back), the group and the argument proxy unchanged; the argument slot | the proxy allocation (allocator), register_resource (not reached) | timer-create-oom-keeps-slot: the remove_timer() dropped |
 | events.register_monitor_notifier | monitor-notifier-oom (new, harness/monitor_notifier_oom.cc) | with the real update_resource_monitor and ObjectNotifier constructor and destructor, either allocation failing: the resource has no notifier (its state and group kept); the caller's notifier list (its anchor) and mailbox, a notifier it already had, the group's fields, the event source's mutex and the argument proxies unchanged (the registration reaches the process only through the list and the mailbox); nothing sent; no leak (`--memory-leak-check`) | the mutex (Locker), send_notify_message (not reached) | monitor-notifier-oom-keeps: the `delete notifier` of the failed message allocation dropped |
 | task_new | task-new | the caller process (its task, the core's epoch), the running task and the code unchanged; no interpreter call; the argument slot | allocate_task (the allocator's contract; allocate-task, task-retry-fields) | task-new-oom-installs: the (null) task installed before the ALLOCATION_FAILED return |
-| encode_error | encode-error-body | the caller process, the current task and its stack unchanged; the native buffer released; the argument slots | the trace encoder (read-only on the heap by review only: "What is not done"), store_stack/load_stack (nothing for format 2, the untrusted programs' format), allocate_byte_array (allocator) | encode-error-oom-switches: a task switch (the epoch advanced) before the ALLOCATION_FAILED return |
+| encode_error | encode-error-body | the caller process, the current task and its stack unchanged; the native buffer released; the argument slots | the trace encoder (writes no heap object and no program data: the jobs encode-trace-*, below), store_stack/load_stack (nothing for format 2, the untrusted programs' format), allocate_byte_array (allocator) | encode-error-oom-switches: a task switch (the epoch advanced) before the ALLOCATION_FAILED return |
 
 The statement is the out-of-memory case only (VeriFast's `oom_clean` is
 stated for every error): process_send hands the message over before its
@@ -2498,6 +2498,45 @@ Process the registration can reach (the notifier list's anchor, the
 mailbox), and no job snapshots the scheduler thread (task_new and
 encode_error reach it only through the interpreter stubs, which change
 nothing: task-new checks that none is called).
+
+encode_error's stubbed trace encoder (branch proofs/receive-retry; until
+then read-only on the heap by review): the jobs encode-trace-* (harness
+`../harness/encode_trace_readonly.cc`, LP64 and ILP32, CONTRACTS.toml
+`callees` of the encode_error entry, which contract_check.toit checks
+like `jobs`) prove that ProgramOrientedEncoder's constructor and
+`encode_error(Object*, Object*, Stack*)`, with everything the trace calls
+(Visitor::accept, EncodeVisitor's visit_* methods with visit_elements,
+skip_collection and is_valid_list, Stack::frames_do, v2_frames_do and
+V2FrameWalker, EncodeFrameCallback, the Encoder writers and
+MallocedBuffer::put_byte), write no heap object and no program data
+(roots, class ids, tables, bytecodes, snapshot UUID): properties
+"trace_readonly: ...", a snapshot of every harness object (the program
+field by field) compared after the call, with ESBMC's pointer checks.
+The argument is modular, one job per function on objects of arbitrary
+contents: the recursion goes through accept (and visit_task's call of
+visit_instance), which is a stub that writes no heap memory in every job
+but encode-trace-accept, and encode-trace-accept proves accept's dispatch
+given the visit_* methods; a trace is a finite call tree (nesting limit
+16, bounded loops), so by induction on its height none of its calls
+writes the heap. Jobs: accept (any header), scalar (smi, double, large
+integer, the oddball roots), string (internal up to the 256 bytes the
+255-byte cut reads, external of any length), byte-array (internal up to
+the 40 bytes encoded, external raw of any length, proxy), array (every
+level, any length), instance (a list whose fields are any references of
+the heap, any other instance), task, stack (format 2, at most 3 frame
+records, any skip count and bytecodes), frame-step (one iteration of the
+frame walk at any cursor of a stack of any size: the walk for any number
+of frames), format1 (format-1 frames_do, reachable from trusted
+processes only: src/primitive_programs_registry.cc refuses a format-1
+program for an untrusted policy; 3 slots), error-body (the constructor
+and encode_error's body). Every job-width is in the fast tier (2 to 70 s
+CPU) except encode-trace-instance/LP64 (about 290 s) and
+encode-trace-format1/LP64 (350 s), in the slow tier; encode-trace-stack/LP64
+has a 7 GB `fast_cap`. Mutant encode-trace-writes-instance:
+visit_instance stores the class id into the instance it encodes. Two
+ESBMC defects met (CXX-VERIFICATION-PILOT.md T6, T7: virtual calls on a
+local EncodeVisitor, pointers in raw word storage) are worked around in
+the harness, each a false alarm or a cost, not a weaker property.
 
 ### The message format (branch ipc/prove-assumptions)
 

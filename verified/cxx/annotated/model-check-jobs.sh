@@ -29,10 +29,17 @@ fast_cap scheduler-notify/LP64 11
 fast_cap ipc-byte-array-visit/ILP32 6
 fast_cap scheduler-worker-handoff/LP64 6
 fast_cap scheduler-target-queue/LP64 5
+# 2026-11-29: out of memory at 4 GB; about 5 GB virtual alone.
+fast_cap encode-trace-stack/LP64 7
 
 slow allocate-task/ILP32                         3  1800
 slow allocate-task/LP64                          4  1800
 slow encoder-collections/LP64                    4  1800
+# 2026-11-29: 291 s CPU in run.sh, peak 3.9 GB virtual (ILP32: 71 s, fast);
+# the program snapshot is most of it (83 s without, run alone).
+slow encode-trace-instance/LP64                  6  1800
+# 2026-11-29: 350 s CPU in run.sh (peak 4.6 GB virtual); ILP32 44 s, fast.
+slow encode-trace-format1/LP64                   7  1800
 slow event-notifiers/LP64                        3  1800
 slow external-accounting-threads/ILP32           3  1800
 slow external-accounting-threads/LP64            3  1800

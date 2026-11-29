@@ -306,8 +306,9 @@ Checks the [prim_retry] table: every C++ primitive the untrusted policy
   only before any visible effect (evidence: "test", a case of the
   prim-retry ctest; "verifast", a rendering that proves it; "esbmc", a
   model-checker harness of the body that states it, run at both widths,
-  with a mutant it catches; "review", with the argument), (c) violates it
-  (must name its fix).
+  with a mutant it catches, and optionally `callees`, the jobs of other
+  harnesses that prove its stubbed callees, run at both widths too;
+  "review", with the argument), (c) violates it (must name its fix).
 */
 check-prim-retry root/string table/Map? -> int:
   if not table:
@@ -392,6 +393,24 @@ check-prim-retry root/string table/Map? -> int:
                 problem.call "$name: $job/$abi is a known no-verdict job"
               tier := (mc-jobs.contains "\nslow $job/$abi ") ? "esbmc slow" : "esbmc fast"
               counts[tier] = (counts.get tier --if-absent=: 0) + 1
+          // The jobs that prove a stubbed callee of the harness (optional:
+          // `callees`, each a harness and its jobs), run as the others.
+          (entry.get "callees" --if-absent=: []).do: | callee/Map |
+            callee-path := callee.get "harness" --if-absent=: ""
+            if callee-path == "" or not file.is-file "$root/$callee-path":
+              problem.call "$name: no callee harness `$callee-path`"
+            callee-stem := fs.basename callee-path
+            if callee-stem.ends-with ".cc": callee-stem = callee-stem[..callee-stem.size - 3]
+            callee-jobs := callee.get "jobs" --if-absent=: []
+            if callee-jobs.is-empty: problem.call "$name: the callee harness $callee-path names no jobs"
+            callee-jobs.do: | job |
+              ["LP64", "ILP32"].do: | abi |
+                if not (job-spawned run-sh job abi callee-stem):
+                  problem.call "$name: no model-checker job $job/$abi of harness $callee-stem in cxx/annotated/run.sh"
+                if mc-jobs.contains "\nknown_noverdict $job/$abi ":
+                  problem.call "$name: $job/$abi is a known no-verdict job"
+                tier := (mc-jobs.contains "\nslow $job/$abi ") ? "esbmc slow" : "esbmc fast"
+                counts[tier] = (counts.get tier --if-absent=: 0) + 1
           mutant := entry.get "mutant" --if-absent=: ""
           at := mutant == "" ? -1 : run-sh.index-of "cpp_violation $mutant "
           if at < 0:

@@ -963,10 +963,12 @@ b = [
   # primitive reaches, word for word, with a snapshot taken before the
   # call, and checks that nothing was registered, published, sent or kept.
   # The callees are the jobs' stubs: contracts, as VeriFast's contract-only
-  # callees, each harness naming the proof behind each (encode_error's
-  # trace traversal: read-only by review). The mutant puts a state change
-  # before an out-of-memory
-  # return; the job must report the oom_clean property it violates.
+  # callees, each harness naming the proof behind each; `callees` lists
+  # model-checker jobs that prove a stubbed callee (encode_error's trace
+  # encoder: read-only on the heap and the program, encode-trace-*,
+  # cxx/harness/encode_trace_readonly.cc). The mutant puts a state change
+  # before an out-of-memory return; the job must report the oom_clean
+  # property it violates.
   { name = "core.process_send", evidence = "esbmc", harness = "cxx/harness/process_send.cc", jobs = ["process-send-body"], mutant = "process-send-oom-publishes" },
   { name = "timer.init", evidence = "esbmc", harness = "cxx/harness/timer_init.cc", jobs = ["timer-init"], mutant = "timer-init-oom-gives-back" },
   { name = "timer.create", evidence = "esbmc", harness = "cxx/harness/timer_create.cc", jobs = ["timer-create"], mutant = "timer-create-oom-keeps-slot" },
@@ -974,7 +976,7 @@ b = [
   # Not in the ctest: task_new's format-1 path needs an interpreter,
   # encode_error a scheduler thread's interpreter.
   { name = "core.task_new", evidence = "esbmc", harness = "cxx/harness/task_new.cc", jobs = ["task-new"], mutant = "task-new-oom-installs" },
-  { name = "core.encode_error", evidence = "esbmc", harness = "cxx/harness/encode_error.cc", jobs = ["encode-error-body"], mutant = "encode-error-oom-switches" },
+  { name = "core.encode_error", evidence = "esbmc", harness = "cxx/harness/encode_error.cc", jobs = ["encode-error-body"], mutant = "encode-error-oom-switches", callees = [{ harness = "cxx/harness/encode_trace_readonly.cc", jobs = ["encode-trace-accept", "encode-trace-scalar", "encode-trace-string", "encode-trace-byte-array", "encode-trace-array", "encode-trace-instance", "encode-trace-task", "encode-trace-stack", "encode-trace-frame-step", "encode-trace-format1", "encode-trace-error-body"] }] },
 ]
 # (c) Violations: none found (wave 7).
 c = []
