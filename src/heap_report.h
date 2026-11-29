@@ -158,3 +158,5 @@ extern void dump_heap_fragmentation(output_char_t* output_char_fn);
 #endif // def TOIT_CMPCTMALLOC
 
 }
+
+#include "idf_detail_esp32.h"

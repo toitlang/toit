@@ -253,7 +253,7 @@ void dump_heap_fragmentation(output_char_t* output_char_fn) {
 #endif  // TOIT_ESP32
 
 int compute_allocation_type(word tag) {
-  if (tag == 0) {
+  if (tag == 0 TOIT_IDF_DETAIL_OR_TASK_TAG(tag)) {
     tag = NULL_MALLOC_TAG;
   } else if (tag == 'W') {
     tag = WIFI_MALLOC_TAG;
