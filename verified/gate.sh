@@ -20,6 +20,7 @@
 #   part                                       needs
 #   host-sdk, asan-build, verus, verus32,      -
 #     ieee, no-python, no-python-self-test,
+#     ctest-accept-self-test,
 #     epoch, epoch-self-test,
 #     nopanic, ec618-nopanic, ec618-codegen,
 #     xtensa-codegen
@@ -66,7 +67,10 @@
 #   --allow-skip  exit 0 although a check was skipped (a tool missing)
 # Environment: GATE_CTEST_JOBS (12), GATE_CTEST_KNOWN_FAILURES (ctest
 # names, space-separated, that may fail without failing the gate; default
-# the multicast test the sandboxed host cannot run). To gate a commit in a
+# the multicast test the sandboxed host cannot run). A failed or timed-out
+# test with the ctest label `flaky` (it needs the internet) is run again,
+# alone, up to 3 times and accepted only if a rerun passes; the log says
+# "RERUN" (verified/tools/ctest_accept.sh). To gate a commit in a
 # separate worktree: tools/gate-commit.sh.
 
 set -u -o pipefail
@@ -137,6 +141,7 @@ declare -A DEPS=(
   [ieee]=""
   [audit-test]="host-sdk"
   [no-python-self-test]=""
+  [ctest-accept-self-test]=""
   [epoch-self-test]=""
   [layout-check]="host-tests-build"
   [layout-device]=""
@@ -216,24 +221,13 @@ part_ctest-host() {
   (cd "$HOST" && ctest -j "$CTEST_JOBS" --timeout 600) 2>&1 | tee "$out"
   rc=${PIPESTATUS[0]}
   [ "$rc" -eq 0 ] && return 0
-  # Every failure must be a known environmental one; "Not Run" never is.
-  local bad=0 line name kind
-  while read -r line; do
-    # "419 - tests/udp-reuse-port-test.toit (Failed)"
-    name=$(sed -nE 's/^[0-9]+ - (.*) \([^()]*\)$/\1/p' <<< "$line")
-    kind=$(sed -nE 's/^[0-9]+ - .* \(([^()]*)\)$/\1/p' <<< "$line")
-    if [ -n "$name" ] && [ "$kind" = Failed ] && [[ " $CTEST_KNOWN_FAILURES " == *" $name "* ]]; then
-      echo "known environmental failure: $name"
-    else
-      echo "gate: not accepted: $line"
-      bad=1
-    fi
-  done < <(sed -n '/^The following tests FAILED:/,/^Errors while running/p' "$out" | grep -E '^[[:space:]]+[0-9]+ - ')
-  if ! grep -q '^The following tests FAILED:' "$out"; then
-    echo "gate: ctest exited with $rc without a list of failed tests"
-    bad=1
-  fi
-  return $bad
+  # Every failure must be a known environmental one, or a flaky test (the
+  # ctest label; it needs the internet) that passes again when run alone;
+  # "Not Run" never is. Unlabelled tests are never rerun.
+  local flaky
+  flaky=$(cd "$HOST" && ctest -N -L flaky | sed -nE 's/^ *Test +#[0-9]+: (.*)$/\1/p' | tr '\n' ' ')
+  "$VERIFIED/tools/ctest_accept.sh" --out "$out" --known "$CTEST_KNOWN_FAILURES" \
+    --flaky "$flaky" --host "$HOST"
 }
 part_check() {
   "$VERIFIED/check.sh" --only "$1" --logs "$CHECK_LOGS"
@@ -416,7 +410,13 @@ done
 {
   for p in "${PARTS[@]}"; do printf '%s\t%s\t%s\n' "$p" "${STATE[$p]}" "${SECS[$p]:-0}"; done
 } > "$LOGS/summary.tsv"
-# The residual C++ matrix's evidence (section cxx: run.sh's counts of the
+# Flaky tests that failed in the parallel run and passed on a rerun alone.
+if [ -f "$LOGS/ctest-host.log" ] && grep -q '^gate: RERUN:' "$LOGS/ctest-host.log"; then
+  echo
+  echo "=== rerun (flaky, needs the internet; failed in the parallel run, passed alone)"
+  grep '^gate: RERUN:' "$LOGS/ctest-host.log" | sed 's/^gate: RERUN: /  /'
+fi
+# The residual C++ matrix's evidence (section cxx:run.sh's counts of the
 # drift check, the constant checks, the entries and the mutants), next to
 # the summary. A passed section whose evidence does not say "passed" with
 # every mutant killed fails the gate (a second look at run.sh's own exit
