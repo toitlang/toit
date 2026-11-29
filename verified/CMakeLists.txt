@@ -324,5 +324,9 @@ if (TOIT_CARGO_VERUS)
             --target-dir "${VCORE_TARGET_DIR}/verus"
     WORKING_DIRECTORY "${VCORE_DIR}"
   )
-  set_tests_properties(verified_core_verify PROPERTIES TIMEOUT 600)
+  # A fresh verification (no cached results in the target directory): 163 s
+  # on the 32-core gate machine at a load of ~30, 384 s next to 48 busy loops
+  # (load ~80), 75-342 s in the gate's ctest runs. The cap leaves twice the
+  # loaded time.
+  set_tests_properties(verified_core_verify PROPERTIES TIMEOUT 900)
 endif()

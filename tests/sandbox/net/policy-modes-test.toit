@@ -58,7 +58,9 @@ main args:
       // Both sandboxes hold their one connection at the same time.
       socket := network.tcp-connect "127.0.0.1" arguments["port"]
       expect-equals "NETWORK_QUOTA_EXCEEDED" (catch: network.tcp-connect "127.0.0.1" arguments["port"])
-      sleep --ms=500
+      // Holds the connection until the driver has seen both sandboxes'
+      // connections open: the server then ends its half.
+      expect-null socket.in.read
       socket.close,
   }:
     server := EchoServer
@@ -74,6 +76,7 @@ main args:
     a := start-sandbox "own-limit" {"port": port} --network=limited
     b := start-sandbox "own-limit" {"port": port} --network=limited
     server.wait-open 2
+    server.end-connections
     expect-equals 0 a.wait
     expect-equals 0 b.wait
     server.close

@@ -19,6 +19,13 @@ The out-of-memory errors are injected: the system message handlers are
   real handler, which is what a handler that runs out of memory does. Each
   call has a deadline: a call that waits forever fails the test.
 
+In the reply cases the caller must not handle the reply itself: a caller
+  that processes the messages right before it suspends (Task_.suspend_)
+  would get the reply there, keep it silently (another task runs) and leave
+  nothing for the other task to see. The provider therefore holds these
+  replies until the client's other task releases them (a $RELEASE-TYPE
+  message), and that task only runs once the caller has suspended.
+
 Cases:
 - a reply handled by another task than the caller, which gets the error;
 - a reply handled by a task that is ending (its error used to end the
@@ -38,6 +45,12 @@ PROCEDURE-ECHO ::= 600
 PROCEDURE-READY ::= 601
 PROCEDURE-COUNT ::= 602
 PROCEDURE-RESULT ::= 603
+// Like PROCEDURE-ECHO, but the reply waits for a RELEASE-TYPE message.
+PROCEDURE-HELD-ECHO ::= 604
+
+// A message to the provider (not an RPC: it has no reply) that lets one held
+// reply go.
+RELEASE-TYPE ::= 650
 
 DEADLINE-MS ::= 3_000
 
@@ -69,6 +82,13 @@ wrap type/int -> FailingHandler:
   handler := FailingHandler system-message-handlers_[type]
   set-system-message-handler_ type handler
   return handler
+
+/** Lets the held replies of the provider go, one per message. */
+class ReleaseHandler implements SystemMessageHandler_:
+  releases/monitor.Semaphore ::= monitor.Semaphore
+
+  on-message type gid pid message -> none:
+    releases.up
 
 main:
   // The test runs in two processes of their own (the client and the
@@ -104,9 +124,17 @@ client-main coordinator/int provider/int -> none:
   test-request-after-enqueue provider
   rpc.invoke coordinator PROCEDURE-RESULT ["ok"]
 
-call pid/int value/any -> any:
+call pid/int value/any --procedure/int=PROCEDURE-ECHO -> any:
   return with-timeout --ms=DEADLINE-MS:
-    rpc.invoke pid PROCEDURE-ECHO value
+    rpc.invoke pid procedure value
+
+/**
+Lets the provider send one held reply. Called by a task that runs while the
+  caller is suspended, so the reply can only arrive after the caller has
+  processed the messages for the last time before it suspended.
+*/
+release provider/int -> none:
+  expect (process-send_ provider RELEASE-TYPE null)
 
 /**
 The reply is handled by another task than the caller, and its handler runs
@@ -118,14 +146,16 @@ test-reply-other-task provider/int replies/FailingHandler -> none:
   done := false
   errors := 0
   // Keeps running, so that the caller suspends (it isn't the last running
-  // task) and this task processes the messages when it yields.
+  // task) and this task processes the messages when it yields. It first
+  // runs when the caller has suspended.
   helper := task::
+    release provider
     while not done:
       exception := catch: yield
       if exception:
         expect-equals "OUT_OF_MEMORY" exception
         errors++
-  expect-equals "other task" (call provider "other task")
+  expect-equals "other task" (call provider "other task" --procedure=PROCEDURE-HELD-ECHO)
   done = true
   expect-equals 1 replies.thrown
   // The helper got the error; the reply was kept and handled again.
@@ -141,9 +171,11 @@ The reply is handled by a task that is ending (tasks process the messages
 test-reply-ending-task provider/int replies/FailingHandler -> none:
   replies.before = 1
   // Ends as soon as the reply has arrived, without processing it before.
+  // It first runs when the caller has suspended.
   task::
+    release provider
     while not task-has-messages_: null
-  expect-equals "ending task" (call provider "ending task")
+  expect-equals "ending task" (call provider "ending task" --procedure=PROCEDURE-HELD-ECHO)
   expect-equals 1 replies.thrown
   replies.thrown = 0
 
@@ -190,6 +222,11 @@ provider-main client/int -> none:
   stopped := false
   broker.register-procedure PROCEDURE-ECHO:: | args |
     echoes++
+    args
+  release-handler := ReleaseHandler
+  set-system-message-handler_ RELEASE-TYPE release-handler
+  broker.register-procedure PROCEDURE-HELD-ECHO:: | args |
+    release-handler.releases.down
     args
   broker.register-procedure PROCEDURE-COUNT:: | args |
     if args[0] == "fail-before": requests.before = args[1]

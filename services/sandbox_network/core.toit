@@ -668,8 +668,14 @@ class SandboxConnection extends ServiceResource:
     gets QUOTA_EXCEEDED instead), so the chunk handed out stays until the
     next read acknowledges it, and a read that doesn't is answered with
     the same chunk again.
+
+  A failed stream answers every read with its error: $fail_ drops the
+    buffers, the chunk handed out included, so the client's count of what
+    it received can't be checked against them any more (it got
+    INVALID_ARGUMENT for the read that acknowledged that chunk).
   */
   read received/int -> any:
+    if error_: throw error_
     if unacked_:
       if received == acked_: return unacked_.copy 0 unacked-size_
       if received != acked_ + unacked-size_: throw "INVALID_ARGUMENT"
@@ -681,14 +687,17 @@ class SandboxConnection extends ServiceResource:
     else if received != acked_:
       throw "INVALID_ARGUMENT"
     if in_ and in-size_ > 0:
-      unacked_ = in_
-      unacked-size_ = in-size_
+      chunk := in_
+      size := in-size_
+      unacked_ = chunk
+      unacked-size_ = size
       in_ = null
       in-size_ = 0
+      // The raise can let the reader run, and a failure clears $unacked_.
       signal_.raise
       // Sending a large byte array hands its storage over to the receiver,
       // so the reply gets a copy.
-      return unacked_.copy 0 unacked-size_
+      return chunk.copy 0 size
     if in-ended_:
       if not end-delivered_:
         end-delivered_ = true

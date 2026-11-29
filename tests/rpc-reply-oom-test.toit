@@ -105,4 +105,7 @@ main:
   print "iterations $provider.iterations, out of memory $provider.ooms times"
   // Fails while the client is blocked (and ends the test).
   expect-equals OOMS provider.ooms
-  provider.uninstall
+  // The client still makes its last report and closes: uninstalled before,
+  // the provider would make that report fail (NO_SUCH_PROCESS, uncaught in
+  // the client's process).
+  with-timeout --ms=RUN-MS: provider.uninstall --wait

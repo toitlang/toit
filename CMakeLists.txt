@@ -116,6 +116,18 @@ endif()
 
 set(TOIT_GENERIC_FLAGS "${TOIT_GENERIC_FLAGS} -Wall -ffunction-sections -fdata-sections")
 
+# A 32-bit host build with the devices' 4 kB object-heap pages, to reproduce
+# device memory problems on the host (src/top_small_pages.h,
+# tools/host-small-pages.sh). Off by default; every compilation unit sees it,
+# so the page size is the same throughout the build.
+option(TOIT_HOST_SMALL_PAGES "32-bit host builds: the devices' 4 kB pages" OFF)
+if (TOIT_HOST_SMALL_PAGES)
+  if (${TOIT_IS_EMBEDDED} OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
+    message(FATAL_ERROR "TOIT_HOST_SMALL_PAGES is for 32-bit host builds (toolchains/host32.cmake)")
+  endif()
+  add_compile_definitions(TOIT_HOST_SMALL_PAGES)
+endif()
+
 include_directories(
   "${TOIT_SDK_SOURCE_DIR}/include"
   "${IDF_PATH}/components/mbedtls/mbedtls/include"
