@@ -58,8 +58,11 @@ static const int TASK_SLOTS = sizeof(TASK_NAMES) / sizeof(TASK_NAMES[0]);
 // The slot of untagged allocations not made by a tagged task (before the
 // tagging, by other tasks, from interrupts).
 static const int OTHER_SLOT = TASK_SLOTS;
+// Allocations from interrupts (untagged; only the trace tells them apart).
+static const int ISR_SLOT = TASK_SLOTS + 1;
 static const char* slot_name(int slot) {
-  return slot < TASK_SLOTS ? TASK_NAMES[slot] : "other";
+  if (slot < TASK_SLOTS) return TASK_NAMES[slot];
+  return slot == ISR_SLOT ? "isr" : "other";
 }
 static const word TASK_TAG_BASE = ITERATE_CUSTOM_TAGS + 64;
 
@@ -152,10 +155,14 @@ static portMUX_TYPE trace_lock = portMUX_INITIALIZER_UNLOCKED;
 
 extern "C" void esp_heap_trace_alloc_hook(void* ptr, size_t size, uint32_t caps) {
   if (!trace_armed || ptr == null || size < TRACE_MIN_SIZE) return;
-  if (xPortInIsrContext()) return;
-  word tag = reinterpret_cast<word>(pvTaskGetThreadLocalStoragePointer(null, MULTI_HEAP_THREAD_TAG_INDEX));
-  int slot = slot_of(tag);
-  if (slot < 0) return;
+  // The heap tags an allocation from an interrupt with null (cmpctmalloc).
+  bool in_isr = xPortInIsrContext();
+  int slot = ISR_SLOT;
+  if (!in_isr) {
+    word tag = reinterpret_cast<word>(pvTaskGetThreadLocalStoragePointer(null, MULTI_HEAP_THREAD_TAG_INDEX));
+    slot = slot_of(tag);
+    if (slot < 0) return;
+  }
   uint32 pcs[TRACE_PCS] = { 0 };
   esp_backtrace_frame_t frame;
   esp_backtrace_get_start(&frame.pc, &frame.sp, &frame.next_pc);
@@ -166,7 +173,7 @@ extern "C" void esp_heap_trace_alloc_hook(void* ptr, size_t size, uint32_t caps)
     if (depth >= 2) pcs[n++] = frame.pc;
     if (frame.next_pc == 0 || !esp_backtrace_get_next_frame(&frame)) break;
   }
-  portENTER_CRITICAL(&trace_lock);
+  portENTER_CRITICAL_SAFE(&trace_lock);
   bool stored = false;
   for (int i = 0; i < TRACE_RECORDS; i++) {
     if (trace_records[i].address != null) continue;
@@ -178,19 +185,19 @@ extern "C" void esp_heap_trace_alloc_hook(void* ptr, size_t size, uint32_t caps)
     break;
   }
   if (!stored) trace_dropped++;
-  portEXIT_CRITICAL(&trace_lock);
+  portEXIT_CRITICAL_SAFE(&trace_lock);
 }
 
 extern "C" void esp_heap_trace_free_hook(void* ptr) {
   if (!trace_armed || ptr == null) return;
-  portENTER_CRITICAL(&trace_lock);
+  portENTER_CRITICAL_SAFE(&trace_lock);
   for (int i = 0; i < TRACE_RECORDS; i++) {
     if (trace_records[i].address == ptr) {
       trace_records[i].address = null;
       break;
     }
   }
-  portEXIT_CRITICAL(&trace_lock);
+  portEXIT_CRITICAL_SAFE(&trace_lock);
 }
 
 static void print_trace() {
