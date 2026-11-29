@@ -32,6 +32,7 @@
 #ifdef TOIT_FREERTOS
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <sdkconfig.h>
 #endif
 
 #if defined(TOIT_LINUX)
@@ -1228,7 +1229,11 @@ enum RustGcSpareRule { SPARE_TASK, SPARE_ALWAYS, SPARE_NEVER, SPARE_HALF };
 
 static RustGcSpareRule rust_gc_spare_rule() {
 #ifdef TOIT_FREERTOS
-  return SPARE_ALWAYS;
+#ifdef CONFIG_TOIT_SANDBOX_RUST_GC_SPARE_PAGE
+  return SPARE_ALWAYS;  // Kconfig TOIT_SANDBOX_RUST_GC_SPARE_PAGE.
+#else
+  return SPARE_NEVER;
+#endif
 #else
   static int rule = -1;
   if (rule < 0) {

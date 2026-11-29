@@ -407,8 +407,23 @@ menu "Toit"
             VM's GC metadata as side tables, so a collection needs no free
             page. The heap has the copying mode's shape (one space of
             pages, bump allocation). Trusted processes keep the
-            generational collector. About 5 KB of flash; no IRAM.
-            Not yet run on a device (verified/gc/TRUSTED.md, section 10).
+            generational collector. About 8 KB of flash; no IRAM.
+            Measured on a classic ESP32 (gc-device): verified/gc/TRUSTED.md,
+            section 10.
+
+    config TOIT_SANDBOX_RUST_GC_SPARE_PAGE
+        bool "Keep a spare page after a collection that frees pages"
+        default y
+        depends on TOIT_SANDBOX_RUST_GC
+        help
+            After a collection by the proved collector that frees pages, the
+            first freed page stays in the heap, empty, and allocation goes on
+            there (unless the system is below the sandbox heap floor), as the
+            generational collector's new space after a scavenge: a stack that
+            grows (to 1.5 times its size, up to a page) then fits without the
+            heap growing at the floor. Fewer "out of memory in 'stack grow'"
+            deaths; each sandbox heap holds one page more near the floor
+            (src/sandbox_gc.cc, keep_spare_page).
 
     config TOIT_VERIFIED_CORE_OPT_LEVEL
         string "Rust opt-level of the verified core (3, s or z)"
