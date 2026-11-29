@@ -102,6 +102,13 @@ Process::Process(Program* program, ProcessRunner* runner, ProcessGroup* group, S
     false_object_ = program->false_object();
     true_object_ = program->true_object();
     null_ = program->null_object();
+#ifndef TOIT_FREERTOS
+    // Host: the initial heap is in the simulated system heap from the
+    // start. Before, a sandbox was counted only when its heap first grew or
+    // was collected: one that did neither left the simulated heap 32 KB
+    // freer than it was.
+    count_simulated_heap();
+#endif
   } else {
     false_object_ = null;
     true_object_ = null;

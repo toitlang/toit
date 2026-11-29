@@ -347,9 +347,10 @@ or from a sandbox and per growth of a sandbox's heap: under 0.2 % of an
 RPC call (2.5 ms at best between sandbox and trusted provider); it is not
 cached. On the host the levels work on a simulated system heap
 (`-Xsandbox_heap_floor`, `-Xsandbox_system_heap`) that holds the heaps of
-all sandboxed processes (each counts itself when it grows and after its
-collections, and is removed when it ends) and the messages charged to the
-floor (tests/sandbox/heap-floor-test.toit).
+all sandboxed processes (each counts itself when it starts, when it grows
+and after its collections, and is removed when it ends; before, a sandbox
+whose heap neither grew nor was collected was never counted) and the
+messages charged to the floor (tests/sandbox/heap-floor-test.toit).
 
 In detail:
 

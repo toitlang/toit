@@ -527,9 +527,9 @@ class Process : public ProcessListFromProcessGroup::Element,
 
 #ifndef TOIT_FREERTOS
   // Host: the bytes of this sandboxed process's heap counted in the
-  // simulated system heap (see system_free_bytes), updated when its heap
-  // grows (sandbox_heap_room) and after each of its collections
-  // (count_simulated_heap).
+  // simulated system heap (see system_free_bytes), counted when the process
+  // is created and updated when its heap grows (sandbox_heap_room) and
+  // after each of its collections (count_simulated_heap).
   word simulated_heap_bytes_ = 0;
   void count_simulated_heap();
 #endif
