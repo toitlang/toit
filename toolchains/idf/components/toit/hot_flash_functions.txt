@@ -297,6 +297,15 @@ f1:_ZN4toitL19primitive_string_atEPNS_7ProcessEPPNS_6ObjectE             #   163
 # evict each other when the rest of the verifier changes size; then the
 # two large hot functions, then the rest of toit_vmverify and toit_spec in
 # their original order.
+# Since the verifier reads the image in place (loader/proved, 05fe14216)
+# the single-pass walk is no longer inlined into toit_vmverify_verify but
+# an instance of its own (progress::verify_shipped_progress, 5.3 KB),
+# which the globs below put after toit_vmverify_verify: there it doubled
+# the verification of g-big, by install slot (0.45 or 0.67 s, was 0.35 s).
+# First in group B, right after the allocator, it is back to 0.30-0.36 s
+# with group B moved by up to 1.1 KB either way (device-regressions,
+# 2026-11-29).
+f2v:*9toit_spec8progress23verify_shipped_progress*
 f2v:*9toit_spec2v24walk12x_place_step                                     #  single-pass checker (2026-11-26): its out-of-line
 f2v:*9toit_spec2v24walk10x_read_map                                       #  functions in the riscv32 fat-LTO build (the walk
 f2v:*9toit_spec2v24walk10x_next_map                                       #  itself is inlined into toit_vmverify_verify)
