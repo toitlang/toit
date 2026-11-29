@@ -463,14 +463,21 @@ the run-to-run variation of the system memory the sandboxes could not use
 in runs without a failed initialization, 1 to 12 buffers more in the
 others, one run 38 buffers and no WiFi at all; wifi-memory round,
 opentoit-sandbox-artifacts/wifi-memory/README.md). The first
-initialization therefore first allocates and frees the RX buffers and four
-4 KB blocks (`wifi_driver_init_memory_available` in
-`src/resources/wifi_esp32.cc`); if that fails, the init fails with
+start of the driver also must not run out of memory: it allocates the PHY
+calibration data in the WiFi task, and ESP-IDF calls `abort()` if that
+fails (`phy_init: failed to allocate memory for RF calibration data`;
+seen twice, once right after an initialization that took the last of the
+memory). The first initialization therefore first allocates and frees the
+RX buffers and six 4 KB blocks, and the first start three 4 KB blocks
+(`wifi_driver_init_memory_available`, `wifi_driver_start_memory_available`
+in `src/resources/wifi_esp32.cc`); if that fails, the call fails with
 `MALLOC_FAILED` before the driver has allocated anything, and the relief
-above makes room before the next attempt. Once initialized, the driver is
-never deinitialized: its resident memory (about 25 KB untagged plus 11 KB
-tagged "wifi" with 10 RX buffers) is held from the first connect on, WiFi
-up or not.
+above makes room before the next attempt (the sandboxes' heaps don't grow
+into that room: it is below the growth mark). Once initialized, the driver is
+never deinitialized: its resident memory (about 19 KB untagged plus 11 KB
+tagged "wifi" with the 6 static RX buffers of the classic ESP32, 25 KB
+untagged with ESP-IDF's default of 10) is held from the first connect on,
+WiFi up or not.
 
 Sandboxed containers lose first: for requests of trusted code and the
 system's own operations (the WiFi connect and establish, the start of a

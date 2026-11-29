@@ -48,6 +48,70 @@ enum {
   WIFI_SCAN_DONE    = 1 << 5,
 };
 
+// Once the WiFi driver is initialized it stays so (esp_wifi_init returns at
+// once afterwards); only the error paths of the init primitive deinitialize
+// it.
+static bool wifi_driver_initialized = false;
+// Whether the driver was started since boot (its first start calibrates the
+// PHY).
+static bool wifi_driver_started = false;
+
+// The first initialization and the first start of the driver must not run
+// out of memory:
+// - An initialization that runs out of memory keeps the static RX buffers
+//   it got: ESP-IDF prints "Expected to init 10 rx buffer, actual is N", and
+//   its error path can't deinitialize the half-initialized driver ("Failed
+//   to deinit Wi-Fi driver (0x3001)"), so N x 1.6 KB stay allocated until
+//   the next restart. On a classic ESP32 whose sandboxes had grown before
+//   the first connect, the failed attempts lost 1 to 38 buffers (2-63 KB,
+//   all of the run-to-run variation of the "untagged" memory).
+// - The first start allocates the PHY calibration data in the WiFi task
+//   and ESP-IDF aborts if it can't ("phy_init: failed to allocate memory for
+//   RF calibration data"; seen after an initialization that took the last
+//   of the memory).
+// So before the first initialization the RX buffers and room for the rest
+// of the initialization and the first start, and before the first start the
+// room for the start, are allocated and freed: if that fails, the call fails
+// with MALLOC_FAILED (ESP_ERR_NO_MEM) before the driver has allocated
+// anything, and the network service makes room (it stops sandboxes,
+// system/out_of_memory.toit) before it tries again. The sandboxes' heaps
+// don't grow into the room probed (it is below the growth mark).
+static const int WIFI_RX_BUFFER_PROBE_SIZE = 1664;
+static const int WIFI_PROBE_BLOCK_SIZE = 4096;
+static const int WIFI_INIT_PROBE_BLOCKS = 6;
+static const int WIFI_START_PROBE_BLOCKS = 3;
+
+static bool wifi_memory_available(int rx_buffers, int blocks) {
+  void* allocations[CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM + WIFI_INIT_PROBE_BLOCKS];
+  const int count = rx_buffers + blocks;
+  bool ok = true;
+  for (int i = 0; i < count; i++) {
+    int size = i < rx_buffers ? WIFI_RX_BUFFER_PROBE_SIZE : WIFI_PROBE_BLOCK_SIZE;
+    allocations[i] = ok ? heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : null;
+    if (allocations[i] == null) ok = false;
+  }
+  for (int i = 0; i < count; i++) heap_caps_free(allocations[i]);
+  return ok;
+}
+
+static bool wifi_driver_init_memory_available() {
+  return wifi_driver_initialized ||
+      wifi_memory_available(CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM, WIFI_INIT_PROBE_BLOCKS);
+}
+
+static bool wifi_driver_start_memory_available() {
+  return wifi_driver_started || wifi_memory_available(0, WIFI_START_PROBE_BLOCKS);
+}
+
+// The callers probe (wifi_driver_start_memory_available) before they set
+// the state of the events to STARTING, so a failed probe leaves nothing to
+// stop.
+static esp_err_t wifi_driver_start() {
+  esp_err_t err = esp_wifi_start();
+  if (err == ESP_OK) wifi_driver_started = true;
+  return err;
+}
+
 class WifiEvents;
 
 class WifiResourceGroup : public ResourceGroup {
@@ -386,6 +450,7 @@ uint32_t WifiResourceGroup::on_event(Resource* resource, word data, uint32_t sta
 }
 
 esp_err_t WifiResourceGroup::connect(WifiEvents* events, const char* ssid, const char* password) {
+  if (!wifi_driver_start_memory_available()) return ESP_ERR_NO_MEM;
   // Configure the WiFi to _start_ the channel scan from the last connected channel.
   // If there has been no previous connection, then the channel is 0 which causes a normal scan.
   uint8 channel = RtcMemory::wifi_channel();
@@ -418,7 +483,7 @@ esp_err_t WifiResourceGroup::connect(WifiEvents* events, const char* ssid, const
   // Request to start the WiFi stack. We will try to connect to
   // the network when we get the WIFI_EVENT_STA_START callback.
   events->set_state(WifiEvents::STARTING);
-  return esp_wifi_start();
+  return wifi_driver_start();
 }
 
 
@@ -427,6 +492,7 @@ esp_err_t WifiResourceGroup::establish(WifiEvents* events,
                                        const char* password,
                                        bool broadcast,
                                        int channel) {
+  if (!wifi_driver_start_memory_available()) return ESP_ERR_NO_MEM;
   esp_err_t err = esp_wifi_set_mode(WIFI_MODE_AP);
   if (err != ESP_OK) return err;
 
@@ -451,16 +517,17 @@ esp_err_t WifiResourceGroup::establish(WifiEvents* events,
 
   reconnects_remaining_ = 0;
   events->set_state(WifiEvents::STARTING);
-  return esp_wifi_start();
+  return wifi_driver_start();
 }
 
 esp_err_t WifiResourceGroup::init_scan(WifiEvents* events) {
+  if (!wifi_driver_start_memory_available()) return ESP_ERR_NO_MEM;
   esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
   if (err != ESP_OK) return err;
 
   reconnects_remaining_ = 0;
   events->set_state(WifiEvents::STARTING);
-  return esp_wifi_start();
+  return wifi_driver_start();
 }
 
 esp_err_t WifiResourceGroup::start_scan(bool passive, int channel, uint32_t period_ms) {
@@ -490,41 +557,6 @@ MODULE_IMPLEMENTATION(wifi, MODULE_WIFI)
 // netif are deinitialized; a read scan whose records were taken has lost
 // them (the scan reports fewer networks).
 #define RECOVERABLE_ALLOCATION_FAILURE process->object_heap()->set_allocation_failure_recoverable()
-
-// Once the WiFi driver is initialized it stays so (esp_wifi_init returns at
-// once afterwards); only the error paths of the init primitive deinitialize
-// it.
-static bool wifi_driver_initialized = false;
-
-// A first initialization of the driver that runs out of memory keeps the
-// static RX buffers it got: ESP-IDF prints "Expected to init 10 rx buffer,
-// actual is N", and its error path can't deinitialize the half-initialized
-// driver ("Failed to deinit Wi-Fi driver (0x3001)"), so N x 1.6 KB stay
-// allocated until the next restart. On a classic ESP32 whose sandboxes had
-// grown before the first connect, the failed attempts lost 1 to 38 buffers
-// (2-63 KB, all of the run-to-run variation of the "untagged" memory). So
-// the buffers, and room for the rest of the driver, are allocated and freed
-// once before the first initialization: if that fails, the init fails with
-// MALLOC_FAILED before the driver has allocated anything, and the network
-// service makes room (it stops sandboxes, system/out_of_memory.toit) before
-// it tries again.
-static const int WIFI_RX_BUFFER_PROBE_SIZE = 1664;
-static const int WIFI_INIT_PROBE_EXTRA_BLOCKS = 4;
-static const int WIFI_INIT_PROBE_EXTRA_SIZE = 4096;
-
-static bool wifi_driver_init_memory_available() {
-  const int rx_buffers = CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM;
-  const int count = rx_buffers + WIFI_INIT_PROBE_EXTRA_BLOCKS;
-  void* blocks[count];
-  bool ok = true;
-  for (int i = 0; i < count; i++) {
-    int size = i < rx_buffers ? WIFI_RX_BUFFER_PROBE_SIZE : WIFI_INIT_PROBE_EXTRA_SIZE;
-    blocks[i] = ok ? heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : null;
-    if (blocks[i] == null) ok = false;
-  }
-  for (int i = 0; i < count; i++) heap_caps_free(blocks[i]);
-  return ok;
-}
 
 PRIMITIVE(init) {
   ARGS(bool, ap);
@@ -588,7 +620,7 @@ PRIMITIVE(init) {
     init_config.cache_tx_buf_num = 0;
     init_config.feature_caps &= ~CONFIG_FEATURE_CACHE_TX_BUF_BIT;
   }
-  if (!wifi_driver_initialized && !wifi_driver_init_memory_available()) {
+  if (!wifi_driver_init_memory_available()) {
     esp_netif_destroy_default_wifi(netif);
     wifi_espnow_pool.put(id);
     FAIL(MALLOC_FAILED);
