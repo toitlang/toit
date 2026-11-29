@@ -128,7 +128,7 @@ set(TOIT_VERIFICATION_EPOCH_EXCLUDES
 #     stated in, entry_points.h: the entry-point table tables_ok checks),
 #     and the verdict's binding to the image (flash_allocation.*).
 #   - the core's other modules (step.rs with run_post, the handlers,
-#     primitive ports, process.rs): proved against the inputs; they are the
+#     primitive ports, process.rs, readonly.rs): proved against the inputs; they are the
 #     implementation, not what a verdict means, so a change that keeps the
 #     proofs keeps every verdict valid (and a change that breaks them fails
 #     the gate). Likewise the crates' Cargo.toml features and opt-levels

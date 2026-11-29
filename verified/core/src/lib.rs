@@ -71,4 +71,5 @@ pub mod raise;
 pub mod primitive;
 pub mod gcbridge;
 pub mod process;
+pub mod readonly;
 pub mod loader;

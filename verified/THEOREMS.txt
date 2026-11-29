@@ -10,7 +10,7 @@
 # numbers are omitted so that the diff of this file shows only claim changes.
 
 ==============================================================================
-Top-level theorems: crate core (2)
+Top-level theorems: crate core (4)
 ==============================================================================
 
 --- lemma_collected  (core/src/gcbridge.rs)
@@ -53,6 +53,29 @@ pub proof fn theorem_process_image(p: &Program, ms: Seq<Machine>, es: Seq<Machin
         sp::step(p.ap@, ms[i].g@) is Primitive ==>
             prim_listed(p.cert@.prim_arity, (sp::step(p.ap@, ms[i].g@)->Primitive_1) as int,
                 (sp::step(p.ap@, ms[i].g@)->Primitive_2) as int, sp::frame_height(ms[i].g@)),
+
+--- theorem_program_heap_reached  (core/src/readonly.rs)
+pub proof fn theorem_program_heap_reached(p: Program2, heap0: Seq<HeapObj>, globals0: Seq<Value>, g: State2)
+    requires
+        program_heap_ok(p, heap0),
+        reaches(p, initial_state(p, heap0, globals0), g),
+    ensures
+        program_heap_kept(heap0, g),
+
+--- theorem_process_program_heap  (core/src/readonly.rs)
+pub proof fn theorem_process_program_heap(p: &Program, ms: Seq<Machine>, es: Seq<Machine>, rs: Seq<(usize, i64)>,
+    i: int)
+    requires
+        scheduled(p, ms, es, rs),
+        crate::loader::from_image(p),
+        crate::loader::started(p, &ms[0]),
+        !p.trusted@,
+        0 <= i < ms.len(),
+    ensures
+        program_heap_kept(p.wit@.heap0, ms[i].g@),
+        forall|k: int| 0 <= k < p.wit@.heap0.len() ==> #[trigger] in_ro(p, ms[i].heap.addrs()[k]),
+        i < es.len() ==> program_heap_kept(p.wit@.heap0, es[i].g@),
+        i < es.len() ==> forall|k: int| 0 <= k < p.wit@.heap0.len() ==> #[trigger] in_ro(p, es[i].heap.addrs()[k]),
 
 ==============================================================================
 Top-level theorems: crate spec (21)
