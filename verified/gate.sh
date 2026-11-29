@@ -26,9 +26,11 @@
 #   host-tests-build, host32-build             host-sdk
 #   cxx, cxx-device, spec-tests, vmverify,     host-sdk
 #     contracts,
-#     layout-table, audit-test, redteam4-A-cert
+#     layout-table, audit-test
 #   audit                                      host-sdk, verus
-#   layout-check, sandbox-ctests               host-tests-build
+#   layout-check, sandbox-ctests,              host-tests-build
+#     redteam4-A-cert (its load-record case
+#     runs a ctest binary)
 #   layout-device                              - (configures its own
 #                                              device builds)
 #   sandbox-off                                host-sdk (builds its own
@@ -152,7 +154,7 @@ declare -A DEPS=(
   [redteam3-heap]="host-sdk asan-build"
   [redteam3-asm]="host-sdk asan-build"
   [redteam4-A]="host-sdk asan-build"
-  [redteam4-A-cert]="host-sdk"
+  [redteam4-A-cert]="host-sdk host-tests-build"
   [redteam4-B]="host-sdk asan-build"
   [redteam4-C]="host-sdk host32-build"
   [redteam4-D]="host-sdk asan-build"

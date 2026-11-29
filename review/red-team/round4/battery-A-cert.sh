@@ -80,15 +80,25 @@ fi
 # from the entry's program, verdict, unchecked mode and policy tables. A
 # tampered record (its "stored" word or a key word), a context with another
 # key and another group's record are refused before anything runs
-# (tests/ctest/v2-load-record-test.cc, built with the host's test assets).
-LR="$(dirname "$R")/../../../../ctest/lib/toit/bin/v2-load-record-test"
+# (tests/ctest/v2-load-record-test.cc, one of the host's test assets: the
+# gate builds them before this battery, verified/gate.sh; run alone, the
+# battery builds the one binary itself).
+HOSTBUILD="$(cd "$(dirname "$R")/../../../.." && pwd)"
+LR="$HOSTBUILD/ctest/lib/toit/bin/v2-load-record-test"
+if [ ! -x "$LR" ] && command -v cmake >/dev/null && [ -f "$HOSTBUILD/CMakeCache.txt" ]; then
+  cmake --build "$HOSTBUILD" --target v2-load-record-test >"$WORK/load-record-build.log" 2>&1 \
+    || { tail -20 "$WORK/load-record-build.log"; echo "[load-record-tampered] MISMATCH: v2-load-record-test does not build" | tee -a "$RES"; status=1; lr_failed=1; }
+fi
 if [ -x "$LR" ]; then
   "$LR" "$WT/tests/ctest/v2-load-record-input.toit" >"$WORK/load-record.out" 2>&1; got=$?
   tag="OK"; [ "$got" != 0 ] && { tag="MISMATCH"; status=1; }
   printf '[%s] exit=%s want=%s %s  %s\n' load-record-tampered "$got" 0 "$tag" \
     "$(grep -E 'FAIL|load record' "$WORK/load-record.out" | head -1)" | tee -a "$RES"
-else
-  echo "SKIP load-record-tampered: $LR not built (cmake --build build/host --target build_test_assets)" | tee -a "$RES"
+elif ! command -v cmake >/dev/null || [ ! -f "$HOSTBUILD/CMakeCache.txt" ]; then
+  # Only without the tools to build it (no cmake, or no CMake build of the host).
+  echo "SKIP load-record-tampered: $LR not built and no CMake build at $HOSTBUILD to build it in" | tee -a "$RES"
+elif [ -z "${lr_failed:-}" ]; then
+  echo "[load-record-tampered] MISMATCH: $LR missing after building it" | tee -a "$RES"; status=1
 fi
 echo "# done $(date)" | tee -a "$RES"
 [ $status = 0 ] && echo "battery A-cert: $(grep -c '^\[' "$RES") cases, verdicts as expected" || echo "battery A-cert: MISMATCH (see above)"
