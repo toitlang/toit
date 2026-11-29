@@ -81,7 +81,7 @@ class SandboxHttpServiceProvider extends SandboxNetworkProvider:
     else:
       head += "Transfer-Encoding: chunked\r\n\r\n"
     roots := parsed[0] ? (core.tls-roots client ids grant host port --path=path) : []
-    return open-stream_ grant client token:
+    return open-stream_ grant client token --tls=parsed[0]:
       HttpConnection this client core grant host port parsed[0]
           --roots=roots
           --head=head

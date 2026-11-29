@@ -108,3 +108,23 @@ three off; none has an effect without `TOIT_SANDBOX`):
   chunks). The service's calls changed (stream opens carry a token):
   providers and client libraries of this release only work with each
   other. See docs/sandbox-policy.md, "Network access (experimental)".
+- **TLS through the sandbox network service on a classic ESP32** (tested
+  on the device, experimental). The provider runs TLS for the sandbox (the
+  sandbox has no TLS primitives) with the roots the sandbox brings; a
+  sandbox without roots gets `TLS_NO_ROOTS`. Both variants work: 256 KB and
+  1 MB HTTPS downloads arrived intact at about 32-37 KB/s (plain TCP 42-58
+  KB/s), a handshake took about 0.5 s to a local server and 1.9 s to a
+  public site, and the host-list policy, "all", the certificate check
+  against the brought roots and the isolation of the sandboxes' roots held
+  on the device. Memory: a handshake takes about 25 KB for under a second
+  (mbedTLS and its record buffers, outside any heap quota), a session
+  afterwards about 8 KB more than a plain connection; the provider refuses
+  TLS below 32 KB free and keeps its heap at 24 KB on such devices; 50
+  connections per variant leaked nothing. **Limit:** with the WiFi up there
+  is no room for the sandboxed client's heap to grow during a TLS session:
+  on the default firmware most downloads ended with `OUT_OF_MEMORY` in the
+  sandbox (caught by it; never a system out-of-memory or reset in 20 runs);
+  with 6 WiFi RX buffers instead of 10 all succeeded. Two TLS sessions, or a
+  TLS client next to another sandboxed workload, do not fit. A server
+  certificate signed by the repository's Toitware test CA fails on the
+  device (it works on the host; open).

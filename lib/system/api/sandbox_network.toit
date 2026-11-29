@@ -19,7 +19,12 @@ Two variants: $SandboxSocketService (TCP and TLS streams to allowed
 
 TLS: the provider has no root certificates of its own. A client registers
   the roots it trusts with its session ($ADD-ROOT-INDEX); they are used
-  for that client's TLS connections only.
+  for that client's TLS connections only. A TLS connection of a client that
+  registered (or selected) no root fails with TLS_NO_ROOTS before anything
+  is connected. The provider runs TLS itself (the sandbox has no TLS
+  primitives), so the handshake's memory is the provider's: it refuses a TLS
+  connection with NETWORK_QUOTA_EXCEEDED while the device has less free
+  memory than its profile's TLS minimum.
 
 Both variants transfer data in streams with the same calls: $STATE-INDEX,
   $READ-INDEX, $WRITE-INDEX and $CLOSE-WRITE-INDEX on a stream handle. No

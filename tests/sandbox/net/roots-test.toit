@@ -54,11 +54,13 @@ main args:
       ((network.with-tls --roots=[test]).tcp-connect "localhost" port).close
       (network.with-tls.tcp-connect "localhost" port).close
       expect-equals "INVALID_ARGUMENT" (catch: (network.with-tls --roots=[17]).tcp-connect "localhost" port)
-      // Without roots, TLS fails: the provider has none.
-      expect-equals "TLS_FAILED" (catch: sandbox.open.with-tls.tcp-connect "localhost" port)
+      // Without roots, TLS fails at once (the provider has none), and so does
+      // an empty selection.
+      expect-equals "TLS_NO_ROOTS" (catch: sandbox.open.with-tls.tcp-connect "localhost" port)
+      expect-equals "TLS_NO_ROOTS" (catch: (network.with-tls --roots=[]).tcp-connect "localhost" port)
       // Variant H takes the session's roots as well.
       client := sandbox-http.open
-      expect-equals "TLS_FAILED" (catch: client.get "https://localhost:$arguments["http-port"]/small")
+      expect-equals "TLS_NO_ROOTS" (catch: client.get "https://localhost:$arguments["http-port"]/small")
       client.add-root-certificate arguments["der"]  // DER works too.
       response := client.get "https://localhost:$arguments["http-port"]/small"
       expect-equals "hello" response.body.read-all.to-string,

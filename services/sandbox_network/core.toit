@@ -45,7 +45,10 @@ Bounds per connection (see $Profile): the read buffers ($Profile.read-buffers
   $Profile.max-connections connections and one TLS handshake at a time;
   these bounds stay with every policy, also "all". A new connection is
   refused (NETWORK_QUOTA_EXCEEDED) while the device has less free memory
-  than $Profile.min-free.
+  than $Profile.min-free, a new TLS connection while it has less than
+  $Profile.tls-min-free (checked again right before its handshake, when it
+  may have waited for another one): a handshake needs memory outside the
+  provider's heap (mbedTLS).
 
 The provider opens the network (net.open) for the first connection,
   opens it again when it was closed (the WiFi was lost, or closed), and
@@ -88,6 +91,15 @@ class Profile:
     connections are refused; 0 for no check.
   */
   min-free/int
+  /**
+  The free memory of the system below which new TLS connections are
+    refused (NETWORK_QUOTA_EXCEEDED), checked when the connection is opened
+    and again right before its handshake; 0 for no check beyond $min-free.
+    A handshake takes memory outside the provider's heap (mbedTLS: on a
+    classic ESP32 about 13 KB of its own and 9 KB of record buffers, for
+    less than a second), which no heap quota bounds.
+  */
+  tls-min-free/int
   /** How long the network stays open without connections; 0: forever. */
   idle-close-ms/int
   /** The heap quota the provider sets on itself; 0: none. */
@@ -99,7 +111,7 @@ class Profile:
   */
   open-first/bool
 
-  constructor --.name --.max-connections --.chunk-size --.read-buffers --.min-free
+  constructor --.name --.max-connections --.chunk-size --.read-buffers --.min-free --.tls-min-free
       --.idle-close-ms --.heap --.open-first:
 
   static NORMAL ::= Profile --name="normal"
@@ -107,6 +119,7 @@ class Profile:
       --chunk-size=CHUNK-SIZE
       --read-buffers=2
       --min-free=32 * 1024
+      --tls-min-free=48 * 1024
       --idle-close-ms=30_000
       --heap=0
       --open-first=false
@@ -116,8 +129,9 @@ class Profile:
       --chunk-size=1024
       --read-buffers=1
       --min-free=20 * 1024
+      --tls-min-free=32 * 1024
       --idle-close-ms=30_000
-      --heap=0
+      --heap=24 * 1024
       --open-first=true
 
   /**
@@ -139,7 +153,7 @@ class Profile:
 
   /**
   A copy with the values of the configuration map $settings changed (the
-    keys "max-connections", "chunk-size", "read-buffers", "min-free",
+    keys "max-connections", "chunk-size", "read-buffers", "min-free", "tls-min-free",
     "idle-close-ms", "heap", "open-first"). Throws INVALID_ARGUMENT.
   */
   with-settings settings/Map -> Profile:
@@ -156,6 +170,7 @@ class Profile:
         --chunk-size=settings.get "chunk-size"
         --read-buffers=settings.get "read-buffers"
         --min-free=settings.get "min-free"
+        --tls-min-free=settings.get "tls-min-free"
         --idle-close-ms=settings.get "idle-close-ms"
         --heap=settings.get "heap"
         --open-first=settings.get "open-first"
@@ -166,22 +181,24 @@ class Profile:
     "chunk-size": [256, CHUNK-SIZE],
     "read-buffers": [1, 2],
     "min-free": [0, 1 << 30],
+    "tls-min-free": [0, 1 << 30],
     "idle-close-ms": [0, 1 << 30],
     "heap": [0, 1 << 30],
   }
 
   stringify -> string:
-    return "$name: $max-connections connections, chunks of $chunk-size, $read-buffers read buffers, min-free $min-free, idle-close $idle-close-ms ms, heap $heap, open-first $open-first"
+    return "$name: $max-connections connections, chunks of $chunk-size, $read-buffers read buffers, min-free $min-free, tls-min-free $tls-min-free, idle-close $idle-close-ms ms, heap $heap, open-first $open-first"
 
   /** A copy with the given values changed. */
   with --max-connections/int?=null --chunk-size/int?=null --read-buffers/int?=null
-      --min-free/int?=null --idle-close-ms/int?=null --heap/int?=null
+      --min-free/int?=null --tls-min-free/int?=null --idle-close-ms/int?=null --heap/int?=null
       --open-first/bool?=null -> Profile:
     return Profile --name=name
         --max-connections=(max-connections or this.max-connections)
         --chunk-size=(chunk-size or this.chunk-size)
         --read-buffers=(read-buffers or this.read-buffers)
         --min-free=(min-free or this.min-free)
+        --tls-min-free=(tls-min-free or this.tls-min-free)
         --idle-close-ms=(idle-close-ms or this.idle-close-ms)
         --heap=(heap or this.heap)
         --open-first=(open-first == null ? this.open-first : open-first)
@@ -203,6 +220,7 @@ class SandboxNetworkCore:
   network_/net.Interface? := null
   network-opens/int := 0   // For tests and measurements.
   network-closes/int := 0  // Closed by the provider when idle.
+  tls-refusals/int := 0    // TLS connections refused for memory.
   idle-task_/Task? := null
   connections_/int := 0
   // TLS handshakes need the most memory, so they take turns.
@@ -336,25 +354,44 @@ class SandboxNetworkCore:
 
   /**
   Takes a connection from the limits: the $grant's, the profile's total,
-    and the device's free memory. Throws NETWORK_QUOTA_EXCEEDED.
+    and the device's free memory (for a $tls connection
+    $Profile.tls-min-free). Throws NETWORK_QUOTA_EXCEEDED.
   */
-  open-connection grant/NetworkGrant -> none:
+  open-connection grant/NetworkGrant --tls/bool=false -> none:
     if connections_ >= profile.max-connections: throw "NETWORK_QUOTA_EXCEEDED"
     if profile.min-free > 0 and free-memory_.call < profile.min-free:
       throw "NETWORK_QUOTA_EXCEEDED"
+    if tls: check-tls-memory
     grant.open-connection
     connections_++
     cancel-idle-close_
+
+  /**
+  Throws NETWORK_QUOTA_EXCEEDED if the device has less free memory than a
+    TLS handshake needs ($Profile.tls-min-free), after a collection of the
+    provider's own heap (its free pages go back to the system).
+  */
+  check-tls-memory -> none:
+    if profile.tls-min-free == 0 or free-memory_.call >= profile.tls-min-free: return
+    system.process-stats --gc
+    if free-memory_.call < profile.tls-min-free:
+      tls-refusals++
+      throw "NETWORK_QUOTA_EXCEEDED"
 
   close-connection grant/NetworkGrant -> none:
     connections_--
     grant.close-connection
     if connections_ == 0: schedule-idle-close
 
-  /** Runs $block (a TLS handshake) when no other handshake runs. */
+  /**
+  Runs $block (a TLS handshake) when no other handshake runs and the device
+    has the free memory for it (see $check-tls-memory; it may have changed
+    while the handshake waited for another one).
+  */
   handshake [block] -> none:
     handshakes_.down
     try:
+      check-tls-memory
       with-timeout --ms=HANDSHAKE-TIMEOUT-MS block
     finally:
       handshakes_.up
@@ -363,23 +400,28 @@ class SandboxNetworkCore:
   The roots a TLS connection of $client may verify with: the client's roots
     with the given $ids (all if null), restricted to the ones the policy
     pins for the destination. Throws NETWORK_DENIED if the policy requires a
-    pin and no rule for the destination has one.
+    pin and no rule for the destination has one, and TLS_NO_ROOTS if the
+    client brings no root (it registered none, or selected none): the
+    provider has no roots of its own, so the verification couldn't succeed.
+    Nothing is connected in either case.
   */
   tls-roots client/int ids/List? grant/NetworkGrant host/string port/int --path/string? -> List:
     pins := grant.pins-for host port --path=path
     if pins and pins.is-empty: throw "NETWORK_DENIED"
     selected := (roots-of client).select ids
+    if selected.is-empty: throw "TLS_NO_ROOTS"
     if not pins: return selected
     return selected.filter: | entry/RootEntry | pins.contains entry.hash
 
   /**
-  The roots' stats, the times the network was opened and closed when idle,
-    the provider's heap (allocated and reserved bytes), and (last) the open
-    connections.
+  The roots' stats, the TLS connections refused for memory, the times the
+    network was opened and closed when idle, the provider's heap (allocated
+    and reserved bytes), and (last) the open connections.
   */
   stats -> List:
     heap := system.process-stats --gc
     return roots.stats + [
+      tls-refusals,
       network-opens,
       network-closes,
       heap[system.STATS-INDEX-ALLOCATED-MEMORY],
@@ -496,7 +538,17 @@ class SandboxConnection extends ServiceResource:
         secure := tls.Socket.client raw --server-name=host --root-certificates=certificates
         socket_ = secure
         handshake-error := catch: core.handshake: secure.handshake
-        if handshake-error: throw "TLS_FAILED"
+        if handshake-error:
+          // Refused for memory: the client may try again later.
+          if handshake-error == "NETWORK_QUOTA_EXCEEDED": throw handshake-error
+          // The reason is for the console, not for the sandbox (one line per
+          // connection attempt, as for other failures).
+          catch: print_ "[sandbox network: $host:$port: TLS handshake failed: $("$handshake-error".replace --all "\n" " / ")]"
+          throw "TLS_FAILED"
+        // The handshake's garbage goes back to the system at once: on a small
+        // device the client's heap can only grow while the system has more
+        // than the sandboxes' growth mark free.
+        if core.profile.heap > 0: system.process-stats --gc
       connected_ = true
       changed_
       if closed_ or released_: return
@@ -614,7 +666,7 @@ class SandboxConnection extends ServiceResource:
   static KNOWN-ERRORS_ ::= {
     "NETWORK_DENIED", "NETWORK_QUOTA_EXCEEDED", "CONNECT_FAILED", "TLS_FAILED",
     "TIMEOUT", "CONNECTION_FAILED", "RESPONSE_TOO_LARGE", "HTTP_PROTOCOL_ERROR",
-    "INVALID_ARGUMENT",
+    "INVALID_ARGUMENT", "TLS_NO_ROOTS",
   }
 
   close-socket_ -> none:
@@ -791,7 +843,7 @@ abstract class SandboxNetworkProvider extends ServiceProvider implements Service
     limit (they are lost, or another task of the client opens streams at
     the same moment, a rare race that fails that task's stream).
   */
-  open-stream_ grant/NetworkGrant client/int token/int [create] -> int:
+  open-stream_ grant/NetworkGrant client/int token/int --tls/bool [create] -> int:
     // The entries are [token, handle]; the handle is null while the open
     // runs (a repeated open can arrive meanwhile: the stream's tasks start
     // in $create) and -1 if it failed.
@@ -816,7 +868,7 @@ abstract class SandboxNetworkProvider extends ServiceProvider implements Service
       with-timeout --ms=10_000:
         while pending[1] == null: sleep --ms=1
       if pending[1] != -1: return pending[1]
-    exception := catch: core.open-connection grant
+    exception := catch: core.open-connection grant --tls=tls
     if exception == "NETWORK_QUOTA_EXCEEDED":
       closed := false
       kept.do: | entry/List |
@@ -824,7 +876,7 @@ abstract class SandboxNetworkProvider extends ServiceProvider implements Service
         if stream:
           stream.close
           closed = true
-      if closed: exception = catch: core.open-connection grant
+      if closed: exception = catch: core.open-connection grant --tls=tls
     if exception: throw exception
     entry := [token, null]
     kept.add entry

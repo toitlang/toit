@@ -988,6 +988,8 @@ come from a profile (`Profile` in `services/sandbox_network/core.toit`):
 | chunk size (reads handed to the client) | 4 KB | 1 KB |
 | read buffers per connection | 2 (reads ahead while the client hasn't acknowledged a chunk) | 1 (waits for the acknowledgment; the socket's receive window still buffers) |
 | new connections refused (NETWORK_QUOTA_EXCEEDED) below this much free system memory | 32 KB (the growth mark) | 20 KB (the floor, a chunk buffer and a margin) |
+| new TLS connections refused (NETWORK_QUOTA_EXCEEDED) below this much free system memory, at the open and again right before the handshake | 48 KB | 32 KB |
+| heap quota the provider sets on itself | none | 24 KB |
 | network opened before the services are offered | no | yes |
 | network closed after this long without connections | 30 s | 30 s |
 
@@ -1000,8 +1002,9 @@ provider can't read the device's total heap, only its free memory
 common small device with the default that doesn't fit it. The arguments'
 key "profile" ("small" or "normal") overrides the choice, and the keys
 "max-connections", "chunk-size", "read-buffers", "min-free",
-"idle-close-ms", "heap" (a heap quota the provider sets on itself) and
-"open-first" change single values; a container installed in the
+"tls-min-free", "idle-close-ms", "heap" (a heap quota the provider sets on
+itself, 0 for none) and "open-first" change single values; a container
+installed in the
 envelope takes them from its asset "provider". The provider prints its
 profile at its start. Why these values, measured on a classic ESP32 (rig
 board 1, opentoit-sandbox-artifacts/net-device-fixes): with the WiFi up,
@@ -1032,6 +1035,64 @@ device (`esp_pbuf_free` after the WiFi interface was destroyed, an
 ESP-IDF buffer of the driver that a pbuf still referenced; not fixed: it
 concerns every trusted program holding a socket, see
 opentoit-sandbox-artifacts/net-device-fixes).
+
+**TLS on a classic ESP32** (rig board 2, 2026-11-29,
+opentoit-sandbox-artifacts/net-device-tls). In both variants the TLS state
+lives in the provider: a sandbox has no TLS primitives, so the provider
+runs the handshake and the record layer with the roots the client brought
+(they cross the service boundary once per session, as DER, at most 4 of 8
+KB). The sandbox pays nothing for mbedTLS; the device pays it in the
+provider. It works in both variants: 256 KB and 1 MB downloads from a local
+HTTPS server (the repository's RSA-2048 test certificate for "localhost")
+arrived intact (CRC-16 and a pattern check), and a GET of a public site
+(www.example.com, its ECDSA chain verified with the SSL.com root the
+client brought) succeeded in both variants. Measured:
+
+| | handshake (TCP + TLS, from the open to connected) | 256 KB | 1 MB | plain TCP, same path |
+|---|---|---|---|---|
+| S | 0.41-0.58 s (local), 1.84-1.87 s (public site) | 18.8-31.9 KB/s | 34.9-37.0 KB/s | 42-54 KB/s |
+| H | 0.46-0.50 s (local), 1.85-1.86 s (public site) | 32.9-36.8 KB/s | 36.9-37.2 KB/s | 42-58 KB/s |
+
+A whole TLS connection (open, handshake, GET of 5 bytes, close) took 0.51 s
+(median of 50, both variants). Memory (heap reports): a handshake takes
+about 25 KB for under a second: 12.7 KB of mbedTLS state ("tls/bignum"),
+8.9 KB of record buffers (allocated by ESP-IDF's dynamic buffers outside
+the tagged scope) and a page more of the provider's heap; the system's free
+memory fell to 3-12 KB during handshakes (from 25-35 KB), below the
+sandbox floor: the sandboxes' messages are refused for that moment and the
+client libraries repeat them. During a transfer the provider holds 20-24 KB
+of heap (its quota; without one it grew to 32 KB, which kept the system
+under the floor until the client gave up), 2.1 KB of mbedTLS (the parsed
+root) and lwIP 12 KB (6 KB idle). After the close everything is back:
+50 connections per variant left the system's allocations within 50 bytes,
+the provider's heap after a collection at 10.0-10.5 KB, mbedTLS and the
+untagged memory unchanged, no connection open. In 20 device runs nothing
+ended in a system out-of-memory, a reset or a panic.
+
+The limit is the sandboxed client's heap. With the WiFi up, the provider
+holding a TLS session and a small trusted controller, the system mostly has
+less than the growth mark (32 KB) free, so the client stays at two heap
+pages; its stack needs to grow to about 2.7 KB in the read path of either
+variant, and that fails with `OUT_OF_MEMORY` (caught by the client, never a
+system failure). On the branch's firmware most TLS downloads failed this
+way (about one in four succeeded); with 6 instead of 10 WiFi static RX
+buffers (`CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM`, 6.6 KB more free,
+opentoit-sandbox-artifacts/wifi-memory) and a client whose stack had grown
+before the connection, every download succeeded (6 of 6, 1 MB each). Two
+sandboxes each holding a TLS session, or a TLS client next to a sandboxed
+worker, don't fit: the second sandbox's start is refused at the start
+level until memory frees, the clients' transfers end with `OUT_OF_MEMORY` or
+`QUOTA_EXCEEDED`, the worker isn't affected. The policy holds for TLS as
+for plain TCP on the device: a destination the host list doesn't name is
+refused before anything is connected (the test server saw no connection),
+"all" allows TLS and still verifies the name, a certificate that doesn't
+chain to a root the client brought fails with `TLS_FAILED`, a client
+without roots gets `TLS_NO_ROOTS`, and a sandbox can't use another
+sandbox's roots (its ids are its own). One open finding: a server whose
+certificate is signed by the repository's Toitware test CA (secp384r1)
+fails on the device ("Unknown root certificate ... NOT_TRUSTED") with that
+CA's root brought, while the same handshake works on the host and the
+public site's ECDSA chain (a secp384r1 root) verifies on the device.
 
 **Connections are given back early.** A connection gives its socket, its
 buffers and its place in the limits back as soon as it has ended in both
@@ -1071,7 +1132,10 @@ process. A client registers the roots it trusts with its session
 package or DER/PEM bytes; uploaded in chunks; at most 4 roots of 8 KB per
 session, freed when the session closes). They are passed to that client's
 TLS connections only (`--root-certificates`), so one sandbox's roots never
-decide another client's verification; identical roots of several clients
+decide another client's verification (a sandbox can't name another
+session's roots: ids are per session, `INVALID_ARGUMENT`); a client that
+registered (or selected) no root gets `TLS_NO_ROOTS` when it opens the
+stream, before anything is connected; identical roots of several clients
 are stored once (by SHA-256, counted) and parsed (by mbedTLS, in the
 provider) when a connection first uses them. A policy rule can pin the
 root (`#PIN`): the connection may then only verify with that root (the
@@ -1089,9 +1153,10 @@ allowed, decided before anything is resolved), `NETWORK_QUOTA_EXCEEDED`
 (the policy's or the provider's limits), `CONNECT_FAILED` (whether the
 name didn't resolve, resolved to an address the policy doesn't allow, or
 the connection failed: the sandbox doesn't learn which internal names
-exist), `TLS_FAILED`, `TIMEOUT`, `CONNECTION_FAILED`,
-`RESPONSE_TOO_LARGE`, `HTTP_PROTOCOL_ERROR`, `INVALID_ARGUMENT`. Other
-failures are printed on the console with the destination. A plain
+exist), `TLS_FAILED` (the console gets the reason), `TLS_NO_ROOTS`,
+`TIMEOUT`, `CONNECTION_FAILED`, `RESPONSE_TOO_LARGE`,
+`HTTP_PROTOCOL_ERROR`, `INVALID_ARGUMENT`. Other failures are printed on
+the console with the destination. A plain
 `QUOTA_EXCEEDED` always means that the sandbox's own message quotas
 refused a request or reply: the stream calls can be repeated (a read
 acknowledges the bytes received, a write gives its offset), and the
@@ -1176,7 +1241,12 @@ back without a close and repeated opens (socket-release), the read-all
 limit (http-read-all), the network lost under the provider and closed
 when idle (provider-reopen, with a network that is closed under the
 provider), and the profiles and the free-memory minimum (provider-profile,
-with a fake free-memory figure). `tests/sandbox/net/measure/soak.toit`
+with a fake free-memory figure); TLS under the policy (tls-policy: the host
+list refuses TLS to destinations it doesn't name before anything is
+connected, "all", a certificate that must chain to a brought root, a CA's
+root, `TLS_NO_ROOTS`, isolation of the clients' roots while another client
+holds the right one, and the TLS memory minimum with a fake free-memory
+figure). `tests/sandbox/net/measure/soak.toit`
 runs the device test's client loop on the host with the device's memory
 levels (a 32-bit build with 4 KB pages, `TOIT_HOST_SMALL_PAGES`, the floor
 on a simulated system heap): there the leak reproduced (the provider's
@@ -1189,7 +1259,13 @@ provider never holds more than one connection; to 4 pages: 1 % or none).
 Open: policies per container (the provider's lookup is the seam), UDP
 and listening sockets as separate grants, connection reuse for variant H,
 and bundling the provider (run-boot) and its heap quota on devices that
-ship sandboxes. Both variants stay (owner's decision).
+ship sandboxes. Both variants stay (owner's decision). For TLS on a classic
+ESP32: room for the client's heap during a session (6 WiFi RX buffers, or
+a lower growth headroom: system decisions), the Toitware test CA chain that
+fails on the device, and a TLS record of 16 KB from a server that ignores
+the maximum fragment length (the provider's record layer buffers a whole
+record; with the 24 KB quota such a record fails the connection; the test
+servers send 4 KB records, the public page was smaller than a record).
 
 ## Tests
 
@@ -1352,7 +1428,7 @@ and must be updated when the gap is closed.
 | Provide a service a trusted client expects before the trusted provider is up | trusted clients don't use sandbox providers | `provider-denied`, `service-squat`, `provider-grant` | fixed: without a trusted provider a plain selector opened the sandbox's. Registration is now refused unless the launch policy grants it, and granted providers are only discovered by trusted clients that opt in | |
 | Reach a trusted container's service by its uuid | only services meant for sandboxes | `heat-pump` | fixed: providers outside the system process accepted sandboxed clients unless they opted out. Serving sandboxes is now opt-in for every provider, and discovery doesn't return (or grant) providers that don't opt in | |
 | Use a service that accepts sandboxes but isn't on the container's service list: by discovery, by sending to the provider's pid directly, by opening a provider in the system process directly | not discovered; `PERMISSION_DENIED` from the VM (no grant) or from the system process | `service-allow-list`, `net/socket-echo`, `net/http-limits` | holds (new mechanism) | |
-| Reach internal hosts through the sandbox network: an allowed name that resolves to a private or loopback address, an address instead of the allowed name, paths with dot segments or encoded dots, headers that change the framing; another sandbox's roots or policy | `CONNECT_FAILED`, `NETWORK_DENIED`, `INVALID_ARGUMENT`, `TLS_FAILED` | `net/socket-echo`, `net/http-limits`, `net/roots`, `net/policy-modes` | holds (experimental provider) | |
+| Reach internal hosts through the sandbox network: an allowed name that resolves to a private or loopback address, an address instead of the allowed name, paths with dot segments or encoded dots, headers that change the framing; another sandbox's roots or policy | `CONNECT_FAILED`, `NETWORK_DENIED`, `INVALID_ARGUMENT`, `TLS_FAILED` | `net/socket-echo`, `net/http-limits`, `net/roots`, `net/policy-modes`, `net/tls-policy` (on a classic ESP32 too) | holds (experimental provider) | |
 | Exhaust the sandbox network provider: many connections, attempts, bytes, roots, a flood of calls next to a trusted network client | `NETWORK_QUOTA_EXCEEDED`; the trusted client's round trips stay at a few ms | `net/socket-limits`, `net/roots`, `net/flood` | holds (experimental provider) | |
 | Flood the console through traces and prints | bounded output | | gap, not tested (the host's stdout is fast): every valid trace payload (up to the message size cap) is printed base64-encoded, and every unhandled message type prints a warning; on a device with a UART console this keeps the system process busy | a per-client budget for service calls: docs/sandbox-service-limits.md |
 | Timing and counting side channels | | | accepted: `Time.monotonic-us` shows the load of the machine; the own pid tells how many processes were created since boot | |

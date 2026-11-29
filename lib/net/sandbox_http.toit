@@ -104,9 +104,12 @@ class SandboxHttpClient:
 
   Throws NETWORK_DENIED if the network policy doesn't allow the URL,
     NETWORK_QUOTA_EXCEEDED if the container has too many connections or made too
-    many attempts, INVALID_ARGUMENT for headers the service sets (Host,
-    Content-Length, ...), and CONNECT_FAILED, TLS_FAILED, TIMEOUT,
-    HTTP_PROTOCOL_ERROR when the request fails.
+    many attempts (or, for https, the device lacks the memory for a TLS
+    handshake at the moment), INVALID_ARGUMENT for headers the service sets
+    (Host, Content-Length, ...), TLS_NO_ROOTS for https without a registered
+    root (see $add-root-certificate; nothing is connected), and
+    CONNECT_FAILED, TLS_FAILED, TIMEOUT, HTTP_PROTOCOL_ERROR when the
+    request fails.
   */
   request method/string url/string -> SandboxResponse
       --headers/Map?=null

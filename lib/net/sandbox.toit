@@ -94,8 +94,10 @@ class SandboxNetwork implements tcp.Interface:
 
   Throws NETWORK_DENIED if the provider's network policy doesn't allow
     it, NETWORK_QUOTA_EXCEEDED if the container has too many connections or made
-    too many attempts, CONNECT_FAILED or TLS_FAILED if the connection
-    can't be made.
+    too many attempts (or, for TLS, the device lacks the memory for a
+    handshake at the moment), TLS_NO_ROOTS for TLS without a registered root
+    (see $add-root-certificate; nothing is connected), CONNECT_FAILED or
+    TLS_FAILED if the connection can't be made.
   */
   tcp-connect host/string port/int -> SandboxSocket:
     peer := net.SocketAddress (ip-of_ host) port
