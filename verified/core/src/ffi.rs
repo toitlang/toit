@@ -30,34 +30,18 @@ use toit_spec::types::{HeapObj, Body, Value};
 /// bytecodes (format note 21; `exec::Program::method` decodes).
 pub use toit_spec::v2::vprog::VMethod as V2Method;
 
-/// `toit_v2_program`.
+/// `toit_v2_program`: the program image (the core reads its tables from it
+/// with the verifier's reader, format note 24: loader.rs) and the process'
+/// globals.
 #[repr(C)]
 pub struct ProgramTables {
-    pub bytecodes: *const u8,
-    pub bytecodes_length: usize,
-    pub methods: *const u32,      // The method records (format note 21).
-    pub methods_length: usize,
-    pub dispatch: *const i32,
-    pub dispatch_length: usize,
-    pub class_bits: *const u16,
-    pub class_bits_length: usize,
-    pub class_check_ids: *const u16,
-    pub class_check_ids_length: usize,
-    pub interface_check_offsets: *const u16,
-    pub interface_check_offsets_length: usize,
-    pub invoke_offsets: *const i32,
-    pub entry_points: *const i32,
-    pub builtin_class_ids: *const usize,
-    pub roots: *const usize,
-    pub roots_length: usize,
-    pub literals: *const usize,
-    pub literals_length: usize,
+    /// The `Program` object (the start of its allocation) and the size of
+    /// the allocation without assets (`size_no_assets`).
+    pub program: *const u8,
+    pub program_size: usize,
     pub globals: *mut usize,
     pub globals_length: usize,
-    pub program_heap_start: usize,
-    pub program_heap_size: usize,
     pub remembered_set_bias: usize,
-    pub global_max_height: usize,
     pub stack_array_word: usize,
 }
 
@@ -103,32 +87,20 @@ extern "C" {
 
 verus! {
 
-/// Evidence that the launch-time verifier (verified/vmverify, the proven
-/// `cert::verify_shipped` and `x_loaded_ok`) accepted the program on the tables
-/// the core runs: the verified run loop (`step::run_loop`) takes it. Its
-/// field is private to this module, so the only way to get one is
-/// `toit_v2_run` seeing `TOIT_V2_ACCEPTED`, which `Interpreter::run_v2`
-/// writes only for a `V2MethodTable` that `V2Verifier::verify`'s accept
-/// path marked. It is the runtime fact behind the `Ghost::assume_new` of
-/// the abstract program, certificate and mode there (TRUSTED.md, Loader).
+/// Evidence that the program the core runs was loaded from an image whose
+/// verdict record accepts it (`loader::load_accepted`, format note 24): the verified
+/// run loop (`step::run_loop`) takes it. Its field is private to this
+/// module; only `loader::load_accepted` makes one, from a `loader::Recorded` (the
+/// verdict record's meaning: `Recorded::untrusted` for `TOIT_V2_ACCEPTED`,
+/// `Recorded::trusted_program` for `TOIT_V2_TRUSTED`), with the program
+/// whose tables are the image's (`loader::from_image`).
 pub struct Accepted {
     _private: (),
 }
 
 impl Accepted {
-    /// TRUSTED (verified/core/EXPERIMENT-trusted.md, TRUSTED.md section 6,
-    /// Loader): the token for a trusted program (the system process,
-    /// first-party code) that the launch did not verify:
-    /// `Interpreter::run_v2` writes `TOIT_V2_TRUSTED` only for a process
-    /// whose policy is not untrusted. The loader's `assume_new` of the
-    /// abstract program, certificate and mode (`trusted == true`) then
-    /// rests on the compiler: we trust it for first-party code, so its
-    /// output would be accepted by the verifier under the trusted rules
-    /// (which debug builds and -Xverify check at launch). A wrong program
-    /// can crash the VM, it cannot reach an untrusted process: untrusted
-    /// processes never get this token.
-    #[verifier::external_body]
-    pub fn trusted_program() -> (r: Accepted) {
+    /// The token (for `loader::load_accepted` only).
+    pub(crate) fn new() -> (r: Accepted) {
         Accepted { _private: () }
     }
 }
@@ -845,73 +817,58 @@ impl Runtime {
 pub unsafe extern "C" fn toit_v2_run(context: *mut Context) -> usize {
     let c = &mut *context;
     let p = &c.program;
-    let builtin = |k: usize| -> usize { *p.builtin_class_ids.add(k) >> 1 };
-    // The bytecodes are 2-byte aligned (`prog_rel`: the header fields are
-    // read with aligned 16-bit loads; V2MethodTable::compute checks it too).
-    if p.roots_length < ROOT_COUNT || p.literals_length < FAILURE_LITERALS || p.methods_length == 0
-        || p.methods_length >= MAX_TABLE || p.bytecodes_length >= MAX_TABLE
-        || (p.bytecodes as usize) & 1 != 0 {
+    // The verifier table of the process' policy
+    // (PrimitivePolicy::verifier_arities), the one the verdict was computed
+    // with: a primitive runs only if it allows it.
+    let policy = Table::from_raw(c.policy_arities, if c.policy_arities.is_null() { 0 } else { c.policy_arities_length });
+    let policy_counts = Table::from_raw(c.policy_counts, if c.policy_counts.is_null() { 0 } else { c.policy_modules });
+    let policy_starts = Table::from_raw(c.policy_starts, if c.policy_starts.is_null() { 0 } else { c.policy_modules });
+    let preempt_a_lot = c.preempt_a_lot != 0;
+    // The program's tables are views of its image, read with the
+    // verifier's reader (loader.rs). The verified run loop needs an
+    // `Accepted` token, which only `loader::load_accepted` makes, from the verdict
+    // record of the image: TOIT_V2_ACCEPTED (Interpreter::run_v2 writes it
+    // only for a method table V2Verifier's accept path or accept_recorded
+    // marked) or, for a trusted program the launch did not verify,
+    // TOIT_V2_TRUSTED (on trust in the compiler: `Recorded::trusted_program`).
+    // The image of the program: its bytes after the allocation header, as
+    // one slice. DERIVATION POINT of the core's side (format note 24): the
+    // program's allocation (`Interpreter::run_v2`: the process' Program and
+    // its size_no_assets), mapped and unchanged while the program is loaded:
+    // the bytes the verdict was computed for (`loader::Recorded`). `None` if
+    // the allocation is smaller than its header or wraps around.
+    let header = toit_spec::v2::image::IMAGE_HEADER;
+    let image = match ((p.program as usize).checked_add(header), p.program_size.checked_sub(header)) {
+        (Some(start), Some(len)) if start.checked_add(len).is_some() =>
+            Some((start, core::slice::from_raw_parts(start as *const u8, len))),
+        _ => None,
+    };
+    let loaded = match image {
+        None => None,
+        Some((start, img)) => {
+            if c.accepted == V2_ACCEPTED {
+                let r = crate::loader::Recorded::untrusted(img, start, policy, policy_counts, policy_starts);
+                crate::loader::load_accepted(r, preempt_a_lot).map(|(program, token)| (program, Some(token)))
+            } else if c.accepted == V2_TRUSTED {
+                let r = crate::loader::Recorded::trusted_program(img, start, policy, policy_counts, policy_starts);
+                crate::loader::load_accepted(r, preempt_a_lot).map(|(program, token)| (program, Some(token)))
+            } else {
+                crate::loader::load_unverified(img, start, c.unchecked != 0, policy, policy_counts, policy_starts,
+                                               preempt_a_lot).map(|program| (program, None))
+            }
+        }
+    };
+    let Some((program, accepted)) = loaded else {
+        // No layout (or no policy table shape): nothing runs.
         c.result_state = RESULT_TERMINATED;
         c.result_value = 1;
         return RESULT_TERMINATED;
-    }
-    let program = crate::exec::Program {
-        code: Table::from_raw(p.bytecodes, p.bytecodes_length),
-        methods: Table::from_raw(p.methods, p.methods_length),
-        dispatch: Table::from_raw(p.dispatch, p.dispatch_length),
-        class_bits: Table::from_raw(p.class_bits, p.class_bits_length),
-        class_check_ids: Table::from_raw(p.class_check_ids, p.class_check_ids_length),
-        interface_check_offsets: Table::from_raw(p.interface_check_offsets, p.interface_check_offsets_length),
-        invoke_offsets: Table::from_raw(p.invoke_offsets, INVOKE_OFFSET_COUNT),
-        entry_points: Table::from_raw(p.entry_points, ENTRY_POINT_COUNT),
-        builtin: Table::from_raw(p.builtin_class_ids, BUILTIN_COUNT),
-        roots: Table::from_raw(p.roots, ROOT_COUNT),
-        literals: Table::from_raw(p.literals, p.literals_length),
-        // The verifier table of the process' policy
-        // (PrimitivePolicy::verifier_arities), the one the verdict was
-        // computed with: a primitive runs only if it allows it.
-        policy: Table::from_raw(c.policy_arities, if c.policy_arities.is_null() { 0 } else { c.policy_arities_length }),
-        policy_counts: Table::from_raw(c.policy_counts, if c.policy_counts.is_null() { 0 } else { c.policy_modules }),
-        policy_starts: Table::from_raw(c.policy_starts, if c.policy_starts.is_null() { 0 } else { c.policy_modules }),
-        ro_start: p.program_heap_start,
-        ro_size: p.program_heap_size,
-        max_height: p.global_max_height,
-        preempt_a_lot: c.preempt_a_lot != 0,
-        unchecked: c.unchecked != 0,
-        null: *p.roots.add(ROOT_NULL),
-        true_: *p.roots.add(ROOT_TRUE),
-        false_: *p.roots.add(ROOT_FALSE),
-        smi_class_id: builtin(BUILTIN_SMI),
-        list_class_id: builtin(BUILTIN_LIST),
-        byte_array_slice_class_id: builtin(BUILTIN_BYTE_ARRAY_SLICE),
-        byte_array_cow_class_id: builtin(BUILTIN_BYTE_ARRAY_COW),
-        large_array_class_id: builtin(BUILTIN_LARGE_ARRAY),
-        lazy_initializer_class_id: builtin(BUILTIN_LAZY_INITIALIZER),
-        // The abstract program, certificate and mode of the verifier's
-        // acceptance: the loader's contract (theorem.rs, `run_requires`).
-        ap: Ghost::assume_new(),
-        cert: Ghost::assume_new(),
-        trusted: Ghost::assume_new(),
     };
     let runtime = Runtime::new(c.process, p.stack_array_word, c.epoch,
         c.new_space_top, c.new_space_limit);
     let globals = Globals::from_raw(p.globals, p.globals_length);
     let heap = Heap::new(p.remembered_set_bias);
     let preemption = Preemption::from_raw(c.watermark);
-    // The verified run loop needs an `Accepted` token, which exists only
-    // here and only for a context whose table the launch-time verifier
-    // accepted (TOIT_V2_ACCEPTED, set by Interpreter::run_v2 from
-    // V2MethodTable::verified, which only V2Verifier::verify's accept path
-    // sets).
-    // A trusted program the launch did not verify (TOIT_V2_TRUSTED) gets
-    // the token on trust (`Accepted::trusted_program`).
-    let accepted = if c.accepted == V2_ACCEPTED {
-        Some(Accepted { _private: () })
-    } else if c.accepted == V2_TRUSTED {
-        Some(Accepted::trusted_program())
-    } else {
-        None
-    };
     let (state, value) = crate::machine::run(program, runtime, globals, heap, preemption, accepted);
     c.result_state = state;
     c.result_value = value;
@@ -974,22 +931,11 @@ layout_table!(
 /// The C ABI of the FFI structs.
 const STRUCT_LAYOUT: &[(&[u8], usize)] = &[
     (b"PROGRAM_SIZE\0", core::mem::size_of::<ProgramTables>()),
-    (b"PROGRAM_bytecodes\0", core::mem::offset_of!(ProgramTables, bytecodes)),
-    (b"PROGRAM_methods\0", core::mem::offset_of!(ProgramTables, methods)),
-    (b"PROGRAM_dispatch\0", core::mem::offset_of!(ProgramTables, dispatch)),
-    (b"PROGRAM_class_bits\0", core::mem::offset_of!(ProgramTables, class_bits)),
-    (b"PROGRAM_class_check_ids\0", core::mem::offset_of!(ProgramTables, class_check_ids)),
-    (b"PROGRAM_interface_check_offsets\0", core::mem::offset_of!(ProgramTables, interface_check_offsets)),
-    (b"PROGRAM_invoke_offsets\0", core::mem::offset_of!(ProgramTables, invoke_offsets)),
-    (b"PROGRAM_entry_points\0", core::mem::offset_of!(ProgramTables, entry_points)),
-    (b"PROGRAM_builtin_class_ids\0", core::mem::offset_of!(ProgramTables, builtin_class_ids)),
-    (b"PROGRAM_roots\0", core::mem::offset_of!(ProgramTables, roots)),
-    (b"PROGRAM_literals\0", core::mem::offset_of!(ProgramTables, literals)),
+    (b"PROGRAM_program\0", core::mem::offset_of!(ProgramTables, program)),
+    (b"PROGRAM_program_size\0", core::mem::offset_of!(ProgramTables, program_size)),
     (b"PROGRAM_globals\0", core::mem::offset_of!(ProgramTables, globals)),
-    (b"PROGRAM_program_heap_start\0", core::mem::offset_of!(ProgramTables, program_heap_start)),
-    (b"PROGRAM_program_heap_size\0", core::mem::offset_of!(ProgramTables, program_heap_size)),
+    (b"PROGRAM_globals_length\0", core::mem::offset_of!(ProgramTables, globals_length)),
     (b"PROGRAM_remembered_set_bias\0", core::mem::offset_of!(ProgramTables, remembered_set_bias)),
-    (b"PROGRAM_global_max_height\0", core::mem::offset_of!(ProgramTables, global_max_height)),
     (b"PROGRAM_stack_array_word\0", core::mem::offset_of!(ProgramTables, stack_array_word)),
     (b"CONTEXT_SIZE\0", core::mem::size_of::<Context>()),
     (b"CONTEXT_process\0", core::mem::offset_of!(Context, process)),

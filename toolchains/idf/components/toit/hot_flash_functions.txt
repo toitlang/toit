@@ -268,6 +268,15 @@ f1:_ZN4toit9Scheduler11policy_kindEi                                     #    44
 f1:_ZN4toitL24primitive_byte_array_newEPNS_7ProcessEPPNS_6ObjectE        #    89 B  toit::primitive_byte_array_new(toit::Process*,_toit::Object*
 f1:_ZN4toitL14primitive_blitEPNS_7ProcessEPPNS_6ObjectE                  #   685 B  toit::primitive_blit(toit::Process*,_toit::Object**)
 f1:_ZN4toitL19primitive_string_atEPNS_7ProcessEPPNS_6ObjectE             #   163 B  toit::primitive_string_at(toit::Process*,_toit::Object**)
+# The loader of the verified core (format note 24, branch loader/proved):
+# toit_v2_run (in IRAM) reads the program's layout from its image at every
+# process entry with the verifier's reader and builds the program's tables
+# from it. Not measured for placement yet; listed so that it does not move
+# with unrelated code.
+f2:*18toit_verified_core6loader*
+f2:*9toit_spec2v25image8x_layout*
+f2:*9toit_spec2v25image6x_list*
+f2:*9toit_spec2v25image12x_ba_content*
 
 # Group B, format 2: the install-time verifier. (2026-11-26: the two-pass
 # checker's functions are gone; the single-pass checker's, v2::walk, come

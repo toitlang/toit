@@ -386,16 +386,9 @@ int main() {
     { "MAX_BYTECODES", V2_MAX_BYTECODES, false },
 #define FIELD(prefix, type, name) { prefix #name, offsetof(type, name), false },
     { "PROGRAM_SIZE", sizeof(toit_v2_program), false },
-    FIELD("PROGRAM_", toit_v2_program, bytecodes) FIELD("PROGRAM_", toit_v2_program, methods)
-    FIELD("PROGRAM_", toit_v2_program, dispatch) FIELD("PROGRAM_", toit_v2_program, class_bits)
-    FIELD("PROGRAM_", toit_v2_program, class_check_ids)
-    FIELD("PROGRAM_", toit_v2_program, interface_check_offsets)
-    FIELD("PROGRAM_", toit_v2_program, invoke_offsets) FIELD("PROGRAM_", toit_v2_program, entry_points)
-    FIELD("PROGRAM_", toit_v2_program, builtin_class_ids) FIELD("PROGRAM_", toit_v2_program, roots)
-    FIELD("PROGRAM_", toit_v2_program, literals) FIELD("PROGRAM_", toit_v2_program, globals)
-    FIELD("PROGRAM_", toit_v2_program, program_heap_start) FIELD("PROGRAM_", toit_v2_program, program_heap_size)
+    FIELD("PROGRAM_", toit_v2_program, program) FIELD("PROGRAM_", toit_v2_program, program_size)
+    FIELD("PROGRAM_", toit_v2_program, globals) FIELD("PROGRAM_", toit_v2_program, globals_length)
     FIELD("PROGRAM_", toit_v2_program, remembered_set_bias)
-    FIELD("PROGRAM_", toit_v2_program, global_max_height)
     FIELD("PROGRAM_", toit_v2_program, stack_array_word)
     { "CONTEXT_SIZE", sizeof(toit_v2_context), false },
     FIELD("CONTEXT_", toit_v2_context, process) FIELD("CONTEXT_", toit_v2_context, program)
@@ -534,6 +527,7 @@ int main() {
   Expected vexpected[] = {
     { "VMVERIFY_INPUT_SIZE", sizeof(toit_vmverify_input), false },
     VFIELD("VMVERIFY_INPUT_", toit_vmverify_input, program)
+    VFIELD("VMVERIFY_INPUT_", toit_vmverify_input, program_size)
     VFIELD("VMVERIFY_INPUT_", toit_vmverify_input, prim_counts)
     VFIELD("VMVERIFY_INPUT_", toit_vmverify_input, prim_module_count)
     VFIELD("VMVERIFY_INPUT_", toit_vmverify_input, prim_arities)
@@ -564,7 +558,37 @@ int main() {
     { "VMVERIFY_NO_CERTIFICATE", TOIT_VMVERIFY_NO_CERTIFICATE, false },
     { "VMVERIFY_INTERNAL", TOIT_VMVERIFY_INTERNAL, false },
     { "VMVERIFY_OUT_OF_MEMORY", TOIT_VMVERIFY_OUT_OF_MEMORY, false },
+    // The program image as the proven reader reads it (toit_spec::v2::image,
+    // format note 24): the allocation header, the Program fields, the
+    // method table literal.
+    { "IMAGE_HEADER", sizeof(FlashAllocation), false },
+    { "IMAGE_PROGRAM_SIZE", sizeof(Program), false },
+    { "IMAGE_GLOBALS_ARRAY", offsetof(Program, global_variables) + offsetof(Program::Table<Object*>, array_), false },
+    { "IMAGE_GLOBALS_LENGTH", offsetof(Program, global_variables) + offsetof(Program::Table<Object*>, length_), false },
+    { "IMAGE_LITERALS_ARRAY", offsetof(Program, literals) + offsetof(Program::Table<Object*>, array_), false },
+    { "IMAGE_LITERALS_LENGTH", offsetof(Program, literals) + offsetof(Program::Table<Object*>, length_), false },
+    { "IMAGE_DISPATCH", offsetof(Program, dispatch_table), false },
+    { "IMAGE_CLASS_CHECK_IDS", offsetof(Program, class_check_ids), false },
+    { "IMAGE_INTERFACE_CHECK_OFFSETS", offsetof(Program, interface_check_offsets), false },
+    { "IMAGE_CLASS_BITS", offsetof(Program, class_bits), false },
+    { "IMAGE_BYTECODES", offsetof(Program, bytecodes), false },
+    { "IMAGE_MAX_HEIGHT", offsetof(Program, global_max_stack_height_), false },
+    { "IMAGE_INVOKE", offsetof(Program, invoke_bytecode_offsets_), false },
+    { "IMAGE_ROOTS", offsetof(Program, roots_), false },
+    { "IMAGE_BUILTIN", offsetof(Program, _builtin_class_ids), false },
+    { "IMAGE_ENTRY", offsetof(Program, entry_point_indexes_), false },
+    { "IMAGE_TABLE_MARKER", V2MethodTable::TABLE_LITERAL_MARKER, false },
+    { "IMAGE_TABLE_HEADER", static_cast<uword>(V2MethodTable::TABLE_LITERAL_HEADER_SIZE), false },
   };
+  // The image reader's own assumptions about the C++ layout: a List is a
+  // data pointer and a word length; the length of a Table<Object*> is an
+  // int (32 bits); the fixed arrays have the reader's counts and element
+  // sizes; every field the reader reads lies before the end of the
+  // Program.
+  static_assert(offsetof(List<int32>, data_) == 0 && offsetof(List<int32>, length_) == sizeof(word), "List layout");
+  static_assert(sizeof(int) == 4, "Table length");
+  static_assert(Program::ROOT_COUNT == 35 && Program::BUILTIN_CLASS_IDS_COUNT == 23 && Program::ENTRY_POINTS_COUNT == 9, "counts");
+  static_assert(sizeof(Program::roots_[0]) == sizeof(word) && sizeof(Program::invoke_bytecode_offsets_[0]) == 4 && sizeof(Program::entry_point_indexes_[0]) == 4, "element sizes");
 #undef VFIELD
   const int vexpected_count = sizeof(vexpected) / sizeof(vexpected[0]);
   uword vcount = toit_vmverify_layout_count();

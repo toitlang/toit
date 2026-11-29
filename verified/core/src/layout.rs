@@ -68,7 +68,7 @@ pub const CLASS_TAG_OFFSET: usize = 0;
 pub const CLASS_TAG_MASK: usize = 15;
 /// The finalizer flag: bit `FINALIZER_BIT_OFFSET` of the header's smi value
 /// (an external byte array or string with it owns its memory; no object of
-/// a program image has it: verified/vmverify/src/from_vm.rs).
+/// a program image has it: the image reader, toit_spec::v2::image).
 pub const FINALIZER_BIT_OFFSET: usize = 4;
 /// Class id: `header smi value >> CLASS_ID_OFFSET`.
 pub const CLASS_ID_OFFSET: usize = 5;

@@ -561,7 +561,7 @@ pub fn byte_array_info(length: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: 
 /// mapped file; it fails for a resource proxy. Where it would touch bytes
 /// the model does not have (a raw one with a null address and a non-zero
 /// length, which nothing makes; a mapped file, which nothing makes and an
-/// image may not contain: from_vm.rs) the port fails with
+/// image may not contain: toit_spec::v2::image) the port fails with
 /// WRONG_OBJECT_TYPE.
 fn opaque_at(heap: &Heap, c: &Ctx, w: usize, Ghost(id): Ghost<int>, i: i64, put: bool) -> (r: (PrimOutcome, Ghost<Value>))
     requires

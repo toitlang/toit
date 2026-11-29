@@ -1696,17 +1696,15 @@ spawn cpp_equivalence program-heap-native LP64 64 program_heap
 spawn cpp_equivalence program-heap-native ILP32 32 program_heap
 spawn cpp_equivalence program-class-ids-native LP64 64 program_class_ids
 spawn cpp_equivalence program-class-ids-native ILP32 32 program_class_ids
-# The install-time checks of a program image, native (wave 12,
-# ../harness/install_image_checks.cc): image_layout_error's null result
-# puts every table inside the image and reads nothing outside it
-# (install-image-layout, slow tier); builtin_classes_error reads the class
-# bits only at checked ids (install-image-classes). No ESBMC mutant: the
-# range check taken out or one too weak gave no verdict in 600 s (the
-# VeriFast mutants builtin-classes-* cover the check).
-spawn cpp_equivalence install-image-layout LP64 64 install_image_checks -DCXXV_PART=1 --boolector
-spawn cpp_equivalence install-image-layout ILP32 32 install_image_checks -DCXXV_PART=1 --boolector
-spawn cpp_equivalence install-image-classes LP64 64 install_image_checks -DCXXV_PART=2 --boolector
-spawn cpp_equivalence install-image-classes ILP32 32 install_image_checks -DCXXV_PART=2 --boolector
+# The install-time check of a program image's builtin classes, native
+# (wave 12, ../harness/install_image_checks.cc): builtin_classes_error
+# reads the class bits only at checked ids. No ESBMC mutant: the range
+# check taken out or one too weak gave no verdict in 600 s (the VeriFast
+# mutants builtin-classes-* cover the check). The layout check of the
+# image (formerly image_layout_error, install-image-layout, no LP64
+# verdict) is the proven toit_spec::v2::image::x_layout (format note 24).
+spawn cpp_equivalence install-image-classes LP64 64 install_image_checks --boolector
+spawn cpp_equivalence install-image-classes ILP32 32 install_image_checks --boolector
 spawn cpp_equivalence blit-pixel LP64 64 blit_pixel
 spawn cpp_equivalence blit-pixel ILP32 32 blit_pixel
 spawn cpp_equivalence chunk-iterator LP64 64 chunk_iterator

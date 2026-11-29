@@ -265,34 +265,16 @@ class V2MethodTable {
 
 extern "C" {
 
-// The program tables, as the core sees them. Must match `ProgramTables` in
-// verified/core/src/ffi.rs (checked by verified/layout_check.cc).
+// The program, as the core gets it. Must match `ProgramTables` in
+// verified/core/src/ffi.rs (checked by verified/layout_check.cc). The core
+// reads the program's tables from its image itself, with the verifier's
+// proven reader (format note 24: verified/core/src/loader.rs).
 struct toit_v2_program {
-  const uint8* bytecodes;
-  uword bytecodes_length;
-  const uint32* methods;            // The method records (format note 21).
-  uword methods_length;
-  const int32* dispatch;
-  uword dispatch_length;
-  const uint16* class_bits;
-  uword class_bits_length;
-  const uint16* class_check_ids;
-  uword class_check_ids_length;
-  const uint16* interface_check_offsets;
-  uword interface_check_offsets_length;
-  const int32* invoke_offsets;      // 19 entries, INVOKE_EQ..INVOKE_SIZE.
-  const int32* entry_points;        // 9 dispatch-table indexes.
-  const uword* builtin_class_ids;   // 23 smis.
-  const uword* roots;               // Program::ROOT_COUNT objects.
-  uword roots_length;
-  const uword* literals;
-  uword literals_length;
+  const uint8* program;             // The Program object (its allocation),
+  uword program_size;               //   of size_no_assets() bytes.
   uword* globals;                   // The process' global variables.
   uword globals_length;
-  uword program_heap_start;         // Read-only objects are in
-  uword program_heap_size;          //   [start, start + size).
   uword remembered_set_bias;        // GcMetadata::remembered_set_bias().
-  uword global_max_height;          // Bounds every method's height.
   uword stack_array_word;           // Word offset of a Stack's array.
 };
 
@@ -446,12 +428,9 @@ namespace toit {
 
 class Object;
 
-// Fills [out] with the tables of [program] and its method [table] as the
-// core executes them, with [globals] as the global variables (the
-// process' globals for a run, the program's initial values for the
-// verifier). The one place that describes a program to Rust: the core and
-// the verifier (verifier_v2.h) see the same tables.
-void v2_program_tables(Program* program, const V2MethodTable* table, Object** globals,
-                       toit_v2_program* out);
+// Fills [out] with [program]'s image (the core reads its tables from it
+// with the verifier's reader, format note 24) and [globals], the
+// process' global variables.
+void v2_program_tables(Program* program, Object** globals, toit_v2_program* out);
 
 }  // namespace toit

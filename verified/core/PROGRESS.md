@@ -2470,6 +2470,29 @@ OBLIGATIONS.md. Trusted base: TRUSTED.md.
 - Fuzz harness (verified/core/fuzz) with `toit_spec_verify` as filter and
   an ASan build (build/asan).
 
+## Loader proved (branch loader/proved, 2026-11-28, format note 24)
+
+The verifier and the core read the program image in place with one
+proven reader, `toit_spec::v2::image` (Verus): the `Program` fields at
+layout-checked offsets, every table bounded and aligned, the method
+records from the method-table literal, the builtin ids, roots, literals,
+initial globals and every reachable object (`obj_at`, the core's heap
+model read on bytes), with a coverage bitmap that rejects overlapping
+tables and objects. `image::verify_image` returns `V_ACCEPTED` only if
+`image_ok`; `from_vm.rs` is deleted. The core's `toit_v2_run` derives the
+same bytes and calls `loader::load_accepted`, whose tables are views of
+them and whose ghost abstract program and certificate are a witness of
+`image_ok` (from `loader::Recorded`, the verdict record's meaning, which
+replaces the three `assume_new`s). `lemma_prog_rel` and `theorem_loaded`
+prove `prog_rel` and `loaded`; `theorem_process_image` is the end-to-end
+theorem with `from_image` and `started` instead of `loaded`.
+
+Cost: the core reads the layout at every process entry (host: about 1,000
+to 1,500 instructions per `toit_v2_run`, callgrind of a yield loop:
+`x_layout` about 450, `loader::build` about 600). The verifier's reading
+replaces the conversion at about the same cost; the coverage bitmap is
+one bit per image word.
+
 ## In progress / next
 
 1. Performance: the core executes 3.5-4.1x the instructions of the C++

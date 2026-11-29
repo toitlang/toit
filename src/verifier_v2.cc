@@ -151,88 +151,27 @@ namespace toit {
 
 const char* const V2Verifier::OUT_OF_MEMORY = "OUT_OF_MEMORY";
 
-// Whether `length` elements of `element_size` bytes at `data` lie inside
-// [begin, end) and `data` has the alignment the readers need.
-static bool v2_inside(uword begin, uword end, const void* data, word length, word element_size,
-                      uword alignment) {
-  if (length < 0) return false;
-  if (length == 0) return true;  // Never read.
-  uword a = reinterpret_cast<uword>(data);
-  if ((a & (alignment - 1)) != 0 || a < begin || a >= end) return false;
-  return static_cast<uword>(length) <= (end - a) / static_cast<uword>(element_size);
-}
-
 // The tables of a program image lie inside the image, before anything
 // reads them (verified/cxx/annotated/README.md, "Findings", wave 11). A
 // program image is a Program followed by its heap and its off-heap
 // tables; the image's words are installed as they come, so every pointer
-// of the Program (the List and Table fields) is a word the image chose:
-// with the relocation bit, an offset into the image; without it, any
-// address. Everything after this reads them: is_format2 the bytecodes,
+// of the Program (the List and Table fields) is a word the image chose.
+// Everything after this reads them: is_format2 the bytecodes,
 // V2MethodTable::compute the last literal and the method table literal it
-// holds, v2_program_tables and the verifier's conversion every table
-// (verified/vmverify/src/from_vm.rs borrows them in place: "Every pointer
-// of `p` must be valid for its length"), the processes the globals.
-// Memory outside the image is neither checked by the verifier nor
-// immutable after it (a table at an absolute address in RAM could change
-// after the verdict). The snapshot reader allocates all of them inside the
-// image, so a program read from a snapshot passes. Returns null or the
-// reason.
-const char* V2Verifier::image_layout_error(const Program* program, word program_size) {
-  uword begin = reinterpret_cast<uword>(program);
-  if (program_size < static_cast<word>(sizeof(Program)) ||
-      static_cast<uword>(program_size) > ~static_cast<uword>(0) - begin) {
-    return "program size";
-  }
-  uword end = begin + program_size;
-  if (!v2_inside(begin, end, program->global_variables.array(), program->global_variables.length(),
-                 sizeof(Object*), WORD_SIZE)) {
-    return "global variables outside the image";
-  }
-  if (!v2_inside(begin, end, program->literals.array(), program->literals.length(), sizeof(Object*), WORD_SIZE)) {
-    return "literals outside the image";
-  }
-  if (!v2_inside(begin, end, program->dispatch_table.data(), program->dispatch_table.length(), sizeof(int32), 4)) {
-    return "dispatch table outside the image";
-  }
-  if (!v2_inside(begin, end, program->class_check_ids.data(), program->class_check_ids.length(), sizeof(uint16), 2)) {
-    return "class check ids outside the image";
-  }
-  if (!v2_inside(begin, end, program->interface_check_offsets.data(), program->interface_check_offsets.length(),
-                 sizeof(uint16), 2)) {
-    return "interface check offsets outside the image";
-  }
-  if (!v2_inside(begin, end, program->class_bits.data(), program->class_bits.length(), sizeof(uint16), 2)) {
-    return "class bits outside the image";
-  }
-  if (!v2_inside(begin, end, program->bytecodes.data(), program->bytecodes.length(), 1, 1)) {
-    return "bytecodes outside the image";
-  }
-  // The last literal: V2MethodTable::compute reads its header and, for a
-  // byte array, its content (the method table, format note 21).
-  int count = program->literals.length();
-  if (count > 0) {
-    Object* last = program->literals.array()[count - 1];
-    if (is_heap_object(last)) {
-      // The header and the length word.
-      void* object = reinterpret_cast<void*>(reinterpret_cast<uword>(last) - Object::HEAP_TAG);
-      if (!v2_inside(begin, end, object, 2, WORD_SIZE, WORD_SIZE)) return "last literal outside the image";
-      if (is_byte_array(last)) {
-        const ByteArray* array = ByteArray::cast(last);
-        if (array->has_external_address()) {
-          if (!v2_inside(begin, end, object, ByteArray::external_allocation_size() / WORD_SIZE, WORD_SIZE, WORD_SIZE)) {
-            return "last literal outside the image";
-          }
-          if (array->external_tag() != RawByteTag) return "method table literal is not raw bytes";
-        }
-        ByteArray::ConstBytes bytes(array);
-        if (bytes.address() == null || !v2_inside(begin, end, bytes.address(), bytes.length(), 1, 1)) {
-          return "method table literal outside the image";
-        }
-      }
-    }
-  }
-  return null;
+// holds, the processes the globals, the verifier and the core every table
+// (through the same proven reader, toit_spec::v2::image). Memory outside
+// the image is neither checked by the verifier nor immutable after it. The
+// check is the proven `image::x_layout` (format note 24): until then this
+// was the C++ image_layout_error (ESBMC on ILP32 only, no LP64 verdict).
+int V2Verifier::image_layout(const Program* program, word program_size) {
+#ifdef TOIT_VERIFIED_CORE
+  if (program_size < 0) return LAYOUT_MALFORMED;
+  uword result = toit_vmverify_layout(reinterpret_cast<const uint8*>(program), static_cast<uword>(program_size));
+  if (result == 0) return LAYOUT_OK;
+  return result == 2 ? LAYOUT_BYTECODES_ONLY : LAYOUT_MALFORMED;
+#else
+  return LAYOUT_MALFORMED;
+#endif
 }
 
 // One builtin class (V2Verifier::builtin_classes_error): [class_id] is the
@@ -322,36 +261,6 @@ const char* V2Verifier::builtin_classes_error(Program* program) {
   return error;
 }
 
-// Whether [object] is the oddball of the class [class_id].
-static bool is_oddball_of(Object* object, Smi* class_id) {
-  return is_heap_object(object) && HeapObject::cast(object)->class_id() == class_id &&
-      HeapObject::cast(object)->class_tag() == ODDBALL_TAG;
-}
-
-// The builtin roots the C++ VM uses without checks have their kinds (as
-// the format-1 verifier checks). The roots are read only after the
-// verifier's conversion accepted them as objects of the image
-// (verified/vmverify/src/from_vm.rs) and builtin_classes_error the
-// classes. Returns null or the reason.
-const char* V2Verifier::builtin_roots_error(Program* program) {
-  if (!is_oddball_of(program->null_object(), program->null_class_id()) ||
-      !is_oddball_of(program->true_object(), program->true_class_id()) ||
-      !is_oddball_of(program->false_object(), program->false_class_id())) {
-    return "builtin root: null, true or false is not the oddball of its class";
-  }
-  if (!is_array(program->empty_array()) || Array::cast(program->empty_array())->length() != 0) {
-    return "builtin root: empty_array is not an empty array";
-  }
-  if (!is_instance(program->out_of_memory_error()) ||
-      Instance::cast(program->out_of_memory_error())->class_id() != program->exception_class_id()) {
-    return "builtin root: out_of_memory_error is not an exception";
-  }
-  for (int i = Program::app_sdk_version_INDEX; i < Program::ROOT_COUNT; i++) {
-    if (!is_string(program->root(i))) return "builtin root: a string root is not a string";
-  }
-  return null;
-}
-
 const char* V2Verifier::install_verdict(const void* memory, word program_size, uint8* metadata,
                                         const uint8* certificate, word certificate_length,
                                         Process* process) {
@@ -383,16 +292,15 @@ bool V2Verifier::infers() {
 
 #ifdef TOIT_VERIFIED_CORE
 
-static void v2_input(Program* program, const V2MethodTable* table, bool trusted,
-                     toit_v2_program* tables, toit_vmverify_input* input, word program_size = -1,
+static void v2_input(Program* program, bool trusted, toit_vmverify_input* input, word program_size = -1,
                      const uint8* certificate = null, word certificate_length = 0) {
-  // The program's initial global values: the process' globals start as a
-  // copy of them.
-  v2_program_tables(program, table, program->global_variables.array(), tables);
-  // At install time the allocation header (which holds the size) is not
-  // written yet.
-  if (program_size >= 0) tables->program_heap_size = program_size;
-  input->program = tables;
+  // The verifier reads the image itself (format note 24): the Program and
+  // the size of its allocation. At install time the allocation header
+  // (which holds the size) is not written yet: the caller passes the size
+  // the header will record (a multiple of the flash page, as
+  // size_no_assets() returns it at run time).
+  input->program = reinterpret_cast<const uint8*>(program);
+  input->program_size = program_size >= 0 ? program_size : program->size_no_assets();
   // The primitive table of the policy the verdict is for (trusted rules:
   // the trusted policy, every primitive; else the untrusted policy's
   // allowed set, the others marked denied): the verifier accepts a
@@ -479,14 +387,12 @@ static bool v2_verify(Program* program, const V2MethodTable* table, bool trusted
           trusted ? "" : "untrusted ");
   return false;
 #else
-  // The tables the conversion borrows lie inside the image (checked before
-  // the method table was decoded on the install path; a program read from
-  // a snapshot has them there by construction).
-  const char* layout = V2Verifier::image_layout_error(program,
-      program_size >= 0 ? program_size : program->size_no_assets());
-  if (layout != null) {
-    fprintf(stderr, "verifier: %sprogram rejected: malformed program memory: %s\n",
-            trusted ? "" : "untrusted ", layout);
+  // The tables lie inside the image (checked before the method table was
+  // decoded on the install and launch paths; the verifier checks it again
+  // on the bytes it reads).
+  if (!V2Verifier::image_layout_ok(program, program_size >= 0 ? program_size : program->size_no_assets())) {
+    fprintf(stderr, "verifier: %sprogram rejected: malformed program memory: layout\n",
+            trusted ? "" : "untrusted ");
     return false;
   }
   if (certificate == null && !V2Verifier::infers()) {
@@ -497,9 +403,8 @@ static bool v2_verify(Program* program, const V2MethodTable* table, bool trusted
             v2_code_name(TOIT_VMVERIFY_NO_CERTIFICATE));
     return false;
   }
-  toit_v2_program tables;
   toit_vmverify_input input;
-  v2_input(program, table, trusted, &tables, &input, program_size, certificate, certificate_length);
+  v2_input(program, trusted, &input, program_size, certificate, certificate_length);
   V2Progress progress = { process, 0 };
   input.progress = &v2_progress;
   input.progress_context = &progress;
@@ -524,10 +429,9 @@ static bool v2_verify(Program* program, const V2MethodTable* table, bool trusted
   }
 #endif
   if (result.code == TOIT_VMVERIFY_ACCEPTED) {
-    // The builtin classes and roots the C++ relies on (after the
-    // conversion accepted the roots as objects of the image).
+    // The builtin classes the C++ relies on (the builtin roots are part of
+    // the verdict: image::roots_ok).
     const char* builtin = V2Verifier::builtin_classes_error(program);
-    if (builtin == null) builtin = V2Verifier::builtin_roots_error(program);
     if (builtin != null) {
       fprintf(stderr, "verifier: %sprogram rejected: %s\n", trusted ? "" : "untrusted ", builtin);
       return false;
@@ -585,11 +489,14 @@ static bool v2_install_memory_low() {
 const char* V2Verifier::verify_installed(Program* program, word program_size,
                                          const uint8* certificate, word certificate_length,
                                          Process* process) {
-  const char* layout = image_layout_error(program, program_size);
-  if (layout != null) {
-    fprintf(stderr, "verifier: untrusted program rejected: malformed program memory: %s\n", layout);
+  int layout = image_layout(program, program_size);
+  if (layout == LAYOUT_MALFORMED) {
+    fprintf(stderr, "verifier: untrusted program rejected: malformed program memory: layout\n");
     return "INVALID_SNAPSHOT";
   }
+  // The bytecodes are inside the image (also with LAYOUT_BYTECODES_ONLY):
+  // an image of another format (format 1 has no method table literal) is
+  // refused as such.
   if (program->has_stale_v2_tag()) {
     fprintf(stderr, "verifier: untrusted program rejected: bytecode format TBC%c is not supported by this VM; recompile\n",
             program->stale_v2_tag_digit());
@@ -598,6 +505,10 @@ const char* V2Verifier::verify_installed(Program* program, word program_size,
   if (!program->is_format2()) {
     fprintf(stderr, "untrusted images must be in bytecode format 2\n");
     return "FORMAT_2_REQUIRED";
+  }
+  if (layout != LAYOUT_OK) {
+    fprintf(stderr, "verifier: untrusted program rejected: malformed program memory: layout\n");
+    return "INVALID_SNAPSHOT";
   }
   if (process != null && !process->object_heap()->retrying_primitive() && v2_install_memory_low()) {
     // Little free memory: the commit primitive collects every process's
@@ -670,9 +581,8 @@ bool V2Verifier::write_canonical(Program* program, const V2MethodTable* table, c
                                  bool policy_table) {
   // A VM without sandboxes has no untrusted policy table (and no verifier).
   if (!SANDBOX_SUPPORTED) return false;
-  toit_v2_program tables;
   toit_vmverify_input input;
-  v2_input(program, table, false, &tables, &input);
+  v2_input(program, false, &input);
   // The full primitive table (as the dump side has it), or the untrusted
   // policy's (test data for the policy checks, verified/certdiff).
   if (!policy_table) input.prim_arities = PrimitivePolicy::verifier_arities_of(PrimitivePolicy::TRUSTED);
@@ -684,9 +594,8 @@ bool V2Verifier::write_canonical(Program* program, const V2MethodTable* table, c
 // it. A VM without sandboxes makes no certificates.
 bool V2Verifier::certify(Program* program, const V2MethodTable* table, bool trusted,
                          uint8** bytes, word* length) {
-  toit_v2_program tables;
   toit_vmverify_input input;
-  v2_input(program, table, trusted, &tables, &input);
+  v2_input(program, trusted, &input);
   uint8* rust_bytes = null;
   uword rust_length = 0;
   uword code = toit_vmverify_certify(&input, &rust_bytes, &rust_length);
@@ -731,9 +640,10 @@ bool V2Verifier::write_canonical(Program* program, const V2MethodTable* table, c
 const char* V2Verifier::verify_installed(Program* program, word program_size,
                                          const uint8* certificate, word certificate_length,
                                          Process* process) {
-  if (image_layout_error(program, program_size) != null) return "INVALID_SNAPSHOT";
-  // Without the verifier no untrusted program can be admitted.
-  return program->is_format2() ? "VERIFICATION_FAILED" : "FORMAT_2_REQUIRED";
+  // Without the verifier no untrusted program can be admitted (and without
+  // the verified core nothing checks the image's layout, so nothing of it
+  // is read).
+  return "VERIFICATION_FAILED";
 }
 
 void V2Verifier::accept_recorded(const V2MethodTable* table) {
@@ -748,10 +658,9 @@ bool V2Verifier::certify(Program* program, const V2MethodTable* table, bool trus
 #endif  // TOIT_VERIFIED_CORE
 
 bool V2Verifier::verify(Program* program, bool trusted) {
-  const char* layout = image_layout_error(program, program->size_no_assets());
-  if (layout != null) {
-    fprintf(stderr, "verifier: %sprogram rejected: malformed program memory: %s\n",
-            trusted ? "" : "untrusted ", layout);
+  if (!image_layout_ok(program, program->size_no_assets())) {
+    fprintf(stderr, "verifier: %sprogram rejected: malformed program memory: layout\n",
+            trusted ? "" : "untrusted ");
     return false;
   }
   V2MethodTable* table = V2MethodTable::compute(program);

@@ -286,7 +286,9 @@ target_include_directories(toit_verified_core_layout_check PRIVATE "${TOIT_SDK_S
 # The check uses only inline accessors of the headers; built as in a release
 # build so that it does not need the VM's ASSERT support (debug and ASan
 # builds).
-target_compile_options(toit_verified_core_layout_check PRIVATE -UTOIT_DEBUG -DTOIT_DEPLOY)
+# Access control off: the offsets of the private Program fields the image
+# reader reads (toit_spec::v2::image, format note 24).
+target_compile_options(toit_verified_core_layout_check PRIVATE -UTOIT_DEBUG -DTOIT_DEPLOY -fno-access-control)
 target_link_libraries(toit_verified_core_layout_check PRIVATE toit_verified_core)
 set_target_properties(toit_verified_core_layout_check PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${VCORE_TARGET_DIR}")

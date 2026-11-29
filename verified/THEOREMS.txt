@@ -32,17 +32,17 @@ pub proof fn lemma_collected(ap: Program2, cb: Seq<u16>, s: State2, s1: State2, 
         &&& forall|i: int| 0 <= i < n0 ==> #[trigger] ren[i] == i
     }),
 
---- theorem_process  (core/src/process.rs)
-pub proof fn theorem_process(p: &Program, heap0: Seq<HeapObj>, globals0: Seq<Value>,
-    ms: Seq<Machine>, es: Seq<Machine>, rs: Seq<(usize, i64)>, i: int)
+--- theorem_process_image  (core/src/process.rs)
+pub proof fn theorem_process_image(p: &Program, ms: Seq<Machine>, es: Seq<Machine>, rs: Seq<(usize, i64)>, i: int)
     requires
         scheduled(p, ms, es, rs),
-        loaded(p, &ms[0], heap0, globals0),
-        !p.ap@.unchecked,
+        crate::loader::from_image(p),
+        crate::loader::started(p, &ms[0]),
+        !p.trusted@,
         0 <= i < ms.len(),
     ensures
         ms[i].inv(p),
-        reaches(p.ap@, initial_state(p.ap@, heap0, globals0), ms[i].g@),
+        reaches(p.ap@, initial_state(p.ap@, p.wit@.heap0, p.wit@.globals0), ms[i].g@),
         !(sp::step(p.ap@, ms[i].g@) is Stuck),
         forall|s1: State2, module: u8, index: u16, o: Outcome2|
             sp::step(p.ap@, ms[i].g@) == Outcome2::Primitive(s1, module, index)
@@ -50,13 +50,6 @@ pub proof fn theorem_process(p: &Program, heap0: Seq<HeapObj>, globals0: Seq<Val
                 ==> !(o is Stuck),
         forall|o: Outcome2| #[trigger] outcome(p.ap@, ms[i].g@, o) ==> !(o is Stuck) && !(o is Raise),
         machine_objects_ok(p.ap@, ms[i].g@),
-        // Confinement to the policy: a PRIMITIVE step names a primitive the
-        // verified table (the policy's, `p.policy`) allows with the frame's
-        // arity, one it denies, or one it does not have; the core runs a
-        // primitive (C++: `gc_call_primitive`; Rust: `prims::call`) only if
-        // the table allows it (both require `prim_allowed`) and completes a
-        // denied one with `prim_denied` (PERMISSION_DENIED) and an absent one
-        // with PRIMITIVE_LOOKUP_FAILED, calling nothing.
         sp::step(p.ap@, ms[i].g@) is Primitive ==>
             prim_listed(p.cert@.prim_arity, (sp::step(p.ap@, ms[i].g@)->Primitive_1) as int,
                 (sp::step(p.ap@, ms[i].g@)->Primitive_2) as int, sp::frame_height(ms[i].g@)),
@@ -377,7 +370,7 @@ Top-level theorems: crate vmverify (0)
 ==============================================================================
 
 ==============================================================================
-Verified exec entry points: crate core (3)
+Verified exec entry points: crate core (4)
 ==============================================================================
 
 --- Program::kind_byte_of  (core/src/exec.rs)
@@ -404,12 +397,16 @@ pub fn set_field_val(&mut self, p: &Program, wo: usize, Ghost(o): Ghost<Value>, 
         final(self).bci == old(self).bci,
         final(self).same_stack(old(self)),
 
+--- load_accepted  (core/src/loader.rs)
+pub fn load_accepted(r: Recorded, preempt_a_lot: bool) -> (res: Option<(Program, Accepted)>)
+    ensures res matches Some(x) ==> from_image(&x.0),
+
 --- Cursor::clone  (core/src/view.rs)
 fn clone(&self) -> (r: Self)
     ensures r == *self,
 
 ==============================================================================
-Verified exec entry points: crate spec (15)
+Verified exec entry points: crate spec (14)
 ==============================================================================
 
 --- step_verified  (spec/src/exec_step.rs)
@@ -420,14 +417,6 @@ pub fn step_verified(p: &ExecProgram, s: &mut ExecState) -> (r: Option<ExecOutco
             Some(o) => matches(step(p@, old(s)@), o, final(s)@),
             None => final(s)@ == old(s)@,
         },
-
---- verify_shipped_progress  (spec/src/progress.rs)
-pub fn verify_shipped_progress<P: Progress>(p: &VProgram, cert: &[u8], global_count: u64, prim_arity: &[Vec<u8>],
-                                            trusted: bool, progress: P)
-    -> (res: Result<(bool, usize, usize), Oom>)
-    ensures
-        res matches Ok(r) ==> (r.0 ==> exists|c: Cert| accepts(vview(p), c, trusted) && #[trigger] c.global_count == global_count as int
-            && c.prim_arity == prim_view(prim_arity@)),
 
 --- verify_shipped  (spec/src/v2/cert.rs)
 pub fn verify_shipped(p: &VProgram, cert: &[u8], global_count: u64, prim_arity: &[Vec<u8>], trusted: bool)
@@ -478,13 +467,13 @@ pub fn x_loaded_ok_stream<S: ObjStream>(p: &VProgram, s: &mut S, global_count: u
     requires wf_program2(vview(p)),
     ensures r.0 ==> forall|c: Cert| c.global_count == global_count as int ==> #[trigger] loaded_ok(vview(p), c, r.1@, globals@),
 
---- MTable::get  (spec/src/v2/vprog.rs)
-pub fn get(&self, i: usize) -> (r: Option<VMethod>)
-    ensures r is Some <==> i < self@.len(), r is Some ==> r->0 == self@[i as int],
+--- x_bytecodes_in  (spec/src/v2/image.rs)
+pub fn x_bytecodes_in(start: usize, s: &[u8]) -> (r: bool)
+    ensures r == bytecodes_in(start, s@),
 
---- x_table_ok  (spec/src/v2/vprog.rs)
-pub fn x_table_ok(code: &[u8], recs: &[u32]) -> (r: bool)
-    ensures r == table_ok(code@, recs@),
+--- verify_image  (spec/src/v2/image.rs)
+pub fn verify_image<P: Progress>(start: usize, s: &[u8], trusted: bool, cert: &[u8], prim_arity: &[Vec<u8>], progress: P) -> (v: Verdict)
+    ensures v.code == V_ACCEPTED ==> image_ok(start, s@, trusted, prim_view(prim_arity@)),
 
 --- vmethods_of  (spec/src/v2/vprog.rs)
 pub fn vmethods_of<'a>(e: &'a ExecProgram, h: u16) -> (r: Option<MTable<'a>>)

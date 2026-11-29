@@ -12,7 +12,7 @@
 //
 // Proved: it reads only the builtin class id table and the class bits
 // table at the ids it checked against the table's length (the image
-// layout check, V2Verifier::image_layout_error, put the table inside the
+// layout check, the proven image::x_layout (format note 24), put the table inside the
 // image before), and a null result gives `builtin_classes_ok` of the ids
 // and the class bits: every one of the 23 ids is a smi naming a class of
 // the table that an object header and an int can hold, with its tag and

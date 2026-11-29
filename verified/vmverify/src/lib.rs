@@ -18,9 +18,9 @@
 //! the verified core (`toit_verified_core`), so the binary has a single
 //! Rust runtime.
 //!
-//! - `from_vm`:   TRUSTED. The abstract program and heap from VM memory.
-//! - `verify`:    TRUSTED. The verdict: heap check + proven `cert::verify_shipped`.
-//! - `ffi`:       TRUSTED. The C ABI (src/verifier_v2.h).
+//! - `image`:     (none here) the image reader is `toit_spec::v2::image`, verified.
+//! - `verify`:    the verdict (the proven `toit_spec::v2::image::verify_image`) and its diagnostics.
+//! - `ffi`:       TRUSTED. The C ABI (src/verifier_v2.h) and the derivation of the image slice.
 //! - `counting`:  the counting allocator (memory high-water mark; std).
 //! - `clock`:     phase times (std; zero without).
 //! - `canonical`: test support: canonical text of an abstract program.
@@ -65,7 +65,6 @@ pub mod counting;
 #[cfg(feature = "std")]
 pub mod canonical;
 pub mod ffi;
-pub mod from_vm;
 #[cfg(feature = "std")]
 pub mod tables;
 pub mod verify;
