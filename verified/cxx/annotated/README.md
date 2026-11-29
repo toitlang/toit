@@ -2391,6 +2391,31 @@ clears only their finalizer bits (they say the heap grows and keeps
 classes). The test covers their failure points (the result array, the
 decoder's allocations).
 
+The clause the decoder's contracts lack (design, branch proofs/retry-rules;
+not done there because the decoder's sidecar and rendering were being
+changed by other work): every decode function of `decoder/message_decoder.render`
+(decode, decode_any and its cases, decode_array, decode_map,
+decode_string, decode_byte_array, decode_double, decode_large_integer)
+ensures, besides `grows(objs, H, objs2, H2)`,
+`forall(objs, (same_obj)(H, H2))`: every object of the heap before the
+call keeps its whole `oinfo`, fields included (the decoder writes the
+elements and fields of the arrays, maps and instances it allocates only;
+`grows_alloc` already needs `same_obj` for the objects before an
+allocation, so each case composes with `same_obj_trans`). And
+remove_disposing_finalizers, which clears the finalizer bit of each
+object of the decoder's externals table, needs that table to hold only
+objects the decoder allocated: a ghost list `externals_new` in `dec_fields`
+with `mem(e, objs) == false` for each entry, established by
+register_external (called with the object just allocated, outside the
+caller's `objs`) and kept by the decoder's other functions. With both,
+the receive primitives' contracts can state `oom_clean(objs, H, objs2, H2,
+result)` for every result in place of `grows_class` (the finalizer path
+and the monitor path do not write the heap: `[g]heap(objs, H)`); the
+contract checker then accepts evidence "verifast" for the three.
+A harness-level ESBMC proof that took the decoder through its existing
+contract cannot give it: the existing contract allows writes to fields of
+existing objects.
+
 ### The retry obligation by model-checker jobs (branch proofs/retry-rules)
 
 Six primitives whose bodies VeriFast does not render (scheduler, timer,
