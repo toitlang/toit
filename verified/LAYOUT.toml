@@ -129,7 +129,7 @@ value32 = 4
 cxx = "HeapObject::FINALIZER_BIT_OFFSET"
 verus = "FINALIZER_BIT_OFFSET"
 verifast = "HeapObject_FINALIZER_BIT_OFFSET"
-note = "No object of a program image has the flag (verified/vmverify/src/from_vm.rs, src/verifier.cc walk_heap): the message encoder takes an external byte array with it for the owner of its memory."
+note = "No object of a program image has the flag (verified/spec/src/v2/image.rs, R_FINALIZER; src/verifier.cc walk_heap): the message encoder takes an external byte array with it for the owner of its memory."
 
 [[fact]]
 kind = "header"

@@ -27,28 +27,50 @@ static const uint8 TAG_ARRAY = 6;
 static const uint8 TAG_LARGE_INTEGER = 8;
 static const uint8 TAG_STRING_INLINE = 11;
 
-static void expect_value(const uint8* buffer, int expected, int line) {
+// A message (src/messaging.h, the format) with the encoding [bytes] and no
+// out-of-line blocks, in a new malloced buffer.
+template <size_t N>
+static uint8* message(const uint8 (&bytes)[N]) {
+  uint8* result = unvoid_cast<uint8*>(malloc(MESSAGING_HEADER_SIZE + N));
+  if (result == null) FATAL("malloc failed");
+  uint32 header[2] = { static_cast<uint32>(N), 0 };
+  memcpy(result, header, sizeof(header));
+  memcpy(result + MESSAGING_HEADER_SIZE, bytes, N);
+  return result;
+}
+
+static void expect_message_value(const uint8* buffer, int expected, int line) {
   int value = -1;
   if (!MessageDecoder::decode_process_message(buffer, &value) || value != expected) {
     FATAL("line %d: expected %d, got %d", line, expected, value);
   }
 }
 
-static void expect_refused(const uint8* buffer, int line) {
+template <size_t N>
+static void expect_value(const uint8 (&bytes)[N], int expected, int line) {
+  uint8* buffer = message(bytes);
+  expect_message_value(buffer, expected, line);
+  free(buffer);
+}
+
+template <size_t N>
+static void expect_refused(const uint8 (&bytes)[N], int line) {
+  uint8* buffer = message(bytes);
   int value = 0;
   if (MessageDecoder::decode_process_message(buffer, &value)) {
     FATAL("line %d: decoded %d", line, value);
   }
+  free(buffer);
 }
 
 static void run() {
   // What the VM sends: encode_process_message.
-  uint8 buffer[MESSAGING_PROCESS_MESSAGE_SIZE];
+  alignas(uint32) uint8 buffer[MESSAGING_PROCESS_MESSAGE_SIZE];
   const int values[] = { 0, 1, 42, 127, 128, 255 };
   for (int value : values) {
     memset(buffer, 0, sizeof(buffer));
     MessageEncoder::encode_process_message(buffer, value);
-    expect_value(buffer, value, __LINE__);
+    expect_message_value(buffer, value, __LINE__);
   }
 
   const uint8 negative[] = { TAG_NEGATIVE_SMI, 5 };

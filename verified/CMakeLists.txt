@@ -286,7 +286,9 @@ target_include_directories(toit_verified_core_layout_check PRIVATE "${TOIT_SDK_S
 # The check uses only inline accessors of the headers; built as in a release
 # build so that it does not need the VM's ASSERT support (debug and ASan
 # builds).
-target_compile_options(toit_verified_core_layout_check PRIVATE -UTOIT_DEBUG -DTOIT_DEPLOY)
+# Access control off: the offsets of the private Program fields the image
+# reader reads (toit_spec::v2::image, format note 24).
+target_compile_options(toit_verified_core_layout_check PRIVATE -UTOIT_DEBUG -DTOIT_DEPLOY -fno-access-control)
 target_link_libraries(toit_verified_core_layout_check PRIVATE toit_verified_core)
 set_target_properties(toit_verified_core_layout_check PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${VCORE_TARGET_DIR}")
@@ -322,5 +324,9 @@ if (TOIT_CARGO_VERUS)
             --target-dir "${VCORE_TARGET_DIR}/verus"
     WORKING_DIRECTORY "${VCORE_DIR}"
   )
-  set_tests_properties(verified_core_verify PROPERTIES TIMEOUT 600)
+  # A fresh verification (no cached results in the target directory): 163 s
+  # on the 32-core gate machine at a load of ~30, 384 s next to 48 busy loops
+  # (load ~80), 75-342 s in the gate's ctest runs. The cap leaves twice the
+  # loaded time.
+  set_tests_properties(verified_core_verify PROPERTIES TIMEOUT 900)
 endif()

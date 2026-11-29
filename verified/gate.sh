@@ -21,12 +21,16 @@
 #   host-sdk, asan-build, verus, verus32,      -
 #     ieee, no-python, no-python-self-test,
 #     epoch, epoch-self-test,
-#     nopanic, ec618-nopanic, ec618-codegen
+#     nopanic, ec618-nopanic, ec618-codegen,
+#     xtensa-codegen
 #   host-tests-build, host32-build             host-sdk
-#   cxx, spec-tests, vmverify, contracts,      host-sdk
+#   cxx, cxx-device, spec-tests, vmverify,     host-sdk
+#     contracts,
 #     layout-table, audit-test, redteam4-A-cert
 #   audit                                      host-sdk, verus
 #   layout-check, sandbox-ctests               host-tests-build
+#   layout-device                              - (configures its own
+#                                              device builds)
 #   sandbox-off                                host-sdk (builds its own
 #                                              VM without sandboxes)
 #   redteam3-heap, redteam3-asm,               host-sdk, asan-build
@@ -133,13 +137,16 @@ declare -A DEPS=(
   [no-python-self-test]=""
   [epoch-self-test]=""
   [layout-check]="host-tests-build"
+  [layout-device]=""
   [cxx]="host-sdk"
   [cxx-slow]="host-sdk"
+  [cxx-device]="host-sdk"
   [spec-tests]="host-sdk"
   [vmverify]="host-sdk"
   [nopanic]=""
   [ec618-nopanic]=""
   [ec618-codegen]=""
+  [xtensa-codegen]=""
   [sandbox-ctests]="host-tests-build"
   [sandbox-off]="host-sdk"
   [redteam3-heap]="host-sdk asan-build"
@@ -407,6 +414,31 @@ done
 {
   for p in "${PARTS[@]}"; do printf '%s\t%s\t%s\n' "$p" "${STATE[$p]}" "${SECS[$p]:-0}"; done
 } > "$LOGS/summary.tsv"
+# The residual C++ matrix's evidence (section cxx: run.sh's counts of the
+# drift check, the constant checks, the entries and the mutants), next to
+# the summary. A passed section whose evidence does not say "passed" with
+# every mutant killed fails the gate (a second look at run.sh's own exit
+# status).
+for tier in "" slow-; do
+  ev="$CHECK_LOGS/cxx-${tier}evidence.txt"
+  [ -f "$ev" ] || continue
+  cp "$ev" "$LOGS/cxx-${tier}evidence.txt"
+  echo
+  echo "=== residual C++ evidence (cxx-${tier}evidence.txt)"
+  grep -v '^#' "$ev" | sed 's/^/  /'
+  part=cxx; [ -n "$tier" ] && part=cxx-slow
+  if [ "${STATE[$part]:-}" = passed ]; then
+    if ! grep -qx 'result=passed' "$ev" || ! grep -qx 'mutant_lines_survived_or_failed=0' "$ev" \
+        || ! grep -qx 'mutants_without_verdict=0' "$ev"; then
+      echo "gate: $part passed, but its evidence does not show every check passed and every mutant killed"
+      bad=1
+    fi
+  fi
+done
+if [ -n "${STATE[cxx]+x}" ] && [ "${STATE[cxx]}" = passed ] && [ ! -f "$CHECK_LOGS/cxx-evidence.txt" ]; then
+  echo "gate: cxx passed without an evidence file ($CHECK_LOGS/cxx-evidence.txt)"
+  bad=1
+fi
 echo "gate: load $(cut -d' ' -f1-3 /proc/loadavg) at the end"
 if (( bad )); then
   echo "gate: FAILED (a part failed, was skipped or did not run)"

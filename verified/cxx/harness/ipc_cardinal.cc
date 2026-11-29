@@ -13,14 +13,15 @@ int main() {
   static_assert(WORD_BIT_SIZE == CXXV_WORD_BITS, "target word width");
   constexpr word max_digits = (WORD_BIT_SIZE + 6) / 7;
   uword value = nondet_ulong();
-  MessageEncoder sizing(nullptr, nullptr);
+  MessageEncoder sizing(nullptr);
   sizing.write_cardinal(value);
   word length = sizing.size();
   CXXV_ASSERT(length >= 1 && length <= max_digits, "sizing includes one to ten base-128 digits");
   uint8 storage[length];
-  MessageEncoder writer(nullptr, storage, MESSAGE_FORMAT_IPC, false);
+  // A raw region (no message header) of exactly the measured room.
+  MessageEncoder writer(nullptr, storage, length, 0, MESSAGE_FORMAT_TISON, false);
   writer.write_cardinal(value);
-  CXXV_ASSERT(writer.size() == length, "write into exactly the measured extent");
+  CXXV_ASSERT(writer.size() == length && writer.fits(), "write into exactly the measured extent");
   MessageDecoder reader(nullptr, storage, length, MESSAGE_FORMAT_IPC);
   uword decoded = reader.read_cardinal();
   CXXV_ASSERT(reader.success() && decoded == value && reader.cursor_ == length,

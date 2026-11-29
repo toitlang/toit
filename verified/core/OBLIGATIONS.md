@@ -228,13 +228,20 @@ Still assumed about the collector (GC-class code, trusted), for stage 1+:
   bitmap, timer, events) stay in C++ (status per primitive:
   verified/cxx/annotated/README.md) (TRUSTED.md section 8).
 - S2 loader: `theorem::loaded` (the tables are an accepted program with
-  `loaded_ok`, the first task encodes `initial_state`). Discharged for
-  untrusted launches by verified/vmverify (`check::verify == accepts`,
-  `x_loaded_ok == loaded_ok`, on the tables the core executes); the core
-  runs the verified loop only for accepted programs
-  (`toit_v2_context.accepted`). Trusted: the conversion
-  verified/vmverify/src/from_vm.rs and the binding of the concrete task,
-  stack and method table to the spec's initial heap. The
+  `loaded_ok`, the first task encodes `initial_state`). Since format note
+  24 (branch loader/proved) derived, not assumed: `loader::theorem_loaded`
+  proves `loaded` from `loader::from_image` (what `load_accepted` ensures:
+  the core's tables are views of the image bytes the verifier read with
+  the same proven reader, its abstract program and certificate a witness
+  of `image_ok`) and `loader::started` (the C++ initial state);
+  `theorem_process_image` states the whole theorem with them. Trusted:
+  the verdict record's meaning (`loader::Recorded::untrusted`: the bytes
+  are the ones `image::verify_image` accepted, bound by epoch and
+  checksum), the derivation of the image memory (`toit_v2_run`'s slice,
+  `image::cast_*`, `Table::from_slice`) and `started` (the binding of the
+  concrete task, stack and globals to the spec's initial heap, with the
+  heap model's program-heap part at the image's addresses). The
+  conversion verified/vmverify/src/from_vm.rs is deleted. The
   [native frame check](../cxx/harness/prepare_process_v2.cc) exercises
   `prepare_process_v2` with a valid task and stack, symbolic method and dispatch tables,
   either entry selection, and symbolic stack length and contents.

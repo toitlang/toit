@@ -29,8 +29,9 @@
 #   3. With --tests: the self-tests of the audit, the no-Python check and
 #      the verification-epoch gate,
 #      layout check, the VeriFast proofs of the residual C++
-#      (verified/cxx/annotated), spec differential tests, the device
-#      library's no-panic check, sandbox ctests, the VM without sandboxes
+#      (verified/cxx/annotated) and their device-configuration check, spec
+#      differential tests, the device
+#      library's no-panic check, the Xtensa code-generation check, sandbox ctests, the VM without sandboxes
 #      (built and tested next to the main build), and (optional, when a
 #      second build exists) the red-team batteries. The residual C++ matrix
 #      runs its fast tier.
@@ -80,8 +81,9 @@ done
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
 BASE_SECTIONS=(verus verus32 audit contracts layout-table no-python epoch)
-TEST_SECTIONS=(ieee audit-test no-python-self-test epoch-self-test layout-check cxx cxx-slow spec-tests vmverify
-               nopanic ec618-nopanic ec618-codegen sandbox-ctests sandbox-off
+TEST_SECTIONS=(ieee audit-test no-python-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+               nopanic ec618-nopanic ec618-codegen xtensa-codegen
+               sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
                redteam4-A redteam4-A-cert redteam4-B redteam4-C redteam4-D redteam4-E redteam4-F
                redteam5-T)
@@ -413,8 +415,31 @@ sec_no_python_self_test() {
 
 sec_epoch_self_test() {
   section "Verification-epoch gate self-test (verified/tools/verification-epoch-self-test.cmake)"
-  if ! cmake -DWORK="$LOGS/epoch-self-test" -P "$VERIFIED/tools/verification-epoch-self-test.cmake"; then
+  # The include closure of the epoch's C++ inputs (the host build's flags,
+  # as the renderings see the code), for the coverage audit.
+  local closure="$LOGS/epoch-include-closure.txt" args=() f
+  if command -v clang++ > /dev/null; then
+    # shellcheck disable=SC1091
+    source "$VERIFIED/cxx/annotated/env.sh" > /dev/null 2>&1
+    vm_cxx_flags "$REPO"
+    : > "$closure.raw"
+    while read -r f; do
+      clang++ -M -MT x "${VM_CXX_FLAGS[@]}" -DTOIT_VERIFICATION_EPOCH=0 "$REPO/$f" >> "$closure.raw" 2> "$LOGS/epoch-closure.err" \
+        || { cat "$LOGS/epoch-closure.err"; fail "epoch coverage: clang++ -M $f"; }
+    done < <(cmake -DMODE=print -P "$VERIFIED/verification-epoch.cmake" 2>&1 | sed -n 's/^  \(src\/.*\.cc\)$/\1/p')
+    tr ' \\' '\n\n' < "$closure.raw" | grep -v '^$' | grep -v '^x:$' | while read -r f; do
+      realpath -m --relative-to="$REPO" "$f"
+    done | grep -E '^src/' | sort -u > "$closure"
+    args=(-DINCLUDE_CLOSURE="$closure")
+  fi
+  cmake -DWORK="$LOGS/epoch-self-test" "${args[@]}" -P "$VERIFIED/tools/verification-epoch-self-test.cmake" \
+    > "$LOGS/epoch-self-test.log" 2>&1
+  local status=$?
+  cat "$LOGS/epoch-self-test.log"
+  if [ $status -ne 0 ]; then
     fail "verification-epoch gate self-test"
+  elif grep -q '^SKIP' "$LOGS/epoch-self-test.log"; then
+    skip "verification-epoch coverage audit: no clang++ for the include closure"
   fi
 }
 
@@ -433,6 +458,45 @@ sec_layout_check() {
   fi
 }
 
+# The layout check on the device configurations, without hardware
+# (verified/tools/device_layout_check.sh): for the classic ESP32, the
+# ESP32-S3 and the ESP32-C6, the core's table of constants, FFI struct
+# layouts, opcodes and primitive arities as the device's Rust toolchain
+# builds it against the C++ as the firmware's GCC and flags compile it
+# (verified/layout_probe.cc), LAYOUT.toml's 32-bit values, and the
+# static assertions of LAYOUT.toml (model/layout.gen.constants.cc).
+sec_layout_device() {
+  section "Layout check on the device configurations (device_layout_check.sh)"
+  local check="$VERIFIED/tools/device_layout_check.sh"
+  if ! "$check" --self-test > "$LOGS/layout-device-self-test.log" 2>&1; then
+    cat "$LOGS/layout-device-self-test.log"
+    fail "device layout check: self-test (the comparison misses a planted difference)"
+  fi
+  "$check" --out "$REPO/build/device-layout" > "$LOGS/layout-device.log" 2>&1
+  local status=$?
+  grep -E '^(ok|FAIL|SKIP|note|---|device layout)' "$LOGS/layout-device.log"
+  case $status in
+    0) ;;
+    3) SECTION_SKIPPED=1 ;;
+    *) fail "device layout check (see above and $LOGS/layout-device.log)" ;;
+  esac
+}
+
+# The matrix run's evidence (run.sh writes it into its work directory):
+# copied into the log directory (the gate's: tools/gate-commit.sh prints
+# it) and its counts printed. TIER, DESTINATION.
+cxx_evidence() {
+  local work
+  work="$(bash -c 'source "$1" > /dev/null 2>&1; echo "$ACXX_WORK"' _ "$VERIFIED/cxx/annotated/env.sh")"
+  if [ -f "$work/logs/evidence-$1.txt" ] && [ "$work/logs/evidence-$1.txt" -nt "$LOGS/.cxx-$1-start" ]; then
+    cp "$work/logs/evidence-$1.txt" "$2"
+    grep -E "^(render|drift_|constants_|entries_|negative_|mutant|result)" "$2" | tr "\n" " " | fold -s -w 100
+    echo
+  else
+    echo "no evidence file of this run ($work/logs/evidence-$1.txt)"
+  fi
+}
+
 sec_cxx() {
   section "VeriFast proofs of the residual C++ (verified/cxx/annotated/run.sh)"
   # The renderings must match the sources (drift fails), the constants the
@@ -445,8 +509,10 @@ sec_cxx() {
   # run.sh's stderr stays on the terminal: a job that waits for
   # model-checker memory (or the run for another run of this checkout)
   # says so there while it waits.
+  touch "$LOGS/.cxx-fast-start"
   TOIT="$TOIT_BIN" "$VERIFIED/cxx/annotated/run.sh" > "$LOGS/verifast.log"
   local vf_status=$?
+  cxx_evidence fast "$LOGS/cxx-evidence.txt"
   if [ $vf_status -eq 3 ]; then
     grep '^SKIP' "$LOGS/verifast.log"
     SECTION_SKIPPED=1
@@ -461,6 +527,30 @@ sec_cxx() {
   fi
 }
 
+sec_cxx_device() {
+  section "The proved C++ under the device configuration (verified/cxx/annotated/device-check.sh)"
+  # Every rendered function's preprocessed tokens, host 32-bit against the
+  # ESP32, ESP32-C6 and ESP32-S3 firmware configurations, the renderings'
+  # constant checks and the ABI facts on the devices, against
+  # device-differences.toml (an unlisted or a stale difference fails), with
+  # its self-test. Skipped (exit status 3) without ESP-IDF or its compilers.
+  if ! tools_ready; then
+    fail "device check: cannot run verified/tools/device_render_check.toit"
+    return
+  fi
+  TOIT="$TOIT_BIN" "$VERIFIED/cxx/annotated/device-check.sh" --self-test > "$LOGS/cxx-device.log" 2>&1
+  local status=$?
+  if [ $status -eq 3 ]; then
+    grep '^SKIP' "$LOGS/cxx-device.log"
+    SECTION_SKIPPED=1
+  elif [ $status -ne 0 ]; then
+    grep -E '^(FAIL|self-test FAIL)' "$LOGS/cxx-device.log" | awk 'NR <= 40'
+    fail "the proved C++ differs on a device from what device-differences.toml lists, or the check's self-test failed"
+  else
+    grep -E '^(ok|self-test ok)|^device check' "$LOGS/cxx-device.log"
+  fi
+}
+
 sec_cxx_slow() {
   section "The slow tier of the residual C++'s model-checker jobs (run.sh --slow)"
   # Hours; memory-capped jobs, see the README's slow-tier table.
@@ -468,8 +558,10 @@ sec_cxx_slow() {
     fail "slow tier: cannot run verified/tools/cxx_render.toit"
     return
   fi
+  touch "$LOGS/.cxx-slow-start"
   TOIT="$TOIT_BIN" "$VERIFIED/cxx/annotated/run.sh" --slow > "$LOGS/slow.log"
   local slow_status=$?
+  cxx_evidence slow "$LOGS/cxx-slow-evidence.txt"
   grep -v '^ok' "$LOGS/slow.log" | head -60
   if [ $slow_status -eq 4 ]; then
     fail "slow tier: no verdict for some jobs (out of time or memory; nothing refuted)"
@@ -565,6 +657,54 @@ sec_ec618_codegen() {
     fail "thumbv7m code generation (thumb_codegen_check.sh)"
   else
     grep -E '^thumb codegen ok' "$LOGS/thumb-codegen.log"
+  fi
+}
+
+# The Xtensa chips (classic ESP32, ESP32-S3): the device library as the
+# firmware links it, built with the Toit Rust toolchain (rustup `toit-esp`,
+# docs/xtensa-rust-toolchain.md) in every configuration the firmware builds
+# by default, scanned for the code of the four wrong-code bugs that
+# toolchain fixes (xtensa_codegen_check.sh --firmware), after the
+# scanners' self-test against saved code with each bug. The llvm#139
+# differential needs two llc builds (XTENSA_LLC_STOCK, XTENSA_LLC_FIXED;
+# default: the fix round's, under the artifacts directory).
+XTENSA_FIXES="${XTENSA_FIXES:-/home/flo/work/opentoit-sandbox-artifacts/xtensa-fixes}"
+sec_xtensa_codegen() {
+  section "Xtensa (ESP32, ESP32-S3): code generation (xtensa_codegen_check.sh)"
+  local check="$VERIFIED/vmverify/tests/xtensa_codegen_check.sh"
+  if ! command -v llvm-dis > /dev/null && [ -z "${LLVM_DIS:-}" ]; then
+    skip "no llvm-dis (LLVM_DIS): neither the self-test nor the check can read bitcode"
+    return
+  fi
+  if ! "$check" --self-test > "$LOGS/xtensa-self-test.log" 2>&1; then
+    cat "$LOGS/xtensa-self-test.log"
+    fail "Xtensa code-generation check: self-test (a rule misses its bug or fires on clean code)"
+  else
+    tail -1 "$LOGS/xtensa-self-test.log"
+  fi
+  if ! rustup run "${XTENSA_RUST_TOOLCHAIN:-toit-esp}" rustc -V > /dev/null 2>&1; then
+    skip "no rustup toolchain ${XTENSA_RUST_TOOLCHAIN:-toit-esp} (docs/xtensa-rust-toolchain.md): the library was not checked"
+    return
+  fi
+  if ! command -v xtensa-esp32-elf-objdump > /dev/null \
+      && ! ls "$HOME"/.espressif/tools/xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32-elf-objdump > /dev/null 2>&1; then
+    skip "no xtensa-esp-elf GCC (ESP-IDF toolchain): the library was not checked"
+    return
+  fi
+  local stock="${XTENSA_LLC_STOCK:-$XTENSA_FIXES/llvm-build-stock/bin/llc}"
+  local fixed="${XTENSA_LLC_FIXED:-$XTENSA_FIXES/llc-bin/fix-139/bin/llc}"
+  local env=()
+  if [ -x "$stock" ] && [ -x "$fixed" ]; then
+    env=(XTENSA_LLC_STOCK="$stock" XTENSA_LLC_FIXED="$fixed")
+  fi
+  if ! env "${env[@]}" OUT="$REPO/build/xtensa-codegen-check" "$check" --firmware > "$LOGS/xtensa-codegen.log" 2>&1; then
+    grep -v -E '^(warning|note|help| *[|=]| *-->| *[0-9]+ [|])' "$LOGS/xtensa-codegen.log" | grep -v '^ *$' | tail -60
+    fail "Xtensa code generation (xtensa_codegen_check.sh --firmware)"
+  else
+    grep -E '^(toolchain|xtensa codegen ok|llvm#139 differential)' "$LOGS/xtensa-codegen.log"
+  fi
+  if [ ${#env[@]} -eq 0 ]; then
+    skip "llvm#139 differential: no stock and fixed llc ($stock, $fixed; XTENSA_LLC_STOCK, XTENSA_LLC_FIXED); the IR rule for #139 ran"
   fi
 }
 

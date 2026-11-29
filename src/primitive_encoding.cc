@@ -155,7 +155,7 @@ PRIMITIVE(tison_encode) {
   ByteArray* result = process->allocate_byte_array(size);
   if (!result) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes bytes(result);
-  TisonEncoder encoder(process, bytes.address(), payload_size);
+  TisonEncoder encoder(process, bytes.address(), size, payload_size);
   if (!encoder.encode(object)) {
     return encoder.create_error_object(process);
   }

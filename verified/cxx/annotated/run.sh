@@ -301,8 +301,15 @@ mc_sample() {
   done
 }
 
+# The CPU time (user + system, seconds) of the waited-for children in the
+# output of `times` (written to a file by the shell itself: a command
+# substitution would run it in a fresh subshell, which has no children).
+children_cpu() {
+  awk 'NR == 2 { split($1, u, "m"); split($2, s, "m"); printf "%.1f", u[1] * 60 + u[2] + s[1] * 60 + s[2] }' "$1"
+}
+
 # mc_run NAME LOG COMMAND...: runs COMMAND (output to LOG) under the cap and
-# timeout mc_select set, and classifies it: MC_VERDICT pass, fail or
+# the CPU-time timeout mc_select set, and classifies it: MC_VERDICT pass, fail or
 # noverdict, MC_REASON, and MC_USAGE (time and peak memory).
 mc_run() {
   local name="$1" log="$2"
@@ -311,7 +318,16 @@ mc_run() {
   mem_acquire "$MC_CAP_MB" "$name"
   start=$(date +%s%N)
   echo "0 0" > "$peak"
-  ( ulimit -v "$cap_kb"; exec timeout -k 30 "$MC_TIMEOUT" "$@" ) > "$log" 2>&1 &
+  # The timeout is CPU time (ulimit -t: the model checkers are single
+  # threaded), so that a loaded machine makes the run slower, not the
+  # verdict a no-verdict; the wall clock only bounds a job that does not
+  # get the CPU at all (RUN_WALL_FACTOR times the timeout, 4).
+  local wall_limit=$((MC_TIMEOUT * ${RUN_WALL_FACTOR:-4})) load
+  load=$(cut -d" " -f1 /proc/loadavg)
+  local cpu0 cpu
+  times > "$log.times"
+  cpu0=$(children_cpu "$log.times")
+  ( ulimit -v "$cap_kb"; ulimit -H -t "$((MC_TIMEOUT + 30))"; ulimit -S -t "$MC_TIMEOUT"; exec timeout -k 30 "$wall_limit" "$@" ) > "$log" 2>&1 &
   pid=$!
   # Stopped (run.sh interrupted or killed with TERM): stop the model
   # checker too; it holds memory that would no longer be reserved.
@@ -323,6 +339,8 @@ mc_run() {
   trap - TERM INT HUP
   wait "$sampler"
   end=$(date +%s%N)
+  times > "$log.times"
+  cpu=$(awk -v a="$cpu0" -v b="$(children_cpu "$log.times")" 'BEGIN { printf "%.1f", b - a }')
   mem_release
   read -r rss vm < "$peak"
   local tenths=$(((end - start) / 100000000))
@@ -333,7 +351,7 @@ mc_run() {
   # verdict, run after the job (outside the cap and the measurement) with
   # LOG and the exit status appended; its exit status replaces the job's,
   # unless the job timed out. Its output goes to LOG.
-  if [ -n "${MC_CHECK:-}" ] && [ $status -ne 124 ] && ! { [ $status -eq 137 ] && (( tenths >= MC_TIMEOUT * 10 )); }; then
+  if [ -n "${MC_CHECK:-}" ] && [ $status -ne 124 ] && [ $status -ne 152 ] && ! { [ $status -eq 137 ] && awk -v c="$cpu" -v t="$MC_TIMEOUT" 'BEGIN { exit !(c >= t) }'; } && ! { [ $status -eq 137 ] && (( tenths >= wall_limit * 10 )); }; then
     # shellcheck disable=SC2086
     $MC_CHECK "$log" "$status" >> "$log" 2>&1
     status=$?
@@ -342,9 +360,12 @@ mc_run() {
   if [ $status -eq 0 ]; then
     MC_VERDICT=pass
     MC_REASON=""
-  elif [ $status -eq 124 ] || { [ $status -eq 137 ] && (( tenths >= MC_TIMEOUT * 10 )); }; then
+  elif [ $status -eq 152 ] || { [ $status -eq 137 ] && awk -v c="$cpu" -v t="$MC_TIMEOUT" 'BEGIN { exit !(c >= t) }'; }; then
     MC_VERDICT=noverdict
-    MC_REASON="timeout after $MC_TIMEOUT s"
+    MC_REASON="out of CPU time ($MC_TIMEOUT s, load $load at the start)"
+  elif [ $status -eq 124 ] || { [ $status -eq 137 ] && (( tenths >= wall_limit * 10 )); }; then
+    MC_VERDICT=noverdict
+    MC_REASON="wall-clock timeout after $wall_limit s (load $load at the start)"
   elif grep -q 'VERIFICATION FAILED' "$log"; then
     MC_REASON="property violated"
   elif (( vm * 100 >= cap_kb * 85 )) || grep -qE 'bad_alloc|[Oo]ut of memory|Memory exhausted|Cannot allocate memory' "$log"; then
@@ -357,7 +378,7 @@ mc_run() {
     MC_REASON="error (exit $status)"
   fi
   printf '%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%s\t%s\n' "$name" "$TIER" "$MC_VERDICT" "$secs" $((rss / 1024)) $((vm / 1024)) \
-    "$MC_CAP_MB" "$MC_TIMEOUT" "$(date -Is)" "$MC_REASON" >> "$MC_STATS"
+    "$MC_CAP_MB" "$MC_TIMEOUT" "$(date -Is)" "load=$load cpu=$cpu${MC_REASON:+; $MC_REASON}" >> "$MC_STATS"
 }
 
 # mc_report NAME DETAIL LOG: prints the line for the last mc_run; returns 1
@@ -400,6 +421,7 @@ fi
 # LP64 now, ILP32 in the second phase.
 entry() {
   [ "$TIER" = fast ] || return 0
+  [ "$2" = fail ] && echo "$1" >> "$JOBS/negative-names"
   spawn entry_run LP64 "$@"
   defer entry_run ILP32 "$@"
 }
@@ -439,6 +461,8 @@ mutant() {
   [ "$QUICK" = 1 ] && return
   [ "$TIER" = fast ] || return
   [[ -n "$filter" && "$1" != *"$filter"* ]] && return
+  # The evidence summary (below) counts its verdicts.
+  echo "$1" >> "$JOBS/mutant-names"
   defer ./mutant.sh "$@"
 }
 
@@ -743,6 +767,7 @@ cpp_equivalence() {
 cpp_violation() {
   local job="$1" name="$1/$2" bits="$3" harness="$4" file="$5" property="$6" from="$7" to="$8"
   mc_select "$name" || return 0
+  echo "$job" >> "$JOBS/mutant-names"
   shift 8
   local src="$ACXX_WORK/mutant-src/$job-$bits"
   rm -rf "$src"
@@ -1409,17 +1434,7 @@ encoder_handoff() {
        active { print }
        active && /^}$/ { active=0 }
        END { if (found != 1 || active) exit 1 }' "$REPO_ROOT/src/objects_runtime.cc" > "$inc/byte_array_neuter.inc" || return 1
-  if [[ "$harness" == ipc_transferred_array ]]; then
-    # Reaching the container branch fails this leaf proof. The guard must
-    # itself be proved unreachable before the recursion can be excluded.
-    awk '/^void MessageDecoder::deallocate\(\)/ { walk=1 }
-         walk && /case TAG_MAP: \{/ {
-           print; print "      CXXV_ASSERT(false, \"a transferred byte array never takes the container cleanup branch\"); return;"; inserted++; next
-         }
-         walk && /^}$/ { walk=0 }
-         { print }
-         END { if (inserted != 1) exit 1 }' "$REPO_ROOT/src/messaging.cc" > "$inc/ipc_external_messaging.inc" || return 1
-  elif [[ "$harness" == encoder_handoff ]]; then
+  if [[ "$harness" == encoder_handoff ]]; then
     # The concrete flag operation is checked by byte-array-neuter. Observe
     # the exact receiver and order at this call site in the table proof.
     awk '/^uint8\* MessageEncoder::take_buffer\(/ { taking=1 }
@@ -1435,8 +1450,9 @@ spawn encoder_handoff encoder-handoff encoder_handoff LP64 64 --unwind 10
 spawn encoder_handoff encoder-handoff encoder_handoff ILP32 32 --unwind 10
 spawn encoder_handoff byte-array-neuter byte_array_neuter LP64 64
 spawn encoder_handoff byte-array-neuter byte_array_neuter ILP32 32
-# One transfer, no copies, a length of at most five cardinal bytes, and
-# a pointer copy of at most eight bytes. Unwinding assertions remain on.
+# One transfer, no copies: the tag in the encoding, the table entry
+# (copies of a pointer and a uint32, at most eight bytes), the header and
+# a disposal of one block. Unwinding assertions remain on.
 ipc_array_bounds=(--unwind 2 --unwindsetname __memcpy_impl:0:9,N@toit@S@MessageEncoder@write_cardinal:0:5,N@toit@S@MessageDecoder@read_cardinal_64:0:5)
 spawn encoder_handoff ipc-transferred-array ipc_transferred_array LP64 64 "${ipc_array_bounds[@]}"
 spawn encoder_handoff ipc-transferred-array ipc_transferred_array ILP32 32 "${ipc_array_bounds[@]}"
@@ -1448,12 +1464,13 @@ ipc_byte_array_visit() {
   awk '/^bool MessageEncoder::encode_(copy|byte_array)\(/ { active=1 }
        active && /write_uint8\(/ { sub(/write_uint8\(/, "visit_tag(this, "); tags++ }
        active && /write_cardinal\(/ { sub(/write_cardinal\(/, "visit_cardinal(this, "); lengths++ }
-       active && /write_pointer\(/ { sub(/write_pointer\(/, "visit_pointer(this, "); ptrs++ }
+       active && /write_bytes\(/ { sub(/write_bytes\(/, "visit_bytes(this, "); contents++ }
+       active && /write_block\(/ { sub(/write_block\(/, "visit_block(this, "); blocks++ }
        active && /data = malloc\(/ { sub(/malloc\(/, "allocate_copy("); allocations++ }
        active && /memcpy\(/ { sub(/memcpy\(/, "copy_payload("); copies++ }
        active && /^}$/ { active=0 }
        { print }
-       END { if (allocations != 1 || copies != 2 || tags != 3 || lengths != 3 || ptrs != 2) exit 1 }' "$REPO_ROOT/src/messaging.cc" > "$inc/ipc_byte_array_visit.inc" || return 1
+       END { if (allocations != 1 || copies != 1 || tags != 1 || lengths != 1 || contents != 1 || blocks != 2) exit 1 }' "$REPO_ROOT/src/messaging.cc" > "$inc/ipc_byte_array_visit.inc" || return 1
   cpp_equivalence ipc-byte-array-visit "$abi" "$bits" ipc_byte_array_visit "-I$inc" --unwind 9
 }
 spawn cpp_equivalence ipc-array-fields LP64 64 ipc_array_fields --unwind 9 --unwindsetname N@toit@S@MessageEncoder@write_cardinal:0:5,N@toit@S@MessageDecoder@read_cardinal_64:0:5
@@ -1465,15 +1482,12 @@ ipc_scalar_leaf() {
   [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
   local inc="$ACXX_WORK/$suite-$bits"
   mkdir -p "$inc" || return 1
-  # Assert that the scalar leaf
-  # never enters a compound value or blob path, including during disposal.
+  # Assert that the scalar leaf never enters a compound value or blob path
+  # (the disposal frees the table's blocks: it reads no encoding).
   awk '/^bool MessageEncoder::encode_(array|list_slice|list|map|byte_array|copy)\(/ { print; print "  CXXV_ASSERT(false, \"scalar encoding never enters a compound value\"); return false;"; enc++; next }
        /^Object\* MessageDecoder::decode_(array|map|string|byte_array)\(/ { print; print "  CXXV_ASSERT(false, \"scalar decoding never enters a compound value\"); return nullptr;"; dec++; next }
-       /^void MessageDecoder::deallocate\(\)/ { walk=1 }
-       walk && /case TAG_MAP: \{/ { print; print "      CXXV_ASSERT(false, \"scalar disposal never enters a compound value\"); return;"; cuts++; next }
-       walk && /^}$/ { walk=0 }
        { print }
-       END { if (enc != 6 || dec != 4 || cuts != 1) exit 1 }' "$REPO_ROOT/src/messaging.cc" > "$inc/ipc_scalar_messaging.inc" || return 1
+       END { if (enc != 6 || dec != 4) exit 1 }' "$REPO_ROOT/src/messaging.cc" > "$inc/ipc_scalar_messaging.inc" || return 1
   local cardinal_iterations=2
   [[ "$suite" == ipc-smi ]] && cardinal_iterations=10
   cpp_equivalence "$suite" "$abi" "$bits" "$harness" "-I$inc" --unwind 2 \
@@ -1494,10 +1508,13 @@ process_send_body() {
        active { print }
        active && /^}$/ { active=0 }
        END { if (found != 1 || active) exit 1 }' "$REPO_ROOT/src/primitive_core.cc" > "$inc/process_send.inc" || return 1
-  awk '/^MessageEncoder::MessageEncoder\(Process\*/ || /^SystemMessage::SystemMessage\(.*MessageEncoder\*/ { active=1; found++ }
+  # The encoder's constructor and finish (to the closing brace of the
+  # function), and the SystemMessage constructor (a one-line body).
+  awk '/^MessageEncoder::MessageEncoder\(Process\*/ || /^bool MessageEncoder::finish\(\)/ { active=1; block=1; found++ }
+       /^SystemMessage::SystemMessage\(.*MessageEncoder\*/ { active=1; block=0; found++ }
        active { print }
-       active && /}[[:space:]]*$/ { active=0 }
-       END { if (found != 2 || active) exit 1 }' "$REPO_ROOT/src/messaging.cc" > "$inc/process_send_constructors.inc" || return 1
+       active && ((block && /^}$/) || (!block && /}[[:space:]]*$/)) { active=0 }
+       END { if (found != 3 || active) exit 1 }' "$REPO_ROOT/src/messaging.cc" > "$inc/process_send_constructors.inc" || return 1
   cpp_equivalence process-send-body "$abi" "$bits" process_send "-I$inc"
 }
 spawn process_send_body LP64 64
@@ -1704,17 +1721,15 @@ spawn cpp_equivalence program-heap-native LP64 64 program_heap
 spawn cpp_equivalence program-heap-native ILP32 32 program_heap
 spawn cpp_equivalence program-class-ids-native LP64 64 program_class_ids
 spawn cpp_equivalence program-class-ids-native ILP32 32 program_class_ids
-# The install-time checks of a program image, native (wave 12,
-# ../harness/install_image_checks.cc): image_layout_error's null result
-# puts every table inside the image and reads nothing outside it
-# (install-image-layout, slow tier); builtin_classes_error reads the class
-# bits only at checked ids (install-image-classes). No ESBMC mutant: the
-# range check taken out or one too weak gave no verdict in 600 s (the
-# VeriFast mutants builtin-classes-* cover the check).
-spawn cpp_equivalence install-image-layout LP64 64 install_image_checks -DCXXV_PART=1 --boolector
-spawn cpp_equivalence install-image-layout ILP32 32 install_image_checks -DCXXV_PART=1 --boolector
-spawn cpp_equivalence install-image-classes LP64 64 install_image_checks -DCXXV_PART=2 --boolector
-spawn cpp_equivalence install-image-classes ILP32 32 install_image_checks -DCXXV_PART=2 --boolector
+# The install-time check of a program image's builtin classes, native
+# (wave 12, ../harness/install_image_checks.cc): builtin_classes_error
+# reads the class bits only at checked ids. No ESBMC mutant: the range
+# check taken out or one too weak gave no verdict in 600 s (the VeriFast
+# mutants builtin-classes-* cover the check). The layout check of the
+# image (formerly image_layout_error, install-image-layout, no LP64
+# verdict) is the proven toit_spec::v2::image::x_layout (format note 24).
+spawn cpp_equivalence install-image-classes LP64 64 install_image_checks --boolector
+spawn cpp_equivalence install-image-classes ILP32 32 install_image_checks --boolector
 spawn cpp_equivalence blit-pixel LP64 64 blit_pixel
 spawn cpp_equivalence blit-pixel ILP32 32 blit_pixel
 spawn cpp_equivalence chunk-iterator LP64 64 chunk_iterator
@@ -2066,22 +2081,6 @@ spawn cpp_equivalence process-blob-allocation ILP32 32 process_blob_allocation -
 spawn cpp_equivalence byte-array-initialization LP64 64 byte_array_initialization
 spawn cpp_equivalence byte-array-initialization ILP32 32 byte_array_initialization
 entry encoder               pass "" encoder/message_encoder.gen.c
-# The bound of write_cardinal's bytes (encoder/cardinal.h), with Z3.
-entry ipc-tree-disposal       pass "" decoder/ipc_disposal.gen.c -allow_dead_code -prover z3v4.5
-mutant ipc-tree-disposal-written-digit decoder/ipc_disposal.render src/messaging.cc 'tag_at|Cannot prove|u_character' "-allow_dead_code -prover z3v4.5" \
-    'write_uint8((uint8) (value % 128 + 128));' 'write_uint8((uint8) (value % 128));'
-mutant ipc-tree-disposal-smi-sign decoder/ipc_disposal.render src/messaging.cc 'Cannot prove|u_character' "-allow_dead_code -prover z3v4.5" \
-    'write_uint8(TAG_NEGATIVE_SMI);' 'write_uint8(TAG_POSITIVE_SMI);'
-mutant ipc-tree-disposal-array-child decoder/ipc_disposal.render src/messaging.cc 'node|Cannot prove|No matching' "-allow_dead_code -prover z3v4.5" \
-    'if (!encode_any(object->at(i))) return false;' 'if (!encode_any(object->at(i))) return true;'
-mutant ipc-tree-disposal-array-count decoder/ipc_disposal.render src/messaging.cc 'cardinal_at|Cannot prove' "-allow_dead_code -prover z3v4.5" \
-    'write_cardinal(to - from);' 'write_cardinal(from == to ? static_cast<word>(1) : to - from);'
-mutant ipc-tree-disposal-map decoder/ipc_disposal.render src/messaging.cc 'forest|end|length' "-allow_dead_code -prover z3v4.5" \
-    'if (tag == TAG_MAP) length *= 2;' 'if (tag == TAG_MAP) length *= 1;'
-mutant ipc-tree-disposal-owner decoder/ipc_disposal.render src/messaging.cc 'leak|malloc_block' "-allow_dead_code -prover z3v4.5" \
-    'free(read_pointer());' 'read_pointer();'
-mutant ipc-tree-disposal-digit decoder/ipc_disposal.render src/messaging.cc 'value|result' "-allow_dead_code -prover z3v4.5" \
-    'result += static_cast<uint64>(byte) << shift;' 'result += static_cast<uint64>(byte);'
 entry ipc-map-traversal       pass "" encoder/ipc_map.gen.c
 mutant ipc-map-traversal-value encoder/ipc_map.render src/messaging.cc 'map_prefix|failed_pair' "" \
     'Object* value = array->at(i + 1);' 'Object* value = array->at(i);'
@@ -2098,6 +2097,7 @@ mutant ipc-array-traversal-slice-start encoder/ipc_array.render src/messaging.cc
     'return encode_list(backing, from, to);' 'return encode_list(backing, 0, to);'
 mutant ipc-array-traversal-repeat encoder/ipc_array.render src/messaging.cc 'nth' "" \
     'if (!encode_any(object->at(i))) return false;' 'if (!encode_any(object->at(from))) return false;'
+# The bound of write_cardinal's bytes (encoder/cardinal.h), with Z3.
 entry cardinal              pass "" encoder/cardinal.c -prover z3v4.5
 
 # 4. Reverted bugs. f708ad5d (message encoder bounds):
@@ -2129,10 +2129,25 @@ mutant encoder-externals-bound encoder/message_encoder.render src/messaging.cc "
 # one byte past the blob.
 mutant encoder-copy-terminator encoder/message_encoder.render src/messaging.cc "No matching heap chunks: \[_\]chars" "" \
   "memcpy(data, source, length);" "memcpy(data, source, length + extra);"
+# The writers' room (branch ipc/prove-assumptions: they replaced the
+# assumption two_pass_room): a byte, a copy past the room; a table entry
+# past the table; a header and table that do not fit the buffer; the header
+# written without a table (no room for it).
+mutant encoder-byte-room encoder/message_encoder.render src/messaging.h "No matching|uchars|Cannot prove" "" \
+  "if (cursor_ < capacity_) buffer_[cursor_] = value;" "if (cursor_ <= capacity_) buffer_[cursor_] = value;"
+mutant encoder-bytes-room encoder/message_encoder.render src/messaging.cc "No matching|uchars|Cannot prove" "" \
+  "if (0 < length && length <= capacity_ - cursor_) {" "if (0 < length && length <= capacity_ - cursor_ + 1) {"
+mutant encoder-table-room encoder/message_encoder.render src/messaging.cc "No matching|chars|Cannot prove" "" \
+  "if (index < table_size_) {" "if (index <= table_size_) {"
+mutant encoder-header-room encoder/message_encoder.render src/messaging.cc "No matching|uchars|Cannot prove" "" \
+  "if (externals <= MESSAGING_ENCODING_MAX_EXTERNALS && messaging_encoding_offset(externals) <= size) {" "if (externals <= MESSAGING_ENCODING_MAX_EXTERNALS) {"
+mutant encoder-finish-room encoder/message_encoder.render src/messaging.cc "No matching|chars|Cannot prove" "" \
+  "if (buffer_ == null || cursor_ > capacity_ || blocks_ != table_size_)" "if (cursor_ > capacity_ || blocks_ != table_size_)"
 
-# The message decoder (TISON from untrusted bytes; IPC under the two named
-# assumptions). `-allow_dead_code`: the `return null` after decode_any's
-# switch (every case returns).
+# The message decoder (TISON from untrusted bytes; IPC from any message:
+# the header and the table bound every read and every block).
+# `-allow_dead_code`: the `return null` after decode_any's switch (every
+# case returns).
 DEC_OPTS="-allow_dead_code -prover z3v4.5"
 mutant finalizer-delivery-keep decoder/message_decoder.render src/heap.cc "Cannot prove|No matching" "$DEC_OPTS" \
   "if (node->keep_after_callback())" "if (!node->keep_after_callback())"
@@ -2239,11 +2254,34 @@ mutant receive-success-free-all decoder/message_decoder.render src/primitive_cor
 # give it back.
 mutant decoder-unregistered-block decoder/message_decoder.render src/messaging.cc "dec_pend|leak|Cannot prove|No matching" "$DEC_OPTS" \
   "    if (result) register_external(result, length);\n" ""
-# The deallocation walk: a block freed twice, a block not freed.
+# The deallocation (the table of the header): a block freed twice, the last
+# block not freed.
 mutant deallocate-double-free decoder/message_decoder.render src/messaging.cc "malloc_block|No matching" "$DEC_OPTS" \
-  "      read_cardinal();\n      free(read_pointer());" "      read_cardinal();\n      { uint8* p = read_pointer(); free(p); free(p); }"
-mutant deallocate-leak decoder/message_decoder.render src/messaging.cc "leak|malloc_block" "$DEC_OPTS" \
-  "      read_cardinal();\n      free(read_pointer());" "      read_cardinal();\n      read_pointer();"
+  "    free(blocks[i]);" "    free(blocks[i]);\n    free(blocks[i]);"
+mutant deallocate-leak decoder/message_decoder.render src/messaging.cc "leak|msg_blocks|malloc_block|Cannot prove|No matching" "$DEC_OPTS" \
+  "for (uint32 i = 0; i < count; i++)" "for (uint32 i = 0; i + 1 < count; i++)"
+# The message format (branch ipc/prove-assumptions): the checks that
+# replaced the assumptions ipc_room, ipc_pointer, ipc_external, ipc_end,
+# ipc_begin and ipc_length. A block read past the table; a block length not
+# checked (the allocation over it needs a content length); a header with
+# more blocks than the externals table holds, or an encoding above the
+# size limit (ILP32: its length is not a word); a success with a block
+# left over (nobody frees it); the external decoders without their block
+# count checks (a block left over after the data is handed out).
+mutant decoder-block-table-bound decoder/message_decoder.render src/messaging.cc "No matching|intptrs|pointers|Cannot prove" "$DEC_OPTS" \
+  "if (blocks_read_ >= block_count_)" "if (blocks_read_ > block_count_)"
+mutant decoder-block-length decoder/message_decoder.render src/messaging.cc "Cannot prove" "$DEC_OPTS" \
+  "if (block_length >= MESSAGING_ENCODING_MAX_SIZE)" "if (false)"
+mutant decoder-header-count decoder/message_decoder.render src/messaging.cc "Cannot prove|overflow" "$DEC_OPTS" \
+  "if (count > MESSAGING_ENCODING_MAX_EXTERNALS || size > MESSAGING_ENCODING_MAX_SIZE) {" "if (size > MESSAGING_ENCODING_MAX_SIZE) {"
+mutant decoder-header-size decoder/message_decoder.render src/messaging.cc "Cannot prove|overflow" "$DEC_OPTS" \
+  "if (count > MESSAGING_ENCODING_MAX_EXTERNALS || size > MESSAGING_ENCODING_MAX_SIZE) {" "if (count > MESSAGING_ENCODING_MAX_EXTERNALS) {"
+mutant decoder-blocks-left decoder/message_decoder.render src/messaging.cc "Cannot prove" "$DEC_OPTS" \
+  "if (blocks_read_ != block_count_)" "if (false)"
+mutant decoder-external-only-block decoder/message_decoder.render src/messaging.cc "Cannot prove" "$DEC_OPTS" \
+  "if (block_count_ != 1)" "if (false)"
+mutant decoder-external-inline-no-block decoder/message_decoder.render src/messaging.cc "Cannot prove" "$DEC_OPTS" \
+  "if (block_count_ != 0)" "if (false)"
 
 mutant finalizer-roots-weak-closure prims/finalizers.render src/heap_roots.cc "Cannot prove" "-prover z3v4.5" \
   "void WeakMapFinalizerNode::roots_do@@  cb->do_root(reinterpret_cast<Object**>(&lambda_));" ""
@@ -2455,11 +2493,16 @@ mutant ffi-allocate-string-unbounded ffi/interpreter_v2.render src/interpreter_v
 SEND_OPTS="-allow_dead_code -prover z3v4.5"
 entry sender                pass "" sender/external_send.gen.c -allow_dead_code -prover z3v4.5
 # The fix of the encoder's one-argument constructor reverted (README,
-# "Findings", wave 6): the encoder does not own its buffer, and send_'s
-# failure path (the message not allocated) leaks it.
+# "Findings", wave 6; since branch ipc/prove-assumptions the write-pass
+# constructor): the encoder does not own its buffer, and send_'s failure
+# path (the message not allocated) leaks it.
 mutant sender-encoder-owns-buffer sender/external_send.render src/messaging.h "take_ownership|leak|Cannot prove" "$SEND_OPTS" \
-  "explicit MessageEncoder(uint8* buffer) : buffer_(buffer), take_ownership_of_buffer_(true)" \
-  "explicit MessageEncoder(uint8* buffer) : buffer_(buffer)"
+  "MessageEncoder(process, buffer, size, externals, MESSAGE_FORMAT_IPC, true)" \
+  "MessageEncoder(process, buffer, size, externals, MESSAGE_FORMAT_IPC, false)"
+# The data's length not checked: the table holds content lengths (a uint32
+# below the size limit).
+mutant sender-block-length sender/external_send.render src/messaging.cc "Cannot prove|overflow" "$SEND_OPTS" \
+  "if (length < 0 || length >= MESSAGING_ENCODING_MAX_SIZE) return false;" "if (length < 0) return false;"
 # The data freed on a failure without free_on_failure: the caller still
 # owns it (a double free when it frees it).
 mutant sender-free-callers-data sender/external_send.render src/messaging.cc "block|No matching|Cannot prove" "$SEND_OPTS" \
@@ -2954,6 +2997,53 @@ verus_trial() {
 [ "$TIER" = fast ] && spawn verus_trial
 [ "$TIER" = fast ] && spawn rust_entries
 
+# The device configuration (README, "The device configuration"): the
+# renderings whose constants have another value on the devices
+# (device-constants.txt; device-check.sh checks the values against each
+# device's compile command) verified once more for 32-bit words with the
+# devices' values, in a copy of the 32-bit renderings with those values in
+# model/constants.h. Then the self-test: the ghost exponent left at the
+# host's value while the page size is the device's must fail.
+device_entries() {
+  [ "$TIER" = fast ] || return 0
+  local d="$ACXX_WORK/gen/ilp32-device" failures=0 kind name value line
+  rm -rf "$d"
+  cp -r "$GEN32" "$d" || return 1
+  while read -r line; do
+    case "$line" in ''|'#'*) continue ;; esac
+    set -- $line
+    [ "$1" = ghost ] && shift
+    name="$1" value="$2"
+    NAME="$name" VALUE="$value" perl -0pi -e '$n = s/^#define \Q$ENV{NAME}\E .*$/#define $ENV{NAME} $ENV{VALUE}/mg; END { exit($n == 1 ? 0 : 1) }' \
+      "$d/model/constants.h" || { printf 'FAIL  %-40s no single #define %s in model/constants.h\n' device-constants "$name"; return 1; }
+  done < device-constants.txt
+  # device_one NAME EXPECT FILE [OPTIONS...]
+  device_one() {
+    local name="$1" expect="$2" file="$3" out status verdict first
+    shift 3
+    [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+    out=$(cd "$d" && "$VERIFAST" -c -target ILP32 "${OPTS[@]}" "$@" "$file" 2>&1)
+    status=$?
+    verdict=pass
+    [ $status -ne 0 ] && verdict=fail
+    first=$(echo "$out" | grep -m1 -E "error|errors found" || true)
+    if [ "$verdict" = "$expect" ]; then
+      printf 'ok    %-40s %s: %s\n' "$name" "$verdict" "$first"
+    else
+      printf 'FAIL  %-40s %s (expected %s): %s\n' "$name" "$verdict" "$expect" "$first"
+      failures=$((failures + 1))
+    fi
+  }
+  device_one model/ILP32-device pass model/objects.gen.c
+  device_one gc-scavenge-roots/ILP32-device pass heap/scavenge_roots.gen.c
+  device_one gc-compaction-object-move/ILP32-device pass heap/object_move.gen.c -prover z3v4.5
+  device_one heap-limits/ILP32-device pass heap/limits.gen.c -prover z3v4.5
+  sed -i 's/^#define TOIT_PAGE_SIZE_LOG2_NAT .*/#define TOIT_PAGE_SIZE_LOG2_NAT N15/' "$d/model/constants.h"
+  device_one device-ghost-exponent-mismatch fail heap/scavenge_roots.gen.c
+  return $failures
+}
+defer device_entries
+
 # The second phase.
 render_status=0
 if [ -n "$render_pid" ]; then
@@ -2979,6 +3069,58 @@ for i in "${!pids[@]}"; do
     printf 'FAIL  %-40s exited with %d before a verdict, see above and %s\n' "job $i" "$s" "$JOBS/$i.log"
   fi
 done
+# The evidence of this run, machine-readable (verified/check.sh copies it
+# into the gate's log directory as cxx-evidence.txt): the drift check, the
+# constant checks, the entries, the mutants (each must be killed: an `ok`
+# line is a killed mutant, a FAIL a surviving or broken one) and the
+# model-checker jobs, counted from the verdict lines. A mutant that was
+# started but printed no verdict line at all is a failure here.
+EVIDENCE="$ACXX_WORK/logs/evidence-$TIER.txt"
+cat "$JOBS"/[0-9]*.log 2> /dev/null | grep -E '^(ok|FAIL|NOVERDICT|SKIP) ' > "$JOBS/verdicts.txt"
+sort -u "$JOBS/mutant-names" 2> /dev/null > "$JOBS/mutants.txt"
+sort -u "$JOBS/negative-names" 2> /dev/null > "$JOBS/negatives.txt"
+awk -v mutants="$JOBS/mutants.txt" -v negatives="$JOBS/negatives.txt" '
+  BEGIN {
+    while ((getline n < mutants) > 0) { mut[n] = 1; nmut++ }
+    while ((getline n < negatives) > 0) neg[n] = 1
+  }
+  {
+    verdict = $1; name = $2
+    base = name; sub(/\/(LP64|ILP32)$/, "", base)
+    if (name == "render") { render = verdict; render_detail = $3; next }
+    if (name == "constants") { c[verdict]++; next }
+    if (base in mut) { m[verdict]++; seen[base] = 1; if (base ~ /^drift-/) d[verdict]++; next }
+    if (base in neg) { g[verdict]++; next }
+    o[verdict]++
+  }
+  END {
+    for (n in mut) if (!(n in seen)) { silent++; print "silent_mutant=" n }
+    printf "render=%s\n", render == "" ? "not run" : (render == "ok" ? "ok (" render_detail " sidecars match the sources)" : "FAIL")
+    printf "drift_selftests_detected=%d\ndrift_selftests_failed=%d\n", d["ok"], d["FAIL"]
+    printf "constants_ok=%d\nconstants_failed=%d\n", c["ok"], c["FAIL"]
+    printf "entries_ok=%d\nentries_failed=%d\nentries_noverdict=%d\nentries_skipped=%d\n", o["ok"], o["FAIL"], o["NOVERDICT"], o["SKIP"]
+    printf "negative_entries_ok=%d\nnegative_entries_failed=%d\n", g["ok"], g["FAIL"]
+    printf "mutants_started=%d\nmutant_lines_killed=%d\nmutant_lines_survived_or_failed=%d\nmutant_lines_noverdict=%d\nmutants_without_verdict=%d\n", nmut, m["ok"], m["FAIL"], m["NOVERDICT"], silent
+  }' "$JOBS/verdicts.txt" > "$JOBS/evidence.body"
+silent_mutants=$(grep -c '^silent_mutant=' "$JOBS/evidence.body")
+if [ "$silent_mutants" -gt 0 ]; then
+  grep '^silent_mutant=' "$JOBS/evidence.body" | sed 's/^silent_mutant=/FAIL  mutant without a verdict line: /'
+  failures=$((failures + silent_mutants))
+fi
+{
+  echo "# The residual C++ matrix's evidence (verified/cxx/annotated/run.sh)."
+  echo "commit=$(git -C "$REPO_ROOT" rev-parse HEAD 2> /dev/null)$( [ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no 2> /dev/null)" ] && echo '+changes')"
+  echo "date=$(date -Is)"
+  echo "tier=$TIER"
+  echo "filter=$filter"
+  echo "quick=$QUICK"
+  echo "mutant_definitions_in_run_sh=$(grep -c '^mutant ' "$ANNOTATED_DIR/run.sh")"
+  cat "$JOBS/evidence.body"
+  echo "lines_ok=$(grep -c '^ok ' "$JOBS/verdicts.txt")"
+  echo "lines_failed=$(grep -c '^FAIL ' "$JOBS/verdicts.txt")"
+  echo "lines_noverdict=$(grep -c '^NOVERDICT ' "$JOBS/verdicts.txt")"
+  echo "lines_skipped=$(grep -c '^SKIP ' "$JOBS/verdicts.txt")"
+} > "$EVIDENCE"
 noverdicts=$(cat "$JOBS"/*.log 2> /dev/null | grep -c '^NOVERDICT')
 slow_jobs=0
 for name in "${!SLOW_MEM[@]}"; do
@@ -2989,6 +3131,9 @@ if [ "$TIER" = fast ]; then
 else
   echo "failures: $failures, no verdict: $noverdicts (slow tier: $slow_jobs jobs; times and peaks in $MC_STATS)"
 fi
+if [ "$failures" -gt 0 ]; then result=FAILED; elif [ "$noverdicts" -gt 0 ]; then result=NOVERDICT; else result=passed; fi
+echo "failures=$failures" >> "$EVIDENCE"
+echo "result=$result" >> "$EVIDENCE"
 if [ "$failures" -gt 0 ]; then exit 1; fi
 if [ "$noverdicts" -gt 0 ]; then exit 4; fi
 # A successful fast-tier run leaves its logs (and the 32-bit renderings,

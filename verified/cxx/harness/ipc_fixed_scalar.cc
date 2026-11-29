@@ -2,8 +2,11 @@
 
 #include "prelude.h"
 #include "float_payload.h"
+// The message the disposal frees: a fixed scalar has no out-of-line block.
+static void* disposed_message;
+static unsigned frees;
 static void observe_free(void* p) {
-  CXXV_ASSERT(p == nullptr, "fixed scalar has no owned storage to dispose");
+  CXXV_ASSERT(p == disposed_message && frees++ == 0, "a fixed scalar's disposal frees only its message, once");
 }
 #define free observe_free
 #define private public
@@ -70,32 +73,38 @@ int main() {
   }
   int depth = nondet_int();
   CXXV_ASSUME(0 <= depth && depth < MESSAGING_ENCODING_MAX_NESTING);
-  MessageEncoder sizing(&sender, nullptr);
+  MessageEncoder sizing(&sender);
   sizing.nesting_ = depth;
   bool sized = sizing.encode(input);
   word extent = kind < 3 ? 1 : 9;
   CXXV_ASSERT(sized && sizing.size() == extent && sizing.total_size() == extent &&
               sizing.externals_count() == 0, "sizing charges exactly the wire extent");
-  uint8 bytes[extent];
-  MessageEncoder writing(&sender, bytes, MESSAGE_FORMAT_IPC, false);
+  word message_size = sizing.buffer_size();
+  CXXV_ASSERT(message_size == MESSAGING_HEADER_SIZE + extent, "a message without blocks: the header, then the encoding");
+  alignas(8) uint8 bytes[MESSAGING_HEADER_SIZE + 9];
+  MessageEncoder writing(&sender, bytes, message_size, 0, MESSAGE_FORMAT_IPC, false);
   writing.nesting_ = depth;
   bool written = writing.encode(input);
   CXXV_ASSERT(written && writing.size() == extent && writing.total_size() == extent &&
               writing.copied_count_ == 0 && writing.transferred_count_ == 0 &&
-              writing.externals_count() == 0 && bytes[0] == expected_tag,
+              writing.externals_count() == 0 && bytes[MESSAGING_HEADER_SIZE] == expected_tag,
               "writing fits the sized envelope with the correct tag and no owners");
+  uint32 header[2];
+  memcpy(header, bytes, sizeof(header));
+  CXXV_ASSERT(header[0] == static_cast<uint32>(extent) && header[1] == 0, "the header: the encoding's length, no blocks");
   if (nondet_bool()) {
-    MessageDecoder cleanup(bytes);
-    cleanup.deallocate();
-    CXXV_ASSERT(cleanup.success() && cleanup.cursor_ == extent, "dispose the complete scalar");
+    disposed_message = bytes;
+    MessageDecoder::deallocate(bytes);
+    CXXV_ASSERT(frees == 1, "dispose the complete scalar: its message, nothing else");
     return 0;
   }
   allocation_fails = nondet_bool();
-  MessageDecoder reader(&receiver, bytes, extent, MESSAGE_FORMAT_IPC);
+  MessageDecoder reader(&receiver, bytes);
   reader.nesting_ = depth;
   Object* result = reader.decode();
   bool needs_box = kind == 3 || (kind == 4 && !Smi::is_valid(bit_cast<int64>(expected_bits)));
-  CXXV_ASSERT(allocations == (needs_box ? 1 : 0) && reader.cursor_ == extent && reader.externals_count() == 0,
+  CXXV_ASSERT(allocations == (needs_box ? 1 : 0) && reader.cursor_ == extent && reader.size_ == extent &&
+              reader.externals_count() == 0 && reader.block_count_ == 0,
               "consume the entire scalar and allocate only when required");
   if (needs_box && allocation_fails) {
     CXXV_ASSERT(result == nullptr && reader.allocation_failed(), "report receiver allocation failure");

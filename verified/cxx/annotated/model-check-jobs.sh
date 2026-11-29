@@ -4,11 +4,20 @@
 # (sourced by run.sh; see the README, "Two tiers"):
 #   slow NAME/ABI CAP-GB TIMEOUT-S
 # a job of the slow tier (run.sh --slow), which the fast tier (the gate)
-# does not run: it took more than 90 s in the measurements of the README's
-# slow-tier table. CAP-GB is its memory cap (ulimit -v on the virtual
-# size, about 1.5 times the measured peak) and what it holds of the memory
-# budget while it runs; TIMEOUT-S its timeout (4 times the measured time,
-# at least 30 minutes).
+# does not run. The tier rule (2026-11-28): a job is in the slow tier when
+# its CPU time alone exceeds a quarter of the fast tier's timeout (150 of
+# 600 s), so that every fast job has four times its own time as margin.
+# Timeouts are CPU time (run.sh mc_run; the wall clock only bounds a job at
+# four times that), so a loaded machine makes the gate slower instead of
+# making a job a no-verdict; the gate still fails on any no-verdict of the
+# tier it runs. The times: verified/tools/mc_times.sh over the timing
+# tables (the gate logs' copies and the work directories), and the
+# candidates run alone (opentoit-sandbox-artifacts/gate-hardening/
+# fast-tier/). Entries before 2026-11-28 followed the README's slow-tier
+# table (more than 90 s of wall time then). CAP-GB is its memory cap
+# (ulimit -v on the virtual size, about 1.5 times the measured peak, at
+# least 3) and what it holds of the memory budget while it runs; TIMEOUT-S
+# its timeout (4 times the measured time, at least 30 minutes).
 #   known_noverdict NAME/ABI REASON
 # a slow job known not to finish: the slow tier prints NOVERDICT for it
 # without running it (RUN_KNOWN_NOVERDICT=1 runs it with a 40 GB cap).
@@ -34,7 +43,9 @@ slow free-list-selection/ILP32                  15  7080
 slow gc-compaction-fix-roots/ILP32               3  1800
 slow gc-compaction-fix-roots/LP64                4  5340
 slow gc-compaction-last-fit/LP64                 3  1800
-slow gc-compaction-overhang/ILP32                5  5760
+# 2026-11-29: 6367 s, CPU 6771 s at load 61 (259 properties; 1429 s on
+# 2026-11-23); out of CPU time at 5760 s in the ILP32 slow tier of fbb327f0b.
+slow gc-compaction-overhang/ILP32                5  27100
 slow gc-ec618-reclaim/ILP32 3 1800
 slow gc-ec618-stats/ILP32 3 1800
 slow gc-external-finalizer-raw/LP64              5  1800
@@ -44,7 +55,11 @@ slow gc-metadata-layout-ec618/ILP32              3  2040
 slow gc-metadata-layout-esp32/ILP32              3  4200
 slow gc-metadata-layout/ILP32                    3  1800
 slow gc-remembered-card/LP64                     3  2100
-slow gc-scavenge-alias/ILP32                     3  1800
+# 2026-11-29: 2144 s, CPU 2401 s at load 26 (291 properties; 165 s on
+# 2026-11-23 and 90 s on 11-25: some change since, probably format 3's stack
+# records, made it 15 times slower); out of CPU time at 1800 s in the ILP32
+# slow tier of fbb327f0b.
+slow gc-scavenge-alias/ILP32                     3  9600
 slow gc-scavenge-alias/LP64                      3  2280
 slow gc-scavenge-graph/ILP32                     3  1800
 slow gc-scavenge-graph/LP64                      4  1800
@@ -73,21 +88,18 @@ slow timer-dispatch/LP64                         9  1800
 known_noverdict gc-compaction-overhang/LP64 "out of time after 2 h (Bitwuzla, Boolector); see the README, No verdict"
 known_noverdict gc-metadata-layout/LP64 "out of time after 3 h (Bitwuzla), 2 h (Boolector); see the README, No verdict"
 known_noverdict free-list-selection/LP64 "out of time after 2 h, out of memory at 8-24 GB; see the README, No verdict"
-known_noverdict gc-sweep-chunk-uncounted/LP64 "the mutant gave no verdict within 600 s; not measured longer"
 # gc-sweep-chunk with fill_unmarked_words by contract and Boolector
 # (2026-11-24), and its mutants (README, "Restructured").
 slow gc-sweep-chunk/ILP32                        3  1920
 # LP64: about 75 CPU-minutes, 3.9 GB virtual (measured outside run.sh).
 slow gc-sweep-chunk/LP64                         6  18000
 slow gc-sweep-chunk-uncounted/ILP32              3  1800
+# LP64: the expected violation in 1456 s with Boolector, peak 3.14 GB resident
+# (2026-11-28, measured outside run.sh on a loaded machine; before: no
+# verdict within the fast tier's 600 s).
+slow gc-sweep-chunk-uncounted/LP64               5  5900
 slow gc-sweep-chunk-no-sentinel/ILP32            3  1800
 slow gc-sweep-chunk-no-sentinel/LP64             5  1800
-# The native image layout check (wave 12, ../harness/install_image_checks.cc
-# part 1): ILP32 389 s (measured outside run.sh, 2026-11-25; the LP64 run
-# stayed below 1 GB resident);
-# LP64 no verdict in 1800 s with Boolector.
-slow install-image-layout/ILP32                  3  1800
-
 # 121 s alone, 325-330 s inside a gate run, and no verdict within the fast
 # tier's 600 s when the machine was loaded (gate of e11f847d, 2026-11-26):
 # by the 90 s rule a slow job. Peak 1.5 GB virtual.
@@ -97,4 +109,20 @@ slow gc-current-task/LP64 3 1800
 # peak 0.61 GB resident (1.24 GB virtual); no verdict within the fast tier's
 # 600 s in two gate runs that day (b51967f0, 25a01a7d). ILP32 stays fast.
 slow byte-array-initialization/LP64 3 4400
-known_noverdict install-image-layout/LP64 "no verdict within 1800 s (Boolector, 2026-11-25); ILP32 passes"
+
+# By the tier rule (CPU time alone above 150 s), measured alone (one job at
+# a time, 2026-11-28, other work on the machine at load 23-45): wall s, CPU
+# s, peak resident / virtual GB. The gate of d0ff833cc failed on the first
+# (600.6 s of wall time at load 60-75, under the old wall-clock timeout).
+# The others measured alone stay fast: scheduler-notify/LP64 CPU 148 s and
+# 20 more between 21 and 125 s (gate-hardening/fast-tier/alone.tsv). After
+# the merge of wip/collector-proofs a598374dc (2026-11-29) the rule was
+# applied again to the merged job list: no fast job without a measurement
+# alone has a recorded time above 60 s since 2026-11-26 but four, measured
+# alone at load 11: CPU 53-65 s (old-chunk-expansion/LP64,
+# snapshot-image-layout/ILP32, old-chunk-install/LP64, gc-scavenge-start/LP64).
+slow gc-external-finalizer-raw/ILP32  3 1800   # 169 s, CPU 187 s, 1.45 / 2.16 GB
+slow gc-remembered-card/ILP32         3 1800   # 156 s, CPU 163 s, 0.21 / 0.80 GB
+slow gc-compaction-card-rank/LP64     3 1800   # 181 s, CPU 196 s, 0.22 / 0.81 GB
+slow gc-ec618-split/ILP32             3 1800   # 251 s, CPU 250 s, 0.89 / 1.01 GB
+slow task-transfer/ILP32              3 1800   # 264 s, CPU 196 s, 0.64 / 1.26 GB

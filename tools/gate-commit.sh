@@ -137,6 +137,15 @@ if [ -n "$acxx_work" ] && [ -d "$acxx_work" ]; then
   [ "${RUN_KEEP_MUTANTS:-0}" = 1 ] || rm -rf "$acxx_work/mutants"
   cp "$acxx_work/logs/model-check-fast.tsv" "$LOG_DIR/" 2> /dev/null
 fi
+# The renderer's evidence of this run (verified/gate.sh copies the residual
+# C++ matrix's counts into LOG-DIR): the drift check, the constant checks,
+# the entries, the mutants.
+for ev in "$LOG_DIR/cxx-evidence.txt" "$LOG_DIR/cxx-slow-evidence.txt"; do
+  [ -f "$ev" ] || continue
+  echo "renderer evidence ($ev):"
+  grep -v '^#' "$ev" | sed 's/^/  /'
+done | tee -a "$LOG_DIR/commit.txt"
+[ -f "$LOG_DIR/cxx-evidence.txt" ] || echo "renderer evidence: none in $LOG_DIR (section cxx did not run or did not finish)" | tee -a "$LOG_DIR/commit.txt"
 size() { du -sh "$1" 2> /dev/null | cut -f1; }
 echo "disk left behind: builds $(size "$WT/build") in $WT/build," \
   "matrix work directory $(size "$acxx_work") in $acxx_work, logs $(size "$LOG_DIR") in $LOG_DIR" \

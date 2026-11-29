@@ -81,9 +81,11 @@ PRIMITIVE(launch) {
   } policy_holder(policy);
 
   word size = 0;
-  { MessageEncoder size_encoder(process, null);
-    if (!size_encoder.encode(arguments)) FAIL(WRONG_OBJECT_TYPE);
-    size = size_encoder.size();
+  unsigned externals = 0;
+  { MessageEncoder size_encoder(process);
+    if (!size_encoder.encode(arguments)) return size_encoder.create_error_object(process);
+    size = size_encoder.buffer_size();
+    externals = size_encoder.externals_count();
   }
 
   uint8* buffer = null;
@@ -91,8 +93,8 @@ PRIMITIVE(launch) {
     buffer = unvoid_cast<uint8*>(malloc(size));
     ASSERT(buffer);  // Allocations only fail on devices.
   }
-  MessageEncoder encoder(process, buffer);  // Takes over buffer.
-  encoder.encode(arguments);
+  MessageEncoder encoder(process, buffer, size, externals);  // Takes over buffer.
+  if (!encoder.encode(arguments)) return encoder.create_error_object(process);
 
   InitialMemoryManager initial_memory_manager;
   bool ok = initial_memory_manager.allocate();

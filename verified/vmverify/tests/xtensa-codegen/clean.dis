@@ -1,0 +1,63 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# Clean code for the self-test of ../xtensa_codegen_check.sh: two functions
+# of the classic-ESP32 library at opt s (2026-11-28; a compiler_builtins
+# function and one of toit_spec with SP-relative stores, an SP-relative
+# address and a call), objdump -d --no-show-raw-insn.
+
+Disassembly of section .text._RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_:
+
+00000000 <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_>:
+   0:	entry	a1, 32
+   3:	mov.n	a8, a2
+   5:	l32r	a10, 4 <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_+0x4> (ffffa102 <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_+0xffffa102>)
+   8:	and	a9, a8, a10
+   b:	movi.n	a2, 3
+   d:	l32r	a11, c <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_+0xc> (ffffb132 <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_+0xffffb132>)
+  10:	bltu	a11, a9, 4b <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_+0x4b>
+  13:	and	a10, a3, a10
+  16:	l32r	a11, 14 <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_+0x14> (ffb110a3 <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_+0xffb110a3>)
+  19:	and	a11, a10, a11
+  1c:	l32r	a12, fffc001c <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_+0xfffc001c>
+  1f:	bltu	a12, a11, 4b <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_+0x4b>
+  22:	or	a9, a10, a9
+  25:	l32r	a10, 24 <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_+0x24> (ffffa120 <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_+0xffffa120>)
+  28:	and	a9, a9, a10
+  2b:	beqz	a9, 4d <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_+0x4d>
+  2e:	sext	a9, a3, 15
+  31:	sext	a8, a8, 15
+  34:	and	a10, a9, a8
+  37:	movi.n	a11, -1
+  39:	bge	a11, a10, 43 <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_+0x43>
+  3c:	bge	a8, a9, 46 <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_+0x46>
+  3f:	movi.n	a2, 0
+  41:	retw.n
+  43:	blt	a9, a8, 3f <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_+0x3f>
+  46:	beq	a8, a9, 4d <_RINvNtNtCshE3dMSSpJYv_17compiler_builtins5float3cmp3cmpC3f16EB6_+0x4d>
+  49:	movi.n	a2, 2
+  4b:	retw.n
+  4d:	movi.n	a2, 1
+  4f:	retw.n
+
+Disassembly of section .text._RINvNtCs2F1jYJFBXT6_9toit_spec4xvec17try_with_capacityNtNtNtB4_2v25check5XKindEB4_:
+
+00000000 <_RINvNtCs2F1jYJFBXT6_9toit_spec4xvec17try_with_capacityNtNtNtB4_2v25check5XKindEB4_>:
+   0:	entry	a1, 48
+   3:	mov.n	a12, a3
+   5:	movi.n	a11, 0
+   7:	s32i.n	a11, a1, 12
+   9:	s32i.n	a11, a1, 4
+   b:	movi.n	a13, 4
+   d:	s32i.n	a13, a1, 8
+   f:	addi	a10, a1, 4
+  12:	movi.n	a14, 12
+  14:	l32r	a8, fffc0014 <_RINvNtCs2F1jYJFBXT6_9toit_spec4xvec17try_with_capacityNtNtNtB4_2v25check5XKindEB4_+0xfffc0014>
+  17:	callx8	a8
+  1a:	beqi	a10, -1, 2d <_RINvNtCs2F1jYJFBXT6_9toit_spec4xvec17try_with_capacityNtNtNtB4_2v25check5XKindEB4_+0x2d>
+  1d:	movi.n	a8, -1
+  1f:	s32i.n	a8, a2, 0
+  21:	l32i.n	a11, a1, 8
+  23:	l32i.n	a10, a1, 4
+  25:	l32r	a8, 24 <_RINvNtCs2F1jYJFBXT6_9toit_spec4xvec17try_with_capacityNtNtNtB4_2v25check5XKindEB4_+0x24> (ffff8111 <_RINvNtCs2F1jYJFBXT6_9toit_spec4xvec17try_with_capacityNtNtNtB4_2v25check5XKindEB4_+0xffff8111>)
+  28:	callx8	a8
+  2b:	retw.n

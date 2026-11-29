@@ -16,21 +16,31 @@
 //! TRUSTED: the C ABI (src/verifier_v2.h). The structs must match
 //! `toit_vmverify_input` and `toit_vmverify_result` (checked by
 //! verified/layout_check.cc).
+//!
+//! The verifier gets the program image itself (format note 24): the
+//! address of the `Program` object and the size of its allocation. The
+//! derivation point of the verifier's side is `image`: the bytes after the
+//! allocation header, `[program + IMAGE_HEADER, program + size)`, as one
+//! byte slice that stays mapped and unchanged during the call. Everything
+//! the verifier reads, it reads through that slice
+//! (`toit_spec::v2::image`).
 
 #[cfg(feature = "std")]
 use core::ffi::c_char;
 use core::ffi::c_void;
-use toit_verified_core::ffi::ProgramTables;
-use crate::clock::Clock;
-use crate::from_vm::{self, PrimitiveArities};
+use alloc::vec::Vec;
+use toit_spec::v2::image::{self, IMAGE_HEADER};
+use toit_spec::xvec::{try_copy, try_push, try_with_capacity};
 use crate::verify;
 
 /// `toit_vmverify_input`.
 #[repr(C)]
 pub struct VerifyInput {
-    /// The tables as `toit_v2_run` gets them, with the program's initial
-    /// globals.
-    pub program: *const ProgramTables,
+    /// The `Program` object (the start of the program's allocation) and
+    /// the size of the allocation without assets (`size_no_assets`, the
+    /// size the allocation header records).
+    pub program: *const u8,
+    pub program_size: usize,
     /// The VM's primitive table: per module the number of primitives, and
     /// all arities concatenated.
     pub prim_counts: *const u32,
@@ -102,10 +112,44 @@ fn set_message(r: &mut VerifyResult, text: &str) {
     if let Some(d) = r.message.get_mut(n) { *d = 0; }
 }
 
-unsafe fn arities<'a>(i: &VerifyInput) -> PrimitiveArities<'a> {
+/// The image of the program at `program` with an allocation of `size`
+/// bytes: its address after the allocation header and its bytes. DERIVATION
+/// POINT (format note 24): the bytes are mapped and unchanged while the
+/// slice lives. `None` if the allocation is smaller than its header or
+/// wraps around.
+///
+/// # Safety
+/// `program[0..size)` must be readable and unchanged while the slice lives.
+pub unsafe fn image<'a>(program: *const u8, size: usize) -> Option<(usize, &'a [u8])> {
+    let start = (program as usize).checked_add(IMAGE_HEADER)?;
+    let len = size.checked_sub(IMAGE_HEADER)?;
+    start.checked_add(len)?;
+    Some((start, core::slice::from_raw_parts(start as *const u8, len)))
+}
+
+/// The VM's primitive table as the checker's: the arities of module `m`
+/// are the `counts[m]` entries after those of the modules before it.
+/// `None` if the arities are fewer than the counts say or an allocation
+/// failed (`Some(Err)`: out of memory).
+fn prim_table(counts: &[u32], arities: &[u8]) -> Option<Result<Vec<Vec<u8>>, ()>> {
+    let mut table = match try_with_capacity(counts.len()) { Ok(t) => t, Err(_) => return Some(Err(())) };
+    let mut at = 0usize;
+    for &n in counts {
+        let n = n as usize;
+        let module = at.checked_add(n).and_then(|e| arities.get(at..e))?;
+        match try_copy(module) {
+            Ok(m) => if try_push(&mut table, m).is_err() { return Some(Err(())) },
+            Err(_) => return Some(Err(())),
+        }
+        at += n;
+    }
+    Some(Ok(table))
+}
+
+unsafe fn input_prim_table(i: &VerifyInput) -> Option<Result<Vec<Vec<u8>>, ()>> {
     let counts = if i.prim_module_count == 0 { &[][..] } else { core::slice::from_raw_parts(i.prim_counts, i.prim_module_count) };
     let arities = if i.prim_arities_length == 0 { &[][..] } else { core::slice::from_raw_parts(i.prim_arities, i.prim_arities_length) };
-    PrimitiveArities { counts, arities }
+    prim_table(counts, arities)
 }
 
 /// Verifies the program described by `input`. Returns the result code
@@ -114,8 +158,8 @@ unsafe fn arities<'a>(i: &VerifyInput) -> PrimitiveArities<'a> {
 /// panic aborts (the inference is total: PHASE4-REQUESTS.md R6).
 ///
 /// # Safety
-/// `input` and `result` must be valid; see `from_vm::convert` for the
-/// tables.
+/// `input` and `result` must be valid; the program's allocation must be
+/// readable and unchanged during the call (`image`).
 #[no_mangle]
 pub unsafe extern "C" fn toit_vmverify_verify(input: *const VerifyInput, result: *mut VerifyResult) -> usize {
     let input = &*input;
@@ -138,12 +182,11 @@ pub unsafe extern "C" fn toit_vmverify_verify(input: *const VerifyInput, result:
     let outcome = Some(run(input));
     #[cfg(feature = "std")]
     { r.peak_bytes = crate::counting::peak_since(base); }
-    if let Some((v, objects, convert_ns)) = outcome {
+    if let Some(v) = outcome {
         r.code = v.code;
         r.method = v.method;
         r.offset = v.offset;
-        r.objects = objects;
-        r.convert_ns = convert_ns;
+        r.objects = v.objects;
         r.heap_ns = v.heap_ns;
         r.infer_ns = v.infer_ns;
         r.check_ns = v.check_ns;
@@ -152,32 +195,45 @@ pub unsafe extern "C" fn toit_vmverify_verify(input: *const VerifyInput, result:
     r.code
 }
 
-/// The conversion and the verdict: (verdict, objects, conversion time).
-unsafe fn run(input: &VerifyInput) -> (verify::Verdict, usize, u64) {
-    let t = Clock::start();
-    let converted = from_vm::convert(&*input.program, &arities(input));
-    mem_trace!("converted (roots, globals, literals, primitive table)");
-    let convert_ns = t.ns();
-    match converted {
-        Err(e) if e.oom => (verify::Verdict::out_of_memory(), 0, convert_ns),
-        Err(e) => {
-            let v = verify::Verdict::new(verify::MALFORMED, text!("malformed program memory", "{} ({})", e.what, e.detail));
-            (v, 0, convert_ns)
-        }
-        Ok(mut converted) => {
-            let cert = if input.certificate.is_null() { None } else {
-                Some(core::slice::from_raw_parts(input.certificate, input.certificate_length))
-            };
-            let progress = VmProgress { callback: input.progress, context: input.progress_context };
-            let v = verify::verify(&mut converted, input.trusted != 0, cert, progress);
-            (v, converted.objects.count(), convert_ns)
-        }
+/// The verdict.
+unsafe fn run(input: &VerifyInput) -> verify::Verdict {
+    let Some((start, s)) = image(input.program, input.program_size) else {
+        return verify::Verdict::new(verify::MALFORMED, "malformed program memory: program size".into());
+    };
+    let prim_arity = match input_prim_table(input) {
+        None => return verify::Verdict::new(verify::MALFORMED, "primitive table shorter than its counts".into()),
+        Some(Err(())) => return verify::Verdict::out_of_memory(),
+        Some(Ok(t)) => t,
+    };
+    let cert = if input.certificate.is_null() { None } else {
+        Some(core::slice::from_raw_parts(input.certificate, input.certificate_length))
+    };
+    let progress = VmProgress { callback: input.progress, context: input.progress_context };
+    verify::verify(start, s, input.trusted != 0, prim_arity, cert, progress)
+}
+
+/// Whether the tables of the program at `program` (allocation of `size`
+/// bytes) lie inside its image, aligned (the proven `image::x_layout`),
+/// so that the C++ may read them: 0 if they do; 2 if they do not, but the
+/// bytecodes do (`image::x_bytecodes_in`: the VM may read the format tag
+/// to tell another format from a malformed image); else 1. Replaces the
+/// C++ check `V2Verifier::image_layout_error` (format note 24) on the
+/// install and launch paths.
+///
+/// # Safety
+/// The program's allocation must be readable during the call.
+#[no_mangle]
+pub unsafe extern "C" fn toit_vmverify_layout(program: *const u8, size: usize) -> usize {
+    match image(program, size) {
+        Some((start, s)) if image::x_layout(start, s).is_some() => 0,
+        Some((start, s)) if image::x_bytecodes_in(start, s) => 2,
+        _ => 1,
     }
 }
 
 /// Writes the canonical form (canonical.rs) of the program described by
-/// `input` to the file `path`. Returns 0 on success, 1 if the memory could
-/// not be converted, 2 if the file could not be written. Test support for
+/// `input` to the file `path`. Returns 0 on success, 1 if the image could
+/// not be read, 2 if the file could not be written. Test support for
 /// verified/tools/vmverify_differential.toit. A path ending in `.tables`
 /// gets the raw input instead (tables.rs, for the fuzz driver).
 ///
@@ -195,23 +251,29 @@ pub unsafe extern "C" fn toit_vmverify_canonical(input: *const VerifyInput, path
         // The raw input, for the in-process fuzz driver (tables.rs).
         return if crate::tables::save(input, &path).is_ok() { 0 } else { 2 };
     }
-    match from_vm::convert(&*input.program, &arities(input)) {
-        Err(e) => {
-            eprintln!("cannot convert the program: {} ({})", e.what, e.detail);
-            1
+    let Some((start, s)) = image(input.program, input.program_size) else { return 1 };
+    let Some(Ok(prim_arity)) = input_prim_table(input) else { return 1 };
+    let (t, mut c) = match image::x_read(start, s) {
+        Ok(x) => x,
+        Err(b) => {
+            eprintln!("cannot read the program: {} ({})", verify::reason_text(b.reason), b.detail);
+            return 1;
         }
-        Ok(mut c) => {
-            let heap = match c.collect_heap() {
-                Ok(heap) => heap,
-                Err(e) => {
-                    eprintln!("cannot convert the program: {} ({})", e.what, e.detail);
-                    return 1;
-                }
-            };
-            let text = crate::canonical::canonical(&c.program(), &heap, &c.globals, &c.prim_arity);
-            if std::fs::write(&path, text).is_ok() { 0 } else { 2 }
+    };
+    let mut heap = Vec::new();
+    let mut i = 0;
+    while i < c.queue.len() {
+        match image::x_next(start, s, &t, &mut c, i) {
+            Ok(o) => heap.push(o),
+            Err(b) => {
+                eprintln!("cannot read the program: {} ({})", verify::reason_text(b.reason), b.detail);
+                return 1;
+            }
         }
+        i += 1;
     }
+    let text = crate::canonical::canonical(&t.program(false), &heap, &t.globals, &prim_arity);
+    if std::fs::write(&path, text).is_ok() { 0 } else { 2 }
 }
 
 // The layout check's tables (verified/layout_check.cc) exist on hosts only
@@ -228,6 +290,7 @@ macro_rules! layout_entries {
 layout_entries!(
     b"VMVERIFY_INPUT_SIZE\0" => core::mem::size_of::<VerifyInput>(),
     b"VMVERIFY_INPUT_program\0" => core::mem::offset_of!(VerifyInput, program),
+    b"VMVERIFY_INPUT_program_size\0" => core::mem::offset_of!(VerifyInput, program_size),
     b"VMVERIFY_INPUT_prim_counts\0" => core::mem::offset_of!(VerifyInput, prim_counts),
     b"VMVERIFY_INPUT_prim_module_count\0" => core::mem::offset_of!(VerifyInput, prim_module_count),
     b"VMVERIFY_INPUT_prim_arities\0" => core::mem::offset_of!(VerifyInput, prim_arities),
@@ -258,6 +321,24 @@ layout_entries!(
     b"VMVERIFY_CERTIFICATE\0" => verify::CERTIFICATE,
     b"VMVERIFY_NO_CERTIFICATE\0" => verify::NO_CERTIFICATE,
     b"VMVERIFY_OUT_OF_MEMORY\0" => verify::OUT_OF_MEMORY,
+    b"IMAGE_HEADER\0" => IMAGE_HEADER,
+    b"IMAGE_PROGRAM_SIZE\0" => image::PROGRAM_SIZE,
+    b"IMAGE_GLOBALS_ARRAY\0" => image::P_GLOBALS_ARRAY,
+    b"IMAGE_GLOBALS_LENGTH\0" => image::P_GLOBALS_LENGTH,
+    b"IMAGE_LITERALS_ARRAY\0" => image::P_LITERALS_ARRAY,
+    b"IMAGE_LITERALS_LENGTH\0" => image::P_LITERALS_LENGTH,
+    b"IMAGE_DISPATCH\0" => image::P_DISPATCH,
+    b"IMAGE_CLASS_CHECK_IDS\0" => image::P_CLASS_CHECK_IDS,
+    b"IMAGE_INTERFACE_CHECK_OFFSETS\0" => image::P_INTERFACE_CHECK_OFFSETS,
+    b"IMAGE_CLASS_BITS\0" => image::P_CLASS_BITS,
+    b"IMAGE_BYTECODES\0" => image::P_BYTECODES,
+    b"IMAGE_MAX_HEIGHT\0" => image::P_MAX_HEIGHT,
+    b"IMAGE_INVOKE\0" => image::P_INVOKE,
+    b"IMAGE_ROOTS\0" => image::P_ROOTS,
+    b"IMAGE_BUILTIN\0" => image::P_BUILTIN,
+    b"IMAGE_ENTRY\0" => image::P_ENTRY,
+    b"IMAGE_TABLE_MARKER\0" => image::TABLE_MARKER as usize,
+    b"IMAGE_TABLE_HEADER\0" => image::TABLE_HEADER,
 );
 
 /// The number of layout entries (for verified/layout_check.cc).
@@ -301,9 +382,9 @@ pub extern "C" fn toit_vmverify_generated_arity(module: usize, index: usize) -> 
 /// inference, `v2::encode`) and checks it with the proven checker of
 /// shipped certificates (`v2::cert::verify_shipped`). On success returns 0
 /// and sets `*bytes`/`*length` to the certificate, which the caller frees
-/// with `toit_vmverify_free_certificate`; returns 1 if the memory could not
-/// be converted, 2 if no accepted certificate was found. Host only (the
-/// `infer` feature): the toolchain's producer of shipped certificates
+/// with `toit_vmverify_free_certificate`; returns 1 if the image could not
+/// be read, 2 if no accepted certificate was found. Host only (the `infer`
+/// feature): the toolchain's producer of shipped certificates
 /// (format/18-shipped-certificate.md).
 ///
 /// # Safety
@@ -314,15 +395,15 @@ pub unsafe extern "C" fn toit_vmverify_certify(input: *const VerifyInput, bytes:
     let input = &*input;
     *bytes = core::ptr::null_mut();
     *length = 0;
-    let mut c = match from_vm::convert(&*input.program, &arities(input)) {
+    let Some((start, s)) = image(input.program, input.program_size) else { return 1 };
+    let Some(Ok(prim_arity)) = input_prim_table(input) else { return 1 };
+    let (t, _) = match image::x_read(start, s) {
         Err(_) => return 1,
-        Ok(c) => c,
+        Ok(x) => x,
     };
-    let global_count = c.globals.len() as u64;
-    let prim_arity = c.prim_arity.clone();
-    let (mut p, _) = c.split();
+    let global_count = t.globals.len() as u64;
     let trusted = input.trusted != 0;
-    p.unchecked = trusted;
+    let p = t.program(trusted);
     match toit_spec::v2::encode::certify(&p, global_count, prim_arity.clone(), trusted) {
         Err(_) => 2,
         Ok((cert, _)) => {

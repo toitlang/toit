@@ -73,22 +73,30 @@ class V2Verifier {
                                       const uint8* certificate = null, word certificate_length = 0,
                                       Process* process = null);
 
-  // Null if every table of the program image at [program] of
-  // [program_size] bytes (the List and Table fields of the Program, and
-  // the method table literal) lies inside the image; else the reason.
-  // verify_installed checks it before it reads anything else of the image.
-  static const char* image_layout_error(const Program* program, word program_size);
+  // Whether every table of the program image at [program] of
+  // [program_size] bytes (the List and Table fields of the Program, the
+  // method table literal and its records) lies inside the image after its
+  // allocation header, aligned for its elements: the proven
+  // `toit_spec::v2::image::x_layout` (format note 24; until then the C++
+  // image_layout_error). verify_installed and the launch-time verification
+  // check it before anything else reads the image. False on builds without
+  // the verified core.
+  static bool image_layout_ok(const Program* program, word program_size) {
+    return image_layout(program, program_size) == LAYOUT_OK;
+  }
+  // As image_layout_ok, with the reason: LAYOUT_BYTECODES_ONLY if the
+  // tables are not inside the image but the bytecodes are (the format tag
+  // may be read: an image of another format is refused as such).
+  static const int LAYOUT_OK = 0;
+  static const int LAYOUT_MALFORMED = 1;
+  static const int LAYOUT_BYTECODES_ONLY = 2;
+  static int image_layout(const Program* program, word program_size);
 
   // Null if the builtin class ids are classes with the tags and at least
   // the fields the C++ VM assumes (as the format-1 verifier checks); else
-  // the reason. The verifier checks it on every program it accepts.
+  // the reason. The verifier checks it on every program it accepts. (The
+  // builtin roots are checked by the verifier itself: `image::roots_ok`.)
   static const char* builtin_classes_error(Program* program);
-
-  // Null if the builtin roots have their kinds (as the format-1 verifier
-  // checks); else the reason. The verifier checks it on every program it
-  // accepts, after the conversion checked that the roots are objects of the
-  // image and builtin_classes_error accepted the classes.
-  static const char* builtin_roots_error(Program* program);
 
   // The install-time verdict for the program image at [memory] of
   // [program_size] bytes (written, its header not yet) with its shipped
@@ -139,12 +147,11 @@ class V2Verifier {
 
 extern "C" {
 
-struct toit_v2_program;
-
 // Must match `VerifyInput` in verified/vmverify/src/ffi.rs (checked by
 // verified/layout_check.cc).
 struct toit_vmverify_input {
-  const toit_v2_program* program;   // Globals: the program's initial values.
+  const uint8* program;             // The Program object (its allocation).
+  uword program_size;               // The allocation's size without assets.
   const uint32* prim_counts;        // Per module: the number of primitives.
   uword prim_module_count;
   const uint8* prim_arities;        // All arities, module by module.
@@ -187,6 +194,7 @@ static const uword TOIT_VMVERIFY_OUT_OF_MEMORY = 8;   // An allocation of the ve
 
 #ifdef TOIT_VERIFIED_CORE
 uword toit_vmverify_verify(const toit_vmverify_input* input, toit_vmverify_result* result);
+uword toit_vmverify_layout(const uint8* program, uword program_size);
 uword toit_vmverify_canonical(const toit_vmverify_input* input, const char* path);
 uword toit_vmverify_certify(const toit_vmverify_input* input, uint8** bytes, uword* length);
 void toit_vmverify_free_certificate(uint8* bytes, uword length);

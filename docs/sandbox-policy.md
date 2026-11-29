@@ -163,7 +163,8 @@ exists or not. The message type must be one of `SYSTEM_TRACE` (only to the
 system process), `SYSTEM_RPC_REQUEST`, `SYSTEM_RPC_REPLY`,
 `SYSTEM_RPC_CANCEL`, `SYSTEM_RPC_NOTIFY_RESOURCE`, or a type
 `>= RESERVED-MESSAGE-TYPES_` (64). The encoded size of a message
-(including out-of-line byte arrays and strings) is capped.
+(including out-of-line byte arrays and strings; not the message's header
+and table of blocks, 8 bytes and 8 to 12 bytes per block) is capped.
 
 Grants to the allowed-target set are issued:
 
@@ -946,14 +947,84 @@ the common cases:
 
 Without limits the provider skips the limiter (no bookkeeping per chunk).
 What stays with every policy, "all" included, protects the provider
-itself: 8 connections of all clients together, three chunks of 4 KB per
-connection (one read ahead, one handed out and not yet acknowledged, one
-to write), one TLS handshake at a time, 32 headers and 4 KB of head per
-HTTP message, 4 roots of 8 KB per client session, and the services
-framework's bounds (8 unprocessed requests and 32 open clients per
-sandboxed process). Start the provider with a heap quota
-(`containers.start ... --quotas={"heap": ...}`) to bound its heap as a
-whole.
+itself and the device: the bounds of the provider's profile (below), one
+TLS handshake at a time, 32 headers and 4 KB of head per HTTP message, 4
+roots of 8 KB per client session, and the services framework's bounds (8
+unprocessed requests and 32 open clients per sandboxed process). Start the
+provider with a heap quota (`containers.start ... --quotas={"heap": ...}`)
+to bound its heap as a whole.
+
+**Profiles (the provider's memory budget).** The provider's own bounds
+come from a profile (`Profile` in `services/sandbox_network/core.toit`):
+
+| | normal | small |
+|---|---|---|
+| connections of all clients together | 8 | 2 |
+| chunk size (reads handed to the client) | 4 KB | 1 KB |
+| read buffers per connection | 2 (reads ahead while the client hasn't acknowledged a chunk) | 1 (waits for the acknowledgment; the socket's receive window still buffers) |
+| new connections refused (NETWORK_QUOTA_EXCEEDED) below this much free system memory | 32 KB (the growth mark) | 20 KB (the floor, a chunk buffer and a margin) |
+| network opened before the services are offered | no | yes |
+| network closed after this long without connections | 30 s | 30 s |
+
+A client's writes are at most 4 KB in both (one chunk per connection
+waits to be written). Small is the default when the system has less than
+192 KB free at the provider's start (a classic ESP32 has about 117 KB free
+then, before the WiFi starts; chips with SPIRAM have megabytes): the
+provider can't read the device's total heap, only its free memory
+(`system.process-stats`), and a configuration key would leave the
+common small device with the default that doesn't fit it. The arguments'
+key "profile" ("small" or "normal") overrides the choice, and the keys
+"max-connections", "chunk-size", "read-buffers", "min-free",
+"idle-close-ms", "heap" (a heap quota the provider sets on itself) and
+"open-first" change single values; a container installed in the
+envelope takes them from its asset "provider". The provider prints its
+profile at its start. Why these values, measured on a classic ESP32 (rig
+board 1, opentoit-sandbox-artifacts/net-device-fixes): with the WiFi up,
+the provider, one sandboxed client and a trusted controller, the system
+had 23-28 KB free, so a minimum at the growth mark (32 KB) refused every
+connection. The S client (16 KB bodies, 8 minutes each, the provider
+with a 20 KB minimum) moved 0.9 KB/s with 4 KB chunks and two read buffers
+(normal) against 4 KB/s with 2 KB chunks and one buffer (both while the
+client waited 500 ms after a refused call), then, with the 10 ms backoff,
+11 KB/s with 2 KB chunks and 28 KB/s with 1 KB chunks (the small profile), without a death of the client
+in any of them; before the fixes it moved 36-43 KB/s while it lived and
+died of `OUT_OF_MEMORY` every 2 minutes. The provider's heap is about 10
+KB after a collection, 16 KB reserved (4 pages). The client stays at 2
+pages: with the WiFi up, the provider, the client and a trusted controller
+the system mostly has less than the growth mark (32 KB) free, so the
+client's heap can't grow, and at moments less than the floor, when its
+messages are refused (`QUOTA_EXCEEDED`, which the client libraries repeat).
+Opening the network first made no measurable difference in throughput or
+free memory there (28.1 against 28.7 KB/s); it keeps the WiFi's start
+away from the sandboxes' starts. In 30-minute runs the client didn't die
+(S: 3,072 requests, 28.7 KB/s; H read in chunks: 3,338, 31.3 KB/s); the
+host-list policy refused every other destination; with a second
+sandboxed workload (one soak worker) the memory doesn't suffice: the
+system's relief stopped the network client 8 times and refused most
+restarts, though the first boot no longer aborted in the WiFi's start.
+One WiFi drop while the provider's socket held received data crashed the
+device (`esp_pbuf_free` after the WiFi interface was destroyed, an
+ESP-IDF buffer of the driver that a pbuf still referenced; not fixed: it
+concerns every trusted program holding a socket, see
+opentoit-sandbox-artifacts/net-device-fixes).
+
+**Connections are given back early.** A connection gives its socket, its
+buffers and its place in the limits back as soon as it has ended in both
+directions (the client read the end and the provider wrote the client's
+end of data) or failed, without waiting for the client's close; the
+resource stays (a repeated read still gets the end or the error) until the
+client closes it or its session ends. On the device the close of a
+sandbox short of memory failed (`OUT_OF_MEMORY` in its message processing,
+or `QUOTA_EXCEEDED` from the floor) and the services library only traced
+it: the provider kept the connection, and the leaked connections filled
+its limit until the sandbox died. The client libraries also repeat stream
+calls and closes after `OUT_OF_MEMORY`, `QUOTA_EXCEEDED` and a full queue
+at the provider ("Cannot enqueue more requests"); a close that still
+fails is tried again before the session opens its next stream; a stream
+open carries a token, so that a repeated open (its request or reply was
+lost) gets the stream the first one opened; and the provider closes the
+streams a client never used (it lost their handles) at the client's next
+open after 2 s, or at once when that open would exceed a limit.
 
 A rule is `HOST:PORTS`, `HOST:PORTS/PATH`, optionally `#PIN`: HOST an
 exact name, `*.suffix` or an IPv4 address, PORTS a port or a range, PATH a
@@ -1003,10 +1074,24 @@ client libraries repeat them.
 
 **Data path.** No call of a sandbox waits for the network in one of the
 provider's RPC tasks: tasks of the provider connect, read and write, and
-the calls hand over one chunk (4 KB, half the device's message size quota)
-or say that there is none yet; the client is notified when that changes
-(and polls every 500 ms in case its full mailbox refused the
-notification). One hop per call (sandbox to provider): the sockets are
+the calls hand over one chunk (at most 4 KB, half the device's message
+size quota; 1 KB in the small profile) or say that there is none yet; the
+client is notified when that changes (and polls every 500 ms in case its
+full mailbox refused the notification). The provider reads into a buffer
+of the chunk size and refills it after the client's acknowledgment (it
+used to append the socket's reads, 496 bytes each on an ESP32, by
+concatenation: a 4 KB chunk cost about 18 KB of garbage).
+
+**Bodies of variant H.** `response.body.read` streams the body a chunk at
+a time. `read-all` is bounded by the client's read-all limit (8 KB by
+default, `sandbox-http.open --read-all-limit=...`): a response that
+announces a larger body (Content-Length) throws `BODY_TOO_LARGE` before
+anything is read (the body can still be read in chunks), a body of
+unknown length throws when it exceeds the limit (and the response is
+closed); an announced body is read into one array of its size. On the
+device a sandbox couldn't hold a 16 KB body read whole (`read-all` kept
+the chunks and a copy, 32 KB, while the sandbox's heap couldn't grow past
+two pages): no request completed in 10 minutes. One hop per call (sandbox to provider): the sockets are
 primitives in the provider's process (on the host; on the ESP32 the WiFi
 service proxies only addresses and DNS, so a name resolution is one more
 call from the provider to the system process). The policy lookup is one
@@ -1022,8 +1107,16 @@ uncaught exception): the services framework watches the client process
 across processes. When the provider ends (crash, restart), the sandbox's
 calls fail (`NO_SUCH_PROCESS`) and it opens a new session (the client
 libraries try again while discovery still returns the ended provider);
-its roots must be registered again; the limiter state starts over. A
-sandbox can't register a look-alike provider: providing services is a
+its roots must be registered again; the limiter state starts over. The
+provider opens the network (`net.open`) for its first connection (or, in
+the small profile, before it offers its services, so that the WiFi comes
+up before the sandboxes that wait for the provider use memory), opens it
+again when it was closed (the WiFi was lost: the network service closes
+its clients), and closes it after 30 s without connections, so that the
+WiFi can power down when nothing else uses it. It used to keep its first
+network client forever: after `[wifi] closing` on the device every
+request failed with `CONNECT_FAILED` for minutes. A sandbox can't
+register a look-alike provider: providing services is a
 privilege, and granted sandbox providers are never discovered by
 sandboxes. A trusted container could register one; trusted containers are
 trusted.
@@ -1053,7 +1146,20 @@ pins), the http package over variant S, HTTP requests with bodies of known
 and unknown length, refused paths and headers, the response size limit
 and the timeout, lost replies, the provider missing, starting late and
 restarting mid-stream, a look-alike provider, and a flooding sandbox next
-to a trusted client of the trusted network service.
+to a trusted client of the trusted network service; connections given
+back without a close and repeated opens (socket-release), the read-all
+limit (http-read-all), the network lost under the provider and closed
+when idle (provider-reopen, with a network that is closed under the
+provider), and the profiles and the free-memory minimum (provider-profile,
+with a fake free-memory figure). `tests/sandbox/net/measure/soak.toit`
+runs the device test's client loop on the host with the device's memory
+levels (a 32-bit build with 4 KB pages, `TOIT_HOST_SMALL_PAGES`, the floor
+on a simulated system heap): there the leak reproduced (the provider's
+connections climbed to its limit of 8 and every request failed with
+`NETWORK_QUOTA_EXCEEDED`), and after the fixes 10,000 requests ran without
+a leak or a death of the client (a client that can grow to 3 pages: about
+7 % of the requests fail with `OUT_OF_MEMORY` and are counted, the
+provider never holds more than one connection; to 4 pages: 1 % or none).
 
 Open: policies per container (the provider's lookup is the seam), UDP
 and listening sockets as separate grants, connection reuse for variant H,

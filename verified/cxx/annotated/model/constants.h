@@ -217,6 +217,7 @@
 
 // The encoders' limits and formats (src/messaging.h, messaging.cc).
 #define MESSAGING_ENCODING_MAX_SIZE 0x3fffffff
+#define MESSAGING_HEADER_SIZE 8
 #define MESSAGING_ENCODING_MAX_EXTERNALS 8
 #define MESSAGING_ENCODING_MAX_INLINED_SIZE 128
 #define MESSAGING_DECODING_MAX_NESTING 64
@@ -271,9 +272,13 @@
 #define FULL_GC 1
 #define COMPACTING_GC 2
 
-// Linux host page size on both verified ABIs.
+// Linux host page size on both verified ABIs (the devices have 4 KB pages:
+// device-constants.txt, run.sh `device_entries`).
 #define TOIT_PAGE_SIZE_LOG2 15
 #define TOIT_PAGE_SIZE 32768
+// TOIT_PAGE_SIZE_LOG2 as a VeriFast nat, for ghost code (a wrong value fails
+// the proofs that use it: they relate it to the shift by TOIT_PAGE_SIZE_LOG2).
+#define TOIT_PAGE_SIZE_LOG2_NAT N15
 #define MINIMUM_POST_GC_SPACE ((uword)(TOIT_PAGE_SIZE / 2))
 #define ObjectHeap_ALLOCATION_SUCCESS 0
 #define ObjectHeap_ALLOCATION_HIT_LIMIT 1

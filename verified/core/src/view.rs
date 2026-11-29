@@ -189,6 +189,24 @@ impl<T> Table<T> {
 }
 
 impl<T: Copy> Table<T> {
+    /// TRUSTED (derivation point of the program's tables, format note 24):
+    /// the elements of the slice `s`, a part of the program image (the
+    /// loader makes it with `image::cast_*` from the image's byte slice),
+    /// immutable while the view lives and covered by no other view (no
+    /// two tables of the image overlap, nor a table and a program-heap
+    /// object: `image::regions_ok`, part of the verdict of an untrusted
+    /// image; the method-table literal is no object of the heap model,
+    /// format note 24): the permissions of its elements, whose
+    /// values are the slice's. Replaces `Table::from_raw` for the program's
+    /// tables (the policy tables keep it).
+    #[verifier::external_body]
+    pub fn from_slice(s: &[T]) -> (r: Table<T>)
+        ensures r@ == s@,
+    {
+        let ptr = s.as_ptr() as *mut T;
+        Table { ptr, pre: ptr.wrapping_sub(PRE), len: s.len(), perms: Tracked::assume_new() }
+    }
+
     pub closed spec fn view(&self) -> Seq<T> {
         values(self.perms@, self.len as int)
     }
@@ -228,6 +246,19 @@ impl Table<u8> {
     /// 2-byte aligned.
     pub closed spec fn even(&self) -> bool {
         self.ptr@.addr % 2 == 0
+    }
+
+    /// `Table::from_slice` of bytes at an even address (the bytecodes:
+    /// their u16 header fields are read with aligned loads); `None` if the
+    /// slice's address is odd. TRUSTED as `from_slice`; the parity is the
+    /// address the body tests.
+    #[verifier::external_body]
+    pub fn from_slice_even(s: &[u8]) -> (r: Option<Table<u8>>)
+        ensures r matches Some(t) ==> t@ == s@ && t.even(),
+    {
+        if (s.as_ptr() as usize) & 1 != 0 { return None; }
+        let ptr = s.as_ptr() as *mut u8;
+        Some(Table { ptr, pre: ptr.wrapping_sub(PRE), len: s.len(), perms: Tracked::assume_new() })
     }
 
     /// The little-endian u16 at the even index `i` of a table at an even

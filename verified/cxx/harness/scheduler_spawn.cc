@@ -45,7 +45,7 @@ Process* toit::construct_process(Program* p, ProcessGroup* g, SystemMessage* msg
   CXXV_ASSERT(held && attempts == 2 && failure != 1 && failure != 2 && !registered &&
               p == &image && g == owner && m == &memory && msg == &termination,
               "construct the child only after acquiring both notifications");
-  CXXV_ASSERT(active_encoder->buffer_ == &argument && child.spawn_arguments() == nullptr,
+  CXXV_ASSERT(active_encoder->message_ == &argument && child.spawn_arguments() == nullptr,
               "the sender retains the argument buffer until construction succeeds");
   if (failure == 3) return nullptr;
   owner->add(&child);
@@ -70,12 +70,12 @@ void toit::destroy_child(Process* p) {
               "tear down an unannounced child once, outside the lock");
   CXXV_ASSERT(owner->processes_.first() != &child && owner->pending_teardowns_ == 1,
               "detach the child from its group before destroying it");
-  CXXV_ASSERT(active_encoder->buffer_ == &argument && child.spawn_arguments() == nullptr,
+  CXXV_ASSERT(active_encoder->message_ == &argument && child.spawn_arguments() == nullptr,
               "an unannounced child never received the arguments");
   child_destroyed = true;
 }
 message_err_t Scheduler::send_system_message(Locker&, SystemMessage* msg) {
-  CXXV_ASSERT(held && registered && active_encoder->buffer_ == &argument && child.spawn_arguments() == nullptr && !sent &&
+  CXXV_ASSERT(held && registered && active_encoder->message_ == &argument && child.spawn_arguments() == nullptr && !sent &&
               msg == &spawned && msg->pid() == child.id(),
               "announce the registered child with its assigned pid before handing it the arguments");
   sent = true;
@@ -106,7 +106,9 @@ int main() {
   unsigned copies = nondet_uint(), witness = nondet_uint();
   CXXV_ASSUME(copies <= MESSAGING_ENCODING_MAX_EXTERNALS - static_cast<unsigned>(transfer));
   CXXV_ASSUME(witness < MESSAGING_ENCODING_MAX_EXTERNALS);
-  active_encoder = new MessageEncoder(&sender, &argument);
+  // The write pass over the one-byte buffer (the message, owned): the
+  // ownership is what this check follows, not the encoding.
+  active_encoder = new MessageEncoder(&sender, &argument, 1, 0);
   CXXV_ASSUME(active_encoder != nullptr);
   MessageEncoder& encoder = *active_encoder;
   encoder.transferred_count_ = transfer;
@@ -133,7 +135,7 @@ int main() {
               child_destroyed == (constructed && !accepted) && owner->pending_teardowns_ == 0 &&
               owner->processes_.first() == (ok ? &child : has_peer ? &peer : nullptr) &&
               pid == expected_pid, "failed admission or announcement leaves no child and transfers no arguments");
-  CXXV_ASSERT(encoder.buffer_ == (ok ? nullptr : &argument) && child.spawn_arguments() == (ok ? &argument : nullptr) &&
+  CXXV_ASSERT(encoder.message_ == (ok ? nullptr : &argument) && child.spawn_arguments() == (ok ? &argument : nullptr) &&
               child.main_arguments() == &copy, "move the buffer into only the started child's spawn slot");
   CXXV_ASSERT(encoder.copied_[witness] == (ok && witness < copies ? nullptr : &copy),
               "disarm each owned copy only on publication");

@@ -150,10 +150,11 @@ _ZN4toit6String5BytesC2EPKS0_                                            #    35
 _ZN4toit8OldSpace17complete_scavengeEPNS_15ScavengeVisitorE              #   117 B  toit::OldSpace::complete_scavenge(toit::ScavengeVisitor*)
 _ZN4toitL19primitive_int_parseEPNS_7ProcessEPPNS_6ObjectE                #   235 B  toit::primitive_int_parse(toit::Process*,_toit::Object**)
 _ZN4toit10ObjectHeap36process_registered_finalizers_helperEP10LinkedFifoINS_13FinalizerNodeELi1EEPNS_12RootCallbackEPNS_14LivenessOracleEb #    65 B  toit::ObjectHeap::process_registered_finalizers_helper(Linke
-_ZN4toit14MessageEncoderC2EPNS_7ProcessEPh                               #    18 B  toit::MessageEncoder::MessageEncoder(toit::Process*,_unsigne
+_ZN4toit14MessageEncoderC2EPNS_7ProcessE                                 #    27 B  toit::MessageEncoder::MessageEncoder(toit::Process*) (the message format, 2026-11-28: was (Process*, uint8*))
 _ZN4toit9Primitive14allocate_arrayEiPNS_6ObjectEPNS_7ProcessE            #    47 B  toit::Primitive::allocate_array(int,_toit::Object*,_toit::Pr
 _ZN4toit14MessageEncoder10encode_anyEPNS_6ObjectE                        #   427 B  toit::MessageEncoder::encode_any(toit::Object*)
 _ZN4toit14MessageEncoder12write_uint32Em                                 #    32 B  toit::MessageEncoder::write_uint32(unsigned_long)
+_ZN4toit14MessageEncoder11write_bytesEPKvi                               #    38 B  toit::MessageEncoder::write_bytes(void_const*,_int) (the writers' checked copy, 2026-11-28)
 _ZN4toit2OS29toit_heap_caps_flags_for_heapEv                             #    22 B  toit::OS::toit_heap_caps_flags_for_heap()
 strtod                                                                   #    27 B  strtod
 _ZN4toit9Scheduler25compute_ready_queue_indexEh                          #    38 B  toit::Scheduler::compute_ready_queue_index(unsigned_char)
@@ -181,9 +182,10 @@ f2:_ZN4toit10ObjectHeap23process_finalizer_queueEPNS_12RootCallbackEPNS_14Livene
 f2:_ZN4toit8OldSpace26start_tracking_allocationsEv                       #    19 B  toit::OldSpace::start_tracking_allocations()
 f2:_ZN4toit2OS18use_virtual_memoryEPvj                                   #     7 B  toit::OS::use_virtual_memory(void*,_unsigned_int)
 f2:_ZN4toit9SemiSpace20has_active_finalizerEPNS_10HeapObjectE            #    25 B  toit::SemiSpace::has_active_finalizer(toit::HeapObject*)
-f2:_ZN4toit14MessageEncoderC2EPNS_7ProcessEPhNS_13MessageFormatEb        #    49 B  toit::MessageEncoder::MessageEncoder(toit::Process*,_unsigne
+f2:_ZN4toit14MessageEncoderC2EPNS_7ProcessEPhijNS_13MessageFormatEb      #    98 B  toit::MessageEncoder::MessageEncoder(toit::Process*,_unsigned_char*,_int,_unsigned_int,_toit::MessageFormat,_bool) (2026-11-28: the size and the table)
 f2:_ZN4toit17ToitFinalizerNode8roots_doEPNS_12RootCallbackE              #    26 B  toit::ToitFinalizerNode::roots_do(toit::RootCallback*)
-f2:_ZN4toit14MessageDecoderC2EPNS_7ProcessEPKhiNS_13MessageFormatE       #    29 B  toit::MessageDecoder::MessageDecoder(toit::Process*,_unsigne
+f2:_ZN4toit14MessageDecoderC2EPNS_7ProcessEPKh                           #    46 B  toit::MessageDecoder::MessageDecoder(toit::Process*,_unsigned_char_const*) (2026-11-28: the IPC decoder reads the header)
+f2:_ZN4toit14MessageDecoder11read_headerEPKh                            #    57 B  toit::MessageDecoder::read_header(unsigned_char_const*)
 f2:_ZN4toit2OS4waitEPNS_17ConditionVariableE                             #   165 B  toit::OS::wait(toit::ConditionVariable*)
 f2:toit_v2_try_allocate_byte_array                                       #    26 B  toit_v2_try_allocate_byte_array
 f2:_ZN4toit5Space8includesEj                                             #    34 B  toit::Space::includes(unsigned_int)
@@ -266,6 +268,15 @@ f1:_ZN4toit9Scheduler11policy_kindEi                                     #    44
 f1:_ZN4toitL24primitive_byte_array_newEPNS_7ProcessEPPNS_6ObjectE        #    89 B  toit::primitive_byte_array_new(toit::Process*,_toit::Object*
 f1:_ZN4toitL14primitive_blitEPNS_7ProcessEPPNS_6ObjectE                  #   685 B  toit::primitive_blit(toit::Process*,_toit::Object**)
 f1:_ZN4toitL19primitive_string_atEPNS_7ProcessEPPNS_6ObjectE             #   163 B  toit::primitive_string_at(toit::Process*,_toit::Object**)
+# The loader of the verified core (format note 24, branch loader/proved):
+# toit_v2_run (in IRAM) reads the program's layout from its image at every
+# process entry with the verifier's reader and builds the program's tables
+# from it. Not measured for placement yet; listed so that it does not move
+# with unrelated code.
+f2:*18toit_verified_core6loader*
+f2:*9toit_spec2v25image8x_layout*
+f2:*9toit_spec2v25image6x_list*
+f2:*9toit_spec2v25image12x_ba_content*
 
 # Group B, format 2: the install-time verifier. (2026-11-26: the two-pass
 # checker's functions are gone; the single-pass checker's, v2::walk, come

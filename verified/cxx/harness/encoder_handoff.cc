@@ -17,7 +17,9 @@ static void observe_finalizer_clear(ByteArray*);
 using namespace toit;
 extern Process sender;
 static const unsigned limit = MESSAGING_ENCODING_MAX_EXTERNALS;
-static uint8 buffer[1], copies[limit], external[limit];
+// The message: a header and one byte of encoding (no table: the ownership,
+// not the encoding, is checked here).
+static uint8 buffer[MESSAGING_HEADER_SIZE + 1], copies[limit], external[limit];
 static unsigned copy_count, transfers, releases, buffer_releases, refunds, cleared;
 static ByteArray identities[limit];
 
@@ -58,10 +60,12 @@ int main() {
   SystemMessage* message = nullptr;
   int type = nondet_int(), gid = nondet_int(), pid = nondet_int();
   {
-    auto* owner = new MessageEncoder(&sender, buffer);
+    auto* owner = new MessageEncoder(&sender, buffer, sizeof(buffer), 0);
     CXXV_ASSUME(owner != nullptr);
     MessageEncoder& encoder = *owner;
-    CXXV_ASSERT(encoder.buffer_ == buffer && encoder.take_ownership_of_buffer_, "IPC encoder owns its supplied buffer");
+    CXXV_ASSERT(encoder.message_ == buffer && encoder.take_ownership_of_buffer_ &&
+                encoder.buffer_ == buffer + MESSAGING_HEADER_SIZE && encoder.capacity_ == 1,
+                "IPC encoder owns its supplied buffer and writes after the header");
     encoder.transferred_count_ = transfers;
     encoder.copied_count_ = copy_count;
     for (unsigned i = 0; i < limit; ++i) {
@@ -73,7 +77,8 @@ int main() {
       CXXV_ASSUME(message != nullptr);
       CXXV_ASSERT(message->data() == buffer && message->type() == type && message->gid() == gid && message->pid() == pid,
                   "publish the original encoder buffer and envelope metadata");
-      CXXV_ASSERT(encoder.buffer_ == nullptr && (witness >= copy_count || encoder.copied_[witness] == nullptr),
+      CXXV_ASSERT(encoder.message_ == nullptr && encoder.buffer_ == nullptr && encoder.capacity_ == 0 &&
+                  (witness >= copy_count || encoder.copied_[witness] == nullptr),
                   "disarm buffer and copied-block ownership before the encoder leaves scope");
     }
     owner->MessageEncoder::~MessageEncoder();
