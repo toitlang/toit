@@ -592,6 +592,11 @@ bool Scheduler::kill(const Program* program) {
 
 void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
   HW_PERF_SCOPE(HWP_GC);
+  // A message refused at the sandbox heap floor: this collection collects
+  // every process, so that the garbage of the others (an idle process
+  // doesn't collect its heap) comes back (Process::take_floor_refusal, at
+  // most one a second).
+  if (!try_hard && Process::take_floor_refusal()) try_hard = true;
   bool doing_idle_process_gc = try_hard || malloc_failed || (process && process->system_refused_memory());
   bool doing_cross_process_gc = false;
   // Avoid getting time if we don't need it.  Best-case scavenges

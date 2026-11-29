@@ -344,6 +344,24 @@ class Process : public ProcessListFromProcessGroup::Element,
   // took its initial memory even at the floor.
   static SandboxStart sandbox_start_check(const uint8* program_id, bool report_short_of_memory);
 
+  // The minimum time between two collections of every process asked for by
+  // refusals at the floor (take_floor_refusal).
+  static const int64 FLOOR_COLLECTION_INTERVAL_US = 1000000;
+
+  // Whether a message was refused at the sandbox heap floor
+  // (message_floor_allows_locked) since the last collection of every process
+  // this asked for, and that collection is at least
+  // FLOOR_COLLECTION_INTERVAL_US ago. If so, clears the refusal and returns
+  // true: the caller (Scheduler::gc) collects every process, try hard, so
+  // that the processes give their free heap pages back. A refused send
+  // allocates nothing, and below the floor a sandbox's own collections are
+  // of its own heap only (it needs no new pages): before, the memory other
+  // processes held as garbage kept the system heap below the floor, and the
+  // sandbox's messages refused, until one of them happened to collect (in a
+  // device soak two workers made no progress for two minutes, the idle
+  // trusted controller holding two pages of garbage).
+  static bool take_floor_refusal();
+
   // Whether an external allocation of [size] bytes leaves the sandbox heap
   // floor and the growth headroom free (see [sandbox_heap_room]).
   bool sandbox_floor_allows(word size) {

@@ -43,6 +43,12 @@ static std::atomic<word> simulated_sandbox_bytes(0);
 // Guarded by the process mutex (OS::process_mutex).
 static SandboxRestartDamper sandbox_restart_damper;
 
+// A message refused at the sandbox heap floor that hasn't yet led to a
+// collection of every process, and the time of the last such collection
+// (Process::take_floor_refusal).
+static std::atomic<bool> floor_refused(false);
+static std::atomic<int64> floor_collection_us(0);
+
 const char* Process::StateName[] = {
   "IDLE",
   "SCHEDULED",
@@ -535,11 +541,25 @@ bool Process::message_floor_allows_locked(SystemMessage* system, word size) {
   if (!system->is_restricted() && mailbox_count_ == 0) return true;
 #ifdef TOIT_FREERTOS
   // The message is allocated: what is free is what is left.
-  return system_free_bytes() >= floor;
+  bool allowed = system_free_bytes() >= floor;
 #else
   word free = system_free_bytes();
-  return free >= floor && free - floor >= size;
+  bool allowed = free >= floor && free - floor >= size;
 #endif
+  // The next collection collects every process (take_floor_refusal).
+  if (!allowed) floor_refused.store(true, std::memory_order_relaxed);
+  return allowed;
+}
+
+bool Process::take_floor_refusal() {
+  if (!floor_refused.load(std::memory_order_relaxed)) return false;
+  int64 now = OS::get_monotonic_time();
+  int64 last = floor_collection_us.load(std::memory_order_relaxed);
+  if (last != 0 && now - last < FLOOR_COLLECTION_INTERVAL_US) return false;
+  // One caller wins; the others collect as they would have.
+  if (!floor_collection_us.compare_exchange_strong(last, now, std::memory_order_relaxed)) return false;
+  floor_refused.store(false, std::memory_order_relaxed);
+  return true;
 }
 
 void Process::charge_simulated_message_locked(SystemMessage* system, word size) {

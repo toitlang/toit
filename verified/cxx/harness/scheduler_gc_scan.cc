@@ -128,7 +128,13 @@ int main() {
   new (&scheduler.threads_) SchedulerThreadList();
   scheduler.groups_.append(&group);
   group.processes_.prepend(&target);
-  hard = nondet_bool();
+  // A collection asked for without trying hard tries hard if a message was
+  // refused at the sandbox heap floor (Process::take_floor_refusal; the
+  // first such collection: no earlier one to wait for).
+  bool requested_hard = nondet_bool();
+  bool refused = nondet_bool();
+  floor_refused.store(refused);
+  hard = requested_hard || refused;
   other_owner = nondet_bool();
   waiter = nondet_bool();
   has_worker = waiter && !other_owner && nondet_bool();
@@ -152,7 +158,10 @@ int main() {
   target.program_ = &program;
   target.set_idle_since_gc(false);
   target.set_state(!waiter ? (initially_scheduled ? Process::SCHEDULED : Process::IDLE) : other_owner ? Process::SUSPENDED_AWAITING_GC : Process::RUNNING);
-  scheduler.gc(nullptr, true, hard);
+  scheduler.gc(nullptr, true, requested_hard);
+  bool taken = refused && !requested_hard;
+  CXXV_ASSERT(floor_refused.load() == (refused && !taken) && floor_collection_us.load() == (taken ? 1000 : 0),
+              "a collection asked for without trying hard takes a refusal at the floor and notes its time");
   bool owned = hard && !other_owner;
   CXXV_ASSERT(!held && released == owned && scheduler.gc_cross_processes_ == other_owner,
               "a collector leaves another collector's barrier intact");

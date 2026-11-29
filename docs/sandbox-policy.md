@@ -392,13 +392,27 @@ In detail:
   allocations, the tag of message buffers) appeared and stayed just before
   the trusted controller ran out of memory, most likely its replies queued
   at a worker that kept a message it could not handle while it kept
-  calling. Test: tests/sandbox/reply-to-full-sandbox-test.toit. A refused
-  send triggers no collection: a sandbox's own heap is collected when it
-  needs room, and below the growth mark only memory the sandbox doesn't
-  hold (messages, the trusted side, a WiFi transient) keeps the system heap
-  under the floor. On the device (one worker, 2 h), the worker's sends
-  were refused only in one burst while WiFi came up (325 of 522,862);
-  shorter runs saw 0 to 5,829 at the first connect.
+  calling. Test: tests/sandbox/reply-to-full-sandbox-test.toit. Below the
+  growth mark only memory the sandboxes don't hold (messages, the trusted
+  side, a WiFi transient) keeps the system heap under the floor, and part
+  of it can be garbage in the heap of a process that is idle and so never
+  collects it. A refused message therefore makes the next collection, of
+  any process, a collection of every process, trying hard (their free heap
+  pages go back), at most one a second (`Process::take_floor_refusal`,
+  `Scheduler::gc`). Before, a refused send triggered no collection, and a
+  sandbox's own collections collected only its own heap (it needed no new
+  pages): in a two-worker device soak (floor-stall round,
+  opentoit-sandbox-artifacts/floor-stall/README.md) both workers made no
+  progress for two minutes after a WiFi round, with 15,320 bytes free, 1 KB
+  under the floor: they kept calling, and each of about 26,000 calls per
+  worker was refused within microseconds, while the idle trusted
+  controller held 28 KB of heap of which about 9 KB were garbage; the stall
+  ended when the controller woke for its next install and collected (its
+  heap shrank to 16 KB). Test: tests/sandbox/floor-collection-test.toit (an
+  idle sandbox holds the garbage there: the host's simulated system heap
+  holds only sandboxed heaps). On the device (one worker, 2 h), the
+  worker's sends were refused only in one burst while WiFi came up (325 of
+  522,862); shorter runs saw 0 to 5,829 at the first connect.
 
 Still not covered: a sandbox's resources (bounded by the quotas above and
 the resource-group limit).
