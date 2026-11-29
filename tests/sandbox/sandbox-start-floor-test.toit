@@ -26,6 +26,16 @@ The levels of the free system heap (docs/sandbox-policy.md, "Quotas"):
 - A sandboxed run that ran out of memory makes the next sandboxed start of
   its program wait 1 s after the failure, the next one 2 s.
 - Without the floor nothing changes: every start is admitted.
+
+Nothing here depends on how fast the machine is. The holders spin (they
+  don't take messages) until the driver stops them, and the one that drops
+  what it held says so with a message. The delays are checked against the
+  times the driver measured around each run: a refusal must come before
+  the delay has passed since the end of the failed run, an admission after
+  it has passed since its start (the failure was in between); a slow
+  machine can only make a check vacuous, not fail it. Before, the holders
+  spun for 5 s, the driver gave the holder 200 ms to drop its memory, and
+  the delays were checked 1.1 s and 2.2 s after the failure.
 */
 
 import expect show *
@@ -63,7 +73,17 @@ class ReadyProvider extends ServiceProvider implements ServiceHandler:
     channel.send arguments
     return null
 
-SPIN-MS ::= 5_000
+// The message of a holder that dropped what it held.
+DROPPED-TYPE ::= 102
+
+class DroppedHandler implements SystemMessageHandler_:
+  dropped/monitor.Latch ::= monitor.Latch
+  on-message type gid pid message -> none:
+    if not dropped.has-value: dropped.set true
+
+// The bounds of the last run of the "die" role (Time.monotonic-us).
+die-start_/int := 0
+die-end_/int := 0
 
 main args:
   if args is Map:
@@ -76,6 +96,8 @@ main args:
   floor := args.size > 0
   provider := ReadyProvider
   provider.install
+  dropped-handler := DroppedHandler
+  set-system-message-handler_ DROPPED-TYPE dropped-handler
 
   if not floor:
     // Without the floor every start is admitted.
@@ -96,30 +118,25 @@ main args:
   // Messages queued at the holder go below the growth mark (it spins and
   // doesn't take them).
   print "filled: \$(fill ready[1])"
-  provider.channel.receive  // Done spinning.
   stop holder ready[1]
-  print "small after: \$(start "small" --untrusted)"
+  print "small after: \$(start-when-released)"
 
   // A sandbox grew and dropped it: the start collects its garbage first.
   garbage := start-holder "garbage"
   ready = provider.channel.receive
-  sleep --ms=200  // It drops what it held.
+  with-timeout --ms=30_000: dropped-handler.dropped.get
   print "garbage ready: \$(ready[0] > 150 and ready[0] <= 300)"
   print "small after collecting: \$(start "small" --untrusted)"
-  provider.channel.receive
   stop garbage ready[1]
+  start-when-released
 
-  // A sandboxed run that runs out of memory: the next start waits 1 s.
-  print "die 1: \$(start "die" --untrusted)"
-  print "die 1 again: \$(start "die" --untrusted)"
-  sleep --ms=1_100
-  print "die 2: \$(start "die" --untrusted)"
-  // The second failing run in a row: the program waits 2 s.
-  print "small after die 2: \$(start "small" --untrusted)"
-  sleep --ms=1_100
-  print "small 1.1 s after die 2: \$(start "small" --untrusted)"
-  sleep --ms=1_100
-  print "small 2.2 s after die 2: \$(start "small" --untrusted)"
+  // A sandboxed run that runs out of memory: the next start of the program
+  // (every role is this program) waits 1 s, after the second failing run in
+  // a row 2 s. The probes run the "small" role, which doesn't fail.
+  print "die 1: \$(run-die)"
+  print "die 1 delay: \$(check-delay 1_000)"
+  print "die 2: \$(run-die)"
+  print "die 2 delay: \$(check-delay 2_000)"
   provider.uninstall
 
 /** Starts the role and returns its exit code, or the error of the start. */
@@ -132,6 +149,43 @@ start role/string --untrusted/bool -> any:
     return container.wait
   return exception
 
+/** Runs the "die" role, noting when the run started and ended. */
+run-die -> any:
+  die-start_ = Time.monotonic-us
+  result := start "die" --untrusted
+  die-end_ = Time.monotonic-us
+  return result
+
+/**
+Probes with sandboxed starts of the "small" role, from right after the last
+  "die" run, until one is admitted. Each outcome must agree with a delay of
+  \$delay-ms after the failure of that run, which was between its start and
+  its end: a refusal must come before the delay has passed since the end,
+  an admission after it has passed since the start. Returns "ok" or what
+  disagreed.
+*/
+check-delay delay-ms/int -> string:
+  delay-us := delay-ms * 1_000
+  deadline := Time.monotonic-us + 30_000_000
+  refusals := 0
+  while Time.monotonic-us < deadline:
+    probe-start := Time.monotonic-us
+    result := start "small" --untrusted
+    probe-end := Time.monotonic-us
+    if result == 0:
+      if probe-end - die-start_ < delay-us:
+        return "admitted \$((probe-end - die-start_) / 1_000) ms after the start of the run"
+      // In a normal run, the first probe comes right after the run and is
+      // refused.
+      print "[admitted after \$refusals refusals, \$((probe-end - die-end_) / 1_000) ms after the run]"
+      return "ok"
+    if result != "QUOTA_EXCEEDED": return "unexpected \$result"
+    if probe-start - die-end_ >= delay-us:
+      return "refused \$((probe-start - die-end_) / 1_000) ms after the end of the run"
+    refusals++
+    sleep --ms=100
+  return "never admitted"
+
 /**
 Stops the [container] and waits until its process [pid] is gone (the
   container's stop doesn't wait for that).
@@ -141,11 +195,27 @@ stop container/containers.Container pid/int -> none:
   container.wait
   while system.process-stats container.gid pid: sleep --ms=10
 
+/**
+Starts the "small" role until the memory of a stopped sandbox is released,
+  and returns the result of the last start.
+A stopped container's process is gone from the process table before its
+  memory is released (Scheduler::terminate_process), and nothing tells the
+  driver when that is done. A start refused for lack of memory is tried
+  again for at most 30 s.
+*/
+start-when-released -> any:
+  deadline := Time.monotonic-us + 30_000_000
+  while true:
+    result := start "small" --untrusted
+    if result != "QUOTA_EXCEEDED" or Time.monotonic-us > deadline: return result
+    sleep --ms=20
+
 start-holder role/string -> containers.Container:
+  // The run time limit only ends a holder that the driver doesn't stop.
   return containers.start containers.current {"role": role}
       --untrusted
       --services=[ReadyService.SELECTOR.uuid]
-      --quotas={"heap": 2_000_000, "run-time-ms": 10_000}
+      --quotas={"heap": 2_000_000, "run-time-ms": 60_000}
 
 /** Queues five 10 KB messages at the process [pid]; returns how many it took. */
 fill pid/int -> int:
@@ -157,30 +227,26 @@ fill pid/int -> int:
 /**
 Grows the heap in 1 KB byte arrays until it can't, tells the driver how
   many it kept (it drops 80, so that it can call and take the messages)
-  and its pid, spins for a while without taking messages or allocating, and
-  tells the driver again.
-  Keeps the arrays if \$keep, else drops them first.
+  and its pid, and spins without taking messages or allocating until the
+  driver stops it (a process that spins is killed when it is preempted).
+  Keeps the arrays if \$keep, else drops them after the call and tells the
+  driver with a message.
 */
 hold --keep/bool -> none:
   client := ReadyClient
   client.open
-  list := []
+  list/List? := []
   catch: while true: list.add (ByteArray 1_000)
   // Room for the calls below and for the messages it takes.
   80.repeat: if not list.is-empty: list.remove-last
   size := list.size
   client.ready size Process.current.id
-  // Dropped after the call, so that no collection gives the pages back
-  // before the driver starts the next sandbox (it spins without
-  // allocating).
-  if not keep: list = []
-  deadline := Time.monotonic-us + SPIN-MS * 1_000
-  while Time.monotonic-us < deadline: null
-  // Done: the driver stops it (a process that spins is only killed when it
-  // is preempted).
-  client.ready -1 Process.current.id
-  sleep --ms=60_000
-  print list.size
+  if not keep:
+    // Dropped after the call, so that no collection gives the pages back
+    // before the driver starts the next sandbox (nothing below allocates).
+    list = null
+    process-send_ client._pid_ DROPPED-TYPE null
+  while list == null or list.size >= 0: null
 
 /** Allocates until it runs out of memory, and dies of it. */
 die -> none:
@@ -208,11 +274,9 @@ main args:
       "garbage ready: true",
       "small after collecting: 0",
       "die 1: 1",
-      "die 1 again: QUOTA_EXCEEDED",
+      "die 1 delay: ok",
       "die 2: 1",
-      "small after die 2: QUOTA_EXCEEDED",
-      "small 1.1 s after die 2: QUOTA_EXCEEDED",
-      "small 2.2 s after die 2: 0",
+      "die 2 delay: ok",
     ] (outcomes output)
     expect (output.contains "[sandbox start refused: ")
 
@@ -222,7 +286,7 @@ main args:
   print "sandbox-start-floor-test OK"
 
 run toit-run/string source/string flags/List arguments/List -> string:
-  result := run-process [toit-run] + flags + [source] + arguments --timeout-ms=60_000
+  result := run-process [toit-run] + flags + [source] + arguments --timeout-ms=100_000
   print result.output
   expect-equals 0 result.exit-code
   return result.output
