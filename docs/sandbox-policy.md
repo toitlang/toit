@@ -444,7 +444,10 @@ it serves a request for another process now fail instead: they mark their
 call (`ObjectHeap::set_allocation_failure_recoverable`), and an allocation
 failure of a marked call, after the usual collections and the last attempt,
 throws an out-of-memory error into the system code
-(`[out of memory in system process: the operation fails, no restart]`). The
+(`[out of memory in system process: the operation fails, no restart]`: the
+failed attempt, printed for each one, also when a retry or the relief below
+then succeeds; in a worker + hog soak the line came at the first WiFi
+connect, the relief stopped the hog and WiFi connected 3 s later). The
 system code fails the request after one more attempt 100 ms later
 (`with-out-of-memory-retry_`, `system/out_of_memory.toit`):
 
@@ -617,7 +620,20 @@ process's tasks learn that it is out of memory. A task that yields or
 suspends while other tasks of its process run leaves the error to them (it
 is not thrown into it): a task that caught the error and waited again would
 otherwise spin without letting the tasks run that may free memory. A task
-that ends doesn't end the process with the error (`Task_.evaluate_`).
+that ends while other tasks of its process run doesn't end the process
+with the error (`Task_.evaluate_`). A task that ends while all the others
+are suspended processes the messages for them until one of them runs
+again; if a message is kept there, the error ends the process as an
+uncaught exception does (exit value 1, the trace names
+`process-messages_` in `Task_.evaluate_`): there is no frame of the program
+on that task to catch it, and waiting instead could wait forever, invisibly.
+That is how sandboxed soak workers ended at WiFi connects (floor-stall
+round, opentoit-sandbox-artifacts/floor-stall/README.md): a short task of
+the worker ended while the main task waited for a reply, and the short
+task's stack couldn't grow to run the reply handler (the worker's heap at
+the growth mark). Where the waiting task processes its own reply, the call
+fails with `OUT_OF_MEMORY` and the program catches it (each of those
+workers caught about five such errors a second).
 The exception of a handler that fails for another reason is traced as
 before, but the trace now goes to the system process directly while the
 process processes its messages (`send-trace-message` in
