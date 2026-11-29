@@ -50,7 +50,7 @@ static Array* fake_array(Program* program, word length, uword** memory) {
 }
 
 static bool ipc_size_pass(Process* process, Object* object) {
-  MessageEncoder size_encoder(process, null);
+  MessageEncoder size_encoder(process);
   return size_encoder.encode(object);
 }
 
@@ -61,12 +61,14 @@ static bool tison_size_pass(Process* process, Object* object) {
 
 static void round_trip(Process* process, Object* object, word length) {
   word size;
-  { MessageEncoder size_encoder(process, null);
+  unsigned externals;
+  { MessageEncoder size_encoder(process);
     if (!size_encoder.encode(object)) FATAL("the longest array was refused");
-    size = size_encoder.size();
+    size = size_encoder.buffer_size();
+    externals = size_encoder.externals_count();
   }
   uint8* buffer = unvoid_cast<uint8*>(malloc(size));
-  MessageEncoder encoder(process, buffer);
+  MessageEncoder encoder(process, buffer, size, externals);
   if (!encoder.encode(object)) FATAL("the write pass failed");
   uint8* message = encoder.take_buffer();
   MessageDecoder decoder(process, message);

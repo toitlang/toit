@@ -146,6 +146,8 @@ ObjectHeap::ObjectHeap(Program* program, Process* owner, Chunk* initial_chunk, O
     , global_variables_(global_variables)
     , mutex_(mutex) {
   if (!initial_chunk) return;
+  // Opt-in (src/sandbox_gc.h): a sandboxed process may use the copying collector.
+  if (owner != null && sandbox_copying_gc_wanted(owner)) two_space_heap_.enable_copying_gc();
   task_ = allocate_task();
   ASSERT(task_);  // ProcessGroup::create checked both objects fit on the initial page.
   // Currently the heap is empty and it has one block allocated for objects.
@@ -338,7 +340,7 @@ void ObjectHeap::record_gc(GcType type) {
 
 GcType ObjectHeap::gc(bool try_hard) {
   Locker locker(mutex_);
-  GcType type = two_space_heap_.collect_new_space(try_hard);
+  GcType type = two_space_heap_.collect(try_hard);
   record_gc(type);
   advance_v2_epoch();
   if (type != NEW_SPACE_GC) {
@@ -384,6 +386,117 @@ void ObjectHeap::process_registered_finalizers_helper(FinalizerNodeFifo* list, R
     return node->weak_processing(in_closure_queue, ss, from_space);
   });
 }
+
+#ifndef TOIT_FREERTOS
+void ObjectHeap::dump_finalizer_nodes(void* context, void (*f)(void* context, int list, int kind, void* node, Object* key, Object* lambda)) {
+  for (auto node : registered_callback_finalizers_) {
+    auto callable = static_cast<CallableFinalizerNode*>(node);
+    f(context, 0, callable->keep_after_callback() ? 1 : 0, node, node->key(), callable->lambda());
+  }
+  for (auto node : runnable_finalizers_) {
+    auto callable = static_cast<CallableFinalizerNode*>(node);
+    f(context, 1, callable->keep_after_callback() ? 1 : 0, node, node->key(), callable->lambda());
+  }
+  for (auto node : registered_vm_finalizers_) {
+    f(context, 2, 4, node, node->key(), null);
+  }
+}
+#endif
+
+#ifdef TOIT_SANDBOX_RUST_GC
+// The node kinds and verdicts of verified/gc/src/fin.rs.
+static const uword RUST_GC_KIND_VM = 4;
+static const uword RUST_GC_KEEP = 0;
+static const uword RUST_GC_QUEUE = 1;
+static const uword RUST_GC_DELETE = 2;
+static const uword RUST_GC_FREE = 3;
+
+word ObjectHeap::rust_gc_node_count(word* callback_nodes) {
+  word callbacks = 0;
+  for (auto node : registered_callback_finalizers_) { USE(node); callbacks++; }
+  for (auto node : runnable_finalizers_) { USE(node); callbacks++; }
+  word count = callbacks;
+  for (auto node : registered_vm_finalizers_) { USE(node); count++; }
+  *callback_nodes = callbacks;
+  return count;
+}
+
+void ObjectHeap::rust_gc_fill_nodes(uword* nodes, uword* external) {
+  auto put = [&](uword kind, Object* key, Object* lambda) {
+    nodes[0] = kind;
+    nodes[1] = reinterpret_cast<uword>(key);
+    nodes[2] = reinterpret_cast<uword>(lambda);
+    nodes[3] = RUST_GC_KEEP;  // Not ZAPPED: the collector's marks start clear.
+    nodes[4] = 0;
+    nodes[5] = 0;
+    nodes += 6;
+  };
+  for (auto node : registered_callback_finalizers_) {
+    auto callable = static_cast<CallableFinalizerNode*>(node);
+    put(callable->keep_after_callback() ? 1 : 0, callable->key(), callable->lambda());
+  }
+  for (auto node : runnable_finalizers_) {
+    auto callable = static_cast<CallableFinalizerNode*>(node);
+    put(callable->keep_after_callback() ? 3 : 2, callable->key(), callable->lambda());
+  }
+  for (auto node : registered_vm_finalizers_) {
+    put(RUST_GC_KIND_VM, node->key(), reinterpret_cast<Object*>(0));
+    uint8* memory = null;
+    word size = 0;
+    // Only a key with its finalizer bit set can get FREE.
+    if (node->key()->has_active_finalizer()) VmFinalizerNode::external_memory(node->key(), &memory, &size);
+    external[0] = reinterpret_cast<uword>(memory);
+    external[1] = static_cast<uword>(size);
+    external += 2;
+  }
+}
+
+void ObjectHeap::rust_gc_apply_verdicts(const uword* nodes, const uword* external) {
+  FinalizerNodeFifo queued;
+  auto callback = [&](FinalizerNode* node, bool in_queue) -> bool {
+    auto callable = static_cast<CallableFinalizerNode*>(node);
+    uword verdict = nodes[3];
+    HeapObject* key = reinterpret_cast<HeapObject*>(nodes[1]);
+    Object* lambda = reinterpret_cast<Object*>(nodes[2]);
+    nodes += 6;
+    if (verdict == RUST_GC_KEEP || verdict == RUST_GC_QUEUE) {
+      callable->set_key(key);
+      callable->set_lambda(lambda);
+      if (verdict == RUST_GC_KEEP || in_queue) return false;
+      queued.append(callable);
+      return true;  // Unlinked here, appended to the queue below.
+    }
+    if (verdict != RUST_GC_DELETE) FATAL("sandbox Rust GC: verdict %zu for a callback node", static_cast<size_t>(verdict));
+    delete callable;
+    return true;
+  };
+  registered_callback_finalizers_.remove_wherever([&](FinalizerNode* node) -> bool { return callback(node, false); });
+  runnable_finalizers_.remove_wherever([&](FinalizerNode* node) -> bool { return callback(node, true); });
+  // As queue_finalizer does during the C++ collectors' weak processing: the
+  // newly queued nodes after the ones already in the queue.
+  while (FinalizerNode* node = queued.remove_first()) runnable_finalizers_.append(node);
+  registered_vm_finalizers_.remove_wherever([&](FinalizerNode* node) -> bool {
+    auto vm = static_cast<VmFinalizerNode*>(node);
+    uword verdict = nodes[3];
+    HeapObject* key = reinterpret_cast<HeapObject*>(nodes[1]);
+    uint8* memory = reinterpret_cast<uint8*>(external[0]);
+    word size = static_cast<word>(external[1]);
+    nodes += 6;
+    external += 2;
+    if (verdict == RUST_GC_KEEP) {
+      vm->set_key(key);
+      return false;
+    }
+    if (verdict == RUST_GC_FREE) {
+      vm->free_external_memory(memory, size);
+    } else if (verdict != RUST_GC_DELETE) {
+      FATAL("sandbox Rust GC: verdict %zu for a VM node", static_cast<size_t>(verdict));
+    }
+    delete vm;
+    return true;
+  });
+}
+#endif
 
 void ObjectHeap::iterate_finalization_roots(RootCallback* cb) {
   for (auto finalizer : registered_callback_finalizers_) finalizer->roots_do(cb);

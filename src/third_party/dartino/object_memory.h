@@ -254,6 +254,9 @@ class Space : public LivenessOracle {
 
   friend class Chunk;
   friend class TwoSpaceHeap;
+  friend class SandboxCopyingCollector;
+  friend class SandboxInPlaceCollector;
+  friend class SandboxRustCollector;
 
   virtual void append(Chunk* chunk);
 

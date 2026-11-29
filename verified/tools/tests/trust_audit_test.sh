@@ -26,6 +26,12 @@
 # rewritten TRUSTED.toml must equal trust_audit/expected. The expected files
 # were produced by the Python audit this tool replaced (verified/tools/
 # trust_audit.py, removed), so they also pin the port to the original.
+# The gc crate's fixture (trust_audit/verified/gc, added with the crate's
+# entry in the audit's crate list) pins the shapes of verified/gc: a global
+# layout per word size, `#[verifier::external_body]`, two `assume_new` on
+# one line counted as two (listed as one: COUNT), a no_mangle function
+# outside verus! (plain_rust_item), a plain cfg that is no hatch, and the
+# trust document check for a third crate.
 #
 # After an intended change of the audit, regenerate the expectations with
 # --update and review the diff.

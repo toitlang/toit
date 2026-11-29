@@ -48,25 +48,53 @@ containers.start provider-image-id {"network": "public"} --quotas={"heap": 128 *
 Sandboxes then use it when they may use its services:
   `containers.start id --untrusted --services="all"` (or the two service
   uuids, `SandboxSocketService.SELECTOR` and `SandboxHttpService.SELECTOR`).
+
+The provider's own bounds come from a profile (see `Profile` in core.toit):
+  "small" (2 connections in total, 1 KB chunks, one read buffer per
+  connection, new connections refused below 20 KB of free system memory,
+  the network opened before the services are offered) on devices with less
+  than 192 KB free at its start, such as a classic ESP32; "normal" (8
+  connections, 4 KB chunks, two read buffers, refused below 32 KB)
+  otherwise. Both close the network after 30 s without connections. The
+  key "heap" sets a heap quota the provider puts on itself (none by
+  default). The key "profile" of the arguments ("small" or "normal")
+  chooses one, and the keys "max-connections", "chunk-size",
+  "read-buffers", "min-free", "idle-close-ms", "heap" and "open-first"
+  change single values. An envelope container takes them from its asset
+  "provider" (a map, TISON or JSON, like the asset "network").
 */
 
 import encoding.json
+import encoding.tison
 import system.assets
 
 import .provider
 
+SETTINGS-KEYS_ ::= ["max-connections", "chunk-size", "read-buffers", "min-free",
+    "idle-close-ms", "heap", "open-first"]
+
 main arguments:
-  config := arguments is Map ? arguments : {:}
-  network := config.get "network" --if-absent=: asset-network_
+  config := arguments is Map ? arguments : ((asset_ "provider") or {:})
+  if config is not Map: config = {:}
+  network := config.get "network" --if-absent=: asset_ "network"
   services := config.get "services" --if-absent=: ["socket", "http"]
+  settings := {:}
+  SETTINGS-KEYS_.do: | key | config.get key --if-present=: settings[key] = it
   run-sandbox-network --network=network
       --socket=(services.contains "socket")
       --http=(services.contains "http")
+      --profile=(config.get "profile")
+      --settings=settings
 
-// The policy in the container's assets, if any.
-asset-network_ -> any:
+// The value of the container's asset $name, if any.
+asset_ name/string -> any:
   catch:
-    value := assets.decode.get "network"
-    if value is ByteArray: return json.decode value
-    return value
+    value := assets.decode.get name
+    if value is not ByteArray: return value
+    // `toit tool assets add --format=tison` (the documented install) stores
+    // TISON; a JSON file added with `--format=binary` stores the JSON text.
+    tison-value := null
+    exception := catch: tison-value = tison.decode value
+    if not exception: return tison-value
+    return json.decode value
   return null

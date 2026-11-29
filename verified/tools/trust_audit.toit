@@ -51,6 +51,9 @@ import .toml
 CRATES ::= {
   "core": ["core", ["toit_vcore_hosted"]],
   "spec": ["spec", []],
+  // The proved collectors (verified/gc; the in-place one is linked with
+  // TOIT_SANDBOX_RUST_GC). Verified by verified/gc/check.sh.
+  "gc": ["gc", []],
   // Plain Rust (no Verus): the trusted conversion from VM memory and the
   // glue around the verifier, linked into the VM. Audited, not verified.
   "vmverify": ["vmverify", []],
@@ -63,6 +66,7 @@ Markdown files that document the trusted base of each crate. Every
 TRUST-DOCS ::= {
   "core": "core/TRUSTED.md",
   "spec": "spec/DESIGN.md",
+  "gc": "gc/TRUSTED.md",
   "vmverify": "vmverify/README.md",
 }
 

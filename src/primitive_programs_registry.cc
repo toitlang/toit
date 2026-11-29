@@ -102,9 +102,11 @@ PRIMITIVE(spawn) {
   }
 
   word message_size = 0;
-  { MessageEncoder size_encoder(process, null);
+  unsigned externals = 0;
+  { MessageEncoder size_encoder(process);
     if (!size_encoder.encode(arguments)) return size_encoder.create_error_object(process);
-    message_size = size_encoder.size();
+    message_size = size_encoder.buffer_size();
+    externals = size_encoder.externals_count();
   }
 
   uint8* buffer = null;
@@ -113,7 +115,7 @@ PRIMITIVE(spawn) {
     if (buffer == null) FAIL(MALLOC_FAILED);
   }
 
-  MessageEncoder encoder(process, buffer);  // Takes over buffer.
+  MessageEncoder encoder(process, buffer, message_size, externals);  // Takes over buffer.
   if (!encoder.encode(arguments)) {
     return encoder.create_error_object(process);
   }

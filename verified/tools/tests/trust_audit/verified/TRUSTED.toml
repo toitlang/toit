@@ -481,6 +481,54 @@ count = 1
 justification = "Fixture: allowed."
 
 [[trusted]]
+crate = "gc"
+file = "src/lib.rs"
+item = "derive"
+kind = "assume_new"
+count = 2
+justification = "Fixture: two on one line, counted as two."
+
+[[trusted]]
+crate = "gc"
+file = "src/lib.rs"
+item = "derive"
+kind = "external_body"
+count = 1
+justification = "Fixture: the path form #[verifier::external_body]."
+
+[[trusted]]
+crate = "gc"
+file = "src/lib.rs"
+item = "derive_miscounted"
+kind = "assume_new"
+count = 1
+justification = "Fixture: two on one line listed as one: COUNT."
+
+[[trusted]]
+crate = "gc"
+file = "src/lib.rs"
+item = "derive_miscounted"
+kind = "external_body"
+count = 1
+justification = "Fixture: allowed."
+
+[[trusted]]
+crate = "gc"
+file = "src/lib.rs"
+item = "size_of"
+kind = "global_layout"
+count = 2
+justification = "Fixture: one declaration per word size."
+
+[[trusted]]
+crate = "gc"
+file = "src/lib.rs"
+item = "toit_gc_collect_inplace"
+kind = "plain_rust_item"
+count = 1
+justification = "Fixture: the no_mangle C entry outside verus!."
+
+[[trusted]]
 crate = "spec"
 file = "Cargo.toml"
 item = "metadata.verus.extra-args"

@@ -270,18 +270,20 @@ PRIMITIVE(spawn) {
   if (!initial_memory_manager.allocate()) FAIL(ALLOCATION_FAILED);
 
   word size = 0;
-  { MessageEncoder size_encoder(process, null);
+  unsigned externals = 0;
+  { MessageEncoder size_encoder(process);
     if (!size_encoder.encode(arguments)) {
       return size_encoder.create_error_object(process);
     }
-    size = size_encoder.size();
+    size = size_encoder.buffer_size();
+    externals = size_encoder.externals_count();
   }
 
   HeapTagScope scope(ITERATE_CUSTOM_TAGS + EXTERNAL_BYTE_ARRAY_MALLOC_TAG);
   uint8* buffer = unvoid_cast<uint8*>(malloc(size));
   if (buffer == null) FAIL(MALLOC_FAILED);
 
-  MessageEncoder encoder(process, buffer);  // Takes over buffer.
+  MessageEncoder encoder(process, buffer, size, externals);  // Takes over buffer.
   if (!encoder.encode(arguments)) {
     // Probably an allocation error.
     return encoder.create_error_object(process);
@@ -2362,7 +2364,8 @@ PRIMITIVE(process_send) {
   const PolicyQuotas& quotas = policy->quotas();
   word size = 0;
   word total_size = 0;
-  { MessageEncoder size_encoder(process, null);
+  unsigned externals = 0;
+  { MessageEncoder size_encoder(process);
     // Stop the size pass at the quota: a shared object is encoded once per
     // reference, so the work isn't bounded by the size of the object graph,
     // and a primitive can't be interrupted.
@@ -2371,8 +2374,9 @@ PRIMITIVE(process_send) {
       if (size_encoder.over_limit()) FAIL(QUOTA_EXCEEDED);
       return size_encoder.create_error_object(process);
     }
-    size = size_encoder.size();
+    size = size_encoder.buffer_size();
     total_size = size_encoder.total_size();
+    externals = size_encoder.externals_count();
   }
   if (quotas.max_message_bytes > 0 && total_size > quotas.max_message_bytes) FAIL(QUOTA_EXCEEDED);
 
@@ -2380,7 +2384,7 @@ PRIMITIVE(process_send) {
   uint8* buffer = unvoid_cast<uint8*>(malloc(size));
   if (buffer == null) FAIL(MALLOC_FAILED);
 
-  MessageEncoder encoder(process, buffer);  // Takes over buffer.
+  MessageEncoder encoder(process, buffer, size, externals);  // Takes over buffer.
   if (!encoder.encode(array)) {
     return encoder.create_error_object(process);
   }

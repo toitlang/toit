@@ -539,7 +539,9 @@ files-under dir/string -> List:
 
 /**
 Checks the [[assumption]] table: each named lemma is a prototype (no
-  body) of its rendering with the contract of the table. Every bodiless
+  body) of its rendering with the contract of the table (an assumption
+  with an empty rendering is a C++ obligation without a VeriFast side,
+  stated in words: only listed). Every bodiless
   lemma of a rendering (`*.gen.c`) must be listed; every lemma prototype
   of a header must be proved in some C or ghost file of the matrix.
 */
@@ -549,6 +551,11 @@ check-assumptions root/string assumptions/List -> int:
   listed := {}
   assumptions.do: | a/Map |
     listed.add a["name"]
+    if a["rendering"] == "":
+      // A C++ obligation with no VeriFast side (no lemma to compare):
+      // listed for review only.
+      print "ok    assumption $a["name"] (not rendered: reviewed)"
+      continue.do
     problems := []
     e := catch:
       lines := (file.read-contents "$root/$a["rendering"]").to-string.split "\n"

@@ -34,16 +34,28 @@ A connection is a notifiable service resource: it is closed (and its
   ends (stopped, killed or evicted), through the services framework, which
   watches the client's process.
 
-Bounds per connection: three chunks of $CHUNK-SIZE (one read ahead, one
-  handed out and not yet acknowledged, one to write), three tasks, the
-  socket (and with TLS, the TLS session). Per container: the policy's
-  connection limit. In total: $SandboxNetworkCore.MAX-CONNECTIONS
-  connections and one TLS handshake at a time; these bounds stay with every
-  policy, also "all".
+Bounds per connection (see $Profile): the read buffers ($Profile.read-buffers
+  chunks of $Profile.chunk-size: one being filled, one handed out and not
+  yet acknowledged), the chunk the client wrote and that isn't written yet
+  (at most $CHUNK-SIZE), three tasks, the socket (and with TLS, the TLS
+  session). A connection gives its socket, its buffers and its place in the
+  limits back as soon as it has ended in both directions or failed, without
+  waiting for the client's close (which a client short of memory can lose).
+  Per container: the policy's connection limit. In total:
+  $Profile.max-connections connections and one TLS handshake at a time;
+  these bounds stay with every policy, also "all". A new connection is
+  refused (NETWORK_QUOTA_EXCEEDED) while the device has less free memory
+  than $Profile.min-free.
+
+The provider opens the network (net.open) for the first connection,
+  opens it again when it was closed (the WiFi was lost, or closed), and
+  closes it when it had no connection for $Profile.idle-close-ms, so that
+  the WiFi can power down when nothing else uses it.
 */
 
 import monitor
 import net
+import system
 import tls
 import rpc.broker
 import system.services show ServiceProvider ServiceHandler ServiceResource
@@ -53,16 +65,145 @@ import system.api.sandbox-network show CHUNK-SIZE STATE-CONNECTING STATE-OPEN
 import .policy
 import .roots
 
+/**
+The bounds of the provider: "normal" for devices with memory to spare,
+  "small" for devices with little heap, such as a classic ESP32 without
+  SPIRAM (opentoit-sandbox-artifacts/net-device-fixes has the
+  measurements).
+*/
+class Profile:
+  name/string
+  /** Connections of all clients together. */
+  max-connections/int
+  /** The size of the chunks the provider reads and hands to the clients. */
+  chunk-size/int
+  /**
+  Read buffers per connection: 2 reads ahead while the client hasn't
+    acknowledged the previous chunk, 1 waits for the acknowledgment (the
+    socket's receive window still buffers).
+  */
+  read-buffers/int
+  /**
+  The free memory of the system (`system.process-stats`) below which new
+    connections are refused; 0 for no check.
+  */
+  min-free/int
+  /** How long the network stays open without connections; 0: forever. */
+  idle-close-ms/int
+  /** The heap quota the provider sets on itself; 0: none. */
+  heap/int
+  /**
+  Whether the provider opens the network before it offers its services, so
+    that the WiFi comes up before sandboxes use the provider (and before
+    the provider holds memory for them).
+  */
+  open-first/bool
+
+  constructor --.name --.max-connections --.chunk-size --.read-buffers --.min-free
+      --.idle-close-ms --.heap --.open-first:
+
+  static NORMAL ::= Profile --name="normal"
+      --max-connections=8
+      --chunk-size=CHUNK-SIZE
+      --read-buffers=2
+      --min-free=32 * 1024
+      --idle-close-ms=30_000
+      --heap=0
+      --open-first=false
+
+  static SMALL ::= Profile --name="small"
+      --max-connections=2
+      --chunk-size=1024
+      --read-buffers=1
+      --min-free=20 * 1024
+      --idle-close-ms=30_000
+      --heap=0
+      --open-first=true
+
+  /**
+  The system's free memory at the provider's start below which the small
+    profile is the default: a classic ESP32 has about 110 KB free before
+    the WiFi starts, chips with SPIRAM megabytes.
+  */
+  static SMALL-DEVICE-FREE ::= 192 * 1024
+
+  /**
+  The profile for the given configuration $value: "small", "normal", or
+    null for the default by the device's free memory ($free).
+  */
+  static select value/any --free/int -> Profile:
+    if value == "small": return SMALL
+    if value == "normal": return NORMAL
+    if value != null: throw "INVALID_ARGUMENT"
+    return free < SMALL-DEVICE-FREE ? SMALL : NORMAL
+
+  /**
+  A copy with the values of the configuration map $settings changed (the
+    keys "max-connections", "chunk-size", "read-buffers", "min-free",
+    "idle-close-ms", "heap", "open-first"). Throws INVALID_ARGUMENT.
+  */
+  with-settings settings/Map -> Profile:
+    settings.do: | key value |
+      if key == "open-first":
+        if value is not bool: throw "INVALID_ARGUMENT"
+      else if not SETTINGS_.contains key:
+        throw "INVALID_ARGUMENT"
+      else if value is not int or value < (SETTINGS_[key] as List)[0]
+          or value > (SETTINGS_[key] as List)[1]:
+        throw "INVALID_ARGUMENT"
+    return with
+        --max-connections=settings.get "max-connections"
+        --chunk-size=settings.get "chunk-size"
+        --read-buffers=settings.get "read-buffers"
+        --min-free=settings.get "min-free"
+        --idle-close-ms=settings.get "idle-close-ms"
+        --heap=settings.get "heap"
+        --open-first=settings.get "open-first"
+
+  // The integer settings and their ranges.
+  static SETTINGS_ ::= {
+    "max-connections": [1, 8],
+    "chunk-size": [256, CHUNK-SIZE],
+    "read-buffers": [1, 2],
+    "min-free": [0, 1 << 30],
+    "idle-close-ms": [0, 1 << 30],
+    "heap": [0, 1 << 30],
+  }
+
+  stringify -> string:
+    return "$name: $max-connections connections, chunks of $chunk-size, $read-buffers read buffers, min-free $min-free, idle-close $idle-close-ms ms, heap $heap, open-first $open-first"
+
+  /** A copy with the given values changed. */
+  with --max-connections/int?=null --chunk-size/int?=null --read-buffers/int?=null
+      --min-free/int?=null --idle-close-ms/int?=null --heap/int?=null
+      --open-first/bool?=null -> Profile:
+    return Profile --name=name
+        --max-connections=(max-connections or this.max-connections)
+        --chunk-size=(chunk-size or this.chunk-size)
+        --read-buffers=(read-buffers or this.read-buffers)
+        --min-free=(min-free or this.min-free)
+        --idle-close-ms=(idle-close-ms or this.idle-close-ms)
+        --heap=(heap or this.heap)
+        --open-first=(open-first == null ? this.open-first : open-first)
+
+/** The system's free memory, as `system.process-stats` reports it. */
+system-free-memory -> int:
+  return (system.process-stats)[system.STATS-INDEX-SYSTEM-FREE-MEMORY]
+
 /** What the services of both variants share. */
 class SandboxNetworkCore:
-  /** Connections of all clients together. */
-  static MAX-CONNECTIONS ::= 8
   /** Containers whose policy is kept when they have no connection. */
   static MAX-CACHED-GRANTS ::= 32
   static CONNECT-TIMEOUT-MS ::= 10_000
   static HANDSHAKE-TIMEOUT-MS ::= 15_000
 
-  network_/net.Client? := null
+  profile/Profile
+  open-network_/Lambda
+  free-memory_/Lambda
+  network_/net.Interface? := null
+  network-opens/int := 0   // For tests and measurements.
+  network-closes/int := 0  // Closed by the provider when idle.
+  idle-task_/Task? := null
   connections_/int := 0
   // TLS handshakes need the most memory, so they take turns.
   handshakes_ ::= monitor.Semaphore --count=1
@@ -81,10 +222,18 @@ class SandboxNetworkCore:
   Creates the core with the network $policy that applies to every client
     (in the form of `network-policy-list`; null: no network). Throws if the
     policy is malformed.
+
+  The $open-network lambda opens the network interface (tests give a fake
+    one); $free-memory returns the system's free memory.
   */
-  constructor --policy/any:
+  constructor --policy/any
+      --.profile/Profile=Profile.NORMAL
+      --open-network/Lambda=(:: net.open)
+      --free-memory/Lambda=(:: system-free-memory):
     if policy != null: NetworkGrant policy  // Check it now.
     policy-lookup_ = :: | gid | policy
+    open-network_ = open-network
+    free-memory_ = free-memory
 
   /**
   The network policy, with the limiter state, of the container of $gid;
@@ -122,9 +271,49 @@ class SandboxNetworkCore:
       r.release
       client-roots_.remove client
 
-  network -> net.Client:
-    if not network_: network_ = net.open
-    return network_
+  /**
+  The network, opened when it isn't open (the first connection, or after
+    it was closed: by the provider when idle, or by the network service when
+    the WiFi was lost). Throws CONNECT_FAILED if it can't be opened.
+  */
+  network -> net.Interface:
+    current := network_
+    if current and not current.is-closed: return current
+    network_ = null
+    if current: catch: current.close
+    exception := catch: current = open-network_.call
+    if exception:
+      catch: print_ "[sandbox network: can't open the network: $exception]"
+      throw "CONNECT_FAILED"
+    network-opens++
+    network_ = current
+    return current
+
+  /** Whether the provider holds an open network (for tests). */
+  network-is-open -> bool:
+    return network_ != null and not network_.is-closed
+
+  /**
+  Closes the network after $Profile.idle-close-ms without connections,
+    unless a connection is opened before.
+  */
+  schedule-idle-close -> none:
+    if profile.idle-close-ms == 0 or idle-task_ or not network_: return
+    idle-task_ = task --background::
+      try:
+        sleep --ms=profile.idle-close-ms
+        if connections_ == 0 and network_:
+          network := network_
+          network_ = null
+          network-closes++
+          catch: network.close
+      finally:
+        if idle-task_ == Task.current: idle-task_ = null
+
+  cancel-idle-close_ -> none:
+    task := idle-task_
+    idle-task_ = null
+    if task and task != Task.current: task.cancel
 
   /**
   Resolves $host (or parses it, if it is an IPv4 address) and returns the
@@ -145,14 +334,22 @@ class SandboxNetworkCore:
       if grant.address-allowed address.to-byte-array port: return address
     throw "CONNECT_FAILED"
 
+  /**
+  Takes a connection from the limits: the $grant's, the profile's total,
+    and the device's free memory. Throws NETWORK_QUOTA_EXCEEDED.
+  */
   open-connection grant/NetworkGrant -> none:
-    if connections_ >= MAX-CONNECTIONS: throw "NETWORK_QUOTA_EXCEEDED"
+    if connections_ >= profile.max-connections: throw "NETWORK_QUOTA_EXCEEDED"
+    if profile.min-free > 0 and free-memory_.call < profile.min-free:
+      throw "NETWORK_QUOTA_EXCEEDED"
     grant.open-connection
     connections_++
+    cancel-idle-close_
 
   close-connection grant/NetworkGrant -> none:
     connections_--
     grant.close-connection
+    if connections_ == 0: schedule-idle-close
 
   /** Runs $block (a TLS handshake) when no other handshake runs. */
   handshake [block] -> none:
@@ -175,12 +372,32 @@ class SandboxNetworkCore:
     if not pins: return selected
     return selected.filter: | entry/RootEntry | pins.contains entry.hash
 
+  /**
+  The roots' stats, the times the network was opened and closed when idle,
+    the provider's heap (allocated and reserved bytes), and (last) the open
+    connections.
+  */
   stats -> List:
-    return roots.stats + [connections_]
+    heap := system.process-stats --gc
+    return roots.stats + [
+      network-opens,
+      network-closes,
+      heap[system.STATS-INDEX-ALLOCATED-MEMORY],
+      heap[system.STATS-INDEX-RESERVED-MEMORY],
+      connections_,
+    ]
 
 /**
 A stream to a destination, made and transferred by tasks of the provider.
   Subclasses frame the data (HTTP).
+
+The data from the destination is read into a buffer of the profile's chunk
+  size and handed to the client from there (a copy: sending a large byte
+  array hands its storage to the receiver). The chunk handed out stays
+  until the client's next read acknowledges it; its buffer is then filled
+  again. With two read buffers the next chunk is read while the client
+  hasn't acknowledged the previous one; with one, the reader waits (the
+  socket's receive window still buffers).
 */
 class SandboxConnection extends ServiceResource:
   core/SandboxNetworkCore
@@ -189,21 +406,41 @@ class SandboxConnection extends ServiceResource:
   port/int
   use-tls/bool
   roots_/List                  // The RootEntry objects for TLS.
+  chunk-size_/int
+  read-buffers_/int
 
   socket_ := null              // A tcp.Socket or tls.Socket.
   connected_/bool := false
   error_/string? := null
   closed_/bool := false
-  in_/ByteArray? := null       // Read ahead, not yet taken by the client.
-  unacked_/ByteArray? := null  // Handed out, not yet acknowledged.
+  released_/bool := false      // The connection was given back (see $release_).
+  in_/ByteArray? := null       // The buffer being filled, not yet taken by the client.
+  in-size_/int := 0            // The bytes in $in_.
+  unacked_/ByteArray? := null  // The buffer of the chunk handed out, not yet acknowledged.
+  unacked-size_/int := 0
+  spare_/ByteArray? := null    // An acknowledged buffer, to be filled again.
   acked_/int := 0              // Bytes the client acknowledged receiving.
   accepted_/int := 0           // Bytes taken from the client.
   in-ended_/bool := false
+  end-delivered_/bool := false // The client read the end of the data.
   out_/ByteArray? := null      // Taken from the client, not yet written.
   out-closing_/bool := false
+  out-done_/bool := false      // The writer finished the data.
   client-waits_/bool := false  // The client waits for a notification.
   signal_ ::= monitor.Signal   // Changes for the tasks.
   deadline-task_/Task? := null
+  used_/bool := false          // The client called the stream.
+  created-us_/int ::= Time.monotonic-us
+
+  /**
+  Whether the client never used this stream, although it was opened
+    $ORPHAN-MS ms ago: its handle was lost (see
+    $SandboxNetworkProvider.open-stream_).
+  */
+  is-orphan -> bool:
+    return not used_ and Time.monotonic-us - created-us_ > ORPHAN-MS * 1000
+
+  static ORPHAN-MS ::= 2_000
 
   /**
   Starts connecting. The caller checked the destination with
@@ -214,6 +451,8 @@ class SandboxConnection extends ServiceResource:
       --roots/List=[]
       --deadline-ms/int?=null:
     roots_ = roots
+    chunk-size_ = core.profile.chunk-size
+    read-buffers_ = core.profile.read-buffers
     super provider client --notifiable
     // The tasks end by themselves when the stream closes (the socket's
     // close ends a read or write; a connect in progress finishes and sees
@@ -230,9 +469,9 @@ class SandboxConnection extends ServiceResource:
     try:
       run-connection_: raw = it
     finally:
-      // Closed (and this task canceled) while connecting: the socket may
-      // not have reached $socket_.
-      if closed_ and raw: catch: raw.close
+      // Closed or released (and this task canceled) while connecting: the
+      // socket may not have reached $socket_.
+      if (closed_ or released_) and raw: catch: raw.close
 
   run-connection_ [connected] -> none:
     exception := catch:
@@ -240,7 +479,7 @@ class SandboxConnection extends ServiceResource:
       // none of its own).
       if use-tls and roots_.is-empty: throw "TLS_FAILED"
       address := core.resolve host port grant
-      if closed_: return
+      if closed_ or released_: return
       raw := null
       connect-error := catch:
         with-timeout --ms=SandboxNetworkCore.CONNECT-TIMEOUT-MS:
@@ -248,7 +487,7 @@ class SandboxConnection extends ServiceResource:
           connected.call raw
       if connect-error: throw "CONNECT_FAILED"
       // Closed while connecting: $run_ closes the socket.
-      if closed_: return
+      if closed_ or released_: return
       // The client's writes are chunks already; don't delay them.
       raw.no-delay = true
       socket_ = raw
@@ -260,7 +499,7 @@ class SandboxConnection extends ServiceResource:
         if handshake-error: throw "TLS_FAILED"
       connected_ = true
       changed_
-      if closed_: return
+      if closed_ or released_: return
       task --background:: writer_
       reader_
     if exception: fail_ exception
@@ -270,11 +509,13 @@ class SandboxConnection extends ServiceResource:
     exception := catch:
       write-head_
       while true:
-        signal_.wait: out_ != null or out-closing_ or closed_
-        if closed_: return
+        signal_.wait: out_ != null or out-closing_ or closed_ or released_
+        if closed_ or released_: return
         data := out_
         if not data:
           finish-data_
+          out-done_ = true
+          release-if-done_
           return
         throttle_ data.size
         write-data_ data
@@ -285,22 +526,48 @@ class SandboxConnection extends ServiceResource:
   /** Reads from the socket and hands the data to the client ($deliver_). */
   reader_ -> none:
     while true:
-      data := socket_.in.read --max-size=CHUNK-SIZE
+      room := wait-room_
+      if room == 0: return
+      data := socket_.in.read --max-size=room
       if not data:
         end_
         return
       deliver_ data
 
   /**
-  Hands $data to the client: appended to the chunk the client hasn't taken
-    yet if both fit in a chunk, so a client that is slower than the network
-    takes full chunks; otherwise when the client took the previous chunk.
+  Waits until a buffer has room and returns how much (0 if the stream
+    closed or was released).
+  */
+  wait-room_ -> int:
+    while true:
+      signal_.wait: closed_ or released_ or (room_ > 0)
+      if closed_ or released_: return 0
+      // The client can take the buffer between the wait and here.
+      room := room_
+      if room > 0: return room
+
+  // The room in the buffer being filled, or in a new one.
+  room_ -> int:
+    if in_: return chunk-size_ - in-size_
+    // With one buffer, the chunk handed out must be acknowledged first.
+    if unacked_ and read-buffers_ == 1: return 0
+    return chunk-size_
+
+  /**
+  Hands $data (at most what $wait-room_ returned) to the client: appended
+    to the buffer the client hasn't taken yet, so a client that is slower
+    than the network takes full chunks.
   */
   deliver_ data/ByteArray -> none:
     throttle_ data.size
-    signal_.wait: closed_ or in_ == null or in_.size + data.size <= CHUNK-SIZE
-    if closed_: return
-    in_ = in_ ? in_ + data : data
+    signal_.wait: closed_ or released_ or (room_ >= data.size)
+    if closed_ or released_: return
+    if not in_:
+      in_ = spare_ or (ByteArray chunk-size_)
+      spare_ = null
+      in-size_ = 0
+    in_.replace in-size_ data
+    in-size_ += data.size
     changed_
 
   /** Ends the data for the client. */
@@ -328,10 +595,11 @@ class SandboxConnection extends ServiceResource:
   /**
   Fails the stream with an error for the client: one of the short errors
     of the services, any other exception becomes CONNECTION_FAILED (after
-    the connection was made) or CONNECT_FAILED.
+    the connection was made) or CONNECT_FAILED. The connection is given
+    back at once ($release_).
   */
   fail_ exception -> none:
-    if error_ or closed_: return
+    if error_ or closed_ or released_: return
     if exception == DEADLINE-EXCEEDED-ERROR: exception = "TIMEOUT"
     if not KNOWN-ERRORS_.contains exception:
       // The details are for the console, not for the sandbox. A sandbox
@@ -339,7 +607,8 @@ class SandboxConnection extends ServiceResource:
       catch: print_ "[sandbox network: $host:$port: $exception]"
       exception = connected_ ? "CONNECTION_FAILED" : "CONNECT_FAILED"
     error_ = exception
-    close-socket_
+    unacked_ = null
+    release_
     changed_
 
   static KNOWN-ERRORS_ ::= {
@@ -353,13 +622,36 @@ class SandboxConnection extends ServiceResource:
     socket_ = null
     if socket: catch: socket.close
 
-  on-closed -> none:
-    if closed_: return
-    closed_ = true
+  /**
+  Gives the connection back before the client closes it, when the stream
+    ended in both directions (the client read the end and the writer
+    finished) or failed: the socket, the buffers and the connection's place
+    in the limits. The resource stays until the client closes it (or its
+    session ends), so that a repeated read still gets the end of the stream
+    or the error. A client that is short of memory can lose its close; this
+    way it loses only the resource's entry, not a connection.
+  */
+  release_ -> none:
+    if released_ or closed_: return
+    released_ = true
     signal_.raise
     close-socket_
+    in_ = null
+    spare_ = null
+    out_ = null
     if deadline-task_ and deadline-task_ != Task.current: deadline-task_.cancel
+    deadline-task_ = null
     core.close-connection grant
+
+  release-if-done_ -> none:
+    if end-delivered_ and out-done_: release_
+
+  on-closed -> none:
+    if closed_: return
+    release_
+    closed_ = true
+    unacked_ = null
+    signal_.raise
 
   // The stream calls of the clients.
 
@@ -379,20 +671,30 @@ class SandboxConnection extends ServiceResource:
   */
   read received/int -> any:
     if unacked_:
-      if received == acked_: return unacked_.copy
-      if received != acked_ + unacked_.size: throw "INVALID_ARGUMENT"
+      if received == acked_: return unacked_.copy 0 unacked-size_
+      if received != acked_ + unacked-size_: throw "INVALID_ARGUMENT"
+      // Acknowledged: the buffer can be filled again.
+      if not released_: spare_ = unacked_
       unacked_ = null
       acked_ = received
+      signal_.raise
     else if received != acked_:
       throw "INVALID_ARGUMENT"
-    if in_:
+    if in_ and in-size_ > 0:
       unacked_ = in_
+      unacked-size_ = in-size_
       in_ = null
+      in-size_ = 0
       signal_.raise
       // Sending a large byte array hands its storage over to the receiver,
       // so the reply gets a copy.
-      return unacked_.copy
-    if in-ended_: return null
+      return unacked_.copy 0 unacked-size_
+    if in-ended_:
+      if not end-delivered_:
+        end-delivered_ = true
+        spare_ = null
+        release-if-done_
+      return null
     if error_: throw error_
     client-waits_ = true
     return 0
@@ -405,7 +707,7 @@ class SandboxConnection extends ServiceResource:
   write offset/int data/ByteArray -> bool:
     if error_: throw error_
     if offset + data.size <= accepted_ and offset >= 0: return true
-    if offset != accepted_ or out-closing_ or data.size > CHUNK-SIZE:
+    if offset != accepted_ or out-closing_ or released_ or data.size > CHUNK-SIZE:
       throw "INVALID_ARGUMENT"
     if out_:
       client-waits_ = true
@@ -426,6 +728,9 @@ A provider of a sandbox network service: handles the stream calls; the
 */
 abstract class SandboxNetworkProvider extends ServiceProvider implements ServiceHandler:
   core/SandboxNetworkCore
+  // The tokens and handles of the streams each client opened and hasn't
+  // used yet (see $open-stream_).
+  recent-opens_/Map ::= {:}
 
   constructor name/string .core:
     super name --major=0 --minor=1
@@ -436,6 +741,7 @@ abstract class SandboxNetworkProvider extends ServiceProvider implements Service
     return true
 
   on-closed client/int -> none:
+    recent-opens_.remove client
     core.client-closed client
 
   handle index/int arguments/any --gid/int --client/int -> any:
@@ -466,18 +772,79 @@ abstract class SandboxNetworkProvider extends ServiceProvider implements Service
   /**
   Takes a connection from the limits of the $grant and returns the handle
     of the stream that $create makes (a $SandboxConnection).
+
+  A repeated open (with the $token of an open whose request or reply was
+    lost) gets the stream that the first one opened. A stream that the
+    client hasn't used for $SandboxConnection.ORPHAN-MS after it was
+    opened is one whose handle the client lost (the open failed for it
+    after all retries): it is closed at the client's next open, and so are
+    the client's unused streams when the open would exceed a connection
+    limit (they are lost, or another task of the client opens streams at
+    the same moment, a rare race that fails that task's stream).
   */
-  open-stream_ grant/NetworkGrant [create] -> int:
-    core.open-connection grant
+  open-stream_ grant/NetworkGrant client/int token/int [create] -> int:
+    // The entries are [token, handle]; the handle is null while the open
+    // runs (a repeated open can arrive meanwhile: the stream's tasks start
+    // in $create) and -1 if it failed.
+    recent/List := recent-opens_.get client --init=: []
+    kept := []
+    pending/List? := null
+    recent.do: | entry/List |
+      if entry[1] == null:
+        if entry[0] == token: pending = entry
+        kept.add entry
+        continue.do
+      stream := unused-stream_ client entry[1]
+      if stream:
+        if entry[0] == token: return entry[1]
+        if stream.is-orphan:
+          stream.close
+        else if kept.size < MAX-RECENT-OPENS_ - 1:
+          kept.add entry
+    recent-opens_[client] = kept
+    if pending:
+      // Repeated while the first open runs: wait for it.
+      with-timeout --ms=10_000:
+        while pending[1] == null: sleep --ms=1
+      if pending[1] != -1: return pending[1]
+    exception := catch: core.open-connection grant
+    if exception == "NETWORK_QUOTA_EXCEEDED":
+      closed := false
+      kept.do: | entry/List |
+        stream := entry[1] ? (unused-stream_ client entry[1]) : null
+        if stream:
+          stream.close
+          closed = true
+      if closed: exception = catch: core.open-connection grant
+    if exception: throw exception
+    entry := [token, null]
+    kept.add entry
     stream/SandboxConnection? := null
     try:
       stream = create.call
-      return stream.serialize-for-rpc
+      handle := stream.serialize-for-rpc
+      entry[1] = handle
+      return handle
     finally:
-      if not stream: core.close-connection grant
+      if not stream:
+        entry[1] = -1
+        core.close-connection grant
+
+  // The stream with the $handle if the client hasn't used it yet.
+  unused-stream_ client/int handle/int -> SandboxConnection?:
+    if handle < 0: return null
+    result := null
+    catch: result = resource client handle
+    if result is not SandboxConnection: return null
+    connection := result as SandboxConnection
+    return connection.used_ ? null : connection
+
+  static MAX-RECENT-OPENS_ ::= 8
 
   stream_ client/int handle/any -> SandboxConnection:
     if handle is not int: throw "WRONG_OBJECT_TYPE"
     result := resource client handle
     if result is not SandboxConnection: throw "INVALID_ARGUMENT"
-    return result as SandboxConnection
+    connection := result as SandboxConnection
+    connection.used_ = true
+    return connection

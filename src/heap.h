@@ -84,6 +84,29 @@ class ObjectHeap {
   void process_registered_vm_finalizers(RootCallback* cb, LivenessOracle* oracle);
 
   void iterate_finalization_roots(RootCallback* cb);
+#ifndef TOIT_FREERTOS
+  // The heap dumps of the differential test (src/sandbox_gc.cc, TOIT_GC_DUMP):
+  // calls [f] for every finalizer node: list (0 registered callback, 1
+  // runnable, 2 VM), kind (0 Toit, 1 weak map, 4 VM), the node, its key and
+  // lambda.
+  void dump_finalizer_nodes(void* context, void (*f)(void* context, int list, int kind, void* node, Object* key, Object* lambda));
+#endif
+#ifdef TOIT_SANDBOX_RUST_GC
+  // The finalizer nodes for the proved in-place collector (src/sandbox_gc.cc;
+  // verified/gc/TRUSTED.md section 10). The node array has six words per
+  // node: kind (0 Toit, 1 weak map, 2 and 3 the same in the queue, 4 VM),
+  // key, lambda (0 for VM nodes), verdict, two words the collector uses;
+  // the registered callback finalizers, then the queue, then the VM
+  // finalizers, each in list order. [external] gets two words per VM node:
+  // the key's external memory and its accounted size, read before the
+  // collection (a dead key is overwritten by it).
+  word rust_gc_node_count(word* callback_nodes);
+  void rust_gc_fill_nodes(uword* nodes, uword* external);
+  // After the collection: the verdicts acted on (KEEP: key and lambda
+  // written back; QUEUE: the same and the node moved to the queue; DELETE:
+  // unlinked and deleted; FREE: the external memory freed, then DELETE).
+  void rust_gc_apply_verdicts(const uword* nodes, const uword* external);
+#endif
 
   Program* program() const { return program_; }
 

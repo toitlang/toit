@@ -51,8 +51,23 @@ enum MessageFormat {
   MESSAGE_FORMAT_TISON,
 };
 
+// The format of an inter-process message (a malloced buffer; messages never
+// leave the device):
+//   offset 0: uint32, the length L of the encoding of the value;
+//   offset 4: uint32, the number k of out-of-line blocks (at most
+//             MESSAGING_ENCODING_MAX_EXTERNALS);
+//   offset 8: k pointers, the blocks (malloced copies of strings and byte
+//             arrays, transferred external byte arrays), then k uint32s,
+//             their content lengths (below MESSAGING_ENCODING_MAX_SIZE);
+//   then L bytes: the encoding of the value, in which an out-of-line string
+//             or byte array is only its tag: its content is the next block.
+// The decoder checks every read against L and every block against k, so a
+// message needs no property of its encoding to be decoded safely, and a
+// message is freed from its header alone (MessageDecoder::deallocate).
 enum {
-  MESSAGING_PROCESS_MESSAGE_SIZE = 3,
+  MESSAGING_HEADER_SIZE = 8,
+  // A smi below 256: a tag and at most two digits.
+  MESSAGING_PROCESS_MESSAGE_SIZE = MESSAGING_HEADER_SIZE + 3,
 
   MESSAGING_ENCODING_MAX_NESTING      = 8,
   // The decoder is more lenient than the encoder, but must bound the
@@ -70,6 +85,12 @@ enum {
   // This constant needs to be kept in sync with the one in lib/core/message_.toit.
   MESSAGING_RESERVED_MESSAGE_TYPES = 64,
 };
+
+// The offset of the encoding in a message with [blocks] out-of-line blocks
+// (the header and the table of blocks before it).
+inline word messaging_encoding_offset(uword blocks) {
+  return MESSAGING_HEADER_SIZE + blocks * (sizeof(uint8*) + sizeof(uint32));
+}
 
 // These constants need to be kept in sync with the ones in lib/core/message_.toit.
 enum SystemMessageType {
@@ -190,35 +211,51 @@ class ObjectNotifyMessage : public Message {
 };
 
 /**
-Takes ownership of the buffer.
-If the buffer is null, it simulates an encoding, calculating only the size, but
-  not causing any allocations.
-If the buffer is not null then allocations are made, pointed to by the encoded
-  message.  They will be freed by the destructor.  If a message is successfully
-  constructed, take_buffer() should be called so that allocations (including
-  the buffer) are not freed by the destructor.  It is then the responsibility of
-  the Message's destructor to free memory.
+An encoder runs twice: a size pass (no buffer) computes buffer_size() and
+  externals_count(); the write pass gets a buffer of that size and room for
+  that many out-of-line blocks, and takes ownership of it.
+The write pass checks every write against the buffer: a write that does not
+  fit is not made, and finish() then fails. The size pass only measures, so
+  the buffer is never overrun, whatever the passes do.
+In the write pass allocations are made, pointed to by the encoded message.
+  They will be freed by the destructor.  If a message is successfully
+  constructed (finish() returned true), take_buffer() should be called so that
+  allocations (including the buffer) are not freed by the destructor.  It is
+  then the responsibility of the Message's destructor to free memory.
 */
 class MessageEncoder {
  public:
-  explicit MessageEncoder(uint8* buffer) : buffer_(buffer), take_ownership_of_buffer_(true) {}
-  MessageEncoder(Process* process, uint8* buffer)
-      : MessageEncoder(process, buffer, MESSAGE_FORMAT_IPC, true) {}
+  // A size pass.
+  explicit MessageEncoder(Process* process)
+      : MessageEncoder(process, null, 0, 0, MESSAGE_FORMAT_IPC, false) {}
+  // A write pass into the [size] bytes at [buffer] with room for [externals]
+  // out-of-line blocks (what the size pass computed). Takes ownership of the
+  // buffer.
+  MessageEncoder(Process* process, uint8* buffer, word size, unsigned externals)
+      : MessageEncoder(process, buffer, size, externals, MESSAGE_FORMAT_IPC, true) {}
   ~MessageEncoder();
 
   static void encode_process_message(uint8* buffer, uint8 value);
 
   // The largest encoding of encode_rpc_error_reply with an error of
-  // RPC_ERROR_REPLY_MAX_ERROR bytes.
+  // RPC_ERROR_REPLY_MAX_ERROR bytes, and the size of its buffer.
   static const int RPC_ERROR_REPLY_MAX_ERROR = 32;
   static const int RPC_ERROR_REPLY_MAX_SIZE = 16 + RPC_ERROR_REPLY_MAX_ERROR;
+  static const int RPC_ERROR_REPLY_MAX_BUFFER = MESSAGING_HEADER_SIZE + RPC_ERROR_REPLY_MAX_SIZE;
   // Encodes the RPC error reply [id, true, error, null] (the form of
   // RpcBroker's exception replies) into a new malloced buffer and stores
-  // its size in [size]. [id] must be nonnegative and [error] at most
+  // its encoded size in [size]. [id] must be nonnegative and [error] at most
   // RPC_ERROR_REPLY_MAX_ERROR bytes. Returns null if malloc fails.
   static uint8* encode_rpc_error_reply(int id, const char* error, word* size);
 
+  // The size of the encoding of the value.
   word size() const { return cursor_; }
+  // The size of the buffer the write pass needs (the header, the table of
+  // out-of-line blocks and the encoding).
+  word buffer_size() const {
+    return encoding_tison() ? cursor_ : messaging_encoding_offset(externals_count_) + cursor_;
+  }
+  unsigned externals_count() const { return externals_count_; }
   // The encoded size plus the size of all out-of-line data.
   word total_size() const { return cursor_ + external_bytes_; }
   bool malloc_failed() const { return malloc_failed_; }
@@ -244,9 +281,14 @@ class MessageEncoder {
   */
   uint8* take_buffer();
 
+  // Completes an inter-process message: in the write pass, writes the header
+  // after checking that the encoding fit the buffer and filled the table of
+  // blocks. Returns false (and the message must not be used) otherwise.
+  bool finish();
+
   bool encode(Object* object) {
     ASSERT(!encoding_tison());
-    return encode_any(object) && !is_too_large();
+    return encode_any(object) && !is_too_large() && finish();
   }
   bool encode_bytes_external(void* data, word length, bool free_on_failure = true);
   // If 'is_exception' is true, encodes the string.
@@ -263,12 +305,14 @@ class MessageEncoder {
   Object* create_error_object(Process* process);
 
  protected:
-  MessageEncoder(Process* process, uint8* buffer, MessageFormat format, bool take_ownership_of_buffer);
+  MessageEncoder(Process* process, uint8* buffer, word size, unsigned externals,
+                 MessageFormat format, bool take_ownership_of_buffer);
 
   bool encoding_for_size() const { return buffer_ == null; }
   bool encoding_tison() const { return format_ == MESSAGE_FORMAT_TISON; }
   unsigned copied_count() const { return copied_count_; }
-  unsigned externals_count() const { return externals_count_; }
+  // Whether the write pass's encoding fit its buffer.
+  bool fits() const { return cursor_ <= capacity_; }
 
   bool encode_any(Object* object);
 
@@ -288,12 +332,19 @@ class MessageEncoder {
   Program* const program_ = null;
   const MessageFormat format_ = MESSAGE_FORMAT_IPC;
 
-  // The buffer is null when we're encoding for size.
-  // When encoding has completed, the buffer may be null because
-  //   someone else has taken responsibility for it and the data
-  //   it points at.
-  uint8* buffer_;
+  // The message (the malloced buffer with the header; null in the size pass
+  // and for TISON). When encoding has completed, it may be null because
+  // someone else has taken responsibility for it and the data it points at.
+  uint8* message_ = null;
   bool take_ownership_of_buffer_ = false;
+  // The room for out-of-line blocks in the message's table, and the blocks
+  // entered.
+  unsigned table_size_ = 0;
+  unsigned blocks_ = 0;
+  // Where the encoding is written, and its room: null and 0 when we're
+  // encoding for size. Every write checks the room.
+  uint8* buffer_ = null;
+  word capacity_ = 0;
   word cursor_ = 0;
   word external_bytes_ = 0;
   int nesting_ = 0;
@@ -326,12 +377,14 @@ class MessageEncoder {
   bool encode_map(Instance* instance);
 
   void write_uint8(uint8 value) {
-    if (!encoding_for_size()) buffer_[cursor_] = value;
+    if (cursor_ < capacity_) buffer_[cursor_] = value;
     cursor_++;
   }
 
   void write_uint64(uint64 value);
-  void write_pointer(void* value);
+  void write_bytes(const void* data, word length);
+  // An out-of-line block: its tag in the encoding, the block in the table.
+  void write_block(uint8 tag, void* data, word length);
 
   friend class SystemMessage;
 };
@@ -340,9 +393,9 @@ class MessageEncoder {
 class TisonEncoder : public MessageEncoder {
  public:
   TisonEncoder(Process* process)
-      : MessageEncoder(process, null, MESSAGE_FORMAT_TISON, false) {}
-  TisonEncoder(Process* process, uint8* buffer, unsigned payload_size)
-      : MessageEncoder(process, buffer, MESSAGE_FORMAT_TISON, false)
+      : MessageEncoder(process, null, 0, 0, MESSAGE_FORMAT_TISON, false) {}
+  TisonEncoder(Process* process, uint8* buffer, word size, unsigned payload_size)
+      : MessageEncoder(process, buffer, size, 0, MESSAGE_FORMAT_TISON, false)
       , payload_size_(payload_size) {
     ASSERT(payload_size > 0);
   }
@@ -362,17 +415,19 @@ class TisonEncoder : public MessageEncoder {
 
 class MessageDecoder {
  public:
-  explicit MessageDecoder(const uint8* buffer) : buffer_(buffer) {}
-  MessageDecoder(Process* process, const uint8* buffer)
-      : MessageDecoder(process, buffer, INT_MAX, MESSAGE_FORMAT_IPC) {}
+  // A decoder of the inter-process message [message] (the format above) for
+  // [process] (not null).
+  MessageDecoder(Process* process, const uint8* message);
+  // A decoder of the inter-process message [message] without a process: for
+  // its external data, or a small integer.
+  explicit MessageDecoder(const uint8* message);
 
-  static bool decode_process_message(const uint8* buffer, int* value);
+  static bool decode_process_message(const uint8* message, int* value);
 
   // Reads the id of an RPC reply ([id, ...], a nonnegative smi) from the
-  // start of the encoding [buffer] of a message from an unrestricted sender
-  // (the encoder made it, so the reads stay inside it). Returns false if
-  // the encoding doesn't start that way.
-  static bool decode_rpc_reply_id(const uint8* buffer, int* id);
+  // start of the encoding of [message]. Returns false if the encoding
+  // doesn't start that way.
+  static bool decode_rpc_reply_id(const uint8* message, int* id);
 
   bool success() const { return status_ == DECODE_SUCCESS; }
   bool allocation_failed() const { return status_ == DECODE_ALLOCATION_FAILED; }
@@ -381,14 +436,14 @@ class MessageDecoder {
   void register_external_allocations();
   void remove_disposing_finalizers();
 
-  Object* decode() { ASSERT(!decoding_tison()); return decode_any(); }
+  // Decodes the message's value. A success has read every out-of-line block
+  // of the message.
+  Object* decode();
   bool decode_external_data(void** data, word* length);
   bool decode_rpc_request_external(int* id, int* name, void** data, word* length);
 
-  // Encoded messages may contain pointers to external areas allocated using
-  // malloc. To deallocate such messages, we have to traverse them and free
-  // all external areas before freeing the buffer itself.
-  static void deallocate(uint8* buffer);
+  // Frees the message and every out-of-line block of its table.
+  static void deallocate(uint8* message);
 
  protected:
   MessageDecoder(Process* process, const uint8* buffer, word size, MessageFormat format);
@@ -416,19 +471,32 @@ class MessageDecoder {
 
   Process* const process_ = null;
   Program* const program_ = null;
-  const uint8* const buffer_;
-  const word size_ = INT_MAX;
+  // The encoding and its length (for IPC: after the message's header).
+  const uint8* buffer_ = null;
+  word size_ = 0;
   const MessageFormat format_ = MESSAGE_FORMAT_IPC;
 
   word cursor_ = 0;
   int nesting_ = 0;
   Status status_ = DECODE_SUCCESS;
 
+  // The message's out-of-line blocks (IPC): the table of the header, its
+  // length, and the blocks read so far.
+  uint8* const* block_data_ = null;
+  const uint32* block_lengths_ = null;
+  unsigned block_count_ = 0;
+  unsigned blocks_read_ = 0;
+
   unsigned externals_count_ = 0;
   HeapObject* externals_[MESSAGING_ENCODING_MAX_EXTERNALS];
   word externals_sizes_[MESSAGING_ENCODING_MAX_EXTERNALS];
 
   void register_external(HeapObject* object, word length);
+  // Reads the header of the inter-process message [message] (the format).
+  void read_header(const uint8* message);
+  // The next out-of-line block, or false when the message has none left or
+  // its length is not that of a content.
+  bool read_block(uint8** data, word* length);
 
   Object* decode_string(bool inlined);
   Object* decode_array();
@@ -438,15 +506,12 @@ class MessageDecoder {
   Object* decode_large_integer();
   Object* decode_integer(int64 value);
 
-  void deallocate();
-
   uint8 read_uint8() {
     word cursor = cursor_++;
     return (cursor < size_) ? buffer_[cursor] : 0;
   }
 
   uint64 read_uint64();
-  uint8* read_pointer();
 };
 
 class TisonDecoder : public MessageDecoder {

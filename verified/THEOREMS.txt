@@ -237,6 +237,135 @@ pub proof fn theorem_initial(p: Program2, c: Cert, trusted: bool, heap0: Seq<Hea
         wf(p, c, initial_state(p, heap0, globals0)),
 
 ==============================================================================
+Top-level theorems: crate gc (8)
+==============================================================================
+
+--- lemma_roots_cover_live  (gc/src/bridge.rs)
+pub proof fn lemma_roots_cover_live(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>, tn: int, s: State2)
+    requires collected_objs(c, h, st, rptr, rv, rvp, tn), roots_cover(s, rv),
+    ensures state_live(s, h, st),
+
+--- lemma_spec_collection_core_ip  (gc/src/bridge.rs)
+pub proof fn lemma_spec_collection_core_ip(ap: Program2, cb: Seq<u16>, s: State2, n0: int,
+                                           c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>, tused: *mut usize, tn: int)
+    requires
+        ctx_ok(c), heap_ok(c, h),
+        ip_collected(c, h, st, rptr, rv, rvp, tused, tn),
+        toit_spec::v2::sound::running_ok(ap, s),
+        roots_core(s, rv),
+        rep(saved(s).heap, h, cb),
+        heap_model_ok(s.heap, h.addr, cb),
+        0 <= n0 <= s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] s.heap[i].ro <==> i < n0),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] from(h, i) <==> i >= n0),
+        forall|i: int| 0 <= i < ap.roots.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.roots[i]),
+        forall|i: int| 0 <= i < ap.literals.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.literals[i]),
+    ensures ({
+        let lv = live_seq(h, st);
+        let ren = gcbridge::ren_of(lv);
+        let back = gcbridge::back_of(lv);
+        let s2 = renamed(saved(s), ren, back);
+        let a2 = Seq::new(back.len(), |k: int| st.addr2[back[k]]);
+        &&& collection(ap, saved(s), s2)
+        &&& heap_model_ok(s2.heap, a2, cb)
+        &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
+        &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
+    }),
+
+--- lemma_spec_collection_core_fin  (gc/src/bridge.rs)
+pub proof fn lemma_spec_collection_core_fin(ap: Program2, cb: Seq<u16>, s: State2, n0: int,
+                                            c: Ctx, h: H, hf: H, st: St, rptr: *mut usize, rv: Seq<AVal>,
+                                            nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, main: Set<int>,
+                                            ttab: *mut usize, tused: *mut usize, w: Window)
+    requires
+        heap_ok(c, h), heap_ok(c, hf),
+        collected_objs(c, hf, st, rptr, rv, fin_roots(rv, nodes), w.pages as int),
+        fin_done(c, h, hf, st, rv, nodes, nm, ncb, nn, main),
+        toit_spec::v2::sound::running_ok(ap, s),
+        roots_core(s, rv),
+        h.objs.len() == s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> #[trigger] obj_struct(saved(s).heap[i], h.objs[i], cb),
+        heap_model_ok(s.heap, h.addr, cb),
+        0 <= n0 <= s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] s.heap[i].ro <==> i < n0),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] from(h, i) <==> i >= n0),
+        forall|i: int| 0 <= i < ap.roots.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.roots[i]),
+        forall|i: int| 0 <= i < ap.literals.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.literals[i]),
+        null2(ap) == Value::Obj(c.nullid@ as usize),
+        weak_keys_maps(ap, saved(s), h, nodes, ncb),
+    ensures ({
+        let s1 = fin_state(ap, c, saved(s), h, hf);
+        let lv = live_seq(hf, st);
+        let ren = gcbridge::ren_of(lv);
+        let back = gcbridge::back_of(lv);
+        let s2 = renamed(s1, ren, back);
+        let a2 = Seq::new(back.len(), |k: int| st.addr2[back[k]]);
+        &&& zapped(ap, saved(s), s1)
+        &&& collection(ap, saved(s), s2)
+        &&& heap_model_ok(s2.heap, a2, cb)
+        &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
+        &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
+    }),
+
+--- lemma_spec_collection_core_ip_w  (gc/src/bridge.rs)
+pub proof fn lemma_spec_collection_core_ip_w(ap: Program2, cb: Seq<u16>, s: State2, n0: int,
+                                             c: Ctx, h: H, hs: H, hw: H, hf: H, st: St, rptr: *mut usize, rv: Seq<AVal>,
+                                             nodes: Seq<Node>, nodes2: Seq<Node>, nodesw: Seq<Node>, nm: Map<int, PointsTo<usize>>,
+                                             ncb: int, nn: int, main: Set<int>, tused: *mut usize, tn: int)
+    requires
+        ctx_ok(c), heap_ok(c, h), heap_ok(c, hs), heap_ok(c, hw), heap_ok(c, hf),
+        hide_ok(c, h, hs, nodes, nodes2, ncb), weak_ok(c, hs, hw, nodes2, nodesw, ncb),
+        ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, tn),
+        fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main),
+        nodesw.len() == nodes.len(),
+        forall|m: int| 0 <= m < nodes.len() ==> (#[trigger] nodesw[m]).key == nodes[m].key && nodesw[m].kind == nodes[m].kind,
+        keys_ok(h, nodes, ncb), c.map_cid != c.list_cid, 0 <= ncb <= nodes.len(),
+        toit_spec::v2::sound::running_ok(ap, s),
+        roots_core(s, rv),
+        h.objs.len() == s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> #[trigger] obj_struct(saved(s).heap[i], h.objs[i], cb),
+        heap_model_ok(s.heap, h.addr, cb),
+        0 <= n0 <= s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] s.heap[i].ro <==> i < n0),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] from(h, i) <==> i >= n0),
+        forall|i: int| 0 <= i < ap.roots.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.roots[i]),
+        forall|i: int| 0 <= i < ap.literals.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.literals[i]),
+        null2(ap) == Value::Obj(c.nullid@ as usize),
+        weak_keys_maps(ap, saved(s), h, nodes, ncb), cids_ok(ap, c),
+    ensures ({
+        let s1 = fin_state_w(ap, c, saved(s), h, hf);
+        let lv = live_seq(hf, st);
+        let ren = gcbridge::ren_of(lv);
+        let back = gcbridge::back_of(lv);
+        let s2 = renamed(s1, ren, back);
+        let a2 = Seq::new(back.len(), |k: int| st.addr2[back[k]]);
+        &&& zapped(ap, saved(s), s1)
+        &&& collection(ap, saved(s), s2)
+        &&& heap_model_ok(s2.heap, a2, cb)
+        &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
+        &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
+    }),
+
+--- lemma_set_int_range_empty  (gc/src/itrace.rs)
+pub proof fn lemma_set_int_range_empty()
+    ensures set_int_range(0, 0) == Set::<int>::empty(),
+
+--- lemma_shift_bit  (gc/src/mark.rs)
+pub proof fn lemma_shift_bit(x: u32, b: u32)
+    requires b < 32,
+    ensures ((x >> b) & 1u32 == 1u32) == (((x >> b) & 1u32) == 1u32),
+
+--- lemma_same_abstraction  (gc/src/shrink.rs)
+pub proof fn lemma_same_abstraction(c: Ctx, o: AObj)
+    requires obj_ok(o), htag(hdr(o)) == STACK_TAG, red(c, o) > 0,
+    ensures same_abstraction(o, cimg(c, o)), stop(cimg(c, o)) == stop(o) - red(c, o), slen(cimg(c, o)) == slen(o) - red(c, o),
+
+--- lemma_same_val  (gc/src/update.rs)
+pub proof fn lemma_same_val(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, v: AVal)
+    requires heap_ok(c, h), slot_ok(c, h.objs.len() as int, v), v is Ref ==> !(from(h, v->Ref_0) && marked(mk, v->Ref_0)),
+    ensures enc(naddr(c, h, mk, pl), v) == enc(h.addr, v),
+
+==============================================================================
 Top-level theorems: crate vmverify (0)
 ==============================================================================
 
@@ -358,6 +487,30 @@ pub fn vprogram_of<'a>(e: &'a ExecProgram, methods: MTable<'a>, h: u16) -> (r: V
         methods@.len() == e.methods@.len(),
         forall|i: int| 0 <= i < e.methods@.len() ==> #[trigger] minfo(methods@[i], h) == e.methods@[i],
     ensures vview(&r) == pview2(e),
+
+==============================================================================
+Verified exec entry points: crate gc (1)
+==============================================================================
+
+--- collect_inplace  (gc/src/inplace.rs)
+pub fn collect_inplace(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, tused: *mut usize,
+                       Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>,
+                       Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,
+                       Tracked(mb): Tracked<Map<(int, int), PointsTo<u32>>>, Tracked(lw): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
+                       Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>, Tracked(rp): Tracked<&mut Map<int, PointsTo<usize>>>,
+                       Tracked(tup): Tracked<&mut Map<int, PointsTo<usize>>>) -> (r: Option<(usize, Tracked<Mk>, Ghost<Map<int, (int, int)>>)>)
+    requires
+        ctx_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *old(fp)),
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), mperm(*c, *m, mb),
+        lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp), lshape(*c, *l, *old(lw)),
+        roots_in(*c, h, *old(rp), rptr, rv), rv.len() == rlen,
+        c.nf >= 1, tused@.addr + c.nf * W <= usize::MAX,
+        forall|p: int| 0 <= p < c.nf ==> #[trigger] wperm_ok(*old(tup), p, tused, p),
+    ensures
+        match r {
+            Some((tn, mk, pl)) => ip_collected(*c, h, ip_st(*c, h, mk@, pl@, *final(fp), *final(rp), *final(tup), tn as int), rptr, rv, rv, tused, tn as int),
+            None => *final(fp) == *old(fp) && *final(rp) == *old(rp),
+        },
 
 ==============================================================================
 Verified exec entry points: crate vmverify (0)

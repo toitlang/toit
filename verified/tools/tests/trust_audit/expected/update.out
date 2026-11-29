@@ -1,4 +1,4 @@
-Escape-hatch audit: 6 files, 78 occurrences in 72 (item, kind) groups.
+Escape-hatch audit: 7 files, 87 occurrences in 78 (item, kind) groups.
   core  admit                               1
   core  assume                              2
   core  assume_new                          2
@@ -30,6 +30,10 @@ Escape-hatch audit: 6 files, 78 occurrences in 72 (item, kind) groups.
   core  verus_attr                          1
   core  verus_internal                      1
   core  when_used_as_spec                   1
+  gc    assume_new                          4
+  gc    external_body                       2
+  gc    global_layout                       2
+  gc    plain_rust_item                     1
   spec  assume                              1
   spec  cargo_metadata                      4
   spec  cfg                                 1
@@ -41,7 +45,7 @@ Escape-hatch audit: 6 files, 78 occurrences in 72 (item, kind) groups.
   vmverify unsafe                              3
 Wrote verified/TRUSTED.toml; fill in every TODO justification.
 
-Allowlisted items not mentioned in the crate's trust document (report only) (64):
+Allowlisted items not mentioned in the crate's trust document (report only) (67):
   core/TRUSTED.md: does not mention `<module>` (cfg, core/src/lib.rs)
   core/TRUSTED.md: does not mention `<module>` (inner_attr, core/src/lib.rs)
   core/TRUSTED.md: does not mention `Alias` (plain_rust_item, core/src/lib.rs)
@@ -102,6 +106,9 @@ Allowlisted items not mentioned in the crate's trust document (report only) (64)
   spec/DESIGN.md: does not mention `interp_helper` (plain_rust_item, spec/src/lib.rs)
   spec/DESIGN.md: does not mention `no_justification` (external_body, spec/src/lib.rs)
   spec/DESIGN.md: does not mention `rejected_and_flagged` (assume, spec/src/lib.rs)
+  gc/TRUSTED.md: does not mention `derive_miscounted` (assume_new, gc/src/lib.rs)
+  gc/TRUSTED.md: does not mention `derive_miscounted` (external_body, gc/src/lib.rs)
+  gc/TRUSTED.md: does not mention `toit_gc_collect_inplace` (plain_rust_item, gc/src/lib.rs)
   vmverify/README.md: does not mention `metadata.verus.verify` (cargo_metadata, vmverify/Cargo.toml)
   vmverify/README.md: does not mention `*` (plain_rust_file, vmverify/src/lib.rs)
   vmverify/README.md: does not mention `safe_wrapper` (unsafe, vmverify/src/lib.rs)
@@ -125,7 +132,7 @@ rlimit overrides (report only) (1):
 Parser warnings outside verus! (report only) (1):
   PARSE     core/src/plain.rs:26: unrecognized item at `unrecognized_item_here`
 
-Theorems: core: 5 top-level proof fns, 2 exec entry points, spec: 2 top-level proof fns, 2 exec entry points, vmverify: 0 top-level proof fns, 0 exec entry points
+Theorems: core: 5 top-level proof fns, 2 exec entry points, spec: 2 top-level proof fns, 2 exec entry points, gc: 0 top-level proof fns, 0 exec entry points, vmverify: 0 top-level proof fns, 0 exec entry points
 Wrote verified/THEOREMS.txt (CHANGED: review and commit it).
 
 ESCAPE-HATCH AUDIT FAILED (8):

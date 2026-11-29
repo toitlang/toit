@@ -413,10 +413,11 @@ tier (`--slow`) cannot pass today (section 2.6).
 
 ### 2.3 Trusted Rust (`verified/TRUSTED.toml`)
 
-234 allowlisted items with 247 occurrences (each with a justification
-and an exact count; unlisted occurrences fail the gate): core 132 items
-(143 occurrences), spec 60 (60), vmverify 42 (44); before branch
-loader/proved 224 items (core 128, spec 52, vmverify 44). The branch
+238 allowlisted items with 267 occurrences in four crates (each with a
+justification and an exact count; unlisted occurrences fail the gate):
+core 132 items (143 occurrences), spec 60 (60), vmverify 42 (44), gc 4
+(20); before branch loader/proved 228 items (core 128, spec 52, vmverify
+44, gc 4). The branch
 replaced broad items by narrow ones: out went `from_vm.rs` (one
 `plain_rust_file` of 809 lines and four `unsafe` items), the three
 `assume_new`s of `toit_v2_run` (one item), `Accepted::trusted_program`
@@ -435,6 +436,7 @@ of trusted programs).
 | core (132) | 45 `external_body`, 40 `plain_rust_item`, 34 `unsafe`, 8 `assume_new`, 2 `assume_specification`, 1 `plain_rust_file` (`machine.rs`, the checked loop, not built on devices), 1 `global_layout`, 1 `exec_allows_no_decreases_clause` (the run loop: no termination claimed) |
 | spec (60) | 17 `plain_rust_file` (the reference interpreter, command-line tools, certificate inference and encoder for hosts), 16 `external_body` (9 in `xvec.rs`, 3 in format 1's `exec_step.rs`, 4 `image::cast_*`), 12 `unsafe` (`xvec.rs`, `image::cast_*`), 7 `cfg`, 5 `plain_rust_item`, 3 `uninterp` |
 | vmverify (42) | 11 `plain_rust_file` (FFI, diagnostics, test support; no conversion any more), 30 `unsafe`, 1 `cargo_metadata` |
+| gc (4) | 1 `external_body` (`entry::derive`, the in-place collector's derivation point, gc/TRUSTED.md section 10), 1 `assume_new` (16 occurrences: the ghost state of `derive`), 1 `plain_rust_item` (the C entry `toit_gc_collect_inplace`), 1 `global_layout` (2 occurrences) |
 
 What they amount to (verified/core/TRUSTED.md section 0 and 6):
 
@@ -542,10 +544,10 @@ section at this commit.
 
 | Component | Proved | Assumed or only tested |
 |---|---|---|
-| Collector | VeriFast (unbounded, both widths): marking, scavenging, root processing, object moves, stack relocation, mark bits; Frama-C/WP: page scan; many ESBMC fixtures (bounded) | **that a collection is `gc_steps`**: root completeness, preservation of the reachable graph, all live references registered; the assumptions `gc_equiv_trans`, `stack_copy_equiv`, `gc_owns`; the heap and stack bridges of CONTRACTS.toml. A Rust young-generation copy was proved in a pilot (`gcbridge::lemma_collected`); the plan is a Rust+Verus collector |
+| Collector | VeriFast (unbounded, both widths): marking, scavenging, root processing, object moves, stack relocation, mark bits; Frama-C/WP: page scan; many ESBMC fixtures (bounded) | **that a collection is `gc_steps`**: root completeness, preservation of the reachable graph, all live references registered; the assumptions `gc_equiv_trans`, `stack_copy_equiv`, `gc_owns`; the heap and stack bridges of CONTRACTS.toml. A Rust young-generation copy was proved in a pilot (`gcbridge::lemma_collected`); the plan is a Rust+Verus collector, present as `verified/gc` behind the opt-in TOIT_SANDBOX_RUST_GC (default off; assumptions `sandbox_gc_roots`, `sandbox_gc_verdicts`) |
 | Allocator | VeriFast: semispace, young allocation, free lists, remembered cards, limits; ESBMC fixtures | raw space and its relation to the abstract heap (establishing `heap_model_ok`), address-to-metadata mapping, OS page providers, contract-only `allocate_instance`, `allocate_double`, `allocate_large_integer` |
 | Scheduler | VeriFast: ready queue, workers, targets; ESBMC (bounded): GC barrier, delivery, teardown, spawn, notify, timer dispatch | `resumed` as a whole; notifier locking and lifetime; locks and the OS modelled at call boundaries |
-| Messages | VeriFast: encoder, decoder, receive ownership, sender | 7 decoder assumptions (`ipc_begin`, `ipc_room`, `ipc_pointer`, `ipc_external`, `ipc_length`, `ipc_end`, `gc_owns`), `two_pass_room` (encoder), the encoders of `process_send` and spawn |
+| Messages | VeriFast: encoder (every write checks the buffer it is given), decoder (any message: the header bounds every read, the table every block), receive ownership, sender; since branch ipc/prove-assumptions without the seven IPC assumptions (`two_pass_room`, `ipc_begin`, `ipc_room`, `ipc_pointer`, `ipc_external`, `ipc_length`, `ipc_end`), replaced by a message format with a header and a table of blocks (docs: verified/cxx/annotated/README.md, "The message format") | `gc_owns` (GC-class); the mailbox model handing a message (`msg_whole`: buffer, header and table, blocks) from sender to receiver; the encoders of `process_send` and spawn (their buffer and hand-over not rendered; their writes are proved to stay in the buffer they give the encoder) |
 | Install-time checks | VeriFast: `builtin_classes_error`, `has_valid_error_roots`; ESBMC: the builtin-class check on both widths; Frama-C/WP: the record validation loop; Verus: the whole verifier, since format note 24 including the reading of the image (`image::verify_image` accepts only if `image_ok`: the layout of every table, every object decoded in place, no overlapping tables or objects, the builtin roots, `loaded_ok`, `table_ok` and `accepts` by the single-pass `v2::walk`), and the C++ runs the same proven layout check (`toit_vmverify_layout`) before it reads an image | that every untrusted process runs a table that passed `v2_verify` (reviewed); the deleted `builtin_roots_error` (no verdict) and `image_layout_error` (no LP64 verdict) are not needed any more |
 | FFI glue | VeriFast: `interpreter_v2` glue; ESBMC: core entry (bounded) | `gc_allocate_exception` and the exception encoder (not rendered) |
 | Primitives (150 in the untrusted set) | 106 are ported to Rust and proved in Verus against `prim_spec`; of their C++ fallbacks, 62 are proved with VeriFast and 42 are proved unreachable from untrusted code (the list `prims::never_falls_back` has 45 ports, 3 of them with VeriFast-proved C++ too; 35 and 34 before branch prims/trust-round); of the 44 primitives that stay in C++, 33 are VeriFast-proved and 11 have bounded ESBMC body checks | 2 reachable contract-only fallbacks (`number_to_integer`, `smi_multiply`, both only after an allocation that did not fit; 10 before branch prims/trust-round, which made the ports of `blob_equals`, `blob_index_of`, `byte_array_at`, `byte_array_length`, `compare_simple_json_string`, `list_add`, `size_of_json_number` and `string_rune_count` total, the `list_add` one fixing a VM crash in the C++ `Interpreter::fast_at`); open parts of proved ones (`process_send`'s graph correspondence, byte preservation in three string conversions) |
@@ -555,10 +557,14 @@ section at this commit.
 
 ### 2.5 Assumptions and trusted specifications
 
-* `[[assumption]]` entries in `verified/CONTRACTS.toml`: 11
-  (`two_pass_room`, `gc_equiv_trans`, `stack_copy_equiv`, `prim_retry`,
-  the six `ipc_*`, `gc_owns`), each checked to be bodiless with exactly
-  the listed contract; the gate fails on an unlisted bodiless lemma.
+* `[[assumption]]` entries in `verified/CONTRACTS.toml`: 6
+  (`gc_equiv_trans`, `stack_copy_equiv`, `prim_retry`, `gc_owns`, and for
+  the opt-in proved collector (TOIT_SANDBOX_RUST_GC) `sandbox_gc_roots`
+  (root completeness of the C++ root array) and `sandbox_gc_verdicts`
+  (what the C++ does with the collector's results); 11 before branch
+  ipc/prove-assumptions removed `two_pass_room` and the six `ipc_*`),
+  each checked to be bodiless with exactly the listed contract; the gate
+  fails on an unlisted bodiless lemma.
 * Bridges: `stack`, `primitive`, `heap` (CONTRACTS.toml, "the remaining
   reviewed assumption of the seam"); not checked by a tool.
 * Trusted VeriFast specifications (README, "What remains trusted in the
@@ -745,9 +751,9 @@ the effort. Sizes: small (hours to a day), days, weeks.
 | 8 | ~~Close the install-time checks~~ **Done 2026-11-28** (branch loader/proved, format note 24): the layout check is the proven `image::x_layout` (Verus, both widths), run by the C++ before it reads an image and by the verifier and the core on the bytes they read; the builtin roots are checked by the proven `image::roots_ok`; the C++ `image_layout_error` and `builtin_roots_error` and the ESBMC job `install-image-layout` (and its `known_noverdict` entry) are deleted. `builtin_classes_error` stays (VeriFast) | "the install-time checks are proved" without word-size qualification | days | none | proof (no format change was needed) |
 | 9 | ~~Prove the loader conversion `from_vm.rs`~~ **Done 2026-11-28** (branch loader/proved, format note 24), by removing it: one proven reader (`toit_spec::v2::image`) shared by the verifier and the core reads the image in place; the core's tables are views of the same bytes (`loader::load_accepted`), and `theorem::loaded` is derived (`loader::theorem_loaded`, `theorem_process_image`). Remaining: the verdict record's meaning (`Recorded::untrusted`: flash binding, epoch, checksum), the image derivation (one byte slice per side, `image::cast_*`, `Table::from_slice`) and the C++ initial state (`loader::started`) | the loader contract from trusted to proved, except the flash binding and the initial state | weeks | none | proof; no format change |
 | 10 | Rendering trust: record mutant verdicts at every gate run; render the device configuration; extend the machine-code comparison; reduce `-assume_left_to_right_evaluation` dependence | the C++ proofs mean what they say for device builds | days | none | gate, proof hygiene |
-| 11 | The collector and allocator in Rust and Verus, delivering `gc_steps` and establishing `heap_model_ok` | removes `gc_equiv_trans`, `stack_copy_equiv`, `gc_owns`, the heap and stack bridges, the GC part of `resumed`, the derivation points after collections | weeks to months | the pilot (`gcbridge`) | redesign |
-| 12 | IPC: prove the 7 decoder assumptions and `two_pass_room`, or a message format that a single-pass encoder and a self-bounding decoder handle | removes 8 of the 11 assumptions | weeks | none | proof, or a new message format |
-| 13 | The 5 no-verdict LP64 jobs and the ILP32 slow tier in a regular run | removes "for 32-bit words only" from the host statement | days (restructure fixtures) | none | proof engineering |
+| 11 | The collector and allocator in Rust and Verus, delivering `gc_steps` and establishing `heap_model_ok` | removes `gc_equiv_trans`, `stack_copy_equiv`, `gc_owns`, the heap and stack bridges, the GC part of `resumed`, the derivation points after collections | weeks to months | the pilot (`gcbridge`) | redesign; **in progress**: the proved collector crate `verified/gc` (Verus, both widths; `verified/gc/check.sh`) is in the tree behind the opt-in TOIT_SANDBOX_RUST_GC (default off), resting on the assumptions `sandbox_gc_roots` and `sandbox_gc_verdicts` and the derivation point `entry::derive` |
+| 12 | ~~IPC: prove the 7 decoder assumptions and `two_pass_room`, or a message format that a single-pass encoder and a self-bounding decoder handle~~ **Done 2026-11-28** (branch ipc/prove-assumptions): a message format with a header (the encoding's length, the number of blocks) and a table of the out-of-line blocks; the writers check their room, the decoder checks every read against the length and every block against the table, deallocate frees the table; 7 assumptions removed (`gc_owns` stays: GC-class, item 11) | removes 7 of the 11 assumptions | weeks | none | new message format, proof |
+| 13 | The 4 no-verdict LP64 jobs (5 before branch loader/proved retired `image_layout_error`) and the ILP32 slow tier in a regular run | removes "for 32-bit words only" from the host statement | days (restructure fixtures) | none | proof engineering |
 | 14 | Resource bounds as theorems (heap quota, mailbox, run time) | moves quotas from "enforced and tested" to "proved" | weeks | 11 for the heap | proof |
 
 ## 6. Decisions for the owner
@@ -765,8 +771,9 @@ the effort. Sizes: small (hours to a day), days, weeks.
   format-1 untrusted path of item 1 is removed), and whether a host build
   that finds no cargo should fail instead of building without the core
   (such a build refuses every untrusted program either way).
-* Whether to change the bytecode, certificate or message format where
-  section 5 says it would remove an item (8, 9, 12).
+* Whether to change the bytecode or certificate format where section 5
+  says it would remove an item (8, 9; the message format of item 12 was
+  changed, approved, 2026-11-28).
 * Whether trusted containers running unverified on the same core are
   acceptable in the TCB, or whether trusted programs should be verified
   at launch too (they can be: debug builds do).
@@ -826,7 +833,8 @@ Between prose and theorems:
 
 Between documents (not changed here; see the reports of this review):
 `verified/cxx/annotated/README.md` has stale counts (constants checks,
-proof runs, the decoder's assumptions), says "unbounded" in its
+proof runs; the decoder's assumptions: gone since branch
+ipc/prove-assumptions), says "unbounded" in its
 introduction while many parts are bounded, and discusses 3 of the 5
 no-verdict jobs; docs/format2-migration.md describes 16-byte method
 records (`TMT1`) where the code has 4-byte records (`TMT2`); round 4 of

@@ -44,9 +44,13 @@ infer = ["toit_vmverify/infer"]
 checked-loop = ["toit_vmverify/checked-loop"]
 preempt-a-lot = ["toit_vmverify/preempt-a-lot"]
 split-loop = ["toit_vmverify/split-loop"]
+# The proved in-place collector for sandboxed heaps (verified/gc, CMake and
+# Kconfig TOIT_SANDBOX_RUST_GC): without the feature the crate is not built.
+sandbox-gc = ["dep:toit_gc"]
 
 [dependencies]
 toit_vmverify = { path = "..", default-features = false }
+toit_gc = { path = "../../gc", optional = true }
 
 # panic = "unwind" on hosts: the verifier runs on untrusted input inside the
 # VM, and a panic of the (untrusted) inference must reject the program, not
@@ -87,3 +91,8 @@ opt-level = "z"
 # into it: at the core's opt-level it would be compiled for speed again.
 [profile.device.package.toit_vmverify]
 opt-level = "z"
+
+# The collector (verified/gc) runs once per collection of a sandboxed heap:
+# optimized for size, as measured by verified/gc/check.sh (nopanic/).
+[profile.device.package.toit_gc]
+opt-level = "s"
