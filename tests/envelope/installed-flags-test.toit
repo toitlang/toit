@@ -134,10 +134,9 @@ install test/EnvelopeTest image/string --flags/string="" --data/int=0 -> string:
   expect-equals "flags: $expected-flags data: $data" (parse-list output)[id]
   return id
 
-/** Runs the boot script and returns its output, with the error output. */
+/** Runs the boot script and returns its combined output. */
 boot test/EnvelopeTest env/Map -> string:
-  boot-sh := "$test.tmp-dir/boot.sh"
-  output := pipe.backticks ["bash", "-c", "exec bash \"\$0\" 2>&1", boot-sh] --environment=env
+  output := test.boot-backticks test.tmp-dir --env=env --merge-stderr
   print output
   return output
 
