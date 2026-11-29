@@ -1716,9 +1716,13 @@ What the proofs rest on:
 The theorem needs every allowed primitive to satisfy `prim_default`
 (`prim_heap_ok`: objects are only added, keep their class, read-only
 objects (the program heap) are unchanged and keep their `ro` flag (since
-2026-11-26, branch prims/trust-round: proved for the Rust ports, assumed
-of the C++ ones; the per-primitive evidence is docs/sandbox-guarantee.md
-section 2.4, "Read-only objects"), machine-owned
+2026-11-26, branch prims/trust-round: proved for the Rust ports; for the
+C++ ones proved per primitive for the objects since 2026-11-29, branch
+proofs/prims-read-only: VeriFast `ro_kept` in 97 contracts, ESBMC
+`CXXV_RO_KEPT` in 11 bodies, CONTRACTS.toml `[prim_readonly]`; assumed:
+the bytes of read-only strings and byte arrays in 86 C++ bodies, which
+VeriFast's object model does not hold; the per-primitive evidence is
+docs/sandbox-guarantee.md section 2.4, "Read-only objects"), machine-owned
 objects (suspended stacks, tasks' stack and id fields) are untouched,
 every object stays well formed with good references; results are good
 values; out of memory is a resource error) and the arity of

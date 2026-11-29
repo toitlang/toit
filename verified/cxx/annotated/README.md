@@ -2538,6 +2538,131 @@ ESBMC defects met (CXX-VERIFICATION-PILOT.md T6, T7: virtual calls on a
 local EncodeVisitor, pointers in raw word storage) are worked around in
 the harness, each a false alarm or a cost, not a weaker property.
 
+### The read-only clause (branch proofs/prims-read-only)
+
+The run-level theorem `theorem_process_program_heap` (docs
+sandbox-guarantee.md clause 7) consumes one fact of the primitives'
+heap contract: `prim_heap_ok`'s `h[i].ro ==> h2[i] == h[i]`, with
+`h.len() <= h2.len()`. Until this branch the C++ primitives had it as an
+assumption (11 showed it at their write sites, the others' `grows` does
+not constrain fields). Now its C++ statement is a postcondition of every
+rendered primitive, `model/objects.render`:
+
+    fixpoint bool ro_same(Process *p, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2, void *o) {
+      return !in_program_heap(p, o) || H2(o) == H(o);
+    }
+    fixpoint bool ro_kept(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2) {
+      return H2 == H || forall(objs, (same_obj)(H, H2)) || forall(objs, (ro_same)(p, H, H2));
+    }
+
+stated as `ro_kept(process, objs, H, H2) == true` right after the heap
+chunk of the ensures (so that a violation is the first failure VeriFast
+reports), for every result, success and every error. How it relates to
+the Verus clause:
+
+* Which objects are read-only: `in_program_heap(process, o)`, the range
+  `[program_, program_ + program_heap_size_)` that
+  `Process::on_program_heap` tests (rendered in the model; the image's
+  size, `image_bytes`). The core's heap model makes the read-only
+  objects exactly those in the program-heap range (verified/core
+  TRUSTED.md, "Heap model integrity", `heap_model_ok`), which is how the
+  Verus `ro` flag and this range are the same set. An object's identity
+  is its address, so its `ro` flag cannot change; new objects come from
+  the allocator, outside the program heap (its contract). `h.len() <=
+  h2.len()` is `grows`' `subset(objs, objs2)`, which every primitive
+  states already.
+* What "unchanged" covers: `oinfo`, i.e. the header (class), the length,
+  the words (an instance's fields, an array's elements), the auxiliary
+  words (a blob's internal length, external address and tag) and a large
+  integer's number. A double's payload is not modelled (its body is
+  only its header in `body`); the double primitives only allocate.
+* What it does not cover: **the bytes** of a string or byte array.
+  `byte_array_body` and `string_body` hold their contents as `uchars(..,
+  _)`, outside `H`: a proof holding the full heap can open a blob, write
+  its bytes and close the heap with the same `H`. So VeriFast proves the
+  bytes of read-only objects unchanged only where the contract holds no
+  heap at all or a fraction of it (no write permission). Stating bytes
+  needs them in the model: a sixth `oinfo` field pinned by the blob
+  bodies, and every proof that writes a blob (every string and byte-array
+  constructor, the writers, the decoder) closing the heap with the
+  updated contents; not done here.
+
+Lemmas (proved, model/objects.gen.c): `ro_kept_forall`, `ro_kept_trans`
+(composition over a grown heap) and `ro_kept_write` (one object written,
+`H2 == fupdate(H1, o, H2(o))`, that is new or outside the program heap).
+How the families prove it: an allocation's `allocated` gives `forall(objs,
+same_obj)`, the second disjunct, so every primitive that only reads and
+allocates proves it without a ghost step (the helpers that sit between
+pass it on: `Primitive::allocate_double`, `Process::allocate_string_or_error`,
+`copy_float_string`, `fixed_double_to_string`, `format_integer`,
+`Object::mutable_byte_content`); the writers through
+`mutable_byte_content`, whose copy-on-write branch writes the wrapper
+instance after the program-heap check (`ro_kept_write` twice); fills of a
+new array (time_info, get_real_time_clock, task_receive_message's system
+message) by `ro_kept_write` on the new object; add_finalizer and
+remove_finalizer change a key's header only outside the program heap.
+The primitives that hand the heap back unchanged (`heap(objs, H)`) or
+hold none state no extra conjunct.
+
+Mutants (run.sh, one per rendering that proves the clause for a
+primitive, 34, `ro-kept-*`; CONTRACTS.toml `mutants`): the primitive
+writes field 0 of the process's null object when it is an array (a
+program-heap object, which VeriFast knows only to be one of the heap's)
+right before its last return, after its last allocation that can fail
+(for a `return CALL;` only when CALL returned a heap object; blit
+after its last call on every path, a success-path guard being beyond the
+redux prover its rendering uses), so the retry rule does not see it and
+`grows` keeps holding: each fails with `ro_kept`. (Checked once by hand for float_add: without the `ro_kept`
+conjunct the mutant fails only for want of the `grows_trans` ghost step
+of the extra write, which a field write satisfies.)
+
+The 11 primitives with model-checker jobs only state it with
+`CXXV_RO_KEPT` (harness/oom_clean.h, messages "ro_kept: "): snapshots,
+taken before the call, of the arguments that can be program-heap
+objects, compared after it on every path. For the resource primitives
+(`harness/event_proxy.h`, `may_be_read_only`): every object but an
+external byte array tagged other than RawByteTag, which the image check
+refuses (spec `v2/image.rs` `ba_content`), so no program-heap object is a
+proxy and the primitives must reject it unwritten. task_new: its code
+argument; task_transfer: the boolean roots (program-heap objects, the
+false object also passed as a would-be task); encode_error: either
+argument (a program-heap object of arbitrary contents; its trace encoder
+writes no heap object, encode-trace-*); process_send: its pid and type
+objects (its payload goes to the encoder, which holds a fraction of the
+heap, and transfers only byte arrays with an active finalizer, which no
+program-heap object has: the image check refuses the bit, add_finalizer
+leaves program-heap keys alone); timer.init takes no heap argument (a
+program-heap byte array next to its proxy keeps its words). timer.arm's
+deadline (a large integer it only reads) is not compared: the snapshot
+doubled the LP64 job's time beyond the fast tier's 150 s. Mutants
+(`cpp_violation`, one per family): ro-kept-timer-delete (the first
+argument closed before the type check, an internal byte array included),
+ro-kept-events-read-state (likewise), ro-kept-task-new (the code marked
+with a finalizer after the allocation succeeded), ro-kept-process-send
+(the pid marked before it is decoded), ro-kept-encode-error (the message
+marked; `-DCXXV_RO_MUTANT` makes it the program-heap object).
+
+The tally (contract_check.toit, [prim_readonly]; one line per primitive
+of the untrusted set; before this branch: 11 at write sites, 12 heap
+unchanged or none, about 74 `grows` only, 11 ESBMC without the clause, all
+of them assumed): objects 97 verifast, 11 esbmc, 42 unreachable (the C++
+behind the ports that never fall back), 0 assumed (timer.arm's deadline, a
+large integer it only reads, is the one argument a job leaves out:
+`uncovered`); bytes 14 verifast (no heap or a fraction:
+task_has_messages, process_current_id, process_system_id, random,
+gc_count, word_size, spawn_method, and since this branch, with
+`prims/read_slice.h`'s slice lemmas taking a fraction, the seven that only
+read blobs: blob_hash_code, hash_simple_json_string, string_length,
+json_skip_whitespace, byte_array_is_valid_string_content,
+byte_array_is_raw_bytes, string_at), 8 esbmc, 42 unreachable, 86
+assumed. Of the 86, 9 write bytes of an existing
+object at all (byte_array_at_put, byte_array_replace, put_uint_*,
+put_float_*, string_write_to_byte_array, byte_zap, blit), each into a
+destination VeriFast proves outside the program heap (`mutable_result`,
+byte_array_at_put's assertion); the other 77 write bytes only of objects
+they allocate or of native buffers, by inspection. That their writes go
+nowhere else is what remains assumed of the bytes.
+
 ### The message format (branch ipc/prove-assumptions)
 
 Until this branch the message proofs rested on seven named assumptions:
