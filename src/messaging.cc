@@ -545,7 +545,10 @@ bool MessageEncoder::encode_copy(Object* object, int tag) {
   }
 
   // To avoid too many small allocations, we inline the content of the small strings or byte arrays.
-  if (encoding_tison() || length <= MESSAGING_ENCODING_MAX_INLINED_SIZE) {
+  // A message has room for only a few out-of-line blocks. Once they are used,
+  // further copies are inlined, too. (Both passes see the same count.)
+  bool externals_used_up = externals_count_ >= MESSAGING_ENCODING_MAX_EXTERNALS;
+  if (encoding_tison() || length <= MESSAGING_ENCODING_MAX_INLINED_SIZE || externals_used_up) {
     write_uint8(tag + 1);
     write_cardinal(length);
     write_bytes(source, length);

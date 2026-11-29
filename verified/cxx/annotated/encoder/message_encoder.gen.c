@@ -814,7 +814,12 @@ bool MessageEncoder_encode_copy(MessageEncoder *self, Object *object, int tag)
     //@ close encoder(self, ids);
     return false;
   }
-  if (MessageEncoder_encoding_tison(self) || length <= (word)MESSAGING_ENCODING_MAX_INLINED_SIZE) {
+  //@ open encoder(self, ids);
+  //@ open enc_tables(self, 0);
+  bool externals_used_up = self->externals_count_ >= (unsigned int)MESSAGING_ENCODING_MAX_EXTERNALS;
+  //@ close enc_tables(self, 0);
+  //@ close encoder(self, ids);
+  if (MessageEncoder_encoding_tison(self) || length <= (word)MESSAGING_ENCODING_MAX_INLINED_SIZE || externals_used_up) {
     MessageEncoder_write_uint8(self, (uint8)(tag + 1));
     MessageEncoder_write_cardinal(self, (uword)length);
     //@ heap_holes_open();

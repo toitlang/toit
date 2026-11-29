@@ -25,6 +25,11 @@ static uint8* envelope;
 static word length, witness, payload_offset;
 static unsigned digits, fields, reserved;
 static bool repeat, inlined;
+// The inline content is large when the table of blocks is full, so its bytes
+// are not allocated: the byte at the arbitrary logical offset `witness` is
+// recorded here, and its position is checked against the room of the pass.
+static bool witness_written;
+static uint8 witness_byte;
 static bool allocation_ok;
 static unsigned requests, copies, contents, views;
 
@@ -53,7 +58,10 @@ static void visit_bytes(MessageEncoder* encoder, const void* data, word size) {
   if (!encoder->encoding_for_size()) {
     CXXV_ASSERT(encoder->buffer_ + encoder->cursor_ == envelope + payload_offset &&
                 encoder->cursor_ + size <= encoder->capacity_, "inline bytes go at the payload offset, inside the room");
-    if (size > 0) encoder->buffer_[encoder->cursor_ + witness] = source_byte;
+    if (size > 0) {
+      witness_written = true;
+      witness_byte = source_byte;
+    }
   }
   ++fields;
   ++contents;
@@ -121,7 +129,8 @@ int main() {
   }
   word charged = nondet_word();
   CXXV_ASSUME(charged >= 0 && charged <= MESSAGING_ENCODING_MAX_SIZE);
-  inlined = repeat && length <= MESSAGING_ENCODING_MAX_INLINED_SIZE;
+  // A copy is inline when it is small or when the table of blocks is full.
+  inlined = repeat && (length <= MESSAGING_ENCODING_MAX_INLINED_SIZE || reserved == MESSAGING_ENCODING_MAX_EXTERNALS);
   bool room = length <= MESSAGING_ENCODING_MAX_SIZE - charged;
   bool table_room = inlined || reserved < MESSAGING_ENCODING_MAX_EXTERNALS;
   // Check each pass against the same wire layout: inline, the tag, the
@@ -132,7 +141,9 @@ int main() {
   for (uword remaining = length; remaining >= 128; remaining >>= 7) ++digits;
   payload_offset = 1 + digits;
   word measured = inlined ? payload_offset + length : 1;
-  uint8 storage[MESSAGING_HEADER_SIZE + measured];
+  // The writers are replaced by the visitors, which write no memory: the buffer
+  // is an identity of its nominal size.
+  uint8 storage[MESSAGING_HEADER_SIZE + 1];
   envelope = storage + MESSAGING_HEADER_SIZE;
   bool sizing = nondet_bool();
   allocation_ok = nondet_bool();
@@ -176,7 +187,7 @@ int main() {
   if (encoded && !sizing && repeat) {
     if (inlined) {
       if (length > 0) {
-        CXXV_ASSERT(storage[MESSAGING_HEADER_SIZE + payload_offset + witness] == expected_byte, "preserve each inline source byte");
+        CXXV_ASSERT(witness_written && witness_byte == expected_byte, "preserve each inline source byte");
       }
     } else {
       CXXV_ASSERT(encoder.copied_[prior_copies] == &copy_byte && copy_byte == expected_byte,

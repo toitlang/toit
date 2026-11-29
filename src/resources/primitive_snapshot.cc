@@ -83,7 +83,7 @@ PRIMITIVE(launch) {
   word size = 0;
   unsigned externals = 0;
   { MessageEncoder size_encoder(process);
-    if (!size_encoder.encode(arguments)) FAIL(WRONG_OBJECT_TYPE);
+    if (!size_encoder.encode(arguments)) return size_encoder.create_error_object(process);
     size = size_encoder.buffer_size();
     externals = size_encoder.externals_count();
   }
