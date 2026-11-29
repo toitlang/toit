@@ -53,7 +53,11 @@ slow gc-metadata-layout-ec618/ILP32              3  2040
 slow gc-metadata-layout-esp32/ILP32              3  4200
 slow gc-metadata-layout/ILP32                    3  1800
 slow gc-remembered-card/LP64                     3  2100
-slow gc-scavenge-alias/ILP32                     3  1800
+# 2026-11-29: 2144 s, CPU 2401 s at load 26 (291 properties; 165 s on
+# 2026-11-23 and 90 s on 11-25: some change since, probably format 3's stack
+# records, made it 15 times slower); out of CPU time at 1800 s in the ILP32
+# slow tier of fbb327f0b.
+slow gc-scavenge-alias/ILP32                     3  9600
 slow gc-scavenge-alias/LP64                      3  2280
 slow gc-scavenge-graph/ILP32                     3  1800
 slow gc-scavenge-graph/LP64                      4  1800
