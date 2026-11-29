@@ -17,6 +17,7 @@
 
 #ifdef TOIT_ESP32
 
+#include <esp_heap_caps.h>
 #include <esp_wifi.h>
 #include <nvs_flash.h>
 #if defined(CONFIG_TOIT_ENABLE_WIFI)
@@ -490,6 +491,41 @@ MODULE_IMPLEMENTATION(wifi, MODULE_WIFI)
 // them (the scan reports fewer networks).
 #define RECOVERABLE_ALLOCATION_FAILURE process->object_heap()->set_allocation_failure_recoverable()
 
+// Once the WiFi driver is initialized it stays so (esp_wifi_init returns at
+// once afterwards); only the error paths of the init primitive deinitialize
+// it.
+static bool wifi_driver_initialized = false;
+
+// A first initialization of the driver that runs out of memory keeps the
+// static RX buffers it got: ESP-IDF prints "Expected to init 10 rx buffer,
+// actual is N", and its error path can't deinitialize the half-initialized
+// driver ("Failed to deinit Wi-Fi driver (0x3001)"), so N x 1.6 KB stay
+// allocated until the next restart. On a classic ESP32 whose sandboxes had
+// grown before the first connect, the failed attempts lost 1 to 38 buffers
+// (2-63 KB, all of the run-to-run variation of the "untagged" memory). So
+// the buffers, and room for the rest of the driver, are allocated and freed
+// once before the first initialization: if that fails, the init fails with
+// MALLOC_FAILED before the driver has allocated anything, and the network
+// service makes room (it stops sandboxes, system/out_of_memory.toit) before
+// it tries again.
+static const int WIFI_RX_BUFFER_PROBE_SIZE = 1664;
+static const int WIFI_INIT_PROBE_EXTRA_BLOCKS = 4;
+static const int WIFI_INIT_PROBE_EXTRA_SIZE = 4096;
+
+static bool wifi_driver_init_memory_available() {
+  const int rx_buffers = CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM;
+  const int count = rx_buffers + WIFI_INIT_PROBE_EXTRA_BLOCKS;
+  void* blocks[count];
+  bool ok = true;
+  for (int i = 0; i < count; i++) {
+    int size = i < rx_buffers ? WIFI_RX_BUFFER_PROBE_SIZE : WIFI_INIT_PROBE_EXTRA_SIZE;
+    blocks[i] = ok ? heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : null;
+    if (blocks[i] == null) ok = false;
+  }
+  for (int i = 0; i < count; i++) heap_caps_free(blocks[i]);
+  return ok;
+}
+
 PRIMITIVE(init) {
   ARGS(bool, ap);
   RECOVERABLE_ALLOCATION_FAILURE;
@@ -552,15 +588,22 @@ PRIMITIVE(init) {
     init_config.cache_tx_buf_num = 0;
     init_config.feature_caps &= ~CONFIG_FEATURE_CACHE_TX_BUF_BIT;
   }
+  if (!wifi_driver_initialized && !wifi_driver_init_memory_available()) {
+    esp_netif_destroy_default_wifi(netif);
+    wifi_espnow_pool.put(id);
+    FAIL(MALLOC_FAILED);
+  }
   err = esp_wifi_init(&init_config);
   if (err != ESP_OK) {
     esp_netif_destroy_default_wifi(netif);
     wifi_espnow_pool.put(id);
     return Primitive::os_error(err, process);
   }
+  wifi_driver_initialized = true;
 
   TOIT_IDF_DETAIL_TAG_TASKS(); err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
   if (err != ESP_OK) {
+    wifi_driver_initialized = false;
     FATAL_IF_NOT_ESP_OK(esp_wifi_deinit());
     esp_netif_destroy_default_wifi(netif);
     wifi_espnow_pool.put(id);
@@ -570,6 +613,7 @@ PRIMITIVE(init) {
   WifiResourceGroup* resource_group = _new WifiResourceGroup(
       process, SystemEventSource::instance(), id, netif);
   if (!resource_group) {
+    wifi_driver_initialized = false;
     FATAL_IF_NOT_ESP_OK(esp_wifi_deinit());
     esp_netif_destroy_default_wifi(netif);
     wifi_espnow_pool.put(id);

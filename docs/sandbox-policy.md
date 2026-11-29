@@ -453,6 +453,24 @@ first, the retry, one after each stopped sandbox) left about 70 KB with no
 sandbox running, and WiFi failed for good. So the WiFi connect stops
 sandboxes already before its second attempt, until 64 KB are free
 (`with-out-of-memory-retry_ --relieve-until-free`, `WIFI-RELIEF-FREE_`).
+What a failed initialization keeps is the driver's static RX buffers
+(`CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM`, 1,664 bytes each on a classic
+ESP32): ESP-IDF prints `wifi:Expected to init 10 rx buffer, actual is N`,
+and its error path can't deinitialize the half-initialized driver, so the
+N buffers it got stay allocated until the next restart. That was all of
+the run-to-run variation of the system memory the sandboxes could not use
+(the "untagged" row of the heap report after the first WiFi round: 48.7 KB
+in runs without a failed initialization, 1 to 12 buffers more in the
+others, one run 38 buffers and no WiFi at all; wifi-memory round,
+opentoit-sandbox-artifacts/wifi-memory/README.md). The first
+initialization therefore first allocates and frees the RX buffers and four
+4 KB blocks (`wifi_driver_init_memory_available` in
+`src/resources/wifi_esp32.cc`); if that fails, the init fails with
+`MALLOC_FAILED` before the driver has allocated anything, and the relief
+above makes room before the next attempt. Once initialized, the driver is
+never deinitialized: its resident memory (about 25 KB untagged plus 11 KB
+tagged "wifi" with 10 RX buffers) is held from the first connect on, WiFi
+up or not.
 
 Sandboxed containers lose first: for requests of trusted code and the
 system's own operations (the WiFi connect and establish, the start of a
