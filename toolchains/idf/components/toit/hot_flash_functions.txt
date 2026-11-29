@@ -29,7 +29,9 @@
 # literals, one way of the cache); both from TOIT_HW_PERF_STALL_SAMPLES.
 # Functions TOIT_VERIFIED_CORE_IRAM_FUNCTIONS puts in IRAM are left out.
 # Group B is the install-time verifier, whole: its hottest functions first
-# (see there), then the rest in its original order. Code
+# (see there), then the rest in its original order. Group C (format 2,
+# after group B) holds run-time functions added later, so that groups A
+# and B keep their addresses (see there). Code
 # executed but not listed moves against these groups when other code
 # changes; see the esp32-layout measurements referenced in
 # verified/core/PROGRESS.md.
@@ -57,14 +59,12 @@ _ZNK4toit6Object12byte_contentEPNS_7ProgramEPPKhPiNS_8BlobKindE          #    25
 _ZN4toit7Process12peek_messageEv                                         #    39 B  toit::Process::peek_message()
 _ZN4toitL23primitive_task_transferEPNS_7ProcessEPPNS_6ObjectE            #   161 B  toit::primitive_task_transfer(toit::Process*,_toit::Object**
 _ZN4toit10ObjectHeap28allocate_internal_byte_arrayEi                     #    58 B  toit::ObjectHeap::allocate_internal_byte_array(int)
-cmpct_get_option                                                         #    20 B  multi_heap_get_option (an alias: its section is .text.cmpct_get_option; listed as multi_heap_get_option until 2026-11-29, which matched nothing)
 _ZN4toit10ObjectHeap24allocate_internal_stringEi                         #    90 B  toit::ObjectHeap::allocate_internal_string(int)
 _ZN4toit7Process15allocate_stringEPKci                                   #    48 B  toit::Process::allocate_string(char_const*,_int)
 pvTaskIncrementMutexHeldCount                                            #    66 B  pvTaskIncrementMutexHeldCount
 _ZN4toit5ChunkD2Ev                                                       #    24 B  toit::Chunk::~Chunk()
 _ZNK4toit7Program10is_format2Ev                                          #    54 B  toit::Program::is_format2()_const
 _ZNK4toit6Object12byte_contentEPNS_7ProgramEPPKhPiNS_8BlobKindEi         #   216 B  toit::Object::byte_content(toit::Program*,_unsigned_char_con
-cmpct_set_option                                                         #    36 B  multi_heap_set_option (an alias, as cmpct_get_option above)
 _ZN4toit5SpaceD2Ev                                                       #    18 B  toit::Space::~Space()
 _ZN4toit6String12MutableBytesC2EPS0_                                     #    35 B  toit::String::MutableBytes::MutableBytes(toit::String*)
 _ZN4toit9Scheduler25acknowledge_gc_preemptionEPNS_15SchedulerThreadE     #    34 B  toit::Scheduler::acknowledge_gc_preemption(toit::SchedulerTh
@@ -231,28 +231,6 @@ f2:_ZN4toit8OldSpace23allocate_in_free_regionEPNS_14FreeListRegionEj     #    74
 f2:heap_caps_malloc_base                                                 #    20 B  heap_caps_malloc_base
 f2:_ZN4toit2OS7wait_usEPNS_17ConditionVariableEx                         #    20 B  toit::OS::wait_us(toit::ConditionVariable*,_long_long)
 f2:_ZNK4toit12RootCallback12skip_markingEPNS_10HeapObjectE               #     7 B  toit::RootCallback::skip_marking(toit::HeapObject*)_const
-# The service-call path's functions that ran from unpinned flash, by stall
-# cycles per byte in rpc-200 (f2stall build, perf-rpc-json, 2026-11-29):
-# together 12.9 M of rpc-200's 75 M stall cycles per run; the process
-# entry's policy accessors (v2_load_context, twice per call), the send
-# primitive and its policy check, the receiver's wakeup, the decoder's
-# integer and external-allocation steps, the monitor's arm.
-f2:_ZNK4toit9ByteArray20has_external_addressEv                            #    12 B  toit::ByteArray::has_external_address()_const
-f2:_ZN4toit15PrimitivePolicy19verifier_arities_ofENS0_4KindE              #    19 B  toit::PrimitivePolicy::verifier_arities_of(toit::PrimitivePolicy::Kind)
-f2:_ZN4toit15PrimitivePolicy15verifier_startsEv                           #    11 B  toit::PrimitivePolicy::verifier_starts()
-f2:_ZN4toit15PrimitivePolicy15verifier_countsEv                           #     8 B  toit::PrimitivePolicy::verifier_counts()
-f2:_ZN4toit15PrimitivePolicy23verifier_arities_lengthEv                   #     8 B  toit::PrimitivePolicy::verifier_arities_length()
-f2:_ZN4toit13V2MethodTable24trusted_on_verified_loopEv                    #     7 B  toit::V2MethodTable::trusted_on_verified_loop()
-f2:_ZN4toit14MessageDecoder14decode_integerEx                             #    50 B  toit::MessageDecoder::decode_integer(long_long)
-f2:_ZN4toitL22primitive_process_sendEPNS_7ProcessEPPNS_6ObjectE           #   405 B  toit::primitive_process_send(toit::Process*,_toit::Object**)
-f2:_ZN4toit14MessageDecoder29register_external_allocationsEv              #    37 B  toit::MessageDecoder::register_external_allocations()
-f2:_ZN4toit17ConditionVariable6signalEv                                   #    78 B  toit::ConditionVariable::signal()
-f2:_ZN4toitL13primitive_armEPNS_7ProcessEPPNS_6ObjectE                    #   113 B  toit::primitive_arm(toit::Process*,_toit::Object**)
-f2:_ZNK4toit7Message16is_object_notifyEv                                  #    22 B  toit::Message::is_object_notify()_const
-f2:_ZNK4toit7Message9is_systemEv                                          #    23 B  toit::Message::is_system()_const
-f2:_ZN4toit14MessageEncoder11encode_listEPNS_8InstanceEii                 #    83 B  toit::MessageEncoder::encode_list(toit::Instance*,_int,_int)
-f2:vTaskPlaceOnEventList                                                  #    63 B  vTaskPlaceOnEventList
-f2:_ZNK4toit15PrimitivePolicy13may_send_typeEi                            #    58 B  toit::PrimitivePolicy::may_send_type(int)_const
 
 # Group A, format 1 only.
 f1:_ZN4toit5Stack25transfer_from_interpreterEPNS_11InterpreterE          #    62 B  toit::Stack::transfer_from_interpreter(toit::Interpreter*)
@@ -377,3 +355,38 @@ f2v:*9toit_spec*
 # that a firmware without the verifier (TOIT_SANDBOX off) still pins them
 # right after group A.
 f2:*9toit_spec9exec_step12x_int_double
+
+# Group C, format 2: the service-call path's functions that ran from
+# unpinned flash, by stall cycles per byte in rpc-200 (f2stall build,
+# perf-rpc-json, 2026-11-29): together 12.9 M of rpc-200's 75 M stall
+# cycles per run; the process entry's policy accessors (v2_load_context,
+# twice per call), the send primitive and its policy check, the receiver's
+# wakeup, the decoder's integer and external-allocation steps, the
+# monitor's arm. After group B, not at the end of group A: there they moved
+# group B by 1.1 KB and the install-time verification got 13-28 % slower
+# (a-hello/c-map/g-big 0.237/0.321/0.373 s against 0.210/0.251/0.328 s).
+# Here groups A and B keep their addresses, and with group A at 15.2 KB and
+# group B at 31.5 KB these 1.1 KB land in about the cache sets just past
+# group A's end, which no group A function uses. The heap's option
+# accessors were listed in group A as multi_heap_get_option and
+# multi_heap_set_option from the start, which matched nothing (aliases; the
+# sections are cmpct_*_option): they come here rather than into group A so
+# that group A, and with it group B, keep their addresses.
+f2:cmpct_set_option                                                       #    36 B  multi_heap_set_option
+f2:cmpct_get_option                                                       #    20 B  multi_heap_get_option
+f2:_ZNK4toit9ByteArray20has_external_addressEv                           #    12 B  toit::ByteArray::has_external_address()_const
+f2:_ZN4toit15PrimitivePolicy19verifier_arities_ofENS0_4KindE              #    19 B  toit::PrimitivePolicy::verifier_arities_of(toit::PrimitivePolicy::Kind)
+f2:_ZN4toit15PrimitivePolicy15verifier_startsEv                           #    11 B  toit::PrimitivePolicy::verifier_starts()
+f2:_ZN4toit15PrimitivePolicy15verifier_countsEv                           #     8 B  toit::PrimitivePolicy::verifier_counts()
+f2:_ZN4toit15PrimitivePolicy23verifier_arities_lengthEv                   #     8 B  toit::PrimitivePolicy::verifier_arities_length()
+f2:_ZN4toit13V2MethodTable24trusted_on_verified_loopEv                    #     7 B  toit::V2MethodTable::trusted_on_verified_loop()
+f2:_ZN4toit14MessageDecoder14decode_integerEx                             #    50 B  toit::MessageDecoder::decode_integer(long_long)
+f2:_ZN4toitL22primitive_process_sendEPNS_7ProcessEPPNS_6ObjectE           #   405 B  toit::primitive_process_send(toit::Process*,_toit::Object**)
+f2:_ZN4toit14MessageDecoder29register_external_allocationsEv              #    37 B  toit::MessageDecoder::register_external_allocations()
+f2:_ZN4toit17ConditionVariable6signalEv                                   #    78 B  toit::ConditionVariable::signal()
+f2:_ZN4toitL13primitive_armEPNS_7ProcessEPPNS_6ObjectE                    #   113 B  toit::primitive_arm(toit::Process*,_toit::Object**)
+f2:_ZNK4toit7Message16is_object_notifyEv                                  #    22 B  toit::Message::is_object_notify()_const
+f2:_ZNK4toit7Message9is_systemEv                                          #    23 B  toit::Message::is_system()_const
+f2:_ZN4toit14MessageEncoder11encode_listEPNS_8InstanceEii                 #    83 B  toit::MessageEncoder::encode_list(toit::Instance*,_int,_int)
+f2:vTaskPlaceOnEventList                                                  #    63 B  vTaskPlaceOnEventList
+f2:_ZNK4toit15PrimitivePolicy13may_send_typeEi                            #    58 B  toit::PrimitivePolicy::may_send_type(int)_const
