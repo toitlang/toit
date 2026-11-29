@@ -2377,6 +2377,19 @@ mutant receive-oom-drops-message decoder/message_decoder.render src/primitive_co
 mutant arguments-oom-drops-slot decoder/message_decoder.render src/primitive_core.cc "Cannot prove.*oom_error" "$DEC_OPTS" \
   "PRIMITIVE(main_arguments)@@    FAIL(ALLOCATION_FAILED);" \
   "    process->clear_main_arguments();\n    MessageDecoder::deallocate(arguments);\n    FAIL(ALLOCATION_FAILED);"
+mutant spawn-arguments-oom-drops-slot decoder/message_decoder.render src/primitive_core.cc "Cannot prove.*oom_error" "$DEC_OPTS" \
+  "PRIMITIVE(spawn_arguments)@@    FAIL(ALLOCATION_FAILED);" \
+  "    process->clear_spawn_arguments();\n    MessageDecoder::deallocate(arguments);\n    FAIL(ALLOCATION_FAILED);"
+# The retry rule's heap part (branch proofs/receive-retry): the decoder
+# writes only the objects it allocates (every decode function ensures
+# `forall(objs, (same_obj)(H, H2))`, which the three receive primitives'
+# `oom_clean` rests on). A decoder that writes an object it did not
+# allocate (the decoded element, for all the decoder knows an object of
+# the heap before the call) instead of its new array is rejected where the
+# write is not one of its own objects' (same_write's premise).
+mutant decoder-writes-decoded decoder/message_decoder.render src/messaging.cc "Cannot prove.*put_field.*fupdate" "$DEC_OPTS" \
+  "MessageDecoder::decode_array()@@    result->at_put(i, inner);" \
+  "    if (is_array(inner) && Array::cast(inner)->length() > 0) Array::cast(inner)->at_put(0, result); else result->at_put(i, inner);"
 # One finalizer bit left set: its block is still lent.
 mutant receive-give-back-bound decoder/message_decoder.render src/messaging.cc "lent|finalized|invariant|Cannot prove|No matching" "$DEC_OPTS" \
   "MessageDecoder::remove_disposing_finalizers()@@for (unsigned i = 0; i < externals_count(); i++)" "for (unsigned i = 0; i + 1 < externals_count(); i++)"
