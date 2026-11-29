@@ -33,6 +33,7 @@ namespace toit {
 
 class Program;
 class Process;
+class PrimitivePolicy;
 
 // A decoded entry of the method table: method `i` is the `i`-th method in
 // the bytecodes. The table itself is a 4-byte record per method (format
@@ -242,6 +243,22 @@ class V2MethodTable {
 #endif
   }
 
+  // The load record of the group whose table this is (TOIT_V2_LOAD_RECORD_WORDS
+  // words; null before prepare_load): the program the verified core loaded
+  // from the group's image when the group was created (toit_v2_prepare,
+  // verified/core/src/loader.rs, format note 24 "The load record"), which
+  // Interpreter::run_v2 hands to the core at every process entry instead
+  // of loading it again. Written only by prepare_load; TRUSTED: never
+  // changed afterwards (verified/core/TRUSTED.md, "Loader").
+  const uword* load_record() const { return load_record_; }
+
+  // Loads the group's program into the load record (ProcessGroup::create,
+  // once the verdict is final: the context fields are the ones run_v2 fills
+  // for the group's processes). Returns false if the record cannot be
+  // allocated. A record without a program (the image has no layout the
+  // core reads) terminates the group's processes at their first entry.
+  bool prepare_load(Program* program, const PrimitivePolicy* policy);
+
  private:
   // Called after all records have passed validation. Borrows the literal
   // when aligned. Sets the optional failure flag only on allocation failure.
@@ -259,6 +276,7 @@ class V2MethodTable {
   // is the program's table literal).
   const bool owned_;
   uword verified_ = 0;
+  uword* load_record_ = null;
 };
 
 }  // namespace toit
@@ -320,6 +338,11 @@ struct toit_v2_context {
   // Out.
   uword result_state;               // Interpreter::Result::State.
   int64 result_value;
+  // The load record of the process' group (V2MethodTable::load_record):
+  // the program toit_v2_prepare loaded when the group was created. The
+  // core runs it if it was loaded from this context's program, verdict,
+  // mode and policy fields (loader::LoadKey), else nothing runs.
+  const uword* load_record;
 };
 
 // Results of the helpers.
@@ -345,6 +368,11 @@ static const uword TOIT_V2_ACCEPTED = 0x56455249;  // "VERI"
 // the compiler for first-party code; verified/core/EXPERIMENT-trusted.md).
 static const uword TOIT_V2_TRUSTED = 0x54525354;  // "TRST"
 
+// The words of a load record (V2MethodTable::load_record): the core's
+// loader::LoadRecord fits (checked at compile time in verified/core/src/ffi.rs;
+// the constant by verified/layout_check.cc).
+static const uword TOIT_V2_LOAD_RECORD_WORDS = 72;
+
 // Messages of the exceptions the core raises (the trace's message, as the
 // format-1 failure entry points of lib/core/exceptions.toit encode it).
 static const uword TOIT_V2_MESSAGE_NONE = 0;       // The empty string.
@@ -364,6 +392,7 @@ static const uword TOIT_V2_REPORT_TRACE = 3;
 // Implemented by the core (verified/core/src/ffi.rs).
 #ifdef TOIT_VERIFIED_CORE
 uword toit_v2_run(toit_v2_context* context);
+uword toit_v2_prepare(const toit_v2_context* context, uword* record);
 uword toit_vcore_layout_count();
 bool toit_vcore_layout_entry(uword i, const char** name, uword* value);
 uword toit_vcore_opcode_length(uword opcode);

@@ -258,6 +258,10 @@ bytes `p.img@` at the offsets of their layout, and its abstract program,
 certificate and mode are a witness of `image_ok` of those bytes for the
 policy table the core reads; `load_accepted` gets `image_ok` from
 `loader::Recorded::untrusted`, the trusted meaning of the verdict record.
+The core loads the program once per process group (`loader::prepare`)
+and every entry runs the program of the group's load record
+(`loader::recall`), which carries `from_image` (and the mode) as its
+proved type invariant (format note 24, "The load record").
 `started(p, m)` is the C++ contract of the initial state: the machine
 represents `initial_state` of the witness's program, heap and globals
 (`refines` without `prog_rel`) and the heap model's first objects are the
@@ -414,11 +418,17 @@ tier (`--slow`) cannot pass today (section 2.6).
 
 ### 2.3 Trusted Rust (`verified/TRUSTED.toml`)
 
-238 allowlisted items with 267 occurrences in four crates (each with a
+242 allowlisted items with 271 occurrences in four crates (each with a
 justification and an exact count; unlisted occurrences fail the gate):
-core 132 items (143 occurrences), spec 60 (60), vmverify 42 (44), gc 4
+core 136 items (147 occurrences), spec 60 (60), vmverify 42 (44), gc 4
 (20); before branch loader/proved 228 items (core 128, spec 52, vmverify
-44, gc 4). The branch
+44, gc 4), before branch loader/entry-cost 238 (core 132). Branch
+loader/entry-cost (the load record, format note 24) added four core
+items: `toit_v2_prepare` (`plain_rust_item` and `unsafe`: the image and
+policy derivation `toit_v2_run` had, moved to the group's creation),
+`load_key` (a copy of the context's key fields) and a compile-time size
+assertion; the one new trusted statement is in `toit_v2_run`'s text: the
+C++ hands back the record `toit_v2_prepare` wrote. Branch loader/proved
 replaced broad items by narrow ones: out went `from_vm.rs` (one
 `plain_rust_file` of 809 lines and four `unsafe` items), the three
 `assume_new`s of `toit_v2_run` (one item), `Accepted::trusted_program`
@@ -434,7 +444,7 @@ of trusted programs).
 
 | Crate | Kinds |
 |---|---|
-| core (132) | 45 `external_body`, 40 `plain_rust_item`, 34 `unsafe`, 8 `assume_new`, 2 `assume_specification`, 1 `plain_rust_file` (`machine.rs`, the checked loop, not built on devices), 1 `global_layout`, 1 `exec_allows_no_decreases_clause` (the run loop: no termination claimed) |
+| core (136) | 45 `external_body`, 43 `plain_rust_item`, 35 `unsafe`, 8 `assume_new`, 2 `assume_specification`, 1 `plain_rust_file` (`machine.rs`, the checked loop, not built on devices), 1 `global_layout`, 1 `exec_allows_no_decreases_clause` (the run loop: no termination claimed) |
 | spec (60) | 17 `plain_rust_file` (the reference interpreter, command-line tools, certificate inference and encoder for hosts), 16 `external_body` (9 in `xvec.rs`, 3 in format 1's `exec_step.rs`, 4 `image::cast_*`), 12 `unsafe` (`xvec.rs`, `image::cast_*`), 7 `cfg`, 5 `plain_rust_item`, 3 `uninterp` |
 | vmverify (42) | 11 `plain_rust_file` (FFI, diagnostics, test support; no conversion any more), 30 `unsafe`, 1 `cargo_metadata` |
 | gc (4) | 1 `external_body` (`entry::derive`, the in-place collector's derivation point, gc/TRUSTED.md section 10), 1 `assume_new` (16 occurrences: the ghost state of `derive`), 1 `plain_rust_item` (the C entry `toit_gc_collect_inplace`), 1 `global_layout` (2 occurrences) |
@@ -488,7 +498,15 @@ What they amount to (verified/core/TRUSTED.md section 0 and 6):
   covers it: the image's tables and program-heap objects do not overlap);
   (3) `loader::started`: `prepare_process_v2`, the copy of the initial
   globals and `Heap::new` give the initial state, with the program heap
-  at the image's addresses. No longer trusted: `from_vm.rs` (deleted),
+  at the image's addresses; (4) since the load record (format note 24,
+  2026-11-29: the program is loaded once, when its process group is
+  created, not at every process entry) the persistence of the record: the
+  C++ hands back the record `toit_v2_prepare` wrote, unmodified, and the
+  image and policy tables do not change while the group lives (the
+  record's meaning, `load_ok` of its key, is a proved type invariant of
+  `loader::LoadRecord`; `loader::recall` checks the key against every
+  entry's context; a statement about C++ memory written once, weaker than
+  the one between runs below). No longer trusted: `from_vm.rs` (deleted),
   the C++-computed table pointers (`v2_program_tables` passes only the
   image and the globals), the agreement of object numberings, the
   context's `unchecked` field (the mode is the verdict's), the three

@@ -74,6 +74,22 @@ if [ -n "$off" ]; then
   printf '\x00\x00\x00\x00' | dd of="$WORK/Ac-certcount.snapshot" bs=1 seek=$((off+8)) count=4 conv=notrunc status=none
   verify cert-count-zero-require 1 --require-certificate "$WORK/Ac-certcount.snapshot"
 fi
+# The load record (2026-11-29, format note 24 "The load record"): the core
+# loads a program once, when its process group is created, and at every
+# process entry runs the record's program only if the record was loaded
+# from the entry's program, verdict, unchecked mode and policy tables. A
+# tampered record (its "stored" word or a key word), a context with another
+# key and another group's record are refused before anything runs
+# (tests/ctest/v2-load-record-test.cc, built with the host's test assets).
+LR="$(dirname "$R")/../../../../ctest/lib/toit/bin/v2-load-record-test"
+if [ -x "$LR" ]; then
+  "$LR" "$WT/tests/ctest/v2-load-record-input.toit" >"$WORK/load-record.out" 2>&1; got=$?
+  tag="OK"; [ "$got" != 0 ] && { tag="MISMATCH"; status=1; }
+  printf '[%s] exit=%s want=%s %s  %s\n' load-record-tampered "$got" 0 "$tag" \
+    "$(grep -E 'FAIL|load record' "$WORK/load-record.out" | head -1)" | tee -a "$RES"
+else
+  echo "SKIP load-record-tampered: $LR not built (cmake --build build/host --target build_test_assets)" | tee -a "$RES"
+fi
 echo "# done $(date)" | tee -a "$RES"
 [ $status = 0 ] && echo "battery A-cert: $(grep -c '^\[' "$RES") cases, verdicts as expected" || echo "battery A-cert: MISMATCH (see above)"
 exit $status

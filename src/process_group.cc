@@ -102,6 +102,15 @@ ProcessGroup* ProcessGroup::create(int id, Program* program, AlignedMemoryBase* 
       PrimitivePolicy::release(policy);
       return null;
     }
+#ifdef TOIT_VERIFIED_CORE
+    // The verdict is final: the core loads the program once, for all the
+    // group's processes (the load record, V2MethodTable::load_record).
+    if (!v2_methods->prepare_load(program, policy)) {
+      delete v2_methods;
+      PrimitivePolicy::release(policy);
+      return null;
+    }
+#endif
   } else if (program != null) {
     ASSERT(v2_methods == null);
 #ifdef TOIT_NO_CXX_INTERPRETER

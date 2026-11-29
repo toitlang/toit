@@ -397,9 +397,11 @@ pub fn set_field_val(&mut self, p: &Program, wo: usize, Ghost(o): Ghost<Value>, 
         final(self).bci == old(self).bci,
         final(self).same_stack(old(self)),
 
---- load_accepted  (core/src/loader.rs)
-pub fn load_accepted(r: Recorded, preempt_a_lot: bool) -> (res: Option<(Program, Accepted)>)
-    ensures res matches Some(x) ==> from_image(&x.0),
+--- recall  (core/src/loader.rs)
+pub fn recall(r: LoadRecord, key: &LoadKey, preempt_a_lot: bool) -> (res: Option<(Program, Option<Accepted>)>)
+    ensures
+        res matches Some(x) ==> load_ok(*key, &x.0) && x.0.preempt_a_lot == preempt_a_lot
+            && (x.1 is Some <==> (key.accepted == V2_ACCEPTED || key.accepted == V2_TRUSTED)),
 
 --- Cursor::clone  (core/src/view.rs)
 fn clone(&self) -> (r: Self)

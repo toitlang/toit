@@ -160,3 +160,67 @@ the records' header instead of the context's table pointers (which C++
 read from the same header); measured in PROGRESS.md. Install time: the
 conversion does what `from_vm` did plus the coverage bitmap (one bit
 per image word: 1.2 KB for a 37 KB image on 32-bit words).
+
+## The load record (2026-11-29)
+
+The cost above was not negligible on the device: `toit_v2_run` called
+`loader::load_accepted` at every process entry (two per RPC call), about
+1.2 k instructions and 2.3 KB of code (`loader::build`, `image::x_layout`
+and its helpers), which ran from flash on the classic ESP32 where the RPC
+path already overflows the 32 KB flash cache: RPC calls became 26-37 %
+slower (opentoit-sandbox-artifacts/device-regressions). In IRAM it took
+the last of the IRAM reserve and still left RPC 15 % slower.
+
+So the program is loaded once, when its process group is created, and
+each process entry reads it back:
+
+* `ProcessGroup::create`, once the verdict is final (the verifier ran
+  or the flash verdict was taken), calls `V2MethodTable::prepare_load`,
+  which fills the context fields that say what the core loads (the same
+  function `Interpreter::run_v2` uses: the program allocation, the
+  verdict word, the unchecked mode, the policy's verifier table) and calls
+  `toit_v2_prepare`. That derives the image slice and the policy tables
+  as `toit_v2_run` did before (the same derivation points) and calls the
+  verified `loader::prepare`: `Recorded::untrusted` / `trusted_program`
+  and `load_accepted` as before (or `load_unverified`), giving a
+  `loader::LoadRecord`, which it writes into the group's record
+  (`V2MethodTable::load_record`, `V2_LOAD_RECORD_WORDS` words, calloc'ed,
+  freed with the table).
+* `LoadRecord` holds a "stored" word, the key it was loaded from
+  (`LoadKey`: those context fields) and the program. Its meaning is a
+  Verus type invariant, established by its construction in `prepare`:
+  a stored record holds a program with `load_ok` for its key (the
+  program's image is the key's allocation after its header; for an
+  accepted verdict `from_image` and the untrusted mode, for a trusted one
+  `from_image` and the trusted mode).
+* `toit_v2_run` reads the record back (one copy, `ptr::read`, if its
+  stored word says it holds a program) and hands it to the verified
+  `loader::recall`, which checks the record's key against the key of the
+  entry's context and gives the program, with `load_ok` for the entry's
+  key, and the run loop's token for an accepted or trusted verdict. Any
+  mismatch, or no record, terminates the process before it runs an
+  instruction (tests/ctest/v2-load-record-test.cc).
+
+What is trusted, and how it compares. The record's meaning is proved
+(the type invariant, at its construction); the load at group creation
+rests on exactly the statements the per-entry load rested on
+(`Recorded::untrusted`, the image derivation point); what is new is the
+persistence between the group's creation and a process entry: that the
+C++ hands back the record `toit_v2_prepare` wrote, unmodified, and that
+the image and policy tables it describes do not change while the group
+lives. That is a statement about C++ memory nobody writes (the record is
+written once, by `toit_v2_prepare`, in the method table whose verdict
+mark `verified_` the verdict record already rests on, and in the same
+function, `ProcessGroup::create`); the image's immutability while the
+program is loaded is the existing derivation point's; the policy tables
+are static. It is weaker than the trusted statement between runs the
+process theorem already uses (`theorem::resumed`: the scheduler restores
+the whole machine state, stack and heap after collections), and it makes
+explicit what that theorem's formulation already presupposes: one
+program `p` for every run of a process (`process::scheduled`). The key
+check makes the C++'s choice of record a checked fact rather than an
+assumption (a record of another program, verdict, mode or policy is
+refused).
+
+Cost at an entry: the record check and one copy of the record (about 66
+words) instead of the load; measured in PROGRESS.md ("The load record").

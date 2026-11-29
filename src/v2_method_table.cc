@@ -32,6 +32,7 @@ static const int V2_TAG_SIZE = 4;
 
 V2MethodTable::~V2MethodTable() {
   if (owned_) free(const_cast<uint32*>(records_));
+  free(load_record_);
 }
 
 static_assert(V2_TAG_SIZE == 4 && V2_RECORD_ENTRY_SHIFT == 8, "method table proof constants");

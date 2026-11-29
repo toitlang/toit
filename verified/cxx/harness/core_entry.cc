@@ -99,6 +99,8 @@ extern "C" uword toit_v2_run(toit_v2_context* ctx) {
               ctx->program.program_size == static_cast<uword>(image.size_no_assets()) &&
               ctx->program.globals == reinterpret_cast<uword*>(globals) && ctx->program.globals_length == 2,
               "hand over the program image and the mutable process globals with their extents");
+  CXXV_ASSERT(ctx->load_record == group.v2_methods_->load_record(),
+              "hand over the group's load record, the program the core loaded for the group");
   auto* heap = child.object_heap();
   auto* space = &heap->two_space_heap_.semi_space_;
   CXXV_ASSERT(ctx->epoch == &heap->v2_epoch_ && *ctx->epoch == initial_epoch &&
@@ -127,6 +129,9 @@ int main() {
   unsigned verification = nondet_uint() % 3;
   if (verification != 0) table.mark_verified(verification == 2);
   accepted = verification == 1;
+  // The group's load record (V2MethodTable::prepare_load ran when the
+  // group was created; its contents are the core's).
+  table.load_record_ = static_cast<uword*>(malloc(TOIT_V2_LOAD_RECORD_WORDS * sizeof(uword)));
   group.v2_methods_ = &table;
 
   auto* heap = child.object_heap();
