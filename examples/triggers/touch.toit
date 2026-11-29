@@ -15,6 +15,7 @@ Touch pin 32. The device should wake up again.
 
 import gpio.touch as gpio
 import esp32
+import system.power
 
 TOUCH-CALIBRATION-ITERATIONS ::= 16
 TOUCH-PIN ::= 32
@@ -43,7 +44,7 @@ main:
   // Now, the touch pin is still open and we've enabled touch 'wakeup'.
   // The device will wakeup in 30 seconds (for other reasons) unless
   // we touch it before then.
-  esp32.deep-sleep (Duration --s=30)
+  power.deep-sleep (Duration --s=30)
 
 calibrate touch/gpio.Touch -> none:
   sum := 0
