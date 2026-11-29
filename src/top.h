@@ -177,11 +177,17 @@ static const int TOIT_PAGE_SIZE_LOG2_32 = 12;  // Page size 4kB.
 // keep it small to fit constrained memory. On 32-bit host builds we have
 // plenty of memory, so use the larger 64-bit page size to give Toit stacks
 // the same headroom as the 64-bit build.
+// A 32-bit host build configured with TOIT_HOST_SMALL_PAGES (CMake) has the
+// devices' 4kB pages instead: src/top_small_pages.h.
+#ifdef TOIT_HOST_SMALL_PAGES
+#include "top_small_pages.h"
+#else
 #if defined(BUILD_64) || !defined(TOIT_FREERTOS)
 static const int TOIT_PAGE_SIZE_LOG2 = TOIT_PAGE_SIZE_LOG2_64;
 #else
 static const int TOIT_PAGE_SIZE_LOG2 = TOIT_PAGE_SIZE_LOG2_32;
 #endif
+#endif  // TOIT_HOST_SMALL_PAGES
 static const int TOIT_PAGE_SIZE = (1 << TOIT_PAGE_SIZE_LOG2);
 static const int TOIT_PAGE_SIZE_32 = (1 << TOIT_PAGE_SIZE_LOG2_32);
 static const int TOIT_PAGE_SIZE_64 = (1 << TOIT_PAGE_SIZE_LOG2_64);

@@ -137,6 +137,41 @@ pub proof fn theorem_process(p: &Program, heap0: Seq<HeapObj>, globals0: Seq<Val
 
 /// The induction: `theorem_first_run` for run 0, `theorem_next_run` for
 /// every later one.
+/// `theorem_process` for a program the loader built from an image whose
+/// verdict record accepts it under the untrusted rules (format note 24):
+/// the loader's contract `loaded` is not a hypothesis any more but follows
+/// (`loader::theorem_loaded`) from `from_image` (the core's tables are the
+/// image's bytes and its abstract program, certificate and mode are the
+/// verdict's: what `loader::load` ensures) and `started` (the C++ contract
+/// of the initial state: the machine represents the spec's initial state,
+/// the heap model starting with the program heap at the image's
+/// addresses).
+pub proof fn theorem_process_image(p: &Program, ms: Seq<Machine>, es: Seq<Machine>, rs: Seq<(usize, i64)>, i: int)
+    requires
+        scheduled(p, ms, es, rs),
+        crate::loader::from_image(p),
+        crate::loader::started(p, &ms[0]),
+        !p.trusted@,
+        0 <= i < ms.len(),
+    ensures
+        ms[i].inv(p),
+        reaches(p.ap@, initial_state(p.ap@, p.wit@.heap0, p.wit@.globals0), ms[i].g@),
+        !(sp::step(p.ap@, ms[i].g@) is Stuck),
+        forall|s1: State2, module: u8, index: u16, o: Outcome2|
+            sp::step(p.ap@, ms[i].g@) == Outcome2::Primitive(s1, module, index)
+                && #[trigger] completion(p.ap@, s1, module, index, o)
+                ==> !(o is Stuck),
+        forall|o: Outcome2| #[trigger] outcome(p.ap@, ms[i].g@, o) ==> !(o is Stuck) && !(o is Raise),
+        machine_objects_ok(p.ap@, ms[i].g@),
+        sp::step(p.ap@, ms[i].g@) is Primitive ==>
+            prim_listed(p.cert@.prim_arity, (sp::step(p.ap@, ms[i].g@)->Primitive_1) as int,
+                (sp::step(p.ap@, ms[i].g@)->Primitive_2) as int, sp::frame_height(ms[i].g@)),
+{
+    crate::loader::theorem_loaded(p, &ms[0]);
+    assert(p.ap@.unchecked == p.trusted@);
+    theorem_process(p, p.wit@.heap0, p.wit@.globals0, ms, es, rs, i);
+}
+
 proof fn lemma_process_inv(p: &Program, heap0: Seq<HeapObj>, globals0: Seq<Value>,
     ms: Seq<Machine>, es: Seq<Machine>, rs: Seq<(usize, i64)>, i: int)
     requires

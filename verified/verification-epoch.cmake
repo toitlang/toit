@@ -29,16 +29,17 @@
 # a comment, gives a new epoch. The inputs are the sources that define:
 #   - what the verifier accepts and what acceptance means: the spec crate
 #     (the format-2 opcodes, `accepts`, `loaded_ok`, the certificate format
-#     and its check) and the verifier glue that converts VM memory and runs
-#     it (verified/vmverify);
-#   - what the verified core assumes of an accepted program (the loader
+#     and its check, the image reader v2/image.rs) and the verifier glue
+#     that derives the image and runs it (verified/vmverify);
+#   - what the verified core assumes of an accepted program (loader.rs:
+#     the verdict record's meaning and the tables read from the image; the loader
 #     theorem and the FFI entry that takes the verdict; the relation of the
 #     machine to the abstract program, prog_rel in abs.rs, refines and inv
 #     in exec.rs, the views and layouts of view.rs and layout.rs; and the
 #     C++ that fills the core's context, src/interpreter_v2.cc);
 #   - the primitive table of each policy the verdict is computed with
 #     (src/primitive_policy.*: PrimitivePolicy::verifier_arities);
-#   - the C++ install-time validation (src/verifier_v2.cc: image_layout_error,
+#   - the C++ install-time validation (src/verifier_v2.cc: image_layout,
 #     builtin_classes_error, install_verdict; the method-table decoder) and
 #     the layouts and tables it reads (Program, objects and tags, the
 #     primitive arities, the opcode table), and the binding of the verdict
@@ -68,7 +69,7 @@ set(TOIT_VERIFICATION_EPOCH_MANUAL 1)
 
 # The digest of the inputs at the last review (MODE=update writes it); its
 # first 8 digits are the epoch.
-set(TOIT_VERIFICATION_EPOCH_RECORDED "f27c03c68be58f263053f7e28ff105a996a9b062fffa3c5793b485568ad04d40")
+set(TOIT_VERIFICATION_EPOCH_RECORDED "5b1bb88e3293146506202505eab0b2b9488ff2c1baad5795143533e69ca5833f")
 
 # Paths relative to the repository root; a pattern with a '*' is a recursive
 # glob and must match a file, any other path must exist.
@@ -78,6 +79,7 @@ set(TOIT_VERIFICATION_EPOCH_INPUTS
   verified/vmverify/Cargo.toml
   verified/vmverify/src/*.rs
   verified/core/src/theorem.rs
+  verified/core/src/loader.rs
   verified/core/src/ffi.rs
   verified/core/src/abs.rs
   verified/core/src/exec.rs

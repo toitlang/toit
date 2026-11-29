@@ -98,8 +98,15 @@ class SandboxNetwork implements tcp.Interface:
     can't be made.
   */
   tcp-connect host/string port/int -> SandboxSocket:
+    peer := net.SocketAddress (ip-of_ host) port
     handle := client_.connect host port tls_ roots_
-    socket := SandboxSocket.internal_ client_ handle --peer=(net.SocketAddress (ip-of_ host) port)
+    socket/SandboxSocket? := null
+    // Out of memory here would lose the handle and leave the stream open in
+    // the provider.
+    exception := catch: socket = SandboxSocket.internal_ client_ handle --peer=peer
+    if exception:
+      client_.defer-close_ handle
+      throw exception
     try:
       socket.wait-connected
       return socket
@@ -114,8 +121,12 @@ class SandboxNetwork implements tcp.Interface:
     throw "UNSUPPORTED"
 
   static ip-of_ host/string -> net.IpAddress:
+    // Names don't throw (and allocate an exception).
+    if host.is-empty or not '0' <= host[host.size - 1] <= '9': return ZERO-ADDRESS_
     catch: return net.IpAddress.parse host
-    return net.IpAddress #[0, 0, 0, 0]
+    return ZERO-ADDRESS_
+
+  static ZERO-ADDRESS_ ::= net.IpAddress #[0, 0, 0, 0]
 
 /**
 A TCP socket of the sandbox socket service.

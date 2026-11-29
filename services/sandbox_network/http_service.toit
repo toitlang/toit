@@ -26,7 +26,7 @@ A small HTTP client of its own (one request per connection, no
 */
 
 import io
-import system.api.sandbox-network show SandboxHttpService CHUNK-SIZE
+import system.api.sandbox-network show SandboxHttpService
 
 import .core
 import .policy
@@ -53,14 +53,16 @@ class SandboxHttpServiceProvider extends SandboxNetworkProvider:
       if stream is not HttpConnection: throw "INVALID_ARGUMENT"
       return (stream as HttpConnection).response
     if index != SandboxHttpService.REQUEST-INDEX: throw "INVALID_ARGUMENT"
-    if arguments is not List or arguments.size != 5: throw "WRONG_OBJECT_TYPE"
+    if arguments is not List or arguments.size != 6: throw "WRONG_OBJECT_TYPE"
     method := arguments[0]
     url := arguments[1]
     headers := arguments[2]
     length := arguments[3]
     ids := arguments[4]
+    token := arguments[5]
     if method is not string or url is not string or headers is not List
-        or (length != null and length is not int) or (ids != null and ids is not List):
+        or (length != null and length is not int) or (ids != null and ids is not List)
+        or token is not int:
       throw "WRONG_OBJECT_TYPE"
     if length and length < 0: throw "INVALID_ARGUMENT"
     if not is-token_ method MAX-METHOD-SIZE: throw "INVALID_ARGUMENT"
@@ -79,7 +81,7 @@ class SandboxHttpServiceProvider extends SandboxNetworkProvider:
     else:
       head += "Transfer-Encoding: chunked\r\n\r\n"
     roots := parsed[0] ? (core.tls-roots client ids grant host port --path=path) : []
-    return open-stream_ grant:
+    return open-stream_ grant client token:
       HttpConnection this client core grant host port parsed[0]
           --roots=roots
           --head=head
@@ -257,7 +259,9 @@ class HttpConnection extends SandboxConnection:
   read-sized_ in/io.Reader size/int? -> none:
     received := 0
     while size == null or received < size:
-      max := size == null ? CHUNK-SIZE : min CHUNK-SIZE (size - received)
+      room := wait-room_
+      if room == 0: return  // Closed.
+      max := size == null ? room : min room (size - received)
       data := in.read --max-size=max
       if not data:
         if size != null: throw "CONNECTION_FAILED"
@@ -281,7 +285,9 @@ class HttpConnection extends SandboxConnection:
       received += size
       if too-large_ received: throw "RESPONSE_TOO_LARGE"
       while size > 0:
-        data := in.read --max-size=(min size CHUNK-SIZE)
+        room := wait-room_
+        if room == 0: return  // Closed.
+        data := in.read --max-size=(min size room)
         if not data: throw "CONNECTION_FAILED"
         size -= data.size
         deliver_ data

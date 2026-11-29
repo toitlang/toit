@@ -13,24 +13,32 @@
 // NestingTracker, rendered from the sources over the object model of
 // ../model, with VeriFast annotations.
 //
-// Property, for any input bytes (TISON) and any heap of the object model:
-// every read lies in the input (`[fb]uchars(b, cap, _)`: cap is the blob's
-// length; past the end the readers return 0 and never touch memory), the
-// cursor stays below cap + 16 (no overflow on either width), every length
-// is checked against what is left before an allocation of that size, the
-// recursion is bounded by MESSAGING_DECODING_MAX_NESTING, and the heap only
-// grows (`grows`: objects are added, existing objects keep class and
-// length; the new array's elements and the new map's fields are written).
-// A success is a good reference (a smi or an object of the grown heap) and
-// for TISON the whole input was consumed; a failure (malformed input or a
-// failed allocation) leaves a well-formed heap (the half-built objects are
-// garbage: their fields are smis, null, or decoded objects).
+// Property, for any input bytes (TISON: a blob's; IPC: the encoding of a
+// message, whatever it holds) and any heap of the object model: every read
+// lies in the input (`[fb]uchars(b, cap, _)`: cap is the blob's length, or
+// the encoding's length in the message's header; past the end the readers
+// return 0 and never touch memory), the cursor stays below cap + 16 (no
+// overflow on either width), every length is checked against what is left
+// before an allocation of that size, the recursion is bounded by
+// MESSAGING_DECODING_MAX_NESTING, and the heap only grows (`grows`: objects
+// are added, existing objects keep class and length; the new array's
+// elements and the new map's fields are written). A success is a good
+// reference (a smi or an object of the grown heap) and for TISON the whole
+// input was consumed; a failure (malformed input or a failed allocation)
+// leaves a well-formed heap (the half-built objects are garbage: their
+// fields are smis, null, or decoded objects).
 //
-// The inter-process path (IPC: size_ is INT_MAX, the input is a message the
-// encoder wrote) rests on named assumptions (CONTRACTS.toml [[assumption]]:
-// ipc_begin, ipc_room, ipc_pointer, ipc_external, ipc_length, ipc_end; and
-// the GC's gc_owns). The externals table is written below its bound (the
-// FATAL is the check).
+// The inter-process path (IPC) decodes a message (src/messaging.h, the
+// format): a header with the encoding's length and the table of the
+// out-of-line blocks. The decoder reads the header (a header with more
+// blocks than the externals table holds, or an encoding above the size
+// limit, is malformed), takes block j from entry j of the table (checked
+// against the table's length), checks a block's length before allocating
+// over it, and a successful decode has taken every block. No property of
+// the encoding is assumed (since branch ipc/prove-assumptions; before, six
+// named assumptions ipc_* stood for "the message is the encoder's output").
+// The GC's gc_owns remains. The externals table is written below its bound
+// (the FATAL is the check).
 //
 // Wave 5, the receive path: the ownership of a message's buffer and
 // out-of-line blocks through the decoder, its callers (task_receive_message,
@@ -47,7 +55,9 @@
 // out; the bound checks of the fixed-size readers (read_uint8 in the
 // header too); the size and digit checks of read_cardinal_64, the word
 // check of read_cardinal (ILP32); the smi magnitude checks; the smi range
-// check of decode_integer; the externals table bound.
+// check of decode_integer; the externals table bound; the header checks,
+// the table bound and the block length check of read_block, the
+// all-blocks-taken check of decode and of the external decoders.
 #include <stdio.h>
 #include <stdlib.h>
 #include "../utf8/validator.gen.h"
@@ -79,6 +89,10 @@ struct MessageDecoder {
   word cursor_;
   int nesting_;
   int status_;
+  uint8 **block_data_;
+  uint32 *block_lengths_;
+  unsigned block_count_;
+  unsigned blocks_read_;
   unsigned externals_count_;
   HeapObject *externals_[MESSAGING_ENCODING_MAX_EXTERNALS];
   word externals_sizes_[MESSAGING_ENCODING_MAX_EXTERNALS];
@@ -92,44 +106,74 @@ struct NestingTracker {
 typedef struct NestingTracker NestingTracker;
 
 /*@
-// THE OWNERSHIP OF A MESSAGE (wave 5). An inter-process message is a
-// malloced buffer the encoder wrote and the out-of-line blocks its
-// pointers name (malloced copies, transferred external byte arrays), in
-// the order of the pointers. Whoever owns the message owns the buffer and
-// the blocks (`msg_whole`). A decoder for a process lends each block it
-// reads to the external string or byte array it allocates over it (the
-// object's VM finalizer frees it: `finalized`); on a failure the decoder's
-// caller takes them back (remove_disposing_finalizers), and the message is
-// whole again; on a success the objects keep them and only the buffer is
-// freed. A decoder without a process (MessageDecoder::deallocate's walk,
-// the external message handlers) hands each block it reads to its caller.
+// THE OWNERSHIP OF A MESSAGE (wave 5; the format since branch
+// ipc/prove-assumptions). An inter-process message is a malloced buffer m
+// (src/messaging.h, the format): a header (the length of the encoding, the
+// number n of out-of-line blocks), the table of the blocks (n pointers,
+// then their n lengths) and the encoding; and the blocks the table names
+// (malloced copies, transferred external byte arrays), in the order of the
+// table. Whoever owns the message owns the buffer and the blocks
+// (`msg_whole`). A decoder for a process lends each block it takes to the
+// external string or byte array it allocates over it (the object's VM
+// finalizer frees it: `finalized`); on a failure the decoder's caller takes
+// them back (remove_disposing_finalizers), and the message is whole again;
+// on a success the objects keep them and only the buffer is freed. A
+// decoder without a process (the external message handlers) hands each
+// block it takes to its caller. Nothing is assumed of the encoding: the
+// decoder checks every read against the encoding's length, every block
+// against the table's length, and a block's length before allocating over
+// it; MessageDecoder::deallocate frees the blocks of the table.
 
 // An out-of-line block: a malloced block (whatever its size).
-predicate msg_block(uint8 *data;) = malloc_block(data, ?n) &*& chars_((char *)data, n, _);
+predicate msg_block(void *data;) = malloc_block(data, ?n) &*& chars_((char *)data, n, _);
 
-predicate msg_blocks(list<uint8 *> ps;) =
+predicate msg_blocks(list<void *> ps;) =
   switch (ps) {
     case nil: return true;
     case cons(p, ps0): return msg_block(p) &*& msg_blocks(ps0);
   };
 
-// The cap bytes at b are a message the encoder wrote, with the out-of-line
-// blocks ps (abstract: what the encoder wrote is not modelled).
-predicate encoded(uint8 *b, int cap; list<uint8 *> ps);
+// The offset of the encoding in a message of n blocks
+// (messaging_encoding_offset): the header, n pointers and n lengths.
+fixpoint int msg_offset(int n) { return MESSAGING_HEADER_SIZE + n * (sizeof(void *) + sizeof(unsigned int)); }
 
-// A whole message: the buffer and every block.
-predicate msg_whole(uint8 *b) =
-  malloc_block(b, ?cap) &*& uchars(b, cap, _) &*& [_]encoded(b, cap, ?ps) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*&
-  msg_blocks(ps);
+// The header and the table of the message m: the encoding's length, the n
+// blocks ps and their lengths ls; the addresses the decoder computes from
+// them lie in the buffer.
+predicate msg_head(uint8 *m; int size, int n, list<void *> ps, list<unsigned int> ls) =
+  uints((unsigned int *)m, 2, ?h) &*& size == nth(0, h) &*& n == nth(1, h) &*& 0 <= size &*& size <= UINT_MAX &*& 0 <= n &*& n <= UINT_MAX &*&
+  pointers((void **)(m + MESSAGING_HEADER_SIZE), n, ps) &*&
+  uints((unsigned int *)(m + MESSAGING_HEADER_SIZE + n * sizeof(void *)), n, ls) &*&
+  pointer_within_limits(m + MESSAGING_HEADER_SIZE) == true &*&
+  pointer_within_limits(m + MESSAGING_HEADER_SIZE + n * sizeof(void *)) == true &*&
+  pointer_within_limits(m + msg_offset(n)) == true;
+
+// The buffer of the message m: the malloced block, its header and table,
+// the encoding and the rest of the block; ps are the blocks of the table.
+predicate msg_buf(uint8 *m; list<void *> ps) =
+  malloc_block(m, ?cap) &*& msg_head(m, ?size, ?n, ps, ?ls) &*& msg_offset(n) + size <= cap &*&
+  uchars(m + msg_offset(n), size, _) &*& chars_((char *)m + msg_offset(n) + size, cap - msg_offset(n) - size, _);
+
+// A whole message: the buffer and every block of its table.
+predicate msg_whole(uint8 *m) = msg_buf(m, ?ps) &*& msg_blocks(ps);
+
+// The table has n entries.
+lemma void msg_head_length(uint8 *m)
+  requires [?f]msg_head(m, ?size, ?n, ?ps, ?ls);
+  ensures [f]msg_head(m, size, n, ps, ls) &*& length(ps) == n;
+{
+  open [f]msg_head(m, size, n, ps, ls);
+  close [f]msg_head(m, size, n, ps, ls);
+}
 
 // The block p, lent to the external string or byte array o: its VM
 // finalizer frees it (the GC's side, trusted), unless the finalizer bit is
 // cleared, which gives the block back (HeapObject::clear_has_active_finalizer).
-predicate finalized(void *o, uint8 *p;);
+predicate finalized(void *o, void *p;);
 
 // The blocks ps lent to the objects os (the decoder's externals table and
 // its sizes, both initialized for these entries).
-predicate lent(list<uint8 *> ps, list<option<void *> > os, list<option<intptr_t> > ls;) =
+predicate lent(list<void *> ps, list<option<void *> > os, list<option<intptr_t> > ls;) =
   switch (ps) {
     case nil: return os == nil &*& ls == nil;
     case cons(p, ps0): return
@@ -137,114 +181,84 @@ predicate lent(list<uint8 *> ps, list<option<void *> > os, list<option<intptr_t>
       finalized(the(head(os)), p) &*& lent(ps0, tail(os), tail(ls));
   };
 
-// The decoder d decodes the message of cap bytes at b with the blocks ps
-// (abstract), and has read j of its out-of-line pointers (abstract).
-predicate ipc_msg(MessageDecoder *d; uint8 *b, int cap, list<uint8 *> ps);
-predicate ipc_pos(MessageDecoder *d; int j);
+// Whether the decoder takes the header of n blocks and an encoding of size
+// bytes (the constructor's check).
+fixpoint bool head_ok(int size, int n) {
+  return n <= MESSAGING_ENCODING_MAX_EXTERNALS && size <= MESSAGING_ENCODING_MAX_SIZE;
+}
 
-// The ownership a decoder holds, past the j pointers it has read: the
-// blocks after them; for a decoder with a process the first k blocks are
-// lent to the k objects of the externals table, and block k, when read
-// but not lent (j == k + 1), is held after its allocation failed
-// (`out`: false), or is with the caller between its read and the
-// allocation (`out`: true, dec_out).
-predicate ipc_own(MessageDecoder *d, Process *proc, uint8 *b, int cap, int st, int k, list<option<void *> > es, list<option<intptr_t> > ls, bool out;) =
-  [_]ipc_msg(d, b, cap, ?ps) &*& ipc_pos(d, ?j) &*& 0 <= j &*& j <= length(ps) &*& msg_blocks(drop(j, ps)) &*&
+// The ownership a decoder of the message m holds (IPC). It holds half of
+// the header (its caller the other half) and reads bc entries of the table:
+// all n, or none for a header it refused (head_ok: then its status is not
+// SUCCESS and it reads an empty encoding, holding the message's apart).
+// Past the j blocks it has taken it holds the rest; for a decoder with a
+// process the first k blocks are lent to the k objects of the externals
+// table, and block k, when taken but not lent (j == k + 1), is held after
+// its allocation failed (`out`: false), or is with the caller (the block p)
+// between its read and the allocation (`out`: true, dec_out).
+predicate ipc_own(MessageDecoder *d, real fb, Process *proc, uint8 *m, uint8 *eb, int cap, int st, int k,
+                  list<option<void *> > es, list<option<intptr_t> > ls, bool out, void *p;) =
+  [1/2]msg_head(m, ?size, ?n, ?ps, ?lens) &*&
+  d->block_data_ |-> ?bd &*& d->block_lengths_ |-> ?bl &*& d->block_count_ |-> ?bc &*& d->blocks_read_ |-> ?j &*&
+  (head_ok(size, n) ?
+     bc == n &*& eb == m + msg_offset(n) &*& cap == size &*&
+     bd == (uint8 **)(m + MESSAGING_HEADER_SIZE) &*& bl == (unsigned int *)(m + MESSAGING_HEADER_SIZE + n * sizeof(void *))
+   :
+     bc == 0 &*& cap == 0 &*& st != MessageDecoder_DECODE_SUCCESS &*& [fb]uchars(m + msg_offset(n), size, _)) &*&
+  0 <= j &*& j <= bc &*& msg_blocks(drop(j, ps)) &*&
   (proc == 0 ? !out :
      0 <= k &*& k <= j &*& lent(take(k, ps), take(k, es), take(k, ls)) &*&
-     (out ? j == k + 1 :
+     (out ? j == k + 1 &*& nth(k, ps) == p :
         j == k ? true : j == k + 1 &*& st == MessageDecoder_DECODE_ALLOCATION_FAILED &*& msg_block(nth(k, ps))));
 
-// The decoder: its process and program, the input (TISON: size == cap, the
-// blob's bytes; IPC: size == INT_MAX and the message), the cursor (below
-// cap + 16), the status, the externals table (k entries) and, for IPC, the
-// ownership of the message's blocks.
+// The decoder: its process and program, the input (the encoding at the
+// buffer pointer eb, of cap bytes: TISON: the blob's, eb == b; IPC: the
+// message b's), the cursor (below cap + 16), the status, the externals
+// table (k entries) and, for IPC, the ownership of the message.
 predicate dec(MessageDecoder *d, real fb, Process *proc, prog_ids ids, int fmt, uint8 *b, int size, int cap; int c, int st, int k) =
   d->process_ |-> proc &*& d->program_ |-> ?prog &*& (proc == 0 ? true : [_]program(prog, ids) &*& prog_ok(ids) == true) &*&
-  d->format_ |-> fmt &*& d->buffer_ |-> b &*& d->size_ |-> size &*& d->cursor_ |-> c &*& d->status_ |-> st &*&
-  [fb]uchars(b, cap, _) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*&
-  (fmt == MESSAGE_FORMAT_TISON ? size == cap : fmt == MESSAGE_FORMAT_IPC &*& size == INT_MAX) &*&
+  d->format_ |-> fmt &*& d->buffer_ |-> ?eb &*& d->size_ |-> size &*& d->cursor_ |-> c &*& d->status_ |-> st &*&
+  [fb]uchars(eb, cap, _) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*& size == cap &*&
   0 <= c &*& c <= cap + 16 &*&
   (st == MessageDecoder_DECODE_SUCCESS || st == MessageDecoder_DECODE_ALLOCATION_FAILED || st == MessageDecoder_DECODE_MALFORMED_INPUT) &*&
   d->externals_count_ |-> k &*& 0 <= k &*& k <= MESSAGING_ENCODING_MAX_EXTERNALS &*&
   pointers_(d->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, ?es) &*&
   intptrs_(d->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, ?ls) &*&
-  (fmt == MESSAGE_FORMAT_TISON ? true : [_]ipc_msg(d, b, cap, _) &*& ipc_own(d, proc, b, cap, st, k, es, ls, false));
+  (fmt == MESSAGE_FORMAT_TISON ?
+     eb == b &*& d->block_data_ |-> _ &*& d->block_lengths_ |-> _ &*& d->block_count_ |-> _ &*& d->blocks_read_ |-> _
+   :
+     fmt == MESSAGE_FORMAT_IPC &*& ipc_own(d, fb, proc, b, eb, cap, st, k, es, ls, false, 0));
 
-// A decoder with a process between the read of block k and its allocation
-// (read_pointer's postcondition): the block is with the caller.
-predicate dec_out(MessageDecoder *d, real fb, Process *proc, prog_ids ids, int fmt, uint8 *b, int size, int cap; int c, int st, int k) =
+// A decoder with a process between the read of block k (p) and its
+// allocation (read_block's postcondition): the block is with the caller.
+predicate dec_out(MessageDecoder *d, real fb, Process *proc, prog_ids ids, int fmt, uint8 *b, int size, int cap, void *p; int c, int st, int k) =
   d->process_ |-> proc &*& d->program_ |-> ?prog &*& proc != 0 &*& [_]program(prog, ids) &*& prog_ok(ids) == true &*&
-  d->format_ |-> fmt &*& d->buffer_ |-> b &*& d->size_ |-> size &*& d->cursor_ |-> c &*& d->status_ |-> st &*&
-  [fb]uchars(b, cap, _) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*&
-  fmt == MESSAGE_FORMAT_IPC &*& size == INT_MAX &*&
+  d->format_ |-> fmt &*& d->buffer_ |-> ?eb &*& d->size_ |-> size &*& d->cursor_ |-> c &*& d->status_ |-> st &*&
+  [fb]uchars(eb, cap, _) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*& size == cap &*&
+  fmt == MESSAGE_FORMAT_IPC &*&
   0 <= c &*& c <= cap + 16 &*&
   (st == MessageDecoder_DECODE_SUCCESS || st == MessageDecoder_DECODE_ALLOCATION_FAILED || st == MessageDecoder_DECODE_MALFORMED_INPUT) &*&
   d->externals_count_ |-> k &*& 0 <= k &*& k <= MESSAGING_ENCODING_MAX_EXTERNALS &*&
   pointers_(d->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, ?es) &*&
   intptrs_(d->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, ?ls) &*&
-  [_]ipc_msg(d, b, cap, _) &*& ipc_own(d, proc, b, cap, st, k, es, ls, true);
+  ipc_own(d, fb, proc, b, eb, cap, st, k, es, ls, true, p);
 
 // The precondition of mark_allocation_failed: the decoder, or (r) the
 // decoder whose block k failed to be allocated, with the block.
 predicate dec_af(MessageDecoder *d, real fb, Process *proc, prog_ids ids, int fmt, uint8 *b, int size, int cap, int c, int st, int k, bool r) =
-  r ? dec_out(d, fb, proc, ids, fmt, b, size, cap, c, st, k) &*& [_]ipc_msg(d, b, cap, ?ps) &*& k < length(ps) &*& msg_block(nth(k, ps))
+  r ? dec_out(d, fb, proc, ids, fmt, b, size, cap, ?p, c, st, k) &*& msg_block(p)
     : dec(d, fb, proc, ids, fmt, b, size, cap, c, st, k);
 
 // The precondition of register_external: the decoder whose block k was
 // lent to o (dec_out, with the object's token).
 predicate dec_pend(MessageDecoder *d, real fb, Process *proc, prog_ids ids, int fmt, uint8 *b, int size, int cap, int c, int st, int k, void *o) =
-  dec_out(d, fb, proc, ids, fmt, b, size, cap, c, st, k) &*& [_]ipc_msg(d, b, cap, ?ps) &*& k < length(ps) &*& finalized(o, nth(k, ps));
-
-// THE IPC ASSUMPTIONS (README, "The decoder's assumptions"; CONTRACTS.toml
-// [[assumption]]). An inter-process message is the encoder's output,
-// decoded in step with the encoding (the same tags, lengths and nesting);
-// a decoder stops at its first failure. Not proved: that needs a ghost
-// encoding shared with the encoder's proof (the two-pass assumption's
-// ghost function). Each is used only where it says.
-//
-// A decoder constructed over an encoded message reads it from the start
-// (the decoders' constructors).
-lemma void ipc_begin(MessageDecoder *d, uint8 *b);
-  requires [_]encoded(b, ?cap, ?ps);
-  ensures [_]ipc_msg(d, b, cap, ps) &*& ipc_pos(d, 0);
-
-// Every read of the decoder lies in the message (the readers, with the
-// read's size; inline contents).
-lemma void ipc_room(MessageDecoder *d, int n);
-  requires [_]ipc_msg(d, ?b, ?cap, ?ps) &*& [?f]d->cursor_ |-> ?c &*& 0 <= n;
-  ensures [f]d->cursor_ |-> c &*& c + n <= cap;
-
-// The j-th out-of-line pointer the decoder reads is the j-th block
-// (read_pointer).
-lemma void ipc_pointer(MessageDecoder *d, uint8 *p);
-  requires [_]ipc_msg(d, ?b, ?cap, ?ps) &*& ipc_pos(d, ?j);
-  ensures ipc_pos(d, j + 1) &*& j < length(ps) &*& nth(j, ps) == p;
-
-// The length before an out-of-line pointer is a content length (the
-// out-of-line branches of the decoders).
-lemma void ipc_external(MessageDecoder *d, int length);
-  requires [_]ipc_msg(d, ?b, ?cap, ?ps) &*& [?f]d->cursor_ |-> ?c;
-  ensures [f]d->cursor_ |-> c &*& 0 <= length &*& length < MESSAGING_ENCODING_MAX_SIZE;
-
-// A length the deallocation walk reads (inline content, array or map) is
-// that of what follows it, at least a byte per element.
-lemma void ipc_length(MessageDecoder *d, int n);
-  requires [_]ipc_msg(d, ?b, ?cap, ?ps) &*& [?f]d->cursor_ |-> ?c;
-  ensures [f]d->cursor_ |-> c &*& 0 <= n &*& c + n <= cap;
-
-// A decoder that has read the message's value (a process's decoder: with
-// success; the walk without a process: always) has read every pointer.
-lemma void ipc_end(MessageDecoder *d);
-  requires [_]ipc_msg(d, ?b, ?cap, ?ps) &*& [?f]ipc_pos(d, ?j) &*& [?g]d->process_ |-> ?p &*& [?h]d->status_ |-> ?st &*&
-           (p == 0 || st == MessageDecoder_DECODE_SUCCESS);
-  ensures [f]ipc_pos(d, j) &*& [g]d->process_ |-> p &*& [h]d->status_ |-> st &*& j == length(ps);
+  dec_out(d, fb, proc, ids, fmt, b, size, cap, ?p, c, st, k) &*& finalized(o, p);
 
 // THE GC'S SIDE (trusted, like the allocator): an object whose VM
 // finalizer is active owns its block; dropping the right to take it back
 // (the decoded objects of a successful decode, now reachable) leaves it to
 // the finalizer.
-lemma void gc_owns(void *o, uint8 *p);
+lemma void gc_owns(void *o, void *p);
   requires finalized(o, p);
   ensures true;
 
@@ -290,6 +304,20 @@ lemma void uchars_nth_limits(uint8 *p, int i)
   close [f]uchars(p, n, cs);
 }
 
+// An entry of a message's table of lengths is an unsigned int.
+lemma void uints_nth_limits(unsigned int *p, int i)
+  requires [?f]uints(p, ?n, ?vs) &*& 0 <= i &*& i < n;
+  ensures [f]uints(p, n, vs) &*& 0 <= nth(i, vs) &*& nth(i, vs) <= UINT_MAX;
+{
+  open [f]uints(p, n, vs);
+  if (i == 0) {
+    u_integer_limits(p);
+  } else {
+    uints_nth_limits(p + 1, i - 1);
+  }
+  close [f]uints(p, n, vs);
+}
+
 // The n input bytes at c taken out of (a fraction of) the input, and back.
 lemma void buf_focus(uint8 *b, int c, int n)
   requires [?f]uchars(b, ?cap, ?cs) &*& 0 <= c &*& 0 <= n &*& c + n <= cap;
@@ -311,7 +339,8 @@ lemma void buf_unfocus(uint8 *b, int c, int n)
 lemma void dec_facts(MessageDecoder *d)
   requires [?f]dec(d, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k);
   ensures [f]dec(d, fb, proc, ids, fmt, b, size, cap, c, st, k) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*& 0 <= c &*& c <= cap + 16 &*&
-          (fmt == MESSAGE_FORMAT_TISON ? size == cap : size == INT_MAX) &*& 0 <= k &*& k <= MESSAGING_ENCODING_MAX_EXTERNALS;
+          size == cap &*& 0 <= k &*& k <= MESSAGING_ENCODING_MAX_EXTERNALS &*&
+          (st == MessageDecoder_DECODE_SUCCESS || st == MessageDecoder_DECODE_ALLOCATION_FAILED || st == MessageDecoder_DECODE_MALFORMED_INPUT);
 {
   open [f]dec(d, fb, proc, ids, fmt, b, size, cap, c, st, k);
   close [f]dec(d, fb, proc, ids, fmt, b, size, cap, c, st, k);
@@ -384,7 +413,7 @@ lemma void take_update<t>(list<t> xs, int k, t v)
   }
 }
 
-lemma void lent_snoc(list<uint8 *> ps, list<option<void *> > os, list<option<intptr_t> > ls, uint8 *p, void *o, intptr_t l)
+lemma void lent_snoc(list<void *> ps, list<option<void *> > os, list<option<intptr_t> > ls, void *p, void *o, intptr_t l)
   requires lent(ps, os, ls) &*& finalized(o, p);
   ensures lent(append(ps, cons(p, nil)), append(os, cons(some(o), nil)), append(ls, cons(some(l), nil)));
 {
@@ -400,7 +429,7 @@ lemma void lent_snoc(list<uint8 *> ps, list<option<void *> > os, list<option<int
   close lent(append(ps, cons(p, nil)), append(os, cons(some(o), nil)), append(ls, cons(some(l), nil)));
 }
 
-lemma void msg_blocks_join(list<uint8 *> xs, list<uint8 *> ys)
+lemma void msg_blocks_join(list<void *> xs, list<void *> ys)
   requires msg_blocks(xs) &*& msg_blocks(ys);
   ensures msg_blocks(append(xs, ys));
 {
@@ -413,7 +442,7 @@ lemma void msg_blocks_join(list<uint8 *> xs, list<uint8 *> ys)
   }
 }
 
-lemma void msg_blocks_snoc(list<uint8 *> xs, uint8 *p)
+lemma void msg_blocks_snoc(list<void *> xs, void *p)
   requires msg_blocks(xs) &*& msg_block(p);
   ensures msg_blocks(append(xs, cons(p, nil)));
 {
@@ -423,7 +452,7 @@ lemma void msg_blocks_snoc(list<uint8 *> xs, uint8 *p)
 }
 
 // The element read at index i of an array whose first k entries are lent.
-lemma void lent_head(list<uint8 *> ps, list<option<void *> > os, list<option<intptr_t> > ls, int i, int k)
+lemma void lent_head(list<void *> ps, list<option<void *> > os, list<option<intptr_t> > ls, int i, int k)
   requires lent(drop(i, take(k, ps)), drop(i, take(k, os)), drop(i, take(k, ls))) &*& 0 <= i &*& i < k &*& k <= length(ps) &*&
            k <= length(os) &*& k <= length(ls);
   ensures lent(drop(i, take(k, ps)), drop(i, take(k, os)), drop(i, take(k, ls))) &*&
@@ -584,21 +613,28 @@ predicate mailbox(Process *p; Message *first);
 predicate main_args(Process *p; uint8 *a) = p->main_arguments_ |-> a;
 predicate spawn_args(Process *p; uint8 *a) = p->spawn_arguments_ |-> a;
 
-// A decoder whose message is whole again (remove_disposing_finalizers):
-// the fields, its fraction of the buffer and every block.
-predicate dec_back(MessageDecoder *d, real fb, uint8 *b, int cap, list<uint8 *> ps) =
+// The fields of a decoder (what a local MessageDecoder gives back at the
+// end of its scope).
+predicate dec_fields(MessageDecoder *d) =
   d->process_ |-> _ &*& d->program_ |-> _ &*& d->format_ |-> _ &*& d->buffer_ |-> _ &*& d->size_ |-> _ &*&
   d->cursor_ |-> _ &*& d->status_ |-> _ &*& d->externals_count_ |-> _ &*&
-  pointers_(d->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& intptrs_(d->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
-  [fb]uchars(b, cap, _) &*& [_]ipc_msg(d, b, cap, ps) &*& msg_blocks(ps) &*& ipc_pos(d, _);
+  d->block_data_ |-> _ &*& d->block_lengths_ |-> _ &*& d->block_count_ |-> _ &*& d->blocks_read_ |-> _ &*&
+  pointers_(d->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& intptrs_(d->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, _);
+
+// A decoder whose message m is whole again (remove_disposing_finalizers):
+// the fields, its half of the header, its fraction of the encoding and
+// every block.
+predicate dec_back(MessageDecoder *d, real fb, uint8 *m) =
+  dec_fields(d) &*& [1/2]msg_head(m, ?size, ?n, ?ps, ?ls) &*& [fb]uchars(m + msg_offset(n), size, _) &*& msg_blocks(ps);
 
 // A decoder done with a successful decode: the objects own the blocks (the
 // GC frees them), the table's first k sizes are set.
 predicate dec_done(MessageDecoder *d, Process *proc, int k) =
   d->process_ |-> proc &*& d->program_ |-> _ &*& d->format_ |-> _ &*& d->buffer_ |-> _ &*& d->size_ |-> _ &*&
   d->cursor_ |-> _ &*& d->status_ |-> _ &*& d->externals_count_ |-> k &*& 0 <= k &*& k <= MESSAGING_ENCODING_MAX_EXTERNALS &*&
+  d->block_data_ |-> _ &*& d->block_lengths_ |-> _ &*& d->block_count_ |-> _ &*& d->blocks_read_ |-> _ &*&
   pointers_(d->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
-  intptrs(d->externals_sizes_, k, _) &*& intptrs_(d->externals_sizes_ + k, MESSAGING_ENCODING_MAX_EXTERNALS - k, _) &*& ipc_pos(d, _);
+  intptrs(d->externals_sizes_, k, _) &*& intptrs_(d->externals_sizes_ + k, MESSAGING_ENCODING_MAX_EXTERNALS - k, _);
 
 fixpoint bool is_some<t>(option<t> o) { switch (o) { case none: return false; case some(v): return true; } }
 
@@ -658,7 +694,7 @@ lemma void nth_map_<a, b>(fixpoint(a, b) f, list<a> xs, int i)
   }
 }
 
-lemma void lent_some(list<uint8 *> ps, list<option<void *> > os, list<option<intptr_t> > ls)
+lemma void lent_some(list<void *> ps, list<option<void *> > os, list<option<intptr_t> > ls)
   requires lent(ps, os, ls);
   ensures lent(ps, os, ls) &*& forall(os, is_some) == true &*& length(os) == length(ps);
 {
@@ -686,7 +722,7 @@ lemma void intptrs__give(intptr_t *p, int k)
 }
 
 // The lent objects of a successful decode keep their blocks: the GC's.
-lemma void lent_to_gc(list<uint8 *> ps, list<option<void *> > os, list<option<intptr_t> > ls)
+lemma void lent_to_gc(list<void *> ps, list<option<void *> > os, list<option<intptr_t> > ls)
   requires lent(ps, os, ls);
   ensures forall(ls, is_some) == true &*& length(ls) == length(ps);
 {
@@ -718,26 +754,24 @@ lemma void intptrs__length(intptr_t *p, int n)
   close [f]intptrs_(p, n, vs);
 }
 
-// The fields of a decoder (what a local MessageDecoder gives back at the
-// end of its scope).
-predicate dec_fields(MessageDecoder *d) =
-  d->process_ |-> _ &*& d->program_ |-> _ &*& d->format_ |-> _ &*& d->buffer_ |-> _ &*& d->size_ |-> _ &*&
-  d->cursor_ |-> _ &*& d->status_ |-> _ &*& d->externals_count_ |-> _ &*&
-  pointers_(d->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& intptrs_(d->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, _);
-
-// After a successful decode (ipc_end: every block was read, and lent).
-// (The status is SUCCESS: neither ALLOCATION_FAILED nor MALFORMED_INPUT.)
+// After a successful decode, every block of the message m was taken (k ==
+// n, decode's postcondition), and lent: the GC's. The decoder gives back
+// its half of the header and its fraction of the encoding. (The status is
+// SUCCESS: neither ALLOCATION_FAILED nor MALFORMED_INPUT; a refused header
+// has another status.)
 lemma void dec_finish(MessageDecoder *d)
-  requires dec(d, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?b, ?size, ?cap, ?c, ?st, ?k) &*& proc != 0 &*&
-           st != MessageDecoder_DECODE_ALLOCATION_FAILED &*& st != MessageDecoder_DECODE_MALFORMED_INPUT;
-  ensures dec_done(d, proc, k) &*& [fb]uchars(b, cap, _) &*& [_]ipc_msg(d, b, cap, ?ps) &*& k == length(ps);
+  requires dec(d, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?m, ?size, ?cap, ?c, ?st, ?k) &*& proc != 0 &*&
+           st != MessageDecoder_DECODE_ALLOCATION_FAILED &*& st != MessageDecoder_DECODE_MALFORMED_INPUT &*& [1/2]msg_head(m, ?hs, ?n, ?ps, ?ls) &*& k == n;
+  ensures dec_done(d, proc, k) &*& msg_head(m, hs, n, ps, ls) &*& [fb]uchars(m + msg_offset(n), hs, _);
 {
-  open dec(d, fb, proc, ids, MESSAGE_FORMAT_IPC, b, size, cap, c, st, k);
-  open ipc_own(d, proc, b, cap, st, k, ?es, ?ls, false);
-  assert [_]ipc_msg(d, b, cap, ?ps) &*& ipc_pos(d, ?j);
-  ipc_end(d);
+  open dec(d, fb, proc, ids, MESSAGE_FORMAT_IPC, m, size, cap, c, st, k);
+  assert pointers_(d->externals_, _, ?es) &*& intptrs_(d->externals_sizes_, _, ?xs);
+  open ipc_own(d, fb, proc, m, ?eb, cap, st, k, es, xs, false, 0);
+  assert d->blocks_read_ |-> ?j;
+  msg_head_length(m);
+  // j == k (no allocation failure) and k == n: every block was taken.
   open msg_blocks(drop(j, ps));
-  lent_to_gc(take(k, ps), take(k, es), take(k, ls));
+  lent_to_gc(take(k, ps), take(k, es), take(k, xs));
   intptrs__length(d->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS);
   intptrs__take(d->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, k);
   close dec_done(d, proc, k);
@@ -750,23 +784,45 @@ lemma void dec_done_dispose(MessageDecoder *d)
 {
   open dec_done(d, proc, k);
   intptrs__give(d->externals_sizes_, k);
-  leak ipc_pos(d, _);
   close dec_fields(d);
 }
 
 // A failed receive (remove_disposing_finalizers): the message is whole
-// again, the decoder's fields back, and the heap changed only in the
+// again (with the caller's half of the header, the malloced block and the
+// rest of it), the decoder's fields back, and the heap changed only in the
 // finalizer bits of objects the decode made.
-lemma void receive_give_back(MessageDecoder *d, uint8 *b, list<void *> objs, fixpoint(void *, oinfo) H, list<void *> objs1, fixpoint(void *, oinfo) H1)
-  requires dec_back(d, 1, b, ?cap, ?ps) &*& malloc_block(b, cap) &*& [_]encoded(b, cap, ps) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*&
+lemma void receive_give_back(MessageDecoder *d, uint8 *m, list<void *> objs, fixpoint(void *, oinfo) H, list<void *> objs1, fixpoint(void *, oinfo) H1)
+  requires dec_back(d, 1, m) &*& [1/2]msg_head(m, ?size, ?n, ?ps, ?ls) &*& malloc_block(m, ?cap) &*& msg_offset(n) + size <= cap &*&
+           chars_((char *)m + msg_offset(n) + size, cap - msg_offset(n) - size, _) &*&
            grows(objs, H, objs1, H1) == true &*& heap(objs1, ?H2) &*& forall(objs1, (kept_class)(H1, H2)) == true;
-  ensures msg_whole(b) &*& dec_fields(d) &*& heap(objs1, H2) &*& grows_class(objs, H, objs1, H2) == true;
+  ensures msg_whole(m) &*& dec_fields(d) &*& heap(objs1, H2) &*& grows_class(objs, H, objs1, H2) == true;
 {
-  open dec_back(d, 1, b, cap, ps);
-  leak ipc_pos(d, _);
-  close msg_whole(b);
-  close dec_fields(d);
+  open dec_back(d, 1, m);
+  close msg_buf(m, ps);
+  close msg_whole(m);
   grows_then_class(objs, H, objs1, H1, H2);
+}
+
+// The buffer of a message as the bytes of its malloced block (to free it).
+lemma void msg_buf_chars(uint8 *m)
+  requires msg_buf(m, ?ps);
+  ensures malloc_block(m, ?cap) &*& chars_((char *)m, cap, _);
+{
+  open msg_buf(m, ps);
+  assert malloc_block(m, ?cap) &*& msg_head(m, ?size, ?n, ps, ?ls);
+  open msg_head(m, size, n, ps, ls);
+  uints_to_chars((unsigned int *)m);
+  chars_to_chars_((char *)m);
+  pointers_to_chars((void **)(m + MESSAGING_HEADER_SIZE));
+  chars_to_chars_((char *)m + MESSAGING_HEADER_SIZE);
+  uints_to_chars((unsigned int *)(m + MESSAGING_HEADER_SIZE + n * sizeof(void *)));
+  chars_to_chars_((char *)m + MESSAGING_HEADER_SIZE + n * sizeof(void *));
+  uchars_to_chars(m + msg_offset(n));
+  chars_to_chars_((char *)m + msg_offset(n));
+  chars__join((char *)m + msg_offset(n));
+  chars__join((char *)m + MESSAGING_HEADER_SIZE + n * sizeof(void *));
+  chars__join((char *)m + MESSAGING_HEADER_SIZE);
+  chars__join((char *)m);
 }
 @*/
 
@@ -879,12 +935,12 @@ bool MessageDecoder_decoding_tison(MessageDecoder *self);
 // C++: src/messaging.h toit::MessageDecoder::overflown
 bool MessageDecoder_overflown(MessageDecoder *self);
 //@ requires [?f]dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k);
-//@ ensures [f]dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k) &*& result == (c > size) &*& (fmt == MESSAGE_FORMAT_TISON ? size == cap : size == INT_MAX);
+//@ ensures [f]dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k) &*& result == (c > size) &*& size == cap;
 
 // C++: src/messaging.h toit::MessageDecoder::remaining
 word MessageDecoder_remaining(MessageDecoder *self);
 //@ requires [?f]dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k);
-//@ ensures [f]dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k) &*& result == size - c &*& (fmt == MESSAGE_FORMAT_TISON ? size == cap : size == INT_MAX);
+//@ ensures [f]dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k) &*& result == size - c &*& size == cap;
 
 // C++: src/messaging.h toit::MessageDecoder::externals_count
 uword MessageDecoder_externals_count(MessageDecoder *self);
@@ -904,43 +960,39 @@ Object *MessageDecoder_mark_allocation_failed(MessageDecoder *self);
 // C++: src/messaging.h toit::MessageDecoder::read_uint8
 uint8 MessageDecoder_read_uint8(MessageDecoder *self);
 //@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k) &*& c <= cap + 15;
-/*@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, c + 1, st, k) &*& (c < cap || result == 0) &*&
-              (fmt == MESSAGE_FORMAT_TISON || c < cap); @*/
+/*@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, c + 1, st, k) &*& (c < cap || result == 0); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::read_uint32
 uint32 MessageDecoder_read_uint32(MessageDecoder *self);
 //@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k) &*& c <= cap + 12;
-//@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, c + 4, st, k) &*& (c + 4 <= cap || result == 0) &*& (fmt == MESSAGE_FORMAT_TISON || c + 4 <= cap);
+//@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, c + 4, st, k) &*& (c + 4 <= cap || result == 0);
 
 // C++: src/messaging.cc toit::MessageDecoder::read_uint64
 uint64 MessageDecoder_read_uint64(MessageDecoder *self);
 //@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k) &*& c <= cap + 8;
-//@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, c + 8, st, k) &*& (c + 8 <= cap || result == 0) &*& (fmt == MESSAGE_FORMAT_TISON || c + 8 <= cap);
+//@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, c + 8, st, k) &*& (c + 8 <= cap || result == 0);
 
-// C++: src/messaging.cc toit::MessageDecoder::read_pointer
-uint8 *MessageDecoder_read_pointer(MessageDecoder *self);
-//@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k) &*& c <= cap &*& not_failed(fmt, proc, st) == true;
-/*@ ensures (fmt == MESSAGE_FORMAT_IPC && proc != 0 ?
-              dec_out(self, fb, proc, ids, fmt, b, size, cap, c + sizeof(void *), st, k) &*&
-              [_]ipc_msg(self, b, cap, ?ps) &*& k < length(ps) &*& nth(k, ps) == result
+// C++: src/messaging.cc toit::MessageDecoder::read_block
+bool MessageDecoder_read_block(MessageDecoder *self, uint8 **data, word *length);
+/*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k) &*& fmt == MESSAGE_FORMAT_IPC &*&
+             not_failed(fmt, proc, st) == true &*& *data |-> _ &*& *length |-> _; @*/
+/*@ ensures result ?
+              *data |-> ?p &*& *length |-> ?l &*& 0 <= l &*& l < MESSAGING_ENCODING_MAX_SIZE &*& msg_block(p) &*&
+              (proc == 0 ? dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k) : dec_out(self, fb, proc, ids, fmt, b, size, cap, p, c, st, k))
             :
-              dec(self, fb, proc, ids, fmt, b, size, cap, c + sizeof(void *), st, k)) &*&
-            (fmt == MESSAGE_FORMAT_TISON ? true : malloc_block(result, ?n) &*& chars_((char *)result, n, _)) &*&
-            (fmt == MESSAGE_FORMAT_TISON || c + sizeof(void *) <= cap); @*/
+              *data |-> _ &*& *length |-> _ &*& dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::read_cardinal
 uword MessageDecoder_read_cardinal(MessageDecoder *self);
 //@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k) &*& c <= cap + 8 &*& not_failed(fmt, proc, st) == true;
 /*@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, ?c2, ?st2, k) &*& c < c2 &*& c2 <= (c < cap ? cap + 1 : c + 1) &*&
-            (c2 <= cap || result == 0) &*& (st2 == st || st2 == MessageDecoder_DECODE_MALFORMED_INPUT) &*&
-            (fmt == MESSAGE_FORMAT_TISON || c2 <= cap); @*/
+            (c2 <= cap || result == 0) &*& (st2 == st || st2 == MessageDecoder_DECODE_MALFORMED_INPUT); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::read_cardinal_64
 uint64 MessageDecoder_read_cardinal_64(MessageDecoder *self);
 //@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k) &*& c <= cap + 8 &*& not_failed(fmt, proc, st) == true;
 /*@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, ?c2, ?st2, k) &*& c < c2 &*& c2 <= (c < cap ? cap + 1 : c + 1) &*&
-            (c2 <= cap || result == 0) &*& (st2 == st || st2 == MessageDecoder_DECODE_MALFORMED_INPUT) &*&
-            (fmt == MESSAGE_FORMAT_TISON || c2 <= cap); @*/
+            (c2 <= cap || result == 0) &*& (st2 == st || st2 == MessageDecoder_DECODE_MALFORMED_INPUT); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::register_external
 void MessageDecoder_register_external(MessageDecoder *self, HeapObject *object, word length);
@@ -1023,25 +1075,28 @@ Object *TisonDecoder_decode(TisonDecoder *self);
             self->nesting_ |-> 0 &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 == cap : true); @*/
 
-// C++: src/messaging.h toit::MessageDecoder::decode
+// C++: src/messaging.cc toit::MessageDecoder::decode
 Object *MessageDecoder_decode(MessageDecoder *self);
-/*@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?b, ?size, ?cap, 0, MessageDecoder_DECODE_SUCCESS, ?k) &*& proc != 0 &*&
-             [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> 0 &*& heap(?objs, ?H); @*/
-/*@ ensures dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, b, size, cap, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
-            self->nesting_ |-> 0 &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true; @*/
+/*@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?m, ?size, ?cap, 0, ?st0, ?k) &*& proc != 0 &*&
+             not_failed(MESSAGE_FORMAT_IPC, proc, st0) == true &*&
+             [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> 0 &*& heap(?objs, ?H) &*& [1/2]msg_head(m, ?hs, ?n, ?ps, ?ls); @*/
+/*@ ensures dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, m, size, cap, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
+            self->nesting_ |-> 0 &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
+            [1/2]msg_head(m, hs, n, ps, ls) &*& (st == MessageDecoder_DECODE_ALLOCATION_FAILED || st == MessageDecoder_DECODE_MALFORMED_INPUT || k2 == n); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::decode_external_data
 bool MessageDecoder_decode_external_data(MessageDecoder *self, void **data, word *length);
-//@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st0, ?k) &*& c <= cap &*& proc == 0 &*& *data |-> _ &*& *length |-> _;
-/*@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, ?c2, ?st, k) &*&
-            (result ? *data |-> ?d &*& *length |-> ?l &*& fmt == MESSAGE_FORMAT_IPC &*& ext_data(?copied, d, l) : *data |-> _ &*& *length |-> _); @*/
+/*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st0, ?k) &*& c <= cap &*& proc == 0 &*& *data |-> _ &*& *length |-> _ &*&
+             fmt == MESSAGE_FORMAT_IPC &*& [1/2]msg_head(b, ?hs, ?n, ?ps, ?ls); @*/
+/*@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, ?c2, ?st, k) &*& [1/2]msg_head(b, hs, n, ps, ls) &*&
+            (result ? *data |-> ?d &*& *length |-> ?l &*& ext_data(?copied, d, l) &*& n == (copied ? 0 : 1) : *data |-> _ &*& *length |-> _); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::decode_rpc_request_external
 bool MessageDecoder_decode_rpc_request_external(MessageDecoder *self, int *id, int *name, void **data, word *length);
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st0, ?k) &*& c <= cap &*& proc == 0 &*&
-             *id |-> _ &*& *name |-> _ &*& *data |-> _ &*& *length |-> _; @*/
-/*@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, ?c2, ?st, k) &*& *id |-> _ &*& *name |-> _ &*&
-            (result ? *data |-> ?d &*& *length |-> ?l &*& fmt == MESSAGE_FORMAT_IPC &*& ext_data(?copied, d, l) : *data |-> _ &*& *length |-> _); @*/
+             *id |-> _ &*& *name |-> _ &*& *data |-> _ &*& *length |-> _ &*& fmt == MESSAGE_FORMAT_IPC &*& [1/2]msg_head(b, ?hs, ?n, ?ps, ?ls); @*/
+/*@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, ?c2, ?st, k) &*& *id |-> _ &*& *name |-> _ &*& [1/2]msg_head(b, hs, n, ps, ls) &*&
+            (result ? *data |-> ?d &*& *length |-> ?l &*& ext_data(?copied, d, l) &*& n == (copied ? 0 : 1) : *data |-> _ &*& *length |-> _); @*/
 
 // C++: src/messaging.h toit::MessageDecoder::allocation_failed
 bool MessageDecoder_allocation_failed(MessageDecoder *self);
@@ -1057,32 +1112,51 @@ bool MessageDecoder_malformed_input(MessageDecoder *self);
 void MessageDecoder_ctor__Processp_uint8p_word_MessageFormat(MessageDecoder *self, Process *process, uint8 *buffer, word size, MessageFormat format);
 /*@ requires self->process_ |-> _ &*& self->program_ |-> _ &*& self->buffer_ |-> _ &*& self->size_ |-> _ &*& self->format_ |-> _ &*&
              self->cursor_ |-> _ &*& self->nesting_ |-> _ &*& self->status_ |-> _ &*& self->externals_count_ |-> _ &*&
+             self->block_data_ |-> _ &*& self->block_lengths_ |-> _ &*& self->block_count_ |-> _ &*& self->blocks_read_ |-> _ &*&
              pointers_(self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& intptrs_(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
              process != 0 &*& [?fp]process(process, ?prog, ?ids) &*&
              [?fb]uchars(buffer, ?cap, _) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*&
-             (format == MESSAGE_FORMAT_TISON ? size == cap :
-                format == MESSAGE_FORMAT_IPC &*& size == INT_MAX &*& [_]encoded(buffer, cap, ?ps) &*& msg_blocks(ps)); @*/
+             format == MESSAGE_FORMAT_TISON &*& size == cap; @*/
 /*@ ensures dec(self, fb, process, ids, format, buffer, size, cap, 0, MessageDecoder_DECODE_SUCCESS, 0) &*& self->nesting_ |-> 0 &*&
-            [fp]process(process, prog, ids) &*& (format == MESSAGE_FORMAT_TISON ? true : [_]ipc_msg(self, buffer, cap, ?ps2) &*& [_]encoded(buffer, cap, ps2)); @*/
+            [fp]process(process, prog, ids); @*/
 
-// C++: src/messaging.h toit::MessageDecoder::MessageDecoder
-void MessageDecoder_ctor__Processp_uint8p(MessageDecoder *self, Process *process, uint8 *buffer);
+// C++: src/messaging.cc toit::MessageDecoder::MessageDecoder
+void MessageDecoder_ctor__Processp_uint8p(MessageDecoder *self, Process *process, uint8 *message);
 /*@ requires self->process_ |-> _ &*& self->program_ |-> _ &*& self->buffer_ |-> _ &*& self->size_ |-> _ &*& self->format_ |-> _ &*&
-               self->cursor_ |-> _ &*& self->nesting_ |-> _ &*& self->status_ |-> _ &*& self->externals_count_ |-> _ &*&
-               pointers_(self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& intptrs_(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
-               process != 0 &*& [?fp]process(process, ?prog, ?ids) &*&
-               [?fb]uchars(buffer, ?cap, _) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*& [_]encoded(buffer, cap, ?ps) &*& msg_blocks(ps); @*/
-/*@ ensures dec(self, fb, process, ids, MESSAGE_FORMAT_IPC, buffer, INT_MAX, cap, 0, MessageDecoder_DECODE_SUCCESS, 0) &*& self->nesting_ |-> 0 &*&
-              [fp]process(process, prog, ids) &*& [_]ipc_msg(self, buffer, cap, ps); @*/
+             self->cursor_ |-> _ &*& self->nesting_ |-> _ &*& self->status_ |-> _ &*& self->externals_count_ |-> _ &*&
+             self->block_data_ |-> _ &*& self->block_lengths_ |-> _ &*& self->block_count_ |-> _ &*& self->blocks_read_ |-> _ &*&
+             pointers_(self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& intptrs_(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
+             process != 0 &*& [?fp]process(process, ?prog, ?ids) &*&
+             [1/2]msg_head(message, ?hs, ?hn, ?ps, ?ls) &*& [?fb]uchars(message + msg_offset(hn), hs, _) &*& msg_blocks(ps); @*/
+/*@ ensures dec(self, fb, process, ids, MESSAGE_FORMAT_IPC, message, ?sz, ?cap, 0, ?st, 0) &*& self->nesting_ |-> 0 &*&
+            [fp]process(process, prog, ids) &*& (st == MessageDecoder_DECODE_SUCCESS || st == MessageDecoder_DECODE_MALFORMED_INPUT); @*/
 
-// C++: src/messaging.h toit::MessageDecoder::MessageDecoder
-void MessageDecoder_ctor__uint8p(MessageDecoder *self, uint8 *buffer);
+// C++: src/messaging.cc toit::MessageDecoder::MessageDecoder
+void MessageDecoder_ctor__uint8p(MessageDecoder *self, uint8 *message);
 /*@ requires self->process_ |-> _ &*& self->program_ |-> _ &*& self->buffer_ |-> _ &*& self->size_ |-> _ &*& self->format_ |-> _ &*&
-               self->cursor_ |-> _ &*& self->nesting_ |-> _ &*& self->status_ |-> _ &*& self->externals_count_ |-> _ &*&
-               pointers_(self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& intptrs_(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
-               [?fb]uchars(buffer, ?cap, _) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*& [_]encoded(buffer, cap, ?ps) &*& msg_blocks(ps); @*/
-/*@ ensures dec(self, fb, 0, ?ids, MESSAGE_FORMAT_IPC, buffer, INT_MAX, cap, 0, MessageDecoder_DECODE_SUCCESS, 0) &*& self->nesting_ |-> 0 &*&
-              [_]ipc_msg(self, buffer, cap, ps); @*/
+             self->cursor_ |-> _ &*& self->nesting_ |-> _ &*& self->status_ |-> _ &*& self->externals_count_ |-> _ &*&
+             self->block_data_ |-> _ &*& self->block_lengths_ |-> _ &*& self->block_count_ |-> _ &*& self->blocks_read_ |-> _ &*&
+             pointers_(self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& intptrs_(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
+             [1/2]msg_head(message, ?hs, ?hn, ?ps, ?ls) &*& [?fb]uchars(message + msg_offset(hn), hs, _) &*& msg_blocks(ps); @*/
+/*@ ensures dec(self, fb, 0, ?ids, MESSAGE_FORMAT_IPC, message, ?sz, ?cap, 0, ?st, 0) &*& self->nesting_ |-> 0 &*&
+            (st == MessageDecoder_DECODE_SUCCESS || st == MessageDecoder_DECODE_MALFORMED_INPUT); @*/
+
+// C++: src/messaging.h toit::messaging_encoding_offset
+word messaging_encoding_offset(uword blocks);
+//@ requires blocks <= MESSAGING_ENCODING_MAX_EXTERNALS;
+//@ ensures result == msg_offset(blocks);
+
+// C++: src/messaging.cc toit::MessageDecoder::read_header
+void MessageDecoder_read_header(MessageDecoder *self, uint8 *message);
+/*@ requires self->process_ |-> ?proc &*& self->buffer_ |-> 0 &*& self->size_ |-> 0 &*& self->status_ |-> MessageDecoder_DECODE_SUCCESS &*&
+             self->block_data_ |-> 0 &*& self->block_lengths_ |-> 0 &*& self->block_count_ |-> 0 &*& self->blocks_read_ |-> 0 &*&
+             pointers_(self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, ?es) &*& intptrs_(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, ?xs) &*&
+             [1/2]msg_head(message, ?hs, ?hn, ?ps, ?ls) &*& [?fb]uchars(message + msg_offset(hn), hs, _) &*& msg_blocks(ps); @*/
+/*@ ensures self->process_ |-> proc &*& self->buffer_ |-> ?eb &*& self->size_ |-> ?cap &*& self->status_ |-> ?st &*&
+            pointers_(self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, es) &*& intptrs_(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, xs) &*&
+            [fb]uchars(eb, cap, _) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*&
+            (st == MessageDecoder_DECODE_SUCCESS || st == MessageDecoder_DECODE_MALFORMED_INPUT) &*&
+            ipc_own(self, fb, proc, message, eb, cap, st, 0, es, xs, false, 0); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::register_external_allocations
 void MessageDecoder_register_external_allocations(MessageDecoder *self);
@@ -1092,18 +1166,12 @@ void MessageDecoder_register_external_allocations(MessageDecoder *self);
 // C++: src/messaging.cc toit::MessageDecoder::remove_disposing_finalizers
 void MessageDecoder_remove_disposing_finalizers(MessageDecoder *self);
 /*@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?b, ?size, ?cap, ?c, ?st, ?k) &*& proc != 0 &*& heap(?objs, ?H); @*/
-/*@ ensures dec_back(self, fb, b, cap, ?ps) &*& [_]ipc_msg(self, b, cap, ps) &*& heap(objs, ?H2) &*&
-            forall(objs, (kept_class)(H, H2)) == true; @*/
+/*@ ensures dec_back(self, fb, b) &*& heap(objs, ?H2) &*& forall(objs, (kept_class)(H, H2)) == true; @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::deallocate
-void MessageDecoder_deallocate__uint8p(uint8 *buffer);
-//@ requires buffer == 0 ? true : msg_whole(buffer);
+void MessageDecoder_deallocate(uint8 *message);
+//@ requires message == 0 ? true : msg_whole(message);
 //@ ensures true;
-
-// C++: src/messaging.cc toit::MessageDecoder::deallocate
-void MessageDecoder_deallocate__(MessageDecoder *self);
-/*@ requires dec(self, ?fb, 0, ?ids, MESSAGE_FORMAT_IPC, ?b, INT_MAX, ?cap, ?c, ?st, ?k) &*& c <= cap; @*/
-/*@ ensures dec(self, fb, 0, ids, MESSAGE_FORMAT_IPC, b, INT_MAX, cap, ?c2, ?st2, k) &*& c2 <= cap; @*/
 
 // C++: src/messaging.cc toit::SystemMessage::free_data_and_externals
 void SystemMessage_free_data_and_externals(SystemMessage *self);
@@ -1117,7 +1185,7 @@ void SystemMessage_dtor(SystemMessage *self);
 
 // C++: src/messaging.h toit::SystemMessage::free_data_but_keep_externals
 void SystemMessage_free_data_but_keep_externals(SystemMessage *self);
-//@ requires self->data_ |-> ?d &*& d != 0 &*& malloc_block(d, ?cap) &*& uchars(d, cap, _);
+//@ requires self->data_ |-> ?d &*& d != 0 &*& msg_buf(d, _);
 //@ ensures self->data_ |-> 0;
 
 // C++: src/messaging.h toit::SystemMessage::data
@@ -1268,7 +1336,7 @@ bool MessageDecoder_decoding_tison(MessageDecoder *self)
 // C++: src/messaging.h toit::MessageDecoder::overflown
 bool MessageDecoder_overflown(MessageDecoder *self)
 //@ requires [?f]dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k);
-//@ ensures [f]dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k) &*& result == (c > size) &*& (fmt == MESSAGE_FORMAT_TISON ? size == cap : size == INT_MAX);
+//@ ensures [f]dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k) &*& result == (c > size) &*& size == cap;
 {
   //@ open [f]dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k);
   {
@@ -1281,7 +1349,7 @@ bool MessageDecoder_overflown(MessageDecoder *self)
 // C++: src/messaging.h toit::MessageDecoder::remaining
 word MessageDecoder_remaining(MessageDecoder *self)
 //@ requires [?f]dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k);
-//@ ensures [f]dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k) &*& result == size - c &*& (fmt == MESSAGE_FORMAT_TISON ? size == cap : size == INT_MAX);
+//@ ensures [f]dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k) &*& result == size - c &*& size == cap;
 {
   //@ open [f]dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k);
   {
@@ -1305,7 +1373,7 @@ Object *MessageDecoder_mark_malformed(MessageDecoder *self)
 //@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, c, MessageDecoder_DECODE_MALFORMED_INPUT, k) &*& result == 0 &*& (uword)result == 0;
 {
   //@ open dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k);
-  //@ if (fmt != MESSAGE_FORMAT_TISON) { open ipc_own(self, proc, b, cap, st, k, ?es, ?ls, false); close ipc_own(self, proc, b, cap, MessageDecoder_DECODE_MALFORMED_INPUT, k, es, ls, false); }
+  //@ if (fmt != MESSAGE_FORMAT_TISON) { open ipc_own(self, fb, proc, b, ?eb, cap, st, k, ?es, ?ls, false, 0); close ipc_own(self, fb, proc, b, eb, cap, MessageDecoder_DECODE_MALFORMED_INPUT, k, es, ls, false, 0); }
   self->status_ = MessageDecoder_DECODE_MALFORMED_INPUT;
   //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c, MessageDecoder_DECODE_MALFORMED_INPUT, k);
   return 0;
@@ -1320,14 +1388,14 @@ Object *MessageDecoder_mark_allocation_failed(MessageDecoder *self)
   /*@
     if (r) {
       // The block k failed to be allocated: the decoder holds it again.
-      open dec_out(self, fb, proc, ids, fmt, b, size, cap, c, st, k);
-      open ipc_own(self, proc, b, cap, st, k, ?es, ?ls, true);
-      close ipc_own(self, proc, b, cap, MessageDecoder_DECODE_ALLOCATION_FAILED, k, es, ls, false);
+      open dec_out(self, fb, proc, ids, fmt, b, size, cap, ?p, c, st, k);
+      open ipc_own(self, fb, proc, b, ?eb, cap, st, k, ?es, ?ls, true, p);
+      close ipc_own(self, fb, proc, b, eb, cap, MessageDecoder_DECODE_ALLOCATION_FAILED, k, es, ls, false, 0);
     } else {
       open dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k);
       if (fmt != MESSAGE_FORMAT_TISON) {
-        open ipc_own(self, proc, b, cap, st, k, ?es, ?ls, false);
-        close ipc_own(self, proc, b, cap, MessageDecoder_DECODE_ALLOCATION_FAILED, k, es, ls, false);
+        open ipc_own(self, fb, proc, b, ?eb, cap, st, k, ?es, ?ls, false, 0);
+        close ipc_own(self, fb, proc, b, eb, cap, MessageDecoder_DECODE_ALLOCATION_FAILED, k, es, ls, false, 0);
       }
     }
     @*/
@@ -1339,12 +1407,11 @@ Object *MessageDecoder_mark_allocation_failed(MessageDecoder *self)
 // C++: src/messaging.h toit::MessageDecoder::read_uint8
 uint8 MessageDecoder_read_uint8(MessageDecoder *self)
 //@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k) &*& c <= cap + 15;
-/*@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, c + 1, st, k) &*& (c < cap || result == 0) &*&
-              (fmt == MESSAGE_FORMAT_TISON || c < cap); @*/
+/*@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, c + 1, st, k) &*& (c < cap || result == 0); @*/
 {
   //@ open dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k);
-  //@ if (fmt != MESSAGE_FORMAT_TISON) ipc_room(self, 1);
-  //@ if (c < cap) uchars_nth_limits(b, c);
+  //@ assert self->buffer_ |-> ?eb;
+  //@ if (c < cap) uchars_nth_limits(eb, c);
   word cursor = self->cursor_++;
   {
     uint8 result0 = (uint8)((cursor < self->size_) ? (int)self->buffer_[cursor] : 0);
@@ -1356,25 +1423,25 @@ uint8 MessageDecoder_read_uint8(MessageDecoder *self)
 // C++: src/messaging.cc toit::MessageDecoder::read_uint32
 uint32 MessageDecoder_read_uint32(MessageDecoder *self)
 //@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k) &*& c <= cap + 12;
-//@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, c + 4, st, k) &*& (c + 4 <= cap || result == 0) &*& (fmt == MESSAGE_FORMAT_TISON || c + 4 <= cap);
+//@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, c + 4, st, k) &*& (c + 4 <= cap || result == 0);
 {
   uint32 result;
   result = 0;
   //@ open dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k);
-  //@ if (fmt != MESSAGE_FORMAT_TISON) ipc_room(self, 4);
+  //@ assert self->buffer_ |-> ?eb;
   word cursor = self->cursor_;
   word next = (word)((size_t)cursor + sizeof((result)));
   if (next <= self->size_) {
-    //@ uchars_split(b, c);
-    //@ uchars_split(b + c, 4);
+    //@ uchars_split(eb, c);
+    //@ uchars_split(eb + c, 4);
     //@ u_integer_to_chars(&result);
     //@ chars_to_uchars(&result);
     //@ uchars_to_uchars_((unsigned char *)&result);
     memcpy((void *)&result, (void *)&self->buffer_[cursor], sizeof((result)));
     //@ uchars_to_chars(&result);
     //@ chars_to_u_integer(&result);
-    //@ uchars_join(b + c);
-    //@ uchars_join(b);
+    //@ uchars_join(eb + c);
+    //@ uchars_join(eb);
   }
   self->cursor_ = next;
   {
@@ -1387,17 +1454,17 @@ uint32 MessageDecoder_read_uint32(MessageDecoder *self)
 // C++: src/messaging.cc toit::MessageDecoder::read_uint64
 uint64 MessageDecoder_read_uint64(MessageDecoder *self)
 //@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k) &*& c <= cap + 8;
-//@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, c + 8, st, k) &*& (c + 8 <= cap || result == 0) &*& (fmt == MESSAGE_FORMAT_TISON || c + 8 <= cap);
+//@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, c + 8, st, k) &*& (c + 8 <= cap || result == 0);
 {
   uint64 result;
   result = 0;
   //@ open dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k);
-  //@ if (fmt != MESSAGE_FORMAT_TISON) ipc_room(self, 8);
+  //@ assert self->buffer_ |-> ?eb;
   word cursor = self->cursor_;
   word next = (word)((size_t)cursor + sizeof((result)));
   if (next <= self->size_) {
-    //@ uchars_split(b, c);
-    //@ uchars_split(b + c, 8);
+    //@ uchars_split(eb, c);
+    //@ uchars_split(eb + c, 8);
     //@ open u_llong_integer(&result, _);
     //@ integer__to_chars(&result, 8, false);
     //@ chars_to_uchars(&result);
@@ -1406,8 +1473,8 @@ uint64 MessageDecoder_read_uint64(MessageDecoder *self)
     //@ uchars_to_chars(&result);
     //@ chars_to_integer_(&result, 8, false);
     //@ close u_llong_integer(&result, _);
-    //@ uchars_join(b + c);
-    //@ uchars_join(b);
+    //@ uchars_join(eb + c);
+    //@ uchars_join(eb);
   }
   self->cursor_ = next;
   {
@@ -1417,55 +1484,50 @@ uint64 MessageDecoder_read_uint64(MessageDecoder *self)
   }
 }
 
-// C++: src/messaging.cc toit::MessageDecoder::read_pointer
-uint8 *MessageDecoder_read_pointer(MessageDecoder *self)
-//@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k) &*& c <= cap &*& not_failed(fmt, proc, st) == true;
-/*@ ensures (fmt == MESSAGE_FORMAT_IPC && proc != 0 ?
-              dec_out(self, fb, proc, ids, fmt, b, size, cap, c + sizeof(void *), st, k) &*&
-              [_]ipc_msg(self, b, cap, ?ps) &*& k < length(ps) &*& nth(k, ps) == result
+// C++: src/messaging.cc toit::MessageDecoder::read_block
+bool MessageDecoder_read_block(MessageDecoder *self, uint8 **data, word *length)
+/*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k) &*& fmt == MESSAGE_FORMAT_IPC &*&
+             not_failed(fmt, proc, st) == true &*& *data |-> _ &*& *length |-> _; @*/
+/*@ ensures result ?
+              *data |-> ?p &*& *length |-> ?l &*& 0 <= l &*& l < MESSAGING_ENCODING_MAX_SIZE &*& msg_block(p) &*&
+              (proc == 0 ? dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k) : dec_out(self, fb, proc, ids, fmt, b, size, cap, p, c, st, k))
             :
-              dec(self, fb, proc, ids, fmt, b, size, cap, c + sizeof(void *), st, k)) &*&
-            (fmt == MESSAGE_FORMAT_TISON ? true : malloc_block(result, ?n) &*& chars_((char *)result, n, _)) &*&
-            (fmt == MESSAGE_FORMAT_TISON || c + sizeof(void *) <= cap); @*/
+              *data |-> _ &*& *length |-> _ &*& dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k); @*/
 {
-  uint8 *result;
-  result = 0;
   //@ open dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k);
-  //@ if (fmt != MESSAGE_FORMAT_TISON) ipc_room(self, sizeof(void *));
-  word cursor = self->cursor_;
-  word next = (word)((size_t)cursor + sizeof((result)));
-  if (next <= self->size_) {
-    //@ uchars_split(b, c);
-    //@ uchars_split(b + c, sizeof(void *));
-    //@ pointer_to_chars(&result);
-    //@ chars_to_uchars(&result);
-    //@ uchars_to_uchars_((unsigned char *)&result);
-    memcpy((void *)&result, (void *)&self->buffer_[cursor], sizeof((result)));
-    //@ uchars_to_chars(&result);
-    //@ chars_to_pointer(&result);
-    //@ uchars_join(b + c);
-    //@ uchars_join(b);
+  //@ assert self->buffer_ |-> ?eb &*& pointers_(self->externals_, _, ?es) &*& intptrs_(self->externals_sizes_, _, ?xs);
+  //@ open ipc_own(self, fb, proc, b, eb, cap, st, k, es, xs, false, 0);
+  //@ assert [1/2]msg_head(b, ?hs, ?n, ?ps, ?lens) &*& self->blocks_read_ |-> ?j;
+  //@ msg_head_length(b);
+  if (self->blocks_read_ >= self->block_count_) {
+    /*@ { close ipc_own(self, fb, proc, b, eb, cap, st, k, es, xs, false, 0); close dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k); } @*/
+    return false;
   }
-  self->cursor_ = next;
+  //@ open [1/2]msg_head(b, hs, n, ps, lens);
+  //@ uints_nth_limits((unsigned int *)(b + MESSAGING_HEADER_SIZE + n * sizeof(void *)), j);
+  uint32 block_length = self->block_lengths_[self->blocks_read_];
+  if (block_length >= (uint32)MESSAGING_ENCODING_MAX_SIZE) {
+    /*@ { close [1/2]msg_head(b, hs, n, ps, lens); close ipc_own(self, fb, proc, b, eb, cap, st, k, es, xs, false, 0); close dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k); } @*/
+    return false;
+  }
+  *data = self->block_data_[self->blocks_read_];
+  *length = (word)block_length;
+  self->blocks_read_++;
   {
-    uint8 * result0 = result;
+    bool result0 = true;
     /*@
-  if (fmt == MESSAGE_FORMAT_TISON) {
-    close dec(self, fb, proc, ids, fmt, b, size, cap, c + sizeof(void *), st, k);
-  } else {
-    // The j-th pointer is the j-th block: handed to the caller.
-    open ipc_own(self, proc, b, cap, st, k, ?es, ?ls, false);
-    assert [_]ipc_msg(self, b, cap, ?ps) &*& ipc_pos(self, ?j);
-    ipc_pointer(self, result);
+  {
+    close [1/2]msg_head(b, hs, n, ps, lens);
+    // The block is handed to the caller (no process) or held out for the
+    // allocation (a process: j == k, not failed).
     drop_nth_cons(ps, j);
     open msg_blocks(drop(j, ps));
-    open msg_block(result);
     if (proc == 0) {
-      close ipc_own(self, proc, b, cap, st, k, es, ls, false);
-      close dec(self, fb, proc, ids, fmt, b, size, cap, c + sizeof(void *), st, k);
+      close ipc_own(self, fb, proc, b, eb, cap, st, k, es, xs, false, 0);
+      close dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k);
     } else {
-      close ipc_own(self, proc, b, cap, st, k, es, ls, true);
-      close dec_out(self, fb, proc, ids, fmt, b, size, cap, c + sizeof(void *), st, k);
+      close ipc_own(self, fb, proc, b, eb, cap, st, k, es, xs, true, nth(j, ps));
+      close dec_out(self, fb, proc, ids, fmt, b, size, cap, nth(j, ps), c, st, k);
     }
   }
   @*/
@@ -1477,8 +1539,7 @@ uint8 *MessageDecoder_read_pointer(MessageDecoder *self)
 uword MessageDecoder_read_cardinal(MessageDecoder *self)
 //@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k) &*& c <= cap + 8 &*& not_failed(fmt, proc, st) == true;
 /*@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, ?c2, ?st2, k) &*& c < c2 &*& c2 <= (c < cap ? cap + 1 : c + 1) &*&
-            (c2 <= cap || result == 0) &*& (st2 == st || st2 == MessageDecoder_DECODE_MALFORMED_INPUT) &*&
-            (fmt == MESSAGE_FORMAT_TISON || c2 <= cap); @*/
+            (c2 <= cap || result == 0) &*& (st2 == st || st2 == MessageDecoder_DECODE_MALFORMED_INPUT); @*/
 {
   uint64 result = MessageDecoder_read_cardinal_64(self);
   if (result > (18446744073709551615)) {
@@ -1492,15 +1553,14 @@ uword MessageDecoder_read_cardinal(MessageDecoder *self)
 uint64 MessageDecoder_read_cardinal_64(MessageDecoder *self)
 //@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st, ?k) &*& c <= cap + 8 &*& not_failed(fmt, proc, st) == true;
 /*@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, ?c2, ?st2, k) &*& c < c2 &*& c2 <= (c < cap ? cap + 1 : c + 1) &*&
-            (c2 <= cap || result == 0) &*& (st2 == st || st2 == MessageDecoder_DECODE_MALFORMED_INPUT) &*&
-            (fmt == MESSAGE_FORMAT_TISON || c2 <= cap); @*/
+            (c2 <= cap || result == 0) &*& (st2 == st || st2 == MessageDecoder_DECODE_MALFORMED_INPUT); @*/
 {
   uint64 result = 0;
   uint8 byte = MessageDecoder_read_uint8(self);
   int shift = 0;
   //@ int kk = 0;
   while ((int)byte >= 128)
-  /*@ invariant dec(self, fb, proc, ids, fmt, b, size, cap, ?ci, st, k) &*& c < ci &*& (fmt == MESSAGE_FORMAT_TISON || ci <= cap) &*&
+  /*@ invariant dec(self, fb, proc, ids, fmt, b, size, cap, ?ci, st, k) &*& c < ci &*&
                 (byte >= 128 ? ci <= cap : ci <= (c < cap ? cap + 1 : c + 1) &*& (ci <= cap || byte == 0)) &*&
                 shift == 7 * kk &*& 0 <= kk &*& kk <= 10 &*& 0 <= result &*& result <= 18446744073709551615 &*&
                 (kk <= 9 ? result < pow128(kk) : true); @*/
@@ -1540,7 +1600,7 @@ void MessageDecoder_register_external(MessageDecoder *self, HeapObject *object, 
 //@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k + 1);
 {
   //@ open dec_pend(self, fb, proc, ids, fmt, b, size, cap, c, st, k, object);
-  //@ open dec_out(self, fb, proc, ids, fmt, b, size, cap, c, st, k);
+  //@ open dec_out(self, fb, proc, ids, fmt, b, size, cap, ?p, c, st, k);
   // ASSERT(!MessageDecoder_decoding_tison(self)): release build, not evaluated.
   unsigned int index = (unsigned int)MessageDecoder_externals_count(self);
   if ((unsigned long)index >= ((sizeof((self->externals_)) / sizeof((*(self->externals_)))) / (size_t)!((sizeof((self->externals_)) % sizeof((*(self->externals_)))) != 0))) {
@@ -1552,13 +1612,14 @@ void MessageDecoder_register_external(MessageDecoder *self, HeapObject *object, 
   /*@
   {
     // Block k is lent to the object: entry k of the table.
-    open ipc_own(self, proc, b, cap, st, k, ?es, ?ls, true);
-    assert [_]ipc_msg(self, b, cap, ?ps);
+    open ipc_own(self, fb, proc, b, ?eb, cap, st, k, ?es, ?ls, true, p);
+    assert [1/2]msg_head(b, _, _, ?ps, _);
+    msg_head_length(b);
     lent_snoc(take(k, ps), take(k, es), take(k, ls), nth(k, ps), object, length);
     take_snoc(ps, k);
     take_update(es, k, some((void *)object));
     take_update(ls, k, some(length));
-    close ipc_own(self, proc, b, cap, st, k + 1, update(k, some((void *)object), es), update(k, some(length), ls), false);
+    close ipc_own(self, fb, proc, b, eb, cap, st, k + 1, update(k, some((void *)object), es), update(k, some(length), ls), false, 0);
   }
   @*/
   //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c, st, k + 1);
@@ -1573,47 +1634,49 @@ Object *MessageDecoder_decode_string(MessageDecoder *self, bool inlined)
             (st == MessageDecoder_DECODE_SUCCESS ? c2 <= cap + 1 : true); @*/
 {
   //@ grows_refl(objs, H);
-  word length = /*@truncating@*/(word)MessageDecoder_read_cardinal(self);
-  if (length == 0 && MessageDecoder_overflown(self)) {
-    return MessageDecoder_mark_malformed(self);
-  }
   String *result = 0;
-  //@ open dec(self, fb, proc, ids, fmt, b, size, cap, ?c1, ?st1, k);
+  //@ open dec(self, fb, proc, ids, fmt, b, size, cap, c, st0, k);
   if (inlined) {
-    //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c1, st1, k);
+    //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c, st0, k);
+    word length = /*@truncating@*/(word)MessageDecoder_read_cardinal(self);
+    if (length == 0 && MessageDecoder_overflown(self)) {
+      return MessageDecoder_mark_malformed(self);
+    }
     if (length < 0 || length > MessageDecoder_remaining(self)) {
       return MessageDecoder_mark_malformed(self);
     }
-    //@ open dec(self, fb, proc, ids, fmt, b, size, cap, c1, st1, k);
-    //@ if (fmt != MESSAGE_FORMAT_TISON) ipc_room(self, length);
-    //@ buf_focus(b, c1, length);
+    //@ open dec(self, fb, proc, ids, fmt, b, size, cap, ?c1, ?st1, k);
+    //@ assert self->buffer_ |-> ?eb;
+    //@ buf_focus(eb, c1, length);
     if (MessageDecoder_decoding_tison(self) && !Utils_is_valid_utf_8(&self->buffer_[self->cursor_], length)) {
-      //@ buf_unfocus(b, c1, length);
+      //@ buf_unfocus(eb, c1, length);
       //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c1, st1, k);
       return MessageDecoder_mark_malformed(self);
     }
-    //@ assert [?share]uchars(b + c1, length, ?data);
-    //@ close string_source(native_bytes(share, data), objs, H, b + c1, length);
+    //@ assert [?share]uchars(eb + c1, length, ?data);
+    //@ close string_source(native_bytes(share, data), objs, H, eb + c1, length);
     result = Process_allocate_string__charp_word(self->process_, (char *)&self->buffer_[self->cursor_], length);
-    //@ open string_source(native_bytes(share, data), objs, H, b + c1, length);
+    //@ open string_source(native_bytes(share, data), objs, H, eb + c1, length);
     self->cursor_ += length;
-    //@ buf_unfocus(b, c1, length);
+    //@ buf_unfocus(eb, c1, length);
     //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c1 + length, st1, k);
     //@ open allocated(objs, H, proc, result, ?objs1, ?H1);
     //@ if (result != 0) grows_alloc(objs, H, result, H1); else dec_af_plain(self);
   } else if (MessageDecoder_decoding_tison(self)) {
-    //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c1, st1, k);
+    //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c, st0, k);
     return MessageDecoder_mark_malformed(self);
   } else {
-    //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c1, st1, k);
-    uint8 *data = MessageDecoder_read_pointer(self);
-    //@ open dec_out(self, fb, proc, ids, fmt, b, size, cap, ?c3, st1, k);
-    //@ ipc_external(self, length);
-    //@ close msg_block(data);
+    uint8 *data;
+    word length;
+    //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c, st0, k);
+    if (!MessageDecoder_read_block(self, &data, &length)) {
+      return MessageDecoder_mark_malformed(self);
+    }
+    //@ open dec_out(self, fb, proc, ids, fmt, b, size, cap, data, c, st0, k);
     result = ObjectHeap_allocate_external_string(Process_object_heap(self->process_), length, data, true);
-    //@ close dec_out(self, fb, proc, ids, fmt, b, size, cap, c3, st1, k);
+    //@ close dec_out(self, fb, proc, ids, fmt, b, size, cap, data, c, st0, k);
     //@ open allocated(objs, H, proc, result, ?objs1, ?H1);
-    //@ if (result != 0) { grows_alloc(objs, H, result, H1); close dec_pend(self, fb, proc, ids, fmt, b, size, cap, c3, st1, k, result); } else close dec_af(self, fb, proc, ids, fmt, b, size, cap, c3, st1, k, true);
+    //@ if (result != 0) { grows_alloc(objs, H, result, H1); close dec_pend(self, fb, proc, ids, fmt, b, size, cap, c, st0, k, result); } else close dec_af(self, fb, proc, ids, fmt, b, size, cap, c, st0, k, true);
     if (result != 0) {
       MessageDecoder_register_external(self, result, length + 1);
     }
@@ -1633,19 +1696,19 @@ Object *MessageDecoder_decode_byte_array(MessageDecoder *self, bool inlined)
             (st == MessageDecoder_DECODE_SUCCESS ? c2 <= cap + 1 : true); @*/
 {
   //@ grows_refl(objs, H);
-  word length = /*@truncating@*/(word)MessageDecoder_read_cardinal(self);
-  if (length == 0 && MessageDecoder_overflown(self)) {
-    return MessageDecoder_mark_malformed(self);
-  }
   ByteArray *result = 0;
-  //@ open dec(self, fb, proc, ids, fmt, b, size, cap, ?c1, ?st1, k);
+  //@ open dec(self, fb, proc, ids, fmt, b, size, cap, c, st0, k);
   if (inlined) {
-    //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c1, st1, k);
+    //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c, st0, k);
+    word length = /*@truncating@*/(word)MessageDecoder_read_cardinal(self);
+    if (length == 0 && MessageDecoder_overflown(self)) {
+      return MessageDecoder_mark_malformed(self);
+    }
     if (length < 0 || length > MessageDecoder_remaining(self)) {
       return MessageDecoder_mark_malformed(self);
     }
-    //@ open dec(self, fb, proc, ids, fmt, b, size, cap, c1, st1, k);
-    //@ if (fmt != MESSAGE_FORMAT_TISON) ipc_room(self, length);
+    //@ open dec(self, fb, proc, ids, fmt, b, size, cap, ?c1, ?st1, k);
+    //@ assert self->buffer_ |-> ?eb;
     result = Process_allocate_byte_array(self->process_, length, false);
     if (result != 0) {
       ByteArray_Bytes bytes;
@@ -1654,10 +1717,10 @@ Object *MessageDecoder_decode_byte_array(MessageDecoder *self, bool inlined)
       ByteArray_Bytes_ctor(&bytes, result);
       //@ heap_holes_open();
       //@ blob_take(result);
-      //@ buf_focus(b, c1, length);
+      //@ buf_focus(eb, c1, length);
       //@ uchars_to_uchars_(blob_base(H1, result));
       memcpy((void *)ByteArray_Bytes_address(&bytes), (void *)&self->buffer_[self->cursor_], (size_t)length);
-      //@ buf_unfocus(b, c1, length);
+      //@ buf_unfocus(eb, c1, length);
       //@ blob_give(result);
       //@ heap_holes_close();
     }
@@ -1665,18 +1728,20 @@ Object *MessageDecoder_decode_byte_array(MessageDecoder *self, bool inlined)
     //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c1 + length, st1, k);
     //@ if (result == 0) dec_af_plain(self);
   } else if (MessageDecoder_decoding_tison(self)) {
-    //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c1, st1, k);
+    //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c, st0, k);
     return MessageDecoder_mark_malformed(self);
   } else {
-    //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c1, st1, k);
-    uint8 *data = MessageDecoder_read_pointer(self);
-    //@ open dec_out(self, fb, proc, ids, fmt, b, size, cap, ?c3, st1, k);
-    //@ ipc_external(self, length);
-    //@ close msg_block(data);
+    uint8 *data;
+    word length;
+    //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c, st0, k);
+    if (!MessageDecoder_read_block(self, &data, &length)) {
+      return MessageDecoder_mark_malformed(self);
+    }
+    //@ open dec_out(self, fb, proc, ids, fmt, b, size, cap, data, c, st0, k);
     result = ObjectHeap_allocate_external_byte_array(Process_object_heap(self->process_), length, data, true, false);
-    //@ close dec_out(self, fb, proc, ids, fmt, b, size, cap, c3, st1, k);
+    //@ close dec_out(self, fb, proc, ids, fmt, b, size, cap, data, c, st0, k);
     //@ open allocated(objs, H, proc, result, ?objs1, ?H1);
-    //@ if (result != 0) { grows_alloc(objs, H, result, H1); close dec_pend(self, fb, proc, ids, fmt, b, size, cap, c3, st1, k, result); } else close dec_af(self, fb, proc, ids, fmt, b, size, cap, c3, st1, k, true);
+    //@ if (result != 0) { grows_alloc(objs, H, result, H1); close dec_pend(self, fb, proc, ids, fmt, b, size, cap, c, st0, k, result); } else close dec_af(self, fb, proc, ids, fmt, b, size, cap, c, st0, k, true);
     if (result != 0) {
       MessageDecoder_register_external(self, result, length);
     }
@@ -1770,7 +1835,7 @@ Object *MessageDecoder_decode_array(MessageDecoder *self)
     return MessageDecoder_mark_malformed(self);
   }
   //@ open dec(self, fb, proc, ids, fmt, b, size, cap, ?c1, ?st1, k);
-  //@ assert fmt == MESSAGE_FORMAT_TISON ? length <= cap - c1 : true;
+  //@ assert length <= cap - c1;
   Array *result = ObjectHeap_allocate_array(Process_object_heap(self->process_), length, Smi_zero());
   //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c1, st1, k);
   //@ open allocated(objs, H, proc, result, ?objs1, ?H1);
@@ -1816,7 +1881,7 @@ Object *MessageDecoder_decode_map(MessageDecoder *self)
     return MessageDecoder_mark_malformed(self);
   }
   //@ open dec(self, fb, proc, ids, fmt, b, sz, cap, ?c1, ?st1, k);
-  //@ assert fmt == MESSAGE_FORMAT_TISON ? 2 * size <= cap - c1 : true;
+  //@ assert 2 * size <= cap - c1;
   Instance *result = ObjectHeap_allocate_instance(Process_object_heap(self->process_), Program_map_class_id(self->program_));
   //@ close dec(self, fb, proc, ids, fmt, b, sz, cap, c1, st1, k);
   //@ open allocated(objs, H, proc, result, ?objs1, ?H1);
@@ -2090,23 +2155,40 @@ Object *TisonDecoder_decode(TisonDecoder *self)
   return result;
 }
 
-// C++: src/messaging.h toit::MessageDecoder::decode
+// C++: src/messaging.cc toit::MessageDecoder::decode
 Object *MessageDecoder_decode(MessageDecoder *self)
-/*@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?b, ?size, ?cap, 0, MessageDecoder_DECODE_SUCCESS, ?k) &*& proc != 0 &*&
-             [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> 0 &*& heap(?objs, ?H); @*/
-/*@ ensures dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, b, size, cap, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
-            self->nesting_ |-> 0 &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true; @*/
+/*@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?m, ?size, ?cap, 0, ?st0, ?k) &*& proc != 0 &*&
+             not_failed(MESSAGE_FORMAT_IPC, proc, st0) == true &*&
+             [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> 0 &*& heap(?objs, ?H) &*& [1/2]msg_head(m, ?hs, ?n, ?ps, ?ls); @*/
+/*@ ensures dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, m, size, cap, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
+            self->nesting_ |-> 0 &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
+            [1/2]msg_head(m, hs, n, ps, ls) &*& (st == MessageDecoder_DECODE_ALLOCATION_FAILED || st == MessageDecoder_DECODE_MALFORMED_INPUT || k2 == n); @*/
 {
   //@ dec_facts(self);
   // ASSERT(!MessageDecoder_decoding_tison(self)): release build, not evaluated.
-  return MessageDecoder_decode_any(self);
+  Object *result = MessageDecoder_decode_any(self);
+  //@ dec_facts(self);
+  if (!MessageDecoder_success(self)) {
+    return result;
+  }
+  //@ open dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, m, size, cap, ?c1, ?st1, ?k1);
+  //@ assert self->buffer_ |-> ?eb &*& pointers_(self->externals_, _, ?es) &*& intptrs_(self->externals_sizes_, _, ?xs);
+  //@ open ipc_own(self, fb, proc, m, eb, cap, st1, k1, es, xs, false, 0);
+  if (self->blocks_read_ != self->block_count_) {
+    /*@ { close ipc_own(self, fb, proc, m, eb, cap, st1, k1, es, xs, false, 0); close dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, m, size, cap, c1, st1, k1); } @*/
+    return MessageDecoder_mark_malformed(self);
+  }
+  //@ close ipc_own(self, fb, proc, m, eb, cap, st1, k1, es, xs, false, 0);
+  //@ close dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, m, size, cap, c1, st1, k1);
+  return result;
 }
 
 // C++: src/messaging.cc toit::MessageDecoder::decode_external_data
 bool MessageDecoder_decode_external_data(MessageDecoder *self, void **data, word *length)
-//@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st0, ?k) &*& c <= cap &*& proc == 0 &*& *data |-> _ &*& *length |-> _;
-/*@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, ?c2, ?st, k) &*&
-            (result ? *data |-> ?d &*& *length |-> ?l &*& fmt == MESSAGE_FORMAT_IPC &*& ext_data(?copied, d, l) : *data |-> _ &*& *length |-> _); @*/
+/*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st0, ?k) &*& c <= cap &*& proc == 0 &*& *data |-> _ &*& *length |-> _ &*&
+             fmt == MESSAGE_FORMAT_IPC &*& [1/2]msg_head(b, ?hs, ?n, ?ps, ?ls); @*/
+/*@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, ?c2, ?st, k) &*& [1/2]msg_head(b, hs, n, ps, ls) &*&
+            (result ? *data |-> ?d &*& *length |-> ?l &*& ext_data(?copied, d, l) &*& n == (copied ? 0 : 1) : *data |-> _ &*& *length |-> _); @*/
 {
   //@ open dec(self, fb, proc, ids, fmt, b, size, cap, c, st0, k);
   if (MessageDecoder_decoding_tison(self)) {
@@ -2115,17 +2197,33 @@ bool MessageDecoder_decode_external_data(MessageDecoder *self, void **data, word
   }
   //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c, st0, k);
   int tag = (int)MessageDecoder_read_uint8(self);
-  if (tag == (int)TAG_BYTE_ARRAY) {
-    *length = /*@truncating@*/(word)MessageDecoder_read_cardinal(self);
-    *data = (void *)MessageDecoder_read_pointer(self);
-    //@ assert *data |-> ?d0 &*& *length |-> ?l0;
-    //@ open dec(self, fb, proc, ids, fmt, b, size, cap, ?c3, ?st3, k);
-    //@ ipc_external(self, l0);
-    //@ close msg_block(d0);
-    //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c3, st3, k);
-    //@ close ext_data(false, d0, l0);
+  //@ assert dec(self, fb, proc, ids, fmt, b, size, cap, ?c0, st0, k);
+  if (tag == (int)TAG_BYTE_ARRAY || tag == (int)TAG_STRING) {
+    uint8 *block;
+    //@ open dec(self, fb, proc, ids, fmt, b, size, cap, c0, st0, k);
+    //@ open ipc_own(self, fb, proc, b, ?eb1, cap, st0, k, ?es1, ?xs1, false, 0);
+    if (self->block_count_ != 1) {
+      /*@ { close ipc_own(self, fb, proc, b, eb1, cap, st0, k, es1, xs1, false, 0); close dec(self, fb, proc, ids, fmt, b, size, cap, c0, st0, k); } @*/
+      return false;
+    }
+    //@ close ipc_own(self, fb, proc, b, eb1, cap, st0, k, es1, xs1, false, 0);
+    //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c0, st0, k);
+    if (!MessageDecoder_read_block(self, &block, length)) {
+      return false;
+    }
+    *data = (void *)block;
+    //@ close ext_data(false, block, *length);
     return true;
-  } else if (tag == (int)TAG_BYTE_ARRAY_INLINE) {
+  }
+  //@ open dec(self, fb, proc, ids, fmt, b, size, cap, c0, st0, k);
+  //@ open ipc_own(self, fb, proc, b, ?eb2, cap, st0, k, ?es2, ?xs2, false, 0);
+  if (self->block_count_ != 0) {
+    /*@ { close ipc_own(self, fb, proc, b, eb2, cap, st0, k, es2, xs2, false, 0); close dec(self, fb, proc, ids, fmt, b, size, cap, c0, st0, k); } @*/
+    return false;
+  }
+  //@ close ipc_own(self, fb, proc, b, eb2, cap, st0, k, es2, xs2, false, 0);
+  //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c0, st0, k);
+  if (tag == (int)TAG_BYTE_ARRAY_INLINE) {
     word cardinal = /*@truncating@*/(word)MessageDecoder_read_cardinal(self);
     if (cardinal < 0 || cardinal > MessageDecoder_remaining(self)) {
       MessageDecoder_mark_malformed(self);
@@ -2141,24 +2239,14 @@ bool MessageDecoder_decode_external_data(MessageDecoder *self, void **data, word
       return false;
     }
     //@ open dec(self, fb, proc, ids, fmt, b, size, cap, ?c4, ?st4, k);
-    //@ ipc_room(self, encoded_length);
-    //@ buf_focus(b, c4, encoded_length);
+    //@ assert self->buffer_ |-> ?eb;
+    //@ buf_focus(eb, c4, encoded_length);
     //@ chars__split(copy, encoded_length);
     memcpy(copy, (void *)&self->buffer_[self->cursor_], (size_t)encoded_length);
-    //@ buf_unfocus(b, c4, encoded_length);
+    //@ buf_unfocus(eb, c4, encoded_length);
     //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c4, st4, k);
     *data = copy;
     //@ close ext_data(true, copy, encoded_length);
-    return true;
-  } else if (tag == (int)TAG_STRING) {
-    *length = /*@truncating@*/(word)MessageDecoder_read_cardinal(self);
-    *data = (void *)MessageDecoder_read_pointer(self);
-    //@ assert *data |-> ?d1 &*& *length |-> ?l1;
-    //@ open dec(self, fb, proc, ids, fmt, b, size, cap, ?c5, ?st5, k);
-    //@ ipc_external(self, l1);
-    //@ close msg_block(d1);
-    //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c5, st5, k);
-    //@ close ext_data(false, d1, l1);
     return true;
   } else if (tag == (int)TAG_STRING_INLINE) {
     word cardinal = /*@truncating@*/(word)MessageDecoder_read_cardinal(self);
@@ -2175,11 +2263,11 @@ bool MessageDecoder_decode_external_data(MessageDecoder *self, void **data, word
       return false;
     }
     //@ open dec(self, fb, proc, ids, fmt, b, size, cap, ?c6, ?st6, k);
-    //@ ipc_room(self, encoded_length);
-    //@ buf_focus(b, c6, encoded_length);
+    //@ assert self->buffer_ |-> ?eb;
+    //@ buf_focus(eb, c6, encoded_length);
     //@ chars__split(copy, encoded_length);
     memcpy((void *)copy, (void *)&self->buffer_[self->cursor_], (size_t)encoded_length);
-    //@ buf_unfocus(b, c6, encoded_length);
+    //@ buf_unfocus(eb, c6, encoded_length);
     //@ close dec(self, fb, proc, ids, fmt, b, size, cap, c6, st6, k);
     copy[encoded_length] = '\0';
     *length = (word)encoded_length;
@@ -2193,9 +2281,9 @@ bool MessageDecoder_decode_external_data(MessageDecoder *self, void **data, word
 // C++: src/messaging.cc toit::MessageDecoder::decode_rpc_request_external
 bool MessageDecoder_decode_rpc_request_external(MessageDecoder *self, int *id, int *name, void **data, word *length)
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?size, ?cap, ?c, ?st0, ?k) &*& c <= cap &*& proc == 0 &*&
-             *id |-> _ &*& *name |-> _ &*& *data |-> _ &*& *length |-> _; @*/
-/*@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, ?c2, ?st, k) &*& *id |-> _ &*& *name |-> _ &*&
-            (result ? *data |-> ?d &*& *length |-> ?l &*& fmt == MESSAGE_FORMAT_IPC &*& ext_data(?copied, d, l) : *data |-> _ &*& *length |-> _); @*/
+             *id |-> _ &*& *name |-> _ &*& *data |-> _ &*& *length |-> _ &*& fmt == MESSAGE_FORMAT_IPC &*& [1/2]msg_head(b, ?hs, ?n, ?ps, ?ls); @*/
+/*@ ensures dec(self, fb, proc, ids, fmt, b, size, cap, ?c2, ?st, k) &*& *id |-> _ &*& *name |-> _ &*& [1/2]msg_head(b, hs, n, ps, ls) &*&
+            (result ? *data |-> ?d &*& *length |-> ?l &*& ext_data(?copied, d, l) &*& n == (copied ? 0 : 1) : *data |-> _ &*& *length |-> _); @*/
 {
   //@ open dec(self, fb, proc, ids, fmt, b, size, cap, c, st0, k);
   if (MessageDecoder_decoding_tison(self)) {
@@ -2260,13 +2348,13 @@ bool MessageDecoder_malformed_input(MessageDecoder *self)
 void MessageDecoder_ctor__Processp_uint8p_word_MessageFormat(MessageDecoder *self, Process *process, uint8 *buffer, word size, MessageFormat format)
 /*@ requires self->process_ |-> _ &*& self->program_ |-> _ &*& self->buffer_ |-> _ &*& self->size_ |-> _ &*& self->format_ |-> _ &*&
              self->cursor_ |-> _ &*& self->nesting_ |-> _ &*& self->status_ |-> _ &*& self->externals_count_ |-> _ &*&
+             self->block_data_ |-> _ &*& self->block_lengths_ |-> _ &*& self->block_count_ |-> _ &*& self->blocks_read_ |-> _ &*&
              pointers_(self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& intptrs_(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
              process != 0 &*& [?fp]process(process, ?prog, ?ids) &*&
              [?fb]uchars(buffer, ?cap, _) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*&
-             (format == MESSAGE_FORMAT_TISON ? size == cap :
-                format == MESSAGE_FORMAT_IPC &*& size == INT_MAX &*& [_]encoded(buffer, cap, ?ps) &*& msg_blocks(ps)); @*/
+             format == MESSAGE_FORMAT_TISON &*& size == cap; @*/
 /*@ ensures dec(self, fb, process, ids, format, buffer, size, cap, 0, MessageDecoder_DECODE_SUCCESS, 0) &*& self->nesting_ |-> 0 &*&
-            [fp]process(process, prog, ids) &*& (format == MESSAGE_FORMAT_TISON ? true : [_]ipc_msg(self, buffer, cap, ?ps2) &*& [_]encoded(buffer, cap, ps2)); @*/
+            [fp]process(process, prog, ids); @*/
 {
   self->process_ = process;
   self->program_ = process != 0 ? Process_program(process) : 0;
@@ -2276,57 +2364,111 @@ void MessageDecoder_ctor__Processp_uint8p_word_MessageFormat(MessageDecoder *sel
   self->cursor_ = 0;
   self->nesting_ = 0;
   self->status_ = MessageDecoder_DECODE_SUCCESS;
+  self->block_data_ = 0;
+  self->block_lengths_ = 0;
+  self->block_count_ = 0;
+  self->blocks_read_ = 0;
   self->externals_count_ = 0;
-  /*@
-  if (format == MESSAGE_FORMAT_IPC) {
-    ipc_begin(self, buffer);
-    close lent(nil, nil, nil);
-    assert pointers_(self->externals_, _, ?es) &*& intptrs_(self->externals_sizes_, _, ?ls);
-    close ipc_own(self, process, buffer, cap, MessageDecoder_DECODE_SUCCESS, 0, es, ls, false);
-  }
-  @*/
   //@ close dec(self, fb, process, ids, format, buffer, size, cap, 0, MessageDecoder_DECODE_SUCCESS, 0);
 }
 
-// C++: src/messaging.h toit::MessageDecoder::MessageDecoder
-void MessageDecoder_ctor__Processp_uint8p(MessageDecoder *self, Process *process, uint8 *buffer)
+// C++: src/messaging.cc toit::MessageDecoder::MessageDecoder
+void MessageDecoder_ctor__Processp_uint8p(MessageDecoder *self, Process *process, uint8 *message)
 /*@ requires self->process_ |-> _ &*& self->program_ |-> _ &*& self->buffer_ |-> _ &*& self->size_ |-> _ &*& self->format_ |-> _ &*&
-               self->cursor_ |-> _ &*& self->nesting_ |-> _ &*& self->status_ |-> _ &*& self->externals_count_ |-> _ &*&
-               pointers_(self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& intptrs_(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
-               process != 0 &*& [?fp]process(process, ?prog, ?ids) &*&
-               [?fb]uchars(buffer, ?cap, _) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*& [_]encoded(buffer, cap, ?ps) &*& msg_blocks(ps); @*/
-/*@ ensures dec(self, fb, process, ids, MESSAGE_FORMAT_IPC, buffer, INT_MAX, cap, 0, MessageDecoder_DECODE_SUCCESS, 0) &*& self->nesting_ |-> 0 &*&
-              [fp]process(process, prog, ids) &*& [_]ipc_msg(self, buffer, cap, ps); @*/
+             self->cursor_ |-> _ &*& self->nesting_ |-> _ &*& self->status_ |-> _ &*& self->externals_count_ |-> _ &*&
+             self->block_data_ |-> _ &*& self->block_lengths_ |-> _ &*& self->block_count_ |-> _ &*& self->blocks_read_ |-> _ &*&
+             pointers_(self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& intptrs_(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
+             process != 0 &*& [?fp]process(process, ?prog, ?ids) &*&
+             [1/2]msg_head(message, ?hs, ?hn, ?ps, ?ls) &*& [?fb]uchars(message + msg_offset(hn), hs, _) &*& msg_blocks(ps); @*/
+/*@ ensures dec(self, fb, process, ids, MESSAGE_FORMAT_IPC, message, ?sz, ?cap, 0, ?st, 0) &*& self->nesting_ |-> 0 &*&
+            [fp]process(process, prog, ids) &*& (st == MessageDecoder_DECODE_SUCCESS || st == MessageDecoder_DECODE_MALFORMED_INPUT); @*/
 {
-  MessageDecoder_ctor__Processp_uint8p_word_MessageFormat(self, process, buffer, 2147483647, MESSAGE_FORMAT_IPC);
-}
-
-// C++: src/messaging.h toit::MessageDecoder::MessageDecoder
-void MessageDecoder_ctor__uint8p(MessageDecoder *self, uint8 *buffer)
-/*@ requires self->process_ |-> _ &*& self->program_ |-> _ &*& self->buffer_ |-> _ &*& self->size_ |-> _ &*& self->format_ |-> _ &*&
-               self->cursor_ |-> _ &*& self->nesting_ |-> _ &*& self->status_ |-> _ &*& self->externals_count_ |-> _ &*&
-               pointers_(self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& intptrs_(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
-               [?fb]uchars(buffer, ?cap, _) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*& [_]encoded(buffer, cap, ?ps) &*& msg_blocks(ps); @*/
-/*@ ensures dec(self, fb, 0, ?ids, MESSAGE_FORMAT_IPC, buffer, INT_MAX, cap, 0, MessageDecoder_DECODE_SUCCESS, 0) &*& self->nesting_ |-> 0 &*&
-              [_]ipc_msg(self, buffer, cap, ps); @*/
-{
-  self->process_ = 0;
-  self->program_ = 0;
-  self->buffer_ = buffer;
-  self->size_ = 2147483647;
+  self->process_ = process;
+  self->program_ = Process_program(process);
+  self->buffer_ = 0;
+  self->size_ = 0;
   self->format_ = MESSAGE_FORMAT_IPC;
   self->cursor_ = 0;
   self->nesting_ = 0;
   self->status_ = MessageDecoder_DECODE_SUCCESS;
+  self->block_data_ = 0;
+  self->block_lengths_ = 0;
+  self->block_count_ = 0;
+  self->blocks_read_ = 0;
   self->externals_count_ = 0;
-  /*@
+  MessageDecoder_read_header(self, message);
+  //@ close dec(self, fb, process, ids, MESSAGE_FORMAT_IPC, message, _, _, 0, _, 0);
+}
+
+// C++: src/messaging.cc toit::MessageDecoder::MessageDecoder
+void MessageDecoder_ctor__uint8p(MessageDecoder *self, uint8 *message)
+/*@ requires self->process_ |-> _ &*& self->program_ |-> _ &*& self->buffer_ |-> _ &*& self->size_ |-> _ &*& self->format_ |-> _ &*&
+             self->cursor_ |-> _ &*& self->nesting_ |-> _ &*& self->status_ |-> _ &*& self->externals_count_ |-> _ &*&
+             self->block_data_ |-> _ &*& self->block_lengths_ |-> _ &*& self->block_count_ |-> _ &*& self->blocks_read_ |-> _ &*&
+             pointers_(self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& intptrs_(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
+             [1/2]msg_head(message, ?hs, ?hn, ?ps, ?ls) &*& [?fb]uchars(message + msg_offset(hn), hs, _) &*& msg_blocks(ps); @*/
+/*@ ensures dec(self, fb, 0, ?ids, MESSAGE_FORMAT_IPC, message, ?sz, ?cap, 0, ?st, 0) &*& self->nesting_ |-> 0 &*&
+            (st == MessageDecoder_DECODE_SUCCESS || st == MessageDecoder_DECODE_MALFORMED_INPUT); @*/
+{
+  self->process_ = 0;
+  self->program_ = 0;
+  self->buffer_ = 0;
+  self->size_ = 0;
+  self->format_ = MESSAGE_FORMAT_IPC;
+  self->cursor_ = 0;
+  self->nesting_ = 0;
+  self->status_ = MessageDecoder_DECODE_SUCCESS;
+  self->block_data_ = 0;
+  self->block_lengths_ = 0;
+  self->block_count_ = 0;
+  self->blocks_read_ = 0;
+  self->externals_count_ = 0;
+  MessageDecoder_read_header(self, message);
+  //@ close dec(self, fb, 0, default_value<prog_ids>, MESSAGE_FORMAT_IPC, message, _, _, 0, _, 0);
+}
+
+// C++: src/messaging.h toit::messaging_encoding_offset
+word messaging_encoding_offset(uword blocks)
+//@ requires blocks <= MESSAGING_ENCODING_MAX_EXTERNALS;
+//@ ensures result == msg_offset(blocks);
+{
+  return (word)((unsigned long)MESSAGING_HEADER_SIZE + blocks * (sizeof(uint8 *) + sizeof(uint32)));
+}
+
+// C++: src/messaging.cc toit::MessageDecoder::read_header
+void MessageDecoder_read_header(MessageDecoder *self, uint8 *message)
+/*@ requires self->process_ |-> ?proc &*& self->buffer_ |-> 0 &*& self->size_ |-> 0 &*& self->status_ |-> MessageDecoder_DECODE_SUCCESS &*&
+             self->block_data_ |-> 0 &*& self->block_lengths_ |-> 0 &*& self->block_count_ |-> 0 &*& self->blocks_read_ |-> 0 &*&
+             pointers_(self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, ?es) &*& intptrs_(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, ?xs) &*&
+             [1/2]msg_head(message, ?hs, ?hn, ?ps, ?ls) &*& [?fb]uchars(message + msg_offset(hn), hs, _) &*& msg_blocks(ps); @*/
+/*@ ensures self->process_ |-> proc &*& self->buffer_ |-> ?eb &*& self->size_ |-> ?cap &*& self->status_ |-> ?st &*&
+            pointers_(self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, es) &*& intptrs_(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, xs) &*&
+            [fb]uchars(eb, cap, _) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*&
+            (st == MessageDecoder_DECODE_SUCCESS || st == MessageDecoder_DECODE_MALFORMED_INPUT) &*&
+            ipc_own(self, fb, proc, message, eb, cap, st, 0, es, xs, false, 0); @*/
+{
+  //@ open [1/2]msg_head(message, hs, hn, ps, ls);
+  uint32 *header = (uint32 *)message;
+  uint32 size = header[0];
+  uint32 count = header[1];
+  //@ close [1/2]msg_head(message, hs, hn, ps, ls);
+  //@ if (proc != 0) close lent(nil, nil, nil);
+  if (count > (uint32)MESSAGING_ENCODING_MAX_EXTERNALS || size > (uint32)MESSAGING_ENCODING_MAX_SIZE) {
+    self->status_ = MessageDecoder_DECODE_MALFORMED_INPUT;
+    /*@
     {
-      ipc_begin(self, buffer);
-      assert pointers_(self->externals_, _, ?es) &*& intptrs_(self->externals_sizes_, _, ?ls);
-      close ipc_own(self, 0, buffer, cap, MessageDecoder_DECODE_SUCCESS, 0, es, ls, false);
-      close dec(self, fb, 0, default_value<prog_ids>, MESSAGE_FORMAT_IPC, buffer, INT_MAX, cap, 0, MessageDecoder_DECODE_SUCCESS, 0);
+      close [fb]uchars(0, 0, nil);
+      close ipc_own(self, fb, proc, message, 0, 0, MessageDecoder_DECODE_MALFORMED_INPUT, 0, es, xs, false, 0);
     }
     @*/
+    return;
+  }
+  self->block_data_ = (uint8 **)(message + (int)MESSAGING_HEADER_SIZE);
+  self->block_lengths_ = (uint32 *)(message + (int)MESSAGING_HEADER_SIZE + (size_t)count * sizeof(uint8 *));
+  self->block_count_ = count;
+  self->buffer_ = message + messaging_encoding_offset((uword)count);
+  self->size_ = (word)size;
+  //@ close ipc_own(self, fb, proc, message, message + msg_offset(hn), hs, MessageDecoder_DECODE_SUCCESS, 0, es, xs, false, 0);
 }
 
 // C++: src/messaging.cc toit::MessageDecoder::register_external_allocations
@@ -2349,12 +2491,13 @@ void MessageDecoder_register_external_allocations(MessageDecoder *self)
 // C++: src/messaging.cc toit::MessageDecoder::remove_disposing_finalizers
 void MessageDecoder_remove_disposing_finalizers(MessageDecoder *self)
 /*@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?b, ?size, ?cap, ?c, ?st, ?k) &*& proc != 0 &*& heap(?objs, ?H); @*/
-/*@ ensures dec_back(self, fb, b, cap, ?ps) &*& [_]ipc_msg(self, b, cap, ps) &*& heap(objs, ?H2) &*&
-            forall(objs, (kept_class)(H, H2)) == true; @*/
+/*@ ensures dec_back(self, fb, b) &*& heap(objs, ?H2) &*& forall(objs, (kept_class)(H, H2)) == true; @*/
 {
   //@ open dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, b, size, cap, c, st, k);
-  //@ open ipc_own(self, proc, b, cap, st, k, ?es, ?ls, false);
-  //@ assert [_]ipc_msg(self, b, cap, ?ps) &*& ipc_pos(self, ?j);
+  //@ assert self->buffer_ |-> ?eb &*& pointers_(self->externals_, _, ?es) &*& intptrs_(self->externals_sizes_, _, ?ls);
+  //@ open ipc_own(self, fb, proc, b, eb, cap, st, k, es, ls, false, 0);
+  //@ assert [1/2]msg_head(b, ?hs, ?hn, ?ps, ?lens) &*& self->blocks_read_ |-> ?j;
+  //@ msg_head_length(b);
   //@ pointers__length((void **)self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS);
   //@ intptrs__length(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS);
   //@ close msg_blocks(nil);
@@ -2380,100 +2523,49 @@ void MessageDecoder_remove_disposing_finalizers(MessageDecoder *self)
   /*@
   {
     // Every block is the message's again: the ones given back, the one
-    // whose allocation failed (if any), the ones not read.
+    // whose allocation failed (if any), the ones not taken; and the
+    // encoding (read, or held apart for a refused header).
     open lent(drop(k, take(k, ps)), drop(k, take(k, es)), drop(k, take(k, ls)));
     if (j != k) { drop_nth_cons(ps, k); close msg_blocks(drop(k, ps)); }
     msg_blocks_join(take(k, ps), drop(k, ps));
     append_take_drop_n(ps, k);
     pointers__give((void **)self->externals_, k);
-    close dec_back(self, fb, b, cap, ps);
+    if (!head_ok(hs, hn)) open [fb]uchars(eb, 0, _);
+    close dec_fields(self);
+    close dec_back(self, fb, b);
   }
   @*/
 }
 
 // C++: src/messaging.cc toit::MessageDecoder::deallocate
-void MessageDecoder_deallocate__uint8p(uint8 *buffer)
-//@ requires buffer == 0 ? true : msg_whole(buffer);
+void MessageDecoder_deallocate(uint8 *message)
+//@ requires message == 0 ? true : msg_whole(message);
 //@ ensures true;
 {
-  MessageDecoder decoder;
-  if (buffer == 0) {
+  if (message == 0) {
     return;
   }
-  //@ open msg_whole(buffer);
-  //@ assert malloc_block(buffer, ?cap) &*& [_]encoded(buffer, cap, ?ps);
-  MessageDecoder_ctor__uint8p(&decoder, buffer);
-  MessageDecoder_deallocate__(&decoder);
-  /*@
+  //@ open msg_whole(message);
+  //@ open msg_buf(message, ?ps);
+  //@ assert malloc_block(message, ?cap) &*& msg_head(message, ?hs, ?hn, ps, ?lens);
+  //@ open msg_head(message, hs, hn, ps, lens);
+  uint32 *header = (uint32 *)message;
+  uint32 count = header[1];
+  uint8 **blocks = (uint8 **)(message + (int)MESSAGING_HEADER_SIZE);
+  for (uint32 i = 0; i < count; i++)
+  /*@ invariant pointers((void **)(message + MESSAGING_HEADER_SIZE), hn, ps) &*&
+                msg_blocks(drop(i, ps)) &*& 0 <= i &*& i <= count &*& count == hn; @*/
   {
-    open dec(&decoder, ?fb, 0, ?ids, MESSAGE_FORMAT_IPC, buffer, INT_MAX, cap, ?c, ?st, ?k);
-    open ipc_own(&decoder, 0, buffer, cap, st, k, ?es, ?ls, false);
-    assert ipc_pos(&decoder, ?j);
-    ipc_end(&decoder);
-    open msg_blocks(drop(j, ps));
-    leak ipc_pos(&decoder, _);
-    assert uchars(buffer, cap, ?cs);
-    uchars_to_chars(buffer);
-    chars_to_chars_((char *)buffer);
+    //@ drop_nth_cons(ps, i);
+    //@ open msg_blocks(drop(i, ps));
+    //@ open msg_block(nth(i, ps));
+    free((void *)blocks[i]);
   }
-  @*/
-  free((void *)buffer);
-}
-
-// C++: src/messaging.cc toit::MessageDecoder::deallocate
-void MessageDecoder_deallocate__(MessageDecoder *self)
-/*@ requires dec(self, ?fb, 0, ?ids, MESSAGE_FORMAT_IPC, ?b, INT_MAX, ?cap, ?c, ?st, ?k) &*& c <= cap; @*/
-/*@ ensures dec(self, fb, 0, ids, MESSAGE_FORMAT_IPC, b, INT_MAX, cap, ?c2, ?st2, k) &*& c2 <= cap; @*/
-{
-  int tag = (int)MessageDecoder_read_uint8(self);
-  switch (tag) {
-    case (int)TAG_POSITIVE_SMI:
-    case (int)TAG_NEGATIVE_SMI:
-      MessageDecoder_read_cardinal(self);
-      break;
-    case (int)TAG_NULL:
-    case (int)TAG_TRUE:
-    case (int)TAG_FALSE:
-      break;
-    case (int)TAG_STRING:
-    case (int)TAG_BYTE_ARRAY:
-      MessageDecoder_read_cardinal(self);
-      free((void *)MessageDecoder_read_pointer(self));
-      break;
-    case (int)TAG_STRING_INLINE:
-    case (int)TAG_BYTE_ARRAY_INLINE:
-      {
-        word length = /*@truncating@*/(word)MessageDecoder_read_cardinal(self);
-        //@ open dec(self, fb, 0, ids, MESSAGE_FORMAT_IPC, b, INT_MAX, cap, ?c1, ?st1, k);
-        //@ ipc_length(self, length);
-        self->cursor_ += length;
-        //@ close dec(self, fb, 0, ids, MESSAGE_FORMAT_IPC, b, INT_MAX, cap, c1 + length, st1, k);
-        break;
-      }
-    case (int)TAG_ARRAY:
-    case (int)TAG_MAP:
-      {
-        word length = /*@truncating@*/(word)MessageDecoder_read_cardinal(self);
-        //@ open dec(self, fb, 0, ids, MESSAGE_FORMAT_IPC, b, INT_MAX, cap, ?c1, ?st1, k);
-        //@ ipc_length(self, length);
-        //@ close dec(self, fb, 0, ids, MESSAGE_FORMAT_IPC, b, INT_MAX, cap, c1, st1, k);
-        if (tag == (int)TAG_MAP) {
-          length *= 2;
-        }
-        for (word i = 0; i < length; i++)
-        //@ invariant dec(self, fb, 0, ids, MESSAGE_FORMAT_IPC, b, INT_MAX, cap, ?ci, ?sti, k) &*& ci <= cap &*& 0 <= i;
-        {
-          MessageDecoder_deallocate__(self);
-        }
-        break;
-      }
-    case (int)TAG_DOUBLE:
-    case (int)TAG_LARGE_INTEGER:
-      MessageDecoder_read_uint64(self);
-      break;
-    default:
-      fail("[message decoder: unhandled message tag: %d]", tag);
-  }
+  //@ open msg_blocks(drop(count, ps));
+  //@ close msg_head(message, hs, hn, ps, lens);
+  //@ close msg_buf(message, ps);
+  //@ msg_buf_chars(message);
+  free((void *)message);
 }
 
 // C++: src/messaging.cc toit::SystemMessage::free_data_and_externals
@@ -2481,7 +2573,7 @@ void SystemMessage_free_data_and_externals(SystemMessage *self)
 //@ requires self->data_ |-> ?d &*& (d == 0 ? true : msg_whole(d));
 //@ ensures self->data_ |-> 0;
 {
-  MessageDecoder_deallocate__uint8p(self->data_);
+  MessageDecoder_deallocate(self->data_);
   self->data_ = 0;
 }
 
@@ -2495,11 +2587,10 @@ void SystemMessage_dtor(SystemMessage *self)
 
 // C++: src/messaging.h toit::SystemMessage::free_data_but_keep_externals
 void SystemMessage_free_data_but_keep_externals(SystemMessage *self)
-//@ requires self->data_ |-> ?d &*& d != 0 &*& malloc_block(d, ?cap) &*& uchars(d, cap, _);
+//@ requires self->data_ |-> ?d &*& d != 0 &*& msg_buf(d, _);
 //@ ensures self->data_ |-> 0;
 {
-  //@ uchars_to_chars(d);
-  //@ chars_to_chars_((char *)d);
+  //@ msg_buf_chars(d);
   free((void *)self->data_);
   self->data_ = 0;
 }
@@ -2612,7 +2703,8 @@ Object *primitive_main_arguments(Process *process, Object **__args)
     return Program_empty_array(Process_program(process));
   }
   //@ open msg_whole(arguments);
-  //@ assert malloc_block(arguments, ?cap) &*& [_]encoded(arguments, cap, ?ps);
+  //@ open msg_buf(arguments, ?ps);
+  //@ assert malloc_block(arguments, ?cap) &*& msg_head(arguments, ?hs, ?hn, ps, ?lens);
   MessageDecoder_ctor__Processp_uint8p(&decoder, process, arguments);
   Object *decoded = MessageDecoder_decode(&decoder);
   //@ assert heap(?objs1, ?H1);
@@ -2628,13 +2720,13 @@ Object *primitive_main_arguments(Process *process, Object **__args)
     //@ receive_give_back(&decoder, arguments, objs, H, objs1, H1);
     //@ open dec_fields(&decoder);
     Process_clear_main_arguments(process);
-    MessageDecoder_deallocate__uint8p(arguments);
+    MessageDecoder_deallocate(arguments);
     return (Object *)((uword)((int)(Program_INVALID_ARGUMENT_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
   }
   Process_clear_main_arguments(process);
   //@ dec_finish(&decoder);
-  //@ uchars_to_chars(arguments);
-  //@ chars_to_chars_((char *)arguments);
+  //@ close msg_buf(arguments, ps);
+  //@ msg_buf_chars(arguments);
   free((void *)arguments);
   MessageDecoder_register_external_allocations(&decoder);
   //@ dec_done_dispose(&decoder);
@@ -2661,7 +2753,8 @@ Object *primitive_spawn_arguments(Process *process, Object **__args)
     return Program_empty_array(Process_program(process));
   }
   //@ open msg_whole(arguments);
-  //@ assert malloc_block(arguments, ?cap) &*& [_]encoded(arguments, cap, ?ps);
+  //@ open msg_buf(arguments, ?ps);
+  //@ assert malloc_block(arguments, ?cap) &*& msg_head(arguments, ?hs, ?hn, ps, ?lens);
   MessageDecoder_ctor__Processp_uint8p(&decoder, process, arguments);
   Object *decoded = MessageDecoder_decode(&decoder);
   //@ assert heap(?objs1, ?H1);
@@ -2677,13 +2770,13 @@ Object *primitive_spawn_arguments(Process *process, Object **__args)
     //@ receive_give_back(&decoder, arguments, objs, H, objs1, H1);
     //@ open dec_fields(&decoder);
     Process_clear_spawn_arguments(process);
-    MessageDecoder_deallocate__uint8p(arguments);
+    MessageDecoder_deallocate(arguments);
     return (Object *)((uword)((int)(Program_INVALID_ARGUMENT_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
   }
   Process_clear_spawn_arguments(process);
   //@ dec_finish(&decoder);
-  //@ uchars_to_chars(arguments);
-  //@ chars_to_chars_((char *)arguments);
+  //@ close msg_buf(arguments, ps);
+  //@ msg_buf_chars(arguments);
   free((void *)arguments);
   MessageDecoder_register_external_allocations(&decoder);
   //@ dec_done_dispose(&decoder);
@@ -2825,7 +2918,8 @@ Object *primitive_task_receive_message(Process *process, Object **__args)
     SystemMessage *system_message = (SystemMessage *)message;
     //@ assert message->data_ |-> ?d;
     //@ open msg_whole(d);
-    //@ assert malloc_block(d, ?cap) &*& [_]encoded(d, cap, ?ps);
+    //@ open msg_buf(d, ?ps);
+    //@ assert malloc_block(d, ?cap) &*& msg_head(d, ?hs, ?hn, ps, ?lens);
     MessageDecoder_ctor__Processp_uint8p(&decoder, process, SystemMessage_data(system_message));
     Object *decoded = MessageDecoder_decode(&decoder);
     //@ assert heap(?objs1, ?H1);
@@ -2846,6 +2940,7 @@ Object *primitive_task_receive_message(Process *process, Object **__args)
       return Process_null_object(process);
     }
     //@ dec_finish(&decoder);
+    //@ close msg_buf(d, ps);
     MessageDecoder_register_external_allocations(&decoder);
     SystemMessage_free_data_but_keep_externals(system_message);
     //@ dec_done_dispose(&decoder);

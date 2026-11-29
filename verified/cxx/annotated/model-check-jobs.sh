@@ -98,15 +98,6 @@ slow gc-sweep-chunk-uncounted/ILP32              3  1800
 slow gc-sweep-chunk-uncounted/LP64               5  5900
 slow gc-sweep-chunk-no-sentinel/ILP32            3  1800
 slow gc-sweep-chunk-no-sentinel/LP64             5  1800
-# The native image layout check (wave 12, ../harness/install_image_checks.cc
-# part 1): ILP32 389 s (measured outside run.sh, 2026-11-25; the LP64 run
-# stayed below 1 GB resident);
-# LP64: no verdict in 1800 s with Boolector (2026-11-25); with Bitwuzla 317
-# properties in 1040 s, peak 1.35 GB resident (2026-11-28, measured outside
-# run.sh on a loaded machine).
-slow install-image-layout/ILP32                  3  1800
-slow install-image-layout/LP64                   3  4200
-
 # 121 s alone, 325-330 s inside a gate run, and no verdict within the fast
 # tier's 600 s when the machine was loaded (gate of e11f847d, 2026-11-26):
 # by the 90 s rule a slow job. Peak 1.5 GB virtual.

@@ -262,7 +262,7 @@ pub proof fn lemma_loaded_obj_mono(p: Program2, h1: Seq<HeapObj>, h2: Seq<HeapOb
 }
 
 /// The objects of the program heap, in id order, from VM memory (the
-/// trusted conversion, vmverify's `from_vm`), each with the number of
+/// proven image reader, `v2::image`), each with the number of
 /// objects found so far (every reference in the objects so far is below
 /// it).
 pub trait ObjStream {

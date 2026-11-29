@@ -30,7 +30,8 @@
 //  P2 the size pass (no buffer) and the writing pass agree: when the size
 //     pass succeeds, the writing pass into a buffer of exactly that size
 //     succeeds and writes exactly that many bytes (the primitive allocates
-//     the buffer from the size pass: disagreement is a heap overflow).
+//     the buffer from the size pass; the writers check the room, so a
+//     disagreement would be a refused message, finish()).
 
 #define private public
 #define protected public
@@ -57,7 +58,7 @@ int main() {
   Object* object = cxxv::nondet_collection(&world);
 #endif
 
-  MessageEncoder sizer(world.process, null, MESSAGE_FORMAT_IPC, false);
+  MessageEncoder sizer(world.process);
   bool sized = sizer.encode(object);
   if (!sized) return 0;
 #ifdef CXXV_NO_WRITE_PASS
@@ -65,12 +66,13 @@ int main() {
 #endif
   word size = sizer.size();
   CXXV_ASSERT(size > 0, "P2: a successful encoding is not empty");
-  uint8* buffer = static_cast<uint8*>(malloc(size));
+  word buffer_size = sizer.buffer_size();
+  uint8* buffer = static_cast<uint8*>(malloc(buffer_size));
   CXXV_ASSUME(buffer != null);
-  MessageEncoder writer(world.process, buffer, MESSAGE_FORMAT_IPC, false);
+  MessageEncoder writer(world.process, buffer, buffer_size, sizer.externals_count(), MESSAGE_FORMAT_IPC, false);
   bool written = writer.encode(object);
   CXXV_ASSERT(written || writer.malloc_failed(), "P2: the writing pass succeeds when the size pass did");
-  if (written) CXXV_ASSERT(writer.size() == size, "P2: the writing pass writes the size pass' size");
+  if (written) CXXV_ASSERT(writer.size() == size && writer.fits(), "P2: the writing pass writes the size pass' size, in the buffer");
   free(buffer);
   return 0;
 }

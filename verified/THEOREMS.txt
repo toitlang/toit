@@ -32,17 +32,17 @@ pub proof fn lemma_collected(ap: Program2, cb: Seq<u16>, s: State2, s1: State2, 
         &&& forall|i: int| 0 <= i < n0 ==> #[trigger] ren[i] == i
     }),
 
---- theorem_process  (core/src/process.rs)
-pub proof fn theorem_process(p: &Program, heap0: Seq<HeapObj>, globals0: Seq<Value>,
-    ms: Seq<Machine>, es: Seq<Machine>, rs: Seq<(usize, i64)>, i: int)
+--- theorem_process_image  (core/src/process.rs)
+pub proof fn theorem_process_image(p: &Program, ms: Seq<Machine>, es: Seq<Machine>, rs: Seq<(usize, i64)>, i: int)
     requires
         scheduled(p, ms, es, rs),
-        loaded(p, &ms[0], heap0, globals0),
-        !p.ap@.unchecked,
+        crate::loader::from_image(p),
+        crate::loader::started(p, &ms[0]),
+        !p.trusted@,
         0 <= i < ms.len(),
     ensures
         ms[i].inv(p),
-        reaches(p.ap@, initial_state(p.ap@, heap0, globals0), ms[i].g@),
+        reaches(p.ap@, initial_state(p.ap@, p.wit@.heap0, p.wit@.globals0), ms[i].g@),
         !(sp::step(p.ap@, ms[i].g@) is Stuck),
         forall|s1: State2, module: u8, index: u16, o: Outcome2|
             sp::step(p.ap@, ms[i].g@) == Outcome2::Primitive(s1, module, index)
@@ -50,13 +50,6 @@ pub proof fn theorem_process(p: &Program, heap0: Seq<HeapObj>, globals0: Seq<Val
                 ==> !(o is Stuck),
         forall|o: Outcome2| #[trigger] outcome(p.ap@, ms[i].g@, o) ==> !(o is Stuck) && !(o is Raise),
         machine_objects_ok(p.ap@, ms[i].g@),
-        // Confinement to the policy: a PRIMITIVE step names a primitive the
-        // verified table (the policy's, `p.policy`) allows with the frame's
-        // arity, one it denies, or one it does not have; the core runs a
-        // primitive (C++: `gc_call_primitive`; Rust: `prims::call`) only if
-        // the table allows it (both require `prim_allowed`) and completes a
-        // denied one with `prim_denied` (PERMISSION_DENIED) and an absent one
-        // with PRIMITIVE_LOOKUP_FAILED, calling nothing.
         sp::step(p.ap@, ms[i].g@) is Primitive ==>
             prim_listed(p.cert@.prim_arity, (sp::step(p.ap@, ms[i].g@)->Primitive_1) as int,
                 (sp::step(p.ap@, ms[i].g@)->Primitive_2) as int, sp::frame_height(ms[i].g@)),
@@ -244,11 +237,140 @@ pub proof fn theorem_initial(p: Program2, c: Cert, trusted: bool, heap0: Seq<Hea
         wf(p, c, initial_state(p, heap0, globals0)),
 
 ==============================================================================
+Top-level theorems: crate gc (8)
+==============================================================================
+
+--- lemma_roots_cover_live  (gc/src/bridge.rs)
+pub proof fn lemma_roots_cover_live(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>, tn: int, s: State2)
+    requires collected_objs(c, h, st, rptr, rv, rvp, tn), roots_cover(s, rv),
+    ensures state_live(s, h, st),
+
+--- lemma_spec_collection_core_ip  (gc/src/bridge.rs)
+pub proof fn lemma_spec_collection_core_ip(ap: Program2, cb: Seq<u16>, s: State2, n0: int,
+                                           c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>, tused: *mut usize, tn: int)
+    requires
+        ctx_ok(c), heap_ok(c, h),
+        ip_collected(c, h, st, rptr, rv, rvp, tused, tn),
+        toit_spec::v2::sound::running_ok(ap, s),
+        roots_core(s, rv),
+        rep(saved(s).heap, h, cb),
+        heap_model_ok(s.heap, h.addr, cb),
+        0 <= n0 <= s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] s.heap[i].ro <==> i < n0),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] from(h, i) <==> i >= n0),
+        forall|i: int| 0 <= i < ap.roots.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.roots[i]),
+        forall|i: int| 0 <= i < ap.literals.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.literals[i]),
+    ensures ({
+        let lv = live_seq(h, st);
+        let ren = gcbridge::ren_of(lv);
+        let back = gcbridge::back_of(lv);
+        let s2 = renamed(saved(s), ren, back);
+        let a2 = Seq::new(back.len(), |k: int| st.addr2[back[k]]);
+        &&& collection(ap, saved(s), s2)
+        &&& heap_model_ok(s2.heap, a2, cb)
+        &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
+        &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
+    }),
+
+--- lemma_spec_collection_core_fin  (gc/src/bridge.rs)
+pub proof fn lemma_spec_collection_core_fin(ap: Program2, cb: Seq<u16>, s: State2, n0: int,
+                                            c: Ctx, h: H, hf: H, st: St, rptr: *mut usize, rv: Seq<AVal>,
+                                            nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, main: Set<int>,
+                                            ttab: *mut usize, tused: *mut usize, w: Window)
+    requires
+        heap_ok(c, h), heap_ok(c, hf),
+        collected_objs(c, hf, st, rptr, rv, fin_roots(rv, nodes), w.pages as int),
+        fin_done(c, h, hf, st, rv, nodes, nm, ncb, nn, main),
+        toit_spec::v2::sound::running_ok(ap, s),
+        roots_core(s, rv),
+        h.objs.len() == s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> #[trigger] obj_struct(saved(s).heap[i], h.objs[i], cb),
+        heap_model_ok(s.heap, h.addr, cb),
+        0 <= n0 <= s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] s.heap[i].ro <==> i < n0),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] from(h, i) <==> i >= n0),
+        forall|i: int| 0 <= i < ap.roots.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.roots[i]),
+        forall|i: int| 0 <= i < ap.literals.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.literals[i]),
+        null2(ap) == Value::Obj(c.nullid@ as usize),
+        weak_keys_maps(ap, saved(s), h, nodes, ncb),
+    ensures ({
+        let s1 = fin_state(ap, c, saved(s), h, hf);
+        let lv = live_seq(hf, st);
+        let ren = gcbridge::ren_of(lv);
+        let back = gcbridge::back_of(lv);
+        let s2 = renamed(s1, ren, back);
+        let a2 = Seq::new(back.len(), |k: int| st.addr2[back[k]]);
+        &&& zapped(ap, saved(s), s1)
+        &&& collection(ap, saved(s), s2)
+        &&& heap_model_ok(s2.heap, a2, cb)
+        &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
+        &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
+    }),
+
+--- lemma_spec_collection_core_ip_w  (gc/src/bridge.rs)
+pub proof fn lemma_spec_collection_core_ip_w(ap: Program2, cb: Seq<u16>, s: State2, n0: int,
+                                             c: Ctx, h: H, hs: H, hw: H, hf: H, st: St, rptr: *mut usize, rv: Seq<AVal>,
+                                             nodes: Seq<Node>, nodes2: Seq<Node>, nodesw: Seq<Node>, nm: Map<int, PointsTo<usize>>,
+                                             ncb: int, nn: int, main: Set<int>, tused: *mut usize, tn: int)
+    requires
+        ctx_ok(c), heap_ok(c, h), heap_ok(c, hs), heap_ok(c, hw), heap_ok(c, hf),
+        hide_ok(c, h, hs, nodes, nodes2, ncb), weak_ok(c, hs, hw, nodes2, nodesw, ncb),
+        ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, tn),
+        fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main),
+        nodesw.len() == nodes.len(),
+        forall|m: int| 0 <= m < nodes.len() ==> (#[trigger] nodesw[m]).key == nodes[m].key && nodesw[m].kind == nodes[m].kind,
+        keys_ok(h, nodes, ncb), c.map_cid != c.list_cid, 0 <= ncb <= nodes.len(),
+        toit_spec::v2::sound::running_ok(ap, s),
+        roots_core(s, rv),
+        h.objs.len() == s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> #[trigger] obj_struct(saved(s).heap[i], h.objs[i], cb),
+        heap_model_ok(s.heap, h.addr, cb),
+        0 <= n0 <= s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] s.heap[i].ro <==> i < n0),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] from(h, i) <==> i >= n0),
+        forall|i: int| 0 <= i < ap.roots.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.roots[i]),
+        forall|i: int| 0 <= i < ap.literals.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.literals[i]),
+        null2(ap) == Value::Obj(c.nullid@ as usize),
+        weak_keys_maps(ap, saved(s), h, nodes, ncb), cids_ok(ap, c),
+    ensures ({
+        let s1 = fin_state_w(ap, c, saved(s), h, hf);
+        let lv = live_seq(hf, st);
+        let ren = gcbridge::ren_of(lv);
+        let back = gcbridge::back_of(lv);
+        let s2 = renamed(s1, ren, back);
+        let a2 = Seq::new(back.len(), |k: int| st.addr2[back[k]]);
+        &&& zapped(ap, saved(s), s1)
+        &&& collection(ap, saved(s), s2)
+        &&& heap_model_ok(s2.heap, a2, cb)
+        &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
+        &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
+    }),
+
+--- lemma_set_int_range_empty  (gc/src/itrace.rs)
+pub proof fn lemma_set_int_range_empty()
+    ensures set_int_range(0, 0) == Set::<int>::empty(),
+
+--- lemma_shift_bit  (gc/src/mark.rs)
+pub proof fn lemma_shift_bit(x: u32, b: u32)
+    requires b < 32,
+    ensures ((x >> b) & 1u32 == 1u32) == (((x >> b) & 1u32) == 1u32),
+
+--- lemma_same_abstraction  (gc/src/shrink.rs)
+pub proof fn lemma_same_abstraction(c: Ctx, o: AObj)
+    requires obj_ok(o), htag(hdr(o)) == STACK_TAG, red(c, o) > 0,
+    ensures same_abstraction(o, cimg(c, o)), stop(cimg(c, o)) == stop(o) - red(c, o), slen(cimg(c, o)) == slen(o) - red(c, o),
+
+--- lemma_same_val  (gc/src/update.rs)
+pub proof fn lemma_same_val(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, v: AVal)
+    requires heap_ok(c, h), slot_ok(c, h.objs.len() as int, v), v is Ref ==> !(from(h, v->Ref_0) && marked(mk, v->Ref_0)),
+    ensures enc(naddr(c, h, mk, pl), v) == enc(h.addr, v),
+
+==============================================================================
 Top-level theorems: crate vmverify (0)
 ==============================================================================
 
 ==============================================================================
-Verified exec entry points: crate core (3)
+Verified exec entry points: crate core (4)
 ==============================================================================
 
 --- Program::kind_byte_of  (core/src/exec.rs)
@@ -275,12 +397,16 @@ pub fn set_field_val(&mut self, p: &Program, wo: usize, Ghost(o): Ghost<Value>, 
         final(self).bci == old(self).bci,
         final(self).same_stack(old(self)),
 
+--- load_accepted  (core/src/loader.rs)
+pub fn load_accepted(r: Recorded, preempt_a_lot: bool) -> (res: Option<(Program, Accepted)>)
+    ensures res matches Some(x) ==> from_image(&x.0),
+
 --- Cursor::clone  (core/src/view.rs)
 fn clone(&self) -> (r: Self)
     ensures r == *self,
 
 ==============================================================================
-Verified exec entry points: crate spec (15)
+Verified exec entry points: crate spec (14)
 ==============================================================================
 
 --- step_verified  (spec/src/exec_step.rs)
@@ -291,14 +417,6 @@ pub fn step_verified(p: &ExecProgram, s: &mut ExecState) -> (r: Option<ExecOutco
             Some(o) => matches(step(p@, old(s)@), o, final(s)@),
             None => final(s)@ == old(s)@,
         },
-
---- verify_shipped_progress  (spec/src/progress.rs)
-pub fn verify_shipped_progress<P: Progress>(p: &VProgram, cert: &[u8], global_count: u64, prim_arity: &[Vec<u8>],
-                                            trusted: bool, progress: P)
-    -> (res: Result<(bool, usize, usize), Oom>)
-    ensures
-        res matches Ok(r) ==> (r.0 ==> exists|c: Cert| accepts(vview(p), c, trusted) && #[trigger] c.global_count == global_count as int
-            && c.prim_arity == prim_view(prim_arity@)),
 
 --- verify_shipped  (spec/src/v2/cert.rs)
 pub fn verify_shipped(p: &VProgram, cert: &[u8], global_count: u64, prim_arity: &[Vec<u8>], trusted: bool)
@@ -349,13 +467,13 @@ pub fn x_loaded_ok_stream<S: ObjStream>(p: &VProgram, s: &mut S, global_count: u
     requires wf_program2(vview(p)),
     ensures r.0 ==> forall|c: Cert| c.global_count == global_count as int ==> #[trigger] loaded_ok(vview(p), c, r.1@, globals@),
 
---- MTable::get  (spec/src/v2/vprog.rs)
-pub fn get(&self, i: usize) -> (r: Option<VMethod>)
-    ensures r is Some <==> i < self@.len(), r is Some ==> r->0 == self@[i as int],
+--- x_bytecodes_in  (spec/src/v2/image.rs)
+pub fn x_bytecodes_in(start: usize, s: &[u8]) -> (r: bool)
+    ensures r == bytecodes_in(start, s@),
 
---- x_table_ok  (spec/src/v2/vprog.rs)
-pub fn x_table_ok(code: &[u8], recs: &[u32]) -> (r: bool)
-    ensures r == table_ok(code@, recs@),
+--- verify_image  (spec/src/v2/image.rs)
+pub fn verify_image<P: Progress>(start: usize, s: &[u8], trusted: bool, cert: &[u8], prim_arity: &[Vec<u8>], progress: P) -> (v: Verdict)
+    ensures v.code == V_ACCEPTED ==> image_ok(start, s@, trusted, prim_view(prim_arity@)),
 
 --- vmethods_of  (spec/src/v2/vprog.rs)
 pub fn vmethods_of<'a>(e: &'a ExecProgram, h: u16) -> (r: Option<MTable<'a>>)
@@ -369,6 +487,30 @@ pub fn vprogram_of<'a>(e: &'a ExecProgram, methods: MTable<'a>, h: u16) -> (r: V
         methods@.len() == e.methods@.len(),
         forall|i: int| 0 <= i < e.methods@.len() ==> #[trigger] minfo(methods@[i], h) == e.methods@[i],
     ensures vview(&r) == pview2(e),
+
+==============================================================================
+Verified exec entry points: crate gc (1)
+==============================================================================
+
+--- collect_inplace  (gc/src/inplace.rs)
+pub fn collect_inplace(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, tused: *mut usize,
+                       Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>,
+                       Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,
+                       Tracked(mb): Tracked<Map<(int, int), PointsTo<u32>>>, Tracked(lw): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
+                       Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>, Tracked(rp): Tracked<&mut Map<int, PointsTo<usize>>>,
+                       Tracked(tup): Tracked<&mut Map<int, PointsTo<usize>>>) -> (r: Option<(usize, Tracked<Mk>, Ghost<Map<int, (int, int)>>)>)
+    requires
+        ctx_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *old(fp)),
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), mperm(*c, *m, mb),
+        lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp), lshape(*c, *l, *old(lw)),
+        roots_in(*c, h, *old(rp), rptr, rv), rv.len() == rlen,
+        c.nf >= 1, tused@.addr + c.nf * W <= usize::MAX,
+        forall|p: int| 0 <= p < c.nf ==> #[trigger] wperm_ok(*old(tup), p, tused, p),
+    ensures
+        match r {
+            Some((tn, mk, pl)) => ip_collected(*c, h, ip_st(*c, h, mk@, pl@, *final(fp), *final(rp), *final(tup), tn as int), rptr, rv, rv, tused, tn as int),
+            None => *final(fp) == *old(fp) && *final(rp) == *old(rp),
+        },
 
 ==============================================================================
 Verified exec entry points: crate vmverify (0)

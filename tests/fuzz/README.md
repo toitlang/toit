@@ -8,9 +8,10 @@ Three harnesses for the parts of the VM that take untrusted input.
   is the decoder entry point untrusted code reaches directly). Decoded
   values are then sent through the inter-process path (`MessageEncoder`,
   `MessageDecoder` of the receiving process, external allocations) and
-  must re-encode to the same bytes. Raw bytes are not fed to the IPC
-  decoder: IPC buffers contain raw pointers by design and are only produced
-  by the VM.
+  must re-encode to the same bytes. The raw bytes are also decoded as the
+  encoding of an inter-process message without out-of-line blocks (the
+  IPC decoder is bounded by the message's header; the blocks, raw
+  pointers, are only produced by the VM).
 - `snapshot-reader-fuzzer.cc`: reads the input as a program snapshot (the
   bytes `snapshot.launch` receives) or, if it is an ar archive, as a
   snapshot bundle. The reader must return an invalid image for malformed

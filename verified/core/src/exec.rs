@@ -87,6 +87,11 @@ pub struct Program {
     pub ap: Ghost<Program2>,
     pub cert: Ghost<Cert>,
     pub trusted: Ghost<bool>,
+    /// The image the tables are views of (its bytes after the allocation
+    /// header, at `ro_start`) and the meaning of it the verdict record
+    /// gives (`loader::from_image`, format note 24).
+    pub img: Ghost<Seq<u8>>,
+    pub wit: Ghost<toit_spec::v2::image::Witness>,
 }
 
 /// The state of the running task. The object stack is `mem[top..len]`

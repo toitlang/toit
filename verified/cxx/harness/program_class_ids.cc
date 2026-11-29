@@ -44,9 +44,12 @@ extern Smi* arbitrary_class_id();
 int main() {
   static_assert(sizeof(uword) * 8 == CXXV_WORD_BITS, "target word width");
   toit_v2_program tables;
-  v2_program_tables(&image, &methods, nullptr, &tables);
-  CXXV_ASSERT(tables.builtin_class_ids == reinterpret_cast<const uword*>(image._builtin_class_ids),
-              "the Rust tables borrow the native class-id array");
+  v2_program_tables(&image, nullptr, &tables);
+  // The core reads the class-id array from the image itself, at the offset
+  // the layout check ties to this field (IMAGE_BUILTIN, format note 24).
+  CXXV_ASSERT(tables.program == reinterpret_cast<const uint8*>(&image), "the core reads the native image");
+  CXXV_ASSERT(reinterpret_cast<uword>(image._builtin_class_ids) - reinterpret_cast<uword>(&image) ==
+              offsetof(Program, _builtin_class_ids), "the class-id array at its field offset");
 
 #define COUNT_CLASS_ID(name) + 1
   static_assert(Program::BUILTIN_CLASS_IDS_COUNT == 0 FOR_EACH_CLASS_ID(COUNT_CLASS_ID), "cover all built-in class IDs");

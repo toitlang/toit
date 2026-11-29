@@ -20,3 +20,8 @@
 #![no_std]
 
 extern crate toit_vmverify;
+
+// The in-place collector of sandboxed heaps (feature `sandbox-gc`): its C
+// entry `toit_gc_collect_inplace` (verified/gc/src/entry.rs).
+#[cfg(feature = "sandbox-gc")]
+extern crate toit_gc;

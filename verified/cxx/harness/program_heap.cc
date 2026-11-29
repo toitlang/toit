@@ -21,9 +21,9 @@ int main() {
               "the packed flash header supplies the byte extent");
 
   toit_v2_program tables;
-  v2_program_tables(&image, &methods, nullptr, &tables);
-  CXXV_ASSERT(tables.program_heap_start == reinterpret_cast<uword>(&image), "the Rust tables point to the same image");
-  CXXV_ASSERT(tables.program_heap_size == static_cast<uword>(pages) * 4096, "the Rust tables receive the header extent");
+  v2_program_tables(&image, nullptr, &tables);
+  CXXV_ASSERT(tables.program == reinterpret_cast<const uint8*>(&image), "the core reads the same image");
+  CXXV_ASSERT(tables.program_size == static_cast<uword>(pages) * 4096, "the core receives the header extent");
 
   uword start = nondet_ulong();
   uword size = nondet_ulong();

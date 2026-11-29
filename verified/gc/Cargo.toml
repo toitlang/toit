@@ -1,0 +1,51 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; version
+# 2.1 only.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# The license can be found in the file `LICENSE` in the top level
+# directory of this repository.
+
+# The proved collectors for sandboxed processes (README.md): a page-granular
+# Cheney copy and an in-place mark-compact collector in Rust, verified with
+# Verus (check.sh). The in-place collector is linked into the VM with
+# TOIT_SANDBOX_RUST_GC (its entry: src/entry.rs; the VM's Rust library
+# verified/vmverify/staticlib, feature `sandbox-gc`).
+
+[package]
+name = "toit_gc"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[package.metadata.verus]
+verify = true
+
+[dependencies]
+vstd = { version = "=0.0.0-2026-11-01-0251", default-features = false }
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+codegen-units = 1
+lto = false
+debug = false
+
+[profile.dev]
+panic = "abort"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+  'cfg(verus_keep_ghost)',
+  'cfg(toit_gc_bridge)',
+] }

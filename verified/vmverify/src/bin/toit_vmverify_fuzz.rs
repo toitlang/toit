@@ -36,7 +36,7 @@
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use toit_verified_core::ffi::ProgramTables;
+use toit_spec::v2::image::{self, IMAGE_HEADER};
 use toit_vmverify::ffi::{toit_vmverify_verify, VerifyResult, MESSAGE_SIZE};
 use toit_vmverify::counting;
 use toit_vmverify::tables::Tables;
@@ -77,133 +77,183 @@ fn value(r: &mut Rng, old: u64, bits: u32, scale: u64) -> u64 {
     v & mask
 }
 
-fn word_value(r: &mut Rng, t: &Tables, old: usize) -> usize {
-    let start = t.image.as_ptr() as usize;
+fn word_value(r: &mut Rng, start: usize, image_words: usize, old: usize) -> usize {
+    let start = start - IMAGE_HEADER;
     match r.below(5) {
         // A smi.
         0 => ((r.below(1 << 20) as isize - (1 << 19)) << 1) as usize,
         // A reference to some word of the image.
-        1 => start + r.below(t.image.len()) * WORD + 1,
+        1 => start + r.below(image_words) * WORD + 1,
         // A reference just outside the image or misaligned.
-        2 => start + t.image.len() * WORD + 1 + r.below(3) * WORD,
+        2 => start + image_words * WORD + 1 + r.below(3) * WORD,
         3 => old ^ (1 << r.below(64)),
         _ => r.next() as usize,
     }
 }
 
-/// Applies one mutation; returns its description.
+/// The image's bytes after the allocation header, and their address.
+fn image_bytes(t: &mut Tables) -> (usize, &mut [u8]) {
+    let start = t.start() + IMAGE_HEADER;
+    let len = t.image_bytes - IMAGE_HEADER;
+    // SAFETY: the image buffer has `image_bytes` bytes.
+    let s = unsafe { std::slice::from_raw_parts_mut((t.start() + IMAGE_HEADER) as *mut u8, len) };
+    (start, s)
+}
+
+fn put_word(s: &mut [u8], at: usize, v: usize) {
+    if at + WORD <= s.len() { s[at..at + WORD].copy_from_slice(&v.to_le_bytes()); }
+}
+
+fn get_word(s: &[u8], at: usize) -> usize {
+    match s.get(at..at + WORD) {
+        Some(b) => usize::from_le_bytes(b.try_into().unwrap()),
+        None => 0,
+    }
+}
+
+/// Applies one mutation; returns its description. The tables are found
+/// with the verifier's reader (`image::x_layout`) and mutated in place in
+/// the image; the program's own words (pointers, lengths) are mutated too.
 fn mutate(r: &mut Rng, t: &mut Tables) -> String {
-    let n = t.methods.len();
+    let (start, _) = image_bytes(t);
+    let layout = {
+        let (st, s) = image_bytes(t);
+        image::x_layout(st, s)
+    };
+    let image_words = t.image.len();
+    let (_, s) = image_bytes(t);
+    let Some(l) = layout else {
+        // Not even the layout: any word.
+        let i = r.below(s.len() / WORD);
+        put_word(s, i * WORD, r.next() as usize);
+        return format!("word {} (no layout)", i);
+    };
+    let code = l.bytecodes.off;
+    let code_n = l.bytecodes.n;
+    let recs = l.records.off;
+    let n = l.records.n;
     match r.below(16) {
         0 | 1 | 2 => {
             // A bytecode, often near a method entry.
-            if t.bytecodes.is_empty() { return "none".into(); }
+            if code_n == 0 { return "none".into(); }
             let i = if n > 0 && r.chance(50) {
-                let e = (t.methods[r.below(n)] >> 8) as usize;
-                (e + r.below(8)).min(t.bytecodes.len() - 1)
+                let rec = u32::from_le_bytes(s[recs + 4 * r.below(n)..][..4].try_into().unwrap());
+                ((rec >> 8) as usize + r.below(8)).min(code_n - 1)
             } else {
-                r.below(t.bytecodes.len())
+                r.below(code_n)
             };
-            let old = t.bytecodes[i];
-            t.bytecodes[i] = value(r, old as u64, 8, 101) as u8;
-            format!("bytecode {}: {} -> {}", i, old, t.bytecodes[i])
+            let old = s[code + i];
+            s[code + i] = value(r, old as u64, 8, 101) as u8;
+            format!("bytecode {}: {} -> {}", i, old, s[code + i])
         }
         3 | 4 | 5 => {
             // A method record (entry and arity, format note 21) or a byte of
             // the header before its entry.
             if n == 0 { return "none".into(); }
             let i = r.below(n);
-            let other = t.methods[r.below(n)];
-            let scale = t.bytecodes.len() as u64;
-            let rec = t.methods[i];
+            let at = recs + 4 * i;
+            let rec = u32::from_le_bytes(s[at..at + 4].try_into().unwrap());
+            let other = u32::from_le_bytes(s[recs + 4 * r.below(n)..][..4].try_into().unwrap());
             let entry = rec >> 8;
             let f = r.below(4);
-            match f {
+            let new = match f {
                 0 => {
-                    let e = if r.chance(30) { other >> 8 } else { value(r, entry as u64, 24, scale) as u32 & 0xff_ffff };
-                    t.methods[i] = (rec & 0xff) | e << 8;
+                    let e = if r.chance(30) { other >> 8 } else { value(r, entry as u64, 24, code_n as u64) as u32 & 0xff_ffff };
+                    (rec & 0xff) | e << 8
                 }
-                1 => t.methods[i] = (rec & !0xff) | value(r, (rec & 0xff) as u64, 8, 8) as u32 & 0xff,
+                1 => (rec & !0xff) | value(r, (rec & 0xff) as u64, 8, 8) as u32 & 0xff,
                 _ => {
                     let back = 1 + r.below(9);
-                    if (entry as usize) < back || entry as usize - back >= t.bytecodes.len() { return "none".into(); }
-                    let at = entry as usize - back;
-                    let old = t.bytecodes[at];
-                    t.bytecodes[at] = value(r, old as u64, 8, 0x20) as u8;
+                    if (entry as usize) < back || entry as usize - back >= code_n { return "none".into(); }
+                    let b = code + entry as usize - back;
+                    s[b] = value(r, s[b] as u64, 8, 0x20) as u8;
+                    rec
                 }
-            }
+            };
+            s[at..at + 4].copy_from_slice(&new.to_le_bytes());
             format!("method {} field {}", i, f)
         }
         6 | 7 => {
-            if t.dispatch.is_empty() { return "none".into(); }
-            let i = r.below(t.dispatch.len());
-            let old = t.dispatch[i];
-            t.dispatch[i] = match r.below(4) {
+            if l.dispatch.n == 0 { return "none".into(); }
+            let i = r.below(l.dispatch.n);
+            let at = l.dispatch.off + 4 * i;
+            let old = i32::from_le_bytes(s[at..at + 4].try_into().unwrap());
+            let v = match r.below(4) {
                 0 => -1,
                 1 => r.below(n + 2) as i32,
                 2 => n as i32 + r.below(8) as i32,
                 _ => value(r, old as u64, 32, n as u64) as i32,
             };
-            format!("dispatch {}: {} -> {}", i, old, t.dispatch[i])
+            s[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            format!("dispatch {}: {} -> {}", i, old, v)
         }
         8 => {
-            let (name, table): (&str, &mut Vec<u16>) = match r.below(3) {
-                0 => ("class_bits", &mut t.class_bits),
-                1 => ("class_check_ids", &mut t.class_check_ids),
-                _ => ("interface_check_offsets", &mut t.interface_check_offsets),
+            let (name, region) = match r.below(3) {
+                0 => ("class_bits", l.class_bits),
+                1 => ("class_check_ids", l.class_check_ids),
+                _ => ("interface_check_offsets", l.interface_check_offsets),
             };
-            if table.is_empty() { return "none".into(); }
-            let i = r.below(table.len());
-            table[i] = value(r, table[i] as u64, 16, 0x10000) as u16;
+            if region.n == 0 { return "none".into(); }
+            let i = r.below(region.n);
+            let at = region.off + 2 * i;
+            let old = u16::from_le_bytes(s[at..at + 2].try_into().unwrap());
+            let v = value(r, old as u64, 16, 0x10000) as u16;
+            s[at..at + 2].copy_from_slice(&v.to_le_bytes());
             format!("{} {}", name, i)
         }
         9 => {
-            let (name, table): (&str, &mut Vec<i32>) = if r.chance(50) {
-                ("invoke_offsets", &mut t.invoke_offsets)
+            let (name, base, count) = if r.chance(50) {
+                ("invoke_offsets", image::P_INVOKE - IMAGE_HEADER, 19)
             } else {
-                ("entry_points", &mut t.entry_points)
+                ("entry_points", image::P_ENTRY - IMAGE_HEADER, 9)
             };
-            let i = r.below(table.len());
-            table[i] = value(r, table[i] as u64, 32, 0x10000) as i32;
+            let i = r.below(count);
+            let at = base + 4 * i;
+            let old = i32::from_le_bytes(s[at..at + 4].try_into().unwrap());
+            let v = value(r, old as u64, 32, 0x10000) as i32;
+            s[at..at + 4].copy_from_slice(&v.to_le_bytes());
             format!("{} {}", name, i)
         }
         10 => {
-            let i = r.below(t.builtin.len());
-            t.builtin[i] = if r.chance(70) { (r.below(t.class_bits.len() + 4)) << 1 } else { r.next() as usize };
+            let i = r.below(23);
+            let v = if r.chance(70) { (r.below(l.class_bits.n + 4)) << 1 } else { r.next() as usize };
+            put_word(s, image::P_BUILTIN - IMAGE_HEADER + WORD * i, v);
             format!("builtin {}", i)
         }
         11 => {
             let which = r.below(3);
-            let len = [t.roots.len(), t.literals.len(), t.globals.len()][which];
+            let (base, len) = [(image::P_ROOTS - IMAGE_HEADER, 35), (l.literals.off, l.literals.n + 1), (l.globals.off, l.globals.n)][which];
             if len == 0 { return "none".into(); }
             let i = r.below(len);
-            let old = [&t.roots, &t.literals, &t.globals][which][i];
-            let v = word_value(r, t, old);
-            [&mut t.roots, &mut t.literals, &mut t.globals][which][i] = v;
+            let old = get_word(s, base + WORD * i);
+            let v = word_value(r, start, image_words, old);
+            put_word(s, base + WORD * i, v);
             format!("{} {}", ["root", "literal", "global"][which], i)
         }
         12 | 13 => {
-            if t.image.is_empty() { return "none".into(); }
-            let i = r.below(t.image.len());
-            let old = t.image[i];
-            t.image[i] = word_value(r, t, old);
+            let i = r.below(s.len() / WORD);
+            let old = get_word(s, i * WORD);
+            let v = word_value(r, start, image_words, old);
+            put_word(s, i * WORD, v);
             format!("image word {}", i)
         }
         14 => {
-            // Truncate a table.
-            match r.below(6) {
-                0 => { let l = r.below(t.methods.len() + 1); t.methods.truncate(l); format!("methods truncated to {}", l) }
-                1 => { let l = r.below(t.bytecodes.len() + 1); t.bytecodes.truncate(l); format!("bytecodes truncated to {}", l) }
-                2 => { let l = r.below(t.dispatch.len() + 1); t.dispatch.truncate(l); format!("dispatch truncated to {}", l) }
-                3 => { let l = r.below(t.class_bits.len() + 1); t.class_bits.truncate(l); format!("class_bits truncated to {}", l) }
-                4 => { let l = r.below(t.literals.len() + 1); t.literals.truncate(l); format!("literals truncated to {}", l) }
-                _ => { let l = r.below(t.globals.len() + 1); t.globals.truncate(l); format!("globals truncated to {}", l) }
-            }
+            // A table's pointer or length in the program.
+            let fields = [image::P_GLOBALS_ARRAY, image::P_LITERALS_ARRAY, image::P_DISPATCH, image::P_CLASS_CHECK_IDS,
+                          image::P_INTERFACE_CHECK_OFFSETS, image::P_CLASS_BITS, image::P_BYTECODES];
+            let f = fields[r.below(fields.len())] - IMAGE_HEADER;
+            let at = if r.chance(50) { f } else { f + WORD };
+            let old = get_word(s, at);
+            let v = value(r, old as u64, (8 * WORD) as u32, 0x1000) as usize;
+            put_word(s, at, v);
+            format!("program field at {}: {:#x} -> {:#x}", at, old, v)
         }
         _ => {
             if r.chance(50) {
-                t.global_max_height = value(r, t.global_max_height as u64, 32, 300) as usize;
-                format!("max height {}", t.global_max_height)
+                let at = image::P_MAX_HEIGHT - IMAGE_HEADER;
+                let v = value(r, get_word(s, at) as u64, 32, 300) as usize;
+                put_word(s, at, v);
+                format!("max height {}", v)
             } else if !t.prim_arities.is_empty() {
                 let i = r.below(t.prim_arities.len());
                 t.prim_arities[i] = value(r, t.prim_arities[i] as u64, 8, 8) as u8;
@@ -215,10 +265,11 @@ fn mutate(r: &mut Rng, t: &mut Tables) -> String {
     }
 }
 
+
 /// The program's shipped certificate (`toit_vmverify_certify`).
 fn certificate(t: &mut Tables) -> Option<Vec<u8>> {
-    let mut pt: ProgramTables = unsafe { std::mem::zeroed() };
-    let input = t.input(&mut pt);
+
+    let input = t.input();
     let mut bytes: *mut u8 = std::ptr::null_mut();
     let mut length = 0usize;
     if unsafe { toit_vmverify::ffi::toit_vmverify_certify(&input, &mut bytes, &mut length) } != 0 { return None; }
@@ -323,8 +374,8 @@ fn text(message: &[u8; MESSAGE_SIZE]) -> String {
 /// The verdict without allocating after the call (`--oom`: the failures
 /// are still injected when it returns).
 fn run_raw(t: &mut Tables, cert: Option<&[u8]>) -> (usize, Duration, [u8; MESSAGE_SIZE], usize) {
-    let mut pt: ProgramTables = unsafe { std::mem::zeroed() };
-    let mut input = t.input(&mut pt);
+
+    let mut input = t.input();
     if let Some(c) = cert {
         input.certificate = c.as_ptr();
         input.certificate_length = c.len();
@@ -440,8 +491,8 @@ fn main() {
                 kind, d.as_secs_f64() * 1e3, what.join("; "), msg, p);
             if let Some(dir) = &save {
                 let _ = std::fs::create_dir_all(dir);
-                let mut pt: ProgramTables = unsafe { std::mem::zeroed() };
-                let input = t.input(&mut pt);
+
+                let input = t.input();
                 let path = format!("{}/finding-{}-{}.tables", dir, seed, iterations);
                 let _ = unsafe { toit_vmverify::tables::save(&input, &path) };
             }

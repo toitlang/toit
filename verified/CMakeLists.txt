@@ -99,9 +99,18 @@ option(TOIT_VERIFIED_CORE_CHECKED_LOOP "Link the checked run loop of the core (h
 # TOIT_SANDBOX (default off). Needs the verified core: without it there are
 # no sandboxes either.
 option(TOIT_SANDBOX "Support sandboxed (untrusted) containers" ON)
+# The proved in-place collector (verified/gc) for the heaps of sandboxed
+# processes: links the crate into the Rust library (feature `sandbox-gc`)
+# and src/sandbox_gc.cc's glue (TOIT_SANDBOX_RUST_GC). Opt-in, default off;
+# needs TOIT_SANDBOX. On hosts the environment selects it per run
+# (TOIT_SANDBOX_GC=rust-inplace); devices take it from Kconfig
+# TOIT_SANDBOX_RUST_GC, which makes it the collector of every untrusted
+# process. Trusted processes keep the generational collector either way.
+option(TOIT_SANDBOX_RUST_GC "Link the proved in-place collector for sandboxed heaps" OFF)
 
 set(TOIT_VERIFIED_CORE_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_SANDBOX_ENABLED OFF CACHE INTERNAL "")
+set(TOIT_SANDBOX_RUST_GC_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_VERIFIED_CORE_INFER_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_VERIFIED_CORE_CHECKED_LOOP_ENABLED OFF CACHE INTERNAL "")
 if (NOT TOIT_VERIFIED_CORE)
@@ -116,6 +125,11 @@ if (NOT TOIT_CARGO)
 endif()
 set(TOIT_VERIFIED_CORE_ENABLED ON CACHE INTERNAL "")
 set(TOIT_SANDBOX_ENABLED ${TOIT_SANDBOX} CACHE INTERNAL "")
+if (TOIT_SANDBOX AND TOIT_SANDBOX_RUST_GC)
+  set(TOIT_SANDBOX_RUST_GC_ENABLED ON CACHE INTERNAL "")
+elseif (TOIT_SANDBOX_RUST_GC)
+  message(WARNING "TOIT_SANDBOX_RUST_GC needs TOIT_SANDBOX; building without the proved collector")
+endif()
 set(TOIT_VERIFIED_CORE_INFER_ENABLED ${TOIT_VERIFIED_CORE_INFER} CACHE INTERNAL "")
 set(TOIT_VERIFIED_CORE_CHECKED_LOOP_ENABLED ${TOIT_VERIFIED_CORE_CHECKED_LOOP} CACHE INTERNAL "")
 
@@ -174,6 +188,11 @@ file(GLOB_RECURSE VCORE_SOURCES CONFIGURE_DEPENDS
   "${VCORE_DIR}/src/*.rs"
   "${VMVERIFY_DIR}/src/*.rs"
   "${TOIT_VERIFIED_CORE_SOURCE_DIR}/spec/src/*.rs")
+if (TOIT_SANDBOX_RUST_GC_ENABLED)
+  file(GLOB_RECURSE VCORE_GC_SOURCES CONFIGURE_DEPENDS "${TOIT_VERIFIED_CORE_SOURCE_DIR}/gc/src/*.rs")
+  list(APPEND VCORE_SOURCES ${VCORE_GC_SOURCES} "${TOIT_VERIFIED_CORE_SOURCE_DIR}/gc/Cargo.toml")
+  list(APPEND VCORE_FEATURES sandbox-gc)
+endif()
 
 if (TOIT_VERIFIED_CORE_INFER)
   list(APPEND VCORE_FEATURES infer)
@@ -195,6 +214,10 @@ if (TOIT_VERIFIED_CORE_SPLIT_LOOP)
   list(APPEND VCORE_FEATURES split-loop)
 endif()
 list(JOIN VCORE_FEATURES "," VCORE_FEATURES_JOINED)
+# Rebuild the library when the features change (e.g. TOIT_SANDBOX_RUST_GC
+# toggled in an existing build directory).
+set(VCORE_FEATURES_STAMP "${CMAKE_CURRENT_BINARY_DIR}/vcore-features.txt")
+file(CONFIGURE OUTPUT "${VCORE_FEATURES_STAMP}" CONTENT "features=${VCORE_FEATURES_JOINED}\n")
 set(VCORE_FEATURE_ARGS --no-default-features --features "${VCORE_FEATURES_JOINED}")
 
 add_custom_command(
@@ -208,6 +231,7 @@ add_custom_command(
           "${VCORE_DIR}/Cargo.toml" "${VMVERIFY_DIR}/Cargo.toml" "${VMLIB_DIR}/Cargo.toml"
           "${VMLIB_DIR}/Cargo.lock" "${VMLIB_DIR}/lib.rs" "${VMVERIFY_DIR}/.cargo/config.toml"
           "${TOIT_VERIFIED_CORE_SOURCE_DIR}/spec/Cargo.toml"
+          "${VCORE_FEATURES_STAMP}"
   WORKING_DIRECTORY "${VMLIB_DIR}"
   COMMENT "Building the verified interpreter core and verifier (cargo)"
   USES_TERMINAL
@@ -262,7 +286,9 @@ target_include_directories(toit_verified_core_layout_check PRIVATE "${TOIT_SDK_S
 # The check uses only inline accessors of the headers; built as in a release
 # build so that it does not need the VM's ASSERT support (debug and ASan
 # builds).
-target_compile_options(toit_verified_core_layout_check PRIVATE -UTOIT_DEBUG -DTOIT_DEPLOY)
+# Access control off: the offsets of the private Program fields the image
+# reader reads (toit_spec::v2::image, format note 24).
+target_compile_options(toit_verified_core_layout_check PRIVATE -UTOIT_DEBUG -DTOIT_DEPLOY -fno-access-control)
 target_link_libraries(toit_verified_core_layout_check PRIVATE toit_verified_core)
 set_target_properties(toit_verified_core_layout_check PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${VCORE_TARGET_DIR}")
@@ -298,5 +324,9 @@ if (TOIT_CARGO_VERUS)
             --target-dir "${VCORE_TARGET_DIR}/verus"
     WORKING_DIRECTORY "${VCORE_DIR}"
   )
-  set_tests_properties(verified_core_verify PROPERTIES TIMEOUT 600)
+  # A fresh verification (no cached results in the target directory): 163 s
+  # on the 32-core gate machine at a load of ~30, 384 s next to 48 busy loops
+  # (load ~80), 75-342 s in the gate's ctest runs. The cap leaves twice the
+  # loaded time.
+  set_tests_properties(verified_core_verify PROPERTIES TIMEOUT 900)
 endif()

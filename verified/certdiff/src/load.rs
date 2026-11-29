@@ -15,20 +15,18 @@
 
 //! Loads a program from a tables file (`toit.run --verify
 //! --emit-canonical=X.tables`) into the verifier's `VProgram`, as the VM's
-//! verifier entry point does (`toit_vmverify_verify`).
+//! verifier entry point does (`toit_vmverify_verify`): the image is read
+//! in place by the proven reader `toit_spec::v2::image::x_read` (format
+//! note 24).
 
+use toit_spec::v2::image;
 use toit_spec::v2::vprog::VProgram;
-use toit_verified_core::ffi::ProgramTables;
-use toit_vmverify::from_vm::{self, Converted, PrimitiveArities};
+use toit_vmverify::ffi;
 use toit_vmverify::tables::Tables;
 
 pub struct Loaded {
-    // Owned buffers the converted program points into (keep alive).
-    _tables: Box<Tables>,
-    _pt: Box<ProgramTables>,
-    pub conv: Converted<'static>,
-    pub counts: &'static [u32],
-    pub arities: &'static [u8],
+    // The image's tables, read in place from the (leaked) loaded image.
+    tables: image::Tables<'static>,
     pub global_count: u64,
     pub prim_arity: Vec<Vec<u8>>,
     pub trusted: bool,
@@ -36,35 +34,36 @@ pub struct Loaded {
 
 impl Loaded {
     pub fn load(path: &str) -> Loaded {
-        let mut tables = Box::new(Tables::load(path).unwrap_or_else(|e| panic!("{}", e)));
-        let mut pt: Box<ProgramTables> = Box::new(unsafe { std::mem::zeroed() });
-        let input = tables.input(&mut pt);
-        let counts: &'static [u32] = if input.prim_module_count == 0 { &[] } else {
+        // Leaked: the image's tables point into it for the whole run.
+        let t: &'static mut Tables = Box::leak(Box::new(Tables::load(path).unwrap_or_else(|e| panic!("{}", e))));
+        let input = t.input();
+        let (start, s) = unsafe { ffi::image(input.program, input.program_size) }
+            .unwrap_or_else(|| panic!("{}: malformed program memory: program size", path));
+        let counts: &[u32] = if input.prim_module_count == 0 { &[] } else {
             unsafe { std::slice::from_raw_parts(input.prim_counts, input.prim_module_count) }
         };
-        let arities: &'static [u8] = if input.prim_arities_length == 0 { &[] } else {
+        let arities: &[u8] = if input.prim_arities_length == 0 { &[] } else {
             unsafe { std::slice::from_raw_parts(input.prim_arities, input.prim_arities_length) }
         };
-        let prims = PrimitiveArities { counts, arities };
-        let conv = match unsafe { from_vm::convert(&*input.program, &prims) } {
-            Ok(c) => c,
-            Err(e) => panic!("{}: malformed tables: {} {}", path, e.what, e.detail),
+        let mut prim_arity = Vec::new();
+        let mut at = 0usize;
+        for &n in counts {
+            let e = at + n as usize;
+            let module = arities.get(at..e).unwrap_or_else(|| panic!("{}: primitive table shorter than its counts", path));
+            prim_arity.push(module.to_vec());
+            at = e;
+        }
+        let tables = match image::x_read(start, s) {
+            Ok((tables, _)) => tables,
+            Err(b) => panic!("{}: malformed program memory: {} ({})", path,
+                             toit_vmverify::verify::reason_text(b.reason), b.detail),
         };
-        let global_count = conv.globals.len() as u64;
-        let prim_arity = conv.prim_arity.clone();
+        let global_count = tables.globals.len() as u64;
         let trusted = input.trusted != 0 || std::env::var("F3STUDY_TRUSTED").is_ok();
-        Loaded { _tables: tables, _pt: pt, conv, counts, arities, global_count, prim_arity, trusted }
-    }
-
-    /// Converts the VM tables again (the loader step `from_vm::convert`).
-    pub fn reconvert(&self) -> Converted<'static> {
-        let prims = PrimitiveArities { counts: self.counts, arities: self.arities };
-        match unsafe { from_vm::convert(&*self._pt, &prims) } { Ok(c) => c, Err(_) => panic!("convert") }
+        Loaded { tables, global_count, prim_arity, trusted }
     }
 
     pub fn program(&self) -> VProgram<'_> {
-        let mut p = self.conv.program();
-        p.unchecked = self.trusted;
-        p
+        self.tables.program(self.trusted)
     }
 }

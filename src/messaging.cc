@@ -86,27 +86,44 @@ void SystemMessage::free_data_and_externals() {
   data_ = null;
 }
 
-MessageEncoder::MessageEncoder(Process* process, uint8* buffer, MessageFormat format, bool take_ownership_of_buffer)
+MessageEncoder::MessageEncoder(Process* process, uint8* buffer, word size, unsigned externals,
+                               MessageFormat format, bool take_ownership_of_buffer)
     : process_(process)
     , program_(process ? process->program() : null)
     , format_(format)
-    , buffer_(buffer)
-    , take_ownership_of_buffer_(take_ownership_of_buffer) {}
+    , take_ownership_of_buffer_(take_ownership_of_buffer) {
+  if (buffer == null) return;  // A size pass.
+  if (format == MESSAGE_FORMAT_TISON) {
+    buffer_ = buffer;
+    capacity_ = size;
+    return;
+  }
+  // The encoding follows the header and the table. A buffer too small for
+  // them is not written at all: finish() fails.
+  message_ = buffer;
+  if (externals <= MESSAGING_ENCODING_MAX_EXTERNALS && messaging_encoding_offset(externals) <= size) {
+    word offset = messaging_encoding_offset(externals);
+    table_size_ = externals;
+    buffer_ = buffer + offset;
+    capacity_ = size - offset;
+  }
+}
 
 void MessageEncoder::encode_process_message(uint8* buffer, uint8 value) {
-  MessageEncoder encoder(null, buffer);
-  encoder.encode(Smi::from(value));
+  MessageEncoder encoder(null, buffer, MESSAGING_PROCESS_MESSAGE_SIZE, 0);
+  bool ok = encoder.encode(Smi::from(value));
+  USE(ok);
+  ASSERT(ok);
   encoder.take_buffer();  // Don't free the buffer in the destructor.
-  ASSERT(encoder.size() <= MESSAGING_PROCESS_MESSAGE_SIZE);
 }
 
 uint8* MessageEncoder::encode_rpc_error_reply(int id, const char* error, word* size) {
   ASSERT(id >= 0);
   word length = strlen(error);
   ASSERT(length <= RPC_ERROR_REPLY_MAX_ERROR);
-  uint8* buffer = unvoid_cast<uint8*>(malloc(RPC_ERROR_REPLY_MAX_SIZE));
+  uint8* buffer = unvoid_cast<uint8*>(malloc(RPC_ERROR_REPLY_MAX_BUFFER));
   if (buffer == null) return null;
-  MessageEncoder encoder(null, buffer);
+  MessageEncoder encoder(null, buffer, RPC_ERROR_REPLY_MAX_BUFFER, 0);
   encoder.write_uint8(TAG_ARRAY);
   encoder.write_cardinal(4);
   encoder.write_uint8(TAG_POSITIVE_SMI);
@@ -114,20 +131,20 @@ uint8* MessageEncoder::encode_rpc_error_reply(int id, const char* error, word* s
   encoder.write_uint8(TAG_TRUE);
   encoder.write_uint8(TAG_STRING_INLINE);
   encoder.write_cardinal(length);
-  memcpy(&buffer[encoder.cursor_], error, length);
-  encoder.cursor_ += length;
+  encoder.write_bytes(error, length);
   encoder.write_uint8(TAG_NULL);
   ASSERT(encoder.size() <= RPC_ERROR_REPLY_MAX_SIZE);
+  // The id and the error are within the bounds above, so the encoding fits.
+  if (!encoder.finish()) return null;  // Frees the buffer.
   *size = encoder.size();
-  encoder.take_buffer();  // Don't free the buffer in the destructor.
-  return buffer;
+  return encoder.take_buffer();
 }
 
 MessageEncoder::~MessageEncoder() {
   for (unsigned i = 0; i < copied_count_; i++) {
     free(copied_[i]);
   }
-  if (take_ownership_of_buffer_) free(buffer_);
+  if (take_ownership_of_buffer_) free(message_);
 }
 
 uint8* MessageEncoder::take_buffer() {
@@ -146,9 +163,24 @@ uint8* MessageEncoder::take_buffer() {
     copied_[i] = null;
   }
 
-  uint8* result = buffer_;
+  uint8* result = message_;
+  message_ = null;
   buffer_ = null;
+  capacity_ = 0;
   return result;
+}
+
+bool MessageEncoder::finish() {
+  if (message_ == null) return true;  // A size pass (or TISON): nothing to complete.
+  // The write pass must have had room for the header and the table, fit its
+  // room and filled its table; else the passes did not encode the same (the
+  // encoding is not used).
+  if (buffer_ == null || cursor_ > capacity_ || blocks_ != table_size_) return false;
+  uint32 size = static_cast<uint32>(cursor_);
+  uint32 count = table_size_;
+  memcpy(message_, &size, sizeof(uint32));
+  memcpy(message_ + sizeof(uint32), &count, sizeof(uint32));
+  return true;
 }
 
 bool TisonEncoder::encode(Object* object) {
@@ -171,8 +203,10 @@ bool TisonEncoder::encode(Object* object) {
     payload_size_ = payload_size;
     // Encode the payload size, so the full size is correct.
     write_cardinal(payload_size);
+    return true;
   }
-  return true;
+  // The write pass must have fit the buffer (its writes check it).
+  return fits();
 }
 
 bool MessageEncoder::encode_any(Object* object) {
@@ -401,9 +435,7 @@ bool MessageEncoder::encode_byte_array(ByteArray* object) {
     return false;
   }
   external_bytes_ += bytes.length();
-  write_uint8(TAG_BYTE_ARRAY);
-  write_cardinal(bytes.length());
-  write_pointer(bytes.address());
+  write_block(TAG_BYTE_ARRAY, bytes.address(), bytes.length());
   transferred_[transferred_count_++] = object;
   return true;
 }
@@ -416,12 +448,9 @@ bool MessageEncoder::encode_arguments(char** argv, int argc) {
     word length = strlen(argv[i]);
     write_uint8(TAG_STRING_INLINE);
     write_cardinal(length);
-    if (!encoding_for_size()) {
-      memcpy(&buffer_[cursor_], argv[i], length);
-    }
-    cursor_ += length;
+    write_bytes(argv[i], length);
   }
-  return true;
+  return finish();
 }
 
 bool MessageEncoder::encode_bundles(SnapshotBundle system, SnapshotBundle application) {
@@ -434,19 +463,20 @@ bool MessageEncoder::encode_bundles(SnapshotBundle system, SnapshotBundle applic
   bool ok = encode_bytes_external(system.buffer(), system.size()) &&
       encode_bytes_external(application.buffer(), application.size());
   if (ok && untrusted) write_uint8(TAG_TRUE);
-  return ok;
+  return ok && finish();
 }
 #endif
 
 bool MessageEncoder::encode_bytes_external(void* data, word length, bool free_on_failure) {
   if (encoding_tison()) return false;
   if (!reserve_external()) return false;
-  write_uint8(TAG_BYTE_ARRAY);
-  write_cardinal(length);
-  write_pointer(data);
   if (!encoding_for_size() && free_on_failure) {
     copied_[copied_count_++] = data;
   }
+  // The table holds content lengths (the decoder refuses others; the
+  // destructor frees the data when it is the encoder's).
+  if (length < 0 || length >= MESSAGING_ENCODING_MAX_SIZE) return false;
+  write_block(TAG_BYTE_ARRAY, data, length);
   return true;
 }
 
@@ -474,10 +504,7 @@ bool MessageEncoder::encode_rpc_reply_external(int id,
     if (exception_length > MESSAGING_ENCODING_MAX_INLINED_SIZE) return false;
     write_uint8(TAG_STRING_INLINE);
     write_cardinal(exception_length);
-    if (!encoding_for_size()) {
-      memcpy(&buffer_[cursor_], exception, exception_length);
-    }
-    cursor_ += exception_length;
+    write_bytes(exception, exception_length);
 
     // Slot 3:
     // No stack information.
@@ -521,10 +548,7 @@ bool MessageEncoder::encode_copy(Object* object, int tag) {
   if (encoding_tison() || length <= MESSAGING_ENCODING_MAX_INLINED_SIZE) {
     write_uint8(tag + 1);
     write_cardinal(length);
-    if (!encoding_for_size()) {
-      memcpy(&buffer_[cursor_], source, length);
-    }
-    cursor_ += length;
+    write_bytes(source, length);
     return true;
   }
 
@@ -551,15 +575,30 @@ bool MessageEncoder::encode_copy(Object* object, int tag) {
     memcpy(data, source, length);
     if (extra != 0) static_cast<uint8*>(data)[length] = 0;
   }
-  write_uint8(tag);
-  write_cardinal(length);
-  write_pointer(data);
+  write_block(tag, data, length);
   return true;
 }
 
-void MessageEncoder::write_pointer(void* value) {
-  if (!encoding_for_size()) memcpy(&buffer_[cursor_], &value, WORD_SIZE);
-  cursor_ += WORD_SIZE;
+void MessageEncoder::write_block(uint8 tag, void* data, word length) {
+  write_uint8(tag);
+  // Blocks beyond the table are counted up to one (finish then fails).
+  if (blocks_ > table_size_) return;
+  unsigned index = blocks_++;
+  if (index < table_size_) {
+    // The table: the blocks' pointers, then their lengths.
+    uint8* table = message_ + MESSAGING_HEADER_SIZE;
+    memcpy(table + index * sizeof(void*), &data, sizeof(void*));
+    uint32 block_length = static_cast<uint32>(length);
+    memcpy(table + table_size_ * sizeof(void*) + index * sizeof(uint32), &block_length, sizeof(uint32));
+  }
+}
+
+void MessageEncoder::write_bytes(const void* data, word length) {
+  // The size pass has no room (capacity_ is 0): it never writes.
+  if (0 < length && length <= capacity_ - cursor_) {
+    memcpy(&buffer_[cursor_], data, length);
+  }
+  cursor_ += length;
 }
 
 void MessageEncoder::write_cardinal(uword value) {
@@ -571,13 +610,11 @@ void MessageEncoder::write_cardinal(uword value) {
 }
 
 void MessageEncoder::write_uint32(uint32 value) {
-  if (!encoding_for_size()) memcpy(&buffer_[cursor_], &value, sizeof(uint32));
-  cursor_ += sizeof(uint32);
+  write_bytes(&value, sizeof(uint32));
 }
 
 void MessageEncoder::write_uint64(uint64 value) {
-  if (!encoding_for_size()) memcpy(&buffer_[cursor_], &value, sizeof(uint64));
-  cursor_ += sizeof(uint64);
+  write_bytes(&value, sizeof(uint64));
 }
 
 MessageDecoder::MessageDecoder(Process* process,
@@ -590,12 +627,61 @@ MessageDecoder::MessageDecoder(Process* process,
     , size_(size)
     , format_(format) {}
 
-bool MessageDecoder::decode_process_message(const uint8* buffer, int* value) {
+MessageDecoder::MessageDecoder(Process* process, const uint8* message)
+    : process_(process)
+    , program_(process->program())
+    , format_(MESSAGE_FORMAT_IPC) {
+  read_header(message);
+}
+
+MessageDecoder::MessageDecoder(const uint8* message)
+    : format_(MESSAGE_FORMAT_IPC) {
+  read_header(message);
+}
+
+void MessageDecoder::read_header(const uint8* message) {
+  const uint32* header = reinterpret_cast<const uint32*>(message);
+  uint32 size = header[0];
+  uint32 count = header[1];
+  // The encoder writes at most that many blocks and an encoding below the
+  // size limit; another message is malformed (and nothing of it is read).
+  if (count > MESSAGING_ENCODING_MAX_EXTERNALS || size > MESSAGING_ENCODING_MAX_SIZE) {
+    status_ = DECODE_MALFORMED_INPUT;
+    return;
+  }
+  block_data_ = reinterpret_cast<uint8* const*>(message + MESSAGING_HEADER_SIZE);
+  block_lengths_ = reinterpret_cast<const uint32*>(message + MESSAGING_HEADER_SIZE + count * sizeof(uint8*));
+  block_count_ = count;
+  buffer_ = message + messaging_encoding_offset(count);
+  size_ = size;
+}
+
+Object* MessageDecoder::decode() {
+  ASSERT(!decoding_tison());
+  Object* result = decode_any();
+  if (!success()) return result;
+  // The decoded objects own every block of the message: a message with a
+  // block left over was not made by the encoder.
+  if (blocks_read_ != block_count_) return mark_malformed();
+  return result;
+}
+
+bool MessageDecoder::read_block(uint8** data, word* length) {
+  if (blocks_read_ >= block_count_) return false;
+  uint32 block_length = block_lengths_[blocks_read_];
+  if (block_length >= MESSAGING_ENCODING_MAX_SIZE) return false;
+  *data = block_data_[blocks_read_];
+  *length = block_length;
+  blocks_read_++;
+  return true;
+}
+
+bool MessageDecoder::decode_process_message(const uint8* message, int* value) {
   // There is no process to allocate in or to take the null object from, so
   // only an integer in the range of 'int' is read; anything else (any
   // unrestricted process can send any message as a system message) is
   // refused without decoding it.
-  MessageDecoder decoder(null, buffer);
+  MessageDecoder decoder(message);
   int tag = decoder.read_uint8();
   if (tag != TAG_POSITIVE_SMI && tag != TAG_NEGATIVE_SMI) return false;
   uword magnitude = decoder.read_cardinal();
@@ -605,8 +691,8 @@ bool MessageDecoder::decode_process_message(const uint8* buffer, int* value) {
   return true;
 }
 
-bool MessageDecoder::decode_rpc_reply_id(const uint8* buffer, int* id) {
-  MessageDecoder decoder(null, buffer);
+bool MessageDecoder::decode_rpc_reply_id(const uint8* message, int* id) {
+  MessageDecoder decoder(message);
   if (decoder.read_uint8() != TAG_ARRAY) return false;
   decoder.read_cardinal();
   if (decoder.read_uint8() != TAG_POSITIVE_SMI) return false;
@@ -715,59 +801,23 @@ Object* MessageDecoder::decode_any() {
   return null;
 }
 
-void MessageDecoder::deallocate(uint8* buffer) {
-  if (buffer == null) return;
-  MessageDecoder decoder(buffer);
-  decoder.deallocate();
-  free(buffer);
-}
-
-void MessageDecoder::deallocate() {
-  int tag = read_uint8();
-  switch (tag) {
-    case TAG_POSITIVE_SMI:
-    case TAG_NEGATIVE_SMI:
-      read_cardinal();
-      break;
-    case TAG_NULL:
-    case TAG_TRUE:
-    case TAG_FALSE:
-      break;
-    case TAG_STRING:
-    case TAG_BYTE_ARRAY:
-      read_cardinal();
-      free(read_pointer());
-      break;
-    case TAG_STRING_INLINE:
-    case TAG_BYTE_ARRAY_INLINE: {
-      word length = read_cardinal();
-      cursor_ += length;
-      break;
-    }
-    case TAG_ARRAY:
-    case TAG_MAP: {
-      word length = read_cardinal();
-      // Maps have two nested encodings per entry.
-      if (tag == TAG_MAP) length *= 2;
-      for (word i = 0; i < length; i++) {
-        deallocate();
-      }
-      break;
-    }
-    case TAG_DOUBLE:
-    case TAG_LARGE_INTEGER:
-      read_uint64();
-      break;
-    default:
-      FATAL("[message decoder: unhandled message tag: %d]", tag);
+void MessageDecoder::deallocate(uint8* message) {
+  if (message == null) return;
+  // The table of the header lists every block (the encoding is not read).
+  const uint32* header = reinterpret_cast<const uint32*>(message);
+  uint32 count = header[1];
+  uint8* const* blocks = reinterpret_cast<uint8* const*>(message + MESSAGING_HEADER_SIZE);
+  for (uint32 i = 0; i < count; i++) {
+    free(blocks[i]);
   }
+  free(message);
 }
 
 Object* MessageDecoder::decode_string(bool inlined) {
-  word length = read_cardinal();
-  if (length == 0 && overflown()) return mark_malformed();
   String* result = null;
   if (inlined) {
+    word length = read_cardinal();
+    if (length == 0 && overflown()) return mark_malformed();
     if (length < 0 || length > remaining()) return mark_malformed();
     // TISON input is untrusted, and the VM relies on strings being valid
     // UTF-8 (the conversions read as many continuation bytes as the
@@ -780,7 +830,9 @@ Object* MessageDecoder::decode_string(bool inlined) {
   } else if (decoding_tison()) {
     return mark_malformed();
   } else {
-    uint8* data = read_pointer();
+    uint8* data;
+    word length;
+    if (!read_block(&data, &length)) return mark_malformed();
     result = process_->object_heap()->allocate_external_string(length, data, true);
     if (result) register_external(result, length + 1);  // Account for '\0'-termination.
   }
@@ -842,10 +894,10 @@ Object* MessageDecoder::decode_map() {
 }
 
 Object* MessageDecoder::decode_byte_array(bool inlined) {
-  word length = read_cardinal();
-  if (length == 0 && overflown()) return mark_malformed();
   ByteArray* result = null;
   if (inlined) {
+    word length = read_cardinal();
+    if (length == 0 && overflown()) return mark_malformed();
     if (length < 0 || length > remaining()) return mark_malformed();
     result = process_->allocate_byte_array(length, false);
     if (result != null) {
@@ -856,7 +908,9 @@ Object* MessageDecoder::decode_byte_array(bool inlined) {
   } else if (decoding_tison()) {
     return mark_malformed();
   } else {
-    uint8* data = read_pointer();
+    uint8* data;
+    word length;
+    if (!read_block(&data, &length)) return mark_malformed();
     result = process_->object_heap()->allocate_external_byte_array(length, data, true, false);
     if (result) register_external(result, length);
   }
@@ -867,11 +921,17 @@ Object* MessageDecoder::decode_byte_array(bool inlined) {
 bool MessageDecoder::decode_external_data(void** data, word* length) {
   if (decoding_tison()) return false;
   int tag = read_uint8();
-  if (tag == TAG_BYTE_ARRAY) {
-    *length = read_cardinal();
-    *data = read_pointer();
+  if (tag == TAG_BYTE_ARRAY || tag == TAG_STRING) {
+    // The data is the message's only block, handed to the caller.
+    if (block_count_ != 1) return false;
+    uint8* block;
+    if (!read_block(&block, length)) return false;
+    *data = block;
     return true;
-  } else if (tag == TAG_BYTE_ARRAY_INLINE) {
+  }
+  // Inline data: the message has no block (it would be left over).
+  if (block_count_ != 0) return false;
+  if (tag == TAG_BYTE_ARRAY_INLINE) {
     // As in decode_byte_array: the inline content is in the message.
     word cardinal = read_cardinal();
     if (cardinal < 0 || cardinal > remaining()) {
@@ -889,10 +949,6 @@ bool MessageDecoder::decode_external_data(void** data, word* length) {
     }
     memcpy(copy, &buffer_[cursor_], encoded_length);
     *data = copy;
-    return true;
-  } else if (tag == TAG_STRING) {
-    *length = read_cardinal();
-    *data = read_pointer();
     return true;
   } else if (tag == TAG_STRING_INLINE) {
     word cardinal = read_cardinal();
@@ -955,17 +1011,6 @@ Object* MessageDecoder::decode_integer(int64 value) {
   if (Smi::is_valid(value)) return Smi::from(static_cast<word>(value));
   LargeInteger* result = process_->object_heap()->allocate_large_integer(value);
   if (result == null) return mark_allocation_failed();
-  return result;
-}
-
-uint8* MessageDecoder::read_pointer() {
-  uint8* result = null;
-  word cursor = cursor_;
-  word next = cursor + sizeof(result);
-  if (next <= size_) {
-    memcpy(&result, &buffer_[cursor], sizeof(result));
-  }
-  cursor_ = next;
   return result;
 }
 
@@ -1054,7 +1099,7 @@ message_err_t ExternalSystemMessageHandler::send_(int pid, int type, void* data,
   word buffer_size = 0;
   { MessageEncoder encoder(null);
     encoder.encode_bytes_external(data, length);
-    buffer_size = encoder.size();
+    buffer_size = encoder.buffer_size();
   }
 
   uint8* buffer = unvoid_cast<uint8*>(malloc(buffer_size));
@@ -1062,9 +1107,14 @@ message_err_t ExternalSystemMessageHandler::send_(int pid, int type, void* data,
     if (free_on_failure) free(data);
     return MESSAGE_OOM;
   }
-  MessageEncoder encoder(buffer);  // Takes over buffer.
+  MessageEncoder encoder(null, buffer, buffer_size, 1);  // Takes over buffer.
   // Takes ownership of the data.
-  encoder.encode_bytes_external(data, length, free_on_failure);
+  if (!encoder.encode_bytes_external(data, length, free_on_failure) || !encoder.finish()) {
+    // Data the format can't hold (a length at the size limit or above; an
+    // exception too long to inline): the destructor frees the buffer, and
+    // the data if free_on_failure. (Both passes encode the same.)
+    return MESSAGE_OOM;
+  }
 
   // Takes over the buffer and neuters the message encoder.
   return send_(pid, type, &encoder, free_on_failure);
@@ -1078,9 +1128,11 @@ message_err_t ExternalSystemMessageHandler::reply_rpc(int pid,
                                                       word length,
                                                       bool free_on_failure) {
   word buffer_size = 0;
+  unsigned externals = 0;
   { MessageEncoder encoder(null);
     encoder.encode_rpc_reply_external(id, is_exception, exception, data, length, free_on_failure);
-    buffer_size = encoder.size();
+    buffer_size = encoder.buffer_size();
+    externals = encoder.externals_count();
   }
 
   uint8* buffer = unvoid_cast<uint8*>(malloc(buffer_size));
@@ -1088,9 +1140,15 @@ message_err_t ExternalSystemMessageHandler::reply_rpc(int pid,
     if (free_on_failure && !is_exception) free(data);
     return MESSAGE_OOM;
   }
-  MessageEncoder encoder(buffer);  // Takes over buffer.
+  MessageEncoder encoder(null, buffer, buffer_size, externals);  // Takes over buffer.
   // Takes ownership of the data.
-  encoder.encode_rpc_reply_external(id, is_exception, exception, data, length, free_on_failure);
+  if (!encoder.encode_rpc_reply_external(id, is_exception, exception, data, length, free_on_failure) ||
+      !encoder.finish()) {
+    // Data the format can't hold (a length at the size limit or above; an
+    // exception too long to inline): the destructor frees the buffer, and
+    // the data if free_on_failure. (Both passes encode the same.)
+    return MESSAGE_OOM;
+  }
 
   int type = SYSTEM_RPC_REPLY;
 

@@ -37,6 +37,7 @@ on the spec and on the soundness obligations, and the cost.
 | 20 | [unchecked-twins](20-unchecked-twins.md) | **Experiment, not decided** (branch experiment/trusted-fast): the unchecked twins of the field accesses (opcodes 104..113) for trusted programs, replacing the unchecked mode flag; untrusted programs keep the checked opcodes and cannot use the twins. |
 | 22 | [format3-branches-frames](22-format3-branches-frames.md) | Format 3, steps 1 and 2: two-byte short forms of the five branches the compiler emits (BRANCH_S .. BRANCH_IF_NOT_NULL_S, BRANCH_BACK_S; the compiler relaxes branches to a fixpoint), and four-word frame records (the handler bci is the try block's return bci). The image keeps the tag TBC2 until the package is complete. |
 | 23 | [format3-try](23-format3-try.md) | Format 3, step 3: TRY is a block call whose frame carries the handler flag; the pending unwinding lives in the finally code's two token slots (four slots: value, two token words, reason); no handler stack, no finally records. The image tag becomes TBC3. |
+| 24 | [program-image](24-program-image.md) | The program image is read in place by one proven reader (`v2/image.rs`) shared by the verifier and the core: no conversion (`from_vm.rs` deleted), the layout and builtin-root checks are Verus (the C++ `image_layout_error` and `builtin_roots_error` deleted), the method-table literal is no literal of the abstract program, and the core's loader contract `prog_rel` is proved from the verdict record. No format change; a new verification epoch. |
 
 ## Verifier versus run time
 

@@ -93,10 +93,12 @@ extern "C" uword toit_v2_run(toit_v2_context* ctx) {
               ctx->policy_counts == policy_counts && ctx->policy_starts == policy_starts &&
               ctx->policy_modules == Primitive::MODULE_COUNT,
               "expose the active policy's verifier table, the one its verdict was computed with");
-  CXXV_ASSERT(ctx->program.bytecodes == bytecodes && ctx->program.bytecodes_length == sizeof(bytecodes) &&
-              ctx->program.methods == records && ctx->program.methods_length == 1 &&
+  // The core reads the program's tables from its image itself (format
+  // note 24): the context names the image and its extent.
+  CXXV_ASSERT(ctx->program.program == reinterpret_cast<const uint8*>(&image) &&
+              ctx->program.program_size == static_cast<uword>(image.size_no_assets()) &&
               ctx->program.globals == reinterpret_cast<uword*>(globals) && ctx->program.globals_length == 2,
-              "hand over bytecodes, method records and mutable process globals with their extents");
+              "hand over the program image and the mutable process globals with their extents");
   auto* heap = child.object_heap();
   auto* space = &heap->two_space_heap_.semi_space_;
   CXXV_ASSERT(ctx->epoch == &heap->v2_epoch_ && *ctx->epoch == initial_epoch &&

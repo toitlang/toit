@@ -24,6 +24,14 @@ set(TOOL_TESTS
   "tests/sandbox/reply-lost-test.toit"
   "tests/sandbox/system-oom-relief-test.toit"
 )
+# Tool tests that need more than the 120 s of the others, with their cap.
+# verify-reject-test: 1500 single-byte mutations of a program, each verified
+# (one CPU, no waiting): 21-26 s alone, 80-83 s next to 48 busy loops on 32
+# cores (load ~70), up to 107 s in the gate (load 40-90 plus ctest -j32),
+# where it timed out twice at 120 s.
+set(SLOW_TOOL_TESTS
+  "tests/sandbox/verify-reject-test.toit|300"
+)
 file(GLOB SANDBOX_TESTS RELATIVE ${TOIT_SDK_SOURCE_DIR} "*-test.toit")
 
 foreach(file ${SANDBOX_TESTS})
@@ -36,7 +44,15 @@ foreach(file ${SANDBOX_TESTS})
       COMMAND $<TARGET_FILE:toit.run> ${file} $<TARGET_FILE:toit.run> $<TARGET_FILE:toit.compile>
       WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
       )
-    set_tests_properties(${file} PROPERTIES TIMEOUT 120 ENVIRONMENT "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
+    set(timeout 120)
+    foreach(entry ${SLOW_TOOL_TESTS})
+      string(REPLACE "|" ";" fields "${entry}")
+      list(GET fields 0 slow_file)
+      if("${slow_file}" STREQUAL "${file}")
+        list(GET fields 1 timeout)
+      endif()
+    endforeach()
+    set_tests_properties(${file} PROPERTIES TIMEOUT ${timeout} ENVIRONMENT "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
   else()
     add_test(
       NAME ${file}
@@ -46,6 +62,19 @@ foreach(file ${SANDBOX_TESTS})
     set_tests_properties(${file} PROPERTIES TIMEOUT 40 ENVIRONMENT "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
   endif()
 endforeach()
+
+# The proved in-place collector (CMake TOIT_SANDBOX_RUST_GC): its tests are
+# in rust-gc/, registered only when it is linked.
+if (TOIT_SANDBOX_RUST_GC_ENABLED)
+  set(file "tests/sandbox/rust-gc/table-oom-test.toit")
+  add_test(
+    NAME ${file}
+    COMMAND $<TARGET_FILE:toit.run> ${file}
+    WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+    )
+  set_tests_properties(${file} PROPERTIES TIMEOUT 40 ENVIRONMENT
+      "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0;TOIT_SANDBOX_GC=rust-inplace;TOIT_SANDBOX_GC_TABLE_FAIL=1")
+endif()
 
 # The sandbox network services (experimental, docs/sandbox-policy.md,
 # "Network access"). The tests are their own project (they use the http
