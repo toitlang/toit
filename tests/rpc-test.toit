@@ -384,11 +384,23 @@ test-request-queue-cancel myself/int -> none:
 test-timeouts myself/int broker/RpcBroker --cancel/bool -> none:
   name ::= 801
   latches := {:}
+  // The handler sets the latch of a request when it starts processing it.
+  arrivals := {:}
+  // Requests that reached a handler, and a latch for when as many
+  // have as there are processing tasks.
+  arrived := 0
+  all-tasks-busy := monitor.Latch
+  // Whether each request must reach its handler before it is canceled.
+  // That is not possible when there are more requests than tasks.
+  each-must-arrive := true
   broker.register-procedure name:: | index |
     try:
       // If a task starts processing this request, we tell the
       // caller to wait for the result.
       latches[index] = monitor.Latch
+      if not arrivals[index].has-value: arrivals[index].set true
+      arrived++
+      if arrived == RpcBroker.MAX-TASKS: all-tasks-busy.set true
       // Block until canceled.
       (monitor.Latch).get
     finally:
@@ -397,14 +409,22 @@ test-timeouts myself/int broker/RpcBroker --cancel/bool -> none:
 
   // Use 'with_timeout' to trigger the timeout.
   timeout-based/Lambda := :: | index |
-    expect.expect-throw DEADLINE-EXCEEDED-ERROR: with-timeout --ms=10:
-      latches[index] = monitor.Latch
-      latches[index].set "Unprocessed: $index"
-      rpc.invoke myself name index
+    while true:
+      arrivals[index] = monitor.Latch
+      expect.expect-throw DEADLINE-EXCEEDED-ERROR: with-timeout --ms=10:
+        latches[index] = monitor.Latch
+        latches[index].set "Unprocessed: $index"
+        rpc.invoke myself name index
+      // The deadline can pass before the request reaches its handler,
+      // for example if the machine is busy. The request is then never
+      // processed. Try again if we need it to be processed.
+      if arrivals[index].has-value: break
+      if not each-must-arrive and all-tasks-busy.has-value: break
 
-  // Use 'sleep' and 'Task.cancel' to trigger the timeout.
+  // Use 'Task.cancel' to trigger the timeout.
   sleep-cancel-based/Lambda ::= :: | index |
     join := monitor.Latch
+    arrivals[index] = monitor.Latch
     subtask := task::
       latches[index] = monitor.Latch
       latches[index].set "Unprocessed: $index"
@@ -413,7 +433,9 @@ test-timeouts myself/int broker/RpcBroker --cancel/bool -> none:
       finally: | is-exception exception |
         expect.expect Task.current.is-canceled
         critical-do: join.set Task.current
-    sleep --ms=10
+    // Wait for the request to be in its handler (or the handlers to be busy).
+    if each-must-arrive: arrivals[index].get
+    else: all-tasks-busy.get
     subtask.cancel
     expect.expect-identical subtask join.get
 
@@ -425,8 +447,9 @@ test-timeouts myself/int broker/RpcBroker --cancel/bool -> none:
     if cancel: sleep-cancel-based.call index
     else: timeout-based.call index
     result := null
-    sleep --ms=10  // Allow the RPC tasks to reach their blocking point.
-    with-timeout --ms=100: result = latches[index].get
+    // The handler reports when it has been canceled. The deadline is
+    // only there to catch a request that is never done.
+    with-timeout --ms=10_000: result = latches[index].get
     latches.remove index
     if result == "Unprocessed: $index":
       unprocessed++
@@ -452,6 +475,12 @@ test-timeouts myself/int broker/RpcBroker --cancel/bool -> none:
   expect.expect-equals 0 unprocessed
   expect.expect-equals RpcBroker.MAX-TASKS canceled
 
+  // There are more requests than processing tasks. Cancel them when the
+  // tasks are busy, so that some requests are canceled before they were
+  // processed.
+  each-must-arrive = false
+  arrived = 0
+  all-tasks-busy = monitor.Latch
   unprocessed = canceled = 0
   RpcBroker.MAX-REQUESTS.repeat: | index |
     task:: test.call index
