@@ -166,6 +166,14 @@ _ZN4toit7Process20remove_first_messageEv                                 #   143
 xTaskCheckForTimeOut                                                     #   138 B  xTaskCheckForTimeOut
 _ZN4toit13SystemMessageC2EiiiPNS_14MessageEncoderE                       #    39 B  toit::SystemMessage::SystemMessage(int,_int,_int,_toit::Mess
 _ZN4toit15ScavengeVisitor17complete_scavengeEv                           #    32 B  toit::ScavengeVisitor::complete_scavenge()
+# The per-message functions of the message format (2026-11-28) that ran
+# from unpinned flash on every RPC call (stall samples of rpc-200,
+# device-regressions, 2026-11-29): the entry of an encoding, the
+# encoder's finishing pass and buffer handover, the decoder's entry.
+_ZN4toit14MessageEncoder6encodeEPNS_6ObjectE                         #    78 B  toit::MessageEncoder::encode(toit::Object*)
+_ZN4toit14MessageEncoder6finishEv                                     #    62 B  toit::MessageEncoder::finish()
+_ZN4toit14MessageEncoder11take_bufferEv                               #    80 B  toit::MessageEncoder::take_buffer()
+_ZN4toit14MessageDecoder6decodeEv                                     #    34 B  toit::MessageDecoder::decode()
 
 # Group A, format 2 only.
 f2:_ZN4toit2OS15get_system_timeEv                                        #    15 B  toit::OS::get_system_time()
