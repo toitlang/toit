@@ -268,15 +268,13 @@ f1:_ZN4toit9Scheduler11policy_kindEi                                     #    44
 f1:_ZN4toitL24primitive_byte_array_newEPNS_7ProcessEPPNS_6ObjectE        #    89 B  toit::primitive_byte_array_new(toit::Process*,_toit::Object*
 f1:_ZN4toitL14primitive_blitEPNS_7ProcessEPPNS_6ObjectE                  #   685 B  toit::primitive_blit(toit::Process*,_toit::Object**)
 f1:_ZN4toitL19primitive_string_atEPNS_7ProcessEPPNS_6ObjectE             #   163 B  toit::primitive_string_at(toit::Process*,_toit::Object**)
-# The loader of the verified core (format note 24, branch loader/proved):
-# toit_v2_run (in IRAM) reads the program's layout from its image at every
-# process entry with the verifier's reader and builds the program's tables
-# from it. Not measured for placement yet; listed so that it does not move
-# with unrelated code.
-f2:*18toit_verified_core6loader*
-f2:*9toit_spec2v25image8x_layout*
-f2:*9toit_spec2v25image6x_list*
-f2:*9toit_spec2v25image12x_ba_content*
+# The loader of the verified core (format note 24: loader::load_accepted,
+# loader::build and the image reader's x_layout, x_list, x_otable,
+# x_ba_content), which toit_v2_run calls at every process entry, is in
+# IRAM on the classic ESP32 (TOIT_VERIFIED_CORE_IRAM_FUNCTIONS). Pinned
+# at the end of group A instead (2.2 KB past its 16 KB), RPC calls were
+# 26-37 % slower than before the loader and the verifier's group B moved
+# by as much (device-regressions, 2026-11-29).
 
 # Group B, format 2: the install-time verifier. (2026-11-26: the two-pass
 # checker's functions are gone; the single-pass checker's, v2::walk, come
