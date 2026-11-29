@@ -1064,6 +1064,15 @@ Interpreter::Result Interpreter::run() {
     if (is_array(argument)) {
       captured_size = Array::cast(argument)->length();
     }
+    // The captured arguments are an array of exactly the method's captured
+    // count, or one value that is not an array. The program can store
+    // anything in the lambda's fields, and a mismatch would make the code
+    // below drop the wrong number of stack slots.
+    if (captured_size != target.captured_count()) {
+      PUSH(Smi::from(program->absolute_bci_from_bcp(bcp)));
+      target = program->program_failure();
+      CALL_METHOD(target, INVOKE_LAMBDA_TAIL_LENGTH);
+    }
     int user_arity = target.arity() - captured_size;
     if (static_cast<int>(bci_offset) < user_arity) {
       PUSH(program->false_object());  // It's not a block.
