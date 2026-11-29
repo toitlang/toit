@@ -94,7 +94,7 @@ heap = [
   "address (uword)o - 1; every reference word in a body is a smi or a member;",
   "the objects are distinct; a string or byte array holds its content inside",
   "the object or at its external address. Strings own a trailing NUL at their",
-  "declared end (checked for images by from_vm.rs). An external byte array owns",
+  "declared end (checked for images by the image reader, toit_spec::v2::image). An external byte array owns",
   "its bytes exactly when tagged RawByteTag (no two blobs share external",
   "bytes). Process::on_program_heap proves membership in the half-open range",
   "in_program_heap from the process program pointer and cached image length.",

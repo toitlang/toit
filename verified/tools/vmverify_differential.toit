@@ -14,8 +14,8 @@
 // directory of this repository.
 
 /**
-Differential test of the trusted conversion from VM memory
-  (verified/vmverify/src/from_vm.rs).
+Differential test of the image reader on VM memory
+  (verified/spec/src/v2/image.rs) against the dump loader.
 
 For every program of the suite (the list of verify_suite.toit: the program
   discovery of run_suite.toit plus verified/spec/tests/toit), compiled in

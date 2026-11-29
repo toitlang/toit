@@ -1662,7 +1662,7 @@ file = "src/canonical.rs"
 item = "*"
 kind = "plain_rust_file"
 count = 1
-justification = "Test support: canonical text of an abstract program for the differential test of from_vm.rs; not on the verification path."
+justification = "Test support: canonical text of an abstract program for the differential test of the image reader against the dump loader; not on the verification path."
 
 [[trusted]]
 crate = "vmverify"
@@ -1814,7 +1814,7 @@ file = "src/ffi.rs"
 item = "input_prim_table"
 kind = "unsafe"
 count = 1
-justification = "Reads the VM's primitive table (counts and arities, valid for their lengths: toit_vmverify_input's contract), as from_vm::convert did."
+justification = "Reads the VM's primitive table (counts and arities, valid for their lengths: toit_vmverify_input's contract)."
 
 [[trusted]]
 crate = "vmverify"
@@ -1822,7 +1822,7 @@ file = "src/ffi.rs"
 item = "run"
 kind = "unsafe"
 count = 1
-justification = "Converts the program from the input struct's tables (from_vm::convert's contract, passed through from toit_vmverify_verify) and runs the verdict."
+justification = "Derives the image slice (image, format note 24) and the primitive table from the input struct (toit_vmverify_verify's contract, passed through) and runs the verdict."
 
 [[trusted]]
 crate = "vmverify"
