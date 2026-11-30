@@ -136,6 +136,7 @@ pub open spec fn local_ok(p: Program2, c: Cert, m: int, off: int, k: Seq<Kind>, 
     &&& if is_terminator(op) { terminator_ok(p, c, m, off, k) } else { post(p, c, m, off, k, trusted) is Some }
     &&& (is_fwd_branch(op) ==> branch_dist(p, m, off) > 0)
     &&& (op == HASH_FIND ==> w1 > 0)
+    &&& (is_loop(op) ==> loop_calls(p, m, off))
 }
 
 pub proof fn lemma_instr_split(p: Program2, c: Cert, m: int, off: int, k: Seq<Kind>, trusted: bool)
@@ -708,6 +709,12 @@ pub fn x_check_local(p: &VProgram, c: &XCert, m: usize, i: MethodInfo, off: usiz
     }
     if op == HASH_FIND {
         if x_u16(p, bci + 1) <= 0 { return Ok((false, 0, 0)); }
+    }
+    // A loop step's target is its block call (`loop_calls`, format note 19).
+    if op == LOOP_REPEAT || op == LOOP_ARRAY {
+        let w = x_u16(p, bci + 1) as usize;
+        if w > off { return Ok((false, 0, 0)); }
+        if exec_base_op(ix(p.bytecodes, bci - w)) != INVOKE_BLOCK { return Ok((false, 0, 0)); }
     }
     Ok((true, op, len))
 }

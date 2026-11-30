@@ -10,7 +10,7 @@
 # numbers are omitted so that the diff of this file shows only claim changes.
 
 ==============================================================================
-Top-level theorems: crate core (8)
+Top-level theorems: crate core (12)
 ==============================================================================
 
 --- theorem_cpu_step  (core/src/cpu.rs)
@@ -41,6 +41,39 @@ pub proof fn theorem_cpu_quiet(p: Program2, c: Cert, trusted: bool, tr: Seq<Stat
     ensures
         instr_steps(p, tr, tr.len() - 1) <= work(p, tr[0]),
         work(p, tr[0]) <= tr[0].frames.len() * (2 * code_len(p) + 1),
+
+--- theorem_loop_calls  (core/src/cpu.rs)
+pub proof fn theorem_loop_calls(p: Program2, c: Cert, trusted: bool, s: State2, o: Outcome2, s2: State2,
+    s3: State2, o2: Outcome2, s4: State2)
+    requires
+        accepts(p, c, trusted), wf(p, c, s),
+        toit_spec::v2::verifier::is_loop(cur_op(p, s)),
+        outcome(p, s, o), continues(o, s2), !forward(s, s2),
+        gc_steps(p, s2, s3), outcome(p, s3, o2), continues(o2, s4),
+    ensures
+        s2.frames == s.frames, at_call(p, s2),
+        pushes(s3, s4) || pops(s, s4),
+
+--- theorem_cpu_step_checked  (core/src/cpu.rs)
+pub proof fn theorem_cpu_step_checked(p: Program2, c: Cert, trusted: bool, s: State2, o: Outcome2, s2: State2)
+    requires accepts(p, c, trusted), wf(p, c, s), outcome(p, s, o), continues(o, s2),
+    ensures checked_point(p, s, s2) || unchecked_point(p, s, s2) || phi(p, s2) < phi(p, s),
+
+--- lemma_quiet2_advances  (core/src/cpu.rs)
+pub proof fn lemma_quiet2_advances(p: Program2, s: State2, s2: State2)
+    requires quiet2(p, s, s2),
+    ensures advances(p, s, s2),
+
+--- theorem_cpu_quiet_checked  (core/src/cpu.rs)
+pub proof fn theorem_cpu_quiet_checked(p: Program2, c: Cert, trusted: bool, tr: Seq<State2>)
+    requires
+        accepts(p, c, trusted),
+        tr.len() >= 1,
+        forall|i: int| 0 <= i < tr.len() ==> #[trigger] wf(p, c, tr[i]),
+        forall|i: int| 0 <= i < tr.len() - 1 ==> #[trigger] quiet2(p, tr[i], tr[i + 1]),
+    ensures
+        instr_steps(p, tr, tr.len() - 1) <= phi(p, tr[0]),
+        phi(p, tr[0]) <= tr[0].frames.len() * (3 * code_len(p) + 2),
 
 --- lemma_collected  (core/src/gcbridge.rs)
 pub proof fn lemma_collected(ap: Program2, cb: Seq<u16>, s: State2, s1: State2, live: Seq<bool>, addr2: Seq<usize>, n0: int)

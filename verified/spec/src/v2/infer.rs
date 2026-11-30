@@ -564,6 +564,10 @@ fn analyze<F: Facts>(p: &VProgram, f: &mut F, m: usize, trusted: bool) -> Result
             let w = u16_at(p, bci + 1).unwrap_or(0);
             let n = byte_at(p, bci + 3).unwrap_or(usize::MAX);
             let Some(t) = off.checked_sub(w) else { return Err((off, "branch before the method".into())) };
+            // `verifier::loop_calls` (format note 19): the target is the block call.
+            if byte_at(p, entry + t) != Some(INVOKE_BLOCK as usize) {
+                return Err((off, "loop step whose target is not an INVOKE_BLOCK".into()));
+            }
             if !(1 <= n && n + 1 < h) {
                 return Err((off, "loop operands outside the frame".into()));
             }

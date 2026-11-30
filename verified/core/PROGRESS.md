@@ -1,5 +1,31 @@
 # Phase 4a progress (verified core, format 2 on x86-64)
 
+## A loop step's target is its block call (branch fix/loop-preemption, 2026-11-30)
+
+Verifier rule `verifier::loop_calls` (in `instr_ok`; `walk::local_ok`
+and `x_check_local` check it; `infer` reports it): the instruction at a
+LOOP_REPEAT/LOOP_ARRAY's target (`off - back`) is an INVOKE_BLOCK. Closes
+the finding of branch proofs/resource-bounds (an accepted loop without a
+call never read the preemption flag). New epoch. The compiler's shape: all
+1,234 loop steps of 617 compiled programs.
+
+`cpu.rs`: `instr_facts` gains `loop_target_call`; new
+`theorem_loop_calls` (a taken loop step lands at an INVOKE_BLOCK, whose
+every transition pushes a frame or pops the loop's frame),
+`theorem_cpu_step_checked` and `theorem_cpu_quiet_checked` (measure `phi`:
+frame weight `2C + 2`, minus `C + 1` at an INVOKE_BLOCK; the loop steps
+are no longer repeat points; bound `frames * (3C + 2)`), `lemma_block_outcome`,
+`lemma_quiet2_advances`. The theorems of the previous entry are kept.
+Device size (riscv32imac, -Os, device_size.sh): verifier checker 17,652 ->
+17,680 B (+28), Rust library 74,750 -> 74,778 B. Verification work: a
+constant per loop step (one byte read and compare; two loop steps per
+image). Proofs: core 1148 -> 1171, core-split 1150 -> 1173 (32-bit 1150 ->
+1173, 1152 -> 1175), spec 1249, 0 errors.
+Mutants (all failed): `loop_target_call` removed from `instr_facts`; the
+INVOKE_BLOCK credit removed from `phi`; `assert(false)` in
+`theorem_loop_calls`; the INVOKE_BLOCK check removed from `x_check_local`
+(the walk's proof fails).
+
 ## Resource bounds: work between repeat points, bounded mailbox (branch proofs/resource-bounds, 2026-11-30)
 
 New module `cpu.rs` (proof only, not an epoch input, like readonly.rs).

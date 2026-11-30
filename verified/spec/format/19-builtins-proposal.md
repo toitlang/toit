@@ -60,8 +60,24 @@ test:  LOOP_REPEAT body S1
 ```
 
 so an iteration is INVOKE_BLOCK + LOOP_REPEAT (2 dispatches instead of
-14; format 1: one intrinsic re-dispatch). Preemption: every iteration
-calls the block, and the call checks the watermark.
+14; format 1: one intrinsic re-dispatch). Preemption: the loop steps do
+not check the watermark; the verifier requires that the target of a
+LOOP_REPEAT or LOOP_ARRAY (the offset `off - back`) is an INVOKE_BLOCK
+(`verifier::loop_calls`, part of `instr_ok`; the single-pass checker
+`walk::x_check_local` checks it; since branch fix/loop-preemption,
+2026-11-30). A taken step goes to that call, which pushes the block's
+frame, where the core checks the watermark, or raises, which unwinds the
+loop's frame; so no iteration of an accepted program skips a preemption
+check (`verified/core/src/cpu.rs`, `theorem_loop_calls`). Before that
+branch this paragraph said "every iteration calls the block, and the call
+checks the watermark", which held for the compiler's output only: a
+hand-made body without the call (for example one that resets the counter)
+was accepted and never returned to the scheduler
+(docs/sandbox-guarantee.md, section 7, item 12). The compiler emits the
+shape above for every loop step (the 1,234 loop steps of 617 compiled
+programs, the tests and the system images, checked on that branch: two
+per image, the library's `int.repeat` and `Array_.do_`, the only users of
+the one emission point in `byte_gen.cc`).
 
 ### LOOP_ARRAY (102, 4 bytes: `back:u16 n:u8`)
 

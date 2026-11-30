@@ -1,0 +1,35 @@
+Red-team round 6 — ATTEMPTS
+===========================
+Target: the loop steps LOOP_REPEAT and LOOP_ARRAY (format note 19). The
+core does not check for preemption at a loop step. Before branch
+fix/loop-preemption the verifier checked only the kinds of a loop step and
+its target; since then it also requires the target to be an INVOKE_BLOCK
+(verifier::loop_calls, walk::x_check_local).
+
+Builds: build/host (64-bit release, verified core), build/asan
+(-fsanitize=address,undefined). Each case: --untrusted on both builds.
+
+Base: repro/loops.toit; `victim [block]` replaced. Frame at the loop step:
+[block param | limit, block, counter, result] (LOOP_REPEAT, slot 1), or
+[... | array, end, block, counter, result] (LOOP_ARRAY, slot 1).
+
+compiled        the base (victim's own `repeat`): runs, prints it 0..2.
+handmade-call   LOAD_SMI_U8 3; LOAD_LOCAL_1 (the block); LOAD_SMI_0;
+                LOAD_NULL; BRANCH to the step; INVOKE_BLOCK 2; LOOP_REPEAT
+                back to the INVOKE_BLOCK: runs, as compiled.
+reset-counter   body POP 2; LOAD_SMI_0; STORE_LOCAL 1 before LOOP_REPEAT:
+                the counter is 0 at every step. Before the rule: accepted,
+                spins forever (the host repro of the finding). Now rejected.
+huge-limit      limit 1073741823 (LOAD_SMI_U32), body POP_1: 2^30 steps
+                without a call. Before: accepted (about 3 s on the host at
+                64 bits, minutes on a device). Now rejected.
+array-reset     the reset with LOOP_ARRAY (array null: the step falls
+                through at run time, the rule is static). Before: accepted.
+                Now rejected.
+static-call     body INVOKE_STATIC sink; POP_1: a call, but not the block
+                call. Rejected (the rule asks for INVOKE_BLOCK at the target;
+                the compiler emits nothing else). Before: accepted.
+skip-call       the target is an unconditional forward BRANCH around an
+                INVOKE_BLOCK. Before: accepted. Now rejected.
+self-target     distance 0. Rejected before (kinds at the merge differ) and
+                now (the target is the step itself).

@@ -1,0 +1,10 @@
+# Line-L loop-step battery Mon Nov 30 14:18:28 CET 2026
+[compiled] x{0/0} untrusted: ran: it 0 it 1 it 2 done
+[handmade-call] x{0/0} untrusted: ran: it 0 it 1 it 2 done
+[reset-counter] x{0/0} untrusted: reject: untrusted program rejected: LOOP_REPEAT 5 0 1: loop step whose target is not an INVOKE_BLOCK
+[huge-limit] x{0/0} untrusted: reject: untrusted program rejected: LOOP_REPEAT 1 0 1: loop step whose target is not an INVOKE_BLOCK
+[array-reset] x{0/0} untrusted: reject: untrusted program rejected: LOOP_ARRAY 5 0 1: loop step whose target is not an INVOKE_BLOCK
+[static-call] x{0/0} untrusted: reject: untrusted program rejected: LOOP_REPEAT 4 0 1: loop step whose target is not an INVOKE_BLOCK
+[skip-call] x{0/0} untrusted: reject: untrusted program rejected: LOOP_REPEAT 6 0 1: loop step whose target is not an INVOKE_BLOCK
+[self-target] x{0/0} untrusted: reject: untrusted program rejected: LOOP_REPEAT 0 0 1: loop step whose target is not an INVOKE_BLOCK
+# done Mon Nov 30 14:18:33 CET 2026

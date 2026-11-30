@@ -4,6 +4,27 @@ One entry per change of `src/v2/spec.rs`, `src/v2/prim.rs`, `src/v2/types.rs`
 or the verifier's rules (`src/v2/verifier.rs`) that an implementation of
 the spec (the verified core, the VM's loader) must follow. Newest first.
 
+## 2026-11-30: a loop step's target is its block call (branch fix/loop-preemption)
+
+What (note 19): `instr_ok` requires, for LOOP_REPEAT and LOOP_ARRAY, that
+the instruction at the step's target (`off - back`) is an INVOKE_BLOCK
+(`verifier::loop_calls`); the single-pass checker checks it
+(`walk::local_ok`, `x_check_local`), the inference reports it ("loop step
+whose target is not an INVOKE_BLOCK"). The semantics (`spec.rs`) is
+unchanged.
+
+Why: the loop steps do not check for preemption. An accepted loop whose
+body does not call (for example one that resets its counter) never
+returned to the scheduler, and the run-time limit's kill never took effect
+(docs/sandbox-guarantee.md, section 7, item 12). With the rule, every taken
+loop step goes to a block call, which pushes a frame, where the core
+checks, or raises (`verified/core/src/cpu.rs`, `theorem_loop_calls`).
+
+Implementations: none to change (the core needs nothing; the compiler
+already emits this shape: 1,234 loop steps in 617 compiled programs, two
+per image, from one emission point). New
+verification epoch. Regression battery review/red-team/round6.
+
 ## 2026-11-26: resource failures at TRY run the finally code (format 3, step 3)
 
 What (note 23, "Resource failures at TRY"): `prim::resource_throw` at a

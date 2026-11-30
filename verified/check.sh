@@ -86,7 +86,7 @@ TEST_SECTIONS=(ieee audit-test no-python-self-test ctest-accept-self-test epoch-
                sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
                redteam4-A redteam4-A-cert redteam4-B redteam4-C redteam4-D redteam4-E redteam4-F
-               redteam5-T)
+               redteam5-T redteam6-L)
 selected_sections() {
   printf '%s\n' "${BASE_SECTIONS[@]}"
   if [ "$RUN_TESTS" = 1 ]; then
@@ -889,6 +889,30 @@ sec_redteam5_T() {
   else
     tail -20 "$log"
     fail "red-team round-5 battery T"
+  fi
+}
+
+# Red-team round 6 (review/red-team/round6): the loop steps LOOP_REPEAT and
+# LOOP_ARRAY (L: loops whose body does not call, which the verifier rejects
+# since branch fix/loop-preemption, and the compiled and hand-made shape
+# with the block call, which runs), untrusted, on the normal and the ASan
+# build. Skipped without build/asan.
+sec_redteam6_L() {
+  section "Red-team round-6 battery L (review/red-team/round6/battery-L.sh)"
+  local rt6="$REPO/review/red-team/round6"
+  local normal="$BUILD_DIR/sdk/lib/toit/bin/toit.run"
+  local asan="$REPO/build/asan/sdk/lib/toit/bin/toit.run"
+  local log="$LOGS/battery-rt6-L.log"
+  if [ ! -x "$rt6/battery-L.sh" ] || [ ! -x "$normal" ]; then
+    skip "no round-6 battery or no toit.run in $BUILD_DIR"
+    return
+  fi
+  [ -x "$asan" ] || { skip "line L: no ASan build at $asan"; return; }
+  if HOSTRUN="$normal" ASANRUN="$asan" WORK="$LOGS/rt6-L" "$rt6/battery-L.sh" > "$log" 2>&1; then
+    echo "round6-L: $(tail -1 "$log")"
+  else
+    tail -20 "$log"
+    fail "red-team round-6 battery L"
   fi
 }
 

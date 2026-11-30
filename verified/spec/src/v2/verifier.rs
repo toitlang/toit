@@ -475,6 +475,18 @@ pub open spec fn is_loop(op: u8) -> bool {
     op == LOOP_REPEAT || op == LOOP_ARRAY
 }
 
+/// A loop step calls on every iteration (format note 19): the instruction its
+/// taken branch goes to, `off - w1` (`w1` the operand distance), is an
+/// INVOKE_BLOCK. That call pushes a frame or raises (which unwinds the loop's
+/// frame): no taken loop step is followed by another one of the same frame
+/// without a frame push in between, and a frame push is where the machine
+/// checks for preemption. The compiler's loops have this shape
+/// (`src/compiler/byte_gen.cc`: the step branches back to the block call).
+pub open spec fn loop_calls(p: Program2, m: int, off: int) -> bool {
+    let t = off - w1_of(p, m, off);
+    0 <= t && op_of(p, m, t) == INVOKE_BLOCK
+}
+
 /// A loop step's operands: the counter `c` (overwritten), the block `b`
 /// (copied) and the slots `x`, `y` it reads, counted from the top before
 /// the pop of the top slot; the counter and the read slots hold values.
@@ -793,6 +805,7 @@ pub open spec fn instr_ok(p: Program2, c: Cert, m: int, off: int, k: Seq<Kind>, 
             let (lc, lb, lx, ly) = loop_operands(p, m, off);
             map_at(c, m, off - w1) == Some(loop_kinds(k, lc, lb))
         } else { true }
+    &&& (is_loop(op) ==> loop_calls(p, m, off))
     &&& if op == HASH_FIND { w1 > 0 && map_at(c, m, off + w1) == Some(k.push(Kind::Val)) } else { true }
 }
 

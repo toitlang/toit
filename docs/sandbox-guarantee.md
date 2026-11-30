@@ -47,6 +47,9 @@ added clauses 8 (CPU: work between repeat points) and 9 (bounded
 mailbox), their statements (1.2), and updated 1.3, 3, roadmap item 14 and
 section 7 (items 12 and 13: an accepted program can loop on LOOP_REPEAT
 without reading the preemption flag; an unchecked counter increment).
+Branch fix/loop-preemption (2026-11-30) closed item 12 (a verifier rule,
+new epoch) and updated clause 8, its statements (1.2), 1.3, 3 and roadmap
+item 14a.
 Where a number comes from a document
 rather than from code, the document is named.
 
@@ -142,13 +145,19 @@ size (32 or 64 bits):
    the length of the bytecodes, `frames` the frame count at the start of
    the stretch). Which repeat points read the preemption flag is not part
    of the theorem: calls, tail calls and BRANCH_BACK do (by inspection of
-   the handlers, listed in 1.2); **LOOP_REPEAT and LOOP_ARRAY do not, and
-   an accepted program can loop on them forever without reading it**
-   (a finding of this branch, section 7, item 12; reproduced on the host:
-   the run-time kill never takes effect). The bound on the time from a
-   preemption request to the core's return therefore holds only for
-   programs whose loop steps call (the compiled code's shape), not for
-   every accepted program.
+   the handlers, listed in 1.2); LOOP_REPEAT and LOOP_ARRAY do not, and
+   until branch fix/loop-preemption an accepted program could loop on
+   them forever without reading it (section 7, item 12). Since that
+   branch (2026-11-30) the verifier requires a loop step's target to be
+   an INVOKE_BLOCK (`verifier::loop_calls`), and the loop steps are no
+   longer repeat points of their own (`theorem_loop_calls`,
+   `theorem_cpu_step_checked`, `theorem_cpu_quiet_checked`): every taken
+   loop step is followed by the block call, which pushes a frame or pops
+   the loop's frame, and along any stretch of a run without a *checked
+   point* (a frame push, a tail call, a BRANCH_BACK keeping the frames:
+   the points that read the flag) or an *unchecked point* (an UNWIND
+   keeping the frames, `core.task_transfer`) at most `frames * (3C + 2)`
+   instructions execute.
 9. **Messages: bounded mailbox** (since 2026-11-30, branch
    proofs/resource-bounds; ESBMC jobs `mailbox-quota-*`, both word
    sizes, by induction over the operations). In every reachable state of
@@ -423,16 +432,39 @@ proof can observe a read of it):
   opcodes: `step::step_r` (opcodes 85 to 88, 118) and the checked loop.
 * LOOP_REPEAT and LOOP_ARRAY (`rloops.rs`, `machine::c_loop_*`) do not
   read it. The compiler's loops call the block on every iteration
-  (`src/compiler/byte_gen.cc`: the step branches back to an INVOKE_BLOCK,
-  format note 19, which says so), but the verifier does not require it:
-  a program whose loop body is `POP 2; LOAD_SMI_0; STORE_LOCAL 1`
-  (resetting the counter) before `LOOP_REPEAT` is accepted and never
-  reads the flag; with a large limit and no reset it runs `2^30` (32-bit)
-  or `2^62` iterations. Repro: `/home/flo/work/opentoit-sandbox-artifacts/
-  resource-bounds/loop-repro/` (the `run-time-ms` 20 sandbox test with
-  the patched `victim`: a BRANCH_BACK loop is killed at once with
-  EXIT-CPU-BUDGET, the LOOP_REPEAT loop runs until `timeout` after 30 s
-  at 100% CPU; the kill takes effect only when the core returns).
+  (`src/compiler/byte_gen.cc`: the step branches back to an INVOKE_BLOCK).
+  Until branch fix/loop-preemption the verifier did not require it: a
+  program whose loop body is `POP 2; LOAD_SMI_0; STORE_LOCAL 1`
+  (resetting the counter) before `LOOP_REPEAT` was accepted and never
+  read the flag (repro: `/home/flo/work/opentoit-sandbox-artifacts/
+  resource-bounds/loop-repro/`: a BRANCH_BACK loop is killed at once with
+  EXIT-CPU-BUDGET, the LOOP_REPEAT loop ran until `timeout` after 30 s
+  at 100% CPU). Since then (2026-11-30) `instr_ok` requires the
+  instruction at the step's target to be an INVOKE_BLOCK
+  (`verifier::loop_calls`; the exact rule: for a LOOP_REPEAT or
+  LOOP_ARRAY at offset `off` of method `m` with distance operand `back`,
+  `off - back >= 0` and `op_of(p, m, off - back) == INVOKE_BLOCK`).
+  Nothing can run between the taken step and that call (the target is the
+  call itself). `theorem_loop_calls` (`cpu.rs`): for an accepted program
+  and a well-formed state at a loop step, a transition that does not move
+  forward keeps the frames and lands at an INVOKE_BLOCK (`at_call`), and
+  every transition from there, after any collections, pushes a frame or
+  pops the loop's frame (`lemma_block_outcome`: the block call, or a
+  raise: too few arguments, a broken block, stack overflow, out of
+  memory). `theorem_cpu_step_checked`: every transition of a well-formed
+  state of an accepted program is a checked point, an unchecked point, or
+  strictly decreases `phi` (per frame `(2C + 2) + (C - position)`, minus
+  `C + 1` at an INVOKE_BLOCK); `theorem_cpu_quiet_checked`: along steps
+  without either point (loop steps included) at most `phi(tr[0]) <=
+  frames * (3C + 2)` instructions execute. The compiled shape: the 1,234
+  loop steps of 617 programs compiled in format 2 (every test and sandbox
+  test that compiles, the host system images, tools) all target an
+  INVOKE_BLOCK (`opentoit-sandbox-artifacts/resource-bounds/loop-scan.txt`;
+  two per image: the compiler emits a loop step only in the library's
+  `int.repeat` and `Array_.do_`, from one place, `byte_gen.cc`).
+  Regression battery `review/red-team/round6` (section `redteam6-L`), and
+  `tests/sandbox/quota-run-time-repeat-test.toit`, `-do-test.toit` (nested
+  compiled loops are killed at a 20 ms run-time limit).
 * UNWIND reads no flag. It moves its frame backward only when it resumes
   a non-local branch to its own frame; such a token is made only when a
   try block's frame is popped (`enter_finally`), and the target height is
@@ -459,10 +491,11 @@ proof can observe a read of it):
   that the scheduler sets the watermark the core reads
   (`Preemption::from_raw(c.watermark)` in `ffi.rs`), that a store to it
   becomes visible to the core's relaxed loads, and that the C++ does not
-  clear it while the core runs. Under these hypotheses and for programs
-  whose LOOP steps call, a preemption request is answered within
-  `frames * (2C + 1)` bytecode steps (plus the UNWINDs and the one task
-  transfer argued above), each step at most one primitive call.
+  clear it while the core runs. Under these hypotheses, for every accepted
+  program (since branch fix/loop-preemption), a preemption request is
+  answered within `frames * (3C + 2)` bytecode steps (plus the UNWINDs and
+  the one task transfer argued above), each step at most one primitive
+  call.
 
 **Mailbox jobs** (`verified/cxx/harness/mailbox_quota_step.cc`,
 `mailbox_quota_run.cc`, `mailbox_quota.h`; run.sh jobs
@@ -591,8 +624,9 @@ What is enforced by code but **not** part of the theorem:
   mailbox counters and quotas (clause 9: an inductive invariant of the
   C++ mailbox, model-checked, with its hypotheses), and the work between
   repeat points (clause 8: a spec-level theorem; the run-time limit is
-  not a theorem, and LOOP_REPEAT/LOOP_ARRAY let an accepted program run
-  without reading the preemption flag, section 7 item 12). The heap
+  not a theorem; LOOP_REPEAT/LOOP_ARRAY let an accepted program run
+  without reading the preemption flag until branch fix/loop-preemption
+  made the verifier require their block call, section 7 item 12). The heap
   quota is not proved (section 5, item 14). The spec's only bound is
   `small` (sizes below 2^30), which the core meets by stopping with out
   of memory.
@@ -936,7 +970,8 @@ section at this commit.
   after its run-time limit. The run loop is not proved to terminate
   (preemption is the C++ scheduler's; clause 8 bounds the instructions
   between repeat points, not the time to a return, and an accepted
-  program can spin on LOOP_REPEAT without one: section 7, item 12). Denial of service of the system,
+  program could spin on LOOP_REPEAT without one until branch
+  fix/loop-preemption: section 7, item 12). Denial of service of the system,
   of other containers or of services is mitigated by quotas and the heap
   floor, not proved; known gaps are listed in docs/sandbox-policy.md
   (console flood, mailbox quota scope, native allocations not charged,
@@ -1062,7 +1097,7 @@ the effort. Sizes: small (hours to a day), days, weeks.
 | 11 | The collector and allocator in Rust and Verus, delivering `gc_steps` and establishing `heap_model_ok` | removes `gc_equiv_trans`, `stack_copy_equiv`, `gc_owns`, the heap and stack bridges, the GC part of `resumed`, the derivation points after collections | weeks to months | the pilot (`gcbridge`) | redesign; **in progress**: the proved collector crate `verified/gc` (Verus, both widths; `verified/gc/check.sh`) is in the tree behind the opt-in TOIT_SANDBOX_RUST_GC (default off), resting on the assumptions `sandbox_gc_roots` and `sandbox_gc_verdicts` and the derivation point `entry::derive` |
 | 12 | ~~IPC: prove the 7 decoder assumptions and `two_pass_room`, or a message format that a single-pass encoder and a self-bounding decoder handle~~ **Done 2026-11-28** (branch ipc/prove-assumptions): a message format with a header (the encoding's length, the number of blocks) and a table of the out-of-line blocks; the writers check their room, the decoder checks every read against the length and every block against the table, deallocate frees the table; 7 assumptions removed (`gc_owns` stays: GC-class, item 11) | removes 7 of the 11 assumptions | weeks | none | new message format, proof |
 | 13 | The 4 no-verdict LP64 jobs (5 before branch loader/proved retired `image_layout_error`) and the ILP32 slow tier in a regular run | removes "for 32-bit words only" from the host statement | days (restructure fixtures) | none | proof engineering |
-| 14 | Resource bounds as theorems (heap quota, mailbox, run time). **Partly done 2026-11-30** (branch proofs/resource-bounds): (a) CPU, clause 8: the spec-level theorem `theorem_cpu_step`/`theorem_cpu_quiet` (work between repeat points); open: **14a** close the LOOP hole (section 7, item 12), either a verifier rule "the target of a LOOP_REPEAT/LOOP_ARRAY is an INVOKE_BLOCK" (compiled code already has this shape; a spec and checker change, new epoch, no core change; then the loop step's successor is a call, which reads the flag) or a watermark check on the taken branch of the core's loop steps (a run-loop change: IRAM and the code-generation gates); **14b** the UNWIND amortization as a theorem (token count over the verifier's kinds, about a week); **14c** export the run-level statement: `step_post`/`steps_post` allow a `Next` that does not advance and slow paths that are `reaches`, so a count of `run_loop` iterations needs a ghost step relation in their contracts (ghost only, no code change, about a week), and a contract for the preemption word (a new trusted item: the owner's decision) to state "returns within N steps of a request" rather than "N steps between repeat points". (b) Mailbox, clause 9: the inductive invariant of the C++ mailbox (ESBMC, both widths) under H1 to H3; open: per-sender scope (policy decision), H2 by proving the encoder's error reply (the delegating-constructor work-around of process_send). (c) Heap: not started; the plan is in `opentoit-sandbox-artifacts/resource-bounds/README.md` ("Heap plan"): the wanted theorem is "a sandboxed process' heap (object pages plus external memory charged to it) never exceeds `max_heap_bytes`, and no allocation of any process takes the system below the sandbox floor"; it needs the allocator's contract to state its accounting (`ObjectHeap::reserved_heap_bytes`, `limit_`, `max_heap_size_`) as an invariant over its entry points (allocation, external allocation and free, GC page reservation `PageSource::reserve` counted against the quota, page release), the collector proof's to-space reservation bound (`2 * nf + 1` pages, proved) charged before it writes, and the floor check on every page the C++ allocates for a sandbox; ESBMC-style inductive jobs for the C++ accounting (1 to 2 weeks), the Rust collector's reservation against the quota in Verus (1 week, after item 11 lands as the default), the floor as a VM-wide invariant (1 to 2 weeks: every allocation site, external memory included) | moves quotas from "enforced and tested" to "proved" | weeks | 11 for the heap | proof; 14a a verifier or run-loop change |
+| 14 | Resource bounds as theorems (heap quota, mailbox, run time). **Partly done 2026-11-30** (branch proofs/resource-bounds): (a) CPU, clause 8: the spec-level theorem `theorem_cpu_step`/`theorem_cpu_quiet` (work between repeat points); ~~**14a** close the LOOP hole (section 7, item 12)~~ **done 2026-11-30** (branch fix/loop-preemption: the verifier rule `loop_calls`, a loop step's target is an INVOKE_BLOCK; new epoch 108fb4ca; no core change; +28 B of device verifier code, riscv32imac -Os; `theorem_loop_calls`, `theorem_cpu_step_checked`, `theorem_cpu_quiet_checked`); open: **14b** the UNWIND amortization as a theorem (token count over the verifier's kinds, about a week); **14c** export the run-level statement: `step_post`/`steps_post` allow a `Next` that does not advance and slow paths that are `reaches`, so a count of `run_loop` iterations needs a ghost step relation in their contracts (ghost only, no code change, about a week), and a contract for the preemption word (a new trusted item: the owner's decision) to state "returns within N steps of a request" rather than "N steps between repeat points". (b) Mailbox, clause 9: the inductive invariant of the C++ mailbox (ESBMC, both widths) under H1 to H3; open: per-sender scope (policy decision), H2 by proving the encoder's error reply (the delegating-constructor work-around of process_send). (c) Heap: not started; the plan is in `opentoit-sandbox-artifacts/resource-bounds/README.md` ("Heap plan"): the wanted theorem is "a sandboxed process' heap (object pages plus external memory charged to it) never exceeds `max_heap_bytes`, and no allocation of any process takes the system below the sandbox floor"; it needs the allocator's contract to state its accounting (`ObjectHeap::reserved_heap_bytes`, `limit_`, `max_heap_size_`) as an invariant over its entry points (allocation, external allocation and free, GC page reservation `PageSource::reserve` counted against the quota, page release), the collector proof's to-space reservation bound (`2 * nf + 1` pages, proved) charged before it writes, and the floor check on every page the C++ allocates for a sandbox; ESBMC-style inductive jobs for the C++ accounting (1 to 2 weeks), the Rust collector's reservation against the quota in Verus (1 week, after item 11 lands as the default), the floor as a VM-wide invariant (1 to 2 weeks: every allocation site, external memory included) | moves quotas from "enforced and tested" to "proved" | weeks | 11 for the heap | proof; 14a a verifier or run-loop change |
 
 ## 6. Decisions for the owner
 
@@ -1156,8 +1191,10 @@ Between prose and theorems:
    before LOOP_REPEAT is accepted, never returns to the scheduler, and the
    run-time limit's kill never takes effect (host repro in
    `opentoit-sandbox-artifacts/resource-bounds/loop-repro/`). Not fixed
-   here (the fix changes either the verifier or the hottest code, section
-   5, item 14). Not changed.
+   on that branch. Fixed on branch fix/loop-preemption (2026-11-30): the
+   verifier requires the target to be an INVOKE_BLOCK (`verifier::loop_calls`),
+   note 19 says so, `theorem_loop_calls` proves the consequence, and the
+   round-6 battery checks the rejection.
 13. (Branch proofs/resource-bounds.) `Process::queue_reply_notice_locked`
    adds an error reply without checking that `mailbox_count_ + 1` and
    `mailbox_bytes_ + size` are representable; with a count quota of 0

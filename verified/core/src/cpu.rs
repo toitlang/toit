@@ -320,6 +320,21 @@ pub open spec fn instr_facts(p: Program2, s: State2) -> bool {
     &&& !is_twin(cur_op(p, s))
     &&& p.bytecodes.len() < 0x1000_0000
     &&& (cur_op(p, s) == HASH_FIND ==> toit_spec::spec_common::u16_at(p1(p), s.bci + 1) > 0)
+    &&& (toit_spec::v2::verifier::is_loop(cur_op(p, s)) ==> loop_target_call(p, s))
+}
+
+/// The target of the loop step at the bci: the distance is its first operand.
+pub open spec fn loop_target(p: Program2, s: State2) -> int {
+    s.bci - toit_spec::spec_common::u16_at(p1(p), s.bci + 1)
+}
+
+/// The loop step's target lies in its method and is an INVOKE_BLOCK
+/// (`verifier::loop_calls`, checked by the verifier since branch
+/// fix/loop-preemption).
+pub open spec fn loop_target_call(p: Program2, s: State2) -> bool {
+    let t = loop_target(p, s);
+    &&& sp::info(p, sp::top(s).method as int).entry <= t
+    &&& base_op(p.bytecodes[t]) == INVOKE_BLOCK
 }
 
 /// A well-formed state of an accepted program has the instruction facts.
@@ -740,6 +755,406 @@ pub proof fn theorem_cpu_quiet(p: Program2, c: Cert, trusted: bool, tr: Seq<Stat
     lemma_work_bound(p, tr.last());
     if tr.len() > 1 {
         lemma_quiet_chain(p, c, trusted, tr, tr.len() - 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The loop steps call (branch fix/loop-preemption): with the verifier's rule
+// `verifier::loop_calls` (a loop step's target is an INVOKE_BLOCK), a taken
+// loop step is no longer a repeat point of its own: the step right after it
+// is the block call, which pushes a frame (where the machine checks for
+// preemption) or raises, which pops the loop's frame. The measure `phi`
+// gives a frame more weight (2C + 2) and credits a state at an INVOKE_BLOCK
+// with C + 1, so that the taken loop step decreases it too.
+
+/// The repeat points at which the core reads the preemption word (by
+/// inspection of its handlers, docs/sandbox-guarantee.md 1.2): a frame
+/// push, a tail call, a BRANCH_BACK opcode keeping the frames.
+pub open spec fn checked_point(p: Program2, s: State2, s2: State2) -> bool {
+    ||| pushes(s, s2)
+    ||| (tail_op(cur_op(p, s)) && s2.frames.len() == s.frames.len()
+            && same_upto(s2.frames, s.frames, s.frames.len() - 1))
+    ||| (branch_back_op(cur_op(p, s)) && s2.frames.len() == s.frames.len()
+            && same_upto(s2.frames, s.frames, s.frames.len() as int))
+}
+
+/// The BRANCH_BACK opcodes.
+pub open spec fn branch_back_op(op: u8) -> bool {
+    (BRANCH_BACK <= op && op <= BRANCH_BACK_IF_NOT_NULL) || op == BRANCH_BACK_S
+}
+
+/// The repeat points at which the core reads no preemption word: an UNWIND
+/// keeping the frames (a pending branch to its own frame), and the task
+/// transfer.
+pub open spec fn unchecked_point(p: Program2, s: State2, s2: State2) -> bool {
+    ||| (cur_op(p, s) == UNWIND && s2.frames.len() == s.frames.len()
+            && same_upto(s2.frames, s.frames, s.frames.len() as int))
+    ||| transfer(p, s)
+}
+
+/// A frame's weight with the given base `w`.
+pub open spec fn fwork_w(p: Program2, s: State2, fi: int, w: int) -> int {
+    w + (code_len(p) - wpos(p, s, fi))
+}
+
+pub open spec fn work_w_upto(p: Program2, s: State2, n: int, w: int) -> int
+    decreases n,
+{
+    if n <= 0 { 0 } else { work_w_upto(p, s, n - 1, w) + fwork_w(p, s, n - 1, w) }
+}
+
+/// The frame weight of `phi`: more than two moves inside a method.
+pub open spec fn weight2(p: Program2) -> int {
+    2 * code_len(p) + 2
+}
+
+pub open spec fn work2(p: Program2, s: State2) -> int {
+    work_w_upto(p, s, s.frames.len() as int, weight2(p))
+}
+
+/// The state is at an INVOKE_BLOCK.
+pub open spec fn at_call(p: Program2, s: State2) -> bool {
+    &&& s.frames.len() > 0
+    &&& (s.bci as int) < code_len(p)
+    &&& cur_op(p, s) == INVOKE_BLOCK
+}
+
+/// The measure of the loop-aware theorems.
+pub open spec fn phi(p: Program2, s: State2) -> int {
+    work2(p, s) - if at_call(p, s) { code_len(p) + 1 } else { 0 }
+}
+
+proof fn lemma_w_range(p: Program2, s: State2, n: int, w: int)
+    requires n >= 0, w >= 0,
+    ensures n * w <= work_w_upto(p, s, n, w) <= n * (w + code_len(p)),
+    decreases n,
+{
+    if n > 0 {
+        lemma_w_range(p, s, n - 1, w);
+        assert(n * w == (n - 1) * w + w) by (nonlinear_arith);
+        assert(n * (w + code_len(p)) == (n - 1) * (w + code_len(p)) + (w + code_len(p))) by (nonlinear_arith);
+    }
+}
+
+proof fn lemma_w_eq(p: Program2, s: State2, s2: State2, n: int, w: int)
+    requires forall|fi: int| 0 <= fi < n ==> #[trigger] wpos(p, s, fi) == wpos(p, s2, fi),
+    ensures work_w_upto(p, s, n, w) == work_w_upto(p, s2, n, w),
+    decreases n,
+{
+    if n > 0 {
+        lemma_w_eq(p, s, s2, n - 1, w);
+        assert(wpos(p, s, n - 1) == wpos(p, s2, n - 1));
+    }
+}
+
+proof fn lemma_w_mono(p: Program2, s: State2, a: int, b: int, w: int)
+    requires 0 <= a <= b, w >= 0,
+    ensures work_w_upto(p, s, a, w) <= work_w_upto(p, s, b, w),
+    decreases b - a,
+{
+    if a < b {
+        lemma_w_mono(p, s, a, b - 1, w);
+    }
+}
+
+/// The bound: `0 <= phi(s) <= frames * (3C + 2)`.
+pub proof fn lemma_phi_bound(p: Program2, s: State2)
+    ensures 0 <= phi(p, s) <= s.frames.len() * (3 * code_len(p) + 2),
+{
+    lemma_w_range(p, s, s.frames.len() as int, weight2(p));
+    if s.frames.len() > 0 {
+        assert(s.frames.len() * weight2(p) >= weight2(p)) by (nonlinear_arith)
+            requires s.frames.len() >= 1, weight2(p) >= 0;
+    }
+}
+
+/// The top frame forward: `work2` decreases.
+proof fn lemma_forward_w(p: Program2, s: State2, s2: State2)
+    requires forward(s, s2), s.frames.len() > 0, (s.bci as int) < code_len(p),
+    ensures work2(p, s2) < work2(p, s),
+{
+    let n = s.frames.len() as int;
+    assert forall|fi: int| 0 <= fi < n - 1 implies #[trigger] wpos(p, s, fi) == wpos(p, s2, fi) by {
+        assert(s2.frames[fi + 1] == s.frames[fi + 1]);
+    }
+    lemma_w_eq(p, s, s2, n - 1, weight2(p));
+    assert(wpos(p, s, n - 1) == s.bci as int);
+}
+
+/// The same frames, the top frame anywhere: `work2` grows by at most C.
+proof fn lemma_moved_w(p: Program2, s: State2, s2: State2)
+    requires s2.frames.len() == s.frames.len(), same_upto(s2.frames, s.frames, s.frames.len() as int),
+        s.frames.len() > 0,
+    ensures work2(p, s2) <= work2(p, s) + code_len(p),
+{
+    let n = s.frames.len() as int;
+    assert forall|fi: int| 0 <= fi < n - 1 implies #[trigger] wpos(p, s, fi) == wpos(p, s2, fi) by {
+        assert(s2.frames[fi + 1] == s.frames[fi + 1]);
+    }
+    lemma_w_eq(p, s, s2, n - 1, weight2(p));
+}
+
+/// Frames popped: `work2` decreases by at least C + 2.
+proof fn lemma_pops_w(p: Program2, s: State2, s2: State2)
+    requires pops(s, s2),
+    ensures work2(p, s2) + code_len(p) + 2 <= work2(p, s),
+{
+    let n = s.frames.len() as int;
+    let m = s2.frames.len() as int;
+    let w = weight2(p);
+    lemma_w_range(p, s, n, w);
+    if m == 0 {
+        assert(n * w >= w) by (nonlinear_arith) requires n >= 1, w >= 0;
+    } else {
+        assert forall|fi: int| 0 <= fi < m - 1 implies #[trigger] wpos(p, s, fi) == wpos(p, s2, fi) by {
+            assert(s2.frames[fi + 1] == s.frames[fi + 1]);
+        }
+        lemma_w_eq(p, s, s2, m - 1, w);
+        lemma_w_mono(p, s, m + 1, n, w);
+        assert(work_w_upto(p, s2, m, w) == work_w_upto(p, s2, m - 1, w) + fwork_w(p, s2, m - 1, w));
+        assert(work_w_upto(p, s, m + 1, w) == work_w_upto(p, s, m, w) + fwork_w(p, s, m, w));
+        assert(work_w_upto(p, s, m, w) == work_w_upto(p, s, m - 1, w) + fwork_w(p, s, m - 1, w));
+    }
+}
+
+/// Collections keep `phi`.
+pub proof fn lemma_gc_phi(p: Program2, s: State2, s2: State2)
+    requires gc_steps(p, s, s2),
+    ensures phi(p, s2) == phi(p, s), s2.frames == s.frames, s2.bci == s.bci,
+{
+    lemma_gc_steps_shape(p, s, s2);
+    lemma_w_eq(p, s, s2, s.frames.len() as int, weight2(p));
+}
+
+/// The step of a loop step: the same frames, and the bci after the step
+/// (not taken) or its target (taken). No raise, no primitive, no halt.
+#[verifier::spinoff_prover]
+#[verifier::rlimit(200)]
+proof fn lemma_loop_step(p: Program2, s: State2)
+    requires instr_facts(p, s), toit_spec::v2::verifier::is_loop(cur_op(p, s)),
+    ensures
+        sp::step(p, s) is Next ==> {
+            let s2 = sp::step(p, s)->Next_0;
+            &&& s2.frames == s.frames
+            &&& (s2.bci > s.bci || s2.bci as int == loop_target(p, s))
+        },
+        !(sp::step(p, s) is Raise), !(sp::step(p, s) is Primitive), !(sp::step(p, s) is Halt),
+{
+    reveal(sp::step);
+}
+
+/// Every transition of a loop step: the same frames, forward or to the
+/// target.
+proof fn lemma_loop_outcome(p: Program2, s: State2, o: Outcome2, s2: State2)
+    requires instr_facts(p, s), toit_spec::v2::verifier::is_loop(cur_op(p, s)), outcome(p, s, o), continues(o, s2),
+    ensures s2.frames == s.frames, s2.bci > s.bci || s2.bci as int == loop_target(p, s),
+{
+    lemma_loop_step(p, s);
+    if exists|o1: Outcome2| #[trigger] resource_throw(p, s, o1) && completes(p, o1, o) {
+        let o1 = choose|o1: Outcome2| #[trigger] resource_throw(p, s, o1) && completes(p, o1, o);
+        assert(!toit_spec::v2::prim::grows_stack(p.bytecodes[s.bci as int]));
+        assert(false);
+    }
+}
+
+/// The step of an INVOKE_BLOCK: a frame pushed, or a raise in its frames.
+#[verifier::spinoff_prover]
+#[verifier::rlimit(200)]
+proof fn lemma_block_step(p: Program2, s: State2)
+    requires s.frames.len() > 0, (s.bci as int) < code_len(p), cur_op(p, s) == INVOKE_BLOCK,
+    ensures
+        sp::step(p, s) is Next ==> pushes(s, sp::step(p, s)->Next_0),
+        sp::step(p, s) is Raise ==> (sp::step(p, s)->Raise_0).frames == s.frames,
+        !(sp::step(p, s) is Primitive), !(sp::step(p, s) is Halt),
+{
+    reveal(sp::step);
+}
+
+/// Every transition of an INVOKE_BLOCK pushes a frame (the block's) or pops
+/// frames (a raise: too few arguments, a broken block, stack overflow, out
+/// of memory).
+pub proof fn lemma_block_outcome(p: Program2, s: State2, o: Outcome2, s2: State2)
+    requires s.frames.len() > 0, (s.bci as int) < code_len(p), cur_op(p, s) == INVOKE_BLOCK,
+        outcome(p, s, o), continues(o, s2),
+    ensures pushes(s, s2) || pops(s, s2),
+{
+    broadcast use lemma_unwind_moves;
+    lemma_block_step(p, s);
+    if completes(p, sp::step(p, s), o) {
+        match sp::step(p, s) {
+            Outcome2::Raise(s1, v) => { lemma_raised_pops(p, s, s1, v, o); },
+            _ => {},
+        }
+    } else if exists|o1: Outcome2| #[trigger] resource_throw(p, s, o1) && completes(p, o1, o) {
+        let o1 = choose|o1: Outcome2| #[trigger] resource_throw(p, s, o1) && completes(p, o1, o);
+        assert(resource_state(p, s) == s);
+        match o1 {
+            Outcome2::Raise(s1, v) => { lemma_raised_pops(p, s, s1, v, o); },
+            _ => {},
+        }
+    }
+}
+
+/// THEOREM (a loop step is followed by a frame push). For an accepted
+/// program, a taken loop step (LOOP_REPEAT or LOOP_ARRAY, any transition
+/// that does not move forward) from a well-formed state keeps the frames
+/// and goes to an INVOKE_BLOCK, and every transition from there, also
+/// after collections, pushes a frame or pops the loop's frame. So every
+/// cycle through a loop step passes a frame push.
+pub proof fn theorem_loop_calls(p: Program2, c: Cert, trusted: bool, s: State2, o: Outcome2, s2: State2,
+    s3: State2, o2: Outcome2, s4: State2)
+    requires
+        accepts(p, c, trusted), wf(p, c, s),
+        toit_spec::v2::verifier::is_loop(cur_op(p, s)),
+        outcome(p, s, o), continues(o, s2), !forward(s, s2),
+        gc_steps(p, s2, s3), outcome(p, s3, o2), continues(o2, s4),
+    ensures
+        s2.frames == s.frames, at_call(p, s2),
+        pushes(s3, s4) || pops(s, s4),
+{
+    lemma_instr_facts(p, c, trusted, s);
+    lemma_loop_outcome(p, s, o, s2);
+    if s2.bci > s.bci {
+        assert(same_upto(s2.frames, s.frames, s.frames.len() as int));
+        assert(forward(s, s2));
+    }
+    lemma_gc_steps_shape(p, s2, s3);
+    lemma_block_outcome(p, s3, o2, s4);
+}
+
+/// THEOREM (work between checked points, one step). Every transition of a
+/// well-formed state of an accepted program is a checked point (a frame
+/// push, a tail call, a BRANCH_BACK keeping the frames: where the core
+/// reads the preemption word), an unchecked point (an UNWIND keeping the
+/// frames, `core.task_transfer`), or strictly decreases `phi`. The loop
+/// steps are none of these points.
+pub proof fn theorem_cpu_step_checked(p: Program2, c: Cert, trusted: bool, s: State2, o: Outcome2, s2: State2)
+    requires accepts(p, c, trusted), wf(p, c, s), outcome(p, s, o), continues(o, s2),
+    ensures checked_point(p, s, s2) || unchecked_point(p, s, s2) || phi(p, s2) < phi(p, s),
+{
+    lemma_instr_facts(p, c, trusted, s);
+    lemma_cpu_step_checked(p, s, o, s2);
+}
+
+proof fn lemma_cpu_step_checked(p: Program2, s: State2, o: Outcome2, s2: State2)
+    requires instr_facts(p, s), outcome(p, s, o), continues(o, s2),
+    ensures checked_point(p, s, s2) || unchecked_point(p, s, s2) || phi(p, s2) < phi(p, s),
+{
+    let op = cur_op(p, s);
+    assert((s.bci as int) < code_len(p));
+    if op == INVOKE_BLOCK {
+        lemma_block_outcome(p, s, o, s2);
+        if !pushes(s, s2) {
+            lemma_pops_w(p, s, s2);
+        }
+    } else if toit_spec::v2::verifier::is_loop(op) {
+        lemma_loop_outcome(p, s, o, s2);
+        assert(same_upto(s2.frames, s.frames, s.frames.len() as int));
+        if s2.bci > s.bci {
+            lemma_forward_w(p, s, s2);
+        } else {
+            lemma_moved_w(p, s, s2);
+            assert(at_call(p, s2));
+        }
+    } else {
+        lemma_outcome_moves(p, s, o, s2);
+        if !checked_point(p, s, s2) && !unchecked_point(p, s, s2) {
+            assert(!at_call(p, s));
+            if forward(s, s2) {
+                lemma_forward_w(p, s, s2);
+            } else {
+                assert(pops(s, s2));
+                lemma_pops_w(p, s, s2);
+            }
+        }
+    }
+}
+
+/// The transition `ga -> gb` around collections from `s` to `s2` is not a
+/// checked or unchecked point.
+pub open spec fn quiet2_around(p: Program2, s: State2, ga: State2, gb: State2, s2: State2) -> bool {
+    &&& gc_steps(p, s, ga)
+    &&& exists|o: Outcome2| #[trigger] outcome(p, ga, o) && continues(o, gb)
+    &&& !checked_point(p, ga, gb)
+    &&& !unchecked_point(p, ga, gb)
+    &&& gc_steps(p, gb, s2)
+}
+
+/// A step of the run relation without a checked or unchecked point (loop
+/// steps allowed).
+pub open spec fn quiet2(p: Program2, s: State2, s2: State2) -> bool {
+    ||| gc_steps(p, s, s2)
+    ||| exists|ga: State2, gb: State2| #[trigger] quiet2_around(p, s, ga, gb, s2)
+}
+
+/// A quiet2 step is a step of the run relation.
+pub proof fn lemma_quiet2_advances(p: Program2, s: State2, s2: State2)
+    requires quiet2(p, s, s2),
+    ensures advances(p, s, s2),
+{
+    if gc_steps(p, s, s2) {
+        lemma_advances_gc_only(p, s, s2);
+    } else {
+        let (ga, gb) = choose|ga: State2, gb: State2| #[trigger] quiet2_around(p, s, ga, gb, s2);
+        assert(advances_now(p, ga, gb));
+        assert(gc_around(p, s, ga, gb, s2));
+    }
+}
+
+proof fn lemma_quiet2_chain(p: Program2, c: Cert, trusted: bool, tr: Seq<State2>, n: int)
+    requires
+        accepts(p, c, trusted),
+        1 <= n < tr.len(),
+        forall|i: int| 0 <= i < tr.len() ==> #[trigger] wf(p, c, tr[i]),
+        forall|i: int| 0 <= i < tr.len() - 1 ==> #[trigger] quiet2(p, tr[i], tr[i + 1]),
+    ensures instr_steps(p, tr, n) + phi(p, tr[n]) <= phi(p, tr[0]),
+    decreases n,
+{
+    if n > 1 {
+        lemma_quiet2_chain(p, c, trusted, tr, n - 1);
+    }
+    let i = n - 1;
+    let a = tr[i];
+    let b = tr[i + 1];
+    assert(quiet2(p, tr[i], tr[i + 1]));
+    assert(wf(p, c, tr[i]));
+    assert(i + 1 == n);
+    if gc_steps(p, a, b) {
+        lemma_gc_phi(p, a, b);
+    } else {
+        let (ga, gb) = choose|ga: State2, gb: State2| #[trigger] quiet2_around(p, a, ga, gb, b);
+        let o = choose|o: Outcome2| #[trigger] outcome(p, ga, o) && continues(o, gb);
+        lemma_gc_phi(p, a, ga);
+        lemma_gc_phi(p, gb, b);
+        lemma_instr_facts(p, c, trusted, a);
+        assert(instr_facts(p, ga));
+        lemma_cpu_step_checked(p, ga, o, gb);
+        assert(phi(p, b) < phi(p, a));
+    }
+    assert(instr_steps(p, tr, n) == instr_steps(p, tr, n - 1) + if gc_steps(p, a, b) { 0int } else { 1int });
+    if n == 1 { assert(instr_steps(p, tr, 0) == 0); }
+}
+
+/// THEOREM (work between checked points). Along a sequence of steps of the
+/// run relation through well-formed states of an accepted program in which
+/// no transition is a checked point (where the core reads the preemption
+/// word) or an unchecked one (UNWIND keeping the frames, task transfer),
+/// loop steps included, the steps that execute an instruction number at
+/// most `phi(tr[0]) <= frames * (3C + 2)`.
+pub proof fn theorem_cpu_quiet_checked(p: Program2, c: Cert, trusted: bool, tr: Seq<State2>)
+    requires
+        accepts(p, c, trusted),
+        tr.len() >= 1,
+        forall|i: int| 0 <= i < tr.len() ==> #[trigger] wf(p, c, tr[i]),
+        forall|i: int| 0 <= i < tr.len() - 1 ==> #[trigger] quiet2(p, tr[i], tr[i + 1]),
+    ensures
+        instr_steps(p, tr, tr.len() - 1) <= phi(p, tr[0]),
+        phi(p, tr[0]) <= tr[0].frames.len() * (3 * code_len(p) + 2),
+{
+    lemma_phi_bound(p, tr[0]);
+    lemma_phi_bound(p, tr.last());
+    if tr.len() > 1 {
+        lemma_quiet2_chain(p, c, trusted, tr, tr.len() - 1);
     }
 }
 
