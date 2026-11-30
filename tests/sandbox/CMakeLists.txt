@@ -24,6 +24,7 @@ set(TOOL_TESTS
   "tests/sandbox/reply-lost-test.toit"
   "tests/sandbox/system-oom-relief-test.toit"
   "tests/sandbox/floor-collection-test.toit"
+  "tests/sandbox/kept-message-call-test.toit"
 )
 # Tool tests that need more than the 120 s of the others, with their cap.
 # verify-reject-test: 1500 single-byte mutations of a program, each verified

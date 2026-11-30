@@ -688,6 +688,30 @@ task's stack couldn't grow to run the reply handler (the worker's heap at
 the growth mark). Where the waiting task processes its own reply, the call
 fails with `OUT_OF_MEMORY` and the program catches it (each of those
 workers caught about five such errors a second).
+A call made while a message is kept can't take its reply either: the reply
+would wait in the mailbox behind the kept message, in the system's memory
+(not in the process's heap, so the growth mark doesn't stop it). Before,
+such a call sent its request anyway and failed with `OUT_OF_MEMORY` while it
+waited, so a program that caught the error and called again piled up one
+reply per call. That made scenario b of the device soaks (two sandboxed
+workers calling a trusted controller on a classic ESP32) unstable from run
+to run (two-worker-stability round,
+opentoit-sandbox-artifacts/two-worker-stability/README.md): during a WiFi
+connect a worker whose stack couldn't grow piled up 11 to 17 KB of
+replies (about 1 KB each) within two seconds; that took the system heap
+from the growth mark to the floor, so neither worker could grow to handle
+its messages and both workers' sends were refused; then the controller's
+replies were refused, the error replies used up the 1 KB reserve below the
+floor and the worker was ended with 244. Its restart started in the same
+shortage (the other worker had grown into the freed memory) and did the
+same within seconds: 11 to 25 deaths with 244 in 45 minutes in 5 of 18
+soaks, from the first such death to the end of the run. Now a call
+processes the pending messages first and, while that still runs out of
+memory, fails with `OUT_OF_MEMORY` before its request is sent (`Rpc.invoke`
+in `lib/rpc/rpc.toit`; tests/sandbox/kept-message-call-test.toit): the
+error is the same and retryable, but nothing piles up. A sandbox that sends
+anyway (without the library) is still bounded by its quotas and the floor,
+and ended with 244 as described above.
 The exception of a handler that fails for another reason is traced as
 before, but the trace now goes to the system process directly while the
 process processes its messages (`send-trace-message` in
