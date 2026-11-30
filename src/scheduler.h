@@ -167,6 +167,18 @@ class Scheduler {
   // processes in the system.
   void gc(Process* process, bool malloc_failed, bool try_hard);
 
+  // Called by process_send after a refused send. If a message was refused
+  // at the sandbox heap floor (Process::take_floor_refusal: at most once
+  // a second), collects, trying hard, the processes that are idle and
+  // haven't run for FLOOR_IDLE_US: their garbage keeps the system heap
+  // below the floor, and an idle process doesn't collect its heap. Busy
+  // processes are left alone: compacting them over and over (a collection
+  // of every process each second while the floor refuses) fragmented the
+  // system heap on a classic ESP32 (largest free block 8-12 KB instead of
+  // 20-24 KB), which ended sandboxes and failed installs.
+  void collect_idle_for_floor();
+  static const int64 FLOOR_IDLE_US = 1000000;
+
   // Profiler support.
   void activate_profiler(Process* process) { notify_profiler(1); }
   void deactivate_profiler(Process* process) { notify_profiler(-1); }

@@ -347,9 +347,10 @@ or from a sandbox and per growth of a sandbox's heap: under 0.2 % of an
 RPC call (2.5 ms at best between sandbox and trusted provider); it is not
 cached. On the host the levels work on a simulated system heap
 (`-Xsandbox_heap_floor`, `-Xsandbox_system_heap`) that holds the heaps of
-all sandboxed processes (each counts itself when it grows and after its
-collections, and is removed when it ends) and the messages charged to the
-floor (tests/sandbox/heap-floor-test.toit).
+all sandboxed processes (each counts itself when it starts, when it grows
+and after its collections, and is removed when it ends; before, a sandbox
+whose heap neither grew nor was collected was never counted) and the
+messages charged to the floor (tests/sandbox/heap-floor-test.toit).
 
 In detail:
 
@@ -391,13 +392,35 @@ In detail:
   allocations, the tag of message buffers) appeared and stayed just before
   the trusted controller ran out of memory, most likely its replies queued
   at a worker that kept a message it could not handle while it kept
-  calling. Test: tests/sandbox/reply-to-full-sandbox-test.toit. A refused
-  send triggers no collection: a sandbox's own heap is collected when it
-  needs room, and below the growth mark only memory the sandbox doesn't
-  hold (messages, the trusted side, a WiFi transient) keeps the system heap
-  under the floor. On the device (one worker, 2 h), the worker's sends
-  were refused only in one burst while WiFi came up (325 of 522,862);
-  shorter runs saw 0 to 5,829 at the first connect.
+  calling. Test: tests/sandbox/reply-to-full-sandbox-test.toit. Below the
+  growth mark only memory the sandboxes don't hold (messages, the trusted
+  side, a WiFi transient) keeps the system heap under the floor, and part
+  of it can be garbage in the heap of a process that is idle and so never
+  collects it. A send refused at the floor therefore collects, trying hard
+  (their free heap pages go back), the processes that are idle and haven't
+  run for a second, at most once a second (`Process::take_floor_refusal`,
+  `Scheduler::collect_idle_for_floor`, called by `process_send`). Busy
+  processes are left alone: a first version made the next collection after
+  a refusal one of every process; it compacted the busy sandboxes and the
+  system process every second while the floor refused (WiFi rounds), and
+  their pages, given back and taken again, fragmented the system heap (the
+  largest free block 8-12 KB instead of 20-24 KB): in two of three soaks
+  replies were lost (22 and 20 exits with 244) and installs failed in the
+  verifier, which stopped the workers (8 evictions). Before, a refused send
+  triggered no collection, and a
+  sandbox's own collections collected only its own heap (it needed no new
+  pages): in a two-worker device soak (floor-stall round,
+  opentoit-sandbox-artifacts/floor-stall/README.md) both workers made no
+  progress for two minutes after a WiFi round, with 15,320 bytes free, 1 KB
+  under the floor: they kept calling, and each of about 26,000 calls per
+  worker was refused within microseconds, while the idle trusted
+  controller held 28 KB of heap of which about 9 KB were garbage; the stall
+  ended when the controller woke for its next install and collected (its
+  heap shrank to 16 KB). Test: tests/sandbox/floor-collection-test.toit (an
+  idle sandbox holds the garbage there: the host's simulated system heap
+  holds only sandboxed heaps). On the device (one worker, 2 h), the
+  worker's sends were refused only in one burst while WiFi came up (325 of
+  522,862); shorter runs saw 0 to 5,829 at the first connect.
 
 Still not covered: a sandbox's resources (bounded by the quotas above and
 the resource-group limit).
@@ -429,7 +452,10 @@ it serves a request for another process now fail instead: they mark their
 call (`ObjectHeap::set_allocation_failure_recoverable`), and an allocation
 failure of a marked call, after the usual collections and the last attempt,
 throws an out-of-memory error into the system code
-(`[out of memory in system process: the operation fails, no restart]`). The
+(`[out of memory in system process: the operation fails, no restart]`: the
+failed attempt, printed for each one, also when a retry or the relief below
+then succeeds; in a worker + hog soak the line came at the first WiFi
+connect, the relief stopped the hog and WiFi connected 3 s later). The
 system code fails the request after one more attempt 100 ms later
 (`with-out-of-memory-retry_`, `system/out_of_memory.toit`):
 
@@ -602,7 +628,20 @@ process's tasks learn that it is out of memory. A task that yields or
 suspends while other tasks of its process run leaves the error to them (it
 is not thrown into it): a task that caught the error and waited again would
 otherwise spin without letting the tasks run that may free memory. A task
-that ends doesn't end the process with the error (`Task_.evaluate_`).
+that ends while other tasks of its process run doesn't end the process
+with the error (`Task_.evaluate_`). A task that ends while all the others
+are suspended processes the messages for them until one of them runs
+again; if a message is kept there, the error ends the process as an
+uncaught exception does (exit value 1, the trace names
+`process-messages_` in `Task_.evaluate_`): there is no frame of the program
+on that task to catch it, and waiting instead could wait forever, invisibly.
+That is how sandboxed soak workers ended at WiFi connects (floor-stall
+round, opentoit-sandbox-artifacts/floor-stall/README.md): a short task of
+the worker ended while the main task waited for a reply, and the short
+task's stack couldn't grow to run the reply handler (the worker's heap at
+the growth mark). Where the waiting task processes its own reply, the call
+fails with `OUT_OF_MEMORY` and the program catches it (each of those
+workers caught about five such errors a second).
 The exception of a handler that fails for another reason is traced as
 before, but the trace now goes to the system process directly while the
 process processes its messages (`send-trace-message` in

@@ -2419,6 +2419,9 @@ PRIMITIVE(process_send) {
   // Takes over the SystemMessage.
   message_err_t result = VM::current()->scheduler()->send_message_from(process, process_id, message);
   if (result == MESSAGE_PERMISSION_DENIED) FAIL(PERMISSION_DENIED);
+  // Refused at the sandbox heap floor: the idle processes give their
+  // garbage back (at most once a second).
+  if (result == MESSAGE_QUOTA_EXCEEDED) VM::current()->scheduler()->collect_idle_for_floor();
   // Sandboxed senders learn that they are flooding a mailbox. For other
   // senders the message is dropped, as for a missing receiver, so a full
   // sandboxed mailbox can't make the system process throw.
