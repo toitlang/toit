@@ -1,5 +1,35 @@
 # Phase 4a progress (verified core, format 2 on x86-64)
 
+## UNWIND proved bounded; the task transfer's step (branch proofs/cpu-gaps, 2026-11-30)
+
+New module `cpu_tokens.rs` (proof only, not an epoch input): where the
+tokens of a step come from. A well-formed state keeps every token at its
+home slot (`h + 1`, `h + 2`) above its lowest frame base and none in its
+heap, globals or constants (`lemma_tok_pre`); every transition but the task
+transfer leaves no *own token* (pending branch to its own frame) at home
+but the state's own and, when it pops frames, the one `enter_finally`
+makes (`lemma_outcome_prov`; per opcode range one `reveal(step)`, the
+unwinding by induction, raises with collections, primitive completions,
+resource throws including TRY's); a backward UNWIND that keeps the frames
+consumes one (`lemma_unwind_back`). Counted over the stack's values, not
+the verifier's kinds: a TRY's resource throw makes token kinds without a
+pop (its token is Throw). `cpu.rs`: `psi` (frame weight `3C + 3`, minus
+`C + 1` at an INVOKE_BLOCK, plus `C + 1` per own token at home),
+`theorem_cpu_step_bounded` (checked point, transfer, or `psi` decreases),
+`theorem_cpu_quiet_bounded` (`<= frames * (4C + 3) + (C + 1) * stack`
+instructions between checked points and transfers; states `wf` and
+`small`), `theorem_transfer_step` (a transfer fails/raises and decreases
+`psi`, or saves the running task as it is and resumes a task strictly
+below its saved measure, `2 * (4C + 3)` for one that never ran). The
+docs' "at most one transfer between calls" was wrong (a PRIMITIVE may sit
+at any offset where the height is the arity); the sum over tasks is
+argued. No executable code, spec, epoch or trusted item changed.
+Mutants (all failed): frame weight `3C + 2`, token weight `C`, no
+exception slot for popping steps, `lemma_outcome_prov` without
+`!transfer`, resume bound `+ 100`, `assert(false)`. Proofs: core 1171 ->
+1244, core-split 1173 -> 1246 (32-bit 1173 -> 1246, 1175 -> 1248), spec
+1249, 0 errors.
+
 ## A loop step's target is its block call (branch fix/loop-preemption, 2026-11-30)
 
 Verifier rule `verifier::loop_calls` (in `instr_ok`; `walk::local_ok`

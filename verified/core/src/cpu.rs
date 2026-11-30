@@ -33,6 +33,13 @@
 //!   repeat point (`quiet` steps, collections allowed), at most
 //!   `work(tr[0]) <= frames * (2C + 1)` steps execute an instruction
 //!   (`C` the length of the program's bytecodes).
+//! * Since branch fix/loop-preemption, `theorem_cpu_step_checked` /
+//!   `theorem_cpu_quiet_checked` (the loop steps call), and since branch
+//!   proofs/cpu-gaps `theorem_cpu_step_bounded` / `theorem_cpu_quiet_bounded`
+//!   (a backward UNWIND consumes an own token, `cpu_tokens.rs`: the only
+//!   unchecked point left is the task transfer) and `theorem_transfer_step`
+//!   (a transfer saves the running task and resumes a task below the
+//!   measure of its saved state).
 //!
 //! Which repeat points the core checks the preemption flag at is a fact
 //! about its handlers, not stated here (the flag has no contract,
@@ -1155,6 +1162,496 @@ pub proof fn theorem_cpu_quiet_checked(p: Program2, c: Cert, trusted: bool, tr: 
     lemma_phi_bound(p, tr.last());
     if tr.len() > 1 {
         lemma_quiet2_chain(p, c, trusted, tr, tr.len() - 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The UNWIND amortization (branch proofs/cpu-gaps): an UNWIND that keeps the
+// frames and moves backward resumes a pending branch to its own frame, and
+// so consumes an own token at home (`cpu_tokens::lemma_unwind_back`). Such
+// a token is made only by `enter_finally` when a step pops frames
+// (`cpu_tokens::lemma_outcome_prov`: no other transition but the task
+// transfer adds an own token at home). The measure `psi` gives each own
+// token at home the weight `C + 1` (more than any move inside a method) and
+// a frame the weight `3C + 3` (more than a move, the INVOKE_BLOCK credit and
+// one token), so that the backward UNWIND decreases it too. The only
+// unchecked point left is the task transfer.
+
+/// The frame weight of `psi`.
+pub open spec fn weight3(p: Program2) -> int {
+    3 * code_len(p) + 3
+}
+
+pub open spec fn work3(p: Program2, s: State2) -> int {
+    work_w_upto(p, s, s.frames.len() as int, weight3(p))
+}
+
+/// The weight of an own token at home.
+pub open spec fn tok_weight(p: Program2) -> int {
+    code_len(p) + 1
+}
+
+/// The measure of the UNWIND-aware theorems: the frames' weights and
+/// positions, the INVOKE_BLOCK credit, and the own tokens at home.
+pub open spec fn psi(p: Program2, s: State2) -> int {
+    work3(p, s) - (if at_call(p, s) { code_len(p) + 1 } else { 0 }) + tok_weight(p) * crate::cpu_tokens::tb(s)
+}
+
+/// The bound: `0 <= psi(s) <= frames * (4C + 3) + (C + 1) * stack`.
+pub proof fn lemma_psi_bound(p: Program2, s: State2)
+    ensures 0 <= psi(p, s) <= s.frames.len() * (4 * code_len(p) + 3) + tok_weight(p) * s.stack.len(),
+{
+    lemma_w_range(p, s, s.frames.len() as int, weight3(p));
+    if s.frames.len() > 0 {
+        assert(s.frames.len() * weight3(p) >= weight3(p)) by (nonlinear_arith)
+            requires s.frames.len() >= 1, weight3(p) >= 0;
+    }
+    crate::cpu_tokens::lemma_cnt_nonneg(s.stack, s.stack.len() as int);
+    let t = crate::cpu_tokens::tb(s);
+    assert(0 <= tok_weight(p) * t <= tok_weight(p) * s.stack.len()) by (nonlinear_arith)
+        requires 0 <= t <= s.stack.len(), tok_weight(p) >= 1;
+}
+
+/// The top frame forward: `work3` decreases.
+proof fn lemma_forward_w3(p: Program2, s: State2, s2: State2)
+    requires forward(s, s2), s.frames.len() > 0, (s.bci as int) < code_len(p),
+    ensures work3(p, s2) < work3(p, s),
+{
+    let n = s.frames.len() as int;
+    assert forall|fi: int| 0 <= fi < n - 1 implies #[trigger] wpos(p, s, fi) == wpos(p, s2, fi) by {
+        assert(s2.frames[fi + 1] == s.frames[fi + 1]);
+    }
+    lemma_w_eq(p, s, s2, n - 1, weight3(p));
+    assert(wpos(p, s, n - 1) == s.bci as int);
+}
+
+/// The same frames, the top frame anywhere: `work3` grows by at most C.
+proof fn lemma_moved_w3(p: Program2, s: State2, s2: State2)
+    requires s2.frames.len() == s.frames.len(), same_upto(s2.frames, s.frames, s.frames.len() as int),
+        s.frames.len() > 0,
+    ensures work3(p, s2) <= work3(p, s) + code_len(p),
+{
+    let n = s.frames.len() as int;
+    assert forall|fi: int| 0 <= fi < n - 1 implies #[trigger] wpos(p, s, fi) == wpos(p, s2, fi) by {
+        assert(s2.frames[fi + 1] == s.frames[fi + 1]);
+    }
+    lemma_w_eq(p, s, s2, n - 1, weight3(p));
+}
+
+/// Frames popped: `work3` decreases by at least 2C + 3.
+proof fn lemma_pops_w3(p: Program2, s: State2, s2: State2)
+    requires pops(s, s2),
+    ensures work3(p, s2) + 2 * code_len(p) + 3 <= work3(p, s),
+{
+    let n = s.frames.len() as int;
+    let m = s2.frames.len() as int;
+    let w = weight3(p);
+    lemma_w_range(p, s, n, w);
+    if m == 0 {
+        assert(n * w >= w) by (nonlinear_arith) requires n >= 1, w >= 0;
+    } else {
+        assert forall|fi: int| 0 <= fi < m - 1 implies #[trigger] wpos(p, s, fi) == wpos(p, s2, fi) by {
+            assert(s2.frames[fi + 1] == s.frames[fi + 1]);
+        }
+        lemma_w_eq(p, s, s2, m - 1, w);
+        lemma_w_mono(p, s, m + 1, n, w);
+        assert(work_w_upto(p, s2, m, w) == work_w_upto(p, s2, m - 1, w) + fwork_w(p, s2, m - 1, w));
+        assert(work_w_upto(p, s, m + 1, w) == work_w_upto(p, s, m, w) + fwork_w(p, s, m, w));
+        assert(work_w_upto(p, s, m, w) == work_w_upto(p, s, m - 1, w) + fwork_w(p, s, m - 1, w));
+    }
+}
+
+/// Collections keep `psi`.
+pub proof fn lemma_gc_psi(p: Program2, s: State2, s2: State2)
+    requires gc_steps(p, s, s2),
+    ensures psi(p, s2) == psi(p, s), s2.frames == s.frames, s2.bci == s.bci,
+{
+    lemma_gc_steps_shape(p, s, s2);
+    lemma_w_eq(p, s, s2, s.frames.len() as int, weight3(p));
+    crate::cpu_tokens::lemma_gc_tb(p, s, s2);
+}
+
+/// The own tokens after a transition, in `psi`'s terms.
+proof fn lemma_tb_step(s: State2, s2: State2)
+    requires crate::cpu_tokens::trans_prov(s, s2),
+    ensures
+        s2.frames == s.frames ==> crate::cpu_tokens::tb(s2) <= crate::cpu_tokens::tb(s),
+        s2.frames.len() < s.frames.len() ==> crate::cpu_tokens::tb(s2) <= crate::cpu_tokens::tb(s) + 1,
+{
+    if s2.frames == s.frames {
+        crate::cpu_tokens::lemma_tb_prov(s.stack, s2.stack, -1);
+    }
+    if s2.frames.len() < s.frames.len() {
+        crate::cpu_tokens::lemma_tb_prov(s.stack, s2.stack, s2.stack.len() - 3);
+    }
+}
+
+proof fn lemma_mul_le(k: int, a: int, b: int)
+    requires k >= 0, a <= b,
+    ensures k * a <= k * b,
+{
+    assert(k * a <= k * b) by (nonlinear_arith) requires k >= 0, a <= b;
+}
+
+/// THEOREM (work between checked points, UNWIND included, one step). Every
+/// transition of a well-formed state of an accepted program is a checked
+/// point (a frame push, a tail call, a BRANCH_BACK keeping the frames:
+/// where the core reads the preemption word), the task transfer
+/// `core.task_transfer`, or strictly decreases `psi`. UNWIND is no longer
+/// an exception: a backward UNWIND consumes an own token at home, which only
+/// a frame pop makes. (Strengthens `theorem_cpu_step_checked`.)
+pub proof fn theorem_cpu_step_bounded(p: Program2, c: Cert, trusted: bool, s: State2, o: Outcome2, s2: State2)
+    requires accepts(p, c, trusted), wf(p, c, s), outcome(p, s, o), continues(o, s2),
+    ensures checked_point(p, s, s2) || transfer(p, s) || psi(p, s2) < psi(p, s),
+{
+    lemma_instr_facts(p, c, trusted, s);
+    if transfer(p, s) || checked_point(p, s, s2) {
+        return;
+    }
+    crate::cpu_tokens::lemma_outcome_prov(p, c, trusted, s, o, s2);
+    let op = cur_op(p, s);
+    let cl = code_len(p);
+    let t1 = crate::cpu_tokens::tb(s);
+    let t2 = crate::cpu_tokens::tb(s2);
+    assert((s.bci as int) < cl);
+    if op == INVOKE_BLOCK {
+        lemma_block_outcome(p, s, o, s2);
+        // Not a push (a checked point): a raise pops the frame.
+        lemma_pops_w3(p, s, s2);
+        lemma_tb_step(s, s2);
+        lemma_mul_le(tok_weight(p), t2, t1 + 1);
+        assert(tok_weight(p) * (t1 + 1) == tok_weight(p) * t1 + tok_weight(p)) by (nonlinear_arith);
+        assert(psi(p, s2) < psi(p, s));
+    } else if toit_spec::v2::verifier::is_loop(op) {
+        lemma_loop_outcome(p, s, o, s2);
+        assert(same_upto(s2.frames, s.frames, s.frames.len() as int));
+        lemma_tb_step(s, s2);
+        lemma_mul_le(tok_weight(p), t2, t1);
+        if s2.bci > s.bci {
+            lemma_forward_w3(p, s, s2);
+        } else {
+            lemma_moved_w3(p, s, s2);
+            assert(at_call(p, s2));
+        }
+    } else {
+        lemma_outcome_moves(p, s, o, s2);
+        assert(!at_call(p, s));
+        if forward(s, s2) {
+            assert(s2.frames =~= s.frames);
+            lemma_forward_w3(p, s, s2);
+            lemma_tb_step(s, s2);
+            lemma_mul_le(tok_weight(p), t2, t1);
+            assert(psi(p, s2) < psi(p, s));
+        } else if pops(s, s2) {
+            lemma_pops_w3(p, s, s2);
+            lemma_tb_step(s, s2);
+            lemma_mul_le(tok_weight(p), t2, t1 + 1);
+            assert(tok_weight(p) * (t1 + 1) == tok_weight(p) * t1 + tok_weight(p)) by (nonlinear_arith);
+            assert(psi(p, s2) < psi(p, s));
+        } else {
+            // A backward UNWIND keeping the frames: it consumes its token.
+            assert(op == UNWIND);
+            assert(s2.frames =~= s.frames);
+            crate::cpu_tokens::lemma_unwind_back(p, c, trusted, s, o, s2);
+            lemma_moved_w3(p, s, s2);
+            lemma_mul_le(tok_weight(p), t2, t1 - 1);
+            assert(tok_weight(p) * (t1 - 1) == tok_weight(p) * t1 - tok_weight(p)) by (nonlinear_arith);
+            assert(psi(p, s2) < psi(p, s));
+        }
+    }
+}
+
+/// The transition `ga -> gb` around collections from `s` to `s2` is not a
+/// checked point and not a task transfer.
+pub open spec fn quiet3_around(p: Program2, s: State2, ga: State2, gb: State2, s2: State2) -> bool {
+    &&& gc_steps(p, s, ga)
+    &&& exists|o: Outcome2| #[trigger] outcome(p, ga, o) && continues(o, gb)
+    &&& !checked_point(p, ga, gb)
+    &&& !transfer(p, ga)
+    &&& gc_steps(p, gb, s2)
+}
+
+/// A step of the run relation without a checked point or a task transfer
+/// (loop steps and UNWINDs allowed).
+pub open spec fn quiet3(p: Program2, s: State2, s2: State2) -> bool {
+    ||| gc_steps(p, s, s2)
+    ||| exists|ga: State2, gb: State2| #[trigger] quiet3_around(p, s, ga, gb, s2)
+}
+
+/// A quiet3 step is a step of the run relation.
+pub proof fn lemma_quiet3_advances(p: Program2, s: State2, s2: State2)
+    requires quiet3(p, s, s2),
+    ensures advances(p, s, s2),
+{
+    if gc_steps(p, s, s2) {
+        lemma_advances_gc_only(p, s, s2);
+    } else {
+        let (ga, gb) = choose|ga: State2, gb: State2| #[trigger] quiet3_around(p, s, ga, gb, s2);
+        assert(advances_now(p, ga, gb));
+        assert(gc_around(p, s, ga, gb, s2));
+    }
+}
+
+proof fn lemma_quiet3_chain(p: Program2, c: Cert, trusted: bool, tr: Seq<State2>, n: int)
+    requires
+        accepts(p, c, trusted),
+        1 <= n < tr.len(),
+        forall|i: int| 0 <= i < tr.len() ==> #[trigger] wf(p, c, tr[i]),
+        forall|i: int| 0 <= i < tr.len() ==> toit_spec::v2::sound::small(#[trigger] tr[i]),
+        forall|i: int| 0 <= i < tr.len() - 1 ==> #[trigger] quiet3(p, tr[i], tr[i + 1]),
+    ensures instr_steps(p, tr, n) + psi(p, tr[n]) <= psi(p, tr[0]),
+    decreases n,
+{
+    if n > 1 {
+        lemma_quiet3_chain(p, c, trusted, tr, n - 1);
+    }
+    let i = n - 1;
+    let a = tr[i];
+    let b = tr[i + 1];
+    assert(quiet3(p, tr[i], tr[i + 1]));
+    assert(wf(p, c, tr[i]));
+    assert(toit_spec::v2::sound::small(tr[i]));
+    assert(i + 1 == n);
+    if gc_steps(p, a, b) {
+        lemma_gc_psi(p, a, b);
+    } else {
+        let (ga, gb) = choose|ga: State2, gb: State2| #[trigger] quiet3_around(p, a, ga, gb, b);
+        let o = choose|o: Outcome2| #[trigger] outcome(p, ga, o) && continues(o, gb);
+        lemma_gc_psi(p, a, ga);
+        lemma_gc_psi(p, gb, b);
+        toit_spec::v2::gc::lemma_gc_steps_wf(p, c, a, ga);
+        theorem_cpu_step_bounded(p, c, trusted, ga, o, gb);
+        assert(psi(p, b) < psi(p, a));
+    }
+    assert(instr_steps(p, tr, n) == instr_steps(p, tr, n - 1) + if gc_steps(p, a, b) { 0int } else { 1int });
+    if n == 1 { assert(instr_steps(p, tr, 0) == 0); }
+}
+
+/// THEOREM (work between checked points, UNWIND included). Along a sequence
+/// of steps of the run relation through well-formed (and `small`: every
+/// state of a run is) states of an accepted program in which no transition
+/// is a checked point (where the core reads the preemption word) or the
+/// task transfer, loop steps and UNWINDs included, the steps that execute
+/// an instruction number at most `psi(tr[0]) <= frames * (4C + 3) +
+/// (C + 1) * stack` (`frames`, `stack` the frame count and stack height of
+/// `tr[0]`). The task transfer is the only unchecked point left.
+pub proof fn theorem_cpu_quiet_bounded(p: Program2, c: Cert, trusted: bool, tr: Seq<State2>)
+    requires
+        accepts(p, c, trusted),
+        tr.len() >= 1,
+        forall|i: int| 0 <= i < tr.len() ==> #[trigger] wf(p, c, tr[i]),
+        forall|i: int| 0 <= i < tr.len() ==> toit_spec::v2::sound::small(#[trigger] tr[i]),
+        forall|i: int| 0 <= i < tr.len() - 1 ==> #[trigger] quiet3(p, tr[i], tr[i + 1]),
+    ensures
+        instr_steps(p, tr, tr.len() - 1) <= psi(p, tr[0]),
+        psi(p, tr[0]) <= tr[0].frames.len() * (4 * code_len(p) + 3) + tok_weight(p) * tr[0].stack.len(),
+{
+    lemma_psi_bound(p, tr[0]);
+    lemma_psi_bound(p, tr.last());
+    if tr.len() > 1 {
+        lemma_quiet3_chain(p, c, trusted, tr, tr.len() - 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The task transfer: it does not restart code of its own. A transfer that
+// fails continues after the PRIMITIVE, a raise pops the frame (both
+// decrease `psi`); a transfer that succeeds saves the running task exactly
+// as it is (its `psi`) and resumes the target strictly beyond the measure
+// of its saved state (after its own transfer PRIMITIVE), or a task that
+// never ran with at most `2 * (4C + 3)`. So every task's measure, counted
+// at its saved state while it is suspended, strictly decreases with every
+// instruction it executes, the transfer included.
+
+/// A suspended task's saved state as a machine state.
+pub open spec fn saved_state(w: Seq<Value>, fr: Seq<Frame>, b: usize) -> State2 {
+    toit_spec::v2::sound::susp_state(Seq::empty(), w, fr, b)
+}
+
+/// `s2` resumes the task saved as `(w, fr, b)`: below its saved measure,
+/// or, for a task that never ran, at most two frames' worth.
+pub open spec fn resume_bound(p: Program2, w: Seq<Value>, fr: Seq<Frame>, b: usize, s2: State2) -> bool {
+    &&& fr.len() > 0 ==> psi(p, s2) < psi(p, saved_state(w, fr, b))
+    &&& fr.len() == 0 ==> psi(p, s2) <= 2 * (4 * code_len(p) + 3)
+}
+
+/// `s2` resumes a task whose stack object is in `s2`'s heap.
+pub open spec fn resumes(p: Program2, s2: State2) -> bool {
+    exists|id: int| 0 <= id < s2.heap.len() && #[trigger] resumed_from(p, s2.heap[id], s2)
+}
+
+pub open spec fn resumed_from(p: Program2, o: toit_spec::types::HeapObj, s2: State2) -> bool {
+    match o.body {
+        toit_spec::types::Body::Stack2(w, fr, b) => resume_bound(p, w, fr, b, s2),
+        _ => false,
+    }
+}
+
+/// The running task of `s` is saved, as it is, in a stack object of `s2`.
+pub open spec fn saves(s: State2, s2: State2) -> bool {
+    exists|id: int| 0 <= id < s2.heap.len()
+        && #[trigger] s2.heap[id].body == toit_spec::types::Body::Stack2(s.stack, s.frames, s.bci)
+}
+
+/// Resuming a task saved at a transfer PRIMITIVE: four bytes further, the
+/// target task (not a token) pushed.
+proof fn lemma_resume_psi(p: Program2, w: Seq<Value>, fr: Seq<Frame>, b: usize, s2: State2, to: Value)
+    requires
+        fr.len() > 0, b + 4 <= code_len(p), base_op(p.bytecodes[b as int]) == PRIMITIVE,
+        s2.frames == fr, s2.bci == b + 4, s2.stack == w.push(to), !(to is Token),
+    ensures psi(p, s2) < psi(p, saved_state(w, fr, b)),
+{
+    let s1 = saved_state(w, fr, b);
+    assert(forward(s1, s2));
+    lemma_forward_w3(p, s1, s2);
+    assert(!at_call(p, s1));
+    crate::cpu_tokens::lemma_cnt_prefix(w, s2.stack, w.len() as int);
+    assert(crate::cpu_tokens::cnt(s2.stack, s2.stack.len() as int)
+        == crate::cpu_tokens::cnt(s2.stack, w.len() as int) + 0);
+}
+
+/// A task that never ran starts with two frames, its code and the task
+/// (no token).
+proof fn lemma_fresh_psi(p: Program2, s2: State2)
+    requires s2.frames.len() == 2, s2.stack.len() == 4, forall|i: int| 0 <= i < 4 ==> !(#[trigger] s2.stack[i] is Token),
+    ensures psi(p, s2) <= 2 * (4 * code_len(p) + 3),
+{
+    lemma_w_range(p, s2, 2, weight3(p));
+    assert(crate::cpu_tokens::cnt(s2.stack, 4) == 0) by {
+        reveal_with_fuel(crate::cpu_tokens::cnt, 5);
+    }
+}
+
+/// THEOREM (the task transfer, one step). A transition of the task transfer
+/// from a well-formed state of an accepted program decreases `psi` (it
+/// fails or raises), or saves the running task as it is and resumes a
+/// task strictly below the measure of its saved state (or a task that
+/// never ran, within `2 * (4C + 3)`).
+pub proof fn theorem_transfer_step(p: Program2, c: Cert, trusted: bool, s: State2, o: Outcome2, s2: State2)
+    requires accepts(p, c, trusted), wf(p, c, s), transfer(p, s), outcome(p, s, o), continues(o, s2),
+    ensures psi(p, s2) < psi(p, s) || (resumes(p, s2) && saves(s, s2)),
+{
+    broadcast use lemma_unwind_moves;
+    lemma_instr_facts(p, c, trusted, s);
+    crate::cpu_tokens::lemma_tok_pre(p, c, trusted, s);
+    let module = 0u8;
+    let index = PRIM_TASK_TRANSFER as u16;
+    assert(!(exists|o1: Outcome2| #[trigger] resource_throw(p, s, o1) && completes(p, o1, o))) by {
+        assert(cur_op(p, s) == PRIMITIVE) by { reveal(sp::step); }
+    }
+    let o1 = choose|o1: Outcome2| #[trigger] completion(p, s, module, index, o1) && completes(p, o1, o);
+    assert(cur_op(p, s) == PRIMITIVE) by { reveal(sp::step); }
+    assert(!at_call(p, s));
+    match o1 {
+        Outcome2::Raise(s1, v) => {
+            if o1 == prim_missing(p, s) {
+            } else if machine_completed(module, index) && o1 == task_step(p, s, index) {
+                lemma_task_transfer_not_raise(p, s);
+            } else {
+                let (h2, r) = choose|h2: Seq<toit_spec::types::HeapObj>, r: toit_spec::v2::prim::PrimRet|
+                    #[trigger] prim_returns(p, s, module, index, h2, r) && o1 == prim_complete(p, s, h2, r);
+            }
+            lemma_raised_pops(p, s, s1, v, o);
+            assert(s1.stack == s.stack);
+            assert(crate::cpu_tokens::tok_prefix(s1.stack, s.stack));
+            crate::cpu_tokens::lemma_raised_prov(p, s.stack, s1, v, o);
+            lemma_pops_w3(p, s, s2);
+            lemma_tb_step(s, s2);
+            let t1 = crate::cpu_tokens::tb(s);
+            let t2 = crate::cpu_tokens::tb(s2);
+            lemma_mul_le(tok_weight(p), t2, t1 + 1);
+            assert(tok_weight(p) * (t1 + 1) == tok_weight(p) * t1 + tok_weight(p)) by (nonlinear_arith);
+        },
+        _ => {
+            assert(o == o1);
+            if o1 == prim_denied(p, s) || (exists|h2: Seq<toit_spec::types::HeapObj>, r: toit_spec::v2::prim::PrimRet|
+                #[trigger] prim_returns(p, s, module, index, h2, r) && o1 == prim_complete(p, s, h2, r)) {
+                if o1 != prim_denied(p, s) {
+                    let (h2, r) = choose|h2: Seq<toit_spec::types::HeapObj>, r: toit_spec::v2::prim::PrimRet|
+                        #[trigger] prim_returns(p, s, module, index, h2, r) && o1 == prim_complete(p, s, h2, r);
+                    assert(r is OutOfMemory);
+                }
+                lemma_failure_psi(p, s, s2);
+            } else {
+                assert(o1 == task_step(p, s, index));
+                lemma_task_transfer_psi(p, c, s, s2);
+            }
+        },
+    }
+}
+
+/// A primitive failure (the error pushed, four bytes further).
+proof fn lemma_failure_psi(p: Program2, s: State2, s2: State2)
+    requires
+        instr_facts(p, s), !at_call(p, s), crate::cpu_tokens::croots(p),
+        s2.frames == s.frames, s2.bci == s.bci + 4,
+        exists|v: Value| s2.stack == s.stack.push(v) && !(v is Token),
+    ensures psi(p, s2) < psi(p, s),
+{
+    let v = choose|v: Value| s2.stack == s.stack.push(v) && !(v is Token);
+    assert(forward(s, s2));
+    lemma_forward_w3(p, s, s2);
+    crate::cpu_tokens::lemma_cnt_prefix(s.stack, s2.stack, s.stack.len() as int);
+    assert(crate::cpu_tokens::cnt(s2.stack, s2.stack.len() as int)
+        == crate::cpu_tokens::cnt(s2.stack, s.stack.len() as int) + 0);
+}
+
+proof fn lemma_task_transfer_not_raise(p: Program2, s: State2)
+    ensures !(task_step(p, s, PRIM_TASK_TRANSFER as u16) is Raise),
+{
+}
+
+/// The machine's completion of `core.task_transfer`: a failure, or the
+/// resume of a task.
+proof fn lemma_task_transfer_psi(p: Program2, c: Cert, s: State2, s2: State2)
+    requires
+        instr_facts(p, s), !at_call(p, s), crate::cpu_tokens::croots(p), toit_spec::v2::sound::heap_ok(p, c, s.heap),
+        cur_op(p, s) == PRIMITIVE,
+        task_step(p, s, PRIM_TASK_TRANSFER as u16) == Outcome2::Next(s2),
+    ensures psi(p, s2) < psi(p, s) || (resumes(p, s2) && saves(s, s2)),
+{
+    let a = sp::base(s);
+    let to = s.stack[a];
+    let detach = s.stack[a + 1];
+    let from = Value::Obj(s.task);
+    let s1a = toit_spec::v2::types::as1(s);
+    if !toit_spec::v2::prim::is_task(p, s, to) || !(detach == sp::true2(p) || detach == sp::false2(p)) || from == to
+        || !toit_spec::v2::prim::has_stack2(s, to) || !toit_spec::v2::prim::resumable(s, to) {
+        lemma_failure_psi(p, s, s2);
+    } else {
+        let from_stack = toit_spec::v2::prim::task_stack_ref(s, from);
+        let fid = toit_spec::spec_common::obj_id(from_stack);
+        let saved = toit_spec::types::HeapObj {
+            body: toit_spec::types::Body::Stack2(s.stack, s.frames, s.bci), ..toit_spec::spec_common::obj(s1a, from_stack) };
+        let s1 = State2 { heap: s.heap.update(fid, saved), ..s };
+        let s3 = if detach == sp::true2(p) {
+            State2 { heap: toit_spec::spec_common::set_field(toit_spec::v2::types::as1(s1), from, 0, toit_spec::spec_common::smi(0)).heap, ..s1 }
+        } else { s1 };
+        let tref = toit_spec::v2::prim::task_stack_ref(s, to);
+        let tid = toit_spec::spec_common::obj_id(tref);
+        assert(toit_spec::v2::prim::task_stack_ref(s3, to) == tref);
+        assert(s2.heap == s3.heap);
+        assert(s2.heap[fid].body == toit_spec::types::Body::Stack2(s.stack, s.frames, s.bci));
+        assert(saves(s, s2));
+        if tid == fid {
+            assert(forward(s, s2));
+            lemma_failure_psi(p, s, s2);
+        } else {
+            assert(s2.heap[tid] == s.heap[tid]);
+            match s.heap[tid].body {
+                toit_spec::types::Body::Stack2(w, fr, b) => {
+                    reveal(toit_spec::v2::sound::heap_ok);
+                    assert(toit_spec::v2::sound::obj_ok(p, c, s.heap, s.heap[tid]));
+                    if fr.len() > 0 {
+                        lemma_resume_psi(p, w, fr, b, s2, to);
+                    } else {
+                        lemma_fresh_psi(p, s2);
+                    }
+                    assert(resumed_from(p, s2.heap[tid], s2));
+                },
+                _ => {},
+            }
+        }
     }
 }
 
