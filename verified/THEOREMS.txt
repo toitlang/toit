@@ -10,7 +10,7 @@
 # numbers are omitted so that the diff of this file shows only claim changes.
 
 ==============================================================================
-Top-level theorems: crate core (15)
+Top-level theorems: crate core (17)
 ==============================================================================
 
 --- theorem_cpu_step  (core/src/cpu.rs)
@@ -96,6 +96,29 @@ pub proof fn theorem_cpu_quiet_bounded(p: Program2, c: Cert, trusted: bool, tr: 
 pub proof fn theorem_transfer_step(p: Program2, c: Cert, trusted: bool, s: State2, o: Outcome2, s2: State2)
     requires accepts(p, c, trusted), wf(p, c, s), transfer(p, s), outcome(p, s, o), continues(o, s2),
     ensures psi(p, s2) < psi(p, s) || (resumes(p, s2) && saves(s, s2)),
+
+--- theorem_run_bounded  (core/src/cpu_run.rs)
+pub proof fn theorem_run_bounded(p: &Program, log: Seq<bool>, lf: int, tr: Seq<State2>, tm: Machine, nd: int,
+    xf: bool, m: Machine)
+    requires run_inv(p, log, lf, tr, tm, nd, xf, m),
+    ensures
+        forall|i: int| lf < i < log.len() ==> #[trigger] log[i],
+        !xf ==> instr_steps(p.ap@, tr, tr.len() - 1) <= psi(p.ap@, tm.g@),
+        !xf ==> tr.len() - 1 <= 2 * psi(p.ap@, tm.g@) + 1 + nd,
+        psi(p.ap@, tm.g@) <= tm.g@.frames.len() * (4 * code_len(p.ap@) + 3) + tok_weight(p.ap@) * tm.g@.stack.len(),
+
+--- theorem_run_preempted  (core/src/cpu_run.rs)
+pub proof fn theorem_run_preempted(p: &Program, log: Seq<bool>, lf: int, tr: Seq<State2>, tm: Machine, nd: int,
+    xf: bool, m: Machine, j: int)
+    requires
+        run_inv(p, log, lf, tr, tm, nd, xf, m),
+        0 <= j,
+        forall|i: int| j <= i < log.len() ==> #[trigger] log[i],
+    ensures
+        lf < j,
+        !xf ==> instr_steps(p.ap@, tr, tr.len() - 1) <= psi(p.ap@, tm.g@),
+        !xf ==> tr.len() - 1 <= 2 * psi(p.ap@, tm.g@) + 1 + nd,
+        psi(p.ap@, tm.g@) <= tm.g@.frames.len() * (4 * code_len(p.ap@) + 3) + tok_weight(p.ap@) * tm.g@.stack.len(),
 
 --- lemma_collected  (core/src/gcbridge.rs)
 pub proof fn lemma_collected(ap: Program2, cb: Seq<u16>, s: State2, s1: State2, live: Seq<bool>, addr2: Seq<usize>, n0: int)
