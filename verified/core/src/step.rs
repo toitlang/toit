@@ -469,7 +469,7 @@ pub proof fn lemma_calm_gc(p: &Program, m0: Machine, mb: Machine, m1: Machine)
 /// `step_post`).
 #[verifier::opaque]
 pub open spec fn rread_post(p: &Program, m0: Machine, m1: Machine, l0: crate::view::ReadLog, l1: crate::view::ReadLog, c: Ctl) -> bool {
-    ||| crate::cpu_run::nonread_op(cur_op(p.ap@, m0.g@)) && l1 == l0
+    ||| crate::cpu_run::nonread_op(toit_spec::v2::bytecodes::base_op(p.ap@.bytecodes[m0.bci as int])) && l1 == l0
     ||| l1 == l0 && (c == Ctl::Next ==> calm(p, m0, m1))
     ||| read_post(p, m0, m1, l0.reads(), l1.reads(), c)
 }
@@ -477,7 +477,7 @@ pub open spec fn rread_post(p: &Program, m0: Machine, m1: Machine, l0: crate::vi
 /// The three ways to a `rread_post` (used by `step_r`, `step_c`, `step_cold`,
 /// whose many exits each take one of them).
 pub broadcast proof fn lemma_rread_nonread(p: &Program, m0: Machine, m1: Machine, l: crate::view::ReadLog, c: Ctl)
-    requires crate::cpu_run::nonread_op(cur_op(p.ap@, m0.g@)),
+    requires crate::cpu_run::nonread_op(toit_spec::v2::bytecodes::base_op(p.ap@.bytecodes[m0.bci as int])),
     ensures #[trigger] rread_post(p, m0, m1, l, l, c),
 {
     reveal(rread_post);
@@ -506,10 +506,11 @@ pub broadcast group group_rread {
 /// A `rread_post` of a continuing step is a `read_post` (`step_post` gives
 /// the calm case of an instruction whose handler never reads).
 pub proof fn lemma_rread_next(p: &Program, m0: Machine, m1: Machine, l0: crate::view::ReadLog, l1: crate::view::ReadLog)
-    requires rread_post(p, m0, m1, l0, l1, Ctl::Next), step_post(p, m0, m1, Ctl::Next),
+    requires rread_post(p, m0, m1, l0, l1, Ctl::Next), step_post(p, m0, m1, Ctl::Next), m0.inv(p),
     ensures read_post(p, m0, m1, l0.reads(), l1.reads(), Ctl::Next),
 {
     reveal(rread_post);
+    crate::regs::lemma_bci(p, m0);
 }
 
 /// A `rread_post` only appends reads.
