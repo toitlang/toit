@@ -219,4 +219,246 @@ pub proof fn lemma_nonread_outcome(p: Program2, s: State2, o: Outcome2, s2: Stat
     }
 }
 
+// ---------------------------------------------------------------------------
+// One iteration of the run loop.
+
+/// The run loop's measure: twice `psi`, plus one while the machine lacks
+/// the room its instruction checks (`step::retry_room`; growing the stack
+/// gains it, `step::grew`).
+pub open spec fn mu(p: &Program, m: Machine) -> int {
+    2 * psi(p.ap@, m.g@) + if retry_room(p, m) { 0int } else { 1int }
+}
+
+/// The instruction that ran from `g0` to `g1` (between collections) was a
+/// task transfer (`cpu::transfer`).
+pub open spec fn transferred(ap: Program2, g0: State2, g1: State2) -> bool {
+    exists|ga: State2, gb: State2| #[trigger] ran_around(ap, g0, ga, gb, g1) && transfer(ap, ga)
+}
+
+/// A calm iteration (`step::calm`) from a machine with the invariant: a task
+/// transfer ran; or only collections (and stack growth) happened, `psi` is
+/// the same and `mu` decreases, except for a double operator's retry
+/// (`step::dretry`), which does not increase it; or an instruction ran and
+/// `psi` strictly decreases.
+pub proof fn lemma_calm_mu(p: &Program, m0: Machine, m1: Machine)
+    requires m0.inv(p), calm(p, m0, m1),
+    ensures
+        transferred(p.ap@, m0.g@, m1.g@)
+        || (gc_steps(p.ap@, m0.g@, m1.g@) && psi(p.ap@, m1.g@) == psi(p.ap@, m0.g@)
+            && mu(p, m1) <= mu(p, m0) && (mu(p, m1) < mu(p, m0) || dretry(p, m0, m1)))
+        || (!gc_steps(p.ap@, m0.g@, m1.g@) && psi(p.ap@, m1.g@) < psi(p.ap@, m0.g@)),
+{
+    let ap = p.ap@;
+    let c = p.cert@;
+    let t = p.trusted@;
+    let g0 = m0.g@;
+    let g1 = m1.g@;
+    lemma_small(p, &m0);
+    if grew(p, m0, m1) || dretry(p, m0, m1) {
+        lemma_gc_psi(ap, g0, g1);
+    } else if !transferred(ap, g0, g1) {
+        let (ga, gb) = choose|ga: State2, gb: State2| #[trigger] ran_around(ap, g0, ga, gb, g1);
+        let o = choose|o: Outcome2| #[trigger] outcome(ap, ga, o) && continues(o, gb);
+        toit_spec::v2::gc::lemma_gc_steps_wf(ap, c, g0, ga);
+        lemma_gc_psi(ap, g0, ga);
+        lemma_gc_psi(ap, gb, g1);
+        assert(!transfer(ap, ga));
+        assert(cur_op(ap, ga) == cur_op(ap, g0));
+        if nonread_op(cur_op(ap, g0)) {
+            lemma_instr_facts(ap, c, t, ga);
+            lemma_nonread_outcome(ap, ga, o, gb);
+        }
+        assert(!checked_point(ap, ga, gb));
+        theorem_cpu_step_bounded(ap, c, t, ga, o, gb);
+        if gc_steps(ap, g0, g1) { lemma_gc_psi(ap, g0, g1); }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The run loop's invariant and the theorem.
+
+/// The index of the last read below `hi` that found no request, or -1.
+pub open spec fn last_false(l: Seq<bool>, hi: int) -> int
+    decreases hi,
+{
+    if hi <= 0 { -1 } else if !l[hi - 1] { hi - 1 } else { last_false(l, hi - 1) }
+}
+
+proof fn lemma_last_false(l: Seq<bool>, hi: int, lo: int)
+    requires 0 <= lo <= hi <= l.len(), exists|i: int| lo <= i < hi && !#[trigger] l[i],
+    ensures
+        lo <= last_false(l, hi) < hi,
+        !l[last_false(l, hi)],
+        forall|i: int| last_false(l, hi) < i < hi ==> #[trigger] l[i],
+    decreases hi,
+{
+    if l[hi - 1] {
+        lemma_last_false(l, hi - 1, lo);
+    }
+}
+
+/// The run loop's invariant at the head of every iteration (roadmap 14c
+/// (iii); `step::run_loop` keeps it, and Verus checks it there at every
+/// iteration). `log` is the reads of the preemption word so far
+/// (`view::ReadLog`), `lf` the index of the last read that found no
+/// request (-1: none), `tm` the machine the iteration of that read left
+/// (the machine the run started from if none), `tr` the states at the
+/// heads of the iterations since then (`tr[0]` is `tm`'s, the last the
+/// current machine `m`'s, consecutive ones a step of `step::advances`),
+/// `nd` the double operators' retries among those iterations
+/// (`step::dretry`), `xf` whether one of them ran a task transfer. Unless a
+/// transfer ran: the instructions those iterations executed and the current
+/// `psi` add up to at most `psi` of `tm`, and the iterations and the
+/// current `mu` to at most `mu` of `tm` plus the retries.
+pub open spec fn run_inv(p: &Program, log: Seq<bool>, lf: int, tr: Seq<State2>, tm: Machine, nd: int, xf: bool,
+    m: Machine) -> bool
+{
+    let ap = p.ap@;
+    &&& -1 <= lf < log.len()
+    &&& lf >= 0 ==> !log[lf]
+    &&& forall|i: int| lf < i < log.len() ==> #[trigger] log[i]
+    &&& tm.inv(p)
+    &&& tr.len() >= 1
+    &&& tr[0] == tm.g@
+    &&& tr.last() == m.g@
+    &&& forall|i: int| 0 <= i < tr.len() - 1 ==> #[trigger] advances(ap, tr[i], tr[i + 1])
+    &&& 0 <= nd <= tr.len() - 1
+    &&& !xf ==> instr_steps(ap, tr, tr.len() - 1) + psi(ap, m.g@) <= psi(ap, tm.g@)
+    &&& !xf ==> tr.len() - 1 + mu(p, m) <= mu(p, tm) + nd
+}
+
+/// The start of a run.
+pub proof fn lemma_run_init(p: &Program, log: Seq<bool>, m: Machine)
+    requires m.inv(p), log.len() == 0,
+    ensures run_inv(p, log, -1, seq![m.g@], m, 0, false, m),
+{
+    assert(instr_steps(p.ap@, seq![m.g@], 0) == 0);
+}
+
+proof fn lemma_instr_steps_push(ap: Program2, tr: Seq<State2>, s: State2, n: int)
+    requires 0 <= n < tr.len(),
+    ensures instr_steps(ap, tr.push(s), n) == instr_steps(ap, tr, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_instr_steps_push(ap, tr, s, n - 1);
+        assert(tr.push(s)[n - 1] == tr[n - 1] && tr.push(s)[n] == tr[n]);
+    }
+}
+
+proof fn lemma_instr_steps_nonneg(ap: Program2, tr: Seq<State2>, n: int)
+    ensures instr_steps(ap, tr, n) >= 0,
+    decreases n,
+{
+    if n > 0 { lemma_instr_steps_nonneg(ap, tr, n - 1); }
+}
+
+/// One iteration of the run loop that continues (`Next`) keeps `run_inv`:
+/// a read found no request (the count starts again from the machine it
+/// leaves), or it is calm (`step::read_post`).
+pub proof fn lemma_run_step(p: &Program, l0: Seq<bool>, lf: int, tr: Seq<State2>, tm: Machine, nd: int, xf: bool,
+    m0: Machine, l1: Seq<bool>, m1: Machine) -> (res: (int, Seq<State2>, Machine, int, bool))
+    requires
+        run_inv(p, l0, lf, tr, tm, nd, xf, m0),
+        m0.inv(p),
+        step_post(p, m0, m1, Ctl::Next),
+        read_post(p, m0, m1, l0, l1, Ctl::Next),
+    ensures run_inv(p, l1, res.0, res.1, res.2, res.3, res.4, m1),
+{
+    let ap = p.ap@;
+    if new_false(l0, l1) {
+        lemma_last_false(l1, l1.len() as int, l0.len() as int);
+        let lf2 = last_false(l1, l1.len() as int);
+        assert(instr_steps(ap, seq![m1.g@], 0) == 0);
+        (lf2, seq![m1.g@], m1, 0, false)
+    } else {
+        assert forall|i: int| lf < i < l1.len() implies #[trigger] l1[i] by {
+            if i < l0.len() { assert(l1[i] == l0[i]); }
+        }
+        if lf >= 0 { assert(l1[lf] == l0[lf]); }
+        lemma_calm_mu(p, m0, m1);
+        let tr2 = tr.push(m1.g@);
+        let n = tr.len() - 1;
+        lemma_instr_steps_push(ap, tr, m1.g@, n);
+        assert(tr2[n] == m0.g@ && tr2[n + 1] == m1.g@);
+        assert(instr_steps(ap, tr2, n + 1) == instr_steps(ap, tr, n)
+            + if gc_steps(ap, m0.g@, m1.g@) { 0int } else { 1int });
+        assert forall|i: int| 0 <= i < tr2.len() - 1 implies #[trigger] advances(ap, tr2[i], tr2[i + 1]) by {
+            if i < n { assert(tr2[i] == tr[i] && tr2[i + 1] == tr[i + 1]); }
+        }
+        let xf2 = xf || transferred(ap, m0.g@, m1.g@);
+        let nd2 = if dretry(p, m0, m1) { nd + 1 } else { nd };
+        (lf, tr2, tm, nd2, xf2)
+    }
+}
+
+/// THEOREM (the run loop's preemption bound; docs/sandbox-guarantee.md,
+/// clause 8, roadmap 14c). At the head of every iteration of
+/// `step::run_loop`, for an accepted program, its invariant `run_inv`
+/// holds (Verus checks the loop invariant), so: every read of the
+/// preemption word after the last one that found no request (index `lf`)
+/// found a request; and unless a task transfer ran since, the iterations
+/// since the one that made that read (they start at machine `tm`) executed
+/// at most `psi(tm) <= frames * (4C + 3) + (C + 1) * stack` instructions
+/// (`cpu::instr_steps`: steps that are not collections only; `C` the
+/// bytecodes' length, `frames`, `stack` those of `tm`), and number at most
+/// `2 * psi(tm) + 1` plus the double operators' retries (`step::dretry`).
+/// The iteration that made the read executes at most one instruction after
+/// it (every iteration executes at most one: `step::step_post`).
+pub proof fn theorem_run_bounded(p: &Program, log: Seq<bool>, lf: int, tr: Seq<State2>, tm: Machine, nd: int,
+    xf: bool, m: Machine)
+    requires run_inv(p, log, lf, tr, tm, nd, xf, m),
+    ensures
+        forall|i: int| lf < i < log.len() ==> #[trigger] log[i],
+        !xf ==> instr_steps(p.ap@, tr, tr.len() - 1) <= psi(p.ap@, tm.g@),
+        !xf ==> tr.len() - 1 <= 2 * psi(p.ap@, tm.g@) + 1 + nd,
+        psi(p.ap@, tm.g@) <= tm.g@.frames.len() * (4 * code_len(p.ap@) + 3) + tok_weight(p.ap@) * tm.g@.stack.len(),
+{
+    lemma_run_bounded(p, log, lf, tr, tm, nd, xf, m);
+}
+
+proof fn lemma_run_bounded(p: &Program, log: Seq<bool>, lf: int, tr: Seq<State2>, tm: Machine, nd: int,
+    xf: bool, m: Machine)
+    requires run_inv(p, log, lf, tr, tm, nd, xf, m),
+    ensures
+        !xf ==> instr_steps(p.ap@, tr, tr.len() - 1) <= psi(p.ap@, tm.g@),
+        !xf ==> tr.len() - 1 <= 2 * psi(p.ap@, tm.g@) + 1 + nd,
+        psi(p.ap@, tm.g@) <= tm.g@.frames.len() * (4 * code_len(p.ap@) + 3) + tok_weight(p.ap@) * tm.g@.stack.len(),
+{
+    lemma_psi_bound(p.ap@, tm.g@);
+    lemma_psi_bound(p.ap@, m.g@);
+}
+
+/// COROLLARY (preemption, with its hypothesis about the C++). Hypothesis:
+/// the scheduler stored the preemption marker when the core had made `j`
+/// reads, and every read from then on returns it (the reads at index `j`
+/// and later found a request: the store becomes visible to the core's
+/// relaxed loads, and nothing clears the word while the core runs; the
+/// core itself clears it only right before it returns `RESULT_PREEMPTED`).
+/// Then at the head of every later iteration of `step::run_loop` the last
+/// read that found no request is before the store (`lf < j`), and unless a
+/// task transfer ran, the run has executed at most `psi(tm) <= frames *
+/// (4C + 3) + (C + 1) * stack` instructions in at most `2 * psi(tm) + 1 +
+/// nd` iterations since the iteration of that read (which executes at most
+/// one instruction after the read), where `tm`, the machine that iteration
+/// left, is at or before the store: the loop returns before it could run
+/// longer. Each instruction makes at most one primitive call.
+pub proof fn theorem_run_preempted(p: &Program, log: Seq<bool>, lf: int, tr: Seq<State2>, tm: Machine, nd: int,
+    xf: bool, m: Machine, j: int)
+    requires
+        run_inv(p, log, lf, tr, tm, nd, xf, m),
+        0 <= j,
+        forall|i: int| j <= i < log.len() ==> #[trigger] log[i],
+    ensures
+        lf < j,
+        !xf ==> instr_steps(p.ap@, tr, tr.len() - 1) <= psi(p.ap@, tm.g@),
+        !xf ==> tr.len() - 1 <= 2 * psi(p.ap@, tm.g@) + 1 + nd,
+        psi(p.ap@, tm.g@) <= tm.g@.frames.len() * (4 * code_len(p.ap@) + 3) + tok_weight(p.ap@) * tm.g@.stack.len(),
+{
+    lemma_run_bounded(p, log, lf, tr, tm, nd, xf, m);
+    if lf >= j {
+        assert(log[lf]);
+    }
+}
+
 } // verus!

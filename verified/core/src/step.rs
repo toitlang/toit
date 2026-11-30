@@ -2757,29 +2757,57 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
     // A bound on the methods' arities, computed when this run switches
     // tasks often (`room::room_after_switch`).
     let mut ab = crate::room::Abound { bound: crate::room::ABOUND_NONE, scans: 0 };
+    // The run-level count (ghost only; `cpu_run::run_inv`, roadmap 14c):
+    // the last read that found no request, the machine its iteration left,
+    // the states since, the double retries, whether a task transfer ran.
+    let ghost mut lf: int = -1;
+    let ghost mut tr: Seq<State2> = seq![m.with(r).g@];
+    let ghost mut tm: Machine = m.with(r);
+    let ghost mut nd: int = 0;
+    let ghost mut xf: bool = false;
+    proof { crate::cpu_run::lemma_run_init(&env.p, log.reads(), m.with(r)); }
     loop
         invariant
             rinv(&env.p, *m, r),
             m0 == *old(m),
             reaches(env.p.ap@, m0.g@, m.g@),
             crate::room::abound_ok(&env.p, ab),
+            crate::cpu_run::run_inv(&env.p, log.reads(), lf, tr, tm, nd, xf, m.with(r)),
     {
         let ghost before = m.with(r);
+        let ghost l0 = log;
         let ctl = step_r(m, &mut r, env, &mut ab, Tracked(&mut log));
         match ctl {
             Ctl::Next => {
-                proof { lemma_rstep_reaches(&env.p, m0.g@, before, m.with(r), ctl); }
+                proof {
+                    lemma_rstep_reaches(&env.p, m0.g@, before, m.with(r), ctl);
+                    lemma_rread_next(&env.p, before, m.with(r), l0, log);
+                    let (a, b, c, d, e) = crate::cpu_run::lemma_run_step(&env.p, l0.reads(), lf, tr, tm, nd, xf,
+                        before, log.reads(), m.with(r));
+                    lf = a; tr = b; tm = c; nd = d; xf = e;
+                }
             },
             Ctl::Slow => {
                 // A handler's slow path: one call site for all of them.
                 let k = m.slow_k;
                 let w = m.slow_w;
                 let ghost v = choose|v: Value| slow_pre(&env.p, *m, r, k, w, v);
+                let ghost ma = m.with(r);
+                let ghost la = log;
                 let (r2, c2) = slow(m, r, env, k, w, Ghost(v), Tracked(&mut log));
                 r = r2;
                 match c2 {
                     Ctl::Next => {
-                        proof { lemma_rstep_reaches(&env.p, m0.g@, before, m.with(r), c2); }
+                        proof {
+                            lemma_rstep_reaches(&env.p, m0.g@, before, m.with(r), c2);
+                            // The reads of both parts (`call_fast` may have read).
+                            lemma_rread_ext(&env.p, before, ma, l0, la, Ctl::Slow);
+                            assert(calm(&env.p, ma, m.with(r)) ==> calm(&env.p, before, m.with(r)));
+                            lemma_read_post_seq(&env.p, before, ma, m.with(r), l0.reads(), la.reads(), log.reads(), c2);
+                            let (a, b, c, d, e) = crate::cpu_run::lemma_run_step(&env.p, l0.reads(), lf, tr, tm, nd, xf,
+                                before, log.reads(), m.with(r));
+                            lf = a; tr = b; tm = c; nd = d; xf = e;
+                        }
                     },
                     Ctl::Exit(state, value) => { return leave_exit(m, state, value, Ghost(m0), Ghost(before), Ghost(&env.p)); },
                     Ctl::Stuck(reason) => { return leave_stuck(m, env, reason, Ghost(m0)); },
