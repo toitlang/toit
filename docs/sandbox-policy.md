@@ -697,8 +697,9 @@ reply per call. That made scenario b of the device soaks (two sandboxed
 workers calling a trusted controller on a classic ESP32) unstable from run
 to run (two-worker-stability round,
 opentoit-sandbox-artifacts/two-worker-stability/README.md): during a WiFi
-connect a worker whose stack couldn't grow piled up 11 to 17 KB of
-replies (about 1 KB each) within two seconds; that took the system heap
+connect (or right after its restart) a worker whose stack couldn't grow
+piled up 10 to 18 KB of replies (13 to 29 replies of 0.5 to 1 KB) within
+one to four seconds; that took the system heap
 from the growth mark to the floor, so neither worker could grow to handle
 its messages and both workers' sends were refused; then the controller's
 replies were refused, the error replies used up the 1 KB reserve below the
@@ -709,7 +710,11 @@ soaks, from the first such death to the end of the run. Now a call
 processes the pending messages first and, while that still runs out of
 memory, fails with `OUT_OF_MEMORY` before its request is sent (`Rpc.invoke`
 in `lib/rpc/rpc.toit`; tests/sandbox/kept-message-call-test.toit): the
-error is the same and retryable, but nothing piles up. A sandbox that sends
+error is the same and retryable, but nothing piles up. In 12 soaks of 30
+minutes (the two boards alternating), without the change 27 workers were
+ended with 244 in 3 of 6 soaks, at 5,109 to 5,527 calls a minute; with it
+none in 6 soaks, at 5,637 to 5,710 calls a minute, and no worker went more
+than 17 s without progress. A sandbox that sends
 anyway (without the library) is still bounded by its quotas and the floor,
 and ended with 244 as described above.
 The exception of a handler that fails for another reason is traced as
