@@ -1732,6 +1732,8 @@ for abi in LP64:64 ILP32:32; do
   spawn heap_quota equivalence heap-quota-limit "$a" "$b" heap_quota_step "${HEAP_LIMIT[@]}"
   spawn heap_quota equivalence heap-quota-receive-admitted "$a" "$b" heap_quota_step "${HEAP_RECEIVE[@]}"
   spawn heap_quota equivalence heap-quota-run "$a" "$b" heap_quota_run --unwind 4
+  spawn heap_quota equivalence heap-quota-floor-grow "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_GROW[@]}"
+  spawn heap_quota equivalence heap-quota-floor-external "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_EXTERNAL[@]}"
   # The finding: a message's blocks adopted without an admission check
   # exceed the quota (tests: opentoit-sandbox-artifacts/heap-accounting).
   spawn heap_quota finding heap-quota-receive "$a" "$b" heap_quota_step "the heap stays within its quota" \
@@ -1762,6 +1764,14 @@ for abi in LP64:64 ILP32:32; do
   spawn heap_quota_mutant heap-quota-run-pending "$a" "$b" heap_quota_run process.cc \
     "the first pending limit is the quota or four pages" \
     "    object_heap_.update_pending_limit();" "" --unwind 4
+  spawn heap_quota_mutant heap-quota-floor-grow-skipped "$a" "$b" heap_quota_step third_party/dartino/two_space_heap.cc \
+    "a sandbox's heap growth leaves the floor and the growth headroom free" \
+    "return (room >= 0 && room < result) ? room : result;" "return result;" \
+    -DCXXV_HEAP_FLOOR "${HEAP_GROW[@]}"
+  spawn heap_quota_mutant heap-quota-floor-external-skipped "$a" "$b" heap_quota_step process.h \
+    "a sandbox's heap growth leaves the floor and the growth headroom free" \
+    "!process_->sandbox_floor_allows(length)" "false" \
+    -DCXXV_HEAP_FLOOR "${HEAP_EXTERNAL[@]}"
 done
 encoder_handoff() {
   local label="$1" harness="$2" abi="$3" bits="$4" name="$1/$3"

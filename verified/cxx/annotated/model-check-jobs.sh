@@ -53,6 +53,10 @@ slow heap-quota-external/LP64                    4  3600
 slow heap-quota-receive-admitted/LP64            4  1800
 slow heap-quota-run/ILP32                        4  3600
 slow heap-quota-run/LP64                         4  3600
+slow heap-quota-floor-grow/ILP32                 4  3600
+slow heap-quota-floor-grow/LP64                  4  3600
+slow heap-quota-floor-external/ILP32             4  3600
+slow heap-quota-floor-external/LP64              4  3600
 # The base case's harness (its constructor, then two operations) under
 # a property that fails: the slack's witness and the base-case mutant
 # (284 s ILP32 before their violation).
