@@ -593,6 +593,11 @@ void Process::queue_reply_notice_locked(SystemMessage* refused) {
   const PolicyQuotas& quotas = policy_->quotas();
   const word factor = PolicyQuotas::RECEIVER_FACTOR;
   const word max_size = MessageEncoder::RPC_ERROR_REPLY_MAX_SIZE;
+  // The counters must stay representable, also with unlimited quotas (0).
+  if (!mailbox_has_room(mailbox_count_, 1, 0, 1) || !mailbox_has_room(mailbox_bytes_, max_size, 0, 1)) {
+    lose_reply_locked(id);
+    return;
+  }
   word count_quota = quotas.max_mailbox_messages;
   word bytes_quota = quotas.max_mailbox_bytes;
   if (count_quota > 0 && count_quota <= (INTPTR_MAX - REPLY_NOTICE_ALLOWANCE) / factor &&
