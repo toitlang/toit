@@ -1544,7 +1544,10 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
     let ghost bci: usize = r.ip@ as usize;
     proof { crate::regs::lemma_bci(p, w0); }
     let opcode = r.ip.byte(0, &p.code);
-    proof { assert(cur_op(ap, g) == toit_spec::v2::bytecodes::base_op(opcode)); }
+    proof {
+        assert(cur_op(ap, g) == toit_spec::v2::bytecodes::base_op(opcode));
+        assert(toit_spec::v2::bytecodes::base_op(ap.bytecodes[w0.bci as int]) == toit_spec::v2::bytecodes::base_op(opcode));
+    }
     let c = match opcode {
         0 => {
             let n = r.ip.byte(1, &p.code) as usize;
@@ -2389,7 +2392,10 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env, Tracked(log): Tracked<&m
     let ghost bci: usize = r.ip@ as usize;
     proof { crate::regs::lemma_bci(p, w0); }
     let opcode = r.ip.byte(0, &p.code);
-    proof { assert(cur_op(ap, g) == toit_spec::v2::bytecodes::base_op(opcode)); }
+    proof {
+        assert(cur_op(ap, g) == toit_spec::v2::bytecodes::base_op(opcode));
+        assert(toit_spec::v2::bytecodes::base_op(ap.bytecodes[w0.bci as int]) == toit_spec::v2::bytecodes::base_op(opcode));
+    }
     let c = match opcode {
         1 => {
             let n = ip_u16(p, r.ip, 1);
