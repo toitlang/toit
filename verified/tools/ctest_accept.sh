@@ -56,8 +56,8 @@ accept() {
   local out="$1" known="$2" flaky="$3" host="$4" bad=0 line name kind i ok
   while read -r line; do
     # "419 - tests/udp-reuse-port-test.toit (Failed)"
-    name=$(sed -nE 's/^[0-9]+ - (.*) \([^()]*\)$/\1/p' <<< "$line")
-    kind=$(sed -nE 's/^[0-9]+ - .* \(([^()]*)\)$/\1/p' <<< "$line")
+    name=$(sed -nE 's/^[0-9]+ - (.*) \([^()]*\)( +[A-Za-z0-9_ -]+)?$/\1/p' <<< "$line")
+    kind=$(sed -nE 's/^[0-9]+ - .* \(([^()]*)\)( +[A-Za-z0-9_ -]+)?$/\1/p' <<< "$line")
     if [ -n "$name" ] && [ "$kind" = Failed ] && [[ " $known " == *" $name "* ]]; then
       echo "known environmental failure: $name"
     elif [ -n "$name" ] && { [ "$kind" = Failed ] || [ "$kind" = Timeout ]; } \
@@ -136,6 +136,16 @@ RERUN
   failed "30 - tests/net-a.toit (Timeout)"
   echo tests/net-a.toit > "$dir/pass"
   expect_case "flaky timeout that passes on the first rerun" 0 "RERUN: tests/net-a.toit .*rerun 1 of up to 3" 1
+  # ctest prints a test's labels after the result; the gate's own TLS
+  # timeout looked like this and was not recognized.
+  failed "30 - tests/net-a.toit (Timeout)         flaky"
+  echo tests/net-a.toit > "$dir/pass"
+  expect_case "flaky timeout printed with its label" 0 "RERUN: tests/net-a.toit .*rerun 1 of up to 3" 1
+  failed "12 - tests/unmarked.toit (Failed)  slow"
+  echo tests/unmarked.toit > "$dir/pass"
+  expect_case "unmarked test printed with another label" 1 "not accepted: 12 - tests/unmarked.toit" 0
+  failed "419 - tests/known.toit (Failed) flaky"
+  expect_case "known failure printed with a label" 0 "known environmental failure: tests/known.toit" 0
   failed "30 - tests/net-a.toit (Failed)"
   echo tests/net-a.toit > "$dir/pass-late"
   expect_case "flaky failure that passes on the third rerun" 0 "RERUN: tests/net-a.toit .*rerun 3 of up to 3" 3
