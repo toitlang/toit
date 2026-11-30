@@ -2807,7 +2807,7 @@ mutant string-write-af4ba7ab prims/string_write.render src/primitive_core.cc "No
 mutant string-write-af4ba7ab-disjoint prims/string_write.render src/primitive_core.cc PASS "-allow_assume -allow_dead_code -prover z3v4.5" \
   "  memmove(&dest.address()[dest_index]" "  memcpy(&dest.address()[dest_index]" \
   "  //@ if (bs != bd) blob_take(bs);" "  //@ assume(bs != bd);\n  //@ blob_take(bs);" \
-  "    close mm_pre(mm_two, d, s, to - from);\n" "" \
+  "    assert [?g]uchars(s, to - from, ?cs);\n    close mm_pre(mm_two(g, cs), d, s, to - from);\n" "" \
   "    open mm_post(_, _, _, _);\n    uchars_join(s);" "    uchars_join(s);"
 # The retry rule (oom_unchanged): an out-of-memory error after the
 # destination's copy-on-write copy is installed is rejected.
