@@ -43,12 +43,20 @@ int main() {
   initial_count = nondet_word();
   CXXV_ASSUME(initial_count >= 0);
   caller.timer_count_ = initial_count;
+#ifdef CXXV_HEAP_NULL
+  // The class-(a) mutant (run.sh not-oom-timer-delete) only: the null object
+  // a heap reference, as the VM's is, so that the not_oom property (stated
+  // for such a null object) is not met vacuously by the trace ESBMC reports.
+  static uword null_words[2];
+  program_null = HeapObject::from_address(reinterpret_cast<uword>(null_words));
+#endif
   caller.null_ = program_null;
   Object* frame[] = {second.object, g.object};
   uword original = t.words[2];
   g.save();
   t.save();
   Object* result = primitive_delete(&caller, frame + 1);
+  CXXV_NOT_OOM_OR_NULL(result, program_null, "the result is no out-of-memory error");
 
   int error = -1;
   if (!g.has_type(TimerResourceGroup::tag_min, TimerResourceGroup::tag_max)) error = Program::WRONG_OBJECT_TYPE_INDEX;
@@ -67,6 +75,7 @@ int main() {
 
   if (error < 0) {
     Object* retry = primitive_delete(&caller, frame + 1);
+    CXXV_NOT_OOM_OR_NULL(retry, program_null, "the result of the repeated deletion is no out-of-memory error");
     uword closed = (static_cast<uword>(Program::ALREADY_CLOSED_INDEX) << Error::ERROR_SHIFT) | Error::ERROR_TAG;
     CXXV_ASSERT(reinterpret_cast<uword>(retry) == closed && removals == 1 && caller.timer_count_ == expected_count,
                 "repeated deletion reports closure without releasing another quota slot");

@@ -40,6 +40,27 @@
 // it; the mutants of run.sh name it).
 #define CXXV_RO_KEPT(condition, what) CXXV_ASSERT((condition), "ro_kept: " what)
 
+// The retry rule's class (a) (verified/CONTRACTS.toml [prim_retry] `a`,
+// evidence "esbmc"): a primitive that never fails for want of memory. A
+// harness states, right after each call of the primitive and so on every
+// path, that the result is cxxv::not_oom_result (model/objects.render
+// `not_oom`, the same statement as VeriFast's). The property message starts
+// with "not_oom: " (contract_check.toit looks for it; the mutants of run.sh
+// name it).
+#define CXXV_NOT_OOM(result, what) CXXV_ASSERT(cxxv::not_oom_result(result), "not_oom: " what)
+// The same for a primitive that returns the process's null object, which a
+// harness gives as an arbitrary word (an extern HeapObject*): stated for a
+// null object that is a heap reference, as the VM's is (the image
+// verifier's roots_ok: the null root is the null class's oddball). An
+// implication, not an assumption: the job's other properties keep the
+// arbitrary word.
+#define CXXV_NOT_OOM_OR_NULL(result, null, what) \
+  CXXV_ASSERT(!toit::is_heap_object(null) || cxxv::not_oom_result(result), "not_oom: " what)
+// The same for task_transfer, whose transfer result is the task it switches
+// to, marked (cxxv::marked_task_result).
+#define CXXV_NOT_OOM_OR_TASK(result, task, what) \
+  CXXV_ASSERT(cxxv::not_oom_result(result) || cxxv::marked_task_result(result, task), "not_oom: " what)
+
 namespace cxxv {
 
 // The value FAIL(index) returns (Primitive::mark_as_error of the index).
@@ -54,6 +75,37 @@ inline bool is_oom_result(toit::Object* result) {
   return result == failure_value(toit::Program::MALLOC_FAILED_INDEX) ||
          result == failure_value(toit::Program::ALLOCATION_FAILED_INDEX) ||
          result == failure_value(toit::Program::CROSS_PROCESS_GC_INDEX);
+}
+
+// Whether a primitive's result is no out-of-memory failure in the retry
+// protocol's sense (v2_primitive_failed compares the unmarked error with the
+// three roots): no marked word at all (a smi or a heap reference), or an
+// immediate error (FAIL) naming an error root other than the three. A marked
+// heap reference (Error::from of a root) is not accepted: which root it is
+// depends on the program. With the loader's distinct error roots
+// (Program::has_valid_error_roots) such a result never decodes to one of
+// the three (VeriFast: model/retry.h not_oom_no_retry).
+inline bool not_oom_result(toit::Object* result) {
+  ::uword w = reinterpret_cast<::uword>(result);
+  if ((w & toit::Error::ERROR_TAG) != toit::Error::ERROR_TAG) return true;
+  ::uword index = w >> toit::Error::ERROR_SHIFT;
+  return index >= static_cast<::uword>(toit::Program::FIRST_ERROR_INDEX) &&
+         index < static_cast<::uword>(toit::Program::ROOT_COUNT) &&
+         index != static_cast<::uword>(toit::Program::ALLOCATION_FAILED_INDEX) &&
+         index != static_cast<::uword>(toit::Program::MALLOC_FAILED_INDEX) &&
+         index != static_cast<::uword>(toit::Program::CROSS_PROCESS_GC_INDEX);
+}
+
+// task_transfer's result on a transfer: Primitive::mark_as_error of the task
+// it switches to, `task` (the harness's argument; read through it, not
+// through the marked word, whose integer-made pointer ESBMC cannot follow):
+// a marked reference to an object whose class tag is TASK_TAG. No such
+// object is one of the three roots: they are strings (the image verifier's
+// roots_ok, every root from ROOT_FIRST_STRING_I on a string: spec
+// v2/image.rs string_root).
+inline bool marked_task_result(toit::Object* result, toit::Object* task) {
+  if (!toit::is_heap_object(task) || toit::HeapObject::cast(task)->class_tag() != toit::TASK_TAG) return false;
+  return reinterpret_cast<::uword>(result) == (reinterpret_cast<::uword>(task) | toit::Error::ERROR_TAG);
 }
 
 // A copy of an object's words, taken before the call: Snapshot<sizeof(T)>.

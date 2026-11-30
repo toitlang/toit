@@ -99,6 +99,7 @@ int main() {
   cxxv::Snapshot<sizeof(false_header)> false_before(&false_header);
   cxxv::Snapshot<sizeof(true_header)> true_before(&true_header);
   Object* result = primitive_task_transfer(&caller, args + 1);
+  CXXV_NOT_OOM_OR_TASK(result, selected, "the result is no out-of-memory error (an immediate other error or the marked task)");
   CXXV_RO_KEPT(false_before.same() && true_before.same(), "the program-heap roots are unchanged");
   bool wrong = !valid_task || !valid_bool;
   bool dead = !wrong && !same && !live;

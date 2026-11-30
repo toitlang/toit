@@ -107,6 +107,7 @@ int main() {
   proxy.save();
   Object* frame[] = {timeout, proxy.object};
   Object* result = primitive_arm(&caller, frame + 1);
+  CXXV_NOT_OOM_OR_NULL(result, program_null, "the result is no out-of-memory error");
   int error = -1;
   if (!proxy.has_type(Timer::tag_min, Timer::tag_max)) error = Program::WRONG_OBJECT_TYPE_INDEX;
   else if (!proxy.live) error = Program::ALREADY_CLOSED_INDEX;

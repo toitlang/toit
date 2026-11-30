@@ -67,6 +67,7 @@ int main() {
   resource_proxy.save();
   Object* frame[] = {r.object, group_proxy.object};
   Object* result = primitive_read_state(&caller, frame + 1);
+  CXXV_NOT_OOM(result, "the result is no out-of-memory error");
   int error = -1;
   if (!group_proxy.has_type(ResourceGroup::tag_min, ResourceGroup::tag_max)) error = Program::WRONG_OBJECT_TYPE_INDEX;
   else if (!group_proxy.live) error = Program::ALREADY_CLOSED_INDEX;

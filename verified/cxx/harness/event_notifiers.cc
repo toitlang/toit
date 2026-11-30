@@ -69,6 +69,7 @@ int main() {
   } else {
     Object* frame[] = {r.object, group_proxy.object};
     result = primitive_unregister_monitor_notifier(&caller, frame + 1);
+    CXXV_NOT_OOM_OR_NULL(result, program_null, "the result of unregistration is no out-of-memory error");
     CXXV_ASSERT(frame[0] == r.object && frame[1] == group_proxy.object,
                 "unregistration preserves its two argument slots");
   }

@@ -913,6 +913,12 @@ spawn cpp_violation ro-kept-events-read-state LP64 64 event_read_state primitive
   "ro_kept: an argument that can be a program-heap object is unchanged" \
   $'PRIMITIVE(read_state) {\n' \
   $'PRIMITIVE(read_state) {\n  if (is_byte_array(__args[0]) && !ByteArray::cast(__args[0])->has_external_address()) ByteArray::cast(__args[0])->clear_external_address();\n'
+# The retry rule's class (a), the events family (read_state,
+# unregister_monitor_notifier): read_state's check failing with MALLOC_FAILED.
+spawn cpp_violation not-oom-events-read-state LP64 64 event_read_state primitive_events.cc \
+  "not_oom: the result is no out-of-memory error" \
+  $'  if (source == null) FAIL(WRONG_OBJECT_TYPE);\n  return Smi::from(source->read_state(resource));' \
+  $'  if (source == null) FAIL(MALLOC_FAILED);\n  return Smi::from(source->read_state(resource));'
 # timer_arm_inputs INC: the timer queue's code for the timer-arm harness.
 timer_arm_inputs() {
   local inc="$1"
@@ -1419,6 +1425,17 @@ spawn cpp_violation ro-kept-timer-delete ILP32 32 timer_delete resources/timer.c
   "ro_kept: an argument that can be a program-heap object is unchanged" \
   $'PRIMITIVE(delete) {\n' \
   $'PRIMITIVE(delete) {\n  if (is_byte_array(__args[0]) && !ByteArray::cast(__args[0])->has_external_address()) ByteArray::cast(__args[0])->clear_external_address();\n'
+# The retry rule's class (a) (CONTRACTS.toml [prim_retry] a_esbmc), the timer
+# family (timer.arm, timer.delete): delete's group check failing with
+# MALLOC_FAILED instead of WRONG_OBJECT_TYPE must violate the not_oom
+# property stated right after the call. -DCXXV_HEAP_NULL: the null object
+# a heap reference (the harness gives it as an arbitrary word, for which the
+# property holds vacuously; a trace with one may violate the result's other
+# check first).
+spawn cpp_violation not-oom-timer-delete ILP32 32 timer_delete resources/timer.cc \
+  "not_oom: the result is no out-of-memory error" \
+  "  if (timer->resource_group() != resource_group) FAIL(WRONG_OBJECT_TYPE);" \
+  "  if (timer->resource_group() != resource_group) FAIL(MALLOC_FAILED);" -DCXXV_HEAP_NULL
 # The retry rule's mutants (CONTRACTS.toml [prim_retry], evidence esbmc): a
 # state change before an out-of-memory return. timer.init: timer.create's
 # undo copied into init, giving back a quota slot it never took;
@@ -1975,6 +1992,11 @@ spawn cpp_violation ro-kept-task-new LP64 64 task_new primitive_core.cc \
   "ro_kept: the code argument is unchanged" \
   "  //@ error_word(Program_ALLOCATION_FAILED_INDEX);\n  if (task == null) FAIL(ALLOCATION_FAILED);" \
   $'  if (task == null) FAIL(ALLOCATION_FAILED);\n  code->set_has_active_finalizer();' -DRAW
+# The retry rule's class (a), the task family (task_transfer): the dead-task
+# check failing with CROSS_PROCESS_GC.
+spawn cpp_violation not-oom-task-transfer ILP32 32 task_transfer primitive_core.cc \
+  "not_oom: the result is no out-of-memory error (an immediate other error or the marked task)" \
+  "    if (!to->has_stack()) FAIL(ERROR);" "    if (!to->has_stack()) FAIL(CROSS_PROCESS_GC);" -DRAW
 for target in LP64 ILP32; do
   if [ "$TIER" = fast ] && [[ "v2-table-loop/$target" == *"$filter"* ]]; then spawn ./loader/wp.sh "$target"; fi
   if [ "$TIER" = fast ] && [[ "gc-page-scan-wp/$target" == *"$filter"* ]]; then spawn ./heap/page-scan-wp.sh "$target"; fi
