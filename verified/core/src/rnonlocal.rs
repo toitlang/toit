@@ -450,6 +450,7 @@ pub fn op_try(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, 
         bci + 1 < 0x1000_0000,
         sp::step(env.p.ap@, old(m).g@) == sp::op_try(env.p.ap@, old(m).g@),
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
 {
     let p = &env.p;
     if !call_fast(m, r, env, Tracked(&mut *log)) {
@@ -710,6 +711,7 @@ pub fn op_try_v(m: &mut Machine, r0: Regs, env: &Env, bci: usize, opcode: u8, Tr
         bci + 1 < 0x1000_0000,
         sp::step(env.p.ap@, old(m).g@) == sp::op_try(env.p.ap@, old(m).g@),
     ensures rpost(&env.p, *old(m), r0, *final(m), res.0, res.1),
+        read_post(&env.p, old(m).with(r0), final(m).with(res.0), old(log).reads(), final(log).reads(), res.1),
 {
     let mut r = r0;
     let c = op_try(m, &mut r, env, bci, opcode, Tracked(&mut *log));

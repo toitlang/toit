@@ -105,7 +105,7 @@ pub proof fn lemma_rnext_post(p: &Program, m0: Machine, r0: Regs, m1: Machine, r
         step_ok(p.ap@, p.cert@, m0.g@),
         rnext(p, m1, r1, sp::step(p.ap@, m0.g@)),
         rsame(m0, m1),
-    ensures rpost(p, m0, r0, m1, r1, Ctl::Next),
+    ensures rpost(p, m0, r0, m1, r1, Ctl::Next), ran_post(p, m0.with(r0), m1.with(r1), Ctl::Next),
 {
     lemma_matches(p, m0.with(r0), m1.with(r1), Ctl::Next);
     lemma_room_same(p, m0.with(r0), m1.with(r1));
@@ -122,6 +122,7 @@ pub fn rfallback(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u
         sp::step(env.p.ap@, old(m).g@) == sp::operator_fallback(env.p.ap@, old(m).g@, opcode),
         bci + 1 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
 {
     proof { assert(env.p.ap@.invoke_offsets.len() == 19); }
     let sel = env.p.invoke_offsets.at((opcode - 62) as usize) as i64;
@@ -143,6 +144,7 @@ pub fn op_invoke_eq(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode
         opcode == 62,
         bci + 1 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -226,6 +228,7 @@ pub fn op_invoke_relational(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize
         63 <= opcode <= 66,
         bci + 1 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -287,6 +290,7 @@ pub fn op_invoke_arith(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opc
         67 <= opcode <= 77,
         bci + 1 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -364,6 +368,7 @@ pub fn arith_double(m: &mut Machine, r: Regs, env: &Env, bci: usize, opcode: u8,
         toit_spec::v2::prim::allocates_double(env.p.ap@, old(m).g@, opcode),
         bci + 1 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), r, *final(m), res.0, res.1),
+        read_post(&env.p, old(m).with(r), final(m).with(res.0), old(log).reads(), final(log).reads(), res.1),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -430,8 +435,33 @@ pub fn arith_double(m: &mut Machine, r: Regs, env: &Env, bci: usize, opcode: u8,
         match crate::step::resume(m, env, c, Ghost(m1)) {
             (Some(r2), Ctl::Next) => {
                 proof {
-                    toit_spec::v2::gc::lemma_gc_steps_refl(ap, m.with(r2).g@);
-                    crate::step::lemma_steps_post_gc(p, w0, m1, m.with(r2), m.with(r2), Ctl::Next);
+                    let mf = m.with(r2);
+                    toit_spec::v2::gc::lemma_gc_steps_refl(ap, mf.g@);
+                    crate::step::lemma_steps_post_gc(p, w0, m1, mf, mf, Ctl::Next);
+                    // One step from `w0`: the collections, then the fallback's.
+                    lemma_advances_gc(ap, w0.g@, m1.g@, mf.g@, mf.g@);
+                    if crate::step::ran(ap, m1.g@, mf.g@) {
+                        crate::step::lemma_ran_gc(ap, w0.g@, m1.g@, mf.g@, mf.g@);
+                    } else {
+                        // The fallback grew the stack: a double's retry (`dretry`).
+                        toit_spec::v2::gc::lemma_gc_steps_trans(ap, w0.g@, m1.g@, mf.g@);
+                        crate::regs::lemma_bci(p, w0);
+                        assert(toit_spec::v2::sound::cur_op(ap, w0.g@) == opcode);
+                        assert(crate::step::dretry(p, w0, mf));
+                    }
+                    // The read: the fallback's, or calm (moved over the collections).
+                    if crate::step::calm(p, m1, mf) {
+                        toit_spec::v2::gc::lemma_gc_steps_refl(ap, w0.g@);
+                        crate::regs::lemma_bci(p, w0);
+                        assert(toit_spec::v2::sound::cur_op(ap, w0.g@) == opcode);
+                        if crate::step::grew(p, m1, mf) || crate::step::dretry(p, m1, mf) {
+                            toit_spec::v2::gc::lemma_gc_steps_trans(ap, w0.g@, m1.g@, mf.g@);
+                            assert(crate::step::dretry(p, w0, mf));
+                        } else {
+                            crate::step::lemma_ran_gc(ap, w0.g@, m1.g@, mf.g@, mf.g@);
+                            assert(toit_spec::v2::sound::cur_op(ap, m1.g@) == opcode);
+                        }
+                    }
                 }
                 return (r2, Ctl::Next);
             },
@@ -464,6 +494,10 @@ pub fn arith_double(m: &mut Machine, r: Regs, env: &Env, bci: usize, opcode: u8,
             proof {
                 toit_spec::v2::gc::lemma_gc_steps_refl(ap, g);
                 crate::step::lemma_step_post_gc(p, w0, w0, m2, m.with(r2), Ctl::Next);
+                toit_spec::v2::gc::lemma_gc_steps_shape(ap, m2.g@, m.with(r2).g@);
+                crate::regs::lemma_bci(p, w0);
+                assert(toit_spec::v2::sound::cur_op(ap, w0.g@) == opcode);
+                crate::step::lemma_calm_flat(p, w0, m.with(r2));
             }
             (r2, Ctl::Next)
         },

@@ -186,8 +186,10 @@ pub fn op_invoke_block(m: &mut Machine, env: &Env, bci: usize, opcode: u8, n: us
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_block(env.p.ap@, old(m).g@, n as int),
         bci + 2 < 0x1000_0000,
     ensures step_post(&env.p, *old(m), *final(m), r),
+        read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
 {
     if let Some(c) = ensure_room(m, env) {
+        proof { if c == Ctl::Next { lemma_calm_grew_or_popped(&env.p, *old(m), *m, c); } }
         return c;
     }
     let p = &env.p;
@@ -229,7 +231,7 @@ pub fn op_invoke_block(m: &mut Machine, env: &Env, bci: usize, opcode: u8, n: us
     }
     m.drop_vals(p, n - arity);
     let r = m.push_call(env, t, bci + 2, 0, Tracked(&mut *log));
-    proof { lemma_matches(p, m0, *m, r); }
+    proof { lemma_matches(p, m0, *m, r); lemma_read_once_post(p, m0, *m, old(log).reads(), log.reads(), r); }
     r
 }
 

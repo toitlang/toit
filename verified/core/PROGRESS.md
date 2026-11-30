@@ -1,5 +1,28 @@
 # Phase 4a progress (verified core, format 2 on x86-64)
 
+## The run-level preemption bound (branch proofs/cpu-run-level, 2026-11-30)
+
+Ghost only (device code identical: the core object's disassembly,
+thumbv7m, both loop configurations; codegen sections pass); no epoch
+change (no input touched); no new trusted item. Roadmap 14c (i)-(iii):
+* `step_post` on `Next`: `ran` (an outcome between collections) or `grew`
+  (collections only, without and then with `retry_room`: `grow`,
+  `unwind::try_grow`) or `dretry` (a double operator's fallback grew the
+  stack after its allocation failed after a collection). `resume`/
+  `resume_with` keep a single step a single step (`ensure_room_all` only
+  adds room); `rpost` uses `step_post` alone on `Next`.
+* `read_post` (log extended; on `Next` a new read found no request, or
+  `calm`) in every reading handler, `step_machine` and `slow`;
+  `rread_post` (opaque; three broadcast lemmas) in `step_r`, `step_c`,
+  `step_cold`. Raises state `popped_post` (fewer frames), `grow`
+  `grew_or_popped`, `try_grow` its TRY variant.
+* `cpu_run.rs` (new, not an epoch input): `lemma_nonread_outcome`,
+  `lemma_calm_mu`, `run_inv`, `lemma_run_step`, `theorem_run_bounded`,
+  `theorem_run_preempted`. `run_loop` keeps `run_inv` as loop invariant.
+Open: (iv) task transfers (the theorems hold while none ran since the
+last read that found no request). Mutants (all failed): see
+docs/sandbox-guarantee.md 1.2.
+
 ## The preemption reads as verified contracts (branch proofs/cpu-gaps, 2026-11-30)
 
 `view::ReadLog` (tracked, ghost only): the reads of the preemption word

@@ -332,7 +332,8 @@ pub fn ensure_room_all(m: &mut Machine, env: &Env) -> (c: Ctl)
     ensures
         c == Ctl::Next || is_limit(c),
         c == Ctl::Next ==> final(m).inv(&env.p) && room_ok(&env.p, *final(m))
-            && toit_spec::v2::gc::gc_steps(env.p.ap@, old(m).g@, final(m).g@),
+            && toit_spec::v2::gc::gc_steps(env.p.ap@, old(m).g@, final(m).g@)
+            && final(m).top - final(m).ftop >= old(m).top - old(m).ftop,
 {
     proof { toit_spec::v2::gc::lemma_gc_steps_refl(env.p.ap@, m.g@); }
     let p = &env.p;
@@ -428,6 +429,7 @@ pub fn ensure_room_all(m: &mut Machine, env: &Env) -> (c: Ctl)
         assert(m.len - m.top == m1.len - m1.top);
         assert(m.ftop == m1.ftop);
         assert(m.len >= total);
+        assert(m.top - m.ftop >= needed);
         assert forall|j: int| 0 <= j < g.frames.len() implies #[trigger] frame_room(p, *m, j) by {
             assert(g2.frames[j] == g.frames[j]);
             assert(frame_need(p, m.g@, j) == frame_need(p, g, j));

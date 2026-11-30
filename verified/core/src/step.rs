@@ -125,12 +125,16 @@ pub proof fn lemma_step_post_gc(p: &Program, m0: Machine, ma: Machine, mb: Machi
     requires
         gc_steps(p.ap@, m0.g@, ma.g@),
         step_post(p, ma, mb, r),
+        ran_post(p, ma, mb, r),
         gc_steps(p.ap@, mb.g@, m1.g@),
         (r is Next || (r is Exit && (r->Exit_0 == RESULT_PREEMPTED || r->Exit_0 == RESULT_YIELDED))) ==> m1.inv(p),
-    ensures step_post(p, m0, m1, r),
+    ensures step_post(p, m0, m1, r), ran_post(p, m0, m1, r),
 {
     if r is Next || (r is Exit && (r->Exit_0 == RESULT_PREEMPTED || r->Exit_0 == RESULT_YIELDED)) {
         lemma_advances_gc(p.ap@, m0.g@, ma.g@, mb.g@, m1.g@);
+    }
+    if r is Next {
+        lemma_ran_gc(p.ap@, m0.g@, ma.g@, mb.g@, m1.g@);
     }
 }
 
@@ -168,7 +172,7 @@ pub proof fn lemma_alloc_gc(p: &Program, m0: Machine, m1: Machine, c: Ctl, g2: S
         0 <= k <= m0.g@.stack.len(),
         c == Ctl::Next || is_limit(c),
         c == Ctl::Next ==> m1.refines(p) && m1.g@ == toit_spec::v2::gc::alloc_push(g2, o, k, len),
-    ensures step_post(p, m0, m1, c),
+    ensures step_post(p, m0, m1, c), ran_post(p, m0, m1, c),
 {
     if c == Ctl::Next {
         let ap = p.ap@;
@@ -184,6 +188,7 @@ pub proof fn lemma_alloc_gc(p: &Program, m0: Machine, m1: Machine, c: Ctl, g2: S
         toit_spec::v2::gc::lemma_gc_steps_alloc(ap, g, g2, o, k, len);
         toit_spec::v2::gc::lemma_gc_steps_refl(ap, g);
         assert(gc_around(ap, g, g, t, m1.g@));
+        assert(ran_around(ap, g, g, t, m1.g@));
         toit_spec::v2::gc::lemma_gc_steps_wf(ap, p.cert@, t, m1.g@);
     }
 }
@@ -294,9 +299,262 @@ pub open spec fn back_raw(op: u8) -> bool {
     (85 <= op && op <= 88) || op == 118
 }
 
+// ---------------------------------------------------------------------------
+// The run-level count (docs/sandbox-guarantee.md, clause 8; roadmap 14c).
+// Ghost only. Every iteration of the run loop either reads the preemption
+// word and finds no request, or is `calm`: the stack grew, or an
+// instruction ran that is not a checked point (`cpu::checked_point`).
+// `cpu_run.rs` turns this into the bound of `run_inv`.
+
+/// An instruction ran: an outcome between collections.
+pub open spec fn ran_around(ap: Program2, g0: State2, ga: State2, gb: State2, g1: State2) -> bool {
+    &&& gc_steps(ap, g0, ga)
+    &&& exists|o: Outcome2| #[trigger] outcome(ap, ga, o) && continues(o, gb)
+    &&& gc_steps(ap, gb, g1)
+}
+
+/// From `g0` to `g1` an instruction ran, with collections before and after.
+pub open spec fn ran(ap: Program2, g0: State2, g1: State2) -> bool {
+    exists|ga: State2, gb: State2| #[trigger] ran_around(ap, g0, ga, gb, g1)
+}
+
+/// On `Next`, an instruction ran.
+pub open spec fn ran_post(p: &Program, m0: Machine, m1: Machine, r: Ctl) -> bool {
+    r == Ctl::Next ==> ran(p.ap@, m0.g@, m1.g@)
+}
+
+/// On `Next`, an instruction ran and left fewer than `n` frames (a raise or
+/// a throw: the exception unwound past a frame).
+pub open spec fn popped_post(p: &Program, m0: Machine, m1: Machine, r: Ctl, n: int) -> bool {
+    r == Ctl::Next ==> ran(p.ap@, m0.g@, m1.g@) && m1.g@.frames.len() < n
+}
+
+/// On `Next`, only the stack grew, or an instruction ran and popped frames
+/// (`grow`'s resource throws).
+pub open spec fn grew_or_popped(p: &Program, m0: Machine, m1: Machine, r: Ctl) -> bool {
+    r == Ctl::Next ==> grew(p, m0, m1) || (ran(p.ap@, m0.g@, m1.g@) && m1.g@.frames.len() < m0.g@.frames.len())
+}
+
+/// The room an instruction whose handler grew the stack checks when it runs
+/// again: a call's (`ensure_room`: a frame record, the maximal height and
+/// the reserve), one word more at TRY (`unwind::op_try`).
+pub open spec fn retry_room(p: &Program, m: Machine) -> bool {
+    m.top - m.ftop >= FRAME_WORDS + p.max_height + STACK_RESERVE
+        + (if p.ap@.bytecodes[m.g@.bci as int] == 97 { 1int } else { 0int })
+}
+
+/// Only the stack grew: the state is the one before, up to collections (the
+/// instruction did not run; it runs again), and the machine has the room
+/// the instruction checks, which it did not have before.
+pub open spec fn grew(p: &Program, m0: Machine, m1: Machine) -> bool {
+    &&& gc_steps(p.ap@, m0.g@, m1.g@)
+    &&& !retry_room(p, m0)
+    &&& retry_room(p, m1)
+}
+
+/// A double operator whose result could not be allocated (after collections)
+/// called its method, which grew the stack: the state is the one before, up
+/// to collections, and the machine has the room of a call. Unlike `grew`,
+/// the machine may have had that room before: a collection can shrink the
+/// stack (the core's contracts allow it; the C++ collector keeps that room,
+/// `Stack::shrink_v2_for_gc`). Counted on its own by `run_inv`.
+pub open spec fn dretry(p: &Program, m0: Machine, m1: Machine) -> bool {
+    &&& gc_steps(p.ap@, m0.g@, m1.g@)
+    &&& toit_spec::v2::prim::allocates_double(p.ap@, m0.g@, cur_op(p.ap@, m0.g@))
+    &&& retry_room(p, m1)
+}
+
+/// An iteration (or the part of one from `m0` to `m1`) that needs no read
+/// of the preemption word: the stack grew; or an instruction ran whose
+/// handler never reads the word (`cpu_run::nonread_op`: no call, tail call
+/// or BRANCH_BACK); or one that is not a checked point (on the states
+/// before and after: collections keep the frames and the bci). Or a double
+/// operator's fallback grew the stack (`dretry`).
+pub open spec fn calm(p: &Program, m0: Machine, m1: Machine) -> bool {
+    ||| grew(p, m0, m1)
+    ||| ran(p.ap@, m0.g@, m1.g@) && crate::cpu_run::nonread_op(cur_op(p.ap@, m0.g@))
+    ||| ran(p.ap@, m0.g@, m1.g@) && !crate::cpu::checked_point(p.ap@, m0.g@, m1.g@)
+    ||| dretry(p, m0, m1)
+}
+
+/// The log `l1` extends `l0` (reads are only appended).
+pub open spec fn log_ext(l0: Seq<bool>, l1: Seq<bool>) -> bool {
+    &&& l0.len() <= l1.len()
+    &&& forall|i: int| 0 <= i < l0.len() ==> #[trigger] l1[i] == l0[i]
+}
+
+/// A read appended after `l0` found no request.
+pub open spec fn new_false(l0: Seq<bool>, l1: Seq<bool>) -> bool {
+    exists|i: int| l0.len() <= i < l1.len() && !#[trigger] l1[i]
+}
+
+/// What an iteration of the run loop (or a part of it, from machine `m0`
+/// and log `l0` to `m1` and `l1` with result `c`) does with the preemption
+/// word (roadmap 14c (i)): reads are only appended; if the run continues
+/// (`Next`), a read found no request, or the iteration is `calm`. So a
+/// checked point that continues has read the word and found no request.
+pub open spec fn read_post(p: &Program, m0: Machine, m1: Machine, l0: Seq<bool>, l1: Seq<bool>, c: Ctl) -> bool {
+    &&& log_ext(l0, l1)
+    &&& c == Ctl::Next ==> new_false(l0, l1) || calm(p, m0, m1)
+}
+
+/// An outcome that continues: an instruction ran.
+pub proof fn lemma_ran_outcome(ap: Program2, g0: State2, o: Outcome2, g1: State2)
+    requires outcome(ap, g0, o), continues(o, g1),
+    ensures ran(ap, g0, g1), advances(ap, g0, g1),
+{
+    toit_spec::v2::gc::lemma_gc_steps_refl(ap, g0);
+    toit_spec::v2::gc::lemma_gc_steps_refl(ap, g1);
+    assert(ran_around(ap, g0, g0, g1, g1));
+}
+
+/// Collections around a step that ran.
+pub proof fn lemma_ran_gc(ap: Program2, g0: State2, ga: State2, gb: State2, g1: State2)
+    requires gc_steps(ap, g0, ga), ran(ap, ga, gb), gc_steps(ap, gb, g1),
+    ensures ran(ap, g0, g1),
+{
+    let (gc, gd) = choose|gc: State2, gd: State2| #[trigger] ran_around(ap, ga, gc, gd, gb);
+    toit_spec::v2::gc::lemma_gc_steps_trans(ap, g0, ga, gc);
+    toit_spec::v2::gc::lemma_gc_steps_trans(ap, gd, gb, g1);
+    assert(ran_around(ap, g0, gc, gd, g1));
+}
+
+/// An instruction that ran and popped frames is no checked point.
+pub proof fn lemma_calm_popped(p: &Program, m0: Machine, m1: Machine, r: Ctl, n: int)
+    requires popped_post(p, m0, m1, r, n), n <= m0.g@.frames.len(), r == Ctl::Next,
+    ensures calm(p, m0, m1),
+{
+}
+
+/// An instruction that ran and pushed no frame, at an opcode that is no tail
+/// call and no BRANCH_BACK, is calm.
+pub proof fn lemma_calm_flat(p: &Program, m0: Machine, m1: Machine)
+    requires
+        ran(p.ap@, m0.g@, m1.g@),
+        m1.g@.frames.len() <= m0.g@.frames.len(),
+        !crate::cpu::tail_op(cur_op(p.ap@, m0.g@)),
+        !crate::cpu::branch_back_op(cur_op(p.ap@, m0.g@)),
+    ensures calm(p, m0, m1),
+{
+}
+
+/// `grew_or_popped` is calm.
+pub proof fn lemma_calm_grew_or_popped(p: &Program, m0: Machine, m1: Machine, r: Ctl)
+    requires grew_or_popped(p, m0, m1, r), r == Ctl::Next,
+    ensures calm(p, m0, m1),
+{
+}
+
+/// Collections after a calm part, which keep the room (`ensure_room_all`).
+pub proof fn lemma_calm_gc(p: &Program, m0: Machine, mb: Machine, m1: Machine)
+    requires
+        calm(p, m0, mb),
+        gc_steps(p.ap@, mb.g@, m1.g@),
+        mb.top - mb.ftop <= m1.top - m1.ftop,
+    ensures calm(p, m0, m1),
+{
+    let ap = p.ap@;
+    toit_spec::v2::gc::lemma_gc_steps_shape(ap, mb.g@, m1.g@);
+    toit_spec::v2::gc::lemma_gc_steps_refl(ap, m0.g@);
+    if grew(p, m0, mb) || dretry(p, m0, mb) {
+        toit_spec::v2::gc::lemma_gc_steps_trans(ap, m0.g@, mb.g@, m1.g@);
+    } else {
+        lemma_ran_gc(ap, m0.g@, m0.g@, mb.g@, m1.g@);
+    }
+}
+
+/// `read_post` of a step on registers (`step_r`, `step_c`, `step_cold`): an
+/// instruction whose handler never reads the word (`cpu_run::nonread_op`)
+/// may also leave the log as it was (the run loop then takes `calm` from
+/// `step_post`).
+#[verifier::opaque]
+pub open spec fn rread_post(p: &Program, m0: Machine, m1: Machine, l0: crate::view::ReadLog, l1: crate::view::ReadLog, c: Ctl) -> bool {
+    ||| crate::cpu_run::nonread_op(toit_spec::v2::bytecodes::base_op(p.ap@.bytecodes[m0.bci as int])) && l1 == l0
+    ||| l1 == l0 && (c == Ctl::Next ==> calm(p, m0, m1))
+    ||| read_post(p, m0, m1, l0.reads(), l1.reads(), c)
+}
+
+/// The three ways to a `rread_post` (used by `step_r`, `step_c`, `step_cold`,
+/// whose many exits each take one of them).
+pub broadcast proof fn lemma_rread_nonread(p: &Program, m0: Machine, m1: Machine, l: crate::view::ReadLog, c: Ctl)
+    requires crate::cpu_run::nonread_op(toit_spec::v2::bytecodes::base_op(p.ap@.bytecodes[m0.bci as int])),
+    ensures #[trigger] rread_post(p, m0, m1, l, l, c),
+{
+    reveal(rread_post);
+}
+
+pub broadcast proof fn lemma_rread_calm(p: &Program, m0: Machine, m1: Machine, l: crate::view::ReadLog, c: Ctl)
+    requires c == Ctl::Next ==> calm(p, m0, m1),
+    ensures #[trigger] rread_post(p, m0, m1, l, l, c),
+{
+    reveal(rread_post);
+}
+
+pub broadcast proof fn lemma_rread_read(p: &Program, m0: Machine, m1: Machine, l0: crate::view::ReadLog, l1: crate::view::ReadLog, c: Ctl)
+    requires read_post(p, m0, m1, l0.reads(), l1.reads(), c),
+    ensures #[trigger] rread_post(p, m0, m1, l0, l1, c),
+{
+    reveal(rread_post);
+}
+
+pub broadcast group group_rread {
+    lemma_rread_nonread,
+    lemma_rread_calm,
+    lemma_rread_read,
+}
+
+/// A `rread_post` of a continuing step is a `read_post` (`step_post` gives
+/// the calm case of an instruction whose handler never reads).
+pub proof fn lemma_rread_next(p: &Program, m0: Machine, m1: Machine, l0: crate::view::ReadLog, l1: crate::view::ReadLog)
+    requires rread_post(p, m0, m1, l0, l1, Ctl::Next), step_post(p, m0, m1, Ctl::Next), m0.inv(p),
+    ensures read_post(p, m0, m1, l0.reads(), l1.reads(), Ctl::Next),
+{
+    reveal(rread_post);
+    crate::regs::lemma_bci(p, m0);
+}
+
+/// A `rread_post` only appends reads.
+pub proof fn lemma_rread_ext(p: &Program, m0: Machine, m1: Machine, l0: crate::view::ReadLog, l1: crate::view::ReadLog, c: Ctl)
+    requires rread_post(p, m0, m1, l0, l1, c),
+    ensures log_ext(l0.reads(), l1.reads()),
+{
+    reveal(rread_post);
+}
+
+/// A preemption point's read is a `read_post` (a `Next` found no request).
+pub proof fn lemma_read_once_post(p: &Program, m0: Machine, m1: Machine, l0: Seq<bool>, l1: Seq<bool>, c: Ctl)
+    requires read_once(l0, l1, c),
+    ensures read_post(p, m0, m1, l0, l1, c),
+{
+    if c == Ctl::Next {
+        assert(!l1[l0.len() as int]);
+    }
+}
+
+/// Two parts of an iteration: the first did not change the machine's
+/// state (it returned `Slow`, or read and continued on the machine).
+pub proof fn lemma_read_post_seq(p: &Program, m0: Machine, ma: Machine, m1: Machine, l0: Seq<bool>,
+    la: Seq<bool>, l1: Seq<bool>, c: Ctl)
+    requires
+        log_ext(l0, la),
+        read_post(p, ma, m1, la, l1, c),
+        c == Ctl::Next && calm(p, ma, m1) ==> calm(p, m0, m1),
+    ensures read_post(p, m0, m1, l0, l1, c),
+{
+    if c == Ctl::Next && new_false(la, l1) {
+        let i = choose|i: int| la.len() <= i < l1.len() && !#[trigger] l1[i];
+        assert(l0.len() <= i);
+    }
+}
+
+/// `step_post`: on `Next` (the run loop continues) also: an instruction
+/// ran (`ran`), or only the stack grew (`grew`: the instruction runs again
+/// and then has the room it checks), so that a `Next` without progress
+/// cannot repeat (docs/sandbox-guarantee.md, clause 8, roadmap 14c (ii)).
 pub open spec fn step_post(p: &Program, m0: Machine, m1: Machine, r: Ctl) -> bool {
     match r {
-        Ctl::Next => m1.inv(p) && advances(p.ap@, m0.g@, m1.g@),
+        Ctl::Next => m1.inv(p) && advances(p.ap@, m0.g@, m1.g@)
+            && (ran(p.ap@, m0.g@, m1.g@) || grew(p, m0, m1) || dretry(p, m0, m1)),
         Ctl::Exit(st, _) => (st == RESULT_PREEMPTED || st == RESULT_YIELDED) ==>
             m1.inv(p) && advances(p.ap@, m0.g@, m1.g@),
         Ctl::Stuck(reason) => reason == stuck::LIMIT,
@@ -350,13 +608,19 @@ pub fn grow(m: &mut Machine, env: &Env, needed: usize) -> (r: Ctl)
         // start in the try block).
         toit_spec::v2::bytecodes::base_op(env.p.ap@.bytecodes[old(m).bci as int]) != 97,
         old(m).bci < 0x1000_0000,
-    ensures step_post(&env.p, *old(m), *final(m), r),
+        // The call's room (`ensure_room`), which the machine does not have.
+        needed == FRAME_WORDS + env.p.max_height + STACK_RESERVE,
+        old(m).top - old(m).ftop < needed,
+    ensures step_post(&env.p, *old(m), *final(m), r), grew_or_popped(&env.p, *old(m), *final(m), r),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
     let ghost g = m.g@;
     let ghost m0 = *m;
-    proof { toit_spec::v2::sound_instr::lemma_instr(ap, p.cert@, p.trusted@, g); }
+    proof {
+        toit_spec::v2::sound_instr::lemma_instr(ap, p.cert@, p.trusted@, g);
+        crate::regs::lemma_bci(p, m0);
+    }
     m.save();
     proof { lemma_saved(p, *m); }
     let status = gc_grow_stack(m, env, needed, Ghost(g));
@@ -369,7 +633,12 @@ pub fn grow(m: &mut Machine, env: &Env, needed: usize) -> (r: Ctl)
         toit_spec::v2::gc::lemma_gc_steps_refl(ap, g2);
     }
     if status == V2_OK {
-        proof { lemma_advances_gc_only(ap, g, g2); }
+        proof {
+            lemma_advances_gc_only(ap, g, g2);
+            assert(m0.bci == g.bci);
+            assert(m1.g@ == g2 && g2.bci == g.bci);
+            assert(grew(p, m0, m1));
+        }
         return Ctl::Next;
     }
     if status == V2_STACK_OVERFLOW {
@@ -414,7 +683,7 @@ pub fn ensure_room(m: &mut Machine, env: &Env) -> (r: Option<Ctl>)
         old(m).bci < 0x1000_0000,
     ensures
         r is None ==> *final(m) == *old(m) && final(m).top - final(m).ftop >= FRAME_WORDS + STACK_RESERVE,
-        r is Some ==> step_post(&env.p, *old(m), *final(m), r->0),
+        r is Some ==> step_post(&env.p, *old(m), *final(m), r->0) && grew_or_popped(&env.p, *old(m), *final(m), r->0),
 {
     proof { assert(env.p.max_height < 0x1_0000); }
     let needed = FRAME_WORDS + env.p.max_height + STACK_RESERVE;
@@ -528,7 +797,7 @@ pub proof fn lemma_matches(p: &Program, m0: Machine, m1: Machine, r: Ctl)
         m0.inv(p),
         step_ok(p.ap@, p.cert@, m0.g@),
         matches(p, sp::step(p.ap@, m0.g@), m1, r),
-    ensures step_post(p, m0, m1, r),
+    ensures step_post(p, m0, m1, r), ran_post(p, m0, m1, r),
 {
     let o = sp::step(p.ap@, m0.g@);
     if !(r is Stuck) {
@@ -547,13 +816,13 @@ pub proof fn lemma_outcome_matches(p: &Program, m0: Machine, m1: Machine, r: Ctl
         src_ok(p, m0),
         outcome(p.ap@, m0.g@, o),
         matches(p, o, m1, r),
-    ensures step_post(p, m0, m1, r),
+    ensures step_post(p, m0, m1, r), ran_post(p, m0, m1, r),
 {
     lemma_unchecked_ok(p, m0.g@);
     lemma_src_ok(p, m0);
     toit_spec::v2::theorem::lemma_outcome_ok(p.ap@, p.cert@, p.trusted@, m0.g@, o);
     match r {
-        Ctl::Next => { assert(continues(o, m1.g@)); },
+        Ctl::Next => { assert(continues(o, m1.g@)); lemma_ran_outcome(p.ap@, m0.g@, o, m1.g@); },
         Ctl::Exit(st, _) => {
             if st == RESULT_PREEMPTED || st == RESULT_YIELDED { assert(continues(o, m1.g@)); }
         },
@@ -573,7 +842,7 @@ proof fn lemma_local_post(p: &Program, m0: Machine, m1: Machine, r: Ctl)
         m0.inv(p),
         step_ok(p.ap@, p.cert@, m0.g@),
         local_post(p, m0, m1, r),
-    ensures step_post(p, m0, m1, r),
+    ensures step_post(p, m0, m1, r), ran_post(p, m0, m1, r),
 {
     if r == Ctl::Next {
         let o = sp::step(p.ap@, m0.g@);
@@ -581,6 +850,7 @@ proof fn lemma_local_post(p: &Program, m0: Machine, m1: Machine, r: Ctl)
         assert(continues(o, m1.g@));
         assert(completes(p.ap@, o, o));
         assert(outcome(p.ap@, m0.g@, o));
+        lemma_ran_outcome(p.ap@, m0.g@, o, m1.g@);
     }
 }
 
@@ -726,6 +996,7 @@ pub fn step_machine(m: &mut Machine, env: &Env, Tracked(log): Tracked<&mut crate
     requires old(m).inv(&env.p), machine_op(env.p.ap@.bytecodes[old(m).bci as int]),
     ensures
         step_post(&env.p, *old(m), *final(m), r),
+        read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
         ({ let op = env.p.ap@.bytecodes[old(m).bci as int];
            (op == 90 || op == 93 || op == 95 || op == 99) && r == Ctl::Next
            ==> crate::unwind::frames_prefix(old(m).g@, final(m).g@) && final(m).len == old(m).len }),
@@ -742,6 +1013,7 @@ pub fn step_machine(m: &mut Machine, env: &Env, Tracked(log): Tracked<&mut crate
     }
     let bci = m.bci;
     let opcode = p.code.at(bci);
+    proof { assert(cur_op(ap, g) == toit_spec::v2::bytecodes::base_op(opcode)); }
     match opcode {
         32 => {
             let i = p.code.at(bci + 1) as usize;
@@ -821,7 +1093,7 @@ pub open spec fn rpost(p: &Program, m0: Machine, r0: Regs, m1: Machine, r1: Regs
         &&& m1.rok(r1)
         &&& crate::regs::ipok(p, r1)
         &&& crate::regs::gate_ok(p, m1)
-        &&& step_post(p, m0.with(r0), m1.with(r1), c) || steps_post(p, m0.with(r0), m1.with(r1), c)
+        &&& step_post(p, m0.with(r0), m1.with(r1), c)
         &&& room_ok(p, m1.with(r1))
     } else if c is Slow {
         &&& m1 == (Machine { slow_k: m1.slow_k, slow_w: m1.slow_w, ..m0 })
@@ -856,6 +1128,7 @@ pub proof fn lemma_steps_post(p: &Program, m0: Machine, m1: Machine, r: Ctl)
 /// Back to the registers after a path that ran on the machine from `w0`
 /// with result `c`: on `Next` the room is re-established (the machine's
 /// handlers do not track it) and the registers derived (`Machine::enter`).
+/// A single step (`step_post`, `ran_post`) stays one.
 pub fn resume(m: &mut Machine, env: &Env, c: Ctl, Ghost(w0): Ghost<Machine>) -> (res: (Option<Regs>, Ctl))
     requires step_post(&env.p, w0, *old(m), c) || steps_post(&env.p, w0, *old(m), c),
     ensures
@@ -863,8 +1136,13 @@ pub fn resume(m: &mut Machine, env: &Env, c: Ctl, Ghost(w0): Ghost<Machine>) -> 
             && crate::regs::ipok(&env.p, res.0->0)
             && crate::regs::gate_ok(&env.p, *final(m))
             && steps_post(&env.p, w0, final(m).with(res.0->0), res.1)
-            && room_ok(&env.p, final(m).with(res.0->0)),
-        res.1 != Ctl::Next ==> steps_post(&env.p, w0, *final(m), res.1),
+            && room_ok(&env.p, final(m).with(res.0->0))
+            && (step_post(&env.p, w0, *old(m), c) ==> step_post(&env.p, w0, final(m).with(res.0->0), res.1))
+            && (ran_post(&env.p, w0, *old(m), c) ==> ran_post(&env.p, w0, final(m).with(res.0->0), res.1))
+            && (calm(&env.p, w0, *old(m)) ==> calm(&env.p, w0, final(m).with(res.0->0))),
+        res.1 != Ctl::Next ==> steps_post(&env.p, w0, *final(m), res.1)
+            && (step_post(&env.p, w0, *old(m), c) ==> step_post(&env.p, w0, *final(m), res.1)),
+        c != Ctl::Next ==> res.1 == c,
 {
     resume_with(m, env, c, false, Ghost(w0))
 }
@@ -879,9 +1157,16 @@ pub fn resume_with(m: &mut Machine, env: &Env, c: Ctl, ok: bool, Ghost(w0): Ghos
             && crate::regs::ipok(&env.p, res.0->0)
             && crate::regs::gate_ok(&env.p, *final(m))
             && steps_post(&env.p, w0, final(m).with(res.0->0), res.1)
-            && room_ok(&env.p, final(m).with(res.0->0)),
-        res.1 != Ctl::Next ==> steps_post(&env.p, w0, *final(m), res.1),
+            && room_ok(&env.p, final(m).with(res.0->0))
+            && (step_post(&env.p, w0, *old(m), c) ==> step_post(&env.p, w0, final(m).with(res.0->0), res.1))
+            && (ran_post(&env.p, w0, *old(m), c) ==> ran_post(&env.p, w0, final(m).with(res.0->0), res.1))
+            && (calm(&env.p, w0, *old(m)) ==> calm(&env.p, w0, final(m).with(res.0->0))),
+        res.1 != Ctl::Next ==> steps_post(&env.p, w0, *final(m), res.1)
+            && (step_post(&env.p, w0, *old(m), c) ==> step_post(&env.p, w0, *final(m), res.1)),
+        c != Ctl::Next ==> res.1 == c,
 {
+    let ghost single = step_post(&env.p, w0, *m, c);
+    let ghost did_run = ran_post(&env.p, w0, *m, c);
     proof { if step_post(&env.p, w0, *m, c) { lemma_steps_post(&env.p, w0, *m, c); } }
     if let Ctl::Next = c {
     } else {
@@ -894,9 +1179,28 @@ pub fn resume_with(m: &mut Machine, env: &Env, c: Ctl, ok: bool, Ghost(w0): Ghos
         let ghost m2 = *m;
         let r = m.enter(&env.p);
         proof {
-            assert(m.with(r).g == m2.g);
-            toit_spec::v2::gc::lemma_gc_steps_refl(env.p.ap@, w0.g@);
-            lemma_steps_post_gc(&env.p, w0, w0, m1, m.with(r), Ctl::Next);
+            let ap = env.p.ap@;
+            let mf = m.with(r);
+            assert(mf.g == m2.g);
+            toit_spec::v2::gc::lemma_gc_steps_refl(ap, w0.g@);
+            lemma_steps_post_gc(&env.p, w0, w0, m1, mf, Ctl::Next);
+            if single {
+                if ran(ap, w0.g@, m1.g@) {
+                    lemma_step_post_gc(&env.p, w0, w0, m1, mf, Ctl::Next);
+                } else {
+                    // Only the stack grew: the room only grows (`ensure_room_all`).
+                    lemma_advances_gc(ap, w0.g@, w0.g@, m1.g@, mf.g@);
+                    toit_spec::v2::gc::lemma_gc_steps_trans(ap, w0.g@, m1.g@, mf.g@);
+                    toit_spec::v2::gc::lemma_gc_steps_shape(ap, m1.g@, mf.g@);
+                    assert(mf.top - mf.ftop >= m1.top - m1.ftop);
+                    assert(retry_room(&env.p, m1) ==> retry_room(&env.p, mf));
+                }
+            }
+            if did_run {
+                lemma_ran_gc(ap, w0.g@, w0.g@, m1.g@, mf.g@);
+            }
+            assert(mf.top - mf.ftop >= m1.top - m1.ftop);
+            if calm(&env.p, w0, m1) { lemma_calm_gc(&env.p, w0, m1, mf); }
         }
         (Some(r), c2)
     } else {
@@ -1036,11 +1340,13 @@ pub open spec fn slow_pre(p: &Program, m: Machine, r: Regs, k: Slow, w: usize, v
 pub fn slow(m: &mut Machine, r: Regs, env: &Env, k: Slow, w: usize, Ghost(v): Ghost<Value>, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (res: (Regs, Ctl))
     requires slow_pre(&env.p, *old(m), r, k, w, v),
     ensures rpost(&env.p, *old(m), r, *final(m), res.0, res.1), !(res.1 is Slow),
+        read_post(&env.p, old(m).with(r), final(m).with(res.0), old(log).reads(), final(log).reads(), res.1),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
     let ghost g = m.g@;
     let ghost w0 = m.with(r);
+    let ghost l0 = log.reads();
     m.sync(r, p);
     proof {
         assert(*m == w0);
@@ -1058,18 +1364,38 @@ pub fn slow(m: &mut Machine, r: Regs, env: &Env, k: Slow, w: usize, Ghost(v): Gh
     // room is checked only (`top_room_kept`).
     let (c, kept) = match k {
         Slow::Op => (step_machine(m, env, Tracked(&mut *log)), unwinding),
-        Slow::Raise(kk) => (m.v_raise_none(env, kk), false),
-        Slow::Invalid => (m.v_raise_invalid(env), false),
-        Slow::As(len) => (m.v_raise_as(env, w, Ghost(v), len), false),
-        Slow::Lookup(sel) => (m.v_raise_lookup(env, w, Ghost(v), sel), false),
+        Slow::Raise(kk) => {
+            let c = m.v_raise_none(env, kk);
+            proof { if c == Ctl::Next { lemma_calm_popped(p, w0, *m, c, w0.g@.frames.len() as int); } }
+            (c, false)
+        },
+        Slow::Invalid => {
+            let c = m.v_raise_invalid(env);
+            proof { if c == Ctl::Next { lemma_calm_popped(p, w0, *m, c, w0.g@.frames.len() as int); } }
+            (c, false)
+        },
+        Slow::As(len) => {
+            let c = m.v_raise_as(env, w, Ghost(v), len);
+            proof { if c == Ctl::Next { lemma_calm_popped(p, w0, *m, c, w0.g@.frames.len() as int); } }
+            (c, false)
+        },
+        Slow::Lookup(sel) => {
+            let c = m.v_raise_lookup(env, w, Ghost(v), sel);
+            proof { if c == Ctl::Next { lemma_calm_popped(p, w0, *m, c, w0.g@.frames.len() as int); } }
+            (c, false)
+        },
         Slow::Call(t, ret) => {
             match ensure_room(m, env) {
-                Some(c) => (c, false),
+                Some(c) => {
+                    proof { if c == Ctl::Next { lemma_calm_grew_or_popped(p, w0, *m, c); } }
+                    (c, false)
+                },
                 None => {
                     proof { assert(outcome_ok(ap, p.cert@, sp::step(ap, g))); }
                     let c = m.push_call(env, t, ret, 0, Tracked(&mut *log));
                     proof {
                         lemma_matches(p, w0, *m, c);
+                        lemma_read_once_post(p, w0, *m, l0, log.reads(), c);
                         if c == Ctl::Next {
                             assert forall|i: int| 0 <= i < m.g@.frames.len() - 1
                                 implies #[trigger] m.g@.frames[i] == w0.g@.frames[i] by {}
@@ -1088,10 +1414,14 @@ pub fn slow(m: &mut Machine, r: Regs, env: &Env, k: Slow, w: usize, Ghost(v): Gh
             proof {
                 lemma_matches(p, w0, *m, c);
                 crate::unwind::lemma_return_prefix(ap, g, v);
+                if c == Ctl::Next { assert(calm(p, w0, *m)); }
             }
             (c, true)
         },
     };
+    // The read (roadmap 14c (i)): a call reads after its push; anything else
+    // is calm: a raise or a return pops frames, a growth is `grew`.
+    proof { assert(read_post(p, w0, *m, l0, log.reads(), c)); }
     let mut ok = false;
     if kept {
         if let Ctl::Next = c {
@@ -1105,8 +1435,14 @@ pub fn slow(m: &mut Machine, r: Regs, env: &Env, k: Slow, w: usize, Ghost(v): Gh
         }
     }
     match resume_with(m, env, c, ok, Ghost(w0)) {
-        (Some(r2), Ctl::Next) => (r2, Ctl::Next),
-        (_, c2) => (r, c2),
+        (Some(r2), Ctl::Next) => {
+            proof { assert(read_post(p, w0, m.with(r2), l0, log.reads(), Ctl::Next)); }
+            (r2, Ctl::Next)
+        },
+        (_, c2) => {
+            proof { assert(read_post(p, w0, m.with(r), l0, log.reads(), c2)); }
+            (r, c2)
+        },
     }
 }
 
@@ -1133,7 +1469,7 @@ pub proof fn lemma_slow_fields(p: &Program, m0: Machine, m1: Machine, r: Regs, k
 #[inline(always)]
 pub fn slow_r(m: &mut Machine, r: &mut Regs, env: &Env, k: Slow, w: usize, Ghost(v): Ghost<Value>) -> (c: Ctl)
     requires slow_pre(&env.p, *old(m), *old(r), k, w, v),
-    ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+    ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c), c == Ctl::Slow,
 {
     let ghost m0 = *m;
     m.slow_k = k;
@@ -1149,7 +1485,7 @@ pub fn slow_r(m: &mut Machine, r: &mut Regs, env: &Env, k: Slow, w: usize, Ghost
 #[inline(always)]
 pub fn slow0(m: &mut Machine, r: &mut Regs, env: &Env, k: Slow) -> (c: Ctl)
     requires slow_pre(&env.p, *old(m), *old(r), k, 0, Value::Smi(0)),
-    ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+    ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c), c == Ctl::Slow,
 {
     slow_r(m, r, env, k, 0, Ghost(Value::Smi(0)))
 }
@@ -1183,8 +1519,13 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
     ensures
         rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         crate::room::abound_ok(&env.p, *final(ab)),
+        rread_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), *old(log), *final(log), c),
         back_raw(env.p.ap@.bytecodes[old(r).ip@ as int]) ==> read_once(old(log).reads(), final(log).reads(), c),
 {
+    // The reads' facts only where a handler states them (keeps the many exits cheap).
+    hide(read_post);
+    hide(calm);
+    broadcast use group_rread;
     let p = &env.p;
     let ghost ap = p.ap@;
     let ghost g = m.g@;
@@ -1203,6 +1544,10 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
     let ghost bci: usize = r.ip@ as usize;
     proof { crate::regs::lemma_bci(p, w0); }
     let opcode = r.ip.byte(0, &p.code);
+    proof {
+        assert(cur_op(ap, g) == toit_spec::v2::bytecodes::base_op(opcode));
+        assert(toit_spec::v2::bytecodes::base_op(ap.bytecodes[w0.bci as int]) == toit_spec::v2::bytecodes::base_op(opcode));
+    }
     let c = match opcode {
         0 => {
             let n = r.ip.byte(1, &p.code) as usize;
@@ -1349,6 +1694,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
             if env.pre.requested(Tracked(&mut *log)) {
                 env.pre.clear();
                 m.sync(*r, &env.p);
+                proof { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), Ctl::Exit(RESULT_PREEMPTED as u32, 0)); }
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
             }
             let d = ip_u16(p, r.ip, 1);
@@ -1398,6 +1744,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
             if env.pre.requested(Tracked(&mut *log)) {
                 env.pre.clear();
                 m.sync(*r, &env.p);
+                proof { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), Ctl::Exit(RESULT_PREEMPTED as u32, 0)); }
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
             }
             let d = r.ip.byte(1, &p.code) as usize;
@@ -1721,6 +2068,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
             if env.pre.requested(Tracked(&mut *log)) {
                 env.pre.clear();
                 m.sync(*r, &env.p);
+                proof { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), Ctl::Exit(RESULT_PREEMPTED as u32, 0)); }
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
             }
             let d = ip_u16(p, r.ip, 1);
@@ -1736,6 +2084,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
             if env.pre.requested(Tracked(&mut *log)) {
                 env.pre.clear();
                 m.sync(*r, &env.p);
+                proof { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), Ctl::Exit(RESULT_PREEMPTED as u32, 0)); }
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
             }
             let d = ip_u16(p, r.ip, 1);
@@ -1751,6 +2100,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
             if env.pre.requested(Tracked(&mut *log)) {
                 env.pre.clear();
                 m.sync(*r, &env.p);
+                proof { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), Ctl::Exit(RESULT_PREEMPTED as u32, 0)); }
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
             }
             let d = ip_u16(p, r.ip, 1);
@@ -1948,6 +2298,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
     };
     proof {
         lemma_local_post(p, w0, m.with(*r), c);
+        if back_raw(opcode) { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), c); }
         if c == Ctl::Next { lemma_room_same(p, w0, m.with(*r)); }
     }
     done(m, r, c, p)
@@ -1974,8 +2325,10 @@ pub open spec fn cold_op(op: u8) -> bool {
 pub fn step_cold(m: &mut Machine, r0: Regs, env: &Env, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (res: (Regs, Ctl))
     requires rinv(&env.p, *old(m), r0), cold_op(env.p.ap@.bytecodes[r0.ip@]),
     ensures rpost(&env.p, *old(m), r0, *final(m), res.0, res.1), !(res.1 is Slow),
+        rread_post(&env.p, old(m).with(r0), final(m).with(res.0), *old(log), *final(log), res.1),
         back_raw(env.p.ap@.bytecodes[r0.ip@ as int]) ==> read_once(old(log).reads(), final(log).reads(), res.1),
 {
+    let ghost l0 = *log;
     let ghost m0 = *m;
     let mut r = r0;
     let c = step_c(m, &mut r, env, Tracked(&mut *log));
@@ -1984,9 +2337,18 @@ pub fn step_cold(m: &mut Machine, r0: Regs, env: &Env, Tracked(log): Tracked<&mu
         let w = m.slow_w;
         let ghost v = choose|v: Value| slow_pre(&env.p, *m, r, k, w, v);
         let ghost m1 = *m;
+        let ghost la = *log;
         let (r2, c2) = slow(m, r, env, k, w, Ghost(v), Tracked(&mut *log));
         proof {
             assert(m1.with(r).g@ == m0.with(r0).g@);
+            // The reads of both parts (`step_c` may have read, `call_fast`).
+            reveal(rread_post);
+            let ma = m1.with(r);
+            let mw = m0.with(r0);
+            assert(log_ext(l0.reads(), la.reads()));
+            assert(calm(&env.p, ma, m.with(r2)) ==> calm(&env.p, mw, m.with(r2)));
+            lemma_read_post_seq(&env.p, mw, ma, m.with(r2), l0.reads(), la.reads(), log.reads(), c2);
+            lemma_rread_read(&env.p, mw, m.with(r2), l0, *log, c2);
         }
         (r2, c2)
     } else {
@@ -2004,9 +2366,14 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env, Tracked(log): Tracked<&m
     requires rinv(&env.p, *old(m), *old(r)),
         cold_op(env.p.ap@.bytecodes[old(r).ip@]),
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        rread_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), *old(log), *final(log), c),
         back_raw(env.p.ap@.bytecodes[old(r).ip@ as int]) ==> read_once(old(log).reads(), final(log).reads(), c)
             && !(c is Slow),
 {
+    // The reads' facts only where a handler states them (keeps the many exits cheap).
+    hide(read_post);
+    hide(calm);
+    broadcast use group_rread;
     let p = &env.p;
     let ghost ap = p.ap@;
     let ghost g = m.g@;
@@ -2025,6 +2392,10 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env, Tracked(log): Tracked<&m
     let ghost bci: usize = r.ip@ as usize;
     proof { crate::regs::lemma_bci(p, w0); }
     let opcode = r.ip.byte(0, &p.code);
+    proof {
+        assert(cur_op(ap, g) == toit_spec::v2::bytecodes::base_op(opcode));
+        assert(toit_spec::v2::bytecodes::base_op(ap.bytecodes[w0.bci as int]) == toit_spec::v2::bytecodes::base_op(opcode));
+    }
     let c = match opcode {
         1 => {
             let n = ip_u16(p, r.ip, 1);
@@ -2055,6 +2426,7 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env, Tracked(log): Tracked<&m
             if env.pre.requested(Tracked(&mut *log)) {
                 env.pre.clear();
                 m.sync(*r, &env.p);
+                proof { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), Ctl::Exit(RESULT_PREEMPTED as u32, 0)); }
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
             }
             let d = ip_u16(p, r.ip, 1);
@@ -2069,6 +2441,7 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env, Tracked(log): Tracked<&m
             if env.pre.requested(Tracked(&mut *log)) {
                 env.pre.clear();
                 m.sync(*r, &env.p);
+                proof { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), Ctl::Exit(RESULT_PREEMPTED as u32, 0)); }
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
             }
             let d = ip_u16(p, r.ip, 1);
@@ -2083,6 +2456,7 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env, Tracked(log): Tracked<&m
             if env.pre.requested(Tracked(&mut *log)) {
                 env.pre.clear();
                 m.sync(*r, &env.p);
+                proof { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), Ctl::Exit(RESULT_PREEMPTED as u32, 0)); }
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
             }
             let d = ip_u16(p, r.ip, 1);
@@ -2207,6 +2581,7 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env, Tracked(log): Tracked<&m
     };
     proof {
         lemma_local_post(p, w0, m.with(*r), c);
+        if back_raw(opcode) { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), c); }
         if c == Ctl::Next { lemma_room_same(p, w0, m.with(*r)); }
     }
     done(m, r, c, p)
@@ -2369,29 +2744,57 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
     // A bound on the methods' arities, computed when this run switches
     // tasks often (`room::room_after_switch`).
     let mut ab = crate::room::Abound { bound: crate::room::ABOUND_NONE, scans: 0 };
+    // The run-level count (ghost only; `cpu_run::run_inv`, roadmap 14c):
+    // the last read that found no request, the machine its iteration left,
+    // the states since, the double retries, whether a task transfer ran.
+    let ghost mut lf: int = -1;
+    let ghost mut tr: Seq<State2> = seq![m.with(r).g@];
+    let ghost mut tm: Machine = m.with(r);
+    let ghost mut nd: int = 0;
+    let ghost mut xf: bool = false;
+    proof { crate::cpu_run::lemma_run_init(&env.p, log.reads(), m.with(r)); }
     loop
         invariant
             rinv(&env.p, *m, r),
             m0 == *old(m),
             reaches(env.p.ap@, m0.g@, m.g@),
             crate::room::abound_ok(&env.p, ab),
+            crate::cpu_run::run_inv(&env.p, log.reads(), lf, tr, tm, nd, xf, m.with(r)),
     {
         let ghost before = m.with(r);
+        let ghost l0 = log;
         let ctl = step_r(m, &mut r, env, &mut ab, Tracked(&mut log));
         match ctl {
             Ctl::Next => {
-                proof { lemma_rstep_reaches(&env.p, m0.g@, before, m.with(r), ctl); }
+                proof {
+                    lemma_rstep_reaches(&env.p, m0.g@, before, m.with(r), ctl);
+                    lemma_rread_next(&env.p, before, m.with(r), l0, log);
+                    let (a, b, c, d, e) = crate::cpu_run::lemma_run_step(&env.p, l0.reads(), lf, tr, tm, nd, xf,
+                        before, log.reads(), m.with(r));
+                    lf = a; tr = b; tm = c; nd = d; xf = e;
+                }
             },
             Ctl::Slow => {
                 // A handler's slow path: one call site for all of them.
                 let k = m.slow_k;
                 let w = m.slow_w;
                 let ghost v = choose|v: Value| slow_pre(&env.p, *m, r, k, w, v);
+                let ghost ma = m.with(r);
+                let ghost la = log;
                 let (r2, c2) = slow(m, r, env, k, w, Ghost(v), Tracked(&mut log));
                 r = r2;
                 match c2 {
                     Ctl::Next => {
-                        proof { lemma_rstep_reaches(&env.p, m0.g@, before, m.with(r), c2); }
+                        proof {
+                            lemma_rstep_reaches(&env.p, m0.g@, before, m.with(r), c2);
+                            // The reads of both parts (`call_fast` may have read).
+                            lemma_rread_ext(&env.p, before, ma, l0, la, Ctl::Slow);
+                            assert(calm(&env.p, ma, m.with(r)) ==> calm(&env.p, before, m.with(r)));
+                            lemma_read_post_seq(&env.p, before, ma, m.with(r), l0.reads(), la.reads(), log.reads(), c2);
+                            let (a, b, c, d, e) = crate::cpu_run::lemma_run_step(&env.p, l0.reads(), lf, tr, tm, nd, xf,
+                                before, log.reads(), m.with(r));
+                            lf = a; tr = b; tm = c; nd = d; xf = e;
+                        }
                     },
                     Ctl::Exit(state, value) => { return leave_exit(m, state, value, Ghost(m0), Ghost(before), Ghost(&env.p)); },
                     Ctl::Stuck(reason) => { return leave_stuck(m, env, reason, Ghost(m0)); },

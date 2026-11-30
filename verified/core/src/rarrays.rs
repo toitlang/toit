@@ -338,9 +338,10 @@ pub fn resume_r(m: &mut Machine, r: Regs, env: &Env, c: Ctl, ok: bool, Ghost(w0)
         step_post(&env.p, w0, *old(m), c),
         ok ==> room_ok(&env.p, *old(m)),
     ensures
-        res.1 == Ctl::Next ==> final(m).rok(res.0) && crate::regs::ipok(&env.p, res.0) && steps_post(&env.p, w0, final(m).with(res.0), res.1)
-            && room_ok(&env.p, final(m).with(res.0)) && crate::regs::gate_ok(&env.p, *final(m)),
-        res.1 != Ctl::Next ==> steps_post(&env.p, w0, *final(m), res.1),
+        res.1 == Ctl::Next ==> final(m).rok(res.0) && crate::regs::ipok(&env.p, res.0) && step_post(&env.p, w0, final(m).with(res.0), res.1)
+            && room_ok(&env.p, final(m).with(res.0)) && crate::regs::gate_ok(&env.p, *final(m))
+            && (ran_post(&env.p, w0, *old(m), c) ==> ran_post(&env.p, w0, final(m).with(res.0), res.1)),
+        res.1 != Ctl::Next ==> step_post(&env.p, w0, *final(m), res.1),
 {
     match crate::step::resume_with(m, env, c, ok, Ghost(w0)) {
         (Some(r2), Ctl::Next) => (r2, Ctl::Next),
@@ -386,6 +387,7 @@ pub fn op_invoke_at(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode
         opcode == 78,
         bci + 1 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -462,6 +464,7 @@ pub fn op_invoke_at_put(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, op
         opcode == 79,
         bci + 1 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -546,6 +549,7 @@ pub fn op_invoke_size(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opco
         opcode == 80,
         bci + 3 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -655,10 +659,10 @@ pub fn op_allocate(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode:
         proof {
             if ctl == Ctl::Next {
                 toit_spec::v2::gc::lemma_gc_steps_refl(ap, m.with(r2).g@);
-                lemma_steps_post_gc(p, w0, wa, m.with(r2), m.with(r2), ctl);
+                lemma_step_post_gc(p, w0, wa, m.with(r2), m.with(r2), ctl);
             } else {
                 toit_spec::v2::gc::lemma_gc_steps_refl(ap, m.g@);
-                lemma_steps_post_gc(p, w0, wa, *m, *m, ctl);
+                lemma_step_post_gc(p, w0, wa, *m, *m, ctl);
             }
         }
         *r = r2;
@@ -708,9 +712,10 @@ fn alloc_oom(m: &mut Machine, r: Regs, env: &Env, Ghost(g): Ghost<State2>, Ghost
         w0.g@ == g,
         source(env.p.ap@, g, sp::unwind(env.p.ap@, g, Unwind::Throw(toit_spec::v2::prim::out_of_memory(env.p.ap@)))),
     ensures
-        res.1 == Ctl::Next ==> final(m).rok(res.0) && crate::regs::ipok(&env.p, res.0) && steps_post(&env.p, w0, final(m).with(res.0), res.1)
-            && room_ok(&env.p, final(m).with(res.0)) && crate::regs::gate_ok(&env.p, *final(m)),
-        res.1 != Ctl::Next ==> steps_post(&env.p, w0, *final(m), res.1),
+        res.1 == Ctl::Next ==> final(m).rok(res.0) && crate::regs::ipok(&env.p, res.0) && step_post(&env.p, w0, final(m).with(res.0), res.1)
+            && room_ok(&env.p, final(m).with(res.0)) && crate::regs::gate_ok(&env.p, *final(m))
+            && ran_post(&env.p, w0, final(m).with(res.0), res.1),
+        res.1 != Ctl::Next ==> step_post(&env.p, w0, *final(m), res.1),
 {
     reload(m, &env.p, Ghost(g));
     let c = crate::unwind::throw_oom(m, env);

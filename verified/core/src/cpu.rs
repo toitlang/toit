@@ -455,7 +455,7 @@ pub proof fn lemma_step_moves(p: Program2, s: State2)
 
 /// A raise from a state with the frames of `s` (completed by `raised`: the
 /// exception is thrown) continues with frames popped.
-proof fn lemma_raised_pops(p: Program2, s: State2, s1: State2, v: Value, o: Outcome2)
+pub proof fn lemma_raised_pops(p: Program2, s: State2, s1: State2, v: Value, o: Outcome2)
     requires s1.frames == s.frames, raised(p, s1, v, o),
     ensures
         o is Next ==> pops(s, o->Next_0),
