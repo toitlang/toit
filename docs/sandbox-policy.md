@@ -521,6 +521,32 @@ earlier rounds), although the connect needed only the hog's memory. The
 attempt after a stopped sandbox decides instead: the probe tells at once
 whether the driver can come up, and a failed probe keeps nothing.
 
+Where the first connect puts the driver's resident memory also decides the
+largest free block of the system heap for the rest of the boot. In
+one-worker soaks on a classic ESP32 (heap-growth-relief round, 46 boots of
+nine builds whose first connect worked) the heartbeat's largest free block after the
+first connect stayed either at 20-36 KB or at 8-16 KB for the run, with the same
+free memory and the same heaps (the worker 16-36 KB, mean 23-25 KB, in
+both outcomes; device-confirm-1130 had read its first heap report, taken
+while the worker was still growing at start-up with 97 KB free, as a
+48 KB worker). Which outcome a boot gets follows from the heap at the
+moment of the first connect, a matter of start-up timing: in most
+fragmented boots the worker had just collected (16-40 KB of heap, 64-93
+KB free, often in one block), the driver's resident blocks and the
+worker's regrowth then shared that block, and the connect's transient
+took the heap below the floor (with 0bc096254 the floor collection counted
+a refusal during the first connect in 6 of its 8 boots at 8-16 KB and in
+3 of its 15 others, all three at 20 KB); where the worker held 45-57 KB at
+that moment, the block it later gave back stayed whole. Builds of
+identical sources gave 0 of 3 and 2 of 3 boots at 8-16 KB, the firmware of
+75d0072dc built in this round 1 of 6, 0bc096254's 5 of 7, 75d0072dc's own
+envelope (its SDK and images) 0 of 9: the commits between them don't
+decide it, and neither does the Toit library (0bc096254's firmware with
+the library of 75d0072dc: 1 of 4). Not done: making the
+placement deterministic, e.g. by initializing the driver at boot, before
+sandboxes run (its resident memory is held from the first connect on
+anyway, but a device that never uses WiFi would then hold it too).
+
 Sandboxed containers lose first: for requests of trusted code and the
 system's own operations (the WiFi connect and establish, the start of a
 trusted container, opening an image writer and committing it; never the
