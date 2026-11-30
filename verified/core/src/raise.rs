@@ -145,7 +145,7 @@ impl Machine {
             count == vs.len(),
             msg_ok(old(self).addr(), kind, ws@, vs),
             old(self).bci < 0x1000_0000,
-        ensures step_post(&env.p, src, *final(self), r),
+        ensures step_post(&env.p, src, *final(self), r), popped_post(&env.p, src, *final(self), r, old(self).g@.frames.len() as int),
     {
         let p = &env.p;
         let ghost ap = p.ap@;
@@ -185,7 +185,7 @@ impl Machine {
             }
             let oom = p.roots.at(ROOT_OUT_OF_MEMORY_ERROR);
             let r = self.do_unwind(env, Unw::Throw(oom), Ghost(u));
-            proof { lemma_outcome_matches(p, m0, *self, r, o2); }
+            proof { lemma_outcome_matches(p, m0, *self, r, o2); crate::cpu::lemma_unwind_moves(ap, gh, u); }
             return r;
         }
         let ghost g1 = sp::alloc2(gh, sp::exception_obj2(ap, v, trace));
@@ -207,7 +207,7 @@ impl Machine {
             assert(self.addr().len() == g1.heap.len());
         }
         let r = self.do_unwind(env, Unw::Throw(w), Ghost(u));
-        proof { lemma_outcome_matches(p, m0, *self, r, o2); }
+        proof { lemma_outcome_matches(p, m0, *self, r, o2); crate::cpu::lemma_unwind_moves(ap, g1, u); }
         r
     }
 }
@@ -234,7 +234,7 @@ impl Machine {
             count == vs.len(),
             msg_ok(old(self).addr(), kind, ws@, vs),
             old(self).bci < 0x1000_0000,
-        ensures step_post(&env.p, *old(self), *final(self), r),
+        ensures step_post(&env.p, *old(self), *final(self), r), popped_post(&env.p, *old(self), *final(self), r, old(self).g@.frames.len() as int),
     {
         let p = &env.p;
         let ghost ap = p.ap@;
@@ -257,7 +257,7 @@ impl Machine {
             k < 5,
             source(env.p.ap@, old(self).g@, sp::raise(env.p.ap@, old(self).g@, k as int)),
             old(self).bci < 0x1000_0000,
-        ensures step_post(&env.p, *old(self), *final(self), r),
+        ensures step_post(&env.p, *old(self), *final(self), r), popped_post(&env.p, *old(self), *final(self), r, old(self).g@.frames.len() as int),
     {
         self.raise_k(env, k, V2_MESSAGE_NONE, [0, 0, 0, 0], 0, Ghost(Seq::empty()))
     }
@@ -273,7 +273,7 @@ impl Machine {
             k < 5,
             source(env.p.ap@, src.g@, sp::raise(env.p.ap@, old(self).g@, k as int)),
             old(self).bci < 0x1000_0000,
-        ensures step_post(&env.p, src, *final(self), r),
+        ensures step_post(&env.p, src, *final(self), r), popped_post(&env.p, src, *final(self), r, old(self).g@.frames.len() as int),
     {
         let p = &env.p;
         let ghost ap = p.ap@;
@@ -294,7 +294,7 @@ impl Machine {
             old(self).inv(&env.p),
             source(env.p.ap@, old(self).g@, sp::raise(env.p.ap@, old(self).g@, sp::INVALID_PROGRAM)),
             old(self).bci < 0x1000_0000,
-        ensures step_post(&env.p, *old(self), *final(self), r),
+        ensures step_post(&env.p, *old(self), *final(self), r), popped_post(&env.p, *old(self), *final(self), r, old(self).g@.frames.len() as int),
     {
         let ghost addr = self.addr();
         let w = smi_value_word(self.bci as i64, Ghost(addr));
@@ -313,7 +313,7 @@ impl Machine {
             source(env.p.ap@, old(self).g@, sp::raise(env.p.ap@, old(self).g@, sp::AS_CHECK_FAILED)),
             old(self).bci + len < 0x1000_0000,
             w == enc(old(self).addr(), v), encodable(old(self).addr(), v),
-        ensures step_post(&env.p, *old(self), *final(self), r),
+        ensures step_post(&env.p, *old(self), *final(self), r), popped_post(&env.p, *old(self), *final(self), r, old(self).g@.frames.len() as int),
     {
         let ghost addr = self.addr();
         let after = smi_value_word((self.bci + len) as i64, Ghost(addr));
@@ -334,7 +334,7 @@ impl Machine {
             old(self).bci < 0x1000_0000,
             rw == enc(old(self).addr(), rv), encodable(old(self).addr(), rv), rv is Smi || rv is Obj,
             -0x8000_0000 <= sel < 0x8000_0000,
-        ensures step_post(&env.p, *old(self), *final(self), r),
+        ensures step_post(&env.p, *old(self), *final(self), r), popped_post(&env.p, *old(self), *final(self), r, old(self).g@.frames.len() as int),
     {
         let p = &env.p;
         let ghost addr = self.addr();
@@ -360,7 +360,7 @@ impl Machine {
             source(env.p.ap@, old(self).g@, sp::raise(env.p.ap@, old(self).g@, sp::CODE_INVOCATION_FAILED)),
             old(self).bci < 0x1000_0000,
             expected < 0x1_0000, provided < 0x1_0000, target < env.p.methods@.len(),
-        ensures step_post(&env.p, *old(self), *final(self), r),
+        ensures step_post(&env.p, *old(self), *final(self), r), popped_post(&env.p, *old(self), *final(self), r, old(self).g@.frames.len() as int),
     {
         let p = &env.p;
         let ghost addr = self.addr();

@@ -247,6 +247,7 @@ pub fn op_invoke_block(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opc
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_block(env.p.ap@, old(m).g@, n as int),
         bci + 2 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
 {
     let p = &env.p;
     if !call_fast(m, r, env, Tracked(&mut *log)) {
@@ -405,6 +406,7 @@ pub fn op_invoke_static_tail(m: &mut Machine, r: &mut Regs, env: &Env, bci: usiz
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_static_tail(env.p.ap@, old(m).g@, d as int),
         bci + 3 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
 {
     let p = &env.p;
     if !call_fast(m, r, env, Tracked(&mut *log)) {
@@ -473,6 +475,7 @@ pub fn op_invoke_initializer_tail(m: &mut Machine, r: &mut Regs, env: &Env, bci:
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_initializer_tail(env.p.ap@, old(m).g@),
         opcode == 57,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
 {
     let p = &env.p;
     if !call_fast(m, r, env, Tracked(&mut *log)) {
@@ -529,6 +532,8 @@ pub fn op_load_global_lazy(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize,
         sp::step(env.p.ap@, old(m).g@) == sp::op_load_global_lazy(env.p.ap@, old(m).g@, gi as int, len as int),
         bci + len < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        // An initialized global is pushed: no frame (roadmap 14c (i)).
+        c == Ctl::Next ==> calm(&env.p, old(m).with(*old(r)), final(m).with(*final(r))),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -548,6 +553,11 @@ pub fn op_load_global_lazy(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize,
     proof {
         lemma_matches(p, w0, m.with(*r), c);
         lemma_room_same(p, w0, m.with(*r));
+        if c == Ctl::Next {
+            crate::regs::lemma_bci(p, w0);
+            assert(m.with(*r).g@.frames == w0.g@.frames);
+            lemma_calm_flat(p, w0, m.with(*r));
+        }
     }
     c
 }

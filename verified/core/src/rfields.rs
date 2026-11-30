@@ -58,7 +58,7 @@ pub proof fn lemma_rpost_next(p: &Program, m0: Machine, r0: Regs, m1: Machine, r
         step_ok(p.ap@, p.cert@, m0.g@),
         rnext(p, m1, r1, sp::step(p.ap@, m0.g@)),
         rsame(m0, m1),
-    ensures rpost(p, m0, r0, m1, r1, Ctl::Next),
+    ensures rpost(p, m0, r0, m1, r1, Ctl::Next), ran_post(p, m0.with(r0), m1.with(r1), Ctl::Next),
 {
     lemma_matches(p, m0.with(r0), m1.with(r1), Ctl::Next);
     lemma_room_same(p, m0.with(r0), m1.with(r1));
@@ -390,6 +390,7 @@ pub fn op_store_field_this(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize,
 pub fn op_invoke_virtual_get(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, sel: usize, u: bool, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
+        !crate::cpu::tail_op(toit_spec::v2::bytecodes::base_op(opcode)), !crate::cpu::branch_back_op(toit_spec::v2::bytecodes::base_op(opcode)),
         u == sp::twin_at(env.p.ap@, old(m).g@), u ==> env.p.ap@.unchecked,
         toit_spec::v2::prim::grows_stack(opcode),
         opcode != 97,
@@ -397,6 +398,7 @@ pub fn op_invoke_virtual_get(m: &mut Machine, r: &mut Regs, env: &Env, bci: usiz
         sel < 0x1_0000,
         bci + 3 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -424,7 +426,7 @@ pub fn op_invoke_virtual_get(m: &mut Machine, r: &mut Regs, env: &Env, bci: usiz
                 proof { lemma_field_val(p, &w0, recv, f as int); }
                 let v = m.heap.field(w, f, Ghost(id));
                 put0_next(m, r, p, v, 3, Ghost(sp::field(g, recv, f as int)));
-                proof { lemma_rpost_next(p, m0, r0, *m, *r); }
+                proof { lemma_rpost_next(p, m0, r0, *m, *r); lemma_calm_flat(p, w0, m.with(*r)); }
                 return Ctl::Next;
             }
             if !call_fast(m, r, env, Tracked(&mut *log)) {
@@ -446,6 +448,7 @@ pub fn op_invoke_virtual_get(m: &mut Machine, r: &mut Regs, env: &Env, bci: usiz
 pub fn op_invoke_virtual_set(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, sel: usize, u: bool, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
+        !crate::cpu::tail_op(toit_spec::v2::bytecodes::base_op(opcode)), !crate::cpu::branch_back_op(toit_spec::v2::bytecodes::base_op(opcode)),
         u == sp::twin_at(env.p.ap@, old(m).g@), u ==> env.p.ap@.unchecked,
         toit_spec::v2::prim::grows_stack(opcode),
         opcode != 97,
@@ -453,6 +456,7 @@ pub fn op_invoke_virtual_set(m: &mut Machine, r: &mut Regs, env: &Env, bci: usiz
         sel < 0x1_0000,
         bci + 3 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -500,6 +504,7 @@ pub fn op_invoke_virtual_set(m: &mut Machine, r: &mut Regs, env: &Env, bci: usiz
                     lemma_local(p, m1, m2, g2);
                     assert(sp::push(sp::set_field2(sp::drop(g, 2), recv, f as int, val), val) == sp::push(sp::drop(g1, 2), val));
                     lemma_rpost_next(p, m0, r0, *m, *r);
+                    lemma_calm_flat(p, w0, m.with(*r));
                 }
                 return Ctl::Next;
             }

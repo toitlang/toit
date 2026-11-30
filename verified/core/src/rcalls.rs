@@ -161,6 +161,7 @@ pub fn op_invoke_static(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, op
         sp::step(env.p.ap@, old(m).g@) == sp::call_static(env.p.ap@, old(m).g@, sp::dispatch_target(env.p.ap@, d as int), 3),
         bci + 3 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -210,6 +211,7 @@ pub fn op_invoke_virtual(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, o
         -0x8000_0000 <= sel < 0x8000_0000,
         bci + len < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;

@@ -546,8 +546,10 @@ pub fn do_invoke_virtual(m: &mut Machine, env: &Env, bci: usize, opcode: u8, sel
         -0x8000_0000 <= sel < 0x8000_0000,
         bci + len < 0x1000_0000,
     ensures step_post(&env.p, *old(m), *final(m), r),
+        read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
 {
     if let Some(c) = ensure_room(m, env) {
+        proof { if c == Ctl::Next { lemma_calm_grew_or_popped(&env.p, *old(m), *m, c); } }
         return c;
     }
     let p = &env.p;
@@ -564,12 +566,14 @@ pub fn do_invoke_virtual(m: &mut Machine, env: &Env, bci: usize, opcode: u8, sel
     match m.lookup(p, receiver, Ghost(sp::at(g, n - 1)), sel) {
         VLookup::Missing => {
             proof { assert(vo == sp::raise(ap, g, sp::LOOKUP_FAILED)); }
-            m.v_raise_lookup(env, receiver, Ghost(sp::at(g, n - 1)), sel)
+            let r = m.v_raise_lookup(env, receiver, Ghost(sp::at(g, n - 1)), sel);
+            proof { if r == Ctl::Next { lemma_calm_popped(p, m0, *m, r, m0.g@.frames.len() as int); } }
+            r
         },
         VLookup::Found(t) => {
             proof { lemma_source_outcome(p, m0, vo); }
             let r = m.push_call(env, t, bci + len, 0, Tracked(&mut *log));
-            proof { lemma_outcome_matches(p, m0, *m, r, vo); }
+            proof { lemma_outcome_matches(p, m0, *m, r, vo); lemma_read_once_post(p, m0, *m, old(log).reads(), log.reads(), r); }
             r
         },
     }
@@ -587,6 +591,7 @@ pub fn fallback_src(m: &mut Machine, env: &Env, bci: usize, opcode: u8, Tracked(
         source(env.p.ap@, old(m).g@, sp::operator_fallback(env.p.ap@, old(m).g@, opcode)),
         bci + 1 < 0x1000_0000,
     ensures step_post(&env.p, *old(m), *final(m), r),
+        read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
 {
     proof { assert(env.p.ap@.invoke_offsets.len() == 19); }
     let sel = env.p.invoke_offsets.at((opcode - 62) as usize) as i64;

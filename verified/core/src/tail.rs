@@ -196,6 +196,7 @@ pub fn op_invoke_static_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8,
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_static_tail(env.p.ap@, old(m).g@, d as int),
         bci + 3 < 0x1000_0000,
     ensures step_post(&env.p, *old(m), *final(m), r),
+        read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -246,7 +247,7 @@ pub fn op_invoke_static_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8,
         assert forall|i: int| m.lim <= i < m.len implies #[trigger] m.mem@[i] == m0.mem@[i] by {}
     }
     let r = m.replace_finish(env, t, new_top, Ghost(m0), Ghost(args), Tracked(&mut *log));
-    proof { lemma_matches(p, m0, *m, r); }
+    proof { lemma_matches(p, m0, *m, r); lemma_read_once_post(p, m0, *m, old(log).reads(), log.reads(), r); }
     r
 }
 
@@ -269,6 +270,7 @@ pub fn op_invoke_lambda_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8,
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_lambda_tail(env.p.ap@, old(m).g@),
         opcode == 56,
     ensures step_post(&env.p, *old(m), *final(m), r),
+        read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -441,7 +443,7 @@ pub fn op_invoke_lambda_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8,
         assert(args.len() == user + c);
     }
     let r = m.replace_finish(env, t, new_top, Ghost(m0), Ghost(args), Tracked(&mut *log));
-    proof { lemma_matches(p, m0, *m, r); }
+    proof { lemma_matches(p, m0, *m, r); lemma_read_once_post(p, m0, *m, old(log).reads(), log.reads(), r); }
     r
 }
 
@@ -455,6 +457,7 @@ pub fn op_invoke_initializer_tail(m: &mut Machine, env: &Env, bci: usize, opcode
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_initializer_tail(env.p.ap@, old(m).g@),
         opcode == 57,
     ensures step_post(&env.p, *old(m), *final(m), r),
+        read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -502,7 +505,7 @@ pub fn op_invoke_initializer_tail(m: &mut Machine, env: &Env, bci: usize, opcode
     }
     let new_top = m.lim;
     let r = m.replace_finish(env, t, new_top, Ghost(m0), Ghost(Seq::<Value>::empty()), Tracked(&mut *log));
-    proof { lemma_matches(p, m0, *m, r); }
+    proof { lemma_matches(p, m0, *m, r); lemma_read_once_post(p, m0, *m, old(log).reads(), log.reads(), r); }
     r
 }
 

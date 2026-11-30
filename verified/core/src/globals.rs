@@ -142,8 +142,10 @@ pub fn op_load_global_lazy(m: &mut Machine, env: &Env, bci: usize, opcode: u8, g
         opcode != 97,
         sp::step(env.p.ap@, old(m).g@) == sp::op_load_global_lazy(env.p.ap@, old(m).g@, gi as int, len as int),
         gi < 0x1_0000,
+        opcode == 32 || opcode == 33,
         bci + len < 0x1000_0000,
     ensures step_post(&env.p, *old(m), *final(m), r),
+        read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -158,10 +160,11 @@ pub fn op_load_global_lazy(m: &mut Machine, env: &Env, bci: usize, opcode: u8, g
     let w = m.globals.at(gi);
     if !m.is_lazy_word(p, w, Ghost(v)) {
         let r = m.push_next(p, w, len, Ghost(v));
-        proof { lemma_matches(p, m0, *m, r); }
+        proof { lemma_matches(p, m0, *m, r); if r == Ctl::Next { assert(m.g@.frames == m0.g@.frames); } }
         return r;
     }
     if let Some(c) = ensure_room(m, env) {
+        proof { if c == Ctl::Next { lemma_calm_grew_or_popped(&env.p, *old(m), *m, c); } }
         return c;
     }
     // The entry method (`entry_ok`: a method of arity 2).
@@ -208,7 +211,7 @@ pub fn op_load_global_lazy(m: &mut Machine, env: &Env, bci: usize, opcode: u8, g
     }
     proof { assert(sp::step(ap, g) == sp::call(ap, g2, t as int, bci + len)); }
     let r = m.push_call(env, t, bci + len, 0, Tracked(&mut *log));
-    proof { lemma_matches(p, m0, *m, r); }
+    proof { lemma_matches(p, m0, *m, r); lemma_read_once_post(p, m0, *m, old(log).reads(), log.reads(), r); }
     r
 }
 

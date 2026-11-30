@@ -653,6 +653,7 @@ pub fn op_try(m: &mut Machine, env: &Env, bci: usize, opcode: u8, Tracked(log): 
         // With room for the call, TRY enters the try block and reads the word.
         old(m).top - old(m).ftop >= FRAME_WORDS + env.p.max_height + STACK_RESERVE + 1 && !(r is Stuck)
             ==> read_once(old(log).reads(), final(log).reads(), r),
+        read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
 {
     proof { assert(env.p.max_height < 0x1_0000); }
     // A call's room and the block reference TRY pushes first (as the
@@ -676,7 +677,7 @@ pub fn op_try(m: &mut Machine, env: &Env, bci: usize, opcode: u8, Tracked(log): 
     } else {
         Ctl::Next
     };
-    proof { lemma_matches(p, m0, *m, r); }
+    proof { lemma_matches(p, m0, *m, r); lemma_read_once_post(p, m0, *m, old(log).reads(), log.reads(), r); }
     r
 }
 
@@ -692,7 +693,12 @@ pub fn try_grow(m: &mut Machine, env: &Env, bci: usize, needed: usize) -> (r: Ct
         cur_op(env.p.ap@, old(m).g@) == 97,
         old(m).bci == bci, old(m).g@.bci == bci,
         bci + 1 < 0x1000_0000,
+        // TRY's room (`op_try`), which the machine does not have.
+        needed == FRAME_WORDS + env.p.max_height + STACK_RESERVE + 1,
+        old(m).top - old(m).ftop < needed,
     ensures step_post(&env.p, *old(m), *final(m), r),
+        r == Ctl::Next ==> grew(&env.p, *old(m), *final(m))
+            || (ran(env.p.ap@, old(m).g@, final(m).g@) && final(m).g@.frames.len() <= old(m).g@.frames.len()),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -714,7 +720,7 @@ pub fn try_grow(m: &mut Machine, env: &Env, bci: usize, needed: usize) -> (r: Ct
         toit_spec::v2::gc::lemma_gc_steps_refl(ap, g2);
     }
     if status == V2_OK {
-        proof { lemma_advances_gc_only(ap, g, g2); }
+        proof { lemma_advances_gc_only(ap, g, g2); assert(m1.g@ == g2 && g2.bci == g.bci); assert(grew(p, m0, m1)); }
         return Ctl::Next;
     }
     // The try block is entered first (the resource throw's state).
@@ -728,6 +734,7 @@ pub fn try_grow(m: &mut Machine, env: &Env, bci: usize, needed: usize) -> (r: Ct
         toit_spec::v2::sound_call_ops::lemma_step_try(ap, p.cert@, p.trusted@, g2);
         assert(sp::step(ap, g2) == sp::op_try(ap, g2)) by { reveal(sp::step); }
         assert(toit_spec::v2::prim::resource_state(ap, g2) == s1);
+        assert(s1.frames.len() == g2.frames.len() + 1);
         assert(wf(ap, p.cert@, s1));
         lemma_shape(p, s1);
     }
@@ -762,6 +769,7 @@ pub fn try_grow(m: &mut Machine, env: &Env, bci: usize, needed: usize) -> (r: Ct
     let r = m.do_unwind(env, Unw::Throw(w), Ghost(u));
     proof {
         lemma_outcome_matches(p, m1, *m, r, o1);
+        crate::cpu::lemma_unwind_moves(ap, s1, u);
         toit_spec::v2::gc::lemma_gc_steps_refl(ap, m.g@);
         lemma_step_post_gc(p, m0, m1, *m, *m, r);
     }
@@ -785,6 +793,7 @@ pub proof fn lemma_finally_prefix(ap: Program2, s: State2, h: int, bci: int, u: 
 /// A return pops the top frame (and may enter the caller's finally code).
 pub proof fn lemma_return_prefix(ap: Program2, s: State2, v: Value)
     ensures sp::return_from(ap, s, v) is Next ==> frames_prefix(s, sp::return_from(ap, s, v)->Next_0),
+        sp::return_from(ap, s, v) is Next ==> sp::return_from(ap, s, v)->Next_0.frames.len() < s.frames.len(),
 {
     if s.frames.len() > 1 && !(sp::top(s).base as int > s.stack.len()) {
         let s1 = sp::pop_frame(s);
@@ -865,7 +874,7 @@ pub fn throw_oom(m: &mut Machine, env: &Env) -> (r: Ctl)
         old(m).inv(&env.p),
         source(env.p.ap@, old(m).g@,
             sp::unwind(env.p.ap@, old(m).g@, Unwind::Throw(toit_spec::v2::prim::out_of_memory(env.p.ap@)))),
-    ensures step_post(&env.p, *old(m), *final(m), r),
+    ensures step_post(&env.p, *old(m), *final(m), r), popped_post(&env.p, *old(m), *final(m), r, old(m).g@.frames.len() as int),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -882,7 +891,7 @@ pub fn throw_oom(m: &mut Machine, env: &Env) -> (r: Ctl)
     }
     let w = p.roots.at(ROOT_OUT_OF_MEMORY_ERROR);
     let r = m.do_unwind(env, Unw::Throw(w), Ghost(u));
-    proof { lemma_outcome_matches(p, m0, *m, r, sp::unwind(ap, g, u)); }
+    proof { lemma_outcome_matches(p, m0, *m, r, sp::unwind(ap, g, u)); crate::cpu::lemma_unwind_moves(ap, g, u); }
     r
 }
 
