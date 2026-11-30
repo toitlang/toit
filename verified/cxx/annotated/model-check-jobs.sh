@@ -41,6 +41,18 @@ slow encode-trace-instance/LP64                  6  1800
 # 2026-11-30: 368 s CPU in run.sh --slow, peak 3.0 GB virtual (ILP32: 43 s, fast); the
 # inductive step mailbox-quota-step/LP64 (about 30 s) stays fast.
 slow mailbox-quota-run/LP64                      5  1800
+# 2026-11-30 (branch proofs/heap-accounting): the heap accounting steps
+# through the old space's growth (allocate_in_new_chunk under the
+# invariant) take Bitwuzla 10 to 15 minutes even on ILP32 (GROW alone:
+# 659 s ILP32); the steps without growth (refund, limit) and the RECEIVE
+# step on ILP32 stay fast.
+slow heap-quota-grow/ILP32                       4  3600
+slow heap-quota-grow/LP64                        4  3600
+slow heap-quota-external/ILP32                   4  3600
+slow heap-quota-external/LP64                    4  3600
+slow heap-quota-receive-admitted/LP64            4  1800
+# 2026-11-30: 379 s before its violation (ILP32: 24 s, fast).
+slow heap-quota-external-past-limit/LP64         4  1800
 # 2026-11-29: 350 s CPU in run.sh (peak 4.6 GB virtual); ILP32 44 s, fast.
 slow encode-trace-format1/LP64                   7  1800
 slow event-notifiers/LP64                        3  1800
