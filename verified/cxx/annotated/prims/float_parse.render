@@ -14,8 +14,8 @@ predicate float_input(char *p, int length, list<uint8> bs) =
 @*/
 // strtod can stop early. The consumed prefix cannot include a NUL byte.
 double strtod(char *start, char **end);
-//@ requires float_input(start, ?n, ?bs) &*& pointer_((void **)end, _);
-/*@ ensures float_input(start, n, bs) &*& exists<int>(?used) &*& *end |-> start + used &*&
+//@ requires [?q]float_input(start, ?n, ?bs) &*& pointer_((void **)end, _);
+/*@ ensures [q]float_input(start, n, bs) &*& exists<int>(?used) &*& *end |-> start + used &*&
             0 <= used &*& used <= n &*& !mem((uint8)0, take(used, bs)); @*/
 int isspace(int c);
 //@ requires 0 <= c &*& c <= 255;
@@ -24,15 +24,15 @@ int isspace(int c);
 @prototypes
 @render src/primitive_core.cc toit::parse_float_buffer
 static bool parse_float_buffer(const uint8* bytes, word length, double* value)
-//@ requires uchars((uint8 *)bytes, length, ?bs) &*& u_character((uint8 *)bytes + length, 0) &*& double__(value, _) &*& 0 < length;
-//@ ensures uchars((uint8 *)bytes, length, bs) &*& u_character((uint8 *)bytes + length, 0) &*& double_(value, ?parsed_value) &*& (result ? !mem((uint8)0, bs) : true);
+//@ requires [?q]uchars((uint8 *)bytes, length, ?bs) &*& [q]u_character((uint8 *)bytes + length, 0) &*& double__(value, _) &*& 0 < length;
+//@ ensures [q]uchars((uint8 *)bytes, length, bs) &*& [q]u_character((uint8 *)bytes + length, 0) &*& double_(value, ?parsed_value) &*& (result ? !mem((uint8)0, bs) : true);
 {
   const char* start = reinterpret_cast<const char*>(bytes);
   char* end;
-  //@ close float_input(start, length, bs);
+  //@ close [q]float_input(start, length, bs);
   *value = strtod(start, &end);
   //@ open exists<int>(?used);
-  //@ open float_input(start, length, bs);
+  //@ open [q]float_input(start, length, bs);
   return end == start + length;
 }
 
@@ -69,10 +69,10 @@ PRIMITIVE(float_parse)
   const uint8* bytes = input.address() + from;
   word length = to - from;
   //@ borrow_slice(source, (uint8 *)bytes, length);
-  //@ assert uchars((uint8 *)bytes, length, ?bs);
-  //@ open uchars((uint8 *)bytes, length, bs);
+  //@ assert [?q]uchars((uint8 *)bytes, length, ?bs);
+  //@ open [q]uchars((uint8 *)bytes, length, bs);
   //@ u_character_limits((uint8 *)bytes);
-  //@ close uchars((uint8 *)bytes, length, bs);
+  //@ close [q]uchars((uint8 *)bytes, length, bs);
   // strtod skips leading whitespace, but float.parse rejects it.
   if (isspace(bytes[0])) {
     //@ return_slice(source, (uint8 *)bytes);
@@ -83,9 +83,9 @@ PRIMITIVE(float_parse)
   if (terminated) {
     //@ open validation_slice(objs, H, source, (uint8 *)bytes, length);
     //@ open blob_hole(objs, H, source);
-    //@ open blob_shell(source, _, _, _);
+    //@ open [body_share(H, source)]blob_shell(source, _, _, _);
     parsed = parse_float_buffer(bytes, length, &result);
-    //@ close blob_shell(source, header_tag2(o_hw(H(source))), o_len(H(source)), o_aux(H(source)));
+    //@ close [body_share(H, source)]blob_shell(source, header_tag2(o_hw(H(source))), o_len(H(source)), o_aux(H(source)));
     //@ close blob_hole(objs, H, source);
     //@ close validation_slice(objs, H, source, (uint8 *)bytes, length);
   } else {

@@ -151,14 +151,23 @@ struct IntArgument {
   int value;
 };
 
-static IntArgument argument(uword* header) {
+// A heap argument is three words: a large integer, an instance, a string
+// or a byte array (any of them can be a program-heap object; the words
+// after the header are its payload, fields or length and content, of any
+// value), compared with a snapshot after the call (the read-only clause,
+// bytes included); an access past the three words is a pointer violation.
+static IntArgument argument(uword* object) {
   word value = nondet_word();
   CXXV_ASSUME(Smi::is_valid(value));
   if (nondet_bool()) return {Smi::from(value), value < INT_MIN || value > INT_MAX ? Program::OUT_OF_RANGE_INDEX : -1,
                             static_cast<int>(value)};
-  bool boxed = nondet_bool();
-  *header = 2 * (boxed ? LARGE_INTEGER_TAG : INSTANCE_TAG);
-  return {HeapObject::from_address(reinterpret_cast<uword>(header)), boxed ? Program::OUT_OF_RANGE_INDEX : Program::WRONG_OBJECT_TYPE_INDEX, 0};
+  int tag = nondet_int();
+  CXXV_ASSUME(tag == LARGE_INTEGER_TAG || tag == INSTANCE_TAG || tag == STRING_TAG || tag == BYTE_ARRAY_TAG);
+  object[0] = 2 * tag;
+  object[1] = nondet_ulong();
+  object[2] = nondet_ulong();
+  return {HeapObject::from_address(reinterpret_cast<uword>(object)),
+          tag == LARGE_INTEGER_TAG ? Program::OUT_OF_RANGE_INDEX : Program::WRONG_OBJECT_TYPE_INDEX, 0};
 }
 
 int main() {
@@ -176,11 +185,11 @@ int main() {
   CXXV_ASSUME(group != nullptr);
   sender = new Process(static_cast<ProcessRunner*>(nullptr), group, nullptr);
   CXXV_ASSUME(sender != nullptr);
-  uword yes = 0, no = 0, pid_header, type_header;
+  uword yes = 0, no = 0, pid_object[3], type_object[3];
   sender->true_object_ = HeapObject::from_address(reinterpret_cast<uword>(&yes));
   sender->false_object_ = HeapObject::from_address(reinterpret_cast<uword>(&no));
-  auto target = argument(&pid_header);
-  auto type = argument(&type_header);
+  auto target = argument(pid_object);
+  auto type = argument(type_object);
   pid = target.value;
   message_type = type.value;
   boot = nondet_int();
@@ -211,14 +220,17 @@ int main() {
   payload = reinterpret_cast<Object*>(nondet_ulong());
   Object* args[] = {payload, type.object, target.object};
   // The read-only clause: the pid and type arguments can be program-heap
-  // objects (a large integer or an instance of the image). The payload
-  // goes to the encoder only, which reads it (MessageEncoder::encode:
-  // `[f]heap(objs, H)` in and out) and transfers only byte arrays with an
-  // active finalizer, which no program-heap object has (the image check
-  // refuses the bit, R_FINALIZER; add_finalizer leaves program-heap keys
-  // alone; byte-array-ownership: transfer exactly with the bit).
-  cxxv::Snapshot<sizeof(pid_header)> pid_before(&pid_header);
-  cxxv::Snapshot<sizeof(type_header)> type_before(&type_header);
+  // objects (a large integer, an instance, a string or a byte array of the
+  // image), compared with their payload, field or content words. The
+  // payload goes to the encoder only, which reads it
+  // (MessageEncoder::encode: `[f]heap(objs, H)` in and out; the heap holds
+  // the bodies of the program heap's strings and byte arrays at half, so
+  // it cannot write their bytes either) and transfers only byte arrays
+  // with an active finalizer, which no program-heap object has (the image
+  // check refuses the bit, R_FINALIZER; add_finalizer leaves program-heap
+  // keys alone; byte-array-ownership: transfer exactly with the bit).
+  cxxv::Snapshot<sizeof(pid_object)> pid_before(pid_object);
+  cxxv::Snapshot<sizeof(type_object)> type_before(type_object);
   cxxv::Snapshot<sizeof(Process)> sender_before(sender);
   cxxv::Snapshot<sizeof(ProcessGroup)> group_before(group);
   Object* result = primitive_process_send(sender, args + 2);

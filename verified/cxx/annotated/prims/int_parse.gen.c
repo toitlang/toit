@@ -158,7 +158,7 @@ Object *primitive_int_parse(Process *process, Object **__args)
   //@ open [_]blob_result(objs, H, STRINGS_OR_BYTE_ARRAYS, a, len, source);
   //@ blob_facts(source);
   //@ borrow_slice(source, a + from, to - from);
-  //@ assert uchars(a + from, to - from, ?bytes);
+  //@ assert [?q]uchars(a + from, to - from, ?bytes);
   bool valid = parse_short_decimal(Blob_address(&input) + from, to - from, &value);
   //@ return_slice(source, a + from);
   //@ assert valid == (decimal_magnitude(bytes) >= 0);

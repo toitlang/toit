@@ -203,7 +203,7 @@ lemma void parts_ok_nth(fixpoint(void *, oinfo) H, prog_ids ids, list<void *> ws
 @render src/objects.h toit::String::MutableBytes::_initialize tu=src/primitive_core.cc type=void(word,String*,word,word)
     void _initialize(word index, String* other, word start, word length)
     /*@ requires heap(?objs, ?H) &*& [?f]self->address_ |-> ?a &*& [f]self->length_ |-> ?n &*& [_]dest_string(self, ?r) &*&
-                 mem(r, objs) == true &*& has_tag(H, r, STRING_TAG) == true &*& a == blob_base(H, r) &*& n == blob_len(H, r) &*&
+                 mem(r, objs) == true &*& has_tag(H, r, STRING_TAG) == true &*& ro_obj(r) == false &*& a == blob_base(H, r) &*& n == blob_len(H, r) &*&
                  mem(other, objs) == true &*& has_tag(H, other, STRING_TAG) == true &*& other != r &*&
                  0 <= index &*& 0 <= start &*& 0 <= length &*& index + length <= n &*& start + length <= blob_len(H, other); @*/
     //@ ensures heap(objs, H) &*& [f]self->address_ |-> a &*& [f]self->length_ |-> n;
@@ -287,6 +287,7 @@ static String* concat_strings(Process* process,
   String* result = process->allocate_string(len_a + len_b);
   if (result == null) return null;
   //@ open allocated(objs, H, process, result, ?objs1, ?H1);
+  //@ ro_obj_process(process, result);
   //@ same_obj_kept(objs, H, H1, ba);
   //@ same_obj_kept(objs, H, H1, bb);
   //@ blob_facts(ba);
@@ -422,6 +423,7 @@ PRIMITIVE(string_slice)
   word result_len = to - from;
   String* result = process->allocate_string(result_len);
   //@ open allocated(objs, H, process, result, ?objs1, ?H1);
+  //@ ro_obj_process(process, result);
   if (result == null) FAIL(ALLOCATION_FAILED);
   //@ same_obj_kept(objs, H, H1, receiver);
   //@ grows_alloc(objs, H, result, H1);
@@ -482,6 +484,7 @@ PRIMITIVE(concat_strings)
   //@ close heap(objs, H);
   String* result = process->allocate_string(length);
   //@ open allocated(objs, H, process, result, ?objs1, ?H1);
+  //@ ro_obj_process(process, result);
   if (result == null) FAIL(ALLOCATION_FAILED);
   //@ same_obj_kept(objs, H, H1, array);
   String::MutableBytes bytes(result);

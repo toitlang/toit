@@ -31,19 +31,19 @@
 
 /*@
 // memmove: one region holding both ranges, or two separate chunks.
-inductive mm_mode = mm_one(uint8 *base, int len) | mm_two;
+inductive mm_mode = mm_one(uint8 *base, int len) | mm_two(real share, list<unsigned char> cs);
 predicate mm_pre(mm_mode m, uint8 *dst, uint8 *src, int n) =
   switch (m) {
     case mm_one(base, len):
       return uchars(base, len, ?bs) &*& base <= src &*& src + n <= base + len &*&
              base <= dst &*& dst + n <= base + len &*& 0 <= n;
-    case mm_two:
-      return uchars(src, n, ?cs) &*& uchars_(dst, n, _);
+    case mm_two(g, cs):
+      return [g]uchars(src, n, cs) &*& uchars_(dst, n, _);
   };
 predicate mm_post(mm_mode m, uint8 *dst, uint8 *src, int n) =
   switch (m) {
     case mm_one(base, len): return uchars(base, len, _);
-    case mm_two: return uchars(src, n, ?cs) &*& uchars(dst, n, cs);
+    case mm_two(g, cs): return [g]uchars(src, n, cs) &*& uchars(dst, n, cs);
   };
 @*/
 
@@ -186,7 +186,8 @@ Object *primitive_string_write_to_byte_array(Process *process, Object **__args)
     uchars_split(s, to - from);
     uchars_split(db, (uword)d - (uword)db);
     uchars_split(d, to - from);
-    close mm_pre(mm_two, d, s, to - from);
+    assert [?g]uchars(s, to - from, ?cs);
+    close mm_pre(mm_two(g, cs), d, s, to - from);
   }
   @*/
   memmove((void *)&MutableBlob_address(&dest)[dest_index], (void *)&Blob_address(&source_bytes)[from], (size_t)(to - from));

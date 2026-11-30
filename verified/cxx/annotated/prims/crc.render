@@ -75,9 +75,9 @@ PRIMITIVE(crc)
     byte_table = blob.address();
     //@ assert [_]blob_result(objs, H, STRINGS_OR_BYTE_ARRAYS, byte_table, 256, ?backing);
     //@ borrow_slice(backing, byte_table, 256);
-    //@ open uchars(byte_table, 256, ?table_bytes);
+    //@ open [?q]uchars(byte_table, 256, ?table_bytes);
     //@ u_character_limits(byte_table);
-    //@ close uchars(byte_table, 256, table_bytes);
+    //@ close [q]uchars(byte_table, 256, table_bytes);
     //@ return_slice(backing, byte_table, 256);
   }
   uint64 checksum = static_cast<uint64>(accumulator);

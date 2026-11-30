@@ -114,12 +114,12 @@ Object *primitive_string_to_utf_16(Process *process, Object **__args);
 bool fill_string_from_utf_16(Blob *input, String *destination);
 /*@ requires [?f]input->address_ |-> ?src &*& [f]input->length_ |-> ?n &*& heap(?objs, ?H) &*&
              [_]blob_result(objs, H, STRINGS_OR_BYTE_ARRAYS, src, n, ?b) &*& b != destination &*&
-             mem(destination, objs) == true &*& has_tag(H, destination, STRING_TAG) == true &*&
+             mem(destination, objs) == true &*& has_tag(H, destination, STRING_TAG) == true &*& ro_obj(destination) == false &*&
              n % 2 == 0 &*& n <= 0x3fffffff; @*/
 /*@ ensures [f]input->address_ |-> src &*& [f]input->length_ |-> n &*&
             heap_holes(objs, H, cons(b, cons(destination, nil))) &*& blob_hole(objs, H, destination) &*& blob_hole(objs, H, b) &*&
-            uchars(blob_base(H, b), (uword)src - (uword)blob_base(H, b), _) &*& uchars(src, n, ?sourceBytes) &*&
-            uchars(src + n, blob_len(H, b) - ((uword)src - (uword)blob_base(H, b)) - n, _) &*&
+            [body_share(H, b)]uchars(blob_base(H, b), (uword)src - (uword)blob_base(H, b), _) &*& [body_share(H, b)]uchars(src, n, ?sourceBytes) &*&
+            [body_share(H, b)]uchars(src + n, blob_len(H, b) - ((uword)src - (uword)blob_base(H, b)) - n, _) &*&
             uchars(blob_base(H, destination), blob_len(H, destination), ?contentBytes) &*&
             result == (blob_len(H, destination) == length(utf8_encoding(utf16le_units(sourceBytes, false, 0), false))) &*&
             (result ? contentBytes == utf8_encoding(utf16le_units(sourceBytes, false, 0), false) : true); @*/
@@ -341,6 +341,7 @@ Object *primitive_string_to_utf_16(Process *process, Object **__args)
   }
   //@ assert heap(cons(result, objs), ?H2);
   //@ grows_alloc(objs, H, result, H2);
+  //@ ro_obj_process(process, result);
   //@ forall_mem(b, objs, (same_obj)(H, H2));
   ByteArray_Bytes_ctor(&bytes, result);
   //@ heap_holes_open();
@@ -365,12 +366,12 @@ Object *primitive_string_to_utf_16(Process *process, Object **__args)
 bool fill_string_from_utf_16(Blob *input, String *destination)
 /*@ requires [?f]input->address_ |-> ?src &*& [f]input->length_ |-> ?n &*& heap(?objs, ?H) &*&
              [_]blob_result(objs, H, STRINGS_OR_BYTE_ARRAYS, src, n, ?b) &*& b != destination &*&
-             mem(destination, objs) == true &*& has_tag(H, destination, STRING_TAG) == true &*&
+             mem(destination, objs) == true &*& has_tag(H, destination, STRING_TAG) == true &*& ro_obj(destination) == false &*&
              n % 2 == 0 &*& n <= 0x3fffffff; @*/
 /*@ ensures [f]input->address_ |-> src &*& [f]input->length_ |-> n &*&
             heap_holes(objs, H, cons(b, cons(destination, nil))) &*& blob_hole(objs, H, destination) &*& blob_hole(objs, H, b) &*&
-            uchars(blob_base(H, b), (uword)src - (uword)blob_base(H, b), _) &*& uchars(src, n, ?sourceBytes) &*&
-            uchars(src + n, blob_len(H, b) - ((uword)src - (uword)blob_base(H, b)) - n, _) &*&
+            [body_share(H, b)]uchars(blob_base(H, b), (uword)src - (uword)blob_base(H, b), _) &*& [body_share(H, b)]uchars(src, n, ?sourceBytes) &*&
+            [body_share(H, b)]uchars(src + n, blob_len(H, b) - ((uword)src - (uword)blob_base(H, b)) - n, _) &*&
             uchars(blob_base(H, destination), blob_len(H, destination), ?contentBytes) &*&
             result == (blob_len(H, destination) == length(utf8_encoding(utf16le_units(sourceBytes, false, 0), false))) &*&
             (result ? contentBytes == utf8_encoding(utf16le_units(sourceBytes, false, 0), false) : true); @*/
@@ -383,7 +384,7 @@ bool fill_string_from_utf_16(Blob *input, String *destination)
   //@ blob_take(b);
   //@ uchars_split(blob_base(H, b), (uword)src - (uword)blob_base(H, b));
   //@ uchars_split(src, n);
-  //@ assert uchars(src, n, ?source);
+  //@ assert [?q]uchars(src, n, ?source);
   //@ div_rem_nonneg(n, 2);
   word written = Utils_utf_16le_to_8(Blob_address(input), Blob_length(input) / 2, String_MutableBytes_address(&output), String_MutableBytes_length(&output));
   /*@
@@ -450,11 +451,12 @@ Object *primitive_utf_16_to_string(Process *process, Object **__args)
     return (Object *)((uword)((int)(Program_ALLOCATION_FAILED_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
   }
   //@ grows_alloc(objs, H, result, H1);
+  //@ ro_obj_process(process, result);
   //@ forall_mem(b, objs, (same_obj)(H, H1));
   //@ close blob_result(objs1, H1, STRINGS_OR_BYTE_ARRAYS, a, n, b);
   //@ leak blob_result(objs1, H1, STRINGS_OR_BYTE_ARRAYS, a, n, b);
   bool filled = fill_string_from_utf_16(&utf_16, result);
-  //@ assert uchars(a, n, ?write_input);
+  //@ assert [?q]uchars(a, n, ?write_input);
   //@ assert uchars(blob_base(H1, result), utf_8_length, ?output_bytes);
   //@ uchars_join(a);
   //@ if (a != blob_base(H1, b)) uchars_join(blob_base(H1, b));

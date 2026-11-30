@@ -85,6 +85,7 @@ Object *primitive_byte_array_new(Process *process, Object **__args)
   }
   //@ assert heap(cons(result, objs), ?H2);
   //@ grows_alloc(objs, H, result, H2);
+  //@ ro_obj_process(process, result);
   if (filler != 0) {
     ByteArray_Bytes bytes;
     ByteArray_Bytes_ctor(&bytes, result);

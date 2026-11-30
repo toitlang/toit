@@ -282,11 +282,27 @@ predicate body(void *o, int tag2, int len, list<uword> aux, int64 number; list<v
     boxed_bytes((void *)(raw(o) + 1), number) &*& len == 0 &*& words == nil &*& aux == nil :
   len == 0 &*& words == nil &*& aux == nil;  // Other objects: only the header is used here.
 
+// The program heap (read-only, shared by the processes that run the
+// program) of the process a proof is about: [ro_lo(), ro_hi()), which the
+// process predicate makes the range of `in_program_heap` (lemma
+// ro_obj_process). The heap holds only half of the body of a string or
+// byte array there (its length and address words, its hash, its bytes,
+// internal or external): the other half stays with the caller of the
+// proved code, so no proof can write them, and a proof that returns its
+// half returns them unchanged (README "The read-only clause", bytes).
+fixpoint uword ro_lo();
+fixpoint uword ro_hi();
+fixpoint bool ro_obj(void *o) { return ro_lo() <= (uword)o && (uword)o < ro_hi(); }
+fixpoint bool blob_tag2(int tag2) { return tag2 == 2 * BYTE_ARRAY_TAG || tag2 == 2 * STRING_TAG; }
+fixpoint real body_share(fixpoint(void *, oinfo) H, void *o) {
+  return ro_obj(o) && blob_tag2(header_tag2(o_hw(H(o)))) ? (real)1/2 : (real)1;
+}
+
 predicate_ctor heap_obj(list<void *> objs, fixpoint(void *, oinfo) H)(void *o) =
   header(o, o_hw(H(o))) &*&
   header_tag2(o_hw(H(o))) == 2 * class_tag(header_cid(o_hw(H(o)))) &*&
   (class_tag(header_cid(o_hw(H(o)))) == INSTANCE_TAG ? o_len(H(o)) == class_fields(header_cid(o_hw(H(o)))) : true) &*&
-  body(o, header_tag2(o_hw(H(o))), o_len(H(o)), o_aux(H(o)), o_number(H(o)), o_words(H(o))) &*&
+  [body_share(H, o)]body(o, header_tag2(o_hw(H(o))), o_len(H(o)), o_aux(H(o)), o_number(H(o)), o_words(H(o))) &*&
   forall(o_words(H(o)), (good)(objs)) == true;
 
 predicate heap(list<void *> objs, fixpoint(void *, oinfo) H) =
@@ -358,24 +374,24 @@ predicate string_source(string_input source, list<void *> objs, fixpoint(void *,
 lemma void string_open(void *s);
   requires [?f]heap(?objs, ?H) &*& mem(s, objs) == true &*& has_tag(H, s, STRING_TAG) == true;
   ensures [f]heap_rest(objs, H, s) &*& [f]header(s, o_hw(H(s))) &*&
-          [f]string_body(s, o_len(H(s)), o_aux(H(s))) &*& obj_facts(objs, H, s) == true &*&
+          [f * body_share(H, s)]string_body(s, o_len(H(s)), o_aux(H(s))) &*& obj_facts(objs, H, s) == true &*&
           o_words(H(s)) == nil &*& addr_ok(s) == true;
 
 lemma void string_close(void *s);
   requires [?f]heap_rest(?objs, ?H, s) &*& [f]header(s, o_hw(H(s))) &*&
-           [f]string_body(s, o_len(H(s)), o_aux(H(s))) &*& obj_facts(objs, H, s) == true &*&
+           [f * body_share(H, s)]string_body(s, o_len(H(s)), o_aux(H(s))) &*& obj_facts(objs, H, s) == true &*&
            o_words(H(s)) == nil &*& mem(s, objs) == true &*& has_tag(H, s, STRING_TAG) == true;
   ensures [f]heap(objs, H);
 
 lemma void byte_array_open(void *s);
   requires [?f]heap(?objs, ?H) &*& mem(s, objs) == true &*& has_tag(H, s, BYTE_ARRAY_TAG) == true;
   ensures [f]heap_rest(objs, H, s) &*& [f]header(s, o_hw(H(s))) &*&
-          [f]byte_array_body(s, o_len(H(s)), o_aux(H(s))) &*& obj_facts(objs, H, s) == true &*&
+          [f * body_share(H, s)]byte_array_body(s, o_len(H(s)), o_aux(H(s))) &*& obj_facts(objs, H, s) == true &*&
           o_words(H(s)) == nil &*& addr_ok(s) == true;
 
 lemma void byte_array_close(void *s);
   requires [?f]heap_rest(?objs, ?H, s) &*& [f]header(s, o_hw(H(s))) &*&
-           [f]byte_array_body(s, o_len(H(s)), o_aux(H(s))) &*& obj_facts(objs, H, s) == true &*&
+           [f * body_share(H, s)]byte_array_body(s, o_len(H(s)), o_aux(H(s))) &*& obj_facts(objs, H, s) == true &*&
            o_words(H(s)) == nil &*& mem(s, objs) == true &*& has_tag(H, s, BYTE_ARRAY_TAG) == true;
   ensures [f]heap(objs, H);
 
@@ -414,7 +430,7 @@ predicate blob_shell(void *b, int tag2, int len, list<uword> aux) =
        aux == cons(il, cons(ea, nil)) &*& ea + len <= UINTPTR_MAX &*& u_character((uint8 *)ea + len, 0));
 
 predicate blob_hole(list<void *> objs, fixpoint(void *, oinfo) H, void *b) =
-  header(b, o_hw(H(b))) &*& blob_shell(b, header_tag2(o_hw(H(b))), o_len(H(b)), o_aux(H(b))) &*&
+  header(b, o_hw(H(b))) &*& [body_share(H, b)]blob_shell(b, header_tag2(o_hw(H(b))), o_len(H(b)), o_aux(H(b))) &*&
   obj_facts(objs, H, b) == true &*& o_words(H(b)) == nil &*& mem(b, objs) == true &*&
   blob_ok(H, b, STRINGS_OR_BYTE_ARRAYS) == true;
 
@@ -430,11 +446,11 @@ lemma void blob_take(void *b);
   requires [?f]heap_holes(?objs, ?H, ?hs) &*& mem(b, objs) == true &*& mem(b, hs) == false &*&
            blob_ok(H, b, STRINGS_OR_BYTE_ARRAYS) == true;
   ensures [f]heap_holes(objs, H, cons(b, hs)) &*& [f]blob_hole(objs, H, b) &*&
-          [f]uchars(blob_base(H, b), blob_len(H, b), _);
+          [f * body_share(H, b)]uchars(blob_base(H, b), blob_len(H, b), _);
 
 lemma void blob_give(void *b);
   requires [?f]heap_holes(?objs, ?H, cons(b, ?hs)) &*& mem(b, hs) == false &*& [f]blob_hole(objs, H, b) &*&
-           [f]uchars(blob_base(H, b), blob_len(H, b), _);
+           [f * body_share(H, b)]uchars(blob_base(H, b), blob_len(H, b), _);
   ensures [f]heap_holes(objs, H, hs);
 
 lemma void good_nth(list<void *> objs, list<void *> ws, int i);
@@ -445,12 +461,12 @@ lemma void good_nth(list<void *> objs, list<void *> ws, int i);
 lemma void heap_open(void *o);
   requires [?f]heap(?objs, ?H) &*& mem(o, objs) == true;
   ensures [f]heap_rest(objs, H, o) &*& [f]header(o, o_hw(H(o))) &*&
-          [f]body(o, header_tag2(o_hw(H(o))), o_len(H(o)), o_aux(H(o)), o_number(H(o)), o_words(H(o))) &*&
+          [f * body_share(H, o)]body(o, header_tag2(o_hw(H(o))), o_len(H(o)), o_aux(H(o)), o_number(H(o)), o_words(H(o))) &*&
           obj_facts(objs, H, o) == true &*& addr_ok(o) == true;
 
 lemma void heap_close(void *o);
   requires [?f]heap_rest(?objs, ?H, o) &*& [f]header(o, o_hw(H(o))) &*&
-           [f]body(o, header_tag2(o_hw(H(o))), o_len(H(o)), o_aux(H(o)), o_number(H(o)), o_words(H(o))) &*&
+           [f * body_share(H, o)]body(o, header_tag2(o_hw(H(o))), o_len(H(o)), o_aux(H(o)), o_number(H(o)), o_words(H(o))) &*&
            obj_facts(objs, H, o) == true &*& mem(o, objs) == true;
   ensures [f]heap(objs, H);
 
@@ -631,11 +647,17 @@ fixpoint bool in_program_heap(Process *p, void *o) {
          (uword)o < (uword)loaded_program(p) + image_bytes(loaded_program(p));
 }
 
+// The objects whose strings and byte arrays the heap holds at half are
+// the process's program heap.
+lemma void ro_obj_process(Process *p, void *o);
+  requires [?f]process(p, ?prog, ?ids);
+  ensures [f]process(p, prog, ids) &*& ro_obj(o) == in_program_heap(p, o);
+
 // The postcondition of mutable_byte_content: the range is in the content of
 // a live byte array outside the program heap (writable).
 predicate mutable_result(list<void *> objs, fixpoint(void *, oinfo) H, Process *process, uint8 *a, int l, void *b) =
   mem(b, objs) == true &*& has_tag(H, b, BYTE_ARRAY_TAG) == true &*& blob_ok(H, b, STRINGS_OR_BYTE_ARRAYS) == true &*&
-  in_program_heap(process, b) == false &*& blob_in(H, b, a, l) == true;
+  in_program_heap(process, b) == false &*& ro_obj(b) == false &*& blob_in(H, b, a, l) == true;
 
 // The read-only clause of the primitive heap contract (the spec's
 // prim_heap_ok: `h[i].ro ==> h2[i] == h[i]`; `h.len() <= h2.len()` is
@@ -643,11 +665,12 @@ predicate mutable_result(list<void *> objs, fixpoint(void *, oinfo) H, Process *
 // the program heap (the read-only objects: Process::on_program_heap, the
 // range the core's heap model calls read-only, TRUSTED.md "Heap model
 // integrity") has the same ghost content after it: header, length, words
-// (fields, elements), auxiliary words and number. Not the bytes of a
-// string or byte array: `oinfo` does not hold them (README "The read-only
-// clause"). Stated for every result. The first two disjuncts imply the
-// third; VeriFast takes them from the facts at hand (an unchanged heap,
-// the allocator's same_obj) without a lemma.
+// (fields, elements), auxiliary words and number. The bytes of a string
+// or byte array are not in `oinfo`: the heap holds the body of a
+// program-heap one at half (body_share), which keeps them (README "The
+// read-only clause"). Stated for every result. The first two disjuncts
+// imply the third; VeriFast takes them from the facts at hand (an
+// unchanged heap, the allocator's same_obj) without a lemma.
 fixpoint bool ro_same(Process *p, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2, void *o) {
   return !in_program_heap(p, o) || H2(o) == H(o);
 }

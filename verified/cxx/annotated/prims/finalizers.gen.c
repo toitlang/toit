@@ -101,7 +101,7 @@ lemma void reframe_headers(list<void *> xs, list<void *> objs, fixpoint(void *, 
 lemma void finish_flag_change(list<void *> objs, fixpoint(void *, oinfo) H, void *key, int delta)
   requires heap_rest(objs, H, key) &*& header(key, o_hw(H(key)) + delta) &*& mem(key, objs) == true &*&
            header_ok(o_hw(H(key))) == true &*& delta == (active_flag(o_hw(H(key))) ? -32 : 32) &*&
-           body(key, header_tag2(o_hw(H(key))), o_len(H(key)), o_aux(H(key)), o_number(H(key)), o_words(H(key))) &*&
+           [body_share(H, key)]body(key, header_tag2(o_hw(H(key))), o_len(H(key)), o_aux(H(key)), o_number(H(key)), o_words(H(key))) &*&
            obj_facts(objs, H, key) == true;
   ensures heap(objs, change_flag(H, key, delta));
 {

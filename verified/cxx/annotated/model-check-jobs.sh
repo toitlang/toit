@@ -88,6 +88,10 @@ slow task-all-fields/LP64                        3  1800
 slow task-retry-fields/ILP32                     3  1800
 slow task-retry-fields/LP64                      4  2820
 slow task-transfer/LP64                          3  1980
+# 2026-11-30: timer-arm with the deadline's words compared (the read-only
+# clause; 347 s CPU at LP64 in an earlier attempt, beyond the fast tier).
+slow timer-arm-deadline/ILP32                    6  1800
+slow timer-arm-deadline/LP64                     6  1800
 # 2026-11-29 (branch proofs/prims-read-only): out of memory at 5 GB with
 # the read-only snapshots (peak 4.8 GB virtual).
 slow timer-delete/LP64                           8  1800

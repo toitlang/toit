@@ -8,15 +8,15 @@
 /*@
 predicate validation_slice(list<void *> objs, fixpoint(void *, oinfo) H, void *b, uint8 *p, int n) =
   heap_holes(objs, H, cons(b, nil)) &*& blob_hole(objs, H, b) &*&
-  uchars(blob_base(H, b), (uword)p - (uword)blob_base(H, b), _) &*&
-  uchars(p + n, blob_len(H, b) - ((uword)p - (uword)blob_base(H, b)) - n, _);
+  [body_share(H, b)]uchars(blob_base(H, b), (uword)p - (uword)blob_base(H, b), _) &*&
+  [body_share(H, b)]uchars(p + n, blob_len(H, b) - ((uword)p - (uword)blob_base(H, b)) - n, _);
 
-// Of (a fraction of) the heap: a primitive that only reads holds a
-// fraction, so it can write no object (the read-only clause's bytes,
-// README "The read-only clause").
+// Of (a fraction of) the heap: a primitive that only reads can hold a
+// fraction. The slice comes at the share the heap holds the blob's body
+// with (half for a program-heap one, body_share).
 lemma void borrow_slice(void *b, uint8 *p, int n)
   requires [?f]heap(?objs, ?H) &*& mem(b, objs) == true &*& blob_ok(H, b, STRINGS_OR_BYTE_ARRAYS) == true &*& blob_in(H, b, p, n) == true;
-  ensures [f]validation_slice(objs, H, b, p, n) &*& [f]uchars(p, n, _);
+  ensures [f]validation_slice(objs, H, b, p, n) &*& [f * body_share(H, b)]uchars(p, n, _);
 {
   heap_holes_open();
   blob_take(b);
@@ -26,7 +26,7 @@ lemma void borrow_slice(void *b, uint8 *p, int n)
 }
 
 lemma void return_slice(void *b, uint8 *p)
-  requires [?f]validation_slice(?objs, ?H, b, p, ?n) &*& [f]uchars(p, n, _) &*& blob_in(H, b, p, n) == true;
+  requires [?f]validation_slice(?objs, ?H, b, p, ?n) &*& [f * body_share(H, b)]uchars(p, n, _) &*& blob_in(H, b, p, n) == true;
   ensures [f]heap(objs, H);
 {
   open [f]validation_slice(objs, H, b, p, n);

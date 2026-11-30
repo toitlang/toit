@@ -16,16 +16,16 @@ predicate float_input(char *p, int length, list<uint8> bs) =
 @*/
 // strtod can stop early. The consumed prefix cannot include a NUL byte.
 double strtod(char *start, char **end);
-//@ requires float_input(start, ?n, ?bs) &*& pointer_((void **)end, _);
-/*@ ensures float_input(start, n, bs) &*& exists<int>(?used) &*& *end |-> start + used &*&
+//@ requires [?q]float_input(start, ?n, ?bs) &*& pointer_((void **)end, _);
+/*@ ensures [q]float_input(start, n, bs) &*& exists<int>(?used) &*& *end |-> start + used &*&
             0 <= used &*& used <= n &*& !mem((uint8)0, take(used, bs)); @*/
 int isspace(int c);
 //@ requires 0 <= c &*& c <= 255;
 //@ ensures true;
 // C++: src/primitive_core.cc toit::parse_float_buffer
 bool parse_float_buffer(uint8 *bytes, word length, double *value);
-//@ requires uchars((uint8 *)bytes, length, ?bs) &*& u_character((uint8 *)bytes + length, 0) &*& double__(value, _) &*& 0 < length;
-//@ ensures uchars((uint8 *)bytes, length, bs) &*& u_character((uint8 *)bytes + length, 0) &*& double_(value, ?parsed_value) &*& (result ? !mem((uint8)0, bs) : true);
+//@ requires [?q]uchars((uint8 *)bytes, length, ?bs) &*& [q]u_character((uint8 *)bytes + length, 0) &*& double__(value, _) &*& 0 < length;
+//@ ensures [q]uchars((uint8 *)bytes, length, bs) &*& [q]u_character((uint8 *)bytes + length, 0) &*& double_(value, ?parsed_value) &*& (result ? !mem((uint8)0, bs) : true);
 
 // C++: src/primitive_core.cc toit::primitive_float_parse
 Object *primitive_float_parse(Process *process, Object **__args);
@@ -45,15 +45,15 @@ Object *primitive_float_parse(Process *process, Object **__args);
 
 // C++: src/primitive_core.cc toit::parse_float_buffer
 bool parse_float_buffer(uint8 *bytes, word length, double *value)
-//@ requires uchars((uint8 *)bytes, length, ?bs) &*& u_character((uint8 *)bytes + length, 0) &*& double__(value, _) &*& 0 < length;
-//@ ensures uchars((uint8 *)bytes, length, bs) &*& u_character((uint8 *)bytes + length, 0) &*& double_(value, ?parsed_value) &*& (result ? !mem((uint8)0, bs) : true);
+//@ requires [?q]uchars((uint8 *)bytes, length, ?bs) &*& [q]u_character((uint8 *)bytes + length, 0) &*& double__(value, _) &*& 0 < length;
+//@ ensures [q]uchars((uint8 *)bytes, length, bs) &*& [q]u_character((uint8 *)bytes + length, 0) &*& double_(value, ?parsed_value) &*& (result ? !mem((uint8)0, bs) : true);
 {
   char *end;
   char *start = (char *)bytes;
-  //@ close float_input(start, length, bs);
+  //@ close [q]float_input(start, length, bs);
   *value = strtod(start, &end);
   //@ open exists<int>(?used);
-  //@ open float_input(start, length, bs);
+  //@ open [q]float_input(start, length, bs);
   return end == start + length;
 }
 
@@ -119,10 +119,10 @@ Object *primitive_float_parse(Process *process, Object **__args)
   uint8 *bytes = Blob_address(&input) + from;
   word length = to - from;
   //@ borrow_slice(source, (uint8 *)bytes, length);
-  //@ assert uchars((uint8 *)bytes, length, ?bs);
-  //@ open uchars((uint8 *)bytes, length, bs);
+  //@ assert [?q]uchars((uint8 *)bytes, length, ?bs);
+  //@ open [q]uchars((uint8 *)bytes, length, bs);
   //@ u_character_limits((uint8 *)bytes);
-  //@ close uchars((uint8 *)bytes, length, bs);
+  //@ close [q]uchars((uint8 *)bytes, length, bs);
   if (isspace((int)bytes[0]) != 0) {
     //@ return_slice(source, (uint8 *)bytes);
     return (Object *)((uword)((int)(Program_ERROR_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
@@ -131,9 +131,9 @@ Object *primitive_float_parse(Process *process, Object **__args)
   if (terminated) {
     //@ open validation_slice(objs, H, source, (uint8 *)bytes, length);
     //@ open blob_hole(objs, H, source);
-    //@ open blob_shell(source, _, _, _);
+    //@ open [body_share(H, source)]blob_shell(source, _, _, _);
     parsed = parse_float_buffer(bytes, length, &result);
-    //@ close blob_shell(source, header_tag2(o_hw(H(source))), o_len(H(source)), o_aux(H(source)));
+    //@ close [body_share(H, source)]blob_shell(source, header_tag2(o_hw(H(source))), o_len(H(source)), o_aux(H(source)));
     //@ close blob_hole(objs, H, source);
     //@ close validation_slice(objs, H, source, (uint8 *)bytes, length);
   } else {

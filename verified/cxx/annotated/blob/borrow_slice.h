@@ -7,12 +7,12 @@
 // slices of the same object, or the table can contain references into it.
 predicate borrowed_slice(list<void *> objs, fixpoint(void *, oinfo) H, void *b, uint8 *a, int len) =
   blob_in(H, b, a, len) == true &*& heap_holes(objs, H, cons(b, nil)) &*& blob_hole(objs, H, b) &*&
-  uchars(blob_base(H, b), (uword)a - (uword)blob_base(H, b), _) &*&
-  uchars(a + len, blob_len(H, b) - ((uword)a - (uword)blob_base(H, b)) - len, _);
+  [body_share(H, b)]uchars(blob_base(H, b), (uword)a - (uword)blob_base(H, b), _) &*&
+  [body_share(H, b)]uchars(a + len, blob_len(H, b) - ((uword)a - (uword)blob_base(H, b)) - len, _);
 
 lemma void borrow_slice(void *b, uint8 *a, int len)
   requires heap(?objs, ?H) &*& [_]blob_result(objs, H, STRINGS_OR_BYTE_ARRAYS, a, len, b);
-  ensures borrowed_slice(objs, H, b, a, len) &*& uchars(a, len, _);
+  ensures borrowed_slice(objs, H, b, a, len) &*& [body_share(H, b)]uchars(a, len, _);
 {
   open [_]blob_result(objs, H, STRINGS_OR_BYTE_ARRAYS, a, len, b);
   blob_facts(b);
@@ -24,7 +24,7 @@ lemma void borrow_slice(void *b, uint8 *a, int len)
 }
 
 lemma void return_slice(void *b, uint8 *a, int len)
-  requires borrowed_slice(?objs, ?H, b, a, len) &*& uchars(a, len, _);
+  requires borrowed_slice(?objs, ?H, b, a, len) &*& [body_share(H, b)]uchars(a, len, _);
   ensures heap(objs, H);
 {
   open borrowed_slice(objs, H, b, a, len);

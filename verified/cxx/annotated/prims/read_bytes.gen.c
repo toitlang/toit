@@ -163,7 +163,7 @@ Object *primitive_read_uint_big_endian(Process *process, Object **__args)
   //@ borrow_slice(b, a, len);
   for (int i = 0; i < width; i++)
   /*@ invariant source.address_ |-> a &*& source.length_ |-> len &*& validation_slice(objs, H, b, a, len) &*&
-                uchars(a, len, ?bs) &*& 0 <= i &*& i <= width &*& 0 <= value &*& value <= UINT64_MAX; @*/
+                [body_share(H, b)]uchars(a, len, ?bs) &*& 0 <= i &*& i <= width &*& 0 <= value &*& value <= UINT64_MAX; @*/
   {
     //@ uint64 value_before = value;
     value = /*@truncating@*/(value << 8);
@@ -232,7 +232,7 @@ Object *primitive_read_uint_little_endian(Process *process, Object **__args)
   //@ borrow_slice(b, a, len);
   for (word i = (word)(width - 1); i >= 0; i--)
   /*@ invariant source.address_ |-> a &*& source.length_ |-> len &*& validation_slice(objs, H, b, a, len) &*&
-                uchars(a, len, ?bs) &*& -1 <= i &*& i < width &*& 0 <= value &*& value <= UINT64_MAX; @*/
+                [body_share(H, b)]uchars(a, len, ?bs) &*& -1 <= i &*& i < width &*& 0 <= value &*& value <= UINT64_MAX; @*/
   {
     //@ uint64 value_before = value;
     value = /*@truncating@*/(value << 8);
@@ -312,7 +312,7 @@ Object *primitive_read_int_big_endian(Process *process, Object **__args)
   //@ pow2_63();
   for (uword i = 1; i <= width_minus_1; i++)
   /*@ invariant source.address_ |-> a &*& source.length_ |-> len &*& validation_slice(objs, H, b, a, len) &*&
-                uchars(a, len, ?bs) &*& 1 <= i &*& i <= width_minus_1 + 1; @*/
+                [body_share(H, b)]uchars(a, len, ?bs) &*& 1 <= i &*& i <= width_minus_1 + 1; @*/
   {
     value = Utils_wrapping_shift_left(value, 8);
     //@ unsigned_of_signed(offset + i, sizeof(word) == 8 ? N64 : N32);
@@ -384,7 +384,7 @@ Object *primitive_read_int_little_endian(Process *process, Object **__args)
   //@ pow2_63();
   for (uword i = width_minus_1; i != 0; i--)
   /*@ invariant source.address_ |-> a &*& source.length_ |-> len &*& validation_slice(objs, H, b, a, len) &*&
-                uchars(a, len, ?bs) &*& 0 <= i &*& i <= width_minus_1; @*/
+                [body_share(H, b)]uchars(a, len, ?bs) &*& 0 <= i &*& i <= width_minus_1; @*/
   {
     value = Utils_wrapping_shift_left(value, 8);
     //@ unsigned_of_signed(offset + i, sizeof(word) == 8 ? N64 : N32);

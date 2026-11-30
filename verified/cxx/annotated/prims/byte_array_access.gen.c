@@ -144,6 +144,7 @@ Object *primitive_byte_array_at_put(Process *process, Object **__args)
     //@ blob_take(receiver);
     //@ truncate_limits(value, N8);
     //@ assert in_program_heap(process, receiver) == false;
+    //@ ro_obj_process(process, receiver);
     ByteArray_Bytes_at_put(&bytes, (word)index, /*@truncating@*/(uint8)value);
     //@ blob_give(receiver);
     //@ heap_holes_close();

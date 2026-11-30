@@ -53,6 +53,7 @@ PRIMITIVE(byte_array_new)
   if (result == null) FAIL(ALLOCATION_FAILED);
   //@ assert heap(cons(result, objs), ?H2);
   //@ grows_alloc(objs, H, result, H2);
+  //@ ro_obj_process(process, result);
   if (filler != 0) {
     ByteArray::Bytes bytes(result);
     //@ heap_holes_open();

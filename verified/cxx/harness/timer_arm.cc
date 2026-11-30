@@ -98,7 +98,12 @@ int main() {
 
   // The read-only clause: the timer argument can be a program-heap object
   // (the deadline too: a large integer the primitive only reads, through
-  // LargeInteger::value; not compared here, which doubled the job's time).
+  // LargeInteger::value, or the proxy byte array itself). The large
+  // integer's words are compared only with CXXV_DEADLINE_SNAPSHOT (the job
+  // timer-arm-deadline, slow tier: the comparison doubles the job's time).
+#ifdef CXXV_DEADLINE_SNAPSHOT
+  cxxv::Snapshot<sizeof(boxed)> deadline_before(boxed);
+#endif
   proxy.save();
   Object* frame[] = {timeout, proxy.object};
   Object* result = primitive_arm(&caller, frame + 1);
@@ -137,6 +142,9 @@ int main() {
   }
   CXXV_ASSERT(frame[0] == timeout && frame[1] == proxy.object, "preserve both argument slots");
   CXXV_RO_KEPT(proxy.ro_kept(), "an argument that can be a program-heap object is unchanged");
+#ifdef CXXV_DEADLINE_SNAPSHOT
+  CXXV_RO_KEPT(deadline_before.same(), "the deadline argument is unchanged");
+#endif
 
   // Unregistration runs under the event source lock, including for a timer
   // which has already fired or was never armed.

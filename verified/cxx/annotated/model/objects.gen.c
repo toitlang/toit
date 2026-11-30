@@ -26,6 +26,9 @@ predicate process(Process *p; Program *prog, prog_ids ids) =
   p->program_ |-> prog &*& prog == loaded_program(p) &*&
   p->program_heap_size_ |-> ?n &*&
   n == image_bytes(prog) &*&
+  // The program heap whose strings and byte arrays the heap holds at half
+  // (ro_obj) is this process's.
+  (uword)prog == ro_lo() &*& (uword)prog + n == ro_hi() &*&
   [_]program(prog, ids) &*& prog_ok(ids) == true &*&
   // The loader refused a program whose error roots are not error_roots_ok
   // (ProcessGroup::create, Program::has_valid_error_roots: retry.h).
@@ -34,6 +37,14 @@ predicate process(Process *p; Program *prog, prog_ids ids) =
 lemma void process_program(Process *p)
   requires [?f]process(p, ?prog, ?ids);
   ensures [f]process(p, prog, ids) &*& [_]program(prog, ids) &*& error_roots_ok(drop(Program_FIRST_ERROR_INDEX, program_roots(prog))) == true;
+{
+  open [f]process(p, prog, ids);
+  close [f]process(p, prog, ids);
+}
+
+lemma void ro_obj_process(Process *p, void *o)
+  requires [?f]process(p, ?prog, ?ids);
+  ensures [f]process(p, prog, ids) &*& ro_obj(o) == in_program_heap(p, o);
 {
   open [f]process(p, prog, ids);
   close [f]process(p, prog, ids);
@@ -102,7 +113,7 @@ lemma void foreach_unremove_frac<t>(t x, list<t> xs)
 lemma void heap_open(void *o)
   requires [?f]heap(?objs, ?H) &*& mem(o, objs) == true;
   ensures [f]heap_rest(objs, H, o) &*& [f]header(o, o_hw(H(o))) &*&
-          [f]body(o, header_tag2(o_hw(H(o))), o_len(H(o)), o_aux(H(o)), o_number(H(o)), o_words(H(o))) &*&
+          [f * body_share(H, o)]body(o, header_tag2(o_hw(H(o))), o_len(H(o)), o_aux(H(o)), o_number(H(o)), o_words(H(o))) &*&
           obj_facts(objs, H, o) == true &*& addr_ok(o) == true;
 {
   open [f]heap(objs, H);
@@ -115,7 +126,7 @@ lemma void heap_open(void *o)
 
 lemma void heap_close(void *o)
   requires [?f]heap_rest(?objs, ?H, o) &*& [f]header(o, o_hw(H(o))) &*&
-           [f]body(o, header_tag2(o_hw(H(o))), o_len(H(o)), o_aux(H(o)), o_number(H(o)), o_words(H(o))) &*&
+           [f * body_share(H, o)]body(o, header_tag2(o_hw(H(o))), o_len(H(o)), o_aux(H(o)), o_number(H(o)), o_words(H(o))) &*&
            obj_facts(objs, H, o) == true &*& mem(o, objs) == true;
   ensures [f]heap(objs, H);
 {
@@ -139,40 +150,40 @@ lemma void heap_facts(void *o)
 lemma void string_open(void *s)
   requires [?f]heap(?objs, ?H) &*& mem(s, objs) == true &*& has_tag(H, s, STRING_TAG) == true;
   ensures [f]heap_rest(objs, H, s) &*& [f]header(s, o_hw(H(s))) &*&
-          [f]string_body(s, o_len(H(s)), o_aux(H(s))) &*& obj_facts(objs, H, s) == true &*&
+          [f * body_share(H, s)]string_body(s, o_len(H(s)), o_aux(H(s))) &*& obj_facts(objs, H, s) == true &*&
           o_words(H(s)) == nil &*& addr_ok(s) == true;
 {
   heap_open(s);
-  open [f]body(s, _, _, _, _, _);
+  open [f * body_share(H, s)]body(s, _, _, _, _, _);
 }
 
 lemma void string_close(void *s)
   requires [?f]heap_rest(?objs, ?H, s) &*& [f]header(s, o_hw(H(s))) &*&
-           [f]string_body(s, o_len(H(s)), o_aux(H(s))) &*& obj_facts(objs, H, s) == true &*&
+           [f * body_share(H, s)]string_body(s, o_len(H(s)), o_aux(H(s))) &*& obj_facts(objs, H, s) == true &*&
            o_words(H(s)) == nil &*& mem(s, objs) == true &*& has_tag(H, s, STRING_TAG) == true;
   ensures [f]heap(objs, H);
 {
-  close [f]body(s, 2 * STRING_TAG, o_len(H(s)), o_aux(H(s)), o_number(H(s)), nil);
+  close [f * body_share(H, s)]body(s, 2 * STRING_TAG, o_len(H(s)), o_aux(H(s)), o_number(H(s)), nil);
   heap_close(s);
 }
 
 lemma void byte_array_open(void *s)
   requires [?f]heap(?objs, ?H) &*& mem(s, objs) == true &*& has_tag(H, s, BYTE_ARRAY_TAG) == true;
   ensures [f]heap_rest(objs, H, s) &*& [f]header(s, o_hw(H(s))) &*&
-          [f]byte_array_body(s, o_len(H(s)), o_aux(H(s))) &*& obj_facts(objs, H, s) == true &*&
+          [f * body_share(H, s)]byte_array_body(s, o_len(H(s)), o_aux(H(s))) &*& obj_facts(objs, H, s) == true &*&
           o_words(H(s)) == nil &*& addr_ok(s) == true;
 {
   heap_open(s);
-  open [f]body(s, _, _, _, _, _);
+  open [f * body_share(H, s)]body(s, _, _, _, _, _);
 }
 
 lemma void byte_array_close(void *s)
   requires [?f]heap_rest(?objs, ?H, s) &*& [f]header(s, o_hw(H(s))) &*&
-           [f]byte_array_body(s, o_len(H(s)), o_aux(H(s))) &*& obj_facts(objs, H, s) == true &*&
+           [f * body_share(H, s)]byte_array_body(s, o_len(H(s)), o_aux(H(s))) &*& obj_facts(objs, H, s) == true &*&
            o_words(H(s)) == nil &*& mem(s, objs) == true &*& has_tag(H, s, BYTE_ARRAY_TAG) == true;
   ensures [f]heap(objs, H);
 {
-  close [f]body(s, 2 * BYTE_ARRAY_TAG, o_len(H(s)), o_aux(H(s)), o_number(H(s)), nil);
+  close [f * body_share(H, s)]body(s, 2 * BYTE_ARRAY_TAG, o_len(H(s)), o_aux(H(s)), o_number(H(s)), nil);
   heap_close(s);
 }
 
@@ -184,21 +195,21 @@ lemma void blob_facts(void *b)
 {
   if (has_tag(H, b, STRING_TAG)) {
     string_open(b);
-    open [f]string_body(b, _, _);
+    open [f * body_share(H, b)]string_body(b, _, _);
     if (is_external(H, b)) {
-      open [f]external_bytes(_, _);
-      close [f]external_bytes(nth(1, o_aux(H(b))), o_len(H(b)));
+      open [f * body_share(H, b)]external_bytes(_, _);
+      close [f * body_share(H, b)]external_bytes(nth(1, o_aux(H(b))), o_len(H(b)));
     }
-    close [f]string_body(b, o_len(H(b)), o_aux(H(b)));
+    close [f * body_share(H, b)]string_body(b, o_len(H(b)), o_aux(H(b)));
     string_close(b);
   } else {
     byte_array_open(b);
-    open [f]byte_array_body(b, _, _);
+    open [f * body_share(H, b)]byte_array_body(b, _, _);
     if (is_external(H, b)) {
-      open [f]external_bytes(_, _);
-      close [f]external_bytes(head(o_aux(H(b))), -1 - o_len(H(b)));
+      open [f * body_share(H, b)]external_bytes(_, _);
+      close [f * body_share(H, b)]external_bytes(head(o_aux(H(b))), -1 - o_len(H(b)));
     }
-    close [f]byte_array_body(b, o_len(H(b)), o_aux(H(b)));
+    close [f * body_share(H, b)]byte_array_body(b, o_len(H(b)), o_aux(H(b)));
     byte_array_close(b);
   }
 }
@@ -223,41 +234,41 @@ lemma void blob_take(void *b)
   requires [?f]heap_holes(?objs, ?H, ?hs) &*& mem(b, objs) == true &*& mem(b, hs) == false &*&
            blob_ok(H, b, STRINGS_OR_BYTE_ARRAYS) == true;
   ensures [f]heap_holes(objs, H, cons(b, hs)) &*& [f]blob_hole(objs, H, b) &*&
-          [f]uchars(blob_base(H, b), blob_len(H, b), _);
+          [f * body_share(H, b)]uchars(blob_base(H, b), blob_len(H, b), _);
 {
   open [f]heap_holes(objs, H, hs);
   mem_remove_all(b, hs, objs);
   foreach_remove_frac(b, remove_all(hs, objs));
   open [f]heap_obj(objs, H)(b);
-  open [f]body(b, _, _, _, _, _);
+  open [f * body_share(H, b)]body(b, _, _, _, _, _);
   if (has_tag(H, b, BYTE_ARRAY_TAG)) {
-    open [f]byte_array_body(b, _, _);
-    if (o_len(H(b)) < 0) open [f]external_bytes(_, _);
+    open [f * body_share(H, b)]byte_array_body(b, _, _);
+    if (o_len(H(b)) < 0) open [f * body_share(H, b)]external_bytes(_, _);
   } else {
-    open [f]string_body(b, _, _);
-    if (is_external(H, b)) open [f]external_bytes(_, _);
+    open [f * body_share(H, b)]string_body(b, _, _);
+    if (is_external(H, b)) open [f * body_share(H, b)]external_bytes(_, _);
   }
-  close [f]blob_shell(b, header_tag2(o_hw(H(b))), o_len(H(b)), o_aux(H(b)));
+  close [f * body_share(H, b)]blob_shell(b, header_tag2(o_hw(H(b))), o_len(H(b)), o_aux(H(b)));
   close [f]blob_hole(objs, H, b);
   close [f]heap_holes(objs, H, cons(b, hs));
 }
 
 lemma void blob_give(void *b)
   requires [?f]heap_holes(?objs, ?H, cons(b, ?hs)) &*& mem(b, hs) == false &*& [f]blob_hole(objs, H, b) &*&
-           [f]uchars(blob_base(H, b), blob_len(H, b), _);
+           [f * body_share(H, b)]uchars(blob_base(H, b), blob_len(H, b), _);
   ensures [f]heap_holes(objs, H, hs);
 {
   open [f]heap_holes(objs, H, cons(b, hs));
   open [f]blob_hole(objs, H, b);
-  open [f]blob_shell(b, _, _, _);
+  open [f * body_share(H, b)]blob_shell(b, _, _, _);
   if (has_tag(H, b, BYTE_ARRAY_TAG)) {
-    if (o_len(H(b)) < 0) close [f]external_bytes(head(o_aux(H(b))), -1 - o_len(H(b)));
-    close [f]byte_array_body(b, o_len(H(b)), o_aux(H(b)));
+    if (o_len(H(b)) < 0) close [f * body_share(H, b)]external_bytes(head(o_aux(H(b))), -1 - o_len(H(b)));
+    close [f * body_share(H, b)]byte_array_body(b, o_len(H(b)), o_aux(H(b)));
   } else {
-    if (is_external(H, b)) close [f]external_bytes(nth(1, o_aux(H(b))), o_len(H(b)));
-    close [f]string_body(b, o_len(H(b)), o_aux(H(b)));
+    if (is_external(H, b)) close [f * body_share(H, b)]external_bytes(nth(1, o_aux(H(b))), o_len(H(b)));
+    close [f * body_share(H, b)]string_body(b, o_len(H(b)), o_aux(H(b)));
   }
-  close [f]body(b, header_tag2(o_hw(H(b))), o_len(H(b)), o_aux(H(b)), o_number(H(b)), nil);
+  close [f * body_share(H, b)]body(b, header_tag2(o_hw(H(b))), o_len(H(b)), o_aux(H(b)), o_number(H(b)), nil);
   close [f]heap_obj(objs, H)(b);
   mem_remove_all(b, hs, objs);
   foreach_unremove_frac(b, remove_all(hs, objs));
@@ -1004,10 +1015,10 @@ word String__internal_length(String *self)
 //@ ensures [f]heap(objs, H) &*& result == head(o_aux(H(self))) &*& 0 <= result;
 {
   //@ string_open(self);
-  //@ open [f]string_body(self, _, _);
+  //@ open [f * body_share(H, self)]string_body(self, _, _);
   {
     word result0 = (word)HeapObject__half_word_at(self, String_INTERNAL_LENGTH_OFFSET);
-    //@ close [f]string_body(self, o_len(H(self)), o_aux(H(self)));
+    //@ close [f * body_share(H, self)]string_body(self, o_len(H(self)), o_aux(H(self)));
     //@ string_close(self);
     return result0;
   }
@@ -1027,11 +1038,11 @@ word String__external_length(String *self)
 //@ ensures [f]heap(objs, H) &*& result == blob_len(H, self);
 {
   //@ string_open(self);
-  //@ open [f]string_body(self, _, _);
+  //@ open [f * body_share(H, self)]string_body(self, _, _);
   // ASSERT(String__internal_length(self) == String_SENTINEL): release build, not evaluated.
   {
     word result0 = (word)HeapObject__word_at(self, String_EXTERNAL_LENGTH_OFFSET);
-    //@ close [f]string_body(self, o_len(H(self)), o_aux(H(self)));
+    //@ close [f * body_share(H, self)]string_body(self, o_len(H(self)), o_aux(H(self)));
     //@ string_close(self);
     return result0;
   }
@@ -1043,10 +1054,10 @@ uint8 *String__external_address(String *self)
 //@ ensures [f]heap(objs, H) &*& result == blob_base(H, self);
 {
   //@ string_open(self);
-  //@ open [f]string_body(self, _, _);
+  //@ open [f * body_share(H, self)]string_body(self, _, _);
   {
     uint8 * result0 = (uint8 *)HeapObject__word_at(self, String_EXTERNAL_ADDRESS_OFFSET);
-    //@ close [f]string_body(self, o_len(H(self)), o_aux(H(self)));
+    //@ close [f * body_share(H, self)]string_body(self, o_len(H(self)), o_aux(H(self)));
     //@ string_close(self);
     return result0;
   }
@@ -1093,8 +1104,8 @@ void String_Bytes_ctor(String_Bytes *self, String *string)
   if (len != String_SENTINEL) {
     self->address_ = String__as_utf8bytes(string);
     //@ string_open(string);
-    //@ open [f]string_body(string, _, _);
-    //@ close [f]string_body(string, o_len(H(string)), o_aux(H(string)));
+    //@ open [f * body_share(H, string)]string_body(string, _, _);
+    //@ close [f * body_share(H, string)]string_body(string, o_len(H(string)), o_aux(H(string)));
     //@ string_close(string);
     self->length_ = len;
   } else {
@@ -1129,8 +1140,8 @@ void String_MutableBytes_ctor(String_MutableBytes *self, String *string)
   if (len != String_SENTINEL) {
     self->address_ = String__as_utf8bytes(string);
     //@ string_open(string);
-    //@ open [f]string_body(string, _, _);
-    //@ close [f]string_body(string, o_len(H(string)), o_aux(H(string)));
+    //@ open [f * body_share(H, string)]string_body(string, _, _);
+    //@ close [f * body_share(H, string)]string_body(string, o_len(H(string)), o_aux(H(string)));
     //@ string_close(string);
     self->length_ = len;
   } else {
@@ -1185,6 +1196,7 @@ String *Process_allocate_string__charp_word(Process *self, char *content, word l
     return result;
   }
   //@ open allocated(objs, H, self, result, ?objs1, ?H1);
+  //@ ro_obj_process(self, result);
   String_MutableBytes_ctor(&bytes, result);
   //@ heap_holes_open();
   //@ blob_take(result);
@@ -1242,9 +1254,9 @@ word ByteArray_raw_length(ByteArray *self)
 //@ ensures [f]heap(objs, H) &*& result == o_len(H(self));
 {
   //@ byte_array_open(self);
-  //@ open [f]byte_array_body(self, _, _);
+  //@ open [f * body_share(H, self)]byte_array_body(self, _, _);
   uword bits = HeapObject__word_at(self, ByteArray_LENGTH_OFFSET);
-  //@ close [f]byte_array_body(self, o_len(H(self)), o_aux(H(self)));
+  //@ close [f * body_share(H, self)]byte_array_body(self, o_len(H(self)), o_aux(H(self)));
   //@ byte_array_close(self);
   if (bits <= (18446744073709551615) / 2) {
     return (word)bits;
@@ -1266,11 +1278,11 @@ word ByteArray_external_tag(ByteArray *self)
 //@ ensures [f]heap(objs, H) &*& result == nth(1, o_aux(H(self)));
 {
   //@ byte_array_open(self);
-  //@ open [f]byte_array_body(self, _, _);
+  //@ open [f * body_share(H, self)]byte_array_body(self, _, _);
   // ASSERT(ByteArray_has_external_address(self)): release build, not evaluated.
   {
     word result0 = (word)HeapObject__word_at(self, ByteArray_EXTERNAL_TAG_OFFSET);
-    //@ close [f]byte_array_body(self, o_len(H(self)), o_aux(H(self)));
+    //@ close [f * body_share(H, self)]byte_array_body(self, o_len(H(self)), o_aux(H(self)));
     //@ byte_array_close(self);
     return result0;
   }
@@ -1300,10 +1312,10 @@ uint8 *ByteArray__external_address(ByteArray *self)
 //@ ensures [f]heap(objs, H) &*& result == blob_base(H, self);
 {
   //@ byte_array_open(self);
-  //@ open [f]byte_array_body(self, _, _);
+  //@ open [f * body_share(H, self)]byte_array_body(self, _, _);
   {
     uint8 * result0 = (uint8 *)HeapObject__word_at(self, ByteArray_EXTERNAL_ADDRESS_OFFSET);
-    //@ close [f]byte_array_body(self, o_len(H(self)), o_aux(H(self)));
+    //@ close [f * body_share(H, self)]byte_array_body(self, o_len(H(self)), o_aux(H(self)));
     //@ byte_array_close(self);
     return result0;
   }
@@ -1329,8 +1341,8 @@ void ByteArray_ConstBytes_ctor(ByteArray_ConstBytes *self, ByteArray *array)
   //@ heap_facts(array);
   word l = ByteArray_raw_length(array);
   //@ byte_array_open(array);
-  //@ open [f]byte_array_body(array, _, _);
-  //@ close [f]byte_array_body(array, o_len(H(array)), o_aux(H(array)));
+  //@ open [f * body_share(H, array)]byte_array_body(array, _, _);
+  //@ close [f * body_share(H, array)]byte_array_body(array, o_len(H(array)), o_aux(H(array)));
   //@ byte_array_close(array);
   if (l >= 0) {
     self->address_ = ByteArray_content(array);
@@ -1366,8 +1378,8 @@ void ByteArray_Bytes_ctor(ByteArray_Bytes *self, ByteArray *array)
   //@ heap_facts(array);
   word l = ByteArray_raw_length(array);
   //@ byte_array_open(array);
-  //@ open [f]byte_array_body(array, _, _);
-  //@ close [f]byte_array_body(array, o_len(H(array)), o_aux(H(array)));
+  //@ open [f * body_share(H, array)]byte_array_body(array, _, _);
+  //@ close [f * body_share(H, array)]byte_array_body(array, o_len(H(array)), o_aux(H(array)));
   //@ byte_array_close(array);
   if (l >= 0) {
     self->address_ = ByteArray_content(array);

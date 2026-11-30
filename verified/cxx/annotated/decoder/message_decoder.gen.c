@@ -715,7 +715,7 @@ lemma void reframe_headers(list<void *> xs, list<void *> objs, fixpoint(void *, 
 lemma void finish_flag_clear(list<void *> objs, fixpoint(void *, oinfo) H, void *key)
   requires heap_rest(objs, H, key) &*& header(key, o_hw(H(key)) - 32) &*& mem(key, objs) == true &*&
            header_ok(o_hw(H(key))) == true &*& active_flag(o_hw(H(key))) == true &*&
-           body(key, header_tag2(o_hw(H(key))), o_len(H(key)), o_aux(H(key)), o_number(H(key)), o_words(H(key))) &*&
+           [body_share(H, key)]body(key, header_tag2(o_hw(H(key))), o_len(H(key)), o_aux(H(key)), o_number(H(key)), o_words(H(key))) &*&
            obj_facts(objs, H, key) == true;
   ensures heap(objs, change_flag(H, key, -32));
 {
@@ -1961,6 +1961,7 @@ Object *MessageDecoder_decode_byte_array(MessageDecoder *self, bool inlined)
       ByteArray_Bytes bytes;
       //@ assert heap(?objs1, ?H1);
       //@ grows_alloc(objs, H, result, H1);
+      //@ ro_obj_process(proc, result);
       //@ same_alloc(objs, cur, H, objs, H, result, objs1, H1);
       ByteArray_Bytes_ctor(&bytes, result);
       //@ heap_holes_open();

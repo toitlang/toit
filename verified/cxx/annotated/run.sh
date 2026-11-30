@@ -122,6 +122,7 @@ defer() {
 #   RUN_MEM_SCALE, RUN_TIME_SCALE  multiply every cap, every timeout (1)
 #   RUN_KNOWN_NOVERDICT=1  also run the jobs known to give no verdict
 #   RUN_MC=0          skip the model-checker jobs (VeriFast iterations)
+#   RUN_MC_JOBS=N     at most N of this run's model-checker jobs at once
 # Each job's verdict, time and peak memory (resident and virtual, of its
 # whole process tree, sampled every second) are appended to
 # $ACXX_WORK/logs/model-check-TIER.tsv.
@@ -281,6 +282,28 @@ mem_release() {
   exec 8>&-
 }
 
+# mc_slot_acquire: with RUN_MC_JOBS=N, at most N of this run's
+# model-checker jobs run at once (a machine shared with others: the memory
+# budget above is machine-wide, this bounds one run's share of the cores).
+# A job holds slot file I locked on fd 5 until mc_run closes it; a job that
+# waits for a slot does not count as running (spawn).
+mc_slot_acquire() {
+  [ -n "${RUN_MC_JOBS:-}" ] || return 0
+  local i
+  while :; do
+    for ((i = 1; i <= RUN_MC_JOBS; i++)); do
+      exec 5>> "$JOBS/mc-slot-$i"
+      if flock -n 5; then
+        rm -f "$JOBS/waiting/$BASHPID"
+        return 0
+      fi
+      exec 5>&-
+    done
+    : > "$JOBS/waiting/$BASHPID"
+    sleep 3
+  done
+}
+
 # mc_sample PID FILE: writes the peak resident and virtual size (kB) of
 # PID's process tree to FILE, every second, while PID runs.
 mc_sample() {
@@ -315,6 +338,7 @@ mc_run() {
   local name="$1" log="$2"
   shift 2
   local cap_kb=$((MC_CAP_MB * 1024)) peak="$log.peak" start end status pid sampler rss vm
+  mc_slot_acquire
   mem_acquire "$MC_CAP_MB" "$name"
   start=$(date +%s%N)
   echo "0 0" > "$peak"
@@ -342,6 +366,7 @@ mc_run() {
   times > "$log.times"
   cpu=$(awk -v a="$cpu0" -v b="$(children_cpu "$log.times")" 'BEGIN { printf "%.1f", b - a }')
   mem_release
+  exec 5>&-
   read -r rss vm < "$peak"
   local tenths=$(((end - start) / 100000000))
   local secs="$((tenths / 10)).$((tenths % 10))"
@@ -888,9 +913,14 @@ spawn cpp_violation ro-kept-events-read-state LP64 64 event_read_state primitive
   "ro_kept: an argument that can be a program-heap object is unchanged" \
   $'PRIMITIVE(read_state) {\n' \
   $'PRIMITIVE(read_state) {\n  if (is_byte_array(__args[0]) && !ByteArray::cast(__args[0])->has_external_address()) ByteArray::cast(__args[0])->clear_external_address();\n'
+# timer_arm ABI BITS [JOB DEFINE]: the timer-arm job, or with JOB and DEFINE
+# its variant timer-arm-deadline (-DCXXV_DEADLINE_SNAPSHOT: the deadline's
+# words compared too, the read-only clause; slow tier, model-check-jobs.sh).
 timer_arm() {
-  local abi="$1" bits="$2" inc="$ACXX_WORK/timer-arm-$2"
-  [[ -n "$filter" && "timer-arm/$abi" != *"$filter"* ]] && return 0
+  local abi="$1" bits="$2" job="${3:-timer-arm}" extra=()
+  [ -n "${4:-}" ] && extra=("$4")
+  local inc="$ACXX_WORK/$job-$2"
+  [[ -n "$filter" && "$job/$abi" != *"$filter"* ]] && return 0
   mkdir -p "$inc" || return 1
   # ESBMC crashes instantiating Resource::as<Timer*> in this callback.
   # Expand only the checked single-cast definition from resource.h.
@@ -900,10 +930,12 @@ timer_arm() {
        active { casts += sub(/r->as<Timer\*>\(\)/, "static_cast<Timer*>(r)"); print }
        active && /^}$/ { active=0 }
        END { if (casts != 1 || arm != 1 || unregister != 1 || active) exit 1 }' "$REPO_ROOT/src/event_sources/timer.cc" > "$inc/timer_queue.inc" || return 1
-  cpp_equivalence timer-arm "$abi" "$bits" timer_arm "-I$inc" --unwind 4 --unwindsetname __memcpy_impl:0:9
+  cpp_equivalence "$job" "$abi" "$bits" timer_arm "-I$inc" "${extra[@]}" --unwind 4 --unwindsetname __memcpy_impl:0:9
 }
 spawn timer_arm LP64 64
 spawn timer_arm ILP32 32
+spawn timer_arm LP64 64 timer-arm-deadline -DCXXV_DEADLINE_SNAPSHOT
+spawn timer_arm ILP32 32 timer-arm-deadline -DCXXV_DEADLINE_SNAPSHOT
 timer_dispatch() {
   local abi="$1" bits="$2" inc="$ACXX_WORK/timer-dispatch-$2"
   [[ -n "$filter" && "timer-dispatch/$abi" != *"$filter"* ]] && return 0
@@ -1682,6 +1714,17 @@ process_send_ro_mutant() {
     $'PRIMITIVE(process_send) {\n' $'PRIMITIVE(process_send) {\n  if (is_heap_object(__args[0])) HeapObject::cast(__args[0])->set_has_active_finalizer();\n' "-I$inc" --unwindsetname "$PROCESS_SEND_UNWIND"
 }
 spawn process_send_ro_mutant LP64 64
+# The bytes (CONTRACTS.toml [prim_readonly] byte_mutants): byte 0 of the
+# pid argument's content written when it is an internal byte array, before
+# it is decoded (a program-heap byte array would be written).
+process_send_ro_bytes_mutant() {
+  local inc="$ACXX_WORK/ro-bytes-process-send-$2"
+  rm -rf "$inc"
+  MUTANT_PREPARE="process_send_model {SRC} $inc" cpp_violation ro-bytes-process-send "$1" "$2" process_send primitive_core.cc \
+    "ro_kept: the pid and type arguments are unchanged" \
+    $'PRIMITIVE(process_send) {\n' $'PRIMITIVE(process_send) {\n  if (is_byte_array(__args[0]) && !ByteArray::cast(__args[0])->has_external_address()) { ByteArray::Bytes bytes(ByteArray::cast(__args[0])); if (bytes.length() > 0) bytes.address()[0] ^= 1; }\n' "-I$inc" --unwindsetname "$PROCESS_SEND_UNWIND"
+}
+spawn process_send_ro_bytes_mutant LP64 64
 # Check the production routing bodies with observers for lookup, wakeup and
 # shutdown. Each C++ delete of the incoming message invokes the
 # ownership observer (ESBMC cannot dispatch its virtual destructor).
@@ -3409,6 +3452,198 @@ mutant ro-kept-byte-zap prims/byte_zap.render src/primitive_bitmap.cc "ro_kept" 
   "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return Smi::from(bytes.length());" \
   "SIDECAR::PRIMITIVE(byte_zap)\n@@  return Smi::from(bytes.length());" \
   "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return Smi::from(bytes.length());"
+
+# The bytes of the read-only clause (model/objects.render `body_share`: the
+# heap holds the body of a program-heap string or byte array at half;
+# CONTRACTS.toml [prim_readonly], whose checker requires the model to say
+# so): each primitive writes byte 0 of the process's null object if it is
+# an internal byte array (a program-heap object; VeriFast knows only that
+# it is one of the heap's), at the place of its ro-kept mutant (after its
+# last allocation that can fail), taking the content out of the heap as a
+# writer does (heap_holes_open, blob_take): the write must fail for want of
+# full permission. ro-bytes-control is the same write after the program-heap
+# check (on_program_heap, ro_obj_process): it verifies, so the write fails
+# only for the program heap. ro-bytes-full-chunk: byte_array_at_put without
+# its program-heap check (and the assertion behind it) cannot hand
+# Bytes::at_put the full content chunk it requires.
+mutant ro-bytes-finalizers prims/finalizers.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(add_finalizer) {@@  return process->null_object();" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return process->null_object();" \
+  "SIDECAR::PRIMITIVE(add_finalizer)\n@@  return process->null_object();" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return process->null_object();"
+mutant ro-bytes-array-expand prims/array_expand.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(array_expand) {@@  return new_array;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return new_array;" \
+  "SIDECAR::PRIMITIVE(array_expand)\n@@  return new_array;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return new_array;"
+mutant ro-bytes-array-new prims/array_new.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(array_new) {@@  return Primitive::allocate_array(length, filler, process);" \
+  "  Object* mutant_result = Primitive::allocate_array(length, filler, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(array_new)\n@@  return Primitive::allocate_array(length, filler, process);" \
+  "  Object* mutant_result = Primitive::allocate_array(length, filler, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-byte-array-access prims/byte_array_access.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(byte_array_at_put) {@@    return Smi::from((uint8) value);" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n    return Smi::from((uint8) value);" \
+  "SIDECAR::PRIMITIVE(byte_array_at_put)\n@@    return Smi::from((uint8) value);" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n    return Smi::from((uint8) value);"
+mutant ro-bytes-blob-validation prims/blob_validation.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(string_to_utf_16) {@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return result;" \
+  "SIDECAR::PRIMITIVE(string_to_utf_16)\n@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return result;"
+mutant ro-bytes-allocating prims/allocating.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(byte_array_new) {@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return result;" \
+  "SIDECAR::PRIMITIVE(byte_array_new)\n@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return result;"
+mutant ro-bytes-put-bytes prims/put_bytes.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(byte_array_replace) {@@  return process->null_object();" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return process->null_object();" \
+  "SIDECAR::PRIMITIVE(byte_array_replace)\n@@  return process->null_object();" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return process->null_object();"
+mutant ro-bytes-strings prims/strings.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(string_add) {@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return result;" \
+  "SIDECAR::PRIMITIVE(string_add)\n@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return result;"
+mutant ro-bytes-float-ops prims/float_ops.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(float_add) {@@  return Primitive::allocate_double(receiver + arg, process);" \
+  "  Object* mutant_result = Primitive::allocate_double(receiver + arg, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(float_add)\n@@  return Primitive::allocate_double(receiver + arg, process);" \
+  "  Object* mutant_result = Primitive::allocate_double(receiver + arg, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-float-round prims/float_round.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(float_round) {@@  return Primitive::allocate_double(round(receiver * factor) / factor, process);" \
+  "  Object* mutant_result = Primitive::allocate_double(round(receiver * factor) / factor, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(float_round)\n@@  return Primitive::allocate_double(round(receiver * factor) / factor, process);" \
+  "  Object* mutant_result = Primitive::allocate_double(round(receiver * factor) / factor, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-float-parse prims/float_parse.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(float_parse) {@@  return Primitive::allocate_double(result, process);" \
+  "  Object* mutant_result = Primitive::allocate_double(result, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(float_parse)\n@@  return Primitive::allocate_double(result, process);" \
+  "  Object* mutant_result = Primitive::allocate_double(result, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-float-format prims/float_format.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(float_to_string) {@@  return fixed_double_to_string(process, static_cast<int>(prec), receiver);" \
+  "  Object* mutant_result = fixed_double_to_string(process, static_cast<int>(prec), receiver);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(float_to_string)\n@@  return fixed_double_to_string(process, static_cast<int>(prec), receiver);" \
+  "  Object* mutant_result = fixed_double_to_string(process, static_cast<int>(prec), receiver);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-float-raw prims/float_raw.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(float_to_raw) {@@  return Primitive::integer(raw, process);" \
+  "  Object* mutant_result = Primitive::integer(raw, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(float_to_raw)\n@@  return Primitive::integer(raw, process);" \
+  "  Object* mutant_result = Primitive::integer(raw, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-format-integer prims/format_integer.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(int64_to_string) {@@  return format_integer(process, value, base, false);" \
+  "  Object* mutant_result = format_integer(process, value, base, false);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(int64_to_string)\n@@  return format_integer(process, value, base, false);" \
+  "  Object* mutant_result = format_integer(process, value, base, false);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-int-ops prims/int_ops.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(large_integer_add) {@@  return Primitive::integer(result, process);" \
+  "  Object* mutant_result = Primitive::integer(result, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(large_integer_add)\n@@  return Primitive::integer(result, process);" \
+  "  Object* mutant_result = Primitive::integer(result, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-int-bits prims/int_bits.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(smi_and) {@@  return Primitive::integer(((int64) receiver) & LargeInteger::cast(arg)->value() , process);" \
+  "  Object* mutant_result = Primitive::integer(((int64) receiver) & LargeInteger::cast(arg)->value() , process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(smi_and)\n@@  return Primitive::integer(((int64) receiver) & LargeInteger::cast(arg)->value() , process);" \
+  "  Object* mutant_result = Primitive::integer(((int64) receiver) & LargeInteger::cast(arg)->value() , process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-integer-division prims/integer_division.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(smi_divide) {@@  return Primitive::integer((int64) receiver / other, process);" \
+  "  Object* mutant_result = Primitive::integer((int64) receiver / other, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(smi_divide)\n@@  return Primitive::integer((int64) receiver / other, process);" \
+  "  Object* mutant_result = Primitive::integer((int64) receiver / other, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-checked-conversions prims/checked_conversions.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(number_to_integer) {@@    return Primitive::integer(truncated, process);" \
+  "  Object* mutant_result = Primitive::integer(truncated, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(number_to_integer)\n@@    return Primitive::integer(truncated, process);" \
+  "  Object* mutant_result = Primitive::integer(truncated, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-string-write prims/string_write.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(string_write_to_byte_array) {@@  return _raw_dest;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return _raw_dest;" \
+  "SIDECAR::PRIMITIVE(string_write_to_byte_array)\n@@  return _raw_dest;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return _raw_dest;"
+mutant ro-bytes-message-decoder decoder/message_decoder.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(task_receive_message) {@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return result;" \
+  "SIDECAR::PRIMITIVE(task_receive_message)\n@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return result;"
+mutant ro-bytes-time prims/time.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(time) {@@  return Primitive::integer(timestamp, process);" \
+  "  Object* mutant_result = Primitive::integer(timestamp, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(time)\n@@  return Primitive::integer(timestamp, process);" \
+  "  Object* mutant_result = Primitive::integer(timestamp, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-int-parse prims/int_parse.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(int_parse) {@@  return parsed;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return parsed;" \
+  "SIDECAR::PRIMITIVE(int_parse)\n@@  return parsed;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return parsed;"
+mutant ro-bytes-read-bytes prims/read_bytes.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(read_int_big_endian) {@@  return Primitive::integer(value, process);" \
+  "  Object* mutant_result = Primitive::integer(value, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(read_int_big_endian)\n@@  return Primitive::integer(value, process);" \
+  "  Object* mutant_result = Primitive::integer(value, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-put-float prims/put_float.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(put_float_64_little_endian) {@@  return process->null_object();" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return process->null_object();" \
+  "SIDECAR::PRIMITIVE(put_float_64_little_endian)\n@@  return process->null_object();" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return process->null_object();"
+mutant ro-bytes-time-info prims/time_info.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(time_info) {@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return result;" \
+  "SIDECAR::PRIMITIVE(time_info)\n@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return result;"
+mutant ro-bytes-local-epoch prims/local_epoch.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(seconds_since_epoch_local) {@@  return Primitive::integer(result, process);" \
+  "  Object* mutant_result = Primitive::integer(result, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(seconds_since_epoch_local)\n@@  return Primitive::integer(result, process);" \
+  "  Object* mutant_result = Primitive::integer(result, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-string-from-rune prims/string_from_rune.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(string_from_rune) {@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return result;" \
+  "SIDECAR::PRIMITIVE(string_from_rune)\n@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return result;"
+mutant ro-bytes-crc prims/crc.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(crc) {@@  return Primitive::integer(static_cast<int64>(checksum), process);" \
+  "  Object* mutant_result = Primitive::integer(static_cast<int64>(checksum), process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(crc)\n@@  return Primitive::integer(static_cast<int64>(checksum), process);" \
+  "  Object* mutant_result = Primitive::integer(static_cast<int64>(checksum), process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-platform prims/platform.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(platform) {@@  return process->allocate_string_or_error(platform_name, strlen(platform_name));" \
+  "  Object* mutant_result = process->allocate_string_or_error(platform_name, strlen(platform_name));\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(platform)\n@@  return process->allocate_string_or_error(platform_name, strlen(platform_name));" \
+  "  Object* mutant_result = process->allocate_string_or_error(platform_name, strlen(platform_name));\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-platform-esp32 prims/platform_esp32.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(platform) {@@  return process->allocate_string_or_error(platform_name, strlen(platform_name));" \
+  "  Object* mutant_result = process->allocate_string_or_error(platform_name, strlen(platform_name));\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(platform)\n@@  return process->allocate_string_or_error(platform_name, strlen(platform_name));" \
+  "  Object* mutant_result = process->allocate_string_or_error(platform_name, strlen(platform_name));\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-platform-esp32c6 prims/platform_esp32c6.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(platform) {@@  return process->allocate_string_or_error(platform_name, strlen(platform_name));" \
+  "  Object* mutant_result = process->allocate_string_or_error(platform_name, strlen(platform_name));\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(platform)\n@@  return process->allocate_string_or_error(platform_name, strlen(platform_name));" \
+  "  Object* mutant_result = process->allocate_string_or_error(platform_name, strlen(platform_name));\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-platform-esp32s3 prims/platform_esp32s3.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(platform) {@@  return process->allocate_string_or_error(platform_name, strlen(platform_name));" \
+  "  Object* mutant_result = process->allocate_string_or_error(platform_name, strlen(platform_name));\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(platform)\n@@  return process->allocate_string_or_error(platform_name, strlen(platform_name));" \
+  "  Object* mutant_result = process->allocate_string_or_error(platform_name, strlen(platform_name));\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-blit prims/blit.render src/primitive_bitmap.cc "Assignment requires full permission" "-allow_dead_code -prover redux" \
+  "SOURCE::PRIMITIVE(blit) {@@  return blit_with_destination(process, __args - 1, &dest);" \
+  "  Object* mutant_result = blit_with_destination(process, __args - 1, &dest);\n  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(blit)\n@@  return blit_with_destination(process, __args - 1, &dest);" \
+  "  Object* mutant_result = blit_with_destination(process, __args - 1, &dest);\n  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-byte-zap prims/byte_zap.render src/primitive_bitmap.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(byte_zap) {@@  return Smi::from(bytes.length());" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return Smi::from(bytes.length());" \
+  "SIDECAR::PRIMITIVE(byte_zap)\n@@  return Smi::from(bytes.length());" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return Smi::from(bytes.length());"
+mutant ro-bytes-control prims/allocating.render src/primitive_core.cc "PASS" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(byte_array_new) {@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return result;" \
+  "SIDECAR::PRIMITIVE(byte_array_new)\n@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  //@ ro_obj_process(process, mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return result;"
+mutant ro-bytes-full-chunk prims/byte_array_access.render src/primitive_core.cc "No matching heap chunks: uchars" "-allow_dead_code -prover z3v4.5" \
+  "PRIMITIVE(byte_array_at_put)@@  if (receiver->on_program_heap(process)) FAIL(PERMISSION_DENIED);\n" "" \
+  "SIDECAR::PRIMITIVE(byte_array_at_put)\n@@    //@ assert in_program_heap(process, receiver) == false;\n" ""
 
 # 5. The Rust side (VeriFast's Rust front end, host target only).
 

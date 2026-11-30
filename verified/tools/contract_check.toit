@@ -641,15 +641,23 @@ Objects (header, length, fields, auxiliary words, number: VeriFast's
   reason. A primitive in none of them, or with evidence and also in
   `esbmc` or `assumed`, fails.
 
-Bytes of strings and byte arrays (not in `oinfo`): "verifast" when every
-  rendered contract holds no heap or only a fraction of it in both its
-  requires and ensures (no write permission to any object); "esbmc" when
-  its esbmc entry has `bytes = true` (the snapshot covers the read-only
-  objects' bytes; `uncovered` names an argument the snapshots leave out,
-  printed in the tally); "unreachable" as above; "assumed" otherwise. An entry
-  of `byte_writers` names a primitive that writes bytes of an existing
-  object (its destination proved outside the program heap, `why`); it
-  must not have bytes evidence "verifast".
+Bytes of strings and byte arrays (not in `oinfo`): the heap predicate
+  holds the body of a program-heap string or byte array (its bytes,
+  internal or external, and its length, address and hash words) at half
+  (model/objects.render `body_share`; the process predicate ties the range
+  to its program heap, `ro_lo`/`ro_hi`), so a VeriFast proof cannot write
+  it, and the half it hands back is unchanged (README "The read-only
+  clause"). The check fails when the model no longer says so. Evidence
+  "verifast" when the objects evidence is "verifast" and every rendered
+  contract of the body holds no heap, or holds it with at most one process
+  predicate (the one program heap) and no byte chunk (`uchars`, `chars`,
+  `u_character`) of its own in its requires; "esbmc" when its esbmc entry has
+  `bytes = true` (the snapshot covers the read-only objects' bytes;
+  `uncovered` names an argument the snapshots leave out, printed in the
+  tally); "unreachable" as above; "assumed" for an entry of `bytes_assumed`,
+  with its reason (`why`). A primitive with none of them fails. An entry of
+  `byte_writers` names a primitive that writes bytes of an existing object
+  (`why`: how its destination is known to be outside the program heap).
 
 Mutants: each entry of `mutants` names a `mutant` of run.sh whose
   expected error mentions `ro_kept`; every rendering that proves the
@@ -683,7 +691,15 @@ check-prim-readonly root/string table/Map? prim-retry/Map? unreachable/Map? -> i
   (table.get "assumed" --if-absent=: []).do: | e/Map | assumed[e["name"]] = e
   writers := {:}
   (table.get "byte_writers" --if-absent=: []).do: | e/Map | writers[e["name"]] = e
-  [esbmc, assumed, writers].do: | m/Map |
+  bytes-assumed := {:}
+  (table.get "bytes_assumed" --if-absent=: []).do: | e/Map | bytes-assumed[e["name"]] = e
+  model := (file.read-contents "$root/cxx/annotated/model/objects.render").to-string
+  half-held := (model.contains "[body_share(H, o)]body(o, header_tag2(o_hw(H(o)))") and
+      (model.contains "(uword)prog == ro_lo() &*& (uword)prog + n == ro_hi()") and
+      (model.contains "return ro_obj(o) && blob_tag2(header_tag2(o_hw(H(o)))) ? (real)1/2 : (real)1;")
+  if not half-held:
+    problem.call "model/objects.render: the heap predicate does not hold the program-heap strings' and byte arrays' bodies at half (heap_obj, body_share, the process predicate's ro_lo/ro_hi): no bytes evidence \"verifast\""
+  [esbmc, assumed, writers, bytes-assumed].do: | m/Map |
     m.do --keys: | name | if not allowed.contains name: problem.call "$name is listed but not in the untrusted set"
   proving-renderings := {}
   counts := {:}
@@ -708,19 +724,17 @@ check-prim-readonly root/string table/Map? prim-retry/Map? unreachable/Map? -> i
         unchanged := (ensures.contains "heap(objs, H)") and not (ensures.contains "heap(?")
         if ensures.contains "ro_kept(": proving-renderings.add path
         else if not no-heap and not unchanged: states = false
-        fraction := false
-        open := requires.index-of "]heap(?objs, ?H)"
-        if open > 0:
-          bracket := requires.index-of --last "[?" 0 open
-          if bracket >= 0:
-            f := requires[bracket + 2..open]
-            fraction = ensures.contains "[$f]heap(objs, H)"
-        if not no-heap and not fraction: read-only = false
+        // The bytes: the heap's half of the program heap's blob bodies is
+        // the only permission to them (one process predicate: one program
+        // heap; no byte chunk besides the heap's).
+        processes := count-calls requires "process"
+        byte-chunk := ["uchars", "uchars_", "chars", "chars_", "u_character", "character"].any: (count-calls requires it) > 0
+        if not no-heap and (processes > 1 or byte-chunk): read-only = false
         if is-pass.call path: passes = true
         where = path
       if states and passes:
         objects = "verifast"
-        bytes = read-only ? "verifast" : null
+        bytes = read-only and half-held ? "verifast" : null
       else if not passes:
         problem.call "$name: its renderings ($((defs.map: it[0]).join ", ")) are not `pass` entries of cxx/annotated/run.sh"
     if esbmc.contains name:
@@ -764,13 +778,19 @@ check-prim-readonly root/string table/Map? prim-retry/Map? unreachable/Map? -> i
     if not objects:
       problem.call "$name has no evidence for the read-only clause (VeriFast, esbmc, unreachable or assumed)"
       objects = "none"
-    if not bytes: bytes = "assumed"
+    if bytes-assumed.contains name:
+      if bytes: problem.call "$name has bytes evidence ($bytes) and a bytes_assumed entry"
+      else if (bytes-assumed[name].get "why" --if-absent=: "") == "": problem.call "$name: a bytes_assumed entry needs its reason (why)"
+      bytes = "assumed"
+    if not bytes:
+      problem.call "$name has no evidence for the bytes of the read-only clause (VeriFast, esbmc bytes, unreachable or bytes_assumed)"
+      bytes = "none"
     if writers.contains name:
-      if bytes == "verifast": problem.call "$name is a byte writer but its contract has no write permission"
       if (writers[name].get "why" --if-absent=: "") == "": problem.call "$name: a byte writer needs its argument (why)"
     count.call "objects $objects"
     count.call "bytes $bytes"
     lines.add "      $(pad name 40) objects $(pad objects 12) bytes $(pad bytes 12) $(writers.contains name ? "writes bytes " : "")$where"
+  mutant-sidecars := {}
   (table.get "mutants" --if-absent=: []).do: | mutant/string |
     at := -1
     run-lines.size.repeat: | i |
@@ -780,16 +800,50 @@ check-prim-readonly root/string table/Map? prim-retry/Map? unreachable/Map? -> i
     else:
       words := run-lines[at].split " "
       sidecar := words.size > 2 ? words[2] : ""
+      mutant-sidecars.add sidecar
       if not run-lines[at].contains "ro_kept": problem.call "the mutant $mutant does not expect a ro_kept error"
       covered := sidecar.ends-with ".render" ? "$(sidecar[..sidecar.size - ".render".size]).gen.c" : ""
       if proving-renderings.contains covered: proving-renderings.remove covered
   proving-renderings.do: | path |
     problem.call "$path proves the read-only clause but no mutant of `mutants` checks it"
+  // The bytes: a mutant per rendering of `mutants` whose write of a
+  // program-heap byte array fails for want of full permission.
+  (table.get "byte_mutants" --if-absent=: []).do: | mutant/string |
+    at := -1
+    run-lines.size.repeat: | i |
+      if at < 0 and run-lines[i].starts-with "mutant $mutant ": at = i
+    if at < 0:
+      problem.call "no mutant $mutant in cxx/annotated/run.sh"
+    else:
+      words := run-lines[at].split " "
+      sidecar := words.size > 2 ? words[2] : ""
+      if run-lines[at].contains "\"Assignment requires full permission\"":
+        if mutant-sidecars.contains sidecar: mutant-sidecars.remove sidecar
+      else if not (run-lines[at].contains "\"PASS\"" or run-lines[at].contains "\"No matching heap chunks: uchars\""):
+        problem.call "the byte mutant $mutant expects neither the full-permission error, the content chunk's absence nor a pass"
+  if half-held:
+    mutant-sidecars.do: | sidecar |
+      problem.call "$sidecar has a ro_kept mutant but no byte mutant of `byte_mutants` (\"Assignment requires full permission\")"
   get := : | key | counts.get key --if-absent=: 0
   if failures == 0:
     lines.do: print it
     print "ok    prim_readonly: $allowed.size primitives of the untrusted set; objects: $(get.call "objects verifast") verifast, $(get.call "objects esbmc") esbmc, $(get.call "objects unreachable") unreachable (Rust port), $(get.call "objects assumed") assumed; bytes: $(get.call "bytes verifast") verifast, $(get.call "bytes esbmc") esbmc, $(get.call "bytes unreachable") unreachable, $(get.call "bytes assumed") assumed ($writers.size write bytes of an existing object)"
   return failures
+
+/**
+The number of calls `$name(` in $text: occurrences not preceded by a
+  letter, digit or underscore (`process(` but not `object_process(`).
+*/
+count-calls text/string name/string -> int:
+  needle := "$name("
+  count := 0
+  from := 0
+  while true:
+    at := text.index-of needle from
+    if at < 0: return count
+    c := at == 0 ? ' ' : (text.at --raw (at - 1))
+    if not ('a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_'): count++
+    from = at + 1
 
 /** $s padded with spaces to $width characters. */
 pad s/string width/int -> string:

@@ -52,6 +52,7 @@ bool Object_mutable_byte_content__Processp_uint8pp_wordp_Errorpp_int(Object *sel
     *length = ByteArray_Bytes_length(&bytes);
     *content = ByteArray_Bytes_address(&bytes);
     //@ blob_facts(self);
+    //@ ro_obj_process(process, self);
     //@ close mutable_result(objs, H, process, blob_base(H, self), blob_len(H, self), self);
     //@ leak mutable_result(objs, H, process, blob_base(H, self), blob_len(H, self), self);
     return true;
@@ -88,6 +89,7 @@ bool Object_mutable_byte_content__Processp_uint8pp_wordp_Errorpp_int(Object *sel
     }
     //@ assert heap(?objs2, ?H2);
     //@ grows_alloc(objs, H, new_backing, H2);
+    //@ ro_obj_process(process, new_backing);
     //@ same_obj_kept(objs, H, H2, b);
     //@ same_obj_kept(objs, H, H2, instance);
     ByteArray_Bytes_ctor(&bytes, ByteArray_cast(new_backing));

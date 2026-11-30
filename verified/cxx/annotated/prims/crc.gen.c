@@ -140,9 +140,9 @@ Object *primitive_crc(Process *process, Object **__args)
     byte_table = Blob_address(&blob);
     //@ assert [_]blob_result(objs, H, STRINGS_OR_BYTE_ARRAYS, byte_table, 256, ?backing);
     //@ borrow_slice(backing, byte_table, 256);
-    //@ open uchars(byte_table, 256, ?table_bytes);
+    //@ open [?q]uchars(byte_table, 256, ?table_bytes);
     //@ u_character_limits(byte_table);
-    //@ close uchars(byte_table, 256, table_bytes);
+    //@ close [q]uchars(byte_table, 256, table_bytes);
     //@ return_slice(backing, byte_table, 256);
   }
   uint64 checksum = /*@truncating@*/(uint64)accumulator;

@@ -211,8 +211,8 @@ lemma void byte_array_len(void *o)
   ensures [f]heap(objs, H) &*& 0 <= blob_len(H, o) &*& blob_len(H, o) <= MAX_BLOB;
 {
   byte_array_open(o);
-  open [f]byte_array_body(o, o_len(H(o)), o_aux(H(o)));
-  close [f]byte_array_body(o, o_len(H(o)), o_aux(H(o)));
+  open [f * body_share(H, o)]byte_array_body(o, o_len(H(o)), o_aux(H(o)));
+  close [f * body_share(H, o)]byte_array_body(o, o_len(H(o)), o_aux(H(o)));
   byte_array_close(o);
 }
 

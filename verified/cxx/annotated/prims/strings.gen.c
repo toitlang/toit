@@ -194,7 +194,7 @@ void String_MutableBytes__initialize__word_uint8p_word_word(String_MutableBytes 
 // C++: src/objects.h toit::String::MutableBytes::_initialize
 void String_MutableBytes__initialize__word_Stringp_word_word(String_MutableBytes *self, word index, String *other, word start, word length);
 /*@ requires heap(?objs, ?H) &*& [?f]self->address_ |-> ?a &*& [f]self->length_ |-> ?n &*& [_]dest_string(self, ?r) &*&
-                 mem(r, objs) == true &*& has_tag(H, r, STRING_TAG) == true &*& a == blob_base(H, r) &*& n == blob_len(H, r) &*&
+                 mem(r, objs) == true &*& has_tag(H, r, STRING_TAG) == true &*& ro_obj(r) == false &*& a == blob_base(H, r) &*& n == blob_len(H, r) &*&
                  mem(other, objs) == true &*& has_tag(H, other, STRING_TAG) == true &*& other != r &*&
                  0 <= index &*& 0 <= start &*& 0 <= length &*& index + length <= n &*& start + length <= blob_len(H, other); @*/
 //@ ensures heap(objs, H) &*& [f]self->address_ |-> a &*& [f]self->length_ |-> n;
@@ -275,7 +275,7 @@ void String_MutableBytes__initialize__word_uint8p_word_word(String_MutableBytes 
 // C++: src/objects.h toit::String::MutableBytes::_initialize
 void String_MutableBytes__initialize__word_Stringp_word_word(String_MutableBytes *self, word index, String *other, word start, word length)
 /*@ requires heap(?objs, ?H) &*& [?f]self->address_ |-> ?a &*& [f]self->length_ |-> ?n &*& [_]dest_string(self, ?r) &*&
-                 mem(r, objs) == true &*& has_tag(H, r, STRING_TAG) == true &*& a == blob_base(H, r) &*& n == blob_len(H, r) &*&
+                 mem(r, objs) == true &*& has_tag(H, r, STRING_TAG) == true &*& ro_obj(r) == false &*& a == blob_base(H, r) &*& n == blob_len(H, r) &*&
                  mem(other, objs) == true &*& has_tag(H, other, STRING_TAG) == true &*& other != r &*&
                  0 <= index &*& 0 <= start &*& 0 <= length &*& index + length <= n &*& start + length <= blob_len(H, other); @*/
 //@ ensures heap(objs, H) &*& [f]self->address_ |-> a &*& [f]self->length_ |-> n;
@@ -366,6 +366,7 @@ String *concat_strings(Process *process, uint8 *bytes_a, word len_a, uint8 *byte
     return 0;
   }
   //@ open allocated(objs, H, process, result, ?objs1, ?H1);
+  //@ ro_obj_process(process, result);
   //@ same_obj_kept(objs, H, H1, ba);
   //@ same_obj_kept(objs, H, H1, bb);
   //@ blob_facts(ba);
@@ -526,6 +527,7 @@ Object *primitive_string_slice(Process *process, Object **__args)
   word result_len = to - from;
   String *result = Process_allocate_string__word(process, result_len);
   //@ open allocated(objs, H, process, result, ?objs1, ?H1);
+  //@ ro_obj_process(process, result);
   if (result == 0) {
     return (Object *)((uword)((int)(Program_ALLOCATION_FAILED_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
   }
@@ -595,6 +597,7 @@ Object *primitive_concat_strings(Process *process, Object **__args)
   //@ close heap(objs, H);
   String *result = Process_allocate_string__word(process, length);
   //@ open allocated(objs, H, process, result, ?objs1, ?H1);
+  //@ ro_obj_process(process, result);
   if (result == 0) {
     return (Object *)((uword)((int)(Program_ALLOCATION_FAILED_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
   }

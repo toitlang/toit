@@ -74,6 +74,7 @@ bool Object::mutable_byte_content(Process* process, uint8** content, word* lengt
     *length = bytes.length();
     *content = bytes.address();
     //@ blob_facts(self);
+    //@ ro_obj_process(process, self);
     //@ close mutable_result(objs, H, process, blob_base(H, self), blob_len(H, self), self);
     //@ leak mutable_result(objs, H, process, blob_base(H, self), blob_len(H, self), self);
     return true;
@@ -108,6 +109,7 @@ bool Object::mutable_byte_content(Process* process, uint8** content, word* lengt
     }
     //@ assert heap(?objs2, ?H2);
     //@ grows_alloc(objs, H, new_backing, H2);
+    //@ ro_obj_process(process, new_backing);
     //@ same_obj_kept(objs, H, H2, b);
     //@ same_obj_kept(objs, H, H2, instance);
 

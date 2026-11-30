@@ -34,19 +34,19 @@
 /*@
 // memmove: one region holding both ranges, or two separate chunks (as
 // string_write.render's).
-inductive mm_mode = mm_one(uint8 *base, int len) | mm_two;
+inductive mm_mode = mm_one(uint8 *base, int len) | mm_two(real share, list<unsigned char> cs);
 predicate mm_pre(mm_mode m, uint8 *dst, uint8 *src, int n) =
   switch (m) {
     case mm_one(base, len):
       return uchars(base, len, ?bs) &*& base <= src &*& src + n <= base + len &*&
              base <= dst &*& dst + n <= base + len &*& 0 <= n;
-    case mm_two:
-      return uchars(src, n, ?cs) &*& uchars_(dst, n, _);
+    case mm_two(g, cs):
+      return [g]uchars(src, n, cs) &*& uchars_(dst, n, _);
   };
 predicate mm_post(mm_mode m, uint8 *dst, uint8 *src, int n) =
   switch (m) {
     case mm_one(base, len): return uchars(base, len, _);
-    case mm_two: return uchars(src, n, ?cs) &*& uchars(dst, n, cs);
+    case mm_two(g, cs): return [g]uchars(src, n, cs) &*& uchars(dst, n, cs);
   };
 
 // The unsigned value of a signed one of the same width (the conversion
@@ -273,7 +273,8 @@ PRIMITIVE(byte_array_replace)
     uchars_split((uint8 *)source, length);
     uchars_split(db, (uword)dest - (uword)db);
     uchars_split(dest, length);
-    close mm_pre(mm_two, dest, (uint8 *)source, length);
+    assert [?g]uchars((uint8 *)source, length, ?cs);
+    close mm_pre(mm_two(g, cs), dest, (uint8 *)source, length);
   }
   @*/
   memmove(dest, source, length);
