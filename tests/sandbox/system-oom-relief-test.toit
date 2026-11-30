@@ -18,7 +18,12 @@
 // The child VM's system process fails the next 8 attempts of the
 // container start (-Xinject_system_oom=spawn:8: the first try and the
 // retry): before, the trusted start failed with OUT_OF_MEMORY while the
-// sandbox kept running; now the sandbox is stopped and the start succeeds.
+// sandbox kept running; now a sandbox is stopped and the start succeeds.
+// Two sandboxes run: only one is stopped, because the attempt after it
+// succeeds. The relief stops only as many sandboxes as the request needs;
+// the WiFi connect relies on this since it no longer stops sandboxes until
+// 64 KB are free (on a device the remaining sandbox grew into the freed
+// memory and was stopped too, although the connect would have worked).
 // The start of a sandboxed container never stops other sandboxes
 // (system-oom-request-test, whose image is installed untrusted). The commit
 // of an install (trusted code installs) also stops sandboxes after its
@@ -43,21 +48,23 @@ main args:
   with-tmp-directory: | dir |
     image := build-image toit compiler dir "program" PROGRAM bits
 
-    // Without failures the sandbox keeps running until the driver stops it.
+    // Without failures the sandboxes keep running until the driver stops
+    // them.
     output := drive dir run image null
-    expect-equals ["exit: 0", "sandbox: 0", "system alive"] (outcomes output)
+    expect-equals ["exit: 0", "sandbox: 0", "sandbox: 0", "system alive"] (outcomes output)
 
-    // Two attempt sequences fail: the sandbox is stopped, the third works.
+    // Two attempt sequences fail: one sandbox is stopped, the third attempt
+    // works, the other sandbox keeps running.
     output = drive dir run image "spawn:8"
-    expect-equals ["exit: 0", "sandbox: 243", "system alive"] (outcomes output)
+    expect-equals ["exit: 0", "sandbox: 0", "sandbox: 243", "system alive"] (outcomes output)
     expect (output.contains "[out of memory in system process: stopping sandboxed container ")
 
     // The commit of the install (the install-time verification of an
     // untrusted image runs in it) fails in all four tries (attempt sequences
-    // of 4): the sandbox is stopped and the fifth works. Before, the install
+    // of 4): one sandbox is stopped and the fifth works. Before, the install
     // failed with OUT_OF_MEMORY while the sandbox kept running.
     output = drive dir run image "commit:16"
-    expect-equals ["exit: 0", "sandbox: 243", "system alive"] (outcomes output)
+    expect-equals ["exit: 0", "sandbox: 0", "sandbox: 243", "system alive"] (outcomes output)
     expect (output.contains "[out of memory in system process: stopping sandboxed container ")
   print "system-oom-relief-test OK"
 

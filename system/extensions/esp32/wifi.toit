@@ -36,11 +36,6 @@ import system.base.network show NetworkModule NetworkResource NetworkState
 import ..shared.network-base
 import ...out-of-memory show with-out-of-memory-retry_
 
-// The free system heap the WiFi connect makes room for, by stopping
-// sandboxed containers, after its first attempt ran out of memory: what the
-// driver needs to come up (about 65 KB on a classic ESP32).
-WIFI-RELIEF-FREE_ ::= 64 * 1024
-
 // Keep in sync with the definitions in WifiResourceGroup.
 OWN-ADDRESS-INDEX_        ::= 0
 MAIN-DNS-ADDRESS-INDEX_   ::= 1
@@ -96,13 +91,15 @@ class WifiServiceProvider extends NetworkServiceProviderBase implements udp.Inte
     password/string := effective.get wifi.CONFIG-PASSWORD --if-absent=: ""
 
     // The WiFi driver needs about 65 KB to come up: if the system process
-    // is out of memory, sandboxed containers are stopped, and then the
-    // connect fails with OUT_OF_MEMORY (the WiFi primitives fail instead
-    // of restarting the device, src/resources/wifi_esp32.cc). A failed
-    // driver initialization keeps some of its memory (ESP-IDF: "Failed to
-    // deinit Wi-Fi driver"), so after the first failure the sandboxes are
-    // stopped until WIFI-RELIEF-FREE_ is free, before the next attempt.
-    module ::= (with-out-of-memory-retry_ --relieve --relieve-until-free=WIFI-RELIEF-FREE_: state_.up: WifiModule.sta this ssid password) as WifiModule
+    // is out of memory, sandboxed containers are stopped one at a time,
+    // each followed by another attempt, and then the connect fails with
+    // OUT_OF_MEMORY (the WiFi primitives fail instead of restarting the
+    // device, src/resources/wifi_esp32.cc). A failed attempt keeps no
+    // memory: the driver's first initialization and start first probe for
+    // what they need (wifi_driver_init_memory_available), so an attempt
+    // after each stopped sandbox is cheap, and only as many sandboxes are
+    // stopped as the connect needs.
+    module ::= (with-out-of-memory-retry_ --relieve: state_.up: WifiModule.sta this ssid password) as WifiModule
     try:
       if module.ap:
         throw "wifi already established in AP mode"
