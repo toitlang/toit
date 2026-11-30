@@ -380,7 +380,7 @@ fn ret_room_kept(m: &Machine, env: &Env, c: &Ctl, Ghost(w0): Ghost<Machine>, Gho
 
 /// INVOKE_AT (`spec::op_invoke_at`).
 #[inline(always)]
-pub fn op_invoke_at(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8) -> (c: Ctl)
+pub fn op_invoke_at(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         opcode == 78,
@@ -450,13 +450,13 @@ pub fn op_invoke_at(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode
     // The operator's virtual call (on registers; lookup failures, stack
     // growth and preemption via the bridge).
     proof { assert(sp::op_invoke_at(ap, g) == sp::operator_fallback(ap, g, opcode)); }
-    crate::rops::rfallback(m, r, env, bci, opcode)
+    crate::rops::rfallback(m, r, env, bci, opcode, Tracked(&mut *log))
 }
 
 /// INVOKE_AT_PUT (`spec::op_invoke_at_put`): stores the value and leaves it
 /// (a byte array stores and leaves the value modulo 256).
 #[inline(always)]
-pub fn op_invoke_at_put(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8) -> (c: Ctl)
+pub fn op_invoke_at_put(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         opcode == 79,
@@ -532,13 +532,13 @@ pub fn op_invoke_at_put(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, op
         proof { reveal_with_fuel(toit_spec::spec_helpers::fast_at, 1); }
     }
     proof { assert(sp::op_invoke_at_put(ap, g) == sp::operator_fallback(ap, g, opcode)); }
-    crate::rops::rfallback(m, r, env, bci, opcode)
+    crate::rops::rfallback(m, r, env, bci, opcode, Tracked(&mut *log))
 }
 
 /// INVOKE_SIZE (`spec::op_invoke_size`): `spec_helpers::fast_size`, else
 /// the virtual getter (on the machine).
 #[inline(always)]
-pub fn op_invoke_size(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, sel_: usize) -> (c: Ctl)
+pub fn op_invoke_size(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, sel_: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         sel_ as int == u16_at(p1(env.p.ap@), bci + 1),
@@ -578,7 +578,7 @@ pub fn op_invoke_size(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opco
         None => {
             // The virtual getter (`spec::op_invoke_virtual_get`), on registers.
             proof { assert(sp::op_invoke_size(ap, g, sel) == sp::op_invoke_virtual_get(ap, g, sel)); }
-            crate::rfields::op_invoke_virtual_get(m, r, env, bci, opcode, sel_, false)
+            crate::rfields::op_invoke_virtual_get(m, r, env, bci, opcode, sel_, false, Tracked(&mut *log))
         },
     }
 }

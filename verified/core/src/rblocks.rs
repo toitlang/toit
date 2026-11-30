@@ -240,7 +240,7 @@ pub fn op_load_outer_block(m: &mut Machine, r: &mut Regs, p: &Program, k: usize)
 /// dropping extra arguments (`spec::op_invoke_block`). Too few arguments
 /// (CODE_INVOCATION_FAILED) and the slow cases of a call go to the bridge.
 #[inline(always)]
-pub fn op_invoke_block(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, n: usize) -> (c: Ctl)
+pub fn op_invoke_block(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, n: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         opcode == 55,
@@ -249,7 +249,7 @@ pub fn op_invoke_block(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opc
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
 {
     let p = &env.p;
-    if !call_fast(m, r, env) {
+    if !call_fast(m, r, env, Tracked(&mut *log)) {
         return slow0(m, r, env, Slow::Op);
     }
     let ghost ap = p.ap@;
@@ -398,7 +398,7 @@ pub fn replace_r(m: &mut Machine, r: &mut Regs, p: &Program, t: usize, info: V2M
 /// replaces the top frame's method; a failing receiver check, too little
 /// room and preemption go to the bridge.
 #[inline(always)]
-pub fn op_invoke_static_tail(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, d: usize) -> (c: Ctl)
+pub fn op_invoke_static_tail(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, d: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         opcode == 54,
@@ -407,7 +407,7 @@ pub fn op_invoke_static_tail(m: &mut Machine, r: &mut Regs, env: &Env, bci: usiz
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
 {
     let p = &env.p;
-    if !call_fast(m, r, env) {
+    if !call_fast(m, r, env, Tracked(&mut *log)) {
         return slow0(m, r, env, Slow::Op);
     }
     let ghost ap = p.ap@;
@@ -467,7 +467,7 @@ pub fn op_invoke_static_tail(m: &mut Machine, r: &mut Regs, env: &Env, bci: usiz
 /// path replaces the top frame's method by the initializer; a bad method
 /// id (INVALID_PROGRAM) and preemption go to the bridge.
 #[inline(always)]
-pub fn op_invoke_initializer_tail(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8) -> (c: Ctl)
+pub fn op_invoke_initializer_tail(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_initializer_tail(env.p.ap@, old(m).g@),
@@ -475,7 +475,7 @@ pub fn op_invoke_initializer_tail(m: &mut Machine, r: &mut Regs, env: &Env, bci:
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
 {
     let p = &env.p;
-    if !call_fast(m, r, env) {
+    if !call_fast(m, r, env, Tracked(&mut *log)) {
         return slow0(m, r, env, Slow::Op);
     }
     let ghost ap = p.ap@;

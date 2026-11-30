@@ -436,7 +436,7 @@ impl Machine {
     /// loop if preemption is requested; the task continues at the entry.
     #[inline(always)]
     pub fn preempt_point(env: &Env) -> Ctl {
-        if env.pre.requested() {
+        if env.pre.requested_unlogged() {
             env.pre.clear();
             return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
         }
@@ -2566,7 +2566,7 @@ impl Machine {
                 self.c_branch(p, (opcode - op::BRANCH) as usize, bci + d, len!())
             }
             op::BRANCH_BACK..=op::BRANCH_BACK_IF_NOT_NULL => {
-                if env.pre.requested() {
+                if env.pre.requested_unlogged() {
                     env.pre.clear();
                     return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
                 }
@@ -2580,7 +2580,7 @@ impl Machine {
                 self.c_branch(p, (opcode - op::BRANCH_S) as usize, bci + d, len!())
             }
             op::BRANCH_BACK_S => {
-                if env.pre.requested() {
+                if env.pre.requested_unlogged() {
                     env.pre.clear();
                     return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
                 }

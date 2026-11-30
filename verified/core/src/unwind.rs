@@ -641,14 +641,18 @@ pub fn enter_try_block(m: &mut Machine, p: &Program, bci: usize) -> (ok: bool)
 /// the error is raised in the try block (`prim::resource_state`), so the
 /// TRY's finally code runs.
 #[inline(always)]
-pub fn op_try(m: &mut Machine, env: &Env, bci: usize, opcode: u8) -> (r: Ctl)
+pub fn op_try(m: &mut Machine, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires
         handler_pre(&env.p, *old(m), bci, opcode),
         toit_spec::v2::prim::grows_stack(opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::op_try(env.p.ap@, old(m).g@),
         cur_op(env.p.ap@, old(m).g@) == 97,
         bci + 1 < 0x1000_0000,
-    ensures step_post(&env.p, *old(m), *final(m), r),
+    ensures
+        step_post(&env.p, *old(m), *final(m), r),
+        // With room for the call, TRY enters the try block and reads the word.
+        old(m).top - old(m).ftop >= FRAME_WORDS + env.p.max_height + STACK_RESERVE + 1 && !(r is Stuck)
+            ==> read_once(old(log).reads(), final(log).reads(), r),
 {
     proof { assert(env.p.max_height < 0x1_0000); }
     // A call's room and the block reference TRY pushes first (as the
@@ -666,7 +670,7 @@ pub fn op_try(m: &mut Machine, env: &Env, bci: usize, opcode: u8) -> (r: Ctl)
     if !enter_try_block(m, p, bci) {
         return Ctl::Stuck(stuck::LIMIT);
     }
-    let r = if env.pre.requested() {
+    let r = if env.pre.requested(Tracked(&mut *log)) {
         env.pre.clear();
         Ctl::Exit(RESULT_PREEMPTED as u32, 0)
     } else {

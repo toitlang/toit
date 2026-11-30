@@ -2920,19 +2920,72 @@ pub struct Preemption {
     watermark: *const AtomicUsize,
 }
 
+/// The core's reads of the preemption word, in order: whether each read
+/// found preemption requested (the word is `PREEMPTION_MARKER`). Ghost
+/// only (nothing at run time). Its field is private and `new` makes an
+/// empty log, so only the reading functions of `Preemption` below
+/// (`requested`, `word_read`) append to it, and `word` itself is private:
+/// a verified contract saying that a function's log grew by a read says
+/// that the function read the word (docs/sandbox-guarantee.md, clause 8).
+pub tracked struct ReadLog {
+    ghost reads: Seq<bool>,
+}
+
+impl ReadLog {
+    /// The reads so far.
+    pub closed spec fn reads(&self) -> Seq<bool> {
+        self.reads
+    }
+
+    /// An empty log.
+    pub proof fn new() -> (tracked r: ReadLog)
+        ensures r.reads() == Seq::<bool>::empty(),
+    {
+        ReadLog { reads: Seq::empty() }
+    }
+}
+
 impl Preemption {
     /// The watermark word: `PREEMPTION_MARKER` (all ones) when preemption is
     /// requested; any other value otherwise (null while the core runs; the
     /// call's room check is `free < (word | needed)`, which a request makes
     /// fail and any other value leaves at `free < needed` or stricter).
+    /// Private: every read outside this impl is logged (`ReadLog`).
     #[verifier::external_body]
     #[inline(always)]
-    pub fn word(&self) -> usize {
+    fn word(&self) -> usize {
         unsafe { (*self.watermark).load(Ordering::Relaxed) }
     }
 
+    /// Reads the word: whether preemption is requested. The read is
+    /// appended to `log`.
     #[inline(always)]
-    pub fn requested(&self) -> bool {
+    pub fn requested(&self, Tracked(log): Tracked<&mut ReadLog>) -> (r: bool)
+        ensures final(log).reads() == old(log).reads().push(r),
+    {
+        let r = self.word() == PREEMPTION_MARKER;
+        proof { log.reads = log.reads.push(r); }
+        r
+    }
+
+    /// Reads the word itself (the call's room check); the read, whether it
+    /// found preemption requested, is appended to `log`.
+    #[inline(always)]
+    pub fn word_read(&self, Tracked(log): Tracked<&mut ReadLog>) -> (w: usize)
+        ensures final(log).reads() == old(log).reads().push(w == PREEMPTION_MARKER),
+    {
+        let w = self.word();
+        proof { log.reads = log.reads.push(w == PREEMPTION_MARKER); }
+        w
+    }
+
+    /// `requested` for the run loop of programs that were not accepted
+    /// (machine.rs, outside `verus!`), which keeps no log. `requires false`
+    /// keeps verified code from reading the word without logging it.
+    #[inline(always)]
+    pub fn requested_unlogged(&self) -> (r: bool)
+        requires false,
+    {
         self.word() == PREEMPTION_MARKER
     }
 

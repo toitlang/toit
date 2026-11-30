@@ -387,7 +387,7 @@ pub fn op_store_field_this(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize,
 /// INVOKE_VIRTUAL_GET sel (`spec::op_invoke_virtual_get`): a field
 /// accessor reads the field in place; anything else is a call.
 #[inline(always)]
-pub fn op_invoke_virtual_get(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, sel: usize, u: bool) -> (c: Ctl)
+pub fn op_invoke_virtual_get(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, sel: usize, u: bool, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         u == sp::twin_at(env.p.ap@, old(m).g@), u ==> env.p.ap@.unchecked,
@@ -427,7 +427,7 @@ pub fn op_invoke_virtual_get(m: &mut Machine, r: &mut Regs, env: &Env, bci: usiz
                 proof { lemma_rpost_next(p, m0, r0, *m, *r); }
                 return Ctl::Next;
             }
-            if !call_fast(m, r, env) {
+            if !call_fast(m, r, env, Tracked(&mut *log)) {
                 proof { assert(sp::step(ap, g) == sp::call(ap, g, t as int, bci + 3)); }
                 return slow0(m, r, env, Slow::Call(t, bci + 3));
             }
@@ -443,7 +443,7 @@ pub fn op_invoke_virtual_get(m: &mut Machine, r: &mut Regs, env: &Env, bci: usiz
 /// INVOKE_VIRTUAL_SET sel (`spec::op_invoke_virtual_set`): a field
 /// accessor writes the field in place; anything else is a call.
 #[inline(always)]
-pub fn op_invoke_virtual_set(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, sel: usize, u: bool) -> (c: Ctl)
+pub fn op_invoke_virtual_set(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, sel: usize, u: bool, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         u == sp::twin_at(env.p.ap@, old(m).g@), u ==> env.p.ap@.unchecked,
@@ -503,7 +503,7 @@ pub fn op_invoke_virtual_set(m: &mut Machine, r: &mut Regs, env: &Env, bci: usiz
                 }
                 return Ctl::Next;
             }
-            if !call_fast(m, r, env) {
+            if !call_fast(m, r, env, Tracked(&mut *log)) {
                 proof { assert(sp::step(ap, g) == sp::call(ap, g, t as int, bci + 3)); }
                 return slow0(m, r, env, Slow::Call(t, bci + 3));
             }

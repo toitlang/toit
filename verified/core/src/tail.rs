@@ -117,13 +117,14 @@ impl Machine {
     /// after a call).
     #[inline(always)]
     pub fn replace_finish(&mut self, env: &Env, t: usize, new_top: usize, Ghost(m0): Ghost<Machine>,
-        Ghost(args): Ghost<Seq<Value>>) -> (r: Ctl)
+        Ghost(args): Ghost<Seq<Value>>, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
         requires
             replace_ready(&env.p, m0, *old(self), new_top, args),
             t < env.p.methods@.len(),
         ensures
             r == Ctl::Next || r == Ctl::Exit(RESULT_PREEMPTED as u32, 0),
             matches(&env.p, sp::replace_frame(env.p.ap@, m0.g@, t as int, args), *final(self), r),
+            read_once(old(log).reads(), final(log).reads(), r),
     {
         let p = &env.p;
         let ghost ap = p.ap@;
@@ -179,7 +180,7 @@ impl Machine {
             assert(self.refines(p));
             assert(sp::replace_frame(ap, g0, t as int, args) == Outcome2::Next(g1));
         }
-        if env.pre.requested() {
+        if env.pre.requested(Tracked(&mut *log)) {
             env.pre.clear();
             return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
         }
@@ -189,7 +190,7 @@ impl Machine {
 
 /// INVOKE_STATIC_TAIL d (`spec::op_invoke_static_tail`).
 #[inline(always)]
-pub fn op_invoke_static_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8, d: usize) -> (r: Ctl)
+pub fn op_invoke_static_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8, d: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires
         handler_pre(&env.p, *old(m), bci, opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_static_tail(env.p.ap@, old(m).g@, d as int),
@@ -244,7 +245,7 @@ pub fn op_invoke_static_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8,
         assert forall|i: int| 0 <= i < m.ftop implies #[trigger] m.mem@[i] == m0.mem@[i] by {}
         assert forall|i: int| m.lim <= i < m.len implies #[trigger] m.mem@[i] == m0.mem@[i] by {}
     }
-    let r = m.replace_finish(env, t, new_top, Ghost(m0), Ghost(args));
+    let r = m.replace_finish(env, t, new_top, Ghost(m0), Ghost(args), Tracked(&mut *log));
     proof { lemma_matches(p, m0, *m, r); }
     r
 }
@@ -262,7 +263,7 @@ pub open spec fn cap_of(s: toit_spec::types::State, av: Value, alen: Option<usiz
 /// whose parameters are the lambda and the arguments. The lambda's method
 /// id and captures come from the heap and are checked.
 #[inline(always)]
-pub fn op_invoke_lambda_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8) -> (r: Ctl)
+pub fn op_invoke_lambda_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires
         handler_pre(&env.p, *old(m), bci, opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_lambda_tail(env.p.ap@, old(m).g@),
@@ -439,7 +440,7 @@ pub fn op_invoke_lambda_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8)
         }
         assert(args.len() == user + c);
     }
-    let r = m.replace_finish(env, t, new_top, Ghost(m0), Ghost(args));
+    let r = m.replace_finish(env, t, new_top, Ghost(m0), Ghost(args), Tracked(&mut *log));
     proof { lemma_matches(p, m0, *m, r); }
     r
 }
@@ -448,7 +449,7 @@ pub fn op_invoke_lambda_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8)
 /// slot is the method id of a lazy global's initializer (from the heap:
 /// checked).
 #[inline(always)]
-pub fn op_invoke_initializer_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8) -> (r: Ctl)
+pub fn op_invoke_initializer_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires
         handler_pre(&env.p, *old(m), bci, opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_initializer_tail(env.p.ap@, old(m).g@),
@@ -500,7 +501,7 @@ pub fn op_invoke_initializer_tail(m: &mut Machine, env: &Env, bci: usize, opcode
         assert(sp::op_invoke_initializer_tail(ap, g) == sp::replace_frame(ap, g, t as int, Seq::<Value>::empty()));
     }
     let new_top = m.lim;
-    let r = m.replace_finish(env, t, new_top, Ghost(m0), Ghost(Seq::<Value>::empty()));
+    let r = m.replace_finish(env, t, new_top, Ghost(m0), Ghost(Seq::<Value>::empty()), Tracked(&mut *log));
     proof { lemma_matches(p, m0, *m, r); }
     r
 }

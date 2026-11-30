@@ -113,7 +113,7 @@ pub proof fn lemma_rnext_post(p: &Program, m0: Machine, r0: Regs, m1: Machine, r
 
 /// The virtual call of the operator's selector (`spec::operator_fallback`).
 #[inline(always)]
-pub fn rfallback(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8) -> (c: Ctl)
+pub fn rfallback(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         62 <= opcode <= 79,
@@ -126,7 +126,7 @@ pub fn rfallback(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u
     proof { assert(env.p.ap@.invoke_offsets.len() == 19); }
     let sel = env.p.invoke_offsets.at((opcode - 62) as usize) as i64;
     let n = if opcode == 79 { 3 } else { 2 };
-    crate::rcalls::op_invoke_virtual(m, r, env, bci, opcode, sel, n, 1)
+    crate::rcalls::op_invoke_virtual(m, r, env, bci, opcode, sel, n, 1, Tracked(&mut *log))
 }
 
 // ---------------------------------------------------------------------------
@@ -136,7 +136,7 @@ pub fn rfallback(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u
 /// words are; identical operands (equal unless a NaN), null and the number
 /// comparison natively; else the virtual call of `==`.
 #[inline(always)]
-pub fn op_invoke_eq(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8) -> (c: Ctl)
+pub fn op_invoke_eq(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_eq(env.p.ap@, old(m).g@),
@@ -211,7 +211,7 @@ pub fn op_invoke_eq(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode
         return Ctl::Next;
     }
     proof { assert(sp::op_invoke_eq(ap, g) == sp::operator_fallback(ap, g, opcode)); }
-    rfallback(m, r, env, bci, opcode)
+    rfallback(m, r, env, bci, opcode, Tracked(&mut *log))
 }
 
 /// INVOKE_LT, INVOKE_GT, INVOKE_LTE, INVOKE_GTE
@@ -219,7 +219,7 @@ pub fn op_invoke_eq(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode
 /// like the smis; other numbers by `compare_numbers`; else the virtual
 /// call.
 #[inline(always)]
-pub fn op_invoke_relational(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8) -> (c: Ctl)
+pub fn op_invoke_relational(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_relational(env.p.ap@, old(m).g@, opcode),
@@ -273,14 +273,14 @@ pub fn op_invoke_relational(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize
         return Ctl::Next;
     }
     proof { assert(sp::op_invoke_relational(ap, g, opcode) == sp::operator_fallback(ap, g, opcode)); }
-    rfallback(m, r, env, bci, opcode)
+    rfallback(m, r, env, bci, opcode, Tracked(&mut *log))
 }
 
 /// INVOKE_BIT_OR .. INVOKE_MOD (`spec::op_invoke_arith`): the smi fast
 /// path (`smi_arith_word`); ADD, SUB and MUL of two doubles allocate the
 /// result (`arith_double`); anything else is the virtual call.
 #[inline(always)]
-pub fn op_invoke_arith(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8) -> (c: Ctl)
+pub fn op_invoke_arith(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_arith(env.p.ap@, old(m).g@, opcode),
@@ -324,7 +324,7 @@ pub fn op_invoke_arith(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opc
                     assert(!toit_spec::spec_helpers::are_floats(as1(g), v0, v1));
                     assert(sp::op_invoke_arith(ap, g, opcode) == sp::operator_fallback(ap, g, opcode));
                 }
-                return rfallback(m, r, env, bci, opcode);
+                return rfallback(m, r, env, bci, opcode, Tracked(&mut *log));
             },
         }
     }
@@ -339,14 +339,14 @@ pub fn op_invoke_arith(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opc
                     toit_spec::exec_step::x_double_mul(x, y)
                 };
                 proof { assert(bits == float_arith(opcode, x, y)); }
-                let (r2, c) = arith_double(m, *r, env, bci, opcode, bits);
+                let (r2, c) = arith_double(m, *r, env, bci, opcode, bits, Tracked(&mut *log));
                 crate::regs::set_regs(r, r2);
                 return c;
             }
         }
     }
     proof { assert(sp::op_invoke_arith(ap, g, opcode) == sp::operator_fallback(ap, g, opcode)); }
-    rfallback(m, r, env, bci, opcode)
+    rfallback(m, r, env, bci, opcode, Tracked(&mut *log))
 }
 
 /// Replaces the two operands by a new double with `bits` (a GC point, out
@@ -355,7 +355,7 @@ pub fn op_invoke_arith(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opc
 /// resource throw of the allocation (the operator's method is called, on
 /// the machine, as `ops::op_new_double` does).
 #[inline(never)]
-pub fn arith_double(m: &mut Machine, r: Regs, env: &Env, bci: usize, opcode: u8, bits: u64) -> (res: (Regs, Ctl))
+pub fn arith_double(m: &mut Machine, r: Regs, env: &Env, bci: usize, opcode: u8, bits: u64, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (res: (Regs, Ctl))
     requires
         rhandler_pre(&env.p, *old(m), r, bci, opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::binary_result(
@@ -425,7 +425,7 @@ pub fn arith_double(m: &mut Machine, r: Regs, env: &Env, bci: usize, opcode: u8,
             assert(toit_spec::v2::prim::resource_throw(ap, g2, sp::operator_fallback(ap, g2, opcode)));
             lemma_source_resource(ap, g2, sp::operator_fallback(ap, g2, opcode));
         }
-        let c = crate::calls::fallback_src(m, env, bci, opcode);
+        let c = crate::calls::fallback_src(m, env, bci, opcode, Tracked(&mut *log));
         proof { toit_spec::v2::gc::lemma_gc_steps_refl(ap, g); }
         match crate::step::resume(m, env, c, Ghost(m1)) {
             (Some(r2), Ctl::Next) => {

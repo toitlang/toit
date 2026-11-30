@@ -52,7 +52,9 @@ new epoch) and updated clause 8, its statements (1.2), 1.3, 3 and roadmap
 item 14a. Branch proofs/cpu-gaps (2026-11-30) updated clause 8, its
 statements (1.2) and roadmap items 14b and 14c: the UNWIND amortization
 proved, the task transfer's step proved (and the claim of at most one
-transfer between calls corrected).
+transfer between calls corrected), and the core's reads of the
+preemption word made ghost events with verified contracts at every read
+site (new epoch, view.rs).
 Where a number comes from a document
 rather than from code, the document is named.
 
@@ -148,7 +150,10 @@ size (32 or 64 bits):
    the length of the bytecodes, `frames` the frame count at the start of
    the stretch). Which repeat points read the preemption flag is not part
    of the theorem: calls, tail calls and BRANCH_BACK do (by inspection of
-   the handlers, listed in 1.2); LOOP_REPEAT and LOOP_ARRAY do not, and
+   the handlers, listed in 1.2; since branch proofs/cpu-gaps each read
+   site's verified contract states its read, a ghost event of
+   `view::ReadLog`, but that every checked point passes one is not yet
+   machine-checked); LOOP_REPEAT and LOOP_ARRAY do not, and
    until branch fix/loop-preemption an accepted program could loop on
    them forever without reading it (section 7, item 12). Since that
    branch (2026-11-30) the verifier requires a loop step's target to be
@@ -432,10 +437,33 @@ input. Non-vacuity: removing UNWIND, LOOP_REPEAT or the task transfer
 from `repeat_point`, or HASH_FIND's forward miss from the instruction
 facts, makes the step theorem fail; `assert(false)` fails.
 
-What it does not say, and the bridge to the core (by inspection of the
-handlers, not proved: the preemption word has no contract,
-`view::Preemption::word` is `external_body` with no `ensures`, so no
-proof can observe a read of it):
+What it does not say, and the bridge to the core. Until branch
+proofs/cpu-gaps this was by inspection of the handlers: the preemption
+word has no contract (`view::Preemption::word` is `external_body` with no
+`ensures`, environment nondeterminism), so no proof could observe a read
+of it. Since that branch (2026-11-30) every read is a ghost event with a
+verified contract, without a new trusted item: `view::ReadLog` (a tracked
+struct, nothing at run time) holds the reads in order (`reads()`, whether
+each found preemption requested); its field is private and `new` makes it
+empty, `word` is private, and the only functions that read it are
+`Preemption::requested(log)` and `Preemption::word_read(log)`, verified to
+append exactly that read (`requested_unlogged` has `requires false`, for
+the run loop of programs that were not accepted, `machine.rs`, outside
+`verus!`; verified code cannot call it). `step::run_loop` makes the log
+and hands it down. The read sites' verified contracts (`step::read_once(l0,
+l1, r)`: `l1 == l0.push(r == Exit(RESULT_PREEMPTED))`, one read, and the
+step leaves the run loop exactly when it found a request):
+`calls::Machine::push_call` (`read_once`), `tail::Machine::replace_finish`
+(`read_once`), `unwind::op_try` (with room for the call, not stuck:
+`read_once`), `rcalls::call_fast` (one read appended; the fast path only
+when it found no request), `step::step_r` and `step::step_c`/`step_cold`
+(at a BRANCH_BACK opcode, `back_raw(op)`: `read_once`). Mutants (all
+failed as they must): the read removed from `push_call`, from a
+BRANCH_BACK arm, from `op_try`; `call_fast` reading twice; `call_fast`
+calling `word` (does not compile: private). Not machine-checked yet: that
+every checked point of the spec theorems passes through one of these
+contracts (that is the run-level statement, roadmap 14c); the list below
+says which handler reaches which:
 * A frame push reads the preemption word: the machine handlers through
   `calls::Machine::push_call` (INVOKE_STATIC, INVOKE_VIRTUAL*, the
   operators' fallbacks, INVOKE_BLOCK, lazy globals; checked right after
@@ -1176,7 +1204,7 @@ the effort. Sizes: small (hours to a day), days, weeks.
 | 11 | The collector and allocator in Rust and Verus, delivering `gc_steps` and establishing `heap_model_ok` | removes `gc_equiv_trans`, `stack_copy_equiv`, `gc_owns`, the heap and stack bridges, the GC part of `resumed`, the derivation points after collections | weeks to months | the pilot (`gcbridge`) | redesign; **in progress**: the proved collector crate `verified/gc` (Verus, both widths; `verified/gc/check.sh`) is in the tree behind the opt-in TOIT_SANDBOX_RUST_GC (default off), resting on the assumptions `sandbox_gc_roots` and `sandbox_gc_verdicts` and the derivation point `entry::derive` |
 | 12 | ~~IPC: prove the 7 decoder assumptions and `two_pass_room`, or a message format that a single-pass encoder and a self-bounding decoder handle~~ **Done 2026-11-28** (branch ipc/prove-assumptions): a message format with a header (the encoding's length, the number of blocks) and a table of the out-of-line blocks; the writers check their room, the decoder checks every read against the length and every block against the table, deallocate frees the table; 7 assumptions removed (`gc_owns` stays: GC-class, item 11) | removes 7 of the 11 assumptions | weeks | none | new message format, proof |
 | 13 | The 4 no-verdict LP64 jobs (5 before branch loader/proved retired `image_layout_error`) and the ILP32 slow tier in a regular run | removes "for 32-bit words only" from the host statement | days (restructure fixtures) | none | proof engineering |
-| 14 | Resource bounds as theorems (heap quota, mailbox, run time). **Partly done 2026-11-30** (branch proofs/resource-bounds): (a) CPU, clause 8: the spec-level theorem `theorem_cpu_step`/`theorem_cpu_quiet` (work between repeat points); ~~**14a** close the LOOP hole (section 7, item 12)~~ **done 2026-11-30** (branch fix/loop-preemption: the verifier rule `loop_calls`, a loop step's target is an INVOKE_BLOCK; new epoch 108fb4ca; no core change; +28 B of device verifier code, riscv32imac -Os; `theorem_loop_calls`, `theorem_cpu_step_checked`, `theorem_cpu_quiet_checked`); ~~**14b** the UNWIND amortization as a theorem~~ **done 2026-11-30** (branch proofs/cpu-gaps: a count of own tokens at home over the stack's values, not the verifier's kinds, since a TRY's resource throw makes token kinds without a pop; `theorem_cpu_step_bounded`, `theorem_cpu_quiet_bounded`, bound `frames * (4C + 3) + (C + 1) * stack`; the task transfer's step `theorem_transfer_step`; the cross-task sum of the transfers argued, about a week; proof only, no code or epoch change); open: **14c** export the run-level statement: `step_post`/`steps_post` allow a `Next` that does not advance and slow paths that are `reaches`, so a count of `run_loop` iterations needs a ghost step relation in their contracts (ghost only, no code change, about a week), and a contract for the preemption word (a new trusted item: the owner's decision) to state "returns within N steps of a request" rather than "N steps between repeat points". (b) Mailbox, clause 9: the inductive invariant of the C++ mailbox (ESBMC, both widths) under H1 to H3; open: per-sender scope (policy decision), H2 by proving the encoder's error reply (the delegating-constructor work-around of process_send). (c) Heap: not started; the plan is in `opentoit-sandbox-artifacts/resource-bounds/README.md` ("Heap plan"): the wanted theorem is "a sandboxed process' heap (object pages plus external memory charged to it) never exceeds `max_heap_bytes`, and no allocation of any process takes the system below the sandbox floor"; it needs the allocator's contract to state its accounting (`ObjectHeap::reserved_heap_bytes`, `limit_`, `max_heap_size_`) as an invariant over its entry points (allocation, external allocation and free, GC page reservation `PageSource::reserve` counted against the quota, page release), the collector proof's to-space reservation bound (`2 * nf + 1` pages, proved) charged before it writes, and the floor check on every page the C++ allocates for a sandbox; ESBMC-style inductive jobs for the C++ accounting (1 to 2 weeks), the Rust collector's reservation against the quota in Verus (1 week, after item 11 lands as the default), the floor as a VM-wide invariant (1 to 2 weeks: every allocation site, external memory included) | moves quotas from "enforced and tested" to "proved" | weeks | 11 for the heap | proof; 14a a verifier or run-loop change |
+| 14 | Resource bounds as theorems (heap quota, mailbox, run time). **Partly done 2026-11-30** (branch proofs/resource-bounds): (a) CPU, clause 8: the spec-level theorem `theorem_cpu_step`/`theorem_cpu_quiet` (work between repeat points); ~~**14a** close the LOOP hole (section 7, item 12)~~ **done 2026-11-30** (branch fix/loop-preemption: the verifier rule `loop_calls`, a loop step's target is an INVOKE_BLOCK; new epoch 108fb4ca; no core change; +28 B of device verifier code, riscv32imac -Os; `theorem_loop_calls`, `theorem_cpu_step_checked`, `theorem_cpu_quiet_checked`); ~~**14b** the UNWIND amortization as a theorem~~ **done 2026-11-30** (branch proofs/cpu-gaps: a count of own tokens at home over the stack's values, not the verifier's kinds, since a TRY's resource throw makes token kinds without a pop; `theorem_cpu_step_bounded`, `theorem_cpu_quiet_bounded`, bound `frames * (4C + 3) + (C + 1) * stack`; the task transfer's step `theorem_transfer_step`; the cross-task sum of the transfers argued, about a week; proof only, no code or epoch change); open: **14c** export the run-level statement: `step_post`/`steps_post` allow a `Next` that does not advance and slow paths that are `reaches`, so a count of `run_loop` iterations needs a ghost step relation in their contracts (ghost only, no code change, about a week), and a contract for the preemption word (a new trusted item: the owner's decision) to state "returns within N steps of a request" rather than "N steps between repeat points". The second part is done without a trusted item since branch proofs/cpu-gaps: every read is an event of the ghost `view::ReadLog`, and the read sites' verified contracts say they read once and leave the run loop exactly when the read found a request (`step::read_once`; 1.2); the run-level statement can then take "every read after the request finds it" as its hypothesis about the C++. Still open (ghost only, about a week): (i) every handler's post (`step_post`/`rpost`) states that a transition that is a checked point read the word (push handlers, tail calls, BRANCH_BACK arms; a slow path may read twice: "at least one read, and the last decides"); (ii) every `Ctl::Next` is a `quiet3` step, a checked point, or a collection-only step that is not repeated (the grow-and-retry paths: a retry after a successful grow has room, so at most one per instruction; state it with a ghost "grown" flag in the run loop); (iii) the run loop's invariant carries `psi` of the state at the last read and the step count since, and its post gives "after the first read that finds a request, `run_loop` returns; between two reads at most `psi` steps, each at most one primitive call"; (iv) the cross-task sum for the transfers (clause 8). (b) Mailbox, clause 9: the inductive invariant of the C++ mailbox (ESBMC, both widths) under H1 to H3; open: per-sender scope (policy decision), H2 by proving the encoder's error reply (the delegating-constructor work-around of process_send). (c) Heap: not started; the plan is in `opentoit-sandbox-artifacts/resource-bounds/README.md` ("Heap plan"): the wanted theorem is "a sandboxed process' heap (object pages plus external memory charged to it) never exceeds `max_heap_bytes`, and no allocation of any process takes the system below the sandbox floor"; it needs the allocator's contract to state its accounting (`ObjectHeap::reserved_heap_bytes`, `limit_`, `max_heap_size_`) as an invariant over its entry points (allocation, external allocation and free, GC page reservation `PageSource::reserve` counted against the quota, page release), the collector proof's to-space reservation bound (`2 * nf + 1` pages, proved) charged before it writes, and the floor check on every page the C++ allocates for a sandbox; ESBMC-style inductive jobs for the C++ accounting (1 to 2 weeks), the Rust collector's reservation against the quota in Verus (1 week, after item 11 lands as the default), the floor as a VM-wide invariant (1 to 2 weeks: every allocation site, external memory included) | moves quotas from "enforced and tested" to "proved" | weeks | 11 for the heap | proof; 14a a verifier or run-loop change |
 
 ## 6. Decisions for the owner
 

@@ -280,6 +280,20 @@ pub proof fn lemma_source_not_stuck(p: &Program, m: Machine, o: Outcome2)
 /// the spec reaches; an exit (preemption and yield leave such a state for
 /// the next run); or the defined out-of-memory stop (`stuck::LIMIT`).
 /// No other stuck state and no fatal path.
+/// A preemption point's read (docs/sandbox-guarantee.md, clause 8): the
+/// function read the preemption word once (`view::ReadLog`), and it left
+/// the run loop with `RESULT_PREEMPTED` exactly when the read found
+/// preemption requested.
+pub open spec fn read_once(l0: Seq<bool>, l1: Seq<bool>, r: Ctl) -> bool {
+    l1 == l0.push(r == Ctl::Exit(RESULT_PREEMPTED as u32, 0))
+}
+
+/// The BRANCH_BACK opcodes (BRANCH_BACK, BRANCH_BACK_IF_TRUE/_FALSE/
+/// _IF_NOT_NULL, BRANCH_BACK_S): the run loop's preemption points of loops.
+pub open spec fn back_raw(op: u8) -> bool {
+    (85 <= op && op <= 88) || op == 118
+}
+
 pub open spec fn step_post(p: &Program, m0: Machine, m1: Machine, r: Ctl) -> bool {
     match r {
         Ctl::Next => m1.inv(p) && advances(p.ap@, m0.g@, m1.g@),
@@ -708,7 +722,7 @@ pub open spec fn machine_op(op: u8) -> bool {
 /// (`spec::step`).
 #[inline(always)]
 #[verifier::spinoff_prover]
-pub fn step_machine(m: &mut Machine, env: &Env) -> (r: Ctl)
+pub fn step_machine(m: &mut Machine, env: &Env, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires old(m).inv(&env.p), machine_op(env.p.ap@.bytecodes[old(m).bci as int]),
     ensures
         step_post(&env.p, *old(m), *final(m), r),
@@ -732,36 +746,36 @@ pub fn step_machine(m: &mut Machine, env: &Env) -> (r: Ctl)
         32 => {
             let i = p.code.at(bci + 1) as usize;
             proof { assert(sp::step(ap, g) == sp::op_load_global_lazy(ap, g, i as int, 2)) by { reveal(sp::step); } }
-            crate::globals::op_load_global_lazy(m, env, bci, opcode, i, 2)
+            crate::globals::op_load_global_lazy(m, env, bci, opcode, i, 2, Tracked(&mut *log))
         },
         33 => {
             let i = code_u16(p, bci + 1);
             proof { assert(sp::step(ap, g) == sp::op_load_global_lazy(ap, g, i as int, 3)) by { reveal(sp::step); } }
-            crate::globals::op_load_global_lazy(m, env, bci, opcode, i, 3)
+            crate::globals::op_load_global_lazy(m, env, bci, opcode, i, 3, Tracked(&mut *log))
         },
         54 => {
             let d = code_u16(p, bci + 1);
             proof {
                 assert(sp::step(ap, g) == sp::op_invoke_static_tail(ap, g, d as int)) by { reveal(sp::step); }
             }
-            crate::tail::op_invoke_static_tail(m, env, bci, opcode, d)
+            crate::tail::op_invoke_static_tail(m, env, bci, opcode, d, Tracked(&mut *log))
         },
         55 => {
             let k = p.code.at(bci + 1) as usize;
             proof { assert(sp::step(ap, g) == sp::op_invoke_block(ap, g, k as int)) by { reveal(sp::step); } }
-            crate::blocks::op_invoke_block(m, env, bci, opcode, k)
+            crate::blocks::op_invoke_block(m, env, bci, opcode, k, Tracked(&mut *log))
         },
         56 => {
             proof { assert(sp::step(ap, g) == sp::op_invoke_lambda_tail(ap, g)) by { reveal(sp::step); } }
-            crate::tail::op_invoke_lambda_tail(m, env, bci, opcode)
+            crate::tail::op_invoke_lambda_tail(m, env, bci, opcode, Tracked(&mut *log))
         },
         57 => {
             proof { assert(sp::step(ap, g) == sp::op_invoke_initializer_tail(ap, g)) by { reveal(sp::step); } }
-            crate::tail::op_invoke_initializer_tail(m, env, bci, opcode)
+            crate::tail::op_invoke_initializer_tail(m, env, bci, opcode, Tracked(&mut *log))
         },
         97 => {
             proof { assert(sp::step(ap, g) == sp::op_try(ap, g)) by { reveal(sp::step); } }
-            crate::unwind::op_try(m, env, bci, opcode)
+            crate::unwind::op_try(m, env, bci, opcode, Tracked(&mut *log))
         },
         100 => {
             let code = p.code.at(bci + 1) as usize;
@@ -1019,7 +1033,7 @@ pub open spec fn slow_pre(p: &Program, m: Machine, r: Regs, k: Slow, w: usize, v
 /// unwinding and C++ calls, which handle stack growth and preemption), and
 /// derives the registers again (`resume`).
 #[inline(never)]
-pub fn slow(m: &mut Machine, r: Regs, env: &Env, k: Slow, w: usize, Ghost(v): Ghost<Value>) -> (res: (Regs, Ctl))
+pub fn slow(m: &mut Machine, r: Regs, env: &Env, k: Slow, w: usize, Ghost(v): Ghost<Value>, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (res: (Regs, Ctl))
     requires slow_pre(&env.p, *old(m), r, k, w, v),
     ensures rpost(&env.p, *old(m), r, *final(m), res.0, res.1), !(res.1 is Slow),
 {
@@ -1043,7 +1057,7 @@ pub fn slow(m: &mut Machine, r: Regs, env: &Env, k: Slow, w: usize, Ghost(v): Gh
     // (`room::top_kept`) and the stack length is the same, so the top frame's
     // room is checked only (`top_room_kept`).
     let (c, kept) = match k {
-        Slow::Op => (step_machine(m, env), unwinding),
+        Slow::Op => (step_machine(m, env, Tracked(&mut *log)), unwinding),
         Slow::Raise(kk) => (m.v_raise_none(env, kk), false),
         Slow::Invalid => (m.v_raise_invalid(env), false),
         Slow::As(len) => (m.v_raise_as(env, w, Ghost(v), len), false),
@@ -1053,7 +1067,7 @@ pub fn slow(m: &mut Machine, r: Regs, env: &Env, k: Slow, w: usize, Ghost(v): Gh
                 Some(c) => (c, false),
                 None => {
                     proof { assert(outcome_ok(ap, p.cert@, sp::step(ap, g))); }
-                    let c = m.push_call(env, t, ret, 0);
+                    let c = m.push_call(env, t, ret, 0, Tracked(&mut *log));
                     proof {
                         lemma_matches(p, w0, *m, c);
                         if c == Ctl::Next {
@@ -1163,11 +1177,13 @@ fn done(m: &mut Machine, r: &Regs, c: Ctl, p: &Program) -> (c2: Ctl)
 #[inline(always)]
 #[verifier::spinoff_prover]
 #[verifier::rlimit(200)]
-pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Abound) -> (c: Ctl)
+pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Abound,
+    Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires rinv(&env.p, *old(m), *old(r)), crate::room::abound_ok(&env.p, *old(ab)),
     ensures
         rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         crate::room::abound_ok(&env.p, *final(ab)),
+        back_raw(env.p.ap@.bytecodes[old(r).ip@ as int]) ==> read_once(old(log).reads(), final(log).reads(), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -1330,7 +1346,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
         },
         // BRANCH_BACK*: the preemption points of loops (one arm per opcode).
         85 => {
-            if env.pre.requested() {
+            if env.pre.requested(Tracked(&mut *log)) {
                 env.pre.clear();
                 m.sync(*r, &env.p);
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
@@ -1379,7 +1395,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
             crate::regs::op_branch(m, r, p, 3, d as isize, Ghost((bci + d) as usize), 2)
         },
         118 => {
-            if env.pre.requested() {
+            if env.pre.requested(Tracked(&mut *log)) {
                 env.pre.clear();
                 m.sync(*r, &env.p);
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
@@ -1398,7 +1414,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
                     reveal(sp::step);
                 }
             }
-            return crate::rcalls::op_invoke_static(m, r, env, cur_bci(p, r.ip), opcode, d);
+            return crate::rcalls::op_invoke_static(m, r, env, cur_bci(p, r.ip), opcode, d, Tracked(&mut *log));
         },
         58 => {
             let n = r.ip.byte(1, &p.code) as usize;
@@ -1406,7 +1422,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
             proof {
                 assert(sp::step(ap, g) == sp::invoke_virtual(ap, g, sel as int, n + 1, 4)) by { reveal(sp::step); }
             }
-            return crate::rcalls::op_invoke_virtual(m, r, env, cur_bci(p, r.ip), opcode, sel as i64, n + 1, 4);
+            return crate::rcalls::op_invoke_virtual(m, r, env, cur_bci(p, r.ip), opcode, sel as i64, n + 1, 4, Tracked(&mut *log));
         },
         91 => {
             proof {
@@ -1453,12 +1469,12 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
         60 => {
             let sel = ip_u16(p, r.ip, 1);
             proof { assert(sp::step(ap, g) == sp::op_invoke_virtual_get(ap, g, sel as int)) by { reveal(sp::step); } }
-            return crate::rfields::op_invoke_virtual_get(m, r, env, cur_bci(p, r.ip), opcode, sel, false);
+            return crate::rfields::op_invoke_virtual_get(m, r, env, cur_bci(p, r.ip), opcode, sel, false, Tracked(&mut *log));
         },
         61 => {
             let sel = ip_u16(p, r.ip, 1);
             proof { assert(sp::step(ap, g) == sp::op_invoke_virtual_set(ap, g, sel as int)) by { reveal(sp::step); } }
-            return crate::rfields::op_invoke_virtual_set(m, r, env, cur_bci(p, r.ip), opcode, sel, false);
+            return crate::rfields::op_invoke_virtual_set(m, r, env, cur_bci(p, r.ip), opcode, sel, false, Tracked(&mut *log));
         },
         94 => {
             let f = r.ip.byte(1, &p.code) as usize;
@@ -1495,12 +1511,12 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
         111 => {
             let sel = ip_u16(p, r.ip, 1);
             proof { assert(sp::step(ap, g) == sp::op_invoke_virtual_get(ap, g, sel as int)) by { reveal(sp::step); } }
-            return crate::rfields::op_invoke_virtual_get(m, r, env, cur_bci(p, r.ip), opcode, sel, true);
+            return crate::rfields::op_invoke_virtual_get(m, r, env, cur_bci(p, r.ip), opcode, sel, true, Tracked(&mut *log));
         },
         112 => {
             let sel = ip_u16(p, r.ip, 1);
             proof { assert(sp::step(ap, g) == sp::op_invoke_virtual_set(ap, g, sel as int)) by { reveal(sp::step); } }
-            return crate::rfields::op_invoke_virtual_set(m, r, env, cur_bci(p, r.ip), opcode, sel, true);
+            return crate::rfields::op_invoke_virtual_set(m, r, env, cur_bci(p, r.ip), opcode, sel, true, Tracked(&mut *log));
         },
         113 => {
             let f = r.ip.byte(1, &p.code) as usize;
@@ -1539,47 +1555,47 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
         // Operators: constant opcodes, so that the inlined fast paths fold.
         62 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_eq(m, r, env, cur_bci(p, r.ip), 62);
+            return crate::rops::op_invoke_eq(m, r, env, cur_bci(p, r.ip), 62, Tracked(&mut *log));
         },
         63 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_relational(m, r, env, cur_bci(p, r.ip), 63);
+            return crate::rops::op_invoke_relational(m, r, env, cur_bci(p, r.ip), 63, Tracked(&mut *log));
         },
         64 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_relational(m, r, env, cur_bci(p, r.ip), 64);
+            return crate::rops::op_invoke_relational(m, r, env, cur_bci(p, r.ip), 64, Tracked(&mut *log));
         },
         65 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_relational(m, r, env, cur_bci(p, r.ip), 65);
+            return crate::rops::op_invoke_relational(m, r, env, cur_bci(p, r.ip), 65, Tracked(&mut *log));
         },
         66 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_relational(m, r, env, cur_bci(p, r.ip), 66);
+            return crate::rops::op_invoke_relational(m, r, env, cur_bci(p, r.ip), 66, Tracked(&mut *log));
         },
         67 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 67);
+            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 67, Tracked(&mut *log));
         },
         69 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 69);
+            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 69, Tracked(&mut *log));
         },
         71 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 71);
+            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 71, Tracked(&mut *log));
         },
         73 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 73);
+            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 73, Tracked(&mut *log));
         },
         74 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 74);
+            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 74, Tracked(&mut *log));
         },
         75 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 75);
+            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 75, Tracked(&mut *log));
         },
         5 => {
             let k = r.ip.byte(1, &p.code) as usize;
@@ -1599,7 +1615,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
         55 => {
             let k = r.ip.byte(1, &p.code) as usize;
             proof { assert(sp::step(ap, g) == sp::op_invoke_block(ap, g, k as int)) by { reveal(sp::step); } }
-            return crate::rblocks::op_invoke_block(m, r, env, cur_bci(p, r.ip), opcode, k);
+            return crate::rblocks::op_invoke_block(m, r, env, cur_bci(p, r.ip), opcode, k, Tracked(&mut *log));
         },
         32 => {
             let i = r.ip.byte(1, &p.code) as usize;
@@ -1607,14 +1623,14 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
             return crate::rblocks::op_load_global_lazy(m, r, env, cur_bci(p, r.ip), opcode, i, 2);
         },
         78 => {
-            return crate::rarrays::op_invoke_at(m, r, env, cur_bci(p, r.ip), 78);
+            return crate::rarrays::op_invoke_at(m, r, env, cur_bci(p, r.ip), 78, Tracked(&mut *log));
         },
         79 => {
-            return crate::rarrays::op_invoke_at_put(m, r, env, cur_bci(p, r.ip), 79);
+            return crate::rarrays::op_invoke_at_put(m, r, env, cur_bci(p, r.ip), 79, Tracked(&mut *log));
         },
         80 => {
             let sel = ip_u16(p, r.ip, 1);
-            return crate::rarrays::op_invoke_size(m, r, env, cur_bci(p, r.ip), 80, sel);
+            return crate::rarrays::op_invoke_size(m, r, env, cur_bci(p, r.ip), 80, sel, Tracked(&mut *log));
         },
         42 => {
             let c = r.ip.byte(1, &p.code) as usize;
@@ -1702,7 +1718,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
         },
         #[cfg(not(feature = "split-loop"))]
         86 => {
-            if env.pre.requested() {
+            if env.pre.requested(Tracked(&mut *log)) {
                 env.pre.clear();
                 m.sync(*r, &env.p);
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
@@ -1717,7 +1733,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
         },
         #[cfg(not(feature = "split-loop"))]
         87 => {
-            if env.pre.requested() {
+            if env.pre.requested(Tracked(&mut *log)) {
                 env.pre.clear();
                 m.sync(*r, &env.p);
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
@@ -1732,7 +1748,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
         },
         #[cfg(not(feature = "split-loop"))]
         88 => {
-            if env.pre.requested() {
+            if env.pre.requested(Tracked(&mut *log)) {
                 env.pre.clear();
                 m.sync(*r, &env.p);
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
@@ -1752,7 +1768,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
             proof {
                 assert(sp::step(ap, g) == sp::invoke_virtual(ap, g, sel as int, n + 1, 5)) by { reveal(sp::step); }
             }
-            return crate::rcalls::op_invoke_virtual(m, r, env, cur_bci(p, r.ip), opcode, sel as i64, n + 1, 5);
+            return crate::rcalls::op_invoke_virtual(m, r, env, cur_bci(p, r.ip), opcode, sel as i64, n + 1, 5, Tracked(&mut *log));
         },
         #[cfg(not(feature = "split-loop"))]
         8 => {
@@ -1815,24 +1831,24 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
         },
         68 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 68);
+            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 68, Tracked(&mut *log));
         },
         70 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 70);
+            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 70, Tracked(&mut *log));
         },
         #[cfg(not(feature = "split-loop"))]
         72 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 72);
+            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 72, Tracked(&mut *log));
         },
         76 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 76);
+            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 76, Tracked(&mut *log));
         },
         77 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 77);
+            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 77, Tracked(&mut *log));
         },
         96 => {
             proof { crate::ops::lemma_step_op(p, g); }
@@ -1849,12 +1865,12 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
             proof {
                 assert(sp::step(ap, g) == sp::op_invoke_static_tail(ap, g, d as int)) by { reveal(sp::step); }
             }
-            return crate::rblocks::op_invoke_static_tail(m, r, env, cur_bci(p, r.ip), opcode, d);
+            return crate::rblocks::op_invoke_static_tail(m, r, env, cur_bci(p, r.ip), opcode, d, Tracked(&mut *log));
         },
         #[cfg(not(feature = "split-loop"))]
         57 => {
             proof { assert(sp::step(ap, g) == sp::op_invoke_initializer_tail(ap, g)) by { reveal(sp::step); } }
-            return crate::rblocks::op_invoke_initializer_tail(m, r, env, cur_bci(p, r.ip), opcode);
+            return crate::rblocks::op_invoke_initializer_tail(m, r, env, cur_bci(p, r.ip), opcode, Tracked(&mut *log));
         },
         #[cfg(not(feature = "split-loop"))]
         33 => {
@@ -1896,7 +1912,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
         },
         97 => {
             proof { assert(sp::step(ap, g) == sp::op_try(ap, g)) by { reveal(sp::step); } }
-            let (r2, c2) = crate::rnonlocal::op_try_v(m, *r, env, cur_bci(p, r.ip), opcode);
+            let (r2, c2) = crate::rnonlocal::op_try_v(m, *r, env, cur_bci(p, r.ip), opcode, Tracked(&mut *log));
             crate::regs::set_regs(r, r2);
             return c2;
         },
@@ -1919,7 +1935,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
         #[cfg(feature = "split-loop")]
         1 | 8 | 12 | 21 | 24 | 31 | 33 | 34 | 36 | 37 | 39 | 43 | 45 | 46 | 47 | 49 | 51 | 56 | 57 | 59 | 72 | 86 | 87 | 88 | 90 | 95 | 100 | 105 | 109 => {
             proof { assert(cold_op(opcode)); }
-            let (r2, c2) = step_cold(m, *r, env);
+            let (r2, c2) = step_cold(m, *r, env, Tracked(&mut *log));
             crate::regs::set_regs(r, r2);
             return c2;
         },
@@ -1955,19 +1971,20 @@ pub open spec fn cold_op(op: u8) -> bool {
 /// in the machine).
 #[cfg(feature = "split-loop")]
 #[inline(never)]
-pub fn step_cold(m: &mut Machine, r0: Regs, env: &Env) -> (res: (Regs, Ctl))
+pub fn step_cold(m: &mut Machine, r0: Regs, env: &Env, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (res: (Regs, Ctl))
     requires rinv(&env.p, *old(m), r0), cold_op(env.p.ap@.bytecodes[r0.ip@]),
     ensures rpost(&env.p, *old(m), r0, *final(m), res.0, res.1), !(res.1 is Slow),
+        back_raw(env.p.ap@.bytecodes[r0.ip@ as int]) ==> read_once(old(log).reads(), final(log).reads(), res.1),
 {
     let ghost m0 = *m;
     let mut r = r0;
-    let c = step_c(m, &mut r, env);
+    let c = step_c(m, &mut r, env, Tracked(&mut *log));
     if let Ctl::Slow = c {
         let k = m.slow_k;
         let w = m.slow_w;
         let ghost v = choose|v: Value| slow_pre(&env.p, *m, r, k, w, v);
         let ghost m1 = *m;
-        let (r2, c2) = slow(m, r, env, k, w, Ghost(v));
+        let (r2, c2) = slow(m, r, env, k, w, Ghost(v), Tracked(&mut *log));
         proof {
             assert(m1.with(r).g@ == m0.with(r0).g@);
         }
@@ -1983,10 +2000,12 @@ pub fn step_cold(m: &mut Machine, r0: Regs, env: &Env) -> (res: (Regs, Ctl))
 #[inline(always)]
 #[verifier::spinoff_prover]
 #[verifier::rlimit(200)]
-pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env) -> (c: Ctl)
+pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires rinv(&env.p, *old(m), *old(r)),
         cold_op(env.p.ap@.bytecodes[old(r).ip@]),
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
+        back_raw(env.p.ap@.bytecodes[old(r).ip@ as int]) ==> read_once(old(log).reads(), final(log).reads(), c)
+            && !(c is Slow),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -2033,7 +2052,7 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env) -> (c: Ctl)
             crate::regs::op_store_global(m, r, p, i, 3)
         },
         86 => {
-            if env.pre.requested() {
+            if env.pre.requested(Tracked(&mut *log)) {
                 env.pre.clear();
                 m.sync(*r, &env.p);
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
@@ -2047,7 +2066,7 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env) -> (c: Ctl)
             crate::regs::op_branch(m, r, p, 1, -(d as isize), Ghost((bci - d) as usize), 3)
         },
         87 => {
-            if env.pre.requested() {
+            if env.pre.requested(Tracked(&mut *log)) {
                 env.pre.clear();
                 m.sync(*r, &env.p);
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
@@ -2061,7 +2080,7 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env) -> (c: Ctl)
             crate::regs::op_branch(m, r, p, 2, -(d as isize), Ghost((bci - d) as usize), 3)
         },
         88 => {
-            if env.pre.requested() {
+            if env.pre.requested(Tracked(&mut *log)) {
                 env.pre.clear();
                 m.sync(*r, &env.p);
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
@@ -2080,7 +2099,7 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env) -> (c: Ctl)
             proof {
                 assert(sp::step(ap, g) == sp::invoke_virtual(ap, g, sel as int, n + 1, 5)) by { reveal(sp::step); }
             }
-            return crate::rcalls::op_invoke_virtual(m, r, env, cur_bci(p, r.ip), opcode, sel as i64, n + 1, 5);
+            return crate::rcalls::op_invoke_virtual(m, r, env, cur_bci(p, r.ip), opcode, sel as i64, n + 1, 5, Tracked(&mut *log));
         },
         8 => {
             let f = ip_u16(p, r.ip, 1);
@@ -2134,7 +2153,7 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env) -> (c: Ctl)
         },
         72 => {
             proof { crate::ops::lemma_step_op(p, g); }
-            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 72);
+            return crate::rops::op_invoke_arith(m, r, env, cur_bci(p, r.ip), 72, Tracked(&mut *log));
         },
         39 => {
             let k = r.ip.byte(1, &p.code) as usize;
@@ -2143,7 +2162,7 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env) -> (c: Ctl)
         },
         57 => {
             proof { assert(sp::step(ap, g) == sp::op_invoke_initializer_tail(ap, g)) by { reveal(sp::step); } }
-            return crate::rblocks::op_invoke_initializer_tail(m, r, env, cur_bci(p, r.ip), opcode);
+            return crate::rblocks::op_invoke_initializer_tail(m, r, env, cur_bci(p, r.ip), opcode, Tracked(&mut *log));
         },
         33 => {
             let i = ip_u16(p, r.ip, 1);
@@ -2323,6 +2342,8 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
 {
     let ghost m0 = *m;
     proof { lemma_reaches_refl(env.p.ap@, m.g@); }
+    // The reads of the preemption word during this run (ghost only).
+    let tracked mut log = crate::view::ReadLog::new();
     // The program heap's range (a C++ allocation) does not wrap around
     // (`ro_ok`); checked once per run.
     if env.p.ro_start > usize::MAX - env.p.ro_size {
@@ -2356,7 +2377,7 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
             crate::room::abound_ok(&env.p, ab),
     {
         let ghost before = m.with(r);
-        let ctl = step_r(m, &mut r, env, &mut ab);
+        let ctl = step_r(m, &mut r, env, &mut ab, Tracked(&mut log));
         match ctl {
             Ctl::Next => {
                 proof { lemma_rstep_reaches(&env.p, m0.g@, before, m.with(r), ctl); }
@@ -2366,7 +2387,7 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
                 let k = m.slow_k;
                 let w = m.slow_w;
                 let ghost v = choose|v: Value| slow_pre(&env.p, *m, r, k, w, v);
-                let (r2, c2) = slow(m, r, env, k, w, Ghost(v));
+                let (r2, c2) = slow(m, r, env, k, w, Ghost(v), Tracked(&mut log));
                 r = r2;
                 match c2 {
                     Ctl::Next => {

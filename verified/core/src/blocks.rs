@@ -178,7 +178,7 @@ impl Machine {
 /// dropping extra arguments. Raising CODE_INVOCATION_FAILED (too few
 /// arguments) is not proven yet.
 #[inline(always)]
-pub fn op_invoke_block(m: &mut Machine, env: &Env, bci: usize, opcode: u8, n: usize) -> (r: Ctl)
+pub fn op_invoke_block(m: &mut Machine, env: &Env, bci: usize, opcode: u8, n: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires
         handler_pre(&env.p, *old(m), bci, opcode),
         toit_spec::v2::prim::grows_stack(opcode),
@@ -228,7 +228,7 @@ pub fn op_invoke_block(m: &mut Machine, env: &Env, bci: usize, opcode: u8, n: us
         return m.v_raise_code(env, true, arity, n, t);
     }
     m.drop_vals(p, n - arity);
-    let r = m.push_call(env, t, bci + 2, 0);
+    let r = m.push_call(env, t, bci + 2, 0, Tracked(&mut *log));
     proof { lemma_matches(p, m0, *m, r); }
     r
 }

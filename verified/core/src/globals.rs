@@ -135,7 +135,7 @@ impl Machine {
 
 /// LOAD_GLOBAL_VAR_LAZY(_WIDE) gi (`spec::op_load_global_lazy`).
 #[inline(always)]
-pub fn op_load_global_lazy(m: &mut Machine, env: &Env, bci: usize, opcode: u8, gi: usize, len: usize) -> (r: Ctl)
+pub fn op_load_global_lazy(m: &mut Machine, env: &Env, bci: usize, opcode: u8, gi: usize, len: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires
         handler_pre(&env.p, *old(m), bci, opcode),
         toit_spec::v2::prim::grows_stack(opcode),
@@ -207,7 +207,7 @@ pub fn op_load_global_lazy(m: &mut Machine, env: &Env, bci: usize, opcode: u8, g
         }
     }
     proof { assert(sp::step(ap, g) == sp::call(ap, g2, t as int, bci + len)); }
-    let r = m.push_call(env, t, bci + len, 0);
+    let r = m.push_call(env, t, bci + len, 0, Tracked(&mut *log));
     proof { lemma_matches(p, m0, *m, r); }
     r
 }

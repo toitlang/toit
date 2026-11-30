@@ -57,14 +57,27 @@ pub proof fn lemma_or_ge(w: usize, n: usize)
 /// height and the reserve, no preemption request (the watermark while
 /// preemption is requested).
 #[inline(always)]
-pub fn call_fast(m: &Machine, r: &Regs, env: &Env) -> (b: bool)
+pub fn call_fast(m: &Machine, r: &Regs, env: &Env, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (b: bool)
     requires m_ok(&env.p, *m, *r),
-    ensures b ==> r.sp@ - r.fr@ >= FRAME_WORDS + env.p.max_height + STACK_RESERVE + 1,
+    ensures
+        b ==> r.sp@ - r.fr@ >= FRAME_WORDS + env.p.max_height + STACK_RESERVE + 1,
+        // One read of the word; the fast path only when it found no request.
+        final(log).reads() == old(log).reads().push(final(log).reads().last()),
+        b ==> !final(log).reads().last(),
 {
-    let w = env.pre.word();
+    let w = env.pre.word_read(Tracked(&mut *log));
     let free = r.sp.diff(r.fr);
-    proof { lemma_or_ge(w, m.need); }
+    proof {
+        lemma_or_ge(w, m.need);
+        if w == PREEMPTION_MARKER { lemma_or_max(m.need); }
+    }
     free >= (w | m.need)
+}
+
+proof fn lemma_or_max(n: usize)
+    ensures (usize::MAX | n) == usize::MAX,
+{
+    assert((usize::MAX | n) == usize::MAX) by (bit_vector);
 }
 
 /// `spec::call` (`handler == 0`) or `spec::try_call` (`handler == 1`): a
@@ -140,7 +153,7 @@ pub fn push_call(m: &mut Machine, r: &mut Regs, p: &Program, target: usize, entr
 
 /// INVOKE_STATIC d (`spec::call_static`).
 #[inline(always)]
-pub fn op_invoke_static(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, d: usize) -> (c: Ctl)
+pub fn op_invoke_static(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, d: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         toit_spec::v2::prim::grows_stack(opcode),
@@ -176,7 +189,7 @@ pub fn op_invoke_static(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, op
             return slow0(m, r, env, Slow::Raise(1));
         }
     }
-    if !call_fast(m, r, env) {
+    if !call_fast(m, r, env, Tracked(&mut *log)) {
         proof { assert(sp::step(ap, g) == sp::call(ap, g, t as int, bci + 3)); }
         return slow0(m, r, env, Slow::Call(t, bci + 3));
     }
@@ -188,7 +201,7 @@ pub fn op_invoke_static(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, op
 /// INVOKE_VIRTUAL(_WIDE) (`spec::invoke_virtual`) with `n` arguments,
 /// receiver included.
 #[inline(always)]
-pub fn op_invoke_virtual(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, sel: i64, n: usize, len: usize) -> (c: Ctl)
+pub fn op_invoke_virtual(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, sel: i64, n: usize, len: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         toit_spec::v2::prim::grows_stack(opcode),
@@ -215,7 +228,7 @@ pub fn op_invoke_virtual(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, o
             slow_r(m, r, env, Slow::Lookup(sel), receiver, Ghost(sp::at(g, n - 1)))
         },
         VLookup::Found(t) => {
-            if !call_fast(m, r, env) {
+            if !call_fast(m, r, env, Tracked(&mut *log)) {
                 proof { assert(vo == sp::call(ap, g, t as int, bci + len)); }
                 return slow0(m, r, env, Slow::Call(t, bci + len));
             }

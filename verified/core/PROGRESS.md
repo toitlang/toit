@@ -1,5 +1,21 @@
 # Phase 4a progress (verified core, format 2 on x86-64)
 
+## The preemption reads as verified contracts (branch proofs/cpu-gaps, 2026-11-30)
+
+`view::ReadLog` (tracked, ghost only): the reads of the preemption word
+in order. Private field, empty `new`, `Preemption::word` private; the
+readers `requested(log)` and `word_read(log)` append their read
+(`requested_unlogged`, `requires false`, only for machine.rs outside
+`verus!`). `run_loop` makes the log and passes it as a `Tracked<&mut>`
+parameter down to the read sites (a zero-sized argument: no run-time
+change). Contracts (`step::read_once`): `calls::Machine::push_call`,
+`tail::Machine::replace_finish`, `unwind::op_try` (with room, not stuck),
+`rcalls::call_fast` (one read; fast path only without a request),
+`step::step_r`/`step_c`/`step_cold` at BRANCH_BACK opcodes (`back_raw`).
+Mutants failed (read removed from push_call, a BRANCH_BACK arm, op_try;
+call_fast reading twice; calling `word` does not compile). New epoch
+(view.rs is an input): 108fb4ca -> 701c2544. No new trusted item.
+
 ## UNWIND proved bounded; the task transfer's step (branch proofs/cpu-gaps, 2026-11-30)
 
 New module `cpu_tokens.rs` (proof only, not an epoch input): where the

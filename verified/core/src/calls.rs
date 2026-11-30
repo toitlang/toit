@@ -243,7 +243,8 @@ impl Machine {
     /// slots, returning to `ret`; then the preemption point (as format 1,
     /// at the callee's entry).
     #[inline(never)]
-    pub fn push_call(&mut self, env: &Env, target: usize, ret: usize, handler: usize) -> (r: Ctl)
+    pub fn push_call(&mut self, env: &Env, target: usize, ret: usize, handler: usize,
+        Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
         requires
             old(self).refines(&env.p),
             !(sp::call(env.p.ap@, old(self).g@, target as int, ret as int) is Stuck),
@@ -255,9 +256,10 @@ impl Machine {
             (if handler == 0 { sp::call(env.p.ap@, old(self).g@, target as int, ret as int) }
              else { sp::try_call(env.p.ap@, old(self).g@, target as int, ret as int) }) == Outcome2::Next(final(self).g@),
             final(self).len == old(self).len,
+            read_once(old(log).reads(), final(log).reads(), r),
     {
         self.push_frame(&env.p, target, ret, handler);
-        if env.pre.requested() {
+        if env.pre.requested(Tracked(&mut *log)) {
             env.pre.clear();
             return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
         }
@@ -535,7 +537,7 @@ pub open spec fn handler_pre(p: &Program, m: Machine, bci: usize, opcode: u8) ->
 /// `spec::invoke_virtual(g, sel, n, len)` where it is a source of outcomes
 /// of the state (the step, or a resource throw's fallback).
 #[inline(always)]
-pub fn do_invoke_virtual(m: &mut Machine, env: &Env, bci: usize, opcode: u8, sel: i64, n: usize, len: usize) -> (r: Ctl)
+pub fn do_invoke_virtual(m: &mut Machine, env: &Env, bci: usize, opcode: u8, sel: i64, n: usize, len: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires
         handler_pre(&env.p, *old(m), bci, opcode),
         toit_spec::v2::prim::grows_stack(opcode),
@@ -566,7 +568,7 @@ pub fn do_invoke_virtual(m: &mut Machine, env: &Env, bci: usize, opcode: u8, sel
         },
         VLookup::Found(t) => {
             proof { lemma_source_outcome(p, m0, vo); }
-            let r = m.push_call(env, t, bci + len, 0);
+            let r = m.push_call(env, t, bci + len, 0, Tracked(&mut *log));
             proof { lemma_outcome_matches(p, m0, *m, r, vo); }
             r
         },
@@ -576,7 +578,7 @@ pub fn do_invoke_virtual(m: &mut Machine, env: &Env, bci: usize, opcode: u8, sel
 /// `spec::operator_fallback` where it is a source of outcomes (the step,
 /// or the resource throw of a failed double allocation).
 #[inline(always)]
-pub fn fallback_src(m: &mut Machine, env: &Env, bci: usize, opcode: u8) -> (r: Ctl)
+pub fn fallback_src(m: &mut Machine, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires
         handler_pre(&env.p, *old(m), bci, opcode),
         toit_spec::v2::prim::grows_stack(opcode),
@@ -589,7 +591,7 @@ pub fn fallback_src(m: &mut Machine, env: &Env, bci: usize, opcode: u8) -> (r: C
     proof { assert(env.p.ap@.invoke_offsets.len() == 19); }
     let sel = env.p.invoke_offsets.at((opcode - 62) as usize) as i64;
     let n = if opcode == 79 { 3 } else { 2 };
-    do_invoke_virtual(m, env, bci, opcode, sel, n, 1)
+    do_invoke_virtual(m, env, bci, opcode, sel, n, 1, Tracked(&mut *log))
 }
 
 } // verus!

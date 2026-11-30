@@ -443,7 +443,7 @@ pub fn op_unwind(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u
 /// (`call_fast`: room and no preemption request), pushes the reference to
 /// the block's slot and calls the try block with the handler flag.
 #[inline(always)]
-pub fn op_try(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8) -> (c: Ctl)
+pub fn op_try(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         opcode == 97,
@@ -452,7 +452,7 @@ pub fn op_try(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8) 
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
 {
     let p = &env.p;
-    if !call_fast(m, r, env) {
+    if !call_fast(m, r, env, Tracked(&mut *log)) {
         return slow0(m, r, env, Slow::Op);
     }
     let ghost ap = p.ap@;
@@ -703,7 +703,7 @@ pub fn op_non_local_branch_v(m: &mut Machine, r0: Regs, env: &Env, bci: usize, o
 }
 
 #[inline(never)]
-pub fn op_try_v(m: &mut Machine, r0: Regs, env: &Env, bci: usize, opcode: u8) -> (res: (Regs, Ctl))
+pub fn op_try_v(m: &mut Machine, r0: Regs, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (res: (Regs, Ctl))
     requires
         rhandler_pre(&env.p, *old(m), r0, bci, opcode),
         opcode == 97,
@@ -712,7 +712,7 @@ pub fn op_try_v(m: &mut Machine, r0: Regs, env: &Env, bci: usize, opcode: u8) ->
     ensures rpost(&env.p, *old(m), r0, *final(m), res.0, res.1),
 {
     let mut r = r0;
-    let c = op_try(m, &mut r, env, bci, opcode);
+    let c = op_try(m, &mut r, env, bci, opcode, Tracked(&mut *log));
     (r, c)
 }
 
