@@ -515,9 +515,12 @@ of the heap-growth-relief round) the free heap was 28 KB at the failed
 first initialization, 77.6 KB 27 ms after the hog was stopped and 58.6 KB
 after 135 ms, the worker having grown by about 19 KB; the loop then
 stopped the worker as well (free 85 KB). Without the diagnostics the
-worker was stopped with the hog in 5 of 12 boots (3 of 6 with the
-firmware of 75d0072dc, 2 of 6 with 0bc096254: an old defect, also in
-earlier rounds), although the connect needed only the hog's memory. The
+worker was stopped with the hog in 11 of 24 boots (3 of 6 with the
+firmware of 75d0072dc, 8 of 18 with builds of 0bc096254: an old defect,
+also in earlier rounds), although the connect needed only the hog's
+memory; with the ordinary relief in none of 20 (each time the hog alone;
+WiFi came up in 18, the other two fell in a half hour in which one board
+associated with no firmware). The
 attempt after a stopped sandbox decides instead: the probe tells at once
 whether the driver can come up, and a failed probe keeps nothing.
 
