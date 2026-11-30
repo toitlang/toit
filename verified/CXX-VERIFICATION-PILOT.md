@@ -413,6 +413,16 @@ are in `verified/cxx/feas` and the scripts under `$CXXV_HOME/feas`.
   member) verify in about a minute. Work-around: typed storage for C++
   objects; raw words only for heap objects, which the VM itself addresses
   through words.
+* **T8 (VeriFast 26.10): a fraction VeriFast cannot evaluate can make
+  Redux spin instead of failing** (branch proofs/ro-bytes, 2026-11-30).
+  The heap holds a blob's body at `[body_share(H, o)]` (half for a
+  program-heap one); a write into a new blob before the proof knows
+  `ro_obj(o) == false` (`ro_obj_process`) made model/objects.gen.c (Redux)
+  run for more than 4 minutes instead of reporting the missing full
+  permission; the Z3 renderings fail at once ("No matching heap chunks",
+  "Assignment requires full permission"). Work-around: state the fact
+  before the write. `open [?q]uchars(..)` binds whatever fraction a chunk
+  has.
 * ESBMC's C/C++ library model lacks `strnlen`, `flockfile`,
   `fwrite_unlocked`, `putenv`, global `isfinite`/`signbit`, and its
   `std::function` cannot be copied: the harnesses declare the functions

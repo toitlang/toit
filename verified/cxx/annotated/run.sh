@@ -913,14 +913,9 @@ spawn cpp_violation ro-kept-events-read-state LP64 64 event_read_state primitive
   "ro_kept: an argument that can be a program-heap object is unchanged" \
   $'PRIMITIVE(read_state) {\n' \
   $'PRIMITIVE(read_state) {\n  if (is_byte_array(__args[0]) && !ByteArray::cast(__args[0])->has_external_address()) ByteArray::cast(__args[0])->clear_external_address();\n'
-# timer_arm ABI BITS [JOB DEFINE]: the timer-arm job, or with JOB and DEFINE
-# its variant timer-arm-deadline (-DCXXV_DEADLINE_SNAPSHOT: the deadline's
-# words compared too, the read-only clause; slow tier, model-check-jobs.sh).
-timer_arm() {
-  local abi="$1" bits="$2" job="${3:-timer-arm}" extra=()
-  [ -n "${4:-}" ] && extra=("$4")
-  local inc="$ACXX_WORK/$job-$2"
-  [[ -n "$filter" && "$job/$abi" != *"$filter"* ]] && return 0
+# timer_arm_inputs INC: the timer queue's code for the timer-arm harness.
+timer_arm_inputs() {
+  local inc="$1"
   mkdir -p "$inc" || return 1
   # ESBMC crashes instantiating Resource::as<Timer*> in this callback.
   # Expand only the checked single-cast definition from resource.h.
@@ -930,12 +925,25 @@ timer_arm() {
        active { casts += sub(/r->as<Timer\*>\(\)/, "static_cast<Timer*>(r)"); print }
        active && /^}$/ { active=0 }
        END { if (casts != 1 || arm != 1 || unregister != 1 || active) exit 1 }' "$REPO_ROOT/src/event_sources/timer.cc" > "$inc/timer_queue.inc" || return 1
-  cpp_equivalence "$job" "$abi" "$bits" timer_arm "-I$inc" "${extra[@]}" --unwind 4 --unwindsetname __memcpy_impl:0:9
+}
+timer_arm() {
+  local abi="$1" bits="$2" inc="$ACXX_WORK/timer-arm-$2"
+  [[ -n "$filter" && "timer-arm/$abi" != *"$filter"* ]] && return 0
+  timer_arm_inputs "$inc" || return 1
+  cpp_equivalence timer-arm "$abi" "$bits" timer_arm "-I$inc" --unwind 4 --unwindsetname __memcpy_impl:0:9
 }
 spawn timer_arm LP64 64
 spawn timer_arm ILP32 32
-spawn timer_arm LP64 64 timer-arm-deadline -DCXXV_DEADLINE_SNAPSHOT
-spawn timer_arm ILP32 32 timer-arm-deadline -DCXXV_DEADLINE_SNAPSHOT
+# Its variant with the deadline's words compared too (-DCXXV_DEADLINE_SNAPSHOT,
+# the read-only clause; LP64 in the slow tier, model-check-jobs.sh).
+timer_arm_deadline() {
+  local abi="$1" bits="$2" inc="$ACXX_WORK/timer-arm-deadline-$2"
+  [[ -n "$filter" && "timer-arm-deadline/$abi" != *"$filter"* ]] && return 0
+  timer_arm_inputs "$inc" || return 1
+  cpp_equivalence timer-arm-deadline "$abi" "$bits" timer_arm "-I$inc" -DCXXV_DEADLINE_SNAPSHOT --unwind 4 --unwindsetname __memcpy_impl:0:9
+}
+spawn timer_arm_deadline LP64 64
+spawn timer_arm_deadline ILP32 32
 timer_dispatch() {
   local abi="$1" bits="$2" inc="$ACXX_WORK/timer-dispatch-$2"
   [[ -n "$filter" && "timer-dispatch/$abi" != *"$filter"* ]] && return 0

@@ -2538,7 +2538,7 @@ ESBMC defects met (CXX-VERIFICATION-PILOT.md T6, T7: virtual calls on a
 local EncodeVisitor, pointers in raw word storage) are worked around in
 the harness, each a false alarm or a cost, not a weaker property.
 
-### The read-only clause (branch proofs/prims-read-only)
+### The read-only clause (branches proofs/prims-read-only, proofs/ro-bytes)
 
 The run-level theorem `theorem_process_program_heap` (docs
 sandbox-guarantee.md clause 7) consumes one fact of the primitives'
@@ -2576,16 +2576,92 @@ the Verus clause:
   words (a blob's internal length, external address and tag) and a large
   integer's number. A double's payload is not modelled (its body is
   only its header in `body`); the double primitives only allocate.
-* What it does not cover: **the bytes** of a string or byte array.
-  `byte_array_body` and `string_body` hold their contents as `uchars(..,
-  _)`, outside `H`: a proof holding the full heap can open a blob, write
-  its bytes and close the heap with the same `H`. So VeriFast proves the
-  bytes of read-only objects unchanged only where the contract holds no
-  heap at all or a fraction of it (no write permission). Stating bytes
-  needs them in the model: a sixth `oinfo` field pinned by the blob
-  bodies, and every proof that writes a blob (every string and byte-array
-  constructor, the writers, the decoder) closing the heap with the
-  updated contents; not done here.
+* What `oinfo` does not hold: **the bytes** of a string or byte array
+  (`byte_array_body` and `string_body` hold their contents as `uchars(..,
+  _)`, outside `H`). They are kept by ownership instead (branch
+  proofs/ro-bytes, next section): the heap predicate holds the body of a
+  program-heap string or byte array only at half, so no proof can write
+  them.
+
+#### The bytes: program-heap blob bodies at half (branch proofs/ro-bytes)
+
+`model/objects.render`:
+
+    fixpoint uword ro_lo();  fixpoint uword ro_hi();
+    fixpoint bool ro_obj(void *o) { return ro_lo() <= (uword)o && (uword)o < ro_hi(); }
+    fixpoint real body_share(fixpoint(void *, oinfo) H, void *o) {
+      return ro_obj(o) && blob_tag2(header_tag2(o_hw(H(o)))) ? (real)1/2 : (real)1;
+    }
+    heap_obj(objs, H)(o) = header(o, ..) &*& .. &*& [body_share(H, o)]body(o, ..) &*& ..
+
+and the process predicate ties the range to its program heap,
+`(uword)prog == ro_lo() &*& (uword)prog + n == ro_hi()` (`n` the
+`program_heap_size_` the predicate already equates with
+`image_bytes(prog)`), so `ro_obj(o) == in_program_heap(p, o)` (lemma
+`ro_obj_process`). The open/close lemmas (`heap_open`, `string_open`,
+`byte_array_open`, `blob_take`/`blob_give`, the slice lemmas of
+`prims/read_slice.h` and `blob/borrow_slice.h`) hand the body out at the
+share (`[f * body_share(H, o)]`). A write needs full permission
+(VeriFast: "Assignment requires full permission", a callee's `uchars_`),
+so a proof writes a blob's bytes only where it knows `ro_obj(b) ==
+false`: a new object (the allocator's `in_program_heap(p, r) == false`,
+then `ro_obj_process`: one ghost call at each of the 9 places that fill a
+new blob), or a writer's destination (`mutable_byte_content`'s
+program-heap check, recorded in `mutable_result` as `ro_obj(b) ==
+false`; `byte_array_at_put`'s check). Nothing else changed: the 77
+allocate-only primitives need no step, the 9 writers none beyond
+`mutable_byte_content`. Readers that took a whole chunk take any fraction
+now (`[?q]uchars`; the contracts of strtod and memmove's separate-chunk
+mode take a fraction of the source, as VeriFast's own memcpy does).
+
+What exactly is proved (the soundness argument). Take a C++ primitive
+whose rendered body VeriFast verifies against a contract that holds the
+heap (any fraction), at most one process predicate and no byte chunk of
+its own (contract_check.toit checks this per primitive), called in a state
+where the contract's precondition holds of the real memory with
+`ro_lo`/`ro_hi` interpreted as that process's program-heap range (they are
+uninterpreted, so the proof holds for every interpretation; the process
+predicate fixes it). In that state every program-heap string or byte
+array of `objs` has its body (its length and address words, its hash and
+internal-length half-words, its content inside the object or at its
+external address, a string's trailing NUL) owned fully by the caller, of
+which the heap predicate hands the primitive half; the other half stays
+with the caller as a frame. VeriFast is sound for fractional permissions:
+a verified function preserves every frame on every path it returns on, so
+after the call the caller's half still holds with the contents it held
+before, and these bytes are unchanged, for every result. The contract-only
+callees that receive the heap (the allocators: `Process_allocate_byte_array`,
+`Process_allocate_string__word`, `ObjectHeap_allocate_array`/`instance`/
+`double`/`large_integer`, the decoder's `allocate_external_string`/
+`byte_array`) are trusted to satisfy their contracts in the same sense
+(TRUSTED.md V2, "a new object ... nothing else changed"): they get only
+half of a program-heap blob's body, so they too must not write it (they
+allocate outside the program heap). Still trusted: the seam that the
+C++ `in_program_heap` range is the spec's `ro` (`heap_model_ok`, the
+`heap` bridge), VeriFast itself, and those allocator contracts. A
+proof that held the process predicates of two processes of different
+programs would admit no interpretation (vacuous, not unsound): every
+primitive body holds one.
+
+Mutants (run.sh, `ro-bytes-*`, CONTRACTS.toml `byte_mutants`, one per
+rendering of the `ro-kept-*` mutants, 34, at the same place): the
+primitive writes byte 0 of the process's null object if it is an internal
+byte array, taking its content out of the heap as a writer does
+(`heap_holes_open`, `blob_take`), and must fail with "Assignment requires
+full permission". `ro-bytes-control`: the same write after the program-heap
+check and `ro_obj_process` verifies (so the mutants fail only because the
+object may be in the program heap). `ro-bytes-full-chunk`:
+`byte_array_at_put` without its program-heap check cannot give
+`Bytes::at_put` the full content chunk it requires.
+
+Option A (the bytes in `oinfo`, compared by `ro_kept`) was prototyped on
+the same families: it works, but needs a bytes output on `body`,
+`byte_array_body`, `string_body` and `external_bytes` (every open and
+close of a body in the model), about 60 lines of lemmas, 5-6 ghost lines
+at every blob write and a new ensures for every helper that hands the
+heap back after writing a blob (and its callers); option B needed about
+25 model lines and one ghost call per new-blob write, at the same solver
+cost (/home/flo/work/opentoit-sandbox-artifacts/ro-bytes/README.md).
 
 Lemmas (proved, model/objects.gen.c): `ro_kept_forall`, `ro_kept_trans`
 (composition over a grown heap) and `ro_kept_write` (one object written,
@@ -2633,8 +2709,9 @@ heap, and transfers only byte arrays with an active finalizer, which no
 program-heap object has: the image check refuses the bit, add_finalizer
 leaves program-heap keys alone); timer.init takes no heap argument (a
 program-heap byte array next to its proxy keeps its words). timer.arm's
-deadline (a large integer it only reads) is not compared: the snapshot
-doubled the LP64 job's time beyond the fast tier's 150 s. Mutants
+deadline (a large integer it only reads) is compared by the job
+timer-arm-deadline (`-DCXXV_DEADLINE_SNAPSHOT`: 183 s CPU at LP64, slow tier;
+79 s at ILP32; branch proofs/ro-bytes). Mutants
 (`cpp_violation`, one per family): ro-kept-timer-delete (the first
 argument closed before the type check, an internal byte array included),
 ro-kept-events-read-state (likewise), ro-kept-task-new (the code marked
@@ -2648,20 +2725,31 @@ unchanged or none, about 74 `grows` only, 11 ESBMC without the clause, all
 of them assumed): objects 97 verifast, 11 esbmc, 42 unreachable (the C++
 behind the ports that never fall back), 0 assumed (timer.arm's deadline, a
 large integer it only reads, is the one argument a job leaves out:
-`uncovered`); bytes 14 verifast (no heap or a fraction:
+`uncovered`); bytes, on this branch, 14 verifast (no heap or a fraction:
 task_has_messages, process_current_id, process_system_id, random,
-gc_count, word_size, spawn_method, and since this branch, with
-`prims/read_slice.h`'s slice lemmas taking a fraction, the seven that only
-read blobs: blob_hash_code, hash_simple_json_string, string_length,
+gc_count, word_size, spawn_method, and, with `prims/read_slice.h`'s slice
+lemmas taking a fraction, the seven that only read blobs:
+blob_hash_code, hash_simple_json_string, string_length,
 json_skip_whitespace, byte_array_is_valid_string_content,
-byte_array_is_raw_bytes, string_at), 8 esbmc, 42 unreachable, 86
-assumed. Of the 86, 9 write bytes of an existing
-object at all (byte_array_at_put, byte_array_replace, put_uint_*,
-put_float_*, string_write_to_byte_array, byte_zap, blit), each into a
-destination VeriFast proves outside the program heap (`mutable_result`,
-byte_array_at_put's assertion); the other 77 write bytes only of objects
-they allocate or of native buffers, by inspection. That their writes go
-nowhere else is what remains assumed of the bytes.
+byte_array_is_raw_bytes, string_at), 8 esbmc, 42 unreachable, 86 assumed.
+
+Since branch proofs/ro-bytes the bytes column is: 97 verifast (every
+rendered body: the heap predicate holds program-heap blob bodies at half;
+the checker requires the model to say so, at most one process predicate
+and no byte chunk of the contract's own), 11 esbmc (process_send since
+that branch: its pid and type arguments are three words of a large
+integer, an instance, a string or a byte array, compared; mutant
+ro-bytes-process-send writes byte 0 of a byte-array pid; timer.arm: its
+blob arguments are the proxy, compared; register_monitor_notifier: the
+monitor is never dereferenced), 42 unreachable, 0 assumed (CONTRACTS.toml
+`bytes_assumed`, empty; a primitive without evidence fails the check).
+timer.arm's deadline, a large integer, is compared too since that branch,
+by the job timer-arm-deadline (LP64 in the slow tier), so
+no argument is `uncovered`. The 9 primitives that write bytes of an
+existing object (byte_array_at_put, byte_array_replace, put_uint_*,
+put_float_*, string_write_to_byte_array, byte_zap, blit) are `verifast`
+like the others: they get a whole content chunk only for a destination
+outside the program heap.
 
 ### The message format (branch ipc/prove-assumptions)
 

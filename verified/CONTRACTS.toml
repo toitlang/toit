@@ -1074,10 +1074,11 @@ esbmc = [
   # The bytes: a proxy argument is four words (an internal byte array's
   # first content bytes among them), an access past them a pointer
   # violation. timer.arm's deadline is a large integer (no bytes in this
-  # sense) or, in the job, the proxy byte array itself (compared).
+  # sense; its words compared by timer-arm-deadline, LP64 in the slow tier)
+  # or, in the job, the proxy byte array itself (compared).
   { name = "timer.init", harness = "cxx/harness/timer_init.cc", jobs = ["timer-init"], mutant = "ro-kept-timer-delete", bytes = true },
   { name = "timer.create", harness = "cxx/harness/timer_create.cc", jobs = ["timer-create"], mutant = "ro-kept-timer-delete", bytes = true },
-  { name = "timer.arm", harness = "cxx/harness/timer_arm.cc", jobs = ["timer-arm"], mutant = "ro-kept-timer-delete", bytes = true, uncovered = "the deadline, a large integer it only reads: its snapshot took the LP64 job from 125 to 347 s CPU, beyond the fast tier" },
+  { name = "timer.arm", harness = "cxx/harness/timer_arm.cc", jobs = ["timer-arm", "timer-arm-deadline"], mutant = "ro-kept-timer-delete", bytes = true },
   { name = "timer.delete", harness = "cxx/harness/timer_delete.cc", jobs = ["timer-delete"], mutant = "ro-kept-timer-delete", bytes = true },
   # The events family (mutant ro-kept-events-read-state): as the timers'.
   # The monitor of register_monitor_notifier is an arbitrary reference the
