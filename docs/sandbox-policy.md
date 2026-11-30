@@ -476,9 +476,9 @@ container allocating until refused: 6 and 12 restarts). A failed driver
 initialization also keeps memory (ESP-IDF: `wifi_init: Failed to deinit
 Wi-Fi driver (0x3001)`): with three workers, five failed attempts (the
 first, the retry, one after each stopped sandbox) left about 70 KB with no
-sandbox running, and WiFi failed for good. So the WiFi connect stops
-sandboxes already before its second attempt, until 64 KB are free
-(`with-out-of-memory-retry_ --relieve-until-free`, `WIFI-RELIEF-FREE_`).
+sandbox running, and WiFi failed for good. The WiFi connect then stopped
+sandboxes already before its second attempt, until 64 KB were free
+(`--relieve-until-free`, removed again, see below).
 What a failed initialization keeps is the driver's static RX buffers
 (`CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM`, 1,664 bytes each on a classic
 ESP32): ESP-IDF prints `wifi:Expected to init 10 rx buffer, actual is N`,
@@ -498,12 +498,28 @@ RX buffers and six 4 KB blocks, and the first start three 4 KB blocks
 (`wifi_driver_init_memory_available`, `wifi_driver_start_memory_available`
 in `src/resources/wifi_esp32.cc`); if that fails, the call fails with
 `MALLOC_FAILED` before the driver has allocated anything, and the relief
-above makes room before the next attempt (the sandboxes' heaps don't grow
-into that room: it is below the growth mark). Once initialized, the driver is
+below makes room before the next attempt. Once initialized, the driver is
 never deinitialized: its resident memory (about 19 KB untagged plus 11 KB
 tagged "wifi" with the 6 static RX buffers of the classic ESP32, 25 KB
 untagged with ESP-IDF's default of 10) is held from the first connect on,
 WiFi up or not.
+
+Since a failed attempt keeps nothing, the WiFi connect uses the ordinary
+relief below (one sandbox stopped, then another attempt) instead of
+stopping sandboxes until 64 KB were free. The free-memory target stopped
+sandboxes the connect didn't need: the memory a stopped sandbox frees is
+above the growth mark, so the remaining sandboxes grow into it until the
+system heap is back at the growth mark, and the target receded while it
+was waited for. In a worker + hog soak on a classic ESP32 (diagnostic build
+of the heap-growth-relief round) the free heap was 28 KB at the failed
+first initialization, 77.6 KB 27 ms after the hog was stopped and 58.6 KB
+after 135 ms, the worker having grown by about 19 KB; the loop then
+stopped the worker as well (free 85 KB). Without the diagnostics the
+worker was stopped with the hog in 5 of 12 boots (3 of 6 with the
+firmware of 75d0072dc, 2 of 6 with 0bc096254: an old defect, also in
+earlier rounds), although the connect needed only the hog's memory. The
+attempt after a stopped sandbox decides instead: the probe tells at once
+whether the driver can come up, and a failed probe keeps nothing.
 
 Sandboxed containers lose first: for requests of trusted code and the
 system's own operations (the WiFi connect and establish, the start of a
@@ -526,9 +542,10 @@ pace), stopping by an explicit priority (there is none; the largest goes
 first), and relief for the system process's own Toit allocations (its
 objects, the RPC broker, DNS lookups in the system process), which still
 restart the device. Host test: tests/sandbox/system-oom-relief-test.toit
-(with the container start failing twice, a running sandbox is stopped and
-the trusted start succeeds; before, it failed; with the commit failing in
-all four tries, the same: commit:16). The commit relief came with the
+(with the container start failing twice, one of two running sandboxes is
+stopped, the trusted start succeeds and the other sandbox keeps running;
+before the relief, the start failed; with the commit failing in all four
+tries, the same: commit:16). The commit relief came with the
 floor-fix round: with three workers every install had failed in the
 verifier at commit (7 of 7, `out of memory: not verified`), the opening of
 the writer having relief but not the commit. The WiFi part is compiled

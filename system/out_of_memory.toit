@@ -13,8 +13,6 @@
 // The license can be found in the file `LICENSE` in the top level
 // directory of this repository.
 
-import system
-
 /**
 The system process out of memory while it serves a request.
 
@@ -49,21 +47,18 @@ With $relieve (for requests of trusted code and the system's own
   back is already done before: each failed allocation was tried again
   after a collection of every process.
 
-With $relieve-until-free (and $relieve), the sandboxed containers are
-  stopped already before the second attempt, until the system heap has that
-  many bytes free (for the WiFi connect, whose failed attempts keep memory).
+Whether an eviction freed enough is decided by the next attempt, not by
+  the free memory: the remaining sandboxes may grow into the freed memory
+  above the growth mark, so a free-memory target can move out of reach
+  while the attempt would succeed. (The WiFi connect used to stop sandboxes
+  until 64 KB were free before its second attempt; on a classic ESP32 the
+  free memory was 77 KB 27 ms after the first eviction and 59 KB after
+  100 ms, the remaining worker having grown, so that worker was stopped
+  too; heap-growth-relief round.)
 */
-with-out-of-memory-retry_ --relieve/bool=false --relieve-until-free/int?=null [block] -> any:
+with-out-of-memory-retry_ --relieve/bool=false [block] -> any:
   catch --unwind=(: not is-out-of-memory-error_ it):
     return block.call
-  if relieve and relieve-until-free:
-    // An operation whose failed attempts are costly (the WiFi driver keeps
-    // memory of a failed initialization) stops sandboxes before its second
-    // attempt, until the system heap has $relieve-until-free bytes free.
-    while (system.process-stats relief-stats_)[system.STATS-INDEX-SYSTEM-FREE-MEMORY] < relieve-until-free:
-      relief := out-of-memory-relief_
-      if not relief or not relief.call: break
-      sleep --ms=OUT-OF-MEMORY-RETRY-DELAY-MS_
   sleep --ms=OUT-OF-MEMORY-RETRY-DELAY-MS_
   catch --unwind=(: not is-out-of-memory-error_ it):
     return block.call
@@ -76,9 +71,6 @@ with-out-of-memory-retry_ --relieve/bool=false --relieve-until-free/int?=null [b
       catch --unwind=(: not is-out-of-memory-error_ it):
         return block.call
   throw "OUT_OF_MEMORY"
-
-// Preallocated: the system process is out of memory when it reads it.
-relief-stats_ ::= List system.STATS-INDEX-SYSTEM-FREE-MEMORY + 1
 
 /**
 Stops one sandboxed container to free memory for the system process and

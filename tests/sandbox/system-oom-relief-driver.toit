@@ -4,10 +4,11 @@
 
 // The driver of system-oom-relief-test.toit, run in a child VM whose system
 // process fails allocations of the container start or of the commit
-// (-Xinject_system_oom=spawn:N, commit:N): starts a sandboxed container from
-// its own image (which waits), installs IMAGE as a trusted image and starts
-// it, and prints the outcomes of the install and the start and the exit code
-// of the sandbox (stopped by the driver if it still runs).
+// (-Xinject_system_oom=spawn:N, commit:N): starts two sandboxed containers
+// from its own image (which wait), installs IMAGE as a trusted image and
+// starts it, and prints the outcomes of the install and the start and the
+// exit codes of the sandboxes, in increasing order (each stopped by the
+// driver if it still runs).
 
 import host.file
 import system.containers
@@ -18,7 +19,7 @@ main args:
     // The sandbox: waits to be stopped.
     sleep --ms=30_000
     return
-  sandbox := containers.start containers.current {"role": "wait"} --untrusted
+  sandboxes := List 2: containers.start containers.current {"role": "wait"} --untrusted
   id := null
   exception := catch: id = install args[0]
   if exception: print "install failed: $exception"
@@ -27,10 +28,12 @@ main args:
       container := containers.start id
       print "exit: $container.wait"
     if exception: print "start failed: $exception"
-  // Stops the sandbox unless the system stopped it (stopping a stopped
+  // Stops the sandboxes unless the system stopped them (stopping a stopped
   // container throws).
-  catch: sandbox.stop
-  print "sandbox: $sandbox.wait"
+  codes := sandboxes.map: | sandbox |
+    catch: sandbox.stop
+    sandbox.wait
+  codes.sort.do: print "sandbox: $it"
   print "system alive"
 
 install path/string -> uuid.Uuid:
