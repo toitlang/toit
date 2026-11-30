@@ -42,7 +42,12 @@ clause 7, sections 1.3 and 2.4, roadmap item 4a and section 6: the bytes
 of read-only strings and byte arrays too. Branch proofs/never-oom (2026-11-30)
 updated section 2.4 and roadmap item 6: the retry rule's class (a), the
 primitives that cannot fail for want of memory, proved instead of checked
-by the text of their bodies. Where a number comes from a document
+by the text of their bodies. Branch proofs/resource-bounds (2026-11-30)
+added clauses 8 (CPU: work between repeat points) and 9 (bounded
+mailbox), their statements (1.2), and updated 1.3, 3, roadmap item 14 and
+section 7 (items 12 and 13: an accepted program can loop on LOOP_REPEAT
+without reading the preemption flag; an unchecked counter increment).
+Where a number comes from a document
 rather than from code, the document is named.
 
 Contents:
@@ -126,6 +131,33 @@ size (32 or 64 bits):
    spec's completion (`gc_call_primitive`, as for every clause of the
    contract) and of the allocators that the primitives call (contract
    only, TRUSTED.md V2) that they write no program-heap byte.
+8. **CPU: work between repeat points** (since 2026-11-30, branch
+   proofs/resource-bounds; `theorem_cpu_step`, `theorem_cpu_quiet`).
+   Every step of a run (the run relation `advances` of `run_loop`'s
+   invariant) is a *repeat point* (a frame push: every call; a tail
+   call; a BRANCH_BACK, LOOP_REPEAT, LOOP_ARRAY or UNWIND that keeps the
+   frames; the task primitive `core.task_transfer`), or moves the top
+   frame forward or pops frames; along any stretch of a run without a
+   repeat point at most `frames * (2C + 1)` instructions execute (`C`
+   the length of the bytecodes, `frames` the frame count at the start of
+   the stretch). Which repeat points read the preemption flag is not part
+   of the theorem: calls, tail calls and BRANCH_BACK do (by inspection of
+   the handlers, listed in 1.2); **LOOP_REPEAT and LOOP_ARRAY do not, and
+   an accepted program can loop on them forever without reading it**
+   (a finding of this branch, section 7, item 12; reproduced on the host:
+   the run-time kill never takes effect). The bound on the time from a
+   preemption request to the core's return therefore holds only for
+   programs whose loop steps call (the compiled code's shape), not for
+   every accepted program.
+9. **Messages: bounded mailbox** (since 2026-11-30, branch
+   proofs/resource-bounds; ESBMC jobs `mailbox-quota-*`, both word
+   sizes, by induction over the operations). In every reachable state of
+   a process' mailbox its counters are the charges of the queued
+   messages, the messages from messaging-restricted senders number at
+   most the largest restricted quota any of them carries (count and
+   bytes), and the whole mailbox is within the receiver's quotas times
+   `RECEIVER_FACTOR` (4) plus the error replies' allowance (8 replies),
+   under hypotheses stated in 1.2.
 
 Clause 7 is its own Verus theorem (`theorem_process_program_heap`,
 `verified/core/src/readonly.rs`), under the hypotheses of
@@ -340,6 +372,151 @@ does not constrain the `ro` flag of the objects a primitive creates
 read-only object outside the program heap; the machine allocates none
 (section 5, item 4a).
 
+**`theorem_cpu_step`, `theorem_cpu_quiet`** (`verified/core/src/cpu.rs`,
+branch proofs/resource-bounds, 2026-11-30; clause 8). Definitions:
+`work(p, s)` is the sum over the frames `fi` of `(C + 1) + (C -
+wpos(s, fi))`, where `C = p.bytecodes.len()` and `wpos` is the frame's
+position (`v2::sound::fbci`: the top frame's bci, else the return address
+of the frame above) clamped to `0..=C`; so `0 <= work(s) <= frames *
+(2C + 1)` (`lemma_work_bound`). `forward(s, s2)`: same frames, larger
+bci; `pops(s, s2)`: the frames of `s2` are a strict prefix of those of
+`s`; `repeat_point(p, s, s2)`: a frame pushed (`s2`'s frames are `s`'s
+plus one), or `cur_op(s)` a tail call (INVOKE_STATIC_TAIL,
+INVOKE_LAMBDA_TAIL, INVOKE_INITIALIZER_TAIL) with all frames but the top
+kept, or `cur_op(s)` one of BRANCH_BACK, BRANCH_BACK_IF_TRUE/_FALSE/
+_IF_NOT_NULL, BRANCH_BACK_S, LOOP_REPEAT, LOOP_ARRAY, UNWIND with the
+frames kept, or the step is the PRIMITIVE `core.task_transfer`.
+* `theorem_cpu_step`: if `accepts(p, c, trusted)`, `wf(p, c, s)`,
+  `outcome(p, s, o)` (the step, its completed raises, every completion
+  of a PRIMITIVE, the resource throws) and `continues(o, s2)`, then
+  `repeat_point(p, s, s2) || forward(s, s2) || pops(s, s2)` and
+  `repeat_point(p, s, s2) || work(p, s2) < work(p, s)`.
+* `lemma_advances_quiet`: every step of the run relation `advances` from
+  such a state is `quiet` (collections only, or collections around a
+  transition that is not a repeat point) or has a repeat point between
+  its collections; `lemma_quiet_advances`: a quiet step is an `advances`
+  step. Collections keep `work` (`lemma_gc_work`).
+* `theorem_cpu_quiet`: for a sequence `tr` of states, all `wf`, each step
+  `quiet`, the steps that execute an instruction (`instr_steps`: those
+  that are not collections only) number at most `work(tr[0]) <=
+  tr[0].frames.len() * (2C + 1)`.
+
+No hypothesis beyond the program's acceptance and `wf` (the states of
+every run satisfy it: `inv`); no executable code changed; not an epoch
+input. Non-vacuity: removing UNWIND, LOOP_REPEAT or the task transfer
+from `repeat_point`, or HASH_FIND's forward miss from the instruction
+facts, makes the step theorem fail; `assert(false)` fails.
+
+What it does not say, and the bridge to the core (by inspection of the
+handlers, not proved: the preemption word has no contract,
+`view::Preemption::word` is `external_body` with no `ensures`, so no
+proof can observe a read of it):
+* A frame push reads the preemption word: the machine handlers through
+  `calls::Machine::push_call` (INVOKE_STATIC, INVOKE_VIRTUAL*, the
+  operators' fallbacks, INVOKE_BLOCK, lazy globals; checked right after
+  the push), TRY (`unwind::op_try` after `enter_try_block`), and every
+  register-path push (`rcalls::push_call` at its 7 call sites in
+  `rcalls`, `rblocks`, `rfields`, `rnonlocal`) behind `rcalls::call_fast`,
+  which reads the word and takes the slow path, which checks again, when
+  preemption is requested. Tail calls: `machine::replace_frame` and
+  `tail.rs` (`preempt_point`), `rblocks` behind `call_fast`. BRANCH_BACK
+  opcodes: `step::step_r` (opcodes 85 to 88, 118) and the checked loop.
+* LOOP_REPEAT and LOOP_ARRAY (`rloops.rs`, `machine::c_loop_*`) do not
+  read it. The compiler's loops call the block on every iteration
+  (`src/compiler/byte_gen.cc`: the step branches back to an INVOKE_BLOCK,
+  format note 19, which says so), but the verifier does not require it:
+  a program whose loop body is `POP 2; LOAD_SMI_0; STORE_LOCAL 1`
+  (resetting the counter) before `LOOP_REPEAT` is accepted and never
+  reads the flag; with a large limit and no reset it runs `2^30` (32-bit)
+  or `2^62` iterations. Repro: `/home/flo/work/opentoit-sandbox-artifacts/
+  resource-bounds/loop-repro/` (the `run-time-ms` 20 sandbox test with
+  the patched `victim`: a BRANCH_BACK loop is killed at once with
+  EXIT-CPU-BUDGET, the LOOP_REPEAT loop runs until `timeout` after 30 s
+  at 100% CPU; the kill takes effect only when the core returns).
+* UNWIND reads no flag. It moves its frame backward only when it resumes
+  a non-local branch to its own frame; such a token is made only when a
+  try block's frame is popped (`enter_finally`), and the target height is
+  below the token (`pending_ok`), so between two frame pushes the
+  backward UNWINDs number at most the frames and token pairs at the
+  start. Argued, not proved (it needs the verifier's token discipline
+  over every instruction; estimate in section 5, item 14).
+* `core.task_transfer` (a C++ primitive) reads no flag. A transfer runs
+  a PRIMITIVE, the first instruction of a primitive method, which is
+  entered only by a call (a repeat point that reads the flag) or by a
+  new task's start; argued, not proved.
+* The primitives' own running time is outside the step count (one
+  PRIMITIVE is one step). Bounded today, primitive by primitive, by input
+  size limits (heap objects at most the process heap: the heap quota;
+  message size `max_message_bytes`), the CPU budget accounting of the
+  long primitives (blit, `tests/sandbox/blit-cpu-budget-test.toit`,
+  `blit-unbounded-work-test.toit`), the run-time kill at the next tick
+  after the limit for a primitive that does not return
+  (docs/sandbox-policy.md: "A kill takes effect when the running
+  primitive returns"), and tests (`scheduler-starvation`: the longest
+  primitives on 16 MB objects, 15 ms on the host). None of this is a
+  theorem.
+* The preemption request itself is a hypothesis about the C++ caller:
+  that the scheduler sets the watermark the core reads
+  (`Preemption::from_raw(c.watermark)` in `ffi.rs`), that a store to it
+  becomes visible to the core's relaxed loads, and that the C++ does not
+  clear it while the core runs. Under these hypotheses and for programs
+  whose LOOP steps call, a preemption request is answered within
+  `frames * (2C + 1)` bytecode steps (plus the UNWINDs and the one task
+  transfer argued above), each step at most one primitive call.
+
+**Mailbox jobs** (`verified/cxx/harness/mailbox_quota_step.cc`,
+`mailbox_quota_run.cc`, `mailbox_quota.h`; run.sh jobs
+`mailbox-quota-step`, `mailbox-quota-notice`, `mailbox-quota-run`, each
+LP64 and ILP32; branch proofs/resource-bounds, 2026-11-30; clause 9).
+The invariant of a receiver's mailbox, over the real `src/process.cc`:
+(a) `mailbox_count_`/`mailbox_bytes_` are the number and the summed sizes
+of the queued system messages, `restricted_count_`/`restricted_bytes_`
+those of the messages from messaging-restricted senders, and every queued
+system message has a nonnegative size; (b) `restricted_count_ <= qc` and
+`restricted_bytes_ <= qb`; (c) when the receiver's `max_mailbox_messages`
+`Q` is positive and `Q * 4 + 8` representable, `mailbox_count_ <= Q * 4 +
+8`, and when `max_mailbox_bytes` `B` is positive and `B * 4 + 8 * 48`
+representable, `mailbox_bytes_ <= B * 4 + 8 * RPC_ERROR_REPLY_MAX_SIZE`.
+* Base case (`mailbox-quota-run`): a new process' counters are 0 and its
+  FIFO empty, and after each of three symbolic operations from there the
+  invariant holds, the counters checked against every queued message.
+* Inductive step (`mailbox-quota-step`): from any mailbox satisfying the
+  invariant (a head message and any number of messages after it, summed),
+  each public operation keeps it: `Process::_append_message(SystemMessage*,
+  reply_to)` (with its refusal paths: quotas, the restricted quotas, the
+  sandbox heap floor, the reply grant), `Process::_append_message(Message*)`
+  and `Process::remove_first_message()`, with symbolic sizes, quotas,
+  floor, receiver policy and grants. These are the only code that changes
+  the counters or the FIFO. Hence (a) to (c) hold after every sequence of
+  operations, of any length.
+* The refused reply's error reply (`mailbox-quota-notice`): the same step
+  for a reply to a sandbox (`queue_reply_notice_locked`: an error reply,
+  or the sandbox ended, `lose_reply_locked`, exit 244).
+* Hypotheses: (H1) every restricted message carries quotas `0 <
+  restricted_max_count <= qc` and `0 < restricted_max_bytes <= qb`
+  (process_send sets them from the sender's policy: positive for the
+  untrusted defaults; a launcher's quota 0, "unlimited", voids (b)); (H2,
+  notice job only) `MessageEncoder::encode_rpc_error_reply` returns null
+  or an encoding of at most `RPC_ERROR_REPLY_MAX_SIZE` bytes and
+  `decode_rpc_reply_id` a nonnegative id or failure (their bodies are
+  replaced by these contracts in that job: ESBMC does not run the
+  encoder's delegating constructors; messaging.cc asserts the size in
+  debug builds); (H3, notice job only) the mailbox holds fewer than
+  `INTPTR_MAX` messages and bytes up to `INTPTR_MAX - 48` (memory):
+  without it the job finds that an error reply to a sandbox whose count
+  quota is 0 overflows `mailbox_count_` at `INTPTR_MAX`
+  (`queue_reply_notice_locked` does not check representability; section
+  7, item 13; unreachable in practice). The locking (one mutex around
+  each operation) is the subject of `mailbox-delivery` and
+  `mailbox-removal`, not repeated here.
+* Mutants: a restricted sender admitted one message beyond its quota
+  (`mailbox-quota-restricted-room`) and a removal that does not refund
+  the restricted bytes (`mailbox-quota-refund`), each killed at both
+  word sizes.
+* Scope: the restricted counters are per receiver over all restricted
+  senders together (docs/sandbox-policy.md, "mailbox quota scope"), not
+  per sender; the bound is the largest quota a restricted sender has.
+
 ### 1.3 What "confined" means today
 
 What the theorem gives about what an untrusted program can reach:
@@ -410,8 +587,15 @@ What is enforced by code but **not** part of the theorem:
 * **Resource bounds.** Heap quota, mailbox and message quotas, timers,
   one process per group, 2 s of uninterrupted run time, the sandbox heap
   floor on the ESP32 (docs/sandbox-policy.md). Enforced and tested; not
-  proved. The spec's only bound is `small` (sizes below 2^30), which the
-  core meets by stopping with out of memory.
+  proved, except two pieces since branch proofs/resource-bounds: the
+  mailbox counters and quotas (clause 9: an inductive invariant of the
+  C++ mailbox, model-checked, with its hypotheses), and the work between
+  repeat points (clause 8: a spec-level theorem; the run-time limit is
+  not a theorem, and LOOP_REPEAT/LOOP_ARRAY let an accepted program run
+  without reading the preemption flag, section 7 item 12). The heap
+  quota is not proved (section 5, item 14). The spec's only bound is
+  `small` (sizes below 2^30), which the core meets by stopping with out
+  of memory.
 
 ### 1.4 Attacker model
 
@@ -750,7 +934,9 @@ section at this commit.
 * **Availability.** A run may end in out of memory, stack overflow or
   the run loop's implementation limit; the scheduler may kill a process
   after its run-time limit. The run loop is not proved to terminate
-  (preemption is the C++ scheduler's). Denial of service of the system,
+  (preemption is the C++ scheduler's; clause 8 bounds the instructions
+  between repeat points, not the time to a return, and an accepted
+  program can spin on LOOP_REPEAT without one: section 7, item 12). Denial of service of the system,
   of other containers or of services is mitigated by quotas and the heap
   floor, not proved; known gaps are listed in docs/sandbox-policy.md
   (console flood, mailbox quota scope, native allocations not charged,
@@ -876,7 +1062,7 @@ the effort. Sizes: small (hours to a day), days, weeks.
 | 11 | The collector and allocator in Rust and Verus, delivering `gc_steps` and establishing `heap_model_ok` | removes `gc_equiv_trans`, `stack_copy_equiv`, `gc_owns`, the heap and stack bridges, the GC part of `resumed`, the derivation points after collections | weeks to months | the pilot (`gcbridge`) | redesign; **in progress**: the proved collector crate `verified/gc` (Verus, both widths; `verified/gc/check.sh`) is in the tree behind the opt-in TOIT_SANDBOX_RUST_GC (default off), resting on the assumptions `sandbox_gc_roots` and `sandbox_gc_verdicts` and the derivation point `entry::derive` |
 | 12 | ~~IPC: prove the 7 decoder assumptions and `two_pass_room`, or a message format that a single-pass encoder and a self-bounding decoder handle~~ **Done 2026-11-28** (branch ipc/prove-assumptions): a message format with a header (the encoding's length, the number of blocks) and a table of the out-of-line blocks; the writers check their room, the decoder checks every read against the length and every block against the table, deallocate frees the table; 7 assumptions removed (`gc_owns` stays: GC-class, item 11) | removes 7 of the 11 assumptions | weeks | none | new message format, proof |
 | 13 | The 4 no-verdict LP64 jobs (5 before branch loader/proved retired `image_layout_error`) and the ILP32 slow tier in a regular run | removes "for 32-bit words only" from the host statement | days (restructure fixtures) | none | proof engineering |
-| 14 | Resource bounds as theorems (heap quota, mailbox, run time) | moves quotas from "enforced and tested" to "proved" | weeks | 11 for the heap | proof |
+| 14 | Resource bounds as theorems (heap quota, mailbox, run time). **Partly done 2026-11-30** (branch proofs/resource-bounds): (a) CPU, clause 8: the spec-level theorem `theorem_cpu_step`/`theorem_cpu_quiet` (work between repeat points); open: **14a** close the LOOP hole (section 7, item 12), either a verifier rule "the target of a LOOP_REPEAT/LOOP_ARRAY is an INVOKE_BLOCK" (compiled code already has this shape; a spec and checker change, new epoch, no core change; then the loop step's successor is a call, which reads the flag) or a watermark check on the taken branch of the core's loop steps (a run-loop change: IRAM and the code-generation gates); **14b** the UNWIND amortization as a theorem (token count over the verifier's kinds, about a week); **14c** export the run-level statement: `step_post`/`steps_post` allow a `Next` that does not advance and slow paths that are `reaches`, so a count of `run_loop` iterations needs a ghost step relation in their contracts (ghost only, no code change, about a week), and a contract for the preemption word (a new trusted item: the owner's decision) to state "returns within N steps of a request" rather than "N steps between repeat points". (b) Mailbox, clause 9: the inductive invariant of the C++ mailbox (ESBMC, both widths) under H1 to H3; open: per-sender scope (policy decision), H2 by proving the encoder's error reply (the delegating-constructor work-around of process_send). (c) Heap: not started; the plan is in `opentoit-sandbox-artifacts/resource-bounds/README.md` ("Heap plan"): the wanted theorem is "a sandboxed process' heap (object pages plus external memory charged to it) never exceeds `max_heap_bytes`, and no allocation of any process takes the system below the sandbox floor"; it needs the allocator's contract to state its accounting (`ObjectHeap::reserved_heap_bytes`, `limit_`, `max_heap_size_`) as an invariant over its entry points (allocation, external allocation and free, GC page reservation `PageSource::reserve` counted against the quota, page release), the collector proof's to-space reservation bound (`2 * nf + 1` pages, proved) charged before it writes, and the floor check on every page the C++ allocates for a sandbox; ESBMC-style inductive jobs for the C++ accounting (1 to 2 weeks), the Rust collector's reservation against the quota in Verus (1 week, after item 11 lands as the default), the floor as a VM-wide invariant (1 to 2 weeks: every allocation site, external memory included) | moves quotas from "enforced and tested" to "proved" | weeks | 11 for the heap | proof; 14a a verifier or run-loop change |
 
 ## 6. Decisions for the owner
 
@@ -960,6 +1146,25 @@ Between prose and theorems:
 11. `verified/TRUSTED.toml`'s header says it lists the core and spec
    crates; it also lists 44 vmverify items. `verified/vmverify/README.md`
    ("What is trusted") omits `device.rs` and `lib.rs`. Not changed.
+12. (Branch proofs/resource-bounds, 2026-11-30.)
+   `verified/spec/format/19-builtins-proposal.md` says of LOOP_REPEAT and
+   LOOP_ARRAY "Preemption: every iteration calls the block, and the call
+   checks the watermark". True of the compiled code, not of accepted
+   code: the verifier constrains a loop step's kinds, not that its target
+   calls, and the core's loop steps do not read the watermark. An
+   untrusted program with the loop body `POP 2; LOAD_SMI_0; STORE_LOCAL 1`
+   before LOOP_REPEAT is accepted, never returns to the scheduler, and the
+   run-time limit's kill never takes effect (host repro in
+   `opentoit-sandbox-artifacts/resource-bounds/loop-repro/`). Not fixed
+   here (the fix changes either the verifier or the hottest code, section
+   5, item 14). Not changed.
+13. (Branch proofs/resource-bounds.) `Process::queue_reply_notice_locked`
+   adds an error reply without checking that `mailbox_count_ + 1` and
+   `mailbox_bytes_ + size` are representable; with a count quota of 0
+   (unlimited) at `INTPTR_MAX` queued messages it overflows. Unreachable
+   in practice (memory); found by the ESBMC job `mailbox-quota-notice`,
+   which assumes the mailbox is far from `INTPTR_MAX`. Not changed (the
+   file is being edited on another branch).
 
 Between documents (not changed here; see the reports of this review):
 `verified/cxx/annotated/README.md` has stale counts (constants checks,
