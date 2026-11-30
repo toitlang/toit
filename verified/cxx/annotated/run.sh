@@ -1598,7 +1598,7 @@ spawn cpp_equivalence mailbox-removal ILP32 32 mailbox_removal
 # The mailbox quotas over every sequence of operations (docs/sandbox-
 # guarantee.md, "Messages: bounded mailbox"): the inductive step of the
 # invariant (mailbox_quota.h) for the three public operations, the
-# refused reply's error reply under its two hypotheses (CXXV_REPLY_NOTICE),
+# refused reply's error reply under its hypothesis (CXXV_REPLY_NOTICE),
 # and the first three operations of a new process (the base case).
 spawn cpp_equivalence mailbox-quota-step LP64 64 mailbox_quota_step --unwind 4
 spawn cpp_equivalence mailbox-quota-step ILP32 32 mailbox_quota_step --unwind 4

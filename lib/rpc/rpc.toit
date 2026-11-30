@@ -25,6 +25,15 @@ class Rpc implements SystemMessageHandler_:
     set-system-message-handler_ SYSTEM-RPC-REPLY_ this
 
   invoke pid/int name/int arguments/any --sequential/bool -> any:
+    // A process that can't take its messages for lack of memory (a kept
+    // message, see process-messages_) couldn't take the reply either: it
+    // would wait in the mailbox behind them, in the system's memory. The
+    // pending messages are processed first; while that still runs out of
+    // memory, the call fails with OUT_OF_MEMORY before its request is sent,
+    // so a process that catches the error and calls again doesn't pile up
+    // replies it can't take (for a sandbox, until its replies are refused
+    // and it is ended, docs/sandbox-policy.md).
+    process-messages_
     if arguments is RpcSerializable: arguments = arguments.serialize-for-rpc
     send ::= :
       synchronizer_.send pid: | id pid |

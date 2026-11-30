@@ -175,15 +175,6 @@ int main() {
   CXXV_ASSUME(sum_fits(head_charges, rest));
   Charges before = sum(head_charges, rest);
   CXXV_ASSUME(quota_ok(before, qc, qb) && total_ok(before, count_quota, bytes_quota));
-#ifdef CXXV_REPLY_NOTICE
-  // The second HYPOTHESIS of this job: the mailbox is far from INTPTR_MAX
-  // messages and bytes (every queued message is in memory). Without it an
-  // error reply overflows the counters of a sandbox whose quota is 0
-  // (unlimited) at INTPTR_MAX: queue_reply_notice_locked does not check
-  // that the counters stay representable (a finding; unreachable in
-  // practice, no source change here).
-  CXXV_ASSUME(before.count < INTPTR_MAX && before.bytes <= INTPTR_MAX - MessageEncoder::RPC_ERROR_REPLY_MAX_SIZE);
-#endif
   receiver.mailbox_count_ = before.count;
   receiver.mailbox_bytes_ = before.bytes;
   receiver.restricted_count_ = before.restricted_count;

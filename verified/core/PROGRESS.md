@@ -103,7 +103,8 @@ Proofs: spec 1249, core 1113 -> 1148, core-split 1115 -> 1150 (32-bit:
 
 Mailbox (verified/cxx): ESBMC jobs `mailbox-quota-step` (the inductive
 step over `_append_message` x2 and `remove_first_message`),
-`mailbox-quota-notice` (a refused reply's error reply, hypotheses H2, H3),
+`mailbox-quota-notice` (a refused reply's error reply, hypothesis H2;
+H3 dropped since queue_reply_notice_locked checks the counters),
 `mailbox-quota-run` (base case, three operations; LP64 in the slow tier),
 mutants `mailbox-quota-restricted-room` and `mailbox-quota-refund`.
 
