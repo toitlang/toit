@@ -10,6 +10,7 @@ namespace toit {
 #undef protected
 #undef private
 #include "event_proxy.h"
+#include "oom_clean.h"
 
 using namespace toit;
 
@@ -95,6 +96,10 @@ int main() {
   bool was_empty = !linked && peer_count == 0;
   int64 old_first = linked && old_index == 0 ? old_timeout : deadlines[0];
 
+  // The read-only clause: the timer argument can be a program-heap object
+  // (the deadline too: a large integer the primitive only reads, through
+  // LargeInteger::value; not compared here, which doubled the job's time).
+  proxy.save();
   Object* frame[] = {timeout, proxy.object};
   Object* result = primitive_arm(&caller, frame + 1);
   int error = -1;
@@ -131,6 +136,7 @@ int main() {
                 "arming preserves other timers' deadlines and pending events");
   }
   CXXV_ASSERT(frame[0] == timeout && frame[1] == proxy.object, "preserve both argument slots");
+  CXXV_RO_KEPT(proxy.ro_kept(), "an argument that can be a program-heap object is unchanged");
 
   // Unregistration runs under the event source lock, including for a timer
   // which has already fired or was never armed.

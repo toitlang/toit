@@ -123,6 +123,7 @@ int main() {
   Object* expected = error < 0 ? static_cast<Object*>(proxy) :
       reinterpret_cast<Object*>((static_cast<uword>(error) << Error::ERROR_SHIFT) | Error::ERROR_TAG);
   CXXV_ASSERT(result == expected && frame[0] == input.object, "return the proxy or the specified error and preserve the argument");
+  CXXV_RO_KEPT(!input.may_be_read_only() || input_before.same(), "an argument that can be a program-heap object is unchanged");
   CXXV_ASSERT(proxy_requests == static_cast<unsigned>(typed && input.live) &&
               timer_requests == static_cast<unsigned>(typed && input.live && !heap_failure && admitted),
               "only validated and admitted requests reach their respective allocations");

@@ -30,6 +30,16 @@
 
 #define CXXV_OOM_CLEAN(condition, what) CXXV_ASSERT((condition), "oom_clean: " what)
 
+// The read-only clause of the primitive heap contract (verified/CONTRACTS.toml
+// [prim_readonly], evidence "esbmc"; model/objects.render `ro_kept`): every
+// object of the program heap (read-only) is unchanged after the call, on
+// every path and for every result. A harness places objects the primitive
+// may take for read-only ones among its arguments and compares them, every
+// word and so every byte, with a cxxv::Snapshot taken before the call. The
+// property message starts with "ro_kept: " (contract_check.toit looks for
+// it; the mutants of run.sh name it).
+#define CXXV_RO_KEPT(condition, what) CXXV_ASSERT((condition), "ro_kept: " what)
+
 namespace cxxv {
 
 // The value FAIL(index) returns (Primitive::mark_as_error of the index).

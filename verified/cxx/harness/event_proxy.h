@@ -33,6 +33,27 @@ struct EventProxy {
   bool has_type(word first, word last) const {
     return byte_array && external && first <= tag && tag <= last;
   }
+
+  // Whether the argument can be an object of the program heap (read-only;
+  // the read-only clause, oom_clean.h CXXV_RO_KEPT): any object but an
+  // external byte array tagged other than RawByteTag, which the image check
+  // does not admit (verified/spec/src/v2/image.rs `ba_content`: external
+  // bytes only with RawByteTag), so never a resource proxy.
+  bool may_be_read_only() const { return !(byte_array && external) || tag == RawByteTag; }
+
+  // The words before the call, and whether they are all unchanged.
+  uword saved[4];
+  void save() {
+    saved[0] = words[0];
+    saved[1] = words[1];
+    saved[2] = words[2];
+    saved[3] = words[3];
+  }
+  bool unchanged() const {
+    return saved[0] == words[0] && saved[1] == words[1] && saved[2] == words[2] && saved[3] == words[3];
+  }
+  // The read-only clause for this argument.
+  bool ro_kept() const { return !may_be_read_only() || unchanged(); }
 };
 
 }  // namespace cxxv

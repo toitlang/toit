@@ -632,6 +632,40 @@ fixpoint bool in_program_heap(Process *p, void *o) {
 predicate mutable_result(list<void *> objs, fixpoint(void *, oinfo) H, Process *process, uint8 *a, int l, void *b) =
   mem(b, objs) == true &*& has_tag(H, b, BYTE_ARRAY_TAG) == true &*& blob_ok(H, b, STRINGS_OR_BYTE_ARRAYS) == true &*&
   in_program_heap(process, b) == false &*& blob_in(H, b, a, l) == true;
+
+// The read-only clause of the primitive heap contract (the spec's
+// prim_heap_ok: `h[i].ro ==> h2[i] == h[i]`; `h.len() <= h2.len()` is
+// grows' subset): every object of the heap before the call that lies in
+// the program heap (the read-only objects: Process::on_program_heap, the
+// range the core's heap model calls read-only, TRUSTED.md "Heap model
+// integrity") has the same ghost content after it: header, length, words
+// (fields, elements), auxiliary words and number. Not the bytes of a
+// string or byte array: `oinfo` does not hold them (README "The read-only
+// clause"). Stated for every result. The first two disjuncts imply the
+// third; VeriFast takes them from the facts at hand (an unchanged heap,
+// the allocator's same_obj) without a lemma.
+fixpoint bool ro_same(Process *p, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2, void *o) {
+  return !in_program_heap(p, o) || H2(o) == H(o);
+}
+fixpoint bool ro_kept(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2) {
+  return H2 == H || forall(objs, (same_obj)(H, H2)) || forall(objs, (ro_same)(p, H, H2));
+}
+
+lemma void ro_kept_forall(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2);
+  requires ro_kept(p, objs, H, H2) == true;
+  ensures forall(objs, (ro_same)(p, H, H2)) == true;
+
+// Composition: the objects of the first heap are among the second's.
+lemma void ro_kept_trans(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, list<void *> objs1, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2);
+  requires ro_kept(p, objs, H, H1) == true &*& subset(objs, objs1) == true &*& ro_kept(p, objs1, H1, H2) == true;
+  ensures ro_kept(p, objs, H, H2) == true;
+
+// A write of one object o (H2 differs from H1 at most at o: put_field, a
+// header bit) after a change that kept the clause, where o is new (not one
+// of objs) or outside the program heap: the clause still holds.
+lemma void ro_kept_write(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2, void *o);
+  requires ro_kept(p, objs, H, H1) == true &*& (mem(o, objs) == false || in_program_heap(p, o) == false) &*& H2 == fupdate(H1, o, H2(o));
+  ensures ro_kept(p, objs, H, H2) == true;
 @*/
 
 //@ fixpoint HeapObject *process_null(Process *p);
@@ -1177,6 +1211,68 @@ lemma void pointers_unfocus(void **base, int i, list<void *> ps)
   close [f]pointers(base + i, m + 1, cons(v, drop(i + 1, ps)));
   pointers_join(base);
   update_take_drop(ps, i, v);
+}
+
+lemma void forall_same_ro(Process *p, list<void *> xs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2)
+  requires forall(xs, (same_obj)(H, H2)) == true;
+  ensures forall(xs, (ro_same)(p, H, H2)) == true;
+{
+  switch (xs) { case nil: case cons(x, xs0): forall_same_ro(p, xs0, H, H2); }
+}
+
+lemma void forall_same_refl(list<void *> xs, fixpoint(void *, oinfo) H)
+  requires true;
+  ensures forall(xs, (same_obj)(H, H)) == true;
+{
+  switch (xs) { case nil: case cons(x, xs0): forall_same_refl(xs0, H); }
+}
+
+lemma void ro_kept_forall(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2)
+  requires ro_kept(p, objs, H, H2) == true;
+  ensures forall(objs, (ro_same)(p, H, H2)) == true;
+{
+  if (H2 == H) {
+    forall_same_refl(objs, H);
+    forall_same_ro(p, objs, H, H2);
+  } else if (forall(objs, (same_obj)(H, H2))) {
+    forall_same_ro(p, objs, H, H2);
+  }
+}
+
+lemma void forall_ro_trans(Process *p, list<void *> xs, fixpoint(void *, oinfo) H, list<void *> objs1, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2)
+  requires forall(xs, (ro_same)(p, H, H1)) == true &*& subset(xs, objs1) == true &*& forall(objs1, (ro_same)(p, H1, H2)) == true;
+  ensures forall(xs, (ro_same)(p, H, H2)) == true;
+{
+  switch (xs) {
+    case nil:
+    case cons(x, xs0):
+      forall_mem(x, objs1, (ro_same)(p, H1, H2));
+      forall_ro_trans(p, xs0, H, objs1, H1, H2);
+  }
+}
+
+lemma void ro_kept_trans(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, list<void *> objs1, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2)
+  requires ro_kept(p, objs, H, H1) == true &*& subset(objs, objs1) == true &*& ro_kept(p, objs1, H1, H2) == true;
+  ensures ro_kept(p, objs, H, H2) == true;
+{
+  ro_kept_forall(p, objs, H, H1);
+  ro_kept_forall(p, objs1, H1, H2);
+  forall_ro_trans(p, objs, H, objs1, H1, H2);
+}
+
+lemma void forall_ro_write(Process *p, list<void *> xs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1, void *o, oinfo v)
+  requires forall(xs, (ro_same)(p, H, H1)) == true &*& (mem(o, xs) == false || in_program_heap(p, o) == false);
+  ensures forall(xs, (ro_same)(p, H, fupdate(H1, o, v))) == true;
+{
+  switch (xs) { case nil: case cons(x, xs0): forall_ro_write(p, xs0, H, H1, o, v); }
+}
+
+lemma void ro_kept_write(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2, void *o)
+  requires ro_kept(p, objs, H, H1) == true &*& (mem(o, objs) == false || in_program_heap(p, o) == false) &*& H2 == fupdate(H1, o, H2(o));
+  ensures ro_kept(p, objs, H, H2) == true;
+{
+  ro_kept_forall(p, objs, H, H1);
+  forall_ro_write(p, objs, H, H1, o, H2(o));
 }
 
 @*/
@@ -1935,7 +2031,8 @@ Object* Process::allocate_string_or_error(const char* content, word length)
 /*@ requires [?f]process(self, ?prog, ?ids) &*& heap(?objs, ?H) &*& string_source(?source, objs, H, (uint8 *)content, length) &*&
              0 <= length &*& length <= MAX_BLOB; @*/
 /*@ ensures [f]process(self, prog, ids) &*& heap(?objs2, ?H2) &*& string_source(source, objs, H, (uint8 *)content, length) &*&
-            grows(objs, H, objs2, H2) == true &*& string_copy_result(prog, objs, H, objs2, H2, result, length) == true; @*/
+            grows(objs, H, objs2, H2) == true &*& ro_kept(self, objs, H, H2) == true &*&
+            string_copy_result(prog, objs, H, objs2, H2, result, length) == true; @*/
 {
   String* result = allocate_string(content, length);
   //@ open allocated(objs, H, self, result, ?objs1, ?H1);

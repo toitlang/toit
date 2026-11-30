@@ -116,7 +116,7 @@ Object *primitive_blit(Process *process, Object **__args);
              pointer(__args - 9, ?x9) &*&
              pointer(__args - 10, ?x10) &*&
              good(objs, x0) && good(objs, x1) && good(objs, x2) && good(objs, x3) && good(objs, x4) && good(objs, x5) && good(objs, x6) && good(objs, x7) && good(objs, x8) && good(objs, x9) && good(objs, x10); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?after, ?H2) &*& grows(objs, H, after, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?after, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, after, H2) == true &*&
              pointer(__args - 0, x0) &*&
              pointer(__args - 1, x1) &*&
              pointer(__args - 2, x2) &*&
@@ -414,7 +414,7 @@ Object *primitive_blit(Process *process, Object **__args)
              pointer(__args - 9, ?x9) &*&
              pointer(__args - 10, ?x10) &*&
              good(objs, x0) && good(objs, x1) && good(objs, x2) && good(objs, x3) && good(objs, x4) && good(objs, x5) && good(objs, x6) && good(objs, x7) && good(objs, x8) && good(objs, x9) && good(objs, x10); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?after, ?H2) &*& grows(objs, H, after, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?after, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, after, H2) == true &*&
              pointer(__args - 0, x0) &*&
              pointer(__args - 1, x1) &*&
              pointer(__args - 2, x2) &*&

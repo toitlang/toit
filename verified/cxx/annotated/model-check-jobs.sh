@@ -88,7 +88,9 @@ slow task-all-fields/LP64                        3  1800
 slow task-retry-fields/ILP32                     3  1800
 slow task-retry-fields/LP64                      4  2820
 slow task-transfer/LP64                          3  1980
-slow timer-delete/LP64                           5  1800
+# 2026-11-29 (branch proofs/prims-read-only): out of memory at 5 GB with
+# the read-only snapshots (peak 4.8 GB virtual).
+slow timer-delete/LP64                           8  1800
 slow timer-dispatch/LP64                         9  1800
 # No verdict after the attempts of 2026-11-24 (README, "No verdict"): the
 # slow tier reports them without running them.

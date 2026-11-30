@@ -23,20 +23,20 @@
 #include "read_slice.h"
 // C++: src/primitive_core.cc toit::primitive_string_length
 Object *primitive_string_length(Process *process, Object **__args);
-//@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?a0) &*& good(objs, a0) == true;
-//@ ensures [fp]process(process, prog, ids) &*& heap(objs, H) &*& pointer(__args, a0) &*& (is_smi_w((uword)result) || (uword)result % 4 == 3);
+//@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*& pointer(__args, ?a0) &*& good(objs, a0) == true;
+//@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& pointer(__args, a0) &*& (is_smi_w((uword)result) || (uword)result % 4 == 3);
 
 // C++: src/primitive_core.cc toit::primitive_json_skip_whitespace
 Object *primitive_json_skip_whitespace(Process *process, Object **__args);
-/*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
+/*@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& good(objs, a0) && good(objs, a1); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(objs, H) &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
+/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
             (is_smi_w((uword)result) || (uword)result % 4 == 3); @*/
 
 // C++: src/primitive_core.cc toit::primitive_string_length
 Object *primitive_string_length(Process *process, Object **__args)
-//@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?a0) &*& good(objs, a0) == true;
-//@ ensures [fp]process(process, prog, ids) &*& heap(objs, H) &*& pointer(__args, a0) &*& (is_smi_w((uword)result) || (uword)result % 4 == 3);
+//@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*& pointer(__args, ?a0) &*& good(objs, a0) == true;
+//@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& pointer(__args, a0) &*& (is_smi_w((uword)result) || (uword)result % 4 == 3);
 {
   Blob receiver;
   //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
@@ -53,9 +53,9 @@ Object *primitive_string_length(Process *process, Object **__args)
 
 // C++: src/primitive_core.cc toit::primitive_json_skip_whitespace
 Object *primitive_json_skip_whitespace(Process *process, Object **__args)
-/*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
+/*@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& good(objs, a0) && good(objs, a1); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(objs, H) &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
+/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
             (is_smi_w((uword)result) || (uword)result % 4 == 3); @*/
 {
   uninitialized_t _u_bytes;
@@ -84,7 +84,7 @@ Object *primitive_json_skip_whitespace(Process *process, Object **__args)
   //@ blob_facts(b);
   word i = offset;
   for (; i < Blob_length(&bytes); i++)
-  /*@ invariant heap(objs, H) &*& bytes.address_ |-> a &*& bytes.length_ |-> l &*& offset <= i &*&
+  /*@ invariant [fh]heap(objs, H) &*& bytes.address_ |-> a &*& bytes.length_ |-> l &*& offset <= i &*&
                 smi_range(offset) == true &*& 0 <= l &*& l <= MAX_BLOB &*& (i == offset || i <= l); @*/
   {
     //@ borrow_slice(b, a, l);

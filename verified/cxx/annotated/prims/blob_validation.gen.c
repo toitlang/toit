@@ -56,10 +56,10 @@ lemma void close_utf16_buffer(uint8 *p, int units)
 @*/
 // C++: src/primitive_core.cc toit::primitive_byte_array_is_valid_string_content
 Object *primitive_byte_array_is_valid_string_content(Process *process, Object **__args);
-/*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
+/*@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& pointer(__args - 2, ?a2) &*&
              good(objs, a0) == true &*& good(objs, a1) == true &*& good(objs, a2) == true; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(objs, H) &*&
+/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*&
             pointer(__args, a0) &*& pointer(__args - 1, a1) &*& pointer(__args - 2, a2) &*& (mem(result, objs) || (uword)result % 4 == 3); @*/
 
 // C++: src/utils.h toit::char_cast
@@ -72,7 +72,7 @@ Object *primitive_byte_array_convert_to_string(Process *process, Object **__args
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& pointer(__args - 2, ?a2) &*&
              good(objs, a0) == true &*& good(objs, a1) == true &*& good(objs, a2) == true; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
             pointer(__args, a0) &*& pointer(__args - 1, a1) &*& pointer(__args - 2, a2) &*& ((uword)result % 4 == 3 ?
               objs2 == objs && H2 == H &&
                 ((uword)result == 4 * Program_WRONG_BYTES_TYPE_INDEX + 3 ||
@@ -100,7 +100,7 @@ word fill_utf_16(Blob *input, ByteArray_Bytes *output);
 Object *primitive_string_to_utf_16(Process *process, Object **__args);
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?arg) &*& good(objs, arg) == true; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
             pointer(__args, arg) &*& ((uword)result % 4 == 3 ?
               (uword)result == 4 * Program_WRONG_OBJECT_TYPE_INDEX + 3 ||
               (uword)result == 4 * Program_OUT_OF_BOUNDS_INDEX + 3 ||
@@ -128,7 +128,7 @@ bool fill_string_from_utf_16(Blob *input, String *destination);
 Object *primitive_utf_16_to_string(Process *process, Object **__args);
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?arg) &*& good(objs, arg) == true; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& pointer(__args, arg) &*& heap(?objs2, ?H2) &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& pointer(__args, arg) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
             ((uword)result % 4 == 3 ?
               (uword)result == 4 * Program_WRONG_BYTES_TYPE_INDEX + 3 ||
               (uword)result == 4 * Program_INVALID_ARGUMENT_INDEX + 3 ||
@@ -139,10 +139,10 @@ Object *primitive_utf_16_to_string(Process *process, Object **__args);
 
 // C++: src/primitive_core.cc toit::primitive_byte_array_is_valid_string_content
 Object *primitive_byte_array_is_valid_string_content(Process *process, Object **__args)
-/*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
+/*@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& pointer(__args - 2, ?a2) &*&
              good(objs, a0) == true &*& good(objs, a1) == true &*& good(objs, a2) == true; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(objs, H) &*&
+/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*&
             pointer(__args, a0) &*& pointer(__args - 1, a1) &*& pointer(__args - 2, a2) &*& (mem(result, objs) || (uword)result % 4 == 3); @*/
 {
   uninitialized_t _u_bytes;
@@ -204,7 +204,7 @@ Object *primitive_byte_array_convert_to_string(Process *process, Object **__args
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& pointer(__args - 2, ?a2) &*&
              good(objs, a0) == true &*& good(objs, a1) == true &*& good(objs, a2) == true; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
             pointer(__args, a0) &*& pointer(__args - 1, a1) &*& pointer(__args - 2, a2) &*& ((uword)result % 4 == 3 ?
               objs2 == objs && H2 == H &&
                 ((uword)result == 4 * Program_WRONG_BYTES_TYPE_INDEX + 3 ||
@@ -304,7 +304,7 @@ word fill_utf_16(Blob *input, ByteArray_Bytes *output)
 Object *primitive_string_to_utf_16(Process *process, Object **__args)
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?arg) &*& good(objs, arg) == true; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
             pointer(__args, arg) &*& ((uword)result % 4 == 3 ?
               (uword)result == 4 * Program_WRONG_OBJECT_TYPE_INDEX + 3 ||
               (uword)result == 4 * Program_OUT_OF_BOUNDS_INDEX + 3 ||
@@ -406,7 +406,7 @@ bool fill_string_from_utf_16(Blob *input, String *destination)
 Object *primitive_utf_16_to_string(Process *process, Object **__args)
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?arg) &*& good(objs, arg) == true; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& pointer(__args, arg) &*& heap(?objs2, ?H2) &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& pointer(__args, arg) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
             ((uword)result % 4 == 3 ?
               (uword)result == 4 * Program_WRONG_BYTES_TYPE_INDEX + 3 ||
               (uword)result == 4 * Program_INVALID_ARGUMENT_INDEX + 3 ||

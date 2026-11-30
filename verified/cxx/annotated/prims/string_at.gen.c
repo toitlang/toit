@@ -34,9 +34,9 @@ bool Utils_is_utf_8_prefix(unsigned char c);
 
 // C++: src/primitive_core.cc toit::primitive_string_at
 Object *primitive_string_at(Process *process, Object **__args);
-/*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
+/*@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& good(objs, a0) && good(objs, a1); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(objs, H) &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
+/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
             ((uword)result % 4 == 3 || is_smi_w((uword)result) || result == process_null(process)); @*/
 
 // C++: src/utils.h toit::Utils::is_utf_8_prefix
@@ -49,9 +49,9 @@ bool Utils_is_utf_8_prefix(unsigned char c)
 
 // C++: src/primitive_core.cc toit::primitive_string_at
 Object *primitive_string_at(Process *process, Object **__args)
-/*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
+/*@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& good(objs, a0) && good(objs, a1); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(objs, H) &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
+/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
             ((uword)result % 4 == 3 || is_smi_w((uword)result) || result == process_null(process)); @*/
 {
   Blob receiver;
@@ -83,7 +83,7 @@ Object *primitive_string_at(Process *process, Object **__args)
   //@ open [_]blob_result(objs, H, STRINGS_ONLY, a, l, b);
   //@ borrow_slice(b, a, l);
   //@ uchars_nth_limits(a, index);
-  //@ assert uchars(a, l, ?bs0);
+  //@ assert [?fq]uchars(a, l, ?bs0);
   //@ bitand_pow_nat(nth(index, bs0), N8);
   //@ div_rem_nonneg(nth(index, bs0), 256);
   int c = (int)Blob_address(&receiver)[index] & 0xff;
@@ -104,7 +104,7 @@ Object *primitive_string_at(Process *process, Object **__args)
   //@ truncate_signed_id(p0 & (mask_of(utf8_count(p0)) - 1), N31);
   //@ int n = n_byte_sequence;
   for (word j = 1; j < (word)n_byte_sequence; j++)
-  /*@ invariant heap(objs, H) &*& receiver.address_ |-> a &*& receiver.length_ |-> l &*&
+  /*@ invariant [fh]heap(objs, H) &*& receiver.address_ |-> a &*& receiver.length_ |-> l &*&
                 1 <= j &*& j <= n &*& 0 <= c &*& c < c_bound(n, j); @*/
   {
     //@ int c0 = c;
@@ -112,7 +112,7 @@ Object *primitive_string_at(Process *process, Object **__args)
     //@ assert int_of_nat(N6) == 6 &*& pow_nat(2, N6) == 64;
     c <<= Utils_UTF_8_BITS_PER_BYTE;
     //@ borrow_slice(b, a, l);
-    //@ assert uchars(a, l, ?bs);
+    //@ assert [?fq2]uchars(a, l, ?bs);
     //@ uchars_nth_limits(a, index + j);
     //@ accumulate(c0, nth(index + j, bs), n, j);
     c |= (int)Blob_address(&receiver)[(word)index + j] & Utils_UTF_8_MASK;

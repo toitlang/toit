@@ -636,6 +636,40 @@ fixpoint bool in_program_heap(Process *p, void *o) {
 predicate mutable_result(list<void *> objs, fixpoint(void *, oinfo) H, Process *process, uint8 *a, int l, void *b) =
   mem(b, objs) == true &*& has_tag(H, b, BYTE_ARRAY_TAG) == true &*& blob_ok(H, b, STRINGS_OR_BYTE_ARRAYS) == true &*&
   in_program_heap(process, b) == false &*& blob_in(H, b, a, l) == true;
+
+// The read-only clause of the primitive heap contract (the spec's
+// prim_heap_ok: `h[i].ro ==> h2[i] == h[i]`; `h.len() <= h2.len()` is
+// grows' subset): every object of the heap before the call that lies in
+// the program heap (the read-only objects: Process::on_program_heap, the
+// range the core's heap model calls read-only, TRUSTED.md "Heap model
+// integrity") has the same ghost content after it: header, length, words
+// (fields, elements), auxiliary words and number. Not the bytes of a
+// string or byte array: `oinfo` does not hold them (README "The read-only
+// clause"). Stated for every result. The first two disjuncts imply the
+// third; VeriFast takes them from the facts at hand (an unchanged heap,
+// the allocator's same_obj) without a lemma.
+fixpoint bool ro_same(Process *p, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2, void *o) {
+  return !in_program_heap(p, o) || H2(o) == H(o);
+}
+fixpoint bool ro_kept(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2) {
+  return H2 == H || forall(objs, (same_obj)(H, H2)) || forall(objs, (ro_same)(p, H, H2));
+}
+
+lemma void ro_kept_forall(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2);
+  requires ro_kept(p, objs, H, H2) == true;
+  ensures forall(objs, (ro_same)(p, H, H2)) == true;
+
+// Composition: the objects of the first heap are among the second's.
+lemma void ro_kept_trans(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, list<void *> objs1, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2);
+  requires ro_kept(p, objs, H, H1) == true &*& subset(objs, objs1) == true &*& ro_kept(p, objs1, H1, H2) == true;
+  ensures ro_kept(p, objs, H, H2) == true;
+
+// A write of one object o (H2 differs from H1 at most at o: put_field, a
+// header bit) after a change that kept the clause, where o is new (not one
+// of objs) or outside the program heap: the clause still holds.
+lemma void ro_kept_write(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2, void *o);
+  requires ro_kept(p, objs, H, H1) == true &*& (mem(o, objs) == false || in_program_heap(p, o) == false) &*& H2 == fupdate(H1, o, H2(o));
+  ensures ro_kept(p, objs, H, H2) == true;
 @*/
 
 //@ fixpoint HeapObject *process_null(Process *p);
@@ -1105,7 +1139,8 @@ Object *Process_allocate_string_or_error__charp_word(Process *self, char *conten
 /*@ requires [?f]process(self, ?prog, ?ids) &*& heap(?objs, ?H) &*& string_source(?source, objs, H, (uint8 *)content, length) &*&
              0 <= length &*& length <= MAX_BLOB; @*/
 /*@ ensures [f]process(self, prog, ids) &*& heap(?objs2, ?H2) &*& string_source(source, objs, H, (uint8 *)content, length) &*&
-            grows(objs, H, objs2, H2) == true &*& string_copy_result(prog, objs, H, objs2, H2, result, length) == true; @*/
+            grows(objs, H, objs2, H2) == true &*& ro_kept(self, objs, H, H2) == true &*&
+            string_copy_result(prog, objs, H, objs2, H2, result, length) == true; @*/
 
 // C++: src/objects.h toit::ByteArray::raw_length
 word ByteArray_raw_length(ByteArray *self);

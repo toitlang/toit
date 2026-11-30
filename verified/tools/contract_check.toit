@@ -215,6 +215,7 @@ run root/string:
   failures += check-assumptions root (table.get "assumption" --if-absent=: [])
   failures += check-prim-retry root (table.get "prim_retry" --if-absent=: null)
   failures += check-unreachable root (table.get "unreachable" --if-absent=: null) (table.get "prim_retry" --if-absent=: null)
+  failures += check-prim-readonly root (table.get "prim_readonly" --if-absent=: null) (table.get "prim_retry" --if-absent=: null) (table.get "unreachable" --if-absent=: null)
   exit (failures == 0 ? 0 : 1)
 
 // What a primitive whose call cannot fail for want of memory must not
@@ -585,6 +586,214 @@ check-unreachable root/string table/Map? prim-retry/Map? -> int:
   if failures == 0:
     print "ok    unreachable: $verus.size ports never fall back ($table["theorem"]); the C++ behind the $ported-untrusted.size ports of the untrusted set: $n-proved VeriFast-proved, $n-unreachable unreachable from untrusted code (proved in Verus; of the list, $n-both counted as VeriFast-proved), $(ported-untrusted.size - n-proved - n-unreachable) contract-only"
   return failures
+
+/**
+The VeriFast contracts of the rendered primitive definitions under
+  $root/cxx/annotated: a map from `module.name` (the module from the
+  `// C++: src/FILE toit::primitive_NAME` line before the definition and the
+  [prim_retry] sources) to a list of [path, contract], the contract the
+  annotation lines between the definition and its body, joined.
+*/
+rendered-primitives root/string sources/Map -> Map:
+  module-of := {:}
+  sources.do: | module path | module-of[path] = module
+  result := {:}
+  (files-under "$root/cxx/annotated").do: | path/string |
+    if path.ends-with ".gen.c":
+      lines := (file.read-contents "$root/cxx/annotated/$path").to-string.split "\n"
+      (lines.size - 1).repeat: | i |
+        l := lines[i]
+        if l.starts-with "Object *primitive_" and l.ends-with "(Process *process, Object **__args)" and i > 0:
+          name := l["Object *primitive_".size..l.index-of "("]
+          tag := lines[i - 1]
+          module := null
+          if tag.starts-with "// C++: ":
+            source := (tag["// C++: ".size..].split " ")[0]
+            module = module-of.get source
+          next := lines[i + 1]
+          if module and (next.starts-with "/*@" or next.starts-with "//@"):
+            contract := []
+            j := i + 1
+            while j < lines.size and lines[j] != "{":
+              contract.add lines[j]
+              j++
+            key := "$module.$name"
+            (result.get key --init=: []).add [path, contract.join "\n"]
+  return result
+
+/**
+Checks the [prim_readonly] table: the evidence, per primitive of the
+  untrusted set, for the read-only clause of the primitive heap contract
+  (prim_heap_ok: every read-only object, i.e. every object of the program
+  heap, is unchanged; model/objects.render `ro_kept`). Prints the tally,
+  one line per primitive, and fails when a primitive has none.
+
+Objects (header, length, fields, auxiliary words, number: VeriFast's
+  `oinfo`): "verifast" when every rendered definition of the primitive's
+  body states `ro_kept(` in its contract, hands back the heap unchanged
+  (`heap(objs, H)` and no new heap), or holds no heap at all, and one of
+  the renderings is a `pass` entry of cxx/annotated/run.sh; "esbmc" for an
+  entry of `esbmc` (a model-checker harness of the body that states the
+  clause with CXXV_RO_KEPT, cxx/harness/oom_clean.h, its jobs run at both
+  widths in a tier, and its mutant expects a `ro_kept: ` property);
+  "unreachable" for the C++ behind a port of [unreachable] (the Rust port
+  runs, proved in Verus); "assumed" for an entry of `assumed`, with its
+  reason. A primitive in none of them, or with evidence and also in
+  `esbmc` or `assumed`, fails.
+
+Bytes of strings and byte arrays (not in `oinfo`): "verifast" when every
+  rendered contract holds no heap or only a fraction of it in both its
+  requires and ensures (no write permission to any object); "esbmc" when
+  its esbmc entry has `bytes = true` (the snapshot covers the read-only
+  objects' bytes; `uncovered` names an argument the snapshots leave out,
+  printed in the tally); "unreachable" as above; "assumed" otherwise. An entry
+  of `byte_writers` names a primitive that writes bytes of an existing
+  object (its destination proved outside the program heap, `why`); it
+  must not have bytes evidence "verifast".
+
+Mutants: each entry of `mutants` names a `mutant` of run.sh whose
+  expected error mentions `ro_kept`; every rendering that proves the
+  clause with `ro_kept(` for a primitive of the set is the sidecar of one
+  of them.
+*/
+check-prim-readonly root/string table/Map? prim-retry/Map? unreachable/Map? -> int:
+  if not table or not prim-retry or not unreachable:
+    print "FAIL  no [prim_readonly], [prim_retry] or [unreachable] table"
+    return 1
+  failures := 0
+  problem := : | message |
+    failures++
+    print "FAIL  prim_readonly: $message"
+  repo := fs.dirname root
+  run-sh := (file.read-contents "$root/cxx/annotated/run.sh").to-string
+  run-lines := run-sh.split "\n"
+  mc-jobs := "\n" + (file.read-contents "$root/cxx/annotated/model-check-jobs.sh").to-string
+  allowed := untrusted-set repo prim-retry
+  rendered := rendered-primitives root prim-retry["sources"]
+  unreachable-names := {}
+  unreachable["primitives"].do: unreachable-names.add it
+  is-pass := : | path/string |
+    found := false
+    run-lines.do: | l/string |
+      if not found and (l.contains " pass \"\" $path ") or (l.ends-with " pass \"\" $path"): found = true
+    found
+  esbmc := {:}
+  (table.get "esbmc" --if-absent=: []).do: | e/Map | esbmc[e["name"]] = e
+  assumed := {:}
+  (table.get "assumed" --if-absent=: []).do: | e/Map | assumed[e["name"]] = e
+  writers := {:}
+  (table.get "byte_writers" --if-absent=: []).do: | e/Map | writers[e["name"]] = e
+  [esbmc, assumed, writers].do: | m/Map |
+    m.do --keys: | name | if not allowed.contains name: problem.call "$name is listed but not in the untrusted set"
+  proving-renderings := {}
+  counts := {:}
+  count := : | key | counts[key] = (counts.get key --if-absent=: 0) + 1
+  lines := []
+  allowed.do: | name/string |
+    objects := null
+    bytes := null
+    where := ""
+    defs := rendered.get name --if-absent=: []
+    if not defs.is-empty:
+      states := true
+      read-only := true
+      passes := false
+      defs.do: | def/List |
+        path := def[0]
+        contract := def[1]
+        at := contract.index-of "ensures"
+        ensures := at < 0 ? "" : contract[at..]
+        requires := at < 0 ? contract : contract[..at]
+        no-heap := not contract.contains "heap("
+        unchanged := (ensures.contains "heap(objs, H)") and not (ensures.contains "heap(?")
+        if ensures.contains "ro_kept(": proving-renderings.add path
+        else if not no-heap and not unchanged: states = false
+        fraction := false
+        open := requires.index-of "]heap(?objs, ?H)"
+        if open > 0:
+          bracket := requires.index-of --last "[?" 0 open
+          if bracket >= 0:
+            f := requires[bracket + 2..open]
+            fraction = ensures.contains "[$f]heap(objs, H)"
+        if not no-heap and not fraction: read-only = false
+        if is-pass.call path: passes = true
+        where = path
+      if states and passes:
+        objects = "verifast"
+        bytes = read-only ? "verifast" : null
+      else if not passes:
+        problem.call "$name: its renderings ($((defs.map: it[0]).join ", ")) are not `pass` entries of cxx/annotated/run.sh"
+    if esbmc.contains name:
+      e := esbmc[name]
+      if objects: problem.call "$name has VeriFast evidence and an esbmc entry"
+      objects = "esbmc"
+      if (e.get "bytes" --if-absent=: false) == true: bytes = "esbmc"
+      uncovered := e.get "uncovered" --if-absent=: ""
+      if uncovered != "": where = "(not compared: $uncovered) "
+      path := e.get "harness" --if-absent=: ""
+      where = "$where$path"
+      harness := path == "" or not file.is-file "$root/$path" ? null : (file.read-contents "$root/$path").to-string
+      if not harness:
+        problem.call "$name: no harness `$path`"
+      else if not harness.contains "CXXV_RO_KEPT(":
+        problem.call "$name: $path states no read-only property (CXXV_RO_KEPT)"
+      stem := fs.basename path
+      if stem.ends-with ".cc": stem = stem[..stem.size - 3]
+      jobs := e.get "jobs" --if-absent=: []
+      if jobs.is-empty: problem.call "$name: an esbmc evidence names its jobs"
+      jobs.do: | job |
+        ["LP64", "ILP32"].do: | abi |
+          if not (job-spawned run-sh job abi stem):
+            problem.call "$name: no model-checker job $job/$abi of harness $stem in cxx/annotated/run.sh"
+          if mc-jobs.contains "\nknown_noverdict $job/$abi ":
+            problem.call "$name: $job/$abi is a known no-verdict job"
+      mutant := e.get "mutant" --if-absent=: ""
+      at := mutant == "" ? -1 : run-sh.index-of "cpp_violation $mutant "
+      if at < 0:
+        problem.call "$name: no mutant `$mutant` (cpp_violation) in cxx/annotated/run.sh"
+      else if not (command-at run-sh at).contains "\"ro_kept: ":
+        problem.call "$name: the mutant $mutant does not expect a ro_kept property"
+    if not objects and unreachable-names.contains name:
+      objects = "unreachable"
+      bytes = "unreachable"
+      where = unreachable["list"]
+    if assumed.contains name:
+      if objects: problem.call "$name has evidence ($objects) and an assumed entry"
+      else if (assumed[name].get "why" --if-absent=: "") == "": problem.call "$name: an assumed entry needs its reason (why)"
+      objects = "assumed"
+    if not objects:
+      problem.call "$name has no evidence for the read-only clause (VeriFast, esbmc, unreachable or assumed)"
+      objects = "none"
+    if not bytes: bytes = "assumed"
+    if writers.contains name:
+      if bytes == "verifast": problem.call "$name is a byte writer but its contract has no write permission"
+      if (writers[name].get "why" --if-absent=: "") == "": problem.call "$name: a byte writer needs its argument (why)"
+    count.call "objects $objects"
+    count.call "bytes $bytes"
+    lines.add "      $(pad name 40) objects $(pad objects 12) bytes $(pad bytes 12) $(writers.contains name ? "writes bytes " : "")$where"
+  (table.get "mutants" --if-absent=: []).do: | mutant/string |
+    at := -1
+    run-lines.size.repeat: | i |
+      if at < 0 and run-lines[i].starts-with "mutant $mutant ": at = i
+    if at < 0:
+      problem.call "no mutant $mutant in cxx/annotated/run.sh"
+    else:
+      words := run-lines[at].split " "
+      sidecar := words.size > 2 ? words[2] : ""
+      if not run-lines[at].contains "ro_kept": problem.call "the mutant $mutant does not expect a ro_kept error"
+      covered := sidecar.ends-with ".render" ? "$(sidecar[..sidecar.size - ".render".size]).gen.c" : ""
+      if proving-renderings.contains covered: proving-renderings.remove covered
+  proving-renderings.do: | path |
+    problem.call "$path proves the read-only clause but no mutant of `mutants` checks it"
+  get := : | key | counts.get key --if-absent=: 0
+  if failures == 0:
+    lines.do: print it
+    print "ok    prim_readonly: $allowed.size primitives of the untrusted set; objects: $(get.call "objects verifast") verifast, $(get.call "objects esbmc") esbmc, $(get.call "objects unreachable") unreachable (Rust port), $(get.call "objects assumed") assumed; bytes: $(get.call "bytes verifast") verifast, $(get.call "bytes esbmc") esbmc, $(get.call "bytes unreachable") unreachable, $(get.call "bytes assumed") assumed ($writers.size write bytes of an existing object)"
+  return failures
+
+/** $s padded with spaces to $width characters. */
+pad s/string width/int -> string:
+  return s.size >= width ? s : s + (" " * (width - s.size))
 
 /**
 The lemma prototypes (`lemma ... NAME(...);`, no body) of the VeriFast

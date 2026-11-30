@@ -209,7 +209,7 @@ bool Smi_is_valid32(int64 value);
 Object *primitive_time_info(Process *process, Object **__args);
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& good(objs, a0) == true; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
             pointer(__args, a0) &*& pointer(__args - 1, a1); @*/
 
 // C++: src/primitive_core.cc toit::floor_div
@@ -394,7 +394,7 @@ bool Smi_is_valid32(int64 value)
 Object *primitive_time_info(Process *process, Object **__args)
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& good(objs, a0) == true; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
             pointer(__args, a0) &*& pointer(__args - 1, a1); @*/
 {
   TimeFields fields;
@@ -439,30 +439,39 @@ Object *primitive_time_info(Process *process, Object **__args)
   Array_at_put__word_Smip(result, 0, Smi_from((word)fields.second));
   //@ assert heap(objs1, ?Ha);
   //@ put_step(objs, H, objs1, H1, Ha, result);
+  //@ ro_kept_write(process, objs, H, H1, Ha, result);
   Array_at_put__word_Smip(result, 1, Smi_from((word)fields.minute));
   //@ assert heap(objs1, ?Hb);
   //@ put_step(objs, H, objs1, Ha, Hb, result);
+  //@ ro_kept_write(process, objs, H, Ha, Hb, result);
   Array_at_put__word_Smip(result, 2, Smi_from((word)fields.hour));
   //@ assert heap(objs1, ?Hc);
   //@ put_step(objs, H, objs1, Hb, Hc, result);
+  //@ ro_kept_write(process, objs, H, Hb, Hc, result);
   Array_at_put__word_Smip(result, 3, Smi_from((word)fields.day));
   //@ assert heap(objs1, ?Hd);
   //@ put_step(objs, H, objs1, Hc, Hd, result);
+  //@ ro_kept_write(process, objs, H, Hc, Hd, result);
   Array_at_put__word_Smip(result, 4, Smi_from((word)fields.month));
   //@ assert heap(objs1, ?He);
   //@ put_step(objs, H, objs1, Hd, He, result);
+  //@ ro_kept_write(process, objs, H, Hd, He, result);
   Array_at_put__word_Smip(result, 5, Smi_from((word)fields.year));
   //@ assert heap(objs1, ?Hf);
   //@ put_step(objs, H, objs1, He, Hf, result);
+  //@ ro_kept_write(process, objs, H, He, Hf, result);
   Array_at_put__word_Smip(result, 6, Smi_from((word)fields.weekday));
   //@ assert heap(objs1, ?Hg);
   //@ put_step(objs, H, objs1, Hf, Hg, result);
+  //@ ro_kept_write(process, objs, H, Hf, Hg, result);
   Array_at_put__word_Smip(result, 7, Smi_from((word)fields.yearday));
   //@ assert heap(objs1, ?Hh);
   //@ put_step(objs, H, objs1, Hg, Hh, result);
+  //@ ro_kept_write(process, objs, H, Hg, Hh, result);
   Array_at_put__word_Objectp(result, 8, ((fields.is_dst) ? Process_true_object(process) : Process_false_object(process)));
   //@ assert heap(objs1, ?Hi);
   //@ put_step(objs, H, objs1, Hh, Hi, result);
+  //@ ro_kept_write(process, objs, H, Hh, Hi, result);
   return result;
 }
 

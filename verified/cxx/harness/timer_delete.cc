@@ -5,6 +5,7 @@
 #include "resources/timer.cc"
 #undef private
 #include "event_proxy.h"
+#include "oom_clean.h"
 
 using namespace toit;
 
@@ -45,6 +46,8 @@ int main() {
   caller.null_ = program_null;
   Object* frame[] = {second.object, g.object};
   uword original = t.words[2];
+  g.save();
+  t.save();
   Object* result = primitive_delete(&caller, frame + 1);
 
   int error = -1;
@@ -60,11 +63,13 @@ int main() {
   word expected_count = error < 0 && initial_count > 0 ? initial_count - 1 : initial_count;
   CXXV_ASSERT(caller.timer_count_ == expected_count, "release one quota slot on success without underflow");
   CXXV_ASSERT(frame[0] == second.object && frame[1] == g.object, "preserve both arguments");
+  CXXV_RO_KEPT(g.ro_kept() && t.ro_kept(), "an argument that can be a program-heap object is unchanged");
 
   if (error < 0) {
     Object* retry = primitive_delete(&caller, frame + 1);
     uword closed = (static_cast<uword>(Program::ALREADY_CLOSED_INDEX) << Error::ERROR_SHIFT) | Error::ERROR_TAG;
     CXXV_ASSERT(reinterpret_cast<uword>(retry) == closed && removals == 1 && caller.timer_count_ == expected_count,
                 "repeated deletion reports closure without releasing another quota slot");
+    CXXV_RO_KEPT(g.ro_kept() && t.ro_kept(), "an argument that can be a program-heap object is unchanged by the retry");
   }
 }

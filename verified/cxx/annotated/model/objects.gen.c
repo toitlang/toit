@@ -411,6 +411,68 @@ lemma void pointers_unfocus(void **base, int i, list<void *> ps)
   update_take_drop(ps, i, v);
 }
 
+lemma void forall_same_ro(Process *p, list<void *> xs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2)
+  requires forall(xs, (same_obj)(H, H2)) == true;
+  ensures forall(xs, (ro_same)(p, H, H2)) == true;
+{
+  switch (xs) { case nil: case cons(x, xs0): forall_same_ro(p, xs0, H, H2); }
+}
+
+lemma void forall_same_refl(list<void *> xs, fixpoint(void *, oinfo) H)
+  requires true;
+  ensures forall(xs, (same_obj)(H, H)) == true;
+{
+  switch (xs) { case nil: case cons(x, xs0): forall_same_refl(xs0, H); }
+}
+
+lemma void ro_kept_forall(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2)
+  requires ro_kept(p, objs, H, H2) == true;
+  ensures forall(objs, (ro_same)(p, H, H2)) == true;
+{
+  if (H2 == H) {
+    forall_same_refl(objs, H);
+    forall_same_ro(p, objs, H, H2);
+  } else if (forall(objs, (same_obj)(H, H2))) {
+    forall_same_ro(p, objs, H, H2);
+  }
+}
+
+lemma void forall_ro_trans(Process *p, list<void *> xs, fixpoint(void *, oinfo) H, list<void *> objs1, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2)
+  requires forall(xs, (ro_same)(p, H, H1)) == true &*& subset(xs, objs1) == true &*& forall(objs1, (ro_same)(p, H1, H2)) == true;
+  ensures forall(xs, (ro_same)(p, H, H2)) == true;
+{
+  switch (xs) {
+    case nil:
+    case cons(x, xs0):
+      forall_mem(x, objs1, (ro_same)(p, H1, H2));
+      forall_ro_trans(p, xs0, H, objs1, H1, H2);
+  }
+}
+
+lemma void ro_kept_trans(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, list<void *> objs1, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2)
+  requires ro_kept(p, objs, H, H1) == true &*& subset(objs, objs1) == true &*& ro_kept(p, objs1, H1, H2) == true;
+  ensures ro_kept(p, objs, H, H2) == true;
+{
+  ro_kept_forall(p, objs, H, H1);
+  ro_kept_forall(p, objs1, H1, H2);
+  forall_ro_trans(p, objs, H, objs1, H1, H2);
+}
+
+lemma void forall_ro_write(Process *p, list<void *> xs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1, void *o, oinfo v)
+  requires forall(xs, (ro_same)(p, H, H1)) == true &*& (mem(o, xs) == false || in_program_heap(p, o) == false);
+  ensures forall(xs, (ro_same)(p, H, fupdate(H1, o, v))) == true;
+{
+  switch (xs) { case nil: case cons(x, xs0): forall_ro_write(p, xs0, H, H1, o, v); }
+}
+
+lemma void ro_kept_write(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2, void *o)
+  requires ro_kept(p, objs, H, H1) == true &*& (mem(o, objs) == false || in_program_heap(p, o) == false) &*& H2 == fupdate(H1, o, H2(o));
+  ensures ro_kept(p, objs, H, H2) == true;
+{
+  ro_kept_forall(p, objs, H, H1);
+  forall_ro_write(p, objs, H, H1, o, H2(o));
+}
+
 @*/
 // C++: src/objects.h toit::is_smi
 bool is_smi(Object *o)
@@ -1162,7 +1224,8 @@ Object *Process_allocate_string_or_error__charp_word(Process *self, char *conten
 /*@ requires [?f]process(self, ?prog, ?ids) &*& heap(?objs, ?H) &*& string_source(?source, objs, H, (uint8 *)content, length) &*&
              0 <= length &*& length <= MAX_BLOB; @*/
 /*@ ensures [f]process(self, prog, ids) &*& heap(?objs2, ?H2) &*& string_source(source, objs, H, (uint8 *)content, length) &*&
-            grows(objs, H, objs2, H2) == true &*& string_copy_result(prog, objs, H, objs2, H2, result, length) == true; @*/
+            grows(objs, H, objs2, H2) == true &*& ro_kept(self, objs, H, H2) == true &*&
+            string_copy_result(prog, objs, H, objs2, H2, result, length) == true; @*/
 {
   String *result = Process_allocate_string__charp_word(self, content, length);
   //@ open allocated(objs, H, self, result, ?objs1, ?H1);
