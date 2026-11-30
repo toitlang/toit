@@ -51,6 +51,15 @@ slow heap-quota-grow/LP64                        4  3600
 slow heap-quota-external/ILP32                   4  3600
 slow heap-quota-external/LP64                    4  3600
 slow heap-quota-receive-admitted/LP64            4  1800
+slow heap-quota-run/ILP32                        4  3600
+slow heap-quota-run/LP64                         4  3600
+# The base case's harness (its constructor, then two operations) under
+# a property that fails: the slack's witness and the base-case mutant
+# (284 s ILP32 before their violation).
+slow heap-quota-slack/ILP32                      4  3600
+slow heap-quota-slack/LP64                       4  3600
+slow heap-quota-run-pending/ILP32                4  3600
+slow heap-quota-run-pending/LP64                 4  3600
 # 2026-11-30: 379 s before its violation (ILP32: 24 s, fast).
 slow heap-quota-external-past-limit/LP64         4  1800
 # 2026-11-29: 350 s CPU in run.sh (peak 4.6 GB virtual); ILP32 44 s, fast.

@@ -1731,10 +1731,14 @@ for abi in LP64:64 ILP32:32; do
   spawn heap_quota equivalence heap-quota-refund "$a" "$b" heap_quota_step "${HEAP_REFUND[@]}"
   spawn heap_quota equivalence heap-quota-limit "$a" "$b" heap_quota_step "${HEAP_LIMIT[@]}"
   spawn heap_quota equivalence heap-quota-receive-admitted "$a" "$b" heap_quota_step "${HEAP_RECEIVE[@]}"
+  spawn heap_quota equivalence heap-quota-run "$a" "$b" heap_quota_run --unwind 4
   # The finding: a message's blocks adopted without an admission check
   # exceed the quota (tests: opentoit-sandbox-artifacts/heap-accounting).
   spawn heap_quota finding heap-quota-receive "$a" "$b" heap_quota_step "the heap stays within its quota" \
     -DCXXV_HEAP_OPS=16 --unwind 9
+  # The slack is needed: with the bound M itself a new heap exceeds it.
+  spawn heap_quota finding heap-quota-slack "$a" "$b" heap_quota_run "the heap stays within its quota" \
+    -DCXXV_NO_SLACK --unwind 4
   # Mutants: one allocation admitted a page past the limit; a refund that
   # forgets the external counter; a pending limit not capped by the quota;
   # a new process without the quota's pending limit; the floor skipped at
@@ -1755,6 +1759,9 @@ for abi in LP64:64 ILP32:32; do
     "the limits stay within the quota" \
     "if (next > max_heap_size_) next = max_heap_size_;" "" \
     "${HEAP_LIMIT[@]}"
+  spawn heap_quota_mutant heap-quota-run-pending "$a" "$b" heap_quota_run process.cc \
+    "the first pending limit is the quota or four pages" \
+    "    object_heap_.update_pending_limit();" "" --unwind 4
 done
 encoder_handoff() {
   local label="$1" harness="$2" abi="$3" bits="$4" name="$1/$3"
