@@ -667,7 +667,7 @@ limits live in the Toit libraries and apply to sandboxed clients only:
 
 | Limit | Value | Enforced in |
 |---|---|---|
-| unprocessed RPC requests of one sandboxed process in a provider's broker | 8 (half the processing tasks) | `RpcBroker` (`lib/rpc/broker.toit`) |
+| unprocessed RPC requests of one sandboxed process in a provider's broker | 8 (half the processing tasks); the same for a process that is gone, whose requests may still be in the mailbox (it has no policy any more; before, they counted as a trusted client's: tests/rpc-gone-client-limit-test.toit) | `RpcBroker` (`lib/rpc/broker.toit`) |
 | open clients of one sandboxed process at one provider process | 32 | `ServiceManager_.open` (`lib/system/services.toit`) |
 | services registered by one sandboxed process (only with the grant, see above) | 16 | `SystemServiceManager.listen` (`system/services.toit`) |
 | pending discoveries (`discover --wait`) of one sandboxed process | 16 | `SystemServiceManager.discover` |

@@ -144,7 +144,10 @@ class RpcBroker implements SystemMessageHandler_ SystemMessageOutOfMemoryHandler
     if exception:
       may-query-policy_ = false
       return false
-    return kind == POLICY-UNTRUSTED_
+    // A process that is gone has no policy (-1). It may have been a
+    // sandbox: its requests that are still in the mailbox count as a
+    // sandbox's.
+    return kind == POLICY-UNTRUSTED_ or kind < 0
 
   static process-policy_ pid/int -> int:
     #primitive.core.process-policy
