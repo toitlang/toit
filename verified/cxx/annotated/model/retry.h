@@ -180,12 +180,11 @@ lemma void not_oom_no_retry(Program *prog, Object *raw)
   uword x = (uword)raw;
   if (x % 4 == 3) {
     div_rem(x, 4);
-    if (is_smi_w(x)) {
-      div_rem(x, 2);
-      // 2 * (x / 2) == 4 * (x / 4) + 3: no integer solution.
-      if (x / 2 <= 2 * (x / 4) + 1) {} else {}
-      assert false;
-    }
+    div_rem(x, 2);
+    // So x is no smi: 2 * (x / 2) == 4 * (x / 4) + 3 has no integer
+    // solution (the case split for Redux; its branches are empty, so that
+    // the one Z3 finds unreachable is no dead code).
+    if (x / 2 <= 2 * (x / 4) + 1) {} else {}
     int index = x / 4;
     error_root_facts(prog, index, Program_ALLOCATION_FAILED_INDEX);
     error_root_facts(prog, index, Program_MALLOC_FAILED_INDEX);

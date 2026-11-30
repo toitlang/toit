@@ -1443,7 +1443,7 @@ spawn cpp_violation not-oom-timer-delete ILP32 32 timer_delete resources/timer.c
 # fails.
 spawn cpp_violation timer-init-oom-gives-back LP64 64 timer_init resources/timer.cc \
   "oom_clean: the caller process and the timer source are unchanged" \
-  "  //@ error_word(Program_MALLOC_FAILED_INDEX);\n  if (!resource_group) FAIL(MALLOC_FAILED);" $'  if (!resource_group) {\n    process->remove_timer();\n    FAIL(MALLOC_FAILED);\n  }'
+  "  if (!resource_group) FAIL(MALLOC_FAILED);" $'  if (!resource_group) {\n    process->remove_timer();\n    FAIL(MALLOC_FAILED);\n  }'
 spawn cpp_violation timer-create-oom-keeps-slot LP64 64 timer_create resources/timer.cc \
   "oom_clean: the caller process is unchanged" \
   $'    process->remove_timer();\n    FAIL(MALLOC_FAILED);' "    FAIL(MALLOC_FAILED);"
@@ -1725,7 +1725,7 @@ process_send_oom_mutant() {
   rm -rf "$inc"
   MUTANT_PREPARE="process_send_model {SRC} $inc" cpp_violation process-send-oom-publishes "$1" "$2" process_send primitive_core.cc \
     "oom_clean: no message published or delivered, no byte array neutered" \
-    "  //@ error_word(Program_MALLOC_FAILED_INDEX);\n  if (message == null) FAIL(MALLOC_FAILED);" "  if (message == null) { encoder.take_buffer(); FAIL(MALLOC_FAILED); }" "-I$inc" --unwindsetname "$PROCESS_SEND_UNWIND"
+    "  if (message == null) FAIL(MALLOC_FAILED);" "  if (message == null) { encoder.take_buffer(); FAIL(MALLOC_FAILED); }" "-I$inc" --unwindsetname "$PROCESS_SEND_UNWIND"
 }
 spawn process_send_oom_mutant LP64 64
 # The read-only clause's mutant (CONTRACTS.toml [prim_readonly]): the pid
@@ -1982,7 +1982,7 @@ spawn cpp_equivalence task-new ILP32 32 task_new -DRAW
 # out-of-memory return of its allocation.
 spawn cpp_violation task-new-oom-installs LP64 64 task_new primitive_core.cc \
   "oom_clean: the caller process is unchanged" \
-  "  //@ error_word(Program_ALLOCATION_FAILED_INDEX);\n  if (task == null) FAIL(ALLOCATION_FAILED);" \
+  "  if (task == null) FAIL(ALLOCATION_FAILED);" \
   "  if (task == null) { process->object_heap()->set_task(task); FAIL(ALLOCATION_FAILED); }" -DRAW
 # The read-only clause's mutant (CONTRACTS.toml [prim_readonly], the task
 # family: task_new, task_transfer): the code argument marked with a
@@ -1990,7 +1990,7 @@ spawn cpp_violation task-new-oom-installs LP64 64 task_new primitive_core.cc \
 # would be written).
 spawn cpp_violation ro-kept-task-new LP64 64 task_new primitive_core.cc \
   "ro_kept: the code argument is unchanged" \
-  "  //@ error_word(Program_ALLOCATION_FAILED_INDEX);\n  if (task == null) FAIL(ALLOCATION_FAILED);" \
+  "  if (task == null) FAIL(ALLOCATION_FAILED);" \
   $'  if (task == null) FAIL(ALLOCATION_FAILED);\n  code->set_has_active_finalizer();' -DRAW
 # The retry rule's class (a), the task family (task_transfer): the dead-task
 # check failing with CROSS_PROCESS_GC.
@@ -3296,7 +3296,7 @@ mutant byte-zap-past-end prims/byte_zap.render src/primitive_bitmap.cc "uchars|N
 mutant byte-zap-oom-after-copy prims/byte_zap.render src/primitive_bitmap.cc "Cannot prove.*oom" "-allow_dead_code -prover z3v4.5" \
   "ARGS(MutableBlob, bytes, int, value);" "ARGS(MutableBlob, bytes, int, value);\n  if (value == 1) FAIL(MALLOC_FAILED);"
 mutant blit-oom-after-copy prims/blit.render src/primitive_bitmap.cc "Cannot prove.*oom" "-allow_dead_code -prover redux" \
-  "if (!fits) FAIL(OUT_OF_RANGE);" "//@ error_word(Program_MALLOC_FAILED_INDEX);\nif (!fits) FAIL(MALLOC_FAILED);"
+  "if (!fits) FAIL(OUT_OF_RANGE);" "if (!fits) FAIL(MALLOC_FAILED);"
 
 # time_info and its calendar (red-team round 4). `-allow_dead_code`: the
 # time_t round trip check of os_localtime is dead on LP64; UNREACHABLE.
