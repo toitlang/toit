@@ -617,6 +617,31 @@ fixpoint bool oom_clean(list<void *> objs, fixpoint(void *, oinfo) H, list<void 
   return (uword)result % 4 != 3 || mem(result, objs2) || (objs2 == objs && H2 == H) || forall(objs, (same_obj)(H, H2));
 }
 
+// The retry obligation's class (a) (CONTRACTS.toml [prim_retry] `a`): a
+// result that is no out-of-memory error, so no collection and retry follow
+// the call. Either no error at all (a smi, a heap reference, any word that
+// is not marked: `% 4 != 3`) or an immediate error (FAIL: `4 * index + 3`)
+// naming an error root other than the three the retry protocol answers
+// with a collection and another call (v2_primitive_failed:
+// ALLOCATION_FAILED, MALLOC_FAILED, CROSS_PROCESS_GC). Stated without the
+// program; retry.h's lemma not_oom_no_retry proves `oom_error(prog,
+// result) == false` from it and the loader's distinct error roots
+// (error_roots_ok, which the process predicate states).
+fixpoint bool not_oom(void *result) {
+  return is_smi_w((uword)result) || is_heap_w((uword)result) || (uword)result % 4 != 3 ||
+         (Program_FIRST_ERROR_INDEX <= (uword)result / 4 && (uword)result / 4 < Program_ROOT_COUNT &&
+          (uword)result / 4 != Program_ALLOCATION_FAILED_INDEX && (uword)result / 4 != Program_MALLOC_FAILED_INDEX &&
+          (uword)result / 4 != Program_CROSS_PROCESS_GC_INDEX);
+}
+// The same for a primitive whose result can be an object of the heap after
+// the call, objs (the null object, a boolean): such a result is no marked
+// word (heap references are tagged 01, `addr_ok`); retry.h's lemma
+// not_oom_in_no_retry proves `oom_error(prog, result) == false` from it,
+// the heap and the loader's distinct error roots.
+fixpoint bool not_oom_in(list<void *> objs, void *result) {
+  return mem(result, objs) || not_oom(result);
+}
+
 // A blob range stays a blob range when the heap grows (the blob keeps its
 // class, length and external address).
 lemma void blob_result_grows(list<void *> objs, fixpoint(void *, oinfo) H, list<void *> objs2, fixpoint(void *, oinfo) H2, int kind, uint8 *a, int l, void *b);

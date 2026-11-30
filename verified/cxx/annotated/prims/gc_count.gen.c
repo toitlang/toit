@@ -38,7 +38,7 @@ int Process_gc_count(Process *self, GcType type);
 // C++: src/primitive_core.cc toit::primitive_gc_count
 Object *primitive_gc_count(Process *process, Object **__args);
 //@ requires [?f]gc_counts(&process->object_heap_, ?all, ?full, ?compact);
-//@ ensures [f]gc_counts(&process->object_heap_, all, full, compact) &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) == all;
+//@ ensures [f]gc_counts(&process->object_heap_, all, full, compact) &*& not_oom(result) == true &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) == all;
 
 // C++: src/heap.cc toit::ObjectHeap::next_gc_count
 int ObjectHeap_next_gc_count(int count)
@@ -97,7 +97,7 @@ int Process_gc_count(Process *self, GcType type)
 // C++: src/primitive_core.cc toit::primitive_gc_count
 Object *primitive_gc_count(Process *process, Object **__args)
 //@ requires [?f]gc_counts(&process->object_heap_, ?all, ?full, ?compact);
-//@ ensures [f]gc_counts(&process->object_heap_, all, full, compact) &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) == all;
+//@ ensures [f]gc_counts(&process->object_heap_, all, full, compact) &*& not_oom(result) == true &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) == all;
 {
   return Smi_from((word)Process_gc_count(process, NEW_SPACE_GC));
 }

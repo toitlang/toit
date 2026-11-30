@@ -58,7 +58,7 @@ void ObjectHeap::record_gc(GcType type)
 @render src/primitive_core.cc toit::primitive_gc_count
 PRIMITIVE(gc_count)
 //@ requires [?f]gc_counts(&process->object_heap_, ?all, ?full, ?compact);
-//@ ensures [f]gc_counts(&process->object_heap_, all, full, compact) &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) == all;
+//@ ensures [f]gc_counts(&process->object_heap_, all, full, compact) &*& not_oom(result) == true &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) == all;
 {
   return Smi::from(process->gc_count(NEW_SPACE_GC));
 }

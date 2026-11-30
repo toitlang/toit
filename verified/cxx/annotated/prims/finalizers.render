@@ -377,6 +377,7 @@ PRIMITIVE(remove_finalizer)
              good(objs, key) == true &*& registered_callbacks(process_heap_address(process), ?entries); @*/
 /*@ ensures [f]process(process, prog, ids) &*& pointer(__args, key) &*&
             heap(objs, removes(process, H, key) ? change_flag(H, key, -32) : H) &*&
+            not_oom_in(objs, result) == true &*&
             ro_kept(process, objs, H, removes(process, H, key) ? change_flag(H, key, -32) : H) == true &*&
             registered_callbacks(process_heap_address(process), removes(process, H, key) ? without_key(entries, key) : entries) &*&
             (is_heap_w((uword)key) ? result == process_boolean(process, removes(process, H, key)) :

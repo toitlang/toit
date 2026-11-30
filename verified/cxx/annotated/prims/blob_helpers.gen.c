@@ -24,19 +24,19 @@
 // C++: src/primitive_core.cc toit::primitive_string_length
 Object *primitive_string_length(Process *process, Object **__args);
 //@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*& pointer(__args, ?a0) &*& good(objs, a0) == true;
-//@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& pointer(__args, a0) &*& (is_smi_w((uword)result) || (uword)result % 4 == 3);
+//@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& not_oom(result) == true &*& pointer(__args, a0) &*& (is_smi_w((uword)result) || (uword)result % 4 == 3);
 
 // C++: src/primitive_core.cc toit::primitive_json_skip_whitespace
 Object *primitive_json_skip_whitespace(Process *process, Object **__args);
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& good(objs, a0) && good(objs, a1); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
+/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& not_oom(result) == true &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
             (is_smi_w((uword)result) || (uword)result % 4 == 3); @*/
 
 // C++: src/primitive_core.cc toit::primitive_string_length
 Object *primitive_string_length(Process *process, Object **__args)
 //@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*& pointer(__args, ?a0) &*& good(objs, a0) == true;
-//@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& pointer(__args, a0) &*& (is_smi_w((uword)result) || (uword)result % 4 == 3);
+//@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& not_oom(result) == true &*& pointer(__args, a0) &*& (is_smi_w((uword)result) || (uword)result % 4 == 3);
 {
   Blob receiver;
   //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
@@ -55,7 +55,7 @@ Object *primitive_string_length(Process *process, Object **__args)
 Object *primitive_json_skip_whitespace(Process *process, Object **__args)
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& good(objs, a0) && good(objs, a1); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
+/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& not_oom(result) == true &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
             (is_smi_w((uword)result) || (uword)result % 4 == 3); @*/
 {
   uninitialized_t _u_bytes;

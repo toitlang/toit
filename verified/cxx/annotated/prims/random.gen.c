@@ -94,7 +94,7 @@ uint64 Process_random(Process *self);
 Object *primitive_random(Process *process, Object **__args);
 //@ requires random_state(process, ?seeded, ?a, ?b);
 /*@ ensures random_state(process, true, ?x, ?y) &*& (seeded ? x == b && y == next_state(a, b) : true) &*&
-            is_smi_w((uword)result) == true &*& smi_val((uword)result) == (truncate_unsigned(x + y, 64) & 0xfffffff) &*&
+            not_oom(result) == true &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) == (truncate_unsigned(x + y, 64) & 0xfffffff) &*&
             0 <= smi_val((uword)result) &*& smi_val((uword)result) <= 0xfffffff; @*/
 
 // C++: src/process.cc toit::Process::random_seed
@@ -183,7 +183,7 @@ uint64 Process_random(Process *self)
 Object *primitive_random(Process *process, Object **__args)
 //@ requires random_state(process, ?seeded, ?a, ?b);
 /*@ ensures random_state(process, true, ?x, ?y) &*& (seeded ? x == b && y == next_state(a, b) : true) &*&
-            is_smi_w((uword)result) == true &*& smi_val((uword)result) == (truncate_unsigned(x + y, 64) & 0xfffffff) &*&
+            not_oom(result) == true &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) == (truncate_unsigned(x + y, 64) & 0xfffffff) &*&
             0 <= smi_val((uword)result) &*& smi_val((uword)result) <= 0xfffffff; @*/
 {
   return Smi_from((word)(Process_random(process) & 0xfffffff));

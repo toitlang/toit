@@ -59,13 +59,13 @@ int Scheduler_boot_process_id(Scheduler *self);
 // C++: src/primitive_core.cc toit::primitive_process_current_id
 Object *primitive_process_current_id(Process *process, Object **__args);
 //@ requires [?f]process->id_ |-> ?id &*& 0 <= id &*& smi_range(id) == true;
-//@ ensures [f]process->id_ |-> id &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) == id;
+//@ ensures [f]process->id_ |-> id &*& not_oom(result) == true &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) == id;
 
 // C++: src/primitive_core.cc toit::primitive_process_system_id
 Object *primitive_process_system_id(Process *process, Object **__args);
 //@ requires [?f]running_vm()->scheduler_ |-> ?s &*& [?g]s->mutex_ |-> ?m &*& [_]boot_mutex(m, s);
 /*@ ensures [f]running_vm()->scheduler_ |-> s &*& [g]s->mutex_ |-> m &*&
-            is_smi_w((uword)result) == true &*& [_]observed_boot_id(s, smi_val((uword)result)) &*& smi_val((uword)result) >= -1; @*/
+            not_oom(result) == true &*& is_smi_w((uword)result) == true &*& [_]observed_boot_id(s, smi_val((uword)result)) &*& smi_val((uword)result) >= -1; @*/
 
 // C++: src/scheduler.cc toit::Scheduler::next_process_id
 int Scheduler_next_process_id(Scheduler *self)
@@ -118,7 +118,7 @@ int Scheduler_boot_process_id(Scheduler *self)
 // C++: src/primitive_core.cc toit::primitive_process_current_id
 Object *primitive_process_current_id(Process *process, Object **__args)
 //@ requires [?f]process->id_ |-> ?id &*& 0 <= id &*& smi_range(id) == true;
-//@ ensures [f]process->id_ |-> id &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) == id;
+//@ ensures [f]process->id_ |-> id &*& not_oom(result) == true &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) == id;
 {
   return Smi_from((word)Process_id(process));
 }
@@ -127,7 +127,7 @@ Object *primitive_process_current_id(Process *process, Object **__args)
 Object *primitive_process_system_id(Process *process, Object **__args)
 //@ requires [?f]running_vm()->scheduler_ |-> ?s &*& [?g]s->mutex_ |-> ?m &*& [_]boot_mutex(m, s);
 /*@ ensures [f]running_vm()->scheduler_ |-> s &*& [g]s->mutex_ |-> m &*&
-            is_smi_w((uword)result) == true &*& [_]observed_boot_id(s, smi_val((uword)result)) &*& smi_val((uword)result) >= -1; @*/
+            not_oom(result) == true &*& is_smi_w((uword)result) == true &*& [_]observed_boot_id(s, smi_val((uword)result)) &*& smi_val((uword)result) >= -1; @*/
 {
   return Smi_from((word)Scheduler_boot_process_id(VM_scheduler(VM_current())));
 }

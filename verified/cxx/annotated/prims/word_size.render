@@ -8,7 +8,7 @@
 @render src/primitive_core.cc toit::primitive_word_size
 PRIMITIVE(word_size)
 //@ requires true;
-//@ ensures is_smi_w((uword)result) == true &*& smi_val((uword)result) == sizeof(word);
+//@ ensures not_oom(result) == true &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) == sizeof(word);
 {
   return Smi::from(WORD_SIZE);
 }

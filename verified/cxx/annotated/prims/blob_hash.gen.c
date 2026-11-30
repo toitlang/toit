@@ -33,13 +33,13 @@ uint16 String_compute_hash_code_for(char *str, word str_len);
 // C++: src/primitive_core.cc toit::primitive_blob_hash_code
 Object *primitive_blob_hash_code(Process *process, Object **__args);
 //@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*& pointer(__args, ?a0) &*& good(objs, a0) == true;
-//@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& pointer(__args, a0) &*& (is_smi_w((uword)result) || (uword)result % 4 == 3);
+//@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& not_oom(result) == true &*& pointer(__args, a0) &*& (is_smi_w((uword)result) || (uword)result % 4 == 3);
 
 // C++: src/primitive_core.cc toit::primitive_hash_simple_json_string
 Object *primitive_hash_simple_json_string(Process *process, Object **__args);
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& good(objs, a0) && good(objs, a1); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
+/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& not_oom(result) == true &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
             (is_smi_w((uword)result) || (uword)result % 4 == 3); @*/
 
 // C++: src/objects.cc toit::String::compute_hash_code_for
@@ -66,7 +66,7 @@ uint16 String_compute_hash_code_for(char *str, word str_len)
 // C++: src/primitive_core.cc toit::primitive_blob_hash_code
 Object *primitive_blob_hash_code(Process *process, Object **__args)
 //@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*& pointer(__args, ?a0) &*& good(objs, a0) == true;
-//@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& pointer(__args, a0) &*& (is_smi_w((uword)result) || (uword)result % 4 == 3);
+//@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& not_oom(result) == true &*& pointer(__args, a0) &*& (is_smi_w((uword)result) || (uword)result % 4 == 3);
 {
   uninitialized_t _u_receiver;
   Blob receiver;
@@ -92,7 +92,7 @@ Object *primitive_blob_hash_code(Process *process, Object **__args)
 Object *primitive_hash_simple_json_string(Process *process, Object **__args)
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& good(objs, a0) && good(objs, a1); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
+/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& not_oom(result) == true &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
             (is_smi_w((uword)result) || (uword)result % 4 == 3); @*/
 {
   uninitialized_t _u_bytes;

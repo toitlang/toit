@@ -36,7 +36,7 @@ bool Utils_is_utf_8_prefix(unsigned char c);
 Object *primitive_string_at(Process *process, Object **__args);
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& good(objs, a0) && good(objs, a1); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
+/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& not_oom_in(objs, result) == true &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
             ((uword)result % 4 == 3 || is_smi_w((uword)result) || result == process_null(process)); @*/
 
 // C++: src/utils.h toit::Utils::is_utf_8_prefix
@@ -51,7 +51,7 @@ bool Utils_is_utf_8_prefix(unsigned char c)
 Object *primitive_string_at(Process *process, Object **__args)
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& good(objs, a0) && good(objs, a1); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
+/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& not_oom_in(objs, result) == true &*& pointer(__args, a0) &*& pointer(__args - 1, a1) &*&
             ((uword)result % 4 == 3 || is_smi_w((uword)result) || result == process_null(process)); @*/
 {
   Blob receiver;

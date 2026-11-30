@@ -9,12 +9,12 @@
 // C++: src/primitive_core.cc toit::primitive_word_size
 Object *primitive_word_size(Process *process, Object **__args);
 //@ requires true;
-//@ ensures is_smi_w((uword)result) == true &*& smi_val((uword)result) == sizeof(word);
+//@ ensures not_oom(result) == true &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) == sizeof(word);
 
 // C++: src/primitive_core.cc toit::primitive_word_size
 Object *primitive_word_size(Process *process, Object **__args)
 //@ requires true;
-//@ ensures is_smi_w((uword)result) == true &*& smi_val((uword)result) == sizeof(word);
+//@ ensures not_oom(result) == true &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) == sizeof(word);
 {
   return Smi_from((word)WORD_SIZE);
 }

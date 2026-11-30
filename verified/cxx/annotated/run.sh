@@ -1426,7 +1426,7 @@ spawn cpp_violation ro-kept-timer-delete ILP32 32 timer_delete resources/timer.c
 # fails.
 spawn cpp_violation timer-init-oom-gives-back LP64 64 timer_init resources/timer.cc \
   "oom_clean: the caller process and the timer source are unchanged" \
-  "  if (!resource_group) FAIL(MALLOC_FAILED);" $'  if (!resource_group) {\n    process->remove_timer();\n    FAIL(MALLOC_FAILED);\n  }'
+  "  //@ error_word(Program_MALLOC_FAILED_INDEX);\n  if (!resource_group) FAIL(MALLOC_FAILED);" $'  if (!resource_group) {\n    process->remove_timer();\n    FAIL(MALLOC_FAILED);\n  }'
 spawn cpp_violation timer-create-oom-keeps-slot LP64 64 timer_create resources/timer.cc \
   "oom_clean: the caller process is unchanged" \
   $'    process->remove_timer();\n    FAIL(MALLOC_FAILED);' "    FAIL(MALLOC_FAILED);"
@@ -1708,7 +1708,7 @@ process_send_oom_mutant() {
   rm -rf "$inc"
   MUTANT_PREPARE="process_send_model {SRC} $inc" cpp_violation process-send-oom-publishes "$1" "$2" process_send primitive_core.cc \
     "oom_clean: no message published or delivered, no byte array neutered" \
-    "  if (message == null) FAIL(MALLOC_FAILED);" "  if (message == null) { encoder.take_buffer(); FAIL(MALLOC_FAILED); }" "-I$inc" --unwindsetname "$PROCESS_SEND_UNWIND"
+    "  //@ error_word(Program_MALLOC_FAILED_INDEX);\n  if (message == null) FAIL(MALLOC_FAILED);" "  if (message == null) { encoder.take_buffer(); FAIL(MALLOC_FAILED); }" "-I$inc" --unwindsetname "$PROCESS_SEND_UNWIND"
 }
 spawn process_send_oom_mutant LP64 64
 # The read-only clause's mutant (CONTRACTS.toml [prim_readonly]): the pid
@@ -1965,7 +1965,7 @@ spawn cpp_equivalence task-new ILP32 32 task_new -DRAW
 # out-of-memory return of its allocation.
 spawn cpp_violation task-new-oom-installs LP64 64 task_new primitive_core.cc \
   "oom_clean: the caller process is unchanged" \
-  "  if (task == null) FAIL(ALLOCATION_FAILED);" \
+  "  //@ error_word(Program_ALLOCATION_FAILED_INDEX);\n  if (task == null) FAIL(ALLOCATION_FAILED);" \
   "  if (task == null) { process->object_heap()->set_task(task); FAIL(ALLOCATION_FAILED); }" -DRAW
 # The read-only clause's mutant (CONTRACTS.toml [prim_readonly], the task
 # family: task_new, task_transfer): the code argument marked with a
@@ -1973,7 +1973,7 @@ spawn cpp_violation task-new-oom-installs LP64 64 task_new primitive_core.cc \
 # would be written).
 spawn cpp_violation ro-kept-task-new LP64 64 task_new primitive_core.cc \
   "ro_kept: the code argument is unchanged" \
-  "  if (task == null) FAIL(ALLOCATION_FAILED);" \
+  "  //@ error_word(Program_ALLOCATION_FAILED_INDEX);\n  if (task == null) FAIL(ALLOCATION_FAILED);" \
   $'  if (task == null) FAIL(ALLOCATION_FAILED);\n  code->set_has_active_finalizer();' -DRAW
 for target in LP64 ILP32; do
   if [ "$TIER" = fast ] && [[ "v2-table-loop/$target" == *"$filter"* ]]; then spawn ./loader/wp.sh "$target"; fi
@@ -3202,6 +3202,48 @@ entry word-size             pass "" prims/word_size.gen.c
 mutant word-size-bits prims/word_size.render src/primitive_core.cc "smi_val|Cannot prove condition" "" \
   "return Smi::from(WORD_SIZE);" "return Smi::from(WORD_SIZE * 8);"
 
+# The retry obligation's class (a) (CONTRACTS.toml [prim_retry] `a`, branch
+# proofs/never-oom): the primitives that never fail for want of memory
+# state `not_oom(result)` (or `not_oom_in(objs, result)`, a result that may
+# be an object of the heap; model/objects.render) in their contracts, first
+# among the pure facts. One mutant per rendering: an out-of-memory failure
+# (MALLOC_FAILED, ALLOCATION_FAILED or CROSS_PROCESS_GC) on some path of a
+# primitive must fail that clause (the change also proves the error word, error_word,
+# or, in the renderings without the lemma, writes FAIL's word out, so the
+# failure is the clause, not an unknown word).
+# contract_check.toit requires one for every rendering that proves the
+# clause.
+mutant not-oom-word-size prims/word_size.render src/primitive_core.cc "not_oom" "" \
+  "return Smi::from(WORD_SIZE);" "return reinterpret_cast<Object*>(static_cast<uword>(Program::MALLOC_FAILED_INDEX) * 4 + 3);"
+mutant not-oom-gc-count prims/gc_count.render src/primitive_core.cc "not_oom" "-allow_dead_code -prover z3v4.5" \
+  "return Smi::from(process->gc_count(NEW_SPACE_GC));" \
+  "if (process->gc_count(NEW_SPACE_GC) == 0) return reinterpret_cast<Object*>(static_cast<uword>(Program::ALLOCATION_FAILED_INDEX) * 4 + 3);\n  return Smi::from(process->gc_count(NEW_SPACE_GC));"
+mutant not-oom-process-ids prims/process_ids.render src/primitive_core.cc "not_oom" "-prover z3v4.5" \
+  "return Smi::from(process->id());" "if (process->id() == 0) return reinterpret_cast<Object*>(static_cast<uword>(Program::MALLOC_FAILED_INDEX) * 4 + 3);\n  return Smi::from(process->id());"
+mutant not-oom-random prims/random.render src/primitive_core.cc "not_oom" "-prover z3v4.5" \
+  "return Smi::from(process->random() & 0xfffffff);" \
+  "word r = process->random() & 0xfffffff;\n  //@ error_word(Program_MALLOC_FAILED_INDEX);\n  if (r == 0) FAIL(MALLOC_FAILED);\n  return Smi::from(r);"
+mutant not-oom-spawn-method prims/spawn_method.render src/primitive_core.cc "not_oom" "-prover z3v4.5" \
+  "    if (!method.is_valid()) return Smi::from(-1);" "    //@ error_word(Program_CROSS_PROCESS_GC_INDEX);\n    if (!method.is_valid()) FAIL(CROSS_PROCESS_GC);"
+mutant not-oom-blob-hash prims/blob_hash.render src/primitive_core.cc "not_oom" "-allow_dead_code -prover z3v4.5" \
+  "PRIMITIVE(blob_hash_code)@@  return Smi::from(hash);" "  //@ error_word(Program_MALLOC_FAILED_INDEX);\n  if (hash == 0) FAIL(MALLOC_FAILED);\n  return Smi::from(hash);"
+mutant not-oom-blob-helpers prims/blob_helpers.render src/primitive_core.cc "not_oom" "-allow_dead_code -prover z3v4.5" \
+  "  return Smi::from(receiver.length());" "  //@ error_word(Program_ALLOCATION_FAILED_INDEX);\n  if (receiver.length() == 0) FAIL(ALLOCATION_FAILED);\n  return Smi::from(receiver.length());"
+mutant not-oom-blob-validation prims/blob_validation.render src/primitive_core.cc "not_oom" "-allow_dead_code -prover z3v4.5" \
+  "  return BOOL(valid);" "  //@ error_word(Program_MALLOC_FAILED_INDEX);\n  if (!valid) FAIL(MALLOC_FAILED);\n  return BOOL(valid);"
+mutant not-oom-string-at prims/string_at.render src/primitive_core.cc "not_oom" "-allow_dead_code -prover z3v4.5" \
+  "  if (!Utils::is_utf_8_prefix(c)) return process->null_object();" "  //@ error_word(Program_ALLOCATION_FAILED_INDEX);\n  if (!Utils::is_utf_8_prefix(c)) FAIL(ALLOCATION_FAILED);"
+mutant not-oom-finalizers prims/finalizers.render src/primitive_core.cc "not_oom" "-prover z3v4.5" \
+  "  if (!is_instance(object)) return BOOL(false);" "  //@ error_word(Program_MALLOC_FAILED_INDEX);\n  if (!is_instance(object)) FAIL(MALLOC_FAILED);"
+mutant not-oom-byte-array-access prims/byte_array_access.render src/primitive_core.cc "not_oom" "-allow_dead_code -prover z3v4.5" \
+  "PRIMITIVE(byte_array_is_raw_bytes)@@  return BOOL(result);" "  //@ error_word(Program_MALLOC_FAILED_INDEX);\n  if (!result) FAIL(MALLOC_FAILED);\n  return BOOL(result);"
+# Controls: the same changes with an error that is not an out-of-memory one
+# verify (the clause tells the three roots from the others).
+mutant not-oom-control-blob-hash prims/blob_hash.render src/primitive_core.cc PASS "-allow_dead_code -prover z3v4.5" \
+  "PRIMITIVE(blob_hash_code)@@  return Smi::from(hash);" "  //@ error_word(Program_OUT_OF_BOUNDS_INDEX);\n  if (hash == 0) FAIL(OUT_OF_BOUNDS);\n  return Smi::from(hash);"
+mutant not-oom-control-string-at prims/string_at.render src/primitive_core.cc PASS "-allow_dead_code -prover z3v4.5" \
+  "  if (!Utils::is_utf_8_prefix(c)) return process->null_object();" "  if (!Utils::is_utf_8_prefix(c)) FAIL(OUT_OF_BOUNDS);"
+
 # bitmap byte_zap. `-allow_dead_code`: on ILP32 the int argument's round
 # trip check is dead (int is a word).
 entry blit-pixel-memory pass "" prims/blit_pixel.gen.c -prover z3v4.5
@@ -3232,7 +3274,7 @@ mutant byte-zap-past-end prims/byte_zap.render src/primitive_bitmap.cc "uchars|N
 mutant byte-zap-oom-after-copy prims/byte_zap.render src/primitive_bitmap.cc "Cannot prove.*oom" "-allow_dead_code -prover z3v4.5" \
   "ARGS(MutableBlob, bytes, int, value);" "ARGS(MutableBlob, bytes, int, value);\n  if (value == 1) FAIL(MALLOC_FAILED);"
 mutant blit-oom-after-copy prims/blit.render src/primitive_bitmap.cc "Cannot prove.*oom" "-allow_dead_code -prover redux" \
-  "if (!fits) FAIL(OUT_OF_RANGE);" "if (!fits) FAIL(MALLOC_FAILED);"
+  "if (!fits) FAIL(OUT_OF_RANGE);" "//@ error_word(Program_MALLOC_FAILED_INDEX);\nif (!fits) FAIL(MALLOC_FAILED);"
 
 # time_info and its calendar (red-team round 4). `-allow_dead_code`: the
 # time_t round trip check of os_localtime is dead on LP64; UNREACHABLE.

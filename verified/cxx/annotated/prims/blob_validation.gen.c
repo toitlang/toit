@@ -59,7 +59,7 @@ Object *primitive_byte_array_is_valid_string_content(Process *process, Object **
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& pointer(__args - 2, ?a2) &*&
              good(objs, a0) == true &*& good(objs, a1) == true &*& good(objs, a2) == true; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*&
+/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& not_oom_in(objs, result) == true &*&
             pointer(__args, a0) &*& pointer(__args - 1, a1) &*& pointer(__args - 2, a2) &*& (mem(result, objs) || (uword)result % 4 == 3); @*/
 
 // C++: src/utils.h toit::char_cast
@@ -142,7 +142,7 @@ Object *primitive_byte_array_is_valid_string_content(Process *process, Object **
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& pointer(__args - 2, ?a2) &*&
              good(objs, a0) == true &*& good(objs, a1) == true &*& good(objs, a2) == true; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*&
+/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& not_oom_in(objs, result) == true &*&
             pointer(__args, a0) &*& pointer(__args - 1, a1) &*& pointer(__args - 2, a2) &*& (mem(result, objs) || (uword)result % 4 == 3); @*/
 {
   uninitialized_t _u_bytes;

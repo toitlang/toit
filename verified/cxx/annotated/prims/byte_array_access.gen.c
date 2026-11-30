@@ -38,7 +38,7 @@ void ByteArray_Bytes_at_put(ByteArray_Bytes *self, word index, uint8 value);
 Object *primitive_byte_array_is_raw_bytes(Process *process, Object **__args);
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& good(objs, x0) == true; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& oom_clean(objs, H, objs, H, result) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& not_oom_in(objs, result) == true &*& oom_clean(objs, H, objs, H, result) == true &*&
             pointer(__args, x0); @*/
 
 // C++: src/primitive_core.cc toit::primitive_byte_array_at_put
@@ -46,7 +46,7 @@ Object *primitive_byte_array_at_put(Process *process, Object **__args);
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& pointer(__args - 2, ?x2) &*&
              good(objs, x0) && good(objs, x1) && good(objs, x2); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(objs, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs, H2, result) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(objs, ?H2) &*& not_oom_in(objs, result) == true &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs, H2, result) == true &*&
             grows(objs, H, objs, H2) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*& pointer(__args - 2, x2); @*/
 
@@ -75,7 +75,7 @@ void ByteArray_Bytes_at_put(ByteArray_Bytes *self, word index, uint8 value)
 Object *primitive_byte_array_is_raw_bytes(Process *process, Object **__args)
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& [?fh]heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& good(objs, x0) == true; @*/
-/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& oom_clean(objs, H, objs, H, result) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& [fh]heap(objs, H) &*& not_oom_in(objs, result) == true &*& oom_clean(objs, H, objs, H, result) == true &*&
             pointer(__args, x0); @*/
 {
   //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
@@ -93,7 +93,7 @@ Object *primitive_byte_array_at_put(Process *process, Object **__args)
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& pointer(__args - 2, ?x2) &*&
              good(objs, x0) && good(objs, x1) && good(objs, x2); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(objs, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs, H2, result) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(objs, ?H2) &*& not_oom_in(objs, result) == true &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs, H2, result) == true &*&
             grows(objs, H, objs, H2) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*& pointer(__args - 2, x2); @*/
 {

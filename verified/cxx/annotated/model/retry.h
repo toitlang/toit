@@ -169,6 +169,41 @@ lemma void immediate_error_not_oom(Program *prog, int index)
   div_rem_nonneg_unique(index * 4 + 3, 4, index, 3);
 }
 
+// The class (a) statement (objects.gen.h `not_oom`) in the retry protocol's
+// terms: for a program whose error roots passed the loader's check, a
+// result that is not_oom is no oom_error, so the call is not retried.
+lemma void not_oom_no_retry(Program *prog, Object *raw)
+  requires [_]program(prog, ?ids) &*& error_roots_ok(drop(Program_FIRST_ERROR_INDEX, program_roots(prog))) == true &*&
+           not_oom(raw) == true;
+  ensures oom_error(prog, raw) == false;
+{
+  uword x = (uword)raw;
+  if (x % 4 == 3) {
+    div_rem(x, 4);
+    if (is_smi_w(x)) {
+      div_rem(x, 2);
+      // 2 * (x / 2) == 4 * (x / 4) + 3: no integer solution.
+      if (x / 2 <= 2 * (x / 4) + 1) {} else {}
+      assert false;
+    }
+    int index = x / 4;
+    error_root_facts(prog, index, Program_ALLOCATION_FAILED_INDEX);
+    error_root_facts(prog, index, Program_MALLOC_FAILED_INDEX);
+    error_root_facts(prog, index, Program_CROSS_PROCESS_GC_INDEX);
+  }
+}
+
+// The same for not_oom_in: a result that is an object of the heap is no
+// marked word (heap_object_not_oom).
+lemma void not_oom_in_no_retry(Program *prog, Object *raw)
+  requires [?f]heap(?objs, ?H) &*& [_]program(prog, ?ids) &*&
+           error_roots_ok(drop(Program_FIRST_ERROR_INDEX, program_roots(prog))) == true &*& not_oom_in(objs, raw) == true;
+  ensures [f]heap(objs, H) &*& oom_error(prog, raw) == false;
+{
+  if (mem(raw, objs)) heap_object_not_oom(prog, raw);
+  else not_oom_no_retry(prog, raw);
+}
+
 lemma void marked_root_not_oom(Program *prog, int index, Object *raw)
   requires [_]program(prog, ?ids) &*& error_roots_ok(drop(Program_FIRST_ERROR_INDEX, program_roots(prog))) == true &*&
            Program_FIRST_ERROR_INDEX <= index &*& index < Program_ROOT_COUNT &*&

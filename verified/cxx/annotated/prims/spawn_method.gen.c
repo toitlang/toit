@@ -127,7 +127,7 @@ Object *primitive_spawn_method(Process *process, Object **__args);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& [?i]image_code(prog) &*& [?g]process->spawn_method_.bytes_ |-> ?bytes &*&
              [?h]spawn_inputs(process, prog, bytes, ?entries); @*/
 /*@ ensures [f]process(process, prog, ids) &*& [i]image_code(prog) &*& [g]process->spawn_method_.bytes_ |-> bytes &*& [h]spawn_inputs(process, prog, bytes, entries) &*&
-            is_smi_w((uword)result) == true &*& smi_val((uword)result) ==
+            not_oom(result) == true &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) ==
             (bytes == 0 ? -1 : format_two(prog) ? lookup_entry(spawn_bci(prog, bytes), entries) : spawn_bci(prog, bytes)); @*/
 
 // C++: src/program.h toit::Program::is_format2
@@ -253,7 +253,7 @@ Object *primitive_spawn_method(Process *process, Object **__args)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& [?i]image_code(prog) &*& [?g]process->spawn_method_.bytes_ |-> ?bytes &*&
              [?h]spawn_inputs(process, prog, bytes, ?entries); @*/
 /*@ ensures [f]process(process, prog, ids) &*& [i]image_code(prog) &*& [g]process->spawn_method_.bytes_ |-> bytes &*& [h]spawn_inputs(process, prog, bytes, entries) &*&
-            is_smi_w((uword)result) == true &*& smi_val((uword)result) ==
+            not_oom(result) == true &*& is_smi_w((uword)result) == true &*& smi_val((uword)result) ==
             (bytes == 0 ? -1 : format_two(prog) ? lookup_entry(spawn_bci(prog, bytes), entries) : spawn_bci(prog, bytes)); @*/
 {
   Method method;
