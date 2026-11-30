@@ -788,7 +788,7 @@ never saturates; (D) `O` and `N` are page multiples.
   RECEIVE finding (2 to 4), `-slack` ILP32 (84) and the mutants but two;
   slow: `-grow` LP64 (482), `-external` LP64 (413), `-receive-admitted`
   LP64 (151), `-run` (178 ILP32, 835 LP64), `-floor-grow` ILP32 (355),
-  `-floor-external` (200 ILP32, more than 900 LP64), `-slack` LP64 (253),
+  `-floor-external` (200 ILP32, 954 LP64), `-slack` LP64 (253),
   `heap-quota-run-pending` LP64 and `heap-quota-external-past-limit` LP64
   (379). The bound is checked as a sum in a wider type: its form as a
   chain of subtractions took Bitwuzla more than ten minutes per step.

@@ -47,9 +47,9 @@ slow mailbox-quota-run/LP64                      5  1800
 # receive-admitted ILP32 137 s, floor-grow LP64 46 s, slack ILP32 84 s.
 # grow LP64 482 s.
 slow heap-quota-grow/LP64                        4  1980
-# external LP64 413 s; floor-external LP64 more than 900 s.
+# external LP64 413 s; floor-external LP64 954 s.
 slow heap-quota-external/LP64                    4  1800
-slow heap-quota-floor-external/LP64              4  7200
+slow heap-quota-floor-external/LP64              4  3900
 # receive-admitted LP64 151 s.
 slow heap-quota-receive-admitted/LP64            4  1800
 # run ILP32 178 s, LP64 835 s (out of memory at 4 GB).
@@ -62,7 +62,7 @@ slow heap-quota-floor-external/ILP32             4  1800
 # witness and the base-case mutant (as heap-quota-run/LP64).
 slow heap-quota-slack/LP64                       8  3600
 slow heap-quota-run-pending/LP64                 8  3600
-# The external step's mutant, LP64: 379 s before its violation (ILP32 24 s).
+# The external step's mutant, LP64: 119 to 379 s before its violation (ILP32 24 s).
 slow heap-quota-external-past-limit/LP64         4  1800
 # 2026-11-29: 350 s CPU in run.sh (peak 4.6 GB virtual); ILP32 44 s, fast.
 slow encode-trace-format1/LP64                   7  1800
