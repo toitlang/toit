@@ -106,6 +106,16 @@ uint8* MessageEncoder::take_buffer() {
   return result;
 }
 
+static unsigned floor_collections;
+
+// The collection of the idle processes after a refused send (asked for by
+// every refusal; the scheduler decides whether one is due).
+void Scheduler::collect_idle_for_floor() {
+  CXXV_ASSERT(this == &scheduler && deliveries == 1 && delivery_result == MESSAGE_QUOTA_EXCEEDED && floor_collections == 0,
+              "ask for the floor collection once, only after a refused delivery");
+  ++floor_collections;
+}
+
 message_err_t Scheduler::send_message_from(Process* process, int target, SystemMessage* message) {
   const auto& quotas = sender->policy()->quotas();
   CXXV_ASSERT(this == &scheduler && process == sender && target == pid && publications == 1 && deliveries == 0,
@@ -229,6 +239,7 @@ int main() {
   CXXV_ASSERT(reinterpret_cast<uword>(result) == reinterpret_cast<uword>(expected), "return the exact value or tagged error");
   CXXV_ASSERT(passes == static_cast<unsigned>(admitted) + write && allocations == allocate &&
               publications == send && deliveries == send, "execute exactly the permitted stages");
+  CXXV_ASSERT(floor_collections == (send && status == MESSAGE_QUOTA_EXCEEDED), "ask for the floor collection after each refused delivery");
   CXXV_ASSERT(boot_reads == (arg_error < 0 && direct_trace) &&
               errors == ((admitted && size_error && !over) || (write && !write_ok)), "perform only required identity and error lookups");
 }

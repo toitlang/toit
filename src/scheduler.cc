@@ -592,11 +592,6 @@ bool Scheduler::kill(const Program* program) {
 
 void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
   HW_PERF_SCOPE(HWP_GC);
-  // A message refused at the sandbox heap floor: this collection collects
-  // every process, so that the garbage of the others (an idle process
-  // doesn't collect its heap) comes back (Process::take_floor_refusal, at
-  // most one a second).
-  if (!try_hard && Process::take_floor_refusal()) try_hard = true;
   bool doing_idle_process_gc = try_hard || malloc_failed || (process && process->system_refused_memory());
   bool doing_cross_process_gc = false;
   // Avoid getting time if we don't need it.  Best-case scavenges
@@ -666,6 +661,40 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
         static_cast<int>(microseconds % 1000));
 #endif
     OS::signal_all(gc_condition_);
+  }
+}
+
+#if defined(TOIT_ESP32) && CONFIG_TOIT_HEARTBEAT_S > 0
+// Diagnostic counters of collect_idle_for_floor, printed with the heartbeat.
+static std::atomic<uint32> floor_collections(0);
+static std::atomic<uint32> floor_collected_processes(0);
+#endif
+
+void Scheduler::collect_idle_for_floor() {
+  if (!Process::take_floor_refusal()) return;
+  int64 now = OS::get_monotonic_time();
+  ProcessListFromScheduler targets;
+  { Locker locker(mutex_);
+    // A collection of every process is under way: it collects them anyway.
+    if (gc_cross_processes_) return;
+    for (ProcessGroup* group : groups_) {
+      for (Process* target : group->processes_) {
+        if (target->program() == null || target->idle_since_gc()) continue;
+        if (target->state() != Process::IDLE) continue;
+        if (target->since_run_started_us(now) < FLOOR_IDLE_US) continue;
+        gc_suspend_process(locker, target);
+        targets.append(target);
+      }
+    }
+  }
+  size_t collected = scan_gc_targets(targets, true);
+  USE(collected);
+#if defined(TOIT_ESP32) && CONFIG_TOIT_HEARTBEAT_S > 0
+  floor_collections++;
+  floor_collected_processes += static_cast<uint32>(collected);
+#endif
+  { Locker locker(mutex_);
+    resume_gc_targets(locker, &targets);
   }
 }
 
@@ -1171,6 +1200,10 @@ void Scheduler::tick(Locker& locker, int64 now) {
     printf("[gen-gc] scavenges=%u full=%u max_us=%u sum_ms=%u\n",
            static_cast<unsigned>(scavenges), static_cast<unsigned>(full_gcs),
            static_cast<unsigned>(gen_max_us), static_cast<unsigned>(gen_sum_us / 1000));
+    // The collections asked for by refusals at the sandbox heap floor.
+    printf("[floor-gc] collections=%u processes=%u\n",
+           static_cast<unsigned>(floor_collections.load()),
+           static_cast<unsigned>(floor_collected_processes.load()));
 #ifdef TOIT_SANDBOX_RUST_GC
     // The proved collector of sandboxed heaps (src/sandbox_gc.cc).
     SandboxRustGcCounters c;

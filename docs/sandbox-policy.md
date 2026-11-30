@@ -396,10 +396,18 @@ In detail:
   growth mark only memory the sandboxes don't hold (messages, the trusted
   side, a WiFi transient) keeps the system heap under the floor, and part
   of it can be garbage in the heap of a process that is idle and so never
-  collects it. A refused message therefore makes the next collection, of
-  any process, a collection of every process, trying hard (their free heap
-  pages go back), at most one a second (`Process::take_floor_refusal`,
-  `Scheduler::gc`). Before, a refused send triggered no collection, and a
+  collects it. A send refused at the floor therefore collects, trying hard
+  (their free heap pages go back), the processes that are idle and haven't
+  run for a second, at most once a second (`Process::take_floor_refusal`,
+  `Scheduler::collect_idle_for_floor`, called by `process_send`). Busy
+  processes are left alone: a first version made the next collection after
+  a refusal one of every process; it compacted the busy sandboxes and the
+  system process every second while the floor refused (WiFi rounds), and
+  their pages, given back and taken again, fragmented the system heap (the
+  largest free block 8-12 KB instead of 20-24 KB): in two of three soaks
+  replies were lost (22 and 20 exits with 244) and installs failed in the
+  verifier, which stopped the workers (8 evictions). Before, a refused send
+  triggered no collection, and a
   sandbox's own collections collected only its own heap (it needed no new
   pages): in a two-worker device soak (floor-stall round,
   opentoit-sandbox-artifacts/floor-stall/README.md) both workers made no

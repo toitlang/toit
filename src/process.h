@@ -344,22 +344,22 @@ class Process : public ProcessListFromProcessGroup::Element,
   // took its initial memory even at the floor.
   static SandboxStart sandbox_start_check(const uint8* program_id, bool report_short_of_memory);
 
-  // The minimum time between two collections of every process asked for by
-  // refusals at the floor (take_floor_refusal).
+  // The minimum time between two collections asked for by refusals at the
+  // floor (take_floor_refusal).
   static const int64 FLOOR_COLLECTION_INTERVAL_US = 1000000;
 
   // Whether a message was refused at the sandbox heap floor
-  // (message_floor_allows_locked) since the last collection of every process
-  // this asked for, and that collection is at least
-  // FLOOR_COLLECTION_INTERVAL_US ago. If so, clears the refusal and returns
-  // true: the caller (Scheduler::gc) collects every process, try hard, so
-  // that the processes give their free heap pages back. A refused send
-  // allocates nothing, and below the floor a sandbox's own collections are
-  // of its own heap only (it needs no new pages): before, the memory other
-  // processes held as garbage kept the system heap below the floor, and the
-  // sandbox's messages refused, until one of them happened to collect (in a
-  // device soak two workers made no progress for two minutes, the idle
-  // trusted controller holding two pages of garbage).
+  // (message_floor_allows_locked) since the last collection this asked for,
+  // and that collection is at least FLOOR_COLLECTION_INTERVAL_US ago. If so,
+  // clears the refusal and returns true: the caller
+  // (Scheduler::collect_idle_for_floor) collects the idle processes, so
+  // that they give their free heap pages back. A refused send allocates
+  // nothing, and below the floor a sandbox's own collections are of its own
+  // heap only (it needs no new pages): before, the memory an idle process
+  // held as garbage kept the system heap below the floor, and the
+  // sandboxes' messages refused, until that process happened to run and
+  // collect (in a device soak two workers made no progress for two minutes,
+  // the idle trusted controller holding about 9 KB of garbage).
   static bool take_floor_refusal();
 
   // Whether an external allocation of [size] bytes leaves the sandbox heap
@@ -457,6 +457,13 @@ class Process : public ProcessListFromProcessGroup::Element,
     int64 run_time = run_time_us(now);
     uint32 since_progress = static_cast<uint32>(now) - progress_timestamp_.load(std::memory_order_relaxed);
     return since_progress < run_time ? since_progress : run_time;
+  }
+
+  // The time since the process last started running or reported progress,
+  // modulo 2^32 us (about 71 minutes): for a process that isn't running,
+  // about how long it has been idle.
+  int64 since_run_started_us(int64 now) const {
+    return static_cast<uint32>(static_cast<uint32>(now) - progress_timestamp_.load(std::memory_order_relaxed));
   }
 
   // Clears the timestamp, so the process will not appear to have

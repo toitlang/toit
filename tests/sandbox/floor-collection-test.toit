@@ -5,8 +5,9 @@
 /**
 Tests that a sandbox whose messages are refused at the sandbox heap floor
   gets them through once the memory that keeps the system heap below the
-  floor can be collected: a refusal makes the next collection one of every
-  process (Scheduler::gc, Process::take_floor_refusal: at most one a second).
+  floor can be collected: a refused send collects the processes that have
+  been idle for a second (Scheduler::collect_idle_for_floor, at most once a
+  second).
 
 A sandboxed client holds a large payload (on its heap) and calls a trusted
   provider with it. Another sandbox, the holder, took 200 KB of the
@@ -17,12 +18,13 @@ A sandboxed client holds a large payload (on its heap) and calls a trusted
   client's own collections collected only its heap (none was for a failed
   allocation: its heap needed no new pages), so its sends stayed refused for
   as long as the holder was idle: the client gave up after 10 s and 3,500
-  refusals. In a device soak (floor-stall round, two sandboxed workers) both
-  workers made no progress for two minutes with the free system heap 1 KB
-  under the floor: the idle trusted controller held about 9 KB of garbage,
-  and the stall ended only when the controller woke and collected its heap.
-  Now the client's call succeeds at its first collection after a refusal
-  (about 30 refusals).
+  to 9,000 refusals. In a device soak (floor-stall round, two sandboxed
+  workers) both workers made no progress for two minutes with the free
+  system heap 1 KB under the floor: the idle trusted controller held about
+  9 KB of garbage, and the stall ended only when the controller woke and
+  collected its heap.
+  Now the client's call succeeds once the holder has been idle for a second
+  (about 900 refusals).
 
 On the host the system heap is simulated (-Xsandbox_system_heap) and holds
   only the sandboxed heaps and their messages, so the idle holder of
