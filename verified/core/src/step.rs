@@ -383,12 +383,6 @@ pub open spec fn log_ext(l0: Seq<bool>, l1: Seq<bool>) -> bool {
     &&& forall|i: int| 0 <= i < l0.len() ==> #[trigger] l1[i] == l0[i]
 }
 
-/// A log extends itself.
-pub broadcast proof fn lemma_log_ext_refl(l: Seq<bool>)
-    ensures #[trigger] log_ext(l, l),
-{
-}
-
 /// A read appended after `l0` found no request.
 pub open spec fn new_false(l0: Seq<bool>, l1: Seq<bool>) -> bool {
     exists|i: int| l0.len() <= i < l1.len() && !#[trigger] l1[i]
@@ -526,13 +520,6 @@ pub proof fn lemma_rread_ext(p: &Program, m0: Machine, m1: Machine, l0: crate::v
     reveal(rread_post);
 }
 
-/// Without a read, a result that does not continue is a `read_post`.
-pub broadcast proof fn lemma_read_post_same(p: &Program, m0: Machine, m1: Machine, l: Seq<bool>, c: Ctl)
-    requires c != Ctl::Next,
-    ensures #[trigger] read_post(p, m0, m1, l, l, c),
-{
-}
-
 /// A preemption point's read is a `read_post` (a `Next` found no request).
 pub proof fn lemma_read_once_post(p: &Program, m0: Machine, m1: Machine, l0: Seq<bool>, l1: Seq<bool>, c: Ctl)
     requires read_once(l0, l1, c),
@@ -541,13 +528,6 @@ pub proof fn lemma_read_once_post(p: &Program, m0: Machine, m1: Machine, l0: Seq
     if c == Ctl::Next {
         assert(!l1[l0.len() as int]);
     }
-}
-
-/// No read: the log is the same.
-pub proof fn lemma_no_read_post(p: &Program, m0: Machine, m1: Machine, l: Seq<bool>, c: Ctl)
-    requires c == Ctl::Next ==> calm(p, m0, m1),
-    ensures read_post(p, m0, m1, l, l, c),
-{
 }
 
 /// Two parts of an iteration: the first did not change the machine's
@@ -1544,7 +1524,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
     // The reads' facts only where a handler states them (keeps the many exits cheap).
     hide(read_post);
     hide(calm);
-    broadcast use lemma_read_post_same, group_rread;
+    broadcast use group_rread;
     let p = &env.p;
     let ghost ap = p.ap@;
     let ghost g = m.g@;
@@ -2389,7 +2369,7 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env, Tracked(log): Tracked<&m
     // The reads' facts only where a handler states them (keeps the many exits cheap).
     hide(read_post);
     hide(calm);
-    broadcast use lemma_read_post_same, group_rread;
+    broadcast use group_rread;
     let p = &env.p;
     let ghost ap = p.ap@;
     let ghost g = m.g@;
