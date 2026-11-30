@@ -139,11 +139,7 @@ int main() {
   image._builtin_class_ids[Program::string_class_id_INDEX] = Smi::from(1);
 
   // The policy: a sandbox, or a trusted process with a heap cap.
-#ifdef CXXV_KIND
-  policy.kind_ = PrimitivePolicy::CXXV_KIND;
-#else
   policy.kind_ = nondet_bool() ? PrimitivePolicy::UNTRUSTED : PrimitivePolicy::TRUSTED;
-#endif
   // The floor settings (host: the simulated system heap holds the heaps of
   // the sandboxed processes; this one as it last counted itself).
   Flags::sandbox_heap_floor = nondet_int();
@@ -203,6 +199,11 @@ int main() {
   // sandbox_heap_room measures it (this heap counted as it is now).
   policy.kind_ = PrimitivePolicy::UNTRUSTED;
   CXXV_ASSUME(Flags::sandbox_heap_floor > 0 && Flags::sandbox_growth_headroom >= 0);
+  // H-SIM (host): the simulated system heap counts a sandbox's heap exactly
+  // up to INTPTR_MAX / 4 (Process::count_simulated_heap clamps there; above
+  // it, growth is not counted and the floor check sees stale free bytes:
+  // 512 MB on a 32-bit host). The job takes quotas below the clamp.
+  CXXV_ASSUME(quota_bound(max) <= INTPTR_MAX / 4);
   sandbox.count_simulated_heap();
   word free_before = Process::system_free_bytes();
   word mark = static_cast<word>(Flags::sandbox_heap_floor) + Flags::sandbox_growth_headroom;

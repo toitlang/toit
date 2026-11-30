@@ -73,10 +73,15 @@ static bool limits_ok(ObjectHeap* heap) {
   return max > 0 && heap->pending_limit_ <= max && heap->limit_ <= quota_bound(max);
 }
 
-// O + N + E <= bound, without wrapping.
+// O + N + E <= bound, as a mathematical sum (no wrapping).
+#if CXXV_WORD_BITS == 32
+typedef uint64 WideBytes;
+#else
+typedef unsigned __int128 WideBytes;
+#endif
 static bool within(ObjectHeap* heap, uword bound) {
-  uword external = heap->external_memory_.load();
-  return old_bytes <= bound && new_bytes <= bound - old_bytes && external <= bound - old_bytes - new_bytes;
+  WideBytes sum = static_cast<WideBytes>(old_bytes) + new_bytes + heap->external_memory_.load();
+  return sum <= bound;
 }
 
 // (C).

@@ -41,30 +41,28 @@ slow encode-trace-instance/LP64                  6  1800
 # 2026-11-30: 368 s CPU in run.sh --slow, peak 3.0 GB virtual (ILP32: 43 s, fast); the
 # inductive step mailbox-quota-step/LP64 (about 30 s) stays fast.
 slow mailbox-quota-run/LP64                      5  1800
-# 2026-11-30 (branch proofs/heap-accounting): the heap accounting steps
-# through the old space's growth (allocate_in_new_chunk under the
-# invariant) take Bitwuzla 10 to 15 minutes even on ILP32 (GROW alone:
-# 659 s ILP32); the steps without growth (refund, limit) and the RECEIVE
-# step on ILP32 stay fast.
-slow heap-quota-grow/ILP32                       4  3600
-slow heap-quota-grow/LP64                        4  3600
-slow heap-quota-external/ILP32                   4  3600
-slow heap-quota-external/LP64                    4  3600
+# 2026-12-01 (branch proofs/heap-accounting), CPU alone (build/tmp/mc.sh,
+# the same ESBMC command): the heap accounting jobs above 150 s. Fast:
+# grow ILP32 48 s, external ILP32 100 s, refund 5-11 s, limit 6-25 s,
+# receive-admitted ILP32 137 s, floor-grow LP64 46 s, slack ILP32 84 s.
+# grow LP64 482 s.
+slow heap-quota-grow/LP64                        4  1980
+# external LP64 413 s; floor-external LP64 more than 900 s.
+slow heap-quota-external/LP64                    4  1800
+slow heap-quota-floor-external/LP64              4  7200
+# receive-admitted LP64 151 s.
 slow heap-quota-receive-admitted/LP64            4  1800
-slow heap-quota-run/ILP32                        4  3600
-slow heap-quota-run/LP64                         4  3600
-slow heap-quota-floor-grow/ILP32                 4  3600
-slow heap-quota-floor-grow/LP64                  4  3600
-slow heap-quota-floor-external/ILP32             4  3600
-slow heap-quota-floor-external/LP64              4  3600
-# The base case's harness (its constructor, then two operations) under
-# a property that fails: the slack's witness and the base-case mutant
-# (284 s ILP32 before their violation).
-slow heap-quota-slack/ILP32                      4  3600
-slow heap-quota-slack/LP64                       4  3600
-slow heap-quota-run-pending/ILP32                4  3600
-slow heap-quota-run-pending/LP64                 4  3600
-# 2026-11-30: 379 s before its violation (ILP32: 24 s, fast).
+# run ILP32 178 s, LP64 835 s (out of memory at 4 GB).
+slow heap-quota-run/ILP32                        4  1800
+slow heap-quota-run/LP64                         8  3600
+# floor-grow ILP32 355 s, floor-external ILP32 200 s.
+slow heap-quota-floor-grow/ILP32                 4  1800
+slow heap-quota-floor-external/ILP32             4  1800
+# The base case's harness under a property that fails, LP64: the slack's
+# witness and the base-case mutant (as heap-quota-run/LP64).
+slow heap-quota-slack/LP64                       8  3600
+slow heap-quota-run-pending/LP64                 8  3600
+# The external step's mutant, LP64: 379 s before its violation (ILP32 24 s).
 slow heap-quota-external-past-limit/LP64         4  1800
 # 2026-11-29: 350 s CPU in run.sh (peak 4.6 GB virtual); ILP32 44 s, fast.
 slow encode-trace-format1/LP64                   7  1800
