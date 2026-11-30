@@ -679,6 +679,13 @@ Registrations with values of the wrong type are refused for every
 provider, and every receiver drops RPC and trace messages with a
 malformed payload instead of throwing.
 
+A process that is unknown or gone (the VM reports no policy for it, as
+for the requests it sent just before it ended) is treated as untrusted
+everywhere (`RpcBroker.is-untrusted_`, `SystemServiceManager.is-untrusted_`),
+and the service manager registers no provider or pending discovery for it
+(`SystemServiceManager.check-running_`; tests/rpc-gone-client-limit-test.toit,
+tests/service-manager-gone-process-test.toit).
+
 A process with a run-time limit is preempted after half the limit; if it
 is still running at the next scheduler tick after the full limit (for
 example because it is stuck in a primitive), it is killed with exit code

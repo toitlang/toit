@@ -164,6 +164,7 @@ class SystemServiceManager extends ServiceProvider
     if accepts-untrusted and pid == Process.current.id and not ALWAYS-AVAILABLE.contains uuid:
       throw "a system service for sandboxes must be always available"
 
+    check-running_ pid
     untrusted := is-untrusted_ pid
     if untrusted:
       // Providing services is a privilege: a sandbox could otherwise offer
@@ -241,6 +242,7 @@ class SystemServiceManager extends ServiceProvider
     // A sandbox only discovers the services its container may use.
     allowed := not untrusted or (sandbox-may-use_ gid uuid)
     if wait:
+      check-running_ pid
       if untrusted:
         if uuid.size > MAX-UNTRUSTED-STRING-SIZE: throw "INVALID_ARGUMENT"
         if (waiting-by-pid_.get pid --if-absent=: 0) >= MAX-UNTRUSTED-WAITING:
@@ -290,8 +292,27 @@ class SystemServiceManager extends ServiceProvider
     if untrusted: return allowed and service.accepts-untrusted
     return not (in-system-process and tags and tags.contains TAG-SANDBOX-ONLY)
 
+  /**
+  Whether the process $pid is sandboxed. A process that is gone has no
+    policy (-1) and may have been a sandbox: it counts as one.
+  */
   static is-untrusted_ pid/int -> bool:
-    return (process-policy_ pid) == ContainerService.POLICY-UNTRUSTED
+    kind := process-policy_ pid
+    return kind == ContainerService.POLICY-UNTRUSTED or kind < 0
+
+  /**
+  Throws if the process $pid is gone.
+
+  A request that a process sent just before it ended is handled after it
+    is gone, possibly after its termination cleanup ($on-process-stop) ran:
+    what the request registers for it (a service, a pending discovery)
+    would stay. While the process exists, its termination notice hasn't
+    been sent (the VM removes the process first), so the cleanup comes
+    after the registration: the caller must not yield between this check
+    and the registration.
+  */
+  static check-running_ pid/int -> none:
+    if (process-policy_ pid) < 0: throw "NO_SUCH_PROCESS"
 
   // TODO(kasper): Consider keeping the list of
   // services in a form that is ready to send
