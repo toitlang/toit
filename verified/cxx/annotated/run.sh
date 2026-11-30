@@ -1595,6 +1595,31 @@ spawn cpp_equivalence mailbox-delivery LP64 64 mailbox_delivery --unwind 4
 spawn cpp_equivalence mailbox-delivery ILP32 32 mailbox_delivery --unwind 4
 spawn cpp_equivalence mailbox-removal LP64 64 mailbox_removal
 spawn cpp_equivalence mailbox-removal ILP32 32 mailbox_removal
+# The mailbox quotas over every sequence of operations (docs/sandbox-
+# guarantee.md, "Messages: bounded mailbox"): the inductive step of the
+# invariant (mailbox_quota.h) for the three public operations, the
+# refused reply's error reply under its two hypotheses (CXXV_REPLY_NOTICE),
+# and the first three operations of a new process (the base case).
+spawn cpp_equivalence mailbox-quota-step LP64 64 mailbox_quota_step --unwind 4
+spawn cpp_equivalence mailbox-quota-step ILP32 32 mailbox_quota_step --unwind 4
+spawn cpp_equivalence mailbox-quota-notice LP64 64 mailbox_quota_step -DCXXV_REPLY_NOTICE --unwind 4
+spawn cpp_equivalence mailbox-quota-notice ILP32 32 mailbox_quota_step -DCXXV_REPLY_NOTICE --unwind 4
+spawn cpp_equivalence mailbox-quota-run LP64 64 mailbox_quota_run --unwind 5
+spawn cpp_equivalence mailbox-quota-run ILP32 32 mailbox_quota_run --unwind 5
+# Mutants: a restricted sender admitted one message beyond its quota, and
+# a removal that does not refund the restricted bytes.
+spawn cpp_violation mailbox-quota-restricted-room LP64 64 mailbox_quota_step process.cc \
+  "the restricted senders' messages stay within the restricted quotas" \
+  "mailbox_has_room(restricted_count_, 1," "mailbox_has_room(restricted_count_, 0," --unwind 4
+spawn cpp_violation mailbox-quota-restricted-room ILP32 32 mailbox_quota_step process.cc \
+  "the restricted senders' messages stay within the restricted quotas" \
+  "mailbox_has_room(restricted_count_, 1," "mailbox_has_room(restricted_count_, 0," --unwind 4
+spawn cpp_violation mailbox-quota-refund LP64 64 mailbox_quota_step process.cc \
+  "the counters are the charges of the queued messages" \
+  "restricted_bytes_ -= size;" "restricted_bytes_ -= 0;" --unwind 4
+spawn cpp_violation mailbox-quota-refund ILP32 32 mailbox_quota_step process.cc \
+  "the counters are the charges of the queued messages" \
+  "restricted_bytes_ -= size;" "restricted_bytes_ -= 0;" --unwind 4
 encoder_handoff() {
   local label="$1" harness="$2" abi="$3" bits="$4" name="$1/$3"
   [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0

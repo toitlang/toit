@@ -38,6 +38,9 @@ slow encoder-collections/LP64                    4  1800
 # 2026-11-29: 291 s CPU in run.sh, peak 3.9 GB virtual (ILP32: 71 s, fast);
 # the program snapshot is most of it (83 s without, run alone).
 slow encode-trace-instance/LP64                  6  1800
+# 2026-11-30: 387 s CPU alone under an 8 GB cap (ILP32: 47 s, fast); the
+# inductive step mailbox-quota-step/LP64 (about 30 s) stays fast.
+slow mailbox-quota-run/LP64                      8  1800
 # 2026-11-29: 350 s CPU in run.sh (peak 4.6 GB virtual); ILP32 44 s, fast.
 slow encode-trace-format1/LP64                   7  1800
 slow event-notifiers/LP64                        3  1800
