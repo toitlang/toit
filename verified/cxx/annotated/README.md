@@ -2216,7 +2216,7 @@ classified):
 
 | Class | Count | Evidence |
 |---|---|---|
-| (a) cannot fail for want of memory | 62 | the primitive's body (or its macro) has no allocation, allocating argument kind (MutableBlob, cstring) or out-of-memory error: checked by contract_check.toit (a tripwire for helpers that allocate; reviewed) |
+| (a) cannot fail for want of memory | 62 | proved never to return an out-of-memory error (branch proofs/never-oom, below): 15 by VeriFast (`not_oom` in the contract), 5 by ESBMC jobs of the body (`CXXV_NOT_OOM`), 42 unreachable (C++ behind ports that never fall back); contract_check.toit takes the class from these and still checks the body for allocating calls, argument kinds and out-of-memory errors as a cross-check (until branch proofs/never-oom the only evidence) |
 | (b) fails for want of memory only before any visible effect | 88 | 86 by tests/ctest/prim-retry-test.cc (below), 82 of them also proved with VeriFast (`oom_clean` or `oom_unchanged`, below; 79 before branch proofs/receive-retry, 77 before branch proofs/primitive-leftovers, 63 before wave 12, 37 before wave 10, 30 before wave 9, 25 before wave 8), 4 of them proved by ESBMC jobs of the body (evidence "esbmc", below: process_send, timer.init, timer.create, events.register_monitor_notifier; branch proofs/retry-rules), none tested only (the receive primitives proved since branch proofs/receive-retry; 3 before it, 7 before branch proofs/retry-rules, 9 before branch proofs/primitive-leftovers, 23 before wave 12, 49 before wave 10, 56 before wave 9); task_new and encode_error (not in the ctest: a format-1 path needs an interpreter, encode_error a scheduler thread) proved by ESBMC jobs of the body since branch proofs/retry-rules (reviewed before) |
 | (c) violates it | 0 | |
 
@@ -2537,6 +2537,84 @@ visit_instance stores the class id into the instance it encodes. Two
 ESBMC defects met (CXX-VERIFICATION-PILOT.md T6, T7: virtual calls on a
 local EncodeVisitor, pointers in raw word storage) are worked around in
 the harness, each a false alarm or a cost, not a weaker property.
+
+### The retry obligation's class (a) (branch proofs/never-oom)
+
+The 62 primitives of class (a) never fail for want of memory, so the
+retry protocol (v2_primitive_failed: a result whose unmarked error is the
+MALLOC_FAILED, ALLOCATION_FAILED or CROSS_PROCESS_GC root) never collects
+and calls them again. Until this branch that was a textual check of their
+bodies (contract_check.toit: no allocating call, argument kind or
+out-of-memory error in the text), which an allocation behind a helper, a
+macro or a callee escapes. It is now a proved postcondition, or the
+primitive's C++ is unreachable:
+
+    fixpoint bool not_oom(void *result) {
+      return is_smi_w((uword)result) || is_heap_w((uword)result) || (uword)result % 4 != 3 ||
+             (Program_FIRST_ERROR_INDEX <= (uword)result / 4 && (uword)result / 4 < Program_ROOT_COUNT &&
+              (uword)result / 4 != Program_ALLOCATION_FAILED_INDEX && (uword)result / 4 != Program_MALLOC_FAILED_INDEX &&
+              (uword)result / 4 != Program_CROSS_PROCESS_GC_INDEX);
+    }
+    fixpoint bool not_oom_in(list<void *> objs, void *result) {
+      return mem(result, objs) || not_oom(result);
+    }
+
+(model/objects.render): no marked word, or an immediate error (FAIL)
+naming an error root other than the three. It is stated without the
+program, as `oom_clean` is; model/retry.h proves the link to the retry
+protocol's own predicate, `not_oom_no_retry` (`[_]program(prog, _)`,
+`error_roots_ok` of its roots, `not_oom(raw)` give `oom_error(prog, raw)
+== false`: the error's root is at another address than the three, by the
+loader's check of distinct error roots, wave 8) and `not_oom_in_no_retry`
+(the same from the heap, `heap_object_not_oom`). `not_oom_in` is for a
+result that may be an object of the heap after the call (the null object,
+a boolean), whose tag VeriFast knows only through the heap.
+
+| Evidence | Count | Primitives |
+|---|---|---|
+| VeriFast (`not_oom(result) == true` or `not_oom_in(objs, result) == true` in the ensures, first among the pure facts; LP64 and ILP32) | 15 | word_size, gc_count, process_current_id, process_system_id, random, spawn_method (prims/word_size, gc_count, process_ids, random, spawn_method.render: smi results); blob_hash_code, hash_simple_json_string (blob_hash.render), string_length, json_skip_whitespace (blob_helpers.render: a smi or FAIL); byte_array_is_valid_string_content (blob_validation.render), string_at (string_at.render), remove_finalizer (finalizers.render), byte_array_is_raw_bytes and byte_array_at_put (byte_array_access.render; their C++ is also unreachable): `not_oom_in` |
+| ESBMC (`CXXV_NOT_OOM` right after each call of the primitive in its harness, cxx/harness/oom_clean.h; LP64 and ILP32) | 5 | timer.arm (timer-arm, timer-arm-deadline), timer.delete (timer-delete), events.read_state (event-read-state), events.unregister_monitor_notifier (event-notifiers), task_transfer (task-transfer) |
+| Unreachable (the C++ behind a port of `prims::never_falls_back`, [unreachable]) | 42 | the comparisons, array and blob accessors and the others of the list, less the two above |
+| Textual only | 0 | |
+
+The harnesses' statement is the same as VeriFast's (`cxxv::not_oom_result`:
+not marked, or an immediate error with an index other than the three),
+with two qualifications. The timer and event harnesses give the process's
+null object as an arbitrary word (an extern HeapObject*), which can be a
+marked one; their statement is the implication "if the null object is a
+heap reference, as the VM's is (the image verifier's `roots_ok`), the
+result is not_oom" (`CXXV_NOT_OOM_OR_NULL`), not an assumption, so the
+jobs' other properties keep the arbitrary word; a first version that
+accepted the null object as itself let a mutant's MALLOC_FAILED word pass
+as a null object of that value. task_transfer's transfer result is
+`Primitive::mark_as_error` of the task it switches to
+(`CXXV_NOT_OOM_OR_TASK`, `marked_task_result`: the task argument has the
+TASK_TAG class and the result is its marked word; read through the
+argument, since ESBMC cannot follow the pointer made from the marked
+word). That one is a marked word that
+the retry protocol unmarks and compares with the three roots; no task is
+one of them because the error roots are strings (spec v2/image.rs
+`roots_ok`, `string_root` for every root from ROOT_FIRST_STRING_I on,
+checked by the proven image reader at install). The textual check did not
+see this case (its tokens are allocations).
+
+Mutants: one per rendering (run.sh `not-oom-*`, VeriFast: an out-of-memory
+error on some path, its error word proved by `error_word` or written out,
+fails the clause) and two controls (`not-oom-control-blob-hash`,
+`not-oom-control-string-at`: the same change with OUT_OF_BOUNDS verifies);
+one per ESBMC family (`not-oom-timer-delete`, `not-oom-events-read-state`,
+`not-oom-task-transfer`: an error check failing with an out-of-memory
+error violates the "not_oom: " property; the timer one with
+`-DCXXV_HEAP_NULL`, which makes the harness's null object a heap
+reference, so that the reported trace does not meet the implication
+vacuously). contract_check.toit
+(check-never-oom) derives the evidence per primitive from the proofs (the
+clause in every rendered definition's ensures, a `pass` entry and a
+mutant; the `a_esbmc` entries' harness, jobs and mutant; the
+[unreachable] list), keeps the textual check of check-prim-retry as a
+cross-check, lists a primitive with textual evidence only, fails on one
+with none, and fails when the model's definitions, the two lemmas or the
+harness statement change.
 
 ### The read-only clause (branches proofs/prims-read-only, proofs/ro-bytes)
 

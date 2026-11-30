@@ -216,6 +216,7 @@ run root/string:
   failures += check-prim-retry root (table.get "prim_retry" --if-absent=: null)
   failures += check-unreachable root (table.get "unreachable" --if-absent=: null) (table.get "prim_retry" --if-absent=: null)
   failures += check-prim-readonly root (table.get "prim_readonly" --if-absent=: null) (table.get "prim_retry" --if-absent=: null) (table.get "unreachable" --if-absent=: null)
+  failures += check-never-oom root (table.get "prim_retry" --if-absent=: null) (table.get "unreachable" --if-absent=: null)
   exit (failures == 0 ? 0 : 1)
 
 // What a primitive whose call cannot fail for want of memory must not
@@ -303,7 +304,8 @@ Checks the [prim_retry] table: every C++ primitive the untrusted policy
   allows (src/primitive_policy.cc: UNTRUSTED_CORE, UNTRUSTED_BITMAP and
   the whole modules of WHOLE_MODULES, src/primitive.h) is classified
   exactly once, and nothing else is: (a) cannot fail for want of memory
-  (its body has none of ALLOCATING-TOKENS), (b) fails for want of memory
+  (its body has none of ALLOCATING-TOKENS, a cross-check: the evidence is
+  check-never-oom's), (b) fails for want of memory
   only before any visible effect (evidence: "test", a case of the
   prim-retry ctest; "verifast", a rendering that proves it; "esbmc", a
   model-checker harness of the body that states it, run at both widths,
@@ -828,6 +830,167 @@ check-prim-readonly root/string table/Map? prim-retry/Map? unreachable/Map? -> i
   if failures == 0:
     lines.do: print it
     print "ok    prim_readonly: $allowed.size primitives of the untrusted set; objects: $(get.call "objects verifast") verifast, $(get.call "objects esbmc") esbmc, $(get.call "objects unreachable") unreachable (Rust port), $(get.call "objects assumed") assumed; bytes: $(get.call "bytes verifast") verifast, $(get.call "bytes esbmc") esbmc, $(get.call "bytes unreachable") unreachable, $(get.call "bytes assumed") assumed ($writers.size write bytes of an existing object)"
+  return failures
+
+// The model's statement of the retry rule's class (a) (model/objects.render)
+// and the lemmas that read it in the retry protocol's terms
+// (model/retry.h); check-never-oom fails when they change.
+NOT-OOM-MODEL ::= [
+  "fixpoint bool not_oom(void *result) {\n  return is_smi_w((uword)result) || is_heap_w((uword)result) || (uword)result % 4 != 3 ||\n         (Program_FIRST_ERROR_INDEX <= (uword)result / 4 && (uword)result / 4 < Program_ROOT_COUNT &&\n          (uword)result / 4 != Program_ALLOCATION_FAILED_INDEX && (uword)result / 4 != Program_MALLOC_FAILED_INDEX &&\n          (uword)result / 4 != Program_CROSS_PROCESS_GC_INDEX);\n}",
+  "fixpoint bool not_oom_in(list<void *> objs, void *result) {\n  return mem(result, objs) || not_oom(result);\n}",
+]
+NOT-OOM-LEMMAS ::= [
+  "lemma void not_oom_no_retry(Program *prog, Object *raw)\n  requires [_]program(prog, ?ids) &*& error_roots_ok(drop(Program_FIRST_ERROR_INDEX, program_roots(prog))) == true &*&\n           not_oom(raw) == true;\n  ensures oom_error(prog, raw) == false;\n{",
+  "lemma void not_oom_in_no_retry(Program *prog, Object *raw)\n  requires [?f]heap(?objs, ?H) &*& [_]program(prog, ?ids) &*&\n           error_roots_ok(drop(Program_FIRST_ERROR_INDEX, program_roots(prog))) == true &*& not_oom_in(objs, raw) == true;\n  ensures [f]heap(objs, H) &*& oom_error(prog, raw) == false;\n{",
+]
+// The model-checker statement (cxx/harness/oom_clean.h).
+NOT-OOM-HARNESS ::= [
+  "#define CXXV_NOT_OOM(result, what) CXXV_ASSERT(cxxv::not_oom_result(result), \"not_oom: \" what)",
+  "inline bool not_oom_result(toit::Object* result) {\n  ::uword w = reinterpret_cast<::uword>(result);\n  if ((w & toit::Error::ERROR_TAG) != toit::Error::ERROR_TAG) return true;\n  ::uword index = w >> toit::Error::ERROR_SHIFT;\n  return index >= static_cast<::uword>(toit::Program::FIRST_ERROR_INDEX) &&\n         index < static_cast<::uword>(toit::Program::ROOT_COUNT) &&\n         index != static_cast<::uword>(toit::Program::ALLOCATION_FAILED_INDEX) &&\n         index != static_cast<::uword>(toit::Program::MALLOC_FAILED_INDEX) &&\n         index != static_cast<::uword>(toit::Program::CROSS_PROCESS_GC_INDEX);\n}",
+]
+
+/**
+Checks the evidence for the retry rule's class (a) ([prim_retry] `a`: the
+  primitives that never return an out-of-memory error, so no collection and
+  retry follow their calls) and prints the tally, one line per primitive.
+
+"verifast": every rendered definition of the primitive's body states
+  `not_oom(result) == true` or `not_oom_in(OBJS, result) == true` in its
+  ensures (model/objects.render; retry.h's not_oom_no_retry and
+  not_oom_in_no_retry prove from it, with the loader's distinct error
+  roots, that the result is no `oom_error`), a rendering is a `pass` entry
+  of cxx/annotated/run.sh, and every such rendering is the sidecar of a
+  run.sh `mutant` expecting "not_oom" (an out-of-memory error on some path).
+"esbmc": an entry of `a_esbmc` (harness, jobs, mutant): the harness calls
+  the primitive and states CXXV_NOT_OOM (cxx/harness/oom_clean.h), its
+  jobs run at LP64 and ILP32 (not known no-verdicts), its mutant (a
+  `cpp_violation`) expects a "not_oom: " property. "unreachable": the C++
+  behind a port of [unreachable] (never called for untrusted code; the
+  port's results complete the primitive, no retry). "textual": none of
+  these, only the textual check of check-prim-retry (no allocating token
+  in the body): listed, not a failure. A primitive with no evidence at all
+  (its body fails the textual check too) fails.
+*/
+check-never-oom root/string table/Map? unreachable/Map? -> int:
+  if not table or not unreachable:
+    print "FAIL  no [prim_retry] or [unreachable] table"
+    return 1
+  failures := 0
+  problem := : | message |
+    failures++
+    print "FAIL  never_oom: $message"
+  repo := fs.dirname root
+  run-sh := (file.read-contents "$root/cxx/annotated/run.sh").to-string
+  run-lines := run-sh.split "\n"
+  mc-jobs := "\n" + (file.read-contents "$root/cxx/annotated/model-check-jobs.sh").to-string
+  model := (file.read-contents "$root/cxx/annotated/model/objects.render").to-string
+  retry := (file.read-contents "$root/cxx/annotated/model/retry.h").to-string
+  harness-h := (file.read-contents "$root/cxx/harness/oom_clean.h").to-string
+  NOT-OOM-MODEL.do: if not model.contains it: problem.call "model/objects.render no longer defines `$(it[..it.index-of "{"].trim)` as checked"
+  NOT-OOM-LEMMAS.do: if not retry.contains it: problem.call "model/retry.h: no proved lemma `$(it[..it.index-of "("])` as checked"
+  NOT-OOM-HARNESS.do: if not harness-h.contains it: problem.call "cxx/harness/oom_clean.h no longer states `$((it.split "\n")[0])` as checked"
+  sources := table["sources"]
+  rendered := rendered-primitives root sources
+  unreachable-names := {}
+  unreachable["primitives"].do: unreachable-names.add it
+  is-pass := : | path/string |
+    found := false
+    run-lines.do: | l/string |
+      if not found and (l.contains " pass \"\" $path ") or (l.ends-with " pass \"\" $path"): found = true
+    found
+  // The renderings a not_oom mutant covers (its sidecar).
+  mutant-renderings := {}
+  run-lines.do: | l/string |
+    if l.starts-with "mutant ":
+      words := l.split " "
+      if words.size > 4 and words[4] == "\"not_oom\"" and words[2].ends-with ".render":
+        mutant-renderings.add "$(words[2][..words[2].size - ".render".size]).gen.c"
+  esbmc := {:}
+  (table.get "a_esbmc" --if-absent=: []).do: | e/Map | esbmc[e["name"]] = e
+  a-names := {}
+  (table.get "a" --if-absent=: []).do: a-names.add it
+  esbmc.do --keys: | name | if not a-names.contains name: problem.call "a_esbmc: $name is not an (a) primitive"
+  states-clause := : | ensures/string |
+    found := ensures.contains "not_oom(result) == true"
+    at := ensures.index-of "not_oom_in("
+    if at >= 0:
+      close := ensures.index-of ")" at
+      if close > 0 and ensures[..close].ends-with ", result" and ensures[close..].starts-with ") == true": found = true
+    found
+  counts := {:}
+  count := : | key | counts[key] = (counts.get key --if-absent=: 0) + 1
+  lines := []
+  textual := []
+  a-names.do: | name/string |
+    evidence := []
+    where := ""
+    defs := rendered.get name --if-absent=: []
+    if not defs.is-empty:
+      stating := defs.filter: | def/List |
+        contract := def[1]
+        at := contract.index-of "ensures"
+        at >= 0 and (states-clause.call contract[at..])
+      passing := defs.filter: is-pass.call it[0]
+      if stating.size == defs.size and not passing.is-empty:
+        evidence.add "verifast"
+        stating.do: | def/List |
+          where = def[0]
+          if not mutant-renderings.contains def[0]:
+            problem.call "$name: $def[0] proves not_oom but no mutant of cxx/annotated/run.sh (pattern \"not_oom\") checks it"
+      else if not stating.is-empty:
+        problem.call "$name: only some renderings state not_oom, or none is a `pass` entry of cxx/annotated/run.sh ($((defs.map: it[0]).join ", "))"
+    if esbmc.contains name:
+      e := esbmc[name]
+      primitive := name[(name.index-of ".") + 1..]
+      path := e.get "harness" --if-absent=: ""
+      harness := path == "" or not file.is-file "$root/$path" ? null : (file.read-contents "$root/$path").to-string
+      ok := true
+      if not harness:
+        problem.call "$name: no harness `$path`"
+        ok = false
+      else:
+        if not harness.contains "primitive_$primitive(": problem.call "$name: $path does not call primitive_$primitive"
+        if not harness.contains "CXXV_NOT_OOM": problem.call "$name: $path states no not_oom property (CXXV_NOT_OOM)"
+      stem := fs.basename path
+      if stem.ends-with ".cc": stem = stem[..stem.size - 3]
+      jobs := e.get "jobs" --if-absent=: []
+      if jobs.is-empty: problem.call "$name: an esbmc evidence names its jobs"
+      jobs.do: | job |
+        ["LP64", "ILP32"].do: | abi |
+          if not (job-spawned run-sh job abi stem):
+            problem.call "$name: no model-checker job $job/$abi of harness $stem in cxx/annotated/run.sh"
+          if mc-jobs.contains "\nknown_noverdict $job/$abi ":
+            problem.call "$name: $job/$abi is a known no-verdict job"
+      mutant := e.get "mutant" --if-absent=: ""
+      at := mutant == "" ? -1 : run-sh.index-of "cpp_violation $mutant "
+      if at < 0:
+        problem.call "$name: no mutant `$mutant` (cpp_violation) in cxx/annotated/run.sh"
+      else if not (command-at run-sh at).contains "\"not_oom: ":
+        problem.call "$name: the mutant $mutant does not expect a not_oom property"
+      evidence.add "esbmc"
+      if where == "": where = "$path ($(jobs.join ", "))"
+    if unreachable-names.contains name:
+      evidence.add "unreachable"
+      if where == "": where = unreachable["list"]
+    if evidence.is-empty:
+      // The textual check (check-prim-retry: no allocating token in the
+      // body) is all there is.
+      module := name[..name.index-of "."]
+      body := sources.contains module ? primitive-body (file.read-contents "$repo/$sources[module]").to-string name[(name.index-of ".") + 1..] : null
+      if body and not (ALLOCATING-TOKENS.any: body.contains it):
+        evidence.add "textual"
+        textual.add name
+      else:
+        problem.call "$name is (a) but has no evidence: no not_oom proof (VeriFast, esbmc), not unreachable, and its body fails the textual check"
+        evidence.add "none"
+    count.call evidence[0]
+    also := evidence.size > 1 ? " (also $(evidence[1..].join ", "))" : ""
+    lines.add "      $(pad name 40) $(pad evidence[0] 12) $where$also"
+  get := : | key | counts.get key --if-absent=: 0
+  if failures == 0:
+    lines.do: print it
+    textual.do: print "note  never_oom: $it: textual evidence only"
+    print "ok    never_oom: $a-names.size (a) primitives: $(get.call "verifast") verifast, $(get.call "esbmc") esbmc, $(get.call "unreachable") unreachable (Rust port), $(get.call "textual") textual only"
   return failures
 
 /**

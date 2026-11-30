@@ -147,7 +147,7 @@ name = "prim_retry"
 rendering = "cxx/annotated/ffi/interpreter_v2.gen.c"
 requires = "prim_out(fn, a, b, e) == true &*& oom_error(prog, e) == true &*& vm_equiv(b, b2) == true &*& prim_out(fn, b2, c, r) == true"
 ensures = "prim_out(fn, a, c, r) == true"
-note = "The retry protocol of the C++ primitives (v2_primitive_failed, as Interpreter::run's): a call that failed for want of memory has no effect the spec sees, so the call after the GC is a completion of the original step. Not stated on the Verus side, where gc_call_primitive's completion clause covers the whole C++ call: an assumption the C++ wrapper alone does not establish (README, wave 6). Wave 7 classified every primitive of the untrusted set ([prim_retry] below, checked by contract_check.toit). What is still assumed: (1) the composition itself, since prim_out is uninterpreted: a completion from a state that collections reach from a's (gc_equiv, the GC's bridge) is a completion of the kind the primitive bridge describes (from a state that collections reach from a's: since stage 0 the Verus contract gc_call_primitive says so, so on the Verus side this composition is the transitivity of gc_steps; before, it claimed a completion from a's state itself, which a collection that frees or renumbers objects contradicts); (2) per primitive, that a failed call has no visible effect: PROVED for the 82 (b) primitives with evidence \"verifast\" (the 3 receive primitives since branch proofs/receive-retry) (VeriFast, LP64 and ILP32: `oom_clean`, every object of the heap before the call unchanged after an error result, or, for the 8 that install a copy-on-write copy first, `oom_unchanged`, the same after an error oom_error retries, which rests on the loader-checked distinct error roots; with the argument slots and the rest of what the contract owns; contract-only callees trusted as elsewhere; mutant finalizer-primitives-oom-after-effect) and for the 6 with evidence \"esbmc\" (process_send, timer.init, timer.create, events.register_monitor_notifier, task_new, encode_error: ESBMC jobs of the body, LP64 and ILP32, compare the caller process and every object the primitive reaches with a snapshot after an out-of-memory result, cxx/harness/oom_clean.h; stubbed callees are contracts, as VeriFast's contract-only callees, each harness naming the proof behind each (encode_error's trace traversal since branch proofs/receive-retry: 11 ESBMC jobs encode-trace-*, read-only on the heap and the program, both widths, the callees of its entry); a mutant each), TESTED only for none (the 3 receive primitives were, until branch proofs/receive-retry; tests/ctest/prim-retry-test.cc, every allocation of one call per primitive made to fail in turn, still runs for 86), REVIEWED for the 62 (a) primitives (no allocation: a textual check of their bodies, not a proof that they never return an out-of-memory error). In a VM built with TOIT_SANDBOX_RUST_GC, for the heaps of untrusted processes, the collections between the failed call and the retry (vm_equiv(b, b2)) are verified/gc's in-place collector, proved to be spec collections as stated at gc_equiv_trans (entry::derive, sandbox_gc_roots, sandbox_gc_verdicts); (1) and (2) are unchanged."
+note = "The retry protocol of the C++ primitives (v2_primitive_failed, as Interpreter::run's): a call that failed for want of memory has no effect the spec sees, so the call after the GC is a completion of the original step. Not stated on the Verus side, where gc_call_primitive's completion clause covers the whole C++ call: an assumption the C++ wrapper alone does not establish (README, wave 6). Wave 7 classified every primitive of the untrusted set ([prim_retry] below, checked by contract_check.toit). What is still assumed: (1) the composition itself, since prim_out is uninterpreted: a completion from a state that collections reach from a's (gc_equiv, the GC's bridge) is a completion of the kind the primitive bridge describes (from a state that collections reach from a's: since stage 0 the Verus contract gc_call_primitive says so, so on the Verus side this composition is the transitivity of gc_steps; before, it claimed a completion from a's state itself, which a collection that frees or renumbers objects contradicts); (2) per primitive, that a failed call has no visible effect: PROVED for the 82 (b) primitives with evidence \"verifast\" (the 3 receive primitives since branch proofs/receive-retry) (VeriFast, LP64 and ILP32: `oom_clean`, every object of the heap before the call unchanged after an error result, or, for the 8 that install a copy-on-write copy first, `oom_unchanged`, the same after an error oom_error retries, which rests on the loader-checked distinct error roots; with the argument slots and the rest of what the contract owns; contract-only callees trusted as elsewhere; mutant finalizer-primitives-oom-after-effect) and for the 6 with evidence \"esbmc\" (process_send, timer.init, timer.create, events.register_monitor_notifier, task_new, encode_error: ESBMC jobs of the body, LP64 and ILP32, compare the caller process and every object the primitive reaches with a snapshot after an out-of-memory result, cxx/harness/oom_clean.h; stubbed callees are contracts, as VeriFast's contract-only callees, each harness naming the proof behind each (encode_error's trace traversal since branch proofs/receive-retry: 11 ESBMC jobs encode-trace-*, read-only on the heap and the program, both widths, the callees of its entry); a mutant each), TESTED only for none (the 3 receive primitives were, until branch proofs/receive-retry; tests/ctest/prim-retry-test.cc, every allocation of one call per primitive made to fail in turn, still runs for 86), REVIEWED for none; for the 62 (a) primitives, which never fail for want of memory, PROVED that they never return an out-of-memory error, so that no retry follows their calls (branch proofs/never-oom; until then a textual check of their bodies, now a cross-check only): 15 by VeriFast (`not_oom` or `not_oom_in` in the contract, LP64 and ILP32; model/retry.h not_oom_no_retry derives `oom_error(prog, result) == false` from it and the loader-checked distinct error roots; a mutant per rendering), 5 by ESBMC jobs of the body (timer.arm, timer.delete, events.read_state, events.unregister_monitor_notifier, task_transfer: CXXV_NOT_OOM after each call, LP64 and ILP32, cxx/harness/oom_clean.h; task_transfer's marked task is no error root because the roots are strings, the image verifier's roots_ok; a mutant per family), 42 unreachable (the C++ behind ports of prims::never_falls_back); textual only: none. In a VM built with TOIT_SANDBOX_RUST_GC, for the heaps of untrusted processes, the collections between the failed call and the retry (vm_equiv(b, b2)) are verified/gc's in-place collector, proved to be spec collections as stated at gc_equiv_trans (entry::derive, sandbox_gc_roots, sandbox_gc_verdicts); (1) and (2) are unchanged."
 
 # The C++ side of the proved in-place collector (verified/gc, linked with
 # TOIT_SANDBOX_RUST_GC; gc/TRUSTED.md section 10): what the glue in
@@ -806,8 +806,10 @@ verifast = "heap(objs, put_field(H, self, index, value)) &*& grows(objs, H, objs
 policy = "src/primitive_policy.cc"
 test = "tests/ctest/prim-retry-test.cc"
 sources = { core = "src/primitive_core.cc", bitmap = "src/primitive_bitmap.cc", timer = "src/resources/timer.cc", events = "src/primitive_events.cc" }
-# (a) Cannot fail for want of memory: no allocation in the primitive (its
-# body is checked for allocating calls, argument kinds and errors).
+# (a) Cannot fail for want of memory: proved never to return an
+# out-of-memory error (a_esbmc below; since branch proofs/never-oom), its
+# body still checked for allocating calls, argument kinds and errors as a
+# cross-check.
 a = [
   "core.array_at", "core.array_at_put", "core.array_length", "core.array_replace",
   "core.blob_equals", "core.blob_hash_code", "core.blob_index_of",
@@ -831,6 +833,30 @@ a = [
   "core.compare_simple_json_string", "core.hash_simple_json_string", "core.json_skip_whitespace",
   "core.size_of_json_number",
   "timer.arm", "timer.delete", "events.read_state", "events.unregister_monitor_notifier",
+]
+# The evidence of (a) (branch proofs/never-oom; contract_check.toit
+# check-never-oom derives it per primitive and prints the tally):
+# "verifast" when every rendered definition of the body states
+# `not_oom(result)` or `not_oom_in(objs, result)` in its ensures
+# (model/objects.render: no marked word, or an immediate error naming an
+# error root other than the three out-of-memory ones; model/retry.h
+# not_oom_no_retry and not_oom_in_no_retry prove from it, with the loader's
+# distinct error roots, that the result is no `oom_error`), the rendering
+# is proved by run.sh and is the sidecar of a `not-oom-*` mutant; "esbmc"
+# for an entry of `a_esbmc` (its harness states CXXV_NOT_OOM right after
+# each call of the primitive, cxx/harness/oom_clean.h; its jobs run at both
+# widths; its mutant puts an out-of-memory error on a path); "unreachable"
+# for the C++ behind a port of [unreachable] (never called for untrusted
+# code); "textual" (the body check above only) listed, none. task_transfer
+# returns the task it switches to, marked: a marked reference to a
+# TASK_TAG object, which none of the three roots is (they are strings: the
+# image verifier's roots_ok, spec v2/image.rs string_root).
+a_esbmc = [
+  { name = "timer.arm", harness = "cxx/harness/timer_arm.cc", jobs = ["timer-arm", "timer-arm-deadline"], mutant = "not-oom-timer-delete" },
+  { name = "timer.delete", harness = "cxx/harness/timer_delete.cc", jobs = ["timer-delete"], mutant = "not-oom-timer-delete" },
+  { name = "events.read_state", harness = "cxx/harness/event_read_state.cc", jobs = ["event-read-state"], mutant = "not-oom-events-read-state" },
+  { name = "events.unregister_monitor_notifier", harness = "cxx/harness/event_notifiers.cc", jobs = ["event-notifiers"], mutant = "not-oom-events-read-state" },
+  { name = "core.task_transfer", harness = "cxx/harness/task_transfer.cc", jobs = ["task-transfer"], mutant = "not-oom-task-transfer" },
 ]
 # (b) Fail for want of memory only before any visible effect. "test": the
 # ctest makes each allocation of a call fail in turn and compares the
