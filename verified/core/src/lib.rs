@@ -72,4 +72,5 @@ pub mod primitive;
 pub mod gcbridge;
 pub mod process;
 pub mod readonly;
+pub mod cpu;
 pub mod loader;

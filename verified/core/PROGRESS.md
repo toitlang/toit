@@ -1,5 +1,40 @@
 # Phase 4a progress (verified core, format 2 on x86-64)
 
+## Resource bounds: work between repeat points, bounded mailbox (branch proofs/resource-bounds, 2026-11-30)
+
+New module `cpu.rs` (proof only, not an epoch input, like readonly.rs).
+`theorem_cpu_step`: every transition (`theorem::outcome` +
+`continues`) of a `wf` state of an accepted program is a repeat point
+(a frame push; a tail call; BRANCH_BACK*, LOOP_REPEAT, LOOP_ARRAY or
+UNWIND keeping the frames; `core.task_transfer`) or moves the top frame
+forward or pops frames, and then strictly decreases `work` (per frame
+`C + 1 + (C - position)`, `C` the bytecodes' length).
+`theorem_cpu_quiet`: along `quiet` steps of `advances` (no repeat point;
+collections allowed, `lemma_gc_work`) at most `work(tr[0]) <= frames *
+(2C + 1)` steps execute an instruction; `lemma_advances_quiet` /
+`lemma_quiet_advances` relate `quiet` to `advances`. Proof: the step
+function by opcode family (one `reveal(step)` each, broadcast
+`lemma_unwind_moves`), the completions (raises, primitive returns, task
+primitives, resource throws incl. TRY's throw in the try block), the
+measure lemmas. No executable code, spec, trusted item or assumption
+changed.
+
+Finding (docs/sandbox-guarantee.md section 7, item 12): LOOP_REPEAT and
+LOOP_ARRAY do not read the preemption word, and the verifier does not
+require their target to call; an accepted program with the body `POP 2;
+LOAD_SMI_0; STORE_LOCAL 1` spins forever and the run-time kill never takes
+effect (host repro in opentoit-sandbox-artifacts/resource-bounds/). Not
+fixed here (roadmap 14a: a verifier rule or a run-loop check).
+
+Proofs: spec 1249, core 1113 -> 1148, core-split 1115 -> 1150 (32-bit:
+1249, 1115 -> 1150, 1117 -> 1152) verified, 0 errors.
+
+Mailbox (verified/cxx): ESBMC jobs `mailbox-quota-step` (the inductive
+step over `_append_message` x2 and `remove_first_message`),
+`mailbox-quota-notice` (a refused reply's error reply, hypotheses H2, H3),
+`mailbox-quota-run` (base case, three operations; LP64 in the slow tier),
+mutants `mailbox-quota-restricted-room` and `mailbox-quota-refund`.
+
 ## Read-only program heap over whole runs (branch proofs/read-only-theorem, 2026-11-29)
 
 New module `readonly.rs` (proof only, not an epoch input, like

@@ -10,8 +10,37 @@
 # numbers are omitted so that the diff of this file shows only claim changes.
 
 ==============================================================================
-Top-level theorems: crate core (4)
+Top-level theorems: crate core (8)
 ==============================================================================
+
+--- theorem_cpu_step  (core/src/cpu.rs)
+pub proof fn theorem_cpu_step(p: Program2, c: Cert, trusted: bool, s: State2, o: Outcome2, s2: State2)
+    requires accepts(p, c, trusted), wf(p, c, s), outcome(p, s, o), continues(o, s2),
+    ensures
+        repeat_point(p, s, s2) || forward(s, s2) || pops(s, s2),
+        repeat_point(p, s, s2) || work(p, s2) < work(p, s),
+
+--- lemma_quiet_advances  (core/src/cpu.rs)
+pub proof fn lemma_quiet_advances(p: Program2, s: State2, s2: State2)
+    requires quiet(p, s, s2),
+    ensures advances(p, s, s2),
+
+--- lemma_advances_quiet  (core/src/cpu.rs)
+pub proof fn lemma_advances_quiet(p: Program2, c: Cert, trusted: bool, s: State2, s2: State2)
+    requires accepts(p, c, trusted), wf(p, c, s), advances(p, s, s2),
+    ensures
+        quiet(p, s, s2) || exists|ga: State2, gb: State2| #[trigger] repeat_around(p, s, ga, gb, s2),
+
+--- theorem_cpu_quiet  (core/src/cpu.rs)
+pub proof fn theorem_cpu_quiet(p: Program2, c: Cert, trusted: bool, tr: Seq<State2>)
+    requires
+        accepts(p, c, trusted),
+        tr.len() >= 1,
+        forall|i: int| 0 <= i < tr.len() ==> #[trigger] wf(p, c, tr[i]),
+        forall|i: int| 0 <= i < tr.len() - 1 ==> #[trigger] quiet(p, tr[i], tr[i + 1]),
+    ensures
+        instr_steps(p, tr, tr.len() - 1) <= work(p, tr[0]),
+        work(p, tr[0]) <= tr[0].frames.len() * (2 * code_len(p) + 1),
 
 --- lemma_collected  (core/src/gcbridge.rs)
 pub proof fn lemma_collected(ap: Program2, cb: Seq<u16>, s: State2, s1: State2, live: Seq<bool>, addr2: Seq<usize>, n0: int)

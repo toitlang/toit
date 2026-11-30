@@ -1,0 +1,746 @@
+// Copyright (C) 2026 Toit contributors.
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License as published by the Free Software Foundation; version
+// 2.1 only.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// The license can be found in the file `LICENSE` in the top level
+// directory of this repository.
+
+//! Work between repeat points (docs/sandbox-guarantee.md, "CPU: work
+//! between repeat points").
+//!
+//! A run of the core is a sequence of steps of `step::advances` (the
+//! relation `run_loop`'s invariant and every handler's `step_post` use).
+//! Code runs again only through a few kinds of steps, the repeat points:
+//! a step that pushes a frame (every call), a tail call (the top frame is
+//! replaced), a step of a backward-jumping instruction that keeps the
+//! frames (BRANCH_BACK*, LOOP_REPEAT, LOOP_ARRAY, UNWIND), and the task
+//! primitive `core.task_transfer` (the machine continues in another task).
+//! Every other step moves the top frame forward or pops frames, and so
+//! strictly decreases `work` (the frames' remaining positions, a frame
+//! weighing more than any move inside a method); collections keep it.
+//!
+//! * `theorem_cpu_step`: every transition of a well-formed state of an
+//!   accepted program is a repeat point or strictly decreases `work`.
+//! * `theorem_cpu_quiet`: along any sequence of the run relation without a
+//!   repeat point (`quiet` steps, collections allowed), at most
+//!   `work(tr[0]) <= frames * (2C + 1)` steps execute an instruction
+//!   (`C` the length of the program's bytecodes).
+//!
+//! Which repeat points the core checks the preemption flag at is a fact
+//! about its handlers, not stated here (the flag has no contract,
+//! `view::Preemption`): calls and tail calls (`calls::push_call`,
+//! `rcalls::call_fast`, `tail.rs`, `machine::preempt_point`) and the
+//! BRANCH_BACK opcodes do; LOOP_REPEAT, LOOP_ARRAY, UNWIND and the task
+//! primitives do not (docs/sandbox-guarantee.md lists the consequences).
+//!
+//! Proof only: no executable code, no assumption. This file is not an
+//! input of the verification epoch (verified/verification-epoch.cmake),
+//! like readonly.rs and process.rs.
+
+use vstd::prelude::*;
+use crate::step::*;
+use toit_spec::types::{Value, Frame, Unwind};
+use toit_spec::v2::types::{State2, Program2, Outcome2, Halt2};
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::spec as sp;
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::types::p1;
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::bytecodes::*;
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::sound::{wf, fbci, cur_op};
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::verifier::{accepts, Cert, PRIM_TASK_TRANSFER};
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::theorem::{completion, continues, outcome};
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::prim::{completes, raised, raised_gc, raised_now, with_heap2, resource_throw,
+    resource_state, prim_returns, prim_complete, prim_success, prim_failure, task_step, task_new_step,
+    machine_completed, prim_missing, prim_denied};
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::gc::{gc_steps, gc_shape, lemma_gc_steps_shape, lemma_gc_steps_trans};
+
+verus! {
+
+// ---------------------------------------------------------------------------
+// The statement.
+
+/// The first `n` frames of `a` and `b` agree.
+pub open spec fn same_upto(a: Seq<Frame>, b: Seq<Frame>, n: int) -> bool {
+    forall|i: int| 0 <= i < n ==> #[trigger] a[i] == b[i]
+}
+
+/// The top frame moves forward: same frames, a larger bci.
+pub open spec fn forward(s: State2, s2: State2) -> bool {
+    &&& s2.frames.len() == s.frames.len()
+    &&& same_upto(s2.frames, s.frames, s.frames.len() as int)
+    &&& s2.bci > s.bci
+}
+
+/// Frames are popped: the frames of `s2` are a strict prefix of those of
+/// `s` (returns, unwinding, the end of a try block).
+pub open spec fn pops(s: State2, s2: State2) -> bool {
+    &&& s2.frames.len() < s.frames.len()
+    &&& same_upto(s2.frames, s.frames, s2.frames.len() as int)
+}
+
+/// A frame is pushed (a call, a block call, a try block, a lazy global's
+/// initializer).
+pub open spec fn pushes(s: State2, s2: State2) -> bool {
+    &&& s2.frames.len() == s.frames.len() + 1
+    &&& same_upto(s2.frames, s.frames, s.frames.len() as int)
+}
+
+/// The tail calls: INVOKE_STATIC_TAIL, INVOKE_LAMBDA_TAIL,
+/// INVOKE_INITIALIZER_TAIL.
+pub open spec fn tail_op(op: u8) -> bool {
+    op == INVOKE_STATIC_TAIL || op == INVOKE_LAMBDA_TAIL || op == INVOKE_INITIALIZER_TAIL
+}
+
+/// The instructions that may move their frame backward: the BRANCH_BACK
+/// opcodes, the loop steps, and UNWIND (a pending branch to its own frame).
+pub open spec fn back_op(op: u8) -> bool {
+    ||| (BRANCH_BACK <= op && op <= BRANCH_BACK_IF_NOT_NULL)
+    ||| op == BRANCH_BACK_S
+    ||| op == LOOP_REPEAT
+    ||| op == LOOP_ARRAY
+    ||| op == UNWIND
+}
+
+/// The step from `s` is the task primitive `core.task_transfer`.
+pub open spec fn transfer(p: Program2, s: State2) -> bool {
+    sp::step(p, s) == Outcome2::Primitive(s, 0u8, PRIM_TASK_TRANSFER as u16)
+}
+
+/// A repeat point: a step after which code that already ran may run
+/// again. A frame push, a tail call (the top frame replaced), a
+/// backward-jumping instruction that keeps the frames, or a task transfer.
+pub open spec fn repeat_point(p: Program2, s: State2, s2: State2) -> bool {
+    ||| pushes(s, s2)
+    ||| (tail_op(cur_op(p, s)) && s2.frames.len() == s.frames.len()
+            && same_upto(s2.frames, s.frames, s.frames.len() - 1))
+    ||| (back_op(cur_op(p, s)) && s2.frames.len() == s.frames.len()
+            && same_upto(s2.frames, s.frames, s.frames.len() as int))
+    ||| transfer(p, s)
+}
+
+/// The length of the program's bytecodes.
+pub open spec fn code_len(p: Program2) -> int {
+    p.bytecodes.len() as int
+}
+
+/// The position frame `fi` continues at (`v2::sound::fbci`: the top
+/// frame's bci, else the return address of the frame above), clamped to
+/// `0..=C`.
+pub open spec fn wpos(p: Program2, s: State2, fi: int) -> int {
+    let b = fbci(s, fi);
+    if b < 0 { 0 } else if b > code_len(p) { code_len(p) } else { b }
+}
+
+/// The weight of frame `fi`: `C + 1` for the frame, plus what remains of
+/// the code after its position. A frame outweighs any move inside one.
+pub open spec fn fwork(p: Program2, s: State2, fi: int) -> int {
+    code_len(p) + 1 + (code_len(p) - wpos(p, s, fi))
+}
+
+/// The weights of the first `n` frames.
+pub open spec fn work_upto(p: Program2, s: State2, n: int) -> int
+    decreases n,
+{
+    if n <= 0 { 0 } else { work_upto(p, s, n - 1) + fwork(p, s, n - 1) }
+}
+
+/// The work measure: the weights of all frames.
+pub open spec fn work(p: Program2, s: State2) -> int {
+    work_upto(p, s, s.frames.len() as int)
+}
+
+// ---------------------------------------------------------------------------
+// The measure.
+
+proof fn lemma_fwork_range(p: Program2, s: State2, fi: int)
+    ensures code_len(p) + 1 <= fwork(p, s, fi) <= 2 * code_len(p) + 1,
+{
+}
+
+proof fn lemma_work_upto_range(p: Program2, s: State2, n: int)
+    requires n >= 0,
+    ensures n * (code_len(p) + 1) <= work_upto(p, s, n) <= n * (2 * code_len(p) + 1),
+    decreases n,
+{
+    if n > 0 {
+        lemma_work_upto_range(p, s, n - 1);
+        lemma_fwork_range(p, s, n - 1);
+        assert(n * (code_len(p) + 1) == (n - 1) * (code_len(p) + 1) + (code_len(p) + 1)) by (nonlinear_arith);
+        assert(n * (2 * code_len(p) + 1) == (n - 1) * (2 * code_len(p) + 1) + (2 * code_len(p) + 1))
+            by (nonlinear_arith);
+    }
+}
+
+/// The bound: `work(s) <= frames * (2C + 1)`.
+pub proof fn lemma_work_bound(p: Program2, s: State2)
+    ensures 0 <= work(p, s) <= s.frames.len() * (2 * code_len(p) + 1),
+{
+    lemma_work_upto_range(p, s, s.frames.len() as int);
+    assert(0 <= s.frames.len() * (code_len(p) + 1)) by (nonlinear_arith);
+}
+
+/// Frames with the same position have the same weights.
+proof fn lemma_work_upto_eq(p: Program2, s: State2, s2: State2, n: int)
+    requires forall|fi: int| 0 <= fi < n ==> #[trigger] wpos(p, s, fi) == wpos(p, s2, fi),
+    ensures work_upto(p, s, n) == work_upto(p, s2, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_work_upto_eq(p, s, s2, n - 1);
+        assert(wpos(p, s, n - 1) == wpos(p, s2, n - 1));
+    }
+}
+
+/// Moving the top frame forward from a bci inside the code decreases the
+/// work.
+pub proof fn lemma_forward_work(p: Program2, s: State2, s2: State2)
+    requires forward(s, s2), s.frames.len() > 0, (s.bci as int) < code_len(p),
+    ensures work(p, s2) < work(p, s),
+{
+    let n = s.frames.len() as int;
+    assert forall|fi: int| 0 <= fi < n - 1 implies #[trigger] wpos(p, s, fi) == wpos(p, s2, fi) by {
+        assert(s2.frames[fi + 1] == s.frames[fi + 1]);
+    }
+    lemma_work_upto_eq(p, s, s2, n - 1);
+    assert(wpos(p, s, n - 1) == s.bci as int);
+    assert(wpos(p, s2, n - 1) > wpos(p, s, n - 1));
+}
+
+/// Popping frames decreases the work (whatever the new top's position).
+pub proof fn lemma_pops_work(p: Program2, s: State2, s2: State2)
+    requires pops(s, s2),
+    ensures work(p, s2) < work(p, s),
+{
+    let n = s.frames.len() as int;
+    let m = s2.frames.len() as int;
+    lemma_work_upto_range(p, s, n);
+    if m == 0 {
+        assert(n * (code_len(p) + 1) >= code_len(p) + 1) by (nonlinear_arith) requires n >= 1, code_len(p) >= 0;
+    } else {
+        assert forall|fi: int| 0 <= fi < m - 1 implies #[trigger] wpos(p, s, fi) == wpos(p, s2, fi) by {
+            assert(s2.frames[fi + 1] == s.frames[fi + 1]);
+        }
+        lemma_work_upto_eq(p, s, s2, m - 1);
+        lemma_fwork_range(p, s2, m - 1);
+        lemma_fwork_range(p, s, m - 1);
+        lemma_fwork_range(p, s, m);
+        lemma_work_upto_mono(p, s, m + 1, n);
+        assert(work_upto(p, s2, m) == work_upto(p, s2, m - 1) + fwork(p, s2, m - 1));
+        assert(work_upto(p, s, m + 1) == work_upto(p, s, m) + fwork(p, s, m));
+        assert(work_upto(p, s, m) == work_upto(p, s, m - 1) + fwork(p, s, m - 1));
+    }
+}
+
+proof fn lemma_work_upto_mono(p: Program2, s: State2, a: int, b: int)
+    requires 0 <= a <= b,
+    ensures work_upto(p, s, a) <= work_upto(p, s, b),
+    decreases b - a,
+{
+    if a < b {
+        lemma_work_upto_mono(p, s, a, b - 1);
+        lemma_fwork_range(p, s, b - 1);
+    }
+}
+
+/// Collections keep the work (they keep the frames and the bci).
+pub proof fn lemma_gc_work(p: Program2, s: State2, s2: State2)
+    requires gc_steps(p, s, s2),
+    ensures work(p, s2) == work(p, s), s2.frames == s.frames, s2.bci == s.bci,
+{
+    lemma_gc_steps_shape(p, s, s2);
+    lemma_work_upto_eq(p, s, s2, s.frames.len() as int);
+}
+
+// ---------------------------------------------------------------------------
+// The classification of a step.
+
+/// Where a continuing state of a step from `s` can be.
+pub open spec fn moves(p: Program2, s: State2, s2: State2) -> bool {
+    forward(s, s2) || pops(s, s2) || repeat_point(p, s, s2)
+}
+
+/// The step's outcome `o` from `s`: a continuing state moves; a raise is
+/// in the instruction's frames (its completion unwinds from there); a
+/// PRIMITIVE is in `s` itself.
+pub open spec fn out_moves(p: Program2, s: State2, o: Outcome2) -> bool {
+    match o {
+        Outcome2::Next(s2) => moves(p, s, s2),
+        Outcome2::Halt(s2, h) => h is Yield ==> moves(p, s, s2),
+        Outcome2::Raise(s2, _) => s2.frames == s.frames,
+        Outcome2::Primitive(s2, _, _) => s2 == s,
+        Outcome2::Stuck(_) => true,
+    }
+}
+
+/// What an unwinding from `s` continues in: frames popped, or (a pending
+/// branch to the top frame itself) the same frames.
+pub open spec fn unwinds_to(s: State2, u: Unwind, s2: State2) -> bool {
+    ||| pops(s, s2)
+    ||| (u is Branch && sp::unw_target(u) == sp::top_index(s) && s2.frames == s.frames)
+}
+
+pub open spec fn unwind_moves(p: Program2, s: State2, u: Unwind) -> bool {
+    &&& sp::unwind(p, s, u) is Next ==> unwinds_to(s, u, sp::unwind(p, s, u)->Next_0)
+    &&& !(sp::unwind(p, s, u) is Halt && sp::unwind(p, s, u)->Halt_1 is Yield)
+}
+
+/// An unwinding pops frames, unless it completes a branch in the top frame.
+pub broadcast proof fn lemma_unwind_moves(p: Program2, s: State2, u: Unwind)
+    ensures
+        #[trigger] sp::unwind(p, s, u) is Next ==> unwinds_to(s, u, sp::unwind(p, s, u)->Next_0),
+        !(sp::unwind(p, s, u) is Halt && sp::unwind(p, s, u)->Halt_1 is Yield),
+        !(sp::unwind(p, s, u) is Raise), !(sp::unwind(p, s, u) is Primitive),
+    decreases s.frames.len(),
+{
+    if s.frames.len() > 0 && !(sp::top(s).base as int > s.stack.len()) && sp::unw_target(u) != sp::top_index(s)
+        && !sp::top(s).handler {
+        lemma_unwind_moves(p, sp::pop_frame(s), u);
+    }
+}
+
+/// The instruction facts the classification needs (all about the frames,
+/// the bci and the program, so collections keep them): the instruction
+/// lies in its method, and HASH_FIND's miss target is ahead.
+pub open spec fn instr_facts(p: Program2, s: State2) -> bool {
+    &&& sp::instruction_ok(p, s)
+    &&& !is_twin(cur_op(p, s))
+    &&& p.bytecodes.len() < 0x1000_0000
+    &&& (cur_op(p, s) == HASH_FIND ==> toit_spec::spec_common::u16_at(p1(p), s.bci + 1) > 0)
+}
+
+/// A well-formed state of an accepted program has the instruction facts.
+pub proof fn lemma_instr_facts(p: Program2, c: Cert, trusted: bool, s: State2)
+    requires accepts(p, c, trusted), wf(p, c, s),
+    ensures instr_facts(p, s),
+{
+    toit_spec::v2::sound_instr::lemma_instr(p, c, trusted, s);
+    toit_spec::v2::sound_instr::lemma_instr_twin(p, c, trusted, s);
+}
+
+#[verifier::spinoff_prover]
+#[verifier::rlimit(200)]
+proof fn lemma_step_local(p: Program2, s: State2)
+    requires instr_facts(p, s), toit_spec::v2::sound_instr::fam_local(cur_op(p, s)),
+    ensures out_moves(p, s, sp::step(p, s)),
+{
+    broadcast use lemma_unwind_moves;
+    reveal(sp::step);
+}
+
+#[verifier::spinoff_prover]
+#[verifier::rlimit(200)]
+proof fn lemma_step_field(p: Program2, s: State2)
+    requires instr_facts(p, s), toit_spec::v2::sound_instr::fam_field(cur_op(p, s)),
+    ensures out_moves(p, s, sp::step(p, s)),
+{
+    broadcast use lemma_unwind_moves;
+    reveal(sp::step);
+}
+
+#[verifier::spinoff_prover]
+#[verifier::rlimit(200)]
+proof fn lemma_step_block(p: Program2, s: State2)
+    requires instr_facts(p, s), toit_spec::v2::sound_instr::fam_block(cur_op(p, s)),
+    ensures out_moves(p, s, sp::step(p, s)),
+{
+    broadcast use lemma_unwind_moves;
+    reveal(sp::step);
+}
+
+#[verifier::spinoff_prover]
+#[verifier::rlimit(200)]
+proof fn lemma_step_call(p: Program2, s: State2)
+    requires instr_facts(p, s), toit_spec::v2::sound_instr::fam_call(cur_op(p, s)),
+    ensures out_moves(p, s, sp::step(p, s)),
+{
+    broadcast use lemma_unwind_moves;
+    reveal(sp::step);
+}
+
+#[verifier::spinoff_prover]
+#[verifier::rlimit(200)]
+proof fn lemma_step_virtual(p: Program2, s: State2)
+    requires instr_facts(p, s), toit_spec::v2::sound_instr::fam_virtual(cur_op(p, s)),
+    ensures out_moves(p, s, sp::step(p, s)),
+{
+    broadcast use lemma_unwind_moves;
+    reveal(sp::step);
+}
+
+#[verifier::spinoff_prover]
+#[verifier::rlimit(200)]
+proof fn lemma_step_tail(p: Program2, s: State2)
+    requires instr_facts(p, s), toit_spec::v2::sound_instr::fam_tail(cur_op(p, s)),
+    ensures out_moves(p, s, sp::step(p, s)),
+{
+    broadcast use lemma_unwind_moves;
+    reveal(sp::step);
+}
+
+#[verifier::spinoff_prover]
+#[verifier::rlimit(200)]
+proof fn lemma_step_unwind(p: Program2, s: State2)
+    requires instr_facts(p, s), toit_spec::v2::sound_instr::fam_unwind(cur_op(p, s)),
+    ensures out_moves(p, s, sp::step(p, s)),
+{
+    broadcast use lemma_unwind_moves;
+    reveal(sp::step);
+}
+
+#[verifier::spinoff_prover]
+#[verifier::rlimit(200)]
+proof fn lemma_step_prim(p: Program2, s: State2)
+    requires instr_facts(p, s), toit_spec::v2::sound_instr::fam_prim(cur_op(p, s)),
+    ensures out_moves(p, s, sp::step(p, s)),
+{
+    broadcast use lemma_unwind_moves;
+    reveal(sp::step);
+}
+
+/// Every outcome of the step function moves (`out_moves`).
+pub proof fn lemma_step_moves(p: Program2, s: State2)
+    requires instr_facts(p, s),
+    ensures out_moves(p, s, sp::step(p, s)),
+{
+    let op = cur_op(p, s);
+    toit_spec::v2::sound_instr::lemma_families(op);
+    if toit_spec::v2::sound_instr::fam_local(op) { lemma_step_local(p, s); }
+    else if toit_spec::v2::sound_instr::fam_field(op) { lemma_step_field(p, s); }
+    else if toit_spec::v2::sound_instr::fam_block(op) { lemma_step_block(p, s); }
+    else if toit_spec::v2::sound_instr::fam_call(op) { lemma_step_call(p, s); }
+    else if toit_spec::v2::sound_instr::fam_virtual(op) { lemma_step_virtual(p, s); }
+    else if toit_spec::v2::sound_instr::fam_tail(op) { lemma_step_tail(p, s); }
+    else if toit_spec::v2::sound_instr::fam_unwind(op) { lemma_step_unwind(p, s); }
+    else { lemma_step_prim(p, s); }
+}
+
+// ---------------------------------------------------------------------------
+// The completions: raises, primitive calls, resource throws.
+
+/// A raise from a state with the frames of `s` (completed by `raised`: the
+/// exception is thrown) continues with frames popped.
+proof fn lemma_raised_pops(p: Program2, s: State2, s1: State2, v: Value, o: Outcome2)
+    requires s1.frames == s.frames, raised(p, s1, v, o),
+    ensures
+        o is Next ==> pops(s, o->Next_0),
+        !(o is Halt && o->Halt_1 is Yield),
+{
+    broadcast use lemma_unwind_moves;
+    if raised_gc(p, s1, v, o) {
+        reveal(raised_gc);
+        let s3 = choose|s3: State2| #[trigger] gc_steps(p, s1, s3) && toit_spec::v2::gc::kept(s1.heap, v)
+            && raised_now(p, s3, v, o);
+        lemma_gc_steps_shape(p, s1, s3);
+    }
+}
+
+/// Unwinding past a try block (the top frame, flagged) that is not the
+/// unwinding's target enters the finally code of the frame below at the
+/// try block's return address.
+pub broadcast proof fn lemma_try_unwind(p: Program2, s0: State2, u: Unwind)
+    requires s0.frames.len() > 0, sp::top(s0).handler, sp::unw_target(u) != sp::top_index(s0),
+    ensures
+        #[trigger] sp::unwind(p, s0, u) is Next ==> {
+            let s2 = sp::unwind(p, s0, u)->Next_0;
+            &&& s2.frames == sp::pop_frame(s0).frames
+            &&& s2.bci == sp::top(s0).ret
+        },
+{
+}
+
+/// A resource throw (`resource_throw`) continues with frames popped, in
+/// the TRY's frame after the TRY (at a TRY: the error is thrown in the try
+/// block, whose finally code then runs), or with a call (the fallback of a
+/// double operator).
+proof fn lemma_resource_moves(p: Program2, s: State2, o1: Outcome2, o: Outcome2, s2: State2)
+    requires instr_facts(p, s), resource_throw(p, s, o1), completes(p, o1, o), continues(o, s2),
+    ensures moves(p, s, s2),
+{
+    broadcast use lemma_unwind_moves, lemma_try_unwind;
+    let s0 = resource_state(p, s);
+    let b = s.bci as int;
+    if 0 <= b < p.bytecodes.len() && base_op(p.bytecodes[b]) == TRY && sp::op_try(p, s) is Next
+        && (sp::op_try(p, s)->Next_0).stack.len() < 0x4000_0000 && (sp::op_try(p, s)->Next_0).frames.len() < 0x4000_0000 {
+        // The try block's frame, flagged, returning after the TRY.
+        assert(s0.frames.len() == s.frames.len() + 1);
+        assert(same_upto(s0.frames, s.frames, s.frames.len() as int));
+        assert(sp::top(s0).handler && sp::top(s0).ret == s.bci + 1);
+        let n = s.frames.len() as int;
+        assert(sp::pop_frame(s0).frames.len() == n);
+        assert(same_upto(sp::pop_frame(s0).frames, s.frames, n));
+        match o1 {
+            Outcome2::Raise(s1, v) => {
+                if raised_gc(p, s1, v, o) {
+                    reveal(raised_gc);
+                    let s3 = choose|s3: State2| #[trigger] gc_steps(p, s1, s3) && toit_spec::v2::gc::kept(s1.heap, v)
+                        && raised_now(p, s3, v, o);
+                    lemma_gc_steps_shape(p, s1, s3);
+                }
+            },
+            _ => {},
+        }
+    } else {
+        assert(s0 == s);
+        match o1 {
+            Outcome2::Raise(s1, v) => { lemma_raised_pops(p, s, s1, v, o); },
+            _ => {},
+        }
+    }
+}
+
+/// A completion of a PRIMITIVE step (in `s`) continues after the
+/// instruction (a failure), with frames popped (a return or a thrown
+/// error), or, for `core.task_transfer`, in another task.
+proof fn lemma_completion_moves(p: Program2, s: State2, module: u8, index: u16, o1: Outcome2, o: Outcome2,
+    s2: State2)
+    requires
+        instr_facts(p, s),
+        sp::step(p, s) == Outcome2::Primitive(s, module, index),
+        completion(p, s, module, index, o1),
+        completes(p, o1, o),
+        continues(o, s2),
+    ensures moves(p, s, s2) || transfer(p, s),
+{
+    broadcast use lemma_unwind_moves;
+    match o1 {
+        Outcome2::Raise(s1, v) => {
+            if o1 == prim_missing(p, s) {
+            } else if machine_completed(module, index) && o1 == task_step(p, s, index) {
+                assert(index as int == toit_spec::v2::verifier::PRIM_TASK_NEW);
+            } else {
+                let (h2, r) = choose|h2: Seq<toit_spec::types::HeapObj>, r: toit_spec::v2::prim::PrimRet|
+                    #[trigger] prim_returns(p, s, module, index, h2, r) && o1 == prim_complete(p, s, h2, r);
+            }
+            lemma_raised_pops(p, s, s1, v, o);
+        },
+        _ => {
+            if o1 == prim_missing(p, s) || o1 == prim_denied(p, s) {
+                assert(moves(p, s, s2));
+            } else if exists|h2: Seq<toit_spec::types::HeapObj>, r: toit_spec::v2::prim::PrimRet|
+                #[trigger] prim_returns(p, s, module, index, h2, r) && o1 == prim_complete(p, s, h2, r) {
+                let (h2, r) = choose|h2: Seq<toit_spec::types::HeapObj>, r: toit_spec::v2::prim::PrimRet|
+                    #[trigger] prim_returns(p, s, module, index, h2, r) && o1 == prim_complete(p, s, h2, r);
+                assert(moves(p, s, s2));
+            } else {
+                assert(machine_completed(module, index) && o1 == task_step(p, s, index));
+                if index as int != toit_spec::v2::verifier::PRIM_TASK_NEW {
+                    assert(index == PRIM_TASK_TRANSFER as u16);
+                    assert(transfer(p, s));
+                } else {
+                    assert(moves(p, s, s2));
+                }
+            }
+        },
+    }
+}
+
+/// Every transition from a state with the instruction facts moves, or the
+/// step is a task transfer.
+pub proof fn lemma_outcome_moves(p: Program2, s: State2, o: Outcome2, s2: State2)
+    requires instr_facts(p, s), outcome(p, s, o), continues(o, s2),
+    ensures moves(p, s, s2) || transfer(p, s),
+{
+    lemma_step_moves(p, s);
+    if completes(p, sp::step(p, s), o) {
+        match sp::step(p, s) {
+            Outcome2::Raise(s1, v) => { lemma_raised_pops(p, s, s1, v, o); },
+            _ => {},
+        }
+    } else if exists|o1: Outcome2| #[trigger] resource_throw(p, s, o1) && completes(p, o1, o) {
+        let o1 = choose|o1: Outcome2| #[trigger] resource_throw(p, s, o1) && completes(p, o1, o);
+        lemma_resource_moves(p, s, o1, o, s2);
+    } else {
+        match sp::step(p, s) {
+            Outcome2::Primitive(s1, module, index) => {
+                let o1 = choose|o1: Outcome2| #[trigger] completion(p, s1, module, index, o1) && completes(p, o1, o);
+                lemma_completion_moves(p, s, module, index, o1, o, s2);
+            },
+            _ => {},
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The theorems.
+
+/// THEOREM (work between repeat points, one step). Every transition of a
+/// well-formed state of an accepted program is a repeat point
+/// (`repeat_point`: a frame push, a tail call, a BRANCH_BACK, LOOP_REPEAT,
+/// LOOP_ARRAY or UNWIND that keeps the frames, or `core.task_transfer`) or
+/// moves the top frame forward or pops frames, and then strictly decreases
+/// `work`.
+pub proof fn theorem_cpu_step(p: Program2, c: Cert, trusted: bool, s: State2, o: Outcome2, s2: State2)
+    requires accepts(p, c, trusted), wf(p, c, s), outcome(p, s, o), continues(o, s2),
+    ensures
+        repeat_point(p, s, s2) || forward(s, s2) || pops(s, s2),
+        repeat_point(p, s, s2) || work(p, s2) < work(p, s),
+{
+    lemma_instr_facts(p, c, trusted, s);
+    lemma_outcome_moves(p, s, o, s2);
+    if !repeat_point(p, s, s2) {
+        if forward(s, s2) {
+            lemma_forward_work(p, s, s2);
+        } else {
+            lemma_pops_work(p, s, s2);
+        }
+    }
+}
+
+/// The transition `ga -> gb` around collections from `s` to `s2`, without
+/// a repeat point.
+pub open spec fn quiet_around(p: Program2, s: State2, ga: State2, gb: State2, s2: State2) -> bool {
+    &&& gc_steps(p, s, ga)
+    &&& exists|o: Outcome2| #[trigger] outcome(p, ga, o) && continues(o, gb)
+    &&& !repeat_point(p, ga, gb)
+    &&& gc_steps(p, gb, s2)
+}
+
+/// A step of the run relation without a repeat point: collections only
+/// (or nothing), or a transition that is not a repeat point with
+/// collections before and after it (`lemma_quiet_advances`: every quiet
+/// step is a step of `step::advances`).
+pub open spec fn quiet(p: Program2, s: State2, s2: State2) -> bool {
+    ||| gc_steps(p, s, s2)
+    ||| exists|ga: State2, gb: State2| #[trigger] quiet_around(p, s, ga, gb, s2)
+}
+
+/// The transition `ga -> gb` around collections from `s` to `s2` is a
+/// repeat point.
+pub open spec fn repeat_around(p: Program2, s: State2, ga: State2, gb: State2, s2: State2) -> bool {
+    &&& gc_steps(p, s, ga)
+    &&& exists|o: Outcome2| #[trigger] outcome(p, ga, o) && continues(o, gb)
+    &&& repeat_point(p, ga, gb)
+    &&& gc_steps(p, gb, s2)
+}
+
+/// A quiet step is a step of the run relation.
+pub proof fn lemma_quiet_advances(p: Program2, s: State2, s2: State2)
+    requires quiet(p, s, s2),
+    ensures advances(p, s, s2),
+{
+    if gc_steps(p, s, s2) {
+        lemma_advances_gc_only(p, s, s2);
+    } else {
+        let (ga, gb) = choose|ga: State2, gb: State2| #[trigger] quiet_around(p, s, ga, gb, s2);
+        assert(advances_now(p, ga, gb));
+        assert(gc_around(p, s, ga, gb, s2));
+    }
+}
+
+/// Every step of the run relation from a well-formed state of an accepted
+/// program is quiet, or its transition (between collections) is a repeat
+/// point.
+pub proof fn lemma_advances_quiet(p: Program2, c: Cert, trusted: bool, s: State2, s2: State2)
+    requires accepts(p, c, trusted), wf(p, c, s), advances(p, s, s2),
+    ensures
+        quiet(p, s, s2) || exists|ga: State2, gb: State2| #[trigger] repeat_around(p, s, ga, gb, s2),
+{
+    toit_spec::v2::gc::lemma_gc_steps_refl(p, s);
+    toit_spec::v2::gc::lemma_gc_steps_refl(p, s2);
+    if s2 == s {
+    } else if exists|o: Outcome2| #[trigger] outcome(p, s, o) && continues(o, s2) {
+        if !repeat_point(p, s, s2) {
+            assert(quiet_around(p, s, s, s2, s2));
+        } else {
+            assert(repeat_around(p, s, s, s2, s2));
+        }
+    } else {
+        let (ga, gb) = choose|ga: State2, gb: State2| #[trigger] gc_around(p, s, ga, gb, s2);
+        if gb == ga {
+            lemma_gc_steps_trans(p, s, ga, s2);
+        } else if !repeat_point(p, ga, gb) {
+            assert(quiet_around(p, s, ga, gb, s2));
+        } else {
+            assert(repeat_around(p, s, ga, gb, s2));
+        }
+    }
+}
+
+/// The steps of `tr` (the first `n`) that execute an instruction: not
+/// collections only.
+pub open spec fn instr_steps(p: Program2, tr: Seq<State2>, n: int) -> int
+    decreases n,
+{
+    if n <= 0 { 0 } else { instr_steps(p, tr, n - 1) + if gc_steps(p, tr[n - 1], tr[n]) { 0int } else { 1int } }
+}
+
+proof fn lemma_quiet_chain(p: Program2, c: Cert, trusted: bool, tr: Seq<State2>, n: int)
+    requires
+        accepts(p, c, trusted),
+        1 <= n < tr.len(),
+        forall|i: int| 0 <= i < tr.len() ==> #[trigger] wf(p, c, tr[i]),
+        forall|i: int| 0 <= i < tr.len() - 1 ==> #[trigger] quiet(p, tr[i], tr[i + 1]),
+    ensures instr_steps(p, tr, n) + work(p, tr[n]) <= work(p, tr[0]),
+    decreases n,
+{
+    if n > 1 {
+        lemma_quiet_chain(p, c, trusted, tr, n - 1);
+    }
+    let i = n - 1;
+    let a = tr[i];
+    let b = tr[i + 1];
+    assert(quiet(p, tr[i], tr[i + 1]));
+    assert(wf(p, c, tr[i]));
+    assert(i + 1 == n);
+    if gc_steps(p, a, b) {
+        lemma_gc_work(p, a, b);
+    } else {
+        let (ga, gb) = choose|ga: State2, gb: State2| #[trigger] quiet_around(p, a, ga, gb, b);
+        let o = choose|o: Outcome2| #[trigger] outcome(p, ga, o) && continues(o, gb);
+        lemma_gc_work(p, a, ga);
+        lemma_gc_work(p, gb, b);
+        // The instruction facts depend on the frames, the bci and the
+        // program only: collections keep them.
+        lemma_instr_facts(p, c, trusted, a);
+        assert(instr_facts(p, ga));
+        lemma_outcome_moves(p, ga, o, gb);
+        if forward(ga, gb) {
+            lemma_forward_work(p, ga, gb);
+        } else {
+            lemma_pops_work(p, ga, gb);
+        }
+        assert(work(p, b) < work(p, a));
+    }
+    assert(instr_steps(p, tr, n) == instr_steps(p, tr, n - 1) + if gc_steps(p, a, b) { 0int } else { 1int });
+    if n == 1 { assert(instr_steps(p, tr, 0) == 0); }
+}
+
+/// THEOREM (work between repeat points). Along a sequence of steps of the
+/// run relation through well-formed states of an accepted program in which
+/// no transition is a repeat point (`quiet`), the steps that execute an
+/// instruction number at most `work(tr[0])`, which is at most
+/// `frames * (2C + 1)` (`C` the length of the bytecodes, `frames` the
+/// frames of `tr[0]`). Every step of the run relation is quiet or passes a
+/// repeat point (`lemma_advances_quiet`).
+pub proof fn theorem_cpu_quiet(p: Program2, c: Cert, trusted: bool, tr: Seq<State2>)
+    requires
+        accepts(p, c, trusted),
+        tr.len() >= 1,
+        forall|i: int| 0 <= i < tr.len() ==> #[trigger] wf(p, c, tr[i]),
+        forall|i: int| 0 <= i < tr.len() - 1 ==> #[trigger] quiet(p, tr[i], tr[i + 1]),
+    ensures
+        instr_steps(p, tr, tr.len() - 1) <= work(p, tr[0]),
+        work(p, tr[0]) <= tr[0].frames.len() * (2 * code_len(p) + 1),
+{
+    lemma_work_bound(p, tr[0]);
+    lemma_work_bound(p, tr.last());
+    if tr.len() > 1 {
+        lemma_quiet_chain(p, c, trusted, tr, tr.len() - 1);
+    }
+}
+
+} // verus!
