@@ -705,12 +705,9 @@ bool MessageDecoder::decode_rpc_reply_id(const uint8* message, int* id) {
   return true;
 }
 
-void MessageDecoder::register_external_allocations() {
+ExternalAdmission MessageDecoder::register_external_allocations() {
   ASSERT(!decoding_tison());
-  ObjectHeap* heap = process_->object_heap();
-  for (unsigned i = 0; i < externals_count(); i++) {
-    heap->register_external_allocation(externals_sizes_[i]);
-  }
+  return process_->adopt_external_allocations(externals_sizes_, externals_count());
 }
 
 void MessageDecoder::remove_disposing_finalizers() {

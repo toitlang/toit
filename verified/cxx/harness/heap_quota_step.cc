@@ -30,11 +30,14 @@
 //      contract H-GC, heap_quota.h S5; then the pending limit and L = M);
 //   16 RECEIVE: MessageDecoder::register_external_allocations, the
 //      receiver's adoption of a message's out-of-line blocks
-//      (task_receive_message, main_arguments, spawn_arguments), under the
-//      HYPOTHESIS H-RECV (CXXV_RECEIVE_ADMITTED): the blocks' accounting
-//      sizes sum to at most ObjectHeap::max_external_allocation(). The
-//      code does not check it (heap-quota-receive, without the hypothesis,
-//      finds the violation: a finding).
+//      (task_receive_message, main_arguments, spawn_arguments) through
+//      Process::adopt_external_allocations, which admits them as one
+//      external allocation (since branch fix/receive-quota; before, it
+//      charged them unchecked and the job assumed the hypothesis H-RECV,
+//      the blocks within ObjectHeap::max_external_allocation(): the
+//      finding heap-quota-receive, docs/sandbox-guarantee.md section 7
+//      item 14). Also: a message refused for good (EXTERNALS_NEVER_FIT)
+//      could never fit, its blocks exceed the quota less the heap's page.
 // With CXXV_HEAP_FLOOR the job checks the floor instead (heap-quota-floor):
 // for a sandboxed process with a floor, a GROW or EXTERNAL operation that
 // takes system memory succeeds only if the free system heap
@@ -42,7 +45,7 @@
 // least the floor plus the growth headroom plus what it took.
 //
 // Hypotheses (each used where named): the invariant itself in the state
-// before (the induction hypothesis); H-GC (S5); H-RECV (RECEIVE only); a
+// before (the induction hypothesis); H-GC (S5); a
 // refunded or transferred buffer is a live registration (its accounting
 // size is part of `registered`: (A)); H-CFG (the floor and the growth
 // headroom sum to a word); H-SIM (host: the simulated system heap's
@@ -285,7 +288,8 @@ int main() {
     unsigned count = nondet_uint();
     CXXV_ASSUME(count <= MESSAGING_ENCODING_MAX_EXTERNALS);
     decoder.externals_count_ = count;
-    uword sum = 0;
+    // The exact sum (eight blocks can exceed a 32-bit word).
+    WideBytes sum = 0;
     for (unsigned i = 0; i < MESSAGING_ENCODING_MAX_EXTERNALS; i++) {
       word size = nondet_word();
       // A block is shorter than MESSAGING_ENCODING_MAX_SIZE (read_block),
@@ -294,14 +298,14 @@ int main() {
       decoder.externals_sizes_[i] = size;
       if (i < count) sum += static_cast<uword>(size);
     }
-#ifdef CXXV_RECEIVE_ADMITTED
-    // H-RECV: the receiver had room for the blocks.
-    word room = heap->max_external_allocation();
-    CXXV_ASSUME(room >= 0 && sum <= static_cast<uword>(room));
-#endif
-    CXXV_ASSUME(sum <= UINTPTR_MAX - registered);
-    decoder.register_external_allocations();
-    registered += sum;
+    ExternalAdmission admission = decoder.register_external_allocations();
+    CXXV_ASSERT(admission == EXTERNALS_ADOPTED || admission == EXTERNALS_NO_ROOM || admission == EXTERNALS_NEVER_FIT,
+                "a receipt is adopted, refused for now or refused for good");
+    CXXV_ASSERT(admission != EXTERNALS_NEVER_FIT || sum + TOIT_PAGE_SIZE > static_cast<WideBytes>(max),
+                "a message refused for good could never fit: its blocks exceed the quota less the heap's page");
+    // Only an adopted receipt is charged (accounting_ok below: a refused
+    // one leaves the counter as it was).
+    if (admission == EXTERNALS_ADOPTED) registered += static_cast<uword>(sum);
 #endif
   } else {
     CXXV_ASSUME(false);

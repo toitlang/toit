@@ -135,11 +135,18 @@ Heap (verified/cxx, branch proofs/heap-accounting): the C++ heap
 accounting as an inductive invariant (docs/sandbox-guarantee.md clause 10,
 1.2 "Heap jobs"): ESBMC jobs `heap-quota-{grow,external,refund,limit,
 receive-admitted}` (the step per entry point), `heap-quota-run` (base
-case), `heap-quota-floor-{grow,external}`, the negative jobs
-`heap-quota-receive` (finding: a received message's blocks are not
-charged against the quota, section 7 item 14) and `heap-quota-slack`, and
-seven mutants. The Verus side (the accounting clause in the allocator
-contracts the core relies on) is not started.
+case), `heap-quota-floor-{grow,external}`, the negative job
+`heap-quota-slack`, and nine mutants. The finding of the negative job
+`heap-quota-receive` (a received message's blocks were not charged against
+the quota, section 7 item 14) is fixed on branch fix/receive-quota
+(2026-12-01): `Process::adopt_external_allocations` admits a receipt like
+an external allocation, the RECEIVE step holds without the hypothesis
+H-RECV, the finding job became the mutant `heap-quota-receive-unchecked`
+(with `heap-quota-receive-never-fit-early`), and the three receive
+primitives' retry rule is proved again for the new failure paths
+(VeriFast decoder, both widths, mutants `receive-admission-*`,
+`receive-never-fit-oom`). The Verus side (the accounting clause in the
+allocator contracts the core relies on) is not started.
 
 ## Read-only program heap over whole runs (branch proofs/read-only-theorem, 2026-11-29)
 

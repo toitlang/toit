@@ -169,6 +169,7 @@
 #define Program_ALLOCATION_FAILED_INDEX 7
 #define Program_FIRST_ERROR_INDEX 7
 #define Program_PERMISSION_DENIED_INDEX 25
+#define Program_QUOTA_EXCEEDED_INDEX 26
 #define Program_ERROR_INDEX 12
 #define Program_ILLEGAL_UTF_8_INDEX 15
 #define Program_INVALID_ARGUMENT_INDEX 16
@@ -237,6 +238,10 @@
 #define MessageDecoder_DECODE_SUCCESS 0
 #define MessageDecoder_DECODE_ALLOCATION_FAILED 1
 #define MessageDecoder_DECODE_MALFORMED_INPUT 2
+// enum ExternalAdmission (src/messaging.h).
+#define EXTERNALS_ADOPTED 0
+#define EXTERNALS_NO_ROOM 1
+#define EXTERNALS_NEVER_FIT 2
 #define Smi_MAX_SMI_VALUE ((word)(UINTPTR_MAX / 4))
 #define Smi_MIN_SMI_VALUE ((word)(-(word)(UINTPTR_MAX / 4) - 1))
 #define WORD_BIT_SIZE ((int)(sizeof(word) * 8))

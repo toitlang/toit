@@ -97,8 +97,7 @@ static void fuzz_ipc(const uint8* data, size_t size) {
   memcpy(message + MESSAGING_HEADER_SIZE, data, size);
   MessageDecoder receiver(process, message);
   receiver.decode();
-  if (receiver.success()) {
-    receiver.register_external_allocations();
+  if (receiver.success() && receiver.register_external_allocations() == EXTERNALS_ADOPTED) {
     free(message);
   } else {
     receiver.remove_disposing_finalizers();
@@ -134,16 +133,16 @@ static void fuzz(const uint8* data, size_t size) {
 
   MessageDecoder receiver(process, message);
   Object* received = receiver.decode();
-  if (!receiver.success()) {
-    // The decoder must accept everything the encoder produces (unless
-    // the process heap is full).
-    if (!receiver.allocation_failed()) abort();
+  // The decoder must accept everything the encoder produces (unless the
+  // process heap is full, or its quota has no room for the externals: the
+  // harness's process has none).
+  if (!receiver.success() && !receiver.allocation_failed()) abort();
+  if (!receiver.success() || receiver.register_external_allocations() != EXTERNALS_ADOPTED) {
     receiver.remove_disposing_finalizers();
     MessageDecoder::deallocate(message);
     free(original);
     return;
   }
-  receiver.register_external_allocations();
   free(message);  // Keeps the externals, which are now owned by the heap.
 
   word copy_length = 0;

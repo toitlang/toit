@@ -86,6 +86,19 @@ enum {
   MESSAGING_RESERVED_MESSAGE_TYPES = 64,
 };
 
+// The receiver's admission of a decoded message's out-of-line blocks to its
+// heap (Process::adopt_external_allocations, from
+// MessageDecoder::register_external_allocations).
+enum ExternalAdmission {
+  // Charged to the heap: the decoded objects are the receiver's.
+  EXTERNALS_ADOPTED = 0,
+  // The heap's quota has no room for them now: a collection may make room.
+  EXTERNALS_NO_ROOM = 1,
+  // More than the heap's quota can ever hold (the quota less the page a
+  // heap always holds).
+  EXTERNALS_NEVER_FIT = 2,
+};
+
 // The offset of the encoding in a message with [blocks] out-of-line blocks
 // (the header and the table of blocks before it).
 inline word messaging_encoding_offset(uword blocks) {
@@ -433,7 +446,11 @@ class MessageDecoder {
   bool allocation_failed() const { return status_ == DECODE_ALLOCATION_FAILED; }
   bool malformed_input() const { return status_ == DECODE_MALFORMED_INPUT; }
 
-  void register_external_allocations();
+  // After a successful decode: charges the out-of-line blocks to the
+  // process's heap (Process::adopt_external_allocations), unless the result
+  // is not EXTERNALS_ADOPTED; then nothing is charged and the caller gives
+  // the blocks back (remove_disposing_finalizers).
+  ExternalAdmission register_external_allocations();
   void remove_disposing_finalizers();
 
   // Decodes the message's value. A success has read every out-of-line block

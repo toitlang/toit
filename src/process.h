@@ -388,6 +388,15 @@ class Process : public ProcessListFromProcessGroup::Element,
     object_heap_.unregister_external_allocation(size);
   }
 
+  // Charges a received message's out-of-line blocks to the heap: [count]
+  // accounting sizes (a byte array its length, a string its length + 1,
+  // the sizes VmFinalizerNode::free_external_memory refunds). A heap with a
+  // cap (a quota) admits them as one external allocation
+  // (should_allow_external_allocation, as AllocationManager admits a
+  // buffer); a heap without one takes them unchecked, as before. Charges
+  // nothing unless the result is EXTERNALS_ADOPTED.
+  ExternalAdmission adopt_external_allocations(const word* sizes, uword count);
+
   int64 bytes_allocated_delta() {
     int64 current = object_heap()->total_bytes_allocated();
     int64 result = current - last_bytes_allocated_;

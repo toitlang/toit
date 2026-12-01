@@ -296,6 +296,36 @@ program. A value of 0 means unlimited. Defaults of the untrusted policy:
 | total CPU time (`cpu_budget_us`) | unlimited | unlimited | `Scheduler::tick` |
 | allowed-target set (`max_send_grants`) | 64 | 64 | `ProcessGroup::grant_send_to` |
 
+The heap quota counts the heap's pages and the external memory charged to
+it: external strings and byte arrays, and (since branch fix/receive-quota,
+2026-12-01) the out-of-line blocks of every message the process receives,
+charged when it receives them (`task_receive_message`, `main_arguments`,
+`spawn_arguments` through `Process::adopt_external_allocations`). Before,
+received blocks were charged without a check: a sandbox with a 2 MB quota
+that sent itself large messages and received them with the receive
+primitive alone held 31 MB (docs/sandbox-guarantee.md, section 7, item 14).
+A receipt is admitted like an external allocation of the blocks' total
+(a byte array's length, a string's length + 1: what is refunded when the
+object dies), with three outcomes:
+
+| The receiver's heap | Outcome |
+|---|---|
+| has room (or has no quota: trusted code without one, as before) | the message is received and its blocks are charged |
+| has no room now | the receive fails with `ALLOCATION_FAILED` and changes nothing: the message stays queued and whole (the retry rule, proved); the interpreter collects and retries, and after the retries the program gets the error (from the library's message processing, `OUT_OF_MEMORY`-class, catchable): the receiver's own live data leaves no room, as for any allocation |
+| can never hold the blocks: their total exceeds the quota less one page (the page a heap always holds; 32 KB on 64-bit hosts, 4 KB on 32-bit hosts and devices) | `task_receive_message` drops the message like a malformed one: the receive gives null, which the library skips as a canceled message, and the messages behind it are received (kept, it would block the mailbox for good). `main_arguments`/`spawn_arguments` free the arguments and fail with `QUOTA_EXCEEDED`: the process can't start, the uncaught error ends it before its main runs |
+
+The sender is not told of a drop: like a malformed message, the message was
+admitted to the mailbox and is lost at receipt. With the default quotas no
+message is dropped (a sender's message is at most `max_mailbox_bytes` x 4
+at a receiver: 4 MB against 64 MB on hosts, 128 KB against 128 KB on
+devices, where a message must also leave the heap's 4 KB page: a trusted
+sender's message above 124 KB to a sandbox with the default quota is
+dropped); only a launcher's quotas below that make a drop possible.
+A dropped RPC reply leaves its call waiting until its own timeout.
+Tests: tests/sandbox/quota-heap-receive-test.toit,
+quota-heap-receive-never-fits-test.toit, quota-heap-arguments-test.toit,
+quota-heap-receive-trusted-test.toit.
+
 On a device the heap quota alone does not keep memory for the system: the
 128 KB default is more than a classic ESP32 has free with WiFi up (about 75
 KB), so a sandbox could grow until the system had less than 1 KB free, and
@@ -1475,6 +1505,20 @@ the ESP32-S3 with firmware built with the verified core
   sandbox whose allocations keep failing for a while (the stall seen was
   idle, without failing allocations, so that rule would not have caught
   it).
+- A message whose out-of-line blocks the receiver's heap quota can never
+  hold is dropped at receipt (see "Quotas"), silently for the sender; a
+  dropped RPC reply leaves its call waiting until its own timeout. A rule
+  of branch fix/receive-quota (2026-12-01), for the owner to confirm: the
+  alternatives are refusing such a message at the send (the sender's
+  mailbox outcome; the send would need the message's out-of-line total,
+  which the mailbox does not record today, and the receiver's quota),
+  replacing a dropped RPC reply by the error reply `[id, true,
+  "QUOTA_EXCEEDED", null]` as for a refused one, or ending the receiver
+  (which would let any sender end a sandbox with one large message).
+  A message that fits the quota but not the receiver's live data stays
+  queued: a receiver that keeps catching the error and never frees memory
+  receives nothing more (as with a message whose decoded objects don't
+  fit, before).
 - A kill takes effect only after the running primitive returns. The C++
   primitives of the untrusted set are audited to be bounded by their
   quota-bounded arguments (docs/sandbox-primitive-audit.md); the Rust ports

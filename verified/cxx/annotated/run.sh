@@ -1653,10 +1653,11 @@ spawn cpp_violation mailbox-quota-refund ILP32 32 mailbox_quota_step process.cc 
 # sandbox-guarantee.md, "Heap: the accounting invariant"; harness
 # heap_quota.h): the inductive step for each entry point that changes a
 # counter (heap_quota_step: GROW, EXTERNAL, REFUND, LIMIT with the collector
-# by its contract, RECEIVE under H-RECV), the base case (heap_quota_run: a
+# by its contract, RECEIVE with the receipt's admission: since branch
+# fix/receive-quota no hypothesis H-RECV), the base case (heap_quota_run: a
 # new process and two operations), the floor at the two allocation sites
-# that check it (CXXV_HEAP_FLOOR), the slack's witness (CXXV_NO_SLACK) and
-# the finding (RECEIVE without H-RECV). heap_quota_inc SRC INC extracts
+# that check it (CXXV_HEAP_FLOOR) and the slack's witness (CXXV_NO_SLACK).
+# heap_quota_inc SRC INC extracts
 # the functions under test that live in files whose other functions the
 # harness replaces by contracts (the collector, the bump allocators).
 heap_quota_inc() {
@@ -1685,7 +1686,7 @@ heap_quota_inc() {
          active && /^}$/ { active=0; guard=0 }
          /^#else/ { guard=0 }
          END { if (found != 1 || active) exit 1 }' "$src/heap_roots.cc" &&
-    awk '/^void MessageDecoder::register_external_allocations\(\) \{$/ { active=1; found++ }
+    awk '/^ExternalAdmission MessageDecoder::register_external_allocations\(\) \{$/ { active=1; found++ }
          active { print }
          active && /^}$/ { active=0 }
          END { if (found != 1 || active) exit 1 }' "$src/messaging.cc"
@@ -1723,7 +1724,7 @@ HEAP_GROW=(-DCXXV_HEAP_OPS=1 --unwind 3)
 HEAP_EXTERNAL=(-DCXXV_HEAP_OPS=2 --unwind 3)
 HEAP_REFUND=(-DCXXV_HEAP_OPS=4 --unwind 3)
 HEAP_LIMIT=(-DCXXV_HEAP_OPS=8 --unwind 3)
-HEAP_RECEIVE=(-DCXXV_HEAP_OPS=16 -DCXXV_RECEIVE_ADMITTED --unwind 9)
+HEAP_RECEIVE=(-DCXXV_HEAP_OPS=16 --unwind 9)
 for abi in LP64:64 ILP32:32; do
   a="${abi%:*}" b="${abi#*:}"
   spawn heap_quota equivalence heap-quota-grow "$a" "$b" heap_quota_step "${HEAP_GROW[@]}"
@@ -1734,10 +1735,6 @@ for abi in LP64:64 ILP32:32; do
   spawn heap_quota equivalence heap-quota-run "$a" "$b" heap_quota_run --unwind 4
   spawn heap_quota equivalence heap-quota-floor-grow "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_GROW[@]}"
   spawn heap_quota equivalence heap-quota-floor-external "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_EXTERNAL[@]}"
-  # The finding: a message's blocks adopted without an admission check
-  # exceed the quota (tests: opentoit-sandbox-artifacts/heap-accounting).
-  spawn heap_quota finding heap-quota-receive "$a" "$b" heap_quota_step "the heap stays within its quota" \
-    -DCXXV_HEAP_OPS=16 --unwind 9
   # The slack is needed: with the bound M itself a new heap exceeds it.
   spawn heap_quota finding heap-quota-slack "$a" "$b" heap_quota_run "the heap stays within its quota" \
     -DCXXV_NO_SLACK --unwind 4
@@ -1772,6 +1769,18 @@ for abi in LP64:64 ILP32:32; do
     "a sandbox's heap growth leaves the floor and the growth headroom free" \
     "!process_->sandbox_floor_allows(length)" "false" \
     -DCXXV_HEAP_FLOOR "${HEAP_EXTERNAL[@]}"
+  # The receipt's admission (branch fix/receive-quota): taken out, a
+  # message's blocks exceed the quota (the finding heap-quota-receive was
+  # this, before the fix); a message refused for good one page early,
+  # although it could fit.
+  spawn heap_quota_mutant heap-quota-receive-unchecked "$a" "$b" heap_quota_step process.cc \
+    "the heap stays within its quota" \
+    "if (!should_allow_external_allocation(total)) return EXTERNALS_NO_ROOM;" "" \
+    "${HEAP_RECEIVE[@]}"
+  spawn heap_quota_mutant heap-quota-receive-never-fit-early "$a" "$b" heap_quota_step process.cc \
+    "a message refused for good could never fit: its blocks exceed the quota less the heap's page" \
+    "total > max - TOIT_PAGE_SIZE) return EXTERNALS_NEVER_FIT;" "total > max - 2 * TOIT_PAGE_SIZE) return EXTERNALS_NEVER_FIT;" \
+    "${HEAP_RECEIVE[@]}"
 done
 encoder_handoff() {
   local label="$1" harness="$2" abi="$3" bits="$4" name="$1/$3"
@@ -2712,6 +2721,19 @@ mutant arguments-oom-drops-slot decoder/message_decoder.render src/primitive_cor
 mutant spawn-arguments-oom-drops-slot decoder/message_decoder.render src/primitive_core.cc "Cannot prove.*oom_error" "$DEC_OPTS" \
   "PRIMITIVE(spawn_arguments)@@    FAIL(ALLOCATION_FAILED);" \
   "    process->clear_spawn_arguments();\n    MessageDecoder::deallocate(arguments);\n    FAIL(ALLOCATION_FAILED);"
+# The receipt's admission to the heap quota (branch fix/receive-quota): a
+# refusal (no room now) that keeps the objects' finalizers (the lent
+# blocks are not the message's again), or that drops the message (the
+# retry rule: an out-of-memory result leaves the mailbox); a message that
+# never fits dropped with an out-of-memory error (it would be retried
+# with the message gone).
+mutant receive-admission-no-give-back decoder/message_decoder.render src/primitive_core.cc "dec_back|No matching" "$DEC_OPTS" \
+  "own live data leaves no room@@decoder.remove_disposing_finalizers();" "decoder.success();"
+mutant receive-admission-drops-message decoder/message_decoder.render src/primitive_core.cc "Cannot prove.*oom_error" "$DEC_OPTS" \
+  "own live data leaves no room@@      FAIL(ALLOCATION_FAILED);" \
+  "      //@ open queued(message);\n      //@ close dying(message);\n      process->remove_first_message();\n      FAIL(ALLOCATION_FAILED);"
+mutant receive-never-fit-oom decoder/message_decoder.render src/primitive_core.cc "Cannot prove.*oom_error" "$DEC_OPTS" \
+  "it would block the mailbox for good@@      return process->null_object();" "      FAIL(ALLOCATION_FAILED);"
 # The retry rule's heap part (branch proofs/receive-retry): the decoder
 # writes only the objects it allocates (every decode function ensures
 # `forall(objs, (same_obj)(H, H2))`, which the three receive primitives'

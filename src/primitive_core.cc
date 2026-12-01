@@ -195,10 +195,24 @@ PRIMITIVE(main_arguments) {
     MessageDecoder::deallocate(arguments);
     FAIL(INVALID_ARGUMENT);
   }
+  // The heap's quota is charged with the out-of-line blocks here (see
+  // task_receive_message).
+  ExternalAdmission admission = decoder.register_external_allocations();
+  if (admission == EXTERNALS_NO_ROOM) {
+    decoder.remove_disposing_finalizers();
+    FAIL(ALLOCATION_FAILED);
+  }
+  if (admission == EXTERNALS_NEVER_FIT) {
+    // More than the quota can ever hold: the process can't start (the error
+    // ends it before its main runs).
+    decoder.remove_disposing_finalizers();
+    process->clear_main_arguments();
+    MessageDecoder::deallocate(arguments);
+    FAIL(QUOTA_EXCEEDED);
+  }
 
   process->clear_main_arguments();
   free(arguments);
-  decoder.register_external_allocations();
   return decoded;
 }
 
@@ -219,10 +233,21 @@ PRIMITIVE(spawn_arguments) {
     MessageDecoder::deallocate(arguments);
     FAIL(INVALID_ARGUMENT);
   }
+  // As main_arguments.
+  ExternalAdmission admission = decoder.register_external_allocations();
+  if (admission == EXTERNALS_NO_ROOM) {
+    decoder.remove_disposing_finalizers();
+    FAIL(ALLOCATION_FAILED);
+  }
+  if (admission == EXTERNALS_NEVER_FIT) {
+    decoder.remove_disposing_finalizers();
+    process->clear_spawn_arguments();
+    MessageDecoder::deallocate(arguments);
+    FAIL(QUOTA_EXCEEDED);
+  }
 
   process->clear_spawn_arguments();
   free(arguments);
-  decoder.register_external_allocations();
   return decoded;
 }
 
@@ -2519,7 +2544,24 @@ PRIMITIVE(task_receive_message) {
       process->remove_first_message();
       return process->null_object();
     }
-    decoder.register_external_allocations();
+    // The heap's quota is charged with the out-of-line blocks here, at
+    // receipt (docs/sandbox-policy.md, "Quotas"). Refused, the decoded
+    // objects give their blocks back to the message.
+    ExternalAdmission admission = decoder.register_external_allocations();
+    if (admission == EXTERNALS_NO_ROOM) {
+      // As a failed allocation: the message stays queued, the interpreter
+      // collects and retries; a receiver whose own live data leaves no room
+      // gets ALLOCATION_FAILED.
+      decoder.remove_disposing_finalizers();
+      FAIL(ALLOCATION_FAILED);
+    }
+    if (admission == EXTERNALS_NEVER_FIT) {
+      // More than the quota can ever hold: dropped like a malformed message
+      // (kept, it would block the mailbox for good).
+      decoder.remove_disposing_finalizers();
+      process->remove_first_message();
+      return process->null_object();
+    }
     system_message->free_data_but_keep_externals();
 
     array->at_put(0, Smi::from(system_message->type()));

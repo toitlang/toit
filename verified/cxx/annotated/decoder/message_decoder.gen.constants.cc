@@ -42,6 +42,8 @@ struct vf_probe_22 : MessageDecoder { static_assert((TAG_TRUE) == (4), "TAG_TRUE
 struct vf_probe_23 : TisonDecoder { static_assert((TISON_MARKER) == (((uint32)0xa68900f7)), "TISON_MARKER"); static_assert(vf_same<decltype(TISON_MARKER), decltype(((uint32)0xa68900f7))>::value, "type of TISON_MARKER"); };
 struct vf_probe_24 : TisonDecoder { static_assert((TISON_VERSION) == (1), "TISON_VERSION"); static_assert(vf_same<decltype(TISON_VERSION), decltype(1)>::value, "type of TISON_VERSION"); };
 struct vf_probe_25 : TisonDecoder { static_assert((TISON_VERSION_SHIFT) == (((uint32)8)), "TISON_VERSION_SHIFT"); static_assert(vf_same<decltype(TISON_VERSION_SHIFT), decltype(((uint32)8))>::value, "type of TISON_VERSION_SHIFT"); };
+static_assert((EXTERNALS_NEVER_FIT) == (2), "EXTERNALS_NEVER_FIT");
+static_assert((EXTERNALS_NO_ROOM) == (1), "EXTERNALS_NO_ROOM");
 static_assert((Error::ERROR_SHIFT) == (2), "Error_ERROR_SHIFT");
 static_assert(vf_same<decltype(Error::ERROR_SHIFT), decltype(2)>::value, "type of Error_ERROR_SHIFT");
 static_assert((Error::ERROR_TAG) == (((uword)3)), "Error_ERROR_TAG");
@@ -63,4 +65,5 @@ static_assert((MESSAGE_SYSTEM) == (3), "MESSAGE_SYSTEM");
 static_assert((MESSAGING_HEADER_SIZE) == (8), "MESSAGING_HEADER_SIZE");
 static_assert((Program::ALLOCATION_FAILED_INDEX) == (7), "Program_ALLOCATION_FAILED_INDEX");
 static_assert((Program::INVALID_ARGUMENT_INDEX) == (16), "Program_INVALID_ARGUMENT_INDEX");
+static_assert((Program::QUOTA_EXCEEDED_INDEX) == (26), "Program_QUOTA_EXCEEDED_INDEX");
 }  // namespace toit

@@ -170,6 +170,28 @@ Process::~Process() {
   }
 }
 
+ExternalAdmission Process::adopt_external_allocations(const word* sizes, uword count) {
+  if (object_heap_.has_max_heap_size()) {
+    // The sum; a sum above a word (on 32 bits, MESSAGING_ENCODING_MAX_EXTERNALS
+    // blocks below 2^30 each can exceed it) never fits.
+    word total = 0;
+    for (uword i = 0; i < count; i++) {
+      word size = sizes[i];
+      if (size < 0 || size > INTPTR_MAX - total) return EXTERNALS_NEVER_FIT;
+      total += size;
+    }
+    if (total != 0) {
+      // A heap always holds its first page (the new space's), so blocks
+      // above the quota less a page fit after no collection.
+      word max = object_heap_.max_heap_size();
+      if (max <= TOIT_PAGE_SIZE || total > max - TOIT_PAGE_SIZE) return EXTERNALS_NEVER_FIT;
+      if (!should_allow_external_allocation(total)) return EXTERNALS_NO_ROOM;
+    }
+  }
+  for (uword i = 0; i < count; i++) register_external_allocation(sizes[i]);
+  return EXTERNALS_ADOPTED;
+}
+
 void Process::set_main_arguments(uint8* arguments) {
   ASSERT(main_arguments_ == null);
   main_arguments_ = arguments;

@@ -7,8 +7,8 @@
 // policy's max_heap_bytes; the job checks the invariant there, and that the
 // first limit is exactly the two pages of the slack (L = 2 pages, computed
 // before M is installed) and the pending limit min(M, 4 pages). Then
-// CXXV_RUN_STEPS (2) operations (GROW, EXTERNAL, REFUND, LIMIT, RECEIVE under
-// H-RECV, as in heap_quota_step), each a symbolic choice with symbolic
+// CXXV_RUN_STEPS (2) operations (GROW, EXTERNAL, REFUND, LIMIT, RECEIVE, as
+// in heap_quota_step), each a symbolic choice with symbolic
 // sizes, with the invariant after each; the external counter is checked
 // against the list of the registrations made so far (not a summary), and a
 // refund refunds one of them.
@@ -211,18 +211,18 @@ int main() {
         if (refunded != 0) live_count = 0;
       }
     } else {
-      // RECEIVE of a message with one block, under H-RECV.
+      // RECEIVE of a message with one block (admitted by the code since
+      // branch fix/receive-quota; before, under the hypothesis H-RECV).
       *const_cast<Process**>(&decoder.process_) = process;
       word size = nondet_word();
       CXXV_ASSUME(0 <= size && size <= MESSAGING_ENCODING_MAX_SIZE);
       decoder.externals_count_ = 1;
       decoder.externals_sizes_[0] = size;
-      word room = heap->max_external_allocation();
-      CXXV_ASSUME(room >= 0 && size <= room);
-      decoder.register_external_allocations();
-      live[live_count] = size;
-      live_string[live_count] = false;
-      live_count++;
+      if (decoder.register_external_allocations() == EXTERNALS_ADOPTED) {
+        live[live_count] = size;
+        live_string[live_count] = false;
+        live_count++;
+      }
     }
     uword sum = 0;
     for (unsigned i = 0; i < live_count; i++) sum += static_cast<uword>(live[i]);

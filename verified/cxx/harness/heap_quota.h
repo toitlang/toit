@@ -41,13 +41,15 @@
 // 100; the device default 0 uses the shared spare page), the chunk
 // descriptors and page metadata, and the finalizer nodes (malloc).
 //
-// NOT MAINTAINED by the code: a message's out-of-line blocks, which the
-// receiver's decoder adopts as external memory
-// (MessageDecoder::register_external_allocations, from task_receive_message,
-// main_arguments, spawn_arguments) without an admission check; the jobs
-// cover the receipt only under the hypothesis that the blocks fit
-// (CXXV_RECEIVE_ADMITTED), and heap-quota-receive shows the violation
-// without it (docs/sandbox-guarantee.md, section 7).
+// A message's out-of-line blocks, which the receiver's decoder adopts as
+// external memory (MessageDecoder::register_external_allocations, from
+// task_receive_message, main_arguments, spawn_arguments), are admitted
+// like an external allocation (Process::adopt_external_allocations, since
+// branch fix/receive-quota). Before, they were charged without a check:
+// the jobs covered the receipt only under the hypothesis H-RECV that the
+// blocks fit, and the finding job heap-quota-receive showed the violation
+// without it (docs/sandbox-guarantee.md, section 7, item 14); both are
+// gone, the mutant heap-quota-receive-unchecked takes the check out.
 
 #pragma once
 
