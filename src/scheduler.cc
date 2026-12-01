@@ -1204,6 +1204,21 @@ void Scheduler::tick(Locker& locker, int64 now) {
     printf("[floor-gc] collections=%u processes=%u\n",
            static_cast<unsigned>(floor_collections.load()),
            static_cast<unsigned>(floor_collected_processes.load()));
+#ifdef CONFIG_TOIT_SANDBOX_GC_FOOTPRINT
+    // The footprint of untrusted heaps around their collections in this
+    // window (src/heap.cc): per kind (minor = scavenges, full = the rest),
+    // collections, bytes of pages before, bytes in use and of pages after
+    // (sums), the largest heap after, bytes given back and taken.
+    uint32 fp[2][7];
+    ObjectHeap::heartbeat_footprint(fp);
+    for (int i = 0; i < 2; i++) {
+      printf("[gc-fp] %s n=%u size_before=%u used_after=%u size_after=%u max_after=%u released=%u taken=%u\n",
+             i == 0 ? "minor" : "full",
+             static_cast<unsigned>(fp[i][0]), static_cast<unsigned>(fp[i][1]), static_cast<unsigned>(fp[i][2]),
+             static_cast<unsigned>(fp[i][3]), static_cast<unsigned>(fp[i][4]), static_cast<unsigned>(fp[i][5]),
+             static_cast<unsigned>(fp[i][6]));
+    }
+#endif
 #ifdef TOIT_SANDBOX_RUST_GC
     // The proved collector of sandboxed heaps (src/sandbox_gc.cc).
     SandboxRustGcCounters c;

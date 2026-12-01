@@ -592,6 +592,18 @@ menu "Toit"
             the dead-lock check, the only hang detector: no watchdog is
             armed) stops it. For device runs only.
 
+    config TOIT_SANDBOX_GC_FOOTPRINT
+        bool "Print the footprint of sandboxed heaps with the heartbeat (diagnostic)"
+        default n
+        depends on TOIT_SANDBOX && TOIT_HEARTBEAT_S != 0
+        help
+            With the heartbeat, two "[gc-fp]" lines per window: for the
+            collections of sandboxed heaps in the window (scavenges, and
+            every other collection), the heap's pages before, the bytes in
+            use and the pages after (sums over the window), the largest
+            heap after, and the bytes given back and taken. For either
+            collector (TOIT_SANDBOX_RUST_GC on or off). For device runs only.
+
     config TOIT_HEAP_REPORT_IDF_DETAIL
         bool "Break down the system memory not allocated by the VM (diagnostic)"
         default n
