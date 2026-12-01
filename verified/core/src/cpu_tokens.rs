@@ -749,7 +749,7 @@ pub proof fn lemma_tok_same_prefix(a: Seq<Value>, b: Seq<Value>, st: Seq<Value>)
     }
 }
 
-proof fn lemma_cnt_same(a: Seq<Value>, b: Seq<Value>, n: int)
+pub proof fn lemma_cnt_same(a: Seq<Value>, b: Seq<Value>, n: int)
     requires tok_same(a, b),
     ensures cnt(a, n) == cnt(b, n),
     decreases n,

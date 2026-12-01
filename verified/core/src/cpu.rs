@@ -831,7 +831,7 @@ pub open spec fn phi(p: Program2, s: State2) -> int {
     work2(p, s) - if at_call(p, s) { code_len(p) + 1 } else { 0 }
 }
 
-proof fn lemma_w_range(p: Program2, s: State2, n: int, w: int)
+pub proof fn lemma_w_range(p: Program2, s: State2, n: int, w: int)
     requires n >= 0, w >= 0,
     ensures n * w <= work_w_upto(p, s, n, w) <= n * (w + code_len(p)),
     decreases n,
@@ -843,7 +843,7 @@ proof fn lemma_w_range(p: Program2, s: State2, n: int, w: int)
     }
 }
 
-proof fn lemma_w_eq(p: Program2, s: State2, s2: State2, n: int, w: int)
+pub proof fn lemma_w_eq(p: Program2, s: State2, s2: State2, n: int, w: int)
     requires forall|fi: int| 0 <= fi < n ==> #[trigger] wpos(p, s, fi) == wpos(p, s2, fi),
     ensures work_w_upto(p, s, n, w) == work_w_upto(p, s2, n, w),
     decreases n,
@@ -1213,7 +1213,7 @@ pub proof fn lemma_psi_bound(p: Program2, s: State2)
 }
 
 /// The top frame forward: `work3` decreases.
-proof fn lemma_forward_w3(p: Program2, s: State2, s2: State2)
+pub proof fn lemma_forward_w3(p: Program2, s: State2, s2: State2)
     requires forward(s, s2), s.frames.len() > 0, (s.bci as int) < code_len(p),
     ensures work3(p, s2) < work3(p, s),
 {
@@ -1226,7 +1226,7 @@ proof fn lemma_forward_w3(p: Program2, s: State2, s2: State2)
 }
 
 /// The same frames, the top frame anywhere: `work3` grows by at most C.
-proof fn lemma_moved_w3(p: Program2, s: State2, s2: State2)
+pub proof fn lemma_moved_w3(p: Program2, s: State2, s2: State2)
     requires s2.frames.len() == s.frames.len(), same_upto(s2.frames, s.frames, s.frames.len() as int),
         s.frames.len() > 0,
     ensures work3(p, s2) <= work3(p, s) + code_len(p),
@@ -1239,7 +1239,7 @@ proof fn lemma_moved_w3(p: Program2, s: State2, s2: State2)
 }
 
 /// Frames popped: `work3` decreases by at least 2C + 3.
-proof fn lemma_pops_w3(p: Program2, s: State2, s2: State2)
+pub proof fn lemma_pops_w3(p: Program2, s: State2, s2: State2)
     requires pops(s, s2),
     ensures work3(p, s2) + 2 * code_len(p) + 3 <= work3(p, s),
 {
@@ -1272,7 +1272,7 @@ pub proof fn lemma_gc_psi(p: Program2, s: State2, s2: State2)
 }
 
 /// The own tokens after a transition, in `psi`'s terms.
-proof fn lemma_tb_step(s: State2, s2: State2)
+pub proof fn lemma_tb_step(s: State2, s2: State2)
     requires crate::cpu_tokens::trans_prov(s, s2),
     ensures
         s2.frames == s.frames ==> crate::cpu_tokens::tb(s2) <= crate::cpu_tokens::tb(s),
@@ -1286,7 +1286,7 @@ proof fn lemma_tb_step(s: State2, s2: State2)
     }
 }
 
-proof fn lemma_mul_le(k: int, a: int, b: int)
+pub proof fn lemma_mul_le(k: int, a: int, b: int)
     requires k >= 0, a <= b,
     ensures k * a <= k * b,
 {
@@ -1495,7 +1495,7 @@ pub open spec fn saves(s: State2, s2: State2) -> bool {
 
 /// Resuming a task saved at a transfer PRIMITIVE: four bytes further, the
 /// target task (not a token) pushed.
-proof fn lemma_resume_psi(p: Program2, w: Seq<Value>, fr: Seq<Frame>, b: usize, s2: State2, to: Value)
+pub proof fn lemma_resume_psi(p: Program2, w: Seq<Value>, fr: Seq<Frame>, b: usize, s2: State2, to: Value)
     requires
         fr.len() > 0, b + 4 <= code_len(p), base_op(p.bytecodes[b as int]) == PRIMITIVE,
         s2.frames == fr, s2.bci == b + 4, s2.stack == w.push(to), !(to is Token),
@@ -1512,7 +1512,7 @@ proof fn lemma_resume_psi(p: Program2, w: Seq<Value>, fr: Seq<Frame>, b: usize, 
 
 /// A task that never ran starts with two frames, its code and the task
 /// (no token).
-proof fn lemma_fresh_psi(p: Program2, s2: State2)
+pub proof fn lemma_fresh_psi(p: Program2, s2: State2)
     requires s2.frames.len() == 2, s2.stack.len() == 4, forall|i: int| 0 <= i < 4 ==> !(#[trigger] s2.stack[i] is Token),
     ensures psi(p, s2) <= 2 * (4 * code_len(p) + 3),
 {
@@ -1581,7 +1581,7 @@ pub proof fn theorem_transfer_step(p: Program2, c: Cert, trusted: bool, s: State
 }
 
 /// A primitive failure (the error pushed, four bytes further).
-proof fn lemma_failure_psi(p: Program2, s: State2, s2: State2)
+pub proof fn lemma_failure_psi(p: Program2, s: State2, s2: State2)
     requires
         instr_facts(p, s), !at_call(p, s), crate::cpu_tokens::croots(p),
         s2.frames == s.frames, s2.bci == s.bci + 4,
@@ -1596,7 +1596,7 @@ proof fn lemma_failure_psi(p: Program2, s: State2, s2: State2)
         == crate::cpu_tokens::cnt(s2.stack, s.stack.len() as int) + 0);
 }
 
-proof fn lemma_task_transfer_not_raise(p: Program2, s: State2)
+pub proof fn lemma_task_transfer_not_raise(p: Program2, s: State2)
     ensures !(task_step(p, s, PRIM_TASK_TRANSFER as u16) is Raise),
 {
 }

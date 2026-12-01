@@ -75,4 +75,5 @@ pub mod readonly;
 pub mod cpu;
 pub mod cpu_tokens;
 pub mod cpu_run;
+pub mod cpu_tasks;
 pub mod loader;
