@@ -38,6 +38,10 @@
 #   4. With --slow (implies --tests): also the slow tier of the residual
 #      C++ matrix (verified/cxx/annotated/run.sh --slow: the long
 #      model-checker jobs; hours, memory-capped).
+#   5. Only with --only (never selected by the flags, not part of the
+#      gate): `rust-gc-all`, the whole host ctest suite with the proved
+#      in-place collector for every process (TOIT_SANDBOX_GC=rust-inplace-all)
+#      on a build configured with TOIT_SANDBOX_RUST_GC (--build DIR).
 #
 # The checks are named sections, run in order. `--list` prints the names
 # of the sections the given flags select; `--only NAME[,NAME...]` runs just
@@ -87,6 +91,8 @@ TEST_SECTIONS=(ieee audit-test no-python-self-test ctest-accept-self-test epoch-
                redteam3-heap redteam3-asm
                redteam4-A redteam4-A-cert redteam4-B redteam4-C redteam4-D redteam4-E redteam4-F
                redteam5-T redteam6-L)
+# Sections that run only when named with --only.
+OPT_IN_SECTIONS=(rust-gc-all)
 selected_sections() {
   printf '%s\n' "${BASE_SECTIONS[@]}"
   if [ "$RUN_TESTS" = 1 ]; then
@@ -98,7 +104,7 @@ selected_sections() {
   fi
 }
 all_sections() {
-  printf '%s\n' "${BASE_SECTIONS[@]}" "${TEST_SECTIONS[@]}"
+  printf '%s\n' "${BASE_SECTIONS[@]}" "${TEST_SECTIONS[@]}" "${OPT_IN_SECTIONS[@]}"
 }
 
 if [ "$LIST" = 1 ]; then
@@ -738,6 +744,49 @@ sec_sandbox_ctests() {
     fi
   else
     skip "no configured build with an SDK in $BUILD_DIR"
+  fi
+}
+
+# Opt-in (--only rust-gc-all; not part of the gate): the whole host ctest
+# suite (the tests labelled flaky need the internet and are left out) with
+# the proved in-place collector for the heap of every format-2 process
+# (TOIT_SANDBOX_GC=rust-inplace-all: the system process, the test drivers
+# and the trusted programs, not only sandboxes), in verify mode
+# (TOIT_SANDBOX_GC_VERIFY=1: after every collection every reference of the
+# runtime and of the kept objects must be an object start; freed space is
+# poisoned). --build names a build configured with TOIT_SANDBOX_RUST_GC
+# (for example build/host-rgc, or a 32-bit build with TOIT_HOST_SMALL_PAGES).
+# Environment: RUST_GC_ALL_VERIFY=0 (no verify mode), RUST_GC_ALL_STRESS=N
+# (TOIT_SANDBOX_GC_STRESS=N: a collection after every N bytes allocated),
+# RUST_GC_ALL_TIMEOUT (seconds per test, default 600), RUST_GC_ALL_JOBS
+# (default nproc), RUST_GC_ALL_EXCLUDE (a ctest -E regex replacing the
+# default below; the 32-bit build with 4 kB pages has failures of its own
+# with either collector: /home/flo/work/opentoit-sandbox-artifacts/
+# gc-all-processes/README.md lists them).
+# Left out: tests/udp-reuse-port-test.toit (needs a network that allows
+# SO_REUSEPORT; fails with either collector) and the two weak-map tests that
+# expect the dead values of a map with a large-array backing (more than
+# Array_ holds) to be cleared: the proved collector traces such a backing
+# strongly (verified/gc/TRUSTED.md section 6), so those values stay until
+# the map dies.
+RUST_GC_ALL_EXCLUDE_DEFAULT='^tests/(udp-reuse-port-test|weak-map-test|weak-map-cyclic-backing-test)\.toit$'
+sec_rust_gc_all() {
+  section "Host ctests, the proved collector for every process (TOIT_SANDBOX_GC=rust-inplace-all)"
+  if ! [ -f "$BUILD_DIR/CTestTestfile.cmake" ] || ! [ -x "$BUILD_DIR/sdk/bin/toit" ]; then
+    skip "no configured build with an SDK in $BUILD_DIR"
+    return
+  fi
+  if ! grep -q '^TOIT_SANDBOX_RUST_GC_ENABLED:INTERNAL=ON' "$BUILD_DIR/CMakeCache.txt"; then
+    skip "$BUILD_DIR is not configured with TOIT_SANDBOX_RUST_GC"
+    return
+  fi
+  local verify=1
+  [ "${RUST_GC_ALL_VERIFY:-1}" = 0 ] && verify=""
+  if ! env TOIT_SANDBOX_GC=rust-inplace-all ${verify:+TOIT_SANDBOX_GC_VERIFY=1} \
+         ${RUST_GC_ALL_STRESS:+TOIT_SANDBOX_GC_STRESS=$RUST_GC_ALL_STRESS} \
+         ctest --test-dir "$BUILD_DIR" -LE flaky -E "${RUST_GC_ALL_EXCLUDE:-$RUST_GC_ALL_EXCLUDE_DEFAULT}" -j "${RUST_GC_ALL_JOBS:-$(nproc)}" \
+         --timeout "${RUST_GC_ALL_TIMEOUT:-600}" --output-on-failure; then
+    fail "host ctests with TOIT_SANDBOX_GC=rust-inplace-all"
   fi
 }
 
