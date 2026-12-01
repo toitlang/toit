@@ -1204,13 +1204,8 @@ proof fn lemma_task_transfer_gpsi(p: Program2, c: toit_spec::v2::verifier::Cert,
     }
 }
 
-/// THEOREM (the task transfer and the measure of all tasks). Every
-/// transition of the task transfer from a well-formed state of an accepted
-/// program strictly decreases `gpsi`: a failure moves the top frame
-/// forward, a raise pops it, a successful transfer saves the running task
-/// (its stack object then weighs its `chi`) and resumes a task strictly
-/// below the weight of its stack object.
-pub proof fn theorem_transfer_tasks(p: Program2, c: toit_spec::v2::verifier::Cert, trusted: bool, s: State2, o: Outcome2,
+/// The task transfer decreases `gpsi` (`theorem_transfer_tasks`).
+pub proof fn lemma_transfer_tasks(p: Program2, c: toit_spec::v2::verifier::Cert, trusted: bool, s: State2, o: Outcome2,
     s2: State2)
     requires
         toit_spec::v2::verifier::accepts(p, c, trusted), wf(p, c, s), toit_spec::v2::sound::small(s),
@@ -1300,14 +1295,9 @@ proof fn lemma_trans_prefix(p: Program2, c: toit_spec::v2::verifier::Cert, trust
     lemma_outcome_moves(p, s, o, s2);
 }
 
-/// THEOREM (the measure of all tasks, one step). Every transition of a
-/// well-formed state of an accepted program is a checked point (a frame
-/// push, a tail call, a BRANCH_BACK keeping the frames: where the core
-/// reads the preemption word) or strictly decreases `gpsi`, the measure of
-/// the running task and of every suspended task. The task transfer and
-/// task creation are no exceptions. (Strengthens
-/// `cpu::theorem_cpu_step_bounded`: no task-transfer exception.)
-pub proof fn theorem_cpu_step_tasks(p: Program2, c: toit_spec::v2::verifier::Cert, trusted: bool, s: State2, o: Outcome2,
+/// Every transition is a checked point or decreases `gpsi`
+/// (`theorem_cpu_step_tasks`).
+pub proof fn lemma_step_tasks(p: Program2, c: toit_spec::v2::verifier::Cert, trusted: bool, s: State2, o: Outcome2,
     s2: State2)
     requires
         toit_spec::v2::verifier::accepts(p, c, trusted), wf(p, c, s), toit_spec::v2::sound::small(s),
@@ -1317,7 +1307,7 @@ pub proof fn theorem_cpu_step_tasks(p: Program2, c: toit_spec::v2::verifier::Cer
         rtask(p, s2),
 {
     if transfer(p, s) {
-        theorem_transfer_tasks(p, c, trusted, s, o, s2);
+        lemma_transfer_tasks(p, c, trusted, s, o, s2);
         return;
     }
     lemma_trans_hs(p, c, trusted, s, o, s2);
@@ -1385,15 +1375,15 @@ pub proof fn lemma_quiet4_step(p: Program2, c: toit_spec::v2::verifier::Cert, tr
     lemma_wf_rtask(p, c, a);
     assert(toit_spec::v2::sound::accepted(p, c));
     if gc_steps(p, a, b) {
-        theorem_gc_tasks(p, a, b);
+        lemma_gc_tasks(p, a, b);
     } else {
         let (ga, gb) = choose|ga: State2, gb: State2| #[trigger] quiet4_around(p, a, ga, gb, b);
         let o = choose|o: Outcome2| #[trigger] toit_spec::v2::theorem::outcome(p, ga, o)
             && toit_spec::v2::theorem::continues(o, gb);
-        theorem_gc_tasks(p, a, ga);
+        lemma_gc_tasks(p, a, ga);
         toit_spec::v2::gc::lemma_gc_steps_wf(p, c, a, ga);
-        theorem_cpu_step_tasks(p, c, trusted, ga, o, gb);
-        theorem_gc_tasks(p, gb, b);
+        lemma_step_tasks(p, c, trusted, ga, o, gb);
+        lemma_gc_tasks(p, gb, b);
     }
 }
 
@@ -1512,15 +1502,63 @@ pub proof fn theorem_cpu_quiet_tasks(p: Program2, c: toit_spec::v2::verifier::Ce
     }
 }
 
-/// THEOREM (collections and the measure of all tasks). Collections do not
-/// increase `gpsi` (they keep the running task's `chi`, rename the stack
-/// objects and drop garbage).
-pub proof fn theorem_gc_tasks(p: Program2, s: State2, s2: State2)
+/// Collections do not increase `gpsi` (`theorem_gc_tasks`).
+pub proof fn lemma_gc_tasks(p: Program2, s: State2, s2: State2)
     requires gc_steps(p, s, s2), rtask(p, s),
     ensures gpsi(p, s2) <= gpsi(p, s), rtask(p, s2),
 {
     lemma_gc_hs(p, s, s2);
     lemma_gc_psi(p, s, s2);
+}
+
+/// THEOREM (collections and the measure of all tasks). Collections do not
+/// increase `gpsi` of a well-formed state: they keep the running task's
+/// `chi` (frames, bci, tokens), rename the stack objects (the sum over the
+/// collector's bijection of live ids) and drop garbage.
+pub proof fn theorem_gc_tasks(p: Program2, c: toit_spec::v2::verifier::Cert, s: State2, s2: State2)
+    requires wf(p, c, s), toit_spec::v2::sound::small(s), gc_steps(p, s, s2),
+    ensures gpsi(p, s2) <= gpsi(p, s),
+{
+    lemma_wf_rtask(p, c, s);
+    lemma_gc_tasks(p, s, s2);
+}
+
+/// THEOREM (the task transfer and the measure of all tasks). Every
+/// transition of the task transfer from a well-formed state of an accepted
+/// program strictly decreases `gpsi`: a failure moves the top frame
+/// forward, a raise pops it, a successful transfer saves the running task
+/// (its stack object then weighs its `chi`) and resumes a task strictly
+/// below the weight of its stack object (`cpu::theorem_transfer_step`'s
+/// resume bound; a task that never ran weighs `fw`, more than the
+/// `2 * (4C + 3)` it resumes with, and its two frames cannot create a
+/// task). (Strengthens `cpu::theorem_transfer_step`.)
+pub proof fn theorem_transfer_tasks(p: Program2, c: toit_spec::v2::verifier::Cert, trusted: bool, s: State2, o: Outcome2,
+    s2: State2)
+    requires
+        toit_spec::v2::verifier::accepts(p, c, trusted), wf(p, c, s), toit_spec::v2::sound::small(s),
+        transfer(p, s), toit_spec::v2::theorem::outcome(p, s, o), toit_spec::v2::theorem::continues(o, s2),
+    ensures gpsi(p, s2) < gpsi(p, s),
+{
+    lemma_transfer_tasks(p, c, trusted, s, o, s2);
+}
+
+/// THEOREM (the measure of all tasks, one step). Every transition of a
+/// well-formed state of an accepted program is a checked point (a frame
+/// push, a tail call, a BRANCH_BACK keeping the frames: where the core
+/// reads the preemption word) or strictly decreases `gpsi`, the measure of
+/// the running task and of every suspended task. The task transfer and
+/// task creation (`core.task_new`: it adds a task of weight `fw` and
+/// returns from a frame of arity 1 above the bottom one, which weighed `fw`
+/// in `chi`) are no exceptions. (Strengthens
+/// `cpu::theorem_cpu_step_bounded`: no task-transfer exception.)
+pub proof fn theorem_cpu_step_tasks(p: Program2, c: toit_spec::v2::verifier::Cert, trusted: bool, s: State2, o: Outcome2,
+    s2: State2)
+    requires
+        toit_spec::v2::verifier::accepts(p, c, trusted), wf(p, c, s), toit_spec::v2::sound::small(s),
+        toit_spec::v2::theorem::outcome(p, s, o), toit_spec::v2::theorem::continues(o, s2),
+    ensures checked_point(p, s, s2) || gpsi(p, s2) < gpsi(p, s),
+{
+    lemma_step_tasks(p, c, trusted, s, o, s2);
 }
 
 } // verus!

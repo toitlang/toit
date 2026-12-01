@@ -30,6 +30,10 @@
 //!   transition that is a checked point, except the task transfer;
 //! * `lemma_calm_psi`: an iteration that is calm and not a task transfer
 //!   strictly decreases `psi`, or keeps it and gains the room it lacked.
+//! * since branch proofs/cpu-transfers, `lemma_calm_gmu`: the same for the
+//!   measure of all tasks (`cpu_tasks::gpsi`), task transfers included;
+//!   `run_inv_tasks` and `theorem_run_bounded_tasks` /
+//!   `theorem_run_preempted_tasks` drop the transfer exception.
 //!
 //! Proof only: no executable code, no assumption. Not an input of the
 //! verification epoch (verified/verification-epoch.cmake).
@@ -367,27 +371,27 @@ pub proof fn lemma_calm_gmu(p: &Program, m0: Machine, m1: Machine)
     lemma_small(p, &m0);
     crate::cpu_tasks::lemma_wf_rtask(ap, c, g0);
     if grew(p, m0, m1) || dretry(p, m0, m1) {
-        crate::cpu_tasks::theorem_gc_tasks(ap, g0, g1);
+        crate::cpu_tasks::lemma_gc_tasks(ap, g0, g1);
     } else {
         let (ga, gb) = choose|ga: State2, gb: State2| #[trigger] ran_around(ap, g0, ga, gb, g1);
         let o = choose|o: Outcome2| #[trigger] outcome(ap, ga, o) && continues(o, gb);
         assert(toit_spec::v2::sound::accepted(ap, c));
         toit_spec::v2::gc::lemma_gc_steps_wf(ap, c, g0, ga);
-        crate::cpu_tasks::theorem_gc_tasks(ap, g0, ga);
+        crate::cpu_tasks::lemma_gc_tasks(ap, g0, ga);
         lemma_gc_psi(ap, g0, ga);
         lemma_gc_psi(ap, gb, g1);
         assert(cur_op(ap, ga) == cur_op(ap, g0));
         if transfer(ap, ga) {
-            crate::cpu_tasks::theorem_transfer_tasks(ap, c, t, ga, o, gb);
+            crate::cpu_tasks::lemma_transfer_tasks(ap, c, t, ga, o, gb);
         } else {
             if nonread_op(cur_op(ap, g0)) {
                 lemma_instr_facts(ap, c, t, ga);
                 lemma_nonread_outcome(ap, ga, o, gb);
             }
             assert(!checked_point(ap, ga, gb));
-            crate::cpu_tasks::theorem_cpu_step_tasks(ap, c, t, ga, o, gb);
+            crate::cpu_tasks::lemma_step_tasks(ap, c, t, ga, o, gb);
         }
-        crate::cpu_tasks::theorem_gc_tasks(ap, gb, g1);
+        crate::cpu_tasks::lemma_gc_tasks(ap, gb, g1);
     }
 }
 
