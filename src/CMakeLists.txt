@@ -298,8 +298,14 @@ if (NOT TOIT_SANDBOX_ENABLED)
 endif()
 # The proved in-place collector for sandboxed heaps (verified/CMakeLists.txt,
 # TOIT_SANDBOX_RUST_GC; src/sandbox_gc.cc).
+# PUBLIC: the definitions change the layout of TwoSpaceHeap, ObjectHeap and
+# the finalizer nodes (src/heap.h, src/heap_roots.h, two_space_heap.h), so
+# every target that includes those headers and links toit_vm (the tools, the
+# C++ tests under tests/ctest, which construct processes themselves) must
+# see them too; with PRIVATE such a test allocated a Process smaller than
+# the VM's constructor writes.
 if (TOIT_SANDBOX_RUST_GC_ENABLED)
-  target_compile_definitions(toit_vm PRIVATE TOIT_SANDBOX_RUST_GC TOIT_SANDBOX_COPYING_HEAP)
+  target_compile_definitions(toit_vm PUBLIC TOIT_SANDBOX_RUST_GC TOIT_SANDBOX_COPYING_HEAP)
 endif()
 # The C++ prototypes of the sandbox collectors (src/sandbox_gc.cc: the
 # copying and the in-place collector, TOIT_SANDBOX_GC=copying|inplace, the
@@ -309,7 +315,8 @@ endif()
 # (verified/cxx).
 option(TOIT_SANDBOX_GC_PROTOTYPES "Link the C++ prototypes of the sandbox collectors (hosts)" OFF)
 if (TOIT_SANDBOX_GC_PROTOTYPES AND TOIT_SANDBOX_ENABLED AND NOT ${TOIT_IS_EMBEDDED})
-  target_compile_definitions(toit_vm PRIVATE TOIT_SANDBOX_GC_PROTOTYPES TOIT_SANDBOX_COPYING_HEAP)
+  # PUBLIC for the same reason as TOIT_SANDBOX_RUST_GC above.
+  target_compile_definitions(toit_vm PUBLIC TOIT_SANDBOX_GC_PROTOTYPES TOIT_SANDBOX_COPYING_HEAP)
 endif()
 if (TOIT_VERIFIED_CORE_ENABLED)
   target_compile_definitions(toit_vm PRIVATE TOIT_VERIFIED_CORE)
