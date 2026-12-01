@@ -32,10 +32,11 @@
 // TOIT_SANDBOX_GC=inplace (inplace-all) keeps this heap shape but collects
 // without taking pages: mark, compute places, update, slide (a prototype
 // for small devices, hosts only; src/sandbox_gc.cc).
-// TOIT_SANDBOX_GC=rust-inplace (rust-inplace-all: every format-2 process, a
-// test) runs the same algorithm proved in Verus (verified/gc, entry.rs) in
-// a VM built with TOIT_SANDBOX_RUST_GC (CMake, default off); on devices
-// Kconfig TOIT_SANDBOX_RUST_GC selects it for every untrusted process.
+// TOIT_SANDBOX_GC=rust-inplace (rust-inplace-all: every format-2 process)
+// runs the same algorithm proved in Verus (verified/gc, entry.rs) in a VM
+// built with TOIT_SANDBOX_RUST_GC (CMake, default off); on devices Kconfig
+// TOIT_SANDBOX_RUST_GC selects it for every untrusted process, and with
+// Kconfig TOIT_SANDBOX_RUST_GC_ALL (default n) for every process.
 //
 // Build options: the copying and in-place prototypes, the heap dumps and the
 // statistics are compiled only with the host CMake option

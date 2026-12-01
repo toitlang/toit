@@ -54,12 +54,26 @@ enum SandboxGcMode {
   SANDBOX_GC_INPLACE,      // Untrusted processes, the in-place collector (hosts).
   SANDBOX_GC_INPLACE_ALL,  // Every process, the in-place collector (hosts).
   SANDBOX_GC_RUST_INPLACE,      // Untrusted processes, the proved in-place collector.
-  SANDBOX_GC_RUST_INPLACE_ALL,  // Every format-2 process, the proved collector (hosts, testing).
+  SANDBOX_GC_RUST_INPLACE_ALL,  // Every format-2 process, the proved in-place collector.
 };
 
+// Which heaps the proved collector collects: none (the generational
+// collector for every heap, the default), the heaps of untrusted processes,
+// or the heap of every process whose program is format 2 (every process on
+// a device; a format-1 process on a host keeps the generational collector:
+// the proved collector reads only format-2 stacks). The program heap is
+// never collected. Hosts: TOIT_SANDBOX_GC unset or "generational",
+// "rust-inplace", "rust-inplace-all". Devices: Kconfig TOIT_SANDBOX_RUST_GC
+// (untrusted) and TOIT_SANDBOX_RUST_GC_ALL (every process), both default n.
+// The "all" selection is a stage-1 experiment: the root completeness the
+// glue assumes (verified/CONTRACTS.toml, sandbox_gc_roots) is argued for
+// the heaps of untrusted processes only (verified/gc/TRUSTED.md section 5).
 static SandboxGcMode sandbox_gc_mode() {
 #ifdef TOIT_FREERTOS
-#ifdef TOIT_SANDBOX_RUST_GC
+#if defined(TOIT_SANDBOX_RUST_GC) && defined(CONFIG_TOIT_SANDBOX_RUST_GC_ALL)
+  // Kconfig TOIT_SANDBOX_RUST_GC_ALL: the proved collector for every process.
+  return SANDBOX_GC_RUST_INPLACE_ALL;
+#elif defined(TOIT_SANDBOX_RUST_GC)
   // Kconfig TOIT_SANDBOX_RUST_GC: the proved collector for untrusted processes.
   return SANDBOX_GC_RUST_INPLACE;
 #else
@@ -1025,7 +1039,8 @@ void SandboxInPlaceCollector::collect() {
 // --- The proved in-place collector (verified/gc) ----------------------------
 //
 // TOIT_SANDBOX_GC=rust-inplace on hosts, Kconfig TOIT_SANDBOX_RUST_GC on
-// devices (untrusted processes): the algorithm of the prototype above
+// devices (untrusted processes; rust-inplace-all and Kconfig
+// TOIT_SANDBOX_RUST_GC_ALL: every process): the algorithm of the prototype above
 // (mark with a fixed stack and rescans, places by the line rule, update,
 // slide, stacks shrunk at their places), proved in Verus and called through
 // one C entry. This class is the C++ side of that entry: it builds the
@@ -1761,9 +1776,14 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
     return 0;
   }
 #ifdef TOIT_SANDBOX_RUST_GC
-  if (rust_inplace_ && !process_heap_->retrying_primitive() && rust_gc_collect_first(copying_pages_since_gc_)) {
+  if (rust_inplace_ && !process_heap_->retrying_primitive() && process()->policy()->is_untrusted() &&
+      rust_gc_collect_first(copying_pages_since_gc_)) {
     // Near the growth mark: collect before growing further (the growth
-    // budget, rust_gc_collect_first).
+    // budget, rust_gc_collect_first). Sandboxed heaps only, like the floor
+    // itself (Process::sandbox_heap_room): a trusted heap collected by the
+    // proved collector (TOIT_SANDBOX_GC=rust-inplace-all, Kconfig
+    // TOIT_SANDBOX_RUST_GC_ALL) grows up to its own limit, as a trusted
+    // heap of the generational collector does.
     rust_gc_by_soft.fetch_add(1, std::memory_order_relaxed);
     return 0;
   }
