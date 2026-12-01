@@ -10,7 +10,7 @@
 # numbers are omitted so that the diff of this file shows only claim changes.
 
 ==============================================================================
-Top-level theorems: crate core (17)
+Top-level theorems: crate core (24)
 ==============================================================================
 
 --- theorem_cpu_step  (core/src/cpu.rs)
@@ -119,6 +119,67 @@ pub proof fn theorem_run_preempted(p: &Program, log: Seq<bool>, lf: int, tr: Seq
         !xf ==> instr_steps(p.ap@, tr, tr.len() - 1) <= psi(p.ap@, tm.g@),
         !xf ==> tr.len() - 1 <= 2 * psi(p.ap@, tm.g@) + 1 + nd,
         psi(p.ap@, tm.g@) <= tm.g@.frames.len() * (4 * code_len(p.ap@) + 3) + tok_weight(p.ap@) * tm.g@.stack.len(),
+
+--- theorem_run_bounded_tasks  (core/src/cpu_run.rs)
+pub proof fn theorem_run_bounded_tasks(p: &Program, log: Seq<bool>, lf: int, tr: Seq<State2>, tm: Machine, nd: int,
+    xf: bool, m: Machine)
+    requires run_inv(p, log, lf, tr, tm, nd, xf, m),
+    ensures
+        forall|i: int| lf < i < log.len() ==> #[trigger] log[i],
+        instr_steps(p.ap@, tr, tr.len() - 1) <= crate::cpu_tasks::gpsi(p.ap@, tm.g@),
+        tr.len() - 1 <= 2 * crate::cpu_tasks::gpsi(p.ap@, tm.g@) + 1 + nd,
+        crate::cpu_tasks::gpsi(p.ap@, tm.g@) <= crate::cpu_tasks::tasks_bound(p.ap@, tm.g@),
+
+--- theorem_run_preempted_tasks  (core/src/cpu_run.rs)
+pub proof fn theorem_run_preempted_tasks(p: &Program, log: Seq<bool>, lf: int, tr: Seq<State2>, tm: Machine, nd: int,
+    xf: bool, m: Machine, j: int)
+    requires
+        run_inv(p, log, lf, tr, tm, nd, xf, m),
+        0 <= j,
+        forall|i: int| j <= i < log.len() ==> #[trigger] log[i],
+    ensures
+        lf < j,
+        instr_steps(p.ap@, tr, tr.len() - 1) <= crate::cpu_tasks::gpsi(p.ap@, tm.g@),
+        tr.len() - 1 <= 2 * crate::cpu_tasks::gpsi(p.ap@, tm.g@) + 1 + nd,
+        crate::cpu_tasks::gpsi(p.ap@, tm.g@) <= crate::cpu_tasks::tasks_bound(p.ap@, tm.g@),
+
+--- lemma_quiet4_advances  (core/src/cpu_tasks.rs)
+pub proof fn lemma_quiet4_advances(p: Program2, s: State2, s2: State2)
+    requires quiet4(p, s, s2),
+    ensures crate::step::advances(p, s, s2),
+
+--- theorem_cpu_quiet_tasks  (core/src/cpu_tasks.rs)
+pub proof fn theorem_cpu_quiet_tasks(p: Program2, c: toit_spec::v2::verifier::Cert, trusted: bool, tr: Seq<State2>)
+    requires
+        toit_spec::v2::verifier::accepts(p, c, trusted),
+        tr.len() >= 1,
+        forall|i: int| 0 <= i < tr.len() ==> #[trigger] wf(p, c, tr[i]),
+        forall|i: int| 0 <= i < tr.len() ==> toit_spec::v2::sound::small(#[trigger] tr[i]),
+        forall|i: int| 0 <= i < tr.len() - 1 ==> #[trigger] quiet4(p, tr[i], tr[i + 1]),
+    ensures
+        instr_steps(p, tr, tr.len() - 1) <= gpsi(p, tr[0]),
+        gpsi(p, tr[0]) <= tasks_bound(p, tr[0]),
+
+--- theorem_gc_tasks  (core/src/cpu_tasks.rs)
+pub proof fn theorem_gc_tasks(p: Program2, c: toit_spec::v2::verifier::Cert, s: State2, s2: State2)
+    requires wf(p, c, s), toit_spec::v2::sound::small(s), gc_steps(p, s, s2),
+    ensures gpsi(p, s2) <= gpsi(p, s),
+
+--- theorem_transfer_tasks  (core/src/cpu_tasks.rs)
+pub proof fn theorem_transfer_tasks(p: Program2, c: toit_spec::v2::verifier::Cert, trusted: bool, s: State2, o: Outcome2,
+    s2: State2)
+    requires
+        toit_spec::v2::verifier::accepts(p, c, trusted), wf(p, c, s), toit_spec::v2::sound::small(s),
+        transfer(p, s), toit_spec::v2::theorem::outcome(p, s, o), toit_spec::v2::theorem::continues(o, s2),
+    ensures gpsi(p, s2) < gpsi(p, s),
+
+--- theorem_cpu_step_tasks  (core/src/cpu_tasks.rs)
+pub proof fn theorem_cpu_step_tasks(p: Program2, c: toit_spec::v2::verifier::Cert, trusted: bool, s: State2, o: Outcome2,
+    s2: State2)
+    requires
+        toit_spec::v2::verifier::accepts(p, c, trusted), wf(p, c, s), toit_spec::v2::sound::small(s),
+        toit_spec::v2::theorem::outcome(p, s, o), toit_spec::v2::theorem::continues(o, s2),
+    ensures checked_point(p, s, s2) || gpsi(p, s2) < gpsi(p, s),
 
 --- lemma_collected  (core/src/gcbridge.rs)
 pub proof fn lemma_collected(ap: Program2, cb: Seq<u16>, s: State2, s1: State2, live: Seq<bool>, addr2: Seq<usize>, n0: int)

@@ -58,7 +58,12 @@ site (new epoch, view.rs). Branch proofs/cpu-run-level (2026-11-30)
 updated clause 8, its statements (1.2) and roadmap item 14c: the
 run-level statement proved as `run_loop`'s invariant
 (`theorem_run_bounded`, `theorem_run_preempted`; ghost only, no epoch
-change), task transfers its named exception.
+change), task transfers its named exception. Branch proofs/cpu-transfers
+(2026-12-01) updated clause 8, its statements (1.2), 1.3 and roadmap item
+14c: the task transfers are no longer an exception (a measure of all
+tasks, `cpu_tasks::gpsi`, with `theorem_cpu_step_tasks`,
+`theorem_run_bounded_tasks`, `theorem_run_preempted_tasks`; ghost only,
+no epoch change).
 Where a number comes from a document
 rather than from code, the document is named.
 
@@ -180,9 +185,23 @@ size (32 or 64 bits):
    The task transfer is the only unchecked point left; one transfer is
    proved (`theorem_transfer_step`) to fail or raise (and then count as
    any other step), or to save the running task exactly and resume a task
-   strictly below the measure of its own saved state; that the transfers
-   between two checked points are therefore bounded by the tasks' saved
-   measures is argued over all tasks of the heap, not proved (1.2).
+   strictly below the measure of its own saved state. Since branch
+   proofs/cpu-transfers (2026-12-01) the transfers between two checked
+   points are bounded by a theorem over all tasks of the heap
+   (`theorem_cpu_step_tasks`, `theorem_transfer_tasks`,
+   `theorem_gc_tasks`, `theorem_cpu_quiet_tasks`): the measure `gpsi`
+   (the running task's `psi`, plus `fw = 8C + 7` per frame above the
+   bottom one of a method of arity 1, plus the same measure of every
+   suspended task's saved state, `fw` for each task that never ran)
+   strictly decreases at every transition that is not a checked point,
+   task transfers and task creation included, and collections do not
+   increase it; so along any stretch of a run without a checked point at
+   most `gpsi(start) <= (12C + 10) * F + (C + 1) * W + (8C + 7) * T`
+   instructions execute (`F`, `W` the frames and stack words of the
+   running task and of the suspended tasks in the heap at the start, `T`
+   the tasks there that never ran). Tasks created during the stretch add
+   nothing: `core.task_new` succeeds only in a frame of arity 1 (the
+   verifier) above the bottom one, and returns from it, which pays `fw`.
    Since branch proofs/cpu-run-level (2026-11-30) the bound is a theorem
    about `run_loop` itself (`theorem_run_bounded`,
    `theorem_run_preempted`, from the loop's invariant `run_inv`): every
@@ -196,12 +215,19 @@ size (32 or 64 bits):
    read) the core has executed at most `psi(tm) <= frames * (4C + 3) +
    (C + 1) * stack` instructions in at most `2 * psi(tm) + 1 + nd`
    iterations of the loop, unless a task transfer ran; every read after
-   `lf` found a request. Corollary, with its hypothesis about the C++
+   `lf` found a request. Since branch proofs/cpu-transfers
+   (`theorem_run_bounded_tasks`, `theorem_run_preempted_tasks`) without
+   that exception: at most `gpsi(tm) <= tasks_bound(tm)` instructions in
+   at most `2 * gpsi(tm) + 1 + nd` iterations, task transfers and task
+   creation included. Corollary, with its hypothesis about the C++
    (H-store: once the scheduler stores the preemption marker, every later
    read by the core returns it): after the store `run_loop` returns
    within that many bytecode steps, each at most one primitive call.
-   Named exceptions (1.2): task transfers (bounded by the argument above,
-   not proved); `nd`, the retries of a double operator whose fallback call
+   The bound grows with the number of tasks in the heap at `tm` (each
+   suspended task's frames and words, `fw` per task that never ran);
+   that number is limited by the process' heap (every task is two heap
+   objects), which is not part of this theorem (clause 10 and roadmap
+   14 (c)). Named exceptions (1.2): `nd`, the retries of a double operator whose fallback call
    grew the stack after its allocation failed (0 under the hypothesis
    H-room that the collector keeps a call's room when it shrinks a stack,
    which `Stack::shrink_v2_for_gc` does); a primitive's own running time.
@@ -612,16 +638,74 @@ below); the list below says which handler reaches which:
   object `Stack2(w, fr, b)` of `s2`'s heap with `psi(p, s2) < psi(p,
   saved_state(w, fr, b))` if `fr` is not empty, `psi(p, s2) <= 2 * (4C +
   3)` for a task that never ran; and `saves(s, s2)`: a stack object of
-  `s2` holds `Stack2(s.stack, s.frames, s.bci)`). Argued, not proved: the
-  sum over the tasks (the running task's `psi`, each suspended task's
-  saved `psi`, `2 * (4C + 3)` per task that never ran) strictly decreases
-  with every instruction between two checked points, task creation
-  included (a `core.task_new` that succeeds returns from its frame, and a
-  task that never ran cannot create one without a checked point or
-  ending: its frames are the entry method's and the transferring
-  method's); stating it needs the sum over the heap's stack objects and
-  that collections and primitives keep them (`prim_heap_ok` keeps
-  `Stack2` bodies), about a week.
+  `s2` holds `Stack2(s.stack, s.frames, s.bci)`).
+* The measure of all tasks (branch proofs/cpu-transfers, 2026-12-01;
+  `verified/core/src/cpu_tasks.rs`, proof only, not an epoch input).
+  Definitions: `fw(p) = 2 * (4C + 3) + 1`; `nfr(p, fr, n)` the frames
+  `fr[1..n]` (the bottom frame excluded) whose method has arity 1;
+  `chi(p, s) = psi(p, s) + fw * nfr(p, s.frames, frames)`; the weight
+  `sw(p, o)` of a heap object: `chi(p, saved_state(w, fr, b))` for a
+  `Stack2(w, fr, b)` with frames, `fw` for one without (a task that never
+  ran), 0 for every other object; `rid(s)` field 0 of the running task
+  (`s.heap[s.task]`), the id of its stack object, whose contents are
+  stale while it runs; `hs(p, s)` the sum of `sw` over `s.heap` without
+  object `rid(s)`; `gpsi(p, s) = chi(p, s) + hs(p, s)`. Why `fw` per frame
+  of arity 1: `core.task_new` has arity 1 and the verifier gives a
+  PRIMITIVE the method's arity (`verifier::post`: `task_new` only in a
+  method of arity 1, `task_transfer` only in one of arity 2); its success
+  returns from its frame (from the bottom frame it ends the task,
+  `return_from`'s `TaskReturned`), so the popped frame pays the new
+  task's `fw`; a task that never ran resumes with two frames, the entry
+  method's (bottom, not counted) and the transferring method's (arity 2,
+  not counted), and `psi <= 2 * (4C + 3) < fw`.
+  * `theorem_cpu_step_tasks`: for `accepts`, `wf(p, c, s)`, `small(s)`,
+    `outcome(p, s, o)`, `continues(o, s2)`: `checked_point(p, s, s2) ||
+    gpsi(p, s2) < gpsi(p, s)` (strengthens `theorem_cpu_step_bounded`: no
+    transfer disjunct). The parts: `theorem_transfer_tasks` (same
+    hypotheses and `transfer(p, s)`: `gpsi(p, s2) < gpsi(p, s)`; a
+    successful transfer stores `Stack2(s.stack, s.frames, s.bci)` in the
+    running task's stack object, which then weighs `chi(s)`, and resumes
+    the target strictly below the weight of its own stack object);
+    `lemma_trans_hs` (every other transition does not increase `hs`, or
+    is `core.task_new`, which adds at most `fw` and pops a frame of arity
+    1 above the bottom one); `lemma_out_heap` (every outcome of the step
+    function keeps the stack objects, creates none and keeps the running
+    task's field 0: one `reveal(step)` per opcode range; the program
+    cannot write a task's machine-owned fields, `spec::field_writable`;
+    `fast_at`'s stores replace arrays or byte arrays only,
+    `lemma_fast_at_inert`); the raises (`heap_extended`), the primitive
+    completions (`prim_heap_ok` keeps `Stack2` bodies and the task
+    fields) and the resource throws by hand.
+  * `theorem_gc_tasks`: for `wf(p, c, s)`, `small(s)`, `gc_steps(p, s,
+    s2)`: `gpsi(p, s2) <= gpsi(p, s)`. Weak processing changes maps and
+    arrays only; a compaction renames the stack objects' values (tokens
+    and so `chi` unchanged) and keeps the live ones at the ids of the
+    collector's bijection `back`, so the new sum is a sum over the
+    distinct ids `back[k]` of the old weights, at most the whole sum
+    (`lemma_ssum_le`; garbage stacks are dropped).
+  * `theorem_cpu_quiet_tasks`: for a sequence `tr`, all `wf` and `small`,
+    each step `quiet4` (collections only, or collections around a
+    transition that is not a checked point; task transfers allowed;
+    `lemma_quiet4_advances`: a step of `advances`): `instr_steps(p, tr,
+    len - 1) <= gpsi(tr[0]) <= tasks_bound(tr[0])`, where `tasks_bound(s)
+    = cbound(frames, stack)` of the running task plus, for every stack
+    object but `rid(s)`, `cbound(|fr|, |w|)` for a suspended task with
+    frames and `fw` for a task that never ran; `cbound(F, W) = F * (4C +
+    3 + fw) + (C + 1) * W`. In words: `(12C + 10) * F + (C + 1) * W +
+    (8C + 7) * T` with `F`, `W` the frames and words of the running task
+    and of the suspended tasks with frames, `T` the stack objects without
+    frames (detached stacks of finished tasks still in the heap count as
+    well, until a collection drops them).
+  Non-vacuity (temporary mutants, all failed as they must): a suspended
+  task weighing `chi(saved) - 1` (a resumed task at its saved measure:
+  `lemma_task_transfer_gpsi`); `fw = 2 * (4C + 3)`; tasks that never ran
+  weighing 0 (dropped from the sum); the object after the running task's
+  stack dropped from the sum; a weight that depends on an object id
+  (`lemma_sw_ren`: collections rename); a frame of arity 1 weighing
+  `fw - 1` (`theorem_cpu_step_tasks`, task creation); the running stack
+  read from field 1; `assert(false)` after `lemma_transfer_tasks`; in
+  `cpu_run.rs`, `assert(false)` in the two run theorems and `gmu` without
+  the factor 2.
 * The primitives' own running time is outside the step count (one
   PRIMITIVE is one step). Bounded today, primitive by primitive, by input
   size limits (heap objects at most the process heap: the heap quota;
@@ -641,8 +725,9 @@ below); the list below says which handler reaches which:
   program (since branch fix/loop-preemption), a preemption request is
   answered within `frames * (4C + 3) + (C + 1) * stack` bytecode steps of
   the running task (UNWIND included since branch proofs/cpu-gaps), each
-  step at most one primitive call, plus what the task transfers argued
-  above add (bounded by the other tasks' saved measures). Since branch
+  step at most one primitive call, plus what the task transfers add
+  (bounded by the other tasks' saved measures: `theorem_cpu_quiet_tasks`
+  since branch proofs/cpu-transfers). Since branch
   proofs/cpu-run-level this is a theorem about `run_loop` itself, with
   these hypotheses made explicit (next paragraph).
 
@@ -707,7 +792,14 @@ or axiom; not an epoch input. Definitions (`step.rs`):
   consecutive ones an `advances` step), `nd` the `dretry` iterations among
   them, `xf` whether one ran a task transfer; unless `xf`:
   `instr_steps(tr) + psi(m) <= psi(tm)` and `|tr| - 1 + mu(m) <= mu(tm) +
-  nd`.
+  nd`. Since branch proofs/cpu-transfers also, with no condition,
+  `run_inv_tasks(tr, tm, nd, m)` (opaque; the loop only passes it on):
+  `instr_steps(tr) + gpsi(m) <= gpsi(tm)` and `|tr| - 1 + gmu(m) <=
+  gmu(tm) + nd`, `gmu(m) = 2 * gpsi(m)` plus 1 while the machine lacks
+  the room its instruction checks (`lemma_calm_gmu`: a calm iteration,
+  task transfer included, strictly decreases `gpsi`, or only collected
+  and grew the stack). `step.rs` is unchanged: `lemma_run_step` proves the
+  new part.
 
 The statements. `theorem_run_bounded`: `run_inv(log, lf, tr, tm, nd, xf,
 m)` implies that every read after index `lf` found a request, that
@@ -739,12 +831,24 @@ not returned is a property of each of its prefixes; Verus proves
 their premise. Also at each return (preempted, yielded, ended) the run's
 last iteration started from a state with `run_inv`.
 
-What it does not say, by name. (1) Task transfers (`xf`): a transfer is
-`calm` (it reads nothing and is no checked point) but may raise `psi`;
-`theorem_transfer_step` bounds one transfer (it resumes a task strictly
-below the measure of its saved state); that the transfers between two
-reads are bounded follows from the sum over the tasks of their saved
-measures, argued (above), not proved (roadmap 14c (iv)). (2) Primitive
+Without the transfer exception (branch proofs/cpu-transfers):
+`theorem_run_bounded_tasks`: `run_inv(log, lf, tr, tm, nd, xf, m)`
+implies that every read after index `lf` found a request,
+`instr_steps(tr) <= gpsi(tm)`, `|tr| - 1 <= 2 * gpsi(tm) + 1 + nd` and
+`gpsi(tm) <= tasks_bound(tm)` (above: `(12C + 10) * F + (C + 1) * W +
+(8C + 7) * T` over the running task and the stack objects of `tm`'s
+heap), for any `xf`. `theorem_run_preempted_tasks`: with in addition
+every read at index `j` or later finding a request, `lf < j` and the
+same bounds. Same hypotheses (H-store; H-room for the iteration count).
+The bound is in terms of `tm` alone: tasks created after `tm` are paid by
+the frame `core.task_new` returns from. It grows with the tasks in `tm`'s
+heap; their number is limited by the process' heap quota (each task is a
+stack object and a task instance), which is a C++ property (clause 10),
+not part of this theorem.
+
+What it does not say, by name. (1) Task transfers (`xf`): no longer an
+exception since branch proofs/cpu-transfers (the `_tasks` theorems
+above); the old theorems keep their `!xf` form. (2) Primitive
 calls: the theorems count bytecode steps; a PRIMITIVE is one step and
 makes one call of `toit_v2_primitive` (`primitive::gc_call_primitive`,
 its only caller; by inspection), which runs the primitive's body up to 4
@@ -1020,8 +1124,9 @@ What is enforced by code but **not** part of the theorem:
   not a theorem; LOOP_REPEAT/LOOP_ARRAY let an accepted program run
   without reading the preemption flag until branch fix/loop-preemption
   made the verifier require their block call, section 7 item 12; UNWIND
-  proved bounded since branch proofs/cpu-gaps, the task transfers argued
-  across tasks). The heap
+  proved bounded since branch proofs/cpu-gaps, the task transfers proved
+  bounded across tasks since branch proofs/cpu-transfers, by the number
+  of tasks in the heap at the last read). The heap
   quota is not proved (section 5, item 14). The spec's only bound is
   `small` (sizes below 2^30), which the core meets by stopping with out
   of memory.
@@ -1492,7 +1597,7 @@ the effort. Sizes: small (hours to a day), days, weeks.
 | 11 | The collector and allocator in Rust and Verus, delivering `gc_steps` and establishing `heap_model_ok` | removes `gc_equiv_trans`, `stack_copy_equiv`, `gc_owns`, the heap and stack bridges, the GC part of `resumed`, the derivation points after collections | weeks to months | the pilot (`gcbridge`) | redesign; **in progress**: the proved collector crate `verified/gc` (Verus, both widths; `verified/gc/check.sh`) is in the tree behind the opt-in TOIT_SANDBOX_RUST_GC (default off), resting on the assumptions `sandbox_gc_roots` and `sandbox_gc_verdicts` and the derivation point `entry::derive` |
 | 12 | ~~IPC: prove the 7 decoder assumptions and `two_pass_room`, or a message format that a single-pass encoder and a self-bounding decoder handle~~ **Done 2026-11-28** (branch ipc/prove-assumptions): a message format with a header (the encoding's length, the number of blocks) and a table of the out-of-line blocks; the writers check their room, the decoder checks every read against the length and every block against the table, deallocate frees the table; 7 assumptions removed (`gc_owns` stays: GC-class, item 11) | removes 7 of the 11 assumptions | weeks | none | new message format, proof |
 | 13 | The 4 no-verdict LP64 jobs (5 before branch loader/proved retired `image_layout_error`) and the ILP32 slow tier in a regular run | removes "for 32-bit words only" from the host statement | days (restructure fixtures) | none | proof engineering |
-| 14 | Resource bounds as theorems (heap quota, mailbox, run time). **Partly done 2026-11-30** (branch proofs/resource-bounds): (a) CPU, clause 8: the spec-level theorem `theorem_cpu_step`/`theorem_cpu_quiet` (work between repeat points); ~~**14a** close the LOOP hole (section 7, item 12)~~ **done 2026-11-30** (branch fix/loop-preemption: the verifier rule `loop_calls`, a loop step's target is an INVOKE_BLOCK; new epoch 108fb4ca; no core change; +28 B of device verifier code, riscv32imac -Os; `theorem_loop_calls`, `theorem_cpu_step_checked`, `theorem_cpu_quiet_checked`); ~~**14b** the UNWIND amortization as a theorem~~ **done 2026-11-30** (branch proofs/cpu-gaps: a count of own tokens at home over the stack's values, not the verifier's kinds, since a TRY's resource throw makes token kinds without a pop; `theorem_cpu_step_bounded`, `theorem_cpu_quiet_bounded`, bound `frames * (4C + 3) + (C + 1) * stack`; the task transfer's step `theorem_transfer_step`; the cross-task sum of the transfers argued, about a week; proof only, no code or epoch change); ~~**14c** export the run-level statement~~ **done 2026-11-30 except (iv)** (branch proofs/cpu-run-level: (i) `step::read_post` in every reading handler and `rread_post` in `step_r`/`step_c`/`step_cold`, (ii) `step_post` gives `ran || grew || dretry`, (iii) `cpu_run::run_inv` as `run_loop`'s loop invariant with `theorem_run_bounded` and `theorem_run_preempted` (hypothesis H-store; `nd` double-operator retries counted, 0 under H-room); ghost only, device code identical, no epoch change; (iv) the cross-task sum for the transfers still open: the theorems hold while no task transfer ran since the last read that found no request, about a week). History of 14c: `step_post`/`steps_post` allow a `Next` that does not advance and slow paths that are `reaches`, so a count of `run_loop` iterations needs a ghost step relation in their contracts (ghost only, no code change, about a week), and a contract for the preemption word (a new trusted item: the owner's decision) to state "returns within N steps of a request" rather than "N steps between repeat points". The second part is done without a trusted item since branch proofs/cpu-gaps: every read is an event of the ghost `view::ReadLog`, and the read sites' verified contracts say they read once and leave the run loop exactly when the read found a request (`step::read_once`; 1.2); the run-level statement can then take "every read after the request finds it" as its hypothesis about the C++. Still open (ghost only, about a week): (i) every handler's post (`step_post`/`rpost`) states that a transition that is a checked point read the word (push handlers, tail calls, BRANCH_BACK arms; a slow path may read twice: "at least one read, and the last decides"); (ii) every `Ctl::Next` is a `quiet3` step, a checked point, or a collection-only step that is not repeated (the grow-and-retry paths: a retry after a successful grow has room, so at most one per instruction; state it with a ghost "grown" flag in the run loop); (iii) the run loop's invariant carries `psi` of the state at the last read and the step count since, and its post gives "after the first read that finds a request, `run_loop` returns; between two reads at most `psi` steps, each at most one primitive call"; (iv) the cross-task sum for the transfers (clause 8). (b) Mailbox, clause 9: the inductive invariant of the C++ mailbox (ESBMC, both widths) under H1 and H2 (H3 dropped 2026-11-30: the counter guard of item 13); open: per-sender scope (policy decision), H2 by proving the encoder's error reply (the delegating-constructor work-around of process_send). (c) Heap: not started; the plan is in `opentoit-sandbox-artifacts/resource-bounds/README.md` ("Heap plan"): the wanted theorem is "a sandboxed process' heap (object pages plus external memory charged to it) never exceeds `max_heap_bytes`, and no allocation of any process takes the system below the sandbox floor"; it needs the allocator's contract to state its accounting (`ObjectHeap::reserved_heap_bytes`, `limit_`, `max_heap_size_`) as an invariant over its entry points (allocation, external allocation and free, GC page reservation `PageSource::reserve` counted against the quota, page release), the collector proof's to-space reservation bound (`2 * nf + 1` pages, proved) charged before it writes, and the floor check on every page the C++ allocates for a sandbox; ESBMC-style inductive jobs for the C++ accounting (1 to 2 weeks), the Rust collector's reservation against the quota in Verus (1 week, after item 11 lands as the default), the floor as a VM-wide invariant (1 to 2 weeks: every allocation site, external memory included) | moves quotas from "enforced and tested" to "proved" | weeks | 11 for the heap | proof; 14a a verifier or run-loop change |(c) Heap:| 14 | Resource bounds as theorems (heap quota, mailbox, run time). **Partly done 2026-11-30** (branch proofs/resource-bounds): (a) CPU, clause 8: the spec-level theorem `theorem_cpu_step`/`theorem_cpu_quiet` (work between repeat points); ~~**14a** close the LOOP hole (section 7, item 12)~~ **done 2026-11-30** (branch fix/loop-preemption: the verifier rule `loop_calls`, a loop step's target is an INVOKE_BLOCK; new epoch 108fb4ca; no core change; +28 B of device verifier code, riscv32imac -Os; `theorem_loop_calls`, `theorem_cpu_step_checked`, `theorem_cpu_quiet_checked`); ~~**14b** the UNWIND amortization as a theorem~~ **done 2026-11-30** (branch proofs/cpu-gaps: a count of own tokens at home over the stack's values, not the verifier's kinds, since a TRY's resource throw makes token kinds without a pop; `theorem_cpu_step_bounded`, `theorem_cpu_quiet_bounded`, bound `frames * (4C + 3) + (C + 1) * stack`; the task transfer's step `theorem_transfer_step`; the cross-task sum of the transfers argued, about a week; proof only, no code or epoch change); open: **14c** export the run-level statement: `step_post`/`steps_post` allow a `Next` that does not advance and slow paths that are `reaches`, so a count of `run_loop` iterations needs a ghost step relation in their contracts (ghost only, no code change, about a week), and a contract for the preemption word (a new trusted item: the owner's decision) to state "returns within N steps of a request" rather than "N steps between repeat points". The second part is done without a trusted item since branch proofs/cpu-gaps: every read is an event of the ghost `view::ReadLog`, and the read sites' verified contracts say they read once and leave the run loop exactly when the read found a request (`step::read_once`; 1.2); the run-level statement can then take "every read after the request finds it" as its hypothesis about the C++. Still open (ghost only, about a week): (i) every handler's post (`step_post`/`rpost`) states that a transition that is a checked point read the word (push handlers, tail calls, BRANCH_BACK arms; a slow path may read twice: "at least one read, and the last decides"); (ii) every `Ctl::Next` is a `quiet3` step, a checked point, or a collection-only step that is not repeated (the grow-and-retry paths: a retry after a successful grow has room, so at most one per instruction; state it with a ghost "grown" flag in the run loop); (iii) the run loop's invariant carries `psi` of the state at the last read and the step count since, and its post gives "after the first read that finds a request, `run_loop` returns; between two reads at most `psi` steps, each at most one primitive call"; (iv) the cross-task sum for the transfers (clause 8). (b) Mailbox, clause 9: the inductive invariant of the C++ mailbox (ESBMC, both widths) under H1 to H3; open: per-sender scope (policy decision), H2 by proving the encoder's error reply (the delegating-constructor work-around of process_send). (c) Heap: **the C++ accounting part done 2026-11-30** (branch proofs/heap-accounting, clause 10): the allocator's accounting as an inductive invariant over its entry points (ESBMC jobs `heap-quota-*`, both widths: base case, step per entry point, the floor at its two checking sites), with the exact slack `max(0, 2 pages - M)`; it found that a received message's blocks are not charged against the quota (section 7, item 14; the jobs assume H-RECV until the fix) and the first-limit slack (item 15). Remaining: the fix of item 14 (then drop H-RECV); the collector's to-space reservation charged to the quota through the `PageSource::reserve` contract (H-GC is today a hypothesis; with TOIT_SANDBOX_RUST_GC the copying heap's own growth path, `copying_allocate_slow`, needs the same jobs); the floor as a VM-wide invariant over the sites listed in 1.2 (heap jobs) that the floor jobs do not cover (the per-heap spare page, finalizer nodes, timers, notifiers, chunk descriptors); the accounting clause in the allocator contracts the core relies on (Verus side, V2). The plan is in `opentoit-sandbox-artifacts/resource-bounds/README.md` ("Heap plan"): the wanted theorem is "a sandboxed process' heap (object pages plus external memory charged to it) never exceeds `max_heap_bytes`, and no allocation of any process takes the system below the sandbox floor"; it needs the allocator's contract to state its accounting (`ObjectHeap::reserved_heap_bytes`, `limit_`, `max_heap_size_`) as an invariant over its entry points (allocation, external allocation and free, GC page reservation `PageSource::reserve` counted against the quota, page release), the collector proof's to-space reservation bound (`2 * nf + 1` pages, proved) charged before it writes, and the floor check on every page the C++ allocates for a sandbox; ESBMC-style inductive jobs for the C++ accounting (1 to 2 weeks), the Rust collector's reservation against the quota in Verus (1 week, after item 11 lands as the default), the floor as a VM-wide invariant (1 to 2 weeks: every allocation site, external memory included) | moves quotas from "enforced and tested" to "proved" | weeks | 11 for the heap | proof; 14a a verifier or run-loop change |
+| 14 | Resource bounds as theorems (heap quota, mailbox, run time). **Partly done 2026-11-30** (branch proofs/resource-bounds): (a) CPU, clause 8: the spec-level theorem `theorem_cpu_step`/`theorem_cpu_quiet` (work between repeat points); ~~**14a** close the LOOP hole (section 7, item 12)~~ **done 2026-11-30** (branch fix/loop-preemption: the verifier rule `loop_calls`, a loop step's target is an INVOKE_BLOCK; new epoch 108fb4ca; no core change; +28 B of device verifier code, riscv32imac -Os; `theorem_loop_calls`, `theorem_cpu_step_checked`, `theorem_cpu_quiet_checked`); ~~**14b** the UNWIND amortization as a theorem~~ **done 2026-11-30** (branch proofs/cpu-gaps: a count of own tokens at home over the stack's values, not the verifier's kinds, since a TRY's resource throw makes token kinds without a pop; `theorem_cpu_step_bounded`, `theorem_cpu_quiet_bounded`, bound `frames * (4C + 3) + (C + 1) * stack`; the task transfer's step `theorem_transfer_step`; the cross-task sum of the transfers argued, about a week; proof only, no code or epoch change); ~~**14c** export the run-level statement~~ **done 2026-11-30, (iv) done 2026-12-01** (branch proofs/cpu-run-level: (i) `step::read_post` in every reading handler and `rread_post` in `step_r`/`step_c`/`step_cold`, (ii) `step_post` gives `ran || grew || dretry`, (iii) `cpu_run::run_inv` as `run_loop`'s loop invariant with `theorem_run_bounded` and `theorem_run_preempted` (hypothesis H-store; `nd` double-operator retries counted, 0 under H-room); ghost only, device code identical, no epoch change; (iv) the cross-task sum for the transfers ~~open~~ done 2026-12-01 (branch proofs/cpu-transfers: the measure of all tasks `cpu_tasks::gpsi`, `theorem_cpu_step_tasks`, `theorem_transfer_tasks`, `theorem_gc_tasks`, `theorem_cpu_quiet_tasks`, and `run_inv_tasks` in `run_inv` with `theorem_run_bounded_tasks`, `theorem_run_preempted_tasks`: no task-transfer exception; the bound counts the tasks in the heap at the last read, whose number only the heap quota limits; task creation needs no term; ghost only, device code identical, no epoch change)). History of 14c: `step_post`/`steps_post` allow a `Next` that does not advance and slow paths that are `reaches`, so a count of `run_loop` iterations needs a ghost step relation in their contracts (ghost only, no code change, about a week), and a contract for the preemption word (a new trusted item: the owner's decision) to state "returns within N steps of a request" rather than "N steps between repeat points". The second part is done without a trusted item since branch proofs/cpu-gaps: every read is an event of the ghost `view::ReadLog`, and the read sites' verified contracts say they read once and leave the run loop exactly when the read found a request (`step::read_once`; 1.2); the run-level statement can then take "every read after the request finds it" as its hypothesis about the C++. Still open (ghost only, about a week): (i) every handler's post (`step_post`/`rpost`) states that a transition that is a checked point read the word (push handlers, tail calls, BRANCH_BACK arms; a slow path may read twice: "at least one read, and the last decides"); (ii) every `Ctl::Next` is a `quiet3` step, a checked point, or a collection-only step that is not repeated (the grow-and-retry paths: a retry after a successful grow has room, so at most one per instruction; state it with a ghost "grown" flag in the run loop); (iii) the run loop's invariant carries `psi` of the state at the last read and the step count since, and its post gives "after the first read that finds a request, `run_loop` returns; between two reads at most `psi` steps, each at most one primitive call"; (iv) the cross-task sum for the transfers (clause 8). (b) Mailbox, clause 9: the inductive invariant of the C++ mailbox (ESBMC, both widths) under H1 and H2 (H3 dropped 2026-11-30: the counter guard of item 13); open: per-sender scope (policy decision), H2 by proving the encoder's error reply (the delegating-constructor work-around of process_send). (c) Heap: not started; the plan is in `opentoit-sandbox-artifacts/resource-bounds/README.md` ("Heap plan"): the wanted theorem is "a sandboxed process' heap (object pages plus external memory charged to it) never exceeds `max_heap_bytes`, and no allocation of any process takes the system below the sandbox floor"; it needs the allocator's contract to state its accounting (`ObjectHeap::reserved_heap_bytes`, `limit_`, `max_heap_size_`) as an invariant over its entry points (allocation, external allocation and free, GC page reservation `PageSource::reserve` counted against the quota, page release), the collector proof's to-space reservation bound (`2 * nf + 1` pages, proved) charged before it writes, and the floor check on every page the C++ allocates for a sandbox; ESBMC-style inductive jobs for the C++ accounting (1 to 2 weeks), the Rust collector's reservation against the quota in Verus (1 week, after item 11 lands as the default), the floor as a VM-wide invariant (1 to 2 weeks: every allocation site, external memory included) | moves quotas from "enforced and tested" to "proved" | weeks | 11 for the heap | proof; 14a a verifier or run-loop change |(c) Heap:| 14 | Resource bounds as theorems (heap quota, mailbox, run time). **Partly done 2026-11-30** (branch proofs/resource-bounds): (a) CPU, clause 8: the spec-level theorem `theorem_cpu_step`/`theorem_cpu_quiet` (work between repeat points); ~~**14a** close the LOOP hole (section 7, item 12)~~ **done 2026-11-30** (branch fix/loop-preemption: the verifier rule `loop_calls`, a loop step's target is an INVOKE_BLOCK; new epoch 108fb4ca; no core change; +28 B of device verifier code, riscv32imac -Os; `theorem_loop_calls`, `theorem_cpu_step_checked`, `theorem_cpu_quiet_checked`); ~~**14b** the UNWIND amortization as a theorem~~ **done 2026-11-30** (branch proofs/cpu-gaps: a count of own tokens at home over the stack's values, not the verifier's kinds, since a TRY's resource throw makes token kinds without a pop; `theorem_cpu_step_bounded`, `theorem_cpu_quiet_bounded`, bound `frames * (4C + 3) + (C + 1) * stack`; the task transfer's step `theorem_transfer_step`; the cross-task sum of the transfers argued, about a week; proof only, no code or epoch change); **14c** (an older copy of this row's text; 14c is done, (iv) since 2026-12-01 by branch proofs/cpu-transfers, see the entry above) export the run-level statement: `step_post`/`steps_post` allow a `Next` that does not advance and slow paths that are `reaches`, so a count of `run_loop` iterations needs a ghost step relation in their contracts (ghost only, no code change, about a week), and a contract for the preemption word (a new trusted item: the owner's decision) to state "returns within N steps of a request" rather than "N steps between repeat points". The second part is done without a trusted item since branch proofs/cpu-gaps: every read is an event of the ghost `view::ReadLog`, and the read sites' verified contracts say they read once and leave the run loop exactly when the read found a request (`step::read_once`; 1.2); the run-level statement can then take "every read after the request finds it" as its hypothesis about the C++. Still open (ghost only, about a week): (i) every handler's post (`step_post`/`rpost`) states that a transition that is a checked point read the word (push handlers, tail calls, BRANCH_BACK arms; a slow path may read twice: "at least one read, and the last decides"); (ii) every `Ctl::Next` is a `quiet3` step, a checked point, or a collection-only step that is not repeated (the grow-and-retry paths: a retry after a successful grow has room, so at most one per instruction; state it with a ghost "grown" flag in the run loop); (iii) the run loop's invariant carries `psi` of the state at the last read and the step count since, and its post gives "after the first read that finds a request, `run_loop` returns; between two reads at most `psi` steps, each at most one primitive call"; (iv) the cross-task sum for the transfers (clause 8). (b) Mailbox, clause 9: the inductive invariant of the C++ mailbox (ESBMC, both widths) under H1 to H3; open: per-sender scope (policy decision), H2 by proving the encoder's error reply (the delegating-constructor work-around of process_send). (c) Heap: **the C++ accounting part done 2026-11-30** (branch proofs/heap-accounting, clause 10): the allocator's accounting as an inductive invariant over its entry points (ESBMC jobs `heap-quota-*`, both widths: base case, step per entry point, the floor at its two checking sites), with the exact slack `max(0, 2 pages - M)`; it found that a received message's blocks are not charged against the quota (section 7, item 14; the jobs assume H-RECV until the fix) and the first-limit slack (item 15). Remaining: the fix of item 14 (then drop H-RECV); the collector's to-space reservation charged to the quota through the `PageSource::reserve` contract (H-GC is today a hypothesis; with TOIT_SANDBOX_RUST_GC the copying heap's own growth path, `copying_allocate_slow`, needs the same jobs); the floor as a VM-wide invariant over the sites listed in 1.2 (heap jobs) that the floor jobs do not cover (the per-heap spare page, finalizer nodes, timers, notifiers, chunk descriptors); the accounting clause in the allocator contracts the core relies on (Verus side, V2). The plan is in `opentoit-sandbox-artifacts/resource-bounds/README.md` ("Heap plan"): the wanted theorem is "a sandboxed process' heap (object pages plus external memory charged to it) never exceeds `max_heap_bytes`, and no allocation of any process takes the system below the sandbox floor"; it needs the allocator's contract to state its accounting (`ObjectHeap::reserved_heap_bytes`, `limit_`, `max_heap_size_`) as an invariant over its entry points (allocation, external allocation and free, GC page reservation `PageSource::reserve` counted against the quota, page release), the collector proof's to-space reservation bound (`2 * nf + 1` pages, proved) charged before it writes, and the floor check on every page the C++ allocates for a sandbox; ESBMC-style inductive jobs for the C++ accounting (1 to 2 weeks), the Rust collector's reservation against the quota in Verus (1 week, after item 11 lands as the default), the floor as a VM-wide invariant (1 to 2 weeks: every allocation site, external memory included) | moves quotas from "enforced and tested" to "proved" | weeks | 11 for the heap | proof; 14a a verifier or run-loop change |
 
 ## 6. Decisions for the owner
 

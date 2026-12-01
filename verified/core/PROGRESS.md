@@ -1,5 +1,41 @@
 # Phase 4a progress (verified core, format 2 on x86-64)
 
+## Task transfers in the CPU bound (branch proofs/cpu-transfers, 2026-12-01)
+
+Ghost only (device code identical: the core object's disassembly,
+thumbv7m, both loop configurations; codegen sections pass); no epoch
+change (no input touched: cpu*.rs and lib.rs are not inputs); no new
+trusted item. Roadmap 14c (iv), clause 8:
+* `cpu_tasks.rs` (new, not an epoch input): the measure of all tasks
+  `gpsi = chi(running) + hs`, `chi = psi + fw * nfr` (`fw = 8C + 7`;
+  `nfr` the frames above the bottom one of a method of arity 1), `hs` the
+  weights of the heap's stack objects but the running task's (`chi` of a
+  saved state, `fw` for a task that never ran). Theorems
+  `theorem_cpu_step_tasks` (checked point or `gpsi` decreases, transfers
+  and `task_new` included), `theorem_transfer_tasks`, `theorem_gc_tasks`
+  (collections: a sum over the collector's bijection, `lemma_ssum_le`),
+  `theorem_cpu_quiet_tasks` (bound `tasks_bound`). Heap facts per opcode
+  range (`lemma_out_heap`, nine `reveal(step)` lemmas, rlimit 200 as the
+  neighbours'), `lemma_fast_at_inert`, raises, completions, resource
+  throws.
+* `cpu_run.rs`: `run_inv` gains `run_inv_tasks` (opaque), proved by
+  `lemma_run_step` via `lemma_calm_gmu`; `theorem_run_bounded_tasks`,
+  `theorem_run_preempted_tasks` without the `!xf` condition. step.rs
+  unchanged.
+* A few `cpu.rs`/`cpu_tokens.rs` lemmas made `pub`.
+Task creation needs no term: `core.task_new` succeeds only in a method of
+arity 1 (verifier) above the bottom frame and returns from it. The bound
+grows with the tasks in the heap at the last read (only the heap quota
+limits them; not part of the theorem). Mutants: docs/sandbox-guarantee.md
+1.2. Notes: opentoit-sandbox-artifacts/cpu-transfers/README.md.
+Verus counts: core 1280 -> 1354, core-split 1282 -> 1356 (32-bit 1282 ->
+1356, 1284 -> 1358); spec 1249 unchanged. Cost (base and branch measured
+back to back, taskset 0-7, machine load 18-26): total SMT rlimit core
+379.2M -> 389.6M, split 395.6M -> 406.0M, 32-bit core 462.4M -> 474.7M,
+32-bit split 366.4M -> 378.7M (+2.6 to 3.4 %); the step module (run_loop,
+step_r) unchanged (54.8M; 32-bit 175.3M). No raised rlimit beyond the
+existing per-range `rlimit(200)` pattern.
+
 ## The run-level preemption bound (branch proofs/cpu-run-level, 2026-11-30)
 
 Ghost only (device code identical: the core object's disassembly,
@@ -20,7 +56,8 @@ change (no input touched); no new trusted item. Roadmap 14c (i)-(iii):
   `lemma_calm_mu`, `run_inv`, `lemma_run_step`, `theorem_run_bounded`,
   `theorem_run_preempted`. `run_loop` keeps `run_inv` as loop invariant.
 Open: (iv) task transfers (the theorems hold while none ran since the
-last read that found no request). Mutants (all failed): see
+last read that found no request; done by branch proofs/cpu-transfers,
+above). Mutants (all failed): see
 docs/sandbox-guarantee.md 1.2.
 
 ## The preemption reads as verified contracts (branch proofs/cpu-gaps, 2026-11-30)
