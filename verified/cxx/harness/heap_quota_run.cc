@@ -5,17 +5,18 @@
 // (src/process.cc) builds the heap from an initial page (InitialMemoryManager)
 // with the real ObjectHeap and TwoSpaceHeap constructors and installs the
 // policy's max_heap_bytes; the job checks the invariant there, and that the
-// first limit is exactly the two pages of the slack (L = 2 pages, computed
-// before M is installed) and the pending limit min(M, 4 pages). Then
-// CXXV_RUN_STEPS (2) operations (GROW, EXTERNAL, REFUND, LIMIT, RECEIVE under
-// H-RECV, as in heap_quota_step), each a symbolic choice with symbolic
+// first limit is the pending limit min(M, 4 pages), installed right after
+// M (since branch fix/receive-quota; before, the first limit was the two
+// pages the ObjectHeap constructor computed before M was installed). Then
+// CXXV_RUN_STEPS (2) operations (GROW, EXTERNAL, REFUND, LIMIT, RECEIVE, as
+// in heap_quota_step), each a symbolic choice with symbolic
 // sizes, with the invariant after each; the external counter is checked
 // against the list of the registrations made so far (not a summary), and a
 // refund refunds one of them.
 //
 // With CXXV_NO_SLACK the bound is M itself (no slack): heap-quota-slack
 // expects its violation, a witness that the slack is needed (a heap with M
-// below two pages exceeds M before its first primitive returns).
+// below one page exceeds M with its initial page).
 //
 // The constructor's own task allocation (ObjectHeap::allocate_task, in the
 // new space) fails here (S4 with semi_space_fails): it changes no counter,
@@ -132,11 +133,11 @@ int main() {
   // The base case.
   CXXV_ASSERT(old_bytes == 0 && new_bytes == static_cast<uword>(TOIT_PAGE_SIZE) && heap->max_heap_size_ == max,
               "a new heap holds its initial page and the policy's quota");
-  CXXV_ASSERT(heap->limit_ == 2 * static_cast<word>(TOIT_PAGE_SIZE),
-              "the first limit is two pages, computed before the quota is installed");
   word four_pages = 4 * static_cast<word>(TOIT_PAGE_SIZE);
   CXXV_ASSERT(heap->pending_limit_ == (max < four_pages ? max : four_pages),
               "the first pending limit is the quota or four pages");
+  CXXV_ASSERT(heap->limit_ == heap->pending_limit_,
+              "the first limit is the pending limit, computed after the quota is installed");
   CXXV_ASSERT(accounting_ok(heap), "the external counter is the sum of the live registrations");
   CXXV_ASSERT(limits_ok(heap), "the limits stay within the quota");
   CXXV_ASSERT(bound_ok(heap), "the heap stays within its quota");
@@ -211,18 +212,18 @@ int main() {
         if (refunded != 0) live_count = 0;
       }
     } else {
-      // RECEIVE of a message with one block, under H-RECV.
+      // RECEIVE of a message with one block (admitted by the code since
+      // branch fix/receive-quota; before, under the hypothesis H-RECV).
       *const_cast<Process**>(&decoder.process_) = process;
       word size = nondet_word();
       CXXV_ASSUME(0 <= size && size <= MESSAGING_ENCODING_MAX_SIZE);
       decoder.externals_count_ = 1;
       decoder.externals_sizes_[0] = size;
-      word room = heap->max_external_allocation();
-      CXXV_ASSUME(room >= 0 && size <= room);
-      decoder.register_external_allocations();
-      live[live_count] = size;
-      live_string[live_count] = false;
-      live_count++;
+      if (decoder.register_external_allocations() == EXTERNALS_ADOPTED) {
+        live[live_count] = size;
+        live_string[live_count] = false;
+        live_count++;
+      }
     }
     uword sum = 0;
     for (unsigned i = 0; i < live_count; i++) sum += static_cast<uword>(live[i]);

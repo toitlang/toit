@@ -383,6 +383,7 @@ f2:_ZN4toit13V2MethodTable24trusted_on_verified_loopEv                    #     
 f2:_ZN4toit14MessageDecoder14decode_integerEx                             #    50 B  toit::MessageDecoder::decode_integer(long_long)
 f2:_ZN4toitL22primitive_process_sendEPNS_7ProcessEPPNS_6ObjectE           #   405 B  toit::primitive_process_send(toit::Process*,_toit::Object**)
 f2:_ZN4toit14MessageDecoder29register_external_allocationsEv              #    37 B  toit::MessageDecoder::register_external_allocations()
+f2:_ZN4toit7Process26adopt_external_allocationsEPKij                     #     ? B  toit::Process::adopt_external_allocations(int_const*,_unsigned_int) (fix/receive-quota: called by the one above; size not measured)
 f2:_ZN4toit17ConditionVariable6signalEv                                   #    78 B  toit::ConditionVariable::signal()
 f2:_ZN4toitL13primitive_armEPNS_7ProcessEPPNS_6ObjectE                    #   113 B  toit::primitive_arm(toit::Process*,_toit::Object**)
 f2:_ZNK4toit7Message16is_object_notifyEv                                  #    22 B  toit::Message::is_object_notify()_const

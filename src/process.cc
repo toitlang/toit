@@ -90,6 +90,9 @@ Process::Process(Program* program, ProcessRunner* runner, ProcessGroup* group, S
   if (program && max_heap > 0) {
     object_heap_.set_max_heap_size(max_heap);
     object_heap_.update_pending_limit();
+    // The ObjectHeap constructor computed the first limit before the cap
+    // was known (two pages): the heap starts with the capped one.
+    object_heap_.limit_ = object_heap_.pending_limit_;
   }
   // We can't start a process from a heap that has not been linearly allocated
   // because we use the address range to distinguish program pointers and
@@ -168,6 +171,28 @@ Process::~Process() {
   while (auto certificate = root_certificates_.remove_first()) {
     delete certificate;
   }
+}
+
+ExternalAdmission Process::adopt_external_allocations(const word* sizes, uword count) {
+  if (object_heap_.has_max_heap_size()) {
+    // The sum; a sum above a word (on 32 bits, MESSAGING_ENCODING_MAX_EXTERNALS
+    // blocks below 2^30 each can exceed it) never fits.
+    word total = 0;
+    for (uword i = 0; i < count; i++) {
+      word size = sizes[i];
+      if (size < 0 || size > INTPTR_MAX - total) return EXTERNALS_NEVER_FIT;
+      total += size;
+    }
+    if (total != 0) {
+      // A heap always holds its first page (the new space's), so blocks
+      // above the quota less a page fit after no collection.
+      word max = object_heap_.max_heap_size();
+      if (max <= TOIT_PAGE_SIZE || total > max - TOIT_PAGE_SIZE) return EXTERNALS_NEVER_FIT;
+      if (!should_allow_external_allocation(total)) return EXTERNALS_NO_ROOM;
+    }
+  }
+  for (uword i = 0; i < count; i++) register_external_allocation(sizes[i]);
+  return EXTERNALS_ADOPTED;
 }
 
 void Process::set_main_arguments(uint8* arguments) {

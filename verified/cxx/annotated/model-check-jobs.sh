@@ -31,6 +31,9 @@ fast_cap scheduler-worker-handoff/LP64 6
 fast_cap scheduler-target-queue/LP64 5
 # 2026-11-29: out of memory at 4 GB; about 5 GB virtual alone.
 fast_cap encode-trace-stack/LP64 7
+# 2026-12-01 (branch fix/receive-quota): out of memory at 4 GB, peak 4.08 GB
+# virtual (3.81 before; the harness includes messaging.h and process.h, which grew).
+fast_cap encode-trace-writes-instance/LP64 6
 
 slow allocate-task/ILP32                         3  1800
 slow allocate-task/LP64                          4  1800
@@ -50,11 +53,18 @@ slow heap-quota-grow/LP64                        4  1980
 # external LP64 413 s; floor-external LP64 954 s.
 slow heap-quota-external/LP64                    4  1800
 slow heap-quota-floor-external/LP64              4  3900
-# receive-admitted LP64 151 s.
+# receive-admitted LP64 151 s; since branch fix/receive-quota (the real
+# admission, no hypothesis H-RECV; 2026-12-01, run.sh at load 31-43, CPU)
+# LP64 408 s, ILP32 335 s: both slow.
 slow heap-quota-receive-admitted/LP64            4  1800
-# run ILP32 178 s, LP64 835 s (out of memory at 4 GB).
+slow heap-quota-receive-admitted/ILP32           4  1800
+# run ILP32 178 s, LP64 835 s (out of memory at 4 GB). Since branch
+# fix/receive-quota (the first limit is the symbolic pending limit, the
+# receipt's real admission): ILP32 361 s CPU (load 37), LP64 out of CPU
+# time at 3600 s (load 21) and 2548 s solver time on 8 cores shared with
+# ctest; 2078 s CPU in run.sh --slow at load 43: timeout about 4 times that.
 slow heap-quota-run/ILP32                        4  1800
-slow heap-quota-run/LP64                         8  3600
+slow heap-quota-run/LP64                         8  10800
 # floor-grow ILP32 355 s, floor-external ILP32 200 s.
 slow heap-quota-floor-grow/ILP32                 4  1800
 slow heap-quota-floor-external/ILP32             4  1800
@@ -62,6 +72,7 @@ slow heap-quota-floor-external/ILP32             4  1800
 # witness and the base-case mutant (as heap-quota-run/LP64).
 slow heap-quota-slack/LP64                       8  3600
 slow heap-quota-run-pending/LP64                 8  3600
+slow heap-quota-run-first-limit/LP64             8  3600
 # The external step's mutant, LP64: 119 to 379 s before its violation (ILP32 24 s).
 slow heap-quota-external-past-limit/LP64         4  1800
 # 2026-11-29: 350 s CPU in run.sh (peak 4.6 GB virtual); ILP32 44 s, fast.

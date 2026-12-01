@@ -26,28 +26,32 @@
 //       sizes VmFinalizerNode::free_external_memory refunds) and an
 //       AllocationManager's buffer between its alloc and keep_result
 //       (`registered` below);
-//   (B) P <= M, and L <= max(M, 2 * TOIT_PAGE_SIZE);
-//   (C) O + N + E <= max(M, 2 * TOIT_PAGE_SIZE) (so R does not saturate).
+//   (B) P <= M and L <= M;
+//   (C) O + N + E <= max(M, TOIT_PAGE_SIZE) (so R does not saturate).
 //   (D) O and N are page multiples (every chunk is).
-// THE SLACK, exactly: max(0, 2 * TOIT_PAGE_SIZE - M). The ObjectHeap
-// constructor computes its first limit (L = 2 pages: twice the initial
-// page) before the Process constructor installs M; that limit stays in
-// force until the first primitive returns (leave_primitive installs P <= M)
-// or the first collection (L = M). A heap with M >= 2 pages (64 KB on
-// LP64, 8 KB on ILP32; the defaults are 64 MB and 128 KB) has no slack:
-// R <= M. Outside the counters, so outside the bound: the collector's
-// per-heap spare page (TwoSpaceHeap::spare_chunk_, one page, taken by a
+// THE SLACK, exactly: max(0, TOIT_PAGE_SIZE - M), the initial page of a
+// heap whose quota is below one page (32 KB on LP64, 4 KB on ILP32; the
+// defaults are 64 MB and 128 KB). Since branch fix/receive-quota the
+// Process constructor installs the capped limit (L = P) right after M;
+// before, the ObjectHeap constructor's first limit (L = 2 pages, computed
+// before M was installed) stayed in force until the first primitive
+// returned or the first collection, and the slack was max(0, 2 pages - M)
+// with L <= max(M, 2 pages) (docs/sandbox-guarantee.md section 7 item 15).
+// Outside the counters, so outside the bound: the collector's per-heap
+// spare page (TwoSpaceHeap::spare_chunk_, one page, taken by a
 // scavenge when GcMetadata::large_heap_heuristics() > 60: the host default
 // 100; the device default 0 uses the shared spare page), the chunk
 // descriptors and page metadata, and the finalizer nodes (malloc).
 //
-// NOT MAINTAINED by the code: a message's out-of-line blocks, which the
-// receiver's decoder adopts as external memory
-// (MessageDecoder::register_external_allocations, from task_receive_message,
-// main_arguments, spawn_arguments) without an admission check; the jobs
-// cover the receipt only under the hypothesis that the blocks fit
-// (CXXV_RECEIVE_ADMITTED), and heap-quota-receive shows the violation
-// without it (docs/sandbox-guarantee.md, section 7).
+// A message's out-of-line blocks, which the receiver's decoder adopts as
+// external memory (MessageDecoder::register_external_allocations, from
+// task_receive_message, main_arguments, spawn_arguments), are admitted
+// like an external allocation (Process::adopt_external_allocations, since
+// branch fix/receive-quota). Before, they were charged without a check:
+// the jobs covered the receipt only under the hypothesis H-RECV that the
+// blocks fit, and the finding job heap-quota-receive showed the violation
+// without it (docs/sandbox-guarantee.md, section 7, item 14); both are
+// gone, the mutant heap-quota-receive-unchecked takes the check out.
 
 #pragma once
 
@@ -58,8 +62,8 @@ static uword old_bytes, new_bytes, registered, spare_bytes;
 static ObjectHeap* heap_under_test;
 
 static word quota_bound(word max) {
-  const word two_pages = 2 * static_cast<word>(TOIT_PAGE_SIZE);
-  return max > two_pages ? max : two_pages;
+  const word page = static_cast<word>(TOIT_PAGE_SIZE);
+  return max > page ? max : page;
 }
 
 // (A).
@@ -70,7 +74,7 @@ static bool accounting_ok(ObjectHeap* heap) {
 // (B).
 static bool limits_ok(ObjectHeap* heap) {
   word max = heap->max_heap_size_;
-  return max > 0 && heap->pending_limit_ <= max && heap->limit_ <= quota_bound(max);
+  return max > 0 && heap->pending_limit_ <= max && heap->limit_ <= max;
 }
 
 // O + N + E <= bound, as a mathematical sum (no wrapping).

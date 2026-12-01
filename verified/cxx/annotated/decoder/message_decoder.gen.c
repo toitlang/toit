@@ -790,16 +790,25 @@ void HeapObject_clear_has_active_finalizer(HeapObject *self);
 //@ requires finalized(self, ?p) &*& header(self, ?hw);
 //@ ensures msg_block(p) &*& header(self, hw + (active_flag(hw) ? -32 : 0));
 
-// src/heap.h ObjectHeap::register_external_allocation (accounting only).
-void ObjectHeap_register_external_allocation(ObjectHeap *self, word size);
-//@ requires true;
-//@ ensures true;
-
 // ---------------------------------------------------------------------------
 // The receive side (wave 5): the messages of a process's mailbox and its
 // main and spawn arguments, as the primitives see them.
 
 struct Process { uint8 *main_arguments_; uint8 *spawn_arguments_; };
+
+// src/messaging.h enum ExternalAdmission.
+typedef int ExternalAdmission;
+
+// src/process.cc Process::adopt_external_allocations (contract only:
+// accounting, which the object model does not track; since branch
+// fix/receive-quota it replaces ObjectHeap::register_external_allocation
+// here, and the model-checker job heap-quota-receive-admitted runs its
+// body, both widths): reads the first `count` accounting sizes of the
+// decoder's table, writes nothing the model holds, and gives one of the
+// three admissions.
+ExternalAdmission Process_adopt_external_allocations(Process *self, word *sizes, uword count);
+//@ requires [?f]intptrs_(sizes, MESSAGING_ENCODING_MAX_EXTERNALS, ?vs) &*& count <= MESSAGING_ENCODING_MAX_EXTERNALS;
+//@ ensures [f]intptrs_(sizes, MESSAGING_ENCODING_MAX_EXTERNALS, vs) &*& result == EXTERNALS_ADOPTED || result == EXTERNALS_NO_ROOM || result == EXTERNALS_NEVER_FIT;
 
 // SystemMessage (src/messaging.h) and the Message base: one struct with
 // the fields the rendered code reads (the classes are one opaque struct).
@@ -1394,9 +1403,9 @@ void MessageDecoder_read_header(MessageDecoder *self, uint8 *message);
             ipc_own(self, fb, proc, message, eb, cap, st, 0, es, xs, false, 0); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::register_external_allocations
-void MessageDecoder_register_external_allocations(MessageDecoder *self);
-//@ requires dec_done(self, ?proc, ?k);
-//@ ensures dec_done(self, proc, k);
+ExternalAdmission MessageDecoder_register_external_allocations(MessageDecoder *self);
+//@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?b, ?size, ?cap, ?old, ?cur, ?c, ?st, ?k) &*& proc != 0;
+//@ ensures dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, b, size, cap, old, cur, c, st, k) &*& (result == EXTERNALS_ADOPTED || result == EXTERNALS_NO_ROOM || result == EXTERNALS_NEVER_FIT);
 
 // C++: src/messaging.cc toit::MessageDecoder::remove_disposing_finalizers
 void MessageDecoder_remove_disposing_finalizers(MessageDecoder *self);
@@ -2775,20 +2784,17 @@ void MessageDecoder_read_header(MessageDecoder *self, uint8 *message)
 }
 
 // C++: src/messaging.cc toit::MessageDecoder::register_external_allocations
-void MessageDecoder_register_external_allocations(MessageDecoder *self)
-//@ requires dec_done(self, ?proc, ?k);
-//@ ensures dec_done(self, proc, k);
+ExternalAdmission MessageDecoder_register_external_allocations(MessageDecoder *self)
+//@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?b, ?size, ?cap, ?old, ?cur, ?c, ?st, ?k) &*& proc != 0;
+//@ ensures dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, b, size, cap, old, cur, c, st, k) &*& (result == EXTERNALS_ADOPTED || result == EXTERNALS_NO_ROOM || result == EXTERNALS_NEVER_FIT);
 {
-  //@ open dec_done(self, proc, k);
-  //@ assert intptrs(self->externals_sizes_, k, ?ws);
+  //@ open dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, b, size, cap, old, cur, c, st, k);
   // ASSERT(!MessageDecoder_decoding_tison(self)): release build, not evaluated.
-  ObjectHeap *heap = Process_object_heap(self->process_);
-  for (unsigned int i = 0; (uword)i < MessageDecoder_externals_count(self); i++)
-  //@ invariant self->externals_count_ |-> k &*& intptrs(self->externals_sizes_, k, ws) &*& 0 <= i &*& i <= k;
   {
-    ObjectHeap_register_external_allocation(heap, self->externals_sizes_[i]);
+    ExternalAdmission result0 = Process_adopt_external_allocations(self->process_, self->externals_sizes_, MessageDecoder_externals_count(self));
+    //@ close dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, b, size, cap, old, cur, c, st, k);
+    return result0;
   }
-  //@ close dec_done(self, proc, k);
 }
 
 // C++: src/messaging.cc toit::MessageDecoder::remove_disposing_finalizers
@@ -3016,6 +3022,8 @@ Object *primitive_main_arguments(Process *process, Object **__args)
   //@ process_program(process);
   //@ error_word(Program_INVALID_ARGUMENT_INDEX);
   //@ immediate_error_not_oom(prog, Program_INVALID_ARGUMENT_INDEX);
+  //@ error_word(Program_QUOTA_EXCEEDED_INDEX);
+  //@ immediate_error_not_oom(prog, Program_QUOTA_EXCEEDED_INDEX);
   uint8 *arguments = Process_main_arguments(process);
   //@ grows_refl(objs, H);
   //@ same_refl(objs, H);
@@ -3050,12 +3058,30 @@ Object *primitive_main_arguments(Process *process, Object **__args)
     MessageDecoder_deallocate(arguments);
     return (Object *)((uword)((int)(Program_INVALID_ARGUMENT_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
   }
+  ExternalAdmission admission = MessageDecoder_register_external_allocations(&decoder);
+  if ((int)admission == (int)EXTERNALS_NO_ROOM) {
+    MessageDecoder_remove_disposing_finalizers(&decoder);
+    //@ receive_give_back(&decoder, arguments, objs, H, objs1, H1);
+    //@ assert heap(objs1, ?Hb);
+    //@ same_trans(objs, H, H1, Hb);
+    //@ open dec_fields(&decoder);
+    return (Object *)((uword)((int)(Program_ALLOCATION_FAILED_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
+  }
+  if ((int)admission == (int)EXTERNALS_NEVER_FIT) {
+    MessageDecoder_remove_disposing_finalizers(&decoder);
+    //@ receive_give_back(&decoder, arguments, objs, H, objs1, H1);
+    //@ assert heap(objs1, ?Hb);
+    //@ same_trans(objs, H, H1, Hb);
+    //@ open dec_fields(&decoder);
+    Process_clear_main_arguments(process);
+    MessageDecoder_deallocate(arguments);
+    return (Object *)((uword)((int)(Program_QUOTA_EXCEEDED_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
+  }
   Process_clear_main_arguments(process);
   //@ dec_finish(&decoder);
   //@ close msg_buf(arguments, ps);
   //@ msg_buf_chars(arguments);
   free((void *)arguments);
-  MessageDecoder_register_external_allocations(&decoder);
   //@ dec_done_dispose(&decoder);
   //@ open dec_fields(&decoder);
   //@ grows_class_of_grows(objs, H, objs1, H1);
@@ -3073,6 +3099,8 @@ Object *primitive_spawn_arguments(Process *process, Object **__args)
   //@ process_program(process);
   //@ error_word(Program_INVALID_ARGUMENT_INDEX);
   //@ immediate_error_not_oom(prog, Program_INVALID_ARGUMENT_INDEX);
+  //@ error_word(Program_QUOTA_EXCEEDED_INDEX);
+  //@ immediate_error_not_oom(prog, Program_QUOTA_EXCEEDED_INDEX);
   uint8 *arguments = Process_spawn_arguments(process);
   //@ grows_refl(objs, H);
   //@ same_refl(objs, H);
@@ -3107,12 +3135,30 @@ Object *primitive_spawn_arguments(Process *process, Object **__args)
     MessageDecoder_deallocate(arguments);
     return (Object *)((uword)((int)(Program_INVALID_ARGUMENT_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
   }
+  ExternalAdmission admission = MessageDecoder_register_external_allocations(&decoder);
+  if ((int)admission == (int)EXTERNALS_NO_ROOM) {
+    MessageDecoder_remove_disposing_finalizers(&decoder);
+    //@ receive_give_back(&decoder, arguments, objs, H, objs1, H1);
+    //@ assert heap(objs1, ?Hb);
+    //@ same_trans(objs, H, H1, Hb);
+    //@ open dec_fields(&decoder);
+    return (Object *)((uword)((int)(Program_ALLOCATION_FAILED_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
+  }
+  if ((int)admission == (int)EXTERNALS_NEVER_FIT) {
+    MessageDecoder_remove_disposing_finalizers(&decoder);
+    //@ receive_give_back(&decoder, arguments, objs, H, objs1, H1);
+    //@ assert heap(objs1, ?Hb);
+    //@ same_trans(objs, H, H1, Hb);
+    //@ open dec_fields(&decoder);
+    Process_clear_spawn_arguments(process);
+    MessageDecoder_deallocate(arguments);
+    return (Object *)((uword)((int)(Program_QUOTA_EXCEEDED_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
+  }
   Process_clear_spawn_arguments(process);
   //@ dec_finish(&decoder);
   //@ close msg_buf(arguments, ps);
   //@ msg_buf_chars(arguments);
   free((void *)arguments);
-  MessageDecoder_register_external_allocations(&decoder);
   //@ dec_done_dispose(&decoder);
   //@ open dec_fields(&decoder);
   //@ grows_class_of_grows(objs, H, objs1, H1);
@@ -3282,9 +3328,28 @@ Object *primitive_task_receive_message(Process *process, Object **__args)
       Process_remove_first_message(process);
       return Process_null_object(process);
     }
+    ExternalAdmission admission = MessageDecoder_register_external_allocations(&decoder);
+    if ((int)admission == (int)EXTERNALS_NO_ROOM) {
+      MessageDecoder_remove_disposing_finalizers(&decoder);
+      //@ receive_give_back(&decoder, d, objs, H, objs1, H1);
+      //@ assert heap(objs1, ?Hr);
+      //@ same_trans(objs, H, H1, Hr);
+      //@ open dec_fields(&decoder);
+      //@ close queued(message);
+      return (Object *)((uword)((int)(Program_ALLOCATION_FAILED_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
+    }
+    if ((int)admission == (int)EXTERNALS_NEVER_FIT) {
+      MessageDecoder_remove_disposing_finalizers(&decoder);
+      //@ receive_give_back(&decoder, d, objs, H, objs1, H1);
+      //@ assert heap(objs1, ?Hr);
+      //@ same_trans(objs, H, H1, Hr);
+      //@ open dec_fields(&decoder);
+      //@ close dying(message);
+      Process_remove_first_message(process);
+      return Process_null_object(process);
+    }
     //@ dec_finish(&decoder);
     //@ close msg_buf(d, ps);
-    MessageDecoder_register_external_allocations(&decoder);
     SystemMessage_free_data_but_keep_externals(system_message);
     //@ dec_done_dispose(&decoder);
     //@ open dec_fields(&decoder);
