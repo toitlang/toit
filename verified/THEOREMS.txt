@@ -428,7 +428,7 @@ pub proof fn theorem_initial(p: Program2, c: Cert, trusted: bool, heap0: Seq<Hea
         wf(p, c, initial_state(p, heap0, globals0)),
 
 ==============================================================================
-Top-level theorems: crate gc (8)
+Top-level theorems: crate gc (11)
 ==============================================================================
 
 --- lemma_roots_cover_live  (gc/src/bridge.rs)
@@ -545,6 +545,49 @@ pub proof fn lemma_set_int_range_empty()
 pub proof fn lemma_shift_bit(x: u32, b: u32)
     requires b < 32,
     ensures ((x >> b) & 1u32 == 1u32) == (((x >> b) & 1u32) == 1u32),
+
+--- lemma_partial_is_collection  (gc/src/proto_gen.rs)
+pub proof fn lemma_partial_is_collection(ap: Program2, cb: Seq<u16>, s: State2, s1: State2, n0: int,
+                                         old: Seq<bool>, rem: Seq<bool>, yl: Seq<bool>, addr2: Seq<usize>)
+    requires
+        zapped(ap, s, s1),
+        refs_ok(s1, n0),
+        rs_abs(s1.heap, n0, old, rem),
+        minor_traced(s1, n0, old, rem, yl),
+        addrs_part(cb, s1.heap, partial_live(n0, old, yl), addr2, n0),
+        forall|i: int| 0 <= i < ap.roots.len() ==> gcbridge::ro_const(s1.heap, #[trigger] ap.roots[i]),
+        forall|i: int| 0 <= i < ap.literals.len() ==> gcbridge::ro_const(s1.heap, #[trigger] ap.literals[i]),
+    ensures ({
+        let live = partial_live(n0, old, yl);
+        collection(ap, s, renamed(s1, gcbridge::ren_of(live), gcbridge::back_of(live)))
+    }),
+
+--- lemma_unremembered_not_closed  (gc/src/proto_gen.rs)
+pub proof fn lemma_unremembered_not_closed(o0: HeapObj, o1: HeapObj)
+    requires
+        o0.body == Body::Instance(seq![Value::Obj(1)]),
+        o1.body == Body::Instance(Seq::<Value>::empty()),
+    ensures ({
+        let h = seq![o0, o1];
+        let old = seq![true, false];
+        let yl = seq![false, false];
+        let live = partial_live(0, old, yl);
+        &&& live[0]
+        &&& !gcbridge::val_live_in(live, obj_vals(h[0])[0])
+        &&& !rs_abs(h, 0, old, seq![false, false])
+    }),
+
+--- lemma_rs_alloc  (gc/src/proto_gen.rs)
+pub proof fn lemma_rs_alloc(h1: Heap, h2: Heap, yb: int, o: HeapObj)
+    requires
+        rs_inv(h1, yb),
+        yb <= h1.objs().len(),
+        h1.addrs().len() == h1.objs().len(),
+        h2.objs() == h1.objs().push(o),
+        h2.addrs().len() == h1.addrs().len() + 1,
+        forall|i: int| 0 <= i < h1.addrs().len() ==> #[trigger] h2.addrs()[i] == h1.addrs()[i],
+        forall|a: usize| h1.card_marked(a) ==> #[trigger] h2.card_marked(a),
+    ensures rs_inv(h2, yb),
 
 --- lemma_same_abstraction  (gc/src/shrink.rs)
 pub proof fn lemma_same_abstraction(c: Ctx, o: AObj)
@@ -682,7 +725,7 @@ pub fn vprogram_of<'a>(e: &'a ExecProgram, methods: MTable<'a>, h: u16) -> (r: V
     ensures vview(&r) == pview2(e),
 
 ==============================================================================
-Verified exec entry points: crate gc (1)
+Verified exec entry points: crate gc (4)
 ==============================================================================
 
 --- collect_inplace  (gc/src/inplace.rs)
@@ -704,6 +747,56 @@ pub fn collect_inplace(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usiz
             Some((tn, mk, pl)) => ip_collected(*c, h, ip_st(*c, h, mk@, pl@, *final(fp), *final(rp), *final(tup), tn as int), rptr, rv, rv, tused, tn as int),
             None => *final(fp) == *old(fp) && *final(rp) == *old(rp),
         },
+
+--- store_field_rs  (gc/src/proto_gen.rs)
+pub fn store_field_rs(heap: &mut Heap, obj: usize, f: usize, w: usize, Ghost(id): Ghost<int>,
+                      Ghost(v): Ghost<Value>, Ghost(yb): Ghost<int>)
+    requires
+        0 <= id < old(heap).objs().len(),
+        old(heap).addrs().len() == old(heap).objs().len(),
+        obj == old(heap).addrs()[id],
+        old(heap).objs()[id].body is Instance,
+        f < old(heap).objs()[id].body->Instance_0.len(),
+        !old(heap).objs()[id].ro,
+        w == toit_verified_core::abs::enc(old(heap).addrs(), v),
+        rs_inv(*old(heap), yb),
+    ensures
+        rs_inv(*final(heap), yb),
+        final(heap).objs() == old(heap).objs().update(id, HeapObj {
+            body: Body::Instance(old(heap).objs()[id].body->Instance_0.update(f as int, v)),
+            ..old(heap).objs()[id]
+        }),
+
+--- store_element_rs  (gc/src/proto_gen.rs)
+pub fn store_element_rs(heap: &mut Heap, obj: usize, i: usize, w: usize, Ghost(id): Ghost<int>,
+                        Ghost(v): Ghost<Value>, Ghost(yb): Ghost<int>)
+    requires
+        0 <= id < old(heap).objs().len(),
+        old(heap).addrs().len() == old(heap).objs().len(),
+        obj == old(heap).addrs()[id],
+        old(heap).objs()[id].body is Array,
+        i < old(heap).objs()[id].body->Array_0.len(),
+        !old(heap).objs()[id].ro,
+        w == toit_verified_core::abs::enc(old(heap).addrs(), v),
+        rs_inv(*old(heap), yb),
+    ensures rs_inv(*final(heap), yb),
+
+--- copy_elements_rs  (gc/src/proto_gen.rs)
+pub fn copy_elements_rs(heap: &mut Heap, dst: usize, to: usize, src: usize, from: usize, n: usize,
+                        Ghost(d): Ghost<int>, Ghost(s): Ghost<int>, Ghost(yb): Ghost<int>)
+    requires
+        0 <= d < old(heap).objs().len(),
+        0 <= s < old(heap).objs().len(),
+        old(heap).addrs().len() == old(heap).objs().len(),
+        dst == old(heap).addrs()[d],
+        src == old(heap).addrs()[s],
+        old(heap).objs()[d].body is Array,
+        old(heap).objs()[s].body is Array,
+        !old(heap).objs()[d].ro,
+        to + n <= old(heap).objs()[d].body->Array_0.len(),
+        from + n <= old(heap).objs()[s].body->Array_0.len(),
+        rs_inv(*old(heap), yb),
+    ensures rs_inv(*final(heap), yb),
 
 ==============================================================================
 Verified exec entry points: crate vmverify (0)

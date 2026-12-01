@@ -58,6 +58,9 @@ prototypes it ports are in `src/sandbox_gc.cc`.
   with the C++ roots (M3); with the finalizer pass, the reset weak maps
   being the spec's `zapped` (M4); with the weak pass, zapped backing arrays
   too (`lemma_spec_collection_core_w`).
+- `src/proto_gen.rs` (Verus only): a prototype of the full-collector design
+  study (PROGRESS.md): partial collections as spec collections, the
+  remembered-set invariant on the core's stores. Used by nothing.
 - `tests/collect.rs`: concrete heaps in the VM's layouts, checked against an
   independent reference (reachability, isomorphism up to renumbering, page
   structure).
