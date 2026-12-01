@@ -131,6 +131,16 @@ H3 dropped since queue_reply_notice_locked checks the counters),
 `mailbox-quota-run` (base case, three operations; LP64 in the slow tier),
 mutants `mailbox-quota-restricted-room` and `mailbox-quota-refund`.
 
+Heap (verified/cxx, branch proofs/heap-accounting): the C++ heap
+accounting as an inductive invariant (docs/sandbox-guarantee.md clause 10,
+1.2 "Heap jobs"): ESBMC jobs `heap-quota-{grow,external,refund,limit,
+receive-admitted}` (the step per entry point), `heap-quota-run` (base
+case), `heap-quota-floor-{grow,external}`, the negative jobs
+`heap-quota-receive` (finding: a received message's blocks are not
+charged against the quota, section 7 item 14) and `heap-quota-slack`, and
+seven mutants. The Verus side (the accounting clause in the allocator
+contracts the core relies on) is not started.
+
 ## Read-only program heap over whole runs (branch proofs/read-only-theorem, 2026-11-29)
 
 New module `readonly.rs` (proof only, not an epoch input, like

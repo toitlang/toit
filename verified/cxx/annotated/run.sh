@@ -844,6 +844,35 @@ cpp_violation() {
     mc_report "$name" "" "$log"
   fi
 }
+# cpp_finding NAME ABI BITS HARNESS PROPERTY [ESBMC OPTIONS...]: a job that
+# records a known violation of the unmodified sources (a finding not yet
+# fixed, docs/sandbox-guarantee.md section 7): `ok` when ESBMC reports a
+# violation of the property whose message is PROPERTY. When the fix lands
+# the job verifies and FAILs here: then the finding's hypothesis is dropped
+# from the jobs that assume it and this entry removed.
+cpp_finding() {
+  local job="$1" name="$1/$2" bits="$3" harness="$4" property="$5"
+  mc_select "$name" || return 0
+  echo "$job" >> "$JOBS/negative-names"
+  shift 5
+  source ../env.sh
+  local log="$ACXX_WORK/logs/$job-$bits.log"
+  mc_run "$name" "$log" "$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE \
+    "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@"
+  if [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ] &&
+      grep -A2 '^Violated property:' "$log" | grep -qxF "  $property"; then
+    MC_VERDICT=pass
+    mc_report "$name" "finding: $property" "$log"
+  elif [ "$MC_VERDICT" = pass ]; then
+    MC_VERDICT=fail MC_REASON="the finding no longer reproduces (expected a violation of: $property)"
+    mc_report "$name" "" "$log"
+  elif [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ]; then
+    MC_REASON="another property is violated (expected: $property)"
+    mc_report "$name" "" "$log"
+  else
+    mc_report "$name" "" "$log"
+  fi
+}
 finalizer_unlink_code() {
   local name="finalizer-unlink-code/$1"
   [ "$TIER" = fast ] || return 0
@@ -1620,6 +1649,130 @@ spawn cpp_violation mailbox-quota-refund LP64 64 mailbox_quota_step process.cc \
 spawn cpp_violation mailbox-quota-refund ILP32 32 mailbox_quota_step process.cc \
   "the counters are the charges of the queued messages" \
   "restricted_bytes_ -= size;" "restricted_bytes_ -= 0;" --unwind 4
+# The heap accounting invariant of a process with a heap quota (docs/
+# sandbox-guarantee.md, "Heap: the accounting invariant"; harness
+# heap_quota.h): the inductive step for each entry point that changes a
+# counter (heap_quota_step: GROW, EXTERNAL, REFUND, LIMIT with the collector
+# by its contract, RECEIVE under H-RECV), the base case (heap_quota_run: a
+# new process and two operations), the floor at the two allocation sites
+# that check it (CXXV_HEAP_FLOOR), the slack's witness (CXXV_NO_SLACK) and
+# the finding (RECEIVE without H-RECV). heap_quota_inc SRC INC extracts
+# the functions under test that live in files whose other functions the
+# harness replaces by contracts (the collector, the bump allocators).
+heap_quota_inc() {
+  local src="$1" inc="$2"
+  mkdir -p "$inc" || return 1
+  {
+    awk '/^TwoSpaceHeap::TwoSpaceHeap\(|^word TwoSpaceHeap::max_external_allocation\(|^HeapObject\* TwoSpaceHeap::allocate\(|^HeapObject\* TwoSpaceHeap::new_space_allocation_failure\(|^void TwoSpaceHeap::record_direct_old_allocation\(/ { active=1; found++ }
+         /^static const uword MINIMUM_POST_GC_SPACE = TOIT_PAGE_SIZE >> 1;$/ { print; found++ }
+         active { print }
+         active && /^}$/ { active=0 }
+         END { if (found != 6 || active) exit 1 }' "$src/third_party/dartino/two_space_heap.cc" &&
+    awk '/^OldSpace::OldSpace\(/ { ctor=1; found++ }
+         ctor { print; if (/\{\}$/) ctor=0; next }
+         /^static uword promotion_chunk_size\(|^uword OldSpace::allocate_in_new_chunk\(/ { active=1; found++ }
+         active { print }
+         active && /^}$/ { active=0 }
+         /^uword OldSpace::used\(\) const \{.*}$/ { print; found++ }
+         END { if (found != 4 || active || ctor) exit 1 }' "$src/third_party/dartino/object_memory_mark_sweep.cc" &&
+    awk '/^uint8\* ByteArray::neuter\(/ { active=1; found++ }
+         active { print }
+         active && /^}$/ { active=0 }
+         END { if (found != 1 || active) exit 1 }' "$src/objects_runtime.cc" &&
+    awk '/^#ifndef TOIT_SANDBOX_RUST_GC$/ { guard=1 }
+         guard && /^void VmFinalizerNode::free_external_memory\(\) \{$/ { active=1; found++ }
+         active { print }
+         active && /^}$/ { active=0; guard=0 }
+         /^#else/ { guard=0 }
+         END { if (found != 1 || active) exit 1 }' "$src/heap_roots.cc" &&
+    awk '/^void MessageDecoder::register_external_allocations\(\) \{$/ { active=1; found++ }
+         active { print }
+         active && /^}$/ { active=0 }
+         END { if (found != 1 || active) exit 1 }' "$src/messaging.cc"
+  } > "$inc/heap_quota.inc"
+}
+# heap_quota KIND JOB ABI BITS HARNESS [ARGS...]: KIND equivalence (the
+# properties hold) or finding (PROPERTY first in ARGS: the violation is
+# found); the extraction from src/ (or CXXV_SRC) into the job's own
+# directory first.
+heap_quota() {
+  local kind="$1" job="$2" abi="$3" bits="$4" harness="$5" name="$2/$3"
+  shift 5
+  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  local inc="$ACXX_WORK/$job-$bits"
+  rm -rf "$inc"
+  heap_quota_inc "${CXXV_SRC:-$REPO_ROOT/src}" "$inc" || { echo "FAIL  $name: the functions under test are not found once each"; return 1; }
+  if [ "$kind" = finding ]; then
+    local property="$1"
+    shift
+    cpp_finding "$job" "$abi" "$bits" "$harness" "$property" "-I$inc" "$@"
+  else
+    cpp_equivalence "$job" "$abi" "$bits" "$harness" "-I$inc" "$@"
+  fi
+}
+# heap_quota_mutant JOB ABI BITS HARNESS FILE PROPERTY FROM TO [OPTIONS...].
+heap_quota_mutant() {
+  local job="$1" abi="$2" bits="$3" harness="$4" file="$5" property="$6" from="$7" to="$8"
+  shift 8
+  local inc="$ACXX_WORK/$job-$bits"
+  rm -rf "$inc"
+  MUTANT_PREPARE="heap_quota_inc {SRC} $inc" cpp_violation "$job" "$abi" "$bits" "$harness" "$file" \
+    "$property" "$from" "$to" "-I$inc" "$@"
+}
+HEAP_GROW=(-DCXXV_HEAP_OPS=1 --unwind 3)
+HEAP_EXTERNAL=(-DCXXV_HEAP_OPS=2 --unwind 3)
+HEAP_REFUND=(-DCXXV_HEAP_OPS=4 --unwind 3)
+HEAP_LIMIT=(-DCXXV_HEAP_OPS=8 --unwind 3)
+HEAP_RECEIVE=(-DCXXV_HEAP_OPS=16 -DCXXV_RECEIVE_ADMITTED --unwind 9)
+for abi in LP64:64 ILP32:32; do
+  a="${abi%:*}" b="${abi#*:}"
+  spawn heap_quota equivalence heap-quota-grow "$a" "$b" heap_quota_step "${HEAP_GROW[@]}"
+  spawn heap_quota equivalence heap-quota-external "$a" "$b" heap_quota_step "${HEAP_EXTERNAL[@]}"
+  spawn heap_quota equivalence heap-quota-refund "$a" "$b" heap_quota_step "${HEAP_REFUND[@]}"
+  spawn heap_quota equivalence heap-quota-limit "$a" "$b" heap_quota_step "${HEAP_LIMIT[@]}"
+  spawn heap_quota equivalence heap-quota-receive-admitted "$a" "$b" heap_quota_step "${HEAP_RECEIVE[@]}"
+  spawn heap_quota equivalence heap-quota-run "$a" "$b" heap_quota_run --unwind 4
+  spawn heap_quota equivalence heap-quota-floor-grow "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_GROW[@]}"
+  spawn heap_quota equivalence heap-quota-floor-external "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_EXTERNAL[@]}"
+  # The finding: a message's blocks adopted without an admission check
+  # exceed the quota (tests: opentoit-sandbox-artifacts/heap-accounting).
+  spawn heap_quota finding heap-quota-receive "$a" "$b" heap_quota_step "the heap stays within its quota" \
+    -DCXXV_HEAP_OPS=16 --unwind 9
+  # The slack is needed: with the bound M itself a new heap exceeds it.
+  spawn heap_quota finding heap-quota-slack "$a" "$b" heap_quota_run "the heap stays within its quota" \
+    -DCXXV_NO_SLACK --unwind 4
+  # Mutants: one allocation admitted a page past the limit; a refund that
+  # forgets the external counter; a pending limit not capped by the quota;
+  # a new process without the quota's pending limit; the floor skipped at
+  # each of the two allocation sites.
+  spawn heap_quota_mutant heap-quota-past-limit "$a" "$b" heap_quota_step heap.cc \
+    "the heap stays within its quota" \
+    "return limit_ - static_cast<word>(total);" "return limit_ - static_cast<word>(total) + TOIT_PAGE_SIZE;" \
+    "${HEAP_GROW[@]}"
+  spawn heap_quota_mutant heap-quota-external-past-limit "$a" "$b" heap_quota_step process.h \
+    "the heap stays within its quota" \
+    "bool result = size >= 0 && size <= max;" "bool result = size >= 0 && size - 1 <= max;" \
+    "${HEAP_EXTERNAL[@]}"
+  spawn heap_quota_mutant heap-quota-refund-lost "$a" "$b" heap_quota_step heap.cc \
+    "the external counter is the sum of the live registrations" \
+    "uword before = external_memory_.fetch_sub(released);" "uword before = external_memory_.fetch_sub(0);" \
+    "${HEAP_REFUND[@]}"
+  spawn heap_quota_mutant heap-quota-pending-cap "$a" "$b" heap_quota_step heap.cc \
+    "the limits stay within the quota" \
+    "if (next > max_heap_size_) next = max_heap_size_;" "" \
+    "${HEAP_LIMIT[@]}"
+  spawn heap_quota_mutant heap-quota-run-pending "$a" "$b" heap_quota_run process.cc \
+    "the first pending limit is the quota or four pages" \
+    "    object_heap_.update_pending_limit();" "" --unwind 4
+  spawn heap_quota_mutant heap-quota-floor-grow-skipped "$a" "$b" heap_quota_step third_party/dartino/two_space_heap.cc \
+    "a sandbox's heap growth leaves the floor and the growth headroom free" \
+    "return (room >= 0 && room < result) ? room : result;" "return result;" \
+    -DCXXV_HEAP_FLOOR "${HEAP_GROW[@]}"
+  spawn heap_quota_mutant heap-quota-floor-external-skipped "$a" "$b" heap_quota_step process.h \
+    "a sandbox's heap growth leaves the floor and the growth headroom free" \
+    "!process_->sandbox_floor_allows(length)" "false" \
+    -DCXXV_HEAP_FLOOR "${HEAP_EXTERNAL[@]}"
+done
 encoder_handoff() {
   local label="$1" harness="$2" abi="$3" bits="$4" name="$1/$3"
   [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
