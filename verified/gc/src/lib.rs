@@ -68,6 +68,8 @@ pub mod icollect;
 pub mod entry;
 #[cfg(toit_gc_bridge)]
 pub mod bridge;
+#[cfg(toit_gc_bridge)]
+pub mod proto_gen;
 
 verus! {
 
