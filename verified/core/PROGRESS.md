@@ -136,7 +136,10 @@ accounting as an inductive invariant (docs/sandbox-guarantee.md clause 10,
 1.2 "Heap jobs"): ESBMC jobs `heap-quota-{grow,external,refund,limit,
 receive-admitted}` (the step per entry point), `heap-quota-run` (base
 case), `heap-quota-floor-{grow,external}`, the negative job
-`heap-quota-slack`, and nine mutants. The finding of the negative job
+`heap-quota-slack` (the slack, since the fix of section 7 item 15 on the
+same branch: the initial page of a heap whose quota is below one page,
+`max(0, 1 page - M)`, and `L <= M`; before two pages), and ten mutants
+(`heap-quota-run-first-limit` new for item 15). The finding of the negative job
 `heap-quota-receive` (a received message's blocks were not charged against
 the quota, section 7 item 14) is fixed on branch fix/receive-quota
 (2026-12-01): `Process::adopt_external_allocations` admits a receipt like

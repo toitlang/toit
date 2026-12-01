@@ -1735,16 +1735,20 @@ for abi in LP64:64 ILP32:32; do
   spawn heap_quota equivalence heap-quota-run "$a" "$b" heap_quota_run --unwind 4
   spawn heap_quota equivalence heap-quota-floor-grow "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_GROW[@]}"
   spawn heap_quota equivalence heap-quota-floor-external "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_EXTERNAL[@]}"
-  # The slack is needed: with the bound M itself a new heap exceeds it.
+  # The slack (the initial page of a heap whose quota is below one page)
+  # is needed: with the bound M itself a new heap exceeds it.
   spawn heap_quota finding heap-quota-slack "$a" "$b" heap_quota_run "the heap stays within its quota" \
     -DCXXV_NO_SLACK --unwind 4
-  # Mutants: one allocation admitted a page past the limit; a refund that
+  # Mutants: one allocation admitted a page past the limit (where the room
+  # plus a page is a word: since the limit is at most M, branch
+  # fix/receive-quota, ESBMC otherwise found the overflow of the mutant's
+  # addition first on ILP32); a refund that
   # forgets the external counter; a pending limit not capped by the quota;
   # a new process without the quota's pending limit; the floor skipped at
   # each of the two allocation sites.
   spawn heap_quota_mutant heap-quota-past-limit "$a" "$b" heap_quota_step heap.cc \
     "the heap stays within its quota" \
-    "return limit_ - static_cast<word>(total);" "return limit_ - static_cast<word>(total) + TOIT_PAGE_SIZE;" \
+    "return limit_ - static_cast<word>(total);" "return limit_ - static_cast<word>(total) + (limit_ - static_cast<word>(total) <= INTPTR_MAX - TOIT_PAGE_SIZE ? TOIT_PAGE_SIZE : 0);" \
     "${HEAP_GROW[@]}"
   spawn heap_quota_mutant heap-quota-external-past-limit "$a" "$b" heap_quota_step process.h \
     "the heap stays within its quota" \
@@ -1761,6 +1765,11 @@ for abi in LP64:64 ILP32:32; do
   spawn heap_quota_mutant heap-quota-run-pending "$a" "$b" heap_quota_run process.cc \
     "the first pending limit is the quota or four pages" \
     "    object_heap_.update_pending_limit();" "" --unwind 4
+  # The first limit left at the ObjectHeap constructor's two pages (section 7
+  # item 15 of docs/sandbox-guarantee.md, before branch fix/receive-quota).
+  spawn heap_quota_mutant heap-quota-run-first-limit "$a" "$b" heap_quota_run process.cc \
+    "the first limit is the pending limit, computed after the quota is installed" \
+    "object_heap_.limit_ = object_heap_.pending_limit_;" "" --unwind 4
   spawn heap_quota_mutant heap-quota-floor-grow-skipped "$a" "$b" heap_quota_step third_party/dartino/two_space_heap.cc \
     "a sandbox's heap growth leaves the floor and the growth headroom free" \
     "return (room >= 0 && room < result) ? room : result;" "return result;" \

@@ -90,6 +90,9 @@ Process::Process(Program* program, ProcessRunner* runner, ProcessGroup* group, S
   if (program && max_heap > 0) {
     object_heap_.set_max_heap_size(max_heap);
     object_heap_.update_pending_limit();
+    // The ObjectHeap constructor computed the first limit before the cap
+    // was known (two pages): the heap starts with the capped one.
+    object_heap_.limit_ = object_heap_.pending_limit_;
   }
   // We can't start a process from a heap that has not been linearly allocated
   // because we use the address range to distinguish program pointers and
