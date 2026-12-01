@@ -70,15 +70,16 @@ static void heartbeat_note_gc(GcType type, uint32 us) {
 // (the generational collector's old-space collections, every collection of
 // the proved collector). Per bucket: collections, the heap's pages (bytes)
 // before, the bytes in use and the pages (bytes) after, the largest heap
-// after, and the bytes given back (pages before minus pages after, when
-// positive) and taken (the other way).
-static std::atomic<uint32> footprint[2][7];
+// after, the bytes given back (pages before minus pages after, when
+// positive) and taken (the other way), and the collections that tried hard
+// (the second attempt of a failed allocation, cross-process collections).
+static std::atomic<uint32> footprint[2][8];
 
 static void footprint_add(std::atomic<uint32>* cell, uint32 value) {
   cell->fetch_add(value, std::memory_order_relaxed);
 }
 
-static void footprint_note_gc(GcType type, uword size_before, uword used_after, uword size_after) {
+static void footprint_note_gc(GcType type, bool try_hard, uword size_before, uword used_after, uword size_after) {
   std::atomic<uint32>* b = footprint[type == NEW_SPACE_GC ? 0 : 1];
   footprint_add(&b[0], 1);
   footprint_add(&b[1], static_cast<uint32>(size_before));
@@ -89,11 +90,12 @@ static void footprint_note_gc(GcType type, uword size_before, uword used_after, 
   while (after > old && !b[4].compare_exchange_weak(old, after, std::memory_order_relaxed)) {}
   if (size_before > size_after) footprint_add(&b[5], static_cast<uint32>(size_before - size_after));
   if (size_after > size_before) footprint_add(&b[6], static_cast<uint32>(size_after - size_before));
+  if (try_hard) footprint_add(&b[7], 1);
 }
 
-void ObjectHeap::heartbeat_footprint(uint32 out[2][7]) {
+void ObjectHeap::heartbeat_footprint(uint32 out[2][8]) {
   for (int i = 0; i < 2; i++) {
-    for (int j = 0; j < 7; j++) out[i][j] = footprint[i][j].exchange(0, std::memory_order_relaxed);
+    for (int j = 0; j < 8; j++) out[i][j] = footprint[i][j].exchange(0, std::memory_order_relaxed);
   }
 }
 #endif
@@ -428,7 +430,7 @@ GcType ObjectHeap::gc(bool try_hard) {
   }
 #ifdef CONFIG_TOIT_SANDBOX_GC_FOOTPRINT
   if (owner_ != null && owner_->policy()->is_untrusted()) {
-    footprint_note_gc(type, footprint_size_before, two_space_heap_.used(), two_space_heap_.size());
+    footprint_note_gc(type, try_hard, footprint_size_before, two_space_heap_.used(), two_space_heap_.size());
   }
 #endif
 #endif

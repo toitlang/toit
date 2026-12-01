@@ -1208,15 +1208,16 @@ void Scheduler::tick(Locker& locker, int64 now) {
     // The footprint of untrusted heaps around their collections in this
     // window (src/heap.cc): per kind (minor = scavenges, full = the rest),
     // collections, bytes of pages before, bytes in use and of pages after
-    // (sums), the largest heap after, bytes given back and taken.
-    uint32 fp[2][7];
+    // (sums), the largest heap after, bytes given back and taken, and the
+    // collections that tried hard.
+    uint32 fp[2][8];
     ObjectHeap::heartbeat_footprint(fp);
     for (int i = 0; i < 2; i++) {
-      printf("[gc-fp] %s n=%u size_before=%u used_after=%u size_after=%u max_after=%u released=%u taken=%u\n",
+      printf("[gc-fp] %s n=%u size_before=%u used_after=%u size_after=%u max_after=%u released=%u taken=%u try_hard=%u\n",
              i == 0 ? "minor" : "full",
              static_cast<unsigned>(fp[i][0]), static_cast<unsigned>(fp[i][1]), static_cast<unsigned>(fp[i][2]),
              static_cast<unsigned>(fp[i][3]), static_cast<unsigned>(fp[i][4]), static_cast<unsigned>(fp[i][5]),
-             static_cast<unsigned>(fp[i][6]));
+             static_cast<unsigned>(fp[i][6]), static_cast<unsigned>(fp[i][7]));
     }
 #endif
 #ifdef TOIT_SANDBOX_RUST_GC
@@ -1225,7 +1226,7 @@ void Scheduler::tick(Locker& locker, int64 now) {
     sandbox_rust_gc_counters(&c);
     printf("[rust-gc] collections=%u max_us=%u sum_ms=%u kept=%u max_kept=%u table_failures=%u"
            " long=%u migrated=%u max_pages=%u pages_at_max=%u max_build_us=%u max_call_us=%u max_apply_us=%u"
-           " at_max=%u,%u,%u by_limit=%u by_floor=%u spare=%u\n",
+           " at_max=%u,%u,%u by_limit=%u by_floor=%u spare=%u spare_refused=%u phases_ms=%u,%u,%u\n",
            static_cast<unsigned>(c.collections), static_cast<unsigned>(c.max_us),
            static_cast<unsigned>(c.sum_us / 1000), static_cast<unsigned>(c.last_kept),
            static_cast<unsigned>(c.max_kept), static_cast<unsigned>(c.table_failures),
@@ -1235,7 +1236,9 @@ void Scheduler::tick(Locker& locker, int64 now) {
            static_cast<unsigned>(c.max_apply_us), static_cast<unsigned>(c.build_at_max),
            static_cast<unsigned>(c.call_at_max), static_cast<unsigned>(c.apply_at_max),
            static_cast<unsigned>(c.by_limit), static_cast<unsigned>(c.by_floor),
-           static_cast<unsigned>(c.spare_kept));
+           static_cast<unsigned>(c.spare_kept), static_cast<unsigned>(c.spare_refused),
+           static_cast<unsigned>(c.sum_build_us / 1000), static_cast<unsigned>(c.sum_call_us / 1000),
+           static_cast<unsigned>(c.sum_apply_us / 1000));
 #endif
   }
 #endif

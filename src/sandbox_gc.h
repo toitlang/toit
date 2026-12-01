@@ -77,6 +77,10 @@ struct SandboxRustGcCounters {
   uint32 by_limit, by_floor;
   // Collections that kept a spare page (SandboxRustCollector::keep_spare_page).
   uint32 spare_kept;
+  // Collections that freed pages but kept no spare page (the system below
+  // the sandbox heap floor), and the phases summed (microseconds).
+  uint32 spare_refused;
+  uint32 sum_build_us, sum_call_us, sum_apply_us;
   uint32 max_build_us, max_call_us, max_apply_us;
   uint32 build_at_max, call_at_max, apply_at_max;
 };

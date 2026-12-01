@@ -1064,6 +1064,10 @@ static std::atomic<uint32> rust_gc_long{0};
 static std::atomic<uint32> rust_gc_by_limit{0};
 static std::atomic<uint32> rust_gc_by_floor{0};
 static std::atomic<uint32> rust_gc_spare_kept{0};
+static std::atomic<uint32> rust_gc_spare_refused{0};
+static std::atomic<uint32> rust_gc_sum_build_us{0};
+static std::atomic<uint32> rust_gc_sum_call_us{0};
+static std::atomic<uint32> rust_gc_sum_apply_us{0};
 static std::atomic<uint32> rust_gc_migrated{0};
 static std::atomic<uint32> rust_gc_max_pages{0};
 static std::atomic<uint32> rust_gc_max_build_us{0};
@@ -1098,6 +1102,10 @@ void sandbox_rust_gc_counters(SandboxRustGcCounters* c) {
   c->by_limit = get(rust_gc_by_limit);
   c->by_floor = get(rust_gc_by_floor);
   c->spare_kept = get(rust_gc_spare_kept);
+  c->spare_refused = get(rust_gc_spare_refused);
+  c->sum_build_us = get(rust_gc_sum_build_us);
+  c->sum_call_us = get(rust_gc_sum_call_us);
+  c->sum_apply_us = get(rust_gc_sum_apply_us);
   c->max_pages = get(rust_gc_max_pages);
   c->pages_at_max = get(rust_gc_pages_at_max);
   c->max_build_us = get(rust_gc_max_build_us);
@@ -1419,6 +1427,7 @@ void SandboxRustCollector::collect() {
     write_sentinel_at(space_->top_);
     rust_gc_spare_kept.fetch_add(1, std::memory_order_relaxed);
   } else {
+    if (tn_ < nf_) rust_gc_spare_refused.fetch_add(1, std::memory_order_relaxed);
     space_->top_ = chunks[tn_ - 1]->start() + (tused[tn_ - 1] << WORD_SHIFT);
     space_->limit_ = chunks[tn_ - 1]->end();
   }
@@ -1843,6 +1852,9 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
         if (us > 20000) rust_gc_long.fetch_add(1, std::memory_order_relaxed);
         if (rust_gc_core() != core) rust_gc_migrated.fetch_add(1, std::memory_order_relaxed);
         atomic_max(&rust_gc_max_pages, pages);
+        rust_gc_sum_build_us.fetch_add(collector.build_us(), std::memory_order_relaxed);
+        rust_gc_sum_call_us.fetch_add(collector.call_us(), std::memory_order_relaxed);
+        rust_gc_sum_apply_us.fetch_add(collector.apply_us(), std::memory_order_relaxed);
         atomic_max(&rust_gc_max_build_us, collector.build_us());
         atomic_max(&rust_gc_max_call_us, collector.call_us());
         atomic_max(&rust_gc_max_apply_us, collector.apply_us());
