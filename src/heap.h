@@ -64,6 +64,10 @@ class ObjectHeap {
   }
 
   inline bool cross_process_gc_needed() const { return two_space_heap_.cross_process_gc_needed(); }
+#ifdef TOIT_SANDBOX_RUST_GC
+  // See TwoSpaceHeap::take_rust_cross_request.
+  bool take_rust_cross_request() { return two_space_heap_.take_rust_cross_request(); }
+#endif
 
   // Shared allocation operations.
   // Allocates an instance object in new space and fills it with nulls.

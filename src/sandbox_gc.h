@@ -81,6 +81,13 @@ struct SandboxRustGcCounters {
   // the sandbox heap floor), and the phases summed (microseconds).
   uint32 spare_refused;
   uint32 sum_build_us, sum_call_us, sum_apply_us;
+  // Page additions the heap's growth budget near the growth mark turned into
+  // collections (rust_gc_collect_first).
+  uint32 by_soft;
+  // Closed tails reopened after the spare page filled (rust_gc_reuse_tail).
+  uint32 tails_reopened;
+  // Collections of every process asked for at the floor (rust_gc_cross_due).
+  uint32 cross_requests;
   uint32 max_build_us, max_call_us, max_apply_us;
   uint32 build_at_max, call_at_max, apply_at_max;
 };

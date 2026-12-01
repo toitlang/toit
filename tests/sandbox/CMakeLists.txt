@@ -90,6 +90,16 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
     )
   set_tests_properties("${file}-rust-gc" PROPERTIES TIMEOUT 120 ENVIRONMENT
       "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0;TOIT_SANDBOX_GC=rust-inplace")
+  # The growth budget near the growth mark (rust_gc_collect_first): the test
+  # runs its program with the budget off and on (TOIT_SANDBOX_GC_SOFT_KB).
+  set(file "tests/sandbox/rust-gc/growth-budget-test.toit")
+  add_test(
+    NAME ${file}
+    COMMAND $<TARGET_FILE:toit.run> ${file} $<TARGET_FILE:toit.run>
+    WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+    )
+  set_tests_properties(${file} PROPERTIES TIMEOUT 120 ENVIRONMENT
+      "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0;TOIT_SANDBOX_GC=rust-inplace")
 endif()
 
 # The sandbox network services (experimental, docs/sandbox-policy.md,

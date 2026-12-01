@@ -592,6 +592,13 @@ bool Scheduler::kill(const Program* program) {
 
 void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
   HW_PERF_SCOPE(HWP_GC);
+#ifdef TOIT_SANDBOX_RUST_GC
+  // A heap of the proved collector refused a page at the sandbox heap floor
+  // asked for this collection to be one of every process, trying hard (as
+  // the generational collector's second attempt is; src/sandbox_gc.cc,
+  // rust_gc_cross_due).
+  if (!try_hard && process != null && process->object_heap()->take_rust_cross_request()) try_hard = true;
+#endif
   bool doing_idle_process_gc = try_hard || malloc_failed || (process && process->system_refused_memory());
   bool doing_cross_process_gc = false;
   // Avoid getting time if we don't need it.  Best-case scavenges
@@ -1226,7 +1233,7 @@ void Scheduler::tick(Locker& locker, int64 now) {
     sandbox_rust_gc_counters(&c);
     printf("[rust-gc] collections=%u max_us=%u sum_ms=%u kept=%u max_kept=%u table_failures=%u"
            " long=%u migrated=%u max_pages=%u pages_at_max=%u max_build_us=%u max_call_us=%u max_apply_us=%u"
-           " at_max=%u,%u,%u by_limit=%u by_floor=%u spare=%u spare_refused=%u phases_ms=%u,%u,%u\n",
+           " at_max=%u,%u,%u by_limit=%u by_floor=%u spare=%u spare_refused=%u phases_ms=%u,%u,%u by_soft=%u tails=%u cross=%u\n",
            static_cast<unsigned>(c.collections), static_cast<unsigned>(c.max_us),
            static_cast<unsigned>(c.sum_us / 1000), static_cast<unsigned>(c.last_kept),
            static_cast<unsigned>(c.max_kept), static_cast<unsigned>(c.table_failures),
@@ -1238,7 +1245,8 @@ void Scheduler::tick(Locker& locker, int64 now) {
            static_cast<unsigned>(c.by_limit), static_cast<unsigned>(c.by_floor),
            static_cast<unsigned>(c.spare_kept), static_cast<unsigned>(c.spare_refused),
            static_cast<unsigned>(c.sum_build_us / 1000), static_cast<unsigned>(c.sum_call_us / 1000),
-           static_cast<unsigned>(c.sum_apply_us / 1000));
+           static_cast<unsigned>(c.sum_apply_us / 1000), static_cast<unsigned>(c.by_soft),
+           static_cast<unsigned>(c.tails_reopened), static_cast<unsigned>(c.cross_requests));
 #endif
   }
 #endif
