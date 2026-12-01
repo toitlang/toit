@@ -13,6 +13,7 @@
 // The license can be found in the file `LICENSE` in the top level
 // directory of this repository.
 
+import system.power
 import gpio show Pin
 import gpio.adc
 import i2c
@@ -43,19 +44,14 @@ Most user code should use the helpers on $Ec618:
 DEEP-SLEEP-MIN-DURATION ::= Duration --s=1
 
 /**
-Enters deep sleep for the specified $duration and does not return.
-  Exiting deep sleep causes the device to start over from main.
+Deprecated. Use $power.deep-sleep.
 
-Durations shorter than $DEEP-SLEEP-MIN-DURATION are increased to that
-  duration. Use $reset instead when no sleep is intended.
-
-Durations longer than one hardware-timer interval are split across hibernate
-  cycles. Intermediate timer wakes re-enter hibernate without starting the
-  Toit VM, and configured wakeup pads remain armed. A non-timer wake cancels
-  the remaining duration and starts the device normally.
+Preserves the legacy behavior of rounding nonpositive durations up to
+  $DEEP-SLEEP-MIN-DURATION. The shared API requires a positive duration.
 */
-deep-sleep duration/Duration -> none:
-  __deep-sleep__ duration.in-ms
+deep-sleep duration/Duration?=null -> none:
+  if duration and duration.in-us <= 0: duration = DEEP-SLEEP-MIN-DURATION
+  power.deep-sleep duration
 
 /**
 Resets the EC618 and does not return.
@@ -140,6 +136,9 @@ disable-wakeup-input input/WakeupInput -> none:
 
 /**
 Configures an AON wakeup pad as a deep-sleep wake source.
+
+For a single wake polarity, prefer $power.configure-wakeup-pin.
+  This function additionally supports enabling both edges.
 
 The $pad must be the physical PAD number of one of the three ordinary GPIO
   wake pads:
@@ -270,6 +269,15 @@ reset-reason-name reason/int -> string:
   if 0 <= reason < RESET-REASON-NAMES_.size:
     return RESET-REASON-NAMES_[reason]
   return "reset-$reason"
+
+/**
+Returns the detailed EC618 reset cause as a symbolic name.
+
+Equivalent to calling $reset-reason-name with $reset-reason. Use this when the
+  shared flags returned by $power.reset-reason group several causes.
+*/
+reset-reason-detail -> string:
+  return reset-reason-name reset-reason
 
 /** Cold boot: power was (re)applied, or a reset that isn't a sleep wake. */
 WAKEUP-POWER-ON ::= 0

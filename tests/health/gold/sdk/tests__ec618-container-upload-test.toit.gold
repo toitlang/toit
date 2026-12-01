@@ -1,0 +1,3 @@
+tests/hw/esp-tester/mini-jag.toit:51:10: warning: Deprecated 'deep-sleep'. Use 'power.deep-sleep'
+    esp32.deep-sleep Duration.ZERO
+         ^~~~~~~~~~~

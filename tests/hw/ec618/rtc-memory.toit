@@ -3,7 +3,7 @@
 // Use with: toit tool firmware container install --trigger=boot rtc rtc-memory.snapshot
 // Then cause a reboot via deep-sleep.
 
-import ec618
+import system.power
 import system.storage
 
 KEY ::= "rtc-counter"
@@ -20,6 +20,6 @@ main:
     print "Storing $((value + 1) & 0xff), sleeping 3s..."
 
     // Deep sleep for 3 seconds, then reboot.
-    ec618.deep-sleep (Duration --s=3)
+    power.deep-sleep (Duration --s=3)
   finally:
     bucket.close

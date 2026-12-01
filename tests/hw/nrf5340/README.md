@@ -1055,3 +1055,132 @@ Set `OPENOCD_PATH` to the pinned debugger to exercise the Tcl sequence with
 simulated target failures. Failed probe, write, and verification commands
 must stop the sequence before subsequent programming or restart. The Zephyr
 build check also runs the envelope integration test against the default build.
+
+## Standalone deep sleep and current measurement
+
+These probes need only the nRF5340 board. They do not need the ESP32 fixture.
+Current qualification additionally needs an instrument that resolves microamps;
+a functional wake test or debugger register inspection does not establish
+sleep current. The following tests have been prepared, not run on hardware
+for the current changes.
+
+### Prepare matching firmware
+
+Build each program in a separate output directory using the same board and
+configuration. Set up the host SDK and Zephyr environment as described in
+[Build and run](../../../docs/nrf5340.md#build-and-run). Use the normal RC/LDO
+configuration first:
+
+```sh
+cmake -S toolchains/zephyr -B build/nrf-current-timed -G Ninja \
+  -DBOARD=e83_2g4m03s_tb/nrf5340/cpuapp \
+  -DPython3_EXECUTABLE="$PWD/.cache/zephyr-venv/bin/python" \
+  -DTOIT_HOST="$PWD/build/host/sdk/bin/toit" \
+  -DTOIT_ZEPHYR_PROGRAM="$PWD/tests/hw/nrf5340/deep-sleep-current.toit"
+cmake --build build/nrf-current-timed --target toit_envelope -j4
+
+cmake -S toolchains/zephyr -B build/nrf-current-off -G Ninja \
+  -DBOARD=e83_2g4m03s_tb/nrf5340/cpuapp \
+  -DPython3_EXECUTABLE="$PWD/.cache/zephyr-venv/bin/python" \
+  -DTOIT_HOST="$PWD/build/host/sdk/bin/toit" \
+  -DTOIT_ZEPHYR_PROGRAM="$PWD/tests/hw/nrf5340/poweroff-current.toit"
+cmake --build build/nrf-current-off --target toit_envelope -j4
+```
+
+Each build produces `toit.envelope` and `zephyr/zephyr.bin`. These firmware
+images each contain exactly one probe; do not install both probes concurrently.
+Save the currently installed application/envelope before replacing it.
+
+For the low-current comparison, repeat the configure/build pairs with new
+output directories and these extra CMake configure arguments:
+
+```sh
+-DEXTRA_CONF_FILE="$PWD/toolchains/zephyr/low-power.conf" \
+-DDTC_OVERLAY_FILE="$PWD/toolchains/zephyr/low-power.overlay"
+```
+
+First verify that the board has the 32.768 kHz crystal and VREGMAIN DC/DC
+inductor/capacitors. Do not assume that another module with the same SoC has
+these components. In each generated `zephyr/.config`, check
+`CONFIG_TICKLESS_KERNEL=y`, `CONFIG_PM_DEVICE=y`, and
+`CONFIG_CLOCK_CONTROL_NRF_K32SRC_XTAL=y` for the low-current variant.
+Its RC calibration option should be absent or disabled. In
+`zephyr/zephyr.dts`, `vregmain` must have `regulator-initial-mode = <1>`.
+For these application-only probes, `CONFIG_SOC_NRF53_CPUNET_ENABLE` and
+Bluetooth must be disabled. Keep those generated files with the results.
+
+### Verify behavior without a precision meter
+
+1. Disconnect the paired fixture and anything attached to P1.00. Each probe
+   drives P1.00 high for two seconds, then deliberately leaves it open for
+   VM teardown. A weak external pull-down (for example 100 kohms) lets a meter
+   or logic analyzer distinguish the driven high level from a released pin.
+2. Flash the timed image using the existing board flash procedure. Capture
+   console timestamps through the board's persistent serial path.
+   Expect `POWER CURRENT entering timed 60 s deep sleep`,
+   `VM teardown complete`, and `System ON sleep for 60000 ms`.
+   P1.00 must fall after teardown and remain low throughout the wait.
+3. Expect a fresh boot after approximately 60 seconds plus boot time.
+   Subsequent boot messages must include the software-reset bit (0x2) and
+   exclude the watchdog bit (0x10). Run at least three cycles. A missing
+   crystal can prevent the low-current image from booting, so establish
+   normal operation before attempting a current measurement.
+4. Flash the untimed image. Expect `POWER CURRENT entering untimed deep sleep`
+   and `System OFF wake-pin=-1`. P1.00 must be released. It must remain asleep
+   for at least two minutes and boot again when the physical reset input is
+   asserted. Timed restart is not expected for this image.
+5. If the ESP32 fixture becomes available, run `power-nrf5340.toit` using the
+   paired procedure above. This adds pending I2C, UART-child and ADC cleanup,
+   GPIO wake, and recovery checks. Run `power-edge-nrf5340.toit` to check that
+   an armed watchdog still interrupts timed deep sleep.
+
+An attached debugger can emulate System OFF. Repeat functional reset/wake
+checks with the debugger detached and a pin reset or power cycle before
+accepting the untimed behavior.
+
+### Measure when suitable equipment is available
+
+1. Measure the module/SoC supply, excluding the USB-to-UART bridge, power LEDs,
+   and debugger supply. Use the same supply voltage and temperature for both
+   images. Ensure UART, SWD, fixture, and GPIO connections cannot back-power
+   the target; disconnect them for the measurement. After programming,
+   disconnect the debugger and apply a pin reset or power cycle.
+2. Capture the timed probe for at least three complete cycles. Average a
+   window well inside each 60-second sleep interval (for example seconds
+   10-50); also record periodic spikes and integrated whole-cycle charge.
+   Do not report only the minimum sample or include boot current in the
+   steady-sleep average. Repeat with the untimed probe over matching windows.
+3. Repeat for both the normal RC/LDO and verified crystal/DC/DC variants.
+   Record the firmware commit, generated configuration, board revision,
+   instrument, supply voltage, temperature, steady currents, and their ratio.
+   A target of a few microamps and approximately 2x the untimed current is
+   not a pass result until both absolute current and ratio have been measured.
+4. If current is too high, check debugger release and board loads first, then
+   console suspension, application CPU clock (64 MHz), GPIO-event latency
+   (LowPower), network core forced off, and unused peripheral clocks.
+   Periodic RC calibration should disappear in the crystal configuration.
+   Kernel RAM remains powered during timed sleep and is an outstanding
+   optimization if it prevents meeting the target.
+5. Restore the saved application when finished. Keep functional logs separate
+   from current traces; a pass in one does not imply a pass in the other.
+
+### Timed pin wake and multiple wake sources
+
+Build `tests/hw/nrf5340/timed-wake-nrf5340.toit` as the bundled program using
+the same CMake commands above. This is a standalone test; disconnect the
+ESP32 fixture and external loads from P1.00, P1.01, and P1.02.
+
+1. Leave both wake inputs inactive (the probe pulls P1.00 down and P1.01 up).
+   Expect a reboot after the 60-second sleep plus boot time.
+2. On a subsequent cycle, drive P1.00 high after sleep entry. Expect an early
+   reboot with the software-reset bit. Repeat by driving P1.01 low.
+3. Hold either input active before sleep entry. Expect an immediate restart
+   rather than a lost wake; release the input to avoid repeating the restart.
+4. Toggle P1.02 in either direction during sleep. It was configured, replaced,
+   then disabled, so it must not end sleep early.
+5. Repeat the paired tests above to verify resource cleanup with the new
+   configuration API. Those tests still cover untimed wake at both levels
+   and watchdog expiry during timed sleep.
+
+This procedure checks the new behavior; it has not yet been run on hardware.
+Neither an attached debugger nor these GPIO tests qualify current consumption.

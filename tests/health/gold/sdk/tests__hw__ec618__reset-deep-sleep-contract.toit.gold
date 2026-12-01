@@ -1,0 +1,3 @@
+tests/hw/ec618/reset-deep-sleep-contract.toit:42:10: warning: Deprecated 'deep-sleep'. Use 'power.deep-sleep'
+    ec618.deep-sleep Duration.ZERO
+         ^~~~~~~~~~~

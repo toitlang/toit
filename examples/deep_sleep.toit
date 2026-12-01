@@ -3,10 +3,11 @@
 // be found in the examples/LICENSE file.
 
 import esp32
+import system.power
 
 main:
   run-time ::= Duration --us=esp32.total-run-time
   sleep-time ::= Duration --us=esp32.total-deep-sleep-time
   print "Awake for $(run-time - sleep-time) so far"
   print "Slept for $sleep-time so far"
-  esp32.deep-sleep (Duration --s=10)
+  power.deep-sleep (Duration --s=10)

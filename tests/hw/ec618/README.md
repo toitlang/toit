@@ -219,3 +219,28 @@ The S3 must be reset into the idle fixture before unrelated GPIO/UART tests,
 so its bus pins are inputs. Stop the UART1 bridge before tests that own that
 lane. `gpio-aon-output-ec618.toit` now runs the consolidated GPIO test with
 `gpio-map-esp32.toit`, observing PAD42 directly instead of powering a sensor.
+
+## Shared reset flags and EC618 detail
+
+The existing EC618 reset constants and `ec618.reset-reason` retain their enum
+values. `system.power.reset-reason` returns shared flags, normalized in the
+native primitive. Hard faults, assertions, and cellular-processor resets share
+the hardware flag; watchdog kinds share the watchdog flag. Use the original
+EC618 enum or `ec618.reset-reason-detail` for the exact cause.
+
+The host regression is `tests/ec618-reset-reason-test.toit`. Check the native
+conversion against the SDK's real enum without hardware:
+
+```sh
+c++ -std=c++11 -Wall -Wextra \
+  -I"$EC618_SDK/PLAT/prebuild/PLAT/inc" \
+  tests/hw/ec618/reset-reason-native-test.cc \
+  -o build/ec618-reset-reason-test
+build/ec618-reset-reason-test
+```
+
+Set `EC618_SDK` to the `luatos-soc-ec618` checkout used for the firmware.
+The reset/deep-sleep contract test also checks that the common and EC618 APIs
+report their respective enum/flag values and that `reset-reason-detail` still distinguishes software reset from
+normal sleep wake. The native application watchdog may still report power-on;
+this change does not infer a watchdog cause that the hardware did not report.

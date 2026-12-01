@@ -2,6 +2,7 @@
 // Use of this source code is governed by an MIT-style license that can be
 // found in the lib/LICENSE file.
 
+import system.power
 import system.trace show send-trace-message
 import system.storage  // For toitdoc.
 
@@ -105,21 +106,14 @@ WAKEUP-UART ::= 8
 DEEP-SLEEP-MIN-DURATION ::= Duration --ms=50
 
 /**
-Enters deep sleep for the specified duration (up to 24h) and does not return.
-  Exiting deep sleep causes the ESP32 to start over from main.
+Deprecated. Use $power.deep-sleep.
 
-Durations shorter than $DEEP-SLEEP-MIN-DURATION are increased to that
-  duration. Use $reset instead when no sleep is intended.
-
-If you need to deep sleep for longer than 24h, you can chain multiple
-  deep sleeps.
-
-If the ESP32 wakes up due to the $duration expiring, then
-  $reset-reason is set to $RESET-DEEPSLEEP and the
-  $wakeup-cause is set to $WAKEUP-TIMER.
+Preserves the legacy behavior of rounding nonpositive durations up to
+  $DEEP-SLEEP-MIN-DURATION. The shared API requires a positive duration.
 */
-deep-sleep duration/Duration -> none:
-  __deep-sleep__ duration.in-ms
+deep-sleep duration/Duration?=null -> none:
+  if duration and duration.in-us <= 0: duration = DEEP-SLEEP-MIN-DURATION
+  power.deep-sleep duration
 
 /**
 Resets the ESP32 and does not return.
@@ -159,6 +153,9 @@ total-deep-sleep-time -> int:
 /**
 Sets the ESP32 to wake up from deep sleep if the GPIO pins in $pin-mask
   matches the mode.
+
+For individual wake pins, prefer $power.configure-wakeup-pin.
+  This mask API also supports the original ESP32's all-low condition.
 
 The $pin-mask is a bit mask of the pins to monitor.
 
