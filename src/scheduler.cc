@@ -594,12 +594,23 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
   HW_PERF_SCOPE(HWP_GC);
 #ifdef TOIT_SANDBOX_RUST_GC
   // A heap of the proved collector refused a page at the sandbox heap floor
-  // asked for this collection to be one of every process, trying hard (as
-  // the generational collector's second attempt is; src/sandbox_gc.cc,
-  // rust_gc_cross_due).
-  if (!try_hard && process != null && process->object_heap()->take_rust_cross_request()) try_hard = true;
-#endif
+  // asked for this collection to collect the other processes too, trying
+  // hard (as the generational collector's second attempt does;
+  // src/sandbox_gc.cc, rust_gc_cross_due): every process (preempting the
+  // running ones), or with TOIT_SANDBOX_RUST_GC_CROSS_IDLE only those that
+  // are idle or waiting to run (no preemption).
+  bool targets_hard = false;
+  if (!try_hard && process != null && process->object_heap()->take_rust_cross_request()) {
+    if (sandbox_rust_gc_cross_idle_only()) {
+      targets_hard = true;
+    } else {
+      try_hard = true;
+    }
+  }
+  bool doing_idle_process_gc = try_hard || targets_hard || malloc_failed || (process && process->system_refused_memory());
+#else
   bool doing_idle_process_gc = try_hard || malloc_failed || (process && process->system_refused_memory());
+#endif
   bool doing_cross_process_gc = false;
   // Avoid getting time if we don't need it.  Best-case scavenges
   // are around 1us on desktop and this call is surprisingly expensive.
@@ -643,7 +654,11 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
       select_gc_targets(locker, &targets, doing_cross_process_gc);
     }
 
+#ifdef TOIT_SANDBOX_RUST_GC
+    gcs = scan_gc_targets(targets, try_hard || targets_hard);
+#else
     gcs = scan_gc_targets(targets, try_hard);
+#endif
 
     { Locker locker(mutex_);
       resume_gc_targets(locker, &targets);

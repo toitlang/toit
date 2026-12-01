@@ -92,6 +92,11 @@ struct SandboxRustGcCounters {
   uint32 build_at_max, call_at_max, apply_at_max;
 };
 void sandbox_rust_gc_counters(SandboxRustGcCounters* counters);
+
+// Whether a collection asked for at the floor (TwoSpaceHeap::
+// take_rust_cross_request) collects only the idle and waiting processes
+// (Kconfig TOIT_SANDBOX_RUST_GC_CROSS_IDLE) rather than every process.
+bool sandbox_rust_gc_cross_idle_only();
 #endif
 
 #ifdef TOIT_SANDBOX_GC_PROTOTYPES

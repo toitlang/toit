@@ -450,6 +450,15 @@ menu "Toit"
             per this many milliseconds. 0 turns this off
             (src/sandbox_gc.cc, rust_gc_cross_due).
 
+    config TOIT_SANDBOX_RUST_GC_CROSS_IDLE
+        bool "Collect only the idle processes when a heap is refused at the floor"
+        default n
+        depends on TOIT_SANDBOX_RUST_GC
+        help
+            With TOIT_SANDBOX_RUST_GC_CROSS_MS: the collection asked for at
+            the floor collects, trying hard, only the processes that are
+            idle or waiting to run; no running process is preempted.
+
     config TOIT_SANDBOX_RUST_GC_SOFT_KB
         int "Free heap (KB) above the growth mark below which heaps collect first"
         default 0

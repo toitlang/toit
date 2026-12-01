@@ -1346,7 +1346,11 @@ static bool rust_gc_collect_first(uword pages_since_gc) {
 // workers the system heap sits about 10 KB lower. With this, a page addition
 // refused by the floor makes that collection one of every process, trying
 // hard, at most once per interval (Kconfig TOIT_SANDBOX_RUST_GC_CROSS_MS; 0
-// off; host knob TOIT_SANDBOX_GC_CROSS_MS, default 0).
+// off; host knob TOIT_SANDBOX_GC_CROSS_MS, default 0). With Kconfig
+// TOIT_SANDBOX_RUST_GC_CROSS_IDLE (host TOIT_SANDBOX_GC_CROSS_IDLE=1) only the
+// processes that are idle or waiting to run are collected, trying hard: no
+// running process is preempted (the floor-stall round saw collections of
+// busy processes at the floor fragment the system heap).
 static int rust_gc_cross_interval_ms() {
 #ifdef TOIT_FREERTOS
 #ifdef CONFIG_TOIT_SANDBOX_RUST_GC_CROSS_MS
@@ -1361,6 +1365,23 @@ static int rust_gc_cross_interval_ms() {
     interval = value != null ? Utils::max<int>(atoi(value), 0) : 0;
   }
   return interval;
+#endif
+}
+
+bool sandbox_rust_gc_cross_idle_only() {
+#ifdef TOIT_FREERTOS
+#ifdef CONFIG_TOIT_SANDBOX_RUST_GC_CROSS_IDLE
+  return true;
+#else
+  return false;
+#endif
+#else
+  static int idle = -1;
+  if (idle < 0) {
+    const char* value = getenv("TOIT_SANDBOX_GC_CROSS_IDLE");
+    idle = (value != null && value[0] == '1') ? 1 : 0;
+  }
+  return idle == 1;
 #endif
 }
 
