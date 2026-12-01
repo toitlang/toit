@@ -325,6 +325,70 @@ pub open spec fn run_inv(p: &Program, log: Seq<bool>, lf: int, tr: Seq<State2>, 
     &&& 0 <= nd <= tr.len() - 1
     &&& !xf ==> instr_steps(ap, tr, tr.len() - 1) + psi(ap, m.g@) <= psi(ap, tm.g@)
     &&& !xf ==> tr.len() - 1 + mu(p, m) <= mu(p, tm) + nd
+    &&& run_inv_tasks(p, tr, tm, nd, m)
+}
+
+/// The run loop's measure over all tasks: twice `cpu_tasks::gpsi`, plus
+/// one while the machine lacks the room its instruction checks.
+pub open spec fn gmu(p: &Program, m: Machine) -> int {
+    2 * crate::cpu_tasks::gpsi(p.ap@, m.g@) + if retry_room(p, m) { 0int } else { 1int }
+}
+
+/// The part of `run_inv` over all tasks (branch proofs/cpu-transfers; no
+/// task-transfer exception): the instructions the iterations since `tm`
+/// executed and the current `gpsi` add up to at most `gpsi` of `tm`, and
+/// the iterations and the current `gmu` to at most `gmu` of `tm` plus the
+/// retries. Opaque: the run loop only passes it on.
+#[verifier::opaque]
+pub open spec fn run_inv_tasks(p: &Program, tr: Seq<State2>, tm: Machine, nd: int, m: Machine) -> bool {
+    let ap = p.ap@;
+    &&& instr_steps(ap, tr, tr.len() - 1) + crate::cpu_tasks::gpsi(ap, m.g@) <= crate::cpu_tasks::gpsi(ap, tm.g@)
+    &&& tr.len() - 1 + gmu(p, m) <= gmu(p, tm) + nd
+}
+
+/// A calm iteration from a machine with the invariant (task transfers
+/// included): only collections (and stack growth) happened and `gmu`
+/// decreases, except for a double operator's retry, which does not
+/// increase it; or an instruction ran and `gpsi` strictly decreases.
+pub proof fn lemma_calm_gmu(p: &Program, m0: Machine, m1: Machine)
+    requires m0.inv(p), calm(p, m0, m1),
+    ensures
+        crate::cpu_tasks::gpsi(p.ap@, m1.g@) <= crate::cpu_tasks::gpsi(p.ap@, m0.g@),
+        gc_steps(p.ap@, m0.g@, m1.g@)
+            || crate::cpu_tasks::gpsi(p.ap@, m1.g@) < crate::cpu_tasks::gpsi(p.ap@, m0.g@),
+        gmu(p, m1) <= gmu(p, m0),
+        gmu(p, m1) < gmu(p, m0) || dretry(p, m0, m1),
+{
+    let ap = p.ap@;
+    let c = p.cert@;
+    let t = p.trusted@;
+    let g0 = m0.g@;
+    let g1 = m1.g@;
+    lemma_small(p, &m0);
+    crate::cpu_tasks::lemma_wf_rtask(ap, c, g0);
+    if grew(p, m0, m1) || dretry(p, m0, m1) {
+        crate::cpu_tasks::theorem_gc_tasks(ap, g0, g1);
+    } else {
+        let (ga, gb) = choose|ga: State2, gb: State2| #[trigger] ran_around(ap, g0, ga, gb, g1);
+        let o = choose|o: Outcome2| #[trigger] outcome(ap, ga, o) && continues(o, gb);
+        assert(toit_spec::v2::sound::accepted(ap, c));
+        toit_spec::v2::gc::lemma_gc_steps_wf(ap, c, g0, ga);
+        crate::cpu_tasks::theorem_gc_tasks(ap, g0, ga);
+        lemma_gc_psi(ap, g0, ga);
+        lemma_gc_psi(ap, gb, g1);
+        assert(cur_op(ap, ga) == cur_op(ap, g0));
+        if transfer(ap, ga) {
+            crate::cpu_tasks::theorem_transfer_tasks(ap, c, t, ga, o, gb);
+        } else {
+            if nonread_op(cur_op(ap, g0)) {
+                lemma_instr_facts(ap, c, t, ga);
+                lemma_nonread_outcome(ap, ga, o, gb);
+            }
+            assert(!checked_point(ap, ga, gb));
+            crate::cpu_tasks::theorem_cpu_step_tasks(ap, c, t, ga, o, gb);
+        }
+        crate::cpu_tasks::theorem_gc_tasks(ap, gb, g1);
+    }
 }
 
 /// The start of a run.
@@ -333,6 +397,7 @@ pub proof fn lemma_run_init(p: &Program, log: Seq<bool>, m: Machine)
     ensures run_inv(p, log, -1, seq![m.g@], m, 0, false, m),
 {
     assert(instr_steps(p.ap@, seq![m.g@], 0) == 0);
+    assert(run_inv_tasks(p, seq![m.g@], m, 0, m)) by { reveal(run_inv_tasks); }
 }
 
 proof fn lemma_instr_steps_push(ap: Program2, tr: Seq<State2>, s: State2, n: int)
@@ -370,6 +435,7 @@ pub proof fn lemma_run_step(p: &Program, l0: Seq<bool>, lf: int, tr: Seq<State2>
         lemma_last_false(l1, l1.len() as int, l0.len() as int);
         let lf2 = last_false(l1, l1.len() as int);
         assert(instr_steps(ap, seq![m1.g@], 0) == 0);
+        assert(run_inv_tasks(p, seq![m1.g@], m1, 0, m1)) by { reveal(run_inv_tasks); }
         (lf2, seq![m1.g@], m1, 0, false)
     } else {
         assert forall|i: int| lf < i < l1.len() implies #[trigger] l1[i] by {
@@ -388,6 +454,10 @@ pub proof fn lemma_run_step(p: &Program, l0: Seq<bool>, lf: int, tr: Seq<State2>
         }
         let xf2 = xf || transferred(ap, m0.g@, m1.g@);
         let nd2 = if dretry(p, m0, m1) { nd + 1 } else { nd };
+        assert(run_inv_tasks(p, tr2, tm, nd2, m1)) by {
+            reveal(run_inv_tasks);
+            lemma_calm_gmu(p, m0, m1);
+        }
         (lf, tr2, tm, nd2, xf2)
     }
 }
@@ -456,6 +526,72 @@ pub proof fn theorem_run_preempted(p: &Program, log: Seq<bool>, lf: int, tr: Seq
         psi(p.ap@, tm.g@) <= tm.g@.frames.len() * (4 * code_len(p.ap@) + 3) + tok_weight(p.ap@) * tm.g@.stack.len(),
 {
     lemma_run_bounded(p, log, lf, tr, tm, nd, xf, m);
+    if lf >= j {
+        assert(log[lf]);
+    }
+}
+
+proof fn lemma_run_bounded_tasks(p: &Program, log: Seq<bool>, lf: int, tr: Seq<State2>, tm: Machine, nd: int,
+    xf: bool, m: Machine)
+    requires run_inv(p, log, lf, tr, tm, nd, xf, m),
+    ensures
+        instr_steps(p.ap@, tr, tr.len() - 1) <= crate::cpu_tasks::gpsi(p.ap@, tm.g@),
+        tr.len() - 1 <= 2 * crate::cpu_tasks::gpsi(p.ap@, tm.g@) + 1 + nd,
+        crate::cpu_tasks::gpsi(p.ap@, tm.g@) <= crate::cpu_tasks::tasks_bound(p.ap@, tm.g@),
+{
+    reveal(run_inv_tasks);
+    crate::cpu_tasks::lemma_gpsi_bound(p.ap@, tm.g@);
+    crate::cpu_tasks::lemma_gpsi_bound(p.ap@, m.g@);
+}
+
+/// THEOREM (the run loop's preemption bound over all tasks; no task-transfer
+/// exception). At the head of every iteration of `step::run_loop`, for an
+/// accepted program, its invariant `run_inv` holds, so: every read of the
+/// preemption word after the last one that found no request (index `lf`)
+/// found a request; the iterations since the one that made that read (they
+/// start at machine `tm`) executed at most `gpsi(tm)` instructions, task
+/// transfers and task creation included, and number at most
+/// `2 * gpsi(tm) + 1` plus the double operators' retries (`nd`); and
+/// `gpsi(tm) <= tasks_bound(tm) = (4C + 3 + fw) * F + (C + 1) * W + fw * T`
+/// (`fw = 8C + 7`; `F`, `W` the frames and stack words of `tm`'s running
+/// task and of every suspended task with frames in `tm`'s heap, `T` the
+/// stack objects without frames: tasks that never ran). Tasks created after
+/// `tm` need no term: `core.task_new` succeeds only in a frame of arity 1
+/// above the bottom frame and returns from it, which pays the new task's
+/// `fw`. (Strengthens `theorem_run_bounded`.)
+pub proof fn theorem_run_bounded_tasks(p: &Program, log: Seq<bool>, lf: int, tr: Seq<State2>, tm: Machine, nd: int,
+    xf: bool, m: Machine)
+    requires run_inv(p, log, lf, tr, tm, nd, xf, m),
+    ensures
+        forall|i: int| lf < i < log.len() ==> #[trigger] log[i],
+        instr_steps(p.ap@, tr, tr.len() - 1) <= crate::cpu_tasks::gpsi(p.ap@, tm.g@),
+        tr.len() - 1 <= 2 * crate::cpu_tasks::gpsi(p.ap@, tm.g@) + 1 + nd,
+        crate::cpu_tasks::gpsi(p.ap@, tm.g@) <= crate::cpu_tasks::tasks_bound(p.ap@, tm.g@),
+{
+    lemma_run_bounded_tasks(p, log, lf, tr, tm, nd, xf, m);
+}
+
+/// COROLLARY (preemption over all tasks, with the hypothesis about the C++
+/// of `theorem_run_preempted`). If every read at index `j` or later found a
+/// request, then at the head of every later iteration of `step::run_loop`
+/// the last read that found no request is before the store (`lf < j`), and
+/// the run has executed at most `gpsi(tm) <= tasks_bound(tm)` instructions
+/// in at most `2 * gpsi(tm) + 1 + nd` iterations since the iteration of
+/// that read, task transfers included. (Strengthens
+/// `theorem_run_preempted`: no task-transfer exception.)
+pub proof fn theorem_run_preempted_tasks(p: &Program, log: Seq<bool>, lf: int, tr: Seq<State2>, tm: Machine, nd: int,
+    xf: bool, m: Machine, j: int)
+    requires
+        run_inv(p, log, lf, tr, tm, nd, xf, m),
+        0 <= j,
+        forall|i: int| j <= i < log.len() ==> #[trigger] log[i],
+    ensures
+        lf < j,
+        instr_steps(p.ap@, tr, tr.len() - 1) <= crate::cpu_tasks::gpsi(p.ap@, tm.g@),
+        tr.len() - 1 <= 2 * crate::cpu_tasks::gpsi(p.ap@, tm.g@) + 1 + nd,
+        crate::cpu_tasks::gpsi(p.ap@, tm.g@) <= crate::cpu_tasks::tasks_bound(p.ap@, tm.g@),
+{
+    lemma_run_bounded_tasks(p, log, lf, tr, tm, nd, xf, m);
     if lf >= j {
         assert(log[lf]);
     }
