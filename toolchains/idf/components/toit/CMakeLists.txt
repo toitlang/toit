@@ -246,54 +246,74 @@ endif()
 # sections.ld on the link line (ld resolves INSERT only against scripts
 # read after it).
 if (CONFIG_TOIT_PIN_HOT_FLASH_CODE)
-    if (NOT "${CONFIG_TOIT_HOT_FLASH_FUNCTIONS}" STREQUAL "")
-        string(REPLACE "," ";" toit_hot_functions "${CONFIG_TOIT_HOT_FLASH_FUNCTIONS}")
-    else()
-        # The default list (hot_flash_functions.txt): one glob per line,
-        # '#' starts a comment; "f1:"/"f2:" restricts a line to firmware
-        # whose programs are format 1 / format 2 (the hot C++ helpers
-        # differ: format 2 has the verified core's, format 1 the C++
-        # interpreter's); "f2v:" to format-2 firmware with the install-time
-        # verifier (Kconfig TOIT_SANDBOX), so that a firmware without it
-        # does not name the verifier's functions.
-        set(toit_hot_file "${CMAKE_CURRENT_LIST_DIR}/hot_flash_functions.txt")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${toit_hot_file}")
-        file(STRINGS "${toit_hot_file}" toit_hot_lines)
-        set(toit_hot_functions "")
-        foreach (line IN LISTS toit_hot_lines)
-            string(REGEX REPLACE "#.*" "" line "${line}")
+    # The default list (hot_flash_functions.txt): one glob per line, '#'
+    # starts a comment; "f1:"/"f2:" restricts a line to firmware whose
+    # programs are format 1 / format 2 (the hot C++ helpers differ: format 2
+    # has the verified core's, format 1 the C++ interpreter's); "f2v:" to
+    # format-2 firmware with the install-time verifier (Kconfig
+    # TOIT_SANDBOX), so that a firmware without it does not name the
+    # verifier's functions. "f2g:" lines name the proved collector's hot
+    # functions for firmware that collects every process with it (Kconfig
+    # TOIT_SANDBOX_RUST_GC_PIN): they go into a second section after the
+    # first one (with their own literals, which ld puts at the start of
+    # their section), so that groups A, B and C keep their addresses.
+    set(toit_hot_file "${CMAKE_CURRENT_LIST_DIR}/hot_flash_functions.txt")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${toit_hot_file}")
+    file(STRINGS "${toit_hot_file}" toit_hot_lines)
+    set(toit_hot_functions "")
+    set(toit_hot_gc_functions "")
+    foreach (line IN LISTS toit_hot_lines)
+        string(REGEX REPLACE "#.*" "" line "${line}")
+        string(STRIP "${line}" line)
+        if (line MATCHES "^f2g:(.*)$")
+            if (TOIT_BYTECODE_FORMAT STREQUAL "2" AND CONFIG_TOIT_SANDBOX_RUST_GC_PIN)
+                string(STRIP "${CMAKE_MATCH_1}" line)
+                list(APPEND toit_hot_gc_functions "${line}")
+            endif()
+            continue()
+        endif()
+        if (line MATCHES "^f([12])(v?):(.*)$")
+            if (NOT CMAKE_MATCH_1 STREQUAL "${TOIT_BYTECODE_FORMAT}")
+                continue()
+            endif()
+            if (CMAKE_MATCH_2 STREQUAL "v" AND NOT CONFIG_TOIT_SANDBOX)
+                continue()
+            endif()
+            set(line "${CMAKE_MATCH_3}")
             string(STRIP "${line}" line)
-            if (line MATCHES "^f([12])(v?):(.*)$")
-                if (NOT CMAKE_MATCH_1 STREQUAL "${TOIT_BYTECODE_FORMAT}")
-                    continue()
-                endif()
-                if (CMAKE_MATCH_2 STREQUAL "v" AND NOT CONFIG_TOIT_SANDBOX)
-                    continue()
-                endif()
-                set(line "${CMAKE_MATCH_3}")
-                string(STRIP "${line}" line)
-            endif()
-            if (NOT line STREQUAL "")
-                list(APPEND toit_hot_functions "${line}")
-            endif()
-        endforeach()
-    endif()
-    set(toit_hot_body "")
-    foreach (f IN LISTS toit_hot_functions)
-        string(STRIP "${f}" f)
-        if (NOT f STREQUAL "")
-            # A C++ constructor or destructor (C1/C2, D0/D1/D2) emitted in a
-            # comdat group has its literals in the group's section (C5/D5).
-            # A literal left behind in .flash.text fails the link ("l32r:
-            # literal placed after use"): remove such an entry.
-            set(lit "")
-            if (f MATCHES "[CD][0-2]E")
-                string(REGEX REPLACE "([CD])[0-2]E" "\\15E" f5 "${f}")
-                set(lit " .literal.${f5}")
-            endif()
-            string(APPEND toit_hot_body "    *(.literal.${f} .literal.${f}.* .literal.${f}$*${lit})\n    *(.text.${f} .text.${f}.* .text.${f}$*)\n")
+        endif()
+        if (NOT line STREQUAL "")
+            list(APPEND toit_hot_functions "${line}")
         endif()
     endforeach()
+    if (NOT "${CONFIG_TOIT_HOT_FLASH_FUNCTIONS}" STREQUAL "")
+        string(REPLACE "," ";" toit_hot_functions "${CONFIG_TOIT_HOT_FLASH_FUNCTIONS}")
+    endif()
+    function(toit_hot_section_body out)
+        set(body "")
+        foreach (f IN LISTS ARGN)
+            string(STRIP "${f}" f)
+            if (NOT f STREQUAL "")
+                # A C++ constructor or destructor (C1/C2, D0/D1/D2) emitted in a
+                # comdat group has its literals in the group's section (C5/D5).
+                # A literal left behind in .flash.text fails the link ("l32r:
+                # literal placed after use"): remove such an entry.
+                set(lit "")
+                if (f MATCHES "[CD][0-2]E")
+                    string(REGEX REPLACE "([CD])[0-2]E" "\\15E" f5 "${f}")
+                    set(lit " .literal.${f5}")
+                endif()
+                string(APPEND body "    *(.literal.${f} .literal.${f}.* .literal.${f}$*${lit})\n    *(.text.${f} .text.${f}.* .text.${f}$*)\n")
+            endif()
+        endforeach()
+        set(${out} "${body}" PARENT_SCOPE)
+    endfunction()
+    toit_hot_section_body(toit_hot_body ${toit_hot_functions})
+    toit_hot_section_body(toit_hot_gc_body ${toit_hot_gc_functions})
+    set(toit_hot_gc_section "")
+    if (NOT toit_hot_gc_body STREQUAL "")
+        set(toit_hot_gc_section "  .flash.toit_hot_gc :\n  {\n    _toit_hot_gc_flash_start = ABSOLUTE(.);\n${toit_hot_gc_body}    _toit_hot_gc_flash_end = ABSOLUTE(.);\n  } > default_code_seg\n")
+    endif()
     set(TOIT_HOT_FLASH_LD "${CMAKE_CURRENT_BINARY_DIR}/toit_hot_flash.ld")
     file(CONFIGURE OUTPUT "${TOIT_HOT_FLASH_LD}" CONTENT
 "/* Generated by the toit component (Kconfig TOIT_PIN_HOT_FLASH_CODE,
@@ -305,7 +325,7 @@ SECTIONS
     _toit_hot_flash_start = ABSOLUTE(.);
 ${toit_hot_body}    _toit_hot_flash_end = ABSOLUTE(.);
   } > default_code_seg
-}
+${toit_hot_gc_section}}
 INSERT BEFORE .flash.text;
 " @ONLY)
     idf_component_set_property(${COMPONENT_NAME} TOIT_HOT_FLASH_LD "${TOIT_HOT_FLASH_LD}")

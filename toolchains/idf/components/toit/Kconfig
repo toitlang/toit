@@ -526,6 +526,18 @@ menu "Toit"
         default n
         depends on TOIT_SANDBOX_RUST_GC_ALL
 
+    config TOIT_SANDBOX_RUST_GC_PIN
+        bool "Pin the proved collector's hot code in flash"
+        default n
+        depends on TOIT_SANDBOX_RUST_GC_ALL && TOIT_PIN_HOT_FLASH_CODE
+        help
+            With the proved collector for every process: its hot
+            functions and those of its glue (the "f2g:" lines of
+            hot_flash_functions.txt) are placed in a section of their own
+            right after the hot flash code (TOIT_PIN_HOT_FLASH_CODE), with
+            their literals, so that the hot flash groups keep their
+            addresses.
+
     config TOIT_SANDBOX_RUST_GC_TABLE_FAIL_TRUSTED
         int "Force failures of trusted heaps' collector tables (diagnostic)"
         default 0
