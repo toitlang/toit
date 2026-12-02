@@ -152,6 +152,8 @@ set(UNTRUSTED_RUN_TESTS
   # A weak map's unreachable value is replaced by null by an old-space
   # collection (the collector writes into a reachable object).
   "weak-map|weak-map-main.toit|0|key=null kept=present 7"
+  # The same for a weak map whose backing is a large array (arraylets).
+  "weak-map-large|weak-map-large-main.toit|0|large=true first=null last=null kept=present 7"
   # ByteOrder.put-uint with 9 bytes writes the same bytes in either order,
   # through the Rust port (a fresh byte array) and the C++ (a literal).
   # The primitives that write into an existing object refuse a program-heap
@@ -193,6 +195,36 @@ foreach(entry ${UNTRUSTED_RUN_TESTS})
     set_tests_properties(${test_name} PROPERTIES TIMEOUT 40 ENVIRONMENT "TOIT_BYTECODE_FORMAT=2")
   endforeach()
 endforeach()
+
+# The weak maps again with the proved in-place collector for the untrusted
+# container (TOIT_SANDBOX_GC=rust-inplace): it zaps in every collection,
+# also through a large array's arraylets (verified/gc/src/itrace.rs).
+if (TOIT_SANDBOX_RUST_GC_ENABLED)
+  foreach(entry
+      "weak-map|weak-map-main.toit|key=null kept=present 7"
+      "weak-map-large|weak-map-large-main.toit|large=true first=null last=null kept=present 7")
+    string(REPLACE "|" ";" fields "${entry}")
+    list(GET fields 0 name)
+    list(GET fields 1 program)
+    list(GET fields 2 output)
+    set(test_name "tests/sandbox/cli/${name}-rust-gc")
+    add_test(
+      NAME ${test_name}
+      COMMAND ${CMAKE_COMMAND}
+          -DTOIT_RUN=$<TARGET_FILE:toit.run>
+          -DPROGRAM=${CMAKE_CURRENT_SOURCE_DIR}/cli/${program}
+          -DMODE=source
+          -DCOMPILE_FLAGS=--untrusted
+          -DEXPECTED_EXIT=0
+          "-DEXPECTED_OUTPUT=${output}"
+          "-DUNEXPECTED_OUTPUT="
+          -DTMP=${CMAKE_CURRENT_BINARY_DIR}/cli-${name}-rust-gc
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/run-untrusted.cmake
+      )
+    set_tests_properties(${test_name} PROPERTIES TIMEOUT 40 ENVIRONMENT
+        "TOIT_BYTECODE_FORMAT=2;TOIT_SANDBOX_GC=rust-inplace")
+  endforeach()
+endif()
 
 # A program whose own library lets a string slice cut a character makes a
 # string that is not valid UTF-8; string_at reads only inside it (wave 10).

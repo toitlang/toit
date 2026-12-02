@@ -764,12 +764,8 @@ sec_sandbox_ctests() {
 # with either collector: /home/flo/work/opentoit-sandbox-artifacts/
 # gc-all-processes/README.md lists them).
 # Left out: tests/udp-reuse-port-test.toit (needs a network that allows
-# SO_REUSEPORT; fails with either collector) and the two weak-map tests that
-# expect the dead values of a map with a large-array backing (more than
-# Array_ holds) to be cleared: the proved collector traces such a backing
-# strongly (verified/gc/TRUSTED.md section 6), so those values stay until
-# the map dies.
-RUST_GC_ALL_EXCLUDE_DEFAULT='^tests/(udp-reuse-port-test|weak-map-test|weak-map-cyclic-backing-test)\.toit$'
+# SO_REUSEPORT; fails with either collector).
+RUST_GC_ALL_EXCLUDE_DEFAULT='^tests/udp-reuse-port-test\.toit$'
 sec_rust_gc_all() {
   section "Host ctests, the proved collector for every process (TOIT_SANDBOX_GC=rust-inplace-all)"
   if ! [ -f "$BUILD_DIR/CTestTestfile.cmake" ] || ! [ -x "$BUILD_DIR/sdk/bin/toit" ]; then

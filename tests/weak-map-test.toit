@@ -5,7 +5,16 @@
 import expect show *
 import system show process-stats
 
+// The values the tests put into weak maps are held here until the test
+// provokes weak processing: a collector may null a weak map's otherwise
+// unreachable values in any collection (the generational collector does so
+// in its full collections, the proved in-place collector in every one), so
+// the checks right after populating a map must not depend on when the
+// collections happen.
+pinned_ := []
+
 provoke-weak-processing:
+  pinned_ = []
   process-stats --gc  // Cause full GC.
 
 main:
@@ -18,7 +27,9 @@ main:
 
 populate map/Map:
   10.repeat:
-    map[it] = "String number $it"
+    value := "String number $it"
+    pinned_.add value
+    map[it] = value
 
 // Simple test.
 test-map:
@@ -70,6 +81,7 @@ populate-large weak/Map:
   // Use list to keep things from being zapped already while we build up the
   // weak map.
   keep-alive := List 1000: "String number $it"
+  pinned_.add keep-alive
   1000.repeat:
     weak[it] = keep-alive[it]
 
@@ -99,6 +111,7 @@ test-reachable-through-keys:
 
   10.repeat:
     str := "String number $it"
+    pinned_.add str
     weak[str] = str
 
   expect-equals 10 weak.size
@@ -116,6 +129,7 @@ test-reachable-through-keys:
 // Test that weak maps that are GCed are handled correctly.
 test-dead-maps:
   1000.repeat:
+    pinned_ = []
     weak := Map.weak
     populate weak
     expect-equals 10 weak.size
