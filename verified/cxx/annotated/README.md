@@ -4290,10 +4290,14 @@ the devices'. Not covered by this check then: the struct layout of the
 device ABI (int64 and double 8-aligned on the devices, 4 in i686 structs:
 the jobs are i386 builds) and the RISC-V, S3 and EC618 configurations
 (the branch comparison used the esp32 firmware only): both since branch
-audit/device-abi-layout ("The device ABI" below). Still not:
-`Process::sandbox_start_check` (verified on no configuration). The table
-per family:
+audit/device-abi-layout ("The device ABI" below). The table per family:
 opentoit-sandbox-artifacts/device-config-audit/README.md.
+
+Since branch proofs/audit-leftovers (2026-12-03): `Process::sandbox_start_check`
+(the start mark) is proved in all five configurations (job `sandbox-start`,
+harness sandbox_start.cc; docs/sandbox-guarantee.md 1.2 "The start mark";
+its ILP32 job found the overflow of the mark for two 32-bit host flags,
+fixed).
 
 ### The device ABI (branch audit/device-abi-layout)
 

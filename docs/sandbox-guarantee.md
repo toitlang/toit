@@ -261,7 +261,10 @@ size (32 or 64 bits):
    blocks are charged at receipt like an external allocation (since
    2026-12-01, branch fix/receive-quota: `Process::adopt_external_allocations`;
    before, they were adopted unchecked and the jobs assumed it, hypothesis
-   H-RECV, now gone; section 7, item 14).
+   H-RECV, now gone; section 7, item 14). A sandboxed container is started
+   only when the free system heap the VM read keeps the floor, the growth
+   headroom and the start bytes (the start mark, job `sandbox-start`, all
+   five configurations, since 2026-12-03; 1.2).
 
 Clause 7 is its own Verus theorem (`theorem_process_program_heap`,
 `verified/core/src/readonly.rs`), under the hypotheses of
@@ -1012,8 +1015,9 @@ never saturates; (D) `O` and `N` are page multiples.
   `TwoSpaceHeap::max_external_allocation`) and `AllocationManager::alloc`
   (`sandbox_floor_allows`). The other sites that
   take system memory for a sandbox are not covered (the gap for the
-  VM-wide floor): the initial page and the process (`sandbox_start_check`
-  before the start, not at the allocation), the per-heap spare page (no
+  VM-wide floor): the initial page and the process (checked before the
+  start by `sandbox_start_check`, the start mark below, against the
+  configured start bytes, not at the allocation), the per-heap spare page (no
   check), chunk descriptors and metadata (malloc with each page), the
   finalizer nodes of `add_finalizer` and of external objects (malloc, no
   check, not in the quota), timers and their resource group (`max_timers`,
@@ -1090,6 +1094,42 @@ never saturates; (D) `O` and `N` are page multiples.
   `heap-quota-external-past-limit` LP64
   (379). The bound is checked as a sum in a wider type: its form as a
   chain of subtractions took Bitwuzla more than ten minutes per step.
+
+**The start mark** (`verified/cxx/harness/sandbox_start.cc`, job
+`sandbox-start`, since 2026-12-03, branch proofs/audit-leftovers): the
+real `Process::sandbox_start_check`, which `programs_registry.spawn` and
+`snapshot.launch` call before they allocate anything for a sandboxed
+container (a trusted one, whose policy description
+`PrimitivePolicy::describes_untrusted` refuses, is not checked; the callers
+are not part of the job). With floor, headroom and start the floor
+settings in bytes (`sandbox_heap_floor`, `sandbox_growth_headroom`,
+`sandbox_start_bytes`), free the free system heap the call read
+(`system_free_bytes`) and delay the restart damper's delay for the program
+at the time it read, as mathematical integers: (S1) the verdict is
+ALLOWED exactly when floor = 0, or delay = 0 and free >= floor + headroom
++ start; (S2) DELAYED exactly when floor > 0 and delay > 0; (S3)
+SHORT_OF_MEMORY exactly when floor > 0, delay = 0 and free is below that
+sum; (S4) the call changes no state (the simulated count, the flags, the
+damper) and releases the process mutex it takes; (S5) it reads the free
+heap once with a floor, never without, and no arithmetic overflows.
+"What the start takes" is the configured start bytes
+(`CONFIG_TOIT_SANDBOX_START_KB`, `-Xsandbox_start_bytes`), not the
+measured size of the initial page and the `Process` object: whether 16 KB
+cover them is a configuration fact, not part of the property. Proved at
+LP64, ILP32, ILP32-4k and ILP32-abi with the hosts' -X flags (any int)
+and simulated system heap, and at ILP32-esp32 with the Kconfig values
+(every value of their ranges) and `heap_caps_get_free_size`. Hypotheses:
+H-KCFG and H-CAPS (ESP32 configuration), the simulated count >= 0
+(hosts), H-TIME (the monotonic clock reads a value in [0, 2^62]) and a
+damper holding one entry for the program (any slot, any streak up to
+`MAX_STREAK`, an end time from that clock) or none. Mutants: the start
+bytes not counted (`sandbox-start-no-start-bytes`) and the growth
+headroom not counted (`sandbox-start-no-headroom`), each in all five
+configurations; the damper ignored (`sandbox-start-no-damper`, LP64); the
+mark in a word again (`sandbox-start-mark-overflow`, ILP32: the overflow
+of section 7 item 15, fixed on this branch); the device's start setting
+taken in bytes (`sandbox-start-esp32-kconfig-unit`). About 50 to 70 s per
+configuration (fast tier).
 
 ### 1.3 What "confined" means today
 
@@ -1834,7 +1874,13 @@ Between prose and theorems:
    items of this entry): the remaining two. Also,
    `Process::sandbox_heap_room` and `sandbox_start_check` add the floor
    and the growth headroom unchecked: host flags summing above
-   `INT32_MAX` overflow on a 32-bit host (configuration only; H-CFG). And
+   `INT32_MAX` overflow on a 32-bit host (configuration only; H-CFG).
+   **`sandbox_start_check` fixed 2026-12-03** (branch
+   proofs/audit-leftovers: the job `sandbox-start/ILP32` found the
+   overflow; with floor and headroom of 1.5 GB each the wrapped mark let a
+   sandbox start with nothing free): the mark is computed in 64 bits
+   (mutant `sandbox-start-mark-overflow`). `sandbox_heap_room` keeps H-CFG
+   in the heap jobs. And
   on hosts the simulated system heap counts a sandbox's heap only up to
   `INTPTR_MAX / 4` (`Process::count_simulated_heap` clamps there): above
   it (512 MB on a 32-bit host) the heap's growth is not counted and the

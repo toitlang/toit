@@ -2030,6 +2030,40 @@ spawn heap_quota_mutant heap-quota-floor-esp32-no-headroom ILP32-esp32 32 heap_q
   "a sandbox's heap growth leaves the floor and the growth headroom free" \
   "return static_cast<word>(CONFIG_TOIT_SANDBOX_GROWTH_HEADROOM_KB) * KB;" "return 0;" \
   -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+# The start mark (branch proofs/audit-leftovers; harness sandbox_start.cc):
+# Process::sandbox_start_check allows a sandboxed start exactly when there is
+# no floor, or the program waits for no restart and the free system heap it
+# read is at least floor + growth headroom + start bytes (mathematical sum);
+# it changes no state and reads the free heap once. The hosts' -X flags and
+# simulated system heap at every width and in the devices' page size and ABI;
+# the firmware's Kconfig values and heap_caps count (ILP32-esp32).
+SANDBOX_START_CONFIGS=("LP64 64" "ILP32 32" "ILP32-4k 32 -DTOIT_HOST_SMALL_PAGES"
+  "ILP32-abi 32 ${DEVICE_ABI_FLAGS[*]}" "ILP32-esp32 32 ${ESP32_CONFIG[*]}")
+for config in "${SANDBOX_START_CONFIGS[@]}"; do
+  read -r -a words <<< "$config"
+  spawn cpp_equivalence sandbox-start "${words[@]:0:2}" sandbox_start "${words[@]:2}"
+  # Mutants in every configuration: the start bytes not counted (the start
+  # mark is the growth mark), the growth headroom not counted.
+  spawn cpp_violation sandbox-start-no-start-bytes "${words[@]:0:2}" sandbox_start process.cc \
+    "a sandbox starts exactly when the free system heap keeps the floor, the growth headroom and the start bytes" \
+    "} else if (free < mark || free - mark < start) {" "} else if (free < mark) {" "${words[@]:2}"
+  spawn cpp_violation sandbox-start-no-headroom "${words[@]:0:2}" sandbox_start process.cc \
+    "a sandbox starts exactly when the free system heap keeps the floor, the growth headroom and the start bytes" \
+    "const int64 mark = static_cast<int64>(floor) + sandbox_growth_headroom();" "const int64 mark = floor;" "${words[@]:2}"
+done
+# The restart damper ignored; the mark in a word again (the overflow of two
+# -X flags on a 32-bit host, fixed on this branch: docs/sandbox-guarantee.md
+# section 7 item 15); the device's start setting taken as bytes, not KB.
+spawn cpp_violation sandbox-start-no-damper LP64 64 sandbox_start process.cc \
+  "a start is delayed exactly while its program waits for its restart" \
+  "  if (delay_us > 0) {" "  if (false) {"
+spawn cpp_violation sandbox-start-mark-overflow ILP32 32 sandbox_start process.cc \
+  "arithmetic overflow on add" \
+  "const int64 mark = static_cast<int64>(floor) + sandbox_growth_headroom();" "const word mark = floor + sandbox_growth_headroom();"
+spawn cpp_violation sandbox-start-esp32-kconfig-unit ILP32-esp32 32 sandbox_start process.cc \
+  "a sandbox starts exactly when the free system heap keeps the floor, the growth headroom and the start bytes" \
+  "return static_cast<word>(CONFIG_TOIT_SANDBOX_START_KB) * KB;" "return static_cast<word>(CONFIG_TOIT_SANDBOX_START_KB);" \
+  "${ESP32_CONFIG[@]}"
 encoder_handoff() {
   local label="$1" harness="$2" abi="$3" bits="$4" name="$1/$3"
   filtered_out "${name%%/*}" "${name#*/}" && return 0

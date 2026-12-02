@@ -417,8 +417,9 @@ Process::SandboxStart Process::sandbox_start_check(const uint8* program_id, bool
   if (floor <= 0) return SANDBOX_START_ALLOWED;
   // A start leaves the growth mark free (floor + growth headroom): a
   // sandbox started below it couldn't grow and would begin where its
-  // messages are refused.
-  const word mark = floor + sandbox_growth_headroom();
+  // messages are refused. (In 64 bits: two -X flags of a 32-bit host can
+  // exceed a word together.)
+  const int64 mark = static_cast<int64>(floor) + sandbox_growth_headroom();
   const word start = sandbox_start_bytes();
   word free = system_free_bytes();
   int64 delay_us;
