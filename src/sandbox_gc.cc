@@ -1459,8 +1459,14 @@ static bool rust_gc_collect_first(uword pages_since_gc) {
 // taken max(2, P% of the pages it kept) pages since its last collection
 // (the spare page counts as one) collects before it takes another; the
 // retry after that collection grows as before. Kconfig
-// TOIT_SANDBOX_RUST_GC_TRUSTED_GROWTH_PCT (default 0: off, only the limit);
-// host knob TOIT_SANDBOX_GC_TRUSTED_GROWTH_PCT.
+// TOIT_SANDBOX_RUST_GC_TRUSTED_GROWTH_PCT, host knob
+// TOIT_SANDBOX_GC_TRUSTED_GROWTH_PCT, both default 25 (0: off, only the
+// limit). Measured on a classic ESP32 with two sandboxed workers
+// (gc-all-device): with 0 the controller's heap held about 9 KB more than
+// with the generational collector and the workers' calls per minute
+// dropped by a quarter; 100 was little better; with 25 (and no spare page
+// for trusted heaps, rust_gc_trusted_spare) heaps, free memory and calls
+// were at the generational collector's.
 static int rust_gc_trusted_growth_pct() {
 #ifdef TOIT_FREERTOS
 #ifdef CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_GROWTH_PCT
@@ -1472,7 +1478,7 @@ static int rust_gc_trusted_growth_pct() {
   static int pct = -1;
   if (pct < 0) {
     const char* value = getenv("TOIT_SANDBOX_GC_TRUSTED_GROWTH_PCT");
-    pct = value != null ? Utils::max<int>(atoi(value), 0) : 0;
+    pct = value != null ? Utils::max<int>(atoi(value), 0) : 25;
   }
   return pct;
 #endif
@@ -1491,9 +1497,11 @@ static bool rust_gc_trusted_collect_first(uword size, uword pages_since_gc) {
 
 // Whether trusted heaps keep the spare page (keep_spare_page). Their growth
 // is not bound by the sandbox heap floor, so a stack that grows right after
-// a collection can usually take a new page. Kconfig
-// TOIT_SANDBOX_RUST_GC_TRUSTED_SPARE (default y); host knob
-// TOIT_SANDBOX_GC_TRUSTED_SPARE=0 turns it off.
+// a collection can take a new page; the spare pages of the system process
+// and a trusted controller cost about 8 KB of free memory on a classic
+// ESP32 and no trusted heap failed a stack growth without them
+// (gc-all-device). Kconfig TOIT_SANDBOX_RUST_GC_TRUSTED_SPARE (default n);
+// host knob TOIT_SANDBOX_GC_TRUSTED_SPARE=1 turns it on.
 static bool rust_gc_trusted_spare() {
 #ifdef TOIT_FREERTOS
 #if defined(CONFIG_TOIT_SANDBOX_RUST_GC_ALL) && !defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_SPARE)
@@ -1505,7 +1513,7 @@ static bool rust_gc_trusted_spare() {
   static int spare = -1;
   if (spare < 0) {
     const char* value = getenv("TOIT_SANDBOX_GC_TRUSTED_SPARE");
-    spare = (value != null && value[0] == '0') ? 0 : 1;
+    spare = (value != null && value[0] == '1') ? 1 : 0;
   }
   return spare == 1;
 #endif

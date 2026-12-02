@@ -421,8 +421,11 @@ menu "Toit"
             collector, not only the heaps of sandboxed processes. The
             generational collector stays linked (unused). The sandbox heap
             floor and its growth budget (TOIT_SANDBOX_RUST_GC_SOFT_KB)
-            still apply to sandboxed heaps only; the spare page
-            (TOIT_SANDBOX_RUST_GC_SPARE_PAGE) to every heap. Stage 1 of the
+            still apply to sandboxed heaps only, and so does the spare page
+            (TOIT_SANDBOX_RUST_GC_SPARE_PAGE) unless
+            TOIT_SANDBOX_RUST_GC_TRUSTED_SPARE; trusted heaps collect at
+            their growth target (TOIT_SANDBOX_RUST_GC_TRUSTED_GROWTH_PCT).
+            Stage 1 of the
             plan to replace the generational collector: the root
             completeness the collector's glue assumes is argued for
             sandboxed processes (verified/CONTRACTS.toml,
@@ -435,7 +438,7 @@ menu "Toit"
 
     config TOIT_SANDBOX_RUST_GC_TRUSTED_GROWTH_PCT
         int "Growth target of trusted heaps (percent of the pages kept; 0 = their limit)"
-        default 0
+        default 25
         range 0 1000
         depends on TOIT_SANDBOX_RUST_GC_ALL
         help
@@ -445,18 +448,26 @@ menu "Toit"
             another (the retry grows if it must). 0: a trusted heap grows
             up to its own limit (twice its pages and external memory after
             the last collection) before it collects
-            (src/sandbox_gc.cc, rust_gc_trusted_collect_first).
+            (src/sandbox_gc.cc, rust_gc_trusted_collect_first). The
+            default, 25, was measured on a classic ESP32 with two
+            sandboxed workers against 0 and 100 (gc-all-device): with 0
+            the controller's heap held about 9 KB more than with the
+            generational collector and the workers' calls dropped by a
+            quarter.
 
     config TOIT_SANDBOX_RUST_GC_TRUSTED_SPARE
         bool "Trusted heaps keep a spare page after a collection"
-        default y
+        default n
         depends on TOIT_SANDBOX_RUST_GC_ALL && TOIT_SANDBOX_RUST_GC_SPARE_PAGE
         help
             With the proved collector for every process: the spare page
             (TOIT_SANDBOX_RUST_GC_SPARE_PAGE) for the heaps of the system
-            process and trusted containers too. Without it only sandboxed
-            heaps keep one (trusted heaps are not bound by the sandbox heap
-            floor).
+            process and trusted containers too. Without it (the default)
+            only sandboxed heaps keep one: trusted heaps are not bound by
+            the sandbox heap floor, so a stack that grows right after a
+            collection takes a new page, and the spare pages of the system
+            process and a trusted controller cost about 8 KB of free
+            memory (gc-all-device).
 
     config TOIT_SANDBOX_RUST_GC_TABLE_FAIL_TRUSTED
         int "Force failures of trusted heaps' collector tables (diagnostic)"

@@ -61,9 +61,9 @@ main args:
   with-tmp-directory: | dir |
     source := "$dir/trusted-heaps-main.toit"
     write-file source PROGRAM
-    base := peak toit-run source {:}
-    failing := peak toit-run source {"TOIT_SANDBOX_GC_TABLE_FAIL": "trusted:3"} --child
-    always := peak toit-run source {"TOIT_SANDBOX_GC_TABLE_FAIL": "trusted:1000"}
+    base := peak toit-run source {"TOIT_SANDBOX_GC_TRUSTED_GROWTH_PCT": "0"}
+    failing := peak toit-run source {"TOIT_SANDBOX_GC_TRUSTED_GROWTH_PCT": "0", "TOIT_SANDBOX_GC_TABLE_FAIL": "trusted:3"} --child
+    always := peak toit-run source {"TOIT_SANDBOX_GC_TRUSTED_GROWTH_PCT": "0", "TOIT_SANDBOX_GC_TABLE_FAIL": "trusted:1000"}
     target := peak toit-run source {"TOIT_SANDBOX_GC_TRUSTED_GROWTH_PCT": "25"}
     print "peak reserved: base $base, tables failing 3 of 4 $failing, 1000 of 1001 $always, growth target 25 % $target"
     // Collections skipped: the heap grows beyond the base.
