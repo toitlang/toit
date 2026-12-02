@@ -4270,7 +4270,9 @@ fixpoints, predicates and contracts from TOIT_PAGE_SIZE) to be in run.sh's
 `device_entries pages` group. Self-test: a variant removed from the
 listing, an entry removed and a stale entry must each fail. Every run of
 the matrix records each model-checker job's configuration
-(`logs/model-check-config-TIER.tsv`; counts `mc_config_*` in the evidence).
+(`logs/model-check-config-TIER.tsv`; counts `mc_config_*` in the evidence;
+since branch proofs/audit-leftovers the EC618 CBMC jobs, whose inputs its
+GCC preprocesses before CBMC runs, as `32bit_4k_ec618`, before `host`).
 
 Result (2026-12-02, esp32): 224 families of 32-bit jobs, 94
 configuration-sensitive. Pages: 61, of which 52 have an `ILP32-4k` or

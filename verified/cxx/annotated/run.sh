@@ -458,7 +458,8 @@ mc_run() {
   # counts them; device-mc-check.sh requires the device runs): word width,
   # page size (src/top.h: 4 KB with 32-bit words and TOIT_FREERTOS, or with
   # TOIT_HOST_SMALL_PAGES), platform branches (esp32: the firmware's platform
-  # macros; freertos: TOIT_FREERTOS alone; host), and the devices' data
+  # macros; freertos: TOIT_FREERTOS alone; ec618: the EC618 CBMC jobs, preprocessed
+  # by its GCC; host), and the devices' data
   # layout and char (abi: the ILP32-abi variants' -Wp,-malign-double).
   local w words=64 pages=32k platform=host abi=
   for w in "$@"; do
@@ -470,6 +471,9 @@ mc_run() {
       -Wp,-malign-double) abi=_abi ;;
     esac
   done
+  # A job whose inputs were preprocessed for a device before the model
+  # checker's call (ec618_cbmc) names its platform (MC_PLATFORM).
+  [ -n "${MC_PLATFORM:-}" ] && platform="$MC_PLATFORM"
   [ $words = 32 ] && [ $platform != host ] && pages=4k
   printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$MC_VERDICT" "$words" "$pages" "$platform$abi" >> "$JOBS/model-check-config.tsv"
 }
@@ -1425,7 +1429,10 @@ ec618_cbmc() {
       solver_tmp="$inc"
     fi
   fi
-  TMPDIR="$solver_tmp" mc_run "$name/ILP32" "$log" \
+  # Its configuration (mc_run's record): the EC618's, the harness
+  # preprocessed by its GCC for the Cortex-M3 before CBMC sees it (cbmc gets
+  # only --32), the allocator's 4 KB pages.
+  MC_PLATFORM=ec618 TMPDIR="$solver_tmp" mc_run "$name/ILP32" "$log" \
     "$CBMC_BIN/cbmc" "$inc/$harness.i" --32 --unwinding-assertions --unwind "$unwind" "${solver_options[@]}"
   mc_report "$name/ILP32" "$(grep 'of .* failed' "$log")" "$log"
 }
