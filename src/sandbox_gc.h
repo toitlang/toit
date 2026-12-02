@@ -52,6 +52,15 @@
 
 #include "top.h"
 
+// The tail-nursery prototype (src/sandbox_gc_tail.cc; gc-tail-nursery,
+// stage 2 of the full-gc study): TOIT_SANDBOX_GC=rust-inplace-gen (untrusted
+// processes) or rust-inplace-gen-all (every format-2 process). Unproved C++,
+// hosts only, in a VM built with both TOIT_SANDBOX_RUST_GC and
+// TOIT_SANDBOX_GC_PROTOTYPES; never in a device or default build.
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && defined(TOIT_SANDBOX_RUST_GC) && !defined(TOIT_FREERTOS)
+#define TOIT_SANDBOX_GC_TAIL 1
+#endif
+
 namespace toit {
 
 class Process;
@@ -168,6 +177,46 @@ struct GcStats {
     if (pages > peak_pages) peak_pages = pages;
   }
   void print(TwoSpaceHeap* heap);
+
+#ifdef TOIT_SANDBOX_GC_TAIL
+  // The tail-nursery prototype (TOIT_SANDBOX_GC=rust-inplace-gen): printed as
+  // a GCGEN line next to GCSTATS. Times of TwoSpaceHeap::collect (us, as
+  // gc_us) per kind; the minor collection's own parts in nanoseconds.
+  bool gen = false;
+  uword gen_nursery_pages = 0;
+  uword gen_minors = 0;
+  uword gen_fulls = 0;
+  uint64 gen_minor_us = 0;
+  uint64 gen_max_minor_us = 0;
+  uint64 gen_full_us = 0;
+  uint64 gen_max_full_us = 0;
+  uint64 gen_minor_instr = 0;
+  uint64 gen_full_instr = 0;
+  uint64 gen_young_bytes = 0;      // Minors: bytes allocated since the last collection.
+  uint64 gen_survived_bytes = 0;   // Minors: young bytes marked (all promoted).
+  uword gen_max_survived = 0;
+  uint64 gen_old_bytes = 0;        // Minors: old bytes walked (once per walk kind).
+  uword gen_max_old_bytes = 0;
+  uint64 gen_old_objects = 0;
+  uint64 gen_old_young_objects = 0;  // Old objects holding a young reference.
+  uint64 gen_old_young_bytes = 0;    // Their bytes.
+  uint64 gen_old_young_slots = 0;    // Old slots holding a young reference.
+  uint64 gen_dirty_objects = 0;    // Old objects starting on a dirty card (TOIT_SANDBOX_GC_GEN_CARDS).
+  uint64 gen_dirty_bytes = 0;
+  uint64 gen_dirty_cards = 0;
+  uint64 gen_old_cards = 0;        // Cards of the old pages walked.
+  uint64 gen_minor_ns = 0;         // The minor collection itself.
+  uint64 gen_max_minor_ns = 0;
+  uint64 gen_old_scan_ns = 0;      // Its two walks over the old objects.
+  uint64 gen_max_old_scan_ns = 0;
+  uint64 gen_old_scan_ns_at_max = 0;  // Old walks of the longest minor.
+  uint64 gen_phase_ns[5] = {0, 0, 0, 0, 0};  // Mark (young), places, update (young + roots), slide, rest.
+  uint64 gen_full_used_before = 0; // Fulls: used bytes before.
+  uint64 gen_full_old_before = 0;  // Fulls: of them old (below the boundary).
+  uint64 gen_full_live_after = 0;  // Fulls: live bytes after.
+  uword gen_max_heap_pages_full = 0;
+  void print_gen();
+#endif
 };
 #endif  // TOIT_SANDBOX_GC_PROTOTYPES
 
