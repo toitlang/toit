@@ -115,34 +115,78 @@ inline bool marked_task_result(toit::Object* result, toit::Object* task) {
 // ESBMC extracts from the object far more cheaply than a whole-object
 // copy). The size must be a multiple of the word size (the VM's structures
 // and heap objects are).
+// Each word of the object is read as its bytes (Bytes::word), not through a
+// word pointer: ESBMC 8.6 reads a word at a non-zero offset of a struct
+// from the struct's first bytes when the fields there are narrower than a
+// word (a bool, uint8 or uint16 field: harness/esbmc_word_read.cc), so a
+// write to such a field went unseen.
+template<size_t K>
+struct Bytes {
+  // The little-endian word of the K bytes at p (K = sizeof(uword); the
+  // targets are little-endian: abi-probe.cc).
+  static ::uword word(const unsigned char* p) {
+    return Bytes<K - 1>::word(p) | (static_cast<::uword>(p[K - 1]) << (8 * (K - 1)));
+  }
+};
+template<>
+struct Bytes<0> {
+  static ::uword word(const unsigned char*) { return 0; }
+};
+// The first `count` of N words (count is a constant of the job: the guards
+// fold away).
 template<size_t N>
 struct Words {
-  static void copy(::uword* to, const ::uword* from) {
-    Words<N - 1>::copy(to, from);
-    to[N - 1] = from[N - 1];
+  static void copy(::uword* to, const unsigned char* from, size_t count) {
+    Words<N - 1>::copy(to, from, count);
+    if (N - 1 < count) to[N - 1] = Bytes<sizeof(::uword)>::word(from + (N - 1) * sizeof(::uword));
   }
-  static bool same(const ::uword* a, const ::uword* b) { return a[N - 1] == b[N - 1] && Words<N - 1>::same(a, b); }
+  static bool same(const ::uword* a, const unsigned char* b, size_t count) {
+    return (N - 1 >= count || a[N - 1] == Bytes<sizeof(::uword)>::word(b + (N - 1) * sizeof(::uword))) &&
+           Words<N - 1>::same(a, b, count);
+  }
 };
 template<>
 struct Words<0> {
-  static void copy(::uword*, const ::uword*) {}
-  static bool same(const ::uword*, const ::uword*) { return true; }
+  static void copy(::uword*, const unsigned char*, size_t) {}
+  static bool same(const ::uword*, const unsigned char*, size_t) { return true; }
 };
 
+// A snapshot of an object of type T (Snapshot<sizeof(T)>(const T*)) covers
+// the object as ESBMC lays it out, which can be longer than Clang's
+// sizeof(T): ESBMC places the members itself (64-bit integers and doubles
+// 8-aligned even for i686, whose sizeof aligns them to 4; a class with
+// virtual functions otherwise than the Itanium ABI), so sizeof(Process)
+// bytes stopped short of its last members (README, "The device ABI"). The
+// extent is the distance to the next object of the type (object + 1, in
+// ESBMC's layout), at most twice sizeof(T) (asserted). Any other pointer
+// (a word array) covers BYTES.
 template<size_t BYTES>
 class Snapshot {
   static_assert(BYTES % sizeof(::uword) == 0 && BYTES > 0, "a snapshot covers whole words");
-  static const size_t WORDS = BYTES / sizeof(::uword);
+  static const size_t WORDS = 2 * BYTES / sizeof(::uword);
 
  public:
-  explicit Snapshot(const void* object) : object_(static_cast<const ::uword*>(object)) {
-    Words<WORDS>::copy(copy_, object_);
+  explicit Snapshot(const void* object) : object_(static_cast<const unsigned char*>(object)), count_(BYTES / sizeof(::uword)) {
+    Words<WORDS>::copy(copy_, object_, count_);
+  }
+  template<typename T>
+  explicit Snapshot(const T* object) : object_(reinterpret_cast<const unsigned char*>(object)), count_(extent(object)) {
+    __ESBMC_assert(count_ <= WORDS, "the snapshot covers the object");
+    Words<WORDS>::copy(copy_, object_, count_);
   }
 
-  bool same() const { return Words<WORDS>::same(copy_, object_); }
+  bool same() const { return Words<WORDS>::same(copy_, object_, count_); }
 
  private:
-  const ::uword* object_;
+  template<typename T>
+  static size_t extent(const T* object) {
+    if (sizeof(T) != BYTES) return BYTES / sizeof(::uword);
+    size_t bytes = reinterpret_cast<const unsigned char*>(object + 1) - reinterpret_cast<const unsigned char*>(object);
+    return (bytes + sizeof(::uword) - 1) / sizeof(::uword);
+  }
+
+  const unsigned char* object_;
+  size_t count_;
   ::uword copy_[WORDS];
 };
 
