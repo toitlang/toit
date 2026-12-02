@@ -41,7 +41,9 @@
 #   5. Only with --only (never selected by the flags, not part of the
 #      gate): `rust-gc-all`, the whole host ctest suite with the proved
 #      in-place collector for every process (TOIT_SANDBOX_GC=rust-inplace-all)
-#      on a build configured with TOIT_SANDBOX_RUST_GC (--build DIR).
+#      on a build configured with TOIT_SANDBOX_RUST_GC (--build DIR);
+#      `sandbox-4k`, the sandbox ctests on the 32-bit host build with the
+#      devices' 4 kB pages (TOIT_HOST_SMALL_PAGES), known limits left out.
 #
 # The checks are named sections, run in order. `--list` prints the names
 # of the sections the given flags select; `--only NAME[,NAME...]` runs just
@@ -92,7 +94,7 @@ TEST_SECTIONS=(ieee audit-test no-python-self-test ctest-accept-self-test epoch-
                redteam4-A redteam4-A-cert redteam4-B redteam4-C redteam4-D redteam4-E redteam4-F
                redteam5-T redteam6-L)
 # Sections that run only when named with --only.
-OPT_IN_SECTIONS=(rust-gc-all)
+OPT_IN_SECTIONS=(rust-gc-all sandbox-4k)
 selected_sections() {
   printf '%s\n' "${BASE_SECTIONS[@]}"
   if [ "$RUN_TESTS" = 1 ]; then
@@ -783,6 +785,46 @@ sec_rust_gc_all() {
          ctest --test-dir "$BUILD_DIR" -LE flaky -E "${RUST_GC_ALL_EXCLUDE:-$RUST_GC_ALL_EXCLUDE_DEFAULT}" -j "${RUST_GC_ALL_JOBS:-$(nproc)}" \
          --timeout "${RUST_GC_ALL_TIMEOUT:-600}" --output-on-failure; then
     fail "host ctests with TOIT_SANDBOX_GC=rust-inplace-all"
+  fi
+}
+
+# Opt-in (--only sandbox-4k; not part of the gate): the sandbox ctests
+# (tests/sandbox/) on the 32-bit host build with the devices' 4 kB pages
+# (TOIT_HOST_SMALL_PAGES, tools/host-small-pages.sh), the host build closest
+# to a device: word width, page size, the largest heap object (byte arrays
+# above about 4 KB are external, and a send transfers their buffer), stack
+# growth. The build is SANDBOX_4K_BUILD (default build/host32-4k), configured
+# by tools/host-small-pages.sh (with or without TOIT_SANDBOX_RUST_GC; the
+# collector is selected at run time, TOIT_SANDBOX_GC); this section builds
+# it (needs the host SDK of $BUILD_DIR) and runs the tests. Known limits of
+# the configuration, left out (SANDBOX_4K_EXCLUDE replaces the list): a
+# stack in one 4 kB page holds about 140 frames of a simple recursion, as on
+# a device, and these tests recurse deeper (STACK_OVERFLOW): scheduler-
+# starvation-test (recursion 300), cli/finally-records-* (300 deep in
+# finally code), cli/try-tokens-* (non-local returns through 40 nested
+# blocks). Environment: SANDBOX_4K_JOBS (ninja and ctest, default nproc).
+SANDBOX_4K_EXCLUDE_DEFAULT='^tests/sandbox/(scheduler-starvation-test\.toit|cli/finally-records-(source|snapshot)|cli/try-tokens-(source|snapshot))$'
+sec_sandbox_4k() {
+  section "Sandbox ctests on the 32-bit host build with 4 kB pages (TOIT_HOST_SMALL_PAGES)"
+  local dir="${SANDBOX_4K_BUILD:-$REPO/build/host32-4k}"
+  if ! [ -f "$dir/CMakeCache.txt" ] || ! grep -q '^TOIT_HOST_SMALL_PAGES:BOOL=ON' "$dir/CMakeCache.txt"; then
+    skip "no build configured with TOIT_HOST_SMALL_PAGES in $dir (BUILD_DIR=$dir tools/host-small-pages.sh --build-only)"
+    return
+  fi
+  if ! [ -x "$BUILD_DIR/sdk/bin/toit" ]; then
+    skip "no host SDK in $BUILD_DIR (tools/host-small-pages.sh compiles with it)"
+    return
+  fi
+  local jobs="${SANDBOX_4K_JOBS:-$(nproc)}"
+  if ! BUILD_DIR="$dir" flock "$dir/.check-build.lock" "$REPO/tools/host-small-pages.sh" --build-only --jobs "$jobs" \
+         > "$LOGS/sandbox-4k-build.log" 2>&1; then
+    grep -E 'error|FAILED' "$LOGS/sandbox-4k-build.log" | head -20
+    fail "sandbox-4k: building $dir"
+    return
+  fi
+  if ! ctest --test-dir "$dir" -R '^tests/sandbox/' -E "${SANDBOX_4K_EXCLUDE:-$SANDBOX_4K_EXCLUDE_DEFAULT}" \
+         -j "$jobs" --output-on-failure; then
+    fail "sandbox ctests on $dir (4 kB pages)"
   fi
 }
 

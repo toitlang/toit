@@ -21,10 +21,12 @@
 # problems (heap shapes, stack growth, the sandbox heap floor) can be
 # reproduced with it on the host.
 #
-# Not part of the gate. A default build never defines TOIT_HOST_SMALL_PAGES,
+# Not part of the gate (opt-in: `verified/check.sh --only sandbox-4k` builds
+# build/host32-4k with this script and runs the sandbox tests without the
+# known failures below). A default build never defines TOIT_HOST_SMALL_PAGES,
 # so the proved and rendered sources are the same text with or without it.
 #
-# Known failures (2026-11-29, 168 of 173 sandbox tests pass): a stack in a
+# Known failures (2026-12-02, 180 of 185 sandbox tests pass): a stack in a
 # 4 kB page holds about 140 frames of a simple recursion (1,000 with 32 kB),
 # as on a device; tests that recurse deeper end with STACK_OVERFLOW:
 # scheduler-starvation-test (recurse 300), cli/finally-records-* (deep 300 in
