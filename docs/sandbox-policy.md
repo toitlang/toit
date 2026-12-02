@@ -312,7 +312,7 @@ object dies), with three outcomes:
 |---|---|
 | has room (or has no quota: trusted code without one, as before) | the message is received and its blocks are charged |
 | has no room now | the receive fails with `ALLOCATION_FAILED` and changes nothing: the message stays queued and whole (the retry rule, proved); the interpreter collects and retries, and after the retries the program gets the error (from the library's message processing, `OUT_OF_MEMORY`-class, catchable): the receiver's own live data leaves no room, as for any allocation |
-| can never hold the blocks: their total exceeds the quota less one page (the page a heap always holds; 32 KB on 64-bit hosts, 4 KB on 32-bit hosts and devices) | `task_receive_message` drops the message like a malformed one: the receive gives null, which the library skips as a canceled message, and the messages behind it are received (kept, it would block the mailbox for good). `main_arguments`/`spawn_arguments` free the arguments and fail with `QUOTA_EXCEEDED`: the process can't start, the uncaught error ends it before its main runs |
+| can never hold the blocks: their total exceeds the quota less one page (the page a heap always holds; 4 KB on devices and on the 32-bit host build with `TOIT_HOST_SMALL_PAGES`, 32 KB on other hosts) | `task_receive_message` drops the message like a malformed one: the receive gives null, which the library skips as a canceled message, and the messages behind it are received (kept, it would block the mailbox for good). `main_arguments`/`spawn_arguments` free the arguments and fail with `QUOTA_EXCEEDED`: the process can't start, the uncaught error ends it before its main runs |
 
 The sender is not told of a drop: like a malformed message, the message was
 admitted to the mailbox and is lost at receipt. With the default quotas no
@@ -324,7 +324,9 @@ dropped); only a launcher's quotas below that make a drop possible.
 A dropped RPC reply leaves its call waiting until its own timeout.
 Tests: tests/sandbox/quota-heap-receive-test.toit,
 quota-heap-receive-never-fits-test.toit, quota-heap-arguments-test.toit,
-quota-heap-receive-trusted-test.toit.
+quota-heap-receive-trusted-test.toit, quota-heap-receive-inline-test.toit
+(the inline part of a message, decoded into the heap by ordinary
+allocation, is bounded by the quota as any allocation).
 
 On a device the heap quota alone does not keep memory for the system: the
 128 KB default is more than a classic ESP32 has free with WiFi up (about 75

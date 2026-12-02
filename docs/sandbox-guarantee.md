@@ -1768,7 +1768,18 @@ Between prose and theorems:
    the mutant `heap-quota-receive-unchecked`. Tests:
    tests/sandbox/quota-heap-receive-test.toit (the reproducer),
    quota-heap-receive-never-fits-test.toit, quota-heap-arguments-test.toit,
-   quota-heap-receive-trusted-test.toit.
+   quota-heap-receive-trusted-test.toit, and since branch
+   fix/receive-quota-ilp32 quota-heap-receive-inline-test.toit (the
+   message's inline part, decoded by ordinary allocation). With 4 kB pages
+   (devices, the 32-bit host build with `TOIT_HOST_SMALL_PAGES`) a 30 KB
+   byte array is external, and sending it transfers its buffer and empties
+   the sender's array: the reproducer's later messages carried nothing, so
+   on that build it passed its quota check vacuously ("ATTACK SUCCEEDED":
+   240 KB held, under the 2 MB quota) and the never-fits test's last step
+   received empty arrays. Not a hole (the admission is the same for
+   transferred and copied blocks); the reproducer now sends 3,000-byte
+   arrays, which every page size keeps in the heap and copies, and fails
+   on both builds without the admission (2.35 MB and 2.38 MB held).
 15. (Branch proofs/heap-accounting.) The first limit of a heap is computed
    before its quota is installed: the `ObjectHeap` constructor sets `L = 2
    pages` with `max_heap_size_` still 0, and the `Process` constructor
