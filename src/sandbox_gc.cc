@@ -1578,6 +1578,11 @@ static int rust_gc_knob(int device, const char* name, int host_default) {
 #else
 #define RUST_GC_KCONFIG_RETAIN_FLOOR_RELEASE 0
 #endif
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_HARD)
+#define RUST_GC_KCONFIG_RETAIN_HARD 1
+#else
+#define RUST_GC_KCONFIG_RETAIN_HARD 0
+#endif
 
 // The room of trusted heaps (gc-all-policy). With the growth target alone a
 // small trusted heap collects every two pages, and its limit after a
@@ -1665,15 +1670,17 @@ struct RustPoolKnobs {
   int64 max_us;
   word keep_free;
   bool floor_release;
+  bool keep_hard;
 };
 
 static const RustPoolKnobs& rust_pool_knobs() {
-  static RustPoolKnobs knobs = { -1, 0, 0, false };
+  static RustPoolKnobs knobs = { -1, 0, 0, false, false };
   if (knobs.pages < 0) {
     int ms = rust_gc_knob(RUST_GC_KCONFIG_RETAIN_MS, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_MS", 10000);
     knobs.max_us = static_cast<int64>(ms) * 1000;
     knobs.keep_free = static_cast<word>(rust_gc_knob(RUST_GC_KCONFIG_RETAIN_FREE_KB, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_FREE_KB", 0)) * KB;
     knobs.floor_release = rust_gc_knob(RUST_GC_KCONFIG_RETAIN_FLOOR_RELEASE, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_FLOOR_RELEASE", 0) != 0;
+    knobs.keep_hard = rust_gc_knob(RUST_GC_KCONFIG_RETAIN_HARD, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_HARD", 0) != 0;
     knobs.pages = Utils::min<int>(rust_gc_knob(RUST_GC_KCONFIG_RETAIN_PAGES, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_PAGES", 0), RUST_POOL_MAX);
   }
   return knobs;
@@ -1851,7 +1858,35 @@ word TwoSpaceHeap::rust_gc_adjust_limit(word pending, uword reserved, word max) 
 // processes that are idle or waiting to run are collected, trying hard: no
 // running process is preempted (the floor-stall round saw collections of
 // busy processes at the floor fragment the system heap).
+// With the proved collector for every process (gc-all-policy), the
+// cross-process collections at the floor have less to gain: the trusted
+// heaps collect at their growth target and hold at most a few pages of
+// garbage, and each such collection is a whole-heap one of every process.
+// Two sandboxed workers on a classic ESP32 asked for one every 110 ms (the
+// interval's limit), and the trusted controller's heap was collected 16.7 K
+// times in 30 minutes for them (of 28 K). Kconfig
+// TOIT_SANDBOX_RUST_GC_ALL_CROSS_MS (-1: TOIT_SANDBOX_RUST_GC_CROSS_MS; 0
+// off), host knob TOIT_SANDBOX_GC_ALL_CROSS_MS with rust-inplace-all.
+static int rust_gc_all_cross_interval_ms() {
+#ifdef TOIT_FREERTOS
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_ALL) && defined(CONFIG_TOIT_SANDBOX_RUST_GC_ALL_CROSS_MS)
+  return CONFIG_TOIT_SANDBOX_RUST_GC_ALL_CROSS_MS;
+#else
+  return -1;
+#endif
+#else
+  static int interval = -2;
+  if (interval == -2) {
+    const char* value = getenv("TOIT_SANDBOX_GC_ALL_CROSS_MS");
+    interval = (value != null && sandbox_gc_mode() == SANDBOX_GC_RUST_INPLACE_ALL) ? Utils::max<int>(atoi(value), -1) : -1;
+  }
+  return interval;
+#endif
+}
+
 static int rust_gc_cross_interval_ms() {
+  int all = rust_gc_all_cross_interval_ms();
+  if (all >= 0) return all;
 #ifdef TOIT_FREERTOS
 #ifdef CONFIG_TOIT_SANDBOX_RUST_GC_CROSS_MS
   return CONFIG_TOIT_SANDBOX_RUST_GC_CROSS_MS;
@@ -2596,7 +2631,7 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
         // The trusted heaps' page pool (rust_pool_put): a collection that
         // tries hard gives memory back, the others may keep their freed
         // pages.
-        if (try_hard) {
+        if (try_hard && !rust_pool_knobs().keep_hard) {
           if (rust_pool_size.load(std::memory_order_relaxed) > 0) rust_pool_trim(true, &rust_pool_hard);
         } else {
           rust_pool_tick();

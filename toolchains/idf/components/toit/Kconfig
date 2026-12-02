@@ -526,6 +526,28 @@ menu "Toit"
         default n
         depends on TOIT_SANDBOX_RUST_GC_ALL
 
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_HARD
+        bool "Collections that try hard keep the pool's pages too"
+        default n
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            Without this a collection of a trusted heap that tries hard
+            (the second attempt of a failed allocation, the cross-process
+            collections at the floor) gives the pool's pages and its own
+            freed pages back to the system heap.
+
+    config TOIT_SANDBOX_RUST_GC_ALL_CROSS_MS
+        int "Interval (ms) of the cross-process collections at the floor with every process collected by the proved collector"
+        default -1
+        range -1 60000
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            With the proved collector for every process, the interval of
+            the collections of every process asked for when the floor
+            refuses a page to a sandboxed heap; -1: the one of
+            TOIT_SANDBOX_RUST_GC_CROSS_MS, 0: none (src/sandbox_gc.cc,
+            rust_gc_all_cross_interval_ms).
+
     config TOIT_SANDBOX_RUST_GC_PIN
         bool "Pin the proved collector's hot code in flash"
         default n
