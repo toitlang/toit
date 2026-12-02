@@ -166,8 +166,22 @@ fast_cap() { FAST_MEM[$1]="$2"; }
 # RUN_DEVICE_PAGES_EXTRA (environment): more such families, for one run.
 declare -A DEVICE_PAGES=()
 device_pages() { DEVICE_PAGES[$1]=1; }
+# device_abi NAME: the family NAME (a cpp_equivalence job) also runs, after
+# its ILP32 job, as NAME/ILP32-abi in the devices' data layout and char
+# (DEVICE_ABI_FLAGS; README, "The device ABI").
+# RUN_DEVICE_ABI_EXTRA (environment): more such families, for one run.
+declare -A DEVICE_ABI=()
+device_abi() { DEVICE_ABI[$1]=1; }
+# The devices' ABI for a 32-bit ESBMC job: int64, uint64 and double 8-aligned
+# in structs (Clang's -malign-double, passed to its preprocessor-and-front-end
+# invocation by -Wp: ESBMC 8.6 forwards -W options; its own memory model
+# already lays them out 8-aligned, so sizeof, offsetof and alignof now agree
+# with it), plain char unsigned (-funsigned-char: as one word; ESBMC 8.6's
+# --funsigned-char does not reach Clang), and the devices' 4 KB pages.
+DEVICE_ABI_FLAGS=(-Wp,-malign-double -funsigned-char -DTOIT_HOST_SMALL_PAGES)
 source "$ANNOTATED_DIR/model-check-jobs.sh"
 for f in ${RUN_DEVICE_PAGES_EXTRA:-}; do DEVICE_PAGES[$f]=1; done
+for f in ${RUN_DEVICE_ABI_EXTRA:-}; do DEVICE_ABI[$f]=1; done
 
 # mc_select NAME: whether this run runs the model-checker job NAME (filter,
 # tier); sets its cap MC_CAP_MB and timeout MC_TIMEOUT.
@@ -876,6 +890,7 @@ filtered_out() {
   [ -z "$filter" ] && return 1
   [[ "$1/$2" == *"$filter"* ]] && return 1
   [[ "$2" = ILP32 && -n "${DEVICE_PAGES[$1]+x}" && "$1/ILP32-4k" == *"$filter"* ]] && return 1
+  [[ "$2" = ILP32 && -n "${DEVICE_ABI[$1]+x}" && "$1/ILP32-abi" == *"$filter"* ]] && return 1
   return 0
 }
 cpp_equivalence() {
@@ -897,6 +912,11 @@ cpp_equivalence() {
   # src/top_small_pages.h), right after it.
   if [ "$abi" = ILP32 ] && [ -n "${DEVICE_PAGES[$job]+x}" ]; then
     cpp_equivalence "$job" ILP32-4k 32 "$harness" "$@" -DTOIT_HOST_SMALL_PAGES || status=1
+  fi
+  # A family declared by `device_abi`: once more in the devices' ABI
+  # (ILP32-abi: DEVICE_ABI_FLAGS).
+  if [ "$abi" = ILP32 ] && [ -n "${DEVICE_ABI[$job]+x}" ]; then
+    cpp_equivalence "$job" ILP32-abi 32 "$harness" "$@" "${DEVICE_ABI_FLAGS[@]}" || status=1
   fi
   return $status
 }
@@ -979,7 +999,7 @@ cpp_finding() {
 finalizer_unlink_code() {
   local name="finalizer-unlink-code/$1"
   [ "$TIER" = fast ] || return 0
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "${name%%/*}" "${name#*/}" && return 0
   local options=()
   (( QUICK )) || options+=(--mutant)
   ./prims/check-finalizer-unlink.sh "$1" "${options[@]}" || { echo "FAIL  $name"; return 1; }
@@ -1066,7 +1086,7 @@ timer_arm_inputs() {
 }
 timer_arm() {
   local abi="$1" bits="$2" inc="$ACXX_WORK/timer-arm-$2"
-  [[ -n "$filter" && "timer-arm/$abi" != *"$filter"* ]] && return 0
+  filtered_out timer-arm "$abi" && return 0
   timer_arm_inputs "$inc" || return 1
   cpp_equivalence timer-arm "$abi" "$bits" timer_arm "-I$inc" --unwind 4 --unwindsetname __memcpy_impl:0:9
 }
@@ -1076,7 +1096,7 @@ spawn timer_arm ILP32 32
 # the read-only clause; LP64 in the slow tier, model-check-jobs.sh).
 timer_arm_deadline() {
   local abi="$1" bits="$2" inc="$ACXX_WORK/timer-arm-deadline-$2"
-  [[ -n "$filter" && "timer-arm-deadline/$abi" != *"$filter"* ]] && return 0
+  filtered_out timer-arm-deadline "$abi" && return 0
   timer_arm_inputs "$inc" || return 1
   cpp_equivalence timer-arm-deadline "$abi" "$bits" timer_arm "-I$inc" -DCXXV_DEADLINE_SNAPSHOT --unwind 4 --unwindsetname __memcpy_impl:0:9
 }
@@ -1084,7 +1104,7 @@ spawn timer_arm_deadline LP64 64
 spawn timer_arm_deadline ILP32 32
 timer_dispatch() {
   local abi="$1" bits="$2" inc="$ACXX_WORK/timer-dispatch-$2"
-  [[ -n "$filter" && "timer-dispatch/$abi" != *"$filter"* ]] && return 0
+  filtered_out timer-dispatch "$abi" && return 0
   mkdir -p "$inc" || return 1
   awk '/^void TimerEventSource::entry\(/ { active=1; entry++ }
        /^void EventSource::dispatch\(const Locker/ { active=1; dispatch++ }
@@ -1100,7 +1120,7 @@ spawn timer_dispatch LP64 64
 spawn timer_dispatch ILP32 32
 freertos_wait() {
   local abi="$1" bits="$2" inc="$ACXX_WORK/freertos-wait-$2"
-  [[ -n "$filter" && "freertos-wait/$abi" != *"$filter"* ]] && return 0
+  filtered_out freertos-wait "$abi" && return 0
   mkdir -p "$inc" || return 1
   awk '/^  bool wait_us\(int64 us\)/ { active=1; found++ }
        active { print }
@@ -1137,7 +1157,7 @@ popcount_table_inc() {
 }
 popcount_xtensa() {
   local name=popcount-xtensa/ILP32 inc="$ACXX_WORK/popcount-xtensa"
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "${name%%/*}" "${name#*/}" && return 0
   popcount_table_inc "$REPO_ROOT/src" "$inc" || { echo "FAIL  $name: the table is not found once in src/utils.cc"; return 1; }
   cpp_equivalence popcount-xtensa ILP32 32 popcount_xtensa "-I$inc" --unwind 9 --boolector
 }
@@ -1577,6 +1597,10 @@ spawn cpp_equivalence timer-delete LP64 64 timer_delete
 spawn cpp_equivalence timer-delete ILP32 32 timer_delete
 spawn cpp_equivalence timer-init LP64 64 timer_init
 spawn cpp_equivalence timer-init ILP32 32 timer_init
+# The reach of the snapshots behind oom_clean and ro_kept (oom_clean.h):
+# every member written is seen, at both widths and in the devices' ABI.
+spawn cpp_equivalence snapshot-reach LP64 64 snapshot_reach
+spawn cpp_equivalence snapshot-reach ILP32 32 snapshot_reach
 spawn cpp_equivalence timer-create LP64 64 timer_create
 spawn cpp_equivalence timer-create ILP32 32 timer_create
 # The read-only clause's mutant (CONTRACTS.toml [prim_readonly], the timer
@@ -1606,6 +1630,25 @@ spawn cpp_violation not-oom-timer-delete ILP32 32 timer_delete resources/timer.c
 spawn cpp_violation timer-init-oom-gives-back LP64 64 timer_init resources/timer.cc \
   "oom_clean: the caller process and the timer source are unchanged" \
   "  if (!resource_group) FAIL(MALLOC_FAILED);" $'  if (!resource_group) {\n    process->remove_timer();\n    FAIL(MALLOC_FAILED);\n  }'
+# The snapshots' reach (branch audit/device-abi-layout, README "The device
+# ABI", "Findings"): a write before the out-of-memory return to a bool of
+# the caller (Process::heap_stats_requested_; ESBMC 8.6 read the word over
+# it from the object's first bytes, so the word-pointer snapshot missed it),
+# and to its last member (Process::current_bcp_; sizeof(Process) bytes
+# stopped short of it in ESBMC's layout, at every width). Neither was seen
+# before cxxv::Snapshot read bytes over ESBMC's extent of the object.
+for abi in LP64:64 ILP32:32 ILP32-abi:32; do
+  a="${abi%:*}" b="${abi#*:}" flags=()
+  [ "$a" = ILP32-abi ] && flags=("${DEVICE_ABI_FLAGS[@]}")
+  spawn cpp_violation timer-init-oom-heap-stats "$a" "$b" timer_init resources/timer.cc \
+    "oom_clean: the caller process and the timer source are unchanged" \
+    "  if (!resource_group) FAIL(MALLOC_FAILED);" $'  if (!resource_group) {\n    process->request_heap_stats();\n    FAIL(MALLOC_FAILED);\n  }' \
+    "${flags[@]}"
+  spawn cpp_violation timer-init-oom-tail "$a" "$b" timer_init resources/timer.cc \
+    "oom_clean: the caller process and the timer source are unchanged" \
+    "  if (!resource_group) FAIL(MALLOC_FAILED);" $'  if (!resource_group) {\n    process->set_current_bcp(reinterpret_cast<uint8*>(process));\n    FAIL(MALLOC_FAILED);\n  }' \
+    "${flags[@]}"
+done
 spawn cpp_violation timer-create-oom-keeps-slot LP64 64 timer_create resources/timer.cc \
   "oom_clean: the caller process is unchanged" \
   $'    process->remove_timer();\n    FAIL(MALLOC_FAILED);' "    FAIL(MALLOC_FAILED);"
@@ -1841,7 +1884,7 @@ heap_quota_inc() {
 heap_quota() {
   local kind="$1" job="$2" abi="$3" bits="$4" harness="$5" name="$2/$3"
   shift 5
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "${name%%/*}" "${name#*/}" && return 0
   local inc="$ACXX_WORK/$job-$(abi_tag "$abi" "$bits")"
   rm -rf "$inc"
   heap_quota_inc "${CXXV_SRC:-$REPO_ROOT/src}" "$inc" || { echo "FAIL  $name: the functions under test are not found once each"; return 1; }
@@ -1987,7 +2030,7 @@ spawn heap_quota_mutant heap-quota-floor-esp32-no-headroom ILP32-esp32 32 heap_q
   -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
 encoder_handoff() {
   local label="$1" harness="$2" abi="$3" bits="$4" name="$1/$3"
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "${name%%/*}" "${name#*/}" && return 0
   local inc="$ACXX_WORK/$label-$bits"
   mkdir -p "$inc" || return 1
   awk '/^uint8\* ByteArray::neuter\(/ { active=1; found++ }
@@ -2018,7 +2061,7 @@ spawn encoder_handoff ipc-transferred-array ipc_transferred_array LP64 64 "${ipc
 spawn encoder_handoff ipc-transferred-array ipc_transferred_array ILP32 32 "${ipc_array_bounds[@]}"
 ipc_byte_array_visit() {
   local abi="$1" bits="$2" name="ipc-byte-array-visit/$1"
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "${name%%/*}" "${name#*/}" && return 0
   local inc="$ACXX_WORK/ipc-byte-array-visit-$bits"
   mkdir -p "$inc" || return 1
   awk '/^bool MessageEncoder::encode_(copy|byte_array)\(/ { active=1 }
@@ -2039,7 +2082,7 @@ spawn ipc_byte_array_visit LP64 64
 spawn ipc_byte_array_visit ILP32 32
 ipc_scalar_leaf() {
   local suite="$1" harness="$2" abi="$3" bits="$4" name="$1/$3"
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "${name%%/*}" "${name#*/}" && return 0
   local inc="$ACXX_WORK/$suite-$bits"
   mkdir -p "$inc" || return 1
   # Assert that the scalar leaf never enters a compound value or blob path
@@ -2099,7 +2142,7 @@ process_send_model() {
 }
 process_send_body() {
   local abi="$1" bits="$2" name="process-send-body/$1"
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "${name%%/*}" "${name#*/}" && return 0
   local inc="$ACXX_WORK/process-send-body-$bits"
   rm -rf "$inc" && mkdir -p "$inc" && cp -rs "$REPO_ROOT/src" "$inc/src" || return 1
   process_send_model "$inc/src" "$inc" || return 1
@@ -2147,7 +2190,7 @@ spawn process_send_ro_bytes_mutant LP64 64
 # same operations, so including the entire translation unit would clash.
 event_monitor_lifetime() {
   local abi="$1" bits="$2" inc="$ACXX_WORK/event-monitor-lifetime-$2"
-  [[ -n "$filter" && "event-monitor-lifetime/$abi" != *"$filter"* ]] && return 0
+  filtered_out event-monitor-lifetime "$abi" && return 0
   mkdir -p "$inc" || return 1
   awk '/^bool EventSource::update_resource_monitor\(/ { active=1; reg++ }
        /^void EventSource::delete_resource_monitor\(/ { active=1; unreg++ }
@@ -2186,7 +2229,7 @@ monitor_notifier_oom_inc() {
 }
 monitor_notifier_oom() {
   local abi="$1" bits="$2" inc="$ACXX_WORK/monitor-notifier-oom-$2"
-  [[ -n "$filter" && "monitor-notifier-oom/$abi" != *"$filter"* ]] && return 0
+  filtered_out monitor-notifier-oom "$abi" && return 0
   monitor_notifier_oom_inc "$REPO_ROOT/src" "$inc" || return 1
   cpp_equivalence monitor-notifier-oom "$abi" "$bits" monitor_notifier_oom "-I$inc" --unwind 3 --memory-leak-check
 }
@@ -2220,7 +2263,7 @@ for mode in YOUNG PROMOTED PROMOTION_FAILED; do
 done
 scheduler_notify() {
   local abi="$1" bits="$2" inc="$ACXX_WORK/scheduler-notify-$2"
-  [[ -n "$filter" && "scheduler-notify/$abi" != *"$filter"* ]] && return 0
+  filtered_out scheduler-notify "$abi" && return 0
   mkdir -p "$inc" || return 1
   awk '/^void Scheduler::send_notify_message\(/ { active=1; notify++ }
        /^void Scheduler::process_ready\(Locker&/ { active=1; ready++ }
@@ -2233,7 +2276,7 @@ spawn scheduler_notify LP64 64
 spawn scheduler_notify ILP32 32
 scheduler_delivery() {
   local abi="$1" bits="$2" name="scheduler-delivery/$1"
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "${name%%/*}" "${name#*/}" && return 0
   local inc="$ACXX_WORK/scheduler-delivery-$bits"
   mkdir -p "$inc" || return 1
   awk '/^message_err_t Scheduler::send_message_from\(/ { active=1; direct++ }
@@ -2245,7 +2288,7 @@ scheduler_delivery() {
 }
 scheduler_gc_scan() {
   local abi="$1" bits="$2" name="scheduler-gc-scan/$1"
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "${name%%/*}" "${name#*/}" && return 0
   local inc="$ACXX_WORK/scheduler-gc-scan-$bits"
   mkdir -p "$inc" || return 1
   awk '/^void Scheduler::gc\(/ { active=1; gc++ }
@@ -2266,7 +2309,7 @@ scheduler_gc_scan() {
 }
 scheduler_worker_handoff() {
   local abi="$1" bits="$2" name="scheduler-worker-handoff/$1"
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "${name%%/*}" "${name#*/}" && return 0
   local inc="$ACXX_WORK/scheduler-worker-handoff-$bits"
   mkdir -p "$inc" || return 1
   awk '/^void Scheduler::run\(SchedulerThread\*/ { active=1; loop++ }
@@ -2294,7 +2337,7 @@ scheduler_worker_handoff() {
 }
 scheduler_gc_ownership() {
   local abi="$1" bits="$2" name="scheduler-gc-ownership/$1"
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "${name%%/*}" "${name#*/}" && return 0
   local inc="$ACXX_WORK/scheduler-gc-ownership-$bits"
   mkdir -p "$inc" || return 1
   awk '/^void Scheduler::update_priority\(/ { active=1; priority++ }
@@ -2310,7 +2353,7 @@ scheduler_gc_ownership() {
 }
 scheduler_gc_barrier() {
   local abi="$1" bits="$2" name="scheduler-gc-barrier/$1"
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "${name%%/*}" "${name#*/}" && return 0
   local inc="$ACXX_WORK/scheduler-gc-barrier-$bits"
   mkdir -p "$inc" || return 1
   awk '/^bool Scheduler::claim_gc_target\(/ { active=1; claim++ }
@@ -2323,7 +2366,7 @@ scheduler_gc_barrier() {
 }
 scheduler_teardown() {
   local abi="$1" bits="$2" name="scheduler-teardown/$1"
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "${name%%/*}" "${name#*/}" && return 0
   local inc="$ACXX_WORK/scheduler-teardown-$bits"
   mkdir -p "$inc" || return 1
   awk '/^void Scheduler::terminate_process\(/ { active=1; found++ }
@@ -2336,7 +2379,7 @@ scheduler_teardown() {
 }
 scheduler_spawn() {
   local abi="$1" bits="$2" name="scheduler-spawn/$1"
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "${name%%/*}" "${name#*/}" && return 0
   local inc="$ACXX_WORK/scheduler-spawn-$bits"
   mkdir -p "$inc" || return 1
   awk '/^int Scheduler::spawn\(/ { active=1; found++ }
@@ -2553,7 +2596,7 @@ spawn cpp_equivalence gc-stack-barrier LP64 64 gc_stack_barrier
 spawn cpp_equivalence gc-stack-barrier ILP32 32 gc_stack_barrier
 gc_stack_scan_entry() {
   local abi="$1" bits="$2" name="gc-stack-scan-entry/$1"
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "${name%%/*}" "${name#*/}" && return 0
   local inc="$ACXX_WORK/gc-stack-scan-entry-$bits"
   mkdir -p "$inc" || return 1
   awk '/^void Stack::roots_do\(Program\* program, RootCallback\* cb\) \{$/ { active=1; found++ }
@@ -2580,7 +2623,7 @@ spawn gc_stack_scan_entry ILP32 32
 # scan of the live slice (format note 23).
 gc_stack_scan_entry_old_tag() {
   local abi="$1" bits="$2"
-  [[ -n "$filter" && "gc-stack-scan-entry-old-tag/$abi" != *"$filter"* ]] && return 0
+  filtered_out gc-stack-scan-entry-old-tag "$abi" && return 0
   local inc="$ACXX_WORK/gc-stack-scan-entry-old-tag-$bits"
   mkdir -p "$inc" || return 1
   awk '/^void Stack::roots_do\(Program\* program, RootCallback\* cb\) \{$/ { active=1; found++ }
@@ -2645,7 +2688,7 @@ spawn cpp_equivalence gc-compaction-sentinel LP64 64 gc_compaction_sentinel
 spawn cpp_equivalence gc-compaction-sentinel ILP32 32 gc_compaction_sentinel
 compaction_scan() {
   local abi="$1" bits="$2" inc="$ACXX_WORK/compaction-scan-$2"
-  [[ -n "$filter" && "gc-compaction-scan/$abi" != *"$filter"* ]] && return 0
+  filtered_out gc-compaction-scan "$abi" && return 0
   mkdir -p "$inc" || return 1
   awk '/^GcMetadata::Destination GcMetadata::calculate_object_destinations[(]/ { planner=1 }
        planner && /^    while [(]dest.address <= dest.limit[)] [{]$/ { active=1; loops++ }
@@ -2689,7 +2732,7 @@ spawn cpp_equivalence gc-compaction-overhang LP64 64 gc_compaction_overhang "${o
 spawn cpp_equivalence gc-compaction-overhang ILP32 32 gc_compaction_overhang "${overhang_limits[@]}"
 compaction_last_fit() {
   local abi="$1" bits="$2" inc="$ACXX_WORK/compaction-last-fit-$2"
-  [[ -n "$filter" && "gc-compaction-last-fit/$abi" != *"$filter"* ]] && return 0
+  filtered_out gc-compaction-last-fit "$abi" && return 0
   mkdir -p "$inc" || return 1
   awk '/^uword GcMetadata::last_line_that_fits[(]/ { active=1; bodies++; sub(/GcMetadata::/, "CheckedPlanner::") }
        active {

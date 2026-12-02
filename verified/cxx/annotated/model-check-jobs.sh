@@ -77,6 +77,51 @@ device_pages process-blob-allocation
 device_pages stack-records
 device_pages task-id-exhaustion
 
+# The families whose code under test or property depends on the devices'
+# ABI (branch audit/device-abi-layout, device-mc-check.sh: the code
+# reachable from the harness's main compiles otherwise with 8-aligned 64-bit
+# struct members or with unsigned char), and the snapshots' own job.
+device_abi snapshot-reach
+# Snapshots of the caller process (the oom_clean and ro_kept clauses) and
+# the processes, schedulers and messages these jobs build (Process holds
+# int64 and uint64 members, Process::HeapStats, PolicyQuotas,
+# Scheduler::ExitState too).
+device_abi encode-error-body
+device_abi event-monitor-lifetime
+device_abi event-notifiers
+device_abi heap-quota-run
+device_abi mailbox-delivery
+device_abi mailbox-quota-notice
+device_abi mailbox-quota-run
+device_abi mailbox-quota-step
+device_abi prepare-process-v2
+device_abi process-send-body
+device_abi program-heap-native
+device_abi scheduler-delivery
+device_abi scheduler-gc-barrier
+device_abi scheduler-gc-ownership
+device_abi scheduler-gc-scan
+device_abi scheduler-notify
+device_abi scheduler-spawn
+device_abi scheduler-target-queue
+device_abi scheduler-teardown
+device_abi scheduler-worker-handoff
+device_abi task-new
+device_abi task-transfer
+device_abi timer-arm
+device_abi timer-arm-deadline
+device_abi timer-create
+device_abi timer-delete
+device_abi timer-init
+# The FFI context (toit_v2_context: its int64 result_value) the harness
+# clears with sizeof, and the plain-char tests of the environment.
+device_abi core-entry
+device_abi core-entry-checked
+# The harness's records of the encoded values (an int64 member), and an
+# expected tag computed as a char.
+device_abi encoder-collections
+device_abi encoder-scalar
+
 fast_cap encoder-handoff/LP64 12
 fast_cap scheduler-notify/LP64 11
 fast_cap ipc-byte-array-visit/ILP32 6
@@ -263,3 +308,11 @@ slow gc-compaction-fix-roots/ILP32-4k            3  1800
 slow gc-remembered-card/ILP32-4k                 3  1800
 slow task-all-fields/ILP32-4k                    3  1800
 slow task-retry-fields/ILP32-4k                  3  1800
+
+# The device ABI (ILP32-abi, branch audit/device-abi-layout; device_abi above):
+# the variants of the families whose ILP32 jobs are slow, with their caps
+# (heap-quota-run with its ILP32-4k cap: ILP32-abi has 4 KB pages too).
+slow heap-quota-run/ILP32-abi                    6  1800
+slow scheduler-notify/ILP32-abi                  24  1800
+slow scheduler-spawn/ILP32-abi                   4  1800
+slow task-transfer/ILP32-abi                     3  1800

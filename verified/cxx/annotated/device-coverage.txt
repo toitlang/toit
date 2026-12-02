@@ -13,10 +13,16 @@
 #   FAMILY pages covered-by JOB/ABI REASON
 #   FAMILY branches FUNCTION reviewed REASON          (FUNCTION * : all)
 #   FAMILY branches FUNCTION covered-by JOB/ABI REASON
+#   FAMILY abi reviewed|covered-by JOB/ABI REASON     (the devices' struct layout)
+#   FAMILY char reviewed|covered-by JOB/ABI REASON    (the devices' unsigned char)
 #   FAMILY analysis reviewed REASON                   (the harness does not compile with Clang)
 #   RENDERING vf-pages reviewed REASON
 #
-# FUNCTION is demangled, without its parameters, blanks as underscores.
+# FUNCTION is demangled, without its parameters, blanks as underscores;
+# FUNCTION@TARGET: its difference on that target only (esp32, esp32s3,
+# esp32c6, ec618). An ILP32-esp32 variant covers the classic ESP32 and any
+# target whose text of the function is the same; abi and char need an
+# ILP32-abi variant (model-check-jobs.sh device_abi) or an entry.
 
 # --- Not compiled for the devices: the hosts' OS layer and snapshot reader.
 gc-heap-reservation pages reviewed the hosts' heap reservation (src/os.cc, mmap); the devices' page backend is os_esp32.cc (gc-pages-esp32, gc-heap-range-esp32-*)
@@ -98,6 +104,34 @@ encode-trace-scalar branches * reviewed the trace cap selects frames only; see e
 encode-trace-stack branches * reviewed the trace cap selects frames only; see encode-trace-array
 encode-trace-string branches * reviewed the trace cap selects frames only; see encode-trace-array
 encode-trace-task branches * reviewed the trace cap selects frames only; see encode-trace-array
+
+# --- The EC618 (branch audit/device-abi-layout: the branches compared on the
+# ESP32-S3, the ESP32-C6 and the EC618 too; the S3 and C6 add no difference
+# that the ESP32's text and entries do not cover).
+# The EC618 is FreeRTOS without TOIT_ESP32: it has no heap floor (0), no
+# growth headroom (0) and no free-heap count (0). The hosts' -X floor
+# settings are symbolic and include 0 (Flags::sandbox_heap_floor <= 0), where
+# Process::sandbox_heap_room returns -1 before it reads the free heap: the
+# EC618's floor is one of the hosts' cases. (The floor guarantee the ESP32
+# jobs prove does not exist on the EC618: no refusal at all.)
+heap-quota-floor-grow branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): one of the hosts' symbolic floor settings
+heap-quota-floor-grow branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
+heap-quota-floor-grow branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, sandbox_heap_room returns -1 first
+heap-quota-floor-external branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): one of the hosts' symbolic floor settings
+heap-quota-floor-external branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
+heap-quota-floor-external branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, sandbox_heap_room returns -1 first
+mailbox-delivery branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the message floor test admits every message, one of the hosts' symbolic settings
+mailbox-delivery branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, the message floor test does not count
+# ARM has no ALLOW_UNALIGNED_ACCESS (src/top.h, !__arm__): the EC618 marks
+# through the aligned uint32 path, the job gc-mark-all-aligned's.
+gc-mark-all branches toit::GcMetadata::mark_all@ec618 covered-by gc-mark-all-aligned/ILP32 the aligned marking path (CXXV_ALIGNED_MARK) that ARM compiles
+# An EC618 job of its own (os_ec618.cc's event worker, extracted): the
+# harness's FreeRTOS stand-ins give portMAX_DELAY and pdTRUE every value; the
+# EC618's FreeRTOS headers (0xffffffff, 1) are one of them.
+ec618-event-worker-start branches * reviewed an EC618 job: the FreeRTOS stand-ins are symbolic, the PLAT SDK's constants one instance
+# The hosts' OS layer (src/os.cc, the -X heap limit from the environment): a
+# plain char compared with digits; not compiled for the devices.
+gc-heap-reservation char reviewed the hosts' OS layer (getenv TOIT_MAX_HEAP_GB), not compiled for the devices
 
 # --- Renderings.
 heap/ec618_allocator_abi.c vf-pages reviewed the EC618 allocator's ABI facts: "stack" is a word of a comment there, not the predicate
