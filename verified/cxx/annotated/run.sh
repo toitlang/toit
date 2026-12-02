@@ -1111,6 +1111,36 @@ freertos_chunk_admission() {
   cpp_equivalence freertos-chunk-admission ILP32 32 freertos_chunk_admission "-I$inc" -DTOIT_FREERTOS --unwind 51
 }
 spawn freertos_chunk_admission
+# Utils::popcount as the Xtensa devices compile it (a byte loop over
+# Utils::popcount_table; ../harness/popcount_xtensa.cc), 32-bit words only.
+# Boolector (2026-12-02: 63 s CPU; Bitwuzla, the default, and Z3 gave no
+# verdict in 600 and 300 s).
+# Its mutant: an entry of the table wrong (the row macro L1, which gives
+# 0x08 to 0x0f and the rows like it, with 0x09 counted as one bit).
+popcount_table_inc() {
+  local src="$1" inc="$2"
+  mkdir -p "$inc" || return 1
+  awk '/^#define L[0-5] / { print; rows++ }
+       /^const uint8 Utils::popcount_table\[256\] = \{$/ { active=1; found++ }
+       active { print }
+       active && /^};$/ { active=0 }
+       END { if (rows != 6 || found != 1 || active) exit 1 }' "$src/utils.cc" > "$inc/popcount_table.inc"
+}
+popcount_xtensa() {
+  local name=popcount-xtensa/ILP32 inc="$ACXX_WORK/popcount-xtensa"
+  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  popcount_table_inc "$REPO_ROOT/src" "$inc" || { echo "FAIL  $name: the table is not found once in src/utils.cc"; return 1; }
+  cpp_equivalence popcount-xtensa ILP32 32 popcount_xtensa "-I$inc" --unwind 9 --boolector
+}
+spawn popcount_xtensa
+popcount_xtensa_mutant() {
+  local inc="$ACXX_WORK/popcount-xtensa-row"
+  [[ -n "$filter" && "popcount-xtensa-row/ILP32" != *"$filter"* ]] && return 0
+  rm -rf "$inc"
+  MUTANT_PREPARE="popcount_table_inc {SRC} $inc" cpp_violation popcount-xtensa-row ILP32 32 popcount_xtensa utils.cc \
+    "count the set bits of each type the VM instantiates it with" "#define L1 1, 2, 2, 3, 2, 3, 3, 4," "#define L1 1, 1, 2, 3, 2, 3, 3, 4," "-I$inc" --unwind 9 --boolector
+}
+spawn popcount_xtensa_mutant
 device_page_backend() {
   local platform="$1" name="gc-pages-$1" inc="$ACXX_WORK/gc-pages-$1"
   [[ -n "$filter" && "$name/ILP32" != *"$filter"* ]] && return 0
