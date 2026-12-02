@@ -238,6 +238,33 @@ class TwoSpaceHeap {
   bool rust_gc_reserve(uword words);
   uword rust_gc_table_words(uword pages);
 #endif
+#ifdef TOIT_SANDBOX_GC_TAIL
+  // The tail-nursery prototype (src/sandbox_gc_tail.cc, TOIT_SANDBOX_GC=
+  // rust-inplace-gen): the objects below the boundary (the allocation top
+  // after the last collection: a page of the list and an address in it) are
+  // old, the ones allocated since are young. A minor collection compacts the
+  // young ones in place with every old object as a root; a full collection
+  // is the proved collector's.
+  friend class SandboxTailCollector;
+  bool gen_ = false;
+  Chunk* gen_boundary_chunk_ = null;  // Null: no collection yet (all young).
+  uword gen_boundary_ = 0;
+  uword gen_nursery_pages_ = 2;
+  // TOIT_SANDBOX_GC_NURSERY_PCT: the nursery is at least this percentage of
+  // the old space (0: a fixed nursery).
+  uword gen_nursery_pct_ = 0;
+  // The last refusal was the heap's limit (or a page could not be had): the
+  // next collection is a full one.
+  bool gen_full_wanted_ = false;
+  // The bytes used below the boundary (all of the heap's used bytes right
+  // after a collection; allocation only adds young objects).
+  uword gen_old_used_ = 0;
+  GcType gen_minor_collect();
+  void gen_after_full(uword used_before, uword old_before, uword live_after);
+  // The page list after a minor collection: [pages] in this order, the
+  // allocation top in the last one, [closed] bytes used before it.
+  void gen_install(Chunk** pages, word count, uword top, uword closed);
+#endif
 #endif  // TOIT_SANDBOX_COPYING_HEAP
 #ifdef TOIT_SANDBOX_GC_PROTOTYPES
   // Allocated at the first collection when TOIT_GC_STATS is set (hosts only).

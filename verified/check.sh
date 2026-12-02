@@ -763,7 +763,10 @@ sec_sandbox_ctests() {
 # runtime and of the kept objects must be an object start; freed space is
 # poisoned). --build names a build configured with TOIT_SANDBOX_RUST_GC
 # (for example build/host-rgc, or a 32-bit build with TOIT_HOST_SMALL_PAGES).
-# Environment: RUST_GC_ALL_VERIFY=0 (no verify mode), RUST_GC_ALL_STRESS=N
+# Environment: RUST_GC_ALL_MODE (default rust-inplace-all; rust-inplace-gen-all
+# runs the unproved tail-nursery prototype, src/sandbox_gc_tail.cc, which needs
+# a build with TOIT_SANDBOX_GC_PROTOTYPES too), RUST_GC_ALL_VERIFY=0 (no verify
+# mode), RUST_GC_ALL_STRESS=N
 # (TOIT_SANDBOX_GC_STRESS=N: a collection after every N bytes allocated),
 # RUST_GC_ALL_TIMEOUT (seconds per test, default 600), RUST_GC_ALL_JOBS
 # (default nproc), RUST_GC_ALL_EXCLUDE (a ctest -E regex replacing the
@@ -774,7 +777,8 @@ sec_sandbox_ctests() {
 # SO_REUSEPORT; fails with either collector).
 RUST_GC_ALL_EXCLUDE_DEFAULT='^tests/udp-reuse-port-test\.toit$'
 sec_rust_gc_all() {
-  section "Host ctests, the proved collector for every process (TOIT_SANDBOX_GC=rust-inplace-all)"
+  local mode=${RUST_GC_ALL_MODE:-rust-inplace-all}
+  section "Host ctests, the proved collector for every process (TOIT_SANDBOX_GC=$mode)"
   if ! [ -f "$BUILD_DIR/CTestTestfile.cmake" ] || ! [ -x "$BUILD_DIR/sdk/bin/toit" ]; then
     skip "no configured build with an SDK in $BUILD_DIR"
     return
@@ -785,11 +789,11 @@ sec_rust_gc_all() {
   fi
   local verify=1
   [ "${RUST_GC_ALL_VERIFY:-1}" = 0 ] && verify=""
-  if ! env TOIT_SANDBOX_GC=rust-inplace-all ${verify:+TOIT_SANDBOX_GC_VERIFY=1} \
+  if ! env TOIT_SANDBOX_GC="$mode" ${verify:+TOIT_SANDBOX_GC_VERIFY=1} \
          ${RUST_GC_ALL_STRESS:+TOIT_SANDBOX_GC_STRESS=$RUST_GC_ALL_STRESS} \
          ctest --test-dir "$BUILD_DIR" -LE flaky -E "${RUST_GC_ALL_EXCLUDE:-$RUST_GC_ALL_EXCLUDE_DEFAULT}" -j "${RUST_GC_ALL_JOBS:-$(nproc)}" \
          --timeout "${RUST_GC_ALL_TIMEOUT:-600}" --output-on-failure; then
-    fail "host ctests with TOIT_SANDBOX_GC=rust-inplace-all"
+    fail "host ctests with TOIT_SANDBOX_GC=$mode"
   fi
 }
 
