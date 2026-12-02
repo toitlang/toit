@@ -192,6 +192,8 @@ struct GcStats {
   uint64 gen_max_full_us = 0;
   uint64 gen_minor_instr = 0;
   uint64 gen_full_instr = 0;
+  uint64 gen_max_minor_instr = 0;
+  uint64 gen_max_full_instr = 0;
   uint64 gen_young_bytes = 0;      // Minors: bytes allocated since the last collection.
   uint64 gen_survived_bytes = 0;   // Minors: young bytes marked (all promoted).
   uword gen_max_survived = 0;

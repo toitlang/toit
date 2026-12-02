@@ -250,6 +250,9 @@ class TwoSpaceHeap {
   Chunk* gen_boundary_chunk_ = null;  // Null: no collection yet (all young).
   uword gen_boundary_ = 0;
   uword gen_nursery_pages_ = 2;
+  // TOIT_SANDBOX_GC_NURSERY_PCT: the nursery is at least this percentage of
+  // the old space (0: a fixed nursery).
+  uword gen_nursery_pct_ = 0;
   // The last refusal was the heap's limit (or a page could not be had): the
   // next collection is a full one.
   bool gen_full_wanted_ = false;

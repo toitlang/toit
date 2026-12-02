@@ -383,10 +383,9 @@ void SandboxTailCollector::mark_old() {
       old_young_objects_++;
       old_young_bytes_ += size;
     }
-    // Keep the mark stack short (rescans only for deep young structures).
-    scanning_old_ = false;
-    empty_stack();
-    scanning_old_ = true;
+    // The young objects found are traced after the walk (drain; a full mark
+    // stack only marks, and the young pages are rescanned), so that the
+    // walk's time is the old objects' alone.
     return size;
   });
   scanning_old_ = false;
@@ -793,7 +792,7 @@ void TwoSpaceHeap::gen_after_full(uword used_before, uword old_before, uword liv
 
 void GcStats::print_gen() {
   printf("GCGEN pid=%d nursery=%zu minors=%zu fulls=%zu minor_us=%llu max_minor_us=%llu full_us=%llu max_full_us=%llu"
-         " minor_instr=%llu full_instr=%llu young=%llu survived=%llu max_survived=%zu old=%llu max_old=%zu"
+         " minor_instr=%llu full_instr=%llu max_minor_instr=%llu max_full_instr=%llu young=%llu survived=%llu max_survived=%zu old=%llu max_old=%zu"
          " old_objects=%llu old_young_objects=%llu old_young_bytes=%llu old_young_slots=%llu"
          " dirty_objects=%llu dirty_bytes=%llu dirty_cards=%llu old_cards=%llu"
          " minor_ns=%llu max_minor_ns=%llu old_scan_ns=%llu max_old_scan_ns=%llu old_scan_ns_at_max=%llu"
@@ -803,6 +802,7 @@ void GcStats::print_gen() {
          static_cast<unsigned long long>(gen_minor_us), static_cast<unsigned long long>(gen_max_minor_us),
          static_cast<unsigned long long>(gen_full_us), static_cast<unsigned long long>(gen_max_full_us),
          static_cast<unsigned long long>(gen_minor_instr), static_cast<unsigned long long>(gen_full_instr),
+         static_cast<unsigned long long>(gen_max_minor_instr), static_cast<unsigned long long>(gen_max_full_instr),
          static_cast<unsigned long long>(gen_young_bytes), static_cast<unsigned long long>(gen_survived_bytes),
          static_cast<size_t>(gen_max_survived), static_cast<unsigned long long>(gen_old_bytes),
          static_cast<size_t>(gen_max_old_bytes), static_cast<unsigned long long>(gen_old_objects),

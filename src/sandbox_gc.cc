@@ -1709,6 +1709,8 @@ void TwoSpaceHeap::enable_copying_gc() {
   gen_ = gen_mode == SANDBOX_GC_RUST_INPLACE_GEN || gen_mode == SANDBOX_GC_RUST_INPLACE_GEN_ALL;
   const char* nursery = getenv("TOIT_SANDBOX_GC_NURSERY");
   if (nursery != null && atol(nursery) > 0) gen_nursery_pages_ = static_cast<uword>(atol(nursery));
+  const char* nursery_pct = getenv("TOIT_SANDBOX_GC_NURSERY_PCT");
+  if (nursery_pct != null && atol(nursery_pct) > 0) gen_nursery_pct_ = static_cast<uword>(atol(nursery_pct));
 #endif
 #ifndef TOIT_FREERTOS
 #ifdef TOIT_SANDBOX_GC_PROTOTYPES
@@ -1776,7 +1778,8 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
   if (gen_) {
     if (room < TOIT_PAGE_SIZE) {
       gen_full_wanted_ = true;  // The limit: the old space has grown by its factor.
-    } else if (copying_pages_since_gc_ >= gen_nursery_pages_ && !process_heap_->retrying_primitive()) {
+    } else if (copying_pages_since_gc_ >= Utils::max(gen_nursery_pages_, gen_old_used_ / 100 * gen_nursery_pct_ / TOIT_PAGE_SIZE) &&
+               !process_heap_->retrying_primitive()) {
       return 0;  // The nursery is full: a minor collection.
     }
   }
@@ -2242,10 +2245,12 @@ done:
       stats_->gen_minor_us += us;
       if (us > stats_->gen_max_minor_us) stats_->gen_max_minor_us = us;
       stats_->gen_minor_instr += spent;
+      if (spent > stats_->gen_max_minor_instr) stats_->gen_max_minor_instr = spent;
     } else if (gen_) {
       stats_->gen_full_us += us;
       if (us > stats_->gen_max_full_us) stats_->gen_max_full_us = us;
       stats_->gen_full_instr += spent;
+      if (spent > stats_->gen_max_full_instr) stats_->gen_max_full_instr = spent;
     }
 #endif
   }
