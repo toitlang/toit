@@ -548,6 +548,17 @@ menu "Toit"
             TOIT_SANDBOX_RUST_GC_CROSS_MS, 0: none (src/sandbox_gc.cc,
             rust_gc_all_cross_interval_ms).
 
+    config TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK
+        bool "No VM-wide spare chunk for scavenges"
+        default n
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            With the proved collector for every process no heap is
+            scavenged, so the VM-wide spare page that the generational
+            collector's scavenges swap with new space is not allocated at
+            start-up (4 KB of free memory); a scavenge would allocate one
+            (src/third_party/dartino/object_memory.cc).
+
     config TOIT_SANDBOX_RUST_GC_PIN
         bool "Pin the proved collector's hot code in flash"
         default n

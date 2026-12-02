@@ -332,6 +332,12 @@ INSERT BEFORE .flash.text;
 endif()
 
 target_link_libraries(${COMPONENT_LIB} INTERFACE toit_vm)
+# With the proved collector for every process no heap scavenges: no VM-wide
+# spare chunk at start-up (Kconfig TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK;
+# src/third_party/dartino/object_memory.cc).
+if (CONFIG_TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK)
+    target_compile_definitions(toit_vm PRIVATE TOIT_NO_VM_SPARE_CHUNK)
+endif()
 target_link_options(${COMPONENT_LIB} INTERFACE "SHELL: -Wl,--whole-archive $<TARGET_FILE:toit_vm> -Wl,--no-whole-archive")
 
 idf_component_set_property(${COMPONENT_NAME} TOIT_SDK_DIR ${TOIT_SDK_DIR})
