@@ -62,6 +62,50 @@ static void heartbeat_note_gc(GcType type, uint32 us) {
   while (us > old && !heartbeat_gc_max_us.compare_exchange_weak(old, us, std::memory_order_relaxed)) {}
 }
 
+// Diagnostic (with the heartbeat): every collection of every heap, by the
+// class of its process (the policy's kind: the system process, trusted
+// containers, sandboxed containers), for either collector (ObjectHeap::gc):
+// collections, their time (sum, longest, longest in the heartbeat window,
+// those over 5 ms and over 10 ms), the bytes in use and the heap's size
+// after the last one, and the largest size after one.
+enum {
+  HB_CLASS_N, HB_CLASS_SUM_US, HB_CLASS_MAX_US, HB_CLASS_WINDOW_MAX_US, HB_CLASS_OVER_5MS,
+  HB_CLASS_OVER_10MS, HB_CLASS_USED_AFTER, HB_CLASS_SIZE_AFTER, HB_CLASS_MAX_SIZE_AFTER, HB_CLASS_FIELDS
+};
+static std::atomic<uint32> heartbeat_class[3][HB_CLASS_FIELDS];
+
+static void heartbeat_class_max(std::atomic<uint32>* cell, uint32 value) {
+  uint32 old = cell->load(std::memory_order_relaxed);
+  while (value > old && !cell->compare_exchange_weak(old, value, std::memory_order_relaxed)) {}
+}
+
+static void heartbeat_note_class(int kind, uint32 us, uword used_after, uword size_after) {
+  if (kind < 0 || kind > 2) return;
+  std::atomic<uint32>* c = heartbeat_class[kind];
+  c[HB_CLASS_N].fetch_add(1, std::memory_order_relaxed);
+  c[HB_CLASS_SUM_US].fetch_add(us, std::memory_order_relaxed);
+  heartbeat_class_max(&c[HB_CLASS_MAX_US], us);
+  heartbeat_class_max(&c[HB_CLASS_WINDOW_MAX_US], us);
+  if (us > 5000) c[HB_CLASS_OVER_5MS].fetch_add(1, std::memory_order_relaxed);
+  if (us > 10000) c[HB_CLASS_OVER_10MS].fetch_add(1, std::memory_order_relaxed);
+  c[HB_CLASS_USED_AFTER].store(static_cast<uint32>(used_after), std::memory_order_relaxed);
+  c[HB_CLASS_SIZE_AFTER].store(static_cast<uint32>(size_after), std::memory_order_relaxed);
+  heartbeat_class_max(&c[HB_CLASS_MAX_SIZE_AFTER], static_cast<uint32>(size_after));
+}
+
+void ObjectHeap::heartbeat_print_classes() {
+  static const char* const names[3] = { "system", "trusted", "untrusted" };
+  for (int i = 0; i < 3; i++) {
+    std::atomic<uint32>* c = heartbeat_class[i];
+    auto get = [&](int field) { return static_cast<unsigned>(c[field].load(std::memory_order_relaxed)); };
+    unsigned window_max = static_cast<unsigned>(c[HB_CLASS_WINDOW_MAX_US].exchange(0, std::memory_order_relaxed));
+    printf("[gc-class] %s n=%u sum_ms=%u max_us=%u window_max_us=%u over5ms=%u over10ms=%u used=%u size=%u max_size=%u\n",
+           names[i], get(HB_CLASS_N), get(HB_CLASS_SUM_US) / 1000, get(HB_CLASS_MAX_US), window_max,
+           get(HB_CLASS_OVER_5MS), get(HB_CLASS_OVER_10MS), get(HB_CLASS_USED_AFTER), get(HB_CLASS_SIZE_AFTER),
+           get(HB_CLASS_MAX_SIZE_AFTER));
+  }
+}
+
 #ifdef CONFIG_TOIT_SANDBOX_GC_FOOTPRINT
 // Diagnostic (Kconfig TOIT_SANDBOX_GC_FOOTPRINT, with the heartbeat): the
 // footprint of the heaps of untrusted processes around their collections,
@@ -425,8 +469,12 @@ GcType ObjectHeap::gc(bool try_hard) {
 #ifdef TOIT_SANDBOX_COPYING_HEAP
   heartbeat_copying = two_space_heap_.is_copying();
 #endif
+  uint32 heartbeat_us = static_cast<uint32>(OS::get_monotonic_time() - heartbeat_start);
   if (!heartbeat_copying && owner_ != null && owner_->policy()->is_untrusted()) {
-    heartbeat_note_gc(type, static_cast<uint32>(OS::get_monotonic_time() - heartbeat_start));
+    heartbeat_note_gc(type, heartbeat_us);
+  }
+  if (owner_ != null) {
+    heartbeat_note_class(owner_->policy()->kind(), heartbeat_us, two_space_heap_.used(), two_space_heap_.size());
   }
 #ifdef CONFIG_TOIT_SANDBOX_GC_FOOTPRINT
   if (owner_ != null && owner_->policy()->is_untrusted()) {

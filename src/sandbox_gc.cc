@@ -1098,6 +1098,35 @@ static std::atomic<uint32> rust_gc_build_at_max{0};
 static std::atomic<uint32> rust_gc_call_at_max{0};
 static std::atomic<uint32> rust_gc_apply_at_max{0};
 
+// The class of a heap's process (the diagnostics and the policy for trusted
+// heaps): the policy's kind, 0 the system process, 1 trusted containers, 2
+// sandboxed containers.
+static int rust_gc_kind(Process* process) {
+  if (process == null) return PrimitivePolicy::TRUSTED;
+  int kind = process->policy()->kind();
+  return (kind >= 0 && kind <= 2) ? kind : PrimitivePolicy::TRUSTED;
+}
+
+// The tables by class (sandbox_rust_gc_print_tables): growths, failed
+// growths, page additions that went on although the tables could not grow
+// (trusted heaps: rust_gc_tables_optional), collections skipped for
+// want of tables, the largest table (words).
+static std::atomic<uint32> rust_gc_tab_growths[3];
+static std::atomic<uint32> rust_gc_tab_failures[3];
+static std::atomic<uint32> rust_gc_tab_soft[3];
+static std::atomic<uint32> rust_gc_tab_skipped[3];
+static std::atomic<uint32> rust_gc_tab_max_words[3];
+// The system process: its tables (words) and what its last collection
+// needed (words; pages, roots, nodes).
+static std::atomic<uint32> rust_gc_system_capacity{0};
+static std::atomic<uint32> rust_gc_system_need{0};
+static std::atomic<uint32> rust_gc_system_pages{0};
+static std::atomic<uint32> rust_gc_system_roots{0};
+static std::atomic<uint32> rust_gc_system_nodes{0};
+// Page additions of trusted heaps turned into collections by their growth
+// target (rust_gc_trusted_collect_first).
+static std::atomic<uint32> rust_gc_by_growth{0};
+
 // Whether [value] became the new maximum.
 static bool atomic_max(std::atomic<uint32>* cell, uint32 value) {
   uint32 old = cell->load(std::memory_order_relaxed);
@@ -1137,6 +1166,20 @@ void sandbox_rust_gc_counters(SandboxRustGcCounters* c) {
   c->apply_at_max = get(rust_gc_apply_at_max);
 }
 
+void sandbox_rust_gc_print_tables() {
+  static const char* const names[3] = { "system", "trusted", "untrusted" };
+  auto get = [](std::atomic<uint32>& cell) { return static_cast<unsigned>(cell.load(std::memory_order_relaxed)); };
+  for (int i = 0; i < 3; i++) {
+    printf("[rust-gc-tables] %s growths=%u failed=%u soft=%u skipped=%u max_bytes=%u\n",
+           names[i], get(rust_gc_tab_growths[i]), get(rust_gc_tab_failures[i]), get(rust_gc_tab_soft[i]),
+           get(rust_gc_tab_skipped[i]), get(rust_gc_tab_max_words[i]) * static_cast<unsigned>(WORD_SIZE));
+  }
+  printf("[rust-gc-tables] system capacity_bytes=%u need_bytes=%u pages=%u roots=%u nodes=%u by_growth=%u\n",
+         get(rust_gc_system_capacity) * static_cast<unsigned>(WORD_SIZE),
+         get(rust_gc_system_need) * static_cast<unsigned>(WORD_SIZE),
+         get(rust_gc_system_pages), get(rust_gc_system_roots), get(rust_gc_system_nodes), get(rust_gc_by_growth));
+}
+
 // The core a collection runs on (devices), to see preemptions.
 static int rust_gc_core() {
 #ifdef TOIT_FREERTOS
@@ -1146,29 +1189,81 @@ static int rust_gc_core() {
 #endif
 }
 
-#ifndef TOIT_FREERTOS
-// Test only (TOIT_SANDBOX_GC_TABLE_FAIL=1): every growth of the tables
-// fails, and each collection first drops them (tests/sandbox/rust-gc).
-static bool rust_gc_table_fail_knob() {
-  static int fail = -1;
-  if (fail < 0) {
-    const char* value = getenv("TOIT_SANDBOX_GC_TABLE_FAIL");
-    fail = (value != null && value[0] == '1') ? 1 : 0;
-  }
-  return fail == 1;
-}
+// Forced table failures (test and diagnostic knobs). Host
+// TOIT_SANDBOX_GC_TABLE_FAIL=1: every growth of every heap's tables fails,
+// and each collection first drops them (tests/sandbox/rust-gc).
+// TOIT_SANDBOX_GC_TABLE_FAIL=trusted:N on hosts, Kconfig
+// TOIT_SANDBOX_RUST_GC_TABLE_FAIL_TRUSTED=N on devices (default 0, off): the
+// same for the heaps of trusted processes (the system process included)
+// only, and of every N + 1 growths N in a row fail
+// (rust_gc_tables_optional's path, exercised at every collection).
+// Returns -1 when every heap fails, N > 0 for trusted heaps, 0 off.
+static int rust_gc_table_fail_mode() {
+#ifdef TOIT_FREERTOS
+#ifdef CONFIG_TOIT_SANDBOX_RUST_GC_TABLE_FAIL_TRUSTED
+  return CONFIG_TOIT_SANDBOX_RUST_GC_TABLE_FAIL_TRUSTED;
+#else
+  return 0;
 #endif
+#else
+  static int mode = -2;
+  if (mode == -2) {
+    const char* value = getenv("TOIT_SANDBOX_GC_TABLE_FAIL");
+    mode = 0;
+    if (value != null && value[0] == '1') mode = -1;
+    if (value != null && strncmp(value, "trusted:", 8) == 0) mode = Utils::max<int>(atoi(value + 8), 0);
+  }
+  return mode;
+#endif
+}
+
+// Whether the collections of a heap of class [kind] drop its tables first.
+static bool rust_gc_table_drop(int kind) {
+  int mode = rust_gc_table_fail_mode();
+  return mode < 0 || (mode > 0 && kind != PrimitivePolicy::UNTRUSTED);
+}
+
+// Whether this growth of a heap of class [kind] fails (the knob).
+static bool rust_gc_table_fail_now(int kind) {
+  int mode = rust_gc_table_fail_mode();
+  if (mode < 0) return true;
+  if (mode == 0 || kind == PrimitivePolicy::UNTRUSTED) return false;
+  static std::atomic<uint32> attempts{0};
+  uint32 n = attempts.fetch_add(1, std::memory_order_relaxed);
+  return (n % static_cast<uint32>(mode + 1)) != static_cast<uint32>(mode);
+}
+
+// Whether a page may be added to the heap of [process] although its tables
+// could not grow (copying_allocate_slow). Trusted processes: an allocation
+// failure in the system process stops the device
+// (report_allocation_failure), and a trusted container has no quota that
+// would bound it, so their tables alone never fail an allocation: the page
+// is added all the same, and a collection that can't have its tables is
+// skipped (the heap unchanged; the GC-and-retry protocol's retry then takes
+// a page). Skipping a collection is always sound; it costs memory until the
+// tables can be had again (each collection tries). Their allocations then
+// fail only where a refused page fails them with the generational collector
+// too. Sandboxed processes: the page is refused (OUT_OF_MEMORY for the
+// allocation, as when the page can't be had; tests/sandbox/rust-gc/
+// table-oom-test.toit).
+static bool rust_gc_tables_optional(Process* process) {
+  return rust_gc_kind(process) != PrimitivePolicy::UNTRUSTED;
+}
 
 bool TwoSpaceHeap::rust_gc_reserve(uword words) {
   if (words <= rust_gc_capacity_) return true;
-#ifndef TOIT_FREERTOS
-  if (rust_gc_table_fail_knob()) return false;
-#endif
-  uword* tables = static_cast<uword*>(malloc(words * WORD_SIZE));
-  if (tables == null) return false;
+  int kind = rust_gc_kind(process());
+  uword* tables = rust_gc_table_fail_now(kind) ? null : static_cast<uword*>(malloc(words * WORD_SIZE));
+  if (tables == null) {
+    rust_gc_tab_failures[kind].fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
   free(rust_gc_tables_);
   rust_gc_tables_ = tables;
   rust_gc_capacity_ = words;
+  rust_gc_tab_growths[kind].fetch_add(1, std::memory_order_relaxed);
+  atomic_max(&rust_gc_tab_max_words[kind], static_cast<uint32>(words));
+  if (kind == PrimitivePolicy::SYSTEM) rust_gc_system_capacity.store(static_cast<uint32>(words), std::memory_order_relaxed);
   return true;
 }
 
@@ -1285,9 +1380,12 @@ static RustGcSpareRule rust_gc_spare_rule() {
 #endif
 }
 
+static bool rust_gc_trusted_spare();
+
 bool SandboxRustCollector::keep_spare_page(ObjectHeap* roots, uword last_used_words) {
   RustGcSpareRule rule = rust_gc_spare_rule();
   if (rule == SPARE_NEVER) return false;
+  if (!rust_gc_trusted_spare() && rust_gc_kind(heap_->process()) != PrimitivePolicy::UNTRUSTED) return false;
   word floor = Process::sandbox_heap_floor();
   if (floor > 0 && Process::system_free_bytes() < floor) return false;
   if (rule == SPARE_ALWAYS) return true;
@@ -1349,6 +1447,76 @@ static bool rust_gc_collect_first(uword pages_since_gc) {
   if (soft <= 0 || floor <= 0) return false;
   word mark = floor + Process::sandbox_growth_headroom() + soft;
   return Process::system_free_bytes() < mark;
+}
+
+// The growth target of trusted heaps (TOIT_SANDBOX_GC=rust-inplace-all,
+// Kconfig TOIT_SANDBOX_RUST_GC_ALL). Without it a trusted heap collected by
+// the proved collector grows up to its own limit before it collects
+// (ObjectHeap::update_pending_limit: twice its pages and external memory
+// after the last collection), with garbage; a generational heap's garbage
+// dies in its one-page new space, so the system process's heap stays near
+// its live size there. With a target of P percent, a trusted heap that has
+// taken max(2, P% of the pages it kept) pages since its last collection
+// (the spare page counts as one) collects before it takes another; the
+// retry after that collection grows as before. Kconfig
+// TOIT_SANDBOX_RUST_GC_TRUSTED_GROWTH_PCT, host knob
+// TOIT_SANDBOX_GC_TRUSTED_GROWTH_PCT, both default 25 (0: off, only the
+// limit). Measured on a classic ESP32 with two sandboxed workers
+// (gc-all-device): with 0 the controller's heap held about 9 KB more than
+// with the generational collector and the workers' calls per minute
+// dropped by a quarter; 100 was little better; with 25 (and no spare page
+// for trusted heaps, rust_gc_trusted_spare) heaps, free memory and calls
+// were at the generational collector's.
+static int rust_gc_trusted_growth_pct() {
+#ifdef TOIT_FREERTOS
+#ifdef CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_GROWTH_PCT
+  return CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_GROWTH_PCT;
+#else
+  return 0;
+#endif
+#else
+  static int pct = -1;
+  if (pct < 0) {
+    const char* value = getenv("TOIT_SANDBOX_GC_TRUSTED_GROWTH_PCT");
+    pct = value != null ? Utils::max<int>(atoi(value), 0) : 25;
+  }
+  return pct;
+#endif
+}
+
+// Whether a trusted heap of [size] bytes that has taken [pages_since_gc]
+// pages since its last collection collects before it takes another.
+static bool rust_gc_trusted_collect_first(uword size, uword pages_since_gc) {
+  int pct = rust_gc_trusted_growth_pct();
+  if (pct <= 0 || pages_since_gc == 0) return false;
+  uword pages = size / TOIT_PAGE_SIZE;
+  uword kept = pages > pages_since_gc ? pages - pages_since_gc : 0;
+  uword budget = Utils::max<uword>(2, kept * static_cast<uword>(pct) / 100);
+  return pages_since_gc >= budget;
+}
+
+// Whether trusted heaps keep the spare page (keep_spare_page). Their growth
+// is not bound by the sandbox heap floor, so a stack that grows right after
+// a collection can take a new page; the spare pages of the system process
+// and a trusted controller cost about 8 KB of free memory on a classic
+// ESP32 and no trusted heap failed a stack growth without them
+// (gc-all-device). Kconfig TOIT_SANDBOX_RUST_GC_TRUSTED_SPARE (default n);
+// host knob TOIT_SANDBOX_GC_TRUSTED_SPARE=1 turns it on.
+static bool rust_gc_trusted_spare() {
+#ifdef TOIT_FREERTOS
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_ALL) && !defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_SPARE)
+  return false;
+#else
+  return true;
+#endif
+#else
+  static int spare = -1;
+  if (spare < 0) {
+    const char* value = getenv("TOIT_SANDBOX_GC_TRUSTED_SPARE");
+    spare = (value != null && value[0] == '1') ? 1 : 0;
+  }
+  return spare == 1;
+#endif
 }
 
 // Collections of every process at the floor (gc-rust-floor). A heap of the
@@ -1486,15 +1654,22 @@ void SandboxRustCollector::collect() {
   // that asked for the collection fails with OUT_OF_MEMORY (the GC-and-retry
   // protocol), as when a page can't be had.
   uword words = rust_gc_words(nf_, nroots, nn, ncb);
-#ifndef TOIT_FREERTOS
-  if (rust_gc_table_fail_knob()) {
+  int kind = rust_gc_kind(heap_->process());
+  if (kind == PrimitivePolicy::SYSTEM) {
+    rust_gc_system_need.store(static_cast<uint32>(words), std::memory_order_relaxed);
+    rust_gc_system_pages.store(static_cast<uint32>(nf_), std::memory_order_relaxed);
+    rust_gc_system_roots.store(static_cast<uint32>(nroots), std::memory_order_relaxed);
+    rust_gc_system_nodes.store(static_cast<uint32>(nn), std::memory_order_relaxed);
+  }
+  if (rust_gc_table_drop(kind)) {
     free(heap_->rust_gc_tables_);
     heap_->rust_gc_tables_ = null;
     heap_->rust_gc_capacity_ = 0;
+    if (kind == PrimitivePolicy::SYSTEM) rust_gc_system_capacity.store(0, std::memory_order_relaxed);
   }
-#endif
   if (!heap_->rust_gc_reserve(words)) {
     rust_gc_table_failures.fetch_add(1, std::memory_order_relaxed);
+    rust_gc_tab_skipped[kind].fetch_add(1, std::memory_order_relaxed);
     heap_->report_malloc_failed();
     skipped_ = true;
     return;
@@ -1783,22 +1958,34 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
     // itself (Process::sandbox_heap_room): a trusted heap collected by the
     // proved collector (TOIT_SANDBOX_GC=rust-inplace-all, Kconfig
     // TOIT_SANDBOX_RUST_GC_ALL) grows up to its own limit, as a trusted
-    // heap of the generational collector does.
+    // heap of the generational collector does, or to its growth target
+    // (rust_gc_trusted_collect_first, below).
     rust_gc_by_soft.fetch_add(1, std::memory_order_relaxed);
+    return 0;
+  }
+  if (rust_inplace_ && !process_heap_->retrying_primitive() && !process()->policy()->is_untrusted() &&
+      rust_gc_trusted_collect_first(this->size(), copying_pages_since_gc_)) {
+    // A trusted heap at its growth target (rust_gc_trusted_collect_first):
+    // collect before growing further; the retry grows if it must.
+    rust_gc_by_growth.fetch_add(1, std::memory_order_relaxed);
     return 0;
   }
   if (rust_inplace_) {
     // The proved collector's tables for one page more (rust_gc_tables_):
     // grown here, where a page is allocated anyway, so that a collection
-    // allocates nothing. Without them the page is not added either.
+    // allocates nothing. Without them the page is not added either, except
+    // in trusted processes (rust_gc_tables_optional).
     uword pages = 1;
     for (auto chunk : semi_space_.chunk_list_) {
       USE(chunk);
       pages++;
     }
     if (!rust_gc_reserve(rust_gc_table_words(pages))) {
-      report_malloc_failed();
-      return 0;
+      if (!rust_gc_tables_optional(process())) {
+        report_malloc_failed();
+        return 0;
+      }
+      rust_gc_tab_soft[rust_gc_kind(process())].fetch_add(1, std::memory_order_relaxed);
     }
   }
 #endif

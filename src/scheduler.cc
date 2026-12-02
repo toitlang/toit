@@ -1226,6 +1226,8 @@ void Scheduler::tick(Locker& locker, int64 now) {
     printf("[floor-gc] collections=%u processes=%u\n",
            static_cast<unsigned>(floor_collections.load()),
            static_cast<unsigned>(floor_collected_processes.load()));
+    // Every heap's collections by the class of its process (src/heap.cc).
+    ObjectHeap::heartbeat_print_classes();
 #ifdef CONFIG_TOIT_SANDBOX_GC_FOOTPRINT
     // The footprint of untrusted heaps around their collections in this
     // window (src/heap.cc): per kind (minor = scavenges, full = the rest),
@@ -1262,6 +1264,8 @@ void Scheduler::tick(Locker& locker, int64 now) {
            static_cast<unsigned>(c.sum_build_us / 1000), static_cast<unsigned>(c.sum_call_us / 1000),
            static_cast<unsigned>(c.sum_apply_us / 1000), static_cast<unsigned>(c.by_soft),
            static_cast<unsigned>(c.tails_reopened), static_cast<unsigned>(c.cross_requests));
+    // The collector's tables by the class of the heap's process.
+    sandbox_rust_gc_print_tables();
 #endif
   }
 #endif

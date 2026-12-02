@@ -94,6 +94,14 @@ struct SandboxRustGcCounters {
 };
 void sandbox_rust_gc_counters(SandboxRustGcCounters* counters);
 
+// Prints the "[rust-gc-tables]" lines of the device heartbeat: the
+// collector's tables by the class of the heap's process (system, trusted,
+// untrusted): growths, failed growths, page additions that went on without
+// them (trusted heaps), collections skipped for want of them, the
+// largest table; and the system process's tables and what its last
+// collection needed.
+void sandbox_rust_gc_print_tables();
+
 // Whether a collection asked for at the floor (TwoSpaceHeap::
 // take_rust_cross_request) collects only the idle and waiting processes
 // (Kconfig TOIT_SANDBOX_RUST_GC_CROSS_IDLE) rather than every process.
