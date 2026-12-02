@@ -48,7 +48,8 @@
 # Usage: device_layout_check.sh [--out DIR] [TARGET...]
 #        device_layout_check.sh --self-test   (the comparison against planted
 #                                             differences; no compiler needed)
-#   TARGET: esp32, esp32s3 (Xtensa), esp32c6 (RISC-V); default all three.
+#   TARGET: esp32, esp32s3 (Xtensa), esp32c6 (RISC-V), ec618 (Cortex-M3:
+#   thumbv7m-none-eabi, the SDK-pinned GNU Arm GCC); default all four.
 # Exit status 0 when every target passed; 1 on a difference; 3 (with
 # "SKIP:" lines) when nothing failed but a target could not be checked
 # (no ESP-IDF, no device compiler, no Rust toolchain or target).
@@ -67,7 +68,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ ${#TARGETS[@]} -gt 0 ] || TARGETS=(esp32 esp32s3 esp32c6)
+[ ${#TARGETS[@]} -gt 0 ] || TARGETS=(esp32 esp32s3 esp32c6 ec618)
 mkdir -p "$OUT"
 export TMPDIR="${TMPDIR:-$REPO/build/tmp}"
 mkdir -p "$TMPDIR"
@@ -356,6 +357,7 @@ rust_target_of() {
     esp32) echo "toit-esp xtensa-esp32-none-elf -Zbuild-std=core,alloc" ;;
     esp32s3) echo "toit-esp xtensa-esp32s3-none-elf -Zbuild-std=core,alloc" ;;
     esp32c6) echo " riscv32imac-unknown-none-elf" ;;
+    ec618) echo " thumbv7m-none-eabi" ;;
     *) return 1 ;;
   esac
 }
