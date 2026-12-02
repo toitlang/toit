@@ -1,0 +1,470 @@
+#!/usr/bin/env bash
+# Copyright (C) 2026 Toit contributors.
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; version
+# 2.1 only.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# The license can be found in the file `LICENSE` in the top level
+# directory of this repository.
+
+# The model-checker jobs and the renderings under the device configuration
+# (README, "The device configuration": "The model-checker jobs"). A job is
+# established for the configuration its command line compiles (run.sh
+# --list); the classic ESP32 has 32-bit words, 4 KB pages and its own
+# branches (TOIT_FREERTOS, TOIT_ESP32, Kconfig values). For every
+# model-checker job of 32-bit words (kind `job`, ABI ILP32) this finds:
+#   pages     whether the code reachable from the harness's main (symbol
+#             references in Clang's LLVM IR, -O0, the job's -I/-D) compiles
+#             to other instructions or data with 4 KB pages
+#             (-DTOIT_HOST_SMALL_PAGES) than with the job's own;
+#   branches  whether a function reachable from main (its source range from
+#             the IR's debug information) preprocesses to other tokens with
+#             the firmware's compile command of the device TARGET (device
+#             GCC, verified/tools/device_config.sh) than in the job's own
+#             configuration with 4 KB pages (needs ESP-IDF; else skipped
+#             with a SKIP line);
+# and requires each such family to have a run in the device configuration:
+#   pages     a job FAMILY/ILP32-4k (-DTOIT_HOST_SMALL_PAGES) or
+#             FAMILY/ILP32-esp32 (the ESP32 configuration, run.sh
+#             ESP32_CONFIG),
+#   branches  a job FAMILY/ILP32-esp32,
+# or an entry of device-coverage.txt that says why none is needed (another
+# job covers it, the code is not compiled for the devices, the property
+# does not depend on it). An unlisted sensitive family fails, and so does a
+# listed entry that is no longer needed (the family is not sensitive, or has
+# its variant now). The variants' command lines must have their
+# configuration's flags.
+# The renderings: every VeriFast rendering whose text uses a name whose
+# definition (macro, fixpoint, predicate, lemma, function contract) depends,
+# transitively, on the page size must be verified with the devices' page
+# size too (run.sh's `device_entries pages` group), or be listed in
+# device-coverage.txt (`vf-pages`).
+#
+# Usage: device-mc-check.sh [--target T] [--table FILE] [--work DIR]
+#                           [--list FILE] [--jobs N] [--self-test]
+#   --list FILE  a run.sh --list output to use instead of listing anew.
+# Writes WORK/report.tsv: FAMILY, pages, branches, coverage, detail.
+# Exit status: 0 when every sensitive family is covered or listed; 1 otherwise.
+
+set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
+TARGET=esp32
+TABLE="$ANNOTATED_DIR/device-coverage.txt"
+WORK="$ACXX_WORK/device-mc"
+LISTING=""
+NJOBS="${DEVICE_MC_JOBS:-8}"
+SELF_TEST=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --target) shift; TARGET="$1" ;;
+    --table) shift; TABLE="$1" ;;
+    --work) shift; WORK="$1" ;;
+    --list) shift; LISTING="$1" ;;
+    --jobs) shift; NJOBS="$1" ;;
+    --self-test) SELF_TEST=1 ;;
+    *) echo "Unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+CLANG="${CLANG:-clang}"
+mkdir -p "$WORK"
+start=$(date +%s)
+
+if [ -z "$LISTING" ]; then
+  LISTING="$WORK/jobs.tsv"
+  "$ANNOTATED_DIR/run.sh" --list > "$LISTING" 2> "$WORK/list.log" || { echo "FAIL  run.sh --list (see $WORK/list.log)"; exit 1; }
+fi
+
+# The device compile command (a configured firmware build), or none.
+DEVICE_WORDS=()
+if out="$("$REPO_ROOT/verified/tools/device_config.sh" "$TARGET" 2>&1)"; then
+  mapfile -t DEVICE_WORDS < <("$REPO_ROOT/verified/tools/device_config.sh" --command "$TARGET" src/process.cc)
+else
+  echo "SKIP  branches: no device configuration of $TARGET ($(head -1 <<< "$out"))"
+fi
+printf '%s\n' "${DEVICE_WORDS[@]}" > "$WORK/device.cmd"
+
+# ESBMC's intrinsics as declarations, for compiling the harnesses with Clang.
+cat > "$WORK/esbmc_intrinsics.h" <<'EOF'
+#ifdef __cplusplus
+extern "C" {
+void __ESBMC_assert(bool c, const char* msg);
+void __ESBMC_assume(bool c);
+bool __ESBMC_same_object(const void* a, const void* b);
+}
+#else
+void __ESBMC_assert(_Bool c, const char* msg);
+void __ESBMC_assume(_Bool c);
+_Bool __ESBMC_same_object(const void* a, const void* b);
+#endif
+EOF
+
+# reach.awk FILE.ll: the definitions (functions, global variables) reachable
+# from @main by symbol references, normalized (debug records, attribute
+# groups and linkage details removed), each as "@@ NAME" and its lines.
+cat > "$WORK/reach.awk" <<'EOF'
+function refs(line, from,   m, rest) {
+  rest = line
+  while (match(rest, /@("[^"]+"|[-A-Za-z$._0-9]+)/, m)) {
+    if (m[1] != from) edge[from] = edge[from] SUBSEP m[1]
+    rest = substr(rest, RSTART + RLENGTH)
+  }
+}
+function norm(line) {
+  gsub(/, !dbg ![0-9]+/, "", line); gsub(/ !dbg ![0-9]+/, "", line)
+  gsub(/, ![a-z_.]+ ![0-9]+/, "", line)
+  gsub(/ #[0-9]+/, "", line)
+  gsub(/ comdat(\([^)]*\))?/, "", line)
+  gsub(/ (dso_local|local_unnamed_addr|unnamed_addr)/, "", line)
+  sub(/[ \t]+$/, "", line)
+  return line
+}
+/^define / { match($0, /@("[^"]+"|[-A-Za-z$._0-9]+)\(/, m); cur = m[1]; body[cur] = norm($0); def[cur] = 1; infn = 1; next }
+infn {
+  if ($0 ~ /^ *#dbg_/ || $0 ~ /call void @llvm\.dbg\./) next
+  body[cur] = body[cur] "\n" norm($0); refs($0, cur)
+  if ($0 ~ /^}/) infn = 0
+  next
+}
+/^@/ { match($0, /^@("[^"]+"|[-A-Za-z$._0-9]+)/, m); g = m[1]; body[g] = norm($0); def[g] = 1; refs(substr($0, RLENGTH + 1), g); next }
+END {
+  queue[0] = "main"; seen["main"] = 1; n = 1
+  for (i = 0; i < n; i++) {
+    k = split(edge[queue[i]], e, SUBSEP)
+    for (j = 2; j <= k; j++) if (!(e[j] in seen)) { seen[e[j]] = 1; queue[n++] = e[j] }
+  }
+  for (i = 0; i < n; i++) if (queue[i] in def) print "@@ " queue[i] "\n" body[queue[i]]
+}
+EOF
+
+# srclines.awk -v root=R -v work=W FILE.i: per source line of the sources
+# (src/, the harnesses, the extractions under W) the tokens of its
+# preprocessed text joined, whitespace removed, integer literals by value.
+cat > "$WORK/srclines.awk" <<'EOF'
+function norm(t,   out, m, v) {
+  out = ""
+  while (match(t, /(^|[^A-Za-z0-9_.])(0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*/, m)) {
+    v = m[2]
+    if (v ~ /^0[xX]/) v = sprintf("%d", strtonum(v)); else { sub(/^0+/, "", v); if (v == "") v = "0" }
+    out = out substr(t, 1, RSTART - 1) m[1] v
+    t = substr(t, RSTART + RLENGTH)
+  }
+  return out t
+}
+/^# [0-9]+ "/ {
+  file = $3; gsub(/"/, "", file); line = $2 + 0
+  while (file ~ /\/[^\/.][^\/]*\/\.\.\//) sub(/\/[^\/.][^\/]*\/\.\.\//, "/", file)
+  insrc = index(file, root "/src/") == 1 || index(file, root "/verified/cxx/harness/") == 1 || (work != "" && index(file, work "/") == 1)
+  if (insrc && index(file, root "/") == 1) file = substr(file, length(root) + 2)
+  next
+}
+/^#(pragma|ident)/ { if (insrc) line++; next }
+{
+  if (insrc) {
+    t = $0
+    # Section attributes (IRAM placement) are not meaning (device-check.sh).
+    gsub(/__attribute__ *\(\( *section *\([^)]*\) *\)\)/, "", t)
+    gsub(/[ \t]+/, "", t)
+    # newlib's standard streams are macros.
+    while (match(t, /\(\(\(__getreent\(\)\)\)->_std(err|out|in)\)/, sm)) t = substr(t, 1, RSTART - 1) "std" sm[1] substr(t, RSTART + RLENGTH)
+    if (t != "") { k = file ":" line; if (!(k in text)) order[n++] = k; text[k] = text[k] t }
+  }
+  line++
+}
+END {
+  for (i = 0; i < n; i++) {
+    t = norm(text[order[i]])
+    # A literal in parentheses or not (glibc and newlib write the limits
+    # macros otherwise).
+    # newlib writes the minimum of a signed type as (-MAX-1).
+    while (match(t, /\(-[0-9]+-1\)/, mm)) { v = substr(t, RSTART + 2, RLENGTH - 5); t = substr(t, 1, RSTART - 1) "-" sprintf("%d", v + 1) substr(t, RSTART + RLENGTH) }
+    while (match(t, /\(-?[0-9]+\)/)) t = substr(t, 1, RSTART - 1) substr(t, RSTART + 1, RLENGTH - 2) substr(t, RSTART + RLENGTH)
+    print order[i] "\t" t
+  }
+}
+EOF
+
+# analyze NAME COMMAND: one job.
+analyze() {
+  local name="$1" cmdline="$2" tag="${1//\//_}" w words=() jargs=() harness="" lang=c++ std=-std=c++11 small=()
+  local d="$WORK/jobs"
+  eval "words=($cmdline)"
+  for w in "${words[@]:1}"; do
+    case "$w" in
+      -DMBEDTLS_CONFIG_FILE=*) ;;
+      -I*|-D*) jargs+=("$w") ;;
+      ../harness/*) harness="$ANNOTATED_DIR/$w" ;;
+    esac
+  done
+  [ -n "$harness" ] || { echo "nonharness" > "$d/$tag.status"; return 0; }
+  [[ "$harness" == *.c ]] && { lang=c; std=-std=c11; }
+  local mbed="-DMBEDTLS_CONFIG_FILE=\"$REPO_ROOT/mbedtls/include/toit_config.h\""
+  local common=(-include "$WORK/esbmc_intrinsics.h" -x "$lang" "$std" -w --target=i686-linux-gnu "${jargs[@]}" "$mbed")
+  local ir=(-O0 -g -S -emit-llvm -fno-exceptions -fno-rtti -Xclang -disable-llvm-passes)
+  if printf '%s\n' "${jargs[@]}" | grep -qxE -- '-D(TOIT_FREERTOS|__FREERTOS__|TOIT_HOST_SMALL_PAGES)'; then
+    # Already a device configuration's page size.
+    small=()
+  else
+    small=(-DTOIT_HOST_SMALL_PAGES)
+  fi
+  (cd "$ANNOTATED_DIR" && "$CLANG" "${common[@]}" "${ir[@]}" "$harness" -o "$d/$tag.ll") 2> "$d/$tag.err" ||
+    { echo "compile-error" > "$d/$tag.status"; return 0; }
+  awk -f "$WORK/reach.awk" "$d/$tag.ll" > "$d/$tag.reach"
+  local ref="$d/$tag.ll"
+  : > "$d/$tag.pages"
+  if [ ${#small[@]} -gt 0 ]; then
+    (cd "$ANNOTATED_DIR" && "$CLANG" "${common[@]}" "${small[@]}" "${ir[@]}" "$harness" -o "$d/$tag.4k.ll") 2>> "$d/$tag.err" ||
+      { echo "compile-error-4k" > "$d/$tag.status"; return 0; }
+    awk -f "$WORK/reach.awk" "$d/$tag.4k.ll" > "$d/$tag.4k.reach"
+    awk 'FNR == 1 { f++ } /^@@ / { cur = $2; names[cur] = names[cur] f; next } { b[f, cur] = b[f, cur] "\n" $0 }
+         END { for (n in names) if (names[n] != "12" || b[1, n] != b[2, n]) print n }' "$d/$tag.reach" "$d/$tag.4k.reach" | sort > "$d/$tag.pages"
+    ref="$d/$tag.4k.ll"
+  fi
+  : > "$d/$tag.branches"
+  # A job compiled with TOIT_FREERTOS is a device configuration's own job (it
+  # names its configuration: the chip, the options); only the hosts' jobs are
+  # compared with the firmware's.
+  local device_job=0
+  printf '%s\n' "${jargs[@]}" | grep -qxE -- '-D(TOIT_FREERTOS|__FREERTOS__)' && device_job=1
+  if [ -s "$WORK/device.cmd" ] && [ "$lang" = c++ ] && [ $device_job = 0 ]; then
+    # The reachable functions' source ranges (the 4 KB build's debug
+    # information; a range ends at the brace that closes the definition).
+    awk -f "$WORK/reach.awk" "$ref" | sed -n 's/^@@ //p' | sort -u > "$d/$tag.names"
+    awk -v reach="$d/$tag.names" '
+      BEGIN { while ((getline r < reach) > 0) R[r] = 1 }
+      /^define / && match($0, /@("[^"]+"|[-A-Za-z$._0-9]+)\(.* !dbg !([0-9]+) /, m) { sp[m[2]] = m[1] }
+      /^![0-9]+ = !DIFile\(/ { match($0, /^!([0-9]+)/, k); match($0, /filename: "([^"]*)"/, f); match($0, /directory: "([^"]*)"/, dd)
+        p = f[1]; if (p !~ /^\//) p = dd[1] "/" p; file[k[1]] = p }
+      /^![0-9]+ = distinct !DISubprogram\(/ { match($0, /^!([0-9]+)/, k); match($0, /file: !([0-9]+)/, f); match($0, /line: ([0-9]+)/, l)
+        sfile[k[1]] = f[1]; sline[k[1]] = l[1] }
+      END { for (q in sp) if (sp[q] in R && file[sfile[q]] !~ /\/verified\/cxx\/(annotated\/\.\.\/)?harness\//) print file[sfile[q]] "\t" sline[q] "\t" sp[q] }' "$ref" |
+    awk -v root="$REPO_ROOT/" '
+      function load(p,   l, i) { if (p in loaded) return; loaded[p] = 1; i = 0; while ((getline l < p) > 0) src[p, ++i] = l; close(p); nlines[p] = i }
+      { p = $1; s = $2 + 0
+        while (p ~ /\/[^\/.][^\/]*\/\.\.\//) sub(/\/[^\/.][^\/]*\/\.\.\//, "/", p)
+        load(p); depth = 0; opened = 0; e = s
+        for (i = s; i <= nlines[p]; i++) {
+          t = src[p, i]; gsub(/"([^"\\]|\\.)*"/, "", t); gsub(/'"'"'([^'"'"'\\]|\\.)*'"'"'/, "", t); sub(/\/\/.*/, "", t)
+          o = gsub(/\{/, "{", t); c = gsub(/\}/, "}", t)
+          depth += o - c; if (o > 0) opened = 1
+          if ((opened && depth <= 0) || i - s > 3000) { e = i; break }
+        }
+        rel = p; if (index(rel, root) == 1) rel = substr(rel, length(root) + 1)
+        print rel "\t" s "\t" e "\t" $3 }' | sort > "$d/$tag.funcs"
+    # Preprocessed: the job's configuration with 4 KB pages, and the device.
+    (cd "$ANNOTATED_DIR" && "$CLANG" "${common[@]}" "${small[@]}" -E "$harness" -o "$d/$tag.host.i") 2>> "$d/$tag.err" ||
+      { echo "preprocess-error" > "$d/$tag.status"; return 0; }
+    local dw=() dargs=() skip=0
+    mapfile -t dw < "$WORK/device.cmd"
+    for w in "${dw[@]:1}"; do
+      if [ $skip = 1 ]; then skip=0; continue; fi
+      case "$w" in -o|-c) skip=1; continue ;; */src/process.cc|-fdiagnostics-color=*) continue ;; esac
+      dargs+=("$w")
+    done
+    local djargs=()
+    for w in "${jargs[@]}"; do [ "$w" = -DTOIT_HOST_SMALL_PAGES ] || djargs+=("$w"); done
+    if (cd "$ANNOTATED_DIR" && "${dw[0]}" -include "$WORK/esbmc_intrinsics.h" "${djargs[@]}" "${dargs[@]}" -w -E "$harness" -o "$d/$tag.device.i") 2>> "$d/$tag.err"; then
+      awk -M -v root="$REPO_ROOT" -v work="$ACXX_WORK" -f "$WORK/srclines.awk" "$d/$tag.host.i" > "$d/$tag.host.txt"
+      awk -M -v root="$REPO_ROOT" -v work="$ACXX_WORK" -f "$WORK/srclines.awk" "$d/$tag.device.i" > "$d/$tag.device.txt"
+      awk -F'\t' '
+        FILENAME == ARGV[1] { file[FNR] = $1; s[FNR] = $2; e[FNR] = $3; nm[FNR] = $4; n = FNR; next }
+        { split($1, a, ":"); k = a[1] SUBSEP (a[2] + 0); if (FILENAME == ARGV[2]) H[k] = $2; else D[k] = $2 }
+        END { for (i = 1; i <= n; i++) { th = ""; td = ""
+                for (l = s[i]; l <= e[i]; l++) { k = file[i] SUBSEP l; th = th H[k]; td = td D[k] }
+                if (th != td) print nm[i] "\t" file[i] ":" s[i] } }' "$d/$tag.funcs" "$d/$tag.host.txt" "$d/$tag.device.txt" |
+        while IFS=$'\t' read -r fn loc; do printf '%s\t%s\n' "$(c++filt <<< "${fn//\"/}" | sed 's/(anonymous namespace)/anon/g; s/(.*//; s/ /_/g')" "$loc"; done | sort -u > "$d/$tag.branches"
+    else
+      # The harness does not compile for the device: it uses the hosts'
+      # code (the first error names what).
+      echo "DEVICE-DOES-NOT-COMPILE	$(grep -m1 'error' "$d/$tag.err" | sed "s|$REPO_ROOT/||g" | cut -c1-200)" > "$d/$tag.branches"
+    fi
+    rm -f "$d/$tag.host.i" "$d/$tag.device.i"
+  fi
+  rm -f "$d/$tag.ll" "$d/$tag.4k.ll"
+  echo "ok" > "$d/$tag.status"
+}
+
+# check LISTING TABLE OUT: the verdicts (the analyses are in $WORK/jobs).
+check() {
+  local listing="$1" table="$2" out="$3"
+  local esp32="no"
+  [ -s "$WORK/device.cmd" ] && esp32=yes
+  awk -F'\t' -v jobs="$WORK/jobs" -v table="$table" -v branches_checked="$esp32" -v out="$out" '
+    function demangle_free(s) { return s }
+    BEGIN {
+      while ((getline l < table) > 0) {
+        if (l ~ /^[ \t]*(#|$)/) continue
+        n = split(l, w, /[ \t]+/)
+        fam = w[1]; dim = w[2]; verb = w[3]
+        key = fam SUBSEP dim
+        if (dim == "branches") { key = key SUBSEP w[3]; verb = w[4] }
+        entry[key] = verb; entry_line[key] = l; used[key] = 0
+        if (verb == "covered-by") cover[key] = (dim == "branches") ? w[5] : w[4]
+        else if (verb != "reviewed") { print "FAIL  device-coverage.txt: neither covered-by nor reviewed: " l; failures++ }
+      }
+    }
+    { name = $1; split(name, a, "/"); fam = a[1]; abi = a[2]
+      kind = $3; cmd = $4
+      listed[name] = cmd
+      if (kind != "job") next
+      if (abi == "ILP32-4k") { has4k[fam] = 1; if (cmd !~ /--32 / || cmd !~ /-DTOIT_HOST_SMALL_PAGES/) { print "FAIL  " name ": an ILP32-4k variant without --32 -DTOIT_HOST_SMALL_PAGES"; failures++ } }
+      if (abi == "ILP32-esp32") { hasesp[fam] = 1; if (cmd !~ /--32 / || cmd !~ /-DESP_PLATFORM / || cmd !~ /-D__FREERTOS__ / || cmd !~ /-DCXXV_ESP32_CONFIG /) { print "FAIL  " name ": an ILP32-esp32 variant without the ESP32 configuration"; failures++ } }
+      if (abi == "ILP32") base[fam] = name
+    }
+    END {
+      for (fam in base) {
+        tag = base[fam]; gsub(/\//, "_", tag)
+        st = ""; getline st < (jobs "/" tag ".status"); close(jobs "/" tag ".status")
+        if (st != "ok") { detail[fam] = st; if (st != "nonharness") { notanalyzed[fam] = st } }
+        np = 0; while ((getline l < (jobs "/" tag ".pages")) > 0) np++; close(jobs "/" tag ".pages")
+        pages = np > 0
+        pcov = !pages ? "-" : (fam in has4k) ? "ILP32-4k" : (fam in hasesp) ? "ILP32-esp32" : ""
+        if (pages && pcov == "") {
+          k = fam SUBSEP "pages"
+          if (k in entry) { used[k] = 1; pcov = entry[k] (entry[k] == "covered-by" ? " " cover[k] : "") }
+          else { print "FAIL  " base[fam] ": its code depends on the page size (" np " definitions), no ILP32-4k or ILP32-esp32 run and no device-coverage.txt entry"; failures++; pcov = "GAP" }
+        }
+        bdetail = ""; bcov = "-"; gap = 0; nb = 0
+        if (branches_checked == "yes") {
+          while ((getline l < (jobs "/" tag ".branches")) > 0) {
+            nb++; split(l, b, "\t"); f = b[1]
+            k = fam SUBSEP "branches" SUBSEP f
+            if (fam in hasesp) continue
+            if (k in entry) { used[k] = 1; continue }
+            {
+              k2 = fam SUBSEP "branches" SUBSEP "*"
+              if (k2 in entry) { used[k2] = 1; continue }
+            }
+            print "FAIL  " base[fam] ": " f " (" b[2] ") preprocesses otherwise on the device, no ILP32-esp32 run and no device-coverage.txt entry"; failures++; gap = 1
+          }
+          close(jobs "/" tag ".branches")
+          bcov = nb == 0 ? "-" : (fam in hasesp) ? "ILP32-esp32" : gap ? "GAP" : "listed"
+        } else bcov = "not checked"
+        printf "%s\t%s\t%s\t%s\t%s\n", fam, (pages ? "pages(" np ")" : "-"), (nb > 0 ? "branches(" nb ")" : "-"), pcov, bcov > out
+      }
+      for (f in notanalyzed) {
+        k = f SUBSEP "analysis"
+        if (k in entry) { used[k] = 1; continue }
+        print "FAIL  " base[f] ": not analyzed (" notanalyzed[f] ", see " jobs "), and no device-coverage.txt entry (analysis)"; failures++
+      }
+      for (k in entry) {
+        split(k, p, SUBSEP)
+        if (p[2] == "branches" && branches_checked != "yes") continue
+        if (p[2] == "vf-pages") continue
+        if (!used[k]) { print "FAIL  device-coverage.txt: stale or redundant entry (not sensitive, or covered by its own variant): " entry_line[k]; failures++ }
+        if (entry[k] == "covered-by" && !(cover[k] in listed)) { print "FAIL  device-coverage.txt: covered by a job that does not exist: " entry_line[k]; failures++ }
+      }
+      exit failures > 0
+    }' "$listing"
+}
+
+# vf_pages: the renderings that use a page-derived name, against run.sh's
+# `device_entries pages` group and the table's vf-pages entries.
+vf_pages() {
+  local table="$1" runsh="${2:-$ANNOTATED_DIR/run.sh}" files f status=0
+  files=$(cd "$ANNOTATED_DIR" && ls */*.gen.c */*.gen.h model/*.h */*.gh */*.c 2>/dev/null | grep -v '^tests/' | sort -u)
+  (cd "$ANNOTATED_DIR" && awk '
+    function flush() { if (name != "") print name "\t" body; name = ""; body = "" }
+    /^#define [A-Za-z_][A-Za-z_0-9]*/ { flush(); match($0, /^#define ([A-Za-z_][A-Za-z_0-9]*)/, m); name = m[1]; body = substr($0, RLENGTH + 1); flush(); next }
+    /(fixpoint|predicate|lemma|predicate_ctor|inductive)[^(]* [A-Za-z_][A-Za-z_0-9]*\(/ {
+      flush(); match($0, /(fixpoint|predicate|lemma|predicate_ctor|inductive)[^(]* ([A-Za-z_][A-Za-z_0-9]*)\(/, m); name = m[2]; body = $0; next }
+    /^[A-Za-z_].*[ *]([A-Za-z_][A-Za-z_0-9]*)\(.*\);[ \t]*$/ { flush(); match($0, /[ *]([A-Za-z_][A-Za-z_0-9]*)\(/, m); name = m[1]; body = ""; next }
+    /^\/\/@/ && name != "" { body = body " " $0; next }
+    /^[ \t]*$/ { flush(); next }
+    name != "" { body = body " " $0; next }
+    END { flush() }' $files) > "$WORK/vf-defs.tsv"
+  awk -F'\t' '{ n[NR] = $1; b[NR] = $2; N = NR }
+    END { S["TOIT_PAGE_SIZE"] = 1; S["TOIT_PAGE_SIZE_LOG2"] = 1; S["TOIT_PAGE_SIZE_LOG2_NAT"] = 1
+          changed = 1
+          while (changed) { changed = 0
+            for (i = 1; i <= N; i++) { if (n[i] in S) continue
+              k = split(b[i], w, /[^A-Za-z_0-9]+/)
+              for (j = 1; j <= k; j++) if (w[j] in S) { S[n[i]] = 1; changed = 1; break } } }
+          for (s in S) print s }' "$WORK/vf-defs.tsv" | sort > "$WORK/vf-page-names.txt"
+  # The renderings device_entries verifies with the devices' page size.
+  awk '/^defer device_entries pages/ { on = 1 } on { for (i = 1; i <= NF; i++) if ($i ~ /\.(gen\.)?c$/) print $i } on && !/\\$/ { on = 0 }' \
+    "$runsh" | sort -u > "$WORK/vf-device-pages.txt"
+  : > "$WORK/vf-report.txt"
+  for f in $(cd "$ANNOTATED_DIR" && ls */*.gen.c */*.c | grep -v '^tests/' | sort -u); do
+    local used
+    used=$(awk 'NR == FNR { S[$1] = 1; next } { k = split($0, w, /[^A-Za-z_0-9]+/); for (j = 1; j <= k; j++) if (w[j] in S) U[w[j]] = 1 }
+                END { for (u in U) printf "%s ", u }' "$WORK/vf-page-names.txt" "$ANNOTATED_DIR/$f")
+    [ -n "$used" ] || continue
+    if grep -qxF "$f" "$WORK/vf-device-pages.txt"; then
+      echo "$f	device_entries	$used" >> "$WORK/vf-report.txt"
+    elif grep -qE "^$f[[:space:]]+vf-pages[[:space:]]+reviewed[[:space:]]" "$table"; then
+      echo "$f	listed	$used" >> "$WORK/vf-report.txt"
+    else
+      echo "FAIL  $f uses page-derived names ($used) and is not verified with the devices' page size (run.sh device_entries pages) nor listed (device-coverage.txt vf-pages)"
+      status=1
+    fi
+  done
+  # Stale vf-pages entries.
+  while read -r f _; do
+    awk -F'\t' -v f="$f" '$1 == f && $2 == "listed" { found = 1 } END { exit !found }' "$WORK/vf-report.txt" ||
+      { echo "FAIL  device-coverage.txt: stale vf-pages entry: $f"; status=1; }
+  done < <(grep -E '^[^#[:space:]]+[[:space:]]+vf-pages[[:space:]]' "$table")
+  return $status
+}
+
+# The analyses, in parallel.
+rm -rf "$WORK/jobs"
+mkdir -p "$WORK/jobs"
+export -f analyze
+export WORK ANNOTATED_DIR REPO_ROOT CLANG ACXX_WORK
+awk -F'\t' '$3 == "job" && $1 ~ /\/ILP32$/ { print $1 "\t" $4 }' "$LISTING" |
+  xargs -d '\n' -P "$NJOBS" -I{} bash -c 'IFS=$'"'"'\t'"'"' read -r n c <<< "$1"; analyze "$n" "$c"' _ {}
+
+status=0
+check "$LISTING" "$TABLE" "$WORK/report.tsv" || status=1
+vf_pages "$TABLE" || status=1
+sens=$(awk -F'\t' '$2 != "-" || $3 != "-"' "$WORK/report.tsv" | wc -l)
+echo "device model-checker coverage: $(wc -l < "$WORK/report.tsv") families of 32-bit jobs, $sens configuration-sensitive; renderings with page-derived names: $(wc -l < "$WORK/vf-report.txt") ($(( $(date +%s) - start )) s, report $WORK/report.tsv)"
+[ $status = 0 ] && echo "ok    device model-checker coverage"
+[ $SELF_TEST = 1 ] || exit $status
+
+# --- Self-test: the check must fail when a family's device variant is gone,
+# and when a table entry it needs is gone or one is stale. ---------------------
+selftest_failures=0
+selftest() {
+  local label="$1" listing="$2" table="$3" expect="$4" out
+  out="$(check "$listing" "$table" "$WORK/self-test-report.tsv" 2>&1)"
+  if [ $? -ne 0 ] && grep -qE "$expect" <<< "$out"; then
+    echo "self-test ok    $label: $(grep -m1 -E "$expect" <<< "$out" | cut -c1-160)"
+  else
+    echo "self-test FAIL  $label: not reported (expected /$expect/)"
+    selftest_failures=$((selftest_failures + 1))
+  fi
+}
+grep -vP '^heap-quota-grow/ILP32-4k\t' "$LISTING" > "$WORK/self-test-no-4k.tsv"
+selftest no-4k-variant "$WORK/self-test-no-4k.tsv" "$TABLE" "heap-quota-grow/ILP32: its code depends on the page size"
+grep -vP '^mailbox-delivery/ILP32-esp32\t' "$LISTING" > "$WORK/self-test-no-esp32.tsv"
+if [ -s "$WORK/device.cmd" ]; then
+  selftest no-esp32-variant "$WORK/self-test-no-esp32.tsv" "$TABLE" "mailbox-delivery/ILP32: .* preprocesses otherwise on the device"
+fi
+grep -v '^snapshot-image-layout ' "$TABLE" > "$WORK/self-test-table.txt"
+selftest missing-entry "$LISTING" "$WORK/self-test-table.txt" "snapshot-image-layout/ILP32: its code depends on the page size"
+{ cat "$TABLE"; echo "smi-cpp pages reviewed self-test"; } > "$WORK/self-test-stale.txt"
+selftest stale-entry "$LISTING" "$WORK/self-test-stale.txt" "stale or redundant entry.*smi-cpp pages"
+# A rendering with page-derived names taken out of the device entries.
+grep -v 'ffi/ILP32-device pass' "$ANNOTATED_DIR/run.sh" > "$WORK/self-test-run.sh"
+out="$(vf_pages "$TABLE" "$WORK/self-test-run.sh" 2>&1)"
+if [ $? -ne 0 ] && grep -q 'ffi/interpreter_v2.gen.c uses page-derived names' <<< "$out"; then
+  echo "self-test ok    vf-pages: $(grep -m1 'ffi/interpreter_v2' <<< "$out" | cut -c1-120)"
+else
+  echo "self-test FAIL  vf-pages: a rendering missing from device_entries pages was not reported"
+  selftest_failures=$((selftest_failures + 1))
+fi
+vf_pages "$TABLE" > /dev/null  # the report of the real run.sh again
+if [ $selftest_failures -ne 0 ]; then
+  echo "FAIL  device model-checker coverage self-test: $selftest_failures"
+  exit 1
+fi
+exit $status

@@ -12,7 +12,11 @@
 # by (abi-probe.cc: sizes, alignments, signedness, typedef identities),
 # against the table device-differences.toml: every difference must be
 # listed with its digest, and every listed one must still be there
-# (verified/tools/device_render_check.toit).
+# (verified/tools/device_render_check.toit). Then the Kconfig values of the
+# model-checker jobs in the ESP32 configuration (../harness/esp32/sdkconfig.h)
+# against the device configurations, and device-mc-check.sh: the
+# configuration-sensitive model-checker families and renderings have a run
+# in the device configuration or an entry of device-coverage.txt.
 #
 # Usage: device-check.sh [--self-test] [--targets "esp32 esp32c6 esp32s3"]
 #                        [--table FILE] [--work DIR] [--report FILE]
@@ -224,6 +228,42 @@ for t in $TARGETS; do
 done
 check "$REPO_ROOT" "$ANNOTATED_DIR" "$TABLE" "$WORK/checkout"
 status=$?
+
+# The firmware configuration of the model-checker jobs in the ESP32
+# configuration (../harness/esp32/sdkconfig.h): each value is the classic
+# ESP32's, each name listed undefined is undefined there, and each symbolic
+# setting's range holds every device configuration's value.
+sdkconfig_check() {
+  local stub="$ANNOTATED_DIR/../harness/esp32/sdkconfig.h" t cfg name value lo hi actual failures=0
+  for t in $TARGETS; do
+    cfg="$("$DEVICE_CONFIG" "$t")/config/sdkconfig.h"
+    [ -f "$cfg" ] || { echo "FAIL  no generated sdkconfig.h for $t ($cfg)"; failures=$((failures + 1)); continue; }
+    while read -r name lo hi; do
+      actual=$(awk -v n="$name" '$1 == "#define" && $2 == n { print $3 }' "$cfg")
+      if [ -z "$actual" ] || [ "$actual" -lt "$lo" ] || [ "$actual" -gt "$hi" ]; then
+        echo "FAIL  esp32/sdkconfig.h: $name is ${actual:-undefined} on $t, outside the range [$lo, $hi] the jobs assume"
+        failures=$((failures + 1))
+      fi
+    done < <(sed -n 's|^// device-check.sh: range \([A-Z0-9_]*\) \([0-9]*\) \([0-9]*\)$|\1 \2 \3|p' "$stub")
+    [ "$t" = esp32 ] || continue
+    while read -r name value; do
+      actual=$(awk -v n="$name" '$1 == "#define" && $2 == n { print $3 }' "$cfg")
+      [ "$actual" = "$value" ] || { echo "FAIL  esp32/sdkconfig.h: $name is $value, the esp32 configuration has ${actual:-undefined}"; failures=$((failures + 1)); }
+    done < <(awk '$1 == "#define" && $2 ~ /^CONFIG_/ && $3 !~ /^cxxv_/ { print $2, $3 }' "$stub")
+    while read -r name; do
+      grep -qE "^#define $name( |$)" "$cfg" && { echo "FAIL  esp32/sdkconfig.h: $name is listed undefined, the esp32 configuration defines it"; failures=$((failures + 1)); }
+    done < <(sed -n 's|^// device-check.sh: undefined \([A-Z0-9_]*\)$|\1|p' "$stub")
+  done
+  [ $failures = 0 ] && echo "ok    esp32/sdkconfig.h: the ESP32 jobs' Kconfig values are the firmware's"
+  return $failures
+}
+sdkconfig_check || status=1
+# The model-checker jobs and the renderings under the device configuration
+# (device-mc-check.sh: the configuration-sensitive families need a device run
+# or an entry of device-coverage.txt).
+mc_args=()
+[ $SELF_TEST = 1 ] && mc_args+=(--self-test)
+"$ANNOTATED_DIR/device-mc-check.sh" --target "${TARGETS%% *}" "${mc_args[@]}" || status=1
 echo "device check: $(( $(date +%s) - start )) s"
 [ $SELF_TEST = 1 ] || exit $status
 
