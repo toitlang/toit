@@ -425,6 +425,55 @@ menu "Toit"
             deaths; each sandbox heap holds one page more near the floor
             (src/sandbox_gc.cc, keep_spare_page).
 
+    config TOIT_SANDBOX_RUST_GC_REUSE_TAIL
+        bool "Allocate in the closed tail of the last page once the spare page is full"
+        default n
+        depends on TOIT_SANDBOX_RUST_GC_SPARE_PAGE
+        help
+            A collection that keeps the spare page closes the tail of the
+            last used page. With this, once the spare page is too full for
+            an object, the allocation goes on in that tail (if the object
+            fits) before the heap takes a new page or collects again: more
+            room between two collections in the same pages (src/sandbox_gc.cc,
+            rust_gc_reuse_tail).
+
+    config TOIT_SANDBOX_RUST_GC_CROSS_MS
+        int "Collect every process when a heap is refused at the floor (ms between)"
+        default 100
+        range 0 60000
+        depends on TOIT_SANDBOX_RUST_GC
+        help
+            When the sandbox heap floor refuses a page to a heap collected
+            by the proved collector, its collection is one of every process,
+            trying hard (the trusted processes' garbage is compacted, as the
+            generational collector's second GC attempt does), at most once
+            per this many milliseconds. 0 turns this off
+            (src/sandbox_gc.cc, rust_gc_cross_due).
+
+    config TOIT_SANDBOX_RUST_GC_CROSS_IDLE
+        bool "Collect only the idle processes when a heap is refused at the floor"
+        default n
+        depends on TOIT_SANDBOX_RUST_GC
+        help
+            With TOIT_SANDBOX_RUST_GC_CROSS_MS: the collection asked for at
+            the floor collects, trying hard, only the processes that are
+            idle or waiting to run; no running process is preempted.
+
+    config TOIT_SANDBOX_RUST_GC_SOFT_KB
+        int "Free heap (KB) above the growth mark below which heaps collect first"
+        default 0
+        range 0 1024
+        depends on TOIT_SANDBOX_RUST_GC
+        help
+            While the system heap has less than the growth mark
+            (TOIT_SANDBOX_HEAP_FLOOR_KB plus TOIT_SANDBOX_GROWTH_HEADROOM_KB)
+            plus this much free, a heap collected by the proved collector
+            that has taken a page since its last collection (the spare page
+            counts as one) collects before it takes another, instead of
+            growing with garbage up to the growth mark; after the
+            collection it grows as before if it must. 0 turns this off
+            (src/sandbox_gc.cc, rust_gc_collect_first).
+
     config TOIT_VERIFIED_CORE_OPT_LEVEL
         string "Rust opt-level of the verified core (3, s or z)"
         default "s" if IDF_TARGET_ARCH_XTENSA
@@ -591,6 +640,18 @@ menu "Toit"
             printing the heartbeat; a hang that blocks the tick (and with it
             the dead-lock check, the only hang detector: no watchdog is
             armed) stops it. For device runs only.
+
+    config TOIT_SANDBOX_GC_FOOTPRINT
+        bool "Print the footprint of sandboxed heaps with the heartbeat (diagnostic)"
+        default n
+        depends on TOIT_SANDBOX && TOIT_HEARTBEAT_S != 0
+        help
+            With the heartbeat, two "[gc-fp]" lines per window: for the
+            collections of sandboxed heaps in the window (scavenges, and
+            every other collection), the heap's pages before, the bytes in
+            use and the pages after (sums over the window), the largest
+            heap after, and the bytes given back and taken. For either
+            collector (TOIT_SANDBOX_RUST_GC on or off). For device runs only.
 
     config TOIT_HEAP_REPORT_IDF_DETAIL
         bool "Break down the system memory not allocated by the VM (diagnostic)"

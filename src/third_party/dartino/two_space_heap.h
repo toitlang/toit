@@ -131,7 +131,14 @@ class TwoSpaceHeap {
   word new_space_used() const {
     if (!copying_) return semi_space_.used();
     if (semi_space_.chunk_list_.is_empty()) return copying_closed_used_;
-    return copying_closed_used_ + (semi_space_.top() - semi_space_.chunk_list_.last()->start());
+    return copying_closed_used_ + (semi_space_.top() - copying_current_chunk()->start());
+  }
+
+  // The page the copying mode allocates in: the last one, except after the
+  // proved collector's spare page filled and the tail of the page before it
+  // was reopened (copying_allocate_slow).
+  Chunk* copying_current_chunk() const {
+    return copying_current_ != null ? copying_current_ : semi_space_.chunk_list_.last();
   }
 #else
   word used() const { return old_space_.used() + semi_space_.used(); }
@@ -159,6 +166,16 @@ class TwoSpaceHeap {
 
   word max_external_allocation();
 
+#ifdef TOIT_SANDBOX_RUST_GC
+  // Whether the collection asked for last should collect every process,
+  // trying hard (src/sandbox_gc.cc, rust_gc_cross_due); clears the request.
+  bool take_rust_cross_request() {
+    bool result = rust_cross_requested_;
+    rust_cross_requested_ = false;
+    return result;
+  }
+#endif
+
  private:
   friend class ScavengeVisitor;
   friend class SandboxCopyingCollector;
@@ -175,6 +192,8 @@ class TwoSpaceHeap {
   bool copying_ = false;
   // Bytes used in the pages of the copying space before the current one.
   uword copying_closed_used_ = 0;
+  // The page allocated in when it is not the last one (copying_current_chunk).
+  Chunk* copying_current_ = null;
   // Test only (TOIT_SANDBOX_GC_STRESS): the allocation window is cut to this
   // many bytes, and an allocation beyond it outside a retry asks for a
   // collection (every primitive that allocates then goes through the GC and
@@ -206,6 +225,16 @@ class TwoSpaceHeap {
   // OUT_OF_MEMORY.
   uword* rust_gc_tables_ = null;
   uword rust_gc_capacity_ = 0;  // Words.
+  // After a collection that kept the spare page: the last used page and its
+  // top. Its tail is closed (allocation goes on in the spare page); once the
+  // spare page is full, copying_allocate_slow reopens the tail for an object
+  // that fits before it takes a new page or asks for a collection.
+  Chunk* rust_tail_chunk_ = null;
+  uword rust_tail_top_ = 0;
+  // A page addition refused at the sandbox heap floor asked for its
+  // collection to be one of every process, trying hard
+  // (rust_gc_cross_due; Scheduler::gc takes the request).
+  bool rust_cross_requested_ = false;
   bool rust_gc_reserve(uword words);
   uword rust_gc_table_words(uword pages);
 #endif

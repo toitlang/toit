@@ -592,7 +592,25 @@ bool Scheduler::kill(const Program* program) {
 
 void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
   HW_PERF_SCOPE(HWP_GC);
+#ifdef TOIT_SANDBOX_RUST_GC
+  // A heap of the proved collector refused a page at the sandbox heap floor
+  // asked for this collection to collect the other processes too, trying
+  // hard (as the generational collector's second attempt does;
+  // src/sandbox_gc.cc, rust_gc_cross_due): every process (preempting the
+  // running ones), or with TOIT_SANDBOX_RUST_GC_CROSS_IDLE only those that
+  // are idle or waiting to run (no preemption).
+  bool targets_hard = false;
+  if (!try_hard && process != null && process->object_heap()->take_rust_cross_request()) {
+    if (sandbox_rust_gc_cross_idle_only()) {
+      targets_hard = true;
+    } else {
+      try_hard = true;
+    }
+  }
+  bool doing_idle_process_gc = try_hard || targets_hard || malloc_failed || (process && process->system_refused_memory());
+#else
   bool doing_idle_process_gc = try_hard || malloc_failed || (process && process->system_refused_memory());
+#endif
   bool doing_cross_process_gc = false;
   // Avoid getting time if we don't need it.  Best-case scavenges
   // are around 1us on desktop and this call is surprisingly expensive.
@@ -636,7 +654,11 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
       select_gc_targets(locker, &targets, doing_cross_process_gc);
     }
 
+#ifdef TOIT_SANDBOX_RUST_GC
+    gcs = scan_gc_targets(targets, try_hard || targets_hard);
+#else
     gcs = scan_gc_targets(targets, try_hard);
+#endif
 
     { Locker locker(mutex_);
       resume_gc_targets(locker, &targets);
@@ -1204,13 +1226,29 @@ void Scheduler::tick(Locker& locker, int64 now) {
     printf("[floor-gc] collections=%u processes=%u\n",
            static_cast<unsigned>(floor_collections.load()),
            static_cast<unsigned>(floor_collected_processes.load()));
+#ifdef CONFIG_TOIT_SANDBOX_GC_FOOTPRINT
+    // The footprint of untrusted heaps around their collections in this
+    // window (src/heap.cc): per kind (minor = scavenges, full = the rest),
+    // collections, bytes of pages before, bytes in use and of pages after
+    // (sums), the largest heap after, bytes given back and taken, and the
+    // collections that tried hard.
+    uint32 fp[2][8];
+    ObjectHeap::heartbeat_footprint(fp);
+    for (int i = 0; i < 2; i++) {
+      printf("[gc-fp] %s n=%u size_before=%u used_after=%u size_after=%u max_after=%u released=%u taken=%u try_hard=%u\n",
+             i == 0 ? "minor" : "full",
+             static_cast<unsigned>(fp[i][0]), static_cast<unsigned>(fp[i][1]), static_cast<unsigned>(fp[i][2]),
+             static_cast<unsigned>(fp[i][3]), static_cast<unsigned>(fp[i][4]), static_cast<unsigned>(fp[i][5]),
+             static_cast<unsigned>(fp[i][6]), static_cast<unsigned>(fp[i][7]));
+    }
+#endif
 #ifdef TOIT_SANDBOX_RUST_GC
     // The proved collector of sandboxed heaps (src/sandbox_gc.cc).
     SandboxRustGcCounters c;
     sandbox_rust_gc_counters(&c);
     printf("[rust-gc] collections=%u max_us=%u sum_ms=%u kept=%u max_kept=%u table_failures=%u"
            " long=%u migrated=%u max_pages=%u pages_at_max=%u max_build_us=%u max_call_us=%u max_apply_us=%u"
-           " at_max=%u,%u,%u by_limit=%u by_floor=%u spare=%u\n",
+           " at_max=%u,%u,%u by_limit=%u by_floor=%u spare=%u spare_refused=%u phases_ms=%u,%u,%u by_soft=%u tails=%u cross=%u\n",
            static_cast<unsigned>(c.collections), static_cast<unsigned>(c.max_us),
            static_cast<unsigned>(c.sum_us / 1000), static_cast<unsigned>(c.last_kept),
            static_cast<unsigned>(c.max_kept), static_cast<unsigned>(c.table_failures),
@@ -1220,7 +1258,10 @@ void Scheduler::tick(Locker& locker, int64 now) {
            static_cast<unsigned>(c.max_apply_us), static_cast<unsigned>(c.build_at_max),
            static_cast<unsigned>(c.call_at_max), static_cast<unsigned>(c.apply_at_max),
            static_cast<unsigned>(c.by_limit), static_cast<unsigned>(c.by_floor),
-           static_cast<unsigned>(c.spare_kept));
+           static_cast<unsigned>(c.spare_kept), static_cast<unsigned>(c.spare_refused),
+           static_cast<unsigned>(c.sum_build_us / 1000), static_cast<unsigned>(c.sum_call_us / 1000),
+           static_cast<unsigned>(c.sum_apply_us / 1000), static_cast<unsigned>(c.by_soft),
+           static_cast<unsigned>(c.tails_reopened), static_cast<unsigned>(c.cross_requests));
 #endif
   }
 #endif

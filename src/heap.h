@@ -64,6 +64,10 @@ class ObjectHeap {
   }
 
   inline bool cross_process_gc_needed() const { return two_space_heap_.cross_process_gc_needed(); }
+#ifdef TOIT_SANDBOX_RUST_GC
+  // See TwoSpaceHeap::take_rust_cross_request.
+  bool take_rust_cross_request() { return two_space_heap_.take_rust_cross_request(); }
+#endif
 
   // Shared allocation operations.
   // Allocates an instance object in new space and fills it with nulls.
@@ -112,6 +116,9 @@ class ObjectHeap {
   // Diagnostic counters of the generational collector in untrusted heaps,
   // printed with the heartbeat (Kconfig TOIT_HEARTBEAT_S; defined only then).
   static void heartbeat_gc_counters(uint32* scavenges, uint32* full, uint32* max_us, uint32* sum_us);
+  // The footprint of untrusted heaps around their collections since the last
+  // call (Kconfig TOIT_SANDBOX_GC_FOOTPRINT; defined only then; src/heap.cc).
+  static void heartbeat_footprint(uint32 out[2][8]);
 #endif
 
   Program* program() const { return program_; }
