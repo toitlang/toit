@@ -935,7 +935,13 @@ representable, `mailbox_bytes_ <= B * 4 + 8 * RPC_ERROR_REPLY_MAX_SIZE`.
 `heap_quota_run.cc`; run.sh jobs `heap-quota-grow`, `-external`,
 `-refund`, `-limit`, `-receive-admitted`, `-run`, `-floor-grow`,
 `-floor-external`, and the negative job `heap-quota-slack`, each LP64 and
-ILP32; branch proofs/heap-accounting, 2026-11-30; clause 10; the negative
+ILP32 with the hosts' 32 KB pages and, since branch
+fix/receive-quota-ilp32 (2026-12-02), ILP32-4k: 32-bit words with the
+devices' 4 KB pages (the 32-bit host configuration TOIT_HOST_SMALL_PAGES;
+before, no job had 4 KB pages, although the slack below was stated for
+them; the devices' TOIT_FREERTOS branches of these files, the floor's
+Kconfig values and free-heap count, are not compiled by any of them);
+branch proofs/heap-accounting, 2026-11-30; clause 10; the negative
 job `heap-quota-receive`, the finding of section 7 item 14, is gone since
 its fix, branch fix/receive-quota, 2026-12-01). The counters of a process heap (the default
 generational heap; the copying and proved collectors behind
@@ -951,7 +957,8 @@ until it is kept); (B) `P <= M` and `L <= M`; (C)
 `O + N + E <= max(M, TOIT_PAGE_SIZE)`, so `reserved_heap_bytes()`
 never saturates; (D) `O` and `N` are page multiples.
 * The exact slack is `max(0, 1 page - M)`: the initial page of a heap
-  whose quota is below one page (32 KB LP64, 4 KB ILP32; the defaults are
+  whose quota is below one page (32 KB on hosts, LP64 and ILP32 jobs; 4 KB
+  on devices, ILP32-4k jobs; the defaults are
   64 MB and 128 KB); a heap with `M >= 1 page` has none: `O + N + E <= M`.
   Until 2026-12-01 (branch fix/receive-quota, section 7 item 15) it was
   `max(0, 2 pages - M)` with `L <= max(M, 2 pages)`: the `ObjectHeap`

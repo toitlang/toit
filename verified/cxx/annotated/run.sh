@@ -787,6 +787,11 @@ mutant semispace-old-chunk-track heap/semispace.render src/third_party/dartino/o
 # contracts, then compare the deployed C++ functions with those definitions.
 spawn entry_run LP64 smi-contract pass "" model/smi.c -I "$ANNOTATED_DIR/model" -prover z3v4.5
 defer entry_run ILP32 smi-contract pass "" model/smi.c -I "$GEN32/model" -prover z3v4.5
+# abi_tag ABI BITS: the part of a job's work and log names that tells its
+# variants apart: BITS, and an ABI's variant suffix (ILP32-4k: 32-4k).
+abi_tag() {
+  if [[ "$1" == *-* ]]; then echo "$2-${1#*-}"; else echo "$2"; fi
+}
 cpp_equivalence() {
   local name="$1/$2" bits="$3" harness="$4"
   mc_select "$name" || return 0
@@ -795,7 +800,7 @@ cpp_equivalence() {
     echo "FAIL  $name requires ESBMC (verified/cxx/install-tools.sh esbmc)"
     return 1
   fi
-  local log="$ACXX_WORK/logs/$1-$bits.log"
+  local log="$ACXX_WORK/logs/$1-$(abi_tag "$2" "$bits").log"
   shift 4
   mc_run "$name" "$log" "$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE \
     "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@"
@@ -812,8 +817,10 @@ cpp_violation() {
   local job="$1" name="$1/$2" bits="$3" harness="$4" file="$5" property="$6" from="$7" to="$8"
   mc_select "$name" || return 0
   echo "$job" >> "$JOBS/mutant-names"
+  local tag
+  tag=$(abi_tag "$2" "$bits")
   shift 8
-  local src="$ACXX_WORK/mutant-src/$job-$bits"
+  local src="$ACXX_WORK/mutant-src/$job-$tag"
   rm -rf "$src"
   mkdir -p "$src" && cp -rs "$REPO_ROOT/src" "$src/src" && rm "$src/src/$file" || return 1
   FROM="$from" TO="$to" perl -0pe '$n = s/\Q$ENV{FROM}\E/$ENV{TO}/g; END { exit($n == 1 ? 0 : 1) }' \
@@ -827,7 +834,7 @@ cpp_violation() {
   fi
   local CXXV_SRC="$src/src"
   source ../env.sh
-  local log="$ACXX_WORK/logs/$job-$bits.log"
+  local log="$ACXX_WORK/logs/$job-$tag.log"
   mc_run "$name" "$log" "$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE \
     "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@"
   if [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ] &&
@@ -854,9 +861,11 @@ cpp_finding() {
   local job="$1" name="$1/$2" bits="$3" harness="$4" property="$5"
   mc_select "$name" || return 0
   echo "$job" >> "$JOBS/negative-names"
+  local tag
+  tag=$(abi_tag "$2" "$bits")
   shift 5
   source ../env.sh
-  local log="$ACXX_WORK/logs/$job-$bits.log"
+  local log="$ACXX_WORK/logs/$job-$tag.log"
   mc_run "$name" "$log" "$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE \
     "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@"
   if [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ] &&
@@ -1700,7 +1709,7 @@ heap_quota() {
   local kind="$1" job="$2" abi="$3" bits="$4" harness="$5" name="$2/$3"
   shift 5
   [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
-  local inc="$ACXX_WORK/$job-$bits"
+  local inc="$ACXX_WORK/$job-$(abi_tag "$abi" "$bits")"
   rm -rf "$inc"
   heap_quota_inc "${CXXV_SRC:-$REPO_ROOT/src}" "$inc" || { echo "FAIL  $name: the functions under test are not found once each"; return 1; }
   if [ "$kind" = finding ]; then
@@ -1715,30 +1724,40 @@ heap_quota() {
 heap_quota_mutant() {
   local job="$1" abi="$2" bits="$3" harness="$4" file="$5" property="$6" from="$7" to="$8"
   shift 8
-  local inc="$ACXX_WORK/$job-$bits"
+  local inc="$ACXX_WORK/$job-$(abi_tag "$abi" "$bits")"
   rm -rf "$inc"
   MUTANT_PREPARE="heap_quota_inc {SRC} $inc" cpp_violation "$job" "$abi" "$bits" "$harness" "$file" \
     "$property" "$from" "$to" "-I$inc" "$@"
 }
-HEAP_GROW=(-DCXXV_HEAP_OPS=1 --unwind 3)
-HEAP_EXTERNAL=(-DCXXV_HEAP_OPS=2 --unwind 3)
-HEAP_REFUND=(-DCXXV_HEAP_OPS=4 --unwind 3)
-HEAP_LIMIT=(-DCXXV_HEAP_OPS=8 --unwind 3)
-HEAP_RECEIVE=(-DCXXV_HEAP_OPS=16 --unwind 9)
-for abi in LP64:64 ILP32:32; do
+# The widths: LP64 and ILP32 with the hosts' 32 KB pages, and ILP32-4k
+# (branch fix/receive-quota-ilp32) with the devices' 4 KB pages: the 32-bit
+# host build with TOIT_HOST_SMALL_PAGES (src/top_small_pages.h), the same
+# word width and page size as the devices; the devices' TOIT_FREERTOS
+# branches of these files (the floor's Kconfig values and free-heap count,
+# no simulated system heap) are not compiled. Before, every heap-quota job
+# had 32 KB pages, ILP32 too.
+for abi in LP64:64 ILP32:32 ILP32-4k:32; do
   a="${abi%:*}" b="${abi#*:}"
+  pages=()
+  if [ "$a" = ILP32-4k ]; then pages=(-DTOIT_HOST_SMALL_PAGES); fi
+  HEAP_GROW=("${pages[@]}" -DCXXV_HEAP_OPS=1 --unwind 3)
+  HEAP_EXTERNAL=("${pages[@]}" -DCXXV_HEAP_OPS=2 --unwind 3)
+  HEAP_REFUND=("${pages[@]}" -DCXXV_HEAP_OPS=4 --unwind 3)
+  HEAP_LIMIT=("${pages[@]}" -DCXXV_HEAP_OPS=8 --unwind 3)
+  HEAP_RECEIVE=("${pages[@]}" -DCXXV_HEAP_OPS=16 --unwind 9)
+  HEAP_RUN=("${pages[@]}" --unwind 4)
   spawn heap_quota equivalence heap-quota-grow "$a" "$b" heap_quota_step "${HEAP_GROW[@]}"
   spawn heap_quota equivalence heap-quota-external "$a" "$b" heap_quota_step "${HEAP_EXTERNAL[@]}"
   spawn heap_quota equivalence heap-quota-refund "$a" "$b" heap_quota_step "${HEAP_REFUND[@]}"
   spawn heap_quota equivalence heap-quota-limit "$a" "$b" heap_quota_step "${HEAP_LIMIT[@]}"
   spawn heap_quota equivalence heap-quota-receive-admitted "$a" "$b" heap_quota_step "${HEAP_RECEIVE[@]}"
-  spawn heap_quota equivalence heap-quota-run "$a" "$b" heap_quota_run --unwind 4
+  spawn heap_quota equivalence heap-quota-run "$a" "$b" heap_quota_run "${HEAP_RUN[@]}"
   spawn heap_quota equivalence heap-quota-floor-grow "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_GROW[@]}"
   spawn heap_quota equivalence heap-quota-floor-external "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_EXTERNAL[@]}"
   # The slack (the initial page of a heap whose quota is below one page)
   # is needed: with the bound M itself a new heap exceeds it.
   spawn heap_quota finding heap-quota-slack "$a" "$b" heap_quota_run "the heap stays within its quota" \
-    -DCXXV_NO_SLACK --unwind 4
+    -DCXXV_NO_SLACK "${HEAP_RUN[@]}"
   # Mutants: one allocation admitted a page past the limit (where the room
   # plus a page is a word: since the limit is at most M, branch
   # fix/receive-quota, ESBMC otherwise found the overflow of the mutant's
@@ -1764,12 +1783,12 @@ for abi in LP64:64 ILP32:32; do
     "${HEAP_LIMIT[@]}"
   spawn heap_quota_mutant heap-quota-run-pending "$a" "$b" heap_quota_run process.cc \
     "the first pending limit is the quota or four pages" \
-    "    object_heap_.update_pending_limit();" "" --unwind 4
+    "    object_heap_.update_pending_limit();" "" "${HEAP_RUN[@]}"
   # The first limit left at the ObjectHeap constructor's two pages (section 7
   # item 15 of docs/sandbox-guarantee.md, before branch fix/receive-quota).
   spawn heap_quota_mutant heap-quota-run-first-limit "$a" "$b" heap_quota_run process.cc \
     "the first limit is the pending limit, computed after the quota is installed" \
-    "object_heap_.limit_ = object_heap_.pending_limit_;" "" --unwind 4
+    "object_heap_.limit_ = object_heap_.pending_limit_;" "" "${HEAP_RUN[@]}"
   spawn heap_quota_mutant heap-quota-floor-grow-skipped "$a" "$b" heap_quota_step third_party/dartino/two_space_heap.cc \
     "a sandbox's heap growth leaves the floor and the growth headroom free" \
     "return (room >= 0 && room < result) ? room : result;" "return result;" \
@@ -1790,6 +1809,16 @@ for abi in LP64:64 ILP32:32; do
     "a message refused for good could never fit: its blocks exceed the quota less the heap's page" \
     "total > max - TOIT_PAGE_SIZE) return EXTERNALS_NEVER_FIT;" "total > max - 2 * TOIT_PAGE_SIZE) return EXTERNALS_NEVER_FIT;" \
     "${HEAP_RECEIVE[@]}"
+  # The page size (ILP32-4k only: with 32 KB pages this mutant is the
+  # original text's meaning): the never-fit bound with the hosts' 32 KB page
+  # instead of the heap's own, which on a device would drop a message whose
+  # blocks fit (between the quota less 32 KB and the quota less 4 KB).
+  if [ "$a" = ILP32-4k ]; then
+    spawn heap_quota_mutant heap-quota-receive-never-fit-host-page "$a" "$b" heap_quota_step process.cc \
+      "a message refused for good could never fit: its blocks exceed the quota less the heap's page" \
+      "total > max - TOIT_PAGE_SIZE) return EXTERNALS_NEVER_FIT;" "total > max - TOIT_PAGE_SIZE_64) return EXTERNALS_NEVER_FIT;" \
+      "${HEAP_RECEIVE[@]}"
+  fi
 done
 encoder_handoff() {
   local label="$1" harness="$2" abi="$3" bits="$4" name="$1/$3"
@@ -4086,7 +4115,7 @@ awk -v mutants="$JOBS/mutants.txt" -v negatives="$JOBS/negatives.txt" '
   }
   {
     verdict = $1; name = $2
-    base = name; sub(/\/(LP64|ILP32|ILP32-device)$/, "", base)
+    base = name; sub(/\/(LP64|ILP32|ILP32-device|ILP32-4k)$/, "", base)
     if (name == "render") { render = verdict; render_detail = $3; next }
     if (name == "constants") { c[verdict]++; next }
     if (base in mut) { m[verdict]++; seen[base] = 1; if (base ~ /^drift-/) d[verdict]++; next }

@@ -34,6 +34,11 @@ fast_cap encode-trace-stack/LP64 7
 # 2026-12-01 (branch fix/receive-quota): out of memory at 4 GB, peak 4.08 GB
 # virtual (3.81 before; the harness includes messaging.h and process.h, which grew).
 fast_cap encode-trace-writes-instance/LP64 6
+# 2026-12-02 (branch fix/receive-quota-ilp32): the base case's harness with
+# 4 KB pages, peak 3.1 to 3.4 GB virtual.
+fast_cap heap-quota-slack/ILP32-4k 5
+fast_cap heap-quota-run-pending/ILP32-4k 5
+fast_cap heap-quota-run-first-limit/ILP32-4k 5
 
 slow allocate-task/ILP32                         3  1800
 slow allocate-task/LP64                          4  1800
@@ -68,6 +73,12 @@ slow heap-quota-run/LP64                         8  10800
 # floor-grow ILP32 355 s, floor-external ILP32 200 s.
 slow heap-quota-floor-grow/ILP32                 4  1800
 slow heap-quota-floor-external/ILP32             4  1800
+# The devices' 4 KB pages (ILP32-4k, branch fix/receive-quota-ilp32; run.sh
+# at load about 10, CPU): receive-admitted 159 s (peak 1.0 GB virtual), run
+# 212 s (3.4 GB): slow. Fast: floor-external 126 s, slack 117 s, the run
+# mutants 87 and 91 s, the others below 60 s.
+slow heap-quota-receive-admitted/ILP32-4k        3  1800
+slow heap-quota-run/ILP32-4k                     6  1800
 # The base case's harness under a property that fails, LP64: the slack's
 # witness and the base-case mutant (as heap-quota-run/LP64).
 slow heap-quota-slack/LP64                       8  3600

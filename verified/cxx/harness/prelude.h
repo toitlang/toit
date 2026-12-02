@@ -50,7 +50,11 @@ static_assert(TOIT_PAGE_SIZE_32 == (1 << 12) && TOIT_PAGE_SIZE_64 == (1 << 15), 
 static_assert(LARGE_INT_BIT_SIZE == 64, "prelude");
 static_assert(WORD_SHIFT == (WORD_SIZE == 8 ? 3 : 2), "prelude");
 static_assert(toit::UUID_SIZE == 16, "prelude");
-#if defined(BUILD_64) || !defined(TOIT_FREERTOS)
+// The page size as src/top.h selects it: 4 KB on the devices (32-bit
+// TOIT_FREERTOS) and on the 32-bit host build with TOIT_HOST_SMALL_PAGES
+// (src/top_small_pages.h; the heap accounting jobs' ILP32-4k variant),
+// 32 KB otherwise.
+#if !defined(TOIT_HOST_SMALL_PAGES) && (defined(BUILD_64) || !defined(TOIT_FREERTOS))
 static_assert(TOIT_PAGE_SIZE_LOG2 == 15, "prelude");
 #define CXXV_PAGE_SIZE_LOG2 15
 #else
