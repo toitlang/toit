@@ -2926,7 +2926,9 @@ Branch audit/device-abi-layout (the device ABI; "The device ABI" below):
   (the last member) passed "the caller process is unchanged" at LP64 and
   ILP32: the mutants `timer-init-oom-heap-stats` and `timer-init-oom-tail`
   verified before the fix and are killed after it (LP64, ILP32,
-  ILP32-abi). The snapshot now assembles each word from its bytes and
+  ILP32-abi). The snapshot now assembles each word of a struct from its
+  bytes (an array of word-sized scalars, which ESBMC reads right, still
+  word by word: bytes there cost encode-trace-format1/LP64 its 1800 s) and
   covers ESBMC's extent of the object (the distance to `object + 1`, at
   most twice sizeof(T), asserted); `snapshot-reach` (harness
   snapshot_reach.cc: a bool, uint8, uint16, uint32 after a word, the
