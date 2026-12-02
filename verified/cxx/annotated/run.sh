@@ -14,12 +14,19 @@
 #   6. the model-checker jobs (ESBMC, CBMC; Frama-C/WP for three loops);
 #   7. Z3 on the EC618 instruction-level SMT models (heap/smt-models.sh).
 #
-# Usage: run.sh [--quick] [--slow] [FILTER]
+# Usage: run.sh [--quick] [--slow] [--list] [FILTER]
 #   FILTER: only the entries whose name contains it. --quick: no mutants.
 #   Without --slow: the fast tier, everything except the model-checker jobs
 #   listed by `slow` in model-check-jobs.sh (the gate runs this). --slow: only those
 #   long model-checker jobs (see "Model-checker jobs" below and the README's
 #   slow-tier table).
+#   --list: runs nothing; prints every model-checker job of both tiers as
+#   it would run, one line each: NAME/ABI, its tier (fast, slow,
+#   known-noverdict), its kind (job, mutant, finding) and its command line
+#   (shell-quoted words). The jobs' inputs that run.sh prepares (the
+#   extractions from src/) go to a separate work directory ($ACXX_WORK/list),
+#   so a listing does not disturb a run of the matrix in the same checkout.
+#   device-mc-check.sh reads it.
 # Exit status: 0 when every entry has its expected verdict; 1 when one has
 # not (a FAIL line); 4 when none failed but a model-checker job gave no
 # verdict (a NOVERDICT line: out of time or memory). Exit status 3 (and a
@@ -29,22 +36,31 @@ set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 QUICK=0
 TIER=fast
+LIST=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --quick) QUICK=1 ;;
     --slow) TIER=slow ;;
+    --list) LIST=1 ;;
     -*) echo "Unknown option: $1" >&2; exit 2 ;;
     *) break ;;
   esac
   shift
 done
 filter="${1:-}"
+if [ $LIST = 1 ]; then
+  ACXX_WORK="$ACXX_WORK/list"
+  rm -rf "$ACXX_WORK"
+  mkdir -p "$ACXX_WORK/logs"
+  LIST_OUT="$ACXX_WORK/jobs.tsv"
+  : > "$LIST_OUT"
+fi
 # The slow tier renders nothing and writes only its own jobs' files, so it
 # has its own lock: the fast tier can run in this checkout meanwhile.
-if [ "$TIER" = slow ]; then acxx_lock slow; else acxx_lock; fi
+if [ $LIST = 1 ]; then acxx_lock list; elif [ "$TIER" = slow ]; then acxx_lock slow; else acxx_lock; fi
 cd "$ANNOTATED_DIR"
 
-if [ ! -x "$VERIFAST" ]; then
+if [ $LIST = 0 ] && [ ! -x "$VERIFAST" ]; then
   echo "SKIP: VeriFast $VERIFAST_VERSION is not installed at $VERIFAST_DIR (verified/cxx/annotated/install-tools.sh)"
   exit 3
 fi
@@ -145,13 +161,25 @@ known_noverdict() {
 }
 # fast_cap NAME/ABI CAP-GB: a fast job that needs more than RUN_FAST_MEM.
 fast_cap() { FAST_MEM[$1]="$2"; }
+# device_pages NAME: the family NAME (a cpp_equivalence job) also runs, after
+# its ILP32 job, as NAME/ILP32-4k with the devices' 4 KB pages.
+# RUN_DEVICE_PAGES_EXTRA (environment): more such families, for one run.
+declare -A DEVICE_PAGES=()
+device_pages() { DEVICE_PAGES[$1]=1; }
 source "$ANNOTATED_DIR/model-check-jobs.sh"
+for f in ${RUN_DEVICE_PAGES_EXTRA:-}; do DEVICE_PAGES[$f]=1; done
 
 # mc_select NAME: whether this run runs the model-checker job NAME (filter,
 # tier); sets its cap MC_CAP_MB and timeout MC_TIMEOUT.
 mc_select() {
   local name="$1"
   [[ -n "$filter" && "$name" != *"$filter"* ]] && return 1
+  if [ $LIST = 1 ]; then
+    MC_LIST_TIER=fast
+    [ -n "${SLOW_MEM[$name]+x}" ] && MC_LIST_TIER=slow
+    [ -n "${KNOWN_NOVERDICT[$name]+x}" ] && MC_LIST_TIER=known-noverdict
+    return 0
+  fi
   [ "${RUN_MC:-1}" = 0 ] && return 1
   if [ -n "${SLOW_MEM[$name]+x}" ]; then
     [ "$TIER" = slow ] || return 1
@@ -404,6 +432,22 @@ mc_run() {
   fi
   printf '%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%s\t%s\n' "$name" "$TIER" "$MC_VERDICT" "$secs" $((rss / 1024)) $((vm / 1024)) \
     "$MC_CAP_MB" "$MC_TIMEOUT" "$(date -Is)" "load=$load cpu=$cpu${MC_REASON:+; $MC_REASON}" >> "$MC_STATS"
+  # The configuration the job ran in, from its command line (the evidence
+  # counts them; device-mc-check.sh requires the device runs): word width,
+  # page size (src/top.h: 4 KB with 32-bit words and TOIT_FREERTOS, or with
+  # TOIT_HOST_SMALL_PAGES), platform branches (esp32: the firmware's platform
+  # macros; freertos: TOIT_FREERTOS alone; host).
+  local w words=64 pages=32k platform=host
+  for w in "$@"; do
+    case "$w" in
+      --32) words=32 ;;
+      -DTOIT_HOST_SMALL_PAGES) pages=4k ;;
+      -DTOIT_FREERTOS|-D__FREERTOS__) [ "$platform" = esp32 ] || platform=freertos ;;
+      -DESP_PLATFORM) platform=esp32 ;;
+    esac
+  done
+  [ $words = 32 ] && [ $platform != host ] && pages=4k
+  printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$MC_VERDICT" "$words" "$pages" "$platform" >> "$JOBS/model-check-config.tsv"
 }
 
 # mc_report NAME DETAIL LOG: prints the line for the last mc_run; returns 1
@@ -418,6 +462,25 @@ mc_report() {
   esac
   return 0
 }
+
+# --list: a model-checker job records its command line instead of running;
+# every other check is skipped, and the functions that start jobs run one
+# after the other in this shell's children (their inputs are prepared as
+# for a run).
+if [ $LIST = 1 ]; then
+  mc_run() {
+    local name="$1"
+    shift 2
+    { printf '%s\t%s\t' "$name" "$MC_LIST_TIER"; printf '%q ' "$@"; echo; } >> "$LIST_OUT"
+    MC_VERDICT=pass MC_REASON="" MC_USAGE=listed
+  }
+  spawn() {
+    pids+=("") njobs=$((njobs + 1))
+    [ "$(type -t "$1")" = function ] || return 0
+    case "$1" in render_check|entry_run|finalizer_unlink_code|device_entries|checked_by_jobs) return 0 ;; esac
+    ("$@") > /dev/null 2>&1
+  }
+fi
 
 # 1, 2.
 render_check() {
@@ -792,19 +855,50 @@ defer entry_run ILP32 smi-contract pass "" model/smi.c -I "$GEN32/model" -prover
 abi_tag() {
   if [[ "$1" == *-* ]]; then echo "$2-${1#*-}"; else echo "$2"; fi
 }
+# The ESP32 configuration of a model-checker job (the variants ILP32-esp32;
+# ../harness/device_esp32.h): the firmware's platform macros (src/top.h:
+# TOIT_ESP32, TOIT_FREERTOS, 32-bit words, 4 KB pages), the firmware
+# configuration's Kconfig values and ESP-IDF headers of ../harness/esp32
+# (device-check.sh checks them against each device configuration), and the
+# capability bits as ESP-IDF defines them. The other variants: ILP32-4k
+# (-DTOIT_HOST_SMALL_PAGES: the devices' word width and page size, the
+# hosts' branches), ILP32 and LP64 (the hosts').
+ESP32_INC="$ACXX_WORK/esp32-config"
+mkdir -p "$ESP32_INC"
+awk '/^#define MALLOC_CAP_[A-Z0-9_]+ / { print; n++ } END { if (n < 4) exit 1 }' \
+  "$REPO_ROOT/third_party/esp-idf/components/heap/include/esp_heap_caps.h" > "$ESP32_INC/heap_caps_bits.inc.$$" &&
+  mv "$ESP32_INC/heap_caps_bits.inc.$$" "$ESP32_INC/heap_caps_bits.inc"
+ESP32_CONFIG=(-DESP_PLATFORM -DESP32 -D__FREERTOS__ -DCXXV_ESP32_CONFIG "-I$ANNOTATED_DIR/../harness/esp32" "-I$ESP32_INC")
+# filtered_out JOB ABI: whether FILTER excludes the job JOB/ABI and, for a
+# device_pages family's ILP32 job, its ILP32-4k variant too (for the
+# wrappers that prepare a job's inputs before cpp_equivalence).
+filtered_out() {
+  [ -z "$filter" ] && return 1
+  [[ "$1/$2" == *"$filter"* ]] && return 1
+  [[ "$2" = ILP32 && -n "${DEVICE_PAGES[$1]+x}" && "$1/ILP32-4k" == *"$filter"* ]] && return 1
+  return 0
+}
 cpp_equivalence() {
-  local name="$1/$2" bits="$3" harness="$4"
-  mc_select "$name" || return 0
-  source ../env.sh
-  if [ ! -x "$ESBMC" ]; then
-    echo "FAIL  $name requires ESBMC (verified/cxx/install-tools.sh esbmc)"
-    return 1
-  fi
-  local log="$ACXX_WORK/logs/$1-$(abi_tag "$2" "$bits").log"
+  local job="$1" abi="$2" name="$1/$2" bits="$3" harness="$4" status=0
   shift 4
-  mc_run "$name" "$log" "$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE \
-    "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@"
-  mc_report "$name" "$(grep 'properties failed' "$log")" "$log"
+  if mc_select "$name"; then
+    source ../env.sh
+    if [ ! -x "$ESBMC" ]; then
+      echo "FAIL  $name requires ESBMC (verified/cxx/install-tools.sh esbmc)"
+      return 1
+    fi
+    local log="$ACXX_WORK/logs/$job-$(abi_tag "$abi" "$bits").log"
+    mc_run "$name" "$log" "$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE \
+      "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@"
+    mc_report "$name" "$(grep 'properties failed' "$log")" "$log" || status=1
+  fi
+  # A family declared by `device_pages` (model-check-jobs.sh): its ILP32 job
+  # once more with the devices' 4 KB pages (ILP32-4k: -DTOIT_HOST_SMALL_PAGES,
+  # src/top_small_pages.h), right after it.
+  if [ "$abi" = ILP32 ] && [ -n "${DEVICE_PAGES[$job]+x}" ]; then
+    cpp_equivalence "$job" ILP32-4k 32 "$harness" "$@" -DTOIT_HOST_SMALL_PAGES || status=1
+  fi
+  return $status
 }
 # cpp_violation NAME ABI BITS HARNESS FILE PROPERTY FROM TO [ESBMC OPTIONS...]:
 # a mutant of a model-checker job. Runs HARNESS on a copy of src/ (links,
@@ -1026,6 +1120,36 @@ freertos_chunk_admission() {
   cpp_equivalence freertos-chunk-admission ILP32 32 freertos_chunk_admission "-I$inc" -DTOIT_FREERTOS --unwind 51
 }
 spawn freertos_chunk_admission
+# Utils::popcount as the Xtensa devices compile it (a byte loop over
+# Utils::popcount_table; ../harness/popcount_xtensa.cc), 32-bit words only.
+# Boolector (2026-12-02: 63 s CPU; Bitwuzla, the default, and Z3 gave no
+# verdict in 600 and 300 s).
+# Its mutant: an entry of the table wrong (the row macro L1, which gives
+# 0x08 to 0x0f and the rows like it, with 0x09 counted as one bit).
+popcount_table_inc() {
+  local src="$1" inc="$2"
+  mkdir -p "$inc" || return 1
+  awk '/^#define L[0-5] / { print; rows++ }
+       /^const uint8 Utils::popcount_table\[256\] = \{$/ { active=1; found++ }
+       active { print }
+       active && /^};$/ { active=0 }
+       END { if (rows != 6 || found != 1 || active) exit 1 }' "$src/utils.cc" > "$inc/popcount_table.inc"
+}
+popcount_xtensa() {
+  local name=popcount-xtensa/ILP32 inc="$ACXX_WORK/popcount-xtensa"
+  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  popcount_table_inc "$REPO_ROOT/src" "$inc" || { echo "FAIL  $name: the table is not found once in src/utils.cc"; return 1; }
+  cpp_equivalence popcount-xtensa ILP32 32 popcount_xtensa "-I$inc" --unwind 9 --boolector
+}
+spawn popcount_xtensa
+popcount_xtensa_mutant() {
+  local inc="$ACXX_WORK/popcount-xtensa-row"
+  [[ -n "$filter" && "popcount-xtensa-row/ILP32" != *"$filter"* ]] && return 0
+  rm -rf "$inc"
+  MUTANT_PREPARE="popcount_table_inc {SRC} $inc" cpp_violation popcount-xtensa-row ILP32 32 popcount_xtensa utils.cc \
+    "count the set bits of each type the VM instantiates it with" "#define L1 1, 2, 2, 3, 2, 3, 3, 4," "#define L1 1, 1, 2, 3, 2, 3, 3, 4," "-I$inc" --unwind 9 --boolector
+}
+spawn popcount_xtensa_mutant
 device_page_backend() {
   local platform="$1" name="gc-pages-$1" inc="$ACXX_WORK/gc-pages-$1"
   [[ -n "$filter" && "$name/ILP32" != *"$filter"* ]] && return 0
@@ -1585,7 +1709,7 @@ spawn cpp_equivalence initial-task-capacity-freertos ILP32 32 initial_task_capac
 instance_allocation() {
   local label="$1" abi="$2" bits="$3" harness="$4" name="$1/$2"
   shift 4
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "$label" "$abi" && return 0
   local inc="$ACXX_WORK/$label-$bits"
   mkdir -p "$inc" || return 1
   awk '{ replaced += sub(/Utils::fill_words<Object\*>\(fields,/, "apply_field_fill(fields,"); print }
@@ -1631,6 +1755,15 @@ spawn cpp_equivalence mailbox-room LP64 64 mailbox_room
 spawn cpp_equivalence mailbox-room ILP32 32 mailbox_room
 spawn cpp_equivalence mailbox-delivery LP64 64 mailbox_delivery --unwind 4
 spawn cpp_equivalence mailbox-delivery ILP32 32 mailbox_delivery --unwind 4
+# In the ESP32 configuration (ESP32_CONFIG, above): the floor test of a
+# queued message is the device's (the free system heap the VM reads, at
+# least the floor), no simulated system heap; its mutant admits whatever the
+# read.
+spawn cpp_equivalence mailbox-delivery ILP32-esp32 32 mailbox_delivery "${ESP32_CONFIG[@]}" --unwind 4
+spawn cpp_violation mailbox-delivery-esp32-floor ILP32-esp32 32 mailbox_delivery process.cc \
+  "admit exactly when mailbox and requested reply grant permit, retaining ownership on rejection" \
+  "bool allowed = system_free_bytes() >= floor;" "bool allowed = system_free_bytes() >= 0;" \
+  "${ESP32_CONFIG[@]}" --unwind 4
 spawn cpp_equivalence mailbox-removal LP64 64 mailbox_removal
 spawn cpp_equivalence mailbox-removal ILP32 32 mailbox_removal
 # The mailbox quotas over every sequence of operations (docs/sandbox-
@@ -1820,6 +1953,38 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32; do
       "${HEAP_RECEIVE[@]}"
   fi
 done
+# The floor in the ESP32 configuration (ILP32-esp32, branch
+# audit/device-config-coverage; ../harness/device_esp32.h): the firmware's
+# platform macros, so that process.cc compiles its TOIT_ESP32 branches (the
+# floor, the growth headroom and the start reserve from Kconfig, every value
+# of their ranges; the free system heap from heap_caps_get_free_size, any
+# value at each call; no simulated system heap), 32-bit words and 4 KB
+# pages. The jobs above have the hosts' floor (the -X flags and the
+# simulated system heap). The property is per step (heap_quota.h S9): each
+# page and each external buffer leaves the floor plus the growth headroom
+# free in the free system heap the VM read for it. The invariant jobs need
+# no such variant: there the floor only refuses growth, and the hosts'
+# symbolic floor settings give the room every value the device's can.
+spawn heap_quota equivalence heap-quota-floor-grow ILP32-esp32 32 heap_quota_step -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+spawn heap_quota equivalence heap-quota-floor-external ILP32-esp32 32 heap_quota_step -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+# The hosts' floor mutants, here too; and the device branches': the floor
+# setting taken as bytes instead of KB, the growth headroom dropped.
+spawn heap_quota_mutant heap-quota-floor-grow-skipped ILP32-esp32 32 heap_quota_step third_party/dartino/two_space_heap.cc \
+  "a sandbox's heap growth leaves the floor and the growth headroom free" \
+  "return (room >= 0 && room < result) ? room : result;" "return result;" \
+  -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+spawn heap_quota_mutant heap-quota-floor-external-skipped ILP32-esp32 32 heap_quota_step process.h \
+  "a sandbox's heap growth leaves the floor and the growth headroom free" \
+  "!process_->sandbox_floor_allows(length)" "false" \
+  -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+spawn heap_quota_mutant heap-quota-floor-esp32-kconfig-unit ILP32-esp32 32 heap_quota_step process.cc \
+  "a sandbox's heap growth leaves the floor and the growth headroom free" \
+  "return static_cast<word>(CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB) * KB;" "return static_cast<word>(CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB);" \
+  -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+spawn heap_quota_mutant heap-quota-floor-esp32-no-headroom ILP32-esp32 32 heap_quota_step process.cc \
+  "a sandbox's heap growth leaves the floor and the growth headroom free" \
+  "return static_cast<word>(CONFIG_TOIT_SANDBOX_GROWTH_HEADROOM_KB) * KB;" "return 0;" \
+  -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
 encoder_handoff() {
   local label="$1" harness="$2" abi="$3" bits="$4" name="$1/$3"
   [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
@@ -2249,7 +2414,7 @@ spawn cpp_equivalence chunk-iterator LP64 64 chunk_iterator
 spawn cpp_equivalence chunk-iterator ILP32 32 chunk_iterator
 old_chunk_expansion() {
   local abi="$1" bits="$2" name="old-chunk-expansion/$1"
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out old-chunk-expansion "$abi" && return 0
   local inc="$ACXX_WORK/old-chunk-expansion-$bits"
   mkdir -p "$inc" || return 1
   # Keep the quota path native. Substitute the verified installer and bump
@@ -2496,7 +2661,7 @@ spawn compaction_scan LP64 64
 spawn compaction_scan ILP32 32
 compaction_switch() {
   local abi="$1" bits="$2" inc="$ACXX_WORK/compaction-switch-$2"
-  [[ -n "$filter" && "gc-compaction-switch/$abi" != *"$filter"* ]] && return 0
+  filtered_out gc-compaction-switch "$abi" && return 0
   mkdir -p "$inc" || return 1
   awk '/^GcMetadata::Destination GcMetadata::calculate_object_destinations[(]/ { planner=1 }
        planner && /if [(]src == src_start[)] [{]/ { block++; active=1; next }
@@ -4059,12 +4224,32 @@ device_entries() {
   [ ${#args[@]} -gt 0 ] && device_one "${args[@]}"
   return $failures
 }
-# The page size.
+# The page size: the four renderings whose own constants are the page size,
+# and (branch audit/device-config-coverage) every rendering that uses a name
+# whose definition depends on it, transitively (the model's
+# PROCESS_ARRAY_LIMIT, ObjectHeap_max_allocation_size's and
+# Array_max_length_in_process's contracts, MINIMUM_POST_GC_SPACE, the stack
+# length bound of the boundary, ...): device-mc-check.sh computes that set
+# and fails when a rendering of it is missing here.
 defer device_entries pages \
   model/ILP32-device pass model/objects.gen.c -- \
   gc-scavenge-roots/ILP32-device pass heap/scavenge_roots.gen.c -- \
   gc-compaction-object-move/ILP32-device pass heap/object_move.gen.c -prover z3v4.5 -- \
   heap-limits/ILP32-device pass heap/limits.gen.c -prover z3v4.5 -- \
+  gc-mark-roots/ILP32-device pass heap/mark_roots.gen.c -- \
+  scheduler-gc-targets/ILP32-device pass heap/scheduler_targets.gen.c -- \
+  gc-mark-process/ILP32-device pass heap/mark_process.gen.c -- \
+  gc-overflow-card/ILP32-device pass heap/overflow_card.gen.c -- \
+  young-allocation/ILP32-device pass heap/young_allocation.gen.c -prover z3v4.5 -- \
+  encoder/ILP32-device pass encoder/message_encoder.gen.c -- \
+  ipc-map-traversal/ILP32-device pass encoder/ipc_map.gen.c -- \
+  ipc-array-traversal/ILP32-device pass encoder/ipc_array.gen.c -- \
+  decoder/ILP32-device pass decoder/message_decoder.gen.c -allow_dead_code -prover z3v4.5 -- \
+  ffi/ILP32-device pass ffi/interpreter_v2.gen.c -allow_dead_code -prover z3v4.5 -- \
+  sender/ILP32-device pass sender/external_send.gen.c -allow_dead_code -prover z3v4.5 -- \
+  array-new-allocation/ILP32-device pass prims/array_allocation.gen.c -prover z3v4.5 -- \
+  array-new/ILP32-device pass prims/array_new.gen.c -allow_dead_code -prover z3v4.5 -- \
+  process-ids/ILP32-device pass prims/process_ids.gen.c -prover z3v4.5 -- \
   --ghost-mismatch -- \
   device-ghost-exponent-mismatch fail heap/scavenge_roots.gen.c
 # The local-time primitives with the devices' 64-bit time_t (newlib): the
@@ -4082,6 +4267,16 @@ fi
 for d in "${deferred[@]}"; do
   eval "spawn $d"
 done
+if [ $LIST = 1 ]; then
+  # The kind of each job: a mutant (cpp_violation and the other mutants'
+  # wrappers record their names), a finding (cpp_finding), else a job.
+  awk -F'\t' -v mutants="$JOBS/mutant-names" -v negatives="$JOBS/negative-names" '
+    BEGIN { while ((getline n < mutants) > 0) mut[n] = 1; while ((getline n < negatives) > 0) neg[n] = 1 }
+    { base = $1; sub(/\/[^\/]*$/, "", base)
+      kind = (base in mut) ? "mutant" : (base in neg) ? "finding" : "job"
+      print $1 "\t" $2 "\t" kind "\t" $3 }' "$LIST_OUT"
+  exit 0
+fi
 
 for i in "${!pids[@]}"; do
   if [ "${pids[$i]}" = "$render_pid" ]; then
@@ -4115,7 +4310,7 @@ awk -v mutants="$JOBS/mutants.txt" -v negatives="$JOBS/negatives.txt" '
   }
   {
     verdict = $1; name = $2
-    base = name; sub(/\/(LP64|ILP32|ILP32-device|ILP32-4k)$/, "", base)
+    base = name; sub(/\/(LP64|ILP32|ILP32-device|ILP32-4k|ILP32-esp32)$/, "", base)
     if (name == "render") { render = verdict; render_detail = $3; next }
     if (name == "constants") { c[verdict]++; next }
     if (base in mut) { m[verdict]++; seen[base] = 1; if (base ~ /^drift-/) d[verdict]++; next }
@@ -4149,6 +4344,12 @@ fi
   echo "lines_failed=$(grep -c '^FAIL ' "$JOBS/verdicts.txt")"
   echo "lines_noverdict=$(grep -c '^NOVERDICT ' "$JOBS/verdicts.txt")"
   echo "lines_skipped=$(grep -c '^SKIP ' "$JOBS/verdicts.txt")"
+  # The model-checker jobs by the configuration they ran in (mc_run; the
+  # list itself is model-check-config.tsv in the run's log directory).
+  if [ -f "$JOBS/model-check-config.tsv" ]; then
+    awk -F'\t' '{ n[$3 "bit_" $4 "_" $5]++ } END { for (c in n) printf "mc_config_%s=%d\n", c, n[c] }' "$JOBS/model-check-config.tsv" | sort
+    cp "$JOBS/model-check-config.tsv" "$ACXX_WORK/logs/model-check-config-$TIER.tsv"
+  fi
 } > "$EVIDENCE"
 noverdicts=$(cat "$JOBS"/*.log 2> /dev/null | grep -c '^NOVERDICT')
 slow_jobs=0

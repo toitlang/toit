@@ -308,7 +308,10 @@ surviving mutant.
 `slow-tier.sh [ILP32|LP64]` runs the slow tier of one word width as one
 command (`run.sh --slow /ABI`, through the memory queue) and prints a
 table of this run's jobs (verdict, wall time, peak resident and virtual
-memory, cap) with the totals; ILP32 is the width of every device.
+memory, cap) with the totals; ILP32 is the word width of every device (with
+the hosts' 32 KB pages and branches: the jobs in the devices' page size
+and branches are the ILP32-4k and ILP32-esp32 variants, "The device
+configuration").
 
 The renderings' constant checks are also compiled with each device's
 compiler and flags by section `cxx-device` ("The device configuration",
@@ -553,7 +556,7 @@ lemmas).
 | Heap limits (`heap/limits.render`) | Chunk::size, Space::size, combined byte count, growth and cap, limit installation, promotion flag, external allocation check and status | Space::size terminates and sums every chunk’s end minus start, preserving the list and its bounds. The calling code computes the post-GC limit and remaining capacity for all word-sized readings, including a combined size above the signed or unsigned word range. A request must have a nonnegative size that fits the remaining capacity. | The allocator supplies stable finite lists ending at their own anchors, ordered chunk bounds, and a combined size that fits a word. The external reading uses the atomic accounting checked below | 77 / 68 / 15 / 58 | count half of each chunk, count the old space twice, overflow in addition or doubling, omitted cap, exact fit, promotion at equality, negative request, inverted status |
 | Heap chunk iterator (`verified/cxx/harness/chunk_iterator.cc`) | the native `ChunkList` const iterator used by `Space::size` and mutable iterator used by the young-space scan | the empty list stops at its own anchor, dereferencing a nonempty cursor recovers its chunk, and advancing a copy follows the forward link while preserving the original cursor. Construction creates an empty circular list. Appending a detached chunk joins it to the old tail and preserves its bounds. An existing mutable tail cursor advances to the newly appended chunk and then to the original end cursor. Unlinking it restores both endpoints | valid chunk and anchor links at the step being checked. The heap-limit proof uses these iterator operations for arbitrarily long finite lists. | — | empty, singleton and distinct endpoints on both word widths |
 | External memory accounting (`verified/cxx/harness/external_accounting.cc`) | `ObjectHeap::external_memory`, `register_external_allocation`, `unregister_external_allocation` | ESBMC checks the deployed C++ with arbitrary starting counters. A registration adds exactly the requested bytes to the current count and the lifetime count (modulo 2^64). A release subtracts only from the current count. The unsigned reading preserves the entire word. | nonnegative sizes, sufficient registered bytes for a release, room in the unsigned current count for a registration, and ESBMC's atomic operations. The single-operation proof starts from arbitrary counters and also checks the empty-heap constructor. A separate two-thread harness checks every modeled interleaving of one registration with one release, with enough initial bytes and remaining capacity for either order. | — | native signed-limit crossing and release (`tests/ctest/heap-limits-test.cc`); replacing the atomic addition with a load and store loses an update in the two-thread harness |
-| Heap accounting invariant (`verified/cxx/harness/heap_quota.h`, `heap_quota_step.cc`, `heap_quota_run.cc`; jobs `heap-quota-*`) | the entry points that change a heap's counters: `TwoSpaceHeap::allocate` with the old space's growth (`OldSpace::allocate`, `allocate_in_new_chunk`), `Process::allocate_byte_array`/`allocate_string` external, `VmFinalizerNode::free_external_memory`, `ByteArray::neuter`, `leave_primitive`, `update_pending_limit`, `ObjectHeap::gc`, `MessageDecoder::register_external_allocations` with `Process::adopt_external_allocations`; the `Process`/`ObjectHeap` constructors | ESBMC, both widths with the hosts' 32 KB pages and (since branch fix/receive-quota-ilp32) `ILP32-4k`, 32-bit words with the devices' 4 KB pages (`-DTOIT_HOST_SMALL_PAGES`, the devices' page size and width; their TOIT_FREERTOS floor source not compiled; before, no job had 4 KB pages), by induction: from any state with (A) the external counter the sum of the live registrations, (B) `P <= M`, `L <= M`, (C) old + new pages + external `<= max(M, 1 page)` (the slack: the initial page; since branch fix/receive-quota, before `max(M, 2 pages)` with `L <= max(M, 2 pages)`), each entry point keeps (A) to (C); a new process satisfies them (with `L = P`); a sandbox's page or external allocation leaves the floor plus the growth headroom free (the two checking sites) | the collector by its contract (H-GC; H-RECV, a received message's blocks within the room, is gone: since branch fix/receive-quota the code admits them, `Process::adopt_external_allocations`, docs/sandbox-guarantee.md section 7 item 14), the floor configuration summing to a word (H-CFG), the host's simulated heap counter far from `INTPTR_MAX` (H-SIM); ghost page counters for `Space::size`, contracts of the page installer, the free list, the new space's bump allocation; docs/sandbox-guarantee.md 1.2, "Heap jobs" | — | a page past the limit, an external byte past it, a refund lost, the pending limit uncapped, a new process without the quota's pending limit, the floor skipped at either site, the receipt's admission taken out (`heap-quota-receive-unchecked`), a message refused for good a page early (`heap-quota-receive-never-fit-early`), a new process whose first limit stays two pages (`heap-quota-run-first-limit`), and on `ILP32-4k` only the never-fit bound with the hosts' 32 KB page (`heap-quota-receive-never-fit-host-page`) |
+| Heap accounting invariant (`verified/cxx/harness/heap_quota.h`, `heap_quota_step.cc`, `heap_quota_run.cc`; jobs `heap-quota-*`) | the entry points that change a heap's counters: `TwoSpaceHeap::allocate` with the old space's growth (`OldSpace::allocate`, `allocate_in_new_chunk`), `Process::allocate_byte_array`/`allocate_string` external, `VmFinalizerNode::free_external_memory`, `ByteArray::neuter`, `leave_primitive`, `update_pending_limit`, `ObjectHeap::gc`, `MessageDecoder::register_external_allocations` with `Process::adopt_external_allocations`; the `Process`/`ObjectHeap` constructors | ESBMC, both widths with the hosts' 32 KB pages and (since branch fix/receive-quota-ilp32) `ILP32-4k`, 32-bit words with the devices' 4 KB pages (`-DTOIT_HOST_SMALL_PAGES`, the devices' page size and width; their TOIT_FREERTOS floor source not compiled; before, no job had 4 KB pages) and, for the two floor jobs, `ILP32-esp32`: the ESP32 configuration (the firmware's platform macros and Kconfig values, the floor settings symbolic over their range, `heap_caps_get_free_size` by its contract H-CAPS; branch audit/device-config-coverage, "The model-checker jobs"), by induction: from any state with (A) the external counter the sum of the live registrations, (B) `P <= M`, `L <= M`, (C) old + new pages + external `<= max(M, 1 page)` (the slack: the initial page; since branch fix/receive-quota, before `max(M, 2 pages)` with `L <= max(M, 2 pages)`), each entry point keeps (A) to (C); a new process satisfies them (with `L = P`); a sandbox's page or external allocation leaves the floor plus the growth headroom free (the two checking sites) | the collector by its contract (H-GC; H-RECV, a received message's blocks within the room, is gone: since branch fix/receive-quota the code admits them, `Process::adopt_external_allocations`, docs/sandbox-guarantee.md section 7 item 14), the floor configuration summing to a word (H-CFG), the host's simulated heap counter far from `INTPTR_MAX` (H-SIM); ghost page counters for `Space::size`, contracts of the page installer, the free list, the new space's bump allocation; docs/sandbox-guarantee.md 1.2, "Heap jobs" | — | a page past the limit, an external byte past it, a refund lost, the pending limit uncapped, a new process without the quota's pending limit, the floor skipped at either site, the receipt's admission taken out (`heap-quota-receive-unchecked`), a message refused for good a page early (`heap-quota-receive-never-fit-early`), a new process whose first limit stays two pages (`heap-quota-run-first-limit`), and on `ILP32-4k` only the never-fit bound with the hosts' 32 KB page (`heap-quota-receive-never-fit-host-page`) |
 | GC counts (`prims/gc_count.render`) | primitive, two accessors, counter increment and collection accounting | exact counter selection, updates for each collection type, rollover | live process heap with valid counters and the collection type returned by the collector | 25 / 13 / 4 / 7 | skip rollover, omit compacting collections from the full count, return the wrong counter |
 | Primitive `word_size` | complete body | the returned smi encodes the target word size in bytes | Smi::from | 4 / 2 / 1 / 0 | return bits |
 | The loader's error roots (`loader/error_roots.render`, wave 8) | Program::has_valid_error_roots | the result is exactly `error_roots_ok` of the root table's error slots (heap references at or above MAX_TAGGED_ERROR, pairwise different addresses); ProcessGroup::create refuses a program for which it is false, which gives the `process` predicate its conjunct (a process's program passed the check) | VeriFast's pointer_limits for the stored roots | 13 / 13 / 1 / 16 | the comparison with the next root left out; the heap check taken out |
@@ -4104,7 +4107,7 @@ compared):
 | ~~`primitive_seconds_since_epoch_local` (prims/local_epoch)~~ | ~~`#ifdef TOIT_LINUX`: mktime failure by errno on the device, by the tm_wday sentinel on the host~~ | **gone** (branch proofs/primitive-leftovers): the errno test was a bug on the device (newlib does not set errno, "Findings"); the device uses the sentinel, the same tokens as the host |
 | `OS::get_platform`, `OS::get_architecture` (prims/platform) | host OS layer (os_linux.cc, os_posix.cc); the device's are in os_esp32.cc | **the device's proved too** (branch proofs/primitive-leftovers): `prims/platform_esp32.render`, `platform_esp32c6.render`, `platform_esp32s3.render` (`@device` sidecars, below) render os_esp32.cc's definitions and the two primitives from each firmware configuration; `platform-names-esp32*` (ILP32), mutants `platform-names-esp32-provider`, `-esp32-name`, `-esp32c6-name`, `-esp32s3-name` |
 | `shortest_significand` (prims/shortest_decimal) | `#ifdef TOIT_FREERTOS`: dragonbox's compact cache | rendered `trusted` in either configuration |
-| constants `TOIT_PAGE_SIZE`, `TOIT_PAGE_SIZE_LOG2` (heap/limits, heap/object_move, heap/scavenge_roots, model/objects) | 32 KB pages on the hosts, 4 KB on the devices | **proved with the device values too**: run.sh `device_entries` verifies the four ILP32 renderings again with `device-constants.txt` in `model/constants.h` (the ghost exponent `TOIT_PAGE_SIZE_LOG2_NAT` follows; a mismatch must fail, the self-test `device-ghost-exponent-mismatch`) |
+| constants `TOIT_PAGE_SIZE`, `TOIT_PAGE_SIZE_LOG2` (heap/limits, heap/object_move, heap/scavenge_roots, model/objects) | 32 KB pages on the hosts, 4 KB on the devices | **proved with the device values too**: run.sh `device_entries` verifies the four ILP32 renderings again with `device-constants.txt` in `model/constants.h`, and since branch audit/device-config-coverage the 14 more that use a name whose definition depends on the page size (device-mc-check.sh: the decoder, the encoder and its traversals, ffi, sender, young-allocation, the marking and overflow renderings, scheduler-gc-targets, array-new, array-new-allocation, process-ids; before, those were proved with the hosts' 32 KB only) (the ghost exponent `TOIT_PAGE_SIZE_LOG2_NAT` follows; a mismatch must fail, the self-test `device-ghost-exponent-mismatch`) |
 | `time_t matches the proof model` (prims/local_time.abi.cc) | time_t is 32 bits on i686, 64 on newlib | **proved with the device type too** (branch proofs/primitive-leftovers): `device-constants.txt` line `type time_t prims/local_time.h long long` (device-check.sh: `std::is_same` with each device's compile command); run.sh verifies prims/local_epoch and prims/time_info again in that copy (`local-epoch/ILP32-device`, `time-info/ILP32-device`; localtime_r's contract is a points-to of either width); the device mutants `local-epoch-sentinel` and `time-info-seconds-of-day` must fail there too (`device_mutant`, mutant.sh `MUTANT_DEVICE=1`). The C library contracts (mktime's weekday, localtime_r's field ranges) are then newlib's as well: mktime's checked in the toolchain's libc.a ("Findings") |
 | ABI | char unsigned on the devices; int64/double aligned to 8 (4 in i686 structs); int32_t/uint32_t are long; long double, wchar_t differ | reviewed (reasons in the table): the plain-char uses are sign-independent, the typedefs have the same width and conversions, the VeriFast model has no padding facts, no rendering uses long double or wchar_t |
 
@@ -4153,6 +4156,86 @@ compiles other code, three routes, each without a new assumption:
   against the firmware's preprocessor. Rendering such a sidecar needs
   ESP-IDF and the device toolchains (render.sh fails without them, where
   device-check.sh skips).
+
+### The model-checker jobs (branch audit/device-config-coverage)
+
+The ESBMC and CBMC jobs compile their harness with run.sh's command line
+(`run.sh --list` prints each job's, both tiers): LP64 (`--64`), ILP32
+(`--32`) and their variants. Until this branch every job of a host family
+ran with the hosts' configuration only: ILP32 meant 32-bit words with the
+hosts' 32 KB pages (src/top.h: 4 KB only with `TOIT_FREERTOS` or
+`TOIT_HOST_SMALL_PAGES`) and the hosts' branches (no `TOIT_FREERTOS`, no
+`TOIT_ESP32`, the -X flags instead of Kconfig). The classic ESP32 has 32-bit
+words, 4 KB pages and its own branches. The variants:
+
+* `ILP32-4k`: `-DTOIT_HOST_SMALL_PAGES` (src/top_small_pages.h), the
+  devices' word width and page size, the hosts' branches. The heap-quota
+  jobs have theirs written out in run.sh (branch fix/receive-quota-ilp32);
+  `device_pages FAMILY` in model-check-jobs.sh gives any cpp_equivalence
+  family one, right after its ILP32 job (44 families since this branch).
+* `ILP32-esp32`: the ESP32 configuration (run.sh `ESP32_CONFIG`,
+  `../harness/device_esp32.h`): the firmware's platform macros
+  (`-DESP_PLATFORM -DESP32 -D__FREERTOS__`: TOIT_ESP32, TOIT_FREERTOS, 4 KB
+  pages), the firmware's Kconfig values (`../harness/esp32/sdkconfig.h`,
+  checked against the esp32 configuration by `device-check.sh`; the three
+  floor settings symbolic over their Kconfig range 0 to 1024 KB) and
+  ESP-IDF's `heap_caps_get_free_size` by its contract (H-CAPS: any `size_t`
+  at each call, no effect; the jobs assert against the value the VM read).
+  Jobs: `heap-quota-floor-grow`, `heap-quota-floor-external` (the floor,
+  per step: every page and every external buffer leaves the floor plus the
+  growth headroom free in the free system heap read for it), and
+  `mailbox-delivery` (a queued message's device floor test, after its
+  allocation: the free heap read is at least the floor). Mutants: the
+  hosts' two floor mutants, the floor setting taken in bytes instead of KB
+  (`heap-quota-floor-esp32-kconfig-unit`), the growth headroom dropped
+  (`heap-quota-floor-esp32-no-headroom`), the message floor test admitting
+  anything (`mailbox-delivery-esp32-floor`).
+* Device jobs of their own (compiled with `-DTOIT_FREERTOS`, often with a
+  chip's options): the `*-freertos` families, the device page backends,
+  the heap ranges, the EC618 jobs, and since this branch `popcount-xtensa`
+  (Utils::popcount as the Xtensa devices compile it, a byte loop over a
+  table; the collector's destination addresses and the popcount primitive
+  use it; the hosts' text uses the builtins).
+
+`device-mc-check.sh` (section `cxx-device`, through `device-check.sh`)
+decides which families need a device run: for every 32-bit job it compiles
+the harness with Clang to LLVM IR (-O0, the job's -I/-D) and compares the
+definitions reachable from `main` with and without
+`-DTOIT_HOST_SMALL_PAGES` (pages), and preprocesses the harness with the
+firmware's compile command (device GCC) and in the job's configuration,
+comparing the tokens of every reachable function's source range
+(branches; the harness's own functions excluded). A sensitive family needs
+its variant (`ILP32-4k` or `ILP32-esp32` for pages, `ILP32-esp32` for
+branches) or an entry of `device-coverage.txt` (covered by another job, not
+compiled for the devices, or reviewed: why the property does not depend on
+it); an unlisted one fails, and so does a stale entry. It also requires
+every rendering that uses a page-derived name (the closure over macros,
+fixpoints, predicates and contracts from TOIT_PAGE_SIZE) to be in run.sh's
+`device_entries pages` group. Self-test: a variant removed from the
+listing, an entry removed and a stale entry must each fail. Every run of
+the matrix records each model-checker job's configuration
+(`logs/model-check-config-TIER.tsv`; counts `mc_config_*` in the evidence).
+
+Result (2026-12-02, esp32): 224 families of 32-bit jobs, 94
+configuration-sensitive. Pages: 61, of which 52 have an `ILP32-4k` or
+`ILP32-esp32` variant (44 of them new), 3 are covered by a `-freertos` or
+ESP32 job of the same harness, 6 are the hosts' OS layer or snapshot
+reader. Branches: 54 families, of which 3 have `ILP32-esp32` variants
+(new); for the others each differing function is covered by a device job
+of another family (16 entries: popcount-xtensa for the compaction and
+sweep jobs, the `-freertos`, ESP32 and spare selection jobs) or listed
+with its reason (the floor only
+refuses, host-only bookkeeping, a host debugging aid, the trace cap and
+the encoding buffer size the properties are parametric in). Renderings
+with page-derived names: 18 verified with the devices' page size (14 of
+them new), 1 listed. Every device variant passed and every new mutant was
+killed; no property that holds on the hosts' configuration failed with
+the devices'. Not covered by this check: the struct layout of the device
+ABI (int64 and double 8-aligned on the devices, 4 in i686 structs: the
+jobs are i386 builds), the RISC-V and S3 configurations (the branch
+comparison uses the esp32 firmware only), and `Process::sandbox_start_check`
+(verified on no configuration). The table per family:
+opentoit-sandbox-artifacts/device-config-audit/README.md.
 
 ## What remains trusted in the C++
 
@@ -4260,5 +4343,9 @@ compiles other code, three routes, each without a new assumption:
   per-job memory caps, "Two tiers"); `slow-tier.sh` (the slow tier of one
   word width as one command, with a summary table, "Evidence at every
   gate run").
+* `device-check.sh`, `device-differences.toml`, `device-constants.txt`,
+  `device-model.sh`: the renderings under the device configuration;
+  `device-mc-check.sh`, `device-coverage.txt`: the model-checker jobs and
+  the page-derived renderings under it ("The device configuration").
 * `probes/`, `shim/`, `fcshim/`, `framac.sh`, `cn.sh`, `cxx-ast.sh`: the
   pilot's probes of other tools and of the C++ front end.

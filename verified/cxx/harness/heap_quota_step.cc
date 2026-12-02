@@ -63,6 +63,9 @@
 // MessageDecoder::register_external_allocations.
 
 #include "prelude.h"
+#ifdef CXXV_ESP32_CONFIG
+#include "device_esp32.h"
+#endif
 #include <string.h>
 // S6. memset in the VM sources (an external buffer's clearing,
 // ByteArray::_clear, through the address the header holds): nothing. The
@@ -70,6 +73,20 @@
 // process-blob-allocation's and external-blob-allocation's; ESBMC loses
 // the provenance of a pointer read back from the header's word.
 static void* clear_range(void* p, int, size_t) { return p; }
+#if defined(CXXV_ESP32_CONFIG) && defined(CXXV_HEAP_FLOOR)
+// The floor in the ESP32 configuration (heap_quota.h, S9): malloc in the VM
+// sources is malloc, and records the last read of the free system heap
+// before it, the one AllocationManager::alloc's admission of an external
+// buffer used (sandbox_floor_allows, right before its malloc).
+static intptr_t free_at_malloc;
+static unsigned reads_at_malloc;
+static void* observed_malloc(size_t size) {
+  free_at_malloc = cxxv_last_free_read;
+  reads_at_malloc = cxxv_free_reads;
+  return malloc(size);
+}
+#define malloc observed_malloc
+#endif
 #define private public
 #define protected public
 #define memset clear_range
@@ -78,6 +95,7 @@ static void* clear_range(void* p, int, size_t) { return p; }
 #undef memset
 #undef protected
 #undef private
+#undef malloc
 
 namespace toit {
 #define private public
@@ -143,6 +161,12 @@ int main() {
 
   // The policy: a sandbox, or a trusted process with a heap cap.
   policy.kind_ = nondet_bool() ? PrimitivePolicy::UNTRUSTED : PrimitivePolicy::TRUSTED;
+#ifdef CXXV_ESP32_CONFIG
+  // The floor settings: the Kconfig values (H-KCFG, device_esp32.h; their
+  // sum is at most 2 MB, so H-CFG holds), the free system heap from
+  // heap_caps_get_free_size (H-CAPS).
+  cxxv_esp32_setup();
+#else
   // The floor settings (host: the simulated system heap holds the heaps of
   // the sandboxed processes; this one as it last counted itself).
   Flags::sandbox_heap_floor = nondet_int();
@@ -160,6 +184,7 @@ int main() {
   // INTPTR_MAX (H-SIM).
   CXXV_ASSUME(0 <= sandbox.simulated_heap_bytes_ && sandbox.simulated_heap_bytes_ <= simulated_sandbox_bytes.load());
   CXXV_ASSUME(simulated_sandbox_bytes.load() <= INTPTR_MAX / 2);
+#endif
 
   // The heap before: any state that satisfies the invariant.
   word max = nondet_word();
@@ -201,6 +226,18 @@ int main() {
   // The floor job: a sandbox with a floor, the free system heap as
   // sandbox_heap_room measures it (this heap counted as it is now).
   policy.kind_ = PrimitivePolicy::UNTRUSTED;
+#ifdef CXXV_ESP32_CONFIG
+  // The ESP32 configuration: the floor and the growth headroom are the
+  // Kconfig values (here, independently of the VM's own computation of them),
+  // and every step that takes system memory is checked against the free
+  // system heap the VM read for it (S9, heap_quota.h; below for the external
+  // buffer). There is no simulated system heap; no H-SIM.
+  CXXV_ASSUME(cxxv_sandbox_heap_floor_kb > 0);
+  floor_mark = (static_cast<word>(cxxv_sandbox_heap_floor_kb) + cxxv_sandbox_growth_headroom_kb) * KB;
+  floor_checked = true;
+  reads_at_start = cxxv_free_reads;
+  reads_at_malloc = cxxv_free_reads;
+#else
   CXXV_ASSUME(Flags::sandbox_heap_floor > 0 && Flags::sandbox_growth_headroom >= 0);
   // H-SIM (host): the simulated system heap counts a sandbox's heap exactly
   // up to INTPTR_MAX / 4 (Process::count_simulated_heap clamps there; above
@@ -210,6 +247,7 @@ int main() {
   sandbox.count_simulated_heap();
   word free_before = Process::system_free_bytes();
   word mark = static_cast<word>(Flags::sandbox_heap_floor) + Flags::sandbox_growth_headroom;
+#endif
 #endif
 
   uword before_old = old_bytes, before_external = heap->external_memory_.load();
@@ -311,7 +349,17 @@ int main() {
     CXXV_ASSUME(false);
   }
 
-#ifdef CXXV_HEAP_FLOOR
+#if defined(CXXV_HEAP_FLOOR) && defined(CXXV_ESP32_CONFIG)
+  // The pages: at each installation (S9). The external buffer: against the
+  // read its admission made (the last one before its malloc).
+  uword external_after = heap->external_memory_.load();
+  uword took_external = external_after > before_external ? external_after - before_external : 0;
+  USE(taken);
+  USE(before_old);
+  CXXV_ASSERT(took_external == 0 || (reads_at_malloc > reads_at_start && free_at_malloc >= floor_mark &&
+                                     took_external <= static_cast<uword>(free_at_malloc - floor_mark)),
+              "a sandbox's heap growth leaves the floor and the growth headroom free");
+#elif defined(CXXV_HEAP_FLOOR)
   uword took = taken(before_old, before_external, heap);
   // (mark >= floor: the free heap was at or above the floor before, and is
   // at or above floor + headroom after.)
