@@ -271,11 +271,12 @@ constants() {
 # An unlisted difference fails, and so does a listed one that is gone.
 # Writes WORK/layout/report.tsv (every value of every configuration).
 layout_compile() {
-  # layout_compile NAME OBJ COMPILER ARGS...: compiles $dir/probe.cc into OBJ,
-  # dropping the lines it reports errors on (up to five rounds).
+  # layout_compile NAME OBJ COMPILER ARGS...: compiles $dir/probe.cc (or
+  # LAYOUT_SRC) into OBJ, dropping the lines it reports errors on (up to
+  # five rounds).
   local name="$1" obj="$2" round src="$dir/probe-$1.cc" lines
   shift 2
-  cp "$dir/probe.cc" "$src"
+  cp "${LAYOUT_SRC:-$dir/probe.cc}" "$src"
   for round in 1 2 3 4 5; do
     if "$@" -c -w -fno-access-control -fdiagnostics-color=never "$src" -o "$obj" > "$dir/compile-$name.log" 2>&1; then
       return 0
@@ -401,26 +402,33 @@ layout_values() {
   # layout_values OBJ NM OUT: the values, "N value" lines.
   "$2" -S "$1" | awk '$4 ~ /^toit_layout_[0-9]+$/ { n = $4; sub(/^toit_layout_/, "", n); printf "%s %d\n", n, strtonum("0x" $2) - 1 }' | sort -n > "$3"
 }
-layouts() {
-  local table="$1" used="$2" abi_types="$3" root="${4:-$REPO_ROOT}" dir="${5:-$WORK/layout}" t status=0
-  rm -rf "$dir"
-  mkdir -p "$dir"
-  vm_cxx_flags "$root"
-  local host=("$CLANG" --target=i686-linux-gnu "${VM_CXX_FLAGS[@]}")
-  printf '#include "%s"\n' "$ANNOTATED_DIR/layout-probe.h" > "$dir/records.cc"
-  "${host[@]}" -fsyntax-only -w -Xclang -fdump-record-layouts-complete "$dir/records.cc" > "$dir/dump.txt" 2> "$dir/dump.log" \
-    || { echo "FAIL  layouts: layout-probe.h does not compile for the host (i686; $dir/dump.log)"; return 1; }
-  # The records: the used types and the table's `probe` lines (template
-  # instances: every instance the headers declare).
-  { cat "$used"; awk '$2 == "probe" { print $1 }' "$table"; } | sort -u > "$dir/wanted.txt"
-  # The dump's records (outermost lines) and their direct members: "INDEX
-  # RECORD FIELD" lines, FIELD sizeof, alignof or the member's name.
-  : > "$dir/bit-fields.txt"
-  awk -v wanted="$dir/wanted.txt" -v bits="$dir/bit-fields.txt" '
-    BEGIN { while ((getline w < wanted) > 0) W[w] = 1 }
+# layout_map DUMP WANTED BITS: the records of Clang's record-layout dump
+# DUMP that WANTED names (a record's name without template arguments, the
+# anonymous namespace left out: the probe names such a type from inside its
+# unit), as "FIELD<TAB>RECORD" lines (sizeof, alignof, each direct data
+# member); bit-fields to BITS. A record without a name of its own (typedef
+# struct { ... } NAME;) is named by its typedef, read from its source; an
+# empty class has its sizeof and alignof.
+layout_map() {
+  awk -v wanted="$2" -v bits="$3" '
+    function norm(s) { gsub(/\(anonymous namespace\)::/, "", s); return s }
+    # The typedef name of the unnamed record at FILE:LINE: the first "} NAME;"
+    # line from there.
+    function typedef_name(file, line,   l, i, name, mm) {
+      name = ""; i = 0
+      while ((getline l < file) > 0) {
+        if (++i < line) continue
+        if (match(l, /^[ \t]*\}[ \t]*([A-Za-z_][A-Za-z_0-9]*)[ \t]*;/, mm)) { name = mm[1]; break }
+      }
+      close(file)
+      return (name in TAIL) ? TAIL[name] : ""
+    }
+    BEGIN { while ((getline w < wanted) > 0) { w = norm(w); W[w] = 1; t = w; sub(/^.*::/, "", t); TAIL[t] = w } }
     /\*\*\* Dumping AST Record Layout/ { rec = ""; next }
     rec == "" && match($0, /^ +0 \| (class|struct|union) (.*)$/, m) {
-      r = m[2]; base = r; gsub(/<.*$/, "", base)
+      r = m[2]; sub(/ \(empty\)$/, "", r)
+      if (match(r, /^([A-Za-z_0-9:]*::)?\(unnamed at (.*):([0-9]+):[0-9]+\)$/, um)) { r = typedef_name(um[2], um[3]); if (r == "") { rec = "-"; next } }
+      r = norm(r); base = r; gsub(/<.*$/, "", base)
       if (!(base in W) || r ~ /\(anonymous|\(unnamed|lambda/ || (r in seen)) { rec = "-"; next }
       rec = r; seen[r] = 1; order[++n] = r; next }
     # A bit-field (offset BYTE:FIRST-LAST): its layout is not measured.
@@ -436,32 +444,93 @@ layouts() {
         r = order[i]; print "sizeof\t" r; print "alignof\t" r
         k = split(fields[r], fs, " "); for (j = 1; j <= k; j++) print fs[j] "\t" r
       }
-    }' "$dir/dump.txt" | awk -F'\t' '{ print NR "\t" $2 "\t" $1 }' > "$dir/map.tsv"
+    }' "$1"
+}
+layouts() {
+  local table="$1" used="$2" abi_types="$3" root="${4:-$REPO_ROOT}" dir="${5:-$WORK/layout}" t status=0
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  vm_cxx_flags "$root"
+  local host=("$CLANG" --target=i686-linux-gnu "${VM_CXX_FLAGS[@]}")
+  printf '#include "%s"\n' "$ANNOTATED_DIR/layout-probe.h" > "$dir/records.cc"
+  "${host[@]}" -fsyntax-only -w -Xclang -fdump-record-layouts-complete "$dir/records.cc" > "$dir/dump.txt" 2> "$dir/dump.log" \
+    || { echo "FAIL  layouts: layout-probe.h does not compile for the host (i686; $dir/dump.log)"; return 1; }
+  # The records: the used types and the table's `probe` lines (template
+  # instances: every instance the headers declare).
+  { cat "$used"; awk '$2 == "probe" { print $1 }' "$table"; } | sort -u > "$dir/wanted.txt"
+  # The dump's records (outermost lines) and their direct members: "INDEX
+  # RECORD FIELD UNIT" lines, FIELD sizeof, alignof or the member's name,
+  # UNIT 0 for layout-probe.h's records.
+  : > "$dir/bit-fields.txt"
+  layout_map "$dir/dump.txt" "$dir/wanted.txt" "$dir/bit-fields.txt" | awk -F'\t' '{ print NR "\t" $2 "\t" $1 "\t0" }' > "$dir/map.tsv"
+  # The records declared in a .cc file or in a header layout-probe.h does not
+  # include (device-layout.txt `unit` entries): each FILE is a unit of its
+  # own (the probe includes it, as the harnesses include the .cc files),
+  # measured as the records above in every configuration. Units: FILE per
+  # line, numbered from 1.
+  awk '$2 == "unit" { print $3 }' "$table" | sort -u > "$dir/units.txt"
+  local unit k=0
+  while read -r unit; do
+    k=$((k + 1))
+    awk -v f="$unit" '$2 == "unit" && $3 == f { print $1 }' "$table" > "$dir/wanted-u$k.txt"
+    printf '#include "%s"\n' "$root/$unit" > "$dir/records-u$k.cc"
+    if ! "${host[@]}" -fsyntax-only -w -fno-access-control -Xclang -fdump-record-layouts-complete "$dir/records-u$k.cc" \
+        > "$dir/dump-u$k.txt" 2> "$dir/dump-u$k.log"; then
+      echo "FAIL  layouts: the unit $unit does not compile for the host (i686; $dir/dump-u$k.log)"
+      status=1
+      continue
+    fi
+    layout_map "$dir/dump-u$k.txt" "$dir/wanted-u$k.txt" "$dir/bit-fields.txt" |
+      awk -F'\t' -v b="$(wc -l < "$dir/map.tsv")" -v u="$k" '{ print b + NR "\t" $2 "\t" $1 "\t" u }' >> "$dir/map.tsv"
+  done < "$dir/units.txt"
   if [ -s "$dir/bit-fields.txt" ]; then
     echo "FAIL  layouts: a measured record has a bit-field, whose layout the probe does not compare (offsetof cannot name it):"
     awk 'NR <= 5 { print "  " $0 }' "$dir/bit-fields.txt"
     status=1
   fi
-  # The unit: a typedef per record (a template argument list has commas,
-  # offsetof is a macro), a line per value.
-  {
-    echo "// Generated by device-check.sh (layouts): do not edit."
-    printf '#include "%s"\n' "$ANNOTATED_DIR/layout-probe.h"
-    echo '#define L(n, v) extern "C" { char toit_layout_##n[(v) + 1]; }'
-    awk -F'\t' '!($2 in T) { T[$2] = ++n; print "typedef " $2 " toit_layout_t" n ";" }
-      { t = "toit_layout_t" T[$2]
-        if ($3 == "sizeof") print "L(" $1 ", sizeof(" t "))"
-        else if ($3 == "alignof") print "L(" $1 ", alignof(" t "))"
-        else print "L(" $1 ", offsetof(" t ", " $3 "))" }' "$dir/map.tsv"
-  } > "$dir/probe.cc"
+  # The probe units: a typedef per record (a template argument list has
+  # commas, offsetof is a macro), a line per value; probe.cc for
+  # layout-probe.h's records, probe-uK.cc for unit K's.
+  local u
+  for u in $(seq 0 "$k"); do
+    local src="$dir/probe.cc" include="$ANNOTATED_DIR/layout-probe.h"
+    [ "$u" = 0 ] || { src="$dir/probe-u$u.cc"; include="$root/$(sed -n "${u}p" "$dir/units.txt")"; }
+    {
+      echo "// Generated by device-check.sh (layouts): do not edit."
+      printf '#include "%s"\n' "$include"
+      echo '#define L(n, v) extern "C" { char toit_layout_##n[(v) + 1]; }'
+      awk -F'\t' -v u="$u" '$4 != u { next }
+        !($2 in T) { T[$2] = ++n; print "typedef " $2 " toit_layout_t" n ";" }
+        { t = "toit_layout_t" T[$2]
+          if ($3 == "sizeof") print "L(" $1 ", sizeof(" t "))"
+          else if ($3 == "alignof") print "L(" $1 ", alignof(" t "))"
+          else print "L(" $1 ", offsetof(" t ", " $3 "))" }' "$dir/map.tsv"
+    } > "$src"
+  done
+  # layout_config NAME NM COMPILER ARGS...: the values of every probe unit in
+  # one configuration (values-NAME.txt). layout-probe.h's must compile; a
+  # unit that does not (a .cc the configuration does not build) leaves its
+  # records absent there.
+  layout_config() {
+    local name="$1" nm_tool="$2" uu
+    shift 2
+    LAYOUT_SRC="$dir/probe.cc" layout_compile "$name" "$dir/$name.o" "$@" || return 1
+    layout_values "$dir/$name.o" "$nm_tool" "$dir/values-$name.txt"
+    for uu in $(seq 1 "$k"); do
+      if LAYOUT_SRC="$dir/probe-u$uu.cc" layout_compile "$name-u$uu" "$dir/$name-u$uu.o" "$@"; then
+        layout_values "$dir/$name-u$uu.o" "$nm_tool" "$dir/values-$name-u$uu.txt"
+        cat "$dir/values-$name-u$uu.txt" >> "$dir/values-$name.txt"
+      else
+        echo "note  layouts: the unit $(sed -n "${uu}p" "$dir/units.txt") does not compile in the $name configuration: its records are absent there"
+      fi
+    done
+  }
   # The configurations. A typedef line that does not compile drops the
   # values of its record (absent).
   local configs="host abi"
-  layout_compile host "$dir/host.o" "${host[@]}" || { echo "FAIL  layouts: the probe does not compile for the host ($dir/compile-host.log)"; return 1; }
-  layout_values "$dir/host.o" nm "$dir/values-host.txt"
-  layout_compile abi "$dir/abi.o" "${host[@]}" -malign-double -funsigned-char -DTOIT_HOST_SMALL_PAGES \
+  layout_config host nm "${host[@]}" || { echo "FAIL  layouts: the probe does not compile for the host ($dir/compile-host.log)"; return 1; }
+  layout_config abi nm "${host[@]}" -malign-double -funsigned-char -DTOIT_HOST_SMALL_PAGES \
     || { echo "FAIL  layouts: the probe does not compile in the abi configuration ($dir/compile-abi.log)"; return 1; }
-  layout_values "$dir/abi.o" nm "$dir/values-abi.txt"
   for t in $LAYOUT_TARGETS; do
     local words=() args=() skip=0 w
     mapfile -t words < <("$DEVICE_CONFIG" --command "$t" src/objects.cc) || return 1
@@ -470,9 +539,8 @@ layouts() {
       case "$w" in -o|-c) skip=1; continue ;; */src/objects.cc|-fdiagnostics-color=*|-Werror*) continue ;; esac
       args+=("${w//$REPO_ROOT\//$root/}")
     done
-    layout_compile "$t" "$dir/$t.o" "${words[0]}" "${args[@]}" "-I$root/src" \
+    layout_config "$t" "${words[0]%g++}nm" "${words[0]}" "${args[@]}" "-I$root/src" \
       || { echo "FAIL  layouts: the probe does not compile for $t ($dir/compile-$t.log)"; status=1; continue; }
-    layout_values "$dir/$t.o" "${words[0]%g++}nm" "$dir/values-$t.txt"
     configs="$configs $t"
   done
   # The scalar facts of abi-probe.cc in the abi configuration (the device
@@ -484,14 +552,15 @@ layouts() {
   awk -v dir="$dir" -v configs="$configs" -v targets="$LAYOUT_TARGETS" -v table="$table" \
       -v used="$used" -v abitypes="$abi_types" '
     function listed(entry_targets, t) { return entry_targets == "*" || index("," entry_targets ",", "," t ",") > 0 }
+    function norm(s) { gsub(/\(anonymous namespace\)::/, "", s); return s }
     BEGIN {
       nc = split(configs, C, " "); nt = split(targets, TG, " ")
-      while ((getline l < (dir "/map.tsv")) > 0) { split(l, a, "\t"); rec[a[1]] = a[2]; fld[a[1]] = a[3]; N = a[1]; R[a[2]] = 1 }
+      while ((getline l < (dir "/map.tsv")) > 0) { split(l, a, "\t"); rec[a[1]] = a[2]; fld[a[1]] = a[3]; N = a[1]; R[a[2]] = 1; if (a[4] == 0) MAIN[a[2]] = 1 }
       for (i = 1; i <= nc; i++) {
         f = dir "/values-" C[i] ".txt"
         while ((getline l < f) > 0) { split(l, a, " "); V[C[i], a[1]] = a[2] }
       }
-      while ((getline l < used) > 0) U[l] = 1
+      while ((getline l < used) > 0) U[norm(l)] = 1
       while ((getline l < abitypes) > 0) A[l] = 1
       while ((getline l < table) > 0) {
         if (l ~ /^[ \t]*(#|$)/) continue
@@ -500,6 +569,8 @@ layouts() {
         else if (w[2] == "config") { E_cfg[w[1]] = w[3]; E_cfg_line[w[1]] = l }
         else if (w[2] == "probe") { E_probe[w[1]] = l }
         else if (w[2] == "unprobed") { E_unprobed[w[1]] = l }
+        else if (w[2] == "unit") { E_unit[w[1]] = l }
+        else if (w[2] == "unmeasured") { E_unmeasured[w[1]] = l }
         else if (w[1] == "fact") { E_fact[w[2]] = w[3]; E_fact_line[w[2]] = l }
         else if (w[1] == "render") { }
         else { print "FAIL  device-layout.txt: not an entry: " l; failures++ }
@@ -567,6 +638,26 @@ layouts() {
         else used_unprobed[u] = 1
       }
       for (e in E_unprobed) if (!(e in used_unprobed)) { print "FAIL  device-layout.txt: stale unprobed entry: " E_unprobed[e]; failures++ }
+      # Every struct type a job uses is measured (layout-probe.h, or a unit
+      # entry: a .cc file or another header) or listed unmeasured with why
+      # no job depends on its layout.
+      nunm = 0; nunit = 0
+      for (u in U) {
+        if (u in probed) {
+          if (u in E_unmeasured) { print "FAIL  device-layout.txt: stale unmeasured entry (the probe measures it): " E_unmeasured[u]; failures++ }
+          continue
+        }
+        if (u in E_unmeasured) { nunm++; used_unm[u] = 1; continue }
+        print "FAIL  layouts: " u " is used by a model-checker job and the probe does not measure it (declared in a .cc file or a header layout-probe.h does not include: a unit entry) and device-layout.txt has no unmeasured entry"; failures++
+      }
+      for (e in E_unmeasured) if (!(e in used_unm) && !(e in probed)) { print "FAIL  device-layout.txt: stale unmeasured entry (no job uses it): " E_unmeasured[e]; failures++ }
+      for (e in E_unit) {
+        if (!(e in probed)) { print "FAIL  device-layout.txt: a unit entry whose file does not declare its record (not measured): " E_unit[e]; failures++ }
+        else if (e in MAIN) { print "FAIL  device-layout.txt: a redundant unit entry (layout-probe.h declares the record): " E_unit[e]; failures++ }
+        else if (!(e in U)) { print "FAIL  device-layout.txt: a unit entry for a type no job uses: " E_unit[e]; failures++ }
+        else nunit++
+      }
+      printf "layouts: %d used struct types measured in their units (.cc files, other headers), %d listed unmeasured\n", nunit, nunm
       printf "layouts: %d records (%d values) on %s; %d with the devices'"'"' 64-bit alignment, %d record/target differences from the abi configuration\n", records, N, configs, nabi, ncfg
       exit failures > 0
     }' || status=1
@@ -640,6 +731,21 @@ layout_selftests() {
   lst planted-alignment "$LAYOUT_TABLE" "toit::OSPageExtent is laid out otherwise with the devices' 64-bit alignment .*planted_wide" "$tree"
   # (A member the host lacks is not measured itself; it moves the others.)
   lst planted-declaration "$LAYOUT_TABLE" "toit::OSPageExtent differs on [a-z0-9]+ from the abi configuration .*planted_before\\(0/4\\)" "$tree"
+  # The used types outside layout-probe.h (branch proofs/audit-leftovers): a
+  # unit entry or an unmeasured entry removed, a stale unmeasured entry, and
+  # an int64 planted in a record of a .cc file (NestingTracker, messaging.cc:
+  # measured by its unit, so its alignment difference is found).
+  grep -v '^toit::NestingTracker unit ' "$LAYOUT_TABLE" > "$m/no-unit.txt"
+  lst no-unit-entry "$m/no-unit.txt" "toit::NestingTracker is used by a model-checker job and the probe does not measure it"
+  grep -v '^toit::SpawnThread unmeasured ' "$LAYOUT_TABLE" > "$m/no-unmeasured.txt"
+  lst no-unmeasured-entry "$m/no-unmeasured.txt" "toit::SpawnThread is used by a model-checker job and the probe does not measure it"
+  { cat "$LAYOUT_TABLE"; echo "toit::Chunk unmeasured self-test"; } > "$m/stale-unmeasured.txt"
+  lst stale-unmeasured "$m/stale-unmeasured.txt" "stale unmeasured entry .*toit::Chunk"
+  rm "$tree/src/messaging.cc"
+  FROM=$'  int* nesting_;\n};' TO=$'  int* nesting_;\n  int64 planted_wide;\n};' \
+    perl -0pe '$n = s/\Q$ENV{FROM}\E/$ENV{TO}/g; END { exit($n == 1 ? 0 : 1) }' "$REPO_ROOT/src/messaging.cc" > "$tree/src/messaging.cc" \
+    || { echo "self-test FAIL  layouts-planted-unit: NestingTracker's member is not found once in src/messaging.cc"; return $((failures + 1)); }
+  lst planted-unit "$LAYOUT_TABLE" "toit::NestingTracker is laid out otherwise with the devices' 64-bit alignment .*sizeof" "$tree"
   return $failures
 }
 

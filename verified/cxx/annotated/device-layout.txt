@@ -19,6 +19,16 @@
 #   RECORD probe REASON           measured although no job's code uses it
 #   RECORD unprobed REASON        a type with a 64-bit alignment difference
 #                                 that the probe does not name
+#   RECORD unit FILE REASON       a used type declared in FILE (a .cc file or
+#                                 a header layout-probe.h does not include):
+#                                 measured like the others by a probe unit
+#                                 that includes FILE (as the harnesses
+#                                 include the .cc files)
+#   RECORD unmeasured REASON      a used type the probe does not measure (a
+#                                 harness's own type, an OS record of one
+#                                 device): why no job depends on its layout
+#                                 differing (every used type is measured or
+#                                 listed so; branch proofs/audit-leftovers)
 #   fact NAME TARGETS REASON      an abi-probe.cc fact in which the abi
 #                                 configuration and a device differ
 #   render FUNCTION char|abi REASON
@@ -59,6 +69,8 @@ toit::Mutex config esp32,esp32s3,esp32c6,ec618 the OS's lock (pthread_mutex_t on
 toit::ProtectableAlignedMemory config esp32,esp32s3,esp32c6,ec618 the hosts' snapshot reader's memory (src/os.cc, mmap): not declared for the devices
 toit::SnapshotAllocator config esp32,esp32s3,esp32c6,ec618 the hosts' snapshot reader (#ifndef TOIT_FREERTOS): not declared for the devices
 toit::SnapshotReader config esp32,esp32s3,esp32c6,ec618 the hosts' snapshot reader (#ifndef TOIT_FREERTOS): not declared for the devices
+toit::HeapAllocator config esp32,esp32s3,esp32c6,ec618 the hosts' snapshot reader (src/snapshot.cc, #ifndef TOIT_FREERTOS): not declared for the devices
+toit::ImageAllocator config esp32,esp32s3,esp32c6,ec618 the hosts' snapshot reader (src/snapshot.cc, #ifndef TOIT_FREERTOS): not declared for the devices
 # The EC618's ARM EABI GCC packs a small enumeration into a byte
 # (-fshort-enums is its default; fact sizeof_small_enum below): an enum
 # member that is followed by a smaller-aligned one moves the latter. No
@@ -67,6 +79,38 @@ toit::SnapshotReader config esp32,esp32s3,esp32c6,ec618 the hosts' snapshot read
 # values).
 toit::ObjectHeap config ec618 last_allocation_result_ (AllocationResult) is a byte: owner_ moves from 12 to 8; the object's size is the same
 toit::PrimitivePolicy config ec618 kind_ (an enumeration) is a byte: owned_ moves from 4 to 1
+
+# --- The used types declared in .cc files and in headers layout-probe.h does
+# not include (before branch proofs/audit-leftovers not measured at all).
+toit::V2FrameWalker unit src/objects.cc the format-2 frame walker of Stack::frames_do (encode-trace-stack, -frame-step)
+toit::EmptyCardRun unit src/third_party/dartino/object_memory_mark_sweep.cc sweep_empty_cards.h's result record, included into toit there (gc-sweep-chunk)
+toit::SweepCardStep unit src/third_party/dartino/object_memory_mark_sweep.cc sweep_empty_cards.h's per-card step, included into toit there (gc-sweep-chunk)
+toit::SweepFreeRegion unit src/third_party/dartino/object_memory_mark_sweep.cc the sweep's free-region cursor (gc-sweep-free-region, gc-sweep-chunk)
+toit::HeapObjectPointerVisitor unit src/third_party/dartino/two_space_heap.cc the scavenge's object visitor
+toit::EncodeFrameCallback unit src/encoder.cc the trace's frame selection (encoder-frames, encode-trace-*)
+toit::EncodeVisitor unit src/encoder.cc encoder_visitor.h's visitor, which encoder.cc includes (encode-trace-*)
+toit::Visitor unit src/encoder.cc visitor.h's base visitor, which encoder.cc includes (encode-trace-*; gc-stack-scan-entry declares a harness type of the same name)
+toit::MarkingShim unit src/heap_roots.cc the mark phase's root callback
+toit::NestingTracker unit src/messaging.cc the message encoder's nesting limit
+toit::TimerResourceGroup unit src/resources/timer.cc the timer primitives' resource group (timer-*)
+toit::V2TableLiteral unit src/v2_method_table.cc v2_compute_method_table.h's literal record, which v2_method_table.cc includes into toit (v2-table-compute)
+toit::HeapAllocator unit src/snapshot.cc the hosts' snapshot reader (anonymous namespace; not compiled for the devices: config entry below)
+toit::ImageAllocator unit src/snapshot.cc the hosts' snapshot reader (anonymous namespace; not compiled for the devices: config entry below)
+# Not measured: the OS records of one device (the EC618's and the ESP32's OS
+# layers, their event sources) and the harnesses' own types. Each has only
+# pointers, 32-bit integers, bools, enums with a fixed 32-bit type and
+# arrays of them (laid out alike by i686, Xtensa, RISC-V and ARM EABI: abi-
+# probe.cc's facts), and no job reads one through its bytes.
+toit::InterruptMaskGuard unmeasured os_ec618.cc (EC618 only, CMSIS intrinsics): one uint32_t; the ec618 jobs use its constructor and destructor only
+toit::ThreadMapEntry unmeasured os_ec618.cc (EC618 only): two pointers (TaskHandle_t, Thread*); ec618-thread-map and -spawn compare entries member by member
+toit::ThreadData unmeasured os_ec618.cc and os_esp32.cc (one device's OS layer each): handles (pointers) and, on the ESP32, a timer record; ec618-thread-spawn reaches the EC618 one's members by name through the thread's handle
+toit::ConditionVariable unmeasured the OS layers' (os_posix.cc, os_esp32.cc, os_freertos.h): the scheduler and timer jobs declare it opaque and pass its address to their own OS::wait_us/signal models; no member is read
+toit::CompletionEventMailbox unmeasured event_sources/i2s_mailbox_ec618.h (EC618 only): arrays of std::atomic<uint32_t>; ec618-mailbox-race reaches them by name
+toit::Ec618EventMailbox unmeasured event_sources/mailbox_ec618.h (EC618 only): a CompletionEventMailbox (above); ec618-mailbox reaches it by name
+toit::Event unmeasured event_ec618.h's (EC618 only: an enum with the fixed type uint32_t and a word) and event_worker_start.cc's harness stand-in; the job compares the queue's item size with sizeof(Event) in the same compile
+toit::Ec618EventSource unmeasured event_sources/uart_ec618.h (EC618 only) and event_worker_start.cc's harness stand-in (whose own storage, sizeof of the stand-in, the harness places it in)
+toit::ObservedInstance unmeasured a harness type (event_worker_start.cc): the instance pointer of its Ec618EventSource stand-in, not compiled for any device
+toit::SpawnThread unmeasured a harness type (ec618_thread_spawn.cc): the thread object the job spawns, not compiled for any device
 
 # --- The scalar facts of abi-probe.cc (the abi configuration against a device).
 fact int32_is_int esp32,esp32s3,esp32c6,ec618 newlib's int32_t is long (glibc's int): the same width and conversions on a 32-bit target (device-differences.toml)

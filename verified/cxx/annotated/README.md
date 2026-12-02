@@ -4377,11 +4377,25 @@ and writes them with memcpy (`HeapObject::_int64_at`), so no 8-aligned
 load is assumed (and on these cores a 4-aligned 64-bit access is two word
 accesses).
 
-Not covered: a struct declared in a .cc file that no header names (25 of
-the used types: visitors, the EC618 OS layer's records, harness-side
-types; none has a 64-bit member the abi analysis flags), the device
-compiler's code for the same layout (the codegen sections), and records
-the jobs do not reach.
+Since branch proofs/audit-leftovers every used type is measured or listed:
+the 27 the probe missed (declared in .cc files or headers layout-probe.h
+does not include, or empty classes) are 17 measured now: 3 empty heap
+object classes (ByteArray, String, Task: sizeof and alignof), 14 by probe
+units (device-layout.txt `unit FILE`: the probe includes the .cc file or
+header, as the harnesses do, and measures it in every configuration: the
+frame walker, the sweep's three records, the scavenge visitor, the
+encoder's frame callback and visitors, the marking shim, the nesting
+tracker, the timer resource group, the method-table literal, the hosts'
+two snapshot allocators), none of which differs between host, abi and a
+device but by declaration (the snapshot allocators are not on the
+devices); 10 are listed `unmeasured` with why no job depends on their
+layout (the EC618 and ESP32 OS layers' records and event mailboxes:
+pointers, 32-bit integers, fixed 32-bit enums, reached by name; the
+harnesses' own types). A used type neither measured nor listed fails, a
+stale entry fails (self-tests: a unit and an unmeasured entry removed, a
+stale entry, an int64 planted in a .cc file's record). Not covered: the
+device compiler's code for the same layout (the codegen sections), and
+records the jobs do not reach.
 
 ## What remains trusted in the C++
 
