@@ -2906,6 +2906,60 @@ of #3378, malformed system messages of #3381) become mutants with them.
 
 ## Findings
 
+Branch audit/device-abi-layout (the device ABI; "The device ABI" below):
+
+* **The oom_clean and ro_kept snapshots did not see every write** (FIXED
+  in the harness, `harness/oom_clean.h`; no VM change). `cxxv::Snapshot`
+  compared an object word by word through a `const uword*`, sizeof(T)
+  bytes long. Two ESBMC 8.6 behaviours made it blind:
+  (1) a word read at a non-zero offset of a struct whose members there are
+  narrower than a word (a bool, an uint8 or uint16; at LP64 also an uint32)
+  reads the struct's first bytes (the counterexample's byte_extract
+  offsets are 0..3 for `w[1]`); a write to such a member was not seen;
+  (2) ESBMC lays out structs itself (int64, uint64 and double 8-aligned
+  also for i686, where Clang's sizeof aligns them to 4; classes with
+  virtual functions otherwise than the Itanium ABI), and sizeof(Process)
+  bytes end before Process's last members in ESBMC's object at every
+  width (at LP64 too: ObjectHeap's TwoSpaceHeap holds polymorphic spaces).
+  So a primitive that, on its out-of-memory path, set
+  `Process::heap_stats_requested_` (a bool) or `Process::current_bcp_`
+  (the last member) passed "the caller process is unchanged" at LP64 and
+  ILP32: the mutants `timer-init-oom-heap-stats` and `timer-init-oom-tail`
+  verified before the fix and are killed after it (LP64, ILP32,
+  ILP32-abi). The snapshot now assembles each word from its bytes and
+  covers ESBMC's extent of the object (the distance to `object + 1`, at
+  most twice sizeof(T), asserted); `snapshot-reach` (harness
+  snapshot_reach.cc: a bool, uint8, uint16, uint32 after a word, the
+  members after an int64 and a double, a polymorphic class's members) fails
+  at every width with the old snapshot and passes with the new. The
+  properties of every job that uses a snapshot were rerun (fast tier in
+  full). No VM defect behind it: every property still holds.
+* **ESBMC 8.6's `--funsigned-char` does nothing** (its Clang invocation
+  does not get the flag; `-funsigned-char` as one word, through its `-f`
+  passthrough, does). And its `--32` jobs mix two layouts: Clang's i686
+  sizeof, offsetof and alignof with ESBMC's own 8-aligned placement of
+  64-bit members (a byte write at `offsetof(S, x)` does not reach `x`).
+  `-Wp,-malign-double` (Clang's preprocessor-and-front-end options pass
+  through ESBMC's `-W`) makes both the devices' layout. The ILP32-abi
+  variants use both flags.
+* **The EC618 has no sandbox heap floor** (not a proof gap: a fact the
+  branch comparison on the EC618 shows). `Process::sandbox_heap_floor`,
+  `sandbox_growth_headroom` and `system_free_bytes` are 0 under
+  `TOIT_FREERTOS` without `TOIT_ESP32`: the floor guarantee the ESP32 jobs
+  prove does not exist on an EC618 firmware with sandboxes (its
+  `EC618_SANDBOX` defaults to OFF). The jobs cover the EC618's case (the
+  hosts' symbolic floor includes 0).
+* **The EC618 packs small enumerations into a byte** (its ARM EABI GCC
+  defaults to `-fshort-enums`; the ESP32 chips and i686 do not):
+  `ObjectHeap::owner_` and `PrimitivePolicy::owned_` sit at other offsets
+  than in every other configuration. No proof reads an enumeration
+  through its bytes or takes its size (device-layout.txt); the EC618's FFI
+  structs agree between its C++ and its Rust (`layout-device`, which now
+  checks the EC618 too: before, its FFI layout was compared nowhere).
+
+No device variant failed: every property proved in the i686 model holds
+in the ILP32-abi model (the devices' struct layout and unsigned char).
+
 Branch proofs/primitive-leftovers (the device configuration):
 
 * **A local time the ESP32 cannot convert was the timestamp -1** (FIXED
@@ -4230,12 +4284,102 @@ the encoding buffer size the properties are parametric in). Renderings
 with page-derived names: 18 verified with the devices' page size (14 of
 them new), 1 listed. Every device variant passed and every new mutant was
 killed; no property that holds on the hosts' configuration failed with
-the devices'. Not covered by this check: the struct layout of the device
-ABI (int64 and double 8-aligned on the devices, 4 in i686 structs: the
-jobs are i386 builds), the RISC-V and S3 configurations (the branch
-comparison uses the esp32 firmware only), and `Process::sandbox_start_check`
-(verified on no configuration). The table per family:
+the devices'. Not covered by this check then: the struct layout of the
+device ABI (int64 and double 8-aligned on the devices, 4 in i686 structs:
+the jobs are i386 builds) and the RISC-V, S3 and EC618 configurations
+(the branch comparison used the esp32 firmware only): both since branch
+audit/device-abi-layout ("The device ABI" below). Still not:
+`Process::sandbox_start_check` (verified on no configuration). The table
+per family:
 opentoit-sandbox-artifacts/device-config-audit/README.md.
+
+### The device ABI (branch audit/device-abi-layout)
+
+The proofs' 32-bit configuration is i686's data layout; the devices' is
+not. Measured (abi-probe.cc, compiled for each configuration): on all
+four devices (classic ESP32, ESP32-S3: Xtensa; ESP32-C6: RISC-V; EC618:
+ARM Cortex-M3) int64, uint64 and double are 8-aligned inside structs (4
+in i686 structs), plain char is unsigned (Xtensa too), all are
+little-endian with arithmetic right shifts; the EC618 packs a small
+enumeration into a byte (`-fshort-enums`, 4 bytes elsewhere);
+`max_align_t` is 16-aligned on the C6 (its long double), 8 on the others
+(-malign-double i686: 8); long double and wchar_t differ (no proved code
+uses them); int32_t is long under newlib. No measured record has a
+bit-field (layouts fails on one).
+
+What the tools model:
+
+* **VeriFast** (ILP32 renderings): a struct is its members' chunks, so
+  only the scalars' sizes matter (the devices' too); no rendering may use
+  a struct's layout (device-check.sh fails on a sizeof or offsetof of a
+  struct, padding or a struct taken apart into bytes in a rendering: none
+  does). Its char is signed: each rendered function's unit is compiled to
+  LLVM IR as it is and with `-funsigned-char` (and with `-malign-double`),
+  and a function whose IR differs needs an entry (device-layout.txt
+  `render`): of 594 rendered functions only `format_fixed_double` differs
+  with unsigned char (it compares bytes with '.', 'e', 'E' for equality:
+  sign-independent), none with the 64-bit alignment.
+* **ESBMC `--32`**: Clang's i686 sizeof, offsetof and alignof, ESBMC's
+  own member placement (64-bit members 8-aligned), signed char. The
+  ILP32-abi variant (run.sh `device_abi`, `DEVICE_ABI_FLAGS`:
+  `--32 -Wp,-malign-double -funsigned-char -DTOIT_HOST_SMALL_PAGES`) is
+  the devices' layout and char throughout (with their page size).
+  device-mc-check.sh decides who needs it: every 32-bit job's reachable
+  definitions and the struct types they use, compiled as they are, with
+  `-malign-double` (abi) and with `-funsigned-char` (char), alignment
+  hints, dereferenceable sizes and struct field indices aside (the model
+  checkers address members by name). Result: 31 families depend on the
+  64-bit alignment (the snapshots of Process, PolicyQuotas,
+  Scheduler::ExitState, the FFI context the core-entry harness clears with
+  sizeof, a harness record with an int64), 4 on char (two environment
+  tests by equality, a harness's expected tag, the hosts' OS layer). All
+  but the hosts' OS layer run as ILP32-abi (32 families with
+  `snapshot-reach`; 4 of them in the slow tier); every variant verifies.
+  Self-tests: a variant removed (abi and char), a stale entry.
+* **The layouts** (device-check.sh `layouts`, device-layout.txt): the
+  struct types the 32-bit jobs' code uses (used-types.txt: 113, of which
+  88 named in layout-probe.h's headers; the rest are declared in .cc
+  files, harness or OS-specific, none with a 64-bit alignment difference
+  unlisted) are measured member by member (591 values) in i686 (host),
+  the ILP32-abi model (abi) and with each device's compile command, and
+  compared: 13 records differ between host and abi (the 64-bit members:
+  Process, its HeapStats, PolicyQuotas, PrimitivePolicy, ProcessGroup,
+  Scheduler and its ExitState, Interpreter::Result, SandboxRestartDamper
+  and its Entry, Timer, OutOfMemoryReportLimiter, toit_v2_context), each
+  listed with how the proofs cover it; 22 record/target pairs differ
+  between abi and a device, all declarations (the hosts' simulated heap
+  counter in Process, Mutex, the hosts' snapshot reader) or the EC618's
+  short enums (ObjectHeap, PrimitivePolicy), each listed; abi-probe's
+  facts in the abi model are each device's but long double, wchar_t, the
+  int32_t typedef, the C6's max_align_t, the EC618's enums and biggest
+  alignment (listed). So the ILP32-abi model is the devices' layout for
+  every probed struct whose declaration the devices share. Self-tests
+  (`--self-test`): an abi, a config and a render entry removed, a stale
+  entry, and a copy of src/ with an int64 and a device-only member
+  planted in OSPageExtent.
+* **Branches on all four devices**: device-mc-check.sh compares every
+  reachable function with the ESP32, S3, C6 and EC618 firmware
+  configurations (device_config.sh now configures the EC618's CMake
+  build); an ILP32-esp32 variant covers another target where the
+  function's device text is the ESP32's. The S3 and C6 add nothing; the
+  EC618 adds its floor functions (no floor), ARM's aligned marking
+  (covered by gc-mark-all-aligned) and an EC618 job's FreeRTOS constants
+  (device-coverage.txt).
+* **The FFI layout on the EC618**: device_layout_check.sh (section
+  `layout-device`) now builds the core's Rust for thumbv7m-none-eabi
+  against the EC618's C++: 400 values agree.
+
+Heap objects' 64-bit payloads (Double, LargeInteger, the int64 fields of
+instances) are at word offsets, 4-aligned on 32-bit heaps: the C++ reads
+and writes them with memcpy (`HeapObject::_int64_at`), so no 8-aligned
+load is assumed (and on these cores a 4-aligned 64-bit access is two word
+accesses).
+
+Not covered: a struct declared in a .cc file that no header names (25 of
+the used types: visitors, the EC618 OS layer's records, harness-side
+types; none has a 64-bit member the abi analysis flags), the device
+compiler's code for the same layout (the codegen sections), and records
+the jobs do not reach.
 
 ## What remains trusted in the C++
 
@@ -4346,6 +4490,9 @@ opentoit-sandbox-artifacts/device-config-audit/README.md.
 * `device-check.sh`, `device-differences.toml`, `device-constants.txt`,
   `device-model.sh`: the renderings under the device configuration;
   `device-mc-check.sh`, `device-coverage.txt`: the model-checker jobs and
-  the page-derived renderings under it ("The device configuration").
+  the page-derived renderings under it ("The device configuration");
+  `layout-probe.h`, `device-layout.txt`, `abi-probe.cc`: the struct
+  layouts and ABI facts in the proofs' models and on the devices ("The
+  device ABI").
 * `probes/`, `shim/`, `fcshim/`, `framac.sh`, `cn.sh`, `cxx-ast.sh`: the
   pilot's probes of other tools and of the C++ front end.

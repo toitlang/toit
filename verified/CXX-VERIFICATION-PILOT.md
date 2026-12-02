@@ -503,7 +503,11 @@ the encoders and the glue do not, with the tools as they are.
   not "every object stays well formed" over a heap it does not model.
 * **32-bit targets.** ESBMC has `--32` (ILP32 machine model) and the
   harnesses are written for both widths (`BUILD_64` branches); the 32-bit
-  runs were not done in this pilot. Source-level tools check the C++
+  runs were not done in this pilot. (Later: `--32` is i686's sizeof and
+  offsetof with ESBMC's own 8-aligned placement of 64-bit members and a
+  signed char; the devices' ABI is `--32 -Wp,-malign-double
+  -funsigned-char`, the ILP32-abi variants: annotated/README.md, "The
+  device ABI".) Source-level tools check the C++
   semantics, not the code the ESP-IDF compiler (GCC for Xtensa/RISC-V)
   generates. crux checks the LLVM IR clang generates (`-Os`), which is a
   different compiler from the device's; UB-dependent miscompilation by GCC
