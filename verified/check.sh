@@ -547,8 +547,13 @@ sec_cxx_device() {
   # Every rendered function's preprocessed tokens, host 32-bit against the
   # ESP32, ESP32-C6 and ESP32-S3 firmware configurations, the renderings'
   # constant checks and the ABI facts on the devices, against
-  # device-differences.toml (an unlisted or a stale difference fails), with
-  # its self-test. Skipped (exit status 3) without ESP-IDF or its compilers.
+  # device-differences.toml (an unlisted or a stale difference fails); the
+  # model-checker jobs' device configuration and ABI on the ESP32, S3, C6
+  # and EC618 (device-mc-check.sh, device-coverage.txt); the struct layouts
+  # of the proved code in the proofs' i686 model, the ILP32-abi model and
+  # on each device, and the rendered functions with unsigned char
+  # (device-layout.txt); with its self-test. Skipped (exit status 3)
+  # without ESP-IDF or its compilers.
   if ! tools_ready; then
     fail "device check: cannot run verified/tools/device_render_check.toit"
     return

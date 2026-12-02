@@ -564,7 +564,13 @@ nabi=$(awk -F'\t' '$4 != "-"' "$WORK/report.tsv" | wc -l)
 nchar=$(awk -F'\t' '$5 != "-"' "$WORK/report.tsv" | wc -l)
 # The struct types whose layout differs with 8-aligned 64-bit members, in the
 # code reachable from any 32-bit job (device-check.sh's layout probe reads it).
-cat "$WORK"/jobs/*_ILP32.abi 2> /dev/null | sed -n 's/^%//p' | sort -u > "$WORK/abi-types.txt"
+cat "$WORK"/jobs/*_ILP32.abi 2> /dev/null | sed -n 's/^%//p' | tr -d '"' |
+  sed -E 's/\.[0-9]+$//; s/^(class|struct|union)\.//' | sort -u > "$WORK/abi-types.txt"
+# The VM's struct types (namespace toit, the FFI's toit_v2_*) the reachable
+# code of any 32-bit job uses, by their C++ names (template arguments are
+# not in LLVM's type names).
+cat "$WORK"/jobs/*_ILP32.treach 2> /dev/null | sed -n 's/^@@ %//p' | tr -d '"' |
+  sed -E 's/\.[0-9]+$//; s/^(class|struct|union)\.//' | grep -E '^(toit::|toit_v2_)' | sort -u > "$WORK/used-types.txt"
 echo "device model-checker coverage: $(wc -l < "$WORK/report.tsv") families of 32-bit jobs, $sens configuration-sensitive ($nabi on the struct layout, $nchar on char's signedness; branches compared on: $CHECKED_TARGETS); renderings with page-derived names: $(wc -l < "$WORK/vf-report.txt") ($(( $(date +%s) - start )) s, report $WORK/report.tsv)"
 [ $status = 0 ] && echo "ok    device model-checker coverage"
 [ $SELF_TEST = 1 ] || exit $status

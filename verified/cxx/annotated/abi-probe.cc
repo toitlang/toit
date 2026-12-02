@@ -8,6 +8,7 @@
 // with each device's compile command and compares.
 
 #include <stddef.h>
+#include <cstddef>
 #include <stdint.h>
 #include <atomic>
 #include <type_traits>
@@ -15,6 +16,13 @@
 
 namespace {
 template <typename T> struct After { char c; T x; };
+// The size of an enumeration (the EC618's ARM EABI GCC packs a small one
+// into a byte: -fshort-enums by default) and of a bit-field unit.
+enum SmallEnum { SMALL_ENUM_VALUE = 1 };
+enum WideEnum { WIDE_ENUM_VALUE = 0x10000 };
+enum class ScopedEnum { VALUE };
+struct BitFields { unsigned a : 3; unsigned b : 30; };
+struct SignedBitField { int x : 3; };
 }
 
 #define FACT(name, value) extern "C" { char toit_abi_##name[(value) + 1]; }
@@ -42,6 +50,15 @@ TYPE(int32, int32)
 TYPE(int16, int16)
 TYPE(atomic_word, std::atomic<word>)
 TYPE(atomic_uint64, std::atomic<uint64>)
+TYPE(small_enum, SmallEnum)
+TYPE(wide_enum, WideEnum)
+TYPE(scoped_enum, ScopedEnum)
+TYPE(bit_fields, BitFields)
+// A plain int bit-field holding -1: signed (1) or unsigned (0).
+FACT(int_bit_field_is_signed, (SignedBitField{-1}).x < 0 ? 1 : 0)
+// The alignment malloc and operator new give (the largest scalar's).
+FACT(alignof_max_align_t, alignof(std::max_align_t))
+FACT(biggest_alignment, __BIGGEST_ALIGNMENT__)
 FACT(char_is_signed, static_cast<char>(-1) < 0 ? 1 : 0)
 FACT(wchar_t_is_signed, static_cast<wchar_t>(-1) < 0 ? 1 : 0)
 FACT(little_endian, __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ ? 1 : 0)

@@ -180,7 +180,7 @@ target = "esp32"
 fact = "char_is_signed"
 host = 1
 device = 0
-reason = "Plain char is signed on i686, unsigned on the ESP32 chips. Reviewed: the rendered bodies that use a plain char value use it sign-independently (compute_hash_code_for casts to uint8; format_fixed_double, format_shortest_decimal compare ASCII digits; string_from_rune stores bytes); the rest use char only as a pointer target. Not mechanically checked."
+reason = "Plain char is signed on i686, unsigned on the ESP32 chips. Reviewed: the rendered bodies that use a plain char value use it sign-independently (compute_hash_code_for casts to uint8; format_fixed_double, format_shortest_decimal compare ASCII digits; string_from_rune stores bytes); the rest use char only as a pointer target. Checked mechanically since branch audit/device-abi-layout: every rendered function compiled with -funsigned-char (device-check.sh layouts, device-layout.txt render entries); only format_fixed_double differs, by equality tests with ASCII."
 
 [[abi]]
 target = "esp32"
@@ -313,7 +313,7 @@ target = "esp32c6"
 fact = "char_is_signed"
 host = 1
 device = 0
-reason = "Plain char is signed on i686, unsigned on the ESP32 chips. Reviewed: the rendered bodies that use a plain char value use it sign-independently (compute_hash_code_for casts to uint8; format_fixed_double, format_shortest_decimal compare ASCII digits; string_from_rune stores bytes); the rest use char only as a pointer target. Not mechanically checked."
+reason = "Plain char is signed on i686, unsigned on the ESP32 chips. Reviewed: the rendered bodies that use a plain char value use it sign-independently (compute_hash_code_for casts to uint8; format_fixed_double, format_shortest_decimal compare ASCII digits; string_from_rune stores bytes); the rest use char only as a pointer target. Checked mechanically since branch audit/device-abi-layout: every rendered function compiled with -funsigned-char (device-check.sh layouts, device-layout.txt render entries); only format_fixed_double differs, by equality tests with ASCII."
 
 [[abi]]
 target = "esp32c6"
@@ -432,7 +432,7 @@ target = "esp32s3"
 fact = "char_is_signed"
 host = 1
 device = 0
-reason = "Plain char is signed on i686, unsigned on the ESP32 chips. Reviewed: the rendered bodies that use a plain char value use it sign-independently (compute_hash_code_for casts to uint8; format_fixed_double, format_shortest_decimal compare ASCII digits; string_from_rune stores bytes); the rest use char only as a pointer target. Not mechanically checked."
+reason = "Plain char is signed on i686, unsigned on the ESP32 chips. Reviewed: the rendered bodies that use a plain char value use it sign-independently (compute_hash_code_for casts to uint8; format_fixed_double, format_shortest_decimal compare ASCII digits; string_from_rune stores bytes); the rest use char only as a pointer target. Checked mechanically since branch audit/device-abi-layout: every rendered function compiled with -funsigned-char (device-check.sh layouts, device-layout.txt render entries); only format_fixed_double differs, by equality tests with ASCII."
 
 [[abi]]
 target = "esp32s3"
@@ -632,3 +632,10 @@ target = "esp32s3"
 file = "prims/local_time.abi.cc"
 check = "time_t matches the proof model"
 reason = "time_t is long (32 bits) on i686 glibc, 64 bits (long long) on the devices' newlib. The local-time proofs (prims/time_info.render os_localtime, prims/local_epoch.render primitive_seconds_since_epoch_local) model the host's time_t (prims/local_time.h). Proved with the devices' type too: run.sh device_entries verifies both renderings for 32-bit words with a 64-bit time_t (device-constants.txt `type time_t`, device-model.sh; local-epoch/ILP32-device, time-info/ILP32-device; the narrowing test of os_localtime is dead there), and device-check.sh checks that type against each device."
+
+[[abi]]
+target = "esp32c6"
+fact = "alignof_max_align_t"
+host = 8
+device = 16
+reason = "max_align_t holds RISC-V's 16-byte long double. The VM's allocators align to words; no rendered function or proof assumes malloc's alignment beyond a word (device-layout.txt)."

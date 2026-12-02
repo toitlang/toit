@@ -1,0 +1,90 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# The struct layouts of the proved C++ on the devices (device-check.sh,
+# `layouts`; README, "The device ABI"). The probe measures sizeof, alignof
+# and every member's offset of each struct type the 32-bit model-checker
+# jobs' code uses (device-mc-check.sh, used-types.txt) in the proofs'
+# 32-bit model (host: Clang i686), in the ILP32-abi jobs' model (abi: the
+# same with -malign-double -funsigned-char and 4 KB pages) and with each
+# device's compile command (esp32, esp32s3, esp32c6, ec618). Every
+# difference must be listed, and every listed one must still be there:
+#
+#   RECORD abi REASON             host and abi differ (64-bit members are
+#                                 4-aligned in i686 structs, 8-aligned on the
+#                                 devices): how the proofs cover it
+#   RECORD config TARGETS REASON  abi and a device differ (TARGETS: comma-
+#                                 separated, or *): a declaration the
+#                                 firmware compiles otherwise, or an ABI
+#                                 difference the abi model does not have
+#   RECORD probe REASON           measured although no job's code uses it
+#   RECORD unprobed REASON        a type with a 64-bit alignment difference
+#                                 that the probe does not name
+#   fact NAME TARGETS REASON      an abi-probe.cc fact in which the abi
+#                                 configuration and a device differ
+#   render FUNCTION char|abi REASON
+#                                 a rendered function (VeriFast) whose code
+#                                 differs with unsigned char or with the
+#                                 devices' 64-bit alignment
+#
+# What the proofs model (README, "The device ABI"): VeriFast's renderings
+# use no struct layout (device-check.sh fails on a sizeof or offsetof of a
+# struct in a rendering): a struct is its members' chunks, so only the
+# scalar sizes matter, which are the devices'. ESBMC places a struct's
+# members itself, int64, uint64 and double 8-aligned at every width (the
+# devices' alignment), but Clang computes the job's sizeof, offsetof and
+# alignof: the i686 values in an ILP32 job, the devices' in an ILP32-abi job
+# (-Wp,-malign-double). The ILP32-abi variants run every family whose code
+# compiles otherwise with the devices' alignment (device-mc-check.sh), and
+# the snapshots behind oom_clean and ro_kept cover ESBMC's own extent of
+# the object (harness/oom_clean.h).
+
+# --- The 64-bit alignment (host i686 against the devices').
+toit::Process abi int64/uint64 members (cpu_time_us_, last_bytes_allocated_, random_state0_/1_, run_timestamp_, heap_stats_): the ILP32-abi variants of the families whose code reaches it (the process snapshots of the primitive and scheduler jobs, device-mc-check.sh abi); VeriFast reaches its members by name
+toit::Process::HeapStats abi int64 counters: inside Process (above); no job takes its size
+toit::PolicyQuotas abi int64 max_run_time_us and cpu_budget_us: the ILP32-abi variants of the jobs that build a policy (mailbox, scheduler, heap-quota-run); quotas are read by name
+toit::PrimitivePolicy abi holds PolicyQuotas (above): every later member moves by 4; reached by name
+toit::ProcessGroup abi its alignment only (a PolicyQuotas or int64 member at an 8-aligned offset already): no offset or size changes
+toit::Scheduler abi int64 members (next_tick_, the ExitState): the ILP32-abi variants of the scheduler jobs; reached by name
+toit::Scheduler::ExitState abi an int64 value: the ILP32-abi variants of the scheduler jobs (scheduler-teardown, -delivery, ...)
+toit::Interpreter::Result abi an int64 value: the ILP32-abi variants of core-entry, core-entry-checked
+toit::SandboxRestartDamper abi an array of Entry (below): its size; no job takes it
+toit::SandboxRestartDamper::Entry abi int64 time stamps: reached by name; no job takes its size
+toit::Timer abi its alignment only (the int64 deadline at an 8-aligned offset already): the ILP32-abi variants of the timer jobs
+toit::OutOfMemoryReportLimiter abi its alignment only (an int64 time stamp at an 8-aligned offset already)
+toit_v2_context abi the FFI context's int64 result_value: the ILP32-abi variants of core-entry and core-entry-checked (the harness clears it with sizeof); C++ against the core's Rust on each ESP32 chip: section layout-device
+
+# --- The firmware's declarations (the abi model against a device).
+toit::Process config esp32,esp32s3,esp32c6,ec618 the hosts' simulated system heap counter (simulated_heap_bytes_, #ifndef TOIT_FREERTOS) is not on the devices: the members after it move by 4 (host-only bookkeeping, device-coverage.txt); the snapshots cover the object as laid out
+toit::Mutex config esp32,esp32s3,esp32c6,ec618 the OS's lock (pthread_mutex_t on the hosts, a FreeRTOS semaphore handle on the devices); the jobs model the hosts' (os.h stand-ins)
+toit::ProtectableAlignedMemory config esp32,esp32s3,esp32c6,ec618 the hosts' snapshot reader's memory (src/os.cc, mmap): not declared for the devices
+toit::SnapshotAllocator config esp32,esp32s3,esp32c6,ec618 the hosts' snapshot reader (#ifndef TOIT_FREERTOS): not declared for the devices
+toit::SnapshotReader config esp32,esp32s3,esp32c6,ec618 the hosts' snapshot reader (#ifndef TOIT_FREERTOS): not declared for the devices
+# The EC618's ARM EABI GCC packs a small enumeration into a byte
+# (-fshort-enums is its default; fact sizeof_small_enum below): an enum
+# member that is followed by a smaller-aligned one moves the latter. No
+# proof reads an enum through its bytes or takes its size; the values are
+# the enumerators (the jobs model a 4-byte enum, which holds the same
+# values).
+toit::ObjectHeap config ec618 last_allocation_result_ (AllocationResult) is a byte: owner_ moves from 12 to 8; the object's size is the same
+toit::PrimitivePolicy config ec618 kind_ (an enumeration) is a byte: owned_ moves from 4 to 1
+
+# --- The scalar facts of abi-probe.cc (the abi configuration against a device).
+fact int32_is_int esp32,esp32s3,esp32c6,ec618 newlib's int32_t is long (glibc's int): the same width and conversions on a 32-bit target (device-differences.toml)
+fact int32_is_long esp32,esp32s3,esp32c6,ec618 newlib's int32_t is long (glibc's int): see int32_is_int
+fact uint32_is_unsigned esp32,esp32s3,esp32c6,ec618 newlib's uint32_t is unsigned long: see int32_is_int
+fact uint32_is_unsigned_long esp32,esp32s3,esp32c6,ec618 newlib's uint32_t is unsigned long: see int32_is_int
+fact sizeof_long_double esp32,esp32s3,esp32c6,ec618 long double: no proved code uses it
+fact alignof_long_double esp32c6 long double (16 bytes on RISC-V): no proved code uses it
+fact offset_after_char_long_double esp32c6 long double: no proved code uses it
+fact alignof_max_align_t esp32c6 max_align_t holds RISC-V's 16-byte long double: the VM's allocators align to words (8 at most for its own data); no proof assumes malloc's alignment beyond a word
+fact biggest_alignment ec618 Cortex-M3's GCC: 8 (16 on i686 and the ESP32 chips): no proof uses it
+fact sizeof_wchar_t esp32,esp32s3 wchar_t is 16 bits on Xtensa: no proved code uses it
+fact alignof_wchar_t esp32,esp32s3 wchar_t: no proved code uses it
+fact offset_after_char_wchar_t esp32,esp32s3 wchar_t: no proved code uses it
+fact wchar_t_is_signed esp32,esp32s3,ec618 wchar_t unsigned on Xtensa and ARM EABI: no proved code uses it
+fact sizeof_small_enum ec618 -fshort-enums (ARM EABI GCC's default): the config entries above; the values are the same
+fact alignof_small_enum ec618 -fshort-enums: see sizeof_small_enum
+fact offset_after_char_small_enum ec618 -fshort-enums: see sizeof_small_enum
+
+# --- Rendered functions (VeriFast, whose char is signed).
+render toit::format_fixed_double char compares each character of snprintf's output with '.', 'e' and 'E' for equality only: a byte equals a character below 0x80 whether char is signed or not
