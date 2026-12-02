@@ -4224,12 +4224,32 @@ device_entries() {
   [ ${#args[@]} -gt 0 ] && device_one "${args[@]}"
   return $failures
 }
-# The page size.
+# The page size: the four renderings whose own constants are the page size,
+# and (branch audit/device-config-coverage) every rendering that uses a name
+# whose definition depends on it, transitively (the model's
+# PROCESS_ARRAY_LIMIT, ObjectHeap_max_allocation_size's and
+# Array_max_length_in_process's contracts, MINIMUM_POST_GC_SPACE, the stack
+# length bound of the boundary, ...): device-mc-check.sh computes that set
+# and fails when a rendering of it is missing here.
 defer device_entries pages \
   model/ILP32-device pass model/objects.gen.c -- \
   gc-scavenge-roots/ILP32-device pass heap/scavenge_roots.gen.c -- \
   gc-compaction-object-move/ILP32-device pass heap/object_move.gen.c -prover z3v4.5 -- \
   heap-limits/ILP32-device pass heap/limits.gen.c -prover z3v4.5 -- \
+  gc-mark-roots/ILP32-device pass heap/mark_roots.gen.c -- \
+  scheduler-gc-targets/ILP32-device pass heap/scheduler_targets.gen.c -- \
+  gc-mark-process/ILP32-device pass heap/mark_process.gen.c -- \
+  gc-overflow-card/ILP32-device pass heap/overflow_card.gen.c -- \
+  young-allocation/ILP32-device pass heap/young_allocation.gen.c -prover z3v4.5 -- \
+  encoder/ILP32-device pass encoder/message_encoder.gen.c -- \
+  ipc-map-traversal/ILP32-device pass encoder/ipc_map.gen.c -- \
+  ipc-array-traversal/ILP32-device pass encoder/ipc_array.gen.c -- \
+  decoder/ILP32-device pass decoder/message_decoder.gen.c -allow_dead_code -prover z3v4.5 -- \
+  ffi/ILP32-device pass ffi/interpreter_v2.gen.c -allow_dead_code -prover z3v4.5 -- \
+  sender/ILP32-device pass sender/external_send.gen.c -allow_dead_code -prover z3v4.5 -- \
+  array-new-allocation/ILP32-device pass prims/array_allocation.gen.c -prover z3v4.5 -- \
+  array-new/ILP32-device pass prims/array_new.gen.c -allow_dead_code -prover z3v4.5 -- \
+  process-ids/ILP32-device pass prims/process_ids.gen.c -prover z3v4.5 -- \
   --ghost-mismatch -- \
   device-ghost-exponent-mismatch fail heap/scavenge_roots.gen.c
 # The local-time primitives with the devices' 64-bit time_t (newlib): the
