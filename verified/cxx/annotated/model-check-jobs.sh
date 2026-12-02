@@ -23,6 +23,59 @@
 # without running it (RUN_KNOWN_NOVERDICT=1 runs it with a 40 GB cap).
 #   fast_cap NAME/ABI CAP-GB
 # a job of the fast tier that needs a larger cap than RUN_FAST_MEM (4 GB).
+#   device_pages NAME
+# the family NAME (a cpp_equivalence job) runs its ILP32 job once more with
+# the devices' 4 KB pages, as NAME/ILP32-4k (-DTOIT_HOST_SMALL_PAGES), in the
+# tier of NAME/ILP32-4k (a `slow` entry for it, else the fast tier).
+
+# The families whose code under test or property depends on the page size
+# (branch audit/device-config-coverage, device-mc-check.sh: the code
+# reachable from the harness's main compiles to other instructions with 4 KB
+# pages) and that had no run with the devices' page size. The heap-quota
+# jobs have their ILP32-4k variants written out in run.sh; the families with
+# a TOIT_FREERTOS variant (initial-task-capacity-freertos,
+# gc-chunk-lifecycle-freertos, the gc-metadata-layout ESP32 and EC618 ones)
+# have 4 KB pages there; the hosts' OS layer (gc-heap-reservation,
+# gc-host-pages, gc-page-fragmentation, gc-page-update) and the hosts'
+# snapshot reader (snapshot-bytecode-slice, snapshot-image-layout) are not
+# compiled for the devices (device-coverage.txt).
+device_pages boxed-allocation
+device_pages byte-array-initialization
+device_pages core-entry
+device_pages core-entry-checked
+device_pages external-accounting
+device_pages finalizer-queue
+device_pages fresh-stack
+device_pages gc-callable-finalizer
+device_pages gc-chunk-insert
+device_pages gc-collection-phases
+device_pages gc-compacted-chunk-tails
+device_pages gc-compaction-destinations
+device_pages gc-compaction-live-visit
+device_pages gc-compaction-sentinel
+device_pages gc-compaction-switch
+device_pages gc-compaction-visit-switch
+device_pages gc-current-task
+device_pages gc-mark-all
+device_pages gc-mark-all-aligned
+device_pages gc-metadata-access
+device_pages gc-metadata-commit
+device_pages gc-page-type
+device_pages gc-process-epoch
+device_pages gc-process-roots
+device_pages gc-promotion-capacity
+device_pages gc-scavenge-phases
+device_pages gc-scavenge-start
+device_pages gc-spare-exchange
+device_pages gc-spare-lifecycle
+device_pages instance-allocation
+device_pages internal-string-allocation
+device_pages old-chunk-expansion
+device_pages old-chunk-install
+device_pages old-space-retry
+device_pages process-blob-allocation
+device_pages stack-records
+device_pages task-id-exhaustion
 
 fast_cap encoder-handoff/LP64 12
 fast_cap scheduler-notify/LP64 11
@@ -39,6 +92,12 @@ fast_cap encode-trace-writes-instance/LP64 6
 fast_cap heap-quota-slack/ILP32-4k 5
 fast_cap heap-quota-run-pending/ILP32-4k 5
 fast_cap heap-quota-run-first-limit/ILP32-4k 5
+# 2026-12-02 (branch audit/device-config-coverage), the ESP32 configuration
+# (ILP32-esp32), CPU alone at load 7 to 9: heap-quota-floor-external 108 to
+# 137 s (peak 1.4 GB virtual), its mutants 24 to 48 s, heap-quota-floor-grow
+# 8 s, mailbox-delivery 7 s: fast. popcount-xtensa 57 to 63 s (Boolector):
+# fast. The ILP32-4k variants of the device_pages families below: as their
+# ILP32 jobs or faster (2 to 37 s).
 
 slow allocate-task/ILP32                         3  1800
 slow allocate-task/LP64                          4  1800
@@ -186,3 +245,21 @@ slow gc-remembered-card/ILP32         3 1800   # 156 s, CPU 163 s, 0.21 / 0.80 G
 slow gc-compaction-card-rank/LP64     3 1800   # 181 s, CPU 196 s, 0.22 / 0.81 GB
 slow gc-ec618-split/ILP32             3 1800   # 251 s, CPU 250 s, 0.89 / 1.01 GB
 slow task-transfer/ILP32              3 1800   # 264 s, CPU 196 s, 0.64 / 1.26 GB
+
+# The families of the slow tier whose code depends on the page size (see
+# device_pages above): their ILP32-4k variants, in the slow tier with the
+# caps of their ILP32 jobs (branch audit/device-config-coverage).
+device_pages allocate-task
+device_pages external-accounting-threads
+device_pages external-blob-allocation
+device_pages gc-compaction-fix-roots
+device_pages gc-remembered-card
+device_pages task-all-fields
+device_pages task-retry-fields
+slow allocate-task/ILP32-4k                      3  1800
+slow external-accounting-threads/ILP32-4k        3  1800
+slow external-blob-allocation/ILP32-4k           3  1800
+slow gc-compaction-fix-roots/ILP32-4k            3  1800
+slow gc-remembered-card/ILP32-4k                 3  1800
+slow task-all-fields/ILP32-4k                    3  1800
+slow task-retry-fields/ILP32-4k                  3  1800

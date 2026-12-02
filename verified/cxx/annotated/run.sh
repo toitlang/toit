@@ -869,6 +869,15 @@ awk '/^#define MALLOC_CAP_[A-Z0-9_]+ / { print; n++ } END { if (n < 4) exit 1 }'
   "$REPO_ROOT/third_party/esp-idf/components/heap/include/esp_heap_caps.h" > "$ESP32_INC/heap_caps_bits.inc.$$" &&
   mv "$ESP32_INC/heap_caps_bits.inc.$$" "$ESP32_INC/heap_caps_bits.inc"
 ESP32_CONFIG=(-DESP_PLATFORM -DESP32 -D__FREERTOS__ -DCXXV_ESP32_CONFIG "-I$ANNOTATED_DIR/../harness/esp32" "-I$ESP32_INC")
+# filtered_out JOB ABI: whether FILTER excludes the job JOB/ABI and, for a
+# device_pages family's ILP32 job, its ILP32-4k variant too (for the
+# wrappers that prepare a job's inputs before cpp_equivalence).
+filtered_out() {
+  [ -z "$filter" ] && return 1
+  [[ "$1/$2" == *"$filter"* ]] && return 1
+  [[ "$2" = ILP32 && -n "${DEVICE_PAGES[$1]+x}" && "$1/ILP32-4k" == *"$filter"* ]] && return 1
+  return 0
+}
 cpp_equivalence() {
   local job="$1" abi="$2" name="$1/$2" bits="$3" harness="$4" status=0
   shift 4
@@ -1700,7 +1709,7 @@ spawn cpp_equivalence initial-task-capacity-freertos ILP32 32 initial_task_capac
 instance_allocation() {
   local label="$1" abi="$2" bits="$3" harness="$4" name="$1/$2"
   shift 4
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out "$label" "$abi" && return 0
   local inc="$ACXX_WORK/$label-$bits"
   mkdir -p "$inc" || return 1
   awk '{ replaced += sub(/Utils::fill_words<Object\*>\(fields,/, "apply_field_fill(fields,"); print }
@@ -2405,7 +2414,7 @@ spawn cpp_equivalence chunk-iterator LP64 64 chunk_iterator
 spawn cpp_equivalence chunk-iterator ILP32 32 chunk_iterator
 old_chunk_expansion() {
   local abi="$1" bits="$2" name="old-chunk-expansion/$1"
-  [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0
+  filtered_out old-chunk-expansion "$abi" && return 0
   local inc="$ACXX_WORK/old-chunk-expansion-$bits"
   mkdir -p "$inc" || return 1
   # Keep the quota path native. Substitute the verified installer and bump
@@ -2652,7 +2661,7 @@ spawn compaction_scan LP64 64
 spawn compaction_scan ILP32 32
 compaction_switch() {
   local abi="$1" bits="$2" inc="$ACXX_WORK/compaction-switch-$2"
-  [[ -n "$filter" && "gc-compaction-switch/$abi" != *"$filter"* ]] && return 0
+  filtered_out gc-compaction-switch "$abi" && return 0
   mkdir -p "$inc" || return 1
   awk '/^GcMetadata::Destination GcMetadata::calculate_object_destinations[(]/ { planner=1 }
        planner && /if [(]src == src_start[)] [{]/ { block++; active=1; next }
