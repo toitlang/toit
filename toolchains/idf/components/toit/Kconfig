@@ -469,6 +469,63 @@ menu "Toit"
             process and a trusted controller cost about 8 KB of free
             memory (gc-all-device).
 
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT
+        int "Room of trusted heaps (percent of the free memory above the growth mark; 0 = off)"
+        default 0
+        range 0 100
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            With the proved collector for every process: a trusted heap
+            may take this percentage of the system heap's free memory
+            above the growth mark (TOIT_SANDBOX_HEAP_FLOOR_KB plus
+            TOIT_SANDBOX_GROWTH_HEADROOM_KB), at most
+            TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_MAX_KB, in pages or external
+            memory since its last collection before it collects, whatever
+            its growth target and its limit say: generous while memory is
+            plentiful, nothing extra at the growth mark
+            (src/sandbox_gc.cc, rust_gc_trusted_room).
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_MAX_KB
+        int "Largest room of trusted heaps (KB)"
+        default 32
+        range 0 1024
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            The cap of TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT.
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_PAGES
+        int "Pages freed by trusted heaps' collections kept for reuse (0 = none)"
+        default 0
+        range 0 8
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            With the proved collector for every process: up to this many
+            pages that collections of trusted heaps free are kept in a
+            pool, outside every heap, and trusted heaps take their next
+            pages from it, instead of giving them back to the system heap
+            and taking new ones a moment later (which fragments the system
+            heap). See TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_MS,
+            TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FREE_KB and
+            TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FLOOR_RELEASE for when they
+            go back (src/sandbox_gc.cc, rust_pool_put).
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_MS
+        int "Age (ms) after which a kept page goes back to the system heap (0 = never)"
+        default 10000
+        range 0 600000
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FREE_KB
+        int "Free memory above the sandbox heap floor (KB) below which kept pages go back"
+        default 0
+        range 0 1024
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FLOOR_RELEASE
+        bool "Kept pages go back when the floor refuses a page to a sandboxed heap"
+        default n
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+
     config TOIT_SANDBOX_RUST_GC_TABLE_FAIL_TRUSTED
         int "Force failures of trusted heaps' collector tables (diagnostic)"
         default 0
