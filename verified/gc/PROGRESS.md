@@ -1,5 +1,33 @@
 # verified/gc progress
 
+## Large weak maps in the in-place collector (2026-12-02)
+
+Branch gc/weak-large. The in-place collector's weak pass used to follow a
+weak map's backing list only to an `Array_`; a map with more than about
+250 entries has a `LargeArray_` there (a vector of arraylets), which was
+traced strongly, so such a map kept all its values. Now `itrace::
+weak_large` walks the vector once and zaps every element that is a
+from-space array like a plain backing array (TRUSTED.md section 6, "Large
+weak maps"). The weak pass's relation admits arraylets (`weak::arraylet`
+in `wchanged`); `bridge::lemma_backing` maps them to the spec's
+`backing_array`, which had the large-array case already: no spec change.
+New entry argument `large_cid` (`Ctx`, `entry::derive`'s postcondition,
+`bridge::cids_ok`); no new trusted item.
+
+- Verus: 521 verified at 64 and at 32 bits (518 before, the new items
+  `weak_large`, `lemma_arr_hs`, `arraylet`/`in_vec`; a step of `shrink.rs`
+  got explicit hints after the new `Ctx` field made it fail at 32 bits).
+- Tests: `run_ip` checks `collect_ip` against the reference (now with the
+  in-place order); large weak maps (zapped, kept, dead, cyclic backings),
+  random heaps with array and large-array backings, random heaps without
+  nodes. 29 tests per width.
+- Cost: instructions in `collect_ip` for 299 random heaps without weak
+  maps (callgrind, x86-64, opt-level s): 45,177,894 before and after.
+  No-panic code size of the in-place collector: riscv32imac 4,782 to
+  5,056 bytes (+274), thumbv7m 4,504 to 4,702 (+198).
+- The copying collector (`weak.rs`, not linked) still traces a large
+  backing strongly.
+
 ## Toward a full-featured collector for every process (design study, 2026-12-01)
 
 Branch study/full-gc. The plan for growing the proved in-place collector

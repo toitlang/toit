@@ -45,8 +45,9 @@ prototypes it ports are in `src/sandbox_gc.cc`.
   (bits of all words, line words) proving `dest::placed`.
 - `src/inplace.rs`: the in-place result as the copying collector's state
   (`ip_st`, `ip_collected`), `finish`, `collect_inplace` (no nodes).
-- `src/itrace.rs`: the in-place trace: hiding, marking, the weak pass, the
-  finalizer pass and the VM nodes with alive = marked (`trace_ip`).
+- `src/itrace.rs`: the in-place trace: hiding, marking, the weak pass (a
+  backing array, or the arraylets of a large-array backing: `weak_large`),
+  the finalizer pass and the VM nodes with alive = marked (`trace_ip`).
 - `src/icollect.rs`: the in-place collection with nodes (`collect_ip`,
   `ip_done`).
 - `src/update.rs`, `src/slide.rs`: the update (`updated`, `roots_upd`) and

@@ -278,12 +278,42 @@ to the trusted inputs:
 - `weak::keys_ok`: the callback nodes' keys in from-space are distinct
   instances (`add_finalizer` refuses a key whose finalizer bit is set and
   takes only instances; a queued Toit finalizer's key is null).
-- `Ctx::map_cid`, `list_cid`, `tomb_cid` are the program's map, list and
-  tombstone classes, `map_cid != list_cid`; the bridge assumes
-  `bridge::cids_ok` (list and tombstone ids are the spec's builtins; the map
-  class enters through `weak_keys_maps`).
-- A large-array backing (the list's array a `LargeArray`) is traced
-  strongly: allowed by `zapped`, a memory difference against the C++.
+- `Ctx::map_cid`, `list_cid`, `tomb_cid`, `large_cid` are the program's
+  map, list, tombstone and large-array (`LargeArray_`) classes, `map_cid !=
+  list_cid`; the bridge assumes `bridge::cids_ok` (list, tombstone and
+  large-array ids are the spec's builtins `LIST_CLASS`, `TOMBSTONE_CLASS`,
+  `LARGE_ARRAY_CLASS`; the map class enters through `weak_keys_maps`).
+  `large_cid != map_cid` is checked at run time, not assumed (a large array
+  that were also a weak map is traced strongly).
+
+**Large weak maps** (`itrace.rs`, `weak_large`; the in-place collector).
+A map with more entries than one array holds (more than
+`LargeArray_.ARRAYLET-SIZE` = 500 slots, about 250 entries) has a backing
+list whose array (field 0, word 1) is a `LargeArray_` instance: field 0
+(word 1) its size, field 1 (word 2) the vector, an `Array_` whose elements
+are the arraylets, each an `Array_` of keys and values (key, value, key,
+value ...; lib/core/collections.toit). The map's index (field 2, word 3)
+and backing (field 3, word 4) are its weak references, hidden during the
+main marking; the list, the large array, the vector and the arraylets are
+ordinary objects, marked only if something else reaches them. The weak
+pass, for a live hidden map whose list's array is a from-space instance of
+`large_cid` (not `map_cid`) with at least two fields and whose vector is a
+from-space array, walks the vector once and zaps each element that is a
+from-space array as it zaps a plain backing array (`zap_ip`: odd elements
+that are unmarked from-space objects other than tombstones become null;
+a marked arraylet is black and has no such element). Nothing else is
+followed: a vector that holds the large array, itself or an arraylet twice
+is walked once (`zap_dead_values_in_backing` in src/heap_roots.cc does the
+same; tests/weak-map-cyclic-backing-test.toit), and the walk ends after the
+vector's length (loop bound read from the vector, which the pass changes
+only in its value slots). The weak pass's relation (`weak::wchanged`)
+admits a zapped array that is the backing's array (`weak::backing`) or an
+arraylet of it (`weak::arraylet`, `in_vec`); the bridge
+(`bridge::lemma_backing`) shows each is the spec's `backing_array`, whose
+large-array case (`inst_field` of `LARGE_ARRAY_CLASS`, the vector
+containing the arraylet) predates this collector. The copying collector
+(`weak.rs`, not linked into the VM) still traces a large-array backing
+strongly (allowed by `zapped`).
 
 ## 7. The tail bound and stack shrinking
 
@@ -485,7 +515,8 @@ noted):
   heap is well formed between collections (the C++ heap invariant, as for
   the copying collector); `ctab` is `program->class_bits`, `sw` is
   `Stack::v2_array_word()`, `null` the program's null object, `smin` the
-  C++ shrink room, `map_cid`, `list_cid`, `tomb_cid` the program's classes;
+  C++ shrink room, `map_cid`, `list_cid`, `tomb_cid`, `large_cid` the
+  program's classes (map, list, tombstone, `LargeArray_`);
   `base` is the first page's address: the collector forms page addresses
   from it with `with_addr`, so its provenance stands for every page's (an
   FFI pointer: the Rust compiler cannot see where it came from);

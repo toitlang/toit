@@ -1467,7 +1467,13 @@ section at this commit.
   program reach a state the C++ treats differently.
 * **Weak maps.** A collection may reset any weak-capable map and null
   values of its backing (a superset of the collector's behaviour); the
-  claim holds for any such choice.
+  claim holds for any such choice. The proved in-place collector
+  (`verified/gc`, TOIT_SANDBOX_RUST_GC) nulls, in every collection, the
+  values its marking did not reach (the C++ does so in its full
+  collections), also in the arraylets of a large weak map's backing
+  (`LargeArray_`, more than about 250 entries; since 2026-12-02, before it
+  traced such a backing strongly, so that map kept its values: memory, not
+  safety; gc/TRUSTED.md section 6).
 * **Primitives are an oracle.** The theorem is "the interpreter is safe
   whatever the primitives do within their contract"; the contract says
   nothing about effects outside the heap. Since 2026-11-26 it keeps the
