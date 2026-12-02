@@ -386,10 +386,14 @@ fn closure(objs: &[Obj], nprog: usize, start: impl IntoIterator<Item = usize>) -
     seen
 }
 
-/// The expected result, written out from src/heap_roots.cc (without the
-/// zapping of live weak maps' values): the verdict of each node, the heap
-/// after the finalizer pass (dead keys killed), and the copies.
-fn expected(h: &Heap) -> (Vec<usize>, Vec<Obj>, HashSet<usize>) {
+/// The expected result, written out from src/heap_roots.cc: the verdict of
+/// each node, the heap after the finalizer pass (dead keys killed), and the
+/// survivors. `ip`: the in-place collector's order (src/itrace.rs: the
+/// marking is drained after each restored weak map and each finalizer root,
+/// and the arraylets of a large-array backing are zapped too); otherwise
+/// the copying collector's (one scan after the weak pass and one after the
+/// finalizer pass; a large-array backing is traced strongly).
+fn expected(h: &Heap, ip: bool) -> (Vec<usize>, Vec<Obj>, HashSet<usize>) {
     let roots = h.roots.iter().filter_map(|v| if let V::Ref(i) = v { Some(*i) } else { None });
     let mut objs = h.objs.clone();
     let from = |v: &V| matches!(v, V::Ref(i) if *i >= h.nprog);
@@ -411,6 +415,22 @@ fn expected(h: &Heap) -> (Vec<usize>, Vec<Obj>, HashSet<usize>) {
         }
     }
     let mut copied = closure(&objs, h.nprog, roots);
+    // Nulls the dead values of array `a` (odd elements: from-space objects
+    // not copied, not tombstones); returns whether one was nulled.
+    let zap = |objs: &mut Vec<Obj>, copied: &HashSet<usize>, a: usize| -> bool {
+        let len = objs[a].hi - 2;
+        let mut z = false;
+        let mut i = 1;
+        while i < len {
+            let v = objs[a].words[2 + i].clone();
+            if from(&v) && !copied.contains(&idx(&v)) && cid(&objs[idx(&v)]) != CLS_TOMB {
+                objs[a].words[2 + i] = V::Raw(NULL);
+                z = true;
+            }
+            i += 2;
+        }
+        z
+    };
     // The weak pass: zap the dead values of each surviving hidden map, give
     // its fields back; reset each dead one.
     let mut zapped = vec![false; h.nodes.len()];
@@ -423,16 +443,21 @@ fn expected(h: &Heap) -> (Vec<usize>, Vec<Obj>, HashSet<usize>) {
                 if cid(&objs[l]) == CLS_LIST && tag(&objs[l]) == 2 && objs[l].lo == 1 && objs[l].hi >= 2 {
                     let av = objs[l].words[1].clone();
                     if from(&av) && !copied.contains(&idx(&av)) && tag(&objs[idx(&av)]) == 0 {
-                        let a = idx(&av);
-                        let len = objs[a].hi - 2;
-                        let mut i = 1;
-                        while i < len {
-                            let v = objs[a].words[2 + i].clone();
-                            if from(&v) && !copied.contains(&idx(&v)) && cid(&objs[idx(&v)]) != CLS_TOMB {
-                                objs[a].words[2 + i] = V::Raw(NULL);
-                                zapped[n] = true;
+                        if zap(&mut objs, &copied, idx(&av)) { zapped[n] = true; }
+                    } else if ip && from(&av) && tag(&objs[idx(&av)]) == 2 && cid(&objs[idx(&av)]) == CLS_LARGE_ARRAY
+                        && objs[idx(&av)].lo == 1 && objs[idx(&av)].hi >= 3 {
+                        // The arraylets: each from-space array element of
+                        // the vector, in order, as the heap is then.
+                        let vv = objs[idx(&av)].words[2].clone();
+                        if from(&vv) && tag(&objs[idx(&vv)]) == 0 {
+                            let v = idx(&vv);
+                            let len = objs[v].hi - 2;
+                            for e in 0..len {
+                                let ev = objs[v].words[2 + e].clone();
+                                if from(&ev) && tag(&objs[idx(&ev)]) == 0 && zap(&mut objs, &copied, idx(&ev)) {
+                                    zapped[n] = true;
+                                }
                             }
-                            i += 2;
                         }
                     }
                 }
@@ -441,6 +466,7 @@ fn expected(h: &Heap) -> (Vec<usize>, Vec<Obj>, HashSet<usize>) {
             if from(&bk) { copied.insert(idx(&bk)); }
             objs[k].words[3] = ix;
             objs[k].words[4] = bk;
+            if ip { copied = closure(&objs, h.nprog, copied); }
         } else {
             if let V::Raw(hd) = objs[k].words[0] { objs[k].words[0] = V::Raw(hd & !FBIT); }
             objs[k].words[1] = V::Raw(0);
@@ -480,6 +506,7 @@ fn expected(h: &Heap) -> (Vec<usize>, Vec<Obj>, HashSet<usize>) {
                 objs[k].words[4] = V::Raw(NULL);
             }
         }
+        if ip { copied = closure(&objs, h.nprog, copied); }
     }
     let copied = closure(&objs, h.nprog, copied);
     for (kind, key, _) in &h.nodes {
@@ -575,7 +602,7 @@ fn check(arena: &Arena, cb: &[u16], h: &Heap, rootw: &[usize], nodew: &[usize], 
         }
         assert_eq!(off, tused[p], "objects end at the used words of page {}", p);
     }
-    let (verdicts, objs, live) = expected(h);
+    let (verdicts, objs, live) = expected(h, false);
     if std::env::var("WDBG").is_ok() {
         let rc: HashSet<usize> = (h.nprog..h.objs.len()).filter(|i| arena.read(h.addr[*i] - 1) % 2 == 1).collect();
         let mut only_o: Vec<_> = live.difference(&rc).cloned().collect(); only_o.sort();
@@ -1122,7 +1149,7 @@ fn weak_maps() {
         (1, V::Ref(12), V::Ref(16)),  // DELETE (dead map reset)
     ];
     add_nodes(&mut arena, &mut h, nodes, &[true, true]);
-    let (verdicts, objs, _) = expected(&h);
+    let (verdicts, objs, _) = expected(&h, false);
     assert_eq!(verdicts, vec![1, 2]);
     assert_eq!(objs[5].words[2 + 3], V::Raw(NULL));
     assert_eq!(objs[5].words[2 + 5], V::Ref(11));
@@ -1465,5 +1492,335 @@ fn inplace_rule_coverage() {
                           ("page filled exactly", &COUNT_FULL), ("page break", &COUNT_BREAK),
                           ("line moved to the next page", &COUNT_LINE_MOVE)] {
         assert!(count.load(Ordering::Relaxed) > 0, "the tests never met: {}", name);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The in-place collection with finalizer nodes and weak maps
+// (src/icollect.rs, `collect_ip`).
+
+/// Runs `collect_ip` on `h` and checks it against `expected(h, true)`: the
+/// verdicts, and the graph reached from the roots and the kept nodes'
+/// slots, read back from the pages at the new addresses. Returns the new
+/// address of every surviving object (by index).
+fn run_ip(arena: &mut Arena, h: &Heap) -> HashMap<usize, usize> {
+    use toit_gc::mark::MCtx;
+    use toit_gc::dest::LCtx;
+    use toit_gc::icollect::collect_ip;
+    let pw = arena.pw;
+    let nf = h.fpages.len();
+    assert!(pw % 32 == 0 && nf >= 1);
+    let mut cb = class_table();
+    let mut ftab = h.fpages.clone();
+    let mut rootw: Vec<usize> = h.roots.iter().map(|v| enc(h, v)).collect();
+    let ncb = h.nodes.iter().filter(|n| n.0 != 4).count();
+    let mut nodew: Vec<usize> = vec![];
+    for (kind, key, lam) in &h.nodes {
+        nodew.extend([*kind, enc(h, key), enc(h, lam), 99, 0, 0]);
+    }
+    nodew.push(0);
+    let mut fused = vec![0usize; nf];
+    let mw = pw / 32;
+    let mut bits = vec![0u32; nf * mw];
+    let mbase = bits.as_mut_ptr();
+    let mut mtab: Vec<usize> = (0..nf).map(|i| mbase as usize + i * mw * 4).collect();
+    let mut lines = vec![0usize; nf * mw];
+    let lbase = lines.as_mut_ptr();
+    let mut ltab: Vec<usize> = (0..nf).map(|i| lbase as usize + i * mw * W).collect();
+    let mut tused = vec![0x55usize; nf];
+    let c = Ctx { base: arena.base(), ftab: ftab.as_mut_ptr(), nf, pw, ctab: cb.as_mut_ptr(), ncls: cb.len(), sw: h.sw,
+                  null: NULL, nullid: Ghost::assume_new(), fused: fused.as_mut_ptr(), tail: false, smin: h.smin,
+                  map_cid: CLS_MAP, list_cid: CLS_LIST, tomb_cid: CLS_TOMB, large_cid: CLS_LARGE_ARRAY,
+                  fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
+    let m = MCtx { mtab: mtab.as_mut_ptr(), mbase, mss: Ghost::assume_new() };
+    let l = LCtx { ltab: ltab.as_mut_ptr(), lbase, lss: Ghost::assume_new() };
+    let r = collect_ip(&c, &m, &l, rootw.as_mut_ptr(), rootw.len(), nodew.as_mut_ptr(), ncb, h.nodes.len(), tused.as_mut_ptr(),
+                       Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+                       Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+                       Tracked::assume_new());
+    let Some((tn, _, _)) = r else { panic!("the in-place collection did not start") };
+    assert!(tn >= 1 && tn <= nf);
+    // The object starts of the pages in use.
+    let mut copies = HashSet::new();
+    for p in 0..tn {
+        assert!(tused[p] <= pw - 1);
+        assert_eq!(arena.read(h.fpages[p] + tused[p] * W), 0, "sentinel of page {}", p);
+        let mut off = 0;
+        while off < tused[p] {
+            let a = h.fpages[p] + off * W;
+            if arena.read(a) == FILLER { off += 1; continue; }
+            copies.insert(a + 1);
+            off += size_at(arena, &cb, h.sw, a);
+        }
+        assert_eq!(off, tused[p], "objects end at the top of page {}", p);
+    }
+    let (verdicts, objs, live) = expected(h, true);
+    assert_eq!(copies.len(), live.len(), "survivors vs expected");
+    let mut q = VecDeque::new();
+    let start = |v: &V, word: usize, what: String, q: &mut VecDeque<(usize, usize)>| match v {
+        V::Ref(j) if *j >= h.nprog => {
+            assert!(copies.contains(&word), "{} not to a survivor", what);
+            q.push_back((*j, word));
+        }
+        _ => assert_eq!(word, enc(h, v), "{} changed", what),
+    };
+    for (n, (kind, key, lam)) in h.nodes.iter().enumerate() {
+        let d = nodew[6 * n + 3];
+        assert_eq!(d, verdicts[n], "verdict of node {} (kind {})", n, kind);
+        match d {
+            0 => {
+                start(key, nodew[6 * n + 1], format!("key of node {}", n), &mut q);
+                if *kind != 4 { start(lam, nodew[6 * n + 2], format!("lambda of node {}", n), &mut q); }
+            }
+            1 if *kind == 1 => {
+                start(key, nodew[6 * n + 1], format!("key of zapped map node {}", n), &mut q);
+                start(lam, nodew[6 * n + 2], format!("lambda of node {}", n), &mut q);
+            }
+            1 => {
+                assert_eq!(nodew[6 * n + 1], NULL, "key of queued node {}", n);
+                start(lam, nodew[6 * n + 2], format!("lambda of node {}", n), &mut q);
+            }
+            _ => {}
+        }
+    }
+    for (i, v) in h.roots.iter().enumerate() {
+        start(v, rootw[i], format!("root {}", i), &mut q);
+    }
+    let mut map: HashMap<usize, usize> = HashMap::new();
+    while let Some((j, na)) = q.pop_front() {
+        if let Some(prev) = map.get(&j) {
+            assert_eq!(*prev, na, "object {} at two addresses", j);
+            continue;
+        }
+        map.insert(j, na);
+        let o = &shrunk(&objs[j], h.smin);
+        let a = na - 1;
+        assert_eq!(size_at(arena, &cb, h.sw, a), o.words.len(), "size of {}", j);
+        for (k, v) in o.words.iter().enumerate() {
+            let word = arena.read(a + k * W);
+            match v {
+                V::Ref(t) if *t >= h.nprog && k >= o.lo && k < o.hi => {
+                    assert!(copies.contains(&word), "word {} of {} not to a survivor", k, j);
+                    q.push_back((*t, word));
+                }
+                _ => assert_eq!(word, enc(h, v), "word {} of {}", k, j),
+            }
+        }
+    }
+    assert_eq!(map.len(), live.len());
+    let targets: HashSet<usize> = map.values().cloned().collect();
+    assert_eq!(targets.len(), map.len(), "distinct addresses");
+    map
+}
+
+fn large_obj(size: usize, vector: V) -> Obj {
+    Obj { words: vec![hdr(CLS_LARGE_ARRAY, 2), V::Smi(2 * size), vector], lo: 1, hi: 3 }
+}
+
+/// A weak map whose backing list's array is a large array (lib/core/
+/// collections.toit `LargeArray_`: a vector of arraylets): the dead values
+/// of every arraylet are nulled, the live ones, tombstones, smis and the
+/// keys stay; the map's node is queued (values were zapped).
+#[test]
+fn weak_map_large_backing() {
+    let mut arena = Arena::new(64, PW * 2);
+    let objs = vec![
+        oddball(),                                                             // 0: program heap
+        inst(vec![V::Ref(2), V::Ref(9)]),                                      // 1: root holder: map, value 9
+        map_obj(V::Ref(3), V::Ref(4)),                                         // 2: live weak map
+        arr(vec![V::Smi(0), V::Smi(2)]),                                       // 3: its index
+        list_obj(V::Ref(5)),                                                   // 4: its backing list
+        large_obj(10, V::Ref(6)),                                              // 5: the large array
+        arr(vec![V::Ref(7), V::Ref(8)]),                                       // 6: its vector
+        arr(vec![V::Ref(10), V::Ref(11), V::Ref(12), V::Ref(9)]),              // 7: arraylet 0: dead 11, live 9
+        arr(vec![V::Ref(13), V::Ref(14), V::Ref(15), V::Ref(16), V::Ref(17), V::Smi(4)]), // 8: arraylet 1
+        inst(vec![V::Smi(2)]),                                                 // 9: a value alive through the root
+        inst(vec![V::Smi(4)]),                                                 // 10: key
+        inst(vec![V::Smi(6)]),                                                 // 11: dead value
+        inst(vec![V::Smi(8)]),                                                 // 12: key
+        inst(vec![V::Smi(10)]),                                                // 13: key
+        tomb_obj(),                                                            // 14: a tombstone value (kept)
+        inst(vec![V::Smi(12)]),                                                // 15: key
+        inst(vec![V::Ref(13)]),                                                // 16: dead value referring to a key
+        inst(vec![V::Smi(14)]),                                                // 17: key
+        inst(vec![V::Smi(16)]),                                                // 18: the map's lambda
+    ];
+    let mut h = heap(&mut arena, objs, 1, vec![V::Ref(1), V::Ref(18)]);
+    add_nodes(&mut arena, &mut h, vec![(1, V::Ref(2), V::Ref(18))], &[true]);
+    let (verdicts, objs, _) = expected(&h, true);
+    assert_eq!(verdicts, vec![1]);
+    assert_eq!(objs[7].words[2 + 1], V::Raw(NULL));
+    assert_eq!(objs[7].words[2 + 3], V::Ref(9));
+    assert_eq!(objs[8].words[2 + 1], V::Ref(14));
+    assert_eq!(objs[8].words[2 + 3], V::Raw(NULL));
+    assert_eq!(objs[8].words[2 + 5], V::Smi(4));
+    let at = run_ip(&mut arena, &h);
+    // Read back from the heap after the collection.
+    assert_eq!(arena.read(at[&7] - 1 + 3 * W), NULL, "dead value of arraylet 0");
+    assert_eq!(arena.read(at[&7] - 1 + 5 * W), at[&9], "live value of arraylet 0");
+    assert_eq!(arena.read(at[&8] - 1 + 5 * W), NULL, "dead value of arraylet 1");
+    assert_eq!(arena.read(at[&8] - 1 + 4 * W), at[&15], "key of arraylet 1");
+    assert!(!at.contains_key(&11) && !at.contains_key(&16), "dead values collected");
+    // The copying collector (not linked into the VM) still traces a large
+    // backing strongly: nothing zapped, the node kept.
+    let (verdicts, objs, _) = expected(&h, false);
+    assert_eq!(verdicts, vec![0]);
+    assert_eq!(objs[7].words[2 + 1], V::Ref(11));
+}
+
+/// A large weak map whose backing is also reachable otherwise (the list is
+/// held by the root): its arraylets are marked, nothing is zapped, the node
+/// is kept. And a dead large weak map: reset, its node deleted.
+#[test]
+fn weak_map_large_backing_kept_and_dead() {
+    let mut arena = Arena::new(64, PW * 2);
+    let objs = vec![
+        oddball(),                                                             // 0
+        inst(vec![V::Ref(2), V::Ref(4)]),                                      // 1: root holder: map and its list
+        map_obj(V::Smi(0), V::Ref(4)),                                         // 2: live weak map
+        inst(vec![V::Smi(2)]),                                                 // 3: a value only the map holds
+        list_obj(V::Ref(5)),                                                   // 4
+        large_obj(4, V::Ref(6)),                                               // 5
+        arr(vec![V::Ref(7)]),                                                  // 6
+        arr(vec![V::Ref(8), V::Ref(3)]),                                       // 7
+        inst(vec![V::Smi(4)]),                                                 // 8: key
+        map_obj(V::Smi(0), V::Ref(10)),                                        // 9: dead weak map
+        list_obj(V::Ref(11)),                                                  // 10
+        large_obj(4, V::Ref(12)),                                              // 11
+        arr(vec![V::Ref(13)]),                                                 // 12
+        arr(vec![V::Ref(8), V::Ref(3)]),                                       // 13
+        inst(vec![V::Smi(6)]),                                                 // 14: the lambda
+    ];
+    let mut h = heap(&mut arena, objs, 1, vec![V::Ref(1), V::Ref(14)]);
+    add_nodes(&mut arena, &mut h, vec![(1, V::Ref(2), V::Ref(14)), (1, V::Ref(9), V::Ref(14))], &[true, true]);
+    let (verdicts, objs, live) = expected(&h, true);
+    assert_eq!(verdicts, vec![0, 2]);
+    assert_eq!(objs[7].words[2 + 1], V::Ref(3));
+    assert!(!live.contains(&9) && !live.contains(&13));
+    let at = run_ip(&mut arena, &h);
+    assert_eq!(arena.read(at[&7] - 1 + 3 * W), at[&3]);
+}
+
+/// Cyclic backings (tests/weak-map-cyclic-backing-test.toit): a large
+/// array whose vector holds the large array itself, the vector itself, an
+/// arraylet twice and a smi; a map that is a value of its own backing. The
+/// walk is one pass over the vector: it ends, and zaps as the C++ does
+/// (the vector, an array element of the vector, is zapped as an arraylet).
+#[test]
+fn weak_map_large_backing_cyclic() {
+    let mut arena = Arena::new(64, PW * 2);
+    let objs = vec![
+        oddball(),                                                             // 0
+        inst(vec![V::Ref(2), V::Smi(0)]),                                      // 1: root holder
+        map_obj(V::Smi(0), V::Ref(3)),                                         // 2: live weak map
+        list_obj(V::Ref(4)),                                                   // 3
+        large_obj(10, V::Ref(5)),                                              // 4: the large array
+        arr(vec![V::Ref(4), V::Ref(5), V::Ref(6), V::Ref(6), V::Smi(2), V::Ref(4)]), // 5: its vector
+        arr(vec![V::Ref(7), V::Ref(2), V::Ref(7), V::Ref(8), V::Ref(9), V::Ref(4)]), // 6: the map, a dead value, the large array
+        inst(vec![V::Smi(4)]),                                                 // 7: key
+        inst(vec![V::Smi(6)]),                                                 // 8: dead value
+        inst(vec![V::Smi(8)]),                                                 // 9: key
+        inst(vec![V::Smi(10)]),                                                // 10: the lambda
+    ];
+    let mut h = heap(&mut arena, objs, 1, vec![V::Ref(1), V::Ref(10)]);
+    add_nodes(&mut arena, &mut h, vec![(1, V::Ref(2), V::Ref(10))], &[true]);
+    let (verdicts, objs, _) = expected(&h, true);
+    assert_eq!(verdicts, vec![1]);
+    assert_eq!(objs[6].words[2 + 1], V::Ref(2), "the map, alive, stays");
+    assert_eq!(objs[6].words[2 + 3], V::Raw(NULL), "dead value");
+    assert_eq!(objs[6].words[2 + 5], V::Raw(NULL), "the large array, not marked yet, is a dead value");
+    assert_eq!(objs[5].words[2 + 1], V::Raw(NULL), "the vector as its own arraylet");
+    assert_eq!(objs[5].words[2 + 3], V::Raw(NULL), "the vector as its own arraylet");
+    run_ip(&mut arena, &h);
+    // The shape of the host test: the vector holds only the large array.
+    let mut arena = Arena::new(64, PW * 2);
+    let objs = vec![
+        oddball(),
+        inst(vec![V::Ref(2), V::Smi(0)]),
+        map_obj(V::Smi(0), V::Ref(3)),
+        list_obj(V::Ref(4)),
+        large_obj(10, V::Ref(5)),
+        arr(vec![V::Ref(4)]),
+        inst(vec![V::Smi(10)]),
+    ];
+    let mut h = heap(&mut arena, objs, 1, vec![V::Ref(1), V::Ref(6)]);
+    add_nodes(&mut arena, &mut h, vec![(1, V::Ref(2), V::Ref(6))], &[true]);
+    assert_eq!(expected(&h, true).0, vec![0]);
+    run_ip(&mut arena, &h);
+}
+
+/// Random heaps with weak maps, half of them with large-array backings of
+/// one to three arraylets (some shared between maps, some reachable
+/// otherwise, vectors holding themselves or their large array), collected
+/// in place.
+#[test]
+fn random_weak_maps_ip() {
+    for seed in 1..400u64 {
+        let mut rng = Rng(seed * 0x2545_f491_4f6c_dd1d + 17);
+        let pw = [64, 128][rng.below(2)];
+        let n0 = 3 + rng.below(40);
+        let nprog = 1;
+        let nr = rng.below(4);
+        let (mut objs, mut roots) = random_heap(&mut rng, n0, nprog, nr, 6, SW);
+        let nmaps = 1 + rng.below(4);
+        let mut keys = vec![];
+        let mut arraylets: Vec<usize> = vec![];
+        for _ in 0..nmaps {
+            let base = objs.len();
+            let large = rng.below(2) == 0;
+            let nlets = if large { 1 + rng.below(3) } else { 1 };
+            let mut elems_of = vec![];
+            for _ in 0..nlets {
+                let entries = 2 * (1 + rng.below(4));
+                let mut elems = vec![];
+                for e in 0..entries {
+                    let v = match rng.below(6) {
+                        0 => V::Smi(2),
+                        1 => V::Ref(base + 3),                       // the tombstone below
+                        2 => V::Ref(base),                           // the map itself
+                        _ => V::Ref(rng.below(base + 4)),
+                    };
+                    elems.push(if e % 2 == 0 { V::Ref(rng.below(base)) } else { v });
+                }
+                elems_of.push(elems);
+            }
+            let ix = if rng.below(2) == 0 { V::Ref(base + 2) } else { V::Smi(0) };
+            objs.push(map_obj(ix, V::Ref(base + 1)));                                    // base
+            if large {
+                objs.push(list_obj(V::Ref(base + 4)));                                   // base + 1
+                objs.push(arr(vec![V::Smi(0), V::Smi(2)]));                              // base + 2: an index
+                objs.push(tomb_obj());                                                   // base + 3
+                objs.push(large_obj(4, V::Ref(base + 5)));                               // base + 4
+                let mut vec_elems: Vec<V> = (0..nlets).map(|k| V::Ref(base + 6 + k)).collect();
+                if !arraylets.is_empty() && rng.below(3) == 0 { vec_elems.push(V::Ref(arraylets[rng.below(arraylets.len())])); }
+                if rng.below(4) == 0 { vec_elems.push(V::Ref(base + 4)); }
+                if rng.below(4) == 0 { vec_elems.push(V::Ref(base + 5)); }
+                if rng.below(4) == 0 { vec_elems.push(V::Smi(6)); }
+                objs.push(arr(vec_elems));                                               // base + 5: the vector
+                for (k, elems) in elems_of.into_iter().enumerate() {
+                    arraylets.push(base + 6 + k);
+                    objs.push(arr(elems));                                               // base + 6 + k
+                }
+                if rng.below(5) == 0 { roots.push(V::Ref(base + 6)); }
+            } else {
+                objs.push(list_obj(V::Ref(base + 2)));                                   // base + 1
+                objs.push(arr(elems_of.pop().unwrap()));                                 // base + 2
+                objs.push(tomb_obj());                                                   // base + 3
+            }
+            keys.push(base);
+            if rng.below(2) == 0 { roots.push(V::Ref(base)); }
+            if rng.below(3) == 0 { let r = nprog + rng.below(n0 - nprog); objs[r] = inst(vec![V::Ref(base), V::Smi(0)]); }
+        }
+        let mut arena = Arena::new(1200, pw);
+        let mut h = build(&mut arena, objs, nprog, roots, SW, &mut rng, seed % 2 == 0);
+        let mut nodes = vec![];
+        let mut active = vec![];
+        for &k in &keys {
+            nodes.push((if rng.below(3) == 0 { 3 } else { 1 }, V::Ref(k), V::Ref(rng.below(n0))));
+            active.push(rng.below(6) != 0);
+        }
+        add_nodes(&mut arena, &mut h, nodes, &active);
+        if h.fpages.is_empty() { continue; }
+        run_ip(&mut arena, &h);
     }
 }
