@@ -1303,8 +1303,11 @@ bool SandboxRustCollector::keep_spare_page(ObjectHeap* roots, uword last_used_wo
 // margin free, a heap that has taken a page since its last collection (the
 // spare page counts as one) collects before it takes another; in the retry
 // after that collection it grows as before. Above the soft mark nothing
-// changes. Kconfig TOIT_SANDBOX_RUST_GC_SOFT_KB (0: off); host knob
-// TOIT_SANDBOX_GC_SOFT_KB (default 16).
+// changes. Kconfig TOIT_SANDBOX_RUST_GC_SOFT_KB (default 0: off); host knob
+// TOIT_SANDBOX_GC_SOFT_KB (default 0). Off by default: on the device (two
+// workers) the system heap sits below the growth mark almost all the time,
+// so the budget rarely applies (gc-rust-floor: 8-9 K budget collections of
+// 294-327 K, free memory and deaths unchanged).
 static word rust_gc_soft_bytes() {
 #ifdef TOIT_FREERTOS
 #ifdef CONFIG_TOIT_SANDBOX_RUST_GC_SOFT_KB
@@ -1316,7 +1319,7 @@ static word rust_gc_soft_bytes() {
   static word soft = -1;
   if (soft < 0) {
     const char* value = getenv("TOIT_SANDBOX_GC_SOFT_KB");
-    soft = (value != null ? Utils::max<word>(atol(value), 0) : 16) * KB;
+    soft = (value != null ? Utils::max<word>(atol(value), 0) : 0) * KB;
   }
   return soft;
 #endif
@@ -1345,8 +1348,10 @@ static bool rust_gc_collect_first(uword pages_since_gc) {
 // there, and the trusted processes keep their garbage: with two sandboxed
 // workers the system heap sits about 10 KB lower. With this, a page addition
 // refused by the floor makes that collection one of every process, trying
-// hard, at most once per interval (Kconfig TOIT_SANDBOX_RUST_GC_CROSS_MS; 0
-// off; host knob TOIT_SANDBOX_GC_CROSS_MS, default 0). With Kconfig
+// hard, at most once per interval (Kconfig TOIT_SANDBOX_RUST_GC_CROSS_MS,
+// default 100; 0 off; host knob TOIT_SANDBOX_GC_CROSS_MS, default 100): two
+// workers on a classic ESP32 then had the generational collector's free
+// system memory, deaths and throughput (gc-rust-floor README). With Kconfig
 // TOIT_SANDBOX_RUST_GC_CROSS_IDLE (host TOIT_SANDBOX_GC_CROSS_IDLE=1) only the
 // processes that are idle or waiting to run are collected, trying hard: no
 // running process is preempted (the floor-stall round saw collections of
@@ -1362,7 +1367,7 @@ static int rust_gc_cross_interval_ms() {
   static int interval = -1;
   if (interval < 0) {
     const char* value = getenv("TOIT_SANDBOX_GC_CROSS_MS");
-    interval = value != null ? Utils::max<int>(atoi(value), 0) : 0;
+    interval = value != null ? Utils::max<int>(atoi(value), 0) : 100;
   }
   return interval;
 #endif
@@ -1406,8 +1411,10 @@ static bool rust_gc_cross_due() {
 // shape at the next collection is the one a page addition leaves (every page
 // holds objects from its start up to a sentinel). On a heap of a few 4 KB
 // pages at the floor, the tail is a third of the room. Kconfig
-// TOIT_SANDBOX_RUST_GC_REUSE_TAIL; host knob TOIT_SANDBOX_GC_REUSE_TAIL=0
-// turns it off.
+// TOIT_SANDBOX_RUST_GC_REUSE_TAIL (default off); host knob
+// TOIT_SANDBOX_GC_REUSE_TAIL=1 turns it on. Off by default: on the device it
+// did not reduce the collections (gc-rust-floor: about 100 K tails reopened
+// per 30 minutes, 293-332 K collections against 271-306 K without).
 static bool rust_gc_reuse_tail() {
 #ifdef TOIT_FREERTOS
 #ifdef CONFIG_TOIT_SANDBOX_RUST_GC_REUSE_TAIL
@@ -1419,7 +1426,7 @@ static bool rust_gc_reuse_tail() {
   static int reuse = -1;
   if (reuse < 0) {
     const char* value = getenv("TOIT_SANDBOX_GC_REUSE_TAIL");
-    reuse = (value != null && value[0] == '0') ? 0 : 1;
+    reuse = (value != null && value[0] == '1') ? 1 : 0;
   }
   return reuse == 1;
 #endif
