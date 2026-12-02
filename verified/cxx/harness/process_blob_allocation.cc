@@ -1,6 +1,9 @@
 // Copyright (C) 2026 Toit contributors.
 
 #include "prelude.h"
+#ifdef CXXV_ESP32_CONFIG
+#include "device_esp32.h"
+#endif
 static void* reserve_bytes(size_t);
 static void release_bytes(void*);
 #define private public
@@ -84,6 +87,19 @@ ByteArray* ObjectHeap::allocate_external_byte_array(word n, uint8* p, bool dispo
 }
 
 int main() {
+#ifdef CXXV_ESP32_CONFIG
+  // The ESP32 configuration (ILP32-esp32, device_esp32.h): the floor
+  // settings are the Kconfig values (H-KCFG), the free system heap is
+  // heap_caps_get_free_size's (H-CAPS); no simulated system heap.
+  cxxv_esp32_setup();
+  // The floor applies to a sandboxed process (Process::sandbox_heap_room):
+  // the process has a policy of either kind. (On the hosts the floor is off,
+  // -Xsandbox_heap_floor 0, and the policy is not read.)
+  static PrimitivePolicy policy;
+  policy.kind_ = nondet_bool() ? PrimitivePolicy::UNTRUSTED : PrimitivePolicy::TRUSTED;
+  *const_cast<const PrimitivePolicy**>(&process_under_test.policy_) = &policy;
+  unsigned reads_before = cxxv_free_reads;
+#endif
   static_assert(WORD_BIT_SIZE == CXXV_WORD_BITS, "target word width");
   length = nondet_word();
   quota = nondet_word();
@@ -113,7 +129,22 @@ int main() {
   bool in_heap = valid && (string ? length <= String::max_internal_size_in_process() :
                            !force_external && length <= ByteArray::max_internal_size_in_process());
   bool outside = valid && !in_heap;
-  bool admitted = outside && cost <= quota;
+  bool floor_room = true;
+#ifdef CXXV_ESP32_CONFIG
+  // The device's floor (AllocationManager::alloc, after the quota): a
+  // sandboxed process's buffer must leave the floor and the growth headroom
+  // free in the free system heap it read once for it (H-CAPS: any value).
+  word floor = static_cast<word>(cxxv_sandbox_heap_floor_kb) * KB;
+  word mark = floor + static_cast<word>(cxxv_sandbox_growth_headroom_kb) * KB;
+  bool floor_read = outside && cost <= quota && policy.is_untrusted() && floor > 0;
+  CXXV_ASSERT(cxxv_free_reads == reads_before + unsigned(floor_read),
+              "read the free system heap once for a sandboxed external buffer");
+  if (floor_read) {
+    word room = cxxv_last_free_read > mark ? cxxv_last_free_read - mark : 0;
+    floor_room = cost <= room;
+  }
+#endif
+  bool admitted = outside && cost <= quota && floor_room;
   bool allocated = admitted && !malloc_fails;
   bool published = allocated && !header_fails;
   CXXV_ASSERT(internal == unsigned(in_heap) && limits == unsigned(outside) &&

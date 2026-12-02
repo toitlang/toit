@@ -1,6 +1,9 @@
 // Copyright (C) 2026 Toit contributors.
 
 #include "prelude.h"
+#ifdef CXXV_ESP32_CONFIG
+#include "device_esp32.h"
+#endif
 #define private public
 #define protected public
 #include "process.cc"
@@ -53,6 +56,12 @@ class ObservedNotify : public ObjectNotifyMessage {
 };
 
 int main() {
+#ifdef CXXV_ESP32_CONFIG
+  // The ESP32 configuration (ILP32-esp32, device_esp32.h): the floor
+  // settings are the Kconfig values (H-KCFG), the free system heap is
+  // heap_caps_get_free_size's (H-CAPS); no simulated system heap.
+  cxxv_esp32_setup();
+#endif
   static_assert(WORD_BIT_SIZE == CXXV_WORD_BITS, "counter width");
   receiver.messages_.anchor_.next_ = nullptr;
   receiver.messages_.tail_ = &receiver.messages_.anchor_;

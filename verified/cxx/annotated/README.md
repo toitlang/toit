@@ -4297,7 +4297,23 @@ Since branch proofs/audit-leftovers (2026-12-03): `Process::sandbox_start_check`
 (the start mark) is proved in all five configurations (job `sandbox-start`,
 harness sandbox_start.cc; docs/sandbox-guarantee.md 1.2 "The start mark";
 its ILP32 job found the overflow of the mark for two 32-bit host flags,
-fixed).
+fixed). Of the "reviewed" entries of device-coverage.txt, 27 are runs now:
+the 16 floor-branch families (the heap-quota invariant jobs grow, external
+and run, the three mailbox-quota jobs, mailbox-removal, process-send-body,
+process-blob-allocation, the scheduler jobs delivery, notify, gc-scan,
+worker-handoff, teardown, event-monitor-lifetime, gc-process-epoch) have
+`ILP32-esp32` variants (model-check-jobs.sh `device_esp32`; the heap-quota
+ones written out in run.sh), the 10 encode-trace families too (the devices'
+40-frame cap), and encode-error-body is covered by
+`encode-error-body-device-buffer/ILP32-abi` (run.sh `cpp_variant`: the
+devices' 2 KB buffer substituted in a copy of primitive_core.cc, which the
+ESP32 configuration does not compile without ESP-IDF and FreeRTOS). What
+stays reviewed: the hosts' OS layer and snapshot reader (not compiled for
+the devices), v2_validate (a host debugging aid, empty on the devices),
+freertos-wait and ec618-event-worker-start (device jobs whose stand-ins
+are symbolic, the firmware's constants one instance), the EC618's absent
+floor (one of the hosts' symbolic floor settings), gc-heap-reservation's
+char (hosts only) and one rendering's comment word.
 
 ### The device ABI (branch audit/device-abi-layout)
 

@@ -39,6 +39,9 @@
 // quotas, sandbox heap floor and grants as in mailbox_delivery.
 
 #include "prelude.h"
+#ifdef CXXV_ESP32_CONFIG
+#include "device_esp32.h"
+#endif
 #define private public
 #define protected public
 #include "process.cc"
@@ -118,6 +121,12 @@ static Message* queued_message() {
 }
 
 int main() {
+#ifdef CXXV_ESP32_CONFIG
+  // The ESP32 configuration (ILP32-esp32, device_esp32.h): the floor
+  // settings are the Kconfig values (H-KCFG), the free system heap is
+  // heap_caps_get_free_size's (H-CAPS); no simulated system heap.
+  cxxv_esp32_setup();
+#endif
   static_assert(WORD_BIT_SIZE == CXXV_WORD_BITS, "counter width");
   PrimitivePolicy policy;
   vm.scheduler_ = &scheduler;
@@ -136,9 +145,13 @@ int main() {
 #endif
   // The sandbox heap floor (host: on the simulated system heap, which
   // starts empty here: its charges are mailbox_delivery's subject).
+  // The ESP32 configuration: the Kconfig floor and heap_caps's free size
+  // (main's cxxv_esp32_setup).
+#ifndef CXXV_ESP32_CONFIG
   Flags::sandbox_heap_floor = nondet_int();
   Flags::sandbox_system_heap = nondet_int();
   simulated_sandbox_bytes = 0;
+#endif
   int capacity = nondet_int(), grants = nondet_int();
   CXXV_ASSUME(0 <= grants && grants <= capacity && capacity <= 2);
   policy.quotas_.max_send_grants = capacity;

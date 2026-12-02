@@ -63,47 +63,17 @@ gc-compaction-overhang branches int_toit::Utils::popcount<unsigned_int> covered-
 gc-compaction-scan branches int_toit::Utils::popcount<unsigned_int> covered-by popcount-xtensa/ILP32 the Xtensa table loop equals the bit count for every value
 gc-sweep-chunk branches int_toit::Utils::popcount<unsigned_int> covered-by popcount-xtensa/ILP32 the Xtensa table loop equals the bit count for every value
 
-# --- The floor's device branches where the property does not depend on them.
-# The hosts' floor settings (-X flags, symbolic) and simulated system heap give
-# Process::sandbox_heap_room every value the device's can (-1, 0 or any room)
-# and Process::message_floor_allows_locked both outcomes; the floor only adds
-# refusals, which these invariants and protocols allow. count_simulated_heap and
-# the simulated charges are host-only bookkeeping no property of these jobs
-# reads. The floor property itself is proved in the ESP32 configuration:
-# heap-quota-floor-grow/ILP32-esp32, heap-quota-floor-external/ILP32-esp32,
-# mailbox-delivery/ILP32-esp32.
-heap-quota-grow branches * reviewed the floor only refuses growth; the invariant holds for any room (see above)
-heap-quota-external branches * reviewed the floor only refuses an external allocation; the invariant holds for any room (see above)
-heap-quota-run branches * reviewed the floor only refuses growth; the base case and the operations hold for any room; the device constructor lacks only the simulated count
-mailbox-quota-notice branches * reviewed the floor only refuses a delivery; the quota invariant holds for either outcome (see above)
-mailbox-quota-run branches * reviewed the floor only refuses a delivery; the quota invariant holds for either outcome (see above)
-mailbox-quota-step branches * reviewed the floor only refuses a delivery; the quota invariant holds for either outcome (see above)
-mailbox-removal branches * reviewed the device drops only the simulated refund (host-only bookkeeping)
-process-blob-allocation branches * reviewed the floor only refuses an external allocation; the property holds for any room
-process-send-body branches * reviewed the device Process constructor lacks only the simulated count (host-only bookkeeping)
-scheduler-delivery branches * reviewed the floor only refuses a delivery; the delivery protocol holds for either outcome
-scheduler-notify branches * reviewed the floor only refuses a delivery; the notification protocol holds for either outcome
-event-monitor-lifetime branches * reviewed the floor only refuses a delivery; the monitor's lifetime holds for either outcome; the reply-lost diagnostic goes to stdout on the device
-scheduler-gc-scan branches * reviewed the device's Process::gc lacks only the simulated count (host-only bookkeeping)
-scheduler-worker-handoff branches * reviewed the device's Process::gc and constructor lack only the simulated count (host-only bookkeeping)
-gc-process-epoch branches toit::Process::gc reviewed the device lacks only the simulated count (host-only bookkeeping)
-scheduler-teardown branches * reviewed the device lacks the simulated count and prints a diagnostic when the termination message cannot be sent; no state the property reads
+# --- The floor's device branches (branch proofs/audit-leftovers): the 16
+# families listed here before as "reviewed" (the floor only refuses) run in
+# the ESP32 configuration now (device_esp32 in model-check-jobs.sh, the
+# heap-quota jobs in run.sh), and the trace encoders with the devices' 40-frame
+# cap; no entry is left for them.
 
 # --- Other device constants and debugging aids.
 core-entry branches v2_validate reviewed a host debugging aid (TOIT_V2_VALIDATE); the device compiles an empty body (device-differences.toml)
 core-entry-checked branches v2_validate reviewed a host debugging aid (TOIT_V2_VALIDATE); the device compiles an empty body (device-differences.toml)
-encode-error-body branches toit::primitive_encode_error reviewed the native buffer is 2 KB on the devices, 16 KB on the hosts (STACK_ENCODING_BUFFER_SIZE); the harness states the result for the buffer's size as the same macro, every byte count below and above it: the property is the same for either size
+encode-error-body branches toit::primitive_encode_error covered-by encode-error-body-device-buffer/ILP32-abi the devices' 2 KB native buffer (STACK_ENCODING_BUFFER_SIZE under TOIT_FREERTOS) substituted into the hosts' branch (run.sh cpp_variant); the ESP32 configuration does not compile primitive_core.cc without ESP-IDF and FreeRTOS
 freertos-wait branches Wait::wait_us reviewed a device job (os_freertos.h): the harness gives the tick period and portMAX_DELAY every value; the firmware's (CONFIG_FREERTOS_HZ 100) is one of them
-encode-trace-array branches * reviewed the trace cap (40 frames on the devices, 100 on the hosts) selects which frames are written; the read-only property holds for every frame count; the selection is encoder-frames-freertos/ILP32's
-encode-trace-byte-array branches * reviewed the trace cap selects frames only; see encode-trace-array
-encode-trace-error-body branches * reviewed the trace cap selects frames only; see encode-trace-array
-encode-trace-format1 branches * reviewed the trace cap selects frames only; see encode-trace-array
-encode-trace-frame-step branches * reviewed the trace cap selects frames only; see encode-trace-array
-encode-trace-instance branches * reviewed the trace cap selects frames only; see encode-trace-array
-encode-trace-scalar branches * reviewed the trace cap selects frames only; see encode-trace-array
-encode-trace-stack branches * reviewed the trace cap selects frames only; see encode-trace-array
-encode-trace-string branches * reviewed the trace cap selects frames only; see encode-trace-array
-encode-trace-task branches * reviewed the trace cap selects frames only; see encode-trace-array
 
 # --- The EC618 (branch audit/device-abi-layout: the branches compared on the
 # ESP32-S3, the ESP32-C6 and the EC618 too; the S3 and C6 add no difference

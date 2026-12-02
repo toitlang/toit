@@ -27,6 +27,11 @@
 # the family NAME (a cpp_equivalence job) runs its ILP32 job once more with
 # the devices' 4 KB pages, as NAME/ILP32-4k (-DTOIT_HOST_SMALL_PAGES), in the
 # tier of NAME/ILP32-4k (a `slow` entry for it, else the fast tier).
+#   device_abi NAME
+# the same with the devices' data layout and char, as NAME/ILP32-abi.
+#   device_esp32 NAME
+# the same in the ESP32 configuration, as NAME/ILP32-esp32 (run.sh
+# ESP32_CONFIG; the harness includes device_esp32.h).
 
 # The families whose code under test or property depends on the page size
 # (branch audit/device-config-coverage, device-mc-check.sh: the code
@@ -121,6 +126,48 @@ device_abi core-entry-checked
 # expected tag computed as a char.
 device_abi encoder-collections
 device_abi encoder-scalar
+
+# The families whose code under test compiles otherwise with the firmware's
+# compile command only in the sandbox heap floor (the Kconfig floor, growth
+# headroom and start reserve, heap_caps_get_free_size, no simulated system
+# heap: device-mc-check.sh's branches) and that were "reviewed" in
+# device-coverage.txt (the floor only refuses): their runs in the ESP32
+# configuration instead (branch proofs/audit-leftovers). The harnesses that
+# set the hosts' floor flags leave them out there; the others (floor 0 on
+# the hosts) get the symbolic Kconfig floor, so the floor's refusals happen
+# in these runs. heap-quota-grow, -external and -run (the heap_quota
+# wrapper) have their ILP32-esp32 jobs written out in run.sh.
+device_esp32 event-monitor-lifetime
+device_esp32 gc-process-epoch
+device_esp32 mailbox-quota-notice
+device_esp32 mailbox-quota-run
+device_esp32 mailbox-quota-step
+device_esp32 mailbox-removal
+device_esp32 process-blob-allocation
+device_esp32 process-send-body
+device_esp32 scheduler-delivery
+device_esp32 scheduler-gc-scan
+device_esp32 scheduler-notify
+device_esp32 scheduler-teardown
+device_esp32 scheduler-worker-handoff
+# The trace encoders and core.encode_error (device-coverage.txt had them
+# "reviewed": the property parametric in the macros): the devices'
+# TOIT_FREERTOS values, the 40-frame trace cap (MAX_NUMBER_OF_STACK_FRAMES,
+# src/encoder.cc) and the 2 KB native buffer (STACK_ENCODING_BUFFER_SIZE,
+# src/primitive_core.cc), instead of the hosts' 100 frames and 16 KB.
+# (encode-error-body: primitive_core.cc needs ESP-IDF and FreeRTOS in the
+# ESP32 configuration; its device value runs as
+# encode-error-body-device-buffer/ILP32-abi, run.sh.)
+device_esp32 encode-trace-array
+device_esp32 encode-trace-byte-array
+device_esp32 encode-trace-error-body
+device_esp32 encode-trace-format1
+device_esp32 encode-trace-frame-step
+device_esp32 encode-trace-instance
+device_esp32 encode-trace-scalar
+device_esp32 encode-trace-stack
+device_esp32 encode-trace-string
+device_esp32 encode-trace-task
 
 fast_cap encoder-handoff/LP64 12
 fast_cap scheduler-notify/LP64 11
@@ -316,3 +363,11 @@ slow heap-quota-run/ILP32-abi                    6  1800
 slow scheduler-notify/ILP32-abi                  24  1800
 slow scheduler-spawn/ILP32-abi                   4  1800
 slow task-transfer/ILP32-abi                     3  1800
+
+# The ESP32 configuration (ILP32-esp32, branch proofs/audit-leftovers;
+# device_esp32 above): the variants of slow ILP32 jobs, with their caps.
+# 2026-12-03 (run.sh --slow, CPU): heap-quota-run 313 s (peak 3.0 GB
+# virtual), scheduler-notify 267 s (18.3 GB). The fast ones: 2 to 69 s
+# (encode-trace-instance 64 to 69 s, sandbox-start 49 to 69 s).
+slow heap-quota-run/ILP32-esp32                  6  1800
+slow scheduler-notify/ILP32-esp32                24  1800

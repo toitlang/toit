@@ -1094,6 +1094,19 @@ never saturates; (D) `O` and `N` are page multiples.
   `heap-quota-external-past-limit` LP64
   (379). The bound is checked as a sum in a wider type: its form as a
   chain of subtractions took Bitwuzla more than ten minutes per step.
+* The device configuration (branch proofs/audit-leftovers): the invariant
+  jobs whose code has the floor's device branches run in the ESP32
+  configuration too (`heap-quota-grow`, `-external` fast, `-run` slow,
+  `/ILP32-esp32`: the Kconfig floor settings, heap_caps's free size, no
+  simulated system heap; hypotheses H-KCFG, H-CAPS for H-CFG and H-SIM),
+  with the mutants `heap-quota-past-limit`, `-external-past-limit` and
+  `-run-pending` there; before, their device branches were "reviewed"
+  (the floor only refuses). So do the mailbox jobs (`mailbox-quota-step`,
+  `-notice`, `-run`; mutants `mailbox-quota-refund`, `-run-refund`,
+  `-notice-allowance`) and the jobs of the scheduler, the mailbox removal,
+  the monitors, the process epoch, `process-send-body` and
+  `process-blob-allocation` (whose property now includes the device's
+  floor refusal; mutant `process-blob-allocation-floor-ignored`).
 
 **The start mark** (`verified/cxx/harness/sandbox_start.cc`, job
 `sandbox-start`, since 2026-12-03, branch proofs/audit-leftovers): the

@@ -14,6 +14,9 @@
 // (the error replies are mailbox_quota_step's CXXV_REPLY_NOTICE job).
 
 #include "prelude.h"
+#ifdef CXXV_ESP32_CONFIG
+#include "device_esp32.h"
+#endif
 #define private public
 #define protected public
 #include "process.cc"
@@ -40,6 +43,12 @@ void Locker::leave() {}
 #endif
 
 int main() {
+#ifdef CXXV_ESP32_CONFIG
+  // The ESP32 configuration (ILP32-esp32, device_esp32.h): the floor
+  // settings are the Kconfig values (H-KCFG), the free system heap is
+  // heap_caps_get_free_size's (H-CAPS); no simulated system heap.
+  cxxv_esp32_setup();
+#endif
   static_assert(WORD_BIT_SIZE == CXXV_WORD_BITS, "counter width");
   PrimitivePolicy policy;
   vm.scheduler_ = &scheduler;
@@ -52,9 +61,11 @@ int main() {
   policy.quotas_.max_mailbox_messages = count_quota;
   policy.quotas_.max_mailbox_bytes = bytes_quota;
   policy.kind_ = nondet_bool() ? PrimitivePolicy::UNTRUSTED : PrimitivePolicy::TRUSTED;
+#ifndef CXXV_ESP32_CONFIG
   Flags::sandbox_heap_floor = nondet_int();
   Flags::sandbox_system_heap = nondet_int();
   simulated_sandbox_bytes = 0;
+#endif
   int capacity = nondet_int();
   CXXV_ASSUME(0 <= capacity && capacity <= 2);
   policy.quotas_.max_send_grants = capacity;

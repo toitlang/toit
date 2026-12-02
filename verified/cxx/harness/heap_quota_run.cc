@@ -24,6 +24,9 @@
 // job's subject (allocate-task).
 
 #include "prelude.h"
+#ifdef CXXV_ESP32_CONFIG
+#include "device_esp32.h"
+#endif
 #include <string.h>
 // S6. memset in the VM sources (an external buffer's clearing,
 // ByteArray::_clear, through the address the header holds): nothing. The
@@ -98,12 +101,20 @@ int main() {
   word max = nondet_word();
   CXXV_ASSUME(max > 0);
   policy.quotas_.max_heap_bytes = max;
+#ifdef CXXV_ESP32_CONFIG
+  // The ESP32 configuration (ILP32-esp32): the floor settings are the
+  // Kconfig values (H-KCFG; their sum is at most 2 MB, so H-CFG holds), the
+  // free system heap is heap_caps_get_free_size's (H-CAPS, any value at
+  // each call), there is no simulated system heap.
+  cxxv_esp32_setup();
+#else
   Flags::sandbox_heap_floor = nondet_int();
   Flags::sandbox_growth_headroom = nondet_int();
   Flags::sandbox_system_heap = nondet_int();
   simulated_sandbox_bytes = 0;
   // H-CFG (heap_quota_step): the floor and the growth headroom sum to a word.
   CXXV_ASSUME(static_cast<int64>(Flags::sandbox_heap_floor) + Flags::sandbox_growth_headroom <= INTPTR_MAX);
+#endif
   vm.scheduler_ = &scheduler;
   auto* group = new ProcessGroup(1, nullptr, nullptr, &policy);
   CXXV_ASSUME(group != nullptr);

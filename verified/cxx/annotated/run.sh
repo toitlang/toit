@@ -172,6 +172,13 @@ device_pages() { DEVICE_PAGES[$1]=1; }
 # RUN_DEVICE_ABI_EXTRA (environment): more such families, for one run.
 declare -A DEVICE_ABI=()
 device_abi() { DEVICE_ABI[$1]=1; }
+# device_esp32 NAME: the family NAME (a cpp_equivalence job) also runs, after
+# its ILP32 job, as NAME/ILP32-esp32 in the ESP32 configuration (ESP32_CONFIG
+# below: the firmware's platform macros, Kconfig values and heap_caps; the
+# harness includes device_esp32.h under CXXV_ESP32_CONFIG and calls
+# cxxv_esp32_setup). RUN_DEVICE_ESP32_EXTRA (environment): more, for one run.
+declare -A DEVICE_ESP32=()
+device_esp32() { DEVICE_ESP32[$1]=1; }
 # The devices' ABI for a 32-bit ESBMC job: int64, uint64 and double 8-aligned
 # in structs (Clang's -malign-double, passed to its preprocessor-and-front-end
 # invocation by -Wp: ESBMC 8.6 forwards -W options; its own memory model
@@ -182,6 +189,7 @@ DEVICE_ABI_FLAGS=(-Wp,-malign-double -funsigned-char -DTOIT_HOST_SMALL_PAGES)
 source "$ANNOTATED_DIR/model-check-jobs.sh"
 for f in ${RUN_DEVICE_PAGES_EXTRA:-}; do DEVICE_PAGES[$f]=1; done
 for f in ${RUN_DEVICE_ABI_EXTRA:-}; do DEVICE_ABI[$f]=1; done
+for f in ${RUN_DEVICE_ESP32_EXTRA:-}; do DEVICE_ESP32[$f]=1; done
 
 # mc_select NAME: whether this run runs the model-checker job NAME (filter,
 # tier); sets its cap MC_CAP_MB and timeout MC_TIMEOUT.
@@ -884,6 +892,9 @@ mkdir -p "$ESP32_INC"
 awk '/^#define MALLOC_CAP_[A-Z0-9_]+ / { print; n++ } END { if (n < 4) exit 1 }' \
   "$REPO_ROOT/third_party/esp-idf/components/heap/include/esp_heap_caps.h" > "$ESP32_INC/heap_caps_bits.inc.$$" &&
   mv "$ESP32_INC/heap_caps_bits.inc.$$" "$ESP32_INC/heap_caps_bits.inc"
+awk '/^#define ESP_(OK|FAIL|ERR_[A-Z0-9_]+) +(-?[0-9]+|0x[0-9a-fA-F]+)/ { print $1, $2, $3; n++ } END { if (n < 2) exit 1 }' \
+  "$REPO_ROOT/third_party/esp-idf/components/esp_common/include/esp_err.h" > "$ESP32_INC/esp_err_codes.inc.$$" &&
+  mv "$ESP32_INC/esp_err_codes.inc.$$" "$ESP32_INC/esp_err_codes.inc"
 ESP32_CONFIG=(-DESP_PLATFORM -DESP32 -D__FREERTOS__ -DCXXV_ESP32_CONFIG "-I$ANNOTATED_DIR/../harness/esp32" "-I$ESP32_INC")
 # filtered_out JOB ABI: whether FILTER excludes the job JOB/ABI and, for a
 # device_pages family's ILP32 job, its ILP32-4k variant too (for the
@@ -893,6 +904,7 @@ filtered_out() {
   [[ "$1/$2" == *"$filter"* ]] && return 1
   [[ "$2" = ILP32 && -n "${DEVICE_PAGES[$1]+x}" && "$1/ILP32-4k" == *"$filter"* ]] && return 1
   [[ "$2" = ILP32 && -n "${DEVICE_ABI[$1]+x}" && "$1/ILP32-abi" == *"$filter"* ]] && return 1
+  [[ "$2" = ILP32 && -n "${DEVICE_ESP32[$1]+x}" && "$1/ILP32-esp32" == *"$filter"* ]] && return 1
   return 0
 }
 cpp_equivalence() {
@@ -919,6 +931,11 @@ cpp_equivalence() {
   # (ILP32-abi: DEVICE_ABI_FLAGS).
   if [ "$abi" = ILP32 ] && [ -n "${DEVICE_ABI[$job]+x}" ]; then
     cpp_equivalence "$job" ILP32-abi 32 "$harness" "$@" "${DEVICE_ABI_FLAGS[@]}" || status=1
+  fi
+  # A family declared by `device_esp32`: once more in the ESP32 configuration
+  # (ILP32-esp32: ESP32_CONFIG).
+  if [ "$abi" = ILP32 ] && [ -n "${DEVICE_ESP32[$job]+x}" ]; then
+    cpp_equivalence "$job" ILP32-esp32 32 "$harness" "$@" "${ESP32_CONFIG[@]}" || status=1
   fi
   return $status
 }
@@ -966,6 +983,30 @@ cpp_violation() {
   else
     mc_report "$name" "" "$log"
   fi
+}
+# cpp_variant NAME ABI BITS HARNESS FILE FROM TO [ESBMC OPTIONS...]: a job
+# on a copy of src/ in which FILE has its one occurrence of FROM replaced by
+# TO, whose properties must hold (as cpp_equivalence's): a configuration
+# value the job's compile options cannot select, such as a device constant
+# behind TOIT_FREERTOS in a file the hosts' job compiles (device-coverage.txt
+# names such a job `covered-by`).
+cpp_variant() {
+  local job="$1" name="$1/$2" bits="$3" harness="$4" file="$5" from="$6" to="$7"
+  mc_select "$name" || return 0
+  local tag
+  tag=$(abi_tag "$2" "$bits")
+  shift 7
+  local src="$ACXX_WORK/variant-src/$job-$tag"
+  rm -rf "$src"
+  mkdir -p "$src" && cp -rs "$REPO_ROOT/src" "$src/src" && rm "$src/src/$file" || return 1
+  FROM="$from" TO="$to" perl -0pe '$n = s/\Q$ENV{FROM}\E/$ENV{TO}/g; END { exit($n == 1 ? 0 : 1) }' \
+    "$REPO_ROOT/src/$file" > "$src/src/$file" || { echo "FAIL  $name: the substitution does not apply once to src/$file"; return 1; }
+  local CXXV_SRC="$src/src"
+  source ../env.sh
+  local log="$ACXX_WORK/logs/$job-$tag.log"
+  mc_run "$name" "$log" "$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE \
+    "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@"
+  mc_report "$name" "$(grep 'properties failed' "$log")" "$log"
 }
 # cpp_finding NAME ABI BITS HARNESS PROPERTY [ESBMC OPTIONS...]: a job that
 # records a known violation of the unmodified sources (a finding not yet
@@ -1668,6 +1709,13 @@ spawn cpp_equivalence encoder-scalar LP64 64 encoder_scalar --fp2bv --unwind 9
 spawn cpp_equivalence encoder-scalar ILP32 32 encoder_scalar --fp2bv --unwind 9
 spawn cpp_equivalence encode-error-body LP64 64 encode_error -DRAW --memory-leak-check
 spawn cpp_equivalence encode-error-body ILP32 32 encode_error -DRAW --memory-leak-check
+# The devices' native buffer (STACK_ENCODING_BUFFER_SIZE 2 KB under
+# TOIT_FREERTOS, 16 KB on the hosts; the ESP32 configuration does not
+# compile primitive_core.cc without ESP-IDF and FreeRTOS): the same job with
+# the device value in the hosts' branch, in the devices' ABI (ILP32-abi).
+spawn cpp_variant encode-error-body-device-buffer ILP32-abi 32 encode_error primitive_core.cc \
+  "#define STACK_ENCODING_BUFFER_SIZE (16*1024)" "#define STACK_ENCODING_BUFFER_SIZE (2*1024)" \
+  -DRAW --memory-leak-check "${DEVICE_ABI_FLAGS[@]}"
 # The retry rule's mutant: a task switch (the core's epoch advanced) before
 # the out-of-memory return of the result's allocation.
 spawn cpp_violation encode-error-oom-switches LP64 64 encode_error primitive_core.cc \
@@ -1729,6 +1777,11 @@ spawn cpp_violation encode-trace-writes-instance ILP32 32 encode_trace_readonly 
   "      encoder_->write_header(1, 'I');" \
   "      instance->at_put(0, class_id);
       encoder_->write_header(1, 'I');" -DCXXV_TRACE_INSTANCE --unwind 11
+spawn cpp_violation encode-trace-writes-instance ILP32-esp32 32 encode_trace_readonly encoder_visitor.h \
+  "trace_readonly: the array and the instance are unchanged" \
+  "      encoder_->write_header(1, 'I');" \
+  "      instance->at_put(0, class_id);
+      encoder_->write_header(1, 'I');" -DCXXV_TRACE_INSTANCE --unwind 11 "${ESP32_CONFIG[@]}"
 spawn cpp_equivalence encoder-frames LP64 64 encoder_frames --unwind 9
 spawn cpp_equivalence encoder-frames ILP32 32 encoder_frames --unwind 9
 spawn cpp_equivalence encoder-frames-freertos ILP32 32 encoder_frames --unwind 9 -DCXXV_FREERTOS_TRACE
@@ -1836,6 +1889,19 @@ spawn cpp_violation mailbox-quota-refund LP64 64 mailbox_quota_step process.cc \
 spawn cpp_violation mailbox-quota-refund ILP32 32 mailbox_quota_step process.cc \
   "the counters are the charges of the queued messages" \
   "restricted_bytes_ -= size;" "restricted_bytes_ -= 0;" --unwind 4
+# In the ESP32 configuration (device_esp32 in model-check-jobs.sh): the
+# refund mutant for the step and the base case, and the error replies'
+# count allowance taken out for the notice.
+spawn cpp_violation mailbox-quota-refund ILP32-esp32 32 mailbox_quota_step process.cc \
+  "the counters are the charges of the queued messages" \
+  "restricted_bytes_ -= size;" "restricted_bytes_ -= 0;" "${ESP32_CONFIG[@]}" --unwind 4
+spawn cpp_violation mailbox-quota-run-refund ILP32-esp32 32 mailbox_quota_run process.cc \
+  "the counters are the charges of the queued messages" \
+  "restricted_bytes_ -= size;" "restricted_bytes_ -= 0;" "${ESP32_CONFIG[@]}" --unwind 5
+spawn cpp_violation mailbox-quota-notice-allowance ILP32-esp32 32 mailbox_quota_step process.cc \
+  "the mailbox stays within the receiver's quotas and the error replies' allowance" \
+  "mailbox_count_ >= count_quota * factor + REPLY_NOTICE_ALLOWANCE) {" "false) {" \
+  "${ESP32_CONFIG[@]}" -DCXXV_REPLY_NOTICE --unwind 4
 # The heap accounting invariant of a process with a heap quota (docs/
 # sandbox-guarantee.md, "Heap: the accounting invariant"; harness
 # heap_quota.h): the inductive step for each entry point that changes a
@@ -2030,6 +2096,25 @@ spawn heap_quota_mutant heap-quota-floor-esp32-no-headroom ILP32-esp32 32 heap_q
   "a sandbox's heap growth leaves the floor and the growth headroom free" \
   "return static_cast<word>(CONFIG_TOIT_SANDBOX_GROWTH_HEADROOM_KB) * KB;" "return 0;" \
   -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+# The invariant jobs whose code under test has the floor's device branches
+# (sandbox_heap_room on the Kconfig floor and heap_caps's free size: GROW,
+# EXTERNAL, the base case), in the ESP32 configuration too (branch
+# proofs/audit-leftovers; device-coverage.txt had them "reviewed": the floor
+# only refuses), with a mutant each.
+spawn heap_quota equivalence heap-quota-grow ILP32-esp32 32 heap_quota_step "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+spawn heap_quota equivalence heap-quota-external ILP32-esp32 32 heap_quota_step "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+spawn heap_quota equivalence heap-quota-run ILP32-esp32 32 heap_quota_run "${ESP32_CONFIG[@]}" --unwind 4
+spawn heap_quota_mutant heap-quota-past-limit ILP32-esp32 32 heap_quota_step heap.cc \
+  "the heap stays within its quota" \
+  "return limit_ - static_cast<word>(total);" "return limit_ - static_cast<word>(total) + (limit_ - static_cast<word>(total) <= INTPTR_MAX - TOIT_PAGE_SIZE ? TOIT_PAGE_SIZE : 0);" \
+  "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+spawn heap_quota_mutant heap-quota-external-past-limit ILP32-esp32 32 heap_quota_step process.h \
+  "the heap stays within its quota" \
+  "bool result = size >= 0 && size <= max;" "bool result = size >= 0 && size - 1 <= max;" \
+  "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+spawn heap_quota_mutant heap-quota-run-pending ILP32-esp32 32 heap_quota_run process.cc \
+  "the first pending limit is the quota or four pages" \
+  "    object_heap_.update_pending_limit();" "" "${ESP32_CONFIG[@]}" --unwind 4
 # The start mark (branch proofs/audit-leftovers; harness sandbox_start.cc):
 # Process::sandbox_start_check allows a sandboxed start exactly when there is
 # no floor, or the program waits for no restart and the free system heap it
@@ -2197,6 +2282,16 @@ process_send_oom_mutant() {
     "  if (message == null) FAIL(MALLOC_FAILED);" "  if (message == null) { encoder.take_buffer(); FAIL(MALLOC_FAILED); }" "-I$inc" --unwindsetname "$PROCESS_SEND_UNWIND"
 }
 spawn process_send_oom_mutant LP64 64
+# In the ESP32 configuration too (device_esp32 process-send-body).
+process_send_oom_mutant_esp32() {
+  local inc="$ACXX_WORK/process-send-oom-publishes-32-esp32"
+  rm -rf "$inc"
+  MUTANT_PREPARE="process_send_model {SRC} $inc" cpp_violation process-send-oom-publishes ILP32-esp32 32 process_send primitive_core.cc \
+    "oom_clean: no message published or delivered, no byte array neutered" \
+    "  if (message == null) FAIL(MALLOC_FAILED);" "  if (message == null) { encoder.take_buffer(); FAIL(MALLOC_FAILED); }" "-I$inc" --unwindsetname "$PROCESS_SEND_UNWIND" \
+    "${ESP32_CONFIG[@]}"
+}
+spawn process_send_oom_mutant_esp32
 # The read-only clause's mutant (CONTRACTS.toml [prim_readonly]): the pid
 # argument marked with a finalizer before it is decoded (a program-heap
 # large integer would be written).
@@ -2597,6 +2692,11 @@ spawn cpp_equivalence gc-promoted-track LP64 64 gc_promoted_track --unwind 4
 spawn cpp_equivalence gc-promoted-track ILP32 32 gc_promoted_track --unwind 4
 spawn cpp_equivalence gc-process-epoch LP64 64 gc_process_epoch
 spawn cpp_equivalence gc-process-epoch ILP32 32 gc_process_epoch
+# In the ESP32 configuration (device_esp32): a collection that does not
+# advance the heap's epoch.
+spawn cpp_violation gc-process-epoch-no-tick ILP32-esp32 32 gc_process_epoch heap.h \
+  "publish epoch and retry state before releasing the lock" \
+  "void advance_v2_epoch() { v2_epoch_ = v2_epoch_ + 1; }" "void advance_v2_epoch() { }" "${ESP32_CONFIG[@]}"
 for abi in LP64 ILP32; do
   bits=64
   [[ "$abi" == ILP32 ]] && bits=32
@@ -2839,6 +2939,12 @@ spawn cpp_equivalence external-blob-allocation LP64 64 external_blob_allocation
 spawn cpp_equivalence external-blob-allocation ILP32 32 external_blob_allocation
 spawn cpp_equivalence process-blob-allocation LP64 64 process_blob_allocation --memory-leak-check
 spawn cpp_equivalence process-blob-allocation ILP32 32 process_blob_allocation --memory-leak-check
+# The ESP32 configuration (device_esp32): the floor's refusal is part of the
+# property there; with Process::sandbox_floor_allows always true, a
+# sandbox's buffer is admitted whatever the free system heap read for it.
+spawn cpp_violation process-blob-allocation-floor-ignored ILP32-esp32 32 process_blob_allocation process.h \
+  "select exactly the valid allocation path" \
+  "return room < 0 || size <= room;" "return true;" --memory-leak-check "${ESP32_CONFIG[@]}"
 spawn cpp_equivalence byte-array-initialization LP64 64 byte_array_initialization
 spawn cpp_equivalence byte-array-initialization ILP32 32 byte_array_initialization
 entry encoder               pass "" encoder/message_encoder.gen.c

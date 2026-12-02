@@ -94,6 +94,11 @@
 // encoder's two fields directly (ERROR_BODY runs its constructor).
 
 #include "prelude.h"
+#ifdef CXXV_ESP32_CONFIG
+// The ESP32 configuration (ILP32-esp32): the devices' TOIT_FREERTOS
+// constants (the 40-frame trace cap of src/encoder.cc).
+#include "device_esp32.h"
+#endif
 #define private public
 #define protected public
 #include "objects_inline.h"

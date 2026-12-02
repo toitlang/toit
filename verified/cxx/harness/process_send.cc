@@ -1,6 +1,9 @@
 // Copyright (C) 2026 Toit contributors.
 
 #include "prelude.h"
+#ifdef CXXV_ESP32_CONFIG
+#include "device_esp32.h"
+#endif
 // What the encoder's destructor frees (run.sh process_send_model).
 void cxxv_release_buffer(void* data);
 #define private public
@@ -171,6 +174,12 @@ static IntArgument argument(uword* object) {
 }
 
 int main() {
+#ifdef CXXV_ESP32_CONFIG
+  // The ESP32 configuration (ILP32-esp32, device_esp32.h): the floor
+  // settings are the Kconfig values (H-KCFG), the free system heap is
+  // heap_caps_get_free_size's (H-CAPS); no simulated system heap.
+  cxxv_esp32_setup();
+#endif
   static_assert(WORD_BIT_SIZE == CXXV_WORD_BITS, "target word width");
   vm.scheduler_ = &scheduler;
   PrimitivePolicy policy;
