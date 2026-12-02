@@ -939,8 +939,16 @@ ILP32 with the hosts' 32 KB pages and, since branch
 fix/receive-quota-ilp32 (2026-12-02), ILP32-4k: 32-bit words with the
 devices' 4 KB pages (the 32-bit host configuration TOIT_HOST_SMALL_PAGES;
 before, no job had 4 KB pages, although the slack below was stated for
-them; the devices' TOIT_FREERTOS branches of these files, the floor's
-Kconfig values and free-heap count, are not compiled by any of them);
+them); the two floor jobs also as ILP32-esp32, in the ESP32 configuration
+(since branch audit/device-config-coverage, 2026-12-02: the devices'
+TOIT_ESP32 and TOIT_FREERTOS branches of these files, the floor and the
+growth headroom from Kconfig, every value of their range 0 to 1024 KB
+(hypothesis H-KCFG), the free system heap from `heap_caps_get_free_size`,
+any value at each call (H-CAPS), no simulated system heap; the property
+per step: each page and each external buffer leaves the floor plus the
+growth headroom free in the free system heap the VM read for it; before,
+the floor was proved for the hosts' -X flags and simulated system heap
+only, and for the devices it was not established);
 branch proofs/heap-accounting, 2026-11-30; clause 10; the negative
 job `heap-quota-receive`, the finding of section 7 item 14, is gone since
 its fix, branch fix/receive-quota, 2026-12-01). The counters of a process heap (the default
@@ -1062,7 +1070,13 @@ never saturates; (D) `O` and `N` are page multiples.
   site (`heap-quota-floor-grow-skipped`, `heap-quota-floor-external-skipped`),
   the receipt's admission taken out (`heap-quota-receive-unchecked`: the
   finding of section 7 item 14 again) and a message refused for good a page
-  early (`heap-quota-receive-never-fit-early`).
+  early (`heap-quota-receive-never-fit-early`). In the ESP32 configuration
+  (ILP32-esp32, branch audit/device-config-coverage) the two floor
+  mutants above and the device branches' own: the floor setting taken in
+  bytes instead of KB (`heap-quota-floor-esp32-kconfig-unit`) and the
+  growth headroom dropped (`heap-quota-floor-esp32-no-headroom`); for the
+  mailbox, a device floor test that admits whatever the free heap
+  (`mailbox-delivery-esp32-floor`).
 * Tiers (model-check-jobs.sh; CPU seconds alone): fast: `-grow` ILP32
   (48), `-external` ILP32 (100), `-refund` (5 to 11), `-limit` (6 to
   25), `-floor-grow` LP64 (46), `-slack` ILP32 (84; 130 since
@@ -1183,6 +1197,23 @@ flash outside its image, or the hardware.
   is gone).
 * The C++ proofs run for LP64 and ILP32 on Clang's AST of the host
   build (section 2.1).
+* The model-checker jobs (ESBMC, CBMC) of the C++: "ILP32" is 32-bit words
+  with the **hosts'** 32 KB pages and the hosts' branches, not the
+  devices' configuration (until branch audit/device-config-coverage,
+  2026-12-02, every host family ran so only; earlier versions of this
+  document called the heap jobs' ILP32 runs "4 KB"). Since then: the
+  families whose code under test depends on the page size run as well
+  with the devices' 4 KB pages (`ILP32-4k`: the heap-quota jobs and 44
+  families declared `device_pages`), the families whose code under test
+  has device branches that their property depends on run in the ESP32
+  configuration (`ILP32-esp32`: the heap floor jobs and the mailbox
+  delivery's floor test, with the firmware's platform macros and Kconfig
+  values and `heap_caps_get_free_size` by its contract), the Xtensa
+  `Utils::popcount` has its own job, and every other sensitive family is
+  listed with its reason in `verified/cxx/annotated/device-coverage.txt`
+  (covered by a device job of another family, not compiled for the
+  devices, or the property does not depend on it); section `cxx-device`
+  (`device-mc-check.sh`) fails when a sensitive family has neither.
 * Devices with untrusted installs exercised: ESP32-C6 (RISC-V), classic
   ESP32 and ESP32-S3 (Xtensa) (docs/format2-migration.md). No proof is
   per instruction set; the target compilers are trusted.
@@ -1223,7 +1254,7 @@ existing tests are to notice, and what would remove it.
 | VeriFast (C) and its options `-fno-strict-aliasing -assume_left_to_right_evaluation` | a C++ proof that does not hold for the compiled code (C++11 leaves argument evaluation order unspecified; the VM is not built with `-fno-strict-aliasing`) | mutants (below); verified/CXX-ANNOTATED-PILOT.md argues each object word is accessed at one type | accept the tool; remove the options' gap by review rules or by porting the code |
 | ESBMC, Frama-C/WP | bounded results only (below) | mutants for some jobs | accept the tools |
 | The rendering tool `verified/tools/cxx_render.toit` (2609 lines, Toit, no proof) | the C that VeriFast proved is not what the C++ means | drift check (each sidecar's copy compared token by token with the source; committed renderings regenerated in the gate); 826 `static_assert`s on constants in 87 files, compiled for x86-64 and i686 (and for the three device configurations by section `cxx-device`); 2 drift self-tests; 5 rule-refusal mutants; 367 mutant definitions in `run.sh` (353 must fail on both widths), each a reverted bug fix or a weakened check; one machine-code comparison (the finalizer unlink loop, Clang -O1, x86 only). Since 2026-11-28 every gate run records the counts (`cxx-evidence.txt` in the gate's log directory, printed by `tools/gate-commit.sh`; the gate fails unless every started mutant is killed): at 69abaa45b (gate/hardening with wip/collector-proofs a598374dc), render ok (82 sidecars), 2 of 2 drift self-tests, 500 entries, 384 mutants started (373 definitions), 760 mutant lines killed, 0 surviving, 1433 checks ok, 0 FAIL, 0 no verdict | port the C++ to Rust (each port removes its rendering); an independent semantic check of the printer (compile rendered C and source C++ and compare behaviour on generated inputs) |
-| What the AST is of | the C++ was rendered from Clang's AST of the **host** build (`-DTOIT_DEPLOY -DTOIT_VERIFIED_CORE`, x86-64 and i686); the device compilers are not what was proved | since 2026-11-28 `verified/check.sh` section `cxx-device` compares on every change every rendered function's preprocessed tokens, host i686 against the ESP32, ESP32-C6 and ESP32-S3 firmware configurations (`verified/tools/device_config.sh`: the firmware's GCC and flags), the renderings' constant checks compiled for each device, and the ABI facts; every difference is listed in `verified/cxx/annotated/device-differences.toml` (an unlisted or stale one fails). Of 571 definitions 4 differ, alike on all chips (5 until branch proofs/primitive-leftovers): `v2_validate` (empty on the device), `OS::get_platform` and `OS::get_architecture` (host OS layer; the device's, in os_esp32.cc, are rendered from each firmware configuration's own Clang AST and proved with the two primitives: `prims/platform_esp32*.render`, `@device` sidecars), `shortest_significand` (trusted either way); `primitive_seconds_since_epoch_local` differed (errno instead of the tm_wday sentinel) and was a device bug (newlib sets no errno when mktime fails; fixed, the device compiles the proved text). The page size (4 KB on the devices, 32 KB on every host build) and newlib's 64-bit `time_t` are proved with the device values too (`run.sh` `device_entries`: heap/limits, heap/object_move, heap/scavenge_roots, model/objects; prims/local_epoch, prims/time_info). **Proved for the host configuration only:** nothing any more (was: `primitive_seconds_since_epoch_local`, `OS::get_platform`, `OS::get_architecture` and the local-time proofs). Reviewed, not mechanically checked: plain `char` is unsigned on the devices, int64 and double are 8-aligned, `int32_t` is `long` (56 ABI facts listed); device runs of the suites | (done: a Clang AST of the device configuration, `clang-ast.sh --device`, for the functions the devices compile otherwise) |
+| What the AST is of | the C++ was rendered from Clang's AST of the **host** build (`-DTOIT_DEPLOY -DTOIT_VERIFIED_CORE`, x86-64 and i686); the device compilers are not what was proved | since 2026-11-28 `verified/check.sh` section `cxx-device` compares on every change every rendered function's preprocessed tokens, host i686 against the ESP32, ESP32-C6 and ESP32-S3 firmware configurations (`verified/tools/device_config.sh`: the firmware's GCC and flags), the renderings' constant checks compiled for each device, and the ABI facts; every difference is listed in `verified/cxx/annotated/device-differences.toml` (an unlisted or stale one fails). Of 571 definitions 4 differ, alike on all chips (5 until branch proofs/primitive-leftovers): `v2_validate` (empty on the device), `OS::get_platform` and `OS::get_architecture` (host OS layer; the device's, in os_esp32.cc, are rendered from each firmware configuration's own Clang AST and proved with the two primitives: `prims/platform_esp32*.render`, `@device` sidecars), `shortest_significand` (trusted either way); `primitive_seconds_since_epoch_local` differed (errno instead of the tm_wday sentinel) and was a device bug (newlib sets no errno when mktime fails; fixed, the device compiles the proved text). The page size (4 KB on the devices, 32 KB on every host build) and newlib's 64-bit `time_t` are proved with the device values too (`run.sh` `device_entries`: heap/limits, heap/object_move, heap/scavenge_roots, model/objects, and since branch audit/device-config-coverage the 14 renderings that use a page-derived name of the model (the decoder, the encoder and its two traversals, ffi, sender, young-allocation, gc-mark-roots, gc-mark-process, gc-overflow-card, scheduler-gc-targets, array-new, array-new-allocation, process-ids: until then proved with the hosts' 32 KB only, although this row said nothing was); prims/local_epoch, prims/time_info). **Proved for the host configuration only:** nothing any more among the renderings (was: `primitive_seconds_since_epoch_local`, `OS::get_platform`, `OS::get_architecture`, the local-time proofs, and until branch audit/device-config-coverage the page size of the 14 renderings above); `device-mc-check.sh` (section `cxx-device`) fails when a rendering with a page-derived name is not verified with the devices' page size. For the model-checker jobs see 1.5. Reviewed, not mechanically checked: plain `char` is unsigned on the devices, int64 and double are 8-aligned, `int32_t` is `long` (56 ABI facts listed); device runs of the suites | (done: a Clang AST of the device configuration, `clang-ast.sh --device`, for the functions the devices compile otherwise) |
 
 The gate (`verified/check.sh`) runs Verus (both widths), the audit, the
 contract table, the layout table and the epoch on every change; with
