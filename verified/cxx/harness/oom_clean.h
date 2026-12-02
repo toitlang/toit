@@ -27,6 +27,8 @@
 // Include after the VM headers (it uses Program and Error).
 #pragma once
 
+#include <type_traits>
+
 
 #define CXXV_OOM_CLEAN(condition, what) CXXV_ASSERT((condition), "oom_clean: " what)
 
@@ -118,7 +120,7 @@ inline bool marked_task_result(toit::Object* result, toit::Object* task) {
 // Each word of the object is read as its bytes (Bytes::word), not through a
 // word pointer: ESBMC 8.6 reads a word at a non-zero offset of a struct
 // from the struct's first bytes when the fields there are narrower than a
-// word (a bool, uint8 or uint16 field: harness/esbmc_word_read.cc), so a
+// word (a bool, uint8 or uint16 field; harness/snapshot_reach.cc), so a
 // write to such a field went unseen.
 template<size_t K>
 struct Bytes {
@@ -132,23 +134,35 @@ template<>
 struct Bytes<0> {
   static ::uword word(const unsigned char*) { return 0; }
 };
-// The first `count` of N words (count is a constant of the job: the guards
-// fold away).
+// The word at p: from its bytes, or (an array of word-sized scalars, where
+// the read is right) through a word pointer, which costs ESBMC less.
+inline ::uword word_at(const unsigned char* p, bool by_bytes) {
+  return by_bytes ? Bytes<sizeof(::uword)>::word(p) : *reinterpret_cast<const ::uword*>(p);
+}
+// The first `count` of N words (count and by_bytes are constants of the job:
+// the guards fold away).
 template<size_t N>
 struct Words {
-  static void copy(::uword* to, const unsigned char* from, size_t count) {
-    Words<N - 1>::copy(to, from, count);
-    if (N - 1 < count) to[N - 1] = Bytes<sizeof(::uword)>::word(from + (N - 1) * sizeof(::uword));
+  static void copy(::uword* to, const unsigned char* from, size_t count, bool by_bytes) {
+    Words<N - 1>::copy(to, from, count, by_bytes);
+    if (N - 1 < count) to[N - 1] = word_at(from + (N - 1) * sizeof(::uword), by_bytes);
   }
-  static bool same(const ::uword* a, const unsigned char* b, size_t count) {
-    return (N - 1 >= count || a[N - 1] == Bytes<sizeof(::uword)>::word(b + (N - 1) * sizeof(::uword))) &&
-           Words<N - 1>::same(a, b, count);
+  static bool same(const ::uword* a, const unsigned char* b, size_t count, bool by_bytes) {
+    return (N - 1 >= count || a[N - 1] == word_at(b + (N - 1) * sizeof(::uword), by_bytes)) &&
+           Words<N - 1>::same(a, b, count, by_bytes);
   }
 };
 template<>
 struct Words<0> {
-  static void copy(::uword*, const unsigned char*, size_t) {}
-  static bool same(const ::uword*, const unsigned char*, size_t) { return true; }
+  static void copy(::uword*, const unsigned char*, size_t, bool) {}
+  static bool same(const ::uword*, const unsigned char*, size_t, bool) { return true; }
+};
+// Whether T (or its arrays' element) is a scalar of a word's size: a word
+// array, whose words ESBMC reads right.
+template<typename T>
+struct IsWordScalar {
+  typedef typename std::remove_cv<typename std::remove_all_extents<T>::type>::type E;
+  static const bool value = std::is_scalar<E>::value && sizeof(E) == sizeof(::uword);
 };
 
 // A snapshot of an object of type T (Snapshot<sizeof(T)>(const T*)) covers
@@ -159,23 +173,26 @@ struct Words<0> {
 // bytes stopped short of its last members (README, "The device ABI"). The
 // extent is the distance to the next object of the type (object + 1, in
 // ESBMC's layout), at most twice sizeof(T) (asserted). Any other pointer
-// (a word array) covers BYTES.
+// (a word array) covers BYTES. A word array (IsWordScalar) is read word by
+// word, everything else byte by byte.
 template<size_t BYTES>
 class Snapshot {
   static_assert(BYTES % sizeof(::uword) == 0 && BYTES > 0, "a snapshot covers whole words");
   static const size_t WORDS = 2 * BYTES / sizeof(::uword);
 
  public:
-  explicit Snapshot(const void* object) : object_(static_cast<const unsigned char*>(object)), count_(BYTES / sizeof(::uword)) {
-    Words<WORDS>::copy(copy_, object_, count_);
+  explicit Snapshot(const void* object)
+      : object_(static_cast<const unsigned char*>(object)), count_(BYTES / sizeof(::uword)), by_bytes_(true) {
+    Words<WORDS>::copy(copy_, object_, count_, by_bytes_);
   }
   template<typename T>
-  explicit Snapshot(const T* object) : object_(reinterpret_cast<const unsigned char*>(object)), count_(extent(object)) {
+  explicit Snapshot(const T* object)
+      : object_(reinterpret_cast<const unsigned char*>(object)), count_(extent(object)), by_bytes_(!IsWordScalar<T>::value) {
     __ESBMC_assert(count_ <= WORDS, "the snapshot covers the object");
-    Words<WORDS>::copy(copy_, object_, count_);
+    Words<WORDS>::copy(copy_, object_, count_, by_bytes_);
   }
 
-  bool same() const { return Words<WORDS>::same(copy_, object_, count_); }
+  bool same() const { return Words<WORDS>::same(copy_, object_, count_, by_bytes_); }
 
  private:
   template<typename T>
@@ -187,6 +204,7 @@ class Snapshot {
 
   const unsigned char* object_;
   size_t count_;
+  bool by_bytes_;
   ::uword copy_[WORDS];
 };
 
