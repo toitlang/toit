@@ -407,6 +407,32 @@ pub open spec fn backing(c: Ctx, h: H, bkv: AVal, x: int) -> bool {
     &&& obj(h, bkv->Ref_0).words[1] == AVal::Ref(x)
 }
 
+/// `x` is an arraylet of the large array that is the array of the list
+/// `bkv` (a weak map's backing with more entries than one array holds,
+/// `LargeArray_` in lib/core/collections.toit): the list's field 0 is an
+/// instance of the large-array class (not the map class) whose field 1
+/// (the vector) is an array, one of whose elements is `x`. All three are
+/// from-space objects.
+pub open spec fn arraylet(c: Ctx, h: H, bkv: AVal, x: int) -> bool {
+    let l = bkv->Ref_0;
+    let la = obj(h, l).words[1]->Ref_0;
+    let v = obj(h, la).words[2]->Ref_0;
+    &&& bkv is Ref
+    &&& from(h, l)
+    &&& htag(hdr(obj(h, l))) == INSTANCE_TAG && hcid(hdr(obj(h, l))) == c.list_cid
+    &&& lay(obj(h, l)).lo == 1 && lay(obj(h, l)).hi >= 2
+    &&& obj(h, l).words[1] is Ref && from(h, la)
+    &&& htag(hdr(obj(h, la))) == INSTANCE_TAG && hcid(hdr(obj(h, la))) == c.large_cid && c.large_cid != c.map_cid
+    &&& lay(obj(h, la)).lo == 1 && lay(obj(h, la)).hi >= 3
+    &&& obj(h, la).words[2] is Ref && from(h, v) && htag(hdr(obj(h, v))) == ARRAY_TAG
+    &&& in_vec(h, v, x)
+}
+
+/// An element of array `v` is `x`.
+pub open spec fn in_vec(h: H, v: int, x: int) -> bool {
+    exists|k: int| 2 <= k < obj(h, v).words.len() && #[trigger] obj(h, v).words[k] == AVal::Ref(x)
+}
+
 /// Array `o2` is `o` with some values nulled: element slots at odd indices
 /// (`zap_dead_values`) that held an object other than a tombstone.
 pub open spec fn zapped_arr(c: Ctx, h: H, o: AObj, o2: AObj) -> bool {
@@ -1281,13 +1307,15 @@ pub open spec fn mark_word(q: int, ncb: int) -> bool { 0 <= q && q % 6 == 3 && q
 
 /// How the weak pass may have changed object `x` (relative to the hidden
 /// heap `hs`): not at all; a hidden map got its fields back or was reset;
-/// an array of a hidden map's backing list had values nulled.
+/// an array of a hidden map's backing list (the list's array, or an
+/// arraylet of its large array) had values nulled.
 pub open spec fn wchanged(c: Ctx, hs: H, hw: H, nodes2: Seq<Node>, ncb: int, x: int) -> bool {
     ||| obj(hw, x) == obj(hs, x)
     ||| exists|m: int| 0 <= m < ncb && (#[trigger] nodes2[m]).hid && nodes2[m].key == AVal::Ref(x)
             && (obj(hw, x) == unhide(obj(hs, x), nodes2[m].ix, nodes2[m].bk) || obj(hw, x) == killed(obj(hs, x), c.nullid@, true))
     ||| from(hs, x) && zapped_arr(c, hs, obj(hs, x), obj(hw, x))
-            && exists|m: int| 0 <= m < ncb && (#[trigger] nodes2[m]).hid && backing(c, hs, nodes2[m].bk, x)
+            && exists|m: int| 0 <= m < ncb && (#[trigger] nodes2[m]).hid
+                && (backing(c, hs, nodes2[m].bk, x) || arraylet(c, hs, nodes2[m].bk, x))
 }
 
 /// The weak pass's result: every hidden map restored or reset, arrays

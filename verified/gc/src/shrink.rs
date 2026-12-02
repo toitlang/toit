@@ -503,6 +503,16 @@ fn shrink_copy(c: &Ctx, t: &Tos, sstart: usize, sp: usize, so: usize, Ghost(h): 
             && st2.tp[(pg, so + q)].is_init() && st2.tp[(pg, so + q)].value() == wval(cimg(*c, o), st2.addr2, q) by {
             if htag(hdr(o)) == STACK_TAG {
                 lemma_holds_at(st2.tp, pg, so as int, page, szo, |q: int| wval(cimg(*c, o), st.addr2, q), q);
+            } else {
+                assert(cimg(*c, o) == o);
+                assert(st2.tp == st1.tp);
+                assert(tkey(s0, ks, q) == (pg, so + q));
+                assert(tkey(st1, ks, q) == (pg, so + q));
+                assert(st1.tp[tkey(st1, ks, q)].is_init());
+                assert(0 <= so + q < c.pw);
+                assert(wperm_ok(st1.tp, (pg, so + q), tptr(*c, s0, pg), so + q));
+                assert(wperm_ok(st1.tp, (pg, so + q), page, so + q) && st1.tp[(pg, so + q)].is_init()
+                    && st1.tp[(pg, so + q)].value() == wval(o, st1.addr2, q));
             }
         }
         assert forall|p: int, k: int| 0 <= p < t.tn && 0 <= k < c.pw implies

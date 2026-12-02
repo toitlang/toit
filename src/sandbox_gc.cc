@@ -1051,7 +1051,7 @@ void SandboxInPlaceCollector::collect() {
 
 extern "C" uword toit_gc_collect_inplace(uword* base, uword* ftab, uword nf, uword pw, uint16* ctab, uword ncls,
                                          uword sw, uword null, uword smin, uword map_cid, uword list_cid,
-                                         uword tomb_cid, uword* mtab, uint32* mbase, uword* ltab, uword* lbase,
+                                         uword tomb_cid, uword large_cid, uword* mtab, uint32* mbase, uword* ltab, uword* lbase,
                                          uword* roots, uword nroots, uword* nodes, uword ncb, uword nn,
                                          uword* tused);
 
@@ -1551,7 +1551,7 @@ void SandboxRustCollector::collect() {
                                 program_->class_bits.data(), program_->class_bits.length(),
                                 Stack::v2_array_word(), reinterpret_cast<uword>(program_->null_object()), smin,
                                 Smi::value(program_->map_class_id()), Smi::value(program_->list_class_id()),
-                                Smi::value(program_->tombstone_class_id()),
+                                Smi::value(program_->tombstone_class_id()), Smi::value(program_->large_array_class_id()),
                                 mtab, reinterpret_cast<uint32*>(mtab[0]), ltab, reinterpret_cast<uword*>(ltab[0]),
                                 values, nroots, nodes, ncb, nn, tused);
   t_return_ = OS::get_monotonic_time();
@@ -2007,10 +2007,11 @@ void TwoSpaceHeap::dump_copying_heap(const char* phase) {
       ? static_cast<uint64>(2 * height + RESERVED_STACK_FOR_CALLS + Stack::V2_FRAME_WORDS + Stack::V2_STACK_RESERVE)
       : static_cast<uint64>(UINTPTR_MAX);
   write_u64(file, smin);
-  // The class ids of maps, lists and tombstones (weak maps).
+  // The class ids of maps, lists, tombstones and large arrays (weak maps).
   write_u64(file, Smi::value(program_->map_class_id()));
   write_u64(file, Smi::value(program_->list_class_id()));
   write_u64(file, Smi::value(program_->tombstone_class_id()));
+  write_u64(file, Smi::value(program_->large_array_class_id()));
   fclose(file);
 }
 #endif

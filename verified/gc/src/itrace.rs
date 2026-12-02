@@ -520,6 +520,15 @@ pub fn weak_backing(c: &Ctx, m: &MCtx, t: &Tos, bkw: usize, Ghost(stk): Ghost<Se
     }
     let ahd = oword(c, as_, aoff, 0, Ghost(hc), Ghost(a), Tracked(&st.fp));
     if (ahd >> 1) & 15 != ARRAY_TAG {
+        if (ahd >> 1) & 15 == INSTANCE_TAG && (ahd >> 6) == c.large_cid && c.large_cid != c.map_cid {
+            // A large array: the dead values of its arraylets.
+            proof {
+                assert(ahd == hdr(obj(hc, a)));
+                assert(obj(hs, l).words[1] == AVal::Ref(a));
+            }
+            return weak_large(c, m, t, api, as_, aoff, Ghost(stk), Ghost(sp), Ghost(hs), Ghost(hc), Ghost(nodes2), Ghost(ncb), Ghost(m0),
+                              Ghost(l), Ghost(a), Ghost(mk), Ghost(rptr), Ghost(rv), Ghost(rvp), Tracked(st), Tracked(ro), Tracked(mtp), Tracked(mb));
+        }
         return (false, Ghost(hc));
     }
     proof {
@@ -551,6 +560,239 @@ pub fn weak_backing(c: &Ctx, m: &MCtx, t: &Tos, bkw: usize, Ghost(stk): Ghost<Se
         }
     }
     (z, h2r)
+}
+
+/// An array during the weak pass is its hidden-heap self, zapped.
+pub proof fn lemma_arr_hs(c: Ctx, hs: H, h: H, nodes2: Seq<Node>, ncb: int, x: int)
+    requires
+        wstate(c, hs, h, nodes2, ncb), 0 <= x < hs.objs.len(), htag(hdr(obj(h, x))) == ARRAY_TAG, heap_ok(c, hs),
+        forall|m2: int| 0 <= m2 < ncb && (#[trigger] nodes2[m2]).hid ==> nodes2[m2].key is Ref && from(hs, nodes2[m2].key->Ref_0)
+            && hcid(hdr(obj(hs, nodes2[m2].key->Ref_0))) == c.map_cid && htag(hdr(obj(hs, nodes2[m2].key->Ref_0))) == INSTANCE_TAG,
+    ensures
+        zapped_arr(c, hs, obj(hs, x), obj(h, x)),
+        obj(h, x).words.len() == obj(hs, x).words.len(),
+        obj(h, x).words[0] == obj(hs, x).words[0], obj(h, x).words[1] == obj(hs, x).words[1],
+{
+    assert(wchanged(c, hs, h, nodes2, ncb, x));
+    assert(htag(hdr(obj(hs, x))) == ARRAY_TAG);
+    if obj(h, x) == obj(hs, x) {
+        lemma_zapped_refl(c, hs, obj(hs, x));
+    } else if exists|m2: int| 0 <= m2 < ncb && (#[trigger] nodes2[m2]).hid && nodes2[m2].key == AVal::Ref(x)
+        && (obj(h, x) == unhide(obj(hs, x), nodes2[m2].ix, nodes2[m2].bk) || obj(h, x) == killed(obj(hs, x), c.nullid@, true)) {
+        let m2 = choose|m2: int| 0 <= m2 < ncb && (#[trigger] nodes2[m2]).hid && nodes2[m2].key == AVal::Ref(x);
+        assert(htag(hdr(obj(hs, x))) == INSTANCE_TAG);
+    }
+    assert(obj_ok(obj(hs, x)));
+    assert(obj(hs, x).words.len() >= 2);
+    assert(obj(h, x).words[0] == obj(hs, x).words[0]);
+    assert(obj(h, x).words[1] == obj(hs, x).words[1]);
+}
+
+/// The dead values of the arraylets of the large array `la` (page `pi`,
+/// starting at `s`, offset `off`), the array of the list `l` that the
+/// hidden backing of node `m0` holds: if `la` has the large array's two
+/// fields and its vector (field 1) is a from-space array, every element of
+/// the vector that is a from-space array is zapped (`zap_ip`), each in
+/// turn. One pass over the vector, nothing else is followed: a vector that
+/// holds the large array itself or the vector is walked once like any
+/// other (src/heap_roots.cc, `zap_dead_values_in_backing`). Returns whether
+/// a value was nulled.
+pub fn weak_large(c: &Ctx, m: &MCtx, t: &Tos, pi: usize, s: usize, off: usize, Ghost(stk): Ghost<Seq<usize>>, Ghost(sp): Ghost<int>,
+                  Ghost(hs): Ghost<H>, Ghost(hc): Ghost<H>, Ghost(nodes2): Ghost<Seq<Node>>, Ghost(ncb): Ghost<int>, Ghost(m0): Ghost<int>,
+                  Ghost(l): Ghost<int>, Ghost(la): Ghost<int>, Ghost(mk): Ghost<Mk>,
+                  Ghost(rptr): Ghost<*mut usize>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(rvp): Ghost<Seq<AVal>>,
+                  Tracked(st): Tracked<&mut St>, Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
+                  Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>) -> (r: (bool, Ghost<H>))
+    requires
+        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, hc), heap_ok(*c, hs),
+        nocopy(*c, hc, *old(st), *t, rvp), roots_ok(*c, hc, *old(st), rptr, rv, 0),
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), *mb == mk.mb,
+        mk_inv(*c, *m, hc, mk, rvp, stk, sp), forall|j: int| #[trigger] marked(mk, j) ==> mk.black.contains(j),
+        wstate(*c, hs, hc, nodes2, ncb),
+        0 <= m0 < ncb, nodes2[m0].hid, nodes2[m0].bk == AVal::Ref(l),
+        forall|m2: int| 0 <= m2 < ncb && (#[trigger] nodes2[m2]).hid ==> nodes2[m2].key is Ref && from(hs, nodes2[m2].key->Ref_0)
+            && hcid(hdr(obj(hs, nodes2[m2].key->Ref_0))) == c.map_cid && htag(hdr(obj(hs, nodes2[m2].key->Ref_0))) == INSTANCE_TAG,
+        from(hs, l), htag(hdr(obj(hs, l))) == INSTANCE_TAG, hcid(hdr(obj(hs, l))) == c.list_cid,
+        lay(obj(hs, l)).lo == 1, lay(obj(hs, l)).hi >= 2, obj(hs, l).words[1] == AVal::Ref(la),
+        from(hc, la), pi == fpg(hc, la), pi < c.nf, s == fs(*c, pi as int), off == foff(hc, la),
+        htag(hdr(obj(hc, la))) == INSTANCE_TAG, hcid(hdr(obj(hc, la))) == c.large_cid, c.large_cid != c.map_cid,
+    ensures ({
+        let h2 = r.1@;
+        &&& heap_ok(*c, h2) && nocopy(*c, h2, *final(st), *t, rvp) && roots_ok(*c, h2, *final(st), rptr, rv, 0)
+        &&& mk_inv(*c, *m, h2, mk, rvp, stk, sp)
+        &&& wstate(*c, hs, h2, nodes2, ncb) && same_cids(hc, h2)
+        &&& forall|y: int| #![trigger obj(h2, y)] 0 <= y < hc.objs.len() && obj(h2, y) != obj(hc, y) ==>
+                htag(hdr(obj(hc, y))) == ARRAY_TAG
+    }),
+{
+    let ghost n = hc.objs.len() as int;
+    proof {
+        lemma_nocopy_from(*c, hc, *st, *t, rvp);
+        lemma_from_obj(*c, hc, la);
+        assert(obj(hc, la).words[0] is Raw);
+        lemma_raw_at(*c, hc, st.fp, la);
+        assert(fs(*c, pi as int) + pbytes(*c) < usize::MAX);
+        // The large array is not a hidden map (its class is not the map
+        // class), nor an array: it is as in the hidden heap.
+        assert(wchanged(*c, hs, hc, nodes2, ncb, la));
+        assert(from(hs, la));
+        if obj(hc, la) != obj(hs, la) {
+            if exists|m2: int| 0 <= m2 < ncb && (#[trigger] nodes2[m2]).hid && nodes2[m2].key == AVal::Ref(la) {
+                let m2 = choose|m2: int| 0 <= m2 < ncb && (#[trigger] nodes2[m2]).hid && nodes2[m2].key == AVal::Ref(la);
+                assert(hcid(hdr(obj(hs, la))) == c.map_cid);
+            } else {
+                assert(zapped_arr(*c, hs, obj(hs, la), obj(hc, la)));
+            }
+        }
+        assert(obj(hc, la) == obj(hs, la));
+    }
+    let lapage = c.base.with_addr(s);
+    proof { assert(lapage == fptr(*c, pi as int)); }
+    let (_lsz, llo, lhi) = obj_layout(c, lapage, off, Ghost(pi as int), Tracked(&st.fp), Ghost(obj(hc, la)), Ghost(c.pw as int), Tracked(&ro.ctp));
+    if !(llo == 1 && lhi >= 3) {
+        return (false, Ghost(hc));
+    }
+    proof {
+        assert(slots_ok(*c, hc, la));
+        assert(slot_ok(*c, n, obj(hc, la).words[2]));
+    }
+    let vw = oword(c, s, off, 2, Ghost(hc), Ghost(la), Tracked(&st.fp));
+    let ghost vv = obj(hc, la).words[2];
+    let (isv, _vpi, vs, voff) = locate(c, vw, Ghost(hc), Ghost(vv), Tracked(ro));
+    if !isv {
+        return (false, Ghost(hc));
+    }
+    let ghost v = vv->Ref_0;
+    proof {
+        lemma_from_obj(*c, hc, v);
+        assert(obj(hc, v).words[0] is Raw);
+    }
+    let vhd = oword(c, vs, voff, 0, Ghost(hc), Ghost(v), Tracked(&st.fp));
+    if (vhd >> 1) & 15 != ARRAY_TAG {
+        return (false, Ghost(hc));
+    }
+    let ghost ov = obj(hc, v);
+    proof {
+        assert(vhd == hdr(ov));
+        assert(ov.words[1] is Raw);
+    }
+    let vlen = oword(c, vs, voff, 1, Ghost(hc), Ghost(v), Tracked(&st.fp));
+    proof { assert(vlen == raw(ov.words[1])); assert(lay(ov).size == 2 + vlen); }
+    let vsz = 2 + vlen;
+    let mut k: usize = 2;
+    let mut zapped = false;
+    let ghost mut hcur = hc;
+    proof {
+        assert forall|y: int| #![trigger obj(hcur, y)] 0 <= y < n && obj(hcur, y) != obj(hc, y) implies htag(hdr(obj(hc, y))) == ARRAY_TAG by {}
+        assert(same_cids(hc, hcur));
+    }
+    while k < vsz
+        invariant
+            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, hcur), heap_ok(*c, hs), heap_ok(*c, hc),
+            nocopy(*c, hcur, *st, *t, rvp), roots_ok(*c, hcur, *st, rptr, rv, 0),
+            mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), *mb == mk.mb,
+            mk_inv(*c, *m, hcur, mk, rvp, stk, sp), forall|j: int| #[trigger] marked(mk, j) ==> mk.black.contains(j),
+            wstate(*c, hs, hcur, nodes2, ncb), same_cids(hc, hcur), n == hc.objs.len(),
+            wstate(*c, hs, hc, nodes2, ncb),
+            forall|y: int| #![trigger obj(hcur, y)] 0 <= y < n && obj(hcur, y) != obj(hc, y) ==> htag(hdr(obj(hc, y))) == ARRAY_TAG,
+            0 <= m0 < ncb, nodes2[m0].hid, nodes2[m0].bk == AVal::Ref(l),
+            forall|m2: int| 0 <= m2 < ncb && (#[trigger] nodes2[m2]).hid ==> nodes2[m2].key is Ref && from(hs, nodes2[m2].key->Ref_0)
+                && hcid(hdr(obj(hs, nodes2[m2].key->Ref_0))) == c.map_cid && htag(hdr(obj(hs, nodes2[m2].key->Ref_0))) == INSTANCE_TAG,
+            from(hs, l), htag(hdr(obj(hs, l))) == INSTANCE_TAG, hcid(hdr(obj(hs, l))) == c.list_cid,
+            lay(obj(hs, l)).lo == 1, lay(obj(hs, l)).hi >= 2, obj(hs, l).words[1] == AVal::Ref(la),
+            from(hs, la), obj(hs, la) == obj(hc, la),
+            htag(hdr(obj(hs, la))) == INSTANCE_TAG, hcid(hdr(obj(hs, la))) == c.large_cid, c.large_cid != c.map_cid,
+            lay(obj(hs, la)).lo == 1, lay(obj(hs, la)).hi >= 3, obj(hs, la).words[2] == AVal::Ref(v),
+            from(hc, v), vs == fs(*c, fpg(hc, v)), voff == foff(hc, v), ov == obj(hc, v), htag(hdr(ov)) == ARRAY_TAG,
+            vsz == lay(ov).size, 2 <= k,
+        decreases vsz - k,
+    {
+        let ghost oc = obj(hcur, v);
+        proof {
+            lemma_nocopy_from(*c, hcur, *st, *t, rvp);
+            lemma_from_obj(*c, hcur, v);
+            assert(size(hcur, v) == size(hc, v));
+            assert(htag(hdr(oc)) == ARRAY_TAG);
+            // Its length is the one read: both are zapped hidden-heap arrays.
+            lemma_from_obj(*c, hc, v);
+            lemma_arr_hs(*c, hs, hc, nodes2, ncb, v);
+            lemma_arr_hs(*c, hs, hcur, nodes2, ncb, v);
+            assert(oc.words[0] == obj(hs, v).words[0] && oc.words[1] == obj(hs, v).words[1]);
+            assert(ov.words[0] == obj(hs, v).words[0] && ov.words[1] == obj(hs, v).words[1]);
+            assert(lay(oc) == lay(ov));
+            assert(slots_ok(*c, hcur, v));
+            assert(is_ref(oc, k as int));
+            assert(slot_ok(*c, n, oc.words[k as int]));
+        }
+        let ew = oword(c, vs, voff, k, Ghost(hcur), Ghost(v), Tracked(&st.fp));
+        let ghost ev = oc.words[k as int];
+        let (ise, _epi, es, eoff) = locate(c, ew, Ghost(hcur), Ghost(ev), Tracked(ro));
+        if ise {
+            let ghost e = ev->Ref_0;
+            proof {
+                lemma_from_obj(*c, hcur, e);
+                assert(obj(hcur, e).words[0] is Raw);
+            }
+            let ehd = oword(c, es, eoff, 0, Ghost(hcur), Ghost(e), Tracked(&st.fp));
+            if (ehd >> 1) & 15 == ARRAY_TAG {
+                proof {
+                    assert(ehd == hdr(obj(hcur, e)));
+                    // The element is the hidden heap's (a nulled one is null,
+                    // not in from-space): `e` is an arraylet of the map's
+                    // backing in the hidden heap.
+                    assert(from(hs, v));
+                    assert(!from(hcur, c.nullid@));
+                    assert(zapped_arr(*c, hs, obj(hs, v), oc));
+                    assert(obj(hs, v).words[k as int] == ev) by {
+                        assert(oc.words[k as int] == obj(hs, v).words[k as int] || oc.words[k as int] == AVal::Ref(c.nullid@));
+                    }
+                    assert(in_vec(hs, v, e)) by {
+                        assert(2 <= k < obj(hs, v).words.len());
+                        assert(obj(hs, v).words[k as int] == AVal::Ref(e));
+                    }
+                    assert(arraylet(*c, hs, nodes2[m0].bk, e));
+                    // Its state relative to the hidden heap.
+                    assert(from(hs, e));
+                    lemma_arr_hs(*c, hs, hcur, nodes2, ncb, e);
+                }
+                let (z, h2r) = zap_ip(c, m, t, es, eoff, Ghost(stk), Ghost(sp), Ghost(hs), Ghost(hcur), Ghost(e), Ghost(mk), Ghost(rptr), Ghost(rv), Ghost(rvp),
+                                      Tracked(st), Tracked(ro), Tracked(mtp), Tracked(mb));
+                let ghost h2 = h2r@;
+                proof {
+                    assert forall|x: int| 0 <= x < hs.objs.len() implies #[trigger] wchanged(*c, hs, h2, nodes2, ncb, x) by {
+                        if x == e {
+                            assert(from(hs, e) && zapped_arr(*c, hs, obj(hs, e), obj(h2, e)) && nodes2[m0].hid && arraylet(*c, hs, nodes2[m0].bk, e));
+                        } else {
+                            assert(obj(h2, x) == obj(hcur, x));
+                            assert(wchanged(*c, hs, hcur, nodes2, ncb, x));
+                        }
+                    }
+                    assert(same_cids(hc, h2)) by {
+                        assert forall|y: int| #![trigger obj(h2, y)] 0 <= y < hc.objs.len() implies hcid(hdr(obj(h2, y))) == hcid(hdr(obj(hc, y)))
+                            && htag(hdr(obj(h2, y))) == htag(hdr(obj(hc, y))) by {
+                            assert(hcid(hdr(obj(hcur, y))) == hcid(hdr(obj(hc, y))));
+                        }
+                        assert forall|y: int| #![trigger size(h2, y)] 0 <= y < hc.objs.len() implies size(h2, y) == size(hc, y) by {
+                            assert(size(hcur, y) == size(hc, y));
+                        }
+                    }
+                    assert forall|y: int| #![trigger obj(h2, y)] 0 <= y < n && obj(h2, y) != obj(hc, y) implies htag(hdr(obj(hc, y))) == ARRAY_TAG by {
+                        if y == e {
+                            assert(htag(hdr(obj(hcur, e))) == htag(hdr(obj(hc, e))));
+                        } else {
+                            assert(obj(h2, y) == obj(hcur, y));
+                        }
+                    }
+                    hcur = h2;
+                }
+                if z {
+                    zapped = true;
+                }
+            }
+        }
+        k += 1;
+    }
+    (zapped, Ghost(hcur))
 }
 
 /// The marking state between the passes: the stack empty, no overflow,

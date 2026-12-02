@@ -103,19 +103,19 @@ pub open spec fn entry_ok(d: Derived, rptr: *mut usize, rlen: usize, nptr: *mut 
 /// sections 8 and 10).
 #[verifier::external_body]
 fn derive(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize, sw: usize, null: usize,
-          smin: usize, map_cid: usize, list_cid: usize, tomb_cid: usize,
+          smin: usize, map_cid: usize, list_cid: usize, tomb_cid: usize, large_cid: usize,
           mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
           rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize, tused: *mut usize) -> (d: Derived)
     ensures
         d.c.base == base, d.c.ftab == ftab, d.c.nf == nf, d.c.pw == pw, d.c.ctab == ctab, d.c.ncls == ncls,
         d.c.sw == sw, d.c.null == null, d.c.fused == core::ptr::null_mut::<usize>(), !d.c.tail, d.c.smin == smin,
-        d.c.map_cid == map_cid, d.c.list_cid == list_cid, d.c.tomb_cid == tomb_cid,
+        d.c.map_cid == map_cid, d.c.list_cid == list_cid, d.c.tomb_cid == tomb_cid, d.c.large_cid == large_cid,
         d.m.mtab == mtab, d.m.mbase == mbase, d.l.ltab == ltab, d.l.lbase == lbase,
         entry_ok(d, rptr, rlen, nptr, ncb, nn, tused),
 {
     Derived {
         c: Ctx { base, ftab, nf, pw, ctab, ncls, sw, null, nullid: Ghost::assume_new(), fused: core::ptr::null_mut(),
-                 tail: false, smin, map_cid, list_cid, tomb_cid, fss: Ghost::assume_new(), cbs: Ghost::assume_new() },
+                 tail: false, smin, map_cid, list_cid, tomb_cid, large_cid, fss: Ghost::assume_new(), cbs: Ghost::assume_new() },
         m: MCtx { mtab, mbase, mss: Ghost::assume_new() },
         l: LCtx { ltab, lbase, lss: Ghost::assume_new() },
         h: Ghost::assume_new(),
@@ -140,11 +140,11 @@ fn derive(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u
 /// `collect_ip` (`check_ftab`, `check_pages_high`): then nothing was
 /// written.
 pub fn collect_inplace(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize, sw: usize,
-                       null: usize, smin: usize, map_cid: usize, list_cid: usize, tomb_cid: usize,
+                       null: usize, smin: usize, map_cid: usize, list_cid: usize, tomb_cid: usize, large_cid: usize,
                        mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
                        rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize, tused: *mut usize) -> (tn: usize)
 {
-    let d = derive(base, ftab, nf, pw, ctab, ncls, sw, null, smin, map_cid, list_cid, tomb_cid,
+    let d = derive(base, ftab, nf, pw, ctab, ncls, sw, null, smin, map_cid, list_cid, tomb_cid, large_cid,
                    mtab, mbase, ltab, lbase, rptr, rlen, nptr, ncb, nn, tused);
     let Tracked(mut st) = d.st;
     let Tracked(ro) = d.ro;
@@ -166,10 +166,10 @@ pub fn collect_inplace(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize,
 // `verus!` (Verus does not take `no_mangle`); it only forwards.
 #[no_mangle]
 pub extern "C" fn toit_gc_collect_inplace(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize,
-                                          sw: usize, null: usize, smin: usize, map_cid: usize, list_cid: usize, tomb_cid: usize,
+                                          sw: usize, null: usize, smin: usize, map_cid: usize, list_cid: usize, tomb_cid: usize, large_cid: usize,
                                           mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
                                           roots: *mut usize, nroots: usize, nodes: *mut usize, ncb: usize, nn: usize,
                                           tused: *mut usize) -> usize {
-    collect_inplace(base, ftab, nf, pw, ctab, ncls, sw, null, smin, map_cid, list_cid, tomb_cid,
+    collect_inplace(base, ftab, nf, pw, ctab, ncls, sw, null, smin, map_cid, list_cid, tomb_cid, large_cid,
                     mtab, mbase, ltab, lbase, roots, nroots, nodes, ncb, nn, tused)
 }

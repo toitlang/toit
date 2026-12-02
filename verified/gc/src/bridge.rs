@@ -1050,6 +1050,7 @@ pub open spec fn fin_state_w(ap: Program2, c: Ctx, s: State2, h: H, hf: H) -> St
 pub open spec fn cids_ok(ap: Program2, c: Ctx) -> bool {
     &&& c.list_cid as int == toit_spec::spec_common::builtin(toit_spec::v2::types::p1(ap), toit_spec::spec_common::LIST_CLASS)
     &&& c.tomb_cid as int == toit_spec::spec_common::builtin(toit_spec::v2::types::p1(ap), toit_spec::spec_common::TOMBSTONE_CLASS)
+    &&& c.large_cid as int == toit_spec::spec_common::builtin(toit_spec::v2::types::p1(ap), toit_spec::spec_common::LARGE_ARRAY_CLASS)
 }
 
 /// A header's class id as the collector reads it is the core's.
@@ -1137,7 +1138,7 @@ pub proof fn lemma_backing(ap: Program2, cb: Seq<u16>, c: Ctx, h: H, hs: H, s: S
         heap_ok(c, hs),
         hide_ok(c, h, hs, nodes, nodes2, ncb), 0 <= m < nodes.len(), nodes2[m].hid,
         0 <= ncb <= nodes.len(),
-        backing(c, hs, nodes2[m].bk, x), 0 <= x < s.heap.len(), s.heap[x].body is Array,
+        backing(c, hs, nodes2[m].bk, x) || arraylet(c, hs, nodes2[m].bk, x), 0 <= x < s.heap.len(), s.heap[x].body is Array,
         weak_keys_maps(ap, s, h, nodes, ncb), cids_ok(ap, c), c.map_cid != c.list_cid,
     ensures toit_spec::v2::gc::backing_array(ap, s.heap, nodes[m].key->Ref_0 as int, x),
 {
@@ -1182,7 +1183,71 @@ pub proof fn lemma_backing(ap: Program2, cb: Seq<u16>, c: Ctx, h: H, hs: H, s: S
     assert(fl.len() >= 1);
     let q0: int = 0;
     assert(ol.words[1 + q0] == aval(fl[q0]));
-    lemma_aval_ref(fl[0], x);
+    if backing(c, hs, nodes2[m].bk, x) {
+        lemma_aval_ref(fl[0], x);
+    } else {
+        // An arraylet: the list's array is a large array (the spec's large
+        // array class, `cids_ok`), its vector an array holding `x`.
+        let la = ol.words[1]->Ref_0;
+        lemma_aval_ref(fl[0], la);
+        lemma_from_obj(c, hs, la);
+        assert(obj(hs, la) == obj(h, la)) by {
+            if obj(hs, la) != obj(h, la) {
+                let m2 = choose|m2: int| 0 <= m2 < ncb && (#[trigger] nodes2[m2]).hid && nodes[m2].key == AVal::Ref(la);
+                assert(nodes2[m2].hid && 0 <= m2 < nodes.len());
+                assert(weak_map(c, obj(h, la)) && obj(hs, la) == hidden(obj(h, la)));
+                assert(hidden(obj(h, la)).words[0] == obj(h, la).words[0]);
+                assert(false);
+            }
+        }
+        let ola = obj(h, la);
+        lemma_from_obj(c, h, la);
+        assert(obj_struct(s.heap[la], ola, cb));
+        lemma_hcid(s.heap[la], ola, cb);
+        assert(obj_model_ok(s.heap[la], cb, h.addr));
+        lemma_htag(hdr(ola));
+        assert(s.heap[la].body is Instance);
+        let fla = s.heap[la].body->Instance_0;
+        let cida = s.heap[la].class_id as int;
+        assert(fla.len() == toit_verified_core::abs::ifc_bits(cb, cida));
+        assert(isize_bits(ola.cbits) == toit_verified_core::abs::ifc_bits(cb, cida) + 1) by {
+            let b = cb[cida];
+            assert(((b >> 5u16) & 0x7ffu16) as int == ((b >> 5u16) & 0x7ffu16) as int);
+        }
+        assert(fla.len() >= 2);
+        let q1: int = 1;
+        assert(ola.words[1 + q1] == aval(fla[q1]));
+        let v = ola.words[2]->Ref_0;
+        lemma_aval_ref(fla[1], v);
+        lemma_from_obj(c, hs, v);
+        assert(obj(hs, v) == obj(h, v)) by {
+            if obj(hs, v) != obj(h, v) {
+                let m2 = choose|m2: int| 0 <= m2 < ncb && (#[trigger] nodes2[m2]).hid && nodes[m2].key == AVal::Ref(v);
+                assert(nodes2[m2].hid && 0 <= m2 < nodes.len());
+                assert(weak_map(c, obj(h, v)) && obj(hs, v) == hidden(obj(h, v)));
+                assert(hidden(obj(h, v)).words[0] == obj(h, v).words[0]);
+                assert(false);
+            }
+        }
+        let ov = obj(h, v);
+        lemma_from_obj(c, h, v);
+        assert(obj_struct(s.heap[v], ov, cb));
+        assert(obj_model_ok(s.heap[v], cb, h.addr));
+        assert(htag(hdr(ov)) == ARRAY_TAG);
+        lemma_htag(hdr(ov));
+        assert(s.heap[v].body is Array);
+        let e = s.heap[v].body->Array_0;
+        let k = choose|k: int| 2 <= k < ov.words.len() && #[trigger] ov.words[k] == AVal::Ref(x);
+        assert(ov.words[1] == AVal::Raw(e.len() as usize));
+        assert(obj_ok(ov));
+        assert(lay(ov).size == 2 + e.len());
+        let q = k - 2;
+        assert(ov.words[2 + q] == aval(e[q]));
+        lemma_aval_ref(e[q], x);
+        assert(e[q] == Value::Obj(x as usize));
+        assert(e.contains(Value::Obj(x as usize)));
+        assert(cida == toit_spec::spec_common::builtin(toit_spec::v2::types::p1(ap), toit_spec::spec_common::LARGE_ARRAY_CLASS));
+    }
 }
 
 /// The spec heap after the collection (hiding, the weak pass, the
@@ -1266,7 +1331,8 @@ pub proof fn lemma_fin_rep_w(ap: Program2, cb: Seq<u16>, s: State2, c: Ctx, h: H
         } else if obj(hw, i) != obj(hs, i) {
             // A zapped array.
             assert(obj(hs, i) == o);
-            let m = choose|m: int| 0 <= m < ncb && (#[trigger] nodes2[m]).hid && backing(c, hs, nodes2[m].bk, i);
+            let m = choose|m: int| 0 <= m < ncb && (#[trigger] nodes2[m]).hid
+                && (backing(c, hs, nodes2[m].bk, i) || arraylet(c, hs, nodes2[m].bk, i));
             assert(from(hs, i) && zapped_arr(c, hs, obj(hs, i), obj(hw, i)));
             assert(htag(hdr(o)) == ARRAY_TAG);
             assert(obj(hf, i) == obj(hw, i)) by {

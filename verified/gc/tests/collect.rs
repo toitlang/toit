@@ -165,14 +165,16 @@ const CLS_INST: usize = 8;
 const CLS_MAP: usize = CLS_INST + MAX_FIELDS + 1;
 const CLS_LIST: usize = CLS_INST + MAX_FIELDS + 2;
 const CLS_TOMB: usize = CLS_INST + MAX_FIELDS + 3;
+const CLS_LARGE_ARRAY: usize = CLS_INST + MAX_FIELDS + 4;
 const MAX_FIELDS: usize = 24;
 const TASK_FIELDS: usize = 3;
 
 fn class_table() -> Vec<u16> {
-    let mut cb = vec![0u16; CLS_TOMB + 1];
+    let mut cb = vec![0u16; CLS_LARGE_ARRAY + 1];
     cb[CLS_MAP] = (5 << 5) | 2;
     cb[CLS_LIST] = (3 << 5) | 2;
     cb[CLS_TOMB] = (2 << 5) | 2;
+    cb[CLS_LARGE_ARRAY] = (3 << 5) | 2;
     cb[CLS_ARRAY] = 0;
     cb[CLS_STRING] = 1;
     cb[CLS_BYTES] = 5;
@@ -525,7 +527,7 @@ fn run(arena: &mut Arena, h: &Heap, tcap_extra: isize, refuse: bool) -> Result<(
     let before: Vec<usize> = arena.words.clone();
     let roots_before = rootw.clone();
     let c = Ctx { base: arena.base(), ftab: ftab.as_mut_ptr(), nf, pw, ctab: cb.as_mut_ptr(), ncls: cb.len(), sw: h.sw,
-                  null: NULL, nullid: Ghost::assume_new(), fused: fused.as_mut_ptr(), tail: h.tail, smin: h.smin, map_cid: CLS_MAP, list_cid: CLS_LIST, tomb_cid: CLS_TOMB, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
+                  null: NULL, nullid: Ghost::assume_new(), fused: fused.as_mut_ptr(), tail: h.tail, smin: h.smin, map_cid: CLS_MAP, list_cid: CLS_LIST, tomb_cid: CLS_TOMB, large_cid: CLS_LARGE_ARRAY, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
     let mut src = Source { arena, reserved: 0, taken: 0, refuse, asked: 0 };
     let r = collect(&c, &mut src, rootw.as_mut_ptr(), rootw.len(), ttab.as_mut_ptr(), tused.as_mut_ptr(), tcap,
                     nodew.as_mut_ptr(), ncb, h.nodes.len(),
@@ -1196,7 +1198,7 @@ fn run_mark(arena: &mut Arena, h: &Heap) {
     let roots_before = rootw.clone();
     let c = Ctx { base: arena.base(), ftab: ftab.as_mut_ptr(), nf, pw, ctab: cb.as_mut_ptr(), ncls: cb.len(), sw: h.sw,
                   null: NULL, nullid: Ghost::assume_new(), fused: fused.as_mut_ptr(), tail: false, smin: usize::MAX,
-                  map_cid: CLS_MAP, list_cid: CLS_LIST, tomb_cid: CLS_TOMB, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
+                  map_cid: CLS_MAP, list_cid: CLS_LIST, tomb_cid: CLS_TOMB, large_cid: CLS_LARGE_ARRAY, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
     let m = MCtx { mtab: mtab.as_mut_ptr(), mbase: base, mss: Ghost::assume_new() };
     let _ = mark(&c, &m, rootw.as_mut_ptr(), rootw.len(), Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(),
                  Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
@@ -1295,7 +1297,7 @@ fn run_inplace(arena: &mut Arena, h: &Heap) {
     let mut tused = vec![0x55usize; nf];
     let c = Ctx { base: arena.base(), ftab: ftab.as_mut_ptr(), nf, pw, ctab: cb.as_mut_ptr(), ncls: cb.len(), sw: h.sw,
                   null: NULL, nullid: Ghost::assume_new(), fused: fused.as_mut_ptr(), tail: false, smin: usize::MAX,
-                  map_cid: CLS_MAP, list_cid: CLS_LIST, tomb_cid: CLS_TOMB, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
+                  map_cid: CLS_MAP, list_cid: CLS_LIST, tomb_cid: CLS_TOMB, large_cid: CLS_LARGE_ARRAY, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
     let m = MCtx { mtab: mtab.as_mut_ptr(), mbase, mss: Ghost::assume_new() };
     let _ = mark(&c, &m, rootw.as_mut_ptr(), rootw.len(), Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(),
                  Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());

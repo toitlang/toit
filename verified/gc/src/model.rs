@@ -111,10 +111,13 @@ pub struct Ctx {
     /// `2 * global_max_stack_height + RESERVED_STACK_FOR_CALLS +
     /// V2_FRAME_WORDS + V2_STACK_RESERVE`; usize::MAX: no shrinking).
     pub smin: usize,
-    /// The class ids of maps, lists and tombstones (weak maps, `weak.rs`).
+    /// The class ids of maps, lists, tombstones and large arrays (weak
+    /// maps, `weak.rs`; a large array is a weak map's backing array when
+    /// the map has more than `LargeArray_.ARRAYLET-SIZE` words of entries).
     pub map_cid: usize,
     pub list_cid: usize,
     pub tomb_cid: usize,
+    pub large_cid: usize,
     /// The from-space table's contents.
     pub fss: Ghost<Seq<usize>>,
     /// The class table's contents.

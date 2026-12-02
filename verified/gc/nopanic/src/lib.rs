@@ -57,11 +57,11 @@ impl PageSource for ExternPages {
 #[no_mangle]
 pub extern "C" fn toit_gc_collect(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize,
                                   ctab: *mut u16, ncls: usize, sw: usize, null: usize,
-                                  fused: *mut usize, tail: bool, smin: usize, map_cid: usize, list_cid: usize, tomb_cid: usize,
+                                  fused: *mut usize, tail: bool, smin: usize, map_cid: usize, list_cid: usize, tomb_cid: usize, large_cid: usize,
                                   nodes: *mut usize, ncb: usize, nn: usize,
                                   roots: *mut usize, nroots: usize,
                                   ttab: *mut usize, tused: *mut usize, tcap: usize, top: *mut usize) -> usize {
-    let c = Ctx { base, ftab, nf, pw, ctab, ncls, sw, null, nullid: Ghost::assume_new(), fused, tail, smin, map_cid, list_cid, tomb_cid, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
+    let c = Ctx { base, ftab, nf, pw, ctab, ncls, sw, null, nullid: Ghost::assume_new(), fused, tail, smin, map_cid, list_cid, tomb_cid, large_cid, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
     let mut src = ExternPages;
     match collect(&c, &mut src, roots, nroots, ttab, tused, tcap, nodes, ncb, nn,
                   Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
@@ -83,7 +83,7 @@ pub extern "C" fn toit_gc_mark(base: *mut usize, ftab: *mut usize, nf: usize, pw
                                mtab: *mut usize, mbase: *mut u32,
                                roots: *mut usize, nroots: usize) {
     let c = Ctx { base, ftab, nf, pw, ctab, ncls, sw, null, nullid: Ghost::assume_new(), fused: core::ptr::null_mut(), tail: false,
-                  smin: usize::MAX, map_cid: 0, list_cid: 0, tomb_cid: 0, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
+                  smin: usize::MAX, map_cid: 0, list_cid: 0, tomb_cid: 0, large_cid: 0, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
     let m = MCtx { mtab, mbase, mss: Ghost::assume_new() };
     let _ = mark(&c, &m, roots, nroots, Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
                  Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
@@ -95,12 +95,12 @@ pub extern "C" fn toit_gc_mark(base: *mut usize, ftab: *mut usize, nf: usize, pw
 #[no_mangle]
 pub extern "C" fn toit_gc_inplace(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize,
                                   ctab: *mut u16, ncls: usize, sw: usize, null: usize, smin: usize,
-                                  map_cid: usize, list_cid: usize, tomb_cid: usize,
+                                  map_cid: usize, list_cid: usize, tomb_cid: usize, large_cid: usize,
                                   mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
                                   roots: *mut usize, nroots: usize, nodes: *mut usize, ncb: usize, nn: usize,
                                   tused: *mut usize) -> usize {
     let c = Ctx { base, ftab, nf, pw, ctab, ncls, sw, null, nullid: Ghost::assume_new(), fused: core::ptr::null_mut(), tail: false,
-                  smin, map_cid, list_cid, tomb_cid, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
+                  smin, map_cid, list_cid, tomb_cid, large_cid, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
     let m = MCtx { mtab, mbase, mss: Ghost::assume_new() };
     let l = LCtx { ltab, lbase, lss: Ghost::assume_new() };
     match collect_ip(&c, &m, &l, roots, nroots, nodes, ncb, nn, tused, Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(),
@@ -122,7 +122,7 @@ pub extern "C" fn toit_gc_places(base: *mut usize, ftab: *mut usize, nf: usize, 
                                  mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
                                  roots: *mut usize, nroots: usize) -> bool {
     let c = Ctx { base, ftab, nf, pw, ctab, ncls, sw, null, nullid: Ghost::assume_new(), fused: core::ptr::null_mut(), tail: false,
-                  smin: usize::MAX, map_cid: 0, list_cid: 0, tomb_cid: 0, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
+                  smin: usize::MAX, map_cid: 0, list_cid: 0, tomb_cid: 0, large_cid: 0, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
     let m = MCtx { mtab, mbase, mss: Ghost::assume_new() };
     let l = LCtx { ltab, lbase, lss: Ghost::assume_new() };
     if !check_pages_high(&c, Tracked::assume_new()) {

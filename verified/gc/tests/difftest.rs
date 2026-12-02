@@ -76,7 +76,7 @@ struct Dump {
     smin: usize,
     /// The class ids of maps, lists and tombstones (usize::MAX if absent: no
     /// weak maps hidden).
-    cids: [usize; 3],
+    cids: [usize; 4],
 }
 
 fn read_dump(path: &Path) -> Option<Dump> {
@@ -115,8 +115,8 @@ fn read_dump(path: &Path) -> Option<Dump> {
         }
     }
     let smin = if pos < data.len() { u64_at(&mut pos) as usize } else { usize::MAX };
-    let mut cids = [usize::MAX; 3];
-    for k in 0..3 { if pos < data.len() { cids[k] = u64_at(&mut pos) as usize; } }
+    let mut cids = [usize::MAX; 4];
+    for k in 0..4 { if pos < data.len() { cids[k] = u64_at(&mut pos) as usize; } }
     Some(Dump { sw, null, cb, pages, roots, nodes, smin, cids })
 }
 
@@ -335,7 +335,7 @@ fn diff(before: &Dump, after: &Dump, stats: &mut Stats) -> Result<(), String> {
     let ncb = order.iter().filter(|&&i| before.nodes[i][0] != 2).count();
     let nn = order.len();
     let c = Ctx { base: arena.base(), ftab: ftab.as_mut_ptr(), nf, pw, ctab: cb.as_mut_ptr(), ncls: cb.len(), sw: before.sw,
-                  null: before.null, nullid: Ghost::assume_new(), fused: fusedw.as_mut_ptr(), tail, smin: before.smin, map_cid: before.cids[0], list_cid: before.cids[1], tomb_cid: before.cids[2], fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
+                  null: before.null, nullid: Ghost::assume_new(), fused: fusedw.as_mut_ptr(), tail, smin: before.smin, map_cid: before.cids[0], list_cid: before.cids[1], tomb_cid: before.cids[2], large_cid: before.cids[3], fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
     let mut src = Source { arena: &mut arena, reserved: 0, taken: vec![], asked: 0 };
     let r = collect(&c, &mut src, roots.as_mut_ptr(), roots.len(), ttab.as_mut_ptr(), tused.as_mut_ptr(), tcap,
                     nodew.as_mut_ptr(), ncb, nn,
@@ -669,7 +669,7 @@ fn diff_ip(before: &Dump, after: &Dump, st: &mut IpStats) -> Result<(), String> 
     let mut fused = vec![0usize; nf];
     let c = Ctx { base: arena.base(), ftab: ftab.as_mut_ptr(), nf, pw, ctab: cb.as_mut_ptr(), ncls: cb.len(), sw: before.sw,
                   null: before.null, nullid: Ghost::assume_new(), fused: fused.as_mut_ptr(), tail: false, smin: before.smin,
-                  map_cid: before.cids[0], list_cid: before.cids[1], tomb_cid: before.cids[2], fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
+                  map_cid: before.cids[0], list_cid: before.cids[1], tomb_cid: before.cids[2], large_cid: before.cids[3], fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
     let m = MCtx { mtab: mtab.as_mut_ptr(), mbase, mss: Ghost::assume_new() };
     let l = LCtx { ltab: ltab.as_mut_ptr(), lbase, lss: Ghost::assume_new() };
     let rel = |v: usize| if before.in_pages(v) { to_arena(v) } else { v };
