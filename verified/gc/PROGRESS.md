@@ -20,11 +20,12 @@ New entry argument `large_cid` (`Ctx`, `entry::derive`'s postcondition,
 - Tests: `run_ip` checks `collect_ip` against the reference (now with the
   in-place order); large weak maps (zapped, kept, dead, cyclic backings),
   random heaps with array and large-array backings, random heaps without
-  nodes. 29 tests per width.
+  nodes. 30 tests per width (25 before).
 - Cost: instructions in `collect_ip` for 299 random heaps without weak
   maps (callgrind, x86-64, opt-level s): 45,177,894 before and after.
   No-panic code size of the in-place collector: riscv32imac 4,782 to
-  5,056 bytes (+274), thumbv7m 4,504 to 4,702 (+198).
+  5,056 bytes (+274), thumbv7m 4,504 to 4,702 (+198), xtensa-esp32
+  (toolchain toit-esp, the nopanic crate) 5,031 to 5,283 (+252).
 - The copying collector (`weak.rs`, not linked) still traces a large
   backing strongly.
 
