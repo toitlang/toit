@@ -100,6 +100,17 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
     )
   set_tests_properties(${file} PROPERTIES TIMEOUT 120 ENVIRONMENT
       "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0;TOIT_SANDBOX_GC=rust-inplace")
+  # The policy for trusted heaps with the proved collector in every process
+  # (rust_gc_tables_optional, rust_gc_trusted_collect_first): the test runs
+  # its program with TOIT_SANDBOX_GC=rust-inplace-all and the knobs.
+  set(file "tests/sandbox/rust-gc/trusted-heaps-test.toit")
+  add_test(
+    NAME ${file}
+    COMMAND $<TARGET_FILE:toit.run> ${file} $<TARGET_FILE:toit.run>
+    WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+    )
+  set_tests_properties(${file} PROPERTIES TIMEOUT 300 ENVIRONMENT
+      "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
 endif()
 
 # The sandbox network services (experimental, docs/sandbox-policy.md,

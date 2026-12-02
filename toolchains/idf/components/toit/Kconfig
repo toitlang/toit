@@ -428,6 +428,47 @@ menu "Toit"
             sandboxed processes (verified/CONTRACTS.toml,
             sandbox_gc_roots); for trusted ones it rests on a review and
             the host test suites (TOIT_SANDBOX_GC=rust-inplace-all).
+            The allocations of the system process and of trusted
+            containers never fail for want of the collector's tables
+            alone: the heap then grows without collecting until they can
+            be had (src/sandbox_gc.cc, rust_gc_tables_optional).
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_GROWTH_PCT
+        int "Growth target of trusted heaps (percent of the pages kept; 0 = their limit)"
+        default 0
+        range 0 1000
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            With the proved collector for every process: a trusted heap
+            that has taken max(2, this percentage of the pages it kept)
+            pages since its last collection collects before it takes
+            another (the retry grows if it must). 0: a trusted heap grows
+            up to its own limit (twice its pages and external memory after
+            the last collection) before it collects
+            (src/sandbox_gc.cc, rust_gc_trusted_collect_first).
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_SPARE
+        bool "Trusted heaps keep a spare page after a collection"
+        default y
+        depends on TOIT_SANDBOX_RUST_GC_ALL && TOIT_SANDBOX_RUST_GC_SPARE_PAGE
+        help
+            With the proved collector for every process: the spare page
+            (TOIT_SANDBOX_RUST_GC_SPARE_PAGE) for the heaps of the system
+            process and trusted containers too. Without it only sandboxed
+            heaps keep one (trusted heaps are not bound by the sandbox heap
+            floor).
+
+    config TOIT_SANDBOX_RUST_GC_TABLE_FAIL_TRUSTED
+        int "Force failures of trusted heaps' collector tables (diagnostic)"
+        default 0
+        range 0 100
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            A test of the failure path: every collection of a trusted heap
+            (the system process's included) first drops its tables, and of
+            every N + 1 growths of them N in a row fail (the page is added
+            all the same and the collection is skipped). 0: off. For device
+            tests only.
 
     config TOIT_SANDBOX_RUST_GC_SPARE_PAGE
         bool "Keep a spare page after a collection that frees pages"
