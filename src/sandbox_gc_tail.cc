@@ -152,7 +152,10 @@ class SandboxTailCollector : public RootCallback, public LivenessOracle {
       for (word i = 0; i < length; i++) mark(roots[i]);
     }
   }
-  // Stacks are shrunk after the slide (young ones only).
+  // Young stacks are shrunk after the slide, at their places; old ones only
+  // by full collections (shrinking them in place here would modify old
+  // objects, a clause more for a proof; it made no difference to the gcload
+  // stress workload at its quota edge).
   bool shrink_stacks() const override { return false; }
   // Weak maps are traced strongly in a minor collection.
   bool skip_marking(HeapObject* object) const override { return false; }
@@ -761,11 +764,12 @@ GcType TwoSpaceHeap::gen_minor_collect() {
     for (int i = 0; i < 5; i++) s->gen_phase_ns[i] += collector.phase_ns_[i];
     s->note_pages(size() / TOIT_PAGE_SIZE);
     if (Flags::tracegc) {
-      printf("[tail-nursery minor %d: young %zu, survived %zu, old %zu (%zu objects), %llu ns (old walks %llu)]\n",
+      printf("[tail-nursery minor %d: young %zu, survived %zu, old %zu (%zu objects), %llu ns (old walks %llu), pages %zu, external %zu]\n",
              s->pid, static_cast<size_t>(collector.young_bytes_), static_cast<size_t>(collector.live_bytes_),
              static_cast<size_t>(collector.old_bytes_), static_cast<size_t>(collector.old_objects_),
              static_cast<unsigned long long>(collector.total_ns_),
-             static_cast<unsigned long long>(collector.old_scan_ns_));
+             static_cast<unsigned long long>(collector.old_scan_ns_), static_cast<size_t>(size() / TOIT_PAGE_SIZE),
+             static_cast<size_t>(process_heap_->external_memory()));
     }
   }
   return NEW_SPACE_GC;
@@ -780,6 +784,10 @@ void TwoSpaceHeap::gen_after_full(uword used_before, uword old_before, uword liv
   gen_boundary_ = semi_space_.top_;
   gen_old_used_ = new_space_used();
   if (tail_cards()) tail_clear_cards(&semi_space_);
+  if (Flags::tracegc) {
+    printf("[tail-nursery full: pages %zu, external %zu, limit %zd]\n", static_cast<size_t>(size() / TOIT_PAGE_SIZE),
+           static_cast<size_t>(process_heap_->external_memory()), static_cast<ssize_t>(process_heap_->limit()));
+  }
   if (stats_ != null) {
     stats_->gen_fulls++;
     stats_->gen_full_used_before += used_before;
