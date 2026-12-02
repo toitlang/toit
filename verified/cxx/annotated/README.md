@@ -4397,6 +4397,22 @@ stale entry, an int64 planted in a .cc file's record). Not covered: the
 device compiler's code for the same layout (the codegen sections), and
 records the jobs do not reach.
 
+**No byte view of a polymorphic object** (poly-view-check.sh, run by
+device-mc-check.sh; branch proofs/audit-leftovers): ESBMC lays out a class
+that holds a vtable pointer (itself, a base, or a member, as Process holds
+OldSpace through ObjectHeap and TwoSpaceHeap) otherwise than Clang, so a
+harness may look at such an object through its bytes only through
+`cxxv::Snapshot` (which covers ESBMC's extent). The check parses every
+job's harness with clang-query (500 distinct configurations, about 20 s)
+and fails on a sizeof of such a class (but as Snapshot's template argument
+or an allocation size), a cast of a pointer to one to a pointer to a
+scalar type, a mem* call on one, or a pointer to one passed as a void
+pointer to a function whose body takes a byte view of a void pointer; a
+line may carry a `poly-view: REASON` comment (one does: a count bound in
+timer_create.cc). Result: none. Self-test: each kind planted in a harness
+is reported; a snapshot, an allocation, an address and a justified line
+are not.
+
 ## What remains trusted in the C++
 
 * VeriFast itself; Clang's AST (the translator prints what Clang parsed);

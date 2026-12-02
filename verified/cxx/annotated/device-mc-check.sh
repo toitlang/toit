@@ -571,6 +571,12 @@ cat "$WORK"/jobs/*_ILP32.abi 2> /dev/null | sed -n 's/^%//p' | tr -d '"' |
 # not in LLVM's type names).
 cat "$WORK"/jobs/*_ILP32.treach 2> /dev/null | sed -n 's/^@@ %//p' | tr -d '"' |
   sed -E 's/\.[0-9]+$//; s/^(class|struct|union)\.//' | grep -E '^(toit::|toit_v2_)' | sort -u > "$WORK/used-types.txt"
+# No harness views a polymorphic object (ESBMC lays it out otherwise than
+# Clang) through its bytes or its sizeof but through the snapshot helper
+# (poly-view-check.sh; with its self-test under --self-test).
+pv_args=(--list "$LISTING" --work "$WORK/poly-view" --jobs "$NJOBS")
+[ $SELF_TEST = 1 ] && pv_args+=(--self-test)
+"$ANNOTATED_DIR/poly-view-check.sh" "${pv_args[@]}" || status=1
 echo "device model-checker coverage: $(wc -l < "$WORK/report.tsv") families of 32-bit jobs, $sens configuration-sensitive ($nabi on the struct layout, $nchar on char's signedness; branches compared on: $CHECKED_TARGETS); renderings with page-derived names: $(wc -l < "$WORK/vf-report.txt") ($(( $(date +%s) - start )) s, report $WORK/report.tsv)"
 [ $status = 0 ] && echo "ok    device model-checker coverage"
 [ $SELF_TEST = 1 ] || exit $status

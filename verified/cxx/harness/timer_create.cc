@@ -85,7 +85,7 @@ int main() {
   limit = nondet_word();
   CXXV_ASSUME(initial_count >= 0 && limit >= 0);
   // Each live timer occupies at least sizeof(Timer) bytes of address space.
-  CXXV_ASSUME(static_cast<uword>(initial_count) <= UINTPTR_MAX / sizeof(Timer));
+  CXXV_ASSUME(static_cast<uword>(initial_count) <= UINTPTR_MAX / sizeof(Timer));  // poly-view: a bound on the count, no view of a Timer
   caller->timer_count_ = initial_count;
   policy.quotas_.max_timers = limit;
 
