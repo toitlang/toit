@@ -1716,6 +1716,15 @@ spawn cpp_equivalence mailbox-room LP64 64 mailbox_room
 spawn cpp_equivalence mailbox-room ILP32 32 mailbox_room
 spawn cpp_equivalence mailbox-delivery LP64 64 mailbox_delivery --unwind 4
 spawn cpp_equivalence mailbox-delivery ILP32 32 mailbox_delivery --unwind 4
+# In the ESP32 configuration (ESP32_CONFIG, above): the floor test of a
+# queued message is the device's (the free system heap the VM reads, at
+# least the floor), no simulated system heap; its mutant admits whatever the
+# read.
+spawn cpp_equivalence mailbox-delivery ILP32-esp32 32 mailbox_delivery "${ESP32_CONFIG[@]}" --unwind 4
+spawn cpp_violation mailbox-delivery-esp32-floor ILP32-esp32 32 mailbox_delivery process.cc \
+  "admit exactly when mailbox and requested reply grant permit, retaining ownership on rejection" \
+  "bool allowed = system_free_bytes() >= floor;" "bool allowed = system_free_bytes() >= 0;" \
+  "${ESP32_CONFIG[@]}" --unwind 4
 spawn cpp_equivalence mailbox-removal LP64 64 mailbox_removal
 spawn cpp_equivalence mailbox-removal ILP32 32 mailbox_removal
 # The mailbox quotas over every sequence of operations (docs/sandbox-
@@ -1905,6 +1914,38 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32; do
       "${HEAP_RECEIVE[@]}"
   fi
 done
+# The floor in the ESP32 configuration (ILP32-esp32, branch
+# audit/device-config-coverage; ../harness/device_esp32.h): the firmware's
+# platform macros, so that process.cc compiles its TOIT_ESP32 branches (the
+# floor, the growth headroom and the start reserve from Kconfig, every value
+# of their ranges; the free system heap from heap_caps_get_free_size, any
+# value at each call; no simulated system heap), 32-bit words and 4 KB
+# pages. The jobs above have the hosts' floor (the -X flags and the
+# simulated system heap). The property is per step (heap_quota.h S9): each
+# page and each external buffer leaves the floor plus the growth headroom
+# free in the free system heap the VM read for it. The invariant jobs need
+# no such variant: there the floor only refuses growth, and the hosts'
+# symbolic floor settings give the room every value the device's can.
+spawn heap_quota equivalence heap-quota-floor-grow ILP32-esp32 32 heap_quota_step -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+spawn heap_quota equivalence heap-quota-floor-external ILP32-esp32 32 heap_quota_step -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+# The hosts' floor mutants, here too; and the device branches': the floor
+# setting taken as bytes instead of KB, the growth headroom dropped.
+spawn heap_quota_mutant heap-quota-floor-grow-skipped ILP32-esp32 32 heap_quota_step third_party/dartino/two_space_heap.cc \
+  "a sandbox's heap growth leaves the floor and the growth headroom free" \
+  "return (room >= 0 && room < result) ? room : result;" "return result;" \
+  -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+spawn heap_quota_mutant heap-quota-floor-external-skipped ILP32-esp32 32 heap_quota_step process.h \
+  "a sandbox's heap growth leaves the floor and the growth headroom free" \
+  "!process_->sandbox_floor_allows(length)" "false" \
+  -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+spawn heap_quota_mutant heap-quota-floor-esp32-kconfig-unit ILP32-esp32 32 heap_quota_step process.cc \
+  "a sandbox's heap growth leaves the floor and the growth headroom free" \
+  "return static_cast<word>(CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB) * KB;" "return static_cast<word>(CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB);" \
+  -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+spawn heap_quota_mutant heap-quota-floor-esp32-no-headroom ILP32-esp32 32 heap_quota_step process.cc \
+  "a sandbox's heap growth leaves the floor and the growth headroom free" \
+  "return static_cast<word>(CONFIG_TOIT_SANDBOX_GROWTH_HEADROOM_KB) * KB;" "return 0;" \
+  -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
 encoder_handoff() {
   local label="$1" harness="$2" abi="$3" bits="$4" name="$1/$3"
   [[ -n "$filter" && "$name" != *"$filter"* ]] && return 0

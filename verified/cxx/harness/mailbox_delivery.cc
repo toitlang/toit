@@ -1,6 +1,9 @@
 // Copyright (C) 2026 Toit contributors.
 
 #include "prelude.h"
+#ifdef CXXV_ESP32_CONFIG
+#include "device_esp32.h"
+#endif
 #define private public
 #define protected public
 #include "process.cc"
@@ -84,6 +87,18 @@ int main() {
   // to a sandbox or from a messaging-restricted sender is charged to it.
   bool sandboxed_receiver = nondet_bool();
   policy.kind_ = sandboxed_receiver ? PrimitivePolicy::UNTRUSTED : PrimitivePolicy::TRUSTED;
+  bool charged = sandboxed_receiver || restricted;
+#ifdef CXXV_ESP32_CONFIG
+  // The ESP32 configuration (device_esp32.h): the floor is the Kconfig value
+  // (H-KCFG); the message is allocated already, so the floor test is that
+  // the free system heap the VM reads for it (H-CAPS: any value) is at
+  // least the floor (Process::message_floor_allows_locked, TOIT_FREERTOS);
+  // there is no simulated system heap to charge. floor_room is computed
+  // after the delivery, from that read.
+  cxxv_esp32_setup();
+  word floor = static_cast<word>(cxxv_sandbox_heap_floor_kb) * KB;
+  unsigned reads_before = cxxv_free_reads;
+#else
   int floor = nondet_int(), system_heap = nondet_int();
   word simulated = nondet_word();
   CXXV_ASSUME(simulated >= 0 && (size < 0 || simulated <= INTPTR_MAX - size));
@@ -91,9 +106,9 @@ int main() {
   Flags::sandbox_system_heap = system_heap;
   simulated_sandbox_bytes = simulated;
   word free = simulated >= system_heap ? 0 : system_heap - simulated;
-  bool charged = sandboxed_receiver || restricted;
   bool floor_room = !charged || floor <= 0 || (!restricted && count == 0) ||
                     (free >= floor && free - floor >= size);
+#endif
 
   int capacity = nondet_int(), grants = nondet_int();
   CXXV_ASSUME(0 <= grants && grants <= capacity && capacity <= 2);
@@ -109,6 +124,10 @@ int main() {
                   (!restricted || (fits(restricted_count, 1, sender_count, 1) &&
                                    fits(restricted_bytes, size, sender_bytes, 1)));
   bool admitted = receiver._append_message(message, reply_to);
+#ifdef CXXV_ESP32_CONFIG
+  bool floor_room = !charged || floor <= 0 || (!restricted && count == 0) ||
+                    (cxxv_free_reads > reads_before && cxxv_last_free_read >= floor);
+#endif
   bool needs_grant = reply_to >= 0 && !had_grant;
   bool expected = room && floor_room && (!needs_grant || (grants < capacity && group->grants_ != nullptr));
   CXXV_ASSERT(admitted == expected && !held && acquisitions == 1 && released == nullptr,
@@ -120,8 +139,10 @@ int main() {
               "preserve every existing grant");
   CXXV_ASSERT((room && floor_room) || group->grants_ == (has_storage ? grants_storage : nullptr),
               "mailbox or floor rejection does not allocate grant storage");
+#ifndef CXXV_ESP32_CONFIG
   CXXV_ASSERT(simulated_sandbox_bytes == simulated + (admitted && charged && system_heap > 0 ? size : 0),
               "charge an admitted message to the simulated system heap exactly when it is floor-charged");
+#endif
   CXXV_ASSERT(receiver.mailbox_count_ == (admitted ? count + 1 : count) &&
               receiver.mailbox_bytes_ == (admitted ? bytes + size : bytes) &&
               receiver.restricted_count_ == (admitted && restricted ? restricted_count + 1 : restricted_count) &&

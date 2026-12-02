@@ -124,6 +124,26 @@ uword Space::size() const {
 
 static bool just_installed;  // S3: the next OldSpace::allocate is the retry.
 
+#if defined(CXXV_ESP32_CONFIG) && defined(CXXV_HEAP_FLOOR)
+// S9. The floor in the ESP32 configuration (heap_quota_step's
+// ILP32-esp32 floor jobs). The free system heap is whatever
+// heap_caps_get_free_size returns at each call (H-CAPS, device_esp32.h: other
+// tasks allocate and free concurrently), so the property is per step: every
+// page the heap installs leaves the floor plus the growth headroom free in
+// the free system heap the VM read for it, the last read before the
+// installation (TwoSpaceHeap::max_external_allocation's
+// Process::sandbox_heap_room), which must be one of this operation.
+static bool floor_checked;
+static word floor_mark;
+static unsigned reads_at_start;
+static void floor_step(uword size) {
+  if (!floor_checked) return;
+  CXXV_ASSERT(cxxv_free_reads > reads_at_start && cxxv_last_free_read >= floor_mark &&
+              size <= static_cast<uword>(cxxv_last_free_read - floor_mark),
+              "a sandbox's heap growth leaves the floor and the growth headroom free");
+}
+#endif
+
 // S2. The page provider and the chunk installer (ObjectMemory::allocate_chunk,
 // Space::append, OldSpace::use_whole_chunk; old-chunk-install proves the
 // installer): null, or one chunk of exactly `size` bytes (a page multiple:
@@ -132,6 +152,9 @@ static bool just_installed;  // S3: the next OldSpace::allocate is the retry.
 Chunk* OldSpace::allocate_and_use_chunk(uword size) {
   CXXV_ASSERT(size != 0 && size % TOIT_PAGE_SIZE == 0, "install whole pages");
   if (nondet_bool()) return nullptr;
+#if defined(CXXV_ESP32_CONFIG) && defined(CXXV_HEAP_FLOOR)
+  floor_step(size);
+#endif
   CXXV_ASSUME(size <= UINTPTR_MAX - old_bytes);
   old_bytes += size;
   just_installed = true;
