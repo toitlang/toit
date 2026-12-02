@@ -450,18 +450,20 @@ mc_run() {
   # counts them; device-mc-check.sh requires the device runs): word width,
   # page size (src/top.h: 4 KB with 32-bit words and TOIT_FREERTOS, or with
   # TOIT_HOST_SMALL_PAGES), platform branches (esp32: the firmware's platform
-  # macros; freertos: TOIT_FREERTOS alone; host).
-  local w words=64 pages=32k platform=host
+  # macros; freertos: TOIT_FREERTOS alone; host), and the devices' data
+  # layout and char (abi: the ILP32-abi variants' -Wp,-malign-double).
+  local w words=64 pages=32k platform=host abi=
   for w in "$@"; do
     case "$w" in
       --32) words=32 ;;
       -DTOIT_HOST_SMALL_PAGES) pages=4k ;;
       -DTOIT_FREERTOS|-D__FREERTOS__) [ "$platform" = esp32 ] || platform=freertos ;;
       -DESP_PLATFORM) platform=esp32 ;;
+      -Wp,-malign-double) abi=_abi ;;
     esac
   done
   [ $words = 32 ] && [ $platform != host ] && pages=4k
-  printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$MC_VERDICT" "$words" "$pages" "$platform" >> "$JOBS/model-check-config.tsv"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$MC_VERDICT" "$words" "$pages" "$platform$abi" >> "$JOBS/model-check-config.tsv"
 }
 
 # mc_report NAME DETAIL LOG: prints the line for the last mc_run; returns 1
