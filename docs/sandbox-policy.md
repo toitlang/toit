@@ -326,7 +326,20 @@ Tests: tests/sandbox/quota-heap-receive-test.toit,
 quota-heap-receive-never-fits-test.toit, quota-heap-arguments-test.toit,
 quota-heap-receive-trusted-test.toit, quota-heap-receive-inline-test.toit
 (the inline part of a message, decoded into the heap by ordinary
-allocation, is bounded by the quota as any allocation).
+allocation, is bounded by the quota as any allocation),
+quota-heap-receive-retry-test.toit (after the error, the same message is
+received once there is room, in order, none lost; only a message that
+never fits is dropped).
+
+The message stays queued for whoever receives next. A program that takes
+its messages with the receive primitive (`task-receive-message_`) and,
+after the error, yields or waits before it receives again (any call that
+waits for a reply: `print` is an RPC to the print service) lets the
+library's message loop (`process-messages_`) receive it: the message goes
+to the system message handler of its type, and without one it is dropped
+as an unhandled system message. That was the "lost" message of a
+receive-quota check on a classic ESP32 (2026-12-02): its raw receiver
+printed the error before receiving again and had no handler for the type.
 
 On a device the heap quota alone does not keep memory for the system: the
 128 KB default is more than a classic ESP32 has free with WiFi up (about 75
