@@ -1824,3 +1824,24 @@ fn random_weak_maps_ip() {
         run_ip(&mut arena, &h);
     }
 }
+
+/// Random heaps without finalizer nodes (no weak maps), collected in place
+/// with `collect_ip` (also the workload of the performance comparison in
+/// opentoit-sandbox-artifacts/gc-weak-large/README.md).
+#[test]
+fn random_graphs_ip() {
+    for seed in 1..300u64 {
+        let mut rng = Rng(seed * 0x9e37_79b9_7f4a_7c15 + 29);
+        let sw = if rng.below(2) == 0 { 10 } else { 14 };
+        let pw = [64, 128][rng.below(2)];
+        let n = 2 + rng.below(150);
+        let nprog = 1;
+        let nroots = rng.below(12);
+        let maxw = 3 + rng.below(pw - 4);
+        let (objs, roots) = random_heap(&mut rng, n, nprog, nroots, maxw, sw);
+        let mut arena = Arena::new(1200, pw);
+        let h = build(&mut arena, objs, nprog, roots, sw, &mut rng, seed % 2 == 0);
+        if h.fpages.is_empty() { continue; }
+        run_ip(&mut arena, &h);
+    }
+}
