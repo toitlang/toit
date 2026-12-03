@@ -4315,7 +4315,10 @@ the devices), v2_validate (a host debugging aid, empty on the devices),
 freertos-wait and ec618-event-worker-start (device jobs whose stand-ins
 are symbolic, the firmware's constants one instance), the EC618's absent
 floor (one of the hosts' symbolic floor settings), gc-heap-reservation's
-char (hosts only) and one rendering's comment word.
+char (hosts only) and one rendering's comment word. The
+EC618's text of the floor functions differs from the ESP32's, so the newly
+run families have `@ec618` entries for them (28, reviewed as the floor
+families' were: no floor there, the hosts' floor-0 case).
 
 ### The device ABI (branch audit/device-abi-layout)
 
