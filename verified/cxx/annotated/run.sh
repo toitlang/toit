@@ -3741,6 +3741,13 @@ mutant builtin-classes-tag loader/builtin_classes.render src/verifier_v2.cc "Can
   "program->list_class_id(), INSTANCE_TAG," "program->list_class_id(), ODDBALL_TAG,"
 mutant builtin-classes-range loader/builtin_classes.render src/verifier_v2.cc "Cannot prove" "" \
   "id >= program->class_bits.length()" "id > program->class_bits.length()"
+# The class bits' decoders, whose contracts no mutant above changes
+# (mutation-check.sh's inventory): the instance size in words instead of
+# bytes; the field count without the header taken off.
+mutant builtin-classes-size-unit loader/builtin_classes.render src/program.h "Cannot prove" "" \
+  "& INSTANCE_SIZE_MASK) * WORD_SIZE;" "& INSTANCE_SIZE_MASK);"
+mutant builtin-classes-fields-header loader/builtin_classes.render src/objects.h "Cannot prove" "" \
+  "return (instance_size - HEADER_SIZE) / WORD_SIZE;" "return instance_size / WORD_SIZE;"
 # The unsigned integer readers (`-allow_dead_code`: the int argument's
 # round trip is dead on ILP32): the end check left out (a read past the
 # blob); the little-endian loop started one byte too high.
