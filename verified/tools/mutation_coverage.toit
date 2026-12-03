@@ -275,6 +275,7 @@ class Harness:
   name/string
   files/List := []
   messages/Set := {}   // Static assertion messages.
+  own/Set := {}        // Those of the harness file itself (not of a header).
   dynamic/int := 0     // Assertion sites without a literal message.
 
   constructor .name:
@@ -324,7 +325,8 @@ read-harness dir/string name/string -> Harness:
               if lit != null and not ((idents last).filter: param-names.contains it).is-empty:
                 macros[macro] = lit
   all-names := BASE-ASSERTIONS + macros.keys
-  texts.do: | text/string |
+  texts.size.repeat: | k |
+    text/string := texts[k]
     all-names.do: | macro/string |
       from := 0
       while true:
@@ -344,6 +346,7 @@ read-harness dir/string name/string -> Harness:
           h.dynamic++
         else:
           h.messages.add "$prefix$lit"
+          if k == 0: h.own.add "$prefix$lit"
   return h
 
 PREFIX-CHARS_ ::= "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
@@ -788,6 +791,18 @@ main args:
     groups.to-list.sort.do: | g/string |
       n-groups++
       names := guarded.get g --if-absent=: {}
+      // A group stated only by a shared header of the harness directory
+      // (heap_quota.h, device_esp32.h): guarded where a mutant of another
+      // harness that includes the header targets it (one statement, one
+      // mutant).
+      fine-here := fine.contains name
+      group-messages := h.messages.filter: (group-of it fine-here) == g
+      if names.is-empty and not group-messages.is-empty and (group-messages.filter: h.own.contains it).is-empty:
+        via := {}
+        harnesses.do: | other-name/string other/Harness |
+          if other-name != name and (group-messages.filter: not other.messages.contains it).is-empty:
+            ((harness-guarded.get other-name --if-absent=: {:}).get g --if-absent=: {}).do: via.add it
+        if not via.is-empty: names = via
       if not names.is-empty:
         n-groups-guarded++
         e := entry-of.call "group" name g
