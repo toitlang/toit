@@ -219,6 +219,13 @@ Chunk* ObjectMemory::spare_chunk_ = null;
 Mutex* ObjectMemory::spare_chunk_mutex_ = null;
 
 Chunk* ObjectMemory::take_spare_chunk(Locker& locker) {
+#ifdef TOIT_NO_VM_SPARE_CHUNK
+  // No spare chunk was allocated at start-up (set_up): allocate one now.
+  if (spare_chunk_ == nullptr) {
+    spare_chunk_ = allocate_chunk(null, TOIT_PAGE_SIZE);
+    if (spare_chunk_ == nullptr) FATAL("Can't allocate a spare chunk for a scavenge");
+  }
+#endif
   ASSERT(locker.mutex() == spare_chunk_mutex_ && spare_chunk_ != nullptr);
   Chunk* chunk = spare_chunk_;
   spare_chunk_ = nullptr;
@@ -240,6 +247,9 @@ void ObjectMemory::tear_down() {
   if (!spare_chunk_mutex_) FATAL("ObjectMemory::tear_down without set_up");
   OS::dispose(spare_chunk_mutex_);
   spare_chunk_mutex_ = null;
+#ifdef TOIT_NO_VM_SPARE_CHUNK
+  if (spare_chunk_ != null)
+#endif
   free_chunk(spare_chunk_);
   spare_chunk_ = null;
   // Chunk destruction still updates the page metadata.
@@ -342,13 +352,23 @@ void ObjectMemory::set_up() {
   if (spare_chunk_mutex_) FATAL("Can't call ObjectMemory::set_up twice");
   allocated_ = 0;
   GcMetadata::set_up();
+#ifdef TOIT_NO_VM_SPARE_CHUNK
+  // Every heap is collected by the proved collector (Kconfig
+  // TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK): no scavenges, so no spare chunk
+  // up front; take_spare_chunk allocates one if ever needed.
+  Chunk* chunk = null;
+#else
   Chunk* chunk = allocate_chunk(null, TOIT_PAGE_SIZE);
   if (!chunk) {
     GcMetadata::tear_down();
     FATAL("Can't allocate initial spare chunk");
   }
+#endif
   Mutex* mutex = OS::allocate_mutex(7, "Spare memory chunk");
   if (!mutex) {
+#ifdef TOIT_NO_VM_SPARE_CHUNK
+    if (chunk != null)
+#endif
     free_chunk(chunk);
     GcMetadata::tear_down();
     FATAL("Can't allocate spare memory mutex");

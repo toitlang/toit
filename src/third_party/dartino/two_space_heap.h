@@ -237,6 +237,19 @@ class TwoSpaceHeap {
   bool rust_cross_requested_ = false;
   bool rust_gc_reserve(uword words);
   uword rust_gc_table_words(uword pages);
+  // Why copying_allocate_slow last asked for a collection (src/sandbox_gc.cc,
+  // RustGcWhy; a diagnostic) and the bytes in use after the last collection.
+  uint8 rust_gc_why_ = 0;
+  uword rust_gc_used_after_ = 0;
+
+ public:
+  // The limit a collection of a trusted heap installs: at least [pending]
+  // (ObjectHeap::update_pending_limit) and at least the room the policy
+  // gives trusted heaps above [reserved] bytes (src/sandbox_gc.cc,
+  // rust_gc_trusted_room); at most [max] when it is positive.
+  word rust_gc_adjust_limit(word pending, uword reserved, word max);
+
+ private:
 #endif
 #ifdef TOIT_SANDBOX_GC_TAIL
   // The tail-nursery prototype (src/sandbox_gc_tail.cc, TOIT_SANDBOX_GC=

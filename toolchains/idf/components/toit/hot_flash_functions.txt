@@ -391,3 +391,26 @@ f2:_ZNK4toit7Message9is_systemEv                                          #    2
 f2:_ZN4toit14MessageEncoder11encode_listEPNS_8InstanceEii                 #    83 B  toit::MessageEncoder::encode_list(toit::Instance*,_int,_int)
 f2:vTaskPlaceOnEventList                                                  #    63 B  vTaskPlaceOnEventList
 f2:_ZNK4toit15PrimitivePolicy13may_send_typeEi                            #    58 B  toit::PrimitivePolicy::may_send_type(int)_const
+
+# The proved collector for every process (Kconfig TOIT_SANDBOX_RUST_GC_PIN,
+# with TOIT_SANDBOX_RUST_GC_ALL): its entry, its out-of-line helpers and the
+# glue's collection and allocation paths, which ran from unpinned flash
+# (stall samples of the WiFi download and the allocation-heavy benchmarks,
+# gc-all-policy, 2026-12-02: 2.5-3.7 M stall cycles per run of hwbench json
+# and perfbench json / rpc-echo-50; the glue's functions shared cache sets
+# with the end of group A). In a section of their own after the hot flash
+# code (with their literals), so that groups A, B and C keep their
+# addresses.
+f2g:toit_gc_collect_inplace
+f2g:*7toit_gc*
+f2g:_ZN4toit20SandboxRustCollector7collectEv
+f2g:_ZN4toit12TwoSpaceHeap7collectEb
+f2g:_ZN4toit12TwoSpaceHeap21copying_allocate_slowEj
+f2g:_ZN4toit12TwoSpaceHeap18allocate_new_spaceEj
+f2g:_ZN4toit10ObjectHeap14allocate_stackEi
+f2g:_ZN4toit10ObjectHeap18rust_gc_fill_nodesEPjS1_
+f2g:_ZN4toit10ObjectHeap22rust_gc_apply_verdictsEPKjS2_
+f2g:_ZZN4toit10ObjectHeap22rust_gc_apply_verdicts*
+f2g:_ZN4toit10ObjectHeap18rust_gc_node_countEPi
+f2g:_ZN4toit12TwoSpaceHeap15rust_gc_reserveEj
+f2g:_ZN4toit12TwoSpaceHeap19rust_gc_table_wordsEj

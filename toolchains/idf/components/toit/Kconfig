@@ -424,7 +424,13 @@ menu "Toit"
             still apply to sandboxed heaps only, and so does the spare page
             (TOIT_SANDBOX_RUST_GC_SPARE_PAGE) unless
             TOIT_SANDBOX_RUST_GC_TRUSTED_SPARE; trusted heaps collect at
-            their growth target (TOIT_SANDBOX_RUST_GC_TRUSTED_GROWTH_PCT).
+            their growth target (TOIT_SANDBOX_RUST_GC_TRUSTED_GROWTH_PCT),
+            may grow by a share of the free memory above the growth mark
+            (TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT), and the system process
+            collects every page below the growth mark
+            (TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_PAGES); no cross-process
+            collections at the floor (TOIT_SANDBOX_RUST_GC_ALL_CROSS_MS) and
+            no VM-wide spare chunk (TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK).
             Stage 1 of the
             plan to replace the generational collector: the root
             completeness the collector's glue assumes is argued for
@@ -468,6 +474,149 @@ menu "Toit"
             collection takes a new page, and the spare pages of the system
             process and a trusted controller cost about 8 KB of free
             memory (gc-all-device).
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_PAGES
+        int "Pages a trusted heap takes between collections below the growth mark (0 = growth target)"
+        default 1
+        range 0 64
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            With the proved collector for every process: while the system
+            heap has less than the growth mark free (where sandboxed heaps
+            stop growing), a trusted heap that has taken this many pages
+            since its last collection collects before it takes another,
+            instead of after its growth target
+            (src/sandbox_gc.cc, rust_gc_trusted_mark_pages).
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_SYSTEM
+        bool "The budget below the growth mark applies to the system process only"
+        default y
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT
+        int "Room of trusted heaps (percent of the free memory above the growth mark; 0 = off)"
+        default 50
+        range 0 100
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            With the proved collector for every process: a trusted heap
+            may take this percentage of the system heap's free memory
+            above the growth mark (TOIT_SANDBOX_HEAP_FLOOR_KB plus
+            TOIT_SANDBOX_GROWTH_HEADROOM_KB), at most
+            TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_MAX_KB, in pages or external
+            memory since its last collection before it collects, whatever
+            its growth target and its limit say: generous while memory is
+            plentiful, nothing extra at the growth mark
+            (src/sandbox_gc.cc, rust_gc_trusted_room).
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_SYSTEM
+        bool "The system process gets the room too"
+        default y
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            Without this only trusted containers get the room of
+            TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT.
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_MAX_KB
+        int "Largest room of trusted heaps (KB)"
+        default 32
+        range 0 1024
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            The cap of TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT.
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_PAGES
+        int "Pages freed by trusted heaps' collections kept for reuse (0 = none)"
+        default 0
+        range 0 8
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            With the proved collector for every process: up to this many
+            pages that collections of trusted heaps free are kept in a
+            pool, outside every heap, and trusted heaps take their next
+            pages from it, instead of giving them back to the system heap
+            and taking new ones a moment later (which fragments the system
+            heap). See TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_MS,
+            TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FREE_KB and
+            TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FLOOR_RELEASE for when they
+            go back (src/sandbox_gc.cc, rust_pool_put).
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_MS
+        int "Age (ms) after which a kept page goes back to the system heap (0 = never)"
+        default 10000
+        range 0 600000
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FREE_KB
+        int "Free memory above the sandbox heap floor (KB) below which kept pages go back"
+        default 0
+        range 0 1024
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FLOOR_RELEASE
+        bool "Kept pages go back when the floor refuses a page to a sandboxed heap"
+        default n
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_HARD
+        bool "Collections that try hard keep the pool's pages too"
+        default n
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            Without this a collection of a trusted heap that tries hard
+            (the second attempt of a failed allocation, the cross-process
+            collections at the floor) gives the pool's pages and its own
+            freed pages back to the system heap.
+
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_RESERVE
+        bool "The pool is a reserve: used only when the system heap has no page"
+        default n
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            The pool's pages (TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_PAGES)
+            are taken by trusted heaps only when the system heap can't
+            supply a page, and they are not given back when memory is low,
+            at the floor or in collections that try hard: a page that a
+            trusted heap's collection freed is kept for the next time the
+            system process (or a trusted container) would otherwise fail
+            to grow. (Without this, a trusted heap takes from the pool
+            first, and when the system heap can't supply a page it takes
+            what the pool has.)
+
+    config TOIT_SANDBOX_RUST_GC_ALL_CROSS_MS
+        int "Interval (ms) of the cross-process collections at the floor with every process collected by the proved collector"
+        default 0
+        range -1 60000
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            With the proved collector for every process, the interval of
+            the collections of every process asked for when the floor
+            refuses a page to a sandboxed heap; -1: the one of
+            TOIT_SANDBOX_RUST_GC_CROSS_MS, 0: none (src/sandbox_gc.cc,
+            rust_gc_all_cross_interval_ms).
+
+    config TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK
+        bool "No VM-wide spare chunk for scavenges"
+        default y
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            With the proved collector for every process no heap is
+            scavenged, so the VM-wide spare page that the generational
+            collector's scavenges swap with new space is not allocated at
+            start-up (4 KB of free memory); a scavenge would allocate one
+            (src/third_party/dartino/object_memory.cc).
+
+    config TOIT_SANDBOX_RUST_GC_PIN
+        bool "Pin the proved collector's hot code in flash"
+        default n
+        depends on TOIT_SANDBOX_RUST_GC_ALL && TOIT_PIN_HOT_FLASH_CODE
+        help
+            With the proved collector for every process: its hot
+            functions and those of its glue (the "f2g:" lines of
+            hot_flash_functions.txt) are placed in a section of their own
+            right after the hot flash code (TOIT_PIN_HOT_FLASH_CODE), with
+            their literals, so that the hot flash groups keep their
+            addresses.
 
     config TOIT_SANDBOX_RUST_GC_TABLE_FAIL_TRUSTED
         int "Force failures of trusted heaps' collector tables (diagnostic)"

@@ -488,6 +488,12 @@ GcType ObjectHeap::gc(bool try_hard) {
     // Update the pending limit that will be installed after the current
     // primitive (that caused the GC) completes.
     update_pending_limit();
+#ifdef TOIT_SANDBOX_RUST_GC
+    // Trusted heaps of the proved collector: the room the policy gives them
+    // (src/sandbox_gc.cc, TwoSpaceHeap::rust_gc_adjust_limit).
+    pending_limit_ = two_space_heap_.rust_gc_adjust_limit(pending_limit_, reserved_heap_bytes(),
+                                                           has_max_heap_size() ? max_heap_size_ : 0);
+#endif
     // Use only the hard limit for the rest of this primitive.  We don't want to
     // trigger any heuristic GCs before the primitive is over or we might cause a
     // triple GC, which throws an exception.

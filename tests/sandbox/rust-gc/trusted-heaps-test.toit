@@ -16,6 +16,9 @@ Tests the policy for trusted heaps when the proved collector collects every
 - The growth target (rust_gc_trusted_collect_first,
   TOIT_SANDBOX_GC_TRUSTED_GROWTH_PCT): with a target of 25 % the heap peaks
   lower than without one.
+- The page pool of trusted heaps (rust_pool_put,
+  TOIT_SANDBOX_GC_TRUSTED_RETAIN_PAGES, _MS): freed pages kept outside the
+  heaps and taken again by both trusted processes, under the heap check.
 
 The program runs as the main (trusted) process of a toit.run subprocess.
   Registered only with the proved collector.
@@ -65,11 +68,21 @@ main args:
     failing := peak toit-run source {"TOIT_SANDBOX_GC_TRUSTED_GROWTH_PCT": "0", "TOIT_SANDBOX_GC_TABLE_FAIL": "trusted:3"} --child
     always := peak toit-run source {"TOIT_SANDBOX_GC_TRUSTED_GROWTH_PCT": "0", "TOIT_SANDBOX_GC_TABLE_FAIL": "trusted:1000"}
     target := peak toit-run source {"TOIT_SANDBOX_GC_TRUSTED_GROWTH_PCT": "25"}
+    // The page pool: the pages the collections of the two trusted heaps
+    // free are kept and taken again (never aged out; aged out after 1 ms;
+    // with failing tables).
+    pooled := peak toit-run source {"TOIT_SANDBOX_GC_TRUSTED_RETAIN_PAGES": "8", "TOIT_SANDBOX_GC_TRUSTED_RETAIN_MS": "0"} --child
+    aged := peak toit-run source {"TOIT_SANDBOX_GC_TRUSTED_RETAIN_PAGES": "2", "TOIT_SANDBOX_GC_TRUSTED_RETAIN_MS": "1"} --child
+    pooled-failing := peak toit-run source {"TOIT_SANDBOX_GC_TRUSTED_RETAIN_PAGES": "4", "TOIT_SANDBOX_GC_TABLE_FAIL": "trusted:3"} --child
     print "peak reserved: base $base, tables failing 3 of 4 $failing, 1000 of 1001 $always, growth target 25 % $target"
+    print "  page pool: 8 pages $pooled, 2 pages aging $aged, 4 pages with failing tables $pooled-failing"
     // Collections skipped: the heap grows beyond the base.
     expect failing > base
     expect always >= failing
     expect target < base
+    // The pool's pages are outside the heap: its peak is the growth target's.
+    expect pooled < base
+    expect aged < base
   print "trusted-heaps-test OK"
 
 peak toit-run/string source/string environment/Map --child/bool=false -> int:

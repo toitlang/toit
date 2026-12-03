@@ -33,6 +33,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <sdkconfig.h>
+#else
+#include <mutex>
 #endif
 
 #if defined(TOIT_LINUX)
@@ -1179,6 +1181,8 @@ void sandbox_rust_gc_counters(SandboxRustGcCounters* c) {
   c->apply_at_max = get(rust_gc_apply_at_max);
 }
 
+static void sandbox_rust_gc_print_why();
+
 void sandbox_rust_gc_print_tables() {
   static const char* const names[3] = { "system", "trusted", "untrusted" };
   auto get = [](std::atomic<uint32>& cell) { return static_cast<unsigned>(cell.load(std::memory_order_relaxed)); };
@@ -1191,6 +1195,7 @@ void sandbox_rust_gc_print_tables() {
          get(rust_gc_system_capacity) * static_cast<unsigned>(WORD_SIZE),
          get(rust_gc_system_need) * static_cast<unsigned>(WORD_SIZE),
          get(rust_gc_system_pages), get(rust_gc_system_roots), get(rust_gc_system_nodes), get(rust_gc_by_growth));
+  sandbox_rust_gc_print_why();
 }
 
 // The core a collection runs on (devices), to see preemptions.
@@ -1306,6 +1311,9 @@ class SandboxRustCollector {
   uword pages_before() const { return nf_; }
   uword pages_after() const { return tn_; }
   uword live_bytes() const { return live_bytes_; }
+  // The pages the collection frees go to the trusted heaps' page pool
+  // (rust_pool_put) rather than straight back to the system heap.
+  void set_retain(bool value) { retain_ = value; }
   // The collection kept an empty spare page (keep_spare_page).
   bool kept_spare() const { return kept_spare_; }
   // With the spare page: the last used page and its new top (its tail is
@@ -1339,6 +1347,7 @@ class SandboxRustCollector {
   TwoSpaceHeap* heap_;
   SemiSpace* space_;
   bool skipped_ = false;
+  bool retain_ = false;
   bool kept_spare_ = false;
   Chunk* tail_chunk_ = null;
   uword tail_top_ = 0;
@@ -1499,13 +1508,68 @@ static int rust_gc_trusted_growth_pct() {
 
 // Whether a trusted heap of [size] bytes that has taken [pages_since_gc]
 // pages since its last collection collects before it takes another.
-static bool rust_gc_trusted_collect_first(uword size, uword pages_since_gc) {
+static word rust_gc_trusted_room();
+static word rust_gc_trusted_room_for(int kind);
+
+// The budget of trusted heaps below the growth mark (gc-all-policy): while
+// the system heap has less than the sandbox heap floor plus the growth
+// headroom free, where the sandboxed heaps can't grow, a trusted heap that
+// has taken this many pages since its last collection collects before it
+// takes another (instead of max(2, the growth target)). Two sandboxed
+// workers on a classic ESP32 left the system heap 9 KB below the growth
+// mark with the growth target alone (the trusted heaps' garbage of up to
+// two pages each), at the growth mark with the generational collector.
+// Kconfig TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_PAGES, host knob
+// TOIT_SANDBOX_GC_TRUSTED_MARK_PAGES, both default 1 (0: off), for the system
+// process only by default (rust_gc_trusted_mark_system_only); measurements
+// in the gc-all-policy README.
+static int rust_gc_knob(int device, const char* name, int host_default);
+
+static int rust_gc_trusted_mark_pages() {
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_PAGES)
+  static const int device = CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_PAGES;
+#else
+  static const int device = -1;
+#endif
+  static int pages = -1;
+  if (pages < 0) pages = rust_gc_knob(device, "TOIT_SANDBOX_GC_TRUSTED_MARK_PAGES", 1);
+  return pages;
+}
+
+// With Kconfig TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_SYSTEM (host
+// TOIT_SANDBOX_GC_TRUSTED_MARK_SYSTEM=1) the budget below the growth mark
+// applies to the system process only: a trusted container that serves the
+// sandboxes (the soak's controller) collected four times as often with it.
+// Default on.
+static bool rust_gc_trusted_mark_system_only() {
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_SYSTEM)
+  static const int device = 1;
+#else
+  static const int device = 0;
+#endif
+  static int value = -1;
+  if (value < 0) value = rust_gc_knob(device, "TOIT_SANDBOX_GC_TRUSTED_MARK_SYSTEM", 1);
+  return value != 0;
+}
+
+static bool rust_gc_trusted_collect_first(int kind, uword size, uword pages_since_gc) {
+  if (pages_since_gc == 0) return false;
+  int mark_pages = rust_gc_trusted_mark_pages();
+  if (mark_pages > 0 && (kind == PrimitivePolicy::SYSTEM || !rust_gc_trusted_mark_system_only())) {
+    word floor = Process::sandbox_heap_floor();
+    if (floor > 0 && Process::system_free_bytes() < floor + Process::sandbox_growth_headroom()) {
+      return pages_since_gc >= static_cast<uword>(mark_pages);
+    }
+  }
   int pct = rust_gc_trusted_growth_pct();
-  if (pct <= 0 || pages_since_gc == 0) return false;
+  if (pct <= 0) return false;
   uword pages = size / TOIT_PAGE_SIZE;
   uword kept = pages > pages_since_gc ? pages - pages_since_gc : 0;
   uword budget = Utils::max<uword>(2, kept * static_cast<uword>(pct) / 100);
-  return pages_since_gc >= budget;
+  if (pages_since_gc < budget) return false;
+  // While memory is plentiful, the room of trusted heaps (gc-all-policy).
+  word room = rust_gc_trusted_room_for(kind);
+  return room <= 0 || pages_since_gc >= static_cast<uword>(room) / TOIT_PAGE_SIZE;
 }
 
 // Whether trusted heaps keep the spare page (keep_spare_page). Their growth
@@ -1532,6 +1596,348 @@ static bool rust_gc_trusted_spare() {
 #endif
 }
 
+// A policy knob of trusted heaps (gc-all-policy): the Kconfig value on
+// devices ([device], -1 when the option is not configured), else the host's
+// environment variable [name] (a number; [host_default] without it).
+static int rust_gc_knob(int device, const char* name, int host_default) {
+#ifdef TOIT_FREERTOS
+  USE(name);
+  USE(host_default);
+  return device < 0 ? 0 : device;
+#else
+  USE(device);
+  const char* value = getenv(name);
+  return value != null ? Utils::max<int>(atoi(value), 0) : host_default;
+#endif
+}
+
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT)
+#define RUST_GC_KCONFIG_ROOM_PCT CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT
+#else
+#define RUST_GC_KCONFIG_ROOM_PCT -1
+#endif
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_MAX_KB)
+#define RUST_GC_KCONFIG_ROOM_MAX_KB CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_MAX_KB
+#else
+#define RUST_GC_KCONFIG_ROOM_MAX_KB -1
+#endif
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_PAGES)
+#define RUST_GC_KCONFIG_RETAIN_PAGES CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_PAGES
+#else
+#define RUST_GC_KCONFIG_RETAIN_PAGES -1
+#endif
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_MS)
+#define RUST_GC_KCONFIG_RETAIN_MS CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_MS
+#else
+#define RUST_GC_KCONFIG_RETAIN_MS -1
+#endif
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FREE_KB)
+#define RUST_GC_KCONFIG_RETAIN_FREE_KB CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FREE_KB
+#else
+#define RUST_GC_KCONFIG_RETAIN_FREE_KB -1
+#endif
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FLOOR_RELEASE)
+#define RUST_GC_KCONFIG_RETAIN_FLOOR_RELEASE 1
+#else
+#define RUST_GC_KCONFIG_RETAIN_FLOOR_RELEASE 0
+#endif
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_HARD)
+#define RUST_GC_KCONFIG_RETAIN_HARD 1
+#else
+#define RUST_GC_KCONFIG_RETAIN_HARD 0
+#endif
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_RESERVE)
+#define RUST_GC_KCONFIG_RETAIN_RESERVE 1
+#else
+#define RUST_GC_KCONFIG_RETAIN_RESERVE 0
+#endif
+
+// The room of trusted heaps (gc-all-policy). With the growth target alone a
+// small trusted heap collects every two pages, and its limit after a
+// collection (ObjectHeap::update_pending_limit: twice its pages and external
+// memory) makes a heap of one or two pages collect whenever it needs a page
+// or its external memory grows by a few KB: a trusted container reading
+// from a socket collected about every 1.9 KB (gc-all-device, the WiFi
+// download), and a benchmark heap every two pages. With a room of P
+// percent, a trusted heap may take P percent of the system heap's free
+// memory above the growth mark (the sandbox heap floor plus the growth
+// headroom; the whole free memory on a device without a floor), at most
+// TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_MAX_KB, in pages or external memory
+// since its last collection, whatever its growth target and its limit say:
+// generous while memory is plentiful, nothing extra at the growth mark,
+// where the sandboxes stop growing. Kconfig
+// TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT, host knob
+// TOIT_SANDBOX_GC_TRUSTED_ROOM_PCT (0: off); the cap
+// TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_MAX_KB, host
+// TOIT_SANDBOX_GC_TRUSTED_ROOM_MAX_KB; defaults 50 and 32 KB. Measured on a
+// classic ESP32 (gc-all-policy): the WiFi download from 0.73 to 0.96 of the
+// generational collector's rate (0.996 with 100 %), the allocation-heavy
+// benchmarks from 1.2-1.6 to 0.9-1.13 of its time; with two sandboxed
+// workers the system heap is at or below the growth mark and nothing changes.
+static word rust_gc_trusted_room() {
+  static int pct = -1;
+  static word max = 0;
+  if (pct < 0) {
+    max = static_cast<word>(rust_gc_knob(RUST_GC_KCONFIG_ROOM_MAX_KB, "TOIT_SANDBOX_GC_TRUSTED_ROOM_MAX_KB", 32)) * KB;
+    pct = rust_gc_knob(RUST_GC_KCONFIG_ROOM_PCT, "TOIT_SANDBOX_GC_TRUSTED_ROOM_PCT", 50);
+  }
+  if (pct == 0 || max == 0) return 0;
+  word mark = Process::sandbox_heap_floor();
+  if (mark > 0) mark += Process::sandbox_growth_headroom();
+  word free = Process::system_free_bytes();
+  if (free <= mark) return 0;
+  word room = (free - mark) / 100 * pct;
+  return room < max ? room : max;
+}
+
+// The room of a heap of class [kind]: the system process gets it only with
+// Kconfig TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_SYSTEM (host
+// TOIT_SANDBOX_GC_TRUSTED_ROOM_SYSTEM=1), the default. The throughput the
+// room is for is the trusted containers'; without it for the system process
+// two soaks with two sandboxed workers had the same calls per minute and no
+// relief eviction (gc-all-policy README, "next step"; not yet confirmed).
+static word rust_gc_trusted_room_for(int kind) {
+  if (kind == PrimitivePolicy::SYSTEM) {
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_SYSTEM)
+    static const int device = 1;
+#else
+    static const int device = 0;
+#endif
+    static int system = -1;
+    if (system < 0) system = rust_gc_knob(device, "TOIT_SANDBOX_GC_TRUSTED_ROOM_SYSTEM", 1);
+    if (system == 0) return 0;
+  }
+  return rust_gc_trusted_room();
+}
+
+// The page pool of trusted heaps (gc-all-policy). Without it a trusted heap
+// gives the pages a collection frees back to the system heap and takes new
+// ones a moment later; on a classic ESP32 the system heap's largest free
+// block then stayed at 8-12 KB with two sandboxed workers (20-24 KB with
+// the generational collector, whose trusted heaps keep their pages):
+// small allocations fill the holes, the next 4 KB aligned page comes from
+// a larger block. With the pool, up to N pages freed by the collections of
+// trusted heaps are kept, outside every heap (no space owns them; they are
+// not in any heap's page list), and trusted heaps take their next pages
+// from it. A pool page goes back to the system heap when it was not taken
+// again within TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_MS, when the system heap
+// has less than the sandbox heap floor plus
+// TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FREE_KB free, with
+// TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FLOOR_RELEASE when the floor refuses
+// a page to a sandboxed heap, and in collections that try hard (the
+// cross-process collections that are to give memory back). Kconfig
+// TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_PAGES, host knob
+// TOIT_SANDBOX_GC_TRUSTED_RETAIN_PAGES (0: off; the others likewise with
+// TOIT_SANDBOX_GC_TRUSTED_RETAIN_MS, _FREE_KB, _FLOOR_RELEASE, _HARD, _RESERVE).
+// Default off: on the device (two sandboxed workers) the pool did not bring
+// the largest free block back, and the pages it held were missing where
+// the system heap was short (sandbox starts refused, the install-time
+// verifier, relief evictions; gc-all-policy README).
+static const int RUST_POOL_MAX = 8;
+static Chunk* rust_pool_pages[RUST_POOL_MAX];
+static int64 rust_pool_since[RUST_POOL_MAX];
+static int rust_pool_count = 0;  // Under the lock.
+// The same, read without the lock (a hint).
+static std::atomic<int> rust_pool_size{0};
+#ifdef TOIT_FREERTOS
+static portMUX_TYPE rust_pool_mux = portMUX_INITIALIZER_UNLOCKED;
+#define RUST_POOL_LOCK() portENTER_CRITICAL(&rust_pool_mux)
+#define RUST_POOL_UNLOCK() portEXIT_CRITICAL(&rust_pool_mux)
+#else
+static std::mutex rust_pool_mutex;
+#define RUST_POOL_LOCK() rust_pool_mutex.lock()
+#define RUST_POOL_UNLOCK() rust_pool_mutex.unlock()
+#endif
+// Diagnostics: pages kept, taken again, refused (pool full or memory low),
+// given back (aged, memory low, floor refusal, try-hard collection), the
+// most pages held at once.
+static std::atomic<uint32> rust_pool_kept{0};
+static std::atomic<uint32> rust_pool_taken{0};
+static std::atomic<uint32> rust_pool_refused{0};
+static std::atomic<uint32> rust_pool_aged{0};
+static std::atomic<uint32> rust_pool_low{0};
+static std::atomic<uint32> rust_pool_floor{0};
+static std::atomic<uint32> rust_pool_hard{0};
+static std::atomic<uint32> rust_pool_max{0};
+static std::atomic<uint32> rust_room_raised{0};
+static std::atomic<uint32> rust_pool_rescued{0};
+
+struct RustPoolKnobs {
+  int pages;
+  int64 max_us;
+  word keep_free;
+  bool floor_release;
+  bool keep_hard;
+  bool reserve;
+};
+
+static const RustPoolKnobs& rust_pool_knobs() {
+  static RustPoolKnobs knobs = { -1, 0, 0, false, false, false };
+  if (knobs.pages < 0) {
+    int ms = rust_gc_knob(RUST_GC_KCONFIG_RETAIN_MS, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_MS", 10000);
+    knobs.max_us = static_cast<int64>(ms) * 1000;
+    knobs.keep_free = static_cast<word>(rust_gc_knob(RUST_GC_KCONFIG_RETAIN_FREE_KB, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_FREE_KB", 0)) * KB;
+    knobs.floor_release = rust_gc_knob(RUST_GC_KCONFIG_RETAIN_FLOOR_RELEASE, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_FLOOR_RELEASE", 0) != 0;
+    knobs.keep_hard = rust_gc_knob(RUST_GC_KCONFIG_RETAIN_HARD, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_HARD", 0) != 0;
+    knobs.reserve = rust_gc_knob(RUST_GC_KCONFIG_RETAIN_RESERVE, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_RESERVE", 0) != 0;
+    knobs.pages = Utils::min<int>(rust_gc_knob(RUST_GC_KCONFIG_RETAIN_PAGES, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_PAGES", 0), RUST_POOL_MAX);
+  }
+  return knobs;
+}
+
+// Whether the pool may hold pages with [free] bytes free in the system heap.
+static bool rust_pool_memory_ok(word free) {
+  if (rust_pool_knobs().reserve) return true;  // The reserve is for when memory is short.
+  word floor = Process::sandbox_heap_floor();
+  if (floor <= 0) return true;
+  return free >= floor + rust_pool_knobs().keep_free;
+}
+
+// Gives back the pool's pages that are older than the age limit, or all of
+// them when [all]; [counter] counts the pages of the second kind.
+static void rust_pool_trim(bool all, std::atomic<uint32>* counter) {
+  const RustPoolKnobs& knobs = rust_pool_knobs();
+  if (knobs.pages == 0) return;
+  Chunk* release[RUST_POOL_MAX];
+  int released = 0;
+  int aged = 0;
+  int64 now = OS::get_monotonic_time();
+  RUST_POOL_LOCK();
+  int kept = 0;
+  for (int i = 0; i < rust_pool_count; i++) {
+    bool old = knobs.max_us > 0 && now - rust_pool_since[i] > knobs.max_us;
+    if (all || old) {
+      release[released++] = rust_pool_pages[i];
+      if (!all) aged++;
+    } else {
+      rust_pool_pages[kept] = rust_pool_pages[i];
+      rust_pool_since[kept] = rust_pool_since[i];
+      kept++;
+    }
+  }
+  rust_pool_count = kept;
+  rust_pool_size.store(kept, std::memory_order_relaxed);
+  RUST_POOL_UNLOCK();
+  for (int i = 0; i < released; i++) ObjectMemory::free_chunk(release[i]);
+  if (aged > 0) rust_pool_aged.fetch_add(aged, std::memory_order_relaxed);
+  if (released - aged > 0 && counter != null) counter->fetch_add(released - aged, std::memory_order_relaxed);
+}
+
+// A page that a collection of a trusted heap took out of the heap's page
+// list: kept in the pool, or given back to the system heap.
+static void rust_pool_put(Chunk* chunk) {
+  const RustPoolKnobs& knobs = rust_pool_knobs();
+  bool kept = false;
+  if (knobs.pages > 0 && rust_pool_memory_ok(Process::system_free_bytes())) {
+    chunk->set_owner(null);
+    int64 now = OS::get_monotonic_time();
+    uint32 count = 0;
+    RUST_POOL_LOCK();
+    if (rust_pool_count < knobs.pages) {
+      rust_pool_pages[rust_pool_count] = chunk;
+      rust_pool_since[rust_pool_count] = now;
+      rust_pool_count++;
+      rust_pool_size.store(rust_pool_count, std::memory_order_relaxed);
+      count = static_cast<uint32>(rust_pool_count);
+      kept = true;
+    }
+    RUST_POOL_UNLOCK();
+    if (kept) {
+      rust_pool_kept.fetch_add(1, std::memory_order_relaxed);
+      atomic_max(&rust_pool_max, count);
+    }
+  }
+  if (!kept) {
+    if (knobs.pages > 0) rust_pool_refused.fetch_add(1, std::memory_order_relaxed);
+    ObjectMemory::free_chunk(chunk);
+  }
+}
+
+// A page for a trusted heap's space [owner] from the pool (null if empty).
+static Chunk* rust_pool_take(Space* owner) {
+  if (rust_pool_knobs().pages == 0) return null;
+  Chunk* chunk = null;
+  RUST_POOL_LOCK();
+  if (rust_pool_count > 0) chunk = rust_pool_pages[--rust_pool_count];
+  rust_pool_size.store(rust_pool_count, std::memory_order_relaxed);
+  RUST_POOL_UNLOCK();
+  if (chunk == null) return null;
+  chunk->set_owner(owner);
+  rust_pool_taken.fetch_add(1, std::memory_order_relaxed);
+  return chunk;
+}
+
+// The pool's housekeeping at a collection of a trusted heap: aged pages,
+// and all of them when memory is low.
+static void rust_pool_tick() {
+  if (rust_pool_knobs().pages == 0 || rust_pool_size.load(std::memory_order_relaxed) == 0) return;
+  bool low = !rust_pool_memory_ok(Process::system_free_bytes());
+  rust_pool_trim(low, &rust_pool_low);
+}
+
+// Why a collection was asked for (diagnostics by class, [rust-gc-why]):
+// copying_allocate_slow's reasons (the heap's limit for a page, the sandbox
+// heap floor, the growth target of trusted heaps, the growth budget near the
+// growth mark, no page or no tables to be had), then at the collection
+// itself: a collection that tries hard (the second attempt of the
+// GC-and-retry protocol, cross-process collections), the system refused an
+// external allocation, the heap's limit is used up (an external allocation
+// over it; ObjectHeap::max_external_allocation), anything else (explicit
+// collections, idle collections).
+// Recorded on hosts and in devices with the heartbeat (Kconfig
+// TOIT_HEARTBEAT_S), which prints them.
+#if !defined(TOIT_FREERTOS) || (defined(CONFIG_TOIT_HEARTBEAT_S) && CONFIG_TOIT_HEARTBEAT_S > 0)
+#define RUST_GC_WHY 1
+#else
+#define RUST_GC_WHY 0
+#endif
+enum RustGcWhy {
+  WHY_NONE, WHY_LIMIT, WHY_FLOOR, WHY_GROWTH, WHY_SOFT, WHY_NOPAGE,
+  WHY_HARD, WHY_OOM, WHY_EXT, WHY_OTHER, WHY_COUNT
+};
+// Per class: the reasons, the bytes allocated since the last collection
+// (16-byte units), the external memory at the collection (16-byte units),
+// the pages before the collection (1, 2, 3, 4, 5-8, 9 or more), the phases
+// (build, call, apply; microseconds).
+enum {
+  WHYF_N = WHY_COUNT, WHYF_ALLOC16, WHYF_EXT16, WHYF_P1, WHYF_P2, WHYF_P3, WHYF_P4, WHYF_P5, WHYF_P9,
+  WHYF_BUILD_US, WHYF_CALL_US, WHYF_APPLY_US, WHYF_FIELDS
+};
+static std::atomic<uint32> rust_gc_why[3][WHYF_FIELDS];
+
+static void rust_gc_why_add(int kind, int field, uint32 value) {
+  rust_gc_why[kind][field].fetch_add(value, std::memory_order_relaxed);
+}
+
+static void sandbox_rust_gc_print_why() {
+  static const char* const names[3] = { "system", "trusted", "untrusted" };
+  for (int i = 0; i < 3; i++) {
+    auto get = [&](int field) { return static_cast<unsigned>(rust_gc_why[i][field].load(std::memory_order_relaxed)); };
+    printf("[rust-gc-why] %s n=%u limit=%u floor=%u growth=%u soft=%u nopage=%u hard=%u oom=%u ext=%u other=%u"
+           " alloc_kb=%u ext_kb=%u pages=%u,%u,%u,%u,%u,%u phases_ms=%u,%u,%u\n",
+           names[i], get(WHYF_N), get(WHY_LIMIT), get(WHY_FLOOR), get(WHY_GROWTH), get(WHY_SOFT), get(WHY_NOPAGE),
+           get(WHY_HARD), get(WHY_OOM), get(WHY_EXT), get(WHY_OTHER), get(WHYF_ALLOC16) / 64, get(WHYF_EXT16) / 64,
+           get(WHYF_P1), get(WHYF_P2), get(WHYF_P3), get(WHYF_P4), get(WHYF_P5), get(WHYF_P9),
+           get(WHYF_BUILD_US) / 1000, get(WHYF_CALL_US) / 1000, get(WHYF_APPLY_US) / 1000);
+  }
+  auto get = [](std::atomic<uint32>& cell) { return static_cast<unsigned>(cell.load(std::memory_order_relaxed)); };
+  printf("[rust-gc-pool] pages=%d max=%u kept=%u taken=%u refused=%u aged=%u low=%u floor=%u hard=%u room_raised=%u room=%d rescued=%u\n",
+         rust_pool_size.load(std::memory_order_relaxed), get(rust_pool_max), get(rust_pool_kept), get(rust_pool_taken), get(rust_pool_refused),
+         get(rust_pool_aged), get(rust_pool_low), get(rust_pool_floor), get(rust_pool_hard), get(rust_room_raised),
+         static_cast<int>(rust_gc_trusted_room()), get(rust_pool_rescued));
+}
+
+word TwoSpaceHeap::rust_gc_adjust_limit(word pending, uword reserved, word max) {
+  if (!rust_inplace_ || process() == null || process()->policy()->is_untrusted()) return pending;
+  word room = rust_gc_trusted_room_for(rust_gc_kind(process()));
+  if (room <= 0 || reserved > static_cast<uword>(INTPTR_MAX / 2)) return pending;
+  word wanted = static_cast<word>(reserved) + room;
+  if (max > 0 && wanted > max) wanted = max;
+  if (wanted <= pending) return pending;
+  rust_room_raised.fetch_add(1, std::memory_order_relaxed);
+  return wanted;
+}
+
 // Collections of every process at the floor (gc-rust-floor). A heap of the
 // generational collector that can't grow at the sandbox heap floor fails its
 // allocation twice in a row (new space after the scavenge, then old space,
@@ -1552,7 +1958,37 @@ static bool rust_gc_trusted_spare() {
 // processes that are idle or waiting to run are collected, trying hard: no
 // running process is preempted (the floor-stall round saw collections of
 // busy processes at the floor fragment the system heap).
+// With the proved collector for every process (gc-all-policy), the
+// cross-process collections at the floor have less to gain: the trusted
+// heaps collect at their growth target and hold at most a few pages of
+// garbage, and each such collection is a whole-heap one of every process.
+// Two sandboxed workers on a classic ESP32 asked for one every 110 ms (the
+// interval's limit), and the trusted controller's heap was collected 16.7 K
+// times in 30 minutes for them (of 28 K). Kconfig
+// TOIT_SANDBOX_RUST_GC_ALL_CROSS_MS (-1: TOIT_SANDBOX_RUST_GC_CROSS_MS; 0
+// off), host knob TOIT_SANDBOX_GC_ALL_CROSS_MS with rust-inplace-all; both
+// default 0 (off): with it off two workers made 5,681-5,857 calls/min instead
+// of 5,125-5,334 (gc-all-policy).
+static int rust_gc_all_cross_interval_ms() {
+#ifdef TOIT_FREERTOS
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_ALL) && defined(CONFIG_TOIT_SANDBOX_RUST_GC_ALL_CROSS_MS)
+  return CONFIG_TOIT_SANDBOX_RUST_GC_ALL_CROSS_MS;
+#else
+  return -1;
+#endif
+#else
+  static int interval = -2;
+  if (interval == -2) {
+    const char* value = getenv("TOIT_SANDBOX_GC_ALL_CROSS_MS");
+    interval = sandbox_gc_mode() == SANDBOX_GC_RUST_INPLACE_ALL ? (value != null ? Utils::max<int>(atoi(value), -1) : 0) : -1;
+  }
+  return interval;
+#endif
+}
+
 static int rust_gc_cross_interval_ms() {
+  int all = rust_gc_all_cross_interval_ms();
+  if (all >= 0) return all;
 #ifdef TOIT_FREERTOS
 #ifdef CONFIG_TOIT_SANDBOX_RUST_GC_CROSS_MS
   return CONFIG_TOIT_SANDBOX_RUST_GC_CROSS_MS;
@@ -1777,7 +2213,13 @@ void SandboxRustCollector::collect() {
     if (i < tn_ || (spare && i == tn_)) {
       space_->chunk_list_.append(chunks[i]);
     } else {
-      ObjectMemory::free_chunk(chunks[i]);
+      // A trusted heap's freed page may go to the page pool instead of the
+      // system heap (rust_pool_put): either way it leaves the heap.
+      if (retain_) {
+        rust_pool_put(chunks[i]);
+      } else {
+        ObjectMemory::free_chunk(chunks[i]);
+      }
     }
   }
   if (spare) {
@@ -1970,8 +2412,13 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
       word heap_room = process_heap_->max_external_allocation();
       if (heap_room < TOIT_PAGE_SIZE) {
         rust_gc_by_limit.fetch_add(1, std::memory_order_relaxed);
+        rust_gc_why_ = WHY_LIMIT;
       } else {
         rust_gc_by_floor.fetch_add(1, std::memory_order_relaxed);
+        rust_gc_why_ = WHY_FLOOR;
+        // The trusted heaps' page pool gives its pages back when a
+        // sandboxed heap is refused at the floor (if so configured).
+        if (rust_pool_size.load(std::memory_order_relaxed) > 0 && rust_pool_knobs().floor_release && !rust_pool_knobs().reserve) rust_pool_trim(true, &rust_pool_floor);
         if (rust_gc_cross_due()) {
           rust_cross_requested_ = true;
           rust_gc_cross_requests.fetch_add(1, std::memory_order_relaxed);
@@ -1992,13 +2439,15 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
     // heap of the generational collector does, or to its growth target
     // (rust_gc_trusted_collect_first, below).
     rust_gc_by_soft.fetch_add(1, std::memory_order_relaxed);
+    rust_gc_why_ = WHY_SOFT;
     return 0;
   }
   if (rust_inplace_ && !process_heap_->retrying_primitive() && !process()->policy()->is_untrusted() &&
-      rust_gc_trusted_collect_first(this->size(), copying_pages_since_gc_)) {
+      rust_gc_trusted_collect_first(rust_gc_kind(process()), this->size(), copying_pages_since_gc_)) {
     // A trusted heap at its growth target (rust_gc_trusted_collect_first):
     // collect before growing further; the retry grows if it must.
     rust_gc_by_growth.fetch_add(1, std::memory_order_relaxed);
+    rust_gc_why_ = WHY_GROWTH;
     return 0;
   }
   if (rust_inplace_) {
@@ -2014,6 +2463,7 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
     if (!rust_gc_reserve(rust_gc_table_words(pages))) {
       if (!rust_gc_tables_optional(process())) {
         report_malloc_failed();
+        rust_gc_why_ = WHY_NOPAGE;
         return 0;
       }
       rust_gc_tab_soft[rust_gc_kind(process())].fetch_add(1, std::memory_order_relaxed);
@@ -2024,11 +2474,31 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
     semi_space_.flush();
     copying_closed_used_ += semi_space_.top_ - copying_current_chunk()->start();
   }
-  Chunk* chunk = ObjectMemory::allocate_chunk(&semi_space_, TOIT_PAGE_SIZE);
+  Chunk* chunk = null;
+#ifdef TOIT_SANDBOX_RUST_GC
+  // A trusted heap's next page comes from the page pool if it has one
+  // (rust_pool_take); in reserve mode (rust_pool_knobs().reserve) only when
+  // the system heap can't supply one.
+  bool pool_heap = rust_inplace_ && !process()->policy()->is_untrusted();
+  if (pool_heap && !rust_pool_knobs().reserve && rust_pool_size.load(std::memory_order_relaxed) > 0) {
+    chunk = rust_pool_take(&semi_space_);
+  }
+  if (chunk == null)
+#endif
+  chunk = ObjectMemory::allocate_chunk(&semi_space_, TOIT_PAGE_SIZE);
+#ifdef TOIT_SANDBOX_RUST_GC
+  if (chunk == null && pool_heap && rust_pool_size.load(std::memory_order_relaxed) > 0) {
+    chunk = rust_pool_take(&semi_space_);
+    if (chunk != null) rust_pool_rescued.fetch_add(1, std::memory_order_relaxed);
+  }
+#endif
   if (chunk == null) {
     report_malloc_failed();
 #ifdef TOIT_SANDBOX_GC_TAIL
     gen_full_wanted_ = true;
+#endif
+#ifdef TOIT_SANDBOX_RUST_GC
+    rust_gc_why_ = WHY_NOPAGE;
 #endif
     return 0;
   }
@@ -2289,9 +2759,53 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
       dump_copying_heap("before");
 #endif
       SandboxRustCollector collector(this);
+      int kind = rust_gc_kind(process());
+      // Why this collection (diagnostics, [rust-gc-why]) and what the heap
+      // allocated since the last one.
+      int why = rust_gc_why_;
+      rust_gc_why_ = WHY_NONE;
+      if (try_hard) {
+        why = WHY_HARD;
+      } else if (why == WHY_NONE) {
+        if (process_heap_->system_refused_memory()) {
+          why = WHY_OOM;
+        } else if (process_heap_->max_external_allocation() < TOIT_PAGE_SIZE) {
+          why = WHY_EXT;
+        } else {
+          why = WHY_OTHER;
+        }
+      }
+      uword used_before = used();
+      uword external = process_heap_->external_memory();
+      if (kind != PrimitivePolicy::UNTRUSTED) {
+        // The trusted heaps' page pool (rust_pool_put): a collection that
+        // tries hard gives memory back, the others may keep their freed
+        // pages.
+        if (try_hard && !rust_pool_knobs().keep_hard && !rust_pool_knobs().reserve) {
+          if (rust_pool_size.load(std::memory_order_relaxed) > 0) rust_pool_trim(true, &rust_pool_hard);
+        } else {
+          rust_pool_tick();
+          collector.set_retain(rust_pool_knobs().pages > 0);
+        }
+      }
       int core = rust_gc_core();
       int64 rust_start = OS::get_monotonic_time();
       collector.collect();
+      if (RUST_GC_WHY && !collector.skipped() && collector.pages_before() > 0) {
+        uword pages_before = collector.pages_before();
+        rust_gc_why_add(kind, WHYF_N, 1);
+        rust_gc_why_add(kind, why, 1);
+        if (used_before > rust_gc_used_after_) {
+          rust_gc_why_add(kind, WHYF_ALLOC16, static_cast<uint32>((used_before - rust_gc_used_after_) >> 4));
+        }
+        rust_gc_why_add(kind, WHYF_EXT16, static_cast<uint32>(external >> 4));
+        int bucket = pages_before >= 9 ? WHYF_P9 : pages_before >= 5 ? WHYF_P5 : WHYF_P1 + static_cast<int>(pages_before) - 1;
+        rust_gc_why_add(kind, bucket, 1);
+        rust_gc_why_add(kind, WHYF_BUILD_US, collector.build_us());
+        rust_gc_why_add(kind, WHYF_CALL_US, collector.call_us());
+        rust_gc_why_add(kind, WHYF_APPLY_US, collector.apply_us());
+        rust_gc_used_after_ = used();
+      }
       if (!collector.skipped() && collector.pages_before() > 0) {
         uint32 us = static_cast<uint32>(OS::get_monotonic_time() - rust_start);
         uint32 pages = static_cast<uint32>(collector.pages_before());
