@@ -680,7 +680,7 @@ fn clone(&self) -> (r: Self)
     ensures r == *self,
 
 ==============================================================================
-Verified exec entry points: crate spec (14)
+Verified exec entry points: crate spec (15)
 ==============================================================================
 
 --- step_verified  (spec/src/exec_step.rs)
@@ -732,18 +732,23 @@ pub fn step_verified(p: &ExecProgram, s: &mut ExecState) -> (r: Option<ExecOutco
         },
 
 --- x_loaded_ok  (spec/src/v2/heap_check.rs)
-pub fn x_loaded_ok(p: &VProgram, global_count: u64, heap: &Vec<ExecObj>, globals: &Vec<Value>) -> (r: bool)
-    requires wf_program2(vview(p)),
+pub fn x_loaded_ok(p: &VProgram, literals: &[Value], global_count: u64, heap: &Vec<ExecObj>, globals: &Vec<Value>) -> (r: bool)
+    requires wf_program2(vview(p)), literals@ == vview(p).literals,
     ensures forall|c: Cert| c.global_count == global_count as int ==> r == #[trigger] loaded_ok(vview(p), c, hview(heap), globals@),
 
 --- x_loaded_ok_stream  (spec/src/v2/heap_check.rs)
-pub fn x_loaded_ok_stream<S: ObjStream>(p: &VProgram, s: &mut S, global_count: u64, globals: &[Value]) -> (r: (bool, Ghost<Seq<HeapObj>>, bool))
-    requires wf_program2(vview(p)),
+pub fn x_loaded_ok_stream<S: ObjStream>(p: &VProgram, literals: &[Value], s: &mut S, global_count: u64, globals: &[Value]) -> (r: (bool, Ghost<Seq<HeapObj>>, bool))
+    requires wf_program2(vview(p)), literals@ == vview(p).literals,
     ensures r.0 ==> forall|c: Cert| c.global_count == global_count as int ==> #[trigger] loaded_ok(vview(p), c, r.1@, globals@),
 
 --- x_bytecodes_in  (spec/src/v2/image.rs)
 pub fn x_bytecodes_in(start: usize, s: &[u8]) -> (r: bool)
     ensures r == bytecodes_in(start, s@),
+
+--- x_values  (spec/src/v2/image.rs)
+pub fn x_values(s: &[u8], c: &Conv, o: usize, n: usize) -> (r: Result<Vec<Value>, Bad>)
+    requires o + WS * n <= s@.len(),
+    ensures r matches Ok(vs) ==> vs@.len() == n && vals_at(c.queue@, s@, o as int, vs@),
 
 --- verify_image  (spec/src/v2/image.rs)
 pub fn verify_image<P: Progress>(start: usize, s: &[u8], trusted: bool, cert: &[u8], prim_arity: &[Vec<u8>], progress: P) -> (v: Verdict)

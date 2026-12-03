@@ -999,15 +999,18 @@ pub proof fn lemma_obj_header(start: usize, s: Seq<u8>, cb: Seq<u16>, q: Seq<usi
 // The conversion state: the objects found so far (tagged addresses, in id
 // order, breadth first from the roots, globals and literals), a bitmap of
 // their first words (an address is never queued twice), and a hash table
-// from address to id (used only to find ids; every hit is checked against
-// the queue, so its correctness is not needed).
+// from address to id for the first `MAX_PLACED` ids (used only to find ids;
+// every hit is checked against the queue, so its correctness is not needed;
+// a miss falls back to a scan of the ids the table does not hold).
 
 pub struct Conv {
     pub queue: Vec<usize>,
     /// The coverage bitmap: one bit per word of the image, set for every
     /// word of a marked region (a table, an object, an external content).
     pub seen: Vec<u8>,
-    pub slots: Vec<u32>,
+    /// The hash table: `id + 1` per used slot (open addressing), for the
+    /// ids below `used`.
+    pub slots: Vec<u16>,
     pub used: usize,
     /// The marked regions (word ranges), in order: the tables, then each
     /// object's own words and its external content.
@@ -1027,6 +1030,14 @@ pub open spec fn disjoint(r1: (int, int), r2: (int, int)) -> bool {
 
 /// The most objects a program heap may have (the heap check's bound).
 pub const MAX_OBJECTS: usize = 0x1fff_ffff;
+
+/// The hash table's largest size: 1,536 two-byte slots, 3 KB, so that it
+/// fits one 4 KB heap page with the allocator's overhead (as one table of
+/// 4-byte slots doubling with the objects, it was 4 KB from 385 objects
+/// on: two adjacent pages on a device).
+pub const MAX_SLOTS: usize = 1536;
+/// The most ids the hash table holds (3/4 of `MAX_SLOTS`).
+pub const MAX_PLACED: usize = 1152;
 
 pub open spec fn bit(m: Seq<u8>, k: int) -> bool {
     (m[k / 8] >> ((k % 8) as u8)) & 1u8 == 1u8
@@ -1445,9 +1456,31 @@ impl Conv {
         None
     }
 
+    /// The id of the object at `a` if it is queued: from the hash table,
+    /// else by a scan of the ids the table does not hold (beyond
+    /// `MAX_PLACED` objects, which keeps the table in one heap page).
+    fn find(&self, a: usize) -> (r: Option<usize>)
+        ensures r matches Some(id) ==> id < self.queue@.len() && self.queue@[id as int] == a,
+    {
+        if let Some(id) = self.get(a) {
+            return Some(id);
+        }
+        // The table holds the ids below `used`.
+        let mut i = self.used;
+        while i < self.queue.len()
+            decreases self.queue@.len() - i,
+        {
+            if vix(&self.queue, i) == a {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
     /// Records `id + 1` at the first free slot from the address' start.
-    fn place(slots: &mut Vec<u32>, a: usize, id: usize)
-        requires id < u32::MAX,
+    fn place(slots: &mut Vec<u16>, a: usize, id: usize)
+        requires id < MAX_PLACED,
         ensures final(slots)@.len() == old(slots)@.len(),
     {
         let len = slots.len();
@@ -1457,11 +1490,11 @@ impl Conv {
         let mut i = (a / WS) % len;
         let mut probes = 0;
         while probes < len
-            invariant i < len, len == slots@.len(), id < u32::MAX, slots@.len() == old(slots)@.len(),
+            invariant i < len, len == slots@.len(), id < MAX_PLACED, slots@.len() == old(slots)@.len(),
             decreases len - probes,
         {
             if vix(slots, i) == 0 {
-                vput(slots, i, (id + 1) as u32);
+                vput(slots, i, (id + 1) as u16);
                 return;
             }
             i = if i + 1 == len { 0 } else { i + 1 };
@@ -1469,35 +1502,36 @@ impl Conv {
         }
     }
 
-    /// Adds the id of the last queued object to the hash table (at most
-    /// 3/4 full; doubled and refilled from the queue when it would be
-    /// fuller).
+    /// Adds the id of the last queued object to the hash table, if the
+    /// table holds every id before it and has room: at most 3/4 full;
+    /// 64 slots at first, doubled (and refilled from the queue) when it
+    /// would be fuller, up to `MAX_SLOTS`. The ids from `MAX_PLACED` on
+    /// stay in the queue only (`find` scans them).
     fn insert_last(&mut self) -> (r: Result<(), Oom>)
         requires old(self).queue@.len() <= MAX_OBJECTS, old(self).queue@.len() >= 1,
         ensures final(self).queue@ == old(self).queue@, final(self).seen@ == old(self).seen@, final(self).regs@ == old(self).regs@,
     {
         let n = self.queue.len();
+        if self.used != n - 1 || n > MAX_PLACED {
+            return Ok(());
+        }
         let len = self.slots.len();
-        let used = if self.used < 0x1000_0000 { self.used } else { 0x1000_0000 };
-        if len < 0x4000_0000 && (used + 1) * 4 > len * 3 || len == 0 {
-            let size: usize = if len == 0 { 64 } else if len < 0x4000_0000 { len * 2 } else { len };
-            let mut slots = try_filled(0u32, size)?;
+        if len == 0 || (len < MAX_SLOTS && n * 4 > len * 3) {
+            let size: usize = if len == 0 { 64 } else if len <= MAX_SLOTS / 2 { len * 2 } else { MAX_SLOTS };
+            let mut slots = try_filled(0u16, size)?;
             let mut j = 0;
             while j < n
-                invariant n == self.queue@.len(), n <= MAX_OBJECTS, slots@.len() == size,
+                invariant n == self.queue@.len(), n <= MAX_PLACED, slots@.len() == size,
                 decreases n - j,
             {
                 Conv::place(&mut slots, vix(&self.queue, j), j);
                 j += 1;
             }
             self.slots = slots;
-            self.used = n;
         } else {
             Conv::place(&mut self.slots, vix(&self.queue, n - 1), n - 1);
-            if self.used < usize::MAX {
-                self.used += 1;
-            }
         }
+        self.used = n;
         Ok(())
     }
 }
@@ -1572,7 +1606,7 @@ fn x_val(start: usize, s: &[u8], cb: &[u16], Ghost(l): Ghost<Layout>, c: &mut Co
             requires k == (o as int) / (WS as int), o < s@.len(), c.seen@.len() * 8 > (s@.len() as int) / (WS as int), WS >= 4;
     }
     if x_bit(&c.seen, k) {
-        return match c.get(w) {
+        return match c.find(w) {
             Some(id) => Ok(Value::Obj(id)),
             None => Err(Bad { reason: R_REFERENCE, detail: w }),
         };
@@ -1693,23 +1727,29 @@ fn x_str_content(start: usize, s: &[u8], o: usize) -> (r: Option<(usize, usize)>
     }
 }
 
-/// The words of `n` values from offset `o`, appended to `vs`.
-fn x_vals(start: usize, s: &[u8], cb: &[u16], Ghost(l): Ghost<Layout>, c: &mut Conv, o: usize, n: usize) -> (r: Result<Vec<Value>, Bad>)
+/// The values of the `n` words from offset `o` (queuing the objects they
+/// reach): their number and, as ghost, the values (`r.1`), and with `keep`
+/// the values themselves (`r.0`; without it nothing is allocated: the
+/// literals and the initial globals, of which the verifier reads only the
+/// number).
+fn x_vals(start: usize, s: &[u8], cb: &[u16], Ghost(l): Ghost<Layout>, c: &mut Conv, o: usize, n: usize, keep: bool)
+    -> (r: Result<(Vec<Value>, GhostVals), Bad>)
     requires
         conv_ok(start, s@.len() as int, old(c)), start + s@.len() <= usize::MAX, fps_ok(start, s@, cb@, l, old(c)),
         o + WS * n <= s@.len(),
     ensures
         r is Ok ==> conv_ok(start, s@.len() as int, final(c)) && extends(old(c).queue@, final(c).queue@) && fps_ok(start, s@, cb@, l, final(c)),
-        r matches Ok(vs) ==> vs@.len() == n && vals_at(final(c).queue@, s@, o as int, vs@),
+        r matches Ok((vs, g)) ==> g@.len() == n && vals_at(final(c).queue@, s@, o as int, g@) && (keep ==> vs@ == g@),
 {
-    let mut vs: Vec<Value> = match try_with_capacity(n) { Ok(v) => v, Err(_) => return Err(Bad::oom()) };
+    let mut vs: Vec<Value> = match try_with_capacity(if keep { n } else { 0 }) { Ok(v) => v, Err(_) => return Err(Bad::oom()) };
+    let ghost mut gs: Seq<Value> = Seq::empty();
     let mut k = 0;
     proof { assert(c.queue@.subrange(0, c.queue@.len() as int) =~= c.queue@); }
     while k < n
         invariant
             k <= n, o + WS * n <= s@.len(), start + s@.len() <= usize::MAX,
             conv_ok(start, s@.len() as int, c), extends(old(c).queue@, c.queue@), fps_ok(start, s@, cb@, l, c),
-            vs@.len() == k, vals_at(c.queue@, s@, o as int, vs@),
+            gs.len() == k, vals_at(c.queue@, s@, o as int, gs), keep ==> vs@ == gs,
         decreases n - k,
     {
         proof {
@@ -1718,15 +1758,73 @@ fn x_vals(start: usize, s: &[u8], cb: &[u16], Ghost(l): Ghost<Layout>, c: &mut C
         let w = x_lew(s, o + WS * k);
         let ghost q = c.queue@;
         let v = x_val(start, s, cb, Ghost(l), c, w)?;
-        if try_push(&mut vs, v).is_err() {
+        if keep && try_push(&mut vs, v).is_err() {
             return Err(Bad::oom());
         }
         proof {
             lemma_extends_trans(old(c).queue@, q, c.queue@);
+            let gs0 = gs;
+            gs = gs.push(v);
+            assert forall|i: int| 0 <= i < gs.len() implies #[trigger] val_of(c.queue@, lew(s@, o + WS * i), gs[i]) by {
+                if i < k {
+                    assert(gs[i] == gs0[i]);
+                    assert(val_of(q, lew(s@, o + WS * i), gs0[i]));
+                    lemma_val_mono(q, c.queue@, lew(s@, o + WS * i), gs[i]);
+                }
+            }
+        }
+        k += 1;
+    }
+    let g = GhostVals { n, vals: Ghost(gs) };
+    proof { assert(g@ =~= gs); }
+    Ok((vs, g))
+}
+
+/// Every value of `vs` (decoded under the addresses `q`) is a value of a
+/// heap with as many objects as `q` has addresses.
+pub proof fn lemma_vals_good(q: Seq<usize>, s: Seq<u8>, o: int, vs: Seq<Value>, h: Seq<HeapObj>)
+    requires vals_at(q, s, o, vs), h.len() == q.len(),
+    ensures forall|i: int| 0 <= i < vs.len() ==> good(h, #[trigger] vs[i]),
+{
+    assert forall|i: int| 0 <= i < vs.len() implies good(h, #[trigger] vs[i]) by {
+        assert(val_of(q, lew(s, o + WS * i), vs[i]));
+    }
+}
+
+/// The values of the `n` words from offset `o` of an image already read
+/// (`x_read`, `x_next`): each reference is looked up, nothing is queued.
+/// For the host tools that print a program (vmverify's canonical form);
+/// the verifier keeps the literals and globals as ghost (`x_vals` without `keep`).
+pub fn x_values(s: &[u8], c: &Conv, o: usize, n: usize) -> (r: Result<Vec<Value>, Bad>)
+    requires o + WS * n <= s@.len(),
+    ensures r matches Ok(vs) ==> vs@.len() == n && vals_at(c.queue@, s@, o as int, vs@),
+{
+    let _s_len = s.len();
+    let mut vs: Vec<Value> = match try_with_capacity(n) { Ok(v) => v, Err(_) => return Err(Bad::oom()) };
+    let mut k = 0;
+    while k < n
+        invariant k <= n, o + WS * n <= s@.len(), vs@.len() == k, vals_at(c.queue@, s@, o as int, vs@), _s_len == s@.len(),
+        decreases n - k,
+    {
+        proof {
+            assert(o + WS * k + WS <= s@.len()) by (nonlinear_arith) requires k < n, o + WS * n <= s@.len();
+        }
+        let w = x_lew(s, o + WS * k);
+        let v = if w & 1 == 0 {
+            Value::Smi(x_smi_of(w))
+        } else {
+            match c.find(w) {
+                Some(id) => Value::Obj(id),
+                None => return Err(Bad { reason: R_REFERENCE, detail: w }),
+            }
+        };
+        if try_push(&mut vs, v).is_err() {
+            return Err(Bad::oom());
+        }
+        proof {
             assert forall|i: int| 0 <= i < vs@.len() implies #[trigger] val_of(c.queue@, lew(s@, o + WS * i), vs@[i]) by {
                 if i < k {
-                    assert(val_of(q, lew(s@, o + WS * i), vs@[i]));
-                    lemma_val_mono(q, c.queue@, lew(s@, o + WS * i), vs@[i]);
+                    assert(vs@[i] == vs@.drop_last()[i]);
                 }
             }
         }
@@ -1774,7 +1872,7 @@ fn x_obj(start: usize, s: &[u8], cb: &[u16], Ghost(l): Ghost<Layout>, c: &mut Co
             assert(off + WS * n <= len) by (nonlinear_arith) requires (len - off) / (WS as int) >= n, off <= len, WS >= 4;
             assert(off + WS + WS * (n - 1) == off + WS * n) by (nonlinear_arith) requires n >= 1;
         }
-        let f = x_vals(start, s, cb, Ghost(l), c, off + WS, n - 1)?;
+        let (f, _) = x_vals(start, s, cb, Ghost(l), c, off + WS, n - 1, true)?;
         ExecBody::Instance(f)
     } else if tag == ARRAY_T {
         if len - off < 2 * WS {
@@ -1789,7 +1887,7 @@ fn x_obj(start: usize, s: &[u8], cb: &[u16], Ghost(l): Ghost<Layout>, c: &mut Co
                 requires (len - off) / (WS as int) - 2 >= n, off <= len, WS >= 4;
             assert(off + 2 * WS + WS * n == off + WS * (2 + n)) by (nonlinear_arith);
         }
-        let e = x_vals(start, s, cb, Ghost(l), c, off + 2 * WS, n)?;
+        let (e, _) = x_vals(start, s, cb, Ghost(l), c, off + 2 * WS, n, true)?;
         ExecBody::Array(e)
     } else if tag == BYTE_ARRAY_T {
         proof { assert((start + off + HEAP_TAG_I) as usize == a); }
@@ -1846,8 +1944,10 @@ pub struct Tables<'a> {
     pub entry: &'a [i32],
     pub builtin: Vec<u16>,
     pub roots: Vec<Value>,
-    pub literals: Vec<Value>,
-    pub globals: Vec<Value>,
+    /// The literals and the initial globals: their number, the values ghost
+    /// (`GhostVals`; the verifier reads only the number).
+    pub literals: GhostVals,
+    pub globals: GhostVals,
 }
 
 /// The builtin class ids `b` are the smis of the image's table.
@@ -1937,7 +2037,7 @@ impl<'a> Tables<'a> {
             entry_points: self.entry,
             builtin: self.builtin.as_slice(),
             roots: self.roots.as_slice(),
-            literals: self.literals.as_slice(),
+            literals: self.literals,
             unchecked,
         };
         proof {
@@ -2063,14 +2163,14 @@ pub fn x_read<'a>(start: usize, s: &'a [u8]) -> (r: Result<(Tables<'a>, Conv), B
     }
     // The order of the dump (and of the former conversion): roots,
     // globals, literals.
-    let roots = x_vals(start, s, class_bits, Ghost(l), &mut c, P_ROOTS - IMAGE_HEADER, ROOTS_N)?;
+    let (roots, _) = x_vals(start, s, class_bits, Ghost(l), &mut c, P_ROOTS - IMAGE_HEADER, ROOTS_N, true)?;
     let ghost q1 = c.queue@;
     proof {
         assert(l.globals.off + WS * l.globals.n <= s@.len());
     }
-    let globals = x_vals(start, s, class_bits, Ghost(l), &mut c, l.globals.off, l.globals.n)?;
+    let (_, globals) = x_vals(start, s, class_bits, Ghost(l), &mut c, l.globals.off, l.globals.n, false)?;
     let ghost q2 = c.queue@;
-    let literals = x_vals(start, s, class_bits, Ghost(l), &mut c, l.literals.off, l.literals.n)?;
+    let (_, literals) = x_vals(start, s, class_bits, Ghost(l), &mut c, l.literals.off, l.literals.n, false)?;
     proof {
         lemma_vals_mono(q1, q2, s@, fo(P_ROOTS), roots@);
         lemma_vals_mono(q2, c.queue@, s@, fo(P_ROOTS), roots@);
@@ -2502,12 +2602,17 @@ pub fn verify_image<P: Progress>(start: usize, s: &[u8], trusted: bool, cert: &[
             crate::v2::heap_check::lemma_loaded_obj_mono(pv, Seq::new(bound as nat, |j: int| h[i]), h, h[i]);
         }
     }
-    if !(crate::v2::heap_check::x_all_good(Ghost(h), count, t.roots.as_slice())
-        && crate::v2::heap_check::x_all_good(Ghost(h), count, t.literals.as_slice())
-        && crate::v2::heap_check::x_all_good(Ghost(h), count, t.globals.as_slice())) {
+    if !crate::v2::heap_check::x_all_good(Ghost(h), count, t.roots.as_slice()) {
         let mut v = verdict(V_HEAP);
         v.objects = objects;
         return v;
+    }
+    proof {
+        // The literals and globals were decoded under the queue, whose
+        // every address is an object of `h`: values of the heap (nothing
+        // to check at run time; their values are ghost).
+        lemma_vals_good(c.queue@, s@, t.l.literals.off as int, t.literals@, h);
+        lemma_vals_good(c.queue@, s@, t.l.globals.off as int, t.globals@, h);
     }
     proof { lemma_read_all(start, s@, &t, &c, h); }
     if !x_roots_ok(start, s, &t, &c, Ghost(h), Ghost(trusted)) {

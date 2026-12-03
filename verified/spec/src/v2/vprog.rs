@@ -17,7 +17,9 @@
 //!
 //! `VProgram` holds slices of the tables instead of owned vectors, so the
 //! VM can hand the verifier its own memory (the bytecodes in flash, the
-//! method records, the dispatch table, ...) without copying it.
+//! method records, the dispatch table, ...) without copying it. Of the
+//! literals it holds only their number (`GhostVals`, the values ghost): the
+//! checker reads nothing else of them.
 //! `vview(p)` is the same `Program2` that `pview2` gives for an
 //! `ExecProgram` with the same contents (`vprogram_of` builds one from an
 //! `ExecProgram` and proves it).
@@ -401,6 +403,48 @@ pub open spec fn minfo(m: VMethod, max_height: u16) -> MethodInfo {
     }
 }
 
+/// Values of which the verifier reads only the number: the program's
+/// literals (the checker only bounds LOAD_LITERAL's index; `loaded_ok`
+/// needs every literal to be a value of the heap, which the image reader
+/// proves of every word it decodes) and the image's initial globals. The
+/// values themselves are ghost: the image reader decodes each word once,
+/// to queue the objects it reaches, and keeps only the count (`n`). As
+/// one vector of values they were the verifier's largest allocation on
+/// devices (32 bytes per value: g-big's 160 literals, 5,120 B, two adjacent
+/// heap pages). The core never reads these: at run time it loads a
+/// literal's word from the image in place (verified/core/src/loader.rs).
+#[derive(Clone, Copy)]
+pub struct GhostVals {
+    pub n: usize,
+    pub vals: Ghost<Seq<Value>>,
+}
+
+impl View for GhostVals {
+    type V = Seq<Value>;
+
+    open spec fn view(&self) -> Seq<Value> {
+        Seq::new(self.n as nat, |i: int| self.vals@[i])
+    }
+}
+
+impl GhostVals {
+    #[inline(always)]
+    pub fn len(&self) -> (r: usize)
+        ensures r == self@.len(),
+    {
+        self.n
+    }
+
+    /// The values `vs` (their number; the values as ghost).
+    pub fn of(vs: &[Value]) -> (r: GhostVals)
+        ensures r@ == vs@,
+    {
+        let r = GhostVals { n: vs.len(), vals: Ghost(vs@) };
+        proof { assert(r@ =~= vs@); }
+        r
+    }
+}
+
 pub struct VProgram<'a> {
     pub word_bits: u8,
     /// The program's global max height (every method's `max_height`).
@@ -415,7 +459,8 @@ pub struct VProgram<'a> {
     pub entry_points: &'a [i32],
     pub builtin: &'a [u16],
     pub roots: &'a [Value],
-    pub literals: &'a [Value],
+    /// The literals' number (their values are ghost: `GhostVals`).
+    pub literals: GhostVals,
     /// The unchecked mode (`Program2::unchecked`): the unchecked twins of
     /// the field accesses are allowed (trusted programs only, format note
     /// 20).
@@ -549,7 +594,7 @@ pub fn vprogram_of<'a>(e: &'a ExecProgram, methods: MTable<'a>, h: u16) -> (r: V
         entry_points: e.entry_points.as_slice(),
         builtin: e.builtin.as_slice(),
         roots: e.roots.as_slice(),
-        literals: e.literals.as_slice(),
+        literals: GhostVals::of(e.literals.as_slice()),
         unchecked: false,
     };
     proof { assert(vview(&r).methods =~= pview2(e).methods); }

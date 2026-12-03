@@ -61,7 +61,7 @@ fn main() {
             let pa = prim_arity.clone();
             let base = counting::start_peak();
             let t0 = Instant::now();
-            let heap_ok = heap_check::check_heap(p, &loaded.heap).is_ok();
+            let heap_ok = heap_check::check_heap(p, &e.literals, &loaded.heap).is_ok();
             if std::env::var("MEM_DEBUG").is_ok() { eprintln!("heap check peak {}", counting::peak_since(base)); }
             let global = infer::infer_global(p, loaded.globals.len() as u64, pa, trusted);
             let global_bytes = counting::current().saturating_sub(base);
@@ -74,7 +74,7 @@ fn main() {
                 Err(_) => false,
             };
             let encode_ns = te.elapsed().as_nanos() as u64;
-            let loaded_ok = heap_check::x_loaded_ok(p, global.g.global_count, &loaded.heap, &loaded.globals);
+            let loaded_ok = heap_check::x_loaded_ok(p, &e.literals, global.g.global_count, &loaded.heap, &loaded.globals);
             let t2 = Instant::now();
             let peak2 = counting::peak_since(base2);
             let peak = peak1.max(base2 - base + peak2);

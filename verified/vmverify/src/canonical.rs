@@ -81,9 +81,10 @@ impl<'a> Numbering<'a> {
     }
 }
 
-/// The canonical form. `prim_arity` is the primitive table the verifier
-/// uses for this program.
-pub fn canonical(p: &VProgram, heap: &[ExecObj], globals: &[Value], prim_arity: &[Vec<u8>]) -> String {
+/// The canonical form. `literals` are the values of `p`'s literals (a
+/// `VProgram` keeps only their number); `prim_arity` is the primitive
+/// table the verifier uses for this program.
+pub fn canonical(p: &VProgram, literals: &[Value], heap: &[ExecObj], globals: &[Value], prim_arity: &[Vec<u8>]) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "format {} word_bits {}", 2, p.word_bits);
     let _ = write!(out, "bytecodes {} ", p.bytecodes.len());
@@ -108,7 +109,7 @@ pub fn canonical(p: &VProgram, heap: &[ExecObj], globals: &[Value], prim_arity: 
     let mut n = Numbering { heap, ids: HashMap::new(), order: Vec::new() };
     n.values(&mut out, "roots", p.roots);
     n.values(&mut out, "globals", globals);
-    n.values(&mut out, "literals", p.literals);
+    n.values(&mut out, "literals", literals);
     // Breadth first: printing an object numbers the objects it references.
     let mut objects = String::new();
     let mut next = 0;

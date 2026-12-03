@@ -48,10 +48,9 @@ fn main() {
     let mut p = toit_spec::v2::vprog::vprogram_of(e, methods, h);
     // The method-table literal (the last literal) is no literal of the
     // abstract program the VM side reads (format note 24).
-    if let Some((_, rest)) = p.literals.split_last() {
-        p.literals = rest;
-    }
-    let text = toit_vmverify::canonical::canonical(&p, &loaded.heap, &loaded.globals, &arity);
+    let literals = e.literals.split_last().map_or(&e.literals[..], |(_, rest)| rest);
+    p.literals = toit_spec::v2::vprog::GhostVals::of(literals);
+    let text = toit_vmverify::canonical::canonical(&p, literals, &loaded.heap, &loaded.globals, &arity);
     if std::fs::write(&args[1], text).is_err() {
         eprintln!("cannot write {}", args[1]);
         std::process::exit(2);
