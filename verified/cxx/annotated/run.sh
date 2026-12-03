@@ -2934,7 +2934,9 @@ array_allocation() {
       mc_run "$name:$mode" "$log" "$ESBMC" ../harness/process_array_allocation.cc "-I$inc" \
         "${CXXV_FLAGS[@]}" -DTOIT_VERIFIED_CORE "-I$CXXV_SRC/third_party/dartino" \
         --std c++11 "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check
-    rm -rf "$inc"
+    # (A listing keeps the includes: device-mc-check.sh and poly-view-check.sh
+    # parse the harness with them; the next listing removes them.)
+    [ $LIST = 1 ] || rm -rf "$inc"
     mc_report "$name:$mode" "" "$log" || return 1
   done
 }

@@ -594,7 +594,8 @@ selftest() {
     selftest_failures=$((selftest_failures + 1))
   fi
 }
-grep -vP '^heap-quota-grow/ILP32-4k\t' "$LISTING" > "$WORK/self-test-no-4k.tsv"
+# (Both page-size runs of the family: its ILP32-esp32 run covers the page size too.)
+grep -vP '^heap-quota-grow/ILP32-(4k|esp32)\t' "$LISTING" > "$WORK/self-test-no-4k.tsv"
 selftest no-4k-variant "$WORK/self-test-no-4k.tsv" "$TABLE" "heap-quota-grow/ILP32: its code depends on the page size"
 grep -vP '^mailbox-delivery/ILP32-esp32\t' "$LISTING" > "$WORK/self-test-no-esp32.tsv"
 if [ -s "$WORK/device.cmd" ]; then

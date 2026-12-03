@@ -92,6 +92,37 @@ heap-quota-floor-external branches toit::Process::sandbox_growth_headroom@ec618 
 heap-quota-floor-external branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, sandbox_heap_room returns -1 first
 mailbox-delivery branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the message floor test admits every message, one of the hosts' symbolic settings
 mailbox-delivery branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, the message floor test does not count
+# The families that run in the ESP32 configuration since branch
+# proofs/audit-leftovers: the EC618's floor functions (their EC618 text
+# differs from the ESP32's, so the ILP32-esp32 run does not cover them).
+event-monitor-lifetime branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
+event-monitor-lifetime branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
+heap-quota-external branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
+heap-quota-external branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
+heap-quota-external branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
+heap-quota-grow branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
+heap-quota-grow branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
+heap-quota-grow branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
+heap-quota-run branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
+heap-quota-run branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
+heap-quota-run branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
+mailbox-quota-notice branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
+mailbox-quota-notice branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
+mailbox-quota-run branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
+mailbox-quota-run branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
+mailbox-quota-step branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
+mailbox-quota-step branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
+process-blob-allocation branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
+process-blob-allocation branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
+process-blob-allocation branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
+sandbox-start branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
+sandbox-start branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
+sandbox-start branches toit::Process::sandbox_start_bytes@ec618 reviewed no start reserve on the EC618 (0), and not read: the floor is 0, the start check allows at once (S1 with floor 0, proved on the hosts)
+sandbox-start branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
+scheduler-delivery branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
+scheduler-delivery branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
+scheduler-notify branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
+scheduler-notify branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
 # ARM has no ALLOW_UNALIGNED_ACCESS (src/top.h, !__arm__): the EC618 marks
 # through the aligned uint32 path, the job gc-mark-all-aligned's.
 gc-mark-all branches toit::GcMetadata::mark_all@ec618 covered-by gc-mark-all-aligned/ILP32 the aligned marking path (CXXV_ALIGNED_MARK) that ARM compiles
