@@ -429,6 +429,16 @@ qm_start sandbox-start-damper-first process.cc \
   const int64 mark = static_cast<int64>(floor) + sandbox_growth_headroom();
   const word start = sandbox_start_bytes();
   word free = system_free_bytes();"
+# The lock scope closed before the damper is read (the weak spot the
+# quota area reported: the harness only counted acquisitions; it now
+# asserts the damper's read under the process mutex).
+qm_start sandbox-start-damper-unlocked process.cc \
+  "read the restart damper under the process mutex" \
+  "  { Locker locker(OS::process_mutex());
+    delay_us = sandbox_restart_damper.delay_us(program_id, OS::get_monotonic_time());
+  }" \
+  "  { Locker locker(OS::process_mutex()); }
+  delay_us = sandbox_restart_damper.delay_us(program_id, OS::get_monotonic_time());"
 # The refusal's report reads the free heap again (the device's count may
 # differ from the one the verdict used). The ESP32 configuration only (the
 # hosts' read has no observable effect).
