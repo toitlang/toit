@@ -1,0 +1,428 @@
+# Copyright (C) 2026 Toit contributors.
+
+# The mutants of the scheduler area's model-checker families (sourced by
+# run.sh at the end of its first phase): the scheduler's routing, wakeup,
+# collector-ownership, worker-dispatch, teardown and spawn jobs, the event
+# monitors, the timer queue and its thread, the FreeRTOS wait, the monitor
+# root's scavenge, the process group's lifetime and the EC618 event workers.
+# Each mutant is a deliberately broken copy of the code under proof that its
+# family's job must reject with exactly the named property, with the
+# family's own options (`run.sh --list` shows both command lines).
+
+# sched_mc_prepare FUNC SRC DIR ARGS...: the inputs that run.sh's wrapper
+# FUNC (scheduler_delivery, timer_arm, ...) extracts from src/, extracted
+# from SRC (a mutant's copy of src/) into DIR instead of $ACXX_WORK: the
+# wrapper runs in a subshell with its model-checker call disabled, so the
+# extraction is run.sh's own (MUTANT_PREPARE of cpp_violation).
+sched_mc_prepare() {
+  local func="$1" src="$2" dir="$3"
+  shift 3
+  rm -rf "$dir" && mkdir -p "$dir" || return 1
+  ( REPO_ROOT="${src%/src}"; ACXX_WORK="$dir"; filter=""
+    cpp_equivalence() { :; }
+    "$func" "$@" )
+}
+# sched_mc_mutant PREPARE INC NAME ABI BITS HARNESS FILE PROPERTY FROM TO
+# [OPTIONS...]: cpp_violation of a family whose inputs run.sh prepares from
+# src/. PREPARE is the wrapper and its arguments (words), INC the directory
+# it writes (relative to its work directory); the job gets -I of that
+# directory first, as the family's job does.
+sched_mc_mutant() {
+  local prepare="$1" inc="$2" name="$3" abi="$4" bits="$5"
+  local dir="$ACXX_WORK/mc-mutant-inc/$name-$(abi_tag "$abi" "$bits")"
+  local func="${prepare%% *}" args=""
+  [[ "$prepare" == *" "* ]] && args="${prepare#* }"
+  shift 5
+  local harness="$1" file="$2" property="$3" from="$4" to="$5"
+  shift 5
+  MUTANT_PREPARE="sched_mc_prepare $func {SRC} $dir $args" cpp_violation "$name" "$abi" "$bits" "$harness" "$file" \
+    "$property" "$from" "$to" "-I$dir/$inc" "$@"
+}
+# sched_mc_variants FAMILY-DEVICE NAME ...: the configurations a mutant runs
+# in: LP64, ILP32 and the family's device variant (DEVICE: esp32, abi or
+# none). The rest of the arguments are sched_mc_mutant's after NAME ABI BITS,
+# with PREPARE's ABI and BITS written as {ABI} and {BITS}, INC's as {BITS}.
+sched_mc_variants() {
+  local device="$1" prepare="$2" inc="$3" name="$4"
+  shift 4
+  local abi bits extra
+  for abi in LP64 ILP32 "ILP32-$device"; do
+    [ "$abi" = ILP32-none ] && continue
+    bits=32
+    [ "$abi" = LP64 ] && bits=64
+    extra=()
+    [ "$abi" = ILP32-esp32 ] && extra=("${ESP32_CONFIG[@]}")
+    [ "$abi" = ILP32-abi ] && extra=("${DEVICE_ABI_FLAGS[@]}")
+    # The device variants prepare their inputs as the family's ILP32 job.
+    local p="${prepare//\{ABI\}/ILP32}"
+    [ "$abi" = LP64 ] && p="${prepare//\{ABI\}/LP64}"
+    spawn sched_mc_mutant "${p//\{BITS\}/$bits}" "${inc//\{BITS\}/$bits}" "$name" "$abi" "$bits" "$@" "${extra[@]}"
+  done
+}
+# sched_mc_plain DEVICE NAME HARNESS FILE PROPERTY FROM TO [OPTIONS...]: the
+# same for a family that compiles src/ directly (no prepared inputs).
+sched_mc_plain() {
+  local device="$1" name="$2"
+  shift 2
+  local abi bits extra
+  for abi in LP64 ILP32 "ILP32-$device"; do
+    [ "$abi" = ILP32-none ] && continue
+    bits=32
+    [ "$abi" = LP64 ] && bits=64
+    extra=()
+    [ "$abi" = ILP32-esp32 ] && extra=("${ESP32_CONFIG[@]}")
+    [ "$abi" = ILP32-abi ] && extra=("${DEVICE_ABI_FLAGS[@]}")
+    spawn cpp_violation "$name" "$abi" "$bits" "$@" "${extra[@]}"
+  done
+}
+
+# ---------------------------------------------------------------- scheduler-delivery
+# (send_message_from, send_system_message; harness/scheduler_delivery.cc)
+
+# A refused delivery wakes its receiver even when it was not ended: the
+# kill-signal guard of the quota branch dropped (the wakeup of a receiver
+# that took no message).
+sched_mc_variants esp32 "scheduler_delivery {ABI} {BITS}" "scheduler-delivery-{BITS}" scheduler-delivery-wake-refused \
+  scheduler_delivery scheduler.cc "wake the intended receiver after publishing its message" \
+  "    if (receiver->signals() & Process::KILL) process_ready(locker, receiver);" \
+  "    process_ready(locker, receiver);" --unwind 4
+# A process's system-route message is deleted even when the boot process
+# queued it (the refusal condition of the delete dropped: a use after free
+# of a queued message).
+sched_mc_variants esp32 "scheduler_delivery {ABI} {BITS}" "scheduler-delivery-{BITS}" scheduler-delivery-delete-queued \
+  scheduler_delivery scheduler.cc "hand the undelivered message to its destructor once under the scheduler lock" \
+  "    if (result != MESSAGE_OK) delete message;" "    delete message;" --unwind 4
+# A termination notice decides the exit state while the boot process is in
+# its destructor (the boot_process_exiting_ guard dropped).
+sched_mc_variants esp32 "scheduler_delivery {ABI} {BITS}" "scheduler-delivery-{BITS}" scheduler-delivery-boot-exiting \
+  scheduler_delivery scheduler.cc \
+  "handle termination only on the system route without a boot process, live or exiting, and only after successful decoding" \
+  $'      if (boot_process_exiting_) break;\n' "" --unwind 4
+# A sandboxed sender may probe for pids: without a boot process a missing
+# receiver equals the (null) boot process, so the sandbox gets
+# NO_SUCH_RECEIVER instead of PERMISSION_DENIED (the null check dropped).
+sched_mc_variants esp32 "scheduler_delivery {ABI} {BITS}" "scheduler-delivery-{BITS}" scheduler-delivery-probe-null \
+  scheduler_delivery scheduler.cc "return the routing outcome after releasing both locks" \
+  "    bool allowed = (receiver != null && receiver == boot_process_)" \
+  "    bool allowed = (receiver == boot_process_)" --unwind 4
+
+# ---------------------------------------------------------------- scheduler-notify
+# (send_notify_message, process_ready; harness/scheduler_notify.cc. Its
+# ILP32 jobs are slow (18 GB): the second mutant runs in every
+# configuration, the others at LP64.)
+
+# A newly ready process is queued and announced at the priority it had
+# before its pending priority change is applied (the priority read before
+# update_priority). (Dropping the TERMINATING guard instead is killed too,
+# but by two properties on two paths, so its reported property depends on
+# the solver: not used.)
+fast_cap scheduler-notify-stale-priority/LP64 11
+spawn sched_mc_mutant "scheduler_notify LP64 64" scheduler-notify-64 scheduler-notify-stale-priority LP64 64 \
+  scheduler_notify scheduler.cc "notify workers after publishing the receiver at its applied priority" \
+  "  uint8 priority = process->update_priority();" \
+  $'  uint8 priority = process->priority();\n  process->update_priority();' --unwind 3
+# The worker condition is signaled for every new ready process, not only for
+# the first one (the transition test of the ready count weakened).
+fast_cap scheduler-notify-signal-nonempty/LP64 11
+slow scheduler-notify-signal-nonempty/ILP32 24 1800
+slow scheduler-notify-signal-nonempty/ILP32-esp32 24 1800
+sched_mc_variants esp32 "scheduler_notify {ABI} {BITS}" "scheduler-notify-{BITS}" scheduler-notify-signal-nonempty \
+  scheduler_notify scheduler.cc "signal the first ready entry after mailbox publication" \
+  "  if (++ready_count_ == 1) {" "  if (++ready_count_ >= 1) {" --unwind 3
+# A process suspended by a collector becomes SCHEDULED on a wakeup instead
+# of SUSPENDED_SCHEDULED (it would run while the collector scans it).
+fast_cap scheduler-notify-suspended-runs/LP64 11
+spawn sched_mc_mutant "scheduler_notify LP64 64" scheduler-notify-64 scheduler-notify-suspended-runs LP64 64 \
+  scheduler_notify scheduler.cc "make only an idle receiver newly runnable" \
+  $'      process->set_state(Process::SUSPENDED_SCHEDULED);\n    }\n    return;' \
+  $'      process->set_state(Process::SCHEDULED);\n    }\n    return;' --unwind 3
+
+# ---------------------------------------------------------------- scheduler-gc-scan
+# (Scheduler::gc and its target selection, scan and resumption;
+# harness/scheduler_gc_scan.cc)
+
+# An ordinary collector claims a peer collector's barrier waiter (the
+# ownership test of claim_gc_target dropped).
+sched_mc_variants esp32 "scheduler_gc_scan {ABI} {BITS}" "scheduler-gc-scan-{BITS}" scheduler-gc-scan-claim-peer-waiter \
+  scheduler_gc_scan scheduler.cc "only the barrier owner scans a waiter" \
+  "if (target->state() == Process::SUSPENDED_AWAITING_GC) return doing_cross_process_gc;" \
+  "if (target->state() == Process::SUSPENDED_AWAITING_GC) return true;" --unwind 2
+# Suspending a scheduled target removes it from its ready queue but keeps
+# it in the ready count.
+sched_mc_variants esp32 "scheduler_gc_scan {ABI} {BITS}" "scheduler-gc-scan-{BITS}" scheduler-gc-scan-suspend-count \
+  scheduler_gc_scan scheduler.cc "an ordinary target is suspended and absent from the ready queue during its scan" \
+  $'    ready_queue(process->priority()).remove(process);\n    ready_count_--;\n  }\n  ASSERT(process->is_suspended());' \
+  $'    ready_queue(process->priority()).remove(process);\n  }\n  ASSERT(process->is_suspended());' --unwind 2
+# The targets are scanned while the scheduler lock is still held (the
+# selection's locked block extended over the scan).
+sched_mc_variants esp32 "scheduler_gc_scan {ABI} {BITS}" "scheduler-gc-scan-{BITS}" scheduler-gc-scan-under-lock \
+  scheduler_gc_scan scheduler.cc "scan the claimed heap once outside the lock before releasing the barrier" \
+  $'      select_gc_targets(locker, &targets, doing_cross_process_gc);\n    }\n\n#ifdef TOIT_SANDBOX_RUST_GC\n    gcs = scan_gc_targets(targets, try_hard || targets_hard);\n#else\n    gcs = scan_gc_targets(targets, try_hard);\n#endif\n' \
+  $'      select_gc_targets(locker, &targets, doing_cross_process_gc);\n\n#ifdef TOIT_SANDBOX_RUST_GC\n      gcs = scan_gc_targets(targets, try_hard || targets_hard);\n#else\n      gcs = scan_gc_targets(targets, try_hard);\n#endif\n    }\n' --unwind 2
+
+# ---------------------------------------------------------------- scheduler-worker-handoff
+# (Scheduler::run, run_process and the collector they meet;
+# harness/scheduler_worker_handoff.cc)
+
+# The heap statistics are published while the process is still bound to
+# its worker (the publication moved before the binding is cleared: a
+# collector could take the process while it is read).
+fast_cap scheduler-worker-handoff-publish-bound/LP64 6
+sched_mc_variants esp32 "scheduler_worker_handoff {ABI} {BITS}" "scheduler-worker-handoff-{BITS}" scheduler-worker-handoff-publish-bound \
+  scheduler_worker_handoff scheduler.cc \
+  "publish the heap statistics once, when asked, from the stopped process, before a collector may take it" \
+  $'  process->set_scheduler_thread(null);\n  // For process_stats, if it asked while the process ran: the process\'s\n  // heap as it stopped (it still counts as running, and this thread holds\n  // the lock).\n  if (process->heap_stats_requested()) process->publish_heap_stats();\n' \
+  $'  // For process_stats, if it asked while the process ran: the process\'s\n  // heap as it stopped (it still counts as running, and this thread holds\n  // the lock).\n  if (process->heap_stats_requested()) process->publish_heap_stats();\n  process->set_scheduler_thread(null);\n' \
+  --unwind 2 --unwindsetname N@toit@S@Scheduler@request_gc_preemption:0:3,N@toit@S@Scheduler@run_process:0:3
+# A preempted process is requeued without waiting for a collection in
+# progress (the barrier wait replaced by the state change it ends with).
+fast_cap scheduler-worker-handoff-requeue-in-gc/LP64 6
+sched_mc_variants esp32 "scheduler_worker_handoff {ABI} {BITS}" "scheduler-worker-handoff-{BITS}" scheduler-worker-handoff-requeue-in-gc \
+  scheduler_worker_handoff scheduler.cc \
+  "hand an idle unbound process to the ready queue only after the GC barrier clears" \
+  $'      wait_for_any_gc_to_complete(locker, process, Process::IDLE);\n      process_ready(locker, process);\n      break;' \
+  $'      process->set_state(Process::IDLE);\n      process_ready(locker, process);\n      break;' \
+  --unwind 2 --unwindsetname N@toit@S@Scheduler@request_gc_preemption:0:3,N@toit@S@Scheduler@run_process:0:3
+# Dequeuing a ready process does not decrement the ready count (the worker
+# then signals a peer for a process that is no longer queued).
+fast_cap scheduler-worker-handoff-dequeue-count/LP64 6
+sched_mc_variants esp32 "scheduler_worker_handoff {ABI} {BITS}" "scheduler-worker-handoff-{BITS}" scheduler-worker-handoff-dequeue-count \
+  scheduler_worker_handoff scheduler.cc "notify a peer only after detaching the selected process" \
+  $'    ready_count_--;\n    return process;' $'    return process;' \
+  --unwind 2 --unwindsetname N@toit@S@Scheduler@request_gc_preemption:0:3,N@toit@S@Scheduler@run_process:0:3
+
+# ---------------------------------------------------------------- scheduler-teardown
+# (terminate_process; harness/scheduler_teardown.cc)
+
+# An exiting boot process stays the boot routing target during its
+# unlocked destructor (only its exiting flag set).
+sched_mc_variants esp32 "scheduler_teardown {ABI} {BITS}" "scheduler-teardown-{BITS}" scheduler-teardown-boot-target \
+  scheduler_teardown scheduler.cc "destroy outside the lock after detaching both the group member and boot routing target" \
+  $'    boot_process_ = null;\n    boot_process_exiting_ = true;' $'    boot_process_exiting_ = true;' --unwind 4
+# The last member's group is deleted while still linked into the
+# scheduler's group list.
+sched_mc_variants esp32 "scheduler_teardown {ABI} {BITS}" "scheduler-teardown-{BITS}" scheduler-teardown-group-linked \
+  scheduler_teardown scheduler.cc "unlink and dispose the group only after all users finish" \
+  $'    group->unlink();\n' "" --unwind 4
+# Teardown does not wait for a collection in progress (the barrier at its
+# start dropped: the collector may scan the process being destroyed).
+sched_mc_variants esp32 "scheduler_teardown {ABI} {BITS}" "scheduler-teardown-{BITS}" scheduler-teardown-no-barrier \
+  scheduler_teardown scheduler.cc "prepare the termination notice after pinning the group" \
+  $'  wait_for_any_gc_to_complete(locker, process, Process::RUNNING);\n\n  int id = process->id();' \
+  $'  int id = process->id();' --unwind 4
+
+# ---------------------------------------------------------------- event-monitor-lifetime
+# (EventSource::update_resource_monitor, delete_resource_monitor, the
+# notifier root, task_receive_message; harness/event_monitor_lifetime.cc)
+
+# Re-registering a monitor keeps the old monitored object (the update of
+# the existing notifier dropped).
+sched_mc_variants esp32 "event_monitor_lifetime {ABI} {BITS}" "event-monitor-lifetime-{BITS}" event-monitor-lifetime-keep-object \
+  event_monitor_lifetime resource.cc "replace the monitored root without replacing the reusable message" \
+  $'    notifier->update_object(monitor);\n' "" --unwind 3 --memory-leak-check
+# The registration notifies for a resource without a pending event and
+# not for one with (the state test inverted).
+sched_mc_variants esp32 "event_monitor_lifetime {ABI} {BITS}" "event-monitor-lifetime-{BITS}" event-monitor-lifetime-pending-inverted \
+  event_monitor_lifetime resource.cc "retain the registered object and deliver an already pending event" \
+  "  if (r->state() != 0) {" "  if (r->state() == 0) {" --unwind 3 --memory-leak-check
+
+# ---------------------------------------------------------------- scheduler-gc-barrier
+# (claim_gc_target, gc_suspend_process, wait_for_any_gc_to_complete;
+# harness/scheduler_gc_barrier.cc)
+
+# The barrier wait returns after one wakeup, spurious or not (the loop
+# around the condition wait dropped).
+sched_mc_variants abi "scheduler_gc_barrier {ABI} {BITS}" "scheduler-gc-barrier-{BITS}" scheduler-gc-barrier-spurious-wake \
+  scheduler_gc_barrier scheduler.cc "teardown or dispatch resumes only after the active barrier clears" \
+  $'    do {\n      OS::wait(gc_condition_);\n    } while (gc_cross_processes_);' $'    OS::wait(gc_condition_);' --unwind 4
+# A collector claims a process that is idle since its last collection (the
+# idle-since test dropped).
+sched_mc_variants abi "scheduler_gc_barrier {ABI} {BITS}" "scheduler-gc-barrier-{BITS}" scheduler-gc-barrier-claim-idle \
+  scheduler_gc_barrier scheduler.cc "select exactly eligible targets belonging to this collector" \
+  "if (target->program() == null || target->idle_since_gc()) return false;" \
+  "if (target->program() == null) return false;" --unwind 4
+# Suspending a scheduled target keeps it in the ready count.
+sched_mc_variants abi "scheduler_gc_barrier {ABI} {BITS}" "scheduler-gc-barrier-{BITS}" scheduler-gc-barrier-suspend-count \
+  scheduler_gc_barrier scheduler.cc "claim removes exactly one scheduled process and preserves group membership" \
+  $'    ready_queue(process->priority()).remove(process);\n    ready_count_--;\n  }\n  ASSERT(process->is_suspended());' \
+  $'    ready_queue(process->priority()).remove(process);\n  }\n  ASSERT(process->is_suspended());' --unwind 4
+
+# ---------------------------------------------------------------- scheduler-gc-ownership
+# (update_priority, claim, suspension, resumption, process_ready;
+# harness/scheduler_gc_ownership.cc)
+
+# Resumption reads the suspended state after overwriting it (the pending
+# wakeup is lost: a woken process stays idle).
+sched_mc_variants abi "scheduler_gc_ownership {ABI} {BITS}" "scheduler-gc-ownership-{BITS}" scheduler-gc-ownership-resume-lost-wake \
+  scheduler_gc_ownership scheduler.cc "retain the pending wake and requested priority until ordinary resumption" \
+  $'  bool was_scheduled = process->state() == Process::SUSPENDED_SCHEDULED;\n  process->set_state(Process::IDLE);' \
+  $'  process->set_state(Process::IDLE);\n  bool was_scheduled = process->state() == Process::SUSPENDED_SCHEDULED;' --unwind 3
+# The collector's target list is released after its first entry only (the
+# drain loop became a test).
+sched_mc_variants abi "scheduler_gc_ownership {ABI} {BITS}" "scheduler-gc-ownership-{BITS}" scheduler-gc-ownership-resume-first \
+  scheduler_gc_ownership scheduler.cc "keep collector and group membership links intact until collector removal" \
+  "  while (!targets->is_empty()) {" "  if (!targets->is_empty()) {" --unwind 3
+
+# ---------------------------------------------------------------- scheduler-target-queue
+# (the scheduler's lists and ready buckets; harness/scheduler_target_queue.cc)
+
+# The lowest priority selects the bucket one past the last (off by one).
+fast_cap scheduler-target-queue-bucket-bound/LP64 5
+sched_mc_plain abi scheduler-target-queue-bucket-bound scheduler_target_queue scheduler.h \
+  "every priority selects an in-bounds queue, with higher priorities visited first" \
+  $'    if (priority != Process::PRIORITY_IDLE) return 3;\n    return 4;' \
+  $'    if (priority != Process::PRIORITY_IDLE) return 3;\n    return NUMBER_OF_READY_QUEUES;' --unwind 2
+# Popping the last entry of a tailed list leaves its tail at the popped
+# element (the tail reset dropped).
+fast_cap scheduler-target-queue-stale-tail/LP64 5
+sched_mc_plain abi scheduler-target-queue-stale-tail scheduler_target_queue linked.h \
+  "pop returns the head and preserves the remaining FIFO" \
+  $'    if (this->is_empty()) tail_ = &this->anchor_;\n' "" --unwind 2
+
+# ---------------------------------------------------------------- scheduler-spawn
+# (Scheduler::spawn; harness/scheduler_spawn.cc. The family's jobs are slow;
+# the mutant is refuted fast at ILP32 and ILP32-abi, slowly at LP64.)
+
+# The group's process quota admits one process too many (>= became >).
+slow scheduler-spawn-quota-off-by-one/LP64 7 2420
+sched_mc_variants abi "scheduler_spawn {ABI} {BITS}" "scheduler-spawn-{BITS}" scheduler-spawn-quota-off-by-one \
+  scheduler_spawn scheduler.cc "check quota and pid exhaustion before allocating notices" \
+  "process_group->process_count() >= max_processes" "process_group->process_count() > max_processes" --unwind 9
+
+# ---------------------------------------------------------------- event-notifiers
+# (register_monitor_notifier, unregister_monitor_notifier;
+# harness/event_notifiers.cc: main, ro_kept and not_oom)
+
+# A failed monitor registration reports ALLOCATION_FAILED instead of
+# MALLOC_FAILED (the error of the native allocation confused with the
+# heap's).
+sched_mc_plain abi event-notifiers-oom-code event_notifiers primitive_events.cc \
+  "return the specified error or program null" \
+  "  if (!source->update_resource_monitor(resource, process, monitor)) FAIL(MALLOC_FAILED);" \
+  "  if (!source->update_resource_monitor(resource, process, monitor)) FAIL(ALLOCATION_FAILED);"
+# The read-only clause's mutant (CONTRACTS.toml [prim_readonly]):
+# unregistration writes its group proxy argument, an internal byte array
+# (which a program image can hold), before the type check.
+fast_cap ro-kept-event-notifiers/LP64 6
+sched_mc_plain abi ro-kept-event-notifiers event_notifiers primitive_events.cc \
+  "ro_kept: an argument that can be a program-heap object is unchanged" \
+  $'PRIMITIVE(unregister_monitor_notifier) {\n' \
+  $'PRIMITIVE(unregister_monitor_notifier) {\n  if (is_byte_array(__args[0]) && !ByteArray::cast(__args[0])->has_external_address()) ByteArray::cast(__args[0])->clear_external_address();\n'
+# No not_oom mutant: the harness states not_oom only for a null object that
+# is a heap reference (CXXV_NOT_OOM_OR_NULL) and the exact result
+# unconditionally, so a defect returning MALLOC_FAILED (unregistration's
+# source check failing with it) violates both on different paths and the
+# reported property depends on the solver (it reported the result's).
+
+# ---------------------------------------------------------------- timer-arm, timer-arm-deadline
+# (TimerEventSource::arm, on_unregister_resource, primitive arm;
+# harness/timer_arm.cc: main, ro_kept and not_oom)
+
+# Arming a timer with the same deadline as the queue's head wakes the timer
+# thread (< became <=).
+sched_mc_variants abi "timer_arm {ABI} {BITS}" "timer-arm-{BITS}" timer-arm-signal-equal \
+  timer_arm event_sources/timer.cc "wake exactly for an empty queue or a newly earlier deadline" \
+  "bool should_signal = head == null || timeout < head->timeout();" \
+  "bool should_signal = head == null || timeout <= head->timeout();" \
+  --unwind 4 --unwindsetname __memcpy_impl:0:9
+# The read-only clause's mutant: arm writes its timer argument, an internal
+# byte array (which a program image can hold), before the type check.
+fast_cap ro-kept-timer-arm/LP64 7
+sched_mc_variants abi "timer_arm {ABI} {BITS}" "timer-arm-{BITS}" ro-kept-timer-arm \
+  timer_arm resources/timer.cc "ro_kept: an argument that can be a program-heap object is unchanged" \
+  $'PRIMITIVE(arm) {\n' \
+  $'PRIMITIVE(arm) {\n  if (is_byte_array(__args[0]) && !ByteArray::cast(__args[0])->has_external_address()) ByteArray::cast(__args[0])->clear_external_address();\n' \
+  --unwind 4 --unwindsetname __memcpy_impl:0:9
+# The same in the deadline-snapshot job (its ro_kept clauses).
+fast_cap ro-kept-timer-arm-deadline/LP64 7
+sched_mc_variants abi "timer_arm_deadline {ABI} {BITS}" "timer-arm-deadline-{BITS}" ro-kept-timer-arm-deadline \
+  timer_arm resources/timer.cc "ro_kept: an argument that can be a program-heap object is unchanged" \
+  $'PRIMITIVE(arm) {\n' \
+  $'PRIMITIVE(arm) {\n  if (is_byte_array(__args[0]) && !ByteArray::cast(__args[0])->has_external_address()) ByteArray::cast(__args[0])->clear_external_address();\n' \
+  -DCXXV_DEADLINE_SNAPSHOT --unwind 4 --unwindsetname __memcpy_impl:0:9
+
+# ---------------------------------------------------------------- timer-dispatch
+# (TimerEventSource::entry, EventSource::dispatch, try_notify;
+# harness/timer_dispatch.cc)
+
+# After delivering a timer the thread waits for the next deadline with the
+# stale time sample (the accuracy test of the wait dropped).
+fast_cap timer-dispatch-stale-wait/LP64 7
+sched_mc_variants none "timer_dispatch {ABI} {BITS}" "timer-dispatch-{BITS}" timer-dispatch-stale-wait \
+  timer_dispatch event_sources/timer.cc "wait for the first future deadline using a fresh time sample" \
+  "        if (time_is_accurate) OS::wait_us(timer_changed_, delay_us);" \
+  "        OS::wait_us(timer_changed_, delay_us);" --unwind 3
+# A due timer's event is delivered before the timer is unlinked from the
+# queue (the two steps swapped).
+spawn sched_mc_mutant "timer_dispatch ILP32 32" timer-dispatch-32 timer-dispatch-deliver-linked ILP32 32 \
+  timer_dispatch event_sources/timer.cc "unlink each due timer once in queue order before delivering its event" \
+  $'      timers_.remove_first();\n      dispatch(locker, next, 0);' \
+  $'      dispatch(locker, next, 0);\n      timers_.remove_first();' --unwind 3
+
+# ---------------------------------------------------------------- freertos-wait
+# (the FreeRTOS OS::wait_us; harness/freertos_wait.cc; ILP32 only)
+
+# A zero wait blocks for a tick instead of returning (<= became <).
+spawn sched_mc_mutant "freertos_wait ILP32 32" freertos-wait-32 freertos-wait-zero ILP32 32 \
+  freertos_wait os_freertos.h "skip expired waits and propagate the RTOS result for positive waits" \
+  "    if (us <= 0LL) return false;" "    if (us < 0LL) return false;"
+# The tick clamp lets portMAX_DELAY through, which FreeRTOS reads as an
+# infinite wait (>= became >).
+spawn sched_mc_mutant "freertos_wait ILP32 32" freertos-wait-32 freertos-wait-clamp ILP32 32 \
+  freertos_wait os_freertos.h "use a finite, positive tick count" \
+  "    if (ticks >= portMAX_DELAY) ticks = portMAX_DELAY - 1;" "    if (ticks > portMAX_DELAY) ticks = portMAX_DELAY - 1;"
+
+# ---------------------------------------------------------------- monitor-scavenge-*
+# (the monitor root's scavenge; harness/monitor_scavenge.cc, one family per
+# mode; the code under test is two_space_heap.cc's ScavengeVisitor)
+
+# YOUNG: a root reaching an already forwarded young object is not recorded
+# on its card (the card write of the forwarded path dropped).
+sched_mc_variants none "monitor_scavenge {ABI} {BITS} YOUNG" "monitor-scavenge-young-{BITS}" monitor-scavenge-young-forwarded-card \
+  monitor_scavenge third_party/dartino/two_space_heap.cc \
+  "record each young reference on its own card even when already forwarded" \
+  $'    if (in_to_space(destination)) *record_ = GcMetadata::NEW_SPACE_POINTERS;\n' "" \
+  -DCXXV_MONITOR_MODE=YOUNG --unwind 3 --unwindsetname __memcpy_impl:0:17 --boolector
+# PROMOTED: a promoted object's root is recorded as a new-space pointer (the
+# card write of the promotion-failure branch moved out of it).
+sched_mc_variants none "monitor_scavenge {ABI} {BITS} PROMOTED" "monitor-scavenge-promoted-{BITS}" monitor-scavenge-promoted-card \
+  monitor_scavenge third_party/dartino/two_space_heap.cc \
+  "record each young reference on its own card even when already forwarded" \
+  $'        moved_object = clone_into_space(program_, old_object, &to_);\n        *record_ = GcMetadata::NEW_SPACE_POINTERS;\n      }\n' \
+  $'        moved_object = clone_into_space(program_, old_object, &to_);\n      }\n      *record_ = GcMetadata::NEW_SPACE_POINTERS;\n' \
+  -DCXXV_MONITOR_MODE=PROMOTED --unwind 3 --unwindsetname __memcpy_impl:0:17 --boolector
+# PROMOTION_FAILED: a failed promotion does not request an old-space
+# collection.
+sched_mc_variants none "monitor_scavenge {ABI} {BITS} PROMOTION_FAILED" "monitor-scavenge-promotion_failed-{BITS}" monitor-scavenge-promotion_failed-no-request \
+  monitor_scavenge third_party/dartino/two_space_heap.cc \
+  "preserve a prior GC request and request old-space collection on promotion failure" \
+  $'        trigger_old_space_gc_ = true;\n' "" \
+  -DCXXV_MONITOR_MODE=PROMOTION_FAILED --unwind 3 --unwindsetname __memcpy_impl:0:17 --boolector
+
+# ---------------------------------------------------------------- process-group-lifetime
+# (begin_process_teardown, finish_process_teardown;
+# harness/process_group_lifetime.cc)
+
+# A destructor does not pin its group (the pending-teardown count is not
+# incremented: the group can be released under it).
+sched_mc_plain none process-group-lifetime-unpinned process_group_lifetime process_group.cc \
+  "unregister the exiting member while retaining the other and pinning the group" \
+  $'  ++pending_teardowns_;\n' "" --unwind 4
+
+# ---------------------------------------------------------------- ec618-event-worker-start
+# (the timer and EC618 event sources' start and stop; EC618 device job,
+# harness/event_worker_start.cc)
+
+# The EC618 event source retires its singleton only after the blocking STOP
+# send (producers can still publish into the closing mailbox).
+spawn sched_mc_mutant event_worker_start ec618-event-worker-start ec618-event-worker-start-late-retire ILP32 32 \
+  event_worker_start event_sources/uart_ec618.cc "producer holds the live mailbox through publication" \
+  $'  instance_.store(null, std::memory_order_release);\n  Event stop_event = { Event::STOP, 0 };\n  if (xQueueSend(queue_, &stop_event, portMAX_DELAY) != pdTRUE) FATAL("Failed to stop EC618 event worker");\n' \
+  $'  Event stop_event = { Event::STOP, 0 };\n  if (xQueueSend(queue_, &stop_event, portMAX_DELAY) != pdTRUE) FATAL("Failed to stop EC618 event worker");\n  instance_.store(null, std::memory_order_release);\n' \
+  --unwind 35
+# The timer source publishes its singleton before its worker is spawned.
+spawn sched_mc_mutant event_worker_start ec618-event-worker-start ec618-event-worker-start-publish-early ILP32 32 \
+  event_worker_start event_sources/timer.cc "spawn requires its resource and precedes publication" \
+  $'  if (!spawn()) FATAL("Failed to start timer worker");\n  instance_ = this;' \
+  $'  instance_ = this;\n  if (!spawn()) FATAL("Failed to start timer worker");' \
+  --unwind 35
