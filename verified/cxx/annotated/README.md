@@ -317,6 +317,136 @@ The renderings' constant checks are also compiled with each device's
 compiler and flags by section `cxx-device` ("The device configuration",
 below), which lists every device difference.
 
+### Mutation coverage (branch proofs/mutation-coverage)
+
+A check with no mutant is weaker evidence than it looks: two audits found
+blind ones (a byte snapshot that missed writes, "The device ABI"; ILP32
+jobs that did not model the device, "The model-checker jobs"). Since this
+branch the matrix requires a mutant of everything it proves, and says so
+in its evidence:
+
+* `mutation-check.sh` (run by the fast tier at the end, with its
+  self-tests; `verified/tools/mutation_coverage.toit`) reads what
+  `run.sh --list` lists (the listing, and beside it each model-checker
+  mutant's harness, file, property and change, `mutants.tsv`, and the
+  VeriFast entries and mutants, `verifast.tsv`), the harnesses and the
+  sidecars, and requires
+  * a mutant of every model-checker family (a job name without its
+    configuration), in every configuration class it runs in: 64 (LP64), 32
+    (the hosts' ILP32), device (ILP32-4k, ILP32-abi, ILP32-esp32, FreeRTOS,
+    EC618); known no-verdict jobs aside. A mutant belongs to the family
+    whose job has its harness, configuration and options (the -I
+    directories aside; else the family of that harness and configuration
+    whose defines are the mutant's or a subset of them): a mutant that runs
+    with other options than its family's fails the check;
+  * a mutant of every property group of a harness (one of any of its
+    families). The granularity: a group is the prefix of an assertion
+    message, an identifier, a colon and a blank, as the harnesses already
+    name the clauses (`oom_clean: `, `ro_kept: `, `not_oom: `,
+    `trace_readonly: `, `P3: `); a harness's unprefixed messages are one
+    group, `main`, except in the harnesses declared `fine` in the coverage
+    file (the quota, floor and mailbox harnesses), where each message is
+    its own group. ESBMC's own checks (overflow, bounds, pointers,
+    unwinding) are no group. A mutant targets a group by the property it
+    must violate (`cpp_violation`'s PROPERTY);
+  * a proof mutant (a `mutant`/`device_mutant` whose pattern is not
+    DRIFT, PASS or RENDER:) of every VeriFast rendering;
+  * or a line of `mutation-coverage.txt` that says why not (a missing
+    line fails, and so does one that names no gap).
+  It also reports, as an inventory (the report file,
+  `$ACXX_WORK/logs/mutation-coverage-report.tsv`): the rendered functions
+  with a contract that no mutant's change touches, and how many top-level
+  ensures conjuncts a killed mutant's first error points at (the LP64
+  verdict lines' positions in the committed renderings). Its self-tests: a
+  family's only mutant removed, a rendering's mutants removed, a stale
+  entry, an entry naming nothing, a missing group entry, an unattributable
+  mutant: each must fail.
+* The evidence file gains `mutation_check=passed`, the totals
+  (`mutation_families`, `_with_mutants`, `mutation_groups`, `_guarded`,
+  `mutation_renderings`, `_with_mutants`, the contracts and conjuncts) and
+  one line per family: its harness, its harness's groups and how many are
+  guarded, its mutants, its configuration classes and those of its
+  mutants (`mutation_family NAME harness=H groups=G guarded=K mutants=N
+  configs=... mutant_configs=...`).
+* The mutants of the model-checker families that had none are in
+  `mc-mutants/AREA.sh` (sourced by run.sh after its helpers), one file per
+  area; the VeriFast ones next to their entries in run.sh.
+* Tiers. The fast tier (the gate) runs the mutants of the families behind
+  the sandbox's claims: the quotas, the mailbox, the floor and the start
+  check, the parsing of images and messages, the primitives' clause groups
+  (retry rule, read-only clause, never-OOM), the core entry, the loader and
+  verifier glue, the heap quota's allocators (alloc.sh's first families).
+  The slow tier's **mutant pass** (`run.sh --slow-mutants`, which runs it
+  alone; `run.sh --slow` runs it too) holds the mutants of the collector
+  glue (`gc1.sh`, `gc2.sh`), the devices' allocators (`device.sh`) and the
+  other allocator families (alloc.sh sets `MUTANT_PASS=slow-mutants` for
+  them); a mutant with a `slow` entry is in the slow tier as before. **Run
+  the slow mutant pass before the integration branch advances over a
+  change of the collector glue or the allocators, and at least weekly**,
+  then `mutation-check.sh --record` and commit the ledger.
+* The ledger. Every model-checker mutant's verdict goes to the checkout's
+  ledger, `$ACXX_WORK/logs/mutant-ledger.tsv` (run.sh `mutant_record`: the
+  mutant, its tier, the hash of its current text, the date, the result).
+  The hash (`mutant_hash`, and the same computation in
+  mutation_coverage.toit) covers the harness and the harness files it
+  includes, the property, the change (FROM, TO) and the options other than
+  -I. `mutation-check.sh` fails when a mutant has no killed run of its
+  current text in that ledger or the committed one, `mutant-ledger.tsv`
+  (`mutation-check.sh --record` copies the kills there, one line per
+  mutant: its latest killed run): a mutant listed but never run, or not
+  run since its harness or change changed, fails the gate. The fast tier's
+  mutants are recorded by the run that checks them; those of the slow tier
+  and the mutant pass come from the committed ledger. The evidence lists
+  every mutant's tier, its last run and result, and whether that run was of
+  its current text (`mutation_mutant NAME/ABI tier=... last=... result=...
+  hash=current|stale|never`). The VeriFast mutants run in every fast tier
+  (their verdict lines are in the same run); the mutant modes of
+  process-array-allocation (its own verdict tool) too.
+* `RUN_MC_SLOT_DIR` lets several filtered runs (each with its own
+  `ACXX_WORK`) share one `RUN_MC_JOBS` bound; `PREFETCH_JOBS` (else
+  `RUN_JOBS`) bounds the Clang dumps one render starts at once.
+
+The inventory at the branch's base (b510f486f, the same granularity;
+opentoit-sandbox-artifacts/mutation-coverage/baseline): 37 of 228
+families had a mutant, 28 configuration classes of those 37 had none,
+41 of 284 property groups were guarded (among the 243 others 11 clause
+groups: double_to_int64 P2 and P3, event_notifiers not_oom and ro_kept,
+smi_product P2 and P4, task_transfer ro_kept, timer_arm not_oom and
+ro_kept, timer_create ro_kept, timer_init ro_kept), 81 of 89 VeriFast
+entries' files had a proof mutant, 263 of 683 rendered contracts were
+touched by one. Now: 227 of 228 families (snapshot-reach listed), no
+configuration gap, 262 of 287 groups (25 listed with their reasons), 86
+of 89 files (the three hand-written lemma and model files listed), 282 of
+683 contracts; about 1,000 new model-checker mutant jobs (eight areas),
+20 new VeriFast mutants.
+
+What the mutants found (each a check that passed whatever the code did,
+now fixed in the harness; the real code passes every strengthened job):
+
+* timer_delete.cc, timer_arm.cc, event_notifiers.cc gave the process's
+  null object as an extern word, which ESBMC models as an invalid object
+  or another object's address, never a heap reference:
+  `CXXV_NOT_OOM_OR_NULL` held for every result, so the not_oom property
+  (CONTRACTS.toml [never_oom] a_esbmc) was never checked in those
+  families' jobs (the exact result each asserts still excluded an
+  out-of-memory error). The null object is now the word or a heap
+  reference.
+* mailbox_removal.cc and mailbox_delivery.cc checked writes after the
+  unlock only: a removal that unlinks the head, or a delivery that admits
+  and charges, before taking the mailbox lock (a race with concurrent
+  senders) verified. Both now compare the queue and the counters at the
+  acquisition with those before the call.
+* sandbox_start.cc counted the process mutex's acquisitions only: the
+  restart damper read after its lock scope closed went unseen. Its clock
+  stub (the damper read's argument) now asserts the read under the mutex.
+
+Cost (2026-12-03, RUN_JOBS=8 RUN_MC_JOBS=2, the machine shared): the fast
+tier took 9,254 s of wall time (1 h 18 min before the branch, at
+ecf647769); its new model-checker mutants about 650 jobs. The slow
+tier's mutant pass, 291 jobs, took 4,524 s (with them in the fast tier,
+the fast tier would take about 13,800 s). Its CPU per job: mostly 1 to
+60 s; the largest of the fast tier's new ones 101 to 133 s.
+
 ## The rendering: generated, not hand-written
 
 Decision: **a mechanical translator**, `verified/tools/cxx_render.toit`. For

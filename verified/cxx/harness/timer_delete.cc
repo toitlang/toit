@@ -43,12 +43,21 @@ int main() {
   initial_count = nondet_word();
   CXXV_ASSUME(initial_count >= 0);
   caller.timer_count_ = initial_count;
-#ifdef CXXV_HEAP_NULL
-  // The class-(a) mutant (run.sh not-oom-timer-delete) only: the null object
-  // a heap reference, as the VM's is, so that the not_oom property (stated
-  // for such a null object) is not met vacuously by the trace ESBMC reports.
+  // The null object: the extern word, or a heap reference, as the VM's is
+  // (the image verifier's roots_ok: the null root is the null class's
+  // oddball), for which the not_oom property is stated. Before, it was the
+  // extern word only, which ESBMC gives as an invalid object or the address
+  // of another object, never a heap reference: the family's jobs checked
+  // the not_oom property vacuously (mutation coverage, 2026-12-03: the
+  // group check failing with MALLOC_FAILED violated only "unregister once
+  // on success only"). The choice keeps the word's inputs for the other
+  // properties. CXXV_HEAP_NULL (the mutants that must reach the not_oom
+  // property first): always the heap reference.
   static uword null_words[2];
+#ifdef CXXV_HEAP_NULL
   program_null = HeapObject::from_address(reinterpret_cast<uword>(null_words));
+#else
+  if (nondet_bool()) program_null = HeapObject::from_address(reinterpret_cast<uword>(null_words));
 #endif
   caller.null_ = program_null;
   Object* frame[] = {second.object, g.object};

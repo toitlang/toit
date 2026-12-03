@@ -850,7 +850,18 @@ a = [
 # code); "textual" (the body check above only) listed, none. task_transfer
 # returns the task it switches to, marked: a marked reference to a
 # TASK_TAG object, which none of the three roots is (they are strings: the
-# image verifier's roots_ok, spec v2/image.rs string_root).
+# image verifier's roots_ok, spec v2/image.rs string_root). timer.arm's,
+# timer.delete's and events.unregister_monitor_notifier's harnesses state
+# the property for a null object that is a heap reference
+# (CXXV_NOT_OOM_OR_NULL); until branch proofs/mutation-coverage they gave
+# the null object as an extern word, which ESBMC never models as a heap
+# reference, so their jobs held the property vacuously (the exact result
+# each also asserts still excluded an out-of-memory error); since then the
+# null object is the word or a heap reference. The mutants of the property
+# in those harnesses' own jobs: not-oom-timer-delete (LP64, ILP32,
+# ILP32-abi) and not-oom-event-notifiers (cxx/annotated/mc-mutants/
+# scheduler.sh); timer.arm has no failure path of its own to mutate
+# (cxx/annotated/mutation-coverage.txt).
 a_esbmc = [
   { name = "timer.arm", harness = "cxx/harness/timer_arm.cc", jobs = ["timer-arm", "timer-arm-deadline"], mutant = "not-oom-timer-delete" },
   { name = "timer.delete", harness = "cxx/harness/timer_delete.cc", jobs = ["timer-delete"], mutant = "not-oom-timer-delete" },

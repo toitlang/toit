@@ -53,6 +53,18 @@ int main() {
   bool has_source = nondet_bool();
   group.event_source_ = has_source ? &source : nullptr;
   resource.resource_group_ = belongs ? &group : &other_group;
+  // The null object: the extern word, or a heap reference, as the VM's is
+  // (the image verifier's roots_ok), for which the not_oom property is
+  // stated. Before (mutation coverage, 2026-12-03), the extern word only,
+  // which ESBMC gives as an invalid object or another object's address,
+  // never a heap reference: the not_oom property held vacuously (as in
+  // timer_delete.cc). CXXV_HEAP_NULL: always the heap reference.
+  static uword null_words[2];
+#ifdef CXXV_HEAP_NULL
+  program_null = HeapObject::from_address(reinterpret_cast<uword>(null_words));
+#else
+  if (nondet_bool()) program_null = HeapObject::from_address(reinterpret_cast<uword>(null_words));
+#endif
   caller.null_ = program_null;
   monitor = arbitrary_reference();
   update_succeeds = nondet_bool();

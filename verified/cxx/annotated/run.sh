@@ -14,19 +14,26 @@
 #   6. the model-checker jobs (ESBMC, CBMC; Frama-C/WP for three loops);
 #   7. Z3 on the EC618 instruction-level SMT models (heap/smt-models.sh).
 #
-# Usage: run.sh [--quick] [--slow] [--list] [FILTER]
+# Usage: run.sh [--quick] [--slow | --slow-mutants] [--list] [FILTER]
 #   FILTER: only the entries whose name contains it. --quick: no mutants.
 #   Without --slow: the fast tier, everything except the model-checker jobs
 #   listed by `slow` in model-check-jobs.sh (the gate runs this). --slow: only those
 #   long model-checker jobs (see "Model-checker jobs" below and the README's
 #   slow-tier table).
+#   --slow-mutants: only the slow tier's mutant pass, the mutants of the
+#   area files that set MUTANT_PASS=slow-mutants (--slow runs them too;
+#   README, "Mutation coverage": before the integration branch advances over
+#   collector-glue or allocator changes, and at least weekly).
 #   --list: runs nothing; prints every model-checker job of both tiers as
 #   it would run, one line each: NAME/ABI, its tier (fast, slow,
 #   known-noverdict), its kind (job, mutant, finding) and its command line
 #   (shell-quoted words). The jobs' inputs that run.sh prepares (the
 #   extractions from src/) go to a separate work directory ($ACXX_WORK/list),
 #   so a listing does not disturb a run of the matrix in the same checkout.
-#   device-mc-check.sh reads it.
+#   device-mc-check.sh reads it. The listing also goes to listing.tsv there,
+#   with mutants.tsv (each model-checker mutant's harness, file, property and
+#   change) and verifast.tsv (the VeriFast entries and mutants) beside it:
+#   mutation-check.sh reads them.
 # Exit status: 0 when every entry has its expected verdict; 1 when one has
 # not (a FAIL line); 4 when none failed but a model-checker job gave no
 # verdict (a NOVERDICT line: out of time or memory). Exit status 3 (and a
@@ -41,6 +48,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --quick) QUICK=1 ;;
     --slow) TIER=slow ;;
+    --slow-mutants) TIER=slow-mutants ;;
     --list) LIST=1 ;;
     -*) echo "Unknown option: $1" >&2; exit 2 ;;
     *) break ;;
@@ -57,7 +65,7 @@ if [ $LIST = 1 ]; then
 fi
 # The slow tier renders nothing and writes only its own jobs' files, so it
 # has its own lock: the fast tier can run in this checkout meanwhile.
-if [ $LIST = 1 ]; then acxx_lock list; elif [ "$TIER" = slow ]; then acxx_lock slow; else acxx_lock; fi
+if [ $LIST = 1 ]; then acxx_lock list; elif [ "$TIER" != fast ]; then acxx_lock slow; else acxx_lock; fi
 cd "$ANNOTATED_DIR"
 
 if [ $LIST = 0 ] && [ ! -x "$VERIFAST" ]; then
@@ -83,7 +91,7 @@ OPTS=(-fno-strict-aliasing -assume_left_to_right_evaluation)
 # with the LP64 proofs, and the ILP32 proofs and the mutants (which copy
 # the 32-bit model) start when it is done.
 JOBS="$ACXX_WORK/logs/run-jobs"
-[ "$TIER" = slow ] && JOBS="$ACXX_WORK/logs/run-jobs-slow"
+[ "$TIER" != fast ] && JOBS="$ACXX_WORK/logs/run-jobs-$TIER"
 rm -rf "$JOBS"
 mkdir -p "$JOBS"
 MAXJOBS="${RUN_JOBS:-$(nproc)}"
@@ -193,17 +201,38 @@ for f in ${RUN_DEVICE_ESP32_EXTRA:-}; do DEVICE_ESP32[$f]=1; done
 
 # mc_select NAME: whether this run runs the model-checker job NAME (filter,
 # tier); sets its cap MC_CAP_MB and timeout MC_TIMEOUT.
+# A job spawned while MUTANT_PASS is slow-mutants (the area files of
+# mc-mutants/ that set it, run.sh's loop below) is a job of the slow tier's
+# mutant pass: run.sh --slow and run.sh --slow-mutants run it, with the cap
+# and timeout of its `slow` entry if it has one, else the fast tier's.
+# MC_PASS: the tier of the job mc_select selected (fast, slow,
+# slow-mutants).
 mc_select() {
   local name="$1"
   [[ -n "$filter" && "$name" != *"$filter"* ]] && return 1
   if [ $LIST = 1 ]; then
     MC_LIST_TIER=fast
     [ -n "${SLOW_MEM[$name]+x}" ] && MC_LIST_TIER=slow
+    [ "${MUTANT_PASS:-}" = slow-mutants ] && MC_LIST_TIER=slow-mutants
     [ -n "${KNOWN_NOVERDICT[$name]+x}" ] && MC_LIST_TIER=known-noverdict
+    MC_PASS="$MC_LIST_TIER"
     return 0
   fi
   [ "${RUN_MC:-1}" = 0 ] && return 1
+  if [ "${MUTANT_PASS:-}" = slow-mutants ]; then
+    [ "$TIER" = slow ] || [ "$TIER" = slow-mutants ] || return 1
+    MC_PASS=slow-mutants
+    if [ -n "${SLOW_MEM[$name]+x}" ]; then
+      MC_CAP_MB=$(gb_to_mb "${SLOW_MEM[$name]}" "${RUN_MEM_SCALE:-1}")
+      MC_TIMEOUT=$(awk -v t="${SLOW_TIME[$name]}" -v s="${RUN_TIME_SCALE:-1}" 'BEGIN {printf "%d", t * s}')
+    else
+      MC_CAP_MB=$(gb_to_mb "${FAST_MEM[$name]:-${RUN_FAST_MEM:-4}}" "${RUN_MEM_SCALE:-1}")
+      MC_TIMEOUT=$(awk -v t="${RUN_FAST_TIMEOUT:-600}" -v s="${RUN_TIME_SCALE:-1}" 'BEGIN {printf "%d", t * s}')
+    fi
+    return 0
+  fi
   if [ -n "${SLOW_MEM[$name]+x}" ]; then
+    MC_PASS=slow
     [ "$TIER" = slow ] || return 1
     if [ -n "${KNOWN_NOVERDICT[$name]+x}" ] && [ "${RUN_KNOWN_NOVERDICT:-0}" != 1 ]; then
       printf 'NOVERDICT %-36s known: %s (not run; RUN_KNOWN_NOVERDICT=1 runs it)\n' "$name" "${KNOWN_NOVERDICT[$name]}"
@@ -214,6 +243,7 @@ mc_select() {
     MC_TIMEOUT=$(awk -v t="${SLOW_TIME[$name]}" -v s="${RUN_TIME_SCALE:-1}" 'BEGIN {printf "%d", t * s}')
   else
     [ "$TIER" = fast ] || return 1
+    MC_PASS=fast
     MC_CAP_MB=$(gb_to_mb "${FAST_MEM[$name]:-${RUN_FAST_MEM:-4}}" "${RUN_MEM_SCALE:-1}")
     MC_TIMEOUT=$(awk -v t="${RUN_FAST_TIMEOUT:-600}" -v s="${RUN_TIME_SCALE:-1}" 'BEGIN {printf "%d", t * s}')
   fi
@@ -255,7 +285,7 @@ mem_acquire() {
   local fast_queue=() slow_queue=() slow_holders=()
   local -A slow_pids=()
   own_queue="$MC_MEMFILE.queue"
-  [ "$TIER" = slow ] && own_queue="$MC_MEMFILE.slow-queue"
+  [ "$TIER" != fast ] && own_queue="$MC_MEMFILE.slow-queue"
   exec 8>> "$MC_MEMFILE.lock"
   flock 8
   echo "$me" >> "$own_queue"
@@ -298,7 +328,7 @@ mem_acquire() {
       printf '%s\n' "${lines[@]}" > "$MC_MEMFILE"
       grep -vx "$me" "$own_queue" > "$own_queue.new"
       mv "$own_queue.new" "$own_queue"
-      [ "$TIER" = slow ] && echo "$me" >> "$MC_MEMFILE.slow"
+      [ "$TIER" != fast ] && echo "$me" >> "$MC_MEMFILE.slow"
       exec 8>&-
       (( said >= 0 )) && printf '%s  %-40s got its %d MB after %d s\n' "$(date +%T)" "$name" "$need" "$waited" >&7
       return 0
@@ -337,12 +367,16 @@ mem_release() {
 # budget above is machine-wide, this bounds one run's share of the cores).
 # A job holds slot file I locked on fd 5 until mc_run closes it; a job that
 # waits for a slot does not count as running (spawn).
+# RUN_MC_SLOT_DIR (environment): the directory of the slot files, for runs
+# that share one bound (several filtered runs at once, each with its own
+# ACXX_WORK); default this run's own.
 mc_slot_acquire() {
   [ -n "${RUN_MC_JOBS:-}" ] || return 0
-  local i
+  local i slots="${RUN_MC_SLOT_DIR:-$JOBS}"
+  mkdir -p "$slots"
   while :; do
     for ((i = 1; i <= RUN_MC_JOBS; i++)); do
-      exec 5>> "$JOBS/mc-slot-$i"
+      exec 5>> "$slots/mc-slot-$i"
       if flock -n 5; then
         rm -f "$JOBS/waiting/$BASHPID"
         return 0
@@ -502,8 +536,45 @@ if [ $LIST = 1 ]; then
     { printf '%s\t%s\t' "$name" "$MC_LIST_TIER"; printf '%q ' "$@"; echo; } >> "$LIST_OUT"
     MC_VERDICT=pass MC_REASON="" MC_USAGE=listed
   }
+  # The VeriFast side (for mutation-check.sh): every entry, device entry and
+  # mutant of mutant.sh, one line each in $ACXX_WORK/verifast.tsv:
+  #   entry TARGET NAME EXPECT FILE
+  #   mutant NAME SIDECAR SOURCE PATTERN DEVICE(0|1) FROM TO [FROM TO]...
+  # (fields tab-separated; a tab or newline inside a field as \t, \n).
+  VF_LIST="$ACXX_WORK/verifast.tsv"
+  MC_MUTANT_LIST="$ACXX_WORK/mutants.tsv"
+  : > "$VF_LIST"
+  : > "$MC_MUTANT_LIST"
+  list_fields() {
+    local f out=() v
+    for f in "$@"; do v="${f//\\/\\\\}"; v="${v//$'\t'/\\t}"; out+=("${v//$'\n'/\\n}"); done
+    (IFS=$'\t'; echo "${out[*]}")
+  }
+  list_record() { list_fields "$@" >> "$VF_LIST"; }
+  list_record_mc() { list_fields "$@" >> "$MC_MUTANT_LIST"; }
+  list_verifast() {
+    case "$1" in
+      entry_run) list_record entry "$2" "$3" "$4" "$6" ;;
+      ./mutant.sh) shift; list_record mutant "$1" "$2" "$3" "$4" 0 "${@:6}" ;;
+      env)
+        [ "$2" = MUTANT_DEVICE=1 ] && [ "$3" = ./mutant.sh ] || return 0
+        shift 3; list_record mutant "$1" "$2" "$3" "$4" 1 "${@:6}" ;;
+      device_entries)
+        shift 2
+        local prev=-- w args=()
+        for w in "$@" --; do
+          if [ "$w" = -- ]; then
+            [ ${#args[@]} -ge 3 ] && list_record entry ILP32-device "${args[0]}" "${args[1]}" "${args[2]}"
+            args=()
+          elif [[ "$w" != --* ]]; then
+            args+=("$w")
+          fi
+        done ;;
+    esac
+  }
   spawn() {
     pids+=("") njobs=$((njobs + 1))
+    list_verifast "$@"
     [ "$(type -t "$1")" = function ] || return 0
     case "$1" in render_check|entry_run|finalizer_unlink_code|device_entries|checked_by_jobs) return 0 ;; esac
     ("$@") > /dev/null 2>&1
@@ -805,6 +876,13 @@ entry gc-compaction-root-walk pass "" heap/fix_roots.gen.c
 mutant gc-compaction-root-walk-store heap/fix_roots.render src/third_party/dartino/object_memory_mark_sweep.cc 'Cannot prove|No matching' "" \
   '*current = HeapObject::from_address(destination);' '*current = object;'
 entry gc-stack-relocate     pass "" heap/stack_relocate.gen.c
+# Its mutants (mutation-check.sh): the bytecode range's end included (a
+# bytecode pointer handed to the copying visitor), the walk started at the
+# stack's bottom instead of its top.
+mutant gc-stack-relocate-bytecode-end heap/stack_relocate.render src/objects.cc 'Cannot prove|No matching' "" \
+  'if (value >= bytecodes_from && value < bytecodes_to) continue;' 'if (value >= bytecodes_from && value <= bytecodes_to) continue;'
+mutant gc-stack-relocate-stack-start heap/stack_relocate.render src/objects.cc 'Cannot prove|No matching' "" \
+  'Object** roots = slots + top;' 'Object** roots = slots;'
 entry gc-stack-fill         pass "" heap/stack_fill.gen.c
 mutant gc-stack-fill-header heap/stack_fill.render src/utils.h 'Cannot prove|No matching' "" \
   'data[i] = value;' 'data[i] = 0;'
@@ -957,6 +1035,10 @@ cpp_violation() {
   local tag
   tag=$(abi_tag "$2" "$bits")
   shift 8
+  # --list: what the mutant changes, the property it must violate and its
+  # options (mutation-check.sh): NAME/ABI HARNESS FILE PROPERTY FROM TO
+  # OPTIONS.
+  [ $LIST = 1 ] && list_record_mc "$name" "$harness" "$file" "$property" "$from" "$to" "$(mutant_options "$@")"
   local src="$ACXX_WORK/mutant-src/$job-$tag"
   rm -rf "$src"
   mkdir -p "$src" && cp -rs "$REPO_ROOT/src" "$src/src" && rm "$src/src/$file" || return 1
@@ -974,19 +1056,66 @@ cpp_violation() {
   local log="$ACXX_WORK/logs/$job-$tag.log"
   mc_run "$name" "$log" "$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE \
     "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@"
+  local detail=""
   if [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ] &&
       grep -A2 '^Violated property:' "$log" | grep -qxF "  $property"; then
     MC_VERDICT=pass
-    mc_report "$name" "violates: $property" "$log"
+    detail="violates: $property"
   elif [ "$MC_VERDICT" = pass ]; then
     MC_VERDICT=fail MC_REASON="the mutant verifies (expected a violation of: $property)"
-    mc_report "$name" "" "$log"
   elif [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ]; then
     MC_REASON="another property is violated (expected: $property)"
-    mc_report "$name" "" "$log"
-  else
-    mc_report "$name" "" "$log"
   fi
+  mutant_record "$name" "$harness" "$property" "$from" "$to" "$@"
+  mc_report "$name" "$detail" "$log"
+}
+# mutant_options OPTIONS...: a mutant's options as its ledger hash and
+# mutants.tsv record them: the words other than -I (directories differ per
+# checkout and run), separated by blanks.
+mutant_options() {
+  local w out=()
+  for w in "$@"; do [[ "$w" == -I* ]] || out+=("$w"); done
+  echo "${out[*]}"
+}
+# mutant_hash HARNESS PROPERTY FROM TO OPTIONS...: the hash of a mutant's
+# current text: the harness and the files of ../harness it includes
+# (`#include "F"` lines, transitively; each as its name, a newline and its
+# bytes, in name order), then the property, the two texts of the mutation
+# and the options (mutant_options), each followed by a newline; the first
+# 16 hex digits of its SHA-256. verified/tools/mutation_coverage.toit
+# computes the same.
+mutant_hash() {
+  local harness="$1" property="$2" from="$3" to="$4" dir="$ANNOTATED_DIR/../harness" f inc
+  shift 4
+  local -A seen=()
+  local todo=("$harness.cc")
+  [ -f "$dir/$harness.cc" ] || todo=("$harness.c")
+  while [ ${#todo[@]} -gt 0 ]; do
+    f="${todo[-1]}"
+    unset 'todo[-1]'
+    [ -n "${seen[$f]:-}" ] && continue
+    [ -f "$dir/$f" ] || continue
+    seen[$f]=1
+    while IFS= read -r inc; do todo+=("$inc"); done < <(sed -n 's/^[[:space:]]*#include "\([^"]*\)".*/\1/p' "$dir/$f")
+  done
+  {
+    for f in $(printf '%s\n' "${!seen[@]}" | LC_ALL=C sort); do printf '%s\n' "$f"; cat "$dir/$f"; done
+    printf '%s\n' "$property" "$from" "$to" "$(mutant_options "$@")"
+  } | sha256sum | cut -c1-16
+}
+# mutant_record NAME/ABI HARNESS PROPERTY FROM TO OPTIONS...: appends the
+# verdict of the model-checker mutant mc_run and its caller judged
+# (MC_VERDICT pass: killed) to the run's ledger,
+# $ACXX_WORK/logs/mutant-ledger.tsv (NAME/ABI, tier, hash, date, result);
+# mutation-check.sh requires a killed run of every mutant's current text
+# (this ledger, or the committed mutant-ledger.tsv: mutation-check.sh
+# --record copies the kills there).
+mutant_record() {
+  [ $LIST = 1 ] && return 0
+  local name="$1" result
+  shift
+  case "$MC_VERDICT" in pass) result=killed ;; noverdict) result=noverdict ;; *) result=survived-or-failed ;; esac
+  printf '%s\t%s\t%s\t%s\t%s\n' "$name" "${MC_PASS:-$TIER}" "$(mutant_hash "$@")" "$(date -Is)" "$result" >> "$ACXX_WORK/logs/mutant-ledger.tsv"
 }
 # cpp_variant NAME ABI BITS HARNESS FILE FROM TO [ESBMC OPTIONS...]: a job
 # on a copy of src/ in which FILE has its one occurrence of FROM replaced by
@@ -1665,8 +1794,8 @@ spawn cpp_violation ro-kept-timer-delete ILP32 32 timer_delete resources/timer.c
 # family (timer.arm, timer.delete): delete's group check failing with
 # MALLOC_FAILED instead of WRONG_OBJECT_TYPE must violate the not_oom
 # property stated right after the call. -DCXXV_HEAP_NULL: the null object
-# a heap reference (the harness gives it as an arbitrary word, for which the
-# property holds vacuously; a trace with one may violate the result's other
+# a heap reference (the harness chooses the arbitrary word or a heap
+# reference, and a trace with the word may violate the result's other
 # check first).
 spawn cpp_violation not-oom-timer-delete ILP32 32 timer_delete resources/timer.cc \
   "not_oom: the result is no out-of-memory error" \
@@ -1975,6 +2104,8 @@ heap_quota() {
 heap_quota_mutant() {
   local job="$1" abi="$2" bits="$3" harness="$4" file="$5" property="$6" from="$7" to="$8"
   shift 8
+  # Not selected (filter, tier): leave the inputs of a run that selects it.
+  mc_select "$job/$abi" || return 0
   local inc="$ACXX_WORK/$job-$(abi_tag "$abi" "$bits")"
   rm -rf "$inc"
   MUTANT_PREPARE="heap_quota_inc {SRC} $inc" cpp_violation "$job" "$abi" "$bits" "$harness" "$file" \
@@ -2957,6 +3088,19 @@ spawn cpp_violation process-blob-allocation-floor-ignored ILP32-esp32 32 process
 spawn cpp_equivalence byte-array-initialization LP64 64 byte_array_initialization
 spawn cpp_equivalence byte-array-initialization ILP32 32 byte_array_initialization
 entry encoder               pass "" encoder/message_encoder.gen.c
+# The contracts of the encoder's size and width checks that no other mutant
+# changes (mutation-check.sh's inventory): an encoding one byte over the
+# limit not refused; fits() refusing a full buffer; a cardinal's 7-bit
+# groups shifted by 6 (more bytes than the bound); a uint32 written as 8
+# bytes.
+mutant encoder-too-large-bound encoder/message_encoder.render src/messaging.h "Cannot prove" "" \
+  "if (total_size() > MESSAGING_ENCODING_MAX_SIZE) too_large_ = true;" "if (total_size() > MESSAGING_ENCODING_MAX_SIZE + 1) too_large_ = true;"
+mutant encoder-fits-full encoder/message_encoder.render src/messaging.h "Cannot prove" "" \
+  "return cursor_ <= capacity_;" "return cursor_ < capacity_;"
+mutant encoder-cardinal-shift encoder/message_encoder.render src/messaging.cc "Cannot prove|invariant" "" \
+  "    value >>= 7;" "    value >>= 6;"
+mutant encoder-uint32-width encoder/message_encoder.render src/messaging.cc "Cannot prove|No matching" "" \
+  "write_bytes(&value, sizeof(uint32));" "write_bytes(&value, sizeof(uint64));"
 entry ipc-map-traversal       pass "" encoder/ipc_map.gen.c
 mutant ipc-map-traversal-value encoder/ipc_map.render src/messaging.cc 'map_prefix|failed_pair' "" \
     'Object* value = array->at(i + 1);' 'Object* value = array->at(i);'
@@ -3040,6 +3184,14 @@ mutant task-has-messages-mailbox decoder/message_decoder.render src/primitive_co
 mutant decoder-clear-main-arguments decoder/message_decoder.render src/process.h "No matching|Cannot prove" "$DEC_OPTS" \
   "void clear_main_arguments()@@main_arguments_ = null;" "spawn_arguments_ = null;"
 entry decoder               pass "" decoder/message_decoder.gen.c -allow_dead_code -prover z3v4.5
+# The contracts of the decoder's fixed-width readers that no other mutant
+# changes (mutation-check.sh's inventory): read_uint32's room check one
+# byte too large (a read past the input); decode_double without its
+# overflow check (a success past the input's end).
+mutant decoder-read-uint32-room decoder/message_decoder.render src/messaging.cc "Cannot prove|No matching" "$DEC_OPTS" \
+  "uint32 MessageDecoder::read_uint32()@@  if (next <= size_) {" "  if (next <= size_ + 1) {"
+mutant decoder-double-overflow decoder/message_decoder.render src/messaging.cc "Cannot prove" "$DEC_OPTS" \
+  "Object* MessageDecoder::decode_double()@@  if (value == 0 && overflown()) return mark_malformed();" ""
 # The bound of read_cardinal's digits (decoder/radix.h), with Z3.
 # `-allow_dead_code`: on ILP32 the cases of the shifts above 28.
 entry radix                 pass "" decoder/radix.c -allow_dead_code -prover z3v4.5
@@ -3243,6 +3395,10 @@ mutant byte-content-slice-to blob/byte_content.render src/objects.cc "pointer_wi
   "from_value <= to_value && to_value <= *length) {" "from_value <= to_value) {"
 
 entry utf8-validator        pass "" utf8/validator.gen.c
+# Its mutant (mutation-check.sh): the validator asked about the buffer from
+# its second byte on (one byte past its end).
+mutant utf8-validator-start utf8/validator.render src/utils.cc 'Cannot prove|No matching' "" \
+  'return utf8_is_valid(buffer, length);' 'return utf8_is_valid(buffer + 1, length);'
 for target in LP64 ILP32; do
   if [ "$TIER" = fast ] && [[ "utf8-wp/$target" == *"$filter"* ]]; then spawn ./utf8/wp.sh "$target"; fi
 done
@@ -3389,6 +3545,11 @@ mutant ffi-allocate-string-unbounded ffi/interpreter_v2.render src/interpreter_v
   "  if (length > 2 * V2_MAX_BLOB_LENGTH + 1) return 0;\n  return reinterpret_cast<uword>(v2_process(raw_process)->allocate_string(length));" \
   "SIDECAR::  if (length > V2_MAX_BLOB_LENGTH)\n  //@ close allocated" \
   "  if (length > 2 * V2_MAX_BLOB_LENGTH + 1)\n  //@ close allocated"
+# The same for the core's byte arrays (mutation-check.sh's inventory: no
+# mutant changed toit_v2_try_allocate_byte_array before).
+mutant ffi-allocate-byte-array-unbounded ffi/interpreter_v2.render src/interpreter_v2.cc "div 18446744073709551615 4|div 4294967295 4|4611686018427387903|1073741823|Cannot prove" "$FFI_OPTS" \
+  "  if (length > V2_MAX_BLOB_LENGTH) return 0;\n  return reinterpret_cast<uword>(v2_process(raw_process)->allocate_byte_array(length));" \
+  "  if (length > 2 * V2_MAX_BLOB_LENGTH + 1) return 0;\n  return reinterpret_cast<uword>(v2_process(raw_process)->allocate_byte_array(length));"
 
 # The sender side of the external message handlers (wave 6): the ownership
 # of the encoded buffer and of the caller's data on every path.
@@ -3415,6 +3576,19 @@ mutant sender-free-callers-data sender/external_send.render src/messaging.cc "bl
 # buffer: the deletion frees the data the caller still owns.
 mutant sender-delete-with-buffer sender/external_send.render src/messaging.cc "sys_msg|No matching|Cannot prove" "$SEND_OPTS" \
   "    system_message->free_data_but_keep_externals();\n    delete system_message;" "    delete system_message;"
+# The contracts of the encoder's writers that no mutant above changes
+# (mutation-check.sh's inventory): the room check of write_bytes one byte
+# too large (a copy past the buffer); the externals' limit admitting one
+# more; finish accepting a table with blocks missing; write_block's table
+# index one past the table.
+mutant sender-write-bytes-room sender/external_send.render src/messaging.cc "Cannot prove|No matching|bounds" "$SEND_OPTS" \
+  "if (0 < length && length <= capacity_ - cursor_) {" "if (0 < length && length <= capacity_ - cursor_ + 1) {"
+mutant sender-reserve-external-limit sender/external_send.render src/messaging.cc "Cannot prove" "$SEND_OPTS" \
+  "if (externals_count_ >= MESSAGING_ENCODING_MAX_EXTERNALS) {" "if (externals_count_ > MESSAGING_ENCODING_MAX_EXTERNALS) {"
+mutant sender-finish-table sender/external_send.render src/messaging.cc "Cannot prove" "$SEND_OPTS" \
+  "blocks_ != table_size_)" "blocks_ > table_size_)"
+mutant sender-block-table-index sender/external_send.render src/messaging.cc "Cannot prove|No matching|bounds" "$SEND_OPTS" \
+  "if (index < table_size_) {" "if (index <= table_size_) {"
 
 entry string-write          pass "" prims/string_write.gen.c -prover z3v4.5
 # af4ba7ab (memcpy for a copy within one byte array) reverted: no proof...
@@ -3434,6 +3608,9 @@ mutant string-write-oom-after-copy prims/string_write.render src/primitive_core.
   "dest.length() - dest_index) FAIL(OUT_OF_BOUNDS);" "dest.length() - dest_index) FAIL(ALLOCATION_FAILED);"
 
 entry blob-args             pass "" prims/blob_args.gen.c
+# Its mutant (mutation-check.sh): the empty blob with a length of one.
+mutant blob-args-empty-length prims/blob_args.render src/objects.h 'Cannot prove|No matching' "" \
+  'inline Blob() : address_(null), length_(0)' 'inline Blob() : address_(null), length_(1)'
 entry primitive-integer     pass "" prims/integer.gen.c -prover z3v4.5
 mutant primitive-integer-range prims/integer.render src/primitive.h "smi_range|Cannot prove|overflow" "-prover z3v4.5" \
   "if (Smi::is_valid(value)) return Smi::from((word) value);" "if (Smi::is_valid(0)) return Smi::from((word) value);"
@@ -3491,6 +3668,10 @@ mutant float-parse-free prims/float_parse.render src/primitive_core.cc "leak" "-
 mutant float-parse-length prims/float_parse.render src/primitive_core.cc "Cannot prove|No matching" "-prover z3v4.5" \
   "PRIMITIVE(float_parse)@@0 <= from && from < to && to <= input.length()" "0 <= from && from < to"
 entry float-round-boxing pass "" prims/boxed_double.gen.c -prover z3v4.5
+# Its mutant (mutation-check.sh): the allocation failure returned as the
+# error root itself, not marked as an error (the retry rule's result).
+mutant float-round-boxing-unmarked prims/boxed_double.render src/primitive.cc 'Cannot prove|No matching' "-prover z3v4.5" \
+  'Object* Primitive::allocate_double(@@  return mark_as_error(process->program()->allocation_failed());' '  return process->program()->allocation_failed();'
 spawn entry_run LP64 float-round pass "" prims/float_round.gen.c -prover z3v4.5
 # On ILP32 a Smi converted to int cannot take the narrowing error branch.
 defer entry_run ILP32 float-round pass "" prims/float_round.gen.c -allow_dead_code -prover z3v4.5
@@ -3500,6 +3681,10 @@ mutant float-round-precision prims/float_round.render src/primitive_core.cc "Can
   "if (factor == 0) FAIL(INVALID_ARGUMENT);" "if (factor < 0) FAIL(INVALID_ARGUMENT);"
 spawn entry_run LP64 array-new-allocation pass "" prims/array_allocation.gen.c -prover z3v4.5
 defer entry_run ILP32 array-new-allocation pass "" prims/array_allocation.gen.c -prover z3v4.5
+# Its mutant (mutation-check.sh): the length bound off by one (an array of
+# the largest admitted length refused).
+device_mutant array-new-allocation-limit prims/array_allocation.render src/primitive.cc 'Cannot prove|No matching' "-prover z3v4.5" \
+  'if (length < 0 || length > Array::max_length_in_process()) FAIL(OUT_OF_RANGE);' 'if (length < 0 || length >= Array::max_length_in_process()) FAIL(OUT_OF_RANGE);'
 spawn entry_run LP64 array-new pass "" prims/array_new.gen.c -prover z3v4.5
 # An ILP32 smi always fits the int decoded by ARGS.
 defer entry_run ILP32 array-new pass "" prims/array_new.gen.c -allow_dead_code -prover z3v4.5
@@ -3617,6 +3802,11 @@ mutant spawn-method-tag prims/spawn_method.render src/program.h "Cannot prove" "
   "bytecodes.data()[3] == '3'" "bytecodes.data()[3] == '2'"
 mutant spawn-method-legacy prims/spawn_method.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \
   "PRIMITIVE(spawn_method)@@      : -1;" "      : 0;"
+# The method table's record decoder, whose contract no mutant above
+# changes (mutation-check.sh's inventory): the entry read without the
+# record's shift (its low bits taken for the entry).
+mutant spawn-method-entry-shift prims/spawn_method.render src/interpreter_v2.h "Cannot prove" "-prover z3v4.5" \
+  "return records_[index] >> V2_RECORD_ENTRY_SHIFT;" "return records_[index];"
 # The loader's check of the error roots (the `program` predicate's
 # error_roots_ok): the comparison with the next root left out; the heap
 # check taken out.
@@ -3638,6 +3828,13 @@ mutant builtin-classes-tag loader/builtin_classes.render src/verifier_v2.cc "Can
   "program->list_class_id(), INSTANCE_TAG," "program->list_class_id(), ODDBALL_TAG,"
 mutant builtin-classes-range loader/builtin_classes.render src/verifier_v2.cc "Cannot prove" "" \
   "id >= program->class_bits.length()" "id > program->class_bits.length()"
+# The class bits' decoders, whose contracts no mutant above changes
+# (mutation-check.sh's inventory): the instance size in words instead of
+# bytes; the field count without the header taken off.
+mutant builtin-classes-size-unit loader/builtin_classes.render src/program.h "Cannot prove" "" \
+  "& INSTANCE_SIZE_MASK) * WORD_SIZE;" "& INSTANCE_SIZE_MASK);"
+mutant builtin-classes-fields-header loader/builtin_classes.render src/objects.h "Cannot prove" "" \
+  "return (instance_size - HEADER_SIZE) / WORD_SIZE;" "return instance_size / WORD_SIZE;"
 # The unsigned integer readers (`-allow_dead_code`: the int argument's
 # round trip is dead on ILP32): the end check left out (a read past the
 # blob); the little-endian loop started one byte too high.
@@ -4385,6 +4582,17 @@ device_entries() {
   [ "$TIER" = fast ] || return 0
   local d="$ACXX_WORK/gen/ilp32-device-$1" failures=0
   shift
+  # A filtered run that selects none of the group's renderings: nothing
+  # to do (the device model is made from the 32-bit renderings, which a
+  # filtered run does not render).
+  if [ -n "$filter" ]; then
+    local w selected=0 prev=--
+    for w in "$@"; do
+      [ "$prev" = -- ] && [[ "$w" != -* && "$w" == *"$filter"* ]] && selected=1
+      prev="$w"
+    done
+    [ $selected = 1 ] || return 0
+  fi
   ./device-model.sh "$GEN32" "$d" || return 1
   # device_one NAME EXPECT FILE [OPTIONS...]
   device_one() {
@@ -4452,6 +4660,24 @@ defer device_entries pages \
 defer device_entries local-epoch local-epoch/ILP32-device pass prims/local_epoch.gen.c -prover z3v4.5
 defer device_entries time-info time-info/ILP32-device pass prims/time_info.gen.c -allow_dead_code -prover z3v4.5
 
+# The mutants of the model-checker families, one file per area
+# (mc-mutants/*.sh, sourced here: every helper above is defined;
+# mutation-check.sh requires a mutant of every family and property group).
+# The tiers (README, "Mutation coverage"): the mutants of the collector
+# glue (gc1, gc2) and of the devices' allocators (device) are the slow
+# tier's mutant pass (MUTANT_PASS=slow-mutants: run.sh --slow-mutants, and
+# --slow); alloc.sh sets it for its families outside the heap quota; the
+# other areas' mutants (the families behind the sandbox's claims) are in
+# the fast tier unless a `slow` entry says otherwise.
+for mc_mutants in "$ANNOTATED_DIR"/mc-mutants/*.sh; do
+  case "$(basename "$mc_mutants")" in
+    gc1.sh|gc2.sh|device.sh) MUTANT_PASS=slow-mutants ;;
+    *) MUTANT_PASS= ;;
+  esac
+  [ -f "$mc_mutants" ] && source "$mc_mutants"
+done
+MUTANT_PASS=
+
 # The second phase.
 render_status=0
 if [ -n "$render_pid" ]; then
@@ -4468,7 +4694,7 @@ if [ $LIST = 1 ]; then
     BEGIN { while ((getline n < mutants) > 0) mut[n] = 1; while ((getline n < negatives) > 0) neg[n] = 1 }
     { base = $1; sub(/\/[^\/]*$/, "", base)
       kind = (base in mut) ? "mutant" : (base in neg) ? "finding" : "job"
-      print $1 "\t" $2 "\t" kind "\t" $3 }' "$LIST_OUT"
+      print $1 "\t" $2 "\t" kind "\t" $3 }' "$LIST_OUT" | tee "$ACXX_WORK/listing.tsv"
   exit 0
 fi
 
@@ -4504,7 +4730,7 @@ awk -v mutants="$JOBS/mutants.txt" -v negatives="$JOBS/negatives.txt" '
   }
   {
     verdict = $1; name = $2
-    base = name; sub(/\/(LP64|ILP32|ILP32-device|ILP32-4k|ILP32-esp32)$/, "", base)
+    base = name; sub(/\/(LP64|ILP32|ILP32-device|ILP32-4k|ILP32-abi|ILP32-esp32)$/, "", base)
     if (name == "render") { render = verdict; render_detail = $3; next }
     if (name == "constants") { c[verdict]++; next }
     if (base in mut) { m[verdict]++; seen[base] = 1; if (base ~ /^drift-/) d[verdict]++; next }
@@ -4525,6 +4751,18 @@ if [ "$silent_mutants" -gt 0 ]; then
   grep '^silent_mutant=' "$JOBS/evidence.body" | sed 's/^silent_mutant=/FAIL  mutant without a verdict line: /'
   failures=$((failures + silent_mutants))
 fi
+# The mutation coverage (mutation-check.sh, with its self-tests): every
+# model-checker family, its configuration classes, every property group of
+# a harness and every rendering has a mutant, or mutation-coverage.txt says
+# why not. The fast tier with its mutants, unfiltered (or a filter that
+# names it); its summary and the groups per family go into the evidence.
+MUTATION_EVIDENCE=""
+if [ "$TIER" = fast ] && [ "$QUICK" = 0 ] && { [ -z "$filter" ] || [[ mutation-coverage == *"$filter"* ]]; }; then
+  MUTATION_EVIDENCE="$JOBS/mutation-evidence.txt"
+  ./mutation-check.sh --self-test --verdicts "$JOBS/verdicts.txt" --evidence "$MUTATION_EVIDENCE" \
+    --report "$ACXX_WORK/logs/mutation-coverage-report.tsv" > "$JOBS/mutation-check.log" 2>&1 || failures=$((failures + 1))
+  cat "$JOBS/mutation-check.log"
+fi
 {
   echo "# The residual C++ matrix's evidence (verified/cxx/annotated/run.sh)."
   echo "commit=$(git -C "$REPO_ROOT" rev-parse HEAD 2> /dev/null)$( [ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no 2> /dev/null)" ] && echo '+changes')"
@@ -4543,6 +4781,12 @@ fi
   if [ -f "$JOBS/model-check-config.tsv" ]; then
     awk -F'\t' '{ n[$3 "bit_" $4 "_" $5]++ } END { for (c in n) printf "mc_config_%s=%d\n", c, n[c] }' "$JOBS/model-check-config.tsv" | sort
     cp "$JOBS/model-check-config.tsv" "$ACXX_WORK/logs/model-check-config-$TIER.tsv"
+  fi
+  # The mutation coverage: the totals, then per family its harness's
+  # property groups and how many have a mutant.
+  if [ -n "$MUTATION_EVIDENCE" ] && [ -f "$MUTATION_EVIDENCE" ]; then
+    echo "mutation_check=$(grep -q '^ok    mutation-coverage:' "$JOBS/mutation-check.log" && ! grep -q 'self-test FAIL' "$JOBS/mutation-check.log" && echo passed || echo FAILED)"
+    cat "$MUTATION_EVIDENCE"
   fi
 } > "$EVIDENCE"
 noverdicts=$(cat "$JOBS"/*.log 2> /dev/null | grep -c '^NOVERDICT')

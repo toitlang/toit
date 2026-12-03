@@ -89,6 +89,13 @@ static int64 time_read;
 // H-TIME: the monotonic clock (microseconds since the VM's first reading,
 // os.h) reads a value in [0, 2^62] (146,000 years).
 int64 OS::get_monotonic_time() {
+  // The check's one clock reading is the argument of the restart damper's
+  // read (SandboxRestartDamper::delay_us, an inline member the harness
+  // cannot replace): taken under the process mutex, as the damper's entries
+  // must be (the restart path writes them under it). Before (mutation
+  // coverage, 2026-12-03), only the acquisitions were counted: a lock scope
+  // closed before the damper read was not seen.
+  CXXV_ASSERT(held, "read the restart damper under the process mutex");
   ++time_reads;
   time_read = nondet_int64();
   CXXV_ASSUME(0 <= time_read && time_read <= INT64_MAX / 2);

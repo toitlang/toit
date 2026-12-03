@@ -1,0 +1,74 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# The mutation coverage's gaps and why each is one (mutation-check.sh,
+# verified/tools/mutation_coverage.toit; README, "Mutation coverage"). Every
+# model-checker family needs a mutant, in each configuration class it runs
+# in (64: LP64; 32: the hosts' ILP32; device: ILP32-4k, ILP32-abi,
+# ILP32-esp32, FreeRTOS, EC618; known no-verdict jobs aside); every property
+# group of a harness needs a mutant of one of its families; every VeriFast
+# rendering needs a proof mutant. Otherwise a line here; a line that names
+# no gap (it has its mutant now, or names nothing) fails, as does a missing
+# one.
+#
+#   fine HARNESS REASON                (each message of HARNESS is its own group)
+#   family FAMILY REASON               (a family without any mutant)
+#   config FAMILY 64|32|device REASON  (a configuration class without a mutant)
+#   group HARNESS GROUP REASON         (GROUP: a message prefix, `main`, or in a
+#                                       fine harness the message, in double quotes)
+#   rendering FILE REASON              (a VeriFast rendering without a proof mutant)
+#
+# A property group is the prefix of an assertion message (an identifier, a
+# colon and a blank: `oom_clean: `, `ro_kept: `, `not_oom: `,
+# `trace_readonly: `, `P3: `); a harness's unprefixed messages are its group
+# `main`, except in the harnesses below, where each message is a group.
+
+# --- The harnesses of the sandbox's quota, floor and mailbox claims: one
+# group per assertion message.
+fine heap_quota_step the heap quota, the external counter, the floor and the receipt's admission (docs/sandbox-guarantee.md)
+fine heap_quota_run the heap quota from a process's start (the first limit, the slack)
+fine mailbox_quota_step the mailbox quotas and the error replies' allowance
+fine mailbox_quota_run the mailbox quotas from a process's start
+fine mailbox_delivery the mailbox's admission, the reply grants and the floor charge
+fine mailbox_removal the mailbox's removal: refunds, ownership, the lock
+fine mailbox_room the mailbox's room arithmetic
+fine sandbox_start the sandbox's start check against the floor
+fine process_blob_allocation the external buffers' quota and floor
+
+# --- The fine harnesses' messages without a mutant of their own (branch
+# proofs/mutation-coverage, area quota; opentoit-sandbox-artifacts/
+# mutation-coverage/quota.md section 3).
+group mailbox_delivery "release the process mailbox mutex" Locker::leave is private and runs only from its own destructor or an Unlocker on the same const mutex field: every release pairs with its acquire, so any mismatch fails "enter the process mailbox mutex" first
+group mailbox_removal "release the process mailbox mutex" as for mailbox_delivery: a release without its acquire fails "acquire the process mailbox mutex" first
+group sandbox_start "release the process mutex" as for mailbox_delivery: a release without its acquire fails "enter the process mutex" first
+group mailbox_room "admission permits an exact signed counter update" the expression it checks (used + added) is itself overflow-checked: a violation is reported as ESBMC's arithmetic overflow there; without overflow it holds
+group mailbox_removal "observe the same queued head before removal" the same observers are checked again after the removal; a first/last mix-up is reported as either message (the harness's arbitrary tail may alias the head)
+group mailbox_removal "publish the new queue and counters before unlock" a write after the removal's unlock moves the unlink after it too, which "unlink the head before destroying it under the mailbox lock" reports first on every path but the retained notification's
+group mailbox_removal "preserve the successor or restore the empty FIFO" its tail, head and emptiness parts are the publication check's; its own part (the successor's link) changes only when the head stays linked, which an earlier assertion reports
+group mailbox_delivery "destroy a system message only once" delivery never destroys the incoming message: one destruction already fails the ownership check of "admit exactly when ...", a second needs two deletes
+group mailbox_delivery "mailbox or floor rejection does not allocate grant storage" grant_send_to allocates only when it records a grant, which "publish a new reply grant only with a delivered request" reports first
+group mailbox_delivery "link only the prior tail to the accepted message" every link defect of LinkedFifo::append or insert_after also breaks the anchor or the tail on the unprefixed path ("append only the accepted message at the tail" first) or the harness's own prefix
+group mailbox_quota_step "the charges stay representable" a charge that does not fit is an overflow of the VM's own ++ or += size, which --overflow-check reports in process.cc first
+group heap_quota_step "the spaces hold whole pages" the page counters change only in the stubs: one asserts "install whole pages" (mutant heap-quota-grow-partial-page), the others take page multiples
+group heap_quota_run "the spaces hold whole pages" as for heap_quota_step
+group heap_quota_step "a receipt is adopted, refused for now or refused for good" the result is the three-valued ExternalAdmission enum and every return names one of them
+group heap_quota_step "collect the heap under test" the job has one heap: a violation needs a heap object that does not exist
+group heap_quota_step "read a space of the heap under test" as "collect the heap under test"
+group heap_quota_run "collect the heap under test" as for heap_quota_step
+group heap_quota_run "read a space of the heap under test" as for heap_quota_step
+group heap_quota_run "the heap under test" object_heap() returns &object_heap_: a consistency check of the harness's own stubs
+group sandbox_start "a start is short of memory exactly when the free system heap is below the start mark" the verdict has three values and the two assertions before it fix it: it cannot fail first
+group process_blob_allocation "consult the requesting process quota" one process and one heap exist; the message checks only `this`, and the number of calls is checked by "select exactly the valid allocation path"
+
+# --- Clause groups and families without a mutant (areas scheduler, image).
+group timer_arm "not_oom" timer.arm has no failure path of its own (every error comes from the shared ARGS unpacking): no realistic MALLOC_FAILED defect in src/; the property is checked (the null object is the extern word or a heap reference since this branch; before, only the word, and it held vacuously)
+group timer_init "ro_kept" the snapshotted object is a static of the harness the primitive cannot reach: only a wild pointer could write it, which ESBMC reports as a pointer violation
+group smi_product "P4" compiled only with CXXV_SMI_PRODUCT_EXACT, which no job sets: the exact product gave no verdict (README, "checked-by"); nothing is claimed for it
+family snapshot-reach it checks the harness library (oom_clean.h, cxxv::Snapshot) on the harness's own structs, nothing of src/; with the old snapshot header it fails at every width (opentoit-sandbox-artifacts/device-abi-audit, logs/snapshot-reach-old-header.log)
+group snapshot_reach "main" as `family snapshot-reach`
+
+# --- VeriFast entries that are no rendering of C++: hand-written lemma
+# files and models (nothing of src/ to mutate); the renderings that use
+# them have mutants of their own.
+rendering decoder/radix.c the proofs of radix.h's lemmas (read_cardinal's digit bound); the decoder's renderings that use them have mutants (decoder-*)
+rendering encoder/cardinal.c the proof of cardinal.h's step lemma (write_cardinal's byte bound); message_encoder's mutants (f708ad5d-*) use it
+rendering model/smi.c the shared Smi definitions checked against the renderings' imported contracts; ESBMC's smi-cpp job compares them with src/objects.h
