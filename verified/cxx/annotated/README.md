@@ -371,6 +371,37 @@ in its evidence:
 * The mutants of the model-checker families that had none are in
   `mc-mutants/AREA.sh` (sourced by run.sh after its helpers), one file per
   area; the VeriFast ones next to their entries in run.sh.
+* Tiers. The fast tier (the gate) runs the mutants of the families behind
+  the sandbox's claims: the quotas, the mailbox, the floor and the start
+  check, the parsing of images and messages, the primitives' clause groups
+  (retry rule, read-only clause, never-OOM), the core entry, the loader and
+  verifier glue, the heap quota's allocators (alloc.sh's first families).
+  The slow tier's **mutant pass** (`run.sh --slow-mutants`, which runs it
+  alone; `run.sh --slow` runs it too) holds the mutants of the collector
+  glue (`gc1.sh`, `gc2.sh`), the devices' allocators (`device.sh`) and the
+  other allocator families (alloc.sh sets `MUTANT_PASS=slow-mutants` for
+  them); a mutant with a `slow` entry is in the slow tier as before. **Run
+  the slow mutant pass before the integration branch advances over a
+  change of the collector glue or the allocators, and at least weekly**,
+  then `mutation-check.sh --record` and commit the ledger.
+* The ledger. Every model-checker mutant's verdict goes to the checkout's
+  ledger, `$ACXX_WORK/logs/mutant-ledger.tsv` (run.sh `mutant_record`: the
+  mutant, its tier, the hash of its current text, the date, the result).
+  The hash (`mutant_hash`, and the same computation in
+  mutation_coverage.toit) covers the harness and the harness files it
+  includes, the property, the change (FROM, TO) and the options other than
+  -I. `mutation-check.sh` fails when a mutant has no killed run of its
+  current text in that ledger or the committed one, `mutant-ledger.tsv`
+  (`mutation-check.sh --record` copies the kills there, one line per
+  mutant: its latest killed run): a mutant listed but never run, or not
+  run since its harness or change changed, fails the gate. The fast tier's
+  mutants are recorded by the run that checks them; those of the slow tier
+  and the mutant pass come from the committed ledger. The evidence lists
+  every mutant's tier, its last run and result, and whether that run was of
+  its current text (`mutation_mutant NAME/ABI tier=... last=... result=...
+  hash=current|stale|never`). The VeriFast mutants run in every fast tier
+  (their verdict lines are in the same run); the mutant modes of
+  process-array-allocation (its own verdict tool) too.
 * `RUN_MC_SLOT_DIR` lets several filtered runs (each with its own
   `ACXX_WORK`) share one `RUN_MC_JOBS` bound; `PREFETCH_JOBS` (else
   `RUN_JOBS`) bounds the Clang dumps one render starts at once.
