@@ -31,9 +31,11 @@
 //! jobs, not assumed alone: the ESBMC jobs `heap-quota-*` (the default
 //! build: every entry point that changes a counter, from any state with
 //! the invariant, and the base case of a new process) and
-//! `heap-quota-rust-*` (TOIT_SANDBOX_RUST_GC: the copying mode's growth and
-//! the proved collector's glue, H-GC-R) prove that each C++ entry point
-//! keeps it (docs/sandbox-guarantee.md 1.2, "Heap jobs").
+//! `heap-quota-rust-*` (TOIT_SANDBOX_RUST_GC: the copying mode's growth,
+//! external allocation, refund and limit) prove that each C++ entry point
+//! keeps it, under the collectors' contracts H-GC (the generational one)
+//! and H-GC-R (the proved one's glue) (docs/sandbox-guarantee.md 1.2,
+//! "Heap jobs").
 //!
 //! The run-level statement (`theorem_process_heap_bound`): in every state
 //! of every run of an untrusted program, and inside a run after every

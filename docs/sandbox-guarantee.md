@@ -69,7 +69,10 @@ Branch fix/receive-quota
 the heap quota) and 15 (the first limit, slack one page) and updated
 clause 10, its statements (1.2, heap jobs: H-RECV gone) and roadmap item
 14c; it also merged roadmap row 14, which
-appeared twice.
+appeared twice. Branch proofs/heap-bound (2026-12-03) updated clause 10
+(the heap bound, a Verus theorem over whole runs), its statements (1.2:
+`theorem_process_heap_bound`, the heap jobs with the TOIT_SANDBOX_RUST_GC
+family, H-GC narrowed), roadmap row 14 (c) (new epoch c5ae707e) and section 7 (item 16: the copying mode's size guard wrapped; fixed).
 Where a number comes from a document
 rather than from code, the document is named.
 
@@ -246,10 +249,36 @@ size (32 or 64 bits):
    bytes), and the whole mailbox is within the receiver's quotas times
    `RECEIVER_FACTOR` (4) plus the error replies' allowance (8 replies),
    under hypotheses stated in 1.2.
-10. **Heap: the accounting invariant** (since 2026-11-30, branch
+10. **Heap: the bound** (since 2026-12-03, branch proofs/heap-bound;
+   Verus `theorem_process_heap_bound`, `verified/core/src/quota.rs`, both
+   word sizes). In every run of *P* (at its start and when it is preempted
+   or yields, and inside the run after every instruction: the run loop's
+   invariant), the process heap with a quota `M > 0` (the policy's
+   `max_heap_bytes`) holds at most `max(M, 1 page)` bytes of old-space and
+   new-space (copying-space) pages plus external memory charged to it, and
+   at most `M` when `M` is at least a page (the slack `max(0, 1 page - M)`
+   is the initial page). The heap view carries the C++ counters as ghost
+   state and `Machine::refines` their invariant; no verified code changes
+   them (the core holds no permission for those words), and every C++
+   call that may is contracted to keep the invariant (the accounting
+   clause), which is not assumed alone: the ESBMC jobs below prove it of
+   each C++ entry point, for the default build (`heap-quota-*`) and for
+   the proved collector's configuration TOIT_SANDBOX_RUST_GC
+   (`heap-quota-rust-*`, since branch proofs/heap-bound). What the bound
+   rests on, beyond the contracts of 1.2: the collector's contract H-GC
+   for the default (generational) collector, narrowed (1.2); for
+   TOIT_SANDBOX_RUST_GC the collection's contract H-GC-R (no page added:
+   proved of the collector, `tn <= nf`, Verus, `verified/gc`
+   `entry::collect_inplace`; of the C++ glue around it, reviewed); the
+   configuration hypotheses H-CFG, H-SIM (hosts), H-ROOM (trusted heaps of
+   the proved collector). Outside the bound: the generational collector's
+   to-space (the per-heap spare page on hosts, the VM-wide one on devices:
+   one page, never charged), chunk descriptors, page metadata, the proved
+   collector's tables and the finalizer nodes (malloc).
+   Its C++ part, **the accounting invariant** (since 2026-11-30, branch
    proofs/heap-accounting; ESBMC jobs `heap-quota-*`, both word sizes,
    by induction over the heap's entry points; the C++ part (a) of the
-   heap plan, not yet the heap bound theorem). In every reachable state
+   heap plan). In every reachable state
    of a process heap with a quota `M > 0` (the policy's `max_heap_bytes`)
    the external counter is the sum of the live external registrations,
    the pending limit and the limit are at most `M`, and the old-space and
@@ -268,7 +297,10 @@ size (32 or 64 bits):
 
 Clause 7 is its own Verus theorem (`theorem_process_program_heap`,
 `verified/core/src/readonly.rs`), under the hypotheses of
-`theorem_process_image`.
+`theorem_process_image`. Clause 10's bound is its own Verus theorem
+(`theorem_process_heap_bound`, `verified/core/src/quota.rs`), under the
+hypotheses of `theorem_process` (the accounting clause is part of the
+contracts it rests on); its C++ part is the ESBMC jobs of 1.2.
 Clauses 1, 2, 4 and 6 are one Verus theorem, `theorem_process`
 (`verified/core/src/process.rs`, listed in `verified/THEOREMS.txt`;
 clause 6 is its conclusion `prim_listed` together with the
@@ -478,6 +510,57 @@ does not constrain the `ro` flag of the objects a primitive creates
 (nor does `heap_extended`), so the spec does not exclude a new
 read-only object outside the program heap; the machine allocates none
 (section 5, item 4a).
+
+**`theorem_process_heap_bound`** (`verified/core/src/quota.rs`, branch
+proofs/heap-bound, 2026-12-03; clause 10). Definitions: `HeapAcct` is
+the ghost record of the C++ heap's counters (`old`, `new`: the bytes of
+the old space's and the new or copying space's pages, `Space::size`;
+`ext`: `ObjectHeap::external_memory_`; `reg`: the sum of the accounting
+sizes of the live registrations; `limit`, `pending`: `limit_`,
+`pending_limit_`; `max`: `max_heap_size_`, the policy's `max_heap_bytes`, 0
+for none; `page`: `TOIT_PAGE_SIZE`), carried by the heap view
+(`view::Heap::acct()`). `acct_ok(a)`: `page > 0` and, for `max > 0`,
+`ext == reg`, `pending <= max`, `limit <= max`, the counters
+non-negative, `old + new + ext <= quota_bound(a)` (`max(max, page)`), `old`
+and `new` multiples of the page: heap_quota.h's (A) to (D).
+`heap_bounded(a)`: for `max > 0`, `old + new + ext <= max(max, page)`,
+and `<= max` when `max >= page`. The theorem: with the hypotheses of
+`theorem_process` (`scheduled`, `loaded`, `!unchecked`), for every run `i`,
+`heap_bounded(ms[i].heap.acct())` and, if the run ended preempted or
+yielded, `heap_bounded(es[i].heap.acct())`; `lemma_inv_heap_bound`: every
+machine with `Machine::inv` (the run loop's invariant: after every
+instruction) is bounded. The proof is `theorem_process`'s induction:
+`acct_ok` is a conjunct of `Machine::refines` and of `prims::heap_inv`.
+Where it comes from: (1) no verified code changes the counters: every
+verified mutator of the heap view ensures `final(self).acct() ==
+old(self).acct()` (proved), and the machine's own updates leave the view
+(`Machine::same`, `local_step`, `heap_only` carry the equality); the core
+holds no permission for the counters' words, and its inline allocation
+(`Runtime::bump`) moves the new space's top inside its window; (2) the
+accounting clause of the contracts at the C++ boundary: every contract
+that ensures `refines` (the allocation, raise, stack-growth and primitive
+seams, `theorem::resumed`, the run's entry machine) states `acct_ok`
+after, having required it before; `loader::started` states it of a new
+process (an explicit conjunct); the five `ffi::Allocator` contracts state
+`acct_ok(old) ==> acct_ok(new)` (an explicit clause, CONTRACTS.toml
+"accounting"), and their out-of-memory clause (`*final(heap) ==
+*old(heap)`) now covers the counters too. The clause is backed by the
+ESBMC jobs (below, "Heap jobs"): each C++ entry point the calls are made
+of keeps (A) to (D) from any state that has them (`heap-quota-grow`,
+`-external`, `-refund`, `-limit`, `-receive-admitted`; with
+TOIT_SANDBOX_RUST_GC `heap-quota-rust-grow`, `-external`, `-step`), a new
+process has them (`heap-quota-run`), and a failed allocation changes no
+counter (the property "a failed allocation leaves the counters as they
+were", since branch proofs/heap-bound). Not machine-checked: that each
+C++ call is a sequence of those entry points (the seams' bodies:
+`toit_v2_allocate_*`, `toit_v2_grow_stack`, the C++ primitives of the
+untrusted set, the scheduler and the collector between runs; the same
+reading as the read-only clause's, section 2.4) and the interpretation of
+the ghost record as the C++ counters at each call. No new trusted item,
+`assume` or `external_body`: the counters a heap view starts with are
+`quota::counters()` (`Ghost(arbitrary())`, a verified function); the
+clause extends the text of existing contracts (TRUSTED.md section 6,
+"Heap accounting"). `quota.rs` is not an epoch input; `exec.rs`, `view.rs`, `ffi.rs` and `loader.rs` are: new epoch c5ae707e (ghost state only; the device code was not compared).
 
 **`theorem_cpu_step`, `theorem_cpu_quiet`** (`verified/core/src/cpu.rs`,
 branch proofs/resource-bounds, 2026-11-30; clause 8). Definitions:
@@ -955,8 +1038,8 @@ only, and for the devices it was not established);
 branch proofs/heap-accounting, 2026-11-30; clause 10; the negative
 job `heap-quota-receive`, the finding of section 7 item 14, is gone since
 its fix, branch fix/receive-quota, 2026-12-01). The counters of a process heap (the default
-generational heap; the copying and proved collectors behind
-TOIT_SANDBOX_COPYING_HEAP and TOIT_SANDBOX_RUST_GC are not covered): `O`
+generational heap; the proved collector's configuration TOIT_SANDBOX_RUST_GC since branch proofs/heap-bound, below; the host prototypes behind
+TOIT_SANDBOX_GC_PROTOTYPES are not covered): `O`
 and `N` the bytes of the old and new space's chunks (`Space::size`), `E`
 = `external_memory_`, `L` = `limit_`, `P` = `pending_limit_`, `M` =
 `max_heap_size_` (installed by the `Process` constructor from the policy;
@@ -1027,12 +1110,48 @@ never saturates; (D) `O` and `N` are page multiples.
   (`allocate_chunk`'s rejected pages, `take_spare_chunk`'s candidate:
   transient), and the messages (checked at delivery,
   `message_floor_allows_locked`, clause 9's jobs).
-* Hypotheses: (H-GC) `TwoSpaceHeap::collect_new_space` keeps the new
-  space's chunk, gives the old space pages only by promotion through
-  `OldSpace::allocate` (the GROW step), otherwise releases whole chunks,
-  refunds external memory only for dead registrations and may take the
-  per-heap spare page (its body is replaced by this contract; the
-  collector is trusted, item 11); (H-RECV, until 2026-12-01: the receiver
+* Hypotheses: (H-GC, the default build's generational collector only;
+  narrowed by branch proofs/heap-bound) `TwoSpaceHeap::collect_new_space`
+  changes the counters only by these steps: (i) the new space ends with
+  one page, the to-space page swapped in for the from-space page
+  (`swap_semi_spaces`; proved of the swap in isolation by
+  `gc-spare-exchange`, and that the spare is one page by
+  `gc-spare-lifecycle` and `gc-spare-selection`); (ii) the old space
+  gets pages only by promotion through `OldSpace::allocate`, each the GROW
+  step this family proves from any state; (iii) it releases only whole
+  old-space chunks (the sweep, `gc-sweep-chunk`: an empty chunk unlinked,
+  then freed; the compaction's `mark_chunk_ends_free`), which lowers `O` by
+  page multiples; (iv) it refunds external memory only by ending a
+  registration, through `VmFinalizerNode::free_external_memory` (the
+  REFUND step; that the key is dead is memory safety, `gc-external-finalizer`,
+  not accounting); (v) it may take the per-heap spare page, outside the
+  counters. What is still assumed of it (its body is replaced by this
+  contract): that these are its only changes of the counters, a frame
+  property of the collector's code (the counters' fields are private to
+  `ObjectHeap`, `Space` and `TwoSpaceHeap` and written only by
+  `register_external_allocation`/`unregister_external_allocation`,
+  `Space::append`, `SemiSpace::take_survivors`/`remove_chunk`, the two
+  `remove_wherever` sites and the spare-chunk exchange: reviewed, not
+  machine-checked), and that it writes no counter through a stray pointer
+  (the collector is trusted, item 11). Its to-space is the spare page,
+  not charged to the quota (outside the bound, above). (H-GC-R, the
+  TOIT_SANDBOX_RUST_GC configuration's collection, `heap_quota_rust`:
+  `TwoSpaceHeap::collect` keeps a non-empty subset of the copying space's
+  pages and refunds external memory only by ending registrations, by the
+  sizes `rust_gc_fill_nodes` read before the call (the FREE verdicts of
+  `rust_gc_apply_verdicts`); a collection whose tables can't be had is
+  skipped and changes nothing): the collector itself is proved to add no
+  page (`entry::collect_inplace` ensures `tn == 0 || 1 <= tn <= nf`, Verus,
+  both widths, since branch proofs/heap-bound; it has no to-space) and to
+  give a FREE verdict only to a key with its finalizer bit set (`fin::fate`),
+  the glue's page-list rebuild and verdict surgery (`SandboxRustCollector::collect`,
+  the assumption `sandbox_gc_verdicts`) are reviewed: an ESBMC job of the
+  glue (opentoit-sandbox-artifacts/heap-bound) ran out of memory in the
+  finalizer lists' surgery; (H-ROOM, TOIT_SANDBOX_RUST_GC, trusted heaps only) the room
+  the policy gives trusted heaps of the proved collector
+  (`rust_gc_trusted_room`, a configuration value in KB) is at most
+  `INTPTR_MAX / 2` bytes (`rust_gc_adjust_limit` adds it to the heap's
+  bytes); (H-RECV, until 2026-12-01: the receiver
   had room for the message's blocks; the code establishes it since branch
   fix/receive-quota, section 7 item 14); (H-CFG) the floor and the growth headroom sum to a word
   (configuration; `sandbox_heap_room` adds them unchecked, so 32-bit host
@@ -1107,6 +1226,49 @@ never saturates; (D) `O` and `N` are page multiples.
   the monitors, the process epoch, `process-send-body` and
   `process-blob-allocation` (whose property now includes the device's
   floor refusal; mutant `process-blob-allocation-floor-ignored`).
+* The failed allocation (branch proofs/heap-bound): a failed GROW (the
+  mutator's `TwoSpaceHeap::allocate`) or EXTERNAL allocation leaves the
+  counters as they were (property "a failed allocation leaves the counters
+  as they were", in `heap-quota-grow` and `-external`; mutant
+  `heap-quota-failed-external-charge`, a failed external allocation that
+  keeps its charge): the core's `ffi::Allocator` contracts say a failed
+  allocation leaves the heap view, which since this branch carries the
+  counters.
+* The proved collector's configuration (branch proofs/heap-bound; harness
+  `verified/cxx/harness/heap_quota_rust.cc`, jobs `heap-quota-rust-grow`,
+  `-external`, `-step`, each LP64, ILP32, ILP32-4k and ILP32-esp32):
+  TOIT_SANDBOX_RUST_GC with TOIT_SANDBOX_COPYING_HEAP, where the heap of an
+  untrusted process is in the copying mode of `src/sandbox_gc.cc`. The
+  invariant gains (E) `O = 0` and `N >= 1 page`. The inductive step, from
+  any copying-mode state with (A) to (E) (symbolic counters, limits,
+  quota, floor settings, policy kind, allocation window, reopenable tail,
+  stress window, page budget, pool knobs): GROW is `TwoSpaceHeap::
+  copying_allocate` (the bump, then `copying_allocate_slow`: the reopened
+  tail, the stress window, or a new page from the system heap or, for a
+  trusted heap, the page pool, only when `max_external_allocation` leaves
+  a page; the proved collector's tables, malloc'ed, outside the counters),
+  EXTERNAL the same allocators as the default build with the header from
+  the copying space, `-step` the glue's variant of the refund
+  (`VmFinalizerNode::external_memory`, `free_external_memory(memory,
+  size)`), `ByteArray::neuter` and LIMIT (`ObjectHeap::gc`, the collection
+  by H-GC-R, `rust_gc_adjust_limit` for trusted heaps, `L = M`); the failed
+  allocation's property as above. RECEIVE runs in the default build only:
+  its code under test has no branch on these options and reaches no
+  allocation. The base case is the default build's (`heap-quota-run`:
+  the constructors on the initial page; `enable_copying_gc` changes no
+  counter), not run in this configuration. Hypotheses: H-GC-R, H-CFG,
+  H-SIM (hosts), H-ROOM (above). Functions under test: the default
+  build's, and, extracted by run.sh, `TwoSpaceHeap::{process,
+  copying_cut_window, copying_allocate_slow, rust_gc_adjust_limit}` and the
+  glue's refund. Mutants (each in all four configurations): a page taken
+  whatever the room (`heap-quota-rust-room`), a page taken but not added to
+  the space (`-page-unlisted`), a failed external allocation that keeps
+  its charge (`-failed-external-charge`), the copying mode's allocation
+  sent to the generational heap, whose old space then grows (`-old-space`),
+  the glue's refund of a string a byte short (`-refund-short`), a trusted
+  heap's limit not capped by the quota (`-trusted-limit`), and the finding of
+  section 7 item 16 put back (`-size-wrap`). Tiers: GROW and
+  `-step` fast; EXTERNAL slow (ILP32 337 s CPU alone).
 
 **The start mark** (`verified/cxx/harness/sandbox_start.cc`, job
 `sandbox-start`, since 2026-12-03, branch proofs/audit-leftovers): the
@@ -1717,7 +1879,7 @@ the effort. Sizes: small (hours to a day), days, weeks.
 | 11 | The collector and allocator in Rust and Verus, delivering `gc_steps` and establishing `heap_model_ok` | removes `gc_equiv_trans`, `stack_copy_equiv`, `gc_owns`, the heap and stack bridges, the GC part of `resumed`, the derivation points after collections | weeks to months | the pilot (`gcbridge`) | redesign; **in progress**: the proved collector crate `verified/gc` (Verus, both widths; `verified/gc/check.sh`) is in the tree behind the opt-in TOIT_SANDBOX_RUST_GC (default off), resting on the assumptions `sandbox_gc_roots` and `sandbox_gc_verdicts` and the derivation point `entry::derive` |
 | 12 | ~~IPC: prove the 7 decoder assumptions and `two_pass_room`, or a message format that a single-pass encoder and a self-bounding decoder handle~~ **Done 2026-11-28** (branch ipc/prove-assumptions): a message format with a header (the encoding's length, the number of blocks) and a table of the out-of-line blocks; the writers check their room, the decoder checks every read against the length and every block against the table, deallocate frees the table; 7 assumptions removed (`gc_owns` stays: GC-class, item 11) | removes 7 of the 11 assumptions | weeks | none | new message format, proof |
 | 13 | The 4 no-verdict LP64 jobs (5 before branch loader/proved retired `image_layout_error`) and the ILP32 slow tier in a regular run | removes "for 32-bit words only" from the host statement | days (restructure fixtures) | none | proof engineering |
-| 14 | Resource bounds as theorems (heap quota, mailbox, run time). **Partly done 2026-11-30** (branch proofs/resource-bounds): (a) CPU, clause 8: the spec-level theorem `theorem_cpu_step`/`theorem_cpu_quiet` (work between repeat points); ~~**14a** close the LOOP hole (section 7, item 12)~~ **done 2026-11-30** (branch fix/loop-preemption: the verifier rule `loop_calls`, a loop step's target is an INVOKE_BLOCK; new epoch 108fb4ca; no core change; +28 B of device verifier code, riscv32imac -Os; `theorem_loop_calls`, `theorem_cpu_step_checked`, `theorem_cpu_quiet_checked`); ~~**14b** the UNWIND amortization as a theorem~~ **done 2026-11-30** (branch proofs/cpu-gaps: a count of own tokens at home over the stack's values, not the verifier's kinds, since a TRY's resource throw makes token kinds without a pop; `theorem_cpu_step_bounded`, `theorem_cpu_quiet_bounded`, bound `frames * (4C + 3) + (C + 1) * stack`; the task transfer's step `theorem_transfer_step`; the cross-task sum of the transfers argued, about a week; proof only, no code or epoch change); ~~**14c** export the run-level statement~~ **done 2026-11-30, (iv) done 2026-12-01** (branch proofs/cpu-run-level: (i) `step::read_post` in every reading handler and `rread_post` in `step_r`/`step_c`/`step_cold`, (ii) `step_post` gives `ran || grew || dretry`, (iii) `cpu_run::run_inv` as `run_loop`'s loop invariant with `theorem_run_bounded` and `theorem_run_preempted` (hypothesis H-store; `nd` double-operator retries counted, 0 under H-room); ghost only, device code identical, no epoch change; (iv) the cross-task sum for the transfers ~~open~~ done 2026-12-01 (branch proofs/cpu-transfers: the measure of all tasks `cpu_tasks::gpsi`, `theorem_cpu_step_tasks`, `theorem_transfer_tasks`, `theorem_gc_tasks`, `theorem_cpu_quiet_tasks`, and `run_inv_tasks` in `run_inv` with `theorem_run_bounded_tasks`, `theorem_run_preempted_tasks`: no task-transfer exception; the bound counts the tasks in the heap at the last read, whose number only the heap quota limits; task creation needs no term; ghost only, device code identical, no epoch change)). History of 14c: `step_post`/`steps_post` allow a `Next` that does not advance and slow paths that are `reaches`, so a count of `run_loop` iterations needs a ghost step relation in their contracts (ghost only, no code change, about a week), and a contract for the preemption word (a new trusted item: the owner's decision) to state "returns within N steps of a request" rather than "N steps between repeat points". The second part is done without a trusted item since branch proofs/cpu-gaps: every read is an event of the ghost `view::ReadLog`, and the read sites' verified contracts say they read once and leave the run loop exactly when the read found a request (`step::read_once`; 1.2); the run-level statement can then take "every read after the request finds it" as its hypothesis about the C++. Still open (ghost only, about a week): (i) every handler's post (`step_post`/`rpost`) states that a transition that is a checked point read the word (push handlers, tail calls, BRANCH_BACK arms; a slow path may read twice: "at least one read, and the last decides"); (ii) every `Ctl::Next` is a `quiet3` step, a checked point, or a collection-only step that is not repeated (the grow-and-retry paths: a retry after a successful grow has room, so at most one per instruction; state it with a ghost "grown" flag in the run loop); (iii) the run loop's invariant carries `psi` of the state at the last read and the step count since, and its post gives "after the first read that finds a request, `run_loop` returns; between two reads at most `psi` steps, each at most one primitive call"; (iv) the cross-task sum for the transfers (clause 8). (b) Mailbox, clause 9: the inductive invariant of the C++ mailbox (ESBMC, both widths) under H1 and H2 (H3 dropped 2026-11-30: the counter guard of item 13); open: per-sender scope (policy decision), H2 by proving the encoder's error reply (the delegating-constructor work-around of process_send). (c) Heap: **the C++ accounting part done 2026-11-30** (branch proofs/heap-accounting, clause 10): the allocator's accounting as an inductive invariant over its entry points (ESBMC jobs `heap-quota-*`, both widths: base case, step per entry point, the floor at its two checking sites), with the exact slack `max(0, 1 page - M)` (since the fix of item 15; `max(0, 2 pages - M)` before); it found that a received message's blocks are not charged against the quota (section 7, item 14; **fixed 2026-12-01**, branch fix/receive-quota: the receipt is admitted against the quota, `Process::adopt_external_allocations`, and the jobs no longer assume H-RECV) and the first-limit slack (item 15; **fixed 2026-12-01**, the same branch). Remaining: the collector's to-space reservation charged to the quota through the `PageSource::reserve` contract (H-GC is today a hypothesis; with TOIT_SANDBOX_RUST_GC the copying heap's own growth path, `copying_allocate_slow`, needs the same jobs); the floor as a VM-wide invariant over the sites listed in 1.2 (heap jobs) that the floor jobs do not cover (the per-heap spare page, finalizer nodes, timers, notifiers, chunk descriptors); the accounting clause in the allocator contracts the core relies on (Verus side, V2). The plan is in `opentoit-sandbox-artifacts/resource-bounds/README.md` ("Heap plan"): the wanted theorem is "a sandboxed process' heap (object pages plus external memory charged to it) never exceeds `max_heap_bytes`, and no allocation of any process takes the system below the sandbox floor"; it needs the allocator's contract to state its accounting (`ObjectHeap::reserved_heap_bytes`, `limit_`, `max_heap_size_`) as an invariant over its entry points (allocation, external allocation and free, GC page reservation `PageSource::reserve` counted against the quota, page release), the collector proof's to-space reservation bound (`2 * nf + 1` pages, proved) charged before it writes, and the floor check on every page the C++ allocates for a sandbox; ESBMC-style inductive jobs for the C++ accounting (1 to 2 weeks), the Rust collector's reservation against the quota in Verus (1 week, after item 11 lands as the default), the floor as a VM-wide invariant (1 to 2 weeks: every allocation site, external memory included) | moves quotas from "enforced and tested" to "proved" | weeks | 11 for the heap | proof; 14a a verifier or run-loop change |
+| 14 | Resource bounds as theorems (heap quota, mailbox, run time). **Partly done 2026-11-30** (branch proofs/resource-bounds): (a) CPU, clause 8: the spec-level theorem `theorem_cpu_step`/`theorem_cpu_quiet` (work between repeat points); ~~**14a** close the LOOP hole (section 7, item 12)~~ **done 2026-11-30** (branch fix/loop-preemption: the verifier rule `loop_calls`, a loop step's target is an INVOKE_BLOCK; new epoch 108fb4ca; no core change; +28 B of device verifier code, riscv32imac -Os; `theorem_loop_calls`, `theorem_cpu_step_checked`, `theorem_cpu_quiet_checked`); ~~**14b** the UNWIND amortization as a theorem~~ **done 2026-11-30** (branch proofs/cpu-gaps: a count of own tokens at home over the stack's values, not the verifier's kinds, since a TRY's resource throw makes token kinds without a pop; `theorem_cpu_step_bounded`, `theorem_cpu_quiet_bounded`, bound `frames * (4C + 3) + (C + 1) * stack`; the task transfer's step `theorem_transfer_step`; the cross-task sum of the transfers argued, about a week; proof only, no code or epoch change); ~~**14c** export the run-level statement~~ **done 2026-11-30, (iv) done 2026-12-01** (branch proofs/cpu-run-level: (i) `step::read_post` in every reading handler and `rread_post` in `step_r`/`step_c`/`step_cold`, (ii) `step_post` gives `ran || grew || dretry`, (iii) `cpu_run::run_inv` as `run_loop`'s loop invariant with `theorem_run_bounded` and `theorem_run_preempted` (hypothesis H-store; `nd` double-operator retries counted, 0 under H-room); ghost only, device code identical, no epoch change; (iv) the cross-task sum for the transfers ~~open~~ done 2026-12-01 (branch proofs/cpu-transfers: the measure of all tasks `cpu_tasks::gpsi`, `theorem_cpu_step_tasks`, `theorem_transfer_tasks`, `theorem_gc_tasks`, `theorem_cpu_quiet_tasks`, and `run_inv_tasks` in `run_inv` with `theorem_run_bounded_tasks`, `theorem_run_preempted_tasks`: no task-transfer exception; the bound counts the tasks in the heap at the last read, whose number only the heap quota limits; task creation needs no term; ghost only, device code identical, no epoch change)). History of 14c: `step_post`/`steps_post` allow a `Next` that does not advance and slow paths that are `reaches`, so a count of `run_loop` iterations needs a ghost step relation in their contracts (ghost only, no code change, about a week), and a contract for the preemption word (a new trusted item: the owner's decision) to state "returns within N steps of a request" rather than "N steps between repeat points". The second part is done without a trusted item since branch proofs/cpu-gaps: every read is an event of the ghost `view::ReadLog`, and the read sites' verified contracts say they read once and leave the run loop exactly when the read found a request (`step::read_once`; 1.2); the run-level statement can then take "every read after the request finds it" as its hypothesis about the C++. Still open (ghost only, about a week): (i) every handler's post (`step_post`/`rpost`) states that a transition that is a checked point read the word (push handlers, tail calls, BRANCH_BACK arms; a slow path may read twice: "at least one read, and the last decides"); (ii) every `Ctl::Next` is a `quiet3` step, a checked point, or a collection-only step that is not repeated (the grow-and-retry paths: a retry after a successful grow has room, so at most one per instruction; state it with a ghost "grown" flag in the run loop); (iii) the run loop's invariant carries `psi` of the state at the last read and the step count since, and its post gives "after the first read that finds a request, `run_loop` returns; between two reads at most `psi` steps, each at most one primitive call"; (iv) the cross-task sum for the transfers (clause 8). (b) Mailbox, clause 9: the inductive invariant of the C++ mailbox (ESBMC, both widths) under H1 and H2 (H3 dropped 2026-11-30: the counter guard of item 13); open: per-sender scope (policy decision), H2 by proving the encoder's error reply (the delegating-constructor work-around of process_send). (c) Heap: **the C++ accounting part done 2026-11-30** (branch proofs/heap-accounting, clause 10): the allocator's accounting as an inductive invariant over its entry points (ESBMC jobs `heap-quota-*`, both widths: base case, step per entry point, the floor at its two checking sites), with the exact slack `max(0, 1 page - M)` (since the fix of item 15; `max(0, 2 pages - M)` before); it found that a received message's blocks are not charged against the quota (section 7, item 14; **fixed 2026-12-01**, branch fix/receive-quota: the receipt is admitted against the quota, `Process::adopt_external_allocations`, and the jobs no longer assume H-RECV) and the first-limit slack (item 15; **fixed 2026-12-01**, the same branch). **The heap bound theorem done 2026-12-03** (branch proofs/heap-bound, clause 10): `quota::theorem_process_heap_bound` (Verus, both widths) over whole runs, the accounting clause in the contracts at the C++ boundary (`Machine::refines`, `prims::heap_inv`, `loader::started`, the `ffi::Allocator` contracts; new epoch c5ae707e), backed by the C++ jobs: the default build's `heap-quota-*` (with the new property that a failed allocation changes no counter) and, for TOIT_SANDBOX_RUST_GC, `heap-quota-rust-*` (the copying mode's growth `copying_allocate_slow`, its external allocation, the glue's refund and the limit; the collection's contract H-GC-R a narrowed hypothesis: the collector is proved to add no page, `tn <= nf`, `verified/gc` `entry::collect_inplace`; its C++ glue is reviewed, an ESBMC job of it ran out of memory). The to-space: the proved in-place collector has none (its reservation of pages is 0, proved), the proved copying collector's (`statement::collect`, not linked into the VM) is at most `2 nf + 1` pages within its `PageSource::reserve` (proved), and the generational collector's is the spare page, outside the quota. Remaining: H-GC for the generational collector (the default build) as a proof instead of a hypothesis (narrowed in 1.2: each of its steps is proved in isolation by a phase job; the frame property, that these are its only changes of the counters, is reviewed); a `PageSource` implementation that charges `reserve` to the quota, if the copying collector is ever linked (its contract then needs the clause); charging the generational collector's spare page (an owner decision: one page per heap on hosts, one per VM on devices); that each C++ seam is a sequence of the jobs' entry points (reviewed, as for the read-only clause); the floor as a VM-wide invariant over the sites listed in 1.2 (heap jobs) that the floor jobs do not cover (the per-heap spare page, finalizer nodes, timers, notifiers, chunk descriptors; the copying mode's growth checks the floor through `max_external_allocation`, but no floor job runs in the TOIT_SANDBOX_RUST_GC configuration). The plan is in `opentoit-sandbox-artifacts/resource-bounds/README.md` ("Heap plan"): the wanted theorem is "a sandboxed process' heap (object pages plus external memory charged to it) never exceeds `max_heap_bytes`, and no allocation of any process takes the system below the sandbox floor"; it needs the allocator's contract to state its accounting (`ObjectHeap::reserved_heap_bytes`, `limit_`, `max_heap_size_`) as an invariant over its entry points (allocation, external allocation and free, GC page reservation `PageSource::reserve` counted against the quota, page release), the collector proof's to-space reservation bound (`2 * nf + 1` pages, proved) charged before it writes, and the floor check on every page the C++ allocates for a sandbox; ESBMC-style inductive jobs for the C++ accounting (1 to 2 weeks), the Rust collector's reservation against the quota in Verus (1 week, after item 11 lands as the default), the floor as a VM-wide invariant (1 to 2 weeks: every allocation site, external memory included) | moves quotas from "enforced and tested" to "proved" | weeks | 11 for the heap | proof; 14a a verifier or run-loop change |
 
 ## 6. Decisions for the owner
 
@@ -1748,6 +1910,15 @@ the effort. Sizes: small (hours to a day), days, weeks.
 * Whether trusted containers running unverified on the same core are
   acceptable in the TCB, or whether trusted programs should be verified
   at launch too (they can be: debug builds do).
+* Whether to accept the heap bound's accounting clause as stated (branch
+  proofs/heap-bound, clause 10): it extends the text of existing trusted
+  contracts (every contract that ensures `Machine::refines`, `loader::started`,
+  the `ffi::Allocator` contracts) without a new escape hatch, backed by the
+  ESBMC heap jobs; it took a new verification epoch (c5ae707e). And whether
+  the generational collector's to-space, the spare page (one per heap on
+  hosts, `large_heap_heuristics() > 60`; one per VM on devices), should be
+  charged to the quota, which would change `src/` (a scavenge would need a
+  page of room under the limit), or stay outside the bound as stated.
 
 ## 7. Discrepancies found while writing this
 
@@ -1901,6 +2072,21 @@ Between prose and theorems:
   found an external string and the old-space page of its header both
   admitted against the same room (host simulation only; the jobs assume
   quotas below the clamp, H-SIM).
+16. (Branch proofs/heap-bound, 2026-12-03.) The copying mode's growth
+   (`TwoSpaceHeap::copying_allocate_slow`, TOIT_SANDBOX_RUST_GC) refused
+   an object larger than a page with `size + SENTINEL_SIZE >= page`, a sum
+   that wraps: a size within `SENTINEL_SIZE` of the word's top passed, took
+   a page (within the limit and the floor: the bound held) and then failed
+   in it, so the failed allocation left the heap a page larger
+   (`heap-quota-rust-grow`, property "a failed allocation leaves the
+   counters as they were", LP64: size `2^64 - 8`). No caller passes such a
+   size (the allocators' sizes are bounded by their lengths' checks), but
+   the core's `ffi::Allocator` contract says a failed allocation leaves the
+   heap view, counters included. **Fixed** in the same branch: `size >=
+   page - SENTINEL_SIZE` (mutant `heap-quota-rust-size-wrap` puts the sum
+   back). Also noted, not changed: on 32-bit hosts `rust_gc_trusted_room`
+   multiplies its KB knob by 1024 in a word (a knob above 2^21 KB wraps;
+   trusted heaps only; hypothesis H-ROOM bounds the room).
 
 Between documents (not changed here; see the reports of this review):
 `verified/cxx/annotated/README.md` has stale counts (constants checks,

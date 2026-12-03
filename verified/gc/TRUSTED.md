@@ -53,6 +53,17 @@ is the assumption on every implementation:
   than a page's words: `cap_ok`); it takes one at a time, when the next copy
   does not fit below the last page's sentinel word.
 
+The heap quota (docs/sandbox-guarantee.md clause 10, branch
+proofs/heap-bound): no `PageSource` implementation is linked into the VM
+(the VM links the in-place collector, which has no to-space: its entry
+`entry::collect_inplace` is proved to keep at most the `nf` pages it had,
+`tn == 0 || 1 <= tn <= nf`, so its reservation of pages is 0). An
+implementation for the copying collector must charge `reserve(n)` to the
+heap's quota before it returns true (the collector then holds at most the
+`nf` from-space pages plus the `2 * nf + 1` it reserved, of which it keeps
+`w.pages <= 2 * nf + 1`, `collected_pages`); the trait's contract would
+then need that clause, which it does not state today.
+
 At M5 the implementation is an `external_body` wrapper of
 `ObjectMemory::allocate_chunk` and `free_chunk`, whose reservation is
 counted against the sandbox quota or a VM-wide reserve (the owner's decision
