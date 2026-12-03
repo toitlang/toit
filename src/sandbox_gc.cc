@@ -1520,10 +1520,25 @@ static int rust_gc_trusted_mark_pages() {
   return pages;
 }
 
-static bool rust_gc_trusted_collect_first(uword size, uword pages_since_gc) {
+// With Kconfig TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_SYSTEM (host
+// TOIT_SANDBOX_GC_TRUSTED_MARK_SYSTEM=1) the budget below the growth mark
+// applies to the system process only: a trusted container that serves the
+// sandboxes (the soak's controller) collected four times as often with it.
+static bool rust_gc_trusted_mark_system_only() {
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_SYSTEM)
+  static const int device = 1;
+#else
+  static const int device = 0;
+#endif
+  static int value = -1;
+  if (value < 0) value = rust_gc_knob(device, "TOIT_SANDBOX_GC_TRUSTED_MARK_SYSTEM", 0);
+  return value != 0;
+}
+
+static bool rust_gc_trusted_collect_first(int kind, uword size, uword pages_since_gc) {
   if (pages_since_gc == 0) return false;
   int mark_pages = rust_gc_trusted_mark_pages();
-  if (mark_pages > 0) {
+  if (mark_pages > 0 && (kind == PrimitivePolicy::SYSTEM || !rust_gc_trusted_mark_system_only())) {
     word floor = Process::sandbox_heap_floor();
     if (floor > 0 && Process::system_free_bytes() < floor + Process::sandbox_growth_headroom()) {
       return pages_since_gc >= static_cast<uword>(mark_pages);
@@ -2363,7 +2378,7 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
     return 0;
   }
   if (rust_inplace_ && !process_heap_->retrying_primitive() && !process()->policy()->is_untrusted() &&
-      rust_gc_trusted_collect_first(this->size(), copying_pages_since_gc_)) {
+      rust_gc_trusted_collect_first(rust_gc_kind(process()), this->size(), copying_pages_since_gc_)) {
     // A trusted heap at its growth target (rust_gc_trusted_collect_first):
     // collect before growing further; the retry grows if it must.
     rust_gc_by_growth.fetch_add(1, std::memory_order_relaxed);

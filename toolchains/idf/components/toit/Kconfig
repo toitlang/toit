@@ -482,6 +482,11 @@ menu "Toit"
             instead of after its growth target
             (src/sandbox_gc.cc, rust_gc_trusted_mark_pages).
 
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_SYSTEM
+        bool "The budget below the growth mark applies to the system process only"
+        default n
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+
     config TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT
         int "Room of trusted heaps (percent of the free memory above the growth mark; 0 = off)"
         default 0
