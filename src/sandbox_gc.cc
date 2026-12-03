@@ -1614,6 +1614,11 @@ static int rust_gc_knob(int device, const char* name, int host_default) {
 #else
 #define RUST_GC_KCONFIG_RETAIN_HARD 0
 #endif
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_RESERVE)
+#define RUST_GC_KCONFIG_RETAIN_RESERVE 1
+#else
+#define RUST_GC_KCONFIG_RETAIN_RESERVE 0
+#endif
 
 // The room of trusted heaps (gc-all-policy). With the growth target alone a
 // small trusted heap collects every two pages, and its limit after a
@@ -1695,6 +1700,7 @@ static std::atomic<uint32> rust_pool_floor{0};
 static std::atomic<uint32> rust_pool_hard{0};
 static std::atomic<uint32> rust_pool_max{0};
 static std::atomic<uint32> rust_room_raised{0};
+static std::atomic<uint32> rust_pool_rescued{0};
 
 struct RustPoolKnobs {
   int pages;
@@ -1702,16 +1708,18 @@ struct RustPoolKnobs {
   word keep_free;
   bool floor_release;
   bool keep_hard;
+  bool reserve;
 };
 
 static const RustPoolKnobs& rust_pool_knobs() {
-  static RustPoolKnobs knobs = { -1, 0, 0, false, false };
+  static RustPoolKnobs knobs = { -1, 0, 0, false, false, false };
   if (knobs.pages < 0) {
     int ms = rust_gc_knob(RUST_GC_KCONFIG_RETAIN_MS, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_MS", 10000);
     knobs.max_us = static_cast<int64>(ms) * 1000;
     knobs.keep_free = static_cast<word>(rust_gc_knob(RUST_GC_KCONFIG_RETAIN_FREE_KB, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_FREE_KB", 0)) * KB;
     knobs.floor_release = rust_gc_knob(RUST_GC_KCONFIG_RETAIN_FLOOR_RELEASE, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_FLOOR_RELEASE", 0) != 0;
     knobs.keep_hard = rust_gc_knob(RUST_GC_KCONFIG_RETAIN_HARD, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_HARD", 0) != 0;
+    knobs.reserve = rust_gc_knob(RUST_GC_KCONFIG_RETAIN_RESERVE, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_RESERVE", 0) != 0;
     knobs.pages = Utils::min<int>(rust_gc_knob(RUST_GC_KCONFIG_RETAIN_PAGES, "TOIT_SANDBOX_GC_TRUSTED_RETAIN_PAGES", 0), RUST_POOL_MAX);
   }
   return knobs;
@@ -1719,6 +1727,7 @@ static const RustPoolKnobs& rust_pool_knobs() {
 
 // Whether the pool may hold pages with [free] bytes free in the system heap.
 static bool rust_pool_memory_ok(word free) {
+  if (rust_pool_knobs().reserve) return true;  // The reserve is for when memory is short.
   word floor = Process::sandbox_heap_floor();
   if (floor <= 0) return true;
   return free >= floor + rust_pool_knobs().keep_free;
@@ -1852,10 +1861,10 @@ static void sandbox_rust_gc_print_why() {
            get(WHYF_BUILD_US) / 1000, get(WHYF_CALL_US) / 1000, get(WHYF_APPLY_US) / 1000);
   }
   auto get = [](std::atomic<uint32>& cell) { return static_cast<unsigned>(cell.load(std::memory_order_relaxed)); };
-  printf("[rust-gc-pool] pages=%d max=%u kept=%u taken=%u refused=%u aged=%u low=%u floor=%u hard=%u room_raised=%u room=%d\n",
+  printf("[rust-gc-pool] pages=%d max=%u kept=%u taken=%u refused=%u aged=%u low=%u floor=%u hard=%u room_raised=%u room=%d rescued=%u\n",
          rust_pool_size.load(std::memory_order_relaxed), get(rust_pool_max), get(rust_pool_kept), get(rust_pool_taken), get(rust_pool_refused),
          get(rust_pool_aged), get(rust_pool_low), get(rust_pool_floor), get(rust_pool_hard), get(rust_room_raised),
-         static_cast<int>(rust_gc_trusted_room()));
+         static_cast<int>(rust_gc_trusted_room()), get(rust_pool_rescued));
 }
 
 word TwoSpaceHeap::rust_gc_adjust_limit(word pending, uword reserved, word max) {
@@ -2329,7 +2338,7 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
         rust_gc_why_ = WHY_FLOOR;
         // The trusted heaps' page pool gives its pages back when a
         // sandboxed heap is refused at the floor (if so configured).
-        if (rust_pool_size.load(std::memory_order_relaxed) > 0 && rust_pool_knobs().floor_release) rust_pool_trim(true, &rust_pool_floor);
+        if (rust_pool_size.load(std::memory_order_relaxed) > 0 && rust_pool_knobs().floor_release && !rust_pool_knobs().reserve) rust_pool_trim(true, &rust_pool_floor);
         if (rust_gc_cross_due()) {
           rust_cross_requested_ = true;
           rust_gc_cross_requests.fetch_add(1, std::memory_order_relaxed);
@@ -2388,11 +2397,21 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
   Chunk* chunk = null;
 #ifdef TOIT_SANDBOX_RUST_GC
   // A trusted heap's next page comes from the page pool if it has one
-  // (rust_pool_take).
-  if (rust_inplace_ && rust_pool_size.load(std::memory_order_relaxed) > 0 && !process()->policy()->is_untrusted()) chunk = rust_pool_take(&semi_space_);
+  // (rust_pool_take); in reserve mode (rust_pool_knobs().reserve) only when
+  // the system heap can't supply one.
+  bool pool_heap = rust_inplace_ && !process()->policy()->is_untrusted();
+  if (pool_heap && !rust_pool_knobs().reserve && rust_pool_size.load(std::memory_order_relaxed) > 0) {
+    chunk = rust_pool_take(&semi_space_);
+  }
   if (chunk == null)
 #endif
   chunk = ObjectMemory::allocate_chunk(&semi_space_, TOIT_PAGE_SIZE);
+#ifdef TOIT_SANDBOX_RUST_GC
+  if (chunk == null && pool_heap && rust_pool_size.load(std::memory_order_relaxed) > 0) {
+    chunk = rust_pool_take(&semi_space_);
+    if (chunk != null) rust_pool_rescued.fetch_add(1, std::memory_order_relaxed);
+  }
+#endif
   if (chunk == null) {
     report_malloc_failed();
 #ifdef TOIT_SANDBOX_RUST_GC
@@ -2662,7 +2681,7 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
         // The trusted heaps' page pool (rust_pool_put): a collection that
         // tries hard gives memory back, the others may keep their freed
         // pages.
-        if (try_hard && !rust_pool_knobs().keep_hard) {
+        if (try_hard && !rust_pool_knobs().keep_hard && !rust_pool_knobs().reserve) {
           if (rust_pool_size.load(std::memory_order_relaxed) > 0) rust_pool_trim(true, &rust_pool_hard);
         } else {
           rust_pool_tick();

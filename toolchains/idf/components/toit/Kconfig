@@ -549,6 +549,21 @@ menu "Toit"
             collections at the floor) gives the pool's pages and its own
             freed pages back to the system heap.
 
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_RESERVE
+        bool "The pool is a reserve: used only when the system heap has no page"
+        default n
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            The pool's pages (TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_PAGES)
+            are taken by trusted heaps only when the system heap can't
+            supply a page, and they are not given back when memory is low,
+            at the floor or in collections that try hard: a page that a
+            trusted heap's collection freed is kept for the next time the
+            system process (or a trusted container) would otherwise fail
+            to grow. (Without this, a trusted heap takes from the pool
+            first, and when the system heap can't supply a page it takes
+            what the pool has.)
+
     config TOIT_SANDBOX_RUST_GC_ALL_CROSS_MS
         int "Interval (ms) of the cross-process collections at the floor with every process collected by the proved collector"
         default -1
