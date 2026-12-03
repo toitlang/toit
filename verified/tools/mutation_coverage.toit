@@ -55,6 +55,8 @@ Exit status: 0 when every gap is listed and every entry is a gap; 1
 
 import host.file
 import host.directory
+import crypto.sha256 show sha256
+import encoding.hex
 
 // ---------------------------------------------------------------- inputs
 
@@ -142,8 +144,23 @@ base-name path/string -> string:
 
 /** The fields of a line written by run.sh's list_fields (\t and \n escaped). */
 fields line/string -> List:
-  return (line.split "\t").map: | f/string |
-    (f.replace --all "\\n" "\n").replace --all "\\t" "\t"
+  return (line.split "\t").map: | f/string | unescape f
+
+/** $f with run.sh list_fields' escapes (\\, \t, \n) undone. */
+unescape f/string -> string:
+  if not f.contains "\\": return f
+  out := []
+  i := 0
+  while i < f.size:
+    c := f.at --raw i
+    if c == '\\' and i + 1 < f.size:
+      d := f.at --raw i + 1
+      out.add (d == 'n' ? '\n' : d == 't' ? '\t' : d)
+      i += 2
+    else:
+      out.add c
+      i++
+  return (ByteArray out.size: out[it]).to-string-non-throwing
 
 read-lines path/string -> List:
   if not file.is-file path: return []
@@ -605,6 +622,7 @@ main args:
   evidence-path := null
   drop := {}
   drop-vf := {}
+  ledgers := []
   i := 0
   while i < args.size:
     a := args[i]
@@ -618,6 +636,7 @@ main args:
     else if a == "--evidence": evidence-path = v
     else if a == "--drop-mutant": drop.add v
     else if a == "--drop-vf-mutant": drop-vf.add v
+    else if a == "--ledger": ledgers.add v
     else:
       print "usage: mutation_coverage.toit --list-dir DIR --harness DIR --annotated DIR --coverage FILE [...]"
       exit 2
@@ -647,12 +666,12 @@ main args:
     if f.size >= 6: mc-targets[f[0]] = f[1..]
 
   families := {:}     // FAMILY -> list of its jobs.
-  by-key := {:}       // key -> FAMILY.
+  by-key := {:}       // key -> the families with a job of that key.
   harness-families := {:}
   jobs.do: | j/Job |
     if j.kind == "job" and not j.is-mutant:
       (families.get j.family --init=: []).add j
-      if j.key: by-key[j.key] = j.family
+      if j.key: (by-key.get j.key --init=: {}).add j.family
       if j.harness: (harness-families.get j.harness --init=: {}).add j.family
   harnesses := {:}
   harness-families.keys.do: | h | harnesses[h] = read-harness harness-dir h
@@ -678,7 +697,7 @@ main args:
     if j.mode != null:
       family = j.family
     else if j.key and by-key.contains j.key:
-      family = by-key[j.key]
+      family = pick-family (by-key[j.key]) base
     else if j.harness:
       // Options other than the family's (a mutant switch, a check the
       // mutant does without): the family of the same harness and
@@ -722,6 +741,39 @@ main args:
     if h: ((harness-guarded.get h --init=: {:}).get group --init=: {}).add base
 
   unattributed.do: problems.add "mutant $it matches no model-checker job (harness, configuration and options other than -I)"
+
+  // The ledgers (run.sh mutant_record; the committed mutant-ledger.tsv):
+  // every model-checker mutant with a target record needs a killed run of
+  // its current text (mutant-hash). Lines NAME/ABI TIER HASH DATE RESULT.
+  ledger := {:}  // NAME/ABI -> list of [tier, hash, date, result].
+  ledgers.do: | path/string |
+    (read-lines path).do: | line/string |
+      f := line.split "\t"
+      if f.size >= 5: (ledger.get f[0] --init=: []).add f[1..5]
+  mutant-lines := []
+  n-ledger-current := 0
+  n-ledger-missing := 0
+  if not ledgers.is-empty:
+    jobs.do: | j/Job |
+      if not j.is-mutant or j.mode != null: continue.do
+      base := j.name[..j.name.index-of "/"]
+      if drop.contains base or drop.contains j.name: continue.do
+      target := mc-targets.get j.name
+      if not target: continue.do
+      options := target.size >= 6 ? target[5] : ""
+      current := mutant-hash harness-dir target[0] target[2] target[3] target[4] options
+      records := ledger.get j.name --if-absent=: []
+      killed := records.filter: it[1] == current and it[3] == "killed"
+      last := null
+      records.do: if last == null or it[2] > last[2]: last = it
+      state := last == null ? "never" : (last[1] == current ? "current" : "stale")
+      mutant-lines.add "mutation_mutant $j.name tier=$j.tier last=$(last ? last[2] : "never") result=$(last ? last[3] : "none") hash=$state"
+      if killed.is-empty:
+        n-ledger-missing++
+        how := j.tier == "fast" ? "" : " --$(j.tier == "slow" ? "slow" : "slow-mutants")"
+        problems.add "mutant $j.name ($j.tier tier) has no recorded killed run of its current text (hash $current; last: $(last ? "$last[3] $last[2] $state" : "none")): run.sh$how $base, then mutation-check.sh --record"
+      else:
+        n-ledger-current++
 
   // Families, configurations, groups.
   report := []
@@ -929,12 +981,14 @@ main args:
     "mutation_functions_targeted=$n-functions-targeted",
     "mutation_conjuncts=$(verdicts-path ? n-conjuncts : "not measured")",
     "mutation_conjuncts_hit=$(verdicts-path ? n-conjuncts-hit : "not measured")",
+    "mutation_mc_mutants_killed_current=$(ledgers.is-empty ? "not checked" : n-ledger-current)",
+    "mutation_mc_mutants_without_current_kill=$(ledgers.is-empty ? "not checked" : n-ledger-missing)",
     "mutation_coverage_problems=$problems.size",
   ]
   if report-path:
     file.write-contents --path=report-path ((report.join "\n") + "\n")
   if evidence-path:
-    file.write-contents --path=evidence-path (((evidence-head + evidence).join "\n") + "\n")
+    file.write-contents --path=evidence-path (((evidence-head + evidence + mutant-lines).join "\n") + "\n")
   problems.do: print "FAIL  mutation-coverage: $it"
   summary := "$n-families-guarded of $n-families families with mutants, $n-groups-guarded of $n-groups property groups guarded ($(n-groups - n-groups-guarded) listed), $n-renderings-guarded of $n-renderings renderings, $n-functions-targeted of $n-functions contracts targeted"
   if problems.is-empty:
@@ -942,6 +996,48 @@ main args:
   else:
     print "FAIL  mutation-coverage: $problems.size problems; $summary"
   exit (problems.is-empty ? 0 : 1)
+
+/**
+The hash of a model-checker mutant's current text, as run.sh's mutant_hash
+  computes it: harness $harness of $dir and the files of $dir it includes
+  (`#include "F"` lines, transitively; each as its name, a newline and its
+  bytes, in name order), then $property, $from, $to and $options, each
+  followed by a newline; the first 16 hex digits of the SHA-256.
+*/
+mutant-hash dir/string harness/string property/string from/string to/string options/string -> string:
+  first := file.is-file "$dir/$(harness).cc" ? "$(harness).cc" : "$(harness).c"
+  seen := {}
+  todo := [first]
+  while not todo.is-empty:
+    f := todo.remove-last
+    if seen.contains f or not file.is-file "$dir/$f": continue
+    seen.add f
+    ((file.read-contents "$dir/$f").to-string-non-throwing.split "\n").do: | line/string |
+      t := line.trim
+      if t.starts-with "#include \"":
+        rest := t[10..]
+        q := rest.index-of "\""
+        if q >= 0: todo.add rest[..q]
+  data := #[]
+  seen.to-list.sort.do: | f/string |
+    data += "$f\n".to-byte-array
+    data += file.read-contents "$dir/$f"
+  data += "$property\n$from\n$to\n$options\n".to-byte-array
+  return (hex.encode (sha256 data))[..16]
+
+/**
+The family of mutant $base among the $candidates whose jobs have its key (a
+  cpp_variant family shares the key of the family it varies): the longest
+  family name that $base starts with (and a dash), else the shortest name.
+*/
+pick-family candidates/Set base/string -> string:
+  best := null
+  candidates.do: | f/string |
+    if base.starts-with "$f-" and (best == null or f.size > best.size): best = f
+  if best: return best
+  candidates.do: | f/string |
+    if best == null or f.size < best.size or (f.size == best.size and f < best): best = f
+  return best
 
 /** The options of job $j (its key's: the words other than -I, the harness, the tool). */
 option-set j/Job -> Set:

@@ -14,12 +14,16 @@
 #   6. the model-checker jobs (ESBMC, CBMC; Frama-C/WP for three loops);
 #   7. Z3 on the EC618 instruction-level SMT models (heap/smt-models.sh).
 #
-# Usage: run.sh [--quick] [--slow] [--list] [FILTER]
+# Usage: run.sh [--quick] [--slow | --slow-mutants] [--list] [FILTER]
 #   FILTER: only the entries whose name contains it. --quick: no mutants.
 #   Without --slow: the fast tier, everything except the model-checker jobs
 #   listed by `slow` in model-check-jobs.sh (the gate runs this). --slow: only those
 #   long model-checker jobs (see "Model-checker jobs" below and the README's
 #   slow-tier table).
+#   --slow-mutants: only the slow tier's mutant pass, the mutants of the
+#   area files that set MUTANT_PASS=slow-mutants (--slow runs them too;
+#   README, "Mutation coverage": before the integration branch advances over
+#   collector-glue or allocator changes, and at least weekly).
 #   --list: runs nothing; prints every model-checker job of both tiers as
 #   it would run, one line each: NAME/ABI, its tier (fast, slow,
 #   known-noverdict), its kind (job, mutant, finding) and its command line
@@ -44,6 +48,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --quick) QUICK=1 ;;
     --slow) TIER=slow ;;
+    --slow-mutants) TIER=slow-mutants ;;
     --list) LIST=1 ;;
     -*) echo "Unknown option: $1" >&2; exit 2 ;;
     *) break ;;
@@ -60,7 +65,7 @@ if [ $LIST = 1 ]; then
 fi
 # The slow tier renders nothing and writes only its own jobs' files, so it
 # has its own lock: the fast tier can run in this checkout meanwhile.
-if [ $LIST = 1 ]; then acxx_lock list; elif [ "$TIER" = slow ]; then acxx_lock slow; else acxx_lock; fi
+if [ $LIST = 1 ]; then acxx_lock list; elif [ "$TIER" != fast ]; then acxx_lock slow; else acxx_lock; fi
 cd "$ANNOTATED_DIR"
 
 if [ $LIST = 0 ] && [ ! -x "$VERIFAST" ]; then
@@ -86,7 +91,7 @@ OPTS=(-fno-strict-aliasing -assume_left_to_right_evaluation)
 # with the LP64 proofs, and the ILP32 proofs and the mutants (which copy
 # the 32-bit model) start when it is done.
 JOBS="$ACXX_WORK/logs/run-jobs"
-[ "$TIER" = slow ] && JOBS="$ACXX_WORK/logs/run-jobs-slow"
+[ "$TIER" != fast ] && JOBS="$ACXX_WORK/logs/run-jobs-$TIER"
 rm -rf "$JOBS"
 mkdir -p "$JOBS"
 MAXJOBS="${RUN_JOBS:-$(nproc)}"
@@ -196,17 +201,38 @@ for f in ${RUN_DEVICE_ESP32_EXTRA:-}; do DEVICE_ESP32[$f]=1; done
 
 # mc_select NAME: whether this run runs the model-checker job NAME (filter,
 # tier); sets its cap MC_CAP_MB and timeout MC_TIMEOUT.
+# A job spawned while MUTANT_PASS is slow-mutants (the area files of
+# mc-mutants/ that set it, run.sh's loop below) is a job of the slow tier's
+# mutant pass: run.sh --slow and run.sh --slow-mutants run it, with the cap
+# and timeout of its `slow` entry if it has one, else the fast tier's.
+# MC_PASS: the tier of the job mc_select selected (fast, slow,
+# slow-mutants).
 mc_select() {
   local name="$1"
   [[ -n "$filter" && "$name" != *"$filter"* ]] && return 1
   if [ $LIST = 1 ]; then
     MC_LIST_TIER=fast
     [ -n "${SLOW_MEM[$name]+x}" ] && MC_LIST_TIER=slow
+    [ "${MUTANT_PASS:-}" = slow-mutants ] && MC_LIST_TIER=slow-mutants
     [ -n "${KNOWN_NOVERDICT[$name]+x}" ] && MC_LIST_TIER=known-noverdict
+    MC_PASS="$MC_LIST_TIER"
     return 0
   fi
   [ "${RUN_MC:-1}" = 0 ] && return 1
+  if [ "${MUTANT_PASS:-}" = slow-mutants ]; then
+    [ "$TIER" = slow ] || [ "$TIER" = slow-mutants ] || return 1
+    MC_PASS=slow-mutants
+    if [ -n "${SLOW_MEM[$name]+x}" ]; then
+      MC_CAP_MB=$(gb_to_mb "${SLOW_MEM[$name]}" "${RUN_MEM_SCALE:-1}")
+      MC_TIMEOUT=$(awk -v t="${SLOW_TIME[$name]}" -v s="${RUN_TIME_SCALE:-1}" 'BEGIN {printf "%d", t * s}')
+    else
+      MC_CAP_MB=$(gb_to_mb "${FAST_MEM[$name]:-${RUN_FAST_MEM:-4}}" "${RUN_MEM_SCALE:-1}")
+      MC_TIMEOUT=$(awk -v t="${RUN_FAST_TIMEOUT:-600}" -v s="${RUN_TIME_SCALE:-1}" 'BEGIN {printf "%d", t * s}')
+    fi
+    return 0
+  fi
   if [ -n "${SLOW_MEM[$name]+x}" ]; then
+    MC_PASS=slow
     [ "$TIER" = slow ] || return 1
     if [ -n "${KNOWN_NOVERDICT[$name]+x}" ] && [ "${RUN_KNOWN_NOVERDICT:-0}" != 1 ]; then
       printf 'NOVERDICT %-36s known: %s (not run; RUN_KNOWN_NOVERDICT=1 runs it)\n' "$name" "${KNOWN_NOVERDICT[$name]}"
@@ -217,6 +243,7 @@ mc_select() {
     MC_TIMEOUT=$(awk -v t="${SLOW_TIME[$name]}" -v s="${RUN_TIME_SCALE:-1}" 'BEGIN {printf "%d", t * s}')
   else
     [ "$TIER" = fast ] || return 1
+    MC_PASS=fast
     MC_CAP_MB=$(gb_to_mb "${FAST_MEM[$name]:-${RUN_FAST_MEM:-4}}" "${RUN_MEM_SCALE:-1}")
     MC_TIMEOUT=$(awk -v t="${RUN_FAST_TIMEOUT:-600}" -v s="${RUN_TIME_SCALE:-1}" 'BEGIN {printf "%d", t * s}')
   fi
@@ -258,7 +285,7 @@ mem_acquire() {
   local fast_queue=() slow_queue=() slow_holders=()
   local -A slow_pids=()
   own_queue="$MC_MEMFILE.queue"
-  [ "$TIER" = slow ] && own_queue="$MC_MEMFILE.slow-queue"
+  [ "$TIER" != fast ] && own_queue="$MC_MEMFILE.slow-queue"
   exec 8>> "$MC_MEMFILE.lock"
   flock 8
   echo "$me" >> "$own_queue"
@@ -301,7 +328,7 @@ mem_acquire() {
       printf '%s\n' "${lines[@]}" > "$MC_MEMFILE"
       grep -vx "$me" "$own_queue" > "$own_queue.new"
       mv "$own_queue.new" "$own_queue"
-      [ "$TIER" = slow ] && echo "$me" >> "$MC_MEMFILE.slow"
+      [ "$TIER" != fast ] && echo "$me" >> "$MC_MEMFILE.slow"
       exec 8>&-
       (( said >= 0 )) && printf '%s  %-40s got its %d MB after %d s\n' "$(date +%T)" "$name" "$need" "$waited" >&7
       return 0
@@ -520,7 +547,7 @@ if [ $LIST = 1 ]; then
   : > "$MC_MUTANT_LIST"
   list_fields() {
     local f out=() v
-    for f in "$@"; do v="${f//$'\t'/\\t}"; out+=("${v//$'\n'/\\n}"); done
+    for f in "$@"; do v="${f//\\/\\\\}"; v="${v//$'\t'/\\t}"; out+=("${v//$'\n'/\\n}"); done
     (IFS=$'\t'; echo "${out[*]}")
   }
   list_record() { list_fields "$@" >> "$VF_LIST"; }
@@ -1005,12 +1032,13 @@ cpp_violation() {
   local job="$1" name="$1/$2" bits="$3" harness="$4" file="$5" property="$6" from="$7" to="$8"
   mc_select "$name" || return 0
   echo "$job" >> "$JOBS/mutant-names"
-  # --list: what the mutant changes and the property it must violate
-  # (mutation-check.sh): NAME/ABI HARNESS FILE PROPERTY FROM TO.
-  [ $LIST = 1 ] && list_record_mc "$name" "$harness" "$file" "$property" "$from" "$to"
   local tag
   tag=$(abi_tag "$2" "$bits")
   shift 8
+  # --list: what the mutant changes, the property it must violate and its
+  # options (mutation-check.sh): NAME/ABI HARNESS FILE PROPERTY FROM TO
+  # OPTIONS.
+  [ $LIST = 1 ] && list_record_mc "$name" "$harness" "$file" "$property" "$from" "$to" "$(mutant_options "$@")"
   local src="$ACXX_WORK/mutant-src/$job-$tag"
   rm -rf "$src"
   mkdir -p "$src" && cp -rs "$REPO_ROOT/src" "$src/src" && rm "$src/src/$file" || return 1
@@ -1028,19 +1056,66 @@ cpp_violation() {
   local log="$ACXX_WORK/logs/$job-$tag.log"
   mc_run "$name" "$log" "$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE \
     "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@"
+  local detail=""
   if [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ] &&
       grep -A2 '^Violated property:' "$log" | grep -qxF "  $property"; then
     MC_VERDICT=pass
-    mc_report "$name" "violates: $property" "$log"
+    detail="violates: $property"
   elif [ "$MC_VERDICT" = pass ]; then
     MC_VERDICT=fail MC_REASON="the mutant verifies (expected a violation of: $property)"
-    mc_report "$name" "" "$log"
   elif [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ]; then
     MC_REASON="another property is violated (expected: $property)"
-    mc_report "$name" "" "$log"
-  else
-    mc_report "$name" "" "$log"
   fi
+  mutant_record "$name" "$harness" "$property" "$from" "$to" "$@"
+  mc_report "$name" "$detail" "$log"
+}
+# mutant_options OPTIONS...: a mutant's options as its ledger hash and
+# mutants.tsv record them: the words other than -I (directories differ per
+# checkout and run), separated by blanks.
+mutant_options() {
+  local w out=()
+  for w in "$@"; do [[ "$w" == -I* ]] || out+=("$w"); done
+  echo "${out[*]}"
+}
+# mutant_hash HARNESS PROPERTY FROM TO OPTIONS...: the hash of a mutant's
+# current text: the harness and the files of ../harness it includes
+# (`#include "F"` lines, transitively; each as its name, a newline and its
+# bytes, in name order), then the property, the two texts of the mutation
+# and the options (mutant_options), each followed by a newline; the first
+# 16 hex digits of its SHA-256. verified/tools/mutation_coverage.toit
+# computes the same.
+mutant_hash() {
+  local harness="$1" property="$2" from="$3" to="$4" dir="$ANNOTATED_DIR/../harness" f inc
+  shift 4
+  local -A seen=()
+  local todo=("$harness.cc")
+  [ -f "$dir/$harness.cc" ] || todo=("$harness.c")
+  while [ ${#todo[@]} -gt 0 ]; do
+    f="${todo[-1]}"
+    unset 'todo[-1]'
+    [ -n "${seen[$f]:-}" ] && continue
+    [ -f "$dir/$f" ] || continue
+    seen[$f]=1
+    while IFS= read -r inc; do todo+=("$inc"); done < <(sed -n 's/^[[:space:]]*#include "\([^"]*\)".*/\1/p' "$dir/$f")
+  done
+  {
+    for f in $(printf '%s\n' "${!seen[@]}" | LC_ALL=C sort); do printf '%s\n' "$f"; cat "$dir/$f"; done
+    printf '%s\n' "$property" "$from" "$to" "$(mutant_options "$@")"
+  } | sha256sum | cut -c1-16
+}
+# mutant_record NAME/ABI HARNESS PROPERTY FROM TO OPTIONS...: appends the
+# verdict of the model-checker mutant mc_run and its caller judged
+# (MC_VERDICT pass: killed) to the run's ledger,
+# $ACXX_WORK/logs/mutant-ledger.tsv (NAME/ABI, tier, hash, date, result);
+# mutation-check.sh requires a killed run of every mutant's current text
+# (this ledger, or the committed mutant-ledger.tsv: mutation-check.sh
+# --record copies the kills there).
+mutant_record() {
+  [ $LIST = 1 ] && return 0
+  local name="$1" result
+  shift
+  case "$MC_VERDICT" in pass) result=killed ;; noverdict) result=noverdict ;; *) result=survived-or-failed ;; esac
+  printf '%s\t%s\t%s\t%s\t%s\n' "$name" "${MC_PASS:-$TIER}" "$(mutant_hash "$@")" "$(date -Is)" "$result" >> "$ACXX_WORK/logs/mutant-ledger.tsv"
 }
 # cpp_variant NAME ABI BITS HARNESS FILE FROM TO [ESBMC OPTIONS...]: a job
 # on a copy of src/ in which FILE has its one occurrence of FROM replaced by
@@ -4588,9 +4663,20 @@ defer device_entries time-info time-info/ILP32-device pass prims/time_info.gen.c
 # The mutants of the model-checker families, one file per area
 # (mc-mutants/*.sh, sourced here: every helper above is defined;
 # mutation-check.sh requires a mutant of every family and property group).
+# The tiers (README, "Mutation coverage"): the mutants of the collector
+# glue (gc1, gc2) and of the devices' allocators (device) are the slow
+# tier's mutant pass (MUTANT_PASS=slow-mutants: run.sh --slow-mutants, and
+# --slow); alloc.sh sets it for its families outside the heap quota; the
+# other areas' mutants (the families behind the sandbox's claims) are in
+# the fast tier unless a `slow` entry says otherwise.
 for mc_mutants in "$ANNOTATED_DIR"/mc-mutants/*.sh; do
+  case "$(basename "$mc_mutants")" in
+    gc1.sh|gc2.sh|device.sh) MUTANT_PASS=slow-mutants ;;
+    *) MUTANT_PASS= ;;
+  esac
   [ -f "$mc_mutants" ] && source "$mc_mutants"
 done
+MUTANT_PASS=
 
 # The second phase.
 render_status=0

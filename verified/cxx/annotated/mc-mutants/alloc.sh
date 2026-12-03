@@ -87,7 +87,15 @@ alloc_prepared_mutant() {
   MUTANT_PREPARE="$prepare {SRC} $inc" cpp_violation "${head[@]}" "-I$inc" "$@"
 }
 
+# The tiers (README, "Mutation coverage"): the mutants of the families
+# behind the heap quota (external accounting, external and internal blobs,
+# instances, boxed numbers, byte arrays, the old space's expansion
+# allowance) run in the fast tier; the others (old-chunk installation,
+# old-space retry, tasks, finalizers, free lists, chunk iteration, the
+# FreeRTOS admission) in the slow tier's mutant pass (MUTANT_PASS,
+# run.sh --slow-mutants).
 for alloc_abi in LP64:64 ILP32:32 ILP32-4k:32; do
+  MUTANT_PASS=
   alloc_a="${alloc_abi%:*}" alloc_b="${alloc_abi#*:}"
   alloc_x=($(alloc_extra "$alloc_a"))
 
@@ -204,6 +212,7 @@ for alloc_abi in LP64:64 ILP32:32 ILP32-4k:32; do
     $'    heap_->report_malloc_failed();\n' "" \
     "${alloc_x[@]}"
 
+  MUTANT_PASS=slow-mutants
   # old-chunk-install. The chunk's sentinel word charged as used.
   spawn cpp_violation old-chunk-install-sentinel-charged "$alloc_a" "$alloc_b" old_chunk_install \
     third_party/dartino/object_memory_mark_sweep.cc \
@@ -291,6 +300,7 @@ for alloc_abi in LP64:64 ILP32:32 ILP32-4k:32; do
 done
 
 for alloc_abi in LP64:64 ILP32:32; do
+  MUTANT_PASS=
   alloc_a="${alloc_abi%:*}" alloc_b="${alloc_abi#*:}"
 
   # byte-array-neuter. The neutered array's external bytes not refunded.
@@ -302,6 +312,7 @@ for alloc_abi in LP64:64 ILP32:32; do
     "return the original external storage intact and clear the sender's pointer and length" \
     $'  _set_external_length(0);\n  return bytes.address();' $'  return bytes.address();'
 
+  MUTANT_PASS=slow-mutants
   # chunk-iterator. Appending leaves the anchor's back link at the old
   # tail.
   spawn cpp_violation chunk-iterator-tail-link-stale "$alloc_a" "$alloc_b" chunk_iterator linked.h \
@@ -373,6 +384,7 @@ for alloc_abi in LP64:64 ILP32:32; do
     $'  GcMetadata::insert_into_remembered_set(to_stack);\n  return true;\n}' $'  return true;\n}'
 done
 
+MUTANT_PASS=slow-mutants
 # free-list-bucket: the bucket index rests on Utils::clz, whose branch
 # depends on the word width. LP64: the word narrowed to 32 bits before
 # counting (a size with a zero low half then counts as zero, 64 leading
