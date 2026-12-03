@@ -308,11 +308,21 @@ sched_mc_plain abi ro-kept-event-notifiers event_notifiers primitive_events.cc \
   "ro_kept: an argument that can be a program-heap object is unchanged" \
   $'PRIMITIVE(unregister_monitor_notifier) {\n' \
   $'PRIMITIVE(unregister_monitor_notifier) {\n  if (is_byte_array(__args[0]) && !ByteArray::cast(__args[0])->has_external_address()) ByteArray::cast(__args[0])->clear_external_address();\n'
-# No not_oom mutant: the harness states not_oom only for a null object that
-# is a heap reference (CXXV_NOT_OOM_OR_NULL) and the exact result
-# unconditionally, so a defect returning MALLOC_FAILED (unregistration's
-# source check failing with it) violates both on different paths and the
-# reported property depends on the solver (it reported the result's).
+# The not_oom group: unregistration's source check failing with
+# MALLOC_FAILED. The harness states not_oom for a null object that is a heap
+# reference (CXXV_NOT_OOM_OR_NULL; since this branch the null object is the
+# extern word or one, before only the word: the property was vacuous) and
+# the exact result on every path; -DCXXV_HEAP_NULL (always the heap
+# reference) makes not_oom, stated first, the one ESBMC reports at ILP32.
+# At LP64 and ILP32-abi ESBMC reported "return the specified error or
+# program null" instead, on a trace that shows the result as an invalid
+# object (2026-12-03; as timer-delete's first main mutant: the solver's
+# trace, the family's job holds), so the mutant runs at ILP32 only (the
+# family's other mutants cover its other configuration classes).
+spawn cpp_violation not-oom-event-notifiers ILP32 32 event_notifiers primitive_events.cc \
+  "not_oom: the result of unregistration is no out-of-memory error" \
+  "    if (source == null) FAIL(WRONG_OBJECT_TYPE);" \
+  "    if (source == null) FAIL(MALLOC_FAILED);" -DCXXV_HEAP_NULL
 
 # ---------------------------------------------------------------- timer-arm, timer-arm-deadline
 # (TimerEventSource::arm, on_unregister_resource, primitive arm;

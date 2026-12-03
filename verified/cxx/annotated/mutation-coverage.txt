@@ -60,8 +60,7 @@ group sandbox_start "a start is short of memory exactly when the free system hea
 group process_blob_allocation "consult the requesting process quota" one process and one heap exist; the message checks only `this`, and the number of calls is checked by "select exactly the valid allocation path"
 
 # --- Clause groups and families without a mutant (areas scheduler, image).
-group event_notifiers "not_oom" the not_oom clause is stated for a heap null object only (CXXV_NOT_OOM_OR_NULL) while the exact result is asserted on every path: every MALLOC_FAILED defect violates the exact-result assertion, which ESBMC reports (the clause follows from it)
-group timer_arm "not_oom" timer.arm has no failure path of its own (every error comes from the shared ARGS unpacking): no realistic MALLOC_FAILED defect in src/
+group timer_arm "not_oom" timer.arm has no failure path of its own (every error comes from the shared ARGS unpacking): no realistic MALLOC_FAILED defect in src/; the property is checked (the null object is the extern word or a heap reference since this branch; before, only the word, and it held vacuously)
 group timer_init "ro_kept" the snapshotted object is a static of the harness the primitive cannot reach: only a wild pointer could write it, which ESBMC reports as a pointer violation
 group smi_product "P4" compiled only with CXXV_SMI_PRODUCT_EXACT, which no job sets: the exact product gave no verdict (README, "checked-by"); nothing is claimed for it
 family snapshot-reach it checks the harness library (oom_clean.h, cxxv::Snapshot) on the harness's own structs, nothing of src/; with the old snapshot header it fails at every width (opentoit-sandbox-artifacts/device-abi-audit, logs/snapshot-reach-old-header.log)

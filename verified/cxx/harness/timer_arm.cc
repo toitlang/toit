@@ -46,6 +46,18 @@ int main() {
   static_assert(WORD_BIT_SIZE == CXXV_WORD_BITS, "target word width");
   cxxv::EventProxy proxy;
   proxy.initialize(&timer);
+  // The null object: the extern word, or a heap reference, as the VM's is
+  // (the image verifier's roots_ok), for which the not_oom property is
+  // stated. Before (mutation coverage, 2026-12-03), the extern word only,
+  // which ESBMC gives as an invalid object or another object's address,
+  // never a heap reference: the not_oom property held vacuously (as in
+  // timer_delete.cc). CXXV_HEAP_NULL: always the heap reference.
+  static uword null_words[2];
+#ifdef CXXV_HEAP_NULL
+  program_null = HeapObject::from_address(reinterpret_cast<uword>(null_words));
+#else
+  if (nondet_bool()) program_null = HeapObject::from_address(reinterpret_cast<uword>(null_words));
+#endif
   caller.null_ = program_null;
 
   uword boxed[1 + sizeof(int64) / sizeof(uword)];
