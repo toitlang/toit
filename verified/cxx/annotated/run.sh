@@ -2029,6 +2029,8 @@ heap_quota() {
 heap_quota_mutant() {
   local job="$1" abi="$2" bits="$3" harness="$4" file="$5" property="$6" from="$7" to="$8"
   shift 8
+  # Not selected (filter, tier): leave the inputs of a run that selects it.
+  mc_select "$job/$abi" || return 0
   local inc="$ACXX_WORK/$job-$(abi_tag "$abi" "$bits")"
   rm -rf "$inc"
   MUTANT_PREPARE="heap_quota_inc {SRC} $inc" cpp_violation "$job" "$abi" "$bits" "$harness" "$file" \
