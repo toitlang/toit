@@ -10,7 +10,7 @@
 # numbers are omitted so that the diff of this file shows only claim changes.
 
 ==============================================================================
-Top-level theorems: crate core (26)
+Top-level theorems: crate core (27)
 ==============================================================================
 
 --- theorem_cpu_step  (core/src/cpu.rs)
@@ -171,6 +171,15 @@ pub proof fn theorem_run_checked_reads(p: &Program, log: Seq<bool>, hm: Seq<Mach
             && !grew(p, hm[i], hm[i + 1])
             && !dretry(p, hm[i], hm[i + 1])
             ==> exists|k: int| hn[i] <= k < hn[i + 1] && !#[trigger] log[k],
+
+--- theorem_clear_discipline  (core/src/cpu_run.rs)
+pub proof fn theorem_clear_discipline(l0: crate::view::ReadLog, l1: crate::view::ReadLog, c: Ctl)
+    requires !l0.cleared(), clear_post(l0, l1, c),
+    ensures
+        (c is Next || c is Slow) ==> !l1.cleared(),
+        l1.cleared() ==> c == Ctl::Exit(crate::layout::RESULT_PREEMPTED as u32, 0)
+            && l1.reads().len() > l0.reads().len() && l1.reads().last(),
+        l1.cleared() ==> exit_clear(l1, crate::layout::RESULT_PREEMPTED as u32),
 
 --- lemma_quiet4_advances  (core/src/cpu_tasks.rs)
 pub proof fn lemma_quiet4_advances(p: Program2, s: State2, s2: State2)

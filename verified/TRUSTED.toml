@@ -931,18 +931,18 @@ justification = "Opaque Preemption view over VM memory (raw pointer and length);
 [[trusted]]
 crate = "core"
 file = "src/view.rs"
-item = "Preemption::clear"
+item = "Preemption::store_clear"
 kind = "external_body"
 count = 1
-justification = "Trusted contract of Preemption::clear (TRUSTED.md section 1)."
+justification = "The store that clears the watermark (no contract; private: the verified Preemption::clear(log) is its only caller besides clear_unlogged, which requires false; TRUSTED.md section 1)."
 
 [[trusted]]
 crate = "core"
 file = "src/view.rs"
-item = "Preemption::clear"
+item = "Preemption::store_clear"
 kind = "unsafe"
 count = 1
-justification = "Raw access of Preemption::clear; in bounds by the external_body precondition (index < len) or, for heap words, by heap integrity (TRUSTED.md)."
+justification = "Raw access of Preemption::store_clear; in bounds by the external_body precondition (index < len) or, for heap words, by heap integrity (TRUSTED.md)."
 
 [[trusted]]
 crate = "core"
