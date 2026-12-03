@@ -2355,7 +2355,10 @@ void TwoSpaceHeap::copying_cut_window() {
 }
 
 uword TwoSpaceHeap::copying_allocate_slow(uword size) {
-  if (size + SENTINEL_SIZE >= static_cast<uword>(TOIT_PAGE_SIZE)) return 0;
+  // No page holds the object and its sentinel (written so that the sum
+  // can't wrap: a size within SENTINEL_SIZE of the word's top took a page
+  // and then failed in it).
+  if (size >= static_cast<uword>(TOIT_PAGE_SIZE) - SENTINEL_SIZE) return 0;
   if (copying_stress_window_ != 0 && !semi_space_.chunk_list_.is_empty()) {
     // Test mode: outside a retry every allocation beyond the window asks
     // for a collection; in a retry the window moves on in the same page.
