@@ -26,7 +26,10 @@
 #   (shell-quoted words). The jobs' inputs that run.sh prepares (the
 #   extractions from src/) go to a separate work directory ($ACXX_WORK/list),
 #   so a listing does not disturb a run of the matrix in the same checkout.
-#   device-mc-check.sh reads it.
+#   device-mc-check.sh reads it. The listing also goes to listing.tsv there,
+#   with mutants.tsv (each model-checker mutant's harness, file, property and
+#   change) and verifast.tsv (the VeriFast entries and mutants) beside it:
+#   mutation-check.sh reads them.
 # Exit status: 0 when every entry has its expected verdict; 1 when one has
 # not (a FAIL line); 4 when none failed but a model-checker job gave no
 # verdict (a NOVERDICT line: out of time or memory). Exit status 3 (and a
@@ -4530,7 +4533,7 @@ if [ $LIST = 1 ]; then
     BEGIN { while ((getline n < mutants) > 0) mut[n] = 1; while ((getline n < negatives) > 0) neg[n] = 1 }
     { base = $1; sub(/\/[^\/]*$/, "", base)
       kind = (base in mut) ? "mutant" : (base in neg) ? "finding" : "job"
-      print $1 "\t" $2 "\t" kind "\t" $3 }' "$LIST_OUT"
+      print $1 "\t" $2 "\t" kind "\t" $3 }' "$LIST_OUT" | tee "$ACXX_WORK/listing.tsv"
   exit 0
 fi
 
@@ -4587,6 +4590,18 @@ if [ "$silent_mutants" -gt 0 ]; then
   grep '^silent_mutant=' "$JOBS/evidence.body" | sed 's/^silent_mutant=/FAIL  mutant without a verdict line: /'
   failures=$((failures + silent_mutants))
 fi
+# The mutation coverage (mutation-check.sh, with its self-tests): every
+# model-checker family, its configuration classes, every property group of
+# a harness and every rendering has a mutant, or mutation-coverage.txt says
+# why not. The fast tier with its mutants, unfiltered (or a filter that
+# names it); its summary and the groups per family go into the evidence.
+MUTATION_EVIDENCE=""
+if [ "$TIER" = fast ] && [ "$QUICK" = 0 ] && { [ -z "$filter" ] || [[ mutation-coverage == *"$filter"* ]]; }; then
+  MUTATION_EVIDENCE="$JOBS/mutation-evidence.txt"
+  ./mutation-check.sh --self-test --verdicts "$JOBS/verdicts.txt" --evidence "$MUTATION_EVIDENCE" \
+    --report "$ACXX_WORK/logs/mutation-coverage-report.tsv" > "$JOBS/mutation-check.log" 2>&1 || failures=$((failures + 1))
+  cat "$JOBS/mutation-check.log"
+fi
 {
   echo "# The residual C++ matrix's evidence (verified/cxx/annotated/run.sh)."
   echo "commit=$(git -C "$REPO_ROOT" rev-parse HEAD 2> /dev/null)$( [ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no 2> /dev/null)" ] && echo '+changes')"
@@ -4605,6 +4620,12 @@ fi
   if [ -f "$JOBS/model-check-config.tsv" ]; then
     awk -F'\t' '{ n[$3 "bit_" $4 "_" $5]++ } END { for (c in n) printf "mc_config_%s=%d\n", c, n[c] }' "$JOBS/model-check-config.tsv" | sort
     cp "$JOBS/model-check-config.tsv" "$ACXX_WORK/logs/model-check-config-$TIER.tsv"
+  fi
+  # The mutation coverage: the totals, then per family its harness's
+  # property groups and how many have a mutant.
+  if [ -n "$MUTATION_EVIDENCE" ] && [ -f "$MUTATION_EVIDENCE" ]; then
+    echo "mutation_check=$(grep -q '^ok    mutation-coverage:' "$JOBS/mutation-check.log" && ! grep -q 'self-test FAIL' "$JOBS/mutation-check.log" && echo passed || echo FAILED)"
+    cat "$MUTATION_EVIDENCE"
   fi
 } > "$EVIDENCE"
 noverdicts=$(cat "$JOBS"/*.log 2> /dev/null | grep -c '^NOVERDICT')

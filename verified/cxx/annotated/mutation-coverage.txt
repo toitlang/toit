@@ -1,0 +1,35 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# The mutation coverage's gaps and why each is one (mutation-check.sh,
+# verified/tools/mutation_coverage.toit; README, "Mutation coverage"). Every
+# model-checker family needs a mutant, in each configuration class it runs
+# in (64: LP64; 32: the hosts' ILP32; device: ILP32-4k, ILP32-abi,
+# ILP32-esp32, FreeRTOS, EC618; known no-verdict jobs aside); every property
+# group of a harness needs a mutant of one of its families; every VeriFast
+# rendering needs a proof mutant. Otherwise a line here; a line that names
+# no gap (it has its mutant now, or names nothing) fails, as does a missing
+# one.
+#
+#   fine HARNESS REASON                (each message of HARNESS is its own group)
+#   family FAMILY REASON               (a family without any mutant)
+#   config FAMILY 64|32|device REASON  (a configuration class without a mutant)
+#   group HARNESS GROUP REASON         (GROUP: a message prefix, `main`, or in a
+#                                       fine harness the message, in double quotes)
+#   rendering FILE REASON              (a VeriFast rendering without a proof mutant)
+#
+# A property group is the prefix of an assertion message (an identifier, a
+# colon and a blank: `oom_clean: `, `ro_kept: `, `not_oom: `,
+# `trace_readonly: `, `P3: `); a harness's unprefixed messages are its group
+# `main`, except in the harnesses below, where each message is a group.
+
+# --- The harnesses of the sandbox's quota, floor and mailbox claims: one
+# group per assertion message.
+fine heap_quota_step the heap quota, the external counter, the floor and the receipt's admission (docs/sandbox-guarantee.md)
+fine heap_quota_run the heap quota from a process's start (the first limit, the slack)
+fine mailbox_quota_step the mailbox quotas and the error replies' allowance
+fine mailbox_quota_run the mailbox quotas from a process's start
+fine mailbox_delivery the mailbox's admission, the reply grants and the floor charge
+fine mailbox_removal the mailbox's removal: refunds, ownership, the lock
+fine mailbox_room the mailbox's room arithmetic
+fine sandbox_start the sandbox's start check against the floor
+fine process_blob_allocation the external buffers' quota and floor

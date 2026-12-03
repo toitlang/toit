@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Copyright (C) 2026 Toit contributors.
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; version
+# 2.1 only.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# The license can be found in the file `LICENSE` in the top level
+# directory of this repository.
+
+# The mutation coverage (README, "Mutation coverage"): every model-checker
+# family has a mutant in each configuration class it runs in, every
+# property group of a harness and every VeriFast rendering has one, or
+# mutation-coverage.txt says why not (verified/tools/mutation_coverage.toit;
+# a missing entry fails, a stale one too). The jobs, mutants and entries are
+# what `run.sh --list` lists. Run by run.sh's fast tier, which adds the
+# summary to its evidence.
+#
+# Usage: mutation-check.sh [--self-test] [--list-dir DIR] [--verdicts FILE]
+#                          [--evidence FILE] [--report FILE]
+#   --list-dir  a run.sh --list work directory to use instead of listing anew.
+#   --verdicts  a run's verdict lines (run.sh: verdicts.txt): the ensures
+#               conjuncts the killed VeriFast mutants' first errors point at.
+#   --self-test also: a family's only mutant removed fails; a rendering's
+#               mutants removed fail; a stale entry fails; a missing group
+#               entry fails; a mutant whose options match no job fails.
+# Exit status: 0 when the coverage is complete (and the self-tests detect
+# what they must); 1 otherwise.
+
+set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
+LISTDIR=""
+VERDICTS=""
+EVIDENCE_OUT=""
+REPORT=""
+SELF_TEST=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --self-test) SELF_TEST=1 ;;
+    --list-dir) shift; LISTDIR="$1" ;;
+    --verdicts) shift; VERDICTS="$1" ;;
+    --evidence) shift; EVIDENCE_OUT="$1" ;;
+    --report) shift; REPORT="$1" ;;
+    *) echo "Unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+WORK="$ACXX_WORK/mutation-check"
+rm -rf "$WORK"
+mkdir -p "$WORK"
+COVERAGE="$ANNOTATED_DIR/mutation-coverage.txt"
+TOOL="$REPO_ROOT/verified/tools/mutation_coverage.toit"
+[ -n "$REPORT" ] || REPORT="$WORK/report.tsv"
+[ -n "$EVIDENCE_OUT" ] || EVIDENCE_OUT="$WORK/evidence.txt"
+
+if [ -z "$LISTDIR" ]; then
+  # run.sh --list writes its listing and the side files to $ACXX_WORK/list.
+  if ! "$ANNOTATED_DIR/run.sh" --list > "$WORK/listing.out" 2> "$WORK/list.log"; then
+    echo "FAIL  mutation-coverage: run.sh --list failed (see $WORK/list.log)"
+    exit 1
+  fi
+  LISTDIR="$ACXX_WORK/list"
+fi
+
+# coverage_tool COVERAGE LISTDIR REPORT EVIDENCE [OPTIONS...]
+coverage_tool() {
+  local coverage="$1" listdir="$2" report="$3" evidence="$4"
+  shift 4
+  local verdicts=()
+  [ -n "$VERDICTS" ] && [ -f "$VERDICTS" ] && verdicts=(--verdicts "$VERDICTS")
+  acxx_toit run "$TOOL" -- --list-dir "$listdir" --harness "$ANNOTATED_DIR/../harness" \
+    --annotated "$ANNOTATED_DIR" --coverage "$coverage" --report "$report" \
+    --evidence "$evidence" "${verdicts[@]}" "$@"
+}
+
+coverage_tool "$COVERAGE" "$LISTDIR" "$REPORT" "$EVIDENCE_OUT" > "$WORK/check.log" 2>&1
+status=$?
+cat "$WORK/check.log"
+[ $status -eq 0 ] || status=1
+[ $SELF_TEST = 1 ] || exit $status
+
+# The self-tests: each changes one input and requires the problem it must
+# cause.
+self_failures=0
+self_test() {
+  local name="$1" expect="$2"
+  shift 2
+  local out="$WORK/self-$name"
+  coverage_tool "$1" "$2" "$out.report" "$out.evidence" "${@:3}" > "$out.log" 2>&1
+  local s=$?
+  if [ $s -ne 0 ] && grep -qE "$expect" "$out.log"; then
+    echo "self-test ok    mutation-coverage: $name"
+  else
+    echo "self-test FAIL  mutation-coverage: $name (expected a failure matching: $expect; see $out.log)"
+    self_failures=$((self_failures + 1))
+  fi
+}
+# A family with mutants of one name only, in every configuration it has.
+one=$(awk -F'\t' '$1 == "family" && $5 != "" && $5 !~ /,/ { print $2 "\t" $5; exit }' "$REPORT")
+if [ -n "$one" ]; then
+  self_test drop-family-mutant "family ${one%%$'\t'*} has no mutant" "$COVERAGE" "$LISTDIR" --drop-mutant "${one#*$'\t'}"
+else
+  echo "self-test FAIL  mutation-coverage: drop-family-mutant (no family with a single mutant)"
+  self_failures=$((self_failures + 1))
+fi
+# A rendering's proof mutants all removed.
+rendering=$(awk -F'\t' '$1 == "rendering" && $3 != "mutants=0" { print; exit }' "$REPORT")
+if [ -n "$rendering" ]; then
+  file=$(echo "$rendering" | cut -f2)
+  drops=()
+  for m in $(echo "$rendering" | tr '\t' '\n' | sed -n 's/^mutant_names=//p' | tr ',' ' '); do drops+=(--drop-vf-mutant "$m"); done
+  self_test drop-rendering-mutants "rendering $file has no proof mutant" "$COVERAGE" "$LISTDIR" "${drops[@]}"
+fi
+# A stale entry: a family that has mutants listed as one without.
+guarded=$(awk -F'\t' '$1 == "family" && $5 != "" { print $2; exit }' "$REPORT")
+cp "$COVERAGE" "$WORK/stale.txt"
+echo "family $guarded self-test entry" >> "$WORK/stale.txt"
+self_test stale-entry "family $guarded has mutants now" "$WORK/stale.txt" "$LISTDIR"
+# An entry that names nothing.
+cp "$COVERAGE" "$WORK/nothing.txt"
+echo "family no-such-family self-test entry" >> "$WORK/nothing.txt"
+self_test entry-names-nothing "no-such-family.* is no gap" "$WORK/nothing.txt" "$LISTDIR"
+# A listed group without its entry.
+group_line=$(grep -m1 -n '^group ' "$COVERAGE" | cut -d: -f1)
+if [ -n "$group_line" ]; then
+  sed "${group_line}d" "$COVERAGE" > "$WORK/missing-group.txt"
+  self_test missing-group-entry "property group .* has no mutant" "$WORK/missing-group.txt" "$LISTDIR"
+fi
+# A mutant that matches no job (its harness renamed).
+mkdir -p "$WORK/listdir"
+cp "$LISTDIR"/*.tsv "$WORK/listdir/"
+victim=$(awk -F'\t' '$3 == "mutant" && $1 ~ /\/LP64$/ { print $1; exit }' "$LISTDIR/listing.tsv")
+awk -F'\t' -v OFS='\t' -v v="$victim" '$1 == v { sub(/\.\.\/harness\/[a-z_0-9]+/, "&_self_test", $4) } { print }' \
+  "$LISTDIR/listing.tsv" > "$WORK/listdir/listing.tsv"
+self_test unattributed-mutant "mutant $victim matches no model-checker job" "$COVERAGE" "$WORK/listdir"
+[ $self_failures -eq 0 ] || status=1
+exit $status
