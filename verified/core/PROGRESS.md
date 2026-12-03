@@ -1,5 +1,26 @@
 # Phase 4a progress (verified core, format 2 on x86-64)
 
+## Every checked point reads the preemption word (branch proofs/cpu-read-coverage, 2026-12-03)
+
+Ghost only (two ghost variables and a lemma call per continuing arm of
+`run_loop`); no epoch change (cpu_run.rs and step.rs are not inputs); no
+new trusted item. Roadmap 14c (v), clause 8:
+* `cpu_run.rs`: `checked_op` (calls, virtual calls and operators, tail
+  calls, BRANCH_BACK opcodes: the complement of `nonread_op`) and
+  `theorem_checked_ops` (a transition that is a checked point and not a
+  task transfer starts at a `checked_op`); `iter_reads`/`lemma_iter_reads`
+  (an iteration's `read_post` in the spec's terms: every
+  `checked_around` transition between its states came with a read in it
+  that found no request, unless it only grew the stack); `run_reads`
+  (the run's iteration heads `hm` and read counts `hn`), `lemma_reads_init`,
+  `lemma_reads_step`, `theorem_run_checked_reads`.
+* `step.rs`: `run_loop` keeps `run_reads` as a second loop invariant next
+  to `run_inv` (both continuing arms: after `step_r`, and after `slow`).
+Mutants (all failed): docs/sandbox-guarantee.md 1.2. Notes:
+opentoit-sandbox-artifacts/cpu-read-coverage/README.md.
+Verus counts: core 1354 -> 1360, core-split 1356 -> 1362; spec 1249
+unchanged.
+
 ## Task transfers in the CPU bound (branch proofs/cpu-transfers, 2026-12-01)
 
 Ghost only (device code identical: the core object's disassembly,
