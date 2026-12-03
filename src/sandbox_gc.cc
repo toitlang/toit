@@ -1497,9 +1497,40 @@ static int rust_gc_trusted_growth_pct() {
 // pages since its last collection collects before it takes another.
 static word rust_gc_trusted_room();
 
+// The budget of trusted heaps below the growth mark (gc-all-policy): while
+// the system heap has less than the sandbox heap floor plus the growth
+// headroom free, where the sandboxed heaps can't grow, a trusted heap that
+// has taken this many pages since its last collection collects before it
+// takes another (instead of max(2, the growth target)). Two sandboxed
+// workers on a classic ESP32 left the system heap 9 KB below the growth
+// mark with the growth target alone (the trusted heaps' garbage of up to
+// two pages each), at the growth mark with the generational collector.
+// Kconfig TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_PAGES, host knob
+// TOIT_SANDBOX_GC_TRUSTED_MARK_PAGES (0: off).
+static int rust_gc_knob(int device, const char* name, int host_default);
+
+static int rust_gc_trusted_mark_pages() {
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_PAGES)
+  static const int device = CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_PAGES;
+#else
+  static const int device = -1;
+#endif
+  static int pages = -1;
+  if (pages < 0) pages = rust_gc_knob(device, "TOIT_SANDBOX_GC_TRUSTED_MARK_PAGES", 0);
+  return pages;
+}
+
 static bool rust_gc_trusted_collect_first(uword size, uword pages_since_gc) {
+  if (pages_since_gc == 0) return false;
+  int mark_pages = rust_gc_trusted_mark_pages();
+  if (mark_pages > 0) {
+    word floor = Process::sandbox_heap_floor();
+    if (floor > 0 && Process::system_free_bytes() < floor + Process::sandbox_growth_headroom()) {
+      return pages_since_gc >= static_cast<uword>(mark_pages);
+    }
+  }
   int pct = rust_gc_trusted_growth_pct();
-  if (pct <= 0 || pages_since_gc == 0) return false;
+  if (pct <= 0) return false;
   uword pages = size / TOIT_PAGE_SIZE;
   uword kept = pages > pages_since_gc ? pages - pages_since_gc : 0;
   uword budget = Utils::max<uword>(2, kept * static_cast<uword>(pct) / 100);

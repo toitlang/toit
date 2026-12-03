@@ -469,6 +469,19 @@ menu "Toit"
             process and a trusted controller cost about 8 KB of free
             memory (gc-all-device).
 
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_PAGES
+        int "Pages a trusted heap takes between collections below the growth mark (0 = growth target)"
+        default 0
+        range 0 64
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            With the proved collector for every process: while the system
+            heap has less than the growth mark free (where sandboxed heaps
+            stop growing), a trusted heap that has taken this many pages
+            since its last collection collects before it takes another,
+            instead of after its growth target
+            (src/sandbox_gc.cc, rust_gc_trusted_mark_pages).
+
     config TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT
         int "Room of trusted heaps (percent of the free memory above the growth mark; 0 = off)"
         default 0
