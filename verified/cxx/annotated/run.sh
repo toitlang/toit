@@ -849,6 +849,13 @@ entry gc-compaction-root-walk pass "" heap/fix_roots.gen.c
 mutant gc-compaction-root-walk-store heap/fix_roots.render src/third_party/dartino/object_memory_mark_sweep.cc 'Cannot prove|No matching' "" \
   '*current = HeapObject::from_address(destination);' '*current = object;'
 entry gc-stack-relocate     pass "" heap/stack_relocate.gen.c
+# Its mutants (mutation-check.sh): the bytecode range's end included (a
+# bytecode pointer handed to the copying visitor), the walk started at the
+# stack's bottom instead of its top.
+mutant gc-stack-relocate-bytecode-end heap/stack_relocate.render src/objects.cc 'Cannot prove|No matching' "" \
+  'if (value >= bytecodes_from && value < bytecodes_to) continue;' 'if (value >= bytecodes_from && value <= bytecodes_to) continue;'
+mutant gc-stack-relocate-stack-start heap/stack_relocate.render src/objects.cc 'Cannot prove|No matching' "" \
+  'Object** roots = slots + top;' 'Object** roots = slots;'
 entry gc-stack-fill         pass "" heap/stack_fill.gen.c
 mutant gc-stack-fill-header heap/stack_fill.render src/utils.h 'Cannot prove|No matching' "" \
   'data[i] = value;' 'data[i] = 0;'
@@ -3290,6 +3297,10 @@ mutant byte-content-slice-to blob/byte_content.render src/objects.cc "pointer_wi
   "from_value <= to_value && to_value <= *length) {" "from_value <= to_value) {"
 
 entry utf8-validator        pass "" utf8/validator.gen.c
+# Its mutant (mutation-check.sh): the validator asked about the buffer from
+# its second byte on (one byte past its end).
+mutant utf8-validator-start utf8/validator.render src/utils.cc 'Cannot prove|No matching' "" \
+  'return utf8_is_valid(buffer, length);' 'return utf8_is_valid(buffer + 1, length);'
 for target in LP64 ILP32; do
   if [ "$TIER" = fast ] && [[ "utf8-wp/$target" == *"$filter"* ]]; then spawn ./utf8/wp.sh "$target"; fi
 done
@@ -3481,6 +3492,9 @@ mutant string-write-oom-after-copy prims/string_write.render src/primitive_core.
   "dest.length() - dest_index) FAIL(OUT_OF_BOUNDS);" "dest.length() - dest_index) FAIL(ALLOCATION_FAILED);"
 
 entry blob-args             pass "" prims/blob_args.gen.c
+# Its mutant (mutation-check.sh): the empty blob with a length of one.
+mutant blob-args-empty-length prims/blob_args.render src/objects.h 'Cannot prove|No matching' "" \
+  'inline Blob() : address_(null), length_(0)' 'inline Blob() : address_(null), length_(1)'
 entry primitive-integer     pass "" prims/integer.gen.c -prover z3v4.5
 mutant primitive-integer-range prims/integer.render src/primitive.h "smi_range|Cannot prove|overflow" "-prover z3v4.5" \
   "if (Smi::is_valid(value)) return Smi::from((word) value);" "if (Smi::is_valid(0)) return Smi::from((word) value);"
@@ -3538,6 +3552,10 @@ mutant float-parse-free prims/float_parse.render src/primitive_core.cc "leak" "-
 mutant float-parse-length prims/float_parse.render src/primitive_core.cc "Cannot prove|No matching" "-prover z3v4.5" \
   "PRIMITIVE(float_parse)@@0 <= from && from < to && to <= input.length()" "0 <= from && from < to"
 entry float-round-boxing pass "" prims/boxed_double.gen.c -prover z3v4.5
+# Its mutant (mutation-check.sh): the allocation failure returned as the
+# error root itself, not marked as an error (the retry rule's result).
+mutant float-round-boxing-unmarked prims/boxed_double.render src/primitive.cc 'Cannot prove|No matching' "-prover z3v4.5" \
+  'Object* Primitive::allocate_double(@@  return mark_as_error(process->program()->allocation_failed());' '  return process->program()->allocation_failed();'
 spawn entry_run LP64 float-round pass "" prims/float_round.gen.c -prover z3v4.5
 # On ILP32 a Smi converted to int cannot take the narrowing error branch.
 defer entry_run ILP32 float-round pass "" prims/float_round.gen.c -allow_dead_code -prover z3v4.5
@@ -3547,6 +3565,10 @@ mutant float-round-precision prims/float_round.render src/primitive_core.cc "Can
   "if (factor == 0) FAIL(INVALID_ARGUMENT);" "if (factor < 0) FAIL(INVALID_ARGUMENT);"
 spawn entry_run LP64 array-new-allocation pass "" prims/array_allocation.gen.c -prover z3v4.5
 defer entry_run ILP32 array-new-allocation pass "" prims/array_allocation.gen.c -prover z3v4.5
+# Its mutant (mutation-check.sh): the length bound off by one (an array of
+# the largest admitted length refused).
+device_mutant array-new-allocation-limit prims/array_allocation.render src/primitive.cc 'Cannot prove|No matching' "-prover z3v4.5" \
+  'if (length < 0 || length > Array::max_length_in_process()) FAIL(OUT_OF_RANGE);' 'if (length < 0 || length >= Array::max_length_in_process()) FAIL(OUT_OF_RANGE);'
 spawn entry_run LP64 array-new pass "" prims/array_new.gen.c -prover z3v4.5
 # An ILP32 smi always fits the int decoded by ARGS.
 defer entry_run ILP32 array-new pass "" prims/array_new.gen.c -allow_dead_code -prover z3v4.5

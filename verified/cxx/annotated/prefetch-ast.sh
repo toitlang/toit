@@ -35,6 +35,8 @@ for sidecar in "$@"; do
         device-*) targs=(--device "${target#device-}") ;;
         *) targs=(--target "$target") ;;
       esac
+      # At most PREFETCH_JOBS (else RUN_JOBS, else the core count) at once.
+      while (( $(jobs -rp | wc -l) >= ${PREFETCH_JOBS:-${RUN_JOBS:-$(nproc)}} )); do wait -n; done
       bash "$ANNOTATED_DIR/clang-ast.sh" "${targs[@]}" --repo "$repo" "$tu" "$filter" "$out" &
       pids+=($!)
     done

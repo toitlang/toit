@@ -33,3 +33,10 @@ fine mailbox_removal the mailbox's removal: refunds, ownership, the lock
 fine mailbox_room the mailbox's room arithmetic
 fine sandbox_start the sandbox's start check against the floor
 fine process_blob_allocation the external buffers' quota and floor
+
+# --- VeriFast entries that are no rendering of C++: hand-written lemma
+# files and models (nothing of src/ to mutate); the renderings that use
+# them have mutants of their own.
+rendering decoder/radix.c the proofs of radix.h's lemmas (read_cardinal's digit bound); the decoder's renderings that use them have mutants (decoder-*)
+rendering encoder/cardinal.c the proof of cardinal.h's step lemma (write_cardinal's byte bound); message_encoder's mutants (f708ad5d-*) use it
+rendering model/smi.c the shared Smi definitions checked against the renderings' imported contracts; ESBMC's smi-cpp job compares them with src/objects.h
