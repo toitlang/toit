@@ -468,6 +468,26 @@ hot_flash_functions.txt; 0.84 s, base 0.86 s). What remains above 1 KB: the copy
 bytes per method), the converted literals (16 bytes per literal), the
 object-id table (2 KB for 150-250 objects).
 
+Measured again 2026-12-03 (page-placement round, images of that SDK:
+a-hello 840-885 methods, c-map 1,027, g-big 1,089): 254-323 requests per
+verification, live peak 18.8-24.8 KB, every request at most 3.5 KB except
+two. (The table above, with 4,216 B as g-big's largest request, is out of
+date.) The two:
+- the walk's arena of kept kinds (`v2::walk`, the kinds of the pending
+  forward obligations; 12-byte `XKind`s): one vector, it doubled to 6,144 B
+  in all three programs (they need 374-453 kinds). ESP-IDF's cmpctmalloc
+  serves 4,097-6,144 B from a small-allocation arena of two adjacent pages,
+  so with the proved collector for every process, whose heap keeps the free
+  memory in single pages, this request failed in 11 of 20 trace
+  verifications with 30-50 KB free. Since then the arena is a
+  `toit_spec::carena::CArena`, in chunks of 256 kinds (3 KB): no request
+  above 3,072 B, and none copies the kinds;
+- the converted literals (`image::x_vals` for the program's literals, 16
+  bytes per `Value` on 32-bit devices): 5,120 B for g-big's 320 literals,
+  below 4 KB for the other two. The checker and the executable semantics
+  read the literals as one slice (`Program::literals`), so they stay one
+  allocation.
+
 Before an install-time verification starts, `V2Verifier::verify_installed`
 checks the free heap; below 48 KB free or a 16 KB largest block it returns
 `OUT_OF_MEMORY` at once, so that the commit primitive collects every
