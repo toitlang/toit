@@ -509,6 +509,14 @@ menu "Toit"
             plentiful, nothing extra at the growth mark
             (src/sandbox_gc.cc, rust_gc_trusted_room).
 
+    config TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_SYSTEM
+        bool "The system process gets the room too"
+        default y
+        depends on TOIT_SANDBOX_RUST_GC_ALL
+        help
+            Without this only trusted containers get the room of
+            TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT.
+
     config TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_MAX_KB
         int "Largest room of trusted heaps (KB)"
         default 32

@@ -1496,6 +1496,7 @@ static int rust_gc_trusted_growth_pct() {
 // Whether a trusted heap of [size] bytes that has taken [pages_since_gc]
 // pages since its last collection collects before it takes another.
 static word rust_gc_trusted_room();
+static word rust_gc_trusted_room_for(int kind);
 
 // The budget of trusted heaps below the growth mark (gc-all-policy): while
 // the system heap has less than the sandbox heap floor plus the growth
@@ -1554,7 +1555,7 @@ static bool rust_gc_trusted_collect_first(int kind, uword size, uword pages_sinc
   uword budget = Utils::max<uword>(2, kept * static_cast<uword>(pct) / 100);
   if (pages_since_gc < budget) return false;
   // While memory is plentiful, the room of trusted heaps (gc-all-policy).
-  word room = rust_gc_trusted_room();
+  word room = rust_gc_trusted_room_for(kind);
   return room <= 0 || pages_since_gc >= static_cast<uword>(room) / TOIT_PAGE_SIZE;
 }
 
@@ -1674,6 +1675,26 @@ static word rust_gc_trusted_room() {
   if (free <= mark) return 0;
   word room = (free - mark) / 100 * pct;
   return room < max ? room : max;
+}
+
+// The room of a heap of class [kind]: the system process gets it only with
+// Kconfig TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_SYSTEM (host
+// TOIT_SANDBOX_GC_TRUSTED_ROOM_SYSTEM=1), the default. The throughput the
+// room is for is the trusted containers'; without it for the system process
+// two soaks with two sandboxed workers had the same calls per minute and no
+// relief eviction (gc-all-policy README, "next step"; not yet confirmed).
+static word rust_gc_trusted_room_for(int kind) {
+  if (kind == PrimitivePolicy::SYSTEM) {
+#if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_SYSTEM)
+    static const int device = 1;
+#else
+    static const int device = 0;
+#endif
+    static int system = -1;
+    if (system < 0) system = rust_gc_knob(device, "TOIT_SANDBOX_GC_TRUSTED_ROOM_SYSTEM", 1);
+    if (system == 0) return 0;
+  }
+  return rust_gc_trusted_room();
 }
 
 // The page pool of trusted heaps (gc-all-policy). Without it a trusted heap
@@ -1895,7 +1916,7 @@ static void sandbox_rust_gc_print_why() {
 
 word TwoSpaceHeap::rust_gc_adjust_limit(word pending, uword reserved, word max) {
   if (!rust_inplace_ || process() == null || process()->policy()->is_untrusted()) return pending;
-  word room = rust_gc_trusted_room();
+  word room = rust_gc_trusted_room_for(rust_gc_kind(process()));
   if (room <= 0 || reserved > static_cast<uword>(INTPTR_MAX / 2)) return pending;
   word wanted = static_cast<word>(reserved) + room;
   if (max > 0 && wanted > max) wanted = max;
