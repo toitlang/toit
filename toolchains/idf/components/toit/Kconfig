@@ -424,7 +424,13 @@ menu "Toit"
             still apply to sandboxed heaps only, and so does the spare page
             (TOIT_SANDBOX_RUST_GC_SPARE_PAGE) unless
             TOIT_SANDBOX_RUST_GC_TRUSTED_SPARE; trusted heaps collect at
-            their growth target (TOIT_SANDBOX_RUST_GC_TRUSTED_GROWTH_PCT).
+            their growth target (TOIT_SANDBOX_RUST_GC_TRUSTED_GROWTH_PCT),
+            may grow by a share of the free memory above the growth mark
+            (TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT), and the system process
+            collects every page below the growth mark
+            (TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_PAGES); no cross-process
+            collections at the floor (TOIT_SANDBOX_RUST_GC_ALL_CROSS_MS) and
+            no VM-wide spare chunk (TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK).
             Stage 1 of the
             plan to replace the generational collector: the root
             completeness the collector's glue assumes is argued for
@@ -471,7 +477,7 @@ menu "Toit"
 
     config TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_PAGES
         int "Pages a trusted heap takes between collections below the growth mark (0 = growth target)"
-        default 0
+        default 1
         range 0 64
         depends on TOIT_SANDBOX_RUST_GC_ALL
         help
@@ -484,12 +490,12 @@ menu "Toit"
 
     config TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_SYSTEM
         bool "The budget below the growth mark applies to the system process only"
-        default n
+        default y
         depends on TOIT_SANDBOX_RUST_GC_ALL
 
     config TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT
         int "Room of trusted heaps (percent of the free memory above the growth mark; 0 = off)"
-        default 0
+        default 50
         range 0 100
         depends on TOIT_SANDBOX_RUST_GC_ALL
         help
@@ -571,7 +577,7 @@ menu "Toit"
 
     config TOIT_SANDBOX_RUST_GC_ALL_CROSS_MS
         int "Interval (ms) of the cross-process collections at the floor with every process collected by the proved collector"
-        default -1
+        default 0
         range -1 60000
         depends on TOIT_SANDBOX_RUST_GC_ALL
         help
@@ -583,7 +589,7 @@ menu "Toit"
 
     config TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK
         bool "No VM-wide spare chunk for scavenges"
-        default n
+        default y
         depends on TOIT_SANDBOX_RUST_GC_ALL
         help
             With the proved collector for every process no heap is

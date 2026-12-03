@@ -1506,7 +1506,9 @@ static word rust_gc_trusted_room();
 // mark with the growth target alone (the trusted heaps' garbage of up to
 // two pages each), at the growth mark with the generational collector.
 // Kconfig TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_PAGES, host knob
-// TOIT_SANDBOX_GC_TRUSTED_MARK_PAGES (0: off).
+// TOIT_SANDBOX_GC_TRUSTED_MARK_PAGES, both default 1 (0: off), for the system
+// process only by default (rust_gc_trusted_mark_system_only); measurements
+// in the gc-all-policy README.
 static int rust_gc_knob(int device, const char* name, int host_default);
 
 static int rust_gc_trusted_mark_pages() {
@@ -1516,7 +1518,7 @@ static int rust_gc_trusted_mark_pages() {
   static const int device = -1;
 #endif
   static int pages = -1;
-  if (pages < 0) pages = rust_gc_knob(device, "TOIT_SANDBOX_GC_TRUSTED_MARK_PAGES", 0);
+  if (pages < 0) pages = rust_gc_knob(device, "TOIT_SANDBOX_GC_TRUSTED_MARK_PAGES", 1);
   return pages;
 }
 
@@ -1524,6 +1526,7 @@ static int rust_gc_trusted_mark_pages() {
 // TOIT_SANDBOX_GC_TRUSTED_MARK_SYSTEM=1) the budget below the growth mark
 // applies to the system process only: a trusted container that serves the
 // sandboxes (the soak's controller) collected four times as often with it.
+// Default on.
 static bool rust_gc_trusted_mark_system_only() {
 #if defined(CONFIG_TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_SYSTEM)
   static const int device = 1;
@@ -1531,7 +1534,7 @@ static bool rust_gc_trusted_mark_system_only() {
   static const int device = 0;
 #endif
   static int value = -1;
-  if (value < 0) value = rust_gc_knob(device, "TOIT_SANDBOX_GC_TRUSTED_MARK_SYSTEM", 0);
+  if (value < 0) value = rust_gc_knob(device, "TOIT_SANDBOX_GC_TRUSTED_MARK_SYSTEM", 1);
   return value != 0;
 }
 
@@ -1652,13 +1655,17 @@ static int rust_gc_knob(int device, const char* name, int host_default) {
 // TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT, host knob
 // TOIT_SANDBOX_GC_TRUSTED_ROOM_PCT (0: off); the cap
 // TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_MAX_KB, host
-// TOIT_SANDBOX_GC_TRUSTED_ROOM_MAX_KB.
+// TOIT_SANDBOX_GC_TRUSTED_ROOM_MAX_KB; defaults 50 and 32 KB. Measured on a
+// classic ESP32 (gc-all-policy): the WiFi download from 0.73 to 0.96 of the
+// generational collector's rate (0.996 with 100 %), the allocation-heavy
+// benchmarks from 1.2-1.6 to 0.9-1.13 of its time; with two sandboxed
+// workers the system heap is at or below the growth mark and nothing changes.
 static word rust_gc_trusted_room() {
   static int pct = -1;
   static word max = 0;
   if (pct < 0) {
     max = static_cast<word>(rust_gc_knob(RUST_GC_KCONFIG_ROOM_MAX_KB, "TOIT_SANDBOX_GC_TRUSTED_ROOM_MAX_KB", 32)) * KB;
-    pct = rust_gc_knob(RUST_GC_KCONFIG_ROOM_PCT, "TOIT_SANDBOX_GC_TRUSTED_ROOM_PCT", 0);
+    pct = rust_gc_knob(RUST_GC_KCONFIG_ROOM_PCT, "TOIT_SANDBOX_GC_TRUSTED_ROOM_PCT", 50);
   }
   if (pct == 0 || max == 0) return 0;
   word mark = Process::sandbox_heap_floor();
@@ -1687,7 +1694,11 @@ static word rust_gc_trusted_room() {
 // cross-process collections that are to give memory back). Kconfig
 // TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_PAGES, host knob
 // TOIT_SANDBOX_GC_TRUSTED_RETAIN_PAGES (0: off; the others likewise with
-// TOIT_SANDBOX_GC_TRUSTED_RETAIN_MS, _FREE_KB, _FLOOR_RELEASE).
+// TOIT_SANDBOX_GC_TRUSTED_RETAIN_MS, _FREE_KB, _FLOOR_RELEASE, _HARD, _RESERVE).
+// Default off: on the device (two sandboxed workers) the pool did not bring
+// the largest free block back, and the pages it held were missing where
+// the system heap was short (sandbox starts refused, the install-time
+// verifier, relief evictions; gc-all-policy README).
 static const int RUST_POOL_MAX = 8;
 static Chunk* rust_pool_pages[RUST_POOL_MAX];
 static int64 rust_pool_since[RUST_POOL_MAX];
@@ -1921,7 +1932,9 @@ word TwoSpaceHeap::rust_gc_adjust_limit(word pending, uword reserved, word max) 
 // interval's limit), and the trusted controller's heap was collected 16.7 K
 // times in 30 minutes for them (of 28 K). Kconfig
 // TOIT_SANDBOX_RUST_GC_ALL_CROSS_MS (-1: TOIT_SANDBOX_RUST_GC_CROSS_MS; 0
-// off), host knob TOIT_SANDBOX_GC_ALL_CROSS_MS with rust-inplace-all.
+// off), host knob TOIT_SANDBOX_GC_ALL_CROSS_MS with rust-inplace-all; both
+// default 0 (off): with it off two workers made 5,681-5,857 calls/min instead
+// of 5,125-5,334 (gc-all-policy).
 static int rust_gc_all_cross_interval_ms() {
 #ifdef TOIT_FREERTOS
 #if defined(CONFIG_TOIT_SANDBOX_RUST_GC_ALL) && defined(CONFIG_TOIT_SANDBOX_RUST_GC_ALL_CROSS_MS)
@@ -1933,7 +1946,7 @@ static int rust_gc_all_cross_interval_ms() {
   static int interval = -2;
   if (interval == -2) {
     const char* value = getenv("TOIT_SANDBOX_GC_ALL_CROSS_MS");
-    interval = (value != null && sandbox_gc_mode() == SANDBOX_GC_RUST_INPLACE_ALL) ? Utils::max<int>(atoi(value), -1) : -1;
+    interval = sandbox_gc_mode() == SANDBOX_GC_RUST_INPLACE_ALL ? (value != null ? Utils::max<int>(atoi(value), -1) : 0) : -1;
   }
   return interval;
 #endif
