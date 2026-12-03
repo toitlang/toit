@@ -437,7 +437,7 @@ impl Machine {
     #[inline(always)]
     pub fn preempt_point(env: &Env) -> Ctl {
         if env.pre.requested_unlogged() {
-            env.pre.clear();
+            env.pre.clear_unlogged();
             return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
         }
         Ctl::Next
@@ -2567,7 +2567,7 @@ impl Machine {
             }
             op::BRANCH_BACK..=op::BRANCH_BACK_IF_NOT_NULL => {
                 if env.pre.requested_unlogged() {
-                    env.pre.clear();
+                    env.pre.clear_unlogged();
                     return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
                 }
                 let d = w1!();
@@ -2581,7 +2581,7 @@ impl Machine {
             }
             op::BRANCH_BACK_S => {
                 if env.pre.requested_unlogged() {
-                    env.pre.clear();
+                    env.pre.clear_unlogged();
                     return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
                 }
                 let d = b1!();

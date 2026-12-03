@@ -137,6 +137,7 @@ impl Machine {
 #[inline(always)]
 pub fn op_load_global_lazy(m: &mut Machine, env: &Env, bci: usize, opcode: u8, gi: usize, len: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires
+        !old(log).cleared(),
         handler_pre(&env.p, *old(m), bci, opcode),
         toit_spec::v2::prim::grows_stack(opcode),
         opcode != 97,
@@ -146,6 +147,7 @@ pub fn op_load_global_lazy(m: &mut Machine, env: &Env, bci: usize, opcode: u8, g
         bci + len < 0x1000_0000,
     ensures step_post(&env.p, *old(m), *final(m), r),
         read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
+        crate::step::clear_post(*old(log), *final(log), r),
 {
     let p = &env.p;
     let ghost ap = p.ap@;

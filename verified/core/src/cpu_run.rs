@@ -511,8 +511,10 @@ proof fn lemma_run_bounded(p: &Program, log: Seq<bool>, lf: int, tr: Seq<State2>
 /// the scheduler stored the preemption marker when the core had made `j`
 /// reads, and every read from then on returns it (the reads at index `j`
 /// and later found a request: the store becomes visible to the core's
-/// relaxed loads, and nothing clears the word while the core runs; the
-/// core itself clears it only right before it returns `RESULT_PREEMPTED`).
+/// relaxed loads, and nothing but the core clears the word while the core
+/// runs; the core itself clears it only after the run's last read, which
+/// found a request, on its way out with `RESULT_PREEMPTED`: proved since
+/// branch proofs/cpu-clear-discipline, `theorem_clear_discipline`).
 /// Then at the head of every later iteration of `step::run_loop` the last
 /// read that found no request is before the store (`lf < j`), and unless a
 /// task transfer ran, the run has executed at most `psi(tm) <= frames *
@@ -857,6 +859,41 @@ pub proof fn theorem_run_checked_reads(p: &Program, log: Seq<bool>, hm: Seq<Mach
     {
         assert(iter_ok(p, hm[i], hm[i + 1], hn[i], hn[i + 1], log));
     }
+}
+
+// ---------------------------------------------------------------------------
+// The core's clear discipline (branch proofs/cpu-clear-discipline; the
+// core's part of H-store, docs/sandbox-guarantee.md, clause 8).
+//
+// The read log records whether the core cleared the preemption word
+// (`view::ReadLog::cleared`, set only by `view::Preemption::clear`, which
+// requires a log that is not cleared whose last read found a request; the
+// reads require a log that is not cleared). Every function that takes the
+// log requires it not cleared and states `step::clear_post`; `run_loop`
+// keeps `!log.cleared()` as a loop invariant and leaves only through
+// `leave_exit` (precondition `step::exit_clear`) and `leave_stuck` (the log
+// not cleared). So in every run: no read follows a clear, there is at most
+// one clear, it comes in the iteration that leaves the run with
+// `RESULT_PREEMPTED`, after a read of that iteration that found a request
+// and was the run's last read.
+
+/// THEOREM (the core's clear discipline, per iteration of `step::run_loop`).
+/// An iteration that starts with a log that is not cleared (the loop
+/// invariant) and ends with log `l1` and result `c`, as the dispatch's
+/// contracts state it (`step::clear_post`, of `step_r` and of `slow`):
+/// continues the run (`Next`, or `Slow` into the slow path) only with the
+/// log not cleared, so the run's later reads (which require that) are
+/// possible and the invariant holds again; and if it cleared the word, it
+/// leaves the loop with `RESULT_PREEMPTED`, it read the word itself, and
+/// its last read, the last of the run, found a request.
+pub proof fn theorem_clear_discipline(l0: crate::view::ReadLog, l1: crate::view::ReadLog, c: Ctl)
+    requires !l0.cleared(), clear_post(l0, l1, c),
+    ensures
+        (c is Next || c is Slow) ==> !l1.cleared(),
+        l1.cleared() ==> c == Ctl::Exit(crate::layout::RESULT_PREEMPTED as u32, 0)
+            && l1.reads().len() > l0.reads().len() && l1.reads().last(),
+        l1.cleared() ==> exit_clear(l1, crate::layout::RESULT_PREEMPTED as u32),
+{
 }
 
 } // verus!

@@ -2921,14 +2921,21 @@ pub struct Preemption {
 }
 
 /// The core's reads of the preemption word, in order: whether each read
-/// found preemption requested (the word is `PREEMPTION_MARKER`). Ghost
-/// only (nothing at run time). Its field is private and `new` makes an
-/// empty log, so only the reading functions of `Preemption` below
-/// (`requested`, `word_read`) append to it, and `word` itself is private:
-/// a verified contract saying that a function's log grew by a read says
-/// that the function read the word (docs/sandbox-guarantee.md, clause 8).
+/// found preemption requested (the word is `PREEMPTION_MARKER`); and
+/// whether the core has cleared the word since the log was made. Ghost
+/// only (nothing at run time). Its fields are private and `new` makes an
+/// empty log that is not cleared, so only the reading functions of
+/// `Preemption` below (`requested`, `word_read`) append to it and only
+/// `Preemption::clear` sets `cleared` (nothing resets it); `word` and the
+/// store that clears are private: a verified contract saying that a
+/// function's log grew by a read says that the function read the word, and
+/// one saying that the log is not cleared says that the function did not
+/// clear it (docs/sandbox-guarantee.md, clause 8). The reads and the clear
+/// require a log that is not cleared (no read of a log follows its clear),
+/// and the clear requires that the last read found a request.
 pub tracked struct ReadLog {
     ghost reads: Seq<bool>,
+    ghost cleared: bool,
 }
 
 impl ReadLog {
@@ -2937,11 +2944,17 @@ impl ReadLog {
         self.reads
     }
 
-    /// An empty log.
+    /// Whether the core cleared the word (`Preemption::clear`) since the log
+    /// was made.
+    pub closed spec fn cleared(&self) -> bool {
+        self.cleared
+    }
+
+    /// An empty log, not cleared.
     pub proof fn new() -> (tracked r: ReadLog)
-        ensures r.reads() == Seq::<bool>::empty(),
+        ensures r.reads() == Seq::<bool>::empty(), !r.cleared(),
     {
-        ReadLog { reads: Seq::empty() }
+        ReadLog { reads: Seq::empty(), cleared: false }
     }
 }
 
@@ -2958,10 +2971,11 @@ impl Preemption {
     }
 
     /// Reads the word: whether preemption is requested. The read is
-    /// appended to `log`.
+    /// appended to `log`, which must not be cleared.
     #[inline(always)]
     pub fn requested(&self, Tracked(log): Tracked<&mut ReadLog>) -> (r: bool)
-        ensures final(log).reads() == old(log).reads().push(r),
+        requires !old(log).cleared(),
+        ensures final(log).reads() == old(log).reads().push(r), !final(log).cleared(),
     {
         let r = self.word() == PREEMPTION_MARKER;
         proof { log.reads = log.reads.push(r); }
@@ -2969,10 +2983,12 @@ impl Preemption {
     }
 
     /// Reads the word itself (the call's room check); the read, whether it
-    /// found preemption requested, is appended to `log`.
+    /// found preemption requested, is appended to `log`, which must not be
+    /// cleared.
     #[inline(always)]
     pub fn word_read(&self, Tracked(log): Tracked<&mut ReadLog>) -> (w: usize)
-        ensures final(log).reads() == old(log).reads().push(w == PREEMPTION_MARKER),
+        requires !old(log).cleared(),
+        ensures final(log).reads() == old(log).reads().push(w == PREEMPTION_MARKER), !final(log).cleared(),
     {
         let w = self.word();
         proof { log.reads = log.reads.push(w == PREEMPTION_MARKER); }
@@ -2989,9 +3005,37 @@ impl Preemption {
         self.word() == PREEMPTION_MARKER
     }
 
+    /// The store that clears the word. Private: every clear outside this
+    /// impl is logged (`clear`).
     #[verifier::external_body]
-    pub fn clear(&self) {
+    fn store_clear(&self) {
         unsafe { (*self.watermark).store(0, Ordering::Relaxed) }
+    }
+
+    /// Clears the word (the core acknowledges a request on its way out of
+    /// the run loop): only right after a read that found a request, and
+    /// once; `log` records it (`cleared`), after which no read of it is
+    /// possible.
+    #[inline(always)]
+    pub fn clear(&self, Tracked(log): Tracked<&mut ReadLog>)
+        requires
+            !old(log).cleared(),
+            old(log).reads().len() > 0,
+            old(log).reads().last(),
+        ensures final(log).reads() == old(log).reads(), final(log).cleared(),
+    {
+        self.store_clear();
+        proof { log.cleared = true; }
+    }
+
+    /// `clear` for the run loop of programs that were not accepted
+    /// (machine.rs, outside `verus!`), which keeps no log. `requires false`
+    /// keeps verified code from clearing the word without logging it.
+    #[inline(always)]
+    pub fn clear_unlogged(&self)
+        requires false,
+    {
+        self.store_clear()
     }
 
     #[verifier::external_body]

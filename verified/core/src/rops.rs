@@ -115,6 +115,7 @@ pub proof fn lemma_rnext_post(p: &Program, m0: Machine, r0: Regs, m1: Machine, r
 #[inline(always)]
 pub fn rfallback(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
+        !old(log).cleared(),
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         62 <= opcode <= 79,
         toit_spec::v2::prim::grows_stack(opcode),
@@ -123,6 +124,7 @@ pub fn rfallback(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u
         bci + 1 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
+        crate::step::clear_post(*old(log), *final(log), c),
 {
     proof { assert(env.p.ap@.invoke_offsets.len() == 19); }
     let sel = env.p.invoke_offsets.at((opcode - 62) as usize) as i64;
@@ -139,12 +141,14 @@ pub fn rfallback(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u
 #[inline(always)]
 pub fn op_invoke_eq(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
+        !old(log).cleared(),
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_eq(env.p.ap@, old(m).g@),
         opcode == 62,
         bci + 1 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
+        crate::step::clear_post(*old(log), *final(log), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -223,12 +227,14 @@ pub fn op_invoke_eq(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode
 #[inline(always)]
 pub fn op_invoke_relational(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
+        !old(log).cleared(),
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_relational(env.p.ap@, old(m).g@, opcode),
         63 <= opcode <= 66,
         bci + 1 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
+        crate::step::clear_post(*old(log), *final(log), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -285,12 +291,14 @@ pub fn op_invoke_relational(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize
 #[inline(always)]
 pub fn op_invoke_arith(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
+        !old(log).cleared(),
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_arith(env.p.ap@, old(m).g@, opcode),
         67 <= opcode <= 77,
         bci + 1 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
+        crate::step::clear_post(*old(log), *final(log), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -361,6 +369,7 @@ pub fn op_invoke_arith(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opc
 #[inline(never)]
 pub fn arith_double(m: &mut Machine, r: Regs, env: &Env, bci: usize, opcode: u8, bits: u64, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (res: (Regs, Ctl))
     requires
+        !old(log).cleared(),
         rhandler_pre(&env.p, *old(m), r, bci, opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::binary_result(
             sp::alloc2(old(m).g@, new_double(as1(old(m).g@), p1(env.p.ap@), bits)), sp::new_ref2(old(m).g@)),
@@ -369,6 +378,7 @@ pub fn arith_double(m: &mut Machine, r: Regs, env: &Env, bci: usize, opcode: u8,
         bci + 1 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), r, *final(m), res.0, res.1),
         read_post(&env.p, old(m).with(r), final(m).with(res.0), old(log).reads(), final(log).reads(), res.1),
+        crate::step::clear_post(*old(log), *final(log), res.1),
 {
     let p = &env.p;
     let ghost ap = p.ap@;

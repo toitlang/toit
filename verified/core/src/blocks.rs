@@ -180,6 +180,7 @@ impl Machine {
 #[inline(always)]
 pub fn op_invoke_block(m: &mut Machine, env: &Env, bci: usize, opcode: u8, n: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires
+        !old(log).cleared(),
         handler_pre(&env.p, *old(m), bci, opcode),
         toit_spec::v2::prim::grows_stack(opcode),
         opcode != 97,
@@ -187,6 +188,7 @@ pub fn op_invoke_block(m: &mut Machine, env: &Env, bci: usize, opcode: u8, n: us
         bci + 2 < 0x1000_0000,
     ensures step_post(&env.p, *old(m), *final(m), r),
         read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
+        crate::step::clear_post(*old(log), *final(log), r),
 {
     if let Some(c) = ensure_room(m, env) {
         proof { if c == Ctl::Next { lemma_calm_grew_or_popped(&env.p, *old(m), *m, c); } }
