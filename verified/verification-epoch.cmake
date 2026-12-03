@@ -161,6 +161,10 @@ set(TOIT_VERIFICATION_EPOCH_REVIEWED
   # The page map diagnostic (TOIT_HEAP_PAGE_MAP, default off): declarations
   # and a macro only.
   src/page_map_esp32.h
+  # The WiFi driver's start at boot (TOIT_WIFI_INIT_AT_BOOT, default never):
+  # where its memory is placed in the system heap, which no verdict depends
+  # on. Declarations and a macro only.
+  src/wifi_boot_esp32.h
   src/heap_roots.h
   src/resource.h
   src/vm.h

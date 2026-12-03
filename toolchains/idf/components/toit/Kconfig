@@ -901,6 +901,39 @@ menu "Toit"
             a log. For device runs only; the default build is unchanged
             without it.
 
+    choice TOIT_WIFI_INIT_AT_BOOT
+        prompt "Initialize the WiFi driver at boot"
+        default TOIT_WIFI_INIT_AT_BOOT_NEVER
+        depends on TOIT_ENABLE_WIFI
+        help
+            Once initialized, the WiFi driver keeps its resident memory
+            (about 26 KB untagged plus 11 KB "wifi" on the classic ESP32)
+            until the next restart. Initialized at the first connect (the
+            default), that memory lands first fit wherever the process heaps
+            leave room at that moment, often between their pages high in the
+            heap, and on the classic ESP32 about one boot in three then keeps
+            a largest free block of 8-16 KB instead of 20-36 KB. Initialized
+            at boot, before the first container starts, it lies with the
+            boot allocations at the bottom of the heap (measured: the largest
+            free block after the first connect >= 20 KB in 8 of 8 boots
+            against 5 of 8; docs/sandbox-policy.md, "WiFi"). The cost: the
+            free memory is about 38 KB lower from boot instead of from the
+            first connect.
+
+        config TOIT_WIFI_INIT_AT_BOOT_NEVER
+            bool "Never: at the first WiFi connect"
+        config TOIT_WIFI_INIT_AT_BOOT_ALWAYS
+            bool "Always (a device that never connects pays the memory too)"
+        config TOIT_WIFI_INIT_AT_BOOT_CONFIGURED
+            bool "When the firmware's configuration names a WiFi network"
+            help
+                At boot when the configuration stored with the firmware
+                (`toit tool firmware flash --config`, firmware.config in
+                Toit) has a non-empty "wifi.ssid", else at the first
+                connect. A network configured later at run time (stored by
+                the WiFi service) or given as a system asset is not seen.
+    endchoice
+
     config TOIT_HEAP_REPORT_IDF_TRACE
         bool "Record the call sites of untagged allocations (diagnostic)"
         default n
