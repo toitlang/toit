@@ -3468,6 +3468,11 @@ mutant ffi-allocate-string-unbounded ffi/interpreter_v2.render src/interpreter_v
   "  if (length > 2 * V2_MAX_BLOB_LENGTH + 1) return 0;\n  return reinterpret_cast<uword>(v2_process(raw_process)->allocate_string(length));" \
   "SIDECAR::  if (length > V2_MAX_BLOB_LENGTH)\n  //@ close allocated" \
   "  if (length > 2 * V2_MAX_BLOB_LENGTH + 1)\n  //@ close allocated"
+# The same for the core's byte arrays (mutation-check.sh's inventory: no
+# mutant changed toit_v2_try_allocate_byte_array before).
+mutant ffi-allocate-byte-array-unbounded ffi/interpreter_v2.render src/interpreter_v2.cc "div 18446744073709551615 4|div 4294967295 4|4611686018427387903|1073741823|Cannot prove" "$FFI_OPTS" \
+  "  if (length > V2_MAX_BLOB_LENGTH) return 0;\n  return reinterpret_cast<uword>(v2_process(raw_process)->allocate_byte_array(length));" \
+  "  if (length > 2 * V2_MAX_BLOB_LENGTH + 1) return 0;\n  return reinterpret_cast<uword>(v2_process(raw_process)->allocate_byte_array(length));"
 
 # The sender side of the external message handlers (wave 6): the ownership
 # of the encoded buffer and of the caller's data on every path.
