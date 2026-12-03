@@ -177,6 +177,7 @@ pub proof fn lemma_post_set_element(p: &Program, h0: &Heap, h1: &Heap, id: int, 
             body: Body::Array(h0.objs()[id].body->Array_0.update(i, v)), ..h0.objs()[id] }),
         h1.addrs() == h0.addrs(),
         h1.class_bits() == h0.class_bits(),
+        h1.acct() == h0.acct(),
     ensures heap_post(p, h0, h1),
 {
     let o = h0.objs()[id];
@@ -202,6 +203,7 @@ pub proof fn lemma_post_set_field(p: &Program, h0: &Heap, h1: &Heap, id: int, i:
             body: Body::Instance(h0.objs()[id].body->Instance_0.update(i, v)), ..h0.objs()[id] }),
         h1.addrs() == h0.addrs(),
         h1.class_bits() == h0.class_bits(),
+        h1.acct() == h0.acct(),
     ensures heap_post(p, h0, h1),
 {
     let o = h0.objs()[id];

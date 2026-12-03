@@ -10,7 +10,7 @@
 # numbers are omitted so that the diff of this file shows only claim changes.
 
 ==============================================================================
-Top-level theorems: crate core (24)
+Top-level theorems: crate core (25)
 ==============================================================================
 
 --- theorem_cpu_step  (core/src/cpu.rs)
@@ -221,6 +221,18 @@ pub proof fn theorem_process_image(p: &Program, ms: Seq<Machine>, es: Seq<Machin
         sp::step(p.ap@, ms[i].g@) is Primitive ==>
             prim_listed(p.cert@.prim_arity, (sp::step(p.ap@, ms[i].g@)->Primitive_1) as int,
                 (sp::step(p.ap@, ms[i].g@)->Primitive_2) as int, sp::frame_height(ms[i].g@)),
+
+--- theorem_process_heap_bound  (core/src/quota.rs)
+pub proof fn theorem_process_heap_bound(p: &Program, heap0: Seq<toit_spec::types::HeapObj>,
+    globals0: Seq<toit_spec::types::Value>, ms: Seq<Machine>, es: Seq<Machine>, rs: Seq<(usize, i64)>, i: int)
+    requires
+        scheduled(p, ms, es, rs),
+        crate::theorem::loaded(p, &ms[0], heap0, globals0),
+        !p.ap@.unchecked,
+        0 <= i < ms.len(),
+    ensures
+        heap_bounded(ms[i].heap.acct()),
+        i < es.len() ==> heap_bounded(es[i].heap.acct()),
 
 --- theorem_program_heap_reached  (core/src/readonly.rs)
 pub proof fn theorem_program_heap_reached(p: Program2, heap0: Seq<HeapObj>, globals0: Seq<Value>, g: State2)
@@ -725,8 +737,15 @@ pub fn vprogram_of<'a>(e: &'a ExecProgram, methods: MTable<'a>, h: u16) -> (r: V
     ensures vview(&r) == pview2(e),
 
 ==============================================================================
-Verified exec entry points: crate gc (4)
+Verified exec entry points: crate gc (5)
 ==============================================================================
+
+--- collect_inplace  (gc/src/entry.rs)
+pub fn collect_inplace(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize, sw: usize,
+                       null: usize, smin: usize, map_cid: usize, list_cid: usize, tomb_cid: usize, large_cid: usize,
+                       mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
+                       rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize, tused: *mut usize) -> (tn: usize)
+    ensures tn == 0 || 1 <= tn <= nf,
 
 --- collect_inplace  (gc/src/inplace.rs)
 pub fn collect_inplace(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, tused: *mut usize,

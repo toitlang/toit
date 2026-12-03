@@ -443,6 +443,13 @@ verus = "r != 0 ==> appended(old(heap), final(heap), r, p.ro_start, p.ro_size) &
 verifast = "(r == 0 ? true : has_tag(H2, r, LARGE_INTEGER_TAG) == true &*& o_number(H2(r)) == value)"
 note = "The VeriFast model tracks the payload and verifies the initializer and getter. The wrapper carries the exact signed payload through to the caller. ESBMC checks the native object's class, tag and payload given fresh raw storage or exhaustion. The allocator takes any value; the Rust callers allocate only outside the smi range (prims/ints.rs; canonical integers). Since wave 6 the model's allocator no longer requires that (the decoder's decode_integer ensures it)."
 
+[[clause]]
+contract = "allocator_large_integer"
+side = "ensures"
+name = "accounting"
+verus = "crate::quota::acct_ok(old(heap).acct()) ==> crate::quota::acct_ok(final(heap).acct())"
+note = "The accounting clause (verified/core/src/quota.rs): the allocation keeps the C++ heap's accounting invariant (quota::acct_ok: heap_quota.h (A) to (D)). Not in the VeriFast contract (the model has no counters). Proved by the ESBMC job of the C++ entry point it reaches, from any state with the invariant: heap-quota-grow (TwoSpaceHeap::allocate, its retry path into the old space) in the default build, heap-quota-rust-grow (TwoSpaceHeap::copying_allocate) with TOIT_SANDBOX_RUST_GC. It never collects; a failed allocation changes nothing (the out-of-memory clause)."
+
 [[contract]]
 name = "allocator_double"
 verus_file = "core/src/ffi.rs"
@@ -475,6 +482,13 @@ bridge = "heap"
 verus = "r != 0 ==> appended(old(heap), final(heap), r, p.ro_start, p.ro_size) && final(heap).objs().last() == (HeapObj { class_id: p.ap@.builtin[BUILTIN_DOUBLE as int], ro: false, body: Body::Double(bits) })"
 verifast = "(r == 0 ? true : has_tag(H2, r, DOUBLE_TAG) == true)"
 note = "The bits are outside the VeriFast heap model (gc_allocate_double's note)."
+
+[[clause]]
+contract = "allocator_double"
+side = "ensures"
+name = "accounting"
+verus = "crate::quota::acct_ok(old(heap).acct()) ==> crate::quota::acct_ok(final(heap).acct())"
+note = "The accounting clause (verified/core/src/quota.rs): the allocation keeps the C++ heap's accounting invariant (quota::acct_ok: heap_quota.h (A) to (D)). Not in the VeriFast contract (the model has no counters). Proved by the ESBMC job of the C++ entry point it reaches, from any state with the invariant: heap-quota-grow (TwoSpaceHeap::allocate, its retry path into the old space) in the default build, heap-quota-rust-grow (TwoSpaceHeap::copying_allocate) with TOIT_SANDBOX_RUST_GC. It never collects; a failed allocation changes nothing (the out-of-memory clause)."
 
 [[contract]]
 name = "allocator_array"
@@ -524,6 +538,13 @@ bridge = "heap"
 verus = "r != 0 ==> appended(old(heap), final(heap), r, p.ro_start, p.ro_size) && final(heap).objs().last() == (HeapObj { class_id: p.ap@.builtin[BUILTIN_ARRAY as int], ro: false, body: Body::Array(Seq::new(length as nat, |i: int| fv)) })"
 verifast = "(r == 0 ? true : length <= Array_ARRAYLET_SIZE &*& has_tag(H2, r, ARRAY_TAG) == true &*& o_len(H2(r)) == length &*& all_eq(o_words(H2(r)), filler) == true)"
 
+[[clause]]
+contract = "allocator_array"
+side = "ensures"
+name = "accounting"
+verus = "crate::quota::acct_ok(old(heap).acct()) ==> crate::quota::acct_ok(final(heap).acct())"
+note = "The accounting clause (verified/core/src/quota.rs): the allocation keeps the C++ heap's accounting invariant (quota::acct_ok: heap_quota.h (A) to (D)). Not in the VeriFast contract (the model has no counters). Proved by the ESBMC job of the C++ entry point it reaches, from any state with the invariant: heap-quota-grow (TwoSpaceHeap::allocate, its retry path into the old space) in the default build, heap-quota-rust-grow (TwoSpaceHeap::copying_allocate) with TOIT_SANDBOX_RUST_GC. It never collects; a failed allocation changes nothing (the out-of-memory clause)."
+
 [[contract]]
 name = "allocator_string"
 verus_file = "core/src/ffi.rs"
@@ -556,6 +577,13 @@ name = "appended"
 bridge = "heap"
 verus = "r != 0 ==> appended(old(heap), final(heap), r, p.ro_start, p.ro_size) && final(heap).objs().last().class_id == p.ap@.builtin[BUILTIN_STRING as int] && final(heap).objs().last().body is Str && content(final(heap).objs().last()).len() == length"
 verifast = "(r == 0 ? true : has_tag(H2, r, STRING_TAG) == true &*& blob_len(H2, r) == length)"
+
+[[clause]]
+contract = "allocator_string"
+side = "ensures"
+name = "accounting"
+verus = "crate::quota::acct_ok(old(heap).acct()) ==> crate::quota::acct_ok(final(heap).acct())"
+note = "The accounting clause (verified/core/src/quota.rs): the allocation keeps the C++ heap's accounting invariant (quota::acct_ok: heap_quota.h (A) to (D)). Not in the VeriFast contract (the model has no counters). Proved by the ESBMC jobs of the C++ entry points it is made of, from any state with the invariant: heap-quota-external (Process::allocate_string / allocate_byte_array, external: AllocationManager's admission, charge and refund, the header) and heap-quota-grow (an internal one: TwoSpaceHeap::allocate) in the default build; heap-quota-rust-external and heap-quota-rust-grow (TwoSpaceHeap::copying_allocate) with TOIT_SANDBOX_RUST_GC. It never collects; a failed allocation changes nothing (the out-of-memory clause)."
 
 [[contract]]
 name = "allocator_byte_array"
@@ -590,6 +618,13 @@ bridge = "heap"
 verus = "r != 0 ==> appended(old(heap), final(heap), r, p.ro_start, p.ro_size) && final(heap).objs().last() == (HeapObj { class_id: p.ap@.builtin[BUILTIN_BYTE_ARRAY as int], ro: false, body: Body::Bytes(Seq::new(length as nat, |i: int| 0u8)) })"
 verifast = "(result == 0 ? objs2 == objs &*& H2 == H : objs2 == cons(head(objs2), objs) &*& result == (uword)head(objs2) &*& mem(head(objs2), objs) == false &*& forall(objs, (same_obj)(H, H2)) == true &*& in_program_heap((Process *)raw_process, head(objs2)) == false &*& has_tag(H2, head(objs2), BYTE_ARRAY_TAG) == true &*& blob_ok(H2, head(objs2), STRINGS_OR_BYTE_ARRAYS) == true &*& blob_len(H2, head(objs2)) == length)"
 note = "The VeriFast heap model leaves the bytes unconstrained. ESBMC checks the native FFI and process allocation paths, including the request to clear external bytes. The byte-array-initialization check verifies the in-heap and external constructor calls to memset, including their exact addresses and extents, under the raw reservation and libc contracts."
+
+[[clause]]
+contract = "allocator_byte_array"
+side = "ensures"
+name = "accounting"
+verus = "crate::quota::acct_ok(old(heap).acct()) ==> crate::quota::acct_ok(final(heap).acct())"
+note = "The accounting clause (verified/core/src/quota.rs): the allocation keeps the C++ heap's accounting invariant (quota::acct_ok: heap_quota.h (A) to (D)). Not in the VeriFast contract (the model has no counters). Proved by the ESBMC jobs of the C++ entry points it is made of, from any state with the invariant: heap-quota-external (Process::allocate_string / allocate_byte_array, external: AllocationManager's admission, charge and refund, the header) and heap-quota-grow (an internal one: TwoSpaceHeap::allocate) in the default build; heap-quota-rust-external and heap-quota-rust-grow (TwoSpaceHeap::copying_allocate) with TOIT_SANDBOX_RUST_GC. It never collects; a failed allocation changes nothing (the out-of-memory clause)."
 
 # The decoder's assumption (verified/cxx/annotated/decoder): the GC's side
 # of the receive path. (Its six IPC assumptions, ipc_begin, ipc_room,

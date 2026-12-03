@@ -673,6 +673,10 @@ pub open spec fn started(p: &Program, m: &Machine) -> bool {
     &&& m.base == g.frames.last().base
     &&& m.method == g.frames.last().method
     &&& m.method < p.methods@.len()
+    // The new process' heap accounting (quota.rs): the counters satisfy the
+    // invariant (the base case, ESBMC heap-quota-run: the Process, ObjectHeap
+    // and TwoSpaceHeap constructors on the initial page).
+    &&& crate::quota::acct_ok(m.heap.acct())
 }
 
 /// The loader's contract (`theorem::loaded`) holds for a program loaded

@@ -122,6 +122,8 @@ pub open spec fn heap_inv(p: &Program, h: &Heap) -> bool {
     &&& forall|i: int| 0 <= i < objs.len() ==> #[trigger] basic_obj_ok(p.ap@, objs, objs[i])
     &&& task_class_ok(p.ap@)
     &&& wf_program2(p.ap@)
+    // The C++ heap's accounting invariant (`quota::acct_ok`).
+    &&& crate::quota::acct_ok(h.acct())
 }
 
 /// The arguments: `vs[k]` is at `mem[at - k]` (object-stack position
@@ -937,6 +939,7 @@ pub proof fn lemma_kept_refl(ap: Program2, o: HeapObj)
 pub proof fn lemma_post_append(p: &Program, h0: &Heap, h1: &Heap, r: usize)
     requires
         heap_inv(p, h0),
+        crate::quota::acct_ok(h0.acct()) ==> crate::quota::acct_ok(h1.acct()),
         appended(h0, h1, r, p.ro_start, p.ro_size),
         ({
             let o = h1.objs().last();
@@ -1035,6 +1038,7 @@ pub proof fn lemma_post_update(p: &Program, h0: &Heap, h1: &Heap, id: int, o2: H
         h1.objs() == h0.objs().update(id, o2),
         h1.addrs() == h0.addrs(),
         h1.class_bits() == h0.class_bits(),
+        h1.acct() == h0.acct(),
         ({
             let o = h0.objs()[id];
             &&& o2.class_id == o.class_id
@@ -1119,6 +1123,7 @@ pub proof fn lemma_post_content(p: &Program, h0: &Heap, h1: &Heap, id: int, s: S
         h0.objs()[id].body is Bytes ==> s.len() == content(h0.objs()[id]).len(),
         h1.addrs() == h0.addrs(),
         h1.class_bits() == h0.class_bits(),
+        h1.acct() == h0.acct(),
     ensures heap_post(p, h0, h1),
 {
     lemma_post_update(p, h0, h1, id, with_content(h0.objs()[id], s));

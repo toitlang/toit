@@ -503,6 +503,10 @@ impl Machine {
         &&& self.base == g.frames.last().base
         &&& self.method == g.frames.last().method
         &&& self.method < p.methods@.len()
+        // The C++ heap's accounting invariant (`quota::acct_ok`): no verified
+        // code changes the counters, and every C++ call that may is contracted
+        // to keep it (the accounting clause; the ESBMC jobs heap-quota-*).
+        &&& crate::quota::acct_ok(self.heap.acct())
     }
 
     /// The part of `refines` about the heap model, the globals and the
@@ -547,6 +551,7 @@ impl Machine {
         &&& m.heap.addrs() == addr
         &&& m.heap.objs() == self.heap.objs()
         &&& m.heap.class_bits() == self.heap.class_bits()
+        &&& m.heap.acct() == self.heap.acct()
         &&& forall|i: int| 0 <= i < self.ftop ==> #[trigger] m.mem@[i] == self.mem@[i]
         &&& g1.heap == g0.heap
         &&& g1.frames == g0.frames
@@ -647,6 +652,7 @@ impl Machine {
         &&& self.heap.addrs() == other.heap.addrs()
         &&& self.heap.objs() == other.heap.objs()
         &&& self.heap.class_bits() == other.heap.class_bits()
+        &&& self.heap.acct() == other.heap.acct()
         &&& self.g == other.g
         &&& self.mem@.len() == other.mem@.len()
         // The frame records (below ftop) are unchanged.

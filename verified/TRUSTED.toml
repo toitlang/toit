@@ -62,7 +62,7 @@ file = "src/ffi.rs"
 item = "Allocator::array"
 kind = "external_body"
 count = 1
-justification = "ASSUMED: toit_v2_try_allocate_array never collects; on success it appends exactly one array of the builtin array class with every element the filler at a fresh address outside the program heap (view::appended), else the heap is unchanged; TRUSTED.md section 8."
+justification = "ASSUMED: toit_v2_try_allocate_array never collects; on success it appends exactly one array of the builtin array class with every element the filler at a fresh address outside the program heap (view::appended), else the heap is unchanged (its counters included); it keeps the C++ heap's accounting invariant (quota::acct_ok, the accounting clause: ESBMC heap-quota-grow and -external, heap-quota-rust-grow and -external; TRUSTED.md section 6); TRUSTED.md section 8."
 
 [[trusted]]
 crate = "core"
@@ -78,7 +78,7 @@ file = "src/ffi.rs"
 item = "Allocator::byte_array"
 kind = "external_body"
 count = 1
-justification = "ASSUMED: toit_v2_try_allocate_byte_array (Process::allocate_byte_array, zeroed bytes, inline or external raw bytes) never collects and appends exactly one byte array or changes nothing; TRUSTED.md section 8."
+justification = "ASSUMED: toit_v2_try_allocate_byte_array (Process::allocate_byte_array, zeroed bytes, inline or external raw bytes) never collects and appends exactly one byte array or changes nothing (its counters included); it keeps the C++ heap's accounting invariant (quota::acct_ok, the accounting clause: ESBMC heap-quota-grow and -external, heap-quota-rust-grow and -external; TRUSTED.md section 6); TRUSTED.md section 8."
 
 [[trusted]]
 crate = "core"
@@ -94,7 +94,7 @@ file = "src/ffi.rs"
 item = "Allocator::double"
 kind = "external_body"
 count = 1
-justification = "ASSUMED: toit_v2_try_allocate_double never collects and appends exactly one double with the given bits or changes nothing; TRUSTED.md section 8."
+justification = "ASSUMED: toit_v2_try_allocate_double never collects and appends exactly one double with the given bits or changes nothing (its counters included); it keeps the C++ heap's accounting invariant (quota::acct_ok, the accounting clause: ESBMC heap-quota-grow and -external, heap-quota-rust-grow and -external; TRUSTED.md section 6); TRUSTED.md section 8."
 
 [[trusted]]
 crate = "core"
@@ -110,7 +110,7 @@ file = "src/ffi.rs"
 item = "Allocator::large_integer"
 kind = "external_body"
 count = 1
-justification = "ASSUMED: toit_v2_try_allocate_large_integer never collects and appends exactly one large integer with the given value or changes nothing; TRUSTED.md section 8."
+justification = "ASSUMED: toit_v2_try_allocate_large_integer never collects and appends exactly one large integer with the given value or changes nothing (its counters included); it keeps the C++ heap's accounting invariant (quota::acct_ok, the accounting clause: ESBMC heap-quota-grow and -external, heap-quota-rust-grow and -external; TRUSTED.md section 6); TRUSTED.md section 8."
 
 [[trusted]]
 crate = "core"
@@ -126,7 +126,7 @@ file = "src/ffi.rs"
 item = "Allocator::string"
 kind = "external_body"
 count = 1
-justification = "ASSUMED: toit_v2_try_allocate_string (Process::allocate_string, uninitialized bytes the primitive then writes) never collects and appends exactly one string of the length or changes nothing; TRUSTED.md section 8."
+justification = "ASSUMED: toit_v2_try_allocate_string (Process::allocate_string, uninitialized bytes the primitive then writes) never collects and appends exactly one string of the length or changes nothing (its counters included); it keeps the C++ heap's accounting invariant (quota::acct_ok, the accounting clause: ESBMC heap-quota-grow and -external, heap-quota-rust-grow and -external; TRUSTED.md section 6); TRUSTED.md section 8."
 
 [[trusted]]
 crate = "core"

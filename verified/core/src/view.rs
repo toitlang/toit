@@ -1328,6 +1328,11 @@ pub struct Heap {
     remembered_set_bias: usize,
     cards: Tracked<CardBytes>,
     mem: Tracked<HeapMem>,
+    /// The C++ heap's accounting counters (`quota::HeapAcct`), ghost: no
+    /// verified code changes them; the calls into C++ that allocate or
+    /// collect produce a heap view whose counters their contracts state
+    /// (the accounting clause, `quota::acct_ok`).
+    acct: Ghost<crate::quota::HeapAcct>,
 }
 
 /// The word permissions handed to the heap are indexed by its next object
@@ -1530,6 +1535,7 @@ impl Heap {
             forall|k: int| is_word(o, k) ==> #[trigger] inline_word(
                 words, old(self).objs().len() as int, k, top, o, old(self).class_bits(), old(self).addrs()),
         ensures
+            final(self).acct() == old(self).acct(),
             appended(old(self), final(self), tagged, p.ro_start, p.ro_size),
             final(self).objs() == old(self).objs().push(o),
             forall|a: usize| old(self).card_marked(a) ==> #[trigger] final(self).card_marked(a),
@@ -1559,6 +1565,11 @@ impl Heap {
             assert(self.mem@.addrs.subrange(0, before.addrs.len() as int) =~= before.addrs);
             assert(self.mem@.cptrs.subrange(0, before.objs.len() as int) =~= before.cptrs);
         }
+    }
+
+    /// The C++ heap's accounting counters (`quota::HeapAcct`).
+    pub closed spec fn acct(&self) -> crate::quota::HeapAcct {
+        self.acct@
     }
 
     /// The heap model: the objects of the process as abstract heap objects
@@ -1643,6 +1654,7 @@ impl Heap {
             o2.ro == old(self).objs()[id].ro,
             o2.class_id == old(self).objs()[id].class_id,
         ensures
+            final(self).acct() == old(self).acct(),
             final(self).objs() == old(self).objs().update(id, o2),
             final(self).cards@ == old(self).cards@,
             final(self).remembered_set_bias == old(self).remembered_set_bias,
@@ -1672,6 +1684,7 @@ impl Heap {
             old(self).addrs().len() == old(self).objs().len(),
             obj == old(self).addrs()[id],
         ensures
+            final(self).acct() == old(self).acct(),
             final(self).card_marked(obj),
             forall|other: usize| #[trigger] final(self).card_marked(other) ==
                 (old(self).card_marked(other) || card_index(obj) == card_index(other)),
@@ -1759,6 +1772,7 @@ impl Heap {
             !old(self).objs()[id].ro,
             w == crate::abs::enc(old(self).addrs(), v),
         ensures
+            final(self).acct() == old(self).acct(),
             final(self).card_marked(obj),
             forall|other: usize| #[trigger] final(self).card_marked(other) ==
                 (old(self).card_marked(other) || card_index(obj) == card_index(other)),
@@ -1833,6 +1847,7 @@ impl Heap {
             !old(self).objs()[id].ro,
             w == crate::abs::enc(old(self).addrs(), v),
         ensures
+            final(self).acct() == old(self).acct(),
             final(self).card_marked(obj),
             forall|other: usize| #[trigger] final(self).card_marked(other) ==
                 (old(self).card_marked(other) || card_index(obj) == card_index(other)),
@@ -2144,6 +2159,7 @@ impl Heap {
             i < old(self).objs()[id].body->Bytes_0.len(),
             !old(self).objs()[id].ro,
         ensures
+            final(self).acct() == old(self).acct(),
             final(self).objs() == old(self).objs().update(id, HeapObj {
                 body: Body::Bytes(old(self).objs()[id].body->Bytes_0.update(i as int, b)),
                 ..old(self).objs()[id]
@@ -2691,6 +2707,7 @@ impl Heap {
             old(self).objs()[id].body is Str,
             !old(self).objs()[id].ro,
         ensures
+            final(self).acct() == old(self).acct(),
             final(self).objs() == old(self).objs(),
             final(self).addrs() == old(self).addrs(),
             final(self).class_bits() == old(self).class_bits(),
@@ -2724,6 +2741,7 @@ impl Heap {
     pub fn content_set(&mut self, c: &Content, i: usize, v: u8)
         requires content_ok(old(self), c), i < c.slen(), c.writable(),
         ensures
+            final(self).acct() == old(self).acct(),
             final(self).objs() == old(self).objs().update(c.id(),
                 with_content(old(self).objs()[c.id()], content(old(self).objs()[c.id()]).update(i as int, v))),
             final(self).addrs() == old(self).addrs(),
@@ -2742,6 +2760,7 @@ impl Heap {
             content_ok(old(self), dst), content_ok(old(self), src), dst.writable(),
             to + n <= dst.slen(), from + n <= src.slen(),
         ensures
+            final(self).acct() == old(self).acct(),
             final(self).objs() == old(self).objs().update(dst.id(),
                 with_content(old(self).objs()[dst.id()], Seq::new(dst.slen(), |k: int|
                     if to <= k < to + n { content(old(self).objs()[src.id()])[k - to + from] }
@@ -2760,6 +2779,7 @@ impl Heap {
     pub fn content_fill(&mut self, dst: &Content, to: usize, n: usize, v: u8)
         requires content_ok(old(self), dst), dst.writable(), to + n <= dst.slen(),
         ensures
+            final(self).acct() == old(self).acct(),
             final(self).objs() == old(self).objs().update(dst.id(),
                 with_content(old(self).objs()[dst.id()], Seq::new(dst.slen(), |k: int|
                     if to <= k < to + n { v } else { content(old(self).objs()[dst.id()])[k] }))),
@@ -2788,6 +2808,7 @@ impl Heap {
             to + n <= old(self).objs()[d].body->Array_0.len(),
             from + n <= old(self).objs()[s].body->Array_0.len(),
         ensures
+            final(self).acct() == old(self).acct(),
             n != 0 ==> final(self).card_marked(dst),
             forall|other: usize| #[trigger] final(self).card_marked(other) ==
                 (old(self).card_marked(other) || (n != 0 && card_index(dst) == card_index(other))),
@@ -3059,7 +3080,9 @@ impl Heap {
     /// permissions of those words and the distinct GC card bytes covering
     /// writable objects, under the published bias for this execution interval.
     pub fn new(remembered_set_bias: usize) -> Self {
-        Heap { remembered_set_bias, cards: Tracked::assume_new(), mem: Tracked::assume_new() }
+        // The counters: whatever the C++ has (no property; the run loop's
+        // precondition, the trusted inter-run contract, states `acct_ok`).
+        Heap { remembered_set_bias, cards: Tracked::assume_new(), mem: Tracked::assume_new(), acct: crate::quota::counters() }
     }
 }
 

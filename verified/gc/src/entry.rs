@@ -38,6 +38,7 @@ use crate::mark::*;
 use crate::dest::*;
 use crate::statement::*;
 use crate::icollect::*;
+use crate::inplace::*;
 
 verus! {
 
@@ -139,10 +140,16 @@ fn derive(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u
 /// from `tn` on. Returns 0 if the page table fails the checks of
 /// `collect_ip` (`check_ftab`, `check_pages_high`): then nothing was
 /// written.
+///
+/// The heap never grows in a collection (the heap quota, docs/
+/// sandbox-guarantee.md clause 10): the pages in use afterwards are some of
+/// the `nf` pages it had, `tn <= nf`; the collection takes no page (it has
+/// no to-space), so its working reservation of pages is 0.
 pub fn collect_inplace(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize, sw: usize,
                        null: usize, smin: usize, map_cid: usize, list_cid: usize, tomb_cid: usize, large_cid: usize,
                        mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
                        rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize, tused: *mut usize) -> (tn: usize)
+    ensures tn == 0 || 1 <= tn <= nf,
 {
     let d = derive(base, ftab, nf, pw, ctab, ncls, sw, null, smin, map_cid, list_cid, tomb_cid, large_cid,
                    mtab, mbase, ltab, lbase, rptr, rlen, nptr, ncb, nn, tused);
@@ -155,7 +162,23 @@ pub fn collect_inplace(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize,
     let Tracked(mut tup) = d.tup;
     match collect_ip(&d.c, &d.m, &d.l, rptr, rlen, nptr, ncb, nn, tused, d.h, d.rv, d.nodes, Tracked(&mut st), Tracked(&ro),
                      Tracked(&mtp), Tracked(&ltp), d.mb, Tracked(&mut lw), Tracked(&mut nm), Tracked(&mut tup)) {
-        Some((tn, _, _)) => tn,
+        Some((tn, mk, pl)) => {
+            proof {
+                let c = d.c;
+                let h = d.h@;
+                let sti = ip_st(c, h, mk@, pl@, st.fp, st.rp, tup, tn as int);
+                let (hs, nodes2, hw, nodesw, hf, main) = choose|hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>|
+                    #![trigger weak_ok(c, hs, hw, nodes2, nodesw, ncb as int), fin_done(c, hw, hf, sti, d.rv@, nodesw, nm, ncb as int, nn as int, main)]
+                    hide_ok(c, h, hs, d.nodes@, nodes2, ncb as int) && weak_ok(c, hs, hw, nodes2, nodesw, ncb as int)
+                    && heap_ok(c, hs) && heap_ok(c, hw) && heap_ok(c, hf)
+                    && ip_collected(c, hf, sti, rptr, d.rv@, fin_roots(d.rv@, nodesw), tused, tn as int)
+                    && fin_done(c, hw, hf, sti, d.rv@, nodesw, nm, ncb as int, nn as int, main)
+                    && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == d.nodes@[q].key
+                        && nodesw[q].lam == d.nodes@[q].lam && nodesw[q].kind == d.nodes@[q].kind);
+                assert(ip_pages(c, hf, sti, tused, tn as int));
+            }
+            tn
+        },
         None => 0,
     }
 }

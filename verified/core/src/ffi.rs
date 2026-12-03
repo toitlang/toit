@@ -243,7 +243,12 @@ impl Runtime {
 /// TRUSTED: each allocation appends exactly one object of the program's
 /// builtin class (`p.ap@.builtin[k]`) at a fresh address outside the
 /// program heap (`view::appended`), with the stated body; the memory of
-/// every other object is untouched.
+/// every other object is untouched. The accounting clause (quota.rs):
+/// the allocation keeps the C++ heap's accounting invariant
+/// (`quota::acct_ok`; ESBMC heap-quota-grow and -external, every
+/// configuration's `TwoSpaceHeap::allocate`/`copying_allocate` and
+/// external allocation; a failed allocation leaves the heap, its counters
+/// included, as it was).
 #[verifier::external_body]
 pub struct Allocator {
     process: *mut c_void,
@@ -258,6 +263,7 @@ impl Allocator {
             r != 0 ==> appended(old(heap), final(heap), r, p.ro_start, p.ro_size)
                 && final(heap).objs().last() == (HeapObj {
                     class_id: p.ap@.builtin[BUILTIN_LARGE_INTEGER as int], ro: false, body: Body::LargeInt(v) }),
+            crate::quota::acct_ok(old(heap).acct()) ==> crate::quota::acct_ok(final(heap).acct()),
     {
         unsafe { toit_v2_try_allocate_large_integer(self.process, v) }
     }
@@ -270,6 +276,7 @@ impl Allocator {
             r != 0 ==> appended(old(heap), final(heap), r, p.ro_start, p.ro_size)
                 && final(heap).objs().last() == (HeapObj {
                     class_id: p.ap@.builtin[BUILTIN_DOUBLE as int], ro: false, body: Body::Double(bits) }),
+            crate::quota::acct_ok(old(heap).acct()) ==> crate::quota::acct_ok(final(heap).acct()),
     {
         unsafe { toit_v2_try_allocate_double(self.process, bits) }
     }
@@ -290,6 +297,7 @@ impl Allocator {
                 && final(heap).objs().last() == (HeapObj {
                     class_id: p.ap@.builtin[BUILTIN_ARRAY as int], ro: false,
                     body: Body::Array(Seq::new(length as nat, |i: int| fv)) }),
+            crate::quota::acct_ok(old(heap).acct()) ==> crate::quota::acct_ok(final(heap).acct()),
     {
         // The VM exposes heap addresses as tagged words. Pass the filler with
         // exposed provenance, just like a tagged Object* from a C++ caller.
@@ -307,6 +315,7 @@ impl Allocator {
                 && final(heap).objs().last().class_id == p.ap@.builtin[BUILTIN_STRING as int]
                 && final(heap).objs().last().body is Str
                 && content(final(heap).objs().last()).len() == length,
+            crate::quota::acct_ok(old(heap).acct()) ==> crate::quota::acct_ok(final(heap).acct()),
     {
         unsafe { toit_v2_try_allocate_string(self.process, length) }
     }
@@ -321,6 +330,7 @@ impl Allocator {
                 && final(heap).objs().last() == (HeapObj {
                     class_id: p.ap@.builtin[BUILTIN_BYTE_ARRAY as int], ro: false,
                     body: Body::Bytes(Seq::new(length as nat, |i: int| 0u8)) }),
+            crate::quota::acct_ok(old(heap).acct()) ==> crate::quota::acct_ok(final(heap).acct()),
     {
         unsafe { toit_v2_try_allocate_byte_array(self.process, length) }
     }

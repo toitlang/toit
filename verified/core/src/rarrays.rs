@@ -88,6 +88,7 @@ pub open spec fn heap_only(m0: Machine, m1: Machine) -> bool {
     &&& m1.bci == m0.bci && m1.base == m0.base && m1.lim == m0.lim && m1.method == m0.method
     &&& m1.need == m0.need && m1.bot == m0.bot
     &&& m1.heap.addrs() == m0.heap.addrs()
+    &&& m1.heap.acct() == m0.heap.acct()
     &&& m1.g@ == (State2 { heap: m1.g@.heap, ..m0.g@ })
 }
 
