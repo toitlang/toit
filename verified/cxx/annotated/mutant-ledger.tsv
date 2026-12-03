@@ -431,7 +431,7 @@ gc-sweep-free-region-over-sentinel/LP64	slow-mutants	5cb007fe08a7d3e5	2026-12-03
 heap-quota-external-past-limit/ILP32	fast	16d26548774ac1f5	2026-12-03T19:31:53+01:00	killed
 heap-quota-external-past-limit/ILP32-4k	fast	342195521c4a7749	2026-12-03T19:43:56+01:00	killed
 heap-quota-external-past-limit/ILP32-esp32	fast	1e6c494be007f9de	2026-12-03T19:57:28+01:00	killed
-heap-quota-external-past-limit/LP64	slow	0e7debfe17687a73	2026-12-03T12:40:20+01:00	killed
+heap-quota-external-past-limit/LP64	slow	16d26548774ac1f5	2026-12-03T22:08:48+01:00	killed
 heap-quota-failed-external-charge/ILP32	fast	e3d5d4ef2ea7eb29	2026-12-03T20:01:19+01:00	killed
 heap-quota-floor-esp32-kconfig-unit/ILP32-esp32	fast	99b87e345001044d	2026-12-03T19:51:57+01:00	killed
 heap-quota-floor-esp32-no-headroom/ILP32-esp32	fast	9142dc61b9c15afc	2026-12-03T19:57:51+01:00	killed
