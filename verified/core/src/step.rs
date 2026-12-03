@@ -2753,6 +2753,12 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
     let ghost mut nd: int = 0;
     let ghost mut xf: bool = false;
     proof { crate::cpu_run::lemma_run_init(&env.p, log.reads(), m.with(r)); }
+    // The reads at the checked points (ghost only; `cpu_run::run_reads`):
+    // the machines at the heads of this run's iterations, and the number of
+    // reads before each.
+    let ghost mut hm: Seq<Machine> = seq![m.with(r)];
+    let ghost mut hn: Seq<int> = seq![0int];
+    proof { crate::cpu_run::lemma_reads_init(&env.p, log.reads(), m.with(r)); }
     loop
         invariant
             rinv(&env.p, *m, r),
@@ -2760,6 +2766,7 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
             reaches(env.p.ap@, m0.g@, m.g@),
             crate::room::abound_ok(&env.p, ab),
             crate::cpu_run::run_inv(&env.p, log.reads(), lf, tr, tm, nd, xf, m.with(r)),
+            crate::cpu_run::run_reads(&env.p, log.reads(), hm, hn, m.with(r)),
     {
         let ghost before = m.with(r);
         let ghost l0 = log;
@@ -2772,6 +2779,9 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
                     let (a, b, c, d, e) = crate::cpu_run::lemma_run_step(&env.p, l0.reads(), lf, tr, tm, nd, xf,
                         before, log.reads(), m.with(r));
                     lf = a; tr = b; tm = c; nd = d; xf = e;
+                    let (h1, h2) = crate::cpu_run::lemma_reads_step(&env.p, l0.reads(), hm, hn, before, log.reads(),
+                        m.with(r));
+                    hm = h1; hn = h2;
                 }
             },
             Ctl::Slow => {
@@ -2794,6 +2804,9 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
                             let (a, b, c, d, e) = crate::cpu_run::lemma_run_step(&env.p, l0.reads(), lf, tr, tm, nd, xf,
                                 before, log.reads(), m.with(r));
                             lf = a; tr = b; tm = c; nd = d; xf = e;
+                            let (h1, h2) = crate::cpu_run::lemma_reads_step(&env.p, l0.reads(), hm, hn, before,
+                                log.reads(), m.with(r));
+                            hm = h1; hn = h2;
                         }
                     },
                     Ctl::Exit(state, value) => { return leave_exit(m, state, value, Ghost(m0), Ghost(before), Ghost(&env.p)); },
