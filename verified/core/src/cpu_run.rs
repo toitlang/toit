@@ -648,6 +648,21 @@ pub proof fn theorem_checked_ops(p: Program2, c: Cert, trusted: bool, s: State2,
         !transfer(p, s),
     ensures checked_op(cur_op(p, s)),
 {
+    lemma_checked_ops(p, c, trusted, s, o, s2);
+}
+
+/// `theorem_checked_ops` (which, being a top-level theorem, nothing else
+/// references: verified/THEOREMS.txt).
+pub proof fn lemma_checked_ops(p: Program2, c: Cert, trusted: bool, s: State2, o: Outcome2, s2: State2)
+    requires
+        accepts(p, c, trusted),
+        wf(p, c, s),
+        outcome(p, s, o),
+        continues(o, s2),
+        checked_point(p, s, s2),
+        !transfer(p, s),
+    ensures checked_op(cur_op(p, s)),
+{
     lemma_instr_facts(p, c, trusted, s);
     if nonread_op(cur_op(p, s)) {
         lemma_nonread_outcome(p, s, o, s2);
@@ -700,7 +715,7 @@ pub proof fn lemma_iter_reads(p: &Program, m0: Machine, m1: Machine, l0: Seq<boo
             assert(toit_spec::v2::sound::accepted(ap, c));
             toit_spec::v2::gc::lemma_gc_steps_wf(ap, c, g0, ga);
             toit_spec::v2::gc::lemma_gc_steps_shape(ap, gb, g1);
-            theorem_checked_ops(ap, c, t, ga, o, gb);
+            lemma_checked_ops(ap, c, t, ga, o, gb);
             assert(cur_op(ap, ga) == cur_op(ap, g0));
             assert(checked_point(ap, g0, g1));
         }

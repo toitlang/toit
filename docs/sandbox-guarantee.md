@@ -968,7 +968,7 @@ Non-vacuity (temporary mutants, all failed as they must; script
 without the BRANCH_BACK opcodes, or without the tail calls
 (`theorem_checked_ops` fails); `iter_reads` without the `grew`/`dretry`
 exception (`lemma_iter_reads` fails); the theorem's read at `hn[i] < k`
-(fails); `lemma_iter_reads` without `theorem_checked_ops` (fails);
+(fails); `lemma_iter_reads` without the opcode lemma (fails);
 `run_loop`'s slow arm without its `run_reads` step (the loop invariant
 fails); `calm` admitting every instruction that ran (`lemma_iter_reads`,
 `lemma_calm_mu` fail); the tail-call read removed from
