@@ -406,6 +406,47 @@ in its evidence:
   `ACXX_WORK`) share one `RUN_MC_JOBS` bound; `PREFETCH_JOBS` (else
   `RUN_JOBS`) bounds the Clang dumps one render starts at once.
 
+The inventory at the branch's base (b510f486f, the same granularity;
+opentoit-sandbox-artifacts/mutation-coverage/baseline): 37 of 228
+families had a mutant, 28 configuration classes of those 37 had none,
+41 of 284 property groups were guarded (among the 243 others 11 clause
+groups: double_to_int64 P2 and P3, event_notifiers not_oom and ro_kept,
+smi_product P2 and P4, task_transfer ro_kept, timer_arm not_oom and
+ro_kept, timer_create ro_kept, timer_init ro_kept), 81 of 89 VeriFast
+entries' files had a proof mutant, 263 of 683 rendered contracts were
+touched by one. Now: 227 of 228 families (snapshot-reach listed), no
+configuration gap, 262 of 287 groups (25 listed with their reasons), 86
+of 89 files (the three hand-written lemma and model files listed), 282 of
+683 contracts; about 1,000 new model-checker mutant jobs (eight areas),
+20 new VeriFast mutants.
+
+What the mutants found (each a check that passed whatever the code did,
+now fixed in the harness; the real code passes every strengthened job):
+
+* timer_delete.cc, timer_arm.cc, event_notifiers.cc gave the process's
+  null object as an extern word, which ESBMC models as an invalid object
+  or another object's address, never a heap reference:
+  `CXXV_NOT_OOM_OR_NULL` held for every result, so the not_oom property
+  (CONTRACTS.toml [never_oom] a_esbmc) was never checked in those
+  families' jobs (the exact result each asserts still excluded an
+  out-of-memory error). The null object is now the word or a heap
+  reference.
+* mailbox_removal.cc and mailbox_delivery.cc checked writes after the
+  unlock only: a removal that unlinks the head, or a delivery that admits
+  and charges, before taking the mailbox lock (a race with concurrent
+  senders) verified. Both now compare the queue and the counters at the
+  acquisition with those before the call.
+* sandbox_start.cc counted the process mutex's acquisitions only: the
+  restart damper read after its lock scope closed went unseen. Its clock
+  stub (the damper read's argument) now asserts the read under the mutex.
+
+Cost (2026-12-03, RUN_JOBS=8 RUN_MC_JOBS=2, the machine shared): the fast
+tier took 9,254 s of wall time (1 h 18 min before the branch, at
+ecf647769); its new model-checker mutants about 650 jobs. The slow
+tier's mutant pass, 291 jobs, took 4,524 s (with them in the fast tier,
+the fast tier would take about 13,800 s). Its CPU per job: mostly 1 to
+60 s; the largest of the fast tier's new ones 101 to 133 s.
+
 ## The rendering: generated, not hand-written
 
 Decision: **a mechanical translator**, `verified/tools/cxx_render.toit`. For
