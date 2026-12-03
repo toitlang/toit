@@ -1719,8 +1719,8 @@ spawn cpp_violation ro-kept-timer-delete ILP32 32 timer_delete resources/timer.c
 # family (timer.arm, timer.delete): delete's group check failing with
 # MALLOC_FAILED instead of WRONG_OBJECT_TYPE must violate the not_oom
 # property stated right after the call. -DCXXV_HEAP_NULL: the null object
-# a heap reference (the harness gives it as an arbitrary word, for which the
-# property holds vacuously; a trace with one may violate the result's other
+# a heap reference (the harness chooses the arbitrary word or a heap
+# reference, and a trace with the word may violate the result's other
 # check first).
 spawn cpp_violation not-oom-timer-delete ILP32 32 timer_delete resources/timer.cc \
   "not_oom: the result is no out-of-memory error" \
