@@ -237,6 +237,13 @@ slow heap-quota-run-pending/LP64                 8  3600
 slow heap-quota-run-first-limit/LP64             8  3600
 # The external step's mutant, LP64: 119 to 379 s before its violation (ILP32 24 s).
 slow heap-quota-external-past-limit/LP64         4  1800
+# The proved collector's configuration (branch proofs/heap-bound, harness
+# heap_quota_rust): the external step, ILP32 337 s CPU alone (the default
+# build's external step: 100 s); the other widths as slow or slower.
+slow heap-quota-rust-external/LP64               6  3600
+slow heap-quota-rust-external/ILP32              4  1800
+slow heap-quota-rust-external/ILP32-4k           4  1800
+slow heap-quota-rust-external/ILP32-esp32        4  1800
 # 2026-11-29: 350 s CPU in run.sh (peak 4.6 GB virtual); ILP32 44 s, fast.
 slow encode-trace-format1/LP64                   7  1800
 slow event-notifiers/LP64                        3  1800

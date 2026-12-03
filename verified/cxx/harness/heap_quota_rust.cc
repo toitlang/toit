@@ -1,0 +1,417 @@
+// Copyright (C) 2026 Toit contributors.
+
+// The heap accounting of a process with a heap quota in the proved
+// collector's configuration, by induction (docs/sandbox-guarantee.md, "Heap:
+// the accounting invariant"; the invariant (A) to (D) and its slack are
+// heap_quota.h's). TOIT_SANDBOX_RUST_GC (CMake on hosts, Kconfig on devices)
+// defines TOIT_SANDBOX_COPYING_HEAP: the heap of an untrusted process (with
+// TOIT_SANDBOX_GC=rust-inplace-all or Kconfig TOIT_SANDBOX_RUST_GC_ALL, of
+// every process) is in the copying mode of src/sandbox_gc.cc, one space of
+// whole pages that grows by a page (TwoSpaceHeap::copying_allocate_slow)
+// within the heap's limit and the sandbox's room above the floor
+// (TwoSpaceHeap::max_external_allocation), collected in place by the proved
+// collector (verified/gc), and never uses the old space. heap_quota_step is
+// the same step for the default build (the generational collector).
+//
+// THE COPYING MODE adds to the invariant:
+//   (E) O = 0 and N >= TOIT_PAGE_SIZE: the old space has no chunk, the
+//       copying space at least one page (the heap is built with its initial
+//       page, heap_quota_run; the collector keeps at least one, below).
+// This job is the inductive step: from ANY copying-mode heap state that
+// satisfies (A) to (E) (symbolic page bytes, external bytes, limit, pending
+// limit and quota, symbolic floor settings and copying-mode knobs, either
+// policy kind), each public entry point that changes a counter keeps them.
+// The entry points, by CXXV_HEAP_OPS (a bit mask; default all):
+//   1  GROW: TwoSpaceHeap::copying_allocate (ObjectHeap::allocate_raw in the
+//      copying mode): the bump in the window, and on a miss
+//      copying_allocate_slow: the tail of the page before the spare page
+//      reopened, the stress window moved on, or a new page (the system heap
+//      or, for a trusted heap, the page pool) when max_external_allocation
+//      leaves at least a page, else a collection is asked for;
+//   2  EXTERNAL: Process::allocate_byte_array and allocate_string
+//      (external), as in heap_quota_step; the header comes from the copying
+//      space (GROW);
+//   4  REFUND: VmFinalizerNode::free_external_memory, the variant the
+//      proved collector's glue splits (external_memory, then
+//      free_external_memory(memory, size): ObjectHeap::rust_gc_apply_verdicts'
+//      FREE verdict and the heap's teardown), and ByteArray::neuter;
+//   8  LIMIT: ObjectHeap::leave_primitive, update_pending_limit, and
+//      ObjectHeap::gc: TwoSpaceHeap::collect by its contract H-GC-R (below),
+//      then the pending limit, the limit of trusted heaps
+//      (TwoSpaceHeap::rust_gc_adjust_limit) and L = M;
+//   (RECEIVE, heap_quota_step's 16, runs in the default build only: its code
+//      has no branch on the copying mode and reaches no allocation.)
+// Also: a failed allocation (GROW, EXTERNAL) leaves the counters as they
+// were (the out-of-memory clause of verified/core's ffi::Allocator).
+//
+// Hypotheses (each used where named): the invariant (A) to (E) in the state
+// before (the induction hypothesis); H-GC-R, the collection's contract:
+// TwoSpaceHeap::collect keeps a non-empty subset of the copying space's
+// pages (none added: the proved collector has no to-space, its entry
+// verified/gc entry::collect_inplace ensures `tn == 0 || 1 <= tn <= nf`; the
+// glue SandboxRustCollector::collect keeps pages 0..tn of its table and at
+// most page tn as the spare page and frees the others: reviewed) and refunds
+// external memory only for registrations it ends (the FREE verdicts,
+// ObjectHeap::rust_gc_apply_verdicts, by the sizes rust_gc_fill_nodes read);
+// a refunded or
+// transferred buffer is a live registration ((A)); H-CFG, H-SIM as in
+// heap_quota_step; H-ROOM: the room the policy gives trusted heaps of the
+// proved collector (rust_gc_trusted_room, a configuration value in KB) is at
+// most INTPTR_MAX / 2 bytes (rust_gc_adjust_limit adds it to the heap's
+// bytes; trusted heaps only). Stubs, outside the property: S1 Space::size by
+// ghost counters (heap_quota.h), the page provider and the trusted heaps'
+// page pool (one page or nothing), the proved collector's table reservation
+// (malloc'ed tables outside the counters: any result), the diagnostics and
+// knobs of src/sandbox_gc.cc (any value), memset (heap_quota_step's S6), the
+// metadata tables on a scratch card. The functions under test are the VM's:
+// src/heap.cc, src/process.cc, src/process.h, the extracted ones of
+// heap_quota_step and TwoSpaceHeap::{process, copying_cut_window,
+// copying_allocate_slow, rust_gc_adjust_limit}, and the glue's
+// VmFinalizerNode::{free_external_memory, external_memory}.
+
+#include "prelude.h"
+#ifdef CXXV_ESP32_CONFIG
+#include "device_esp32.h"
+#endif
+#include <string.h>
+static void* clear_range(void* p, int, size_t) { return p; }
+#define private public
+#define protected public
+#define memset clear_range
+#include "heap.cc"
+#include "process.cc"
+#undef memset
+#undef protected
+#undef private
+
+#ifndef TOIT_SANDBOX_RUST_GC
+#error "heap_quota_rust is the TOIT_SANDBOX_RUST_GC configuration"
+#endif
+
+namespace toit {
+
+// The helpers of src/sandbox_gc.cc that the extracted functions call: the
+// diagnostics (counters nobody reads here), the knobs (any value), the
+// trusted heaps' page pool and the proved collector's tables (below).
+enum RustGcWhy {
+  WHY_NONE, WHY_LIMIT, WHY_FLOOR, WHY_GROWTH, WHY_SOFT, WHY_NOPAGE,
+  WHY_HARD, WHY_OOM, WHY_EXT, WHY_OTHER, WHY_COUNT
+};
+static std::atomic<uint32> rust_gc_tails_reopened{0};
+static std::atomic<uint32> rust_gc_by_limit{0};
+static std::atomic<uint32> rust_gc_by_floor{0};
+static std::atomic<uint32> rust_gc_by_soft{0};
+static std::atomic<uint32> rust_gc_by_growth{0};
+static std::atomic<uint32> rust_gc_cross_requests{0};
+static std::atomic<uint32> rust_gc_tab_soft[3];
+static std::atomic<uint32> rust_pool_floor{0};
+static std::atomic<uint32> rust_pool_rescued{0};
+static std::atomic<uint32> rust_room_raised{0};
+static std::atomic<int> rust_pool_size{0};
+struct RustPoolKnobs {
+  int pages;
+  int64 max_us;
+  word keep_free;
+  bool floor_release;
+  bool keep_hard;
+  bool reserve;
+};
+static RustPoolKnobs pool_knobs;
+static const RustPoolKnobs& rust_pool_knobs() { return pool_knobs; }
+static void rust_pool_trim(bool, std::atomic<uint32>*) {}
+static bool rust_gc_cross_due() { return nondet_bool(); }
+static bool rust_gc_collect_first(uword) { return nondet_bool(); }
+static bool rust_gc_trusted_collect_first(int, uword, uword) { return nondet_bool(); }
+static bool rust_gc_tables_optional(Process*) { return nondet_bool(); }
+// The real one (the policy's kind, 0 to 2).
+static int rust_gc_kind(Process* process) {
+  if (process == null) return PrimitivePolicy::TRUSTED;
+  int kind = process->policy()->kind();
+  return (kind >= 0 && kind <= 2) ? kind : PrimitivePolicy::TRUSTED;
+}
+// H-ROOM: the configured room of trusted heaps.
+static word rust_gc_trusted_room_for(int) {
+  word room = nondet_word();
+  CXXV_ASSUME(room <= INTPTR_MAX / 2);
+  return room;
+}
+static Chunk* rust_pool_take(Space* owner);
+
+#define private public
+#define protected public
+#include "heap_quota.inc"
+#include "heap_quota_copying.inc"
+#include "heap_quota_rust.inc"
+#undef protected
+#undef private
+}
+
+using namespace toit;
+
+GcMetadata GcMetadata::singleton_;
+extern VM vm;
+VM* VM::current_ = &vm;
+extern Process sandbox;
+extern Program image;
+
+void Locker::enter() {}
+void Locker::leave() {}
+
+#define CXXV_NO_COLLECTOR
+#include "heap_quota.h"
+
+// (E).
+static bool copying_ok() {
+  return old_bytes == 0 && new_bytes >= static_cast<uword>(TOIT_PAGE_SIZE);
+}
+
+// The pages: the copying space's current page and the one a growth takes,
+// real memory (the bump allocation writes the sentinel after the object and
+// the external allocators the header at its start).
+alignas(TOIT_PAGE_SIZE) static uword current_page[TOIT_PAGE_SIZE / sizeof(uword)];
+alignas(TOIT_PAGE_SIZE) static uword new_page[TOIT_PAGE_SIZE / sizeof(uword)];
+static Chunk* current_chunk;  // Typed objects (not placement in bytes: the list links are pointers).
+static Chunk* new_chunk;
+static Chunk* taken_chunk;
+
+namespace toit {
+Chunk::Chunk(Space* owner, uword start, uword size)
+    : owner_(owner), start_(start), end_(start + size), scavenge_pointer_(start_) {}
+
+// The page provider (ObjectMemory::allocate_chunk) for the copying space:
+// nothing, or one page, which copying_allocate_slow appends to the space
+// (checked below: the ghost counter counts it when it is handed out).
+static Chunk* hand_out_page(Space* owner, uword size) {
+  CXXV_ASSERT(owner == heap_under_test->two_space_heap_.new_space() && size == static_cast<uword>(TOIT_PAGE_SIZE),
+              "the copying space grows by whole pages");
+  CXXV_ASSERT(taken_chunk == nullptr, "an allocation takes at most one page");
+  if (nondet_bool()) return nullptr;
+  CXXV_ASSUME(size <= UINTPTR_MAX - new_bytes);
+  new_bytes += size;
+  new_chunk->owner_ = owner;
+  taken_chunk = new_chunk;
+  return taken_chunk;
+}
+Chunk* ObjectMemory::allocate_chunk(Space* owner, uword size) { return hand_out_page(owner, size); }
+static Chunk* rust_pool_take(Space* owner) { return hand_out_page(owner, TOIT_PAGE_SIZE); }
+
+// The proved collector's tables (TwoSpaceHeap::rust_gc_tables_, malloc'ed,
+// outside the counters): any result.
+// SemiSpace::flush (object_memory_copying.cc, not under test): the sentinel at
+// the top of a non-empty space.
+void SemiSpace::flush() {
+  if (!is_empty()) write_sentinel_at(top_);
+}
+
+bool TwoSpaceHeap::rust_gc_reserve(uword) { return nondet_bool(); }
+uword TwoSpaceHeap::rust_gc_table_words(uword) { return nondet_ulong(); }
+
+// H-GC-R. TwoSpaceHeap::collect in the copying mode: the proved collector
+// keeps a non-empty subset of the pages (the glue SandboxRustCollector::
+// collect on the collector's proved result `1 <= tn <= nf`, reviewed; a
+// collection whose tables can't be had is skipped, nothing changes) and
+// refunds the external memory of the registrations it ends (FREE
+// verdicts). The old space stays empty. THE HYPOTHESIS H-GC-R.
+GcType TwoSpaceHeap::collect(bool) {
+  CXXV_ASSERT(this == &heap_under_test->two_space_heap_ && copying_, "collect the copying heap under test");
+  uword kept = nondet_ulong();
+  CXXV_ASSUME(kept % TOIT_PAGE_SIZE == 0 && static_cast<uword>(TOIT_PAGE_SIZE) <= kept && kept <= new_bytes);
+  new_bytes = kept;
+  uword refund = nondet_ulong();
+  CXXV_ASSUME(refund <= registered && refund <= static_cast<uword>(INTPTR_MAX));
+  registered -= refund;
+  process_heap_->unregister_external_allocation(static_cast<word>(refund));
+  int type = nondet_int();
+  CXXV_ASSUME(type == NEW_SPACE_GC || type == FULL_GC || type == COMPACTING_GC);
+  return static_cast<GcType>(type);
+}
+}  // namespace toit
+
+#ifndef CXXV_HEAP_OPS
+#define CXXV_HEAP_OPS 15
+#endif
+
+int main() {
+  static_assert(WORD_BIT_SIZE == CXXV_WORD_BITS, "counter width");
+  PrimitivePolicy policy;
+  ObjectHeap* heap = &sandbox.object_heap_;
+  heap_under_test = heap;
+  *const_cast<const PrimitivePolicy**>(&sandbox.policy_) = &policy;
+  *const_cast<Program**>(&heap->program_) = &image;
+  heap->owner_ = &sandbox;
+  TwoSpaceHeap& space_heap = heap->two_space_heap_;
+  space_heap.process_heap_ = heap;
+  space_heap.program_ = &image;
+  new (&space_heap.old_space_) OldSpace(&image, &space_heap);
+  space_heap.spare_chunk_ = nullptr;
+  new (&heap->registered_vm_finalizers_) FinalizerNodeFifo();
+  scratch_metadata();
+  uint16 classes[2];
+  CXXV_ASSUME(Program::class_tag_from_class_bits(classes[0]) == BYTE_ARRAY_TAG &&
+              Program::class_tag_from_class_bits(classes[1]) == STRING_TAG);
+  image.class_bits = List<uint16>(classes, 2);
+  image._builtin_class_ids[Program::byte_array_class_id_INDEX] = Smi::from(0);
+  image._builtin_class_ids[Program::string_class_id_INDEX] = Smi::from(1);
+
+  // The policy: a sandbox, or a trusted process with a heap cap (with the
+  // proved collector for every process).
+  policy.kind_ = nondet_bool() ? PrimitivePolicy::UNTRUSTED : PrimitivePolicy::TRUSTED;
+#ifdef CXXV_ESP32_CONFIG
+  cxxv_esp32_setup();
+#else
+  Flags::sandbox_heap_floor = nondet_int();
+  Flags::sandbox_growth_headroom = nondet_int();
+  Flags::sandbox_system_heap = nondet_int();
+  simulated_sandbox_bytes = nondet_word();
+  // H-CFG and H-SIM, as in heap_quota_step.
+  CXXV_ASSUME(static_cast<int64>(Flags::sandbox_heap_floor) + Flags::sandbox_growth_headroom <= INTPTR_MAX);
+  sandbox.simulated_heap_bytes_ = nondet_word();
+  CXXV_ASSUME(0 <= sandbox.simulated_heap_bytes_ && sandbox.simulated_heap_bytes_ <= simulated_sandbox_bytes.load());
+  CXXV_ASSUME(simulated_sandbox_bytes.load() <= INTPTR_MAX / 2);
+#endif
+
+  // The heap before: any copying-mode state that satisfies the invariant.
+  word max = nondet_word();
+  heap->max_heap_size_ = max;
+  heap->limit_ = nondet_word();
+  heap->pending_limit_ = nondet_word();
+  old_bytes = 0;
+  new_bytes = nondet_ulong();
+  registered = nondet_ulong();
+  heap->external_memory_.store(registered);
+  heap->total_external_memory_.store(0);
+  space_heap.total_bytes_allocated_.store(0);
+  CXXV_ASSUME(limits_ok(heap) && bound_ok(heap) && pages_ok() && copying_ok());
+  CXXV_ASSUME(accounting_ok(heap));
+  const word count_limit = Smi::MAX_SMI_VALUE < INT32_MAX ? Smi::MAX_SMI_VALUE : INT32_MAX;
+  heap->gc_count_ = nondet_int();
+  heap->full_gc_count_ = nondet_int();
+  heap->full_compacting_gc_count_ = nondet_int();
+  CXXV_ASSUME(0 <= heap->gc_count_ && heap->gc_count_ <= count_limit && 0 <= heap->full_gc_count_ &&
+              heap->full_gc_count_ <= count_limit && 0 <= heap->full_compacting_gc_count_ &&
+              heap->full_compacting_gc_count_ <= count_limit);
+  heap->retrying_primitive_ = nondet_bool();
+  heap->allocation_failure_recoverable_ = nondet_bool();
+  space_heap.large_allocation_failed_ = nondet_bool();
+  space_heap.malloc_failed_ = nondet_bool();
+
+  // The copying mode (TwoSpaceHeap::enable_copying_gc) and its state: the
+  // current page (the last one of the space; its descriptor real, the other
+  // pages only counted), the window in it, the reopenable tail, the knobs.
+  space_heap.copying_ = true;
+  space_heap.rust_inplace_ = nondet_bool();
+  SemiSpace& space = space_heap.semi_space_;
+  new (&space) SemiSpace(&image, nullptr);  // Its virtual functions (S8, heap_quota.h).
+  new (&space.chunk_list_) ChunkList();
+  current_chunk = new Chunk(&space, reinterpret_cast<uword>(current_page), TOIT_PAGE_SIZE);
+  new_chunk = new Chunk(nullptr, reinterpret_cast<uword>(new_page), TOIT_PAGE_SIZE);
+  CXXV_ASSUME(current_chunk != nullptr && new_chunk != nullptr);
+  Chunk* current = current_chunk;
+  space.chunk_list_.append(current);
+  uword top_words = nondet_ulong();
+  uword limit_words = nondet_ulong();
+  const uword page_words = TOIT_PAGE_SIZE / WORD_SIZE;
+  CXXV_ASSUME(top_words < limit_words && limit_words <= page_words);
+  space.top_ = current->start() + top_words * WORD_SIZE;
+  space.limit_ = current->start() + limit_words * WORD_SIZE;
+  space_heap.copying_current_ = nondet_bool() ? current : nullptr;
+  space_heap.copying_closed_used_ = nondet_ulong();
+  space_heap.copying_stress_window_ = nondet_ulong();
+  space_heap.copying_page_budget_ = nondet_ulong();
+  space_heap.copying_pages_since_gc_ = nondet_ulong();
+  if (nondet_bool()) {
+    uword tail_words = nondet_ulong();
+    CXXV_ASSUME(tail_words < page_words);
+    space_heap.rust_tail_chunk_ = current;
+    space_heap.rust_tail_top_ = current->start() + tail_words * WORD_SIZE;
+  } else {
+    space_heap.rust_tail_chunk_ = nullptr;
+  }
+  pool_knobs.pages = nondet_int();
+  pool_knobs.floor_release = nondet_bool();
+  pool_knobs.keep_hard = nondet_bool();
+  pool_knobs.reserve = nondet_bool();
+  rust_pool_size.store(nondet_int());
+
+  const uword before_new = new_bytes, before_external = heap->external_memory_.load();
+  int operation = nondet_int();
+  CXXV_ASSUME(0 <= operation && operation < 4 && ((CXXV_HEAP_OPS >> operation) & 1) != 0);
+  if (false) {
+#if CXXV_HEAP_OPS & 1
+  } else if (operation == 0) {
+    // GROW: a mutator allocation in the copying mode.
+    uword size = nondet_ulong();
+    CXXV_ASSUME(size >= static_cast<uword>(HeapObject::SIZE) && size % WORD_SIZE == 0);
+    HeapObject* result = space_heap.copying_allocate(size);
+    // The allocators' out-of-memory clause (verified/core ffi::Allocator:
+    // a failed allocation leaves the heap view, its counters included).
+    CXXV_ASSERT(result != null || (new_bytes == before_new && heap->external_memory_.load() == before_external),
+                "a failed allocation leaves the counters as they were");
+#endif
+#if CXXV_HEAP_OPS & 2
+  } else if (operation == 1) {
+    // EXTERNAL.
+    word length = nondet_word();
+    bool string = nondet_bool();
+    if (string) {
+      CXXV_ASSUME(length > String::max_internal_size_in_process());
+      String* result = sandbox.allocate_string(length);
+      if (result != null) registered += static_cast<uword>(length) + 1;
+      CXXV_ASSERT(result != null || (new_bytes == before_new && heap->external_memory_.load() == before_external),
+                  "a failed allocation leaves the counters as they were");
+    } else {
+      bool force_external = nondet_bool();
+      CXXV_ASSUME(force_external || length > ByteArray::max_internal_size_in_process());
+      ByteArray* result = sandbox.allocate_byte_array(length, force_external);
+      if (result != null) registered += static_cast<uword>(length);
+      CXXV_ASSERT(result != null || (new_bytes == before_new && heap->external_memory_.load() == before_external),
+                  "a failed allocation leaves the counters as they were");
+    }
+#endif
+#if CXXV_HEAP_OPS & 4
+  } else if (operation == 2) {
+    // REFUND: a live registration of `size` accounting bytes.
+    bool string = nondet_bool();
+    word size = nondet_word();
+    CXXV_ASSUME((string ? size >= 1 : size >= 0) && static_cast<uword>(size) <= registered);
+    uint8* memory = static_cast<uint8*>(malloc(1));
+    CXXV_ASSUME(memory != nullptr);
+    uword storage[ByteArray::EXTERNAL_SIZE / WORD_SIZE + 2];
+    HeapObject* key = external_key(storage, string, size, memory);
+    registered -= static_cast<uword>(size);
+    if (!string && nondet_bool()) {
+      uint8* buffer = ByteArray::cast(key)->neuter(&sandbox);
+      CXXV_ASSERT(buffer == memory, "transfer the owned buffer");
+      free(buffer);
+    } else {
+      VmFinalizerNode node(key, heap);
+      node.free_external_memory();
+    }
+#endif
+#if CXXV_HEAP_OPS & 8
+  } else if (operation == 3) {
+    // LIMIT.
+    int which = nondet_int();
+    if (which == 0) {
+      heap->leave_primitive();
+    } else if (which == 1) {
+      heap->update_pending_limit();
+    } else {
+      heap->gc(nondet_bool());
+    }
+#endif
+  } else {
+    CXXV_ASSUME(false);
+  }
+
+  // A page handed out went to the copying space (the ghost counter counted
+  // it): it is the space's last page.
+  CXXV_ASSERT(taken_chunk == nullptr || space.chunk_list_.last() == taken_chunk,
+              "a page the copying space takes is added to it");
+  CXXV_ASSERT(accounting_ok(heap), "the external counter is the sum of the live registrations");
+  CXXV_ASSERT(limits_ok(heap), "the limits stay within the quota");
+  CXXV_ASSERT(bound_ok(heap), "the heap stays within its quota");
+  CXXV_ASSERT(pages_ok(), "the spaces hold whole pages");
+  CXXV_ASSERT(copying_ok(), "the copying heap keeps no old space and at least one page");
+  exit(0);
+}

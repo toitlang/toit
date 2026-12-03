@@ -38,6 +38,10 @@
 //      finding heap-quota-receive, docs/sandbox-guarantee.md section 7
 //      item 14). Also: a message refused for good (EXTERNALS_NEVER_FIT)
 //      could never fit, its blocks exceed the quota less the heap's page.
+// Also (since branch proofs/heap-bound): a failed GROW (the mutator's
+// TwoSpaceHeap::allocate) or EXTERNAL allocation leaves the counters as
+// they were (the out-of-memory clause of verified/core's ffi::Allocator,
+// whose heap view includes the counters, quota.rs).
 // With CXXV_HEAP_FLOOR the job checks the floor instead (heap-quota-floor):
 // for a sandboxed process with a floor, a GROW or EXTERNAL operation that
 // takes system memory succeeds only if the free system heap
@@ -263,7 +267,11 @@ int main() {
     CXXV_ASSUME(size >= static_cast<uword>(HeapObject::SIZE) && size % WORD_SIZE == 0);
     // CXXV_GROW_PATH: 1 the mutator's, 2 the promotion, 3 either.
     if ((CXXV_GROW_PATH & 1) != 0 && ((CXXV_GROW_PATH & 2) == 0 || nondet_bool())) {
-      heap->two_space_heap_.allocate(size);
+      HeapObject* result = heap->two_space_heap_.allocate(size);
+      // The allocators' out-of-memory clause (verified/core ffi::Allocator:
+      // a failed allocation leaves the heap view, its counters included).
+      CXXV_ASSERT(result != null || (old_bytes == before_old && heap->external_memory_.load() == before_external),
+                  "a failed allocation leaves the counters as they were");
     } else {
       old_space.tracking_allocations_ = true;
       old_space.allocate(size);
@@ -278,11 +286,15 @@ int main() {
       CXXV_ASSUME(length > String::max_internal_size_in_process());
       String* result = sandbox.allocate_string(length);
       if (result != null) registered += static_cast<uword>(length) + 1;
+      CXXV_ASSERT(result != null || (old_bytes == before_old && heap->external_memory_.load() == before_external),
+                  "a failed allocation leaves the counters as they were");
     } else {
       bool force_external = nondet_bool();
       CXXV_ASSUME(force_external || length > ByteArray::max_internal_size_in_process());
       ByteArray* result = sandbox.allocate_byte_array(length, force_external);
       if (result != null) registered += static_cast<uword>(length);
+      CXXV_ASSERT(result != null || (old_bytes == before_old && heap->external_memory_.load() == before_external),
+                  "a failed allocation leaves the counters as they were");
     }
 #endif
 #if CXXV_HEAP_OPS & 4

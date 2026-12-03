@@ -2053,11 +2053,11 @@ heap_quota_inc() {
   local src="$1" inc="$2"
   mkdir -p "$inc" || return 1
   {
-    awk '/^TwoSpaceHeap::TwoSpaceHeap\(|^word TwoSpaceHeap::max_external_allocation\(|^HeapObject\* TwoSpaceHeap::allocate\(|^HeapObject\* TwoSpaceHeap::new_space_allocation_failure\(|^void TwoSpaceHeap::record_direct_old_allocation\(/ { active=1; found++ }
+    awk '/^TwoSpaceHeap::TwoSpaceHeap\(|^word TwoSpaceHeap::max_external_allocation\(|^Process\* TwoSpaceHeap::process\(|^HeapObject\* TwoSpaceHeap::allocate\(|^HeapObject\* TwoSpaceHeap::new_space_allocation_failure\(|^void TwoSpaceHeap::record_direct_old_allocation\(/ { active=1; found++ }
          /^static const uword MINIMUM_POST_GC_SPACE = TOIT_PAGE_SIZE >> 1;$/ { print; found++ }
          active { print }
          active && /^}$/ { active=0 }
-         END { if (found != 6 || active) exit 1 }' "$src/third_party/dartino/two_space_heap.cc" &&
+         END { if (found != 7 || active) exit 1 }' "$src/third_party/dartino/two_space_heap.cc" &&
     awk '/^OldSpace::OldSpace\(/ { ctor=1; found++ }
          ctor { print; if (/\{\}$/) ctor=0; next }
          /^static uword promotion_chunk_size\(|^uword OldSpace::allocate_in_new_chunk\(/ { active=1; found++ }
@@ -2070,16 +2070,31 @@ heap_quota_inc() {
          active && /^}$/ { active=0 }
          END { if (found != 1 || active) exit 1 }' "$src/objects_runtime.cc" &&
     awk '/^#ifndef TOIT_SANDBOX_RUST_GC$/ { guard=1 }
-         guard && /^void VmFinalizerNode::free_external_memory\(\) \{$/ { active=1; found++ }
+         guard && /^void VmFinalizerNode::free_external_memory\(\) \{$/ { active=1; found++; print "#ifndef TOIT_SANDBOX_RUST_GC" }
          active { print }
-         active && /^}$/ { active=0; guard=0 }
+         active && /^}$/ { active=0; guard=0; print "#endif" }
          /^#else/ { guard=0 }
          END { if (found != 1 || active) exit 1 }' "$src/heap_roots.cc" &&
     awk '/^ExternalAdmission MessageDecoder::register_external_allocations\(\) \{$/ { active=1; found++ }
          active { print }
          active && /^}$/ { active=0 }
          END { if (found != 1 || active) exit 1 }' "$src/messaging.cc"
-  } > "$inc/heap_quota.inc"
+  } > "$inc/heap_quota.inc" &&
+  # The proved collector's configuration (TOIT_SANDBOX_RUST_GC: the copying
+  # mode of src/sandbox_gc.cc; heap_quota.h "THE COPYING MODE"): the copying
+  # space's growth, its allocation window, the limit of trusted heaps, and
+  # the variant of the external refund that the glue splits.
+  awk '/^void TwoSpaceHeap::copying_cut_window\(\) \{$|^uword TwoSpaceHeap::copying_allocate_slow\(uword size\) \{$|^word TwoSpaceHeap::rust_gc_adjust_limit\(/ { active=1; found++ }
+       active { print }
+       active && /^}$/ { active=0 }
+       END { if (found != 3 || active) exit 1 }' "$src/sandbox_gc.cc" > "$inc/heap_quota_copying.inc" &&
+  awk '/^#ifndef TOIT_SANDBOX_RUST_GC$/ { guard=1 }
+       guard && /^#else$/ { variant=1; guard=0; next }
+       variant && /^#endif/ { variant=0 }
+       variant && /^void VmFinalizerNode::(free_external_memory|external_memory)\(/ { active=1; found++ }
+       active { print }
+       active && /^}$/ { active=0 }
+       END { if (found != 3 || active) exit 1 }' "$src/heap_roots.cc" > "$inc/heap_quota_rust.inc"
 }
 # heap_quota KIND JOB ABI BITS HARNESS [ARGS...]: KIND equivalence (the
 # properties hold) or finding (PROPERTY first in ARGS: the violation is
@@ -2253,6 +2268,69 @@ spawn heap_quota_mutant heap-quota-external-past-limit ILP32-esp32 32 heap_quota
 spawn heap_quota_mutant heap-quota-run-pending ILP32-esp32 32 heap_quota_run process.cc \
   "the first pending limit is the quota or four pages" \
   "    object_heap_.update_pending_limit();" "" "${ESP32_CONFIG[@]}" --unwind 4
+# The allocators' out-of-memory clause (branch proofs/heap-bound; the core's
+# ffi::Allocator, whose heap view carries the counters): an external
+# allocation that fails keeps its charge.
+spawn heap_quota_mutant heap-quota-failed-external-charge ILP32 32 heap_quota_step process.h \
+  "a failed allocation leaves the counters as they were" \
+  "process_->unregister_external_allocation(size_);" "process_->unregister_external_allocation(0);" \
+  -DCXXV_HEAP_OPS=2 --unwind 3
+# The heap accounting in the proved collector's configuration (branch
+# proofs/heap-bound; harness heap_quota_rust): TOIT_SANDBOX_RUST_GC with
+# TOIT_SANDBOX_COPYING_HEAP, as CMake and Kconfig define them together. The
+# copying mode's growth (copying_allocate_slow), its external allocation
+# (the header from the copying space), the glue's refund and the limit with
+# the collection by its contract H-GC-R (a hypothesis: a job of the glue,
+# SandboxRustCollector::collect, ran out of memory in the finalizer lists'
+# surgery). RECEIVE is heap_quota_step's: its code under test has no branch
+# on these options and reaches no allocation.
+RUST_GC_CONFIG=(-DTOIT_SANDBOX_COPYING_HEAP -DTOIT_SANDBOX_RUST_GC)
+for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
+  a="${abi%:*}" b="${abi#*:}"
+  cfg=("${RUST_GC_CONFIG[@]}")
+  if [ "$a" = ILP32-4k ]; then cfg+=(-DTOIT_HOST_SMALL_PAGES); fi
+  if [ "$a" = ILP32-esp32 ]; then cfg+=("${ESP32_CONFIG[@]}"); fi
+  spawn heap_quota equivalence heap-quota-rust-grow "$a" "$b" heap_quota_rust "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+  spawn heap_quota equivalence heap-quota-rust-external "$a" "$b" heap_quota_rust "${cfg[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+  spawn heap_quota equivalence heap-quota-rust-step "$a" "$b" heap_quota_rust "${cfg[@]}" -DCXXV_HEAP_OPS=12 --unwind 3
+  # Mutants: a page taken whatever the room; a page taken but not added to
+  # the space; a failed external allocation that keeps its charge; the
+  # allocation of the copying mode sent to the generational heap (the old
+  # space grows); the glue's refund of a string one byte short; the limit
+  # of a trusted heap not capped by the quota.
+  spawn heap_quota_mutant heap-quota-rust-room "$a" "$b" heap_quota_rust sandbox_gc.cc \
+    "the heap stays within its quota" \
+    "  word room = max_external_allocation();" "  word room = max_external_allocation() < 0 ? 0 : TOIT_PAGE_SIZE;" \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+  # The finding of branch proofs/heap-bound, put back: the size guard of
+  # copying_allocate_slow written as a sum that wraps (a size within
+  # SENTINEL_SIZE of the word's top took a page, then failed in it).
+  spawn heap_quota_mutant heap-quota-rust-size-wrap "$a" "$b" heap_quota_rust sandbox_gc.cc \
+    "a failed allocation leaves the counters as they were" \
+    "if (size >= static_cast<uword>(TOIT_PAGE_SIZE) - SENTINEL_SIZE) return 0;" \
+    "if (size + SENTINEL_SIZE >= static_cast<uword>(TOIT_PAGE_SIZE)) return 0;" \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+  spawn heap_quota_mutant heap-quota-rust-page-unlisted "$a" "$b" heap_quota_rust sandbox_gc.cc \
+    "a page the copying space takes is added to it" \
+    "  semi_space_.chunk_list_.append(chunk);" "" \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+  spawn heap_quota_mutant heap-quota-rust-failed-external-charge "$a" "$b" heap_quota_rust process.h \
+    "a failed allocation leaves the counters as they were" \
+    "process_->unregister_external_allocation(size_);" "process_->unregister_external_allocation(0);" \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+  spawn heap_quota_mutant heap-quota-rust-old-space "$a" "$b" heap_quota_rust heap.h \
+    "the copying heap keeps no old space and at least one page" \
+    "if (two_space_heap_.is_copying()) return two_space_heap_.copying_allocate(byte_size);" "" \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+  spawn heap_quota_mutant heap-quota-rust-refund-short "$a" "$b" heap_quota_rust heap_roots.cc \
+    "the external counter is the sum of the live registrations" \
+    "*accounting_size = string->length() + 1;" "*accounting_size = string->length();" \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=12 --unwind 3
+  spawn heap_quota_mutant heap-quota-rust-trusted-limit "$a" "$b" heap_quota_rust sandbox_gc.cc \
+    "the limits stay within the quota" \
+    "if (max > 0 && wanted > max) wanted = max;" "" \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=12 --unwind 3
+done
 # The start mark (branch proofs/audit-leftovers; harness sandbox_start.cc):
 # Process::sandbox_start_check allows a sandboxed start exactly when there is
 # no floor, or the program waits for no restart and the free system heap it
