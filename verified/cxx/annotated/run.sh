@@ -3725,6 +3725,11 @@ mutant spawn-method-tag prims/spawn_method.render src/program.h "Cannot prove" "
   "bytecodes.data()[3] == '3'" "bytecodes.data()[3] == '2'"
 mutant spawn-method-legacy prims/spawn_method.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \
   "PRIMITIVE(spawn_method)@@      : -1;" "      : 0;"
+# The method table's record decoder, whose contract no mutant above
+# changes (mutation-check.sh's inventory): the entry read without the
+# record's shift (its low bits taken for the entry).
+mutant spawn-method-entry-shift prims/spawn_method.render src/interpreter_v2.h "Cannot prove" "-prover z3v4.5" \
+  "return records_[index] >> V2_RECORD_ENTRY_SHIFT;" "return records_[index];"
 # The loader's check of the error roots (the `program` predicate's
 # error_roots_ok): the comparison with the next root left out; the heap
 # check taken out.

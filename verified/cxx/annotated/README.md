@@ -317,6 +317,64 @@ The renderings' constant checks are also compiled with each device's
 compiler and flags by section `cxx-device` ("The device configuration",
 below), which lists every device difference.
 
+### Mutation coverage (branch proofs/mutation-coverage)
+
+A check with no mutant is weaker evidence than it looks: two audits found
+blind ones (a byte snapshot that missed writes, "The device ABI"; ILP32
+jobs that did not model the device, "The model-checker jobs"). Since this
+branch the matrix requires a mutant of everything it proves, and says so
+in its evidence:
+
+* `mutation-check.sh` (run by the fast tier at the end, with its
+  self-tests; `verified/tools/mutation_coverage.toit`) reads what
+  `run.sh --list` lists (the listing, and beside it each model-checker
+  mutant's harness, file, property and change, `mutants.tsv`, and the
+  VeriFast entries and mutants, `verifast.tsv`), the harnesses and the
+  sidecars, and requires
+  * a mutant of every model-checker family (a job name without its
+    configuration), in every configuration class it runs in: 64 (LP64), 32
+    (the hosts' ILP32), device (ILP32-4k, ILP32-abi, ILP32-esp32, FreeRTOS,
+    EC618); known no-verdict jobs aside. A mutant belongs to the family
+    whose job has its harness, configuration and options (the -I
+    directories aside; else the family of that harness and configuration
+    whose defines are the mutant's or a subset of them): a mutant that runs
+    with other options than its family's fails the check;
+  * a mutant of every property group of a harness (one of any of its
+    families). The granularity: a group is the prefix of an assertion
+    message, an identifier, a colon and a blank, as the harnesses already
+    name the clauses (`oom_clean: `, `ro_kept: `, `not_oom: `,
+    `trace_readonly: `, `P3: `); a harness's unprefixed messages are one
+    group, `main`, except in the harnesses declared `fine` in the coverage
+    file (the quota, floor and mailbox harnesses), where each message is
+    its own group. ESBMC's own checks (overflow, bounds, pointers,
+    unwinding) are no group. A mutant targets a group by the property it
+    must violate (`cpp_violation`'s PROPERTY);
+  * a proof mutant (a `mutant`/`device_mutant` whose pattern is not
+    DRIFT, PASS or RENDER:) of every VeriFast rendering;
+  * or a line of `mutation-coverage.txt` that says why not (a missing
+    line fails, and so does one that names no gap).
+  It also reports, as an inventory (the report file,
+  `$ACXX_WORK/logs/mutation-coverage-report.tsv`): the rendered functions
+  with a contract that no mutant's change touches, and how many top-level
+  ensures conjuncts a killed mutant's first error points at (the LP64
+  verdict lines' positions in the committed renderings). Its self-tests: a
+  family's only mutant removed, a rendering's mutants removed, a stale
+  entry, an entry naming nothing, a missing group entry, an unattributable
+  mutant: each must fail.
+* The evidence file gains `mutation_check=passed`, the totals
+  (`mutation_families`, `_with_mutants`, `mutation_groups`, `_guarded`,
+  `mutation_renderings`, `_with_mutants`, the contracts and conjuncts) and
+  one line per family: its harness, its harness's groups and how many are
+  guarded, its mutants, its configuration classes and those of its
+  mutants (`mutation_family NAME harness=H groups=G guarded=K mutants=N
+  configs=... mutant_configs=...`).
+* The mutants of the model-checker families that had none are in
+  `mc-mutants/AREA.sh` (sourced by run.sh after its helpers), one file per
+  area; the VeriFast ones next to their entries in run.sh.
+* `RUN_MC_SLOT_DIR` lets several filtered runs (each with its own
+  `ACXX_WORK`) share one `RUN_MC_JOBS` bound; `PREFETCH_JOBS` (else
+  `RUN_JOBS`) bounds the Clang dumps one render starts at once.
+
 ## The rendering: generated, not hand-written
 
 Decision: **a mechanical translator**, `verified/tools/cxx_render.toit`. For
