@@ -311,6 +311,7 @@ f2v:*9toit_spec2v24walk12x_place_step                                     #  sin
 f2v:*9toit_spec2v24walk10x_read_map                                       #  functions in the riscv32 fat-LTO build (the walk
 f2v:*9toit_spec2v24walk10x_next_map                                       #  itself is inlined into toit_vmverify_verify)
 f2v:*9toit_spec2v24walk10x_seg_push
+f2v:*9toit_spec6carenaINtB4_6CArenaNtNtNtB6_2v25check5XKindE15try_push_prefixB6_ #  toit_spec::carena::CArena::<XKind>::try_push_prefix (the walk's kept segments)
 f2v:*9toit_spec2v24walk8x_seg_eq
 f2v:*9toit_spec2v24walk6x_find
 f2v:*9toit_spec4xvec8try_pushNtNtNtB4_2v24walk4PendEB4_
