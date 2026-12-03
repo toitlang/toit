@@ -337,12 +337,16 @@ mem_release() {
 # budget above is machine-wide, this bounds one run's share of the cores).
 # A job holds slot file I locked on fd 5 until mc_run closes it; a job that
 # waits for a slot does not count as running (spawn).
+# RUN_MC_SLOT_DIR (environment): the directory of the slot files, for runs
+# that share one bound (several filtered runs at once, each with its own
+# ACXX_WORK); default this run's own.
 mc_slot_acquire() {
   [ -n "${RUN_MC_JOBS:-}" ] || return 0
-  local i
+  local i slots="${RUN_MC_SLOT_DIR:-$JOBS}"
+  mkdir -p "$slots"
   while :; do
     for ((i = 1; i <= RUN_MC_JOBS; i++)); do
-      exec 5>> "$JOBS/mc-slot-$i"
+      exec 5>> "$slots/mc-slot-$i"
       if flock -n 5; then
         rm -f "$JOBS/waiting/$BASHPID"
         return 0
@@ -502,8 +506,45 @@ if [ $LIST = 1 ]; then
     { printf '%s\t%s\t' "$name" "$MC_LIST_TIER"; printf '%q ' "$@"; echo; } >> "$LIST_OUT"
     MC_VERDICT=pass MC_REASON="" MC_USAGE=listed
   }
+  # The VeriFast side (for mutation-check.sh): every entry, device entry and
+  # mutant of mutant.sh, one line each in $ACXX_WORK/verifast.tsv:
+  #   entry TARGET NAME EXPECT FILE
+  #   mutant NAME SIDECAR SOURCE PATTERN DEVICE(0|1) FROM TO [FROM TO]...
+  # (fields tab-separated; a tab or newline inside a field as \t, \n).
+  VF_LIST="$ACXX_WORK/verifast.tsv"
+  MC_MUTANT_LIST="$ACXX_WORK/mutants.tsv"
+  : > "$VF_LIST"
+  : > "$MC_MUTANT_LIST"
+  list_fields() {
+    local f out=() v
+    for f in "$@"; do v="${f//$'\t'/\\t}"; out+=("${v//$'\n'/\\n}"); done
+    (IFS=$'\t'; echo "${out[*]}")
+  }
+  list_record() { list_fields "$@" >> "$VF_LIST"; }
+  list_record_mc() { list_fields "$@" >> "$MC_MUTANT_LIST"; }
+  list_verifast() {
+    case "$1" in
+      entry_run) list_record entry "$2" "$3" "$4" "$6" ;;
+      ./mutant.sh) shift; list_record mutant "$1" "$2" "$3" "$4" 0 "${@:6}" ;;
+      env)
+        [ "$2" = MUTANT_DEVICE=1 ] && [ "$3" = ./mutant.sh ] || return 0
+        shift 3; list_record mutant "$1" "$2" "$3" "$4" 1 "${@:6}" ;;
+      device_entries)
+        shift 2
+        local prev=-- w args=()
+        for w in "$@" --; do
+          if [ "$w" = -- ]; then
+            [ ${#args[@]} -ge 3 ] && list_record entry ILP32-device "${args[0]}" "${args[1]}" "${args[2]}"
+            args=()
+          elif [[ "$w" != --* ]]; then
+            args+=("$w")
+          fi
+        done ;;
+    esac
+  }
   spawn() {
     pids+=("") njobs=$((njobs + 1))
+    list_verifast "$@"
     [ "$(type -t "$1")" = function ] || return 0
     case "$1" in render_check|entry_run|finalizer_unlink_code|device_entries|checked_by_jobs) return 0 ;; esac
     ("$@") > /dev/null 2>&1
@@ -954,6 +995,9 @@ cpp_violation() {
   local job="$1" name="$1/$2" bits="$3" harness="$4" file="$5" property="$6" from="$7" to="$8"
   mc_select "$name" || return 0
   echo "$job" >> "$JOBS/mutant-names"
+  # --list: what the mutant changes and the property it must violate
+  # (mutation-check.sh): NAME/ABI HARNESS FILE PROPERTY FROM TO.
+  [ $LIST = 1 ] && list_record_mc "$name" "$harness" "$file" "$property" "$from" "$to"
   local tag
   tag=$(abi_tag "$2" "$bits")
   shift 8
@@ -4385,6 +4429,17 @@ device_entries() {
   [ "$TIER" = fast ] || return 0
   local d="$ACXX_WORK/gen/ilp32-device-$1" failures=0
   shift
+  # A filtered run that selects none of the group's renderings: nothing
+  # to do (the device model is made from the 32-bit renderings, which a
+  # filtered run does not render).
+  if [ -n "$filter" ]; then
+    local w selected=0 prev=--
+    for w in "$@"; do
+      [ "$prev" = -- ] && [[ "$w" != -* && "$w" == *"$filter"* ]] && selected=1
+      prev="$w"
+    done
+    [ $selected = 1 ] || return 0
+  fi
   ./device-model.sh "$GEN32" "$d" || return 1
   # device_one NAME EXPECT FILE [OPTIONS...]
   device_one() {
@@ -4452,6 +4507,13 @@ defer device_entries pages \
 defer device_entries local-epoch local-epoch/ILP32-device pass prims/local_epoch.gen.c -prover z3v4.5
 defer device_entries time-info time-info/ILP32-device pass prims/time_info.gen.c -allow_dead_code -prover z3v4.5
 
+# The mutants of the model-checker families, one file per area
+# (mc-mutants/*.sh, sourced here: every helper above is defined;
+# mutation-check.sh requires a mutant of every family and property group).
+for mc_mutants in "$ANNOTATED_DIR"/mc-mutants/*.sh; do
+  [ -f "$mc_mutants" ] && source "$mc_mutants"
+done
+
 # The second phase.
 render_status=0
 if [ -n "$render_pid" ]; then
@@ -4504,7 +4566,7 @@ awk -v mutants="$JOBS/mutants.txt" -v negatives="$JOBS/negatives.txt" '
   }
   {
     verdict = $1; name = $2
-    base = name; sub(/\/(LP64|ILP32|ILP32-device|ILP32-4k|ILP32-esp32)$/, "", base)
+    base = name; sub(/\/(LP64|ILP32|ILP32-device|ILP32-4k|ILP32-abi|ILP32-esp32)$/, "", base)
     if (name == "render") { render = verdict; render_detail = $3; next }
     if (name == "constants") { c[verdict]++; next }
     if (base in mut) { m[verdict]++; seen[base] = 1; if (base ~ /^drift-/) d[verdict]++; next }
