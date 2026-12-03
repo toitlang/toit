@@ -407,12 +407,20 @@ The verifier keeps no data proportional to the program except small
 per-method tables (about 36 bytes per method):
 
 - **Program**: borrowed in place (`VProgram` over the VM's tables and its
-  `V2Method` array); only the 23 builtin ids, the roots, literals and
-  globals are converted (16 bytes per value).
+  `V2Method` array); only the 23 builtin ids and the 35 roots are
+  converted (a `Value` is 32 bytes on the 32-bit devices, 28 on i686,
+  since the format-3 `Token` variant). The literals and the initial
+  globals are decoded once, to queue the objects they reach, and only
+  their number is kept (`vprog::GhostVals`: the values are ghost; the
+  checker bounds LOAD_LITERAL's index, and every decoded word is proved a
+  value of the heap). The core never used these values: at run time it
+  loads a literal's word from the image in place.
 - **Heap**: checked one object at a time as it is converted
-  (`x_loaded_ok_stream`); the conversion keeps a work list and an
-  address-to-id map (about 40 bytes per object), freed before the
-  inference.
+  (`image::verify_image`); the conversion keeps a work list (one word per
+  object), a coverage bitmap (one bit per image word) and an address-to-id
+  hash table (two bytes per slot, at most 1,536 slots, 3 KB: beyond 1,152
+  objects the further ids are found by a scan of the queue), freed
+  before the certificate check.
 - **Certificate, global part** (`XGlobal`): block-parameter bits with a
   4-byte offset per method, a 4-byte context index per method plus the
   contexts of block methods (their kinds, 12 bytes per slot: about half
@@ -427,8 +435,9 @@ per-method tables (about 36 bytes per method):
   malformed method can make it allocate; compiled code needs at most 3
   and 22.
 
-So the peak is roughly `36 B x methods + 16 B x values + 40 B x objects +
-largest method's maps`, about 40 to 80 KB for programs of tens of KB of
+So the peak is roughly `36 B x methods + 32 B x roots + about 10 B x objects
++ image / 32 + largest method's maps` (no term in the literals or globals
+any more), about 40 to 80 KB for programs of tens of KB of
 bytecode, against a few hundred KB of free heap on the Phase 5 device.
 Further reductions if needed: the contexts' kinds could share nodes like
 the maps (half of the global part), and the heap's id map could be a
@@ -465,8 +474,8 @@ a-hello 0.82 -> 1.15 s, until the hottest verifier functions were placed
 first in the pinned group B (toolchains/idf/components/toit/
 hot_flash_functions.txt; 0.84 s, base 0.86 s). What remains above 1 KB: the copy of each byte-array literal the heap check gets
 (`ExecBody::Bytes`; the largest is usually the method-table literal, 4
-bytes per method), the converted literals (16 bytes per literal), the
-object-id table (2 KB for 150-250 objects).
+bytes per method), the converted literals (since 2026-12-03 not kept),
+the object-id table (now two bytes per slot: 1 KB for 150-250 objects).
 
 Measured again 2026-12-03 (page-placement round, images of that SDK:
 a-hello 840-885 methods, c-map 1,027, g-big 1,089): 254-323 requests per
@@ -482,11 +491,24 @@ date.) The two:
   verifications with 30-50 KB free. Since then the arena is a
   `toit_spec::carena::CArena`, in chunks of 256 kinds (3 KB): no request
   above 3,072 B, and none copies the kinds;
-- the converted literals (`image::x_vals` for the program's literals, 16
-  bytes per `Value` on 32-bit devices): 5,120 B for g-big's 320 literals,
-  below 4 KB for the other two. The checker and the executable semantics
-  read the literals as one slice (`Program::literals`), so they stay one
-  allocation.
+- the converted literals (`image::x_vals` for the program's literals, 32
+  bytes per `Value` on 32-bit devices; the round's notes said 16 bytes and
+  320 literals): 5,120 B for g-big's 160 literals, 3.3-3.5 KB for the
+  other two. Since then (branch proofs/literals-chunked) the literals and
+  the initial globals are not kept at all: the reader decodes each word,
+  queues the objects it reaches and keeps only the count (`GhostVals`),
+  the values ghost; the heap check's run-time check that they are values
+  of the heap is a proof. The address-to-id table went from 4-byte to
+  2-byte slots and stops growing at 3 KB (1,152 ids; further ids are found
+  by scanning the queue), so that the system program's 426 objects no longer
+  need a 4 KB table. Host trace (32-bit words, the three programs): largest
+  request 3,072 B (the arena's chunks) in all three, live peak of g-big
+  16,516 -> 10,888 B; instructions per verification unchanged (within
+  0.02 %). Remaining requests that grow with the program are listed in
+  the artifacts notes literals-chunked/README.md (the work list, 4 bytes per
+  object, one vector up to 512 objects in 2 KB, 4 KB beyond; the coverage
+  bitmap, image size / 32, 3.5 KB at about 112 KB of image; an object's
+  fields, elements or bytes, one at a time).
 
 Before an install-time verification starts, `V2Verifier::verify_installed`
 checks the free heap; below 48 KB free or a 16 KB largest block it returns
@@ -521,8 +543,8 @@ of one verification, 32-bit host, `toit.run --verify --require-certificate`
 "Now": object ids in an open-addressing table instead of a `BTreeMap`
 (the conversion's work list for toit.run: 8.4 -> 6.9 KB), the primitive
 table taken instead of copied. What remains at the peak (during the
-certificate check, toit.run): the converted roots and literals and the
-primitive table (8.3 KB; 12 bytes per `Value` on i686, 16 on riscv32,
+certificate check, toit.run): the converted roots and literals (literals no
+longer kept since 2026-12-03) and the primitive table (8.3 KB; 12 bytes per `Value` on i686, 16 on riscv32,
 where `i64` is 8-byte aligned, so about 2 KB more on the device) and the
 maps of the method being checked plus the checker's state (up to 10 KB,
 the largest method has 699 bytes of bytecode). Not in the Rust figure:
