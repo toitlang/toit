@@ -34,6 +34,10 @@
 //!   measure of all tasks (`cpu_tasks::gpsi`), task transfers included;
 //!   `run_inv_tasks` and `theorem_run_bounded_tasks` /
 //!   `theorem_run_preempted_tasks` drop the transfer exception.
+//! * since branch proofs/cpu-read-coverage, `theorem_checked_ops` (the
+//!   opcodes of the checked points) and `theorem_run_checked_reads` (from
+//!   the second loop invariant `run_reads`: every checked point of a run
+//!   came with a read in its own iteration that found no request).
 //!
 //! Proof only: no executable code, no assumption. Not an input of the
 //! verification epoch (verified/verification-epoch.cmake).

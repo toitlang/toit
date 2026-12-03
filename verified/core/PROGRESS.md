@@ -18,8 +18,9 @@ new trusted item. Roadmap 14c (v), clause 8:
   to `run_inv` (both continuing arms: after `step_r`, and after `slow`).
 Mutants (all failed): docs/sandbox-guarantee.md 1.2. Notes:
 opentoit-sandbox-artifacts/cpu-read-coverage/README.md.
-Verus counts: core 1354 -> 1360, core-split 1356 -> 1362; spec 1249
-unchanged.
+Verus counts: core 1354 -> 1361, core-split 1356 -> 1363 (32-bit 1356 ->
+1363, 1358 -> 1365); spec 1249 unchanged. Device code identical (the
+core object's disassembly, thumbv7m, both loop configurations).
 
 ## Task transfers in the CPU bound (branch proofs/cpu-transfers, 2026-12-01)
 

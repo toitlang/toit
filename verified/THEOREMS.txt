@@ -10,7 +10,7 @@
 # numbers are omitted so that the diff of this file shows only claim changes.
 
 ==============================================================================
-Top-level theorems: crate core (24)
+Top-level theorems: crate core (26)
 ==============================================================================
 
 --- theorem_cpu_step  (core/src/cpu.rs)
@@ -142,6 +142,35 @@ pub proof fn theorem_run_preempted_tasks(p: &Program, log: Seq<bool>, lf: int, t
         instr_steps(p.ap@, tr, tr.len() - 1) <= crate::cpu_tasks::gpsi(p.ap@, tm.g@),
         tr.len() - 1 <= 2 * crate::cpu_tasks::gpsi(p.ap@, tm.g@) + 1 + nd,
         crate::cpu_tasks::gpsi(p.ap@, tm.g@) <= crate::cpu_tasks::tasks_bound(p.ap@, tm.g@),
+
+--- theorem_checked_ops  (core/src/cpu_run.rs)
+pub proof fn theorem_checked_ops(p: Program2, c: Cert, trusted: bool, s: State2, o: Outcome2, s2: State2)
+    requires
+        accepts(p, c, trusted),
+        wf(p, c, s),
+        outcome(p, s, o),
+        continues(o, s2),
+        checked_point(p, s, s2),
+        !transfer(p, s),
+    ensures checked_op(cur_op(p, s)),
+
+--- theorem_run_checked_reads  (core/src/cpu_run.rs)
+pub proof fn theorem_run_checked_reads(p: &Program, log: Seq<bool>, hm: Seq<Machine>, hn: Seq<int>, m: Machine)
+    requires run_reads(p, log, hm, hn, m),
+    ensures
+        hm.len() >= 1,
+        hn.len() == hm.len(),
+        hn[0] == 0,
+        hm.last() == m,
+        hn.last() == log.len(),
+        forall|i: int| 0 <= i < hm.len() - 1 ==> hn[i] <= #[trigger] hn[i + 1],
+        forall|i: int| 0 <= i < hm.len() - 1 ==> #[trigger] advances(p.ap@, hm[i].g@, hm[i + 1].g@),
+        forall|i: int, ga: State2, gb: State2|
+            0 <= i < hm.len() - 1
+            && #[trigger] checked_around(p.ap@, hm[i].g@, ga, gb, hm[i + 1].g@)
+            && !grew(p, hm[i], hm[i + 1])
+            && !dretry(p, hm[i], hm[i + 1])
+            ==> exists|k: int| hn[i] <= k < hn[i + 1] && !#[trigger] log[k],
 
 --- lemma_quiet4_advances  (core/src/cpu_tasks.rs)
 pub proof fn lemma_quiet4_advances(p: Program2, s: State2, s2: State2)
