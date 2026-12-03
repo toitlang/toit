@@ -23,9 +23,21 @@ static unsigned destructions;
 static Message* head_at_unlock;
 static MessageFIFO::Element* tail_at_unlock;
 static word count_at_unlock, bytes_at_unlock, restricted_count_at_unlock, restricted_bytes_at_unlock;
+// The queue and the counters as the last acquisition found them: the
+// removal changes nothing before it holds the lock (a sender appends under
+// the lock concurrently; an unlink before it races with the append).
+static Message* head_at_lock;
+static MessageFIFO::Element* tail_at_lock;
+static word count_at_lock, bytes_at_lock, restricted_count_at_lock, restricted_bytes_at_lock;
 
 void Locker::enter() {
   CXXV_ASSERT(!held && mutex() == &mailbox_mutex, "acquire the process mailbox mutex");
+  head_at_lock = receiver.messages_.first();
+  tail_at_lock = receiver.messages_.tail_;
+  count_at_lock = receiver.mailbox_count_;
+  bytes_at_lock = receiver.mailbox_bytes_;
+  restricted_count_at_lock = receiver.restricted_count_;
+  restricted_bytes_at_lock = receiver.restricted_bytes_;
   held = true;
   ++acquisitions;
 }
@@ -111,6 +123,12 @@ int main() {
               "observe the same queued head before removal");
   receiver.remove_first_message();
   CXXV_ASSERT(!held && acquisitions == 5, "each observation and removal holds one lock");
+  // The removal's acquisition is the last one: it found the queue and the
+  // counters as they were before the call.
+  CXXV_ASSERT(head_at_lock == head && tail_at_lock == original_tail && count_at_lock == count &&
+              bytes_at_lock == bytes && restricted_count_at_lock == restricted_count &&
+              restricted_bytes_at_lock == restricted_bytes,
+              "take the mailbox lock before changing the queue or the counters");
   CXXV_ASSERT(destructions == (retained ? 0 : 1), "destroy exactly the released head");
   if (retained) {
     auto* notification = static_cast<ObjectNotifyMessage*>(head);

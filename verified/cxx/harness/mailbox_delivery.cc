@@ -24,9 +24,26 @@ static SystemMessage* released;
 static Process* locked_receiver;
 static MessageFIFO::Element* tail_at_unlock;
 static word count_at_unlock, bytes_at_unlock, grants_at_unlock;
+// The receiver's queue, counters and grants as the acquisition found them:
+// the delivery changes nothing before it holds the lock (other senders and
+// the receiver's removal change them under the lock concurrently).
+static MessageFIFO::Element* tail_at_lock;
+static word count_at_lock, bytes_at_lock, restricted_count_at_lock, restricted_bytes_at_lock, grants_at_lock;
+static int* grant_storage_at_lock;
+static word simulated_at_lock;
 
 void Locker::enter() {
   CXXV_ASSERT(!held && mutex() == &mailbox_mutex, "enter the process mailbox mutex");
+  tail_at_lock = locked_receiver->messages_.tail_;
+  count_at_lock = locked_receiver->mailbox_count_;
+  bytes_at_lock = locked_receiver->mailbox_bytes_;
+  restricted_count_at_lock = locked_receiver->restricted_count_;
+  restricted_bytes_at_lock = locked_receiver->restricted_bytes_;
+  grants_at_lock = locked_receiver->group()->grants_count_;
+  grant_storage_at_lock = locked_receiver->group()->grants_;
+#ifndef CXXV_ESP32_CONFIG
+  simulated_at_lock = simulated_sandbox_bytes.load();
+#endif
   held = true;
   ++acquisitions;
 }
@@ -123,6 +140,7 @@ int main() {
                   fits(bytes, size, byte_limit, PolicyQuotas::RECEIVER_FACTOR) &&
                   (!restricted || (fits(restricted_count, 1, sender_count, 1) &&
                                    fits(restricted_bytes, size, sender_bytes, 1)));
+  MessageFIFO::Element* tail_before = receiver.messages_.tail_;
   bool admitted = receiver._append_message(message, reply_to);
 #ifdef CXXV_ESP32_CONFIG
   bool floor_room = !charged || floor <= 0 || (!restricted && count == 0) ||
@@ -132,6 +150,13 @@ int main() {
   bool expected = room && floor_room && (!needs_grant || (grants < capacity && group->grants_ != nullptr));
   CXXV_ASSERT(admitted == expected && !held && acquisitions == 1 && released == nullptr,
               "admit exactly when mailbox and requested reply grant permit, retaining ownership on rejection");
+  CXXV_ASSERT(tail_at_lock == tail_before && count_at_lock == count && bytes_at_lock == bytes &&
+              restricted_count_at_lock == restricted_count && restricted_bytes_at_lock == restricted_bytes &&
+              grants_at_lock == grants && grant_storage_at_lock == (has_storage ? grants_storage : nullptr)
+#ifndef CXXV_ESP32_CONFIG
+              && simulated_at_lock == simulated
+#endif
+              , "admit and charge only under the mailbox lock");
   CXXV_ASSERT(group->grants_count_ == grants + (admitted && needs_grant) &&
               (reply_to < 0 || group->may_send_to(reply_to) == (had_grant || admitted)),
               "publish a new reply grant only with a delivered request");
