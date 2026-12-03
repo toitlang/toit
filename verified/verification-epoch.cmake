@@ -158,6 +158,9 @@ set(TOIT_VERIFICATION_EPOCH_REVIEWED
   # The diagnostic breakdown of non-VM memory the heap report prints when
   # TOIT_HEAP_REPORT_IDF_DETAIL is set (default off): declarations only.
   src/idf_detail_esp32.h
+  # The page map diagnostic (TOIT_HEAP_PAGE_MAP, default off): declarations
+  # and a macro only.
+  src/page_map_esp32.h
   src/heap_roots.h
   src/resource.h
   src/vm.h

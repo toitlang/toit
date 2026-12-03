@@ -888,6 +888,19 @@ menu "Toit"
             high-water marks of the tasks. For device runs only; the
             default build is unchanged without it.
 
+    config TOIT_HEAP_PAGE_MAP
+        bool "Print a map of the system heap's pages (diagnostic)"
+        default n
+        help
+            Every heap report, and the heartbeat (TOIT_HEARTBEAT_S), print a
+            "[page-map]" line: one character per 4 KB page of the heap's
+            address range, saying what sits there (a free page, a Toit heap
+            page, a page allocation of the WiFi driver or another tag, a
+            page of the small-allocation arenas; src/page_map_esp32.cc), so
+            that the largest free block and its neighbours can be read from
+            a log. For device runs only; the default build is unchanged
+            without it.
+
     config TOIT_HEAP_REPORT_IDF_TRACE
         bool "Record the call sites of untagged allocations (diagnostic)"
         default n

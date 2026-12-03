@@ -980,7 +980,7 @@ void OS::heap_summary_report(int max_pages, const char* marker, Process* process
   int caps = OS::toit_heap_caps_flags_for_heap();
   heap_caps_iterate_tagged_memory_areas(&collector, null, &register_allocation, flags, caps);
   collector.identify_processes();
-  collector.print(marker); TOIT_IDF_DETAIL_REPORT(marker);
+  collector.print(marker); TOIT_IDF_DETAIL_REPORT(marker); TOIT_PAGE_MAP_PRINT(marker);
 }
 
 #else // def TOIT_CMPCTMALLOC

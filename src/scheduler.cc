@@ -1227,7 +1227,7 @@ void Scheduler::tick(Locker& locker, int64 now) {
            static_cast<unsigned>(floor_collections.load()),
            static_cast<unsigned>(floor_collected_processes.load()));
     // Every heap's collections by the class of its process (src/heap.cc).
-    ObjectHeap::heartbeat_print_classes();
+    ObjectHeap::heartbeat_print_classes(); TOIT_PAGE_MAP_PRINT("hb");
 #ifdef CONFIG_TOIT_SANDBOX_GC_FOOTPRINT
     // The footprint of untrusted heaps around their collections in this
     // window (src/heap.cc): per kind (minor = scavenges, full = the rest),

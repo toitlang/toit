@@ -160,3 +160,4 @@ extern void dump_heap_fragmentation(output_char_t* output_char_fn);
 }
 
 #include "idf_detail_esp32.h"
+#include "page_map_esp32.h"
