@@ -294,7 +294,7 @@ read-harness dir/string name/string -> Harness:
     if seen.contains f or not file.is-file "$dir/$f": continue
     seen.add f
     h.files.add f
-    text := strip-comments (file.read-contents "$dir/$f").to-string
+    text := (strip-comments (file.read-contents "$dir/$f").to-string).replace --all "\\\n" " "
     texts.add text
     (text.split "\n").do: | line/string |
       t := line.trim
@@ -340,7 +340,7 @@ read-harness dir/string name/string -> Harness:
         last/string := args.last
         lit := literals last
         prefix := macros.get macro --if-absent=: ""
-        if lit == null or ((idents last).size > 0 and lit == ""):
+        if lit == null or (idents last).size > 0:
           h.dynamic++
         else:
           h.messages.add "$prefix$lit"

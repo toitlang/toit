@@ -3011,6 +3011,19 @@ spawn cpp_violation process-blob-allocation-floor-ignored ILP32-esp32 32 process
 spawn cpp_equivalence byte-array-initialization LP64 64 byte_array_initialization
 spawn cpp_equivalence byte-array-initialization ILP32 32 byte_array_initialization
 entry encoder               pass "" encoder/message_encoder.gen.c
+# The contracts of the encoder's size and width checks that no other mutant
+# changes (mutation-check.sh's inventory): an encoding one byte over the
+# limit not refused; fits() refusing a full buffer; a cardinal's 7-bit
+# groups shifted by 6 (more bytes than the bound); a uint32 written as 8
+# bytes.
+mutant encoder-too-large-bound encoder/message_encoder.render src/messaging.h "Cannot prove" "" \
+  "if (total_size() > MESSAGING_ENCODING_MAX_SIZE) too_large_ = true;" "if (total_size() > MESSAGING_ENCODING_MAX_SIZE + 1) too_large_ = true;"
+mutant encoder-fits-full encoder/message_encoder.render src/messaging.h "Cannot prove" "" \
+  "return cursor_ <= capacity_;" "return cursor_ < capacity_;"
+mutant encoder-cardinal-shift encoder/message_encoder.render src/messaging.cc "Cannot prove|invariant" "" \
+  "    value >>= 7;" "    value >>= 6;"
+mutant encoder-uint32-width encoder/message_encoder.render src/messaging.cc "Cannot prove|No matching" "" \
+  "write_bytes(&value, sizeof(uint32));" "write_bytes(&value, sizeof(uint64));"
 entry ipc-map-traversal       pass "" encoder/ipc_map.gen.c
 mutant ipc-map-traversal-value encoder/ipc_map.render src/messaging.cc 'map_prefix|failed_pair' "" \
     'Object* value = array->at(i + 1);' 'Object* value = array->at(i);'
@@ -3094,6 +3107,14 @@ mutant task-has-messages-mailbox decoder/message_decoder.render src/primitive_co
 mutant decoder-clear-main-arguments decoder/message_decoder.render src/process.h "No matching|Cannot prove" "$DEC_OPTS" \
   "void clear_main_arguments()@@main_arguments_ = null;" "spawn_arguments_ = null;"
 entry decoder               pass "" decoder/message_decoder.gen.c -allow_dead_code -prover z3v4.5
+# The contracts of the decoder's fixed-width readers that no other mutant
+# changes (mutation-check.sh's inventory): read_uint32's room check one
+# byte too large (a read past the input); decode_double without its
+# overflow check (a success past the input's end).
+mutant decoder-read-uint32-room decoder/message_decoder.render src/messaging.cc "Cannot prove|No matching" "$DEC_OPTS" \
+  "uint32 MessageDecoder::read_uint32()@@  if (next <= size_) {" "  if (next <= size_ + 1) {"
+mutant decoder-double-overflow decoder/message_decoder.render src/messaging.cc "Cannot prove" "$DEC_OPTS" \
+  "Object* MessageDecoder::decode_double()@@  if (value == 0 && overflown()) return mark_malformed();" ""
 # The bound of read_cardinal's digits (decoder/radix.h), with Z3.
 # `-allow_dead_code`: on ILP32 the cases of the shifts above 28.
 entry radix                 pass "" decoder/radix.c -allow_dead_code -prover z3v4.5
@@ -3473,6 +3494,19 @@ mutant sender-free-callers-data sender/external_send.render src/messaging.cc "bl
 # buffer: the deletion frees the data the caller still owns.
 mutant sender-delete-with-buffer sender/external_send.render src/messaging.cc "sys_msg|No matching|Cannot prove" "$SEND_OPTS" \
   "    system_message->free_data_but_keep_externals();\n    delete system_message;" "    delete system_message;"
+# The contracts of the encoder's writers that no mutant above changes
+# (mutation-check.sh's inventory): the room check of write_bytes one byte
+# too large (a copy past the buffer); the externals' limit admitting one
+# more; finish accepting a table with blocks missing; write_block's table
+# index one past the table.
+mutant sender-write-bytes-room sender/external_send.render src/messaging.cc "Cannot prove|No matching|bounds" "$SEND_OPTS" \
+  "if (0 < length && length <= capacity_ - cursor_) {" "if (0 < length && length <= capacity_ - cursor_ + 1) {"
+mutant sender-reserve-external-limit sender/external_send.render src/messaging.cc "Cannot prove" "$SEND_OPTS" \
+  "if (externals_count_ >= MESSAGING_ENCODING_MAX_EXTERNALS) {" "if (externals_count_ > MESSAGING_ENCODING_MAX_EXTERNALS) {"
+mutant sender-finish-table sender/external_send.render src/messaging.cc "Cannot prove" "$SEND_OPTS" \
+  "blocks_ != table_size_)" "blocks_ > table_size_)"
+mutant sender-block-table-index sender/external_send.render src/messaging.cc "Cannot prove|No matching|bounds" "$SEND_OPTS" \
+  "if (index < table_size_) {" "if (index <= table_size_) {"
 
 entry string-write          pass "" prims/string_write.gen.c -prover z3v4.5
 # af4ba7ab (memcpy for a copy within one byte array) reverted: no proof...
