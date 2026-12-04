@@ -58,6 +58,7 @@ use crate::icollect::*;
 use crate::places::*;
 use crate::gscan::*;
 use crate::gen::*;
+use crate::gmin::*;
 #[cfg(verus_keep_ghost)]
 use crate::tail::filler_word;
 
@@ -792,6 +793,132 @@ pub proof fn lemma_otiled_append(c: Ctx, oc1: OCtx, h1: H, ol1: Map<int, (int, i
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// The theorem: the next minor collection's old space is tiled.
+
+/// The old space of the next minor collection (`oc2`, `h2`, `ol2`, `op2`)
+/// after a minor collection that kept `tn` young pages (`st`, the heap
+/// `hf` after weak processing): the old pages first, as before (same used
+/// words, same objects and places, their words after the write-back
+/// `op`), then the kept pages in table order (used words the tops, the
+/// copies at their places, each copy's size its shrunk image's, the kept
+/// pages' words).
+pub open spec fn next_old(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, hf: H, st: St, tn: int,
+                          op: Map<(int, int), PointsTo<usize>>,
+                          oc2: OCtx, h2: H, ol2: Map<int, (int, int)>, op2: Map<(int, int), PointsTo<usize>>) -> bool {
+    &&& oc2.no == oc.no + tn
+    &&& forall|p: int| 0 <= p < oc.no ==> #[trigger] oend(oc2, p) == oend(oc, p)
+    &&& forall|p: int| 0 <= p < tn ==> #[trigger] oend(oc2, oc.no + p) == st.tus[p]
+    &&& forall|j: int| #[trigger] ol2.contains_key(j) <==> ol.contains_key(j) || (0 <= j < hf.objs.len() && copied(st, j))
+    &&& forall|j: int| #[trigger] ol.contains_key(j) ==> ol2[j] == ol[j] && size(h2, j) == size(h, j)
+    &&& forall|j: int| 0 <= j < hf.objs.len() && #[trigger] copied(st, j) ==> ol2[j] == (oc.no + cpg(st, j), coff(st, j))
+            && size(h2, j) == lay(cimg(c, obj(hf, j))).size
+    &&& forall|p: int, o: int| 0 <= p < oc.no && 0 <= o < oend(oc, p) ==> #[trigger] op2[(p, o)] == op[(p, o)]
+    &&& forall|p: int, o: int| 0 <= p < tn && 0 <= o < st.tus[p] ==> #[trigger] op2[(oc.no + p, o)] == st.tp[(p, o)]
+}
+
+/// Every old space described by `next_old` for `hf` is tiled.
+pub open spec fn next_old_tiled(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, hf: H, st: St, tn: int,
+                                op: Map<(int, int), PointsTo<usize>>) -> bool {
+    forall|oc2: OCtx, h2: H, ol2: Map<int, (int, int)>, op2: Map<(int, int), PointsTo<usize>>|
+        #[trigger] next_old(c, oc, h, ol, hf, st, tn, op, oc2, h2, ol2, op2) ==> otiled(c, oc2, h2, ol2, op2)
+}
+
+/// The kept pages as an old space of their own.
+pub open spec fn kept_oc(oc: OCtx, st: St, tn: int) -> OCtx {
+    OCtx { no: tn as usize, ous: Ghost(Seq::new(tn as nat, |p: int| st.tus[p] as usize)), ..oc }
+}
+
+pub open spec fn kept_ol(hf: H, st: St) -> Map<int, (int, int)> {
+    Map::new(st.pos.dom().filter(|j: int| 0 <= j < hf.objs.len()), |j: int| (cpg(st, j), coff(st, j)))
+}
+
+/// One described old space is tiled.
+proof fn lemma_next_old_one(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, hf: H, st: St, rptr: *mut usize, rv: Seq<AVal>,
+                            rvp: Seq<AVal>, tused: *mut usize, tn: int, op: Map<(int, int), PointsTo<usize>>,
+                            oc2: OCtx, h2: H, ol2: Map<int, (int, int)>, op2: Map<(int, int), PointsTo<usize>>)
+    requires
+        mheap_ok(c, h), old_ok(c, oc, h, ol), otiled(c, oc, h, ol, op),
+        heap_ok(c, hf), ip_collected(c, hf, st, rptr, rv, rvp, tused, tn), kept_dense(hf, st, tn), hf.loc == h.loc,
+        next_old(c, oc, h, ol, hf, st, tn, op, oc2, h2, ol2, op2),
+    ensures otiled(c, oc2, h2, ol2, op2),
+{
+    let ock = kept_oc(oc, st, tn);
+    let olk = kept_ol(hf, st);
+    assert(1 <= tn <= c.nf);
+    assert(ock.no == tn);
+    assert forall|p: int| 0 <= p < tn implies #[trigger] oend(ock, p) == st.tus[p] by {
+        assert(wperm_ok(st.tup, p, tused, p));
+        assert(0 <= st.tus[p] <= c.pw - 1);
+    }
+    assert forall|j: int| #[trigger] olk.contains_key(j) implies olk[j] == (cpg(st, j), coff(st, j))
+        && size(h2, j) == lay(cimg(c, obj(hf, j))).size by {
+        assert(0 <= j < hf.objs.len() && copied(st, j));
+    }
+    assert forall|j: int| #[trigger] olk.contains_key(j) <==> 0 <= j < hf.objs.len() && copied(st, j) by {}
+    assert forall|p: int, o: int| 0 <= p < tn && 0 <= o < st.tus[p] implies #[trigger] st.tp[(p, o)] == st.tp[(p, o)] by {}
+    lemma_kept_otiled(c, hf, st, rptr, rv, rvp, tn, ock, h2, olk, st.tp);
+    // The old part (bounds from old_ok).
+    assert forall|j: int| #[trigger] ol.contains_key(j) implies 0 <= opg(ol, j) < oc.no && 0 <= ooff(ol, j) && 1 <= size(h, j)
+        && ooff(ol, j) + size(h, j) <= oend(oc, opg(ol, j)) by {
+        assert(oobj_ok(c, oc, h, ol, j));
+        assert(obj_ok(obj(h, j)));
+    }
+    // Old objects are not copies (copies are young).
+    assert forall|j: int| #[trigger] ol.contains_key(j) implies !olk.contains_key(j) by {
+        assert(old_obj(h, j));
+        if 0 <= j < hf.objs.len() && copied(st, j) {
+            assert(from(hf, j));
+        }
+    }
+    assert forall|j: int| #[trigger] ol2.contains_key(j) <==> ol.contains_key(j) || olk.contains_key(j) by {}
+    assert forall|j: int| #[trigger] olk.contains_key(j) implies ol2[j] == (oc.no + olk[j].0, olk[j].1) && size(h2, j) == size(h2, j) by {}
+    assert forall|p: int| 0 <= p < ock.no implies #[trigger] oend(oc2, oc.no + p) == oend(ock, p) by {}
+    assert forall|p: int, o: int| 0 <= p < ock.no && 0 <= o < oend(ock, p) implies #[trigger] op2[(oc.no + p, o)] == st.tp[(p, o)] by {}
+    lemma_otiled_append(c, oc, h, ol, op, ock, h2, olk, st.tp, oc2, h2, ol2, op2);
+}
+
+/// THE OLD SPACE OF THE NEXT MINOR COLLECTION IS TILED: if the old pages
+/// were tiled before a minor collection (`otiled`, with `old_ok` and
+/// `mheap_ok`), and it returned `MINOR_DONE` (`gmin::minor_done` and the
+/// write-back's frame of `gmin::minor_collect`'s postcondition), then for
+/// the heap `hf` after weak processing every old space made of the old
+/// pages after the write-back and the kept young pages appended in table
+/// order (`next_old`) is tiled. What remains for E6 is that nothing
+/// changes a header or a filler word of an old page, or an object's size,
+/// between collections, and that the pages are handed over in this order.
+pub proof fn theorem_next_old_tiled(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, rem: spec_fn(int) -> bool, st: St,
+                                    rptr: *mut usize, rv: Seq<AVal>, g: Seq<AVal>, gk: Seq<(int, int)>, nodes: Seq<Node>,
+                                    nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, tn: int,
+                                    op0: Map<(int, int), PointsTo<usize>>, op: Map<(int, int), PointsTo<usize>>)
+    requires
+        mheap_ok(c, h), old_ok(c, oc, h, ol), otiled(c, oc, h, ol, op0),
+        forall|j: int| rem(j) ==> #[trigger] ol.contains_key(j),
+        0 <= ncb <= nn, nodes.len() == nn,
+        minor_done(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+        forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op[key] == op0[key],
+    ensures exists|hf: H| hf.loc == h.loc && #[trigger] next_old_tiled(c, oc, h, ol, hf, st, tn, op),
+{
+    let h1 = shadow(c, h);
+    let rv2 = rv + g;
+    let (hs, nodes2, hw, nodesw, hf, main) = choose|hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>|
+        #![trigger weak_ok(c, hs, hw, nodes2, nodesw, ncb), fin_done(c, hw, hf, st, rv2, nodesw, nm, ncb, nn, main)]
+        hide_ok(c, h1, hs, nodes, nodes2, ncb) && weak_ok(c, hs, hw, nodes2, nodesw, ncb)
+        && heap_ok(c, hs) && heap_ok(c, hw) && heap_ok(c, hf) && ip_collected(c, hf, st, rptr, rv2, fin_roots(rv2, nodesw), tused, tn)
+        && fin_done(c, hw, hf, st, rv2, nodesw, nm, ncb, nn, main)
+        && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
+            && nodesw[q].kind == nodes[q].kind)
+        && kept_dense(hf, st, tn);
+    lemma_weak_young(c, h1, hs, nodes, nodes2, hw, nodesw, hf, st, rv2, nm, ncb, nn, main);
+    assert(hf.loc == h.loc);
+    lemma_old_tiled_scatter(c, oc, h, ol, rem, g, gk, op0, op);
+    assert forall|oc2: OCtx, h2: H, ol2: Map<int, (int, int)>, op2: Map<(int, int), PointsTo<usize>>|
+        #[trigger] next_old(c, oc, h, ol, hf, st, tn, op, oc2, h2, ol2, op2) implies otiled(c, oc2, h2, ol2, op2) by {
+        lemma_next_old_one(c, oc, h, ol, hf, st, rptr, rv2, fin_roots(rv2, nodesw), tused, tn, op, oc2, h2, ol2, op2);
+    }
+    assert(next_old_tiled(c, oc, h, ol, hf, st, tn, op));
 }
 
 } // verus!
