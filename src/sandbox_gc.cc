@@ -3013,14 +3013,17 @@ void TwoSpaceHeap::rust_gen_print_stats() {
   const char* value = getenv("TOIT_GC_STATS");
   if (value == null || value[0] == '0') return;
   printf("GCGEN2 pid=%d minors=%zu fulls=%zu fallbacks=%zu buffer_full=%zu minor_us=%llu max_minor_us=%llu full_us=%llu"
-         " max_full_us=%llu young=%llu promoted=%llu dirty_pages=%llu peak_pages=%zu old_pages=%zu tails=%zu\n", rust_gen_pid_,
+         " max_full_us=%llu young=%llu promoted=%llu dirty_pages=%llu peak_pages=%zu old_pages=%zu tails=%zu"
+         " build_us=%llu call_us=%llu apply_us=%llu max_parts_us=%u,%u,%u\n", rust_gen_pid_,
          static_cast<size_t>(rust_gen_minors_), static_cast<size_t>(rust_gen_fulls_),
          static_cast<size_t>(rust_gen_fallbacks_), static_cast<size_t>(rust_gen_buffer_full_),
          static_cast<unsigned long long>(rust_gen_minor_us_), static_cast<unsigned long long>(rust_gen_max_minor_us_),
          static_cast<unsigned long long>(rust_gen_full_us_), static_cast<unsigned long long>(rust_gen_max_full_us_),
          static_cast<unsigned long long>(rust_gen_young_bytes_), static_cast<unsigned long long>(rust_gen_promoted_bytes_),
          static_cast<unsigned long long>(rust_gen_dirty_pages_), static_cast<size_t>(rust_gen_peak_pages_),
-         static_cast<size_t>(rust_gen_old_count_), static_cast<size_t>(rust_gen_tails_));
+         static_cast<size_t>(rust_gen_old_count_), static_cast<size_t>(rust_gen_tails_),
+         static_cast<unsigned long long>(rust_gen_build_us_), static_cast<unsigned long long>(rust_gen_call_us_),
+         static_cast<unsigned long long>(rust_gen_apply_us_), rust_gen_max_parts_[0], rust_gen_max_parts_[1], rust_gen_max_parts_[2]);
   fflush(stdout);
 }
 #endif  // TOIT_SANDBOX_RUST_GC_GEN
@@ -3527,7 +3530,15 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
             uint64 us = OS::get_monotonic_time() - gen_start;
             rust_gen_minors_++;
             rust_gen_minor_us_ += us;
-            if (us > rust_gen_max_minor_us_) rust_gen_max_minor_us_ = us;
+            rust_gen_build_us_ += minor_collector.build_us();
+            rust_gen_call_us_ += minor_collector.call_us();
+            rust_gen_apply_us_ += minor_collector.apply_us();
+            if (us > rust_gen_max_minor_us_) {
+              rust_gen_max_minor_us_ = us;
+              rust_gen_max_parts_[0] = minor_collector.build_us();
+              rust_gen_max_parts_[1] = minor_collector.call_us();
+              rust_gen_max_parts_[2] = minor_collector.apply_us();
+            }
             uword young = minor_collector.young_bytes();
             uword kept = minor_collector.live_bytes();
             rust_gen_young_bytes_ += young;

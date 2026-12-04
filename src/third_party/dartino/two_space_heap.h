@@ -333,6 +333,13 @@ class TwoSpaceHeap {
   uint64 rust_gen_promoted_bytes_ = 0; // Minors: bytes kept (promoted).
   uint64 rust_gen_dirty_pages_ = 0;    // Minors: old pages with a dirty card.
   uword rust_gen_peak_pages_ = 0;
+  // Minors: the glue building the tables, the Rust call, acting on the
+  // results (us; SandboxRustCollector::build_us etc.), and the parts of the
+  // longest minor.
+  uint64 rust_gen_build_us_ = 0;
+  uint64 rust_gen_call_us_ = 0;
+  uint64 rust_gen_apply_us_ = 0;
+  uint32 rust_gen_max_parts_[3] = {0, 0, 0};
   int rust_gen_pid_ = -1;
 #endif
 #endif  // TOIT_SANDBOX_COPYING_HEAP

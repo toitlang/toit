@@ -284,7 +284,14 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 /// `others_ok` (header permissions only for the objects that are on no
 /// page: the program heap); in E2 the root array has room for `rcap`
 /// words, the first `rlen` the roots of `sandbox_gc_roots`; in E3 the mark
-/// and line words are those of the young pages only. New clauses:
+/// and line words are those of the young pages only. [Stage C amendment,
+/// GENERATIONAL.md section 15.3: in E4 a callback node whose key is an
+/// object on an old page is handed over with the queued Toit kind
+/// (`KIND_TOIT_QUEUED`: its verdict is KEEP, `gfin::theorem_queued_keep`;
+/// the C++ keeps it in its own list), and a VM node whose key is an object
+/// on an old page is left out (the collector would DELETE it,
+/// `gfin::theorem_old_key_delete`; its key does not move and it has no
+/// lambda).] New clauses:
 ///
 /// - E6, the old pages. `octx_ok`: each old page start word-aligned with a
 ///   page of room above it, its used words below its last word, its first
