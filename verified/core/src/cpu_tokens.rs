@@ -381,7 +381,6 @@ proof fn lemma_unwind_out(p: Program2, st: Seq<Value>, s: State2, u: Unwind)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(100)]
 proof fn lemma_prov_throw(p: Program2, s: State2, lo: int)
     requires tok_pre(p, s, lo), cur_op(p, s) == THROW,
     ensures out_prov(p, s, sp::step(p, s)),
@@ -397,7 +396,6 @@ proof fn lemma_prov_throw(p: Program2, s: State2, lo: int)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(100)]
 proof fn lemma_prov_non_local_return(p: Program2, s: State2, lo: int)
     requires tok_pre(p, s, lo), cur_op(p, s) == NON_LOCAL_RETURN,
     ensures out_prov(p, s, sp::step(p, s)),
@@ -415,7 +413,6 @@ proof fn lemma_prov_non_local_return(p: Program2, s: State2, lo: int)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(100)]
 proof fn lemma_prov_non_local_branch(p: Program2, s: State2, lo: int)
     requires tok_pre(p, s, lo), cur_op(p, s) == NON_LOCAL_BRANCH,
     ensures out_prov(p, s, sp::step(p, s)),
@@ -437,7 +434,6 @@ proof fn lemma_prov_non_local_branch(p: Program2, s: State2, lo: int)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(100)]
 proof fn lemma_prov_unwind(p: Program2, s: State2, lo: int)
     requires tok_pre(p, s, lo), cur_op(p, s) == UNWIND,
     ensures out_prov(p, s, sp::step(p, s)),
@@ -469,7 +465,6 @@ proof fn lemma_good_notok(h: Seq<HeapObj>, v: Value)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(100)]
 proof fn lemma_prov_at(p: Program2, c: Cert, s: State2, lo: int)
     requires tok_pre(p, s, lo), cur_op(p, s) == INVOKE_AT, heap_ok(p, c, s.heap), good(s.heap, sp::null2(p)),
     ensures out_prov(p, s, sp::step(p, s)),
@@ -484,7 +479,6 @@ proof fn lemma_prov_at(p: Program2, c: Cert, s: State2, lo: int)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(100)]
 proof fn lemma_prov_at_put(p: Program2, c: Cert, s: State2, lo: int)
     requires tok_pre(p, s, lo), cur_op(p, s) == INVOKE_AT_PUT, heap_ok(p, c, s.heap),
         sp::has_slot(s, 2) ==> good(s.heap, sp::at(s, 0)),
@@ -502,7 +496,6 @@ proof fn lemma_prov_at_put(p: Program2, c: Cert, s: State2, lo: int)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(100)]
 proof fn lemma_prov_hash_find(p: Program2, c: Cert, s: State2, lo: int)
     requires tok_pre(p, s, lo), cur_op(p, s) == HASH_FIND, heap_ok(p, c, s.heap), good(s.heap, sp::null2(p)),
     ensures out_prov(p, s, sp::step(p, s)),
@@ -525,7 +518,6 @@ proof fn lemma_prov_hash_find(p: Program2, c: Cert, s: State2, lo: int)
 // The other instructions, by opcode range (one `reveal(step)` each).
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_prov_r0(p: Program2, s: State2, lo: int)
     requires tok_pre(p, s, lo), cur_op(p, s) <= 13,
     ensures out_prov(p, s, sp::step(p, s)),
@@ -534,7 +526,6 @@ proof fn lemma_prov_r0(p: Program2, s: State2, lo: int)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_prov_r1(p: Program2, s: State2, lo: int)
     requires tok_pre(p, s, lo), 14 <= cur_op(p, s) <= 31,
     ensures out_prov(p, s, sp::step(p, s)),
@@ -543,7 +534,6 @@ proof fn lemma_prov_r1(p: Program2, s: State2, lo: int)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_prov_r2(p: Program2, s: State2, lo: int)
     requires tok_pre(p, s, lo), 32 <= cur_op(p, s) <= 52,
     ensures out_prov(p, s, sp::step(p, s)),
@@ -552,7 +542,6 @@ proof fn lemma_prov_r2(p: Program2, s: State2, lo: int)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_prov_r3(p: Program2, s: State2, lo: int)
     requires tok_pre(p, s, lo), 53 <= cur_op(p, s) <= 61,
     ensures out_prov(p, s, sp::step(p, s)),
@@ -561,7 +550,6 @@ proof fn lemma_prov_r3(p: Program2, s: State2, lo: int)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_prov_r4(p: Program2, s: State2, lo: int)
     requires tok_pre(p, s, lo), 62 <= cur_op(p, s) <= 77,
     ensures out_prov(p, s, sp::step(p, s)),
@@ -570,7 +558,6 @@ proof fn lemma_prov_r4(p: Program2, s: State2, lo: int)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_prov_r5(p: Program2, s: State2, lo: int)
     requires tok_pre(p, s, lo), 80 <= cur_op(p, s) <= 89,
     ensures out_prov(p, s, sp::step(p, s)),
@@ -579,7 +566,6 @@ proof fn lemma_prov_r5(p: Program2, s: State2, lo: int)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_prov_r6(p: Program2, s: State2, lo: int)
     requires tok_pre(p, s, lo),
         cur_op(p, s) == RETURN || cur_op(p, s) == RETURN_NULL || cur_op(p, s) == STORE_FIELD_THIS
@@ -960,7 +946,6 @@ pub proof fn lemma_unwind_back(p: Program2, c: Cert, trusted: bool, s: State2, o
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(100)]
 proof fn lemma_step_unwind_is(p: Program2, s: State2)
     requires instr_facts(p, s), cur_op(p, s) == UNWIND,
     ensures sp::step(p, s) == sp::op_unwind(p, s),

@@ -504,12 +504,32 @@ pub proof fn lemma_invoke_block_call(p: Program2, c: Cert, trusted: bool, s: Sta
         arity(p, tt) <= n,
     ensures wf(p, c, call_state(p, drop(s, n - arity(p, tt)), tt, s.bci + 2)),
 {
+    lemma_invoke_block_pre(p, c, trusted, s, n, tt);
+    lemma_invoke_block_args(p, c, trusted, s, n, f, slot, tt);
+    lemma_call(p, c, trusted, s, drop(s, n - arity(p, tt)), tt, s.bci + 2, false);
+}
+
+/// The call's precondition (`lemma_invoke_block_call`; in one proof with
+/// `lemma_invoke_block_args` the call used more than half of its resource
+/// limit).
+#[verifier::spinoff_prover]
+proof fn lemma_invoke_block_pre(p: Program2, c: Cert, trusted: bool, s: State2, n: int, tt: int)
+    requires
+        accepts(p, c, trusted), wf(p, c, s), small(s),
+        1 <= n <= cur_k(p, c, s).len(),
+        leaves0(p, cur_m(s), cur_k(p, c, s).len() as int, n),
+        map_at(c, cur_m(s), cur_off(p, s) + 2) == Some(pop_push(cur_k(p, c, s), n, Some(Kind::Val))),
+        valid_method(p, tt),
+        info(p, tt).kind == KIND_BLOCK,
+        ctx_of(c, tt) is Some,
+        arity(p, tt) <= n,
+    ensures call_pre(p, c, s, drop(s, n - arity(p, tt)), tt, s.bci + 2, false),
+{
     lemma_instr(p, c, trusted, s);
     lemma_block_method(p, c, trusted, tt);
     let a = arity(p, tt);
     let s1 = drop(s, n - a);
     let ret = s.bci + 2;
-    let t0 = top_i(s);
     let m = cur_m(s);
     let k = cur_k(p, c, s);
     let b = cur_b(s);
@@ -525,6 +545,44 @@ pub proof fn lemma_invoke_block_call(p: Program2, c: Cert, trusted: bool, s: Sta
     assert(forall|x: int| 0 <= x < nb ==> #[trigger] s1.stack[x] == s.stack[x]);
     assert(globals_ok(c, s1));
     assert(call_pre(p, c, s, s1, tt, ret, false));
+}
+
+/// The callee's entry slots conform (`lemma_invoke_block_call`): its own
+/// reference and the value arguments.
+#[verifier::spinoff_prover]
+proof fn lemma_invoke_block_args(p: Program2, c: Cert, trusted: bool, s: State2, n: int, f: int, slot: int, tt: int)
+    requires
+        accepts(p, c, trusted), wf(p, c, s), small(s),
+        1 <= n <= cur_k(p, c, s).len(),
+        value_operands(cur_k(p, c, s), n - 1),
+        leaves0(p, cur_m(s), cur_k(p, c, s).len() as int, n),
+        map_at(c, cur_m(s), cur_off(p, s) + 2) == Some(pop_push(cur_k(p, c, s), n, Some(Kind::Val))),
+        at(s, n - 1) == Value::BlockRef(f as usize, slot as usize),
+        0 <= f <= top_i(s),
+        f == top_i(s) ==> slot - cur_b(s) < cur_k(p, c, s).len() - n
+            && cur_k(p, c, s)[cur_k(p, c, s).len() - n] == Kind::Block(0, slot - cur_b(s)),
+        f < top_i(s) ==> ref_ok(s, f, slot) && good_ref(p, c, s, f, slot),
+        valid_method(p, tt),
+        info(p, tt).kind == KIND_BLOCK,
+        ctx_of(c, tt) is Some,
+        ctx_of(c, tt)->0.outer == fmethod(s, f),
+        ctx_of(c, tt)->0.slot == slot - fbase(s, f),
+        kinds_of(p, c, s, f)[slot - fbase(s, f)] == Kind::Method(tt),
+        arity(p, tt) <= n,
+        call_pre(p, c, s, drop(s, n - arity(p, tt)), tt, s.bci + 2, false),
+    ensures call_args(p, c, drop(s, n - arity(p, tt)), tt, s.bci + 2, false),
+{
+    lemma_instr(p, c, trusted, s);
+    lemma_block_method(p, c, trusted, tt);
+    let a = arity(p, tt);
+    let s1 = drop(s, n - a);
+    let ret = s.bci + 2;
+    let t0 = top_i(s);
+    let k = cur_k(p, c, s);
+    let b = cur_b(s);
+    let h = k.len() as int;
+    let nb = s.stack.len() - n;
+    assert(s1.stack.len() - a == nb);
     let s2 = call_state(p, s1, tt, ret);
     lemma_call_shape(p, c, trusted, s, s1, tt, ret, false);
     let tn = t0 + 1;
@@ -553,7 +611,6 @@ pub proof fn lemma_invoke_block_call(p: Program2, c: Cert, trusted: bool, s: Sta
     assert(fmethod(s2, tn) == tt);
     assert(receiver_ok(p, s2, tn));
     assert(call_args(p, c, s1, tt, ret, false));
-    lemma_call(p, c, trusted, s, s1, tt, ret, false);
 }
 
 #[verifier::spinoff_prover]

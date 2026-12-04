@@ -354,7 +354,6 @@ pub proof fn lemma_instr_facts(p: Program2, c: Cert, trusted: bool, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_step_local(p: Program2, s: State2)
     requires instr_facts(p, s), toit_spec::v2::sound_instr::fam_local(cur_op(p, s)),
     ensures out_moves(p, s, sp::step(p, s)),
@@ -364,7 +363,6 @@ proof fn lemma_step_local(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_step_field(p: Program2, s: State2)
     requires instr_facts(p, s), toit_spec::v2::sound_instr::fam_field(cur_op(p, s)),
     ensures out_moves(p, s, sp::step(p, s)),
@@ -374,7 +372,6 @@ proof fn lemma_step_field(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_step_block(p: Program2, s: State2)
     requires instr_facts(p, s), toit_spec::v2::sound_instr::fam_block(cur_op(p, s)),
     ensures out_moves(p, s, sp::step(p, s)),
@@ -384,7 +381,6 @@ proof fn lemma_step_block(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_step_call(p: Program2, s: State2)
     requires instr_facts(p, s), toit_spec::v2::sound_instr::fam_call(cur_op(p, s)),
     ensures out_moves(p, s, sp::step(p, s)),
@@ -394,7 +390,6 @@ proof fn lemma_step_call(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_step_virtual(p: Program2, s: State2)
     requires instr_facts(p, s), toit_spec::v2::sound_instr::fam_virtual(cur_op(p, s)),
     ensures out_moves(p, s, sp::step(p, s)),
@@ -404,7 +399,6 @@ proof fn lemma_step_virtual(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_step_tail(p: Program2, s: State2)
     requires instr_facts(p, s), toit_spec::v2::sound_instr::fam_tail(cur_op(p, s)),
     ensures out_moves(p, s, sp::step(p, s)),
@@ -414,7 +408,6 @@ proof fn lemma_step_tail(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_step_unwind(p: Program2, s: State2)
     requires instr_facts(p, s), toit_spec::v2::sound_instr::fam_unwind(cur_op(p, s)),
     ensures out_moves(p, s, sp::step(p, s)),
@@ -424,7 +417,6 @@ proof fn lemma_step_unwind(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_step_prim(p: Program2, s: State2)
     requires instr_facts(p, s), toit_spec::v2::sound_instr::fam_prim(cur_op(p, s)),
     ensures out_moves(p, s, sp::step(p, s)),
@@ -936,7 +928,6 @@ pub proof fn lemma_gc_phi(p: Program2, s: State2, s2: State2)
 /// The step of a loop step: the same frames, and the bci after the step
 /// (not taken) or its target (taken). No raise, no primitive, no halt.
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_loop_step(p: Program2, s: State2)
     requires instr_facts(p, s), toit_spec::v2::verifier::is_loop(cur_op(p, s)),
     ensures
@@ -966,7 +957,6 @@ proof fn lemma_loop_outcome(p: Program2, s: State2, o: Outcome2, s2: State2)
 
 /// The step of an INVOKE_BLOCK: a frame pushed, or a raise in its frames.
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_block_step(p: Program2, s: State2)
     requires s.frames.len() > 0, (s.bci as int) < code_len(p), cur_op(p, s) == INVOKE_BLOCK,
     ensures

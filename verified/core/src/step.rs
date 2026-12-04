@@ -1035,7 +1035,12 @@ pub fn step_machine(m: &mut Machine, env: &Env, Tracked(log): Tracked<&mut crate
     }
     let bci = m.bci;
     let opcode = p.code.at(bci);
-    proof { assert(cur_op(ap, g) == toit_spec::v2::bytecodes::base_op(opcode)); }
+    proof {
+        assert(cur_op(ap, g) == toit_spec::v2::bytecodes::base_op(opcode));
+        // Once for every handler below (with 32-bit words, proving it at
+        // each call took two thirds of the function's resource limit).
+        assert(crate::calls::handler_pre(p, *m, bci, opcode));
+    }
     match opcode {
         32 => {
             let i = p.code.at(bci + 1) as usize;

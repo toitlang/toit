@@ -647,7 +647,6 @@ pub proof fn lemma_fast_at_inert(p: toit_spec::types::Program, s: toit_spec::typ
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_heap_at_put(p: Program2, s: State2)
     requires heap_pre(p, s), cur_op(p, s) == toit_spec::v2::bytecodes::INVOKE_AT_PUT,
     ensures out_heap(p, s, sp::step(p, s)),
@@ -660,7 +659,6 @@ proof fn lemma_heap_at_put(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_heap_r0(p: Program2, s: State2)
     requires heap_pre(p, s), cur_op(p, s) <= 13,
     ensures out_heap(p, s, sp::step(p, s)),
@@ -670,7 +668,6 @@ proof fn lemma_heap_r0(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_heap_r1(p: Program2, s: State2)
     requires heap_pre(p, s), 14 <= cur_op(p, s) <= 31,
     ensures out_heap(p, s, sp::step(p, s)),
@@ -680,7 +677,6 @@ proof fn lemma_heap_r1(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_heap_r2(p: Program2, s: State2)
     requires heap_pre(p, s), 32 <= cur_op(p, s) <= 52,
     ensures out_heap(p, s, sp::step(p, s)),
@@ -690,7 +686,6 @@ proof fn lemma_heap_r2(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_heap_r3(p: Program2, s: State2)
     requires heap_pre(p, s), 53 <= cur_op(p, s) <= 61,
     ensures out_heap(p, s, sp::step(p, s)),
@@ -700,7 +695,6 @@ proof fn lemma_heap_r3(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_heap_r4(p: Program2, s: State2)
     requires heap_pre(p, s), 62 <= cur_op(p, s) <= 77, cur_op(p, s) != toit_spec::v2::bytecodes::INVOKE_AT_PUT,
     ensures out_heap(p, s, sp::step(p, s)),
@@ -710,7 +704,6 @@ proof fn lemma_heap_r4(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_heap_r5(p: Program2, s: State2)
     requires heap_pre(p, s), 78 <= cur_op(p, s) <= 89, cur_op(p, s) != toit_spec::v2::bytecodes::INVOKE_AT_PUT,
     ensures out_heap(p, s, sp::step(p, s)),
@@ -720,7 +713,6 @@ proof fn lemma_heap_r5(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_heap_r6(p: Program2, s: State2)
     requires heap_pre(p, s), 90 <= cur_op(p, s) <= 96,
     ensures out_heap(p, s, sp::step(p, s)),
@@ -730,7 +722,6 @@ proof fn lemma_heap_r6(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_heap_r7(p: Program2, s: State2)
     requires heap_pre(p, s), 97 <= cur_op(p, s) <= 100,
     ensures out_heap(p, s, sp::step(p, s)),
@@ -740,7 +731,6 @@ proof fn lemma_heap_r7(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_heap_r8(p: Program2, s: State2)
     requires heap_pre(p, s), 101 <= cur_op(p, s),
     ensures out_heap(p, s, sp::step(p, s)),
@@ -1073,7 +1063,6 @@ proof fn lemma_prim_op(p: Program2, s: State2, module: u8, index: u16)
 /// The step at a PRIMITIVE names its module and index by its operand
 /// bytes.
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_prim_operands(p: Program2, c: toit_spec::v2::verifier::Cert, trusted: bool, s: State2)
     requires toit_spec::v2::verifier::accepts(p, c, trusted), wf(p, c, s),
         cur_op(p, s) == toit_spec::v2::bytecodes::PRIMITIVE,

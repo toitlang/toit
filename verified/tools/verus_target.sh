@@ -14,25 +14,34 @@
 # The license can be found in the file `LICENSE` in the top level
 # directory of this repository.
 
-# Builds a Verus installation for another Rust target, so that crates can be
-# verified with that target's `usize`.
+# Builds the Verus installation the gate's proofs run with, for one Rust
+# target: a copy of the installed Verus executables (and its Z3), next to
+# verus_builtin and vstd built here for TARGET from the crates.io sources
+# that the crates' Cargo.lock files pin, with vstd's `alloc` feature only.
 #
-# Verus fixes the width of `usize` from the crate's `global size_of usize`
-# declaration and checks that declaration with a compile-time assertion
-# against the target it compiles for; the installed Verus ships its support
-# libraries (verus_builtin, vstd) for the host only and loads them from the
-# directory of its executable. Verifying the core for 32-bit words
-# (verified/check.sh --word32) therefore runs a copy of Verus (OUT/verus,
-# next to verus_builtin and vstd built here for the target, from the vstd
-# sources of the version the core's Cargo.toml pins, crates.io) with
-# `--target TARGET`.
+# Why not the installed vstd: the installed Verus ships a prebuilt vstd
+# (vstd.vir, with `std` and `alloc`, built by the Verus release and not
+# verified here) for the host only and loads it from the directory of its
+# executable. The crates' own dependency (`cargo verus verify`, the
+# section `verus-cargo`) is the crates.io vstd with `alloc` only (Cargo's
+# feature resolution for the core: `default-features = false, features =
+# ["alloc"]`, the spec without its `std`), verified from source. Every
+# Verus invocation of the gate (verified/check.sh sections verus, verus32,
+# verus-cargo, verus-gc) thus proves against one vstd: the same sources,
+# the same features, verified by the same Verus and Z3
+# (docs/sandbox-guarantee.md section 2.1). For 32-bit words the copy also
+# gives the crates the target's `usize`: Verus fixes the width of `usize`
+# from the crate's `global size_of usize` declaration and checks that
+# declaration with a compile-time assertion against the target it compiles
+# for.
 #
 # vstd itself is verified for the target here (its lemmas about `usize` are
 # then checked with that width too) unless --no-verify is given.
 #
 # Usage: verified/tools/verus_target.sh [--no-verify] TARGET OUT-DIR
-# Prints the path of the Verus executable to run on success. The result is
-# cached in OUT-DIR (keyed by the Verus version, vstd version and target).
+# Prints the path of the Verus executable to run (with `--target TARGET`)
+# on success. The result is cached in OUT-DIR (keyed by the Verus version,
+# the vstd version and features, and the target).
 
 set -euo pipefail
 
@@ -46,14 +55,24 @@ OUT="${2:?out dir}"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 
-VSTD_VERSION="0.0.0-2026-11-01-0251"
+log() { echo "$*" >&2; }
+
+# The vstd version of the core's lock file (every crate's lock file pins
+# the same one; section verus-cargo verifies with that dependency).
+LOCK="$(dirname "${BASH_SOURCE[0]}")/../core/Cargo.lock"
+VSTD_VERSION="$(sed -n '/^name = "vstd"$/{n;s/^version = "\(.*\)"$/\1/p}' "$LOCK")"
+if [ -z "$VSTD_VERSION" ]; then
+  log "no vstd version in $LOCK"
+  exit 1
+fi
+# The features Cargo resolves for vstd when it builds the core (and the
+# collector, which needs none of them).
+VSTD_FEATURES=(alloc)
 VERUS_BIN="$(readlink -f "$(command -v verus)")"
 VERUS_DIR="$(dirname "$VERUS_BIN")"
 VERUS_VERSION="$(verus --version 2>/dev/null | sed -n 's/^ *Version: //p')"
 TOOLCHAIN="$(sed -n 's/.*"toolchain": "\([^ "]*\).*/\1/p' "$VERUS_DIR/version.json")"
-STAMP="$VERUS_VERSION $VSTD_VERSION $TARGET verify=$VERIFY"
-
-log() { echo "$*" >&2; }
+STAMP="$VERUS_VERSION $VSTD_VERSION features=${VSTD_FEATURES[*]} edition=2021 $TARGET verify=$VERIFY"
 
 if [ -f "$OUT/stamp" ] && [ "$(cat "$OUT/stamp")" = "$STAMP" ] && [ -x "$OUT/verus" ]; then
   echo "$OUT/verus"
@@ -84,7 +103,7 @@ if ! rustup "+$TOOLCHAIN" target list --installed 2>/dev/null | grep -qx "$TARGE
 fi
 
 log "Building a Verus installation for $TARGET in $OUT"
-rm -f "$OUT/stamp"
+rm -f "$OUT/stamp" "$OUT/libvstd.rlib" "$OUT/vstd.vir"
 # The executables are copied (they locate their libraries through their own
 # path), the proc macros and the solver are host code and are linked.
 cp "$VERUS_DIR/verus" "$VERUS_DIR/rust_verify" "$VERUS_DIR/version.json" "$OUT/"
@@ -100,14 +119,18 @@ RUSTC_BOOTSTRAP=1 rustc "+$TOOLCHAIN" --edition 2018 --crate-type rlib --crate-n
 
 VERIFY_ARGS=()
 if [ "$VERIFY" = 0 ]; then VERIFY_ARGS+=(--no-verify); fi
-# vstd with its default features (std, alloc), as the host vstd.
+# vstd as Cargo compiles it for the crates (its Cargo.toml: edition 2021;
+# Verus' release builds its own with 2018), with the copy of Verus (the
+# installed one would also find its own host libraries).
+FEATURE_ARGS=()
+for f in "${VSTD_FEATURES[@]}"; do FEATURE_ARGS+=(--cfg "feature=\"$f\""); done
 (cd "$REGISTRY/vstd-$VSTD_VERSION" && \
-  RUST_MIN_STACK=$((10 * 1024 * 1024)) verus --is-vstd --crate-type=lib --crate-name vstd \
-    --edition=2018 --target "$TARGET" -L "$OUT" \
+  RUST_MIN_STACK=$((10 * 1024 * 1024)) "$OUT/verus" --is-vstd --crate-type=lib --crate-name vstd \
+    --edition=2021 --target "$TARGET" -L "$OUT" \
     --extern verus_builtin="$OUT/libverus_builtin.rlib" \
     --extern verus_builtin_macros="$VERUS_DIR/libverus_builtin_macros.so" \
     --extern verus_state_machines_macros="$VERUS_DIR/libverus_state_machines_macros.so" \
-    --cfg 'feature="std"' --cfg 'feature="alloc"' \
+    "${FEATURE_ARGS[@]}" \
     "${VERIFY_ARGS[@]}" --export "$OUT/vstd.vir" --compile -o "$OUT/libvstd.rlib" \
     vstd.rs) > "$OUT/vstd.log" 2>&1 || {
   tail -40 "$OUT/vstd.log" >&2

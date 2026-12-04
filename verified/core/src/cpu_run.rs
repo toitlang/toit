@@ -93,7 +93,6 @@ pub open spec fn flat_out(s: State2, o: Outcome2) -> bool {
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_flat_local(p: Program2, s: State2)
     requires instr_facts(p, s), fam_local(cur_op(p, s)), nonread_op(cur_op(p, s)),
     ensures flat_out(s, sp::step(p, s)),
@@ -103,7 +102,6 @@ proof fn lemma_flat_local(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_flat_field(p: Program2, s: State2)
     requires instr_facts(p, s), fam_field(cur_op(p, s)),
     ensures flat_out(s, sp::step(p, s)),
@@ -113,7 +111,6 @@ proof fn lemma_flat_field(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_flat_block(p: Program2, s: State2)
     requires instr_facts(p, s), fam_block(cur_op(p, s)),
     ensures flat_out(s, sp::step(p, s)),
@@ -123,7 +120,6 @@ proof fn lemma_flat_block(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_flat_unwind(p: Program2, s: State2)
     requires instr_facts(p, s), fam_unwind(cur_op(p, s)),
     ensures flat_out(s, sp::step(p, s)),
@@ -133,7 +129,6 @@ proof fn lemma_flat_unwind(p: Program2, s: State2)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
 proof fn lemma_flat_prim(p: Program2, s: State2)
     requires instr_facts(p, s), fam_prim(cur_op(p, s)),
     ensures flat_out(s, sp::step(p, s)),

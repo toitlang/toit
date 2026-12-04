@@ -146,6 +146,13 @@ for ev in "$LOG_DIR/cxx-evidence.txt" "$LOG_DIR/cxx-slow-evidence.txt"; do
   grep -v '^#' "$ev" | sed 's/^/  /'
 done | tee -a "$LOG_DIR/commit.txt"
 [ -f "$LOG_DIR/cxx-evidence.txt" ] || echo "renderer evidence: none in $LOG_DIR (section cxx did not run or did not finish)" | tee -a "$LOG_DIR/commit.txt"
+# The proofs' resource margin (verified/gate.sh copies section
+# rlimit-margin's evidence): the threshold, the top 10, the result.
+if [ -f "$LOG_DIR/rlimit-evidence.txt" ]; then
+  { echo "resource margin ($LOG_DIR/rlimit-evidence.txt):"; sed 's/^/  /' "$LOG_DIR/rlimit-evidence.txt"; } | tee -a "$LOG_DIR/commit.txt"
+else
+  echo "resource margin: no evidence in $LOG_DIR (section rlimit-margin did not run or did not finish)" | tee -a "$LOG_DIR/commit.txt"
+fi
 size() { du -sh "$1" 2> /dev/null | cut -f1; }
 echo "disk left behind: builds $(size "$WT/build") in $WT/build," \
   "matrix work directory $(size "$acxx_work") in $acxx_work, logs $(size "$LOG_DIR") in $LOG_DIR" \
