@@ -237,7 +237,7 @@ pub broadcast proof fn lemma_fast_at_ro(p: Program1, s: State, recv: Value, arg:
 /// add objects, and the stores (`set_field2`, `fast_at`) are guarded by
 /// `field_writable`, `is_ro` or `fast_at`'s own `ro` checks.
 #[verifier::spinoff_prover]
-#[verifier::rlimit(60)]
+#[verifier::rlimit(30)]
 pub proof fn lemma_step_ro(p: Program2, s: State2)
     ensures out_ro_kept(s.heap, sp::step(p, s)),
 {
