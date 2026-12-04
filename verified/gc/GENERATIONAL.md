@@ -1387,8 +1387,12 @@ throwing `operator new` (verify mode uses plain arrays, no STL).
   all`, verify mode, `build/host-gen`): default policy 192/192; with
   generations forced on at every size (`TOIT_SANDBOX_GC_GEN_MIN_KB=0`,
   `TOIT_SANDBOX_GC_YOUNG_KB=32`) 190/192: `net/http-read-all-test` (a
-  sandbox at its heap quota runs out of memory: premature promotion and the
-  fresh-page rule on a tiny quota; no verify failure) and `cli/large-array-
+  sandbox whose heap is two pages at its quota runs out of memory: its
+  `GCGEN2` line shows 38 full collections, no minor one, the last page's
+  tail reopened 27 times: the one-page young space asks for a collection
+  where the heap could still take a page, and at the quota every
+  collection is a full one; with `TOIT_SANDBOX_GC_YOUNG_KB=256` it passes;
+  no verify failure) and `cli/large-array-
   chain-snapshot` (timeout at 120 s in verify mode, a known slow test; 79 s
   with the default policy). Before the refinements of 15.1 the default
   policy failed 5 quota tests (`heap-floor`, `quota-heap-receive-inline`,
@@ -1552,3 +1556,42 @@ see 15.9.
   are unmeasured.
 - The prototypes (`TOIT_SANDBOX_GC_PROTOTYPES`, the tail nursery) were not
   in the way and are untouched.
+
+### 15.9 Checks (stage C)
+
+- `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,rlimit-
+  margin,audit,audit-test,contracts,epoch,epoch-self-test,no-python`:
+  passes (spec 1277, core 1381, core-split 1383 at 64 bits; spec 1277,
+  core 1383, core-split 1385 at 32 bits; `cargo verus verify` core 1381;
+  the collector 651 at both widths); no function above 50 % of its limit
+  (2819 functions); no rlimit raised; the epoch unchanged (no input
+  changed: `src/heap.h` and `two_space_heap.h` are reviewed headers, not
+  inputs); `THEOREMS.txt` gains `gfin::theorem_old_key_delete`,
+  `theorem_queued_keep` and the entry point `entry::collect_minor`
+  (`grun::lemma_rs_running`, `mark_running` and `gmin::minor_collect` are
+  now called by it).
+- `verified/gc/check.sh`, all sections: passes (651 verified per width,
+  audit, 32 tests per width, no-panic).
+- Option off: `verified/check.sh --tests --only sandbox-ctests,sandbox-off`
+  on the default build passes (186 sandbox ctests; the VM without
+  sandboxes); the existing `rust-gc-all` section on `build/host-rgc`
+  (`TOIT_SANDBOX_RUST_GC` without `_GEN`, `rust-inplace-all`, verify mode)
+  passes, 1296/1296.
+- The new mode: the full host ctest once, `RUST_GC_ALL_MODE=rust-inplace-
+  minor-all verified/check.sh --only rust-gc-all --build build/host-gen`
+  (verify mode, default policy, 1299 tests with the three new ones):
+  1298/1299; `tests/sandbox/cli/large-array-chain-snapshot` timed out at
+  its 120 s in verify mode (the minor collection's whole-heap check runs
+  after every minor: 80 s alone with verify, 2.8 s without; the whole-heap
+  collector 5.9 s, the C++ collector 1.4 s).
+- Device builds unchanged: the classic ESP32 firmware (format 2 on the
+  core, sandboxes on, gc-rust-floor's IRAM settings) built from the
+  tracked files of 79ce09fb0 (base) and of 5eabe3b31 (head) and compared
+  with `cmp-loaded.sh` (scripts `stage-c/scripts/fw-pair.sh`, log
+  `stage-c/logs/chain-fw.log`): without the proved collector 16 loaded
+  sections identical, `.flash.appdesc` differs only in the git-describe
+  string (`v2.0.0-1254-g5eabe3b31` against `...-dirty`: the worktree had an
+  uncommitted document when the second build ran; both are the worktree's
+  describe, not the built revision); with Kconfig TOIT_SANDBOX_RUST_GC all
+  17 loaded sections identical (`toit.bin` 1,463,600 and 1,474,800 bytes,
+  as at the base).
