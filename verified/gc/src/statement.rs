@@ -254,6 +254,29 @@ pub open spec fn collected_pages(c: Ctx, h: H, st: St, ttab: *mut usize, tused: 
     &&& fshape(c, st.fp)
 }
 
+/// `collected_pages` from its parts, stated for the page count `tn`
+/// (`collect` proves the parts; a lemma of its own: in `collect`'s query
+/// the step from the parts failed or succeeded with the names of the
+/// symbols, see docs/sandbox-guarantee.md section 2.1).
+#[verifier::spinoff_prover]
+pub proof fn lemma_collected_pages(c: Ctx, h: H, st: St, ttab: *mut usize, tused: *mut usize, w: Window, tn: int)
+    requires
+        w.pages as int == tn, 1 <= tn <= 2 * c.nf + 1,
+        st.tss.len() == tn, st.tus.len() == tn, st.tus[tn - 1] == w.top,
+        forall|p: int| 0 <= p < tn ==> #[trigger] wperm_ok(st.ttp, p, ttab, p) && st.ttp[p].is_init() && st.ttp[p].value() == st.tss[p],
+        forall|p: int| 0 <= p < tn ==> #[trigger] wperm_ok(st.tup, p, tused, p) && st.tup[p].is_init() && st.tup[p].value() == st.tus[p],
+        forall|p: int| 0 <= p < tn ==> #[trigger] st.tss[p] % W == 0 && st.tss[p] + pbytes(c) < usize::MAX
+            && 0 <= st.tus[p] <= c.pw - 1,
+        forall|p: int, k: int| 0 <= p < tn && 0 <= k < c.pw ==> #[trigger] wperm_ok(st.tp, (p, k), ppage(c, st.tss[p] as int), k),
+        forall|p: int| 0 <= p < tn ==> #[trigger] st.tp[(p, st.tus[p])].is_init() && st.tp[(p, st.tus[p])].value() == 0,
+        forall|p: int, q: int| 0 <= p < q < tn ==> #[trigger] pages_apart(st.tss[p] as int, st.tss[q] as int, c.pw as int),
+        forall|p: int, j: int| 0 <= p < tn && 0 <= j < h.objs.len() && !from(h, j) ==>
+            #[trigger] outside(st.tss[p] as int, #[trigger] h.addr[j] as int, c.pw as int),
+        fshape(c, st.fp),
+    ensures collected_pages(c, h, st, ttab, tused, w),
+{
+}
+
 // ---------------------------------------------------------------------------
 // From the invariant to the statement.
 
@@ -672,7 +695,7 @@ pub fn collect<S: PageSource>(c: &Ctx, src: &mut S, rptr: *mut usize, rlen: usiz
             if t0.tn > 0 { assert(outside(s0.tss[p] as int, hf.addr[j] as int, c.pw as int)); }
         }
         assert(fshape(*c, s2.fp));
-        assert(collected_pages(*c, hf, s2, ttab, tused, w));
+        lemma_collected_pages(*c, hf, s2, ttab, tused, w, tn);
         assert(collected_pre(*c, hf, s2, rptr, rv, rvp, ttab, tused, w));
         assert(s2.pos == s0.pos && s2.addr2 == s0.addr2);
         lemma_fin_done_same(*c, hw, hf, s0, s2, rv, nodesw, *nm, ncb as int, nn as int, main);
