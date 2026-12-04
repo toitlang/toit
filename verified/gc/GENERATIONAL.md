@@ -1475,3 +1475,80 @@ about equal to higher on mixed (+60 % at 8 MB, +2 %, -13 % at 128 MB).
   better on mixed (0.7x at 8 MB, 0.9x at 32 MB, 0.85-1.1x at 128 MB).
 - *Full collections*: 17-19 per run, as many as the C++ collector's (8-19);
   most come from the "freed under 25 %" rule while the live set is built.
+
+### 15.6 What the model-checked C++ glue jobs must cover (not written)
+
+ESBMC jobs in the style of the heap-accounting ones (`verified/cxx/
+harness/`), over renderings of `SandboxRustCollector::collect_minor`,
+`TwoSpaceHeap::rust_gen_*` and `ObjectHeap::rust_gen_{fill_nodes,
+apply_verdicts}`, with the Rust call and GcMetadata stubbed by their
+contracts. Properties, by the obligation they discharge:
+
+1. **Page-list surgery after a minor (T2)**: the page list afterwards is
+   `old[0..no)` followed by `young[0..tn)` in table order and, if `tn < nf`,
+   the spare page; every young page from `tn + 1` on is freed exactly once;
+   no page is both kept and freed; `rust_gen_old_[no + i] = young[i]`,
+   `rust_gen_used_[no + i] = tused[i]`, `rust_gen_old_count_ = no + tn`,
+   `rust_gen_old_bytes_` grows by the kept bytes; the heap's page count
+   never grows (`no + tn + spare <= no + nf`), so the quota invariant `O +
+   N + E <= max(M, 2 pages)` is unchanged (promotion moves no byte).
+2. **Table construction (T1 E1, E3, E6, E8)**: `ftab` is the list's pages
+   after the first `no`, sorted (the insertion sort), each `TOIT_PAGE_SIZE`
+   bytes; `mtab`/`ltab` the GcMetadata words of the same pages; `otab[p] ==
+   rust_gen_old_[p]->start()`, `oused[p] == rust_gen_used_[p]`, `cdtab[p]
+   == remembered_set_for(otab[p])`; `osorted` a sorted permutation of
+   `otab`; the root array's first `nroots` words the root values and its
+   capacity `rcap = nroots + room`, the slot buffer `room` words, all inside
+   the reserved tables and disjoint.
+3. **The node array (T1 E4 amended, T2)**: `rust_gen_fill_nodes` and
+   `rust_gen_apply_verdicts` consume the same nodes in the same order
+   (`is_old` gives the same answer for a key in both calls: the old pages
+   are the ones before the collection, a left-out node's key is unchanged);
+   a callback node with an old key has kind 2; the count equals the nodes
+   written; apply acts on exactly `nn` verdicts.
+4. **The running stack (T1 E7)**: `run_p < no` implies `otab[run_p] <=
+   addr < otab[run_p] + oused[run_p] * W` and `run_o == (addr -
+   otab[run_p]) / W`; `run_p == no` implies the stack is on no old page.
+5. **Card clearing (T2)**: the bytes written are exactly
+   `[remembered_set_for(start), remembered_set_for(end))` of the heap's own
+   chunks (old pages with a dirty card, promoted pages, the fresh one): no
+   other heap's card byte (the exclusivity argument of TRUSTED.md section 8
+   extended to the remembered set).
+6. **Fallback (T2)**: a failed `rust_gen_reserve`/`rust_gen_old_reserve`,
+   or a Rust result of 0 or `RUST_MINOR_FULL`, returns `MINOR_FALLBACK`
+   with no root slot, node, page list or heap word written; the caller then
+   runs the full collection.
+7. **The fresh-page rule (T2 with the refinements of 15.1)**: after every
+   collection with generations on, either the allocation top is the spare
+   page's start and that page is the list's last, or `top == limit` at the
+   last old page's top; the only allocation into an old page is the
+   tail reopening at the limit, which sets `rust_gen_full_next_`, and
+   `collect` runs no minor collection while it is set.
+
+### 15.7 Device builds
+
+The option is not offered for devices (no Kconfig; `verified/CMakeLists.
+txt` defines it only when not embedded); every C++ change is under
+`TOIT_SANDBOX_RUST_GC_GEN`, the Rust C entry under the crate feature
+`minor`. The classic ESP32 firmware at the base (79ce09fb0) and at the
+head, without and with Kconfig TOIT_SANDBOX_RUST_GC (format 2 on the
+core, sandboxes on, the IRAM settings of gc-rust-floor's fw-all.sh):
+see 15.9.
+
+### 15.8 What remains
+
+- The owner's decision on T1 (with the E4 amendment of 15.3) and T2 (with
+  the fresh-page refinements of 15.1); then T2 as an `[[assumption]]` in
+  `verified/CONTRACTS.toml` and the derivation out of the "PROPOSED"
+  section.
+- Stage E (the C++ primitives' card clauses; verify mode found no missing
+  barrier in the suites, which is evidence, not proof).
+- The model-checked glue jobs of 15.6.
+- Policy (stage F): the longest pause is the full collection (1.1-3.7x the
+  C++ collector's); the "freed under 25 %" rule causes most of the 17-19
+  full collections while a live set is built; a 1 MB young space halves
+  the minor pauses for 6-15 % more GC time; aging (keep the last kept page
+  young) would cut premature promotion. A 32-bit host and a SPIRAM board
+  are unmeasured.
+- The prototypes (`TOIT_SANDBOX_GC_PROTOTYPES`, the tail nursery) were not
+  in the way and are untouched.
