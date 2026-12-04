@@ -2963,6 +2963,117 @@ put_float_*, string_write_to_byte_array, byte_zap, blit) are `verifast`
 like the others: they get a whole content chunk only for a destination
 outside the program heap.
 
+### The card clause (branch gc/generational-stage-e)
+
+For the generational collector (verified/gc/GENERATIONAL.md, stage E):
+**not yet relied on** (no theorem or trusted text consumes it; the
+proposed derivation clause E7 of a minor collection would). A minor
+collection is sound only under the remembered-set invariant: every old,
+writable object that holds a reference to a young object has the card of
+its header marked in the GC's remembered set (GcMetadata,
+src/third_party/dartino/gc_metadata.h: one byte per card of
+CARD_SIZE = 2^CARD_SIZE_LOG_2 bytes, 32 words; the byte of address a at
+`(a >> CARD_SIZE_LOG_2) + remembered_set_bias_`; marked =
+NEW_SPACE_POINTERS). The clause, per C++ primitive an untrusted program
+can reach: after the call, every object of the heap before it whose
+reference words it changed has its header's card marked, and no card
+byte was cleared (each stays as it was or becomes NEW_SPACE_POINTERS).
+New objects need no mark: the allocator returns young objects (the C++
+two-space heap marks an object it allocates in the old space at once,
+`record_direct_old_allocation`, heap/young_allocation.render).
+
+**The VeriFast statement** (model/objects.render):
+
+    fixpoint bool refs_kept(list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2) {
+      return H2 == H || forall(objs, (same_obj)(H, H2)) || words_kept(objs, H, H2);   // words_kept: every object of the list keeps its o_words (recursive)
+    }
+    fixpoint int header_card(void *o) { return ((uword)o - 1) / GcMetadata_CARD_SIZE; }
+    fixpoint bool card_marked(int k0, list<unsigned char> cs, void *o) {
+      return k0 <= header_card(o) && header_card(o) < k0 + length(cs) && nth(header_card(o) - k0, cs) == GcMetadata_NEW_SPACE_POINTERS;
+    }
+    fixpoint bool marks_kept(list<unsigned char> cs, list<unsigned char> cs2)   // pointwise: cs2[i] == cs[i] || cs2[i] == NEW_SPACE_POINTERS
+    fixpoint bool carded(list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2, int k0, list<unsigned char> cs) {
+      return H2 == H || forall(objs, (same_obj)(H, H2)) || forall(objs, (carded_obj)(H, H2, k0, cs));
+    }   // carded_obj: o_words(H2(o)) == o_words(H(o)) || card_marked(k0, cs, o)
+
+* "Writes no reference": `refs_kept(objs, H, H2) == true` right after
+  `ro_kept` in the ensures of every rendered primitive that held `ro_kept`
+  there (every object of the heap before the call keeps its words, the
+  only words of `oinfo` that hold references: an instance's fields, an
+  array's elements; a blob's length, external address and tag and a large
+  integer's number are not references); the others hand the heap back
+  unchanged or hold none. The proofs needed the parallel lemmas only where
+  `ro_kept` needed one: `refs_kept_write` at the stores into new objects
+  (time_info, get_real_time_clock, the decoder's system-message array; `mem
+  false`) and at the finalizer bit (`o_words` unchanged), `refs_kept_trans`
+  where `ro_kept_trans` composes.
+* "Marks what it writes": the copy-on-write writers (byte_array_replace,
+  put_uint_*, put_float_*, string_write_to_byte_array, byte_zap, blit, all
+  through Object::mutable_byte_content) require `card_table(?k0, ?cards)
+  &*& covered(process, objs, H, k0, length(cards)) == true` and ensure
+  `card_table(k0, ?cards2) &*& marks_kept(cards, cards2) == true &*&
+  carded(objs, H, H2, k0, cards2) == true`. `card_table` (model/card_table.h,
+  shared with the collector's renderings: GcMetadata's fields, `card`,
+  `table_address`, `published_card` moved there) owns the byte of every
+  card of the published heap at its biased address, with the facts of the
+  metadata setup check; `card_table_slot` with the existing
+  `published_card_address` (remembered_card.render) shows that card k0 + i's
+  byte is the published table's byte i (GcMetadata::remembered_set_for).
+  `covered` is the clause's hypothesis about the caller: every instance
+  outside the program heap (what the barrier can be called on) has its
+  header's card among the bytes; the C++ establishes it by the metadata
+  reservation covering every page of the heap. blob/mutable_byte_content.render
+  verifies Instance::at_put again (renamed, like ffi's) with the real body
+  of the barrier `insert_into_remembered_set<Instance*>` and the
+  byte-level contract heap/remembered_card.render proves for the uword
+  instance; the shared model's contract-only barrier (`ensures
+  remembered_instance(address)`) is unchanged and still serves the fills of
+  new objects, which need no mark. `barrier_card` proves that the card of
+  the tagged address is the header's.
+
+**The model-checker statement**: `CXXV_CARD(condition, what)`
+(cxx/harness/card_clause.h, property group `card: `) with `cxxv::Cards<N>`:
+N consecutive card bytes from an object's card on, each arbitrary at
+entry, the bias set so that they are the table; `marked(o)` (the header
+card's byte is NEW_SPACE_POINTERS), `none_cleared()`. task_transfer's job
+(the one model-checker-only primitive that writes references into existing
+objects: the stacks) states: no card byte is cleared; a stack whose words
+changed is carded (snapshots of both stacks); the saved stack and a
+started stack are carded; a task's stack field changes only to a smi. Its
+main property ("dirty the saved stack and any newly started stack") now
+holds for every initial card byte (it assumed zero bytes before: a wider
+input, not a narrower one).
+
+**Inventory** (the untrusted set, 150 primitives; tally:
+`contract_check.toit`, CONTRACTS.toml `[prim_cards]`):
+
+| Primitives | Reference store into an existing object | Barrier | Tool | Clause | Mutants |
+|---|---|---|---|---|---|
+| byte_array_replace, put_uint_big/little_endian, put_float_32/64_little_endian, string_write_to_byte_array, bitmap.byte_zap, bitmap.blit (8) | the copy-on-write instance's backing and is-mutable fields (Object::mutable_byte_content, src/objects_runtime.cc, `instance->at_put(0, new_backing)`, `at_put(1, true)`) | Instance::at_put marks `this` before the store (src/objects_inline.h) | VeriFast | carded + marks_kept | card-at-put-no-barrier, card-at-put-wrong-card, card-barrier-granularity |
+| task_transfer | the target's stack (v2_start_task's frames); the saved stack (the core's writes) | marked after the frames (interpreter_v2.cc), at the switch | ESBMC, task-transfer (LP64, ILP32, ILP32-abi) | `card:` group | card-task-transfer-no-start-barrier (3 configurations) |
+| the other 89 VeriFast-rendered bodies (arithmetic, floats, strings and byte arrays, arrays, time and platform, finalizers, receive) | none (array_new, array_expand, time_info, get_real_time_clock and the decoder store references into objects they allocate; add_finalizer/remove_finalizer change a header bit; byte_array_at_put, the writers above write bytes) | (barriered or none: not needed) | VeriFast | refs_kept | one per family: refs-kept-integers, -floats, -blobs, -arrays, -system, -finalizers; receive: none can be written (no argument, the roots are program-heap objects: ro_kept fails first) |
+| process_send, task_new, encode_error, timer.init/create/arm/delete, events.read_state/register/unregister (10) | none (read: neutered byte arrays' length and address words, new task and stack, proxies are byte arrays) | — | ESBMC | **open**: the jobs have no `card:` group yet | — |
+| the 42 C++ bodies behind Rust ports that never fall back (array_at_put, array_replace, list_add, rebuild_hash_index among them) | the Rust ports' stores are the verified core's (stage D, not here) | — | Verus (prims::never_falls_back) | unreachable | — |
+
+**Cost** (2026-12-04, RUN_JOBS=6, RUN_MC_JOBS=1, the machine shared with
+a gate run). Fast tier: 9 VeriFast mutants (both widths; card-* on
+mutable_byte_content, about 10 to 16 s of proof per width plus its
+rendering; refs-kept-* on small primitives, about 1 to 20 s per width),
+2 model-checker mutants (card-task-transfer-no-start-barrier at ILP32,
+84 s of CPU, and ILP32-abi, 57 s; at LP64, 328 s, it is in the slow tier), and the proofs: time_info, the slowest of the
+refs_kept renderings (nine stores into the new array, `same_obj_write` at
+each): 64/271 s in this branch's fast tier (31/73 s in an earlier gate on
+a quieter machine; at one load, LP64 30.5 s against 28.3 s for the
+rendering before the branch, so most of the difference is load); the others within their noise (decoder 23/24 s unloaded,
+mutable_byte_content 10/9 s, put_bytes 29/23 s, blit 45/60 s). Slow tier:
+card-task-transfer-no-start-barrier/LP64 (328 s of CPU, killed); task-transfer's jobs (already slow) with the card group:
+LP64 466 s, ILP32 137 s, ILP32-abi 85 s (449 properties each).
+
+No defect: every reference store into a possibly-old object that an
+untrusted program can reach through C++ has its barrier (the full-gc
+study's survey (e) read the same; this branch proves it for 140 of the 150
+and lists 10 as open).
+
 ### The message format (branch ipc/prove-assumptions)
 
 Until this branch the message proofs rested on seven named assumptions:

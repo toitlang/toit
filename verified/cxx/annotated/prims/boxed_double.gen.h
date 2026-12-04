@@ -11,7 +11,7 @@
 Object *Primitive_allocate_double(double value, Process *process);
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H);
 /*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*&
-            ro_kept(process, objs, H, H2) == true &*&
+            ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*&
             ((uword)result % 4 == 3 ? objs2 == objs && H2 == H && (uword)result == ((uword)root_allocation_failed(prog) | 3) :
              !mem(result, objs) && objs2 == cons(result, objs) && good(objs2, result) && has_tag(H2, result, DOUBLE_TAG)); @*/
 

@@ -296,6 +296,7 @@ Object *primitive_remove_finalizer(Process *process, Object **__args);
             heap(objs, removes(process, H, key) ? change_flag(H, key, -32) : H) &*&
             not_oom_in(objs, result) == true &*&
             ro_kept(process, objs, H, removes(process, H, key) ? change_flag(H, key, -32) : H) == true &*&
+            refs_kept(objs, H, removes(process, H, key) ? change_flag(H, key, -32) : H) == true &*&
             registered_callbacks(process_heap_address(process), removes(process, H, key) ? without_key(entries, key) : entries) &*&
             (is_heap_w((uword)key) ? result == process_boolean(process, removes(process, H, key)) :
               (uword)result == 4 * Program_WRONG_OBJECT_TYPE_INDEX + 3); @*/
@@ -306,7 +307,7 @@ Object *primitive_add_finalizer(Process *process, Object **__args);
              pointer(__args - 1, ?callback) &*& good(objs, key) == true &*& good(objs, callback) == true &*&
              registered_callbacks(process_heap_address(process), ?entries); @*/
 /*@ ensures [f]process(process, prog, ids) &*& pointer(__args, key) &*& pointer(__args - 1, callback) &*&
-            heap(objs, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs, H2, result) == true &*&
+            heap(objs, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs, H2, result) == true &*&
             registered_callbacks(process_heap_address(process), ?after) &*&
             addition_out(process, H, ids, key, callback, entries, H2, after, result) == true; @*/
 
@@ -496,6 +497,7 @@ Object *primitive_remove_finalizer(Process *process, Object **__args)
             heap(objs, removes(process, H, key) ? change_flag(H, key, -32) : H) &*&
             not_oom_in(objs, result) == true &*&
             ro_kept(process, objs, H, removes(process, H, key) ? change_flag(H, key, -32) : H) == true &*&
+            refs_kept(objs, H, removes(process, H, key) ? change_flag(H, key, -32) : H) == true &*&
             registered_callbacks(process_heap_address(process), removes(process, H, key) ? without_key(entries, key) : entries) &*&
             (is_heap_w((uword)key) ? result == process_boolean(process, removes(process, H, key)) :
               (uword)result == 4 * Program_WRONG_OBJECT_TYPE_INDEX + 3); @*/
@@ -523,6 +525,7 @@ Object *primitive_remove_finalizer(Process *process, Object **__args)
     ObjectHeap_remove_callable_finalizer(Process_object_heap(process), Instance_cast(object));
   }
   //@ if (removes(process, H, key)) ro_kept_write(process, objs, H, H, change_flag(H, key, -32), key);
+  //@ if (removes(process, H, key)) refs_kept_write(objs, H, H, change_flag(H, key, -32), key);
   return ((result) ? Process_true_object(process) : Process_false_object(process));
 }
 
@@ -532,7 +535,7 @@ Object *primitive_add_finalizer(Process *process, Object **__args)
              pointer(__args - 1, ?callback) &*& good(objs, key) == true &*& good(objs, callback) == true &*&
              registered_callbacks(process_heap_address(process), ?entries); @*/
 /*@ ensures [f]process(process, prog, ids) &*& pointer(__args, key) &*& pointer(__args - 1, callback) &*&
-            heap(objs, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs, H2, result) == true &*&
+            heap(objs, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs, H2, result) == true &*&
             registered_callbacks(process_heap_address(process), ?after) &*&
             addition_out(process, H, ids, key, callback, entries, H2, after, result) == true; @*/
 {
@@ -570,6 +573,7 @@ Object *primitive_add_finalizer(Process *process, Object **__args)
     }
   }
   //@ if (!in_program_heap(process, key)) ro_kept_write(process, objs, H, H, change_flag(H, key, 32), key);
+  //@ if (!in_program_heap(process, key)) refs_kept_write(objs, H, H, change_flag(H, key, 32), key);
   return Process_null_object(process);
 }
 

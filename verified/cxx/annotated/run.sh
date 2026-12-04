@@ -4397,6 +4397,59 @@ mutant ro-kept-byte-zap prims/byte_zap.render src/primitive_bitmap.cc "ro_kept" 
   "SIDECAR::PRIMITIVE(byte_zap)\n@@  return Smi::from(bytes.length());" \
   "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return Smi::from(bytes.length());"
 
+# The card clause (model/objects.render `refs_kept`, `carded`, `marks_kept`;
+# model/card_table.h; CONTRACTS.toml [prim_cards], whose checker requires a
+# mutant per family; README "The card clause"). The writers' family: the
+# copy-on-write instance's barrier taken out of Instance::at_put, the card
+# of the next card marked instead, the barrier's card granularity halved.
+mutant card-at-put-no-barrier blob/mutable_byte_content.render src/objects_inline.h "Cannot prove value[0-9]* == 1" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::inline void Instance::at_put(word index, Object* value) {@@  GcMetadata::insert_into_remembered_set(this);" \
+  "  if (index < 0) GcMetadata::insert_into_remembered_set(this);" \
+  "SIDECAR::inline void Instance::at_put(word index, Object* value)@@  GcMetadata::insert_into_remembered_set(this);" \
+  "  if (index < 0) GcMetadata::insert_into_remembered_set(this);"
+mutant card-at-put-wrong-card blob/mutable_byte_content.render src/objects_inline.h "No matching heap chunks: uchar_\(\(table_address \(card" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::inline void Instance::at_put(word index, Object* value) {@@  GcMetadata::insert_into_remembered_set(this);" \
+  "  GcMetadata::insert_into_remembered_set(reinterpret_cast<Instance*>(reinterpret_cast<uword>(this) + GcMetadata::CARD_SIZE));" \
+  "SIDECAR::inline void Instance::at_put(word index, Object* value)@@  GcMetadata::insert_into_remembered_set(this);" \
+  "  GcMetadata::insert_into_remembered_set(reinterpret_cast<Instance*>(reinterpret_cast<uword>(this) + GcMetadata::CARD_SIZE));"
+mutant card-barrier-granularity blob/mutable_byte_content.render src/third_party/dartino/gc_metadata.h "No matching heap chunks: uchar_\(\(pointer_ctor null_pointer_provenance \(truncate_unsigned" "-allow_dead_code -prover z3v4.5" \
+  "    uword mark_byte = reinterpret_cast<uword>(address) >> CARD_SIZE_LOG_2;" \
+  "    uword mark_byte = reinterpret_cast<uword>(address) >> (CARD_SIZE_LOG_2 - 1);"
+# The families that write no reference: a reference stored into an existing
+# array outside the program heap (the first argument, before its type
+# check; the read-only clause still holds, its lemma given), which only
+# refs_kept rejects.
+mutant refs-kept-integers prims/int_ops.render src/primitive_core.cc "refs_kept" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(large_integer_not) {@@  ARGS(LargeInteger, receiver);" \
+  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(LargeInteger, receiver);" \
+  "SIDECAR::PRIMITIVE(large_integer_not)\n@@  ARGS(LargeInteger, receiver);" \
+  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(LargeInteger, receiver);"
+mutant refs-kept-floats prims/float_ops.render src/primitive_core.cc "refs_kept" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(float_unary_minus) {@@  ARGS(double, receiver);" \
+  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(double, receiver);" \
+  "SIDECAR::PRIMITIVE(float_unary_minus)\n@@  ARGS(double, receiver);" \
+  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(double, receiver);"
+mutant refs-kept-blobs prims/strings.render src/primitive_core.cc "refs_kept" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(string_slice) {@@  ARGS(String, receiver, word, from, word, to);" \
+  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(String, receiver, word, from, word, to);" \
+  "SIDECAR::PRIMITIVE(string_slice)\n@@  ARGS(String, receiver, word, from, word, to);" \
+  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(String, receiver, word, from, word, to);"
+mutant refs-kept-arrays prims/array_new.render src/primitive_core.cc "refs_kept" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(array_new) {@@  ARGS(int, length, Object, filler);" \
+  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(int, length, Object, filler);" \
+  "SIDECAR::PRIMITIVE(array_new)\n@@  ARGS(int, length, Object, filler);" \
+  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(int, length, Object, filler);"
+mutant refs-kept-system prims/local_epoch.render src/primitive_core.cc "refs_kept" "-prover z3v4.5" \
+  "SOURCE::PRIMITIVE(seconds_since_epoch_local) {@@  ARGS(int32, year," \
+  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(int32, year," \
+  "SIDECAR::PRIMITIVE(seconds_since_epoch_local)\n@@  ARGS(int32, year," \
+  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(int32, year,"
+mutant refs-kept-finalizers prims/finalizers.render src/primitive_core.cc "refs_kept" "-prover z3v4.5" \
+  "SOURCE::PRIMITIVE(add_finalizer) {@@      FAIL(WRONG_OBJECT_TYPE);" \
+  "      if (is_array(object) && !object->on_program_heap(process) && Array::cast(object)->length() > 0) { Array::cast(object)->at_put(0, object);\n      //@ ro_kept_write(process, objs, H, H, put_field(H, object, 0, object), object);\n      }\n      FAIL(WRONG_OBJECT_TYPE);" \
+  "SIDECAR::PRIMITIVE(add_finalizer)\n@@      FAIL(WRONG_OBJECT_TYPE);" \
+  "      if (is_array(object) && !object->on_program_heap(process) && Array::cast(object)->length() > 0) { Array::cast(object)->at_put(0, object);\n      //@ ro_kept_write(process, objs, H, H, put_field(H, object, 0, object), object);\n      }\n      FAIL(WRONG_OBJECT_TYPE);"
+
 # The bytes of the read-only clause (model/objects.render `body_share`: the
 # heap holds the body of a program-heap string or byte array at half;
 # CONTRACTS.toml [prim_readonly], whose checker requires the model to say

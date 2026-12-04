@@ -36,14 +36,14 @@ fixpoint bool rune_result(Program *prog, list<void *> objs, fixpoint(void *, oin
 // C++: src/primitive_core.cc toit::primitive_string_from_rune
 Object *primitive_string_from_rune(Process *process, Object **__args);
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*&
             rune_result(prog, objs, H, objs2, H2, result) == true; @*/
 
 // C++: src/primitive_core.cc toit::primitive_string_from_rune
 Object *primitive_string_from_rune(Process *process, Object **__args)
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, x0) &*&
             rune_result(prog, objs, H, objs2, H2, result) == true; @*/
 {

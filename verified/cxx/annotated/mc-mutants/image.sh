@@ -398,6 +398,12 @@ for abi in LP64 ILP32 ILP32-abi; do
     $'PRIMITIVE(task_transfer) {\n' \
     $'PRIMITIVE(task_transfer) {\n  if (is_heap_object(__args[0])) HeapObject::cast(__args[0])->set_has_active_finalizer();\n' \
     -DRAW "${IMAGE_FLAGS[@]}"
+  # The card clause (CONTRACTS.toml [prim_cards]): the started stack's
+  # barrier taken out (its frames are written, its card stays as it was).
+  spawn cpp_violation card-task-transfer-no-start-barrier "$abi" "$bits" task_transfer interpreter_v2.cc \
+    "card: a stack whose words changed is carded" \
+    $'  GcMetadata::insert_into_remembered_set(to_stack);\n  return true;' $'  return true;' \
+    -DRAW "${IMAGE_FLAGS[@]}"
   # run.sh's not-oom-task-transfer (ILP32 there) at LP64 and ILP32-abi.
   [ "$abi" = ILP32 ] && continue
   spawn cpp_violation not-oom-task-transfer "$abi" "$bits" task_transfer primitive_core.cc \

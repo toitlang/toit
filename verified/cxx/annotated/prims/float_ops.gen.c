@@ -51,7 +51,7 @@ fixpoint bool boxed_result(list<void *> objs, fixpoint(void *, oinfo) H, list<vo
 // C++: src/primitive_core.cc toit::primitive_float_unary_minus
 Object *primitive_float_unary_minus(Process *process, Object **__args);
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& boxed_result(objs, H, objs2, H2, result) == true; @*/
 
@@ -59,7 +59,7 @@ Object *primitive_float_unary_minus(Process *process, Object **__args);
 Object *primitive_float_add(Process *process, Object **__args);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             boxed_result(objs, H, objs2, H2, result) == true; @*/
@@ -68,7 +68,7 @@ Object *primitive_float_add(Process *process, Object **__args);
 Object *primitive_float_subtract(Process *process, Object **__args);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             boxed_result(objs, H, objs2, H2, result) == true; @*/
@@ -77,7 +77,7 @@ Object *primitive_float_subtract(Process *process, Object **__args);
 Object *primitive_float_multiply(Process *process, Object **__args);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             boxed_result(objs, H, objs2, H2, result) == true; @*/
@@ -86,7 +86,7 @@ Object *primitive_float_multiply(Process *process, Object **__args);
 Object *primitive_float_divide(Process *process, Object **__args);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             boxed_result(objs, H, objs2, H2, result) == true; @*/
@@ -95,7 +95,7 @@ Object *primitive_float_divide(Process *process, Object **__args);
 Object *primitive_float_mod(Process *process, Object **__args);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             boxed_result(objs, H, objs2, H2, result) == true; @*/
@@ -103,42 +103,42 @@ Object *primitive_float_mod(Process *process, Object **__args);
 // C++: src/primitive_core.cc toit::primitive_float_sqrt
 Object *primitive_float_sqrt(Process *process, Object **__args);
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& boxed_result(objs, H, objs2, H2, result) == true; @*/
 
 // C++: src/primitive_core.cc toit::primitive_float_ceil
 Object *primitive_float_ceil(Process *process, Object **__args);
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& boxed_result(objs, H, objs2, H2, result) == true; @*/
 
 // C++: src/primitive_core.cc toit::primitive_float_floor
 Object *primitive_float_floor(Process *process, Object **__args);
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& boxed_result(objs, H, objs2, H2, result) == true; @*/
 
 // C++: src/primitive_core.cc toit::primitive_float_trunc
 Object *primitive_float_trunc(Process *process, Object **__args);
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& boxed_result(objs, H, objs2, H2, result) == true; @*/
 
 // C++: src/primitive_core.cc toit::primitive_number_to_float
 Object *primitive_number_to_float(Process *process, Object **__args);
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& boxed_result(objs, H, objs2, H2, result) == true; @*/
 
 // C++: src/primitive_core.cc toit::primitive_float_unary_minus
 Object *primitive_float_unary_minus(Process *process, Object **__args)
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& boxed_result(objs, H, objs2, H2, result) == true; @*/
 {
@@ -156,7 +156,7 @@ Object *primitive_float_unary_minus(Process *process, Object **__args)
 Object *primitive_float_add(Process *process, Object **__args)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             boxed_result(objs, H, objs2, H2, result) == true; @*/
@@ -180,7 +180,7 @@ Object *primitive_float_add(Process *process, Object **__args)
 Object *primitive_float_subtract(Process *process, Object **__args)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             boxed_result(objs, H, objs2, H2, result) == true; @*/
@@ -204,7 +204,7 @@ Object *primitive_float_subtract(Process *process, Object **__args)
 Object *primitive_float_multiply(Process *process, Object **__args)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             boxed_result(objs, H, objs2, H2, result) == true; @*/
@@ -228,7 +228,7 @@ Object *primitive_float_multiply(Process *process, Object **__args)
 Object *primitive_float_divide(Process *process, Object **__args)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             boxed_result(objs, H, objs2, H2, result) == true; @*/
@@ -252,7 +252,7 @@ Object *primitive_float_divide(Process *process, Object **__args)
 Object *primitive_float_mod(Process *process, Object **__args)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
             boxed_result(objs, H, objs2, H2, result) == true; @*/
@@ -275,7 +275,7 @@ Object *primitive_float_mod(Process *process, Object **__args)
 // C++: src/primitive_core.cc toit::primitive_float_sqrt
 Object *primitive_float_sqrt(Process *process, Object **__args)
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& boxed_result(objs, H, objs2, H2, result) == true; @*/
 {
@@ -292,7 +292,7 @@ Object *primitive_float_sqrt(Process *process, Object **__args)
 // C++: src/primitive_core.cc toit::primitive_float_ceil
 Object *primitive_float_ceil(Process *process, Object **__args)
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& boxed_result(objs, H, objs2, H2, result) == true; @*/
 {
@@ -309,7 +309,7 @@ Object *primitive_float_ceil(Process *process, Object **__args)
 // C++: src/primitive_core.cc toit::primitive_float_floor
 Object *primitive_float_floor(Process *process, Object **__args)
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& boxed_result(objs, H, objs2, H2, result) == true; @*/
 {
@@ -326,7 +326,7 @@ Object *primitive_float_floor(Process *process, Object **__args)
 // C++: src/primitive_core.cc toit::primitive_float_trunc
 Object *primitive_float_trunc(Process *process, Object **__args)
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& boxed_result(objs, H, objs2, H2, result) == true; @*/
 {
@@ -343,7 +343,7 @@ Object *primitive_float_trunc(Process *process, Object **__args)
 // C++: src/primitive_core.cc toit::primitive_number_to_float
 Object *primitive_number_to_float(Process *process, Object **__args)
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             grows(objs, H, objs2, H2) == true &*&
             pointer(__args, x0) &*& boxed_result(objs, H, objs2, H2, result) == true; @*/
 {

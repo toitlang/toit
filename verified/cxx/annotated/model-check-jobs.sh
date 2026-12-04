@@ -308,6 +308,10 @@ slow task-all-fields/LP64                        3  1800
 slow task-retry-fields/ILP32                     3  1800
 slow task-retry-fields/LP64                      4  2820
 slow task-transfer/LP64                          3  1980
+# 2026-12-04 (branch gc/generational-stage-e): the card clause's mutant of
+# task_transfer: 328 s CPU at LP64 (killed), beyond the fast tier (ILP32:
+# 84 s, ILP32-abi: 57 s, fast).
+slow card-task-transfer-no-start-barrier/LP64     3  1980
 # 2026-11-30: timer-arm with the deadline's words compared (the read-only
 # clause): 183 s CPU at LP64, beyond the fast tier (ILP32: 79 s, fast).
 slow timer-arm-deadline/LP64                     6  1800
