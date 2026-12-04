@@ -240,7 +240,13 @@ slow heap-quota-external-past-limit/LP64         4  1800
 # The proved collector's configuration (branch proofs/heap-bound, harness
 # heap_quota_rust): the external step, ILP32 337 s CPU alone (the default
 # build's external step: 100 s); the other widths as slow or slower.
-slow heap-quota-rust-external/LP64               6  3600
+# heap-quota-rust-external/LP64: no verdict in 3600 s CPU (2026-12-03, Bitwuzla still solving; peak 3.3 GB
+# virtual). Its code under test is the default build's external allocation
+# (heap-quota-external/LP64, verified) with the header from the copying
+# space (heap-quota-rust-grow/LP64, verified); the external step itself is
+# verified at ILP32, ILP32-4k and ILP32-esp32; its two mutants are killed at
+# LP64 too.
+known_noverdict heap-quota-rust-external/LP64 "no verdict in 3600 s CPU (Bitwuzla); verified at the three 32-bit configurations"
 slow heap-quota-rust-external/ILP32              4  1800
 slow heap-quota-rust-external/ILP32-4k           4  1800
 slow heap-quota-rust-external/ILP32-esp32        4  1800

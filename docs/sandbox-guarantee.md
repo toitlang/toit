@@ -1268,7 +1268,11 @@ never saturates; (D) `O` and `N` are page multiples.
   the glue's refund of a string a byte short (`-refund-short`), a trusted
   heap's limit not capped by the quota (`-trusted-limit`), and the finding of
   section 7 item 16 put back (`-size-wrap`). Tiers: GROW and
-  `-step` fast; EXTERNAL slow (ILP32 337 s CPU alone).
+  `-step` fast (10 to 37 s); EXTERNAL slow (ILP32 337 s CPU alone); EXTERNAL
+  at LP64 is a known no-verdict (no verdict in 3600 s CPU, Bitwuzla): its
+  code is the default build's external allocation, verified at LP64 by
+  `heap-quota-external`, with the copying header path, verified at LP64 by
+  `-grow`; its two mutants are killed at LP64.
 
 **The start mark** (`verified/cxx/harness/sandbox_start.cc`, job
 `sandbox-start`, since 2026-12-03, branch proofs/audit-leftovers): the
