@@ -3059,13 +3059,14 @@ input, not a narrower one).
 a gate run). Fast tier: 9 VeriFast mutants (both widths; card-* on
 mutable_byte_content, about 10 to 16 s of proof per width plus its
 rendering; refs-kept-* on small primitives, about 1 to 20 s per width),
-3 model-checker mutants (card-task-transfer-no-start-barrier at LP64,
-ILP32, ILP32-abi), and the proofs: time_info, the slowest of the
-refs_kept renderings (nine stores into the new array, `fresh_write` at
-each), from 31/73 s (LP64/ILP32, an earlier gate) to 58/267 s under that
-load; the others within their noise (decoder 23/24 s unloaded,
+2 model-checker mutants (card-task-transfer-no-start-barrier at ILP32,
+84 s of CPU, and ILP32-abi, 57 s; at LP64, 328 s, it is in the slow tier), and the proofs: time_info, the slowest of the
+refs_kept renderings (nine stores into the new array, `same_obj_write` at
+each): 64/271 s in this branch's fast tier (31/73 s in an earlier gate on
+a quieter machine; at one load, LP64 30.5 s against 28.3 s for the
+rendering before the branch, so most of the difference is load); the others within their noise (decoder 23/24 s unloaded,
 mutable_byte_content 10/9 s, put_bytes 29/23 s, blit 45/60 s). Slow tier:
-nothing new; task-transfer's jobs (already slow) with the card group:
+card-task-transfer-no-start-barrier/LP64 (328 s of CPU, killed); task-transfer's jobs (already slow) with the card group:
 LP64 466 s, ILP32 137 s, ILP32-abi 85 s (449 properties each).
 
 No defect: every reference store into a possibly-old object that an
