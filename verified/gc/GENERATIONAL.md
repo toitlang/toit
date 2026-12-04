@@ -959,4 +959,5 @@ unchanged). `THEOREMS.txt` gains `view::lemma_set_word_rs`,
 `Heap::lemma_card_byte`, `grun::lemma_rs_running` (theorems) and
 `Heap::rs_inv_holds`, `grun::mark_running` (exec entry points). New
 verification epoch `3feeebc5` (view.rs is an input). `verified/check.sh
---tests --only sandbox-ctests,sandbox-off`: section 11.1.
+--tests --only sandbox-ctests,sandbox-off` passes (186 sandbox ctests;
+the VM without sandboxes).
