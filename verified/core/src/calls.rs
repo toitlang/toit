@@ -246,6 +246,7 @@ impl Machine {
     pub fn push_call(&mut self, env: &Env, target: usize, ret: usize, handler: usize,
         Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
         requires
+            !old(log).cleared(),
             old(self).refines(&env.p),
             !(sp::call(env.p.ap@, old(self).g@, target as int, ret as int) is Stuck),
             old(self).top - old(self).ftop >= FRAME_WORDS,
@@ -257,10 +258,11 @@ impl Machine {
              else { sp::try_call(env.p.ap@, old(self).g@, target as int, ret as int) }) == Outcome2::Next(final(self).g@),
             final(self).len == old(self).len,
             read_once(old(log).reads(), final(log).reads(), r),
+            crate::step::clear_post(*old(log), *final(log), r),
     {
         self.push_frame(&env.p, target, ret, handler);
         if env.pre.requested(Tracked(&mut *log)) {
-            env.pre.clear();
+            env.pre.clear(Tracked(&mut *log));
             return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
         }
         Ctl::Next
@@ -539,6 +541,7 @@ pub open spec fn handler_pre(p: &Program, m: Machine, bci: usize, opcode: u8) ->
 #[inline(always)]
 pub fn do_invoke_virtual(m: &mut Machine, env: &Env, bci: usize, opcode: u8, sel: i64, n: usize, len: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires
+        !old(log).cleared(),
         handler_pre(&env.p, *old(m), bci, opcode),
         toit_spec::v2::prim::grows_stack(opcode),
         opcode != 97,
@@ -547,6 +550,7 @@ pub fn do_invoke_virtual(m: &mut Machine, env: &Env, bci: usize, opcode: u8, sel
         bci + len < 0x1000_0000,
     ensures step_post(&env.p, *old(m), *final(m), r),
         read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
+        crate::step::clear_post(*old(log), *final(log), r),
 {
     if let Some(c) = ensure_room(m, env) {
         proof { if c == Ctl::Next { lemma_calm_grew_or_popped(&env.p, *old(m), *m, c); } }
@@ -584,6 +588,7 @@ pub fn do_invoke_virtual(m: &mut Machine, env: &Env, bci: usize, opcode: u8, sel
 #[inline(always)]
 pub fn fallback_src(m: &mut Machine, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires
+        !old(log).cleared(),
         handler_pre(&env.p, *old(m), bci, opcode),
         toit_spec::v2::prim::grows_stack(opcode),
         opcode != 97,
@@ -592,6 +597,7 @@ pub fn fallback_src(m: &mut Machine, env: &Env, bci: usize, opcode: u8, Tracked(
         bci + 1 < 0x1000_0000,
     ensures step_post(&env.p, *old(m), *final(m), r),
         read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
+        crate::step::clear_post(*old(log), *final(log), r),
 {
     proof { assert(env.p.ap@.invoke_offsets.len() == 19); }
     let sel = env.p.invoke_offsets.at((opcode - 62) as usize) as i64;

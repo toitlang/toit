@@ -911,6 +911,38 @@ PRIMITIVE(ap_info) {
 
   return ap_array;
 }
+
+#if defined(CONFIG_TOIT_WIFI_INIT_AT_BOOT_ALWAYS) || defined(CONFIG_TOIT_WIFI_INIT_AT_BOOT_CONFIGURED)
+// Kconfig TOIT_WIFI_INIT_AT_BOOT (src/wifi_boot_esp32.h): the WiFi driver
+// is initialized at boot, before the first container starts, so that its
+// resident memory (the static RX buffers and the rest of esp_wifi_init's
+// allocations, held until the next restart once initialized) lies with the
+// boot allocations at the bottom of the heap instead of wherever the first
+// connect finds room between the Toit heap pages. The init primitive then
+// finds the driver initialized (esp_wifi_init returns at once). A failure
+// here is not fatal: the primitive tries again.
+void wifi_init_at_boot() {
+#ifdef CONFIG_TOIT_WIFI_INIT_AT_BOOT_CONFIGURED
+  if (!wifi_configured_in_firmware()) return;
+#endif
+  HeapTagScope scope(ITERATE_CUSTOM_TAGS + WIFI_MALLOC_TAG);
+  if (nvs_flash_init() != ESP_OK) return;
+  wifi_init_config_t init_config = WIFI_INIT_CONFIG_DEFAULT();
+  init_config.nvs_enable = 0;
+  if (!OS::use_spiram_for_heap()) {
+    init_config.cache_tx_buf_num = 0;
+    init_config.feature_caps &= ~CONFIG_FEATURE_CACHE_TX_BUF_BIT;
+  }
+  if (!wifi_driver_init_memory_available()) return;
+  if (esp_wifi_init(&init_config) != ESP_OK) return;
+  wifi_driver_initialized = true;
+  TOIT_IDF_DETAIL_TAG_TASKS();
+  if (esp_wifi_set_storage(WIFI_STORAGE_RAM) != ESP_OK) {
+    wifi_driver_initialized = false;
+    FATAL_IF_NOT_ESP_OK(esp_wifi_deinit());
+  }
+}
+#endif
 #endif // CONFIG_TOIT_ENABLE_WIFI && !CONFIG_IDF_TARGET_ESP32P4
 } // namespace toit
 

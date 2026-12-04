@@ -70,7 +70,7 @@ set(TOIT_VERIFICATION_EPOCH_MANUAL 1)
 
 # The digest of the inputs at the last review (MODE=update writes it); its
 # first 8 digits are the epoch.
-set(TOIT_VERIFICATION_EPOCH_RECORDED "c5ae707e172364ab19fab2c6ecad76d0fdd01e64e326be0122d8f7bf04d3e70b")
+set(TOIT_VERIFICATION_EPOCH_RECORDED "9b27a14151e92206d38562b17324f8a2edba99730631815eef83e1734ac12038")
 
 # Paths relative to the repository root; a pattern with a '*' is a recursive
 # glob and must match a file, any other path must exist.
@@ -158,6 +158,13 @@ set(TOIT_VERIFICATION_EPOCH_REVIEWED
   # The diagnostic breakdown of non-VM memory the heap report prints when
   # TOIT_HEAP_REPORT_IDF_DETAIL is set (default off): declarations only.
   src/idf_detail_esp32.h
+  # The page map diagnostic (TOIT_HEAP_PAGE_MAP, default off): declarations
+  # and a macro only.
+  src/page_map_esp32.h
+  # The WiFi driver's start at boot (TOIT_WIFI_INIT_AT_BOOT, default never):
+  # where its memory is placed in the system heap, which no verdict depends
+  # on. Declarations and a macro only.
+  src/wifi_boot_esp32.h
   src/heap_roots.h
   src/resource.h
   src/vm.h

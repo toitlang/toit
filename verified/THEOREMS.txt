@@ -10,7 +10,7 @@
 # numbers are omitted so that the diff of this file shows only claim changes.
 
 ==============================================================================
-Top-level theorems: crate core (25)
+Top-level theorems: crate core (28)
 ==============================================================================
 
 --- theorem_cpu_step  (core/src/cpu.rs)
@@ -142,6 +142,44 @@ pub proof fn theorem_run_preempted_tasks(p: &Program, log: Seq<bool>, lf: int, t
         instr_steps(p.ap@, tr, tr.len() - 1) <= crate::cpu_tasks::gpsi(p.ap@, tm.g@),
         tr.len() - 1 <= 2 * crate::cpu_tasks::gpsi(p.ap@, tm.g@) + 1 + nd,
         crate::cpu_tasks::gpsi(p.ap@, tm.g@) <= crate::cpu_tasks::tasks_bound(p.ap@, tm.g@),
+
+--- theorem_checked_ops  (core/src/cpu_run.rs)
+pub proof fn theorem_checked_ops(p: Program2, c: Cert, trusted: bool, s: State2, o: Outcome2, s2: State2)
+    requires
+        accepts(p, c, trusted),
+        wf(p, c, s),
+        outcome(p, s, o),
+        continues(o, s2),
+        checked_point(p, s, s2),
+        !transfer(p, s),
+    ensures checked_op(cur_op(p, s)),
+
+--- theorem_run_checked_reads  (core/src/cpu_run.rs)
+pub proof fn theorem_run_checked_reads(p: &Program, log: Seq<bool>, hm: Seq<Machine>, hn: Seq<int>, m: Machine)
+    requires run_reads(p, log, hm, hn, m),
+    ensures
+        hm.len() >= 1,
+        hn.len() == hm.len(),
+        hn[0] == 0,
+        hm.last() == m,
+        hn.last() == log.len(),
+        forall|i: int| 0 <= i < hm.len() - 1 ==> hn[i] <= #[trigger] hn[i + 1],
+        forall|i: int| 0 <= i < hm.len() - 1 ==> #[trigger] advances(p.ap@, hm[i].g@, hm[i + 1].g@),
+        forall|i: int, ga: State2, gb: State2|
+            0 <= i < hm.len() - 1
+            && #[trigger] checked_around(p.ap@, hm[i].g@, ga, gb, hm[i + 1].g@)
+            && !grew(p, hm[i], hm[i + 1])
+            && !dretry(p, hm[i], hm[i + 1])
+            ==> exists|k: int| hn[i] <= k < hn[i + 1] && !#[trigger] log[k],
+
+--- theorem_clear_discipline  (core/src/cpu_run.rs)
+pub proof fn theorem_clear_discipline(l0: crate::view::ReadLog, l1: crate::view::ReadLog, c: Ctl)
+    requires !l0.cleared(), clear_post(l0, l1, c),
+    ensures
+        (c is Next || c is Slow) ==> !l1.cleared(),
+        l1.cleared() ==> c == Ctl::Exit(crate::layout::RESULT_PREEMPTED as u32, 0)
+            && l1.reads().len() > l0.reads().len() && l1.reads().last(),
+        l1.cleared() ==> exit_clear(l1, crate::layout::RESULT_PREEMPTED as u32),
 
 --- lemma_quiet4_advances  (core/src/cpu_tasks.rs)
 pub proof fn lemma_quiet4_advances(p: Program2, s: State2, s2: State2)
@@ -654,7 +692,7 @@ fn clone(&self) -> (r: Self)
     ensures r == *self,
 
 ==============================================================================
-Verified exec entry points: crate spec (14)
+Verified exec entry points: crate spec (15)
 ==============================================================================
 
 --- step_verified  (spec/src/exec_step.rs)
@@ -706,18 +744,23 @@ pub fn step_verified(p: &ExecProgram, s: &mut ExecState) -> (r: Option<ExecOutco
         },
 
 --- x_loaded_ok  (spec/src/v2/heap_check.rs)
-pub fn x_loaded_ok(p: &VProgram, global_count: u64, heap: &Vec<ExecObj>, globals: &Vec<Value>) -> (r: bool)
-    requires wf_program2(vview(p)),
+pub fn x_loaded_ok(p: &VProgram, literals: &[Value], global_count: u64, heap: &Vec<ExecObj>, globals: &Vec<Value>) -> (r: bool)
+    requires wf_program2(vview(p)), literals@ == vview(p).literals,
     ensures forall|c: Cert| c.global_count == global_count as int ==> r == #[trigger] loaded_ok(vview(p), c, hview(heap), globals@),
 
 --- x_loaded_ok_stream  (spec/src/v2/heap_check.rs)
-pub fn x_loaded_ok_stream<S: ObjStream>(p: &VProgram, s: &mut S, global_count: u64, globals: &[Value]) -> (r: (bool, Ghost<Seq<HeapObj>>, bool))
-    requires wf_program2(vview(p)),
+pub fn x_loaded_ok_stream<S: ObjStream>(p: &VProgram, literals: &[Value], s: &mut S, global_count: u64, globals: &[Value]) -> (r: (bool, Ghost<Seq<HeapObj>>, bool))
+    requires wf_program2(vview(p)), literals@ == vview(p).literals,
     ensures r.0 ==> forall|c: Cert| c.global_count == global_count as int ==> #[trigger] loaded_ok(vview(p), c, r.1@, globals@),
 
 --- x_bytecodes_in  (spec/src/v2/image.rs)
 pub fn x_bytecodes_in(start: usize, s: &[u8]) -> (r: bool)
     ensures r == bytecodes_in(start, s@),
+
+--- x_values  (spec/src/v2/image.rs)
+pub fn x_values(s: &[u8], c: &Conv, o: usize, n: usize) -> (r: Result<Vec<Value>, Bad>)
+    requires o + WS * n <= s@.len(),
+    ensures r matches Ok(vs) ==> vs@.len() == n && vals_at(c.queue@, s@, o as int, vs@),
 
 --- verify_image  (spec/src/v2/image.rs)
 pub fn verify_image<P: Progress>(start: usize, s: &[u8], trusted: bool, cert: &[u8], prim_arity: &[Vec<u8>], progress: P) -> (v: Verdict)

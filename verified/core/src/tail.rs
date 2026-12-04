@@ -119,12 +119,14 @@ impl Machine {
     pub fn replace_finish(&mut self, env: &Env, t: usize, new_top: usize, Ghost(m0): Ghost<Machine>,
         Ghost(args): Ghost<Seq<Value>>, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
         requires
+            !old(log).cleared(),
             replace_ready(&env.p, m0, *old(self), new_top, args),
             t < env.p.methods@.len(),
         ensures
             r == Ctl::Next || r == Ctl::Exit(RESULT_PREEMPTED as u32, 0),
             matches(&env.p, sp::replace_frame(env.p.ap@, m0.g@, t as int, args), *final(self), r),
             read_once(old(log).reads(), final(log).reads(), r),
+            crate::step::clear_post(*old(log), *final(log), r),
     {
         let p = &env.p;
         let ghost ap = p.ap@;
@@ -181,7 +183,7 @@ impl Machine {
             assert(sp::replace_frame(ap, g0, t as int, args) == Outcome2::Next(g1));
         }
         if env.pre.requested(Tracked(&mut *log)) {
-            env.pre.clear();
+            env.pre.clear(Tracked(&mut *log));
             return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
         }
         Ctl::Next
@@ -192,11 +194,13 @@ impl Machine {
 #[inline(always)]
 pub fn op_invoke_static_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8, d: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires
+        !old(log).cleared(),
         handler_pre(&env.p, *old(m), bci, opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_static_tail(env.p.ap@, old(m).g@, d as int),
         bci + 3 < 0x1000_0000,
     ensures step_post(&env.p, *old(m), *final(m), r),
         read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
+        crate::step::clear_post(*old(log), *final(log), r),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -266,11 +270,13 @@ pub open spec fn cap_of(s: toit_spec::types::State, av: Value, alen: Option<usiz
 #[inline(always)]
 pub fn op_invoke_lambda_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires
+        !old(log).cleared(),
         handler_pre(&env.p, *old(m), bci, opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_lambda_tail(env.p.ap@, old(m).g@),
         opcode == 56,
     ensures step_post(&env.p, *old(m), *final(m), r),
         read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
+        crate::step::clear_post(*old(log), *final(log), r),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -453,11 +459,13 @@ pub fn op_invoke_lambda_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8,
 #[inline(always)]
 pub fn op_invoke_initializer_tail(m: &mut Machine, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires
+        !old(log).cleared(),
         handler_pre(&env.p, *old(m), bci, opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_initializer_tail(env.p.ap@, old(m).g@),
         opcode == 57,
     ensures step_post(&env.p, *old(m), *final(m), r),
         read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
+        crate::step::clear_post(*old(log), *final(log), r),
 {
     let p = &env.p;
     let ghost ap = p.ap@;

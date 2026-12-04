@@ -311,10 +311,12 @@ f2v:*9toit_spec2v24walk12x_place_step                                     #  sin
 f2v:*9toit_spec2v24walk10x_read_map                                       #  functions in the riscv32 fat-LTO build (the walk
 f2v:*9toit_spec2v24walk10x_next_map                                       #  itself is inlined into toit_vmverify_verify)
 f2v:*9toit_spec2v24walk10x_seg_push
+f2v:*9toit_spec6carenaINtB4_6CArenaNtNtNtB6_2v25check5XKindE15try_push_prefixB6_ #  toit_spec::carena::CArena::<XKind>::try_push_prefix (the walk's kept segments)
 f2v:*9toit_spec2v24walk8x_seg_eq
 f2v:*9toit_spec2v24walk6x_find
 f2v:*9toit_spec4xvec8try_pushNtNtNtB4_2v24walk4PendEB4_
 f2v:*9toit_spec4xvec8try_pushNtNtNtB4_2v25check5XKindEB4_                  #    60 B  toit_spec::xvec::try_push::<toit_spec::v2::check::XKind>
+f2v:*9toit_spec6carenaINtB4_6CArenaNtNtNtB6_2v25check5XKindE8try_pushB6_       #  toit_spec::carena::CArena::<XKind>::try_push (the walk's arena)
 f2:*9toit_spec9exec_step15x_compare_mixed                                 #   348 B  toit_spec::exec_step::x_compare_mixed
 f2v:*9toit_spec2v25check5x_fld                                             #    89 B  toit_spec::v2::check::x_fld
 f2v:*9toit_spec2v25check9x_kind_eq                                         #    88 B  toit_spec::v2::check::x_kind_eq

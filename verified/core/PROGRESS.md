@@ -1,5 +1,53 @@
 # Phase 4a progress (verified core, format 2 on x86-64)
 
+## The core's clear of the preemption word (branch proofs/cpu-clear-discipline, 2026-12-03)
+
+Ghost only (device code identical: the core object's disassembly,
+thumbv7m, both loop configurations); new verification epoch b66373fe
+(view.rs is an input; was 701c2544); no new trusted item (the store is
+the old external-body `clear`, made private as `store_clear`). Roadmap
+14c (vi), clause 8, the core's part of H-store:
+* `view.rs`: `ReadLog` gains a private ghost flag `cleared()` (`new`: not
+  cleared); `requested`/`word_read` require a log that is not cleared;
+  `Preemption::clear(log)` requires a log that is not cleared whose last
+  read found a request and sets the flag; `clear_unlogged` (`requires
+  false`) for machine.rs's unverified loop.
+* `step.rs`: `clear_post` (cleared ==> `Exit(RESULT_PREEMPTED, 0)`, a read
+  of its own, the last found a request) and `exit_clear`; the 31
+  functions that take the log require it not cleared and state
+  `clear_post` (`call_fast`: does not clear); `run_loop` keeps
+  `!log.cleared()` as a loop invariant; `leave_exit` requires
+  `exit_clear`, `leave_stuck` a log not cleared.
+* `cpu_run.rs`: `theorem_clear_discipline`.
+Mutants (all failed): docs/sandbox-guarantee.md 1.2. Notes:
+opentoit-sandbox-artifacts/cpu-clear-discipline/README.md.
+Verus counts: core 1361 -> 1364, core-split 1363 -> 1366 (32-bit 1363 ->
+1366, 1365 -> 1368); spec 1249 unchanged. TRUSTED.toml: the two
+`Preemption::clear` entries renamed `Preemption::store_clear` (counts
+unchanged).
+
+## Every checked point reads the preemption word (branch proofs/cpu-read-coverage, 2026-12-03)
+
+Ghost only (two ghost variables and a lemma call per continuing arm of
+`run_loop`); no epoch change (cpu_run.rs and step.rs are not inputs); no
+new trusted item. Roadmap 14c (v), clause 8:
+* `cpu_run.rs`: `checked_op` (calls, virtual calls and operators, tail
+  calls, BRANCH_BACK opcodes: the complement of `nonread_op`) and
+  `theorem_checked_ops` (a transition that is a checked point and not a
+  task transfer starts at a `checked_op`); `iter_reads`/`lemma_iter_reads`
+  (an iteration's `read_post` in the spec's terms: every
+  `checked_around` transition between its states came with a read in it
+  that found no request, unless it only grew the stack); `run_reads`
+  (the run's iteration heads `hm` and read counts `hn`), `lemma_reads_init`,
+  `lemma_reads_step`, `theorem_run_checked_reads`.
+* `step.rs`: `run_loop` keeps `run_reads` as a second loop invariant next
+  to `run_inv` (both continuing arms: after `step_r`, and after `slow`).
+Mutants (all failed): docs/sandbox-guarantee.md 1.2. Notes:
+opentoit-sandbox-artifacts/cpu-read-coverage/README.md.
+Verus counts: core 1354 -> 1361, core-split 1356 -> 1363 (32-bit 1356 ->
+1363, 1358 -> 1365); spec 1249 unchanged. Device code identical (the
+core object's disassembly, thumbv7m, both loop configurations).
+
 ## Task transfers in the CPU bound (branch proofs/cpu-transfers, 2026-12-01)
 
 Ghost only (device code identical: the core object's disassembly,

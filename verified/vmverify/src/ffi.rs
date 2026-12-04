@@ -272,7 +272,18 @@ pub unsafe extern "C" fn toit_vmverify_canonical(input: *const VerifyInput, path
         }
         i += 1;
     }
-    let text = crate::canonical::canonical(&t.program(false), &heap, &t.globals, &prim_arity);
+    // The verifier keeps the literals and globals as ghost; the canonical
+    // form prints their values, looked up in the queue.
+    let values = |off: usize, n: usize| match image::x_values(s, &c, off, n) {
+        Ok(v) => Some(v),
+        Err(b) => {
+            eprintln!("cannot read the program: {} ({})", verify::reason_text(b.reason), b.detail);
+            None
+        }
+    };
+    let Some(literals) = values(t.l.literals.off, t.l.literals.n) else { return 1 };
+    let Some(globals) = values(t.l.globals.off, t.l.globals.n) else { return 1 };
+    let text = crate::canonical::canonical(&t.program(false), &literals, &heap, &globals, &prim_arity);
     if std::fs::write(&path, text).is_ok() { 0 } else { 2 }
 }
 

@@ -106,7 +106,7 @@ static void start() {
   const Program* program = setup_program(supports_ota);
   Scheduler::ExitState exit_state;
   { VM vm;
-    vm.load_platform_event_sources();
+    vm.load_platform_event_sources(); TOIT_WIFI_INIT_AT_BOOT();
     create_and_start_external_message_handlers(&vm);
     int group_id = vm.scheduler()->next_group_id();
     exit_state = vm.scheduler()->run_boot_program(const_cast<Program*>(program), group_id);

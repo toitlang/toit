@@ -89,7 +89,7 @@ fn main() {
         std::process::exit(2);
     });
     let p = &vprog::vprogram_of(ep, methods, h);
-    if let Err(e) = toit_spec::v2::heap_check::check_heap(p, &loaded.heap) {
+    if let Err(e) = toit_spec::v2::heap_check::check_heap(p, &ep.literals, &loaded.heap) {
         reasons.push(format!("program heap: {}", e));
     }
     let prim_arity: Vec<Vec<u8>> = toit_spec::v2::prim_arity::PRIM_TABLE.iter()
@@ -135,7 +135,7 @@ fn main() {
     }
     // The loader's contract (verified check, `v2::heap_check::x_loaded_ok`)
     // for the certificate the verdict uses.
-    let loaded_ok = ok && toit_spec::v2::heap_check::x_loaded_ok(p, global.g.global_count, &loaded.heap, &loaded.globals);
+    let loaded_ok = ok && toit_spec::v2::heap_check::x_loaded_ok(p, &ep.literals, global.g.global_count, &loaded.heap, &loaded.globals);
     if ok && !loaded_ok && reasons.is_empty() {
         reasons.push("program heap or globals violate the loader's contract".into());
     }

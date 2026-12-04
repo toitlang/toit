@@ -384,11 +384,13 @@ fn ret_room_kept(m: &Machine, env: &Env, c: &Ctl, Ghost(w0): Ghost<Machine>, Gho
 #[inline(always)]
 pub fn op_invoke_at(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
+        !old(log).cleared(),
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         opcode == 78,
         bci + 1 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
+        crate::step::clear_post(*old(log), *final(log), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -461,11 +463,13 @@ pub fn op_invoke_at(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode
 #[inline(always)]
 pub fn op_invoke_at_put(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
+        !old(log).cleared(),
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         opcode == 79,
         bci + 1 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
+        crate::step::clear_post(*old(log), *final(log), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -544,6 +548,7 @@ pub fn op_invoke_at_put(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, op
 #[inline(always)]
 pub fn op_invoke_size(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, sel_: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
+        !old(log).cleared(),
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         sel_ as int == u16_at(p1(env.p.ap@), bci + 1),
         sel_ < 0x1_0000,
@@ -551,6 +556,7 @@ pub fn op_invoke_size(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opco
         bci + 3 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
+        crate::step::clear_post(*old(log), *final(log), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;

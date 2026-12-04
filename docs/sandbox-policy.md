@@ -590,10 +590,38 @@ identical sources gave 0 of 3 and 2 of 3 boots at 8-16 KB, the firmware of
 75d0072dc built in this round 1 of 6, 0bc096254's 5 of 7, 75d0072dc's own
 envelope (its SDK and images) 0 of 9: the commits between them don't
 decide it, and neither does the Toit library (0bc096254's firmware with
-the library of 75d0072dc: 1 of 4). Not done: making the
-placement deterministic, e.g. by initializing the driver at boot, before
-sandboxes run (its resident memory is held from the first connect on
-anyway, but a device that never uses WiFi would then hold it too).
+the library of 75d0072dc: 1 of 4).
+
+The heap allocator on these devices (cmpctmalloc) places Toit heap pages,
+large mallocs and the pages of its small-allocation arenas alike first fit
+from the lowest address; the diagnostic map of the heap's pages (Kconfig
+`TOIT_HEAP_PAGE_MAP`, with the heartbeat and every heap report) shows the
+driver's blocks landing in the holes the process heaps leave high in the
+heap at the first connect and splitting its top for the rest of the boot.
+Kconfig `TOIT_WIFI_INIT_AT_BOOT` makes the placement deterministic: with
+"always" the driver is initialized at boot, before the first container
+starts, and its memory lies with the boot allocations at the bottom of the
+heap; with "configured" only when the firmware's configuration
+(`toit tool firmware flash --config`) names a WiFi network (a non-empty
+"wifi.ssid"; a network stored later at run time is not seen and the driver
+then starts at the first connect as before). Measured on the classic ESP32
+(page-placement round, two-worker soak, both rig boards, 240 s boots: the
+heartbeat's largest free block after the first connect): with the default
+collector 8 of 8 boots at 20-32 KB (medians 20, 24, 24, 24, 28, 28, 28, 32
+KB, never below 20 KB) against 5 of 8 at 20 KB and 3 at 8-12 KB with the
+driver started at the first connect; in 30-minute soaks 20-24 KB medians
+(55 of 56 heartbeats at 20 KB or more), no "verifier: out of memory", no
+relief eviction. With the proved collector for every process (lower free
+memory, 20-26 KB) 12 KB in 8 of 8 boots against 8-12 KB, and in two
+30-minute soaks 0 and 1 verifier out-of-memory lines and no eviction
+against 4 and 15 lines and 1 and 3 evictions. Throughput, the WiFi
+download and installs are unchanged once WiFi is up (the soaks' calls per
+minute after the first three minutes equal; before the first connect the
+base has the driver's memory free). The cost: the free memory is about 38
+KB lower from boot (heartbeat at t=0: 81.8 against 120.2 KB) instead of
+from the first connect, which a device that never connects pays for good;
+flash +0.2 KB. The default is "never" (start at the first connect) until
+the owner decides.
 
 Sandboxed containers lose first: for requests of trusted code and the
 system's own operations (the WiFi connect and establish, the start of a

@@ -242,12 +242,14 @@ pub fn op_load_outer_block(m: &mut Machine, r: &mut Regs, p: &Program, k: usize)
 #[inline(always)]
 pub fn op_invoke_block(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, n: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
+        !old(log).cleared(),
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         opcode == 55,
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_block(env.p.ap@, old(m).g@, n as int),
         bci + 2 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
+        crate::step::clear_post(*old(log), *final(log), c),
 {
     let p = &env.p;
     if !call_fast(m, r, env, Tracked(&mut *log)) {
@@ -401,12 +403,14 @@ pub fn replace_r(m: &mut Machine, r: &mut Regs, p: &Program, t: usize, info: V2M
 #[inline(always)]
 pub fn op_invoke_static_tail(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, d: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
+        !old(log).cleared(),
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         opcode == 54,
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_static_tail(env.p.ap@, old(m).g@, d as int),
         bci + 3 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
+        crate::step::clear_post(*old(log), *final(log), c),
 {
     let p = &env.p;
     if !call_fast(m, r, env, Tracked(&mut *log)) {
@@ -471,11 +475,13 @@ pub fn op_invoke_static_tail(m: &mut Machine, r: &mut Regs, env: &Env, bci: usiz
 #[inline(always)]
 pub fn op_invoke_initializer_tail(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
+        !old(log).cleared(),
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::op_invoke_initializer_tail(env.p.ap@, old(m).g@),
         opcode == 57,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
+        crate::step::clear_post(*old(log), *final(log), c),
 {
     let p = &env.p;
     if !call_fast(m, r, env, Tracked(&mut *log)) {

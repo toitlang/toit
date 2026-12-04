@@ -643,6 +643,7 @@ pub fn enter_try_block(m: &mut Machine, p: &Program, bci: usize) -> (ok: bool)
 #[inline(always)]
 pub fn op_try(m: &mut Machine, env: &Env, bci: usize, opcode: u8, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
     requires
+        !old(log).cleared(),
         handler_pre(&env.p, *old(m), bci, opcode),
         toit_spec::v2::prim::grows_stack(opcode),
         sp::step(env.p.ap@, old(m).g@) == sp::op_try(env.p.ap@, old(m).g@),
@@ -654,6 +655,7 @@ pub fn op_try(m: &mut Machine, env: &Env, bci: usize, opcode: u8, Tracked(log): 
         old(m).top - old(m).ftop >= FRAME_WORDS + env.p.max_height + STACK_RESERVE + 1 && !(r is Stuck)
             ==> read_once(old(log).reads(), final(log).reads(), r),
         read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
+        crate::step::clear_post(*old(log), *final(log), r),
 {
     proof { assert(env.p.max_height < 0x1_0000); }
     // A call's room and the block reference TRY pushes first (as the
@@ -672,7 +674,7 @@ pub fn op_try(m: &mut Machine, env: &Env, bci: usize, opcode: u8, Tracked(log): 
         return Ctl::Stuck(stuck::LIMIT);
     }
     let r = if env.pre.requested(Tracked(&mut *log)) {
-        env.pre.clear();
+        env.pre.clear(Tracked(&mut *log));
         Ctl::Exit(RESULT_PREEMPTED as u32, 0)
     } else {
         Ctl::Next

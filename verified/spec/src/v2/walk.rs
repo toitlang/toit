@@ -54,6 +54,7 @@
 use vstd::prelude::*;
 use alloc::vec::Vec;
 use crate::xvec::*;
+use crate::carena::CArena;
 use crate::types::*;
 use crate::v2::types::*;
 use crate::v2::spec::*;
@@ -523,23 +524,16 @@ pub proof fn lemma_pview_push(v: Seq<Pend>, a: Seq<XKind>, e: Pend)
 }
 
 /// `arena` with the first `n` kinds of `k` appended.
-pub fn x_seg_push(arena: &mut Vec<XKind>, k: &Vec<XKind>, n: usize) -> (res: Result<(), Oom>)
-    requires n <= k.len(),
+pub fn x_seg_push(arena: &mut CArena<XKind>, k: &Vec<XKind>, n: usize) -> (res: Result<(), Oom>)
+    requires n <= k.len(), old(arena).ok(),
     ensures
+        final(arena).ok(),
         res is Ok ==> final(arena)@ == old(arena)@ + k@.subrange(0, n as int)
             && final(arena)@.subrange(0, old(arena)@.len() as int) == old(arena)@
             && seg(final(arena)@, old(arena)@.len() as int, n as int) == kv(*k).subrange(0, n as int),
 {
     let ghost a0 = arena@;
-    let mut i = 0;
-    while i < n
-        invariant n <= k.len(), 0 <= i <= n, arena@ == a0 + k@.subrange(0, i as int),
-        decreases n - i,
-    {
-        try_push(arena, vix(k, i))?;
-        proof { assert(arena@ =~= a0 + k@.subrange(0, i + 1)); }
-        i += 1;
-    }
+    arena.try_push_prefix(k, n)?;
     proof { assert(arena@.subrange(0, a0.len() as int) =~= a0); }
     proof {
         assert(seg(arena@, a0.len() as int, n as int) =~= kv(*k).subrange(0, n as int)) by {
@@ -552,8 +546,8 @@ pub fn x_seg_push(arena: &mut Vec<XKind>, k: &Vec<XKind>, n: usize) -> (res: Res
 }
 
 /// The kinds `arena[start..start + n]` are the first `kn` kinds of `k`.
-pub fn x_seg_eq(arena: &Vec<XKind>, start: usize, n: usize, k: &Vec<XKind>, kn: usize) -> (r: bool)
-    requires start + n <= arena.len(), kn <= k.len(),
+pub fn x_seg_eq(arena: &CArena<XKind>, start: usize, n: usize, k: &Vec<XKind>, kn: usize) -> (r: bool)
+    requires arena.ok(), start + n <= arena@.len(), kn <= k.len(),
     ensures r == (seg(arena@, start as int, n as int) == kv(*k).subrange(0, kn as int)),
 {
     let ghost s = seg(arena@, start as int, n as int);
@@ -564,12 +558,12 @@ pub fn x_seg_eq(arena: &Vec<XKind>, start: usize, n: usize, k: &Vec<XKind>, kn: 
     }
     let mut i = 0;
     while i < n
-        invariant start + n <= arena.len(), n == kn, kn <= k.len(), 0 <= i <= n,
+        invariant arena.ok(), start + n <= arena@.len(), n == kn, kn <= k.len(), 0 <= i <= n,
             s == seg(arena@, start as int, n as int), t == kv(*k).subrange(0, kn as int),
             forall|j: int| 0 <= j < i ==> s[j] == t[j],
         decreases n - i,
     {
-        if !x_kind_eq(vix(arena, start + i), vix(k, i)) {
+        if !x_kind_eq(arena.at(start + i), vix(k, i)) {
             proof { assert(s[i as int] == arena@[start + i]@); assert(t[i as int] == k@[i as int]@); }
             return false;
         }
@@ -731,7 +725,7 @@ pub open spec fn sv_holds(mm: Maps, sv: Seq<(int, Seq<Kind>)>) -> bool {
 /// backward target has no kept kinds or other ones.
 pub fn x_obls(p: &VProgram, c: &XCert, m: usize, info: MethodInfo, off: usize, op: u8, len: usize,
     k: &Vec<XKind>, out: &Vec<XKind>, trusted: bool,
-    arena: &mut Vec<XKind>, pend: &mut Vec<Pend>, saved: &Vec<Pend>, pmin: &mut usize, Ghost(mm): Ghost<Maps>)
+    arena: &mut CArena<XKind>, pend: &mut Vec<Pend>, saved: &Vec<Pend>, pmin: &mut usize, Ghost(mm): Ghost<Maps>)
     -> (res: Result<bool, Oom>)
     requires
         wf_program2(vview(p)), m < p.methods@.len(), info == vinfo(p, m as int),
@@ -740,9 +734,10 @@ pub fn x_obls(p: &VProgram, c: &XCert, m: usize, info: MethodInfo, off: usize, o
         p.bytecodes[info.entry + off] < OPCODE_COUNT2,
         is_terminator(op) ==> post(vview(p), c@, m as int, off as int, kv(*k), trusted) is None,
         !is_terminator(op) ==> post(vview(p), c@, m as int, off as int, kv(*k), trusted) == Some(kv(*out)),
-        pend_ok(old(pend)@, old(arena)@), pend_ok(saved@, old(arena)@),
+        old(arena).ok(), pend_ok(old(pend)@, old(arena)@), pend_ok(saved@, old(arena)@),
         sv_holds(mm, pview(saved@, old(arena)@)),
     ensures
+        final(arena).ok(),
         res matches Ok(true) ==> {
             let pv0 = pview(old(pend)@, old(arena)@);
             let pv1 = pview(final(pend)@, final(arena)@);
@@ -853,7 +848,7 @@ pub fn x_obls(p: &VProgram, c: &XCert, m: usize, info: MethodInfo, off: usize, o
         let st = arena.len();
         x_seg_push(arena, k, h)?;
         let ghost a1 = arena@;
-        try_push(arena, XKind::Val)?;
+        arena.try_push(XKind::Val)?;
         proof {
             assert(arena@.subrange(0, a0.len() as int) == a0) by {
                 assert(arena@.subrange(0, a0.len() as int) =~= a0);
@@ -900,9 +895,9 @@ pub fn x_obls(p: &VProgram, c: &XCert, m: usize, info: MethodInfo, off: usize, o
 /// Removes the pending obligations at `off`, which must have the kinds
 /// `k`; one at an offset below `off` (never placed) rejects. Returns the
 /// lowest offset left pending (`usize::MAX`: none).
-pub fn x_discharge(pend: &mut Vec<Pend>, pend2: &mut Vec<Pend>, arena: &Vec<XKind>, off: usize, k: &Vec<XKind>)
+pub fn x_discharge(pend: &mut Vec<Pend>, pend2: &mut Vec<Pend>, arena: &CArena<XKind>, off: usize, k: &Vec<XKind>)
     -> (res: Result<Option<usize>, Oom>)
-    requires pend_ok(old(pend)@, arena@),
+    requires arena.ok(), pend_ok(old(pend)@, arena@),
     ensures
         res matches Ok(Some(_)) ==> pend_ok(final(pend)@, arena@)
             && kept_or_at(pview(old(pend)@, arena@), pview(final(pend)@, arena@), off as int, kv(*k)),
@@ -913,7 +908,7 @@ pub fn x_discharge(pend: &mut Vec<Pend>, pend2: &mut Vec<Pend>, arena: &Vec<XKin
     let mut i = 0;
     while i < pend.len()
         invariant
-            0 <= i <= pend.len(), pv == pview(pend@, arena@), pend_ok(pend@, arena@), pend_ok(pend2@, arena@),
+            0 <= i <= pend.len(), arena.ok(), pv == pview(pend@, arena@), pend_ok(pend@, arena@), pend_ok(pend2@, arena@),
             forall|j: int| #![trigger pv[j]] 0 <= j < i ==>
                 (exists|l: int| 0 <= l < pview(pend2@, arena@).len() && #[trigger] pview(pend2@, arena@)[l] == pv[j])
                 || pv[j] == (off as int, kv(*k)),
@@ -1042,7 +1037,7 @@ pub struct Walker {
     pub pend: Vec<Pend>,
     pub pend2: Vec<Pend>,
     pub saved: Vec<Pend>,
-    pub arena: Vec<XKind>,
+    pub arena: CArena<XKind>,
     pub back: Vec<u32>,
     /// The offset of the last instruction placed (diagnostics).
     pub off: usize,
@@ -1052,7 +1047,7 @@ impl Walker {
     pub fn new() -> Walker {
         Walker {
             k: Vec::new(), prev: Vec::new(), out: Vec::new(), tmp: Vec::new(), buf: Vec::new(),
-            pend: Vec::new(), pend2: Vec::new(), saved: Vec::new(), arena: Vec::new(), back: Vec::new(), off: 0,
+            pend: Vec::new(), pend2: Vec::new(), saved: Vec::new(), arena: CArena::new(), back: Vec::new(), off: 0,
         }
     }
 }
@@ -1201,7 +1196,7 @@ pub fn walk_method(w: &mut Walker, p: &VProgram, g: &XGlobal, s: &[u8], pos0: us
     core::mem::swap(&mut pend2, &mut w.pend2);
     let mut saved: Vec<Pend> = Vec::new();
     core::mem::swap(&mut saved, &mut w.saved);
-    let mut arena: Vec<XKind> = Vec::new();
+    let mut arena: CArena<XKind> = CArena::new();
     core::mem::swap(&mut arena, &mut w.arena);
     let mut back: Vec<u32> = Vec::new();
     core::mem::swap(&mut back, &mut w.back);
@@ -1243,7 +1238,7 @@ pub fn walk_method(w: &mut Walker, p: &VProgram, g: &XGlobal, s: &[u8], pos0: us
             np == npins(g),
             winv(pvw, gv, m as int, trusted, size as int, mm, pview(pend@, arena@), pview(saved@, arena@),
                 have_cur, off as int, kv(k), entry),
-            pend_ok(pend@, arena@), pend_ok(saved@, arena@),
+            arena.ok(), pend_ok(pend@, arena@), pend_ok(saved@, arena@),
             at0 <= at <= np,
             forall|i: int| 0 <= i < at0 ==> #[trigger] pin_m(g, i) < m,
             forall|i: int| at0 <= i < at ==> #[trigger] pin_m(g, i) == m && pin_agrees(g, i, mm),
@@ -1369,7 +1364,7 @@ pub fn walk_method(w: &mut Walker, p: &VProgram, g: &XGlobal, s: &[u8], pos0: us
 /// `None`: rejected.
 #[verifier::spinoff_prover]
 pub fn x_place_step(p: &VProgram, g: &XGlobal, c: &XCert, m: usize, info: MethodInfo, trusted: bool, off: usize,
-    k: &Vec<XKind>, out: &mut Vec<XKind>, buf: &mut Vec<XKind>, arena: &mut Vec<XKind>, pend: &mut Vec<Pend>,
+    k: &Vec<XKind>, out: &mut Vec<XKind>, buf: &mut Vec<XKind>, arena: &mut CArena<XKind>, pend: &mut Vec<Pend>,
     pend2: &mut Vec<Pend>, saved: &mut Vec<Pend>, back: &Vec<u32>, any_back: bool, pmin: &mut usize, at: usize,
     cache: &mut OuterCache, shape: ShapeFacts,
     Ghost(mm): Ghost<Maps>, Ghost(entry): Ghost<Seq<Kind>>, Ghost(size): Ghost<int>, Ghost(at0): Ghost<int>)
@@ -1382,11 +1377,12 @@ pub fn x_place_step(p: &VProgram, g: &XGlobal, c: &XCert, m: usize, info: Method
         off < size,
         winv(vview(p), g@, m as int, trusted, size, mm, pview(old(pend)@, old(arena)@), pview(old(saved)@, old(arena)@),
             true, off as int, kv(*k), entry),
-        pend_ok(old(pend)@, old(arena)@), pend_ok(old(saved)@, old(arena)@),
+        old(arena).ok(), pend_ok(old(pend)@, old(arena)@), pend_ok(old(saved)@, old(arena)@),
         0 <= at0 <= at <= npins(g),
         forall|i: int| at0 <= i < at ==> #[trigger] pin_m(g, i) == m && pin_agrees(g, i, mm),
         forall|i: int| at <= i < npins(g) ==> #[trigger] pin_m(g, i) >= m,
     ensures
+        final(arena).ok(),
         cache_ok(vview(p), c@, m as int, *final(cache)),
         match res {
             Ok(Some((op, len, at2, mm2))) => {

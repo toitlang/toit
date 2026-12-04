@@ -293,6 +293,27 @@ pub open spec fn read_once(l0: Seq<bool>, l1: Seq<bool>, r: Ctl) -> bool {
     l1 == l0.push(r == Ctl::Exit(RESULT_PREEMPTED as u32, 0))
 }
 
+/// What a function that takes the read log (and starts with a log that is
+/// not cleared: no clear yet in this run) does with the clear
+/// (`view::Preemption::clear`; docs/sandbox-guarantee.md, clause 8, the
+/// core's part of H-store): if it cleared the word, it returns
+/// `RESULT_PREEMPTED` (the run loop then returns), it read the word itself,
+/// and its last read found a request. So it continues (`Next`, `Slow`)
+/// only with the log not cleared.
+pub open spec fn clear_post(l0: crate::view::ReadLog, l1: crate::view::ReadLog, r: Ctl) -> bool {
+    l1.cleared() ==> {
+        &&& r == Ctl::Exit(RESULT_PREEMPTED as u32, 0)
+        &&& l1.reads().len() > l0.reads().len()
+        &&& l1.reads().last()
+    }
+}
+
+/// The read log at an exit of the run loop with `state`: cleared only on the
+/// way out with `RESULT_PREEMPTED`, after a read that found a request.
+pub open spec fn exit_clear(log: crate::view::ReadLog, state: u32) -> bool {
+    log.cleared() ==> state == RESULT_PREEMPTED && log.reads().len() > 0 && log.reads().last()
+}
+
 /// The BRANCH_BACK opcodes (BRANCH_BACK, BRANCH_BACK_IF_TRUE/_FALSE/
 /// _IF_NOT_NULL, BRANCH_BACK_S): the run loop's preemption points of loops.
 pub open spec fn back_raw(op: u8) -> bool {
@@ -993,10 +1014,11 @@ pub open spec fn machine_op(op: u8) -> bool {
 #[inline(always)]
 #[verifier::spinoff_prover]
 pub fn step_machine(m: &mut Machine, env: &Env, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (r: Ctl)
-    requires old(m).inv(&env.p), machine_op(env.p.ap@.bytecodes[old(m).bci as int]),
+    requires old(m).inv(&env.p), machine_op(env.p.ap@.bytecodes[old(m).bci as int]), !old(log).cleared(),
     ensures
         step_post(&env.p, *old(m), *final(m), r),
         read_post(&env.p, *old(m), *final(m), old(log).reads(), final(log).reads(), r),
+        crate::step::clear_post(*old(log), *final(log), r),
         ({ let op = env.p.ap@.bytecodes[old(m).bci as int];
            (op == 90 || op == 93 || op == 95 || op == 99) && r == Ctl::Next
            ==> crate::unwind::frames_prefix(old(m).g@, final(m).g@) && final(m).len == old(m).len }),
@@ -1338,9 +1360,10 @@ pub open spec fn slow_pre(p: &Program, m: Machine, r: Regs, k: Slow, w: usize, v
 /// derives the registers again (`resume`).
 #[inline(never)]
 pub fn slow(m: &mut Machine, r: Regs, env: &Env, k: Slow, w: usize, Ghost(v): Ghost<Value>, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (res: (Regs, Ctl))
-    requires slow_pre(&env.p, *old(m), r, k, w, v),
+    requires slow_pre(&env.p, *old(m), r, k, w, v), !old(log).cleared(),
     ensures rpost(&env.p, *old(m), r, *final(m), res.0, res.1), !(res.1 is Slow),
         read_post(&env.p, old(m).with(r), final(m).with(res.0), old(log).reads(), final(log).reads(), res.1),
+        crate::step::clear_post(*old(log), *final(log), res.1),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -1512,14 +1535,15 @@ fn done(m: &mut Machine, r: &Regs, c: Ctl, p: &Program) -> (c2: Ctl)
 /// rare opcodes run on the machine out of line (`slow`).
 #[inline(always)]
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
+#[verifier::rlimit(300)]
 pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Abound,
     Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
-    requires rinv(&env.p, *old(m), *old(r)), crate::room::abound_ok(&env.p, *old(ab)),
+    requires rinv(&env.p, *old(m), *old(r)), crate::room::abound_ok(&env.p, *old(ab)), !old(log).cleared(),
     ensures
         rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         crate::room::abound_ok(&env.p, *final(ab)),
         rread_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), *old(log), *final(log), c),
+        crate::step::clear_post(*old(log), *final(log), c),
         back_raw(env.p.ap@.bytecodes[old(r).ip@ as int]) ==> read_once(old(log).reads(), final(log).reads(), c),
 {
     // The reads' facts only where a handler states them (keeps the many exits cheap).
@@ -1692,7 +1716,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
         // BRANCH_BACK*: the preemption points of loops (one arm per opcode).
         85 => {
             if env.pre.requested(Tracked(&mut *log)) {
-                env.pre.clear();
+                env.pre.clear(Tracked(&mut *log));
                 m.sync(*r, &env.p);
                 proof { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), Ctl::Exit(RESULT_PREEMPTED as u32, 0)); }
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
@@ -1742,7 +1766,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
         },
         118 => {
             if env.pre.requested(Tracked(&mut *log)) {
-                env.pre.clear();
+                env.pre.clear(Tracked(&mut *log));
                 m.sync(*r, &env.p);
                 proof { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), Ctl::Exit(RESULT_PREEMPTED as u32, 0)); }
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
@@ -2066,7 +2090,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
         #[cfg(not(feature = "split-loop"))]
         86 => {
             if env.pre.requested(Tracked(&mut *log)) {
-                env.pre.clear();
+                env.pre.clear(Tracked(&mut *log));
                 m.sync(*r, &env.p);
                 proof { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), Ctl::Exit(RESULT_PREEMPTED as u32, 0)); }
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
@@ -2082,7 +2106,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
         #[cfg(not(feature = "split-loop"))]
         87 => {
             if env.pre.requested(Tracked(&mut *log)) {
-                env.pre.clear();
+                env.pre.clear(Tracked(&mut *log));
                 m.sync(*r, &env.p);
                 proof { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), Ctl::Exit(RESULT_PREEMPTED as u32, 0)); }
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
@@ -2098,7 +2122,7 @@ pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Ab
         #[cfg(not(feature = "split-loop"))]
         88 => {
             if env.pre.requested(Tracked(&mut *log)) {
-                env.pre.clear();
+                env.pre.clear(Tracked(&mut *log));
                 m.sync(*r, &env.p);
                 proof { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), Ctl::Exit(RESULT_PREEMPTED as u32, 0)); }
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
@@ -2323,9 +2347,10 @@ pub open spec fn cold_op(op: u8) -> bool {
 #[cfg(feature = "split-loop")]
 #[inline(never)]
 pub fn step_cold(m: &mut Machine, r0: Regs, env: &Env, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (res: (Regs, Ctl))
-    requires rinv(&env.p, *old(m), r0), cold_op(env.p.ap@.bytecodes[r0.ip@]),
+    requires rinv(&env.p, *old(m), r0), cold_op(env.p.ap@.bytecodes[r0.ip@]), !old(log).cleared(),
     ensures rpost(&env.p, *old(m), r0, *final(m), res.0, res.1), !(res.1 is Slow),
         rread_post(&env.p, old(m).with(r0), final(m).with(res.0), *old(log), *final(log), res.1),
+        crate::step::clear_post(*old(log), *final(log), res.1),
         back_raw(env.p.ap@.bytecodes[r0.ip@ as int]) ==> read_once(old(log).reads(), final(log).reads(), res.1),
 {
     let ghost l0 = *log;
@@ -2364,9 +2389,10 @@ pub fn step_cold(m: &mut Machine, r0: Regs, env: &Env, Tracked(log): Tracked<&mu
 #[verifier::rlimit(200)]
 pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires rinv(&env.p, *old(m), *old(r)),
-        cold_op(env.p.ap@.bytecodes[old(r).ip@]),
+        cold_op(env.p.ap@.bytecodes[old(r).ip@]), !old(log).cleared(),
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         rread_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), *old(log), *final(log), c),
+        crate::step::clear_post(*old(log), *final(log), c),
         back_raw(env.p.ap@.bytecodes[old(r).ip@ as int]) ==> read_once(old(log).reads(), final(log).reads(), c)
             && !(c is Slow),
 {
@@ -2424,7 +2450,7 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env, Tracked(log): Tracked<&m
         },
         86 => {
             if env.pre.requested(Tracked(&mut *log)) {
-                env.pre.clear();
+                env.pre.clear(Tracked(&mut *log));
                 m.sync(*r, &env.p);
                 proof { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), Ctl::Exit(RESULT_PREEMPTED as u32, 0)); }
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
@@ -2439,7 +2465,7 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env, Tracked(log): Tracked<&m
         },
         87 => {
             if env.pre.requested(Tracked(&mut *log)) {
-                env.pre.clear();
+                env.pre.clear(Tracked(&mut *log));
                 m.sync(*r, &env.p);
                 proof { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), Ctl::Exit(RESULT_PREEMPTED as u32, 0)); }
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
@@ -2454,7 +2480,7 @@ pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env, Tracked(log): Tracked<&m
         },
         88 => {
             if env.pre.requested(Tracked(&mut *log)) {
-                env.pre.clear();
+                env.pre.clear(Tracked(&mut *log));
                 m.sync(*r, &env.p);
                 proof { lemma_read_once_post(p, w0, m.with(*r), old(log).reads(), log.reads(), Ctl::Exit(RESULT_PREEMPTED as u32, 0)); }
                 return Ctl::Exit(RESULT_PREEMPTED as u32, 0);
@@ -2722,7 +2748,7 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
     // The program heap's range (a C++ allocation) does not wrap around
     // (`ro_ok`); checked once per run.
     if env.p.ro_start > usize::MAX - env.p.ro_size {
-        return leave_stuck(m, env, stuck::FATAL, Ghost(m0));
+        return leave_stuck(m, env, stuck::FATAL, Ghost(m0), Ghost(log));
     }
     // The room of every frame (room.rs), checked once per run, and the
     // registers: locals of this function, in machine registers.
@@ -2734,11 +2760,13 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
                 if state == RESULT_PREEMPTED || state == RESULT_YIELDED {
                     lemma_rstep_reaches(&env.p, m0.g@, m0, *m, Ctl::Exit(state, value));
                 }
+                // No read, no clear before the first instruction.
+                assert(exit_clear(log, state));
             }
             return (state as usize, value, Ghost(RunEnd::Exit));
         },
         // A stuck result of `resume` is the limit (`steps_post`).
-        (_, _) => { return leave_stuck(m, env, stuck::LIMIT, Ghost(m0)); },
+        (_, _) => { return leave_stuck(m, env, stuck::LIMIT, Ghost(m0), Ghost(log)); },
     };
 
     // A bound on the methods' arities, computed when this run switches
@@ -2753,6 +2781,12 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
     let ghost mut nd: int = 0;
     let ghost mut xf: bool = false;
     proof { crate::cpu_run::lemma_run_init(&env.p, log.reads(), m.with(r)); }
+    // The reads at the checked points (ghost only; `cpu_run::run_reads`):
+    // the machines at the heads of this run's iterations, and the number of
+    // reads before each.
+    let ghost mut hm: Seq<Machine> = seq![m.with(r)];
+    let ghost mut hn: Seq<int> = seq![0int];
+    proof { crate::cpu_run::lemma_reads_init(&env.p, log.reads(), m.with(r)); }
     loop
         invariant
             rinv(&env.p, *m, r),
@@ -2760,6 +2794,10 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
             reaches(env.p.ap@, m0.g@, m.g@),
             crate::room::abound_ok(&env.p, ab),
             crate::cpu_run::run_inv(&env.p, log.reads(), lf, tr, tm, nd, xf, m.with(r)),
+            crate::cpu_run::run_reads(&env.p, log.reads(), hm, hn, m.with(r)),
+            // No clear yet in this run (`view::Preemption::clear`): an iteration
+            // that clears leaves the loop (`clear_post`).
+            !log.cleared(),
     {
         let ghost before = m.with(r);
         let ghost l0 = log;
@@ -2772,6 +2810,9 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
                     let (a, b, c, d, e) = crate::cpu_run::lemma_run_step(&env.p, l0.reads(), lf, tr, tm, nd, xf,
                         before, log.reads(), m.with(r));
                     lf = a; tr = b; tm = c; nd = d; xf = e;
+                    let (h1, h2) = crate::cpu_run::lemma_reads_step(&env.p, l0.reads(), hm, hn, before, log.reads(),
+                        m.with(r));
+                    hm = h1; hn = h2;
                 }
             },
             Ctl::Slow => {
@@ -2794,10 +2835,13 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
                             let (a, b, c, d, e) = crate::cpu_run::lemma_run_step(&env.p, l0.reads(), lf, tr, tm, nd, xf,
                                 before, log.reads(), m.with(r));
                             lf = a; tr = b; tm = c; nd = d; xf = e;
+                            let (h1, h2) = crate::cpu_run::lemma_reads_step(&env.p, l0.reads(), hm, hn, before,
+                                log.reads(), m.with(r));
+                            hm = h1; hn = h2;
                         }
                     },
-                    Ctl::Exit(state, value) => { return leave_exit(m, state, value, Ghost(m0), Ghost(before), Ghost(&env.p)); },
-                    Ctl::Stuck(reason) => { return leave_stuck(m, env, reason, Ghost(m0)); },
+                    Ctl::Exit(state, value) => { return leave_exit(m, state, value, Ghost(m0), Ghost(before), Ghost(&env.p), Ghost(log)); },
+                    Ctl::Stuck(reason) => { return leave_stuck(m, env, reason, Ghost(m0), Ghost(log)); },
                     Ctl::Slow => {
                         proof { assert(false); }
                         return crate::view::proven_unreachable();
@@ -2806,8 +2850,8 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
             },
             // The fields, not the result: passing the result on would keep
             // it in memory, where every handler would then store it.
-            Ctl::Exit(state, value) => { return leave_exit(m, state, value, Ghost(m0), Ghost(before), Ghost(&env.p)); },
-            Ctl::Stuck(reason) => { return leave_stuck(m, env, reason, Ghost(m0)); },
+            Ctl::Exit(state, value) => { return leave_exit(m, state, value, Ghost(m0), Ghost(before), Ghost(&env.p), Ghost(log)); },
+            Ctl::Stuck(reason) => { return leave_stuck(m, env, reason, Ghost(m0), Ghost(log)); },
         }
     }
 }
@@ -2815,10 +2859,13 @@ pub fn run_loop(m: &mut Machine, env: &Env, accepted: &crate::ffi::Accepted) -> 
 /// Leaves the run loop after a step that exits: the machine is saved.
 #[inline(never)]
 fn leave_exit(m: &mut Machine, state: u32, value: i64, Ghost(m0): Ghost<Machine>, Ghost(before): Ghost<Machine>,
-              Ghost(p): Ghost<&Program>) -> (r: (usize, i64, Ghost<RunEnd>))
+              Ghost(p): Ghost<&Program>, Ghost(log): Ghost<crate::view::ReadLog>) -> (r: (usize, i64, Ghost<RunEnd>))
     requires
         step_post(p, before, *old(m), Ctl::Exit(state, value)) || steps_post(p, before, *old(m), Ctl::Exit(state, value)),
         reaches(p.ap@, m0.g@, before.g@),
+        // The core cleared the preemption word only on its way out with
+        // `RESULT_PREEMPTED` (the core's part of H-store).
+        exit_clear(log, state),
     ensures run_post(p, m0, *final(m), (r.0, r.1), r.2@),
 {
     proof {
@@ -2843,8 +2890,9 @@ fn leave_exit(m: &mut Machine, state: u32, value: i64, Ghost(m0): Ghost<Machine>
 /// (the limit), or before the first instruction for a program heap whose
 /// range wraps. The machine is saved.
 #[inline(never)]
-fn leave_stuck(m: &mut Machine, env: &Env, reason: usize, Ghost(m0): Ghost<Machine>) -> (r: (usize, i64, Ghost<RunEnd>))
-    requires stop_ok(&env.p, reason),
+fn leave_stuck(m: &mut Machine, env: &Env, reason: usize, Ghost(m0): Ghost<Machine>, Ghost(log): Ghost<crate::view::ReadLog>)
+    -> (r: (usize, i64, Ghost<RunEnd>))
+    requires stop_ok(&env.p, reason), !log.cleared(),
     ensures run_post(&env.p, m0, *final(m), (r.0, r.1), r.2@),
 {
     env.rt.report(V2_REPORT_STUCK, m.bci, reason);

@@ -58,12 +58,13 @@ pub proof fn lemma_or_ge(w: usize, n: usize)
 /// preemption is requested).
 #[inline(always)]
 pub fn call_fast(m: &Machine, r: &Regs, env: &Env, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (b: bool)
-    requires m_ok(&env.p, *m, *r),
+    requires m_ok(&env.p, *m, *r), !old(log).cleared(),
     ensures
         b ==> r.sp@ - r.fr@ >= FRAME_WORDS + env.p.max_height + STACK_RESERVE + 1,
         // One read of the word; the fast path only when it found no request.
         final(log).reads() == old(log).reads().push(final(log).reads().last()),
         b ==> !final(log).reads().last(),
+        !final(log).cleared(),
 {
     let w = env.pre.word_read(Tracked(&mut *log));
     let free = r.sp.diff(r.fr);
@@ -155,6 +156,7 @@ pub fn push_call(m: &mut Machine, r: &mut Regs, p: &Program, target: usize, entr
 #[inline(always)]
 pub fn op_invoke_static(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, d: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
+        !old(log).cleared(),
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         toit_spec::v2::prim::grows_stack(opcode),
         opcode != 97,
@@ -162,6 +164,7 @@ pub fn op_invoke_static(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, op
         bci + 3 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
+        crate::step::clear_post(*old(log), *final(log), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -204,6 +207,7 @@ pub fn op_invoke_static(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, op
 #[inline(always)]
 pub fn op_invoke_virtual(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, sel: i64, n: usize, len: usize, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
+        !old(log).cleared(),
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         toit_spec::v2::prim::grows_stack(opcode),
         opcode != 97,
@@ -212,6 +216,7 @@ pub fn op_invoke_virtual(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, o
         bci + len < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
+        crate::step::clear_post(*old(log), *final(log), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;

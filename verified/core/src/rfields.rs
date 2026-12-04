@@ -389,6 +389,7 @@ pub fn op_store_field_this(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize,
 #[inline(always)]
 pub fn op_invoke_virtual_get(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, sel: usize, u: bool, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
+        !old(log).cleared(),
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         !crate::cpu::tail_op(toit_spec::v2::bytecodes::base_op(opcode)), !crate::cpu::branch_back_op(toit_spec::v2::bytecodes::base_op(opcode)),
         u == sp::twin_at(env.p.ap@, old(m).g@), u ==> env.p.ap@.unchecked,
@@ -399,6 +400,7 @@ pub fn op_invoke_virtual_get(m: &mut Machine, r: &mut Regs, env: &Env, bci: usiz
         bci + 3 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
+        crate::step::clear_post(*old(log), *final(log), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -447,6 +449,7 @@ pub fn op_invoke_virtual_get(m: &mut Machine, r: &mut Regs, env: &Env, bci: usiz
 #[inline(always)]
 pub fn op_invoke_virtual_set(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode: u8, sel: usize, u: bool, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires
+        !old(log).cleared(),
         rhandler_pre(&env.p, *old(m), *old(r), bci, opcode),
         !crate::cpu::tail_op(toit_spec::v2::bytecodes::base_op(opcode)), !crate::cpu::branch_back_op(toit_spec::v2::bytecodes::base_op(opcode)),
         u == sp::twin_at(env.p.ap@, old(m).g@), u ==> env.p.ap@.unchecked,
@@ -457,6 +460,7 @@ pub fn op_invoke_virtual_set(m: &mut Machine, r: &mut Regs, env: &Env, bci: usiz
         bci + 3 < 0x1000_0000,
     ensures rpost(&env.p, *old(m), *old(r), *final(m), *final(r), c),
         read_post(&env.p, old(m).with(*old(r)), final(m).with(*final(r)), old(log).reads(), final(log).reads(), c),
+        crate::step::clear_post(*old(log), *final(log), c),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
