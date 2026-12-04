@@ -1727,6 +1727,38 @@ the collector that fails when only the crate's name changes, `lib` to
 prints the ten closest (`rlimit-evidence.txt`); at the branch's head the
 allow-list is empty and the closest is `loader::prepare` at 46.1 %.
 
+**Why a proof can depend on a name** (branch proofs/robustness-2,
+2026-12-04). The collector's `statement::collect` verified with the
+crate named `lib` and failed with `toit_gc` (and later, unrenamed, once
+the generational modules joined the crate). Verus' queries for the two
+names are the same SMT text up to the names: the transcript of module
+`statement` (`--log smt`), with `toit_gc` renamed back to `lib`, is token
+for token the other one (173,076 tokens). Replayed in Z3 4.16.0 alone,
+its eight queries spend the same resources for the first five whatever
+the crate is called and then diverge; the last one, `collect`'s, is
+proved with the names `lib`, `aaa` and `toit_gc` and given up
+(`unknown`, under its limit) with `liz`, `zzz` and `toit_gb`. So it is
+Z3's search (its order of matching and case splits follows hashes of the
+terms, which include the symbols' names) and not Verus' encoding that
+changes, the "rename" perturbation of the studies of SMT instability
+(Mariposa); a proof near the edge of what the solver finds passes or not
+by the luck of the names, as with another random seed. Remedy: make the
+query easy rather than lucky. In `collect` the failing step was
+`collected_pages` from the facts the function had just proved (stated
+for `t.tn`, needed for `w.pages`); `statement::lemma_collected_pages`
+does that step in a query of its own. Since then `collect` verifies with
+the crate names `lib`, `toit_gc` and `zzz`, both widths, in module order
+and alone, and (as `lib`) with Z3 seeds 1 to 3, at 23-34 % of its limit
+(before: 30-46 % where it passed; alone it failed with every name and
+width). Left: `slide::slide` uses 21-52 % of its limit depending on the
+name (41 % under `lib`); 53 % of its quantifier instantiations are
+`fpages_ok`'s pairwise ordering of the from-pages (a trigger on two page
+starts: every pair of them), and hiding `fpages_ok` there left a loop
+invariant unproved; `statement::lemma_objs` fails with seed 3 at 32 bits
+(3.9 M units: given up, not out of resources). Seeds and names are not
+gate invocations; the margin check keeps the gate's own ones at a factor
+of two.
+
 The gate (`verified/check.sh`) runs Verus (both widths), the audit, the
 contract table, the layout table and the epoch on every change; with
 `--tests` the C++ matrix's fast tier, the device checks (`layout-device`,
