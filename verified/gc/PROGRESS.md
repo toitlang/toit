@@ -1,5 +1,19 @@
 # verified/gc progress
 
+## Generational collection, stage D: the core's barrier contract (2026-12-04)
+
+Branch gc/generational-core-barrier (GENERATIONAL.md section 11). The
+remembered-set invariant is part of `view::Heap`'s type invariant (ghost
+`young_base` and `running` in the heap model; the running stack left
+out); the field, element and array-copy stores mark the card before the
+store (the only executable change: device core objects +104 / +18 bytes on
+thumbv7m / riscv32imac, host instructions 0.65-1.69 % fewer); the link of
+a mark to the card byte (`Heap::lemma_card_byte`); `set_word`'s trusted
+contract and the `Heap::new` sentence AWAITING THE OWNER
+(verified/core/TRUSTED.md). `src/grun.rs`: the running stack's card
+(`mark_running`, `lemma_rs_running`). Verus: 607 verified at 64 and 32
+bits.
+
 ## Generational collection, stage B'': the end-to-end theorem (2026-12-04)
 
 Branch gc/generational-b2-bridge (GENERATIONAL.md section 10.1).
