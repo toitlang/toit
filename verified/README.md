@@ -52,7 +52,11 @@ It fails (non-zero exit) unless:
    per-function resource use of all of them (Verus' JSON output) and fails
    when a function used more than the threshold share of its rlimit
    (`RLIMIT.toml`: 50 %, and a reviewed allow-list) in any invocation; it
-   prints the ten closest.
+   prints the ten closest. Not in the gate (most of an hour), run before
+   the integration branch advances over core or collector proof changes
+   and weekly: `verified/check.sh --only proof-stress` (`tools/
+   proof_stress.sh`), the theorems and the 20 closest functions under
+   three Z3 seeds and three crate names, failing when one fails in any.
 2. **Every escape hatch is allowlisted** in `TRUSTED.toml` with a one-line
    justification and the exact count per item; unlisted occurrences, count
    changes, `TODO` justifications and stale entries all fail. The scanner

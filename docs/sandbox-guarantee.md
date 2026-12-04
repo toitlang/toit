@@ -1765,6 +1765,36 @@ invariant unproved; `statement::lemma_objs` fails with seed 3 at 32 bits
 gate invocations; the margin check keeps the gate's own ones at a factor
 of two.
 
+**The stress run** (`verified/tools/proof_stress.sh`, `verified/check.sh
+--only proof-stress`; not part of the gate: most of an hour) turns that
+fragility into a number. It re-verifies the top-level theorems of
+`verified/THEOREMS.txt` and the 20 functions closest to their limit in
+the margin check's table, each in its whole module (the order and solver
+process of the gate), in the gate's direct invocations (spec, core, core
+with `split-loop`, collector; 64 and 32 bits), under every combination of
+a Z3 seed (Verus `--smt-option smt.random_seed`, 0 is Z3's default) and a
+crate name (`--crate-name` of the crate verified: every one of its
+symbols renamed in the queries; the gate's name is one of them). Neither
+option changes what is verified: the crates' text, vstd and the imported
+crates are the gate's. It prints per function the share of variants it
+verified in and the least and most units it used, lists any other
+function of those modules that failed in a variant, and fails on either;
+its self-test gives a scratch lemma a limit between the least and the
+most it uses under four seeds and requires the run to report it. What a
+pass shows: no chosen proof depends on Z3's luck within these variants
+(it does not show more seeds or names would pass). It is to be run before
+the integration branch advances over a proof change in the core or the
+collector, and at least weekly (as the slow tier's mutant pass). First
+full run (branch proofs/stress, 3 seeds by 3 names, 8 configurations, 72
+verifications, 44 min 28 s wall with two at a time on the shared gate
+machine): the 90 chosen functions verified in every variant (the
+widest spreads of units: `slide::slide` 3.0 times, `places::do_obj` 4.5,
+`loader::prepare` 3.6, `step::step_r` 2.9); of the other 843 functions of
+their 36 modules (22,230 verifications in all) three verifications
+failed, all in the collector: `slide::slide_obj` with seed 2 at 64 bits
+(two names) and `statement::lemma_objs` with seed 2 under a renamed crate
+at 32 bits. None of the spec or the core.
+
 The gate (`verified/check.sh`) runs Verus (both widths), the audit, the
 contract table, the layout table and the epoch on every change; with
 `--tests` the C++ matrix's fast tier, the device checks (`layout-device`,
