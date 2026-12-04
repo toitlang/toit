@@ -66,6 +66,7 @@ pub mod inplace;
 pub mod itrace;
 pub mod icollect;
 pub mod entry;
+pub mod gen;
 #[cfg(toit_gc_bridge)]
 pub mod bridge;
 #[cfg(toit_gc_bridge)]
