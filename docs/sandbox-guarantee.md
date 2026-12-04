@@ -1637,12 +1637,95 @@ existing tests are to notice, and what would remove it.
 
 | Item | If wrong | Evidence | Removal |
 |---|---|---|---|
-| Verus 0.2026.11.02 (VIR to SMT encoding, the mode checker, erasure) and vstd's axioms (`raw_ptr` `PointsTo`, `Seq`, `Map`) | a proof that does not hold; erased code that differs from the verified | `--no-cheating` cross-check of the escape-hatch audit; Verus' own test suite | accept as TCB (as seL4 accepts Isabelle) |
+| Verus 0.2026.11.02 (VIR to SMT encoding, the mode checker, erasure) and vstd's axioms (`raw_ptr` `PointsTo`, `Seq`, `Map`; vstd 0.0.0-2026-11-01-0251 with `alloc` only, its lemmas verified in the gate: below) | a proof that does not hold; erased code that differs from the verified | `--no-cheating` cross-check of the escape-hatch audit; Verus' own test suite | accept as TCB (as seL4 accepts Isabelle) |
 | Z3 (the solver Verus uses; also the IEEE binary64 checks of section `ieee`) | as above | none in this repository | accept |
 | VeriFast (C) and its options `-fno-strict-aliasing -assume_left_to_right_evaluation` | a C++ proof that does not hold for the compiled code (C++11 leaves argument evaluation order unspecified; the VM is not built with `-fno-strict-aliasing`) | mutants (below); verified/CXX-ANNOTATED-PILOT.md argues each object word is accessed at one type | accept the tool; remove the options' gap by review rules or by porting the code |
 | ESBMC, Frama-C/WP | bounded results only (below) | since 2026-12-03 (branch proofs/mutation-coverage) a mutant of every model-checker family (227 of 228; snapshot-reach, which checks the harness library itself, is listed with its reason), in every configuration class it runs in (LP64, the hosts' ILP32, the devices'), and of every property group of every harness (an assertion message's prefix, the unprefixed messages as one group; in the quota, floor and mailbox harnesses each message: 262 of 287 groups, the other 25 listed with their reasons), machine-checked at every gate run (`mutation-check.sh`, `mutation-coverage.txt`: a missing or stale entry fails), each mutant with a recorded killed run of the current text of its harness and change (the mutant ledger; the slow tier's mutant pass for the collector glue and the allocators). The mutants found three blind checks, now fixed: the not_oom property of timer.delete, timer.arm and events.unregister_monitor_notifier held vacuously (the harnesses' null object was never a heap reference; the exact results they also assert still excluded an out-of-memory error), and the mailbox jobs did not see a removal or a delivery that changes the queue before it takes the mailbox lock; no VM defect | accept the tools |
 | The rendering tool `verified/tools/cxx_render.toit` (2609 lines, Toit, no proof) | the C that VeriFast proved is not what the C++ means | drift check (each sidecar's copy compared token by token with the source; committed renderings regenerated in the gate); 826 `static_assert`s on constants in 87 files, compiled for x86-64 and i686 (and for the three device configurations by section `cxx-device`); 2 drift self-tests; 5 rule-refusal mutants; 487 VeriFast mutant definitions in `run.sh` (367 before branch proofs/mutation-coverage; most must fail on both widths), each a reverted bug fix or a weakened check; one machine-code comparison (the finalizer unlink loop, Clang -O1, x86 only). Since 2026-11-28 every gate run records the counts (`cxx-evidence.txt` in the gate's log directory, printed by `tools/gate-commit.sh`; the gate fails unless every started mutant is killed): at 69abaa45b (gate/hardening with wip/collector-proofs a598374dc), render ok (82 sidecars), 2 of 2 drift self-tests, 500 entries, 384 mutants started (373 definitions), 760 mutant lines killed, 0 surviving, 1433 checks ok, 0 FAIL, 0 no verdict; on branch proofs/mutation-coverage (fast tier, 2026-12-03, with the model-checker families' mutants): render ok (86 sidecars), 668 entries, 744 mutants started, 1613 mutant lines killed, 0 surviving, 2461 checks ok, and the slow tier's mutant pass 291 mutant jobs killed | port the C++ to Rust (each port removes its rendering); an independent semantic check of the printer (compile rendered C and source C++ and compare behaviour on generated inputs) |
 | What the AST is of | the C++ was rendered from Clang's AST of the **host** build (`-DTOIT_DEPLOY -DTOIT_VERIFIED_CORE`, x86-64 and i686); the device compilers are not what was proved | since 2026-11-28 `verified/check.sh` section `cxx-device` compares on every change every rendered function's preprocessed tokens, host i686 against the ESP32, ESP32-C6 and ESP32-S3 firmware configurations (`verified/tools/device_config.sh`: the firmware's GCC and flags), the renderings' constant checks compiled for each device, and the ABI facts; every difference is listed in `verified/cxx/annotated/device-differences.toml` (an unlisted or stale one fails). Of 571 definitions 4 differ, alike on all chips (5 until branch proofs/primitive-leftovers): `v2_validate` (empty on the device), `OS::get_platform` and `OS::get_architecture` (host OS layer; the device's, in os_esp32.cc, are rendered from each firmware configuration's own Clang AST and proved with the two primitives: `prims/platform_esp32*.render`, `@device` sidecars), `shortest_significand` (trusted either way); `primitive_seconds_since_epoch_local` differed (errno instead of the tm_wday sentinel) and was a device bug (newlib sets no errno when mktime fails; fixed, the device compiles the proved text). The page size (4 KB on the devices, 32 KB on every host build) and newlib's 64-bit `time_t` are proved with the device values too (`run.sh` `device_entries`: heap/limits, heap/object_move, heap/scavenge_roots, model/objects, and since branch audit/device-config-coverage the 14 renderings that use a page-derived name of the model (the decoder, the encoder and its two traversals, ffi, sender, young-allocation, gc-mark-roots, gc-mark-process, gc-overflow-card, scheduler-gc-targets, array-new, array-new-allocation, process-ids: until then proved with the hosts' 32 KB only, although this row said nothing was); prims/local_epoch, prims/time_info). **Proved for the host configuration only:** nothing any more among the renderings (was: `primitive_seconds_since_epoch_local`, `OS::get_platform`, `OS::get_architecture`, the local-time proofs, and until branch audit/device-config-coverage the page size of the 14 renderings above); `device-mc-check.sh` (section `cxx-device`) fails when a rendering with a page-derived name is not verified with the devices' page size. For the model-checker jobs see 1.5. Reviewed, not mechanically checked: plain `char` is unsigned on the devices, int64 and double are 8-aligned, `int32_t` is `long` (56 ABI facts listed); device runs of the suites | (done: a Clang AST of the device configuration, `clang-ast.sh --device`, for the functions the devices compile otherwise) |
+
+**What "proved" means: the Verus invocations.** A Rust proof of this
+document holds when every one of the following invocations reports 0
+errors (`verified/check.sh`, sections in parentheses; each is a part of
+`verified/gate.sh`), and section `rlimit-margin` finds every verified
+function within its resource margin in each of them. All use one Verus
+executable, 0.2026.11.02.8bf68ee (`/opt/verus`, commit 8bf68ee741df,
+toolchain 1.99.1), its Z3 4.16.0, and one vstd: crates.io
+0.0.0-2026-11-01-0251 (the version every crate's `Cargo.lock` pins), with
+its `alloc` feature only (what Cargo resolves for the core; the spec's
+`std` is off there), edition 2021, verified by that Verus in the gate.
+For the direct invocations `verified/tools/verus_target.sh` builds that
+vstd (and `verus_builtin`) per target into `build/verus-TARGET` next to
+a copy of the Verus executables (the installation's proc macros and Z3);
+`cargo verus verify` builds and verifies it as a dependency. No
+invocation passes `--rlimit`: a function's limit is 10 rlimit seconds
+(3,000,000 Z3 resource units each), or N with `#[verifier::rlimit(N)]`
+(three functions: `step::step_r` and `step::step_c` 200,
+`readonly::lemma_step_ro` 60).
+
+| Section | Crates | Target (`usize`) | Features and cfgs |
+|---|---|---|---|
+| `verus` | spec; core; core again with `split-loop` (the spec's exported metadata imported) | `x86_64-unknown-linux-gnu` (64 bits) | spec: none (its features only gate erased code); core: `checked-loop`, `layout-tables`, `preempt-a-lot` (debug builds' flag) |
+| `verus32` | the same three | `i686-unknown-linux-gnu` (32 bits: the 32-bit host, the stand-in for the devices) | the same |
+| `verus-cargo` | vstd, spec, core as Cargo builds them (`cargo verus verify` on `verified/core`; the ctest `verified_core_verify` runs the same command, the gate's host ctest leaves it out as this section's duplicate) | host (64 bits) | core: its default features `checked-loop`, `layout-tables`, without `preempt-a-lot`: the configuration of release host builds, verified only here; Cargo's rustc flags and crate metadata |
+| `verus-gc` | the collector `verified/gc` (under Verus' default crate name `lib`, as `verified/gc/check.sh` always ran it; with `--cfg toit_gc_bridge`), the spec and the core imported from metadata exported without verification | both | the core's cfgs as in `verus` |
+
+Not a proof: section `vmverify` runs the unit tests and a differential
+sample of the VM's verifier glue (`verified/vmverify`, no Verus code);
+the escape-hatch audit's `verus --no-cheating --no-verify` runs (section
+`verus`'s 64-bit installation; `verified/gc/check.sh` section `audit` for
+the collector) only report locations. Not verified directly: the device
+configurations of the core (no `checked-loop`, no `layout-tables`; with or
+without `split-loop`), which only leave code out (one `match` arm under
+`not(feature = "checked-loop")` in `machine.rs` is compiled only there).
+
+How this came to be stated (branch proofs/robustness, 2026-12-04): until
+then the invocations differed by accident. Section `verus` used the
+installation's prebuilt vstd (`/opt/verus/vstd.vir`: features `std` and
+`alloc`, edition 2018, built by the Verus release and never verified by
+the gate), `verus32` a vstd built from the crates.io sources with `std`
+and `alloc`, edition 2018, verified, the ctest the crates.io vstd with
+`alloc`, edition 2021, verified by Cargo, and the collector was not in the
+gate (`verified/gc/check.sh`, run by hand, with the installation's vstd at
+64 bits). The vstd **sources** were the same: the crates.io package is
+cut from Verus commit 9efe4d942e35 (a version-bump commit beside the
+main line), the installation from 8bf68ee741df, and their `source/vstd`
+and `source/builtin` trees are identical (git trees 63d4b2526a29 and
+aee8c2a2bd36; the three commits in between change only `rust_verify`,
+the `--no-cheating` flags and an `assume_unsupported_attributes` escape
+hatch, and version strings); the package's `.rs` files are byte for byte
+the tree's. What differed was the build: `std` (more axioms and broadcast
+lemmas in every query's context) and the edition. That alone moved
+proofs: twice in one day a function went past its limit in only one
+invocation (`walk::walk_method` 3 M to more than 300 M units under the
+ctest; `step::step_r` 11 times more expensive in the 32-bit split loop).
+With one vstd, the 64-bit spec run gives exactly the ctest's resource use
+for all 1150 of its functions (before: 528 equal); the remaining
+differences between invocations are deliberate (word width, features).
+The pinned vstd verifies 1950 functions (2159 with `std`). Kept as two
+required checks, not merged: `verus-cargo` is the only invocation of the
+release configuration (no `preempt-a-lot`) and the only one that runs
+Verus the way Cargo builds the crates; `verus`/`verus32` the only ones of
+`preempt-a-lot`, `split-loop` and 32-bit words.
+
+**The resource margin** (`verified/tools/rlimit_margin.sh`,
+`verified/RLIMIT.toml`): no verified function of the spec, the core or
+the collector may use more than 50 % of its limit in any of the
+invocations above (from their `--output-json --time-expanded` output, no
+second verification), unless the allow-list admits it (an entry with a
+reason and a cap, failing when it goes stale). A function near its limit
+is the one that fails after an unrelated change; 50 % leaves a factor of
+two. Measured at the branch's head, for the 174 functions that use at
+least 1 M units and are verified in more than one invocation, the ratio
+of the most to the least any invocation used is 1.05 in the median, 1.51
+at the 90th, 1.76 at the 95th and 2.71 at the 99th percentile, at most
+3.56 (`loader::prepare`, 64 against 32 bits): a factor of two covers the
+usual spread. The outliers (100 times for `walk_method` with the other
+vstd, 16 times for `step::step_machine` between the widths, a proof of
+the collector that fails when only the crate's name changes, `lib` to
+`toit_gc`) no threshold catches; running every invocation does. The gate
+prints the ten closest (`rlimit-evidence.txt`); at the branch's head the
+allow-list is empty and the closest is `loader::prepare` at 46.1 %.
 
 The gate (`verified/check.sh`) runs Verus (both widths), the audit, the
 contract table, the layout table and the epoch on every change; with

@@ -76,6 +76,8 @@ pub mod bridge;
 pub mod proto_gen;
 #[cfg(toit_gc_bridge)]
 pub mod gbridge;
+#[cfg(toit_gc_bridge)]
+pub mod gspec;
 
 verus! {
 

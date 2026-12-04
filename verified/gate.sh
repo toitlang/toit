@@ -19,6 +19,8 @@
 #
 #   part                                       needs
 #   host-sdk, asan-build, verus, verus32,      -
+#     verus-cargo, verus-gc,
+#     rlimit-margin-self-test,
 #     ieee, no-python, no-python-self-test,
 #     ctest-accept-self-test,
 #     epoch, epoch-self-test,
@@ -29,6 +31,8 @@
 #     contracts,
 #     layout-table, audit-test
 #   audit                                      host-sdk, verus
+#   rlimit-margin                              (after) verus, verus32,
+#                                              verus-cargo, verus-gc
 #   layout-check, sandbox-ctests,              host-tests-build
 #     redteam4-A-cert (its load-record case
 #     runs a ctest binary)
@@ -132,6 +136,12 @@ declare -A DEPS=(
   # check.sh sections.
   [verus]=""
   [verus32]=""
+  [verus-cargo]=""
+  [verus-gc]=""
+  # Reads the JSON output of the four Verus sections (also when one of
+  # them fails: it then reports what is missing).
+  [rlimit-margin]="~verus ~verus32 ~verus-cargo ~verus-gc"
+  [rlimit-margin-self-test]=""
   # The audit reads the `verus --no-cheating` logs section verus writes
   # (also when a proof fails, as in a serial check.sh run).
   [audit]="~verus host-sdk"
@@ -218,9 +228,13 @@ part_host32-build() {
   reconfigure "$REPO/build/host32" \
     && ninja -C "$REPO/build/host32" build_tools && ninja -C "$REPO/build/host32" build_version_file
 }
+# The ctest verified_core_verify (`cargo verus verify` on verified/core) is
+# left out: check.sh section verus-cargo runs the same command (with JSON
+# output for the resource margin), so the gate runs it once.
+CTEST_DUPLICATES='^verified_core_verify$'
 part_ctest-host() {
   local out="$LOGS/ctest-host.out" rc
-  (cd "$HOST" && ctest -j "$CTEST_JOBS" --timeout 600) 2>&1 | tee "$out"
+  (cd "$HOST" && ctest -j "$CTEST_JOBS" --timeout 600 -E "$CTEST_DUPLICATES") 2>&1 | tee "$out"
   rc=${PIPESTATUS[0]}
   [ "$rc" -eq 0 ] && return 0
   # Every failure must be a known environmental one, or a flaky test (the
@@ -441,6 +455,19 @@ for tier in "" slow-; do
 done
 if [ -n "${STATE[cxx]+x}" ] && [ "${STATE[cxx]}" = passed ] && [ ! -f "$CHECK_LOGS/cxx-evidence.txt" ]; then
   echo "gate: cxx passed without an evidence file ($CHECK_LOGS/cxx-evidence.txt)"
+  bad=1
+fi
+# The proofs' resource margin (section rlimit-margin): the threshold, the
+# ten functions closest to their limit, the result.
+ev="$CHECK_LOGS/rlimit-evidence.txt"
+if [ -f "$ev" ]; then
+  cp "$ev" "$LOGS/rlimit-evidence.txt"
+  echo
+  echo "=== resource margin of the proofs (rlimit-evidence.txt)"
+  sed 's/^/  /' "$ev"
+fi
+if [ "${STATE[rlimit-margin]:-}" = passed ] && ! grep -q '^rlimit margin: passed' "$ev" 2> /dev/null; then
+  echo "gate: rlimit-margin passed without evidence of it ($ev)"
   bad=1
 fi
 echo "gate: load $(cut -d' ' -f1-3 /proc/loadavg) at the end"

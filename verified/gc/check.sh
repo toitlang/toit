@@ -18,7 +18,12 @@
 #   verus    Verus with 64-bit words, the bridge included (the spec and
 #            core crates imported from their exported metadata; they are
 #            verified by verified/check.sh, here only exported).
-#   verus32  The same with 32-bit words (i686, verified/tools/verus_target.sh).
+#   verus32  The same with 32-bit words (i686).
+#            Both with the Verus installations of verified/check.sh
+#            (verified/tools/verus_target.sh: the vstd every proof of the
+#            gate uses), JSON output with the per-function resource use
+#            (--json-dir DIR: copied to DIR/gc.json and DIR/gc.word32.json
+#            for verified/check.sh section rlimit-margin).
 #   audit    The escape hatches of src/ against the crate's entries in
 #            verified/TRUSTED.toml (counts per file and kind; unlisted or
 #            changed counts fail; verified/tools/trust_audit.toit checks the
@@ -29,7 +34,7 @@
 #            and thumbv7m with --gc-sections: no panic or formatting
 #            machinery may survive; prints the code size.
 #
-# Usage: verified/gc/check.sh [--only NAME[,NAME...]]
+# Usage: verified/gc/check.sh [--only NAME[,NAME...]] [--json-dir DIR]
 # Exit code non-zero on any failure.
 
 set -uo pipefail
@@ -44,9 +49,11 @@ mkdir -p "$TMPDIR"
 JOBS="${JOBS:-6}"
 
 ONLY=""
+JSON_DIR=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --only) shift; ONLY="$1" ;;
+    --json-dir) shift; JSON_DIR="$1" ;;
     -h|--help) sed -n '/^# Checks/,/^# Exit/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -58,14 +65,19 @@ FAILED=0
 fail() { echo "FAIL: $*"; FAILED=1; }
 section() { echo; echo "== $*"; }
 
+W64_TARGET=x86_64-unknown-linux-gnu
 W32_TARGET=i686-unknown-linux-gnu
+# The Verus installation for TARGET (verified/tools/verus_target.sh).
+pinned_verus() {
+  flock "$REPO/build/.verus-target.lock" "$VERIFIED/tools/verus_target.sh" "$1" "$REPO/build/verus-$1"
+}
 CORE_CFGS=(--cfg toit_vcore_hosted --cfg 'feature="checked-loop"' --cfg 'feature="layout-tables"' --cfg 'feature="preempt-a-lot"')
 
 # The spec's and the core's metadata for the import, per word width, cached
-# by the hash of their sources.
+# by the hash of their sources and of the Verus installations (stamps).
 deps_hash() {
-  (cd "$VERIFIED" && find spec/src core/src spec/Cargo.toml core/Cargo.toml -type f -print0 | sort -z \
-     | xargs -0 sha256sum | sha256sum | cut -c1-16)
+  (cd "$VERIFIED" && { find spec/src core/src spec/Cargo.toml core/Cargo.toml -type f -print0 | sort -z \
+     | xargs -0 sha256sum; cat "$REPO"/build/verus-*-unknown-linux-gnu/stamp 2> /dev/null; } | sha256sum | cut -c1-16)
 }
 export_deps() {  # VERUS OUTDIR [TARGET-ARGS...]
   local verus="$1" out="$2"; shift 2
@@ -82,49 +94,55 @@ bridge_args() {  # OUTDIR
   echo "--cfg toit_gc_bridge --extern toit_spec=$1/libtoit_spec.rlib --import toit_spec=$1/toit_spec.vir" \
        "--extern toit_verified_core=$1/libtoit_verified_core.rlib --import toit_verified_core=$1/toit_verified_core.vir"
 }
-run_verus() {  # NAME VERUS LOG [ARGS...]
-  local name="$1" verus="$2" log="$3"; shift 3
-  local start end rc result
+run_verus() {  # NAME VERUS LOG JSON [ARGS...]
+  local name="$1" verus="$2" log="$3" json="$4"; shift 4
+  local start end rc verified errors total smt
   start=$(date +%s.%N)
-  (cd "$HERE" && "$verus" --crate-type=lib "$@" src/lib.rs --time) > "$log" 2>&1
+  (cd "$HERE" && "$verus" --crate-type=lib "$@" src/lib.rs --output-json --time-expanded) > "$json" 2> "$log"
   rc=$?
   end=$(date +%s.%N)
-  result=$(grep -E '^verification results:: ' "$log" | tail -1)
-  printf '%-8s %s; total %s ms (SMT %s ms), wall %s s\n' "$name" "${result#verification results:: }" \
-    "$(grep -E '^total-time:' "$log" | tail -1 | awk '{print $2}')" \
-    "$(grep -E 'total smt-time:' "$log" | tail -1 | awk '{print $3}')" \
-    "$(awk -v s="$start" -v e="$end" 'BEGIN { printf "%.1f", e - s }')"
-  if [ "$rc" -ne 0 ] || [[ "$result" != *" 0 errors"* ]]; then
+  read -r verified errors total smt <<< "$(jq -r 'select(.["verification-results"])
+      | "\(.["verification-results"].verified) \(.["verification-results"].errors) \(.["times-ms"].total) \(.["times-ms"].smt["smt-run"])"' \
+      "$json" 2> /dev/null | tail -1)"
+  printf '%-8s %s verified, %s errors; total %s ms (SMT %s ms), wall %s s\n' "$name" "${verified:-?}" "${errors:-?}" \
+    "${total:-?}" "${smt:-?}" "$(awk -v s="$start" -v e="$end" 'BEGIN { printf "%.1f", e - s }')"
+  if [ "$rc" -ne 0 ] || [ -z "$verified" ] || [ "${errors:-1}" != 0 ]; then
     grep -E '^error|^ *--> ' "$log" | head -40
     fail "$name: Verus did not report 0 errors (log: $log)"
   fi
 }
 
+# The installations first: their stamps are part of the cache key.
+V64=""; V32=""
+if want verus || want audit; then
+  V64="$(pinned_verus "$W64_TARGET")" || fail "cannot set up Verus for $W64_TARGET (verified/tools/verus_target.sh)"
+fi
+if want verus32; then
+  V32="$(pinned_verus "$W32_TARGET")" || fail "cannot set up Verus for $W32_TARGET (verified/tools/verus_target.sh)"
+fi
 HASH="$(deps_hash)"
+D64="$REPO/build/gcdeps/$HASH/w64"
+D32="$REPO/build/gcdeps/$HASH/w32"
 
-if want verus; then
-  section "Verus, 64-bit words ($(verus --version 2>/dev/null | sed -n 's/^ *Version: //p'))"
-  D64="$REPO/build/gcdeps/$HASH/w64"
-  if export_deps verus "$D64"; then
+if want verus && [ -n "$V64" ]; then
+  section "Verus, 64-bit words ($(verus --version 2>/dev/null | sed -n 's/^ *Version: //p'), $W64_TARGET)"
+  if export_deps "$V64" "$D64" --target "$W64_TARGET"; then
     # shellcheck disable=SC2046
-    run_verus gc verus "$BUILD/verus64.log" $(bridge_args "$D64")
+    run_verus gc "$V64" "$BUILD/verus64.log" "$BUILD/verus64.json" --target "$W64_TARGET" $(bridge_args "$D64")
+    [ -n "$JSON_DIR" ] && cp "$BUILD/verus64.json" "$JSON_DIR/gc.json"
   else
     fail "cannot export the spec and core crates (logs in $D64)"
   fi
 fi
 
-if want verus32; then
+if want verus32 && [ -n "$V32" ]; then
   section "Verus, 32-bit words ($W32_TARGET)"
-  if VERUS32="$(flock "$REPO/build/.verus-target.lock" "$VERIFIED/tools/verus_target.sh" "$W32_TARGET" "$REPO/build/verus-$W32_TARGET")"; then
-    D32="$REPO/build/gcdeps/$HASH/w32"
-    if export_deps "$VERUS32" "$D32" --target "$W32_TARGET"; then
-      # shellcheck disable=SC2046
-      run_verus gc32 "$VERUS32" "$BUILD/verus32.log" --target "$W32_TARGET" $(bridge_args "$D32")
-    else
-      fail "cannot export the spec and core crates for $W32_TARGET (logs in $D32)"
-    fi
+  if export_deps "$V32" "$D32" --target "$W32_TARGET"; then
+    # shellcheck disable=SC2046
+    run_verus gc32 "$V32" "$BUILD/verus32.log" "$BUILD/verus32.json" --target "$W32_TARGET" $(bridge_args "$D32")
+    [ -n "$JSON_DIR" ] && cp "$BUILD/verus32.json" "$JSON_DIR/gc.word32.json"
   else
-    fail "cannot set up Verus for $W32_TARGET"
+    fail "cannot export the spec and core crates for $W32_TARGET (logs in $D32)"
   fi
 fi
 
@@ -159,10 +177,9 @@ if want audit; then
     fail "escape hatches differ from verified/TRUSTED.toml (< found, > listed)"
   fi
   # Verus' own detector: each rejected location must be a listed file.
-  D64="$REPO/build/gcdeps/$HASH/w64"
-  if export_deps verus "$D64"; then
+  if [ -n "$V64" ] && export_deps "$V64" "$D64" --target "$W64_TARGET"; then
     # shellcheck disable=SC2046
-    (cd "$HERE" && verus --crate-type=lib $(bridge_args "$D64") src/lib.rs --no-cheating --no-verify) > "$BUILD/nocheat.log" 2>&1
+    (cd "$HERE" && "$V64" --crate-type=lib --target "$W64_TARGET" $(bridge_args "$D64") src/lib.rs --no-cheating --no-verify) > "$BUILD/nocheat.log" 2>&1
     bad=0
     while read -r loc; do
       file="${loc%%:*}"

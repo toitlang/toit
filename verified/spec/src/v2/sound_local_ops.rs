@@ -798,6 +798,23 @@ pub proof fn lemma_step_is_as(p: Program2, c: Cert, trusted: bool, s: State2)
         IS_CLASS <= cur_op(p, s) && cur_op(p, s) <= AS_INTERFACE_WIDE,
     ensures step_ok(p, c, s),
 {
+    if cur_op(p, s) <= IS_INTERFACE_WIDE {
+        lemma_step_is(p, c, trusted, s);
+    } else {
+        lemma_step_as(p, c, trusted, s);
+    }
+}
+
+/// IS_CLASS .. IS_INTERFACE_WIDE: the operand is replaced by a boolean.
+/// (A lemma of its own: with AS_* in one proof, the step used two thirds
+/// of its resource limit.)
+#[verifier::spinoff_prover]
+proof fn lemma_step_is(p: Program2, c: Cert, trusted: bool, s: State2)
+    requires
+        accepts(p, c, trusted), wf(p, c, s), small(s),
+        IS_CLASS <= cur_op(p, s) && cur_op(p, s) <= IS_INTERFACE_WIDE,
+    ensures step_ok(p, c, s),
+{
     lemma_instr(p, c, trusted, s);
     let op = cur_op(p, s);
     let m = cur_m(s);
@@ -806,31 +823,46 @@ pub proof fn lemma_step_is_as(p: Program2, c: Cert, trusted: bool, s: State2)
     let h = k.len() as int;
     let len = opcode_length2(op);
     let enc = if op % 2 == 0 { b1_of(p, m, off) } else { w1_of(p, m, off) };
-    let interface = op == IS_INTERFACE || op == IS_INTERFACE_WIDE || op == AS_INTERFACE || op == AS_INTERFACE_WIDE;
-    let is_op = op <= IS_INTERFACE_WIDE;
-    if is_op {
-        assert(step(p, s) == op_is(p, s, enc, interface, len)) by { reveal(step); }
-    } else {
-        assert(step(p, s) == op_as(p, s, enc, interface, len)) by { reveal(step); }
-    }
-    assert(value_operands(k, 1) && (op > IS_INTERFACE_WIDE || leaves0(p, m, h, 1))
-        && typecheck_index_ok(p, op, enc));
+    let interface = op == IS_INTERFACE || op == IS_INTERFACE_WIDE;
+    assert(step(p, s) == op_is(p, s, enc, interface, len)) by { reveal(step); }
+    assert(value_operands(k, 1) && leaves0(p, m, h, 1) && typecheck_index_ok(p, op, enc));
     lemma_top_good(p, c, trusted, s, 0);
     lemma_typecheck(p, c, trusted, s, at(s, 0), enc / 2, enc % 2 == 1, interface);
     let r = typecheck(p, s, at(s, 0), enc / 2, enc % 2 == 1, interface);
-    if is_op {
-        let v = if r is Yes { true2(p) } else { false2(p) };
-        assert(good(s.heap, v)) by {
-            assert(good(s.heap, p.roots[1]));
-            assert(good(s.heap, p.roots[2]));
-        }
-        let s2 = goto(put(s, 0, v), s.bci + len);
-        assert(step(p, s) == Outcome2::Next(s2));
-        assert(s2.stack =~= s.stack.subrange(0, s.stack.len() - 1).push(v));
-        assert(post(p, c, m, off, k, trusted) == Some(k.update(h - 1, Kind::Val)));
-        assert(k.update(h - 1, Kind::Val) =~= k.subrange(0, h - 1).push(Kind::Val));
-        lemma_pop_push(p, c, trusted, s, s2, 1, v, Kind::Val, 0);
-    } else if r is Yes {
+    let v = if r is Yes { true2(p) } else { false2(p) };
+    assert(good(s.heap, v)) by {
+        assert(good(s.heap, p.roots[1]));
+        assert(good(s.heap, p.roots[2]));
+    }
+    let s2 = goto(put(s, 0, v), s.bci + len);
+    assert(step(p, s) == Outcome2::Next(s2));
+    assert(s2.stack =~= s.stack.subrange(0, s.stack.len() - 1).push(v));
+    assert(post(p, c, m, off, k, trusted) == Some(k.update(h - 1, Kind::Val)));
+    assert(k.update(h - 1, Kind::Val) =~= k.subrange(0, h - 1).push(Kind::Val));
+    lemma_pop_push(p, c, trusted, s, s2, 1, v, Kind::Val, 0);
+}
+
+/// AS_CLASS .. AS_INTERFACE_WIDE: the operand stays, or the check raises.
+#[verifier::spinoff_prover]
+proof fn lemma_step_as(p: Program2, c: Cert, trusted: bool, s: State2)
+    requires
+        accepts(p, c, trusted), wf(p, c, s), small(s),
+        AS_CLASS <= cur_op(p, s) && cur_op(p, s) <= AS_INTERFACE_WIDE,
+    ensures step_ok(p, c, s),
+{
+    lemma_instr(p, c, trusted, s);
+    let op = cur_op(p, s);
+    let m = cur_m(s);
+    let off = cur_off(p, s);
+    let k = cur_k(p, c, s);
+    let len = opcode_length2(op);
+    let enc = if op % 2 == 0 { b1_of(p, m, off) } else { w1_of(p, m, off) };
+    let interface = op == AS_INTERFACE || op == AS_INTERFACE_WIDE;
+    assert(step(p, s) == op_as(p, s, enc, interface, len)) by { reveal(step); }
+    assert(value_operands(k, 1) && typecheck_index_ok(p, op, enc));
+    lemma_top_good(p, c, trusted, s, 0);
+    lemma_typecheck(p, c, trusted, s, at(s, 0), enc / 2, enc % 2 == 1, interface);
+    if typecheck(p, s, at(s, 0), enc / 2, enc % 2 == 1, interface) is Yes {
         assert(post(p, c, m, off, k, trusted) == Some(k));
         assert(k.subrange(0, k.len() - 0) =~= k);
         assert(s.stack.subrange(0, s.stack.len() - 0) =~= s.stack);
@@ -885,7 +917,6 @@ proof fn lemma_step_is_branch(p: Program2, s: State2, d: int, target: int)
 }
 
 #[verifier::spinoff_prover]
-#[verifier::rlimit(30)]
 pub proof fn lemma_step_branch(p: Program2, c: Cert, trusted: bool, s: State2)
     requires
         accepts(p, c, trusted), wf(p, c, s), small(s),

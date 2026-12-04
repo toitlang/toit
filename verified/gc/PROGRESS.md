@@ -25,6 +25,28 @@ minor collection's card scan needs (`gscan::otiled`).
   collector (xtensa-esp32-none-elf with toit-esp, thumbv7m) disassembles
   identically.
 
+## Generational collection, stage B'': the end-to-end theorem (2026-12-04)
+
+Branch gc/generational-b2-bridge (GENERATIONAL.md section 10.1).
+
+- `src/gspec.rs` (bridge configuration): `theorem_minor_collection`: from
+  the core's state at a collection point (the hypotheses of
+  `bridge::lemma_spec_collection_core_ip_w` with `mheap_ok` and young
+  objects inside the non-program heap), `minor_collect`'s precondition and
+  `minor_done`, there is a state after weak processing, `zapped` from the
+  saved state with its old objects untouched, whose renumbering is a spec
+  `collection` and a `gc_steps` step represented by the core's heap model
+  at the collector's addresses. Route: the spec shadow state `sstate`
+  (young references in old objects' values nulled) is in the VM's layout
+  for the shadow heap (`lemma_struct_shadow`, `lemma_sstate`), so the
+  unchanged `bridge::lemma_fin_rep_w` runs on the shadow chain `ip_done`
+  names; restoring the old objects gives the real state after weak
+  processing (`lemma_zapped_restore`; a backing chain ending in a young
+  array is young, `lemma_backing_unshadow`); then the minor bridge.
+  This closes the transfer that stage B' left open.
+- Verus: 602 verified at 64 and at 32 bits (589 before; 13 new items);
+  `gspec` verifies with `--rlimit 5`. `THEOREMS.txt`: one new entry.
+
 ## Generational collection, stages B and B' (2026-12-04)
 
 Branch gc/generational-stage-b (GENERATIONAL.md section 8).

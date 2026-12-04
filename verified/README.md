@@ -25,6 +25,7 @@ directory of this repository.
 | `check.sh` | The merge gate (below). |
 | `TRUSTED.toml` | Allowlist of every place where code is trusted instead of proven. |
 | `THEOREMS.txt` | Generated list of what the crates claim, for review. |
+| `RLIMIT.toml` | The proofs' resource margin: the threshold share of its rlimit no verified function may exceed in any Verus invocation of the gate, and the reviewed exceptions. |
 | `tools/` | Toit tools (a Toit project; `make download-packages` installs its packages): the escape-hatch scanner `trust_audit.toit` used by `check.sh` (regression test: `tools/tests/trust_audit_test.sh`), the test drivers and their shared `harness.toit`. Run them with `toit run verified/tools/NAME.toit -- ARGS`. |
 
 ## The gate: `verified/check.sh`
@@ -38,11 +39,20 @@ verified/check.sh --tests    # also layout check, spec tests, sandbox ctests
 
 It fails (non-zero exit) unless:
 
-1. **Verus** reports `0 errors` for both crates
-   (`verus --crate-type=lib --cfg toit_vcore_hosted src/lib.rs` in `core/`,
-   `verus --crate-type=lib src/lib.rs` in `spec/`; `cargo verus verify` if
-   only cargo-verus is installed). Verified-item counts and times are
-   printed.
+1. **Verus** reports `0 errors` in every invocation of sections `verus`
+   (spec, core, core with `split-loop`; 64-bit words), `verus32` (the same
+   for 32-bit words), `verus-cargo` (`cargo verus verify` on `core/`: the
+   core with Cargo's default features, as the ctest `verified_core_verify`
+   runs it) and `verus-gc` (the collector, both widths). All of them prove
+   against one vstd: the crates.io version the lock files pin, with its
+   `alloc` feature, verified by the same Verus and Z3
+   (`tools/verus_target.sh`; docs/sandbox-guarantee.md section 2.1 lists
+   the invocations). Verified-item counts and times are printed. Then
+   section `rlimit-margin` (`tools/rlimit_margin.sh`) reads the
+   per-function resource use of all of them (Verus' JSON output) and fails
+   when a function used more than the threshold share of its rlimit
+   (`RLIMIT.toml`: 50 %, and a reviewed allow-list) in any invocation; it
+   prints the ten closest.
 2. **Every escape hatch is allowlisted** in `TRUSTED.toml` with a one-line
    justification and the exact count per item; unlisted occurrences, count
    changes, `TODO` justifications and stale entries all fail. The scanner

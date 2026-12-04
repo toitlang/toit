@@ -438,6 +438,25 @@ pub fn prepare(key: LoadKey, img: Option<&[u8]>, policy: Table<u8>, counts: Tabl
     }
 }
 
+/// `load_ok` does not read the program's `preempt_a_lot` flag (`recall`
+/// sets it). A lemma of its own, with the definitions below the tables
+/// hidden (only the fields matter): proved inside `recall`, it used half
+/// of that function's resource limit.
+#[verifier::spinoff_prover]
+proof fn lemma_load_ok_preempt(key: LoadKey, p0: Program, p: Program)
+    requires load_ok(key, &p0), p == (Program { preempt_a_lot: p.preempt_a_lot, ..p0 }),
+    ensures load_ok(key, &p),
+{
+    hide(layout_of);
+    hide(witness_ok);
+    hide(policy_view);
+    hide(policy_shape);
+    hide(le32s);
+    hide(lei32s);
+    hide(le16s);
+    hide(lews);
+}
+
 /// The program of a load record, for a run of a process of the record's
 /// group whose context has the key `key`, with the run's `preempt_a_lot`
 /// flag; `None` if the record holds no program or was loaded from another
@@ -457,7 +476,9 @@ pub fn recall(r: LoadRecord, key: &LoadKey, preempt_a_lot: bool) -> (res: Option
     match program {
         Some(p) => {
             let mut p = p;
+            let ghost p0 = p;
             p.preempt_a_lot = preempt_a_lot;
+            proof { lemma_load_ok_preempt(*key, p0, p); }
             let token = if key.accepted == V2_ACCEPTED || key.accepted == V2_TRUSTED { Some(Accepted::new()) } else { None };
             Some((p, token))
         }

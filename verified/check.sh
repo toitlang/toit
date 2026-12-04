@@ -19,15 +19,19 @@
 #   1. Verus on verified/core and verified/spec: 0 errors required, for
 #      64-bit words (the host) and for 32-bit words (i686 target); the core
 #      in both configurations of its run loop (whole, and split with the
-#      `split-loop` feature).
+#      `split-loop` feature); the core once more as Cargo builds it
+#      (`cargo verus verify`); the collector (verified/gc) for both widths.
+#      Every invocation proves against the same vstd (verus_target.sh).
+#      Then the resource margin: no verified function above the threshold
+#      share of its rlimit in any invocation (verified/RLIMIT.toml).
 #   2. Escape-hatch audit against verified/TRUSTED.toml (and a cross-check
 #      with `verus --no-cheating`); writes verified/THEOREMS.txt. The leaf
 #      contracts of verified/CONTRACTS.toml against both of their sides.
 #      No Python in the repository (verified/tools/no_python_check.sh). The
 #      recorded verification epoch is the one of the sources
 #      (verified/verification-epoch.cmake).
-#   3. With --tests: the self-tests of the audit, the no-Python check and
-#      the verification-epoch gate,
+#   3. With --tests: the self-tests of the audit, the resource-margin
+#      check, the no-Python check and the verification-epoch gate,
 #      layout check, the VeriFast proofs of the residual C++
 #      (verified/cxx/annotated) and their device-configuration check, spec
 #      differential tests, the device
@@ -50,7 +54,9 @@
 # those (verified/gate.sh runs the sections in parallel this way, each in
 # its own process). Sections exchange files through the log directory: the
 # audit reads the `verus --no-cheating` logs of section `verus`, so with
-# `--only audit` give `--logs DIR` of a run that did `verus`.
+# `--only audit` give `--logs DIR` of a run that did `verus`; likewise
+# rlimit-margin reads the JSON output of sections verus, verus32,
+# verus-cargo and verus-gc.
 #
 # Usage: verified/check.sh [--tests] [--slow] [--update-allowlist] [--build DIR]
 #                          [--list] [--only NAME[,NAME...]] [--logs DIR]
@@ -86,8 +92,8 @@ done
 
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
-BASE_SECTIONS=(verus verus32 audit contracts layout-table no-python epoch)
-TEST_SECTIONS=(ieee audit-test no-python-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+BASE_SECTIONS=(verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table no-python epoch)
+TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test no-python-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
@@ -164,6 +170,37 @@ build_locked() {
   flock "$BUILD_DIR/.check-build.lock" "$@"
 }
 
+# The Verus invocations of the gate. What "proved" means here is that each
+# of them reports 0 errors (docs/sandbox-guarantee.md section 2.1):
+#   verus        spec, core, core-split; 64-bit words
+#   verus32      spec, core, core-split; 32-bit words (i686)
+#   verus-cargo  vstd, spec, core as Cargo builds them (`cargo verus verify`
+#                on verified/core, its default features)
+#   verus-gc     the collector (verified/gc) with the spec and core
+#                imported; both widths
+# and section rlimit-margin finds every verified function of the
+# repository's crates within its resource margin in each of them.
+#
+# All of them prove against one vstd: the crates.io sources the crates'
+# Cargo.lock pins, with the features Cargo resolves for the core (`alloc`),
+# verified by the same Verus executable and Z3 (verified/tools/
+# verus_target.sh builds that vstd for the direct invocations, one Verus
+# installation per word width in build/verus-TARGET; cargo builds and
+# verifies it for verus-cargo).
+W64_TARGET=x86_64-unknown-linux-gnu
+WORD32_TARGET=i686-unknown-linux-gnu
+# The Verus installation for TARGET (verus_target.sh); its path on stdout.
+pinned_verus() {
+  if ! command -v verus > /dev/null; then
+    echo "verus is not installed" >&2
+    return 1
+  fi
+  # verus_target.sh builds into the checkout's build directory; one at a
+  # time (sections running in parallel, two gate runs of one checkout).
+  mkdir -p "$REPO/build"
+  flock "$REPO/build/.verus-target.lock" "$VERIFIED/tools/verus_target.sh" "$1" "$REPO/build/verus-$1"
+}
+
 # Crate name, directory, extra Verus arguments. Keep in sync with CRATES in
 # verified/tools/trust_audit.toit. Commands from verified/core/NOTES.md and
 # verified/spec/DESIGN.md. The spec crate is verified first and exports its
@@ -171,142 +208,210 @@ build_locked() {
 # the spec's definitions, verified/core/DESIGN.md section 9).
 # The core is verified with its `checked-loop` and `layout-tables` features
 # (the defaults; devices build without them, which only leaves code out:
-# verified/core/Cargo.toml) and `preempt-a-lot` (debug VM builds only).
+# verified/core/Cargo.toml) and `preempt-a-lot` (debug VM builds only;
+# section verus-cargo verifies the core without it).
 # `core-split` is the core once more with `split-loop` (the run loop split
 # into a hot part and `step_cold`, Kconfig TOIT_VERIFIED_CORE_SPLIT_LOOP):
 # the two configurations of the loop compile different code.
 CRATES=(spec core core-split)
+# Verus arguments: MODE verify (the verifying run: the spec exports its
+# metadata and rlib into OUT for the core) or check (the --no-cheating
+# cross-check), NAME, OUT.
 crate_args() {
-  case "$1" in
-    core) echo "--crate-name toit_verified_core --cfg toit_vcore_hosted --cfg feature=\"checked-loop\" --cfg feature=\"layout-tables\" --cfg feature=\"preempt-a-lot\" --extern toit_spec=$LOGS/libtoit_spec.rlib --import toit_spec=$LOGS/toit_spec.vir" ;;
-    core-split) echo "$(crate_args core) --cfg feature=\"split-loop\"" ;;
-    spec) echo "--crate-name toit_spec" ;;
-  esac
+  case "$2" in
+    spec) echo "--crate-name toit_spec"
+          [ "$1" = verify ] && echo "--export $3/toit_spec.vir --compile -o $3/libtoit_spec.rlib" ;;
+    core) echo "--crate-name toit_verified_core $(core_cfgs) --extern toit_spec=$3/libtoit_spec.rlib --import toit_spec=$3/toit_spec.vir" ;;
+    core-split) echo "$(crate_args "$1" core "$3") --cfg feature=\"split-loop\"" ;;
+  esac | tr "\n" " "
 }
-# Arguments of the verifying run only (not of the --no-cheating cross-check).
-crate_verify_args() {
-  case "$1" in
-    core|core-split) echo "" ;;
-    spec) echo "--export $LOGS/toit_spec.vir --compile -o $LOGS/libtoit_spec.rlib" ;;
-  esac
+core_cfgs() {
+  echo "--cfg toit_vcore_hosted --cfg feature=\"checked-loop\" --cfg feature=\"layout-tables\" --cfg feature=\"preempt-a-lot\""
 }
 # The crate's directory (core-split: verified/core).
 crate_dir() {
   echo "$VERIFIED/${1%-split}"
 }
 
-# Runs Verus on one crate. Direct `verus` is preferred (the crates' documented
-# command); `cargo verus verify` is the fallback when only cargo-verus exists.
-verify_crate() {
-  local name="$1"
-  local dir
+# Verus' JSON output (--output-json): the summary line of a log.
+# JSON-FILE WALL-SECONDS; prints "VERIFIED ERRORS TOTAL-MS SMT-MS".
+verus_json_counts() {
+  jq -r -s '[.[] | select(.["verification-results"])] | last
+            | "\(.["verification-results"].verified) \(.["verification-results"].errors) \(.["times-ms"].total) \(.["times-ms"].smt["smt-run"])"' \
+    "$1" 2> /dev/null
+}
+
+# Runs Verus on one crate for one word width (64 or 32) with VERUS (the
+# installation of that width): the JSON output (with the per-function
+# resource use, for section rlimit-margin) in LOGS/NAME[.word32].json, the
+# diagnostics in LOGS/NAME[.word32].log.
+verify_crate() {  # WIDTH NAME
+  local width="$1" name="$2" target suffix out note=""
+  if [ "$width" = 64 ]; then
+    target="$W64_TARGET"; suffix=""; out="$LOGS/w64"
+  else
+    target="$WORD32_TARGET"; suffix=".word32"; out="$LOGS/w32"; note=" (32-bit words)"
+  fi
+  mkdir -p "$out"
+  local dir args
   dir="$(crate_dir "$name")"
-  local log="$LOGS/$name.log"
-  local args vargs
-  read -r -a args <<< "$(crate_args "$name")"
-  read -r -a vargs <<< "$(crate_verify_args "$name")"
-  local cargo_args=()
-  [ "$name" = core-split ] && cargo_args=(--features split-loop)
+  read -r -a args <<< "$(crate_args verify "$name" "$out")"
+  local json="$LOGS/$name$suffix.json" log="$LOGS/$name$suffix.log"
   local start end rc
   start=$(date +%s.%N)
-  if command -v verus > /dev/null; then
-    (cd "$dir" && verus --crate-type=lib "${args[@]}" "${vargs[@]}" src/lib.rs --time) > "$log" 2>&1
-    rc=$?
-  elif command -v cargo-verus > /dev/null; then
-    (cd "$dir" && cargo verus verify "${cargo_args[@]}" -- --time) > "$log" 2>&1
-    rc=$?
-  else
-    fail "$name: neither verus nor cargo-verus is installed"
-    return
-  fi
+  (cd "$dir" && "$VERUS" --crate-type=lib --target "$target" "${args[@]}" src/lib.rs --output-json --time-expanded) > "$json" 2> "$log"
+  rc=$?
   end=$(date +%s.%N)
-  local wall
+  local verified errors total smt wall
+  read -r verified errors total smt <<< "$(verus_json_counts "$json")"
   wall=$(awk -v s="$start" -v e="$end" 'BEGIN { printf "%.1f", e - s }')
-  local result
-  result=$(grep -E '^verification results:: ' "$log" | tail -1)
-  local verified errors smt total
-  verified=$(sed -nE 's/^verification results:: ([0-9]+) verified, ([0-9]+) errors.*/\1/p' <<< "$result")
-  errors=$(sed -nE 's/^verification results:: ([0-9]+) verified, ([0-9]+) errors.*/\2/p' <<< "$result")
-  total=$(grep -E '^total-time:' "$log" | tail -1 | awk '{print $2}')
-  smt=$(grep -E 'total smt-time:' "$log" | tail -1 | awk '{print $3}')
-  printf '%-5s %5s verified, %s errors; verus total %s ms (SMT %s ms), wall %s s\n' \
-    "$name" "${verified:-?}" "${errors:-?}" "${total:-?}" "${smt:-?}" "$wall"
-  if [ "$rc" -ne 0 ] || [ -z "$result" ] || [ "${errors:-1}" != "0" ]; then
+  printf '%-10s %5s verified, %s errors; verus total %s ms (SMT %s ms), wall %s s%s\n' \
+    "$name" "${verified:-?}" "${errors:-?}" "${total:-?}" "${smt:-?}" "$wall" "$note"
+  if [ "$rc" -ne 0 ] || [ -z "$verified" ] || [ "${errors:-1}" != "0" ]; then
     grep -E '^(error|warning: unused)|^ *--> ' "$log" | head -40
-    fail "$name: Verus did not report 0 errors (exit code $rc; full log follows)"
+    fail "$name$note: Verus did not report 0 errors (exit code $rc; full log follows)"
     cat "$log"
-  fi
-  # Verus' own detector, for the audit's cross-check. Exits non-zero whenever
-  # the crate has any escape hatch; only the reported locations matter.
-  if command -v verus > /dev/null; then
-    (cd "$dir" && verus --crate-type=lib "${args[@]}" src/lib.rs --no-cheating --no-verify) \
-      > "$LOGS/$name.nocheat.log" 2>&1
   fi
 }
 
 sec_verus() {
-  section "Verus ($(verus --version 2>/dev/null | sed -n 's/^ *Version: //p'))"
-  local c
+  section "Verus ($(verus --version 2>/dev/null | sed -n 's/^ *Version: //p')), 64-bit words ($W64_TARGET)"
+  if ! command -v jq > /dev/null; then
+    fail "Verus: jq is not installed (it reads Verus' JSON output)"
+    return
+  fi
+  local c args
+  if ! VERUS="$(pinned_verus "$W64_TARGET")"; then
+    fail "64-bit words: cannot set up Verus for $W64_TARGET (verified/tools/verus_target.sh)"
+    return
+  fi
   for c in "${CRATES[@]}"; do
-    verify_crate "$c"
+    verify_crate 64 "$c"
+  done
+  # Verus' own detector, for the audit's cross-check. Exits non-zero whenever
+  # the crate has any escape hatch; only the reported locations matter.
+  # The core imports the spec's metadata written above.
+  for c in "${CRATES[@]}"; do
+    read -r -a args <<< "$(crate_args check "$c" "$LOGS/w64")"
+    (cd "$(crate_dir "$c")" && "$VERUS" --crate-type=lib --target "$W64_TARGET" "${args[@]}" src/lib.rs --no-cheating --no-verify) \
+      > "$LOGS/$c.nocheat.log" 2>&1
+    # Any other error means the run stopped early and reported too little.
+    if grep -E '^error' "$LOGS/$c.nocheat.log" | grep -v -e '--no-cheating' -e 'aborting due to' | grep -q .; then
+      grep -E '^error' "$LOGS/$c.nocheat.log" | head -10
+      fail "$c: the verus --no-cheating run failed for another reason (log: $LOGS/$c.nocheat.log)"
+    fi
   done
 }
 
 # The same crates for 32-bit words: Verus with `--target
-# i686-unknown-linux-gnu` and its support libraries built for that target
-# (verified/tools/verus_target.sh), so that `usize` is 32 bits wide in every
-# proof (the core's `global size_of usize` is per target_pointer_width; the
-# crates' code is the same except for the cfg'd constants of layout.rs).
-# This is the proof for the 32-bit host and the riscv32 devices.
-verify_crate_word32() {
-  local name="$1"
-  local dir
-  dir="$(crate_dir "$name")"
-  local log="$LOGS/$name.word32.log"
-  local args=()
-  case "$name" in
-    spec) args=(--crate-name toit_spec --export "$LOGS/w32/toit_spec.vir" --compile -o "$LOGS/w32/libtoit_spec.rlib") ;;
-    core|core-split)
-      args=(--crate-name toit_verified_core --cfg toit_vcore_hosted --cfg 'feature="checked-loop"' --cfg 'feature="layout-tables"' --cfg 'feature="preempt-a-lot"'
-            --extern "toit_spec=$LOGS/w32/libtoit_spec.rlib" --import "toit_spec=$LOGS/w32/toit_spec.vir")
-      [ "$name" = core-split ] && args+=(--cfg 'feature="split-loop"') ;;
-  esac
+# i686-unknown-linux-gnu` and its vstd built for that target, so that
+# `usize` is 32 bits wide in every proof (the core's `global size_of usize`
+# is per target_pointer_width; the crates' code is the same except for the
+# cfg'd constants of layout.rs). This is the proof for the 32-bit host and
+# the riscv32 devices.
+sec_verus32() {
+  section "Verus, 32-bit words ($WORD32_TARGET)"
+  if ! command -v jq > /dev/null; then
+    fail "Verus: jq is not installed (it reads Verus' JSON output)"
+    return
+  fi
+  local c
+  if VERUS="$(pinned_verus "$WORD32_TARGET")"; then
+    for c in "${CRATES[@]}"; do
+      verify_crate 32 "$c"
+    done
+  else
+    fail "32-bit words: cannot set up Verus for $WORD32_TARGET (verified/tools/verus_target.sh; rustup target add $WORD32_TARGET)"
+  fi
+}
+
+# The core as Cargo builds it: `cargo verus verify` on verified/core (the
+# command of the ctest verified_core_verify, verified/CMakeLists.txt, which
+# the gate's host ctest leaves out as this section's duplicate). It differs
+# from section verus in what Cargo decides: the core's default features
+# (`checked-loop`, `layout-tables`; no `preempt-a-lot`: the configuration
+# of release host builds, verified only here), crate metadata and rustc
+# flags, and vstd is Cargo's dependency, built from the crates.io sources
+# with `alloc` and verified (once per target directory: vstd is pinned).
+# The spec and the core are verified again in every run (their cached
+# results are removed first), so that their JSON output is complete.
+sec_verus_cargo() {
+  section "Verus via Cargo (cargo verus verify on verified/core)"
+  if ! command -v cargo-verus > /dev/null; then
+    fail "cargo-verus is not installed"
+    return
+  fi
+  if ! command -v jq > /dev/null; then
+    fail "Verus: jq is not installed (it reads Verus' JSON output)"
+    return
+  fi
+  local target_dir="$REPO/build/verus-cargo" json="$LOGS/cargo.json" log="$LOGS/cargo.log"
+  mkdir -p "$REPO/build"
   local start end rc
   start=$(date +%s.%N)
-  (cd "$dir" && "$VERUS32" --crate-type=lib --target "$WORD32_TARGET" "${args[@]}" src/lib.rs --time) > "$log" 2>&1
+  (
+    flock 9
+    cd "$VERIFIED/core" || exit 1
+    # (Cargo cleans only a target directory it created.)
+    if [ -f "$target_dir/CACHEDIR.TAG" ]; then
+      cargo clean --manifest-path Cargo.toml --target-dir "$target_dir" -p toit_spec -p toit_verified_core || exit 1
+    fi
+    cargo verus verify --manifest-path Cargo.toml --target-dir "$target_dir" -- --output-json --time-expanded
+  ) 9> "$target_dir.lock" > "$json" 2> "$log"
   rc=$?
   end=$(date +%s.%N)
-  local result verified errors total smt wall
-  result=$(grep -E '^verification results:: ' "$log" | tail -1)
-  verified=$(sed -nE 's/^verification results:: ([0-9]+) verified, ([0-9]+) errors.*/\1/p' <<< "$result")
-  errors=$(sed -nE 's/^verification results:: ([0-9]+) verified, ([0-9]+) errors.*/\2/p' <<< "$result")
-  total=$(grep -E '^total-time:' "$log" | tail -1 | awk '{print $2}')
-  smt=$(grep -E 'total smt-time:' "$log" | tail -1 | awk '{print $3}')
+  local wall crate line verified errors total smt
   wall=$(awk -v s="$start" -v e="$end" 'BEGIN { printf "%.1f", e - s }')
-  printf '%-5s %5s verified, %s errors; verus total %s ms (SMT %s ms), wall %s s (32-bit words)\n' \
-    "$name" "${verified:-?}" "${errors:-?}" "${total:-?}" "${smt:-?}" "$wall"
-  if [ "$rc" -ne 0 ] || [ -z "$result" ] || [ "${errors:-1}" != "0" ]; then
+  # One JSON object per verified crate, in build order.
+  jq -r 'select(.["verification-results"]) | "\(.["verification-results"].verified) \(.["verification-results"].errors) \(.["times-ms"].total) \(.["times-ms"].smt["smt-run"]) \([.["times-ms"].smt["smt-run-module-times"][]?["function-breakdown"][]?.function | split("::")[0]] | unique | join(","))"' \
+    "$json" 2> /dev/null > "$LOGS/cargo.counts"
+  while read -r verified errors total smt crate; do
+    printf '%-18s %5s verified, %s errors; verus total %s ms (SMT %s ms)\n' "${crate:-?}" "$verified" "$errors" "$total" "$smt"
+  done < "$LOGS/cargo.counts"
+  echo "wall $wall s"
+  local ok=1
+  [ "$rc" -eq 0 ] || ok=0
+  for crate in toit_spec toit_verified_core; do
+    line=$(awk -v c="$crate" '$5 ~ "(^|,)" c "(,|$)"' "$LOGS/cargo.counts")
+    if [ -z "$line" ] || [ "$(echo "$line" | awk '{print $2}')" != 0 ]; then ok=0; fi
+  done
+  awk '$2 != 0 {exit 1}' "$LOGS/cargo.counts" || ok=0
+  if [ $ok != 1 ]; then
     grep -E '^(error|warning: unused)|^ *--> ' "$log" | head -40
-    fail "$name (32-bit words): Verus did not report 0 errors (exit code $rc; full log follows)"
+    fail "Verus via Cargo: not every crate reported 0 errors (exit code $rc; full log follows)"
     cat "$log"
   fi
 }
 
-WORD32_TARGET=i686-unknown-linux-gnu
-sec_verus32() {
-  section "Verus, 32-bit words ($WORD32_TARGET)"
-  mkdir -p "$LOGS/w32"
-  local c
-  # verus_target.sh builds into the checkout's build directory; one at a
-  # time (two gate runs of one checkout).
-  mkdir -p "$REPO/build"
-  if VERUS32="$(flock "$REPO/build/.verus-target.lock" \
-      "$VERIFIED/tools/verus_target.sh" "$WORD32_TARGET" "$REPO/build/verus-$WORD32_TARGET")"; then
-    for c in "${CRATES[@]}"; do
-      verify_crate_word32 "$c"
-    done
+# The proved collector (verified/gc), both widths, with the spec and the
+# core imported (verified/gc/check.sh sections verus, verus32; its JSON
+# output here, for section rlimit-margin).
+sec_verus_gc() {
+  section "Verus on the collector (verified/gc/check.sh --only verus,verus32)"
+  if ! "$VERIFIED/gc/check.sh" --only verus,verus32 --json-dir "$LOGS" > "$LOGS/gc-verus.log" 2>&1; then
+    cat "$LOGS/gc-verus.log"
+    fail "Verus on the collector (verified/gc/check.sh)"
   else
-    fail "32-bit words: cannot set up Verus for $WORD32_TARGET (verified/tools/verus_target.sh; rustup target add $WORD32_TARGET)"
+    grep -E '^gc' "$LOGS/gc-verus.log"
+  fi
+}
+
+# The resource margin of every proof (verified/tools/rlimit_margin.sh,
+# verified/RLIMIT.toml): from the JSON output of the four Verus sections
+# (no second verification), every verified function of the spec, the core
+# and the collector must stay at or under the threshold share of its
+# rlimit in each invocation, unless the allow-list admits it. Prints the
+# top 10 (rlimit-evidence.txt in the log directory: the gate prints it).
+sec_rlimit_margin() {
+  section "Resource margin of the proofs (verified/tools/rlimit_margin.sh, verified/RLIMIT.toml)"
+  local invs=() c f
+  for c in "${CRATES[@]}"; do
+    case "$c" in spec) f=toit_spec ;; *) f=toit_verified_core ;; esac
+    invs+=("$c-64=$LOGS/$c.json:$f" "$c-32=$LOGS/$c.word32.json:$f")
+  done
+  invs+=("cargo=$LOGS/cargo.json:toit_spec,toit_verified_core" "gc-64=$LOGS/gc.json:lib" "gc-32=$LOGS/gc.word32.json:lib")
+  if ! "$VERIFIED/tools/rlimit_margin.sh" --tsv "$LOGS/rlimit.tsv" --evidence "$LOGS/rlimit-evidence.txt" "${invs[@]}"; then
+    fail "resource margin: a proof is too close to its rlimit, or the margin cannot be computed (see above)"
   fi
 }
 
@@ -411,6 +516,17 @@ sec_audit_test() {
   section "Escape-hatch audit regression test (verified/tools/tests/trust_audit_test.sh)"
   if ! tools_ready || ! TOIT="$TOIT_BIN" "$VERIFIED/tools/tests/trust_audit_test.sh"; then
     fail "escape-hatch audit regression test"
+  fi
+}
+
+sec_rlimit_margin_self_test() {
+  section "Resource-margin check self-test (verified/tools/rlimit_margin.sh --self-test)"
+  # A scratch crate with a deliberately expensive lemma at about 75 % of
+  # its limit (it verifies; the check must fail on it, pass once it is
+  # allowed), a lowered threshold, and synthetic outputs for the other
+  # verdicts.
+  if ! "$VERIFIED/tools/rlimit_margin.sh" --self-test; then
+    fail "resource-margin check self-test"
   fi
 }
 

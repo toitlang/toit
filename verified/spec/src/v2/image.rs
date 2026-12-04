@@ -2519,7 +2519,6 @@ fn malformed(b: Bad) -> (v: Verdict)
 /// `ACCEPTED` only if `image_ok`. The objects are checked one at a time as
 /// they are read (none is kept); the work list is freed before the
 /// certificate is checked.
-#[verifier::rlimit(40)]
 pub fn verify_image<P: Progress>(start: usize, s: &[u8], trusted: bool, cert: &[u8], prim_arity: &[Vec<u8>], progress: P) -> (v: Verdict)
     ensures v.code == V_ACCEPTED ==> image_ok(start, s@, trusted, prim_view(prim_arity@)),
 {
