@@ -302,6 +302,7 @@ class TwoSpaceHeap {
   // The last minor collection freed less than a quarter of the young space
   // (or a page could not be had): the next collection is a full one.
   bool rust_gen_full_next_ = false;
+  int rust_gen_next_why_ = 0;  // Why rust_gen_full_next_ (RUST_GEN_WHY_*).
   // The tables of a minor collection (young pages, old pages, the root
   // array with the room for gathered slots, the slot buffer, the nodes).
   uword* rust_gen_tables_ = null;
@@ -340,6 +341,14 @@ class TwoSpaceHeap {
   uint64 rust_gen_call_us_ = 0;
   uint64 rust_gen_apply_us_ = 0;
   uint32 rust_gen_max_parts_[3] = {0, 0, 0};
+  // Fulls: by reason (RUST_GEN_WHY_*), live bytes after them, the old space
+  // before them, old bytes dead at them (at least: the old space less
+  // everything live after), live bytes of the longest.
+  uword rust_gen_full_why_[7] = {0, 0, 0, 0, 0, 0, 0};
+  uint64 rust_gen_full_live_ = 0;
+  uint64 rust_gen_full_old_before_ = 0;
+  uint64 rust_gen_old_dead_ = 0;
+  uword rust_gen_max_full_live_ = 0;
   int rust_gen_pid_ = -1;
 #endif
 #endif  // TOIT_SANDBOX_COPYING_HEAP
