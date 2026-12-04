@@ -19,6 +19,7 @@
 #
 #   part                                       needs
 #   host-sdk, asan-build, verus, verus32,      -
+#     verus-cargo, verus-gc,
 #     ieee, no-python, no-python-self-test,
 #     ctest-accept-self-test,
 #     epoch, epoch-self-test,
@@ -132,6 +133,8 @@ declare -A DEPS=(
   # check.sh sections.
   [verus]=""
   [verus32]=""
+  [verus-cargo]=""
+  [verus-gc]=""
   # The audit reads the `verus --no-cheating` logs section verus writes
   # (also when a proof fails, as in a serial check.sh run).
   [audit]="~verus host-sdk"
@@ -218,9 +221,13 @@ part_host32-build() {
   reconfigure "$REPO/build/host32" \
     && ninja -C "$REPO/build/host32" build_tools && ninja -C "$REPO/build/host32" build_version_file
 }
+# The ctest verified_core_verify (`cargo verus verify` on verified/core) is
+# left out: check.sh section verus-cargo runs the same command (with JSON
+# output for the resource margin), so the gate runs it once.
+CTEST_DUPLICATES='^verified_core_verify$'
 part_ctest-host() {
   local out="$LOGS/ctest-host.out" rc
-  (cd "$HOST" && ctest -j "$CTEST_JOBS" --timeout 600) 2>&1 | tee "$out"
+  (cd "$HOST" && ctest -j "$CTEST_JOBS" --timeout 600 -E "$CTEST_DUPLICATES") 2>&1 | tee "$out"
   rc=${PIPESTATUS[0]}
   [ "$rc" -eq 0 ] && return 0
   # Every failure must be a known environmental one, or a flaky test (the
