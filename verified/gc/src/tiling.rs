@@ -30,6 +30,11 @@
 //!   `shrink::lemma_cimg_fillers`), `kept_dense` gives `gscan::otiled` for
 //!   the kept pages, the copies located at their places, each copy's size
 //!   that of its shrunk image.
+//! - The next minor collection's old space: the old pages stay tiled
+//!   through the write-back (`lemma_old_tiled_scatter`; writes strictly
+//!   inside objects: `lemma_otiled_frame`, `lemma_otiled_scatter`), and the
+//!   kept pages appended after them are tiled with them
+//!   (`lemma_otiled_append`).
 
 use vstd::prelude::*;
 use vstd::raw_ptr::*;
@@ -52,6 +57,7 @@ use crate::weak::*;
 use crate::icollect::*;
 use crate::places::*;
 use crate::gscan::*;
+use crate::gen::*;
 #[cfg(verus_keep_ghost)]
 use crate::tail::filler_word;
 
@@ -460,7 +466,7 @@ pub proof fn lemma_kept_otiled(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<A
         forall|j: int| #[trigger] ol.contains_key(j) ==> ol[j] == (cpg(st, j), coff(st, j))
             && size(h2, j) == lay(cimg(c, obj(h, j))).size,
         forall|p: int, o: int| 0 <= p < tn && 0 <= o < st.tus[p] ==> #[trigger] op[(p, o)] == st.tp[(p, o)],
-    ensures otiled(c, oc, h2, ol, op),
+    ensures otiled(c, oc, h2, ol, op), obounds(oc, h2, ol), oapart(h2, ol),
 {
     reveal(kept_dense);
     let n = h.objs.len() as int;
@@ -477,6 +483,13 @@ pub proof fn lemma_kept_otiled(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<A
             #[trigger] ofiller(op, cpg(st, j), coff(st, j) + k) by {
             assert(st.tp[(cpg(st, j), coff(st, j) + k)].value() == wval(cimg(c, obj(h, j)), st.addr2, k));
             assert(op[(cpg(st, j), coff(st, j) + k)] == st.tp[(cpg(st, j), coff(st, j) + k)]);
+        }
+    }
+    // The shrunk copies are apart (the copies are).
+    assert forall|j1: int, j2: int| ol.contains_key(j1) && ol.contains_key(j2) && j1 != j2 implies #[trigger] odisjoint(h2, ol, j1, j2) by {
+        assert(copied(st, j1) && copied(st, j2));
+        if cpg(st, j1) == cpg(st, j2) {
+            assert(coff(st, j1) + size(h, j1) <= coff(st, j2) || coff(st, j2) + size(h, j2) <= coff(st, j1));
         }
     }
     // A copy that starts at `o` of page `p` is an old object there.
@@ -539,6 +552,246 @@ pub proof fn lemma_ip_done_dense(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq
             && nodesw[q].kind == nodes[q].kind)
         && kept_dense(hf, st, tn);
     assert(kept_dense(hf, st, tn) && heap_ok(c, hf) && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, tn));
+}
+
+
+// ---------------------------------------------------------------------------
+// The old space of the next minor collection: the old pages with the kept
+// pages appended, after the write-back.
+
+/// The located objects lie in their pages, below the used words, at least
+/// one word each.
+pub open spec fn obounds(oc: OCtx, h: H, ol: Map<int, (int, int)>) -> bool {
+    forall|j: int| #[trigger] ol.contains_key(j) ==> 0 <= opg(ol, j) < oc.no && 0 <= ooff(ol, j) && 1 <= size(h, j)
+        && ooff(ol, j) + size(h, j) <= oend(oc, opg(ol, j))
+}
+
+/// The located objects do not overlap.
+pub open spec fn oapart(h: H, ol: Map<int, (int, int)>) -> bool {
+    forall|j1: int, j2: int| ol.contains_key(j1) && ol.contains_key(j2) && j1 != j2 ==> #[trigger] odisjoint(h, ol, j1, j2)
+}
+
+/// TILING SURVIVES WRITES INSIDE OBJECTS: words strictly inside located
+/// objects (no header, no filler) may change.
+pub proof fn lemma_otiled_frame(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>,
+                                op: Map<(int, int), PointsTo<usize>>, op2: Map<(int, int), PointsTo<usize>>)
+    requires
+        otiled(c, oc, h, ol, op), obounds(oc, h, ol), oapart(h, ol),
+        forall|p: int, o: int| 0 <= p < oc.no && 0 <= o < oend(oc, p) && !oinside(h, ol, p, o) ==> #[trigger] op2[(p, o)] == op[(p, o)],
+    ensures otiled(c, oc, h, ol, op2),
+{
+    // A word that starts an object, or follows one's end, is inside none.
+    assert forall|p: int| 0 <= p < oc.no && oend(oc, p) > 0 implies #[trigger] ostart_ok(ol, op2, p, 0) by {
+        assert(ostart_ok(ol, op, p, 0));
+        if oinside(h, ol, p, 0) {
+            let k = choose|k: int| #[trigger] ol.contains_key(k) && opg(ol, k) == p && ooff(ol, k) < 0 < ooff(ol, k) + size(h, k);
+        }
+        assert(op2[(p, 0int)] == op[(p, 0int)]);
+    }
+    assert forall|j: int| #[trigger] ol.contains_key(j) implies
+        ooff(ol, j) + size(h, j) == oend(oc, opg(ol, j)) || ostart_ok(ol, op2, opg(ol, j), ooff(ol, j) + size(h, j)) by {
+        let p = opg(ol, j);
+        let e = ooff(ol, j) + size(h, j);
+        if e != oend(oc, p) {
+            assert(0 <= p < oc.no && 0 <= ooff(ol, j) && e <= oend(oc, p));
+            assert(ostart_ok(ol, op, p, e));
+            if oinside(h, ol, p, e) {
+                let k = choose|k: int| #[trigger] ol.contains_key(k) && opg(ol, k) == p && ooff(ol, k) < e < ooff(ol, k) + size(h, k);
+                assert(k != j);
+                assert(odisjoint(h, ol, j, k));
+            }
+            assert(!oinside(h, ol, p, e) && 0 <= e < oend(oc, p));
+            assert(op2[(p, e)] == op[(p, e)]);
+        }
+    }
+    assert forall|p: int, o: int| 0 <= p < oc.no && 0 <= o < oend(oc, p) && #[trigger] ofiller(op2, p, o)
+        && !oobj_at(ol, p, o) && !oinside(h, ol, p, o) implies o + 1 == oend(oc, p) || ostart_ok(ol, op2, p, o + 1) by {
+        assert(op2[(p, o)] == op[(p, o)]);
+        assert(ofiller(op, p, o));
+        if o + 1 != oend(oc, p) {
+            assert(ostart_ok(ol, op, p, o + 1));
+            if oinside(h, ol, p, o + 1) {
+                let k = choose|k: int| #[trigger] ol.contains_key(k) && opg(ol, k) == p && ooff(ol, k) < o + 1 < ooff(ol, k) + size(h, k);
+                if ooff(ol, k) == o {
+                    assert(oobj_at(ol, p, o));
+                } else {
+                    assert(oinside(h, ol, p, o));
+                }
+            }
+            assert(op2[(p, o + 1)] == op[(p, o + 1)]);
+        }
+    }
+}
+
+/// The write-back's slots are strictly inside their objects: `scatter`
+/// changes only such words, so the tiling survives it.
+pub proof fn lemma_otiled_scatter(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, gk: Seq<(int, int)>,
+                                  op: Map<(int, int), PointsTo<usize>>, op2: Map<(int, int), PointsTo<usize>>)
+    requires
+        otiled(c, oc, h, ol, op), obounds(oc, h, ol), oapart(h, ol),
+        forall|i: int| 0 <= i < gk.len() ==> ol.contains_key((#[trigger] gk[i]).0) && obj_ok(obj(h, gk[i].0))
+            && is_ref(obj(h, gk[i].0), gk[i].1),
+        forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op2[key] == op[key],
+    ensures otiled(c, oc, h, ol, op2),
+{
+    assert forall|p: int, o: int| 0 <= p < oc.no && 0 <= o < oend(oc, p) && !oinside(h, ol, p, o) implies #[trigger] op2[(p, o)] == op[(p, o)] by {
+        if gslot_in(ol, gk, (p, o)) {
+            let i = choose|i: int| 0 <= i < gk.len() && #[trigger] gslot(ol, gk, i) == (p, o);
+            let j = gk[i].0;
+            assert(ol.contains_key(j) && obj_ok(obj(h, j)) && is_ref(obj(h, j), gk[i].1));
+            assert(opg(ol, j) == p && ooff(ol, j) < o < ooff(ol, j) + size(h, j));
+            assert(oinside(h, ol, p, o));
+        }
+    }
+    lemma_otiled_frame(c, oc, h, ol, op, op2);
+}
+
+/// The old pages of a minor collection stay tiled through the write-back:
+/// `gscan::scatter` changes only the gathered slots (`gen::gathered`:
+/// reference slots of located old objects), which `old_ok` and `mheap_ok`
+/// place strictly inside their objects.
+pub proof fn lemma_old_tiled_scatter(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, rem: spec_fn(int) -> bool,
+                                     g: Seq<AVal>, gk: Seq<(int, int)>,
+                                     op: Map<(int, int), PointsTo<usize>>, op2: Map<(int, int), PointsTo<usize>>)
+    requires
+        mheap_ok(c, h), old_ok(c, oc, h, ol), otiled(c, oc, h, ol, op),
+        gathered(h, rem, g, gk), forall|j: int| rem(j) ==> #[trigger] ol.contains_key(j),
+        forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op2[key] == op[key],
+    ensures otiled(c, oc, h, ol, op2), obounds(oc, h, ol), oapart(h, ol),
+{
+    assert forall|j: int| #[trigger] ol.contains_key(j) implies 0 <= opg(ol, j) < oc.no && 0 <= ooff(ol, j) && 1 <= size(h, j)
+        && ooff(ol, j) + size(h, j) <= oend(oc, opg(ol, j)) by {
+        assert(oobj_ok(c, oc, h, ol, j));
+        assert(obj_ok(obj(h, j)));
+    }
+    assert forall|j1: int, j2: int| ol.contains_key(j1) && ol.contains_key(j2) && j1 != j2 implies #[trigger] odisjoint(h, ol, j1, j2) by {}
+    assert forall|i: int| 0 <= i < gk.len() implies ol.contains_key((#[trigger] gk[i]).0) && obj_ok(obj(h, gk[i].0))
+        && is_ref(obj(h, gk[i].0), gk[i].1) by {
+        assert(rem(gk[i].0));
+        assert(old_obj(h, gk[i].0));
+    }
+    lemma_otiled_scatter(c, oc, h, ol, gk, op, op2);
+}
+
+/// TILING SURVIVES APPENDING: two tiled page sets, the second's pages
+/// numbered after the first's, are tiled together.
+pub proof fn lemma_otiled_append(c: Ctx, oc1: OCtx, h1: H, ol1: Map<int, (int, int)>, op1: Map<(int, int), PointsTo<usize>>,
+                                 oc2: OCtx, h2: H, ol2: Map<int, (int, int)>, op2: Map<(int, int), PointsTo<usize>>,
+                                 oc: OCtx, h: H, ol: Map<int, (int, int)>, op: Map<(int, int), PointsTo<usize>>)
+    requires
+        otiled(c, oc1, h1, ol1, op1), obounds(oc1, h1, ol1),
+        otiled(c, oc2, h2, ol2, op2), obounds(oc2, h2, ol2),
+        oc.no == oc1.no + oc2.no,
+        forall|p: int| 0 <= p < oc1.no ==> #[trigger] oend(oc, p) == oend(oc1, p),
+        forall|p: int| 0 <= p < oc2.no ==> #[trigger] oend(oc, oc1.no + p) == oend(oc2, p),
+        forall|j: int| #[trigger] ol.contains_key(j) <==> ol1.contains_key(j) || ol2.contains_key(j),
+        forall|j: int| #[trigger] ol1.contains_key(j) ==> !ol2.contains_key(j) && ol[j] == ol1[j] && size(h, j) == size(h1, j),
+        forall|j: int| #[trigger] ol2.contains_key(j) ==> ol[j] == (oc1.no + ol2[j].0, ol2[j].1) && size(h, j) == size(h2, j),
+        forall|p: int, o: int| 0 <= p < oc1.no && 0 <= o < oend(oc1, p) ==> #[trigger] op[(p, o)] == op1[(p, o)],
+        forall|p: int, o: int| 0 <= p < oc2.no && 0 <= o < oend(oc2, p) ==> #[trigger] op[(oc1.no + p, o)] == op2[(p, o)],
+    ensures otiled(c, oc, h, ol, op), obounds(oc, h, ol),
+{
+    let n1 = oc1.no as int;
+    // Starts in a part are starts in the whole (below the part's used words).
+    assert forall|p: int, o: int| 0 <= p < oc1.no && 0 <= o < oend(oc1, p) && #[trigger] ostart_ok(ol1, op1, p, o)
+        implies ostart_ok(ol, op, p, o) by {
+        if oobj_at(ol1, p, o) {
+            let j = choose|j: int| #[trigger] ol1.contains_key(j) && opg(ol1, j) == p && ooff(ol1, j) == o;
+            assert(ol.contains_key(j) && opg(ol, j) == p && ooff(ol, j) == o);
+        } else {
+            assert(op[(p, o)] == op1[(p, o)]);
+        }
+    }
+    assert forall|p: int, o: int| 0 <= p < oc2.no && 0 <= o < oend(oc2, p) && #[trigger] ostart_ok(ol2, op2, p, o)
+        implies ostart_ok(ol, op, n1 + p, o) by {
+        if oobj_at(ol2, p, o) {
+            let j = choose|j: int| #[trigger] ol2.contains_key(j) && opg(ol2, j) == p && ooff(ol2, j) == o;
+            assert(ol.contains_key(j) && opg(ol, j) == n1 + p && ooff(ol, j) == o);
+        } else {
+            assert(op[(n1 + p, o)] == op2[(p, o)]);
+        }
+    }
+    // Bounds.
+    assert forall|j: int| #[trigger] ol.contains_key(j) implies 0 <= opg(ol, j) < oc.no && 0 <= ooff(ol, j) && 1 <= size(h, j)
+        && ooff(ol, j) + size(h, j) <= oend(oc, opg(ol, j)) by {
+        if ol1.contains_key(j) {
+            assert(oend(oc, opg(ol1, j)) == oend(oc1, opg(ol1, j)));
+        } else {
+            assert(oend(oc, n1 + opg(ol2, j)) == oend(oc2, opg(ol2, j)));
+        }
+    }
+    // Clause 1.
+    assert forall|p: int| 0 <= p < oc.no && oend(oc, p) > 0 implies #[trigger] ostart_ok(ol, op, p, 0) by {
+        if p < n1 {
+            assert(ostart_ok(ol1, op1, p, 0));
+        } else {
+            assert(oend(oc, n1 + (p - n1)) == oend(oc2, p - n1));
+            assert(ostart_ok(ol2, op2, p - n1, 0));
+        }
+    }
+    // Clause 2.
+    assert forall|j: int| #[trigger] ol.contains_key(j) implies
+        ooff(ol, j) + size(h, j) == oend(oc, opg(ol, j)) || ostart_ok(ol, op, opg(ol, j), ooff(ol, j) + size(h, j)) by {
+        if ol1.contains_key(j) {
+            let p = opg(ol1, j);
+            let e = ooff(ol1, j) + size(h1, j);
+            assert(0 <= p < oc1.no && 0 <= ooff(ol1, j) && e <= oend(oc1, p));
+            assert(oend(oc, p) == oend(oc1, p));
+            assert(opg(ol, j) == p && ooff(ol, j) + size(h, j) == e);
+            if e != oend(oc1, p) {
+                assert(ostart_ok(ol1, op1, p, e));
+                assert(ostart_ok(ol, op, p, e));
+            }
+        } else {
+            let p = opg(ol2, j);
+            let e = ooff(ol2, j) + size(h2, j);
+            assert(0 <= p < oc2.no && 0 <= ooff(ol2, j) && e <= oend(oc2, p));
+            assert(oend(oc, n1 + p) == oend(oc2, p));
+            assert(opg(ol, j) == n1 + p && ooff(ol, j) + size(h, j) == e);
+            if e != oend(oc2, p) {
+                assert(ostart_ok(ol2, op2, p, e));
+                assert(ostart_ok(ol, op, n1 + p, e));
+            }
+        }
+    }
+    // Clause 3.
+    assert forall|p: int, o: int| 0 <= p < oc.no && 0 <= o < oend(oc, p) && #[trigger] ofiller(op, p, o)
+        && !oobj_at(ol, p, o) && !oinside(h, ol, p, o) implies o + 1 == oend(oc, p) || ostart_ok(ol, op, p, o + 1) by {
+        if p < n1 {
+            assert(ofiller(op1, p, o));
+            if oobj_at(ol1, p, o) {
+                let j = choose|j: int| #[trigger] ol1.contains_key(j) && opg(ol1, j) == p && ooff(ol1, j) == o;
+                assert(ol.contains_key(j) && opg(ol, j) == p && ooff(ol, j) == o);
+                assert(oobj_at(ol, p, o));
+            }
+            if oinside(h1, ol1, p, o) {
+                let j = choose|j: int| #[trigger] ol1.contains_key(j) && opg(ol1, j) == p && ooff(ol1, j) < o < ooff(ol1, j) + size(h1, j);
+                assert(ol.contains_key(j) && opg(ol, j) == p && ooff(ol, j) < o < ooff(ol, j) + size(h, j));
+                assert(oinside(h, ol, p, o));
+            }
+            if o + 1 != oend(oc1, p) {
+                assert(ostart_ok(ol1, op1, p, o + 1));
+            }
+        } else {
+            let q = p - n1;
+            assert(oend(oc, n1 + q) == oend(oc2, q));
+            assert(op[(n1 + q, o)] == op2[(q, o)]);
+            assert(ofiller(op2, q, o));
+            if oobj_at(ol2, q, o) {
+                let j = choose|j: int| #[trigger] ol2.contains_key(j) && opg(ol2, j) == q && ooff(ol2, j) == o;
+                assert(ol.contains_key(j) && opg(ol, j) == p && ooff(ol, j) == o);
+                assert(oobj_at(ol, p, o));
+            }
+            if oinside(h2, ol2, q, o) {
+                let j = choose|j: int| #[trigger] ol2.contains_key(j) && opg(ol2, j) == q && ooff(ol2, j) < o < ooff(ol2, j) + size(h2, j);
+                assert(ol.contains_key(j) && opg(ol, j) == p && ooff(ol, j) < o < ooff(ol, j) + size(h, j));
+                assert(oinside(h, ol, p, o));
+            }
+            if o + 1 != oend(oc2, q) {
+                assert(ostart_ok(ol2, op2, q, o + 1));
+            }
+        }
+    }
 }
 
 } // verus!
