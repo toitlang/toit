@@ -478,7 +478,7 @@ pub proof fn theorem_initial(p: Program2, c: Cert, trusted: bool, heap0: Seq<Hea
         wf(p, c, initial_state(p, heap0, globals0)),
 
 ==============================================================================
-Top-level theorems: crate gc (22)
+Top-level theorems: crate gc (20)
 ==============================================================================
 
 --- lemma_roots_cover_live  (gc/src/bridge.rs)
@@ -740,51 +740,24 @@ pub proof fn lemma_same_abstraction(c: Ctx, o: AObj)
     requires obj_ok(o), htag(hdr(o)) == STACK_TAG, red(c, o) > 0,
     ensures same_abstraction(o, cimg(c, o)), stop(cimg(c, o)) == stop(o) - red(c, o), slen(cimg(c, o)) == slen(o) - red(c, o),
 
---- lemma_kept_otiled  (gc/src/tiling.rs)
-pub proof fn lemma_kept_otiled(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>, tn: int,
-                               oc: OCtx, h2: H, ol: Map<int, (int, int)>, op: Map<(int, int), PointsTo<usize>>)
-    requires
-        heap_ok(c, h), collected_objs(c, h, st, rptr, rv, rvp, tn), kept_dense(h, st, tn),
-        oc.no == tn,
-        forall|p: int| 0 <= p < tn ==> #[trigger] oend(oc, p) == st.tus[p],
-        forall|j: int| #[trigger] ol.contains_key(j) <==> 0 <= j < h.objs.len() && copied(st, j),
-        forall|j: int| #[trigger] ol.contains_key(j) ==> ol[j] == (cpg(st, j), coff(st, j))
-            && size(h2, j) == lay(cimg(c, obj(h, j))).size,
-        forall|p: int, o: int| 0 <= p < tn && 0 <= o < st.tus[p] ==> #[trigger] op[(p, o)] == st.tp[(p, o)],
-    ensures otiled(c, oc, h2, ol, op), obounds(oc, h2, ol), oapart(h2, ol),
-
 --- lemma_ip_done_dense  (gc/src/tiling.rs)
 pub proof fn lemma_ip_done_dense(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>,
                                  ncb: int, nn: int, tused: *mut usize, tn: int)
     requires ip_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, tn),
     ensures exists|hf: H, rvp: Seq<AVal>| kept_dense(hf, st, tn) && heap_ok(c, hf) && #[trigger] ip_collected(c, hf, st, rptr, rv, rvp, tused, tn),
 
---- lemma_old_tiled_scatter  (gc/src/tiling.rs)
-pub proof fn lemma_old_tiled_scatter(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, rem: spec_fn(int) -> bool,
-                                     g: Seq<AVal>, gk: Seq<(int, int)>,
-                                     op: Map<(int, int), PointsTo<usize>>, op2: Map<(int, int), PointsTo<usize>>)
+--- theorem_next_old_tiled  (gc/src/tiling.rs)
+pub proof fn theorem_next_old_tiled(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, rem: spec_fn(int) -> bool, st: St,
+                                    rptr: *mut usize, rv: Seq<AVal>, g: Seq<AVal>, gk: Seq<(int, int)>, nodes: Seq<Node>,
+                                    nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, tn: int,
+                                    op0: Map<(int, int), PointsTo<usize>>, op: Map<(int, int), PointsTo<usize>>)
     requires
-        mheap_ok(c, h), old_ok(c, oc, h, ol), otiled(c, oc, h, ol, op),
-        gathered(h, rem, g, gk), forall|j: int| rem(j) ==> #[trigger] ol.contains_key(j),
-        forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op2[key] == op[key],
-    ensures otiled(c, oc, h, ol, op2), obounds(oc, h, ol), oapart(h, ol),
-
---- lemma_otiled_append  (gc/src/tiling.rs)
-pub proof fn lemma_otiled_append(c: Ctx, oc1: OCtx, h1: H, ol1: Map<int, (int, int)>, op1: Map<(int, int), PointsTo<usize>>,
-                                 oc2: OCtx, h2: H, ol2: Map<int, (int, int)>, op2: Map<(int, int), PointsTo<usize>>,
-                                 oc: OCtx, h: H, ol: Map<int, (int, int)>, op: Map<(int, int), PointsTo<usize>>)
-    requires
-        otiled(c, oc1, h1, ol1, op1), obounds(oc1, h1, ol1),
-        otiled(c, oc2, h2, ol2, op2), obounds(oc2, h2, ol2),
-        oc.no == oc1.no + oc2.no,
-        forall|p: int| 0 <= p < oc1.no ==> #[trigger] oend(oc, p) == oend(oc1, p),
-        forall|p: int| 0 <= p < oc2.no ==> #[trigger] oend(oc, oc1.no + p) == oend(oc2, p),
-        forall|j: int| #[trigger] ol.contains_key(j) <==> ol1.contains_key(j) || ol2.contains_key(j),
-        forall|j: int| #[trigger] ol1.contains_key(j) ==> !ol2.contains_key(j) && ol[j] == ol1[j] && size(h, j) == size(h1, j),
-        forall|j: int| #[trigger] ol2.contains_key(j) ==> ol[j] == (oc1.no + ol2[j].0, ol2[j].1) && size(h, j) == size(h2, j),
-        forall|p: int, o: int| 0 <= p < oc1.no && 0 <= o < oend(oc1, p) ==> #[trigger] op[(p, o)] == op1[(p, o)],
-        forall|p: int, o: int| 0 <= p < oc2.no && 0 <= o < oend(oc2, p) ==> #[trigger] op[(oc1.no + p, o)] == op2[(p, o)],
-    ensures otiled(c, oc, h, ol, op), obounds(oc, h, ol),
+        mheap_ok(c, h), old_ok(c, oc, h, ol), otiled(c, oc, h, ol, op0),
+        forall|j: int| rem(j) ==> #[trigger] ol.contains_key(j),
+        0 <= ncb <= nn, nodes.len() == nn,
+        minor_done(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+        forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op[key] == op0[key],
+    ensures exists|hf: H| hf.loc == h.loc && #[trigger] next_old_tiled(c, oc, h, ol, hf, st, tn, op),
 
 --- lemma_same_val  (gc/src/update.rs)
 pub proof fn lemma_same_val(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, v: AVal)
@@ -972,6 +945,8 @@ pub fn minor_collect(c: &Ctx, m: &MCtx, l: &LCtx, oc: &OCtx, rptr: *mut usize, r
     ensures
         r.0 == MINOR_DONE ==> minor_done(*c, *oc, h, ol, rem_bytes(ol, *cp), r.2@, rptr, rv, r.3@, r.4@, nodes, *final(nm),
                                           ncb as int, nn as int, tused, r.1 as int, *final(op)),
+        // The write-back's frame: only the gathered slots changed.
+        r.0 == MINOR_DONE ==> forall|key: (int, int)| !gslot_in(ol, r.4@, key) ==> #[trigger] final(op)[key] == old(op)[key],
         r.0 != MINOR_DONE ==> final(st).fp == old(st).fp && *final(nm) == *old(nm) && *final(op) == *old(op)
             && (forall|i: int| 0 <= i < rlen ==> #[trigger] final(st).rp[i] == old(st).rp[i]),
         r.0 == MINOR_FULL ==> *final(tup) == *old(tup) && *final(lw) == *old(lw),

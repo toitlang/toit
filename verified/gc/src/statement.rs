@@ -304,15 +304,67 @@ pub proof fn lemma_copy_addr(c: Ctx, h: H, st: St, t: Tos, k: int)
         requires s == w * q, w == 4 || w == 8, o >= 0, q >= 0;
 }
 
-/// The invariant at the end of the scan gives the statement's objects.
+/// The invariant at the end of the scan gives the statement's objects. In
+/// three parts, each a query of its own (`lemma_objs_live`,
+/// `lemma_objs_apart`, `lemma_objs_copies`): together they were sensitive to
+/// Z3's seed.
 pub proof fn lemma_objs(c: Ctx, h: H, st: St, t: Tos, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>)
     requires
         ctx_ok(c), fpages_ok(c), heap_ok(c, h),
         inv(c, h, st, t, st.order.len() as int, 0, rvp), roots_ok(c, h, st, rptr, rv, rv.len() as int),
     ensures objs_pre(c, h, st, rptr, rv, rvp, t.tn as int),
 {
+    lemma_objs_live(c, h, st, t, rptr, rv, rvp);
+    lemma_objs_apart(c, h, st, t, rptr, rv, rvp);
+    lemma_objs_copies(c, h, st, t, rptr, rv, rvp);
+    lemma_objs_join(c, h, st, rptr, rv, rvp, t.tn as int);
+}
+
+/// The parts of `objs_pre` give it.
+pub proof fn lemma_objs_join(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>, tn: int)
+    requires
+        st.addr2.len() == h.objs.len(),
+        forall|j: int| 0 <= j < h.objs.len() ==> (from(h, j) && reachable(h, rv, j) ==> #[trigger] copied(st, j))
+            && (copied(st, j) ==> from(h, j) && reachable(h, rvp, j)),
+        forall|j: int| 0 <= j < h.objs.len() && !from(h, j) ==> #[trigger] st.addr2[j] == h.addr[j],
+        forall|j: int| 0 <= j < h.objs.len() && live(h, st, j) ==> #[trigger] st.addr2[j] % 4 == 1,
+        forall|j1: int, j2: int| 0 <= j1 < h.objs.len() && 0 <= j2 < h.objs.len() && live(h, st, j1) && live(h, st, j2) && j1 != j2
+            ==> #[trigger] st.addr2[j1] != #[trigger] st.addr2[j2],
+        forall|j: int, k: int| 0 <= j < h.objs.len() && live(h, st, j) && is_ref(obj(h, j), k)
+            ==> val_live(h, st, #[trigger] obj(h, j).words[k]),
+        forall|j: int| 0 <= j < h.objs.len() && #[trigger] copied(st, j) ==>
+            0 <= cpg(st, j) < tn && 0 <= coff(st, j) && coff(st, j) + size(h, j) <= st.tus[cpg(st, j)]
+            && st.addr2[j] == st.tss[cpg(st, j)] + coff(st, j) * W + 1,
+        forall|j1: int, j2: int| 0 <= j1 < h.objs.len() && 0 <= j2 < h.objs.len() && copied(st, j1) && copied(st, j2) && j1 != j2
+            && #[trigger] cpg(st, j1) == #[trigger] cpg(st, j2) ==>
+            coff(st, j1) + size(h, j1) <= coff(st, j2) || coff(st, j2) + size(h, j2) <= coff(st, j1),
+        forall|j: int, k: int| 0 <= j < h.objs.len() && copied(st, j) && 0 <= k < size(h, j) ==>
+            (#[trigger] st.tp[(cpg(st, j), coff(st, j) + k)]).is_init()
+            && st.tp[(cpg(st, j), coff(st, j) + k)].value() == wval(obj(h, j), st.addr2, k),
+        forall|i: int| 0 <= i < rv.len() ==> #[trigger] wperm_ok(st.rp, i, rptr, i) && st.rp[i].is_init()
+            && st.rp[i].value() == enc(st.addr2, rv[i]) && val_live(h, st, rv[i]),
+    ensures objs_pre(c, h, st, rptr, rv, rvp, tn),
+{
+}
+
+/// `lemma_objs`, the objects: copied iff reachable, addresses kept or
+/// tagged, references to survivors.
+pub proof fn lemma_objs_live(c: Ctx, h: H, st: St, t: Tos, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>)
+    requires
+        ctx_ok(c), fpages_ok(c), heap_ok(c, h),
+        inv(c, h, st, t, st.order.len() as int, 0, rvp), roots_ok(c, h, st, rptr, rv, rv.len() as int),
+    ensures
+        st.addr2.len() == h.objs.len(),
+        forall|j: int| 0 <= j < h.objs.len() ==> (from(h, j) && reachable(h, rv, j) ==> #[trigger] copied(st, j))
+            && (copied(st, j) ==> from(h, j) && reachable(h, rvp, j)),
+        forall|j: int| 0 <= j < h.objs.len() && !from(h, j) ==> #[trigger] st.addr2[j] == h.addr[j],
+        forall|j: int| 0 <= j < h.objs.len() && live(h, st, j) ==> #[trigger] st.addr2[j] % 4 == 1,
+        forall|j: int, k: int| 0 <= j < h.objs.len() && live(h, st, j) && is_ref(obj(h, j), k)
+            ==> val_live(h, st, #[trigger] obj(h, j).words[k]),
+{
     let n = h.objs.len() as int;
     let nc = st.order.len() as int;
+    assert(bk_ok(h, st));
     assert forall|j: int| 0 <= j < n implies (from(h, j) && reachable(h, rv, j) ==> #[trigger] copied(st, j))
         && (copied(st, j) ==> from(h, j) && reachable(h, rvp, j)) by {
         if copied(st, j) {
@@ -335,6 +387,33 @@ pub proof fn lemma_objs(c: Ctx, h: H, st: St, t: Tos, rptr: *mut usize, rv: Seq<
             assert(!from(h, j));
         }
     }
+    assert forall|j: int, k: int| 0 <= j < n && live(h, st, j) && is_ref(obj(h, j), k)
+        implies val_live(h, st, #[trigger] obj(h, j).words[k]) by {
+        assert(slots_ok(c, h, j));
+        assert(slot_ok(c, n, obj(h, j).words[k]));
+        assert(obj_ok(obj(h, j)));
+        if copied(st, j) {
+            let kk = st.pos[j];
+            assert(st.order[kk] == j);
+            assert(processed(kk, k, nc, 0));
+            assert(closed(h, st, obj(h, st.order[kk]).words[k]));
+        } else {
+            assert(prog_ref_ok(h, obj(h, j).words[k]));
+        }
+    }
+    assert(st.addr2.len() == n);
+}
+
+/// `lemma_objs`, the survivors' addresses are distinct.
+pub proof fn lemma_objs_apart(c: Ctx, h: H, st: St, t: Tos, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>)
+    requires
+        ctx_ok(c), fpages_ok(c), heap_ok(c, h),
+        inv(c, h, st, t, st.order.len() as int, 0, rvp), roots_ok(c, h, st, rptr, rv, rv.len() as int),
+    ensures
+        forall|j1: int, j2: int| 0 <= j1 < h.objs.len() && 0 <= j2 < h.objs.len() && live(h, st, j1) && live(h, st, j2) && j1 != j2
+            ==> #[trigger] st.addr2[j1] != #[trigger] st.addr2[j2],
+{
+    let n = h.objs.len() as int;
     assert forall|j1: int, j2: int| 0 <= j1 < n && 0 <= j2 < n && live(h, st, j1) && live(h, st, j2) && j1 != j2
         implies #[trigger] st.addr2[j1] != #[trigger] st.addr2[j2] by {
         if copied(st, j1) && copied(st, j2) {
@@ -371,20 +450,28 @@ pub proof fn lemma_objs(c: Ctx, h: H, st: St, t: Tos, rptr: *mut usize, rv: Seq<
             assert(0 <= tpg(st, k2) < t.tn);
         }
     }
-    assert forall|j: int, k: int| 0 <= j < n && live(h, st, j) && is_ref(obj(h, j), k)
-        implies val_live(h, st, #[trigger] obj(h, j).words[k]) by {
-        assert(slots_ok(c, h, j));
-        assert(slot_ok(c, n, obj(h, j).words[k]));
-        assert(obj_ok(obj(h, j)));
-        if copied(st, j) {
-            let kk = st.pos[j];
-            assert(st.order[kk] == j);
-            assert(processed(kk, k, nc, 0));
-            assert(closed(h, st, obj(h, st.order[kk]).words[k]));
-        } else {
-            assert(prog_ref_ok(h, obj(h, j).words[k]));
-        }
-    }
+}
+
+/// `lemma_objs`, the copies, their words, the roots.
+pub proof fn lemma_objs_copies(c: Ctx, h: H, st: St, t: Tos, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>)
+    requires
+        ctx_ok(c), fpages_ok(c), heap_ok(c, h),
+        inv(c, h, st, t, st.order.len() as int, 0, rvp), roots_ok(c, h, st, rptr, rv, rv.len() as int),
+    ensures
+        forall|j: int| 0 <= j < h.objs.len() && #[trigger] copied(st, j) ==>
+            0 <= cpg(st, j) < t.tn && 0 <= coff(st, j) && coff(st, j) + size(h, j) <= st.tus[cpg(st, j)]
+            && st.addr2[j] == st.tss[cpg(st, j)] + coff(st, j) * W + 1,
+        forall|j1: int, j2: int| 0 <= j1 < h.objs.len() && 0 <= j2 < h.objs.len() && copied(st, j1) && copied(st, j2) && j1 != j2
+            && #[trigger] cpg(st, j1) == #[trigger] cpg(st, j2) ==>
+            coff(st, j1) + size(h, j1) <= coff(st, j2) || coff(st, j2) + size(h, j2) <= coff(st, j1),
+        forall|j: int, k: int| 0 <= j < h.objs.len() && copied(st, j) && 0 <= k < size(h, j) ==>
+            (#[trigger] st.tp[(cpg(st, j), coff(st, j) + k)]).is_init()
+            && st.tp[(cpg(st, j), coff(st, j) + k)].value() == wval(obj(h, j), st.addr2, k),
+        forall|i: int| 0 <= i < rv.len() ==> #[trigger] wperm_ok(st.rp, i, rptr, i) && st.rp[i].is_init()
+            && st.rp[i].value() == enc(st.addr2, rv[i]) && val_live(h, st, rv[i]),
+{
+    let n = h.objs.len() as int;
+    let nc = st.order.len() as int;
     assert forall|j: int| 0 <= j < n && #[trigger] copied(st, j) implies
         0 <= cpg(st, j) < t.tn && 0 <= coff(st, j) && coff(st, j) + size(h, j) <= st.tus[cpg(st, j)]
         && st.addr2[j] == st.tss[cpg(st, j)] + coff(st, j) * W + 1 by {
@@ -494,6 +581,7 @@ pub open spec fn roots_in(c: Ctx, h: H, rp: Map<int, PointsTo<usize>>, rptr: *mu
 /// (`from_ok`), the header permissions of the objects outside from-space
 /// (`others`, read by no code), the root words, and the to-space tables
 /// (`tcap` words each).
+#[verifier::spinoff_prover]
 pub fn collect<S: PageSource>(c: &Ctx, src: &mut S, rptr: *mut usize, rlen: usize,
                               ttab: *mut usize, tused: *mut usize, tcap: usize,
                               nptr: *mut usize, ncb: usize, nn: usize,
