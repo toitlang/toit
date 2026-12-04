@@ -12,10 +12,11 @@ copy: `opentoit-sandbox-artifacts/gc-generational/README.md`.
 |---|---|---|
 | A: statement, invariant, soundness, card scan, write-back | **done** (50 items) | `gen.rs`, `gscan.rs`; sections 1-7 |
 | B: the minor driver end to end, weak processing vs. shadow, full-buffer fallback, differential test | **done** (14 items, 2 tests) | `gmin.rs`, `tests/collect.rs`; section 8 |
-| B': the bridge to the spec (`collection`, `gc_steps`) | **done for the state after weak processing** (3 items); the transfer of weak processing from the shadow chain to the real heap (`zapped(ap, s, s1)` and `rep` of `s1`) remains (section 8.3) | `gbridge.rs`; section 8 |
+| B': the bridge to the spec (`collection`, `gc_steps`) | **done for the state after weak processing** (3 items); the transfer of weak processing from the shadow chain to the real heap: done in B'' | `gbridge.rs`; section 8 |
 | Tiling of kept pages from `collect_ip` (shrinks E6) | **does not fit**: the placement statement has no density clause (section 8.4) | |
 | B2: T1/T2 proposed texts | **done** | section 9 |
-| B2: B'' (post-weak-processing state, end-to-end theorem), density clause and `otiled` | **open**, approach settled | section 10 |
+| B2: B'' (post-weak-processing state, end-to-end theorem `gspec::theorem_minor_collection`) | **done** (13 items) | `gspec.rs`; section 10 |
+| B2: density clause and `otiled` | **open**, approach settled | section 10 |
 | C-F | open | section 6 |
 
 Inputs: the design study `opentoit-sandbox-artifacts/full-gc-study/README.md`
@@ -77,9 +78,12 @@ earlier artifact's measurement; **[estimate]** mine.
   skipped by their card bytes, cards cleared freely after any collection
   (no proof obligation), finalizers and weak maps exactly as `collect_ip`
   treats objects outside from-space.
-- **Proved so far**: 50 new verified items (571 at 64 and at 32 bits, was
-  521), every new function under 50 % of its resource limit (all verify
-  with `--rlimit 5`), no `assume`, `external_body` or trusted item added.
+- **Proved so far**: stage A 50 new verified items (571 at 64 and at 32
+  bits, was 521), stages B/B' 18 more (589), stage B'' 13 more (602):
+  `gspec::theorem_minor_collection`, a minor collection from the core's
+  state is a spec `collection` and a `gc_steps` step (section 10.1). Every
+  new function under 50 % of its resource limit (all verify with
+  `--rlimit 5`), no `assume`, `external_body` or trusted item added.
 - **Plan** (section 6): stages B-F, about 8-13 agent-weeks after A.
 
 ## 1. The abstract statement
@@ -565,7 +569,8 @@ pub proof fn lemma_old_model(c, cb, s1, oc, h, ol, op, a2)   // the old objects 
 process heap); the minor bridge needs only `==>`. This is the smallest
 "change", and it is a new lemma, not a change to the spec or the core.
 
-**What remains for B'** (one lemma, precisely): from the minor heap `h`
+**What remained for B'** (done in stage B'' by a simpler route, section
+10; the sketch below is kept for the record): from the minor heap `h`
 representing the state `s` before the collection (`rep(s.heap, h, cb)`,
 `obj_struct` of every object, `heap_model_ok(s.heap, h.addr, cb)`) and
 `minor_done`, construct `s1` (the minor analogue of `bridge::
@@ -615,7 +620,7 @@ stage; until then `otiled` stays a derivation clause, like `tail::tiled`.
 
 | Stage | Content | Estimate |
 |---|---|---|
-| B'' | the weak-processing transfer of 8.3, then `lemma_spec_minor` from the state before the collection | 1 w |
+| B'' | the weak-processing transfer of 8.3, then `lemma_spec_minor` from the state before the collection | 1 w (**done**, section 10.1) |
 | C | VM integration (derivation point `derive_minor` with E6-E9, glue, verify mode, difftest against C++), density clause for `otiled` | 2-3 w |
 | D | core contract change (section 3.3) | 1-2 w |
 | E | C++ primitives' card clauses | 2-4 w |
@@ -718,51 +723,132 @@ T2 a new `[[assumption]]` in `verified/CONTRACTS.toml`.
 > the density clause lands), and E7 holds by `gen::lemma_rs_empty_young`
 > and the barrier.
 
-## 10. Stage B2 (branch `gc/generational-stage-b2`): status and the plan for B''
+## 10. Stage B2 (branches `gc/generational-stage-b2`, `gc/generational-b2-bridge`): status
 
 - **T1/T2 texts**: done (section 9, PROPOSED: not in force).
-- **B'' (the post-weak-processing state from the pre-collection state)**:
-  not started in code; the approach is settled and is simpler than the
-  transfer sketched in 8.3, because it reuses `bridge::lemma_fin_rep_w`
-  unchanged:
-  1. A *spec shadow state* `sstate(ap, h, s)`: `s` with every young
-     reference (`Value::Obj(id)`, `from(h, id)`) in an old object's values
-     (instance fields, array elements, a stack's values) replaced by
-     `null2(ap)` (= `Obj(nullid)`, `bridge`'s hypothesis), young objects as
-     they are. Lemmas: `obj_struct(sobj(o), shadow_obj(c, h, a), cb)` from
-     `obj_struct(o, a, cb)` and `obj_ok(a)` (a young reference in a value
-     sits in a reference slot, `obj_ok`: words outside the slots are raw;
-     the slot's shadowed word is `Ref(nullid) = aval(null2(ap))`; for
-     stacks the existential slot is the same slot);
-     `heap_model_ok(sstate(..).heap, h.addr, cb)` (`addrs_ok` depends on
-     the addresses only; `obj_model_ok`: `Obj(nullid)` is encodable);
-     `weak_keys_maps` and `from ==> !ro` carry over (young objects
-     unchanged).
-  2. `lemma_fin_rep_w` on `(sstate(ap, h, saved(s)), shadow(c, h), hs, hw,
-     hf, ...)` (the chain `ip_done` gives) yields `s1' = fin_state_w(ap, c,
-     sstate(..), shadow(c, h), hf)` with `zapped`, `rep(s1'.heap, hf)`,
-     `heap_model_ok`.
-  3. `s1` = `s1'` with the old objects of `saved(s)` restored. `zapped(ap,
-     saved(s), s1)`: old objects unchanged; a young object's change is
-     `weak_change` w.r.t. the shadow state, and transfers because
-     `backing_array(ap, sstate.heap, m, i)` for a young array `i` implies
-     `backing_array(ap, saved(s).heap, m, i)` (an old object on the chain
-     map, list, array/vector holds, in the shadow state, no young
-     reference, so the field it is read through is the same in both
-     states) and `zapped_elems` depends on the heap only through class ids
-     (unchanged). `rep(s1.heap, hm, cb)` per object (young: `rep(s1'.heap,
-     hf)`; old: `lemma_rep_vm` on `saved(s)`), `heap_model_ok(s1.heap,
-     hm.addr, cb)` per object.
-  4. The end-to-end theorem `gspec::theorem_minor_collection`: from
-     `minor_collect`'s precondition, the core-level hypotheses of
-     `bridge::lemma_spec_collection_core_ip_w` (with `from ==> i >= n0`
-     for `<==>`) and `minor_done`: `collection(ap, saved(s), s2)` and
-     `gc_steps`, via `lemma_spec_minor` on `hm` (`state_live` from
-     `lemma_roots_core_live`'s argument on `minor_objs`'s root clause).
-  Estimate: 3-5 agent-days.
+- **B'' (the post-weak-processing state from the pre-collection state, the
+  end-to-end theorem)**: **done** on branch `gc/generational-b2-bridge`
+  (`src/gspec.rs`, bridge configuration, 13 items) **[proved]**, by the
+  planned route, reusing `bridge::lemma_fin_rep_w` unchanged. Section 10.1.
 - **Density clause and `otiled` from `collect_ip`**: not started. Needs the
   placement loop's invariant in `places.rs` (2,000 lines) to carry "each
   destination is the previous destination's end or a page start", and
   `shrink::cimg`'s fillers named; then a page walk lemma. Estimate 3-5
   days; the risk to existing proofs is the places invariant (rlimit
   headroom unknown until tried).
+
+### 10.1 The end-to-end theorem of a minor collection (`src/gspec.rs`) [proved]
+
+```rust
+pub proof fn theorem_minor_collection(ap: Program2, cb: Seq<u16>, s: State2, n0: int,
+                                      c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, rem: spec_fn(int) -> bool,
+                                      st: St, rptr: *mut usize, rv: Seq<AVal>, g: Seq<AVal>, gk: Seq<(int, int)>,
+                                      nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int,
+                                      tused: *mut usize, tn: int, op: Map<(int, int), PointsTo<usize>>)
+    requires
+        // minor_collect's precondition (the heap, the invariant, the nodes).
+        mheap_ok(c, h), rs_ok(h, rem), keys_ok(h, nodes, ncb), c.map_cid != c.list_cid,
+        0 <= ncb <= nn, nodes.len() == nn,
+        // minor_collect's postcondition (MINOR_DONE).
+        minor_done(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+        // The core's state at the collection point.
+        running_ok(ap, s), roots_core(s, rv), h.objs.len() == s.heap.len(),
+        forall|i| 0 <= i < s.heap.len() ==> obj_struct(saved(s).heap[i], h.objs[i], cb),
+        heap_model_ok(s.heap, h.addr, cb),
+        0 <= n0 <= s.heap.len(),
+        forall|i| 0 <= i < s.heap.len() ==> (s.heap[i].ro <==> i < n0),
+        forall|i| 0 <= i < s.heap.len() && from(h, i) ==> i >= n0,          // lemma_spec_collection_core_ip_w: <==>
+        ro_const of the program's roots and literals in s.heap,
+        null2(ap) == Value::Obj(c.nullid@ as usize),
+        weak_keys_maps(ap, saved(s), h, nodes, ncb), cids_ok(ap, c),
+    ensures ({
+        let lv = live_seq(h, st);  let ren = ren_of(lv);  let back = back_of(lv);
+        let a2 = Seq::new(back.len(), |k| st.addr2[back[k]]);
+        exists|s1: State2| zapped(ap, saved(s), s1)
+            && (forall|i| 0 <= i < s.heap.len() && !from(h, i) ==> s1.heap[i] == saved(s).heap[i])
+            && collection(ap, saved(s), renamed(s1, ren, back))
+            && gc_steps(ap, saved(s), renamed(s1, ren, back))
+            && heap_model_ok(renamed(s1, ren, back).heap, a2, cb)
+            && enc_seq(a2, renamed(s1, ren, back).stack) == enc_seq(st.addr2, s.stack)
+            && enc_seq(a2, renamed(s1, ren, back).globals) == enc_seq(st.addr2, s.globals)
+    }),
+```
+
+The hypotheses are those of `bridge::lemma_spec_collection_core_ip_w`
+(the whole-heap theorem from the core's state) with three changes:
+`mheap_ok` for `heap_ok`, `from(h, i) ==> i >= n0` for `<==>` (from-space,
+the young objects, lies inside the non-program heap), and `minor_collect`'s
+pre- and postcondition (the remembered-set invariant for the remembered
+set `minor_done` is stated with; `minor_collect` instantiates it with
+`rem_bytes(ol, *cp)`) for `collect_ip`'s. The conclusion is the
+whole-heap theorem's: weak processing is the spec's `zapped`, and
+renumbering the live objects (every old object, garbage included, and the
+promoted young ones; `live_seq(h, st)`) at the collector's addresses is a
+spec `collection` and a `gc_steps` step, represented by the core's heap
+model. `s1` is existential because the heaps of the weak-processing chain
+are existential in `ip_done`; it is `fin_state_w(ap, c, saved(s),
+shadow(c, h), hf)` for `ip_done`'s witness `hf`; old objects are
+untouched.
+
+**Lemmas** (all in `gspec.rs`):
+
+| Lemma | Content |
+|---|---|
+| `sval`, `sobj`, `sheap`, `sstate` (spec) | the spec shadow state: young references (`yval`) in old objects' values replaced by `null2(ap)` |
+| `lemma_shadow_words` | every word of `gen::shadow_obj` in range is its shadowed word (`sword`; outside the reference slots words are raw) |
+| `lemma_struct_shadow` | `obj_struct(sobj(o), shadow_obj(a))` and `obj_model_ok(sobj(o))` from `obj_struct(o, a)`, `obj_ok(a)`, `obj_model_ok(o)`: `aval(sval(v)) == sword(aval(v))`; word indices bounded through `lemma_struct_words`' `obj_rep` |
+| `lemma_sstate` | the shadow state is in the VM's layout for `shadow(c, h)` and `heap_model_ok` at `h.addr`; same `ro`; young objects unchanged |
+| `lemma_sobj_old` | an old object of the shadow state holds no young value |
+| `lemma_backing_unshadow` | a `backing_array` chain of the shadow state ending in a young array is one of the real state |
+| `lemma_zapped_restore` | `zapped(sstate(s), fin_state_w(sstate(s), ..))` gives `zapped(s, fin_state_w(s, ..))` when weak processing left the old objects alone |
+| `lemma_minor_weak` | `lemma_fin_rep_w` on the shadow state and the shadow chain, then the restore: `zapped`, `rep(s1.heap, unshadow(h, hf))`, `heap_model_ok`, `after_ok` |
+| `lemma_minor_objs_at` | `gmin::lemma_minor_post` for given witnesses of `ip_done`: `minor_objs` for `unshadow(h, hf)` |
+| `lemma_roots_minor_live` | `bridge::lemma_roots_core_live` from `minor_objs`' root and closure clauses |
+| `lemma_minor_s1` | the facts on `s1` and `hm = unshadow(h, hf)` the minor bridge needs |
+| `lemma_minor_final` | `gbridge::lemma_bridge_minor` + `gcbridge::lemma_collected` + the one-step chain (as in `lemma_spec_minor`, plus the `enc_seq` clauses) |
+| `lemma_minor_exists` | the theorem from `gathered` and `ip_done` (chooses the chain) |
+
+**Deviations from the plan** (the stage B2 version of this section, commit
+a0ad87b41).
+1. *The backing chain*: the plan argued that an old object on the chain
+   holds the same field in both states. That needs a fact the hypotheses
+   do not give: a field the shadow state nulled is read as the null object,
+   which must not be a list or large-array instance. Instead
+   `lemma_backing_unshadow` shows that every object on a chain ending in a
+   young array is young in the shadow state (each holds a reference to the
+   next, which is young, and old objects of the shadow state hold no young
+   value), so the chain consists of objects both states share. No
+   hypothesis about the null object is needed.
+2. *`s1`*: no new function: the existing `bridge::fin_state_w` applied to
+   the real state against the shadow (`fin_state_w(ap, c, saved(s),
+   shadow(c, h), hf)`) is the restored state, because weak processing left
+   the shadow's old objects unchanged (`gmin::lemma_weak_young`).
+3. *`minor_post` is not used*: its witness heap `hm` is not tied to
+   `ip_done`'s chain, so the theorem uses `minor_done`'s `gathered` and
+   `ip_done` conjuncts and re-derives `minor_objs` for `unshadow(h, hf)`
+   (`lemma_minor_objs_at`, the body of `lemma_minor_post`).
+4. *`lemma_spec_minor` is not called*: `lemma_minor_final` composes
+   `lemma_bridge_minor` and `gcbridge::lemma_collected` itself (it also
+   needs the latter's `enc_seq` clauses), so `lemma_spec_minor` stays a
+   top-level theorem and `THEOREMS.txt` gains exactly one entry.
+5. The theorem is split into six provers (`lemma_minor_weak`,
+   `lemma_minor_objs_at`, `lemma_minor_s1`, `lemma_minor_final`,
+   `lemma_minor_exists`, the theorem) so that no function carries
+   `minor_done`'s and `ip_done`'s unfolded contexts together with the
+   spec's; the first version (one function) exceeded `--rlimit 5`.
+
+**Checks (stage B'').** `verified/gc/check.sh`: all sections pass; Verus
+602 verified, 0 errors at 64 and at 32 bits (589 + 13); `gspec` verifies
+with `--rlimit 5` at both widths (no function above 50 % of its limit;
+measured with `opentoit-sandbox-artifacts/gc-generational/rlimit.sh`, the
+largest is `lemma_minor_exists` at 1.5 % of its limit, logs
+`logs/rlimit-b2bridge-gspec*`); no
+`assume`, `external_body` or trusted item added; escape hatches unchanged;
+`verified/check.sh --only verus,audit` passes and `THEOREMS.txt` gains
+`theorem_minor_collection`.
+
+**What remains for a minor collection's end-to-end chain**: the
+derivation point (T1, stage C) that establishes the theorem's hypotheses
+from the C++ (the core-level ones as `entry::derive` does for the
+whole-heap collection, plus E6-E9), the core change of section 3.3 (stage
+D) for E7, and `otiled` (density clause).
