@@ -1776,7 +1776,10 @@ fn x_vals(start: usize, s: &[u8], cb: &[u16], Ghost(l): Ghost<Layout>, c: &mut C
         k += 1;
     }
     let g = GhostVals { n, vals: Ghost(gs) };
-    proof { assert(g@ =~= gs); }
+    proof {
+        reveal(gvals_seq);
+        assert(g@ =~= gs);
+    }
     Ok((vs, g))
 }
 

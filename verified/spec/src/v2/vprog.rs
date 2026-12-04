@@ -419,11 +419,21 @@ pub struct GhostVals {
     pub vals: Ghost<Seq<Value>>,
 }
 
+/// The first `n` of `vals` (`GhostVals::view`). Opaque: as a lambda inside
+/// `vview` it reached every proof that unfolds `vview(p)`, and one of them
+/// (`walk::walk_method`) ran out of its resource limit in some
+/// invocations; only `GhostVals`' own functions and the image reader's
+/// decoder (`image::x_vals`) need its content.
+#[verifier::opaque]
+pub open spec fn gvals_seq(n: usize, vals: Seq<Value>) -> Seq<Value> {
+    Seq::new(n as nat, |i: int| vals[i])
+}
+
 impl View for GhostVals {
     type V = Seq<Value>;
 
     open spec fn view(&self) -> Seq<Value> {
-        Seq::new(self.n as nat, |i: int| self.vals@[i])
+        gvals_seq(self.n, self.vals@)
     }
 }
 
@@ -432,6 +442,7 @@ impl GhostVals {
     pub fn len(&self) -> (r: usize)
         ensures r == self@.len(),
     {
+        proof { reveal(gvals_seq); }
         self.n
     }
 
@@ -440,7 +451,10 @@ impl GhostVals {
         ensures r@ == vs@,
     {
         let r = GhostVals { n: vs.len(), vals: Ghost(vs@) };
-        proof { assert(r@ =~= vs@); }
+        proof {
+            reveal(gvals_seq);
+            assert(r@ =~= vs@);
+        }
         r
     }
 }
