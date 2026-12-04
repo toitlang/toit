@@ -1,0 +1,443 @@
+# A proved generational collector: specification and proof architecture (stage A)
+
+Stage A of growing the proved collector (`verified/gc`) into a generational
+one with the features of the C++ collector it replaces. Branch
+`gc/generational-stage-a` (from `wip/collector-proofs` c58df6cbf). Durable
+copy: `opentoit-sandbox-artifacts/gc-generational/README.md`.
+
+Inputs: the design study `opentoit-sandbox-artifacts/full-gc-study/README.md`
+(feature matrix, obligations (a)-(i), the barrier prototype
+`src/proto_gen.rs`), the measured verdict of
+`opentoit-sandbox-artifacts/gc-tail-nursery/README.md` (only a card-marking
+variant pays, and only on large heaps), `TRUSTED.md`, and the C++
+generational collector (`src/third_party/dartino/two_space_heap.cc`,
+`gc_metadata.h`).
+
+Confidence marks as in the study: **[proved]** checked by Verus in this
+branch at both word sizes; **[read]** read in the code; **[measured]** an
+earlier artifact's measurement; **[estimate]** mine.
+
+## 0. Short version
+
+- **The architecture is a reduction, not a second collector.** A minor
+  collection = (1) a proved card scan (`gscan::gather`) that copies the
+  young references found in the reference slots of remembered old objects
+  into the root array, after the real roots; (2) the existing, unchanged
+  `icollect::collect_ip` run on the young pages only, with that extended
+  root array; (3) a proved write-back (`gscan::scatter`) of the updated
+  extra roots into their slots. `collect_ip` cannot tell the difference
+  between this and a whole-heap collection of a heap whose old objects
+  hold no young references (the *shadow* heap, `gen::shadow`), which is
+  `heap_ok` (`gen::lemma_shadow_ok`) **[proved]**. So the 521 existing
+  proofs are reused untouched, no existing statement or trusted text
+  changes, and no heap invariant gains a generation attribute.
+- **The statement** (`gen::minor_objs`) is the whole-heap object statement
+  restricted correctly, over the *real* minor heap: every young object
+  reachable from the roots through any objects is kept (promoted); only
+  young objects move, and only those a young trace from the roots and the
+  remembered objects reaches; old objects keep their addresses and are all
+  kept; kept objects have distinct tagged addresses; no kept object
+  (old ones included) has a dangling reference; the roots hold their new
+  values. `gen::lemma_minor_objs` derives it from the whole-heap statement
+  on the shadow **[proved]**; `gscan::lemma_old_words` shows the old
+  objects' words are their abstract words under the new address map after
+  the write-back **[proved]**.
+- **The remembered-set invariant** (`gen::rs_ok`, card granularity
+  `gen::rs_cards`): every old object holding a young reference is
+  remembered (its header's card is dirty). **Soundness** of the minor root
+  set: `gen::lemma_rs_sound` (every young object reachable from the roots is
+  on a young path from the roots or a remembered slot) and
+  `gen::lemma_minor_roots` (hence reachable in the shadow from the extended
+  root array) **[proved]**; `gen::lemma_rs_needed` shows the invariant is
+  necessary **[proved]**.
+- **The barrier**: the core's existing store contracts already preserve the
+  invariant (the study's `proto_gen::store_field_rs` etc. **[proved]**);
+  what must be added to `verified/core` is plumbing, not new reasoning:
+  section 3 lists the exact contract delta (a ghost young boundary and
+  `rs_inv` in `Heap`'s type invariant, barrier-before-store order,
+  `set_word`'s trusted contract, an open link from `card_marked` to the
+  card byte, the running stack).
+- **Design** (section 4): generations off on the classic ESP32 (the minor
+  degenerates to the current collector); on hosts/SPIRAM a young space of
+  whole pages (1-4 MB on hosts), en masse promotion, the existing cards
+  (32 words, header card, `GcMetadata` remembered set), clean old pages
+  skipped by their card bytes, cards cleared freely after any collection
+  (no proof obligation), finalizers and weak maps exactly as `collect_ip`
+  treats objects outside from-space.
+- **Proved so far**: 50 new verified items (571 at 64 and at 32 bits, was
+  521), every new function under 50 % of its resource limit (all verify
+  with `--rlimit 5`), no `assume`, `external_body` or trusted item added.
+- **Plan** (section 6): stages B-F, about 8-13 agent-weeks after A.
+
+## 1. The abstract statement
+
+Vocabulary reused from the crate: the heap `model::H` (objects as words,
+addresses, from-space locations), `model::from` (= young), `heap_ok`,
+`statement::{refers, path, reachable, live, val_live, objs_core,
+collected_objs}`, `cheney::{St, copied, is_ref}`.
+
+### 1.1 Young, old, the minor heap (`src/gen.rs`)
+
+```rust
+pub open spec fn yref(h: H, v: AVal) -> bool            // v refers to a young (from-space) object
+pub open spec fn old_obj(h: H, j: int) -> bool          // 0 <= j < n && !from(h, j)
+pub open spec fn mheap_ok(c: Ctx, h: H) -> bool         // heap_ok without prog_ref_ok
+pub proof fn lemma_heap_ok_mheap(c: Ctx, h: H) requires heap_ok(c, h), ensures mheap_ok(c, h)
+```
+
+Old objects (old pages of the process heap, and the program heap) are
+outside from-space; unlike in `heap_ok` they may refer to young objects.
+
+### 1.2 The remembered-set invariant
+
+```rust
+pub open spec fn rs_ok(h: H, rem: spec_fn(int) -> bool) -> bool {
+    forall|j: int, k: int| old_obj(h, j) && is_ref(obj(h, j), k) && #[trigger] yref(h, obj(h, j).words[k])
+        ==> rem(j)
+}
+pub const CARD_SHIFT: usize = 8 /* 64-bit */ | 7 /* 32-bit */;   // = core layout::CARD_SIZE_LOG_2
+pub open spec fn card_of(a: usize) -> int { (((a - 1) as usize) >> CARD_SHIFT) as int }  // = core view::card_index
+pub open spec fn rem_of(h: H, dirty: spec_fn(int) -> bool) -> spec_fn(int) -> bool {
+    |j: int| old_obj(h, j) && dirty(card_of(h.addr[j]))
+}
+pub open spec fn rs_cards(h: H, dirty: spec_fn(int) -> bool) -> bool { rs_ok(h, rem_of(h, dirty)) }
+
+pub proof fn lemma_rs_mono(h, rem, rem2)          // a larger remembered set is one
+pub proof fn lemma_rs_empty_young(h: H, dirty)    // no young object: holds for every card table
+    requires forall|j: int| !#[trigger] from(h, j), ensures rs_cards(h, dirty),
+```
+
+`lemma_rs_empty_young` is why the cards may be cleared after every
+collection without any proof obligation: with en masse promotion the
+young space is empty after a minor and after a full collection.
+
+The executable scan reads the remembered set from the card bytes:
+`gscan::rem_bytes(ol, cp) = |j| ol.contains_key(j) && cp[(opg(ol, j),
+ooff(ol, j) / 32)].value() != 0` (old page `p`'s card `q` covers its words
+`32 q .. 32 q + 31`). The entry obligation of a minor is
+`rs_ok(h, rem_bytes(ol, cp))` (section 5, T1).
+
+### 1.3 Soundness of the minor root set
+
+```rust
+pub open spec fn mroot(h, rv, rem, b) -> bool      // a root value refers to b, or a reference slot of a remembered old object does
+pub open spec fn ypath(h, rv, rem, p: Seq<int>, j) -> bool  // starts at an mroot referent, all objects young, each refers to the next
+pub open spec fn yreach(h, rv, rem, j) -> bool { exists|p| ypath(h, rv, rem, p, j) }
+
+pub proof fn lemma_rs_sound(h: H, rv: Seq<AVal>, rem: spec_fn(int) -> bool, j: int)
+    requires rs_ok(h, rem), from(h, j), reachable(h, rv, j),
+    ensures yreach(h, rv, rem, j),
+
+pub proof fn lemma_rs_needed(h: H)   // old 0 (reached from root 0) refers to young 1, nothing remembered:
+    requires h.objs.len() == 2, !from(h, 0), from(h, 1), is_ref(obj(h, 0), 1), obj(h, 0).words[1] == AVal::Ref(1),
+    ensures reachable(h, seq![AVal::Ref(0)], 1), !yreach(h, seq![AVal::Ref(0)], no_rem(), 1), !rs_ok(h, no_rem()),
+```
+
+Proof idea: on a path from the roots to a young object take the last old
+object; it refers to the next (young) object, so it is remembered, and the
+rest of the path is young.
+
+### 1.4 The reduction
+
+```rust
+pub open spec fn shadow_obj(c: Ctx, h: H, o: AObj) -> AObj   // young references in reference slots -> null
+pub open spec fn shadow(c: Ctx, h: H) -> H                   // young objects as they are, old ones shadowed
+
+pub proof fn lemma_shadow_ok(c: Ctx, h: H)
+    requires mheap_ok(c, h),
+    ensures heap_ok(c, shadow(c, h)), shadow(c, h).loc == h.loc, shadow(c, h).addr == h.addr,
+            shadow(c, h).objs.len() == h.objs.len(), forall|j| #[trigger] from(h, j) ==> obj(shadow(c, h), j) == obj(h, j),
+
+pub open spec fn gathered(h: H, rem, g: Seq<AVal>, gk: Seq<(int, int)>) -> bool
+    // g[i] is slot gk[i].1 of remembered old object gk[i].0, a young reference;
+    // every young reference in a slot of a remembered old object is some gk[i]
+
+pub proof fn lemma_minor_roots(c, h, rv, rem, g, gk, j)
+    requires mheap_ok(c, h), rs_ok(h, rem), gathered(h, rem, g, gk), from(h, j), reachable(h, rv, j),
+    ensures reachable(shadow(c, h), rv + g, j),
+
+pub proof fn lemma_shadow_yreach(c, h, rvp, rvx, rem, g, gk, j)   // the converse
+    requires mheap_ok(c, h), gathered(h, rem, g, gk), roots_among(rvp, rvx, g),
+             from(h, j), reachable(shadow(c, h), rvp, j),
+    ensures yreach(h, rvx, rem, j),
+```
+
+### 1.5 The minor statement and the reduction theorem
+
+```rust
+pub open spec fn minor_objs(h: H, rem: spec_fn(int) -> bool, st: St, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>) -> bool {
+    let n = h.objs.len() as int;
+    &&& st.addr2.len() == n
+    &&& forall|j| 0 <= j < n ==> (from(h, j) && reachable(h, rv, j) ==> copied(st, j))       // reachable young: promoted
+            && (copied(st, j) ==> from(h, j) && yreach(h, rvp, rem, j))                      // only young, only traced
+    &&& forall|j| 0 <= j < n && !from(h, j) ==> st.addr2[j] == h.addr[j]                     // old do not move (and live(h, st, j))
+    &&& forall|j| 0 <= j < n && live(h, st, j) ==> st.addr2[j] % 4 == 1
+    &&& forall|j1, j2| ... live, live, j1 != j2 ==> st.addr2[j1] != st.addr2[j2]
+    &&& forall|j, k| 0 <= j < n && live(h, st, j) && is_ref(obj(h, j), k) ==> val_live(h, st, obj(h, j).words[k])  // no dangling, REAL heap
+    &&& forall|i| 0 <= i < rv.len() ==> wperm_ok(st.rp, i, rptr, i) && st.rp[i].is_init()
+            && st.rp[i].value() == enc(st.addr2, rv[i]) && val_live(h, st, rv[i])
+}
+
+pub proof fn lemma_minor_objs(c: Ctx, h: H, rem, g, gk, st: St, rptr: *mut usize, rv, rvp, rvx, tn: int)
+    requires mheap_ok(c, h), rs_ok(h, rem), gathered(h, rem, g, gk), roots_among(rvp, rvx, g),
+             objs_core(c, shadow(c, h), st, rptr, rv + g, rvp, tn),
+    ensures minor_objs(h, rem, st, rptr, rv, rvx),
+
+pub proof fn lemma_minor_closed(h, rem, g, gk, st)   // the closure behind "no dangling" for old objects
+
+// src/gscan.rs: the old objects after the write-back
+pub open spec fn old_words_ok(oc, h, ol, op, a2) -> bool   // every word of every located old object == wval(obj(h, j), a2, k)
+pub proof fn lemma_old_words(c, oc, h, ol, op0, op1, rem, g, gk, rp, rlen, a2)
+    requires mheap_ok, old_ok, owords_ok(.., op0), rs_ok(h, rem), gathered(h, rem, g, gk), entries located,
+             a2 keeps old addresses, scatter's postcondition (op0 -> op1), root words == enc(a2, g[i]),
+    ensures old_words_ok(oc, h, ol, op1, a2),
+```
+
+"Unreachable young objects may be reclaimed": they are not `copied`;
+"unreachable old objects stay until a full collection": `live(h, st, j)`
+holds for every old `j` and `addr2` keeps its address. The copies' words
+are `collected_objs`'s, which `collect_ip` proves for the shadow, whose
+young objects are the minor heap's.
+
+`rvp` in `collect_ip`'s statement is `fin_roots(rv + g, nodes)`: the root
+array (real roots, then gathered values) followed by the finalizer nodes'
+words; `roots_among(rvp, rv ++ node words, g)` holds by construction (stage
+B instantiates it).
+
+## 2. The executable pieces proved in stage A (`src/gscan.rs`)
+
+The old space is given like the from-space: `OCtx { otab, oused, cdtab, no,
+cbase, oss, ous, cds }` (old page starts, used words, the address of each
+page's first card byte, i.e. the C++ `GcMetadata::remembered_set_for(page
+start)`), the located old objects `ol: Map<int, (int, int)>`, the
+permissions of every old page word `op` and of every card byte `cp`.
+Preconditions bundled in `scan_ctx`: `ctx_ok`, `ftab_ok`, `fpages_ok`
+(the young table, checked at run time by `check_ftab`), `mheap_ok`,
+`ctab_ok`, `octx_ok`, `old_ok` (located, in place, disjoint), `owords_ok`
+(the old words under the old map), `otiled` (`tail::tiled` for old pages:
+objects and one-word fillers tile each page up to its used words),
+`cshape`.
+
+```rust
+pub fn is_young(c: &Ctx, w: usize, Ghost(h), Ghost(v), Tracked(ftp)) -> (r: bool)
+    requires ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c), mheap_ok(*c, h), w == enc(h.addr, v), slot_ok(*c, n, v),
+    ensures r == yref(h, v),                 // tag bit + binary search of the young page table
+
+pub fn scan_obj(...) -> (ok: bool)            // one old object: card byte of its header; if dirty, append each young
+                                              // slot value (root word rlen + i) and slot address (slot word i)
+pub fn scan_page(...) -> (ok: bool)           // walk one old page from 0 to its used words over objects and fillers
+pub fn page_clean(c, oc, cd, p, Tracked(cp)) -> (r: bool)
+    ensures r ==> forall|q| 0 <= q < c.pw / 32 ==> cp[(p, q)].value() == 0u8,   // clean pages are skipped
+
+pub fn gather(c: &Ctx, oc: &OCtx, rptr, rlen, rcap, sptr, Ghost(h), Ghost(ol), Tracked(ftp), Tracked(ctp),
+              Tracked(otp), Tracked(oup), Tracked(cdp), Tracked(op), Tracked(cp), Tracked(rp), Tracked(sp))
+              -> (r: (bool, usize, Ghost<Seq<AVal>>, Ghost<Seq<(int, int)>>))
+    requires scan_ctx(..), otabs_ok(..), bufcap_ok(*old(rp), rptr, rlen, rcap, *old(sp), sptr),
+    ensures  bufcap_ok(final ..), domains kept, forall|i| 0 <= i < rlen ==> final(rp)[i] == old(rp)[i],
+             r.0 ==> r.1 == r.2@.len() && rlen + r.1 <= rcap
+                 && bufs_ok(.., rem_bytes(ol, *cp), *final(rp), rptr, rlen, *final(sp), sptr, r.2@, r.3@)
+                 && gathered(h, rem_bytes(ol, *cp), r.2@, r.3@) && slots_distinct(ol, r.3@),
+
+pub fn scatter(c, oc, rptr, rlen, sptr, n, Ghost(ol), Ghost(gk), Tracked(rp), Tracked(sp), Tracked(op))
+    requires .., sbuf_ok(*c, *oc, ol, gk, *sp, sptr, n), slots_distinct(ol, gk),
+    ensures  forall|i| 0 <= i < n ==> final(op)[gslot(ol, gk, i)].value() == rp[rlen + i].value(),
+             forall|key| !gslot_in(ol, gk, key) ==> final(op)[key] == old(op)[key], shapes kept,
+```
+
+`gather` returns `false` when the buffers are full (nothing else is
+promised but the real roots and the buffer shapes): the glue then runs a
+full collection instead.
+
+**Why this is the right first executable piece** (instead of "copy/promote
+one object"): in this architecture promotion is done by `collect_ip`'s
+slide (already proved: every survivor at its destination with its words
+under the new map, `collected_objs`), and the kept young pages are
+relinked as old pages by the glue (no word moves). What is genuinely new
+per object is (i) finding the remembered objects and their young slots
+(the card scan), and (ii) updating an old referrer of a promoted object
+(the write-back and `lemma_old_words`). Both are proved, at the
+granularity of one object (`scan_obj`), one page (`scan_page`,
+`page_clean`) and all pages (`gather`, `scatter`).
+
+## 3. The write-barrier obligation
+
+### 3.1 What the core has today [read]
+
+- `view::Heap` keeps the card permissions (`CardBytes`) of every writable
+  object in its type invariant (`card_ok(cards, card_address(addrs[id],
+  bias))` for every `!ro` object).
+- `card_index(obj) = (obj - HEAP_TAG) >> CARD_SIZE_LOG_2`; the card byte is
+  at `card_index + remembered_set_bias` (wrapping); `card_marked(obj)` is a
+  **closed** spec: that byte is `NEW_SPACE_POINTERS` (1).
+- `write_barrier`, `set_field`, `set_element`, `array_copy` (n > 0) ensure
+  `final.card_marked(obj)` and `final.card_marked(o) == old.card_marked(o)
+  || card_index(obj) == card_index(o)` (marks only accumulate); allocation
+  (`register_inline` and the allocators) keeps every mark.
+- `Heap::set_word` (the unverified checked loop, `external_body`) requires
+  only `obj & 3 == 1`: its body stores the word and the card byte, its
+  contract says nothing.
+- The running task's stack is written without a barrier; the C++ marks its
+  card at 8 sites (study 1.2), so it is marked at every collection entry.
+
+### 3.2 Does it imply preservation?
+
+Yes for every verified store and for allocation: `proto_gen::
+store_field_rs`, `store_element_rs`, `copy_elements_rs`, `lemma_rs_alloc`
+prove, from the contracts above alone, that `proto_gen::rs_inv(h, yb)`
+("every old (`id < yb`), writable object holding a young (`id >= yb`)
+reference has its card marked") is kept **[proved, earlier study]**. What
+the existing contract does **not** give: a place where `rs_inv` lives
+between stores (today it would be a pre/postcondition of every handler),
+`set_word`, the running stack, and the link from `card_marked` to the
+bytes the collector reads.
+
+### 3.3 The required change to `verified/core` (not made in this stage)
+
+1. `Heap` gains `ghost young_base: int` and the type-invariant clause
+   `forall|i, j| 0 <= i < objs.len() && i < young_base && !objs[i].ro &&
+   i != running_stack_id && 0 <= j < obj_vals(objs[i]).len() &&
+   young_ref(young_base, obj_vals(objs[i])[j]) ==> card_marked(addrs[i])`
+   (`proto_gen::rs_inv` minus the running stack). `young_base` is derived
+   at `Heap::new` (the derivation point after every C++ call) as the
+   number of objects at the last collection; every `&mut Heap` method
+   keeps it (allocation appends, ids `>= young_base` are young).
+2. `set_field`/`set_element`: call `write_barrier` **before**
+   `write_word` (or inline both in one method), because with a type
+   invariant the state between two `&mut self` calls must satisfy it. Same
+   instruction count.
+3. `set_word`'s trusted contract gains the model ensures of a store plus
+   `card_marked(obj)` and "marks only accumulate" (its body already does
+   both) so that the type invariant is kept; or the checked loop's four
+   call sites move to the verified accessors.
+4. An open lemma (or open spec) in `view.rs`: `card_marked(a) <==>` the
+   card byte at `card_index(a).wrapping_add(bias)` is initialized and
+   equal to `NEW_SPACE_POINTERS`, so the collector's derivation can state
+   `rs_ok(h, rem_bytes(..))` from the core's `rs_inv` (with `cds[p] =
+   (os(p) >> CARD_SHIFT).wrapping_add(bias)`, pages card-aligned).
+5. The running stack: either the minor driver dirties its card itself
+   before `gather` (it gets the stack's location; proved Rust, no trust,
+   recommended), or the C++ convention stays and becomes a derivation
+   clause.
+6. Nothing changes in `gc_steps`, `heap_model_ok` or any handler proof: a
+   minor collection is a spec collection as the spec stands
+   (`proto_gen::lemma_partial_is_collection` **[proved, earlier]**).
+
+Cost of the barrier on the device and hosts: unchanged (it exists): about
+4 instructions per store, 0.1-1.9 % of all instructions (gc-stage1 2.3
+**[measured]**); the change above moves no instruction except possibly the
+store order. If generations stay off on the classic ESP32, a Kconfig could
+compile the barrier out there (study decision 6.1; a core change and a new
+epoch), not needed for correctness.
+
+## 4. Design decisions
+
+| Decision | Choice | Reasons |
+|---|---|---|
+| Targets | **Classic ESP32 (4 kB pages, ~100 kB)**: generations off; every collection is the full one (young = all pages; `collect_ip` as today). **SPIRAM** (4 kB pages, MB heaps): optional, for typical pauses. **Hosts** (32 kB pages, MB-GB heaps): on when the old space exceeds a threshold (e.g. 1 MB) | prototype: on small heaps C1 is 0.9-4x the whole-heap GC time, never the 1.5x better the study required; on 8-128 MB heaps minors of 0.05-1.3 ms and 0.3-0.8x total GC time [measured, gc-tail-nursery 4.5, 6]. The full collection stays the longest pause everywhere (230 ms at 128 MB) |
+| Degenerate case | a minor with no old pages is exactly a full collection (`gather` scans nothing, `rv + g = rv`); a full collection is `collect_ip` on all pages | one code path; the device build can omit `gscan` |
+| Young space shape | **whole pages** (the pages allocated since the last collection), page-aligned boundary: after any collection the next allocation opens a fresh page | the from-space of the proved collector is a set of whole pages (`ftab`, `in_from`, `loc`, `ip_pages`): `collect_ip` runs unchanged on the young pages. A mid-page boundary (study's tail nursery) needs an offset in mark/places/slide/`ip_pages`. Cost: at most one page tail per collection until the next full collection (under 3 % with a 1 MB young space of 32 kB pages) |
+| Young size policy | hosts: `Y = clamp(old / 8, 32 pages = 1 MB, 128 pages = 4 MB)`; minor when the young pages reach Y or a page cannot be added; full when the old space exceeds the pending limit (2x live after the last full), on try-hard, or when a minor freed under 25 % of the young space | a nursery proportional to the old space avoids the quadratic growth pathology [measured, gc-tail-nursery 5.3]; 1-4 MB young: minors 0.3-1.3 ms (4 ms worst) [estimate from measurement] |
+| Minor algorithm | in place: `collect_ip` on the young pages with the extended root array; kept young pages are appended to the old page list | reuse of the linked, proved collector; no to-space reserve, no page source (the Cheney alternative needs a reserve and the unlinked `PageSource`, a trusted contract without implementation) |
+| Promotion | **en masse** (every survivor promoted at its first minor) | young space empty after every collection: `lemma_rs_empty_young`, cards clearable without obligation, no survivor space, no `PromotedTrack`, no `record_new_space_pointers`; premature promotion costs nothing measurable on large heaps (where generations are on) and 2-4x full collections on small ones (where they are off) [measured]. Aging later: keep the last kept page young (needs the collector to dirty the cards of old objects pointing into it: stage F option) |
+| Card size and table | the existing `GcMetadata` remembered set: one byte per 32 words (128 B / 256 B), the card of the object's **header**, dirty = non-zero; per old page its first card byte (`cdtab`) | the core's barrier and the C++ already use it; header cards give per-object resolution (`rem_bytes`); `array_replace`'s `dest == source` skip is sound only with per-object cards (study (e)) |
+| Card scan | per old page: card bytes first (`page_clean`, `pw / 32` bytes), a dirty page is walked from its start (tiled), objects with a dirty header card scanned | cost O(card bytes + objects on pages with a dirty card); the prototype saw 1-6 dirty cards per minor on large heaps [measured]. An object-start table (parse from the dirty card only) is a later optimisation, not needed |
+| Full collection and cards | `collect_ip` over all pages; afterwards the glue clears the card bytes of the heap's pages | `lemma_rs_empty_young`: any card state satisfies the invariant when nothing is young; clearing is performance only (fewer dirty pages at the next minor) |
+| Minor and cards | after a minor the glue clears the card bytes of the old pages (those it scanned suffice) | same lemma |
+| Buffer overflow | root buffer of `rcap - rlen` entries (host: grown with the old space, e.g. 1/256 of its words, at least 4096); on overflow `gather` returns `false` and the glue runs a full collection | correctness never depends on the size; a pathological workload (huge old array of young objects) degrades to full collections |
+| Finalizers | exactly `collect_ip`'s with from = young: a young key not marked is dead (QUEUE, FREE, DELETE as today); an old key is alive (`itrace::mlive`: `!from`), KEEP; nodes are passed for all keys | old garbage holding a young key keeps it (it is gathered if the old object's card is dirty, and the invariant says it is): conservative, collected at the next full collection. FREE (`gc_owns`) only for a young unmarked key, to which no kept object refers (`minor_objs`' closure) |
+| Weak maps | hidden and zapped only when the map is young (`weak::hide_ok` requires `from(key)`); an old map is not hidden; its backing, if young and referenced from the old map (dirty card), is a gathered root, traced strongly; `weak::wchanged` changes from-space objects only, so old objects are untouched | allowed by `zapped` (the spec admits not zapping); the C++ scavenger also never zaps; large weak maps (`itrace::weak_large`) likewise only for young maps |
+| Stacks | young stacks are shrunk by the minor (as today); old stacks are not touched | a shrink of an old object would be an old-object modification (not in the statement) |
+| Running stack | the minor driver dirties its card (or scans it unconditionally) before `gather` | removes the C++ convention from the trusted base (section 3.3, item 5) |
+| Proved Rust vs C++ glue | **Rust, proved**: `gather`, `page_clean`, `collect_ip` (unchanged), `scatter`, the driver (stage B), the running-stack card. **C++ glue (trusted)**: young/old page lists, the tables (`otab`, `oused`, `cdtab`), relinking kept young pages, sentinels and tops, clearing cards, buffer sizing, the policy, the fallback | the glue is list and table surgery the model-checked jobs can cover (section 6) |
+
+## 5. Trusted base: proposals (nothing added in stage A)
+
+- **T1, the minor entry derivation** (an extension of `entry::derive`, same
+  shape, new clauses): E6 the old space: `octx_ok` (checkable at run time
+  like `check_ftab`: alignment, used words, card range), `otabs_ok`, `ol`
+  and `old_ok`, `owords_ok` (old page permissions with the old objects'
+  words), `otiled`, `cshape`; E7 **the remembered-set invariant
+  `rs_ok(h, rem_bytes(ol, cp))`**, justified by the core's barrier
+  (section 3, proved once the core change lands), the running-stack card
+  (proved in the driver), and the C++ primitives' stores (study (e):
+  none of the 150 untrusted primitives writes a reference into an existing
+  object without the barrier; for trusted processes it stays trusted; since `rem_bytes` covers only objects on old pages, the clause also says that the program heap holds no young reference, which holds because it is immutable and built before any process heap);
+  E8 `mheap_ok` for the young and old pages and the program heap (replaces
+  `heap_ok`); E9 the old objects' header permissions for `others_ok` come
+  from `op` (moved into `Ro.others` for the `collect_ip` call and back:
+  ghost plumbing, no new trust).
+- **T2, after a minor** (an extension of `sandbox_gc_verdicts`): the C++
+  appends the first `tn` young pages to the old page list in table order,
+  writes their sentinels, frees the rest, opens a fresh page for
+  allocation, and may clear card bytes of its own pages.
+- **No new trusted primitive.** In particular no `PageSource`
+  implementation (the in-place minor takes no page).
+- **Old-page tiling (`otiled`)**: proposed as part of T1 like `tail::tiled`
+  today; it can later be proved from `collect_ip`'s postcondition (kept
+  pages are compacted, objects contiguous from offset 0) plus bump
+  allocation, which removes it from T1 (stage C).
+
+## 6. Plan for stages B-F
+
+| Stage | Content | Modules / lemmas | Estimate |
+|---|---|---|---|
+| **B** | the minor driver `minor_collect`: `page_clean`/`gather` -> `collect_ip(young, rv + g)` -> `scatter`; its statement `minor_done` = `minor_objs` + copies' words + `old_words_ok` + `ip_pages` + `fin_done`, relative to weak processing | `gmin.rs`: permission plumbing (old header permissions into `Ro.others` and back; root array = real roots + buffer); **lemma: weak processing commutes with shadowing** (hide/weak/fin change young objects only: `hide_ok`, `wchanged`, `changed_ok`); instantiate `roots_among` for `fin_roots`; `lemma_minor_objs` + `lemma_old_words` to `minor_done` | 2-3 w |
+| **B'** | the bridge to the spec: a minor is a `toit_spec::v2::gc::collection` | generalise `proto_gen::lemma_partial_is_collection` (live = program heap + old + copied) to the crate's minor statement; `rep` of the old objects after the write-back from `old_words_ok` | 1-2 w |
+| **C** | VM integration behind a new option (`TOIT_SANDBOX_RUST_GC_GEN`, host first): `entry::derive_minor` (T1, written precisely, one derivation point), the C++ glue (young/old lists, tables, buffer, fallback, policy, card clearing), `TOIT_SANDBOX_GC_VERIFY` for minors, a differential test against the C++ tail-nursery prototype adapted to whole young pages and cards; prove `otiled` of kept pages | `entry.rs` (new derivation point), `src/sandbox_gc.cc`; `lemma_kept_tiled` from `slide`/`places` | 2-3 w |
+| **D** | the core contract change of section 3.3 | `verified/core/src/view.rs` (type invariant, store order, `set_word`, card-byte lemma), the derivation at `Heap::new`; all core proofs re-run at both widths | 1-2 w |
+| **E** | C++ primitives' card clauses for untrusted processes (study (e)): the card set in the VeriFast `heap` predicate, the barriered setters' ensures, one clause per class; ESBMC harnesses gain a card snapshot | `verified/cxx/annotated` model, 97 renderings, 11 harnesses | 2-4 w (most likely to slip) |
+| **F** | measurements on hosts (and a SPIRAM board if available), policy tuning (young size, full trigger), aging option, nopanic size | | 1 w |
+| | **total after A** | | **9-15 w** (by the planning rule; earlier rounds finished well under plan where the machinery existed) |
+
+**Risks.**
+1. Weak processing and shadowing (stage B): the existential `ip_done`
+   names the hidden/weak/finalized heaps of the shadow; the minor
+   statement must name those of the real heap. Every pass changes young
+   objects only, so the lemma is mechanical but touches four predicates.
+2. Old-page tiling: today's `collect_ip` postcondition does not state that
+   kept pages are tiled; until proved, it is a derivation clause (as
+   `tail::tiled` is for the copying collector's tail bound).
+3. The bridge needs `rep` for old objects whose words changed: the
+   existing `lemma_rep_vm` works per object from `obj_struct`; the old
+   objects' new words are their old abstract words under the new map, the
+   same shape as the copies'.
+4. `rlimit`: the new proofs are small (all under 50 % of the limit); the
+   driver composes large statements (`ip_done`) and may need spin-off
+   provers as `inplace::lemma_ip_objs` does.
+5. Buffer sizing: overflow falls back to a full collection (correct, but a
+   policy cliff); a chunked minor is not possible with one `collect_ip`
+   call.
+6. The C++ primitives (stage E) for trusted processes stay trusted
+   (primitive-class), as the study says; only untrusted processes get the
+   full chain.
+
+**Interpreter side.** No new barrier: the existing one (about 4
+instructions per store: shift, add bias, byte store; 0.1-1.9 % of
+instructions [measured]) is what the cards need, on the ESP32 and on hosts.
+Section 3.3's change moves no instruction (store order only). The
+running-stack card moves from 8 C++ sites to the minor driver (one byte
+store per minor).
+
+**Model-checked C++ glue jobs** (ESBMC, like the heap-accounting jobs):
+(1) the minor's page-list surgery: the kept young pages appended to the old
+list, the rest freed, the quota invariant `O + N + E <= max(M, 2 pages)`
+unchanged (promotion moves no byte); (2) the table construction: `otab`,
+`oused`, `cdtab` consistent with the old list (`cdtab[p] ==
+remembered_set_for(otab[p])`), young table sorted (or checked); (3) card
+clearing writes only the heap's own card bytes (no cross-heap write: the
+exclusivity argument of `TRUSTED.md` section 8 extended to the remembered
+set); (4) buffer growth and the fallback: an allocation failure leads to a
+full collection with nothing written; (5) the fresh-page rule after every
+collection (the young space starts page-aligned).
+
+## 7. Checks (this branch)
+
+- `verified/gc/check.sh`: Verus 64-bit and 32-bit: 571 verified, 0 errors
+  each (521 + 50: gen 18, gscan 32); escape hatches unchanged (3 entries); 30 tests per width and no-panic
+  as before (the new code is not linked into the VM or the no-panic
+  entries).
+- Resource limits: `gen` and `gscan` verify with `--rlimit 5` (half the
+  default), i.e. no new function above 50 % of its limit.
+- New files: `src/gen.rs`, `src/gscan.rs`, this document; `src/lib.rs`
+  declares the two modules (not behind the bridge flag: they need neither
+  the spec nor the core).

@@ -1,5 +1,26 @@
 # verified/gc progress
 
+## Generational collection, stage A: specification and architecture (2026-12-04)
+
+Branch gc/generational-stage-a. Design document: `GENERATIONAL.md` (also
+`opentoit-sandbox-artifacts/gc-generational/README.md`). A minor collection
+is a reduction to the unchanged in-place collector: a proved card scan
+gathers the young references of remembered old objects into the root
+array, `collect_ip` runs on the young pages, a proved write-back updates
+the old slots.
+
+- `src/gen.rs`: the minor heap (`mheap_ok`), the remembered-set invariant
+  (`rs_ok`, `rs_cards`), soundness of the minor root set
+  (`lemma_rs_sound`, `lemma_rs_needed`), the shadow heap and the reduction
+  (`lemma_shadow_ok`, `lemma_minor_roots`, `lemma_shadow_yreach`), the
+  minor statement `minor_objs` and the reduction theorem
+  `lemma_minor_objs`.
+- `src/gscan.rs`: `is_young`, `scan_obj`, `scan_page`, `page_clean`,
+  `gather`, `scatter`, `lemma_old_words`.
+- Verus: 571 verified at 64 and at 32 bits (521 before; gen 18, gscan 32);
+  both modules verify with `--rlimit 5`. Nothing existing changed; no new
+  trusted item. Not linked into the VM.
+
 ## Large weak maps in the in-place collector (2026-12-02)
 
 Branch gc/weak-large. The in-place collector's weak pass used to follow a
