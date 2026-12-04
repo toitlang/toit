@@ -592,7 +592,7 @@ the ghost record as the C++ counters at each call. No new trusted item,
 `assume` or `external_body`: the counters a heap view starts with are
 `quota::counters()` (`Ghost(arbitrary())`, a verified function); the
 clause extends the text of existing contracts (TRUSTED.md section 6,
-"Heap accounting"). `quota.rs` is not an epoch input; `exec.rs`, `view.rs`, `ffi.rs` and `loader.rs` are: new epoch 9b27a141 (c5ae707e before the merge of wip/collector-proofs) (ghost state only; the device code was not compared).
+"Heap accounting"). `quota.rs` is not an epoch input; `exec.rs`, `view.rs`, `ffi.rs` and `loader.rs` are: new epoch 9b27a141 (c5ae707e before the merge of wip/collector-proofs) (ghost state only: the device core is the same code, the thumbv7m object of verified/vmverify/staticlib, device profile, both loop configurations, identical in its normalised disassembly with and without this branch, compared against wip/collector-proofs d2483af44).
 
 **`theorem_cpu_step`, `theorem_cpu_quiet`** (`verified/core/src/cpu.rs`,
 branch proofs/resource-bounds, 2026-11-30; clause 8). Definitions:
