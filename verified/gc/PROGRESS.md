@@ -24,6 +24,15 @@ minor collection's card scan needs (`gscan::otiled`).
   unchanged: no-panic sizes as before; the device staticlib with the
   collector (xtensa-esp32-none-elf with toit-esp, thumbv7m) disassembles
   identically.
+- After merging wip/collector-proofs (gspec.rs, the pinned vstd): the
+  next minor collection's old space is tiled too:
+  `lemma_otiled_frame`, `lemma_otiled_scatter`, `lemma_old_tiled_scatter`
+  (the write-back changes only words strictly inside objects) and
+  `lemma_otiled_append` (the kept pages appended after the old pages).
+  Verus: 627 verified at 32 bits; at 64 bits 626 verified and 1 error,
+  `statement::collect`, which fails the same way on wip/collector-proofs
+  (601 verified, 1 error) under the pinned vstd and passes with the fix
+  being made on proofs/robustness-2 (628 verified with that file).
 
 ## Generational collection, stage B'': the end-to-end theorem (2026-12-04)
 
