@@ -71,7 +71,8 @@ pub open spec fn slid(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, fp: Map<(i
 }
 
 /// The new tops: `tused` holds, for each of the `tn` pages in use, a used
-/// word count at or above every destination on it, below the sentinel.
+/// word count at or above every destination on it, below the sentinel;
+/// each non-zero top is a destination's end (`tops_ends`).
 pub open spec fn tops_ok(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, tused: *mut usize, tup: Map<int, PointsTo<usize>>,
                          tn: int, cur: (int, int)) -> bool {
     &&& tused@.addr + c.nf * W <= usize::MAX
@@ -79,6 +80,16 @@ pub open spec fn tops_ok(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, tused: 
     &&& forall|p: int| 0 <= p < c.nf ==> #[trigger] wperm_ok(tup, p, tused, p) && tup[p].is_init() && tup[p].value() <= c.pw - 1
     &&& forall|j: int| #[trigger] marked(mk, j) && lt2(h.loc[j], cur) ==>
             dpg(pl, j) < tn && doff(pl, j) + size(h, j) <= tup[dpg(pl, j)].value()
+    &&& tops_ends(c, h, mk, pl, tup)
+}
+
+/// Each non-zero top is the end of a destination on its page (with
+/// `tops_ok`: the top of a page is its last destination's end). Opaque:
+/// only the tiling of the kept pages (`tiling.rs`) needs it.
+#[verifier::opaque]
+pub open spec fn tops_ends(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, tup: Map<int, PointsTo<usize>>) -> bool {
+    forall|p: int| 0 <= p < c.nf && #[trigger] tup[p].value() != 0 ==>
+        exists|j: int| #[trigger] marked(mk, j) && dpg(pl, j) == p && doff(pl, j) + size(h, j) == tup[p].value()
 }
 
 /// A destination's words lie below the destinations of the objects after
@@ -264,6 +275,7 @@ pub fn slide_obj(c: &Ctx, pi: usize, s: usize, off: usize, dp: usize, ds: usize,
         assert forall|p: int| 0 <= p < c.nf implies #[trigger] wperm_ok(*tup, p, tused, p) && tup[p].is_init() && tup[p].value() <= c.pw - 1 by {
             assert(wperm_ok(tup0, p, tused, p));
         }
+        crate::tiling::lemma_tops_ends_write(*c, h, mk, pl, tup0, *tup, j);
         assert forall|j2: int| #[trigger] marked(mk, j2) && lt2(h.loc[j2], ncur) implies
             dpg(pl, j2) < tn && doff(pl, j2) + size(h, j2) <= tup[dpg(pl, j2)].value() by {
             assert(from(h, j2));
@@ -370,6 +382,7 @@ pub fn slide(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>,
             lemma_from_obj(*c, h, j);
         }
         assert forall|q: int| 0 <= q < c.nf implies #[trigger] wperm_ok(*tup, q, tused, q) && tup[q].is_init() && tup[q].value() <= c.pw - 1 by {}
+        crate::tiling::lemma_tops_ends_zero(*c, h, mk, pl, *tup);
     }
     let mut tn: usize = 1;
     let mut pi: usize = 0;
@@ -463,6 +476,7 @@ pub fn slide(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>,
                 dpg(pl, j) < tn && doff(pl, j) + size(h, j) <= tup[dpg(pl, j)].value() by {
                 assert(lt2(h.loc[j], (pi as int, c.pw as int)));
             }
+            crate::tiling::lemma_tops_next(*c, h, mk, pl, tused, *tup, tn as int, pi as int);
         }
         pi += 1;
     }

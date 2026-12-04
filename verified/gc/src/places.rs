@@ -270,7 +270,7 @@ proof fn lemma_mul_le(a: int, b: int, m: int)
 }
 
 /// Linear positions: the page is not above, and on equal pages the offset.
-proof fn lemma_lin(dp: int, cur: int, p: int, k: int, pw: int)
+pub proof fn lemma_lin(dp: int, cur: int, p: int, k: int, pw: int)
     requires pw > 0, 0 <= cur < pw, 0 <= k < pw, dp * pw + cur <= p * pw + k,
     ensures dp <= p, dp == p ==> cur <= k,
 {
@@ -310,7 +310,7 @@ pub proof fn lemma_line_bound(c: Ctx, k: int)
 }
 
 /// Splitting a line number.
-proof fn lemma_line_split(c: Ctx, n: int)
+pub proof fn lemma_line_split(c: Ctx, n: int)
     requires ctx_ok(c), c.pw % 32 == 0, n >= 0,
     ensures
         n == (n / nl(c)) * nl(c) + n % nl(c), 0 <= n % nl(c) < nl(c), n / nl(c) >= 0,
@@ -324,7 +324,7 @@ proof fn lemma_line_split(c: Ctx, n: int)
 }
 
 /// A marked object's line number splits into its page and line.
-proof fn lemma_lid_split(c: Ctx, h: H, mk: Mk, j: int)
+pub proof fn lemma_lid_split(c: Ctx, h: H, mk: Mk, j: int)
     requires pl_ok(c, h, mk), marked(mk, j),
     ensures
         lid(c, h, j) / nl(c) == fpg(h, j), lid(c, h, j) % nl(c) == foff(h, j) / 32,
@@ -510,7 +510,7 @@ pub open spec fn boff(c: Ctx, h: H, mk: Mk, n: int) -> int {
 }
 
 /// The cursor never goes back, and a block starts at the cursor or later.
-proof fn lemma_bstart(c: Ctx, h: H, mk: Mk, n: int)
+pub proof fn lemma_bstart(c: Ctx, h: H, mk: Mk, n: int)
     requires pl_ok(c, h, mk), n >= 0,
     ensures
         bstart(c, h, mk, n) == bpg(c, h, mk, n) * pwi(c) + boff(c, h, mk, n),
@@ -1939,6 +1939,7 @@ pub fn places(c: &Ctx, m: &MCtx, l: &LCtx, Ghost(h): Ghost<H>, Ghost(rv): Ghost<
     ensures
         placed(*c, *m, *l, h, *final(mk), *final(lw), pl@, rv),
         pl@ == pmap(*c, h, *old(mk)),
+        dense(*c, h, *final(mk), pl@),
         final(mk).order == old(mk).order, final(mk).pos == old(mk).pos, final(mk).parent == old(mk).parent,
         final(mk).black == old(mk).black, final(mk).sid == old(mk).sid,
 {
@@ -1987,6 +1988,7 @@ pub fn places(c: &Ctx, m: &MCtx, l: &LCtx, Ghost(h): Ghost<H>, Ghost(rv): Ghost<
     }
     proof {
         lemma_placed(*c, *m, *l, h, mk0, mk.mb, *lw, rv, dp as int, cur as int, 0);
+        crate::tiling::lemma_pmap_dense(*c, h, mk0, *mk);
     }
     Ghost(pmap(*c, h, mk0))
 }
