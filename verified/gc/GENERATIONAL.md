@@ -1,9 +1,20 @@
-# A proved generational collector: specification and proof architecture (stage A)
+# A proved generational collector: specification and proof architecture
 
-Stage A of growing the proved collector (`verified/gc`) into a generational
-one with the features of the C++ collector it replaces. Branch
-`gc/generational-stage-a` (from `wip/collector-proofs` c58df6cbf). Durable
+Growing the proved collector (`verified/gc`) into a generational one with
+the features of the C++ collector it replaces. Stage A: branch
+`gc/generational-stage-a` (from `wip/collector-proofs` c58df6cbf, merged as
+0aa6bb78f). Stages B and B': branch `gc/generational-stage-b`. Durable
 copy: `opentoit-sandbox-artifacts/gc-generational/README.md`.
+
+## Status per stage
+
+| Stage | Status | Where |
+|---|---|---|
+| A: statement, invariant, soundness, card scan, write-back | **done** (50 items) | `gen.rs`, `gscan.rs`; sections 1-7 |
+| B: the minor driver end to end, weak processing vs. shadow, full-buffer fallback, differential test | **done** (14 items, 2 tests) | `gmin.rs`, `tests/collect.rs`; section 8 |
+| B': the bridge to the spec (`collection`, `gc_steps`) | **done for the state after weak processing** (3 items); the transfer of weak processing from the shadow chain to the real heap (`zapped(ap, s, s1)` and `rep` of `s1`) remains (section 8.3) | `gbridge.rs`; section 8 |
+| Tiling of kept pages from `collect_ip` (shrinks E6) | **does not fit**: the placement statement has no density clause (section 8.4) | |
+| C-F | open | section 6 |
 
 Inputs: the design study `opentoit-sandbox-artifacts/full-gc-study/README.md`
 (feature matrix, obligations (a)-(i), the barrier prototype
@@ -430,7 +441,7 @@ set); (4) buffer growth and the fallback: an allocation failure leads to a
 full collection with nothing written; (5) the fresh-page rule after every
 collection (the young space starts page-aligned).
 
-## 7. Checks (this branch)
+## 7. Checks (stage A)
 
 - `verified/gc/check.sh`: Verus 64-bit and 32-bit: 571 verified, 0 errors
   each (521 + 50: gen 18, gscan 32); escape hatches unchanged (3 entries); 30 tests per width and no-panic
@@ -441,3 +452,169 @@ collection (the young space starts page-aligned).
 - New files: `src/gen.rs`, `src/gscan.rs`, this document; `src/lib.rs`
   declares the two modules (not behind the bridge flag: they need neither
   the spec nor the core).
+
+## 8. Stages B and B' (branch `gc/generational-stage-b`)
+
+### 8.1 The driver (`src/gmin.rs`) [proved]
+
+```rust
+pub fn minor_collect(c: &Ctx, m: &MCtx, l: &LCtx, oc: &OCtx, rptr: *mut usize, rlen: usize, rcap: usize, sptr: *mut usize,
+                     nptr: *mut usize, ncb: usize, nn: usize, tused: *mut usize,
+                     Ghost(h), Ghost(ol), Ghost(rv), Ghost(nodes),
+                     Tracked(st): Tracked<&mut St>, Tracked(ro): Tracked<Ro>, Tracked(mtp), Tracked(ltp), Tracked(mb),
+                     Tracked(lw), Tracked(nm), Tracked(tup), Tracked(otp), Tracked(oup), Tracked(cdp),
+                     Tracked(op): Tracked<&mut Map<(int, int), PointsTo<usize>>>, Tracked(cp), Tracked(sp))
+                     -> (r: (usize, usize, Ghost<St>, Ghost<Seq<AVal>>, Ghost<Seq<(int, int)>>))
+    requires  collect_ip's preconditions with mheap_ok(c, h) for heap_ok and others_rest(h, ol, ro.others) for
+              others_ok (the program heap's header permissions; the old objects' are in op),
+              octx_ok, otabs_ok, old_ok, owords_ok, otiled, cshape, rs_ok(h, rem_bytes(ol, *cp)), bufcap_ok,
+    ensures   r.0 == MINOR_DONE ==> minor_done(*c, *oc, h, ol, rem_bytes(ol, *cp), r.2@, rptr, rv, r.3@, r.4@, nodes,
+                                               *final(nm), ncb, nn, tused, r.1, *final(op)),
+              r.0 != MINOR_DONE ==> st.fp, the node words, the old page words and the real roots unchanged,
+              r.0 == MINOR_FULL ==> the new-top table and the line words unchanged too,
+```
+
+Steps: `check_ftab` (else `MINOR_BAD`); `gather` (else `MINOR_FULL`); the
+old objects' header permissions are moved from `op` into `Ro.others`
+(re-keyed by object id with vstd's `tracked_map_keys`), `collect_ip` runs on
+`shadow(c, h)` with the root array `rv + g`, the permissions go back
+(`lemma_invert`: the inverse of the injective location map); `scatter`.
+
+```rust
+pub open spec fn minor_done(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op) -> bool {
+    &&& gathered(h, rem, g, gk)
+    &&& ip_done(c, shadow(c, h), st, rptr, rv + g, nodes, nm, ncb, nn, tused, tn)   // pages, fates, weak maps, copies
+    &&& minor_post(c, h, rem, g, st, rptr, rv, nodes, tn)                             // the minor statement after weak processing
+    &&& old_words_ok(oc, h, ol, op, st.addr2)                                         // the old objects' words
+}
+pub open spec fn minor_post(c, h, rem, g, st, rptr, rv, nodes, tn) -> bool {
+    exists|hm: H, nodesw: Seq<Node>| minor_objs(hm, rem, st, rptr, rv, fin_roots(rv, nodesw))
+        && after_ok(c, h, hm)      // same loc, addr, length; mheap_ok; the old objects of h unchanged
+        && collected_objs(c, shadow(c, hm), st, rptr, rv + g, fin_roots(rv + g, nodesw), tn)
+        && nodesw: the nodes with their weak-map words
+}
+```
+
+**Weak and finalizer processing commute with the shadow**
+(`lemma_weak_young`, `lemma_unshadow`): hiding (`hide_ok`: only young
+weak-map keys), the weak pass (`wchanged`: only hidden keys and young
+arrays) and the finalizer pass (`changed_ok`: only young keys) change
+young objects only. So the processed shadow `hf` has the shadow's old
+objects, and `hm = unshadow(h, hf)` (young objects of `hf`, old ones of
+`h`) is a minor heap with `shadow(c, hm) == hf`. `lemma_minor_post`
+instantiates the reduction theorem `lemma_minor_objs` for `hm`
+(`lemma_fin_roots_among`: the trace's roots `fin_roots(rv + g, nodesw)`
+are real roots, node words, or gathered values).
+
+**Full-buffer path**: `gather` returns `false` before anything but the
+buffer words past the real roots and the slot buffer was written; the
+driver returns `MINOR_FULL` with the heap, the real roots, the nodes, the
+tables, the mark and line words untouched (and the old page permissions
+unchanged), so the glue can run a full collection.
+
+### 8.2 The differential test (`tests/collect.rs`)
+
+- `random_minor_vs_whole`: 399 random generational heaps (64 or 128
+  words per page, 2 or 4 cards per page, 3-162 objects split at random
+  into old and young, stacks, strings, byte arrays, doubles, large
+  integers, instances, tasks, arrays; cards of old objects with young
+  references dirty, other cards dirty with probability 0, 1/5 or 1/2).
+  Each heap is collected by `minor_collect` and, laid out without
+  generations, by `collect_ip`. Checked: the young survivors are exactly
+  the young objects reachable through young objects from the roots and
+  the old objects; the kept young pages hold exactly them (parsed up to
+  their tops, sentinels); every old object is at its address with its raw
+  words unchanged and its young references updated consistently; every
+  object the whole-heap collection keeps survives the minor one with the
+  same words up to addresses; addresses distinct.
+- `minor_buffer_full_changes_nothing`: buffers one entry too small:
+  `MINOR_FULL`, every arena word and every real root unchanged.
+- Mutation check (not committed): not dirtying the cards of old objects
+  with young references makes `random_minor_vs_whole` fail at once.
+
+### 8.3 The bridge to the spec (`src/gbridge.rs`) [proved]
+
+**Does `gc_steps` admit a minor collection as it stands? Yes, no change.**
+`gc_steps` is a chain of `collection`s; a `collection` is `zapped(ap, s,
+s1)` (weak processing may leave every object unchanged) followed by a
+renumbering whose live set holds the roots and the program heap and is
+closed under references (`ren_ok`): nothing asks the live set to be the
+reachable set. Keeping every old object, garbage included, is therefore
+a collection. Proved for the crate's minor statement:
+
+```rust
+pub proof fn lemma_bridge_minor(ap, cb, s1, n0, c, h, rem, st, rptr, rv, rvp)
+    requires mheap_ok(c, h), minor_objs(h, rem, st, rptr, rv, rvp), rep(s1.heap, h, cb),
+             heap_model_ok(s1.heap, h.addr, cb), 0 <= n0 <= s1.heap.len(),
+             forall|i| s1.heap[i].ro <==> i < n0,
+             forall|i| 0 <= i < s1.heap.len() && from(h, i) ==> i >= n0,     // lemma_bridge: <==>
+             ro_const of the program's roots and literals, state_live(s1, h, st),
+    ensures  gcbridge::collected(ap, cb, s1, live_seq(h, st), st.addr2, n0),
+
+pub proof fn lemma_spec_minor(ap, cb, s, s1, n0, c, h, rem, st, rptr, rv, rvp)
+    requires zapped(ap, s, s1), (lemma_bridge_minor's hypotheses),
+    ensures  collection(ap, s, s2) && gc_steps(ap, s, s2) && heap_model_ok(s2.heap, a2, cb)
+             where s2 = renamed(s1, ren_of(live_seq(h, st)), back_of(live_seq(h, st))),
+
+pub proof fn lemma_old_model(c, cb, s1, oc, h, ol, op, a2)   // the old objects in memory are the core's words under a2
+```
+
+`lemma_bridge` asks `from(h, i) <==> i >= n0` (from-space is the whole
+process heap); the minor bridge needs only `==>`. This is the smallest
+"change", and it is a new lemma, not a change to the spec or the core.
+
+**What remains for B'** (one lemma, precisely): from the minor heap `h`
+representing the state `s` before the collection (`rep(s.heap, h, cb)`,
+`obj_struct` of every object, `heap_model_ok(s.heap, h.addr, cb)`) and
+`minor_done`, construct `s1` (the minor analogue of `bridge::
+fin_state_w(ap, c, s, h, hm)`) with `zapped(ap, s, s1)`, `rep(s1.heap, hm,
+cb)` and `heap_model_ok(s1.heap, hm.addr, cb)`; then `lemma_spec_minor`
+applies to `hm`. The existing `lemma_fin_rep_w` proves exactly this for a
+hide/weak/finalizer chain on the heap itself; ours ran on the shadow. The
+transfer needs: (1) `hide_ok(c, h, unshadow(h, hs), ..)` (only young keys:
+immediate); (2) `weak_ok` on the unshadowed heaps: a zapped young array's
+`weak::backing`/`arraylet` chain in the shadow is one in the real heap (an
+old object on the chain holds the same word in both, since a shadowed
+slot holds the null object, which is no list, large array or array);
+(3) `fin_done` on the unshadowed heaps: a dead key is unreachable from
+`rv + g` in the shadow, hence (contrapositive of `lemma_minor_roots`, on
+the processed heap, where `rs_ok` and `gathered` still hold) unreachable
+from `rv` in the real heap; the fates depend on young objects and
+`copied` only. Estimate 1 week.
+
+### 8.4 Tiling of kept pages: does not fit
+
+`otiled` (E6) asks the old pages to be tiled by objects and fillers. After
+`collect_ip` the kept pages hold the survivors at their destinations
+(`dest::place_ok`: inside the pages, disjoint, order preserving, never
+later than the source) up to `tused` (`slide::tops_ok`), but no clause
+says the destinations leave no gap, and stack shrinking leaves one-word
+fillers whose positions the statement does not name. Proving tiling needs
+a density clause in the placement statement ("each destination is the
+previous one's end, or the start of a page") and the filler positions in
+`shrink::cimg`'s statement: a change to existing statements, which this
+stage must not make. Proposal: add `dense` to `places::places`'s
+postcondition (the placement loop computes exactly that) in a later
+stage; until then `otiled` stays a derivation clause, like `tail::tiled`.
+
+### 8.5 Checks (stage B)
+
+- `verified/gc/check.sh`: all checks pass; Verus 589 verified, 0 errors at 64 and at
+  32 bits (521 + 50 stage A + 18 stage B: gmin 14, gbridge 4); 32 tests per
+  width (30 + the two minor tests); no-panic sizes unchanged (the new code
+  is not linked into the VM or the no-panic entries).
+- `gen`, `gscan`, `gmin`, `gbridge` verify with `--rlimit 5` at 64 and at 32
+  bits (no function above 50 % of its limit, no spin-off or rlimit raise
+  needed).
+- No `assume`, `external_body` or trusted item added; escape hatches
+  unchanged (3 entries).
+
+### 8.6 Plan update
+
+| Stage | Content | Estimate |
+|---|---|---|
+| B'' | the weak-processing transfer of 8.3, then `lemma_spec_minor` from the state before the collection | 1 w |
+| C | VM integration (derivation point `derive_minor` with E6-E9, glue, verify mode, difftest against C++), density clause for `otiled` | 2-3 w |
+| D | core contract change (section 3.3) | 1-2 w |
+| E | C++ primitives' card clauses | 2-4 w |
+| F | measurements, policy | 1 w |

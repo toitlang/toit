@@ -1,5 +1,26 @@
 # verified/gc progress
 
+## Generational collection, stages B and B' (2026-12-04)
+
+Branch gc/generational-stage-b (GENERATIONAL.md section 8).
+
+- `src/gmin.rs`: `minor_collect` (check, `gather`, `collect_ip` on the
+  shadow with the extended root array, `scatter`) and its statement
+  `minor_done`; weak and finalizer processing change young objects only
+  (`lemma_weak_young`, `lemma_unshadow`); the full-buffer path
+  (`MINOR_FULL`) changes no heap word.
+- `src/gbridge.rs` (bridge configuration): `lemma_bridge_minor`,
+  `lemma_spec_minor` (a minor collection is a spec `collection` and a
+  `gc_steps` step, the spec unchanged), `lemma_old_model`. Remaining: the
+  transfer of weak processing from the shadow chain to the real heap
+  (section 8.3).
+- `tests/collect.rs`: `random_minor_vs_whole` (399 heaps, the minor
+  collection against a whole-heap one of the same objects),
+  `minor_buffer_full_changes_nothing`.
+- Verus: 589 verified at 64 and at 32 bits (571 before); all new modules
+  verify with `--rlimit 5`. Tiling of kept pages does not follow from the
+  existing statements (section 8.4).
+
 ## Generational collection, stage A: specification and architecture (2026-12-04)
 
 Branch gc/generational-stage-a. Design document: `GENERATIONAL.md` (also
