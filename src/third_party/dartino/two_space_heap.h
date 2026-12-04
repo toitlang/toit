@@ -324,6 +324,7 @@ class TwoSpaceHeap {
   uword rust_gen_fulls_ = 0;
   uword rust_gen_fallbacks_ = 0;       // Minors that ended in a full collection (buffer, table check, tables).
   uword rust_gen_buffer_full_ = 0;     // Of them: the root buffer filled up.
+  uword rust_gen_tails_ = 0;           // Old page tails reopened at the limit (copying_allocate_slow).
   uint64 rust_gen_minor_us_ = 0;
   uint64 rust_gen_max_minor_us_ = 0;
   uint64 rust_gen_full_us_ = 0;

@@ -643,6 +643,102 @@ void ObjectHeap::rust_gc_apply_verdicts(const uword* nodes, const uword* externa
     return true;
   });
 }
+
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+static const uword RUST_GC_KIND_TOIT_QUEUED = 2;
+
+word ObjectHeap::rust_gen_node_count(word* callback_nodes, RustGenIsOld is_old, void* data) {
+  word callbacks = 0;
+  for (auto node : registered_callback_finalizers_) { USE(node); callbacks++; }
+  for (auto node : runnable_finalizers_) { USE(node); callbacks++; }
+  word count = callbacks;
+  for (auto node : registered_vm_finalizers_) {
+    if (!is_old(data, node->key())) count++;
+  }
+  *callback_nodes = callbacks;
+  return count;
+}
+
+void ObjectHeap::rust_gen_fill_nodes(uword* nodes, uword* external, RustGenIsOld is_old, void* data) {
+  auto put = [&](uword kind, Object* key, Object* lambda) {
+    nodes[0] = kind;
+    nodes[1] = reinterpret_cast<uword>(key);
+    nodes[2] = reinterpret_cast<uword>(lambda);
+    nodes[3] = RUST_GC_KEEP;
+    nodes[4] = 0;
+    nodes[5] = 0;
+    nodes += 6;
+  };
+  for (auto node : registered_callback_finalizers_) {
+    auto callable = static_cast<CallableFinalizerNode*>(node);
+    uword kind = is_old(data, callable->key()) ? RUST_GC_KIND_TOIT_QUEUED : (callable->keep_after_callback() ? 1 : 0);
+    put(kind, callable->key(), callable->lambda());
+  }
+  for (auto node : runnable_finalizers_) {
+    auto callable = static_cast<CallableFinalizerNode*>(node);
+    uword kind = is_old(data, callable->key()) ? RUST_GC_KIND_TOIT_QUEUED : (callable->keep_after_callback() ? 3 : 2);
+    put(kind, callable->key(), callable->lambda());
+  }
+  for (auto node : registered_vm_finalizers_) {
+    if (is_old(data, node->key())) continue;
+    put(RUST_GC_KIND_VM, node->key(), reinterpret_cast<Object*>(0));
+    uint8* memory = null;
+    word size = 0;
+    if (node->key()->has_active_finalizer()) VmFinalizerNode::external_memory(node->key(), &memory, &size);
+    external[0] = reinterpret_cast<uword>(memory);
+    external[1] = static_cast<uword>(size);
+    external += 2;
+  }
+}
+
+void ObjectHeap::rust_gen_apply_verdicts(const uword* nodes, const uword* external, RustGenIsOld is_old, void* data) {
+  // The callback nodes as rust_gc_apply_verdicts (an old key's node gets
+  // KEEP: its key and lambda words are written back, it stays where it is).
+  FinalizerNodeFifo queued;
+  auto callback = [&](FinalizerNode* node, bool in_queue) -> bool {
+    auto callable = static_cast<CallableFinalizerNode*>(node);
+    uword verdict = nodes[3];
+    HeapObject* key = reinterpret_cast<HeapObject*>(nodes[1]);
+    Object* lambda = reinterpret_cast<Object*>(nodes[2]);
+    nodes += 6;
+    if (verdict == RUST_GC_KEEP || verdict == RUST_GC_QUEUE) {
+      callable->set_key(key);
+      callable->set_lambda(lambda);
+      if (verdict == RUST_GC_KEEP || in_queue) return false;
+      queued.append(callable);
+      return true;
+    }
+    if (verdict != RUST_GC_DELETE) FATAL("sandbox Rust GC: verdict %zu for a callback node", static_cast<size_t>(verdict));
+    delete callable;
+    return true;
+  };
+  registered_callback_finalizers_.remove_wherever([&](FinalizerNode* node) -> bool { return callback(node, false); });
+  runnable_finalizers_.remove_wherever([&](FinalizerNode* node) -> bool { return callback(node, true); });
+  while (FinalizerNode* node = queued.remove_first()) runnable_finalizers_.append(node);
+  registered_vm_finalizers_.remove_wherever([&](FinalizerNode* node) -> bool {
+    auto vm = static_cast<VmFinalizerNode*>(node);
+    // Left out of the array (its key, old, did not move): untouched.
+    if (is_old(data, vm->key())) return false;
+    uword verdict = nodes[3];
+    HeapObject* key = reinterpret_cast<HeapObject*>(nodes[1]);
+    uint8* memory = reinterpret_cast<uint8*>(external[0]);
+    word size = static_cast<word>(external[1]);
+    nodes += 6;
+    external += 2;
+    if (verdict == RUST_GC_KEEP) {
+      vm->set_key(key);
+      return false;
+    }
+    if (verdict == RUST_GC_FREE) {
+      vm->free_external_memory(memory, size);
+    } else if (verdict != RUST_GC_DELETE) {
+      FATAL("sandbox Rust GC: verdict %zu for a VM node", static_cast<size_t>(verdict));
+    }
+    delete vm;
+    return true;
+  });
+}
+#endif
 #endif
 
 void ObjectHeap::iterate_finalization_roots(RootCallback* cb) {

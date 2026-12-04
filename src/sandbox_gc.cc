@@ -2531,7 +2531,6 @@ void TwoSpaceHeap::rust_gen_fresh_page(Chunk* spare) {
 void TwoSpaceHeap::rust_gen_after_full(SandboxRustCollector* collector) {
   rust_gen_full_next_ = false;
   if (collector->skipped()) return;
-  rust_tail_chunk_ = null;  // No allocation into the tail of a kept page.
   if (collector->pages_before() == 0) {
     // The heap's first page: young.
     rust_gen_old_count_ = 0;
@@ -2559,6 +2558,15 @@ void TwoSpaceHeap::rust_gen_after_full(SandboxRustCollector* collector) {
     rust_gen_clear_cards(chunks[i], false);
   }
   rust_gen_old_count_ = tn;
+  if (!rust_gen_active()) {
+    // Generations off (the old space under TOIT_SANDBOX_GC_GEN_MIN_KB): the
+    // next collection is a full one whatever is allocated where (the old
+    // space only changes at a collection), so the page list stays as the
+    // proved collector left it (the tail of the last page may be reopened),
+    // exactly as with TOIT_SANDBOX_GC=rust-inplace.
+    return;
+  }
+  rust_tail_chunk_ = null;  // No allocation into the tail of a kept page.
   if (collector->kept_spare()) {
     // The spare page (empty, the allocation top at its start) is the first
     // young page.
@@ -2567,6 +2575,37 @@ void TwoSpaceHeap::rust_gen_after_full(SandboxRustCollector* collector) {
   } else {
     rust_gen_fresh_page(null);
   }
+}
+
+static int rust_gen_word_compare(const void* a, const void* b) {
+  uword x = *static_cast<const uword*>(a);
+  uword y = *static_cast<const uword*>(b);
+  return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+// The old pages before a minor collection, their starts sorted: whether a
+// finalizer node's key is old (ObjectHeap::rust_gen_fill_nodes).
+struct OldPages {
+  const uword* starts;
+  uword count;
+};
+
+static bool rust_gen_is_old(void* data, HeapObject* key) {
+  const OldPages* pages = static_cast<const OldPages*>(data);
+  uword address = reinterpret_cast<uword>(key) - Object::HEAP_TAG;
+  word low = 0;
+  word high = pages->count;
+  while (low < high) {
+    word mid = (low + high) >> 1;
+    if (address < pages->starts[mid]) {
+      high = mid;
+    } else if (address >= pages->starts[mid] + TOIT_PAGE_SIZE) {
+      low = mid + 1;
+    } else {
+      return true;
+    }
+  }
+  return false;
 }
 
 SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
@@ -2589,6 +2628,7 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   roots->iterate_roots(&counter);
   word nroots = counter.count;
   word ncb = 0;
+  // Room for every node (the minor array may leave some VM nodes out).
   word nn = roots->rust_gc_node_count(&ncb);
   // E9: the root array has room for the gathered slots, the slot buffer as
   // many words; at least TOIT_SANDBOX_GC_GEN_ROOM and 1/256 of the old
@@ -2596,7 +2636,7 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   // back to a full collection: correct, slower).
   uword room = Utils::max<uword>(rust_gen_room_min(), (heap->rust_gen_old_bytes_ >> WORD_SHIFT) / 256);
   uword rcap = nroots + room;
-  uword words = 5 * nf_ + 3 * no + nroots + rcap + room + 6 * Utils::max<word>(nn, 1) + 2 * (nn - ncb);
+  uword words = 5 * nf_ + 4 * no + nroots + rcap + room + 6 * Utils::max<word>(nn, 1) + 2 * (nn - ncb);
   // The tables are the heap's (kept and grown); if they or the old-page
   // arrays can't grow, nothing was written: a full collection instead.
   if (!heap->rust_gen_reserve(words) || !heap->rust_gen_old_reserve(no + nf_)) return MINOR_FALLBACK;
@@ -2610,6 +2650,7 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   uword* otab = take(no);
   uword* oused = take(no);
   uword* cdtab = take(no);
+  uword* osorted = take(no);
   Object*** slots = reinterpret_cast<Object***>(take(nroots));
   uword* values = take(rcap);
   uword* sbuf = take(room);
@@ -2643,15 +2684,20 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
     otab[p] = heap->rust_gen_old_[p]->start();
     oused[p] = heap->rust_gen_used_[p];
     cdtab[p] = reinterpret_cast<uword>(GcMetadata::remembered_set_for(otab[p]));
+    osorted[p] = otab[p];
   }
+  qsort(osorted, no, sizeof(uword), rust_gen_word_compare);
+  OldPages old_pages = { osorted, no };
   // E2: the roots.
   RootSlots recorder;
   recorder.slots = slots;
   roots->iterate_roots(&recorder);
   ASSERT(recorder.count == nroots);
   for (word i = 0; i < nroots; i++) values[i] = reinterpret_cast<uword>(*slots[i]);
-  // E4: the finalizer nodes.
-  roots->rust_gc_fill_nodes(nodes, external);
+  // E4: the finalizer nodes, those of old keys as gfin.rs says (a callback
+  // node with the queued kind, a VM node left out).
+  nn = roots->rust_gen_node_count(&ncb, rust_gen_is_old, &old_pages);
+  roots->rust_gen_fill_nodes(nodes, external, rust_gen_is_old, &old_pages);
   // E7: the running stack (written without a barrier) and where it is
   // among the old pages; run_p == no: it is young, or there is none.
   HeapObject* running = null;
@@ -2701,7 +2747,7 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   // T2: the roots written back, the verdicts acted on, a sentinel at each
   // kept young page's new top.
   for (word i = 0; i < nroots; i++) *slots[i] = reinterpret_cast<Object*>(values[i]);
-  roots->rust_gc_apply_verdicts(nodes, external);
+  roots->rust_gen_apply_verdicts(nodes, external, rust_gen_is_old, &old_pages);
   for (uword i = 0; i < tn_; i++) {
     if (tused[i] >= pw) FATAL("sandbox Rust GC: page %zu used to its last word", static_cast<size_t>(i));
     write_sentinel_at(chunks[i]->start() + (tused[i] << WORD_SHIFT));
@@ -2967,14 +3013,14 @@ void TwoSpaceHeap::rust_gen_print_stats() {
   const char* value = getenv("TOIT_GC_STATS");
   if (value == null || value[0] == '0') return;
   printf("GCGEN2 pid=%d minors=%zu fulls=%zu fallbacks=%zu buffer_full=%zu minor_us=%llu max_minor_us=%llu full_us=%llu"
-         " max_full_us=%llu young=%llu promoted=%llu dirty_pages=%llu peak_pages=%zu old_pages=%zu\n", rust_gen_pid_,
+         " max_full_us=%llu young=%llu promoted=%llu dirty_pages=%llu peak_pages=%zu old_pages=%zu tails=%zu\n", rust_gen_pid_,
          static_cast<size_t>(rust_gen_minors_), static_cast<size_t>(rust_gen_fulls_),
          static_cast<size_t>(rust_gen_fallbacks_), static_cast<size_t>(rust_gen_buffer_full_),
          static_cast<unsigned long long>(rust_gen_minor_us_), static_cast<unsigned long long>(rust_gen_max_minor_us_),
          static_cast<unsigned long long>(rust_gen_full_us_), static_cast<unsigned long long>(rust_gen_max_full_us_),
          static_cast<unsigned long long>(rust_gen_young_bytes_), static_cast<unsigned long long>(rust_gen_promoted_bytes_),
          static_cast<unsigned long long>(rust_gen_dirty_pages_), static_cast<size_t>(rust_gen_peak_pages_),
-         static_cast<size_t>(rust_gen_old_count_));
+         static_cast<size_t>(rust_gen_old_count_), static_cast<size_t>(rust_gen_tails_));
   fflush(stdout);
 }
 #endif  // TOIT_SANDBOX_RUST_GC_GEN
@@ -3023,7 +3069,7 @@ void TwoSpaceHeap::copying_cut_window() {
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
   // The current page is an old one (closed at its top, rust_gen_fresh_page):
   // no window into its tail.
-  if (rust_gen_ && copying_pages_since_gc_ == 0 && rust_gen_old_count_ > 0) return;
+  if (rust_gen_ && copying_pages_since_gc_ == 0 && rust_gen_active()) return;
 #endif
   uword end = copying_current_chunk()->end();
   uword limit = semi_space_.top_ + copying_stress_window_;
@@ -3043,7 +3089,7 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
     bool current_old = false;
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
     // Never into the tail of an old page (rust_gen_fresh_page).
-    current_old = rust_gen_ && copying_pages_since_gc_ == 0 && rust_gen_old_count_ > 0;
+    current_old = rust_gen_ && copying_pages_since_gc_ == 0 && rust_gen_active();
 #endif
     if (!current_old && current->end() - semi_space_.top_ > size) {
       semi_space_.limit_ = current->end();
@@ -3076,6 +3122,20 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
 #endif
   word room = max_external_allocation();
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
+  if (rust_gen_ && room < TOIT_PAGE_SIZE && copying_pages_since_gc_ == 0 && rust_gen_active() &&
+      !semi_space_.chunk_list_.is_empty() && copying_current_chunk()->end() - semi_space_.top_ > size) {
+    // The heap can't take a fresh page (its limit, a quota) and the window
+    // is closed at the last old page's top (rust_gen_fresh_page): allocate
+    // in that page's tail, as the proved collector without generations
+    // does. Its objects are then not all old: the next collection is a full
+    // one (no minor collection runs before it).
+    rust_gen_full_next_ = true;
+    rust_gen_tails_++;
+    semi_space_.limit_ = copying_current_chunk()->end();
+    uword result = semi_space_.try_allocate(size);
+    copying_cut_window();
+    return result;
+  }
   if (rust_gen_ && room >= TOIT_PAGE_SIZE && rust_gen_active() &&
       copying_pages_since_gc_ >= rust_gen_young_pages() && !process_heap_->retrying_primitive()) {
     return 0;  // The young space is full: a minor collection (TwoSpaceHeap::collect).
