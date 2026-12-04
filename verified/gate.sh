@@ -20,6 +20,7 @@
 #   part                                       needs
 #   host-sdk, asan-build, verus, verus32,      -
 #     verus-cargo, verus-gc,
+#     rlimit-margin-self-test,
 #     ieee, no-python, no-python-self-test,
 #     ctest-accept-self-test,
 #     epoch, epoch-self-test,
@@ -30,6 +31,8 @@
 #     contracts,
 #     layout-table, audit-test
 #   audit                                      host-sdk, verus
+#   rlimit-margin                              (after) verus, verus32,
+#                                              verus-cargo, verus-gc
 #   layout-check, sandbox-ctests,              host-tests-build
 #     redteam4-A-cert (its load-record case
 #     runs a ctest binary)
@@ -135,6 +138,10 @@ declare -A DEPS=(
   [verus32]=""
   [verus-cargo]=""
   [verus-gc]=""
+  # Reads the JSON output of the four Verus sections (also when one of
+  # them fails: it then reports what is missing).
+  [rlimit-margin]="~verus ~verus32 ~verus-cargo ~verus-gc"
+  [rlimit-margin-self-test]=""
   # The audit reads the `verus --no-cheating` logs section verus writes
   # (also when a proof fails, as in a serial check.sh run).
   [audit]="~verus host-sdk"
@@ -448,6 +455,19 @@ for tier in "" slow-; do
 done
 if [ -n "${STATE[cxx]+x}" ] && [ "${STATE[cxx]}" = passed ] && [ ! -f "$CHECK_LOGS/cxx-evidence.txt" ]; then
   echo "gate: cxx passed without an evidence file ($CHECK_LOGS/cxx-evidence.txt)"
+  bad=1
+fi
+# The proofs' resource margin (section rlimit-margin): the threshold, the
+# ten functions closest to their limit, the result.
+ev="$CHECK_LOGS/rlimit-evidence.txt"
+if [ -f "$ev" ]; then
+  cp "$ev" "$LOGS/rlimit-evidence.txt"
+  echo
+  echo "=== resource margin of the proofs (rlimit-evidence.txt)"
+  sed 's/^/  /' "$ev"
+fi
+if [ "${STATE[rlimit-margin]:-}" = passed ] && ! grep -q '^rlimit margin: passed' "$ev" 2> /dev/null; then
+  echo "gate: rlimit-margin passed without evidence of it ($ev)"
   bad=1
 fi
 echo "gate: load $(cut -d' ' -f1-3 /proc/loadavg) at the end"

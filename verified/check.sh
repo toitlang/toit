@@ -22,14 +22,16 @@
 #      `split-loop` feature); the core once more as Cargo builds it
 #      (`cargo verus verify`); the collector (verified/gc) for both widths.
 #      Every invocation proves against the same vstd (verus_target.sh).
+#      Then the resource margin: no verified function above the threshold
+#      share of its rlimit in any invocation (verified/RLIMIT.toml).
 #   2. Escape-hatch audit against verified/TRUSTED.toml (and a cross-check
 #      with `verus --no-cheating`); writes verified/THEOREMS.txt. The leaf
 #      contracts of verified/CONTRACTS.toml against both of their sides.
 #      No Python in the repository (verified/tools/no_python_check.sh). The
 #      recorded verification epoch is the one of the sources
 #      (verified/verification-epoch.cmake).
-#   3. With --tests: the self-tests of the audit, the no-Python check and
-#      the verification-epoch gate,
+#   3. With --tests: the self-tests of the audit, the resource-margin
+#      check, the no-Python check and the verification-epoch gate,
 #      layout check, the VeriFast proofs of the residual C++
 #      (verified/cxx/annotated) and their device-configuration check, spec
 #      differential tests, the device
@@ -52,7 +54,9 @@
 # those (verified/gate.sh runs the sections in parallel this way, each in
 # its own process). Sections exchange files through the log directory: the
 # audit reads the `verus --no-cheating` logs of section `verus`, so with
-# `--only audit` give `--logs DIR` of a run that did `verus`.
+# `--only audit` give `--logs DIR` of a run that did `verus`; likewise
+# rlimit-margin reads the JSON output of sections verus, verus32,
+# verus-cargo and verus-gc.
 #
 # Usage: verified/check.sh [--tests] [--slow] [--update-allowlist] [--build DIR]
 #                          [--list] [--only NAME[,NAME...]] [--logs DIR]
@@ -88,8 +92,8 @@ done
 
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
-BASE_SECTIONS=(verus verus32 verus-cargo verus-gc audit contracts layout-table no-python epoch)
-TEST_SECTIONS=(ieee audit-test no-python-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+BASE_SECTIONS=(verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table no-python epoch)
+TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test no-python-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
@@ -392,6 +396,25 @@ sec_verus_gc() {
   fi
 }
 
+# The resource margin of every proof (verified/tools/rlimit_margin.sh,
+# verified/RLIMIT.toml): from the JSON output of the four Verus sections
+# (no second verification), every verified function of the spec, the core
+# and the collector must stay at or under the threshold share of its
+# rlimit in each invocation, unless the allow-list admits it. Prints the
+# top 10 (rlimit-evidence.txt in the log directory: the gate prints it).
+sec_rlimit_margin() {
+  section "Resource margin of the proofs (verified/tools/rlimit_margin.sh, verified/RLIMIT.toml)"
+  local invs=() c f
+  for c in "${CRATES[@]}"; do
+    case "$c" in spec) f=toit_spec ;; *) f=toit_verified_core ;; esac
+    invs+=("$c-64=$LOGS/$c.json:$f" "$c-32=$LOGS/$c.word32.json:$f")
+  done
+  invs+=("cargo=$LOGS/cargo.json:toit_spec,toit_verified_core" "gc-64=$LOGS/gc.json:lib" "gc-32=$LOGS/gc.word32.json:lib")
+  if ! "$VERIFIED/tools/rlimit_margin.sh" --tsv "$LOGS/rlimit.tsv" --evidence "$LOGS/rlimit-evidence.txt" "${invs[@]}"; then
+    fail "resource margin: a proof is too close to its rlimit, or the margin cannot be computed (see above)"
+  fi
+}
+
 # The tools in verified/tools are Toit programs: they need a toit executable
 # (the build's SDK, else one on the PATH) and the packages of the
 # verified/tools project (installed by `make download-packages`, or here).
@@ -493,6 +516,17 @@ sec_audit_test() {
   section "Escape-hatch audit regression test (verified/tools/tests/trust_audit_test.sh)"
   if ! tools_ready || ! TOIT="$TOIT_BIN" "$VERIFIED/tools/tests/trust_audit_test.sh"; then
     fail "escape-hatch audit regression test"
+  fi
+}
+
+sec_rlimit_margin_self_test() {
+  section "Resource-margin check self-test (verified/tools/rlimit_margin.sh --self-test)"
+  # A scratch crate with a deliberately expensive lemma at about 75 % of
+  # its limit (it verifies; the check must fail on it, pass once it is
+  # allowed), a lowered threshold, and synthetic outputs for the other
+  # verdicts.
+  if ! "$VERIFIED/tools/rlimit_margin.sh" --self-test; then
+    fail "resource-margin check self-test"
   fi
 }
 

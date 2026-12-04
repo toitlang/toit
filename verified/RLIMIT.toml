@@ -1,0 +1,27 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; version
+# 2.1 only.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# The license can be found in the file `LICENSE` in the top level
+# directory of this repository.
+
+# The resource margin of the proofs (verified/tools/rlimit_margin.sh,
+# verified/check.sh section rlimit-margin).
+#
+# No verified function of the spec, the core or the collector may use
+# more than `threshold_percent` of its resource limit (rlimit: 3,000,000
+# Z3 units per rlimit second; 10 by default, N with
+# `#[verifier::rlimit(N)]`) in any Verus invocation of the gate, unless an
+# entry below admits it, up to its `max_percent`. An entry needs a reason
+# and is reviewed like an entry of TRUSTED.toml; it fails once it is
+# stale (the function is gone, or within the threshold everywhere).
+
+threshold_percent = 50
