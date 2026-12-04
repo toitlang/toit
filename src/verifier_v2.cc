@@ -327,10 +327,15 @@ struct V2Progress {
 // before each method: the verification runs inside one primitive of the
 // process, which the scheduler's dead-lock check would otherwise kill
 // after PROCESS_MAX_RUN_TIME_US (scheduler.cc). Touches nothing the
-// verifier reads.
+// verifier reads. The progress is noted for every 16th method only: a
+// method's check takes well under a millisecond, and reading the clock
+// before every method kept the clock's flash code (clock_gettime and its
+// callers, in the hot flash code's group A) in the verifier's working set
+// of the flash cache, where it evicted the walk's code (verify-time,
+// 2026-12-04).
 static void v2_progress(void* context, uword method) {
   V2Progress* progress = reinterpret_cast<V2Progress*>(context);
-  progress->calls++;
+  uword calls = progress->calls++;
 #ifdef CONFIG_TOIT_TRACE_INSTALL
   if (trace_install_active) {
     int64 now = esp_timer_get_time();
@@ -338,7 +343,9 @@ static void v2_progress(void* context, uword method) {
     trace_install_last_progress = now;
   }
 #endif
-  if (progress->process != null) progress->process->note_progress(OS::get_monotonic_time());
+  if (progress->process != null && (calls & 15) == 0) {
+    progress->process->note_progress(OS::get_monotonic_time());
+  }
 }
 
 static const char* v2_code_name(uword code) {
