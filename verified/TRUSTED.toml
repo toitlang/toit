@@ -845,7 +845,7 @@ crate = "core"
 file = "src/view.rs"
 item = "Heap::new"
 kind = "assume_new"
-count = 2
+count = 1
 justification = "DERIVATION POINT: the VM supplies the heap model and its word permissions, and exclusive initialized permissions for the remembered-set bytes covering writable process objects at the current GC bias, until an operation that may change the heap (TRUSTED.md section 1)."
 
 [[trusted]]

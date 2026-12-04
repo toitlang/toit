@@ -23,7 +23,7 @@ permissions (section 1). What remains, all of it:
 | Layout constants | src/layout.rs, checked against the C++ headers at build time (section 3) | |
 | FFI structs and trampolines | ffi.rs plain items, `cold!`, the `*_raw` trampolines | section 2, 4 |
 
-## AWAITING THE OWNER: the remembered-set invariant in the heap view (branch gc/generational-core-barrier)
+## AWAITING THE OWNER: the remembered-set invariant in the heap view (branch gc/generational-core-barrier-2)
 
 **Not approved.** Stage D of the generational collector
 (verified/gc/GENERATIONAL.md section 3.3) makes the remembered-set
@@ -33,20 +33,25 @@ take them before the owner approves.
 
 What the core proves (no trust): `HeapMem` gains the ghost fields
 `young_base` (the young objects are the ids from it on) and `running` (the
-running task's stack object); `Heap::inv` gains `young_base <= objs.len()`
-and `rs_held` (opaque): every object with an id below `young_base`, not
-`running`, not read-only, that holds a reference to a young object
-(`view::young_ref`) has its card marked. Every verified mutator keeps it
-(`write_word` after the barrier, `write_barrier` and inline allocation
-because marks only accumulate, allocation because the new object is young,
-blob stores because a blob holds no references, `array_copy` with the
-barrier first for a nonempty range). Public: `view::rs_inv`,
-`Heap::rs_inv_holds` (no code), `Heap::{young_base, running, bias,
-card_byte}`, `Heap::lemma_card_byte` (the link of `card_marked` to the card
-byte at `card_index(obj) + bias`, wrapping), `view::lemma_set_word_rs`.
-Executable change: `set_field`, `set_element` and `array_copy` store the
-card byte before the word(s) (same operations, other order; sizes and
-instruction counts in verified/gc/GENERATIONAL.md section 11).
+running task's stack object), and holds the card-byte permissions
+(`HeapMem::cards`; they were a separate field of `Heap`, now part of the
+heap model `Heap::new` derives, so `Heap::new` has one `assume_new`
+fewer); `Heap::inv` gains `young_base <= objs.len()` and `rs_held`
+(opaque): every object with an id below `young_base`, not `running`, not
+read-only, that holds a reference to a young object (`view::young_ref`)
+has its card marked. Every verified mutator keeps it: the field and
+element stores and the array copy store the word(s) and then the card byte
+in one mutation of the heap model (`store_marked`, `copy_marked`: the type
+invariant is checked after both), inline allocation because marks only
+accumulate and the new object is young, blob stores because a blob holds
+no references. Public: `view::rs_inv`, `Heap::rs_inv_holds` (no code),
+`Heap::{young_base, running, bias, card_byte}`, `Heap::lemma_card_byte`
+(the link of `card_marked` to the card byte at `card_index(obj) + bias`,
+wrapping), `view::lemma_set_word_rs`. No executable change: the device
+code of the core is identical to the integration branch's (normalized
+disassembly: the device staticlib for xtensa-esp32-none-elf and
+thumbv7m-none-eabi, the core object for thumbv7m-none-eabi and
+riscv32imac; verified/gc/GENERATIONAL.md section 14).
 
 ### 1. `Heap::set_word` (external_body; only the checked loop calls it)
 

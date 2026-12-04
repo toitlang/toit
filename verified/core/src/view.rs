@@ -938,6 +938,10 @@ pub tracked struct HeapMem {
     pub ghost class_bits: Seq<u16>,
     pub ghost young_base: int,
     pub ghost running: int,
+    /// The remembered-set card bytes (one permission per distinct card of a
+    /// writable object; `Heap::inv`). Inside the heap model so that a store
+    /// and its barrier are one mutation of it.
+    pub tracked cards: CardBytes,
 }
 
 /// Word pointers retain the provenance of the semispace that supplied them.
@@ -1094,6 +1098,30 @@ pub open spec fn heap_ok(m: HeapMem) -> bool {
     &&& blob_mem_ok(m)
 }
 
+/// The heap invariant does not depend on the card bytes.
+pub proof fn lemma_heap_ok_cards(m1: HeapMem, m2: HeapMem)
+    requires heap_ok(m1), m2 == (HeapMem { cards: m2.cards, ..m1 }),
+    ensures heap_ok(m2),
+{
+    assert forall|id: int| 0 <= id < m2.objs.len() implies #[trigger] obj_fits(m2, id) by {
+        assert(obj_fits(m1, id));
+    }
+    assert forall|id: int, k: int| 0 <= id < m2.objs.len() && is_word(m2.objs[id], k) implies #[trigger] word_ok(m2, id, k) by {
+        assert(word_ok(m1, id, k));
+    }
+    assert forall|id: int, i: int| #[trigger] byte_ok(m2, id, i) == byte_ok(m1, id, i) by {}
+    assert forall|id: int| 0 <= id < m2.objs.len() && m2.objs[id].body is Str implies #[trigger] str_ok(m2, id) by {
+        assert(str_ok(m1, id));
+        assert(bytes_ok(m1, id));
+    }
+    assert forall|id: int| 0 <= id < m2.objs.len() && (m2.objs[id].body is Bytes || is_ba_class(m2, id))
+        implies #[trigger] ba_ok(m2, id) by {
+        assert(is_ba_class(m2, id) == is_ba_class(m1, id));
+        assert(ba_ok(m1, id));
+        if m1.objs[id].body is Bytes { assert(bytes_ok(m1, id)); }
+    }
+}
+
 /// The blobs are unchanged by a change of object `id` that is no blob
 /// before or after and keeps its class (only `words` and `objs` change).
 pub proof fn lemma_blob_frame(m0: HeapMem, m1: HeapMem, id: int)
@@ -1159,7 +1187,7 @@ fn write_heap_word(Tracked(m): Tracked<&mut HeapMem>, Ghost(id): Ghost<int>, k: 
         final(m).class_bits == old(m).class_bits,
         final(m).word_exposures == old(m).word_exposures, final(m).exposed == old(m).exposed,
         final(m).cptrs == old(m).cptrs,
-        final(m).young_base == old(m).young_base, final(m).running == old(m).running,
+        final(m).young_base == old(m).young_base, final(m).running == old(m).running, final(m).cards == old(m).cards,
     no_unwind
 {
     let ghost m0 = *m;
@@ -1231,7 +1259,7 @@ fn write_content_byte(Tracked(m): Tracked<&mut HeapMem>, Ghost(id): Ghost<int>, 
         final(m).class_bits == old(m).class_bits,
         final(m).word_exposures == old(m).word_exposures, final(m).exposed == old(m).exposed,
         final(m).cptrs == old(m).cptrs,
-        final(m).young_base == old(m).young_base, final(m).running == old(m).running,
+        final(m).young_base == old(m).young_base, final(m).running == old(m).running, final(m).cards == old(m).cards,
     no_unwind
 {
     let ghost m0 = *m;
@@ -1412,20 +1440,43 @@ proof fn lemma_rs_push(objs: Seq<HeapObj>, addrs: Seq<usize>, yb: int, running: 
 proof fn lemma_rs_array(objs: Seq<HeapObj>, addrs: Seq<usize>, yb: int, running: int, c: CardBytes, bias: usize, d: int)
     requires rs_held(objs, addrs, yb, running, c, bias), 0 <= d < objs.len(), objs[d].body is Array,
     ensures
-        forall|e2: Seq<Value>| (marked(c, addrs[d], bias)
+        forall|e2: Seq<Value>, c2: CardBytes|
+            (forall|a: usize| #[trigger] marked(c, a, bias) ==> marked(c2, a, bias))
+            && (marked(c2, addrs[d], bias)
+                || (e2.len() == objs[d].body->Array_0.len()
+                    && forall|k: int| 0 <= k < e2.len() ==> #[trigger] e2[k] == objs[d].body->Array_0[k]))
+            ==> #[trigger] rs_held(objs.update(d, HeapObj { class_id: objs[d].class_id, ro: objs[d].ro, body: Body::Array(e2) }), addrs, yb, running, c2, bias),
+{
+    lemma_rs_cards(objs, addrs, yb, running, c, bias);
+    assert forall|e2: Seq<Value>, c2: CardBytes|
+        (forall|a: usize| #[trigger] marked(c, a, bias) ==> marked(c2, a, bias))
+        && (marked(c2, addrs[d], bias)
             || (e2.len() == objs[d].body->Array_0.len()
                 && forall|k: int| 0 <= k < e2.len() ==> #[trigger] e2[k] == objs[d].body->Array_0[k]))
-            ==> #[trigger] rs_held(objs.update(d, HeapObj { class_id: objs[d].class_id, ro: objs[d].ro, body: Body::Array(e2) }), addrs, yb, running, c, bias),
-{
-    assert forall|e2: Seq<Value>| (marked(c, addrs[d], bias)
-        || (e2.len() == objs[d].body->Array_0.len()
-            && forall|k: int| 0 <= k < e2.len() ==> #[trigger] e2[k] == objs[d].body->Array_0[k]))
-        implies #[trigger] rs_held(objs.update(d, HeapObj { class_id: objs[d].class_id, ro: objs[d].ro, body: Body::Array(e2) }), addrs, yb, running, c, bias) by {
+        implies #[trigger] rs_held(objs.update(d, HeapObj { class_id: objs[d].class_id, ro: objs[d].ro, body: Body::Array(e2) }), addrs, yb, running, c2, bias) by {
         let o2 = HeapObj { class_id: objs[d].class_id, ro: objs[d].ro, body: Body::Array(e2) };
-        if !marked(c, addrs[d], bias) {
+        assert(rs_held(objs, addrs, yb, running, c2, bias));
+        if !marked(c2, addrs[d], bias) {
             assert(e2 =~= objs[d].body->Array_0);
         }
-        lemma_rs_update(objs, addrs, yb, running, c, bias, d, o2);
+        lemma_rs_update(objs, addrs, yb, running, c2, bias, d, o2);
+    }
+}
+
+/// A store into object `id` followed by its barrier keeps the invariant:
+/// for every card table with the marks of `c` and the mark of `id`.
+proof fn lemma_rs_store(objs: Seq<HeapObj>, addrs: Seq<usize>, yb: int, running: int, c: CardBytes, bias: usize,
+                        id: int, o2: HeapObj)
+    requires rs_held(objs, addrs, yb, running, c, bias), 0 <= id < objs.len(),
+    ensures
+        forall|c2: CardBytes| (forall|a: usize| #[trigger] marked(c, a, bias) ==> marked(c2, a, bias)) && marked(c2, addrs[id], bias)
+            ==> #[trigger] rs_held(objs.update(id, o2), addrs, yb, running, c2, bias),
+{
+    lemma_rs_cards(objs, addrs, yb, running, c, bias);
+    assert forall|c2: CardBytes| (forall|a: usize| #[trigger] marked(c, a, bias) ==> marked(c2, a, bias)) && marked(c2, addrs[id], bias)
+        implies #[trigger] rs_held(objs.update(id, o2), addrs, yb, running, c2, bias) by {
+        assert(rs_held(objs, addrs, yb, running, c2, bias));
+        lemma_rs_update(objs, addrs, yb, running, c2, bias, id, o2);
     }
 }
 
@@ -1486,7 +1537,6 @@ pub proof fn lemma_set_word_rs(h1: Heap, h2: Heap, obj: usize)
 /// GC (which produces new ones).
 pub struct Heap {
     remembered_set_bias: usize,
-    cards: Tracked<CardBytes>,
     mem: Tracked<HeapMem>,
     /// The C++ heap's accounting counters (`quota::HeapAcct`), ghost: no
     /// verified code changes them; the calls into C++ that allocate or
@@ -1556,16 +1606,30 @@ proof fn inline_page_metadata(tracked cards: &CardBytes, tracked m: &HeapMem, bi
         }),
 { Map::tracked_empty() }
 
-proof fn install_inline_card(tracked cards: &mut CardBytes, a: usize, tracked incoming: Map<usize, PointsTo<u8>>)
+proof fn install_inline_card(tracked m: &mut HeapMem, a: usize, tracked incoming: Map<usize, PointsTo<u8>>, bias: usize)
     requires
-        !card_ok(*old(cards), a), incoming.dom() == set![a],
-        card_ok(CardBytes { exposed: old(cards).exposed, bytes: incoming }, a),
+        !card_ok(old(m).cards, a), incoming.dom() == set![a],
+        card_ok(CardBytes { exposed: old(m).cards.exposed, bytes: incoming }, a),
     ensures
-        card_ok(*final(cards), a),
-        forall|k: usize| card_ok(*old(cards), k) ==> #[trigger] card_ok(*final(cards), k)
-            && final(cards).bytes[k] == old(cards).bytes[k],
+        card_ok(final(m).cards, a),
+        forall|k: usize| card_ok(old(m).cards, k) ==> #[trigger] card_ok(final(m).cards, k)
+            && final(m).cards.bytes[k] == old(m).cards.bytes[k],
+        *final(m) == (HeapMem { cards: final(m).cards, ..*old(m) }),
+        final(m).objs == old(m).objs, final(m).addrs == old(m).addrs,
+        final(m).young_base == old(m).young_base, final(m).running == old(m).running,
+        heap_ok(*old(m)) ==> heap_ok(*final(m)),
+        rs_held(old(m).objs, old(m).addrs, old(m).young_base, old(m).running, old(m).cards, bias) ==>
+            rs_held(final(m).objs, final(m).addrs, final(m).young_base, final(m).running, final(m).cards, bias),
 {
-    cards.bytes.tracked_union_prefer_right(incoming);
+    let ghost m1 = *m;
+    m.cards.bytes.tracked_union_prefer_right(incoming);
+    if heap_ok(m1) { lemma_heap_ok_cards(m1, *m); }
+    if rs_held(m1.objs, m1.addrs, m1.young_base, m1.running, m1.cards, bias) {
+        lemma_rs_cards(m1.objs, m1.addrs, m1.young_base, m1.running, m1.cards, bias);
+        assert forall|o: usize| #[trigger] marked(m1.cards, o, bias) implies marked(m.cards, o, bias) by {
+            assert(card_ok(m1.cards, card_address(o, bias)));
+        }
+    }
 }
 
 /// Appending an address preserves the encoding of a modeled object's
@@ -1597,7 +1661,7 @@ proof fn install_inline_words(tracked m: &mut HeapMem, tagged: usize, o: HeapObj
         heap_ok(*final(m)), final(m).objs == old(m).objs.push(o),
         final(m).addrs == old(m).addrs.push(tagged), final(m).class_bits == old(m).class_bits,
         final(m).cptrs == old(m).cptrs.push(addr_ptr(*old(m), 0)),
-        final(m).young_base == old(m).young_base, final(m).running == old(m).running,
+        final(m).young_base == old(m).young_base, final(m).running == old(m).running, final(m).cards == old(m).cards,
 {
     let before = *m;
     let n = m.objs.len() as int;
@@ -1650,10 +1714,10 @@ impl Heap {
     spec fn inv(&self) -> bool {
         &&& heap_ok(self.mem@)
         &&& forall|id: int| 0 <= id < self.mem@.objs.len() && !self.mem@.objs[id].ro ==>
-            #[trigger] card_ok(self.cards@, card_address(self.mem@.addrs[id], self.remembered_set_bias))
+            #[trigger] card_ok(self.mem@.cards, card_address(self.mem@.addrs[id], self.remembered_set_bias))
         // The remembered-set invariant (`rs_inv`).
         &&& self.mem@.young_base <= self.mem@.objs.len()
-        &&& rs_held(self.mem@.objs, self.mem@.addrs, self.mem@.young_base, self.mem@.running, self.cards@,
+        &&& rs_held(self.mem@.objs, self.mem@.addrs, self.mem@.young_base, self.mem@.running, self.mem@.cards,
                     self.remembered_set_bias)
     }
 
@@ -1709,25 +1773,25 @@ impl Heap {
         proof {
             use_type_invariant(&*self);
             let before = self.mem@;
-            let old_cards = self.cards@;
+            let old_cards = self.mem@.cards;
             let bias = self.remembered_set_bias;
             let a = card_address(tagged, bias);
             let needs_count_bound = WORD_SIZE == 8 && before.objs.len() + 1 >= 0x4000_0000;
             lemma_rs_cards(before.objs, before.addrs, before.young_base, before.running, old_cards, bias);
             if needs_count_bound || !card_ok(old_cards, a) {
-                let tracked incoming = inline_page_metadata(self.cards.borrow(), self.mem.borrow(), bias, tagged, o, &words);
+                let tracked incoming = inline_page_metadata(&self.mem.borrow().cards, self.mem.borrow(), bias, tagged, o, &words);
                 if !card_ok(old_cards, a) {
-                    install_inline_card(self.cards.borrow_mut(), a, incoming);
+                    install_inline_card(self.mem.borrow_mut(), a, incoming, bias);
                 }
             }
-            lemma_rs_push(before.objs, before.addrs, before.young_base, before.running, self.cards@, bias, o, tagged);
+            lemma_rs_push(before.objs, before.addrs, before.young_base, before.running, self.mem@.cards, bias, o, tagged);
             install_inline_words(self.mem.borrow_mut(), tagged, o, token, words);
             #[cfg(target_pointer_width = "32")]
             header_count_32(self.mem@);
             assert forall|obj: usize| old(self).card_marked(obj) implies #[trigger] self.card_marked(obj) by {
                 let a = card_address(obj, bias);
                 assert(card_ok(old_cards, a));
-                assert(card_ok(self.cards@, a));
+                assert(card_ok(self.mem@.cards, a));
             }
             assert(self.mem@.objs.subrange(0, before.objs.len() as int) =~= before.objs);
             assert(self.mem@.addrs.subrange(0, before.addrs.len() as int) =~= before.addrs);
@@ -1804,13 +1868,18 @@ impl Heap {
         *ptr_ref(p, Tracked(self.mem.borrow().words.tracked_borrow((id, 0))))
     }
 
-    /// Stores `w` into word `k` of object `id`, which becomes `o2` in the
-    /// model (as `write_heap_word`).
+    /// Stores `w` into word `k` of the writable object `id`, which becomes
+    /// `o2` in the model (as `write_heap_word`), then marks its card (the
+    /// write barrier): one mutation of the heap model (`store_marked`), so
+    /// that the remembered-set clause of `Heap::inv` is checked after both
+    /// stores, which run in this order.
     #[inline(always)]
-    fn write_word(&mut self, obj: usize, k: usize, w: usize, Ghost(id): Ghost<int>, Ghost(o2): Ghost<HeapObj>)
+    fn write_word_marked(&mut self, obj: usize, k: usize, w: usize, Ghost(id): Ghost<int>, Ghost(o2): Ghost<HeapObj>)
         requires
             0 <= id < old(self).objs().len(),
+            old(self).addrs().len() == old(self).objs().len(),
             obj == old(self).addrs()[id],
+            !old(self).objs()[id].ro,
             is_word(old(self).objs()[id], k as int),
             obj_words(o2) == obj_words(old(self).objs()[id]),
             forall|j: int| #[trigger] is_word(o2, j) == is_word(old(self).objs()[id], j),
@@ -1821,31 +1890,31 @@ impl Heap {
             !is_blob(o2), !is_blob(old(self).objs()[id]),
             o2.ro == old(self).objs()[id].ro,
             o2.class_id == old(self).objs()[id].class_id,
-            // The barrier ran first (the remembered-set invariant holds
-            // after the store).
-            old(self).card_marked(obj),
         ensures
             final(self).acct() == old(self).acct(),
             final(self).objs() == old(self).objs().update(id, o2),
-            final(self).cards@ == old(self).cards@,
             final(self).remembered_set_bias == old(self).remembered_set_bias,
             final(self).addrs() == old(self).addrs(),
             final(self).class_bits() == old(self).class_bits(),
             final(self).cptrs() == old(self).cptrs(),
             final(self).young_base() == old(self).young_base(), final(self).running() == old(self).running(),
+            final(self).card_marked(obj),
+            forall|other: usize| #[trigger] final(self).card_marked(other) ==
+                (old(self).card_marked(other) || card_index(obj) == card_index(other)),
     {
         proof {
             use_type_invariant(&*self);
             assert(obj_fits(self.mem@, id));
+            assert(card_ok(self.mem@.cards, card_address(obj, self.remembered_set_bias)));
             let m = self.mem@;
-            lemma_rs_update(m.objs, m.addrs, m.young_base, m.running, self.cards@, self.remembered_set_bias, id, o2);
+            lemma_rs_store(m.objs, m.addrs, m.young_base, m.running, m.cards, self.remembered_set_bias, id, o2);
         }
         let p: *mut usize = with_exposed_provenance(obj - HEAP_TAG, Tracked(object_exposure(self.mem.borrow(), id)));
-        write_heap_word(Tracked(self.mem.borrow_mut()), Ghost(id), k, p.wrapping_add(k), w, Ghost(o2));
+        store_marked(Tracked(self.mem.borrow_mut()), Ghost(id), k, p.wrapping_add(k), w, Ghost(o2), obj, &self.remembered_set_bias);
     }
 
     pub closed spec fn card_marked(&self, obj: usize) -> bool {
-        marked(self.cards@, obj, self.remembered_set_bias)
+        marked(self.mem@.cards, obj, self.remembered_set_bias)
     }
 
     /// The first young object (`HeapMem::young_base`).
@@ -1867,7 +1936,7 @@ impl Heap {
     /// pointer to address `a` with the heap's card provenance) and it is
     /// initialized.
     pub closed spec fn card_byte(&self, a: usize) -> Option<u8> {
-        if card_ok(self.cards@, a) && self.cards@.bytes[a].is_init() { Some(self.cards@.bytes[a].value()) } else { None }
+        if card_ok(self.mem@.cards, a) && self.mem@.cards.bytes[a].is_init() { Some(self.mem@.cards.bytes[a].value()) } else { None }
     }
 
     /// THE LINK FROM A MARK TO THE CARD BYTE (GENERATIONAL.md section 3.3,
@@ -1891,40 +1960,6 @@ impl Heap {
             use_type_invariant(self);
             reveal(rs_held);
         }
-    }
-
-    #[inline(always)]
-    fn write_barrier(&mut self, obj: usize, Ghost(id): Ghost<int>)
-        requires
-            0 <= id < old(self).objs().len(),
-            !old(self).objs()[id].ro,
-            old(self).addrs().len() == old(self).objs().len(),
-            obj == old(self).addrs()[id],
-        ensures
-            final(self).acct() == old(self).acct(),
-            final(self).card_marked(obj),
-            forall|other: usize| #[trigger] final(self).card_marked(other) ==
-                (old(self).card_marked(other) || card_index(obj) == card_index(other)),
-            final(self).mem@ == old(self).mem@,
-    {
-        proof {
-            use_type_invariant(&*self);
-            assert(obj_fits(self.mem@, id));
-            assert(card_ok(self.cards@, card_address(obj, self.remembered_set_bias)));
-        }
-        let card = ((obj - HEAP_TAG) >> CARD_SIZE_LOG_2).wrapping_add(self.remembered_set_bias);
-        assert(card == card_address(obj, self.remembered_set_bias));
-        proof {
-            let bias = self.remembered_set_bias;
-            let dest = card_index(obj);
-            assert forall|k: usize| #[trigger] k.wrapping_add(bias) == dest.wrapping_add(bias)
-                implies k == dest by {
-                assert(k == dest) by (bit_vector) requires k.wrapping_add(bias) == dest.wrapping_add(bias);
-            }
-            let m = self.mem@;
-            lemma_rs_cards(m.objs, m.addrs, m.young_base, m.running, self.cards@, bias);
-        }
-        mark_card(Tracked(self.cards.borrow_mut()), card);
     }
 
     /// The class id of object `id` (`obj` is its address): the header's
@@ -2019,14 +2054,7 @@ impl Heap {
                 }
             }
         }
-        // The barrier first: between the two stores the heap view satisfies
-        // its invariant (the remembered-set clause needs the mark).
-        self.write_barrier(obj, Ghost(id));
-        let ghost mid = *self;
-        self.write_word(obj, INSTANCE_FIELDS_WORD + f, w, Ghost(id), Ghost(o2));
-        proof {
-            assert forall|other: usize| #[trigger] self.card_marked(other) == mid.card_marked(other) by {}
-        }
+        self.write_word_marked(obj, INSTANCE_FIELDS_WORD + f, w, Ghost(id), Ghost(o2));
     }
 
     /// The length of the array `id` (its length word).
@@ -2101,14 +2129,7 @@ impl Heap {
                 }
             }
         }
-        // The barrier first: between the two stores the heap view satisfies
-        // its invariant (the remembered-set clause needs the mark).
-        self.write_barrier(obj, Ghost(id));
-        let ghost mid = *self;
-        self.write_word(obj, ARRAY_ELEMENTS_WORD + i, w, Ghost(id), Ghost(o2));
-        proof {
-            assert forall|other: usize| #[trigger] self.card_marked(other) == mid.card_marked(other) by {}
-        }
+        self.write_word_marked(obj, ARRAY_ELEMENTS_WORD + i, w, Ghost(id), Ghost(o2));
     }
 
     /// The 64-bit payload of the double or large integer `id`: its value
@@ -2405,7 +2426,7 @@ impl Heap {
         proof {
             use_type_invariant(&*self);
             let m = self.mem@;
-            lemma_rs_content(m.objs, m.addrs, m.young_base, m.running, self.cards@, self.remembered_set_bias, id);
+            lemma_rs_content(m.objs, m.addrs, m.young_base, m.running, self.mem@.cards, self.remembered_set_bias, id);
         }
         let (p, n) = self.bytes_ptr(obj, Ghost(id));
         write_content_byte(Tracked(self.mem.borrow_mut()), Ghost(id), Ghost(i as int), p.wrapping_add(i), b);
@@ -2775,7 +2796,7 @@ fn copy_content(Tracked(m): Tracked<&mut HeapMem>, pd: *mut u8, ps: *mut u8, n: 
         final(m).class_bits == old(m).class_bits,
         final(m).word_exposures == old(m).word_exposures, final(m).exposed == old(m).exposed,
         final(m).cptrs == old(m).cptrs,
-        final(m).young_base == old(m).young_base, final(m).running == old(m).running,
+        final(m).young_base == old(m).young_base, final(m).running == old(m).running, final(m).cards == old(m).cards,
     no_unwind
 {
     let ghost m0 = *m;
@@ -2825,7 +2846,7 @@ fn fill_content(Tracked(m): Tracked<&mut HeapMem>, pd: *mut u8, v: u8, n: usize,
         final(m).class_bits == old(m).class_bits,
         final(m).word_exposures == old(m).word_exposures, final(m).exposed == old(m).exposed,
         final(m).cptrs == old(m).cptrs,
-        final(m).young_base == old(m).young_base, final(m).running == old(m).running,
+        final(m).young_base == old(m).young_base, final(m).running == old(m).running, final(m).cards == old(m).cards,
     no_unwind
 {
     let ghost m0 = *m;
@@ -2872,7 +2893,7 @@ fn write_hash(Tracked(m): Tracked<&mut HeapMem>, Ghost(id): Ghost<int>, p: *mut 
         final(m).class_bits == old(m).class_bits,
         final(m).word_exposures == old(m).word_exposures, final(m).exposed == old(m).exposed,
         final(m).cptrs == old(m).cptrs,
-        final(m).young_base == old(m).young_base, final(m).running == old(m).running,
+        final(m).young_base == old(m).young_base, final(m).running == old(m).running, final(m).cards == old(m).cards,
     no_unwind
 {
     let ghost m0 = *m;
@@ -3025,7 +3046,7 @@ impl Heap {
         proof {
             use_type_invariant(&*self);
             let m = self.mem@;
-            lemma_rs_content(m.objs, m.addrs, m.young_base, m.running, self.cards@, self.remembered_set_bias, c.id());
+            lemma_rs_content(m.objs, m.addrs, m.young_base, m.running, self.mem@.cards, self.remembered_set_bias, c.id());
         }
         write_content_byte(Tracked(self.mem.borrow_mut()), Ghost(c.id()), Ghost(i as int), c.ptr.wrapping_add(i), v);
     }
@@ -3051,7 +3072,7 @@ impl Heap {
         proof {
             use_type_invariant(&*self);
             let m = self.mem@;
-            lemma_rs_content(m.objs, m.addrs, m.young_base, m.running, self.cards@, self.remembered_set_bias, dst.id());
+            lemma_rs_content(m.objs, m.addrs, m.young_base, m.running, self.mem@.cards, self.remembered_set_bias, dst.id());
         }
         copy_content(Tracked(self.mem.borrow_mut()), dst.ptr.wrapping_add(to), src.ptr.wrapping_add(from), n, to > from,
             Ghost(dst.id()), Ghost(to as int), Ghost(src.id()), Ghost(from as int));
@@ -3074,7 +3095,7 @@ impl Heap {
         proof {
             use_type_invariant(&*self);
             let m = self.mem@;
-            lemma_rs_content(m.objs, m.addrs, m.young_base, m.running, self.cards@, self.remembered_set_bias, dst.id());
+            lemma_rs_content(m.objs, m.addrs, m.young_base, m.running, self.mem@.cards, self.remembered_set_bias, dst.id());
         }
         fill_content(Tracked(self.mem.borrow_mut()), dst.ptr.wrapping_add(to), v, n, Ghost(dst.id()), Ghost(to as int));
     }
@@ -3115,25 +3136,115 @@ impl Heap {
             use_type_invariant(&*self);
             assert(obj_fits(self.mem@, d));
             assert(obj_fits(self.mem@, s));
+            assert(card_ok(self.mem@.cards, card_address(dst, self.remembered_set_bias)));
+            let m = self.mem@;
+            lemma_rs_array(m.objs, m.addrs, m.young_base, m.running, m.cards, self.remembered_set_bias, d);
         }
         let pd: *mut usize = with_exposed_provenance(dst - HEAP_TAG, Tracked(object_exposure(self.mem.borrow(), d)));
         let ps: *mut usize = with_exposed_provenance(src - HEAP_TAG, Tracked(object_exposure(self.mem.borrow(), s)));
         let pd = pd.wrapping_add(ARRAY_ELEMENTS_WORD + to);
         let ps = ps.wrapping_add(ARRAY_ELEMENTS_WORD + from);
-        // The barrier first, as in `set_field`.
-        if n != 0 {
-            self.write_barrier(dst, Ghost(d));
-        }
-        let ghost mid = *self;
-        proof {
-            use_type_invariant(&*self);
-            let m = self.mem@;
-            lemma_rs_array(m.objs, m.addrs, m.young_base, m.running, self.cards@, self.remembered_set_bias, d);
-        }
-        copy_elements(Tracked(self.mem.borrow_mut()), pd, ps, n, to, from, Ghost(d), Ghost(s));
-        proof {
-            assert forall|other: usize| #[trigger] self.card_marked(other) == mid.card_marked(other) by {}
-        }
+        // The memmove, then the barrier for a nonempty range: one mutation
+        // of the heap model.
+        copy_marked(Tracked(self.mem.borrow_mut()), pd, ps, n, to, from, Ghost(d), Ghost(s), dst, &self.remembered_set_bias);
+    }
+}
+
+/// The card of `obj` is the byte at `card` (`card_address`), and only the
+/// objects of its card share it.
+proof fn lemma_card_of(obj: usize, bias: usize, card: usize)
+    requires card == ((obj - HEAP_TAG) as usize >> CARD_SIZE_LOG_2).wrapping_add(bias), obj >= HEAP_TAG,
+    ensures
+        card == card_address(obj, bias),
+        forall|o: usize| #[trigger] card_address(o, bias) == card <==> card_index(o) == card_index(obj),
+{
+    let dest = card_index(obj);
+    assert forall|k: usize| #[trigger] k.wrapping_add(bias) == dest.wrapping_add(bias) implies k == dest by {
+        assert(k == dest) by (bit_vector) requires k.wrapping_add(bias) == dest.wrapping_add(bias);
+    }
+}
+
+/// A word store and its barrier as one mutation of the heap model (in this
+/// order: the word, then the card byte of `obj`).
+#[inline(always)]
+fn store_marked(Tracked(m): Tracked<&mut HeapMem>, Ghost(id): Ghost<int>, k: usize, p: *mut usize, w: usize,
+                Ghost(o2): Ghost<HeapObj>, obj: usize, bias: &usize)
+    requires
+        heap_ok(*old(m)),
+        0 <= id < old(m).objs.len(),
+        is_word(old(m).objs[id], k as int),
+        p == at_index(obj_ptr(*old(m), id), k as int),
+        obj_words(o2) == obj_words(old(m).objs[id]),
+        forall|j: int| #[trigger] is_word(o2, j) == is_word(old(m).objs[id], j),
+        word_val(o2, old(m).class_bits, old(m).addrs, k as int, w),
+        forall|j: int, x: usize| j != k && is_word(o2, j) ==>
+            #[trigger] word_val(o2, old(m).class_bits, old(m).addrs, j, x)
+                == word_val(old(m).objs[id], old(m).class_bits, old(m).addrs, j, x),
+        !is_blob(o2), !is_blob(old(m).objs[id]),
+        o2.class_id == old(m).objs[id].class_id,
+        obj >= HEAP_TAG, card_ok(old(m).cards, card_address(obj, *bias)),
+    ensures
+        heap_ok(*final(m)),
+        final(m).objs == old(m).objs.update(id, o2),
+        final(m).addrs == old(m).addrs,
+        final(m).class_bits == old(m).class_bits,
+        final(m).word_exposures == old(m).word_exposures, final(m).exposed == old(m).exposed,
+        final(m).cptrs == old(m).cptrs,
+        final(m).young_base == old(m).young_base, final(m).running == old(m).running,
+        forall|a: usize| card_ok(old(m).cards, a) ==> #[trigger] card_ok(final(m).cards, a),
+        forall|o: usize| #[trigger] marked(final(m).cards, o, *bias)
+            == (marked(old(m).cards, o, *bias) || card_index(obj) == card_index(o)),
+    no_unwind
+{
+    write_heap_word(Tracked(&mut *m), Ghost(id), k, p, w, Ghost(o2));
+    let card = ((obj - HEAP_TAG) >> CARD_SIZE_LOG_2).wrapping_add(*bias);
+    proof { lemma_card_of(obj, *bias, card); }
+    let ghost m1 = *m;
+    mark_card(Tracked(&mut m.cards), card);
+    proof { lemma_heap_ok_cards(m1, *m); }
+}
+
+/// `copy_elements` and, for a nonempty range, the barrier of `dst`, as one
+/// mutation of the heap model.
+#[inline(always)]
+fn copy_marked(Tracked(m): Tracked<&mut HeapMem>, pd: *mut usize, ps: *mut usize, n: usize, to: usize, from: usize,
+               Ghost(d): Ghost<int>, Ghost(s): Ghost<int>, dst: usize, bias: &usize)
+    requires
+        heap_ok(*old(m)),
+        0 <= d < old(m).objs.len(),
+        0 <= s < old(m).objs.len(),
+        old(m).objs[d].body is Array,
+        old(m).objs[s].body is Array,
+        to + n <= old(m).objs[d].body->Array_0.len(),
+        from + n <= old(m).objs[s].body->Array_0.len(),
+        pd == at_index(obj_ptr(*old(m), d), ARRAY_ELEMENTS_WORD + to),
+        ps == at_index(obj_ptr(*old(m), s), ARRAY_ELEMENTS_WORD + from),
+        dst >= HEAP_TAG, card_ok(old(m).cards, card_address(dst, *bias)),
+    ensures
+        heap_ok(*final(m)),
+        final(m).objs == old(m).objs.update(d, HeapObj {
+            body: Body::Array(Seq::new(old(m).objs[d].body->Array_0.len(), |k: int|
+                if to <= k < to + n { old(m).objs[s].body->Array_0[k - to + from] }
+                else { old(m).objs[d].body->Array_0[k] })),
+            ..old(m).objs[d]
+        }),
+        final(m).addrs == old(m).addrs,
+        final(m).class_bits == old(m).class_bits,
+        final(m).word_exposures == old(m).word_exposures, final(m).exposed == old(m).exposed,
+        final(m).cptrs == old(m).cptrs,
+        final(m).young_base == old(m).young_base, final(m).running == old(m).running,
+        forall|a: usize| card_ok(old(m).cards, a) ==> #[trigger] card_ok(final(m).cards, a),
+        forall|o: usize| #[trigger] marked(final(m).cards, o, *bias)
+            == (marked(old(m).cards, o, *bias) || (n != 0 && card_index(dst) == card_index(o))),
+    no_unwind
+{
+    copy_elements(Tracked(&mut *m), pd, ps, n, to, from, Ghost(d), Ghost(s));
+    if n != 0 {
+        let card = ((dst - HEAP_TAG) >> CARD_SIZE_LOG_2).wrapping_add(*bias);
+        proof { lemma_card_of(dst, *bias, card); }
+        let ghost m1 = *m;
+        mark_card(Tracked(&mut m.cards), card);
+        proof { lemma_heap_ok_cards(m1, *m); }
     }
 }
 
@@ -3163,7 +3274,7 @@ fn copy_elements(Tracked(m): Tracked<&mut HeapMem>, pd: *mut usize, ps: *mut usi
         final(m).class_bits == old(m).class_bits,
         final(m).word_exposures == old(m).word_exposures, final(m).exposed == old(m).exposed,
         final(m).cptrs == old(m).cptrs,
-        final(m).young_base == old(m).young_base, final(m).running == old(m).running,
+        final(m).young_base == old(m).young_base, final(m).running == old(m).running, final(m).cards == old(m).cards,
     no_unwind
 {
     let ghost m0 = *m;
@@ -3432,7 +3543,7 @@ impl Heap {
     pub fn new(remembered_set_bias: usize) -> Self {
         // The counters: whatever the C++ has (no property; the run loop's
         // precondition, the trusted inter-run contract, states `acct_ok`).
-        Heap { remembered_set_bias, cards: Tracked::assume_new(), mem: Tracked::assume_new(), acct: crate::quota::counters() }
+        Heap { remembered_set_bias, mem: Tracked::assume_new(), acct: crate::quota::counters() }
     }
 }
 
