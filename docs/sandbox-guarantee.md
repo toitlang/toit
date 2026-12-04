@@ -1405,8 +1405,9 @@ never saturates; (D) `O` and `N` are page multiples.
   `verified/cxx/harness/heap_quota_rust.cc`, jobs `heap-quota-rust-grow`,
   `-external`, `-step`, each LP64, ILP32, ILP32-4k, ILP32-esp32 and, since branch
   proofs/heap-bound-device, ILP32-abi: the page pool's knob record has a 64-bit
-  member, 8-aligned on the devices, measured by the layout probe from
-  `heap_quota_rust_knobs.h`; on the EC618, which has no sandbox heap floor
+  member, 8-aligned on the devices, measured by the layout probe in
+  `src/rust_pool_knobs.h`, the declaration `sandbox_gc.cc` and the harness
+  both include; on the EC618, which has no sandbox heap floor
   and does not configure TOIT_SANDBOX_RUST_GC, the floor's functions are
   reviewed entries of device-coverage.txt, as for the other heap jobs):
   TOIT_SANDBOX_RUST_GC with TOIT_SANDBOX_COPYING_HEAP, where the heap of an
