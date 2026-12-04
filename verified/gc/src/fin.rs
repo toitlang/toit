@@ -766,6 +766,7 @@ pub fn fin_node<S: PageSource>(c: &Ctx, src: &mut S, t: &mut Tos, nptr: *mut usi
         forall|q: int| !(6 * i <= q < 6 * i + 6) ==> #[trigger] final(np)[q] == old(np)[q],
         final(t).ttab == old(t).ttab, final(t).tused == old(t).tused, final(t).tcap == old(t).tcap, final(t).rs == old(t).rs, final(t).mx == old(t).mx,
 {
+    hide(fpages_ok);
     let ghost nd = nodes[i as int];
     let ghost s0 = *st;
     let ghost n = h.objs.len() as int;

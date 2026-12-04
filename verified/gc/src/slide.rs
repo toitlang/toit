@@ -130,11 +130,15 @@ pub fn slide_obj(c: &Ctx, pi: usize, s: usize, off: usize, dp: usize, ds: usize,
         tops_ok(*c, h, mk, pl, tused, *final(tup), tn, (pi as int, off + size(h, j))),
         sz == size(h, j),
 {
+    // As in `slide`: the page table's pairwise order is for the callees.
+    hide(fpages_ok);
     let ghost o = obj(h, j);
     let ghost cur = h.loc[j];
     let ghost a2 = naddr(*c, h, mk, pl);
     proof {
         lemma_from_obj(*c, h, j);
+        crate::tiling::lemma_fs_room(*c, pi as int);
+        crate::tiling::lemma_fs_room(*c, dp as int);
         assert(fs(*c, pi as int) + pbytes(*c) < usize::MAX);
         assert(fs(*c, dp as int) + pbytes(*c) < usize::MAX);
         assert(le2(pl[j], h.loc[j]));
@@ -159,6 +163,7 @@ pub fn slide_obj(c: &Ctx, pi: usize, s: usize, off: usize, dp: usize, ds: usize,
             marked(mk, j), from(h, j), pi == fpg(h, j), off == foff(h, j), cur == h.loc[j],
             dp == dpg(pl, j), dof == doff(pl, j), le2(pl[j], h.loc[j]),
             page == fptr(*c, pi as int), dpage == fptr(*c, dp as int), o == obj(h, j), sz == size(h, j),
+            fs(*c, pi as int) + pbytes(*c) < usize::MAX, fs(*c, dp as int) + pbytes(*c) < usize::MAX,
             off + sz <= c.pw - 1, dof + sz <= c.pw - 1, t <= sz, a2 == naddr(*c, h, mk, pl),
         decreases sz - t,
     {

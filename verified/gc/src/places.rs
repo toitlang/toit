@@ -1728,6 +1728,7 @@ pub fn do_obj(c: &Ctx, m: &MCtx, pi: usize, li: usize, ms: usize, s: usize, r: u
                  *final(dp) as int, *final(cur) as int, *final(lp) as int),
         *final(e) > *old(e), !*final(first),
 {
+    hide(fpages_ok);
     let ghost n = pi as int * nl(*c) + li as int;
     let ghost e0 = *e as int;
     let ghost a = lsum(h, mk, pi as int, 32 * li as int, e0 - 32 * li as int);
@@ -1746,6 +1747,7 @@ pub fn do_obj(c: &Ctx, m: &MCtx, pi: usize, li: usize, ms: usize, s: usize, r: u
         lemma_marked_from(h, mk, o);
         lemma_from_obj(*c, h, o);
         lemma_raw_at(*c, h, *fp, o);
+        crate::tiling::lemma_fs_room(*c, pi as int);
         assert(fs(*c, pi as int) + pbytes(*c) < usize::MAX);
     }
     let page = c.base.with_addr(s);

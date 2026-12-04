@@ -66,6 +66,7 @@ pub mod inplace;
 pub mod itrace;
 pub mod icollect;
 pub mod tiling;
+pub mod split;
 pub mod entry;
 pub mod gen;
 pub mod gscan;

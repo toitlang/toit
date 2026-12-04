@@ -796,34 +796,8 @@ pub proof fn lemma_restore(c: Ctx, h: H, st: St, st2: St, t: Tos, ks: int, kc: i
     let o = obj(h, j);
     lemma_from_obj(c, h, j);
     assert(0 <= k < nc && st.order[k] == j);
-    assert forall|x: int| #[trigger] size(h2, x) == size(h, x) by {
-        if x == j { assert(obj(h2, x) == o2); }
-    }
-    assert forall|x: int| #[trigger] from(h2, x) == from(h, x) by {}
-    // The heap.
-    assert forall|x: int| 0 <= x < n implies #[trigger] obj_ok(obj(h2, x)) by {
-        if x != j { assert(obj_ok(obj(h, x))); }
-    }
-    assert forall|x: int| 0 <= x < n implies #[trigger] cls_ok(c, obj(h2, x)) by {
-        if x != j { assert(cls_ok(c, obj(h, x))); }
-    }
-    assert forall|x: int| 0 <= x < n implies #[trigger] slots_ok(c, h2, x) by {
-        if x != j { assert(slots_ok(c, h, x)); assert(obj(h2, x) == obj(h, x)); }
-    }
-    assert forall|x: int| #[trigger] from(h2, x) implies 0 <= x < n && fobj_ok(c, h2, x) by {
-        assert(fobj_ok(c, h, x));
-        assert(size(h2, x) == size(h, x));
-    }
-    assert forall|x1: int, x2: int| from(h2, x1) && from(h2, x2) && x1 != x2 implies #[trigger] fdisjoint(h2, x1, x2) by {
-        assert(fdisjoint(h, x1, x2));
-        assert(size(h2, x1) == size(h, x1) && size(h2, x2) == size(h, x2));
-    }
-    assert forall|x: int, q: int| 0 <= x < n && !from(h2, x) && lay(obj(h2, x)).lo <= q < lay(obj(h2, x)).hi implies
-        #[trigger] prog_ref_ok(h2, obj(h2, x).words[q]) by {
-        assert(x != j);
-        assert(prog_ref_ok(h, obj(h, x).words[q]));
-    }
-    assert(heap_ok(c, h2));
+    // The heap (a query of its own).
+    crate::split::lemma_restore_heap(c, h, j, o2);
     // The parts that do not read to-space words, for st2 under h.
     lemma_frame_tp(c, h, st, st2, t, rvp);
     // Then under h2.
