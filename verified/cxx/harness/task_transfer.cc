@@ -12,6 +12,7 @@ using std::fpclassify;
 #include "v2_method_table.cc"
 #include "interpreter_v2.cc"
 #include "oom_clean.h"
+#include "card_clause.h"
 
 using namespace toit;
 
@@ -77,9 +78,8 @@ int main() {
   bool unstarted = nondet_bool();
   to->v2_set_records(unstarted ? 0 : Stack::V2_FRAME_WORDS, 7);
   to->v2_set_top(length - 1);
-  uint8 cards[2] = {};
-  GcMetadata::singleton_.remembered_set_bias_ = reinterpret_cast<uword>(cards) -
-      (reinterpret_cast<uword>(from) >> GcMetadata::CARD_SIZE_LOG_2);
+  // The two stacks' cards, each with an arbitrary initial byte.
+  cxxv::Cards<2> cards(from);
   uword old_words[] = {2 * TASK_TAG, reinterpret_cast<uword>(from), 0};
   running = static_cast<Task*>(HeapObject::from_address(reinterpret_cast<uword>(old_words)));
   bool live = nondet_bool();
@@ -98,6 +98,9 @@ int main() {
   // false object is also passed as a task that is not one).
   cxxv::Snapshot<sizeof(false_header)> false_before(&false_header);
   cxxv::Snapshot<sizeof(true_header)> true_before(&true_header);
+  // The card clause: the stacks' words.
+  cxxv::Snapshot<stride * sizeof(uword)> from_before(stacks);
+  cxxv::Snapshot<stride * sizeof(uword)> to_before(stacks + stride);
   Object* result = primitive_task_transfer(&caller, args + 1);
   CXXV_NOT_OOM_OR_TASK(result, selected, "the result is no out-of-memory error (an immediate other error or the marked task)");
   CXXV_RO_KEPT(false_before.same() && true_before.same(), "the program-heap roots are unchanged");
@@ -105,6 +108,16 @@ int main() {
   bool dead = !wrong && !same && !live;
   bool switched = !wrong && !same && live;
   bool started = switched && format2 && unstarted;
+  // The card clause: a stack whose words changed is carded (the saved
+  // stack, which the core wrote, at the switch; a started stack); a task's
+  // stack field changes only to a smi (detached); no card byte is cleared.
+  CXXV_CARD(cards.none_cleared(), "no card byte is cleared");
+  CXXV_CARD((from_before.same() || cards.marked(from)) && (to_before.same() || cards.marked(to)),
+            "a stack whose words changed is carded");
+  CXXV_CARD((!switched || !format2 || cards.marked(from)) && (!started || cards.marked(to)),
+            "the saved stack and a started stack are carded");
+  CXXV_CARD(new_words[1] == target_stack && (old_words[1] == reinterpret_cast<uword>(from) || is_smi(reinterpret_cast<Object*>(old_words[1]))),
+            "a task's stack field changes only to a smi");
   uword expected = reinterpret_cast<uword>(selected) | Error::ERROR_TAG;
   if (wrong || dead) {
     uword index = wrong ? Program::WRONG_OBJECT_TYPE_INDEX : Program::ERROR_INDEX;
@@ -116,8 +129,8 @@ int main() {
   CXXV_ASSERT(old_words[1] == (switched && detach ? 0 : reinterpret_cast<uword>(from)) && new_words[1] == target_stack,
               "detach only the outgoing task and only on request");
   CXXV_ASSERT(calls == (switched && !format2 ? 2u : 0u), "only legacy switches call the interpreter stack operations");
-  CXXV_ASSERT(cards[0] == (switched && format2 ? GcMetadata::NEW_SPACE_POINTERS : 0) &&
-              cards[1] == (started ? GcMetadata::NEW_SPACE_POINTERS : 0), "dirty the saved stack and any newly started stack");
+  CXXV_ASSERT(cards.bytes[0] == (switched && format2 ? GcMetadata::NEW_SPACE_POINTERS : cards.before[0]) &&
+              cards.bytes[1] == (started ? GcMetadata::NEW_SPACE_POINTERS : cards.before[1]), "dirty the saved stack and any newly started stack");
   CXXV_ASSERT(to->v2_frame_top() == (started ? 2 * Stack::V2_FRAME_WORDS : unstarted ? 0 : Stack::V2_FRAME_WORDS) &&
               to->top() == (started ? length - 3 : length - 1) && to->v2_bci() == (started ? 4 : 7),
               "build frames only for a first format-2 transfer");
