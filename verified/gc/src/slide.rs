@@ -71,7 +71,8 @@ pub open spec fn slid(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, fp: Map<(i
 }
 
 /// The new tops: `tused` holds, for each of the `tn` pages in use, a used
-/// word count at or above every destination on it, below the sentinel.
+/// word count at or above every destination on it, below the sentinel;
+/// each non-zero top is a destination's end (`tops_ends`).
 pub open spec fn tops_ok(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, tused: *mut usize, tup: Map<int, PointsTo<usize>>,
                          tn: int, cur: (int, int)) -> bool {
     &&& tused@.addr + c.nf * W <= usize::MAX
@@ -79,6 +80,16 @@ pub open spec fn tops_ok(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, tused: 
     &&& forall|p: int| 0 <= p < c.nf ==> #[trigger] wperm_ok(tup, p, tused, p) && tup[p].is_init() && tup[p].value() <= c.pw - 1
     &&& forall|j: int| #[trigger] marked(mk, j) && lt2(h.loc[j], cur) ==>
             dpg(pl, j) < tn && doff(pl, j) + size(h, j) <= tup[dpg(pl, j)].value()
+    &&& tops_ends(c, h, mk, pl, tup)
+}
+
+/// Each non-zero top is the end of a destination on its page (with
+/// `tops_ok`: the top of a page is its last destination's end). Opaque:
+/// only the tiling of the kept pages (`tiling.rs`) needs it.
+#[verifier::opaque]
+pub open spec fn tops_ends(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, tup: Map<int, PointsTo<usize>>) -> bool {
+    forall|p: int| 0 <= p < c.nf && #[trigger] tup[p].value() != 0 ==>
+        exists|j: int| #[trigger] marked(mk, j) && dpg(pl, j) == p && doff(pl, j) + size(h, j) == tup[p].value()
 }
 
 /// A destination's words lie below the destinations of the objects after
@@ -119,11 +130,15 @@ pub fn slide_obj(c: &Ctx, pi: usize, s: usize, off: usize, dp: usize, ds: usize,
         tops_ok(*c, h, mk, pl, tused, *final(tup), tn, (pi as int, off + size(h, j))),
         sz == size(h, j),
 {
+    // As in `slide`: the page table's pairwise order is for the callees.
+    hide(fpages_ok);
     let ghost o = obj(h, j);
     let ghost cur = h.loc[j];
     let ghost a2 = naddr(*c, h, mk, pl);
     proof {
         lemma_from_obj(*c, h, j);
+        crate::tiling::lemma_fs_room(*c, pi as int);
+        crate::tiling::lemma_fs_room(*c, dp as int);
         assert(fs(*c, pi as int) + pbytes(*c) < usize::MAX);
         assert(fs(*c, dp as int) + pbytes(*c) < usize::MAX);
         assert(le2(pl[j], h.loc[j]));
@@ -148,6 +163,7 @@ pub fn slide_obj(c: &Ctx, pi: usize, s: usize, off: usize, dp: usize, ds: usize,
             marked(mk, j), from(h, j), pi == fpg(h, j), off == foff(h, j), cur == h.loc[j],
             dp == dpg(pl, j), dof == doff(pl, j), le2(pl[j], h.loc[j]),
             page == fptr(*c, pi as int), dpage == fptr(*c, dp as int), o == obj(h, j), sz == size(h, j),
+            fs(*c, pi as int) + pbytes(*c) < usize::MAX, fs(*c, dp as int) + pbytes(*c) < usize::MAX,
             off + sz <= c.pw - 1, dof + sz <= c.pw - 1, t <= sz, a2 == naddr(*c, h, mk, pl),
         decreases sz - t,
     {
@@ -264,6 +280,7 @@ pub fn slide_obj(c: &Ctx, pi: usize, s: usize, off: usize, dp: usize, ds: usize,
         assert forall|p: int| 0 <= p < c.nf implies #[trigger] wperm_ok(*tup, p, tused, p) && tup[p].is_init() && tup[p].value() <= c.pw - 1 by {
             assert(wperm_ok(tup0, p, tused, p));
         }
+        crate::tiling::lemma_tops_ends_write(*c, h, mk, pl, tup0, *tup, j);
         assert forall|j2: int| #[trigger] marked(mk, j2) && lt2(h.loc[j2], ncur) implies
             dpg(pl, j2) < tn && doff(pl, j2) + size(h, j2) <= tup[dpg(pl, j2)].value() by {
             assert(from(h, j2));
@@ -333,6 +350,9 @@ pub fn slide(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>,
     ensures
         slid_pages(*c, h, mk, pl, *final(fp), tused, *final(tup), tn as int),
 {
+    // The page table's pairwise order is for the callees: hidden here, it
+    // does not multiply this proof's instantiations.
+    hide(fpages_ok);
     // The tops start at zero.
     let mut p: usize = 0;
     while p < c.nf
@@ -370,6 +390,7 @@ pub fn slide(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>,
             lemma_from_obj(*c, h, j);
         }
         assert forall|q: int| 0 <= q < c.nf implies #[trigger] wperm_ok(*tup, q, tused, q) && tup[q].is_init() && tup[q].value() <= c.pw - 1 by {}
+        crate::tiling::lemma_tops_ends_zero(*c, h, mk, pl, *tup);
     }
     let mut tn: usize = 1;
     let mut pi: usize = 0;
@@ -463,6 +484,7 @@ pub fn slide(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>,
                 dpg(pl, j) < tn && doff(pl, j) + size(h, j) <= tup[dpg(pl, j)].value() by {
                 assert(lt2(h.loc[j], (pi as int, c.pw as int)));
             }
+            crate::tiling::lemma_tops_next(*c, h, mk, pl, tused, *tup, tn as int, pi as int);
         }
         pi += 1;
     }
@@ -476,10 +498,12 @@ pub fn slide(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>,
             forall|p2: int| 0 <= p2 < q ==> (#[trigger] fp[(p2, tup[p2].value() as int)]).is_init() && fp[(p2, tup[p2].value() as int)].value() == 0,
         decreases tn - q,
     {
+        proof { assert(wperm_ok(*tup, q as int, tused, q as int)); }
         let top = tab_at(tused, q, Ghost(c.nf as int), Tracked(&*tup));
         let qs = ftab_at(c, q, Tracked(&ro.ftp));
         let page = c.base.with_addr(qs);
         proof {
+            crate::tiling::lemma_fs_room(*c, q as int);
             lemma_w();
             assert(fs(*c, q as int) + pbytes(*c) < usize::MAX);
             assert(page == fptr(*c, q as int));

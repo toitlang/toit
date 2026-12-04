@@ -112,6 +112,31 @@ pub proof fn lemma_same_abstraction(c: Ctx, o: AObj)
         #[trigger] o2.words[o.sw + stop(o2) + k] == o.words[o.sw + stop(o) + k] by {}
 }
 
+/// THE FILLERS A SHRUNK STACK LEAVES: the copy keeps the object's extent
+/// (`lay(o).size` words); its own layout (length lowered by `red`) ends
+/// `red` words earlier, at least one word after its start, and the words
+/// from there to the end of the extent are one-word fillers. For every
+/// other object `red` is 0 and the copy is the object.
+pub proof fn lemma_cimg_fillers(c: Ctx, o: AObj)
+    requires obj_ok(o),
+    ensures
+        0 <= red(c, o),
+        lay(cimg(c, o)).size == lay(o).size - red(c, o),
+        lay(cimg(c, o)).size >= 1,
+        cimg(c, o).words.len() == o.words.len(),
+        forall|k: int| lay(o).size - red(c, o) <= k < lay(o).size ==> #[trigger] cimg(c, o).words[k] == AVal::Raw(filler_word()),
+{
+    let d = red(c, o);
+    if d > 0 {
+        let o2 = cimg(c, o);
+        assert(htag(hdr(o)) == STACK_TAG);
+        assert(STACK_MIN_ARRAY_WORD <= o.sw);
+        assert(o2.words[0] == o.words[0]);
+        assert(raw(o2.words[STACK_LENGTH_WORD as int]) as int == slen(o) - d);
+        assert(lay(o2).size == o.sw + slen(o) - d);
+    }
+}
+
 /// Clearing the low half: `w & 0xffff` is `w % 0x10000`.
 proof fn lemma_low16(w: usize)
     ensures w & 0xffffusize == w % 0x1_0000,

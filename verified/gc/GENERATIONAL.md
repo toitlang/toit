@@ -13,11 +13,11 @@ copy: `opentoit-sandbox-artifacts/gc-generational/README.md`.
 | A: statement, invariant, soundness, card scan, write-back | **done** (50 items) | `gen.rs`, `gscan.rs`; sections 1-7 |
 | B: the minor driver end to end, weak processing vs. shadow, full-buffer fallback, differential test | **done** (14 items, 2 tests) | `gmin.rs`, `tests/collect.rs`; section 8 |
 | B': the bridge to the spec (`collection`, `gc_steps`) | **done for the state after weak processing** (3 items); the transfer of weak processing from the shadow chain to the real heap: done in B'' | `gbridge.rs`; section 8 |
-| Tiling of kept pages from `collect_ip` (shrinks E6) | **does not fit**: the placement statement has no density clause (section 8.4) | |
 | B2: T1/T2 proposed texts | **done** | section 9 |
 | B2: B'' (post-weak-processing state, end-to-end theorem `gspec::theorem_minor_collection`) | **done** (13 items) | `gspec.rs`; section 10 |
-| B2: density clause and `otiled` | **open**, approach settled | section 10 |
-| D: the core's barrier contract (section 3.3): `rs_inv` in `Heap`'s type invariant, barrier before the store, the card-byte link, `set_word`'s contract, the running stack's card | **done** on branch `gc/generational-core-barrier`; two trusted-text extensions **AWAITING THE OWNER** (`verified/core/TRUSTED.md`); one executable change (store order) | `verified/core/src/view.rs`, `grun.rs`; section 11 |
+| B2: density clause and `otiled` (tiling of kept pages from `collect_ip`, shrinks E6) | **done** (25 items): `ip_done` now carries `kept_dense`, `lemma_kept_otiled` gives `otiled` for the kept pages, `lemma_old_tiled_scatter` and `lemma_otiled_append` for the next old space | `tiling.rs`; section 11 (branch `gc/generational-density`) |
+| B2: the chain closed (`tiling::theorem_next_old_tiled`), robustness of `slide`, `collect`, `lemma_objs` | **done** | `tiling.rs`, `gmin.rs`, `slide.rs`, `statement.rs`; section 12 (branch `gc/generational-chain`) |
+| D: the core's barrier contract (section 3.3): `rs_inv` in `Heap`'s type invariant, the card-byte link, `set_word`'s contract, the running stack's card | **done** on branch `gc/generational-core-barrier-2`; device code identical to before; two trusted-text extensions **AWAITING THE OWNER** (`verified/core/TRUSTED.md`) | `verified/core/src/view.rs`, `grun.rs`; section 14 |
 | C, E, F | open | section 6 |
 
 Inputs: the design study `opentoit-sandbox-artifacts/full-gc-study/README.md`
@@ -309,7 +309,7 @@ between stores (today it would be a pre/postcondition of every handler),
 `set_word`, the running stack, and the link from `card_marked` to the
 bytes the collector reads.
 
-### 3.3 The required change to `verified/core` (made in stage D, section 11)
+### 3.3 The required change to `verified/core` (made in stage D, section 14)
 
 1. `Heap` gains `ghost young_base: int` and the type-invariant clause
    `forall|i, j| 0 <= i < objs.len() && i < young_base && !objs[i].ro &&
@@ -590,7 +590,7 @@ the processed heap, where `rs_ok` and `gathered` still hold) unreachable
 from `rv` in the real heap; the fates depend on young objects and
 `copied` only. Estimate 1 week.
 
-### 8.4 Tiling of kept pages: does not fit
+### 8.4 Tiling of kept pages: does not fit (superseded: done in section 11)
 
 `otiled` (E6) asks the old pages to be tiled by objects and fillers. After
 `collect_ip` the kept pages hold the survivors at their destinations
@@ -670,9 +670,19 @@ T2 a new `[[assumption]]` in `verified/CONTRACTS.toml`.
 >   the permissions of every word of every old page, holding the old objects'
 >   words under the old address map; `otiled`: the old objects and one-word
 >   fillers tile each old page from offset 0 up to its used words (the old
->   pages are the pages a previous collection kept, compacted, plus pages
->   the allocator filled by bumping; stack shrinking writes one-word
->   fillers); `cshape`: the permission of every card byte of every old page.
+>   pages are the pages previous collections kept, compacted: their tiling
+>   when the last collection returned is a theorem, `tiling::
+>   theorem_next_old_tiled` after a minor collection (the old pages after
+>   the write-back with the kept young pages appended, from the old pages'
+>   tiling before it, `minor_done` and the write-back's frame in
+>   `minor_collect`'s postcondition) and `tiling::lemma_kept_otiled` after
+>   a full one; derived here are only three things: (i) no header word and
+>   no filler word of an old page changed since that collection returned,
+>   (ii) no object changed its size in place, (iii) the C++ hands the old
+>   pages over in the protocol's order (the previous old pages, then the
+>   kept young pages in table order) with the used words the collection
+>   returned); `cshape`: the permission of every card byte of every old
+>   page.
 > - **E7, the remembered-set invariant.** `rs_ok(h, rem_bytes(ol, cp))`:
 >   every old object holding a reference to a young object in a reference
 >   slot has a non-zero byte at the card of its header. Why it holds: the
@@ -720,8 +730,8 @@ T2 a new `[[assumption]]` in `verified/CONTRACTS.toml`.
 > full collection, all pages are old, the young space is empty and starts
 > on a fresh page. After either, the next minor collection's E6-E9 are
 > established by this protocol: the kept pages are compacted (their
-> tiling is `otiled`; stage B2 proves it from `collect_ip`'s statement if
-> the density clause lands), and E7 holds by `gen::lemma_rs_empty_young`
+> tiling is `otiled`, proved from `collect_ip`'s statement by
+> `tiling::lemma_kept_otiled`), and E7 holds by `gen::lemma_rs_empty_young`
 > and the barrier.
 
 ## 10. Stage B2 (branches `gc/generational-stage-b2`, `gc/generational-b2-bridge`): status
@@ -731,12 +741,10 @@ T2 a new `[[assumption]]` in `verified/CONTRACTS.toml`.
   end-to-end theorem)**: **done** on branch `gc/generational-b2-bridge`
   (`src/gspec.rs`, bridge configuration, 13 items) **[proved]**, by the
   planned route, reusing `bridge::lemma_fin_rep_w` unchanged. Section 10.1.
-- **Density clause and `otiled` from `collect_ip`**: not started. Needs the
-  placement loop's invariant in `places.rs` (2,000 lines) to carry "each
-  destination is the previous destination's end or a page start", and
-  `shrink::cimg`'s fillers named; then a page walk lemma. Estimate 3-5
-  days; the risk to existing proofs is the places invariant (rlimit
-  headroom unknown until tried).
+- **Density clause and `otiled` from `collect_ip`**: done (section 11).
+  The placement loop's invariant did not need to change: `places` already
+  ensures that its map is the spec placement `pmap`, so density is a
+  lemma about `pmap`.
 
 ### 10.1 The end-to-end theorem of a minor collection (`src/gspec.rs`) [proved]
 
@@ -852,9 +860,240 @@ largest is `lemma_minor_exists` at 1.5 % of its limit, logs
 derivation point (T1, stage C) that establishes the theorem's hypotheses
 from the C++ (the core-level ones as `entry::derive` does for the
 whole-heap collection, plus E6-E9), the core change of section 3.3 (stage
-D) for E7, and `otiled` (density clause).
+D) for E7. (`otiled` for the kept pages is proved: section 11.)
 
-## 11. Stage D (branch `gc/generational-core-barrier`): the core's barrier contract
+## 11. Tiling of the kept pages (branch `gc/generational-density`) [proved]
+
+After a collection the pages it keeps are walkable object by object
+(objects and one-word fillers, no gaps), as the next minor collection's
+card scan needs for the old pages (`gscan::otiled`, E6). Proved from
+`collect_ip`'s postcondition; executable code unchanged.
+
+**The statements added** (all strengthening; every new predicate is
+opaque and revealed only in `tiling.rs`):
+
+- `dest::dense`, the density of a placement, now in `places::places`'s
+  postcondition (`dense(*c, h, *final(mk), pl@)`):
+
+  ```
+  forall|j: int| #[trigger] marked(mk, j) ==> doff(pl, j) == 0
+      || exists|j2: int| #[trigger] marked(mk, j2) && dpg(pl, j2) == dpg(pl, j)
+             && doff(pl, j2) + size(h, j2) == doff(pl, j)
+  ```
+
+  Each destination is the start of its page or the end of another
+  destination on its page. The placement loop is untouched: `places`
+  already ensures `pl@ == pmap(..)`, and `tiling::lemma_pmap_dense` proves
+  density for the spec placement (the cursor before a line is past a page
+  start only after a non-empty line that left it there, `lemma_pst_last`;
+  the last object of a line ends where its block ends, `lemma_line_end`).
+- `slide::tops_ends`, a new conjunct of `slide::tops_ok`: each non-zero top
+  is the end of a destination on its page. With `tops_ok`'s existing "at
+  or above every destination" the top of a page is exactly its last
+  destination's end, so there is no page tail between the last object and
+  the used words (the sentinel follows directly). The slide writes
+  `tused[dp] = dof + sz` after each object: one lemma call per write
+  (`lemma_tops_ends_write`), one after zeroing (`lemma_tops_ends_zero`) and
+  one between pages (`lemma_tops_next`, which also took `slide` itself from
+  75 % to 27 % of its resource limit).
+- `tiling::kept_dense(h, st, tn)`, in `inplace::finish`'s and
+  `inplace::collect_inplace`'s postconditions and in `icollect::ip_done`
+  (for the heap `hf` after weak and finalizer processing): a non-empty
+  kept page starts with a copy, each copy ends at its page's top
+  (`St::tus`) or where another copy starts, every word below a top lies in
+  a copy (extents before shrinking). `lemma_kept_dense` derives it from
+  `dense`, `place_ok` and `tops_ok`.
+- The fillers of shrunk stacks are named by `shrink::lemma_cimg_fillers`:
+  the copy keeps the extent `lay(o).size`, its own layout ends `red(c, o)`
+  words earlier (at least one word after its start), and those last words
+  are `Raw(filler_word())`.
+
+**The page walk**:
+
+```
+pub proof fn lemma_kept_otiled(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>, tn: int,
+                               oc: OCtx, h2: H, ol: Map<int, (int, int)>, op: Map<(int, int), PointsTo<usize>>)
+    requires
+        heap_ok(c, h), collected_objs(c, h, st, rptr, rv, rvp, tn), kept_dense(h, st, tn),
+        oc.no == tn,
+        forall|p: int| 0 <= p < tn ==> #[trigger] oend(oc, p) == st.tus[p],
+        forall|j: int| #[trigger] ol.contains_key(j) <==> 0 <= j < h.objs.len() && copied(st, j),
+        forall|j: int| #[trigger] ol.contains_key(j) ==> ol[j] == (cpg(st, j), coff(st, j))
+            && size(h2, j) == lay(cimg(c, obj(h, j))).size,
+        forall|p: int, o: int| 0 <= p < tn && 0 <= o < st.tus[p] ==> #[trigger] op[(p, o)] == st.tp[(p, o)],
+    ensures otiled(c, oc, h2, ol, op),
+```
+
+The old space here is exactly the kept pages (old page `p` = kept page
+`p`, used words the tops), the located objects the copies at their
+places, each copy's size its shrunk image's (`h2`: what a heap read back
+from the words has, since a shrunk copy's length word holds the shrunk
+length), the words those of the kept pages. `tiling::lemma_ip_done_dense`
+extracts from `ip_done` a heap `hf` with `heap_ok`, `ip_collected` and
+`kept_dense`, so the walk applies to `collect_ip`'s result directly (and
+to `minor_collect`'s: `minor_done` contains `ip_done` on the shadow).
+
+**Resource use** (units of 3,000,000 per rlimit second, limit 10; Verus
+`--output-json --time-expanded`; script
+`opentoit-sandbox-artifacts/gc-generational/rlimit.sh`), before -> after:
+
+| Function | 64-bit | 32-bit |
+|---|---|---|
+| `slide::slide` | 75.4 % -> 26.6 % | 45.9 % -> 24.6 % |
+| `slide::slide_obj` | 15.3 % -> 15.4 % | 13.2 % -> 20.0 % |
+| `places::*` | unchanged (max `lemma_inner_step` 21.5 %) | unchanged (max 25.0 %) |
+| `dest::*`, `shrink::*`, `icollect::*`, `inplace::*` | unchanged (max `shrink_one` 7.0 %) | unchanged (max 6.0 %) |
+| new (`tiling.rs`, `lemma_cimg_fillers`) | max `lemma_kept_otiled` 2.6 % | max 2.6 % |
+
+Outside these modules no function moved by more than 0.5 points; the
+crate's maximum is now 33.5 % (64-bit, `itrace::restore_ip`) and 35.9 %
+(32-bit, `fin::fin_node`). Before the change `slide::slide` was the one
+function above 50 % (64-bit).
+
+Re-measured after merging `wip/collector-proofs` (one pinned vstd,
+`verified/check.sh` section `rlimit-margin`), `wip/collector-proofs`
+274e1a7b2 -> this branch:
+
+| Function | 64-bit | 32-bit |
+|---|---|---|
+| `slide::slide` | 41.2 % -> 23.9 % | 20.6 % -> 37.4 % |
+| `slide::slide_obj` | 15.0 % -> 13.0 % | 14.2 % -> 14.3 % |
+| `places::*`, `dest::*`, `shrink::*`, `icollect::*`, `inplace::*`, `gmin::*`, `gspec::*` | unchanged (max `places::lemma_inner_step` 20.0 %) | unchanged (max `places::do_obj` 39.7 %) |
+| `tiling::*` (new) | max `lemma_kept_otiled` 13.4 % | max 11.9 % |
+
+At 274e1a7b2 `statement::collect` failed at 64 bits under the pinned
+vstd (79.3 %), on `wip/collector-proofs` itself as here; the merge of
+`proofs/robustness-2` (6716a0d27, `statement::lemma_collected_pages`)
+fixes it, and `verified/check.sh` section `rlimit-margin` then passes. A first version with the density lemmas
+inside `places.rs` verified too but moved the untouched `places::do_obj`
+from 19.3 % to 30.3 % (the module shares one Z3 context): they live in
+`tiling.rs`.
+
+**The next minor collection's old space** [proved] (`tiling.rs`): the old
+space after a minor collection is the previous old pages with the kept
+young pages appended (T2).
+
+- `lemma_otiled_frame`: tiling survives any change of words strictly
+  inside located objects (headers and fillers are not such words), given
+  the bounds (`obounds`: each object at least one word, inside its page,
+  below the used words) and disjointness (`oapart`).
+- `lemma_old_tiled_scatter` (via `lemma_otiled_scatter`): from `mheap_ok`,
+  `old_ok`, `otiled` before, `gen::gathered` for a remembered set of
+  located objects (`rem_bytes` is one) and `scatter`'s frame (every word
+  that is no gathered slot unchanged), the old pages are tiled after the
+  write-back; a gathered slot is a reference slot, so strictly inside its
+  object.
+- `lemma_otiled_append`: two tiled page sets, the second's pages numbered
+  after the first's (`oc.no = oc1.no + oc2.no`, objects of the second
+  shifted by `oc1.no`, their words those of the second set), are tiled
+  together. `lemma_kept_otiled` now also ensures the `obounds` and
+  `oapart` the append needs for the kept pages.
+
+So the old space's tiling after a minor collection follows from its
+tiling before, `scatter`'s frame and `collect_ip`'s statement. The chain
+is closed in section 12 (`tiling::theorem_next_old_tiled`, with the frame
+added to `minor_collect`'s postcondition).
+
+**What stays derived** (E6 as amended in section 9): that nothing changed
+a header or a filler word of an old page, or an object's size, between
+collections (the mutator writes fields; the core contract change of
+section 3.3 can make that a theorem for the verified core's stores), and
+that the C++ hands over the old pages in the order of the protocol.
+
+## 12. The chain closed, and robustness (branch `gc/generational-chain`) [proved]
+
+**The write-back's frame** is now a conjunct of `gmin::minor_collect`'s
+postcondition (on `MINOR_DONE`: every old-page word that is no gathered
+slot is unchanged, `!gslot_in(ol, gk, key) ==> final(op)[key] ==
+old(op)[key]`). `minor_done` itself is unchanged, so
+`gspec::theorem_minor_collection` verifies as before.
+
+**The theorem** (`tiling.rs`, in `THEOREMS.txt`):
+
+```
+pub proof fn theorem_next_old_tiled(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, rem: spec_fn(int) -> bool, st: St,
+                                    rptr: *mut usize, rv: Seq<AVal>, g: Seq<AVal>, gk: Seq<(int, int)>, nodes: Seq<Node>,
+                                    nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, tn: int,
+                                    op0: Map<(int, int), PointsTo<usize>>, op: Map<(int, int), PointsTo<usize>>)
+    requires
+        mheap_ok(c, h), old_ok(c, oc, h, ol), otiled(c, oc, h, ol, op0),
+        forall|j: int| rem(j) ==> #[trigger] ol.contains_key(j),
+        0 <= ncb <= nn, nodes.len() == nn,
+        minor_done(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+        forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op[key] == op0[key],
+    ensures exists|hf: H| hf.loc == h.loc && #[trigger] next_old_tiled(c, oc, h, ol, hf, st, tn, op),
+```
+
+`next_old_tiled` says: every old space `(oc2, h2, ol2, op2)` that
+`next_old` describes is `otiled`. `next_old` lists the old pages first,
+unchanged (the same used words, objects and places, with their words after
+the write-back), then the kept young pages in table order (used words the
+tops, each copy at `(oc.no + cpg, coff)` with its shrunk image's size,
+words those of the kept pages). `hf` is the heap after weak processing,
+the heap whose copies `ip_done` describes. `rem_bytes(ol, cp)`, the
+remembered set `minor_collect` uses, satisfies the `rem` hypothesis. E6
+(section 9) now derives only three things: (i) no header or filler word
+of an old page changed, (ii) no object changed size in place, (iii) the
+order in which the pages are handed over.
+
+**Robustness** (script `opentoit-sandbox-artifacts/gc-generational/
+bench.sh`: the module under crate names `lib`, `toit_gc`, `zzz`, Z3 seeds
+0 (default) to 3, 64 and 32 bits, 24 runs; share of the limit):
+
+| Function | before (`wip/collector-proofs` 5eb201896) | after |
+|---|---|---|
+| `slide::slide` | 20.6-104.5 %, 1 run failed (32-bit, `toit_gc`, seed 0) | 12.2-22.1 %, all pass |
+| `statement::lemma_objs` | 6.7-15.3 %, 1 run failed (32-bit, `lib`, seed 3) | 0.6-0.7 % (parts: `_live` 0.6-0.7 %, `_apart` 2.8-6.4 %, `_copies` 1.7-2.0 %, `_join` 0.1 %), all pass |
+| `statement::collect` | 23.0-54.9 %, all pass | 22.2-28.5 %, all pass |
+
+- `slide::slide`: 53 % of its instantiations came from `fpages_ok`'s
+  pairwise order of the page starts, which only its callees need. Now
+  `hide(fpages_ok)` in `slide`'s body, with the two facts the proof itself
+  uses given explicitly: `tiling::lemma_fs_room` (a page's start is
+  aligned and has room above it) and the permission of a page's top.
+- `statement::lemma_objs` calls four lemmas, each a query of its own:
+  `lemma_objs_live` (copied iff reachable, addresses, references),
+  `lemma_objs_apart` (distinct addresses), `lemma_objs_copies` (places,
+  words, roots), `lemma_objs_join` (the clauses give `objs_pre`; asserted
+  inline, that step failed under one seed).
+- `statement::collect` has `#[verifier::spinoff_prover]`: with the three
+  new lemmas in its module it failed one run (64-bit, `zzz`, seed 2: the
+  module's earlier queries steer it); in a Z3 instance of its own it uses
+  22.2-28.5 % in every run, the same under every crate name.
+
+## 13. Stress fixes (branch `gc/stress-fixes`)
+
+The whole crate (every module, the generational ones included) under
+crate names `lib`, `toit_gc`, `zzz`, Z3 seeds 0-3 and both widths, 24
+runs, 416 functions each (script `opentoit-sandbox-artifacts/
+gc-generational/bench_crate.sh`; module runs for itrace and fin with
+`bench.sh`). Share of the limit, worst and best run; before =
+`wip/collector-proofs` dfc89dd1e:
+
+| Function | before | after |
+|---|---|---|
+| `slide::slide_obj` | 12.3-29.5 %, 3 runs failed | 9.1-26.4 %, all pass |
+| `weak::lemma_restore` | 5.4-11.6 %, 2 runs failed | all pass |
+| `places::do_obj` | 10.3-66.3 % | 7.8-34.8 % |
+| `fin::fin_node` | 16.7-63.8 % | 11.6-39.8 % |
+| `itrace::restore_ip` | 18.8-42.0 % | at most 33.0 % (with `weak_ip`) |
+| `itrace::weak_ip` | 18.1-41.0 % | at most 33.0 % (with `restore_ip`) |
+
+After the change no function fails in any run. The widest left are
+`places::lemma_inner_step` (17.5-41.1 %, untouched) and
+`weak::trace`/`weak::weak_pass` (at most 32.4 %).
+
+- `hide(fpages_ok)` in `slide_obj`, `places::do_obj`, `fin::fin_node`,
+  `itrace::restore_ip` and `itrace::weak_ip`, as in `slide` (section 12):
+  the page table's pairwise order is for their callees. The facts their
+  own proofs used from it are given by `tiling::lemma_fs_room` (and, in
+  `slide_obj`'s copy loop, as two invariant clauses).
+- `weak::lemma_restore`: its heap part is a query of its own,
+  `split::lemma_restore_heap` (new module `split.rs`).
+- `fin::fin_node`: `#[verifier::spinoff_prover]` (with only the hide it
+  used 49.6 % in the default run).
+
+## 14. Stage D (branch `gc/generational-core-barrier`): the core's barrier contract
 
 Section 3.3's delta, made. Generations stay off everywhere: this stage
 only strengthens what the core proves about the barrier it already

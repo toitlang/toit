@@ -47,7 +47,10 @@
 #      in-place collector for every process (TOIT_SANDBOX_GC=rust-inplace-all)
 #      on a build configured with TOIT_SANDBOX_RUST_GC (--build DIR);
 #      `sandbox-4k`, the sandbox ctests on the 32-bit host build with the
-#      devices' 4 kB pages (TOIT_HOST_SMALL_PAGES), known limits left out.
+#      devices' 4 kB pages (TOIT_HOST_SMALL_PAGES), known limits left out;
+#      `proof-stress`, the proofs under other Z3 seeds and crate names
+#      (verified/tools/proof_stress.sh; before the integration branch
+#      advances over core or collector proof changes, and weekly).
 #
 # The checks are named sections, run in order. `--list` prints the names
 # of the sections the given flags select; `--only NAME[,NAME...]` runs just
@@ -93,14 +96,14 @@ done
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
 BASE_SECTIONS=(verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table no-python epoch)
-TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test no-python-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test no-python-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
                redteam4-A redteam4-A-cert redteam4-B redteam4-C redteam4-D redteam4-E redteam4-F
                redteam5-T redteam6-L)
 # Sections that run only when named with --only.
-OPT_IN_SECTIONS=(rust-gc-all sandbox-4k)
+OPT_IN_SECTIONS=(rust-gc-all sandbox-4k proof-stress)
 selected_sections() {
   printf '%s\n' "${BASE_SECTIONS[@]}"
   if [ "$RUN_TESTS" = 1 ]; then
@@ -527,6 +530,35 @@ sec_rlimit_margin_self_test() {
   # verdicts.
   if ! "$VERIFIED/tools/rlimit_margin.sh" --self-test; then
     fail "resource-margin check self-test"
+  fi
+}
+
+sec_proof_stress_self_test() {
+  section "Proof stress run self-test (verified/tools/proof_stress.sh --self-test)"
+  # A scratch lemma given a limit between the least and the most it uses
+  # under four seeds: the run must report it as failing in some variants.
+  if ! "$VERIFIED/tools/proof_stress.sh" --self-test; then
+    fail "proof stress run self-test"
+  fi
+}
+
+# Opt-in (--only proof-stress; not part of the gate: most of an hour): the
+# top-level theorems of THEOREMS.txt and the 20 functions closest to their
+# rlimit, re-verified under Z3 seeds 0-2 and three crate names
+# (verified/tools/proof_stress.sh; PROOF_STRESS_SEEDS, PROOF_STRESS_NAMES,
+# PROOF_STRESS_PARALLEL override). With --logs of a run that did
+# rlimit-margin its table chooses the 20; else the tool runs the Verus
+# sections itself first. Run it before the integration branch advances over
+# core or collector proof changes, and at least weekly.
+sec_proof_stress() {
+  section "The proofs under other seeds and crate names (verified/tools/proof_stress.sh)"
+  local args=(--out "$LOGS/proof-stress")
+  [ -f "$LOGS/rlimit.tsv" ] && args+=(--tsv "$LOGS/rlimit.tsv")
+  [ -n "${PROOF_STRESS_SEEDS:-}" ] && args+=(--seeds "$PROOF_STRESS_SEEDS")
+  [ -n "${PROOF_STRESS_NAMES:-}" ] && args+=(--names "$PROOF_STRESS_NAMES")
+  [ -n "${PROOF_STRESS_PARALLEL:-}" ] && args+=(--parallel "$PROOF_STRESS_PARALLEL")
+  if ! "$VERIFIED/tools/proof_stress.sh" "${args[@]}"; then
+    fail "proof stress run: a chosen function failed under some seed or name (see above)"
   fi
 }
 

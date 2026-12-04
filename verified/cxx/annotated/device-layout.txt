@@ -52,6 +52,7 @@
 toit::Process abi int64/uint64 members (cpu_time_us_, last_bytes_allocated_, random_state0_/1_, run_timestamp_, heap_stats_): the ILP32-abi variants of the families whose code reaches it (the process snapshots of the primitive and scheduler jobs, device-mc-check.sh abi); VeriFast reaches its members by name
 toit::Process::HeapStats abi int64 counters: inside Process (above); no job takes its size
 toit::PolicyQuotas abi int64 max_run_time_us and cpu_budget_us: the ILP32-abi variants of the jobs that build a policy (mailbox, scheduler, heap-quota-run); quotas are read by name
+toit::RustPoolKnobs abi int64 max_us: the ILP32-abi variants of heap-quota-rust-grow, -external and -step (the page pool's knobs, read by name; src/rust_pool_knobs.h, which src/sandbox_gc.cc and the harness include)
 toit::PrimitivePolicy abi holds PolicyQuotas (above): every later member moves by 4; reached by name
 toit::ProcessGroup abi its alignment only (a PolicyQuotas or int64 member at an 8-aligned offset already): no offset or size changes
 toit::Scheduler abi int64 members (next_tick_, the ExitState): the ILP32-abi variants of the scheduler jobs; reached by name

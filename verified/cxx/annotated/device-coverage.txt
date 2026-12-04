@@ -106,6 +106,12 @@ heap-quota-grow branches toit::Process::system_free_bytes@ec618 reviewed not rea
 heap-quota-run branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
 heap-quota-run branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
 heap-quota-run branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
+heap-quota-rust-external branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings; and the EC618 build does not configure TOIT_SANDBOX_RUST_GC
+heap-quota-rust-external branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag symbolic and so 0 among its values): every floor test passes
+heap-quota-rust-external branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
+heap-quota-rust-grow branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings; and the EC618 build does not configure TOIT_SANDBOX_RUST_GC
+heap-quota-rust-grow branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag symbolic and so 0 among its values): every floor test passes
+heap-quota-rust-grow branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
 mailbox-quota-notice branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
 mailbox-quota-notice branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
 mailbox-quota-run branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes

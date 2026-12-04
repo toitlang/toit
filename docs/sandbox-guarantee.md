@@ -1403,7 +1403,13 @@ never saturates; (D) `O` and `N` are page multiples.
   counters.
 * The proved collector's configuration (branch proofs/heap-bound; harness
   `verified/cxx/harness/heap_quota_rust.cc`, jobs `heap-quota-rust-grow`,
-  `-external`, `-step`, each LP64, ILP32, ILP32-4k and ILP32-esp32):
+  `-external`, `-step`, each LP64, ILP32, ILP32-4k, ILP32-esp32 and, since branch
+  proofs/heap-bound-device, ILP32-abi: the page pool's knob record has a 64-bit
+  member, 8-aligned on the devices, measured by the layout probe in
+  `src/rust_pool_knobs.h`, the declaration `sandbox_gc.cc` and the harness
+  both include; on the EC618, which has no sandbox heap floor
+  and does not configure TOIT_SANDBOX_RUST_GC, the floor's functions are
+  reviewed entries of device-coverage.txt, as for the other heap jobs):
   TOIT_SANDBOX_RUST_GC with TOIT_SANDBOX_COPYING_HEAP, where the heap of an
   untrusted process is in the copying mode of `src/sandbox_gc.cc`. The
   invariant gains (E) `O = 0` and `N >= 1 page`. The inductive step, from
@@ -1427,7 +1433,7 @@ never saturates; (D) `O` and `N` are page multiples.
   H-SIM (hosts), H-ROOM (above). Functions under test: the default
   build's, and, extracted by run.sh, `TwoSpaceHeap::{process,
   copying_cut_window, copying_allocate_slow, rust_gc_adjust_limit}` and the
-  glue's refund. Mutants (each in all four configurations): a page taken
+  glue's refund. Mutants (each in LP64, ILP32, ILP32-4k and ILP32-esp32): a page taken
   whatever the room (`heap-quota-rust-room`), a page taken but not added to
   the space (`-page-unlisted`), a failed external allocation that keeps
   its charge (`-failed-external-charge`), the copying mode's allocation
@@ -1758,6 +1764,36 @@ invariant unproved; `statement::lemma_objs` fails with seed 3 at 32 bits
 (3.9 M units: given up, not out of resources). Seeds and names are not
 gate invocations; the margin check keeps the gate's own ones at a factor
 of two.
+
+**The stress run** (`verified/tools/proof_stress.sh`, `verified/check.sh
+--only proof-stress`; not part of the gate: most of an hour) turns that
+fragility into a number. It re-verifies the top-level theorems of
+`verified/THEOREMS.txt` and the 20 functions closest to their limit in
+the margin check's table, each in its whole module (the order and solver
+process of the gate), in the gate's direct invocations (spec, core, core
+with `split-loop`, collector; 64 and 32 bits), under every combination of
+a Z3 seed (Verus `--smt-option smt.random_seed`, 0 is Z3's default) and a
+crate name (`--crate-name` of the crate verified: every one of its
+symbols renamed in the queries; the gate's name is one of them). Neither
+option changes what is verified: the crates' text, vstd and the imported
+crates are the gate's. It prints per function the share of variants it
+verified in and the least and most units it used, lists any other
+function of those modules that failed in a variant, and fails on either;
+its self-test gives a scratch lemma a limit between the least and the
+most it uses under four seeds and requires the run to report it. What a
+pass shows: no chosen proof depends on Z3's luck within these variants
+(it does not show more seeds or names would pass). It is to be run before
+the integration branch advances over a proof change in the core or the
+collector, and at least weekly (as the slow tier's mutant pass). First
+full run (branch proofs/stress, 3 seeds by 3 names, 8 configurations, 72
+verifications, 44 min 28 s wall with two at a time on the shared gate
+machine): the 90 chosen functions verified in every variant (the
+widest spreads of units: `slide::slide` 3.0 times, `places::do_obj` 4.5,
+`loader::prepare` 3.6, `step::step_r` 2.9); of the other 843 functions of
+their 36 modules (22,230 verifications in all) three verifications
+failed, all in the collector: `slide::slide_obj` with seed 2 at 64 bits
+(two names) and `statement::lemma_objs` with seed 2 under a renamed crate
+at 32 bits. None of the spec or the core.
 
 The gate (`verified/check.sh`) runs Verus (both widths), the audit, the
 contract table, the layout table and the epoch on every change; with

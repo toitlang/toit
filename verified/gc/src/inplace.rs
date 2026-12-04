@@ -247,7 +247,7 @@ pub fn finish(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, tused:
     requires
         ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
-        placed(*c, *m, *l, h, mk, *lw, pl, rvp), *mb == mk.mb,
+        placed(*c, *m, *l, h, mk, *lw, pl, rvp), *mb == mk.mb, dense(*c, h, mk, pl),
         forall|j: int| #[trigger] from(h, j) && reachable(h, rv, j) ==> marked(mk, j),
         from_ok(*c, h, *old(fp)),
         roots_in(*c, h, *old(rp), rptr, rv), rv.len() == rlen,
@@ -256,6 +256,7 @@ pub fn finish(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, tused:
         forall|p: int| 0 <= p < c.nf ==> #[trigger] wperm_ok(*old(tup), p, tused, p),
     ensures
         ip_collected(*c, h, ip_st(*c, h, mk, pl, *final(fp), *final(rp), *final(tup), tn as int), rptr, rv, rvp, tused, tn as int),
+        crate::tiling::kept_dense(h, ip_st(*c, h, mk, pl, *final(fp), *final(rp), *final(tup), tn as int), tn as int),
 {
     update_heap(c, m, l, Ghost(h), Ghost(mk), Ghost(pl), Ghost(rvp), Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(mb), Tracked(lw), Tracked(fp));
     update_roots(c, m, l, rptr, rlen, Ghost(h), Ghost(mk), Ghost(pl), Ghost(rv), Ghost(rvp), Tracked(ro), Tracked(mtp), Tracked(ltp),
@@ -264,6 +265,7 @@ pub fn finish(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, tused:
                    Tracked(fp), Tracked(tup));
     proof {
         lemma_ip_objs(*c, *m, *l, h, mk, *lw, pl, rv, rvp, *fp, *rp, rptr, tused, *tup, tn as int);
+        crate::tiling::lemma_kept_dense(*c, h, mk, pl, *fp, *rp, tused, *tup, tn as int);
     }
     tn
 }
@@ -300,7 +302,8 @@ pub fn collect_inplace(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usiz
         forall|p: int| 0 <= p < c.nf ==> #[trigger] wperm_ok(*old(tup), p, tused, p),
     ensures
         match r {
-            Some((tn, mk, pl)) => ip_collected(*c, h, ip_st(*c, h, mk@, pl@, *final(fp), *final(rp), *final(tup), tn as int), rptr, rv, rv, tused, tn as int),
+            Some((tn, mk, pl)) => ip_collected(*c, h, ip_st(*c, h, mk@, pl@, *final(fp), *final(rp), *final(tup), tn as int), rptr, rv, rv, tused, tn as int)
+                && crate::tiling::kept_dense(h, ip_st(*c, h, mk@, pl@, *final(fp), *final(rp), *final(tup), tn as int), tn as int),
             None => *final(fp) == *old(fp) && *final(rp) == *old(rp),
         },
 {

@@ -10,7 +10,7 @@
 # numbers are omitted so that the diff of this file shows only claim changes.
 
 ==============================================================================
-Top-level theorems: crate core (30)
+Top-level theorems: crate core (28)
 ==============================================================================
 
 --- theorem_cpu_step  (core/src/cpu.rs)
@@ -295,22 +295,6 @@ pub proof fn theorem_process_program_heap(p: &Program, ms: Seq<Machine>, es: Seq
         i < es.len() ==> program_heap_kept(p.wit@.heap0, es[i].g@),
         i < es.len() ==> forall|k: int| 0 <= k < p.wit@.heap0.len() ==> #[trigger] in_ro(p, es[i].heap.addrs()[k]),
 
---- lemma_set_word_rs  (core/src/view.rs)
-pub proof fn lemma_set_word_rs(h1: Heap, h2: Heap, obj: usize)
-    requires
-        rs_inv(h1),
-        h2.addrs() == h1.addrs(), h2.young_base() == h1.young_base(), h2.running() == h1.running(),
-        h2.objs().len() == h1.objs().len(),
-        forall|i: int| 0 <= i < h1.objs().len() && h1.addrs()[i] != obj ==> #[trigger] h2.objs()[i] == h1.objs()[i],
-        forall|i: int| 0 <= i < h1.objs().len() && h1.addrs()[i] == obj ==> (#[trigger] h2.objs()[i]).ro == h1.objs()[i].ro,
-        h2.card_marked(obj),
-        forall|other: usize| #[trigger] h1.card_marked(other) ==> h2.card_marked(other),
-    ensures rs_inv(h2),
-
---- Heap::lemma_card_byte  (core/src/view.rs)
-pub proof fn lemma_card_byte(&self, obj: usize)
-    ensures self.card_marked(obj) == (self.card_byte(card_index(obj).wrapping_add(self.bias())) == Some(NEW_SPACE_POINTERS)),
-
 ==============================================================================
 Top-level theorems: crate spec (21)
 ==============================================================================
@@ -494,7 +478,7 @@ pub proof fn theorem_initial(p: Program2, c: Cert, trusted: bool, heap0: Seq<Hea
         wf(p, c, initial_state(p, heap0, globals0)),
 
 ==============================================================================
-Top-level theorems: crate gc (19)
+Top-level theorems: crate gc (20)
 ==============================================================================
 
 --- lemma_roots_cover_live  (gc/src/bridge.rs)
@@ -660,14 +644,6 @@ pub proof fn lemma_rs_needed(h: H)
         !yreach(h, seq![AVal::Ref(0)], no_rem(), 1),
         !rs_ok(h, no_rem()),
 
---- lemma_rs_running  (gc/src/grun.rs)
-pub proof fn lemma_rs_running(h: H, rem: spec_fn(int) -> bool, rem2: spec_fn(int) -> bool, x: int)
-    requires
-        rs_ok_but(h, rem, x),
-        forall|j: int| #[trigger] rem(j) ==> rem2(j),
-        old_obj(h, x) ==> rem2(x),
-    ensures rs_ok(h, rem2),
-
 --- theorem_minor_collection  (gc/src/gspec.rs)
 pub proof fn theorem_minor_collection(ap: Program2, cb: Seq<u16>, s: State2, n0: int,
                                       c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, rem: spec_fn(int) -> bool,
@@ -764,6 +740,25 @@ pub proof fn lemma_same_abstraction(c: Ctx, o: AObj)
     requires obj_ok(o), htag(hdr(o)) == STACK_TAG, red(c, o) > 0,
     ensures same_abstraction(o, cimg(c, o)), stop(cimg(c, o)) == stop(o) - red(c, o), slen(cimg(c, o)) == slen(o) - red(c, o),
 
+--- lemma_ip_done_dense  (gc/src/tiling.rs)
+pub proof fn lemma_ip_done_dense(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>,
+                                 ncb: int, nn: int, tused: *mut usize, tn: int)
+    requires ip_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, tn),
+    ensures exists|hf: H, rvp: Seq<AVal>| kept_dense(hf, st, tn) && heap_ok(c, hf) && #[trigger] ip_collected(c, hf, st, rptr, rv, rvp, tused, tn),
+
+--- theorem_next_old_tiled  (gc/src/tiling.rs)
+pub proof fn theorem_next_old_tiled(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, rem: spec_fn(int) -> bool, st: St,
+                                    rptr: *mut usize, rv: Seq<AVal>, g: Seq<AVal>, gk: Seq<(int, int)>, nodes: Seq<Node>,
+                                    nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, tn: int,
+                                    op0: Map<(int, int), PointsTo<usize>>, op: Map<(int, int), PointsTo<usize>>)
+    requires
+        mheap_ok(c, h), old_ok(c, oc, h, ol), otiled(c, oc, h, ol, op0),
+        forall|j: int| rem(j) ==> #[trigger] ol.contains_key(j),
+        0 <= ncb <= nn, nodes.len() == nn,
+        minor_done(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+        forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op[key] == op0[key],
+    ensures exists|hf: H| hf.loc == h.loc && #[trigger] next_old_tiled(c, oc, h, ol, hf, st, tn, op),
+
 --- lemma_same_val  (gc/src/update.rs)
 pub proof fn lemma_same_val(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, v: AVal)
     requires heap_ok(c, h), slot_ok(c, h.objs.len() as int, v), v is Ref ==> !(from(h, v->Ref_0) && marked(mk, v->Ref_0)),
@@ -774,7 +769,7 @@ Top-level theorems: crate vmverify (0)
 ==============================================================================
 
 ==============================================================================
-Verified exec entry points: crate core (5)
+Verified exec entry points: crate core (4)
 ==============================================================================
 
 --- Program::kind_byte_of  (core/src/exec.rs)
@@ -810,10 +805,6 @@ pub fn recall(r: LoadRecord, key: &LoadKey, preempt_a_lot: bool) -> (res: Option
 --- Cursor::clone  (core/src/view.rs)
 fn clone(&self) -> (r: Self)
     ensures r == *self,
-
---- Heap::rs_inv_holds  (core/src/view.rs)
-pub fn rs_inv_holds(&self)
-    ensures self.young_base() <= self.objs().len(), rs_inv(*self),
 
 ==============================================================================
 Verified exec entry points: crate spec (15)
@@ -904,7 +895,7 @@ pub fn vprogram_of<'a>(e: &'a ExecProgram, methods: MTable<'a>, h: u16) -> (r: V
     ensures vview(&r) == pview2(e),
 
 ==============================================================================
-Verified exec entry points: crate gc (7)
+Verified exec entry points: crate gc (6)
 ==============================================================================
 
 --- collect_inplace  (gc/src/entry.rs)
@@ -954,22 +945,11 @@ pub fn minor_collect(c: &Ctx, m: &MCtx, l: &LCtx, oc: &OCtx, rptr: *mut usize, r
     ensures
         r.0 == MINOR_DONE ==> minor_done(*c, *oc, h, ol, rem_bytes(ol, *cp), r.2@, rptr, rv, r.3@, r.4@, nodes, *final(nm),
                                           ncb as int, nn as int, tused, r.1 as int, *final(op)),
+        // The write-back's frame: only the gathered slots changed.
+        r.0 == MINOR_DONE ==> forall|key: (int, int)| !gslot_in(ol, r.4@, key) ==> #[trigger] final(op)[key] == old(op)[key],
         r.0 != MINOR_DONE ==> final(st).fp == old(st).fp && *final(nm) == *old(nm) && *final(op) == *old(op)
             && (forall|i: int| 0 <= i < rlen ==> #[trigger] final(st).rp[i] == old(st).rp[i]),
         r.0 == MINOR_FULL ==> *final(tup) == *old(tup) && *final(lw) == *old(lw),
-
---- mark_running  (gc/src/grun.rs)
-pub fn mark_running(c: &Ctx, oc: &OCtx, cd: usize, p: usize, o: usize, Ghost(ol): Ghost<Map<int, (int, int)>>, Ghost(x): Ghost<int>,
-                    Tracked(cp): Tracked<&mut Map<(int, int), PointsTo<u8>>>)
-    requires
-        octx_ok(*c, *oc), cshape(*c, *oc, *old(cp)), ol_in(*c, *oc, ol),
-        p < oc.no, o < c.pw, cd == oc.cds@[p as int],
-        ol.contains_key(x), ol[x] == (p as int, o as int),
-    ensures
-        cshape(*c, *oc, *final(cp)),
-        final(cp).dom() == old(cp).dom(),
-        forall|j: int| #[trigger] rem_bytes(ol, *old(cp))(j) ==> rem_bytes(ol, *final(cp))(j),
-        rem_bytes(ol, *final(cp))(x),
 
 --- collect_inplace  (gc/src/inplace.rs)
 pub fn collect_inplace(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, tused: *mut usize,
@@ -987,7 +967,8 @@ pub fn collect_inplace(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usiz
         forall|p: int| 0 <= p < c.nf ==> #[trigger] wperm_ok(*old(tup), p, tused, p),
     ensures
         match r {
-            Some((tn, mk, pl)) => ip_collected(*c, h, ip_st(*c, h, mk@, pl@, *final(fp), *final(rp), *final(tup), tn as int), rptr, rv, rv, tused, tn as int),
+            Some((tn, mk, pl)) => ip_collected(*c, h, ip_st(*c, h, mk@, pl@, *final(fp), *final(rp), *final(tup), tn as int), rptr, rv, rv, tused, tn as int)
+                && crate::tiling::kept_dense(h, ip_st(*c, h, mk@, pl@, *final(fp), *final(rp), *final(tup), tn as int), tn as int),
             None => *final(fp) == *old(fp) && *final(rp) == *old(rp),
         },
 

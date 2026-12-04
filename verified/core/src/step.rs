@@ -2391,7 +2391,7 @@ pub fn step_cold(m: &mut Machine, r0: Regs, env: &Env, Tracked(log): Tracked<&mu
 #[cfg(feature = "split-loop")]
 #[inline(always)]
 #[verifier::spinoff_prover]
-#[verifier::rlimit(200)]
+#[verifier::rlimit(100)]
 pub fn step_c(m: &mut Machine, r: &mut Regs, env: &Env, Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires rinv(&env.p, *old(m), *old(r)),
         cold_op(env.p.ap@.bytecodes[old(r).ip@]), !old(log).cleared(),

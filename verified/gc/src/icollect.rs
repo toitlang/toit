@@ -199,7 +199,9 @@ pub fn update_nodes(c: &Ctx, m: &MCtx, l: &LCtx, nptr: *mut usize, nn: usize,
 
 /// THE IN-PLACE STATEMENT WITH FINALIZERS AND WEAK MAPS: the copying
 /// collector's (`statement::collect`'s `Ok` case) for the in-place state,
-/// with the in-place pages.
+/// with the in-place pages, which are dense (`tiling::kept_dense`: with
+/// `tiling::lemma_kept_otiled` they are tiled as the next minor
+/// collection's card scan needs).
 pub open spec fn ip_done(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>,
                          ncb: int, nn: int, tused: *mut usize, tn: int) -> bool {
     exists|hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>|
@@ -209,6 +211,7 @@ pub open spec fn ip_done(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, 
         && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
         && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
             && nodesw[q].kind == nodes[q].kind)
+        && crate::tiling::kept_dense(hf, st, tn)
 }
 
 /// THE IN-PLACE COLLECTION: checks the page tables, traces (weak maps,

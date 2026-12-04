@@ -832,6 +832,7 @@ pub fn restore_ip(c: &Ctx, m: &MCtx, t: &Tos, s: usize, off: usize, ixw: usize, 
         &&& bk is Ref && from(h2, bk->Ref_0) ==> marked(*final(mk), bk->Ref_0)
     }),
 {
+    hide(fpages_ok);
     let ghost o = obj(hc, k);
     let ghost o2 = unhide(o, ix, bk);
     let ghost n = hc.objs.len() as int;
@@ -841,6 +842,7 @@ pub fn restore_ip(c: &Ctx, m: &MCtx, t: &Tos, s: usize, off: usize, ixw: usize, 
         lemma_nocopy_from(*c, hc, *st, *t, rvp);
         lemma_from_obj(*c, hc, k);
         lemma_w();
+        crate::tiling::lemma_fs_room(*c, fpg(hc, k));
         assert(fs(*c, fpg(hc, k)) + pbytes(*c) < usize::MAX);
         assert(fkey(hc, k, 3) == (fpg(hc, k), off + 3));
         assert(fkey(hc, k, 4) == (fpg(hc, k), off + 4));
@@ -1048,6 +1050,7 @@ pub fn weak_ip(c: &Ctx, m: &MCtx, t: &Tos, nptr: *mut usize, ncb: usize, nn: usi
                 && (final(np)[6 * m2 + 3].value() == ZAPPED) == nodesw[m2].zap
     }),
 {
+    hide(fpages_ok);
     let ghost np0 = *np;
     let ghost mk0 = *mk;
     let ghost mut hc = hs;

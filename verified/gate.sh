@@ -20,7 +20,7 @@
 #   part                                       needs
 #   host-sdk, asan-build, verus, verus32,      -
 #     verus-cargo, verus-gc,
-#     rlimit-margin-self-test,
+#     rlimit-margin-self-test, proof-stress-self-test,
 #     ieee, no-python, no-python-self-test,
 #     ctest-accept-self-test,
 #     epoch, epoch-self-test,
@@ -142,6 +142,7 @@ declare -A DEPS=(
   # them fails: it then reports what is missing).
   [rlimit-margin]="~verus ~verus32 ~verus-cargo ~verus-gc"
   [rlimit-margin-self-test]=""
+  [proof-stress-self-test]=""
   # The audit reads the `verus --no-cheating` logs section verus writes
   # (also when a proof fails, as in a serial check.sh run).
   [audit]="~verus host-sdk"

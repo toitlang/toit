@@ -14,6 +14,67 @@ contract and the `Heap::new` sentence AWAITING THE OWNER
 (`mark_running`, `lemma_rs_running`). Verus: 607 verified at 64 and 32
 bits.
 
+## Stress fixes (2026-12-04)
+
+Branch gc/stress-fixes (GENERATIONAL.md section 13). Whole crate under
+three crate names, Z3 seeds 0-3, both widths: no function fails any more
+(`slide::slide_obj` failed 3 runs, `weak::lemma_restore` 2). `hide(fpages_ok)`
+in `slide_obj`, `places::do_obj`, `fin::fin_node`, `itrace::restore_ip`,
+`itrace::weak_ip`; `split::lemma_restore_heap`; `fin_node` spun off.
+`do_obj` at most 34.8 % (was 66.3 %), `fin_node` 39.8 % (was 63.8 %).
+Executable code unchanged.
+
+## The old-space chain closed; slide, collect, lemma_objs robust (2026-12-04)
+
+Branch gc/generational-chain (GENERATIONAL.md section 12).
+
+- `gmin::minor_collect` ensures the write-back's frame on `MINOR_DONE`;
+  `tiling::theorem_next_old_tiled`: the old space of the next minor
+  collection (old pages after the write-back, kept young pages appended in
+  table order) is tiled, from the old pages' tiling before and
+  `minor_done`. Proposed E6 (section 9) keeps three derived items.
+- `slide::slide`: `hide(fpages_ok)` (its pairwise order made most of the
+  instantiations), `tiling::lemma_fs_room` for what the proof uses: 12-22 %
+  of its limit under crate names lib/toit_gc/zzz, seeds 0-3, both widths
+  (was 21-105 %, one failure).
+- `statement::lemma_objs` split into `lemma_objs_live`, `lemma_objs_apart`,
+  `lemma_objs_copies`, `lemma_objs_join`; `statement::collect` in its own
+  Z3 instance (`spinoff_prover`). Executable code unchanged.
+
+## Tiling of the kept pages (2026-12-04)
+
+Branch gc/generational-density (GENERATIONAL.md section 11). The pages a
+collection keeps are tiled by objects and one-word fillers, as the next
+minor collection's card scan needs (`gscan::otiled`).
+
+- Statements strengthened (opaque conjuncts, revealed only in the new
+  `src/tiling.rs`): `places::places` ensures `dest::dense` (each
+  destination starts its page or ends another's on its page);
+  `slide::tops_ok` has `slide::tops_ends` (each non-zero top is a
+  destination's end); `inplace::finish`, `inplace::collect_inplace` and
+  `icollect::ip_done` carry `tiling::kept_dense`.
+- `src/tiling.rs`: density of the spec placement (`lemma_pmap_dense`), the
+  walks along a page's destinations, `lemma_kept_dense`, the page walk
+  `lemma_kept_otiled` (`otiled` for the kept pages from
+  `collected_objs` and `kept_dense`), `lemma_ip_done_dense`.
+  `shrink::lemma_cimg_fillers` names the fillers a shrunk stack leaves.
+- The placement loop's invariant is unchanged. `slide::slide` went from
+  75.4 % to 26.6 % of its resource limit (64-bit; 45.9 % to 24.6 % at 32
+  bits) through one page-step lemma; nothing in the crate is above 36 %.
+- Verus: 610 verified at 64 and at 32 bits (589 before). Executable code
+  unchanged: no-panic sizes as before; the device staticlib with the
+  collector (xtensa-esp32-none-elf with toit-esp, thumbv7m) disassembles
+  identically.
+- After merging wip/collector-proofs (gspec.rs, the pinned vstd): the
+  next minor collection's old space is tiled too:
+  `lemma_otiled_frame`, `lemma_otiled_scatter`, `lemma_old_tiled_scatter`
+  (the write-back changes only words strictly inside objects) and
+  `lemma_otiled_append` (the kept pages appended after the old pages).
+  Verus: 628 verified, 0 errors at 64 and at 32 bits after also merging
+  proofs/robustness-2 (its `statement::lemma_collected_pages` fixes
+  `statement::collect`, which failed at 64 bits under the pinned vstd on
+  wip/collector-proofs 274e1a7b2 itself).
+
 ## Generational collection, stage B'': the end-to-end theorem (2026-12-04)
 
 Branch gc/generational-b2-bridge (GENERATIONAL.md section 10.1).

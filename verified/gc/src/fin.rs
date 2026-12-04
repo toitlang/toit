@@ -735,6 +735,7 @@ pub fn set_nword(nptr: *mut usize, m: usize, v: usize, Ghost(nn): Ghost<int>, Tr
 /// `WeakMapFinalizerNode::weak_processing`, without the zapping of a live
 /// weak map's values: before that is done, weak maps are traced as
 /// strong maps). Returns the heap after it.
+#[verifier::spinoff_prover]
 pub fn fin_node<S: PageSource>(c: &Ctx, src: &mut S, t: &mut Tos, nptr: *mut usize, i: usize, nn: usize,
                                Ghost(h0): Ghost<H>, Ghost(h): Ghost<H>, Ghost(nodes): Ghost<Seq<Node>>,
                                Ghost(main): Ghost<Set<int>>, Ghost(n0): Ghost<int>,
@@ -766,6 +767,7 @@ pub fn fin_node<S: PageSource>(c: &Ctx, src: &mut S, t: &mut Tos, nptr: *mut usi
         forall|q: int| !(6 * i <= q < 6 * i + 6) ==> #[trigger] final(np)[q] == old(np)[q],
         final(t).ttab == old(t).ttab, final(t).tused == old(t).tused, final(t).tcap == old(t).tcap, final(t).rs == old(t).rs, final(t).mx == old(t).mx,
 {
+    hide(fpages_ok);
     let ghost nd = nodes[i as int];
     let ghost s0 = *st;
     let ghost n = h.objs.len() as int;

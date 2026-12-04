@@ -26,6 +26,7 @@
 #include "os.h"
 #include "primitive_policy.h"
 #include "process.h"
+#include "rust_pool_knobs.h"
 #include "utils.h"
 #include "third_party/dartino/two_space_heap.h"
 
@@ -1762,15 +1763,7 @@ static std::atomic<uint32> rust_pool_max{0};
 static std::atomic<uint32> rust_room_raised{0};
 static std::atomic<uint32> rust_pool_rescued{0};
 
-struct RustPoolKnobs {
-  int pages;
-  int64 max_us;
-  word keep_free;
-  bool floor_release;
-  bool keep_hard;
-  bool reserve;
-};
-
+// The pool's knobs: struct RustPoolKnobs (rust_pool_knobs.h).
 static const RustPoolKnobs& rust_pool_knobs() {
   static RustPoolKnobs knobs = { -1, 0, 0, false, false, false };
   if (knobs.pages < 0) {
