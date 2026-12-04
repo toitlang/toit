@@ -345,6 +345,9 @@ pub fn slide(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>,
     ensures
         slid_pages(*c, h, mk, pl, *final(fp), tused, *final(tup), tn as int),
 {
+    // The page table's pairwise order is for the callees: hidden here, it
+    // does not multiply this proof's instantiations.
+    hide(fpages_ok);
     // The tops start at zero.
     let mut p: usize = 0;
     while p < c.nf
@@ -490,10 +493,12 @@ pub fn slide(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>,
             forall|p2: int| 0 <= p2 < q ==> (#[trigger] fp[(p2, tup[p2].value() as int)]).is_init() && fp[(p2, tup[p2].value() as int)].value() == 0,
         decreases tn - q,
     {
+        proof { assert(wperm_ok(*tup, q as int, tused, q as int)); }
         let top = tab_at(tused, q, Ghost(c.nf as int), Tracked(&*tup));
         let qs = ftab_at(c, q, Tracked(&ro.ftp));
         let page = c.base.with_addr(qs);
         proof {
+            crate::tiling::lemma_fs_room(*c, q as int);
             lemma_w();
             assert(fs(*c, q as int) + pbytes(*c) < usize::MAX);
             assert(page == fptr(*c, q as int));

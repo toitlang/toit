@@ -273,6 +273,13 @@ pub proof fn lemma_tops_ends_write(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)
     }
 }
 
+/// A page's start and room (`fpages_ok` without its pairwise order).
+pub proof fn lemma_fs_room(c: Ctx, i: int)
+    requires fpages_ok(c), 0 <= i < c.nf,
+    ensures fs(c, i) % (W as int) == 0, fs(c, i) + pbytes(c) < usize::MAX,
+{
+}
+
 /// From the end of a page to the start of the next.
 pub proof fn lemma_tops_next(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, tused: *mut usize, tup: Map<int, PointsTo<usize>>,
                              tn: int, pi: int)
