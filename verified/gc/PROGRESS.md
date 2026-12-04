@@ -1,5 +1,30 @@
 # verified/gc progress
 
+## Tiling of the kept pages (2026-12-04)
+
+Branch gc/generational-density (GENERATIONAL.md section 11). The pages a
+collection keeps are tiled by objects and one-word fillers, as the next
+minor collection's card scan needs (`gscan::otiled`).
+
+- Statements strengthened (opaque conjuncts, revealed only in the new
+  `src/tiling.rs`): `places::places` ensures `dest::dense` (each
+  destination starts its page or ends another's on its page);
+  `slide::tops_ok` has `slide::tops_ends` (each non-zero top is a
+  destination's end); `inplace::finish`, `inplace::collect_inplace` and
+  `icollect::ip_done` carry `tiling::kept_dense`.
+- `src/tiling.rs`: density of the spec placement (`lemma_pmap_dense`), the
+  walks along a page's destinations, `lemma_kept_dense`, the page walk
+  `lemma_kept_otiled` (`otiled` for the kept pages from
+  `collected_objs` and `kept_dense`), `lemma_ip_done_dense`.
+  `shrink::lemma_cimg_fillers` names the fillers a shrunk stack leaves.
+- The placement loop's invariant is unchanged. `slide::slide` went from
+  75.4 % to 26.6 % of its resource limit (64-bit; 45.9 % to 24.6 % at 32
+  bits) through one page-step lemma; nothing in the crate is above 36 %.
+- Verus: 610 verified at 64 and at 32 bits (589 before). Executable code
+  unchanged: no-panic sizes as before; the device staticlib with the
+  collector (xtensa-esp32-none-elf with toit-esp, thumbv7m) disassembles
+  identically.
+
 ## Generational collection, stages B and B' (2026-12-04)
 
 Branch gc/generational-stage-b (GENERATIONAL.md section 8).
