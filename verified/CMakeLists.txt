@@ -107,6 +107,15 @@ option(TOIT_SANDBOX "Support sandboxed (untrusted) containers" ON)
 # TOIT_SANDBOX_RUST_GC, which makes it the collector of every untrusted
 # process. Trusted processes keep the generational collector either way.
 option(TOIT_SANDBOX_RUST_GC "Link the proved in-place collector for sandboxed heaps" OFF)
+# The proved generational minor collection on top of it (verified/gc/
+# GENERATIONAL.md section 15; stage C: its derivation point is PROPOSED,
+# awaiting the owner, verified/gc/TRUSTED.md): hosts only, default off;
+# selected per run with TOIT_SANDBOX_GC=rust-inplace-minor (untrusted
+# processes) or rust-inplace-minor-all. Not offered for devices (no Kconfig).
+if (NOT ${TOIT_IS_EMBEDDED})
+  option(TOIT_SANDBOX_RUST_GC_GEN "Link the proved minor collection (hosts; needs TOIT_SANDBOX_RUST_GC)" OFF)
+endif()
+set(TOIT_SANDBOX_RUST_GC_GEN_ENABLED OFF CACHE INTERNAL "")
 
 set(TOIT_VERIFIED_CORE_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_SANDBOX_ENABLED OFF CACHE INTERNAL "")
@@ -127,6 +136,9 @@ set(TOIT_VERIFIED_CORE_ENABLED ON CACHE INTERNAL "")
 set(TOIT_SANDBOX_ENABLED ${TOIT_SANDBOX} CACHE INTERNAL "")
 if (TOIT_SANDBOX AND TOIT_SANDBOX_RUST_GC)
   set(TOIT_SANDBOX_RUST_GC_ENABLED ON CACHE INTERNAL "")
+  if (TOIT_SANDBOX_RUST_GC_GEN AND NOT ${TOIT_IS_EMBEDDED})
+    set(TOIT_SANDBOX_RUST_GC_GEN_ENABLED ON CACHE INTERNAL "")
+  endif()
 elseif (TOIT_SANDBOX_RUST_GC)
   message(WARNING "TOIT_SANDBOX_RUST_GC needs TOIT_SANDBOX; building without the proved collector")
 endif()
@@ -192,6 +204,9 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
   file(GLOB_RECURSE VCORE_GC_SOURCES CONFIGURE_DEPENDS "${TOIT_VERIFIED_CORE_SOURCE_DIR}/gc/src/*.rs")
   list(APPEND VCORE_SOURCES ${VCORE_GC_SOURCES} "${TOIT_VERIFIED_CORE_SOURCE_DIR}/gc/Cargo.toml")
   list(APPEND VCORE_FEATURES sandbox-gc)
+  if (TOIT_SANDBOX_RUST_GC_GEN_ENABLED)
+    list(APPEND VCORE_FEATURES sandbox-gc-gen)
+  endif()
 endif()
 
 if (TOIT_VERIFIED_CORE_INFER)
