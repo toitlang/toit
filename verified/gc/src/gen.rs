@@ -535,9 +535,13 @@ pub proof fn lemma_minor_closed(h: H, rem: spec_fn(int) -> bool, g: Seq<AVal>, g
 
 /// Every root of `rvp` is a root of `rvx` or a gathered value.
 pub open spec fn roots_among(rvp: Seq<AVal>, rvx: Seq<AVal>, g: Seq<AVal>) -> bool {
-    forall|i: int| 0 <= i < rvp.len() ==>
-        (exists|i2: int| 0 <= i2 < rvx.len() && #[trigger] rvx[i2] == #[trigger] rvp[i])
-        || (exists|i2: int| 0 <= i2 < g.len() && #[trigger] g[i2] == rvp[i])
+    forall|i: int| 0 <= i < rvp.len() ==> #[trigger] in_roots(rvx, g, rvp[i])
+}
+
+/// `v` is a root of `rvx` or a gathered value.
+pub open spec fn in_roots(rvx: Seq<AVal>, g: Seq<AVal>, v: AVal) -> bool {
+    (exists|i2: int| 0 <= i2 < rvx.len() && #[trigger] rvx[i2] == v)
+    || (exists|i2: int| 0 <= i2 < g.len() && #[trigger] g[i2] == v)
 }
 
 /// In the shadow no old object refers to a young one, so every object of a
@@ -590,6 +594,7 @@ pub proof fn lemma_shadow_yreach(c: Ctx, h: H, rvp: Seq<AVal>, rvx: Seq<AVal>, r
     }
     // The first object: a real root's referent or a gathered value's.
     let i = choose|i: int| 0 <= i < rvp.len() && #[trigger] rvp[i] == AVal::Ref(p[0]);
+    assert(in_roots(rvx, g, rvp[i]));
     if exists|i2: int| 0 <= i2 < rvx.len() && #[trigger] rvx[i2] == rvp[i] {
         let i2 = choose|i2: int| 0 <= i2 < rvx.len() && #[trigger] rvx[i2] == rvp[i];
         assert(rvx[i2] == AVal::Ref(p[0]));

@@ -1845,3 +1845,281 @@ fn random_graphs_ip() {
         run_ip(&mut arena, &h);
     }
 }
+
+// ---------------------------------------------------------------------------
+// The minor collection (gmin::minor_collect: card scan, the in-place
+// collection of the young pages with the gathered slots as extra roots,
+// write-back) against a whole-heap collection of the same graph.
+
+/// A generational heap: program objects in their own pages, old objects
+/// `nprog .. nprog + nold` next-fit in old pages (tiled up to their used
+/// words), young objects next-fit in young pages.
+struct GenHeap {
+    h: Heap,
+    nold: usize,
+    opages: Vec<usize>,
+    oused: Vec<usize>,
+}
+
+fn build_gen(arena: &mut Arena, objs: Vec<Obj>, nprog: usize, nold: usize, roots: Vec<V>, sw: usize) -> GenHeap {
+    let pw = arena.pw;
+    let mut addr = vec![0; objs.len()];
+    let mut ppages = vec![];
+    let mut opages = vec![];
+    let mut oused = vec![];
+    let mut fpages = vec![];
+    let (mut pcur, mut ocur, mut fcur): (Option<(usize, usize)>, Option<(usize, usize)>, Option<(usize, usize)>) = (None, None, None);
+    for (i, o) in objs.iter().enumerate() {
+        let words = o.words.len();
+        assert!(words <= pw - 1);
+        let (pages, cur) = if i < nprog { (&mut ppages, &mut pcur) } else if i < nprog + nold { (&mut opages, &mut ocur) } else { (&mut fpages, &mut fcur) };
+        let a = match cur {
+            Some((p, top)) if *top + words <= pw - 1 => {
+                let a = *p + *top * W;
+                *top += words;
+                a
+            }
+            _ => {
+                let p = arena.alloc().expect("arena too small");
+                pages.push(p);
+                *cur = Some((p, words));
+                p
+            }
+        };
+        addr[i] = a + 1;
+    }
+    // The used words of each old page (its objects end there).
+    for &p in &opages {
+        let mut top = 0;
+        for i in nprog..nprog + nold {
+            let a = addr[i] - 1;
+            if a >= p && a < p + pw * W { top = top.max((a - p) / W + objs[i].words.len()); }
+        }
+        oused.push(top);
+    }
+    let h = Heap { objs, nprog, addr, fpages, roots, sw, nodes: vec![], tail: false, smin: usize::MAX };
+    for (i, o) in h.objs.iter().enumerate() {
+        let a = h.addr[i] - 1;
+        for (k, v) in o.words.iter().enumerate() {
+            arena.write(a + k * W, enc(&h, v));
+        }
+    }
+    let mut h = h;
+    h.fpages.sort();
+    GenHeap { h, nold, opages, oused }
+}
+
+fn is_young(g: &GenHeap, j: usize) -> bool { j >= g.h.nprog + g.nold }
+
+/// Runs `minor_collect`; `extra_dirty` dirties every card with probability
+/// 1/extra_dirty in addition to the cards of old objects holding young
+/// references (0: none). Returns the code, the root words and the young
+/// pages kept (`tn`, `tused`).
+fn run_minor(arena: &mut Arena, g: &GenHeap, cap: usize, rng: &mut Rng, extra_dirty: usize) -> (usize, Vec<usize>, usize, Vec<usize>) {
+    use toit_gc::mark::MCtx;
+    use toit_gc::dest::LCtx;
+    use toit_gc::gscan::OCtx;
+    use toit_gc::gmin::minor_collect;
+    let h = &g.h;
+    let pw = arena.pw;
+    let nf = h.fpages.len();
+    let cpp = pw / 32;
+    let mut cb = class_table();
+    let mut ftab = h.fpages.clone();
+    let rlen = h.roots.len();
+    let mut rootw: Vec<usize> = h.roots.iter().map(|v| enc(h, v)).collect();
+    rootw.extend(std::iter::repeat(0x77).take(cap));
+    let mut slots = vec![0x99usize; cap.max(1)];
+    let mut nodew: Vec<usize> = vec![0];
+    let mut fused = vec![0usize; nf.max(1)];
+    let mw = pw / 32;
+    let mut bits = vec![0u32; nf * mw];
+    let mbase = bits.as_mut_ptr();
+    let mut mtab: Vec<usize> = (0..nf).map(|i| mbase as usize + i * mw * 4).collect();
+    let mut lines = vec![0usize; nf * mw];
+    let lbase = lines.as_mut_ptr();
+    let mut ltab: Vec<usize> = (0..nf).map(|i| lbase as usize + i * mw * W).collect();
+    let mut tused = vec![0x55usize; nf];
+    // The card bytes of the old pages.
+    let no = g.opages.len();
+    let mut cards = vec![0u8; (no * cpp).max(1)];
+    for j in h.nprog..h.nprog + g.nold {
+        let o = &h.objs[j];
+        let young_ref = (o.lo..o.hi).any(|k| matches!(o.words[k], V::Ref(t) if is_young(g, t)));
+        let a = h.addr[j] - 1;
+        let p = g.opages.iter().position(|&s| a >= s && a < s + pw * W).unwrap();
+        let q = (a - g.opages[p]) / W / 32;
+        if young_ref || (extra_dirty > 0 && rng.below(extra_dirty) == 0) { cards[p * cpp + q] = 1; }
+    }
+    let cbase = cards.as_mut_ptr();
+    let mut otab = g.opages.clone();
+    let mut oused = g.oused.clone();
+    let mut cdtab: Vec<usize> = (0..no).map(|p| cbase as usize + p * cpp).collect();
+    otab.push(0); oused.push(0); cdtab.push(0);
+    let c = Ctx { base: arena.base(), ftab: ftab.as_mut_ptr(), nf, pw, ctab: cb.as_mut_ptr(), ncls: cb.len(), sw: h.sw,
+                  null: NULL, nullid: Ghost::assume_new(), fused: fused.as_mut_ptr(), tail: false, smin: h.smin,
+                  map_cid: CLS_MAP, list_cid: CLS_LIST, tomb_cid: CLS_TOMB, large_cid: CLS_LARGE_ARRAY,
+                  fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
+    let m = MCtx { mtab: mtab.as_mut_ptr(), mbase, mss: Ghost::assume_new() };
+    let l = LCtx { ltab: ltab.as_mut_ptr(), lbase, lss: Ghost::assume_new() };
+    let oc = OCtx { otab: otab.as_mut_ptr(), oused: oused.as_mut_ptr(), cdtab: cdtab.as_mut_ptr(), no, cbase,
+                    oss: Ghost::assume_new(), ous: Ghost::assume_new(), cds: Ghost::assume_new() };
+    let (code, tn, _, _, _) = minor_collect(&c, &m, &l, &oc, rootw.as_mut_ptr(), rlen, rlen + cap, slots.as_mut_ptr(),
+        nodew.as_mut_ptr(), 0, 0, tused.as_mut_ptr(),
+        Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(),
+        Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+        Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+        Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
+    rootw.truncate(rlen);
+    (code, rootw, tn, tused)
+}
+
+/// Checks a minor collection: every object of `full` (the objects the
+/// whole-heap collection kept, reached from the roots) survives the minor
+/// one with the same words up to addresses; old objects stay where they
+/// were, their references to young objects updated; the young survivors
+/// are exactly the young objects reachable from the roots and the old
+/// objects through young objects; the kept young pages hold exactly them.
+fn check_minor(arena: &Arena, g: &GenHeap, rootw: &[usize], tn: usize, tused: &[usize], full: &HashMap<usize, usize>) {
+    let h = &g.h;
+    let pw = arena.pw;
+    let cb = class_table();
+    // Expected young survivors: closure over young objects from the roots
+    // and every old object's slots.
+    let mut exp: HashSet<usize> = HashSet::new();
+    let mut q: VecDeque<usize> = VecDeque::new();
+    let push = |v: &V, exp: &mut HashSet<usize>, q: &mut VecDeque<usize>| {
+        if let V::Ref(t) = v { if is_young(g, *t) && exp.insert(*t) { q.push_back(*t); } }
+    };
+    for v in &h.roots { push(v, &mut exp, &mut q); }
+    for j in h.nprog..h.nprog + g.nold {
+        let o = &h.objs[j];
+        for k in o.lo..o.hi { push(&o.words[k], &mut exp, &mut q); }
+    }
+    while let Some(j) = q.pop_front() {
+        let o = h.objs[j].clone();
+        for k in o.lo..o.hi { push(&o.words[k], &mut exp, &mut q); }
+    }
+    // The kept young pages: their objects.
+    let mut copies = HashSet::new();
+    for p in 0..tn {
+        assert!(tused[p] <= pw - 1);
+        assert_eq!(arena.read(h.fpages[p] + tused[p] * W), 0, "sentinel of young page {}", p);
+        let mut off = 0;
+        while off < tused[p] {
+            let a = h.fpages[p] + off * W;
+            if arena.read(a) == FILLER { off += 1; continue; }
+            copies.insert(a + 1);
+            off += size_at(arena, &cb, h.sw, a);
+        }
+        assert_eq!(off, tused[p]);
+    }
+    assert_eq!(copies.len(), exp.len(), "young survivors");
+    // New addresses: old and program objects keep theirs; young ones are
+    // found from the roots and the old objects.
+    let mut map: HashMap<usize, usize> = HashMap::new();
+    for j in 0..h.nprog + g.nold { map.insert(j, h.addr[j]); }
+    let mut work: VecDeque<(usize, usize)> = VecDeque::new();
+    let note = |v: &V, word: usize, what: String, map: &mut HashMap<usize, usize>, work: &mut VecDeque<(usize, usize)>| {
+        match v {
+            V::Ref(t) if is_young(g, *t) => {
+                assert!(copies.contains(&word), "{}: not to a young survivor", what);
+                match map.get(t) {
+                    Some(&a) => assert_eq!(a, word, "{}: object {} at two addresses", what, t),
+                    None => { map.insert(*t, word); work.push_back((*t, word)); }
+                }
+            }
+            _ => assert_eq!(word, enc(h, v), "{} changed", what),
+        }
+    };
+    for (i, v) in h.roots.iter().enumerate() { note(v, rootw[i], format!("root {}", i), &mut map, &mut work); }
+    for j in h.nprog..h.nprog + g.nold {
+        let o = &h.objs[j];
+        let a = h.addr[j] - 1;
+        for (k, v) in o.words.iter().enumerate() {
+            let word = arena.read(a + k * W);
+            if k >= o.lo && k < o.hi { note(v, word, format!("word {} of old {}", k, j), &mut map, &mut work); }
+            else { assert_eq!(word, enc(h, v), "raw word {} of old {}", k, j); }
+        }
+    }
+    while let Some((j, na)) = work.pop_front() {
+        let o = &h.objs[j];
+        let a = na - 1;
+        assert_eq!(size_at(arena, &cb, h.sw, a), o.words.len(), "size of {}", j);
+        for (k, v) in o.words.iter().enumerate() {
+            let word = arena.read(a + k * W);
+            if k >= o.lo && k < o.hi { note(v, word, format!("word {} of young {}", k, j), &mut map, &mut work); }
+            else { assert_eq!(word, enc(h, v), "raw word {} of young {}", k, j); }
+        }
+    }
+    let young: HashSet<usize> = map.keys().cloned().filter(|&j| is_young(g, j)).collect();
+    assert_eq!(young, exp, "the young survivors are the expected ones");
+    // Everything the whole-heap collection kept survives.
+    for j in full.keys() { assert!(map.contains_key(j), "object {} kept by the whole-heap collection lost", j); }
+    let targets: HashSet<usize> = map.iter().filter(|(j, _)| is_young(g, **j)).map(|(_, a)| *a).collect();
+    assert_eq!(targets.len(), young.len(), "distinct addresses");
+}
+
+/// Random generational heaps: the minor collection against the whole-heap
+/// collection of the same objects (laid out without generations).
+#[test]
+fn random_minor_vs_whole() {
+    let mut ran = 0;
+    for seed in 1..400u64 {
+        let mut rng = Rng(seed * 0x9e37_79b9_7f4a_7c15 + 41);
+        let sw = if rng.below(2) == 0 { 10 } else { 14 };
+        let pw = [64, 128][rng.below(2)];
+        let n = 3 + rng.below(160);
+        let nprog = 1;
+        let nold = rng.below(n - nprog);
+        let nroots = rng.below(12);
+        let maxw = 3 + rng.below(pw - 4);
+        let (objs, roots) = random_heap(&mut rng, n, nprog, nroots, maxw, sw);
+        // The reference: the whole heap from-space.
+        let mut arena2 = Arena::new(1200, pw);
+        let h2 = build(&mut arena2, objs.clone(), nprog, roots.clone(), sw, &mut rng, false);
+        if h2.fpages.is_empty() { continue; }
+        let full = run_ip(&mut arena2, &h2);
+        // The minor collection.
+        let mut arena = Arena::new(1200, pw);
+        let g = build_gen(&mut arena, objs, nprog, nold, roots, sw);
+        if g.h.fpages.is_empty() { continue; }
+        let extra = [0, 2, 5][rng.below(3)];
+        let (code, rootw, tn, tused) = run_minor(&mut arena, &g, 4096, &mut rng, extra);
+        assert_eq!(code, 0, "seed {}: minor collection did not complete", seed);
+        check_minor(&arena, &g, &rootw, tn, &tused, &full);
+        ran += 1;
+    }
+    assert!(ran > 300);
+}
+
+/// A full root buffer: `MINOR_FULL`, and no heap word or root changed.
+#[test]
+fn minor_buffer_full_changes_nothing() {
+    let mut done = 0;
+    for seed in 1..200u64 {
+        let mut rng = Rng(seed * 0x9e37_79b9_7f4a_7c15 + 7);
+        let pw = 64;
+        let n = 20 + rng.below(100);
+        let nold = n / 2;
+        let maxw = 3 + rng.below(40);
+        let (objs, roots) = random_heap(&mut rng, n, 1, 6, maxw, 10);
+        let mut arena = Arena::new(400, pw);
+        let g = build_gen(&mut arena, objs, 1, nold, roots, 10);
+        if g.h.fpages.is_empty() { continue; }
+        // How many young slots the old objects hold.
+        let need: usize = (1..1 + nold).map(|j| {
+            let o = &g.h.objs[j];
+            (o.lo..o.hi).filter(|&k| matches!(o.words[k], V::Ref(t) if is_young(&g, t))).count()
+        }).sum();
+        if need == 0 { continue; }
+        let before = arena.words.clone();
+        let (code, rootw, _, _) = run_minor(&mut arena, &g, need - 1, &mut rng, 0);
+        assert_eq!(code, 1, "seed {}: expected a full buffer", seed);
+        assert!(arena.words == before, "seed {}: heap changed", seed);
+        let orig: Vec<usize> = g.h.roots.iter().map(|v| enc(&g.h, v)).collect();
+        assert_eq!(rootw, orig);
+        done += 1;
+    }
+    assert!(done > 100);
+}
