@@ -73,6 +73,8 @@ pub mod gmin;
 pub mod bridge;
 #[cfg(toit_gc_bridge)]
 pub mod proto_gen;
+#[cfg(toit_gc_bridge)]
+pub mod gbridge;
 
 verus! {
 

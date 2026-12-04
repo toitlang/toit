@@ -587,6 +587,38 @@ pub proof fn lemma_spec_collection_core_ip_w(ap: Program2, cb: Seq<u16>, s: Stat
         &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
     }),
 
+--- lemma_spec_minor  (gc/src/gbridge.rs)
+pub proof fn lemma_spec_minor(ap: Program2, cb: Seq<u16>, s: State2, s1: State2, n0: int,
+                              c: Ctx, h: H, rem: spec_fn(int) -> bool, st: St, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>)
+    requires
+        zapped(ap, s, s1),
+        mheap_ok(c, h),
+        minor_objs(h, rem, st, rptr, rv, rvp),
+        rep(s1.heap, h, cb),
+        heap_model_ok(s1.heap, h.addr, cb),
+        0 <= n0 <= s1.heap.len(),
+        forall|i: int| 0 <= i < s1.heap.len() ==> (#[trigger] s1.heap[i].ro <==> i < n0),
+        forall|i: int| 0 <= i < s1.heap.len() && #[trigger] from(h, i) ==> i >= n0,
+        forall|i: int| 0 <= i < ap.roots.len() ==> gcbridge::ro_const(s1.heap, #[trigger] ap.roots[i]),
+        forall|i: int| 0 <= i < ap.literals.len() ==> gcbridge::ro_const(s1.heap, #[trigger] ap.literals[i]),
+        state_live(s1, h, st),
+    ensures ({
+        let live = live_seq(h, st);
+        let s2 = renamed(s1, gcbridge::ren_of(live), gcbridge::back_of(live));
+        &&& collection(ap, s, s2)
+        &&& gc_steps(ap, s, s2)
+        &&& heap_model_ok(s2.heap, Seq::new(gcbridge::back_of(live).len(), |k: int| st.addr2[gcbridge::back_of(live)[k]]), cb)
+    }),
+
+--- lemma_old_model  (gc/src/gbridge.rs)
+pub proof fn lemma_old_model(c: Ctx, cb: Seq<u16>, s1: State2, oc: OCtx, h: H, ol: Map<int, (int, int)>,
+                             op: Map<(int, int), PointsTo<usize>>, a2: Seq<usize>)
+    requires
+        mheap_ok(c, h), rep(s1.heap, h, cb), old_words_ok(oc, h, ol, op, a2), a2.len() == s1.heap.len(),
+    ensures
+        forall|i: int, k: int| #[trigger] ol.contains_key(i) && 0 <= i < s1.heap.len() && #[trigger] is_word(s1.heap[i], k) ==>
+            0 <= k < size(h, i) && word_val(s1.heap[i], cb, a2, k, op[(opg(ol, i), ooff(ol, i) + k)].value()),
+
 --- lemma_heap_ok_mheap  (gc/src/gen.rs)
 pub proof fn lemma_heap_ok_mheap(c: Ctx, h: H)
     requires heap_ok(c, h),
@@ -611,30 +643,6 @@ pub proof fn lemma_rs_needed(h: H)
         reachable(h, seq![AVal::Ref(0)], 1),
         !yreach(h, seq![AVal::Ref(0)], no_rem(), 1),
         !rs_ok(h, no_rem()),
-
---- lemma_minor_objs  (gc/src/gen.rs)
-pub proof fn lemma_minor_objs(c: Ctx, h: H, rem: spec_fn(int) -> bool, g: Seq<AVal>, gk: Seq<(int, int)>, st: St,
-                              rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>, rvx: Seq<AVal>, tn: int)
-    requires
-        mheap_ok(c, h), rs_ok(h, rem), gathered(h, rem, g, gk), roots_among(rvp, rvx, g),
-        objs_core(c, shadow(c, h), st, rptr, rv + g, rvp, tn),
-    ensures minor_objs(h, rem, st, rptr, rv, rvx),
-
---- lemma_old_words  (gc/src/gscan.rs)
-pub proof fn lemma_old_words(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, op0: Map<(int, int), PointsTo<usize>>,
-                             op1: Map<(int, int), PointsTo<usize>>, rem: spec_fn(int) -> bool, g: Seq<AVal>, gk: Seq<(int, int)>,
-                             rp: Map<int, PointsTo<usize>>, rlen: int, a2: Seq<usize>)
-    requires
-        mheap_ok(c, h), old_ok(c, oc, h, ol), owords_ok(c, oc, h, ol, op0),
-        rs_ok(h, rem), gathered(h, rem, g, gk),
-        forall|i: int| 0 <= i < gk.len() ==> ol.contains_key((#[trigger] gk[i]).0),
-        a2.len() == h.objs.len(),
-        forall|j: int| 0 <= j < h.objs.len() && !from(h, j) ==> #[trigger] a2[j] == h.addr[j],
-        forall|i: int| 0 <= i < gk.len() ==> (#[trigger] op1[gslot(ol, gk, i)]).is_init()
-            && op1[gslot(ol, gk, i)].value() == rp[rlen + i].value(),
-        forall|i: int| 0 <= i < gk.len() ==> #[trigger] rp[rlen + i].value() == enc(a2, g[i]),
-        forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op1[key] == op0[key],
-    ensures old_words_ok(oc, h, ol, op1, a2),
 
 --- lemma_set_int_range_empty  (gc/src/itrace.rs)
 pub proof fn lemma_set_int_range_empty()
@@ -829,7 +837,7 @@ pub fn vprogram_of<'a>(e: &'a ExecProgram, methods: MTable<'a>, h: u16) -> (r: V
     ensures vview(&r) == pview2(e),
 
 ==============================================================================
-Verified exec entry points: crate gc (7)
+Verified exec entry points: crate gc (6)
 ==============================================================================
 
 --- collect_inplace  (gc/src/entry.rs)
@@ -839,44 +847,49 @@ pub fn collect_inplace(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize,
                        rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize, tused: *mut usize) -> (tn: usize)
     ensures tn == 0 || 1 <= tn <= nf,
 
---- gather  (gc/src/gscan.rs)
-pub fn gather(c: &Ctx, oc: &OCtx, rptr: *mut usize, rlen: usize, rcap: usize, sptr: *mut usize,
-              Ghost(h): Ghost<H>, Ghost(ol): Ghost<Map<int, (int, int)>>,
-              Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(ctp): Tracked<&Map<int, PointsTo<u16>>>,
-              Tracked(otp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(oup): Tracked<&Map<int, PointsTo<usize>>>,
-              Tracked(cdp): Tracked<&Map<int, PointsTo<usize>>>,
-              Tracked(op): Tracked<&Map<(int, int), PointsTo<usize>>>, Tracked(cp): Tracked<&Map<(int, int), PointsTo<u8>>>,
-              Tracked(rp): Tracked<&mut Map<int, PointsTo<usize>>>, Tracked(sp): Tracked<&mut Map<int, PointsTo<usize>>>)
-              -> (r: (bool, usize, Ghost<Seq<AVal>>, Ghost<Seq<(int, int)>>))
+--- minor_collect  (gc/src/gmin.rs)
+pub fn minor_collect(c: &Ctx, m: &MCtx, l: &LCtx, oc: &OCtx, rptr: *mut usize, rlen: usize, rcap: usize, sptr: *mut usize,
+                     nptr: *mut usize, ncb: usize, nn: usize, tused: *mut usize,
+                     Ghost(h): Ghost<H>, Ghost(ol): Ghost<Map<int, (int, int)>>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(nodes): Ghost<Seq<Node>>,
+                     Tracked(st): Tracked<&mut St>, Tracked(ro): Tracked<Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
+                     Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(mb): Tracked<Map<(int, int), PointsTo<u32>>>,
+                     Tracked(lw): Tracked<&mut Map<(int, int), PointsTo<usize>>>, Tracked(nm): Tracked<&mut Map<int, PointsTo<usize>>>,
+                     Tracked(tup): Tracked<&mut Map<int, PointsTo<usize>>>,
+                     Tracked(otp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(oup): Tracked<&Map<int, PointsTo<usize>>>,
+                     Tracked(cdp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(op): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
+                     Tracked(cp): Tracked<&Map<(int, int), PointsTo<u8>>>, Tracked(sp): Tracked<&mut Map<int, PointsTo<usize>>>)
+                     -> (r: (usize, usize, Ghost<St>, Ghost<Seq<AVal>>, Ghost<Seq<(int, int)>>))
     requires
-        scan_ctx(*c, *oc, h, ol, *ftp, *ctp, *op, *cp), otabs_ok(*oc, *otp, *oup, *cdp),
-        bufcap_ok(*old(rp), rptr, rlen as int, rcap as int, *old(sp), sptr),
+        // The young pages and the minor heap (collect_ip's E1 with mheap_ok).
+        ctx_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), mheap_ok(*c, h), others_rest(h, ol, ro.others),
+        from_ok(*c, h, old(st).fp), roots_in(*c, h, old(st).rp, rptr, rv), rv.len() == rlen,
+        // The side tables (E3).
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), mperm(*c, *m, mb),
+        lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp), lshape(*c, *l, *old(lw)),
+        // The finalizer nodes (E4).
+        c.map_cid != c.list_cid, keys_ok(h, nodes, ncb as int),
+        ncb <= nn, nodes.len() == nn,
+        forall|q: int| 0 <= q < ncb ==> (#[trigger] nodes[q]).kind <= KIND_WEAK_QUEUED,
+        forall|q: int| ncb <= q < nn ==> (#[trigger] nodes[q]).kind == KIND_VM,
+        forall|q: int| 0 <= q < nn ==> slot_ok(*c, h.objs.len() as int, (#[trigger] nodes[q]).key)
+            && slot_ok(*c, h.objs.len() as int, nodes[q].lam) && !nodes[q].hid && !nodes[q].zap,
+        nodes_mem(*old(nm), nptr, nn as int),
+        forall|q: int| 0 <= q < nn ==> #[trigger] node_in(*old(nm), h, nodes[q], q),
+        // The new tops (E5).
+        c.nf >= 1, tused@.addr + c.nf * W <= usize::MAX,
+        forall|p: int| 0 <= p < c.nf ==> #[trigger] wperm_ok(*old(tup), p, tused, p),
+        // The old pages, the cards, the invariant (E6, E7).
+        octx_ok(*c, *oc), otabs_ok(*oc, *otp, *oup, *cdp), old_ok(*c, *oc, h, ol), owords_ok(*c, *oc, h, ol, *old(op)),
+        otiled(*c, *oc, h, ol, *old(op)), cshape(*c, *oc, *cp),
+        rs_ok(h, rem_bytes(ol, *cp)),
+        // The buffers.
+        bufcap_ok(old(st).rp, rptr, rlen as int, rcap as int, *old(sp), sptr),
     ensures
-        bufcap_ok(*final(rp), rptr, rlen as int, rcap as int, *final(sp), sptr),
-        final(rp).dom() == old(rp).dom() && final(sp).dom() == old(sp).dom(),
-        forall|i: int| 0 <= i < rlen ==> #[trigger] final(rp)[i] == old(rp)[i],
-        r.0 ==> r.1 == r.2@.len() && rlen + r.1 <= rcap
-            && bufs_ok(*c, *oc, h, ol, rem_bytes(ol, *cp), *final(rp), rptr, rlen as int, *final(sp), sptr, r.2@, r.3@)
-            && gathered(h, rem_bytes(ol, *cp), r.2@, r.3@) && slots_distinct(ol, r.3@),
-
---- scatter  (gc/src/gscan.rs)
-pub fn scatter(c: &Ctx, oc: &OCtx, rptr: *mut usize, rlen: usize, sptr: *mut usize, n: usize,
-               Ghost(ol): Ghost<Map<int, (int, int)>>, Ghost(gk): Ghost<Seq<(int, int)>>,
-               Tracked(rp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(sp): Tracked<&Map<int, PointsTo<usize>>>,
-               Tracked(op): Tracked<&mut Map<(int, int), PointsTo<usize>>>)
-    requires
-        ctx_ok(*c), octx_ok(*c, *oc), gk.len() == n,
-        forall|p: int, k: int| 0 <= p < oc.no && 0 <= k < c.pw ==> #[trigger] wperm_ok(*old(op), (p, k), optr(*c, *oc, p), k),
-        rptr@.addr + (rlen + n) * W <= usize::MAX, sptr@.addr + n * W <= usize::MAX,
-        forall|i: int| 0 <= i < n ==> #[trigger] wperm_ok(*rp, rlen + i, rptr, rlen + i) && rp[rlen + i].is_init(),
-        sbuf_ok(*c, *oc, ol, gk, *sp, sptr, n as int),
-        slots_distinct(ol, gk),
-    ensures
-        final(op).dom() == old(op).dom(),
-        forall|p: int, k: int| 0 <= p < oc.no && 0 <= k < c.pw ==> #[trigger] wperm_ok(*final(op), (p, k), optr(*c, *oc, p), k),
-        forall|i: int| 0 <= i < n ==> (#[trigger] final(op)[gslot(ol, gk, i)]).is_init()
-            && final(op)[gslot(ol, gk, i)].value() == rp[rlen + i].value(),
-        forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] final(op)[key] == old(op)[key],
+        r.0 == MINOR_DONE ==> minor_done(*c, *oc, h, ol, rem_bytes(ol, *cp), r.2@, rptr, rv, r.3@, r.4@, nodes, *final(nm),
+                                          ncb as int, nn as int, tused, r.1 as int, *final(op)),
+        r.0 != MINOR_DONE ==> final(st).fp == old(st).fp && *final(nm) == *old(nm) && *final(op) == *old(op)
+            && (forall|i: int| 0 <= i < rlen ==> #[trigger] final(st).rp[i] == old(st).rp[i]),
+        r.0 == MINOR_FULL ==> *final(tup) == *old(tup) && *final(lw) == *old(lw),
 
 --- collect_inplace  (gc/src/inplace.rs)
 pub fn collect_inplace(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, tused: *mut usize,
