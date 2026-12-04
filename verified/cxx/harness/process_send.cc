@@ -13,6 +13,7 @@ void cxxv_release_buffer(void* data);
 #include "primitive.cc"
 #undef private
 #include "oom_clean.h"
+#include "card_clause.h"
 
 // The retry rule (oom_clean.h, CONTRACTS.toml [prim_retry]): an
 // out-of-memory result (the message buffer's or the SystemMessage's
@@ -244,6 +245,11 @@ int main() {
   cxxv::Snapshot<sizeof(ProcessGroup)> group_before(group);
   Object* result = primitive_process_send(sender, args + 2);
   CXXV_RO_KEPT(pid_before.same() && type_before.same(), "the pid and type arguments are unchanged");
+  // The card clause (card_clause.h; for the generational collector): an
+  // object of the heap before the call keeps its words or holds no reference
+  // (a byte array); the job gives no card table, so a card byte the
+  // primitive wrote would be a pointer violation (none is cleared).
+  CXXV_CARD(pid_before.same() && type_before.same(), "the pid and type arguments keep their words");
   if (cxxv::is_oom_result(result)) {
     CXXV_OOM_CLEAN(publications == 0 && deliveries == 0, "no message published or delivered, no byte array neutered");
     CXXV_OOM_CLEAN(releases == static_cast<unsigned>(allocations == 1 && buffer_ok), "the obtained message buffer is released");

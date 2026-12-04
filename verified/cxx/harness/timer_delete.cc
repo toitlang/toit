@@ -6,6 +6,7 @@
 #undef private
 #include "event_proxy.h"
 #include "oom_clean.h"
+#include "card_clause.h"
 
 using namespace toit;
 
@@ -81,6 +82,11 @@ int main() {
   CXXV_ASSERT(caller.timer_count_ == expected_count, "release one quota slot on success without underflow");
   CXXV_ASSERT(frame[0] == second.object && frame[1] == g.object, "preserve both arguments");
   CXXV_RO_KEPT(g.ro_kept() && t.ro_kept(), "an argument that can be a program-heap object is unchanged");
+  // The card clause (card_clause.h; for the generational collector): an
+  // object of the heap before the call keeps its words or holds no reference
+  // (a byte array); the job gives no card table, so a card byte the
+  // primitive wrote would be a pointer violation (none is cleared).
+  CXXV_CARD(g.refs_kept() && t.refs_kept(), "an argument whose words changed holds no reference");
 
   if (error < 0) {
     Object* retry = primitive_delete(&caller, frame + 1);

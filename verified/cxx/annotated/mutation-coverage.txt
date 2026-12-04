@@ -62,6 +62,20 @@ group process_blob_allocation "consult the requesting process quota" one process
 # --- Clause groups and families without a mutant (areas scheduler, image).
 group timer_arm "not_oom" timer.arm has no failure path of its own (every error comes from the shared ARGS unpacking): no realistic MALLOC_FAILED defect in src/; the property is checked (the null object is the extern word or a heap reference since this branch; before, only the word, and it held vacuously)
 group timer_init "ro_kept" the snapshotted object is a static of the harness the primitive cannot reach: only a wild pointer could write it, which ESBMC reports as a pointer violation
+# The card clause (CONTRACTS.toml [prim_cards]) where the job's snapshots
+# are the read-only clause's: the card statement follows from the ro_kept
+# one, checked just before it on the same words (an argument that is no
+# byte array can be a program-heap object, so ro_kept requires all its
+# words; a byte array holds no reference word), so a defect that writes a
+# reference into an argument fails ro_kept first (the ro-kept-* mutants);
+# with no card table in the job a card write is a pointer violation.
+group timer_init "card" as its "ro_kept": the snapshotted object is a static of the harness the primitive cannot reach
+group timer_create "card" implied by its "ro_kept" on the same snapshot (see above; mutant timer-create-ro-clears-arg)
+group timer_arm "card" implied by its "ro_kept" on the same snapshots (see above; mutant ro-kept-timer-arm; the deadline, a large integer, holds no reference word)
+group timer_delete "card" implied by its "ro_kept" on the same snapshots (see above; mutant ro-kept-timer-delete)
+group event_read_state "card" implied by its "ro_kept" on the same snapshots (see above; mutant ro-kept-events-read-state)
+group event_notifiers "card" implied by its "ro_kept" on the same snapshots (see above; mutant ro-kept-event-notifiers)
+group process_send "card" implied by its "ro_kept" on the same snapshots of the pid and type arguments (see above; mutant ro-kept-process-send)
 group smi_product "P4" compiled only with CXXV_SMI_PRODUCT_EXACT, which no job sets: the exact product gave no verdict (README, "checked-by"); nothing is claimed for it
 family snapshot-reach it checks the harness library (oom_clean.h, cxxv::Snapshot) on the harness's own structs, nothing of src/; with the old snapshot header it fails at every width (opentoit-sandbox-artifacts/device-abi-audit, logs/snapshot-reach-old-header.log)
 group snapshot_reach "main" as `family snapshot-reach`

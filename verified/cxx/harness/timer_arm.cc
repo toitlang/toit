@@ -11,6 +11,7 @@ namespace toit {
 #undef private
 #include "event_proxy.h"
 #include "oom_clean.h"
+#include "card_clause.h"
 
 using namespace toit;
 
@@ -155,6 +156,11 @@ int main() {
   }
   CXXV_ASSERT(frame[0] == timeout && frame[1] == proxy.object, "preserve both argument slots");
   CXXV_RO_KEPT(proxy.ro_kept(), "an argument that can be a program-heap object is unchanged");
+  // The card clause (card_clause.h; for the generational collector): an
+  // object of the heap before the call keeps its words or holds no reference
+  // (a byte array); the job gives no card table, so a card byte the
+  // primitive wrote would be a pointer violation (none is cleared).
+  CXXV_CARD(proxy.refs_kept(), "an argument whose words changed holds no reference");
 #ifdef CXXV_DEADLINE_SNAPSHOT
   CXXV_RO_KEPT(deadline_before.same(), "the deadline argument is unchanged");
 #endif

@@ -8,6 +8,7 @@
 #undef private
 #include "event_proxy.h"
 #include "oom_clean.h"
+#include "card_clause.h"
 
 using namespace toit;
 
@@ -78,6 +79,11 @@ int main() {
   CXXV_ASSERT(!held && acquisitions == (error < 0 ? 1u : 0u), "lock exactly once on success and never on rejection");
   CXXV_ASSERT(frame[0] == r.object && frame[1] == group_proxy.object, "read preserves both argument slots");
   CXXV_RO_KEPT(group_proxy.ro_kept() && resource_proxy.ro_kept(), "an argument that can be a program-heap object is unchanged");
+  // The card clause (card_clause.h; for the generational collector): an
+  // object of the heap before the call keeps its words or holds no reference
+  // (a byte array); the job gives no card table, so a card byte the
+  // primitive wrote would be a pointer violation (none is cleared).
+  CXXV_CARD(group_proxy.refs_kept() && resource_proxy.refs_kept(), "an argument whose words changed holds no reference");
   if (error >= 0) {
     uword marked = (static_cast<uword>(error) << Error::ERROR_SHIFT) | Error::ERROR_TAG;
     CXXV_ASSERT(reinterpret_cast<uword>(result) == marked && resource.state() == before,

@@ -54,6 +54,10 @@ struct EventProxy {
   }
   // The read-only clause for this argument.
   bool ro_kept() const { return !may_be_read_only() || unchanged(); }
+  // The card clause for this argument (card_clause.h CXXV_CARD): its words
+  // changed only if it is a byte array, whose words after the header
+  // (length, external address, tag) hold no reference.
+  bool refs_kept() const { return byte_array || unchanged(); }
 };
 
 }  // namespace cxxv

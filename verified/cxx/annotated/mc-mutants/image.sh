@@ -377,6 +377,13 @@ for abi in LP64 ILP32 ILP32-abi; do
     "ro_kept: the code argument is unchanged" \
     "  if (task == null) FAIL(ALLOCATION_FAILED);" \
     $'  if (task == null) FAIL(ALLOCATION_FAILED);\n  code->set_has_active_finalizer();' -DRAW "${IMAGE_FLAGS[@]}"
+  # The card clause (CONTRACTS.toml [prim_cards]): the code stored into the
+  # running task's last field, without a card (ILP32).
+  [ "$abi" = ILP32 ] && spawn cpp_violation card-task-new-running-store "$abi" "$bits" task_new primitive_core.cc \
+    "card: the running task and the code keep their words (the new task and stack need no mark)" \
+    $'    task->stack()->v2_initialize_new_task(code);\n    return task;' \
+    $'    task->stack()->v2_initialize_new_task(code);\n    reinterpret_cast<uword*>(reinterpret_cast<uword>(process->object_heap()->task()) - 1)[2] = reinterpret_cast<uword>(code);\n    return task;' \
+    -DRAW "${IMAGE_FLAGS[@]}"
 done
 
 # --- task-transfer (../harness/task_transfer.cc): LP64 ILP32 ILP32-abi
@@ -430,6 +437,13 @@ for abi in LP64 ILP32 ILP32-abi; do
   # with a finalizer) is reported as a dereference of an invalid pointer
   # (2026-12-03, every configuration); run.sh's mutant makes the message the
   # program-heap object with -DCXXV_RO_MUTANT.
+  # The card clause (CONTRACTS.toml [prim_cards]): a reference stored into
+  # the current task's stack field, without a card, on success (ILP32).
+  [ "$abi" = ILP32 ] && spawn cpp_violation card-encode-error-task-store "$abi" "$bits" encode_error primitive_core.cc \
+    "card: the arguments, the current task and its stack keep their words" \
+    $'  memcpy(bytes.address(), buffer.content(), buffer.size());\n  return result;\n}\n\nPRIMITIVE(rebuild_hash_index)' \
+    $'  memcpy(bytes.address(), buffer.content(), buffer.size());\n  reinterpret_cast<uword*>(reinterpret_cast<uword>(process->task()) - 1)[1] = reinterpret_cast<uword>(message);\n  return result;\n}\n\nPRIMITIVE(rebuild_hash_index)' \
+    -DRAW --memory-leak-check "${IMAGE_FLAGS[@]}"
   # run.sh's encode-error-oom-switches (LP64 there) at ILP32, ILP32-abi.
   [ "$abi" = LP64 ] && continue
   spawn cpp_violation encode-error-oom-switches "$abi" "$bits" encode_error primitive_core.cc \

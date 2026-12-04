@@ -6,6 +6,7 @@
 #undef private
 #include "event_sources/timer.h"
 #include "oom_clean.h"
+#include "card_clause.h"
 
 // The retry rule (oom_clean.h, CONTRACTS.toml [prim_retry]): an
 // out-of-memory result (the proxy's or the group's allocation failed)
@@ -101,6 +102,11 @@ int main() {
   cxxv::Snapshot<sizeof(TimerEventSource)> source_before(&clock_source);
   Object* result = primitive_init(&caller, nullptr);
   CXXV_RO_KEPT(image_before.same(), "a program-heap object is unchanged");
+  // The card clause (card_clause.h; for the generational collector): an
+  // object of the heap before the call keeps its words or holds no reference
+  // (a byte array); the job gives no card table, so a card byte the
+  // primitive wrote would be a pointer violation (none is cleared).
+  CXXV_CARD(image_before.same(), "an object of the heap before the call keeps its words (no heap argument; the one heap write goes to the new proxy)");
   if (cxxv::is_oom_result(result)) {
     CXXV_OOM_CLEAN(registrations == 0, "no group registered");
     CXXV_OOM_CLEAN(caller_before.same() && source_before.same(), "the caller process and the timer source are unchanged");

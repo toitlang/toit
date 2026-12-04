@@ -8,6 +8,7 @@
 using std::fpclassify;
 #include "primitive_core.cc"
 #include "oom_clean.h"
+#include "card_clause.h"
 
 // The retry rule (oom_clean.h, CONTRACTS.toml [prim_retry]): an
 // out-of-memory result (allocate_task failed: ALLOCATION_FAILED) leaves the
@@ -122,6 +123,11 @@ int main() {
   // The read-only clause: the code argument can be a program-heap object
   // (a lambda of the image); the new task only refers to it.
   CXXV_RO_KEPT(code_before.same(), "the code argument is unchanged");
+  // The card clause (card_clause.h; for the generational collector): an
+  // object of the heap before the call keeps its words or holds no reference
+  // (a byte array); the job gives no card table, so a card byte the
+  // primitive wrote would be a pointer violation (none is cleared).
+  CXXV_CARD(running_before.same() && code_before.same(), "the running task and the code keep their words (the new task and stack need no mark)");
   CXXV_ASSERT(phase == (!valid ? 0u : error >= 0 || format2 ? 1u : 6u), "execute only the required allocation and interpreter calls");
   CXXV_ASSERT(caller.object_heap()->v2_epoch_ == epoch + (error < 0 && !format2 ? 2u : 0u), "switch the active task only for legacy preparation");
   if (error < 0 && format2) {

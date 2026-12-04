@@ -20,6 +20,7 @@ static void* result_copy(void*, const void*, size_t);
 #include "primitive_core.cc"
 #undef memcpy
 #include "oom_clean.h"
+#include "card_clause.h"
 
 // The retry rule (oom_clean.h, CONTRACTS.toml [prim_retry]): an
 // out-of-memory result (the native buffer's or the result's allocation
@@ -201,6 +202,11 @@ int main() {
   CXXV_ASSERT(phase == expected_phase && result == expected, "exact result and call sequence on all four outcomes");
   CXXV_ASSERT(frame[0] == args[0] && frame[1] == args[1], "preserve the argument frame");
   CXXV_RO_KEPT(image_before.same(), "a program-heap argument is unchanged");
+  // The card clause (card_clause.h; for the generational collector): an
+  // object of the heap before the call keeps its words or holds no reference
+  // (a byte array); the job gives no card table, so a card byte the
+  // primitive wrote would be a pointer violation (none is cleared).
+  CXXV_CARD(image_before.same() && task_before.same() && stack_before.same(), "the arguments, the current task and its stack keep their words");
   if (error < 0 && witness < produced) CXXV_ASSERT(destination[witness] == value, "every result byte matches the encoding");
   free(external_storage);
   free(array_storage);
