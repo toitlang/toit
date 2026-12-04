@@ -478,7 +478,7 @@ pub proof fn theorem_initial(p: Program2, c: Cert, trusted: bool, heap0: Seq<Hea
         wf(p, c, initial_state(p, heap0, globals0)),
 
 ==============================================================================
-Top-level theorems: crate gc (11)
+Top-level theorems: crate gc (17)
 ==============================================================================
 
 --- lemma_roots_cover_live  (gc/src/bridge.rs)
@@ -586,6 +586,55 @@ pub proof fn lemma_spec_collection_core_ip_w(ap: Program2, cb: Seq<u16>, s: Stat
         &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
         &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
     }),
+
+--- lemma_heap_ok_mheap  (gc/src/gen.rs)
+pub proof fn lemma_heap_ok_mheap(c: Ctx, h: H)
+    requires heap_ok(c, h),
+    ensures mheap_ok(c, h),
+
+--- lemma_rs_mono  (gc/src/gen.rs)
+pub proof fn lemma_rs_mono(h: H, rem: spec_fn(int) -> bool, rem2: spec_fn(int) -> bool)
+    requires rs_ok(h, rem), forall|j: int| rem(j) ==> #[trigger] rem2(j),
+    ensures rs_ok(h, rem2),
+
+--- lemma_rs_empty_young  (gc/src/gen.rs)
+pub proof fn lemma_rs_empty_young(h: H, dirty: spec_fn(int) -> bool)
+    requires forall|j: int| !#[trigger] from(h, j),
+    ensures rs_cards(h, dirty),
+
+--- lemma_rs_needed  (gc/src/gen.rs)
+pub proof fn lemma_rs_needed(h: H)
+    requires
+        h.objs.len() == 2, !from(h, 0), from(h, 1),
+        is_ref(obj(h, 0), 1), obj(h, 0).words[1] == AVal::Ref(1),
+    ensures
+        reachable(h, seq![AVal::Ref(0)], 1),
+        !yreach(h, seq![AVal::Ref(0)], no_rem(), 1),
+        !rs_ok(h, no_rem()),
+
+--- lemma_minor_objs  (gc/src/gen.rs)
+pub proof fn lemma_minor_objs(c: Ctx, h: H, rem: spec_fn(int) -> bool, g: Seq<AVal>, gk: Seq<(int, int)>, st: St,
+                              rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>, rvx: Seq<AVal>, tn: int)
+    requires
+        mheap_ok(c, h), rs_ok(h, rem), gathered(h, rem, g, gk), roots_among(rvp, rvx, g),
+        objs_core(c, shadow(c, h), st, rptr, rv + g, rvp, tn),
+    ensures minor_objs(h, rem, st, rptr, rv, rvx),
+
+--- lemma_old_words  (gc/src/gscan.rs)
+pub proof fn lemma_old_words(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, op0: Map<(int, int), PointsTo<usize>>,
+                             op1: Map<(int, int), PointsTo<usize>>, rem: spec_fn(int) -> bool, g: Seq<AVal>, gk: Seq<(int, int)>,
+                             rp: Map<int, PointsTo<usize>>, rlen: int, a2: Seq<usize>)
+    requires
+        mheap_ok(c, h), old_ok(c, oc, h, ol), owords_ok(c, oc, h, ol, op0),
+        rs_ok(h, rem), gathered(h, rem, g, gk),
+        forall|i: int| 0 <= i < gk.len() ==> ol.contains_key((#[trigger] gk[i]).0),
+        a2.len() == h.objs.len(),
+        forall|j: int| 0 <= j < h.objs.len() && !from(h, j) ==> #[trigger] a2[j] == h.addr[j],
+        forall|i: int| 0 <= i < gk.len() ==> (#[trigger] op1[gslot(ol, gk, i)]).is_init()
+            && op1[gslot(ol, gk, i)].value() == rp[rlen + i].value(),
+        forall|i: int| 0 <= i < gk.len() ==> #[trigger] rp[rlen + i].value() == enc(a2, g[i]),
+        forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op1[key] == op0[key],
+    ensures old_words_ok(oc, h, ol, op1, a2),
 
 --- lemma_set_int_range_empty  (gc/src/itrace.rs)
 pub proof fn lemma_set_int_range_empty()
@@ -780,7 +829,7 @@ pub fn vprogram_of<'a>(e: &'a ExecProgram, methods: MTable<'a>, h: u16) -> (r: V
     ensures vview(&r) == pview2(e),
 
 ==============================================================================
-Verified exec entry points: crate gc (5)
+Verified exec entry points: crate gc (7)
 ==============================================================================
 
 --- collect_inplace  (gc/src/entry.rs)
@@ -789,6 +838,45 @@ pub fn collect_inplace(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize,
                        mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
                        rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize, tused: *mut usize) -> (tn: usize)
     ensures tn == 0 || 1 <= tn <= nf,
+
+--- gather  (gc/src/gscan.rs)
+pub fn gather(c: &Ctx, oc: &OCtx, rptr: *mut usize, rlen: usize, rcap: usize, sptr: *mut usize,
+              Ghost(h): Ghost<H>, Ghost(ol): Ghost<Map<int, (int, int)>>,
+              Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(ctp): Tracked<&Map<int, PointsTo<u16>>>,
+              Tracked(otp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(oup): Tracked<&Map<int, PointsTo<usize>>>,
+              Tracked(cdp): Tracked<&Map<int, PointsTo<usize>>>,
+              Tracked(op): Tracked<&Map<(int, int), PointsTo<usize>>>, Tracked(cp): Tracked<&Map<(int, int), PointsTo<u8>>>,
+              Tracked(rp): Tracked<&mut Map<int, PointsTo<usize>>>, Tracked(sp): Tracked<&mut Map<int, PointsTo<usize>>>)
+              -> (r: (bool, usize, Ghost<Seq<AVal>>, Ghost<Seq<(int, int)>>))
+    requires
+        scan_ctx(*c, *oc, h, ol, *ftp, *ctp, *op, *cp), otabs_ok(*oc, *otp, *oup, *cdp),
+        bufcap_ok(*old(rp), rptr, rlen as int, rcap as int, *old(sp), sptr),
+    ensures
+        bufcap_ok(*final(rp), rptr, rlen as int, rcap as int, *final(sp), sptr),
+        final(rp).dom() == old(rp).dom() && final(sp).dom() == old(sp).dom(),
+        forall|i: int| 0 <= i < rlen ==> #[trigger] final(rp)[i] == old(rp)[i],
+        r.0 ==> r.1 == r.2@.len() && rlen + r.1 <= rcap
+            && bufs_ok(*c, *oc, h, ol, rem_bytes(ol, *cp), *final(rp), rptr, rlen as int, *final(sp), sptr, r.2@, r.3@)
+            && gathered(h, rem_bytes(ol, *cp), r.2@, r.3@) && slots_distinct(ol, r.3@),
+
+--- scatter  (gc/src/gscan.rs)
+pub fn scatter(c: &Ctx, oc: &OCtx, rptr: *mut usize, rlen: usize, sptr: *mut usize, n: usize,
+               Ghost(ol): Ghost<Map<int, (int, int)>>, Ghost(gk): Ghost<Seq<(int, int)>>,
+               Tracked(rp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(sp): Tracked<&Map<int, PointsTo<usize>>>,
+               Tracked(op): Tracked<&mut Map<(int, int), PointsTo<usize>>>)
+    requires
+        ctx_ok(*c), octx_ok(*c, *oc), gk.len() == n,
+        forall|p: int, k: int| 0 <= p < oc.no && 0 <= k < c.pw ==> #[trigger] wperm_ok(*old(op), (p, k), optr(*c, *oc, p), k),
+        rptr@.addr + (rlen + n) * W <= usize::MAX, sptr@.addr + n * W <= usize::MAX,
+        forall|i: int| 0 <= i < n ==> #[trigger] wperm_ok(*rp, rlen + i, rptr, rlen + i) && rp[rlen + i].is_init(),
+        sbuf_ok(*c, *oc, ol, gk, *sp, sptr, n as int),
+        slots_distinct(ol, gk),
+    ensures
+        final(op).dom() == old(op).dom(),
+        forall|p: int, k: int| 0 <= p < oc.no && 0 <= k < c.pw ==> #[trigger] wperm_ok(*final(op), (p, k), optr(*c, *oc, p), k),
+        forall|i: int| 0 <= i < n ==> (#[trigger] final(op)[gslot(ol, gk, i)]).is_init()
+            && final(op)[gslot(ol, gk, i)].value() == rp[rlen + i].value(),
+        forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] final(op)[key] == old(op)[key],
 
 --- collect_inplace  (gc/src/inplace.rs)
 pub fn collect_inplace(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, tused: *mut usize,
