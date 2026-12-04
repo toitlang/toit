@@ -217,7 +217,189 @@ run root/string:
   failures += check-unreachable root (table.get "unreachable" --if-absent=: null) (table.get "prim_retry" --if-absent=: null)
   failures += check-prim-readonly root (table.get "prim_readonly" --if-absent=: null) (table.get "prim_retry" --if-absent=: null) (table.get "unreachable" --if-absent=: null)
   failures += check-never-oom root (table.get "prim_retry" --if-absent=: null) (table.get "unreachable" --if-absent=: null)
+  failures += check-prim-cards root (table.get "prim_cards" --if-absent=: null) (table.get "prim_retry" --if-absent=: null) (table.get "unreachable" --if-absent=: null)
   exit (failures == 0 ? 0 : 1)
+
+/**
+Checks the [prim_cards] table: the evidence, per primitive of the
+  untrusted set, for the card clause of the primitive heap contract (for
+  the generational collector, not yet relied on): after the call, every
+  object of the heap before it whose reference words changed has the card
+  of its header marked, and no card byte was cleared (model/objects.render
+  `refs_kept`, `carded`, `marks_kept`; model/card_table.h `card_table`).
+  Prints the tally, one line per primitive, and fails when a primitive has
+  none.
+
+Evidence: "verifast" (writes no reference) when every rendered definition
+  of the primitive's body states `refs_kept(` in its ensures, hands back
+  the heap unchanged (`heap(objs, H)` and no new heap) or holds no heap,
+  and a rendering is a `pass` entry of cxx/annotated/run.sh; "verifast
+  carded" when a rendered definition states `carded(` and `marks_kept(` in
+  its ensures and `card_table(` in its requires (and every other one one of
+  the forms above): the primitive must then be an entry of `writers`, and
+  no other primitive with VeriFast evidence may be one; "esbmc" for an
+  entry of `esbmc` (a model-checker harness of the body that includes
+  card_clause.h and states CXXV_CARD, its jobs spawned at LP64 and ILP32,
+  and a mutant (cpp_violation, in run.sh or cxx/annotated/mc-mutants) that
+  expects a `card: ` property); "unreachable" for the C++ behind a port of
+  [unreachable]; "open" for an entry of `open`: not yet proved (the clause
+  is not relied on yet), with what remains (`why`); no evidence.
+
+Families: every rendering that proves the clause for a primitive of the set
+  (`refs_kept(` or `carded(`) is in one entry of `families`, whose `mutants`
+  are `mutant`s of run.sh, each on one of the family's sidecars and
+  expecting an error naming the clause (`refs_kept`, `carded`,
+  `marks_kept`, `card_table`, the card byte's `table_address`; a writers'
+  mutant named card-* may expect any proof failure of the card byte); a
+  family without a mutant says why none can be written (`why`).
+*/
+check-prim-cards root/string table/Map? prim-retry/Map? unreachable/Map? -> int:
+  if not table or not prim-retry or not unreachable:
+    print "FAIL  no [prim_cards], [prim_retry] or [unreachable] table"
+    return 1
+  failures := 0
+  problem := : | message |
+    failures++
+    print "FAIL  prim_cards: $message"
+  repo := fs.dirname root
+  run-sh := (file.read-contents "$root/cxx/annotated/run.sh").to-string
+  run-lines := run-sh.split "\n"
+  mutant-text := run-sh
+  (files-under "$root/cxx/annotated/mc-mutants").do: | path/string |
+    if path.ends-with ".sh": mutant-text += "\n" + (file.read-contents "$root/cxx/annotated/mc-mutants/$path").to-string
+  mc-jobs := "\n" + (file.read-contents "$root/cxx/annotated/model-check-jobs.sh").to-string
+  allowed := untrusted-set repo prim-retry
+  rendered := rendered-primitives root prim-retry["sources"]
+  unreachable-names := {}
+  unreachable["primitives"].do: unreachable-names.add it
+  is-pass := : | path/string |
+    found := false
+    run-lines.do: | l/string |
+      if not found and (l.contains " pass \"\" $path ") or (l.ends-with " pass \"\" $path"): found = true
+    found
+  esbmc := {:}
+  (table.get "esbmc" --if-absent=: []).do: | e/Map | esbmc[e["name"]] = e
+  open := {:}
+  (table.get "open" --if-absent=: []).do: | e/Map | open[e["name"]] = e
+  writers := {:}
+  (table.get "writers" --if-absent=: []).do: | e/Map | writers[e["name"]] = e
+  [esbmc, open, writers].do: | m/Map |
+    m.do --keys: | name | if not allowed.contains name: problem.call "$name is listed but not in the untrusted set"
+  proving-renderings := {}
+  counts := {:}
+  count := : | key | counts[key] = (counts.get key --if-absent=: 0) + 1
+  lines := []
+  allowed.do: | name/string |
+    evidence := null
+    where := ""
+    defs := rendered.get name --if-absent=: []
+    if not defs.is-empty:
+      states := true
+      carded := false
+      passes := false
+      defs.do: | def/List |
+        path := def[0]
+        contract := def[1]
+        at := contract.index-of "ensures"
+        ensures := at < 0 ? "" : contract[at..]
+        requires := at < 0 ? contract : contract[..at]
+        no-heap := not contract.contains "heap("
+        unchanged := (ensures.contains "heap(objs, H)") and not (ensures.contains "heap(?")
+        if (ensures.contains "carded(") and (ensures.contains "marks_kept(") and (requires.contains "card_table("):
+          carded = true
+          proving-renderings.add path
+        else if ensures.contains "refs_kept(":
+          proving-renderings.add path
+        else if not no-heap and not unchanged:
+          states = false
+        if is-pass.call path: passes = true
+        where = path
+      if states and passes:
+        evidence = carded ? "verifast-carded" : "verifast"
+        if carded and not writers.contains name:
+          problem.call "$name: its renderings prove the carded form (a reference writer) but it is not in `writers`"
+        if not carded and writers.contains name and not esbmc.contains name:
+          problem.call "$name is in `writers` but its renderings prove that it writes no reference"
+      else if not passes:
+        problem.call "$name: its renderings ($((defs.map: it[0]).join ", ")) are not `pass` entries of cxx/annotated/run.sh"
+    if esbmc.contains name:
+      e := esbmc[name]
+      if evidence: problem.call "$name has VeriFast evidence and an esbmc entry"
+      evidence = "esbmc"
+      path := e.get "harness" --if-absent=: ""
+      where = path
+      harness := path == "" or not file.is-file "$root/$path" ? null : (file.read-contents "$root/$path").to-string
+      if not harness:
+        problem.call "$name: no harness `$path`"
+      else if not (harness.contains "CXXV_CARD(") or not (harness.contains "#include \"card_clause.h\""):
+        problem.call "$name: $path states no card property (CXXV_CARD of card_clause.h)"
+      stem := fs.basename path
+      if stem.ends-with ".cc": stem = stem[..stem.size - 3]
+      jobs := e.get "jobs" --if-absent=: []
+      if jobs.is-empty: problem.call "$name: an esbmc evidence names its jobs"
+      jobs.do: | job |
+        ["LP64", "ILP32"].do: | abi |
+          if not (job-spawned run-sh job abi stem):
+            problem.call "$name: no model-checker job $job/$abi of harness $stem in cxx/annotated/run.sh"
+          if mc-jobs.contains "\nknown_noverdict $job/$abi ":
+            problem.call "$name: $job/$abi is a known no-verdict job"
+      mutant := e.get "mutant" --if-absent=: ""
+      at := mutant == "" ? -1 : mutant-text.index-of "cpp_violation $mutant "
+      if at < 0:
+        problem.call "$name: no mutant `$mutant` (cpp_violation) in cxx/annotated/run.sh or mc-mutants"
+      else if not (command-at mutant-text at).contains "\"card: ":
+        problem.call "$name: the mutant $mutant does not expect a card property"
+    if not evidence and unreachable-names.contains name:
+      evidence = "unreachable"
+      where = unreachable["list"]
+    if open.contains name:
+      if evidence: problem.call "$name has evidence ($evidence) and an open entry"
+      else if (open[name].get "why" --if-absent=: "") == "": problem.call "$name: an open entry needs what remains (why)"
+      evidence = "open"
+    if not evidence:
+      problem.call "$name has no evidence for the card clause (VeriFast, esbmc, unreachable) and is not listed as open"
+      evidence = "none"
+    if writers.contains name and (writers[name].get "why" --if-absent=: "") == "":
+      problem.call "$name: a writer needs its store sites and barriers (why)"
+    count.call evidence
+    lines.add "      $(pad name 40) $(pad evidence 16) $(writers.contains name ? "writes references " : "")$where"
+  // The families: each rendering proving the clause is in one, each family
+  // has a mutant that the clause kills.
+  in-family := {}
+  (table.get "families" --if-absent=: []).do: | f/Map |
+    renderings := f.get "renderings" --if-absent=: []
+    mutants := f.get "mutants" --if-absent=: []
+    renderings.do: | r/string |
+      if in-family.contains r: problem.call "$r is in two families"
+      in-family.add r
+    if mutants.is-empty and (f.get "why" --if-absent=: "") == "":
+      problem.call "family $(f.get "name"): no mutant and no reason (why)"
+    mutants.do: | mutant/string |
+      at := -1
+      run-lines.size.repeat: | i |
+        if at < 0 and run-lines[i].starts-with "mutant $mutant ": at = i
+      if at < 0:
+        problem.call "family $(f.get "name"): no mutant $mutant in cxx/annotated/run.sh"
+      else:
+        words := run-lines[at].split " "
+        sidecar := words.size > 2 ? words[2] : ""
+        covered := sidecar.ends-with ".render" ? "$(sidecar[..sidecar.size - ".render".size]).gen.c" : ""
+        if not renderings.contains covered:
+          problem.call "family $(f.get "name"): the mutant $mutant is not on one of its renderings"
+        clause-error := ["refs_kept", "carded", "marks_kept", "card_table", "table_address"].any: run-lines[at].contains it
+        // The writers' mutants break the card byte itself (its value, its
+        // address): named card-*, expecting a proof failure.
+        byte-error := (mutant.starts-with "card-") and not (["\"PASS\"", "\"DRIFT\"", "\"RENDER:"].any: run-lines[at].contains it)
+        if not clause-error and not byte-error:
+          problem.call "family $(f.get "name"): the mutant $mutant does not expect an error of the card clause"
+  proving-renderings.do: | path |
+    if not in-family.contains path:
+      problem.call "$path proves the card clause but is in no family of `families`"
+  get := : | key | counts.get key --if-absent=: 0
+  if failures == 0:
+    lines.do: print it
+    print "ok    prim_cards: $allowed.size primitives of the untrusted set (for the generational collector, not yet relied on): $(get.call "verifast") verifast (write no reference), $(get.call "verifast-carded") verifast (write references, carded), $(get.call "esbmc") esbmc, $(get.call "unreachable") unreachable (Rust port), $(get.call "open") open (not yet proved); $writers.size write a reference into an existing object"
+  return failures
 
 // What a primitive whose call cannot fail for want of memory must not
 // contain (comments aside): an allocation, an allocating argument kind, an

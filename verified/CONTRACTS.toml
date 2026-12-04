@@ -1206,3 +1206,89 @@ mutants = [
   "ro-kept-crc", "ro-kept-platform", "ro-kept-platform-esp32", "ro-kept-platform-esp32c6",
   "ro-kept-platform-esp32s3", "ro-kept-blit", "ro-kept-byte-zap",
 ]
+
+# The card clause of the primitive heap contract, for the generational
+# collector (verified/gc/GENERATIONAL.md, stage E): NOT YET RELIED ON (no
+# theorem or trusted text consumes it; the proposed derivation clause E7 of
+# the minor collection, GENERATIONAL.md section 9, would). A minor
+# collection is sound only under the remembered-set invariant: every old,
+# writable object that holds a reference to a young object has the card of
+# its header marked (GcMetadata, src/third_party/dartino/gc_metadata.h).
+# The clause, per C++ primitive an untrusted program can reach: after the
+# call, every object of the heap before it whose reference words it changed
+# has the card of its header marked (byte NEW_SPACE_POINTERS at
+# (address >> CARD_SIZE_LOG_2) + remembered_set_bias_), and no card byte
+# was cleared (each stays as it was or becomes NEW_SPACE_POINTERS). Its
+# VeriFast statement (model/objects.render, README "The card clause"):
+# `refs_kept(objs, H, H2)` (writes no reference: every object of the heap
+# before the call keeps its words, the only words of `oinfo` that hold
+# references), or, for the primitives that write a reference into an
+# existing object, `card_table(k0, cards)` in the requires (the bytes of
+# every card of the published heap, model/card_table.h, tied to the
+# published table by card_table_slot and published_card_address), with the
+# hypothesis `covered(process, objs, H, k0, length(cards))` (every instance
+# outside the program heap has its header's card among them: the metadata
+# setup check covers the process heap), and `card_table(k0, cards2) &*&
+# marks_kept(cards, cards2) &*& carded(objs, H, H2, k0, cards2)` in the
+# ensures. Its model-checker statement: CXXV_CARD (cxx/harness/
+# card_clause.h, property group `card: `). New objects need no mark (the
+# allocator returns young objects; the C++ two-space heap marks an object
+# it allocates in the old space at once, two_space_heap.cc
+# record_direct_old_allocation, proved in heap/young_allocation.render).
+# contract_check.toit derives the evidence per primitive of the untrusted
+# set and prints the tally: "verifast" (every rendered definition states
+# refs_kept, hands the heap back unchanged or holds no heap), "verifast-
+# carded" (a definition states carded and marks_kept and requires
+# card_table: an entry of `writers`), "esbmc" (an entry of `esbmc`),
+# "unreachable" (the C++ behind a port of [unreachable]: the Rust port's
+# stores are the core's, verified/core, stage D), "open" (not yet proved:
+# what remains). `families`: every rendering that proves the clause, with
+# its mutants (each kills the clause on that family's rendering) or why
+# none can be written.
+[prim_cards]
+# The primitives that write a reference into an existing object, with the
+# store sites and their barriers (the inventory: README "The card clause").
+writers = [
+  { name = "core.byte_array_replace", why = "the copy-on-write instance: Object::mutable_byte_content (src/objects_runtime.cc) stores the new backing and true with Instance::at_put, whose barrier GcMetadata::insert_into_remembered_set(this) precedes the store (src/objects_inline.h); the rest of the body writes bytes only" },
+  { name = "core.put_uint_big_endian", why = "as byte_array_replace (mutable_byte_content)" },
+  { name = "core.put_uint_little_endian", why = "as byte_array_replace (mutable_byte_content)" },
+  { name = "core.put_float_32_little_endian", why = "as byte_array_replace (mutable_byte_content)" },
+  { name = "core.put_float_64_little_endian", why = "as byte_array_replace (mutable_byte_content)" },
+  { name = "core.string_write_to_byte_array", why = "as byte_array_replace (mutable_byte_content)" },
+  { name = "bitmap.byte_zap", why = "as byte_array_replace (mutable_byte_content)" },
+  { name = "bitmap.blit", why = "as byte_array_replace (mutable_byte_content, the destination; the source is read)" },
+  { name = "core.task_transfer", why = "the stacks (src/interpreter_v2.cc): v2_start_task writes the first frames into the target's stack and then marks its card; the switch marks the saved stack's card (the core wrote it); detach_stack stores Smi::zero into the outgoing task (no reference)" },
+]
+esbmc = [
+  # The job's two stacks lie in consecutive cards, each card byte arbitrary
+  # at entry (cxxv::Cards); the stacks' words compared with snapshots; a
+  # card byte written outside them a pointer violation. Mutant: the started
+  # stack's barrier taken out.
+  { name = "core.task_transfer", harness = "cxx/harness/task_transfer.cc", jobs = ["task-transfer"], mutant = "card-task-transfer-no-start-barrier" },
+]
+# Not yet proved (model-checker harnesses without the card group). None of
+# them stores a reference into an existing object (read: the full-gc study
+# (e) and this branch's inventory), so their clause is "writes no
+# reference".
+open = [
+  { name = "core.process_send", why = "process_send.cc: the message's byte arrays are neutered (length and external address words, no reference); the job needs snapshots of the argument objects' reference words and a card table (CXXV_CARD)" },
+  { name = "core.task_new", why = "task_new.cc: the task and its stack are new objects (no mark needed); the job needs the code argument's words compared and a card table" },
+  { name = "core.encode_error", why = "encode_error.cc: the trace encoder reads the heap (encode-trace-* jobs: read-only); the job needs CXXV_CARD over its arguments" },
+  { name = "timer.init", why = "timer_init.cc: proxies are byte arrays (no reference words); the job needs CXXV_CARD" },
+  { name = "timer.create", why = "timer_create.cc: as timer.init" },
+  { name = "timer.arm", why = "timer_arm.cc: as timer.init (the deadline a large integer)" },
+  { name = "timer.delete", why = "timer_delete.cc: as timer.init (closing a proxy writes its external address word)" },
+  { name = "events.read_state", why = "event_read_state.cc: as timer.init" },
+  { name = "events.register_monitor_notifier", why = "event_notifiers.cc: as timer.init (the monitor is passed on, not dereferenced)" },
+  { name = "events.unregister_monitor_notifier", why = "event_notifiers.cc: as timer.init" },
+]
+families = [
+  { name = "copy-on-write writers", renderings = ["blob/mutable_byte_content.gen.c", "prims/put_bytes.gen.c", "prims/put_float.gen.c", "prims/string_write.gen.c", "prims/byte_zap.gen.c", "prims/blit.gen.c"], mutants = ["card-at-put-no-barrier", "card-at-put-wrong-card", "card-barrier-granularity"] },
+  { name = "integers", renderings = ["prims/int_ops.gen.c", "prims/int_bits.gen.c", "prims/integer_division.gen.c", "prims/checked_conversions.gen.c", "prims/format_integer.gen.c", "prims/int_parse.gen.c", "prims/read_bytes.gen.c", "prims/crc.gen.c"], mutants = ["refs-kept-integers"] },
+  { name = "floats", renderings = ["prims/float_ops.gen.c", "prims/float_round.gen.c", "prims/float_raw.gen.c", "prims/float_parse.gen.c", "prims/float_format.gen.c"], mutants = ["refs-kept-floats"] },
+  { name = "strings and byte arrays", renderings = ["prims/strings.gen.c", "prims/blob_validation.gen.c", "prims/string_from_rune.gen.c", "prims/allocating.gen.c", "prims/byte_array_access.gen.c"], mutants = ["refs-kept-blobs"] },
+  { name = "arrays", renderings = ["prims/array_new.gen.c", "prims/array_expand.gen.c"], mutants = ["refs-kept-arrays"] },
+  { name = "system", renderings = ["prims/time.gen.c", "prims/time_info.gen.c", "prims/local_epoch.gen.c", "prims/platform.gen.c", "prims/platform_esp32.gen.c", "prims/platform_esp32c6.gen.c", "prims/platform_esp32s3.gen.c"], mutants = ["refs-kept-system"] },
+  { name = "finalizers", renderings = ["prims/finalizers.gen.c"], mutants = ["refs-kept-finalizers"] },
+  { name = "receive", renderings = ["decoder/message_decoder.gen.c"], why = "the receive primitives (task_receive_message, main_arguments, spawn_arguments, task_has_messages) take no argument: the only existing objects they can name are the program's roots, in the program heap, where the read-only clause (ro_kept, mutant ro-kept-message-decoder) fails first; the decoder writes only the objects it allocates (refs_kept_write with mem false at each store)" },
+]
