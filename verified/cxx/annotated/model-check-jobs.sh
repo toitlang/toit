@@ -95,6 +95,11 @@ device_abi encode-error-body
 device_abi event-monitor-lifetime
 device_abi event-notifiers
 device_abi heap-quota-run
+# The proved collector's configuration (branch proofs/heap-bound-device):
+# the page pool's knob record has a 64-bit member (heap_quota_rust_knobs.h).
+device_abi heap-quota-rust-grow
+device_abi heap-quota-rust-external
+device_abi heap-quota-rust-step
 device_abi mailbox-delivery
 device_abi mailbox-quota-notice
 device_abi mailbox-quota-run
@@ -246,10 +251,13 @@ slow heap-quota-external-past-limit/LP64         4  1800
 # space (heap-quota-rust-grow/LP64, verified); the external step itself is
 # verified at ILP32, ILP32-4k and ILP32-esp32; its two mutants are killed at
 # LP64 too.
-known_noverdict heap-quota-rust-external/LP64 "no verdict in 3600 s CPU (Bitwuzla); verified at the three 32-bit configurations"
+known_noverdict heap-quota-rust-external/LP64 "no verdict in 3600 s CPU (Bitwuzla); verified at the four 32-bit configurations (ILP32, -4k, -esp32, -abi)"
 slow heap-quota-rust-external/ILP32              4  1800
 slow heap-quota-rust-external/ILP32-4k           4  1800
 slow heap-quota-rust-external/ILP32-esp32        4  1800
+slow heap-quota-rust-external/ILP32-abi          4  1800
+# Its mutant at LP64: 644 s CPU without a verdict at load 34 (fast tier cap 600 s).
+slow heap-quota-rust-failed-external-charge/LP64 4  1800
 # 2026-11-29: 350 s CPU in run.sh (peak 4.6 GB virtual); ILP32 44 s, fast.
 slow encode-trace-format1/LP64                   7  1800
 slow event-notifiers/LP64                        3  1800
