@@ -229,7 +229,7 @@ bool Object_mutable_byte_content__Processp_uint8pp_wordp_Errorpp_int(Object *sel
     //@ ro_obj_process(process, new_backing);
     //@ same_obj_kept(objs, H, H2, b);
     //@ same_obj_kept(objs, H, H2, instance);
-    //@ forall_mem(instance, objs, (card_covered)(process, H, k0, length(cs)));
+    //@ covered_mem(process, instance, objs, H, k0, length(cs));
     //@ list<unsigned char> csa = mark_card(k0, cs, instance);
     //@ marks_kept_mark(k0, cs, instance);
     //@ marks_kept_mark(k0, csa, instance);

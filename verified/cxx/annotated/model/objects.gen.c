@@ -487,14 +487,14 @@ lemma void ro_kept_write(Process *p, list<void *> objs, fixpoint(void *, oinfo) 
 // The card clause.
 lemma void forall_same_words(list<void *> xs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2)
   requires forall(xs, (same_obj)(H, H2)) == true;
-  ensures forall(xs, (words_same)(H, H2)) == true;
+  ensures words_kept(xs, H, H2) == true;
 {
   switch (xs) { case nil: case cons(x, xs0): forall_same_words(xs0, H, H2); }
 }
 
 lemma void refs_kept_forall(list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2)
   requires refs_kept(objs, H, H2) == true;
-  ensures forall(objs, (words_same)(H, H2)) == true;
+  ensures words_kept(objs, H, H2) == true;
 {
   if (H2 == H) {
     forall_same_refl(objs, H);
@@ -504,14 +504,21 @@ lemma void refs_kept_forall(list<void *> objs, fixpoint(void *, oinfo) H, fixpoi
   }
 }
 
+lemma void words_kept_mem(void *x, list<void *> xs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2)
+  requires words_kept(xs, H, H2) == true &*& mem(x, xs) == true;
+  ensures o_words(H2(x)) == o_words(H(x));
+{
+  switch (xs) { case nil: case cons(y, ys): if (y != x) words_kept_mem(x, ys, H, H2); }
+}
+
 lemma void forall_words_trans(list<void *> xs, fixpoint(void *, oinfo) H, list<void *> objs1, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2)
-  requires forall(xs, (words_same)(H, H1)) == true &*& subset(xs, objs1) == true &*& forall(objs1, (words_same)(H1, H2)) == true;
-  ensures forall(xs, (words_same)(H, H2)) == true;
+  requires words_kept(xs, H, H1) == true &*& subset(xs, objs1) == true &*& words_kept(objs1, H1, H2) == true;
+  ensures words_kept(xs, H, H2) == true;
 {
   switch (xs) {
     case nil:
     case cons(x, xs0):
-      forall_mem(x, objs1, (words_same)(H1, H2));
+      words_kept_mem(x, objs1, H1, H2);
       forall_words_trans(xs0, H, objs1, H1, H2);
   }
 }
@@ -526,8 +533,8 @@ lemma void refs_kept_trans(list<void *> objs, fixpoint(void *, oinfo) H, list<vo
 }
 
 lemma void forall_words_write(list<void *> xs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1, void *o, oinfo v)
-  requires forall(xs, (words_same)(H, H1)) == true &*& (mem(o, xs) == false || o_words(v) == o_words(H1(o)));
-  ensures forall(xs, (words_same)(H, fupdate(H1, o, v))) == true;
+  requires words_kept(xs, H, H1) == true &*& (mem(o, xs) == false || o_words(v) == o_words(H1(o)));
+  ensures words_kept(xs, H, fupdate(H1, o, v)) == true;
 {
   switch (xs) { case nil: case cons(x, xs0): forall_words_write(xs0, H, H1, o, v); }
 }
@@ -538,6 +545,13 @@ lemma void refs_kept_write(list<void *> objs, fixpoint(void *, oinfo) H, fixpoin
 {
   refs_kept_forall(objs, H, H1);
   forall_words_write(objs, H, H1, o, H2(o));
+}
+
+lemma void same_obj_write(list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2, void *o)
+  requires forall(objs, (same_obj)(H, H1)) == true &*& mem(o, objs) == false &*& H2 == fupdate(H1, o, H2(o));
+  ensures forall(objs, (same_obj)(H, H2)) == true;
+{
+  switch (objs) { case nil: case cons(x, xs): same_obj_write(xs, H, H1, H2, o); }
 }
 
 lemma void fresh_write(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2, void *o)
@@ -617,14 +631,14 @@ lemma void card_marked_kept(int k0, list<unsigned char> cs, list<unsigned char> 
 
 lemma void forall_same_carded(list<void *> xs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2, int k0, list<unsigned char> cs)
   requires forall(xs, (same_obj)(H, H2)) == true;
-  ensures forall(xs, (carded_obj)(H, H2, k0, cs)) == true;
+  ensures carded_list(xs, H, H2, k0, cs) == true;
 {
   switch (xs) { case nil: case cons(x, xs0): forall_same_carded(xs0, H, H2, k0, cs); }
 }
 
 lemma void carded_forall(list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2, int k0, list<unsigned char> cs)
   requires carded(objs, H, H2, k0, cs) == true;
-  ensures forall(objs, (carded_obj)(H, H2, k0, cs)) == true;
+  ensures carded_list(objs, H, H2, k0, cs) == true;
 {
   if (H2 == H) {
     forall_same_refl(objs, H);
@@ -634,14 +648,21 @@ lemma void carded_forall(list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(
   }
 }
 
+lemma void carded_list_mem(void *x, list<void *> xs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2, int k0, list<unsigned char> cs)
+  requires carded_list(xs, H, H2, k0, cs) == true &*& mem(x, xs) == true;
+  ensures carded_obj(H, H2, k0, cs, x) == true;
+{
+  switch (xs) { case nil: case cons(y, ys): if (y != x) carded_list_mem(x, ys, H, H2, k0, cs); }
+}
+
 lemma void forall_carded_trans(list<void *> xs, fixpoint(void *, oinfo) H, list<void *> objs1, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2, int k0, list<unsigned char> cs1, list<unsigned char> cs2)
-  requires forall(xs, (carded_obj)(H, H1, k0, cs1)) == true &*& subset(xs, objs1) == true &*& forall(objs1, (carded_obj)(H1, H2, k0, cs2)) == true &*& marks_kept(cs1, cs2) == true;
-  ensures forall(xs, (carded_obj)(H, H2, k0, cs2)) == true;
+  requires carded_list(xs, H, H1, k0, cs1) == true &*& subset(xs, objs1) == true &*& carded_list(objs1, H1, H2, k0, cs2) == true &*& marks_kept(cs1, cs2) == true;
+  ensures carded_list(xs, H, H2, k0, cs2) == true;
 {
   switch (xs) {
     case nil:
     case cons(x, xs0):
-      forall_mem(x, objs1, (carded_obj)(H1, H2, k0, cs2));
+      carded_list_mem(x, objs1, H1, H2, k0, cs2);
       if (card_marked(k0, cs1, x)) card_marked_kept(k0, cs1, cs2, x);
       forall_carded_trans(xs0, H, objs1, H1, H2, k0, cs1, cs2);
   }
@@ -657,8 +678,8 @@ lemma void carded_trans(list<void *> objs, fixpoint(void *, oinfo) H, list<void 
 }
 
 lemma void forall_carded_write(list<void *> xs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1, int k0, list<unsigned char> cs, void *o, oinfo v)
-  requires forall(xs, (carded_obj)(H, H1, k0, cs)) == true &*& (mem(o, xs) == false || card_marked(k0, cs, o) == true);
-  ensures forall(xs, (carded_obj)(H, fupdate(H1, o, v), k0, cs)) == true;
+  requires carded_list(xs, H, H1, k0, cs) == true &*& (mem(o, xs) == false || card_marked(k0, cs, o) == true);
+  ensures carded_list(xs, H, fupdate(H1, o, v), k0, cs) == true;
 {
   switch (xs) { case nil: case cons(x, xs0): forall_carded_write(xs0, H, H1, k0, cs, o, v); }
 }
@@ -672,8 +693,8 @@ lemma void carded_write(list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(v
 }
 
 lemma void covered_grows_forall(Process *p, list<void *> xs, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2, int k0, int n)
-  requires forall(xs, (card_covered)(p, H, k0, n)) == true &*& forall(xs, (kept)(H, H2)) == true;
-  ensures forall(xs, (card_covered)(p, H2, k0, n)) == true;
+  requires covered(p, xs, H, k0, n) == true &*& forall(xs, (kept)(H, H2)) == true;
+  ensures covered(p, xs, H2, k0, n) == true;
 {
   switch (xs) { case nil: case cons(x, xs0): covered_grows_forall(p, xs0, objs, H, H2, k0, n); }
 }
@@ -683,6 +704,13 @@ lemma void covered_grows(Process *p, list<void *> objs, fixpoint(void *, oinfo) 
   ensures covered(p, objs, H2, k0, n) == true;
 {
   covered_grows_forall(p, objs, objs, H, H2, k0, n);
+}
+
+lemma void covered_mem(Process *p, void *x, list<void *> xs, fixpoint(void *, oinfo) H, int k0, int n)
+  requires covered(p, xs, H, k0, n) == true &*& mem(x, xs) == true;
+  ensures card_covered(p, H, k0, n, x) == true;
+{
+  switch (xs) { case nil: case cons(y, ys): if (y != x) covered_mem(p, x, ys, H, k0, n); }
 }
 
 lemma void covered_alloc(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, int k0, int n, void *r)

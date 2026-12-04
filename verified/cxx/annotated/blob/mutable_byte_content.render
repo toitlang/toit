@@ -269,7 +269,7 @@ bool Object::mutable_byte_content(Process* process, uint8** content, word* lengt
     //@ same_obj_kept(objs, H, H2, instance);
     // The instance's header card is among the card bytes (covered: an
     // instance outside the program heap).
-    //@ forall_mem(instance, objs, (card_covered)(process, H, k0, length(cs)));
+    //@ covered_mem(process, instance, objs, H, k0, length(cs));
     //@ list<unsigned char> csa = mark_card(k0, cs, instance);
     //@ marks_kept_mark(k0, cs, instance);
     //@ marks_kept_mark(k0, csa, instance);
