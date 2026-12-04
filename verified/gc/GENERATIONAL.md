@@ -1396,3 +1396,82 @@ throwing `operator new` (verify mode uses plain arrays, no STL).
 - **Verify mode found no missing barrier** in any of these runs (the
   remembered-set check before each minor collection never fired), nor a
   dangling reference after one.
+
+### 15.5 Measurements (64-bit host, 32 kB pages, the trusted main process, `-all` selections)
+
+The large-heap set of gc-tail-nursery section 6 (`progs/trusted-load.toit`:
+**large MB ROUNDS**, MB live in small objects, 1 MB of garbage and 1/64 of
+the live set replaced per round; **mixed MB ROUNDS**, a stable old
+generation of small maps, request-like garbage, 1/1024 of the live set
+replaced per round), at about 8, 32 and 128 MB live. Build
+`build/host-gens` (`TOIT_SANDBOX_RUST_GC`, `_GEN`, `TOIT_SANDBOX_GC_
+PROTOTYPES` for the `GCSTATS` line), `TOIT_GC_STATS=1`, 3 runs each, median
+[min-max], pinned to CPU 20. **The machine was shared** (load average
+22-29 on 32 CPUs): spreads up to 2x; a second series of the minor mode
+(`logs/m-parts.txt`) gave 669 ms instead of 1279 ms of GC at large 128 and
+576 ms instead of 849 ms at mixed 128. Generational = the C++ collector
+(its collections: scavenges + full); whole-heap = the proved collector
+alone (`rust-inplace-all`); minor = this stage (`rust-inplace-minor-all`,
+default policy). Scripts `stage-c/scripts/measure.sh`, `summarize.awk`;
+log `stage-c/logs/m-large.txt`.
+
+| workload | selection | collections (minor+full) | GC ms | longest pause ms | mean minor us | longest minor ms | longest full ms | peak pages | time ms |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| large 8, 30 | generational | 4014+8 | 47.9 [46.6-49.7] | 3.97 | (12) | - | - | 273 | 329 [322-342] |
+| | whole-heap | 0+90 | 874 [838-898] | 20.8 | - | - | 20.8 | 265 | 1187 [1147-1228] |
+| | minor | 112+19 | 104 [102-121] | 14.6 [14.4-23.8] | 522 | 1.23 | 14.6 | 424 | 432 [413-521] |
+| large 32, 30 | generational | 6535+10 | 210 [206-282] | 36.0 [29.6-45.7] | (32) | - | - | 1065 | 695 [643-925] |
+| | whole-heap | 0+54 | 1819 [1674-1940] | 116 [84-116] | - | - | 116 | 1057 | 2372 [2174-2541] |
+| | minor | 62+18 | 281 [244-370] | 74.1 [59.3-98.7] | 2233 | 4.66 | 74.0 | 1365 | 904 [807-1045] |
+| large 128, 20 | generational | 14139+12 | 986 [949-1264] | 168 [119-206] | (70) | - | - | 4097 | 1916 [1893-2566] |
+| | whole-heap | 0+48 | 4266 [3828-4742] | 474 [438-503] | - | - | 474 | 4228 | 5549 [5056-6174] |
+| | minor | 93+18 | 1279 [777-1336] (2nd series 669) | 374 [198-375] (179) | 5624 (3419) | 10.9 (9.2) | 374 (179) | 4528 | 2750 [1931-3049] (1679) |
+| mixed 8, 40 | generational | 5885+19 | 245 [231-277] | 10.8 | (42) | - | - | 321 | 864 [794-949] |
+| | whole-heap | 0+114 | 941 [763-1214] | 18.2 [8.9-18.4] | - | - | 18.2 | 196 | 1541 [1272-1925] |
+| | minor | 118+17 | 95.9 [92.5-166] | 12.2 [9.8-20.1] | 495 | 1.12 | 12.2 | 314 | 626 [617-1069] |
+| mixed 32, 40 | generational | 7085+12 | 297 [286-333] | 24.4 [21.5-43.7] | (42) | - | - | 1249 | 920 [893-1014] |
+| | whole-heap | 0+54 | 1348 [1329-1354] | 60.5 [54.4-68.8] | - | - | 60.5 | 777 | 2015 [1984-2023] |
+| | minor | 66+17 | 177 [175-181] | 45.4 [45.1-45.8] | 1195 | 2.69 | 45.4 | 794 | 845 [838-853] |
+| mixed 128, 40 | generational | 11892+12 | 814 [793-938] | 89.6 [86.5-137] | (68) | - | - | 4049 | 2067 [2014-2279] |
+| | whole-heap | 0+44 | 2957 [2891-4372] | 353 [348-412] | - | - | 353 | 3097 | 4258 [4213-6215] |
+| | minor | 72+18 | 849 [631-951] (576) | 323 [220-365] (201) | 3585 (2600) | 11.4 (5.6) | 323 (201) | 2705 | 2343 [1922-2692] (1750) |
+
+(Generational "mean minor" in parentheses: its GC time over its collections,
+almost all scavenges of a one-page new space.)
+
+**Against the proved whole-heap collector**: total GC time 3.3-9.8x lower
+(8 MB: 104 against 874 ms; 32 MB: 281 against 1819; 128 MB: 669-1279
+against 4266; mixed: 96 against 941, 177 against 1348, 576-849 against
+2957); workload time 1.8-3.3x shorter; longest pause somewhat lower
+(it is a full collection in both, of a heap the minors keep smaller in
+garbage); peak heap higher on the large workloads (+60 % at 8 MB, +29 % at
+32 MB, +7 % at 128 MB: the young space, promoted garbage, page tails) and
+about equal to higher on mixed (+60 % at 8 MB, +2 %, -13 % at 128 MB).
+
+**Against the C++ generational collector**, honestly:
+- *Total GC time*: worse on the large workloads (2.2x at 8 MB, 1.3x at
+  32 MB, 0.7-1.3x at 128 MB), better on mixed (0.4x at 8 MB, 0.6x at
+  32 MB, 0.7-1.0x at 128 MB).
+- *Longest pause*: **worse everywhere**: it is the proved collector's full
+  collection, 1.1-3.7x the C++ collector's full collection (14.6 against
+  4.0 ms at 8 MB, 74 against 36 at 32 MB, 179-374 against 168 at 128 MB;
+  mixed 12 against 11, 45 against 24, 201-323 against 90). The minor
+  collections do not help the longest pause; only fewer or incremental
+  full collections would.
+- *Minor pauses*: mean 0.5 ms (8 MB, 1 MB young) to 2.2-5.6 ms (32-128 MB,
+  4 MB young), longest 1.1-11 ms; the C++ collector's scavenges are 12-70 us
+  but there are 50-150 times as many. With a fixed 1 MB young space
+  (`TOIT_SANDBOX_GC_YOUNG_KB=1024`, `logs/m-parts.txt`): mean 1.0-1.3 ms,
+  longest 2.1-3.9 ms, total GC 6-15 % higher than with 4 MB. The design's
+  estimate (0.3-1.3 ms minors) holds for 1 MB young spaces; with 4 MB the
+  survivors of the building phase (22-45 % of the young bytes promoted)
+  make the slide dominate.
+- *Where a minor's time goes* (`max_parts_us`, `call_us` of `GCGEN2`): the
+  Rust call 85-90 %, the glue before it 3-6 % (tables, roots, nodes), after
+  it 10-15 % (verdicts, relinking, card clearing).
+- *Peak heap*: higher on large (+55 % at 8 MB, +28 % at 32 MB, +11 % at
+  128 MB), lower on mixed 32 and 128 (-36 %, -33 %).
+- *Workload time*: worse on large (1.3x at 8 and 32 MB, 0.9-1.4x at 128 MB),
+  better on mixed (0.7x at 8 MB, 0.9x at 32 MB, 0.85-1.1x at 128 MB).
+- *Full collections*: 17-19 per run, as many as the C++ collector's (8-19);
+  most come from the "freed under 25 %" rule while the live set is built.
