@@ -105,7 +105,6 @@ int main() {
   cxxv::Snapshot<sizeof(Process)> caller_before(caller);
   cxxv::Snapshot<sizeof(TimerResourceGroup)> group_before(&group);
   cxxv::Snapshot<sizeof(input.words)> input_before(input.words);
-  input.save();
   Object* result = primitive_create(caller, frame);
   if (cxxv::is_oom_result(result)) {
     CXXV_OOM_CLEAN(registrations == 0, "no timer registered");
@@ -130,7 +129,7 @@ int main() {
   // object of the heap before the call keeps its words or holds no reference
   // (a byte array); the job gives no card table, so a card byte the
   // primitive wrote would be a pointer violation (none is cleared).
-  CXXV_CARD(input.refs_kept(), "an argument whose words changed holds no reference");
+  CXXV_CARD(input.byte_array || input_before.same(), "an argument whose words changed holds no reference");
   CXXV_ASSERT(proxy_requests == static_cast<unsigned>(typed && input.live) &&
               timer_requests == static_cast<unsigned>(typed && input.live && !heap_failure && admitted),
               "only validated and admitted requests reach their respective allocations");
