@@ -13,19 +13,16 @@
 // The license can be found in the file `LICENSE` in the top level
 // directory of this repository.
 
-// The knob record of the trusted heaps' page pool (src/sandbox_gc.cc's
-// RustPoolKnobs, member for member), for heap_quota_rust, which does not
-// include sandbox_gc.cc. A header of its own so that the layout probe
-// measures it in every configuration (device-layout.txt, `unit`): its 64-bit
-// member is 8-aligned on the devices, and the ILP32-abi jobs run with that
-// layout.
-
 #pragma once
 
 #include "top.h"
 
 namespace toit {
 
+// The knobs of the trusted heaps' page pool (TOIT_SANDBOX_RUST_GC,
+// src/sandbox_gc.cc, read once from Kconfig or the environment). A header
+// of its own so that the C++ proofs' harness (heap_quota_rust) and the
+// layout probe of the devices' ABI use this declaration, not a copy.
 struct RustPoolKnobs {
   int pages;
   int64 max_us;

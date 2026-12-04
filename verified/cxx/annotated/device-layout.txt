@@ -52,7 +52,7 @@
 toit::Process abi int64/uint64 members (cpu_time_us_, last_bytes_allocated_, random_state0_/1_, run_timestamp_, heap_stats_): the ILP32-abi variants of the families whose code reaches it (the process snapshots of the primitive and scheduler jobs, device-mc-check.sh abi); VeriFast reaches its members by name
 toit::Process::HeapStats abi int64 counters: inside Process (above); no job takes its size
 toit::PolicyQuotas abi int64 max_run_time_us and cpu_budget_us: the ILP32-abi variants of the jobs that build a policy (mailbox, scheduler, heap-quota-run); quotas are read by name
-toit::RustPoolKnobs abi int64 max_us: the ILP32-abi variants of heap-quota-rust-grow, -external and -step (the page pool's knobs, read by name; heap_quota_rust_knobs.h, src/sandbox_gc.cc's record member for member)
+toit::RustPoolKnobs abi int64 max_us: the ILP32-abi variants of heap-quota-rust-grow, -external and -step (the page pool's knobs, read by name; src/rust_pool_knobs.h, which src/sandbox_gc.cc and the harness include)
 toit::PrimitivePolicy abi holds PolicyQuotas (above): every later member moves by 4; reached by name
 toit::ProcessGroup abi its alignment only (a PolicyQuotas or int64 member at an 8-aligned offset already): no offset or size changes
 toit::Scheduler abi int64 members (next_tick_, the ExitState): the ILP32-abi variants of the scheduler jobs; reached by name
@@ -93,7 +93,6 @@ toit::EncodeVisitor unit src/encoder.cc encoder_visitor.h's visitor, which encod
 toit::Visitor unit src/encoder.cc visitor.h's base visitor, which encoder.cc includes (encode-trace-*; gc-stack-scan-entry declares a harness type of the same name)
 toit::MarkingShim unit src/heap_roots.cc the mark phase's root callback
 toit::NestingTracker unit src/messaging.cc the message encoder's nesting limit
-toit::RustPoolKnobs unit verified/cxx/harness/heap_quota_rust_knobs.h the page pool's knob record of src/sandbox_gc.cc (declared there inside TOIT_SANDBOX_RUST_GC, which the probe does not build), member for member in a header of its own for heap_quota_rust and the probe
 toit::TimerResourceGroup unit src/resources/timer.cc the timer primitives' resource group (timer-*)
 toit::V2TableLiteral unit src/v2_method_table.cc v2_compute_method_table.h's literal record, which v2_method_table.cc includes into toit (v2-table-compute)
 toit::HeapAllocator unit src/snapshot.cc the hosts' snapshot reader (anonymous namespace; not compiled for the devices: config entry below)

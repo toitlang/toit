@@ -88,7 +88,7 @@ static void* clear_range(void* p, int, size_t) { return p; }
 #error "heap_quota_rust is the TOIT_SANDBOX_RUST_GC configuration"
 #endif
 
-#include "heap_quota_rust_knobs.h"
+#include "rust_pool_knobs.h"  // src/: the declaration sandbox_gc.cc uses.
 
 namespace toit {
 
@@ -110,7 +110,7 @@ static std::atomic<uint32> rust_pool_floor{0};
 static std::atomic<uint32> rust_pool_rescued{0};
 static std::atomic<uint32> rust_room_raised{0};
 static std::atomic<int> rust_pool_size{0};
-static RustPoolKnobs pool_knobs;  // heap_quota_rust_knobs.h.
+static RustPoolKnobs pool_knobs;  // src/rust_pool_knobs.h.
 static const RustPoolKnobs& rust_pool_knobs() { return pool_knobs; }
 static void rust_pool_trim(bool, std::atomic<uint32>*) {}
 static bool rust_gc_cross_due() { return nondet_bool(); }

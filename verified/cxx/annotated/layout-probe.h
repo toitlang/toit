@@ -32,6 +32,7 @@
 #include "heap_roots.h"
 #include "process.h"
 #include "process_group.h"
+#include "rust_pool_knobs.h"
 #include "program.h"
 #include "program_memory.h"
 #include "primitive_policy.h"

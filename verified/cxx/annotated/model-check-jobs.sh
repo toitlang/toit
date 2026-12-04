@@ -96,7 +96,7 @@ device_abi event-monitor-lifetime
 device_abi event-notifiers
 device_abi heap-quota-run
 # The proved collector's configuration (branch proofs/heap-bound-device):
-# the page pool's knob record has a 64-bit member (heap_quota_rust_knobs.h).
+# the page pool's knob record has a 64-bit member (src/rust_pool_knobs.h).
 device_abi heap-quota-rust-grow
 device_abi heap-quota-rust-external
 device_abi heap-quota-rust-step
