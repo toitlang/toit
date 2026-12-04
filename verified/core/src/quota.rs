@@ -94,8 +94,15 @@ pub open spec fn acct_ok(a: HeapAcct) -> bool {
         &&& a.pending <= a.max && a.limit <= a.max
         &&& 0 <= a.old && 0 <= a.new && 0 <= a.ext
         &&& a.old + a.new + a.ext <= quota_bound(a)
-        &&& a.old % a.page == 0 && a.new % a.page == 0
+        &&& whole_pages(a)
     }
+}
+
+/// (D) The page counters count whole pages (opaque: the modulus is
+/// nonlinear arithmetic, which every unfolding of `refines` would carry).
+#[verifier::opaque]
+pub open spec fn whole_pages(a: HeapAcct) -> bool {
+    a.old % a.page == 0 && a.new % a.page == 0
 }
 
 /// THE HEAP BOUND: a heap with a quota `M > 0` holds at most

@@ -1535,7 +1535,7 @@ fn done(m: &mut Machine, r: &Regs, c: Ctl, p: &Program) -> (c2: Ctl)
 /// rare opcodes run on the machine out of line (`slow`).
 #[inline(always)]
 #[verifier::spinoff_prover]
-#[verifier::rlimit(300)]
+#[verifier::rlimit(200)]
 pub fn step_r(m: &mut Machine, r: &mut Regs, env: &Env, ab: &mut crate::room::Abound,
     Tracked(log): Tracked<&mut crate::view::ReadLog>) -> (c: Ctl)
     requires rinv(&env.p, *old(m), *old(r)), crate::room::abound_ok(&env.p, *old(ab)), !old(log).cleared(),

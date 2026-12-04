@@ -587,6 +587,7 @@ proof fn lemma_prog_tables(p: &Program)
 }
 
 /// The roots' and literals' part of `prog_rel`.
+#[verifier::spinoff_prover]
 proof fn lemma_prog_consts(p: &Program, objs: Seq<HeapObj>, addr: Seq<usize>)
     requires
         image_facts(p),
