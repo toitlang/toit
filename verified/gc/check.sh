@@ -166,9 +166,12 @@ if want audit; then
     done
   done
   listed="$BUILD/listed.txt"
-  # The crate's entries of the kinds scanned above.
+  # The crate's entries of the kinds scanned above, summed per file and
+  # kind (the scan counts per file; a file may hold several items of a
+  # kind, e.g. entry.rs's two derivation points).
   awk -F' = ' '/^crate/ {gsub(/"/, "", $2); c=$2} /^file/ {gsub(/"/, "", $2); f=$2} /^kind/ {gsub(/"/, "", $2); k=$2}
-       /^count/ {if (c == "gc" && k != "plain_rust_item") print f, k, $2}' \
+       /^count/ {if (c == "gc" && k != "plain_rust_item") n[f " " k] += $2}
+       END {for (key in n) print key, n[key]}' \
     "$REPO/verified/TRUSTED.toml" > "$listed"
   if diff <(sort "$found") <(sort "$listed") > "$BUILD/hatches.diff"; then
     echo "escape hatches match verified/TRUSTED.toml ($(wc -l < "$found") entries)"

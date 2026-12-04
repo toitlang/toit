@@ -1138,6 +1138,30 @@ justification = "The C entry, outside verus! because Verus does not take no_mang
 
 [[trusted]]
 crate = "gc"
+file = "src/entry.rs"
+item = "derive_minor"
+kind = "assume_new"
+count = 27
+justification = "PROPOSED: awaiting the owner (gc/TRUSTED.md, section PROPOSED: awaiting the owner; GENERATIONAL.md sections 9 and 15). The ghost state of derive_minor's postcondition: derive's 16 (the young pages' contexts, the minor heap, roots, nodes, their permissions) and the old space's 11 (the three tables' contents, the located old objects, the running stack's id, the permissions of the tables, of every old page word, of every old card byte and of the slot buffer)."
+
+[[trusted]]
+crate = "gc"
+file = "src/entry.rs"
+item = "derive_minor"
+kind = "external_body"
+count = 1
+justification = "PROPOSED: awaiting the owner. TRUSTED derivation point of the minor collection (gc/TRUSTED.md section PROPOSED: awaiting the owner; T1 of GENERATIONAL.md section 9), the crate's second, linked only with CMake TOIT_SANDBOX_RUST_GC_GEN (hosts, default off): the C++ caller (SandboxRustCollector::collect_minor, src/sandbox_gc.cc) hands over a heap split into young and old pages satisfying entry::entry_minor_ok, which is gmin::minor_collect's precondition but for octx_ok's table properties (checked at run time by gentry::check_octx) and the running stack's card (grun::mark_running): E1-E5 as derive's with mheap_ok and others_rest, room for rcap roots, the young pages' mark and line words; E6 the old pages (tables, located objects, words, tiling, card bytes); E7 the remembered-set invariant but for the running stack, and where the running stack is; E8 the young table (checked at run time); E9 the root and slot buffers. What the C++ does with the results: sandbox_gc_minor_verdicts (T2, PROPOSED)."
+
+[[trusted]]
+crate = "gc"
+file = "src/entry.rs"
+item = "toit_gc_collect_minor"
+kind = "plain_rust_item"
+count = 1
+justification = "PROPOSED: awaiting the owner (with derive_minor). The C entry of the minor collection, outside verus! because Verus does not take no_mangle: forwards its arguments unchanged to the verified entry::collect_minor."
+
+[[trusted]]
+crate = "gc"
 file = "src/lib.rs"
 item = "size_of"
 kind = "global_layout"

@@ -72,6 +72,7 @@ pub mod gen;
 pub mod gscan;
 pub mod gmin;
 pub mod grun;
+pub mod gentry;
 #[cfg(toit_gc_bridge)]
 pub mod bridge;
 #[cfg(toit_gc_bridge)]
