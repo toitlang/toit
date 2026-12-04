@@ -1093,11 +1093,11 @@ After the change no function fails in any run. The widest left are
 - `fin::fin_node`: `#[verifier::spinoff_prover]` (with only the hide it
   used 49.6 % in the default run).
 
-## 14. Stage D (branch `gc/generational-core-barrier`): the core's barrier contract
+## 14. Stage D (branches `gc/generational-core-barrier`, `gc/generational-core-barrier-2`): the core's barrier contract
 
-Section 3.3's delta, made. Generations stay off everywhere: this stage
-only strengthens what the core proves about the barrier it already
-executes for the C++ collector.
+Section 3.3's delta, made, with the device code of the core unchanged.
+Generations stay off everywhere: this stage only strengthens what the core
+proves about the barrier it already executes for the C++ collector.
 
 **What the core proves now** (`verified/core/src/view.rs`) **[proved]**:
 1. *Ghost young boundary and running stack*: `HeapMem` (the heap model the
@@ -1112,17 +1112,29 @@ executes for the C++ collector.
    (`StackMem`) without a barrier and its model contents are those of its
    last suspension. Public statement `view::rs_inv(h)`, available in exec
    contexts through `Heap::rs_inv_holds` (no code). Every verified
-   mutator keeps the clause: the field and element stores and the array
-   copy (barrier first, then the store), the barrier and inline allocation
-   (marks only accumulate: `lemma_rs_cards`), allocation (the new object
-   is young: `lemma_rs_push`), the blob stores (no references:
-   `lemma_rs_content`), and every mutator ensures `young_base` and
-   `running` unchanged.
-3. *The store order*: with the clause in the type invariant, the state
-   between the word store and the card store must satisfy it, so
-   `set_field`, `set_element` and `array_copy` now store the card byte
-   first (`write_barrier`, then `write_word` / the memmove). This is the
-   only executable change; measurements below.
+   mutator keeps the clause (lemmas `lemma_rs_update`, `_cards`, `_push`,
+   `_content`, `_array`, `_store`) and ensures `young_base` and `running`
+   unchanged.
+3. *A store and its barrier as one mutation*: Verus checks `Heap`'s type
+   invariant at the end of every call that mutably borrows a field of the
+   heap view; with the remembered-set clause, the state between the word
+   store and the card store does not satisfy it. The first version (branch
+   `gc/generational-core-barrier`) therefore stored the card byte first;
+   on the classic ESP32 that changed the register allocation of the whole
+   run loop (2-4 % slower compute-bound benchmarks, 160 bytes less IRAM:
+   `opentoit-sandbox-artifacts/core-barrier-device/README.md`). Now the
+   card-byte permissions are part of the heap model (`HeapMem::cards`,
+   formerly the field `Heap::cards`), so the word store and the card store
+   are one mutation of it: `store_marked` (`set_field`, `set_element`, via
+   `Heap::write_word_marked`) and `copy_marked` (`array_copy`) perform
+   exactly the old operations in the old order (the word or the memmove,
+   then the card byte computed from the bias read after the store) and
+   the type invariant is checked once, after both. `lemma_heap_ok_cards`:
+   the heap invariant does not depend on the card bytes. A pending-card
+   ghost (the alternative) would put an exception into the invariant that
+   every public boundary would have to rule out, i.e. a pre- and
+   postcondition of every handler; with the window inside one function
+   that returns with the invariant restored, no exception is needed.
 4. *The card-byte link*: `Heap::lemma_card_byte`: `card_marked(obj)` holds
    exactly when `card_byte(card_index(obj).wrapping_add(bias()))` is
    `Some(NEW_SPACE_POINTERS)` (`card_byte(a)`: the byte whose permission,
@@ -1132,7 +1144,11 @@ executes for the C++ collector.
    `obj` and "marks only accumulate"; `view::lemma_set_word_rs` proves that
    those ensures keep `rs_inv`. AWAITING THE OWNER (trusted-text
    extension; old and new text in `verified/core/TRUSTED.md`), as is the
-   remembered-set sentence of the `Heap::new` derivation point.
+   remembered-set sentence of the `Heap::new` derivation point (as Verus
+   states it, nothing constrains `young_base` and `running` there, so the
+   clause holds with `young_base == 0`; the binding to the C++'s young
+   boundary is T1's, stage C). `Heap::new` takes one `assume_new` fewer
+   (the card permissions come with the heap model's).
 6. *The running stack's card* (`verified/gc/src/grun.rs`, not linked):
    `mark_running` dirties the card byte of the running stack's header
    (old page `p`, offset `o`); `lemma_rs_running` turns "`rs_ok` but for
@@ -1142,61 +1158,49 @@ executes for the C++ collector.
    stage C's entry calls it.
 
 **Unchanged, as the design claimed**: no handler proof, no statement of
-`gc_steps`, `heap_model_ok` or any other module of the core changed; the
-whole core, the spec and the collector verify with only `view.rs` edited
-(plus `grun.rs`). The design's item 1 said `young_base` would be "derived
-at `Heap::new` as the number of objects at the last collection": as Verus
-states it, nothing constrains `young_base` and `running` at the derivation
-points (they come with the model's `Tracked::assume_new`, and no contract
-of a call that may GC mentions them), so the clause there is satisfied by
-`young_base == 0`; the binding to the C++'s young boundary is T1's
-(stage C), which can then use `rs_inv` and `lemma_card_byte`.
+`gc_steps`, `heap_model_ok` or any other module of the core changed; only
+`view.rs` was edited (plus `grun.rs` in the collector). There is one
+configuration: the invariant is proved for the code that runs everywhere
+(no feature).
 
 **C++ side of the new `set_word` clause**: nothing new. `set_word` is
 Rust (external_body), called only by the checked loop (plain Rust,
 programs not accepted, not on devices); no VeriFast or ESBMC job covers
-its body. Its card address is the verified `write_barrier`'s expression;
-that this is the C++ card of the object's header is
+its body. Its card address is the verified barrier's expression; that this
+is the C++ card of the object's header is
 `verified/cxx/annotated/heap/remembered_card.render`
 (`published_card_address`) with the layout check of `CARD_SIZE_LOG_2`.
 The C++ primitives' stores remain stage E.
 
-**The executable change, measured.**
+**Device code: identical** to `wip/collector-proofs` a5ff4326f
+(normalized disassembly):
+- the device staticlib (`verified/vmverify/staticlib`, device profile,
+  features `device-runtime,checked-loop,sandbox-gc`) for
+  `xtensa-esp32-none-elf` (toolchain `toit-esp`, 48,959 lines, .text
+  120,845 bytes) and `thumbv7m-none-eabi` (39,924 lines, .text 107,174):
+  `opentoit-sandbox-artifacts/gc-generational/cmpcode.sh`, "identical after
+  normalization" for both;
+- the core crate alone as devices build it (no default features, release,
+  codegen-units=1, tail-dup-size=12) for `thumbv7m-none-eabi` (66,504
+  bytes, 23,798 instructions) and `riscv32imac-unknown-none-elf` (65,376
+  bytes, 23,312 instructions): identical with the symbol names replaced
+  (the crate disambiguator differs by source path).
+Host code is the integration branch's as well (same operations); the
+first version's host gain (0.7-1.7 % fewer instructions) is not kept.
+Scripts: `opentoit-sandbox-artifacts/gc-generational/stage-d/`.
 
-| Measure | before (274e1a7b2) | after | change |
-|---|---|---|---|
-| thumbv7m-none-eabi core object, text bytes | 66,504 | 66,608 | +104 (+0.16 %) |
-| thumbv7m-none-eabi core object, instructions | 23,798 | 23,889 | +91 (`run_loop` +84, `array_replace` +8, `array_at_put` -1) |
-| riscv32imac core object, text bytes | 65,376 | 65,394 | +18 (+0.03 %) |
-| riscv32imac core object, instructions | 23,312 | 23,311 | -1 (`run_loop` +4, `array_replace` -5) |
-| host Ir, richards | 1,071,905,237 | 1,064,902,054 | -0.65 % |
-| host Ir, deltablue | 766,835,151 | 753,939,474 | -1.68 % |
-| host Ir, pystone | 838,502,947 | 824,305,604 | -1.69 % |
-
-Core objects: the core crate alone as devices build it (no default
-features, release, `codegen-units=1`, `-tail-dup-size=12`), text of the
-object and `llvm-objdump` instruction count; the difference is register
-allocation and scheduling around the reordered stores (no instruction
-added to the barrier itself). Host: callgrind instructions inside
-`toit::Interpreter::run()` on the richards, deltablue and pystone
-benchmarks (the method of `opentoit-sandbox-artifacts/trusted-integration/
-ir.sh`), host build of this worktree; a second run of the old binary
-differs by at most 0.002 %. Scripts and raw numbers:
-`opentoit-sandbox-artifacts/gc-generational/stage-d/`.
-
-**Checks (stage D).** `verified/check.sh --only verus,verus32,verus-cargo,
-verus-gc,rlimit-margin,audit,audit-test,contracts,epoch,epoch-self-test,
-spec-tests,no-python` passes: spec 1277, core 1377 (was 1369), core-split
-1379 (was 1371) verified at 64 bits; core 1379, core-split 1381 at 32
-bits; `cargo verus verify` core 1377; the collector 607 at both widths
-(was 602: `grun` 4, and `statement::lemma_collected_pages`, cherry-picked
-from `proofs/robustness-2` because `statement::collect` failed at 64 bits
-on 274e1a7b2 itself); every function within 50 % of its limit (the new and
-changed heap-view functions under 1 %: `register_inline` 0.6 %); no
-`assume`, `external_body` or trusted item added (escape hatches
-unchanged). `THEOREMS.txt` gains `view::lemma_set_word_rs`,
-`Heap::lemma_card_byte`, `grun::lemma_rs_running` (theorems) and
-`Heap::rs_inv_holds`, `grun::mark_running` (exec entry points). New
-verification epoch `3feeebc5` (view.rs is an input). `verified/check.sh
---tests --only sandbox-ctests,sandbox-off` passes (186 sandbox ctests;
-the VM without sandboxes).
+**Checks (stage D, `gc/generational-core-barrier-2`).** `verified/check.sh
+--only verus,verus32,verus-cargo,verus-gc,rlimit-margin,audit,audit-test,
+contracts,epoch,epoch-self-test,spec-tests,no-python` passes: spec 1277,
+core 1381, core-split 1383 verified at 64 bits; spec 1277, core 1383,
+core-split 1385 at 32 bits; `cargo verus verify`: core 1381; the collector
+640 at both widths (`grun` 4 of them). One configuration (no feature).
+Every function within 50 % of its limit (the heap view's at most 2.6 %:
+`copy_elements` at 32 bits); no `assume`, `external_body` or trusted item
+added, one `assume_new` fewer (`Heap::new`, `verified/TRUSTED.toml`).
+`THEOREMS.txt` gains `view::lemma_set_word_rs`, `Heap::lemma_card_byte`,
+`grun::lemma_rs_running` (theorems), `Heap::rs_inv_holds`,
+`grun::mark_running` (exec entry points). New verification epoch
+`c0a4571b` (view.rs is an input). `verified/check.sh --tests --only
+sandbox-ctests,sandbox-off` passes (186 sandbox ctests; the VM without
+sandboxes).

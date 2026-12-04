@@ -2,17 +2,18 @@
 
 ## Generational collection, stage D: the core's barrier contract (2026-12-04)
 
-Branch gc/generational-core-barrier (GENERATIONAL.md section 11). The
+Branch gc/generational-core-barrier-2 (GENERATIONAL.md section 14). The
 remembered-set invariant is part of `view::Heap`'s type invariant (ghost
 `young_base` and `running` in the heap model; the running stack left
-out); the field, element and array-copy stores mark the card before the
-store (the only executable change: device core objects +104 / +18 bytes on
-thumbv7m / riscv32imac, host instructions 0.65-1.69 % fewer); the link of
-a mark to the card byte (`Heap::lemma_card_byte`); `set_word`'s trusted
-contract and the `Heap::new` sentence AWAITING THE OWNER
-(verified/core/TRUSTED.md). `src/grun.rs`: the running stack's card
-(`mark_running`, `lemma_rs_running`). Verus: 607 verified at 64 and 32
-bits.
+out), with the device code of the core identical to before (Xtensa,
+thumbv7m, riscv32imac): the card-byte permissions are part of the heap
+model, so a store and its barrier are one mutation of it, in the old
+order. The first version (branch gc/generational-core-barrier) stored the
+card first and cost 2-4 % on the classic ESP32. The link of a mark to the
+card byte (`Heap::lemma_card_byte`); `set_word`'s trusted contract and the
+`Heap::new` sentence AWAITING THE OWNER (verified/core/TRUSTED.md).
+`src/grun.rs`: the running stack's card (`mark_running`,
+`lemma_rs_running`).
 
 ## Stress fixes (2026-12-04)
 
