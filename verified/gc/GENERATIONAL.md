@@ -14,6 +14,8 @@ copy: `opentoit-sandbox-artifacts/gc-generational/README.md`.
 | B: the minor driver end to end, weak processing vs. shadow, full-buffer fallback, differential test | **done** (14 items, 2 tests) | `gmin.rs`, `tests/collect.rs`; section 8 |
 | B': the bridge to the spec (`collection`, `gc_steps`) | **done for the state after weak processing** (3 items); the transfer of weak processing from the shadow chain to the real heap (`zapped(ap, s, s1)` and `rep` of `s1`) remains (section 8.3) | `gbridge.rs`; section 8 |
 | Tiling of kept pages from `collect_ip` (shrinks E6) | **does not fit**: the placement statement has no density clause (section 8.4) | |
+| B2: T1/T2 proposed texts | **done** | section 9 |
+| B2: B'' (post-weak-processing state, end-to-end theorem), density clause and `otiled` | **open**, approach settled | section 10 |
 | C-F | open | section 6 |
 
 Inputs: the design study `opentoit-sandbox-artifacts/full-gc-study/README.md`
@@ -715,3 +717,52 @@ T2 a new `[[assumption]]` in `verified/CONTRACTS.toml`.
 > tiling is `otiled`; stage B2 proves it from `collect_ip`'s statement if
 > the density clause lands), and E7 holds by `gen::lemma_rs_empty_young`
 > and the barrier.
+
+## 10. Stage B2 (branch `gc/generational-stage-b2`): status and the plan for B''
+
+- **T1/T2 texts**: done (section 9, PROPOSED: not in force).
+- **B'' (the post-weak-processing state from the pre-collection state)**:
+  not started in code; the approach is settled and is simpler than the
+  transfer sketched in 8.3, because it reuses `bridge::lemma_fin_rep_w`
+  unchanged:
+  1. A *spec shadow state* `sstate(ap, h, s)`: `s` with every young
+     reference (`Value::Obj(id)`, `from(h, id)`) in an old object's values
+     (instance fields, array elements, a stack's values) replaced by
+     `null2(ap)` (= `Obj(nullid)`, `bridge`'s hypothesis), young objects as
+     they are. Lemmas: `obj_struct(sobj(o), shadow_obj(c, h, a), cb)` from
+     `obj_struct(o, a, cb)` and `obj_ok(a)` (a young reference in a value
+     sits in a reference slot, `obj_ok`: words outside the slots are raw;
+     the slot's shadowed word is `Ref(nullid) = aval(null2(ap))`; for
+     stacks the existential slot is the same slot);
+     `heap_model_ok(sstate(..).heap, h.addr, cb)` (`addrs_ok` depends on
+     the addresses only; `obj_model_ok`: `Obj(nullid)` is encodable);
+     `weak_keys_maps` and `from ==> !ro` carry over (young objects
+     unchanged).
+  2. `lemma_fin_rep_w` on `(sstate(ap, h, saved(s)), shadow(c, h), hs, hw,
+     hf, ...)` (the chain `ip_done` gives) yields `s1' = fin_state_w(ap, c,
+     sstate(..), shadow(c, h), hf)` with `zapped`, `rep(s1'.heap, hf)`,
+     `heap_model_ok`.
+  3. `s1` = `s1'` with the old objects of `saved(s)` restored. `zapped(ap,
+     saved(s), s1)`: old objects unchanged; a young object's change is
+     `weak_change` w.r.t. the shadow state, and transfers because
+     `backing_array(ap, sstate.heap, m, i)` for a young array `i` implies
+     `backing_array(ap, saved(s).heap, m, i)` (an old object on the chain
+     map, list, array/vector holds, in the shadow state, no young
+     reference, so the field it is read through is the same in both
+     states) and `zapped_elems` depends on the heap only through class ids
+     (unchanged). `rep(s1.heap, hm, cb)` per object (young: `rep(s1'.heap,
+     hf)`; old: `lemma_rep_vm` on `saved(s)`), `heap_model_ok(s1.heap,
+     hm.addr, cb)` per object.
+  4. The end-to-end theorem `gspec::theorem_minor_collection`: from
+     `minor_collect`'s precondition, the core-level hypotheses of
+     `bridge::lemma_spec_collection_core_ip_w` (with `from ==> i >= n0`
+     for `<==>`) and `minor_done`: `collection(ap, saved(s), s2)` and
+     `gc_steps`, via `lemma_spec_minor` on `hm` (`state_live` from
+     `lemma_roots_core_live`'s argument on `minor_objs`'s root clause).
+  Estimate: 3-5 agent-days.
+- **Density clause and `otiled` from `collect_ip`**: not started. Needs the
+  placement loop's invariant in `places.rs` (2,000 lines) to carry "each
+  destination is the previous destination's end or a page start", and
+  `shrink::cimg`'s fillers named; then a page walk lemma. Estimate 3-5
+  days; the risk to existing proofs is the places invariant (rlimit
+  headroom unknown until tried).
