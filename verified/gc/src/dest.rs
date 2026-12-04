@@ -32,6 +32,9 @@
 //!   destination address is its line's word plus `W` times the set bits of
 //!   its line below it (`pop::pop_below`).
 //!
+//! - The density (`dense`, opaque): each destination is a page start or
+//!   the end of another destination on its page.
+//!
 //! `dest_of` computes a destination from the tables; everything after the
 //! placement uses only these predicates. The placement phase is to prove
 //! them (`placed`), replacing the hypotheses.
@@ -124,6 +127,16 @@ pub open spec fn place_ok(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>) -> boo
             doff(pl, j1) + size(h, j1) <= doff(pl, j2) || doff(pl, j2) + size(h, j2) <= doff(pl, j1)
     // Order preserving.
     &&& forall|j1: int, j2: int| marked(mk, j1) && marked(mk, j2) && #[trigger] lt2(h.loc[j1], h.loc[j2]) ==> #[trigger] lt2(pl[j1], pl[j2])
+}
+
+/// THE DENSITY OF A PLACEMENT: each destination is the start of its page
+/// or the end of another destination on its page (the placement leaves no
+/// gap: `tiling::lemma_pmap_dense`, ensured by `places::places`). Opaque:
+/// only the tiling of the kept pages (`tiling.rs`) needs it.
+#[verifier::opaque]
+pub open spec fn dense(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>) -> bool {
+    forall|j: int| #[trigger] marked(mk, j) ==> doff(pl, j) == 0
+        || exists|j2: int| #[trigger] marked(mk, j2) && dpg(pl, j2) == dpg(pl, j) && doff(pl, j2) + size(h, j2) == doff(pl, j)
 }
 
 /// The bitmap after placement: the words of the marked objects.

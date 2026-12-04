@@ -1,5 +1,39 @@
 # verified/gc progress
 
+## Tiling of the kept pages (2026-12-04)
+
+Branch gc/generational-density (GENERATIONAL.md section 11). The pages a
+collection keeps are tiled by objects and one-word fillers, as the next
+minor collection's card scan needs (`gscan::otiled`).
+
+- Statements strengthened (opaque conjuncts, revealed only in the new
+  `src/tiling.rs`): `places::places` ensures `dest::dense` (each
+  destination starts its page or ends another's on its page);
+  `slide::tops_ok` has `slide::tops_ends` (each non-zero top is a
+  destination's end); `inplace::finish`, `inplace::collect_inplace` and
+  `icollect::ip_done` carry `tiling::kept_dense`.
+- `src/tiling.rs`: density of the spec placement (`lemma_pmap_dense`), the
+  walks along a page's destinations, `lemma_kept_dense`, the page walk
+  `lemma_kept_otiled` (`otiled` for the kept pages from
+  `collected_objs` and `kept_dense`), `lemma_ip_done_dense`.
+  `shrink::lemma_cimg_fillers` names the fillers a shrunk stack leaves.
+- The placement loop's invariant is unchanged. `slide::slide` went from
+  75.4 % to 26.6 % of its resource limit (64-bit; 45.9 % to 24.6 % at 32
+  bits) through one page-step lemma; nothing in the crate is above 36 %.
+- Verus: 610 verified at 64 and at 32 bits (589 before). Executable code
+  unchanged: no-panic sizes as before; the device staticlib with the
+  collector (xtensa-esp32-none-elf with toit-esp, thumbv7m) disassembles
+  identically.
+- After merging wip/collector-proofs (gspec.rs, the pinned vstd): the
+  next minor collection's old space is tiled too:
+  `lemma_otiled_frame`, `lemma_otiled_scatter`, `lemma_old_tiled_scatter`
+  (the write-back changes only words strictly inside objects) and
+  `lemma_otiled_append` (the kept pages appended after the old pages).
+  Verus: 628 verified, 0 errors at 64 and at 32 bits after also merging
+  proofs/robustness-2 (its `statement::lemma_collected_pages` fixes
+  `statement::collect`, which failed at 64 bits under the pinned vstd on
+  wip/collector-proofs 274e1a7b2 itself).
+
 ## Generational collection, stage B'': the end-to-end theorem (2026-12-04)
 
 Branch gc/generational-b2-bridge (GENERATIONAL.md section 10.1).
