@@ -1,5 +1,15 @@
 # verified/gc progress
 
+## Stress fixes (2026-12-04)
+
+Branch gc/stress-fixes (GENERATIONAL.md section 13). Whole crate under
+three crate names, Z3 seeds 0-3, both widths: no function fails any more
+(`slide::slide_obj` failed 3 runs, `weak::lemma_restore` 2). `hide(fpages_ok)`
+in `slide_obj`, `places::do_obj`, `fin::fin_node`, `itrace::restore_ip`,
+`itrace::weak_ip`; `split::lemma_restore_heap`; `fin_node` spun off.
+`do_obj` at most 34.8 % (was 66.3 %), `fin_node` 39.8 % (was 63.8 %).
+Executable code unchanged.
+
 ## The old-space chain closed; slide, collect, lemma_objs robust (2026-12-04)
 
 Branch gc/generational-chain (GENERATIONAL.md section 12).

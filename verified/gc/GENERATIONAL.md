@@ -1059,3 +1059,35 @@ bench.sh`: the module under crate names `lib`, `toit_gc`, `zzz`, Z3 seeds
   new lemmas in its module it failed one run (64-bit, `zzz`, seed 2: the
   module's earlier queries steer it); in a Z3 instance of its own it uses
   22.2-28.5 % in every run, the same under every crate name.
+
+## 13. Stress fixes (branch `gc/stress-fixes`)
+
+The whole crate (every module, the generational ones included) under
+crate names `lib`, `toit_gc`, `zzz`, Z3 seeds 0-3 and both widths, 24
+runs, 416 functions each (script `opentoit-sandbox-artifacts/
+gc-generational/bench_crate.sh`; module runs for itrace and fin with
+`bench.sh`). Share of the limit, worst and best run; before =
+`wip/collector-proofs` dfc89dd1e:
+
+| Function | before | after |
+|---|---|---|
+| `slide::slide_obj` | 12.3-29.5 %, 3 runs failed | 9.1-26.4 %, all pass |
+| `weak::lemma_restore` | 5.4-11.6 %, 2 runs failed | all pass |
+| `places::do_obj` | 10.3-66.3 % | 7.8-34.8 % |
+| `fin::fin_node` | 16.7-63.8 % | 11.6-39.8 % |
+| `itrace::restore_ip` | 18.8-42.0 % | at most 33.0 % (with `weak_ip`) |
+| `itrace::weak_ip` | 18.1-41.0 % | at most 33.0 % (with `restore_ip`) |
+
+After the change no function fails in any run. The widest left are
+`places::lemma_inner_step` (17.5-41.1 %, untouched) and
+`weak::trace`/`weak::weak_pass` (at most 32.4 %).
+
+- `hide(fpages_ok)` in `slide_obj`, `places::do_obj`, `fin::fin_node`,
+  `itrace::restore_ip` and `itrace::weak_ip`, as in `slide` (section 12):
+  the page table's pairwise order is for their callees. The facts their
+  own proofs used from it are given by `tiling::lemma_fs_room` (and, in
+  `slide_obj`'s copy loop, as two invariant clauses).
+- `weak::lemma_restore`: its heap part is a query of its own,
+  `split::lemma_restore_heap` (new module `split.rs`).
+- `fin::fin_node`: `#[verifier::spinoff_prover]` (with only the hide it
+  used 49.6 % in the default run).
