@@ -199,7 +199,7 @@ Object *primitive_array_expand(Process *process, Object **__args);
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& pointer(__args - 2, ?a2) &*& pointer(__args - 3, ?a3) &*&
              good(objs, a0) && good(objs, a1) && good(objs, a2) && good(objs, a3); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*&
             pointer(__args, a0) &*& pointer(__args - 1, a1) &*& pointer(__args - 2, a2) &*& pointer(__args - 3, a3) &*&
             ((uword)result % 4 == 3 ? objs2 == objs && H2 == H :
@@ -293,7 +293,7 @@ Object *primitive_array_expand(Process *process, Object **__args)
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?a0) &*& pointer(__args - 1, ?a1) &*& pointer(__args - 2, ?a2) &*& pointer(__args - 3, ?a3) &*&
              good(objs, a0) && good(objs, a1) && good(objs, a2) && good(objs, a3); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_clean(objs, H, objs2, H2, result) == true &*&
             pointer(__args, a0) &*& pointer(__args - 1, a1) &*& pointer(__args - 2, a2) &*& pointer(__args - 3, a3) &*&
             ((uword)result % 4 == 3 ? objs2 == objs && H2 == H :

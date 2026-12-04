@@ -46,7 +46,7 @@ Object *primitive_byte_array_at_put(Process *process, Object **__args);
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& pointer(__args - 2, ?x2) &*&
              good(objs, x0) && good(objs, x1) && good(objs, x2); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(objs, ?H2) &*& not_oom_in(objs, result) == true &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs, H2, result) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(objs, ?H2) &*& not_oom_in(objs, result) == true &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs, H2, result) == true &*&
             grows(objs, H, objs, H2) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*& pointer(__args - 2, x2); @*/
 
@@ -93,7 +93,7 @@ Object *primitive_byte_array_at_put(Process *process, Object **__args)
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& pointer(__args - 2, ?x2) &*&
              good(objs, x0) && good(objs, x1) && good(objs, x2); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(objs, ?H2) &*& not_oom_in(objs, result) == true &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs, H2, result) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(objs, ?H2) &*& not_oom_in(objs, result) == true &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs, H2, result) == true &*&
             grows(objs, H, objs, H2) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*& pointer(__args - 2, x2); @*/
 {

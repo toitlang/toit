@@ -2420,7 +2420,7 @@ void Process::set_spawn_arguments(uint8* arguments)
 @render src/primitive_core.cc toit::primitive_main_arguments
 PRIMITIVE(main_arguments)
 /*@ requires process != 0 &*& [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& main_args(process, ?a) &*& (a == 0 ? true : msg_whole(a)); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             main_args(process, ?a2) &*& (a2 == 0 ? true : msg_whole(a2)) &*&
             (oom_error(prog, result) == false || a2 == a); @*/
 {
@@ -2504,7 +2504,7 @@ PRIMITIVE(main_arguments)
 @render src/primitive_core.cc toit::primitive_spawn_arguments
 PRIMITIVE(spawn_arguments)
 /*@ requires process != 0 &*& [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& spawn_args(process, ?a) &*& (a == 0 ? true : msg_whole(a)); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             spawn_args(process, ?a2) &*& (a2 == 0 ? true : msg_whole(a2)) &*&
             (oom_error(prog, result) == false || a2 == a); @*/
 {
@@ -2664,7 +2664,7 @@ PRIMITIVE(task_has_messages)
 PRIMITIVE(task_receive_message)
 /*@ requires process != 0 &*& [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              finalizer_ready(process, ?ready, ?pending, ?registered) &*& live_closures(objs, pending) == true &*& mailbox(process, ?m) &*& (m == 0 ? true : queued(m)); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             finalizer_ready(process, _, tail(pending), ready && keep_callback(head(pending)) ? cons(head(pending), registered) : registered) &*&
             live_closures(objs2, tail(pending)) == true &*& (ready ? result == closure_of(head(pending)) : true) &*& mailbox(process, ?m2) &*& (m2 == 0 ? true : queued(m2)) &*&
             (oom_error(prog, result) == false || m2 == m); @*/
@@ -2778,19 +2778,19 @@ PRIMITIVE(task_receive_message)
     array->at_put(0, Smi::from(system_message->type()));
     //@ assert heap(objs1, ?Ha);
     //@ put_step(objs, H, objs1, H1, Ha, array);
-    //@ ro_kept_write(process, objs, H, H1, Ha, array);
+    //@ fresh_write(process, objs, H, H1, Ha, array);
     array->at_put(1, Smi::from(system_message->gid()));
     //@ assert heap(objs1, ?Hb);
     //@ put_step(objs, H, objs1, Ha, Hb, array);
-    //@ ro_kept_write(process, objs, H, Ha, Hb, array);
+    //@ fresh_write(process, objs, H, Ha, Hb, array);
     array->at_put(2, Smi::from(system_message->pid()));
     //@ assert heap(objs1, ?Hc);
     //@ put_step(objs, H, objs1, Hb, Hc, array);
-    //@ ro_kept_write(process, objs, H, Hb, Hc, array);
+    //@ fresh_write(process, objs, H, Hb, Hc, array);
     array->at_put(3, decoded);
     //@ assert heap(objs1, ?Hd);
     //@ put_step(objs, H, objs1, Hc, Hd, array);
-    //@ ro_kept_write(process, objs, H, Hc, Hd, array);
+    //@ fresh_write(process, objs, H, Hc, Hd, array);
     //@ grows_class_of_grows(objs, H, objs1, Hd);
     result = array;
     //@ close dying(message);

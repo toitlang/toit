@@ -22,13 +22,42 @@
 // final call of the copy-on-write branch is on the new byte array, which
 // does not recurse).
 //
+// The card clause (README "The card clause"; for the generational
+// collector, not yet relied on): with the card table (model/card_table.h)
+// the instance's header card is marked by the store's barrier, no card
+// byte is cleared, and every other object keeps its words (`carded`,
+// `marks_kept`).
+//
 // Self-tests (run.sh): the depth limit of 357d1127 taken out; the program
-// heap check taken out (a read-only object would be written).
+// heap check taken out (a read-only object would be written); the card
+// clause's card-at-put-no-barrier, card-at-put-wrong-card,
+// card-barrier-granularity.
 #include "../model/objects.gen.h"
 #include "../model/retry.h"
 #include "byte_content.gen.h"
-
+#include "../model/card_table.h"
+// The card clause (README "The card clause"): the copy-on-write branch
+// writes the instance with Instance::at_put, whose write barrier is
+// verified here with ownership of the card table (card_table.h); the
+// shared model verifies the same body with a contract-only barrier (for
+// the fills of new objects, which need no mark).
+#define Instance_at_put__word_Objectp Instance_at_put_carded
+#define GcMetadata_insert_into_remembered_set__Instancep GcMetadata_insert_into_remembered_set_carded
 typedef unsigned long size_t;
+// C++: src/third_party/dartino/gc_metadata.h toit::GcMetadata::insert_into_remembered_set
+void GcMetadata_insert_into_remembered_set__Instancep(Instance *address);
+/*@ requires [_]GcMetadata_singleton_.remembered_set_bias_ |-> ?bias &*&
+               uchar_(table_address(card((uword)address),bias),_); @*/
+/*@ ensures u_character(table_address(card((uword)address),bias),GcMetadata_NEW_SPACE_POINTERS); @*/
+
+// C++: src/objects_inline.h toit::Instance::at_put
+void Instance_at_put__word_Objectp(Instance *self, word index, Object *value);
+/*@ requires heap(?objs, ?H) &*& mem(self, objs) == true &*& has_tag(H, self, INSTANCE_TAG) == true &*&
+             0 <= index &*& index < o_len(H(self)) &*& good(objs, value) == true &*&
+             card_table(?k0, ?cs) &*& k0 <= header_card(self) &*& header_card(self) < k0 + length(cs); @*/
+/*@ ensures heap(objs, put_field(H, self, index, value)) &*& grows(objs, H, objs, put_field(H, self, index, value)) == true &*&
+            card_table(k0, mark_card(k0, cs, self)); @*/
+
 // C++: src/objects.h toit::MutableBlob::MutableBlob
 void MutableBlob_ctor__uint8p_word(MutableBlob *self, uint8 *address, word length);
 //@ requires self->address_ |-> _ &*& self->length_ |-> _;
@@ -37,9 +66,11 @@ void MutableBlob_ctor__uint8p_word(MutableBlob *self, uint8 *address, word lengt
 // C++: src/objects_runtime.cc toit::Object::mutable_byte_content
 bool Object_mutable_byte_content__Processp_uint8pp_wordp_Errorpp_int(Object *self, Process *process, uint8 **content, word *length, Error **error, int depth);
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& good(objs, self) == true &*&
+             card_table(?k0, ?cs) &*& covered(process, objs, H, k0, length(cs)) == true &*&
              pointer_((void **)content, ?oc0) &*& intptr_(length, ?ol0) &*& pointer_((void **)error, _) &*&
              0 <= depth &*& depth <= Object_MAX_BYTE_CONTENT_DEPTH; @*/
 /*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& ro_kept(process, objs, H, H2) == true &*&
+            card_table(k0, ?cs2) &*& marks_kept(cs, cs2) == true &*& carded(objs, H, H2, k0, cs2) == true &*&
             pointer((void **)error, ?err) &*& (uword)err % 4 == 3 &*&
             (!oom_error(prog, err) || (!result && objs2 == objs && H2 == H && !has_tag(H, self, BYTE_ARRAY_TAG))) &*&
             result ? *content |-> ?a &*& *length |-> ?l &*& [_]mutable_result(objs2, H2, process, a, l, _) :
@@ -48,8 +79,10 @@ bool Object_mutable_byte_content__Processp_uint8pp_wordp_Errorpp_int(Object *sel
 // C++: src/objects_runtime.cc toit::Object::mutable_byte_content
 bool Object_mutable_byte_content__Processp_uint8pp_wordp_Errorpp(Object *self, Process *process, uint8 **content, word *length, Error **error);
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& good(objs, self) == true &*&
+             card_table(?k0, ?cs) &*& covered(process, objs, H, k0, length(cs)) == true &*&
              pointer_((void **)content, ?oc0) &*& intptr_(length, ?ol0) &*& pointer_((void **)error, _); @*/
 /*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& ro_kept(process, objs, H, H2) == true &*&
+            card_table(k0, ?cs2) &*& marks_kept(cs, cs2) == true &*& carded(objs, H, H2, k0, cs2) == true &*&
             pointer((void **)error, ?err) &*& (uword)err % 4 == 3 &*&
             (!oom_error(prog, err) || (!result && objs2 == objs && H2 == H && !has_tag(H, self, BYTE_ARRAY_TAG))) &*&
             result ? *content |-> ?a &*& *length |-> ?l &*& [_]mutable_result(objs2, H2, process, a, l, _) :
@@ -58,8 +91,10 @@ bool Object_mutable_byte_content__Processp_uint8pp_wordp_Errorpp(Object *self, P
 // C++: src/objects_runtime.cc toit::Object::mutable_byte_content
 bool Object_mutable_byte_content__Processp_MutableBlobp_Errorpp(Object *self, Process *process, MutableBlob *blob, Error **error);
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& good(objs, self) == true &*&
+             card_table(?k0, ?cs) &*& covered(process, objs, H, k0, length(cs)) == true &*&
              blob->address_ |-> _ &*& blob->length_ |-> _ &*& pointer_((void **)error, _); @*/
 /*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& ro_kept(process, objs, H, H2) == true &*&
+            card_table(k0, ?cs2) &*& marks_kept(cs, cs2) == true &*& carded(objs, H, H2, k0, cs2) == true &*&
             pointer((void **)error, ?err) &*& (uword)err % 4 == 3 &*& blob->address_ |-> ?a &*& blob->length_ |-> ?l &*&
             (!oom_error(prog, err) || (!result && objs2 == objs && H2 == H && !has_tag(H, self, BYTE_ARRAY_TAG))) &*&
             result ? [_]mutable_result(objs2, H2, process, a, l, _) : true; @*/

@@ -15,15 +15,31 @@
 // final call of the copy-on-write branch is on the new byte array, which
 // does not recurse).
 //
+// The card clause (README "The card clause"; for the generational
+// collector, not yet relied on): with the card table (model/card_table.h)
+// the instance's header card is marked by the store's barrier, no card
+// byte is cleared, and every other object keeps its words (`carded`,
+// `marks_kept`).
+//
 // Self-tests (run.sh): the depth limit of 357d1127 taken out; the program
-// heap check taken out (a read-only object would be written).
+// heap check taken out (a read-only object would be written); the card
+// clause's card-at-put-no-barrier, card-at-put-wrong-card,
+// card-barrier-granularity.
 @include ../model/model.cfg
+@static-member GcMetadata::singleton_
 @header mutable_byte_content.gen.h
 @verbatim
 #include "../model/objects.gen.h"
 #include "../model/retry.h"
 #include "byte_content.gen.h"
-
+#include "../model/card_table.h"
+// The card clause (README "The card clause"): the copy-on-write branch
+// writes the instance with Instance::at_put, whose write barrier is
+// verified here with ownership of the card table (card_table.h); the
+// shared model verifies the same body with a contract-only barrier (for
+// the fills of new objects, which need no mark).
+#define Instance_at_put__word_Objectp Instance_at_put_carded
+#define GcMetadata_insert_into_remembered_set__Instancep GcMetadata_insert_into_remembered_set_carded
 typedef unsigned long size_t;
 @verbatim-c
 // From VeriFast's bin/string.h (there: chars; uchars here). In the C file
@@ -33,7 +49,143 @@ void *memcpy(void *array, void *array0, size_t count);
 //@ requires uchars_(array, count, _) &*& [?f]uchars(array0, count, ?cs0);
 //@ ensures uchars(array, count, cs0) &*& [f]uchars(array0, count, cs0) &*& result == array;
 
+/*@
+// The barrier marks the card of the tagged address, which is the card of
+// the header word (raw(o) = o - 1, word aligned; a card is 32 words).
+lemma void barrier_card(void *o)
+  requires is_heap_w((uword)o) == true &*& 1 < (uword)o;
+  ensures card((uword)o) == header_card(o);
+{
+  div_rem_nonneg((uword)o - 1, GcMetadata_CARD_SIZE);
+  div_rem_nonneg_unique((uword)o, GcMetadata_CARD_SIZE, ((uword)o - 1) / GcMetadata_CARD_SIZE, ((uword)o - 1) % GcMetadata_CARD_SIZE + 1);
+}
+
+// The lemmas of model/card_table.h's card table.
+lemma void card_bytes_length(uword bias, int k, int n)
+    requires [?f]card_bytes(bias, k, n, ?cs);
+    ensures [f]card_bytes(bias, k, n, cs) &*& length(cs) == (n <= 0 ? 0 : n);
+{
+    open card_bytes(bias, k, n, cs);
+    if (n > 0) card_bytes_length(bias, k + 1, n - 1);
+    close [f]card_bytes(bias, k, n, cs);
+}
+
+lemma void card_bytes_take(uword bias, int k, int n, int i)
+    requires card_bytes(bias, k, n, ?cs) &*& 0 <= i &*& i < n;
+    ensures card_bytes(bias, k, i, take(i, cs)) &*& u_character(table_address(k + i, bias), nth(i, cs)) &*&
+            card_bytes(bias, k + i + 1, n - i - 1, drop(i + 1, cs));
+{
+    open card_bytes(bias, k, n, cs);
+    if (i == 0) {
+        close card_bytes(bias, k, 0, nil);
+    } else {
+        card_bytes_take(bias, k + 1, n - 1, i - 1);
+        assert card_bytes(bias, k + 1, i - 1, ?front);
+        close card_bytes(bias, k, i, cons(head(cs), front));
+    }
+}
+
+lemma void card_bytes_give(uword bias, int k, int n, int i, list<unsigned char> cs, unsigned char v)
+    requires card_bytes(bias, k, i, take(i, cs)) &*& u_character(table_address(k + i, bias), v) &*&
+             card_bytes(bias, k + i + 1, n - i - 1, drop(i + 1, cs)) &*& 0 <= i &*& i < n &*& length(cs) == n;
+    ensures card_bytes(bias, k, n, update(i, v, cs));
+{
+    open card_bytes(bias, k, i, take(i, cs));
+    switch (cs) {
+      case nil:
+      case cons(c0, cs0):
+        if (i == 0) {
+            close card_bytes(bias, k, n, update(i, v, cs));
+        } else {
+            card_bytes_give(bias, k + 1, n - 1, i - 1, cs0, v);
+            close card_bytes(bias, k, n, update(i, v, cs));
+        }
+    }
+}
+
+lemma void card_table_slot(uword address)
+    requires [?f]card_table(?k0, ?cs) &*& k0 <= card(address) &*& card(address) < k0 + length(cs);
+    ensures [f]card_table(k0, cs) &*& published_card(address, ?slot) &*& [_]GcMetadata_singleton_.remembered_set_ |-> ?table &*&
+            slot == (uint8 *)((uword)table + (card(address) - k0));
+{
+    open [f]card_table(k0, cs);
+    assert [_]GcMetadata_singleton_.lowest_address_ |-> ?first;
+    assert [_]GcMetadata_singleton_.heap_extent_ |-> ?extent;
+    assert [_]GcMetadata_singleton_.remembered_set_ |-> ?table;
+    assert [_]GcMetadata_singleton_.remembered_set_bias_ |-> ?bias;
+    card_bytes_length(bias, k0, card(extent));
+    div_rem_nonneg(first,GcMetadata_CARD_SIZE);
+    div_rem_nonneg(extent,GcMetadata_CARD_SIZE);
+    div_rem_nonneg(address,GcMetadata_CARD_SIZE);
+    assert first == card(first) * GcMetadata_CARD_SIZE;
+    assert extent == card(extent) * GcMetadata_CARD_SIZE;
+    assert address >= card(address) * GcMetadata_CARD_SIZE;
+    assert address < (card(address) + 1) * GcMetadata_CARD_SIZE;
+    div_rem_nonneg(address-first,GcMetadata_CARD_SIZE);
+    div_rem_nonneg_unique(address-first,GcMetadata_CARD_SIZE,card(address)-card(first),address%GcMetadata_CARD_SIZE);
+    close [f]card_table(k0, cs);
+    close published_card(address, (uint8 *)((uword)table + card(address-first)));
+}
+@*/
+
 @prototypes
+@render src/third_party/dartino/gc_metadata.h toit::GcMetadata::insert_into_remembered_set tu=src/objects_runtime.cc type=void(toit::Instance*) truncating
+  INLINE static void insert_into_remembered_set(T address)
+  /*@ requires [_]GcMetadata_singleton_.remembered_set_bias_ |-> ?bias &*&
+               uchar_(table_address(card((uword)address),bias),_); @*/
+  /*@ ensures u_character(table_address(card((uword)address),bias),GcMetadata_NEW_SPACE_POINTERS); @*/
+  {
+    static_assert(sizeof(T) == sizeof(uword), "invalid type size");
+    //@ shiftright_div((uword)address,sizeof(word) == 8 ? N8 : N7);
+    uword mark_byte = reinterpret_cast<uword>(address) >> CARD_SIZE_LOG_2;
+    mark_byte += singleton_.remembered_set_bias_;
+    *reinterpret_cast<uint8*>(mark_byte) = NEW_SPACE_POINTERS;
+  }
+
+@render src/objects_inline.h toit::Instance::at_put tu=src/objects_runtime.cc type=void(word,Object*)
+inline void Instance::at_put(word index, Object* value)
+/*@ requires heap(?objs, ?H) &*& mem(self, objs) == true &*& has_tag(H, self, INSTANCE_TAG) == true &*&
+             0 <= index &*& index < o_len(H(self)) &*& good(objs, value) == true &*&
+             card_table(?k0, ?cs) &*& k0 <= header_card(self) &*& header_card(self) < k0 + length(cs); @*/
+/*@ ensures heap(objs, put_field(H, self, index, value)) &*& grows(objs, H, objs, put_field(H, self, index, value)) == true &*&
+            card_table(k0, mark_card(k0, cs, self)); @*/
+{
+  // The card of the header: its byte, taken out of the table.
+  //@ heap_facts(self);
+  //@ barrier_card(self);
+  // It is the published table's byte of that card (remembered_set_for).
+  //@ card_table_slot((uword)self);
+  //@ published_card_address((uword)self);
+  //@ leak published_card(_, _);
+  //@ open card_table(k0, cs);
+  //@ assert [_]GcMetadata_singleton_.remembered_set_bias_ |-> ?bias &*& [_]GcMetadata_singleton_.heap_extent_ |-> ?extent;
+  //@ card_bytes_length(bias, k0, card(extent));
+  //@ card_bytes_take(bias, k0, card(extent), header_card(self) - k0);
+  //@ open u_character(table_address(header_card(self), bias), _);
+  GcMetadata::insert_into_remembered_set(this);
+  //@ card_bytes_give(bias, k0, card(extent), header_card(self) - k0, cs, GcMetadata_NEW_SPACE_POINTERS);
+  //@ close card_table(k0, mark_card(k0, cs, self));
+  //@ heap_open(self);
+  //@ open body(self, _, _, _, _, _);
+  //@ open instance_body(self, _, _);
+  //@ pointers_focus((void **)raw(self) + 1, index);
+  //@ div_rem_nonneg_unique(Instance_HEADER_SIZE + index * WORD_SIZE, WORD_SIZE, 1 + index, 0);
+  _at_put(_offset_from(index), value);
+  //@ pointers_unfocus((void **)raw(self) + 1, index, o_words(H(self)));
+  //@ fixpoint(void *, oinfo) H2 = put_field(H, self, index, value);
+  //@ close instance_body(self, o_len(H(self)), update(index, value, o_words(H(self))));
+  //@ close body(self, 2 * INSTANCE_TAG, o_len(H2(self)), o_aux(H2(self)), o_number(H2(self)), o_words(H2(self)));
+  //@ open heap_rest(objs, H, self);
+  //@ distinct_mem_remove(self, objs);
+  //@ heap_rest_put(remove(self, objs), objs, H, self, index, value);
+  //@ close heap_rest(objs, H2, self);
+  //@ open header(self, _);
+  //@ close header(self, o_hw(H2(self)));
+  //@ forall_good_update(o_words(H(self)), objs, index, value);
+  //@ grows_put_field(objs, H, self, index, value);
+  //@ heap_close(self);
+}
+
 @render src/objects.h toit::MutableBlob::MutableBlob tu=src/objects_runtime.cc params=2
   MutableBlob(uint8* address, word length)
       : address_(address), length_(length)
@@ -44,15 +196,18 @@ void *memcpy(void *array, void *array0, size_t count);
 @render src/objects_runtime.cc toit::Object::mutable_byte_content params=5
 bool Object::mutable_byte_content(Process* process, uint8** content, word* length, Error** error, int depth)
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& good(objs, self) == true &*&
+             card_table(?k0, ?cs) &*& covered(process, objs, H, k0, length(cs)) == true &*&
              pointer_((void **)content, ?oc0) &*& intptr_(length, ?ol0) &*& pointer_((void **)error, _) &*&
              0 <= depth &*& depth <= Object_MAX_BYTE_CONTENT_DEPTH; @*/
 /*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& ro_kept(process, objs, H, H2) == true &*&
+            card_table(k0, ?cs2) &*& marks_kept(cs, cs2) == true &*& carded(objs, H, H2, k0, cs2) == true &*&
             pointer((void **)error, ?err) &*& (uword)err % 4 == 3 &*&
             (!oom_error(prog, err) || (!result && objs2 == objs && H2 == H && !has_tag(H, self, BYTE_ARRAY_TAG))) &*&
             result ? *content |-> ?a &*& *length |-> ?l &*& [_]mutable_result(objs2, H2, process, a, l, _) :
               pointer_((void **)content, ?oc) &*& intptr_(length, ?ol) &*& (oc0 == none || oc != none) &*& (ol0 == none || ol != none); @*/
 {
   //@ grows_refl(objs, H);
+  //@ marks_kept_refl(cs);
   //@ process_program(process);
   *error = Error::from(process->program()->wrong_object_type());  // Default error if we return false.
   //@ assert pointer((void **)error, ?e0);
@@ -112,6 +267,13 @@ bool Object::mutable_byte_content(Process* process, uint8** content, word* lengt
     //@ ro_obj_process(process, new_backing);
     //@ same_obj_kept(objs, H, H2, b);
     //@ same_obj_kept(objs, H, H2, instance);
+    // The instance's header card is among the card bytes (covered: an
+    // instance outside the program heap).
+    //@ forall_mem(instance, objs, (card_covered)(process, H, k0, length(cs)));
+    //@ list<unsigned char> csa = mark_card(k0, cs, instance);
+    //@ marks_kept_mark(k0, cs, instance);
+    //@ marks_kept_mark(k0, csa, instance);
+    //@ marks_kept_trans(cs, csa, mark_card(k0, csa, instance));
 
     ByteArray::Bytes bytes(ByteArray::cast(new_backing));
     //@ heap_holes_open();
@@ -136,10 +298,20 @@ bool Object::mutable_byte_content(Process* process, uint8** content, word* lengt
     // The instance passed the program heap check above.
     //@ ro_kept_write(process, objs, H, H2, H3, instance);
     //@ ro_kept_write(process, objs, H, H3, H4, instance);
+    // The card clause: the instance's card is marked; the new byte array
+    // is no instance (covered).
+    //@ list<unsigned char> csb = mark_card(k0, csa, instance);
+    //@ carded_write(objs, H, H2, H3, k0, csb, instance);
+    //@ carded_write(objs, H, H3, H4, k0, csb, instance);
+    //@ covered_grows(process, objs, H, objs2, H4, k0, length(cs));
+    //@ covered_alloc(process, objs, H4, k0, length(cs), new_backing);
     return new_backing->mutable_byte_content(process, content, length, error);
     //@ assert heap(?objs5, ?H5);
     //@ grows_trans(objs, H, objs2, H4, objs5, H5);
     //@ ro_kept_trans(process, objs, H, objs2, H4, H5);
+    //@ assert card_table(k0, ?csc);
+    //@ carded_trans(objs, H, objs2, H4, H5, k0, csb, csc);
+    //@ marks_kept_trans(cs, csb, csc);
   } else if (instance->class_id() == program->byte_array_slice_class_id()) {
     auto byte_array = instance->at(Instance::BYTE_ARRAY_SLICE_BYTE_ARRAY_INDEX);
     auto from = instance->at(Instance::BYTE_ARRAY_SLICE_FROM_INDEX);
@@ -171,8 +343,10 @@ bool Object::mutable_byte_content(Process* process, uint8** content, word* lengt
 @render src/objects_runtime.cc toit::Object::mutable_byte_content params=4
 bool Object::mutable_byte_content(Process* process, uint8** content, word* length, Error** error)
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& good(objs, self) == true &*&
+             card_table(?k0, ?cs) &*& covered(process, objs, H, k0, length(cs)) == true &*&
              pointer_((void **)content, ?oc0) &*& intptr_(length, ?ol0) &*& pointer_((void **)error, _); @*/
 /*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& ro_kept(process, objs, H, H2) == true &*&
+            card_table(k0, ?cs2) &*& marks_kept(cs, cs2) == true &*& carded(objs, H, H2, k0, cs2) == true &*&
             pointer((void **)error, ?err) &*& (uword)err % 4 == 3 &*&
             (!oom_error(prog, err) || (!result && objs2 == objs && H2 == H && !has_tag(H, self, BYTE_ARRAY_TAG))) &*&
             result ? *content |-> ?a &*& *length |-> ?l &*& [_]mutable_result(objs2, H2, process, a, l, _) :
@@ -184,8 +358,10 @@ bool Object::mutable_byte_content(Process* process, uint8** content, word* lengt
 @render src/objects_runtime.cc toit::Object::mutable_byte_content type=bool(Process*,MutableBlob*,Error**)
 bool Object::mutable_byte_content(Process* process, MutableBlob* blob, Error** error)
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& good(objs, self) == true &*&
+             card_table(?k0, ?cs) &*& covered(process, objs, H, k0, length(cs)) == true &*&
              blob->address_ |-> _ &*& blob->length_ |-> _ &*& pointer_((void **)error, _); @*/
 /*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& ro_kept(process, objs, H, H2) == true &*&
+            card_table(k0, ?cs2) &*& marks_kept(cs, cs2) == true &*& carded(objs, H, H2, k0, cs2) == true &*&
             pointer((void **)error, ?err) &*& (uword)err % 4 == 3 &*& blob->address_ |-> ?a &*& blob->length_ |-> ?l &*&
             (!oom_error(prog, err) || (!result && objs2 == objs && H2 == H && !has_tag(H, self, BYTE_ARRAY_TAG))) &*&
             result ? [_]mutable_result(objs2, H2, process, a, l, _) : true; @*/

@@ -50,13 +50,13 @@ char *OS_get_architecture(void);
 // C++: src/primitive_core.cc toit::primitive_platform
 Object *primitive_platform(Process *process, Object **__args);
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H);
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
             string_copy_result(prog, objs, H, objs2, H2, result, 8) == true; @*/
 
 // C++: src/primitive_core.cc toit::primitive_architecture
 Object *primitive_architecture(Process *process, Object **__args);
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H);
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
             string_copy_result(prog, objs, H, objs2, H2, result, 5) == true; @*/
 
 // C++: src/os_esp32.cc toit::OS::get_platform
@@ -78,7 +78,7 @@ char *OS_get_architecture(void)
 // C++: src/primitive_core.cc toit::primitive_platform
 Object *primitive_platform(Process *process, Object **__args)
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H);
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
             string_copy_result(prog, objs, H, objs2, H2, result, 8) == true; @*/
 {
   char *platform_name = OS_get_platform();
@@ -96,7 +96,7 @@ Object *primitive_platform(Process *process, Object **__args)
 // C++: src/primitive_core.cc toit::primitive_architecture
 Object *primitive_architecture(Process *process, Object **__args)
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H);
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
             string_copy_result(prog, objs, H, objs2, H2, result, 5) == true; @*/
 {
   char *architecture_name = OS_get_architecture();

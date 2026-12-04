@@ -40,7 +40,7 @@ lemma void clock_array_words(Array *a)
 // C++: src/primitive_core.cc toit::primitive_time
 Object *primitive_time(Process *process, Object **__args);
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?arg);
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, arg) &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, arg) &*&
             grows(objs, H, objs2, H2) == true &*& (good(objs2, result) || (uword)result % 4 == 3); @*/
 
 // C++: src/primitive.h toit::Primitive::is_error
@@ -51,7 +51,7 @@ bool Primitive_is_error(Object *object);
 // C++: src/primitive_core.cc toit::primitive_get_real_time_clock
 Object *primitive_get_real_time_clock(Process *process, Object **__args);
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& clock_sample(?ok, ?sec, ?nsec);
-/*@ ensures [f]process(process, prog, ids) &*& heap(?final_objs, ?final_H) &*& ro_kept(process, objs, H, final_H) == true &*& oom_clean(objs, H, final_objs, final_H, result) == true &*& grows(objs, H, final_objs, final_H) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?final_objs, ?final_H) &*& ro_kept(process, objs, H, final_H) == true &*& refs_kept(objs, H, final_H) == true &*& oom_clean(objs, H, final_objs, final_H, result) == true &*& grows(objs, H, final_objs, final_H) == true &*&
             (((uword)result == 4 * Program_ALLOCATION_FAILED_INDEX + 3 && final_objs == objs && final_H == H) ||
              (!ok && (uword)result == 4 * Program_ERROR_INDEX + 3) ||
              (ok && (!smi_range(sec) || !smi_range(nsec)) && (uword)result == ((uword)root_allocation_failed(prog) | 3)) ||
@@ -62,7 +62,7 @@ Object *primitive_get_real_time_clock(Process *process, Object **__args);
 // C++: src/primitive_core.cc toit::primitive_time
 Object *primitive_time(Process *process, Object **__args)
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?arg);
-/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, arg) &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& pointer(__args, arg) &*&
             grows(objs, H, objs2, H2) == true &*& (good(objs2, result) || (uword)result % 4 == 3); @*/
 {
   //@ grows_refl(objs, H);
@@ -91,7 +91,7 @@ bool Primitive_is_error(Object *object)
 // C++: src/primitive_core.cc toit::primitive_get_real_time_clock
 Object *primitive_get_real_time_clock(Process *process, Object **__args)
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& clock_sample(?ok, ?sec, ?nsec);
-/*@ ensures [f]process(process, prog, ids) &*& heap(?final_objs, ?final_H) &*& ro_kept(process, objs, H, final_H) == true &*& oom_clean(objs, H, final_objs, final_H, result) == true &*& grows(objs, H, final_objs, final_H) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?final_objs, ?final_H) &*& ro_kept(process, objs, H, final_H) == true &*& refs_kept(objs, H, final_H) == true &*& oom_clean(objs, H, final_objs, final_H, result) == true &*& grows(objs, H, final_objs, final_H) == true &*&
             (((uword)result == 4 * Program_ALLOCATION_FAILED_INDEX + 3 && final_objs == objs && final_H == H) ||
              (!ok && (uword)result == 4 * Program_ERROR_INDEX + 3) ||
              (ok && (!smi_range(sec) || !smi_range(nsec)) && (uword)result == ((uword)root_allocation_failed(prog) | 3)) ||
@@ -118,6 +118,7 @@ Object *primitive_get_real_time_clock(Process *process, Object **__args)
   //@ assert heap(?objs2, ?H2);
   //@ grows_trans(objs, H, objs1, H1, objs2, H2);
   //@ ro_kept_trans(process, objs, H, objs1, H1, H2);
+  //@ refs_kept_trans(objs, H, objs1, H1, H2);
   //@ if (objs2 != objs1) { subset_cons(result, objs); same_obj_trans(objs, H, objs1, H1, H2); }
   if (Primitive_is_error(tv_sec)) {
     return tv_sec;
@@ -126,6 +127,7 @@ Object *primitive_get_real_time_clock(Process *process, Object **__args)
   //@ assert heap(?objs3, ?H3);
   //@ grows_trans(objs, H, objs2, H2, objs3, H3);
   //@ ro_kept_trans(process, objs, H, objs2, H2, H3);
+  //@ refs_kept_trans(objs, H, objs2, H2, H3);
   if (Primitive_is_error(tv_nsec)) {
     return tv_nsec;
   }
@@ -137,11 +139,11 @@ Object *primitive_get_real_time_clock(Process *process, Object **__args)
   Array_at_put__word_Objectp(result, 0, tv_sec);
   //@ assert heap(objs3, ?H4);
   //@ grows_trans(objs, H, objs3, H3, objs3, H4);
-  //@ ro_kept_write(process, objs, H, H3, H4, result);
+  //@ fresh_write(process, objs, H, H3, H4, result);
   Array_at_put__word_Objectp(result, 1, tv_nsec);
   //@ assert heap(objs3, ?H5);
   //@ grows_trans(objs, H, objs3, H4, objs3, H5);
-  //@ ro_kept_write(process, objs, H, H4, H5, result);
+  //@ fresh_write(process, objs, H, H4, H5, result);
   return result;
 }
 

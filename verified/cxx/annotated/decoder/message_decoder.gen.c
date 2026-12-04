@@ -1485,14 +1485,14 @@ void Process_clear_spawn_arguments(Process *self);
 // C++: src/primitive_core.cc toit::primitive_main_arguments
 Object *primitive_main_arguments(Process *process, Object **__args);
 /*@ requires process != 0 &*& [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& main_args(process, ?a) &*& (a == 0 ? true : msg_whole(a)); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             main_args(process, ?a2) &*& (a2 == 0 ? true : msg_whole(a2)) &*&
             (oom_error(prog, result) == false || a2 == a); @*/
 
 // C++: src/primitive_core.cc toit::primitive_spawn_arguments
 Object *primitive_spawn_arguments(Process *process, Object **__args);
 /*@ requires process != 0 &*& [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& spawn_args(process, ?a) &*& (a == 0 ? true : msg_whole(a)); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             spawn_args(process, ?a2) &*& (a2 == 0 ? true : msg_whole(a2)) &*&
             (oom_error(prog, result) == false || a2 == a); @*/
 
@@ -1534,7 +1534,7 @@ Object *primitive_task_has_messages(Process *process, Object **__args);
 Object *primitive_task_receive_message(Process *process, Object **__args);
 /*@ requires process != 0 &*& [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              finalizer_ready(process, ?ready, ?pending, ?registered) &*& live_closures(objs, pending) == true &*& mailbox(process, ?m) &*& (m == 0 ? true : queued(m)); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             finalizer_ready(process, _, tail(pending), ready && keep_callback(head(pending)) ? cons(head(pending), registered) : registered) &*&
             live_closures(objs2, tail(pending)) == true &*& (ready ? result == closure_of(head(pending)) : true) &*& mailbox(process, ?m2) &*& (m2 == 0 ? true : queued(m2)) &*&
             (oom_error(prog, result) == false || m2 == m); @*/
@@ -3014,7 +3014,7 @@ void Process_clear_spawn_arguments(Process *self)
 // C++: src/primitive_core.cc toit::primitive_main_arguments
 Object *primitive_main_arguments(Process *process, Object **__args)
 /*@ requires process != 0 &*& [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& main_args(process, ?a) &*& (a == 0 ? true : msg_whole(a)); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             main_args(process, ?a2) &*& (a2 == 0 ? true : msg_whole(a2)) &*&
             (oom_error(prog, result) == false || a2 == a); @*/
 {
@@ -3091,7 +3091,7 @@ Object *primitive_main_arguments(Process *process, Object **__args)
 // C++: src/primitive_core.cc toit::primitive_spawn_arguments
 Object *primitive_spawn_arguments(Process *process, Object **__args)
 /*@ requires process != 0 &*& [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& spawn_args(process, ?a) &*& (a == 0 ? true : msg_whole(a)); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             spawn_args(process, ?a2) &*& (a2 == 0 ? true : msg_whole(a2)) &*&
             (oom_error(prog, result) == false || a2 == a); @*/
 {
@@ -3258,7 +3258,7 @@ Object *primitive_task_has_messages(Process *process, Object **__args)
 Object *primitive_task_receive_message(Process *process, Object **__args)
 /*@ requires process != 0 &*& [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              finalizer_ready(process, ?ready, ?pending, ?registered) &*& live_closures(objs, pending) == true &*& mailbox(process, ?m) &*& (m == 0 ? true : queued(m)); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& grows_class(objs, H, objs2, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
             finalizer_ready(process, _, tail(pending), ready && keep_callback(head(pending)) ? cons(head(pending), registered) : registered) &*&
             live_closures(objs2, tail(pending)) == true &*& (ready ? result == closure_of(head(pending)) : true) &*& mailbox(process, ?m2) &*& (m2 == 0 ? true : queued(m2)) &*&
             (oom_error(prog, result) == false || m2 == m); @*/
@@ -3357,19 +3357,19 @@ Object *primitive_task_receive_message(Process *process, Object **__args)
     Array_at_put__word_Smip(array, 0, Smi_from((word)SystemMessage_type(system_message)));
     //@ assert heap(objs1, ?Ha);
     //@ put_step(objs, H, objs1, H1, Ha, array);
-    //@ ro_kept_write(process, objs, H, H1, Ha, array);
+    //@ fresh_write(process, objs, H, H1, Ha, array);
     Array_at_put__word_Smip(array, 1, Smi_from((word)SystemMessage_gid(system_message)));
     //@ assert heap(objs1, ?Hb);
     //@ put_step(objs, H, objs1, Ha, Hb, array);
-    //@ ro_kept_write(process, objs, H, Ha, Hb, array);
+    //@ fresh_write(process, objs, H, Ha, Hb, array);
     Array_at_put__word_Smip(array, 2, Smi_from((word)SystemMessage_pid(system_message)));
     //@ assert heap(objs1, ?Hc);
     //@ put_step(objs, H, objs1, Hb, Hc, array);
-    //@ ro_kept_write(process, objs, H, Hb, Hc, array);
+    //@ fresh_write(process, objs, H, Hb, Hc, array);
     Array_at_put__word_Objectp(array, 3, decoded);
     //@ assert heap(objs1, ?Hd);
     //@ put_step(objs, H, objs1, Hc, Hd, array);
-    //@ ro_kept_write(process, objs, H, Hc, Hd, array);
+    //@ fresh_write(process, objs, H, Hc, Hd, array);
     //@ grows_class_of_grows(objs, H, objs1, Hd);
     result = array;
     //@ close dying(message);

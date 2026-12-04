@@ -7,6 +7,7 @@
 
 // Copyright (C) 2026 Toit contributors.
 #include "free_list.gen.h"
+#include "../model/card_table.h"
 //@ #include "../model/arith.gh"
 //@ #include "scan_positions.gh"
 
@@ -23,18 +24,7 @@ bool Space_is_empty(Space *self);
 //@ ensures result == empty;
 struct Chunk { uword start_; uword end_; Space *owner_; uword scavenge_pointer_; };
 typedef struct Chunk Chunk;
-// The metadata subsystem owns a separate table of object starts.
-typedef struct GcMetadata {
-  uword starts_bias_;
-  uword mark_bits_bias_;
-  uword remembered_set_bias_;
-  uword overflow_bits_bias_;
-  uword lowest_address_;
-  uword heap_extent_;
-  uint8 *page_type_bytes_;
-  uint8 *remembered_set_;
-} GcMetadata;
-extern GcMetadata GcMetadata_singleton_;
+// GcMetadata, card and table_address: card_table.h.
 void *memset(void *dest, int value, size_t count);
 //@ requires uchars_(dest, count, _) &*& 0 <= value &*& value <= 255;
 //@ ensures uchars_(dest, count, ?bytes) &*& all_eq(bytes, some(value)) == true &*& result == dest;
@@ -42,10 +32,6 @@ void *memset(void *dest, int value, size_t count);
 /*@
 fixpoint bool metadata_contains(uword lowest,uword extent,uword address) {
   return lowest <= address && address <= truncate_unsigned(lowest+extent,8*sizeof(word));
-}
-fixpoint int card(uword address) { return address / GcMetadata_CARD_SIZE; }
-fixpoint uint8 *table_address(int index,uword bias) {
-  return (uint8 *)truncate_unsigned(index+bias,8*sizeof(word));
 }
 predicate start_slot(uword address; option<uint8> value) =
   [_]GcMetadata_singleton_.starts_bias_ |-> ?bias &*& uchar_(table_address(card(address),bias),value);

@@ -596,6 +596,16 @@ lemma void grows_put_field(list<void *> objs, fixpoint(void *, oinfo) H, void *o
   requires true;
   ensures grows(objs, H, objs, put_field(H, o, index, v)) == true;
 
+// The steps of the field stores (Instance::at_put), for the renderings
+// that verify that body again (blob/mutable_byte_content.render).
+lemma void heap_rest_put(list<void *> xs, list<void *> objs, fixpoint(void *, oinfo) H, void *o, int index, void *v);
+  requires foreach(xs, heap_obj(objs, H)) &*& mem(o, xs) == false;
+  ensures foreach(xs, heap_obj(objs, put_field(H, o, index, v)));
+
+lemma void forall_good_update(list<void *> ws, list<void *> objs, int i, void *v);
+  requires forall(ws, (good)(objs)) == true &*& good(objs, v) == true;
+  ensures forall(update(i, v, ws), (good)(objs)) == true;
+
 lemma void grows_alloc(list<void *> objs, fixpoint(void *, oinfo) H, void *r, fixpoint(void *, oinfo) H2);
   requires forall(objs, (same_obj)(H, H2)) == true;
   ensures grows(objs, H, cons(r, objs), H2) == true;
@@ -718,6 +728,133 @@ lemma void ro_kept_trans(Process *p, list<void *> objs, fixpoint(void *, oinfo) 
 lemma void ro_kept_write(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2, void *o);
   requires ro_kept(p, objs, H, H1) == true &*& (mem(o, objs) == false || in_program_heap(p, o) == false) &*& H2 == fupdate(H1, o, H2(o));
   ensures ro_kept(p, objs, H, H2) == true;
+
+// The card clause of the primitive heap contract (CONTRACTS.toml
+// [prim_cards]; README "The card clause"): for the generational collector,
+// not yet relied on. A minor collection is sound under the remembered-set
+// invariant: every old, writable object that holds a reference to a young
+// object has the card of its header marked in the GC's remembered set
+// (GcMetadata, src/third_party/dartino/gc_metadata.h). A primitive keeps it
+// when, after it returns, every object of the heap before the call whose
+// reference words it changed has its header's card marked and no card
+// byte was cleared. The words of `oinfo` that hold references are an
+// object's `o_words` (an instance's fields, an array's elements); the
+// header, the length, the auxiliary words (a blob's length, external
+// address and tag) and a large integer's number hold none.
+//
+// "Writes no reference" (refs_kept): every object of the heap before the
+// call keeps its words, for every result; then no card needs a mark. The
+// first two disjuncts imply the third (as ro_kept's).
+fixpoint bool words_same(fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2, void *o) { return o_words(H2(o)) == o_words(H(o)); }
+fixpoint bool refs_kept(list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2) {
+  return H2 == H || forall(objs, (same_obj)(H, H2)) || forall(objs, (words_same)(H, H2));
+}
+
+lemma void refs_kept_forall(list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2);
+  requires refs_kept(objs, H, H2) == true;
+  ensures forall(objs, (words_same)(H, H2)) == true;
+
+lemma void refs_kept_trans(list<void *> objs, fixpoint(void *, oinfo) H, list<void *> objs1, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2);
+  requires refs_kept(objs, H, H1) == true &*& subset(objs, objs1) == true &*& refs_kept(objs1, H1, H2) == true;
+  ensures refs_kept(objs, H, H2) == true;
+
+// A write of one object o (H2 differs from H1 at most at o) that is new
+// (not one of objs) or keeps o's words (a header bit).
+lemma void refs_kept_write(list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2, void *o);
+  requires refs_kept(objs, H, H1) == true &*& (mem(o, objs) == false || o_words(H2(o)) == o_words(H1(o))) &*& H2 == fupdate(H1, o, H2(o));
+  ensures refs_kept(objs, H, H2) == true;
+
+// Both clauses at a store into a new object (one step: the fills of new
+// arrays).
+lemma void fresh_write(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2, void *o);
+  requires ro_kept(p, objs, H, H1) == true &*& refs_kept(objs, H, H1) == true &*& mem(o, objs) == false &*& H2 == fupdate(H1, o, H2(o));
+  ensures ro_kept(p, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true;
+
+// "Marks the card of what it writes": the card bytes cs of the cards k0 ..
+// k0 + length(cs) - 1 (model/card_table.h `card_table`: the bytes of the
+// published heap's cards at their biased addresses). The card of an
+// object's header (the barrier marks the card of the tagged address, the
+// same card: blob/mutable_byte_content.render `barrier_card`); a card is
+// marked when its byte is NEW_SPACE_POINTERS, the barrier's value; a card
+// byte only stays or becomes NEW_SPACE_POINTERS (`marks_kept`: marks only
+// accumulate, no byte is cleared).
+fixpoint int header_card(void *o) { return ((uword)o - 1) / GcMetadata_CARD_SIZE; }
+fixpoint bool card_marked(int k0, list<unsigned char> cs, void *o) {
+  return k0 <= header_card(o) && header_card(o) < k0 + length(cs) && nth(header_card(o) - k0, cs) == GcMetadata_NEW_SPACE_POINTERS;
+}
+fixpoint bool marks_kept(list<unsigned char> cs, list<unsigned char> cs2) {
+  switch (cs) {
+    case nil: return cs2 == nil;
+    case cons(c, t): return cs2 != nil && (head(cs2) == c || head(cs2) == GcMetadata_NEW_SPACE_POINTERS) && marks_kept(t, tail(cs2));
+  }
+}
+fixpoint bool carded_obj(fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2, int k0, list<unsigned char> cs, void *o) {
+  return o_words(H2(o)) == o_words(H(o)) || card_marked(k0, cs, o);
+}
+// The clause: every object of objs whose words changed has its header's
+// card marked in cs (the card bytes after the call; with marks_kept from
+// the bytes before it). The first two disjuncts imply the third.
+fixpoint bool carded(list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2, int k0, list<unsigned char> cs) {
+  return H2 == H || forall(objs, (same_obj)(H, H2)) || forall(objs, (carded_obj)(H, H2, k0, cs));
+}
+// The objects the barrier may write (instances outside the program heap)
+// have their header's card among the bytes: the published heap covers the
+// process heap (the metadata setup check; a hypothesis of the clause).
+fixpoint bool card_covered(Process *p, fixpoint(void *, oinfo) H, int k0, int n, void *o) {
+  return in_program_heap(p, o) || !has_tag(H, o, INSTANCE_TAG) || (k0 <= header_card(o) && header_card(o) < k0 + n);
+}
+fixpoint bool covered(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, int k0, int n) {
+  return forall(objs, (card_covered)(p, H, k0, n));
+}
+fixpoint list<unsigned char> mark_card(int k0, list<unsigned char> cs, void *o) {
+  return update(header_card(o) - k0, GcMetadata_NEW_SPACE_POINTERS, cs);
+}
+
+lemma void marks_kept_refl(list<unsigned char> cs);
+  requires true;
+  ensures marks_kept(cs, cs) == true;
+
+lemma void marks_kept_trans(list<unsigned char> cs, list<unsigned char> cs1, list<unsigned char> cs2);
+  requires marks_kept(cs, cs1) == true &*& marks_kept(cs1, cs2) == true;
+  ensures marks_kept(cs, cs2) == true;
+
+lemma void marks_kept_mark(int k0, list<unsigned char> cs, void *o);
+  requires k0 <= header_card(o) &*& header_card(o) < k0 + length(cs);
+  ensures marks_kept(cs, mark_card(k0, cs, o)) == true &*& card_marked(k0, mark_card(k0, cs, o), o) == true &*&
+          length(mark_card(k0, cs, o)) == length(cs);
+
+lemma void card_marked_kept(int k0, list<unsigned char> cs, list<unsigned char> cs2, void *o);
+  requires card_marked(k0, cs, o) == true &*& marks_kept(cs, cs2) == true;
+  ensures card_marked(k0, cs2, o) == true;
+
+lemma void marks_kept_length(list<unsigned char> cs, list<unsigned char> cs2);
+  requires marks_kept(cs, cs2) == true;
+  ensures length(cs2) == length(cs);
+
+lemma void carded_forall(list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H2, int k0, list<unsigned char> cs);
+  requires carded(objs, H, H2, k0, cs) == true;
+  ensures forall(objs, (carded_obj)(H, H2, k0, cs)) == true;
+
+// Composition: a change that kept the clause with bytes cs1, then one with
+// bytes cs2 that kept every mark of cs1.
+lemma void carded_trans(list<void *> objs, fixpoint(void *, oinfo) H, list<void *> objs1, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2, int k0, list<unsigned char> cs1, list<unsigned char> cs2);
+  requires carded(objs, H, H1, k0, cs1) == true &*& subset(objs, objs1) == true &*& carded(objs1, H1, H2, k0, cs2) == true &*& marks_kept(cs1, cs2) == true;
+  ensures carded(objs, H, H2, k0, cs2) == true;
+
+// A write of one object o whose card is marked, or which is new.
+lemma void carded_write(list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2, int k0, list<unsigned char> cs, void *o);
+  requires carded(objs, H, H1, k0, cs) == true &*& (mem(o, objs) == false || card_marked(k0, cs, o) == true) &*& H2 == fupdate(H1, o, H2(o));
+  ensures carded(objs, H, H2, k0, cs) == true;
+
+// Coverage is a property of the headers, which a growing heap keeps; a new
+// object that is no instance is covered.
+lemma void covered_grows(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, list<void *> objs2, fixpoint(void *, oinfo) H2, int k0, int n);
+  requires covered(p, objs, H, k0, n) == true &*& grows(objs, H, objs2, H2) == true;
+  ensures covered(p, objs, H2, k0, n) == true;
+
+lemma void covered_alloc(Process *p, list<void *> objs, fixpoint(void *, oinfo) H, int k0, int n, void *r);
+  requires covered(p, objs, H, k0, n) == true &*& has_tag(H, r, INSTANCE_TAG) == false;
+  ensures covered(p, cons(r, objs), H, k0, n) == true;
 @*/
 
 //@ fixpoint HeapObject *process_null(Process *p);

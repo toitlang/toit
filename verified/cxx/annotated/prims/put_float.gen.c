@@ -75,19 +75,19 @@ word MutableBlob_length(MutableBlob *self);
 
 // C++: src/primitive_core.cc toit::primitive_put_float_32_little_endian
 Object *primitive_put_float_32_little_endian(Process *process, Object **__args);
-/*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
+/*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& card_table(?k0, ?cards) &*& covered(process, objs, H, k0, length(cards)) == true &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& pointer(__args - 2, ?x2) &*& pointer(__args - 3, ?x3) &*&
              good(objs, x1) && good(objs, x3); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& card_table(k0, ?cards2) &*& marks_kept(cards, cards2) == true &*& carded(objs, H, H2, k0, cards2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_unchanged(prog, objs, H, objs2, H2, result) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*& pointer(__args - 2, x2) &*& pointer(__args - 3, x3); @*/
 
 // C++: src/primitive_core.cc toit::primitive_put_float_64_little_endian
 Object *primitive_put_float_64_little_endian(Process *process, Object **__args);
-/*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
+/*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& card_table(?k0, ?cards) &*& covered(process, objs, H, k0, length(cards)) == true &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& pointer(__args - 2, ?x2) &*& pointer(__args - 3, ?x3) &*&
              good(objs, x1) && good(objs, x3); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& card_table(k0, ?cards2) &*& marks_kept(cards, cards2) == true &*& carded(objs, H, H2, k0, cards2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_unchanged(prog, objs, H, objs2, H2, result) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*& pointer(__args - 2, x2) &*& pointer(__args - 3, x3); @*/
 
@@ -118,10 +118,10 @@ word MutableBlob_length(MutableBlob *self)
 
 // C++: src/primitive_core.cc toit::primitive_put_float_32_little_endian
 Object *primitive_put_float_32_little_endian(Process *process, Object **__args)
-/*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
+/*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& card_table(?k0, ?cards) &*& covered(process, objs, H, k0, length(cards)) == true &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& pointer(__args - 2, ?x2) &*& pointer(__args - 3, ?x3) &*&
              good(objs, x1) && good(objs, x3); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& card_table(k0, ?cards2) &*& marks_kept(cards, cards2) == true &*& carded(objs, H, H2, k0, cards2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_unchanged(prog, objs, H, objs2, H2, result) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*& pointer(__args - 2, x2) &*& pointer(__args - 3, x3); @*/
 {
@@ -184,10 +184,10 @@ Object *primitive_put_float_32_little_endian(Process *process, Object **__args)
 
 // C++: src/primitive_core.cc toit::primitive_put_float_64_little_endian
 Object *primitive_put_float_64_little_endian(Process *process, Object **__args)
-/*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
+/*@ requires [?fp]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& card_table(?k0, ?cards) &*& covered(process, objs, H, k0, length(cards)) == true &*&
              pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& pointer(__args - 2, ?x2) &*& pointer(__args - 3, ?x3) &*&
              good(objs, x1) && good(objs, x3); @*/
-/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& grows(objs, H, objs2, H2) == true &*&
+/*@ ensures [fp]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& card_table(k0, ?cards2) &*& marks_kept(cards, cards2) == true &*& carded(objs, H, H2, k0, cards2) == true &*& grows(objs, H, objs2, H2) == true &*&
             oom_unchanged(prog, objs, H, objs2, H2, result) == true &*&
             pointer(__args, x0) &*& pointer(__args - 1, x1) &*& pointer(__args - 2, x2) &*& pointer(__args - 3, x3); @*/
 {

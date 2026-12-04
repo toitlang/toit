@@ -74,20 +74,20 @@ Object *copy_float_string(Process *process, char *buffer, int length);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              fixed_buffer((char *)buffer, ?cap, length, ?text) &*& length <= MAX_BLOB; @*/
 /*@ ensures [f]process(process, prog, ids) &*& heap(?after, ?H2) &*& fixed_buffer((char *)buffer, cap, length, text) &*&
-            grows(objs, H, after, H2) == true &*& ro_kept(process, objs, H, H2) == true &*& fixed_result(objs, H, after, H2, result) == true &*&
+            grows(objs, H, after, H2) == true &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& fixed_result(objs, H, after, H2, result) == true &*&
             ((uword)result % 4 == 3 || blob_len(H2, result) == length); @*/
 
 // C++: src/primitive_core.cc toit::fixed_double_to_string
 Object *fixed_double_to_string(Process *process, int precision, double value);
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& 0 <= precision &*& precision <= 64;
-/*@ ensures [f]process(process, prog, ids) &*& heap(?after, ?H2) &*& grows(objs, H, after, H2) == true &*& ro_kept(process, objs, H, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?after, ?H2) &*& grows(objs, H, after, H2) == true &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*&
             fixed_result(objs, H, after, H2, result) == true; @*/
 
 // C++: src/primitive_core.cc toit::primitive_float_to_string
 Object *primitive_float_to_string(Process *process, Object **__args);
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
     pointer(__args, ?receiver_arg) &*& pointer(__args-1, ?precision_arg) &*& good(objs, receiver_arg) && good(objs, precision_arg); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?after, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, after, H2, result) == true &*& grows(objs, H, after, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?after, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, after, H2, result) == true &*& grows(objs, H, after, H2) == true &*&
     pointer(__args, receiver_arg) &*& pointer(__args-1, precision_arg) &*&
     (!has_tag(H, receiver_arg, DOUBLE_TAG) ? after == objs && H2 == H && (uword)result == 4*Program_WRONG_OBJECT_TYPE_INDEX+3 :
      (uword)result % 4 == 3 ? after == objs && H2 == H &&
@@ -148,7 +148,7 @@ Object *copy_float_string(Process *process, char *buffer, int length)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              fixed_buffer((char *)buffer, ?cap, length, ?text) &*& length <= MAX_BLOB; @*/
 /*@ ensures [f]process(process, prog, ids) &*& heap(?after, ?H2) &*& fixed_buffer((char *)buffer, cap, length, text) &*&
-            grows(objs, H, after, H2) == true &*& ro_kept(process, objs, H, H2) == true &*& fixed_result(objs, H, after, H2, result) == true &*&
+            grows(objs, H, after, H2) == true &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& fixed_result(objs, H, after, H2, result) == true &*&
             ((uword)result % 4 == 3 || blob_len(H2, result) == length); @*/
 {
   //@ open fixed_buffer((char *)buffer, cap, length, text);
@@ -171,7 +171,7 @@ Object *copy_float_string(Process *process, char *buffer, int length)
 // C++: src/primitive_core.cc toit::fixed_double_to_string
 Object *fixed_double_to_string(Process *process, int precision, double value)
 //@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& 0 <= precision &*& precision <= 64;
-/*@ ensures [f]process(process, prog, ids) &*& heap(?after, ?H2) &*& grows(objs, H, after, H2) == true &*& ro_kept(process, objs, H, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?after, ?H2) &*& grows(objs, H, after, H2) == true &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*&
             fixed_result(objs, H, after, H2, result) == true; @*/
 {
   //@ grows_refl(objs, H);
@@ -208,7 +208,7 @@ Object *fixed_double_to_string(Process *process, int precision, double value)
 Object *primitive_float_to_string(Process *process, Object **__args)
 /*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
     pointer(__args, ?receiver_arg) &*& pointer(__args-1, ?precision_arg) &*& good(objs, receiver_arg) && good(objs, precision_arg); @*/
-/*@ ensures [f]process(process, prog, ids) &*& heap(?after, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& oom_clean(objs, H, after, H2, result) == true &*& grows(objs, H, after, H2) == true &*&
+/*@ ensures [f]process(process, prog, ids) &*& heap(?after, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, after, H2, result) == true &*& grows(objs, H, after, H2) == true &*&
     pointer(__args, receiver_arg) &*& pointer(__args-1, precision_arg) &*&
     (!has_tag(H, receiver_arg, DOUBLE_TAG) ? after == objs && H2 == H && (uword)result == 4*Program_WRONG_OBJECT_TYPE_INDEX+3 :
      (uword)result % 4 == 3 ? after == objs && H2 == H &&
