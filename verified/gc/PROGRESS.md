@@ -29,10 +29,10 @@ minor collection's card scan needs (`gscan::otiled`).
   `lemma_otiled_frame`, `lemma_otiled_scatter`, `lemma_old_tiled_scatter`
   (the write-back changes only words strictly inside objects) and
   `lemma_otiled_append` (the kept pages appended after the old pages).
-  Verus: 627 verified at 32 bits; at 64 bits 626 verified and 1 error,
-  `statement::collect`, which fails the same way on wip/collector-proofs
-  (601 verified, 1 error) under the pinned vstd and passes with the fix
-  being made on proofs/robustness-2 (628 verified with that file).
+  Verus: 628 verified, 0 errors at 64 and at 32 bits after also merging
+  proofs/robustness-2 (its `statement::lemma_collected_pages` fixes
+  `statement::collect`, which failed at 64 bits under the pinned vstd on
+  wip/collector-proofs 274e1a7b2 itself).
 
 ## Generational collection, stage B'': the end-to-end theorem (2026-12-04)
 

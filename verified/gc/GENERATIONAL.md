@@ -955,11 +955,10 @@ Re-measured after merging `wip/collector-proofs` (one pinned vstd,
 | `places::*`, `dest::*`, `shrink::*`, `icollect::*`, `inplace::*`, `gmin::*`, `gspec::*` | unchanged (max `places::lemma_inner_step` 20.0 %) | unchanged (max `places::do_obj` 39.7 %) |
 | `tiling::*` (new) | max `lemma_kept_otiled` 13.4 % | max 11.9 % |
 
-The one function above 50 % in any invocation is `statement::collect`
-at 64 bits (79.3 %, and it does not verify): the same on
-`wip/collector-proofs` itself under the pinned vstd, untouched here (its
-fix, a spun-off `lemma_collected_pages`, is being made on
-`proofs/robustness-2`). A first version with the density lemmas
+At 274e1a7b2 `statement::collect` failed at 64 bits under the pinned
+vstd (79.3 %), on `wip/collector-proofs` itself as here; the merge of
+`proofs/robustness-2` (6716a0d27, `statement::lemma_collected_pages`)
+fixes it, and `verified/check.sh` section `rlimit-margin` then passes. A first version with the density lemmas
 inside `places.rs` verified too but moved the untouched `places::do_obj`
 from 19.3 % to 30.3 % (the module shares one Z3 context): they live in
 `tiling.rs`.
