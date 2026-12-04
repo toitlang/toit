@@ -69,6 +69,7 @@ pub mod entry;
 pub mod gen;
 pub mod gscan;
 pub mod gmin;
+pub mod grun;
 #[cfg(toit_gc_bridge)]
 pub mod bridge;
 #[cfg(toit_gc_bridge)]
