@@ -108,6 +108,16 @@ lemma void card_bytes_give(uword bias, int k, int n, int i, list<unsigned char> 
              card_bytes(bias, k + i + 1, n - i - 1, drop(i + 1, cs)) &*& 0 <= i &*& i < n &*& length(cs) == n;
     ensures card_bytes(bias, k, n, update(i, v, cs));
 
+// The card clause's hypothesis `covered` (model/objects.render) from the
+// page admission: every address of a chunk that GcMetadata::contains_chunk
+// admits (the FreeRTOS allocate_chunk check; on hosts every page run of the
+// reserved range, gc-host-pages) has its card among the table's, and so
+// has every object header in it (README "The card clause", `covered`).
+lemma void chunk_card(uword first, uword extent, uword start, uword size, uword address);
+    requires first % GcMetadata_CARD_SIZE == 0 &*& extent % GcMetadata_CARD_SIZE == 0 &*& 0 <= first &*& 0 < size &*&
+             start >= first &*& size <= extent &*& start - first <= extent - size &*& start <= address &*& address < start + size;
+    ensures card(first) <= card(address) &*& card(address) < card(first) + card(extent);
+
 // The byte of card k0 + i of the table is the published table's byte i:
 // GcMetadata::remembered_set_for(address) for every address of that card.
 lemma void card_table_slot(uword address);

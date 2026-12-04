@@ -3074,6 +3074,98 @@ untrusted program can reach through C++ has its barrier (the full-gc
 study's survey (e) read the same; this branch proves it for 140 of the 150
 and lists 10 as open).
 
+**The model-checker-only primitives** (branch gc/generational-stage-e2):
+the 10 listed as open have their `card:` group. Each job states CXXV_CARD
+over snapshots of every object of the heap it hands the primitive (each
+keeps its words, or, a byte array, holds no reference word: EventProxy's
+`refs_kept`) and gives no card table, so a card byte the primitive wrote
+would be a write through an address that is no object of the job, a
+pointer violation. The group is checked right after the read-only one, so
+the existing ro-kept mutants keep their verdicts. task_new (the running
+task) and encode_error (the current task and its stack) snapshot objects
+the read-only clause does not: mutants card-task-new-running-store and
+card-encode-error-task-store (ILP32) store a reference there. Elsewhere
+(process_send, the timers, the events) the snapshots are the read-only
+clause's and the card statement follows from it (an argument that is no
+byte array can be a program-heap object, so ro_kept requires all its
+words): CONTRACTS.toml `implied_by` names that ro_kept mutant and
+mutation-coverage.txt says so for the card group; timer.init takes no heap
+argument (its one snapshot is a static of the harness). Tally: 89
+verifast, 8 verifast carded, 11 esbmc, 42 unreachable, 0 open.
+
+**The hypothesis `covered` (review note).** What it assumes: for every
+object o of the heap before the call that is an instance outside the
+program heap, `k0 <= header_card(o) < k0 + n`, where `card_table(k0, cs)`
+fixes `k0 = card(lowest_address_)` and `n = length(cs) =
+card(heap_extent_)`: the header word lies in `[lowest_address_,
+lowest_address_ + heap_extent_)` at card granularity. With it the writers
+take `card_table` itself: the byte of every card of that range at
+`table_address(k, remembered_set_bias_)`, and the published facts
+(`lowest_address_` and `heap_extent_` card aligned, no wrap, `bias =
+remembered_set_ - card(lowest_address_)` modulo the word). Today the C++
+relies on the same thing implicitly: the barrier writes
+`(o >> CARD_SIZE_LOG_2) + remembered_set_bias_` unchecked (the model's
+contract-only barrier says `requires true`).
+
+Who supplies it, and why it holds:
+
+* The table is published once, before any process runs:
+  `GcMetadata::set_up` -> `initialize` (gc_metadata.cc) covers
+  `OS::get_heap_memory_range()` rounded out to whole pages (on the ESP32
+  without SPIRAM less a malloc prefix of internal RAM), commits
+  `remembered_set_` (`number_of_cards_` bytes) and sets
+  `remembered_set_bias_`. `singleton_` changes only in `set_up` and
+  `tear_down`; nothing republishes it, so there are no "pages added after
+  publication" in the table's sense: pages are carved later out of the
+  range it covers.
+* Every chunk of a process heap comes from `ObjectMemory::allocate_chunk`
+  (the only constructor call of `Chunk`, in `allocate_chunk_helper`;
+  callers: the initial chunk (heap.cc), the spare chunk
+  (two_space_heap.cc), the old space (object_memory_mark_sweep.cc), the
+  Rust collector's pages (sandbox_gc.cc)). On hosts `OS::allocate_pages`
+  hands out page runs of the reserved range `toit_heap_range` (os.cc),
+  which is `get_heap_memory_range()`: job gc-host-pages (LP64, ILP32) ("a
+  chunk created for the claimed run is in the metadata range"). On
+  FreeRTOS builds `allocate_chunk` keeps only a run that
+  `GcMetadata::contains_chunk` admits (whole run inside the range; the
+  internal-RAM prefix is outside it): job freertos-chunk-admission (ILP32).
+  `Chunk::Chunk` also stops the VM (FATAL, release builds) when the start
+  is not `in_metadata_range`.
+* From an admitted run to the clause: `chunk_card` (proved on this branch,
+  model/card_table.h, in blob/mutable_byte_content.render): every address
+  of a run with `start >= lowest`, `start - lowest <= extent - size` has
+  its card among the table's.
+* The table's placement and commit: gc-metadata-layout (ILP32, the
+  ESP32 and EC618 variants; LP64 known no verdict), gc-metadata-commit,
+  gc-metadata-access; the barrier's byte and `published_card_address`:
+  heap/remembered_card.render.
+
+Where an object can lie outside the table, and why `covered` still holds
+or what it then means: (1) the program heap (image in flash or a mapped
+file): excluded by `in_program_heap` (`mutable_byte_content` refuses it
+before any store; no barrier on it); (2) external memory (the content of
+external byte arrays and strings, malloced or mapped): no object header
+lies there, the barrier marks the header, which is in a chunk; (3) objects
+that are no instances: not constrained (the writers' barrier is only on
+instances; arrays and stacks are the core's and the interpreter's
+business); (4) a page source that hands out memory outside the published
+range (a new port, SPIRAM mapped after `set_up`, a host
+`allocate_pages` not from `toit_heap_range`): `covered` fails, and so does
+the C++ barrier today (an unchecked write outside the table), independent
+of the card clause.
+
+What is not backed by a job or a proof (review): that every object of a
+process heap lies inside a chunk of that heap (the `heap` bridge, TRUSTED.md
+V2); that `singleton_` is not written after `set_up`; on hosts, that
+`Chunk::Chunk` checks only the start (`in_metadata_range` allows the end
+address itself) and whole-run containment rests on `allocate_pages`'
+bitmap arithmetic (gc-host-pages); on EC618 that its build defines
+`__FREERTOS__` (so that the admission loop is compiled in), which this note
+did not check. A cheaper statement for the consumer (E7) would replace
+`covered` by "every page of the minor heap is admitted" (the glue's `otab`
+and `ftab` pages, checked at run time like `check_ftab`) and derive the
+per-object bound with `chunk_card`.
+
 ### The message format (branch ipc/prove-assumptions)
 
 Until this branch the message proofs rested on seven named assumptions:

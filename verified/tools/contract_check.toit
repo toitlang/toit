@@ -241,7 +241,10 @@ Evidence: "verifast" (writes no reference) when every rendered definition
   entry of `esbmc` (a model-checker harness of the body that includes
   card_clause.h and states CXXV_CARD, its jobs spawned at LP64 and ILP32,
   and a mutant (cpp_violation, in run.sh or cxx/annotated/mc-mutants) that
-  expects a `card: ` property); "unreachable" for the C++ behind a port of
+  expects a `card: ` property, or `implied_by` a mutant of the job's
+  read-only property on the same snapshots, or `why` no mutant can reach
+  them, the last two with a `group HARNESS "card"` line of
+  mutation-coverage.txt); "unreachable" for the C++ behind a port of
   [unreachable]; "open" for an entry of `open`: not yet proved (the clause
   is not relied on yet), with what remains (`why`); no evidence.
 
@@ -268,6 +271,7 @@ check-prim-cards root/string table/Map? prim-retry/Map? unreachable/Map? -> int:
   (files-under "$root/cxx/annotated/mc-mutants").do: | path/string |
     if path.ends-with ".sh": mutant-text += "\n" + (file.read-contents "$root/cxx/annotated/mc-mutants/$path").to-string
   mc-jobs := "\n" + (file.read-contents "$root/cxx/annotated/model-check-jobs.sh").to-string
+  coverage := "\n" + (file.read-contents "$root/cxx/annotated/mutation-coverage.txt").to-string
   allowed := untrusted-set repo prim-retry
   rendered := rendered-primitives root prim-retry["sources"]
   unreachable-names := {}
@@ -343,12 +347,28 @@ check-prim-cards root/string table/Map? prim-retry/Map? unreachable/Map? -> int:
             problem.call "$name: no model-checker job $job/$abi of harness $stem in cxx/annotated/run.sh"
           if mc-jobs.contains "\nknown_noverdict $job/$abi ":
             problem.call "$name: $job/$abi is a known no-verdict job"
-      mutant := e.get "mutant" --if-absent=: ""
+      // Its mutant expects a card property, or (`implied_by`) the card
+      // statement follows from the job's read-only one on the same
+      // snapshots: then that ro_kept mutant, and a line of
+      // mutation-coverage.txt for the harness's card group.
+      implied := e.get "implied_by" --if-absent=: ""
+      mutant := implied != "" ? implied : (e.get "mutant" --if-absent=: "")
+      want := implied != "" ? "\"ro_kept: " : "\"card: "
       at := mutant == "" ? -1 : mutant-text.index-of "cpp_violation $mutant "
-      if at < 0:
+      // (The area files spawn some through wrappers: `sched_mc_plain abi NAME`.)
+      if mutant != "" and at < 0 and implied != "": at = mutant-text.index-of " $mutant "
+      none := mutant == "" and (e.get "why" --if-absent=: "") != ""
+      if none:
+        // No mutant can reach the job's objects (`why`): the coverage file
+        // says so for the harness's card group.
+        if not coverage.contains "\ngroup $stem \"card\" ":
+          problem.call "$name: a card evidence without a mutant needs a `group $stem \"card\"` line in cxx/annotated/mutation-coverage.txt"
+      else if at < 0:
         problem.call "$name: no mutant `$mutant` (cpp_violation) in cxx/annotated/run.sh or mc-mutants"
-      else if not (command-at mutant-text at).contains "\"card: ":
-        problem.call "$name: the mutant $mutant does not expect a card property"
+      else if not (command-at mutant-text at).contains want:
+        problem.call "$name: the mutant $mutant does not expect a $(implied != "" ? "ro_kept" : "card") property"
+      if implied != "" and not coverage.contains "\ngroup $stem \"card\" ":
+        problem.call "$name: implied_by needs a `group $stem \"card\"` line in cxx/annotated/mutation-coverage.txt"
     if not evidence and unreachable-names.contains name:
       evidence = "unreachable"
       where = unreachable["list"]

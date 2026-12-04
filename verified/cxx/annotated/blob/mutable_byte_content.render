@@ -103,6 +103,28 @@ lemma void card_bytes_give(uword bias, int k, int n, int i, list<unsigned char> 
     }
 }
 
+lemma void chunk_card(uword first, uword extent, uword start, uword size, uword address)
+    requires first % GcMetadata_CARD_SIZE == 0 &*& extent % GcMetadata_CARD_SIZE == 0 &*& 0 <= first &*& 0 < size &*&
+             start >= first &*& size <= extent &*& start - first <= extent - size &*& start <= address &*& address < start + size;
+    ensures card(first) <= card(address) &*& card(address) < card(first) + card(extent);
+{
+    div_rem_nonneg(first, GcMetadata_CARD_SIZE);
+    div_rem_nonneg(extent, GcMetadata_CARD_SIZE);
+    div_rem_nonneg(address, GcMetadata_CARD_SIZE);
+    assert first == card(first) * GcMetadata_CARD_SIZE;
+    assert extent == card(extent) * GcMetadata_CARD_SIZE;
+    assert address >= first;
+    assert address < first + extent;
+    if (card(address) < card(first)) {
+        assert address < (card(address) + 1) * GcMetadata_CARD_SIZE;
+        assert (card(address) + 1) * GcMetadata_CARD_SIZE <= card(first) * GcMetadata_CARD_SIZE;
+    }
+    if (card(address) >= card(first) + card(extent)) {
+        assert address >= card(address) * GcMetadata_CARD_SIZE;
+        assert card(address) * GcMetadata_CARD_SIZE >= (card(first) + card(extent)) * GcMetadata_CARD_SIZE;
+    }
+}
+
 lemma void card_table_slot(uword address)
     requires [?f]card_table(?k0, ?cs) &*& k0 <= card(address) &*& card(address) < k0 + length(cs);
     ensures [f]card_table(k0, cs) &*& published_card(address, ?slot) &*& [_]GcMetadata_singleton_.remembered_set_ |-> ?table &*&

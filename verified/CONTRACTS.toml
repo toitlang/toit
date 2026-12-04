@@ -1239,7 +1239,11 @@ mutants = [
 # set and prints the tally: "verifast" (every rendered definition states
 # refs_kept, hands the heap back unchanged or holds no heap), "verifast-
 # carded" (a definition states carded and marks_kept and requires
-# card_table: an entry of `writers`), "esbmc" (an entry of `esbmc`),
+# card_table: an entry of `writers`), "esbmc" (an entry of `esbmc`: its
+# harness states CXXV_CARD, its jobs run at LP64 and ILP32, and a mutant
+# expects a card property, or `implied_by` names the ro_kept mutant of the
+# same snapshots, or `why` says no mutant reaches them; the last two with a
+# line of mutation-coverage.txt for the card group),
 # "unreachable" (the C++ behind a port of [unreachable]: the Rust port's
 # stores are the core's, verified/core, stage D), "open" (not yet proved:
 # what remains). `families`: every rendering that proves the clause, with
@@ -1265,23 +1269,31 @@ esbmc = [
   # card byte written outside them a pointer violation. Mutant: the started
   # stack's barrier taken out.
   { name = "core.task_transfer", harness = "cxx/harness/task_transfer.cc", jobs = ["task-transfer"], mutant = "card-task-transfer-no-start-barrier" },
+  # The primitives that write no reference into an existing object (branch
+  # gc/generational-stage-e2): each job states CXXV_CARD over snapshots of
+  # every object of the heap it hands the primitive (each keeps its words
+  # or, a byte array, holds no reference word) and gives no card table, so a
+  # card byte the primitive wrote would be a pointer violation. task_new and
+  # encode_error snapshot objects the read-only clause does not (the
+  # running task; the current task and its stack), with their own mutants;
+  # elsewhere the snapshots are the read-only clause's and the card
+  # statement follows from the ro_kept one, checked just before it
+  # (`implied_by`: that ro_kept mutant; mutation-coverage.txt says so for
+  # the harness's card group). timer.init takes no heap argument: its only
+  # snapshot is an object it cannot reach (`why`).
+  { name = "core.task_new", harness = "cxx/harness/task_new.cc", jobs = ["task-new"], mutant = "card-task-new-running-store" },
+  { name = "core.encode_error", harness = "cxx/harness/encode_error.cc", jobs = ["encode-error-body"], mutant = "card-encode-error-task-store" },
+  { name = "core.process_send", harness = "cxx/harness/process_send.cc", jobs = ["process-send-body"], implied_by = "ro-kept-process-send" },
+  { name = "timer.init", harness = "cxx/harness/timer_init.cc", jobs = ["timer-init"], why = "no heap argument: the one heap write goes to the new proxy; the snapshotted object is a static of the harness the primitive cannot reach" },
+  { name = "timer.create", harness = "cxx/harness/timer_create.cc", jobs = ["timer-create"], implied_by = "timer-create-ro-clears-arg" },
+  { name = "timer.arm", harness = "cxx/harness/timer_arm.cc", jobs = ["timer-arm", "timer-arm-deadline"], implied_by = "ro-kept-timer-arm" },
+  { name = "timer.delete", harness = "cxx/harness/timer_delete.cc", jobs = ["timer-delete"], implied_by = "ro-kept-timer-delete" },
+  { name = "events.read_state", harness = "cxx/harness/event_read_state.cc", jobs = ["event-read-state"], implied_by = "ro-kept-events-read-state" },
+  { name = "events.register_monitor_notifier", harness = "cxx/harness/event_notifiers.cc", jobs = ["event-notifiers"], implied_by = "ro-kept-event-notifiers" },
+  { name = "events.unregister_monitor_notifier", harness = "cxx/harness/event_notifiers.cc", jobs = ["event-notifiers"], implied_by = "ro-kept-event-notifiers" },
 ]
-# Not yet proved (model-checker harnesses without the card group). None of
-# them stores a reference into an existing object (read: the full-gc study
-# (e) and this branch's inventory), so their clause is "writes no
-# reference".
-open = [
-  { name = "core.process_send", why = "process_send.cc: the message's byte arrays are neutered (length and external address words, no reference); the job needs snapshots of the argument objects' reference words and a card table (CXXV_CARD)" },
-  { name = "core.task_new", why = "task_new.cc: the task and its stack are new objects (no mark needed); the job needs the code argument's words compared and a card table" },
-  { name = "core.encode_error", why = "encode_error.cc: the trace encoder reads the heap (encode-trace-* jobs: read-only); the job needs CXXV_CARD over its arguments" },
-  { name = "timer.init", why = "timer_init.cc: proxies are byte arrays (no reference words); the job needs CXXV_CARD" },
-  { name = "timer.create", why = "timer_create.cc: as timer.init" },
-  { name = "timer.arm", why = "timer_arm.cc: as timer.init (the deadline a large integer)" },
-  { name = "timer.delete", why = "timer_delete.cc: as timer.init (closing a proxy writes its external address word)" },
-  { name = "events.read_state", why = "event_read_state.cc: as timer.init" },
-  { name = "events.register_monitor_notifier", why = "event_notifiers.cc: as timer.init (the monitor is passed on, not dereferenced)" },
-  { name = "events.unregister_monitor_notifier", why = "event_notifiers.cc: as timer.init" },
-]
+# Not yet proved: none since branch gc/generational-stage-e2.
+open = []
 families = [
   { name = "copy-on-write writers", renderings = ["blob/mutable_byte_content.gen.c", "prims/put_bytes.gen.c", "prims/put_float.gen.c", "prims/string_write.gen.c", "prims/byte_zap.gen.c", "prims/blit.gen.c"], mutants = ["card-at-put-no-barrier", "card-at-put-wrong-card", "card-barrier-granularity"] },
   { name = "integers", renderings = ["prims/int_ops.gen.c", "prims/int_bits.gen.c", "prims/integer_division.gen.c", "prims/checked_conversions.gen.c", "prims/format_integer.gen.c", "prims/int_parse.gen.c", "prims/read_bytes.gen.c", "prims/crc.gen.c"], mutants = ["refs-kept-integers"] },
