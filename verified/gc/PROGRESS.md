@@ -1,5 +1,22 @@
 # verified/gc progress
 
+## The old-space chain closed; slide, collect, lemma_objs robust (2026-12-04)
+
+Branch gc/generational-chain (GENERATIONAL.md section 12).
+
+- `gmin::minor_collect` ensures the write-back's frame on `MINOR_DONE`;
+  `tiling::theorem_next_old_tiled`: the old space of the next minor
+  collection (old pages after the write-back, kept young pages appended in
+  table order) is tiled, from the old pages' tiling before and
+  `minor_done`. Proposed E6 (section 9) keeps three derived items.
+- `slide::slide`: `hide(fpages_ok)` (its pairwise order made most of the
+  instantiations), `tiling::lemma_fs_room` for what the proof uses: 12-22 %
+  of its limit under crate names lib/toit_gc/zzz, seeds 0-3, both widths
+  (was 21-105 %, one failure).
+- `statement::lemma_objs` split into `lemma_objs_live`, `lemma_objs_apart`,
+  `lemma_objs_copies`, `lemma_objs_join`; `statement::collect` in its own
+  Z3 instance (`spinoff_prover`). Executable code unchanged.
+
 ## Tiling of the kept pages (2026-12-04)
 
 Branch gc/generational-density (GENERATIONAL.md section 11). The pages a
