@@ -16,14 +16,14 @@ import .fixture-process_ show *
 
 main arguments/List:
   if arguments.is-empty or arguments[0] == "--help":
-    print "Usage: test-envelope.toit BUILD-DIRECTORY [default|ble|secure ...]"
+    print "Usage: test-envelope.toit BUILD-DIRECTORY [default|dual-core|ble|secure ...]"
     if arguments.is-empty: throw "Missing build directory"
     return
   build := directory.realpath arguments[0]
   profiles := arguments[1..]
   if profiles.is-empty: profiles = ["default", "ble", "secure"]
   expect (profiles.contains "default")
-  profiles.do: expect (["default", "ble", "secure"].contains it)
+  profiles.do: expect (["default", "dual-core", "ble", "secure"].contains it)
 
   work := directory.mkdtemp "$build/envelope-"
   try:
@@ -62,7 +62,8 @@ class EnvelopeIntegration:
 
     envelope := "$work/$(profile).envelope"
     file.copy --source=source --target=envelope
-    controller := file.read-contents "$build/$profile/network/zephyr/zephyr.bin"
+    controller-directory := profile == "dual-core" ? "controller" : "$profile/network"
+    controller := file.read-contents "$build/$controller-directory/zephyr/zephyr.bin"
     bundle := "$work/$(profile).tar"
     forbidden := "$work/forbidden.bin"
     cli envelope ["extract", "--format=binary", "-o", forbidden] --error="--format=tar"
