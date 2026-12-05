@@ -15,6 +15,7 @@ Touch pin 2. The device should wake up again.
 import gpio
 import gpio.touch as gpio
 import esp32
+import system.power
 
 import .variants
 
@@ -48,4 +49,4 @@ main:
     sleep --ms=500
     print "ESP32 should not wake up from pin $pin2-desc, but should wake up from pin $pin1-desc"
     esp32.enable-touchpad-wakeup
-    esp32.deep-sleep (Duration --s=10)
+    power.deep-sleep (Duration --s=10)

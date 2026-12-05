@@ -1,0 +1,3 @@
+tests/hw/ec618/deep-sleep-chain.toit:20:8: warning: Deprecated 'deep-sleep'. Use 'power.deep-sleep'
+  ec618.deep-sleep (Duration --ms=sleep-ms)
+       ^~~~~~~~~~~
