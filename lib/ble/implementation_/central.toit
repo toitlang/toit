@@ -337,9 +337,10 @@ class Central extends Object with LinkSecurity_ LinkControl_ LinkEstablishment_:
       if error: abort link --error=error
       return
     if (acl.completed-do packet: | handle/int count/int |
+      // Controllers may emit Number Of Completed Packets racing Disconnection
+      // Complete after the link's account was already flushed and retired.
       link := find-link_ handle
-      if not link: throw "HCI_UNEXPECTED_ACL_CREDITS"
-      link.credits_.complete count):
+      if link: link.credits_.complete count):
       return
     if handle-controller-event packet: return
     completion := decode-connection-event packet --role=expected-role_

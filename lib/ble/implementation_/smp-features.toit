@@ -55,6 +55,22 @@ class Features:
   /** Returns a fresh copy of the exchanged PDU. */
   packet -> ByteArray: return bytes_.copy
 
+METHOD-NONE ::= 0
+METHOD-JUST-WORKS ::= 1
+METHOD-NUMERIC-COMPARISON ::= 2
+METHOD-PASSKEY-ENTRY ::= 3
+METHOD-LEGACY-JUST-WORKS ::= 4
+METHOD-LEGACY-PASSKEY-ENTRY ::= 5
+
+METHOD-NAMES_ ::= [
+  "",
+  "just-works",
+  "numeric-comparison",
+  "passkey-entry",
+  "legacy-just-works",
+  "legacy-passkey-entry",
+]
+
 /**
 Selects an SC association with full 128-bit keys and explicit authentication policy.
 
@@ -67,11 +83,22 @@ Requires both SC bits and key sizes of 16. When either side asks for MITM
   The returned method is a plan, never evidence that authentication succeeded.
   The pairing session executes it.
 */
-select-association request/Features response/Features --require-authentication/bool -> string:
+select-association request/Features response/Features
+    --require-authentication/bool
+    --secure-connections-only/bool=false -> string:
+  return METHOD-NAMES_[select-association-id request response
+      --require-authentication=require-authentication
+      --secure-connections-only=secure-connections-only]
+
+/** Integer-coded variant of $select-association for the pairing state machine. */
+select-association-id request/Features response/Features
+    --require-authentication/bool
+    --secure-connections-only/bool=false -> int:
   // The method selection is Core 6.3 Vol 3 Part H Table 2.8.
   if request.response or not response.response: throw (PairingError 0x0a)
   if not request.secure-connections or not response.secure-connections:
-    return select-legacy-association request response --require-authentication=require-authentication
+    if secure-connections-only: throw (PairingError 3)
+    return select-legacy-association-id request response --require-authentication=require-authentication
   if request.key-size != 16 or response.key-size != 16: throw (PairingError 6)
   if response.initiator-keys & ~request.initiator-keys != 0 or
       response.responder-keys & ~request.responder-keys != 0:
@@ -80,15 +107,15 @@ select-association request/Features response/Features --require-authentication/b
   mitm := request.mitm or response.mitm
   if not mitm:
     if require-authentication: throw (PairingError 3)
-    return "just-works"
+    return METHOD-JUST-WORKS
   a := request.io-capability
   b := response.io-capability
-  if (a == 1 or a == 4) and (b == 1 or b == 4): return "numeric-comparison"
+  if (a == 1 or a == 4) and (b == 1 or b == 4): return METHOD-NUMERIC-COMPARISON
   // NoInputNoOutput, or two display-only-capable devices, cannot authenticate.
   if (passkey-roles a b) == null:
     if require-authentication: throw (PairingError 3)
-    return "just-works"
-  return "passkey-entry"
+    return METHOD-JUST-WORKS
+  return METHOD-PASSKEY-ENTRY
 
 /**
 Selects the legacy (non Secure Connections) association when either side
@@ -98,6 +125,9 @@ OOB is not supported. A local authentication requirement is met only by
   Passkey Entry.
 */
 select-legacy-association request/Features response/Features --require-authentication/bool -> string:
+  return METHOD-NAMES_[select-legacy-association-id request response --require-authentication=require-authentication]
+
+select-legacy-association-id request/Features response/Features --require-authentication/bool -> int:
   if request.key-size != 16 or response.key-size != 16: throw (PairingError 6)
   if request.oob or response.oob: throw (PairingError 2)
   if response.initiator-keys & ~request.initiator-keys != 0 or
@@ -105,9 +135,9 @@ select-legacy-association request/Features response/Features --require-authentic
     throw (PairingError 0x0a)
   if (request.mitm or response.mitm) and
       (passkey-roles request.io-capability response.io-capability) != null:
-    return "legacy-passkey-entry"
+    return METHOD-LEGACY-PASSKEY-ENTRY
   if require-authentication: throw (PairingError 3)
-  return "legacy-just-works"
+  return METHOD-LEGACY-JUST-WORKS
 
 /**
 Returns who enters the passkey for Passkey Entry between IO capabilities

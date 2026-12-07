@@ -94,6 +94,8 @@ transmit-disconnect:
     // A fills its quota with a partial PDU, waiting for its next credit.
     expect-equals #[2, 0x34, 2, 4, 0, 1, 0, 4, 0] transport.sent.take
     ended transport 0x234
+    // Late controller credit completions for an already-disconnected handle must not kill surviving links.
+    completed transport 0x234
     expect-equals "HCI_LINK_DISCONNECTED" aborted.get
     // B retains both its lifetime and access to the controller after A ends.
     expect-equals #[2, 0x35, 2, 4, 0, 1, 0, 4, 0] transport.sent.take

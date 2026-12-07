@@ -22,6 +22,13 @@ $Storage keeps one CCCD snapshot per bond slot in a $Records backend,
 */
 
 HEADER_ ::= #[0x54, 0x43, 0x43, 1]
+NONCE-SIZE_ ::= 12
+TAG-SIZE_ ::= 16
+SEALED-OVERHEAD_ ::= HEADER_.size + NONCE-SIZE_ + TAG-SIZE_
+MIN-STATE-SIZE_ ::= 2
+// Matches Database.MAX-SUBSCRIBABLE (255 CCCDs * 4 bytes + 2-byte header = 1022,
+// plus optional trailing flag byte = 1023).
+MAX-STATE-SIZE_ ::= 1023
 
 /**
 Stores one protected CCCD configuration per bond slot.
@@ -93,7 +100,7 @@ class Storage:
     if error and error != "BLE_INVALID_SEALED_CCCD": throw error
     previous := load-record_ slot before
     next/ByteArray := transform.call previous
-    if not 2 <= next.size <= 1023: throw "INVALID_ARGUMENT"
+    if not MIN-STATE-SIZE_ <= next.size <= MAX-STATE-SIZE_: throw "INVALID_ARGUMENT"
     write-record_ slot after next.copy
 
   /** Deletes and verifies all configuration for this slot before bond reuse. */
@@ -124,7 +131,8 @@ class Storage:
   load-record_ slot/int context/ByteArray -> ByteArray?:
     bytes := records_.read (name_ slot)
     if bytes == null: return null
-    if not 34 <= bytes.size <= 290 or bytes[..4] != HEADER_:
+    if not (SEALED-OVERHEAD_ + MIN-STATE-SIZE_) <= bytes.size <= (SEALED-OVERHEAD_ + MAX-STATE-SIZE_) or
+        bytes[..4] != HEADER_:
       throw "BLE_INVALID_SEALED_CCCD"
     decryptor := aes.AesGcm.decryptor key_ bytes[4..16]
     try:
@@ -137,7 +145,7 @@ class Storage:
       decryptor.close
 
   save_ slot/int context/ByteArray state/ByteArray -> none:
-    if not 2 <= state.size <= 1023: throw "INVALID_ARGUMENT"
+    if not MIN-STATE-SIZE_ <= state.size <= MAX-STATE-SIZE_: throw "INVALID_ARGUMENT"
     state = state.copy
     mutex_.do:
       check-usable_ slot
