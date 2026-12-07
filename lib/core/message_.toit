@@ -27,6 +27,9 @@ It must be possible to encode the $message with the built-in
   message encoder. Throws "NESTING_TOO_DEEP" for deep or cyclic
   data structures or a serialization error for unserializable
   messages.
+
+Throws "PERMISSION_DENIED" for $SYSTEM-TERMINATED_ and $SYSTEM-SPAWNED_.
+  Only the VM sends these messages.
 */
 process-send_ pid/int type/int message -> bool:
   #primitive.core.process-send:
@@ -79,12 +82,16 @@ If we're already processing messages in another task, there is
 */
 process-messages_:
   if is-processing-messages_: return
+  // Without messages the loop below would do nothing (and need no try).
+  if not task-has-messages_: return
   is-processing-messages_ = true
 
   try:
     while task-has-messages_:
       message := task-receive-message_
       if message is __Monitor__:
+        // Runs inline and must not block: this loop is the only reader
+        // of the messages, including the ones that would unblock it.
         message.notify_
         continue
       else if not message:
@@ -150,7 +157,19 @@ monitor MessageProcessor_:
     gid ::= message[1]
     pid ::= message[2]
     arguments ::= message[3]
-    handler.on-message type gid pid arguments
+    // The message comes from another process. An exception in its handler
+    // must not unwind the task that happens to process the messages: that
+    // would let any process that can send to us kill one of our tasks (and
+    // with it this process).
+    exception := catch --trace: handler.on-message type gid pid arguments
+    // A reply handler that ran out of memory (it could not grow its stack or
+    // allocate) has lost the reply: it was already taken from the mailbox.
+    // The exception goes to the task that processes the messages, as the
+    // OUT_OF_MEMORY of a message that can't be decoded does: that task is
+    // often the caller that waits for this reply, which would otherwise wait
+    // forever. The reply handler drops malformed replies without throwing,
+    // so it only fails when this process is out of memory.
+    if type == SYSTEM-RPC-REPLY_ and exception == "OUT_OF_MEMORY": throw exception
 
   run message/Array_ -> bool:
     if message_ or not task_: return false

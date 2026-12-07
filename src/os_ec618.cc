@@ -49,6 +49,53 @@ extern "C" {
 #include "uuid.h"
 #include "vm.h"
 
+namespace {
+
+// Cortex-M3 has no 64-bit exclusive accesses. Protect the compiler's 64-bit
+// atomic helpers against task switches and maskable interrupts on this single
+// core. Restore PRIMASK so nested calls preserve the caller's interrupt state.
+// NMI and fault handlers must not access these atomic objects.
+class Atomic64Guard {
+ public:
+  Atomic64Guard() : mask_(__get_PRIMASK()) {
+    __disable_irq();
+    __DMB();
+  }
+  ~Atomic64Guard() {
+    __DMB();
+    __set_PRIMASK(mask_);
+  }
+
+ private:
+  uint32_t mask_;
+};
+
+}  // namespace
+
+// GCC emits these calls for std::atomic<uint64>. Provide at least the ordering
+// requested by every memory-order argument, including sequential consistency.
+// Use plain volatile accesses here to avoid recursively calling these helpers.
+extern "C" uint64_t __atomic_load_8(const volatile void* ptr, int) {
+  Atomic64Guard guard;
+  return *static_cast<const volatile uint64_t*>(ptr);
+}
+
+extern "C" uint64_t __atomic_fetch_add_8(volatile void* ptr, uint64_t value, int) {
+  Atomic64Guard guard;
+  volatile uint64_t* target = static_cast<volatile uint64_t*>(ptr);
+  uint64_t previous = *target;
+  *target = previous + value;
+  return previous;
+}
+
+extern "C" uint64_t __atomic_fetch_sub_8(volatile void* ptr, uint64_t value, int) {
+  Atomic64Guard guard;
+  volatile uint64_t* target = static_cast<volatile uint64_t*>(ptr);
+  uint64_t previous = *target;
+  *target = previous - value;
+  return previous;
+}
+
 namespace toit {
 
 // Task-to-thread map. We can't use FreeRTOS TLS pointers because the
@@ -178,6 +225,15 @@ void Thread::_boot() {
 }
 
 bool Thread::spawn(int stack_size, int core) {
+  if (stack_size == 0) stack_size = DEFAULT_STACK_SIZE;
+  if (stack_size < 0) return false;
+  // Thread stack sizes are bytes. Unlike ESP-IDF, the EC618 FreeRTOS ABI
+  // takes a count of StackType_t words; passing bytes allocates four times
+  // the requested RAM. Round up and check the vendor's 16-bit depth limit.
+  unsigned stack_words = (static_cast<unsigned>(stack_size) + sizeof(StackType_t) - 1)
+      / sizeof(StackType_t);
+  if (stack_words > UINT16_MAX) return false;
+
   HeapTagScope scope(ITERATE_CUSTOM_TAGS + THREAD_SPAWN_MALLOC_TAG);
   ThreadData* thread = _new ThreadData();
   if (thread == null) return false;
@@ -188,12 +244,10 @@ bool Thread::spawn(int stack_size, int core) {
   }
   handle_ = void_cast(thread);
 
-  if (stack_size == 0) stack_size = DEFAULT_STACK_SIZE;
-
   BaseType_t res = xTaskCreate(
     ec618_thread_start,
     name_,
-    stack_size,
+    static_cast<uint16_t>(stack_words),
     this,
     tskIDLE_PRIORITY + 1,
     &thread->handle);

@@ -271,9 +271,12 @@ pending won/bool:
     wire.sent provider.radio 0x234 #[0x0a, 3, 0]
     wire.incoming provider.radio 0x234 #[0x0b, 42]
     wire.disconnect provider.radio 0x234
+  session/clients.Session? := null
   try:
     survivor := a.connect (links.address 1) --address-type=1
-    b.session
+    // Keep the proxy reachable until b.close tears down the client; otherwise a
+    // GC during enabled.get finalizes the session before b.close is exercised.
+    session = b.session
     enabled.get
     b.close
     yield
@@ -287,6 +290,7 @@ pending won/bool:
     expect-equals 1 provider.opens
   finally:
     release.set true
+    if session: session.close
     a.close
     b.close
     provider.uninstall

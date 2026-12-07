@@ -15,15 +15,36 @@ namespace compiler {
 
 MODULE_TYPES(ble_hci, MODULE_BLE_HCI)
 
-TYPE_PRIMITIVE_ANY(init)
-TYPE_PRIMITIVE_ANY(open)
-TYPE_PRIMITIVE_ANY(open_management)
-TYPE_PRIMITIVE_ANY(receive)
+TYPE_PRIMITIVE_BYTE_ARRAY(init)
+TYPE_PRIMITIVE_BYTE_ARRAY(open)
+TYPE_PRIMITIVE_BYTE_ARRAY(open_management)
+
+TYPE_PRIMITIVE(receive) {
+  result.add_byte_array(program);
+  result.add_null(program);
+  failure.add_string(program);
+}
+
 TYPE_PRIMITIVE_BOOL(send)
 TYPE_PRIMITIVE_NULL(close)
-TYPE_PRIMITIVE_ANY(diagnostics)
-TYPE_PRIMITIVE_ANY(test)
-TYPE_PRIMITIVE_ANY(tx_power)
+
+TYPE_PRIMITIVE(diagnostics) {
+  result.add_byte_array(program);
+  result.add_null(program);
+  failure.add_string(program);
+}
+
+TYPE_PRIMITIVE(test) {
+  result.add_array(program);
+  result.add_smi(program);
+  failure.add_string(program);
+}
+
+TYPE_PRIMITIVE(tx_power) {
+  result.add_smi(program);
+  result.add_null(program);
+  failure.add_string(program);
+}
 
 } // namespace toit::compiler
 } // namespace toit

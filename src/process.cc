@@ -252,7 +252,7 @@ String* Process::allocate_string(const char* content) {
 }
 
 ByteArray* Process::allocate_byte_array(word length, bool force_external) {
-  ASSERT(length >= 0);
+  if (length < 0) return null;
   if (force_external || length > ByteArray::max_internal_size_in_process()) {
     // Byte array cannot fit within a heap block so place content in malloced space.
     AllocationManager allocation(this);
@@ -327,6 +327,18 @@ int Process::message_count() {
     count++;
   }
   return count;
+}
+
+void Process::publish_heap_stats() {
+  heap_stats_requested_ = false;
+  // An external process (a ProcessRunner) has no Toit heap.
+  if (program_ == null) return;
+  heap_stats_.bytes_allocated = object_heap_.bytes_allocated();
+  heap_stats_.bytes_reserved = object_heap_.bytes_reserved();
+  heap_stats_.total_bytes_allocated = object_heap_.total_bytes_allocated();
+  heap_stats_.gc_count = object_heap_.gc_count(NEW_SPACE_GC);
+  heap_stats_.full_gc_count = object_heap_.gc_count(FULL_GC);
+  heap_stats_.full_compacting_gc_count = object_heap_.gc_count(COMPACTING_GC);
 }
 
 #ifdef TOIT_EC618

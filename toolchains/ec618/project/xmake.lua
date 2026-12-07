@@ -35,7 +35,40 @@ target(TARGET_NAME)
     end
 target_end()
 
--- The SDK's prebuilt kernel only aligns task stacks to four bytes.
+-- Align the prebuilt kernel's task stacks and use Toit's platform entry.
 target(TARGET_NAME .. ".elf")
-    add_ldflags("-Wl,--wrap=pxPortInitialiseStack", {force = true})
+    add_ldflags("-Wl,--wrap=pxPortInitialiseStack,--wrap=main_entry", {force = true})
 target_end()
+
+-- Optional progress markers for early platform bring-up.
+if os.getenv("TOIT_EC618_BOOT_DIAGNOSTICS") == "1" then
+    target(TARGET_NAME)
+        add_cxflags("-DTOIT_EC618_BOOT_DIAGNOSTICS=1", {force = true})
+    target_end()
+    target(TARGET_NAME .. ".elf")
+        add_cxflags("-DTOIT_EC618_BOOT_DIAGNOSTICS=1", {force = true})
+    target_end()
+end
+
+-- Recursive SDK source globs follow filesystem enumeration order. Freeze the
+-- object order before archiving/linking so identical inputs retain the same
+-- base addresses across checkouts. Normalize Windows path separators too.
+for _, name in ipairs({"driver", TARGET_NAME, TARGET_NAME .. ".elf"}) do
+    target(name)
+        before_link(function (target)
+            table.sort(target:objectfiles(), function (a, b)
+                a = a:gsub("\\", "/")
+                b = b:gsub("\\", "/")
+                -- Lua string comparison can use host locale collation.
+                -- Compare bytes so punctuation has the same order everywhere.
+                for i = 1, math.min(#a, #b) do
+                    local x, y = a:byte(i), b:byte(i)
+                    if x ~= y then
+                        return x < y
+                    end
+                end
+                return #a < #b
+            end)
+        end)
+    target_end()
+end
