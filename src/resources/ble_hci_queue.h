@@ -18,12 +18,23 @@ enum class QueueFault { none, invalid_packet, oversized_packet, overflow };
 enum class QueuePush { accepted, scan_dropped, failed };
 enum class QueueReceive { ready, empty, allocation_failed, failed };
 
+static constexpr uint8_t kHciCommandPacket = 1;
+static constexpr uint8_t kHciAclPacket = 2;
+static constexpr uint8_t kHciEventPacket = 4;
+static constexpr uint8_t kHciLeMetaEvent = 0x3e;
+static constexpr uint8_t kLeAdvertisingReportSubEvent = 0x02;
+static constexpr uint8_t kLeExtendedAdvertisingReportSubEvent = 0x0d;
+
 // One callback producer and one VM consumer. Neither side blocks the other or
 // allocates native memory. Destroy only after both sides have stopped. Reserved
 // slots prevent lossy advertising reports from occupying the entire queue.
 template <unsigned Capacity, unsigned MaxPacket, unsigned Reserved = 2>
 class PacketQueue {
  public:
+  static constexpr unsigned kCapacity = Capacity;
+  static constexpr unsigned kMaxPacket = MaxPacket;
+  static constexpr unsigned kReserved = Reserved;
+
   static_assert(Capacity > Reserved && Capacity < 0x80000000u, "Invalid capacity");
   static_assert((Capacity & (Capacity - 1)) == 0, "Capacity must divide counter wraparound");
   static_assert(MaxPacket >= 5 && MaxPacket <= 65535, "Invalid packet bound");
@@ -38,12 +49,13 @@ class PacketQueue {
     if (fault() != QueueFault::none) return QueuePush::failed;
     if (length > MaxPacket) return fail(QueueFault::oversized_packet);
     if (!bytes || length < 3) return fail(QueueFault::invalid_packet);
-    bool event = bytes[0] == 4 && length == 3u + bytes[2];
-    bool acl = bytes[0] == 2 && length >= 5 &&
+    bool event = bytes[0] == kHciEventPacket && length == 3u + bytes[2];
+    bool acl = bytes[0] == kHciAclPacket && length >= 5 &&
         length == 5u + bytes[3] + (static_cast<unsigned>(bytes[4]) << 8);
     if (!event && !acl) return fail(QueueFault::invalid_packet);
-    bool scan = event && length >= 4 && bytes[1] == 0x3e &&
-        (bytes[3] == 2 || bytes[3] == 0x0d);
+    bool scan = event && length >= 4 && bytes[1] == kHciLeMetaEvent &&
+        (bytes[3] == kLeAdvertisingReportSubEvent ||
+         bytes[3] == kLeExtendedAdvertisingReportSubEvent);
     unsigned tail = tail_.load(std::memory_order_relaxed);
     unsigned count = tail - head_.load(std::memory_order_acquire);
     if (scan && count >= Capacity - Reserved) {
@@ -106,6 +118,12 @@ class PacketQueue {
   std::atomic<unsigned> high_water_{0};
   std::atomic<unsigned> fault_{0};
 };
+
+// BLE link-layer data PDUs carry at most 251 octets (256-byte HCI ACL frame),
+// HCI events at most 258 bytes, and HCI commands at most 259 bytes. Sixteen
+// 264-byte slots halve contiguous internal DRAM use (4.3 KB vs 8.3 KB) while
+// doubling packet capacity and reserving half the ring for non-scan traffic.
+using Esp32PacketQueue = PacketQueue<16, 264, 8>;
 
 } // namespace ble_hci
 } // namespace toit

@@ -143,7 +143,7 @@ async def exercise(args, device, board_marker, board_text, emit):
         recovered = re.findall(r'^COMMAND_OVERLOAD_APP RECOVERED received=64 retained=4 full-gcs=(\d+)$', text, re.M)
         if len(recovered) != 1 or int(recovered[0]) < 64:
             raise RuntimeError('Missing application recovery/GC verdict')
-        diagnostic = ('COMMAND_OVERLOAD_PROVIDER QUEUE fault=HCI_QUEUE_OVERFLOW capacity=8 queued=8 high-water=8'
+        diagnostic = ('COMMAND_OVERLOAD_PROVIDER QUEUE fault=HCI_QUEUE_OVERFLOW capacity=16 queued=16 high-water=16'
                       if args.native_overload else
                       'COMMAND_OVERLOAD_PROVIDER ABORT error=L2CAP_QUEUE_OVERFLOW high-water=32')
         required = [diagnostic,

@@ -3,6 +3,7 @@
 // found in the lib/LICENSE file.
 
 import monitor
+import .receive-bounds show ReceiveBounds
 import ..transport.diagnostics show QueueDiagnostics
 
 import ..transport show Transport
@@ -23,7 +24,7 @@ WRITE_ ::= 2
 ERROR_ ::= 4
 
 /** A packet transport backed by the platform's native HCI resource. */
-class NativeTransport implements Transport:
+class NativeTransport implements Transport ReceiveBounds:
   state_/ResourceState_? := null
   reader_/monitor.Mutex ::= monitor.Mutex
   writer_/monitor.Mutex ::= monitor.Mutex
@@ -31,19 +32,25 @@ class NativeTransport implements Transport:
 
   constructor adapter/int --packet-limit/int=2048:
     limit_ = packet-limit
-    if not 1 <= packet-limit <= 2048: throw "INVALID_ARGUMENT"
+    if not 6 <= packet-limit <= 2048: throw "INVALID_ARGUMENT"
     initialize_ adapter
 
   /** Opens Linux's management channel; packets have management framing. */
   constructor.management --packet-limit/int=2048:
     limit_ = packet-limit
-    if not 1 <= packet-limit <= 2048: throw "INVALID_ARGUMENT"
+    if not 6 <= packet-limit <= 2048: throw "INVALID_ARGUMENT"
     initialize_ 0 --management
 
   constructor.from-resource_ resource --packet-limit/int:
     limit_ = packet-limit
     state_ = ResourceState_ group_ resource
     add-finalizer this:: close
+
+  max-packet-size -> int: return limit_
+
+  receive-queue-capacity -> int?:
+    sample := diagnostics
+    return sample and sample.capacity
 
   initialize_ adapter/int --management/bool=false -> none:
     // Enter the protected scope before acquiring the native resource, so any

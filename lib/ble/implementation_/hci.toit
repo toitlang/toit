@@ -6,6 +6,7 @@ import io
 import monitor
 
 import .cancellation show checkpoint
+import .receive-bounds show ReceiveBounds
 import ..transport show Transport
 import .receive-credits as receive-credits
 import .timeouts as timeouts
@@ -489,8 +490,18 @@ Nonzero $receive-acl-packets explicitly enables controller-to-host ACL credits.
   Configure only before assigning a protocol owner. Unsupported commands fail
   explicitly; ambiguous setup failure closes the controller.
 */
-initialize controller/Controller --receive-acl-packets/int=0 --receive-acl-length/int=1024 -> Capabilities:
-  if not 0 <= receive-acl-packets <= 32 or not 1 <= receive-acl-length <= 1024:
+initialize controller/Controller --receive-acl-packets/int=0 --receive-acl-length/int?=null -> Capabilities:
+  if not 0 <= receive-acl-packets <= 32: throw "INVALID_ARGUMENT"
+  max-acl-length := 1024
+  transport := controller.transport_
+  if transport is ReceiveBounds:
+    bounds := transport as ReceiveBounds
+    max-acl-length = min 1024 (bounds.max-packet-size - 5)
+    if receive-acl-packets != 0:
+      capacity := bounds.receive-queue-capacity
+      if capacity != null and receive-acl-packets >= capacity: throw "INVALID_ARGUMENT"
+  acl-rx-length := receive-acl-length == null ? max-acl-length : receive-acl-length
+  if not 1 <= acl-rx-length <= max-acl-length:
     throw "INVALID_ARGUMENT"
   if controller.receive-flow-control: throw "HCI_RX_ALREADY_OWNED"
   if receive-acl-packets != 0 and controller.event-owner_: throw "HCI_RX_ALREADY_OWNED"
@@ -539,7 +550,7 @@ initialize controller/Controller --receive-acl-packets/int=0 --receive-acl-lengt
     checkpoint
   if receive-acl-packets != 0:
     if commands[10] & 0xe0 != 0xe0: throw "HCI_RX_FLOW_UNSUPPORTED"
-    controller.configure-receive_ receive-acl-length receive-acl-packets
+    controller.configure-receive_ acl-rx-length receive-acl-packets
   return Capabilities version commands features le-features address acl-length acl-count
 
 require-length_ bytes/ByteArray length/int -> ByteArray:

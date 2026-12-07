@@ -34,7 +34,7 @@ its fixed limits, and differences from the former NimBLE backend.
 | ATT MTU | 517 |
 | Reassembled L2CAP payload | 65 bytes default, up to 1024 |
 | Client subscriptions | 8, sharing a 32-packet queue |
-| Native ESP32 ingress queue | 8 packets of 1029 bytes, 2 slots reserved from advertising reports |
+| Native ESP32 ingress queue | 16 packets of 264 bytes, 8 slots reserved from advertising reports; built-in provider enables 6 controller-to-host ACL credits |
 | Peripheral accept | advertises until a central connects (60 seconds per session with mixed roles, see `advertising-timeout`) |
 | Sessions per provider | up to 8 central and 8 peripheral sessions (`central-session-limit`, `peripheral-session-limit`; 1 each by default), both roles at once with `mixed-role-sessions`; one session per service client, so the application API opens a client per connection. The controller bounds it further: the original ESP32 images (NimBLE and controller-only alike) allow 2 connections (`CONFIG_BTDM_CTRL_BLE_MAX_CONN`), the ESP32-S3 10 activities. |
 | Pairing attempts | one per owner object |

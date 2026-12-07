@@ -39,6 +39,9 @@ class BleServiceProvider extends ble.Provider:
   constructor: super --priority=ServiceProvider.PRIORITY-UNPREFERRED-STRONGLY
   open-transport -> transport.Transport: return esp32.Esp32Transport
   peripheral-session-limit -> int: return 2
+  // Bound in-flight controller-to-host ACL frames below the 8 non-scan slots
+  // reserved in Esp32PacketQueue (16 total slots) so VM pauses cannot overflow VHCI.
+  receive-acl-packets -> int: return 6
 
 /**
 Installs $BleServiceProvider.

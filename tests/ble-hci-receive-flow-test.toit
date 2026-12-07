@@ -4,6 +4,7 @@
 
 import ble.implementation_.hci
 import ble.implementation_.central
+import ble.implementation_.receive-bounds show ReceiveBounds
 import expect show *
 import monitor
 import system
@@ -25,6 +26,7 @@ main:
     failed-consumption --failed-return=false
     failed-consumption --failed-return
     setup-failures
+    bounded-transport-limits
     rejected-input --unknown
     rejected-input --no-unknown
 
@@ -261,6 +263,28 @@ setup-failures:
       responder.cancel
       controller.close
       controller.wait-closed
+
+class BoundedRadio extends fixture.FakeTransport implements ReceiveBounds:
+  max-packet-size -> int: return 264
+  receive-queue-capacity -> int?: return 16
+
+bounded-transport-limits:
+  radio := BoundedRadio
+  controller := hci.Controller radio
+  responder := task::
+    fixture.initialize-replies radio --receive-flow
+    // HOST_BUFFER_SIZE clamps ACL length to 264 - 5 = 259 (0x0103).
+    fixture.reply radio #[1, 0x33, 0x0c, 7, 0x03, 0x01, 0, 6, 0, 0, 0] #[]
+    fixture.reply radio #[1, 0x31, 0x0c, 1, 1] #[]
+  try:
+    expect-throw "INVALID_ARGUMENT": hci.initialize controller --receive-acl-packets=16
+    expect-throw "INVALID_ARGUMENT": hci.initialize controller --receive-acl-packets=6 --receive-acl-length=260
+    hci.initialize controller --receive-acl-packets=6
+    expect controller.receive-flow-control
+  finally:
+    responder.cancel
+    controller.close
+    controller.wait-closed
 
 rejected-input --unknown/bool:
   radio := fixture.FakeTransport
