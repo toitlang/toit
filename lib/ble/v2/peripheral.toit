@@ -215,6 +215,9 @@ class Characteristic:
   */
   notify-values values/List --to/Connection?=null -> int:
     if not notify_: throw "BLE_NOT_NOTIFIABLE"
+    if values.size > 32: throw "INVALID_ARGUMENT"
+    values.do: | entry |
+      if entry is not ByteArray or (entry as ByteArray).size > 512: throw "INVALID_ARGUMENT"
     if values.is-empty: return 0
     value_ = (values.last as ByteArray).copy
     count := 0
@@ -223,7 +226,9 @@ class Characteristic:
       handle := link.handle-of this
       if handle:
         sent := 0
-        catch: sent = link.session.notify-values handle values
+        // Surface caller/MTU/security errors while skipping links that closed mid-send.
+        catch --unwind=(: it == "GATT_VALUE_EXCEEDS_MTU" or it == "INVALID_ARGUMENT" or it == "GATT_INSUFFICIENT_SECURITY"):
+          sent = link.session.notify-values handle values
         if sent == values.size: count++
     return count
 
@@ -308,11 +313,17 @@ class Descriptor:
         --authenticated=(security_ == SECURITY-AUTHENTICATED)
     handles[handle] = this
 
+class BuiltSession_:
+  session/rpc.Session
+  handles/Map
+  constructor .session .handles:
+
 /**
 The peripheral role: serves a $GattServer to centrals that connect.
 
 $accept advertises and waits for the next central. Several centrals can be
-  connected at once, up to the provider's peripheral session limit.
+  connected at once, up to the provider's peripheral session limit (or
+  `--max-connections` when set).
 */
 class Peripheral:
   client_/rpc.Client
@@ -323,16 +334,19 @@ class Peripheral:
   interval_/int
   handler-timeout_/Duration
   mtu_/int
+  max-connections_/int?
   links_/List ::= []
   waiting_/rpc.Session? := null
   ended-signal_/monitor.Latch := monitor.Latch
   closed_/bool := false
 
   constructor.private_ .client_ .server_ --name/string --advertisement/Advertisement
-      --scan-response/Advertisement? --interval/Duration --handler-timeout/Duration --mtu/int:
+      --scan-response/Advertisement? --interval/Duration --handler-timeout/Duration
+      --mtu/int --max-connections/int?=null:
     if server_.peripheral_: throw "BLE_SERVER_IN_USE"
     name_ = name
     mtu_ = mtu
+    max-connections_ = max-connections
     advertisement_ = connectable-advertisement_ advertisement
     scan-response_ = scan-response ? (raw-advertisement_ scan-response) : #[]
     interval_ = advertising-interval_ interval
@@ -362,12 +376,16 @@ class Peripheral:
   accept -> Connection:
     while true:
       if closed_: throw "BLE_CLOSED"
+      if max-connections_ and links_.size >= max-connections_:
+        signal := ended-signal_
+        catch: with-timeout --ms=1_000: signal.get
+        continue
       session/rpc.Session? := null
       handles/Map? := null
       error := catch:
         built := build-session_
-        session = built[0]
-        handles = built[1]
+        session = built.session
+        handles = built.handles
         session.start advertisement_ --scan-response=scan-response_ --interval=interval_
       if error:
         if session: catch: session.close
@@ -393,13 +411,15 @@ class Peripheral:
   close -> none:
     if closed_: return
     closed_ = true
+    signal := ended-signal_
+    if not signal.has-value: signal.set true
     waiting := waiting_
     if waiting: catch: waiting.close
     links_.copy.do: | link/PeripheralLink_ | link.connection.close
     server_.peripheral_ = null
 
-  /** Builds a provider session with the server's database; returns [session, handle map]. */
-  build-session_ -> List:
+  /** Builds a provider session with the server's database. */
+  build-session_ -> BuiltSession_:
     session := client_.configure --name=name_ --value-limit=512 --mtu-limit=mtu_
         --handler-timeout=handler-timeout_
         --attribute-limit=(max 64 server_.attribute-count_)
@@ -410,7 +430,7 @@ class Peripheral:
     if error:
       session.close
       throw error
-    return [session, handles]
+    return BuiltSession_ session handles
 
   start-link_ session/rpc.Session handles/Map peer/Peer -> Connection:
     link/PeripheralLink_? := null

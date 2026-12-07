@@ -51,6 +51,7 @@ class Adapter:
     client_ = rpc.Client
     client_.open
     on-close_ = on-close
+    add-finalizer this:: close
 
   /** What the provider supports. */
   capabilities -> Capabilities:
@@ -224,12 +225,15 @@ class Adapter:
     $Peripheral.accept waits for a central, every $interval. $name is the GAP
     device name in the database. Handlers of the server get $handler-timeout
     to answer a central. $mtu is the ATT MTU this side offers to centrals
-    (23 to 517).
+    (23 to 517). $max-connections optionally caps simultaneously connected
+    centrals below the provider's peripheral session limit.
   */
   peripheral server/GattServer --advertisement/Advertisement --scan-response/Advertisement?=null
       --interval/Duration=(Duration --ms=100) --name/string="Toit"
-      --handler-timeout/Duration=(Duration --s=1) --mtu/int=517 -> Peripheral:
+      --handler-timeout/Duration=(Duration --s=1) --mtu/int=517
+      --max-connections/int?=null -> Peripheral:
     if not 23 <= mtu <= 517: throw "INVALID_ARGUMENT"
+    if max-connections != null and max-connections < 1: throw "INVALID_ARGUMENT"
     return Peripheral.private_ client_ server
         --name=name
         --advertisement=advertisement
@@ -237,6 +241,7 @@ class Adapter:
         --interval=interval
         --handler-timeout=handler-timeout
         --mtu=mtu
+        --max-connections=max-connections
 
   /**
   Broadcasts $advertisement without accepting connections, until
@@ -257,6 +262,7 @@ class Adapter:
   close -> none:
     if closed_: return
     closed_ = true
+    if on-close_: remove-finalizer this
     try:
       client_.close
     finally:

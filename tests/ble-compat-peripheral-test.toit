@@ -50,6 +50,14 @@ main:
         fixture.att-sent radio #[0x1b, ECHO, 0, 42]
         radio.received.add (fixture.att-event #[0x0a, ECHO, 0])
         fixture.att-sent radio #[0x0b, 42]
+        // Queue two writes before handle-write-request attaches; the first is
+        // synchronized with read, leaving the second pre-buffered in written_.
+        radio.received.add (fixture.att-event #[0x12, INPUT, 0, 77])
+        fixture.att-sent radio #[0x13]
+        radio.received.add (fixture.att-event #[0x12, INPUT, 0, 88])
+        fixture.att-sent radio #[0x13]
+        radio.received.add (fixture.att-event #[0x12, INPUT, 0, 99])
+        fixture.att-sent radio #[0x13]
         stopped.get
         radio.received.add #[4, 5, 4, 0, 0x34, 2, 0x13]
         finished.set true
@@ -84,8 +92,24 @@ run stopped/monitor.Latch finished/monitor.Latch -> none:
   expect-equals INPUT input.handle
   expect-equals ECHO echo.handle
   echo.write #[42]
+  expect-equals #[77] input.read
+  expect-equals #[88] input.read
+  // Wait briefly so #[99] is buffered in written_ before handle-write-request attaches.
+  sleep --ms=20
+  while true:
+    input.handle-write-request: | chunk/ByteArray |
+      expect-equals #[99] chunk
+      break
+    unreachable
   // Stopping while connected keeps the connection; the peer ends it.
   peripheral.stop-advertise
   stopped.set true
   finished.get
+  // Closing the adapter must wake any task blocked in LocalCharacteristic.read.
+  blocked-read := monitor.Latch
+  reader := task::
+    blocked-read.set (catch: input.read)
+  yield
   adapter.close
+  expect-equals "BLE_CLOSED" blocked-read.get
+  reader.cancel

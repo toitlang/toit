@@ -37,24 +37,34 @@ The provider enforces admission bounds before calling $retain. Each session must
 class Host:
   factory_/Factory
   receive-acl-packets_/int
+  idle-grace_/Duration?
   setup_/monitor.Mutex ::= monitor.Mutex
   transport_/transport.Transport? := null
   controller_/hci.Controller? := null
   host_/central.Central? := null
   info_/hci.Capabilities? := null
   references_/int := 0
+  idle-generation_/int := 0
+  idle-timer_/Task? := null
+  closed-latch_/monitor.Latch ::= monitor.Latch
   released/bool := false
   closing_/bool := false
   error_ := null
   cleanup-error_ := null
 
-  constructor .factory_ --receive-acl-packets/int=0:
+  constructor .factory_ --receive-acl-packets/int=0 --idle-grace/Duration?=null:
+    if idle-grace and idle-grace.in-us < 0: throw "INVALID_ARGUMENT"
     receive-acl-packets_ = receive-acl-packets
+    idle-grace_ = idle-grace
 
   /** Reserves a session before its worker starts. */
   retain -> none:
-    if released or closing_ or error_ or (controller_ and controller_.close-error):
+    if released or closing_ or error_ or cleanup-error_ or (controller_ and controller_.close-error):
       throw "GATT_SERVICE_BUSY"
+    idle-generation_++
+    if idle-timer_:
+      idle-timer_.cancel
+      idle-timer_ = null
     references_++
 
   /**
@@ -92,6 +102,10 @@ class Host:
   /** Fails all sessions when shared state or cleanup becomes uncertain. */
   fail -> none:
     critical-do --no-respect-deadline:
+      idle-generation_++
+      if idle-timer_:
+        idle-timer_.cancel
+        idle-timer_ = null
       error_ = "GATT_SHARED_HOST_FAILED"
       close-owner_
 
@@ -107,14 +121,48 @@ class Host:
     if references_ == 0: throw "GATT_SHARED_HOST_NOT_RETAINED"
     references_--
     if references_ != 0: return
+    if idle-grace_ and idle-grace_.in-us > 0 and host_ and not error_ and not cleanup-error_ and
+        not (controller_ and controller_.close-error):
+      generation := ++idle-generation_
+      idle-timer_ = task --background::
+        sleep idle-grace_
+        if references_ == 0 and idle-generation_ == generation and not closing_ and not released:
+          idle-timer_ = null
+          catch: close-now_
+      return
+    close-now_
+
+  /** Immediately closes an unreferenced host waiting in its idle grace window. */
+  flush-idle -> none:
+    if closing_:
+      closed-latch_.get
+      return
+    if references_ != 0 or released: return
+    idle-generation_++
+    if idle-timer_:
+      idle-timer_.cancel
+      idle-timer_ = null
+    close-now_
+
+  /** Waits for an in-progress idle teardown before opening a replacement host. */
+  wait-idle-closed -> none:
+    if closing_ and references_ == 0: closed-latch_.get
+
+  close-now_ -> none:
+    if closing_:
+      closed-latch_.get
+      return
     closing_ = true
     critical-do --no-respect-deadline:
-      close-owner_
-      error := catch:
-        if host_: host_.wait-closed
-        else if controller_: controller_.wait-closed
-      cleanup-error_ = cleanup-error_ or error or (controller_ and controller_.close-error)
-      // Joining workers does not establish that a failed transport close
-      // released controller ownership. Keep this lifetime quarantined.
-      if cleanup-error_: throw cleanup-error_
-      released = true
+      try:
+        close-owner_
+        error := catch:
+          if host_: host_.wait-closed
+          else if controller_: controller_.wait-closed
+        cleanup-error_ = cleanup-error_ or error or (controller_ and controller_.close-error)
+        // Joining workers does not establish that a failed transport close
+        // released controller ownership. Keep this lifetime quarantined.
+        if cleanup-error_: throw cleanup-error_
+        released = true
+      finally:
+        if not closed-latch_.has-value: closed-latch_.set true

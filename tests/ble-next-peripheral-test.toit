@@ -97,8 +97,12 @@ main:
       expect-equals #[7] written.get
       expect-equals #[7] control.value
       subscribed.get
+      expect-throw "INVALID_ARGUMENT": data.notify (ByteArray 513)
+      expect-throw "GATT_VALUE_EXCEEDS_MTU": data.notify (ByteArray 25)
       expect-equals 1 (data.notify-values [#[5], #[6]])
       expect-equals #[6] data.value
+      expect-throw "INVALID_ARGUMENT":
+        adapter.peripheral (ble.GattServer) --advertisement=ADVERTISEMENT --max-connections=0
       expect-equals -60 connection.rssi
       applied := connection.request-parameters --interval-min=(Duration --ms=30)
       expect-equals (Duration --ms=30) applied.interval

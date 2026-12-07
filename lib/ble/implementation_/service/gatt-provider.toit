@@ -53,6 +53,7 @@ abstract class Provider extends central-provider.Provider:
   */
   reserve-peripheral-host_ -> shared.Host?:
     if mixed-role-sessions or peripheral-session-limit > 1: return reserve-shared-host_
+    flush-idle-controller_
     return null
 
   /**
