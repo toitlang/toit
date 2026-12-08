@@ -106,9 +106,18 @@ session-tests:
   expect-equals (exchange 3 517) (session.request (exchange 2 247))
   session.response-sent
   expect-equals 247 session.mtu
-  expect-equals (exchange 3 517) (session.request (exchange 2 22))
-  session.response-sent
-  expect-equals 23 session.mtu
+  // Core 6.3 Vol 3 Part F 3.4.2.1: duplicate Exchange MTU is rejected.
+  expect-equals #[1, 2, 0, 0, 6] (session.request (exchange 2 517))
+  expect-equals 247 session.mtu
+  session.close
+
+  clamped := database.session
+  expect-equals (exchange 3 517) (clamped.request (exchange 2 22))
+  clamped.response-sent
+  expect-equals 23 clamped.mtu
+  clamped.close
+
+  session = database.session
   session.request (exchange 2 517)
   session.response-sent
   expect-equals #[1, 0x12, 3, 0, 0x0d] (session.request (#[0x12, 3, 0] + (ByteArray 514)))

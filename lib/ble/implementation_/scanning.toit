@@ -26,6 +26,10 @@ class Statistics:
   /** Reports successful scan disable after scanning was enabled. */
   stopped/bool := false
 
+LE-SET-RANDOM-ADDRESS_ ::= 0x2005
+LE-SET-SCAN-PARAMETERS_ ::= 0x200b
+LE-SET-SCAN-ENABLE_ ::= 0x200c
+
 /**
 Scans legacy advertisements until $report returns false or the caller unwinds.
 
@@ -67,9 +71,9 @@ scan controller/hci.Controller
     statistics.stopped = false
   enabled := false
   try:
-    if local: controller.command 0x2005 local
-    controller.command 0x200b parameters
-    controller.command 0x200c #[1, filter-duplicates ? 1 : 0]
+    if local: controller.command LE-SET-RANDOM-ADDRESS_ local
+    controller.command LE-SET-SCAN-PARAMETERS_ parameters
+    controller.command LE-SET-SCAN-ENABLE_ #[1, filter-duplicates ? 1 : 0]
     enabled = true
     running := true
     while running:
@@ -85,7 +89,7 @@ scan controller/hci.Controller
           // Cleanup must survive the caller's cancellation/expired deadline.
           // The command engine supplies a fresh, bounded command deadline.
           critical-do --no-respect-deadline:
-            controller.command 0x200c #[0, 0]
+            controller.command LE-SET-SCAN-ENABLE_ #[0, 0]
           stopped = true
           if statistics: statistics.stopped = true
         finally:
@@ -136,9 +140,9 @@ scan controller/hci.Controller
     statistics.stopped = false
   enabled := false
   try:
-    if local: controller.command 0x2005 local
-    controller.command 0x200b parameters
-    controller.command 0x200c #[1, filter-duplicates ? 1 : 0]
+    if local: controller.command LE-SET-RANDOM-ADDRESS_ local
+    controller.command LE-SET-SCAN-PARAMETERS_ parameters
+    controller.command LE-SET-SCAN-ENABLE_ #[1, filter-duplicates ? 1 : 0]
     enabled = true
     running := true
     while running:
@@ -147,12 +151,12 @@ scan controller/hci.Controller
         next := next-address.call
         if not next: throw "INVALID_ARGUMENT"
         local = connection.random-address next
-        controller.command 0x200c #[0, 0]
+        controller.command LE-SET-SCAN-ENABLE_ #[0, 0]
         enabled = false
         if statistics: statistics.stopped = true
-        controller.command 0x2005 local
+        controller.command LE-SET-RANDOM-ADDRESS_ local
         if statistics: statistics.stopped = false
-        controller.command 0x200c #[1, filter-duplicates ? 1 : 0]
+        controller.command LE-SET-SCAN-ENABLE_ #[1, filter-duplicates ? 1 : 0]
         enabled = true
       packet := null
       if rotation:
@@ -177,7 +181,7 @@ scan controller/hci.Controller
           // Cleanup must survive the caller's cancellation/expired deadline.
           // The command engine supplies a fresh, bounded command deadline.
           critical-do --no-respect-deadline:
-            controller.command 0x200c #[0, 0]
+            controller.command LE-SET-SCAN-ENABLE_ #[0, 0]
           stopped = true
           if statistics: statistics.stopped = true
         finally:

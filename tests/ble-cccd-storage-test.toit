@@ -66,9 +66,14 @@ protected-records:
     altered[index] ^= 1
     records.entries["cccd/0"] = altered
     expect-throw "BLE_INVALID_SEALED_CCCD": store.load
-  [#[], original[..original.size - 1], original + #[0], ByteArray 291].do: | invalid/ByteArray |
+  [#[], original[..original.size - 1], original + #[0], ByteArray 291, #[0x54, 0x43, 0x43, 1] + (ByteArray 1052)].do: | invalid/ByteArray |
     records.entries["cccd/0"] = invalid
     expect-throw "BLE_INVALID_SEALED_CCCD": store.load
+  // Large (>64 CCCD, up to MAX_SUBSCRIBABLE) states must round-trip across save and load.
+  records.entries.remove "cccd/0"
+  large-state := ByteArray 1023: (it + 1) & 0xff
+  store.save large-state
+  expect-equals large-state store.load
   records.entries["cccd/0"] = original
   other-key := cccd-storage.Storage (Records records.entries) (ByteArray 32 --initial=41)
   try:

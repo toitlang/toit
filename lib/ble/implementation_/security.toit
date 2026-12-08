@@ -88,6 +88,7 @@ class Pairing implements Owner:
   constructor .host_ .link_ --local-address/ByteArray --io-capability/int
       --require-authentication/bool --local-address-type/int=0
       --identity/identity.Identity?=null --request-identity/bool=false --bond/bool=false
+      --secure-connections-only/bool=false
       --attempts/retry.Attempts?=null --attempt-identity/ByteArray?=null:
     if not (host_.owns-link link_) or local-address.size != 6 or not 0 <= local-address-type <= 1:
       throw "INVALID_ARGUMENT"
@@ -110,6 +111,7 @@ class Pairing implements Owner:
     engine_ = smp.Session --initiator=(link_.info.role == 0)
         --io-capability=io-capability
         --require-authentication=require-authentication
+        --secure-connections-only=secure-connections-only
         --local-address=local-context
         --peer-address=peer-context
         --bond=(bond or identity != null or request-identity)
@@ -300,7 +302,7 @@ class Pairing implements Owner:
     if link_.info.role != 1: return
     mutex_.do:
       if error_: throw error_
-      if engine_.state != "idle": return
+      if not engine_.is-idle: return
       with-timeout timeouts.SEND: host_.send link_ 6 engine_.security-request
 
   /** Dispatches one SMP PDU from the owning ATT receive loop. */
@@ -356,7 +358,7 @@ class Pairing implements Owner:
     packets.do: | bytes/ByteArray |
       if error_: throw error_
       with-timeout timeouts.SEND: host_.send link_ 6 bytes
-    if engine_.state == "failed":
+    if engine_.is-failed:
       // Give a generated Pairing Failed response a bounded controller drain
       // before fail_ shuts down this link's transport. This is not a peer ack.
       if not packets.is-empty: host_.drain link_

@@ -22,6 +22,40 @@ $Session takes the peer's PDUs ($Session.receive) and the user's decisions
   starts encryption.
 */
 
+STATE-IDLE_ ::= 0
+STATE-FEATURES_ ::= 1
+STATE-PUBLIC_ ::= 2
+STATE-CONFIRM_ ::= 3
+STATE-RANDOM_ ::= 4
+STATE-APPROVAL_ ::= 5
+STATE-CHECK_ ::= 6
+STATE-PK-AWAIT-PASSKEY_ ::= 7
+STATE-PK-CONFIRM_ ::= 8
+STATE-PK-RANDOM_ ::= 9
+STATE-LEGACY-AWAIT-PASSKEY_ ::= 10
+STATE-LEGACY-CONFIRM_ ::= 11
+STATE-LEGACY-RANDOM_ ::= 12
+STATE-COMPLETE_ ::= 13
+STATE-FAILED_ ::= 14
+
+STATE-NAMES_ ::= [
+  "idle",
+  "features",
+  "public",
+  "confirm",
+  "random",
+  "approval",
+  "check",
+  "pk-await-passkey",
+  "pk-confirm",
+  "pk-random",
+  "legacy-await-passkey",
+  "legacy-confirm",
+  "legacy-random",
+  "complete",
+  "failed",
+]
+
 /**
 One pairing key exchange, without transport or persistence.
 
@@ -40,14 +74,15 @@ Secure Connections with Just Works, Numeric Comparison or Passkey Entry, and
 class Session:
   initiator_/bool
   authentication_/bool
+  secure-connections-only_/bool
   local-address_/ByteArray
   peer-address_/ByteArray
   local_/features.Features := ?
   peer_/features.Features? := null
-  state_/string := "idle"
+  state_/int := STATE-IDLE_
   deadline_/int? := null
   failure_/int? := null
-  method_/string? := null
+  method_/int := features.METHOD-NONE
   pair_/ec.EcKeyPair? := null
   public_/ByteArray? := null
   peer-public_/ByteArray? := null
@@ -81,15 +116,17 @@ class Session:
   constructor --initiator/bool --io-capability/int --require-authentication/bool
       --local-address/ByteArray --peer-address/ByteArray
       --bond/bool=false --distribute-identity/bool=false --request-identity/bool=false
-      --secure-connections/bool=true:
+      --secure-connections/bool=true --secure-connections-only/bool=false:
     if not 0 <= io-capability <= 4 or
         (require-authentication and io-capability == 3) or
+        (secure-connections-only and not secure-connections) or
         local-address.size != 7 or peer-address.size != 7 or
         local-address[0] > 1 or peer-address[0] > 1:
       throw "INVALID_ARGUMENT"
     if not bond and (distribute-identity or request-identity): throw "INVALID_ARGUMENT"
     initiator_ = initiator
     authentication_ = require-authentication
+    secure-connections-only_ = secure-connections-only
     local-address_ = local-address.copy
     peer-address_ = peer-address.copy
     // EncKey is asked for as well: SC ignores it, and a legacy peer that
@@ -100,33 +137,41 @@ class Session:
                                 ((initiator ? request-identity : distribute-identity) ? 2 : 0) | (bond ? 1 : 0)]
         --response=(not initiator)
 
-  state -> string: return state_
+  state -> string: return STATE-NAMES_[state_]
+  is-idle -> bool: return state_ == STATE-IDLE_
+  is-failed -> bool: return state_ == STATE-FAILED_
   deadline -> int?: return deadline_
   failure -> int?: return failure_
-  comparison-number -> int?: return state_ == "approval" ? number_ : null
-  verified -> bool: return state_ == "complete"
+  comparison-number -> int?: return state_ == STATE-APPROVAL_ ? number_ : null
+  verified -> bool: return state_ == STATE-COMPLETE_
   /** Tests the verified candidate key's association strength, not link encryption. */
   authenticated -> bool:
-    return verified and (method_ == "numeric-comparison" or method_ == "passkey-entry" or method_ == "legacy-passkey-entry")
+    return verified and (method_ == features.METHOD-NUMERIC-COMPARISON or
+        method_ == features.METHOD-PASSKEY-ENTRY or
+        method_ == features.METHOD-LEGACY-PASSKEY-ENTRY)
   /**
   Whether this exchange used legacy pairing: the key is a short term key for
     this connection only, and a bond needs the encrypted key distribution.
   */
-  legacy -> bool: return method_ == "legacy-just-works" or method_ == "legacy-passkey-entry"
+  legacy -> bool:
+    return method_ == features.METHOD-LEGACY-JUST-WORKS or method_ == features.METHOD-LEGACY-PASSKEY-ENTRY
 
-  passkey-method_ -> bool: return method_ == "passkey-entry" or method_ == "legacy-passkey-entry"
+  passkey-method_ -> bool:
+    return method_ == features.METHOD-PASSKEY-ENTRY or method_ == features.METHOD-LEGACY-PASSKEY-ENTRY
 
   /**
   The six-digit passkey this side displays for the other side to type, or
     null when this side does not display one (or the exchange ended).
   */
   passkey-display -> int?:
-    if not passkey-method_ or passkey-inputs_ or state_ == "failed" or state_ == "complete": return null
+    if not passkey-method_ or passkey-inputs_ or state_ == STATE-FAILED_ or state_ == STATE-COMPLETE_:
+      return null
     return passkey_
 
   /** Whether this side waits for its user to type the passkey the other side shows. */
   passkey-requested -> bool:
-    return passkey-method_ and passkey-inputs_ and passkey_ == null and state_ != "failed" and state_ != "complete"
+    return passkey-method_ and passkey-inputs_ and passkey_ == null and
+        state_ != STATE-FAILED_ and state_ != STATE-COMPLETE_
 
   /**
   Supplies the passkey typed by the user (0 to 999999) and returns the PDUs
@@ -137,17 +182,17 @@ class Session:
     if not passkey-requested: throw "SMP_INVALID_STATE"
     if not 0 <= passkey <= 999_999: throw "INVALID_ARGUMENT"
     passkey_ = passkey
-    if state_ == "legacy-await-passkey":
+    if state_ == STATE-LEGACY-AWAIT-PASSKEY_:
       if initiator_:
-        state_ = "legacy-confirm"
+        state_ = STATE-LEGACY-CONFIRM_
         return output_ [#[3] + (legacy-confirm_ legacy-random_)] now
-      state_ = "legacy-random"
+      state_ = STATE-LEGACY-RANDOM_
       return output_ [#[3] + (legacy-confirm_ legacy-random_)] now
-    if state_ == "pk-await-passkey":
+    if state_ == STATE-PK-AWAIT-PASSKEY_:
       if initiator_:
-        state_ = "pk-confirm"
+        state_ = STATE-PK-CONFIRM_
         return output_ [passkey-confirm_] now
-      state_ = "pk-random"
+      state_ = STATE-PK-RANDOM_
       return output_ [passkey-confirm_] now
     // Typed before the protocol needs it; the state machine uses it later.
     return []
@@ -193,22 +238,22 @@ class Session:
   */
   security-request -> ByteArray:
     // Core 6.3 Vol 3 Part H 3.6.7.
-    if initiator_ or state_ != "idle": throw "SMP_INVALID_STATE"
+    if initiator_ or state_ != STATE-IDLE_: throw "SMP_INVALID_STATE"
     return #[0x0b, local_.packet[3]]
 
   start --now/int=Time.monotonic-us -> List:
-    if not initiator_ or state_ != "idle": throw "SMP_INVALID_STATE"
-    state_ = "features"
+    if not initiator_ or state_ != STATE-IDLE_: throw "SMP_INVALID_STATE"
+    state_ = STATE-FEATURES_
     return output_ [local_.packet] now
 
   receive bytes/ByteArray --now/int=Time.monotonic-us -> List:
     check-timeout --now=now
-    if state_ == "failed" or state_ == "complete": throw "SMP_INVALID_STATE"
+    if state_ == STATE-FAILED_ or state_ == STATE-COMPLETE_: throw "SMP_INVALID_STATE"
     result/List? := null
     error := catch: result = receive_ bytes
     if error:
       clear_
-      state_ = "failed"
+      state_ = STATE-FAILED_
       deadline_ = null
       if error is features.PairingError:
         failure_ = error.reason
@@ -218,15 +263,15 @@ class Session:
 
   approve accepted/bool --now/int=Time.monotonic-us -> List:
     check-timeout --now=now
-    if state_ != "approval": throw "SMP_INVALID_STATE"
+    if state_ != STATE-APPROVAL_: throw "SMP_INVALID_STATE"
     if not accepted:
       close
       failure_ = 0x0c
       return [#[5, 0x0c]]
     if initiator_:
-      state_ = "check"
+      state_ = STATE-CHECK_
       return output_ [(packet_ 0x0d own-check_)] now
-    state_ = "check"
+    state_ = STATE-CHECK_
     if not queued-check_: return []
     check := queued-check_
     queued-check_ = null
@@ -241,14 +286,14 @@ class Session:
     clear_
     ltk_ = null
     deadline_ = null
-    state_ = "failed"
+    state_ = STATE-FAILED_
 
   receive_ bytes/ByteArray -> List:
     if bytes.is-empty: throw (features.PairingError 0x0a)
     code := bytes[0]
     // Core 6.3, Vol 3, Part H, 2.4.6: after sending Pairing Request, ignore
     // Security Requests until Pairing Response. This must not refresh the timer.
-    if initiator_ and state_ == "features" and code == 0x0b and bytes.size == 2:
+    if initiator_ and state_ == STATE-FEATURES_ and code == 0x0b and bytes.size == 2:
       return []
     if code == 0 or code == 0x0a or code > 0x0e: return []
     if code == 5:
@@ -257,7 +302,7 @@ class Session:
       close
       failure_ = bytes[1]
       return []
-    if (not initiator_ and state_ == "idle") or state_ == "features":
+    if (not initiator_ and state_ == STATE-IDLE_) or state_ == STATE-FEATURES_:
       peer_ = features.Features bytes --response=initiator_
       if not initiator_:
         response-bytes := local_.packet
@@ -271,7 +316,9 @@ class Session:
         local_ = features.Features response-bytes --response
       request := initiator_ ? local_ : peer_
       response := initiator_ ? peer_ : local_
-      method_ = features.select-association request response --require-authentication=authentication_
+      method_ = features.select-association-id request response
+          --require-authentication=authentication_
+          --secure-connections-only=secure-connections-only_
       if (not request.bonding or not response.bonding) and
           (response.initiator-keys != 0 or response.responder-keys != 0):
         throw (features.PairingError 3)
@@ -282,33 +329,33 @@ class Session:
       if legacy:
         legacy-random_ = crypto.random --size=16
         if not initiator_:
-          state_ = "legacy-confirm"
+          state_ = STATE-LEGACY-CONFIRM_
           return [local_.packet]
         if not legacy-tk-known_:
-          state_ = "legacy-await-passkey"
+          state_ = STATE-LEGACY-AWAIT-PASSKEY_
           return []
-        state_ = "legacy-confirm"
+        state_ = STATE-LEGACY-CONFIRM_
         return [#[3] + (legacy-confirm_ legacy-random_)]
       pair_ = ecdh.generate
       public_ = ecdh.public-key pair_.public-key
       nonce_ = crypto.random --size=16
-      state_ = "public"
+      state_ = STATE-PUBLIC_
       return initiator_ ? [#[0x0c] + public_] : [local_.packet]
-    if state_ == "legacy-confirm":
+    if state_ == STATE-LEGACY-CONFIRM_:
       if code != 3 or bytes.size != 17: throw (features.PairingError 0x0a)
       legacy-peer-confirm_ = bytes[1..].copy
       // The initiator reveals its random once it holds the responder's
       // confirm; the responder answers a confirm with its own confirm,
       // which needs the passkey.
       if initiator_:
-        state_ = "legacy-random"
+        state_ = STATE-LEGACY-RANDOM_
         return [#[4] + legacy-random_]
       if not legacy-tk-known_:
-        state_ = "legacy-await-passkey"
+        state_ = STATE-LEGACY-AWAIT-PASSKEY_
         return []
-      state_ = "legacy-random"
+      state_ = STATE-LEGACY-RANDOM_
       return [#[3] + (legacy-confirm_ legacy-random_)]
-    if state_ == "legacy-random":
+    if state_ == STATE-LEGACY-RANDOM_:
       if code != 4 or bytes.size != 17: throw (features.PairingError 0x0a)
       legacy-peer-random_ = bytes[1..].copy
       if not (sc.verify-check (legacy-confirm_ legacy-peer-random_) legacy-peer-confirm_):
@@ -319,10 +366,10 @@ class Session:
       ltk_ = reverse_ (legacy-pairing.s1 legacy-tk_ srand mrand)
       result := initiator_ ? [] : [#[4] + legacy-random_]
       clear_
-      state_ = "complete"
+      state_ = STATE-COMPLETE_
       deadline_ = null
       return result
-    if state_ == "public":
+    if state_ == STATE-PUBLIC_:
       if code != 0x0c or bytes.size != 65: throw (features.PairingError 0x0a)
       peer-public_ = bytes[1..].copy
       error := catch: dhkey_ = ecdh.dhkey pair_.private-key peer-public_
@@ -335,34 +382,34 @@ class Session:
       if error: throw error
       if peer-public_[..32] == public_[..32]: throw (features.PairingError 0x0b)
       pair_ = null
-      if method_ == "passkey-entry":
+      if method_ == features.METHOD-PASSKEY-ENTRY:
         // Passkey rounds: the initiator starts each one with its confirm.
         if not initiator_:
-          state_ = "pk-confirm"
+          state_ = STATE-PK-CONFIRM_
           return [#[0x0c] + public_]
         if passkey_ == null:
-          state_ = "pk-await-passkey"
+          state_ = STATE-PK-AWAIT-PASSKEY_
           return []
-        state_ = "pk-confirm"
+        state_ = STATE-PK-CONFIRM_
         return [passkey-confirm_]
       if initiator_:
-        state_ = "confirm"
+        state_ = STATE-CONFIRM_
         return []
-      state_ = "random"
+      state_ = STATE-RANDOM_
       confirm := sc.f4 (reverse_ public_[..32]) (reverse_ peer-public_[..32]) nonce_ 0
       return [#[0x0c] + public_, (packet_ 3 confirm)]
-    if state_ == "pk-confirm":
+    if state_ == STATE-PK-CONFIRM_:
       if code != 3 or bytes.size != 17: throw (features.PairingError 0x0a)
       confirm_ = reverse_ bytes[1..]
       if initiator_:
-        state_ = "pk-random"
+        state_ = STATE-PK-RANDOM_
         return [packet_ 4 nonce_]
       if passkey_ == null:
-        state_ = "pk-await-passkey"
+        state_ = STATE-PK-AWAIT-PASSKEY_
         return []
-      state_ = "pk-random"
+      state_ = STATE-PK-RANDOM_
       return [passkey-confirm_]
-    if state_ == "pk-random":
+    if state_ == STATE-PK-RANDOM_:
       if code != 4 or bytes.size != 17: throw (features.PairingError 0x0a)
       peer-nonce_ = reverse_ bytes[1..]
       z := 0x80 | ((passkey_ >> passkey-round_) & 1)
@@ -371,42 +418,42 @@ class Session:
       passkey-round_++
       result := initiator_ ? [] : [packet_ 4 nonce_]
       if passkey-round_ < 20:
-        state_ = "pk-confirm"
+        state_ = STATE-PK-CONFIRM_
         if initiator_: result.add passkey-confirm_
         return result
       derive_
-      state_ = "check"
+      state_ = STATE-CHECK_
       if initiator_: result.add (packet_ 0x0d own-check_)
       return result
-    if state_ == "confirm":
+    if state_ == STATE-CONFIRM_:
       if code != 3 or bytes.size != 17: throw (features.PairingError 0x0a)
       confirm_ = reverse_ bytes[1..]
-      state_ = "random"
+      state_ = STATE-RANDOM_
       return [packet_ 4 nonce_]
-    if state_ == "random":
+    if state_ == STATE-RANDOM_:
       if code != 4 or bytes.size != 17: throw (features.PairingError 0x0a)
       peer-nonce_ = reverse_ bytes[1..]
       if initiator_:
         expected := sc.f4 (reverse_ peer-public_[..32]) (reverse_ public_[..32]) peer-nonce_ 0
         if not (sc.verify-check expected confirm_): throw (features.PairingError 4)
       derive_
-      if method_ == "numeric-comparison":
-        state_ = "approval"
+      if method_ == features.METHOD-NUMERIC-COMPARISON:
+        state_ = STATE-APPROVAL_
         return initiator_ ? [] : [packet_ 4 nonce_]
-      state_ = "check"
+      state_ = STATE-CHECK_
       return initiator_ ? [packet_ 0x0d own-check_] : [packet_ 4 nonce_]
-    if state_ == "approval" and not initiator_ and code == 0x0d:
+    if state_ == STATE-APPROVAL_ and not initiator_ and code == 0x0d:
       if bytes.size != 17 or queued-check_: throw (features.PairingError 0x0a)
       queued-check_ = reverse_ bytes[1..]
       return []
-    if state_ == "check":
+    if state_ == STATE-CHECK_:
       if code != 0x0d or bytes.size != 17: throw (features.PairingError 0x0a)
       if not (sc.verify-check peer-check_ (reverse_ bytes[1..])):
         throw (features.PairingError 0x0b)
       result := initiator_ ? [] : [packet_ 0x0d own-check_]
       ltk_ = keys_.ltk.copy
       clear_
-      state_ = "complete"
+      state_ = STATE-COMPLETE_
       deadline_ = null
       return result
     throw (features.PairingError 0x0a)
@@ -421,12 +468,12 @@ class Session:
     return packet_ 3 (sc.f4 (reverse_ public_[..32]) (reverse_ peer-public_[..32]) nonce_ z)
 
   /** Whether the legacy TK is known: always for Just Works, once typed or generated for Passkey Entry. */
-  legacy-tk-known_ -> bool: return method_ == "legacy-just-works" or passkey_ != null
+  legacy-tk-known_ -> bool: return method_ == features.METHOD-LEGACY-JUST-WORKS or passkey_ != null
 
   /** The legacy TK in wire order: zero for Just Works, the passkey for Passkey Entry. */
   legacy-tk_ -> ByteArray:
     tk := ByteArray 16
-    if method_ == "legacy-passkey-entry":
+    if method_ == features.METHOD-LEGACY-PASSKEY-ENTRY:
       tk[0] = passkey_ & 0xff
       tk[1] = (passkey_ >> 8) & 0xff
       tk[2] = passkey_ >> 16
@@ -454,7 +501,7 @@ class Session:
     keys_ = sc.f5 dhkey_ na nb a b
     // Passkey Entry checks with the passkey as r (a 128-bit big-endian value).
     r := ByteArray 16
-    if method_ == "passkey-entry":
+    if method_ == features.METHOD-PASSKEY-ENTRY:
       r[13] = passkey_ >> 16
       r[14] = (passkey_ >> 8) & 0xff
       r[15] = passkey_ & 0xff
@@ -462,14 +509,14 @@ class Session:
     eb := sc.f6 keys_.mac-key nb na r response.check-iocap b a
     own-check_ = initiator_ ? ea : eb
     peer-check_ = initiator_ ? eb : ea
-    if method_ == "numeric-comparison":
+    if method_ == features.METHOD-NUMERIC-COMPARISON:
       ax := reverse_ (initiator_ ? public_[..32] : peer-public_[..32])
       bx := reverse_ (initiator_ ? peer-public_[..32] : public_[..32])
       number_ = (sc.g2 ax bx na nb) % 1_000_000
     dhkey_ = null
 
   output_ packets/List now/int -> List:
-    if not packets.is-empty and state_ != "failed" and state_ != "complete":
+    if not packets.is-empty and state_ != STATE-FAILED_ and state_ != STATE-COMPLETE_:
       deadline_ = now + 30_000_000
     return packets
 

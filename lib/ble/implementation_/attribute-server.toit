@@ -22,6 +22,49 @@ $Database is the attribute table a provider builds once and seals; $Session
   database.
 */
 
+ATT-ERROR-RESPONSE_ ::= 0x01
+ATT-EXCHANGE-MTU-REQUEST_ ::= 0x02
+ATT-EXCHANGE-MTU-RESPONSE_ ::= 0x03
+ATT-FIND-INFORMATION-REQUEST_ ::= 0x04
+ATT-FIND-BY-TYPE-VALUE-REQUEST_ ::= 0x06
+ATT-READ-BY-TYPE-REQUEST_ ::= 0x08
+ATT-READ-REQUEST_ ::= 0x0a
+ATT-READ-BLOB-REQUEST_ ::= 0x0c
+ATT-READ-MULTIPLE-REQUEST_ ::= 0x0e
+ATT-READ-BY-GROUP-TYPE-REQUEST_ ::= 0x10
+ATT-WRITE-REQUEST_ ::= 0x12
+ATT-WRITE-RESPONSE_ ::= 0x13
+ATT-PREPARE-WRITE-REQUEST_ ::= 0x16
+ATT-PREPARE-WRITE-RESPONSE_ ::= 0x17
+ATT-EXECUTE-WRITE-REQUEST_ ::= 0x18
+ATT-EXECUTE-WRITE-RESPONSE_ ::= 0x19
+ATT-HANDLE-VALUE-NOTIFICATION_ ::= 0x1b
+ATT-HANDLE-VALUE-INDICATION_ ::= 0x1d
+ATT-READ-MULTIPLE-VARIABLE-REQUEST_ ::= 0x20
+ATT-COMMAND-FLAG_ ::= 0x40
+ATT-WRITE-COMMAND_ ::= 0x52
+
+ERR-INVALID-HANDLE_ ::= 0x01
+ERR-READ-NOT-PERMITTED_ ::= 0x02
+ERR-WRITE-NOT-PERMITTED_ ::= 0x03
+ERR-INVALID-PDU_ ::= 0x04
+ERR-INSUFFICIENT-AUTHENTICATION_ ::= 0x05
+ERR-REQUEST-NOT-SUPPORTED_ ::= 0x06
+ERR-INVALID-OFFSET_ ::= 0x07
+ERR-PREPARE-QUEUE-FULL_ ::= 0x09
+ERR-ATTRIBUTE-NOT-FOUND_ ::= 0x0a
+ERR-INVALID-ATTRIBUTE-VALUE-LENGTH_ ::= 0x0d
+ERR-UNLIKELY-ERROR_ ::= 0x0e
+ERR-INSUFFICIENT-ENCRYPTION_ ::= 0x0f
+ERR-UNSUPPORTED-GROUP-TYPE_ ::= 0x10
+ERR-DATABASE-OUT-OF-SYNC_ ::= 0x12
+ERR-VALUE-NOT-ALLOWED_ ::= 0x13
+
+class AcceptedWrite_:
+  handle/int
+  value/ByteArray
+  constructor .handle .value:
+
 /** A bounded GATT database with a static layout. UUIDs use Bluetooth wire byte order. */
 class Database:
   attributes_/List := []
@@ -554,6 +597,7 @@ class Session:
   prepared-bytes_/int := 0
   mtu_/int := 23
   pending-mtu_/int? := null
+  mtu-exchanged_/bool := false
 
   constructor .database_ --handler-timeout/Duration=(Duration --s=1) --security/SecurityState?=null
       --cccd-store/cccd.Store?=null:
@@ -655,7 +699,7 @@ class Session:
     attribute := database_.require-value_ handle
     if not attribute.notifiable: throw "GATT_NOT_NOTIFIABLE"
     if not (subscribed handle): return null
-    return value-packet_ attribute 0x1b --truncate=truncate
+    return value-packet_ attribute ATT-HANDLE-VALUE-NOTIFICATION_ --truncate=truncate
 
   /** Builds an indication snapshot, or returns null when not subscribed. */
   indication handle/int --truncate/bool=true -> ByteArray?:
@@ -665,7 +709,7 @@ class Session:
       throw "GATT_INVALID_VALUE_HANDLE"
     if not attribute.indicatable: throw "GATT_NOT_INDICATABLE"
     if not (subscribed handle --indications): return null
-    return value-packet_ attribute 0x1d --truncate=truncate
+    return value-packet_ attribute ATT-HANDLE-VALUE-INDICATION_ --truncate=truncate
 
   value-packet_ attribute/Attribute_ opcode/int --truncate/bool=true -> ByteArray:
     if (security-error_ attribute) != 0: throw "GATT_INSUFFICIENT_SECURITY"
@@ -691,20 +735,20 @@ class Session:
   writes-do [written] -> none:
     entries := accepted_
     accepted_ = []
-    entries.do: | entry/List |
-      if entry[0] != database_.service-changed-cccd_ and entry[0] != database_.client-features_:
-        written.call entry[0] entry[1].copy
+    entries.do: | entry/AcceptedWrite_ |
+      if entry.handle != database_.service-changed-cccd_ and entry.handle != database_.client-features_:
+        written.call entry.handle entry.value.copy
 
   check-open_ -> none:
     if closed_: throw "ATT_SERVER_CLOSED"
 
   /** Handles discovery, MTU exchange, reads, and small writes. */
   request pdu/ByteArray -> ByteArray?:
-    return request pdu (: | read/ReadRequest | read.reject 0x0e)
+    return request pdu (: | read/ReadRequest | read.reject ERR-UNLIKELY-ERROR_)
 
   /** Handles a PDU with a scoped handler for dynamic readable values. */
   request pdu/ByteArray [read] -> ByteArray?:
-    return request pdu read (: | write/WriteRequest | write.reject 0x0e)
+    return request pdu read (: | write/WriteRequest | write.reject ERR-UNLIKELY-ERROR_)
 
   /** Handles dynamic reads and validates proposed writes before committing. */
   request pdu/ByteArray [read] [validate] -> ByteArray?:
@@ -714,96 +758,101 @@ class Session:
     if pdu.is-empty: throw "ATT_INVALID_PDU"
     opcode := pdu[0]
     // Commands never receive a response, including malformed or denied writes.
-    if opcode & 0x40 != 0:
-      if opcode == 0x52 and not change-unaware: write-command_ pdu validate
+    if opcode & ATT-COMMAND-FLAG_ != 0:
+      if opcode == ATT-WRITE-COMMAND_ and not change-unaware: write-command_ pdu validate
       return null
-    if pdu.size > mtu_: return error_ opcode 0 4
-    if opcode != 2 and change-unaware:
-      if opcode == 8 and (pdu.size == 7 or pdu.size == 21) and (normalize_ pdu[5..]) == #[0x2a, 0x2b]:
+    if pdu.size > mtu_: return error_ opcode 0 ERR-INVALID-PDU_
+    if opcode != ATT-EXCHANGE-MTU-REQUEST_ and change-unaware:
+      if opcode == ATT-READ-BY-TYPE-REQUEST_ and (pdu.size == 7 or pdu.size == 21) and (normalize_ pdu[5..]) == #[0x2a, 0x2b]:
         hash-read_ = true
       else if hash-read_ or out-of-sync-sent_:
         save-cccd_ subscriptions_ false
       else:
         out-of-sync-sent_ = true
-        return error_ opcode (opcode == 0x18 or pdu.size < 3 ? 0 : io.LITTLE-ENDIAN.uint16 pdu 1) 0x12
-    if opcode == 0x16:
-      if pdu.size < 5: return error_ opcode 0 4
+        return error_ opcode (opcode == ATT-EXECUTE-WRITE-REQUEST_ or pdu.size < 3 ? 0 : io.LITTLE-ENDIAN.uint16 pdu 1) ERR-DATABASE-OUT-OF-SYNC_
+    if opcode == ATT-PREPARE-WRITE-REQUEST_:
+      if pdu.size < 5: return error_ opcode 0 ERR-INVALID-PDU_
       handle := io.LITTLE-ENDIAN.uint16 pdu 1
       attribute := database_.attribute_ handle
-      if not attribute: return error_ opcode handle 1
-      if not attribute.writable: return error_ opcode handle 3
+      if not attribute: return error_ opcode handle ERR-INVALID-HANDLE_
+      if not attribute.writable: return error_ opcode handle ERR-WRITE-NOT-PERMITTED_
       security-error := security-error_ attribute
       if security-error != 0: return error_ opcode handle security-error
       if prepared_.size == prepare-limit_ or prepared-bytes_ + pdu.size - 5 > prepare-budget_:
-        return error_ opcode handle 9
+        return error_ opcode handle ERR-PREPARE-QUEUE-FULL_
       // Offset and value validation belongs to Execute Write (3.4.6.1).
       // Allocate the reply before changing the queue: a failed request must
       // not leave an unacknowledged fragment for a later Execute Write.
       response := pdu.copy
-      response[0] = 0x17
+      response[0] = ATT-PREPARE-WRITE-RESPONSE_
       prepared_.add pdu.copy
       prepared-bytes_ += pdu.size - 5
       return response
-    if opcode == 0x18:
-      if pdu.size != 2 or pdu[1] > 1: return error_ opcode 0 4
+    if opcode == ATT-EXECUTE-WRITE-REQUEST_:
+      if pdu.size != 2 or pdu[1] > 1: return error_ opcode 0 ERR-INVALID-PDU_
       queued := prepared_
       prepared_ = []
       prepared-bytes_ = 0
-      if pdu[1] == 0: return #[0x19]
+      if pdu[1] == 0: return #[ATT-EXECUTE-WRITE-RESPONSE_]
       return execute_ queued validate
-    if opcode == 2:
-      if pdu.size != 3: return error_ opcode 0 4
+    if opcode == ATT-EXCHANGE-MTU-REQUEST_:
+      if pdu.size != 3: return error_ opcode 0 ERR-INVALID-PDU_
+      // Core 6.3 Vol 3 Part F 3.4.2.1: a client may send Exchange MTU Request
+      // at most once per connection.
+      if mtu-exchanged_: return error_ opcode 0 ERR-REQUEST-NOT-SUPPORTED_
+      mtu-exchanged_ = true
       peer := io.LITTLE-ENDIAN.uint16 pdu 1
       pending-mtu_ = peer < 23 ? 23 : (min peer database_.mtu-limit)
-      response := #[3, 0, 0]
+      response := #[ATT-EXCHANGE-MTU-RESPONSE_, 0, 0]
       io.LITTLE-ENDIAN.put-uint16 response 1 database_.mtu-limit
       return response
-    if opcode == 4 or opcode == 6 or opcode == 8 or opcode == 0x10:
+    if opcode == ATT-FIND-INFORMATION-REQUEST_ or opcode == ATT-FIND-BY-TYPE-VALUE-REQUEST_ or
+        opcode == ATT-READ-BY-TYPE-REQUEST_ or opcode == ATT-READ-BY-GROUP-TYPE-REQUEST_:
       valid := pdu.size == 7 or pdu.size == 21
-      if opcode == 4: valid = pdu.size == 5
-      if opcode == 6: valid = pdu.size >= 7
-      if not valid: return error_ opcode 0 4
+      if opcode == ATT-FIND-INFORMATION-REQUEST_: valid = pdu.size == 5
+      if opcode == ATT-FIND-BY-TYPE-VALUE-REQUEST_: valid = pdu.size >= 7
+      if not valid: return error_ opcode 0 ERR-INVALID-PDU_
       start := io.LITTLE-ENDIAN.uint16 pdu 1
       end := io.LITTLE-ENDIAN.uint16 pdu 3
-      if not 1 <= start <= end: return error_ opcode start 1
+      if not 1 <= start <= end: return error_ opcode start ERR-INVALID-HANDLE_
       type/ByteArray? := null
-      if opcode != 4: type = normalize_ pdu[5..(opcode == 6 ? 7 : pdu.size)]
-      if opcode == 0x10 and type != #[0, 0x28] and type != #[1, 0x28]:
-        return error_ opcode start 0x10
+      if opcode != ATT-FIND-INFORMATION-REQUEST_: type = normalize_ pdu[5..(opcode == ATT-FIND-BY-TYPE-VALUE-REQUEST_ ? 7 : pdu.size)]
+      if opcode == ATT-READ-BY-GROUP-TYPE-REQUEST_ and type != #[0, 0x28] and type != #[1, 0x28]:
+        return error_ opcode start ERR-UNSUPPORTED-GROUP-TYPE_
       result := ByteArray mtu_
       result[0] = opcode + 1
-      used := opcode == 6 ? 1 : 2
+      used := opcode == ATT-FIND-BY-TYPE-VALUE-REQUEST_ ? 1 : 2
       width := 0
       value-size := -1
       for i := 0; i < database_.attributes_.size; i++:
         attribute/Attribute_ := database_.attributes_[i]
         if not start <= attribute.handle <= end: continue
         if type and attribute.uuid != type: continue
-        security-error := opcode == 4 ? 0 : (security-error_ attribute)
+        security-error := opcode == ATT-FIND-INFORMATION-REQUEST_ ? 0 : (security-error_ attribute)
         if security-error != 0:
-          if opcode == 6: continue
+          if opcode == ATT-FIND-BY-TYPE-VALUE-REQUEST_: continue
           if width == 0: return error_ opcode attribute.handle security-error
           break
         value := value_ attribute
-        if opcode != 4 and attribute.readable and attribute.dynamic-read:
+        if opcode != ATT-FIND-INFORMATION-REQUEST_ and attribute.readable and attribute.dynamic-read:
           reply := read_ attribute opcode read
           if reply.error_ != 0:
-            if opcode == 6: continue
+            if opcode == ATT-FIND-BY-TYPE-VALUE-REQUEST_: continue
             if width == 0: return error_ opcode attribute.handle reply.error_
             break
           value = reply.value_
-        if opcode == 6 and (not attribute.readable or value != pdu[7..]): continue
-        if opcode != 4 and opcode != 6 and not attribute.readable:
-          if width == 0: return error_ opcode attribute.handle 2
+        if opcode == ATT-FIND-BY-TYPE-VALUE-REQUEST_ and (not attribute.readable or value != pdu[7..]): continue
+        if opcode != ATT-FIND-INFORMATION-REQUEST_ and opcode != ATT-FIND-BY-TYPE-VALUE-REQUEST_ and not attribute.readable:
+          if width == 0: return error_ opcode attribute.handle ERR-READ-NOT-PERMITTED_
           break
-        entry := opcode == 4 ? attribute.uuid : value
+        entry := opcode == ATT-FIND-INFORMATION-REQUEST_ ? attribute.uuid : value
         // Read By Type/Group Type pages require equal original value lengths,
         // even when truncation would give different values the same wire width.
-        if opcode == 8 or opcode == 0x10:
+        if opcode == ATT-READ-BY-TYPE-REQUEST_ or opcode == ATT-READ-BY-GROUP-TYPE-REQUEST_:
           if value-size >= 0 and entry.size != value-size: break
           value-size = entry.size
-        prefix := opcode == 6 or opcode == 0x10 ? 4 : 2
-        entry-size := opcode == 6 ? 0 : min entry.size (min (mtu_ - 2 - prefix) (255 - prefix))
+        prefix := opcode == ATT-FIND-BY-TYPE-VALUE-REQUEST_ or opcode == ATT-READ-BY-GROUP-TYPE-REQUEST_ ? 4 : 2
+        entry-size := opcode == ATT-FIND-BY-TYPE-VALUE-REQUEST_ ? 0 : min entry.size (min (mtu_ - 2 - prefix) (255 - prefix))
         next-width := prefix + entry-size
         if width != 0 and width != next-width: break
         if used + next-width > mtu_: break
@@ -813,52 +862,75 @@ class Session:
           io.LITTLE-ENDIAN.put-uint16 result (used + 2) (database_.end_ attribute)
         if entry-size > 0: result.replace (used + prefix) entry[0..entry-size]
         used += width
-      if width == 0: return error_ opcode start 0x0a
+      if width == 0: return error_ opcode start ERR-ATTRIBUTE-NOT-FOUND_
       // A later dynamic handler can wait after earlier values were copied.
       // Recheck included values before returning the combined response.
-      if opcode != 4:
-        offset := opcode == 6 ? 1 : 2
+      if opcode != ATT-FIND-INFORMATION-REQUEST_:
+        offset := opcode == ATT-FIND-BY-TYPE-VALUE-REQUEST_ ? 1 : 2
         while offset < used:
           handle := io.LITTLE-ENDIAN.uint16 result offset
           security-error := security-error_ (database_.attribute_ handle)
           if security-error != 0:
-            if offset == (opcode == 6 ? 1 : 2):
-              return error_ opcode (opcode == 6 ? start : handle) (opcode == 6 ? 0x0a : security-error)
+            if offset == (opcode == ATT-FIND-BY-TYPE-VALUE-REQUEST_ ? 1 : 2):
+              return error_ opcode (opcode == ATT-FIND-BY-TYPE-VALUE-REQUEST_ ? start : handle) (opcode == ATT-FIND-BY-TYPE-VALUE-REQUEST_ ? ERR-ATTRIBUTE-NOT-FOUND_ : security-error)
             used = offset
             break
           offset += width
-      if opcode != 6: result[1] = opcode == 4 ? (width == 4 ? 1 : 2) : width
+      if opcode != ATT-FIND-BY-TYPE-VALUE-REQUEST_: result[1] = opcode == ATT-FIND-INFORMATION-REQUEST_ ? (width == 4 ? 1 : 2) : width
       return result[0..used]
-    if opcode == 0x0e or opcode == 0x20:
+    if opcode == ATT-READ-MULTIPLE-REQUEST_ or opcode == ATT-READ-MULTIPLE-VARIABLE-REQUEST_:
       // Read Multiple (Vol 3 Part F 3.4.4.7) concatenates the values; the
       // variable-length form (3.4.4.11) prefixes each with its length. Both
       // stop at the MTU. Any refused handle refuses the whole request.
-      if pdu.size < 5 or (pdu.size - 1) % 2 != 0: return error_ opcode 0 4
-      response := #[opcode + 1]
-      ((pdu.size - 1) / 2).repeat: | index/int |
+      if pdu.size < 5 or (pdu.size - 1) % 2 != 0: return error_ opcode 0 ERR-INVALID-PDU_
+      count := (pdu.size - 1) / 2
+      // Validate every requested handle before allocating or invoking dynamic
+      // handlers, so a trailing invalid/unauthorized handle still rejects the
+      // PDU even when earlier values already fill the MTU.
+      for index := 0; index < count; index++:
         handle := io.LITTLE-ENDIAN.uint16 pdu (1 + index * 2)
         attribute := database_.attribute_ handle
-        if not attribute: return error_ opcode handle 1
-        if not attribute.readable: return error_ opcode handle 2
+        if not attribute: return error_ opcode handle ERR-INVALID-HANDLE_
+        if not attribute.readable: return error_ opcode handle ERR-READ-NOT-PERMITTED_
         security-error := security-error_ attribute
         if security-error != 0: return error_ opcode handle security-error
+      response := ByteArray mtu_
+      response[0] = opcode + 1
+      used := 1
+      included := 0
+      for index := 0; index < count; index++:
+        if used == mtu_: break
+        handle := io.LITTLE-ENDIAN.uint16 pdu (1 + index * 2)
+        attribute := database_.attribute_ handle
         value := value_ attribute
         if attribute.dynamic-read:
           reply := read_ attribute opcode read
           if reply.error_ != 0: return error_ opcode handle reply.error_
           value = reply.value_
-        if opcode == 0x20: response += #[value.size & 0xff, value.size >> 8]
-        response += value
-      if response.size > mtu_: response = response[..mtu_]
-      return response
-    if opcode == 0x0a or opcode == 0x0c or opcode == 0x12:
-      if pdu.size < 3 or (opcode == 0x0a and pdu.size != 3) or (opcode == 0x0c and pdu.size != 5):
-        return error_ opcode 0 4
+        included = index + 1
+        if opcode == ATT-READ-MULTIPLE-VARIABLE-REQUEST_:
+          // Variable-length form requires at least the 2-byte length field to fit.
+          if used + 2 > mtu_: break
+          io.LITTLE-ENDIAN.put-uint16 response used value.size
+          used += 2
+        chunk := min value.size (mtu_ - used)
+        if chunk > 0:
+          response.replace used value[..chunk]
+          used += chunk
+      // Dynamic reads may suspend while link security changes; recheck included handles.
+      for index := 0; index < included; index++:
+        handle := io.LITTLE-ENDIAN.uint16 pdu (1 + index * 2)
+        security-error := security-error_ (database_.attribute_ handle)
+        if security-error != 0: return error_ opcode handle security-error
+      return response[..used]
+    if opcode == ATT-READ-REQUEST_ or opcode == ATT-READ-BLOB-REQUEST_ or opcode == ATT-WRITE-REQUEST_:
+      if pdu.size < 3 or (opcode == ATT-READ-REQUEST_ and pdu.size != 3) or (opcode == ATT-READ-BLOB-REQUEST_ and pdu.size != 5):
+        return error_ opcode 0 ERR-INVALID-PDU_
       handle := io.LITTLE-ENDIAN.uint16 pdu 1
       attribute := database_.attribute_ handle
-      if not attribute: return error_ opcode handle 1
-      if opcode == 0x0a or opcode == 0x0c:
-        if not attribute.readable: return error_ opcode handle 2
+      if not attribute: return error_ opcode handle ERR-INVALID-HANDLE_
+      if opcode == ATT-READ-REQUEST_ or opcode == ATT-READ-BLOB-REQUEST_:
+        if not attribute.readable: return error_ opcode handle ERR-READ-NOT-PERMITTED_
         security-error := security-error_ attribute
         if security-error != 0: return error_ opcode handle security-error
         value := value_ attribute
@@ -866,22 +938,22 @@ class Session:
           reply := read_ attribute opcode read
           if reply.error_ != 0: return error_ opcode handle reply.error_
           value = reply.value_
-        offset := opcode == 0x0c ? (io.LITTLE-ENDIAN.uint16 pdu 3) : 0
-        if offset > value.size: return error_ opcode handle 7
+        offset := opcode == ATT-READ-BLOB-REQUEST_ ? (io.LITTLE-ENDIAN.uint16 pdu 3) : 0
+        if offset > value.size: return error_ opcode handle ERR-INVALID-OFFSET_
         length := min (value.size - offset) (mtu_ - 1)
         response := ByteArray (1 + length)
         response[0] = opcode + 1
         response.replace 1 value[offset..offset + length]
         return response
-      if not attribute.writable: return error_ opcode handle 3
+      if not attribute.writable: return error_ opcode handle ERR-WRITE-NOT-PERMITTED_
       security-error := security-error_ attribute
       if security-error != 0: return error_ opcode handle security-error
       value := pdu[3..].copy
       if handle == database_.client-features_: return write-client-features_ attribute value
       if attribute.application-value and value.size > database_.value-limit:
-        return error_ opcode handle 0x0d
+        return error_ opcode handle ERR-INVALID-ATTRIBUTE-VALUE-LENGTH_
       if attribute.user-description and not value.is-valid-string-content:
-        return error_ opcode handle 0x13
+        return error_ opcode handle ERR-VALUE-NOT-ALLOWED_
       if attribute.validate-write:
         validation := WriteRequest handle opcode (Time.monotonic-us + handler-timeout_.in-us) value
         invoke_ validation validate
@@ -890,11 +962,11 @@ class Session:
       if security-error != 0: return error_ opcode handle security-error
       // Build the reply and accepted-write record before publishing state, so
       // a failure cannot change a value without its matching write record.
-      accepted := [[handle, value]]
-      response := #[0x13]
+      accepted := [AcceptedWrite_ handle value]
+      response := #[ATT-WRITE-RESPONSE_]
       if attribute.notifies != 0:
-        if value.size != 2: return error_ opcode handle 0x0d
-        if not (valid-cccd_ attribute value): return error_ opcode handle 0x13
+        if value.size != 2: return error_ opcode handle ERR-INVALID-ATTRIBUTE-VALUE-LENGTH_
+        if not (valid-cccd_ attribute value): return error_ opcode handle ERR-VALUE-NOT-ALLOWED_
         if cccd-store_:
           subscriptions := subscriptions_.copy
           subscriptions[attribute.notifies] = value[0]
@@ -911,7 +983,7 @@ class Session:
       // receive copies. Replacing the attribute later preserves this record.
       accepted_ = accepted
       return response
-    return error_ opcode 0 6
+    return error_ opcode 0 ERR-REQUEST-NOT-SUPPORTED_
 
   /**
   Enables client features. Only Robust Caching is supported; other bits are
@@ -919,8 +991,8 @@ class Session:
     Allowed).
   */
   write-client-features_ attribute/Attribute_ value/ByteArray -> ByteArray:
-    if value.is-empty: return error_ 0x12 attribute.handle 0x0d
-    if client-features_ & ~value[0] != 0: return error_ 0x12 attribute.handle 0x13
+    if value.is-empty: return error_ ATT-WRITE-REQUEST_ attribute.handle ERR-INVALID-ATTRIBUTE-VALUE-LENGTH_
+    if client-features_ & ~value[0] != 0: return error_ ATT-WRITE-REQUEST_ attribute.handle ERR-VALUE-NOT-ALLOWED_
     features := client-features_ | (value[0] & Database.ROBUST-CACHING)
     if features != client-features_:
       if cccd-store_:
@@ -930,7 +1002,7 @@ class Session:
           throw "GATT_INSUFFICIENT_SECURITY"
       else:
         client-features_ = features
-    return #[0x13]
+    return #[ATT-WRITE-RESPONSE_]
 
   write-command_ pdu/ByteArray [validate] -> none:
     if pdu.size < 3 or pdu.size > mtu_: return
@@ -941,11 +1013,11 @@ class Session:
     value := pdu[3..].copy
     if value.size > database_.value-limit: return
     if attribute.validate-write:
-      validation := WriteRequest handle 0x52 (Time.monotonic-us + handler-timeout_.in-us) value
+      validation := WriteRequest handle ATT-WRITE-COMMAND_ (Time.monotonic-us + handler-timeout_.in-us) value
       invoke_ validation validate
       if validation.error_ != 0: return
     if (security-error_ attribute) != 0: return
-    accepted := [[handle, value]]
+    accepted := [AcceptedWrite_ handle value]
     attribute.value = value
     accepted_ = accepted
 
@@ -954,9 +1026,9 @@ class Session:
     if not attribute.encrypted and not (cccd-store_ and per-client): return 0
     // GAP Vol 3 Part C 10.3.1: no key requires pairing; an existing key
     // without encryption requires encryption, regardless of MITM policy.
-    if not security_ or not security_.paired: return 5
-    if not security_.encrypted: return 0x0f
-    if attribute.authenticated and not security_.authenticated: return 5
+    if not security_ or not security_.paired: return ERR-INSUFFICIENT-AUTHENTICATION_
+    if not security_.encrypted: return ERR-INSUFFICIENT-ENCRYPTION_
+    if attribute.authenticated and not security_.authenticated: return ERR-INSUFFICIENT-AUTHENTICATION_
     return 0
 
   valid-cccd_ descriptor/Attribute_ value/ByteArray -> bool:
@@ -1018,7 +1090,7 @@ class Session:
         active-request_ = null
     check-open_
     if error or not request.replied_:
-      request.error_ = 0x0e
+      request.error_ = ERR-UNLIKELY-ERROR_
 
   execute_ queued/List [validate] -> ByteArray:
     staged := {:}
@@ -1030,61 +1102,63 @@ class Session:
       offset := io.LITTLE-ENDIAN.uint16 pdu 3
       attribute := database_.attribute_ handle
       security-error := security-error_ attribute
-      if security-error != 0: return error_ 0x18 handle security-error
+      if security-error != 0: return error_ ATT-EXECUTE-WRITE-REQUEST_ handle security-error
       current/ByteArray := staged.get handle --if-absent=: value_ attribute
-      if offset > current.size: return error_ 0x18 handle 7
+      if offset > current.size: return error_ ATT-EXECUTE-WRITE-REQUEST_ handle ERR-INVALID-OFFSET_
       length := offset + pdu.size - 5
-      if length > (attribute.notifies != 0 ? 2 : database_.value-limit): return error_ 0x18 handle 0x0d
+      if length > (attribute.notifies != 0 ? 2 : database_.value-limit):
+        return error_ ATT-EXECUTE-WRITE-REQUEST_ handle ERR-INVALID-ATTRIBUTE-VALUE-LENGTH_
       // Characteristic values are variable length; CCCDs have fixed length.
       next := ByteArray (attribute.notifies != 0 ? 2 : length)
       next.replace 0 current[0..(min current.size next.size)]
       next.replace offset pdu[5..]
       if attribute.notifies != 0:
-        if not (valid-cccd_ attribute next): return error_ 0x18 handle 0x13
+        if not (valid-cccd_ attribute next): return error_ ATT-EXECUTE-WRITE-REQUEST_ handle ERR-VALUE-NOT-ALLOWED_
         subscriptions[attribute.notifies] = next[0]
       if handle == database_.client-features_:
-        if next.is-empty or client-features_ & ~next[0] != 0: return error_ 0x18 handle 0x13
+        if next.is-empty or client-features_ & ~next[0] != 0:
+          return error_ ATT-EXECUTE-WRITE-REQUEST_ handle ERR-VALUE-NOT-ALLOWED_
         features = client-features_ | (next[0] & Database.ROBUST-CACHING)
       staged[handle] = next
-      writes.add [handle, next]
+      writes.add (AcceptedWrite_ handle next)
     committed := []
-    staged.do: | handle/int value/ByteArray | committed.add [handle, value]
-    committed.do: | entry/List |
-      attribute := database_.attribute_ entry[0]
+    staged.do: | handle/int value/ByteArray | committed.add (AcceptedWrite_ handle value)
+    committed.do: | entry/AcceptedWrite_ |
+      attribute := database_.attribute_ entry.handle
       security-error := security-error_ attribute
-      if security-error != 0: return error_ 0x18 entry[0] security-error
-      if attribute.user-description and not (entry[1] as ByteArray).is-valid-string-content:
-        return error_ 0x18 entry[0] 0x13
+      if security-error != 0: return error_ ATT-EXECUTE-WRITE-REQUEST_ entry.handle security-error
+      if attribute.user-description and not entry.value.is-valid-string-content:
+        return error_ ATT-EXECUTE-WRITE-REQUEST_ entry.handle ERR-VALUE-NOT-ALLOWED_
       if attribute.validate-write:
-        validation := WriteRequest entry[0] 0x18 (Time.monotonic-us + handler-timeout_.in-us) entry[1]
+        validation := WriteRequest entry.handle ATT-EXECUTE-WRITE-REQUEST_ (Time.monotonic-us + handler-timeout_.in-us) entry.value
         invoke_ validation validate
-        if validation.error_ != 0: return error_ 0x18 entry[0] validation.error_
+        if validation.error_ != 0: return error_ ATT-EXECUTE-WRITE-REQUEST_ entry.handle validation.error_
     // A scoped validator may wait while the connection's security changes.
     // Recheck every staged attribute after all application code has returned.
-    committed.do: | entry/List |
-      security-error := security-error_ (database_.attribute_ entry[0])
-      if security-error != 0: return error_ 0x18 entry[0] security-error
+    committed.do: | entry/AcceptedWrite_ |
+      security-error := security-error_ (database_.attribute_ entry.handle)
+      if security-error != 0: return error_ ATT-EXECUTE-WRITE-REQUEST_ entry.handle security-error
     // All allocation and validation precedes mutation. No application code is
     // called while committing the transaction, including repeated handles.
-    response := #[0x19]
+    response := #[ATT-EXECUTE-WRITE-RESPONSE_]
     if cccd-store_ and (features != client-features_ or
-        (writes.any: | entry/List | (database_.attribute_ entry[0]).notifies != 0)):
+        (writes.any: | entry/AcceptedWrite_ | (database_.attribute_ entry.handle).notifies != 0)):
       save-cccd_ subscriptions service-changed-pending_ --features=features
-      committed.do: | entry/List |
-        if (security-error_ (database_.attribute_ entry[0])) != 0:
+      committed.do: | entry/AcceptedWrite_ |
+        if (security-error_ (database_.attribute_ entry.handle)) != 0:
           close
           throw "GATT_INSUFFICIENT_SECURITY"
     critical-do --no-respect-deadline:
-      writes.do: | entry/List |
-        attribute := database_.attribute_ entry[0]
-        if attribute.notifies == 0 and entry[0] != database_.client-features_: attribute.value = entry[1]
+      writes.do: | entry/AcceptedWrite_ |
+        attribute := database_.attribute_ entry.handle
+        if attribute.notifies == 0 and entry.handle != database_.client-features_: attribute.value = entry.value
       subscriptions_ = subscriptions
       client-features_ = features
       accepted_ = committed
     return response
 
 error_ opcode/int handle/int code/int -> ByteArray:
-  result := #[1, opcode, 0, 0, code]
+  result := #[ATT-ERROR-RESPONSE_, opcode, 0, 0, code]
   io.LITTLE-ENDIAN.put-uint16 result 2 handle
   return result
 

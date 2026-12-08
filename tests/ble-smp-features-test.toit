@@ -3,6 +3,7 @@
 // be found in the tests/LICENSE file.
 
 import ble.implementation_.smp-features as smp
+import ble.implementation_.smp-pairing as pairing
 import expect show *
 import system
 
@@ -67,6 +68,30 @@ main:
   expect-equals 2 response.initiator-keys
   expect-equals #[0xcc, 0, 1] response.check-iocap
   expect-equals "numeric-comparison" (smp.select-association request response --require-authentication)
+  // Secure-Connections-only mode rejects downgrade to legacy pairing.
+  legacy-response := smp.Features #[2, 3, 0, 0, 16, 0, 0] --response
+  expect-equals "legacy-just-works" (smp.select-association request legacy-response --no-require-authentication)
+  fails 3: smp.select-association request legacy-response --no-require-authentication --secure-connections-only
+  expect-throw "INVALID_ARGUMENT":
+    pairing.Session
+        --initiator
+        --io-capability=3
+        --no-require-authentication
+        --local-address=#[0, 1, 2, 3, 4, 5, 6]
+        --peer-address=#[0, 6, 5, 4, 3, 2, 1]
+        --no-secure-connections
+        --secure-connections-only
+  sc-only := pairing.Session
+      --initiator
+      --io-capability=3
+      --no-require-authentication
+      --local-address=#[0, 1, 2, 3, 4, 5, 6]
+      --peer-address=#[0, 6, 5, 4, 3, 2, 1]
+      --secure-connections-only
+  sc-only.start
+  expect-equals [#[5, 3]] (sc-only.receive #[2, 3, 0, 0, 16, 0, 0])
+  expect-equals "failed" sc-only.state
+  expect-equals 3 sc-only.failure
 
 fails reason/int [body]:
   error := catch: body.call

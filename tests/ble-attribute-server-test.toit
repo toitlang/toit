@@ -16,8 +16,10 @@ main:
   other := database.session
   expect (catch: database.add-service #[0, 0x18]) == "GATT_DATABASE_SEALED"
   expect-equals #[3, 23, 0] (session.request #[2, 0xff, 0])
-  expect-equals #[3, 23, 0] (session.request #[2, 22, 0])
+  expect-equals #[1, 2, 0, 0, 6] (session.request #[2, 22, 0])
+  expect-equals #[3, 23, 0] (other.request #[2, 22, 0])
   session.response-sent
+  other.response-sent
   expect-equals #[1, 4, 0, 0, 4] (session.request #[4, 1])
   expect-equals #[1, 4, 0, 0, 1] (session.request #[4, 0, 0, 0xff, 0xff])
   expect-equals #[1, 8, 2, 0, 1] (session.request #[8, 2, 0, 1, 0, 3, 0x28])
@@ -245,3 +247,26 @@ test-local-values:
   expect-equals null (reopened.notification handle)
   expect-equals #[0x0b, 0, 0] (reopened.request #[0x0a, 13, 0])
   expect-equals #[0x0b, 99] (reopened.request #[0x0a, 12, 0])
+
+  // Read Multiple stops invoking dynamic handlers once MTU - 1 bytes are filled,
+  // while still rejecting a trailing invalid handle anywhere in the request.
+  dyn-db := server.Database --value-limit=20
+  dyn-db.add-service #[0xf0, 0xff]
+  dyn-handle := dyn-db.add-characteristic #[0xf1, 0xff] --read --dynamic-read
+  dyn-session := dyn-db.session
+  calls := 0
+  // At MTU 23, two 15-byte reads fill the 22-byte payload; a 3rd dynamic handle is not invoked.
+  multi-pdu := #[0x0e, dyn-handle, 0, dyn-handle, 0, dyn-handle, 0]
+  multi-reply := dyn-session.request multi-pdu: | read/server.ReadRequest |
+    calls++
+    read.reply (ByteArray 15: calls)
+  expect-equals 2 calls
+  expect-equals 23 multi-reply.size
+  // Trailing invalid handle after MTU-filling handles must still reject without invoking handlers.
+  calls = 0
+  bad-multi := #[0x0e, dyn-handle, 0, dyn-handle, 0, 0xfe, 0]
+  expect-equals #[1, 0x0e, 0xfe, 0, 1] (dyn-session.request bad-multi: | read/server.ReadRequest |
+    calls++
+    read.reply (ByteArray 15))
+  expect-equals 0 calls
+  dyn-session.close

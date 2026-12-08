@@ -183,7 +183,9 @@ class Link:
   */
   wait-phy-settled timeout/Duration -> none:
     pending := phy-pending_
-    if pending: catch: with-timeout timeout: pending.get
+    if pending:
+      catch --unwind=(: it != DEADLINE-EXCEEDED-ERROR and it != "HCI_LINK_DISCONNECTED"):
+        with-timeout timeout: pending.get
 
   /** Waits for a complete L2CAP PDU, or throws when the link ends. */
   receive --owner=null -> acl.Packet:

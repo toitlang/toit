@@ -47,6 +47,21 @@ class Indication:
     if Task.current == serving-task_: throw "GATT_INDICATION_WAIT_IN_SERVE"
     completed_.get
 
+L2CAP-ATT_ ::= 4
+L2CAP-SIGNALING_ ::= 5
+L2CAP-SMP_ ::= 6
+ATT-EXCHANGE-MTU-RESPONSE_ ::= 0x03
+ATT-HANDLE-VALUE-CONFIRMATION_ ::= 0x1e
+ERR-UNLIKELY_ ::= 0x0e
+
+PARAM-NONE_ ::= 0
+PARAM-PENDING_ ::= 1
+PARAM-ACCEPTED_ ::= 2
+PARAM-REJECTED_ ::= 3
+PARAM-TIMEOUT_ ::= 4
+PARAM-CLOSED_ ::= 5
+PARAM-STATUS-NAMES_ ::= [null, "pending", "accepted", "rejected", "timeout", "closed"]
+
 /** A fixed-layout GATT server for one link, with scoped application hooks. */
 class Server:
   pairing_/security.Owner?
@@ -58,7 +73,7 @@ class Server:
   serving-task_/Task? := null
   disconnect-watcher_/Task? := null
   handling_/bool := false
-  parameter-status_/string? := null
+  parameter-state_/int := PARAM-NONE_
   parameter-timer_/Task? := null
   parameter-identifier_/int := 0
   parameter-verdict_/monitor.Latch? := null
@@ -130,30 +145,30 @@ class Server:
     check-open_
     if link_.info.role != 1: throw "GATT_NOT_PERIPHERAL"
     if timeout.in-us <= 0: throw "INVALID_ARGUMENT"
-    if parameter-status_ == "pending": throw "L2CAP_PARAMETER_REQUEST_BUSY"
+    if parameter-state_ == PARAM-PENDING_: throw "L2CAP_PARAMETER_REQUEST_BUSY"
     identifier := parameter-identifier_ % 255 + 1
     request := signaling.parameter-request identifier --interval=interval --interval-max=interval-max
         --latency=latency
         --supervision-timeout=supervision-timeout
     parameter-identifier_ = identifier
-    parameter-status_ = "pending"
+    parameter-state_ = PARAM-PENDING_
     verdict := monitor.Latch
     parameter-verdict_ = verdict
     parameter-timer_ = task --background::
       sleep timeout
-      if parameter-status_ == "pending" and parameter-verdict_ == verdict:
-        parameter-status_ = "timeout"
-        verdict.set "timeout"
+      if parameter-state_ == PARAM-PENDING_ and parameter-verdict_ == verdict:
+        parameter-state_ = PARAM-TIMEOUT_
+        verdict.set PARAM-TIMEOUT_
       parameter-timer_ = null
     submitted := false
     try:
-      host_.send link_ 5 request
+      host_.send link_ L2CAP-SIGNALING_ request
       submitted = true
     finally:
       if not submitted: close
 
   /** Returns null, pending, accepted, rejected, timeout, or closed for the latest request. */
-  parameter-status -> string?: return parameter-status_
+  parameter-status -> string?: return PARAM-STATUS-NAMES_[parameter-state_]
 
   /**
   Asks the central for new connection parameters and waits until they apply.
@@ -170,10 +185,11 @@ class Server:
     if link_.info.role != 1: throw "GATT_NOT_PERIPHERAL"
     result/connection.Update? := null
     with-timeout timeout:
-      while parameter-status_ == "pending": parameter-verdict_.get
+      while parameter-state_ == PARAM-PENDING_: parameter-verdict_.get
       applying := applying_
       if applying and not applying.has-value:
-        catch: with-timeout timeouts.PARAMETER-SETTLE: applying.get
+        catch --unwind=(: it != DEADLINE-EXCEEDED-ERROR and it != "HCI_LINK_DISCONNECTED" and it != "GATT_SERVER_CLOSED"):
+          with-timeout timeouts.PARAMETER-SETTLE: applying.get
         // Applied or not, this request takes over the link's update slot.
         if link_.parameter-pending_ == applying: link_.parameter-pending_ = null
       if link_.parameter-pending_: throw "HCI_PARAMETER_UPDATE_BUSY"
@@ -184,8 +200,8 @@ class Server:
             --supervision-timeout=supervision-timeout
             --timeout=timeout
         verdict := parameter-verdict_.get
-        if verdict == "rejected": throw "L2CAP_PARAMETERS_REJECTED"
-        if verdict != "accepted": throw DEADLINE-EXCEEDED-ERROR
+        if verdict == PARAM-REJECTED_: throw "L2CAP_PARAMETERS_REJECTED"
+        if verdict != PARAM-ACCEPTED_: throw DEADLINE-EXCEEDED-ERROR
         update/connection.Update := applied.get
         if update.status != 0: throw "HCI_PARAMETER_UPDATE_FAILED status=$update.status"
         result = update
@@ -206,7 +222,7 @@ class Server:
     Normal peer disconnect leaves the owner available for another link.
   */
   serve [written] -> none:
-    serve-with-reads (: | request/attributes.ReadRequest | request.reject 0x0e) written
+    serve-with-reads (: | request/attributes.ReadRequest | request.reject ERR-UNLIKELY_) written
 
   /**
   Serves with a scoped dynamic-read handler and an accepted-write hook.
@@ -217,7 +233,7 @@ class Server:
     by another task after a peer disconnect.
   */
   serve-with-reads [read] [written] -> none:
-    serve-with-requests read (: | request/attributes.WriteRequest | request.reject 0x0e) written
+    serve-with-requests read (: | request/attributes.WriteRequest | request.reject ERR-UNLIKELY_) written
 
   /**
   Serves scoped reads, pre-commit write validation, and accepted-write hooks.
@@ -260,7 +276,7 @@ class Server:
     check-open_
     packet := session_.notification handle --truncate=truncate
     if not packet: return false
-    host_.send link_ 4 packet
+    host_.send link_ L2CAP-ATT_ packet
     return true
 
   /**
@@ -288,7 +304,7 @@ class Server:
         indication-timer_ = null
         finish-indication_ "GATT_INDICATION_TIMEOUT"
         close
-      host_.send link_ 4 packet
+      host_.send link_ L2CAP-ATT_ packet
       submitted = true
     finally:
       if not submitted: close
@@ -321,9 +337,9 @@ class Server:
       if parameter-timer_:
         parameter-timer_.cancel
         parameter-timer_ = null
-      if parameter-status_ == "pending":
-        parameter-status_ = "closed"
-        if parameter-verdict_: parameter-verdict_.set "closed"
+      if parameter-state_ == PARAM-PENDING_:
+        parameter-state_ = PARAM-CLOSED_
+        if parameter-verdict_: parameter-verdict_.set PARAM-CLOSED_
       session_.close
       if client_: error = error or (catch: client_.close)
       if link_.connected: host_.abort link_ --error="GATT_SERVER_CLOSED"
@@ -338,34 +354,34 @@ class Server:
       // Decode a verdict only while its request is outstanding. Later replies
       // are unsolicited; the generic policy discards recognized responses
       // without interpreting their bodies (Core 6.3, Vol 3 Part A, section 4).
-      if packet.channel == 5 and parameter-status_ == "pending":
+      if packet.channel == L2CAP-SIGNALING_ and parameter-state_ == PARAM-PENDING_:
         result := signaling.parameter-response packet.payload parameter-identifier_
         if result != null:
-          parameter-status_ = result == 0 ? "accepted" : "rejected"
+          parameter-state_ = result == 0 ? PARAM-ACCEPTED_ : PARAM-REJECTED_
           if result == 0 and not link_.parameter-pending_:
             applying_ = monitor.Latch
             link_.parameter-pending_ = applying_
-          parameter-verdict_.set parameter-status_
+          parameter-verdict_.set parameter-state_
           if parameter-timer_: parameter-timer_.cancel
           parameter-timer_ = null
           continue
-      if packet.channel == 5:
+      if packet.channel == L2CAP-SIGNALING_:
         host_.handle-signaling link_ packet.payload
         continue
-      if packet.channel == 6:
+      if packet.channel == L2CAP-SMP_:
         if pairing_:
           pairing_.receive packet.payload
           continue
         response := signaling.security-response packet.payload
-        if response: host_.send link_ 6 response
+        if response: host_.send link_ L2CAP-SMP_ response
         continue
-      if packet.channel != 4: throw "ATT_UNHANDLED_L2CAP_CHANNEL"
+      if packet.channel != L2CAP-ATT_: throw "ATT_UNHANDLED_L2CAP_CHANNEL"
       if not packet.payload.is-empty and (att.client-bound packet.payload[0]):
         // Without a client, responses are unsolicited and the peer's
         // notifications unsubscribed: both are dropped.
         if client_: client_.deliver_ packet.payload
         continue
-      if not packet.payload.is-empty and packet.payload[0] == 0x1e:
+      if not packet.payload.is-empty and packet.payload[0] == ATT-HANDLE-VALUE-CONFIRMATION_:
         if packet.payload.size != 1: throw "ATT_INVALID_CONFIRMATION"
         // A confirmation has no handle; it belongs to the sole pending receipt.
         // Its wire deadline ends here. Durable change-state clearing has its
@@ -390,9 +406,9 @@ class Server:
       with-timeout timeouts.SERVE-PDU:
         response := session_.request packet.payload read-handler validate-handler
         if response:
-          host_.send link_ 4 response
+          host_.send link_ L2CAP-ATT_ response
           session_.response-sent
-          if client_ and response[0] == 3: client_.follow-mtu_ session_.mtu
+          if client_ and response[0] == ATT-EXCHANGE-MTU-RESPONSE_: client_.follow-mtu_ session_.mtu
         session_.writes-do: | handle/int value/ByteArray |
           handling_ = true
           try:
