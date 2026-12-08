@@ -25,6 +25,7 @@ main:
     close-failure --no-close-error --join-error
     factory-close-failure
     automatic-close-failure
+    idle-grace-reuse-and-flush
 
 automatic-close-failure:
   factory := Factory
@@ -302,6 +303,34 @@ factory-failure:
     expect pool.released
     expect-equals 1 factory.opens
     expect-equals 1 factory.creates
+    expect-equals 1 factory.radio.closes
+  finally:
+    responder.cancel
+    pool.fail
+
+idle-grace-reuse-and-flush:
+  factory := Factory
+  pool := shared.Host factory --idle-grace=(Duration --ms=250)
+  pool.retain
+  responder := task:: fixture.initialize-replies factory.radio
+  try:
+    first-owner/central.Central? := null
+    pool.setup: | owner/central.Central info/hci.Capabilities |
+      first-owner = owner
+    // Releasing the last session enters the idle grace window instead of deinitializing.
+    pool.release
+    expect (not pool.released and not factory.radio.closed)
+    // Immediate re-entry reuses the initialized controller without a second open.
+    pool.retain
+    pool.setup: | owner/central.Central info/hci.Capabilities |
+      expect (identical first-owner owner)
+    expect-equals 1 factory.opens
+    expect-equals 1 factory.creates
+    pool.release
+    expect (not pool.released and not factory.radio.closed)
+    // Explicit flush-idle (used on last Client.close / with-idle-controller_) closes immediately.
+    pool.flush-idle
+    expect (pool.released and factory.radio.closed)
     expect-equals 1 factory.radio.closes
   finally:
     responder.cancel

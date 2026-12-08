@@ -31,6 +31,17 @@ abstract class Provider extends services.ServiceProvider implements services.Ser
   // eight peripheral sessions); admission never uses more than configured.
   sessions_/List ::= List 8
   opening_/bool := false
+  open-clients_/int := 0
+
+  on-opened client/int -> none:
+    open-clients_++
+
+  on-closed client/int -> none:
+    if open-clients_ > 0: open-clients_--
+    if open-clients_ == 0: catch: flush-idle-controller_
+
+  /** Closes any cached idle controller immediately when exclusive access or shutdown requires it. */
+  flush-idle-controller_ -> none:
 
   /**
   Registers the BLE service at $priority (see
@@ -135,6 +146,7 @@ abstract class Provider extends services.ServiceProvider implements services.Ser
       session/Session? := sessions_[slot]
       if session and session.is-released: sessions_[slot] = null
       else if session: throw "GATT_SERVICE_BUSY"
+    flush-idle-controller_
     opening_ = true
     try:
       return block.call
@@ -203,6 +215,7 @@ abstract class Provider extends services.ServiceProvider implements services.Ser
         if peripherals >= peripheral-limit or (centrals > 0 and not mixed): throw "GATT_SERVICE_BUSY"
       else if centrals > 0 or peripherals > 0:
         throw "GATT_SERVICE_BUSY"
+      if not central and not peripheral: flush-idle-controller_
       opening_ = true
       try:
         session/Session := ?

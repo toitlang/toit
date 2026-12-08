@@ -266,6 +266,7 @@ class HostPeripheral_ extends Peripheral:
       return
     if connection-mode != BLE-CONNECT-MODE-UNDIRECTIONAL: throw "UNSUPPORTED"
     if not peripheral_:
+      services_.do: | service/HostLocalService_ | service.build-v2_
       timeout := Duration --ms=LocalService.DEFAULT-WRITE-TIMEOUT-MS
       peripheral_ = host-adapter_.adapter_.peripheral server_ --advertisement=data --scan-response=scan-response --interval=interval --mtu=host-adapter_.preferred-mtu_ --handler-timeout=timeout
           --name=(name_ or "Toit")
@@ -306,6 +307,7 @@ class HostPeripheral_ extends Peripheral:
 
   /** The handle of a server element on the first connected central, or 0. */
   handle-of_ element -> int:
+    if not element: return 0
     peripheral := peripheral_
     if not peripheral: return 0
     peripheral.links_.do: | link/v2.PeripheralLink_ |
@@ -323,6 +325,9 @@ class HostLocalService_ extends LocalService:
 
   create-characteristic_ uuid/BleUuid properties/int permissions/int value/io.Data? read-timeout-ms/int -> LocalCharacteristic:
     return HostLocalCharacteristic_ this uuid properties permissions value read-timeout-ms
+
+  build-v2_ -> none:
+    characteristics_.do: | characteristic/HostLocalCharacteristic_ | characteristic.build-v2_ service_
 
   disconnected_ -> none:
     characteristics_.do: | characteristic/HostLocalCharacteristic_ | characteristic.disconnected_
@@ -347,6 +352,9 @@ class Request_:
 class HostLocalCharacteristic_ extends LocalCharacteristic:
   peripheral_/HostPeripheral_
   characteristic_/v2.Characteristic? := null
+  value_/ByteArray := #[]
+  initial-has-value_/bool := false
+  read-handler-used_/bool := false
   written_/Values_ ::= Values_
   requests_/Values_? := null
   handling-writes_/bool := false
@@ -354,58 +362,79 @@ class HostLocalCharacteristic_ extends LocalCharacteristic:
   constructor service/HostLocalService_ uuid/BleUuid properties/int permissions/int value/io.Data? read-timeout-ms/int:
     peripheral_ = service.peripheral-manager as HostPeripheral_
     super.host_ service uuid properties permissions read-timeout-ms
+    value_ = value ? (ByteArray.from value) : #[]
+    initial-has-value_ = not value_.is-empty
+
+  build-v2_ v2-service/v2.Service -> none:
+    if characteristic_: return
     readable := properties & CHARACTERISTIC-PROPERTY-READ != 0
     writable := properties & CHARACTERISTIC-PROPERTY-WRITE != 0
     command := properties & CHARACTERISTIC-PROPERTY-WRITE-WITHOUT-RESPONSE != 0
     encrypted := permissions & (CHARACTERISTIC-PERMISSION-READ-ENCRYPTED | CHARACTERISTIC-PERMISSION-WRITE-ENCRYPTED) != 0
-    // Every read and write comes through this object: a read handler answers
-    // reads, a write handler sees writes before their response leaves, and
-    // without handlers the value is served and written values are queued.
-    // Write commands have no response to hold back, so they arrive written.
-    on-read := readable ? (:: | connection/v2.Connection | serve-read_) : null
+    // Static characteristics initialized with a non-empty value and no
+    // handle-read-request serve reads directly in the provider without IPC
+    // round trips; empty/null initial values support callback reads per LocalService.
+    dynamic-read := readable and (not initial-has-value_ or read-handler-used_)
+    on-read := dynamic-read ? (:: | connection/v2.Connection | serve-read_) : null
     validate := writable ? (:: | connection/v2.Connection value/ByteArray | serve-validate_ value) : null
     on-write := (writable or command) ? (:: | connection/v2.Connection value/ByteArray | serve-written_ value) : null
-    characteristic_ = service.service_.add-characteristic uuid --read=readable --write=writable --write-without-response=command --on-read=on-read --validate=validate --on-write=on-write
+    characteristic_ = v2-service.add-characteristic uuid --read=readable --write=writable --write-without-response=command --on-read=on-read --validate=validate --on-write=on-write
         --notify=(properties & CHARACTERISTIC-PROPERTY-NOTIFY != 0)
         --indicate=(properties & CHARACTERISTIC-PROPERTY-INDICATE != 0)
-        --value=(value ? (ByteArray.from value) : #[])
+        --value=value_
         --security=(encrypted ? v2.SECURITY-ENCRYPTED : v2.SECURITY-NONE)
+    descriptors_.do: | descriptor/HostLocalDescriptor_ |
+      descriptor.build-v2_ characteristic_
 
   is-closed -> bool: return service.is-closed
+
+  close_ -> none:
+    written_.fail "BLE_CLOSED"
+    requests := requests_
+    if requests: requests.fail "BLE_CLOSED"
+    super
 
   disconnected_ -> none:
     requests := requests_
     if requests: requests.fail "Disconnected"
 
   set-value value/io.Data?:
-    characteristic_.value = value ? (ByteArray.from value) : #[]
+    value_ = value ? (ByteArray.from value) : #[]
+    if characteristic_: characteristic_.value = value_
 
   write_ value/io.Data --set-value/bool:
     bytes := ByteArray.from value
-    previous := characteristic_.value
+    previous := value_
+    if set-value: value_ = bytes
+    characteristic := characteristic_
+    if not characteristic: return
     notifies := properties & CHARACTERISTIC-PROPERTY-NOTIFY != 0
     indicates := properties & CHARACTERISTIC-PROPERTY-INDICATE != 0
     if not notifies and not indicates:
-      if set-value: characteristic_.value = bytes
+      if set-value: characteristic.value = bytes
       return
     if notifies:
-      characteristic_.notify bytes
+      characteristic.notify bytes
     else:
       peripheral := peripheral_.peripheral_
       if peripheral:
         peripheral.connections.do: | connection/v2.Connection |
           // A central that leaves meanwhile is left to its own cleanup.
-          catch: characteristic_.indicate bytes --to=connection
-    if not set-value: characteristic_.value = previous
+          catch: characteristic.indicate bytes --to=connection
+    if not set-value: characteristic.value = previous
 
   read_ -> ByteArray: return written_.take
 
   handle-request_ --for-read/bool --timeout-ms/int [block]:
     if requests_: throw "Handler already active"
+    if for-read: read-handler-used_ = true
     requests := Values_
     requests_ = requests
     handling-writes_ = not for-read
     try:
+      if not for-read:
+        // Deliver any values accumulated before the write handler attached.
+        written_.drain.do: | queued/ByteArray | block.call queued
       while true:
         request := null
         error := catch: request = requests.take
@@ -429,7 +458,7 @@ class HostLocalCharacteristic_ extends LocalCharacteristic:
       request := Request_ null
       requests.add request
       return request.wait
-    return characteristic_.value
+    return characteristic_ ? characteristic_.value : value_.copy
 
   serve-validate_ value/ByteArray -> none:
     requests := requests_
@@ -452,22 +481,28 @@ class HostLocalCharacteristic_ extends LocalCharacteristic:
   handle -> int: return peripheral_.handle-of_ characteristic_
 
 class HostLocalDescriptor_ extends LocalDescriptor:
-  descriptor_/v2.Descriptor
+  descriptor_/v2.Descriptor? := null
+  value_/ByteArray := ?
 
   constructor characteristic/HostLocalCharacteristic_ uuid/BleUuid properties/int permissions/int value/io.Data?:
+    value_ = value ? (ByteArray.from value) : #[]
+    super.host_ characteristic uuid properties permissions
+
+  build-v2_ v2-characteristic/v2.Characteristic -> none:
+    if descriptor_: return
     encrypted := permissions & (CHARACTERISTIC-PERMISSION-READ-ENCRYPTED | CHARACTERISTIC-PERMISSION-WRITE-ENCRYPTED) != 0
-    descriptor_ = characteristic.characteristic_.add-descriptor uuid --value=(value ? (ByteArray.from value) : #[])
+    descriptor_ = v2-characteristic.add-descriptor uuid --value=value_
         --read=(properties & CHARACTERISTIC-PROPERTY-READ != 0)
         --write=(properties & CHARACTERISTIC-PROPERTY-WRITE != 0)
         --security=(encrypted ? v2.SECURITY-ENCRYPTED : v2.SECURITY-NONE)
-    super.host_ characteristic uuid properties permissions
 
   is-closed -> bool: return characteristic.is-closed
 
   set-value_ value/io.Data:
-    descriptor_.value = ByteArray.from value
+    value_ = ByteArray.from value
+    if descriptor_: descriptor_.value = value_
 
-  read_ -> ByteArray: return descriptor_.value
+  read_ -> ByteArray: return descriptor_ ? descriptor_.value : value_.copy
 
   handle -> int:
     peripheral := characteristic.service.peripheral-manager as HostPeripheral_
@@ -487,6 +522,12 @@ monitor Values_:
     await: error_ or not queue_.is-empty
     if queue_.is-empty: throw error_
     return queue_.remove --at=0
+
+  drain -> List:
+    if queue_.is-empty: return []
+    items := queue_
+    queue_ = []
+    return items
 
   fail error -> none:
     if error_: return

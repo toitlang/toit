@@ -2,6 +2,7 @@
 // Use of this source code is governed by an MIT-style license that can
 // be found in the lib/LICENSE file.
 
+import system
 import system.services
 import monitor
 import ..att as att
@@ -104,10 +105,24 @@ abstract class Provider extends scanning-provider.Provider implements shared.Fac
   create-shared-host_ controller/hci.Controller info/hci.Capabilities receive-limit/int -> central.Central:
     return create-central-host_ controller info receive-limit
 
+  /**
+  Keeps an idle shared controller initialized for this duration while at least
+    one service client remains connected, avoiding back-to-back controller
+    deinit/reinit churn across rapid reconnects. Null closes immediately.
+  */
+  controller-idle-grace -> Duration?:
+    return system.platform == system.PLATFORM-FREERTOS ? (Duration --s=3) : null
+
+  flush-idle-controller_ -> none:
+    pool := pool_
+    if pool: pool.flush-idle
+
   // Called synchronously before a connection task starts. Reservations include
   // pending setup and cleanup, so neither can escape the configured limit.
   reserve-pool_ -> shared.Host?:
-    if central-session-limit == 1 and not mixed-role-sessions: return null
+    if central-session-limit == 1 and not mixed-role-sessions:
+      flush-idle-controller_
+      return null
     return reserve-shared-host_
 
   /**
@@ -118,7 +133,9 @@ abstract class Provider extends scanning-provider.Provider implements shared.Fac
   */
   reserve-shared-host_ -> shared.Host:
     if not pool_ or pool_.released:
-      pool_ = shared.Host this --receive-acl-packets=receive-acl-packets
+      pool_ = shared.Host this
+          --receive-acl-packets=receive-acl-packets
+          --idle-grace=controller-idle-grace
     pool_.retain
     return pool_
 
