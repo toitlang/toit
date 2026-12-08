@@ -38,6 +38,17 @@ extern bool needs_gc;
 // Returns the error as a string. Returns null on allocation failure.
 Object* lwip_error(Process* process, err_t err);
 
+// Returns a pbuf chain that a socket can keep for as long as it wants.
+// A received pbuf can reference the receive buffer of the network driver
+// (ESP-IDF's zero-copy receive: a custom pbuf that frees the buffer through
+// the interface's netif). It must be freed before the interface is
+// destroyed, but a socket keeps received data until it is read or the
+// socket is closed, which can be after the network was closed.
+// If p contains such pbufs, returns a copy in pbufs of the heap and frees
+// p. Otherwise returns p. Returns null if the copy could not be allocated;
+// p is then untouched. Must be called on the lwIP thread.
+struct pbuf* lwip_detach_pbuf(struct pbuf* p);
+
 // The LwipEventSource handles the LwIP thread, which is system-wide.  All LwIP
 // code must run on this thread, and it blocks when nothing is happening in
 // LwIP.

@@ -1,3 +1,18 @@
+tests/return-test-force.toit:75:12: error: Condition can't be 'none'
+    while (return 499):
+           ^~~~~~
+tests/return-test-force.toit:79:6: error: Logical operation argument can't be 'none'
+    (return 499) or (throw "bad")
+     ^~~~~~
+tests/return-test-force.toit:79:22: error: Logical operation argument can't be 'none'
+    (return 499) or (throw "bad")
+                     ^~~~~
+tests/return-test-force.toit:82:6: error: Logical operation argument can't be 'none'
+    (return 499) and (throw "bad")
+     ^~~~~~
+tests/return-test-force.toit:82:23: error: Logical operation argument can't be 'none'
+    (return 499) and (throw "bad")
+                      ^~~~~
 tests/return-test-force.toit:33:10: error: Condition can't be 'none'
   while (return 499):
          ^~~~~~
