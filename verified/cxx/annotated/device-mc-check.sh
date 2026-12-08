@@ -577,6 +577,13 @@ cat "$WORK"/jobs/*_ILP32.treach 2> /dev/null | sed -n 's/^@@ %//p' | tr -d '"' |
 pv_args=(--list "$LISTING" --work "$WORK/poly-view" --jobs "$NJOBS")
 [ $SELF_TEST = 1 ] && pv_args+=(--self-test)
 "$ANNOTATED_DIR/poly-view-check.sh" "${pv_args[@]}" || status=1
+# No ESBMC input (jobs, findings, mutants) has a shape ESBMC 8.6 translates
+# into another program: a template specialized with two lambdas of one
+# function, a member access on a class-typed conditional
+# (mc-pitfall-check.sh; with its self-test under --self-test).
+mp_args=(--list "$LISTING" --work "$WORK/mc-pitfall" --jobs "$NJOBS")
+[ $SELF_TEST = 1 ] && mp_args+=(--self-test)
+"$ANNOTATED_DIR/mc-pitfall-check.sh" "${mp_args[@]}" || status=1
 echo "device model-checker coverage: $(wc -l < "$WORK/report.tsv") families of 32-bit jobs, $sens configuration-sensitive ($nabi on the struct layout, $nchar on char's signedness; branches compared on: $CHECKED_TARGETS); renderings with page-derived names: $(wc -l < "$WORK/vf-report.txt") ($(( $(date +%s) - start )) s, report $WORK/report.tsv)"
 [ $status = 0 ] && echo "ok    device model-checker coverage"
 [ $SELF_TEST = 1 ] || exit $status

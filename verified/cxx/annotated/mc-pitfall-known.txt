@@ -1,0 +1,11 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# The lambda collisions (mc-pitfall-check.sh) the gate reports as notes, not
+# failures: each is fixed on another branch that has not landed yet. An
+# entry names the function whose lambdas collide (as the check prints it),
+# the file of the template they are passed to, and why it is not fixed
+# here. An entry that matches no collision fails the check (remove it when
+# the fix lands). README, "Known model-checker pitfalls".
+#
+# FUNCTION TEMPLATE-FILE REASON
+ObjectHeap::rust_gc_apply_verdicts src/linked.h fixed by commit ecd5fe3f3 on gc/verdict-apply (one list pass per function); its jobs (heap-quota-rust-*) never reach the function (no reference to it from main in their units), so their verdicts stand

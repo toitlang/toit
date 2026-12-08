@@ -4771,6 +4771,80 @@ timer_create.cc). Result: none. Self-test: each kind planted in a harness
 is reported; a snapshot, an allocation, an address and a justified line
 are not.
 
+## Known model-checker pitfalls
+
+Shapes ESBMC 8.6 translates into another program than the source says
+(branch proofs/esbmc-lambda-audit; reproducers and the audit in the notes,
+`opentoit-sandbox-artifacts/esbmc-lambda-audit/`). A job whose input has
+one checks the wrong program: it can pass falsely or fail spuriously.
+
+**Two lambdas of one function, one template** (checked: mc-pitfall-check.sh,
+run by device-mc-check.sh). ESBMC names a template specialization by its
+Clang USR, and the USR of a closure type is its enclosing function's plus
+`@Sa`, without a discriminator. Two specializations of one template whose
+arguments differ only in closure types of one function (two lambdas passed
+to `List::each`, `remove_wherever`, `v2_allocate`, a class template such as
+`Holder<L>`, or a member template of one class template specialization)
+get one name: ESBMC keeps both bodies (the second renamed `...@tu1` in its
+symbol table) but ONE set of parameter symbols, typed by the first
+specialization's closure. The second call's closure is converted to the
+first's type: captures past the first's size are out of bounds, members of
+another type or order give alignment failures, wrong values or a solver
+crash (bitwuzla, Z3), and with `--no-pointer-check` a wrong assertion
+passes (cases.cc, case 25). Equal closure layouts happen to work. What
+counts as one function: blocks of one function, a constructor, namespace
+scope (all of it), and the call operators of sibling lambdas (their inner
+lambdas collide). Not affected: lambdas of two functions (also two
+overloads, two member functions, two translation units), a lambda and a
+named function object, nested lambdas (inner and outer), one lambda passed
+twice, instantiations of one function template (f<int>, f<long>), member
+templates of two class template specializations (`std::function<A>` and
+`std::function<B>` built from lambdas), generic lambdas in practice (ESBMC
+reads their captures directly; C++14, not used by the jobs). CBMC 6.11 does
+not parse lambdas at all (its jobs are C).
+
+The check parses every ESBMC entry's input (jobs, findings and mutants,
+about 1500 distinct inputs, about 3 minutes) with clang-query: the
+specializations with a closure type among their template arguments
+(dumped: the arguments, a member's class arguments), the lambdas'
+enclosing functions; two specializations of one template collide when
+their arguments are equal with every closure replaced by its function.
+`--symbols` cross-checks with ESBMC's own symbol table of every job
+(`--symbol-table-only`, a renamed `@tu` symbol of a closure
+specialization; about one hour): the jobs with a collision must be the same.
+Self-test: nine colliding shapes and two conditionals planted in a harness
+are reported, seven shapes ESBMC gets right are not, a listed collision is
+a note and a stale entry fails. The audit (December 2026) found two collisions:
+`toit_v2_allocate_exception` (two lambdas to `v2_allocate`; 25 jobs of
+core-entry, core-entry-checked, prepare-process-v2,
+process-blob-allocation, program-class-ids-native, program-heap-native,
+task-start, task-transfer and 84 mutant inputs): its second lambda is a
+named function object now (the compiled object is byte-identical on the
+host and the ESP32 but for debug information); and
+`ObjectHeap::rust_gc_apply_verdicts` (three lambdas to `remove_wherever`;
+heap-quota-rust-external, -grow, -step and 28 mutant inputs): fixed by
+ecd5fe3f3 on gc/verdict-apply, listed in `mc-pitfall-known.txt` until it
+lands. Neither function is reachable from the affected jobs' main (no
+reference to it in their units' LLVM IR), so their earlier verdicts stand.
+Write a callable of its own function or a named function object instead.
+
+**A member access on a conditional of class type** (checked:
+mc-pitfall-check.sh). `(c ? a : b).append(x)` with two `LinkedFifo`
+lvalues appended to a copy in ESBMC 8.6 (gc_nodes harness, branch
+gc/verdict-apply; `ternary_fifo.cc` in the notes; a small aggregate is
+handled right, `ternary.cc`). The check fails on a member access, member
+call or overloaded operator whose object is a class-typed conditional
+(`?:` or `?:` without middle operand). Write if/else or `(c ? &a :
+&b)->append(x)`; a reference bound to the conditional is handled right.
+None in the jobs.
+
+**Integers through pointers** (not checked mechanically). An integer that
+is no object's address (`Smi::from(i)` used as an object, 0x1000 as
+external memory, a nondet key word) does not round-trip through a pointer:
+`(uword) reinterpret_cast<HeapObject*>(1) != 1` in ESBMC's model (it makes
+an invalid or some other object). A value that stands for an address must
+be the address of a real object (a pool in the harness).
+
 ## What remains trusted in the C++
 
 * VeriFast itself; Clang's AST (the translator prints what Clang parsed);
@@ -4881,6 +4955,9 @@ are not.
   `device-model.sh`: the renderings under the device configuration;
   `device-mc-check.sh`, `device-coverage.txt`: the model-checker jobs and
   the page-derived renderings under it ("The device configuration");
+  `mc-pitfall-check.sh`, `mc-pitfall-known.txt`: no ESBMC input has a
+  shape ESBMC translates into another program ("Known model-checker
+  pitfalls");
   `layout-probe.h`, `device-layout.txt`, `abi-probe.cc`: the struct
   layouts and ABI facts in the proofs' models and on the devices ("The
   device ABI").
