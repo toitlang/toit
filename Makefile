@@ -85,6 +85,10 @@ sdk: tools version-file
 install-esptool: sdk
 	tools/install-esptool.sh $(BUILD)/$(HOST)/sdk
 
+.PHONY: install-openocd
+install-openocd: sdk
+	tools/nrf5340/setup.sh --openocd "$(BUILD)/$(HOST)/sdk"
+
 # Rebuilds the SDK using only Ninja, without rebuilding the
 # Ninja files with Cmake.
 .PHONY: sdk-no-cmake
