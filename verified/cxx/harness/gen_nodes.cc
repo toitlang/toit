@@ -16,20 +16,18 @@
 // The node array of the proved minor collection (CMake
 // TOIT_SANDBOX_RUST_GC_GEN, hosts only; verified/gc/GENERATIONAL.md sections
 // 15.3 and 16.2; T1's E4 as amended, PROPOSED): ObjectHeap::
-// rust_gen_node_count, rust_gen_fill_nodes and rust_gen_apply_verdicts
-// (src/heap.cc, the VM's code). Over every list of up to two registered
-// callback finalizer, one queued one and two VM finalizers, each key old
-// or young (the predicate gives the same answer for a key in all three
-// calls, as collect_minor's sorted old pages do), and every verdict the
-// collector may give each node in the array:
+// rust_gen_node_count and rust_gen_fill_nodes (src/heap.cc, the VM's code;
+// job 3). Over every list of up to two registered callback finalizer, one
+// queued one and two VM finalizers, each key old or young (the predicate
+// gives the same answer for a key in both calls, as collect_minor's sorted
+// old pages do):
 //   the count is the callback nodes plus the VM nodes with a young key, the
 //   callback count all callback nodes; the array holds them in list order,
 //   a callback node with an old key with the queued Toit kind (2: KEEP
 //   whatever its key, gfin::theorem_queued_keep), a VM node with an old
-//   key left out (gfin::theorem_old_key_delete);
-//   acting on the verdicts consumes exactly those nodes: a VM node with an
-//   old key stays registered with its key, every other node is kept,
-//   queued or deleted as its own verdict says.
+//   key left out (gfin::theorem_old_key_delete).
+// Acting on the verdicts (rust_gen_apply_verdicts) is checked, with the count
+// and the array again, by gc_nodes.cc (job gen-glue-apply).
 // Stubs, outside the properties: the virtual functions of the node classes
 // that these functions do not call, VmFinalizerNode::external_memory and
 // free_external_memory, toit::fail (unreachable); the heap object holds only
@@ -92,14 +90,7 @@ int main() {
   Object* lambda = reinterpret_cast<Object*>(Smi::from(7));
   // Lists: callback nodes on keys 0 and 1 (kept after the callback or not),
   // a queued node on key 2, VM nodes on keys 3 and 4.
-#if CXXV_GEN_JOB == 10
-  // Job 10 (acting on the verdicts): the VM nodes, the one queued node (the
-  // registered callback nodes take the same path as the queued one, job 3
-  // checks their array entries).
-  int ncallbacks = 0;
-#else
   int ncallbacks = nondet_bool() ? 1 : 0;
-#endif
   CallableFinalizerNode* callbacks[2] = { nullptr, nullptr };
   for (int k = 0; k < ncallbacks; k++) {
     CallableFinalizerNode* node;
@@ -136,7 +127,6 @@ int main() {
   uword external[2 * 2];
   nodes[0] = nodes[6] = nodes[12] = nodes[18] = nodes[24] = 0x5a;  // The kind words: written or not.
   rust_gen_fill_nodes_of(registered_callbacks, runnable, registered_vms, nodes, external, is_old, nullptr);
-#if CXXV_GEN_JOB == 3
   int index = 0;
   for (int k = 0; k < ncallbacks; k++, index++) {
     uword kind = old_key[k] ? 2 : (callbacks[k]->keep_after_callback() ? 1 : 0);
@@ -155,33 +145,5 @@ int main() {
     index++;
   }
   CXXV_ASSERT(index == nn && nodes[6 * nn] == 0x5a, "nodes: exactly the counted nodes are written");
-
-  return 0;  // Job 3: the count and the array; job 10: acting on the verdicts.
-#endif
-  // The collector's verdicts: any for a callback node (KEEP, QUEUE, DELETE),
-  // any for a VM node (KEEP, DELETE, FREE).
-  uword verdict[5];
-  for (int i = 0; i < nn; i++) {
-    bool vm = i >= ncb;
-    uword v = nondet_ulong();
-    CXXV_ASSUME(vm ? (v == 0 || v == 2 || v == 3) : v <= 2);
-    nodes[6 * i + 3] = verdict[i] = v;
-  }
-  rust_gen_apply_verdicts_of(registered_callbacks, runnable, registered_vms, nodes, external, is_old, nullptr);
-  int vm_index = ncb;
-  for (int k = 0; k < nvm; k++) {
-    bool registered = false;
-    for (auto node : registered_vms) registered = registered || node == vms[k];
-    if (old_key[3 + k]) {
-      CXXV_ASSERT(registered && vms[k]->key() == keys[3 + k], "nodes: (apply) a VM node with an old key stays with its key");
-    } else {
-      CXXV_ASSERT(registered == (verdict[vm_index] == 0), "nodes: (apply) a VM node with a young key acts on its own verdict");
-      vm_index++;
-    }
-  }
-  for (int k = 0; k < ncallbacks; k++) {
-    bool registered = false;
-    for (auto node : registered_callbacks) registered = registered || node == callbacks[k];
-    CXXV_ASSERT(registered == (verdict[k] == 0), "nodes: (apply) a callback node acts on its own verdict");
-  }
+  return 0;
 }

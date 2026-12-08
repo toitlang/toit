@@ -401,3 +401,17 @@ slow gen-glue-nodes/LP64                          6  1800
 slow gen-glue-nodes/ILP32                         6  1800
 slow gen-glue-nodes-old-kind/LP64                 6  1800
 slow gen-glue-nodes-old-kind/ILP32                6  1800
+
+# The whole-heap collection's finalizer nodes (mc-mutants/gc-nodes.sh;
+# branch gc/verdict-apply, a block of its own for the merge): the array's
+# job (lists of up to 2/2/2 nodes) took 301 s at LP64 and acting on the
+# verdicts with 2/1/1 nodes 440 s (ESBMC 8.6, 2026-12-04/08, wall clock
+# under load), over the fast tier's 150 s; their mutants likewise. The 1/1/1
+# job (gc-nodes) and its mutants stay in the fast tier (137 s).
+for gc_nodes_abi in LP64 ILP32; do
+  slow "gc-nodes-array/$gc_nodes_abi" 4 1800
+  slow "gc-nodes-array-fill/$gc_nodes_abi" 4 1800
+  slow "gc-nodes-wide/$gc_nodes_abi" 4 1800
+  slow "gc-nodes-wide-keep/$gc_nodes_abi" 4 1800
+done
+slow gc-nodes-array-count/LP64                    4  1800

@@ -108,10 +108,8 @@ for abi in LP64:64 ILP32:32; do
     "fresh: the window is closed at the last old page's top" \
     "    semi_space_.limit_ = top;" "    semi_space_.limit_ = rust_gen_old_[last]->end();" --unwind 8
   # 3 NODES (T1 E4 as amended, T2): ../harness/gen_nodes.cc, src/heap.cc.
-  # The count and the array (CXXV_GEN_JOB=3). Acting on the verdicts
-  # (CXXV_GEN_JOB=10) is not registered yet: ESBMC reports an out-of-bounds
-  # dereference in rust_gen_apply_verdicts_of's VM-list lambda that is not
-  # resolved (GENERATIONAL.md 16.2).
+  # The count and the array (CXXV_GEN_JOB=3). Acting on the verdicts: the
+  # family gen-glue-apply below (../harness/gc_nodes.cc).
   spawn cpp_equivalence gen-glue-nodes "$a" "$b" gen_nodes "${GEN_GLUE_CONFIG[@]}" -DCXXV_GEN_JOB=3 --unwind 6
   # A callback node with an old key handed over with its own kind (the
   # collector would DELETE it: stage C's finding put back).
@@ -120,5 +118,23 @@ for abi in LP64:64 ILP32:32; do
     "    uword kind = is_old(data, callable->key()) ? RUST_GC_KIND_TOIT_QUEUED : (callable->keep_after_callback() ? 1 : 0);" \
     "    uword kind = callable->keep_after_callback() ? 1 : 0;" \
     "${GEN_GLUE_CONFIG[@]}" -DCXXV_GEN_JOB=3 --unwind 6
+  # 10 ACTING ON THE VERDICTS (T2): ../harness/gc_nodes.cc with
+  # CXXV_NODES_MINOR=1, CXXV_NODES_PART=1 (rust_gen_apply_verdicts_of):
+  # lists of a queued node and up to two VM nodes, each key old or young (a
+  # VM node with an old key left out of the array, one with a young key
+  # after it). The callback nodes' path is the whole-heap one
+  # (rust_gc_apply_callback_verdicts, gc-nodes.sh's families and their
+  # mutants of the groups verdict, free, delete, lists, keep, queue, order).
+  # The ESBMC report of 16.2 was the model checker's (two lambdas of one
+  # function given one template instantiation), gone with the per-list
+  # functions.
+  gen_apply=("${GEN_GLUE_CONFIG[@]}" -DCXXV_NODES_MINOR=1 -DCXXV_NODES_PART=1 -DCXXV_NC=0 -DCXXV_NQ=1 -DCXXV_NV=2 --unwind 5)
+  spawn cpp_equivalence gen-glue-apply "$a" "$b" gc_nodes "${gen_apply[@]}"
+  # A VM node left out of the array unlinked (leaked) instead of kept.
+  spawn cpp_violation gen-glue-apply-left "$a" "$b" gc_nodes heap.cc \
+    "left: a VM node left out of the array stays registered with its key, neither freed nor deleted" \
+    "    if (is_old(data, vm->key())) return false;" \
+    "    if (is_old(data, vm->key())) return true;" \
+    "${gen_apply[@]}"
 done
 

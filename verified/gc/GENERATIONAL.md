@@ -1758,15 +1758,29 @@ violate exactly that property):
 | 6 | gen-glue-reserve (6), gen-glue-old-reserve (9) | a failed growth leaves tables and records as they were, frees nothing; a successful one keeps the records (fallback, records) | tables freed before the new ones exist; every slot gets the first record | 5 s, 60 s |
 | 7 | gen-glue-fresh (7) | fresh page last, window over it, closed bytes; or window closed at the last old page's top (fresh) | window left open over the old tail | 47 s |
 
-**Not done**: acting on the verdicts (`gen_nodes.cc` with `CXXV_GEN_JOB=10`:
-a VM node with an old key stays registered with its key, every other node
-acts on its own verdict) is written but not registered: ESBMC reports an
-out-of-bounds dereference inside `rust_gen_apply_verdicts_of`'s VM-list
-lambda (at the down-cast of the list element and `vm->key()`), unresolved:
-it may be the model checker's object model of the cast through the list
-element or a real defect, and needs a look before the job can stand (the
-whole-heap glue's `rust_gen_apply_verdicts` has the same shape and no
-job). The verdicts of the registered jobs and mutants through `run.sh`
+**Acting on the verdicts** (branch `gc/verdict-apply`): the out-of-bounds
+dereference ESBMC reported in `rust_gen_apply_verdicts_of`'s VM-list lambda
+was the model checker's, not the code's. ESBMC 8.6 gives the instantiations
+of a template for two lambdas declared in the same function one symbol
+(clang's USR of a closure type is "anonymous class in function f", without
+a discriminator), so the second `remove_wherever` call ran the first one's
+body with the other closure: with the callback lists' pass over an empty
+list in the same function the VM pass fails, alone it passes; a 19-line
+reproducer without Toit code fails the same way
+(`opentoit-sandbox-artifacts/gc-generational/verdict-apply/lam.cc`,
+`verdict-apply.md`). The whole-heap `rust_gc_apply_verdicts` had the same
+shape (a wrong model too: its queue pass ran the registered list's body),
+which probably explains the earlier out-of-memory of its glue job. Each
+list's pass is now a function of its own with one lambda (the same
+operations; options off: host object identical, ESP32 loaded sections
+identical). Jobs: `verified/cxx/harness/gc_nodes.cc`, families
+`gc-nodes-array`, `gc-nodes`, `gc-nodes-wide` (whole heap,
+`mc-mutants/gc-nodes.sh`) and `gen-glue-apply` (minor, `gen.sh`),
+properties and bounds in the harness's header; `gen_nodes.cc` keeps job 3
+only. Other ESBMC pitfalls met on the way (a method call on a conditional
+of two lists appends to a copy; integers that are no object's address do
+not survive a round trip through a pointer) are in `verdict-apply.md`. The
+verdicts of the registered jobs and mutants through `run.sh`
 (the shared queue, `RUN_MC_JOBS=1`): `build/logs/mc-gen-fast.log`,
 `mc-gen-slow.log` of the worktree (see 16.3). `mutation-check.sh --record`
 was not run (the ledger is shared with the gate).
