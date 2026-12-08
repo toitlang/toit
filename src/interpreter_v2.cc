@@ -405,9 +405,17 @@ uword toit_v2_allocate_exception(void* raw_process, uword raw_value, uword messa
   HeapRoot root(trace);
   process->object_heap()->add_external_root(&root);
   Smi* class_id = program->exception_class_id();
-  uword result = v2_allocate(process, "'raising'", [&]() -> HeapObject* {
-    return process->object_heap()->allocate_instance(class_id);
-  });
+  // A named function object, not a second lambda: two lambdas of one
+  // function passed to v2_allocate make ESBMC 8.6 check another program
+  // (verified/cxx/annotated/README.md, "Known model-checker pitfalls").
+  struct AllocateInstance {
+    Process*& process;
+    Smi*& class_id;
+    HeapObject* operator()() const {
+      return process->object_heap()->allocate_instance(class_id);
+    }
+  } allocate_instance = { process, class_id };
+  uword result = v2_allocate(process, "'raising'", allocate_instance);
   process->object_heap()->remove_external_root(&root);
   if (result == 0) return 0;
   Instance* instance = reinterpret_cast<Instance*>(result);
