@@ -558,7 +558,15 @@ static const uword RUST_GC_QUEUE = 1;
 static const uword RUST_GC_DELETE = 2;
 static const uword RUST_GC_FREE = 3;
 
-word ObjectHeap::rust_gc_node_count(word* callback_nodes) {
+// The functions below take the heap's three lists (the ObjectHeap members
+// pass their own), so that the model-checker job, verified/cxx/harness/
+// gc_nodes.cc, checks them without a whole heap. Each list's pass is a
+// function of its own with one lambda: ESBMC gives the instantiations of a
+// template for two lambdas of the same function one name, and checks one
+// body for both (verified/cxx/annotated/README.md, "Known model-checker
+// pitfalls").
+static word rust_gc_node_count_of(FinalizerNodeFifo& registered_callback_finalizers_, FinalizerNodeFifo& runnable_finalizers_,
+                                  FinalizerNodeFifo& registered_vm_finalizers_, word* callback_nodes) {
   word callbacks = 0;
   for (auto node : registered_callback_finalizers_) { USE(node); callbacks++; }
   for (auto node : runnable_finalizers_) { USE(node); callbacks++; }
@@ -568,7 +576,8 @@ word ObjectHeap::rust_gc_node_count(word* callback_nodes) {
   return count;
 }
 
-void ObjectHeap::rust_gc_fill_nodes(uword* nodes, uword* external) {
+static void rust_gc_fill_nodes_of(FinalizerNodeFifo& registered_callback_finalizers_, FinalizerNodeFifo& runnable_finalizers_,
+                                  FinalizerNodeFifo& registered_vm_finalizers_, uword* nodes, uword* external) {
   auto put = [&](uword kind, Object* key, Object* lambda) {
     nodes[0] = kind;
     nodes[1] = reinterpret_cast<uword>(key);
@@ -598,50 +607,85 @@ void ObjectHeap::rust_gc_fill_nodes(uword* nodes, uword* external) {
   }
 }
 
-void ObjectHeap::rust_gc_apply_verdicts(const uword* nodes, const uword* external) {
+// The verdict of one callback node, the next in the array ([nodes] moves
+// past it); true: unlinked (by the list's remove_wherever).
+static bool rust_gc_apply_callback_verdict(CallableFinalizerNode* callable, bool in_queue, FinalizerNodeFifo& queued,
+                                           const uword*& nodes) {
+  uword verdict = nodes[3];
+  HeapObject* key = reinterpret_cast<HeapObject*>(nodes[1]);
+  Object* lambda = reinterpret_cast<Object*>(nodes[2]);
+  nodes += 6;
+  if (verdict == RUST_GC_KEEP || verdict == RUST_GC_QUEUE) {
+    callable->set_key(key);
+    callable->set_lambda(lambda);
+    if (verdict == RUST_GC_KEEP || in_queue) return false;
+    queued.append(callable);
+    return true;  // Unlinked here, appended to the queue by the caller.
+  }
+  if (verdict != RUST_GC_DELETE) FATAL("sandbox Rust GC: verdict %zu for a callback node", static_cast<size_t>(verdict));
+  delete callable;
+  return true;
+}
+
+// The verdict of one VM node, the next in the array ([nodes] and [external]
+// move past it); true: unlinked.
+static bool rust_gc_apply_vm_verdict(VmFinalizerNode* vm, const uword*& nodes, const uword*& external) {
+  uword verdict = nodes[3];
+  HeapObject* key = reinterpret_cast<HeapObject*>(nodes[1]);
+  uint8* memory = reinterpret_cast<uint8*>(external[0]);
+  word size = static_cast<word>(external[1]);
+  nodes += 6;
+  external += 2;
+  if (verdict == RUST_GC_KEEP) {
+    vm->set_key(key);
+    return false;
+  }
+  if (verdict == RUST_GC_FREE) {
+    vm->free_external_memory(memory, size);
+  } else if (verdict != RUST_GC_DELETE) {
+    FATAL("sandbox Rust GC: verdict %zu for a VM node", static_cast<size_t>(verdict));
+  }
+  delete vm;
+  return true;
+}
+
+// The verdicts of a list of callback nodes (the registered ones, or the
+// queue: [in_queue]); a registered node that gets QUEUE goes to [queued].
+static void rust_gc_apply_callback_verdicts(FinalizerNodeFifo& list, bool in_queue, FinalizerNodeFifo& queued,
+                                            const uword*& nodes) {
+  list.remove_wherever([&](FinalizerNode* node) -> bool {
+    return rust_gc_apply_callback_verdict(static_cast<CallableFinalizerNode*>(node), in_queue, queued, nodes);
+  });
+}
+
+static void rust_gc_apply_vm_verdicts(FinalizerNodeFifo& list, const uword*& nodes, const uword*& external) {
+  list.remove_wherever([&](FinalizerNode* node) -> bool {
+    return rust_gc_apply_vm_verdict(static_cast<VmFinalizerNode*>(node), nodes, external);
+  });
+}
+
+static void rust_gc_apply_verdicts_of(FinalizerNodeFifo& registered_callback_finalizers_, FinalizerNodeFifo& runnable_finalizers_,
+                                      FinalizerNodeFifo& registered_vm_finalizers_, const uword* nodes, const uword* external) {
   FinalizerNodeFifo queued;
-  auto callback = [&](FinalizerNode* node, bool in_queue) -> bool {
-    auto callable = static_cast<CallableFinalizerNode*>(node);
-    uword verdict = nodes[3];
-    HeapObject* key = reinterpret_cast<HeapObject*>(nodes[1]);
-    Object* lambda = reinterpret_cast<Object*>(nodes[2]);
-    nodes += 6;
-    if (verdict == RUST_GC_KEEP || verdict == RUST_GC_QUEUE) {
-      callable->set_key(key);
-      callable->set_lambda(lambda);
-      if (verdict == RUST_GC_KEEP || in_queue) return false;
-      queued.append(callable);
-      return true;  // Unlinked here, appended to the queue below.
-    }
-    if (verdict != RUST_GC_DELETE) FATAL("sandbox Rust GC: verdict %zu for a callback node", static_cast<size_t>(verdict));
-    delete callable;
-    return true;
-  };
-  registered_callback_finalizers_.remove_wherever([&](FinalizerNode* node) -> bool { return callback(node, false); });
-  runnable_finalizers_.remove_wherever([&](FinalizerNode* node) -> bool { return callback(node, true); });
+  rust_gc_apply_callback_verdicts(registered_callback_finalizers_, false, queued, nodes);
+  rust_gc_apply_callback_verdicts(runnable_finalizers_, true, queued, nodes);
   // As queue_finalizer does during the C++ collectors' weak processing: the
   // newly queued nodes after the ones already in the queue.
   while (FinalizerNode* node = queued.remove_first()) runnable_finalizers_.append(node);
-  registered_vm_finalizers_.remove_wherever([&](FinalizerNode* node) -> bool {
-    auto vm = static_cast<VmFinalizerNode*>(node);
-    uword verdict = nodes[3];
-    HeapObject* key = reinterpret_cast<HeapObject*>(nodes[1]);
-    uint8* memory = reinterpret_cast<uint8*>(external[0]);
-    word size = static_cast<word>(external[1]);
-    nodes += 6;
-    external += 2;
-    if (verdict == RUST_GC_KEEP) {
-      vm->set_key(key);
-      return false;
-    }
-    if (verdict == RUST_GC_FREE) {
-      vm->free_external_memory(memory, size);
-    } else if (verdict != RUST_GC_DELETE) {
-      FATAL("sandbox Rust GC: verdict %zu for a VM node", static_cast<size_t>(verdict));
-    }
-    delete vm;
-    return true;
-  });
+  rust_gc_apply_vm_verdicts(registered_vm_finalizers_, nodes, external);
+}
+
+word ObjectHeap::rust_gc_node_count(word* callback_nodes) {
+  return rust_gc_node_count_of(registered_callback_finalizers_, runnable_finalizers_, registered_vm_finalizers_,
+                               callback_nodes);
+}
+
+void ObjectHeap::rust_gc_fill_nodes(uword* nodes, uword* external) {
+  rust_gc_fill_nodes_of(registered_callback_finalizers_, runnable_finalizers_, registered_vm_finalizers_, nodes, external);
+}
+
+void ObjectHeap::rust_gc_apply_verdicts(const uword* nodes, const uword* external) {
+  rust_gc_apply_verdicts_of(registered_callback_finalizers_, runnable_finalizers_, registered_vm_finalizers_, nodes, external);
 }
 #endif
 

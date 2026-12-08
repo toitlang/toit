@@ -8,4 +8,3 @@
 # the fix lands). README, "Known model-checker pitfalls".
 #
 # FUNCTION TEMPLATE-FILE REASON
-ObjectHeap::rust_gc_apply_verdicts src/linked.h fixed by commit ecd5fe3f3 on gc/verdict-apply (one list pass per function); its jobs (heap-quota-rust-*) never reach the function (no reference to it from main in their units), so their verdicts stand
