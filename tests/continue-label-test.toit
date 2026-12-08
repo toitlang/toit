@@ -200,8 +200,19 @@ test5:
         while true:
           a.gee: continue.bar 7
 
+test-conditional-continue condition/bool:
+  expected := condition ? 499 : 498
+  expect-equals expected
+    foo: continue.foo (condition ? 498 : 497)
+  expect-equals expected
+    foo:
+      bar: continue.foo (condition ? 498 : 497)
+  return "all_executed"
+
 main:
   expect-equals "all_executed" test1
   expect-equals "all_executed" test2
   expect-equals "all_executed" test3
   expect-equals "all_executed" test4
+  expect-equals "all_executed" (test-conditional-continue true)
+  expect-equals "all_executed" (test-conditional-continue false)
