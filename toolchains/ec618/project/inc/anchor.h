@@ -158,6 +158,8 @@ bool anchor_rollback(void);
 // Writes the initial known-good slot/configuration. `pending` must be zero,
 // `state` must be NONE, and the complete table must pass validation. This is the
 // provisioning path used by the host-generated record and anchor tests.
+// A CRC-valid malformed record must be repaired by reprovisioning the anchor
+// region. This call leaves both sectors intact in that case.
 bool anchor_write_table(uint8_t active,
                         uint8_t pending,
                         uint8_t state,
