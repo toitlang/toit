@@ -41,10 +41,10 @@ class FlashGeometry:
         (overlap_ storage-address storage-size settings-address settings-size):
       throw "Invalid nRF5340 flash partition layout"
 
-  static from-binary binary/ByteArray -> FlashGeometry:
+  static from-binary binary/ByteArray scan-size/int -> FlashGeometry:
     // The marker and end word are emitted together by nrf-flash-layout.c.
     found/FlashGeometry? := null
-    for at := 0; at + 36 <= binary.size; at += 4:
+    for at := 0; at + 36 <= scan-size; at += 4:
       if (LITTLE-ENDIAN.uint32 binary at) != 0x54494f54 or
           (LITTLE-ENDIAN.uint32 binary (at + 4)) != 0x3146524e or
           (LITTLE-ENDIAN.uint32 binary (at + 32)) != 0x3146524e:
@@ -77,10 +77,10 @@ Validates an application binary and returns its nRF5340 flash geometry.
 The code partition stops before the persistent Zephyr settings and Toit
   storage partitions.
 */
-validate-application binary/ByteArray -> FlashGeometry:
+validate-application binary/ByteArray --scan-size/int=binary.size -> FlashGeometry:
   if not 8 <= binary.size <= APPLICATION-FLASH-SIZE:
     throw "nRF5340 application firmware exceeds the application flash"
-  geometry := FlashGeometry.from-binary binary
+  geometry := FlashGeometry.from-binary binary scan-size
   if binary.size > geometry.code-size:
     throw "nRF5340 application firmware exceeds its code partition"
   stack := LITTLE-ENDIAN.uint32 binary 0
@@ -97,8 +97,8 @@ class FlashImages:
   network/ByteArray?
   geometry/FlashGeometry
 
-  constructor .application --.network=null:
-    geometry = validate-application application
+  constructor .application --.network=null --scan-size/int=application.size:
+    geometry = validate-application application --scan-size=scan-size
     if network: zephyr.validate-nrf5340-controller network
 
   constructor.from-files path/string --network-path/string?=null:
@@ -159,8 +159,8 @@ image-record name/string bytes/ByteArray address/int -> Map:
     "sha256": hex.encode (sha256.sha256 bytes),
   }
 
-bundle-manifest application/ByteArray network/ByteArray -> Map:
-  geometry := validate-application application
+bundle-manifest application/ByteArray network/ByteArray --scan-size/int=application.size -> Map:
+  geometry := validate-application application --scan-size=scan-size
   return {
     "format": 1,
     "target": "nrf5340",
