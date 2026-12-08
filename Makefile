@@ -85,6 +85,10 @@ sdk: tools version-file
 install-esptool: sdk
 	tools/install-esptool.sh $(BUILD)/$(HOST)/sdk
 
+.PHONY: install-openocd
+install-openocd: sdk
+	tools/nrf5340/setup.sh --openocd "$(BUILD)/$(HOST)/sdk"
+
 # Rebuilds the SDK using only Ninja, without rebuilding the
 # Ninja files with Cmake.
 .PHONY: sdk-no-cmake
@@ -566,6 +570,7 @@ download-packages-hw-host:
 .PHONY: download-packages-hw
 download-packages-hw: download-packages-hw-pi download-packages-hw-esp32
 	$$TOIT_EXE_HW pkg install --project-root tests/hw/ec618
+	$$TOIT_EXE_HW pkg install --project-root tests/hw/nrf5340
 
 .PHONY: download-packages-hw-pi
 download-packages-hw-pi:
