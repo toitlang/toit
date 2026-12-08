@@ -272,19 +272,19 @@ run-tests -> none:
     p.close
 
   test "ec618-gpio-direction-options":
-    // GPIO4 is PAD19 on the FPC connector. No fixture should drive this pad.
-    input := Ec618.gpio 4 --input
+    // GPIO0 maps to PAD15, outside the harness and FPC signal nets.
+    input := Ec618.gpio 0 --input
     input.close
-    output := Ec618.gpio 4 --output --value=1
+    output := Ec618.gpio 0 --output --value=1
     output.close
-    both := Ec618.gpio 4 --input --output --value=0
+    both := Ec618.gpio 0 --input --output --value=0
     try:
       expect-equals 0 both.get
       both.set 1
       expect-equals 1 both.get
     finally:
       both.close
-    deferred := Ec618.gpio 4 --no-input --no-output
+    deferred := Ec618.gpio 0 --no-input --no-output
     try:
       deferred.configure --input --output --value=0
       expect-equals 0 deferred.get
