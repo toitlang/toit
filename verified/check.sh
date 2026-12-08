@@ -31,7 +31,9 @@
 #      recorded verification epoch is the one of the sources
 #      (verified/verification-epoch.cmake).
 #   3. With --tests: the self-tests of the audit, the resource-margin
-#      check, the no-Python check and the verification-epoch gate,
+#      check, the no-Python check, the hot flash list check of the classic
+#      ESP32 (toolchains/idf/components/toit/hot_flash_check.sh) and the
+#      verification-epoch gate,
 #      layout check, the VeriFast proofs of the residual C++
 #      (verified/cxx/annotated) and their device-configuration check, spec
 #      differential tests, the device
@@ -96,7 +98,7 @@ done
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
 BASE_SECTIONS=(verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table no-python epoch)
-TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test no-python-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test no-python-self-test hot-flash-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
@@ -566,6 +568,18 @@ sec_no_python_self_test() {
   section "No-Python check self-test (verified/tools/no_python_check.sh --self-test)"
   if ! "$VERIFIED/tools/no_python_check.sh" --self-test; then
     fail "no-Python check self-test"
+  fi
+}
+
+# The check that runs after every link of a classic-ESP32 firmware that pins
+# its hot flash code (an entry of hot_flash_functions.txt that places
+# nothing fails the build; unpinned callees are reported), on planted
+# inputs, and the generator of its linker script and entry list (tags,
+# optional entries).
+sec_hot_flash_self_test() {
+  section "Hot flash list check self-test (toolchains/idf/components/toit/hot_flash_check.sh --self-test)"
+  if ! bash "$REPO/toolchains/idf/components/toit/hot_flash_check.sh" --self-test; then
+    fail "hot flash list check self-test"
   fi
 }
 

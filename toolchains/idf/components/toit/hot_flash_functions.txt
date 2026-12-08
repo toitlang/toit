@@ -18,7 +18,11 @@
 # restricts a line to firmware whose programs are format 1 / format 2,
 # "f2v:" to format-2 firmware with the verifier (Kconfig TOIT_SANDBOX).
 # Rust functions are matched from the crate name on (the crate hash
-# differs between builds). A name that no longer exists matches nothing.
+# differs between builds). A name that no longer exists matches nothing:
+# after each link hot_flash_check.sh fails the build for such an entry,
+# unless it is marked '?' after its tag ("f2v:?name": optional, may place
+# nothing; hot_flash.cmake). The entries commented "stale" were inlined
+# or renamed before the check existed: they place nothing today.
 # Group A is the flash code the run time executes (scheduler, messaging,
 # allocation and GC, FreeRTOS, the heap, the verified core's flash helpers
 # / the C++ interpreter's helpers, primitives): first the functions with
@@ -110,7 +114,7 @@ _ZN4toitL31primitive_smi_to_string_base_10EPNS_7ProcessEPPNS_6ObjectE    #    30
 _ZN4toit15ScavengeVisitor8do_rootsEPPNS_6ObjectEi                        #   162 B  toit::ScavengeVisitor::do_roots(toit::Object**,_int)
 calc_checksum                                                            #    28 B  calc_checksum
 _ZNK4toit10HeapObject4sizeEPNS_7ProgramE                                 #   140 B  toit::HeapObject::size(toit::Program*)_const
-_ZN4toit11Interpreter7fast_atEPNS_7ProcessEPNS_6ObjectES4_bPS4_          #    32 B  toit::Interpreter::fast_at(toit::Process*,_toit::Object*,_to
+?_ZN4toit11Interpreter7fast_atEPNS_7ProcessEPNS_6ObjectES4_bPS4_  # stale: fast_at gained a parameter (...bPS4_i); matches nothing in either format
 _ZN4toit10HeapObject8roots_doEPNS_7ProgramEPNS_12RootCallbackE           #   107 B  toit::HeapObject::roots_do(toit::Program*,_toit::RootCallbac
 _ZNK4toit6Object12byte_contentEPNS_7ProgramEPNS_4BlobENS_8BlobKindE      #    37 B  toit::Object::byte_content(toit::Program*,_toit::Blob*,_toit
 xQueueGenericSend                                                        #   187 B  xQueueGenericSend
@@ -136,7 +140,7 @@ _ZN4toit14MessageDecoder16read_cardinal_64Ev                             #   167
 _ZN4toit7Process12has_messagesEv                                         #    39 B  toit::Process::has_messages()
 _ZN4toit13SystemMessageD2Ev                                              #    18 B  toit::SystemMessage::~SystemMessage()
 _ZN4toit10GcMetadata20mark_pages_for_chunkEPNS_5ChunkENS_8PageTypeE      #    43 B  toit::GcMetadata::mark_pages_for_chunk(toit::Chunk*,_toit::P
-_ZN4toit11Interpreter7fast_atEPNS_7ProcessEPNS_6ObjectES4_bPS4_$part$0   #   926 B  _ZN4toit11Interpreter7fast_atEPNS_7ProcessEPNS_6ObjectES4_bP
+?_ZN4toit11Interpreter7fast_atEPNS_7ProcessEPNS_6ObjectES4_bPS4_$part$0  # stale: fast_at gained a parameter (...bPS4_i$part$0); matches nothing in either format
 _ZN4toit5Stack8roots_doEPNS_7ProgramEPNS_12RootCallbackE                 #   250 B  toit::Stack::roots_do(toit::Program*,_toit::RootCallback*)
 _ZN4toit2OS17monotonic_gettimeEPx                                        #    86 B  toit::OS::monotonic_gettime(long_long*)
 _ZdlPv                                                                   #    14 B  operator_delete(void*)
@@ -156,7 +160,6 @@ _ZN4toit14MessageEncoder10encode_anyEPNS_6ObjectE                        #   427
 _ZN4toit14MessageEncoder12write_uint32Em                                 #    32 B  toit::MessageEncoder::write_uint32(unsigned_long)
 _ZN4toit14MessageEncoder11write_bytesEPKvi                               #    38 B  toit::MessageEncoder::write_bytes(void_const*,_int) (the writers' checked copy, 2026-11-28)
 _ZN4toit2OS29toit_heap_caps_flags_for_heapEv                             #    22 B  toit::OS::toit_heap_caps_flags_for_heap()
-strtod                                                                   #    27 B  strtod
 _ZN4toit9Scheduler25compute_ready_queue_indexEh                          #    38 B  toit::Scheduler::compute_ready_queue_index(unsigned_char)
 _ZN4toitL14primitive_timeEPNS_7ProcessEPPNS_6ObjectE                     #    46 B  toit::primitive_time(toit::Process*,_toit::Object**)
 _ZN4toit14MessageEncoderD2Ev                                             #    43 B  toit::MessageEncoder::~MessageEncoder()
@@ -177,7 +180,6 @@ _ZN4toit14MessageDecoder6decodeEv                                     #    34 B 
 
 # Group A, format 2 only.
 f2:_ZN4toit2OS15get_system_timeEv                                        #    15 B  toit::OS::get_system_time()
-f2:valloc                                                                #    12 B  valloc
 f2:heap_caps_free                                                        #    68 B  heap_caps_free
 f2:_ZN4toit2OS13feed_watchdogEv                                          #     5 B  toit::OS::feed_watchdog()
 f2:*18toit_verified_core7machine8cold_runbNCNvMs_B2_NtNtB4_4exec7Machine6reload0EB4_ #    17 B  toit_verified_core::machine::cold_run::<bool,_<toit_verified
@@ -310,10 +312,10 @@ f2v:*9toit_spec8progress23verify_shipped_progress*
 f2v:*9toit_spec2v24walk12x_place_step                                     #  single-pass checker (2026-11-26): its out-of-line
 f2v:*9toit_spec2v24walk10x_read_map                                       #  functions in the riscv32 fat-LTO build (the walk
 f2v:*9toit_spec2v24walk10x_next_map                                       #  itself is inlined into toit_vmverify_verify)
-f2v:*9toit_spec2v24walk10x_seg_push
+f2v:?*9toit_spec2v24walk10x_seg_push  # stale: inlined into its caller
 f2v:*9toit_spec6carenaINtB4_6CArenaNtNtNtB6_2v25check5XKindE15try_push_prefixB6_ #  toit_spec::carena::CArena::<XKind>::try_push_prefix (the walk's kept segments)
 f2v:*9toit_spec2v24walk8x_seg_eq
-f2v:*9toit_spec2v24walk6x_find
+f2v:?*9toit_spec2v24walk6x_find  # stale: inlined into its caller
 f2v:*9toit_spec4xvec8try_pushNtNtNtB4_2v24walk4PendEB4_
 f2v:*9toit_spec4xvec8try_pushNtNtNtB4_2v25check5XKindEB4_                  #    60 B  toit_spec::xvec::try_push::<toit_spec::v2::check::XKind>
 f2v:*9toit_spec6carenaINtB4_6CArenaNtNtNtB6_2v25check5XKindE8try_pushB6_       #  toit_spec::carena::CArena::<XKind>::try_push (the walk's arena)
@@ -328,26 +330,26 @@ f2v:*9toit_spec2v25check9x_sel_rep                                         #   1
 f2v:*9toit_spec2v25check8x_sel_ok                                          #   164 B  toit_spec::v2::check::x_sel_ok
 f2v:*9toit_spec2v29bytecodes19exec_opcode_length2                          #    31 B  toit_spec::v2::bytecodes::exec_opcode_length2
 f2v:*9toit_spec2v25check8x_decode                                          #   130 B  toit_spec::v2::check::x_decode
-f2v:*9toit_spec4xvec8try_pushmEB4_                                         #    46 B  toit_spec::xvec::try_push::<u32>
+f2v:?*9toit_spec4xvec8try_pushmEB4_  # stale: inlined into its callers
 f2v:*9toit_spec2v25check9x_args_ok                                         #   120 B  toit_spec::v2::check::x_args_ok
 f2v:*9toit_spec2v25check15x_pop_push_into                                  #    66 B  toit_spec::v2::check::x_pop_push_into
 f2v:*9toit_spec2v25vprogNtB5_6MTable10recv_start                           #   107 B  <toit_spec::v2::vprog::MTable>::recv_start
 f2v:*9toit_spec2v25check11x_push_into                                      #    61 B  toit_spec::v2::check::x_push_into
 f2v:*9toit_spec2v25check15x_ctx_kinds_rev                                  #   181 B  toit_spec::v2::check::x_ctx_kinds_rev
 f2v:*9toit_spec2v25check9x_pinned0                                         #    78 B  toit_spec::v2::check::x_pinned0
-f2v:*9toit_spec2v25check10x_shape_ok                                       #   125 B  toit_spec::v2::check::x_shape_ok
+f2v:?*9toit_spec2v25check10x_shape_ok  # stale: inlined into its caller
 f2v:*9toit_spec2v25check15x_terminator_ok                                  #   863 B  toit_spec::v2::check::x_terminator_ok
 f2v:*9toit_spec2v25check16x_is_block_param                                 #    62 B  toit_spec::v2::check::x_is_block_param
 f2v:*9toit_spec2v25check15x_is_terminator                                  #    53 B  toit_spec::v2::check::x_is_terminator
 f2v:*9toit_spec2v25check16x_block_slot_rev                                 #   142 B  toit_spec::v2::check::x_block_slot_rev
 f2v:*9toit_spec4xvec17try_with_capacityNtNtNtB4_2v25check5XKindEB4_        #    70 B  toit_spec::xvec::try_with_capacity::<toit_spec::v2::check::XKind>
 f2v:*9toit_spec2v25check12x_block_slot                                     #   149 B  toit_spec::v2::check::x_block_slot
-f2v:*9toit_spec2v25check10x_reversed                                       #   115 B  toit_spec::v2::check::x_reversed
+f2v:?*9toit_spec2v25check10x_reversed  # stale: inlined into its caller
 f2v:*9toit_spec2v25check15x_this_field_ok                                  #   142 B  toit_spec::v2::check::x_this_field_ok
-f2v:*9toit_spec2v25check13x_ctx_ok_upto                                    #   317 B  toit_spec::v2::check::x_ctx_ok_upto
+f2v:?*9toit_spec2v25check13x_ctx_ok_upto  # stale: inlined into its caller
 f2v:*9toit_spec2v25check10x_writable                                       #   192 B  toit_spec::v2::check::x_writable
 f2v:*9toit_spec2v25check8x_fchain                                          #   115 B  toit_spec::v2::check::x_fchain
-f2v:*9toit_spec4xvec17try_with_capacitymEB4_                               #    70 B  toit_spec::xvec::try_with_capacity::<u32>
+f2v:?*9toit_spec4xvec17try_with_capacitymEB4_  # stale: inlined into its callers
 f2v:*9toit_spec2v25check11x_post_into
 f2v:toit_vmverify_verify
 f2v:*13toit_vmverify*
