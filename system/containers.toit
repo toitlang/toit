@@ -340,7 +340,12 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     // stop-all waits for the VM to terminate every process using each
     // application image, including native-resource teardown. Keep the
     // system image running so service cleanup and reset can finish.
-    images.do: | image/ContainerImage | image.stop-all
+    // Give each image a chance to stop even when another image fails or
+    // uses up the shared shutdown deadline.
+    stops := images.map: | image/ContainerImage |
+      :: catch: image.stop-all
+    results := Task.group stops
+    results.values.do: if it: throw it
 
   images -> List:
     return images_.values.filter: it != system-image_
@@ -409,6 +414,8 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     else if type == SYSTEM-SPAWNED_:
       if container: container.on-process-start_ pid
     else if type == SYSTEM-TRACE_:
+      // Any process can send trace messages; drop malformed ones.
+      if arguments is not ByteArray: return
       origin-id/uuid.Uuid? ::= trace-find-origin-id arguments
       origin/ContainerImage? ::= origin-id and lookup-image origin-id
       if not (origin and origin.trace arguments):

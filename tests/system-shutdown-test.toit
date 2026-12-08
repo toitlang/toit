@@ -18,6 +18,7 @@ main:
   test-failed-cleanup
   ["resource", "client", "release"].do: test-pending-close it
   test-canceled-handler
+  test-resource-registration-during-close
 
 test-canceled-handler:
   reset := monitor.Latch
@@ -51,6 +52,41 @@ test-canceled-handler:
   with-timeout --ms=1000: reset.get
   expect cleaned.has-value
   client.close
+
+test-resource-registration-during-close:
+  [false, true].do: | drain/bool |
+    reset := monitor.Latch
+    coordinator := ShutdownCoordinator:: null
+    provider := TestProvider "shutdown/registration" [] coordinator reset
+    coordinator.install provider
+    client := TestClient provider.name
+    client.open
+    client.acquire
+    started := monitor.Latch
+    continue-work := monitor.Latch
+    finished := monitor.Latch
+    closing := monitor.Latch
+    provider.close-action = (:: closing.set true)
+    provider.work-action = (::
+      started.set true
+      continue-work.get)
+    task::
+      error := catch: client.acquire-after-work
+      finished.set error
+    with-timeout --ms=1000: started.get
+    task::
+      if drain: coordinator.reboot:: reset.set true
+      else: client.close
+    with-timeout --ms=1000: closing.get
+    continue-work.set true
+    error := with-timeout --ms=1000: finished.get
+    expect-equals (drain ? "Service is shutting down" : "SERVICE_CLIENT_CLOSED") error
+    if drain: with-timeout --ms=1000: reset.get
+    else: provider.uninstall
+    count := 0
+    provider.resources-do: count++
+    expect-equals 0 count
+    client.close
 
 test-pending-close kind/string:
   events := []
@@ -151,6 +187,7 @@ class TestClient extends services.ServiceClient:
   reboot -> none: invoke_ 1 null
   release -> none: invoke_ 2 null
   work -> none: invoke_ 3 null
+  acquire-after-work -> none: invoke_ 4 null
 
 class TestProvider extends services.ServiceProvider implements services.ServiceHandler:
   events/List
@@ -181,8 +218,9 @@ class TestProvider extends services.ServiceProvider implements services.ServiceH
     if index == 2:
       resources-do: it.close
       return null
-    if index == 3:
+    if index == 3 or index == 4:
       work-action.call
+      if index == 4: TestResource this client
       return null
     unreachable
 

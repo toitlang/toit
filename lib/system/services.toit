@@ -450,8 +450,8 @@ class ServiceProvider:
 
   If $wait is true, waits for at least one client to connect and all clients
     to close before uninstalling.
-  If $drain is true, rejects new clients and calls, and waits for active calls
-    and resource and client callbacks to finish. Do not use $drain from a
+  If $drain is true, rejects new clients, calls and resources, and waits for
+    active calls and resource and client callbacks to finish. Do not use $drain from a
     handler or callback belonging to this provider.
   */
   uninstall --wait/bool=false --drain/bool=false -> none:
@@ -460,11 +460,9 @@ class ServiceProvider:
         _clients-closed_ > 0 and _clients_.is-empty
     if drain: _draining_ = true
     if _manager_:
-      _clients_.do: _manager_.close it
-      if drain: _pending-signal_.wait: _pending_ == 0
-      if _manager_: _uninstall_
-    else if drain:
-      _pending-signal_.wait: _pending_ == 0
+      _clients_.to-list.do: _manager_.close it  // Close removes entries from the set.
+    if drain: _pending-signal_.wait: _pending_ == 0
+    if _manager_: _uninstall_
 
   pid --client/int -> int?:
     if not _manager_: return null
@@ -525,6 +523,9 @@ class ServiceProvider:
         _pending-signal_.raise
 
   _register-resource_ client/int resource/ServiceResource notifiable/bool -> int:
+    // A handler can resume after the drain or after its client closes.
+    if _draining_: throw "Service is shutting down"
+    if _manager_ and not _manager_.clients_.contains client: throw "SERVICE_CLIENT_CLOSED"
     handle ::= _new-resource-handle_ notifiable
     resources ::= _resources_.get client --init=(: {:})
     resources[handle] = resource
