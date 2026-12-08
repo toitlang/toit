@@ -53,4 +53,12 @@ main:
     doc["partitions"][3]["size"] += SECTOR
     doc["partitions"][4]["size"] -= SECTOR
   reject "data partition named 'registry'": it["partitions"][9]["type"] = "free"
+  [0, 4, 10].do: |index|
+    reject "vendor flash reservations must remain locked": it["partitions"][index]["type"] = "free"
+  reject "vendor flash reservations must remain locked": |doc|
+    registry := doc["partitions"][9]
+    factory := doc["partitions"][10]
+    registry["size"] += SECTOR
+    factory["offset"] += SECTOR
+    factory["size"] -= SECTOR
   print "EC618 descriptors: structure, fields, names, coverage and boot geometry PASS"

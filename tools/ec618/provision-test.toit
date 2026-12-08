@@ -106,9 +106,6 @@ test-fixed-partitions input/ByteArray:
   // These edits retain full flash coverage and the same slot/base/anchor
   // geometry. They must still be refused when retargeting an existing base.
   doc := yaml.decode (file.read-contents DEFAULT-DESCRIPTOR-PATH)
-  doc["partitions"][4]["type"] = "data"
-  expect-rejected input (Partitions.from-document doc) "fixed partition 'littlefs'"
-  doc = yaml.decode (file.read-contents DEFAULT-DESCRIPTOR-PATH)
   doc["partitions"][10]["name"] = "renamed-cal"
   expect-rejected input (Partitions.from-document doc) "fixed partition 'nvram-factory'"
   doc = yaml.decode (file.read-contents DEFAULT-DESCRIPTOR-PATH)

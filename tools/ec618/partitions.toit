@@ -23,6 +23,8 @@ FLASH-END ::= 0x40_0000
 XIP-OFFSET ::= 0x80_0000
 SCHEMA-URL ::= "https://toit.io/schemas/ec618/partition-table/v1.json"
 SECTOR ::= 0x1000
+AP-OFFSET ::= 0x2_4000
+VENDOR-TAIL-OFFSET ::= 0x3d_c000
 
 /**
 Partition types, numbered as stored in the anchor record's table entries.
@@ -143,11 +145,15 @@ validate-layout entries/List -> none:
   base := (entries.filter: it.type == "base").first
   base-id := (entries.filter: it.type == "base-id").first
   anchor := (entries.filter: it.type == "anchor").first
-  if base.offset != 0x24000: throw "base must start at the EC618 AP load offset 0x24000"
+  if base.offset != AP-OFFSET: throw "base must start at the EC618 AP load offset 0x24000"
   if base-id.offset != base.offset + base.size or base-id.size != SECTOR:
     throw "base-id must be one sector immediately after base"
   if anchor.size != 2 * SECTOR or anchor.offset < base-id.offset + base-id.size:
     throw "anchor must be two sectors after base-id"
+  entries.do: |p/Partition|
+    if p.type == "locked" or p == base or p == base-id: continue.do
+    if p.offset < anchor.offset or p.offset + p.size > VENDOR-TAIL-OFFSET:
+      throw "$p.name: vendor flash reservations must remain locked"
   slots := entries.filter: it.type == "slot"
   if slots.size != 2: throw "layout requires exactly two VM slots"
   if slots[0].size != slots[1].size: throw "VM slots must have equal sizes"
