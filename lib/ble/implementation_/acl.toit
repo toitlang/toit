@@ -256,10 +256,13 @@ class Reassembler:
 
   /** Consumes one ACL packet, returning a PDU only when it is complete. */
   accept packet/ByteArray -> Packet?:
+    succeeded := false
     try:
-      return accept_ packet
-    finally: | is-exception _ |
-      if is-exception: clear
+      result := accept_ packet
+      succeeded = true
+      return result
+    finally:
+      if not succeeded: clear
 
   /** Releases partial data when the connection ends. */
   clear -> none:
