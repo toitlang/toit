@@ -36,7 +36,8 @@ Only complete body sectors and the complete relocation table are durable before
   body sector, and rehashes the durable prefix before writing further bytes.
   It never erases a sector containing that prefix, even if power fails during
   the next write. The caller is responsible for passing
-  a checkpoint from the same update; the final checksum also covers that prefix.
+  a checkpoint from the same update. A resumed write requires a checksum at
+  $commit to verify the complete image, including the durable prefix.
 */
 class SlotFirmwareWriter:
   static SECTOR ::= 4096
@@ -44,6 +45,7 @@ class SlotFirmwareWriter:
 
   backend_/SlotWriterBackend
   limit_/int
+  resumed_/bool
   position_/int := 0
   header_/Buffer? := Buffer
   header-length_/int := 0
@@ -61,7 +63,8 @@ class SlotFirmwareWriter:
   constructor .backend_ from/int .limit_:
     if from < 0 or limit_ <= 0 or from > limit_ or limit_ > backend_.slot-size:
       throw "INVALID_ARGUMENT"
-    if from != 0:
+    resumed_ = from != 0
+    if resumed_:
       succeeded := false
       try:
         resume_ from
@@ -174,6 +177,7 @@ class SlotFirmwareWriter:
     check-open_
     if not armed_ or position_ != limit_:
       throw "firmware: incomplete image"
+    if resumed_ and not checksum: throw "firmware: resume requires a checksum"
     succeeded := false
     try:
       digest := sha_.get

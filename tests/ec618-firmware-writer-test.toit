@@ -124,6 +124,21 @@ test-resume:
   backend.flash[7] = backend.flash[7] ^ 1
   resumed := SlotFirmwareWriter backend checkpoint expected.size
   resumed.write expected[checkpoint..]
+  expect-throw "firmware: resume requires a checksum": resumed.commit null
+  expect-equals 0 backend.stages
+  expect-throw "firmware: checksum mismatch": resumed.commit (crypto.sha256 expected)
+  expect-equals 0 backend.stages
+  resumed.close
+
+  // Reject an aligned checkpoint that includes bytes never written to flash.
+  backend = MemorySlot
+  writer = SlotFirmwareWriter backend 0 expected.size
+  writer.write expected[..HEADER-SIZE]
+  writer.close
+  checkpoint = HEADER-SIZE + 4096
+  resumed = SlotFirmwareWriter backend checkpoint expected.size
+  resumed.write expected[checkpoint..]
+  expect-throw "firmware: resume requires a checksum": resumed.commit null
   expect-throw "firmware: checksum mismatch": resumed.commit (crypto.sha256 expected)
   expect-equals 0 backend.stages
   resumed.close

@@ -632,6 +632,15 @@ PRIMITIVE(slot_trial) {
 PRIMITIVE(slot_program_mode) {
   PRIVILEGED;
   ARGS(int, on);
+  if (on) {
+    // When the known-good image is running, a pending slot is already staged.
+    // While running a trial, the inactive slot is the rollback image. Protect
+    // both until the anchor confirms a known-good boot with no pending trial.
+    slot_record record;
+    if (!anchor_read(&record) || record.active != toit_booted_slot || record.pending != 0) {
+      FAIL(INVALID_STATE);
+    }
+  }
   fotaNvmNfsPeInit(on ? 1 : 0);
   return process->null_object();
 }
