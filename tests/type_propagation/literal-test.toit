@@ -10,6 +10,8 @@ main:
   get-min-smi32
   get-above-smi32
   get-below-smi32
+  get-max-smi64
+  get-min-smi64
   get-above-smi64
   get-below-smi64
 
@@ -30,6 +32,12 @@ get-above-smi32:
 
 get-below-smi32:
   return -1_073_741_825
+
+get-max-smi64:
+  return 0x3fff_ffff_ffff_ffff
+
+get-min-smi64:
+  return -4_611_686_018_427_387_904
 
 get-above-smi64:
   return 0x4000_0000_0000_0000

@@ -13,10 +13,14 @@ main tests/type_propagation/literal-test.toit
  23[041] - pop 1
  24[053] - invoke static get-below-smi32 tests/type_propagation/literal-test.toit // {LargeInteger_|SmallInteger_}
  27[041] - pop 1
- 28[053] - invoke static get-above-smi64 tests/type_propagation/literal-test.toit // {LargeInteger_}
+ 28[053] - invoke static get-max-smi64 tests/type_propagation/literal-test.toit // {LargeInteger_|SmallInteger_}
  31[041] - pop 1
- 32[053] - invoke static get-below-smi64 tests/type_propagation/literal-test.toit // {LargeInteger_}
- 35[092] - return null S1 0
+ 32[053] - invoke static get-min-smi64 tests/type_propagation/literal-test.toit // {LargeInteger_|SmallInteger_}
+ 35[041] - pop 1
+ 36[053] - invoke static get-above-smi64 tests/type_propagation/literal-test.toit // {LargeInteger_}
+ 39[041] - pop 1
+ 40[053] - invoke static get-below-smi64 tests/type_propagation/literal-test.toit // {LargeInteger_}
+ 43[092] - return null S1 0
 
 get-smi tests/type_propagation/literal-test.toit
   0[026] - load smi 42
@@ -40,6 +44,14 @@ get-above-smi32 tests/type_propagation/literal-test.toit
 
 get-below-smi32 tests/type_propagation/literal-test.toit
   0[020] - load literal -1073741825
+  2[091] - return S1 0
+
+get-max-smi64 tests/type_propagation/literal-test.toit
+  0[020] - load literal 4611686018427387903
+  2[091] - return S1 0
+
+get-min-smi64 tests/type_propagation/literal-test.toit
+  0[020] - load literal -4611686018427387904
   2[091] - return S1 0
 
 get-above-smi64 tests/type_propagation/literal-test.toit
