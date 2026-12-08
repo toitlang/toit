@@ -1514,7 +1514,11 @@ flash-cmd -> cli.Command:
           that are specified in the (potentially overridden) partition table.
           Newly added partitions are of type 0x41, subtype 0, and have no flags.
 
-          Uses Espressif's esptool.py to flash the image. Use
+          EC618 images use the layout embedded in their envelope and do not
+          accept '--partition' or '--partitions' overrides. They are flashed
+          through ectool; 'ECTOOL_PATH' selects that executable.
+
+          ESP32 images use Espressif's esptool.py to flash the image. Use
           'ESPTOOL_PATH' to specify the path to the esptool.py script if you don't
           want to use the bundled version.
 
@@ -1657,6 +1661,9 @@ flash-ec618 invocation/cli.Invocation envelope/Envelope -> none:
   ui := invocation.cli.ui
   config-path := invocation["config"]
   port := invocation["port"]
+
+  if invocation["partitions"] or not invocation["partition"].is-empty:
+    ui.abort "EC618 flashing uses the partition layout embedded in the envelope; partition overrides are not supported."
 
   // Resolve the external tool before building the image or creating the
   // temporary binpkg, so a missing ectool fails without leaving file output.
