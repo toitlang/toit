@@ -61,6 +61,7 @@ main:
   test-tison-throwing
   test-proxy-process-send
   test-external-message-limit
+  test-many-large-copies
   test-nonowned-message-preflight
   test-message-ownership
 
@@ -142,21 +143,43 @@ test-message-ownership:
 
 test-external-message-limit:
   // Transferred buffers and copied slices share the decoder's eight slots.
-  // A trailing guard keeps a broken size pass from committing any transfers.
+  // Transfers can't be inlined, so a ninth transfer fails. Copies beyond
+  // the eight slots are inlined instead. A trailing guard keeps a broken
+  // size pass from committing any transfers.
   10.repeat: | transferred |
     buffers := List 9: ByteArray.external 256
     message := List 9: | i |
       buffers[i].fill i
       i < transferred ? buffers[i] : buffers[i][1..]
     message.add Unserializable
-    expect-throw "TOO_MANY_EXTERNALS":
+    expected := transferred == 9 ? "TOO_MANY_EXTERNALS" : "SERIALIZATION_FAILED"
+    expect-throw expected:
       process-send_ 100000000 -10 message
     message.remove-last
-    expect-throw "TOO_MANY_EXTERNALS":
-      process-send_ process-current-id_ TestMessageHandler.TYPE message
+    if transferred == 9:
+      expect-throw "TOO_MANY_EXTERNALS":
+        process-send_ process-current-id_ TestMessageHandler.TYPE message
     buffers.do: | buffer |
       expect-equals 256 buffer.size
       expect-equals buffer[0] buffer[255]
+
+test-many-large-copies:
+  // More long strings and byte arrays than a message has out-of-line slots
+  // are inlined.
+  handler := TestMessageHandler
+  set-system-message-handler_ TestMessageHandler.TYPE handler
+  try:
+    with-timeout --ms=10000:
+      [8, 9, 20, 100].do: | count |
+        message := List count: | i |
+          i % 2 == 0 ? ("$i" * 200) : (ByteArray 300: (it + i) & 0xff)
+        result := handler.roundtrip message
+        expect-equals count result.size
+        count.repeat: | i |
+          expect-equals message[i] result[i]
+          expect-equals (i % 2 == 0 ? 200 * "$i".size : 300) result[i].size
+  finally:
+    clear-system-message-handler_ TestMessageHandler.TYPE
 
 test-proxy-process-send:
   proxy := get-generic-resource-group_
