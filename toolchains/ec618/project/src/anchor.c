@@ -30,7 +30,10 @@ extern uint32_t toit_ap_image_modify_end;
 // Linker-script symbol: XIP base of the two-sector .toit_anchor region.
 // Declared as an array so referring to it yields its address.
 extern uint8_t __toit_anchor_start[];
+#ifndef TOIT_BASE_ID_XIP_ADDRESS
 extern uint8_t __toit_base_id_start[];
+#define TOIT_BASE_ID_XIP_ADDRESS ((uintptr_t)__toit_base_id_start)
+#endif
 
 #define ANCHOR_SECTOR_SIZE 0x1000u
 #define ANCHOR_HEADER_SIZE 16u
@@ -92,6 +95,8 @@ static bool valid_console(uint8_t console) {
 // Version-3 partition tables cover the EC618's physical flash, in order.
 #define ANCHOR_FLASH_END 0x400000u
 #define ANCHOR_AP_OFFSET 0x24000u
+// Modem factory calibration and other SDK storage occupy the fixed tail.
+#define ANCHOR_VENDOR_TAIL_OFFSET 0x3dc000u
 
 // Names are nonempty UTF-8 followed by NUL padding, at most 15 bytes.
 // Keep the decoder bounded: these bytes may have come directly from flash.
@@ -130,6 +135,9 @@ static bool valid_name(const char name[16]) {
 
 static bool valid_table(const partition_entry* table, int count) {
   if (table == NULL || count <= 0 || count > ANCHOR_MAX_ENTRIES) return false;
+  uint32_t base_id_phys = (uint32_t)TOIT_BASE_ID_XIP_ADDRESS - AP_FLASH_XIP_ADDR;
+  uint32_t anchor_phys =
+      (uint32_t)(uintptr_t)__toit_anchor_start - AP_FLASH_XIP_ADDR;
   const partition_entry* base = NULL;
   const partition_entry* base_id = NULL;
   const partition_entry* anchor = NULL;
@@ -149,6 +157,12 @@ static bool valid_table(const partition_entry* table, int count) {
         p->size % ANCHOR_SECTOR_SIZE != 0 ||
         p->size > ANCHOR_FLASH_END - cursor) return false;
     cursor += p->size;  // The subtraction above bounds this sum.
+    // Keep boot ROM, SDK LittleFS and modem storage outside Toit-managed
+    // partitions, even when the descriptor covers the flash contiguously.
+    if (p->type != PARTITION_TYPE_LOCKED &&
+        (p->offset < ANCHOR_AP_OFFSET || cursor > ANCHOR_VENDOR_TAIL_OFFSET ||
+         (p->offset < anchor_phys && p->type != PARTITION_TYPE_BASE &&
+          p->type != PARTITION_TYPE_BASE_ID))) return false;
     switch (p->type) {
       case PARTITION_TYPE_BASE:
         if (base != NULL || strcmp(p->name, "base") != 0) return false;
@@ -176,10 +190,6 @@ static bool valid_table(const partition_entry* table, int count) {
       anchor == NULL || slot_count != 2 || registry == NULL) return false;
   // The base and anchor are tied to this binary's linker symbols. A table
   // cannot move either of them even if its arithmetic is self-consistent.
-  uint32_t base_id_phys =
-      (uint32_t)(uintptr_t)__toit_base_id_start - AP_FLASH_XIP_ADDR;
-  uint32_t anchor_phys =
-      (uint32_t)(uintptr_t)__toit_anchor_start - AP_FLASH_XIP_ADDR;
   return base->offset == ANCHOR_AP_OFFSET &&
          base_id->offset == base->offset + base->size &&
          base_id->offset == base_id_phys &&
@@ -238,8 +248,13 @@ static bool anchor_read_sector(int idx, anchor_header* out) {
   return anchor_crc32(xip, size - ANCHOR_TRAILER_SIZE) == stored_crc;
 }
 
-// Returns the current valid sector (higher seq), or -1 if neither is valid
-// or a CRC-valid record contains a malformed table. Fills `out` on success.
+enum {
+  ANCHOR_EMPTY = -1,
+  ANCHOR_MALFORMED = -2,
+};
+
+// Returns the current valid sector (higher seq), or a negative status.
+// Fills `out` on success.
 static int anchor_current(anchor_header* out) {
   anchor_header h0, h1;
   bool v0 = anchor_read_sector(0, &h0);
@@ -254,7 +269,7 @@ static int anchor_current(anchor_header* out) {
         anchor_sector_xip(i) + ANCHOR_HEADER_SIZE);
     if (!valid_table(table, h->active_count) ||
         (h->pending_count != 0 &&
-         !valid_table(table + h->active_count, h->pending_count))) return -1;
+         !valid_table(table + h->active_count, h->pending_count))) return ANCHOR_MALFORMED;
   }
   if (v0 && (!v1 || h0.seq >= h1.seq)) {
     *out = h0;
@@ -264,7 +279,7 @@ static int anchor_current(anchor_header* out) {
     *out = h1;
     return 1;
   }
-  return -1;
+  return ANCHOR_EMPTY;
 }
 
 static const partition_entry* active_table_xip(int sector) {
@@ -375,12 +390,13 @@ static bool anchor_write_full(uint8_t active,
 
   anchor_header current_header;
   int current = anchor_current(&current_header);
+  if (current == ANCHOR_MALFORMED) return false;
   uint32_t max_seq = current >= 0 ? current_header.seq : 0;
   // Wrapping to zero would leave the older UINT32_MAX record selected
   // even though the caller was told that its transition succeeded.
   if (max_seq == UINT32_MAX) return false;
   // Write to the sector that is NOT current valid, so the live record
-  // survives a torn erase/write. (current == -1 => sector 0.)
+  // survives a torn erase/write. (An empty anchor starts in sector 0.)
   int target = current == 0 ? 1 : 0;
 
   // Stage the whole record in RAM before the flash operation, since either

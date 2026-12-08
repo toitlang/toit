@@ -35,9 +35,6 @@
 // The "flash": the two anchor sectors. anchor.c reads it via XIP (a plain
 // pointer) and writes it via the BSP emulator below.
 _Alignas(uint32_t) uint8_t __toit_anchor_start[2 * SECTOR];
-// Address-only linker symbol: the emulator never dereferences the base-id.
-__asm__(".globl __toit_base_id_start\n"
-        ".set __toit_base_id_start, __toit_anchor_start - 0x21000\n");
 
 // Consulted by anchor.c (normally provided by sys_ro_override.c).
 uint32_t toit_ap_image_modify_start = 0;
@@ -211,6 +208,8 @@ static void check_invalid_table(const partition_entry* bad, const char* name) {
     writes = g_writes;
     CHECK(!anchor_rollback() && !anchor_validate('B') && !anchor_stage('A', 'B'),
           "transitions reject malformed source configuration");
+    CHECK(!anchor_write_table('A', 0, SLOT_STATE_NONE, test_table, TEST_TABLE_COUNT),
+          "provisioning must not overwrite the valid sector of a malformed anchor");
     CHECK(g_erases == erases && g_writes == writes,
           "invalid source does not cause flash writes");
   }
@@ -226,11 +225,13 @@ static void test_table_validation(void) {
       "wrong registry type", "registry before slots", "missing base-id",
       "missing anchor", "missing slot", "incomplete coverage", "unaligned offset",
       "overlong UTF-8", "UTF-8 surrogate", "UTF-8 beyond Unicode", "truncated UTF-8",
+      "unlocked boot header", "unlocked littlefs", "registry overlaps modem calibration",
+      "unlocked modem storage",
   };
   for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
     partition_entry bad[TEST_TABLE_COUNT];
     memcpy(bad, test_table, sizeof(bad));
-    if (i >= 26) memset(bad[0].name, 0, sizeof(bad[0].name));
+    if (i >= 26 && i <= 29) memset(bad[0].name, 0, sizeof(bad[0].name));
     switch (i) {
       case 0: bad[0].type = 255; break;
       case 1: bad[0].name[0] = 0; break;
@@ -291,6 +292,14 @@ static void test_table_validation(void) {
       case 27: memcpy(bad[0].name, "\xed\xa0\x80", 4); break;
       case 28: memcpy(bad[0].name, "\xf4\x90\x80\x80", 5); break;
       case 29: memcpy(bad[0].name, "\xe2\x82", 3); break;
+      case 30: bad[0].type = PARTITION_TYPE_FREE; break;
+      case 31: bad[4].type = PARTITION_TYPE_DATA; break;
+      case 32:
+        bad[9].size += SECTOR;
+        bad[10].offset += SECTOR;
+        bad[10].size -= SECTOR;
+        break;
+      case 33: bad[11].type = PARTITION_TYPE_FREE; break;
     }
     check_invalid_table(bad, names[i]);
   }
