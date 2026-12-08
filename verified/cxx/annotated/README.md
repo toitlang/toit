@@ -4825,16 +4825,20 @@ task-start, task-transfer and 84 mutant inputs): its second lambda is a
 named function object now (the compiled object is byte-identical on the
 host and the ESP32 but for debug information); and
 `ObjectHeap::rust_gc_apply_verdicts` (three lambdas to `remove_wherever`;
-heap-quota-rust-external, -grow, -step and 28 mutant inputs): fixed by
-ecd5fe3f3 on gc/verdict-apply, listed in `mc-pitfall-known.txt` until it
-lands. Neither function is reachable from the affected jobs' main (no
-reference to it in their units' LLVM IR), so their earlier verdicts stand.
-Write a callable of its own function or a named function object instead.
+heap-quota-rust-external, -grow, -step and 28 mutant inputs): each list's
+pass is a function of its own with one lambda now
+(`rust_gc_apply_callback_verdicts`, `rust_gc_apply_vm_verdicts`; the same
+operations in the same order, the host object byte-identical with the
+options off), and the gc-nodes families (mc-mutants/gc-nodes.sh, harness
+gc_nodes.cc) check the count, fill and apply functions. Neither function
+is reachable from the affected jobs' main (no reference to it in their
+units' LLVM IR), so their earlier verdicts stand. Write a callable of its
+own function or a named function object instead.
 
 **A member access on a conditional of class type** (checked:
 mc-pitfall-check.sh). `(c ? a : b).append(x)` with two `LinkedFifo`
-lvalues appended to a copy in ESBMC 8.6 (gc_nodes harness, branch
-gc/verdict-apply; `ternary_fifo.cc` in the notes; a small aggregate is
+lvalues appended to a copy in ESBMC 8.6 (met writing the gc_nodes harness;
+`ternary_fifo.cc` in the notes; a small aggregate is
 handled right, `ternary.cc`). The check fails on a member access, member
 call or overloaded operator whose object is a class-typed conditional
 (`?:` or `?:` without middle operand). Write if/else or `(c ? &a :
