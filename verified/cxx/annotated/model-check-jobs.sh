@@ -414,4 +414,4 @@ for gc_nodes_abi in LP64 ILP32; do
   slow "gc-nodes-wide/$gc_nodes_abi" 4 1800
   slow "gc-nodes-wide-keep/$gc_nodes_abi" 4 1800
 done
-slow gc-nodes-array-count/LP64                    6  1800
+slow gc-nodes-array-count/LP64                    8  1800
