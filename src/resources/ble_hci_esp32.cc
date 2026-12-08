@@ -26,6 +26,14 @@ class BleHciResource;
 static portMUX_TYPE callback_lock = portMUX_INITIALIZER_UNLOCKED;
 // Detaching callbacks must not admit another scheduler thread during shutdown.
 static ble_hci::ControllerOwner<BleHciResource> controller_owner;
+// Counts callbacks performing a wake outside callback_lock so detach_callbacks
+// waits before the resource unregisters or deletes its FreeRTOS wake queue.
+static int active_callback_wakes = 0;
+
+static constexpr word kEventReadReady = 1;
+static constexpr word kEventWriteReady = 2;
+static constexpr word kEventReadWriteReady = kEventReadReady | kEventWriteReady;
+static constexpr unsigned kHciMaxPacket = ble_hci::Esp32PacketQueue::kMaxPacket;
 
 class BleHciResource : public EventQueueResource {
  public:
@@ -72,14 +80,30 @@ class BleHciResource : public EventQueueResource {
   }
 
   void detach_callbacks() {
-    // The callbacks hold this lock for their entire access to the resource.
-    portENTER_CRITICAL(&callback_lock);
-    controller_owner.detach(this);
-    portEXIT_CRITICAL(&callback_lock);
+    // Wait outside the spinlock for any in-flight callback that already snapshotted
+    // queue() to finish its non-blocking xQueueSend before teardown deletes it.
+    for (;;) {
+      portENTER_CRITICAL(&callback_lock);
+      controller_owner.detach(this);
+      bool busy = active_callback_wakes != 0;
+      portEXIT_CRITICAL(&callback_lock);
+      if (!busy) return;
+      vTaskDelay(1);
+    }
   }
 
   esp_err_t initialize() {
-    if (esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_IDLE) return ESP_ERR_INVALID_STATE;
+    // Recover if an earlier close failed midway after releasing ownership.
+    esp_bt_controller_status_t status = esp_bt_controller_get_status();
+    if (status == ESP_BT_CONTROLLER_STATUS_ENABLED) {
+      esp_bt_controller_disable();
+      status = esp_bt_controller_get_status();
+    }
+    if (status == ESP_BT_CONTROLLER_STATUS_INITED) {
+      esp_bt_controller_deinit();
+      status = esp_bt_controller_get_status();
+    }
+    if (status != ESP_BT_CONTROLLER_STATUS_IDLE) return ESP_ERR_INVALID_STATE;
 #if CONFIG_IDF_TARGET_ESP32
     // The dual-mode controller reserves BR/EDR memory even in BLE-only mode;
     // release it to the heap once. It can only be released before the first
@@ -102,11 +126,11 @@ class BleHciResource : public EventQueueResource {
     if (xQueueReceive(queue(), &wake, 0) != pdTRUE) return false;
     // Readiness is rechecked by each primitive. Coalesced wakes can serve both
     // RX and TX, without relying on a count of callback invocations.
-    *data = 3;
+    *data = kEventReadWriteReady;
     return true;
   }
 
-  ble_hci::PacketQueue<8, 1029> packets;
+  ble_hci::Esp32PacketQueue packets;
 
 #ifdef TOIT_BLE_HCI_TESTING
   esp_err_t test_stop_controller(bool deinitialize) {
@@ -119,38 +143,51 @@ class BleHciResource : public EventQueueResource {
     return error;
   }
   ble_hci::QueuePush test_inject(const uint8* bytes, unsigned length) {
+    QueueHandle_t wake_queue = null;
     portENTER_CRITICAL(&callback_lock);
-    auto result = enqueue(bytes, length);
+    auto result = packets.push(bytes, length);
+    wake_queue = queue();
+    active_callback_wakes++;
     portEXIT_CRITICAL(&callback_lock);
+    finish_wake(wake_queue);
     return result;
   }
 #endif
 
  private:
-  ble_hci::QueuePush enqueue(const uint8* bytes, unsigned length) {
-    auto result = packets.push(bytes, length);
-    wake();
-    return result;
-  }
-  void wake() {
+  static void finish_wake(QueueHandle_t wake_queue) {
+    if (!wake_queue) return;
     uint8_t wake = 1;
-    // A full one-element queue already contains the required wakeup. Do not
-    // overwrite it: overwriting a queue-set member can lose notifications.
-    xQueueSend(queue(), &wake, 0);
-  }
-  static void send_available() {
+    // Never invoke FreeRTOS queue operations while holding callback_lock.
+    // A full one-element queue already contains the required wakeup; do not
+    // overwrite it because overwriting a queue-set member can lose notifications.
+    xQueueSend(wake_queue, &wake, 0);
     portENTER_CRITICAL(&callback_lock);
-    auto callback_target = controller_owner.target();
-    if (callback_target) callback_target->wake();
+    active_callback_wakes--;
     portEXIT_CRITICAL(&callback_lock);
   }
-  static int receive_packet(uint8_t* bytes, uint16_t length) {
+  static void send_available() {
+    QueueHandle_t wake_queue = null;
     portENTER_CRITICAL(&callback_lock);
     auto callback_target = controller_owner.target();
     if (callback_target) {
-      callback_target->enqueue(bytes, length);
+      wake_queue = callback_target->queue();
+      active_callback_wakes++;
     }
     portEXIT_CRITICAL(&callback_lock);
+    finish_wake(wake_queue);
+  }
+  static int receive_packet(uint8_t* bytes, uint16_t length) {
+    QueueHandle_t wake_queue = null;
+    portENTER_CRITICAL(&callback_lock);
+    auto callback_target = controller_owner.target();
+    if (callback_target) {
+      callback_target->packets.push(bytes, length);
+      wake_queue = callback_target->queue();
+      active_callback_wakes++;
+    }
+    portEXIT_CRITICAL(&callback_lock);
+    finish_wake(wake_queue);
     // Returning an error is not a retry protocol. Queue faults are delivered to
     // the Toit owner; only advertising reports may be dropped without failure.
     return 0;
@@ -258,9 +295,10 @@ PRIMITIVE(send) {
   if (resource->packets.fault() != ble_hci::QueueFault::none) FAIL(ERROR);
   int length = packet.length();
   const uint8* bytes = packet.address();
-  bool command = length >= 4 && bytes[0] == 1 && length == 4 + bytes[3];
-  bool acl = length >= 5 && bytes[0] == 2 && length == 5 + bytes[3] + (bytes[4] << 8);
-  if ((!command && !acl) || length > 1029) FAIL(INVALID_ARGUMENT);
+  bool command = length >= 4 && bytes[0] == ble_hci::kHciCommandPacket && length == 4 + bytes[3];
+  bool acl = length >= 5 && bytes[0] == ble_hci::kHciAclPacket &&
+      length == 5 + bytes[3] + (bytes[4] << 8);
+  if ((!command && !acl) || static_cast<unsigned>(length) > kHciMaxPacket) FAIL(INVALID_ARGUMENT);
   if (!esp_vhci_host_check_send_available()) return BOOL(false);
   // IDF's own VHCI adapter frees command storage and returns from stack-backed
   // ACL storage after this call. Do not retain the managed pointer or hold a
@@ -287,8 +325,9 @@ PRIMITIVE(diagnostics) {
   if (!result) FAIL(ALLOCATION_FAILED);
   // Fixed-width fields avoid integer allocation or managed pointers in callbacks.
   // Fields are sampled independently while callbacks may continue producing.
-  unsigned values[] = {8, resource->packets.queued(), resource->packets.high_water(),
-      resource->packets.scan_drops(), static_cast<unsigned>(resource->packets.fault())};
+  unsigned values[] = {ble_hci::Esp32PacketQueue::kCapacity, resource->packets.queued(),
+      resource->packets.high_water(), resource->packets.scan_drops(),
+      static_cast<unsigned>(resource->packets.fault())};
   uint8* bytes = ByteArray::Bytes(result).address();
   for (unsigned i = 0; i < 5; i++) {
     for (unsigned j = 0; j < 4; j++) bytes[4 * i + j] = values[i] >> (8 * j);

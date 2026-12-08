@@ -39,9 +39,12 @@ available -> bool:
     return true
   return false
 
+/** Maximum complete HCI packet size in the ESP32 VHCI ingress ring. */
+MAX-PACKET-SIZE ::= 264
+
 class Esp32Transport extends native.NativeTransport implements transport.TxPowerControl:
   constructor:
-    super 0 --packet-limit=1029
+    super 0 --packet-limit=MAX-PACKET-SIZE
 
   /**
   Returns the advertising transmit power in dBm, or null while the controller is off.

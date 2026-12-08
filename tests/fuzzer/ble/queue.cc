@@ -17,7 +17,7 @@ static void require(bool condition) { if (!condition) abort(); }
 // payload). Truncated input ends the sequence. The reference owns independent
 // packet copies and tracks terminal failure, reserve drops and retry ordering.
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  PacketQueue<8, 1029> queue;
+  Esp32PacketQueue queue;
   std::deque<std::vector<uint8_t>> expected;
   QueueFault fault = QueueFault::none;
   unsigned drops = 0;
@@ -41,7 +41,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       QueuePush result = queue.push(bytes, length);
       QueuePush wanted = QueuePush::failed;
       if (fault == QueueFault::none) {
-        if (length > 1029) fault = QueueFault::oversized_packet;
+        if (length > Esp32PacketQueue::kMaxPacket) fault = QueueFault::oversized_packet;
         else {
           bool valid = false;
           if (operation == 0 && length > 0) {
@@ -56,10 +56,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
           }
           if (!valid) fault = QueueFault::invalid_packet;
           else if (packet[0] == 4 && length >= 4 && packet[1] == 0x3e &&
-                   (packet[3] == 2 || packet[3] == 13) && expected.size() >= 6) {
+                   (packet[3] == 2 || packet[3] == 13) &&
+                   expected.size() >= Esp32PacketQueue::kCapacity - Esp32PacketQueue::kReserved) {
             drops++;
             wanted = QueuePush::scan_dropped;
-          } else if (expected.size() == 8) fault = QueueFault::overflow;
+          } else if (expected.size() == Esp32PacketQueue::kCapacity) fault = QueueFault::overflow;
           else {
             wanted = QueuePush::accepted;
             expected.push_back(packet);

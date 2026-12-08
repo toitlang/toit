@@ -81,12 +81,12 @@ class OverloadTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await self.run_case(COMPLETE, native=True)
         native = COMPLETE.replace('ABORT error=L2CAP_QUEUE_OVERFLOW high-water=32',
-                                  'QUEUE fault=HCI_QUEUE_OVERFLOW capacity=8 queued=8 high-water=8')
+                                  'QUEUE fault=HCI_QUEUE_OVERFLOW capacity=16 queued=16 high-water=16')
         native += 'NATIVE_OVERLOAD_PAUSE milliseconds=500 sequence=1\n'
         native += 'COMMAND_OVERLOAD_APP TERMINATED canceled=false reason=HCI_QUEUE_OVERFLOW received=1\n'
         await self.run_case(native, native=True)
         with self.assertRaises(RuntimeError):
-            await self.run_case(native.replace('queued=8', 'queued=0'), native=True)
+            await self.run_case(native.replace('queued=16', 'queued=0'), native=True)
 
     async def test_weak_recovery_or_wrong_failure_rejected(self):
         for text in (COMPLETE.replace('full-gcs=65', 'full-gcs=0'),
@@ -133,7 +133,7 @@ class AuthenticationTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_resumed_bond_requires_two_encrypted_sessions_and_deletion(self):
         native = COMPLETE.replace('ABORT error=L2CAP_QUEUE_OVERFLOW high-water=32',
-                                  'QUEUE fault=HCI_QUEUE_OVERFLOW capacity=8 queued=8 high-water=8')
+                                  'QUEUE fault=HCI_QUEUE_OVERFLOW capacity=16 queued=16 high-water=16')
         native += 'NATIVE_OVERLOAD_PAUSE milliseconds=500 sequence=1\n'
         native += 'COMMAND_OVERLOAD_APP TERMINATED canceled=false reason=HCI_QUEUE_OVERFLOW received=1\n'
         native += 'COMMAND_OVERLOAD_PROVIDER AUTHENTICATED encrypted=true authenticated=true\n' * 2

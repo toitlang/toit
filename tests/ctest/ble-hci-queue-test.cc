@@ -128,6 +128,23 @@ int main(int argc, char** argv) {
     return output;
   }) == QueueReceive::failed);
   check(output[0] == 0xcc);
+
+  // Verify production Esp32PacketQueue constants and 50% scan-flood isolation.
+  static_assert(Esp32PacketQueue::kCapacity == 16, "ESP32 capacity");
+  static_assert(Esp32PacketQueue::kMaxPacket == 264, "ESP32 max packet");
+  static_assert(Esp32PacketQueue::kReserved == 8, "ESP32 non-scan reserve");
+  Esp32PacketQueue esp32_queue;
+  uint8_t ext_scan[] = {4, 0x3e, 1, 0x0d};
+  for (unsigned i = 0; i < Esp32PacketQueue::kCapacity - Esp32PacketQueue::kReserved; i++) {
+    check(esp32_queue.push(ext_scan, sizeof(ext_scan)) == QueuePush::accepted);
+  }
+  check(esp32_queue.push(ext_scan, sizeof(ext_scan)) == QueuePush::scan_dropped);
+  for (unsigned i = 0; i < Esp32PacketQueue::kReserved; i++) {
+    check(esp32_queue.push(first, sizeof(first)) == QueuePush::accepted);
+  }
+  check(esp32_queue.queued() == Esp32PacketQueue::kCapacity);
+  check(esp32_queue.fault() == QueueFault::none);
+
   concurrent_packets(false);
   concurrent_packets(true);
   return 0;

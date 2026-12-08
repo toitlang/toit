@@ -1,6 +1,6 @@
 # Native BLE queue fuzz target
 
-`queue.cc` exercises the production `PacketQueue<8, 1029>` with a separate
+`queue.cc` exercises the production `Esp32PacketQueue` (`PacketQueue<16, 264, 8>`) with a separate
 owned-packet reference queue. It checks framing, terminal errors, reserved scan
 slots/drop counters, overflow, exact copying, allocation failure/retry ordering
 and queue/high-water accounting after each operation. It uses exact-sized input
