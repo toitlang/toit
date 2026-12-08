@@ -4811,7 +4811,10 @@ enclosing functions; two specializations of one template collide when
 their arguments are equal with every closure replaced by its function.
 `--symbols` cross-checks with ESBMC's own symbol table of every job
 (`--symbol-table-only`, a renamed `@tu` symbol of a closure
-specialization; about one hour): the jobs with a collision must be the same.
+specialization; about 15 minutes): every job ESBMC renamed one in must be
+one the clang query reports (in the audit, both found the same 40 jobs on
+the base). Not seen by the clang query: two lambdas from one macro
+expansion at one location, closures inside a template argument pack.
 Self-test: nine colliding shapes and two conditionals planted in a harness
 are reported, seven shapes ESBMC gets right are not, a listed collision is
 a note and a stale entry fails. The audit (December 2026) found two collisions:

@@ -40,7 +40,9 @@
 # a closure nested in another template argument, Holder<L>, is caught at
 # the inner template Holder, which then collides itself). Instantiations of
 # one enclosing function template count as one function (an
-# over-approximation: f<int> and f<long> do not collide).
+# over-approximation: f<int> and f<long> do not collide). Not seen: two
+# lambdas of one macro expansion at one location, closures only inside a
+# template argument pack (--symbols sees both).
 #
 # For every model-checker entry of an ESBMC command line (run.sh --list;
 # kinds job, finding and mutant: a mutant's tree is its own input), the
