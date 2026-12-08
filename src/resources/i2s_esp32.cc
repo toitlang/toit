@@ -198,7 +198,7 @@ PRIMITIVE(init) {
 
 IRAM_ATTR static bool channel_send(I2sResource* resource) {
   auto queue = resource->queue();
-  BaseType_t higher_was_woken;
+  BaseType_t higher_was_woken = pdFALSE;
   word payload = 0;  // The value isn't used.
   // We don't use the return value of the queue-send.
   // If it fails, it's probably because the queue was full, and we don't
