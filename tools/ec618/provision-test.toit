@@ -242,3 +242,6 @@ test-source-reservation input/ByteArray normal/Partitions shifted/Partitions:
   body = ap[..ap.size - 32].copy
   body[table] ^= 1
   expect-rejected (body + (sha256 body)) normal "invalid source relocation table:"
+  body = ap[..ap.size - 32].copy
+  LITTLE-ENDIAN.put-uint32 body (end - 4) (length - 1)
+  expect-rejected (body + (sha256 body)) normal "source relocation table length is not word-aligned"

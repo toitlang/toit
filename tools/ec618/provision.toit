@@ -190,6 +190,8 @@ retarget image/ByteArray target/Partitions --ui/cli.Ui --console/int?=null -> By
   table-length := LITTLE-ENDIAN.uint32 slot-bytes (slot-size - 4)
   if not (0 < table-length <= slot-size - 4):
     ui.abort "no merged relocation table at the source slot tail"
+  if table-length % 4 != 0:
+    ui.abort "source relocation table length is not word-aligned"
   merged/SlotRelocTable? := null
   error = catch:
     merged = SlotRelocTable.parse (slot-bytes.copy (slot-size - 4 - table-length) (slot-size - 4))
