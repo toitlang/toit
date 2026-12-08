@@ -186,6 +186,14 @@ PRIMITIVE(main_arguments) {
     decoder.remove_disposing_finalizers();
     FAIL(ALLOCATION_FAILED);
   }
+  if (decoder.malformed_input()) {
+    // Not produced by the encoder. Drop the arguments and free all of them
+    // (see task_receive_message).
+    decoder.remove_disposing_finalizers();
+    process->clear_main_arguments();
+    MessageDecoder::deallocate(arguments);
+    FAIL(INVALID_ARGUMENT);
+  }
 
   process->clear_main_arguments();
   free(arguments);
@@ -202,6 +210,14 @@ PRIMITIVE(spawn_arguments) {
   if (decoder.allocation_failed()) {
     decoder.remove_disposing_finalizers();
     FAIL(ALLOCATION_FAILED);
+  }
+  if (decoder.malformed_input()) {
+    // Not produced by the encoder. Drop the arguments and free all of them
+    // (see task_receive_message).
+    decoder.remove_disposing_finalizers();
+    process->clear_spawn_arguments();
+    MessageDecoder::deallocate(arguments);
+    FAIL(INVALID_ARGUMENT);
   }
 
   process->clear_spawn_arguments();
@@ -230,7 +246,7 @@ PRIMITIVE(spawn) {
   InitialMemoryManager initial_memory_manager;
   if (!initial_memory_manager.allocate()) FAIL(ALLOCATION_FAILED);
 
-  unsigned size = 0;
+  word size = 0;
   { MessageEncoder size_encoder(process, null);
     if (!size_encoder.encode(arguments)) {
       return size_encoder.create_error_object(process);
@@ -385,7 +401,7 @@ PRIMITIVE(byte_array_convert_to_string) {
 PRIMITIVE(blob_index_of) {
   ARGS(Blob, bytes, int, byte, word, from, word, to);
   if (!(0 <= from && from <= to && to <= bytes.length())) FAIL(OUT_OF_BOUNDS);
-#if defined(__x86_64__) && !defined(__SANITIZE_THREAD__) && !defined(TOIT_ASAN)
+#if defined(__x86_64__) && !defined(__SANITIZE_THREAD__) && !defined(__SANITIZE_ADDRESS__) && !defined(TOIT_ASAN)
   const uint8* address = bytes.address();
   // Algorithm from https://github.com/erikcorry/struhchuh.
   // Search for "*" using only aligned SSE2 128 bit loads. This may load data
@@ -474,7 +490,7 @@ PRIMITIVE(crc) {
       entry = int_table_entry;
     }
     if (big_endian) {
-      accumulator = (accumulator << 8) ^ entry;
+      accumulator = Utils::wrapping_shift_left(accumulator, 8) ^ entry;
     } else {
       accumulator = (static_cast<uint64>(accumulator) >> 8) ^ entry;
     }
@@ -529,7 +545,9 @@ PRIMITIVE(string_write_to_byte_array) {
   if (to == from) return _raw_dest;
   if (from < 0 || to > source_bytes.length() || from > to) FAIL(OUT_OF_BOUNDS);
   if (dest_index < 0 || to - from > dest.length() - dest_index) FAIL(OUT_OF_BOUNDS);
-  memcpy(&dest.address()[dest_index], &source_bytes.address()[from], to - from);
+  // The source and destination may be the same byte array (or overlapping
+  // slices of it), so we must use memmove.
+  memmove(&dest.address()[dest_index], &source_bytes.address()[from], to - from);
   return _raw_dest;
 }
 
@@ -656,7 +674,7 @@ PRIMITIVE(read_int_big_endian) {
   }
   int64 value = static_cast<int8>(source.address()[offset]);  // Sign extend.
   for (uword i = 1; i <= width_minus_1; i++) {
-    value <<= 8;
+    value = Utils::wrapping_shift_left(value, 8);
     value |= source.address()[offset + i];
   }
   return Primitive::integer(value, process);
@@ -676,7 +694,7 @@ PRIMITIVE(read_int_little_endian) {
   }
   int64 value = static_cast<int8>(source.address()[offset + width_minus_1]);  // Sign extend.
   for (uword i = width_minus_1; i != 0; i--) {
-    value <<= 8;
+    value = Utils::wrapping_shift_left(value, 8);
     value |= source.address()[offset + i - 1];
   }
   return Primitive::integer(value, process);
@@ -703,29 +721,28 @@ PRIMITIVE(smi_add) {
   if (!is_large_integer(arg)) FAIL(WRONG_OBJECT_TYPE);
   overflow:
   int64 other = is_smi(arg) ? (int64) Smi::value(arg) : LargeInteger::cast(arg)->value();
-  return Primitive::integer((int64) receiver + other, process);
+  return Primitive::integer(Utils::wrapping_add(receiver, other), process);
 }
 
 PRIMITIVE(smi_subtract) {
   ARGS(word, receiver, Object, arg);
   if (is_smi(arg)) {
-    word other = Smi::value(arg);
-    if ((receiver < 0) && (other > Smi::MAX_SMI_VALUE + receiver)) goto overflow;
-    if ((receiver > 0) && (other < Smi::MIN_SMI_VALUE + receiver)) goto overflow;
-    return Smi::from(receiver - other);
+    // Smis have fewer bits than words, so the difference fits a word.
+    return Primitive::integer(static_cast<int64>(receiver) - Smi::value(arg), process);
   }
   if (!is_large_integer(arg)) FAIL(WRONG_OBJECT_TYPE);
-  overflow:
-  int64 other = is_smi(arg) ? (int64) Smi::value(arg) : LargeInteger::cast(arg)->value();
-  return Primitive::integer((int64) receiver - other, process);
+  int64 other = LargeInteger::cast(arg)->value();
+  return Primitive::integer(Utils::wrapping_sub(receiver, other), process);
 }
 
 PRIMITIVE(smi_multiply) {
   ARGS(word, receiver, Object, arg);
   if (is_smi(arg)) {
-    word other = Smi::value(arg);
+    // The tagged smi is `other << 1`, so the product is the tagged result.
+    // Using it avoids shifting a negative value.
+    word tagged_other = reinterpret_cast<word>(arg);
     word result;
-    if (__builtin_mul_overflow(receiver, other << 1, &result)) goto overflow;
+    if (__builtin_mul_overflow(receiver, tagged_other, &result)) goto overflow;
     Smi* r = reinterpret_cast<Smi*>(result);
     ASSERT(r == Smi::from(result >> 1));
     return r;
@@ -733,7 +750,7 @@ PRIMITIVE(smi_multiply) {
   if (!is_large_integer(arg)) FAIL(WRONG_OBJECT_TYPE);
   overflow:
   int64 other = is_smi(arg) ? (int64) Smi::value(arg) : LargeInteger::cast(arg)->value();
-  return Primitive::integer((int64) receiver * other, process);
+  return Primitive::integer(Utils::wrapping_mul(receiver, other), process);
 }
 
 PRIMITIVE(smi_divide) {
@@ -741,7 +758,8 @@ PRIMITIVE(smi_divide) {
   if (is_smi(arg)) {
     word other = Smi::value(arg);
     if (other == 0) return Primitive::mark_as_error(process->program()->division_by_zero());
-    return Smi::from(receiver / other);
+    // MIN_SMI / -1 is not a smi; Primitive::integer promotes it.
+    return Primitive::integer((int64) receiver / other, process);
   }
   if (!is_large_integer(arg)) FAIL(WRONG_OBJECT_TYPE);
   int64 other = is_smi(arg) ? (int64) Smi::value(arg) : LargeInteger::cast(arg)->value();
@@ -855,9 +873,9 @@ PRIMITIVE(int64_to_string) {
     char sign = '+';
     if (value < 0) {
       sign = '-';
-      // This also works fine for min-int.  The negation has no effect, but the
-      // correct value ends up in the unsigned variable.
-      unsigned_value = -value;
+      // Negate in unsigned arithmetic, so that min-int does not overflow. Its
+      // magnitude is representable as uint64.
+      unsigned_value = 0 - static_cast<uint64>(value);
     } else {
       unsigned_value = value;
     }
@@ -901,8 +919,8 @@ PRIMITIVE(uint64_to_string) {
 PRIMITIVE(large_integer_add) {
   ARGS(LargeInteger, receiver, Object, arg);
   int64 result = receiver->value();
-  if (is_smi(arg)) result += Smi::value(arg);
-  else if (is_large_integer(arg)) result += LargeInteger::cast(arg)->value();
+  if (is_smi(arg)) result = Utils::wrapping_add(result, Smi::value(arg));
+  else if (is_large_integer(arg)) result = Utils::wrapping_add(result, LargeInteger::cast(arg)->value());
   else FAIL(WRONG_OBJECT_TYPE);
   return Primitive::integer(result, process);
 }
@@ -910,8 +928,8 @@ PRIMITIVE(large_integer_add) {
 PRIMITIVE(large_integer_subtract) {
   ARGS(LargeInteger, receiver, Object, arg);
   int64 result = receiver->value();
-  if (is_smi(arg)) result -= Smi::value(arg);
-  else if (is_large_integer(arg)) result -= LargeInteger::cast(arg)->value();
+  if (is_smi(arg)) result = Utils::wrapping_sub(result, Smi::value(arg));
+  else if (is_large_integer(arg)) result = Utils::wrapping_sub(result, LargeInteger::cast(arg)->value());
   else FAIL(WRONG_OBJECT_TYPE);
   return Primitive::integer(result, process);
 }
@@ -919,41 +937,49 @@ PRIMITIVE(large_integer_subtract) {
 PRIMITIVE(large_integer_multiply) {
   ARGS(LargeInteger, receiver, Object, arg);
   int64 result = receiver->value();
-  if (is_smi(arg)) result *= Smi::value(arg);
-  else if (is_large_integer(arg)) result *= LargeInteger::cast(arg)->value();
+  if (is_smi(arg)) result = Utils::wrapping_mul(result, Smi::value(arg));
+  else if (is_large_integer(arg)) result = Utils::wrapping_mul(result, LargeInteger::cast(arg)->value());
   else FAIL(WRONG_OBJECT_TYPE);
   return Primitive::integer(result, process);
+}
+
+// Ints wrap around. Dividing int.MIN by -1 traps on x86 (SIGFPE, taking
+// down the whole VM), so division by -1 is handled separately.
+static int64 wrapping_negate(int64 value) {
+  return static_cast<int64>(0 - static_cast<uint64>(value));
 }
 
 PRIMITIVE(large_integer_divide) {
   ARGS(LargeInteger, receiver, Object, arg);
   int64 result = receiver->value();
+  int64 divisor;
   if (is_smi(arg)) {
-    if (Smi::value(arg) == 0) return Primitive::mark_as_error(process->program()->division_by_zero());
-    result /= Smi::value(arg);
+    divisor = Smi::value(arg);
   } else if (is_large_integer(arg)) {
-    ASSERT(LargeInteger::cast(arg)->value() != 0LL);
-    result /= LargeInteger::cast(arg)->value();
+    divisor = LargeInteger::cast(arg)->value();
   } else FAIL(WRONG_OBJECT_TYPE);
+  if (divisor == 0) return Primitive::mark_as_error(process->program()->division_by_zero());
+  result = (divisor == -1) ? wrapping_negate(result) : result / divisor;
   return Primitive::integer(result, process);
 }
 
 PRIMITIVE(large_integer_mod) {
   ARGS(LargeInteger, receiver, Object, arg);
   int64 result = receiver->value();
+  int64 divisor;
   if (is_smi(arg)) {
-    if (Smi::value(arg) == 0) return Primitive::mark_as_error(process->program()->division_by_zero());
-    result %= Smi::value(arg);
+    divisor = Smi::value(arg);
   } else if (is_large_integer(arg)) {
-    ASSERT(LargeInteger::cast(arg)->value() != 0LL);
-    result %= LargeInteger::cast(arg)->value();
+    divisor = LargeInteger::cast(arg)->value();
   } else FAIL(WRONG_OBJECT_TYPE);
+  if (divisor == 0) return Primitive::mark_as_error(process->program()->division_by_zero());
+  result = (divisor == -1) ? 0 : result % divisor;
   return Primitive::integer(result, process);
 }
 
 PRIMITIVE(large_integer_unary_minus) {
   ARGS(LargeInteger, receiver);
-  return Primitive::integer(-receiver->value(), process);
+  return Primitive::integer(Utils::wrapping_negate(receiver->value()), process);
 }
 
 PRIMITIVE(large_integer_not) {
@@ -1014,7 +1040,7 @@ PRIMITIVE(large_integer_shift_left) {
   ARGS(LargeInteger, receiver, int64, number_of_bits);
   if (number_of_bits < 0) FAIL(NEGATIVE_ARGUMENT);
   if (number_of_bits >= LARGE_INT_BIT_SIZE) return Primitive::integer(0, process);
-  return Primitive::integer(receiver->value() << number_of_bits, process);
+  return Primitive::integer(Utils::wrapping_shift_left(receiver->value(), number_of_bits), process);
 }
 
 PRIMITIVE(float_unary_minus) {
@@ -1148,37 +1174,219 @@ PRIMITIVE(time) {
   return Primitive::integer(timestamp, process);
 }
 
+struct TimeFields {
+  int64 year;
+  int month;    // 0-11, like tm_mon.
+  int day;      // 1-31.
+  int hour;
+  int minute;
+  int second;   // Normally 0-59, but the C library may report a leap second.
+  int weekday;  // 0-6, Sunday is 0.
+  int yearday;  // 0-365.
+  bool is_dst;
+};
+
 #ifdef TOIT_WINDOWS
-static struct tm* gmtime_r(const time_t* t, struct tm* timeinfo) {
-  return gmtime_s(timeinfo, t) ? NULL : timeinfo;
+// Calendar computations for time_info. Dates are in the proleptic Gregorian
+// calendar and, like POSIX time_t, timestamps ignore leap seconds.
+
+static const int64 SECONDS_PER_DAY = 24 * 60 * 60;
+
+static int64 floor_div(int64 a, int64 b) {
+  ASSERT(b > 0);
+  int64 q = a / b;
+  return (a % b < 0) ? q - 1 : q;
 }
 
-static struct tm* localtime_r(const time_t* t, struct tm* timeinfo) {
-  return localtime_s(timeinfo, t) ? NULL : timeinfo;
+static bool is_leap_year(int64 year) {
+  return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
 }
-#endif
+
+// The number of days from 1970-01-01 to the given date (month in 1-12).
+// This is 'days_from_civil' of Howard Hinnant's "chrono-Compatible Low-Level
+// Date Algorithms" (public domain).
+// The computation uses years that start on March 1st, so that the leap day is
+// the last day of the year, and 400-year eras of 146097 days.
+static int64 days_from_civil(int64 year, int month, int day) {
+  year -= month <= 2;
+  int64 era = floor_div(year, 400);
+  // In [0, 399].
+  int64 year_of_era = year - era * 400;
+  // In [0, 365], counted from March 1st.
+  int64 day_of_year = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1;
+  // In [0, 146096].
+  int64 day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+  // 719468 is the number of days from 0000-03-01 to 1970-01-01.
+  return era * 146097 + day_of_era - 719468;
+}
+
+// 0 is Sunday, like tm_wday. 1970-01-01 was a Thursday.
+static int weekday_from_days(int64 days) {
+  return static_cast<int>(days - floor_div(days + 4, 7) * 7 + 4);
+}
+
+// Computes the UTC fields of the given timestamp without calling the C
+// library. This is exact for every int64, unlike gmtime_s on Windows which
+// rejects all times before 1970.
+// This is 'civil_from_days' of Howard Hinnant's algorithms.
+static void utc_fields(int64 timestamp, TimeFields* fields) {
+  int64 days = floor_div(timestamp, SECONDS_PER_DAY);
+  // The rounded-down day can start below INT64_MIN. Use the remainder
+  // instead of multiplying it back into seconds.
+  int seconds_of_day = static_cast<int>(timestamp % SECONDS_PER_DAY);
+  if (seconds_of_day < 0) seconds_of_day += SECONDS_PER_DAY;
+  // Days since 0000-03-01.
+  int64 z = days + 719468;
+  int64 era = floor_div(z, 146097);
+  // In [0, 146096].
+  int64 day_of_era = z - era * 146097;
+  // In [0, 399].
+  int64 year_of_era =
+      (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365;
+  // In [0, 365], counted from March 1st.
+  int64 day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+  // In [0, 11], 0 is March.
+  int64 shifted_month = (5 * day_of_year + 2) / 153;
+  // In [0, 11], 0 is January.
+  int month = static_cast<int>(shifted_month < 10 ? shifted_month + 2 : shifted_month - 10);
+  int64 year = year_of_era + era * 400 + (month <= 1);
+  fields->year = year;
+  fields->month = month;
+  fields->day = static_cast<int>(day_of_year - (153 * shifted_month + 2) / 5 + 1);
+  fields->hour = seconds_of_day / 3600;
+  fields->minute = (seconds_of_day / 60) % 60;
+  fields->second = seconds_of_day % 60;
+  fields->weekday = weekday_from_days(days);
+  fields->yearday = static_cast<int>(days - days_from_civil(year, 1, 1));
+  fields->is_dst = false;
+}
+
+// Converts with the C library's localtime. Returns false if the C library
+// can't convert the timestamp.
+static bool os_localtime(int64 timestamp, struct tm* result) {
+  memset(result, 0, sizeof(*result));
+  time_t t = static_cast<time_t>(timestamp);
+  if (static_cast<int64>(t) != timestamp) return false;
+  // The CRT's localtime_s fails with EINVAL for times before 1970 and after
+  // 3000-12-31T23:59:59Z (_MAX__TIME64_T). Don't hand them to it.
+  const int64 MAX_WINDOWS_TIME = 32535215999LL;
+  if (timestamp < 0 || timestamp > MAX_WINDOWS_TIME) return false;
+  return localtime_s(result, &t) == 0;
+}
+
+// Returns the year in [first, first + 27] that has the same calendar as the
+// given year: it is a leap year if the given year is, and it starts on the
+// same weekday. The range must not contain a year divisible by 100, so that
+// it repeats every 28 years and contains all 14 calendars.
+static int equivalent_year(int64 year, int first) {
+  bool is_leap = is_leap_year(year);
+  int weekday = weekday_from_days(days_from_civil(year, 1, 1));
+  for (int candidate = first; candidate < first + 28; candidate++) {
+    if (is_leap_year(candidate) == is_leap &&
+        weekday_from_days(days_from_civil(candidate, 1, 1)) == weekday) {
+      return candidate;
+    }
+  }
+  UNREACHABLE();
+}
+
+// Computes the local fields of the given timestamp.
+// The C library does this whenever it can. Otherwise (on Windows for times
+// before 1970 or after the year 3000) the timestamp
+// is moved by whole days into an equivalent year (same leap-year status and
+// weekdays) that the C library handles: 1971-1998 for earlier times,
+// 2010-2037 for later ones. The UTC offset and daylight-saving status that the
+// C library reports for the moved time are then applied to the original
+// timestamp.
+// The Windows C library has no historical zone data: it applies the rules of
+// the zone (from the TZ variable or the system settings) to every year, so
+// the result is what it would compute if it accepted the timestamp.
+// The equivalent years are the closest to the range of the C library, which
+// keeps the results continuous at its limits.
+// Returns false if the timestamp is out of range.
+static bool local_fields(int64 timestamp, TimeFields* fields) {
+  struct tm tm;
+  if (os_localtime(timestamp, &tm)) {
+    fields->year = static_cast<int64>(tm.tm_year) + 1900;
+    fields->month = tm.tm_mon;
+    fields->day = tm.tm_mday;
+    fields->hour = tm.tm_hour;
+    fields->minute = tm.tm_min;
+    fields->second = tm.tm_sec;
+    fields->weekday = tm.tm_wday;
+    fields->yearday = tm.tm_yday;
+    // When the information isn't available we just say false for daylight saving.
+    fields->is_dst = tm.tm_isdst > 0;
+    return true;
+  }
+  TimeFields utc;
+  utc_fields(timestamp, &utc);
+  // Avoid overflows in the shift below. The caller rejects these years anyway.
+  if (!Smi::is_valid32(utc.year)) return false;
+  int equivalent = equivalent_year(utc.year, utc.year < 2000 ? 1971 : 2010);
+  int64 shift_days = days_from_civil(equivalent, 1, 1) - days_from_civil(utc.year, 1, 1);
+  int64 moved = timestamp + shift_days * SECONDS_PER_DAY;
+  if (!os_localtime(moved, &tm)) return false;
+  int64 local_moved_days = days_from_civil(static_cast<int64>(tm.tm_year) + 1900, tm.tm_mon + 1, tm.tm_mday);
+  int64 local_moved =
+      local_moved_days * SECONDS_PER_DAY + tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec;
+  int64 offset = local_moved - moved;
+  utc_fields(timestamp + offset, fields);
+  fields->is_dst = tm.tm_isdst > 0;
+  return true;
+}
+
+#else
+
+// Use the C library on non-Windows targets, including embedded devices, so
+// the calendar fallback doesn't add to their firmware. A failed conversion
+// must not expose the uninitialized fields of a struct tm.
+static bool posix_fields(int64 timestamp, bool is_utc, TimeFields* fields) {
+  time_t t = static_cast<time_t>(timestamp);
+  if (static_cast<int64>(t) != timestamp) return false;
+  struct tm tm;
+  memset(&tm, 0, sizeof(tm));
+  struct tm* converted = is_utc ? gmtime_r(&t, &tm) : localtime_r(&t, &tm);
+  if (converted == null) return false;
+  fields->year = static_cast<int64>(tm.tm_year) + 1900;
+  fields->month = tm.tm_mon;
+  fields->day = tm.tm_mday;
+  fields->hour = tm.tm_hour;
+  fields->minute = tm.tm_min;
+  fields->second = tm.tm_sec;
+  fields->weekday = tm.tm_wday;
+  fields->yearday = tm.tm_yday;
+  fields->is_dst = tm.tm_isdst > 0;
+  return true;
+}
+
+#endif  // TOIT_WINDOWS
 
 PRIMITIVE(time_info) {
   ARGS(int64, timestamp, bool, is_utc)
-  time_t t = timestamp;
+  TimeFields fields;
+#ifdef TOIT_WINDOWS
+  if (is_utc) {
+    utc_fields(timestamp, &fields);
+  } else if (!local_fields(timestamp, &fields)) {
+    FAIL(OUT_OF_RANGE);
+  }
+#else
+  if (!posix_fields(timestamp, is_utc, &fields)) FAIL(OUT_OF_RANGE);
+#endif
+  // Keep the year a small integer on all platforms.
+  if (!Smi::is_valid32(fields.year)) FAIL(OUT_OF_RANGE);
   Array* result = process->object_heap()->allocate_array(9, Smi::zero());
   if (result == null) FAIL(ALLOCATION_FAILED);
-  struct tm timeinfo;
-  if (is_utc) {
-    gmtime_r(&t, &timeinfo);
-  } else {
-    localtime_r(&t, &timeinfo);
-  }
-  result->at_put(0, Smi::from(timeinfo.tm_sec));
-  result->at_put(1, Smi::from(timeinfo.tm_min));
-  result->at_put(2, Smi::from(timeinfo.tm_hour));
-  result->at_put(3, Smi::from(timeinfo.tm_mday));
-  result->at_put(4, Smi::from(timeinfo.tm_mon));
-  result->at_put(5, Smi::from(timeinfo.tm_year + 1900));
-  result->at_put(6, Smi::from(timeinfo.tm_wday));
-  result->at_put(7, Smi::from(timeinfo.tm_yday));
-  // When the information isn't available we just say false for daylight saving.
-  result->at_put(8, BOOL(timeinfo.tm_isdst == 1));
+  result->at_put(0, Smi::from(fields.second));
+  result->at_put(1, Smi::from(fields.minute));
+  result->at_put(2, Smi::from(fields.hour));
+  result->at_put(3, Smi::from(fields.day));
+  result->at_put(4, Smi::from(fields.month));
+  result->at_put(5, Smi::from(static_cast<word>(fields.year)));
+  result->at_put(6, Smi::from(fields.weekday));
+  result->at_put(7, Smi::from(fields.yearday));
+  result->at_put(8, BOOL(fields.is_dst));
   return result;
 }
 
@@ -1186,7 +1394,9 @@ PRIMITIVE(seconds_since_epoch_local) {
   ARGS(int32, year, int32, month, int32, day, int32, hour, int32, min, int32, sec, Object, daylight_saving_is_active)
   struct tm decomposed;
   memset(&decomposed, 0, sizeof(decomposed));
-  decomposed.tm_year = year - 1900;
+  // Subtract unsigned, so that years close to the minimal int32 wrap around
+  // instead of overflowing.
+  decomposed.tm_year = static_cast<int32>(static_cast<uint32>(year) - 1900u);
   decomposed.tm_mon = month;
   decomposed.tm_mday = day;
   decomposed.tm_hour = hour;
@@ -1461,6 +1671,16 @@ PRIMITIVE(string_rune_count) {
   const uword WORD_MASK = WORD_SIZE - 1;
   const uint8* address = bytes.address();
   word len = bytes.length();
+#if defined(TOIT_ASAN) || defined(__SANITIZE_ADDRESS__)
+  // The word-sized loads below read the bytes before and after the blob in
+  // the same aligned word. They can't fault, but AddressSanitizer rejects
+  // them (an external byte array is a malloced block of any size), so
+  // sanitizer builds count byte by byte.
+  for (word i = 0; i < len; i++) {
+    if ((address[i] & 0xc0) != 0x80) count++;
+  }
+  return Smi::from(count);
+#endif
   // This algorithm counts the runes in word-sized chunks of UTF-8.
   // We have to ensure that the memory reads are word aligned to avoid memory
   // faults.
@@ -1799,15 +2019,20 @@ PRIMITIVE(string_at) {
   // Invalid index.  Return null.  This means you can still scan for ASCII characters very simply.
   if (!Utils::is_utf_8_prefix(c)) return process->null_object();
   int n_byte_sequence = Utils::bytes_in_utf_8_sequence(c);
-  // String contain only verified UTF-8 so there are some things we can guarantee.
-  ASSERT(n_byte_sequence <= 4);
-  ASSERT(index + n_byte_sequence <= receiver.length());
+  // The string library only builds valid UTF-8, but the string literals of a
+  // snapshot aren't validated, and native code can make strings. Don't read
+  // past the end of the string: a sequence that is cut off, or a lead byte
+  // of 0xf8 or above, isn't a character.
+  if (n_byte_sequence > 4 || n_byte_sequence > receiver.length() - index) {
+    return process->null_object();
+  }
   c = Utils::payload_from_prefix(c);
   for (int j = 1; j < n_byte_sequence; j++) {
     c <<= Utils::UTF_8_BITS_PER_BYTE;
     c |= receiver.address()[index + j] & Utils::UTF_8_MASK;
   }
-  ASSERT(c > Utils::MAX_ASCII);  // Verifier has prevented overlong sequences.
+  // An overlong sequence (in a string that isn't valid UTF-8) can decode to
+  // an ASCII value.
   return Smi::from(c);
 }
 
@@ -2088,7 +2313,7 @@ PRIMITIVE(smi_shift_left) {
   if (number_of_bits < 0) FAIL(NEGATIVE_ARGUMENT);
   if (number_of_bits >= 64) return Smi::zero();
   int64 value = Smi::value(receiver);
-  return Primitive::integer(value << number_of_bits, process);
+  return Primitive::integer(Utils::wrapping_shift_left(value, number_of_bits), process);
 }
 
 PRIMITIVE(task_new) {
@@ -2132,7 +2357,7 @@ PRIMITIVE(task_transfer) {
 PRIMITIVE(process_send) {
   ARGS(int, process_id, int, type, Object, array);
 
-  unsigned size = 0;
+  word size = 0;
   { MessageEncoder size_encoder(process, null);
     if (!size_encoder.encode(array)) {
       return size_encoder.create_error_object(process);
@@ -2147,6 +2372,14 @@ PRIMITIVE(process_send) {
   MessageEncoder encoder(process, buffer);  // Takes over buffer.
   if (!encoder.encode(array)) {
     return encoder.create_error_object(process);
+  }
+
+  // The life-cycle notices are created by the scheduler only. The system
+  // process trusts them, and without a boot process the payload of a
+  // TERMINATED notice becomes the exit state of the VM. The encoder frees
+  // the buffer.
+  if (type == SystemMessage::TERMINATED || type == SystemMessage::SPAWNED) {
+    FAIL(PERMISSION_DENIED);
   }
 
   // Takes over the buffer and neutralizes the MessageEncoder.
@@ -2169,6 +2402,8 @@ Object* MessageEncoder::create_error_object(Process* process) {
   Object* result = null;
   if (malloc_failed_) {
     FAIL(MALLOC_FAILED);
+  } else if (too_large_) {
+    FAIL(OUT_OF_RANGE);
   } else if (nesting_too_deep_) {
     result = process->allocate_string_or_error("NESTING_TOO_DEEP");
   } else if (problematic_class_id_ >= 0) {
@@ -2204,6 +2439,9 @@ PRIMITIVE(task_receive_message) {
   }
 
   Message* message = process->peek_message();
+  // The library only calls this when there is a message, but a program can
+  // call it at any time.
+  if (message == null) return process->null_object();
   MessageType message_type = message->message_type();
   Object* result = process->null_object();
 
@@ -2221,6 +2459,14 @@ PRIMITIVE(task_receive_message) {
     if (decoder.allocation_failed()) {
       decoder.remove_disposing_finalizers();
       FAIL(ALLOCATION_FAILED);
+    }
+    if (decoder.malformed_input()) {
+      // Not produced by the encoder. Drop the message like a canceled one.
+      // The objects decoded so far give their out-of-line data back to the
+      // message, and deleting the message frees all of it.
+      decoder.remove_disposing_finalizers();
+      process->remove_first_message();
+      return process->null_object();
     }
     decoder.register_external_allocations();
     system_message->free_data_but_keep_externals();
@@ -2262,10 +2508,12 @@ PRIMITIVE(remove_finalizer) {
   // Objects on the program heap never get a finalizer (see add_finalizer),
   // and they must not be modified.
   if (object->on_program_heap(process)) return BOOL(false);
+  // Only instances get Toit finalizers (see add_finalizer). The same header
+  // bit marks the VM finalizer of an external byte array or string, which
+  // frees its memory: clearing it would leak the memory.
+  if (!is_instance(object)) return BOOL(false);
   bool result = object->has_active_finalizer();
-  // We don't remove it from the finalizer list, so that must happen at the
-  // next GC.
-  object->clear_has_active_finalizer();
+  if (result) process->object_heap()->remove_callable_finalizer(Instance::cast(object));
   return BOOL(result);
 }
 
@@ -2281,7 +2529,9 @@ PRIMITIVE(create_off_heap_byte_array) {
   uint8* buffer = allocation.alloc(length);
   if (buffer == null) FAIL(ALLOCATION_FAILED);
 
-  ByteArray* result = process->object_heap()->allocate_proxy(length, buffer, true);
+  // The memory comes from malloc. Clear it, so the program doesn't see what
+  // the VM or other processes freed.
+  ByteArray* result = process->object_heap()->allocate_external_byte_array(length, buffer, true, true);
   if (result == null) FAIL(ALLOCATION_FAILED);
   allocation.keep_result();
   return result;
@@ -2349,7 +2599,11 @@ PRIMITIVE(rebuild_hash_index) {
   if (!is_array(o) || !is_array(n)) FAIL(OUT_OF_RANGE);
   Array* old_array = Array::cast(o);
   Array* new_array = Array::cast(n);
-  word index_mask = new_array->length() - 1;
+  word new_length = new_array->length();
+  // The probing below only stays in bounds and terminates for a non-empty
+  // power-of-two index array.
+  if (new_length == 0 || !Utils::is_power_of_two(new_length)) FAIL(INVALID_ARGUMENT);
+  word index_mask = new_length - 1;
   word length = old_array->length();
   for (word i = 0; i < length; i++) {
     Object* o = old_array->at(i);
@@ -2363,7 +2617,11 @@ PRIMITIVE(rebuild_hash_index) {
     }
     word slot = hash_and_position & index_mask;
     word step = 1;
+    // Triangular probing visits every slot of a power-of-two array within
+    // new_length steps. If there is no free slot, fail instead of looping
+    // forever.
     while (new_array->at(slot) != 0) {
+      if (step > new_length) FAIL(INVALID_ARGUMENT);
       slot = (slot + step) & index_mask;
       step++;
     }

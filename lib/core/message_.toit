@@ -27,6 +27,9 @@ It must be possible to encode the $message with the built-in
   message encoder. Throws "NESTING_TOO_DEEP" for deep or cyclic
   data structures or a serialization error for unserializable
   messages.
+
+Throws "PERMISSION_DENIED" for $SYSTEM-TERMINATED_ and $SYSTEM-SPAWNED_.
+  Only the VM sends these messages.
 */
 process-send_ pid/int type/int message -> bool:
   #primitive.core.process-send:
@@ -152,7 +155,11 @@ monitor MessageProcessor_:
     gid ::= message[1]
     pid ::= message[2]
     arguments ::= message[3]
-    handler.on-message type gid pid arguments
+    // The message comes from another process. An exception in its handler
+    // must not unwind the task that happens to process the messages: that
+    // would let any process that can send to us kill one of our tasks (and
+    // with it this process).
+    catch --trace: handler.on-message type gid pid arguments
 
   run message/Array_ -> bool:
     if message_ or not task_: return false
