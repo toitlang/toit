@@ -83,6 +83,7 @@ namespace toit {
   M(unix_socket, MODULE_UNIX_SOCKET)         \
   M(one_wire, MODULE_ONE_WIRE)               \
   M(watchdog, MODULE_WATCHDOG)               \
+  M(zephyr, MODULE_ZEPHYR)                   \
 
 #define MODULE_WATCHDOG(PRIMITIVE)           \
   PRIMITIVE(start, 1)                        \
@@ -486,6 +487,12 @@ namespace toit {
   PRIMITIVE(console_uart_set, 1)             \
   PRIMITIVE(slot_reloc_resume, 1)            \
   PRIMITIVE(slot_inactive_read, 2)           \
+
+#define MODULE_ZEPHYR(PRIMITIVE)             \
+  PRIMITIVE(reset_reason, 0)                 \
+  PRIMITIVE(supported_reset_reasons, 0)       \
+  PRIMITIVE(prepare_poweroff, 2)             \
+  PRIMITIVE(validate_sleep, 1)               \
 
 #define MODULE_CELLULAR(PRIMITIVE)           \
   PRIMITIVE(init, 0)                         \

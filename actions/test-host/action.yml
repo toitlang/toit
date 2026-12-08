@@ -294,11 +294,21 @@ runs:
         # Clean up.
         Remove-Item -Recurse -Force 'เดสก์ท็อป'
 
+    - name: Install OpenOCD build dependencies
+      if: inputs.shard == '1' && runner.os == 'Linux' && env.DO_RELEASE == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y autoconf automake libtool make patchelf pkg-config
+
     - name: Pack artifacts
       if: inputs.shard == '1'
       shell: bash
       run: |
         make prefix=build/out/toit install
+        if [[ "$RUNNER_OS" == Linux && "$DO_RELEASE" == true ]]; then
+          bash tools/nrf5340/setup.sh --openocd build/out/toit
+        fi
         tar -czf build/${{ steps.constants.outputs.artifact }} -C ./build/out toit
 
     - name: Prepare debug repros

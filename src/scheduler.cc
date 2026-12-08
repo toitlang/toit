@@ -62,10 +62,9 @@ Scheduler::Scheduler()
     , max_threads_(OS::num_cores())
     , boot_process_(null) {
   Locker locker(mutex_);
-#ifdef TOIT_FREERTOS
-  // On FreeRTOS we immediately start two threads (the main one and a second
-  // one for the second core) because we don't want to handle allocation
-  // failures when trying to start them later.
+#ifdef TOIT_EMBEDDED
+  // On embedded systems we start the scheduler threads immediately to avoid
+  // handling allocation failures when starting them later.
   while (num_threads_ < max_threads_) {
     start_thread(locker);
   }
@@ -123,7 +122,7 @@ Process* Scheduler::new_boot_process(Locker& locker, Program* program, int group
   return process;
 }
 
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
 
 Scheduler::ExitState Scheduler::run_boot_program(Program* program, int group_id) {
   Locker locker(mutex_);
@@ -295,6 +294,9 @@ message_err_t Scheduler::send_system_message(Locker& locker, SystemMessage* mess
   // Default processing of system messages.
   switch (message->type()) {
     case SystemMessage::TERMINATED:
+      // While the boot process is being deleted, its own termination message,
+      // sent after that, decides the exit state (see run_process).
+      if (boot_process_exiting_) break;
       int value;
       if (MessageDecoder::decode_process_message(message->data(), &value)) {
         ExitReason reason = (value == 0) ? EXIT_DONE : EXIT_ERROR;
@@ -306,7 +308,11 @@ message_err_t Scheduler::send_system_message(Locker& locker, SystemMessage* mess
       break;
     }
     default:
-      FATAL("unhandled system message %d", message->type());
+      // Nobody handles other system messages without a boot process, so
+      // we drop them. Processes can still send them: when the boot process
+      // has terminated, the other processes keep running until they are
+      // stopped.
+      break;
   }
 
   delete message;
@@ -729,6 +735,16 @@ void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* s
       bool last_in_group = !group->remove(process);
       ASSERT(group->lookup(id) == null);
       SystemMessage* message = process->take_termination_message(result.value());
+      // Nothing may be sent to the boot process once it is being deleted, so
+      // we clear boot_process_ before we unlock. Until its termination message
+      // has been sent below, the termination messages of other processes (for
+      // example the ones it killed on its way out) must not decide the exit
+      // state.
+      bool is_boot_process = process == boot_process_;
+      if (is_boot_process) {
+        boot_process_ = null;
+        boot_process_exiting_ = true;
+      }
 
       // Deleting processes might need to take the event source lock, so we have
       // to unlock the scheduler to not get into a deadlock with the delivery of
@@ -739,13 +755,13 @@ void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* s
       }
 
       num_processes_--;
-      if (process == boot_process_) boot_process_ = null;
+      if (is_boot_process) boot_process_exiting_ = false;
 
       // Send the termination message after having deleted the process. This ensures
       // that the message for the boot process will not be assumed to be handled by
       // the boot process that is going away.
       if (send_system_message(locker, message) != MESSAGE_OK) {
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
         printf("[message: cannot send termination message for pid %d]\n", id);
 #endif
         delete message;
