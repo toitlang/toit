@@ -21,7 +21,8 @@
 // rust_gen_young_table, rust_gen_sort_words, rust_gen_old_tables,
 // rust_gen_find_running, rust_gen_relink, OldPages and rust_gen_is_old,
 // TwoSpaceHeap::{rust_gen_clear_cards, rust_gen_fresh_page,
-// rust_gen_reserve, rust_gen_old_reserve}. One job per CXXV_GEN_JOB, each
+// rust_gen_reserve, rust_gen_old_reserve, rust_gen_active,
+// rust_gen_minor_allowed, rust_gen_after_full}. One job per CXXV_GEN_JOB, each
 // over every input within its bounds (at most 3 old and 3 young pages, page
 // starts symbolic where the property depends on them):
 //   1 RELINK (T2): the page list after a minor collection is the old pages,
@@ -42,6 +43,14 @@
 //   7 FRESH (T2): after a collection the young space starts page-aligned:
 //     the fresh page last in the list with the allocation window over all
 //     of it, or the window closed at the last old page's top.
+//   10 SKIPPED (T2, the fallback: a full collection that is skipped; the
+//     trusted-text review's finding 1): a skipped full collection changes
+//     no generational state (old pages, used words, page list, window, pages
+//     taken since the last collection), so a full collection owed (an old
+//     page's tail reopened at the heap's limit) stays owed and no minor
+//     collection is allowed before a full collection that ran; one that ran
+//     pays it (its result reduced to the heap's first page: recording kept
+//     pages clears their card bytes, beyond the job's memory).
 // (3, the node array, is gen_nodes.cc.) Stubs, outside the properties:
 // Chunk's constructor (a descriptor), ObjectMemory::free_chunk (records),
 // malloc and free (any allocation may fail; frees recorded), the metadata
@@ -81,6 +90,9 @@ void ObjectMemory::free_chunk(Chunk* chunk) {
   CXXV_ASSERT(nfreed < 4, "freed: a bounded number of pages is freed");
   freed[nfreed++] = chunk;
 }
+// TOIT_SANDBOX_GC_GEN_MIN_KB (a knob read from the environment): any value.
+static uword cxxv_min_old_bytes;
+static uword rust_gen_min_old_bytes() { return cxxv_min_old_bytes; }
 #define malloc cxxv_malloc
 #define free cxxv_free
 #define qsort cxxv_no_qsort
@@ -370,5 +382,86 @@ int main() {
     CXXV_ASSERT(heap->copying_closed_used_ == bytes - used[no - 1] * WORD_SIZE && heap->copying_pages_since_gc_ == 0,
                 "fresh: the old pages are closed, no young page yet");
   }
+}
+#endif
+
+#if CXXV_GEN_JOB == 10
+// 10 SKIPPED: a full collection that is skipped, then one that runs.
+alignas(TwoSpaceHeap) static char storage[sizeof(TwoSpaceHeap)];
+int main() {
+  TwoSpaceHeap* heap = reinterpret_cast<TwoSpaceHeap*>(storage);
+  ChunkList* list = &heap->semi_space_.chunk_list_;
+  list->anchor_.next_ = list->anchor_.prev_ = &list->anchor_;
+  static Chunk o1(nullptr, PAGE, PAGE), o2(nullptr, 3 * PAGE, PAGE), y1(nullptr, 5 * PAGE, PAGE);
+  // The state before the collection: generations on, one or two old pages
+  // (any used words), maybe a young page, any window, any full collection
+  // owed (a reopened tail sets it: copying_allocate_slow).
+  Chunk** old = static_cast<Chunk**>(malloc(2 * sizeof(Chunk*)));
+  uword* used = static_cast<uword*>(malloc(2 * WORD_SIZE));
+  CXXV_ASSUME(old != nullptr && used != nullptr);
+  uword no = nondet_upto(2);
+  CXXV_ASSUME(no >= 1);
+  uword bytes = 0;
+  uword used0[2];
+  for (uword p = 0; p < no; p++) {
+    old[p] = p == 0 ? &o1 : &o2;
+    used[p] = used0[p] = nondet_upto(PW - 1);
+    bytes += used[p] * WORD_SIZE;
+    list->append(old[p]);
+  }
+  bool young = nondet_bool();
+  if (young) list->append(&y1);
+  heap->rust_gen_ = true;
+  heap->rust_gen_old_ = old;
+  heap->rust_gen_used_ = used;
+  heap->rust_gen_old_capacity_ = 2;
+  heap->rust_gen_old_count_ = no;
+  heap->rust_gen_old_bytes_ = bytes;
+  cxxv_min_old_bytes = nondet_upto(2 * PAGE);
+  bool owed = nondet_bool();
+  heap->rust_gen_full_next_ = owed;
+  heap->rust_gen_next_why_ = 4;
+  uword top = nondet_ulong(), limit = nondet_ulong();
+  heap->semi_space_.top_ = top;
+  heap->semi_space_.limit_ = limit;
+  Chunk* current = nondet_bool() ? &o1 : nullptr;
+  heap->copying_current_ = current;
+  heap->rust_tail_chunk_ = nullptr;
+  uword closed = nondet_ulong();
+  heap->copying_closed_used_ = closed;
+  uword since = nondet_upto(3);
+  // TwoSpaceHeap::collect sets the pages taken since the collection from
+  // the collector's spare page before rust_gen_after_full, skipped or not.
+  heap->copying_pages_since_gc_ = nondet_upto(1);
+
+  // A skipped full collection (any of the collector's other results).
+  heap->rust_gen_after_full(false, since, nondet_upto(3), nullptr, nullptr, nondet_upto(3), nondet_bool());
+  CXXV_ASSERT(heap->rust_gen_full_next_ == owed, "skipped: a full collection owed stays owed");
+  CXXV_ASSERT(!owed || !heap->rust_gen_minor_allowed(), "skipped: no minor collection before a full collection that ran");
+  CXXV_ASSERT(heap->rust_gen_ && heap->rust_gen_old_ == old && heap->rust_gen_used_ == used &&
+              heap->rust_gen_old_count_ == no && heap->rust_gen_old_bytes_ == bytes,
+              "skipped: the old pages stay");
+  for (uword p = 0; p < no; p++) {
+    CXXV_ASSERT(old[p] == (p == 0 ? &o1 : &o2) && used[p] == used0[p], "skipped: the old pages stay");
+  }
+  uword n = 0;
+  for (auto chunk : *list) {
+    CXXV_ASSERT(n < no ? chunk == old[n] : chunk == &y1, "skipped: the page list stays");
+    n++;
+  }
+  CXXV_ASSERT(n == no + (young ? 1 : 0), "skipped: the page list stays");
+  CXXV_ASSERT(heap->semi_space_.top_ == top && heap->semi_space_.limit_ == limit && heap->copying_current_ == current &&
+              heap->rust_tail_chunk_ == nullptr && heap->copying_closed_used_ == closed,
+              "skipped: the window stays");
+  CXXV_ASSERT(heap->copying_pages_since_gc_ == since, "skipped: the pages taken since the last collection stay");
+
+  // Then a full collection that ran. Its result is the heap's first page
+  // (pages_before == 0): with kept pages to record, the card bytes the
+  // function clears made the job run out of memory at 4 GB (ESBMC 8.6);
+  // the full collection owed is paid by the statement right after the
+  // skipped branch, before any of the result is looked at.
+  heap->rust_gen_after_full(true, since, 0, nullptr, nullptr, 1, false);
+  CXXV_ASSERT(!heap->rust_gen_full_next_, "ran: a full collection that ran pays the one owed");
+  CXXV_ASSERT(heap->rust_gen_old_count_ == 0 && heap->copying_pages_since_gc_ == 1, "ran: the heap's first page is young");
 }
 #endif

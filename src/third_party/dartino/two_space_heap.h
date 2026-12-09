@@ -299,8 +299,13 @@ class TwoSpaceHeap {
   Chunk** rust_gen_old_ = null;
   uword* rust_gen_used_ = null;
   uword rust_gen_old_bytes_ = 0;
-  // The last minor collection freed less than a quarter of the young space
-  // (or a page could not be had): the next collection is a full one.
+  // The next collection is a full one: the last old page's tail was reopened
+  // at the heap's limit (an old page then holds objects allocated since the
+  // last collection: no minor collection may run before a full collection
+  // that ran), a page could not be had, or the last minor collection freed
+  // too little. Set in copying_allocate_slow and collect, cleared only by
+  // rust_gen_after_full after a full collection that was not skipped;
+  // collect_minor refuses while it is set (rust_gen_minor_allowed).
   bool rust_gen_full_next_ = false;
   int rust_gen_next_why_ = 0;  // Why rust_gen_full_next_ (RUST_GEN_WHY_*).
   // The tables of a minor collection (young pages, old pages, the root
@@ -313,8 +318,26 @@ class TwoSpaceHeap {
   // TOIT_SANDBOX_GC_GEN_MIN_KB) and the young pages that trigger a minor.
   bool rust_gen_active() const;
   uword rust_gen_young_pages() const;
-  // The page list after a full collection: the kept pages are old.
-  void rust_gen_after_full(SandboxRustCollector* collector);
+  // Whether a minor collection may run now: generations on and no full
+  // collection owed (every object outside the young pages lies on an old
+  // page below its used words; T1's E6).
+  bool rust_gen_minor_allowed() const;
+  // The generational state after a full collection. [ran]: the collection
+  // was not skipped; then the kept pages ([chunks], [tn] of the
+  // [pages_before], new tops [tused]) are old. A skipped collection changed
+  // nothing: the generational state stays as it was, including the pages
+  // taken since the last collection ([pages_since], before it) and any full
+  // collection owed.
+  void rust_gen_after_full(bool ran, uword pages_since, uword pages_before, Chunk** chunks, const uword* tused,
+                           uword tn, bool kept_spare);
+  // Test knob TOIT_SANDBOX_GC_GEN_TAIL_SKIP=1 (hosts): the heap's limit is
+  // taken as reached at the first page request after a minor collection
+  // that closed the window at the last old page's top, and the full
+  // collection after that tail reopening is skipped as if its tables could
+  // not be had (tests/sandbox/rust-gc/minor-test.toit, "tail-skip").
+  bool rust_gen_test_limit_ = false;
+  bool rust_gen_test_skip_ = false;
+  bool rust_gen_take_test_skip();
   // After any collection: the young space starts on a fresh page ([spare],
   // an empty page the collection kept, or a new one).
   void rust_gen_fresh_page(Chunk* spare);
@@ -326,6 +349,7 @@ class TwoSpaceHeap {
   uword rust_gen_fallbacks_ = 0;       // Minors that ended in a full collection (buffer, table check, tables).
   uword rust_gen_buffer_full_ = 0;     // Of them: the root buffer filled up.
   uword rust_gen_tails_ = 0;           // Old page tails reopened at the limit (copying_allocate_slow).
+  uword rust_gen_skipped_ = 0;         // Full collections skipped (no tables, no first page).
   uint64 rust_gen_minor_us_ = 0;
   uint64 rust_gen_max_minor_us_ = 0;
   uint64 rust_gen_full_us_ = 0;

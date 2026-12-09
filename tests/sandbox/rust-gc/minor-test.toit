@@ -17,7 +17,10 @@ Run in verify mode (TOIT_SANDBOX_GC_VERIFY=1): before each minor collection
   with a tiny root buffer, TOIT_SANDBOX_GC_GEN_ROOM: a minor collection
   whose remembered slots do not fit falls back to a full one, nothing lost),
   "stress" (minor and full collections alternating with mutations of old
-  objects).
+  objects), "tail-skip" (run with TOIT_SANDBOX_GC_GEN_TAIL_SKIP=1: a full
+  collection owed after an old page's tail was reopened at the heap's limit
+  is skipped; no minor collection may run before a full collection that
+  ran).
 */
 
 import expect show *
@@ -66,6 +69,35 @@ A live old space of about 2 MB: the heap's limit (twice the heap after the
 */
 ballast := List 4000: Array_ 64: it
 
+test-tail-skip -> none:
+  // TOIT_SANDBOX_GC_GEN_TAIL_SKIP=1: after every minor collection that
+  // closed the allocation window at the last old page's top, the next page
+  // request takes the heap's limit as reached (the old page's tail is
+  // reopened and a full collection is owed), and that full collection is
+  // skipped as if its tables could not be had. A minor collection before a
+  // full collection that ran would miss the objects in the reopened tail:
+  // the chain below links each node (often in such a tail) to the next one
+  // (young, referenced by nothing else), and every node is checked.
+  head := Holder "tail-0"
+  last := head
+  count := 1
+  full-gc
+  60.repeat: | round |
+    300.repeat:
+      node := Holder (young-string "tail" count)
+      last.other = node
+      last = node
+      count++
+    collect-young
+    // Walk the chain: every node is reachable with its contents.
+    node/Holder? := head
+    i := 0
+    while node:
+      if i > 0: expect-equals (young-string "tail" i) node.field
+      node = node.other
+      i++
+    expect-equals count i
+
 main args:
   mode := args.is-empty ? "paths" : args[0]
   expect-equals 4000 ballast.size
@@ -84,6 +116,8 @@ main args:
     test-buffer-full
   else if mode == "stress":
     test-stress
+  else if mode == "tail-skip":
+    test-tail-skip
   else:
     throw "unknown mode $mode"
   print "minors=$minors fulls-instead=$fulls-instead"

@@ -120,7 +120,7 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
   if (TOIT_SANDBOX_RUST_GC_GEN_ENABLED)
     set(file "tests/sandbox/rust-gc/minor-test.toit")
     set(minor_env "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0;TOIT_SANDBOX_GC=rust-inplace-minor-all;TOIT_SANDBOX_GC_VERIFY=1;TOIT_SANDBOX_GC_GEN_MIN_KB=0;TOIT_SANDBOX_GC_YOUNG_KB=32")
-    foreach(mode paths buffer stress)
+    foreach(mode paths buffer stress tail-skip)
       add_test(
         NAME "${file}-${mode}"
         COMMAND $<TARGET_FILE:toit.run> ${file} ${mode}
@@ -129,6 +129,12 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
       set(env "${minor_env}")
       if ("${mode}" STREQUAL "buffer")
         set(env "${env};TOIT_SANDBOX_GC_GEN_ROOM=16")
+      endif()
+      # A full collection owed after a reopened old-page tail and then
+      # skipped (its tables can't be had): no minor collection before a
+      # full collection that ran (the trusted-text review's finding 1).
+      if ("${mode}" STREQUAL "tail-skip")
+        set(env "${env};TOIT_SANDBOX_GC_GEN_TAIL_SKIP=1")
       endif()
       set_tests_properties("${file}-${mode}" PROPERTIES TIMEOUT 300 ENVIRONMENT "${env}")
     endforeach()

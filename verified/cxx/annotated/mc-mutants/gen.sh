@@ -17,10 +17,10 @@ GEN_GLUE_CONFIG=(-DTOIT_SANDBOX_COPYING_HEAP -DTOIT_SANDBOX_RUST_GC -DTOIT_SANDB
 gen_glue_inc() {
   local src="$1" inc="$2"
   mkdir -p "$inc" &&
-  awk '/^static uword rust_gen_young_table\(|^static void rust_gen_sort_words\(|^static void rust_gen_old_tables\(|^static void rust_gen_find_running\(|^static Chunk\* rust_gen_relink\(|^struct OldPages \{$|^static bool rust_gen_is_old\(|^bool TwoSpaceHeap::rust_gen_clear_cards\(|^void TwoSpaceHeap::rust_gen_fresh_page\(|^bool TwoSpaceHeap::rust_gen_reserve\(|^bool TwoSpaceHeap::rust_gen_old_reserve\(/ { active=1; found++ }
+  awk '/^static uword rust_gen_young_table\(|^static void rust_gen_sort_words\(|^static void rust_gen_old_tables\(|^static void rust_gen_find_running\(|^static Chunk\* rust_gen_relink\(|^struct OldPages \{$|^static bool rust_gen_is_old\(|^bool TwoSpaceHeap::rust_gen_clear_cards\(|^void TwoSpaceHeap::rust_gen_fresh_page\(|^bool TwoSpaceHeap::rust_gen_reserve\(|^bool TwoSpaceHeap::rust_gen_old_reserve\(|^bool TwoSpaceHeap::rust_gen_active\(|^bool TwoSpaceHeap::rust_gen_minor_allowed\(|^void TwoSpaceHeap::rust_gen_after_full\(/ { active=1; found++ }
        active { print }
        active && /^}/ { active=0 }
-       END { if (found != 11 || active) exit 1 }' "$src/sandbox_gc.cc" > "$inc/gen_glue.inc"
+       END { if (found != 14 || active) exit 1 }' "$src/sandbox_gc.cc" > "$inc/gen_glue.inc"
 }
 # gen_glue JOB ABI BITS JOBNUMBER [OPTIONS...]: the family JOB (properties
 # hold) for CXXV_GEN_JOB=JOBNUMBER.
@@ -107,6 +107,23 @@ for abi in LP64:64 ILP32:32; do
   spawn gen_glue_mutant gen-glue-fresh-tail "$a" "$b" 7 \
     "fresh: the window is closed at the last old page's top" \
     "    semi_space_.limit_ = top;" "    semi_space_.limit_ = rust_gen_old_[last]->end();" --unwind 8
+  # 10 SKIPPED (T2, the fallback: a skipped full collection changes no
+  # generational state; the trusted-text review's finding 1).
+  spawn gen_glue gen-glue-skipped "$a" "$b" 10 --unwind 4
+  # The review's finding put back: the full collection owed forgotten before
+  # it is known whether the collection ran.
+  spawn gen_glue_mutant gen-glue-skipped-order "$a" "$b" 10 \
+    "skipped: a full collection owed stays owed" \
+    "  if (!ran) {" "  rust_gen_full_next_ = false;
+  if (!ran) {" --unwind 4
+  # A minor collection allowed whatever is owed (generations on suffices).
+  spawn gen_glue_mutant gen-glue-skipped-allowed "$a" "$b" 10 \
+    "skipped: no minor collection before a full collection that ran" \
+    "  return !rust_gen_full_next_ && rust_gen_active();" "  return rust_gen_active();" --unwind 4
+  # The pages taken since the last collection reset by the skipped one.
+  spawn gen_glue_mutant gen-glue-skipped-since "$a" "$b" 10 \
+    "skipped: the pages taken since the last collection stay" \
+    "    copying_pages_since_gc_ = pages_since;" "" --unwind 4
   # 3 NODES (T1 E4 as amended, T2): ../harness/gen_nodes.cc, src/heap.cc.
   # The count and the array (CXXV_GEN_JOB=3). Acting on the verdicts: the
   # family gen-glue-apply below (../harness/gc_nodes.cc).

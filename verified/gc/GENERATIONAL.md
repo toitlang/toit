@@ -1758,6 +1758,7 @@ violate exactly that property):
 | 5 | gen-glue-cards (5) | only the page's own card bytes; all cleared; dirty reported (cards) | one byte past the page | 35 s |
 | 6 | gen-glue-reserve (6), gen-glue-old-reserve (9) | a failed growth leaves tables and records as they were, frees nothing; a successful one keeps the records (fallback, records) | tables freed before the new ones exist; every slot gets the first record | 5 s, 60 s |
 | 7 | gen-glue-fresh (7) | fresh page last, window over it, closed bytes; or window closed at the last old page's top (fresh) | window left open over the old tail | 47 s |
+| 6, 7 | gen-glue-skipped (10; section 17.1) | a skipped full collection changes no generational state (old pages and used words, page list, window, pages taken since the last collection): a full collection owed stays owed and `rust_gen_minor_allowed` refuses; a full collection that ran pays it (its result reduced to the heap's first page) (skipped, ran) | the owed collection forgotten before the skip is known (the review's finding 1 put back); a minor allowed whatever is owed; the pages since reset | 16 s |
 
 **Acting on the verdicts** (branch `gc/verdict-apply`): the out-of-bounds
 dereference ESBMC reported in `rust_gen_apply_verdicts_of`'s VM-list lambda
@@ -1785,3 +1786,75 @@ verdicts of the registered jobs and mutants through `run.sh`
 (the shared queue, `RUN_MC_JOBS=1`): `build/logs/mc-gen-fast.log`,
 `mc-gen-slow.log` of the worktree (see 16.3). `mutation-check.sh --record`
 was not run (the ledger is shared with the gate).
+
+## 17. Consolidation and the trusted-text review (branch `gc/generational-consolidated`)
+
+The side stack (stages D, C, F and the minor verdict application, branch
+`gc/verdict-apply`) merged onto the main line (`wip/collector-proofs`), and
+the findings of an independent review of T1, T2 and the two core texts
+(`opentoit-sandbox-artifacts/trusted-review/README.md`) fixed. T1 and T2
+stay PROPOSED. Durable notes: `opentoit-sandbox-artifacts/gc-generational/
+consolidated.md`.
+
+### 17.1 A skipped full collection lost the full collection owed (finding 1)
+
+`rust_gen_after_full` cleared `rust_gen_full_next_` before it looked at
+whether the full collection had run. At the heap's limit, with the window
+closed at the last old page's top, `copying_allocate_slow` reopens that
+page's tail and sets the flag; if the next full collection is skipped (its
+tables cannot be had), the flag was lost, the retry took a young page, and
+a later minor collection ran while objects lay past the old page's used
+words: T1's E6 (`old_ok`) false, their young referents neither kept nor
+updated. Reproduced on the merged code (`tests/sandbox/rust-gc/
+minor-test.toit tail-skip`, with the test knob below): verify mode stops
+the VM ("slot ... holds ..., not an object of the heap"); without verify
+mode the VM crashes (SIGSEGV).
+
+**Fix** (`src/sandbox_gc.cc`): `rust_gen_after_full(ran, pages_since,
+...)` takes the collector's results as values (so that the model-checker
+job can call it); a skipped collection changes no generational state: the
+flag stays, and so do the old pages, their used words, the page list, the
+window and the pages taken since the last collection (`TwoSpaceHeap::
+collect` had reset that count from the collector's spare page also for a
+skipped collection: in this mode the count says whether the current page is
+the last old page). The flag is cleared only after a full collection that
+ran. One predicate, `rust_gen_minor_allowed` (`!rust_gen_full_next_ &&
+rust_gen_active()`), decides both the policy in `collect` and a new first
+check of `collect_minor`, which refuses (`MINOR_FALLBACK`, nothing read or
+written) whatever the caller decided. Re-examined for the same class of
+defect (generational state after a collection that did not complete): a
+failed `rust_gen_reserve`/`rust_gen_old_reserve` and a Rust result of 0 or
+`MINOR_FULL` return before anything is written (`gen-glue-reserve`,
+`gen-glue-old-reserve`, the proved `gmin` frame); a collection of a heap
+without pages that cannot get its first page is a skipped collection
+(handled above); a full collection that cannot record its old pages turns
+generations off for the heap (`rust_gen_ = false`, every later collection a
+full one); with generations off the last kept page's tail is allocated
+into without the flag, which is sound because `rust_gen_active` changes
+only at a collection that ran (now stated in `rust_gen_minor_allowed`).
+
+**Test knob** `TOIT_SANDBOX_GC_GEN_TAIL_SKIP=1` (hosts, the option on):
+after each minor collection that closed the window at the last old page's
+top, the next page request takes the heap's limit as reached (the tail
+reopening), and the full collection after it is skipped as if its tables
+could not be had (`SandboxRustCollector::collect`, the table-failure path).
+`GCGEN2` counts skipped full collections (`skipped=`). The new ctest
+`minor-test.toit-tail-skip` (verify mode) builds a chain whose nodes often
+lie in such a tail and point to the next, young node: with the fix 737
+minors, 686 full collections that ran, 679 tails reopened and 679 full
+collections skipped, every node intact; with the old order (and without
+`collect_minor`'s check) the FATAL above. The old order alone restored with
+the new check in place still fails (both read the flag): the flag itself is
+the safety condition, which the job below checks.
+
+**Model-checker job** `gen-glue-skipped` (`CXXV_GEN_JOB=10`, fast tier,
+16 s at LP64): from any state with one or two old pages, maybe a young page,
+any window and any flag, a skipped full collection keeps every
+generational field (property group `skipped`), so an owed full collection
+stays owed and `rust_gen_minor_allowed` is false; a full collection that
+ran then clears the flag (group `ran`; its result reduced to the heap's
+first page: with kept pages to record, the card bytes it clears made ESBMC
+run out of memory at 4 GB). Mutants: `gen-glue-skipped-order` (the review's
+order put back), `-allowed` (a minor allowed whatever is owed), `-since`
+(the count reset by the skipped collection). The tail reopening setting the
+flag (`copying_allocate_slow`, a large function) is reviewed, not extracted.
