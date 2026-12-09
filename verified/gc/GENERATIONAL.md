@@ -669,8 +669,8 @@ hypothesis of this text.
 > `TOIT_SANDBOX_GC=rust-inplace-minor-all` selects every heap). It hands
 > over a process heap whose pages are split into the young pages (`ftab`,
 > `nf >= 1` pages: the pages the heap took since the last collection that
-> ran, the empty fresh page that collection kept among them, in address
-> order) and the old pages (`otab`, `no` pages, in the protocol's order),
+> ran, the fresh page that collection kept among them if it kept one, in
+> address order) and the old pages (`otab`, `no` pages, in the protocol's order),
 > and exclusive access to every word described below for the duration of
 > the call. Its postcondition is `gmin::minor_collect`'s precondition but
 > for two parts that the verified `entry::collect_minor` establishes
