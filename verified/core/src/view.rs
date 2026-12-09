@@ -2468,8 +2468,11 @@ impl Heap {
     /// remembered-set bookkeeping stay; the card of `obj` is marked and no
     /// mark is lost (its body stores the word and the card byte). These
     /// ensures keep `Heap::inv`. Only the checked loop calls it (plain Rust,
-    /// not checked by Verus): its four stores establish the requires by
-    /// their run-time checks (TRUSTED.md, "AWAITING THE OWNER").
+    /// not checked by Verus): its four stores check the object's kind, the
+    /// word's bounds and that the object is writable at run time; that `obj`
+    /// and `v` are values of the model is the checked loop's own, unverified
+    /// operand-stack integrity (TRUSTED.md section 4 and "AWAITING THE
+    /// OWNER").
     #[verifier::external_body]
     #[inline(always)]
     pub fn set_word(&mut self, obj: usize, k: usize, v: usize)

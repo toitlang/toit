@@ -81,8 +81,11 @@ New:
     /// remembered-set bookkeeping stay; the card of `obj` is marked and no
     /// mark is lost (its body stores the word and the card byte). These
     /// ensures keep `Heap::inv`. Only the checked loop calls it (plain Rust,
-    /// not checked by Verus): its four stores establish the requires by
-    /// their run-time checks (TRUSTED.md, "AWAITING THE OWNER").
+    /// not checked by Verus): its four stores check the object's kind, the
+    /// word's bounds and that the object is writable at run time; that `obj`
+    /// and `v` are values of the model is the checked loop's own, unverified
+    /// operand-stack integrity (TRUSTED.md section 4 and "AWAITING THE
+    /// OWNER").
     #[verifier::external_body]
     #[inline(always)]
     pub fn set_word(&mut self, obj: usize, k: usize, v: usize)
@@ -143,17 +146,22 @@ byte the body writes is the one `card_marked(obj)` names
 wraps and is injective).
 
 The four callers (`machine.rs`; by inspection: plain Rust, programs not
-accepted, not built on devices) establish the requires with their run-time
-checks: `array_at` (INVOKE_AT_PUT's fast path) stores element `n` of an
-object whose class tag is the array tag (or a list's backing array, checked
-by `array_length`) after `n < length`, `n <` the array's length word and
+accepted, not built on devices) check part of the requires at run time:
+`array_at` (INVOKE_AT_PUT's fast path) stores element `n` of an object
+whose class tag is the array tag (or a list's backing array, checked by
+`array_length`) after `n < length`, `n <` the array's length word and
 `!is_ro`; the field stores (`op_store_field`, `op_store_field_this`, the
 field accessor of INVOKE_AT_PUT) store field `f` after `field_store_ok`
 (`f <` the instance's field count from its class bits; not a task's stack
-or id field) and `!is_ro`; `v` is a word of the checked loop's operand
-stack, a value by heap integrity (TRUSTED.md section 1). That the C++'s
-`is_ro` range is the model's `ro` flag, and a heap-tagged word the object
-of the model at that address, are the derivation's (`Heap::new`). No
+or id field) and `!is_ro`. The rest is not checked: that `obj` (a
+heap-tagged word of the checked loop's operand stack) is an object of the
+model, and that `v` (another such word) is the word of a value of the
+model, rest on the checked loop keeping every operand-stack word a value,
+which is that loop's own unverified integrity (the trusted "checked loop"
+row of section 0, section 4: plain Rust, exercised under ASan with programs not
+accepted), not on heap integrity or `Heap::new`, which speak of the state
+at entry. That the C++'s `is_ro` range is the model's `ro` flag is the
+derivation's (`Heap::new`). No
 verified code calls `set_word`, so no proof uses these ensures; no VeriFast
 or ESBMC job covers its body (it is Rust). The card address it computes is
 the core's verified `write_barrier`'s (same expression); that this address
