@@ -16,7 +16,7 @@
 #pragma once
 
 // The WiFi driver initialized at boot (Kconfig choice TOIT_WIFI_INIT_AT_BOOT:
-// never by default; always; or only when the firmware's configuration has a
+// never; always; or (the default) only when the firmware's configuration has a
 // WiFi SSID), so that its resident memory lies with the boot allocations at
 // the bottom of the heap instead of wherever the first WiFi connect finds
 // room between the Toit heap pages (src/resources/wifi_esp32.cc,
