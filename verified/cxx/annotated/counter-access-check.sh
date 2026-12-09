@@ -58,6 +58,10 @@
 #                 gives toit_vm under TOIT_SANDBOX_RUST_GC_ENABLED, so
 #                 src/sandbox_gc.cc's glue; TOIT_SANDBOX_GC=rust-inplace-all
 #                 picks the same code at run time);
+#   host-rgcgen   host-rgc with the proved minor collection (CMake
+#                 TOIT_SANDBOX_RUST_GC_GEN, hosts only: the definitions of
+#                 the TOIT_SANDBOX_RUST_GC_GEN_ENABLED block too, so the
+#                 rust_gen_* glue; reference configuration host-rgc);
 #   esp32         the device configuration (env.sh device_cxx_flags: the
 #                 firmware's defines, so the TOIT_FREERTOS/TOIT_ESP32
 #                 branches);
@@ -68,7 +72,7 @@
 # The other configurations parse the units that name a counter field or a
 # watched function (a header's inline function is parsed in every unit
 # that includes it), and of those only the ones whose preprocessed text
-# differs from the reference configuration's (host-rgc: host; esp32-rgcall:
+# differs from the reference configuration's (host-rgc: host; host-rgcgen: host-rgc; esp32-rgcall:
 # esp32; esp32-rgc: esp32-rgcall): the same tokens give the same accesses,
 # already found there. The other Kconfig options of the collector only
 # select constants. The device configurations are skipped with a note when
@@ -110,6 +114,18 @@ rust_gc_defines() {
   printf -- '-D%s\n' $defs
 }
 
+# The definitions of the proved minor collection (its `if
+# (TOIT_SANDBOX_RUST_GC_GEN_ENABLED)` block; hosts only), as -D flags, of
+# root $1.
+rust_gc_gen_defines() {
+  local defs
+  defs=$(awk '/^if \(TOIT_SANDBOX_RUST_GC_GEN_ENABLED\)/ { on = 1; next }
+              on && /^endif/ { exit }
+              on && /target_compile_definitions\(toit_vm/ { sub(/.*(PUBLIC|PRIVATE) */, ""); sub(/\).*/, ""); print }' "$1/src/CMakeLists.txt")
+  [ -n "$defs" ] || { echo "counter-access-check: no TOIT_SANDBOX_RUST_GC_GEN definitions in $1/src/CMakeLists.txt" >&2; return 1; }
+  printf -- '-D%s\n' $defs
+}
+
 # The compiler flags of the units $3... of root $1 in configuration $2
 # (host, host-rgc or a device target), one line per unit ("UNIT FLAGS",
 # the flags quoted), into $WORK/flags.CONFIG; status 3 when the device
@@ -117,10 +133,15 @@ rust_gc_defines() {
 unit_flags() {
   local root="$1" config="$2" unit flags=() extra=()
   shift 2
-  if [ "$config" = host-rgc ]; then
+  if [ "$config" = host-rgc ] || [ "$config" = host-rgcgen ]; then
     mapfile -t extra < <(rust_gc_defines "$root") && [ ${#extra[@]} -gt 0 ] || return 1
   fi
-  if [ "$config" = host ] || [ "$config" = host-rgc ]; then
+  if [ "$config" = host-rgcgen ]; then
+    local gen=()
+    mapfile -t gen < <(rust_gc_gen_defines "$root") && [ ${#gen[@]} -gt 0 ] || return 1
+    extra+=("${gen[@]}")
+  fi
+  if [ "$config" = host ] || [ "$config" = host-rgc ] || [ "$config" = host-rgcgen ]; then
     vm_cxx_flags "$root"
     flags=("${VM_CXX_FLAGS[@]}" "${extra[@]}" -DTOIT_VERIFICATION_EPOCH=0)
     for unit in "$@"; do
@@ -318,6 +339,11 @@ found_set() {
     scan "$root" host-rgc "${cunits[@]}" > "$WORK/found.host-rgc" || return 1
     echo "note: host-rgc: ${#cunits[@]} of ${#dunits[@]} units parsed"
     sort -u "$WORK/found" "$WORK/found.host-rgc" -o "$WORK/found"
+    unit_flags "$root" host-rgcgen "${dunits[@]}" || return 1
+    mapfile -t cunits < <(changed_units "$root" host-rgcgen host-rgc "${dunits[@]}")
+    scan "$root" host-rgcgen "${cunits[@]}" > "$WORK/found.host-rgcgen" || return 1
+    echo "note: host-rgcgen: ${#cunits[@]} of ${#dunits[@]} units parsed"
+    sort -u "$WORK/found" "$WORK/found.host-rgcgen" -o "$WORK/found"
   fi
   if [ "$HOST_ONLY" = 0 ]; then
     local config ref
@@ -488,6 +514,9 @@ namespace toit {
 #if defined(TOIT_SANDBOX_RUST_GC) && !defined(TOIT_FREERTOS)
 void planted_rgc_host(ObjectHeap* heap) { heap->limit_ = 0; }
 #endif
+#if defined(TOIT_SANDBOX_RUST_GC_GEN) && !defined(TOIT_FREERTOS)
+void planted_rgcgen_host(ObjectHeap* heap) { heap->pending_limit_ = 0; }
+#endif
 #if defined(TOIT_FREERTOS) && defined(CONFIG_TOIT_SANDBOX_RUST_GC_ALL)
 void planted_rgcall_device(ObjectHeap* heap) { heap->limit_ = 0; }
 #endif
@@ -502,11 +531,12 @@ EOF
   local rgcbase="$tmp/rgctable"
   grep -E '^(field|watch) ' "$TABLE" > "$rgcbase"
   if [ "$HOST_ONLY" = 0 ] && "$CHECKOUT_ROOT/verified/tools/device_config.sh" esp32 > /dev/null 2>&1; then
-    CONFIGS=all run rgc 1 "$rgcbase" "$p/rgc.cc" "write $p/rgc.cc planted_rgc_host" \
+    CONFIGS=all run rgc 1 "$rgcbase" "$p/rgc.cc" "write $p/rgc.cc planted_rgc_host" "write $p/rgc.cc planted_rgcgen_host" \
       "write $p/rgc.cc planted_rgcall_device" "write $p/rgc.cc planted_rgc_device"
   else
     echo "note: self-test rgc without the devices (--host-only, or no ESP-IDF or device compiler)"
-    CONFIGS=host-rgc run rgc 1 "$rgcbase" "$p/rgc.cc" "write $p/rgc.cc planted_rgc_host"
+    CONFIGS=host-rgc run rgc 1 "$rgcbase" "$p/rgc.cc" "write $p/rgc.cc planted_rgc_host" \
+      "write $p/rgc.cc planted_rgcgen_host"
   fi
   # A stale table line.
   { cat "$base"; echo "write src/heap.cc ObjectHeap::planted -- stale"; } > "$tmp/stale"
