@@ -587,6 +587,32 @@ and of every object of the kept pages must be the start of an object
 below its page's new top (the starts recorded in the mark bits), and the
 rest of every page is then overwritten with a poison word.
 
+**Model-checked** (ESBMC 8.6, bounded, LP64 and ILP32, the VM's code
+extracted from src/; a mutant per property group). The verdicts
+(`rust_gc_node_count_of`, `rust_gc_fill_nodes_of`,
+`rust_gc_apply_verdicts_of`; jobs `gc-nodes*`, `verified/cxx/harness/
+gc_nodes.cc`, branch proofs/verdict-apply-main): lists of up to 2
+registered, 2 queued and 2 VM nodes (count and array), 1/1/1 and 2/1/1
+(acting on the verdicts). The page half (`TwoSpaceHeap::collect` with
+`SandboxRustCollector::collect`; jobs `gc-rebuild-empty`, `gc-rebuild`
+(also in the ESP32 configuration), `gc-rebuild-two`, `verified/cxx/
+harness/gc_rebuild.cc`, branch proofs/gc-page-rebuild): heaps of exactly
+0, 1 and 2 pages in any list order with any allocation window, one root,
+one VM node, any table capacity and growth failure, any policy, pool,
+spare-page and reopen setting, any return value and new tops of the
+collector: E1, E3 and E5 as above (every page once in address order, its
+own mark and line words, zeroed `tused`, the allocation page flushed), E2's
+order, and everything this section says the C++ does after the call with
+the roots and the pages (the verdicts applied once), the accounting the
+heap-quota jobs assume of a collection (`Space::size` is the kept pages,
+at least one and at most `nf`; the used bytes are the live bytes; no other
+counter, limit or old-space page changed), no pointer left into a freed
+page, a skipped collection unchanged and reported, and the VM stopped only
+for a refused table (before any change) or a page used to its last word.
+Reviewed: larger heaps, more roots and nodes, the program's tables and
+constants (E1's `ctab` to `large_cid`, read directly), the verify mode and
+the diagnostics.
+
 **Memory**: the glue's tables, `5 nf + 2 nroots + 6 max(nn, 1) + 2 nvm` words
 (a 64 kB heap of 4 kB pages: 80 words, plus two per root, the globals
 included, and eight per finalizer node), belong to the heap

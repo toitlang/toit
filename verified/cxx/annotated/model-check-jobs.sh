@@ -419,10 +419,12 @@ slow gc-nodes-array-count/LP64                    8  1800
 
 # The page half of the whole-heap collection (mc-mutants/gc-rebuild.sh): one
 # page took 503 s at LP64 (86 s at ILP32), two pages 238 s at ILP32 (ESBMC
-# 8.6, Bitwuzla, 2026-12-09, alone): the LP64 jobs and the two-page family
-# with their mutants are in the slow tier.
+# 8.6, Bitwuzla, 2026-12-09, alone; in the ESP32 configuration 219 s CPU):
+# the LP64 jobs, the ESP32 job and the two-page family with their mutants
+# are in the slow tier.
 slow gc-rebuild/LP64                               8  3600
 slow gc-rebuild-window/LP64                        8  3600
+slow gc-rebuild/ILP32-esp32                       6  1800
 for gc_rebuild_abi in LP64 ILP32; do
   slow "gc-rebuild-two/$gc_rebuild_abi" 8 7200
   slow "gc-rebuild-two-window/$gc_rebuild_abi" 8 7200
