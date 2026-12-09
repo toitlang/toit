@@ -2411,10 +2411,12 @@ void SandboxRustCollector::verify_and_poison(Chunk** chunks, uword* tused) {
 // remembered-set invariant rests on the verified core's barriers, the
 // primitives' card clauses of verified/CONTRACTS.toml [prim_cards] and the
 // VM's other stores, hypothesis H-CARDS-U); rust-inplace-minor-all on every
-// heap (case T adds the trusted-only primitives, the format-1 interpreter
-// and the program heap, hypothesis H-CARDS-T: not proved; the default C++
-// collector relies on the same cards). Verify mode (TOIT_SANDBOX_GC_VERIFY=1)
-// checks the invariant itself before every minor collection in both cases.
+// heap of a format-2 program (case T adds the trusted-only primitives and
+// the program heap, hypothesis H-CARDS-T: not proved; the default C++
+// collector relies on the same cards; format-1 heaps are never collected
+// by the proved collector: sandbox_copying_gc_wanted). Verify mode
+// (TOIT_SANDBOX_GC_VERIFY=1) checks the invariant itself before every minor
+// collection in both cases.
 //
 // Policy (hosts): generations are on once the old space is at least
 // TOIT_SANDBOX_GC_GEN_MIN_KB (default 1024); then a minor collection runs

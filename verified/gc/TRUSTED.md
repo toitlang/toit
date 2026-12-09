@@ -680,7 +680,7 @@ are not read by the tiling or the card scan); E7 proved for the verified
 core's stores, `[prim_cards]` for the 150 primitives of the untrusted set
 (under `covered`, ESBMC parts bounded), the VM's other stores reviewed
 (H-CARDS-U), and for trusted heaps also H-CARDS-T (the trusted-only
-primitives, the format-1 interpreter, the program heap: not proved; the
+primitives and services, the program heap: not proved; the
 default C++ collector relies on the same cards, and the verify mode checks
 the invariant before every minor collection in the tests).
 

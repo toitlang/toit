@@ -301,7 +301,10 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 /// it in its own list) and a VM node whose key is an object on an old page
 /// is left out (the collector would DELETE it, `gfin::theorem_old_key_delete`
 /// [proved]; its key does not move and it has no lambda) [model-checked:
-/// `gen-glue-nodes`, the count and the array]. New clauses:
+/// `gen-glue-nodes`, the count and the array, with `is_old` a harness
+/// function of the key; the VM's `rust_gen_is_old` answers exactly "on an
+/// old page" from the sorted old starts alone: `gen-glue-is-old`]. New
+/// clauses:
 ///
 /// - **E6, the old pages.**
 ///   - `octx_ok` [checked: `gentry::check_octx`, which reads only the three
@@ -314,7 +317,10 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///     `oused[p]` and `cdtab[p]` are old page `p`'s start, its used words
 ///     and `GcMetadata::remembered_set_for(otab[p])`, for the old pages in
 ///     the protocol's order [model-checked: `gen-glue-old-tables`, from the
-///     records `rust_gen_old_`, `rust_gen_used_`]; the records are the page
+///     records `rust_gen_old_`, `rust_gen_used_`, which `rust_gen_relink`
+///     writes after a minor collection (model-checked: `gen-glue-relink`) and
+///     `rust_gen_after_full` after a full one (model-checked: `gen-glue-full`,
+///     its card clearing by the contract `gen-glue-cards` checks)]; the records are the page
 ///     list's first `no` pages in order [checked: the glue stops the VM
 ///     ("the page list lost its old prefix")]; the old pages are distinct
 ///     pages of this heap, none of them young [reviewed: distinct chunks of
@@ -335,7 +341,8 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///     used words, at its address, and located objects do not overlap.
 ///     [reviewed, with checked and model-checked parts:] the old pages are
 ///     the pages the last collection that ran kept, with the used words it
-///     returned (T2; [model-checked: `gen-glue-relink`]); since then
+///     returned (T2; [model-checked: `gen-glue-relink` after a minor
+///     collection, `gen-glue-full` after a full one]); since then
 ///     allocation took young pages, with two exceptions, in both of which no
 ///     minor collection runs: (a) generations off (the last collection left
 ///     the old space under `TOIT_SANDBOX_GC_GEN_MIN_KB`: the page list is the
@@ -348,7 +355,15 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///     reading or writing anything, unless `rust_gen_minor_allowed`
 ///     (`!rust_gen_full_next_ && rust_gen_active()`) [checked]; a full
 ///     collection that is skipped keeps the flag and every other part of the
-///     generational state [model-checked: `gen-glue-skipped`].
+///     generational state [model-checked: `gen-glue-skipped`, the skipped
+///     branch of `rust_gen_after_full` only; model-checked in the
+///     configuration without the option: `gc-rebuild-*`, a collection
+///     without its tables or without its first page changes nothing
+///     (`SandboxRustCollector::collect` differs with the option only by the
+///     test knob's `|| rust_gen_take_test_skip()`); reviewed:
+///     `TwoSpaceHeap::collect`'s sequencing with the option (the pages taken
+///     since the last collection read before the collection and handed in,
+///     `!collector.skipped()` handed in as `ran`)].
 ///   - `owords_ok`: the permissions of every word of every old page,
 ///     holding the old objects' words under the old address map [as E1's
 ///     well-formedness of the heap, TRUSTED.md section 10].
@@ -359,23 +374,40 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///     kept young pages appended, from the old pages' tiling before it,
 ///     `minor_done` and the write-back's frame); `tiling::lemma_kept_otiled`
 ///     after a full one]. What is derived here on top [reviewed]: (i) no word
-///     of an old page has changed since in a bit that an object's size
-///     depends on (`layout::lay`: the header's class tag, word bits 1-4, and
-///     class id, bits 6 and up, through the class table; an array's length
-///     word; the length bits of a string's or byte array's word 1; a stack's
-///     length word), and no filler word has changed. Other bits of these
-///     words do change and neither the tiling nor the card scan reads them:
-///     the header's finalizer bit (word bit 5: `add_finalizer`,
+///     of an old page has changed since in what an object's size depends on
+///     (`layout::lay`: the header's class tag, word bits 1-4, and class id,
+///     bits 6 and up, through the class table; an array's length word; the
+///     length bits of a string's word 1; for a byte array, whether word 1 is
+///     above `usize::MAX / 2` (its top bit: external, `layout::ba_words`) and,
+///     when it is not, its value; a stack's length word), and no filler word
+///     has changed. These change and the tiling does not read them: the
+///     header's finalizer bit (word bit 5: `add_finalizer`,
 ///     `remove_finalizer`, `MessageEncoder::take_buffer`'s
 ///     `clear_has_active_finalizer`), a string's hash code (the low half of
-///     word 1), a stack's top, a neutered byte array's external length and
-///     address. (ii) No object changes its size in place between
-///     collections in this mode (stacks are shrunk only by the C++
-///     collectors' root walks, which do not run here; the proved collector
-///     shrinks them itself). (iii) The C++ hands the old pages over in the
+///     word 1), an external byte array's address and length (word 1 is
+///     `-1 - length`, so its top bit stays set: `ByteArray::neuter` from
+///     `process_send`, `ByteArray::resize_external` from the socket, pipe,
+///     file, TLS and crypto reads), and a stack's top. A stack's top bounds
+///     its reference slots (`lay`'s `lo` is `sw + top`), so the card scan
+///     does read it: the derivation takes it at the call (E1's
+///     well-formedness), and a moved top is harmless for the remembered
+///     set: a stack other than `x` whose top moved since the last collection
+///     ran since, so it was the running stack then, and the format-2 glue
+///     marked its card when it stopped running (every task switch, stack
+///     growth and exit from the core, src/interpreter_v2.cc); the slots
+///     between its old and its new top are no longer reference slots, and a
+///     task writes such a slot before it reads it again. (ii) No object
+///     changes its size in place between collections in this mode (stacks
+///     are shrunk only by the C++ collectors' root walks, which do not run
+///     here; the proved collector shrinks them itself), except in a
+///     `TOIT_DEBUG` build run with `-Xshrink_stacks_a_lot` in verify mode:
+///     there the verify walk's `roots_do` shrinks old stacks in place after
+///     the old tables were built; the tiling survives, because the shrink
+///     fills the freed words with one-word fillers and moves no header, and
+///     the derivation takes the stack as it is at the call. (iii) The C++ hands the old pages over in the
 ///     protocol's order (the previous old pages, then the kept young pages in
 ///     table order) with the used words the collection returned
-///     [model-checked: `gen-glue-relink`, `gen-glue-old-tables`; checked:
+///     [model-checked: `gen-glue-relink`, `gen-glue-full`, `gen-glue-old-tables`; checked:
 ///     the old prefix].
 /// - **E7, the remembered-set invariant** `rs_ok_but(h, rem_bytes(ol, cp),
 ///   x)` for the running stack `x`: every old object other than `x` holding
@@ -388,7 +420,9 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///   - when the last collection that ran returned, no object was young
 ///     [proved: `gen::lemma_rs_empty_young`; T2: every survivor is on a page
 ///     that became old, and the card bytes cleared are the heap's own pages'
-///     only, model-checked `gen-glue-cards`];
+///     only: model-checked `gen-glue-cards` for one page's clearing,
+///     `gen-glue-full` for the pages a full collection clears, reviewed for
+///     the pages `collect_minor` clears];
 ///   - objects allocated since are young, or lie in an old page's tail
 ///     while no minor collection may run (E6, `old_ok`), so a new object
 ///     needs no mark;
@@ -396,13 +430,22 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///     through a barrier that marks the card of the object's header:
 ///     - by the verified core (format 2; trusted and untrusted programs
 ///       alike, the unchecked mode of trusted programs included: every store
-///       into a heap object is a mutator of `view::Heap`) [proved: every
-///       verified mutator keeps `view::rs_inv` for every young boundary,
-///       `store_marked`, `copy_marked`, stage D; the checked loop's stores
-///       go through `Heap::set_word`, whose body marks the card (its contract
-///       is a trusted text, AWAITING THE OWNER in `verified/core/
-///       TRUSTED.md`)]; the running stack is written without a barrier and
-///       is `x` above;
+///       into a heap object is a mutator of `view::Heap`) [proved: the
+///       reference stores mark the card of the written object
+///       unconditionally: `Heap::set_field` and `Heap::set_element` ensure
+///       `final(self).card_marked(obj)` (verified/core/src/view.rs, their
+///       ensures at lines 2030 and 2105), `Heap::array_copy` ensures
+///       `n != 0 ==> final(self).card_marked(dst)` (line 3129), each with
+///       "no other mark changes but that card"; `Heap::lemma_card_byte` makes
+///       `card_marked(obj)` the byte at `card_index(obj) + bias`, the C++
+///       card of the object's header (`remembered_card.render`); the other
+///       mutators (inline allocation, blob stores) store no reference into
+///       an existing object; that the type invariant `rs_held` holds for
+///       every young boundary adds nothing to this (stage D); the checked
+///       loop's stores go through `Heap::set_word`, whose body marks the card
+///       (its contract is a trusted text, AWAITING THE OWNER in
+///       `verified/core/TRUSTED.md`)]; the running stack is written without a
+///       barrier and is `x` above;
 ///     - case U, by the C++ code an untrusted process reaches [assumed:
 ///       **H-CARDS-U**: every such store marks the card of the object's
 ///       header, and no card byte of a heap object is cleared between
@@ -427,15 +470,25 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///       messages decode into fresh objects].
 ///     - case T, additionally, by every other C++ path of a trusted process
 ///       [assumed: **H-CARDS-T**: the trusted-only primitives (outside the
-///       150), the C++ format-1 interpreter (hosts still run format-1
-///       programs; it stores through `Instance::at_put` and `Array::at_put`
-///       and marks a stack's card in `Stack::transfer_from_interpreter`
-///       before any collection) and the trusted services' C++ keep the same
-///       invariant, and nothing writes a reference to a process-heap object
-///       into the program heap]. Not proved. Backing: the default C++
-///       generational collector relies on the very same card marks for every
-///       trusted heap (a store that missed the barrier is a defect of the
-///       default build too); the verify mode `TOIT_SANDBOX_GC_VERIFY=1`
+///       150) and the trusted services' C++ keep the same invariant, and
+///       nothing writes a reference to a process-heap object into the program
+///       heap]. The C++ format-1 interpreter is not part of it: the proved
+///       collector, and with it every minor collection, collects only the
+///       heaps of format-2 programs (`sandbox_copying_gc_wanted`,
+///       src/sandbox_gc.cc: every `rust-inplace*` selection, `-minor-all`
+///       included, requires `program()->is_format2()`), so no heap a minor
+///       collection collects is written by the format-1 interpreter. Not
+///       proved. Backing: a sample of 11 trusted-only stores of references
+///       (the second review of these texts: `file.stat`, `pipe`,
+///       `udp.receive` into an existing argument array, TLS internals, a
+///       crypto key pair, the Linux GPIO chip and line information, the
+///       terminal size, the programs registry, `process_messages`,
+///       `list_add`, `fast_at`'s put) all store through `Array::at_put` or
+///       `Instance::at_put`, which mark the header's card, or into fresh
+///       objects: a sample, not an inventory; the default C++ generational
+///       collector relies on the very same card marks for every trusted heap
+///       (a store that missed the barrier is a defect of the default build
+///       too); the verify mode `TOIT_SANDBOX_GC_VERIFY=1`
 ///       checks the invariant itself before every minor collection and stops
 ///       the VM naming the object and slot, and the minor-mode test runs
 ///       (sections 15.4, 17) found no violation: evidence, not proof.
