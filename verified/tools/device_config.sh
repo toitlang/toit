@@ -35,6 +35,7 @@
 #                                          (a path under src/), one word per line
 #   device_config.sh --compiler TARGET     prints the C++ compiler's path
 # TARGET: esp32, esp32s3, esp32c6 (any toolchains/<chip> with an sdkconfig),
+# such a chip with the suffix -rgc or -rgcall (the proved collector, below),
 # or ec618 (CMake, toolchains/ec618.cmake; see below).
 # The build directory is $DEVICE_CONFIG_DIR/TARGET (default
 # build/device-config/TARGET); it is configured again when its inputs
@@ -56,6 +57,16 @@ case "${1:-}" in
   -h|--help|"") sed -n '/^# The device configuration/,/^# are not installed/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 TARGET="$1"
+# A variant CHIP-rgc or CHIP-rgcall of an ESP-IDF chip: the same
+# configuration with the proved collector, CONFIG_TOIT_SANDBOX_RUST_GC=y
+# (-rgcall also CONFIG_TOIT_SANDBOX_RUST_GC_ALL=y), as the firmware
+# variants f2rgc and f2rgcall have it; its own build directory.
+CHIP="$TARGET"
+VARIANT=()
+case "$TARGET" in
+  *-rgcall) CHIP="${TARGET%-rgcall}"; VARIANT=(CONFIG_TOIT_SANDBOX_RUST_GC=y CONFIG_TOIT_SANDBOX_RUST_GC_ALL=y) ;;
+  *-rgc) CHIP="${TARGET%-rgc}"; VARIANT=(CONFIG_TOIT_SANDBOX_RUST_GC=y) ;;
+esac
 
 # The EC618 (Cortex-M3) is no ESP-IDF target: its VM library is configured
 # with CMake and toolchains/ec618.cmake (the firmware's `make ec618-link`
@@ -97,7 +108,7 @@ if [ "$TARGET" = ec618 ]; then
   ) 9> "$OUT/ec618.lock" || exit $?
 fi
 
-[ "$TARGET" = ec618 ] || [ -f "$REPO/toolchains/$TARGET/sdkconfig" ] || { echo "device_config: no toolchains/$TARGET/sdkconfig" >&2; exit 2; }
+[ "$CHIP" = ec618 ] || [ -f "$REPO/toolchains/$CHIP/sdkconfig" ] || { echo "device_config: no toolchains/$CHIP/sdkconfig" >&2; exit 2; }
 if [ "$TARGET" != ec618 ]; then
 
 if [ -z "${IDF_PATH:-}" ] || [ ! -f "${IDF_PATH:-}/export.sh" ]; then
@@ -120,12 +131,13 @@ mkdir -p "$OUT"
 # The sdkconfig of the configuration.
 sdk="$(mktemp "${TMPDIR:-/tmp}/device-config.XXXXXX")"
 trap 'rm -f "$sdk"' EXIT
-cp "$REPO/toolchains/$TARGET/sdkconfig" "$sdk"
+cp "$REPO/toolchains/$CHIP/sdkconfig" "$sdk"
 lines=(CONFIG_TOIT_VERIFIED_CORE=y CONFIG_TOIT_BYTECODE_FORMAT_2=y CONFIG_TOIT_CXX_INTERPRETER=n CONFIG_TOIT_SANDBOX=y)
-if [ "$TARGET" = esp32 ]; then
+if [ "$CHIP" = esp32 ]; then
   lines+=(CONFIG_ESP_WIFI_RX_IRAM_OPT=n CONFIG_ESP32_WIFI_RX_IRAM_OPT=n
           CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y)
 fi
+lines+=("${VARIANT[@]}")
 for line in "${lines[@]}"; do
   key="${line%%=*}"
   sed -i "/^$key=/d;/^# $key is not set/d" "$sdk"
@@ -138,8 +150,8 @@ done
 # The inputs of the configuration, hashed: a change configures again.
 stamp="$( {
   sha256sum "$sdk" | cut -d' ' -f1
-  (cd "$REPO" && git ls-files -s -- "toolchains/$TARGET" toolchains/idf CMakeLists.txt src/CMakeLists.txt verified/CMakeLists.txt 2> /dev/null)
-  (cd "$REPO" && git diff --no-ext-diff -- "toolchains/$TARGET" toolchains/idf CMakeLists.txt src/CMakeLists.txt verified/CMakeLists.txt 2> /dev/null)
+  (cd "$REPO" && git ls-files -s -- "toolchains/$CHIP" toolchains/idf CMakeLists.txt src/CMakeLists.txt verified/CMakeLists.txt 2> /dev/null)
+  (cd "$REPO" && git diff --no-ext-diff -- "toolchains/$CHIP" toolchains/idf CMakeLists.txt src/CMakeLists.txt verified/CMakeLists.txt 2> /dev/null)
   cat "$IDF_PATH/tools/cmake/version.cmake"
   echo "$IDF_PATH"
 } | sha256sum | cut -d' ' -f1)"
@@ -155,8 +167,8 @@ configure() {
     mkdir -p "$B"
     cp "$sdk" "$B.sdkconfig"
     cd "$REPO"
-    IGNORE_SUBMODULE=1 IDF_TARGET="$TARGET" cmake -S "toolchains/$TARGET" -B "$B" -G Ninja \
-      -DIDF_TARGET="$TARGET" -DSDKCONFIG="$B.sdkconfig" -DPYTHON_DEPS_CHECKED=1 -DESP_PLATFORM=1 \
+    IGNORE_SUBMODULE=1 IDF_TARGET="$CHIP" cmake -S "toolchains/$CHIP" -B "$B" -G Ninja \
+      -DIDF_TARGET="$CHIP" -DSDKCONFIG="$B.sdkconfig" -DPYTHON_DEPS_CHECKED=1 -DESP_PLATFORM=1 \
       -DCCACHE_ENABLE=0 > "$OUT/$TARGET-configure.log" 2>&1 \
       || { tail -30 "$OUT/$TARGET-configure.log" >&2; echo "device_config: configuring $TARGET failed ($OUT/$TARGET-configure.log)" >&2; exit 1; }
   )

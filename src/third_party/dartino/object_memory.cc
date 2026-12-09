@@ -22,9 +22,21 @@ Chunk::Chunk(Space* owner, uword start, uword size)
         start_(start),
         end_(start + size),
         scavenge_pointer_(start_) {
+#ifdef TOIT_FREERTOS
+  // ObjectMemory::allocate_chunk admitted only a run inside the metadata
+  // range (GcMetadata::contains_chunk).
   if (!GcMetadata::in_metadata_range(start)) {
     FATAL("Not in metadata range: %p\n", (void*)start);
   }
+#else
+  // Hosts: the whole run inside the metadata range, its end included, as
+  // FreeRTOS's allocate_chunk admits runs (the card table covers every
+  // object of the chunk). OS::allocate_pages hands out runs of the
+  // reserved range only, which the metadata covers exactly.
+  if (!GcMetadata::contains_chunk(reinterpret_cast<void*>(start), size)) {
+    FATAL("Not in metadata range: %p\n", (void*)start);
+  }
+#endif
 }
 
 Chunk::~Chunk() {

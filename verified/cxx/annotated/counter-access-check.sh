@@ -51,15 +51,36 @@
 # found set must equal the table's `write`/`lambda`/`call`/`addr`/`link`
 # lines (text after ` -- ` is the reason); a found line the table lacks and
 # a table line not found both fail. A unit Clang can't compile fails.
-# The same on the device configuration esp32 (env.sh device_cxx_flags: the
-# firmware's defines, so the TOIT_FREERTOS/TOIT_ESP32 branches) for the
-# units that name a counter field or a watched function; skipped with a
-# note when ESP-IDF or its compiler is missing (--host-only skips it).
+# The found set is the union over the configurations:
+#   host          the host flags (env.sh vm_cxx_flags), every unit;
+#   host-rgc      the same with the proved collector (CMake
+#                 TOIT_SANDBOX_RUST_GC: the definitions src/CMakeLists.txt
+#                 gives toit_vm under TOIT_SANDBOX_RUST_GC_ENABLED, so
+#                 src/sandbox_gc.cc's glue; TOIT_SANDBOX_GC=rust-inplace-all
+#                 picks the same code at run time);
+#   esp32         the device configuration (env.sh device_cxx_flags: the
+#                 firmware's defines, so the TOIT_FREERTOS/TOIT_ESP32
+#                 branches);
+#   esp32-rgcall  the same with Kconfig TOIT_SANDBOX_RUST_GC and
+#                 TOIT_SANDBOX_RUST_GC_ALL (device_config.sh's variant: the
+#                 options' Kconfig defaults, TOIT_NO_VM_SPARE_CHUNK);
+#   esp32-rgc     with TOIT_SANDBOX_RUST_GC only.
+# The other configurations parse the units that name a counter field or a
+# watched function (a header's inline function is parsed in every unit
+# that includes it), and of those only the ones whose preprocessed text
+# differs from the reference configuration's (host-rgc: host; esp32-rgcall:
+# esp32; esp32-rgc: esp32-rgcall): the same tokens give the same accesses,
+# already found there. The other Kconfig options of the collector only
+# select constants. The device configurations are skipped with a note when
+# ESP-IDF or its compiler is missing (--host-only skips them).
 #
 # What it does not see: writes not through the fields' names (a stray
 # pointer, memcpy over an object: memory safety, the residual hypothesis of
 # H-GC), calls through function pointers of functions it does not watch,
-# and code compiled only in configurations it does not parse.
+# and code compiled only in configurations it does not parse (the hosts'
+# measurement prototypes, CMake TOIT_SANDBOX_GC_PROTOTYPES, with the
+# tail-nursery prototype, src/sandbox_gc_tail.cc: never in a device or
+# default build, unproved, outside the claim).
 #
 # Usage: counter-access-check.sh [--root DIR] [--table FILE] [--host-only]
 #                                [--units "FILE..."] [--extra-unit FILE]
@@ -78,8 +99,85 @@ EXTRA=""
 
 usage() { sed -n '/^# Usage:/,/^# Exit status/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
+# The definitions src/CMakeLists.txt gives toit_vm with the proved collector
+# (its `if (TOIT_SANDBOX_RUST_GC_ENABLED)` block), as -D flags, of root $1.
+rust_gc_defines() {
+  local defs
+  defs=$(awk '/^if \(TOIT_SANDBOX_RUST_GC_ENABLED\)/ { on = 1; next }
+              on && /^endif/ { exit }
+              on && /target_compile_definitions\(toit_vm/ { sub(/.*(PUBLIC|PRIVATE) */, ""); sub(/\).*/, ""); print }' "$1/src/CMakeLists.txt")
+  [ -n "$defs" ] || { echo "counter-access-check: no TOIT_SANDBOX_RUST_GC definitions in $1/src/CMakeLists.txt" >&2; return 1; }
+  printf -- '-D%s\n' $defs
+}
+
+# The compiler flags of the units $3... of root $1 in configuration $2
+# (host, host-rgc or a device target), one line per unit ("UNIT FLAGS",
+# the flags quoted), into $WORK/flags.CONFIG; status 3 when the device
+# configuration is missing.
+unit_flags() {
+  local root="$1" config="$2" unit flags=() extra=()
+  shift 2
+  if [ "$config" = host-rgc ]; then
+    mapfile -t extra < <(rust_gc_defines "$root") && [ ${#extra[@]} -gt 0 ] || return 1
+  fi
+  if [ "$config" = host ] || [ "$config" = host-rgc ]; then
+    vm_cxx_flags "$root"
+    flags=("${VM_CXX_FLAGS[@]}" "${extra[@]}" -DTOIT_VERIFICATION_EPOCH=0)
+    for unit in "$@"; do
+      echo "$unit" "${flags[@]@Q}"
+    done > "$WORK/flags.$config"
+    return 0
+  fi
+  # A device: the first unit alone (it configures the build directory),
+  # the others in parallel (CXXV_JOBS), each into its own file.
+  local dir="$WORK/flags.$config.d" i=0
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  for unit in "$@"; do
+    (device_cxx_flags "$root" "$config" "$unit" > /dev/null || exit 3
+     echo "$unit" "${DEVICE_CXX_FLAGS[@]@Q}" "-DTOIT_VERIFICATION_EPOCH=0") > "$dir/$i" &
+    if [ $i = 0 ]; then
+      wait $! || { echo "SKIP: no device flags for $config"; return 3; }
+    fi
+    while [ "$(jobs -rp | wc -l)" -ge "${CXXV_JOBS:-6}" ]; do wait -n; done
+    i=$((i + 1))
+  done
+  wait
+  : > "$WORK/flags.$config"
+  for ((i = 0; i < $#; i++)); do
+    [ -s "$dir/$i" ] || { echo "counter-access-check: no device flags ($config, unit $((i + 1)))" >&2; return 1; }
+    cat "$dir/$i" >> "$WORK/flags.$config"
+  done
+}
+
+# The units $4... of root $1 whose preprocessed text in configuration $2
+# differs from the one in configuration $3 (both of whose flags unit_flags
+# wrote), on stdout. The device configurations' build directories (a
+# variant's sdkconfig.h) and macro files (named by target and content) are
+# named alike in the line markers.
+changed_units() {
+  local root="$1" config="$2" ref="$3" c
+  shift 3
+  mkdir -p "$WORK/pp"
+  for c in "$config" "$ref"; do
+    while read -r unit rest; do
+      printf '%s\0' "cd $(printf %q "$root") && clang++ -E $rest $(printf %q "$unit") 2> /dev/null | sed 's|/device-config/[a-z0-9-]*/|/device-config/-/|g; s|/device-[a-z0-9-]*-macros-|/device-macros-|g' > $(printf %q "$WORK/pp/$c.$(echo "$unit" | tr / _)")"
+    done < <(for unit in "$@"; do grep -m1 "^$unit " "$WORK/flags.$c"; done)
+  done | xargs -0 -P "${CXXV_JOBS:-6}" -I{} bash -c '{}'
+  for unit in "$@"; do
+    local n
+    n=$(echo "$unit" | tr / _)
+    # A unit that does not preprocess (empty) counts as changed: the scan
+    # reports it.
+    if [ ! -s "$WORK/pp/$config.$n" ] || ! cmp -s "$WORK/pp/$config.$n" "$WORK/pp/$ref.$n"; then
+      echo "$unit"
+    fi
+  done
+}
+
 # The found lines of the units $3... (relative to root $1), configuration $2
-# (host or a device target), on stdout; status 1 when a unit fails to compile.
+# (whose flags unit_flags wrote), on stdout; status 1 when a unit fails to
+# compile.
 scan() {
   local root="$1" config="$2" q out status=0 unit
   shift 2
@@ -89,16 +187,10 @@ scan() {
   # One clang-query session per unit; the commands in a fixed order, each
   # closed by its "N matches." line.
   printf '%s\n' "${QUERY[@]}" > "$q"
+  [ $# -gt 0 ] || return 0
+  # The flags (written by unit_flags).
   for unit in "$@"; do
-    local flags=()
-    if [ "$config" = host ]; then
-      vm_cxx_flags "$root"
-      flags=("${VM_CXX_FLAGS[@]}" -DTOIT_VERIFICATION_EPOCH=0)
-    else
-      device_cxx_flags "$root" "$config" "$unit" > /dev/null || { echo "SKIP: no device flags for $config"; return 3; }
-      flags=("${DEVICE_CXX_FLAGS[@]}" -DTOIT_VERIFICATION_EPOCH=0)
-    fi
-    echo "$unit" "${flags[@]@Q}"
+    grep -m1 "^$unit " "$WORK/flags.$config" || { echo "counter-access-check: no flags of $unit ($config)" >&2; return 1; }
   done > "$WORK/units.$config"
   # In parallel (CXXV_JOBS, default 6).
   while read -r unit rest; do
@@ -204,31 +296,57 @@ default_units() {
   (cd "$1" && ls src/*.cc src/resources/*.cc src/event_sources/*.cc src/third_party/dartino/*.cc src/ports/*.cc 2> /dev/null)
 }
 
-check() {
-  local root="$1" table="$2" units=() status=0
-  make_queries "$table" || return 2
+# The found set of the queries (make_queries) over root $1 in every
+# configuration, into $WORK/found; the notes on stdout; status 1 when a unit
+# fails to compile.
+found_set() {
+  local root="$1" units=()
   if [ -n "$UNITS" ]; then read -r -a units <<< "$UNITS"; else mapfile -t units < <(default_units "$root"); fi
   [ -n "$EXTRA" ] && units+=("$EXTRA")
+  unit_flags "$root" host "${units[@]}" || return 1
   scan "$root" host "${units[@]}" > "$WORK/found" || return 1
-  if [ "$HOST_ONLY" = 0 ]; then
-    local dunits=()
-    mapfile -t dunits < <(cd "$root" && grep -lE "\\b($WORDS)\\b" "${units[@]}" src/*.h src/third_party/dartino/*.h 2> /dev/null | grep '\.cc$')
-    # Headers name them too: the units that include them are in the list
-    # through their own mention or not at all (an inline function is checked
-    # in every unit that includes its header, the host's included).
-    local r
-    scan "$root" esp32 "${dunits[@]}" > "$WORK/found.esp32"
-    r=$?
-    if [ "$r" = 3 ]; then
-      echo "note: device configuration esp32 skipped (no ESP-IDF or device compiler)"
-    elif [ "$r" != 0 ]; then
-      return 1
-    else
-      sort -u "$WORK/found" "$WORK/found.esp32" -o "$WORK/found"
-    fi
+  # The units the other configurations parse (see the top).
+  local dunits=() cunits=() r
+  mapfile -t dunits < <(cd "$root" && grep -lE "\\b($WORDS)\\b" "${units[@]}" src/*.h src/third_party/dartino/*.h 2> /dev/null | grep '\.cc$')
+  # Headers name them too: the units that include them are in the list
+  # through their own mention or not at all (an inline function is checked
+  # in every unit that includes its header, the host's included).
+  # (HOST_RGC=0: without host-rgc, the self-test's other cases.)
+  if [ "${HOST_RGC:-1}" = 1 ]; then
+    unit_flags "$root" host-rgc "${dunits[@]}" || return 1
+    mapfile -t cunits < <(changed_units "$root" host-rgc host "${dunits[@]}")
+    scan "$root" host-rgc "${cunits[@]}" > "$WORK/found.host-rgc" || return 1
+    echo "note: host-rgc: ${#cunits[@]} of ${#dunits[@]} units parsed"
+    sort -u "$WORK/found" "$WORK/found.host-rgc" -o "$WORK/found"
   fi
-  sed 's/ -- .*//; s/[[:space:]]*$//' "$table" | awk '$1 ~ /^(write|lambda|call|addr|link)$/' | sort -u > "$WORK/expected"
+  if [ "$HOST_ONLY" = 0 ]; then
+    local config ref
+    for config in esp32 esp32-rgcall esp32-rgc; do
+      unit_flags "$root" "$config" "${dunits[@]}" > /dev/null
+      r=$?
+      if [ "$r" = 3 ]; then
+        echo "note: device configurations skipped (no ESP-IDF or device compiler)"
+        break
+      fi
+      [ "$r" = 0 ] || return 1
+      case "$config" in
+        esp32) cunits=("${dunits[@]}") ;;
+        *) [ "$config" = esp32-rgcall ] && ref=esp32 || ref=esp32-rgcall
+           mapfile -t cunits < <(changed_units "$root" "$config" "$ref" "${dunits[@]}")
+           echo "note: $config: ${#cunits[@]} of ${#dunits[@]} units parsed" ;;
+      esac
+      scan "$root" "$config" "${cunits[@]}" > "$WORK/found.$config" || return 1
+      sort -u "$WORK/found" "$WORK/found.$config" -o "$WORK/found"
+    done
+  fi
   sort -u "$WORK/found" -o "$WORK/found"
+}
+
+check() {
+  local root="$1" table="$2" status=0
+  make_queries "$table" || return 2
+  found_set "$root" || return 1
+  sed 's/ -- .*//; s/[[:space:]]*$//' "$table" | awk '$1 ~ /^(write|lambda|call|addr|link)$/' | sort -u > "$WORK/expected"
   local extra missing
   extra=$(comm -23 "$WORK/found" "$WORK/expected")
   missing=$(comm -13 "$WORK/found" "$WORK/expected")
@@ -253,16 +371,25 @@ self_test() {
   local units="src/heap.cc src/third_party/dartino/two_space_heap.cc"
   local base="$tmp/table"
   grep -E '^(field|watch) ' "$TABLE" > "$base"
-  (UNITS="$units"; HOST_ONLY=1; WORK="$tmp/w0"; mkdir -p "$WORK"; make_queries "$base" && scan "$ROOT" host $units) | sort -u > "$tmp/found0"
+  # The found set of the two units in the host configuration (the cases of
+  # the other configurations make their own below).
+  (UNITS="$units"; HOST_ONLY=1; HOST_RGC=0; WORK="$tmp/w0"; mkdir -p "$WORK"; make_queries "$base" && found_set "$ROOT" > /dev/null && cat "$WORK/found") > "$tmp/found0"
   sed 's/$/ -- self-test/' "$tmp/found0" >> "$base"
-  run() {  # NAME EXPECTED-EXIT TABLE [EXTRA-UNIT [EXPECTED-LINE]]
-    local name="$1" want="$2" table="$3" extra="${4:-}" line="${5:-}"
-    (UNITS="$units"; HOST_ONLY=1; EXTRA="$extra"; WORK="$tmp/w-$name"; mkdir -p "$WORK"; check "$ROOT" "$table") > "$tmp/$name.out" 2>&1
+  # NAME EXPECTED-EXIT TABLE [EXTRA-UNIT [EXPECTED-LINE...]]; CONFIGS=host
+  # (default), host-rgc (host and host-rgc) or all (the devices too).
+  run() {
+    local name="$1" want="$2" table="$3" extra="${4:-}" line
+    shift 3; [ $# -gt 0 ] && shift
+    local host_only=1 host_rgc=0
+    case "${CONFIGS:-host}" in host-rgc) host_rgc=1 ;; all) host_only=0; host_rgc=1 ;; esac
+    (UNITS="$units"; HOST_ONLY=$host_only; HOST_RGC=$host_rgc; EXTRA="$extra"; WORK="$tmp/w-$name"; mkdir -p "$WORK"; check "$ROOT" "$table") > "$tmp/$name.out" 2>&1
     got=$?
-    # A failure must report the planted access itself.
-    if [ -n "$line" ] && ! grep -qxF "  $line" "$tmp/$name.out"; then
-      got="$got (without the line \"$line\")"
-    fi
+    # A failure must report the planted accesses themselves.
+    for line in "$@"; do
+      if ! grep -qxF "  $line" "$tmp/$name.out"; then
+        got="$got (without the line \"$line\")"
+      fi
+    done
     if [ "$got" = "$want" ]; then
       echo "ok    self-test $name (exit $got)"
     else
@@ -349,6 +476,38 @@ EOF
   run addr 1 "$base" "$p/addr.cc" "addr ObjectHeap::unregister_external_allocation $p/addr.cc planted_pointer"
   run lambda 1 "$base" "$p/lambda.cc" "lambda $p/lambda.cc planted_lambda"
   run link 1 "$base" "$p/link.cc" "link $p/link.cc planted_link"
+  # Writers only the proved collector's configurations compile: on hosts
+  # (host-rgc), and on the device with Kconfig TOIT_SANDBOX_RUST_GC_ALL
+  # (esp32-rgcall) and without it (esp32-rgc).
+  # One case, against the two units' found set in every configuration
+  # (host and host-rgc only when the devices are missing).
+  cat > "$ROOT/$p/rgc.cc" <<'EOF'
+#define private public
+#include "heap.h"
+namespace toit {
+#if defined(TOIT_SANDBOX_RUST_GC) && !defined(TOIT_FREERTOS)
+void planted_rgc_host(ObjectHeap* heap) { heap->limit_ = 0; }
+#endif
+#if defined(TOIT_FREERTOS) && defined(CONFIG_TOIT_SANDBOX_RUST_GC_ALL)
+void planted_rgcall_device(ObjectHeap* heap) { heap->limit_ = 0; }
+#endif
+#if defined(TOIT_FREERTOS) && defined(TOIT_SANDBOX_RUST_GC) && !defined(CONFIG_TOIT_SANDBOX_RUST_GC_ALL)
+void planted_rgc_device(ObjectHeap* heap) { heap->max_heap_size_ = 0; }
+#endif
+}
+EOF
+  # The table lists no access (every access is reported, the planted ones
+  # must be among them): the found set of the two units in the other
+  # configurations is not computed (time).
+  local rgcbase="$tmp/rgctable"
+  grep -E '^(field|watch) ' "$TABLE" > "$rgcbase"
+  if [ "$HOST_ONLY" = 0 ] && "$CHECKOUT_ROOT/verified/tools/device_config.sh" esp32 > /dev/null 2>&1; then
+    CONFIGS=all run rgc 1 "$rgcbase" "$p/rgc.cc" "write $p/rgc.cc planted_rgc_host" \
+      "write $p/rgc.cc planted_rgcall_device" "write $p/rgc.cc planted_rgc_device"
+  else
+    echo "note: self-test rgc without the devices (--host-only, or no ESP-IDF or device compiler)"
+    CONFIGS=host-rgc run rgc 1 "$rgcbase" "$p/rgc.cc" "write $p/rgc.cc planted_rgc_host"
+  fi
   # A stale table line.
   { cat "$base"; echo "write src/heap.cc ObjectHeap::planted -- stale"; } > "$tmp/stale"
   run stale 1 "$tmp/stale" "" "write src/heap.cc ObjectHeap::planted"
