@@ -5,7 +5,11 @@
 # ` -- ` is the reason). The steps named are the heap jobs' entry points
 # (verified/cxx/harness/heap_quota_step.cc: GROW, EXTERNAL, REFUND, LIMIT,
 # RECEIVE; heap_quota_run.cc: a new process) and the collection jobs
-# (heap-quota-gc-*, heap_quota_gc.cc).
+# (heap-quota-gc-*, heap_quota_gc.cc); in the proved collector's
+# configuration (TOIT_SANDBOX_RUST_GC) the copying mode's steps
+# (heap-quota-rust-*, heap_quota_rust.cc) and the glue's page-list rebuild
+# (gc-rebuild-*, gc_rebuild.cc). A line whose reason starts "reviewed" is
+# covered by no job.
 
 field ::toit::ObjectHeap::limit_
 field ::toit::ObjectHeap::pending_limit_
@@ -41,6 +45,11 @@ watch ::toit::TwoSpaceHeap::swap_semi_spaces
 watch ::toit::TwoSpaceHeap::collect_new_space
 watch ::toit::TwoSpaceHeap::collect_old_space_if_needed
 watch ::toit::TwoSpaceHeap::collect_old_space
+# The proved collector's configuration (TOIT_SANDBOX_RUST_GC: the host-rgc
+# and esp32-rgc* configurations of the check, src/sandbox_gc.cc).
+watch ::toit::TwoSpaceHeap::copying_allocate_slow
+watch ::toit::TwoSpaceHeap::collect
+watch ::toit::SandboxRustCollector::collect
 
 # The writers (every function that writes a counter field).
 write src/heap.cc ObjectHeap::ObjectHeap -- a new heap's first limit (the base case: heap-quota-run)
@@ -58,6 +67,11 @@ write src/third_party/dartino/object_memory.h SemiSpace::take_survivors -- moves
 write src/third_party/dartino/object_memory.cc Space::free_all_chunks -- unlinks and frees every chunk (the Space destructor)
 write src/third_party/dartino/object_memory_mark_sweep.cc OldSpace::sweep -- unlinks and frees an empty old-space chunk (gc-sweep-chunk; its contract in heap-quota-gc-*)
 write src/third_party/dartino/object_memory_mark_sweep.cc OldSpace::mark_chunk_ends_free -- unlinks and frees an old-space chunk the compaction emptied (real code in heap-quota-gc-*)
+# The proved collector's configuration (TOIT_SANDBOX_RUST_GC; host-rgc,
+# esp32-rgc, esp32-rgcall). Its other code (the page pool, the tables, the
+# knobs) writes no counter field.
+write src/sandbox_gc.cc TwoSpaceHeap::copying_allocate_slow -- the copying space grows by a page, from the system heap or a trusted heap's page pool, or reopens a page's tail (GROW: heap-quota-rust-grow, heap-quota-rust-step)
+write src/sandbox_gc.cc SandboxRustCollector::collect -- the copying space's page list after the proved collection: pages 0..tn-1 and the spare page kept, the others freed; a heap without pages gets one fresh page (gc-rebuild-empty, gc-rebuild, gc-rebuild-two: groups pages, accounting, failure; its contract H-GC-R in heap-quota-rust-step's LIMIT)
 
 # The callers of the watched functions.
 call ObjectHeap::update_pending_limit src/heap.cc ObjectHeap::ObjectHeap -- construction (heap-quota-run)
@@ -106,3 +120,8 @@ call OldSpace::allocate_in_new_chunk src/third_party/dartino/object_memory_mark_
 call Space::free_all_chunks src/third_party/dartino/object_memory.cc Space::~Space -- a space's destruction (the heap's teardown; the scavenge's empty to-space: heap-quota-gc-scavenge)
 call OldSpace::sweep src/third_party/dartino/two_space_heap.cc TwoSpaceHeap::sweep_heap -- heap-quota-gc-sweep
 call OldSpace::mark_chunk_ends_free src/third_party/dartino/two_space_heap.cc TwoSpaceHeap::compact_heap -- heap-quota-gc-compact
+# The proved collector's configuration (TOIT_SANDBOX_RUST_GC).
+call TwoSpaceHeap::copying_allocate_slow src/third_party/dartino/two_space_heap.h TwoSpaceHeap::allocate_new_space -- GROW from any state (heap-quota-rust-grow: TwoSpaceHeap::copying_allocate through allocate_new_space, any copying-mode state, any size; every caller of allocate_new_space)
+call TwoSpaceHeap::collect src/heap.cc ObjectHeap::gc -- the collection with TOIT_SANDBOX_COPYING_HEAP: a copying-mode heap by heap-quota-rust-step's LIMIT (by the contract H-GC-R) and gc-rebuild-* (TwoSpaceHeap::collect with SandboxRustCollector::collect, real code); any other heap by the next line
+call TwoSpaceHeap::collect_new_space src/sandbox_gc.cc TwoSpaceHeap::collect -- reviewed: a heap not in the copying mode (trusted heaps; on hosts with TOIT_SANDBOX_GC unset, every heap) collects with the generational driver as the default build does (heap-quota-gc-* prove collect_new_space called by ObjectHeap::gc directly, without TOIT_SANDBOX_COPYING_HEAP; this branch of `if (copying_)` adds only the prototypes' statistics, so no job runs it)
+call SandboxRustCollector::collect src/sandbox_gc.cc TwoSpaceHeap::collect -- the proved collection (gc-rebuild-*)
