@@ -19,7 +19,11 @@ card first: 2-4 % slower on the classic ESP32). Public: `rs_inv`,
 `Heap::lemma_card_byte`, `lemma_set_word_rs`. Trusted texts extended,
 AWAITING THE OWNER (TRUSTED.md): `Heap::set_word`'s contract, the
 `Heap::new` sentence. New verification epoch c0a4571b. No handler proof
-changed.
+changed. Corrected after the trusted-text review (branch
+gc/generational-consolidated, verified/gc/GENERATIONAL.md section 17):
+`set_word`'s requires tightened (an instance's field or an array's element
+word, a value's word), the `Heap::new` sentence withdrawn from the trusted
+text (a doc comment with no formal content).
 
 ## The core's clear of the preemption word (branch proofs/cpu-clear-discipline, 2026-12-03)
 

@@ -2461,18 +2461,26 @@ impl Heap {
     }
 
     /// Stores into word `k` of an object of the process heap, with the
-    /// write barrier: the object at `obj` (a writable object of the model)
-    /// keeps its class, flag and other modelled words, word `k` holds `v`;
-    /// the other objects, the addresses and the remembered-set bookkeeping
-    /// stay; the card of `obj` is marked and no mark is lost (its body
-    /// stores the word and the card byte). These ensures keep `Heap::inv`.
+    /// write barrier: the object at `obj` (a writable instance or array of
+    /// the model, `k` one of its field or element words, `v` the word of a
+    /// value of the model) keeps its class, flag and other modelled words,
+    /// word `k` holds `v`; the other objects, the addresses and the
+    /// remembered-set bookkeeping stay; the card of `obj` is marked and no
+    /// mark is lost (its body stores the word and the card byte). These
+    /// ensures keep `Heap::inv`. Only the checked loop calls it (plain Rust,
+    /// not checked by Verus): its four stores establish the requires by
+    /// their run-time checks (TRUSTED.md, "AWAITING THE OWNER").
     #[verifier::external_body]
     #[inline(always)]
     pub fn set_word(&mut self, obj: usize, k: usize, v: usize)
         requires
             obj & 3 == 1,
             exists|id: int| 0 <= id < old(self).objs().len() && #[trigger] old(self).addrs()[id] == obj
-                && !old(self).objs()[id].ro,
+                && !old(self).objs()[id].ro
+                && (old(self).objs()[id].body is Instance || old(self).objs()[id].body is Array)
+                && is_word(old(self).objs()[id], k as int) && k >= 1
+                && !(old(self).objs()[id].body is Array && k == ARRAY_LENGTH_WORD),
+            exists|val: Value| crate::abs::enc(old(self).addrs(), val) == v,
         ensures
             final(self).acct() == old(self).acct(),
             final(self).addrs() == old(self).addrs(),
@@ -3534,12 +3542,17 @@ impl Heap {
     /// space and accessed by nothing else while the core runs: the
     /// permissions of those words and the distinct GC card bytes covering
     /// writable objects, under the published bias for this execution interval.
-    /// The model's remembered-set bookkeeping: `young_base` is the number of
-    /// objects at the last collection (the objects allocated since are
-    /// young), `running` the running task's stack object; every older,
-    /// writable object other than the running stack that refers to a young
-    /// object has its card byte marked (`view::rs_inv`: the C++ barrier and
-    /// the core's marked it). (AWAITING THE OWNER: TRUSTED.md.)
+    ///
+    /// No formal content (not part of the trusted text above): the heap
+    /// model's ghost fields `young_base` and `running` are what
+    /// `view::rs_inv` is stated over (the young objects are the ids from
+    /// `young_base` on; `running` is left out because the core writes its
+    /// words without a barrier). Nothing constrains them here or at a call
+    /// that may GC, so the remembered-set clause of `Heap::inv` holds with
+    /// `young_base == 0` and gives no proof a fact about the C++'s card
+    /// bytes; the proved content is that every verified mutator keeps it for
+    /// every young boundary. The minor collection's derivation point (T1,
+    /// `entry::derive_minor` of the collector) does not refer to them.
     pub fn new(remembered_set_bias: usize) -> Self {
         // The counters: whatever the C++ has (no property; the run loop's
         // precondition, the trusted inter-run contract, states `acct_ok`).

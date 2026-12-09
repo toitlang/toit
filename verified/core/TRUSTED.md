@@ -23,13 +23,16 @@ permissions (section 1). What remains, all of it:
 | Layout constants | src/layout.rs, checked against the C++ headers at build time (section 3) | |
 | FFI structs and trampolines | ffi.rs plain items, `cold!`, the `*_raw` trampolines | section 2, 4 |
 
-## AWAITING THE OWNER: the remembered-set invariant in the heap view (branch gc/generational-core-barrier-2)
+## AWAITING THE OWNER: the remembered-set invariant in the heap view (stage D; corrected after the trusted-text review)
 
 **Not approved.** Stage D of the generational collector
-(verified/gc/GENERATIONAL.md section 3.3) makes the remembered-set
-invariant part of `view::Heap`'s type invariant. Two trusted texts are
-extended; the branch implements both, and the integration branch does not
-take them before the owner approves.
+(verified/gc/GENERATIONAL.md sections 3.3 and 14) makes the remembered-set
+invariant part of `view::Heap`'s type invariant. One trusted text is
+extended (`Heap::set_word`, below); the `Heap::new` sentence of the first
+version is withdrawn from the trusted text (section 2 below). Corrected
+on branch `gc/generational-consolidated` after an independent review
+(opentoit-sandbox-artifacts/trusted-review/README.md, findings 8 and 10;
+GENERATIONAL.md section 17).
 
 What the core proves (no trust): `HeapMem` gains the ghost fields
 `young_base` (the young objects are the ids from it on) and `running` (the
@@ -39,19 +42,20 @@ heap model `Heap::new` derives, so `Heap::new` has one `assume_new`
 fewer); `Heap::inv` gains `young_base <= objs.len()` and `rs_held`
 (opaque): every object with an id below `young_base`, not `running`, not
 read-only, that holds a reference to a young object (`view::young_ref`)
-has its card marked. Every verified mutator keeps it: the field and
-element stores and the array copy store the word(s) and then the card byte
-in one mutation of the heap model (`store_marked`, `copy_marked`: the type
-invariant is checked after both), inline allocation because marks only
-accumulate and the new object is young, blob stores because a blob holds
-no references. Public: `view::rs_inv`, `Heap::rs_inv_holds` (no code),
-`Heap::{young_base, running, bias, card_byte}`, `Heap::lemma_card_byte`
-(the link of `card_marked` to the card byte at `card_index(obj) + bias`,
-wrapping), `view::lemma_set_word_rs`. No executable change: the device
-code of the core is identical to the integration branch's (normalized
-disassembly: the device staticlib for xtensa-esp32-none-elf and
-thumbv7m-none-eabi, the core object for thumbv7m-none-eabi and
-riscv32imac; verified/gc/GENERATIONAL.md section 14).
+has its card marked. Every verified mutator keeps it, for every value of
+`young_base` and `running`: the field and element stores and the array
+copy store the word(s) and then the card byte in one mutation of the heap
+model (`store_marked`, `copy_marked`: the type invariant is checked after
+both), inline allocation because marks only accumulate and the new object
+is young, blob stores because a blob holds no references. Public:
+`view::rs_inv`, `Heap::rs_inv_holds` (no code), `Heap::{young_base,
+running, bias, card_byte}`, `Heap::lemma_card_byte` (the link of
+`card_marked` to the card byte at `card_index(obj) + bias`, wrapping),
+`view::lemma_set_word_rs`. No executable change: the device code of the
+core is identical to the integration branch's (normalized disassembly: the
+device staticlib for xtensa-esp32-none-elf and thumbv7m-none-eabi, the core
+object for thumbv7m-none-eabi and riscv32imac; verified/gc/GENERATIONAL.md
+sections 14 and 17).
 
 ### 1. `Heap::set_word` (external_body; only the checked loop calls it)
 
@@ -70,18 +74,26 @@ New:
 
 ```rust
     /// Stores into word `k` of an object of the process heap, with the
-    /// write barrier: the object at `obj` (a writable object of the model)
-    /// keeps its class, flag and other modelled words, word `k` holds `v`;
-    /// the other objects, the addresses and the remembered-set bookkeeping
-    /// stay; the card of `obj` is marked and no mark is lost (its body
-    /// stores the word and the card byte). These ensures keep `Heap::inv`.
+    /// write barrier: the object at `obj` (a writable instance or array of
+    /// the model, `k` one of its field or element words, `v` the word of a
+    /// value of the model) keeps its class, flag and other modelled words,
+    /// word `k` holds `v`; the other objects, the addresses and the
+    /// remembered-set bookkeeping stay; the card of `obj` is marked and no
+    /// mark is lost (its body stores the word and the card byte). These
+    /// ensures keep `Heap::inv`. Only the checked loop calls it (plain Rust,
+    /// not checked by Verus): its four stores establish the requires by
+    /// their run-time checks (TRUSTED.md, "AWAITING THE OWNER").
     #[verifier::external_body]
     #[inline(always)]
     pub fn set_word(&mut self, obj: usize, k: usize, v: usize)
         requires
             obj & 3 == 1,
             exists|id: int| 0 <= id < old(self).objs().len() && #[trigger] old(self).addrs()[id] == obj
-                && !old(self).objs()[id].ro,
+                && !old(self).objs()[id].ro
+                && (old(self).objs()[id].body is Instance || old(self).objs()[id].body is Array)
+                && is_word(old(self).objs()[id], k as int) && k >= 1
+                && !(old(self).objs()[id].body is Array && k == ARRAY_LENGTH_WORD),
+            exists|val: Value| crate::abs::enc(old(self).addrs(), val) == v,
         ensures
             final(self).acct() == old(self).acct(),
             final(self).addrs() == old(self).addrs(),
@@ -115,20 +127,71 @@ claimed `Heap::inv` of the heap after it (Verus assumes the type
 invariant of every value); with the remembered-set clause that claim
 grows. The new ensures say what the body does, and `view::
 lemma_set_word_rs` proves that they imply the clause, so the claim is no
-longer bare. What backs it: no verified code calls `set_word` (only the
-four stores of the checked loop, `machine.rs`, plain Rust for programs not
-accepted, not built on devices); no VeriFast or ESBMC job covers its body
-(it is Rust). The card address it computes is the core's verified
-`write_barrier`'s (same expression); that this address is the C++ card
-of the object's header is `cxx/annotated/heap/remembered_card.render`
-(VeriFast: `GcMetadata::remembered_set_bias` and the published card
-table, `published_card_address`) together with the layout check of
-`CARD_SIZE_LOG_2`. The C++ primitives' own stores (stage E of
-GENERATIONAL.md) are not covered by anything here.
+longer bare.
 
-### 2. `Heap::new` and the calls that may GC (derivation points, V2)
+Why the ensures are true for every call the requires admit (the review's
+finding 8: the first version bounded neither `k` nor `v`, and with `k` the
+header, an array's length word or a word past the object, or `v` the word
+of no value, they were false): `k` is a field word of an instance (`1 <= k
+< 1 + fields`) or an element word of an array (`2 <= k < 2 + length`), so
+the store stays inside the object (no other object changes) and touches
+neither the header (class) nor an array's length word; `v` is the word of
+a value of the model (a smi's word, an object's tagged address, ...), so
+the stored field or element has a model value whose word it is. The card
+byte the body writes is the one `card_marked(obj)` names
+(`Heap::lemma_card_byte`; distinct cards give distinct bytes: the add
+wraps and is injective).
 
-Old (`view.rs`, `Heap::new`):
+The four callers (`machine.rs`; by inspection: plain Rust, programs not
+accepted, not built on devices) establish the requires with their run-time
+checks: `array_at` (INVOKE_AT_PUT's fast path) stores element `n` of an
+object whose class tag is the array tag (or a list's backing array, checked
+by `array_length`) after `n < length`, `n <` the array's length word and
+`!is_ro`; the field stores (`op_store_field`, `op_store_field_this`, the
+field accessor of INVOKE_AT_PUT) store field `f` after `field_store_ok`
+(`f <` the instance's field count from its class bits; not a task's stack
+or id field) and `!is_ro`; `v` is a word of the checked loop's operand
+stack, a value by heap integrity (TRUSTED.md section 1). That the C++'s
+`is_ro` range is the model's `ro` flag, and a heap-tagged word the object
+of the model at that address, are the derivation's (`Heap::new`). No
+verified code calls `set_word`, so no proof uses these ensures; no VeriFast
+or ESBMC job covers its body (it is Rust). The card address it computes is
+the core's verified `write_barrier`'s (same expression); that this address
+is the C++ card of the object's header is
+`cxx/annotated/heap/remembered_card.render` (VeriFast:
+`GcMetadata::remembered_set_bias` and the published card table,
+`published_card_address`) together with the layout check of
+`CARD_SIZE_LOG_2`.
+
+**`Heap::set_byte`** (external_body, no contract; only the checked loop
+calls it: INVOKE_AT_PUT's fast path on a byte array, after its bounds and
+read-only checks) makes the same implicit claim, `Heap::inv` of the heap
+after it, which also grew with `rs_held`. It holds without a new text: the
+store changes one content byte of a byte array (inline or external), which
+`rs_held` does not read (`obj_vals` has no blob bytes; the card bytes,
+`young_base` and `running` are untouched), and the rest of `Heap::inv` is
+as before stage D. No verified code calls it either.
+
+### 2. `Heap::new` and the calls that may GC (derivation points, V2): no change
+
+The first version appended a sentence to the derivation point's text
+("the model's remembered-set bookkeeping: `young_base` is the number of
+objects at the last collection ..., every older, writable object other than
+the running stack that refers to a young object has its card byte
+marked"). **Withdrawn from the trusted text** (the review's finding 10):
+as Verus states it, nothing constrains `young_base` and `running` at these
+points (they are ghost fields of the permissions `Tracked::assume_new`
+creates, and no contract of a call that may GC mentions them), so the
+clause holds for `young_base == 0` and gives no proof a fact; and the
+claimed link ("the binding to the C++'s young boundary is T1's") did not
+exist: T1 (`entry::derive_minor`, GENERATIONAL.md section 9) states E7 on
+the collector's own heap model at the minor collection and never mentions
+the core's ghost fields. Making the link real would need a new trusted
+claim pinning `young_base` at `Heap::new` and after every call that may GC
+to the C++'s young boundary (in an object order the core's model does not
+have), which nobody proposes. The sentence is now a doc comment of
+`Heap::new` labelled "No formal content" (what the ghost fields designate);
+the derivation point's trusted text is the old one, unchanged:
 
 > TRUSTED (derivation point, at entry; the calls that may GC produce the
 > heap after them by their contracts): the process' heap is well formed
@@ -139,21 +202,9 @@ Old (`view.rs`, `Heap::new`):
 > the distinct GC card bytes covering writable objects, under the
 > published bias for this execution interval.
 
-New (appended):
-
-> The model's remembered-set bookkeeping: `young_base` is the number of
-> objects at the last collection (the objects allocated since are young),
-> `running` the running task's stack object; every older, writable object
-> other than the running stack that refers to a young object has its card
-> byte marked (`view::rs_inv`: the C++ barrier and the core's marked it).
-
-As Verus states it, nothing constrains `young_base` and `running` at these
-points (they are ghost fields of the permissions `Tracked::assume_new`
-creates, and no contract of a call that may GC mentions them), so the
-assumed clause holds for `young_base == 0` and gives no proof a fact it
-could not have without it; it states what the fields designate. The
-binding to the C++'s young boundary and its card bytes is the minor
-derivation point's (T1, GENERATIONAL.md section 9; stage C).
+What the core's invariant contributes to T1's E7 is evidence, not a link:
+every verified store of a reference into an existing object marks the card
+of its header (the mutators keep `rs_inv` for every young boundary).
 
 ## 1. Memory views and the memory model (`src/view.rs`)
 
