@@ -424,18 +424,20 @@ for gc_nodes_abi in LP64 ILP32; do
 done
 slow gc-nodes-array-count/LP64                    8  1800
 
-# The page half of the whole-heap collection (mc-mutants/gc-rebuild.sh): one
-# page took 503 s at LP64 (86 s at ILP32), two pages 238 s at ILP32 (ESBMC
-# 8.6, Bitwuzla, 2026-12-09, alone; in the ESP32 configuration 219 s CPU):
-# the LP64 jobs, the ESP32 job and the two-page family with their mutants
-# are in the slow tier.
+# The page half of the whole-heap collection (mc-mutants/gc-rebuild.sh), CPU
+# time (ESBMC 8.6, Bitwuzla, 2026-12-09): one page 128 s at ILP32, 144 s in
+# the devices' ABI, 219 s in the ESP32 configuration, about 500 s at LP64
+# (peak 4.5 GB virtual); two pages 366 s at ILP32 (3.5 GB), about 300 to
+# 350 s in the device configurations, 2677 s at LP64 (peak 6.9 GB virtual):
+# the LP64 jobs, the one-page ESP32 job and the two-page family with their
+# mutants are in the slow tier.
 slow gc-rebuild/LP64                               8  3600
 slow gc-rebuild-window/LP64                        8  3600
 slow gc-rebuild/ILP32-esp32                       6  1800
-for gc_rebuild_abi in LP64 ILP32; do
-  slow "gc-rebuild-two/$gc_rebuild_abi" 8 7200
-  slow "gc-rebuild-two-window/$gc_rebuild_abi" 8 7200
-done
+slow gc-rebuild-two/LP64                          11 10800
+slow gc-rebuild-two-window/LP64                   11 10800
+slow gc-rebuild-two/ILP32                          8  3600
+slow gc-rebuild-two-window/ILP32                   8  3600
 for gc_rebuild_abi in ILP32-esp32 ILP32-abi; do
   slow "gc-rebuild-two/$gc_rebuild_abi" 8 7200
 done
