@@ -1947,7 +1947,7 @@ violate exactly that property):
 | 5 | gen-glue-cards (5) | only the page's own card bytes; all cleared; dirty reported (cards) | one byte past the page | 35 s |
 | 6 | gen-glue-reserve (6), gen-glue-old-reserve (9) | a failed growth leaves tables and records as they were, frees nothing; a successful one keeps the records (fallback, records) | tables freed before the new ones exist; every slot gets the first record | 5 s, 60 s |
 | 7 | gen-glue-fresh (7) | fresh page last, window over it, closed bytes; or window closed at the last old page's top (fresh) | window left open over the old tail | 47 s |
-| 6, 7 | gen-glue-skipped (10; section 17.1) | a skipped full collection changes no generational state (old pages and used words, page list, window, pages taken since the last collection): a full collection owed stays owed and `rust_gen_minor_allowed` refuses; a full collection that ran pays it (its result reduced to the heap's first page) (skipped, ran) | the owed collection forgotten before the skip is known (the review's finding 1 put back); a minor allowed whatever is owed; the pages since reset | 16 s |
+| 6, 7 | gen-glue-skipped (10; section 17.1) | a skipped full collection changes no generational state (old pages and used words, page list, window, pages taken since the last collection): a full collection owed stays owed and `rust_gen_minor_allowed` refuses; a full collection that ran pays it (its result reduced to the heap's first page) (skipped, ran) | the owed collection forgotten before the skip is known (the review's finding 1 put back); a minor allowed whatever is owed; the pages since reset; the owed collection not paid by one that ran | 16 s |
 
 **Acting on the verdicts** (branch `gc/verdict-apply`): the out-of-bounds
 dereference ESBMC reported in `rust_gen_apply_verdicts_of`'s VM-list lambda
@@ -2045,7 +2045,8 @@ ran then clears the flag (group `ran`; its result reduced to the heap's
 first page: with kept pages to record, the card bytes it clears made ESBMC
 run out of memory at 4 GB). Mutants: `gen-glue-skipped-order` (the review's
 order put back), `-allowed` (a minor allowed whatever is owed), `-since`
-(the count reset by the skipped collection). The tail reopening setting the
+(the count reset by the skipped collection), `-ran` (a full collection that
+ran leaves it owed). The tail reopening setting the
 flag (`copying_allocate_slow`, a large function) is reviewed, not extracted.
 
 ### 17.2 Scope: trusted heaps too, with E7 split into two named hypotheses (finding 2)

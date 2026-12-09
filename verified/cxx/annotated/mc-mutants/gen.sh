@@ -120,6 +120,10 @@ for abi in LP64:64 ILP32:32; do
   spawn gen_glue_mutant gen-glue-skipped-allowed "$a" "$b" 10 \
     "skipped: no minor collection before a full collection that ran" \
     "  return !rust_gen_full_next_ && rust_gen_active();" "  return rust_gen_active();" --unwind 4
+  # A full collection that ran leaves the one owed owed (no minor ever again).
+  spawn gen_glue_mutant gen-glue-skipped-ran "$a" "$b" 10 \
+    "ran: a full collection that ran pays the one owed" \
+    "  rust_gen_full_next_ = false;" "" --unwind 4
   # The pages taken since the last collection reset by the skipped one.
   spawn gen_glue_mutant gen-glue-skipped-since "$a" "$b" 10 \
     "skipped: the pages taken since the last collection stay" \
