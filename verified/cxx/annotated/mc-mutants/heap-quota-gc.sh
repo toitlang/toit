@@ -172,12 +172,12 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32; do
     "  return collect_old_space(force_compact);" \
     "  collect_old_space(force_compact);
   return NEW_SPACE_GC;"
-  # Scavenge, INV: the limit after an old-space collection a page above the
-  # quota.
+  # Scavenge, INV: the limit after an old-space collection two pages, not the
+  # quota (above a smaller quota).
   heap_quota_gc_mutant heap-quota-gc-limit "$a" "$b" "$scavenge" heap.cc \
     "the accounting invariant holds after the collection" \
     "    limit_ = max_heap_size_;" \
-    "    limit_ = max_heap_size_ + TOIT_PAGE_SIZE;"
+    "    limit_ = 2 * TOIT_PAGE_SIZE;"
 done
 # The devices' spare page (TOIT_FREERTOS: take_spare_chunk may take a lower
 # fresh page and free the shared one).

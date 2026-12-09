@@ -191,6 +191,12 @@ fast_cap scheduler-target-queue/LP64 5
 # resident, 4.0 GB virtual; its mutant ran out of memory at 4 GB.
 fast_cap gc-rebuild-empty/LP64 6
 fast_cap gc-rebuild-empty-sentinel/LP64 6
+# The scavenge family's mutants at LP64 (mc-mutants/heap-quota-gc.sh): Bitwuzla
+# ran out of memory at 4 GB after about 60 s CPU (2026-12-09).
+fast_cap heap-quota-gc-spare-lost/LP64 8
+fast_cap heap-quota-gc-refund-sign/LP64 8
+fast_cap heap-quota-gc-type/LP64 8
+fast_cap heap-quota-gc-limit/LP64 8
 # 2026-11-29: out of memory at 4 GB; about 5 GB virtual alone.
 fast_cap encode-trace-stack/LP64 7
 # 2026-12-01 (branch fix/receive-quota): out of memory at 4 GB, peak 4.08 GB

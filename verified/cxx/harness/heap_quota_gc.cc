@@ -118,6 +118,13 @@
 
 #include "prelude.h"
 #include <string.h>
+#ifdef TOIT_FREERTOS
+// The devices' Mutex is FreeRTOS's semaphore; the job takes the hosts'
+// declaration (Locker is a stub, S10), as gc_spare_selection.cc does.
+#undef TOIT_FREERTOS
+#include "mutex.h"
+#define TOIT_FREERTOS
+#endif
 #define private public
 #define protected public
 #include "two_space_heap.inc"
@@ -474,7 +481,9 @@ int main() {
   GcMetadata::singleton_.heap_extent_ = 0;
   GcMetadata::singleton_.large_heap_heuristics_ = nondet_int();
   ObjectMemory::spare_chunk_mutex_ = &spare_mutex;
-  Flags::tracegc = false;
+#ifndef TOIT_FREERTOS
+  Flags::tracegc = false;  // (a constant false on devices)
+#endif
   // The collection counts (statistics), in their range (ObjectHeap::
   // next_gc_count wraps at the limit).
   const word count_limit = Smi::MAX_SMI_VALUE < INT32_MAX ? Smi::MAX_SMI_VALUE : INT32_MAX;
