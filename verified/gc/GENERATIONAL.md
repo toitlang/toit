@@ -2147,3 +2147,40 @@ is the old, approved one, and a doc comment labelled "No formal content"
 says what the ghost fields designate. What the core contributes to E7 is
 stated in E7 itself: every verified store marks the card (proved for every
 young boundary).
+
+### 17.6 Device builds and checks
+
+**Device builds unchanged.** The option is hosts only; every C++ change
+of this section is under `TOIT_SANDBOX_RUST_GC_GEN`. The classic ESP32
+firmware (format 2 on the core, sandboxes on, the IRAM settings of
+gc-rust-floor), at the main line (bbc8ed6c3) and at this branch, without
+and with Kconfig `TOIT_SANDBOX_RUST_GC`: 15 of 17 loaded sections
+identical; `.flash.appdesc` differs in the git describe string only;
+`.flash.text` in exactly four bytes, the verification epoch's word
+(`e9d0cdb2` on the main line, `8593a53f` here: `view.rs`, an input of the
+epoch, changed in stage D and in section 17.4, spec and comments only).
+The device staticlib (`verified/vmverify/staticlib`, device profile, the
+proved collector linked) for `xtensa-esp32-none-elf` and
+`thumbv7m-none-eabi`: identical to the main line's after normalization
+(`opentoit-sandbox-artifacts/gc-generational/cmpcode.sh`).
+
+**Checks** (logs in the worktree's `build/logs/`, summary in
+`opentoit-sandbox-artifacts/gc-generational/consolidated.md`):
+`verified/check.sh --tests --slow --only verus,verus32,verus-cargo,
+verus-gc,rlimit-margin,audit,audit-test,contracts,epoch,epoch-self-test,
+spec-tests,no-python` passed (spec 1277, core 1381, core-split 1383 at 64
+bits; 1277, 1383, 1385 at 32; the collector 651 at both widths; no
+function above 50 % of its limit, no limit raised; `THEOREMS.txt`
+unchanged); `verified/gc/check.sh` all sections passed; the sandbox ctests
+and `sandbox-off` on the default build passed (189); on a host build with
+the option, `tests/sandbox/rust-gc/` 7/7 (with `minor-test.toit-
+tail-skip`), the sandbox ctests in `rust-inplace-minor-all` with verify
+mode 198/199 (default policy) and 197/199 (generations forced on, a 32 kB
+young space), the whole host ctest suite (`rust-gc-all` in
+`rust-inplace-minor-all`, verify mode) 1302/1303: the failures are the
+ones of stage C (`cli/large-array-chain-snapshot` times out at its 120 s
+limit in verify mode, 3.1 s without; `net/http-read-all-test` runs out of
+memory at its quota with a 32 kB young space), no verify-mode stop;
+`render.sh --check` 86 ok; the model-checker pitfall guard clean; the
+fast-tier glue families `gen-glue*` (46 entries) and `gc-nodes*` (10)
+without failure.
