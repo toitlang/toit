@@ -2253,6 +2253,7 @@ done
 # symbolic floor settings give the room every value the device's can.
 spawn heap_quota equivalence heap-quota-floor-grow ILP32-esp32 32 heap_quota_step -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
 spawn heap_quota equivalence heap-quota-floor-external ILP32-esp32 32 heap_quota_step -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+spawn heap_quota equivalence heap-quota-floor-node ILP32-esp32 32 heap_quota_step -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=32 --unwind 3
 # The hosts' floor mutants, here too; and the device branches': the floor
 # setting taken as bytes instead of KB, the growth headroom dropped.
 spawn heap_quota_mutant heap-quota-floor-grow-skipped ILP32-esp32 32 heap_quota_step third_party/dartino/two_space_heap.cc \
@@ -2263,6 +2264,10 @@ spawn heap_quota_mutant heap-quota-floor-external-skipped ILP32-esp32 32 heap_qu
   "a sandbox's heap growth leaves the floor and the growth headroom free" \
   "!process_->sandbox_floor_allows(length)" "false" \
   -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+spawn heap_quota_mutant heap-quota-floor-node-skipped ILP32-esp32 32 heap_quota_step heap.cc \
+  "a sandbox's heap growth leaves the floor and the growth headroom free" \
+  "!process->sandbox_floor_allows(CALLABLE_FINALIZER_NODE_BYTES)" "false" \
+  -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=32 --unwind 3
 spawn heap_quota_mutant heap-quota-floor-esp32-kconfig-unit ILP32-esp32 32 heap_quota_step process.cc \
   "a sandbox's heap growth leaves the floor and the growth headroom free" \
   "return static_cast<word>(CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB) * KB;" "return static_cast<word>(CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB);" \
@@ -2278,6 +2283,7 @@ spawn heap_quota_mutant heap-quota-floor-esp32-no-headroom ILP32-esp32 32 heap_q
 # only refuses), with a mutant each.
 spawn heap_quota equivalence heap-quota-grow ILP32-esp32 32 heap_quota_step "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
 spawn heap_quota equivalence heap-quota-external ILP32-esp32 32 heap_quota_step "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+spawn heap_quota equivalence heap-quota-node ILP32-esp32 32 heap_quota_step "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=32 --unwind 3
 spawn heap_quota equivalence heap-quota-run ILP32-esp32 32 heap_quota_run "${ESP32_CONFIG[@]}" --unwind 4
 spawn heap_quota_mutant heap-quota-past-limit ILP32-esp32 32 heap_quota_step heap.cc \
   "the heap stays within its quota" \

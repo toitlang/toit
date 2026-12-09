@@ -99,6 +99,17 @@ static void* observed_malloc(size_t size) {
   reads_at_malloc = cxxv_free_reads;
   return malloc(size);
 }
+// NODE's allocation, `_new` (new (std::nothrow)), is malloc too: the
+// nothrow allocation function replaced by one that records the read the
+// same way (admit_callable_finalizer_node's sandbox_floor_allows). It
+// succeeds: ESBMC constructs at a null result of a replaced nothrow
+// allocation function, and a failed allocation takes no memory, which the
+// floor property holds of trivially (the hosts' floor job has the path).
+void* operator new(size_t size, const std::nothrow_t&) noexcept {
+  void* result = observed_malloc(size);
+  CXXV_ASSUME(result != nullptr);
+  return result;
+}
 #define malloc observed_malloc
 #endif
 #define private public

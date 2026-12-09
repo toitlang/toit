@@ -1291,9 +1291,9 @@ never saturates; (D) `O` and `N` are page multiples.
   plus the growth headroom plus what it took. The three sites are
   `OldSpace::allocate_in_new_chunk` (through
   `TwoSpaceHeap::max_external_allocation`), `AllocationManager::alloc` and
-  `ObjectHeap::admit_callable_finalizer_node` (`sandbox_floor_allows`; the
-  ESP32-configuration floor jobs cover the first two: their check observes
-  `malloc`, the node comes from `new`). The other sites that take system
+  `ObjectHeap::admit_callable_finalizer_node` (`sandbox_floor_allows`; also
+  in the ESP32 configuration, ILP32-esp32, where the job observes the
+  node's `new (std::nothrow)` as it observes `malloc`). The other sites that take system
   memory for a sandbox are not covered (the gap for the VM-wide floor);
   the inventory of branch proofs/uncharged-memory (every allocation that
   code a sandboxed program reaches makes outside its quota; bytes on a
