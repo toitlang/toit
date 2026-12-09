@@ -2333,3 +2333,31 @@ exercises, and wording still false in details. Fixed:
   through the pointer `collect_minor` passes, unseen by the scan) is
   watched with its one caller; each line names its job; the self-test
   plants a writer only that configuration compiles.
+
+**Claim, tag, and what the cited job exercises** (the jobs run the VM's
+functions, extracted from src/; bounds as in section 16.2):
+
+| Claim | Tag | What is exercised |
+|---|---|---|
+| E1, E8: the young table is the list's young pages, sorted | model-checked `gen-glue-young-table`; checked `check_ftab` | `rust_gen_young_table`, up to 2 old and 2 young pages, symbolic starts |
+| E4: an old key's callback node gets the queued kind, its VM node is left out | model-checked `gen-glue-nodes`, `gen-glue-is-old` | `rust_gen_node_count_of`, `rust_gen_fill_nodes_of` with a harness `is_old`; `rust_gen_is_old` over up to 3 sorted starts |
+| E6 `octx_ok` | checked `check_octx` | run time |
+| E6 the tables from the records | model-checked `gen-glue-old-tables` | `rust_gen_old_tables`, up to 2 pages |
+| E6 the records after a minor / a full collection | model-checked `gen-glue-relink` / `gen-glue-full` | `rust_gen_relink`, up to 3 + 3 pages / `rust_gen_after_full`'s recording branch, 1-2 kept pages, the card clearing by job 5's contract |
+| E6 the card bytes: the right byte; they exist | VeriFast `remembered_card.render`; model-checked `gc-host-pages` (bounded), reviewed | the barrier's address; the hosts' page allocator |
+| E6 `old_ok`: no minor while an object lies past an old page's used words | checked (`collect_minor`'s first test); model-checked `gen-glue-skipped`, `gen-glue-full`; `gc-rebuild-*` without the option; reviewed | `rust_gen_after_full` (both branches), `rust_gen_minor_allowed`; `SandboxRustCollector::collect` and `TwoSpaceHeap::collect` without the option; the sequencing with it and the flag's setting in `copying_allocate_slow`: reviewed |
+| E6 `otiled` at the last collection; (i)-(iii) since | proved (tiling); reviewed; model-checked (iii) | theorems; source review |
+| E7 the running stack's place and card | model-checked `gen-glue-running`; proved `grun::lemma_rs_running` | `rust_gen_find_running` (address arithmetic) |
+| E7 no young object after a collection; the cards cleared are the heap's own | proved `gen::lemma_rs_empty_young`; model-checked `gen-glue-cards`, `gen-glue-full`; reviewed | `rust_gen_clear_cards` on one page; the pages a full collection clears; the pages `collect_minor` clears: reviewed |
+| E7 the core's stores | proved | `set_field`, `set_element`, `array_copy` ensure `card_marked(obj)` |
+| E7 the C++ of an untrusted process | assumed H-CARDS-U | `[prim_cards]`: VeriFast and bounded ESBMC per primitive; the VM's other stores reviewed |
+| E7 the C++ of a trusted process | assumed H-CARDS-T | a sample of 11 stores; the default collector; verify mode |
+| E9 the buffers | reviewed; model-checked `gen-glue-reserve` | `rust_gen_reserve` |
+| T2 roots written back; sentinels; mark bits; no word below the used words | reviewed | |
+| T2 verdicts | model-checked `gen-glue-apply` (with `gen-glue-is-old`), `gc-nodes*` | `rust_gen_apply_verdicts_of`: 1 registered, 1 queued, up to 2 VM nodes, harness `is_old`; the shared callback path |
+| T2 relink, each freed page once, no page added | model-checked `gen-glue-relink` | `rust_gen_relink` |
+| T2 fresh page, window closed | model-checked `gen-glue-fresh` | `rust_gen_fresh_page` |
+| T2 failures change nothing | proved (frame); model-checked `gen-glue-reserve`, `gen-glue-old-reserve`; reviewed | growth failures; `collect_minor`'s early returns reviewed |
+| T2 after a full collection that ran | model-checked `gen-glue-full`, `gen-glue-fresh` | as E6 |
+| T2 a skipped full collection | model-checked `gen-glue-skipped`; `gc-rebuild-*` without the option; reviewed | as E6 `old_ok` |
+| T2 the policy obligation | checked; model-checked `gen-glue-skipped`, `gen-glue-full`; reviewed | as E6 `old_ok` |
