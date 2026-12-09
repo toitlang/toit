@@ -112,6 +112,9 @@ toit::Event unmeasured event_ec618.h's (EC618 only: an enum with the fixed type 
 toit::Ec618EventSource unmeasured event_sources/uart_ec618.h (EC618 only) and event_worker_start.cc's harness stand-in (whose own storage, sizeof of the stand-in, the harness places it in)
 toit::ObservedInstance unmeasured a harness type (event_worker_start.cc): the instance pointer of its Ec618EventSource stand-in, not compiled for any device
 toit::SpawnThread unmeasured a harness type (ec618_thread_spawn.cc): the thread object the job spawns, not compiled for any device
+toit::SandboxRustCollector unmeasured src/sandbox_gc.cc, built only with TOIT_SANDBOX_RUST_GC (the probe builds without it): the glue's own class; the gc-rebuild jobs reach its members by name, nothing reads it as bytes
+toit::SandboxRustCollector unprobed its int64 members are the phase times (diagnostics, written and read by name); the gc-rebuild jobs run in the devices' layout too (ILP32-abi)
+toit::SandboxRustCollector::RootSlots unmeasured src/sandbox_gc.cc (TOIT_SANDBOX_RUST_GC only): a RootCallback with a pointer and a word, reached by name and through its virtual do_roots
 
 # --- The scalar facts of abi-probe.cc (the abi configuration against a device).
 fact int32_is_int esp32,esp32s3,esp32c6,ec618 newlib's int32_t is long (glibc's int): the same width and conversions on a 32-bit target (device-differences.toml)

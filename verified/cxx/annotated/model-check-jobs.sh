@@ -132,8 +132,9 @@ device_abi core-entry-checked
 device_abi encoder-collections
 device_abi encoder-scalar
 # The page half of the collection (mc-mutants/gc-rebuild.sh): the heap's
-# structs hold 64-bit members (device-mc-check.sh: abi).
+# structs hold 64-bit members (device-mc-check.sh: abi); all three families.
 device_abi gc-rebuild
+device_abi gc-rebuild-empty
 device_abi gc-rebuild-two
 
 # The families whose code under test compiles otherwise with the firmware's

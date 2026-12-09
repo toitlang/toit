@@ -1334,8 +1334,8 @@ never saturates; (D) `O` and `N` are page multiples.
   `gc-rebuild-empty`, `gc-rebuild`, `gc-rebuild-two`,
   `verified/cxx/harness/gc_rebuild.cc`, the VM's `TwoSpaceHeap::collect`
   and `SandboxRustCollector::collect` extracted from `src/sandbox_gc.cc`,
-  LP64 and ILP32, each also in the ESP32 configuration and the one- and
-  two-page ones in the devices' struct layout (ILP32-abi), a mutant per
+  LP64 and ILP32, each also in the ESP32 configuration and in the devices'
+  struct layout (ILP32-abi), a mutant per
   property group): for heaps of exactly 0, 1 and 2 pages in any list order
   with any allocation window, one root, one VM node, any table capacity and
   a growth that may fail, any policy kind, pool, spare-page and reopen
