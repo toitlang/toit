@@ -4852,6 +4852,22 @@ external memory, a nondet key word) does not round-trip through a pointer:
 an invalid or some other object). A value that stands for an address must
 be the address of a real object (a pool in the harness).
 
+**Stores through computed addresses** (a cost, not another program; met
+writing gc_rebuild.cc, opentoit-sandbox-artifacts/gc-page-rebuild). ESBMC's
+value sets are per object: a load from a malloc'd table at any offset may
+be anything ever stored into the table, and an integer made from a pointer
+keeps that pointer's objects. A store through an address computed from
+such a load (`write_sentinel_at(chunks[i]->start() + (tused[i] << 2))`)
+becomes a conditional update of every field of every such object, and a
+list's anchor is among the pages its iterator may yield, so the object
+holding the anchor (the heap, inside the process) was among them: the
+solver ran out of memory at 8 GB. What made the job tractable: the heap
+under test an object of its own; page, metadata and root-value addresses
+as integers without provenance (a nondet value assumed equal to the
+address); constant counts per job (symbolic table offsets cost as much);
+stubs that compare page pointers instead of reading their fields; the
+harness's own list checks through the descriptors' links, not a walk.
+
 ## What remains trusted in the C++
 
 * VeriFast itself; Clang's AST (the translator prints what Clang parsed);

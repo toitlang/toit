@@ -144,6 +144,7 @@ device_abi encoder-scalar
 # wrapper) have their ILP32-esp32 jobs written out in run.sh.
 device_esp32 event-monitor-lifetime
 device_esp32 gc-process-epoch
+device_esp32 gc-rebuild
 device_esp32 mailbox-quota-notice
 device_esp32 mailbox-quota-run
 device_esp32 mailbox-quota-step
@@ -179,6 +180,10 @@ fast_cap scheduler-notify/LP64 11
 fast_cap ipc-byte-array-visit/ILP32 6
 fast_cap scheduler-worker-handoff/LP64 6
 fast_cap scheduler-target-queue/LP64 5
+# The page half's empty heap at LP64 (mc-mutants/gc-rebuild.sh): peak 3.1 GB
+# resident, 4.0 GB virtual; its mutant ran out of memory at 4 GB.
+fast_cap gc-rebuild-empty/LP64 6
+fast_cap gc-rebuild-empty-sentinel/LP64 6
 # 2026-11-29: out of memory at 4 GB; about 5 GB virtual alone.
 fast_cap encode-trace-stack/LP64 7
 # 2026-12-01 (branch fix/receive-quota): out of memory at 4 GB, peak 4.08 GB
@@ -411,3 +416,16 @@ for gc_nodes_abi in LP64 ILP32; do
   slow "gc-nodes-wide-keep/$gc_nodes_abi" 4 1800
 done
 slow gc-nodes-array-count/LP64                    8  1800
+
+# The page half of the whole-heap collection (mc-mutants/gc-rebuild.sh): one
+# page took 503 s at LP64 (86 s at ILP32), two pages 238 s at ILP32 (ESBMC
+# 8.6, Bitwuzla, 2026-12-09, alone): the LP64 jobs and the two-page family
+# with their mutants are in the slow tier.
+slow gc-rebuild/LP64                               8  3600
+slow gc-rebuild-window/LP64                        8  3600
+for gc_rebuild_abi in LP64 ILP32; do
+  slow "gc-rebuild-two/$gc_rebuild_abi" 8 7200
+  slow "gc-rebuild-two-window/$gc_rebuild_abi" 8 7200
+done
+slow gc-rebuild-two-order/ILP32                     8  3600
+slow gc-rebuild-two-spare/ILP32                     8  3600
