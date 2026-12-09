@@ -53,6 +53,10 @@ gc-metadata-commit branches toit::GcMetadata::round_metadata_extent covered-by g
 gc-metadata-layout pages covered-by gc-metadata-layout-esp32/ILP32 the same harness with TOIT_FREERTOS and the ESP32 metadata prefix (4 KB pages)
 gc-metadata-layout branches toit::GcMetadata::initialize covered-by gc-metadata-layout-esp32/ILP32 the ESP32 internal-RAM metadata prefix (CXXV_ESP32)
 gc-spare-exchange branches toit::ObjectMemory::take_spare_chunk covered-by gc-spare-selection/ILP32 the device's lower-candidate spare page (TOIT_FREERTOS)
+heap-quota-gc-scavenge branches toit::ObjectMemory::take_spare_chunk covered-by heap-quota-gc-freertos/ILP32 the device's lower-candidate spare page (TOIT_FREERTOS): the same harness and counts with TOIT_FREERTOS
+heap-quota-gc-scavenge char reviewed the only char-dependent code is collect_new_space's tracing (snprintf into char buffers under Flags::tracegc), off in the jobs and a constant false on the devices
+heap-quota-gc-old char reviewed the only char-dependent code is collect_old_space's tracing (snprintf into char buffers under Flags::tracegc), off in the jobs and a constant false on the devices
+heap-quota-gc-old-grow char reviewed as heap-quota-gc-old: collect_old_space's tracing only
 encoder-frames branches toit::EncodeFrameCallback::_include covered-by encoder-frames-freertos/ILP32 the devices' 40-frame trace cap (CXXV_FREERTOS_TRACE)
 encoder-frames branches toit::EncodeFrameCallback::number_of_frames_to_write covered-by encoder-frames-freertos/ILP32 the devices' 40-frame trace cap
 gc-compaction-card-rank branches int_toit::Utils::popcount<unsigned_int> covered-by popcount-xtensa/ILP32 the Xtensa table loop equals the bit count for every value
