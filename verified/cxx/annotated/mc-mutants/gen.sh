@@ -149,10 +149,10 @@ for abi in LP64:64 ILP32:32; do
   spawn gen_glue_mutant gen-glue-full-tail "$a" "$b" 11 \
     "full: with generations on, no kept page's tail is reopened" \
     "  rust_tail_chunk_ = null;  // No allocation into the tail of a kept page." "" --unwind 5
-  # The fresh-page rule applied with generations off too.
+  # The fresh-page rule applied with generations off too (without a spare page).
   spawn gen_glue_mutant gen-glue-full-off "$a" "$b" 11 \
     "full: with generations off, the window and the tail stay as the collector left them" \
-    "  if (!rust_gen_active()) {" "  if (false) {" --unwind 5
+    "  if (!rust_gen_active()) {" "  if (!rust_gen_active() && kept_spare) {" --unwind 5
   # No room for the records: generations off, but the stale records kept.
   spawn gen_glue_mutant gen-glue-full-room "$a" "$b" 11 \
     "full: without room for the records, generations are off" \
