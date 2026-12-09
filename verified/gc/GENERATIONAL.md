@@ -2190,4 +2190,5 @@ depends on the page size or the struct layout had no device run and no
 and the harness's heap storage was a `char` array of `sizeof
 (TwoSpaceHeap)`, a sizeof of a polymorphic class that the poly-view check
 rejects (ESBMC may lay such a class out larger than Clang); it now comes
-from `calloc`.
+from `calloc`. With both, `verified/check.sh --tests --only cxx-device,
+layout-device,counter-access,counter-access-self-test` passes.
