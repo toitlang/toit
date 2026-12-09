@@ -110,6 +110,20 @@ class ObjectHeap {
   // written back; QUEUE: the same and the node moved to the queue; DELETE:
   // unlinked and deleted; FREE: the external memory freed, then DELETE).
   void rust_gc_apply_verdicts(const uword* nodes, const uword* external);
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+  // The node array of a minor collection (src/sandbox_gc.cc, SandboxRust-
+  // Collector::collect_minor; verified/gc/src/gfin.rs): as above, but a
+  // callback node whose key is old ([is_old]) gets the queued Toit kind (2:
+  // KEEP whatever its key, gfin::theorem_queued_keep; the C++ keeps the node
+  // in its list) and a VM node whose key is old is left out (the collector
+  // would DELETE it, gfin::theorem_old_key_delete; its key does not move and
+  // it has no lambda). [is_old] must give the same answers in both calls
+  // (the old pages before the collection; a left-out node's key is unchanged).
+  typedef bool (*RustGenIsOld)(void* data, HeapObject* key);
+  word rust_gen_node_count(word* callback_nodes, RustGenIsOld is_old, void* data);
+  void rust_gen_fill_nodes(uword* nodes, uword* external, RustGenIsOld is_old, void* data);
+  void rust_gen_apply_verdicts(const uword* nodes, const uword* external, RustGenIsOld is_old, void* data);
+#endif
 #endif
 
 #ifdef TOIT_ESP32

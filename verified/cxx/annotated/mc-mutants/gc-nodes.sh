@@ -5,8 +5,10 @@
 # assumption sandbox_gc_verdicts): rust_gc_node_count_of,
 # rust_gc_fill_nodes_of and rust_gc_apply_verdicts_of (src/heap.cc; the
 # ObjectHeap members pass the heap's lists), the harness ../harness/
-# gc_nodes.cc; jobs and mutants in this one file (sourced by run.sh with the
-# other areas: every helper is defined). Families:
+# gc_nodes.cc with CXXV_NODES_MINOR=0; jobs and mutants in this one file
+# (sourced by run.sh with the other areas: every helper is defined). The
+# minor collection's family of the same harness, gen-glue-apply, is in
+# gen.sh. Families:
 #   gc-nodes-array  the count and the array (CXXV_NODES_PART=0), lists of up
 #                   to 2 registered, 2 queued and 2 VM nodes;
 #   gc-nodes        acting on the verdicts (CXXV_NODES_PART=1), up to 1 of
@@ -14,12 +16,12 @@
 #                   queued node behind a queued one);
 #   gc-nodes-wide   the same with up to 2 registered nodes (slow tier).
 # Each mutant is a minimal defect of src/ that must violate exactly the named
-# property (the harness checks the groups in the order count, fill,
+# property (the harness checks the groups in the order count, fill, left,
 # verdict, free, delete, lists, keep, queue, order, so that each mutant's
 # first violated property is its own). The unwinding bound is the largest
 # list plus 2 (a list's loops run at most its length plus one times).
 
-GC_NODES_CONFIG=(-DTOIT_SANDBOX_COPYING_HEAP -DTOIT_SANDBOX_RUST_GC)
+GC_NODES_CONFIG=(-DTOIT_SANDBOX_COPYING_HEAP -DTOIT_SANDBOX_RUST_GC -DCXXV_NODES_MINOR=0)
 GC_NODES_ARRAY=("${GC_NODES_CONFIG[@]}" -DCXXV_NODES_PART=0 -DCXXV_NC=2 -DCXXV_NQ=2 -DCXXV_NV=2 --unwind 8)
 GC_NODES_APPLY=("${GC_NODES_CONFIG[@]}" -DCXXV_NODES_PART=1 -DCXXV_NC=1 -DCXXV_NQ=1 -DCXXV_NV=1 --unwind 5)
 GC_NODES_WIDE=("${GC_NODES_CONFIG[@]}" -DCXXV_NODES_PART=1 -DCXXV_NC=2 -DCXXV_NQ=1 -DCXXV_NV=1 --unwind 6)

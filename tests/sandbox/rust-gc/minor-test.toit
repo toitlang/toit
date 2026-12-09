@@ -1,0 +1,285 @@
+// Copyright (C) 2026 Toit contributors.
+// Use of this source code is governed by a Zero-Clause BSD license that can
+// be found in the tests/LICENSE file.
+
+/**
+Tests the proved minor collection (CMake TOIT_SANDBOX_RUST_GC_GEN,
+  TOIT_SANDBOX_GC=rust-inplace-minor-all; verified/gc/GENERATIONAL.md section
+  15): references from old objects to young ones through every store path
+  survive a minor collection with their contents (instance fields, array
+  elements, array replace and list growth, a suspended task's stack, an old
+  weak map, finalizers on young and old keys).
+
+Run in verify mode (TOIT_SANDBOX_GC_VERIFY=1): before each minor collection
+  the VM checks that every old object holding a young reference has a dirty
+  card (a store that missed the write barrier stops the VM), after it every
+  reference of the heap. Arguments: none (the store paths), "buffer" (run
+  with a tiny root buffer, TOIT_SANDBOX_GC_GEN_ROOM: a minor collection
+  whose remembered slots do not fit falls back to a full one, nothing lost),
+  "stress" (minor and full collections alternating with mutations of old
+  objects).
+*/
+
+import expect show *
+import monitor show Channel
+import system show process-stats STATS-INDEX-GC-COUNT STATS-INDEX-FULL-GC-COUNT
+
+minors := 0
+fulls-instead := 0
+
+gc-count -> int: return (process-stats)[STATS-INDEX-GC-COUNT]
+full-count -> int: return (process-stats)[STATS-INDEX-FULL-GC-COUNT]
+
+/// A full collection: every survivor is old afterwards.
+full-gc -> none:
+  process-stats --gc
+
+/**
+Allocates garbage until a collection happens. Returns whether it was a minor
+  one (the full-collection count did not change).
+*/
+collect-young -> bool:
+  gc := gc-count
+  full := full-count
+  sink := null
+  while gc-count == gc:
+    sink = Array_ 64: it
+  if full-count == full:
+    minors++
+    return true
+  fulls-instead++
+  return false
+
+class Holder:
+  field := null
+  other := null
+  constructor:
+  constructor .field:
+
+young-string tag/string i/int -> string:
+  return "$tag-$i-$(i * 7)"
+
+/**
+A live old space of about 2 MB: the heap's limit (twice the heap after the
+  last full collection) leaves room for many minor collections of a small
+  young space (TOIT_SANDBOX_GC_YOUNG_KB) before the old space doubles.
+*/
+ballast := List 4000: Array_ 64: it
+
+main args:
+  mode := args.is-empty ? "paths" : args[0]
+  expect-equals 4000 ballast.size
+  if mode == "paths":
+    test-fields
+    test-array-elements
+    test-replace
+    test-list-growth
+    test-task-stack
+    test-weak-map
+    test-finalizers
+    // The policy may turn a minor collection into a full one (a minor that
+    // freed little); most of the collections above must still be minor.
+    expect minors > 10
+  else if mode == "buffer":
+    test-buffer-full
+  else if mode == "stress":
+    test-stress
+  else:
+    throw "unknown mode $mode"
+  print "minors=$minors fulls-instead=$fulls-instead"
+
+test-fields -> none:
+  holders := List 200: Holder
+  full-gc
+  5.repeat: | round |
+    holders.size.repeat: | i |
+      h/Holder := holders[i]
+      h.field = young-string "field$round" i
+      h.other = Holder (young-string "nested$round" i)
+    collect-young
+    holders.size.repeat: | i |
+      h/Holder := holders[i]
+      expect-equals (young-string "field$round" i) h.field
+      expect-equals (young-string "nested$round" i) h.other.field
+
+test-array-elements -> none:
+  array := Array_ 500
+  full-gc
+  5.repeat: | round |
+    array.size.repeat: array[it] = young-string "elem$round" it
+    collect-young
+    array.size.repeat: expect-equals (young-string "elem$round" it) array[it]
+
+test-replace -> none:
+  old-array := Array_ 300
+  old-list := List 300
+  full-gc
+  4.repeat: | round |
+    young/Array_? := Array_ 300: young-string "repl$round" it
+    old-array.replace 0 young 0 300
+    young-list/List? := List 300: young-string "lrepl$round" it
+    old-list.replace 0 young-list
+    young = null
+    young-list = null
+    collect-young
+    300.repeat:
+      expect-equals (young-string "repl$round" it) old-array[it]
+      expect-equals (young-string "lrepl$round" it) old-list[it]
+
+test-list-growth -> none:
+  list := []
+  full-gc
+  // Growing an old list gives it a young backing store (a field store into
+  // the old list object).
+  1000.repeat: list.add (young-string "grow" it)
+  collect-young
+  1000.repeat: expect-equals (young-string "grow" it) list[it]
+
+test-task-stack -> none:
+  requests := Channel 1
+  responses := Channel 1
+  task::
+    local := null
+    local-round := -1
+    while true:
+      n/int := requests.receive
+      if local:
+        // The young objects this (old, suspended) stack held across the
+        // collection.
+        expect-equals 100 local.size
+        local.size.repeat: expect-equals (young-string "stack$local-round" it) local[it]
+      if n < 0:
+        responses.send true
+        break
+      local = List 100: young-string "stack$n" it
+      local-round = n
+      responses.send true
+  requests.send 0
+  responses.receive
+  full-gc  // The task's stack is old now.
+  8.repeat: | round |
+    requests.send round + 1
+    responses.receive
+    collect-young
+  requests.send -1
+  responses.receive
+
+test-weak-map -> none:
+  map := Map.weak
+  keep := List 100
+  full-gc  // The map is old.
+  3.repeat: | round |
+    100.repeat:
+      value := young-string "weak$round" it
+      keep[it] = value
+      map[it] = value
+    100.repeat:
+      // Not kept: may be zapped by a full collection, never left dangling.
+      map[1000 + it] = young-string "loose$round" it
+    collect-young
+    100.repeat: expect-equals (young-string "weak$round" it) (map.get it)
+    100.repeat:
+      value := map.get (1000 + it)
+      if value != null: expect-equals (young-string "loose$round" it) value
+  full-gc
+  100.repeat: expect-equals (young-string "weak2" it) (map.get it)
+
+test-finalizers -> none:
+  ran := {}
+  // An old key: kept by a minor collection (old objects are alive in it),
+  // finalized after a full one.
+  old-key/Holder? := Holder "old"
+  add-finalizer old-key:: ran.add "old"
+  full-gc
+  old-key = null
+  full-before := full-count
+  collect-young
+  sleep --ms=100
+  if full-count == full-before: expect-not (ran.contains "old")
+  // Young keys: unreachable at a minor collection, so finalized.
+  10.repeat: | i |
+    key := Holder "young$i"
+    add-finalizer key:: ran.add "young$i"
+  collect-young
+  sleep --ms=100
+  // A young key referenced from an old object survives.
+  holder := Holder
+  full-gc
+  holder.field = Holder "held"
+  add-finalizer holder.field:: ran.add "held"
+  collect-young
+  sleep --ms=100
+  expect-not (ran.contains "held")
+  expect-equals "held" holder.field.field
+  full-gc
+  sleep --ms=100
+  expect (ran.contains "old")
+  10.repeat: expect (ran.contains "young$it")
+  expect-not (ran.contains "held")
+  holder.field = null
+  full-gc
+  sleep --ms=100
+  expect (ran.contains "held")
+
+test-buffer-full -> none:
+  // TOIT_SANDBOX_GC_GEN_ROOM is tiny: more remembered young references than
+  // the root buffer holds make the minor collection fall back to a full
+  // one (MINOR_FULL); nothing may be lost.
+  array := Array_ 2000
+  full-gc
+  3.repeat: | round |
+    // One young object in every slot: 2000 remembered slots, no allocation
+    // (and so no collection) while they are stored.
+    young := young-string "buf$round" round
+    array.size.repeat: array[it] = young
+    expect-not collect-young
+    array.size.repeat: expect-equals (young-string "buf$round" round) array[it]
+  // Few remembered references fit: minor collections again.
+  small := Array_ 4
+  full-gc
+  4.repeat: | round |
+    small.size.repeat: small[it] = young-string "few$round" it
+    collect-young
+    small.size.repeat: expect-equals (young-string "few$round" it) small[it]
+  expect minors > 0
+
+test-stress -> none:
+  // Old structures mutated with young values between minor collections and
+  // the occasional full one; every value checked after each collection.
+  holders := List 64: Holder
+  array := Array_ 256
+  list := []
+  map := {:}
+  expected := List 256
+  full-gc
+  seed := 12345
+  next := :: seed = (seed * 1103515245 + 12345) & 0x7fff_ffff; seed
+  200.repeat: | round |
+    40.repeat:
+      choice := (next.call) % 5
+      index := (next.call) % 256
+      value := young-string "s$round" index
+      if choice == 0:
+        array[index] = value
+        expected[index] = value
+      else if choice == 1:
+        (holders[index % 64] as Holder).field = value
+      else if choice == 2:
+        list.add value
+        if list.size > 500: list = list[250..].copy
+      else if choice == 3:
+        map[index] = value
+      else:
+        (holders[index % 64] as Holder).other = Holder value
+    if round % 17 == 0:
+      full-gc
+    else:
+      collect-young
+    256.repeat:
+      if expected[it] != null: expect-equals expected[it] array[it]
+    map.do: | k v | expect (v.starts-with "s")
+    list.do: expect (it.starts-with "s")
+    holders.do: | h/Holder |
+      if h.field != null: expect (h.field.starts-with "s")
+      if h.other != null: expect (h.other.field.starts-with "s")
+  expect minors > 50

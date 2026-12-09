@@ -23,6 +23,138 @@ permissions (section 1). What remains, all of it:
 | Layout constants | src/layout.rs, checked against the C++ headers at build time (section 3) | |
 | FFI structs and trampolines | ffi.rs plain items, `cold!`, the `*_raw` trampolines | section 2, 4 |
 
+## AWAITING THE OWNER: the remembered-set invariant in the heap view (branch gc/generational-core-barrier-2)
+
+**Not approved.** Stage D of the generational collector
+(verified/gc/GENERATIONAL.md section 3.3) makes the remembered-set
+invariant part of `view::Heap`'s type invariant. Two trusted texts are
+extended; the branch implements both, and the integration branch does not
+take them before the owner approves.
+
+What the core proves (no trust): `HeapMem` gains the ghost fields
+`young_base` (the young objects are the ids from it on) and `running` (the
+running task's stack object), and holds the card-byte permissions
+(`HeapMem::cards`; they were a separate field of `Heap`, now part of the
+heap model `Heap::new` derives, so `Heap::new` has one `assume_new`
+fewer); `Heap::inv` gains `young_base <= objs.len()` and `rs_held`
+(opaque): every object with an id below `young_base`, not `running`, not
+read-only, that holds a reference to a young object (`view::young_ref`)
+has its card marked. Every verified mutator keeps it: the field and
+element stores and the array copy store the word(s) and then the card byte
+in one mutation of the heap model (`store_marked`, `copy_marked`: the type
+invariant is checked after both), inline allocation because marks only
+accumulate and the new object is young, blob stores because a blob holds
+no references. Public: `view::rs_inv`, `Heap::rs_inv_holds` (no code),
+`Heap::{young_base, running, bias, card_byte}`, `Heap::lemma_card_byte`
+(the link of `card_marked` to the card byte at `card_index(obj) + bias`,
+wrapping), `view::lemma_set_word_rs`. No executable change: the device
+code of the core is identical to the integration branch's (normalized
+disassembly: the device staticlib for xtensa-esp32-none-elf and
+thumbv7m-none-eabi, the core object for thumbv7m-none-eabi and
+riscv32imac; verified/gc/GENERATIONAL.md section 14).
+
+### 1. `Heap::set_word` (external_body; only the checked loop calls it)
+
+Old:
+
+```rust
+    /// Stores into word `k` of an object of the process heap, with the
+    /// write barrier.
+    #[verifier::external_body]
+    #[inline(always)]
+    pub fn set_word(&mut self, obj: usize, k: usize, v: usize)
+        requires obj & 3 == 1,
+```
+
+New:
+
+```rust
+    /// Stores into word `k` of an object of the process heap, with the
+    /// write barrier: the object at `obj` (a writable object of the model)
+    /// keeps its class, flag and other modelled words, word `k` holds `v`;
+    /// the other objects, the addresses and the remembered-set bookkeeping
+    /// stay; the card of `obj` is marked and no mark is lost (its body
+    /// stores the word and the card byte). These ensures keep `Heap::inv`.
+    #[verifier::external_body]
+    #[inline(always)]
+    pub fn set_word(&mut self, obj: usize, k: usize, v: usize)
+        requires
+            obj & 3 == 1,
+            exists|id: int| 0 <= id < old(self).objs().len() && #[trigger] old(self).addrs()[id] == obj
+                && !old(self).objs()[id].ro,
+        ensures
+            final(self).acct() == old(self).acct(),
+            final(self).addrs() == old(self).addrs(),
+            final(self).class_bits() == old(self).class_bits(),
+            final(self).cptrs() == old(self).cptrs(),
+            final(self).young_base() == old(self).young_base(),
+            final(self).running() == old(self).running(),
+            final(self).bias() == old(self).bias(),
+            final(self).objs().len() == old(self).objs().len(),
+            forall|i: int| 0 <= i < old(self).objs().len() && old(self).addrs()[i] != obj ==>
+                #[trigger] final(self).objs()[i] == old(self).objs()[i],
+            forall|i: int| 0 <= i < old(self).objs().len() && old(self).addrs()[i] == obj ==> {
+                &&& (#[trigger] final(self).objs()[i]).class_id == old(self).objs()[i].class_id
+                &&& final(self).objs()[i].ro == old(self).objs()[i].ro
+                &&& forall|j: int| #[trigger] is_word(final(self).objs()[i], j) == is_word(old(self).objs()[i], j)
+                &&& is_word(old(self).objs()[i], k as int) ==>
+                        word_val(final(self).objs()[i], old(self).class_bits(), old(self).addrs(), k as int, v)
+                &&& forall|j: int, x: usize| j != k && is_word(old(self).objs()[i], j) ==>
+                        #[trigger] word_val(final(self).objs()[i], old(self).class_bits(), old(self).addrs(), j, x)
+                            == word_val(old(self).objs()[i], old(self).class_bits(), old(self).addrs(), j, x)
+            },
+            final(self).card_marked(obj),
+            forall|other: usize| #[trigger] final(self).card_marked(other) ==
+                (old(self).card_marked(other) || card_index(obj) == card_index(other)),
+```
+
+The body is unchanged (the word store, then `*(((obj - HEAP_TAG) >>
+CARD_SIZE_LOG_2).wrapping_add(bias)) = NEW_SPACE_POINTERS`). Why it is
+needed: as an external_body `&mut self` function, `set_word` already
+claimed `Heap::inv` of the heap after it (Verus assumes the type
+invariant of every value); with the remembered-set clause that claim
+grows. The new ensures say what the body does, and `view::
+lemma_set_word_rs` proves that they imply the clause, so the claim is no
+longer bare. What backs it: no verified code calls `set_word` (only the
+four stores of the checked loop, `machine.rs`, plain Rust for programs not
+accepted, not built on devices); no VeriFast or ESBMC job covers its body
+(it is Rust). The card address it computes is the core's verified
+`write_barrier`'s (same expression); that this address is the C++ card
+of the object's header is `cxx/annotated/heap/remembered_card.render`
+(VeriFast: `GcMetadata::remembered_set_bias` and the published card
+table, `published_card_address`) together with the layout check of
+`CARD_SIZE_LOG_2`. The C++ primitives' own stores (stage E of
+GENERATIONAL.md) are not covered by anything here.
+
+### 2. `Heap::new` and the calls that may GC (derivation points, V2)
+
+Old (`view.rs`, `Heap::new`):
+
+> TRUSTED (derivation point, at entry; the calls that may GC produce the
+> heap after them by their contracts): the process' heap is well formed
+> (V2): every object of the heap model (the ghost state the run loop's
+> precondition names) lies at its address with the header, fields, length
+> and elements `view::word_val` states, in the address space and accessed
+> by nothing else while the core runs: the permissions of those words and
+> the distinct GC card bytes covering writable objects, under the
+> published bias for this execution interval.
+
+New (appended):
+
+> The model's remembered-set bookkeeping: `young_base` is the number of
+> objects at the last collection (the objects allocated since are young),
+> `running` the running task's stack object; every older, writable object
+> other than the running stack that refers to a young object has its card
+> byte marked (`view::rs_inv`: the C++ barrier and the core's marked it).
+
+As Verus states it, nothing constrains `young_base` and `running` at these
+points (they are ghost fields of the permissions `Tracked::assume_new`
+creates, and no contract of a call that may GC mentions them), so the
+assumed clause holds for `young_base == 0` and gives no proof a fact it
+could not have without it; it states what the fields designate. The
+binding to the C++'s young boundary and its card bytes is the minor
+derivation point's (T1, GENERATIONAL.md section 9; stage C).
+
 ## 1. Memory views and the memory model (`src/view.rs`)
 
 Stack copies for frame moves, tail calls, and exception unwinding use a verified word loop. Its contract covers overlapping ranges and preserves every stack word outside the destination.

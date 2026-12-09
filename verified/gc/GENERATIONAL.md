@@ -17,8 +17,11 @@ copy: `opentoit-sandbox-artifacts/gc-generational/README.md`.
 | B2: B'' (post-weak-processing state, end-to-end theorem `gspec::theorem_minor_collection`) | **done** (13 items) | `gspec.rs`; section 10 |
 | B2: density clause and `otiled` (tiling of kept pages from `collect_ip`, shrinks E6) | **done** (25 items): `ip_done` now carries `kept_dense`, `lemma_kept_otiled` gives `otiled` for the kept pages, `lemma_old_tiled_scatter` and `lemma_otiled_append` for the next old space | `tiling.rs`; section 11 (branch `gc/generational-density`) |
 | B2: the chain closed (`tiling::theorem_next_old_tiled`), robustness of `slide`, `collect`, `lemma_objs` | **done** | `tiling.rs`, `gmin.rs`, `slide.rs`, `statement.rs`; section 12 (branch `gc/generational-chain`) |
-| C, D, F | open | section 6 |
+| D: the core's barrier contract (section 3.3): `rs_inv` in `Heap`'s type invariant, the card-byte link, `set_word`'s contract, the running stack's card | **done** on branch `gc/generational-core-barrier-2`; device code identical to before; two trusted-text extensions **AWAITING THE OWNER** (`verified/core/TRUSTED.md`) | `verified/core/src/view.rs`, `grun.rs`; section 14 |
+| F (part): policy with data, glue model-checker jobs | **done on `gc/generational-stage-c2`**: freed-share rule off by default (it was not the cause of the full collections), full-collection cost analysed, 7 glue jobs written | section 16 |
+| C: VM integration, host first | **wired and measured** on the side branch `gc/generational-stage-c` (not for the main line until the owner approves T1/T2): `entry::derive_minor` (T1, **PROPOSED: awaiting the owner**), the verified `entry::collect_minor`, the C++ glue behind CMake `TOIT_SANDBOX_RUST_GC_GEN` (hosts only), verify mode, tests, measurements; one contract mismatch found and fixed (finalizer nodes of old keys, `gfin.rs`) | `entry.rs`, `gentry.rs`, `gfin.rs`, `src/sandbox_gc.cc`; section 15 |
 | E: the C++ primitives' card clause (for the generational collector, not yet relied on) | **done for all 150 primitives of the untrusted set** (branches `gc/generational-stage-e`, `gc/generational-stage-e2`): VeriFast `refs_kept` (writes no reference) for 89 bodies, `carded` + `marks_kept` over the card table (`model/card_table.h`) for the 8 copy-on-write writers, ESBMC `card:` group for task_transfer and, since stage E2, the 10 other model-checker-only bodies (process_send, task_new, encode_error, timers, events: none writes a reference), 42 unreachable (Rust ports); open: the hypothesis `covered` (review note: README "The card clause"); no defect found | `verified/CONTRACTS.toml` `[prim_cards]`; `verified/cxx/annotated/README.md` "The card clause" |
+| F (rest) | open | section 6 |
 
 Inputs: the design study `opentoit-sandbox-artifacts/full-gc-study/README.md`
 (feature matrix, obligations (a)-(i), the barrier prototype
@@ -309,7 +312,7 @@ between stores (today it would be a pre/postcondition of every handler),
 `set_word`, the running stack, and the link from `card_marked` to the
 bytes the collector reads.
 
-### 3.3 The required change to `verified/core` (not made in this stage)
+### 3.3 The required change to `verified/core` (made in stage D, section 14)
 
 1. `Heap` gains `ghost young_base: int` and the type-invariant clause
    `forall|i, j| 0 <= i < objs.len() && i < young_base && !objs[i].ro &&
@@ -1092,3 +1095,693 @@ After the change no function fails in any run. The widest left are
   `split::lemma_restore_heap` (new module `split.rs`).
 - `fin::fin_node`: `#[verifier::spinoff_prover]` (with only the hide it
   used 49.6 % in the default run).
+
+## 14. Stage D (branches `gc/generational-core-barrier`, `gc/generational-core-barrier-2`): the core's barrier contract
+
+Section 3.3's delta, made, with the device code of the core unchanged.
+Generations stay off everywhere: this stage only strengthens what the core
+proves about the barrier it already executes for the C++ collector.
+
+**What the core proves now** (`verified/core/src/view.rs`) **[proved]**:
+1. *Ghost young boundary and running stack*: `HeapMem` (the heap model the
+   derivation point creates) gains `young_base` (the young objects are
+   the ids from it on; allocation appends) and `running` (the running
+   task's stack object). Accessors `Heap::young_base()`, `Heap::running()`.
+2. *`rs_inv` in the type invariant*: `Heap::inv` gains `young_base <=
+   objs.len()` and the opaque `rs_held`: every object with an id below
+   `young_base`, other than `running`, not read-only, that holds a
+   reference to a young object (`view::young_ref`) has its card marked.
+   The running stack is left out because the core writes its words
+   (`StackMem`) without a barrier and its model contents are those of its
+   last suspension. Public statement `view::rs_inv(h)`, available in exec
+   contexts through `Heap::rs_inv_holds` (no code). Every verified
+   mutator keeps the clause (lemmas `lemma_rs_update`, `_cards`, `_push`,
+   `_content`, `_array`, `_store`) and ensures `young_base` and `running`
+   unchanged.
+3. *A store and its barrier as one mutation*: Verus checks `Heap`'s type
+   invariant at the end of every call that mutably borrows a field of the
+   heap view; with the remembered-set clause, the state between the word
+   store and the card store does not satisfy it. The first version (branch
+   `gc/generational-core-barrier`) therefore stored the card byte first;
+   on the classic ESP32 that changed the register allocation of the whole
+   run loop (2-4 % slower compute-bound benchmarks, 160 bytes less IRAM:
+   `opentoit-sandbox-artifacts/core-barrier-device/README.md`). Now the
+   card-byte permissions are part of the heap model (`HeapMem::cards`,
+   formerly the field `Heap::cards`), so the word store and the card store
+   are one mutation of it: `store_marked` (`set_field`, `set_element`, via
+   `Heap::write_word_marked`) and `copy_marked` (`array_copy`) perform
+   exactly the old operations in the old order (the word or the memmove,
+   then the card byte computed from the bias read after the store) and
+   the type invariant is checked once, after both. `lemma_heap_ok_cards`:
+   the heap invariant does not depend on the card bytes. A pending-card
+   ghost (the alternative) would put an exception into the invariant that
+   every public boundary would have to rule out, i.e. a pre- and
+   postcondition of every handler; with the window inside one function
+   that returns with the invariant restored, no exception is needed.
+4. *The card-byte link*: `Heap::lemma_card_byte`: `card_marked(obj)` holds
+   exactly when `card_byte(card_index(obj).wrapping_add(bias()))` is
+   `Some(NEW_SPACE_POINTERS)` (`card_byte(a)`: the byte whose permission,
+   at address `a`, the heap holds), the form T1's E7 needs to state
+   `rs_ok(h, rem_bytes(ol, cp))` from the core's invariant.
+5. *`set_word`*: its trusted contract gains the store's ensures, the mark of
+   `obj` and "marks only accumulate"; `view::lemma_set_word_rs` proves that
+   those ensures keep `rs_inv`. AWAITING THE OWNER (trusted-text
+   extension; old and new text in `verified/core/TRUSTED.md`), as is the
+   remembered-set sentence of the `Heap::new` derivation point (as Verus
+   states it, nothing constrains `young_base` and `running` there, so the
+   clause holds with `young_base == 0`; the binding to the C++'s young
+   boundary is T1's, stage C). `Heap::new` takes one `assume_new` fewer
+   (the card permissions come with the heap model's).
+6. *The running stack's card* (`verified/gc/src/grun.rs`, not linked):
+   `mark_running` dirties the card byte of the running stack's header
+   (old page `p`, offset `o`); `lemma_rs_running` turns "`rs_ok` but for
+   the running stack" plus that mark into `rs_ok`, `minor_collect`'s
+   precondition. The C++ convention of marking the running stack's card
+   at 8 sites thus leaves the trusted base of a minor collection once
+   stage C's entry calls it.
+
+**Unchanged, as the design claimed**: no handler proof, no statement of
+`gc_steps`, `heap_model_ok` or any other module of the core changed; only
+`view.rs` was edited (plus `grun.rs` in the collector). There is one
+configuration: the invariant is proved for the code that runs everywhere
+(no feature).
+
+**C++ side of the new `set_word` clause**: nothing new. `set_word` is
+Rust (external_body), called only by the checked loop (plain Rust,
+programs not accepted, not on devices); no VeriFast or ESBMC job covers
+its body. Its card address is the verified barrier's expression; that this
+is the C++ card of the object's header is
+`verified/cxx/annotated/heap/remembered_card.render`
+(`published_card_address`) with the layout check of `CARD_SIZE_LOG_2`.
+The C++ primitives' stores remain stage E.
+
+**Device code: identical** to `wip/collector-proofs` a5ff4326f
+(normalized disassembly):
+- the device staticlib (`verified/vmverify/staticlib`, device profile,
+  features `device-runtime,checked-loop,sandbox-gc`) for
+  `xtensa-esp32-none-elf` (toolchain `toit-esp`, 48,959 lines, .text
+  120,845 bytes) and `thumbv7m-none-eabi` (39,924 lines, .text 107,174):
+  `opentoit-sandbox-artifacts/gc-generational/cmpcode.sh`, "identical after
+  normalization" for both;
+- the core crate alone as devices build it (no default features, release,
+  codegen-units=1, tail-dup-size=12) for `thumbv7m-none-eabi` (66,504
+  bytes, 23,798 instructions) and `riscv32imac-unknown-none-elf` (65,376
+  bytes, 23,312 instructions): identical with the symbol names replaced
+  (the crate disambiguator differs by source path).
+Host code is the integration branch's as well (same operations); the
+first version's host gain (0.7-1.7 % fewer instructions) is not kept.
+Scripts: `opentoit-sandbox-artifacts/gc-generational/stage-d/`.
+
+**Checks (stage D, `gc/generational-core-barrier-2`).** `verified/check.sh
+--only verus,verus32,verus-cargo,verus-gc,rlimit-margin,audit,audit-test,
+contracts,epoch,epoch-self-test,spec-tests,no-python` passes: spec 1277,
+core 1381, core-split 1383 verified at 64 bits; spec 1277, core 1383,
+core-split 1385 at 32 bits; `cargo verus verify`: core 1381; the collector
+640 at both widths (`grun` 4 of them). One configuration (no feature).
+Every function within 50 % of its limit (the heap view's at most 2.6 %:
+`copy_elements` at 32 bits); no `assume`, `external_body` or trusted item
+added, one `assume_new` fewer (`Heap::new`, `verified/TRUSTED.toml`).
+`THEOREMS.txt` gains `view::lemma_set_word_rs`, `Heap::lemma_card_byte`,
+`grun::lemma_rs_running` (theorems), `Heap::rs_inv_holds`,
+`grun::mark_running` (exec entry points). New verification epoch
+`c0a4571b` (view.rs is an input). `verified/check.sh --tests --only
+sandbox-ctests,sandbox-off` passes (186 sandbox ctests; the VM without
+sandboxes).
+
+## 15. Stage C (branch `gc/generational-stage-c`): the VM integration, host first
+
+**Side branch.** T1 and T2 (section 9) are not approved; nothing here goes
+to the main line until they are. The stage makes them concrete: the code
+that would rest on them runs, is tested and measured. Durable notes:
+`opentoit-sandbox-artifacts/gc-generational/stage-c.md` (logs, scripts,
+tables).
+
+### 15.1 What is wired
+
+- **The Rust entry** (`entry.rs`): `derive_minor` (`external_body`, 27
+  `assume_new`; its doc comment is T1 word for word plus the E4 amendment
+  of 15.3), `entry_minor_ok` (T1 formally), the verified `collect_minor`
+  and the C entry `toit_gc_collect_minor` (only with the crate feature
+  `minor`, which the VM library's `sandbox-gc-gen` feature turns on).
+  `collect_minor`: `gentry::check_octx` (run-time check of the old-space
+  tables, `octx_ok`; 0 = `MINOR_BAD` if it fails), `grun::mark_running`
+  (the running stack's card when it is on an old page) with
+  `grun::lemma_rs_running`, `gmin::minor_collect`; returns `tn` (proved
+  `1 <= tn <= nf` from `ip_pages`), `usize::MAX` (`MINOR_FULL`) or 0.
+  Listed in `TRUSTED.md` under "PROPOSED: awaiting the owner" and in
+  `verified/TRUSTED.toml` (the audit passes with them; `check.sh`'s audit
+  now sums the counts per file and kind).
+- **The C++ glue** (`src/sandbox_gc.cc`, `SandboxRustCollector::
+  collect_minor`, `TwoSpaceHeap::rust_gen_*`; CMake
+  `TOIT_SANDBOX_RUST_GC_GEN`, hosts only, needs `TOIT_SANDBOX_RUST_GC`;
+  selection `TOIT_SANDBOX_GC=rust-inplace-minor` (untrusted processes) or
+  `rust-inplace-minor-all`; the prototype's `rust-inplace-gen` names are
+  untouched): the first `rust_gen_old_count_` pages of the copying space's
+  page list are old (`rust_gen_old_[i]`, used words `rust_gen_used_[i]`),
+  the rest young. A minor collection builds the young tables (pages sorted
+  by address, mark and line words, new tops), the old tables (`otab`,
+  `oused`, `cdtab[p] = GcMetadata::remembered_set_for(otab[p])`), the root
+  array (the `sandbox_gc_roots` roots, then room for `max(4096, old words /
+  256)` gathered slots; knob `TOIT_SANDBOX_GC_GEN_ROOM`), the slot buffer,
+  the nodes (15.3) and the running stack's place; after `MINOR_DONE` it
+  writes the roots back, acts on the verdicts, writes the sentinels, clears
+  the young pages' mark bits, relinks the kept young pages after the old
+  ones in table order (they become old, used words their new tops), keeps
+  the first freed young page as the fresh page and frees the rest, clears
+  the card bytes of the heap's own pages (old pages with a dirty card, the
+  promoted ones, the fresh one). `MINOR_FULL`/`MINOR_BAD`, or tables that
+  can't grow: nothing written, a full collection (the proved collector over
+  all pages) instead. After a full collection the kept pages are the old
+  pages (cards cleared) and the spare page, if kept, the fresh one.
+- **The fresh-page rule** (T2): with generations on, the young space starts
+  page-aligned after every collection (the spare page, or the allocation
+  window closed at the last old page's top so that the next allocation
+  takes a fresh page in `copying_allocate_slow`, where the heap's limit and
+  the floor apply). Two refinements found by the suites (15.4): below
+  `TOIT_SANDBOX_GC_GEN_MIN_KB` (default 1024) generations are off and the
+  page list after a full collection stays exactly as the proved collector
+  leaves it (the next collection is a full one anyway: the old space only
+  changes at a collection); at the heap's limit (a quota) with the window
+  closed, the last old page's tail is reopened and the next collection is
+  a full one (`rust_gen_full_next_`), as the proved collector without
+  generations would allocate there. Both keep T2's point: no minor
+  collection runs while an old page holds an object allocated after the
+  last collection.
+- **Policy** (hosts, section 4): young pages `clamp(old / 8, 1 MB, 4 MB)`
+  (knob `TOIT_SANDBOX_GC_YOUNG_KB`), a minor collection when they reach it
+  and a page is to be added; a full one at the heap's limit (twice the heap
+  after the last full collection: the old space doubled), after a minor
+  that freed less than a quarter of the young space, after a refused page,
+  on try-hard (the second attempt of the GC-and-retry protocol, `process-
+  stats --gc`), and as the fallback.
+- **Verify mode** (`TOIT_SANDBOX_GC_VERIFY=1`), extending the whole-heap
+  collector's: before each minor collection the remembered-set invariant
+  itself (every old object but the running stack holding a young reference
+  in a reference slot has a dirty header card; a violation stops the VM
+  naming the object, its class and the slot: the reproducer for stage E)
+  and the old pages' tiling; after it the whole heap: every page holding
+  objects walked object by object, every reference of the runtime (roots,
+  finalizer nodes) and of every object on every page must be an object
+  start below its page's top (a reference into a freed young page is
+  reported as dangling), then a reachability walk from the roots over the
+  whole heap checks the same for every object it reaches; freed space is
+  poisoned.
+- **Statistics**: `TOIT_GC_STATS=1` prints a `GCGEN2` line per heap
+  (minors, fulls, fallbacks and buffer-full fallbacks, minor and full time
+  and maxima, young and promoted bytes, old pages with a dirty card, peak
+  pages, reopened tails, the minor's phases: glue before the call, the
+  call, glue after it).
+
+### 15.2 The trusted derivation as implemented
+
+`entry::derive_minor`'s doc comment is section 9's T1 (it says "PROPOSED:
+awaiting the owner" first). Its formal postcondition `entry_minor_ok` is
+`gmin::minor_collect`'s precondition with two parts left to the verified
+`collect_minor` instead of the derivation, both as T1's text describes
+them: `octx_ok`'s table properties (checked at run time; the derivation
+claims only the tables' lengths, `gentry::octx_shape`) and the running
+stack's card (E7 is derived as `grun::rs_ok_but` for the running stack `x`,
+with `x`'s place `(run_p, run_o)` when it is on an old page and `run_p >=
+no` when it is no old object; `mark_running` then dirties its card). The
+E4 amendment of 15.3 is added in brackets. T2 is unchanged except for the
+fresh-page rule's two refinements (15.1).
+
+### 15.3 Contract mismatch found: the finalizer nodes of old keys [proved]
+
+Section 4 said: "an old key is alive (`itrace::mlive`: `!from`), KEEP;
+nodes are passed for all keys". The proved statement does not give that:
+`fin::fate` grants KEEP (and QUEUE) only for an active key, and
+`fin::key_active` is a from-space object, so in a minor collection a node
+whose key is old can only get DELETE, its key and lambda words
+unconstrained:
+
+```rust
+pub proof fn gfin::theorem_old_key_delete(.., q: int, j: int)
+    requires minor_done(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+             0 <= q < nn, nodes.len() == nn,
+             nodes[q].key == AVal::Ref(j), !from(h, j), nodes[q].kind != KIND_TOIT_QUEUED,
+    ensures  nm[6 * q + 3].is_init() && nm[6 * q + 3].value() == DELETE,
+```
+
+The C++ acts on DELETE by unlinking and deleting the node (`sandbox_gc_
+verdicts`). Found by the first targeted test: run as designed, the first
+minor collection after a key became old dropped its registration for
+good: a Toit finalizer never ran, an old weak map stopped being weak (its
+entries were never zapped again), a VM finalizer's external memory would
+never have been freed. In the whole-heap collection a key outside
+from-space is a program-heap object and DELETE is right, so the fate is
+not wrong; the minor collection must not hand such nodes over as they are.
+**The fix** uses what the fate already states for queued Toit nodes:
+
+```rust
+pub proof fn gfin::theorem_queued_keep(.., q: int)
+    requires minor_done(..), 0 <= q < nn, nodes.len() == nn, nodes[q].kind == KIND_TOIT_QUEUED,
+    ensures  nm[6 * q + 3].value() == KEEP,
+             nm[6 * q + 1].value() == enc(st.addr2, nodes[q].key),
+             nm[6 * q + 2].value() == enc(st.addr2, nodes[q].lam),
+             forall|j| nodes[q].key == AVal::Ref(j) && 0 <= j < h.objs.len() && !from(h, j)
+                 ==> st.addr2[j] == h.addr[j],
+```
+
+So the glue (`ObjectHeap::rust_gen_fill_nodes`, `rust_gen_apply_verdicts`)
+hands a callback node (registered or queued) whose key is on an old page
+over with kind `KIND_TOIT_QUEUED` (the collector only sees the kind; the
+C++ keeps the node in its own list and acts on KEEP: key unchanged, lambda
+at its new address), and leaves out a VM node whose key is on an old page
+(no lambda, the key does not move: nothing to update; its memory is freed
+by the full collection that finds the key dead). E4's admissible kinds
+(`<= KIND_WEAK_QUEUED` for the callback part) and `keys_ok` (which
+constrains from-space keys only) already allow this; the amendment of T1's
+E4 says which nodes get the kind and which are left out. The change is to
+which nodes the C++ hands over: no proved statement changed; the two
+theorems (new module `gfin.rs`, 3 items) state the mismatch and the fix's
+guarantee from `minor_done`.
+
+Other things the integration needed that the design did not spell out (no
+proof involved): the running stack's place looked up among the old pages
+(`run_p`, `run_o`), the young pages sorted by address for `check_ftab`
+(insertion sort, as the whole-heap glue), the fresh-page rule's two
+refinements (15.1), the old-page arrays grown before the call (a failed
+growth is a fallback before anything is written), and the VM forbids the
+throwing `operator new` (verify mode uses plain arrays, no STL).
+
+### 15.4 Tests
+
+- **Crate**: `verified/gc/check.sh`, all sections: Verus 651 verified, 0
+  errors at 64 and at 32 bits (640 before: `gentry`, `entry`'s two new
+  functions and `gfin` add 11); audit (the derivation listed); 32 tests per
+  width; no-panic as before.
+- **Targeted** (`tests/sandbox/rust-gc/minor-test.toit`, registered with
+  `TOIT_SANDBOX_RUST_GC_GEN`, three ctests, verify mode, generations at
+  any size, a one-page young space, a 2 MB old ballast): `paths`
+  (instance fields, nested objects, array elements, `Array_.replace`,
+  `List.replace`, list growth (a young backing store in an old list), a
+  suspended task's old stack holding young objects across collections, an
+  old weak map with kept and loose young values, finalizers on an old key
+  (kept by a minor, run after a full collection), on young keys (run after
+  a minor), on a young key held by an old object (kept)); `buffer`
+  (`TOIT_SANDBOX_GC_GEN_ROOM=16`: 2000 remembered slots, `MINOR_FULL`, the
+  full collection instead, nothing lost; then minors again); `stress` (200
+  rounds of mutations of old objects with young values, a full collection
+  every 17th round, about 190 minors, every value checked). All pass; the
+  `paths` mode failed before the fix of 15.3.
+- **Sandbox ctests in the new mode** (`TOIT_SANDBOX_GC=rust-inplace-minor-
+  all`, verify mode, `build/host-gen`): default policy 192/192; with
+  generations forced on at every size (`TOIT_SANDBOX_GC_GEN_MIN_KB=0`,
+  `TOIT_SANDBOX_GC_YOUNG_KB=32`) 190/192: `net/http-read-all-test` (a
+  sandbox whose heap is two pages at its quota runs out of memory: its
+  `GCGEN2` line shows 38 full collections, no minor one, the last page's
+  tail reopened 27 times: the one-page young space asks for a collection
+  where the heap could still take a page, and at the quota every
+  collection is a full one; with `TOIT_SANDBOX_GC_YOUNG_KB=256` it passes;
+  no verify failure) and `cli/large-array-
+  chain-snapshot` (timeout at 120 s in verify mode, a known slow test; 79 s
+  with the default policy). Before the refinements of 15.1 the default
+  policy failed 5 quota tests (`heap-floor`, `quota-heap-receive-inline`,
+  `reply-to-full-sandbox`, `try-finally-resource`, `net/http-read-all`).
+- **Verify mode found no missing barrier** in any of these runs (the
+  remembered-set check before each minor collection never fired), nor a
+  dangling reference after one.
+
+### 15.5 Measurements (64-bit host, 32 kB pages, the trusted main process, `-all` selections)
+
+The large-heap set of gc-tail-nursery section 6 (`progs/trusted-load.toit`:
+**large MB ROUNDS**, MB live in small objects, 1 MB of garbage and 1/64 of
+the live set replaced per round; **mixed MB ROUNDS**, a stable old
+generation of small maps, request-like garbage, 1/1024 of the live set
+replaced per round), at about 8, 32 and 128 MB live. Build
+`build/host-gens` (`TOIT_SANDBOX_RUST_GC`, `_GEN`, `TOIT_SANDBOX_GC_
+PROTOTYPES` for the `GCSTATS` line), `TOIT_GC_STATS=1`, 3 runs each, median
+[min-max], pinned to CPU 20. **The machine was shared** (load average
+22-29 on 32 CPUs): spreads up to 2x; a second series of the minor mode
+(`logs/m-parts.txt`) gave 669 ms instead of 1279 ms of GC at large 128 and
+576 ms instead of 849 ms at mixed 128. Generational = the C++ collector
+(its collections: scavenges + full); whole-heap = the proved collector
+alone (`rust-inplace-all`); minor = this stage (`rust-inplace-minor-all`,
+default policy). Scripts `stage-c/scripts/measure.sh`, `summarize.awk`;
+log `stage-c/logs/m-large.txt`.
+
+| workload | selection | collections (minor+full) | GC ms | longest pause ms | mean minor us | longest minor ms | longest full ms | peak pages | time ms |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| large 8, 30 | generational | 4014+8 | 47.9 [46.6-49.7] | 3.97 | (12) | - | - | 273 | 329 [322-342] |
+| | whole-heap | 0+90 | 874 [838-898] | 20.8 | - | - | 20.8 | 265 | 1187 [1147-1228] |
+| | minor | 112+19 | 104 [102-121] | 14.6 [14.4-23.8] | 522 | 1.23 | 14.6 | 424 | 432 [413-521] |
+| large 32, 30 | generational | 6535+10 | 210 [206-282] | 36.0 [29.6-45.7] | (32) | - | - | 1065 | 695 [643-925] |
+| | whole-heap | 0+54 | 1819 [1674-1940] | 116 [84-116] | - | - | 116 | 1057 | 2372 [2174-2541] |
+| | minor | 62+18 | 281 [244-370] | 74.1 [59.3-98.7] | 2233 | 4.66 | 74.0 | 1365 | 904 [807-1045] |
+| large 128, 20 | generational | 14139+12 | 986 [949-1264] | 168 [119-206] | (70) | - | - | 4097 | 1916 [1893-2566] |
+| | whole-heap | 0+48 | 4266 [3828-4742] | 474 [438-503] | - | - | 474 | 4228 | 5549 [5056-6174] |
+| | minor | 93+18 | 1279 [777-1336] (2nd series 669) | 374 [198-375] (179) | 5624 (3419) | 10.9 (9.2) | 374 (179) | 4528 | 2750 [1931-3049] (1679) |
+| mixed 8, 40 | generational | 5885+19 | 245 [231-277] | 10.8 | (42) | - | - | 321 | 864 [794-949] |
+| | whole-heap | 0+114 | 941 [763-1214] | 18.2 [8.9-18.4] | - | - | 18.2 | 196 | 1541 [1272-1925] |
+| | minor | 118+17 | 95.9 [92.5-166] | 12.2 [9.8-20.1] | 495 | 1.12 | 12.2 | 314 | 626 [617-1069] |
+| mixed 32, 40 | generational | 7085+12 | 297 [286-333] | 24.4 [21.5-43.7] | (42) | - | - | 1249 | 920 [893-1014] |
+| | whole-heap | 0+54 | 1348 [1329-1354] | 60.5 [54.4-68.8] | - | - | 60.5 | 777 | 2015 [1984-2023] |
+| | minor | 66+17 | 177 [175-181] | 45.4 [45.1-45.8] | 1195 | 2.69 | 45.4 | 794 | 845 [838-853] |
+| mixed 128, 40 | generational | 11892+12 | 814 [793-938] | 89.6 [86.5-137] | (68) | - | - | 4049 | 2067 [2014-2279] |
+| | whole-heap | 0+44 | 2957 [2891-4372] | 353 [348-412] | - | - | 353 | 3097 | 4258 [4213-6215] |
+| | minor | 72+18 | 849 [631-951] (576) | 323 [220-365] (201) | 3585 (2600) | 11.4 (5.6) | 323 (201) | 2705 | 2343 [1922-2692] (1750) |
+
+(Generational "mean minor" in parentheses: its GC time over its collections,
+almost all scavenges of a one-page new space.)
+
+**Against the proved whole-heap collector**: total GC time 3.3-9.8x lower
+(8 MB: 104 against 874 ms; 32 MB: 281 against 1819; 128 MB: 669-1279
+against 4266; mixed: 96 against 941, 177 against 1348, 576-849 against
+2957); workload time 1.8-3.3x shorter; longest pause somewhat lower
+(it is a full collection in both, of a heap the minors keep smaller in
+garbage); peak heap higher on the large workloads (+60 % at 8 MB, +29 % at
+32 MB, +7 % at 128 MB: the young space, promoted garbage, page tails) and
+about equal to higher on mixed (+60 % at 8 MB, +2 %, -13 % at 128 MB).
+
+**Against the C++ generational collector**, honestly:
+- *Total GC time*: worse on the large workloads (2.2x at 8 MB, 1.3x at
+  32 MB, 0.7-1.3x at 128 MB), better on mixed (0.4x at 8 MB, 0.6x at
+  32 MB, 0.7-1.0x at 128 MB).
+- *Longest pause*: **worse everywhere**: it is the proved collector's full
+  collection, 1.1-3.7x the C++ collector's full collection (14.6 against
+  4.0 ms at 8 MB, 74 against 36 at 32 MB, 179-374 against 168 at 128 MB;
+  mixed 12 against 11, 45 against 24, 201-323 against 90). The minor
+  collections do not help the longest pause; only fewer or incremental
+  full collections would.
+- *Minor pauses*: mean 0.5 ms (8 MB, 1 MB young) to 2.2-5.6 ms (32-128 MB,
+  4 MB young), longest 1.1-11 ms; the C++ collector's scavenges are 12-70 us
+  but there are 50-150 times as many. With a fixed 1 MB young space
+  (`TOIT_SANDBOX_GC_YOUNG_KB=1024`, `logs/m-parts.txt`): mean 1.0-1.3 ms,
+  longest 2.1-3.9 ms, total GC 6-15 % higher than with 4 MB. The design's
+  estimate (0.3-1.3 ms minors) holds for 1 MB young spaces; with 4 MB the
+  survivors of the building phase (22-45 % of the young bytes promoted)
+  make the slide dominate.
+- *Where a minor's time goes* (`max_parts_us`, `call_us` of `GCGEN2`): the
+  Rust call 85-90 %, the glue before it 3-6 % (tables, roots, nodes), after
+  it 10-15 % (verdicts, relinking, card clearing).
+- *Peak heap*: higher on large (+55 % at 8 MB, +28 % at 32 MB, +11 % at
+  128 MB), lower on mixed 32 and 128 (-36 %, -33 %).
+- *Workload time*: worse on large (1.3x at 8 and 32 MB, 0.9-1.4x at 128 MB),
+  better on mixed (0.7x at 8 MB, 0.9x at 32 MB, 0.85-1.1x at 128 MB).
+- *Full collections*: 17-19 per run, as many as the C++ collector's (8-19);
+  most come from the "freed under 25 %" rule while the live set is built.
+
+### 15.6 What the model-checked C++ glue jobs must cover (not written)
+
+ESBMC jobs in the style of the heap-accounting ones (`verified/cxx/
+harness/`), over renderings of `SandboxRustCollector::collect_minor`,
+`TwoSpaceHeap::rust_gen_*` and `ObjectHeap::rust_gen_{fill_nodes,
+apply_verdicts}`, with the Rust call and GcMetadata stubbed by their
+contracts. Properties, by the obligation they discharge:
+
+1. **Page-list surgery after a minor (T2)**: the page list afterwards is
+   `old[0..no)` followed by `young[0..tn)` in table order and, if `tn < nf`,
+   the spare page; every young page from `tn + 1` on is freed exactly once;
+   no page is both kept and freed; `rust_gen_old_[no + i] = young[i]`,
+   `rust_gen_used_[no + i] = tused[i]`, `rust_gen_old_count_ = no + tn`,
+   `rust_gen_old_bytes_` grows by the kept bytes; the heap's page count
+   never grows (`no + tn + spare <= no + nf`), so the quota invariant `O +
+   N + E <= max(M, 2 pages)` is unchanged (promotion moves no byte).
+2. **Table construction (T1 E1, E3, E6, E8)**: `ftab` is the list's pages
+   after the first `no`, sorted (the insertion sort), each `TOIT_PAGE_SIZE`
+   bytes; `mtab`/`ltab` the GcMetadata words of the same pages; `otab[p] ==
+   rust_gen_old_[p]->start()`, `oused[p] == rust_gen_used_[p]`, `cdtab[p]
+   == remembered_set_for(otab[p])`; `osorted` a sorted permutation of
+   `otab`; the root array's first `nroots` words the root values and its
+   capacity `rcap = nroots + room`, the slot buffer `room` words, all inside
+   the reserved tables and disjoint.
+3. **The node array (T1 E4 amended, T2)**: `rust_gen_fill_nodes` and
+   `rust_gen_apply_verdicts` consume the same nodes in the same order
+   (`is_old` gives the same answer for a key in both calls: the old pages
+   are the ones before the collection, a left-out node's key is unchanged);
+   a callback node with an old key has kind 2; the count equals the nodes
+   written; apply acts on exactly `nn` verdicts.
+4. **The running stack (T1 E7)**: `run_p < no` implies `otab[run_p] <=
+   addr < otab[run_p] + oused[run_p] * W` and `run_o == (addr -
+   otab[run_p]) / W`; `run_p == no` implies the stack is on no old page.
+5. **Card clearing (T2)**: the bytes written are exactly
+   `[remembered_set_for(start), remembered_set_for(end))` of the heap's own
+   chunks (old pages with a dirty card, promoted pages, the fresh one): no
+   other heap's card byte (the exclusivity argument of TRUSTED.md section 8
+   extended to the remembered set).
+6. **Fallback (T2)**: a failed `rust_gen_reserve`/`rust_gen_old_reserve`,
+   or a Rust result of 0 or `RUST_MINOR_FULL`, returns `MINOR_FALLBACK`
+   with no root slot, node, page list or heap word written; the caller then
+   runs the full collection.
+7. **The fresh-page rule (T2 with the refinements of 15.1)**: after every
+   collection with generations on, either the allocation top is the spare
+   page's start and that page is the list's last, or `top == limit` at the
+   last old page's top; the only allocation into an old page is the
+   tail reopening at the limit, which sets `rust_gen_full_next_`, and
+   `collect` runs no minor collection while it is set.
+
+### 15.7 Device builds
+
+The option is not offered for devices (no Kconfig; `verified/CMakeLists.
+txt` defines it only when not embedded); every C++ change is under
+`TOIT_SANDBOX_RUST_GC_GEN`, the Rust C entry under the crate feature
+`minor`. The classic ESP32 firmware at the base (79ce09fb0) and at the
+head, without and with Kconfig TOIT_SANDBOX_RUST_GC (format 2 on the
+core, sandboxes on, the IRAM settings of gc-rust-floor's fw-all.sh):
+see 15.9.
+
+### 15.8 What remains
+
+- The owner's decision on T1 (with the E4 amendment of 15.3) and T2 (with
+  the fresh-page refinements of 15.1); then T2 as an `[[assumption]]` in
+  `verified/CONTRACTS.toml` and the derivation out of the "PROPOSED"
+  section.
+- Stage E (the C++ primitives' card clauses; verify mode found no missing
+  barrier in the suites, which is evidence, not proof).
+- The model-checked glue jobs of 15.6.
+- Policy (stage F): the longest pause is the full collection (1.1-3.7x the
+  C++ collector's); the "freed under 25 %" rule causes most of the 17-19
+  full collections while a live set is built; a 1 MB young space halves
+  the minor pauses for 6-15 % more GC time; aging (keep the last kept page
+  young) would cut premature promotion. A 32-bit host and a SPIRAM board
+  are unmeasured.
+- The prototypes (`TOIT_SANDBOX_GC_PROTOTYPES`, the tail nursery) were not
+  in the way and are untouched.
+
+### 15.9 Checks (stage C)
+
+- `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,rlimit-
+  margin,audit,audit-test,contracts,epoch,epoch-self-test,no-python`:
+  passes (spec 1277, core 1381, core-split 1383 at 64 bits; spec 1277,
+  core 1383, core-split 1385 at 32 bits; `cargo verus verify` core 1381;
+  the collector 651 at both widths); no function above 50 % of its limit
+  (2819 functions); no rlimit raised; the epoch unchanged (no input
+  changed: `src/heap.h` and `two_space_heap.h` are reviewed headers, not
+  inputs); `THEOREMS.txt` gains `gfin::theorem_old_key_delete`,
+  `theorem_queued_keep` and the entry point `entry::collect_minor`
+  (`grun::lemma_rs_running`, `mark_running` and `gmin::minor_collect` are
+  now called by it).
+- `verified/gc/check.sh`, all sections: passes (651 verified per width,
+  audit, 32 tests per width, no-panic).
+- Option off: `verified/check.sh --tests --only sandbox-ctests,sandbox-off`
+  on the default build passes (186 sandbox ctests; the VM without
+  sandboxes); the existing `rust-gc-all` section on `build/host-rgc`
+  (`TOIT_SANDBOX_RUST_GC` without `_GEN`, `rust-inplace-all`, verify mode)
+  passes, 1296/1296.
+- The new mode: the full host ctest once, `RUST_GC_ALL_MODE=rust-inplace-
+  minor-all verified/check.sh --only rust-gc-all --build build/host-gen`
+  (verify mode, default policy, 1299 tests with the three new ones):
+  1298/1299; `tests/sandbox/cli/large-array-chain-snapshot` timed out at
+  its 120 s in verify mode (the minor collection's whole-heap check runs
+  after every minor: 80 s alone with verify, 2.8 s without; the whole-heap
+  collector 5.9 s, the C++ collector 1.4 s).
+- Device builds unchanged: the classic ESP32 firmware (format 2 on the
+  core, sandboxes on, gc-rust-floor's IRAM settings) built from the
+  tracked files of 79ce09fb0 (base) and of 5eabe3b31 (head) and compared
+  with `cmp-loaded.sh` (scripts `stage-c/scripts/fw-pair.sh`, log
+  `stage-c/logs/chain-fw.log`): without the proved collector 16 loaded
+  sections identical, `.flash.appdesc` differs only in the git-describe
+  string (`v2.0.0-1254-g5eabe3b31` against `...-dirty`: the worktree had an
+  uncommitted document when the second build ran; both are the worktree's
+  describe, not the built revision); with Kconfig TOIT_SANDBOX_RUST_GC all
+  17 loaded sections identical (`toit.bin` 1,463,600 and 1,474,800 bytes,
+  as at the base).
+
+## 16. Stage F (branch `gc/generational-stage-c2`): policy with data, and the glue's model-checker jobs
+
+Side branch from `gc/generational-stage-c` (ea76a4592); T1 and T2 stay
+PROPOSED. Durable notes: `opentoit-sandbox-artifacts/gc-generational/
+stage-c.md` (section "Stage F"), logs and scripts under `stage-c/`.
+
+### 16.1 Policy
+
+**The C++ collector's policy** (`two_space_heap.cc`): a scavenge of the
+one-page new space promotes survivors of their second scavenge into the
+old space; the old space is collected (`collect_old_space`, mark-sweep,
+compacting when fragmented) only when a promotion fails, i.e. when the
+old space cannot grow within the heap's limit (`OldSpace::
+needs_garbage_collection`: `promotion_failed_`; the limit is twice the
+heap after the last old-space collection, `ObjectHeap::
+update_pending_limit`), or when the caller tries hard. There is no rule on
+how much a scavenge freed. **The difference** (stage C): the minor policy
+had one more trigger, a full collection after a minor that freed less
+than 25 % of the young space, and its full collections also run while
+generations are off (old space under `TOIT_SANDBOX_GC_GEN_MIN_KB`, 1 MB),
+where every collection is a full one.
+
+**Change**: the freed-share rule is now a knob, `TOIT_SANDBOX_GC_GEN_FREED_PCT`,
+default 0 (off): full collections only at the heap's limit, on try-hard,
+after a refused page, or as the fallback, as the C++ collector's. `GCGEN2`
+now counts the full collections by reason (`full_why`: generations off,
+limit, freed share, try-hard, page refused or old tail reopened, fallback),
+their live bytes, and a lower bound of the old bytes dead at them (the old
+space before less everything live after). The policy change touches no
+part of T2 (the proposed text names no trigger).
+
+**Measurements** (`stage-c/logs/f-large.txt`, `f-trace.txt`; table
+`f-table.md`): the six workloads, 5 runs each (the C++ collector 7: 5 plus
+2 traced runs for its old-space pauses), median [min-max], pinned to the
+CPU that sampled most idle (CPU 15, 80-90 % idle while sampled; the machine
+stayed loaded, load average 25-34). "minor before" = stage C
+(`TOIT_SANDBOX_GC_GEN_FREED_PCT=25`), "minor after" = this stage, "minor
+after, 1 MB" = with `TOIT_SANDBOX_GC_YOUNG_KB=1024`.
+
+| workload | selection | full collections (why) | GC ms | longest pause ms | mean minor us | peak pages |
+|---|---|---|---:|---:|---:|---:|
+| large 8 | C++ generational | 8 (9 traced) | 66.6 [61.6-90.4] | 6.27 [5.64-7.40] | (16) | 273 |
+| | whole-heap | 90 | 1269 [1186-1327] | 19.7 [19.0-20.7] | - | 265 |
+| | minor before | 19 (15 off, 4 limit) | 142 [131-156] | 21.3 [18.7-22.9] | 640 | 424 |
+| | minor after | 19 (15 off, 4 limit) | 139 [129-151] | 20.2 [19.9-23.6] | 637 | 424 |
+| | minor after, 1 MB | 19 | 147 [134-152] | 22.3 [19.6-22.7] | 660 | 424 |
+| large 32 | C++ generational | 10 | 269 [171-361] | 45.9 [26.7-55.3] | (41) | 1065 |
+| | whole-heap | 54 | 2302 [1361-2446] | 107 [57.9-109] | - | 1057 |
+| | minor before | 18 (13 off, 5 limit) | 318 [229-347] | 88.3 [55.6-94.9] | 2421 | 1365 |
+| | minor after | 18 (13 off, 5 limit) | 318 [250-350] | 85.4 [60.4-96.2] | 2506 | 1365 |
+| | minor after, 1 MB | 18 | 339 [232-353] | 84.3 [52.1-87.3] | 1072 | 1367 |
+| large 128 | C++ generational | 12 | 1193 [1020-1358] | 178 [158-229] | (84) | 4097 |
+| | whole-heap | 48 | 5111 [4734-6361] | 520 [444-626] | - | 4228 |
+| | minor before | 18 (11 off, 6 limit, 1 freed) | 1228 [1089-1491] | 314 [289-385] | 6168 | 4528 |
+| | minor after | 18 (11 off, 7 limit) | 1390 [1141-1714] | 417 [344-515] | 6115 | 4519 |
+| | minor after, 1 MB | 18 | 1527 [1191-1790] | 429 [381-473] | 2291 | 4523 |
+| mixed 8 | C++ generational | 19 (20 traced) | 391 [329-458] | 15.0 [12.5-17.2] | (66) | 321 |
+| | whole-heap | 114 | 1684 [1545-1827] | 30.2 [23.1-38.2] | - | 196 |
+| | minor before | 17 (13 off, 4 limit) | 182 [171-227] | 22.2 [18.7-43.4] | 920 | 314 |
+| | minor after | 17 (13 off, 4 limit) | 177 [166-196] | 21.4 [17.9-22.7] | 868 | 314 |
+| | minor after, 1 MB | 17 | 182 [147-190] | 21.2 [18.4-23.1] | 865 | 314 |
+| mixed 32 | C++ generational | 12 | 505 [378-601] | 45.5 [28.4-57.0] | (71) | 1249 |
+| | whole-heap | 54 | 2572 [2439-3142] | 99.2 [91.4-129] | - | 777 |
+| | minor before | 17 (12 off, 5 limit) | 341 [311-393] | 95.3 [86.2-109] | 2034 | 794 |
+| | minor after | 17 (12 off, 5 limit) | 353 [303-381] | 94.0 [80.9-122] | 2080 | 794 |
+| | minor after, 1 MB | 17 | 372 [333-428] | 87.3 [84.9-110] | 1199 | 800 |
+| mixed 128 | C++ generational | 12 | 1102 [923-1351] | 152 [95.1-238] | (93) | 4049 |
+| | whole-heap | 44 | 4567 [3459-5312] | 411 [374-441] | - | 3097 |
+| | minor before | 18 (11 off, 6 limit, 1 freed) | 1055 [910-1331] | 372 [318-443] | 4621 | 2705 |
+| | minor after | 17 (11 off, 6 limit) | 730 [559-830] | 220 [124-243] | 4393 | 2755 |
+| | minor after, 1 MB | 17 | 855 [689-997] | 229 [149-267] | 1765 | 2850 |
+
+(The C++ collector's "mean minor" is its GC time over its collections, almost
+all scavenges.)
+
+**What the data says**:
+1. **The freed-share rule was not the cause of the full collections**
+   (stage C's guess, and this stage's premise): it fired at most once per
+   run (large 128, mixed 128). Of the 17-19 full collections, 11-15 run
+   while generations are off: the live set is under 1 MB at the start
+   (the heap doubles from a page; every collection is a full one, of a
+   small heap, a few ms at most); 4-7 are at the limit (the old space
+   doubled), about the C++ collector's 8-19 old-space collections. Turning
+   the rule off changes nothing measurable but the one run where it fired
+   (mixed 128: 730 against 1055 ms of GC, longest pause 220 against 372 ms;
+   large 128 went the other way, 417 against 314 ms, within the spread
+   between runs).
+2. **The longest pause is the full collection at the largest live set, and
+   it is bounded by the full collection's speed, not by the count**: the
+   proved collector takes 2.6-4.6 ms per MB live (full time over live bytes
+   after, summed over the full collections of a run), the C++ old-space
+   collection 0.9-1.9 ms per MB (traced runs: 0.94 at large 8, 1.52 at 32,
+   1.35 at 128; 1.88, 1.32, 1.33 on mixed). At the largest full collection:
+   C++ 194 ms at 106 MB live (large 128) and 117 ms at 77 MB (mixed 128);
+   the proved one 314-417 ms at 78-97 MB and 220 ms at 50 MB.
+3. **Premature promotion does not inflate the old space measurably on large
+   heaps**: the old bytes dead at full collections are at least 0 MB at
+   large 32 and 128 and mixed 128 (the bound is a lower one), 2.9-4.0 MB at
+   the 8 MB workloads, 1.9-3.3 MB at mixed 32; promoted bytes are 8-134 MB
+   per run. The data gives no case for aging (a survivor step); the bound
+   is weak (it counts young survivors as old-live), so an exact measurement
+   (marking the old pages' live bytes before a full collection) would be
+   needed to rule it out.
+4. **Young size**: 1 MB fixed against old/8 (1-4 MB): the mean minor pause
+   halves to a third (1.1-2.3 ms against 2.1-6.1 ms at 32-128 MB), the
+   longest minor 1.8-3.7 ms against 5.2-11.7 ms; total GC time 5-17 %
+   higher; the longest pause (a full collection) unchanged. The default
+   stays old/8 (lowest total); 1 MB is the choice when minor pauses matter.
+
+**Against the C++ collector, after the change**: total GC time 0.45-2.1x
+(better on mixed: 0.45x, 0.70x, 0.66x; worse on large: 2.1x, 1.2x, 1.2x);
+longest pause 1.4-3.2x (the full collection); peak heap +55 % / +28 %
+/ +10 % on large, -2 % / -36 % / -32 % on mixed.
+
+**What bounds the full collection, and where its time goes** (Valgrind
+callgrind, instructions, the proved collector alone on large 8 for 6
+rounds: `stage-c/callgrind/`): of the collector's instructions, marking
+35 % (`itrace::trace_ip`: `mark::empty_stack` and, with the 64-entry mark
+stack, `mark::rescan` after its overflows), the slide 27 %, updating the
+references 22 %, placement 15 %, weak and finalizer processing under 0.1 %.
+**The 64-entry mark stack is not the bottleneck**: a measurement build with
+4096 entries (`build/verified-mstack`, not committed) removes the rescans,
+but their instructions move to `empty_stack` (1.07 G against 1.06 + 0.15 G)
+and the run's total drops 3 %; the timed series (`f-mstack.txt`) shows no
+gain within the noise. The structural reason for 2-4x the C++ collector's
+time per MB: the C++ old-space collection is a mark-sweep (a mark, then a
+sweep that builds free lists; it compacts only when fragmented), the proved
+one a sliding compaction every time: a mark plus three passes over the live
+objects (placement, reference update, slide). A faster full collection
+would need (a) not compacting every time (sweeping to free lists, or
+compacting only fragmented pages: a new proved allocator and placement
+statement), (b) fewer passes (fusing placement and update, as Jonkers'
+threading does; the C++ in-place prototype has that variant), or (c)
+incremental or concurrent marking for the pause itself; none is a policy
+knob.
+
+### 16.2 The glue's model-checker jobs (section 15.6)
+
+ESBMC jobs over the VM's code (`verified/cxx/harness/gen_glue.cc`,
+`gen_nodes.cc`; families and mutants in their own area file
+`verified/cxx/annotated/mc-mutants/gen.sh`, slow-tier entries in their own
+block of `model-check-jobs.sh`, for a clean merge), LP64 and ILP32 (the
+option is hosts only). The glue's steps became functions of their own
+(`rust_gen_young_table`, `rust_gen_old_tables` with a heapsort instead of
+`qsort`, `rust_gen_find_running`, `rust_gen_relink`; the node functions
+`rust_gen_*_of` take the heap's three lists), the same operations;
+`gen_glue_inc` extracts them from `src/sandbox_gc.cc` as `heap_quota_inc`
+does for the whole-heap glue. One family per obligation of 15.6, each
+property group with a mutant (a minimal defect of `src/` that must
+violate exactly that property):
+
+| 15.6 | family (CXXV_GEN_JOB) | properties (group) | mutants | CPU, LP64 (dev run) |
+|---|---|---|---|---:|
+| 1 | gen-glue-relink (1) | list = old pages, then kept young in table order; records; fresh page; each freed once; no growth (relink, freed) | new top not recorded; second freed page kept as fresh | 14 s |
+| 2 | gen-glue-young-table (2), gen-glue-old-tables (8) | young table = the list's young pages, sorted; old tables in order with used words and card bytes; sorted copy sorted, a permutation (young_table, old_tables) | every page at slot 0; sorted copy of the first start only | 14 s, 95 s |
+| 3 | gen-glue-nodes (3, slow tier) | count; array in list order, old key's callback node with the queued kind, old key's VM node left out (nodes) | stage C's finding put back (the old key's own kind) | 191 s |
+| 4 | gen-glue-running (4) | place and offset; none only when on no old page (running) | used words counted inclusive | 3 s |
+| 5 | gen-glue-cards (5) | only the page's own card bytes; all cleared; dirty reported (cards) | one byte past the page | 35 s |
+| 6 | gen-glue-reserve (6), gen-glue-old-reserve (9) | a failed growth leaves tables and records as they were, frees nothing; a successful one keeps the records (fallback, records) | tables freed before the new ones exist; every slot gets the first record | 5 s, 60 s |
+| 7 | gen-glue-fresh (7) | fresh page last, window over it, closed bytes; or window closed at the last old page's top (fresh) | window left open over the old tail | 47 s |
+
+**Acting on the verdicts** (branch `gc/verdict-apply`): the out-of-bounds
+dereference ESBMC reported in `rust_gen_apply_verdicts_of`'s VM-list lambda
+was the model checker's, not the code's. ESBMC 8.6 gives the instantiations
+of a template for two lambdas declared in the same function one symbol
+(clang's USR of a closure type is "anonymous class in function f", without
+a discriminator), so the second `remove_wherever` call ran the first one's
+body with the other closure: with the callback lists' pass over an empty
+list in the same function the VM pass fails, alone it passes; a 19-line
+reproducer without Toit code fails the same way
+(`opentoit-sandbox-artifacts/gc-generational/verdict-apply/lam.cc`,
+`verdict-apply.md`). The whole-heap `rust_gc_apply_verdicts` had the same
+shape (a wrong model too: its queue pass ran the registered list's body),
+which probably explains the earlier out-of-memory of its glue job. Each
+list's pass is now a function of its own with one lambda (the same
+operations; options off: host object identical, ESP32 loaded sections
+identical). Jobs: `verified/cxx/harness/gc_nodes.cc`, families
+`gc-nodes-array`, `gc-nodes`, `gc-nodes-wide` (whole heap,
+`mc-mutants/gc-nodes.sh`) and `gen-glue-apply` (minor, `gen.sh`),
+properties and bounds in the harness's header; `gen_nodes.cc` keeps job 3
+only. Other ESBMC pitfalls met on the way (a method call on a conditional
+of two lists appends to a copy; integers that are no object's address do
+not survive a round trip through a pointer) are in `verdict-apply.md`. The
+verdicts of the registered jobs and mutants through `run.sh`
+(the shared queue, `RUN_MC_JOBS=1`): `build/logs/mc-gen-fast.log`,
+`mc-gen-slow.log` of the worktree (see 16.3). `mutation-check.sh --record`
+was not run (the ledger is shared with the gate).

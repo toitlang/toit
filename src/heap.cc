@@ -687,6 +687,99 @@ void ObjectHeap::rust_gc_fill_nodes(uword* nodes, uword* external) {
 void ObjectHeap::rust_gc_apply_verdicts(const uword* nodes, const uword* external) {
   rust_gc_apply_verdicts_of(registered_callback_finalizers_, runnable_finalizers_, registered_vm_finalizers_, nodes, external);
 }
+
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+static const uword RUST_GC_KIND_TOIT_QUEUED = 2;
+
+static word rust_gen_node_count_of(FinalizerNodeFifo& registered_callback_finalizers_, FinalizerNodeFifo& runnable_finalizers_,
+                                    FinalizerNodeFifo& registered_vm_finalizers_, word* callback_nodes,
+                                    ObjectHeap::RustGenIsOld is_old, void* data) {
+  word callbacks = 0;
+  for (auto node : registered_callback_finalizers_) { USE(node); callbacks++; }
+  for (auto node : runnable_finalizers_) { USE(node); callbacks++; }
+  word count = callbacks;
+  for (auto node : registered_vm_finalizers_) {
+    if (!is_old(data, node->key())) count++;
+  }
+  *callback_nodes = callbacks;
+  return count;
+}
+
+static void rust_gen_fill_nodes_of(FinalizerNodeFifo& registered_callback_finalizers_, FinalizerNodeFifo& runnable_finalizers_,
+                                   FinalizerNodeFifo& registered_vm_finalizers_, uword* nodes, uword* external,
+                                   ObjectHeap::RustGenIsOld is_old, void* data) {
+  auto put = [&](uword kind, Object* key, Object* lambda) {
+    nodes[0] = kind;
+    nodes[1] = reinterpret_cast<uword>(key);
+    nodes[2] = reinterpret_cast<uword>(lambda);
+    nodes[3] = RUST_GC_KEEP;
+    nodes[4] = 0;
+    nodes[5] = 0;
+    nodes += 6;
+  };
+  for (auto node : registered_callback_finalizers_) {
+    auto callable = static_cast<CallableFinalizerNode*>(node);
+    uword kind = is_old(data, callable->key()) ? RUST_GC_KIND_TOIT_QUEUED : (callable->keep_after_callback() ? 1 : 0);
+    put(kind, callable->key(), callable->lambda());
+  }
+  for (auto node : runnable_finalizers_) {
+    auto callable = static_cast<CallableFinalizerNode*>(node);
+    uword kind = is_old(data, callable->key()) ? RUST_GC_KIND_TOIT_QUEUED : (callable->keep_after_callback() ? 3 : 2);
+    put(kind, callable->key(), callable->lambda());
+  }
+  for (auto node : registered_vm_finalizers_) {
+    if (is_old(data, node->key())) continue;
+    put(RUST_GC_KIND_VM, node->key(), reinterpret_cast<Object*>(0));
+    uint8* memory = null;
+    word size = 0;
+    if (node->key()->has_active_finalizer()) VmFinalizerNode::external_memory(node->key(), &memory, &size);
+    external[0] = reinterpret_cast<uword>(memory);
+    external[1] = static_cast<uword>(size);
+    external += 2;
+  }
+}
+
+// The VM nodes' verdicts; a node with an old key was left out of the array
+// (its key did not move): untouched.
+static void rust_gen_apply_vm_verdicts(FinalizerNodeFifo& list, const uword*& nodes, const uword*& external,
+                                       ObjectHeap::RustGenIsOld is_old, void* data) {
+  list.remove_wherever([&](FinalizerNode* node) -> bool {
+    auto vm = static_cast<VmFinalizerNode*>(node);
+    if (is_old(data, vm->key())) return false;
+    return rust_gc_apply_vm_verdict(vm, nodes, external);
+  });
+}
+
+static void rust_gen_apply_verdicts_of(FinalizerNodeFifo& registered_callback_finalizers_, FinalizerNodeFifo& runnable_finalizers_,
+                                       FinalizerNodeFifo& registered_vm_finalizers_, const uword* nodes, const uword* external,
+                                       ObjectHeap::RustGenIsOld is_old, void* data) {
+  // The callback nodes as rust_gc_apply_verdicts (an old key's node gets
+  // KEEP: its key and lambda words are written back, it stays where it is).
+  FinalizerNodeFifo queued;
+  rust_gc_apply_callback_verdicts(registered_callback_finalizers_, false, queued, nodes);
+  rust_gc_apply_callback_verdicts(runnable_finalizers_, true, queued, nodes);
+  while (FinalizerNode* node = queued.remove_first()) runnable_finalizers_.append(node);
+  rust_gen_apply_vm_verdicts(registered_vm_finalizers_, nodes, external, is_old, data);
+}
+
+// The members on the heap's three lists (the functions above take the lists, so
+// that the model-checker job, verified/cxx/harness/gen_nodes.cc, checks them
+// without a whole heap).
+word ObjectHeap::rust_gen_node_count(word* callback_nodes, RustGenIsOld is_old, void* data) {
+  return rust_gen_node_count_of(registered_callback_finalizers_, runnable_finalizers_, registered_vm_finalizers_,
+                                callback_nodes, is_old, data);
+}
+
+void ObjectHeap::rust_gen_fill_nodes(uword* nodes, uword* external, RustGenIsOld is_old, void* data) {
+  rust_gen_fill_nodes_of(registered_callback_finalizers_, runnable_finalizers_, registered_vm_finalizers_,
+                         nodes, external, is_old, data);
+}
+
+void ObjectHeap::rust_gen_apply_verdicts(const uword* nodes, const uword* external, RustGenIsOld is_old, void* data) {
+  rust_gen_apply_verdicts_of(registered_callback_finalizers_, runnable_finalizers_, registered_vm_finalizers_,
+                             nodes, external, is_old, data);
+}
+#endif
 #endif
 
 void ObjectHeap::iterate_finalization_roots(RootCallback* cb) {

@@ -112,6 +112,27 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
     )
   set_tests_properties(${file} PROPERTIES TIMEOUT 300 ENVIRONMENT
       "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
+  # The proved minor collection (CMake TOIT_SANDBOX_RUST_GC_GEN, hosts):
+  # old-to-young references through every store path, the root-buffer-full
+  # fallback (a tiny TOIT_SANDBOX_GC_GEN_ROOM) and minor and full
+  # collections alternating, all in verify mode, with generations on at any
+  # heap size and a one-page young space.
+  if (TOIT_SANDBOX_RUST_GC_GEN_ENABLED)
+    set(file "tests/sandbox/rust-gc/minor-test.toit")
+    set(minor_env "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0;TOIT_SANDBOX_GC=rust-inplace-minor-all;TOIT_SANDBOX_GC_VERIFY=1;TOIT_SANDBOX_GC_GEN_MIN_KB=0;TOIT_SANDBOX_GC_YOUNG_KB=32")
+    foreach(mode paths buffer stress)
+      add_test(
+        NAME "${file}-${mode}"
+        COMMAND $<TARGET_FILE:toit.run> ${file} ${mode}
+        WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+        )
+      set(env "${minor_env}")
+      if ("${mode}" STREQUAL "buffer")
+        set(env "${env};TOIT_SANDBOX_GC_GEN_ROOM=16")
+      endif()
+      set_tests_properties("${file}-${mode}" PROPERTIES TIMEOUT 300 ENVIRONMENT "${env}")
+    endforeach()
+  endif()
 endif()
 
 # The sandbox network services (experimental, docs/sandbox-policy.md,

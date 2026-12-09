@@ -1,5 +1,26 @@
 # Phase 4a progress (verified core, format 2 on x86-64)
 
+## The remembered-set invariant in the heap view (branch gc/generational-core-barrier-2, 2026-12-04)
+
+Stage D of the generational collector (verified/gc/GENERATIONAL.md
+sections 3.3 and 14). `HeapMem` gains the ghost `young_base` and `running`
+and holds the card-byte permissions (`HeapMem::cards`, formerly
+`Heap::cards`; `Heap::new` has one `assume_new` fewer); `Heap::inv` gains
+`young_base <= objs.len()` and the opaque `rs_held` (every old, writable
+object other than the running stack that refers to a young object has its
+card marked), kept by every verified mutator (`lemma_rs_update`, `_cards`,
+`_push`, `_content`, `_array`, `_store`; `lemma_heap_ok_cards`). A store
+and its barrier are one mutation of the heap model (`store_marked`,
+`copy_marked`): the old operations in the old order, so the device code is
+identical (Xtensa and thumbv7m staticlib, thumbv7m and riscv32imac core
+object; the first version, branch gc/generational-core-barrier, stored the
+card first: 2-4 % slower on the classic ESP32). Public: `rs_inv`,
+`Heap::rs_inv_holds`, `Heap::{young_base, running, bias, card_byte}`,
+`Heap::lemma_card_byte`, `lemma_set_word_rs`. Trusted texts extended,
+AWAITING THE OWNER (TRUSTED.md): `Heap::set_word`'s contract, the
+`Heap::new` sentence. New verification epoch c0a4571b. No handler proof
+changed.
+
 ## The core's clear of the preemption word (branch proofs/cpu-clear-discipline, 2026-12-03)
 
 Ghost only (device code identical: the core object's disassembly,

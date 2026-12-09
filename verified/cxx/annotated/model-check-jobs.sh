@@ -426,6 +426,14 @@ slow task-transfer/ILP32-abi                     3  1800
 slow heap-quota-run/ILP32-esp32                  6  1800
 slow scheduler-notify/ILP32-esp32                24  1800
 
+# The proved minor collection's glue (mc-mutants/gen.sh, hosts only): the
+# node array's job takes 191 s of CPU at LP64 (outside the queue, 4 GB, ESBMC
+# 8.6, 2026-12-04), over the fast tier's 150 s; its mutant likewise.
+slow gen-glue-nodes/LP64                          6  1800
+slow gen-glue-nodes/ILP32                         6  1800
+slow gen-glue-nodes-old-kind/LP64                 6  1800
+slow gen-glue-nodes-old-kind/ILP32                6  1800
+
 # The whole-heap collection's finalizer nodes (mc-mutants/gc-nodes.sh): the
 # array's job (lists of up to 2/2/2 nodes) took 301 s at LP64 and acting on
 # the verdicts with 2/1/1 nodes 440 s (ESBMC 8.6, 2026-12-04/08, wall clock

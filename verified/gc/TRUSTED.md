@@ -24,6 +24,7 @@ only shrink.
 | The finalizer pass (section 6) | the C++ acts on the verdicts; `weak_keys_maps`; the null object | the node array is what the C++ lists hold; the C++ unlinks, queues and frees as the verdicts say; weak-map keys are maps; `Ctx::null` is the program's null |
 | The tail bound and stack shrinking (section 7) | `tail::tiled` when `Ctx::tail`; `Ctx::smin`; `stack_copy_equiv` | the C++ gives each from-space page's used words and they are tiled by objects and one-word fillers; `smin` only decides how much a stack shrinks (any value is safe); the core reads a shrunk stack as the same state (the existing CONTRACTS.toml assumption) |
 | The VM's entry (section 10) | `entry::derive` (`external_body`, 16 `assume_new`): the crate's one derivation point; `toit_gc_collect_inplace` (a plain Rust forwarder, outside `verus!` for `no_mangle`) | the C++ hands over a heap satisfying `entry::entry_ok`, which is `icollect::collect_ip`'s precondition; what the C++ must do before and after the call (`sandbox_gc_roots`, `sandbox_gc_verdicts`, verified/CONTRACTS.toml) |
+| PROPOSED: awaiting the owner (last section) | `entry::derive_minor` (`external_body`, 27 `assume_new`), `toit_gc_collect_minor`: the minor collection's derivation point, linked only with CMake TOIT_SANDBOX_RUST_GC_GEN (hosts, default off) | T1 (GENERATIONAL.md section 9): the C++ hands over young and old pages satisfying `entry::entry_minor_ok`; T2 `sandbox_gc_minor_verdicts` |
 | Not verified | `nopanic/` (C entry points for size measurements: `unsafe` extern calls, `assume_new` for the ghost arguments), `tests/` | measurement and tests only; nothing in the VM |
 
 What is checked at run time instead of trusted: the from-space table (word
@@ -624,3 +625,73 @@ grow and can't is skipped before anything is written: the heap is unchanged
 and the allocation that asked for it fails with OUT_OF_MEMORY
 (tests/sandbox/rust-gc/table-oom-test.toit); a page whose tables can't grow
 is not added. Nothing in the glue stops the VM for want of memory.
+
+## PROPOSED: awaiting the owner
+
+**Nothing in this section is in force for a VM built without CMake
+TOIT_SANDBOX_RUST_GC_GEN (hosts only, default off; never on a device).**
+It is the stage C integration of the generational minor collection
+(GENERATIONAL.md sections 9 and 15), on the side branch
+`gc/generational-stage-c`, listed here so that the escape-hatch list says
+what the code takes for granted; the owner has not approved the texts.
+
+| Kind | Items | Statement |
+|---|---|---|
+| The minor entry | `entry::derive_minor` (`external_body`, 27 `assume_new`): the crate's second derivation point; `toit_gc_collect_minor` (a plain Rust forwarder, outside `verus!` for `no_mangle`) | T1 of GENERATIONAL.md section 9, clauses E1-E9, word for word in the doc comment of `derive_minor`; formally `entry::entry_minor_ok` |
+| After a minor | `sandbox_gc_minor_verdicts` (T2 of GENERATIONAL.md section 9; not yet in verified/CONTRACTS.toml) | what the C++ does with the results |
+
+**The derivation point.** `entry::derive_minor`'s postcondition: the
+contexts' executable fields are the C++'s arguments (young pages as
+`derive`'s, the old-space tables `otab`, `oused`, `cdtab`, their length
+`no`, the card bytes' provenance `cbase`), and `entry::entry_minor_ok`
+holds. `entry::collect_minor` (verified) then
+1. checks the old-space tables at run time (`gentry::check_octx`: at most
+   2^16 old pages, cards dividing a page, each page start word-aligned with
+   a page of room above it, its used words below its last word, its card
+   bytes in the address space): `octx_ok`, which the derivation therefore
+   does not claim (it claims only the tables' lengths, `octx_shape`); on a
+   failure it returns 0 having written nothing;
+2. dirties the running stack's card when the running stack is on an old
+   page (`grun::mark_running`, at `(run_p, run_o)`; `cdtab[run_p]` read from
+   the table): E7 is derived as `grun::rs_ok_but` for the running stack
+   `x`, and `grun::lemma_rs_running` turns it into `rs_ok`;
+3. calls `gmin::minor_collect` with what the derivation gave: Verus checks
+   that `entry_minor_ok`, `check_octx`'s and `mark_running`'s
+   postconditions are its precondition;
+4. returns `tn` (`1 <= tn <= nf`, proved from `minor_done`'s `ip_pages`) on
+   `MINOR_DONE`, `usize::MAX` on `MINOR_FULL`, 0 on `MINOR_BAD`.
+
+**The clauses and the C++ that establishes each** (src/sandbox_gc.cc,
+`SandboxRustCollector::collect_minor`):
+- **E1-E5** as section 10, over the young pages (`TwoSpaceHeap::
+  rust_gen_old_count_` splits the page list: the first pages are old, the
+  rest young, i.e. allocated since the last collection), with `mheap_ok`
+  (old objects may refer to young ones) and `others_rest` (the program
+  heap's headers); E3's mark and line words are the young pages'.
+- **E6**: `otab`/`oused` are the old pages and their used words in the
+  protocol's order (`rust_gen_old_` and `rust_gen_used_`: after a full
+  collection the kept pages in address order with their new tops; after a
+  minor the previous old pages, then the kept young pages in table order
+  with their new tops); `cdtab[p] = GcMetadata::remembered_set_for(otab[p])`;
+  between collections no allocation goes into an old page (the young space
+  starts on a fresh page after every collection) and the mutator writes
+  fields, not headers or fillers.
+- **E7**: the barriers (stage D for the verified core; the C++ primitives'
+  `GcMetadata::insert_into_remembered_set`, stage E to prove); the running
+  stack is `ObjectHeap::task()->stack()` (its place is looked up among the
+  old pages; `run_p = no` when it is young or there is none); the program
+  heap is immutable.
+- **E9**: the root array (`rcap = rlen + room`, room at least 4096 and
+  1/256 of the old space's words) and the slot buffer are the heap's
+  generational tables (`rust_gen_tables_`); if they cannot grow the minor
+  collection is not attempted: a full collection runs instead.
+
+**Checked at run time** (hosts, `TOIT_SANDBOX_GC_VERIFY=1`): before a
+minor collection the remembered-set invariant itself (every old object
+with a young reference in a reference slot has a dirty header card; a
+violation stops the VM naming the object's class and the slot); after it
+every reference slot of the runtime and of every object on every page
+(old and kept young) must be the start of an object below its page's
+used words, and the number of objects reachable from the roots on the
+promoted pages must equal the number of young objects reachable from the
+roots (over the whole heap) before the collection.
