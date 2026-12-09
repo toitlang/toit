@@ -16,6 +16,7 @@
 #include <string>
 
 #include "byte_gen.h"
+#include "diagnostic.h"
 #include "emitter.h"
 #include "program_builder.h"
 
@@ -62,6 +63,7 @@ int ByteGen::assemble_function(ir::Method* function,
   emitter_ = &emitter;
 
   visit(function);
+  check_method_limits(function->range(), arity, false, emitter);
 
   auto bytecodes = emitter.bytecodes();
   int max_height = emitter.max_height();
@@ -95,6 +97,7 @@ int ByteGen::_assemble_block(Code* node) {
 
   auto mapper = method_mapper_.register_block(node);
   return _assemble_nested_function(node->body(),
+                                   node->range(),
                                    arity,
                                    true,  // A block.
                                    0,     // Ignored captured_count
@@ -106,6 +109,7 @@ int ByteGen::_assemble_lambda(Code* node) {
   int arity = node->parameters().length();
   auto mapper = method_mapper_.register_lambda(node);
   return _assemble_nested_function(node->body(),
+                                   node->range(),
                                    arity,
                                    false, // Not a block.
                                    node->captured_count(),
@@ -113,6 +117,7 @@ int ByteGen::_assemble_lambda(Code* node) {
 }
 
 int ByteGen::_assemble_nested_function(Node* body,
+                                       Source::Range range,
                                        int arity,
                                        bool is_block,
                                        int captured_count,
@@ -127,6 +132,7 @@ int ByteGen::_assemble_nested_function(Node* body,
 
   visit_for_value(body);
   __ ret();
+  check_method_limits(range, arity, !is_block && captured_count > 0, nested_emitter);
 
   List<uint8> bytecodes = nested_emitter.bytecodes();
   int max_height = nested_emitter.max_height();
@@ -166,6 +172,52 @@ void ByteGen::update_absolute_positions(int absolute_entry_bci,
                                         absolute_label_bci);
     }
     ref.free_absolute_uses();
+  }
+}
+
+void ByteGen::check_method_limits(Source::Range range, int arity, bool has_captured_variables,
+                                  const Emitter& emitter) {
+  char message[200];
+  auto report = [&]() {
+    if (range.is_valid()) {
+      diagnostics_->report_error(range, "%s", message);
+    } else {
+      diagnostics_->report_error("%s", message);
+    }
+  };
+  bool failed = false;
+  int max_arity = toit::Method::max_arity();
+  if (arity > max_arity) {
+    snprintf(message, sizeof(message),
+             has_captured_variables
+                 ? "Too many parameters and captured variables: %d (maximum %d)"
+                 : "Too many parameters: %d, including implicit ones (maximum %d)",
+             arity, max_arity);
+    report();
+    failed = true;
+  }
+  int max_height = toit::Method::max_encodable_height();
+  if (emitter.max_height() > max_height) {
+    snprintf(message, sizeof(message),
+             "Too many local variables and temporary values: "
+             "needs %d stack slots (maximum %d)",
+             emitter.max_height(), max_height);
+    report();
+    failed = true;
+  }
+  if (!failed && emitter.has_operand_overflow()) {
+    // A parameter or outer variable is too deep in the stack for the
+    // one-byte operand of the bytecode that accesses it.
+    snprintf(message, sizeof(message),
+             "Too many parameters and local variables: "
+             "a variable is too deep in the stack to be accessed");
+    report();
+    failed = true;
+  }
+  if (failed) {
+    // The method can't be encoded. Don't produce a broken program.
+    diagnostics_->report_error("Compilation failed");
+    exit(1);
   }
 }
 

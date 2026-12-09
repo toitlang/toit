@@ -26,6 +26,7 @@
 namespace toit {
 namespace compiler {
 
+class Diagnostics;
 class ProgramBuilder;
 
 class ByteGen : private ir::Visitor {
@@ -35,13 +36,15 @@ class ByteGen : private ir::Visitor {
           DispatchTable* dispatch_table,
           UnorderedMap<ir::Class*, int>* typecheck_indexes,
           SourceMapper* source_mapper,
-          ProgramBuilder* program_builder)
+          ProgramBuilder* program_builder,
+          Diagnostics* diagnostics)
       : lookup_failure_(lookup_failure)
       , max_captured_count_(max_captured_count)
       , dispatch_table_(dispatch_table)
       , typecheck_indexes_(typecheck_indexes)
       , source_mapper_(source_mapper)
       , program_builder_(program_builder)
+      , diagnostics_(diagnostics)
       , method_(null)
       , method_mapper_(SourceMapper::MethodMapper::invalid())
       , emitter_(null)
@@ -66,6 +69,7 @@ class ByteGen : private ir::Visitor {
   int _assemble_block(ir::Code* node);
   int _assemble_lambda(ir::Code* node);
   int _assemble_nested_function(ir::Node* body,
+                                Source::Range range,
                                 int arity,
                                 bool is_block,
                                 int captured_count,   // Only used if it is a lambda.
@@ -75,6 +79,12 @@ class ByteGen : private ir::Visitor {
                                  const List<AbsoluteUse*>& uses,
                                  const List<AbsoluteReference>& references);
 
+  // Reports an error and aborts the compilation if the emitted code of
+  // a function doesn't fit the limits of the method encoding.
+  // The arity of a lambda includes its captured variables.
+  void check_method_limits(Source::Range range, int arity, bool has_captured_variables,
+                           const Emitter& emitter);
+
  private:
   ir::Method* const lookup_failure_;
   int const max_captured_count_;
@@ -82,6 +92,7 @@ class ByteGen : private ir::Visitor {
   UnorderedMap<ir::Class*, int>* const typecheck_indexes_;
   SourceMapper* const source_mapper_;
   ProgramBuilder* const program_builder_;
+  Diagnostics* const diagnostics_;
 
   // Updated only at the outermost method/global.
   // This means that nested blocks/lambdas share the same `method_`.
@@ -92,8 +103,9 @@ class ByteGen : private ir::Visitor {
   Emitter* emitter_;
   std::vector<Emitter*> outer_emitters_stack_;
 
-  // The height of every local.
-  int local_heights_[128];
+  // The height of every local. Only the first `locals_count_` entries are
+  // valid.
+  std::vector<int> local_heights_;
   // The number of locals that have been registered so far.
   int locals_count_;
 
@@ -113,7 +125,11 @@ class ByteGen : private ir::Visitor {
   }
 
   int register_local(int height) {
-    local_heights_[locals_count_] = height;
+    if (locals_count_ == static_cast<int>(local_heights_.size())) {
+      local_heights_.push_back(height);
+    } else {
+      local_heights_[locals_count_] = height;
+    }
     return locals_count_++;
   }
 

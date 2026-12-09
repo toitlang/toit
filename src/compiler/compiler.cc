@@ -2150,7 +2150,8 @@ toit::Program* construct_program(ir::Program* ir_program,
                                  TypeOracle* oracle,
                                  TypeDatabase* propagated_types,
                                  bool run_optimizations,
-                                 MethodSelectorOffsets* method_selector_offsets) {
+                                 MethodSelectorOffsets* method_selector_offsets,
+                                 Diagnostics* diagnostics) {
   source_mapper->register_selectors(ir_program->classes());
 
   drop_abstract_methods(ir_program);
@@ -2184,7 +2185,7 @@ toit::Program* construct_program(ir::Program* ir_program,
   // shaken or inlined.
   assign_global_ids(ir_program->globals());
 
-  Backend backend(source_mapper->manager(), source_mapper);
+  Backend backend(source_mapper->manager(), source_mapper, diagnostics);
   auto program = backend.emit(ir_program, method_selector_offsets);
   return program;
 }
@@ -2427,7 +2428,8 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
                                    &oracle,
                                    null,
                                    run_optimizations,
-                                   &method_selector_offsets);
+                                   &method_selector_offsets,
+                                   diagnostics());
 
   SourceMapper optimized_source_mapper(source_manager());
   if (run_optimizations && configuration_.optimization_level >= 2) {
@@ -2451,7 +2453,8 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
                                 &oracle,
                                 types,
                                 true,
-                                &method_selector_offsets);
+                                &method_selector_offsets,
+                                diagnostics());
     delete types;
   }
 
