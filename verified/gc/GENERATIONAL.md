@@ -2181,6 +2181,13 @@ young space), the whole host ctest suite (`rust-gc-all` in
 ones of stage C (`cli/large-array-chain-snapshot` times out at its 120 s
 limit in verify mode, 3.1 s without; `net/http-read-all-test` runs out of
 memory at its quota with a 32 kB young space), no verify-mode stop;
-`render.sh --check` 86 ok; the model-checker pitfall guard clean; the
-fast-tier glue families `gen-glue*` (46 entries) and `gc-nodes*` (10)
-without failure.
+`render.sh --check` 86 ok; the model-checker pitfall guard and the
+poly-view check clean; the fast-tier glue families `gen-glue*` and
+`gc-nodes*` without failure. The device check (`cxx-device`) found two
+gaps the side branch had not met: the gen-glue families whose code
+depends on the page size or the struct layout had no device run and no
+`device-coverage.txt` entry (now "reviewed": the option is hosts only),
+and the harness's heap storage was a `char` array of `sizeof
+(TwoSpaceHeap)`, a sizeof of a polymorphic class that the poly-view check
+rejects (ESBMC may lay such a class out larger than Clang); it now comes
+from `calloc`.
