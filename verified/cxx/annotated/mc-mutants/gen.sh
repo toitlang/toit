@@ -20,7 +20,11 @@ gen_glue_inc() {
   awk '/^static uword rust_gen_young_table\(|^static void rust_gen_sort_words\(|^static void rust_gen_old_tables\(|^static void rust_gen_find_running\(|^static Chunk\* rust_gen_relink\(|^struct OldPages \{$|^static bool rust_gen_is_old\(|^bool TwoSpaceHeap::rust_gen_clear_cards\(|^void TwoSpaceHeap::rust_gen_fresh_page\(|^bool TwoSpaceHeap::rust_gen_reserve\(|^bool TwoSpaceHeap::rust_gen_old_reserve\(|^bool TwoSpaceHeap::rust_gen_active\(|^bool TwoSpaceHeap::rust_gen_minor_allowed\(|^void TwoSpaceHeap::rust_gen_after_full\(/ { active=1; found++ }
        active { print }
        active && /^}/ { active=0 }
-       END { if (found != 14 || active) exit 1 }' "$src/sandbox_gc.cc" > "$inc/gen_glue.inc"
+       END { if (found != 14 || active) exit 1 }' "$src/sandbox_gc.cc" > "$inc/gen_glue.inc" &&
+  # The same without rust_gen_clear_cards (job 11 stubs it by the contract
+  # job 5 checks).
+  awk '/^bool TwoSpaceHeap::rust_gen_clear_cards\(/ { skip=1 } !skip { print } skip && /^}/ { skip=0 }' \
+    "$inc/gen_glue.inc" > "$inc/gen_glue_nocards.inc"
 }
 # gen_glue JOB ABI BITS JOBNUMBER [OPTIONS...]: the family JOB (properties
 # hold) for CXXV_GEN_JOB=JOBNUMBER.
@@ -128,6 +132,40 @@ for abi in LP64:64 ILP32:32; do
   spawn gen_glue_mutant gen-glue-skipped-since "$a" "$b" 10 \
     "skipped: the pages taken since the last collection stay" \
     "    copying_pages_since_gc_ = pages_since;" "" --unwind 4
+  # 11 FULL (T2, after a full collection that ran; T1 E6's records):
+  # rust_gen_after_full's recording branch, the card clearing by job 5's
+  # contract (gen_glue_nocards.inc and the harness's stub).
+  spawn gen_glue gen-glue-full "$a" "$b" 11 --unwind 5
+  # A kept page's new top not recorded.
+  spawn gen_glue_mutant gen-glue-full-records "$a" "$b" 11 \
+    "full: the kept pages are the old pages in table order with their new tops" \
+    "    rust_gen_used_[i] = tused[i];" "" --unwind 5
+  # A kept page's cards left as they were (a mark of a dead object would
+  # stay; harmless, but not the protocol).
+  spawn gen_glue_mutant gen-glue-full-cards "$a" "$b" 11 \
+    "full: every kept page's card bytes are cleared" \
+    "    rust_gen_clear_cards(chunks[i], false);" "" --unwind 5
+  # The collector's reopenable tail kept with generations on.
+  spawn gen_glue_mutant gen-glue-full-tail "$a" "$b" 11 \
+    "full: with generations on, no kept page's tail is reopened" \
+    "  rust_tail_chunk_ = null;  // No allocation into the tail of a kept page." "" --unwind 5
+  # The fresh-page rule applied with generations off too.
+  spawn gen_glue_mutant gen-glue-full-off "$a" "$b" 11 \
+    "full: with generations off, the window and the tail stay as the collector left them" \
+    "  if (!rust_gen_active()) {" "  if (false) {" --unwind 5
+  # No room for the records: generations off, but the stale records kept.
+  spawn gen_glue_mutant gen-glue-full-room "$a" "$b" 11 \
+    "full: without room for the records, generations are off" \
+    "    rust_gen_ = false;
+    rust_gen_old_count_ = 0;" "    rust_gen_ = false;" --unwind 5
+  # 12 IS OLD (T1 E4 as amended; the is_old of gen-glue-nodes and
+  # gen-glue-apply).
+  spawn gen_glue gen-glue-is-old "$a" "$b" 12 --unwind 5
+  # A key in the byte right after an old page counted as old.
+  spawn gen_glue_mutant gen-glue-is-old-bound "$a" "$b" 12 \
+    "is_old: a key is old exactly when it lies on an old page" \
+    "    } else if (address >= pages->starts[mid] + TOIT_PAGE_SIZE) {" \
+    "    } else if (address > pages->starts[mid] + TOIT_PAGE_SIZE) {" --unwind 5
   # 3 NODES (T1 E4 as amended, T2): ../harness/gen_nodes.cc, src/heap.cc.
   # The count and the array (CXXV_GEN_JOB=3). Acting on the verdicts: the
   # family gen-glue-apply below (../harness/gc_nodes.cc).
@@ -141,7 +179,8 @@ for abi in LP64:64 ILP32:32; do
     "${GEN_GLUE_CONFIG[@]}" -DCXXV_GEN_JOB=3 --unwind 6
   # 10 ACTING ON THE VERDICTS (T2): ../harness/gc_nodes.cc with
   # CXXV_NODES_MINOR=1, CXXV_NODES_PART=1 (rust_gen_apply_verdicts_of):
-  # lists of a queued node and up to two VM nodes, each key old or young (a
+  # lists of a registered callback node, a queued node and up to two VM
+  # nodes, each key old or young (a
   # VM node with an old key left out of the array, one with a young key
   # after it). The callback nodes' path is the whole-heap one
   # (rust_gc_apply_callback_verdicts, gc-nodes.sh's families and their
@@ -149,7 +188,7 @@ for abi in LP64:64 ILP32:32; do
   # The ESBMC report of 16.2 was the model checker's (two lambdas of one
   # function given one template instantiation), gone with the per-list
   # functions.
-  gen_apply=("${GEN_GLUE_CONFIG[@]}" -DCXXV_NODES_MINOR=1 -DCXXV_NODES_PART=1 -DCXXV_NC=0 -DCXXV_NQ=1 -DCXXV_NV=2 --unwind 5)
+  gen_apply=("${GEN_GLUE_CONFIG[@]}" -DCXXV_NODES_MINOR=1 -DCXXV_NODES_PART=1 -DCXXV_NC=1 -DCXXV_NQ=1 -DCXXV_NV=2 --unwind 6)
   spawn cpp_equivalence gen-glue-apply "$a" "$b" gc_nodes "${gen_apply[@]}"
   # A VM node left out of the array unlinked (leaked) instead of kept.
   spawn cpp_violation gen-glue-apply-left "$a" "$b" gc_nodes heap.cc \

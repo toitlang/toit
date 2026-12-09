@@ -49,12 +49,25 @@
 //     taken since the last collection), so a full collection owed (an old
 //     page's tail reopened at the heap's limit) stays owed and no minor
 //     collection is allowed before a full collection that ran; one that ran
-//     pays it (its result reduced to the heap's first page: recording kept
-//     pages clears their card bytes, beyond the job's memory).
+//     pays it (its result reduced to the heap's first page here; kept
+//     pages: job 11).
+//   11 FULL (T2; T1 E6's records after a full collection): after a full
+//     collection that ran and kept one or two pages (and maybe the spare
+//     page), the full collection owed is paid, the kept pages are the old
+//     pages in table order with their new tops and their cards cleared (no
+//     other page's), and with generations on no kept page's tail is
+//     reopened and the young space starts on the spare page or at the last
+//     old page's closed top; with generations off the window and the tail
+//     stay; without room for the records generations go off. The card
+//     clearing is rust_gen_clear_cards' contract (job 5), a stub.
+//   12 IS OLD (T1 E4 as amended): rust_gen_is_old over sorted old starts
+//     answers exactly "on an old page".
 // (3, the node array, is gen_nodes.cc.) Stubs, outside the properties:
 // Chunk's constructor (a descriptor), ObjectMemory::free_chunk (records),
 // malloc and free (any allocation may fail; frees recorded), the metadata
-// bias (a scratch card table, as heap_quota.h's).
+// bias (a scratch card table, as heap_quota.h's), the heap object (declared,
+// not constructed: arbitrary contents, each job sets what it uses), in job
+// 11 rust_gen_clear_cards (its contract, checked by job 5).
 
 #include "prelude.h"
 #include <stdlib.h>
@@ -93,14 +106,41 @@ void ObjectMemory::free_chunk(Chunk* chunk) {
 // TOIT_SANDBOX_GC_GEN_MIN_KB (a knob read from the environment): any value.
 static uword cxxv_min_old_bytes;
 static uword rust_gen_min_old_bytes() { return cxxv_min_old_bytes; }
+#if CXXV_GEN_JOB == 11
+// Job 11: rust_gen_clear_cards by the contract job 5 checks of the real
+// function (it writes exactly the card bytes of [chunk], all cleared when
+// it returns true; with [only_if_dirty] it returns whether one was dirty,
+// else true): the stub records the pages whose cards are cleared.
+static unsigned ncleared;
+static Chunk* cleared[4];
+bool TwoSpaceHeap::rust_gen_clear_cards(Chunk* chunk, bool only_if_dirty) {
+  bool result = only_if_dirty ? nondet_bool() : true;
+  if (result) {
+    CXXV_ASSERT(ncleared < 4, "full: a bounded number of pages is cleared");
+    cleared[ncleared++] = chunk;
+  }
+  return result;
+}
+#endif
 #define malloc cxxv_malloc
 #define free cxxv_free
 #define qsort cxxv_no_qsort
+#if CXXV_GEN_JOB == 11
+#include "gen_glue_nocards.inc"
+#else
 #include "gen_glue.inc"
+#endif
 #undef malloc
 #undef free
 #undef qsort
 }  // namespace toit
+
+// The heap under test: declared, not defined, as gc_rebuild.cc's: the model
+// checker makes it an object of its type with arbitrary contents and runs
+// no constructor (storage of bytes, from calloc or a char array, turns the
+// pointers stored in it into integers and back, which the model checker
+// does not survive); each job sets the members it uses.
+extern TwoSpaceHeap heap_under_test;
 
 static const uword PAGE = TOIT_PAGE_SIZE;
 static const uword PW = TOIT_PAGE_SIZE / WORD_SIZE;
@@ -278,10 +318,7 @@ int main() {
 
 #if CXXV_GEN_JOB == 6 || CXXV_GEN_JOB == 9
 int main() {
-  // The heap's storage, zeroed; the job sets the members it uses (calloc:
-  // ESBMC's own extent of the object, poly-view-check.sh).
-  TwoSpaceHeap* heap = static_cast<TwoSpaceHeap*>(calloc(1, sizeof(TwoSpaceHeap)));
-  CXXV_ASSUME(heap != nullptr);
+  TwoSpaceHeap* heap = &heap_under_test;
   // The tables as a collection left them.
   uword capacity = nondet_upto(2);
   uword* tables = capacity == 0 ? nullptr : static_cast<uword*>(malloc(capacity * WORD_SIZE));
@@ -341,10 +378,7 @@ int main() {
 #if CXXV_GEN_JOB == 7
 alignas(WORD_SIZE) static uword fresh_memory[4];
 int main() {
-  // The heap's storage, zeroed; the job sets the members it uses (calloc:
-  // ESBMC's own extent of the object, poly-view-check.sh).
-  TwoSpaceHeap* heap = static_cast<TwoSpaceHeap*>(calloc(1, sizeof(TwoSpaceHeap)));
-  CXXV_ASSUME(heap != nullptr);
+  TwoSpaceHeap* heap = &heap_under_test;
   ChunkList* list = &heap->semi_space_.chunk_list_;
   list->anchor_.next_ = list->anchor_.prev_ = &list->anchor_;
   static Chunk o1(nullptr, PAGE, PAGE), o2(nullptr, 3 * PAGE, PAGE);
@@ -392,10 +426,7 @@ int main() {
 #if CXXV_GEN_JOB == 10
 // 10 SKIPPED: a full collection that is skipped, then one that runs.
 int main() {
-  // The heap's storage, zeroed; the job sets the members it uses (calloc:
-  // ESBMC's own extent of the object, poly-view-check.sh).
-  TwoSpaceHeap* heap = static_cast<TwoSpaceHeap*>(calloc(1, sizeof(TwoSpaceHeap)));
-  CXXV_ASSUME(heap != nullptr);
+  TwoSpaceHeap* heap = &heap_under_test;
   ChunkList* list = &heap->semi_space_.chunk_list_;
   list->anchor_.next_ = list->anchor_.prev_ = &list->anchor_;
   static Chunk o1(nullptr, PAGE, PAGE), o2(nullptr, 3 * PAGE, PAGE), y1(nullptr, 5 * PAGE, PAGE);
@@ -462,12 +493,139 @@ int main() {
   CXXV_ASSERT(heap->copying_pages_since_gc_ == since, "skipped: the pages taken since the last collection stay");
 
   // Then a full collection that ran. Its result is the heap's first page
-  // (pages_before == 0): with kept pages to record, the card bytes the
-  // function clears made the job run out of memory at 4 GB (ESBMC 8.6);
-  // the full collection owed is paid by the statement right after the
-  // skipped branch, before any of the result is looked at.
+  // (pages_before == 0; kept pages: job 11).
   heap->rust_gen_after_full(true, since, 0, nullptr, nullptr, 1, false);
   CXXV_ASSERT(!heap->rust_gen_full_next_, "ran: a full collection that ran pays the one owed");
   CXXV_ASSERT(heap->rust_gen_old_count_ == 0 && heap->copying_pages_since_gc_ == 1, "ran: the heap's first page is young");
+}
+#endif
+
+#if CXXV_GEN_JOB == 11
+// 11 FULL: rust_gen_after_full after a full collection that ran and kept
+// pages (pages_before > 0), with the card clearing stubbed by its contract
+// (above).
+int main() {
+  TwoSpaceHeap* heap = &heap_under_test;
+  ChunkList* list = &heap->semi_space_.chunk_list_;
+  list->anchor_.next_ = list->anchor_.prev_ = &list->anchor_;
+  static Chunk o1(nullptr, PAGE, PAGE), o2(nullptr, 3 * PAGE, PAGE), y1(nullptr, 5 * PAGE, PAGE);
+  // The records before the collection (any; with room for one page, two
+  // kept pages need a growth, which may fail).
+  Chunk** old = static_cast<Chunk**>(malloc(2 * sizeof(Chunk*)));
+  uword* used = static_cast<uword*>(malloc(2 * WORD_SIZE));
+  CXXV_ASSUME(old != nullptr && used != nullptr);
+  uword capacity = 1 + nondet_upto(1);
+  uword count = nondet_upto(capacity);
+  for (uword p = 0; p < count; p++) {
+    old[p] = &y1;
+    used[p] = nondet_upto(PW - 1);
+  }
+  heap->rust_gen_ = true;
+  heap->rust_gen_old_ = old;
+  heap->rust_gen_used_ = used;
+  heap->rust_gen_old_capacity_ = capacity;
+  heap->rust_gen_old_count_ = count;
+  heap->rust_gen_old_bytes_ = nondet_ulong();
+  heap->rust_gen_full_next_ = nondet_bool();
+  cxxv_min_old_bytes = nondet_upto(2 * PAGE);
+  // The collector's result: tn kept pages in table order with their new
+  // tops, maybe the spare page after them; the page list rebuilt so, the
+  // window wherever the collector left it, maybe a reopenable tail.
+  Chunk* chunks[3] = { &o1, &o2, &y1 };
+  uword tused[3];
+  uword tn = 1 + nondet_upto(1);
+  bool spare = nondet_bool();
+  uword expected_bytes = 0;
+  for (uword i = 0; i < tn + (spare ? 1 : 0); i++) {
+    tused[i] = i < tn ? nondet_upto(PW - 1) : 0;
+    if (i < tn) expected_bytes += tused[i] * WORD_SIZE;
+    list->append(chunks[i]);
+  }
+  uword top = nondet_ulong(), limit = nondet_ulong();
+  heap->semi_space_.top_ = top;
+  heap->semi_space_.limit_ = limit;
+  heap->copying_current_ = nullptr;
+  Chunk* tail = nondet_bool() ? chunks[tn - 1] : nullptr;
+  heap->rust_tail_chunk_ = tail;
+  uword pages_before = tn + nondet_upto(1);
+  uword since = nondet_upto(3);
+  heap->copying_pages_since_gc_ = spare ? 1 : 0;  // As TwoSpaceHeap::collect sets it.
+
+  heap->rust_gen_after_full(true, since, pages_before, chunks, tused, tn, spare);
+
+  CXXV_ASSERT(!heap->rust_gen_full_next_, "full: a full collection that ran pays the one owed");
+  if (!heap->rust_gen_) {
+    CXXV_ASSERT(heap->rust_gen_old_count_ == 0 && !heap->rust_gen_minor_allowed(),
+                "full: without room for the records, generations are off");
+    return 0;
+  }
+  CXXV_ASSERT(heap->rust_gen_old_count_ == tn && heap->rust_gen_old_bytes_ == expected_bytes,
+              "full: the kept pages are the old pages in table order with their new tops");
+  for (uword i = 0; i < tn; i++) {
+    CXXV_ASSERT(heap->rust_gen_old_[i] == chunks[i] && heap->rust_gen_used_[i] == tused[i],
+                "full: the kept pages are the old pages in table order with their new tops");
+    bool found = false;
+    for (unsigned k = 0; k < ncleared; k++) found = found || cleared[k] == chunks[i];
+    CXXV_ASSERT(found, "full: every kept page's card bytes are cleared");
+  }
+  bool active = heap->rust_gen_active();
+  for (unsigned k = 0; k < ncleared; k++) {
+    bool kept = false;
+    for (uword i = 0; i < tn; i++) kept = kept || cleared[k] == chunks[i];
+    CXXV_ASSERT(kept || (active && spare && cleared[k] == chunks[tn]),
+                "full: no other page's card bytes are cleared");
+  }
+  uword last_top = chunks[tn - 1]->start() + tused[tn - 1] * WORD_SIZE;
+  if (active) {
+    CXXV_ASSERT(heap->rust_tail_chunk_ == nullptr && heap->copying_current_ == nullptr,
+                "full: with generations on, no kept page's tail is reopened");
+    if (spare) {
+      bool found = false;
+      for (unsigned k = 0; k < ncleared; k++) found = found || cleared[k] == chunks[tn];
+      CXXV_ASSERT(found && heap->copying_pages_since_gc_ == 1 && heap->semi_space_.top_ == top &&
+                  heap->semi_space_.limit_ == limit,
+                  "full: with generations on, the spare page is the young space");
+    } else {
+      CXXV_ASSERT(heap->semi_space_.top_ == last_top && heap->semi_space_.limit_ == last_top &&
+                  heap->copying_pages_since_gc_ == 0,
+                  "full: with generations on, the window is closed at the last old page's top");
+    }
+  } else {
+    CXXV_ASSERT(heap->semi_space_.top_ == top && heap->semi_space_.limit_ == limit &&
+                heap->rust_tail_chunk_ == tail && heap->copying_current_ == nullptr,
+                "full: with generations off, the window and the tail stay as the collector left them");
+  }
+}
+#endif
+
+#if CXXV_GEN_JOB == 12
+// 12 IS OLD (T1 E4 as amended, T2's node verdicts): rust_gen_is_old over
+// the sorted old-page starts says exactly whether a key lies on an old page.
+// It reads only its OldPages (the sorted starts, which no step between the
+// fill pass and acting on the verdicts writes), so it gives a key the same
+// answer in both: the property gen-glue-nodes and gen-glue-apply take of
+// their is_old stub.
+static uword key_words[2];
+int main() {
+  // The key is a real object (an integer that is no object's address does
+  // not survive ESBMC's pointer round trip); the page starts are placed
+  // around it: any sorted pages within two pages of its own on either side.
+  uword address = reinterpret_cast<uword>(&key_words[0]);
+  uword own = address - address % PAGE;
+  CXXV_ASSUME(own >= 3 * PAGE && own < REGION);
+  uword no = nondet_upto(3);
+  uword starts[3];
+  for (uword p = 0; p < no; p++) {
+    word delta = static_cast<word>(nondet_ulong());
+    CXXV_ASSUME(delta >= -2 && delta <= 2);
+    starts[p] = own + delta * static_cast<word>(PAGE);
+    if (p > 0) CXXV_ASSUME(starts[p - 1] < starts[p]);  // Sorted (old_tables: job 8).
+  }
+  OldPages pages = { starts, no };
+  bool on_old = false;
+  for (uword p = 0; p < no; p++) on_old = on_old || (starts[p] <= address && address < starts[p] + PAGE);
+  HeapObject* key = reinterpret_cast<HeapObject*>(reinterpret_cast<char*>(&key_words[0]) + Object::HEAP_TAG);
+  bool result = rust_gen_is_old(&pages, key);
+  CXXV_ASSERT(result == on_old, "is_old: a key is old exactly when it lies on an old page");
 }
 #endif

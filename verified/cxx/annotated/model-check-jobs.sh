@@ -433,6 +433,9 @@ slow gen-glue-nodes/LP64                          6  1800
 slow gen-glue-nodes/ILP32                         6  1800
 slow gen-glue-nodes-old-kind/LP64                 6  1800
 slow gen-glue-nodes-old-kind/ILP32                6  1800
+# Acting on the verdicts with a registered callback node (CXXV_NC=1):
+# 235 s at LP64 (ESBMC 8.6, 2026-12-09, under load), over the fast tier.
+slow gen-glue-apply/LP64                          6  1800
 
 # The whole-heap collection's finalizer nodes (mc-mutants/gc-nodes.sh): the
 # array's job (lists of up to 2/2/2 nodes) took 301 s at LP64 and acting on

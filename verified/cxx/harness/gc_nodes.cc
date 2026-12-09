@@ -22,7 +22,8 @@
 //   CXXV_NODES_MINOR=1 (TOIT_SANDBOX_RUST_GC_GEN, hosts):
 //     the minor collection's rust_gen_*_of, over keys that are old or young
 //     (the predicate gives the same answer for a key in all three calls, as
-//     collect_minor's sorted old pages do: verified/gc/GENERATIONAL.md 15.3).
+//     collect_minor's sorted old pages do: rust_gen_is_old reads only them,
+//     mc-mutants/gen.sh job gen-glue-is-old; GENERATIONAL.md 15.3, 17.7).
 // CXXV_NODES_PART=0: the count and the array (groups count, fill);
 // CXXV_NODES_PART=1: acting on the verdicts (the other groups), from the array
 // as the fill pass lays it out (part 0 checks that it does).
