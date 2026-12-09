@@ -86,6 +86,11 @@ Branch proofs/h-gc-default (2026-12-09) narrowed H-GC, the default
 collector's contract, to its memory safety (1.2, heap jobs: the access
 check `counter-access` and the collection jobs `heap-quota-gc-*`; clause
 10; roadmap row 14 (c)); no code or epoch change.
+Branch fix/loop-forms (2026-12-09) added to section 7, item 12 the table
+of the loop forms the compiler emits and why each meets the verifier rule
+`loop_calls` (all do, at -O1 and -O2; `10.repeat: sum += it` is accepted
+and preemptible), with references from clause 8 and 1.2; tests only, no
+compiler, verifier, core or epoch change.
 Where a number comes from a document
 rather than from code, the document is named.
 
@@ -195,7 +200,14 @@ size (32 or 64 bits):
    longer repeat points of their own (`theorem_loop_calls`,
    `theorem_cpu_step_checked`, `theorem_cpu_quiet_checked`): every taken
    loop step is followed by the block call, which pushes a frame or pops
-   the loop's frame, and along any stretch of a run without a *checked
+   the loop's frame (every program the compiler produces meets the rule,
+   at -O1 and -O2, with no compiler change: it emits a loop step only in
+   `SmallInteger_.repeat` and `SmallArray_.do_`, targeting the call of
+   the block parameter, and never inlines a block, so `10.repeat: sum +=
+   it` is accepted and its block call is its checked point per iteration;
+   section 7, item 12 lists every source loop form with its bytecode;
+   branch fix/loop-forms, 2026-12-09), and along any stretch of a run
+   without a *checked
    point* (a frame push, a tail call, a BRANCH_BACK keeping the frames:
    the points that read the flag) or an *unchecked point* (an UNWIND
    keeping the frames, `core.task_transfer`) at most `frames * (3C + 2)`
@@ -713,7 +725,15 @@ relies on it (the dispatch's contract covers every opcode):
   test that compiles, the host system images, tools) all target an
   INVOKE_BLOCK (`opentoit-sandbox-artifacts/resource-bounds/loop-scan.txt`;
   two per image: the compiler emits a loop step only in the library's
-  `int.repeat` and `Array_.do_`, from one place, `byte_gen.cc`).
+  `int.repeat` and `Array_.do_`, from one place, `byte_gen.cc`). Every
+  source loop form (`repeat` in all its variants, `do` on every
+  collection, `for`, `while`) compiles, at -O1 and -O2, to a call of
+  those methods with a block, which is its own method and never inlined,
+  or to a BRANCH_BACK loop; the table is in section 7, item 12 (branch
+  fix/loop-forms, 2026-12-09; `tests/sandbox/loop-forms-test.toit`,
+  `loop-forms-opt-test.toit`, `quota-run-time-loop-forms-test.toit`: a
+  sandbox spinning in any of 16 forms is killed at a 20 ms run-time
+  limit).
   Regression battery `review/red-team/round6` (section `redteam6-L`), and
   `tests/sandbox/quota-run-time-repeat-test.toit`, `-do-test.toit` (nested
   compiled loops are killed at a 20 ms run-time limit).
@@ -2430,6 +2450,65 @@ Between prose and theorems:
    verifier requires the target to be an INVOKE_BLOCK (`verifier::loop_calls`),
    note 19 says so, `theorem_loop_calls` proves the consequence, and the
    round-6 battery checks the rejection.
+
+   **Which loops the compiler emits, and why each passes the rule**
+   (branch fix/loop-forms, 2026-12-09; the question was whether
+   `10.repeat: sum += it` still works, or whether the compiler must add a
+   check). It works, unchanged: no compiler, verifier or core change was
+   needed. The compiler emits a loop step in exactly two methods of an
+   image, the library's `SmallInteger_.repeat` and `SmallArray_.do_`
+   (`byte_gen.cc`, `generate_intrinsic_v2`, the bodies of the intrinsics
+   `smi-repeat` and `array-do`), each in the shape `LOAD_NULL; BRANCH_S
+   test; body: INVOKE_BLOCK 2; test: LOOP_REPEAT|LOOP_ARRAY back=2, slot
+   1`: the step's target is the call of the method's *block parameter*.
+   A program's own loops never contain a loop step: a `repeat` or `do`
+   in user code is an ordinary call (`INVOKE_VIRTUAL` or `INVOKE_STATIC`)
+   that passes a block (`LOAD_METHOD` of the block's method,
+   `LOAD_BLOCK`), and a block is always compiled to its own method (kind
+   3), entered only by INVOKE_BLOCK; the compiler has no inliner of
+   methods or blocks at any optimization level (its optimizations inline
+   constant globals only), so a block body is never moved into the loop.
+   Every iteration of a `repeat`/`do` therefore pushes the block's frame,
+   where the core reads the preemption flag (`rcalls::call_fast` behind
+   `rblocks::op_invoke_block`, the machine path through `push_call`).
+   The library's other loops are `while`/`for` loops (a checked
+   BRANCH_BACK_S) that call a block, or built on `repeat`/`do_`. Listings
+   at -O1 and -O2, identical shapes (`asm dump`, `asm loops`;
+   `opentoit-sandbox-artifacts/loop-forms/`):
+
+   | Source form | Bytecode of the loop | Checked point per iteration | Accepted |
+   |---|---|---|---|
+   | `10.repeat: sum += it` | caller: `LOAD_METHOD blk; LOAD_SMI_U8 10; LOAD_BLOCK; INVOKE_VIRTUAL repeat`; `SmallInteger_.repeat`: `INVOKE_BLOCK 2` / `LOOP_REPEAT` back 2 | INVOKE_BLOCK (block frame push) | yes |
+   | `n.repeat: foo it` | as above; the block method calls `foo` (INVOKE_STATIC) | INVOKE_BLOCK, and the INVOKE_STATIC | yes |
+   | `10.repeat: \| i \| ...` | as above (the parameter is the block's argument) | INVOKE_BLOCK | yes |
+   | `b := : ...; 10.repeat b` | identical to the literal block (a block variable is the stack block, not a value) | INVOKE_BLOCK | yes |
+   | nested `repeat`s | each level a call of `repeat`; the outer block method contains the inner call | INVOKE_BLOCK of each level | yes |
+   | `10.repeat: null` (empty body) | the block method is `LOAD_NULL; RETURN` | INVOKE_BLOCK | yes |
+   | `continue.repeat` | a `RETURN`/`RETURN_NULL` of the block method | INVOKE_BLOCK | yes |
+   | non-local `return`, `throw` in the block | NON_LOCAL_RETURN / a raise; both leave the loop's frame | INVOKE_BLOCK (each started iteration) | yes |
+   | `array.do` (`Array_`) | caller: call of `Array_.do` (`do_ size block`); `SmallArray_.do_`: `INVOKE_BLOCK 2` / `LOOP_ARRAY` back 2 | INVOKE_BLOCK | yes |
+   | `list.do`, `(List n).do` | `List_.do` -> `array_.do_`: `SmallArray_.do_` (LOOP_ARRAY) or, above 500 elements, `LargeArray_.do_` (`repeat` over the arraylets, each `do_`) | INVOKE_BLOCK | yes |
+   | `list.do --reversed` | `List.do --reversed`: `size.repeat: block.call ...` | INVOKE_BLOCK (both blocks) | yes |
+   | `ByteArray.do`, `Deque.do` | library `size.repeat: block.call this[it]` (a deque through its backing list's slice) | INVOKE_BLOCK (both blocks) | yes |
+   | `string.do` | library `for` loop calling the block | BRANCH_BACK_S, and INVOKE_BLOCK | yes |
+   | `map.do`, `set.do` | `hash-do_` (format 2: the intrinsic falls back to its Toit body), then a library `while` loop calling the block | BRANCH_BACK_S, and INVOKE_BLOCK | yes |
+   | `for` / `while` (with `break`, `continue`) | `INVOKE_LT; BRANCH_IF_FALSE_S; ...; BRANCH_BACK_S` | BRANCH_BACK_S | yes |
+   | a lambda where a block is expected (`10.repeat l`) | not legal: a compile error ("Method does not take any non-block arguments") | n/a | n/a |
+
+   Measured: `asm loops` finds two loop steps per image, both `-> INVOKE_BLOCK`;
+   the program of every form runs untrusted at -O1 and -O2. (-O0 images
+   are rejected by the verifier for an unrelated reason: at -O0 the
+   compiler emits field setters `LOAD_LOCAL_0; STORE_FIELD_THIS; RETURN`,
+   rejected with "STORE_FIELD_THIS rejected with kinds [Val, Val, Val]";
+   even `main: print "hi"` is rejected. Sandboxed programs are compiled at
+   the default -O1.) Regression tests: `tests/sandbox/loop-forms-test.toit`
+   (every form, untrusted, results checked), `loop-forms-opt-test.toit`
+   (compiled at -O1 and -O2, run untrusted), and
+   `quota-run-time-loop-forms-test.toit` (a sandbox spinning in each of 16
+   forms, 125 million block calls, 0.8 to 8.7 s unpreempted on the host,
+   is killed with EXIT-CPU-BUDGET at a 20 ms run-time limit). The rule
+   is tied to the compiler only through this shape; a compiler that
+   inlined a block into `repeat` would be rejected, not run unchecked.
 13. (Branch proofs/resource-bounds.) `Process::queue_reply_notice_locked`
    adds an error reply without checking that `mailbox_count_ + 1` and
    `mailbox_bytes_ + size` are representable; with a count quota of 0
