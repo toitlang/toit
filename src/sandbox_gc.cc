@@ -2387,8 +2387,11 @@ void SandboxRustCollector::verify_and_poison(Chunk** chunks, uword* tused) {
 // collector's (one page list, bump allocation), split by whole pages: the
 // first TwoSpaceHeap::rust_gen_old_count_ pages of the list are old (kept by
 // an earlier collection; their used words in rust_gen_used_), the rest are
-// young (taken since the last collection; the first of them a fresh page:
-// no allocation goes into the tail of a kept page). A minor collection is
+// young (taken since the last collection that ran; the first of them a fresh
+// page). Objects lie past an old page's used words only while generations
+// are off or after the last old page's tail was reopened at the heap's
+// limit; then no minor collection runs before a full collection that ran
+// (rust_gen_minor_allowed). A minor collection is
 // one call of entry::collect_minor (verified/gc/src/entry.rs) with the young
 // pages as from-space and the old pages' tables; it promotes every survivor
 // (the kept young pages become old pages, in table order, after the old
@@ -2403,7 +2406,15 @@ void SandboxRustCollector::verify_and_poison(Chunk** chunks, uword* tused) {
 // What the C++ guarantees for the call is the derivation point's text T1
 // and, for the results, T2 (verified/gc/GENERATIONAL.md section 9, verified/
 // gc/TRUSTED.md, "PROPOSED: awaiting the owner"); the comments below name
-// T1's clauses.
+// T1's clauses. T1 has two cases: TOIT_SANDBOX_GC=rust-inplace-minor runs
+// minor collections on the heaps of untrusted processes only (case U: the
+// remembered-set invariant rests on the verified core's barriers, the
+// primitives' card clauses of verified/CONTRACTS.toml [prim_cards] and the
+// VM's other stores, hypothesis H-CARDS-U); rust-inplace-minor-all on every
+// heap (case T adds the trusted-only primitives, the format-1 interpreter
+// and the program heap, hypothesis H-CARDS-T: not proved; the default C++
+// collector relies on the same cards). Verify mode (TOIT_SANDBOX_GC_VERIFY=1)
+// checks the invariant itself before every minor collection in both cases.
 //
 // Policy (hosts): generations are on once the old space is at least
 // TOIT_SANDBOX_GC_GEN_MIN_KB (default 1024); then a minor collection runs
