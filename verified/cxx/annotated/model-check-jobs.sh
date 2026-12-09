@@ -131,6 +131,10 @@ device_abi core-entry-checked
 # expected tag computed as a char.
 device_abi encoder-collections
 device_abi encoder-scalar
+# The page half of the collection (mc-mutants/gc-rebuild.sh): the heap's
+# structs hold 64-bit members (device-mc-check.sh: abi).
+device_abi gc-rebuild
+device_abi gc-rebuild-two
 
 # The families whose code under test compiles otherwise with the firmware's
 # compile command only in the sandbox heap floor (the Kconfig floor, growth
@@ -145,6 +149,8 @@ device_abi encoder-scalar
 device_esp32 event-monitor-lifetime
 device_esp32 gc-process-epoch
 device_esp32 gc-rebuild
+device_esp32 gc-rebuild-empty
+device_esp32 gc-rebuild-two
 device_esp32 mailbox-quota-notice
 device_esp32 mailbox-quota-run
 device_esp32 mailbox-quota-step
@@ -429,5 +435,9 @@ for gc_rebuild_abi in LP64 ILP32; do
   slow "gc-rebuild-two/$gc_rebuild_abi" 8 7200
   slow "gc-rebuild-two-window/$gc_rebuild_abi" 8 7200
 done
+for gc_rebuild_abi in ILP32-esp32 ILP32-abi; do
+  slow "gc-rebuild-two/$gc_rebuild_abi" 8 7200
+done
+slow gc-rebuild-two-window/ILP32-esp32              8  7200
 slow gc-rebuild-two-order/ILP32                     8  3600
 slow gc-rebuild-two-spare/ILP32                     8  3600

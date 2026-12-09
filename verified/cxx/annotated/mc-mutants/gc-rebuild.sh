@@ -157,3 +157,19 @@ gc_rebuild_mutant gc-rebuild-window ILP32-esp32 32 GC_REBUILD_ESP32 \
   "        copying_current_ = null;
         rust_tail_chunk_ = rust_gc_reuse_tail()" \
   "        rust_tail_chunk_ = rust_gc_reuse_tail()"
+# The other families' ESP32 jobs (device_esp32 gc-rebuild-empty,
+# gc-rebuild-two): a mutant each there.
+GC_REBUILD_EMPTY_ESP32=("${GC_REBUILD_EMPTY[@]}" "${ESP32_CONFIG[@]}")
+gc_rebuild_mutant gc-rebuild-empty-sentinel ILP32-esp32 32 GC_REBUILD_EMPTY_ESP32 \
+  "failure: a heap without pages gets one fresh page, the window at its start" \
+  "    space_->limit_ = chunk->end();
+    write_sentinel_at(space_->top_);
+    tn_ = 1;" \
+  "    space_->limit_ = chunk->end();
+    tn_ = 1;"
+GC_REBUILD_TWO_ESP32=("${GC_REBUILD_TWO[@]}" "${ESP32_CONFIG[@]}")
+gc_rebuild_mutant gc-rebuild-two-window ILP32-esp32 32 GC_REBUILD_TWO_ESP32 \
+  "window: the allocation page is the last kept page" \
+  "        copying_current_ = null;
+        rust_tail_chunk_ = rust_gc_reuse_tail()" \
+  "        rust_tail_chunk_ = rust_gc_reuse_tail()"

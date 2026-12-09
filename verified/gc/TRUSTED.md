@@ -594,9 +594,10 @@ extracted from src/; a mutant per property group). The verdicts
 gc_nodes.cc`, branch proofs/verdict-apply-main): lists of up to 2
 registered, 2 queued and 2 VM nodes (count and array), 1/1/1 and 2/1/1
 (acting on the verdicts). The page half (`TwoSpaceHeap::collect` with
-`SandboxRustCollector::collect`; jobs `gc-rebuild-empty`, `gc-rebuild`
-(also in the ESP32 configuration), `gc-rebuild-two`, `verified/cxx/
-harness/gc_rebuild.cc`, branch proofs/gc-page-rebuild): heaps of exactly
+`SandboxRustCollector::collect`; jobs `gc-rebuild-empty`, `gc-rebuild`,
+`gc-rebuild-two`, each also in the ESP32 configuration, the latter two in
+the devices' struct layout too; `verified/cxx/harness/gc_rebuild.cc`,
+branch proofs/gc-page-rebuild): heaps of exactly
 0, 1 and 2 pages in any list order with any allocation window, one root,
 one VM node, any table capacity and growth failure, any policy, pool,
 spare-page and reopen setting, any return value and new tops of the
