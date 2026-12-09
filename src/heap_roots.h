@@ -52,10 +52,17 @@ class FinalizerNode : public FinalizerNodeFifo::Element {
   ObjectHeap* heap_;
 };
 
+// A callable node is charged to its heap's external memory while it exists
+// (CALLABLE_FINALIZER_NODE_BYTES below): its constructor charges it, its
+// destructor refunds it, and ObjectHeap::prepend_callable_finalizer admits
+// it first (the heap quota and the sandbox floor). Before, the nodes were
+// outside the quota: a program that registered finalizers on objects it
+// dropped held one node per call, without bound.
 class CallableFinalizerNode : public FinalizerNode {
  public:
   CallableFinalizerNode(HeapObject* key, Object* lambda, ObjectHeap* heap)
-    : FinalizerNode(key, heap), lambda_(lambda) {}
+    : FinalizerNode(key, heap), lambda_(lambda) { charge(heap); }
+  virtual ~CallableFinalizerNode();
 
   Object* lambda() const { return lambda_; }
   void set_lambda(Object* lambda) { lambda_ = lambda; }
@@ -64,6 +71,9 @@ class CallableFinalizerNode : public FinalizerNode {
 
  protected:
   Object* lambda_;
+
+ private:
+  static void charge(ObjectHeap* heap);
 };
 
 typedef LinkedFifo<CallableFinalizerNode> CallableFinalizerNodeFifo;
@@ -90,6 +100,13 @@ class ToitFinalizerNode : public CallableFinalizerNode {
   virtual bool weak_processing(bool in_closure_queue, RootCallback* visitor, LivenessOracle* oracle);
   virtual bool keep_after_callback() const { return false; }
 };
+
+// The bytes of system heap a callable finalizer node takes: the node, in
+// blocks of two words, and a header of two words (the devices' allocator,
+// cmpctmalloc: 32 bytes on 32-bit targets).
+static const word CALLABLE_FINALIZER_NODE_BYTES =
+    ((static_cast<word>(sizeof(ToitFinalizerNode)) + 2 * WORD_SIZE - 1) & ~(2 * WORD_SIZE - 1)) + 2 * WORD_SIZE;
+static_assert(sizeof(WeakMapFinalizerNode) == sizeof(ToitFinalizerNode), "one size for the callable nodes");
 
 class VmFinalizerNode : public FinalizerNode {
  public:

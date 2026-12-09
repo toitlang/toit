@@ -4,7 +4,7 @@
 # functions watched for their callers, and every access found (text after
 # ` -- ` is the reason). The steps named are the heap jobs' entry points
 # (verified/cxx/harness/heap_quota_step.cc: GROW, EXTERNAL, REFUND, LIMIT,
-# RECEIVE; heap_quota_run.cc: a new process) and the collection jobs
+# RECEIVE, NODE; heap_quota_run.cc: a new process) and the collection jobs
 # (heap-quota-gc-*, heap_quota_gc.cc).
 
 field ::toit::ObjectHeap::limit_
@@ -24,6 +24,7 @@ watch ::toit::ObjectHeap::gc
 watch ::toit::ObjectHeap::install_heap_limit
 watch ::toit::ObjectHeap::set_max_heap_size
 watch ::toit::ObjectHeap::leave_primitive
+watch ::toit::CallableFinalizerNode::charge
 watch ::toit::Process::register_external_allocation
 watch ::toit::Process::unregister_external_allocation
 watch ::toit::Process::set_max_heap_size
@@ -77,8 +78,11 @@ call ObjectHeap::set_max_heap_size src/process.cc Process::Process -- constructi
 call ObjectHeap::set_max_heap_size src/process.h Process::set_max_heap_size -- wrapper (watched)
 call Process::set_max_heap_size src/primitive_core.cc PRIMITIVE(set_max_heap_size) -- trusted only (core primitive outside UNTRUSTED_CORE)
 call ObjectHeap::register_external_allocation src/process.h Process::register_external_allocation -- wrapper (watched)
+call ObjectHeap::register_external_allocation src/heap_roots.cc CallableFinalizerNode::charge -- NODE: a callable finalizer node's charge (heap-quota-node)
+call CallableFinalizerNode::charge src/heap_roots.h CallableFinalizerNode::CallableFinalizerNode -- NODE: the node's constructor; the VM makes callable nodes only in ObjectHeap::prepend_callable_finalizer, after admit_callable_finalizer_node (heap-quota-node)
 call ObjectHeap::register_external_allocation src/primitive_debug.cc PRIMITIVE(object_histogram) -- trusted only (debug module, denied to sandboxes); an unchecked charge
 call ObjectHeap::unregister_external_allocation src/process.h Process::unregister_external_allocation -- wrapper (watched)
+call ObjectHeap::unregister_external_allocation src/heap_roots.cc CallableFinalizerNode::~CallableFinalizerNode -- NODE: a callable finalizer node's refund, by its destructor at every deletion (heap-quota-node; the collector's passes: heap-quota-gc-* S6)
 call Process::register_external_allocation src/process.h AllocationManager::alloc -- EXTERNAL, admitted (heap-quota-external)
 call Process::register_external_allocation src/process.cc Process::adopt_external_allocations -- RECEIVE, admitted (heap-quota-receive-admitted)
 call Process::register_external_allocation src/process.h AllocationManager::AllocationManager -- the adopting constructor: an unchecked charge; its one use primitive_file_non_win.cc readdir (file module, denied to sandboxes)

@@ -24,6 +24,14 @@ namespace toit {
 
 FinalizerNode::~FinalizerNode() {}
 
+void CallableFinalizerNode::charge(ObjectHeap* heap) {
+  heap->register_external_allocation(CALLABLE_FINALIZER_NODE_BYTES);
+}
+
+CallableFinalizerNode::~CallableFinalizerNode() {
+  heap_->unregister_external_allocation(CALLABLE_FINALIZER_NODE_BYTES);
+}
+
 void WeakMapFinalizerNode::roots_do(RootCallback* cb) {
   cb->do_root(reinterpret_cast<Object**>(&key_));
   cb->do_root(reinterpret_cast<Object**>(&lambda_));

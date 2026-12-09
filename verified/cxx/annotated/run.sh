@@ -2075,6 +2075,10 @@ heap_quota_inc() {
          active && /^}$/ { active=0; guard=0; print "#endif" }
          /^#else/ { guard=0 }
          END { if (found != 1 || active) exit 1 }' "$src/heap_roots.cc" &&
+    awk '/^void CallableFinalizerNode::charge\(ObjectHeap\* heap\) \{$|^CallableFinalizerNode::~CallableFinalizerNode\(\) \{$/ { active=1; found++ }
+         active { print }
+         active && /^}$/ { active=0 }
+         END { if (found != 2 || active) exit 1 }' "$src/heap_roots.cc" &&
     awk '/^ExternalAdmission MessageDecoder::register_external_allocations\(\) \{$/ { active=1; found++ }
          active { print }
          active && /^}$/ { active=0 }
@@ -2143,6 +2147,7 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32; do
   HEAP_LIMIT=("${pages[@]}" -DCXXV_HEAP_OPS=8 --unwind 3)
   HEAP_RECEIVE=("${pages[@]}" -DCXXV_HEAP_OPS=16 --unwind 9)
   HEAP_RUN=("${pages[@]}" --unwind 4)
+  HEAP_NODE=("${pages[@]}" -DCXXV_HEAP_OPS=32 --unwind 3)
   spawn heap_quota equivalence heap-quota-grow "$a" "$b" heap_quota_step "${HEAP_GROW[@]}"
   spawn heap_quota equivalence heap-quota-external "$a" "$b" heap_quota_step "${HEAP_EXTERNAL[@]}"
   spawn heap_quota equivalence heap-quota-refund "$a" "$b" heap_quota_step "${HEAP_REFUND[@]}"
@@ -2151,6 +2156,23 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32; do
   spawn heap_quota equivalence heap-quota-run "$a" "$b" heap_quota_run "${HEAP_RUN[@]}"
   spawn heap_quota equivalence heap-quota-floor-grow "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_GROW[@]}"
   spawn heap_quota equivalence heap-quota-floor-external "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_EXTERNAL[@]}"
+  # The callable finalizer nodes (branch proofs/uncharged-memory): charged
+  # while they exist, admitted against the quota and the floor; the mutants
+  # take the admission, the refund and the floor check out.
+  spawn heap_quota equivalence heap-quota-node "$a" "$b" heap_quota_step "${HEAP_NODE[@]}"
+  spawn heap_quota equivalence heap-quota-floor-node "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_NODE[@]}"
+  spawn heap_quota_mutant heap-quota-node-unadmitted "$a" "$b" heap_quota_step heap.cc \
+    "the heap stays within its quota" \
+    "if (!admit_callable_finalizer_node()) return false;" "" \
+    "${HEAP_NODE[@]}"
+  spawn heap_quota_mutant heap-quota-node-refund-lost "$a" "$b" heap_quota_step heap_roots.cc \
+    "the external counter is the sum of the live registrations" \
+    "heap_->unregister_external_allocation(CALLABLE_FINALIZER_NODE_BYTES);" "" \
+    "${HEAP_NODE[@]}"
+  spawn heap_quota_mutant heap-quota-floor-node-skipped "$a" "$b" heap_quota_step heap.cc \
+    "a sandbox's heap growth leaves the floor and the growth headroom free" \
+    "!process->sandbox_floor_allows(CALLABLE_FINALIZER_NODE_BYTES)" "false" \
+    -DCXXV_HEAP_FLOOR "${HEAP_NODE[@]}"
   # The slack (the initial page of a heap whose quota is below one page)
   # is needed: with the bound M itself a new heap exceeds it.
   spawn heap_quota finding heap-quota-slack "$a" "$b" heap_quota_run "the heap stays within its quota" \

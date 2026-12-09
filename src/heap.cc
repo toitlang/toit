@@ -703,7 +703,20 @@ bool ObjectHeap::add_callable_finalizer(Instance* key, Object* lambda, bool weak
   return true;
 }
 
+bool ObjectHeap::admit_callable_finalizer_node() {
+  // As AllocationManager::alloc admits an external buffer.
+  Process* process = owner();
+  if (!process->should_allow_external_allocation(CALLABLE_FINALIZER_NODE_BYTES)) return false;
+  if (!process->sandbox_floor_allows(CALLABLE_FINALIZER_NODE_BYTES)) {
+    set_last_allocation_result(ALLOCATION_HIT_LIMIT);
+    return false;
+  }
+  return true;
+}
+
 bool ObjectHeap::prepend_callable_finalizer(Instance* key, Object* lambda, bool weak_map) {
+  // The node's constructor charges it to the external memory.
+  if (!admit_callable_finalizer_node()) return false;
   CallableFinalizerNode* node;
   if (weak_map) {
     ASSERT(!key->can_be_toit_finalized(program()));

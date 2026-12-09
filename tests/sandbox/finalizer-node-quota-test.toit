@@ -14,11 +14,15 @@ The untrusted container registers a finalizer on a fresh object, NODES
   doesn't. The driver measures the VM's peak resident set (VmHWM) before
   and after the container ran.
 
-Before the nodes were charged, the container registered all NODES
-  finalizers with a heap quota of 32 KB (64 KB on 64-bit hosts): about 10
-  MB of malloced nodes on the 32-bit host build with 4 KB pages, without
-  bound (on a device, 32 bytes of system heap per node: the 130 KB of free
-  system heap of a classic ESP32 after about 4,000 calls).
+Before the nodes were charged (CALLABLE_FINALIZER_NODE_BYTES, src/
+  heap_roots.h), the container registered all NODES finalizers with a heap
+  quota of 32 KB: the 32-bit host build with 4 KB pages grew by 8.8 MB (the
+  64-bit host build, 64 KB quota: 14.3 MB), without bound; on a device, 32
+  bytes of system heap per node, the 130 KB of free system heap of a classic
+  ESP32 after about 4,000 calls. Now the container hits its quota after
+  fewer than quota / 32 nodes (896 with 4 KB pages) and the VM grows by
+  less than 1 MB (0.4 MB with 4 KB pages, 0.6 MB on 64-bit hosts: the
+  container's start).
 */
 
 import expect show *
@@ -30,31 +34,34 @@ NODES ::= 300_000
 
 EXIT-ALL-REGISTERED ::= 0
 EXIT-QUOTA ::= 1
+EXIT-TOO-MANY ::= 2
 
 main args:
   if args is Map:
-    flood
+    flood args["quota"]
     return
   quota := system.BITS-PER-WORD == 32 ? 32 * 1024 : 64 * 1024
   before := peak-resident-bytes
-  container := containers.start containers.current {:} --untrusted --quotas={"heap": quota}
+  container := containers.start containers.current {"quota": quota} --untrusted --quotas={"heap": quota}
   code := container.wait
   after := peak-resident-bytes
   growth := after - before
   print "heap quota $quota bytes, exit code $code, peak resident set grew by $growth bytes"
-  // The hole (before the nodes were charged): every node registered, the
-  // VM grew by many times the quota.
-  expect-equals EXIT-ALL-REGISTERED code
-  expect growth > 10 * quota
+  expect-equals EXIT-QUOTA code
+  expect growth < 3_000_000
 
-flood:
+flood quota/int:
   lambda := :: null
   count := 0
   exception := catch:
     NODES.repeat:
       add-finalizer Object lambda
       count++
-  code := exception ? EXIT-QUOTA : EXIT-ALL-REGISTERED
+  // A node is charged at least 32 bytes.
+  code := ?
+  if not exception: code = EXIT-ALL-REGISTERED
+  else if count * 32 > quota: code = EXIT-TOO-MANY
+  else: code = EXIT-QUOTA
   catch: print "finalizer nodes registered: $count ($(exception or "no error"))"
   exit code
 
