@@ -189,6 +189,11 @@ predicate retirement_history(list<Chunk *> history);
 predicate detached_chunk_links(Chunk *chunk;);
 predicate chunk_link_storage(Chunk *chunk;);
 predicate invalid_chunk_abort();
+// The page run [start, start + size) lies inside the metadata range
+// [lowest, lowest + extent), its end included: GcMetadata::contains_chunk.
+fixpoint bool chunk_admitted(uword lowest,uword extent,uword start,uword size) {
+  return size != 0 && start >= lowest && size <= extent && start - lowest <= extent - size;
+}
 predicate removable_chunk(ChunkList *list,Chunk *chunk) =
   chunk == 0 ? empty_chunk_list(list) : single_chunk(list,chunk);
 predicate new_space_storage(SemiSpace *space;) =
@@ -318,13 +323,24 @@ void ChunkList_Element_ctor(Chunk *self);
 void fail(const char *format, ...);
 //@ requires invalid_chunk_abort();
 //@ ensures false;
+// C++: src/third_party/dartino/gc_metadata.h toit::GcMetadata::contains_chunk
+bool GcMetadata_contains_chunk(void *memory, uword size)
+//@ requires [_]GcMetadata_singleton_.lowest_address_ |-> ?base &*& [_]GcMetadata_singleton_.heap_extent_ |-> ?ext;
+//@ ensures result == chunk_admitted(base,ext,(uword)memory,size);
+{
+  uword address = (uword)memory;
+  uword lowest = GcMetadata_singleton_.lowest_address_;
+  uword extent = GcMetadata_singleton_.heap_extent_;
+  return size != 0 && address >= lowest && size <= extent && address - lowest <= extent - size;
+}
+
 // C++: src/third_party/dartino/object_memory.cc toit::Chunk::Chunk
 void Chunk_ctor(Chunk *self, Space *owner, uword start, uword size)
 /*@ requires chunk_link_storage(self) &*& self->owner_ |-> _ &*& self->start_ |-> _ &*& self->end_ |-> _ &*&
         self->scavenge_pointer_ |-> _ &*& start+size <= UINTPTR_MAX &*&
         [_]GcMetadata_singleton_.lowest_address_ |-> ?base &*& [_]GcMetadata_singleton_.heap_extent_ |-> ?extent &*&
-        (metadata_contains(base,extent,start) ? true : invalid_chunk_abort()); @*/
-/*@ ensures metadata_contains(base,extent,start) == true &*& detached_chunk_links(self) &*& self->owner_ |-> owner &*& self->start_ |-> start &*&
+        (chunk_admitted(base,extent,start,size) ? true : invalid_chunk_abort()); @*/
+/*@ ensures chunk_admitted(base,extent,start,size) == true &*& detached_chunk_links(self) &*& self->owner_ |-> owner &*& self->start_ |-> start &*&
         self->end_ |-> start+size &*& self->scavenge_pointer_ |-> start; @*/
 {
   ChunkList_Element_ctor(self);
@@ -332,7 +348,7 @@ void Chunk_ctor(Chunk *self, Space *owner, uword start, uword size)
   self->start_ = start;
   self->end_ = start + size;
   self->scavenge_pointer_ = self->start_;
-  if (!GcMetadata_in_metadata_range(start)) {
+  if (!GcMetadata_contains_chunk((void *)start, size)) {
     fail("Not in metadata range: %p\n", (void *)start);
   }
 }
@@ -567,7 +583,7 @@ Chunk *ObjectMemory_allocate_chunk_helper(Space *owner, uword size, void *memory
 /*@ requires owner_type(owner,?kind) &*& 0 <= kind &*& kind <= 255 &*&
         (memory == 0 ? true : 0 < size &*& (uword)memory+size <= UINTPTR_MAX &*&
           [_]GcMetadata_singleton_.lowest_address_ |-> ?lowest &*& [_]GcMetadata_singleton_.heap_extent_ |-> ?extent &*&
-          metadata_contains(lowest,extent,(uword)memory) == true &*& reserved_pages((uword)memory,size) &*&
+          chunk_admitted(lowest,extent,(uword)memory,size) == true &*& reserved_pages((uword)memory,size) &*&
           classified_pages((uword)memory,(uword)memory+size,UNKNOWN_SPACE_PAGE) &*&
           chunk_table_reservation((uword)memory,(uword)memory+size) &*& charge_room(&ObjectMemory_allocated_,size)); @*/
 /*@ ensures owner_type(owner,kind) &*&

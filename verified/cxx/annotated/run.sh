@@ -775,7 +775,11 @@ mutant gc-scavenge-roots-retire-size heap/scavenge_roots.render src/third_party/
 mutant gc-scavenge-roots-chunk-cursor heap/scavenge_roots.render src/third_party/dartino/object_memory.cc 'Cannot prove' "" \
   "scavenge_pointer_(start_)" "scavenge_pointer_(end_)"
 mutant gc-scavenge-roots-chunk-range heap/scavenge_roots.render src/third_party/dartino/object_memory.cc 'invalid_chunk_abort|Cannot prove' "" \
-  "if (!GcMetadata::in_metadata_range(start))" "if (GcMetadata::in_metadata_range(start))"
+  "if (!GcMetadata::contains_chunk(reinterpret_cast<void*>(start), size))" "if (GcMetadata::contains_chunk(reinterpret_cast<void*>(start), size))"
+# The hosts' check of the start alone (before branch proofs/review-mainline):
+# a run that ends past the metadata range would be admitted.
+mutant gc-scavenge-roots-chunk-start-only heap/scavenge_roots.render src/third_party/dartino/object_memory.cc 'invalid_chunk_abort|Cannot prove' "" \
+  "if (!GcMetadata::contains_chunk(reinterpret_cast<void*>(start), size))" "if (!GcMetadata::in_metadata_range(start))"
 mutant gc-scavenge-roots-used heap/scavenge_roots.render src/third_party/dartino/object_memory_copying.cc 'Cannot prove' "" \
   "return (top() - chunk_list_.last()->start());" "return top();"
 mutant gc-scavenge-roots-remove-owner heap/scavenge_roots.render src/third_party/dartino/object_memory.h 'owner_|classified_pages|Cannot prove' "" \

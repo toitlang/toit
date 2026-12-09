@@ -133,6 +133,36 @@ host = ""
 device = ", jkj :: dragonbox :: policy :: cache :: compact"
 reason = "#ifdef TOIT_FREERTOS: the device calls dragonbox with the compact cache policy (smaller tables, same results). Rendered `trusted` on the host too: its body is assumed, not proved, in either configuration."
 
+[[difference]]
+sidecar = "heap/scavenge_roots.render"
+function = "toit::Chunk::Chunk"
+target = "esp32"
+source = "src/third_party/dartino/object_memory.cc:20-40"
+digest = "2c9c04fae8735046"
+host = "contains_chunk ( reinterpret_cast < void * > ( start ) , size"
+device = "in_metadata_range ( start"
+reason = "#ifdef TOIT_FREERTOS: the device's constructor stops the VM when the start is not in the metadata range, the host's (proved) when GcMetadata::contains_chunk does not admit the whole run. On the device ObjectMemory::allocate_chunk admitted the whole run before (contains_chunk, job freertos-chunk-admission), so the device's check passes wherever the proved one does (the run's start is then in the range); the state after the check is the same."
+
+[[difference]]
+sidecar = "heap/scavenge_roots.render"
+function = "toit::Chunk::Chunk"
+target = "esp32c6"
+source = "src/third_party/dartino/object_memory.cc:20-40"
+digest = "2c9c04fae8735046"
+host = "contains_chunk ( reinterpret_cast < void * > ( start ) , size"
+device = "in_metadata_range ( start"
+reason = "As on esp32: the device checks the start of a run allocate_chunk admitted whole (freertos-chunk-admission)."
+
+[[difference]]
+sidecar = "heap/scavenge_roots.render"
+function = "toit::Chunk::Chunk"
+target = "esp32s3"
+source = "src/third_party/dartino/object_memory.cc:20-40"
+digest = "2c9c04fae8735046"
+host = "contains_chunk ( reinterpret_cast < void * > ( start ) , size"
+device = "in_metadata_range ( start"
+reason = "As on esp32: the device checks the start of a run allocate_chunk admitted whole (freertos-chunk-admission)."
+
 [[abi]]
 target = "esp32"
 fact = "alignof_double"

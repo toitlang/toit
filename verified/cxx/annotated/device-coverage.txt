@@ -53,6 +53,18 @@ gc-metadata-commit branches toit::GcMetadata::round_metadata_extent covered-by g
 gc-metadata-layout pages covered-by gc-metadata-layout-esp32/ILP32 the same harness with TOIT_FREERTOS and the ESP32 metadata prefix (4 KB pages)
 gc-metadata-layout branches toit::GcMetadata::initialize covered-by gc-metadata-layout-esp32/ILP32 the ESP32 internal-RAM metadata prefix (CXXV_ESP32)
 gc-spare-exchange branches toit::ObjectMemory::take_spare_chunk covered-by gc-spare-selection/ILP32 the device's lower-candidate spare page (TOIT_FREERTOS)
+# The Chunk constructor's admission check (TOIT_FREERTOS: the start alone, of
+# a run allocate_chunk admitted whole; hosts: contains_chunk over the run):
+# the device's refuses no run the host's admits and leaves the same state,
+# so each family's properties hold of it a fortiori; it runs in
+# gc-chunk-lifecycle-freertos.
+gc-chunk-lifecycle branches toit::Chunk::Chunk covered-by gc-chunk-lifecycle-freertos/ILP32 the device's admission check (TOIT_FREERTOS), the same harness
+gc-spare-lifecycle branches toit::Chunk::Chunk covered-by gc-chunk-lifecycle-freertos/ILP32 the device's admission check (TOIT_FREERTOS)
+gc-spare-exchange branches toit::Chunk::Chunk covered-by gc-chunk-lifecycle-freertos/ILP32 the device's admission check (TOIT_FREERTOS)
+gc-scavenge-start branches toit::Chunk::Chunk covered-by gc-chunk-lifecycle-freertos/ILP32 the device's admission check (TOIT_FREERTOS)
+gc-metadata-commit branches toit::Chunk::Chunk covered-by gc-chunk-lifecycle-freertos/ILP32 the device's admission check (TOIT_FREERTOS)
+gc-callable-finalizer branches toit::Chunk::Chunk covered-by gc-chunk-lifecycle-freertos/ILP32 the device's admission check (TOIT_FREERTOS)
+old-chunk-install branches toit::Chunk::Chunk covered-by gc-chunk-lifecycle-freertos/ILP32 the device's admission check (TOIT_FREERTOS)
 heap-quota-gc-scavenge branches toit::ObjectMemory::take_spare_chunk covered-by heap-quota-gc-freertos/ILP32 the device's lower-candidate spare page (TOIT_FREERTOS): the same harness and counts with TOIT_FREERTOS
 heap-quota-gc-scavenge char reviewed the only char-dependent code is collect_new_space's tracing (snprintf into char buffers under Flags::tracegc), off in the jobs and a constant false on the devices
 heap-quota-gc-old char reviewed the only char-dependent code is collect_old_space's tracing (snprintf into char buffers under Flags::tracegc), off in the jobs and a constant false on the devices

@@ -244,6 +244,14 @@ for abi in LP64 ILP32; do
   unuse_virtual_memory(address, size);" "  unuse_virtual_memory(address, size);
   release_page_run(toit_heap_bits, page, pages);" \
     --unwind 65
+  # The hosts' Chunk constructor checking the start alone (as before branch
+  # proofs/review-mainline; in_metadata_range's end bound is inclusive): a
+  # run that ends past the metadata range is admitted.
+  spawn cpp_violation gc-host-pages-start-only "$abi" "$GC1_BITS" gc_host_pages third_party/dartino/object_memory.cc \
+    "a run that leaves the metadata range is refused" \
+    "  if (!GcMetadata::contains_chunk(reinterpret_cast<void*>(start), size)) {" \
+    "  if (!GcMetadata::in_metadata_range(start)) {" \
+    --unwind 65
 done
 
 # --- gc-mark-all, gc-mark-all-aligned (../harness/gc_mark_all.cc) ---

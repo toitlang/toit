@@ -3130,8 +3130,15 @@ Who supplies it, and why it holds:
   FreeRTOS builds `allocate_chunk` keeps only a run that
   `GcMetadata::contains_chunk` admits (whole run inside the range; the
   internal-RAM prefix is outside it): job freertos-chunk-admission (ILP32).
-  `Chunk::Chunk` also stops the VM (FATAL, release builds) when the start
-  is not `in_metadata_range`.
+  `Chunk::Chunk` also stops the VM (FATAL, release builds): on hosts
+  (since branch proofs/review-mainline) when `contains_chunk` does not
+  admit the whole run (the same exact check of start and end; before, the
+  start alone was checked, by `in_metadata_range`, whose end bound is
+  inclusive): job gc-host-pages ("a run that leaves the metadata range is
+  refused", for every run that starts inside the range or at its end and
+  ends past it; the mutant gc-host-pages-start-only, the old check, is
+  killed); on FreeRTOS when the start is not `in_metadata_range` (the
+  admission above has already checked the whole run).
 * From an admitted run to the clause: `chunk_card` (proved on this branch,
   model/card_table.h, in blob/mutable_byte_content.render): every address
   of a run with `start >= lowest`, `start - lowest <= extent - size` has
@@ -3150,17 +3157,18 @@ lies there, the barrier marks the header, which is in a chunk; (3) objects
 that are no instances: not constrained (the writers' barrier is only on
 instances; arrays and stacks are the core's and the interpreter's
 business); (4) a page source that hands out memory outside the published
-range (a new port, SPIRAM mapped after `set_up`, a host
-`allocate_pages` not from `toit_heap_range`): `covered` fails, and so does
-the C++ barrier today (an unchecked write outside the table), independent
-of the card clause.
+range (a new port, SPIRAM mapped after `set_up`): `covered` would fail,
+and so would the C++ barrier (an unchecked write outside the table),
+independent of the card clause; but no chunk is made on such memory on
+any platform: hosts and FreeRTOS builds check the whole run at run time
+(the `Chunk` constructor's `contains_chunk` on hosts, a host
+`allocate_pages` not from `toit_heap_range` included; `allocate_chunk`'s
+admission on FreeRTOS) and stop the VM or reject the run, so only a new
+port whose `allocate_chunk` skips the admission could make one.
 
 What is not backed by a job or a proof (review): that every object of a
 process heap lies inside a chunk of that heap (the `heap` bridge, TRUSTED.md
-V2); that `singleton_` is not written after `set_up`; on hosts, that
-`Chunk::Chunk` checks only the start (`in_metadata_range` allows the end
-address itself) and whole-run containment rests on `allocate_pages`'
-bitmap arithmetic (gc-host-pages); on EC618 that its build defines
+V2); that `singleton_` is not written after `set_up`; on EC618 that its build defines
 `__FREERTOS__` (so that the admission loop is compiled in), which this note
 did not check. A cheaper statement for the consumer (E7) would replace
 `covered` by "every page of the minor heap is admitted" (the glue's `otab`

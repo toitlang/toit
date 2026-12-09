@@ -541,7 +541,7 @@ noted):
   mark_bits_for(page i)`, `ltab[i] = GcMetadata::cumulative_mark_bits_for
   (page i)`, `mbase`/`lbase` the first of them (their provenance); the
   metadata covers every heap page from boot (section 8, device coverage;
-  on hosts `GcMetadata::in_metadata_range`); the permissions being
+  on hosts the `Chunk` constructor's `GcMetadata::contains_chunk`); the permissions being
   distinct says these words are distinct from each other and from the
   heap, root, node and table words. **Exclusivity**: for the duration of
   the call nothing else reads or writes the pages, the root slots, the

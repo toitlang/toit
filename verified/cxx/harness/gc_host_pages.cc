@@ -20,7 +20,11 @@ static unsigned probe;
 static uint8 expected_type;
 static uint64 expected_bitmap;
 
+// Set for the last chunk, which must be refused: its fail() ends the path.
+static bool refusal_expected;
+
 void toit::fail(const char*, ...) {
+  CXXV_ASSUME(!refusal_expected);
   CXXV_ASSERT(false, "a chunk created for the claimed run is in the metadata range");
   abort();
 }
@@ -83,4 +87,14 @@ int main() {
   CXXV_ASSERT(!locked && decommits == 1 && words[0] == UINT64_MAX && words[1] == saved,
               "release restores the initial page bitmap");
   CXXV_ASSERT(page_types[probe] == expected_type, "retirement preserves every neighboring page type");
+  // The hosts' admission is exact (the Chunk constructor's
+  // GcMetadata::contains_chunk, as FreeRTOS's allocate_chunk admits runs):
+  // with a metadata range that ends at the claimed run's start or inside
+  // it, the chunk is refused (toit::fail), its end checked too.
+  unsigned covered = nondet_uint();
+  CXXV_ASSUME(covered < count);
+  meta.heap_extent_ = expected_address - meta.lowest_address_ + covered * TOIT_PAGE_SIZE;
+  refusal_expected = true;
+  new (storage) Chunk(nullptr, expected_address, expected_size);
+  CXXV_ASSERT(false, "a run that leaves the metadata range is refused");
 }
