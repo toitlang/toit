@@ -21,6 +21,7 @@
 #   host-sdk, asan-build, verus, verus32,      -
 #     verus-cargo, verus-gc,
 #     rlimit-margin-self-test, proof-stress-self-test,
+#     hot-flash-self-test,
 #     ieee, no-python, no-python-self-test,
 #     ctest-accept-self-test,
 #     epoch, epoch-self-test,
@@ -143,6 +144,9 @@ declare -A DEPS=(
   [rlimit-margin]="~verus ~verus32 ~verus-cargo ~verus-gc"
   [rlimit-margin-self-test]=""
   [proof-stress-self-test]=""
+  # The self-test of the post-link check of the hot flash list (shell and
+  # awk on planted inputs; no build).
+  [hot-flash-self-test]=""
   # The audit reads the `verus --no-cheating` logs section verus writes
   # (also when a proof fails, as in a serial check.sh run).
   [audit]="~verus host-sdk"
