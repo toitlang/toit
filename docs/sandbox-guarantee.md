@@ -1320,8 +1320,10 @@ never saturates; (D) `O` and `N` are page multiples.
   `mark_chunk_ends_free`, the to-space's `SemiSpace` constructor and
   destructor, `ObjectHeap::gc`'s limits), GROW (`OldSpace::
   allocate_in_new_chunk`, called only by `OldSpace::allocate`) and REFUND
-  (`Process::unregister_external_allocation`, through
-  `VmFinalizerNode::free_external_memory`). (b) The collection jobs
+  (`Process::unregister_external_allocation`, called only by
+  `VmFinalizerNode::free_external_memory`, the collector's finalizers, and
+  by the other refund steps the heap jobs prove from any state or
+  trusted-only primitives). (b) The collection jobs
   (ESBMC, harness `verified/cxx/harness/heap_quota_gc.cc`,
   `mc-mutants/heap-quota-gc.sh`): the REAL driver of `two_space_heap.cc`
   (`collect_new_space`, `do_scavenge`, `scavenge_root`/
