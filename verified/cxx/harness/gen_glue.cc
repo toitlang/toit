@@ -277,9 +277,11 @@ int main() {
 #endif
 
 #if CXXV_GEN_JOB == 6 || CXXV_GEN_JOB == 9
-alignas(TwoSpaceHeap) static char storage[sizeof(TwoSpaceHeap)];
 int main() {
-  TwoSpaceHeap* heap = reinterpret_cast<TwoSpaceHeap*>(storage);
+  // The heap's storage, zeroed; the job sets the members it uses (calloc:
+  // ESBMC's own extent of the object, poly-view-check.sh).
+  TwoSpaceHeap* heap = static_cast<TwoSpaceHeap*>(calloc(1, sizeof(TwoSpaceHeap)));
+  CXXV_ASSUME(heap != nullptr);
   // The tables as a collection left them.
   uword capacity = nondet_upto(2);
   uword* tables = capacity == 0 ? nullptr : static_cast<uword*>(malloc(capacity * WORD_SIZE));
@@ -337,10 +339,12 @@ int main() {
 #endif
 
 #if CXXV_GEN_JOB == 7
-alignas(TwoSpaceHeap) static char storage[sizeof(TwoSpaceHeap)];
 alignas(WORD_SIZE) static uword fresh_memory[4];
 int main() {
-  TwoSpaceHeap* heap = reinterpret_cast<TwoSpaceHeap*>(storage);
+  // The heap's storage, zeroed; the job sets the members it uses (calloc:
+  // ESBMC's own extent of the object, poly-view-check.sh).
+  TwoSpaceHeap* heap = static_cast<TwoSpaceHeap*>(calloc(1, sizeof(TwoSpaceHeap)));
+  CXXV_ASSUME(heap != nullptr);
   ChunkList* list = &heap->semi_space_.chunk_list_;
   list->anchor_.next_ = list->anchor_.prev_ = &list->anchor_;
   static Chunk o1(nullptr, PAGE, PAGE), o2(nullptr, 3 * PAGE, PAGE);
@@ -387,9 +391,11 @@ int main() {
 
 #if CXXV_GEN_JOB == 10
 // 10 SKIPPED: a full collection that is skipped, then one that runs.
-alignas(TwoSpaceHeap) static char storage[sizeof(TwoSpaceHeap)];
 int main() {
-  TwoSpaceHeap* heap = reinterpret_cast<TwoSpaceHeap*>(storage);
+  // The heap's storage, zeroed; the job sets the members it uses (calloc:
+  // ESBMC's own extent of the object, poly-view-check.sh).
+  TwoSpaceHeap* heap = static_cast<TwoSpaceHeap*>(calloc(1, sizeof(TwoSpaceHeap)));
+  CXXV_ASSUME(heap != nullptr);
   ChunkList* list = &heap->semi_space_.chunk_list_;
   list->anchor_.next_ = list->anchor_.prev_ = &list->anchor_;
   static Chunk o1(nullptr, PAGE, PAGE), o2(nullptr, 3 * PAGE, PAGE), y1(nullptr, 5 * PAGE, PAGE);
