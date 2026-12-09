@@ -166,18 +166,22 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32; do
     "the external bytes change exactly by the refunds of dead registrations" \
     "  uword before = external_memory_.fetch_sub(released);" \
     "  uword before = external_memory_.fetch_add(released);"
+  # The TYPE and INV groups' mutants at 32-bit words only: at LP64 Bitwuzla
+  # gave no verdict in the fast tier's 600 s (heap-quota-gc-limit/LP64,
+  # 2026-12-09); the scavenge family's LP64 class has its mutants above.
+  [ "$a" = LP64 ] && continue
   # Scavenge, TYPE: the old-space collection's report dropped.
   heap_quota_gc_mutant heap-quota-gc-type "$a" "$b" "$scavenge" third_party/dartino/two_space_heap.cc \
     "a collection that freed old-space pages reports an old-space collection" \
     "  return collect_old_space(force_compact);" \
     "  collect_old_space(force_compact);
   return NEW_SPACE_GC;"
-  # Scavenge, INV: the limit after an old-space collection two pages, not the
-  # quota (above a smaller quota).
+  # Scavenge, INV: the limit after an old-space collection one byte above an
+  # even quota (no overflow: a bit set, not an addition).
   heap_quota_gc_mutant heap-quota-gc-limit "$a" "$b" "$scavenge" heap.cc \
     "the accounting invariant holds after the collection" \
     "    limit_ = max_heap_size_;" \
-    "    limit_ = 2 * TOIT_PAGE_SIZE;"
+    "    limit_ = max_heap_size_ | 1;"
 done
 # The devices' spare page (TOIT_FREERTOS: take_spare_chunk may take a lower
 # fresh page and free the shared one).
