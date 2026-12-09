@@ -25,6 +25,7 @@
 # --- The harnesses of the sandbox's quota, floor and mailbox claims: one
 # group per assertion message.
 fine heap_quota_step the heap quota, the external counter, the floor and the receipt's admission (docs/sandbox-guarantee.md)
+fine heap_quota_gc the default build's collection and the heap quota's counters (H-GC, docs/sandbox-guarantee.md)
 fine heap_quota_run the heap quota from a process's start (the first limit, the slack)
 fine mailbox_quota_step the mailbox quotas and the error replies' allowance
 fine mailbox_quota_run the mailbox quotas from a process's start
@@ -56,6 +57,11 @@ group heap_quota_step "read a space of the heap under test" as "collect the heap
 group heap_quota_run "collect the heap under test" as for heap_quota_step
 group heap_quota_run "read a space of the heap under test" as for heap_quota_step
 group heap_quota_run "the heap under test" object_heap() returns &object_heap_: a consistency check of the harness's own stubs
+group heap_quota_gc "free a live chunk once" a consistency check of the harness's descriptor stub (S1); a second free is also ESBMC's own pointer check
+group heap_quota_gc "a chunk of the pool" a consistency check of the harness's page stub (S2): every chunk is a pool slot's
+group heap_quota_gc "the roots of the heap under test" the job has one heap: a violation needs a heap object that does not exist
+group heap_quota_gc "the heap under test has no owner" the harness gives the heap no owner, so the stub is not reached: a consistency check
+group heap_quota_gc "an old-space collection leaves the new space as it was" no single-text mutant of the code under test reaches the new space's chunk list from collect_old_space: its only writers are swap_semi_spaces' remove_chunk and take_survivors and the SemiSpace constructor (counter-access.txt, checked by counter-access-check.sh)
 group sandbox_start "a start is short of memory exactly when the free system heap is below the start mark" the verdict has three values and the two assertions before it fix it: it cannot fail first
 group process_blob_allocation "consult the requesting process quota" one process and one heap exist; the message checks only `this`, and the number of calls is checked by "select exactly the valid allocation path"
 

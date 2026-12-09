@@ -270,6 +270,19 @@ slow heap-quota-rust-external/ILP32-esp32        4  1800
 slow heap-quota-rust-external/ILP32-abi          4  1800
 # Its mutant at LP64: 644 s CPU without a verdict at load 34 (fast tier cap 600 s).
 slow heap-quota-rust-failed-external-charge/LP64 4  1800
+# The default build's collection (mc-mutants/heap-quota-gc.sh, branch
+# proofs/h-gc-default), CPU alone at load about 8 (2026-12-09): old-grow
+# ILP32 203 s, scavenge ILP32 195 s (peak about 2 GB), old LP64 154 s;
+# old ILP32 57 s:
+# fast.
+slow heap-quota-gc-old/LP64                      6  1800
+slow heap-quota-gc-old-grow/LP64                 6  3600
+slow heap-quota-gc-old-grow/ILP32                4  1800
+slow heap-quota-gc-old-grow/ILP32-4k             4  1800
+slow heap-quota-gc-scavenge/LP64                 6  3600
+slow heap-quota-gc-scavenge/ILP32                4  1800
+slow heap-quota-gc-scavenge/ILP32-4k             4  1800
+slow heap-quota-gc-freertos/ILP32                4  1800
 # 2026-11-29: 350 s CPU in run.sh (peak 4.6 GB virtual); ILP32 44 s, fast.
 slow encode-trace-format1/LP64                   7  1800
 slow event-notifiers/LP64                        3  1800
