@@ -122,6 +122,10 @@ FinalizerNode::~FinalizerNode() {
   CXXV_ASSERT(i >= 0, "delete: only the array's nodes are deleted");
   if (i >= 0) deleted[i]++;
 }
+// The callable nodes' charge and refund (heap_roots.cc; the external
+// counter, which this job does not look at: heap-quota-node).
+void CallableFinalizerNode::charge(ObjectHeap*) {}
+CallableFinalizerNode::~CallableFinalizerNode() {}
 void ToitFinalizerNode::roots_do(RootCallback*) {}
 bool ToitFinalizerNode::weak_processing(bool, RootCallback*, LivenessOracle*) { return false; }
 void WeakMapFinalizerNode::roots_do(RootCallback*) {}

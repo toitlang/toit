@@ -4080,6 +4080,11 @@ checked_by_jobs() {
     job="${job#checked-by=}"
     n=$((n + 1))
     for abi in LP64 ILP32; do
+      # Or a heap quota job of the widths loop (LP64, ILP32, ILP32-4k).
+      if grep -qE "^  spawn heap_quota equivalence $job \"\\\$a\" \"\\\$b\" " run.sh &&
+         grep -qxF 'for abi in LP64:64 ILP32:32 ILP32-4k:32; do' run.sh; then
+        continue
+      fi
       if ! grep -qE "^spawn cpp_equivalence $job $abi " run.sh; then
         printf 'FAIL  %-40s %s: no model-checker job %s/%s in run.sh\n' checked-by "$sidecar" "$job" "$abi"
         failures=$((failures + 1))
