@@ -1,0 +1,108 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# The table of counter-access-check.sh: the heap quota's counters, the
+# functions watched for their callers, and every access found (text after
+# ` -- ` is the reason). The steps named are the heap jobs' entry points
+# (verified/cxx/harness/heap_quota_step.cc: GROW, EXTERNAL, REFUND, LIMIT,
+# RECEIVE; heap_quota_run.cc: a new process) and the collection jobs
+# (heap-quota-gc-*, heap_quota_gc.cc).
+
+field ::toit::ObjectHeap::limit_
+field ::toit::ObjectHeap::pending_limit_
+field ::toit::ObjectHeap::max_heap_size_
+field ::toit::ObjectHeap::external_memory_
+field ::toit::Space::chunk_list_
+field ::toit::Chunk::start_
+field ::toit::Chunk::end_
+
+# The watched functions: the writers, and the functions between them and
+# the steps that start them (their callers are listed below).
+watch ::toit::ObjectHeap::update_pending_limit
+watch ::toit::ObjectHeap::register_external_allocation
+watch ::toit::ObjectHeap::unregister_external_allocation
+watch ::toit::ObjectHeap::gc
+watch ::toit::ObjectHeap::install_heap_limit
+watch ::toit::ObjectHeap::set_max_heap_size
+watch ::toit::ObjectHeap::leave_primitive
+watch ::toit::Process::register_external_allocation
+watch ::toit::Process::unregister_external_allocation
+watch ::toit::Process::set_max_heap_size
+watch ::toit::Process::gc
+watch ::toit::Space::append
+watch ::toit::SemiSpace::append
+watch ::toit::Space::remove_chunk
+watch ::toit::SemiSpace::take_survivors
+watch ::toit::Space::free_all_chunks
+watch ::toit::OldSpace::sweep
+watch ::toit::OldSpace::mark_chunk_ends_free
+watch ::toit::OldSpace::allocate_and_use_chunk
+watch ::toit::OldSpace::allocate_in_new_chunk
+watch ::toit::TwoSpaceHeap::swap_semi_spaces
+watch ::toit::TwoSpaceHeap::collect_new_space
+watch ::toit::TwoSpaceHeap::collect_old_space_if_needed
+watch ::toit::TwoSpaceHeap::collect_old_space
+
+# The writers (every function that writes a counter field).
+write src/heap.cc ObjectHeap::ObjectHeap -- a new heap's first limit (the base case: heap-quota-run)
+write src/process.cc Process::Process -- installs the policy's quota M and the capped first limit (heap-quota-run)
+write src/heap.cc ObjectHeap::update_pending_limit -- P (LIMIT: heap-quota-limit)
+write src/heap.cc ObjectHeap::install_heap_limit -- L = P (LIMIT, through leave_primitive)
+write src/heap.cc ObjectHeap::gc -- L = M after an old-space collection (LIMIT; the collection: heap-quota-gc-*)
+write src/heap.h ObjectHeap::set_max_heap_size -- M (the Process constructor; the set_max_heap_size primitive, denied to sandboxes)
+write src/heap.cc ObjectHeap::register_external_allocation -- E up (EXTERNAL, RECEIVE: through Process::register_external_allocation)
+write src/heap.cc ObjectHeap::unregister_external_allocation -- E down (REFUND, the failed EXTERNAL: through Process::unregister_external_allocation)
+write src/third_party/dartino/object_memory_copying.cc Space::append -- links a chunk into a space (O up: allocate_and_use_chunk, GROW)
+write src/third_party/dartino/object_memory_copying.cc SemiSpace::append -- links a chunk into a semispace (the SemiSpace constructor, take_survivors)
+write src/third_party/dartino/object_memory.h Space::remove_chunk -- unlinks a semispace's one chunk (swap_semi_spaces: heap-quota-gc-*, gc-spare-exchange)
+write src/third_party/dartino/object_memory.h SemiSpace::take_survivors -- moves the to-space's chunk to the new space (swap_semi_spaces: heap-quota-gc-*, gc-spare-exchange)
+write src/third_party/dartino/object_memory.cc Space::free_all_chunks -- unlinks and frees every chunk (the Space destructor)
+write src/third_party/dartino/object_memory_mark_sweep.cc OldSpace::sweep -- unlinks and frees an empty old-space chunk (gc-sweep-chunk; its contract in heap-quota-gc-*)
+write src/third_party/dartino/object_memory_mark_sweep.cc OldSpace::mark_chunk_ends_free -- unlinks and frees an old-space chunk the compaction emptied (real code in heap-quota-gc-*)
+
+# The callers of the watched functions.
+call ObjectHeap::update_pending_limit src/heap.cc ObjectHeap::ObjectHeap -- construction (heap-quota-run)
+call ObjectHeap::update_pending_limit src/process.cc Process::Process -- construction (heap-quota-run)
+call ObjectHeap::update_pending_limit src/heap.cc ObjectHeap::gc -- LIMIT (heap-quota-limit)
+call ObjectHeap::update_pending_limit src/primitive_core.cc PRIMITIVE(set_max_heap_size) -- trusted only (core primitive outside UNTRUSTED_CORE, primitive_policy.cc)
+call ObjectHeap::install_heap_limit src/heap.h ObjectHeap::leave_primitive -- LIMIT (heap-quota-limit)
+call ObjectHeap::leave_primitive src/interpreter.cc Interpreter::handle_stack_overflow -- LIMIT from any state (heap-quota-limit)
+call ObjectHeap::leave_primitive src/interpreter.cc Interpreter::push_error -- LIMIT from any state (heap-quota-limit)
+call ObjectHeap::leave_primitive src/interpreter_run.cc Interpreter::run -- LIMIT from any state (heap-quota-limit)
+call ObjectHeap::leave_primitive src/interpreter_v2.cc Interpreter::run_v2 -- LIMIT from any state (heap-quota-limit)
+call ObjectHeap::leave_primitive src/interpreter_v2.cc toit_v2_grow_stack -- LIMIT from any state (heap-quota-limit)
+call ObjectHeap::leave_primitive src/interpreter_v2.cc toit_v2_primitive -- LIMIT from any state (heap-quota-limit)
+call ObjectHeap::leave_primitive src/interpreter_v2.cc v2_allocate -- LIMIT from any state (heap-quota-limit)
+call ObjectHeap::leave_primitive src/interpreter_v2.cc v2_primitive_failed -- LIMIT from any state (heap-quota-limit)
+call ObjectHeap::set_max_heap_size src/process.cc Process::Process -- construction (heap-quota-run)
+call ObjectHeap::set_max_heap_size src/process.h Process::set_max_heap_size -- wrapper (watched)
+call Process::set_max_heap_size src/primitive_core.cc PRIMITIVE(set_max_heap_size) -- trusted only (core primitive outside UNTRUSTED_CORE)
+call ObjectHeap::register_external_allocation src/process.h Process::register_external_allocation -- wrapper (watched)
+call ObjectHeap::register_external_allocation src/primitive_debug.cc PRIMITIVE(object_histogram) -- trusted only (debug module, denied to sandboxes); an unchecked charge
+call ObjectHeap::unregister_external_allocation src/process.h Process::unregister_external_allocation -- wrapper (watched)
+call Process::register_external_allocation src/process.h AllocationManager::alloc -- EXTERNAL, admitted (heap-quota-external)
+call Process::register_external_allocation src/process.cc Process::adopt_external_allocations -- RECEIVE, admitted (heap-quota-receive-admitted)
+call Process::register_external_allocation src/process.h AllocationManager::AllocationManager -- the adopting constructor: an unchecked charge; its one use primitive_file_non_win.cc readdir (file module, denied to sandboxes)
+call Process::register_external_allocation src/objects_runtime.cc ByteArray::resize_external -- trusted only (crypto and file modules, denied to sandboxes)
+call Process::register_external_allocation src/primitive_file_non_win.cc PRIMITIVE(readdir) -- trusted only (file module)
+call Process::register_external_allocation src/resources/rmt_esp32.cc PRIMITIVE(receive) -- trusted only (rmt module)
+call Process::register_external_allocation src/resources/spi_linux.cc SpiResource::transfer_finish -- trusted only (spi module)
+call Process::unregister_external_allocation src/heap_roots.cc VmFinalizerNode::free_external_memory -- REFUND (heap-quota-refund; the collection's finalizers)
+call Process::unregister_external_allocation src/objects_runtime.cc ByteArray::neuter -- REFUND (heap-quota-refund)
+call Process::unregister_external_allocation src/objects_runtime.cc ByteArray::resize_external -- trusted only (crypto and file modules)
+call Process::unregister_external_allocation src/process.h AllocationManager::~AllocationManager -- the failed EXTERNAL's refund (heap-quota-external)
+call ObjectHeap::gc src/process.h Process::gc -- wrapper (watched)
+call Process::gc src/scheduler.cc Scheduler::gc -- the collection (heap-quota-limit with heap-quota-gc-*)
+call Process::gc src/scheduler.cc Scheduler::scan_gc_target -- the collection (heap-quota-limit with heap-quota-gc-*)
+call TwoSpaceHeap::collect_new_space src/heap.cc ObjectHeap::gc -- the default build's collection (heap-quota-gc-*)
+call TwoSpaceHeap::swap_semi_spaces src/third_party/dartino/two_space_heap.cc TwoSpaceHeap::collect_new_space -- heap-quota-gc-scavenge
+call TwoSpaceHeap::collect_old_space_if_needed src/third_party/dartino/two_space_heap.cc TwoSpaceHeap::collect_new_space -- heap-quota-gc-*
+call TwoSpaceHeap::collect_old_space src/third_party/dartino/two_space_heap.cc TwoSpaceHeap::collect_old_space_if_needed -- heap-quota-gc-*
+call Space::remove_chunk src/third_party/dartino/two_space_heap.cc TwoSpaceHeap::swap_semi_spaces -- heap-quota-gc-scavenge, gc-spare-exchange
+call SemiSpace::take_survivors src/third_party/dartino/two_space_heap.cc TwoSpaceHeap::swap_semi_spaces -- heap-quota-gc-scavenge, gc-spare-exchange
+call SemiSpace::append src/third_party/dartino/object_memory_copying.cc SemiSpace::SemiSpace -- a semispace takes its chunk (the heap's construction; the scavenge's to-space: heap-quota-gc-scavenge)
+call Space::append src/third_party/dartino/object_memory_mark_sweep.cc OldSpace::allocate_and_use_chunk -- GROW (heap-quota-grow; promotion: heap-quota-gc-scavenge)
+call OldSpace::allocate_and_use_chunk src/third_party/dartino/object_memory_mark_sweep.cc OldSpace::allocate_in_new_chunk -- GROW (heap-quota-grow)
+call OldSpace::allocate_in_new_chunk src/third_party/dartino/object_memory_mark_sweep.cc OldSpace::allocate -- GROW from any state (heap-quota-grow; every caller of OldSpace::allocate)
+call Space::free_all_chunks src/third_party/dartino/object_memory.cc Space::~Space -- a space's destruction (the heap's teardown; the scavenge's empty to-space: heap-quota-gc-scavenge)
+call OldSpace::sweep src/third_party/dartino/two_space_heap.cc TwoSpaceHeap::sweep_heap -- heap-quota-gc-sweep
+call OldSpace::mark_chunk_ends_free src/third_party/dartino/two_space_heap.cc TwoSpaceHeap::compact_heap -- heap-quota-gc-compact

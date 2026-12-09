@@ -97,8 +97,8 @@ done
 
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
-BASE_SECTIONS=(verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table no-python epoch)
-TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test no-python-self-test hot-flash-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+BASE_SECTIONS=(verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table no-python counter-access epoch)
+TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test no-python-self-test counter-access-self-test hot-flash-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
@@ -488,6 +488,35 @@ sec_no_python() {
   # (a tracked .py or .pyc, scripts that call python) runs with --tests.
   if ! "$VERIFIED/tools/no_python_check.sh" "$REPO"; then
     fail "Python in the repository (see above)"
+  fi
+}
+
+# The heap quota's counters are written only by the functions the table
+# lists, and the functions between them and the heap jobs' steps are called
+# only from the listed functions (Clang's AST of every VM unit, host and
+# esp32; docs/sandbox-guarantee.md 1.2, H-GC). Its self-test (planted
+# writes, calls, an address taken, a stale line) runs with --tests.
+sec_counter_access() {
+  section "Heap quota counter access (verified/cxx/annotated/counter-access-check.sh)"
+  local r
+  "$VERIFIED/cxx/annotated/counter-access-check.sh"
+  r=$?
+  if [ "$r" = 3 ]; then
+    skip "counter access: clang-query not found"
+  elif [ "$r" != 0 ]; then
+    fail "counter access: a heap quota counter is accessed where verified/cxx/annotated/counter-access.txt does not list it (see above)"
+  fi
+}
+
+sec_counter_access_self_test() {
+  section "Counter access check self-test (verified/cxx/annotated/counter-access-check.sh --self-test)"
+  local r
+  "$VERIFIED/cxx/annotated/counter-access-check.sh" --self-test
+  r=$?
+  if [ "$r" = 3 ]; then
+    skip "counter access self-test: clang-query not found"
+  elif [ "$r" != 0 ]; then
+    fail "counter access check self-test"
   fi
 }
 
