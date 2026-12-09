@@ -14,6 +14,8 @@
 // Usage (run with --project-root tools):
 //   asm list  <snap>                       # list methods (id/name/arity/size)
 //   asm dump  <snap> <method-name>         # disassemble a method's body
+//                                          (#ID: the method with that id)
+//   asm loops <snap>                       # list the loop steps and their targets
 //   asm patch [--stale-table] <snap> <out> <method-name> <asm>
 //     <asm> is ';'-separated: "MNEMONIC op...", labels "name:", branch ops take
 //     a label.  Operands: decimal, 0xHEX, a label (for branch targets), or
@@ -194,6 +196,12 @@ resolve-names program/Program asm/string -> string:
   return result
 
 find-method program/Program name/string -> ToitMethod:
+  // "#ID": the method with that id (as `list` prints it), for blocks,
+  //   which are all called "<block>".
+  if name.starts-with "#":
+    id := int.parse name[1..]
+    program.methods.do: | m/ToitMethod | if m.id == id: return m
+    throw "method not found: $name"
   program.methods.do: | m/ToitMethod |
     info := program.method-info-for m.id (: null)
     if info and info.name == name: return m
@@ -224,8 +232,30 @@ main args/List:
     while bci < m.bytecodes.size:
       op := m.bytecodes[bci]
       bc := BYTE-CODES-V2[op]
-      print "  $(%3d bci): [$op] $bc.name ($bc.size)"
+      // The operand bytes, little endian, as they are encoded.
+      operands := ""
+      for i := 1; i < bc.size and bci + i < m.bytecodes.size; i++:
+        operands += " $(%02x m.bytecodes[bci + i])"
+      print "  $(%3d bci): [$op] $bc.name ($bc.size)$operands"
       bci += bc.size
+    return
+  if cmd == "loops":
+    // Every loop step (LOOP_REPEAT, LOOP_ARRAY) of the program with its
+    //   method and the instruction at its target (the verifier's rule
+    //   `loop_calls` asks for an INVOKE_BLOCK there).
+    program.methods.do: | m/ToitMethod |
+      info := program.method-info-for m.id (: null)
+      nm := info ? info.name : "?"
+      bci := 0
+      while bci < m.bytecodes.size and m.bytecodes[bci] < BYTE-CODES-V2.size:
+        bc := BYTE-CODES-V2[m.bytecodes[bci]]
+        if (bc.name == "LOOP_REPEAT" or bc.name == "LOOP_ARRAY") and bci + 2 < m.bytecodes.size:
+          target := bci - (m.bytecodes[bci + 1] | (m.bytecodes[bci + 2] << 8))
+          at := (0 <= target and m.bytecodes[target] < BYTE-CODES-V2.size)
+              ? BYTE-CODES-V2[m.bytecodes[target]].name
+              : "-"
+          print "  id=$m.id $nm: $(%3d bci) $bc.name -> $target $at"
+        bci += bc.size
     return
   if cmd == "patch":
     out := args[2]
