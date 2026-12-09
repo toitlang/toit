@@ -620,8 +620,11 @@ minute after the first three minutes equal; before the first connect the
 base has the driver's memory free). The cost: the free memory is about 38
 KB lower from boot (heartbeat at t=0: 81.8 against 120.2 KB) instead of
 from the first connect, which a device that never connects pays for good;
-flash +0.2 KB. The default is "never" (start at the first connect) until
-the owner decides.
+flash +0.2 KB. The default is "configured": the driver starts at boot only
+in a firmware that names a WiFi network (a firmware without one, or a chip
+without WiFi, is unchanged); "never" (start at the first connect) and
+"always" stay selectable. It is an ESP-IDF heap workaround, so it lives in
+the ESP32 port only.
 
 Sandboxed containers lose first: for requests of trusted code and the
 system's own operations (the WiFi connect and establish, the start of a

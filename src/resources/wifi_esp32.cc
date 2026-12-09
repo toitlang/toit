@@ -921,6 +921,9 @@ PRIMITIVE(ap_info) {
 // connect finds room between the Toit heap pages. The init primitive then
 // finds the driver initialized (esp_wifi_init returns at once). A failure
 // here is not fatal: the primitive tries again.
+// This works around the ESP-IDF heap (first fit, and the driver's memory
+// lives until the next restart), so it belongs to the ESP32 port and is not
+// a rule for other platforms.
 void wifi_init_at_boot() {
 #ifdef CONFIG_TOIT_WIFI_INIT_AT_BOOT_CONFIGURED
   if (!wifi_configured_in_firmware()) return;

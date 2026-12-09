@@ -903,13 +903,13 @@ menu "Toit"
 
     choice TOIT_WIFI_INIT_AT_BOOT
         prompt "Initialize the WiFi driver at boot"
-        default TOIT_WIFI_INIT_AT_BOOT_NEVER
-        depends on TOIT_ENABLE_WIFI
+        default TOIT_WIFI_INIT_AT_BOOT_CONFIGURED
+        depends on TOIT_ENABLE_WIFI && SOC_WIFI_SUPPORTED
         help
             Once initialized, the WiFi driver keeps its resident memory
             (about 26 KB untagged plus 11 KB "wifi" on the classic ESP32)
-            until the next restart. Initialized at the first connect (the
-            default), that memory lands first fit wherever the process heaps
+            until the next restart. Initialized at the first connect
+            ("never"), that memory lands first fit wherever the process heaps
             leave room at that moment, often between their pages high in the
             heap, and on the classic ESP32 about one boot in three then keeps
             a largest free block of 8-16 KB instead of 20-36 KB. Initialized
@@ -919,6 +919,12 @@ menu "Toit"
             against 5 of 8; docs/sandbox-policy.md, "WiFi"). The cost: the
             free memory is about 38 KB lower from boot instead of from the
             first connect.
+
+            The default is "configured": a device whose firmware names a
+            WiFi network pays the memory it would take at its first connect
+            anyway, and one without a network pays nothing. The choice is
+            not offered (and does nothing) on chips without WiFi (ESP32-H2,
+            ESP32-P4).
 
         config TOIT_WIFI_INIT_AT_BOOT_NEVER
             bool "Never: at the first WiFi connect"
