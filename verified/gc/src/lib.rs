@@ -78,6 +78,8 @@ pub mod pguess;
 #[cfg(toit_gc_bridge)]
 pub mod bridge;
 #[cfg(toit_gc_bridge)]
+pub mod swbridge;
+#[cfg(toit_gc_bridge)]
 pub mod proto_gen;
 #[cfg(toit_gc_bridge)]
 pub mod gbridge;
