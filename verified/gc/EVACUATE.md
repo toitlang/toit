@@ -1284,3 +1284,358 @@ return value (0: table refused, nothing written; else live words + 1).
   25 % of the table's words, `maxocc` 90, the added pages), CMake option
   and knob names, and the model-checker jobs (the sweep harness's contract
   widened by changed root and node words, as a compaction's).
+
+## 9. Stage E5: glue, verify mode, tests, measurements, model checker, proposed text
+
+Branch `gc/evacuate-e5` from `gc/evacuate-e4` (f08ba9c60), a SIDE branch
+like its base: it carries the sweep's PROPOSED, unapproved text and adds
+the evacuation's (9.8), PROPOSED as well; nothing of either is in
+CONTRACTS.toml, TRUSTED.md, `heap_quota_rust.cc` or
+docs/sandbox-guarantee.md. Hosts only. Copy, scripts and logs:
+`opentoit-sandbox-artifacts/gc-evacuate/e5/`.
+
+### 9.1 The glue (`src/sandbox_gc.cc`, CMake `TOIT_SANDBOX_RUST_GC_EVACUATE`)
+
+- **Build.** CMake option `TOIT_SANDBOX_RUST_GC_EVACUATE` (default off):
+  `verified/CMakeLists.txt` enables it only together with
+  `TOIT_SANDBOX_RUST_GC_SWEEP` on a host build (`NOT TOIT_IS_EMBEDDED`;
+  no Kconfig exists for it), staticlib feature `sandbox-gc-evacuate`
+  (= `sandbox-gc-sweep` + `toit_gc/evacuate`), compile definition
+  `TOIT_SANDBOX_RUST_GC_EVACUATE` (`src/CMakeLists.txt`). Every C++ line
+  of this stage is under that definition, except the host build's
+  release profile setting of 9.5.0 (Cargo, hosts only).
+- **Modes.** `TOIT_SANDBOX_GC=rust-evacuate` (untrusted processes) and
+  `rust-evacuate-all` (every format-2 process): sweep modes
+  (`rust_sweep_` is set, so every sweep rule and the generational
+  exclusion apply) with `rust_evac_` set.
+- **The decision** is the sweep policy's with one more reason,
+  `SWEEP_EVAC` (9.2); `TwoSpaceHeap::collect` then sets the collector's
+  evacuate flag.
+- **Target pages before the call** (`SandboxRustCollector::add_targets`):
+  after the tables for the heap's own `nf` pages are had (else the
+  collection is skipped, nothing changed, as before), `k = min(want,
+  room / page)` pages, `want` = a quarter of the pages the first time, else
+  1.25 times the words the heap's last evacuation moved, in pages, plus 2
+  (the prototype's rule); `room = TwoSpaceHeap::rust_evac_room()`: the
+  bytes the heap quota leaves above the heap's pages and external memory
+  (as `ObjectHeap::reserved_heap_bytes`, saturating; unlimited without a
+  quota), for a sandboxed process at most `Process::sandbox_heap_room()`
+  (the floor). The tables for `nf + k` pages are reserved first; if that
+  fails, no page is added (the tables for `nf` stay: the collection is
+  never skipped with pages added). Then each page is taken from
+  `ObjectMemory::allocate_chunk` only while `rust_evac_room()` is at least
+  a page (each on its own: the floor's room shrinks as the system heap
+  gives pages), a sentinel written at its start, appended to the page
+  list; a page that can't be had ends the additions (fewer targets). The
+  collector needs nothing of their contents (8.1 (4)).
+  - **The prototype's slip, fixed**: it added pages without any admission.
+    A first version here admitted them by `max_external_allocation()` (as
+    `copying_allocate_slow` does for the mutator's pages); that is the
+    heuristic limit that asks for a collection (twice the heap after the
+    last one), so a collection asked for by it has less than a page of
+    room by definition and **no sandboxed heap ever evacuated** (the quota
+    tests found it: 0 evacuations). The admission is now that of a page
+    taken right after a collection, when `ObjectHeap::gc` installs the hard
+    limit (`limit_ = max_heap_size_`) for the rest of the primitive: the
+    quota and the floor.
+- **The call**: `toit_gc_collect_evacuate` with the sweep's tables, budget
+  `nf * pw / 4` words (`nf` with the added pages), `maxocc`
+  `rust_evac_maxocc()` (90; host test knob `TOIT_SANDBOX_GC_EVAC_MAXOCC`;
+  any value safe). `r == 0` stops the VM.
+- **After the call**: the words moved, `sum(tused[i])` over the pages whose
+  first line word (`*ltab[i]`) is `TG_MARK` (`0xfffffffe`), tops below `pw`
+  only, read right after the call (nothing writes the line words before
+  the next collection; proved: exactly the target pages, 8.7 decision 3);
+  the roots written back (their values may be new addresses); the verdicts
+  applied by `rust_gc_apply_verdicts` (KEEP/QUEUE write back key and lambda
+  words that may be new); then **`apply_sweep`, unchanged**: sentinels at
+  the non-zero tops, the page list from the non-zero tops in table order
+  plus at most one page of top 0 (evacuated and unused target pages have
+  top 0), the others freed (or pooled), the live-words check against the
+  tops' sum, the waste recomputed, the window, mark bits cleared.
+  `TwoSpaceHeap::collect` stores the words moved (when non-zero) for the
+  next `want`. The trace (`TOIT_SANDBOX_GC_SWEEP_TRACE`) prints
+  `[rust-sweep] evacuate ... moved_kb= targets=` lines and a second summary
+  line.
+- **Not combined** with the tail-nursery modes (the sweep's `FATAL` in
+  `enable_copying_gc` covers it: `rust_sweep_` is set).
+
+### 9.2 The policy
+
+`TwoSpaceHeap::rust_sweep_decide`: every rule of the sweep policy before
+the waste rule is unchanged and comes first (try-hard, a heap collected on
+behalf of another process, a bound: a refused page at the floor or by the
+system, a refused external allocation, the system below the growth mark;
+the quota; a forced decision; below `TOIT_SANDBOX_GC_SWEEP_MIN_KB`). Then,
+in the evacuate modes: if the last sweep's waste is at least max(1 page,
+1/E of its kept pages), E = `TOIT_SANDBOX_GC_EVAC_DIV` (default 32, the
+prototype's `etd32`; 0 never) and `rust_evac_room()` leaves two pages,
+**evacuate**; otherwise the sweep's waste rule (1/8 by default) decides
+between a sweep and a compaction (the fallback when no target page can be
+had). Test knob `TOIT_SANDBOX_GC_SWEEP_FORCE=evacuate`: every decision the
+rules leave to the size and waste rules evacuates (in the sweep modes it
+sweeps).
+
+### 9.3 Verify mode (`TOIT_SANDBOX_GC_VERIFY=1`)
+
+`verify_sweep` runs after an evacuation as after a sweep (the result has
+the sweep's shape): every page with a non-zero top walked object by object
+from its start to exactly its top (the sentinel there); fillers are the
+one-word filler only and their bytes the waste; the objects' bytes the
+live bytes; every reference of the roots, the finalizer roots and every
+object below a top is the start of a kept object below the top of a page
+of the table (`RustGcChecker` with every page: a page of top 0 has no
+address below its top, so **no reference into an evacuated page** or any
+page of top 0 passes); the reachability walk reaches exactly the kept
+objects; then every page of top 0 and the rest of every page after its
+sentinel are poisoned. New for the evacuation: the pages whose first line
+word is `TG_MARK` have a non-zero top and no filler (dense), their tops add
+up to the words moved, at most the budget; the pages whose first line word
+is `EV_MARK` have top 0. And in `add_targets`: the heap with its target
+pages is within its quota.
+
+### 9.4 Tests and test suites
+
+- `tests/sandbox/rust-gc/evacuate-test.toit` (registered with the option;
+  verify mode): `kinds` (every object kind interleaved live and dead,
+  task stacks blocked in recursions, an eighth replaced per round,
+  contents checked, every collection evacuating: 75 evacuations, 54
+  moving objects into added pages), `weak` (weak maps and finalizers:
+  86 evacuations, 77 moving), `deep` (four tasks 150-300 deep per round,
+  stacks evacuated whole: 198, 196 moving), `policy` (the default policy
+  on a growing fragmented heap: 235 sweeps, 233 evacuations, no waste
+  compaction), `sequence` (a sandbox with a 3 MB quota: sweep,
+  evacuation, sweep, compaction in this order), `quota` (below).
+- `tests/sandbox/rust-gc/evacuate-refusal-test.toit`: the four refusal
+  paths of `sweep-refusal-test.toit` (object allocation, external
+  allocation, stack growth, a received service reply) with a collection
+  every 8 pages (`TOIT_SANDBOX_GC_BUDGET=8`, so that collections happen
+  below the quota, where target pages can be added). Results (steps):
+
+  | path | compacting collector refuses at | target pages added, nothing moved (`FORCE=evacuate`, `MAXOCC=0`) | evacuate mode fits at 90 % | evacuate mode refuses at |
+  |---|---:|---:|---|---:|
+  | object | 2026 | 2026 | 1823 (2 moving evacuations) | 2026 (2) |
+  | external | 51 | 51 | 45 (0) | 51 (0) |
+  | stack | 6 | 6 | 5 (2) | 6 (2) |
+  | receive | 992 | **991** | 892 (3) | 992 (3) |
+
+  and in `evacuate-test`'s quota scenario: 2026 (compacting), 2026
+  (target pages only), **2027** (policy, 2 moving evacuations); with every
+  collection evacuating and no budget knob: **2023**; with the budget knob
+  at 4 and E = 1000: **2021**. **Finding: the refusal step is not exactly
+  the compacting collector's.** Every refusal still comes after a try-hard
+  compaction (the tests check the trace), whose result holds exactly the
+  live objects; but how many fit into the quota's pages depends on their
+  order (each page's tail is lost), and the compaction packs in address
+  order, which the evacuations changed (copies at the target pages'
+  addresses) and an unused target page kept as the spare page changes
+  (later objects at its address). Evidence: at the try-hard compaction
+  both collectors fill 91 pages, with 2891 KB (compacting history) and
+  2886 KB (evacuating history) live (`[rust-sweep] compact reason=hard`
+  lines); with targets added but nothing moved the step is the compacting
+  collector's on three paths and one step earlier on `receive`. The
+  prototype's 2024 against 2026 (3.5) was probably this as well, not only
+  its missing admission. The tests therefore require the step within 1 %
+  of the compacting collector's (measured: within 0.25 %), a try-hard
+  compaction before it, and the quota respected after the targets
+  (verify mode). The proposed text states the per-heap claim accordingly
+  (9.8, the policy).
+- Sandbox ctests (`ctest -R ^tests/sandbox/`, 199 tests) with
+  `TOIT_SANDBOX_GC=rust-evacuate-all`, verify mode, `SWEEP_MIN_KB=0`:
+  **199/199** with the default policy (382 process summaries: 7727 sweeps,
+  798 evacuations, 39 MB moved into 2959 added pages; compactions:
+  try-hard 2459, quota 3875, bound 25, other 1); with every collection
+  evacuating (`SWEEP_FORCE=evacuate`) **197/199**: 8374 evacuations, 197 MB
+  moved into 26644 added pages; compactions try-hard 2490, quota 3465,
+  bound 27; the two failures were policy expectations, not faults:
+  `sweep-test`'s stack scenario (expects compactions; the inherited force
+  made every decision a sweep) and `evacuate-test`'s policy scenario
+  (expects sweeps). Both tests now clear the force for the scenarios that
+  check the policy (commits b4aaf1cea, 0440babb9: `pipe.fork` refuses an
+  empty value, so the force is set to `none`).
+- **The whole host ctest suite** (as `verified/check.sh --only
+  rust-gc-all`: `-LE flaky`, `udp-reuse-port` left out, test assets built
+  first) on `build/host` (`TOIT_SANDBOX_RUST_GC`, `_SWEEP`, `_EVACUATE`,
+  release) with `TOIT_SANDBOX_GC=rust-evacuate-all`, verify mode,
+  `SWEEP_FORCE=evacuate` (every collection the rules leave to the size and
+  waste rules evacuates), `SWEEP_MIN_KB=0`, `-j 4`: **1301 of 1303** in the
+  first run; the two others were `sweep-test` and `evacuate-test`, whose
+  first fix set the force to an empty value, which `pipe.fork` refuses
+  (`INVALID_ARGUMENT`, no collector involved); with 0440babb9 both pass in
+  the same mode: **1303/1303**. 1161 process summaries: 53891
+  evacuations, 836 MB moved into 170568 added target pages; compactions:
+  try-hard 3620, quota 10982, bound 27, other 4; no verify finding
+  (`logs/ctest-full-evacall.log`, `ctest-full-rerun.log`, `sum-full.txt`).
+
+### 9.5 Measurements with the proved code
+
+#### 9.5.0 Method, and a host build defect found on the way
+
+Measurement copy `build/msrc` (git archive of the branch, never committed)
+with `scripts/measure-glue.pl` and `scripts/measure-ticks.pl` applied (the
+complete diff: `scripts/measure.diff`): per collector call the user
+instructions (perf, `GcStats::instructions`) and thread CPU time, and per
+phase of the proved collections ticks between check, trace, sweep, copy,
+update and the rest (roots, nodes, seal); the C++ old-space collection's
+phases (`CPH`), `TOIT_GC_FORCE=c` for the C++ compaction; the number of
+holes in the page table (address span in pages minus pages). Host build
+`TOIT_SANDBOX_RUST_GC`, `_SWEEP`, `_EVACUATE`, `TOIT_SANDBOX_GC_PROTOTYPES`
+(release; the host features: 1024-entry mark stack, page guess and shift,
+fused slide). Workloads `gc-tail-nursery/progs/trusted-load.toit` large 8 /
+32 / 128, mixed 32 / 128, hog 3; modes `gen` (C++ generational), `genc`
+(every C++ old-space collection a compaction), `rust` (proved compaction
+every time), `sweep` (`rust-sweep-all`, its policy), `evac`
+(`rust-evacuate-all`, the policy of 9.2). 5 runs per mode and workload
+(7 for `evac`), per run the median over the collections at >= 90 % of the
+run's largest live size, then the median over the runs (`scripts/
+measure.sh`, `summarize.awk`, `aggregate.awk`; logs `logs/m1`-`m3`,
+`logs/runs.txt`, `logs/aggregate.txt`). **Load average 26-53 on 32
+hardware threads** (no idle core; CPUs 14 and 15, one stream each):
+instructions are the primary metric, thread CPU times are noisy.
+
+**Instructions are not a pure function of the policy path.** The page
+guess (`pguess`) hits only for pages before the first hole of the page
+table, so the counts depend on where the system put the pages: hog's
+sweeps take 880.5 or 1081.6 Minstr from run to run in either mode,
+mixed 32's and mixed 128's evacuation runs take two values; hence the
+repeated runs.
+
+**Defect found: the collector's host code depended on Cargo's codegen-unit
+partition.** The first measurement showed every proved collection 18-55 %
+more expensive than the same code measured in stages S1-E2 (a sweep 47
+instead of 31 Minstr at 6.6 MB live, the compaction 112 instead of 96):
+with the evacuating entry linked, `mark::scan_obj` was out of line (the
+symbol tables of the two builds differ in exactly such functions). Fixed
+on the host side only: `[profile.release.package.toit_gc] codegen-units =
+1` in `verified/vmverify/staticlib/Cargo.toml` (commit edd9e8081). After
+it: sweep 30.7, compaction 96.4 Minstr, as in SWEEP.md 9.5.1 and PAUSE.md
+8.2. The device profile has one codegen unit and LTO already; the device
+staticlib is unchanged (9.9).
+
+#### 9.5.1 Per collection [measured]
+
+Million instructions / thread CPU ms, medians (live MB in parentheses):
+
+| workload | sweep (sweep mode) | sweep (evac mode) | evacuation [trace / sweep / copy / update] | proved compaction | C++ compaction | C++ mark-sweep | evacuation / C++ compaction |
+|---|---:|---:|---|---:|---:|---:|---:|
+| large 8 (6.6) | 30.7 / 10.2 | 38.4 / 10.1 | 59.0 / 12.9 [28.6 / 10.2 / 1.1 / 19.1] | 96.4 / 15.7 | 80.4 / 10.0 | 36.2 / 5.7 | 0.73 (1.29) |
+| large 32 (26.4) | 124.0 / 37.0 | 139.0 / 39.9 | 192.0 / 48.1 [80.2 / 42.9 / 9.5 / 59.3] | 385.3 / 63.6 | 323.5 / 49.2 | 86.5 / 14.1 | 0.59 (0.98) |
+| large 128 (105.6) | 505.8 / 150.6 | 719.2 / 174.4 | 798.3 / 186.6 [320.8 / 180.1 / 60.9 / 236.4] | 1542.2 / 255.7 | 1288.7 / 197.7 | 346.4 / 59.3 | 0.62 (0.94) |
+| mixed 32 (19.4) | 105.2 / 15.2 | 124.5 / 17.4 | 181.8 / 32.7 [84.1 / 23.4 / 9.9 / 67.6] | 297.2 / 35.3 | 221.9 / 36.7 | 76.2 / 19.8 | 0.82 (0.89) |
+| mixed 128 (77.3) | 414.4 / 63.9 | 610.9 / 85.5 | 767.4 / 131.7 [351.4 / 92.5 / 34.5 / 288.9] | 1229.1 / 132.0 | 882.4 / 94.6 | 72.6 / 12.4 | 0.87 (1.39) |
+| hog 3 (139) | 1081.6 / 161.4 | 1081.6 / 167.3 | (none: no waste) | 2348 / 272 | 305.6 / 67.3 | 129.5 / 39.6 | - |
+
+(Ratios: instructions, thread CPU in parentheses; the root, node and seal
+phase below 0.05 M everywhere. The evacuation moved a median 36 k / 298 k /
+1.91 M / 423 k / 1.48 M words into 14 / 96 / 686 / 132 / 512 added
+pages.) The evacuation's phases are the prototype's (3.3: trace 79.3 / 317.3,
+copy 10.6 / 74.7, update 64.1 / 255.3 at large 32 / 128): **the proved
+code costs what the prototype did**.
+
+**Finding: sweeps cost more in the evacuate mode than in the sweep mode**
+(+12 % at large 32, +42 % at large 128, +18-47 % on mixed), all of it in
+the trace. The page table of those sweeps has holes (median 188 of 4228
+pages at large 128, 24 of 271 at large 8, 3-10 on mixed), the sweep mode's
+none, and the evacuations' none or few: an evacuation frees its evacuated
+pages, the mutator then takes fewer new pages before the next collection
+than were freed, and the page guess misses (binary search) for every page
+after the first hole; the next evacuation's target pages refill the holes
+(the system returns the freed addresses). The guess's design assumption
+(SWEEP.md 8.2: "contiguous pages") does not hold after an evacuation. Not
+fixed here (a page table not relying on contiguity needs the C++ to hand
+over storage: a derivation clause, i.e. a trusted addition; or the glue
+could keep freed evacuated pages for the next allocations); it costs total
+GC work, not the longest pause (the longest is an evacuation, whose table
+has no holes).
+
+#### 9.5.2 Per run: the policy's longest pause, total work, waste, peak pages [measured]
+
+| workload | mode | sweeps / evacuations / compactions | longest Minstr (x C++ longest) | longest thread CPU ms | GC Minstr | waste | peak pages |
+|---|---|---|---:|---:|---:|---:|---:|
+| large 8 | C++ gen | 9 old-space (1 compacting) | 36.4 | 5.7 | 302 | - | 273 |
+| | sweep | 65 / 0 / 21 | 101.8 (2.80) | 17.2 | 2377 | 7.0 % | 315 |
+| | evac | 54 / 22 / 14 | **59.4 (1.63)** | 15.3 | 3043 | 2.3 % | 338 |
+| large 32 | C++ gen | 11 (2) | 324.4 | 44.9 | 1477 | - | 1065 |
+| | sweep | 31 / 0 / 21 | 407.1 (1.25) | 64.2 | 4070 | 7.8 % | 1241 |
+| | evac | 22 / 20 / 12 | **203.0 (0.63)** | 54.2 | 4350 | 2.5 % | 1270 |
+| large 128 | C++ gen | 13 (2) | 1289.8 | 203.6 | 7016 | - | 4097 |
+| | sweep | 26 / 0 / 21 | 1625.1 (1.26) | 252.0 | 9749 | 11.3 % | 4943 |
+| | evac | 16 / 21 / 11 | **838.6 (0.65)** | 215.9 | 10173 | 0.0 % | 5177 |
+| mixed 32 | C++ gen | 13 (4) | 222.3 | 45.4 | 2314 | - | 1249 |
+| | sweep | 35 / 0 / 17 | 312.9 (1.41) | 46.9 | 3460 | 2.8 % | 917 |
+| | evac | 29 / 13 / 12 | **186.1 (0.84)**, runs 175.4-186.1 | 38.0 | 3975 | 1.6 % | 949 |
+| mixed 128 | C++ gen | 13 (4) | 883.2 | 120.0 | 6280 | - | 4049 |
+| | sweep | 26 / 0 / 17 | 1222.4 (1.38) | 192.2 | 7010 | 1.7 % | 3491 |
+| | evac | 17 / 16 / 11 | **778.8 (0.88)**, runs 727.3-778.8 | 154.5 | 8762 | 1.6 % | 3655 |
+| hog 3 | C++ gen | 17 (5) | 360.5 | 85.9 | 14364 | - | 8177 |
+| | sweep, evac | 47 / 0 / 11 (no evacuation) | 897.3 or 1099.7 by run (2.5-3.1) | 167-175 | 11316-13793 | 0.0 % | 5666 |
+
+(The compactions of `sweep`'s rows: 21 / 21 / 21 / 17 / 17 by the waste
+trigger and the minimum size; `evac`'s are all below the minimum size while
+the heap grows through 1 MB, 0.1-0.2 M each: no evacuation-mode run
+compacted for waste. The proved compaction every time, `rust`, for
+comparison: longest 96.5 / 385.6 / 1543.3 / 297.4 / 1229.8 / 2372.8 Minstr.)
+
+Reading:
+1. **The longest pause is an evacuation**, 0.63 / 0.65 / 0.84 / 0.88x the
+   C++ collector's longest at large 32 / large 128 / mixed 32 / mixed 128
+   in instructions (E2's prototype: 0.64 / 0.67 / 0.86 / 0.90); in thread
+   CPU 1.21 / 1.06 / 0.84 / 1.29x the C++ longest of other runs (noisy:
+   load 38-53).
+2. **Total GC work** +7 / +4 / +15 / +25 % over the sweep policy (the
+   evacuations' update passes and the holes' trace penalty), 1.7-2.9x the
+   C++ generational collector's (whose scavenges are cheap; every proved
+   collection here is a full one).
+3. **Waste** 0-2.5 % at >= 90 % live (sweep policy 1.7-11.3 %); **peak
+   pages** +4 / +2 / +5 / +3 / +5 % over the sweep policy (large 8 / 32 /
+   128, mixed 32 / 128); against the C++ +24 / +19 / +26 % on large, -24 /
+   -10 % on mixed.
+4. **hog** never evacuates (no waste): identical to the sweep policy.
+
+#### 9.5.3 Verdict against PAUSE.md 6.3 (P3), with the proved code
+
+1. *"Stop if its pause exceeds 0.9x the C++ compaction in instructions at
+   26-106 MB live"*: per evacuation 0.59 / 0.62 / 0.82 / 0.87 (mixed 32 is
+   19.4 MB live, below the range); the longest collection of every run
+   0.63 / 0.65 / 0.79-0.84 / 0.82-0.88: **met on every workload in every
+   run** (E2's prototype had mixed 128 at 0.90).
+2. *"The waste after evacuation reaches the trigger again within 3 full
+   collections"*: the trigger is 1/32 by design (`etd32`), so it does at
+   large 128 and large 32: the sequence at >= 90 % live is
+   `eseseeseseesese` (large 128: an evacuation every 1-2 collections, 8
+   back to back of 21 in the run) and `eessessess...` (large 32); on mixed
+   every 5-6 (128) and 13 (32) collections, at large 8 every 4-5. **Missed
+   literally at large 32 / 128**, as in section 5 for `etd32`; the
+   criterion's intent (no back-to-back full work) holds in cost: each
+   evacuation costs 0.59-0.62x a C++ compaction, the total work is +4-7 %
+   over the sweep policy on the large heaps, and no compaction follows.
+3. *"The result cannot be stated as `ip_collected` with `tn = nf`"*: it is
+   (`ev_done`, `evbridge2::lemma_ev_spec`), proved in E4.
+
+**GO stands**, now on the proved code, with the caveats: criterion 2 in
+its literal form; thread CPU not measured on a quiet machine; the trace
+penalty of holes in the evacuate mode's sweeps (9.5.1).
+
+#### 9.5.4 The small heap (6.6 MB live, large 8): 1.63x, made of what
+
+The C++ collector's longest there is not a compaction but an old-space
+mark-sweep (36.2 Minstr; it compacts 1 of 9 old-space collections, its
+compaction costs 80.4). The policy's longest is an evacuation, 59.4 =
+trace 28.6 + sweep 10.2 + copy 1.1 + update 19.1. Against the C++
+mark-sweep: (a) **the update pass, 19.1** (one walk over every live
+object: the price of moving anything; E6's fused sweep and update would
+remove the second walk's bitmap and header work, roughly half of it); (b)
+**the trace's hole penalty, about 8** (the evacuations' trace at large 8
+is 28.6 with 5 holes against about 20 in the sweep mode's sweeps without
+holes); (c) the sweep, 10.2, against the C++'s sweep of mark words
+(SWEEP.md 1.2: the proved marker sets start bits only). A policy change
+does not close it: (i) no evacuation below some size leaves the waste
+to the sweep policy's compaction (101.8 Minstr, 2.8x) or, without any
+waste rule, to growth (SWEEP.md 9.5.1 `sweep-nw`: longest 42 Minstr,
+1.15x, but 43 % waste and +56 % peak pages); (ii) evacuating less often
+does not shorten an evacuation (trace + sweep + update are per heap, the
+copy is 2 %); (iii) evacuating more often (every sweep) gives 1.35x
+(3.4: 49.1 Minstr) at +38 % total work. The floor at this size is the
+sweep (30.7, 0.85x C++ in the sweep mode; 38.4 with holes); getting the
+longest pause to it needs a cheaper evacuation (E6: fused sweep and
+update; a page lookup without the contiguity assumption), not a policy.
