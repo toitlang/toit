@@ -79,6 +79,8 @@ pub mod pshift;
 pub mod fslide;
 pub mod evplace;
 pub mod evword;
+pub mod evshared;
+pub mod evupdate;
 #[cfg(toit_gc_bridge)]
 pub mod bridge;
 #[cfg(toit_gc_bridge)]
