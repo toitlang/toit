@@ -52,7 +52,9 @@
 // glue SandboxRustCollector::collect keeps pages 0..tn of its table and at
 // most page tn as the spare page and frees the others: reviewed) and refunds
 // external memory only for registrations it ends (the FREE verdicts,
-// ObjectHeap::rust_gc_apply_verdicts, by the sizes rust_gc_fill_nodes read);
+// ObjectHeap::rust_gc_apply_verdicts, by the sizes rust_gc_fill_nodes read;
+// and, since branch proofs/uncharged-memory, the DELETE verdict of a
+// callable finalizer node, whose destructor refunds its charge);
 // a refunded or
 // transferred buffer is a live registration ((A)); H-CFG, H-SIM as in
 // heap_quota_step; H-ROOM: the room the policy gives trusted heaps of the
@@ -205,7 +207,8 @@ uword TwoSpaceHeap::rust_gc_table_words(uword) { return nondet_ulong(); }
 // collect on the collector's proved result `1 <= tn <= nf`, reviewed; a
 // collection whose tables can't be had is skipped, nothing changes) and
 // refunds the external memory of the registrations it ends (FREE
-// verdicts). The old space stays empty. THE HYPOTHESIS H-GC-R.
+// verdicts; DELETE of a callable node, its destructor). The old space
+// stays empty. THE HYPOTHESIS H-GC-R.
 GcType TwoSpaceHeap::collect(bool) {
   CXXV_ASSERT(this == &heap_under_test->two_space_heap_ && copying_, "collect the copying heap under test");
   uword kept = nondet_ulong();

@@ -2607,8 +2607,14 @@ Between prose and theorems:
    and `ObjectHeap::prepend_callable_finalizer` admits it first against
    the quota and the floor (`admit_callable_finalizer_node`, as
    `AllocationManager` admits a buffer); a refused registration fails with
-   `MALLOC_FAILED` and changes nothing (the retry rule), the interpreter
-   collects and retries, then the program gets the error. The test's
+   `MALLOC_FAILED` and changes no counter of the invariant and nothing the
+   program sees (the retry rule): the admission writes only the heap's
+   `last_allocation_result_` and, on hosts with a simulated system heap,
+   the simulated counters (`count_simulated_heap`), as `AllocationManager`
+   does; the interpreter collects (`MALLOC_FAILED`: idle processes first,
+   then, trying hard, every process, as for any primitive failing so: a
+   sandbox at its quota can cause VM-wide collections, not new) and
+   retries, then the program gets the error. The test's
    program now stops after 896 nodes. The heap jobs' step NODE
    (`heap-quota-node`, `heap-quota-floor-node`; mutants
    `heap-quota-node-unadmitted`, `-node-refund-lost`,

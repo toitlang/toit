@@ -4086,9 +4086,13 @@ checked_by_jobs() {
     job="${job#checked-by=}"
     n=$((n + 1))
     for abi in LP64 ILP32; do
-      # Or a heap quota job of the widths loop (LP64, ILP32, ILP32-4k).
-      if grep -qE "^  spawn heap_quota equivalence $job \"\\\$a\" \"\\\$b\" " run.sh &&
-         grep -qxF 'for abi in LP64:64 ILP32:32 ILP32-4k:32; do' run.sh; then
+      # Or a heap quota job spawned inside the widths loop (LP64, ILP32,
+      # ILP32-4k): its spawn line between the loop's header and its `done`.
+      if awk -v job="$job" '
+           $0 == "for abi in LP64:64 ILP32:32 ILP32-4k:32; do" { inloop = 1; next }
+           inloop && $0 == "done" { inloop = 0 }
+           inloop && index($0, "  spawn heap_quota equivalence " job " \"$a\" \"$b\" ") == 1 { found = 1 }
+           END { exit found ? 0 : 1 }' run.sh; then
         continue
       fi
       if ! grep -qE "^spawn cpp_equivalence $job $abi " run.sh; then

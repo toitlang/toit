@@ -99,17 +99,25 @@ static void* observed_malloc(size_t size) {
   reads_at_malloc = cxxv_free_reads;
   return malloc(size);
 }
-// NODE's allocation, `_new` (new (std::nothrow)), is malloc too: the
-// nothrow allocation function replaced by one that records the read the
-// same way (admit_callable_finalizer_node's sandbox_floor_allows). It
-// succeeds: ESBMC constructs at a null result of a replaced nothrow
-// allocation function, and a failed allocation takes no memory, which the
-// floor property holds of trivially (the hosts' floor job has the path).
+#if defined(CXXV_HEAP_OPS) && CXXV_HEAP_OPS == 32
+// The NODE job alone (heap-quota-floor-node/ILP32-esp32): the node's
+// allocation, `_new` (new (std::nothrow)), is the allocation the property
+// is about, so the nothrow allocation function is replaced by one that
+// records the read as observed_malloc does (admit_callable_finalizer_node's
+// sandbox_floor_allows). Not in the other jobs: there it would record the
+// VM finalizer node of an external buffer (EXTERNAL: add_vm_finalizer,
+// after the header's page growth read the free heap again) as "the malloc"
+// and drop the default allocator's failure path. It succeeds: ESBMC
+// constructs at a null result of a replaced nothrow allocation function,
+// and a failed allocation takes no memory, which the floor property holds
+// of trivially (the hosts' floor job has the path).
+#define CXXV_OBSERVE_NEW
 void* operator new(size_t size, const std::nothrow_t&) noexcept {
   void* result = observed_malloc(size);
   CXXV_ASSUME(result != nullptr);
   return result;
 }
+#endif
 #define malloc observed_malloc
 #endif
 #define private public
@@ -391,6 +399,9 @@ int main() {
     if (admission == EXTERNALS_ADOPTED) registered += static_cast<uword>(sum);
 #endif
 #if CXXV_HEAP_OPS & 32
+#if defined(CXXV_ESP32_CONFIG) && defined(CXXV_HEAP_FLOOR) && !defined(CXXV_OBSERVE_NEW)
+#error "the ESP32 floor job of NODE runs NODE alone (CXXV_HEAP_OPS=32): it observes the node's new"
+#endif
   } else if (operation == 5) {
     // NODE.
     if (nondet_bool()) {
