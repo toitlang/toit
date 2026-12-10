@@ -34,6 +34,19 @@ gc-page-fragmentation branches * reviewed the hosts' OS layer (src/os.cc), not c
 gc-page-update pages reviewed the hosts' page bitmap (src/os.cc), not compiled for the devices
 gc-page-update branches * reviewed the hosts' OS layer (src/os.cc), not compiled for the devices
 gc-page-protection branches * reviewed the hosts' page protection (mmap, sys/mman.h): the harness does not compile for the devices, which have no such layer
+# The sweeping collection's glue (mc-mutants/gc-rebuild.sh, the sweep
+# mode): CMake TOIT_SANDBOX_RUST_GC_SWEEP is hosts only (verified/
+# CMakeLists.txt enables it only when not embedded; no Kconfig), so this
+# code is not compiled for the devices.
+gc-rebuild-sweep pages reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
+gc-rebuild-sweep abi reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
+gc-rebuild-sweep branches * reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
+gc-rebuild-sweep-two pages reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
+gc-rebuild-sweep-two abi reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
+gc-rebuild-sweep-two branches * reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
+gc-rebuild-sweep-three pages reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
+gc-rebuild-sweep-three abi reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
+gc-rebuild-sweep-three branches * reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
 gc-page-reservation branches * reviewed the hosts' page reservation (mmap, sys/mman.h): the harness does not compile for the devices
 image-backing analysis reviewed the hosts' image backing (src/os.cc, mmap, sys/mman.h), not compiled for the devices
 image-backing-debug analysis reviewed the hosts' image backing (src/os.cc, mmap, sys/mman.h), not compiled for the devices
