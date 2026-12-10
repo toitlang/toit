@@ -548,45 +548,6 @@ pub proof fn lemma_spec_collection_core_fin(ap: Program2, cb: Seq<u16>, s: State
         &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
     }),
 
---- lemma_spec_collection_core_ip_w  (gc/src/bridge.rs)
-pub proof fn lemma_spec_collection_core_ip_w(ap: Program2, cb: Seq<u16>, s: State2, n0: int,
-                                             c: Ctx, h: H, hs: H, hw: H, hf: H, st: St, rptr: *mut usize, rv: Seq<AVal>,
-                                             nodes: Seq<Node>, nodes2: Seq<Node>, nodesw: Seq<Node>, nm: Map<int, PointsTo<usize>>,
-                                             ncb: int, nn: int, main: Set<int>, tused: *mut usize, tn: int)
-    requires
-        ctx_ok(c), heap_ok(c, h), heap_ok(c, hs), heap_ok(c, hw), heap_ok(c, hf),
-        hide_ok(c, h, hs, nodes, nodes2, ncb), weak_ok(c, hs, hw, nodes2, nodesw, ncb),
-        ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, tn),
-        fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main),
-        nodesw.len() == nodes.len(),
-        forall|m: int| 0 <= m < nodes.len() ==> (#[trigger] nodesw[m]).key == nodes[m].key && nodesw[m].kind == nodes[m].kind,
-        keys_ok(h, nodes, ncb), c.map_cid != c.list_cid, 0 <= ncb <= nodes.len(),
-        toit_spec::v2::sound::running_ok(ap, s),
-        roots_core(s, rv),
-        h.objs.len() == s.heap.len(),
-        forall|i: int| 0 <= i < s.heap.len() ==> #[trigger] obj_struct(saved(s).heap[i], h.objs[i], cb),
-        heap_model_ok(s.heap, h.addr, cb),
-        0 <= n0 <= s.heap.len(),
-        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] s.heap[i].ro <==> i < n0),
-        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] from(h, i) <==> i >= n0),
-        forall|i: int| 0 <= i < ap.roots.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.roots[i]),
-        forall|i: int| 0 <= i < ap.literals.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.literals[i]),
-        null2(ap) == Value::Obj(c.nullid@ as usize),
-        weak_keys_maps(ap, saved(s), h, nodes, ncb), cids_ok(ap, c),
-    ensures ({
-        let s1 = fin_state_w(ap, c, saved(s), h, hf);
-        let lv = live_seq(hf, st);
-        let ren = gcbridge::ren_of(lv);
-        let back = gcbridge::back_of(lv);
-        let s2 = renamed(s1, ren, back);
-        let a2 = Seq::new(back.len(), |k: int| st.addr2[back[k]]);
-        &&& zapped(ap, saved(s), s1)
-        &&& collection(ap, saved(s), s2)
-        &&& heap_model_ok(s2.heap, a2, cb)
-        &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
-        &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
-    }),
-
 --- lemma_spec_minor  (gc/src/gbridge.rs)
 pub proof fn lemma_spec_minor(ap: Program2, cb: Seq<u16>, s: State2, s1: State2, n0: int,
                               c: Ctx, h: H, rem: spec_fn(int) -> bool, st: St, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>)
@@ -739,6 +700,30 @@ pub proof fn lemma_rs_alloc(h1: Heap, h2: Heap, yb: int, o: HeapObj)
 pub proof fn lemma_same_abstraction(c: Ctx, o: AObj)
     requires obj_ok(o), htag(hdr(o)) == STACK_TAG, red(c, o) > 0,
     ensures same_abstraction(o, cimg(c, o)), stop(cimg(c, o)) == stop(o) - red(c, o), slen(cimg(c, o)) == slen(o) - red(c, o),
+
+--- lemma_sw_spec  (gc/src/swbridge.rs)
+pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ctx, h: H, st: St, rptr: *mut usize,
+                           rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int,
+                           tused: *mut usize, mk: Mk, lw: int)
+    requires
+        ctx_ok(c), heap_ok(c, h),
+        sw_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw),
+        nodes.len() == nn,
+        keys_ok(h, nodes, ncb), c.map_cid != c.list_cid, 0 <= ncb <= nodes.len(),
+        toit_spec::v2::sound::running_ok(ap, s),
+        roots_core(s, rv),
+        h.objs.len() == s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> #[trigger] obj_struct(saved(s).heap[i], h.objs[i], cb),
+        heap_model_ok(s.heap, h.addr, cb),
+        0 <= n0 <= s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] s.heap[i].ro <==> i < n0),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] from(h, i) <==> i >= n0),
+        forall|i: int| 0 <= i < ap.roots.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.roots[i]),
+        forall|i: int| 0 <= i < ap.literals.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.literals[i]),
+        null2(ap) == Value::Obj(c.nullid@ as usize),
+        weak_keys_maps(ap, saved(s), h, nodes, ncb), cids_ok(ap, c),
+    ensures
+        exists|hf: H| heap_ok(c, hf) && #[trigger] sw_spec(ap, cb, c, s, h, hf, st),
 
 --- lemma_swept_otiled  (gc/src/sweep.rs)
 pub proof fn lemma_swept_otiled(c: Ctx, h: H, mk: Mk, fp: Map<(int, int), PointsTo<usize>>,
