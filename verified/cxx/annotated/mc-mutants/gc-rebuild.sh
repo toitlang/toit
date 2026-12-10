@@ -28,6 +28,20 @@ GC_REBUILD_CONFIG=(-DTOIT_SANDBOX_COPYING_HEAP -DTOIT_SANDBOX_RUST_GC)
 GC_REBUILD_EMPTY=("${GC_REBUILD_CONFIG[@]}" -DCXXV_NF=0 -DCXXV_NP=1 -DCXXV_NR=1 -DCXXV_NN=1 -DCXXV_NCB=0 --unwind 3)
 GC_REBUILD=("${GC_REBUILD_CONFIG[@]}" -DCXXV_NF=1 -DCXXV_NP=1 -DCXXV_NR=1 -DCXXV_NN=1 -DCXXV_NCB=0 --unwind 3)
 GC_REBUILD_TWO=("${GC_REBUILD_CONFIG[@]}" -DCXXV_NF=2 -DCXXV_NP=2 -DCXXV_NR=1 -DCXXV_NN=1 -DCXXV_NCB=0 --unwind 4)
+# The sweep mode (CMake TOIT_SANDBOX_RUST_GC_SWEEP, hosts only; the PROPOSED
+# amendment S1-S6 of sandbox_gc_verdicts, verified/gc/SWEEP.md section 6):
+# the same harness with the policy (TwoSpaceHeap::rust_sweep_decide, real
+# code: either entry may be called) and, after a sweep, the page list from
+# any new tops, 0 among them in any position (SandboxRustCollector::
+# apply_sweep, real code; the harness's check_sweep):
+#   gc-rebuild-sweep        one page (its top 0 or not);
+#   gc-rebuild-sweep-two    two pages: the page of top 0 kept or freed, the
+#                           spare page;
+#   gc-rebuild-sweep-three  three pages: a page of top 0 between two kept.
+GC_REBUILD_SWEEP_CONFIG=("${GC_REBUILD_CONFIG[@]}" -DTOIT_SANDBOX_RUST_GC_SWEEP)
+GC_REBUILD_SWEEP=("${GC_REBUILD_SWEEP_CONFIG[@]}" -DCXXV_NF=1 -DCXXV_NP=1 -DCXXV_NR=1 -DCXXV_NN=1 -DCXXV_NCB=0 --unwind 3)
+GC_REBUILD_SWEEP_TWO=("${GC_REBUILD_SWEEP_CONFIG[@]}" -DCXXV_NF=2 -DCXXV_NP=2 -DCXXV_NR=1 -DCXXV_NN=1 -DCXXV_NCB=0 --unwind 4)
+GC_REBUILD_SWEEP_THREE=("${GC_REBUILD_SWEEP_CONFIG[@]}" -DCXXV_NF=3 -DCXXV_NP=3 -DCXXV_NR=1 -DCXXV_NN=1 -DCXXV_NCB=0 --unwind 5)
 
 # gc_rebuild_inc SRC INC: the functions under test, from SRC (src/ or a
 # mutant's copy) into INC/gc_rebuild.inc, each found exactly once.
@@ -72,7 +86,20 @@ gc_rebuild_inc() {
          active { print }
          active && /^}$/ { active=0 }
          END { if (found != 11 || active || decl || block || why || cls) exit 1 }' "$src/sandbox_gc.cc"
-  } > "$inc/gc_rebuild.inc"
+  } > "$inc/gc_rebuild.inc" &&
+  {
+    # The sweep mode's functions (CMake TOIT_SANDBOX_RUST_GC_SWEEP, hosts):
+    # the policy's reasons, the policy and the page list after a sweep; inside
+    # the configuration's #ifdef, so empty for the other jobs.
+    echo "#ifdef TOIT_SANDBOX_RUST_GC_SWEEP"
+    awk '/^enum RustSweepReason \{$/ { en=1; found++ }
+         en { print; if (/^};$/) en=0; next }
+         /^bool TwoSpaceHeap::rust_sweep_decide\(|^void SandboxRustCollector::apply_sweep\(/ { active=1; found++ }
+         active { print }
+         active && /^}$/ { active=0 }
+         END { if (found != 3 || active || en) exit 1 }' "$src/sandbox_gc.cc" &&
+    echo "#endif"
+  } > "$inc/gc_rebuild_sweep.inc"
 }
 # gc_rebuild_job JOB ABI BITS [OPTIONS...]: the extraction into the job's own
 # directory, then the job.
@@ -173,3 +200,69 @@ gc_rebuild_mutant gc-rebuild-two-window ILP32-esp32 32 GC_REBUILD_TWO_ESP32 \
   "        copying_current_ = null;
         rust_tail_chunk_ = rust_gc_reuse_tail()" \
   "        rust_tail_chunk_ = rust_gc_reuse_tail()"
+
+# The sweep mode (hosts only). The jobs: one page in the fast tier at
+# ILP32; LP64, two and three pages in the slow tier (model-check-jobs.sh).
+for abi in LP64:64 ILP32:32; do
+  a="${abi%:*}" b="${abi#*:}"
+  spawn gc_rebuild_job gc-rebuild-sweep "$a" "$b" "${GC_REBUILD_SWEEP[@]}"
+  spawn gc_rebuild_job gc-rebuild-sweep-two "$a" "$b" "${GC_REBUILD_SWEEP_TWO[@]}"
+  spawn gc_rebuild_job gc-rebuild-sweep-three "$a" "$b" "${GC_REBUILD_SWEEP_THREE[@]}"
+done
+# One mutant per group, ILP32, on one page where one page shows it.
+# window: without a page of top 0 kept, the allocation window at the last
+# kept page's start (below its top: over its live objects and fillers).
+gc_rebuild_mutant gc-rebuild-sweep-window ILP32 32 GC_REBUILD_SWEEP \
+  "window: the top at the kept page of top 0's start, else at the last kept page's new top; the limit in that page" \
+  "    space_->top_ = chunks[last]->start() + (tused[last] << WORD_SHIFT);
+    space_->limit_ = chunks[last]->end();
+  }
+  tn_ = kept + (spare ? 1 : 0);" \
+  "    space_->top_ = chunks[last]->start();
+    space_->limit_ = chunks[last]->end();
+  }
+  tn_ = kept + (spare ? 1 : 0);"
+# accounting: the waste not recorded (the used bytes then count the fillers).
+gc_rebuild_mutant gc-rebuild-sweep-waste ILP32 32 GC_REBUILD_SWEEP \
+  "accounting: the used bytes are the live bytes" \
+  "  heap_->copying_waste_ = waste_bytes_;
+" ""
+# pages: a page with a live object of one word dropped from the list.
+gc_rebuild_mutant gc-rebuild-sweep-keep ILP32 32 GC_REBUILD_SWEEP \
+  "pages: the list is the pages with a non-zero top in table order, then the first of top 0 if kept" \
+  "    GcMetadata::clear_mark_bits_for_chunk(chunks[i]);
+    if (tused[i] != 0) {" \
+  "    GcMetadata::clear_mark_bits_for_chunk(chunks[i]);
+    if (tused[i] > 1) {"
+# pages: no sentinel at a kept page's top.
+gc_rebuild_mutant gc-rebuild-sweep-sentinel ILP32 32 GC_REBUILD_SWEEP \
+  "pages: a sentinel at each kept page's new top, and at the start of the page of top 0 kept" \
+  "      write_sentinel_at(chunks[i]->start() + (tused[i] << WORD_SHIFT));
+      kept++;" \
+  "      kept++;"
+# failure: live words above the tops' sum accepted.
+gc_rebuild_mutant gc-rebuild-sweep-live ILP32 32 GC_REBUILD_SWEEP \
+  "failure: the VM stops when the live words exceed the tops' sum" \
+  "  if (live_words > top_words) FATAL(" \
+  "  if (false) FATAL("
+# policy: a collection that tries hard sweeps.
+gc_rebuild_mutant gc-rebuild-sweep-hard ILP32 32 GC_REBUILD_SWEEP \
+  "policy: a collection that tries hard or is at a bound (floor, refused page or allocation, quota) compacts" \
+  "  if (try_hard) {
+    reason = SWEEP_HARD;" \
+  "  if (false) {
+    reason = SWEEP_HARD;"
+# pages (two pages): the kept page of top 0 freed as well.
+gc_rebuild_mutant gc-rebuild-sweep-two-spare ILP32 32 GC_REBUILD_SWEEP_TWO \
+  "pages: every other page freed exactly once, no kept page" \
+  "    } else if (!(spare && i == first_free)) {" \
+  "    } else {"
+# results: the sweep branch's own write-back of the roots left out (the
+# compacting branch's mutant gc-rebuild-roots does not run this loop).
+gc_rebuild_mutant gc-rebuild-sweep-roots ILP32 32 GC_REBUILD_SWEEP \
+  "results: every root slot holds the value the collector wrote at its position" \
+  "    for (word i = 0; i < nroots; i++) *slots[i] = reinterpret_cast<Object*>(values[i]);
+    roots->rust_gc_apply_verdicts(nodes, external);
+    apply_sweep(" \
+  "    roots->rust_gc_apply_verdicts(nodes, external);
+    apply_sweep("

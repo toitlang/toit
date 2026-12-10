@@ -186,6 +186,12 @@ static int fresh_taken;
 static bool retain_seen, keep_called, keep_answer;
 static uword tn_h;
 static uword tused_h[NP];
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+// The sweep mode: the sweeping entry was called (instead of the compacting
+// one), the live words it returned.
+static bool sweep_called;
+static uword sweep_live_h;
+#endif
 static int rank_slot[NP];  // The slot of table entry i (recorded by the collector).
 static uword* filled_nodes;
 static uword* filled_external;
@@ -358,6 +364,26 @@ static void rust_pool_put(Chunk* chunk) {
   CXXV_ASSERT(s >= 0 && retain_seen, "pages: a freed page goes to the pool only when the collection retains");
   if (s >= 0) pooled[s]++;
 }
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+// The sweep mode's knobs (any value) and counters (nothing).
+static uword rust_sweep_min_bytes() { return nondet_ulong(); }
+static uword rust_sweep_waste_div() {
+  uword div = nondet_ulong();
+  CXXV_ASSUME(div <= 64);
+  return div;
+}
+static int rust_sweep_force() {
+  int force = nondet_int();
+  CXXV_ASSUME(0 <= force && force <= 2);
+  return force;
+}
+static void rust_sweep_record(bool, int, uword, uword, uword, uword, uint32, uint32, uint32) {}
+extern "C" uword toit_gc_collect_sweep(uword* base, uword* ftab, uword nf, uword pw, uint16* ctab, uword ncls,
+                                       uword sw, uword null, uword map_cid, uword list_cid,
+                                       uword tomb_cid, uword large_cid, uword* mtab, uint32* mbase, uword* ltab, uword* lbase,
+                                       uword* roots, uword nroots, uword* nodes, uword ncb, uword nn,
+                                       uword* tused);
+#endif
 
 }  // namespace toit
 
@@ -375,10 +401,23 @@ static void record_sentinel(uword address) {
 #define write_sentinel_at record_sentinel
 namespace toit {
 #include "gc_rebuild.inc"
+// The sweep mode's functions (gc-rebuild.sh: extracted inside
+// #ifdef TOIT_SANDBOX_RUST_GC_SWEEP, so empty for the other jobs).
+#include "gc_rebuild_sweep.inc"
 #undef write_sentinel_at
 
 // The policy: any answer.
 bool SandboxRustCollector::keep_spare_page(ObjectHeap*, uword) {
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+  if (sweep_called) {
+    // After a sweep: when a page has top 0 and another a live object.
+    bool zero = false, live = false;
+    for (int r = 0; r < nf_h; r++) {
+      if (tused_h[r] == 0) zero = true; else live = true;
+    }
+    CXXV_ASSERT(!keep_called && zero && live, "pages: the spare page is considered once, when a page has top 0 and another a live object");
+  } else
+#endif
   CXXV_ASSERT(!keep_called && tn_h < static_cast<uword>(nf_h), "pages: the spare page is considered once, when pages are freed");
   keep_called = true;
   keep_answer = nondet_bool();
@@ -388,6 +427,11 @@ bool SandboxRustCollector::keep_spare_page(ObjectHeap*, uword) {
 
 #ifndef TOIT_FREERTOS
 void SandboxRustCollector::verify_and_poison(Chunk**, uword*) {}
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+// The hosts' test mode (nothing); it runs before the page list is rebuilt:
+// where the harness sees whether the collection retains.
+void SandboxRustCollector::verify_sweep(Chunk**, uword*) { retain_seen = retain_; }
+#endif
 #endif
 
 GcType TwoSpaceHeap::collect_new_space(bool) {
@@ -449,7 +493,184 @@ extern "C" uword toit_gc_collect_inplace(uword* base, uword* ftab, uword nf, uwo
   return tn;
 }
 
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+// The sweeping collector (verified/gc entry::collect_sweep): its contract,
+// widened: any return value (0: refused, nothing written; else one more than
+// the live words, which the contract bounds by the sum of the new tops and
+// the widening does not), any new top for every table entry (0 among them,
+// in any position), any new root values (the contract keeps them; the glue
+// writes back whatever is there), garbage at the words where the glue must
+// write sentinels. The tables as for the compacting entry.
+extern "C" uword toit_gc_collect_sweep(uword* base, uword* ftab, uword nf, uword pw, uint16* ctab, uword ncls,
+                                       uword sw, uword null, uword map_cid, uword list_cid,
+                                       uword tomb_cid, uword large_cid, uword* mtab, uint32* mbase, uword* ltab, uword* lbase,
+                                       uword* roots, uword nroots, uword* nodes, uword ncb, uword nn,
+                                       uword* tused) {
+  calls++;
+  sweep_called = true;
+  CXXV_ASSERT(calls == 1 && apply_calls == 0, "table: the collector is called once, before the verdicts are applied");
+  CXXV_ASSERT(nf == static_cast<uword>(nf_h) && pw == PW, "table: nf is the heap's page count, pw the page's words");
+  for (uword i = 0; i < nf; i++) {
+    int s = slot_of_start(ftab[i]);
+    CXXV_ASSERT(s >= 0 && in_list[s], "table: every entry is a page of the heap");
+    CXXV_ASSERT(i == 0 || ftab[i - 1] + TOIT_PAGE_SIZE <= ftab[i], "table: the pages in address order, disjoint");
+    CXXV_ASSERT(s < 0 || (mtab[i] == reinterpret_cast<uword>(GcMetadata::mark_bits_for(start_of(s))) &&
+                          ltab[i] == reinterpret_cast<uword>(GcMetadata::cumulative_mark_bits_for(start_of(s)))),
+                "table: each page with its own mark and line words");
+    CXXV_ASSERT(tused[i] == 0, "table: the new tops zeroed");
+    rank_slot[i] = s;
+  }
+  CXXV_ASSERT(reinterpret_cast<uword>(base) == ftab[0] && reinterpret_cast<uword>(mbase) == mtab[0] &&
+              reinterpret_cast<uword>(lbase) == ltab[0],
+              "table: the base pointers are the first page's");
+  CXXV_ASSERT(heap_pages[before_top_index] == 0, "table: the allocation page is flushed (a sentinel at its top)");
+  CXXV_ASSERT(nroots == static_cast<uword>(NR), "table: the root array is the slots' values in iterate_roots' order");
+  for (int i = 0; i < NR; i++) {
+    CXXV_ASSERT(roots[i] == root_value(i), "table: the root array is the slots' values in iterate_roots' order");
+  }
+  CXXV_ASSERT(nodes == filled_nodes && ncb == static_cast<uword>(ncb_h) && nn == static_cast<uword>(nn_h),
+              "table: the node array the fill pass wrote, its counts");
+  USE(ctab); USE(ncls); USE(sw); USE(null); USE(map_cid); USE(list_cid); USE(tomb_cid); USE(large_cid);
+  uword r = nondet_ulong();
+  refused = r == 0;
+  if (r == 0) {
+    stopping = true;
+    return 0;  // Nothing written.
+  }
+  bool full = false;
+  bool zero = false;
+  uword sum = 0;
+  for (uword i = 0; i < nf; i++) {
+    uword t = nondet_ulong();
+    tused[i] = t;
+    tused_h[i] = t;
+    if (t >= PW) full = true;
+    if (t < PW) sum += t;
+    // Garbage where the glue must write the sentinels: a kept page's top,
+    // the first page of top 0's start.
+    if (t != 0 && t < PW && rank_slot[i] >= 0) heap_pages[rank_slot[i] * PW + t] = 1;
+    if (t == 0 && !zero && rank_slot[i] >= 0) heap_pages[rank_slot[i] * PW] = 1;
+    if (t == 0) zero = true;
+  }
+  sweep_live_h = r - 1;
+  for (int i = 0; i < NR; i++) roots[i] = result_value(i);
+  stopping = full || sweep_live_h > sum;
+  return r;
+}
+#endif
+
 }  // namespace toit
+
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+// The properties after a sweep (the PROPOSED amendment S1-S6 of
+// sandbox_gc_verdicts, verified/gc/SWEEP.md section 6), by group:
+//   results: every root slot holds the value at its position (S1); the
+//     verdicts applied once (S2);
+//   pages: the list is exactly the pages whose new top is non-zero, in table
+//     order, then (when a page has top 0) the first such page: always when
+//     no page has a live object, else when keep_spare_page agreed; a sentinel
+//     at each kept page's top and at that page's start; every page's mark
+//     bits cleared once (S6); every other page freed exactly once (to the
+//     pool when the collection retains), no kept page (S3);
+//   window: the allocation page is the list's last page; the top at the
+//     start of the page of top 0, else at the new top of the last page with
+//     a live object: never below a kept page's top; the limit in that page;
+//     the reopenable tail only with a spare page, the last page with a live
+//     object at its top; nothing points into a freed page (S4);
+//   accounting: the space is the kept pages and that page (Space::size: at
+//     least a page, at most the nf pages before); the used bytes are the
+//     live bytes the collector returned; the waste is the tops' bytes less
+//     the live bytes; the bytes allocated grow by those used before less the
+//     live bytes; no external counter or limit changed (S5);
+//   failure: the VM stops when the live words exceed the tops' sum.
+static void check_sweep(TwoSpaceHeap& space_heap, SemiSpace& space, ObjectHeap* heap,
+                        word before_heap_limit, word before_pending, word before_max) {
+  int seq[NP];
+  int n = 0;
+  int last = -1;
+  int first_zero = -1;
+  uword sum = 0;
+  for (int r = 0; r < nf_h; r++) {
+    if (tused_h[r] != 0) {
+      seq[n++] = rank_slot[r];
+      sum += tused_h[r];
+      last = r;
+    } else if (first_zero < 0) {
+      first_zero = r;
+    }
+  }
+  int kept = n;
+  CXXV_ASSERT(sweep_live_h <= sum, "failure: the VM stops when the live words exceed the tops' sum");
+  bool spare = first_zero >= 0 && (kept == 0 || (keep_called && keep_answer));
+  CXXV_ASSERT(keep_called == (first_zero >= 0 && kept > 0),
+              "pages: the spare page is considered once, when a page has top 0 and another a live object");
+  if (spare) seq[n++] = rank_slot[first_zero];
+
+  // results.
+  for (int i = 0; i < NR; i++) {
+    CXXV_ASSERT(reinterpret_cast<uword>(root_slot[i]) == result_value(i),
+                "results: every root slot holds the value the collector wrote at its position");
+  }
+  CXXV_ASSERT(apply_calls == 1, "results: the verdicts applied once, with the arrays filled before");
+
+  // pages.
+  CXXV_ASSERT(list_is(n, seq), "pages: the list is the pages with a non-zero top in table order, then the first of top 0 if kept");
+  for (int r = 0; r < nf_h; r++) {
+    CXXV_ASSERT(tused_h[r] == 0 || heap_pages[rank_slot[r] * PW + tused_h[r]] == 0,
+                "pages: a sentinel at each kept page's new top, and at the start of the page of top 0 kept");
+  }
+  CXXV_ASSERT(!spare || heap_pages[rank_slot[first_zero] * PW] == 0,
+              "pages: a sentinel at each kept page's new top, and at the start of the page of top 0 kept");
+  for (int s = 0; s < NP; s++) {
+    CXXV_ASSERT(clears[s] == (in_list[s] ? 1 : 0), "pages: every page's mark bits cleared once");
+  }
+  for (int r = 0; r < nf_h; r++) {
+    int s = rank_slot[r];
+    bool keep = tused_h[r] != 0 || (spare && r == first_zero);
+    CXXV_ASSERT(freed[s] + pooled[s] == (keep ? 0 : 1), "pages: every other page freed exactly once, no kept page");
+    CXXV_ASSERT(keep || (retain_seen ? pooled[s] == 1 : freed[s] == 1), "pages: a freed page goes to the pool only when the collection retains");
+  }
+
+  // window.
+  Chunk* alloc = page[seq[n - 1]];
+  CXXV_ASSERT(space_heap.copying_current_ == null && space_heap.copying_current_chunk() == alloc,
+              "window: the allocation page is the list's last page");
+  uword top = spare ? alloc->start() : alloc->start() + (tused_h[last] << WORD_SHIFT);
+  CXXV_ASSERT(space.top_ == top && top < space.limit_ && space.limit_ <= alloc->end(),
+              "window: the top at the kept page of top 0's start, else at the last kept page's new top; the limit in that page");
+  bool tail_ok = spare && kept > 0
+      ? (space_heap.rust_tail_chunk_ == null ||
+         (space_heap.rust_tail_chunk_ == page[rank_slot[last]] &&
+          space_heap.rust_tail_top_ == page[rank_slot[last]]->start() + (tused_h[last] << WORD_SHIFT)))
+      : space_heap.rust_tail_chunk_ == null;
+  CXXV_ASSERT(tail_ok, "window: the reopenable tail only with a spare page, the last page with a live object at its top");
+  CXXV_ASSERT(space_heap.copying_pages_since_gc_ == (spare && kept > 0 ? 1u : 0u), "window: the spare page counts as a page taken");
+  for (int r = 0; r < nf_h; r++) {
+    if (tused_h[r] != 0 || (spare && r == first_zero)) continue;
+    Chunk* gone = page[rank_slot[r]];
+    CXXV_ASSERT(!(gone->start() <= space.top_ && space.top_ < gone->end()) &&
+                !(gone->start() < space.limit_ && space.limit_ <= gone->end()) &&
+                space_heap.copying_current_ != gone && space_heap.rust_tail_chunk_ != gone,
+                "window: nothing points into a freed page");
+  }
+
+  // accounting.
+  uword live = sweep_live_h << WORD_SHIFT;
+  uword size = space.size();
+  CXXV_ASSERT(size == static_cast<uword>(n) * TOIT_PAGE_SIZE && size >= static_cast<uword>(TOIT_PAGE_SIZE) &&
+              size <= static_cast<uword>(nf_h) * TOIT_PAGE_SIZE,
+              "accounting: the space keeps the pages with a live object and at most one other of its nf pages");
+  CXXV_ASSERT(static_cast<uword>(space_heap.new_space_used()) == live, "accounting: the used bytes are the live bytes");
+  CXXV_ASSERT(space_heap.copying_waste_ == (sum << WORD_SHIFT) - live, "accounting: the waste is the tops' bytes less the live bytes");
+  CXXV_ASSERT(heap->external_memory_ == before_external && heap->limit_ == before_heap_limit &&
+              heap->pending_limit_ == before_pending && heap->max_heap_size_ == before_max &&
+              space_heap.old_space_.is_empty(),
+              "accounting: the glue changes no external counter or limit, and takes no old-space page");
+  CXXV_ASSERT(space_heap.total_bytes_allocated_.load() == before_total + static_cast<uint64>(before_used) - static_cast<uint64>(live),
+              "accounting: the bytes allocated grow by the bytes used before less those after");
+  exit(0);
+}
+#endif
 
 int main() {
   PrimitivePolicy policy;
@@ -568,13 +789,49 @@ int main() {
   rust_pool_size.store(nondet_int());
   space_heap.rust_gc_why_ = WHY_NONE;
   space_heap.rust_gc_used_after_ = 0;
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+  // The sweep mode: any reason for the collection, any quota and external
+  // memory, any last allocation result; the last sweep's waste and pages
+  // (the waste within the bytes the heap uses).
+  space_heap.rust_sweep_ = true;
+  uint8 why_h = static_cast<uint8>(nondet_uint());
+  CXXV_ASSUME(why_h < WHY_COUNT);
+  space_heap.rust_gc_why_ = why_h;
+  heap->max_heap_size_ = nondet_word();
+  CXXV_ASSUME(0 <= heap->max_heap_size_ && heap->max_heap_size_ <= static_cast<word>(4 * NP) * TOIT_PAGE_SIZE);
+  uword ext = nondet_ulong();
+  CXXV_ASSUME(ext <= static_cast<uword>(4 * NP) * TOIT_PAGE_SIZE);
+  heap->external_memory_.store(ext);
+  heap->last_allocation_result_ = nondet_bool() ? ObjectHeap::ALLOCATION_OUT_OF_MEMORY : ObjectHeap::ALLOCATION_SUCCESS;
+  space_heap.copying_waste_ = nondet_ulong();
+  CXXV_ASSUME(space_heap.copying_waste_ <= space_heap.copying_closed_used_);
+  space_heap.rust_sweep_kept_ = nondet_ulong();
+  CXXV_ASSUME(space_heap.rust_sweep_kept_ <= static_cast<uword>(NP));
+  uword before_waste = space_heap.copying_waste_;
+  // The bounds at which the policy must compact (rust_sweep_decide): the
+  // floor, a refused page or external allocation, the quota.
+  bool at_bound = why_h == WHY_FLOOR || why_h == WHY_NOPAGE || why_h == WHY_OOM ||
+                  heap->last_allocation_result_ == ObjectHeap::ALLOCATION_OUT_OF_MEMORY ||
+                  (heap->max_heap_size_ != 0 &&
+                   space.size() + ext + TOIT_PAGE_SIZE > static_cast<uword>(heap->max_heap_size_));
+#endif
 
   before_external = heap->external_memory_;
   word before_heap_limit = heap->limit_, before_pending = heap->pending_limit_, before_max = heap->max_heap_size_;
   before_used = space_heap.new_space_used();
   before_total = space_heap.total_bytes_allocated_.load();
 
-  space_heap.collect(nondet_bool());
+  bool try_hard = nondet_bool();
+  space_heap.collect(try_hard);
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+  CXXV_ASSERT(!sweep_called || !(try_hard || at_bound),
+              "policy: a collection that tries hard or is at a bound (floor, refused page or allocation, quota) compacts");
+  if (calls == 0) {
+    CXXV_ASSERT(space_heap.copying_waste_ == before_waste,
+                "failure: a collection without its tables changes nothing and reports the failure");
+  }
+  if (sweep_called) check_sweep(space_heap, space, heap, before_heap_limit, before_pending, before_max);
+#endif
 
   ChunkList::Element* anchor = &space.chunk_list_.anchor_;
   if (calls == 0) {

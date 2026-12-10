@@ -461,3 +461,13 @@ done
 slow gc-rebuild-two-window/ILP32-esp32              8  7200
 slow gc-rebuild-two-order/ILP32                     8  3600
 slow gc-rebuild-two-spare/ILP32                     8  3600
+# The sweep mode's families (hosts only, CMake TOIT_SANDBOX_RUST_GC_SWEEP;
+# mc-mutants/gc-rebuild.sh): one page at ILP32 in the fast tier, the rest
+# here (budgets as the compacting families' of the same size, not yet
+# measured: the first slow run sets them).
+slow gc-rebuild-sweep/LP64                         8  3600
+slow gc-rebuild-sweep-two/LP64                     11 10800
+slow gc-rebuild-sweep-two/ILP32                    8  3600
+slow gc-rebuild-sweep-two-spare/ILP32              8  3600
+slow gc-rebuild-sweep-three/LP64                   12 21600
+slow gc-rebuild-sweep-three/ILP32                  10 10800
