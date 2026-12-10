@@ -124,6 +124,8 @@ pub fn find_bracket(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<
     // above the word (and first), else its high end.
     let mut up = true;
     let mut k: usize = 0;
+    // Page 0's start once probed (0 before).
+    let mut s0: usize = 0;
     while lo < hi && k < PROBES
         invariant
             ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c), pb == pbytes(*c),
@@ -135,7 +137,16 @@ pub fn find_bracket(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<
         k += 1;
         let mid = if up { lo } else { hi - 1 };
         let s = ftab_at(c, mid, Tracked(ftp));
+        if mid == 0 {
+            s0 = s;
+        }
         if w <= s {
+            // Dense holes below this page (more than a fifth of the address
+            // span from page 0: several heaps interleaved), the guesses do
+            // not converge: binary search at once.
+            if s > s0 && crate::pshift::page_index(s - s0, pb) > mid + mid / 4 {
+                k = PROBES;
+            }
             proof {
                 assert forall|i: int| mid <= i < c.nf implies w <= #[trigger] fs(*c, i) by {
                     if i > mid { assert(fs(*c, mid as int) + pb <= fs(*c, i)); }
