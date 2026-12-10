@@ -1,5 +1,27 @@
 # verified/gc progress
 
+## A non-compacting full collection: design and first pieces (2026-12-10)
+
+Branch gc/full-nocompact-design; design document `SWEEP.md` (also
+`opentoit-sandbox-artifacts/gc-sweep/README.md`). Measured on the host:
+the proved full collection spends half its time marking, and its marker
+alone is slower than the whole C++ mark-sweep from 32 MB live on (mark-stack
+rescans, a page-table binary search per reference). Design: after the
+unchanged trace, sweep (fillers between the marked objects, empty pages
+freed, no reuse of holes until a compaction); compaction stays
+`collect_ip`, triggered by the waste a sweep leaves; small heaps keep
+compacting every time.
+
+- `src/sweep.rs`: `sweep_page`, `sweep_pages`, `lemma_swept_otiled` (the
+  swept pages are tiled for the next minor collection's card scan).
+- `src/sweepst.rs`: `collect_sw` (check, `trace_ip`, sweep) with its
+  statement `sw_done`: `ip_done` with every page kept and swept pages
+  instead of dense ones; through the identity placement it satisfies
+  `ip_collected` and `fin_done` unchanged, the hypotheses of
+  `bridge::lemma_spec_collection_core_ip_w` (no new bridge).
+- Verus: 653 verified at 64 and at 32 bits (636 before). Not linked;
+  nothing existing changed.
+
 ## Stress fixes (2026-12-04)
 
 Branch gc/stress-fixes (GENERATIONAL.md section 13). Whole crate under
