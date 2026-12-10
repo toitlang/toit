@@ -647,7 +647,11 @@ instructions it is 1.18-1.39x**, the remaining gap being the placement
   the same build.
 - The measurement build with this code (b4) under heap verification:
   large 8 and mixed 8, compacting and sweeping modes: no finding.
-- Seed/name stress: see below (`logs/checks-bench.log`).
+- Seed/name stress (`gc-generational/bench_crate.sh`: widths 64/32, names
+  lib/toit_gc/zzz, seeds 0-3; `logs/checks-bench.log`): 24 runs, no
+  failure anywhere; `fslide::fslide` 12.5-23.7 %, `fslide::fslide_obj`
+  12.8-15.1 %, `fslide::fused_word` 0.1 % of their limit; the crate's
+  widest still `places::lemma_inner_step` 41.1 %.
 
 ### 8.4 What a device build with the fused pass would need
 
@@ -721,7 +725,11 @@ starts. Hence:
   check of the bit at the previous object's end before the general
   `next_marked`, fewer by-reference parameters), estimated at 20-30 % of
   the placement, about 100 M of 444 at large 128 (6 % of the compaction)
-  [estimate; not prototyped]. Not cheap to prove either: `do_obj` and
+  [estimate]. Prototype b5 (`logs/t5`, unverified: test the bit at the
+  previous object's end before `next_marked`; one masked OR when the
+  object's other words lie in its start word): placement 444 -> 408 M
+  (large 128), 111.8 -> 102.4 (large 32), 268.8 -> 245.9 (mixed 128):
+  -8 %, the compaction -2 %. Not proved: not worth the cost now: `do_obj` and
   `do_line` carry the placement's largest invariants (`line_inv`,
   `head_ok`; `lemma_inner_step` and `do_obj` are among the crate's
   widest functions in the seed stress, 41 % and 35 %).
