@@ -25,18 +25,17 @@
 //! one whose page lies above the word excludes every page below
 //! `m - ceil((s - w) / pb)`.
 //!
-//! The probes: first page 0; while no probe above the word is known, the
-//! bracket's high end (the page the word is in if the pages from the last
-//! probe on are contiguous: on contiguous pages this second probe is the
-//! old guess, `pguess`, and hits); after the first probe above the word,
-//! the bracket's low end (the same guess from above: a few scattered holes
-//! cost one probe); then the interpolation between the last probes below
-//! and above the word (`interpolate`: pages of several heaps interleaved).
-//! After `PROBES` probes the search halves the bracket (the binary search's
-//! worst case). The choice of the probe is only a heuristic: every probe is
-//! in the bracket, and the bracket's invariant is the binary search's.
-//! Nothing new is read or trusted: the table is the one `check_ftab`
-//! checked (E1), the answer is the table's.
+//! The probes: first page 0, then the end of the bracket on the side the
+//! last probe excluded: after a probe below the word its high end (the page
+//! the word is in if the pages from that probe on are contiguous: the
+//! second probe is the guess, `pguess`), after one above it its low end
+//! (the same guess from above: a run of holes costs one probe). After
+//! `PROBES` probes the rest of the bracket is binary-searched. The choice
+//! of the probe is only a heuristic: every probe is in the bracket, and the
+//! bracket's invariant is the binary search's. `space::find_page` calls it
+//! only after its inline guess missed (out of line, cold: the guess's hit
+//! path is unchanged). Nothing new is read or trusted: the table is the
+//! one `check_ftab` checked (E1), the answer is the table's.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::*;
@@ -46,7 +45,7 @@ use crate::space::*;
 
 verus! {
 
-/// Interpolation probes before the search halves the bracket.
+/// Probes at the bracket's ends before the binary search.
 pub const PROBES: usize = 4;
 
 /// Pages `j <= k` are at least `k - j` pages apart.
@@ -106,160 +105,35 @@ proof fn lemma_quot(q: int, pb: int, e: int)
     assert(0 <= e) by (nonlinear_arith) requires q == pb * e + q % pb, q % pb < pb, 0 <= q, 0 < pb;
 }
 
-/// The probe interpolated between the last probes below (`jb`, page start
-/// `sb`) and above (`ja`, `sa`) the word, by page counts, clamped into the
-/// bracket `lo..hi`; halving when the distance is too large for the product.
-#[inline(always)]
-fn interpolate(w: usize, pb: usize, jb: usize, sb: usize, ja: usize, sa: usize, lo: usize, hi: usize) -> (m: usize)
-    requires 0 < pb, jb < lo < hi <= ja <= 0x1_0000, sb < w <= sa,
-    ensures lo <= m < hi,
-{
-    let num = crate::pshift::page_index(w - sb, pb);
-    let den = crate::pshift::page_index(sa - sb, pb);
-    if num <= 0xFFFF && den > 0 {
-        let n = ja - jb;
-        assert(num * n <= 0xFFFF_0000) by (nonlinear_arith) requires num <= 0xFFFF, n <= 0x1_0000;
-        let q = num * n / den;
-        if q < lo - jb {
-            lo
-        } else if q >= hi - jb {
-            hi - 1
-        } else {
-            jb + q
-        }
-    } else {
-        lo + (hi - lo) / 2
-    }
-}
-
 /// The from-space page that holds the tagged word `w`, or `nf`: the
-/// contract of `space::find_page`. The first two probes inline (page 0 and
-/// the contiguity guess: on contiguous pages the old guess's code), the
-/// rest in `search`.
-#[inline(always)]
+/// contract of `space::find_page`. Out of line and cold: `find_page` calls
+/// it only when the inline guess (`pguess`) did not hit.
+#[inline(never)]
+#[cold]
 pub fn find_bracket(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>) -> (r: usize)
-    requires ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c), c.nf >= 1,
+    requires ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c),
     ensures
         r <= c.nf,
         r < c.nf ==> in_fpage(*c, r as int, w),
         r == c.nf ==> forall|i: int| 0 <= i < c.nf ==> !#[trigger] in_fpage(*c, i, w),
 {
     let pb = page_bytes(c);
-    let s0 = ftab_at(c, 0, Tracked(ftp));
-    if w <= s0 {
-        proof {
-            assert forall|i: int| 0 <= i < c.nf implies !#[trigger] in_fpage(*c, i, w) by {
-                if i > 0 { assert(fs(*c, 0) + pb <= fs(*c, i)); }
-            }
-        }
-        return c.nf;
-    }
-    let g = crate::pshift::page_index(w - s0, pb);
-    if g < c.nf {
-        let s = ftab_at(c, g, Tracked(ftp));
-        if w > s && w - s < pb {
-            return g;
-        }
-    }
-    search_from(c, w, Tracked(ftp), pb, s0, g)
-}
-
-/// After the first two probes missed: page 0 starts at `s0` below the word,
-/// `g` is the contiguity guess, its page (if any) does not hold the word.
-#[inline(never)]
-fn search_from(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>, pb: usize, s0: usize, g: usize) -> (r: usize)
-    requires
-        ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c), c.nf >= 1, pb == pbytes(*c),
-        s0 == fs(*c, 0), s0 < w, g == (w - s0) as int / pb as int,
-        g < c.nf ==> !in_fpage(*c, g as int, w),
-    ensures
-        r <= c.nf,
-        r < c.nf ==> in_fpage(*c, r as int, w),
-        r == c.nf ==> forall|i: int| 0 <= i < c.nf ==> !#[trigger] in_fpage(*c, i, w),
-{
-    proof { lemma_quot((w - s0) as int, pb as int, g as int); }
-    if g < c.nf {
-        let s = ftab_at(c, g, Tracked(ftp));
-        // Page g starts at s0 + g * pb or above and the word lies below
-        // s0 + (g + 1) * pb: it is above the word; so g >= 1, and page 0
-        // lies below the word.
-        proof {
-            lemma_spread(*c, 0, g as int);
-            assert(w <= s);
-            assert(g >= 1);
-            assert(g * pb >= pb) by (nonlinear_arith) requires g >= 1, pb >= 0;
-            assert forall|i: int| g <= i < c.nf implies w <= #[trigger] fs(*c, i) by {
-                if i > g { assert(fs(*c, g as int) + pb <= fs(*c, i)); }
-            }
-        }
-        let mut lo: usize = 1;
-        assert(fs(*c, g as int) + pb < usize::MAX);
-        let e = crate::pshift::page_index(s - w + pb - 1, pb);
-        if g - 1 > e {
-            proof {
-                lemma_quot((s - w + pb - 1) as int, pb as int, e as int);
-                lemma_below(*c, w as int, g as int, e as int);
-            }
-            lo = g - e;
-        }
-        search(c, w, Tracked(ftp), pb, lo, g, s0, g, s, 1, true)
-    } else {
-        proof {
-            assert(g * pb >= pb) by (nonlinear_arith) requires g >= 1, pb >= 0;
-        }
-        search(c, w, Tracked(ftp), pb, 1, c.nf, s0, c.nf, 0, 0, false)
-    }
-}
-
-/// The search from the third probe on: the bracket `lo..hi`, the last probe
-/// below the word (`jb`, its page start `sb`) and above it (`ja`, `sa`;
-/// `ja == nf`: none yet), the probes above it so far (`na`, counted up to
-/// 2), whether the last probe was above it.
-fn search(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>, pb: usize, lo: usize, hi: usize,
-          sb: usize, ja: usize, sa: usize, na: usize, last_above: bool) -> (r: usize)
-    requires
-        ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c), pb == pbytes(*c),
-        1 <= lo <= hi <= ja <= c.nf,
-        forall|i: int| 0 <= i < lo ==> #[trigger] fs(*c, i) + pb <= w,
-        forall|i: int| hi <= i < c.nf ==> w <= #[trigger] fs(*c, i),
-        sb == fs(*c, 0) && sb + pb <= w,
-        ja < c.nf ==> sa == fs(*c, ja as int) && w <= sa,
-    ensures
-        r <= c.nf,
-        r < c.nf ==> in_fpage(*c, r as int, w),
-        r == c.nf ==> forall|i: int| 0 <= i < c.nf ==> !#[trigger] in_fpage(*c, i, w),
-{
-    let mut lo = lo;
-    let mut hi = hi;
-    let mut jb: usize = 0;
-    let mut sb = sb;
-    let mut ja = ja;
-    let mut sa = sa;
-    let mut na = na;
-    let mut last_above = last_above;
-    let mut k: usize = 2;
-    while lo < hi
+    let mut lo: usize = 0;
+    let mut hi: usize = c.nf;
+    // The side of the next probe: the bracket's low end after a probe
+    // above the word (and first), else its high end.
+    let mut up = true;
+    let mut k: usize = 0;
+    while lo < hi && k < PROBES
         invariant
             ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c), pb == pbytes(*c),
-            lo <= hi <= ja <= c.nf,
+            lo <= hi <= c.nf,
             forall|i: int| 0 <= i < lo ==> #[trigger] fs(*c, i) + pb <= w,
             forall|i: int| hi <= i < c.nf ==> w <= #[trigger] fs(*c, i),
-            jb < lo && sb == fs(*c, jb as int) && sb + pb <= w,
-            ja < c.nf ==> sa == fs(*c, ja as int) && w <= sa,
         decreases hi - lo,
     {
-        let mid = if k < PROBES {
-            k += 1;
-            if ja >= c.nf {
-                hi - 1
-            } else if last_above && na <= 1 {
-                lo
-            } else {
-                interpolate(w, pb, jb, sb, ja, sa, lo, hi)
-            }
-        } else {
-            lo + (hi - lo) / 2
-        };
+        k += 1;
+        let mid = if up { lo } else { hi - 1 };
         let s = ftab_at(c, mid, Tracked(ftp));
         if w <= s {
             proof {
@@ -280,12 +154,7 @@ fn search(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>, 
                     lo = mid - e;
                 }
             }
-            ja = mid;
-            sa = s;
-            if na < 2 {
-                na += 1;
-            }
-            last_above = true;
+            up = true;
         } else if w - s >= pb {
             proof {
                 assert forall|i: int| 0 <= i <= mid implies #[trigger] fs(*c, i) + pb <= w by {
@@ -303,9 +172,36 @@ fn search(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>, 
                     hi = lo + d;
                 }
             }
-            jb = mid;
-            sb = s;
-            last_above = false;
+            up = false;
+        } else {
+            return mid;
+        }
+    }
+    // The rest of the bracket: the binary search.
+    while lo < hi
+        invariant
+            ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c), pb == pbytes(*c),
+            lo <= hi <= c.nf,
+            forall|i: int| 0 <= i < lo ==> #[trigger] fs(*c, i) + pb <= w,
+            forall|i: int| hi <= i < c.nf ==> w <= #[trigger] fs(*c, i),
+        decreases hi - lo,
+    {
+        let mid = lo + (hi - lo) / 2;
+        let s = ftab_at(c, mid, Tracked(ftp));
+        if w <= s {
+            proof {
+                assert forall|i: int| mid <= i < c.nf implies w <= #[trigger] fs(*c, i) by {
+                    if i > mid { assert(fs(*c, mid as int) + pb <= fs(*c, i)); }
+                }
+            }
+            hi = mid;
+        } else if w - s >= pb {
+            proof {
+                assert forall|i: int| 0 <= i <= mid implies #[trigger] fs(*c, i) + pb <= w by {
+                    if i < mid { assert(fs(*c, i) + pb <= fs(*c, mid as int)); }
+                }
+            }
+            lo = mid + 1;
         } else {
             return mid;
         }
