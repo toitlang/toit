@@ -148,10 +148,11 @@ Checks: `verified/gc/check.sh` all sections green: 873 verified, 0
 errors in each of gc, gc-host, gc32, gc32-host (858 before: +15); audit;
 tests 39 per width (`tests/lookup.rs` new: `find_page` and `find_bracket`
 against a linear scan on contiguous, holed, interleaved and clustered
-tables, page sizes 4 KB, 32 KB and other); nopanic. Resource use: every
-new function below 5 % of the 30 M limit. Seed and crate-name stress
-(`gc-generational/bench_crate.sh`, 24 runs): see the report of the run
-(`logs/bench.log`). `verified/check.sh --only verus,verus32,verus-cargo,
+tables, page sizes 4 KB, 32 KB and other); nopanic. Seed and crate-name
+stress (`gc-generational/bench_crate.sh`: widths 64 and 32, crate names
+lib, toit_gc, zzz, Z3 seeds 0-3: 24 runs, `logs/bench.log`): 0 failures
+anywhere; share of the 30 M limit: `find_bracket` 5.6-14.0 %, `narrow`
+1.3-1.6 %, `find_page` 0.6-0.7 %, the lemmas and helpers at most 0.1 %. `verified/check.sh --only verus,verus32,verus-cargo,
 verus-gc,rlimit-margin,audit`: `logs/check-gate.log`.
 
 ## 4. The variants measured on the way
@@ -214,7 +215,8 @@ instructions are the metric, thread CPU is noisy. Million instructions:
   the two end-page reads, and the binary search is as long as before.
 
 Tests: host sandbox ctests in the proved-collector modes with
-`TOIT_SANDBOX_GC_VERIFY=1`: see `logs/ctest-*.log` (section 8).
+`TOIT_SANDBOX_GC_VERIFY=1` (`SWEEP_MIN_KB=0`): **199/199** in each of
+`rust-inplace-all`, `rust-sweep-all`, `rust-evacuate-all` (`logs/ctest-*.log`).
 
 ## 6. Devices
 
