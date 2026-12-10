@@ -206,8 +206,9 @@ BASE-ENV ::= {
   "TOIT_V2_UNCHECKED": "0",
   "TOIT_SANDBOX_GC_VERIFY": "1",
   "TOIT_SANDBOX_GC_SWEEP_TRACE": "1",
-  // The scenarios choose their decisions: none forced by the caller.
-  "TOIT_SANDBOX_GC_SWEEP_FORCE": "",
+  // The scenarios choose their decisions: none forced by the caller (an
+  // empty value is refused by pipe.fork; "none" is no force value).
+  "TOIT_SANDBOX_GC_SWEEP_FORCE": "none",
 }
 
 main args:
