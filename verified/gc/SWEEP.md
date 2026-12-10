@@ -613,10 +613,11 @@ previous waste within the bytes below the tops (review F9).
 (after the review round's changes F4, F9): `gc-rebuild-sweep/ILP32`, one
 page, 1627 properties passed (392 s), with its seven mutants each
 violating exactly its property (`-window`, `-waste`, `-keep`,
-`-sentinel`, `-live`, `-hard`, `-roots`). The slow tier
-(`gc-rebuild-sweep/LP64`, `gc-rebuild-sweep-two` at both widths with
-`-two-spare`, `gc-rebuild-sweep-three`) runs detached
-(`s1/logs/mc-r3.log`): **no verdict yet**, so no tag below names them. On
+`-sentinel`, `-live`, `-hard`, `-roots`); `gc-rebuild-sweep/LP64`, one
+page, 1626 properties passed (1312 s, 6.1 GB). The rest of the slow tier
+(`gc-rebuild-sweep-two` at both widths with `-two-spare`,
+`gc-rebuild-sweep-three`) runs detached (`s1/logs/mc-r3.log`): **no
+verdict yet**, so no tag below names them. On
 one page the following never happen (review F1): a page freed or pooled,
 `keep_spare_page` called, a spare page beside a kept page (the tail,
 `copying_pages_since_gc_ == 1`), two kept pages in order, a page of top 0
@@ -624,12 +625,12 @@ between kept ones; all of them are tagged *tested* or *reviewed* below.
 
 | clause | backing |
 |---|---|
-| S1 | *model-checked* (one page, ILP32): group "results", the sweep branch's write-back loop; mutant `-roots`. *Proved*: the values written back are the ones read (`sw_done`: `hide_ok`, `weak_ok`, `fin_done` keep `addr`, and the placement is the identity). *Tested*: verify mode (every root a kept object). |
-| S2 | *model-checked* (one page, ILP32): `rust_gc_apply_verdicts` called once, after the roots, with the arrays filled before (a stub there; the existing `gc-nodes*` jobs, approved, check what that function does with each verdict, whoever calls it). *Proved*: the verdicts are those of `fin_done` for the identity placement (`icollect::lemma_fate_ip`). *Reviewed*: FREE's address and size are read before the call (`rust_gc_fill_nodes`, shared by both entries). |
-| S3 | *run-time checked*: `r == 0`, a top `>= pw` and live words above the tops' sum stop the VM (`FATAL`); the last two are *proved* never to happen (`swept` gives `e <= pw - 1`; `collect_sw` ensures `lw <= stops`). *Model-checked* on one page only (ILP32): a page with a non-zero top kept with its sentinel, a page of top 0 kept as the empty page when it is the only one; mutants `-keep`, `-sentinel`, `-live` (`-live` found the defect fixed by 7e38e622c). *Tested* and *reviewed* (no verdict yet): freeing and pooling, `keep_spare_page`, the spare page beside kept pages, the order of several kept pages, a page of top 0 between kept ones (sandbox ctests 196/196 and the host suite 1300/1300 in the sweep mode with the verify mode, which checks the list's pages and their tops after every sweep). *Proved* (collector side): a page with top 0 holds no marked object; no word of a marked object changed (`swept_all`). |
-| S4 | *model-checked* on one page (ILP32): the window at the last kept page's top, or at the empty page's start; mutant `-window`. *Reviewed*: the window in a spare page beside kept pages and the reopenable tail (with tail reuse on), no verdict yet. *Proved*: the swept pages are tiled up to their tops (`lemma_swept_otiled`), so bumping from a top keeps them tiled. |
-| S5 | *model-checked* on one page (ILP32): `Space::size`, used bytes = live bytes, waste = tops less live, no counter or limit changed by the page glue (the verdicts stubbed), `total_bytes_allocated`; mutant `-waste`. *Proved*: `lw == tlive` (the sum of the marked objects' sizes). *Reviewed* (review F6): the waste's lifetime and its readers; the quota and floor read pages and external memory only. |
-| S6 | *model-checked* on one page (ILP32): every page's mark bits cleared (exactly once outside the verify mode). |
+| S1 | *model-checked* (one page, ILP32 and LP64): group "results", the sweep branch's write-back loop; mutant `-roots`. *Proved*: the values written back are the ones read (`sw_done`: `hide_ok`, `weak_ok`, `fin_done` keep `addr`, and the placement is the identity). *Tested*: verify mode (every root a kept object). |
+| S2 | *model-checked* (one page, ILP32 and LP64): `rust_gc_apply_verdicts` called once, after the roots, with the arrays filled before (a stub there; the existing `gc-nodes*` jobs, approved, check what that function does with each verdict, whoever calls it). *Proved*: the verdicts are those of `fin_done` for the identity placement (`icollect::lemma_fate_ip`). *Reviewed*: FREE's address and size are read before the call (`rust_gc_fill_nodes`, shared by both entries). |
+| S3 | *run-time checked*: `r == 0`, a top `>= pw` and live words above the tops' sum stop the VM (`FATAL`); the last two are *proved* never to happen (`swept` gives `e <= pw - 1`; `collect_sw` ensures `lw <= stops`). *Model-checked* on one page only (ILP32 and LP64): a page with a non-zero top kept with its sentinel, a page of top 0 kept as the empty page when it is the only one; mutants `-keep`, `-sentinel`, `-live` (`-live` found the defect fixed by 7e38e622c). *Tested* and *reviewed* (no verdict yet): freeing and pooling, `keep_spare_page`, the spare page beside kept pages, the order of several kept pages, a page of top 0 between kept ones (sandbox ctests 196/196 and the host suite 1300/1300 in the sweep mode with the verify mode, which checks the list's pages and their tops after every sweep). *Proved* (collector side): a page with top 0 holds no marked object; no word of a marked object changed (`swept_all`). |
+| S4 | *model-checked* on one page (ILP32 and LP64): the window at the last kept page's top, or at the empty page's start; mutant `-window`. *Reviewed*: the window in a spare page beside kept pages and the reopenable tail (with tail reuse on), no verdict yet. *Proved*: the swept pages are tiled up to their tops (`lemma_swept_otiled`), so bumping from a top keeps them tiled. |
+| S5 | *model-checked* on one page (ILP32 and LP64): `Space::size`, used bytes = live bytes, waste = tops less live, no counter or limit changed by the page glue (the verdicts stubbed), `total_bytes_allocated`; mutant `-waste`. *Proved*: `lw == tlive` (the sum of the marked objects' sizes). *Reviewed* (review F6): the waste's lifetime and its readers; the quota and floor read pages and external memory only. |
+| S6 | *model-checked* on one page (ILP32 and LP64): every page's mark bits cleared (exactly once outside the verify mode). |
 
 **The policy and the heap quota** (not a clause; what "no out-of-memory
 regression" may claim):
@@ -1300,7 +1301,8 @@ are kept as they were):
   `-sentinel` (170 s), `-live` (196 s), `-hard`, `-roots` (158 s) each
   violate exactly their property. Also done in the first, interrupted
   re-run: `gc-rebuild-empty/LP64` (compacting, current harness) 1168
-  properties passed.
+  properties passed. Slow tier: `gc-rebuild-sweep/LP64` 1626 properties
+  passed (1312 s, peak 6.1 GB); the two- and three-page jobs follow.
 - C++ gates on the final src (after 9533b114e and cc69d2b17):
   `render.sh --check` passes, epoch e9d0cdb2 unchanged, `verified/check.sh
   --only cxx-device,layout-device,counter-access,counter-access-self-test`
