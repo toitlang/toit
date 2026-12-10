@@ -191,7 +191,12 @@ file(GLOB_RECURSE VCORE_SOURCES CONFIGURE_DEPENDS
 if (TOIT_SANDBOX_RUST_GC_ENABLED)
   file(GLOB_RECURSE VCORE_GC_SOURCES CONFIGURE_DEPENDS "${TOIT_VERIFIED_CORE_SOURCE_DIR}/gc/src/*.rs")
   list(APPEND VCORE_SOURCES ${VCORE_GC_SOURCES} "${TOIT_VERIFIED_CORE_SOURCE_DIR}/gc/Cargo.toml")
-  list(APPEND VCORE_FEATURES sandbox-gc)
+  if (${TOIT_IS_EMBEDDED})
+    list(APPEND VCORE_FEATURES sandbox-gc)
+  else()
+    # Hosts: the larger mark stack and the O(1) page guess (verified/gc/Cargo.toml).
+    list(APPEND VCORE_FEATURES sandbox-gc-host)
+  endif()
 endif()
 
 if (TOIT_VERIFIED_CORE_INFER)

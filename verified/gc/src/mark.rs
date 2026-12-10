@@ -47,14 +47,23 @@ use crate::statement::*;
 verus! {
 
 /// Entries of the mark stack (a power of two: indices are masked, so that
-/// the compiled code has no bounds check).
+/// the compiled code has no bounds check). 64 by default (devices: the
+/// stack lives on the collecting thread's stack); 1024 with the crate
+/// feature `large-mark-stack` (hosts: no rescans on the measured heaps up
+/// to 128 MB, SWEEP.md section 8).
+#[cfg(not(feature = "large-mark-stack"))]
 pub const MSTACK: usize = 64;
+#[cfg(feature = "large-mark-stack")]
+pub const MSTACK: usize = 1024;
 
 pub proof fn lemma_mask(i: usize)
     requires i < MSTACK,
     ensures i & ((MSTACK - 1) as usize) == i,
 {
+    #[cfg(not(feature = "large-mark-stack"))]
     assert(i & 63usize == i) by (bit_vector) requires i < 64usize;
+    #[cfg(feature = "large-mark-stack")]
+    assert(i & 1023usize == i) by (bit_vector) requires i < 1024usize;
 }
 
 // ---------------------------------------------------------------------------

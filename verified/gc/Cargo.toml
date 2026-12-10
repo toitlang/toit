@@ -31,6 +31,14 @@ crate-type = ["rlib"]
 [package.metadata.verus]
 verify = true
 
+[features]
+# Host builds of the VM (verified/CMakeLists.txt, staticlib feature
+# `sandbox-gc-host`): a 1024-entry mark stack instead of 64, and the O(1)
+# page guess before the binary search (SWEEP.md section 8). Devices build
+# without them: their code is unchanged.
+large-mark-stack = []
+page-guess = []
+
 [dependencies]
 vstd = { version = "=0.0.0-2026-11-01-0251", default-features = false }
 
