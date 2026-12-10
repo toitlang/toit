@@ -47,16 +47,14 @@ snapshot-image-layout branches * reviewed the hosts' snapshot reader (src/snapsh
 # devices.
 gen-glue-cards pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
 gen-glue-fresh pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
-gen-glue-fresh abi reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
+gen-glue-full pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
+gen-glue-is-old pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
 gen-glue-old-reserve pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
-gen-glue-old-reserve abi reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
 gen-glue-old-tables pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
 gen-glue-relink pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
 gen-glue-reserve pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
-gen-glue-reserve abi reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
 gen-glue-running pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
 gen-glue-skipped pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
-gen-glue-skipped abi reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
 gen-glue-young-table pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
 
 # --- Covered by a device job of another family.
