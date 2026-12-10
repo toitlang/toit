@@ -125,6 +125,16 @@ if (TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED)
     )
   set_tests_properties(${file} PROPERTIES TIMEOUT 600 ENVIRONMENT
       "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
+  # Each refusal path (object, external allocation, stack growth, received
+  # message) refuses at the compacting collector's step (SWEEP.md 6.1).
+  set(file "tests/sandbox/rust-gc/sweep-refusal-test.toit")
+  add_test(
+    NAME ${file}
+    COMMAND $<TARGET_FILE:toit.run> ${file} $<TARGET_FILE:toit.run>
+    WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+    )
+  set_tests_properties(${file} PROPERTIES TIMEOUT 600 ENVIRONMENT
+      "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
 endif()
 
 # The sandbox network services (experimental, docs/sandbox-policy.md,
