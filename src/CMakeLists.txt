@@ -313,6 +313,12 @@ endif()
 if (TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED)
   target_compile_definitions(toit_vm PUBLIC TOIT_SANDBOX_RUST_GC_SWEEP)
 endif()
+# The evacuating collection's glue (hosts, verified/CMakeLists.txt
+# TOIT_SANDBOX_RUST_GC_EVACUATE, which needs the sweep's; verified/gc/
+# EVACUATE.md). PUBLIC for the same reason.
+if (TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED)
+  target_compile_definitions(toit_vm PUBLIC TOIT_SANDBOX_RUST_GC_EVACUATE)
+endif()
 # The C++ prototypes of the sandbox collectors (src/sandbox_gc.cc: the
 # copying and the in-place collector, TOIT_SANDBOX_GC=copying|inplace, the
 # heap dumps of verified/gc's differential test, TOIT_GC_STATS): hosts

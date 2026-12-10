@@ -69,6 +69,13 @@ enum SandboxGcMode {
   SANDBOX_GC_RUST_SWEEP,      // Untrusted processes.
   SANDBOX_GC_RUST_SWEEP_ALL,  // Every format-2 process.
 #endif
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  // The sweep modes whose waste trigger evacuates instead of compacting
+  // (CMake TOIT_SANDBOX_RUST_GC_EVACUATE, hosts; verified/gc/EVACUATE.md,
+  // PROPOSED).
+  SANDBOX_GC_RUST_EVACUATE,      // Untrusted processes.
+  SANDBOX_GC_RUST_EVACUATE_ALL,  // Every format-2 process.
+#endif
 };
 
 // Which heaps the proved collector collects: none (the generational
@@ -122,6 +129,12 @@ static SandboxGcMode sandbox_gc_mode() {
     } else if (strcmp(value, "rust-sweep-all") == 0) {
       mode = SANDBOX_GC_RUST_SWEEP_ALL;
 #endif
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+    } else if (strcmp(value, "rust-evacuate") == 0) {
+      mode = SANDBOX_GC_RUST_EVACUATE;
+    } else if (strcmp(value, "rust-evacuate-all") == 0) {
+      mode = SANDBOX_GC_RUST_EVACUATE_ALL;
+#endif
 #ifdef TOIT_SANDBOX_GC_TAIL
     } else if (strcmp(value, "rust-inplace-gen") == 0) {
       mode = SANDBOX_GC_RUST_INPLACE_GEN;
@@ -150,6 +163,9 @@ static bool sandbox_rust_gc_selected() {
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
   if (mode == SANDBOX_GC_RUST_SWEEP || mode == SANDBOX_GC_RUST_SWEEP_ALL) return true;
 #endif
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  if (mode == SANDBOX_GC_RUST_EVACUATE || mode == SANDBOX_GC_RUST_EVACUATE_ALL) return true;
+#endif
   return mode == SANDBOX_GC_RUST_INPLACE || mode == SANDBOX_GC_RUST_INPLACE_ALL ||
          mode == SANDBOX_GC_RUST_INPLACE_GEN || mode == SANDBOX_GC_RUST_INPLACE_GEN_ALL;
 }
@@ -158,7 +174,18 @@ static bool sandbox_rust_gc_selected() {
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
 static bool sandbox_rust_sweep_selected() {
   SandboxGcMode mode = sandbox_gc_mode();
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  // The evacuate modes are sweep modes (their waste trigger evacuates).
+  if (mode == SANDBOX_GC_RUST_EVACUATE || mode == SANDBOX_GC_RUST_EVACUATE_ALL) return true;
+#endif
   return mode == SANDBOX_GC_RUST_SWEEP || mode == SANDBOX_GC_RUST_SWEEP_ALL;
+}
+#endif
+
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+static bool sandbox_rust_evacuate_selected() {
+  SandboxGcMode mode = sandbox_gc_mode();
+  return mode == SANDBOX_GC_RUST_EVACUATE || mode == SANDBOX_GC_RUST_EVACUATE_ALL;
 }
 #endif
 
@@ -179,6 +206,10 @@ bool sandbox_copying_gc_wanted(Process* process) {
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
     case SANDBOX_GC_RUST_SWEEP: return process->policy()->is_untrusted() && process->program()->is_format2();
     case SANDBOX_GC_RUST_SWEEP_ALL: return process->program()->is_format2();
+#endif
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+    case SANDBOX_GC_RUST_EVACUATE: return process->policy()->is_untrusted() && process->program()->is_format2();
+    case SANDBOX_GC_RUST_EVACUATE_ALL: return process->program()->is_format2();
 #endif
   }
   return false;
@@ -1112,6 +1143,24 @@ extern "C" uword toit_gc_collect_sweep(uword* base, uword* ftab, uword nf, uword
                                        uword* tused);
 #endif
 
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+// The evacuating collection (verified/gc/src/entry.rs, collect_evacuate;
+// crate feature `evacuate`): the sweeping collection's tables and result,
+// plus a budget (the most words to move) and the highest occupancy (per
+// cent) of a page to evacuate, any values safe. Every page stays in the
+// table with its new top in tused[0..nf) (0: no live object, among them the
+// evacuated pages); the roots and the node slots hold the survivors' new
+// addresses; the first line word of exactly the pages the copies went to is
+// RUST_GC_TG_MARK (evshared::TG_MARK).
+extern "C" uword toit_gc_collect_evacuate(uword* base, uword* ftab, uword nf, uword pw, uint16* ctab, uword ncls,
+                                          uword sw, uword null, uword map_cid, uword list_cid,
+                                          uword tomb_cid, uword large_cid, uword* mtab, uint32* mbase, uword* ltab, uword* lbase,
+                                          uword* roots, uword nroots, uword* nodes, uword ncb, uword nn,
+                                          uword* tused, uword budget, uword maxocc);
+static const uword RUST_GC_TG_MARK = 0xfffffffe;
+static const uword RUST_GC_EV_MARK = ~static_cast<uword>(0);
+#endif
+
 // The words of the glue's tables: pages (chunk, start, mark words, line
 // words, new top), roots (slot, value), nodes (six words; at least one
 // node's room, so the pointer is valid), the VM nodes' external memory.
@@ -1379,6 +1428,17 @@ class SandboxRustCollector {
   uword waste_bytes() const { return waste_bytes_; }
   uword kept_pages() const { return kept_pages_; }
 #endif
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  // Evacuate instead of sweeping (the policy's reason SWEEP_EVAC); needs
+  // set_sweep(true). After the collection: the target pages the glue added
+  // before the call, the words the evacuation moved (the sum of the tops of
+  // the pages the collector marked as targets) and the budget it got.
+  void set_evacuate(bool value) { evacuate_ = value; }
+  bool evacuated() const { return evacuate_ && swept(); }
+  uword targets_added() const { return targets_added_; }
+  uword words_moved() const { return words_moved_; }
+  uword budget_words() const { return budget_words_; }
+#endif
 
  private:
   // Every root slot ObjectHeap::iterate_roots visits, in its order (E2).
@@ -1415,6 +1475,16 @@ class SandboxRustCollector {
   uword kept_pages_ = 0;
   void apply_sweep(ObjectHeap* roots, Chunk** chunks, uword* tused, uword pw, uword live_words);
   void verify_sweep(Chunk** chunks, uword* tused);
+#endif
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  bool evacuate_ = false;
+  uword targets_added_ = 0;
+  uword words_moved_ = 0;
+  uword budget_words_ = 0;
+  // The first line word of each page after the call (null: not an
+  // evacuation), for verify_sweep.
+  uword* ltab_ = null;
+  void add_targets(word nroots, word nn, word ncb);
 #endif
 
 #ifndef TOIT_FREERTOS
@@ -2034,6 +2104,9 @@ static int rust_gc_all_cross_interval_ms() {
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
     all = all || sandbox_gc_mode() == SANDBOX_GC_RUST_SWEEP_ALL;
 #endif
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+    all = all || sandbox_gc_mode() == SANDBOX_GC_RUST_EVACUATE_ALL;
+#endif
     interval = all ? (value != null ? Utils::max<int>(atoi(value), -1) : 0) : -1;
   }
   return interval;
@@ -2177,6 +2250,12 @@ void SandboxRustCollector::collect() {
     skipped_ = true;
     return;
   }
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  // An evacuation's target pages, after the tables for the heap's own pages
+  // are had (so that nothing below can skip the collection with pages
+  // added) and admitted as any page is.
+  if (evacuate_) add_targets(nroots, nn, ncb);
+#endif
   uword* next = heap_->rust_gc_tables_;
   auto take = [&](uword n) { uword* result = next; next += n; return result; };
   Chunk** chunks = reinterpret_cast<Chunk**>(take(nf_));
@@ -2231,18 +2310,49 @@ void SandboxRustCollector::collect() {
     // the entry's own), every page's new top in tused.
     USE(smin);
     t_call_ = OS::get_monotonic_time();
-    uword result = toit_gc_collect_sweep(reinterpret_cast<uword*>(ftab[0]), ftab, nf_, pw,
-                                         program_->class_bits.data(), program_->class_bits.length(),
-                                         Stack::v2_array_word(), reinterpret_cast<uword>(program_->null_object()),
-                                         Smi::value(program_->map_class_id()), Smi::value(program_->list_class_id()),
-                                         Smi::value(program_->tombstone_class_id()), Smi::value(program_->large_array_class_id()),
-                                         mtab, reinterpret_cast<uint32*>(mtab[0]), ltab, reinterpret_cast<uword*>(ltab[0]),
-                                         values, nroots, nodes, ncb, nn, tused);
-    t_return_ = OS::get_monotonic_time();
+    uword result;
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+    if (evacuate_) {
+      // The evacuating collection (EVACUATE.md; the PROPOSED extension of
+      // sandbox_gc_sweep_verdicts, EVACUATE.md section 9): the sweep's
+      // tables, a budget of a quarter of the table's words (the pages added
+      // above included), pages up to 90 % live.
+      budget_words_ = nf_ * pw / 4;
+      result = toit_gc_collect_evacuate(reinterpret_cast<uword*>(ftab[0]), ftab, nf_, pw,
+                                        program_->class_bits.data(), program_->class_bits.length(),
+                                        Stack::v2_array_word(), reinterpret_cast<uword>(program_->null_object()),
+                                        Smi::value(program_->map_class_id()), Smi::value(program_->list_class_id()),
+                                        Smi::value(program_->tombstone_class_id()), Smi::value(program_->large_array_class_id()),
+                                        mtab, reinterpret_cast<uint32*>(mtab[0]), ltab, reinterpret_cast<uword*>(ltab[0]),
+                                        values, nroots, nodes, ncb, nn, tused, budget_words_, 90);
+      t_return_ = OS::get_monotonic_time();
+      if (result == 0) FATAL("sandbox Rust GC: the page table was refused (evacuation)");
+      // The words moved: the tops of the target pages (proved: exactly the
+      // pages whose first line word is TG_MARK, each dense with copies up to
+      // its top), read before anything reuses the line words. A top >= pw
+      // stops the VM in apply_sweep (before any sum could matter).
+      ltab_ = ltab;
+      for (uword i = 0; i < nf_; i++) {
+        if (*reinterpret_cast<uword*>(ltab[i]) == RUST_GC_TG_MARK && tused[i] < pw) words_moved_ += tused[i];
+      }
+    } else
+#endif
+    {
+      result = toit_gc_collect_sweep(reinterpret_cast<uword*>(ftab[0]), ftab, nf_, pw,
+                                     program_->class_bits.data(), program_->class_bits.length(),
+                                     Stack::v2_array_word(), reinterpret_cast<uword>(program_->null_object()),
+                                     Smi::value(program_->map_class_id()), Smi::value(program_->list_class_id()),
+                                     Smi::value(program_->tombstone_class_id()), Smi::value(program_->large_array_class_id()),
+                                     mtab, reinterpret_cast<uint32*>(mtab[0]), ltab, reinterpret_cast<uword*>(ltab[0]),
+                                     values, nroots, nodes, ncb, nn, tused);
+      t_return_ = OS::get_monotonic_time();
+    }
     if (result == 0) FATAL("sandbox Rust GC: the page table was refused (sweep)");
     uword live_words = result - 1;
-    // S1: the roots written back (unchanged values); S2: the verdicts acted
-    // on as after a compaction.
+    // S1: the roots written back (unchanged values after a sweep; after an
+    // evacuation the survivors' new addresses); S2: the verdicts acted on as
+    // after a compaction (an evacuation's KEEP and QUEUE write back key and
+    // lambda words that may be new addresses).
     for (word i = 0; i < nroots; i++) *slots[i] = reinterpret_cast<Object*>(values[i]);
     roots->rust_gc_apply_verdicts(nodes, external);
     apply_sweep(roots, chunks, tused, pw, live_words);
@@ -2416,6 +2526,56 @@ void SandboxRustCollector::verify_and_poison(Chunk** chunks, uword* tused) {
 // bytes below the tops of the pages closed for allocation) and
 // copying_waste_, the fillers' bytes, is subtracted.
 
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+// --- The evacuating full collection (CMake TOIT_SANDBOX_RUST_GC_EVACUATE) ----
+//
+// Hosts only, TOIT_SANDBOX_GC=rust-evacuate or rust-evacuate-all; verified/
+// gc/EVACUATE.md. The collection is collect_evacuate (verified/gc/src/
+// entry.rs): the sweep, then the objects of the sparsest pages copied into
+// pages without a live object (the targets), each old header holding the
+// copy's address, every reference translated, the evacuated pages' tops 0.
+// Its statement is evst::ev_done; the result has the sweep's shape, so
+// apply_sweep does what follows the call (EVACUATE.md section 9, PROPOSED).
+//
+// The targets: the collector takes the pages whose top is 0 after the sweep;
+// a heap's garbage is rarely a whole page (EVACUATE.md 3.2), so the glue
+// adds empty pages before the call: 1.25 times the words the heap's last
+// evacuation moved, in pages, plus 2 (the first time a quarter of its
+// pages). Each is admitted as any page of the heap is (copying_allocate_slow):
+// only while TwoSpaceHeap::max_external_allocation (the heap's limit, its
+// quota and, for a sandboxed process, the sandbox heap floor) leaves a page,
+// and only with the tables for it; a page that can't be had is no error
+// (fewer targets: the collector evacuates less or nothing). The unused ones
+// leave with the evacuated pages (apply_sweep frees the pages of top 0 but
+// the spare page). The collector needs nothing of their contents (EVACUATE.md
+// 8.1 (4)): a sentinel at their start keeps the page list well formed in
+// the meantime.
+void SandboxRustCollector::add_targets(word nroots, word nn, word ncb) {
+  uword cap = TOIT_PAGE_SIZE / WORD_SIZE - 1;
+  uword last = heap_->rust_evac_last_words_;
+  uword want = last == 0 ? (nf_ + 3) / 4 : (last + last / 4 + cap - 1) / cap + 2;
+  word room = heap_->max_external_allocation();
+  uword admissible = room < TOIT_PAGE_SIZE ? 0 : static_cast<uword>(room) / TOIT_PAGE_SIZE;
+  uword k = Utils::min(want, admissible);
+  if (k == 0) return;
+  // The tables for the pages to come (the tables for the heap's own pages
+  // are had: if these can't be, they stay and no target is added).
+  if (!heap_->rust_gc_reserve(rust_gc_words(nf_ + k, nroots, nn, ncb))) return;
+  for (uword i = 0; i < k; i++) {
+    if (heap_->max_external_allocation() < TOIT_PAGE_SIZE) break;
+    Chunk* chunk = ObjectMemory::allocate_chunk(space_, TOIT_PAGE_SIZE);
+    if (chunk == null) break;
+    write_sentinel_at(chunk->start());
+    space_->chunk_list_.append(chunk);
+    nf_++;
+    targets_added_++;
+  }
+#ifdef TOIT_SANDBOX_GC_PROTOTYPES
+  if (heap_->stats_ != null) heap_->stats_->note_pages(heap_->size() / TOIT_PAGE_SIZE);
+#endif
+}
+#endif
+
 void SandboxRustCollector::apply_sweep(ObjectHeap* roots, Chunk** chunks, uword* tused, uword pw, uword live_words) {
   // S3: the sentinel at each kept page's top (below its last word).
   uword kept = 0;
@@ -2501,6 +2661,13 @@ void SandboxRustCollector::apply_sweep(ObjectHeap* roots, Chunk** chunks, uword*
 // reaches every kept object (a sweep keeps exactly the marked objects). Then
 // the rest of each kept page after its sentinel and every page with top 0
 // get the poison word.
+// After an evacuation (TOIT_SANDBOX_RUST_GC_EVACUATE) the same checks apply
+// to the result, which has the sweep's shape: the copies are kept objects
+// on the target pages, and since a page of top 0 has no address below its
+// top, a reference into an evacuated page (or any page of top 0) fails the
+// reference check. In addition: the pages marked as targets have a non-zero
+// top and no filler, their tops add up to the words moved, at most the
+// budget, and the pages marked as evacuated have top 0.
 // (malloc, not std containers: the VM has no throwing operator new.)
 class SweepReach : public RootCallback {
  public:
@@ -2568,12 +2735,39 @@ void SandboxRustCollector::verify_sweep(Chunk** chunks, uword* tused) {
   uword filler_bytes = 0;
   uword object_bytes = 0;
   uword objects = 0;
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  // After an evacuation: the pages marked as targets are dense (no filler)
+  // with a non-zero top, their tops add up to the words moved, at most the
+  // budget; the pages marked as evacuated have top 0 (so the checks below
+  // find no reference into them).
+  uword target_words = 0;
+  if (ltab_ != null) {
+    for (uword i = 0; i < nf_; i++) {
+      uword kind = *reinterpret_cast<uword*>(ltab_[i]);
+      if (kind == RUST_GC_TG_MARK) {
+        if (tused[i] == 0) FATAL("sandbox Rust GC: target page %zu with top 0 (evacuation)", static_cast<size_t>(i));
+        target_words += tused[i];
+      } else if (kind == RUST_GC_EV_MARK && tused[i] != 0) {
+        FATAL("sandbox Rust GC: evacuated page %zu with top %zu (evacuation)", static_cast<size_t>(i), static_cast<size_t>(tused[i]));
+      }
+    }
+    if (target_words != words_moved_ || words_moved_ > budget_words_) {
+      FATAL("sandbox Rust GC: targets' tops %zu, words moved %zu, budget %zu (evacuation)",
+            static_cast<size_t>(target_words), static_cast<size_t>(words_moved_), static_cast<size_t>(budget_words_));
+    }
+  }
+#endif
   for (uword i = 0; i < nf_; i++) {
     if (tused[i] == 0) continue;
     uword top = chunks[i]->start() + (tused[i] << WORD_SHIFT);
     uword current = chunks[i]->start();
+    bool target = false;
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+    target = ltab_ != null && *reinterpret_cast<uword*>(ltab_[i]) == RUST_GC_TG_MARK;
+#endif
     while (current < top) {
       if (*reinterpret_cast<uword*>(current) == filler) {
+        if (target) FATAL("sandbox Rust GC: a filler at %p on a target page (evacuation)", reinterpret_cast<void*>(current));
         filler_bytes += WORD_SIZE;
         current += WORD_SIZE;
         continue;
@@ -2665,10 +2859,20 @@ void SandboxRustCollector::verify_sweep(Chunk** chunks, uword* tused) {
 //   - the waste the last sweep left (its fillers) is at least max(1 page,
 //     1/D of the pages it kept), D = TOIT_SANDBOX_GC_SWEEP_WASTE_DIV
 //     (default 8; 0: no waste trigger).
-// TOIT_SANDBOX_GC_SWEEP_FORCE=compact|sweep (tests): every decision that the
-// rules above leave to the size and waste rules.
+// In the evacuate modes (CMake TOIT_SANDBOX_RUST_GC_EVACUATE, hosts;
+// TOIT_SANDBOX_GC=rust-evacuate[-all]; EVACUATE.md section 4) every rule
+// above stays, and the waste rule comes in two steps: when the waste is at
+// least max(1 page, 1/E of the kept pages), E = TOIT_SANDBOX_GC_EVAC_DIV
+// (default 32; 0: never), the collection evacuates (SWEEP_EVAC) if a target
+// page can be added (TwoSpaceHeap::max_external_allocation leaves two
+// pages; SandboxRustCollector::add_targets admits each page as any page);
+// otherwise the sweep's waste rule above decides between a sweep and a
+// compaction.
+// TOIT_SANDBOX_GC_SWEEP_FORCE=compact|sweep|evacuate (tests): every decision
+// that the rules above leave to the size and waste rules (evacuate: in the
+// evacuate modes only; elsewhere it sweeps).
 enum RustSweepReason {
-  SWEEP_SWEEP, SWEEP_HARD, SWEEP_BOUND, SWEEP_QUOTA, SWEEP_SMALL, SWEEP_WASTE, SWEEP_FORCED, SWEEP_OTHER, SWEEP_REASONS
+  SWEEP_SWEEP, SWEEP_HARD, SWEEP_BOUND, SWEEP_QUOTA, SWEEP_SMALL, SWEEP_WASTE, SWEEP_FORCED, SWEEP_OTHER, SWEEP_EVAC, SWEEP_REASONS
 };
 
 static uword rust_sweep_min_bytes() {
@@ -2689,7 +2893,18 @@ static uword rust_sweep_waste_div() {
   return static_cast<uword>(div);
 }
 
-// 0: no force, 1: compact, 2: sweep.
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+static uword rust_evac_div() {
+  static word div = -1;
+  if (div < 0) {
+    const char* value = getenv("TOIT_SANDBOX_GC_EVAC_DIV");
+    div = value != null ? Utils::max<word>(atol(value), 0) : 32;
+  }
+  return static_cast<uword>(div);
+}
+#endif
+
+// 0: no force, 1: compact, 2: sweep, 3: evacuate.
 static int rust_sweep_force() {
   static int force = -1;
   if (force < 0) {
@@ -2697,6 +2912,7 @@ static int rust_sweep_force() {
     force = 0;
     if (value != null && strcmp(value, "compact") == 0) force = 1;
     if (value != null && strcmp(value, "sweep") == 0) force = 2;
+    if (value != null && strcmp(value, "evacuate") == 0) force = 3;
   }
   return force;
 }
@@ -2725,14 +2941,27 @@ bool TwoSpaceHeap::rust_sweep_decide(bool try_hard, int why) {
     reason = SWEEP_QUOTA;
   } else if (rust_sweep_force() != 0) {
     reason = rust_sweep_force() == 1 ? SWEEP_FORCED : SWEEP_SWEEP;
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+    if (rust_sweep_force() == 3 && rust_evac_) reason = SWEEP_EVAC;
+#endif
   } else if (size() < rust_sweep_min_bytes()) {
     reason = SWEEP_SMALL;
   } else {
     uword div = rust_sweep_waste_div();
     uword bound = div == 0 ? 0 : Utils::max<uword>(TOIT_PAGE_SIZE, rust_sweep_kept_ * TOIT_PAGE_SIZE / div);
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+    uword ediv = rust_evac_ ? rust_evac_div() : 0;
+    uword ebound = ediv == 0 ? 0 : Utils::max<uword>(TOIT_PAGE_SIZE, rust_sweep_kept_ * TOIT_PAGE_SIZE / ediv);
+    if (ediv != 0 && copying_waste_ >= ebound && max_external_allocation() >= 2 * TOIT_PAGE_SIZE) {
+      reason = SWEEP_EVAC;
+    } else
+#endif
     if (div != 0 && copying_waste_ >= bound) reason = SWEEP_WASTE;
   }
   rust_sweep_reason_ = static_cast<uint8>(reason);
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  if (reason == SWEEP_EVAC) return true;
+#endif
   return reason == SWEEP_SWEEP;
 }
 
@@ -2741,8 +2970,11 @@ bool TwoSpaceHeap::rust_sweep_decide(bool try_hard, int why) {
 // TOIT_SANDBOX_GC_SWEEP_TRACE=/PATH appends only the summary to the file,
 // for test suites that compare their output).
 static std::atomic<uint32> rust_sweep_counts[SWEEP_REASONS];
-static std::atomic<uint64> rust_sweep_call_us[2];
-static std::atomic<uint32> rust_sweep_max_call_us[2];
+// Per kind: 0 sweeps, 1 compactions, 2 evacuations.
+static std::atomic<uint64> rust_sweep_call_us[3];
+static std::atomic<uint32> rust_sweep_max_call_us[3];
+static std::atomic<uint64> rust_sweep_moved{0};
+static std::atomic<uint64> rust_sweep_targets{0};
 static std::atomic<uint64> rust_sweep_max_waste{0};
 
 // 0: off, 1: stderr, 2: the summary to a file.
@@ -2775,14 +3007,26 @@ static void rust_sweep_summary() {
           static_cast<unsigned long long>(rust_sweep_call_us[1].load() / 1000),
           get(rust_sweep_max_call_us[0]), get(rust_sweep_max_call_us[1]),
           static_cast<unsigned long long>(rust_sweep_max_waste.load() / KB));
+  if (get(rust_sweep_counts[SWEEP_EVAC]) > 0) {
+    fprintf(out, "[rust-sweep-summary] evacuations=%u call_ms=%llu max_call_us=%u moved_kb=%llu targets_added=%llu\n",
+            get(rust_sweep_counts[SWEEP_EVAC]), static_cast<unsigned long long>(rust_sweep_call_us[2].load() / 1000),
+            get(rust_sweep_max_call_us[2]), static_cast<unsigned long long>(rust_sweep_moved.load() / KB),
+            static_cast<unsigned long long>(rust_sweep_targets.load()));
+  }
   if (out != stderr) fclose(out);
 }
 
+// [moved]: the bytes an evacuation moved, [targets]: the pages added for it.
 static void rust_sweep_record(bool swept, int reason, uword pages_before, uword pages_after, uword live, uword waste,
-                              uint32 build_us, uint32 call_us, uint32 apply_us) {
-  if (!swept && reason == SWEEP_SWEEP) reason = SWEEP_FORCED;  // A compaction that wasn't decided (nothing to sweep).
+                              uint32 build_us, uint32 call_us, uint32 apply_us, uword moved = 0, uword targets = 0) {
+  if (!swept && (reason == SWEEP_SWEEP || reason == SWEEP_EVAC)) reason = SWEEP_FORCED;  // A compaction that wasn't decided (nothing to sweep).
   rust_sweep_counts[reason].fetch_add(1, std::memory_order_relaxed);
-  int kind = swept ? 0 : 1;
+  bool evacuated = reason == SWEEP_EVAC;
+  int kind = evacuated ? 2 : swept ? 0 : 1;
+  if (evacuated) {
+    rust_sweep_moved.fetch_add(moved, std::memory_order_relaxed);
+    rust_sweep_targets.fetch_add(targets, std::memory_order_relaxed);
+  }
   rust_sweep_call_us[kind].fetch_add(call_us, std::memory_order_relaxed);
   atomic_max(&rust_sweep_max_call_us[kind], call_us);
   uint64 old = rust_sweep_max_waste.load(std::memory_order_relaxed);
@@ -2791,7 +3035,14 @@ static void rust_sweep_record(bool swept, int reason, uword pages_before, uword 
   static std::atomic<bool> registered{false};
   if (!registered.exchange(true)) atexit(rust_sweep_summary);
   if (!rust_sweep_trace()) return;
-  static const char* const names[SWEEP_REASONS] = { "sweep", "hard", "bound", "quota", "small", "waste", "forced", "other" };
+  static const char* const names[SWEEP_REASONS] = { "sweep", "hard", "bound", "quota", "small", "waste", "forced", "other", "evacuate" };
+  if (evacuated) {
+    fprintf(stderr, "[rust-sweep] evacuate reason=%s pages=%zu->%zu live_kb=%zu waste_kb=%zu build_us=%u call_us=%u apply_us=%u moved_kb=%zu targets=%zu\n",
+            names[reason], static_cast<size_t>(pages_before), static_cast<size_t>(pages_after),
+            static_cast<size_t>(live / KB), static_cast<size_t>(waste / KB), build_us, call_us, apply_us,
+            static_cast<size_t>(moved / KB), static_cast<size_t>(targets));
+    return;
+  }
   fprintf(stderr, "[rust-sweep] %s reason=%s pages=%zu->%zu live_kb=%zu waste_kb=%zu build_us=%u call_us=%u apply_us=%u\n",
           swept ? "sweep" : "compact", names[reason], static_cast<size_t>(pages_before), static_cast<size_t>(pages_after),
           static_cast<size_t>(live / KB), static_cast<size_t>(waste / KB), build_us, call_us, apply_us);
@@ -2809,6 +3060,9 @@ void TwoSpaceHeap::enable_copying_gc() {
 #endif
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
   rust_sweep_ = sandbox_rust_sweep_selected();
+#endif
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  rust_evac_ = sandbox_rust_evacuate_selected();
 #endif
 #ifdef TOIT_SANDBOX_GC_TAIL
   SandboxGcMode gen_mode = sandbox_gc_mode();
@@ -3289,6 +3543,9 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
       if (rust_sweep_) collector.set_sweep(rust_sweep_decide(try_hard, why));
 #endif
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+      if (rust_sweep_ && rust_sweep_reason_ == SWEEP_EVAC) collector.set_evacuate(true);
+#endif
       int core = rust_gc_core();
       int64 rust_start = OS::get_monotonic_time();
       collector.collect();
@@ -3300,9 +3557,20 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
           copying_waste_ = 0;
           rust_sweep_kept_ = 0;
         }
+        uword moved = 0;
+        uword targets = 0;
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+        if (collector.evacuated()) {
+          // The target pages' rule (SandboxRustCollector::add_targets): the
+          // words the last evacuation that moved any moved.
+          if (collector.words_moved() > 0) rust_evac_last_words_ = collector.words_moved();
+          moved = collector.words_moved() << WORD_SHIFT;
+          targets = collector.targets_added();
+        }
+#endif
         rust_sweep_record(collector.swept(), rust_sweep_reason_, collector.pages_before(), collector.pages_after(),
                           collector.live_bytes(), copying_waste_, collector.build_us(), collector.call_us(),
-                          collector.apply_us());
+                          collector.apply_us(), moved, targets);
       }
 #endif
       if (RUST_GC_WHY && !collector.skipped() && collector.pages_before() > 0) {

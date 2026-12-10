@@ -114,11 +114,20 @@ option(TOIT_SANDBOX_RUST_GC "Link the proved in-place collector for sandboxed he
 # its results is the PROPOSED assumption sandbox_gc_sweep_verdicts
 # (SWEEP.md section 6), not in force; embedded builds ignore the option.
 option(TOIT_SANDBOX_RUST_GC_SWEEP "Hosts: link the proved collector's sweeping collection (SWEEP.md, proposed)" OFF)
+# Hosts only, needs TOIT_SANDBOX_RUST_GC_SWEEP, default off: the proved
+# collector's evacuating collection (verified/gc/EVACUATE.md: crate feature
+# `evacuate`, src/sandbox_gc.cc's glue under TOIT_SANDBOX_RUST_GC_EVACUATE),
+# selected per run with TOIT_SANDBOX_GC=rust-evacuate or rust-evacuate-all.
+# What the glue does with its results is a PROPOSED extension of
+# sandbox_gc_sweep_verdicts (EVACUATE.md section 9), not in force; embedded
+# builds ignore the option.
+option(TOIT_SANDBOX_RUST_GC_EVACUATE "Hosts: link the proved collector's evacuating collection (EVACUATE.md, proposed)" OFF)
 
 set(TOIT_VERIFIED_CORE_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_SANDBOX_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_SANDBOX_RUST_GC_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED OFF CACHE INTERNAL "")
+set(TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_VERIFIED_CORE_INFER_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_VERIFIED_CORE_CHECKED_LOOP_ENABLED OFF CACHE INTERNAL "")
 if (NOT TOIT_VERIFIED_CORE)
@@ -142,6 +151,11 @@ if (TOIT_SANDBOX_RUST_GC_SWEEP AND TOIT_SANDBOX_RUST_GC_ENABLED AND NOT ${TOIT_I
   set(TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED ON CACHE INTERNAL "")
 elseif (TOIT_SANDBOX_RUST_GC_SWEEP)
   message(WARNING "TOIT_SANDBOX_RUST_GC_SWEEP needs TOIT_SANDBOX_RUST_GC on a host build; building without the sweeping collection")
+endif()
+if (TOIT_SANDBOX_RUST_GC_EVACUATE AND TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED AND NOT ${TOIT_IS_EMBEDDED})
+  set(TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED ON CACHE INTERNAL "")
+elseif (TOIT_SANDBOX_RUST_GC_EVACUATE)
+  message(WARNING "TOIT_SANDBOX_RUST_GC_EVACUATE needs TOIT_SANDBOX_RUST_GC_SWEEP on a host build; building without the evacuating collection")
 endif()
 set(TOIT_VERIFIED_CORE_INFER_ENABLED ${TOIT_VERIFIED_CORE_INFER} CACHE INTERNAL "")
 set(TOIT_VERIFIED_CORE_CHECKED_LOOP_ENABLED ${TOIT_VERIFIED_CORE_CHECKED_LOOP} CACHE INTERNAL "")
@@ -213,6 +227,9 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
 endif()
 if (TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED)
   list(APPEND VCORE_FEATURES sandbox-gc-sweep)
+endif()
+if (TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED)
+  list(APPEND VCORE_FEATURES sandbox-gc-evacuate)
 endif()
 
 if (TOIT_VERIFIED_CORE_INFER)

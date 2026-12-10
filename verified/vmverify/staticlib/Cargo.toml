@@ -50,6 +50,9 @@ sandbox-gc = ["dep:toit_gc"]
 # Hosts: the sweeping collection's C entry as well (CMake
 # TOIT_SANDBOX_RUST_GC_SWEEP; verified/gc/SWEEP.md, proposed).
 sandbox-gc-sweep = ["sandbox-gc", "toit_gc/sweep"]
+# Hosts: the evacuating collection's C entry as well (CMake
+# TOIT_SANDBOX_RUST_GC_EVACUATE; verified/gc/EVACUATE.md, proposed).
+sandbox-gc-evacuate = ["sandbox-gc-sweep", "toit_gc/evacuate"]
 # The same with the host-only marker settings (verified/gc/Cargo.toml).
 sandbox-gc-host = ["sandbox-gc", "toit_gc/large-mark-stack", "toit_gc/page-guess", "toit_gc/page-shift", "toit_gc/fused-slide"]
 

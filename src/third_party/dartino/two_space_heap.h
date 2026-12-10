@@ -265,6 +265,14 @@ class TwoSpaceHeap {
   bool rust_sweep_decide(bool try_hard, int why);
   uint8 rust_sweep_reason_ = 0;
 #endif
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  // CMake TOIT_SANDBOX_RUST_GC_EVACUATE (hosts), TOIT_SANDBOX_GC=rust-evacuate
+  // or rust-evacuate-all: a sweep mode whose waste trigger evacuates
+  // (rust_sweep_decide's reason SWEEP_EVAC; src/sandbox_gc.cc). The words the
+  // last evacuation of this heap moved (the target pages' rule).
+  bool rust_evac_ = false;
+  uword rust_evac_last_words_ = 0;
+#endif
 
  public:
   // The limit a collection of a trusted heap installs: at least [pending]
