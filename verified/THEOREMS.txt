@@ -948,7 +948,7 @@ pub fn vprogram_of<'a>(e: &'a ExecProgram, methods: MTable<'a>, h: u16) -> (r: V
     ensures vview(&r) == pview2(e),
 
 ==============================================================================
-Verified exec entry points: crate gc (8)
+Verified exec entry points: crate gc (10)
 ==============================================================================
 
 --- collect_inplace  (gc/src/entry.rs)
@@ -964,6 +964,47 @@ pub fn collect_sweep(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, c
                      mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
                      rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize, tused: *mut usize) -> (r: usize)
     ensures r == 0 || 1 <= r <= nf * pw,
+
+--- evacuate  (gc/src/evcopy.rs)
+pub fn evacuate(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, budget: usize, maxocc: usize,
+                Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
+                Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
+                Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,
+                Tracked(lw): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
+                Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
+                Tracked(tup): Tracked<&mut Map<int, PointsTo<usize>>>)
+                -> (r: (usize, Ghost<Set<int>>, Ghost<Map<int, (int, int)>>, Ghost<Set<int>>))
+    requires
+        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h),
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), bits_ok(*c, *m, h, mk), *mb == mk.mb, mbk_ok(h, mk),
+        lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp), c.nf >= 1,
+        ev_pre(*c, h, mk, *old(fp), tused, *old(tup), *l, *old(lw)),
+    ensures
+        ev_copied(*c, h, mk, r.1@, r.2@, r.3@, *final(fp), tused, *final(tup), *l, *final(lw)),
+        sel_ok(*c, *old(tup), r.1@, r.3@),
+
+--- sweep_lv  (gc/src/evsweep.rs)
+pub fn sweep_lv(c: &Ctx, m: &MCtx, tused: *mut usize, l: &LCtx, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
+                Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
+                Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>,
+                Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,
+                Tracked(lwp): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
+                Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
+                Tracked(tup): Tracked<&mut Map<int, PointsTo<usize>>>) -> (lw: usize)
+    requires
+        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h),
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), bits_ok(*c, *m, h, mk), *mb == mk.mb,
+        lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp), lshape(*c, *l, *old(lwp)),
+        from_ok(*c, h, *old(fp)),
+        tused@.addr + c.nf * W <= usize::MAX,
+        forall|p: int| 0 <= p < c.nf ==> #[trigger] wperm_ok(*old(tup), p, tused, p),
+    ensures
+        swept_all(*c, h, mk, *old(fp), *final(fp), tused, *final(tup)),
+        lw == tlive(h, mk, c.pw as int, c.nf as int), lw <= stops(*final(tup), c.nf as int),
+        stops(*final(tup), c.nf as int) <= c.nf * (c.pw - 1),
+        lshape(*c, *l, *final(lwp)),
+        forall|p: int| 0 <= p < c.nf ==> #[trigger] kword(*final(lwp), p) == lsum(h, mk, p, 0, c.pw as int)
+            && lsum(h, mk, p, 0, c.pw as int) <= final(tup)[p].value(),
 
 --- ev_word  (gc/src/evword.rs)
 pub fn ev_word(c: &Ctx, tused: *mut usize, w: usize, Ghost(h): Ghost<H>, Ghost(v): Ghost<AVal>, Ghost(mk): Ghost<Mk>,
