@@ -155,12 +155,31 @@ pub fn find_bracket(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<
         return c.nf;
     }
     let g = crate::pshift::page_index(w - s0, pb);
-    proof { lemma_quot((w - s0) as int, pb as int, g as int); }
     if g < c.nf {
         let s = ftab_at(c, g, Tracked(ftp));
         if w > s && w - s < pb {
             return g;
         }
+    }
+    search_from(c, w, Tracked(ftp), pb, s0, g)
+}
+
+/// After the first two probes missed: page 0 starts at `s0` below the word,
+/// `g` is the contiguity guess, its page (if any) does not hold the word.
+#[inline(never)]
+fn search_from(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>, pb: usize, s0: usize, g: usize) -> (r: usize)
+    requires
+        ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c), c.nf >= 1, pb == pbytes(*c),
+        s0 == fs(*c, 0), s0 < w, g == (w - s0) as int / pb as int,
+        g < c.nf ==> !in_fpage(*c, g as int, w),
+    ensures
+        r <= c.nf,
+        r < c.nf ==> in_fpage(*c, r as int, w),
+        r == c.nf ==> forall|i: int| 0 <= i < c.nf ==> !#[trigger] in_fpage(*c, i, w),
+{
+    proof { lemma_quot((w - s0) as int, pb as int, g as int); }
+    if g < c.nf {
+        let s = ftab_at(c, g, Tracked(ftp));
         // Page g starts at s0 + g * pb or above and the word lies below
         // s0 + (g + 1) * pb: it is above the word; so g >= 1, and page 0
         // lies below the word.
@@ -196,7 +215,6 @@ pub fn find_bracket(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<
 /// below the word (`jb`, its page start `sb`) and above it (`ja`, `sa`;
 /// `ja == nf`: none yet), the probes above it so far (`na`, counted up to
 /// 2), whether the last probe was above it.
-#[inline(never)]
 fn search(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>, pb: usize, lo: usize, hi: usize,
           sb: usize, ja: usize, sa: usize, na: usize, last_above: bool) -> (r: usize)
     requires

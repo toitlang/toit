@@ -86,7 +86,9 @@ pub fn check_ftab(c: &Ctx, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>) ->
     true
 }
 
-/// The from-space page that holds the tagged word `w`, or `nf`.
+/// The from-space page that holds the tagged word `w`, or `nf`. (With
+/// `page-bracket` always inlined: the callers keep the two inline probes.)
+#[cfg_attr(feature = "page-bracket", inline(always))]
 pub fn find_page(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>) -> (r: usize)
     requires ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c),
     ensures
