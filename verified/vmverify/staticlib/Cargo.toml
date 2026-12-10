@@ -51,7 +51,7 @@ sandbox-gc = ["dep:toit_gc"]
 # TOIT_SANDBOX_RUST_GC_SWEEP; verified/gc/SWEEP.md, proposed).
 sandbox-gc-sweep = ["sandbox-gc", "toit_gc/sweep"]
 # The same with the host-only marker settings (verified/gc/Cargo.toml).
-sandbox-gc-host = ["sandbox-gc", "toit_gc/large-mark-stack", "toit_gc/page-guess", "toit_gc/page-shift"]
+sandbox-gc-host = ["sandbox-gc", "toit_gc/large-mark-stack", "toit_gc/page-guess", "toit_gc/page-shift", "toit_gc/fused-slide"]
 
 [dependencies]
 toit_vmverify = { path = "..", default-features = false }

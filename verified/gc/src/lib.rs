@@ -76,6 +76,7 @@ pub mod sweepst;
 pub mod swlive;
 pub mod pguess;
 pub mod pshift;
+pub mod fslide;
 #[cfg(toit_gc_bridge)]
 pub mod bridge;
 #[cfg(toit_gc_bridge)]
