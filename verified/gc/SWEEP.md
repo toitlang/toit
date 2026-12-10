@@ -59,7 +59,14 @@ read in the code; **[estimate]** mine, with its assumptions.
   point `entry::derive` serves a sweep entry). One amendment PROPOSED for
   the C++ side of the entry: what the glue does with a sweep's results
   (section 6).
-- **Expected pauses** (section 5.2, **[estimate]**): 105.6 MB live, sweep
+- **Stage S2 done for hosts** (section 8, branch gc/marker-speed): a
+  1024-entry mark stack (no rescans) and an O(1) page guess checked against
+  the page table, as crate features set by host builds only: the proved
+  compacting collection went from 11.8 / 63.5 / 281 ms to 9.8 / 38.6 / 153
+  ms at 6.6 / 26.4 / 105.6 MB live (-17 / -39 / -45 %); the marker from 4.1
+  / 29.7 / 135 ms to 3.7 / 14.3 / 56 ms, on par with the C++ marker. No
+  statement changed, nothing new trusted, the device code identical.
+- **Expected pauses** (section 5.2, **[estimate]**, written before S2): 105.6 MB live, sweep
   with today's marker 135-150 ms (today 247 ms, C++ 57 ms sweep / 109 ms
   compact); with a large mark stack 90-105 ms; with an O(1) page lookup as
   well 65-80 ms, about 1.2-1.4x the C++ mark-sweep.
@@ -431,7 +438,7 @@ itself (section 5.3).
 |---|---|---|---|---|---|
 | S0 (done) | sweep, statement, tiling, `collect_sw` | 17 items | - | - | - |
 | S1 | entry: `collect_inplace` gets a mode (sweep: `Ctx { smin: usize::MAX, ..d.c }`, `collect_sw`; the same `entry::derive`); live words per page returned; no-panic check and device size for the sweep path | small (live-word sum through `places::lsum` lemmas; entry glue: the `entry_ok` clauses do not mention `smin`) | glue: page list from non-zero tops, accounting, spare page, verify mode; `gc-rebuild*` sweep mode | 2-4 agent-days | low |
-| S2 | marking: a caller-supplied mark stack (length a power of two, checked; 64 entries on devices, 4096+ on hosts) instead of the fixed 64-entry array; O(1) page lookup for `mark_val`/`scan_obj` (a glue table indexed by `(addr - base) >> page_shift`, its entries checked against `ftab` at use, the binary search as fallback): no new trust | re-proof of `mark.rs` pieces (`stack_ok` over a slice, `lemma_mask` for the length, `locate` with the table); the marker's statement unchanged | glue: the two tables (E3-like permissions); device: stack stays 64 | 1-2 agent-weeks | medium: `mark.rs` proofs near their limits (`hide` used already); rlimit margin |
+| S2 (done for hosts, section 8: compile-time features instead of caller-supplied storage) | marking: a caller-supplied mark stack (length a power of two, checked; 64 entries on devices, 4096+ on hosts) instead of the fixed 64-entry array; O(1) page lookup for `mark_val`/`scan_obj` (a glue table indexed by `(addr - base) >> page_shift`, its entries checked against `ftab` at use, the binary search as fallback): no new trust | re-proof of `mark.rs` pieces (`stack_ok` over a slice, `lemma_mask` for the length, `locate` with the table); the marker's statement unchanged | glue: the two tables (E3-like permissions); device: stack stays 64 | 1-2 agent-weeks | medium: `mark.rs` proofs near their limits (`hide` used already); rlimit margin |
 | S3 | policy: sweep above `SWEEP_MIN_KB`, compaction trigger by waste, try-hard; generational glue: after a sweeping full collection the kept pages are old | none | policy + MC jobs of the generational glue (`gen-glue*`) | 3-5 days | the waste accumulation under repeated sweeps (prototype gate) |
 | S4 | the single-pass compaction (update and slide in one walk, as the C++ `CompactingVisitor`; the line words give every destination) | new: the slide's frame with references updated on the fly; the statement unchanged | none | 2-3 weeks | high; only if compaction pauses matter after S3 (it runs every 5-10th full collection) |
 | S5 | free-list regions for long dead runs (and their reuse without generations) | new tiling predicates, card scan steps over regions | allocator in the glue slow path | 2-3 weeks | only if a prototype shows long runs in kept pages |
@@ -526,6 +533,107 @@ The collector-side facts the glue relies on are proved: a page with top 0
 holds no marked object, and no word of a marked object changed
 (`swept_all`).
 
+## 8. Stage S2: the marker (branch gc/marker-speed)
+
+### 8.1 Where the marker's time goes ([measured])
+
+Measurement-only builds (`gc-sweep/scripts/measure-marker.patch`: the phase
+timers, the mark-stack size as a compile-time constant, a direct page
+table built by the glue and a "guess" mode, both behind `TOIT_GC_PTAB`;
+`scripts/build-ms.sh`, `marker-matrix.sh`; logs `logs/mm-*.txt`,
+`logs/mg-*.txt`). Medians of 5 runs, modes interleaved per run. The
+machine was busier than for section 1 (absolute times up to 1.3x higher
+there, and two outlier batches at 128 MB): compare within a table.
+
+Mark time, ms (binary search / direct page table):
+
+| stack | 6.6 MB | 26.4 MB | 105.6 MB | rescans (6.6 / 26.4 / 105.6 MB) |
+|---:|---|---|---|---|
+| 64 | 4.51 / 2.56 | 32.5 / 17.9 | 151.7 / 103.6 | mostly 1 / 1-2 / 1-2 |
+| 256 | 5.23 / 3.16 | 23.7 / 13.4 | 155.6 / 80.2 | 1 / 1 / 0-2 |
+| 1024 | 3.42 / 1.90 | 17.1 / 10.8 | 77.9 / 44.7 | 0 / 0 / 0 |
+| 4096 | 3.83 / 2.26 | 17.4 / 12.5 | (outlier) / 42.1 | 0 / 0 / 0 |
+
+- The page lookup: the direct table cuts the marker by 40-45 % at every
+  size and stack, and the heap update by 30-45 %, the slide by 15-35 %
+  (they look up every reference too).
+- The stack: 1024 entries remove every rescan on all three heaps; 256 do
+  not; 4096 gains nothing over 1024.
+- Both: the marker at 1.9 / 10.8 / 44.7 ms, against the C++ marker's 3.5 /
+  13.0 / 50.1 ms (section 1.1, quieter machine): on par or faster.
+- A third cost? callgrind of a full collection run at 26 MB
+  (`callgrind/ms64-large32.out`, `ms4096pt-large32.out`, 3 rounds):
+  with the 64-entry stack 93 % of the trace's instructions are in
+  `rescan`, and `space::find_page` is 33 % of the marker's; with 4096
+  entries and the table the trace drops from 3.60 G to 0.90 G
+  instructions, and what is left in `empty_stack` is the mark-bit and word
+  reads (0.32 G), the marker itself (0.28 G) and the remaining lookup
+  (0.21 G). Header decoding and the class table (`layout.rs`) are visible
+  only in the placement, update and slide (0.17-0.19 G each), not in the
+  marker. No third cost worth a change in the marker.
+- Page address distribution (LP64 host, 32 kB pages, single-process
+  benchmark heaps): the span of the page addresses was exactly the number
+  of pages at every collection (265, 1057, 4228 pages): the pages are
+  contiguous. The 32-bit host with 4 kB pages was not measured (no such
+  build in this stage).
+- The guess instead of the table (`logs/mg-*.txt`, 1024-entry stack): the
+  guess (the page the word would be in if the pages were contiguous from
+  the first, one division, checked against the page table) was as fast as
+  the table or faster (mark 3.09 vs 3.71, 12.9 vs 15.8, 67.0 vs 92.8 ms in
+  the same batch).
+
+### 8.2 What was proved and committed
+
+Decided: **compile-time host settings instead of caller-supplied storage**.
+A caller-supplied mark stack or page table needs the permissions of that
+storage from the C++, i.e. a new clause in `entry::derive`'s `entry_ok` (a
+trusted addition), and an entry signature change that alters the device
+code. Two crate features, set only by host builds (staticlib feature
+`sandbox-gc-host`, chosen by `verified/CMakeLists.txt` when not embedded):
+
+- `large-mark-stack`: `mark::MSTACK` is 1024 instead of 64 (the array lives
+  on the collecting thread's stack: 8 kB on LP64; `lemma_mask` proved for
+  both values);
+- `page-guess`: `space::find_page` first calls `pguess::guess_page` (new
+  module) and returns its page if the guess holds the word; else the binary
+  search as before. `find_page`'s contract is unchanged; the guess uses no
+  memory and nothing new is trusted (it is checked against `ftab`, which is
+  already E1).
+
+So no statement changed (`itrace::traced`, `collect_ip`, `collect_sw`,
+`minor_collect` verify as before, in both configurations), and **the device
+code is identical** (devices build without the features; checked with
+`cmpcode.sh`, section 8.4). On a heap whose pages are not contiguous (other
+processes' pages in between) the guess misses and the binary search runs:
+one division and one table read more per lookup, no less correct. A real
+table (built and checked by verified code) would handle sparse heaps, at
+the price of a storage permission from the C++ (a derive clause): only if
+multi-process hosts show interleaved pages.
+
+### 8.3 Host numbers after the change ([measured], `logs/after-*.txt`)
+
+Committed host settings (`build/bins/feat`) against the previous build
+(64 entries, binary search), interleaved, 5 runs, busy machine:
+
+| live | mark before / after | places | update before / after | slide before / after | total before / after |
+|---:|---|---:|---|---|---|
+| 6.6 MB | 4.14 / 3.69 | 1.9 | 2.77 / 1.87 | 2.97 / 2.40 | 11.75 / 9.81 ms (-17 %) |
+| 26.4 MB | 29.7 / 14.3 | 7.1-7.5 | 12.8 / 7.6 | 13.5 / 9.6 | 63.5 / 38.6 ms (-39 %) |
+| 105.6 MB | 135.0 / 56.1 | 27.3-28.8 | 56.5 / 31.0 | 60.3 / 38.9 | 280.8 / 153.5 ms (-45 %) |
+
+The compacting collection is now 1.45-1.49 ms per MB live at every size
+(was 1.78-2.66), against the C++ compacting collection's 1.0 ms/MB.
+
+The sweeping collection (`collect_sw`) has no glue hook yet (stage S1), so
+its pause is an **estimate**: the marker as measured after the change,
+plus the sweep at 0.5-1x the placement, plus the glue: about 4.6-5.6 ms,
+18-21 ms and 70-83 ms at 6.6 / 26.4 / 105.6 MB live, against the C++
+mark-sweep's 3.9 / 14.5 / 56.6 ms (section 1.1): 1.2-1.5x.
+
+### 8.4 Checks
+
+See section 7 (updated for this branch).
+
 ## 7. Checks of this stage
 
 - `verified/gc/check.sh`: all sections pass, 653 verified at both widths.
@@ -542,3 +650,30 @@ holds no marked object, and no word of a marked object changed
   normalization for xtensa-esp32-none-elf (toolchain toit-esp) and
   thumbv7m-none-eabi (.text 120845 and 107174 bytes, as at the base): the
   new modules are not linked.
+
+Branch gc/marker-speed (stage S2, commit 7f5750d5e):
+
+- `verified/gc/check.sh` verifies the crate four times (gc, gc-host, gc32,
+  gc32-host: without and with the host features): 654 verified, 0 errors
+  in each (653 + `pguess::guess_page`); a probe (`assert(false)` under
+  `cfg(feature = "page-guess")`) failed only in the host runs, so the
+  feature runs do see the feature code. Tests and no-panic sizes as
+  before.
+- `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,rlimit-margin,audit`:
+  passed; rlimit margin passed (largest gc function `fin::fin_node` 39.8 %,
+  unchanged); audit passed (escape hatches unchanged).
+- Device code: `cmpcode.sh WT 9dae5dc6b`: identical after normalization
+  for xtensa-esp32-none-elf and thumbv7m-none-eabi (.text 120845 and
+  107174 bytes): devices build without the features.
+- Seed robustness: `gc-sweep/scripts/bench_crate.sh` (the gc-generational
+  bench with an EXTRA argument), whole crate, crate names lib/toit_gc/zzz x
+  seeds 0-3 x both widths, without and with the host features
+  (`logs/bench-def.txt`, `logs/bench-host.txt`): 24 runs each, no function
+  failed in any run; the widest functions are the existing ones
+  (`places::lemma_inner_step` 17.5-41.1 %, `fin::fin_node` 11.6-39.8 %,
+  `places::do_obj` 7.8-34.8 %); the touched and new ones: `mark::mark_val`
+  8.1-11.2 % (8.1-9.9 % with the features), `mark::rescan` 2.4-3.4 %,
+  `mark::empty_stack` 1.7-2.1 %, `space::find_page` 0.6-0.7 %,
+  `pguess::guess_page` 0.1 %, `mark::lemma_mask` 0.0 %; the sweep modules
+  `sweepst::lemma_sweep_objs` 4.2-4.9 %, `sweep::sweep_page` 2.2-4.2 %, the
+  rest below 1.2 %.
