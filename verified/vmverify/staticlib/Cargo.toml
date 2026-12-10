@@ -72,6 +72,15 @@ panic = "unwind"
 opt-level = 3
 debug = "line-tables-only"
 
+# Hosts: the collector (verified/gc) in one codegen unit, so that its code
+# does not depend on how Cargo partitions the crate. With the default 16
+# units, linking the evacuating collection's entry (sandbox-gc-evacuate)
+# moved the marker's `mark::scan_obj` out of line: every proved collection
+# took 18-55 % more instructions (verified/gc/EVACUATE.md section 9).
+# Devices: the device profile has one unit and LTO already.
+[profile.release.package.toit_gc]
+codegen-units = 1
+
 # Devices (no_std, `--no-default-features --features device-runtime`):
 # no unwinding without std, so a panic aborts (../src/device.rs). The
 # opt-level is the speed/size choice for the firmware (verified/core/
