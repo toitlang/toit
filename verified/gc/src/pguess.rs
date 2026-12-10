@@ -41,7 +41,12 @@ pub fn guess_page(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<us
     if w <= s0 {
         return c.nf;
     }
+    // With the crate feature `page-shift` (hosts): the same quotient by a
+    // shift (`pshift::page_index`).
+    #[cfg(not(feature = "page-shift"))]
     let g = (w - s0) / pb;
+    #[cfg(feature = "page-shift")]
+    let g = crate::pshift::page_index(w - s0, pb);
     if g >= c.nf {
         return c.nf;
     }

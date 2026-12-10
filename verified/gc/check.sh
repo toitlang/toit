@@ -59,7 +59,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-HOST_FEATURES="--cfg feature=\"large-mark-stack\" --cfg feature=\"page-guess\""
+HOST_FEATURES="--cfg feature=\"large-mark-stack\" --cfg feature=\"page-guess\" --cfg feature=\"page-shift\""
 want() { [ -z "$ONLY" ] || [[ ",$ONLY," == *",$1,"* ]]; }
 
 FAILED=0
