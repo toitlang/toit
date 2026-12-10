@@ -147,11 +147,19 @@ defer() {
 #   RUN_KNOWN_NOVERDICT=1  also run the jobs known to give no verdict
 #   RUN_MC=0          skip the model-checker jobs (VeriFast iterations)
 #   RUN_MC_JOBS=N     at most N of this run's model-checker jobs at once
+#   RUN_RETRY=0       no second run of a CPU timeout on a loaded machine (mc_run)
+#   RUN_RETRY_LOAD    the load from which a CPU timeout runs once more (the
+#                     physical cores), RUN_RETRY_SCALE times the CPU time (2)
+#   RUN_RECHECKS      at most that many rechecks of a mutant whose first
+#                     violation is another harness assertion (3; mc-verdict.sh)
 # Each job's verdict, time and peak memory (resident and virtual, of its
 # whole process tree, sampled every second) are appended to
 # $ACXX_WORK/logs/model-check-TIER.tsv.
 gb_to_mb() { awk -v g="$1" -v s="${2:-1}" 'BEGIN {printf "%d", g * s * 1024}'; }
 MC_BUDGET_MB=$(gb_to_mb "${RUN_MEM_BUDGET:-40}")
+# The machine's physical cores (mc_run: above that load, CPU time inflates).
+MC_CORES=$(lscpu -p=core,socket 2> /dev/null | grep -v '^#' | sort -u | wc -l)
+[ "$MC_CORES" -gt 0 ] || MC_CORES=$(nproc)
 MC_STATS="$ACXX_WORK/logs/model-check-$TIER.tsv"
 [ -f "$MC_STATS" ] || printf 'job\ttier\tverdict\tseconds\tpeak_rss_mb\tpeak_vm_mb\tcap_mb\ttimeout_s\tdate\tdetail\n' > "$MC_STATS"
 MC_MEMFILE="$ACXX_HOME/work/model-check-memory"
@@ -391,8 +399,13 @@ mc_slot_acquire() {
 # mc_sample PID FILE: writes the peak resident and virtual size (kB) of
 # PID's process tree to FILE, every second, while PID runs.
 mc_sample() {
-  local root="$1" out="$2" rss=0 vm=0 all frontier kids r v p
+  local root="$1" out="$2" rss=0 vm=0 all frontier kids r v p load peak_load=0 l
   while [ -e "/proc/$root" ]; do
+    # The machine's load (1-minute average, in hundredths): its peak.
+    read -r load _ < /proc/loadavg
+    l=${load/./}
+    l=$((10#$l))
+    (( l > peak_load )) && peak_load=$l
     all="$root"
     frontier="$root"
     while kids=$(pgrep -d, -P "$frontier" 2> /dev/null) && [ -n "$kids" ]; do
@@ -403,9 +416,18 @@ mc_sample() {
       awk '/^VmHWM:/ {r += $2} /^VmPeak:/ {v += $2} END {print r + 0, v + 0}')
     (( r > rss )) && rss=$r
     (( v > vm )) && vm=$v
-    echo "$rss $vm" > "$out"
+    echo "$rss $vm $peak_load" > "$out"
     sleep 1
   done
+  # The sampler's own CPU time (it and its children), which mc_run's
+  # measurement of the job leaves out.
+  times > "$out.cpu"
+}
+
+# The CPU time (user + system, seconds) of a shell and its waited-for
+# children in the output of `times`.
+shell_cpu() {
+  awk '{ split($1, u, "m"); split($2, s, "m"); t += u[1] * 60 + u[2] + s[1] * 60 + s[2] } END { printf "%.1f", t }' "$1"
 }
 
 # The CPU time (user + system, seconds) of the waited-for children in the
@@ -415,21 +437,30 @@ children_cpu() {
   awk 'NR == 2 { split($1, u, "m"); split($2, s, "m"); printf "%.1f", u[1] * 60 + u[2] + s[1] * 60 + s[2] }' "$1"
 }
 
-# mc_run NAME LOG COMMAND...: runs COMMAND (output to LOG) under the cap and
-# the CPU-time timeout mc_select set, and classifies it: MC_VERDICT pass, fail or
-# noverdict, MC_REASON, and MC_USAGE (time and peak memory).
-mc_run() {
+# mc_run_once NAME LOG COMMAND...: runs COMMAND (output to LOG) under the cap
+# and the CPU-time timeout mc_select set, and classifies it: MC_VERDICT pass,
+# fail or noverdict, MC_REASON, and MC_USAGE (time and peak memory);
+# MC_CPU_OUT is 1 when it ran out of CPU time, and MC_LOAD_PEAK the peak
+# load (hundredths of the 1-minute average: at the start or sampled while
+# it ran). mc_run (below) runs it.
+mc_run_once() {
   local name="$1" log="$2"
   shift 2
   local cap_kb=$((MC_CAP_MB * 1024)) peak="$log.peak" start end status pid sampler rss vm
   mc_slot_acquire
   mem_acquire "$MC_CAP_MB" "$name"
   start=$(date +%s%N)
-  echo "0 0" > "$peak"
+  echo "0 0 0" > "$peak"
+  rm -f "$peak.cpu"
   # The timeout is CPU time (ulimit -t: the model checkers are single
-  # threaded), so that a loaded machine makes the run slower, not the
-  # verdict a no-verdict; the wall clock only bounds a job that does not
-  # get the CPU at all (RUN_WALL_FACTOR times the timeout, 4).
+  # threaded), so that a loaded machine makes the run slower, mostly; the
+  # wall clock only bounds a job that does not get the CPU at all
+  # (RUN_WALL_FACTOR times the timeout, 4). Load still inflates CPU time on
+  # this machine (two hardware threads per core, lower clocks, shared caches
+  # and memory bandwidth): from a job's fastest run, about 1.1 times at a
+  # load below 16 (its cores), 1.4 at 16 to 24, 1.6 above 24, and 3 to 4
+  # times at worst (README, "Load and the CPU-time cap"); mc_run retries a
+  # CPU timeout on a loaded machine once.
   # (The soft CPU limit first: a hard limit below the soft one, unlimited
   # until then, is refused, and the hard limit was never set before
   # 2026-12-10.)
@@ -451,10 +482,17 @@ mc_run() {
   wait "$sampler"
   end=$(date +%s%N)
   times > "$log.times"
-  cpu=$(awk -v a="$cpu0" -v b="$(children_cpu "$log.times")" 'BEGIN { printf "%.1f", b - a }')
+  # (The sampler, a waited-for child too, left out.)
+  cpu=$(awk -v a="$cpu0" -v b="$(children_cpu "$log.times")" -v s="$(shell_cpu "$peak.cpu" 2> /dev/null)" 'BEGIN { printf "%.1f", b - a - s }')
   mem_release
   exec 5>&-
-  read -r rss vm < "$peak"
+  local peak_load
+  read -r rss vm peak_load < "$peak"
+  MC_LOAD_PEAK=$((10#${load/./}))
+  (( ${peak_load:-0} > MC_LOAD_PEAK )) && MC_LOAD_PEAK=$peak_load
+  local peak_text
+  peak_text=$(awk -v p="$MC_LOAD_PEAK" 'BEGIN { printf "%.2f", p / 100 }')
+  MC_CPU_OUT=0
   local tenths=$(((end - start) / 100000000))
   local secs="$((tenths / 10)).$((tenths % 10))"
   MC_USAGE=$(awk -v s="$secs" -v r="$rss" -v v="$vm" -v c="$MC_CAP_MB" \
@@ -474,7 +512,8 @@ mc_run() {
     MC_REASON=""
   elif [ $status -eq 152 ] || { [ $status -eq 137 ] && awk -v c="$cpu" -v t="$MC_TIMEOUT" 'BEGIN { exit !(c >= t) }'; }; then
     MC_VERDICT=noverdict
-    MC_REASON="out of CPU time ($MC_TIMEOUT s, load $load at the start)"
+    MC_REASON="out of CPU time ($MC_TIMEOUT s, load $load at the start, peak $peak_text)"
+    MC_CPU_OUT=1
   elif [ $status -eq 124 ] || { [ $status -eq 137 ] && (( tenths >= wall_limit * 10 )); }; then
     MC_VERDICT=noverdict
     MC_REASON="wall-clock timeout after $wall_limit s (load $load at the start)"
@@ -490,14 +529,20 @@ mc_run() {
     MC_REASON="error (exit $status)"
   fi
   printf '%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%s\t%s\n' "$name" "$TIER" "$MC_VERDICT" "$secs" $((rss / 1024)) $((vm / 1024)) \
-    "$MC_CAP_MB" "$MC_TIMEOUT" "$(date -Is)" "load=$load cpu=$cpu${MC_REASON:+; $MC_REASON}" >> "$MC_STATS"
-  # The configuration the job ran in, from its command line (the evidence
-  # counts them; device-mc-check.sh requires the device runs): word width,
-  # page size (src/top.h: 4 KB with 32-bit words and TOIT_FREERTOS, or with
-  # TOIT_HOST_SMALL_PAGES), platform branches (esp32: the firmware's platform
-  # macros; freertos: TOIT_FREERTOS alone; ec618: the EC618 CBMC jobs, preprocessed
-  # by its GCC; host), and the devices' data
-  # layout and char (abi: the ILP32-abi variants' -Wp,-malign-double).
+    "$MC_CAP_MB" "$MC_TIMEOUT" "$(date -Is)" "load=$load peakload=$peak_text cpu=$cpu${MC_REASON:+; $MC_REASON}" >> "$MC_STATS"
+}
+
+# mc_config_row NAME COMMAND...: the job's row of model-check-config.tsv
+# (MC_VERDICT its verdict): the configuration the job ran in, from its
+# command line (the evidence counts them; device-mc-check.sh requires the
+# device runs): word width, page size (src/top.h: 4 KB with 32-bit words and
+# TOIT_FREERTOS, or with TOIT_HOST_SMALL_PAGES), platform branches (esp32:
+# the firmware's platform macros; freertos: TOIT_FREERTOS alone; ec618: the
+# EC618 CBMC jobs, preprocessed by its GCC; host), and the devices' data
+# layout and char (abi: the ILP32-abi variants' -Wp,-malign-double).
+mc_config_row() {
+  local name="$1"
+  shift
   local w words=64 pages=32k platform=host abi=
   for w in "$@"; do
     case "$w" in
@@ -512,9 +557,33 @@ mc_run() {
   # checker's call (ec618_cbmc) names its platform (MC_PLATFORM).
   [ -n "${MC_PLATFORM:-}" ] && platform="$MC_PLATFORM"
   [ $words = 32 ] && [ $platform != host ] && pages=4k
-  # (A recheck, mc-verdict.sh, is no job of its own.)
-  [ -n "${MC_RECHECK:-}" ] ||
-    printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$MC_VERDICT" "$words" "$pages" "$platform$abi" >> "$JOBS/model-check-config.tsv"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$MC_VERDICT" "$words" "$pages" "$platform$abi" >> "$JOBS/model-check-config.tsv"
+}
+
+# mc_run NAME LOG COMMAND...: mc_run_once; when it ran out of CPU time and
+# the machine's load (at the start or while it ran) was at least
+# RUN_RETRY_LOAD (default MC_CORES, the physical cores), once more with
+# RUN_RETRY_SCALE (2) times the CPU time, with a RETRY line in the output;
+# the verdict line of the second run says so, and the first run's log is
+# kept as LOG.first. Load inflates CPU time (mc_run_once: up to four times
+# for one input), so a CPU timeout on a loaded machine says little about
+# the job; a second timeout is a NOVERDICT as before. RUN_RETRY=0: no
+# retry.
+# Then the job's row of model-check-config.tsv (none for a recheck,
+# mc-verdict.sh: no job of its own).
+mc_run() {
+  local name="$1" log="$2" first
+  mc_run_once "$@"
+  if [ "$MC_VERDICT" = noverdict ] && [ "$MC_CPU_OUT" = 1 ] && [ "${RUN_RETRY:-1}" != 0 ] &&
+      (( MC_LOAD_PEAK >= ${RUN_RETRY_LOAD:-$MC_CORES} * 100 )); then
+    first="$MC_REASON ($MC_USAGE)"
+    mv "$log" "$log.first"
+    local MC_TIMEOUT=$((MC_TIMEOUT * ${RUN_RETRY_SCALE:-2}))
+    printf 'RETRY %-40s %s; once more with %d s of CPU time (the first run: %s)\n' "$name" "$first" "$MC_TIMEOUT" "$log.first"
+    mc_run_once "$@"
+    MC_USAGE="$MC_USAGE; after a RETRY: $first"
+  fi
+  [ -n "${MC_RECHECK:-}" ] || mc_config_row "$name" "${@:3}"
 }
 
 # mc_report NAME DETAIL LOG: prints the line for the last mc_run; returns 1
@@ -4958,6 +5027,10 @@ fi
   echo "lines_failed=$(grep -c '^FAIL ' "$JOBS/verdicts.txt")"
   echo "lines_noverdict=$(grep -c '^NOVERDICT ' "$JOBS/verdicts.txt")"
   echo "lines_skipped=$(grep -c '^SKIP ' "$JOBS/verdicts.txt")"
+  # The CPU timeouts on a loaded machine run once more (mc_run), and the
+  # mutants killed by a recheck (mc-verdict.sh).
+  echo "lines_retry=$(cat "$JOBS"/[0-9]*.log 2> /dev/null | grep -c '^RETRY ')"
+  echo "lines_killed_by_recheck=$(grep -c '^ok .*(recheck [0-9]' "$JOBS/verdicts.txt")"
   # The model-checker jobs by the configuration they ran in (mc_run; the
   # list itself is model-check-config.tsv in the run's log directory).
   if [ -f "$JOBS/model-check-config.tsv" ]; then
