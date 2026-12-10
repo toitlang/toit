@@ -474,7 +474,14 @@ the same way (every reference the marker follows is looked up).
   sweeping mode without a finding. The host ctests were not re-run on this
   branch (the quotient is proved equal: no behaviour changed).
 - Seed/name stress (`gc-generational/bench_crate.sh`, widths 64/32, names
-  lib/toit_gc/zzz, seeds 0-3): `logs/checks-bench.log` (section 7).
+  lib/toit_gc/zzz, seeds 0-3; the crate's default features, so
+  `pshift::page_index` in every run, the switch in `guess_page` in
+  check.sh's host configurations above): 24 runs, no failure anywhere;
+  widest `places::lemma_inner_step` 17.5-41.1 % of its limit
+  (`logs/checks-bench.log`; the script's exit code 141 is `head` closing
+  its pipe). For P2's risk: `slide::slide_obj` peaks at 26.4 %, `slide`
+  at 20.1 %, `update::update_heap` at 12.5 %: a fused `slide_obj` has
+  room under 50 % if the per-word reasoning moves into lemmas.
 
 ## 6. Recommendation
 
