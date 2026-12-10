@@ -841,6 +841,17 @@ table (built and checked by verified code) would handle sparse heaps, at
 the price of a storage permission from the C++ (a derive clause): only if
 multi-process hosts show interleaved pages.
 
+*Update (LOOKUP.md, branch gc/page-lookup):* they do (2-4 processes: as
+many holes as pages or more, the guess hits 0-1 %), evacuations leave
+holes in single heaps, and a word outside every from-space page (17-28 %
+of the lookups on mixed, 91 % on hog) also paid a full binary search.
+Host feature `page-bracket`: behind the unchanged guess, a cold
+out-of-line bracketed search (page 0, the guesses from below and above,
+then the binary search; dense holes go to the binary search at once),
+proved under `find_page`'s contract, no new input or derive clause.
+Measured: single heaps mixed -13..-25 %, hog -55..-68 %, contiguous
+within 1 %; several interleaved heaps +23-35 % (LOOKUP.md 5, 7).
+
 ### 8.3 Host numbers after the change ([measured], `logs/after-*.txt`)
 
 Committed host settings (`build/bins/feat`) against the previous build

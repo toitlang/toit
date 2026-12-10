@@ -1643,6 +1643,17 @@ could keep freed evacuated pages for the next allocations); it costs total
 GC work, not the longest pause (the longest is an evacuation, whose table
 has no holes).
 
+*Update (LOOKUP.md, branch gc/page-lookup):* measured per lookup, the
+holes explain roughly half of the penalty in instructions (large 128: 2.2
+M of an evacuate-mode sweep's 7.0 M lookups searched, about 9 iterations
+each); and a second cost was hidden in both modes: words outside every
+from-space page (above the last or below the first: 17-28 % of the
+lookups on mixed, 91 % on hog) searched the whole table to find nothing.
+The variation by layout remains (hog: two values per mode either way, see
+LOOKUP.md section 5). The host feature
+`page-bracket` (proved, no new input) handles both; results in LOOKUP.md
+section 5.
+
 #### 9.5.2 Per run: the policy's longest pause, total work, waste, peak pages [measured]
 
 | workload | mode | sweeps / evacuations / compactions | longest Minstr (x C++ longest) | longest thread CPU ms | GC Minstr | waste | peak pages |
