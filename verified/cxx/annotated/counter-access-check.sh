@@ -58,6 +58,10 @@
 #                 gives toit_vm under TOIT_SANDBOX_RUST_GC_ENABLED, so
 #                 src/sandbox_gc.cc's glue; TOIT_SANDBOX_GC=rust-inplace-all
 #                 picks the same code at run time);
+#   host-rgc-sweep  host-rgc with the sweeping collection's glue (CMake
+#                 TOIT_SANDBOX_RUST_GC_SWEEP, hosts only: src/CMakeLists.txt's
+#                 TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED block; skipped for a root
+#                 without that block);
 #   esp32         the device configuration (env.sh device_cxx_flags: the
 #                 firmware's defines, so the TOIT_FREERTOS/TOIT_ESP32
 #                 branches);
@@ -68,7 +72,8 @@
 # The other configurations parse the units that name a counter field or a
 # watched function (a header's inline function is parsed in every unit
 # that includes it), and of those only the ones whose preprocessed text
-# differs from the reference configuration's (host-rgc: host; esp32-rgcall:
+# differs from the reference configuration's (host-rgc: host;
+# host-rgc-sweep: host-rgc; esp32-rgcall:
 # esp32; esp32-rgc: esp32-rgcall): the same tokens give the same accesses,
 # already found there. The other Kconfig options of the collector only
 # select constants. The device configurations are skipped with a note when
@@ -110,17 +115,35 @@ rust_gc_defines() {
   printf -- '-D%s\n' $defs
 }
 
+# The definitions of the sweeping collection's glue (src/CMakeLists.txt's
+# `if (TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED)` block; hosts, on top of the proved
+# collector's), as -D flags, of root $1; nothing when the root has no such
+# block (then host-rgc-sweep is skipped).
+rust_gc_sweep_defines() {
+  local defs
+  defs=$(awk '/^if \(TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED\)/ { on = 1; next }
+              on && /^endif/ { exit }
+              on && /target_compile_definitions\(toit_vm/ { sub(/.*(PUBLIC|PRIVATE) */, ""); sub(/\).*/, ""); print }' "$1/src/CMakeLists.txt")
+  [ -n "$defs" ] && printf -- '-D%s\n' $defs
+  return 0
+}
+
 # The compiler flags of the units $3... of root $1 in configuration $2
-# (host, host-rgc or a device target), one line per unit ("UNIT FLAGS",
-# the flags quoted), into $WORK/flags.CONFIG; status 3 when the device
-# configuration is missing.
+# (host, host-rgc, host-rgc-sweep or a device target), one line per unit
+# ("UNIT FLAGS", the flags quoted), into $WORK/flags.CONFIG; status 3 when
+# the device configuration is missing.
 unit_flags() {
-  local root="$1" config="$2" unit flags=() extra=()
+  local root="$1" config="$2" unit flags=() extra=() sweep=()
   shift 2
-  if [ "$config" = host-rgc ]; then
+  if [ "$config" = host-rgc ] || [ "$config" = host-rgc-sweep ]; then
     mapfile -t extra < <(rust_gc_defines "$root") && [ ${#extra[@]} -gt 0 ] || return 1
   fi
-  if [ "$config" = host ] || [ "$config" = host-rgc ]; then
+  if [ "$config" = host-rgc-sweep ]; then
+    mapfile -t sweep < <(rust_gc_sweep_defines "$root")
+    [ ${#sweep[@]} -gt 0 ] || return 3
+    extra+=("${sweep[@]}")
+  fi
+  if [ "$config" = host ] || [ "$config" = host-rgc ] || [ "$config" = host-rgc-sweep ]; then
     vm_cxx_flags "$root"
     flags=("${VM_CXX_FLAGS[@]}" "${extra[@]}" -DTOIT_VERIFICATION_EPOCH=0)
     for unit in "$@"; do
@@ -318,6 +341,16 @@ found_set() {
     scan "$root" host-rgc "${cunits[@]}" > "$WORK/found.host-rgc" || return 1
     echo "note: host-rgc: ${#cunits[@]} of ${#dunits[@]} units parsed"
     sort -u "$WORK/found" "$WORK/found.host-rgc" -o "$WORK/found"
+    unit_flags "$root" host-rgc-sweep "${dunits[@]}"
+    r=$?
+    if [ "$r" = 0 ]; then
+      mapfile -t cunits < <(changed_units "$root" host-rgc-sweep host-rgc "${dunits[@]}")
+      scan "$root" host-rgc-sweep "${cunits[@]}" > "$WORK/found.host-rgc-sweep" || return 1
+      echo "note: host-rgc-sweep: ${#cunits[@]} of ${#dunits[@]} units parsed"
+      sort -u "$WORK/found" "$WORK/found.host-rgc-sweep" -o "$WORK/found"
+    elif [ "$r" != 3 ]; then
+      return 1
+    fi
   fi
   if [ "$HOST_ONLY" = 0 ]; then
     local config ref

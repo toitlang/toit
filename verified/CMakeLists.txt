@@ -107,10 +107,18 @@ option(TOIT_SANDBOX "Support sandboxed (untrusted) containers" ON)
 # TOIT_SANDBOX_RUST_GC, which makes it the collector of every untrusted
 # process. Trusted processes keep the generational collector either way.
 option(TOIT_SANDBOX_RUST_GC "Link the proved in-place collector for sandboxed heaps" OFF)
+# Hosts only, needs TOIT_SANDBOX_RUST_GC, default off: the proved collector's
+# sweeping full collection (verified/gc/SWEEP.md: crate feature `sweep`,
+# src/sandbox_gc.cc's glue under TOIT_SANDBOX_RUST_GC_SWEEP), selected per run
+# with TOIT_SANDBOX_GC=rust-sweep or rust-sweep-all. What the glue does with
+# its results is a PROPOSED amendment of the assumption sandbox_gc_verdicts
+# (SWEEP.md section 6), not in force; embedded builds ignore the option.
+option(TOIT_SANDBOX_RUST_GC_SWEEP "Hosts: link the proved collector's sweeping collection (SWEEP.md, proposed)" OFF)
 
 set(TOIT_VERIFIED_CORE_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_SANDBOX_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_SANDBOX_RUST_GC_ENABLED OFF CACHE INTERNAL "")
+set(TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_VERIFIED_CORE_INFER_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_VERIFIED_CORE_CHECKED_LOOP_ENABLED OFF CACHE INTERNAL "")
 if (NOT TOIT_VERIFIED_CORE)
@@ -129,6 +137,11 @@ if (TOIT_SANDBOX AND TOIT_SANDBOX_RUST_GC)
   set(TOIT_SANDBOX_RUST_GC_ENABLED ON CACHE INTERNAL "")
 elseif (TOIT_SANDBOX_RUST_GC)
   message(WARNING "TOIT_SANDBOX_RUST_GC needs TOIT_SANDBOX; building without the proved collector")
+endif()
+if (TOIT_SANDBOX_RUST_GC_SWEEP AND TOIT_SANDBOX_RUST_GC_ENABLED AND NOT ${TOIT_IS_EMBEDDED})
+  set(TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED ON CACHE INTERNAL "")
+elseif (TOIT_SANDBOX_RUST_GC_SWEEP)
+  message(WARNING "TOIT_SANDBOX_RUST_GC_SWEEP needs TOIT_SANDBOX_RUST_GC on a host build; building without the sweeping collection")
 endif()
 set(TOIT_VERIFIED_CORE_INFER_ENABLED ${TOIT_VERIFIED_CORE_INFER} CACHE INTERNAL "")
 set(TOIT_VERIFIED_CORE_CHECKED_LOOP_ENABLED ${TOIT_VERIFIED_CORE_CHECKED_LOOP} CACHE INTERNAL "")
@@ -192,6 +205,9 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
   file(GLOB_RECURSE VCORE_GC_SOURCES CONFIGURE_DEPENDS "${TOIT_VERIFIED_CORE_SOURCE_DIR}/gc/src/*.rs")
   list(APPEND VCORE_SOURCES ${VCORE_GC_SOURCES} "${TOIT_VERIFIED_CORE_SOURCE_DIR}/gc/Cargo.toml")
   list(APPEND VCORE_FEATURES sandbox-gc)
+endif()
+if (TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED)
+  list(APPEND VCORE_FEATURES sandbox-gc-sweep)
 endif()
 
 if (TOIT_VERIFIED_CORE_INFER)

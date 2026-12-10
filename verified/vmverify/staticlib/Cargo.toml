@@ -47,6 +47,9 @@ split-loop = ["toit_vmverify/split-loop"]
 # The proved in-place collector for sandboxed heaps (verified/gc, CMake and
 # Kconfig TOIT_SANDBOX_RUST_GC): without the feature the crate is not built.
 sandbox-gc = ["dep:toit_gc"]
+# Hosts: the sweeping collection's C entry as well (CMake
+# TOIT_SANDBOX_RUST_GC_SWEEP; verified/gc/SWEEP.md, proposed).
+sandbox-gc-sweep = ["sandbox-gc", "toit_gc/sweep"]
 
 [dependencies]
 toit_vmverify = { path = "..", default-features = false }

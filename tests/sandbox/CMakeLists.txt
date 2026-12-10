@@ -113,6 +113,19 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
   set_tests_properties(${file} PROPERTIES TIMEOUT 300 ENVIRONMENT
       "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
 endif()
+# The sweeping full collection (hosts, CMake TOIT_SANDBOX_RUST_GC_SWEEP;
+# verified/gc/SWEEP.md): the test runs its program's scenarios with
+# TOIT_SANDBOX_GC=rust-sweep[-all] in the verify mode.
+if (TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED)
+  set(file "tests/sandbox/rust-gc/sweep-test.toit")
+  add_test(
+    NAME ${file}
+    COMMAND $<TARGET_FILE:toit.run> ${file} $<TARGET_FILE:toit.run>
+    WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+    )
+  set_tests_properties(${file} PROPERTIES TIMEOUT 600 ENVIRONMENT
+      "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
+endif()
 
 # The sandbox network services (experimental, docs/sandbox-policy.md,
 # "Network access"). The tests are their own project (they use the http

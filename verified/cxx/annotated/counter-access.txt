@@ -50,6 +50,9 @@ watch ::toit::TwoSpaceHeap::collect_old_space
 watch ::toit::TwoSpaceHeap::copying_allocate_slow
 watch ::toit::TwoSpaceHeap::collect
 watch ::toit::SandboxRustCollector::collect
+# The sweeping collection's glue (CMake TOIT_SANDBOX_RUST_GC_SWEEP, hosts
+# only: the host-rgc-sweep configuration; verified/gc/SWEEP.md, PROPOSED).
+watch ::toit::SandboxRustCollector::apply_sweep
 
 # The writers (every function that writes a counter field).
 write src/heap.cc ObjectHeap::ObjectHeap -- a new heap's first limit (the base case: heap-quota-run)
@@ -72,6 +75,8 @@ write src/third_party/dartino/object_memory_mark_sweep.cc OldSpace::mark_chunk_e
 # knobs) writes no counter field.
 write src/sandbox_gc.cc TwoSpaceHeap::copying_allocate_slow -- the copying space grows by a page, from the system heap or a trusted heap's page pool, or reopens a page's tail (GROW: heap-quota-rust-grow, heap-quota-rust-step)
 write src/sandbox_gc.cc SandboxRustCollector::collect -- the copying space's page list after the proved collection: pages 0..tn-1 and the spare page kept, the others freed; a heap without pages gets one fresh page (gc-rebuild-empty, gc-rebuild, gc-rebuild-two: groups pages, accounting, failure; its contract H-GC-R in heap-quota-rust-step's LIMIT)
+# The sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP; host-rgc-sweep).
+write src/sandbox_gc.cc SandboxRustCollector::apply_sweep -- hosts only (CMake TOIT_SANDBOX_RUST_GC_SWEEP, never in a device build): the copying space's page list after a sweep: the pages with a non-zero new top in table order, then at most one page of top 0 as the allocation page, the others freed (gc-rebuild-sweep, gc-rebuild-sweep-two: groups pages, window, accounting, failure; PROPOSED amendment S3-S6 of sandbox_gc_verdicts, verified/gc/SWEEP.md section 6)
 
 # The callers of the watched functions.
 call ObjectHeap::update_pending_limit src/heap.cc ObjectHeap::ObjectHeap -- construction (heap-quota-run)
@@ -125,3 +130,4 @@ call TwoSpaceHeap::copying_allocate_slow src/third_party/dartino/two_space_heap.
 call TwoSpaceHeap::collect src/heap.cc ObjectHeap::gc -- the collection with TOIT_SANDBOX_COPYING_HEAP: a copying-mode heap by heap-quota-rust-step's LIMIT (by the contract H-GC-R) and gc-rebuild-* (TwoSpaceHeap::collect with SandboxRustCollector::collect, real code); any other heap by the next line
 call TwoSpaceHeap::collect_new_space src/sandbox_gc.cc TwoSpaceHeap::collect -- reviewed: a heap not in the copying mode (trusted heaps; on hosts with TOIT_SANDBOX_GC unset, every heap) collects with the generational driver as the default build does (heap-quota-gc-* prove collect_new_space called by ObjectHeap::gc directly, without TOIT_SANDBOX_COPYING_HEAP; this branch of `if (copying_)` adds only the prototypes' statistics, so no job runs it)
 call SandboxRustCollector::collect src/sandbox_gc.cc TwoSpaceHeap::collect -- the proved collection (gc-rebuild-*)
+call SandboxRustCollector::apply_sweep src/sandbox_gc.cc SandboxRustCollector::collect -- hosts only (TOIT_SANDBOX_RUST_GC_SWEEP): after a sweep (gc-rebuild-sweep*)

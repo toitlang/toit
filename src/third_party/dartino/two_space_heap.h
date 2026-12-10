@@ -130,8 +130,16 @@ class TwoSpaceHeap {
   // last one up to the top).
   word new_space_used() const {
     if (!copying_) return semi_space_.used();
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+    // After a sweep the fillers below the tops are not used (src/sandbox_gc.cc,
+    // SandboxRustCollector::apply_sweep): the used bytes are the live ones and
+    // what was allocated since.
+    if (semi_space_.chunk_list_.is_empty()) return copying_closed_used_ - copying_waste_;
+    return copying_closed_used_ + (semi_space_.top() - copying_current_chunk()->start()) - copying_waste_;
+#else
     if (semi_space_.chunk_list_.is_empty()) return copying_closed_used_;
     return copying_closed_used_ + (semi_space_.top() - copying_current_chunk()->start());
+#endif
   }
 
   // The page the copying mode allocates in: the last one, except after the
@@ -241,6 +249,22 @@ class TwoSpaceHeap {
   // RustGcWhy; a diagnostic) and the bytes in use after the last collection.
   uint8 rust_gc_why_ = 0;
   uword rust_gc_used_after_ = 0;
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+  // CMake TOIT_SANDBOX_RUST_GC_SWEEP (hosts), TOIT_SANDBOX_GC=rust-sweep or
+  // rust-sweep-all: full collections sweep instead of compacting unless the
+  // policy (rust_sweep_decide, src/sandbox_gc.cc) asks for a compaction.
+  bool rust_sweep_ = false;
+  // The bytes of one-word fillers the last sweep left below the tops of the
+  // kept pages (0 after a compaction), and the pages it kept: the
+  // compaction trigger and the used bytes (new_space_used).
+  uword copying_waste_ = 0;
+  uword rust_sweep_kept_ = 0;
+  // Whether the next full collection sweeps (true) or compacts, for a
+  // collection that tries hard or not and the reason [why] (RustGcWhy);
+  // the decision's reason in rust_sweep_reason_ (RustSweepReason).
+  bool rust_sweep_decide(bool try_hard, int why);
+  uint8 rust_sweep_reason_ = 0;
+#endif
 
  public:
   // The limit a collection of a trusted heap installs: at least [pending]

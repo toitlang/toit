@@ -307,6 +307,12 @@ endif()
 if (TOIT_SANDBOX_RUST_GC_ENABLED)
   target_compile_definitions(toit_vm PUBLIC TOIT_SANDBOX_RUST_GC TOIT_SANDBOX_COPYING_HEAP)
 endif()
+# The sweeping collection's glue (hosts, verified/CMakeLists.txt
+# TOIT_SANDBOX_RUST_GC_SWEEP; verified/gc/SWEEP.md). PUBLIC for the same
+# reason: it changes TwoSpaceHeap's layout.
+if (TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED)
+  target_compile_definitions(toit_vm PUBLIC TOIT_SANDBOX_RUST_GC_SWEEP)
+endif()
 # The C++ prototypes of the sandbox collectors (src/sandbox_gc.cc: the
 # copying and the in-place collector, TOIT_SANDBOX_GC=copying|inplace, the
 # heap dumps of verified/gc's differential test, TOIT_GC_STATS): hosts
