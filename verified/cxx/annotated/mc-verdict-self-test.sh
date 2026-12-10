@@ -19,6 +19,12 @@
 #   check-between    the other property fails first, then the recheck shows
 #                    the overflow before the expected property: not killed
 #                    (a recheck keeps ESBMC's checks; the second is refused).
+#   two-others       two other properties fail first: killed by the second
+#                    recheck (the dropped assertions accumulate);
+#   model-first      an assertion outside the harness (a model's header)
+#                    fails first: not killed, no recheck;
+#   source-first     the same header as a mutated source (ACXX_WORK/
+#                    mutant-src/): not killed, no recheck.
 # Exit status 0 when every case has its verdict, 1 otherwise, 3 when ESBMC
 # is not installed (verified/cxx/install-tools.sh esbmc).
 set -uo pipefail
@@ -85,8 +91,13 @@ check other-first yes 1 -DVIOLATE_OTHER -DVIOLATE_EXPECTED
 check only-other no 1 -DVIOLATE_OTHER
 check check-first no 1 -DVIOLATE_EXPECTED -DOVERFLOW_FIRST
 check check-between no 2 -DVIOLATE_OTHER -DVIOLATE_EXPECTED -DOVERFLOW_BETWEEN
+check two-others yes 2 -DVIOLATE_OTHER -DSECOND_OTHER -DVIOLATE_EXPECTED
+check model-first no 0 -DVIOLATE_EXPECTED -DOTHER_IN_MODEL "-I$ANNOTATED_DIR/tests"
+mkdir -p "$WORK/mutant-src/src"
+cp tests/mc_verdict_selftest_model.h "$WORK/mutant-src/src/"
+check source-first no 0 -DVIOLATE_EXPECTED -DOTHER_IN_MODEL "-I$WORK/mutant-src/src"
 if [ $failures -ne 0 ]; then
   echo "mc-verdict self-test: $failures case(s) with the wrong verdict"
   exit 1
 fi
-echo "mc-verdict self-test: all 5 cases have their verdict"
+echo "mc-verdict self-test: all 8 cases have their verdict"

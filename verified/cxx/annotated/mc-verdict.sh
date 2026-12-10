@@ -19,12 +19,31 @@
 # assertion stay, and ESBMC assumes none of the dropped ones. The mutant is
 # killed only when such a run prints a trace whose first violation is the
 # expected property: a counterexample, on that run, to exactly that
-# property, on which no kept check fails before it.
+# property, on which no kept check fails before it. What that admits: the
+# trace may pass a dropped harness assertion that failed, also one in a
+# stub that checks what the code under test hands it (a callee's
+# precondition, such as "only the heap's pages are freed") and then goes on
+# with its modelled behaviour; the verdict line names every dropped
+# assertion ("first without: ..."). It is the per-claim meaning of ESBMC's
+# --multi-property.
 
 # mc_violation_line LOG N: line N (1: the location, 2: the message) of the
 # first "Violated property:" block of LOG, without its indentation.
 mc_violation_line() {
   sed -n '/^Violated property:$/{n;'"$([ "$2" = 2 ] && echo 'n;')"'s/^  //p;q}' "$1"
+}
+
+# mc_harness_location LOC: whether LOC (a "file F line N ..." line of
+# ESBMC's) is in a harness file: ../harness/ (run.sh runs in
+# verified/cxx/annotated) or the inputs run.sh prepares under ACXX_WORK,
+# not the mutated or substituted copies of src/ there.
+mc_harness_location() {
+  case "$1" in
+    "file ../harness/"*) return 0 ;;
+    "file $ACXX_WORK/mutant-src/"* | "file $ACXX_WORK/variant-src/"*) return 1 ;;
+    "file $ACXX_WORK/"*) return 0 ;;
+  esac
+  return 1
 }
 
 # mc_expected_violation NAME LOG PROPERTY COMMAND...: for a job (COMMAND,
@@ -40,6 +59,12 @@ mc_expected_violation() {
   shift 3
   MC_RECHECK_NOTE=""
   rm -f "$claims.all" "$claims.builtin" "$drop" "$log".recheck*
+  # With --multi-property ESBMC prints one block per violated claim, each
+  # a counterexample of its own: PROPERTY in any block of the job's log
+  # kills (as before the recheck); without it there is one block.
+  if grep -A2 '^Violated property:$' "$log" | grep -qxF "  $property"; then
+    return 0
+  fi
   while :; do
     first=$(mc_violation_line "$rlog" 2)
     if [ "$first" = "$property" ]; then
@@ -47,12 +72,14 @@ mc_expected_violation() {
       return 0
     fi
     loc=$(mc_violation_line "$rlog" 1)
-    # Only a harness assertion is dropped (mc-recheck.sh checks this too,
-    # with ESBMC's claim listing): a first violation in the sources, a
-    # library model or a check ESBMC adds during symbolic execution
-    # (dereference, alignment, unwinding) decides the verdict as before.
-    if [ -z "$first" ] || { [[ "$loc" != "file ../harness/"* ]] && [[ "$loc" != "file $ACXX_WORK/"* ]]; } ||
-        (( i >= ${RUN_RECHECKS:-3} )); then
+    # Only a harness assertion is dropped: a first violation in the
+    # sources (the mutated copies under ACXX_WORK too), a library model or
+    # a check ESBMC adds during symbolic execution (dereference, alignment,
+    # unwinding: no harness location) decides the verdict as before. One of
+    # ESBMC's claims at a harness location (an overflow) passes this test;
+    # mc-recheck.sh, which tells them apart by ESBMC's claim listing,
+    # refuses it (two front-end runs, no solver run).
+    if [ -z "$first" ] || ! mc_harness_location "$loc" || (( i >= ${RUN_RECHECKS:-3} )); then
       break
     fi
     i=$((i + 1))

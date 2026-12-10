@@ -17,7 +17,10 @@
 # listing (that is, a user assertion, not one of ESBMC's checks), and its
 # location is a harness file: ../harness/ (run.sh's directory is
 # verified/cxx/annotated) or under $MC_RECHECK_WORK (the inputs run.sh
-# prepares from the sources, which the harness includes).
+# prepares from the sources, which the harness includes), but not its
+# mutated or substituted copies of src/ (mutant-src/, variant-src/). The
+# listing must number its claims 1 to N (a claim the parser missed would
+# be dropped by --claim).
 #
 # Exit status: ESBMC's (0: the remaining claims hold, 1: a violation), or 3
 # when the listing fails or no claim is dropped (a message of DROP that is
@@ -35,7 +38,8 @@ fi
 # Prints "TOTAL DROPPED MISSING" (MISSING: the messages of DROP that drop
 # no claim, separated by |), then the numbers of the claims to keep, one
 # per line.
-selection=$(awk -v work="${MC_RECHECK_WORK:-/nonexistent}/" '
+selection=$(MC_RECHECK_WORK="${MC_RECHECK_WORK:-/nonexistent}" awk '
+  BEGIN { work = ENVIRON["MC_RECHECK_WORK"] "/" }
   FILENAME == ARGV[1] { drop[$0] = 1; next }
   /^Claim [0-9]+:$/ { n = substr($2, 1, length($2) - 1); state = 1; next }
   state == 1 { loc = $0; state = 2; next }
@@ -44,13 +48,16 @@ selection=$(awk -v work="${MC_RECHECK_WORK:-/nonexistent}/" '
     msg = substr($0, 3)
     if (FILENAME == ARGV[2]) { builtin[loc "\t" msg] = 1; next }
     total++
-    harness = index(loc, "  file ../harness/") == 1 || index(loc, "  file " work) == 1
+    harness = index(loc, "  file ../harness/") == 1 ||
+      (index(loc, "  file " work) == 1 && index(loc, "  file " work "mutant-src/") != 1 && index(loc, "  file " work "variant-src/") != 1)
+    if (n != total) gap = 1
     if ((msg in drop) && !((loc "\t" msg) in builtin) && harness) { dropped++; used[msg] = 1 }
     else keep[++kept] = n
   }
   END {
     missing = ""
     for (m in drop) if (!(m in used)) missing = missing (missing == "" ? "" : "|") m
+    if (gap) missing = "(the claim listing is not numbered 1 to " total ")"
     print total + 0, dropped + 0, missing
     for (i = 1; i <= kept; i++) print keep[i]
   }' "$drop" "$claims.builtin" "$claims.all")

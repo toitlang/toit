@@ -8,6 +8,12 @@
 
 int nondet_int(void);
 
+#ifdef OTHER_IN_MODEL
+// An assertion outside the harness (a model's: not under the work directory
+// the self-test copies the harness to), which a recheck never drops.
+#include "mc_verdict_selftest_model.h"
+#endif
+
 int main(void) {
   int x = nondet_int();
   int other_holds = 1;
@@ -27,6 +33,12 @@ int main(void) {
   __ESBMC_assert(expected_holds, "selftest: the expected property");
 #endif
   __ESBMC_assert(other_holds, "selftest: another property");
+#ifdef SECOND_OTHER
+  __ESBMC_assert(x != 7, "selftest: a second property");
+#endif
+#ifdef OTHER_IN_MODEL
+  selftest_model_check(x);
+#endif
 #ifdef OVERFLOW_BETWEEN
   // One of ESBMC's own checks fails after the other property and before
   // the expected one: a recheck keeps it.
