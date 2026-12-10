@@ -80,6 +80,8 @@ pub mod fslide;
 pub mod evplace;
 pub mod evword;
 pub mod evshared;
+pub mod evsweep;
+pub mod evcopy;
 #[cfg(toit_gc_bridge)]
 pub mod bridge;
 #[cfg(toit_gc_bridge)]
