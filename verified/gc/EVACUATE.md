@@ -571,8 +571,15 @@ a free page for the statement whatever its words are.
   unchanged (in-place collector 5056 / 4702 bytes, sweeping collection
   3476 / 3228). Logs `logs/checks-gc*.log`.
 - `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,
-  rlimit-margin,audit`: `logs/checks-gate.log`.
+  rlimit-margin,audit`: passed (`logs/checks-gate.log`); gc 706 in each
+  configuration; no function above 50 % of its limit, the new ones not in
+  the top 10 (the crate's widest still `fin::fin_node`, 39.8 % at 32
+  bits); audit unchanged (the report-only list of empty-bodied lemmas now
+  names `evplace::lemma_place_in`, true by unfolding). `verified/
+  THEOREMS.txt` regenerated: the new top-level lemmas added.
 - Device staticlib (`gc-generational/cmpcode.sh` against aa8a2a36c):
-  `logs/checks-cmpcode.log`.
+  xtensa identical after normalization, thumbv7m identical with symbol
+  names replaced, .text 120845 / 107174 bytes as before
+  (`logs/checks-cmpcode2.log`).
 - Files: `src/evplace.rs`, `src/evword.rs`, `src/evbridge.rs` (new; the
   last only with the bridge, `toit_gc_bridge`), `src/lib.rs`.
