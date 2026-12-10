@@ -212,6 +212,16 @@ typedef FinalizerNode VmFinalizerNode;
 void RootCallback_do_roots(RootCallback *cb, Object **slots, word length);
 /*@ requires root_visitor(cb, ?forward, ?seen) &*& length == 1 &*& pointer((void **)slots, ?old); @*/
 /*@ ensures root_visitor(cb, forward, cons(slots, seen)) &*& pointer((void **)slots, forward(old)); @*/
+// C++: src/heap_roots.cc toit::CallableFinalizerNode::charge (contract only: proved against the body by the model-checker job heap-quota-node of run.sh)
+void CallableFinalizerNode_charge(ObjectHeap *heap);
+//@ requires true;
+//@ ensures true;
+
+// C++: src/heap.cc toit::ObjectHeap::admit_callable_finalizer_node (contract only: proved against the body by the model-checker job heap-quota-node of run.sh)
+bool ObjectHeap_admit_callable_finalizer_node(ObjectHeap *self);
+//@ requires true;
+//@ ensures true;
+
 // C++: src/objects.h toit::RootCallback::do_root
 void RootCallback_do_root(RootCallback *self, Object **root);
 //@ requires root_visitor(self, ?forward, ?seen) &*& pointer((void **)root, ?old);
@@ -311,6 +321,10 @@ Object *primitive_add_finalizer(Process *process, Object **__args);
             registered_callbacks(process_heap_address(process), ?after) &*&
             addition_out(process, H, ids, key, callback, entries, H2, after, result) == true; @*/
 
+// The node's charge and its admission write the heap's external-memory
+// counter only, which no predicate here holds: the heap quota jobs
+// (heap-quota-node, ../harness/heap_quota_step.cc) prove their bodies keep
+// the accounting invariant.
 // C++: src/objects.h toit::RootCallback::do_root
 void RootCallback_do_root(RootCallback *self, Object **root)
 //@ requires root_visitor(self, ?forward, ?seen) &*& pointer((void **)root, ?old);
@@ -406,6 +420,7 @@ void CallableFinalizerNode_ctor(CallableFinalizerNode *self, HeapObject *key, Ob
 {
   FinalizerNode_ctor(self, key, heap);
   self->lambda_ = lambda;
+  CallableFinalizerNode_charge(heap);
   //@ close callback_fields(self, key, lambda, heap);
 }
 
@@ -430,6 +445,9 @@ bool ObjectHeap_prepend_callable_finalizer(ObjectHeap *self, Instance *key, Obje
 //@ requires [_]object_heap(self, ?p) &*& registered_callbacks(self, ?entries);
 //@ ensures registered_callbacks(self, result ? cons(registration(key, lambda, weak_map), entries) : entries);
 {
+  if (!ObjectHeap_admit_callable_finalizer_node(self)) {
+    return false;
+  }
   CallableFinalizerNode *node;
   if (weak_map) {
     // ASSERT(!HeapObject_can_be_toit_finalized(key, ObjectHeap_program(self))): release build, not evaluated.

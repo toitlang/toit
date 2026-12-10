@@ -38,20 +38,29 @@
 //      finding heap-quota-receive, docs/sandbox-guarantee.md section 7
 //      item 14). Also: a message refused for good (EXTERNALS_NEVER_FIT)
 //      could never fit, its blocks exceed the quota less the heap's page.
+//   32 NODE (since branch proofs/uncharged-memory): a callable finalizer
+//      node (add_finalizer: a Toit finalizer or a weak map), charged to the
+//      external memory while it exists: ObjectHeap::prepend_callable_finalizer
+//      (the admission admit_callable_finalizer_node, the quota and the
+//      sandbox floor as AllocationManager admits a buffer; the node's
+//      allocation; its constructor's charge CallableFinalizerNode::charge
+//      of CALLABLE_FINALIZER_NODE_BYTES), and the refund of a live node by
+//      its destructor (every deletion: removal, delivery of its finalizer,
+//      the collector's passes, the heap's teardown).
 // Also (since branch proofs/heap-bound): a failed GROW (the mutator's
-// TwoSpaceHeap::allocate) or EXTERNAL allocation leaves the counters as
-// they were (the out-of-memory clause of verified/core's ffi::Allocator,
-// whose heap view includes the counters, quota.rs).
+// TwoSpaceHeap::allocate), EXTERNAL allocation or NODE registration leaves
+// the counters as they were (the out-of-memory clause of verified/core's
+// ffi::Allocator, whose heap view includes the counters, quota.rs).
 // With CXXV_HEAP_FLOOR the job checks the floor instead (heap-quota-floor):
-// for a sandboxed process with a floor, a GROW or EXTERNAL operation that
+// for a sandboxed process with a floor, a GROW, EXTERNAL or NODE operation that
 // takes system memory succeeds only if the free system heap
 // (Process::system_free_bytes, as sandbox_heap_room measures it) was at
 // least the floor plus the growth headroom plus what it took.
 //
 // Hypotheses (each used where named): the invariant itself in the state
 // before (the induction hypothesis); H-GC (S5); a
-// refunded or transferred buffer is a live registration (its accounting
-// size is part of `registered`: (A)); H-CFG (the floor and the growth
+// refunded or transferred buffer, and a deleted node, is a live
+// registration (its accounting size is part of `registered`: (A)); H-CFG (the floor and the growth
 // headroom sum to a word); H-SIM (host: the simulated system heap's
 // counter is at most INTPTR_MAX / 2). Other input-state constraints: the
 // collection counts in their range, the lifetime totals 0 (statistics). Stubs, outside the property
@@ -63,7 +72,8 @@
 // and the extracted TwoSpaceHeap::{TwoSpaceHeap, max_external_allocation,
 // allocate, new_space_allocation_failure, record_direct_old_allocation},
 // OldSpace::allocate_in_new_chunk, promotion_chunk_size,
-// ByteArray::neuter, VmFinalizerNode::free_external_memory and
+// ByteArray::neuter, VmFinalizerNode::free_external_memory,
+// CallableFinalizerNode::{charge, ~CallableFinalizerNode} and
 // MessageDecoder::register_external_allocations.
 
 #include "prelude.h"
@@ -89,6 +99,25 @@ static void* observed_malloc(size_t size) {
   reads_at_malloc = cxxv_free_reads;
   return malloc(size);
 }
+#if defined(CXXV_HEAP_OPS) && CXXV_HEAP_OPS == 32
+// The NODE job alone (heap-quota-floor-node/ILP32-esp32): the node's
+// allocation, `_new` (new (std::nothrow)), is the allocation the property
+// is about, so the nothrow allocation function is replaced by one that
+// records the read as observed_malloc does (admit_callable_finalizer_node's
+// sandbox_floor_allows). Not in the other jobs: there it would record the
+// VM finalizer node of an external buffer (EXTERNAL: add_vm_finalizer,
+// after the header's page growth read the free heap again) as "the malloc"
+// and drop the default allocator's failure path. It succeeds: ESBMC
+// constructs at a null result of a replaced nothrow allocation function,
+// and a failed allocation takes no memory, which the floor property holds
+// of trivially (the hosts' floor job has the path).
+#define CXXV_OBSERVE_NEW
+void* operator new(size_t size, const std::nothrow_t&) noexcept {
+  void* result = observed_malloc(size);
+  CXXV_ASSUME(result != nullptr);
+  return result;
+}
+#endif
 #define malloc observed_malloc
 #endif
 #define private public
@@ -127,7 +156,7 @@ void Locker::leave() {}
 #define CXXV_GROW_PATH 3
 #endif
 #ifndef CXXV_HEAP_OPS
-#define CXXV_HEAP_OPS 31
+#define CXXV_HEAP_OPS 63
 #endif
 
 // The system bytes a successful operation took (pages and external
@@ -153,6 +182,18 @@ int main() {
   new (&heap->two_space_heap_.old_space_) OldSpace(&image, &heap->two_space_heap_);
   heap->two_space_heap_.spare_chunk_ = nondet_bool() ? installed_chunk : nullptr;
   new (&heap->registered_vm_finalizers_) FinalizerNodeFifo();
+  new (&heap->registered_callback_finalizers_) FinalizerNodeFifo();
+#if CXXV_HEAP_OPS & 32
+  // NODE's refund: a live node, made before the state below (its
+  // constructor's charge is part of the symbolic `registered`).
+  uword key_storage[2];
+  Instance* node_key = static_cast<Instance*>(HeapObject::from_address(reinterpret_cast<uword>(key_storage)));
+  Object* node_lambda = Smi::from(0);
+  CallableFinalizerNode* live_node = nondet_bool()
+      ? static_cast<CallableFinalizerNode*>(new ToitFinalizerNode(node_key, node_lambda, heap))
+      : new WeakMapFinalizerNode(node_key, node_lambda, heap);
+  CXXV_ASSUME(live_node != nullptr);
+#endif
   scratch_metadata();
   // The program's byte array and string classes (headers of the external
   // objects).
@@ -256,7 +297,7 @@ int main() {
 
   uword before_old = old_bytes, before_external = heap->external_memory_.load();
   int operation = nondet_int();
-  CXXV_ASSUME(0 <= operation && operation < 5 && ((CXXV_HEAP_OPS >> operation) & 1) != 0);
+  CXXV_ASSUME(0 <= operation && operation < 6 && ((CXXV_HEAP_OPS >> operation) & 1) != 0);
   if (false) {
 #if CXXV_HEAP_OPS & 1
   } else if (operation == 0) {
@@ -356,6 +397,25 @@ int main() {
     // Only an adopted receipt is charged (accounting_ok below: a refused
     // one leaves the counter as it was).
     if (admission == EXTERNALS_ADOPTED) registered += static_cast<uword>(sum);
+#endif
+#if CXXV_HEAP_OPS & 32
+#if defined(CXXV_ESP32_CONFIG) && defined(CXXV_HEAP_FLOOR) && !defined(CXXV_OBSERVE_NEW)
+#error "the ESP32 floor job of NODE runs NODE alone (CXXV_HEAP_OPS=32): it observes the node's new"
+#endif
+  } else if (operation == 5) {
+    // NODE.
+    if (nondet_bool()) {
+      // A registration (add_finalizer's add_callable_finalizer).
+      bool added = heap->prepend_callable_finalizer(node_key, node_lambda, nondet_bool());
+      if (added) registered += static_cast<uword>(CALLABLE_FINALIZER_NODE_BYTES);
+      CXXV_ASSERT(added || (old_bytes == before_old && heap->external_memory_.load() == before_external),
+                  "a failed allocation leaves the counters as they were");
+    } else {
+      // The deletion of a live node (its charge part of `registered`).
+      CXXV_ASSUME(static_cast<uword>(CALLABLE_FINALIZER_NODE_BYTES) <= registered);
+      registered -= static_cast<uword>(CALLABLE_FINALIZER_NODE_BYTES);
+      delete live_node;
+    }
 #endif
   } else {
     CXXV_ASSUME(false);

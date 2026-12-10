@@ -2079,6 +2079,10 @@ heap_quota_inc() {
          active && /^}$/ { active=0; guard=0; print "#endif" }
          /^#else/ { guard=0 }
          END { if (found != 1 || active) exit 1 }' "$src/heap_roots.cc" &&
+    awk '/^void CallableFinalizerNode::charge\(ObjectHeap\* heap\) \{$|^CallableFinalizerNode::~CallableFinalizerNode\(\) \{$/ { active=1; found++ }
+         active { print }
+         active && /^}$/ { active=0 }
+         END { if (found != 2 || active) exit 1 }' "$src/heap_roots.cc" &&
     awk '/^ExternalAdmission MessageDecoder::register_external_allocations\(\) \{$/ { active=1; found++ }
          active { print }
          active && /^}$/ { active=0 }
@@ -2147,6 +2151,7 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32; do
   HEAP_LIMIT=("${pages[@]}" -DCXXV_HEAP_OPS=8 --unwind 3)
   HEAP_RECEIVE=("${pages[@]}" -DCXXV_HEAP_OPS=16 --unwind 9)
   HEAP_RUN=("${pages[@]}" --unwind 4)
+  HEAP_NODE=("${pages[@]}" -DCXXV_HEAP_OPS=32 --unwind 3)
   spawn heap_quota equivalence heap-quota-grow "$a" "$b" heap_quota_step "${HEAP_GROW[@]}"
   spawn heap_quota equivalence heap-quota-external "$a" "$b" heap_quota_step "${HEAP_EXTERNAL[@]}"
   spawn heap_quota equivalence heap-quota-refund "$a" "$b" heap_quota_step "${HEAP_REFUND[@]}"
@@ -2155,6 +2160,23 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32; do
   spawn heap_quota equivalence heap-quota-run "$a" "$b" heap_quota_run "${HEAP_RUN[@]}"
   spawn heap_quota equivalence heap-quota-floor-grow "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_GROW[@]}"
   spawn heap_quota equivalence heap-quota-floor-external "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_EXTERNAL[@]}"
+  # The callable finalizer nodes (branch proofs/uncharged-memory): charged
+  # while they exist, admitted against the quota and the floor; the mutants
+  # take the admission, the refund and the floor check out.
+  spawn heap_quota equivalence heap-quota-node "$a" "$b" heap_quota_step "${HEAP_NODE[@]}"
+  spawn heap_quota equivalence heap-quota-floor-node "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_NODE[@]}"
+  spawn heap_quota_mutant heap-quota-node-unadmitted "$a" "$b" heap_quota_step heap.cc \
+    "the heap stays within its quota" \
+    "if (!admit_callable_finalizer_node()) return false;" "" \
+    "${HEAP_NODE[@]}"
+  spawn heap_quota_mutant heap-quota-node-refund-lost "$a" "$b" heap_quota_step heap_roots.cc \
+    "the external counter is the sum of the live registrations" \
+    "heap_->unregister_external_allocation(CALLABLE_FINALIZER_NODE_BYTES);" "" \
+    "${HEAP_NODE[@]}"
+  spawn heap_quota_mutant heap-quota-floor-node-skipped "$a" "$b" heap_quota_step heap.cc \
+    "a sandbox's heap growth leaves the floor and the growth headroom free" \
+    "!process->sandbox_floor_allows(CALLABLE_FINALIZER_NODE_BYTES)" "false" \
+    -DCXXV_HEAP_FLOOR "${HEAP_NODE[@]}"
   # The slack (the initial page of a heap whose quota is below one page)
   # is needed: with the bound M itself a new heap exceeds it.
   spawn heap_quota finding heap-quota-slack "$a" "$b" heap_quota_run "the heap stays within its quota" \
@@ -2235,6 +2257,7 @@ done
 # symbolic floor settings give the room every value the device's can.
 spawn heap_quota equivalence heap-quota-floor-grow ILP32-esp32 32 heap_quota_step -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
 spawn heap_quota equivalence heap-quota-floor-external ILP32-esp32 32 heap_quota_step -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+spawn heap_quota equivalence heap-quota-floor-node ILP32-esp32 32 heap_quota_step -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=32 --unwind 3
 # The hosts' floor mutants, here too; and the device branches': the floor
 # setting taken as bytes instead of KB, the growth headroom dropped.
 spawn heap_quota_mutant heap-quota-floor-grow-skipped ILP32-esp32 32 heap_quota_step third_party/dartino/two_space_heap.cc \
@@ -2245,6 +2268,10 @@ spawn heap_quota_mutant heap-quota-floor-external-skipped ILP32-esp32 32 heap_qu
   "a sandbox's heap growth leaves the floor and the growth headroom free" \
   "!process_->sandbox_floor_allows(length)" "false" \
   -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+spawn heap_quota_mutant heap-quota-floor-node-skipped ILP32-esp32 32 heap_quota_step heap.cc \
+  "a sandbox's heap growth leaves the floor and the growth headroom free" \
+  "!process->sandbox_floor_allows(CALLABLE_FINALIZER_NODE_BYTES)" "false" \
+  -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=32 --unwind 3
 spawn heap_quota_mutant heap-quota-floor-esp32-kconfig-unit ILP32-esp32 32 heap_quota_step process.cc \
   "a sandbox's heap growth leaves the floor and the growth headroom free" \
   "return static_cast<word>(CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB) * KB;" "return static_cast<word>(CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB);" \
@@ -2260,6 +2287,7 @@ spawn heap_quota_mutant heap-quota-floor-esp32-no-headroom ILP32-esp32 32 heap_q
 # only refuses), with a mutant each.
 spawn heap_quota equivalence heap-quota-grow ILP32-esp32 32 heap_quota_step "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
 spawn heap_quota equivalence heap-quota-external ILP32-esp32 32 heap_quota_step "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+spawn heap_quota equivalence heap-quota-node ILP32-esp32 32 heap_quota_step "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=32 --unwind 3
 spawn heap_quota equivalence heap-quota-run ILP32-esp32 32 heap_quota_run "${ESP32_CONFIG[@]}" --unwind 4
 spawn heap_quota_mutant heap-quota-past-limit ILP32-esp32 32 heap_quota_step heap.cc \
   "the heap stays within its quota" \
@@ -4062,6 +4090,15 @@ checked_by_jobs() {
     job="${job#checked-by=}"
     n=$((n + 1))
     for abi in LP64 ILP32; do
+      # Or a heap quota job spawned inside the widths loop (LP64, ILP32,
+      # ILP32-4k): its spawn line between the loop's header and its `done`.
+      if awk -v job="$job" '
+           $0 == "for abi in LP64:64 ILP32:32 ILP32-4k:32; do" { inloop = 1; next }
+           inloop && $0 == "done" { inloop = 0 }
+           inloop && index($0, "  spawn heap_quota equivalence " job " \"$a\" \"$b\" ") == 1 { found = 1 }
+           END { exit found ? 0 : 1 }' run.sh; then
+        continue
+      fi
       if ! grep -qE "^spawn cpp_equivalence $job $abi " run.sh; then
         printf 'FAIL  %-40s %s: no model-checker job %s/%s in run.sh\n' checked-by "$sidecar" "$job" "$abi"
         failures=$((failures + 1))

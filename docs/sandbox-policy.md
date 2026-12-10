@@ -297,7 +297,10 @@ program. A value of 0 means unlimited. Defaults of the untrusted policy:
 | allowed-target set (`max_send_grants`) | 64 | 64 | `ProcessGroup::grant_send_to` |
 
 The heap quota counts the heap's pages and the external memory charged to
-it: external strings and byte arrays, and (since branch fix/receive-quota,
+it: external strings and byte arrays, the finalizer nodes of `add_finalizer`
+(since branch proofs/uncharged-memory: 32 bytes each on 32-bit targets,
+admitted against the quota and the floor, refunded when the node goes),
+and (since branch fix/receive-quota,
 2026-12-01) the out-of-line blocks of every message the process receives,
 charged when it receives them (`task_receive_message`, `main_arguments`,
 `spawn_arguments` through `Process::adopt_external_allocations`). Before,
@@ -1537,9 +1540,23 @@ the ESP32-S3 with firmware built with the verified core
   process' speed). The plan is a general per-client budget for service
   calls, from which print, trace and log limits follow
   (docs/sandbox-service-limits.md).
-- Native allocations made on behalf of a process (message buffers, timers,
-  finalizer nodes) are bounded by the quotas but not charged to its heap;
-  resource groups are bounded (64 per sandboxed process).
+- Native allocations made on behalf of a process are bounded but most are
+  not charged to its heap (the inventory: docs/sandbox-guarantee.md, 1.2,
+  heap jobs). Charged: the finalizer nodes of `add_finalizer` (Toit
+  finalizers and weak maps, 32 bytes each on 32-bit targets, admitted
+  against the quota and the floor; since branch proofs/uncharged-memory;
+  before, a program that registered finalizers on objects it dropped held
+  one node per call outside the quota, without bound: 300,000 nodes and
+  8.8 MB against a 32 KB quota, tests/sandbox/
+  finalizer-node-quota-test.toit). Bounded by a constant (device bytes):
+  timers (64 x 56), resource groups (64 x 32), monitor notifiers with
+  their messages (64 x 56): 9 KB, no floor check; the start structures
+  (about 1 KB, the start check); messages (the mailbox quotas and the
+  floor at delivery). Bounded by a fraction of the heap quota M: chunk
+  descriptors (1%), the VM finalizer nodes of external objects (up to 17%,
+  for received blocks just above 128 bytes), `float_parse`'s transient
+  copy (up to M while the primitive runs, no floor check). In all, about
+  16 KB besides a 32 KB quota and 33 KB besides the default 128 KB.
 - A sandbox can get stuck out of memory: its heap at the growth mark and
   a message it can't decode, with nothing that ends it (the run-time limit
   only ends a process that runs). The stall seen on a classic ESP32 with
@@ -1627,6 +1644,7 @@ and must be updated when the gap is closed.
 | Malformed calls to discovery and the sandbox print service (wrong types and shapes, bad method indexes, deep nesting, large arguments) | exception reply, the system process keeps working | `system-service-malformed` | holds | |
 | External byte arrays in messages | charged to the mailbox quota like copies (the message size includes externals) | `message-too-large` | holds (primitive audit) | |
 | Uncharged native memory: resource groups from `timer.init` in a loop, adding and removing a finalizer in a loop, `remove_finalizer` on an external byte array | charged to the container or bounded | `resource-group-churn`, tests/`finalizer-churn-test`, tests/`remove-finalizer-external-test` | fixed: 64 bytes of VM memory per call; 200 MB per 5M finalizer toggles; the external memory leaked; `get_generic_resource_group` had the same problem and is no longer allowed (`core-get-generic-resource-group`) | |
+| Uncharged finalizer nodes: `add_finalizer` on fresh objects that are dropped, in a loop that never yields (the collected objects' nodes wait for the finalizer task, holding no heap memory) | the nodes charged to the heap quota | `finalizer-node-quota` | fixed (branch proofs/uncharged-memory): 300,000 nodes, 8.8 MB of VM growth against a 32 KB quota (32-bit host, 4 KB pages; 14.3 MB on 64-bit hosts with 64 KB); now 896 nodes, then `MALLOC_FAILED` | |
 | Keep a scheduler thread inside a primitive (a kill only takes effect when it returns): `process_send` of a shared object graph, `bitmap.blit` with zero strides | the primitive stops early | `message-shared-graph`, `blit-unbounded-work` | fixed: days and hours per call; the other C++ primitives of the untrusted set are linear in their quota-bounded arguments (docs/sandbox-primitive-audit.md) | |
 | Read what other processes freed | new memory is cleared | tests/`off-heap-byte-array-cleared-test` | fixed: `create_off_heap_byte_array` returned uninitialized malloc memory (99% of the bytes still held freed data); it is no longer allowed for untrusted programs (`core-external-byte-array`), and large `ByteArray`s are cleared (`cli/large-byte-array`) | |
 | Send strings that aren't valid UTF-8 (crafted literals or string slices) to receivers that rely on valid ones; over-read with them | crafted literals rejected at launch; strings from crafted slices refused when sent, conversions stay inside the string | `invalid-utf-8-literal`, `cli/invalid-strings-snapshot` | fixed: delivered to the system process; `string-to-utf-16` read up to 7 bytes past the string. The literals of format-2 programs are now checked at launch (`loaded_ok`); the run-time checks make the strings with cut string slices (they used a format-1 program while untrusted format 1 could be allowed) | |

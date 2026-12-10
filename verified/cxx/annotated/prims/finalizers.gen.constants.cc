@@ -9,8 +9,8 @@
 #include <top.h>
 #include <objects.h>
 #include <heap_roots.cc>
-#include <objects.cc>
 #include <heap.cc>
+#include <objects.cc>
 #include <primitive_core.cc>
 namespace toit {
 template <typename A, typename B> struct vf_same {
