@@ -900,9 +900,13 @@ the options off and with Kconfig TOIT_SANDBOX_RUST_GC, `fw-pair.sh` and
   12386 (`s1/logs/full-ctest-sweepall-min0.log`, `full-ctest-rerun.log`,
   `sum-full-min0.txt`).
 - **Model checker, fast tier**: `gc-rebuild-sweep/ILP32` 1621 properties
-  passed (596 s, 2.9 GB); mutants: see s1.md for each verdict (the window
-  mutant violates exactly its property). Before the fix of 7e38e622c the
-  job found the live-words defect described in 8.2.
+  passed (596 s, 2.9 GB); the six mutants of that run each violate
+  exactly their property: `-window` (window), `-waste` (accounting: used
+  bytes), `-keep` (pages: the list), `-sentinel` (pages: sentinels),
+  `-live` (failure: live words above the tops), `-hard` (policy). The
+  seventh, `-roots`, was added after that run started and runs detached
+  before the slow tier (s1.md). Before the fix of 7e38e622c the job found
+  the live-words defect described in 8.2.
 - **Model checker, slow tier** (started detached, see s1.md for the
   marker and the verdicts): `gc-rebuild-sweep/LP64`,
   `gc-rebuild-sweep-two/{LP64,ILP32}`, `gc-rebuild-sweep-three/{LP64,
@@ -924,8 +928,9 @@ the options off and with Kconfig TOIT_SANDBOX_RUST_GC, `fw-pair.sh` and
   g7e38e622c-dirty against g196ad951b-dirty).
 - **C++ gates after the last src change**: `render.sh --check` and the
   verification epoch (unchanged, e9d0cdb2) pass; `verified/check.sh --only
-  cxx-device,layout-device,counter-access,counter-access-self-test`: see
-  s1.md.
+  cxx-device,layout-device,counter-access,counter-access-self-test` with
+  its own `ACXX_WORK`: all four passed (cxx-device 1630 s; the counter
+  access check parses `host-rgc-sweep` and finds every access listed).
 
 **What remains** (beyond this stage): the slow-tier verdicts; stage S2
 (the marker: the gate's main finding); the longest pause (S4 or a
