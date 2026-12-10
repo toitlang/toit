@@ -1138,6 +1138,14 @@ justification = "The C entry, outside verus! because Verus does not take no_mang
 
 [[trusted]]
 crate = "gc"
+file = "src/entry.rs"
+item = "toit_gc_collect_sweep"
+kind = "plain_rust_item"
+count = 1
+justification = "The C entry of the sweeping collection (crate feature sweep, CMake TOIT_SANDBOX_RUST_GC_SWEEP, hosts only; branch gc/sweep-s1, PROPOSED, not in force: gc/SWEEP.md section 6), outside verus! because Verus does not take no_mangle: forwards its arguments unchanged to the verified entry::collect_sweep, which calls the same derivation point (derive) as collect_inplace."
+
+[[trusted]]
+crate = "gc"
 file = "src/lib.rs"
 item = "size_of"
 kind = "global_layout"

@@ -247,6 +247,26 @@ if want nopanic; then
     else
       fail "$target: link (in-place)"
     fi
+    # The sweeping collection through its real C entry (entry.rs, crate
+    # feature `sweep`; SWEEP.md S1): check, trace, sweep, live words. A
+    # separate build, so that the sizes above are a library's without it.
+    selfp="$BUILD/nopanic-sweep-$target.elf"
+    sdir="$REPO/build/gc-nopanic-sweep"
+    # shellcheck disable=SC2086
+    if (cd "$HERE/nopanic" && CARGO_TARGET_DIR="$sdir" cargo build -q -j"$JOBS" --release --target "$target" --features sweep) \
+        >> "$BUILD/nopanic-$target.log" 2>&1 \
+       && "$gcc" $flags -nostdlib -Os -ffunction-sections -Wl,--gc-sections -Wl,-e,toit_gc_collect_sweep -Wl,-u,toit_gc_collect_sweep \
+        -o "$selfp" "$HERE/nopanic/stubs.c" "$sdir/$target/release/libtoit_gc_nopanic.a" >> "$BUILD/nopanic-$target.log" 2>&1; then
+      if "$nm" -C "$selfp" | grep -E "$FORBIDDEN"; then
+        fail "$target: panic machinery linked (sweep)"
+      else
+        stubs=$("$nm" -S --defined-only "$selfp" | awk '/ toit_gc_page_| toit_gc_panic/ {s += strtonum("0x" $2)} END {print s + 0}')
+        text=$("$size" -A "$selfp" | awk '$1 == ".text" {print $2}')
+        echo "$target: no panic paths; sweeping collection (entry, trace, sweep, nodes) .text $((text - stubs)) bytes"
+      fi
+    else
+      fail "$target: link (sweep)"
+    fi
     melf="$BUILD/nopanic-mark-$target.elf"
     # shellcheck disable=SC2086
     if ! "$gcc" $flags -nostdlib -Os -ffunction-sections -Wl,--gc-sections -Wl,-e,toit_gc_mark -Wl,-u,toit_gc_mark \

@@ -27,6 +27,12 @@ publish = false
 [lib]
 crate-type = ["staticlib"]
 
+[features]
+# The sweeping collection's C entry, toit_gc_collect_sweep (../src/entry.rs,
+# SWEEP.md S1): ../check.sh builds the crate a second time with it, so that
+# the sizes of the other entries are those of a library without it.
+sweep = ["toit_gc/sweep"]
+
 [dependencies]
 toit_gc = { path = ".." }
 vstd = { version = "=0.0.0-2026-11-01-0251", default-features = false }

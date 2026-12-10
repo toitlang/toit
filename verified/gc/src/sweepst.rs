@@ -47,6 +47,7 @@ use crate::inplace::*;
 use crate::itrace::*;
 use crate::icollect::*;
 use crate::sweep::*;
+use crate::swlive::*;
 
 verus! {
 
@@ -220,9 +221,11 @@ pub proof fn lemma_sweep_objs(c: Ctx, m: MCtx, h: H, mk: Mk, rv: Seq<AVal>, rvp:
 
 /// THE SWEEPING COLLECTION'S STATEMENT: `icollect::ip_done` with every page
 /// kept (`tn = nf`) and, instead of the kept pages' density, every page
-/// swept (`sweep::swept`: tiled up to its new top by `lemma_swept_otiled`).
+/// swept (`sweep::swept`: tiled up to its new top by `lemma_swept_otiled`),
+/// and `lw` the live words: the sum of the swept heap's marked objects'
+/// sizes (`swlive::tlive`; SWEEP.md stage S1).
 pub open spec fn sw_done(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>,
-                         ncb: int, nn: int, tused: *mut usize, mk: Mk) -> bool {
+                         ncb: int, nn: int, tused: *mut usize, mk: Mk, lw: int) -> bool {
     exists|hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>|
         #![trigger weak_ok(c, hs, hw, nodes2, nodesw, ncb), fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
         hide_ok(c, h, hs, nodes, nodes2, ncb) && weak_ok(c, hs, hw, nodes2, nodesw, ncb)
@@ -232,6 +235,7 @@ pub open spec fn sw_done(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, 
         && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
             && nodesw[q].kind == nodes[q].kind)
         && (forall|p: int| 0 <= p < c.nf ==> #[trigger] swept(c, hf, mk, st.tp, p, st.tus[p]))
+        && lw == tlive(hf, mk, c.pw as int, c.nf as int)
 }
 
 /// THE SWEEPING COLLECTION: checks the page table, traces (weak maps,
@@ -242,7 +246,7 @@ pub fn collect_sw(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut u
                   Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(nodes): Ghost<Seq<Node>>,
                   Tracked(st): Tracked<&mut St>, Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
                   Tracked(mb): Tracked<Map<(int, int), PointsTo<u32>>>, Tracked(nm): Tracked<&mut Map<int, PointsTo<usize>>>,
-                  Tracked(tup): Tracked<&mut Map<int, PointsTo<usize>>>) -> (r: Option<Tracked<Mk>>)
+                  Tracked(tup): Tracked<&mut Map<int, PointsTo<usize>>>) -> (r: Option<(usize, Tracked<Mk>)>)
     requires
         ctx_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), others_ok(h, ro.others), c.smin == usize::MAX,
         from_ok(*c, h, old(st).fp), roots_in(*c, h, old(st).rp, rptr, rv), rv.len() == rlen,
@@ -259,8 +263,10 @@ pub fn collect_sw(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut u
         forall|p: int| 0 <= p < c.nf ==> #[trigger] wperm_ok(*old(tup), p, tused, p),
     ensures
         match r {
-            Some(mk) => sw_done(*c, h, sw_st(*c, h, mk@, final(st).fp, final(st).rp, *final(tup)), rptr, rv, nodes, *final(nm),
-                                ncb as int, nn as int, tused, mk@),
+            Some((lw, mk)) => sw_done(*c, h, sw_st(*c, h, mk@, final(st).fp, final(st).rp, *final(tup)), rptr, rv, nodes, *final(nm),
+                                      ncb as int, nn as int, tused, mk@, lw as int)
+                && lw <= stops(*final(tup), c.nf as int) && stops(*final(tup), c.nf as int) <= c.nf * (c.pw - 1)
+                && lw < c.nf * c.pw && c.nf * c.pw < usize::MAX,
             None => *final(st) == *old(st) && *final(nm) == *old(nm),
         },
 {
@@ -272,9 +278,12 @@ pub fn collect_sw(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut u
     let ghost (hs, nodes2, hw, nodesw, hf, main) = (hsr@, n2r@, hwr@, nwr@, hfr@, mainr@);
     let ghost rvf = fin_roots(rv, nodesw);
     let ghost fp0 = st.fp;
-    sweep_pages(c, m, tused, Ghost(hf), Ghost(mk), Tracked(ro), Tracked(mtp), Tracked(&mk.mb), Tracked(&mut st.fp), Tracked(tup));
+    let lw = sweep_pages(c, m, tused, Ghost(hf), Ghost(mk), Tracked(ro), Tracked(mtp), Tracked(&mk.mb), Tracked(&mut st.fp), Tracked(tup));
     let ghost sts = sw_st(*c, hf, mk, st.fp, st.rp, *tup);
     proof {
+        // The live words and one more fit in a word.
+        lemma_pages_words(*c, c.nf - 1);
+        assert(c.nf * (c.pw - 1) < c.nf * c.pw) by (nonlinear_arith) requires c.nf >= 1;
         lemma_sweep_objs(*c, *m, hf, mk, rv, rvf, fp0, st.fp, st.rp, rptr, tused, *tup);
         lemma_ploc(*c, hf, mk);
         assert(ploc(h, mk) =~= ploc(hf, mk));
@@ -298,7 +307,7 @@ pub fn collect_sw(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut u
             assert(wperm_ok(*tup, p, tused, p) && swept(*c, hf, mk, st.fp, p, tup[p].value() as int));
         }
     }
-    Some(Tracked(mk))
+    Some((lw, Tracked(mk)))
 }
 
 } // verus!

@@ -183,6 +183,38 @@ pub fn collect_inplace(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize,
     }
 }
 
+/// One SWEEPING collection of the heap the arguments describe (SWEEP.md,
+/// stage S1): `sweepst::collect_sw` through the same derivation point,
+/// with `smin` the largest word (no stack shrinks in a sweep; `entry_ok`
+/// does not mention `smin`, so the C++'s obligations are those of
+/// `collect_inplace`). Every page stays in the table with its new top in
+/// `tused[0..nf)` (0: no live object; the C++ frees such pages). Returns 0
+/// if the page table fails `collect_sw`'s check (nothing was written),
+/// else one more than the live words, the sum of the marked objects'
+/// sizes (`swlive::tlive`), which is at most the sum of the new tops.
+/// What the C++ does with the results is the PROPOSED amendment of the
+/// assumption `sandbox_gc_verdicts` (SWEEP.md section 6, not in force);
+/// the VM calls this only with CMake TOIT_SANDBOX_RUST_GC_SWEEP (hosts).
+pub fn collect_sweep(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize, sw: usize,
+                     null: usize, map_cid: usize, list_cid: usize, tomb_cid: usize, large_cid: usize,
+                     mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
+                     rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize, tused: *mut usize) -> (r: usize)
+    ensures r == 0 || 1 <= r <= nf * pw,
+{
+    let d = derive(base, ftab, nf, pw, ctab, ncls, sw, null, usize::MAX, map_cid, list_cid, tomb_cid, large_cid,
+                   mtab, mbase, ltab, lbase, rptr, rlen, nptr, ncb, nn, tused);
+    let Tracked(mut st) = d.st;
+    let Tracked(ro) = d.ro;
+    let Tracked(mtp) = d.mtp;
+    let Tracked(mut nm) = d.nm;
+    let Tracked(mut tup) = d.tup;
+    match crate::sweepst::collect_sw(&d.c, &d.m, rptr, rlen, nptr, ncb, nn, tused, d.h, d.rv, d.nodes, Tracked(&mut st), Tracked(&ro),
+                                     Tracked(&mtp), d.mb, Tracked(&mut nm), Tracked(&mut tup)) {
+        Some((lw, _mk)) => lw + 1,
+        None => 0,
+    }
+}
+
 } // verus!
 
 // The C entry (src/sandbox_gc.cc declares it): `collect_inplace`. Outside
@@ -195,4 +227,18 @@ pub extern "C" fn toit_gc_collect_inplace(base: *mut usize, ftab: *mut usize, nf
                                           tused: *mut usize) -> usize {
     collect_inplace(base, ftab, nf, pw, ctab, ncls, sw, null, smin, map_cid, list_cid, tomb_cid, large_cid,
                     mtab, mbase, ltab, lbase, roots, nroots, nodes, ncb, nn, tused)
+}
+
+// The C entry of the sweeping collection (crate feature `sweep`, CMake
+// TOIT_SANDBOX_RUST_GC_SWEEP, hosts only; src/sandbox_gc.cc declares it):
+// `collect_sweep`. Outside `verus!`; it only forwards.
+#[cfg(feature = "sweep")]
+#[no_mangle]
+pub extern "C" fn toit_gc_collect_sweep(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize,
+                                        sw: usize, null: usize, map_cid: usize, list_cid: usize, tomb_cid: usize, large_cid: usize,
+                                        mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
+                                        roots: *mut usize, nroots: usize, nodes: *mut usize, ncb: usize, nn: usize,
+                                        tused: *mut usize) -> usize {
+    collect_sweep(base, ftab, nf, pw, ctab, ncls, sw, null, map_cid, list_cid, tomb_cid, large_cid,
+                  mtab, mbase, ltab, lbase, roots, nroots, nodes, ncb, nn, tused)
 }

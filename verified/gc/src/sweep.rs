@@ -40,6 +40,8 @@ use crate::mark::*;
 use crate::tail::*;
 use crate::gscan::*;
 use crate::tiling::*;
+use crate::places::*;
+use crate::swlive::*;
 
 verus! {
 
@@ -139,18 +141,21 @@ proof fn lemma_bit_obj(c: Ctx, m: MCtx, h: H, mk: Mk, pi: int, k: int) -> (j: in
 
 /// THE SWEEP OF ONE PAGE: walks the page's mark bits; the words before
 /// each marked object (after the previous one) become fillers; returns the
-/// new top, after which it writes the zero sentinel.
+/// new top, after which it writes the zero sentinel, and the page's live
+/// words (`places::lsum`: the sum of its marked objects' sizes; SWEEP.md
+/// stage S1, `swlive`).
 pub fn sweep_page(c: &Ctx, m: &MCtx, pi: usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
                   Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
                   Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>,
-                  Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>) -> (e: usize)
+                  Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>) -> (r: (usize, usize))
     requires
         ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), bits_ok(*c, *m, h, mk), *mb == mk.mb,
         fshape(*c, *old(fp)), pwords(h, mk, *old(fp), pi as int), pi < c.nf,
     ensures
         pframe(*c, h, mk, *old(fp), *final(fp), pi as int),
-        swept(*c, h, mk, *final(fp), pi as int, e as int),
+        swept(*c, h, mk, *final(fp), pi as int, r.0 as int),
+        r.1 <= r.0, r.1 == lsum(h, mk, pi as int, 0, c.pw as int),
 {
     let ghost fp0 = *fp;
     let ghost p = pi as int;
@@ -160,6 +165,7 @@ pub fn sweep_page(c: &Ctx, m: &MCtx, pi: usize, Ghost(h): Ghost<H>, Ghost(mk): G
     let page = c.base.with_addr(s);
     proof { assert(page == fptr(*c, p)); }
     let mut e: usize = 0;
+    let mut lv: usize = 0;
     loop
         invariant
             ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h),
@@ -167,6 +173,7 @@ pub fn sweep_page(c: &Ctx, m: &MCtx, pi: usize, Ghost(h): Ghost<H>, Ghost(mk): G
             s == fs(*c, p), ms == m.mss@[p], page == fptr(*c, p), fs(*c, p) + pbytes(*c) < usize::MAX,
             pwords(h, mk, fp0, p),
             e <= c.pw - 1,
+            lv <= e, lv == lsum(h, mk, p, 0, e as int),
             pframe(*c, h, mk, fp0, *fp, p),
             forall|j: int| #[trigger] pobj(h, mk, p, j) && foff(h, j) < e ==> foff(h, j) + size(h, j) <= e,
             forall|q: int| 0 <= q < e ==> #[trigger] swq(h, mk, *fp, p, q),
@@ -216,7 +223,9 @@ pub fn sweep_page(c: &Ctx, m: &MCtx, pi: usize, Ghost(h): Ghost<H>, Ghost(mk): G
         }
         let (sz, _lo, _hi) = obj_layout(c, page, k, Ghost(p), Tracked(&*fp), Ghost(o), Ghost(c.pw as int), Tracked(&ro.ctp));
         let ghost e0 = e as int;
+        proof { lemma_lsum_step(*c, *m, h, mk, p, e0, k as int, j); }
         e = k + sz;
+        lv = lv + sz;
         proof {
             assert(sz == size(h, j));
             assert forall|j2: int| #[trigger] pobj(h, mk, p, j2) && foff(h, j2) < e implies foff(h, j2) + size(h, j2) <= e by {
@@ -237,6 +246,7 @@ pub fn sweep_page(c: &Ctx, m: &MCtx, pi: usize, Ghost(h): Ghost<H>, Ghost(mk): G
     }
     // The new top: no marked object has a word there.
     proof {
+        lemma_lsum_end(*c, *m, h, mk, p, e as int);
         assert forall|j: int| #[trigger] pobj(h, mk, p, j) implies foff(h, j) + size(h, j) <= e by {
             lemma_from_obj(*c, h, j);
             if foff(h, j) >= e { assert(mbit(mk.mb, fpg(h, j), foff(h, j))); }
@@ -263,7 +273,7 @@ pub fn sweep_page(c: &Ctx, m: &MCtx, pi: usize, Ghost(h): Ghost<H>, Ghost(mk): G
             assert(fp[(p, q)] == fp2[(p, q)]);
         }
     }
-    e
+    (e, lv)
 }
 
 /// A swept page stays swept when none of its words changes.
@@ -292,12 +302,13 @@ pub open spec fn swept_all(c: Ctx, h: H, mk: Mk, fp0: Map<(int, int), PointsTo<u
 
 /// THE SWEEP: every page in table order (`sweep_page`), its new top into
 /// `tused`. The heap is the one the trace left (`itrace::traced`: its
-/// words in place, the bits its marked objects' starts).
+/// words in place, the bits its marked objects' starts). Returns the live
+/// words of all pages (`swlive::tlive`), at most the sum of the new tops.
 pub fn sweep_pages(c: &Ctx, m: &MCtx, tused: *mut usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
                    Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
                    Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>,
                    Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
-                   Tracked(tup): Tracked<&mut Map<int, PointsTo<usize>>>)
+                   Tracked(tup): Tracked<&mut Map<int, PointsTo<usize>>>) -> (lw: usize)
     requires
         ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), bits_ok(*c, *m, h, mk), *mb == mk.mb,
@@ -306,15 +317,20 @@ pub fn sweep_pages(c: &Ctx, m: &MCtx, tused: *mut usize, Ghost(h): Ghost<H>, Gho
         forall|p: int| 0 <= p < c.nf ==> #[trigger] wperm_ok(*old(tup), p, tused, p),
     ensures
         swept_all(*c, h, mk, *old(fp), *final(fp), tused, *final(tup)),
+        lw == tlive(h, mk, c.pw as int, c.nf as int), lw <= stops(*final(tup), c.nf as int),
+        stops(*final(tup), c.nf as int) <= c.nf * (c.pw - 1),
 {
     let ghost fp0 = *fp;
     let mut i: usize = 0;
+    let mut lw: usize = 0;
     while i < c.nf
         invariant
             ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h),
             mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), bits_ok(*c, *m, h, mk), *mb == mk.mb,
             from_ok(*c, h, fp0), i <= c.nf,
             tused@.addr + c.nf * W <= usize::MAX,
+            lw == tlive(h, mk, c.pw as int, i as int), lw <= stops(*tup, i as int),
+            stops(*tup, i as int) <= i * (c.pw - 1),
             fshape(*c, *fp),
             forall|key: (int, int)| !(0 <= key.0 < i) ==> #[trigger] fp[key] == fp0[key],
             forall|p: int, q: int| 0 <= p < c.nf && #[trigger] mcov(h, mk, p, q) ==> fp[(p, q)] == fp0[(p, q)],
@@ -331,15 +347,24 @@ pub fn sweep_pages(c: &Ctx, m: &MCtx, tused: *mut usize, Ghost(h): Ghost<H>, Gho
             }
         }
         let ghost fp1 = *fp;
-        let e = sweep_page(c, m, i, Ghost(h), Ghost(mk), Tracked(ro), Tracked(mtp), Tracked(mb), Tracked(fp));
+        let (e, lv) = sweep_page(c, m, i, Ghost(h), Ghost(mk), Tracked(ro), Tracked(mtp), Tracked(mb), Tracked(fp));
         proof {
             lemma_w();
             assert(wperm_ok(*tup, p, tused, p));
             assert(i * W <= c.nf * W) by (nonlinear_arith) requires i <= c.nf, W > 0;
+            lemma_pages_words(*c, p);
+            assert((p + 1) * (c.pw - 1) == p * (c.pw - 1) + (c.pw - 1)) by (nonlinear_arith);
+            assert((p + 1) * (c.pw - 1) <= (p + 1) * (c.pw as int)) by (nonlinear_arith) requires p >= 0;
         }
         let ghost tup1 = *tup;
+        let ghost lw0 = lw as int;
+        lw = lw + lv;
         wr(tused, i, e, Ghost(p), Tracked(tup));
         proof {
+            lemma_stops_frame(tup1, *tup, p);
+            assert(stops(*tup, p + 1) == stops(*tup, p) + tup[p].value() as int);
+            assert(tlive(h, mk, c.pw as int, p + 1) == tlive(h, mk, c.pw as int, p) + lsum(h, mk, p, 0, c.pw as int));
+            assert((p + 1) * (c.pw - 1) == p * (c.pw - 1) + (c.pw - 1)) by (nonlinear_arith);
             assert forall|key: (int, int)| !(0 <= key.0 < i + 1) implies #[trigger] fp[key] == fp0[key] by {
                 assert(fp[key] == fp1[key]);
             }
@@ -360,6 +385,7 @@ pub fn sweep_pages(c: &Ctx, m: &MCtx, tused: *mut usize, Ghost(h): Ghost<H>, Gho
         }
         i = i + 1;
     }
+    lw
 }
 
 /// THE SWEPT PAGES ARE TILED: the marked objects at their places (`ol`,
