@@ -14,6 +14,16 @@ unverified build of the measurement copy, measured.
 
 ## 0. Short version
 
+**Status after stage P2 (sections 8 and 9)**: the fused update + slide is
+PROVED (`src/fslide.rs`, host-only feature `fused-slide`; 690 verified in
+each of the four configurations). Measured: update + slide -16..-21 % in
+instructions, the compaction -8..-12 %; the sweep policy's longest pause
+1.25x (large 32, large 128) and 1.40x / 1.44x (mixed 32 / 128) the C++
+longest in instructions; in thread CPU time the compaction is 0.9-1.2x
+the C++ compaction (loaded machine). The placement (444 M against the
+C++'s 25 at 105.6 MB) is the remaining gap; section 9 says why no
+statement-preserving placement avoids its per-object size decode.
+
 - **The yardstick.** On these workloads the C++ collector's longest pause
   IS its compacting old-space collection: its longest collection costs
   1297 / 326 / 887 / 223 million instructions at large 128 / large 32 /
@@ -459,11 +469,11 @@ the same way (every reference the marker follows is looked up).
 - `verified/gc/check.sh --only verus,verus32`: gc, gc-host, gc32, gc32-host
   676 verified, 0 errors each (was 673 at the base, SWEEP.md section 9.8).
 - The device staticlib (`gc-generational/cmpcode.sh` against 668b0345d,
-  `logs/checks-cmpcode.log`): thumbv7m identical after normalization;
+  `logs/p1/checks-cmpcode.log`): thumbv7m identical after normalization;
   xtensa identical with symbol names replaced (v0 back references); .text
   107174 / 120845 bytes as before.
 - `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,
-  rlimit-margin,audit`: passed (`logs/checks-gate.log`): gc / gc-host /
+  rlimit-margin,audit`: passed (`logs/p1/checks-gate.log`): gc / gc-host /
   gc32 / gc32-host 676 verified each; no function above 50 % of its limit
   (largest in gc: `fin::fin_node` 39.8 % at 32 bits, unchanged;
   `pshift::page_index` and `pguess::guess_page` are not in the top 10);
@@ -478,7 +488,7 @@ the same way (every reference the marker follows is looked up).
   `pshift::page_index` in every run, the switch in `guess_page` in
   check.sh's host configurations above): 24 runs, no failure anywhere;
   widest `places::lemma_inner_step` 17.5-41.1 % of its limit
-  (`logs/checks-bench.log`; the script's exit code 141 is `head` closing
+  (`logs/p1/checks-bench.log`; the script's exit code 141 is `head` closing
   its pipe). For P2's risk: `slide::slide_obj` peaks at 26.4 %, `slide`
   at 20.1 %, `update::update_heap` at 12.5 %: a fused `slide_obj` has
   room under 50 % if the per-word reasoning moves into lemmas.
@@ -488,7 +498,7 @@ the same way (every reference the marker follows is looked up).
 ### 6.1 Path
 
 1. **P1 (done): page-shift.** Proved, host-only, device code identical.
-2. **P2: the fused update + slide (d1)**, host feature first. Cheapest
+2. **P2 (done, section 8): the fused update + slide (d1)**, host feature. Was the cheapest
    remaining proof (3-6 agent-days), statement-preserving, measured -15..
    -19 % of update + slide instructions and -21..-34 % of their time;
    helps full collections, minor collections and later devices.
@@ -506,7 +516,7 @@ the same way (every reference the marker follows is looked up).
 |---|---:|---:|---:|---:|---|
 | base (Minstr, x C++) | 470 (1.44) | 1885 (1.45) | 352 (1.58) | 1433 (1.61) | measured (m1) |
 | P1 page-shift | 464 (1.42) | 1859 (1.43) | 346 (1.55) | 1410 (1.59) | measured (t3, b1p) |
-| P2 fused | 409 (1.25) | 1632 (1.26) | 313 (1.40) | 1276 (1.44) | prototype b3 (includes the dropped cheap set, within 2 %) |
+| P2 fused (proved) | 406 (1.25) | 1622 (1.25) | 313 (1.40) | 1277 (1.44) | measured (t4, b4; section 8) |
 | P2 in thread CPU, x C++ compaction | about 1.3 | about 1.05 | about 0.9 | about 0.8 | prototype b3, minimum of 7 runs on a loaded machine (t3) |
 | P3 evacuation | about 0.6-0.7 | about 0.58-0.60 | about 0.85 | 0.81-0.86 | estimate (4c) |
 | P3' prefix start (a2) instead | about 0.8 | 0.80-0.96 | about 1.27 | about 1.30 | estimate (4a) |
@@ -527,8 +537,8 @@ the same way (every reference the marker follows is looked up).
 
 ## 7. Checks and files
 
-Files: `src/pshift.rs` (new), `src/pguess.rs` (the switch), `src/lib.rs`,
-`Cargo.toml` (feature `page-shift`), `check.sh` (host features),
+Files: `src/pshift.rs` and `src/fslide.rs` (new), `src/pguess.rs` and `src/inplace.rs` (the switches), `src/lib.rs`,
+`Cargo.toml` (features `page-shift`, `fused-slide`), `check.sh` (host features),
 `verified/vmverify/staticlib/Cargo.toml` (`sandbox-gc-host`). Artifacts
 (`opentoit-sandbox-artifacts/gc-pause/`): `scripts/pause-phases.patch`
 (measurement only), `scripts/proto-*.diff` and `*.b1.rs` (the prototypes
@@ -536,3 +546,196 @@ b1 and b3, never committed), `logs/m1` (all modes, 3 runs), `logs/b1`,
 `logs/t1`-`t3` (interleaved variants), `callgrind/`, `logs/checks-*.log`.
 
 Gate results: section 5.3.
+
+## 8. Stage P2: the fused update and slide (`fused-slide`) [proved]
+
+### 8.1 The change
+
+`src/fslide.rs` (new):
+- `fwords(c, h, mk, pl, fp, cur, js, sk)`: the slide's state
+  (`slide::swords`) except that the objects not yet moved (after `cur`, and
+  `js`'s words from `sk` on) hold their words under the OLD map `h.addr`
+  (as `from_ok` gives them), not under the new one.
+- `fused_word`: word `t` of a marked object read under the old map, and its
+  new value: `update::new_word` (unchanged) for a reference slot (`lay.lo
+  <= t < lay.hi`; its preconditions from `placed`: `slots_ok`, `black_ok`),
+  the word itself for a raw word (`update::lemma_raw_any`). Ensures the
+  word under the new map.
+- `fslide_obj`: `slide::slide_obj` with the copy loop writing
+  `fused_word`'s value at the destination; the stack shrinking, the
+  destination page's top and the frame reasoning (`slide::lemma_before`,
+  `lemma_one_obj`, `tiling::lemma_tops_ends_write`) as in the slide;
+  `placed` is a precondition but hidden in the body (only `fused_word`
+  unfolds it: with it visible the solver failed).
+- `fslide`: `slide::slide`'s page loop over `fwords`, starting from
+  `from_ok` instead of `update::updated`; ensures `slide::slid_pages`,
+  exactly the slide's postcondition.
+- `inplace::finish` under the crate feature `fused-slide`: `update_roots`
+  then `fslide` (instead of `update_heap`, `update_roots`, `slide`); its
+  postcondition (`ip_collected`, `kept_dense`) and so `icollect::collect_ip`
+  and `ip_done` are unchanged. Host-only: staticlib `sandbox-gc-host`;
+  `check.sh` verifies the host configurations with it and the others
+  without. No new trusted text, no assume or external_body, no rlimit
+  change.
+
+### 8.2 Measurements [measured]
+
+`logs/t4` (builds b1p = page-shift, the committed base, and b4 = b1p +
+this code; 5 interleaved runs per workload; **load average 22-32** on 32
+hardware threads during the runs, so the times are noisy; instructions
+are not):
+
+| workload | trace | placement | update + slide before -> after | compaction before -> after | x C++ compaction (after) |
+|---|---:|---:|---|---|---:|
+| large 8 | 19.8 | 28.1 | 61.0 -> 48.2 (-21 %) | 108.5 -> 96.2 (-11 %) | 1.19 |
+| large 32 | 79.3 | 111.8 | 245.1 -> 193.3 (-21 %) | 436.2 -> 384.4 (-12 %) | 1.18 |
+| large 128 | 317.2 | 444.0 | 988.6 -> 777.3 (-21 %) | 1750.0 -> 1538.7 (-12 %) | 1.19 |
+| mixed 32 | 84.4 | 67.5 | 173.8 -> 145.6 (-16 %) | 325.8 -> 297.6 (-9 %) | 1.33 |
+| mixed 128 | 358.7 | 268.8 | 715.4 -> 602.9 (-16 %) | 1342.9 -> 1230.5 (-8 %) | 1.39 |
+
+(Million instructions per compaction, compaction every time, collections
+at >= 90 % of the largest live size; the C++ compaction of section 2.1.)
+
+**Abandon criterion** (6.3: under 10 % of update + slide): met with room,
+-16 % to -21 % (the prototype b3 gave -15 % to -19 %).
+
+The sweep policy's longest pause (Minstr) against the C++ longest:
+
+| workload | base (m1) | page-shift (b1p) | + fused (b4) | C++ longest | ratio now |
+|---|---:|---:|---:|---:|---:|
+| large 8 | 117.2 | 115.6 | 101.6 | 36.4 | 2.79 |
+| large 32 | 470.4 | 464.0 | 406.2 | 326.1 | 1.25 |
+| large 128 | 1885.2 | 1859.4 | 1621.6 | 1296.8 | 1.25 |
+| mixed 32 | 340-352 | 345.9 | 313.3 | 223.3 | 1.40 |
+| mixed 128 | 1377-1433 | 1409.6 | 1276.7 | 887.4 | 1.44 |
+
+Thread CPU per compaction, ms, median [minimum] of 5, same runs as the
+C++ forced compaction (genc): finish (update + slide) 119.4 -> 96.5
+[86.0 -> 60.3] at large 128, 31.8 -> 25.6 [31.0 -> 24.5] at large 32,
+8.1 -> 6.5 at large 8, 94.4 -> 78.7 [48.3 -> 39.3] at mixed 128, 22.5 ->
+18.7 [20.4 -> 18.2] at mixed 32 (-16..-30 %). The whole compaction
+against the C++ compaction in the same runs (medians): 220 / 214 ms (1.03)
+at large 128, 57.0 / 58.8 (0.97) at large 32, 14.5 / 15.2 (0.95) at large
+8, 167 / 157 (1.06) at mixed 128, 40.8 / 45.0 (0.91) at mixed 32;
+minimums 1.20 / 1.01 / 0.94 / 0.90 / 0.87. **In time the proved
+compaction is now at the C++ compaction's level (0.9-1.2x); in
+instructions it is 1.18-1.39x**, the remaining gap being the placement
+(section 9). A quiet-machine measurement is still owed (6.1 step 3).
+
+### 8.3 Checks
+
+- `verified/gc/check.sh` (all sections: verus, verus32, audit, test,
+  nopanic): passed; gc / gc-host / gc32 / gc32-host 690 verified each, 0
+  errors (673 at the base, 676 after page-shift); cargo tests 32 + 32;
+  no-panic sizes unchanged (in-place collector 5056 B riscv32imac, 4702 B
+  thumbv7m: built without the feature).
+- `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,
+  rlimit-margin,audit`: passed (`logs/checks-gate.log`); no function above
+  50 % of its limit, the `fslide` functions not in the top 10 (the 10th is
+  33.0 %); escape-hatch counts unchanged; `verified/THEOREMS.txt` lists no
+  path that changed.
+- Device staticlib (`gc-generational/cmpcode.sh` against 668b0345d,
+  `logs/checks-cmpcode.log`): thumbv7m identical after normalization,
+  xtensa identical with symbol names replaced, .text 107174 / 120845 bytes
+  as before.
+- Host sandbox ctests on a worktree build (`build/host`,
+  `TOIT_SANDBOX_RUST_GC`, `_SWEEP`, prototypes; `fslide` linked,
+  `update_heap` absent from the binary), with `TOIT_SANDBOX_GC_VERIFY=1`:
+  `rust-inplace-all` 197/197 (`logs/ctest-inplace-verify.log`),
+  `rust-sweep-all` with `TOIT_SANDBOX_GC_SWEEP_MIN_KB=0` 197/197
+  (`logs/ctest-sweep-verify.log`). These also cover page-shift, which is in
+  the same build.
+- The measurement build with this code (b4) under heap verification:
+  large 8 and mixed 8, compacting and sweeping modes: no finding.
+- Seed/name stress: see below (`logs/checks-bench.log`).
+
+### 8.4 What a device build with the fused pass would need
+
+The fused pass is probably the right code for devices too (devices
+compact at every collection, so their pause IS this compaction) and for
+the minor collection (`collect_ip` on the young pages: on a host build
+with the generational glue the feature applies to it automatically). It
+is not enabled there. A device build needs:
+1. the feature in the device feature set (`sandbox-gc` in
+   `verified/vmverify/staticlib/Cargo.toml`, or a Kconfig option), which
+   changes the device code on purpose (`cmpcode.sh` then reports the
+   difference: it must be confined to `inplace::finish` and the new
+   `fslide` functions);
+2. code size: `check.sh nopanic` with the feature (riscv32imac and
+   thumbv7m: `update_heap` and `slide` leave, `fslide` comes) and the
+   classic-ESP32 firmware's IRAM/flash budget (the collector's placement
+   in IRAM, if any);
+3. a board measurement on the classic ESP32 (32-bit words, 4 kB pages,
+   smaller objects): cycles of a compaction with and without the feature
+   on the gcload workloads (the host's -16..-21 % of update + slide
+   instructions need not carry over: the in-order Xtensa core gains from
+   the saved loads and the saved second walk, but the fused loop has more
+   live values for its registers);
+4. nothing on the C++ side: the entry, its tables and its results are
+   unchanged.
+
+## 9. The placement: why 126 instructions per object, and is there a cheaper way? [measured, read]
+
+What `places::places` computes, per marked object (`do_line`, `do_obj`):
+1. find the next object start (`mark::next_marked` over the START bits:
+   the proved marker sets one bit per marked object);
+2. its size (`layout::obj_layout`: the header, its tag, for instances the
+   class table, for arrays and strings their length word);
+3. set the bits of its other words (`fill_bits`: the update, the slide and
+   `dest_of` need every live word's bit);
+4. its place: the cursor arithmetic of the next-fit rule over the BLOCK of
+   objects that start in the same 32-word line (a block goes to the
+   current page if it fits, else to the next page), and per line the line
+   word (the block's destination minus the words of earlier objects'
+   tails in the line, `strd`, a popcount for the line's first object).
+
+Callgrind (section 2.2, 966 M for the run): next_marked 24 %, obj_layout
+22 %, popcount 4 %, and the placement's own code 46 % (of which the
+`fill_bits` mask and loop about 14 %, the rest the per-object cursor and
+block bookkeeping, the per-line loop over every line of every page, and
+the parameters `do_obj` passes by reference). Per object at large 128:
+about 30 (walk) + 28 (size) + 18 (bits) + 50 (place, line word) = 126.
+
+What the C++ gets for free: its MARKER sets the bit of every word of a
+live object while it scans the object (it has just decoded the header to
+find the reference slots, so the size costs it nothing more), and its
+destination rule is per LINE: the destination of a line is the running
+sum of the marked words before it (popcount of whole mark words, per line,
+2.4 M for 3.5 M objects), an object's destination the line's plus the
+marked words before it in the line. It never walks objects to place them.
+
+Could the same `places` result come cheaper? The proposal "per-line live
+counts from the bitmap by popcount, with a per-page prefix" needs the
+ALL-WORDS bitmap, which exists only after step 3, i.e. after the
+per-object size decode it was meant to avoid: with start bits a popcount
+counts objects, not words. And the result `pmap` is defined over blocks
+of objects STARTING in a line (`lsum` of their sizes, `places.rs` 1-37),
+which an all-words bitmap cannot recover (adjacent objects' words are
+indistinguishable), so even with full bits the next-fit rule needs the
+starts. Hence:
+- **no statement-preserving placement can avoid one size decode per
+  object**: the sizes are not stored anywhere before the placement (the
+  marker does not record them; the heap's headers are the only source);
+- what remains reducible inside `places` is the bookkeeping (about 50 of
+  the 126: fast paths for an object that does not cross a mark word, a
+  check of the bit at the previous object's end before the general
+  `next_marked`, fewer by-reference parameters), estimated at 20-30 % of
+  the placement, about 100 M of 444 at large 128 (6 % of the compaction)
+  [estimate; not prototyped]. Not cheap to prove either: `do_obj` and
+  `do_line` carry the placement's largest invariants (`line_inv`,
+  `head_ok`; `lemma_inner_step` and `do_obj` are among the crate's
+  widest functions in the seed stress, 41 % and 35 %).
+
+For the next stage's choice:
+- **(d2)** removes the placement's walk entirely, but only by moving
+  steps 2-3 into the marker (all-words bits set by `scan_obj`, which has
+  the size already) AND by changing the placement rule to the C++'s
+  per-line running sum (or keeping start bits in a second bitmap: caller
+  storage, a trusted derivation clause). Both change `mark_base` (shared by
+  the trace, weak maps, finalizers and the sweep) and replace `pmap`. Gain
+  at most 444 -> about 30 M at large 128 (-27 % of today's compaction).
+- **(a2)** skips the placement (and the slide) only for the unmoved
+  prefix: 20-64 % of the sweep policy's compactions, nothing for
+  compaction every time.
+- **(c)** has no placement over the whole heap at all (only the evacuated
+  objects get places), which is why its estimate is the lowest.
