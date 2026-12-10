@@ -77,7 +77,10 @@ fn check(mut t: Vec<usize>, pw: usize, rng: &mut Rng, words: usize) {
     let c = ctx(&mut t, pw, &mut fused, &mut cb);
     for &w in &probe_words {
         let want = lin(&t, w);
-        assert_eq!(find_bracket(&c, w, Tracked::assume_new()), want, "find_bracket word {:#x}", w);
+        if !t.is_empty() {
+            // find_bracket requires a page (find_page calls it only then).
+            assert_eq!(find_bracket(&c, w, Tracked::assume_new()), want, "find_bracket word {:#x}", w);
+        }
         assert_eq!(find_page(&c, w, Tracked::assume_new()), want, "find_page word {:#x}", w);
     }
 }
