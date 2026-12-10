@@ -391,10 +391,11 @@ gc_rebuild_mutant gc-rebuild-evac-moved ILP32 32 GC_REBUILD_EVAC \
   "moved: the words moved are the tops' sum of the pages marked TG_MARK" \
   "== RUST_GC_TG_MARK && tused[i] < pw) words_moved_" \
   "!= RUST_GC_TG_MARK && tused[i] < pw) words_moved_"
-# policy: a collection that tries hard may evacuate.
+# policy: the evacuation trigger without its room test (an evacuation
+# without room for a target page). (The try-hard exclusion, shared with the
+# sweep, is gc-rebuild-sweep-hard's: dropped, it lets a try-hard collection
+# sweep or evacuate, two properties of this job.)
 gc_rebuild_mutant gc-rebuild-evac-policy ILP32 32 GC_REBUILD_EVAC \
-  "policy: a collection that tries hard, is for another process or is at a bound (floor, growth mark, refused page or allocation, quota) compacts" \
-  "  if (try_hard) {
-    reason = SWEEP_HARD;" \
-  "  if (false) {
-    reason = SWEEP_HARD;"
+  "policy: unless forced, an evacuation only at the minimum size and when rust_evac_room leaves two pages" \
+  "copying_waste_ >= ebound && rust_evac_room() >= 2 * TOIT_PAGE_SIZE) {" \
+  "copying_waste_ >= ebound) {"

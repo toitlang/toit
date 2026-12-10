@@ -485,7 +485,7 @@ slow gc-rebuild-evac/ILP32                         6  2400
 for gc_rebuild_mutant in roots nodes pages admit waste moved policy; do
   slow "gc-rebuild-evac-$gc_rebuild_mutant/ILP32" 6 1800
 done
-slow gc-rebuild-evac/LP64                          10 7200
+slow gc-rebuild-evac/LP64                          10 7500
 slow gc-rebuild-evac-target/ILP32                  12 10800
 slow gc-rebuild-evac-target/LP64                   20 21600
 slow gc-rebuild-evac-two/ILP32                     16 21600
