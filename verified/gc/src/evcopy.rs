@@ -16,8 +16,8 @@
 //! The evacuating collection's copy pass (EVACUATE.md 8.2, stage E2).
 //!
 //! After the sweep (`evsweep::sweep_lv`: every page swept, its live words in
-//! its first line word), `evacuate` takes the pages with a non-zero top in
-//! table order, chooses those of the lowest occupancy buckets within the
+//! its first line word), `evacuate` takes the pages with live words (so a
+//! non-zero top) in table order, chooses those of the lowest occupancy buckets within the
 //! budget (`evsweep::ev_hist`, `evsweep::ev_thresh`), and copies each
 //! chosen page's marked objects (start bits, `mark::next_marked`) word by
 //! word to the bump pointer `(tp, tc)` over the target pages (the pages
@@ -35,6 +35,12 @@
 //! The ghost state: the placement `pl` (the identity but for the copied
 //! objects `ds`), the evacuated pages `ev`, the used target pages `tg`;
 //! the copy invariant `cinv`. The result is `evshared::ev_copied`.
+//!
+//! The word count (stage E5), beside `cinv`: the sum of the tops plus the
+//! current target's top is `esum`, the sweep's sum of the tops with each
+//! evacuated page's live words instead of its top; so at the end the live
+//! words are at most the sum of the new tops (`lemma_ev_count`). Every
+//! evacuated page has live words, so no word moved means nothing changed.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::*;
@@ -1010,6 +1016,167 @@ pub proof fn lemma_final(c: Ctx, h: H, mk: Mk, fp0: Map<(int, int), PointsTo<usi
 }
 
 // ---------------------------------------------------------------------------
+// The word count (stage E5): the live words at most the sum of the new tops.
+
+/// The tops after the sweep (`tup0`) of the pages `0 .. n`, with the live
+/// words instead for the evacuated pages `ev`. During the copy it is the
+/// sum of the tops plus the current target's top (`stops + tc`): an
+/// evacuated page's live words went to the targets.
+pub open spec fn esum(h: H, mk: Mk, pw: int, tup0: Map<int, PointsTo<usize>>, ev: Set<int>, n: int) -> int
+    decreases n,
+{
+    if n <= 0 {
+        0
+    } else {
+        esum(h, mk, pw, tup0, ev, n - 1)
+            + (if ev.contains(n - 1) { lsum(h, mk, n - 1, 0, pw) } else { tup0[n - 1].value() as int })
+    }
+}
+
+/// Without an evacuated page it is the sum of the tops.
+pub proof fn lemma_esum_empty(h: H, mk: Mk, pw: int, tup0: Map<int, PointsTo<usize>>, n: int)
+    ensures esum(h, mk, pw, tup0, Set::<int>::empty(), n) == stops(tup0, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_esum_empty(h, mk, pw, tup0, n - 1);
+    }
+}
+
+/// One more evacuated page: its top replaced by its live words.
+pub proof fn lemma_esum_ins(h: H, mk: Mk, pw: int, tup0: Map<int, PointsTo<usize>>, ev: Set<int>, p: int, n: int)
+    requires 0 <= p < n, !ev.contains(p),
+    ensures esum(h, mk, pw, tup0, ev.insert(p), n) == esum(h, mk, pw, tup0, ev, n) + lsum(h, mk, p, 0, pw) - tup0[p].value() as int,
+    decreases n,
+{
+    if n - 1 > p {
+        lemma_esum_ins(h, mk, pw, tup0, ev, p, n - 1);
+        assert(ev.insert(p).contains(n - 1) == ev.contains(n - 1));
+    } else {
+        lemma_esum_same(h, mk, pw, tup0, ev, ev.insert(p), p);
+    }
+}
+
+/// Two sets that agree below `n` give the same sum.
+pub proof fn lemma_esum_same(h: H, mk: Mk, pw: int, tup0: Map<int, PointsTo<usize>>, ev1: Set<int>, ev2: Set<int>, n: int)
+    requires forall|q: int| 0 <= q < n ==> (#[trigger] ev1.contains(q) <==> ev2.contains(q)),
+    ensures esum(h, mk, pw, tup0, ev1, n) == esum(h, mk, pw, tup0, ev2, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_esum_same(h, mk, pw, tup0, ev1, ev2, n - 1);
+        assert(ev1.contains(n - 1) <==> ev2.contains(n - 1));
+    }
+}
+
+/// The live words are at most the sum when each page's are at most its top.
+pub proof fn lemma_esum_ge(h: H, mk: Mk, pw: int, tup0: Map<int, PointsTo<usize>>, ev: Set<int>, n: int)
+    requires forall|p: int| 0 <= p < n ==> lsum(h, mk, p, 0, pw) <= #[trigger] tup0[p].value(),
+    ensures tlive(h, mk, pw, n) <= esum(h, mk, pw, tup0, ev, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_esum_ge(h, mk, pw, tup0, ev, n - 1);
+        assert(lsum(h, mk, n - 1, 0, pw) <= tup0[n - 1].value());
+    }
+}
+
+/// One top changed.
+pub proof fn lemma_stops_set(t1: Map<int, PointsTo<usize>>, t2: Map<int, PointsTo<usize>>, p: int, n: int)
+    requires 0 <= p < n, forall|q: int| q != p ==> #[trigger] t2[q] == t1[q],
+    ensures stops(t2, n) == stops(t1, n) + t2[p].value() as int - t1[p].value() as int,
+    decreases n,
+{
+    if n - 1 > p {
+        lemma_stops_set(t1, t2, p, n - 1);
+        assert(t2[n - 1] == t1[n - 1]);
+    } else {
+        lemma_stops_frame(t1, t2, p);
+    }
+}
+
+/// The sum of the tops of `n` pages, each at most `b`, is at most `n * b`.
+pub proof fn lemma_stops_le(t: Map<int, PointsTo<usize>>, n: int, b: int)
+    requires n >= 0, forall|p: int| 0 <= p < n ==> #[trigger] t[p].value() <= b,
+    ensures stops(t, n) <= n * b,
+    decreases n,
+{
+    if n > 0 {
+        lemma_stops_le(t, n - 1, b);
+        assert(t[n - 1].value() <= b);
+        assert(n * b == (n - 1) * b + b) by (nonlinear_arith);
+    } else {
+        assert(n * b == 0) by (nonlinear_arith) requires n == 0;
+    }
+}
+
+/// What the count reads of the copy invariant: the current target has top
+/// 0 in `tused`; a page being evacuated still has its top of the sweep.
+pub proof fn lemma_cnt_facts(c: Ctx, h: H, mk: Mk, fp0: Map<(int, int), PointsTo<usize>>, tup0: Map<int, PointsTo<usize>>,
+                             lw0: Map<(int, int), PointsTo<usize>>, s: Cs, tp: int, tc: int,
+                             fp: Map<(int, int), PointsTo<usize>>, tused: *mut usize, tup: Map<int, PointsTo<usize>>,
+                             l: LCtx, lw: Map<(int, int), PointsTo<usize>>)
+    requires cinv(c, h, mk, fp0, tup0, lw0, s, tp, tc, fp, tused, tup, l, lw),
+    ensures
+        tp < c.nf ==> tup[tp].value() == 0,
+        forall|p: int| #[trigger] s.evp.contains(p) && !s.ev.contains(p) ==> tup[p].value() == tup0[p].value(),
+{
+    reveal(cinv);
+    if tp < c.nf {
+        if s.ev.contains(tp) {
+            assert(s.evp.contains(tp));
+        }
+        assert(!s.tg.contains(tp));
+    }
+    assert forall|p: int| #[trigger] s.evp.contains(p) && !s.ev.contains(p) implies tup[p].value() == tup0[p].value() by {
+        assert(tup0[p].value() != 0);
+        assert(!s.tg.contains(p));
+    }
+}
+
+/// A page with live words in its first line word, not evacuated, has a
+/// non-zero top: it is a kept page of the sweep.
+pub proof fn lemma_sel_lv(c: Ctx, h: H, mk: Mk, fp0: Map<(int, int), PointsTo<usize>>, tup0: Map<int, PointsTo<usize>>,
+                          lw0: Map<(int, int), PointsTo<usize>>, s: Cs, tp: int, tc: int,
+                          fp: Map<(int, int), PointsTo<usize>>, tused: *mut usize, tup: Map<int, PointsTo<usize>>,
+                          l: LCtx, lw: Map<(int, int), PointsTo<usize>>, p: int)
+    requires
+        cinv(c, h, mk, fp0, tup0, lw0, s, tp, tc, fp, tused, tup, l, lw), ctx_ok(c), einit(c, h, mk, fp0, tup0, lw0),
+        0 <= p < c.nf, !s.ev.contains(p), 0 < kword(lw, p) <= c.pw - 1,
+    ensures tup[p].value() != 0,
+{
+    reveal(cinv);
+    assert(!s.tg.contains(p));
+    assert(kword(lw, p) == kword(lw0, p));
+    assert(kword(lw0, p) <= tup0[p].value());
+}
+
+/// THE COUNT'S RESULT: with the sum of the tops the sweep's sum with the
+/// evacuated pages' live words, the live words are at most the sum of the
+/// tops, and that is at most `nf * (pw - 1)`.
+pub proof fn lemma_ev_count(c: Ctx, h: H, mk: Mk, ev: Set<int>, pl: Map<int, (int, int)>, tg: Set<int>,
+                            fp: Map<(int, int), PointsTo<usize>>, tused: *mut usize, tup: Map<int, PointsTo<usize>>,
+                            l: LCtx, lw: Map<(int, int), PointsTo<usize>>, tup0: Map<int, PointsTo<usize>>)
+    requires
+        ctx_ok(c), ev_copied(c, h, mk, ev, pl, tg, fp, tused, tup, l, lw),
+        stops(tup, c.nf as int) == esum(h, mk, c.pw as int, tup0, ev, c.nf as int),
+        forall|p: int| 0 <= p < c.nf ==> lsum(h, mk, p, 0, c.pw as int) <= #[trigger] tup0[p].value(),
+    ensures
+        tlive(h, mk, c.pw as int, c.nf as int) <= stops(tup, c.nf as int),
+        stops(tup, c.nf as int) <= c.nf * (c.pw - 1),
+{
+    lemma_esum_ge(h, mk, c.pw as int, tup0, ev, c.nf as int);
+    assert forall|p: int| 0 <= p < c.nf implies #[trigger] tup[p].value() <= c.pw - 1 by {
+        if ev.contains(p) {
+            assert(fwd_ok(c, h, mk, ev, pl, fp, tused, tup));
+        } else if !tg.contains(p) {
+            assert(swept(c, h, mk, fp, p, tup[p].value() as int));
+        }
+    }
+    lemma_stops_le(tup, c.nf as int, c.pw - 1);
+}
+
+// ---------------------------------------------------------------------------
 // The walk of one page.
 
 /// What the walk reads of the copy invariant.
@@ -1141,8 +1308,12 @@ pub fn switch_target(c: &Ctx, tused: *mut usize, l: &LCtx, tp: usize, ts: usize,
     ensures
         cinv(*c, h, mk, fp0, tup0, lw0, cs_close(s, tp as int), r.0 as int, 0, *final(fp), tused, *final(tup), *l, *final(lw)),
         r.0 < c.nf, r.1 == fs(*c, r.0 as int), tleft - 1 == cnt0(tup0, r.0 as int, c.nf as int),
+        stops(*final(tup), c.nf as int) == stops(*old(tup), c.nf as int) + tc,
 {
-    proof { lemma_cinv_facts(*c, h, mk, fp0, tup0, lw0, s, tp as int, tc as int, *fp, tused, *tup, *l, *lw); }
+    proof {
+        lemma_cinv_facts(*c, h, mk, fp0, tup0, lw0, s, tp as int, tc as int, *fp, tused, *tup, *l, *lw);
+        lemma_cnt_facts(*c, h, mk, fp0, tup0, lw0, s, tp as int, tc as int, *fp, tused, *tup, *l, *lw);
+    }
     let tpage = c.base.with_addr(ts);
     proof { assert(tpage == fptr(*c, tp as int)); }
     let ghost fpa = *fp;
@@ -1154,6 +1325,7 @@ pub fn switch_target(c: &Ctx, tused: *mut usize, l: &LCtx, tp: usize, ts: usize,
         lemma_next(*c, h, mk, fp0, tup0, lw0, s, tp as int, tc as int, fpa, tused, tupa, *tup, *l, lwa, *lw, tp1 as int);
         if tp1 == c.nf { assert(cnt0(tup0, c.nf as int, c.nf as int) == 0); }
         lemma_close(*c, h, mk, fp0, tup0, lw0, s, tp as int, tc as int, fpa, *fp, tused, tupa, *tup, *l, lwa, *lw, tp1 as int);
+        lemma_stops_set(tupa, *tup, tp as int, c.nf as int);
     }
     let ts1 = ftab_at(c, tp1, Tracked(&ro.ftp));
     (tp1, ts1)
@@ -1181,11 +1353,13 @@ pub fn copy_page(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, pi: usize, lv: 
         forall|x: int| #[trigger] s0.ds.contains(x) <==> marked(mk, x) && from(h, x) && s0.ev.contains(fpg(h, x)),
         pi < c.nf, lv == lsum(h, mk, pi as int, 0, c.pw as int),
         tp0 < c.nf, ts0 == fs(*c, tp0 as int), tleft0 == cnt0(tup0, tp0 as int, c.nf as int), need_ok(lv as int, c.pw as int, tleft0 as int),
+        stops(*old(tup), c.nf as int) + tc0 == esum(h, mk, c.pw as int, tup0, s0.ev, c.nf as int),
     ensures
         cinv(*c, h, mk, fp0, tup0, lw0, r.4@, r.0 as int, r.2 as int, *final(fp), tused, *final(tup), *l, *final(lw)),
         r.4@.ev == s0.ev, r.4@.evp == s0.evp,
         forall|x: int| #[trigger] r.4@.ds.contains(x) <==> marked(mk, x) && from(h, x) && s0.evp.contains(fpg(h, x)),
         r.0 < c.nf, r.1 == fs(*c, r.0 as int), r.3 == cnt0(tup0, r.0 as int, c.nf as int),
+        stops(*final(tup), c.nf as int) + r.2 == esum(h, mk, c.pw as int, tup0, s0.ev, c.nf as int) + lv,
 {
     let ghost p = pi as int;
     proof { lemma_fs_room(*c, p); lemma_w(); }
@@ -1216,6 +1390,7 @@ pub fn copy_page(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, pi: usize, lv: 
             e <= c.pw - 1, w == lsum(h, mk, p, 0, e as int),
             tp < c.nf, ts == fs(*c, tp as int), tleft == cnt0(tup0, tp as int, c.nf as int),
             a >= 0, tleft + a == tleft0, pair_ok(a, tc as int, w, c.pw as int),
+            stops(*tup, c.nf as int) + tc == esum(h, mk, c.pw as int, tup0, s0.ev, c.nf as int) + w,
         ensures
             forall|q: int| e <= q < c.pw ==> !#[trigger] mbit(mk.mb, p, q),
         decreases c.pw - e,
@@ -1283,7 +1458,10 @@ pub fn copy_page(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, pi: usize, lv: 
         e = k + sz;
         tc = tc + sz;
     }
-    proof { lemma_ds_end(*c, *m, h, mk, s0.ev, cs.ds, p, e as int); }
+    proof {
+        lemma_ds_end(*c, *m, h, mk, s0.ev, cs.ds, p, e as int);
+        lemma_lsum_end(*c, *m, h, mk, p, e as int);
+    }
     (tp, ts, tc, tleft, Ghost(cs))
 }
 
@@ -1345,10 +1523,13 @@ pub fn tset(c: &Ctx, tused: *mut usize, p: usize, v: usize, Tracked(tup): Tracke
     }
 }
 
-/// THE PAGE LOOP: in table order, every page with a non-zero top whose
-/// occupancy bucket (`lv * 64 / (pw - 1)`) is below `bstar`, or equal while
-/// `rest` lasts, is evacuated, while targets remain and the pre-check
-/// holds. Returns the target and its top, and the words moved.
+/// THE PAGE LOOP: in table order, every page with live words (`lv` in its
+/// first line word, not 0: so its top is not 0) whose occupancy bucket
+/// (`lv * 64 / (pw - 1)`) is below `bstar`, or equal while `rest` lasts, is
+/// evacuated, while targets remain and the pre-check holds. Returns the
+/// target and its top, and the words moved (the sweep's sum of the tops
+/// with the evacuated pages' live words instead of their tops is the sum of
+/// the tops plus the target's; nothing changed if no word moved).
 pub fn ev_pages(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, bstar: usize, rest0: usize,
                 tp0: usize, ts0: usize, tleft0: usize,
                 Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>, Ghost(fp0): Ghost<Map<(int, int), PointsTo<usize>>>,
@@ -1365,10 +1546,14 @@ pub fn ev_pages(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, bstar: usize, re
         lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp), einit(*c, h, mk, fp0, tup0, lw0),
         cinv(*c, h, mk, fp0, tup0, lw0, cs_init(h), tp0 as int, 0, *old(fp), tused, *old(tup), *l, *old(lw)),
         tleft0 == cnt0(tup0, tp0 as int, c.nf as int), tp0 < c.nf ==> ts0 == fs(*c, tp0 as int),
+        stops(*old(tup), c.nf as int) == esum(h, mk, c.pw as int, tup0, Set::<int>::empty(), c.nf as int),
     ensures
         cinv(*c, h, mk, fp0, tup0, lw0, r.3@, r.0 as int, r.1 as int, *final(fp), tused, *final(tup), *l, *final(lw)),
         r.3@.evp == r.3@.ev,
         forall|x: int| #[trigger] r.3@.ds.contains(x) <==> marked(mk, x) && from(h, x) && r.3@.ev.contains(fpg(h, x)),
+        stops(*final(tup), c.nf as int) + r.1 == esum(h, mk, c.pw as int, tup0, r.3@.ev, c.nf as int),
+        r.2 == 0 ==> r.3@ == cs_init(h) && r.1 == 0
+            && *final(fp) == *old(fp) && *final(tup) == *old(tup) && *final(lw) == *old(lw),
 {
     let cap = c.pw - 1;
     let mut p: usize = 0;
@@ -1379,6 +1564,9 @@ pub fn ev_pages(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, bstar: usize, re
     let mut rest = rest0;
     let mut wm: usize = 0;
     let ghost mut cs = cs_init(h);
+    let ghost fpi = *fp;
+    let ghost tupi = *tup;
+    let ghost lwi = *lw;
     proof { lemma_pages_words(*c, c.nf - 1); }
     while p < c.nf && tp < c.nf
         invariant
@@ -1391,23 +1579,24 @@ pub fn ev_pages(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, bstar: usize, re
             forall|x: int| #[trigger] cs.ds.contains(x) <==> marked(mk, x) && from(h, x) && cs.ev.contains(fpg(h, x)),
             forall|q: int| #[trigger] cs.ev.contains(q) ==> q < p,
             tleft == cnt0(tup0, tp as int, c.nf as int), tp < c.nf ==> ts == fs(*c, tp as int),
+            stops(*tup, c.nf as int) + tc == esum(h, mk, c.pw as int, tup0, cs.ev, c.nf as int),
+            wm == 0 ==> cs == cs_init(h) && tc == 0 && *fp == fpi && *tup == tupi && *lw == lwi,
         decreases c.nf - p,
     {
         proof {
             lemma_cinv_facts(*c, h, mk, fp0, tup0, lw0, cs, tp as int, tc as int, *fp, tused, *tup, *l, *lw);
             lemma_w();
-            assert(wperm_ok(*tup, p as int, tused, p as int));
-            assert(p * W <= c.nf * W) by (nonlinear_arith) requires p <= c.nf, W > 0;
             assert((p + 1) * cap <= c.nf * c.pw) by (nonlinear_arith) requires p + 1 <= c.nf, cap < c.pw;
             assert((p + 1) * cap == p * cap + cap) by (nonlinear_arith);
             assert(p * cap <= (p + 1) * cap) by (nonlinear_arith);
         }
-        let t = rd(tused, p, Ghost(p as int), Tracked(&*tup));
         let lv = kw_rd(c, l, p, Tracked(ltp), Tracked(&*lw));
         let mut take = false;
         // `cap != 0 && c.pw != 0` always holds (proved); the tests let the
         // compiler drop the division checks (no panic path: check.sh nopanic).
-        if t != 0 && lv <= cap && cap != 0 && c.pw != 0 {
+        // `lv != 0`: a page with live words, so its top is not 0
+        // (`lemma_sel_lv`), and every evacuated page moves a word.
+        if lv != 0 && lv <= cap && cap != 0 && c.pw != 0 {
             proof {
                 assert(lv * 64 <= cap * 64) by (nonlinear_arith) requires lv <= cap;
             }
@@ -1425,6 +1614,7 @@ pub fn ev_pages(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, bstar: usize, re
         if take {
             proof {
                 assert(!cs.ev.contains(p as int));
+                lemma_sel_lv(*c, h, mk, fp0, tup0, lw0, cs, tp as int, tc as int, *fp, tused, *tup, *l, *lw, p as int);
                 lemma_sel(*c, h, mk, fp0, tup0, lw0, cs, tp as int, tc as int, *fp, tused, *tup, *l, *lw, p as int);
                 reveal(need_ok);
                 lemma_enter(*c, h, mk, fp0, tup0, lw0, cs, tp as int, tc as int, *fp, tused, *tup, *l, *lw, p as int);
@@ -1432,13 +1622,20 @@ pub fn ev_pages(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, bstar: usize, re
             let (tp1, ts1, tc1, tleft1, Ghost(cs1)) = copy_page(c, m, l, tused, p, lv, tp, ts, tc, tleft,
                 Ghost(h), Ghost(mk), Ghost(fp0), Ghost(tup0), Ghost(lw0), Ghost(cs_enter(cs, p as int)),
                 Tracked(ro), Tracked(mtp), Tracked(mb), Tracked(ltp), Tracked(lw), Tracked(fp), Tracked(tup));
-            proof { lemma_cinv_facts(*c, h, mk, fp0, tup0, lw0, cs1, tp1 as int, tc1 as int, *fp, tused, *tup, *l, *lw); }
+            proof {
+                lemma_cinv_facts(*c, h, mk, fp0, tup0, lw0, cs1, tp1 as int, tc1 as int, *fp, tused, *tup, *l, *lw);
+                lemma_cnt_facts(*c, h, mk, fp0, tup0, lw0, cs1, tp1 as int, tc1 as int, *fp, tused, *tup, *l, *lw);
+                assert(cs1.evp.contains(p as int) && !cs1.ev.contains(p as int));
+            }
             let ghost lwa = *lw;
             let ghost tupa = *tup;
             kw_wr(c, l, p, EV_MARK, Tracked(ltp), Tracked(lw));
             tset(c, tused, p, 0, Tracked(tup));
             proof {
                 lemma_done(*c, h, mk, fp0, tup0, lw0, cs1, tp1 as int, tc1 as int, *fp, tused, tupa, *tup, *l, lwa, *lw, p as int);
+                lemma_stops_set(tupa, *tup, p as int, c.nf as int);
+                lemma_esum_ins(h, mk, c.pw as int, tup0, cs.ev, p as int, c.nf as int);
+                assert(cs_done(cs1, p as int).ev == cs.ev.insert(p as int));
                 cs = cs_done(cs1, p as int);
             }
             tp = tp1;
@@ -1472,7 +1669,9 @@ pub open spec fn ev_pre(c: Ctx, h: H, mk: Mk, fp: Map<(int, int), PointsTo<usize
 /// `maxocc` %) and copies their marked objects to the target pages, each
 /// evacuated object's first word its forwarding word. Returns the words
 /// moved, the evacuated pages, the placement and the target pages; ensures
-/// `evshared::ev_copied` (the update pass's precondition) and `sel_ok`.
+/// `evshared::ev_copied` (the update pass's precondition) and `sel_ok`, the
+/// live words at most the sum of the new tops (`swlive`, as the sweep), and
+/// that nothing changed if no word moved (no page evacuated, no target).
 pub fn evacuate(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, budget: usize, maxocc: usize,
                 Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
                 Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
@@ -1489,6 +1688,10 @@ pub fn evacuate(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, budget: usize, m
     ensures
         ev_copied(*c, h, mk, r.1@, r.2@, r.3@, *final(fp), tused, *final(tup), *l, *final(lw)),
         sel_ok(*c, *old(tup), r.1@, r.3@),
+        tlive(h, mk, c.pw as int, c.nf as int) <= stops(*final(tup), c.nf as int),
+        stops(*final(tup), c.nf as int) <= c.nf * (c.pw - 1),
+        r.0 == 0 ==> r.1@ == Set::<int>::empty() && r.3@ == Set::<int>::empty()
+            && *final(fp) == *old(fp) && *final(tup) == *old(tup) && *final(lw) == *old(lw),
 {
     let ghost fp0 = *fp;
     let ghost tup0 = *tup;
@@ -1497,11 +1700,16 @@ pub fn evacuate(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, budget: usize, m
         assert forall|p: int| 0 <= p < c.nf implies #[trigger] kword(lw0, p) <= c.pw - 1 by {
             assert(swept(*c, h, mk, fp0, p, tup0[p].value() as int));
         }
+        assert forall|p: int| 0 <= p < c.nf implies lsum(h, mk, p, 0, c.pw as int) <= #[trigger] tup0[p].value() by {
+            assert(kword(lw0, p) == lsum(h, mk, p, 0, c.pw as int));
+        }
+        lemma_esum_empty(h, mk, c.pw as int, tup0, c.nf as int);
     }
     if budget == 0 || c.nf < 2 {
         proof {
             lemma_cinv_init(*c, h, mk, fp0, tup0, lw0, tused, *l, c.nf as int);
             lemma_final(*c, h, mk, fp0, tup0, lw0, cs_init(h), c.nf as int, fp0, tused, tup0, *l, lw0);
+            lemma_ev_count(*c, h, mk, Set::<int>::empty(), h.loc, Set::<int>::empty(), fp0, tused, tup0, *l, lw0, tup0);
         }
         return (0, Ghost(Set::empty()), Ghost(h.loc), Ghost(Set::empty()));
     }
@@ -1526,12 +1734,18 @@ pub fn evacuate(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, budget: usize, m
         let ghost lwa = *lw;
         close_target(c, tused, l, tp, tpage, tc, Tracked(ltp), Tracked(lw), Tracked(fp), Tracked(tup));
         proof {
+            lemma_cnt_facts(*c, h, mk, fp0, tup0, lw0, cs, tp as int, tc as int, fpa, tused, tupa, *l, lwa);
             lemma_close(*c, h, mk, fp0, tup0, lw0, cs, tp as int, tc as int, fpa, *fp, tused, tupa, *tup, *l, lwa, *lw, c.nf as int);
             csf = cs_close(cs, tp as int);
             lemma_final(*c, h, mk, fp0, tup0, lw0, csf, c.nf as int, *fp, tused, *tup, *l, *lw);
+            lemma_stops_set(tupa, *tup, tp as int, c.nf as int);
+            lemma_ev_count(*c, h, mk, csf.ev, csf.pl, csf.tg, *fp, tused, *tup, *l, *lw, tup0);
         }
     } else {
-        proof { lemma_final(*c, h, mk, fp0, tup0, lw0, cs, tp as int, *fp, tused, *tup, *l, *lw); }
+        proof {
+            lemma_final(*c, h, mk, fp0, tup0, lw0, cs, tp as int, *fp, tused, *tup, *l, *lw);
+            lemma_ev_count(*c, h, mk, cs.ev, cs.pl, cs.tg, *fp, tused, *tup, *l, *lw, tup0);
+        }
     }
     (wm, Ghost(csf.ev), Ghost(csf.pl), Ghost(csf.tg))
 }

@@ -29,9 +29,11 @@
 //! - `lemma_ev_tiled`: the result is tiled up to the new tops for the next
 //!   minor collection (`gscan::otiled`), as `sweep::lemma_swept_otiled` says
 //!   of a sweep.
-//! - `collect_ev`: the collection. With a budget of 0, or when the sweep
-//!   leaves no page with top 0 (no target), it is the sweep: no page is
-//!   evacuated and the roots and nodes keep their words.
+//! - `collect_ev`: the collection. With a budget of 0, when the sweep
+//!   leaves no page with top 0 (no target), or when the copy pass moves no
+//!   word, it is the sweep: no page is evacuated and the roots and nodes
+//!   keep their words. The live words are at most the sum of the new tops
+//!   (stage E5: `evcopy::esum`, the word count through the copy pass).
 //!
 //! `evbridge2::lemma_ev_spec` takes `ev_done` to the spec's `collection`.
 
@@ -569,6 +571,33 @@ pub proof fn lemma_sw_path(c: Ctx, m: MCtx, h: H, hs: H, nodes2: Seq<Node>, hw: 
                    Set::<int>::empty(), Set::<int>::empty(), pl, lw);
 }
 
+/// The sweep path's result with the line words of the sweep: no first line
+/// word is `TG_MARK` (no target page).
+pub proof fn lemma_sw_ret(c: Ctx, m: MCtx, h: H, hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>,
+                          mk: Mk, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int,
+                          st0: St, rptr: *mut usize, fp: Map<(int, int), PointsTo<usize>>, tused: *mut usize,
+                          tup: Map<int, PointsTo<usize>>, lw: int, lwm: Map<(int, int), PointsTo<usize>>)
+    requires
+        ctx_ok(c), fpages_ok(c), heap_ok(c, h), c.smin == usize::MAX, c.nf >= 1,
+        traced(c, m, h, hs, hw, hf, mk, main, rv, nodes, nodes2, nodesw, nm, ncb, nn, st0, rptr),
+        swept_all(c, hf, mk, st0.fp, fp, tused, tup), tused@.addr + c.nf * W <= usize::MAX,
+        forall|q: int| 0 <= q < nn ==> (#[trigger] nodes[q]).kind <= KIND_VM && slot_ok(c, h.objs.len() as int, nodes[q].key)
+            && slot_ok(c, h.objs.len() as int, nodes[q].lam),
+        lw == tlive(hf, mk, c.pw as int, c.nf as int),
+        forall|p: int| 0 <= p < c.nf ==> #[trigger] kword(lwm, p) <= tup[p].value(),
+        forall|p: int| 0 <= p < c.nf ==> #[trigger] swept(c, hf, mk, fp, p, tup[p].value() as int),
+    ensures
+        ev_done(c, h, ip_st(c, h, mk, ploc(hf, mk), fp, st0.rp, tup, c.nf as int), rptr, rv, nodes, nm, ncb, nn, tused, mk,
+                Set::<int>::empty(), Set::<int>::empty(), ploc(hf, mk), lw),
+        forall|p: int| 0 <= p < c.nf ==> !(#[trigger] kword(lwm, p) == TG_MARK),
+{
+    lemma_sw_path(c, m, h, hs, nodes2, hw, nodesw, hf, main, mk, rv, nodes, nm, ncb, nn, st0, rptr, fp, tused, tup, lw);
+    assert forall|p: int| 0 <= p < c.nf implies !(#[trigger] kword(lwm, p) == TG_MARK) by {
+        assert(kword(lwm, p) <= tup[p].value());
+        assert(swept(c, hf, mk, fp, p, tup[p].value() as int));
+    }
+}
+
 /// The evacuation path: copy, update, seal give `ev_done`.
 pub proof fn lemma_ev_path(c: Ctx, m: MCtx, h: H, hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>,
                            mk: Mk, rv: Seq<AVal>, nodes: Seq<Node>, nm0: Map<int, PointsTo<usize>>, nm: Map<int, PointsTo<usize>>,
@@ -609,12 +638,14 @@ pub proof fn lemma_ev_path(c: Ctx, m: MCtx, h: H, hs: H, nodes2: Seq<Node>, hw: 
 /// (`evsweep::sweep_lv`); with `budget` 0 or no page of top 0 that is all
 /// (a sweep: no page evacuated, the roots and nodes keep their words);
 /// else evacuates the sparsest pages within `budget` words and `maxocc` %
-/// occupancy into the pages of top 0 (`evcopy::evacuate`), updates the
-/// heap, the roots and the node slots (`evupdate.rs`) and seals the pages
-/// of top 0. Returns the live words, the words moved, the marking, the
-/// evacuated pages, the target pages (exactly those whose first line word
-/// is `TG_MARK`) and the placement. Either the statement holds, or nothing
-/// changed.
+/// occupancy into the pages of top 0 (`evcopy::evacuate`); if that moved no
+/// word it is the sweep as well (nothing changed: no update pass, no seal);
+/// else updates the heap, the roots and the node slots (`evupdate.rs`) and
+/// seals the pages of top 0. Returns the live words (at most the sum of the
+/// new tops, as the sweep's), the words moved (0 exactly when no page was
+/// evacuated), the marking, the evacuated pages, the target pages (exactly
+/// those whose first line word is `TG_MARK`) and the placement. Either the
+/// statement holds, or nothing changed.
 /// `#[inline]`: compiled only where used (`entry::collect_evacuate`), so the
 /// device library, which does not use it, is unchanged (EVACUATE.md 8.7).
 #[inline]
@@ -643,11 +674,13 @@ pub fn collect_ev(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, np
         forall|p: int| 0 <= p < c.nf ==> #[trigger] wperm_ok(*old(tup), p, tused, p),
     ensures
         match r {
-            Some((lw, _moved, mk, ev, tg, pl)) =>
+            Some((lw, moved, mk, ev, tg, pl)) =>
                 ev_done(*c, h, ip_st(*c, h, mk@, pl@, final(st).fp, final(st).rp, *final(tup), c.nf as int), rptr, rv, nodes,
                         *final(nm), ncb as int, nn as int, tused, mk@, ev@, tg@, pl@, lw as int)
                 && lw <= c.nf * (c.pw - 1) && lw < c.nf * c.pw && c.nf * c.pw < usize::MAX
+                && lw <= stops(*final(tup), c.nf as int) && stops(*final(tup), c.nf as int) <= c.nf * (c.pw - 1)
                 && (budget == 0 ==> ev@ == Set::<int>::empty() && tg@ == Set::<int>::empty())
+                && (moved == 0 ==> ev@ == Set::<int>::empty() && tg@ == Set::<int>::empty())
                 && (forall|p: int| 0 <= p < c.nf ==> (#[trigger] kword(*final(lwm), p) == TG_MARK <==> tg@.contains(p))),
             None => *final(st) == *old(st) && *final(nm) == *old(nm) && *final(lwm) == *old(lwm) && *final(tup) == *old(tup),
         },
@@ -679,18 +712,22 @@ pub fn collect_ev(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, np
     }
     if budget == 0 || !has_cand(c, tused, Tracked(&*tup)) {
         proof {
-            assert(forall|p: int| 0 <= p < c.nf ==> #[trigger] kword(*lwm, p) <= tup[p].value());
-            lemma_sw_path(*c, *m, h, hs, nodes2, hw, nodesw, hf, main, mk, rv, nodes, *nm, ncb as int, nn as int, st0, rptr,
-                          st.fp, tused, *tup, lw as int);
-            assert forall|p: int| 0 <= p < c.nf implies !(#[trigger] kword(*lwm, p) == TG_MARK) by {
-                assert(kword(*lwm, p) <= tup[p].value());
-                assert(swept(*c, hf, mk, st.fp, p, tup[p].value() as int));
-            }
+            lemma_sw_ret(*c, *m, h, hs, nodes2, hw, nodesw, hf, main, mk, rv, nodes, *nm, ncb as int, nn as int, st0, rptr,
+                         st.fp, tused, *tup, lw as int, *lwm);
         }
         return Some((lw, 0, Tracked(mk), Ghost(Set::<int>::empty()), Ghost(Set::<int>::empty()), Ghost(ploc(hf, mk))));
     }
     let (moved, Ghost(ev), Ghost(pl), Ghost(tg)) = evacuate(c, m, l, tused, budget, maxocc, Ghost(hf), Ghost(mk), Tracked(ro), Tracked(mtp),
                                                            Tracked(&mk.mb), Tracked(ltp), Tracked(lwm), Tracked(&mut st.fp), Tracked(tup));
+    if moved == 0 {
+        // Nothing evacuated (the pre-check or the selection took no page):
+        // nothing changed since the sweep, so no update pass and no seal.
+        proof {
+            lemma_sw_ret(*c, *m, h, hs, nodes2, hw, nodesw, hf, main, mk, rv, nodes, *nm, ncb as int, nn as int, st0, rptr,
+                         st.fp, tused, *tup, lw as int, *lwm);
+        }
+        return Some((lw, 0, Tracked(mk), Ghost(Set::<int>::empty()), Ghost(Set::<int>::empty()), Ghost(ploc(hf, mk))));
+    }
     let ghost fp1 = st.fp;
     ev_update_heap(c, m, l, tused, Ghost(hf), Ghost(mk), Ghost(ev), Ghost(pl), Ghost(tg), Tracked(ro), Tracked(mtp), Tracked(ltp),
                    Tracked(&mk.mb), Tracked(&*lwm), Tracked(&*tup), Tracked(&mut st.fp));
