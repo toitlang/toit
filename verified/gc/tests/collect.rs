@@ -2003,6 +2003,17 @@ fn evacuate_targets_too_small() {
     assert_eq!((r.evacuated, r.targets, r.moved), (0, 0, 0));
 }
 
+/// Targets and budget enough for the sparse page, but an occupancy limit of
+/// 1 % chooses no page: nothing moves, and the collection skips the update
+/// pass and the seal (`collect_ev`'s second sweep path, 0 words moved).
+#[test]
+fn evacuate_nothing_chosen() {
+    let mut arena = Arena::new(16, PW);
+    let mut h = ev_heap(&mut arena);
+    let r = run_ev(&mut arena, &mut h, 2, 8, 1);
+    assert_eq!((r.evacuated, r.targets, r.moved), (0, 0, 0));
+}
+
 /// Random heaps with finalizer nodes and weak maps, some pages of garbage
 /// added, random budgets and occupancy limits.
 #[test]
