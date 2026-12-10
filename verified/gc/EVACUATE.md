@@ -1091,13 +1091,13 @@ Design decisions and findings:
    `ev_done` when `ev` is empty: the glue can call one entry. "No target"
    is a property of the executable path (no page of top 0 after the
    sweep); it is not stated in the postcondition beyond `ev_done`.
-   When targets exist but the pre-check refuses the first chosen page (too
-   few targets for it), `evacuate` evacuates nothing but the update pass
-   still runs over the heap (with `ev` empty it writes every word back
-   unchanged): a wasted pass, proved harmless and tested
-   (`evacuate_targets_too_small`); skipping it needs `ev` empty to be
-   visible from `evacuate`'s result (E2's postcondition does not say it
-   for 0 words moved). Not done.
+   When targets exist but `evacuate` moves no word (the pre-check refuses
+   the first chosen page, too few targets for it, or the selection takes
+   no page), the collection is the sweep as well: no update pass, no seal.
+   Done in stage E5 (8.9): `evacuate` ensures that 0 words moved means no
+   page evacuated, no target and nothing changed, and `collect_ev`
+   ensures `moved == 0 ==> ev == {} && tg == {}`; tested
+   (`evacuate_targets_too_small`, `evacuate_nothing_chosen`).
 3. **Words moved.** `collect_ev` returns `evacuate`'s count; the C entry
    returns only `lw + 1` (as the sweep's). The glue can get the words
    moved, for the 1.25x rule of section 4, as the sum of the new tops of
@@ -1110,13 +1110,12 @@ Design decisions and findings:
    checks at run time and which SWEEP.md tags as proved. For the
    evacuation it is true (kept pages: live words below their tops; target
    pages: their tops are their copies' words; evacuated pages: their live
-   words went to the targets) but **not proved**: it needs the sum of the
-   copies' sizes per target page and per evacuated page, i.e. a word count
-   through E2's copy loop (`copy_page`'s `w` against `lsum`) and the
-   targets' tops as sums over `tdense`. `collect_ev` ensures only
-   `lw <= nf * (pw - 1)` (from the sweep). The glue's run-time check
-   (S3: live words above the tops' sum stops the VM) stays; for the
-   evacuation it is *run-time checked* (and *tested*), not *proved*.
+   words went to the targets) and **proved in stage E5** (8.9: a word
+   count through E2's copy pass, `evcopy::esum`): `collect_ev` ensures
+   `lw <= stops(tup) && stops(tup) <= nf * (pw - 1)` in `collect_sw`'s
+   form. The glue's run-time check (S3: live words above the tops' sum
+   stops the VM) is proved never to fire for an evacuation either; it
+   stays, as for the sweep.
 5. **The frame.** As for the sweep: the collection has permissions for the
    heap's pages (`fshape`), the roots, the node slots, `tused`, the mark
    bits and the line words, and nothing else; `ev_done` states every word
@@ -1202,7 +1201,7 @@ load average 30-110, so the times are not comparable):
 proof of `lw <= stops(tup)` for the evacuation (decision 4: a word count
 through E2's copy pass); skipping the update pass when `evacuate` moved
 nothing (decision 2: needs `ev` empty in E2's postcondition for 0 words);
-time on a quiet machine (section 5).
+time on a quiet machine (section 5). The two proof items are done in 8.9.
 
 ### 8.8 For stage E5: what the glue must do after `toit_gc_collect_evacuate`, against the sweep's S1-S6
 
@@ -1239,7 +1238,7 @@ return value (0: table refused, nothing written; else live words + 1).
   proved `update::roots_upd` under the evacuation's address map
   (`ip_collected`'s roots under `st.addr2 = naddr(pl)`). The sweep's
   "the values written back are the ones read" holds only with no evacuated
-  page (`lemma_ev_sw`; with `budget == 0` proved).
+  page (`lemma_ev_sw`; with `budget == 0` or 0 words moved proved).
 - **S2 (verdicts)**: unchanged, except that KEEP and QUEUE write back key
   and lambda words that may be **new addresses** (as after a compaction:
   `sandbox_gc_verdicts`' wording); proved `node_out` for the evacuation's
@@ -1256,8 +1255,8 @@ return value (0: table refused, nothing written; else live words + 1).
   non-zero top). The pages with a non-zero top include the **target
   pages**, possibly pages the glue added. The run-time checks stay; the
   third one ("live words above the sum of the tops" stops the VM) is
-  **not proved** never to fire for an evacuation (8.7 decision 4): true,
-  tested, run-time checked. SWEEP.md's "proved: a page with top 0 holds no
+  proved never to fire for an evacuation as for a sweep (8.7 decision 4,
+  stage E5 in 8.9). SWEEP.md's "proved: a page with top 0 holds no
   marked object; no word of a marked object changed" is replaced by:
   the copies hold the survivors' words under the new address map
   (`slide::slid`), the kept pages' marked objects are where they were.
@@ -1267,8 +1266,8 @@ return value (0: table refused, nothing written; else live words + 1).
   tiled, as for a kept page).
 - **S5 (accounting)**: unchanged formula, `copying_waste_ = (sum of the
   tops - (r - 1))` words: the fillers of the kept pages (target pages are
-  dense). Its non-negativity is the run-time check of S3 (not proved for
-  the evacuation, see above). `Space::size` counts the target pages kept.
+  dense). Its non-negativity is the run-time check of S3 (proved for the
+  evacuation as for the sweep, see above). `Space::size` counts the target pages kept.
   The 1.25x rule needs the words moved: the sum of `tused[p]` over the
   pages whose first line word is `TG_MARK` (proved: exactly the targets),
   read before the line-word table is rebuilt.
@@ -1284,3 +1283,97 @@ return value (0: table refused, nothing written; else live words + 1).
   25 % of the table's words, `maxocc` 90, the added pages), CMake option
   and knob names, and the model-checker jobs (the sweep harness's contract
   widened by changed root and node words, as a compaction's).
+
+### 8.9 Stage E5 proof gaps (branch `gc/evacuate-e5-proofs`, 2026-12-10) [proved]
+
+Branch `gc/evacuate-e5-proofs` from `gc/evacuate-e4` (f08ba9c60). Closes
+decisions 2 and 4 of 8.7. No statement outside the `ev*` modules changed;
+new items only in `evcopy.rs` (10) and `evst.rs` (1).
+
+**(a) The live words and the tops** (decision 4). A word count beside
+`cinv`, not in it (no existing lemma of the copy invariant changed):
+
+```rust
+/// The sweep's tops `tup0` of the pages 0 .. n, the live words instead for the evacuated pages `ev`.
+pub open spec fn esum(h, mk, pw, tup0, ev, n) -> int    // sum of (if ev.contains(p) { lsum(h, mk, p, 0, pw) } else { tup0[p] })
+```
+
+`copy_page` carries `stops(tup) + tc == esum(.., s0.ev, ..) + w` (`w` the
+words placed from the page, `lsum` up to the walk's position; a target
+switch keeps it: `switch_target` ensures `stops(new) == stops(old) + tc`,
+the current target's top being 0 in `tused` by `cinv`, `lemma_cnt_facts`);
+at the page's end `w == lv` (`swlive::lemma_lsum_end`). `ev_pages` carries
+`stops(tup) + tc == esum(.., cs.ev, ..)`: the page's top `tup0[p]` set to
+0 replaces it by its live words (`lemma_stops_set`, `lemma_esum_ins`).
+`evacuate` closes the last target and gets `stops(tup) == esum(.., ev, ..)
+>= tlive` (`lemma_esum_ge`: each page's live words at most its sweep top,
+`ev_pre`) and every top at most `pw - 1` (`lemma_ev_count`, from
+`ev_copied`). New postconditions:
+
+```rust
+// evcopy::evacuate
+    tlive(h, mk, c.pw as int, c.nf as int) <= stops(*final(tup), c.nf as int),
+    stops(*final(tup), c.nf as int) <= c.nf * (c.pw - 1),
+// evst::collect_ev, Some((lw, moved, mk, ev, tg, pl)) (as collect_sw):
+    && lw <= stops(*final(tup), c.nf as int) && stops(*final(tup), c.nf as int) <= c.nf * (c.pw - 1)
+```
+
+So the glue's run-time check of S3 ("live words above the sum of the
+tops" stops the VM) is proved never to fire for an evacuation, as for the
+sweep; it stays. Size: about 190 lines in `evcopy.rs` (definitions,
+lemmas, invariants).
+
+**(b) No update pass for 0 words moved** (decision 2). New postconditions:
+
+```rust
+// evcopy::evacuate
+    r.0 == 0 ==> r.1@ == Set::<int>::empty() && r.3@ == Set::<int>::empty()
+        && *final(fp) == *old(fp) && *final(tup) == *old(tup) && *final(lw) == *old(lw),
+// evst::collect_ev, Some((lw, moved, mk, ev, tg, pl)):
+    && (moved == 0 ==> ev@ == Set::<int>::empty() && tg@ == Set::<int>::empty())
+```
+
+What is true when 0 words moved: no page evacuated and **no target used**
+(`tg` empty: a target is only left after a copy on it), and nothing the
+copy pass may write changed (heap words, `tused`, line words), so the
+target candidates keep top 0 and their words; `ev_done` holds as for the
+sweep path (`lemma_sw_ret` = `lemma_sw_path` plus "no first line word is
+`TG_MARK`", used by both paths). `collect_ev` returns right after
+`evacuate` when it moved nothing: no `ev_update_heap`/`_roots`/`_nodes`,
+no seal. `ev_pages` carries `wm == 0 ==> cs == cs_init(h) && tc == 0 &&`
+the words, tops and line words of its entry.
+
+**One change to E2's executable code**: the page loop's selection test
+`t != 0` (the page's top, a load of `tused[p]`) is replaced by `lv != 0`
+(its live words, already loaded): every evacuated page then moves at least
+one word, which (b) needs (the sweep's statement allows a page with a
+non-zero top and no live words, though `sweep_page` never leaves one:
+its top grows only with a marked object). `lemma_sel_lv`: live words in
+the first line word of a page not evacuated imply a non-zero top (a kept
+page: `kword == lsum <= tup0`, and `TG_MARK`, `EV_MARK` exceed `pw - 1`).
+On every heap the sweep produces the two tests select the same pages; one
+load per page less. Nothing to re-measure beyond that.
+
+**Checks** (logs `artifacts/gc-evacuate/e5/logs/proof-e5-*`; machine
+loaded, load average about 30):
+
+- `verified/gc/check.sh` all sections (`proof-e5-checks-gc.log`): gc /
+  gc-host / gc32 / gc32-host **858 verified**, 0 errors each (846 before:
+  +12); escape hatches unchanged (3 entries); cargo tests 38 + 38
+  (`evacuate_nothing_chosen` new; it and `evacuate_targets_too_small`
+  take the new path); no panic paths, sizes of the existing entries
+  unchanged (in-place 5056 / 4702, sweeping 3476 / 3228 bytes),
+  evacuating collection 5316 -> 5340 bytes (riscv32imac) and 5424 -> 5434
+  bytes (thumbv7m) (the skip path's return, less the `tused` load).
+- `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,
+  rlimit-margin,audit --logs .../e5/logs/gate` (`proof-e5-checks-gate.log`):
+  passed; no function above 50 %; `THEOREMS.txt` unchanged (no new
+  top-level theorem). The changed functions: `copy_page` 5.7 % (64 bits) /
+  7.1 % (32 bits) (the widest; E2 reported 5.4 %), `collect_ev` 1.7 / 3.1 %,
+  `ev_pages` 1.4 / 1.3 %, `evacuate` 1.1 / 1.2 %, `switch_target` 0.2 %;
+  the new lemmas at most 0.3 % (`lemma_sw_ret`; the `evcopy` ones at most
+  0.11 %).
+- Device staticlib (`gc-generational/cmpcode.sh` against 19d816fff,
+  `proof-e5-checks-cmpcode.log`): xtensa and thumbv7m identical after
+  normalization, .text 120845 / 107174 bytes (`collect_ev` stays
+  `#[inline]`).
