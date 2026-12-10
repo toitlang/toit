@@ -1540,9 +1540,19 @@ fn run_ip(arena: &mut Arena, h: &Heap) -> HashMap<usize, usize> {
                        Tracked::assume_new());
     let Some((tn, _, _)) = r else { panic!("the in-place collection did not start") };
     assert!(tn >= 1 && tn <= nf);
+    check_heap(arena, &cb, h, &rootw, &nodew, &tused, tn)
+}
+
+/// Checks the heap after an in-place collection (pages `0..np` of the
+/// table in use with their tops in `tused`) against `expected(h, true)`:
+/// the verdicts, and the graph reached from the roots and the kept nodes'
+/// slots, read back from the pages at the new addresses. Returns the new
+/// address of every surviving object (by index).
+fn check_heap(arena: &Arena, cb: &[u16], h: &Heap, rootw: &[usize], nodew: &[usize], tused: &[usize], np: usize) -> HashMap<usize, usize> {
+    let pw = arena.pw;
     // The object starts of the pages in use.
     let mut copies = HashSet::new();
-    for p in 0..tn {
+    for p in 0..np {
         assert!(tused[p] <= pw - 1);
         assert_eq!(arena.read(h.fpages[p] + tused[p] * W), 0, "sentinel of page {}", p);
         let mut off = 0;
@@ -1844,6 +1854,203 @@ fn random_graphs_ip() {
         if h.fpages.is_empty() { continue; }
         run_ip(&mut arena, &h);
     }
+}
+
+// ---------------------------------------------------------------------------
+// The evacuating collection (src/evst.rs, `collect_ev`: trace, sweep, copy
+// of the sparsest pages into pages of top 0, update, seal).
+
+/// What an evacuating collection did.
+struct EvResult {
+    /// The new address of every survivor.
+    at: HashMap<usize, usize>,
+    /// Pages whose first line word is `TG_MARK` afterwards.
+    targets: usize,
+    /// Pages that held a survivor before and have top 0 afterwards.
+    evacuated: usize,
+    /// The words moved (`collect_ev`'s second result).
+    moved: usize,
+}
+
+/// Runs `collect_ev` on `h` with `extra` pages of garbage added to the table
+/// first (the targets the glue would add) and checks the result as
+/// `run_ip`'s, every page of the table kept with its new top; the live words
+/// are the survivors' sizes, the target pages' tops add up to the words
+/// moved.
+fn run_ev(arena: &mut Arena, h: &mut Heap, extra: usize, budget: usize, maxocc: usize) -> EvResult {
+    use toit_gc::mark::MCtx;
+    use toit_gc::dest::LCtx;
+    use toit_gc::evst::collect_ev;
+    use toit_gc::evshared::TG_MARK;
+    assert!(h.smin == usize::MAX && !h.tail);
+    for _ in 0..extra {
+        let p = arena.alloc().expect("arena too small");
+        h.fpages.push(p);
+    }
+    h.fpages.sort();
+    let pw = arena.pw;
+    let nf = h.fpages.len();
+    assert!(pw % 32 == 0 && nf >= 1);
+    let (_, objs, live) = expected(h, true);
+    let page_of = |a: usize| h.fpages.iter().position(|s| a >= *s && a < *s + pw * W).unwrap();
+    let held: HashSet<usize> = live.iter().map(|j| page_of(h.addr[*j] - 1)).collect();
+    let live_words: usize = live.iter().map(|j| objs[*j].words.len()).sum();
+    let mut cb = class_table();
+    let mut ftab = h.fpages.clone();
+    let mut rootw: Vec<usize> = h.roots.iter().map(|v| enc(h, v)).collect();
+    let ncb = h.nodes.iter().filter(|n| n.0 != 4).count();
+    let mut nodew: Vec<usize> = vec![];
+    for (kind, key, lam) in &h.nodes {
+        nodew.extend([*kind, enc(h, key), enc(h, lam), 99, 0, 0]);
+    }
+    nodew.push(0);
+    let mut fused = vec![0usize; nf];
+    let mw = pw / 32;
+    let mut bits = vec![0x5a5a_5a5au32; nf * mw];
+    let mbase = bits.as_mut_ptr();
+    let mut mtab: Vec<usize> = (0..nf).map(|i| mbase as usize + i * mw * 4).collect();
+    let mut lines = vec![0x5a5a_5a5ausize; nf * mw];
+    let lbase = lines.as_mut_ptr();
+    let mut ltab: Vec<usize> = (0..nf).map(|i| lbase as usize + i * mw * W).collect();
+    let mut tused = vec![0x55usize; nf];
+    let c = Ctx { base: arena.base(), ftab: ftab.as_mut_ptr(), nf, pw, ctab: cb.as_mut_ptr(), ncls: cb.len(), sw: h.sw,
+                  null: NULL, nullid: Ghost::assume_new(), fused: fused.as_mut_ptr(), tail: false, smin: usize::MAX,
+                  map_cid: CLS_MAP, list_cid: CLS_LIST, tomb_cid: CLS_TOMB, large_cid: CLS_LARGE_ARRAY,
+                  fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
+    let m = MCtx { mtab: mtab.as_mut_ptr(), mbase, mss: Ghost::assume_new() };
+    let l = LCtx { ltab: ltab.as_mut_ptr(), lbase, lss: Ghost::assume_new() };
+    let r = collect_ev(&c, &m, &l, rootw.as_mut_ptr(), rootw.len(), nodew.as_mut_ptr(), ncb, h.nodes.len(), tused.as_mut_ptr(),
+                       budget, maxocc, Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(),
+                       Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+                       Tracked::assume_new(), Tracked::assume_new());
+    let Some((lw, moved, _, _, _, _)) = r else { panic!("the evacuating collection did not start") };
+    let at = check_heap(arena, &cb, h, &rootw, &nodew, &tused, nf);
+    assert_eq!(lw, live_words, "live words");
+    let tg: Vec<usize> = (0..nf).filter(|p| lines[p * mw] == TG_MARK).collect();
+    assert_eq!(tg.iter().map(|p| tused[*p]).sum::<usize>(), moved, "target tops against the words moved");
+    for p in &tg {
+        assert!(tused[*p] >= 1 && !held.contains(p), "target page {}", p);
+    }
+    let evacuated = held.iter().filter(|p| tused[**p] == 0).count();
+    if budget == 0 {
+        assert!(tg.is_empty() && evacuated == 0 && moved == 0, "a budget of 0 is a sweep");
+    }
+    if evacuated == 0 {
+        for (j, a) in &at {
+            assert_eq!(*a, h.addr[*j], "object {} moved without an evacuation", j);
+        }
+    }
+    EvResult { at, targets: tg.len(), evacuated, moved }
+}
+
+/// Three pages of four-word instances: the first full and live, the second
+/// with one survivor (sparse), the third dead (top 0 after the sweep).
+fn ev_heap(arena: &mut Arena) -> Heap {
+    let mut objs = vec![oddball()];
+    for i in 0..21 {
+        objs.push(inst(vec![V::Smi(2 * i), V::Smi(4), V::Smi(6)]));
+    }
+    // A live reference into the sparse page from the full one.
+    objs[1] = inst(vec![V::Ref(8), V::Smi(4), V::Smi(6)]);
+    let roots = (1..8).map(V::Ref).chain([V::Ref(8)]).collect();
+    heap(arena, objs, 1, roots)
+}
+
+/// The sparse page is evacuated into the first page of top 0; the
+/// references to its survivor (a root and a heap slot) are updated.
+#[test]
+fn evacuate_sparse_page() {
+    let mut arena = Arena::new(16, PW);
+    let mut h = ev_heap(&mut arena);
+    assert_eq!(h.fpages.len(), 3);
+    let r = run_ev(&mut arena, &mut h, 2, 8, 90);
+    assert_eq!((r.evacuated, r.targets, r.moved), (1, 1, 4));
+    assert_ne!(r.at[&8], h.addr[8], "the survivor of the sparse page moved");
+    assert_eq!(r.at[&1], h.addr[1], "the full page stayed");
+}
+
+/// A budget of 0: the sweep, nothing moves.
+#[test]
+fn evacuate_budget_zero() {
+    let mut arena = Arena::new(16, PW);
+    let mut h = ev_heap(&mut arena);
+    let r = run_ev(&mut arena, &mut h, 2, 0, 90);
+    assert_eq!((r.evacuated, r.targets, r.moved), (0, 0, 0));
+}
+
+/// No page of top 0 after the sweep: the sweep, nothing moves.
+#[test]
+fn evacuate_no_target() {
+    let mut arena = Arena::new(16, PW);
+    let mut objs = vec![oddball()];
+    for i in 0..14 {
+        objs.push(inst(vec![V::Smi(2 * i), V::Smi(4), V::Smi(6)]));
+    }
+    let roots = (1..8).map(V::Ref).chain([V::Ref(8)]).collect();
+    let mut h = heap(&mut arena, objs, 1, roots);
+    assert_eq!(h.fpages.len(), 2);
+    let r = run_ev(&mut arena, &mut h, 0, 1 << 20, 90);
+    assert_eq!((r.evacuated, r.targets, r.moved), (0, 0, 0));
+}
+
+/// One page of top 0 only: fewer targets than the pre-check asks for a
+/// page (`2 * lv / pw + 2`), so nothing is evacuated.
+#[test]
+fn evacuate_targets_too_small() {
+    let mut arena = Arena::new(16, PW);
+    let mut h = ev_heap(&mut arena);
+    let r = run_ev(&mut arena, &mut h, 0, 1 << 20, 90);
+    assert_eq!((r.evacuated, r.targets, r.moved), (0, 0, 0));
+}
+
+/// Random heaps with finalizer nodes and weak maps, some pages of garbage
+/// added, random budgets and occupancy limits.
+#[test]
+fn random_evacuations() {
+    let mut total = 0;
+    for seed in 1..300u64 {
+        let mut rng = Rng(seed * 0x2545_f491_4f6c_dd1d + 11);
+        let pw = [32, 64, 128][rng.below(3)];
+        let n = 2 + rng.below(160);
+        let nprog = 1 + rng.below(4.min(n - 1));
+        let nroots = rng.below(8);
+        let maxw = 3 + rng.below(pw / 2);
+        let (mut objs, roots) = random_heap(&mut rng, n, nprog, nroots, maxw, SW);
+        for i in nprog..n {
+            if rng.below(6) == 0 {
+                let k = 4 + rng.below(3);
+                objs[i] = inst((0..k).map(|_| value(&mut rng, n, n)).collect());
+            }
+        }
+        let mut arena = Arena::new(1200, pw);
+        let mut h = build(&mut arena, objs, nprog, roots, SW, &mut rng, seed % 2 == 0);
+        if h.fpages.is_empty() { continue; }
+        let mut nodes = vec![];
+        let mut active = vec![];
+        let mut keys = HashSet::new();
+        for _ in 0..rng.below(10) {
+            let k = nprog + rng.below(n - nprog);
+            if !keys.insert(k) { continue; }
+            let is_weak = h.objs[k].lo == 1 && h.objs[k].hi >= 5;
+            let kind = if is_weak && rng.below(2) == 0 { 1 } else { [0, 0, 2, 3][rng.below(4)] };
+            let kind = if kind == 3 && !is_weak { 0 } else { kind };
+            let lam = value(&mut rng, n, n);
+            nodes.push((kind, V::Ref(k), lam));
+            active.push(rng.below(5) != 0);
+        }
+        for _ in 0..rng.below(4) {
+            let k = nprog + rng.below(n - nprog);
+            if !keys.insert(k) { continue; }
+            nodes.push((4, V::Ref(k), V::Smi(0)));
+            active.push(rng.below(5) != 0);
+        }
+        add_nodes(&mut arena, &mut h, nodes, &active);
+        let extra = rng.below(5);
+        let budget = [0, 16, 64, 1 << 20][rng.below(4)];
+        let maxocc = [50, 90, 100, 1000][rng.below(4)];
+        total += run_ev(&mut arena, &mut h, extra, budget, maxocc).evacuated;
+    }
+    assert!(total > 0, "no page was evacuated in any run");
 }
 
 // ---------------------------------------------------------------------------

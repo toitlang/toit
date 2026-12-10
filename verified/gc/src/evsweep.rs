@@ -270,8 +270,14 @@ pub fn ev_hist(c: &Ctx, tused: *mut usize, l: &LCtx, Tracked(ltp): Tracked<&Map<
                 assert(lv * 64 <= cap * 64) by (nonlinear_arith) requires lv <= cap;
                 assert(lv * 64 / (cap as int) <= 64) by (nonlinear_arith) requires lv * 64 <= cap * 64, cap > 0;
             }
-            let b = lv * 64 / cap;
-            hist[b] = hist[b] + lv;
+            // Both tests always hold (proved); they let the compiler drop the
+            // division and bounds checks (no panic path: check.sh nopanic).
+            if cap != 0 {
+                let b = lv * 64 / cap;
+                if b < 65 {
+                    hist[b] = hist[b] + lv;
+                }
+            }
         }
         p = p + 1;
     }

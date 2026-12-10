@@ -37,6 +37,11 @@ verify = true
 # only. Without it the entry is not exported and the device library is
 # unchanged.
 sweep = []
+# The C entry of the evacuating collection, `toit_gc_collect_evacuate`
+# (src/entry.rs; EVACUATE.md stage E4): hosts only, no C++ calls it yet
+# (stage E5). Without it the entry is not exported and the device library
+# is unchanged.
+evacuate = ["sweep"]
 # Host builds of the VM (verified/CMakeLists.txt, staticlib feature
 # `sandbox-gc-host`): a 1024-entry mark stack instead of 64, and the O(1)
 # page guess before the binary search (SWEEP.md section 8). Devices build

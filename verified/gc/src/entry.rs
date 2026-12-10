@@ -215,6 +215,48 @@ pub fn collect_sweep(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, c
     }
 }
 
+/// One EVACUATING collection of the heap the arguments describe
+/// (EVACUATE.md, stage E4): `evst::collect_ev` through the same derivation
+/// point, with `smin` the largest word (as `collect_sweep`; `entry_ok` does
+/// not mention `smin`, so the C++'s obligations are those of
+/// `collect_inplace`). `budget` is the most words to evacuate and `maxocc`
+/// the highest occupancy (per cent) of a page to evacuate; any values are
+/// safe. With `budget` 0, or when the sweep leaves no page with top 0 (no
+/// target), the collection is `collect_sweep`'s. Every page stays in the
+/// table with its new top in `tused[0..nf)` (0: no live object; among them
+/// the evacuated pages); the roots and the node slots hold the survivors'
+/// new addresses (as after a compaction); the pages the copies went to are
+/// those whose first line word is `evshared::TG_MARK`. Returns 0 if the
+/// page table fails `collect_ev`'s check (nothing was written), else one
+/// more than the live words (`swlive::tlive`). What the C++ does with the
+/// results is not stated yet (EVACUATE.md stage E5): no C++ calls this.
+/// `#[inline]` (as `evst::collect_ev`): compiled only where used (the C
+/// entry), so the device library, which does not use it, is unchanged.
+#[inline]
+pub fn collect_evacuate(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize, sw: usize,
+                        null: usize, map_cid: usize, list_cid: usize, tomb_cid: usize, large_cid: usize,
+                        mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
+                        rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize, tused: *mut usize,
+                        budget: usize, maxocc: usize) -> (r: usize)
+    ensures r == 0 || 1 <= r <= nf * pw,
+{
+    let d = derive(base, ftab, nf, pw, ctab, ncls, sw, null, usize::MAX, map_cid, list_cid, tomb_cid, large_cid,
+                   mtab, mbase, ltab, lbase, rptr, rlen, nptr, ncb, nn, tused);
+    let Tracked(mut st) = d.st;
+    let Tracked(ro) = d.ro;
+    let Tracked(mtp) = d.mtp;
+    let Tracked(ltp) = d.ltp;
+    let Tracked(mut lw) = d.lw;
+    let Tracked(mut nm) = d.nm;
+    let Tracked(mut tup) = d.tup;
+    match crate::evst::collect_ev(&d.c, &d.m, &d.l, rptr, rlen, nptr, ncb, nn, tused, budget, maxocc, d.h, d.rv, d.nodes,
+                                  Tracked(&mut st), Tracked(&ro), Tracked(&mtp), Tracked(&ltp), d.mb, Tracked(&mut lw),
+                                  Tracked(&mut nm), Tracked(&mut tup)) {
+        Some((lwv, _moved, _mk, _ev, _tg, _pl)) => lwv + 1,
+        None => 0,
+    }
+}
+
 } // verus!
 
 // The C entry (src/sandbox_gc.cc declares it): `collect_inplace`. Outside
@@ -241,4 +283,18 @@ pub extern "C" fn toit_gc_collect_sweep(base: *mut usize, ftab: *mut usize, nf: 
                                         tused: *mut usize) -> usize {
     collect_sweep(base, ftab, nf, pw, ctab, ncls, sw, null, map_cid, list_cid, tomb_cid, large_cid,
                   mtab, mbase, ltab, lbase, roots, nroots, nodes, ncb, nn, tused)
+}
+
+// The C entry of the evacuating collection (crate feature `evacuate`, which
+// implies `sweep`; hosts only; no C++ calls it yet: EVACUATE.md stage E5):
+// `collect_evacuate`. Outside `verus!`; it only forwards.
+#[cfg(feature = "evacuate")]
+#[no_mangle]
+pub extern "C" fn toit_gc_collect_evacuate(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize,
+                                           sw: usize, null: usize, map_cid: usize, list_cid: usize, tomb_cid: usize, large_cid: usize,
+                                           mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
+                                           roots: *mut usize, nroots: usize, nodes: *mut usize, ncb: usize, nn: usize,
+                                           tused: *mut usize, budget: usize, maxocc: usize) -> usize {
+    collect_evacuate(base, ftab, nf, pw, ctab, ncls, sw, null, map_cid, list_cid, tomb_cid, large_cid,
+                     mtab, mbase, ltab, lbase, roots, nroots, nodes, ncb, nn, tused, budget, maxocc)
 }

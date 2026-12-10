@@ -83,12 +83,15 @@ pub mod evshared;
 pub mod evsweep;
 pub mod evcopy;
 pub mod evupdate;
+pub mod evst;
 #[cfg(toit_gc_bridge)]
 pub mod bridge;
 #[cfg(toit_gc_bridge)]
 pub mod swbridge;
 #[cfg(toit_gc_bridge)]
 pub mod evbridge;
+#[cfg(toit_gc_bridge)]
+pub mod evbridge2;
 #[cfg(toit_gc_bridge)]
 pub mod proto_gen;
 #[cfg(toit_gc_bridge)]

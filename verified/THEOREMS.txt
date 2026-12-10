@@ -478,7 +478,7 @@ pub proof fn theorem_initial(p: Program2, c: Cert, trusted: bool, heap0: Seq<Hea
         wf(p, c, initial_state(p, heap0, globals0)),
 
 ==============================================================================
-Top-level theorems: crate gc (29)
+Top-level theorems: crate gc (27)
 ==============================================================================
 
 --- lemma_roots_cover_live  (gc/src/bridge.rs)
@@ -554,13 +554,13 @@ pub proof fn lemma_sw_ipc(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>,
     requires crate::sweepst::sw_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw),
     ensures ipc_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused),
 
---- lemma_ipc_spec  (gc/src/evbridge.rs)
-pub proof fn lemma_ipc_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ctx, h: H, st: St, rptr: *mut usize,
-                            rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int,
-                            tused: *mut usize)
+--- lemma_ev_spec  (gc/src/evbridge2.rs)
+pub proof fn lemma_ev_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ctx, h: H, st: St, rptr: *mut usize,
+                           rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int,
+                           tused: *mut usize, mk: Mk, ev: Set<int>, tg: Set<int>, pl: Map<int, (int, int)>, lw: int)
     requires
         ctx_ok(c), heap_ok(c, h),
-        ipc_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused),
+        ev_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, ev, tg, pl, lw),
         nodes.len() == nn,
         keys_ok(h, nodes, ncb), c.map_cid != c.list_cid, 0 <= ncb <= nodes.len(),
         toit_spec::v2::sound::running_ok(ap, s),
@@ -583,49 +583,28 @@ pub proof fn lemma_place_in(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>)
     requires place_ok(c, h, mk, pl),
     ensures place_in(c, h, mk, pl),
 
---- lemma_ploc_ev  (gc/src/evplace.rs)
-pub proof fn lemma_ploc_ev(c: Ctx, h: H, mk: Mk)
-    requires ctx_ok(c), fpages_ok(c), heap_ok(c, h), mbk_ok(h, mk),
-    ensures ev_ok(c, h, mk, Set::empty(), crate::sweepst::ploc(h, mk)),
+--- lemma_ev_sw  (gc/src/evst.rs)
+pub proof fn lemma_ev_sw(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>,
+                         ncb: int, nn: int, tused: *mut usize, mk: Mk, ev: Set<int>, tg: Set<int>, pl: Map<int, (int, int)>, lw: int)
+    requires ev_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, ev, tg, pl, lw), ev == Set::<int>::empty(),
+    ensures sw_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw),
 
---- lemma_pl_objs  (gc/src/evplace.rs)
-pub proof fn lemma_pl_objs(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, rv: Seq<AVal>, rvp: Seq<AVal>,
-                           fp: Map<(int, int), PointsTo<usize>>, rp: Map<int, PointsTo<usize>>, rptr: *mut usize,
-                           tused: *mut usize, tup: Map<int, PointsTo<usize>>)
+--- lemma_ev_tiled  (gc/src/evst.rs)
+pub proof fn lemma_ev_tiled(c: Ctx, h: H, mk: Mk, ev: Set<int>, tg: Set<int>, pl: Map<int, (int, int)>,
+                            tp: Map<(int, int), PointsTo<usize>>, tus: Seq<int>,
+                            oc: OCtx, h2: H, ol: Map<int, (int, int)>, op: Map<(int, int), PointsTo<usize>>)
     requires
-        ctx_ok(c), fpages_ok(c), heap_ok(c, h),
-        mbk_ok(h, mk), mpar_ok(h, mk, rvp), black_ok(h, mk),
-        forall|j: int| #[trigger] marked(mk, j) ==> mk.black.contains(j),
-        place_in(c, h, mk, pl),
-        forall|j: int| #[trigger] from(h, j) && reachable(h, rv, j) ==> marked(mk, j),
-        slid(c, h, mk, pl, fp),
-        pl_tops(c, h, mk, pl, fp, tused, tup),
-        roots_upd(c, h, mk, pl, rp, rptr, rv, rv.len() as int),
-        forall|i: int| 0 <= i < rv.len() && #[trigger] rv[i] is Ref && from(h, rv[i]->Ref_0) ==> marked(mk, rv[i]->Ref_0),
-    ensures
-        ip_collected(c, h, ip_st(c, h, mk, pl, fp, rp, tup, c.nf as int), rptr, rv, rvp, tused, c.nf as int),
+        ctx_ok(c), heap_ok(c, h), mbk_ok(h, mk), ev_pages(c, h, mk, ev, tg, pl, tp, tus), oc.no == c.nf,
+        forall|p: int| 0 <= p < c.nf ==> #[trigger] oend(oc, p) == tus[p],
+        forall|j: int| #[trigger] ol.contains_key(j) <==> marked(mk, j) && from(h, j),
+        forall|j: int| #[trigger] ol.contains_key(j) ==> ol[j] == pl[j] && size(h2, j) == size(h, j),
+        forall|p: int, o: int| 0 <= p < c.nf && 0 <= o < oend(oc, p) ==> #[trigger] op[(p, o)] == tp[(p, o)],
+    ensures otiled(c, oc, h2, ol, op), obounds(oc, h2, ol), oapart(h2, ol),
 
 --- lemma_uframe_ev  (gc/src/evupdate.rs)
 pub proof fn lemma_uframe_ev(c: Ctx, h: H, mk: Mk, ev: Set<int>, pl: Map<int, (int, int)>, fp0: Map<(int, int), PointsTo<usize>>,
                              fp: Map<(int, int), PointsTo<usize>>, p: int, q: int)
     requires heap_ok(c, h), mbk_ok(h, mk), ev_ok(c, h, mk, ev, pl), uframe(c, h, mk, pl, fp0, fp), ev.contains(p),
-    ensures fp[(p, q)] == fp0[(p, q)],
-
---- lemma_uframe_swept  (gc/src/evupdate.rs)
-pub proof fn lemma_uframe_swept(c: Ctx, h: H, mk: Mk, ev: Set<int>, tg: Set<int>, pl: Map<int, (int, int)>,
-                                fp0: Map<(int, int), PointsTo<usize>>, fp: Map<(int, int), PointsTo<usize>>, p: int, e: int)
-    requires
-        heap_ok(c, h), mbk_ok(h, mk), ev_ok(c, h, mk, ev, pl),
-        forall|x: int| #[trigger] marked(mk, x) && from(h, x) && ev.contains(fpg(h, x)) ==> tg.contains(dpg(pl, x)),
-        !tg.contains(p), swept(c, h, mk, fp0, p, e), uframe(c, h, mk, pl, fp0, fp),
-    ensures swept(c, h, mk, fp, p, e),
-
---- lemma_uframe_top  (gc/src/evupdate.rs)
-pub proof fn lemma_uframe_top(c: Ctx, h: H, mk: Mk, ev: Set<int>, pl: Map<int, (int, int)>,
-                              fp0: Map<(int, int), PointsTo<usize>>, fp: Map<(int, int), PointsTo<usize>>, p: int, e: int, q: int)
-    requires
-        heap_ok(c, h), mbk_ok(h, mk), ev_ok(c, h, mk, ev, pl), mfree(h, mk, p), tdense(c, h, evobjs(h, mk, ev), pl, p, e),
-        uframe(c, h, mk, pl, fp0, fp), e <= q,
     ensures fp[(p, q)] == fp0[(p, q)],
 
 --- lemma_spec_minor  (gc/src/gbridge.rs)
@@ -971,7 +950,7 @@ pub fn vprogram_of<'a>(e: &'a ExecProgram, methods: MTable<'a>, h: u16) -> (r: V
     ensures vview(&r) == pview2(e),
 
 ==============================================================================
-Verified exec entry points: crate gc (12)
+Verified exec entry points: crate gc (8)
 ==============================================================================
 
 --- collect_inplace  (gc/src/entry.rs)
@@ -988,95 +967,13 @@ pub fn collect_sweep(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, c
                      rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize, tused: *mut usize) -> (r: usize)
     ensures r == 0 || 1 <= r <= nf * pw,
 
---- evacuate  (gc/src/evcopy.rs)
-pub fn evacuate(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, budget: usize, maxocc: usize,
-                Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
-                Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
-                Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,
-                Tracked(lw): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
-                Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
-                Tracked(tup): Tracked<&mut Map<int, PointsTo<usize>>>)
-                -> (r: (usize, Ghost<Set<int>>, Ghost<Map<int, (int, int)>>, Ghost<Set<int>>))
-    requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h),
-        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), bits_ok(*c, *m, h, mk), *mb == mk.mb, mbk_ok(h, mk),
-        lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp), c.nf >= 1,
-        ev_pre(*c, h, mk, *old(fp), tused, *old(tup), *l, *old(lw)),
-    ensures
-        ev_copied(*c, h, mk, r.1@, r.2@, r.3@, *final(fp), tused, *final(tup), *l, *final(lw)),
-        sel_ok(*c, *old(tup), r.1@, r.3@),
-
---- sweep_lv  (gc/src/evsweep.rs)
-pub fn sweep_lv(c: &Ctx, m: &MCtx, tused: *mut usize, l: &LCtx, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
-                Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
-                Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>,
-                Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,
-                Tracked(lwp): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
-                Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
-                Tracked(tup): Tracked<&mut Map<int, PointsTo<usize>>>) -> (lw: usize)
-    requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h),
-        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), bits_ok(*c, *m, h, mk), *mb == mk.mb,
-        lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp), lshape(*c, *l, *old(lwp)),
-        from_ok(*c, h, *old(fp)),
-        tused@.addr + c.nf * W <= usize::MAX,
-        forall|p: int| 0 <= p < c.nf ==> #[trigger] wperm_ok(*old(tup), p, tused, p),
-    ensures
-        swept_all(*c, h, mk, *old(fp), *final(fp), tused, *final(tup)),
-        lw == tlive(h, mk, c.pw as int, c.nf as int), lw <= stops(*final(tup), c.nf as int),
-        stops(*final(tup), c.nf as int) <= c.nf * (c.pw - 1),
-        lshape(*c, *l, *final(lwp)),
-        forall|p: int| 0 <= p < c.nf ==> #[trigger] kword(*final(lwp), p) == lsum(h, mk, p, 0, c.pw as int)
-            && lsum(h, mk, p, 0, c.pw as int) <= final(tup)[p].value(),
-
---- ev_update_heap  (gc/src/evupdate.rs)
-pub fn ev_update_heap(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
-                      Ghost(ev): Ghost<Set<int>>, Ghost(pl): Ghost<Map<int, (int, int)>>, Ghost(tg): Ghost<Set<int>>,
-                      Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
-                      Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>,
-                      Tracked(lw): Tracked<&Map<(int, int), PointsTo<usize>>>, Tracked(tup): Tracked<&Map<int, PointsTo<usize>>>,
-                      Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>)
-    requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), c.smin == usize::MAX,
-        mbk_ok(h, mk), black_ok(h, mk), forall|x: int| #[trigger] marked(mk, x) ==> mk.black.contains(x),
-        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), bits_ok(*c, *m, h, mk), *mb == mk.mb,
-        lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
-        ev_copied(*c, h, mk, ev, pl, tg, *old(fp), tused, *tup, *l, *lw),
-    ensures
-        slid(*c, h, mk, pl, *final(fp)), uframe(*c, h, mk, pl, *old(fp), *final(fp)),
-
---- ev_update_roots  (gc/src/evupdate.rs)
-pub fn ev_update_roots(c: &Ctx, tused: *mut usize, rptr: *mut usize, rlen: usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
-                       Ghost(ev): Ghost<Set<int>>, Ghost(pl): Ghost<Map<int, (int, int)>>, Ghost(rv): Ghost<Seq<AVal>>,
-                       Tracked(ro): Tracked<&Ro>, Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>,
-                       Tracked(tup): Tracked<&Map<int, PointsTo<usize>>>, Tracked(rp): Tracked<&mut Map<int, PointsTo<usize>>>)
-    requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mbk_ok(h, mk),
-        ev_ok(*c, h, mk, ev, pl), fshape(*c, *fp), fwd_ok(*c, h, mk, ev, pl, *fp, tused, *tup),
-        roots_in(*c, h, *old(rp), rptr, rv), rv.len() == rlen,
-        forall|i: int| 0 <= i < rv.len() && #[trigger] rv[i] is Ref && from(h, rv[i]->Ref_0) ==> marked(mk, rv[i]->Ref_0),
-    ensures
-        roots_upd(*c, h, mk, pl, *final(rp), rptr, rv, rlen as int),
-
---- ev_update_nodes  (gc/src/evupdate.rs)
-pub fn ev_update_nodes(c: &Ctx, m: &MCtx, tused: *mut usize, nptr: *mut usize, nn: usize,
-                       Ghost(h0): Ghost<H>, Ghost(h): Ghost<H>, Ghost(nodes): Ghost<Seq<Node>>, Ghost(mk): Ghost<Mk>, Ghost(main): Ghost<Set<int>>,
-                       Ghost(ev): Ghost<Set<int>>, Ghost(pl): Ghost<Map<int, (int, int)>>, Ghost(st): Ghost<St>,
-                       Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
-                       Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>, Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>,
-                       Tracked(tup): Tracked<&Map<int, PointsTo<usize>>>, Tracked(np): Tracked<&mut Map<int, PointsTo<usize>>>)
-    requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mbk_ok(h, mk),
-        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), bits_ok(*c, *m, h, mk), *mb == mk.mb,
-        ev_ok(*c, h, mk, ev, pl), fshape(*c, *fp), fwd_ok(*c, h, mk, ev, pl, *fp, tused, *tup),
-        st.pos == mk.pos, st.addr2 == naddr(*c, h, mk, pl),
-        nodes.len() == nn, nodes_mem(*old(np), nptr, nn as int),
-        forall|q: int| 0 <= q < nn ==> (#[trigger] nodes[q]).kind <= KIND_VM && slot_ok(*c, h.objs.len() as int, nodes[q].key)
-            && slot_ok(*c, h.objs.len() as int, nodes[q].lam),
-        forall|q: int| 0 <= q < nn ==> #[trigger] inode_out(*c, h0, h, mk, main, *old(np), nodes[q], q),
-    ensures
-        nodes_mem(*final(np), nptr, nn as int),
-        forall|q: int| 0 <= q < nn ==> #[trigger] node_out(*c, h0, h, st, main, *final(np), nodes[q], q),
+--- collect_evacuate  (gc/src/entry.rs)
+pub fn collect_evacuate(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize, sw: usize,
+                        null: usize, map_cid: usize, list_cid: usize, tomb_cid: usize, large_cid: usize,
+                        mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
+                        rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize, tused: *mut usize,
+                        budget: usize, maxocc: usize) -> (r: usize)
+    ensures r == 0 || 1 <= r <= nf * pw,
 
 --- minor_collect  (gc/src/gmin.rs)
 pub fn minor_collect(c: &Ctx, m: &MCtx, l: &LCtx, oc: &OCtx, rptr: *mut usize, rlen: usize, rcap: usize, sptr: *mut usize,

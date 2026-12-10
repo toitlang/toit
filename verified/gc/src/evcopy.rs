@@ -1405,7 +1405,9 @@ pub fn ev_pages(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, bstar: usize, re
         let t = rd(tused, p, Ghost(p as int), Tracked(&*tup));
         let lv = kw_rd(c, l, p, Tracked(ltp), Tracked(&*lw));
         let mut take = false;
-        if t != 0 && lv <= cap {
+        // `cap != 0 && c.pw != 0` always holds (proved); the tests let the
+        // compiler drop the division checks (no panic path: check.sh nopanic).
+        if t != 0 && lv <= cap && cap != 0 && c.pw != 0 {
             proof {
                 assert(lv * 64 <= cap * 64) by (nonlinear_arith) requires lv <= cap;
             }

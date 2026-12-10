@@ -71,11 +71,15 @@ Tags as in PAUSE.md: **[measured]** (script and log named), **[proved]**
   0.9x criterion by 1 %; fusing the sweep and the update of the kept pages
   (one walk) is the first optimization (section 6, stage E6).
 - **Proof plan** (section 6): E1 (placement and statement), E3a
-  (translation) and E2 (the copy pass, section 8.5: `evsweep.rs`,
-  `evcopy.rs`, the interface `evshared.rs`) done; E3b update pass, E4
-  assembly and `ev_done`, E5 entry, glue, bridge instance and trusted text
-  (an extension of the PROPOSED `sandbox_gc_sweep_verdicts`): 3-5
-  agent-weeks remaining.
+  (translation), E2 (the copy pass, section 8.5: `evsweep.rs`,
+  `evcopy.rs`, the interface `evshared.rs`), E3b (the update pass,
+  `evupdate.rs`) and E4 (section 8.7: `evst.rs`, the statement `ev_done`,
+  the collection `collect_ev`, the tiling `lemma_ev_tiled`, the headline
+  `evbridge2::lemma_ev_spec`: the evacuating collection is a spec
+  `collection`; the entry `collect_evacuate` and its C symbol, proof side)
+  done; E5 glue and trusted text (an extension of the PROPOSED
+  `sandbox_gc_sweep_verdicts`; what differs from S1-S6: section 8.8)
+  remains, 1-2 agent-weeks.
 
 ## 1. Design (in the crate's vocabulary)
 
@@ -545,8 +549,8 @@ beats both on every workload above 6.6 MB.
 | E3a | `evword.rs` | `fwd_ok`, `lemma_kept_addr`, `ev_word` (= `new_word`'s postcondition) | - | **done**, 4 items |
 | E2 | `evshared.rs`, `evsweep.rs`, `evcopy.rs` | the sweep with the live words per page (`sweep_lv`); selection (`ev_hist`, `ev_thresh`; `sel_ok`); the copy pass: per chosen page, objects by start bits, next fit per object over targets, forwarding store, the pre-check instead of the undo; ghost placement extended per object; ensures `evshared::ev_copied` (`ev_ok`, `fwd_ok`, the copies' words at `dkey`, kept objects' words, targets dense with their tops and sentinels, kept pages `swept`) | 1970 lines (8.5) | **done**, 83 items |
 | E3b | `evupdate.rs` | `update_obj` over destinations (`uwords` with `dkey`), the walk: kept pages by start bits (as `update_heap`, with the trace's bits), target pages by size over their dense run; `update_roots` and `update_nodes` copies with `ev_word` (nodes: the mark-bit test of `node_word`); ensures `slide::slid(pl)` and `roots_upd(pl)` and `node_out` | 700-900 lines, 1.5-2 weeks | **done** (branch `gc/evacuate-e3b`, section "E3b: status") |
-| E4 | `evst.rs` | evacuated pages' sentinel; `ev_done`; assembly with `lemma_pl_objs`, `lemma_fate_ip`, `traced`; the tiling for the next minor collection (kept: `lemma_swept_otiled`; targets: dense; evacuated: empty); `tlive`; `collect_ev` | 400-600 lines, 1 week | |
-| E5 | `entry.rs`, `evbridge.rs`, glue | `entry::collect_evac` (`derive`, the budget argument, `smin = usize::MAX`), C entry behind a crate feature (hosts), no-panic and size; `ev_done` implies `evbridge::ipc_done` (then `lemma_ipc_spec`); C++: target pages (not at the quota), budget, the policy, `apply_sweep` unchanged; model-checker jobs: the sweep harness's contract (any tops, 0 anywhere) plus changed root and node words (as a compaction); trusted text | 1-2 weeks | |
+| E4 | `evst.rs`, `evbridge2.rs`, `entry.rs` | the seal (`ev_seal`); `ev_pages`, `ev_done`, `lemma_ev_sw` (no evacuated page: `sw_done`); `lemma_ev_tiled` (kept: swept; targets: dense; evacuated: empty); `collect_ev` (budget 0 or no target: the sweep path); `lemma_ev_ipc`, `lemma_ev_spec` (the spec's `collection`); the proof side of the entry (`entry::collect_evacuate`, C entry behind the crate feature `evacuate`, no-panic and sizes); moved from E5 | 400-600 lines, 1 week | **done** (8.7), 22 items |
+| E5 | glue, trusted text | C++: target pages through the quota's admission, budget, the policy, `apply_sweep` unchanged; the differences from S1-S6 listed in 8.8; model-checker jobs: the sweep harness's contract (any tops, 0 anywhere) plus changed root and node words (as a compaction); trusted text (an extension of `sandbox_gc_sweep_verdicts`), independent review, the owner | 1-2 weeks | next (not on this branch) |
 | E6 | `evfused.rs` | optional: the sweep of a kept page and its update in one walk (the selection then uses the previous collection's live counts or a cheap per-page count) | 2-3 weeks | after measuring E1-E5 |
 
 Rules kept: new modules only, both word sizes, no assume / external_body /
@@ -568,7 +572,8 @@ a free page for the statement whatever its words are.
 ## 7. Checks and files
 
 (Stages E1, E1b, E3a. Stage E2: 789 verified items in each configuration,
-sections 8.5-8.6.)
+sections 8.5-8.6; E3b: 743 on its branch; the merge 824; stage E4: 846,
+section 8.7.)
 
 - `verified/gc/check.sh`: Verus gc / gc-host / gc32 / gc32-host 706
   verified, 0 errors each (690 before: +10 `evplace`, +4 `evword`, +2
@@ -973,3 +978,309 @@ below 2 %) in all four configurations; the crate's widest unchanged
   eva25f-1, eva10f0: 388 evacuations, the pre-check firing in 27 of them;
   eva10f0 adds no pages, so its targets are pages that died, where the
   sentinel matters): every run exit 0, no finding (`e2/logs/v2/verify.txt`).
+
+### 8.7 Stage E4: proved (branch `gc/evacuate-e4`, 2026-12-10) [proved]
+
+Branch `gc/evacuate-e4` from `gc/evacuate-e2` (723de65cf) with
+`gc/evacuate-e3b` (16592c0f9) merged first (3742ab1a3: `evshared.rs`
+identical on both sides; `lib.rs`, the status table and `THEOREMS.txt`
+resolved as the union; `verified/gc/check.sh` green, 824 verified in each
+configuration). No existing statement or proof changed.
+
+**Modules** (new):
+
+- `src/evst.rs` (722 lines, 17 items): the statement, the tiling,
+  the seal and the assembly.
+- `src/evbridge2.rs` (bridge configuration only, 2 items): `lemma_ev_ipc`
+  and the headline `lemma_ev_spec`.
+- `src/entry.rs`: `collect_evacuate` (verified) and the C entry
+  `toit_gc_collect_evacuate` (crate feature `evacuate`, which implies
+  `sweep`); `Cargo.toml` and `nopanic/Cargo.toml` the feature;
+  `verified/TRUSTED.toml` the forwarding item, PROPOSED as the sweep's.
+- `tests/collect.rs`: `run_ev` (the evacuating collection on a concrete
+  heap with pages of garbage added, checked as `run_ip`'s result against
+  the reference, plus: the live words, the targets' tops add up to the
+  words moved, no target held a survivor, nothing moves without an
+  evacuated page) and five tests: `evacuate_sparse_page` (exactly one page
+  evacuated into one target, 4 words, a root and a heap slot updated),
+  `evacuate_budget_zero`, `evacuate_no_target`,
+  `evacuate_targets_too_small` (one target, the pre-check asks for two:
+  nothing evacuated), `random_evacuations` (300 random heaps with weak
+  maps and finalizer nodes, random budgets, occupancy limits and added
+  pages). `check.sh`: the no-panic link of the evacuating entry.
+
+**The statement** (`evst.rs`):
+
+```rust
+/// The pages after an evacuation of `ev` into `tg` with placement `pl`.
+pub open spec fn ev_pages(c, h, mk, ev, tg, pl, tp, tus) -> bool {
+    &&& ev_ok(c, h, mk, ev, pl)
+    &&& forall|j| marked(mk, j) && from(h, j) && ev.contains(fpg(h, j)) ==> tg.contains(dpg(pl, j))
+    &&& forall|p| ev.contains(p) ==> 0 <= p < c.nf && tus[p] == 0
+    &&& forall|p| tg.contains(p) ==> 0 <= p < c.nf && !ev.contains(p) && mfree(h, mk, p)
+            && 1 <= tus[p] <= c.pw - 1 && tp[(p, tus[p])] is a zero word
+            && tdense(c, h, evobjs(h, mk, ev), pl, p, tus[p])
+    &&& forall|p| 0 <= p < c.nf && !ev.contains(p) && !tg.contains(p) ==> swept(c, h, mk, tp, p, tus[p])
+}
+/// THE EVACUATING COLLECTION'S STATEMENT: sw_done with ev_ok's placement for
+/// the identity and ev_pages for "every page swept".
+pub open spec fn ev_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, ev, tg, pl, lw) -> bool {
+    exists|hs, nodes2, hw, nodesw, hf, main|
+        hide_ok(c, h, hs, nodes, nodes2, ncb) && weak_ok(c, hs, hw, nodes2, nodesw, ncb)
+        && heap_ok(c, hs) && heap_ok(c, hw) && heap_ok(c, hf)
+        && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, c.nf as int)
+        && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
+        && (the nodes' keys, lambdas, kinds as given)
+        && ev_pages(c, hf, mk, ev, tg, pl, st.tp, st.tus)
+        && lw == tlive(hf, mk, c.pw, c.nf)
+}
+pub proof fn lemma_ev_sw(...)          // no evacuated page: the sweep
+    requires ev_done(c, h, st, ..., mk, ev, tg, pl, lw), ev == Set::empty(),
+    ensures  sw_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw);
+pub proof fn lemma_ev_tiled(c, h, mk, ev, tg, pl, tp, tus, oc: OCtx, h2, ol, op)
+    requires ctx_ok(c), heap_ok(c, h), mbk_ok(h, mk), ev_pages(c, h, mk, ev, tg, pl, tp, tus), oc.no == c.nf,
+             forall|p| 0 <= p < c.nf ==> oend(oc, p) == tus[p],
+             ol = the marked objects at their new places pl[j], sizes of h2 = sizes of h, op = tp below the tops,
+    ensures  otiled(c, oc, h2, ol, op), obounds(oc, h2, ol), oapart(h2, ol);
+pub fn collect_ev(c, m, l, rptr, rlen, nptr, ncb, nn, tused, budget, maxocc, Ghost(h), Ghost(rv), Ghost(nodes),
+                  Tracked(st), Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(mb), Tracked(lwm), Tracked(nm), Tracked(tup))
+        -> (r: Option<(usize, usize, Tracked<Mk>, Ghost<Set<int>>, Ghost<Set<int>>, Ghost<Map<int, (int, int)>>)>)
+    requires collect_sw's preconditions and the line words (lctx_ok, ltab_ok, lshape: derive's E3),
+    ensures  Some((lw, moved, mk, ev, tg, pl)) =>
+                 ev_done(c, h, ip_st(c, h, mk, pl, st.fp, st.rp, tup, c.nf), rptr, rv, nodes, nm, ncb, nn, tused, mk, ev, tg, pl, lw)
+                 && lw <= nf * (pw - 1) && lw < nf * pw < usize::MAX
+                 && (budget == 0 ==> ev == {} && tg == {})
+                 && forall|p| 0 <= p < nf ==> (kword(lwm, p) == TG_MARK <==> tg.contains(p)),
+             None => st, nm, lwm, tup unchanged;
+// evbridge2.rs
+pub proof fn lemma_ev_ipc(...) requires ev_done(...), ensures ipc_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused);
+/// THE EVACUATING COLLECTION IS A SPEC COLLECTION.
+pub proof fn lemma_ev_spec(ap, cb, s, n0, c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, ev, tg, pl, lw)
+    requires ctx_ok(c), heap_ok(c, h), ev_done(...), (lemma_ipc_spec's spec-side hypotheses),
+    ensures  exists|hf| heap_ok(c, hf) && sw_spec(ap, cb, c, s, h, hf, st);
+```
+
+`collect_ev`: `check_ftab`, `trace_ip`, `evsweep::sweep_lv`; then, if
+`budget == 0` or `has_cand` finds no page of top 0 after the sweep, the
+sweep path: no copy, no update (the roots and node slots keep their words),
+`ev = tg = {}`, `pl = ploc` (`lemma_sw_path`: `sweepst::lemma_sweep_objs`
+and `lemma_fate_ip` as `collect_sw`, `lemma_ploc_ev`); else `evacuate`
+(its `ev_pre` from the sweep: `lemma_ev_pre`), `ev_update_heap`,
+`lemma_fwd_frame`, `ev_update_roots`, `ev_update_nodes` (for a ghost state
+with the evacuation's address map; `fin::lemma_fate_same` moves the fates
+to the final state), `ev_seal`, and the assembly `lemma_ev_path`:
+`lemma_ev_after` (the destinations' words survive the seal: every
+destination is below its page's top, which is not 0; `evplace::pl_tops`;
+`ev_pages` from `ev_copied` through `lemma_uframe_swept`,
+`lemma_uframe_top` and `lemma_seal_swept`), `lemma_ev_in`,
+`lemma_pl_objs`, `lemma_ev_intro`.
+
+Design decisions and findings:
+
+1. **The seal is needed** and is one more pass over the table (`ev_seal`:
+   a zero at word 0 of every page whose top is 0; the evacuated pages'
+   word 0 may hold a forwarding word, the pages of top 0 that were not
+   evacuated already have the zero from the sweep). E2 writes the targets'
+   sentinels, not the evacuated pages'. It runs after the nodes' update
+   (the last reader of the forwarding words). Cost: `nf` loads of `tused`
+   and a store per page of top 0.
+2. **A budget of 0 or no target is the sweep**, in cost too: the two tests
+   come before the copy, so neither the copy nor the update pass runs
+   (`has_cand`: one load per page until a page of top 0 is found). Proved:
+   `budget == 0 ==> ev == {}`, and `lemma_ev_sw` gives `sw_done` from
+   `ev_done` when `ev` is empty: the glue can call one entry. "No target"
+   is a property of the executable path (no page of top 0 after the
+   sweep); it is not stated in the postcondition beyond `ev_done`.
+   When targets exist but the pre-check refuses the first chosen page (too
+   few targets for it), `evacuate` evacuates nothing but the update pass
+   still runs over the heap (with `ev` empty it writes every word back
+   unchanged): a wasted pass, proved harmless and tested
+   (`evacuate_targets_too_small`); skipping it needs `ev` empty to be
+   visible from `evacuate`'s result (E2's postcondition does not say it
+   for 0 words moved). Not done.
+3. **Words moved.** `collect_ev` returns `evacuate`'s count; the C entry
+   returns only `lw + 1` (as the sweep's). The glue can get the words
+   moved, for the 1.25x rule of section 4, as the sum of the new tops of
+   the pages whose first line word is `TG_MARK` (proved: exactly the
+   target pages; each is dense with copies up to its top), before it
+   reuses the line-word table. The cargo tests check that this sum equals
+   the returned count.
+4. **The live words and the tops.** `collect_sw` ensures `lw <= stops(tup)`
+   (the live words at most the sum of the new tops), which the glue's S3
+   checks at run time and which SWEEP.md tags as proved. For the
+   evacuation it is true (kept pages: live words below their tops; target
+   pages: their tops are their copies' words; evacuated pages: their live
+   words went to the targets) but **not proved**: it needs the sum of the
+   copies' sizes per target page and per evacuated page, i.e. a word count
+   through E2's copy loop (`copy_page`'s `w` against `lsum`) and the
+   targets' tops as sums over `tdense`. `collect_ev` ensures only
+   `lw <= nf * (pw - 1)` (from the sweep). The glue's run-time check
+   (S3: live words above the tops' sum stops the VM) stays; for the
+   evacuation it is *run-time checked* (and *tested*), not *proved*.
+5. **The frame.** As for the sweep: the collection has permissions for the
+   heap's pages (`fshape`), the roots, the node slots, `tused`, the mark
+   bits and the line words, and nothing else; `ev_done` states every word
+   it cares about. The line words afterwards: `TG_MARK` exactly on the
+   targets, `EV_MARK` or the live words elsewhere (unspecified beyond the
+   `TG_MARK` equivalence); the mark bits as the trace left them (the glue
+   clears them, S6).
+6. **No panic path: two changes to E2's executable code.** The first
+   no-panic link of the evacuating entry found two division-by-zero checks
+   and one bounds check that the compiler kept (E2's code had never been
+   linked for a device target): `evsweep::ev_hist` (`lv * 64 / cap` and
+   `hist[b]`) and `evcopy::ev_pages` (`lv * 64 / cap`, `2 * lv / c.pw`).
+   Fixed by tests that always hold (proved: `cap = pw - 1 >= 1`, `b <= 64`)
+   and let the compiler drop the checks: `if cap != 0 { .. if b < 65 { .. } }`
+   in `ev_hist`, `&& cap != 0 && c.pw != 0` added to `ev_pages`' selection
+   test. No statement or proof changed (the added branches are dead; Verus
+   checked both files unchanged otherwise); no behaviour change.
+7. **`collect_ev` and `entry::collect_evacuate` are `#[inline]`.** With
+   `collect_ev` an ordinary public function, the default device staticlib
+   had the same code but two functions (`icollect::node_word`,
+   `update::new_word`) in another place in the object (`cmpcode.sh`: the
+   sections equal as a set, their order not); bisected (one change at a
+   time in a copy of the tree) to `collect_ev` being compiled: not the
+   entry alone, not decision 6. An `#[inline]` function is compiled only
+   where it is used, i.e. into the C entry with the feature `evacuate`, so
+   the device library is byte-identical again. (A first fix with
+   `#[cfg(..)]` on the module was dropped: the audit counts a `cfg` as an
+   escape hatch, i.e. a trusted addition.)
+
+**Executable code** = the prototype's (`proto_evac.rs` with E2's changes
+of 8.5) plus the seal and the two tests of decision 2; the prototype's
+`c.nf < 2` exit is subsumed (one page: no page is both a target and a
+candidate for evacuation). The update and copy passes are E2's and E3b's,
+unchanged but for decision 6. Nothing to re-measure beyond the seal (one
+table pass, below the measurement's resolution: the selection's table pass
+measured below 0.01 M instructions at large 128).
+
+**The entry** (proof side only): `entry::collect_evacuate(base, .., tused,
+budget, maxocc) -> (r: usize) ensures r == 0 || 1 <= r <= nf * pw` =
+`derive(.., smin = usize::MAX, ..)` then `collect_ev`, as `collect_sweep`.
+C symbol `toit_gc_collect_evacuate` behind the crate feature `evacuate`
+(implies `sweep`), listed in TRUSTED.toml as a plain forwarding item,
+PROPOSED as the sweep's. No C++ glue, no CONTRACTS.toml or TRUSTED.md
+text (E5). The TRUSTED.toml justification was reviewed independently
+(a separate agent, read only): the forwarder passes all 24 arguments in
+order and returns the result unchanged; its two remarks (name `smin`, and
+`budget`/`maxocc` forwarded without a precondition) are in the text.
+
+**Checks** (logs `artifacts/gc-evacuate/logs/e4-*`; the machine was loaded,
+load average 30-110, so the times are not comparable):
+
+- `verified/gc/check.sh` all sections: gc / gc-host / gc32 / gc32-host
+  **846 verified**, 0 errors each (824 before: +22, `evst`, `evbridge2`
+  and `collect_evacuate`); escape hatches unchanged in kind, the one new
+  plain item listed; cargo tests 37 + 37 (5 new); no panic paths, sizes of
+  the existing entries unchanged (in-place 5056 / 4702, sweeping 3476 /
+  3228 bytes), **evacuating collection 5316 bytes (riscv32imac) / 5424
+  bytes (thumbv7m)** (entry, trace, sweep with live words, copy, update,
+  seal) (`e4-checks-gc.log`, `e4-checks-gc-tests.log`).
+- `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,
+  rlimit-margin,audit`: passed; the spec and core sections in
+  `e4-checks-gate.log` (its audit then failed on the `cfg` of decision 7's
+  first fix, since removed), `verus-gc`, `rlimit-margin` and `audit` again
+  on the final sources with the same `--logs` (`e4-checks-gate2.log`). No
+  function above 50 %; the new ones at most 7.3 % (`lemma_ev_tiled`, 64
+  bits; 5.9 % at 32), `collect_ev` 3.1 %, all others below 1 %.
+  `THEOREMS.txt` regenerated: top-level `lemma_ev_spec` (the headline),
+  `lemma_ev_sw`, `lemma_ev_tiled`; exec entry point `collect_evacuate`
+  (the E2/E3b functions it calls and the E1 lemmas it uses are no longer
+  top-level).
+- Device staticlib (`gc-generational/cmpcode.sh` against 19d816fff):
+  xtensa and thumbv7m identical after normalization, .text 120845 /
+  107174 bytes (`e4-checks-cmpcode.log`; decision 7).
+- Seed/name stress (`gc-generational/bench_crate.sh`, widths 64 and 32,
+  crate names lib / toit_gc / zzz, Z3 seeds 0-3: 24 whole-crate runs;
+  `e4-stress.log`): no function failed in any run; `lemma_ev_tiled`
+  4.9-14.4 %, `collect_ev` 1.9-3.8 %, every other new function below 1 %;
+  the crate's widest unchanged (`places::lemma_inner_step` 41.1 %,
+  `fin::fin_node` 39.8 %). (The runs saw the sources with decision 7's
+  first fix; the attribute change does not touch a proof.)
+
+**What remains** after E4 (none of it on this branch): E5 (8.8); the
+proof of `lw <= stops(tup)` for the evacuation (decision 4: a word count
+through E2's copy pass); skipping the update pass when `evacuate` moved
+nothing (decision 2: needs `ev` empty in E2's postcondition for 0 words);
+time on a quiet machine (section 5).
+
+### 8.8 For stage E5: what the glue must do after `toit_gc_collect_evacuate`, against the sweep's S1-S6
+
+Not a trusted text (E5 writes that, with an independent review and the
+owner); the list of differences from `sandbox_gc_sweep_verdicts` (SWEEP.md
+6.1), each with what E4 proved. Same call shape as `toit_gc_collect_sweep`
+plus two words, `budget` (words) and `maxocc` (per cent; any values are
+safe: `evacuate` is proved for all, `maxocc >= 100` acts as 100); same
+return value (0: table refused, nothing written; else live words + 1).
+
+- **Before the call: target pages.** The glue may add pages to the table
+  before the call (the prototype: 1.25x the words the last evacuation
+  moved, in pages, plus 2; the first time a quarter of the pages). What it
+  must guarantee about them is **nothing beyond `derive`'s checks of every
+  page** (design point 4, confirmed by the proof): `collect_ev` has
+  exactly `collect_sw`'s preconditions plus the line words (`lctx_ok`,
+  `ltab_ok`, `lshape`: entry_ok's E3, which the compacting entry already
+  asks for), and `evacuate` takes as targets the pages with top 0 after the
+  sweep, i.e. with no marked object (`evcopy::lemma_top0_mfree`), whatever
+  their words are. So an added page is a heap page of the heap's page size,
+  in the table in address order (`check_ftab` refuses the table
+  otherwise: nothing written), with its mark-bit and line-word permissions
+  as for every page (entry_ok E3; `ObjectMemory::allocate_chunk` gives
+  them); no sentinel, no clearing, no content needed. **The quota**: added
+  pages are heap pages; they must be taken through the same admission as
+  any page (the heap quota and the sandbox floor), not beside it; the
+  prototype added them without looking at the quota (3.5: the
+  `sweep-refusal-test` refusal moved from the 2026th to the 2024th chunk).
+  At the quota or the bound no page is added and the policy compacts (as
+  today); a page that cannot be had is not an error (fewer targets: the
+  pre-check evacuates less or nothing).
+- **S1 (roots)**: the same write-back of every root slot, but the values
+  are **new** for survivors of evacuated pages (as after a compaction):
+  proved `update::roots_upd` under the evacuation's address map
+  (`ip_collected`'s roots under `st.addr2 = naddr(pl)`). The sweep's
+  "the values written back are the ones read" holds only with no evacuated
+  page (`lemma_ev_sw`; with `budget == 0` proved).
+- **S2 (verdicts)**: unchanged, except that KEEP and QUEUE write back key
+  and lambda words that may be **new addresses** (as after a compaction:
+  `sandbox_gc_verdicts`' wording); proved `node_out` for the evacuation's
+  state (`icollect::lemma_fate_ip` through `evupdate::ev_update_nodes`).
+  The FREE address and size are read before the call as today (an external
+  block is not a heap object; nothing moves it).
+- **S3 (pages)**: the same rule (the pages with a non-zero top in table
+  order, sentinels at the new tops, at most one page of top 0 kept as the
+  spare, the rest freed once). The pages of top 0 now include **the
+  evacuated pages** and the unused added pages: they are freed (or kept as
+  the spare) as today. Freeing an evacuated page is safe: no live
+  reference points into it (`ip_collected`: every root, node slot and
+  live object's reference slot holds a new address, on a page with a
+  non-zero top). The pages with a non-zero top include the **target
+  pages**, possibly pages the glue added. The run-time checks stay; the
+  third one ("live words above the sum of the tops" stops the VM) is
+  **not proved** never to fire for an evacuation (8.7 decision 4): true,
+  tested, run-time checked. SWEEP.md's "proved: a page with top 0 holds no
+  marked object; no word of a marked object changed" is replaced by:
+  the copies hold the survivors' words under the new address map
+  (`slide::slid`), the kept pages' marked objects are where they were.
+- **S4 (allocation page)**: unchanged; the last page with a non-zero top
+  may be a target page (dense up to its top, a zero sentinel there:
+  `lemma_ev_tiled` gives the tiling, so bumping from its top keeps it
+  tiled, as for a kept page).
+- **S5 (accounting)**: unchanged formula, `copying_waste_ = (sum of the
+  tops - (r - 1))` words: the fillers of the kept pages (target pages are
+  dense). Its non-negativity is the run-time check of S3 (not proved for
+  the evacuation, see above). `Space::size` counts the target pages kept.
+  The 1.25x rule needs the words moved: the sum of `tused[p]` over the
+  pages whose first line word is `TG_MARK` (proved: exactly the targets),
+  read before the line-word table is rebuilt.
+- **S6 (mark bits)**: unchanged (cleared on every page before the call
+  returns). New: the line words are written by the collection (each
+  page's live words, `EV_MARK`, `TG_MARK` in the first line word); the
+  glue must treat the line-word table as scratch, as it does for a
+  compaction (`places` rewrites it).
+- **No stack shrinks** (`smin` is the largest word, as for the sweep):
+  the stack-slack paragraph of SWEEP.md 6.1 applies unchanged; an
+  evacuated stack is copied whole.
+- **Outside the text**: the policy (`etd32` of section 4: trigger, budget
+  25 % of the table's words, `maxocc` 90, the added pages), CMake option
+  and knob names, and the model-checker jobs (the sweep harness's contract
+  widened by changed root and node words, as a compaction's).
