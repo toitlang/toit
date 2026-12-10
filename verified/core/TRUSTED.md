@@ -19,7 +19,7 @@ permissions (section 1). What remains, all of it:
 | Rust and target semantics | the `assume_specification`s of `pointer::wrapping_add` and `wrapping_offset`; `global size_of usize`, `size_of u8` (compile-time checked) | wrapping address arithmetic keeps the provenance; the word size |
 | vstd | `raw_ptr` axioms (`PointsTo`, `ptr_ref`, `ptr_mut_write`, `with_exposed_provenance`, `IsExposed`), `Map`, `Seq` | Verus' own trusted base. Note: a `PointsTo` grants writing; program-heap objects (read-only memory) get permissions too, and every verified write requires `!ro` (`set_field`, `set_element`, `content_*` with `writable`, `set_byte_at`, `set_string_hash_field`) |
 | Not memory | `Preemption::{word, store_clear, request}` (the scheduler's watermark, environment nondeterminism), `proven_unreachable`, the loader's and scheduler's `assume_new`s (section 6), the epoch (section 9), floating point (`prims/fp.rs`, the spec's uninterpreted float functions), `loader::Recorded::{untrusted, trusted_program}` (the verdict record), the semispace ownership and page metadata (`Runtime::allocation_window`, `inline_page_metadata`, section 9) | sections 6, 8, 9 |
-| The checked loop (programs not accepted; not built on devices) | `machine.rs` (plain Rust), and its raw accessors `Heap::{header, word, word64, set_word, byte, set_byte, half_word_at}` (no ghost content: the checked loop is not verified, its run-time checks keep them in bounds) | section 4 |
+| The checked loop (programs not accepted; not built on devices) | `machine.rs` (plain Rust), its raw accessors `Heap::{header, word, word64, byte, set_byte, half_word_at}` (no ghost content: the checked loop is not verified, its run-time checks keep them in bounds), and its store `Heap::set_word`, whose requires and ensures (the store and its card mark in the heap model) are AWAITING THE OWNER (next section) | section 4 |
 | Layout constants | src/layout.rs, checked against the C++ headers at build time (section 3) | |
 | FFI structs and trampolines | ffi.rs plain items, `cold!`, the `*_raw` trampolines | section 2, 4 |
 
@@ -32,7 +32,9 @@ extended (`Heap::set_word`, below); the `Heap::new` sentence of the first
 version is withdrawn from the trusted text (section 2 below). Corrected
 on branch `gc/generational-consolidated` after an independent review
 (opentoit-sandbox-artifacts/trusted-review/README.md, findings 8 and 10;
-GENERATIONAL.md section 17).
+GENERATIONAL.md section 17), and in wording after a third review
+(opentoit-sandbox-artifacts/trusted-review-3/README.md, findings G and H;
+GENERATIONAL.md section 17.8).
 
 What the core proves (no trust): `HeapMem` gains the ghost fields
 `young_base` (the young objects are the ids from it on) and `running` (the
@@ -80,7 +82,10 @@ New:
     /// word `k` holds `v`; the other objects, the addresses and the
     /// remembered-set bookkeeping stay; the card of `obj` is marked and no
     /// mark is lost (its body stores the word and the card byte). These
-    /// ensures keep `Heap::inv`. Only the checked loop calls it (plain Rust,
+    /// ensures imply `Heap::inv`'s remembered-set clause
+    /// (`view::lemma_set_word_rs`); the rest of `Heap::inv` after the call
+    /// is, as for every external_body `&mut self` function, the body's own
+    /// claim. Only the checked loop calls it (plain Rust,
     /// not checked by Verus): its four stores check the object's kind, the
     /// word's bounds and that the object is writable at run time; that `obj`
     /// and `v` are values of the model is the checked loop's own, unverified

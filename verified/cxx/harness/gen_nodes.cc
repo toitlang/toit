@@ -17,10 +17,10 @@
 // TOIT_SANDBOX_RUST_GC_GEN, hosts only; verified/gc/GENERATIONAL.md sections
 // 15.3 and 16.2; T1's E4 as amended, PROPOSED): ObjectHeap::
 // rust_gen_node_count and rust_gen_fill_nodes (src/heap.cc, the VM's code;
-// job 3). Over every list of up to two registered callback finalizer, one
-// queued one and two VM finalizers, each key old or young (the predicate
-// gives the same answer for a key in both calls, as collect_minor's sorted
-// old pages do):
+// job 3). Over every list of at most one registered callback finalizer, at
+// most one queued one and up to two VM finalizers, each key old or young
+// (the predicate gives the same answer for a key in both calls, as
+// collect_minor's sorted old pages do):
 //   the count is the callback nodes plus the VM nodes with a young key, the
 //   callback count all callback nodes; the array holds them in list order,
 //   a callback node with an old key with the queued Toit kind (2: KEEP

@@ -2467,7 +2467,10 @@ impl Heap {
     /// word `k` holds `v`; the other objects, the addresses and the
     /// remembered-set bookkeeping stay; the card of `obj` is marked and no
     /// mark is lost (its body stores the word and the card byte). These
-    /// ensures keep `Heap::inv`. Only the checked loop calls it (plain Rust,
+    /// ensures imply `Heap::inv`'s remembered-set clause
+    /// (`view::lemma_set_word_rs`); the rest of `Heap::inv` after the call
+    /// is, as for every external_body `&mut self` function, the body's own
+    /// claim. Only the checked loop calls it (plain Rust,
     /// not checked by Verus): its four stores check the object's kind, the
     /// word's bounds and that the object is writable at run time; that `obj`
     /// and `v` are values of the model is the checked loop's own, unverified

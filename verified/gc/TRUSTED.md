@@ -634,12 +634,12 @@ It is the integration of the generational minor collection
 (GENERATIONAL.md sections 9, 15 and 17; branch
 `gc/generational-consolidated`), listed here so that the escape-hatch list
 says what the code takes for granted; the owner has not approved the
-texts. They were corrected after an independent review (GENERATIONAL.md
-section 17).
+texts. They were corrected after three independent reviews
+(GENERATIONAL.md section 17).
 
 | Kind | Items | Statement |
 |---|---|---|
-| The minor entry | `entry::derive_minor` (`external_body`, 27 `assume_new`): the crate's second derivation point; `toit_gc_collect_minor` (a plain Rust forwarder, outside `verus!` for `no_mangle`) | T1 of GENERATIONAL.md section 9, clauses E1-E9, word for word in the doc comment of `derive_minor`; formally `entry::entry_minor_ok`. Two cases: untrusted heaps (E7 rests on the named hypothesis H-CARDS-U, whose primitive part is `[prim_cards]`) and trusted heaps (also H-CARDS-T) |
+| The minor entry | `entry::derive_minor` (`external_body`, 27 `assume_new`): the crate's second derivation point; `toit_gc_collect_minor` (a plain Rust forwarder, outside `verus!` for `no_mangle`) | T1 of GENERATIONAL.md section 9, clauses E1-E9, word for word in the doc comment of `derive_minor`; formally `entry::entry_minor_ok`. Two cases: untrusted heaps (E7 rests on the named hypothesis H-CARDS-U, whose primitive part is `[prim_cards]`) and trusted heaps (also H-ROOTS-T, E1-E5 for trusted heaps, and H-CARDS-T) |
 | After a minor | `sandbox_gc_minor_verdicts` (T2 of GENERATIONAL.md section 9; not yet in verified/CONTRACTS.toml) | what the C++ does with the results, and the policy obligation (no minor collection while an old page holds an object allocated after the last collection that ran) |
 
 **The derivation point.** `entry::derive_minor`'s postcondition: the
@@ -668,10 +668,14 @@ holds. `entry::collect_minor` (verified) then
 **The clauses and their backing**: T1 in GENERATIONAL.md section 9 tags
 each clause as checked at run time, proved, model-checked (the glue jobs
 `gen-glue-*`, section 16.2), VeriFast, reviewed, or assumed (the named
-hypotheses H-CARDS-U and H-CARDS-T of E7). In short: E1-E5 as section 10
-over the young pages; E6's table contents and order are model-checked
-(`gen-glue-old-tables`, `gen-glue-relink`), its layout checked
-(`check_octx`, the old-prefix check), "no object beyond an old page's used
+hypotheses H-ROOTS-T of E1-E5, H-CARDS-U and H-CARDS-T of E7). In short:
+E1-E5 as section 10 over the young pages, approved for untrusted heaps
+only (sections 5 and 10); for trusted heaps they are the named hypothesis
+H-ROOTS-T (root completeness, well-formedness between collections,
+exclusivity: not proved, not argued beyond the untrusted case; evidence:
+the verify mode's whole-heap checks after every collection); E6's table
+contents and order are model-checked (`gen-glue-old-tables`,
+`gen-glue-relink`), its layout checked (`check_octx`, the old-prefix check), "no object beyond an old page's used
 words" checked by `collect_minor`'s refusal (`rust_gen_minor_allowed`) and
 model-checked for a skipped full collection (`gen-glue-skipped`), the
 tiling a theorem at the last collection plus reviewed facts (sizes do not

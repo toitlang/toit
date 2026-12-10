@@ -274,11 +274,14 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 /// (`SandboxRustCollector::collect_minor`, src/sandbox_gc.cc; CMake
 /// `TOIT_SANDBOX_RUST_GC_GEN`, hosts only, default off) runs a minor
 /// collection of a process heap that the proved collector collects. Two
-/// cases, which differ only in E7's backing: **case U**, the heap of an
-/// untrusted (sandboxed) process (`TOIT_SANDBOX_GC=rust-inplace-minor`
-/// selects these heaps only); **case T**, the heap of a trusted process (the
-/// system process, a trusted container, the program `toit.run` runs:
-/// `TOIT_SANDBOX_GC=rust-inplace-minor-all` selects every heap). It hands
+/// cases, which differ only in the backing of E1-E5 and of E7: **case U**,
+/// the heap of an untrusted (sandboxed) process
+/// (`TOIT_SANDBOX_GC=rust-inplace-minor` selects these heaps only); **case
+/// T**, the heap of a trusted process (the system process, a trusted
+/// container, the program `toit.run` runs:
+/// `TOIT_SANDBOX_GC=rust-inplace-minor-all` selects every heap), which
+/// also rests on the named hypotheses H-ROOTS-T (E1-E5, below) and
+/// H-CARDS-T (E7). It hands
 /// over a process heap whose pages are split into the young pages (`ftab`,
 /// `nf >= 1` pages: the pages the heap took since the last collection that
 /// ran, the fresh page that collection kept among them if it kept one, in
@@ -289,9 +292,17 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 /// before it calls `minor_collect` (Verus checks the call): `octx_ok`, by
 /// the run-time check `gentry::check_octx`, and the running stack's card, by
 /// `grun::mark_running`. Clauses E1-E5 are `entry::derive`'s (TRUSTED.md
-/// section 10, approved, with their backing there) with these changes: in
-/// E1, `mheap_ok` replaces `heap_ok` (objects outside the young pages may
-/// refer to young objects) and `others_rest` replaces `others_ok` (header
+/// section 10, approved, with their backing there) — approved for the heaps
+/// of untrusted processes (case U). In case T they are assumed for trusted
+/// heaps too: **H-ROOTS-T**, root completeness (`sandbox_gc_roots`, E2 and
+/// E4: no C++ reference into the heap outside the enumerated slots; the
+/// program heap refers to no process object), the heap's well-formedness
+/// between collections (E1) and exclusivity (E3) for the heap of a trusted
+/// process. Not proved, and not argued beyond the untrusted case.
+/// Evidence: the verify mode's whole-heap checks after every collection.
+/// In both cases E1-E5 apply with these changes: in E1, `mheap_ok`
+/// replaces `heap_ok` (objects outside the young pages may refer to young
+/// objects) and `others_rest` replaces `others_ok` (header
 /// permissions only for the objects that are on no page: the program heap);
 /// in E2 the root array has room for `rcap` words, the first `rlen` the
 /// roots of `sandbox_gc_roots`; in E3 the mark and line words are those of
@@ -301,8 +312,8 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 /// it in its own list) and a VM node whose key is an object on an old page
 /// is left out (the collector would DELETE it, `gfin::theorem_old_key_delete`
 /// [proved]; its key does not move and it has no lambda) [model-checked:
-/// `gen-glue-nodes`, the count and the array, with `is_old` a harness
-/// function of the key; the VM's `rust_gen_is_old` answers exactly "on an
+/// `gen-glue-nodes` (slow tier, see T2), the count and the array, with
+/// `is_old` a harness function of the key; the VM's `rust_gen_is_old` answers exactly "on an
 /// old page" from the sorted old starts alone: `gen-glue-is-old`]. New
 /// clauses:
 ///
@@ -345,7 +356,8 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///     collection, `gen-glue-full` after a full one]); since then
 ///     allocation took young pages, with two exceptions, in both of which no
 ///     minor collection runs: (a) generations off (the last collection left
-///     the old space under `TOIT_SANDBOX_GC_GEN_MIN_KB`: the page list is the
+///     the old space under `TOIT_SANDBOX_GC_GEN_MIN_KB`, or a full
+///     collection could not grow the records, T2: the page list is the
 ///     proved collector's and the last kept page's tail is allocated into;
 ///     `rust_gen_active` is false and changes only at a collection that
 ///     ran), (b) the tail of the last old page reopened at the heap's limit
@@ -358,9 +370,11 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///     generational state [model-checked: `gen-glue-skipped`, the skipped
 ///     branch of `rust_gen_after_full` only; model-checked in the
 ///     configuration without the option: `gc-rebuild-*`, a collection
-///     without its tables or without its first page changes nothing
-///     (`SandboxRustCollector::collect` differs with the option only by the
-///     test knob's `|| rust_gen_take_test_skip()`); reviewed:
+///     without its tables or without its first page changes nothing (on its
+///     skip paths `SandboxRustCollector::collect` differs with the option
+///     only by the test knob's `|| rust_gen_take_test_skip()`; its other
+///     difference, storing `chunks_` and `tused_`, comes after both skip
+///     points); reviewed:
 ///     `TwoSpaceHeap::collect`'s sequencing with the option (the pages taken
 ///     since the last collection read before the collection and handed in,
 ///     `!collector.skipped()` handed in as `ran`)].
@@ -417,12 +431,13 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///   [model-checked: `gen-glue-running`]. `collect_minor` then marks `x`'s
 ///   card (`grun::mark_running`) and has `rs_ok`, `minor_collect`'s
 ///   precondition [proved: `grun::lemma_rs_running`]. Why the rest holds:
-///   - when the last collection that ran returned, no object was young
-///     [proved: `gen::lemma_rs_empty_young`; T2: every survivor is on a page
-///     that became old, and the card bytes cleared are the heap's own pages'
-///     only: model-checked `gen-glue-cards` for one page's clearing,
-///     `gen-glue-full` for the pages a full collection clears, reviewed for
-///     the pages `collect_minor` clears];
+///   - when the last collection that ran returned, no object was young (T2:
+///     every survivor is on a page that became old, and the card bytes
+///     cleared are the heap's own pages' only: model-checked
+///     `gen-glue-cards` for one page's clearing, `gen-glue-full` for the
+///     pages a full collection clears, reviewed for the pages
+///     `collect_minor` clears), so any card state was a remembered set
+///     [proved: `gen::lemma_rs_empty_young`];
 ///   - objects allocated since are young, or lie in an old page's tail
 ///     while no minor collection may run (E6, `old_ok`), so a new object
 ///     needs no mark;
@@ -433,9 +448,9 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///       into a heap object is a mutator of `view::Heap`) [proved: the
 ///       reference stores mark the card of the written object
 ///       unconditionally: `Heap::set_field` and `Heap::set_element` ensure
-///       `final(self).card_marked(obj)` (verified/core/src/view.rs, their
-///       ensures at lines 2030 and 2105), `Heap::array_copy` ensures
-///       `n != 0 ==> final(self).card_marked(dst)` (line 3129), each with
+///       `final(self).card_marked(obj)` (verified/core/src/view.rs, in each
+///       function's ensures), `Heap::array_copy` ensures
+///       `n != 0 ==> final(self).card_marked(dst)`, each with
 ///       "no other mark changes but that card"; `Heap::lemma_card_byte` makes
 ///       `card_marked(obj)` the byte at `card_index(obj) + bias`, the C++
 ///       card of the object's header (`remembered_card.render`); the other
@@ -478,19 +493,25 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///       src/sandbox_gc.cc: every `rust-inplace*` selection, `-minor-all`
 ///       included, requires `program()->is_format2()`), so no heap a minor
 ///       collection collects is written by the format-1 interpreter. Not
-///       proved. Backing: a sample of 11 trusted-only stores of references
-///       (the second review of these texts: `file.stat`, `pipe`,
-///       `udp.receive` into an existing argument array, TLS internals, a
-///       crypto key pair, the Linux GPIO chip and line information, the
-///       terminal size, the programs registry, `process_messages`,
-///       `list_add`, `fast_at`'s put) all store through `Array::at_put` or
+///       proved. Backing: a sample of 11 stores of references, 9 of them
+///       trusted-only (the second review of these texts: `file.stat`,
+///       `pipe`, `udp.receive` into an existing argument array, TLS
+///       internals, a crypto key pair, the Linux GPIO chip and line
+///       information, the terminal size, the programs registry,
+///       `process_messages`; and two that are not trusted-only: `list_add`,
+///       a port of the untrusted set that never falls back, and `fast_at`'s
+///       put, which serves `list_add` and the format-1 interpreter) all
+///       store through `Array::at_put` or
 ///       `Instance::at_put`, which mark the header's card, or into fresh
 ///       objects: a sample, not an inventory; the default C++ generational
 ///       collector relies on the very same card marks for every trusted heap
 ///       (a store that missed the barrier is a defect of the default build
 ///       too); the verify mode `TOIT_SANDBOX_GC_VERIFY=1`
 ///       checks the invariant itself before every minor collection and stops
-///       the VM naming the object and slot, and the minor-mode test runs
+///       the VM naming the object and slot (the card half only: it walks
+///       the old pages, not the program heap, so it does not check that no
+///       process reference was written into the program heap), and the
+///       minor-mode test runs
 ///       (sections 15.4, 17) found no violation: evidence, not proof.
 ///   - the program heap holds no young reference: case U, it is immutable
 ///     for an untrusted process [reviewed: the core's stores require `!ro`,

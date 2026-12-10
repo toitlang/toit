@@ -21,7 +21,7 @@ copy: `opentoit-sandbox-artifacts/gc-generational/README.md`.
 | F (part): policy with data, glue model-checker jobs | **done on `gc/generational-stage-c2`**: freed-share rule off by default (it was not the cause of the full collections), full-collection cost analysed, 7 glue jobs written | section 16 |
 | C: VM integration, host first | **wired and measured** on the side branch `gc/generational-stage-c` (not for the main line until the owner approves T1/T2): `entry::derive_minor` (T1, **PROPOSED: awaiting the owner**), the verified `entry::collect_minor`, the C++ glue behind CMake `TOIT_SANDBOX_RUST_GC_GEN` (hosts only), verify mode, tests, measurements; one contract mismatch found and fixed (finalizer nodes of old keys, `gfin.rs`) | `entry.rs`, `gentry.rs`, `gfin.rs`, `src/sandbox_gc.cc`; section 15 |
 | E: the C++ primitives' card clause (for the generational collector, not yet relied on) | **done for all 150 primitives of the untrusted set** (branches `gc/generational-stage-e`, `gc/generational-stage-e2`): VeriFast `refs_kept` (writes no reference) for 89 bodies, `carded` + `marks_kept` over the card table (`model/card_table.h`) for the 8 copy-on-write writers, ESBMC `card:` group for task_transfer and, since stage E2, the 10 other model-checker-only bodies (process_send, task_new, encode_error, timers, events: none writes a reference), 42 unreachable (Rust ports); open: the hypothesis `covered` (review note: README "The card clause"); no defect found | `verified/CONTRACTS.toml` `[prim_cards]`; `verified/cxx/annotated/README.md` "The card clause" |
-| Consolidation and the trusted-text review | the side stack merged onto the main line; findings 1-6 and 8-10 fixed: a skipped full collection keeps the full collection owed (code, test, job `gen-glue-skipped`), T1 with two cases (untrusted heaps: H-CARDS-U; trusted heaps: also H-CARDS-T), T1 and T2 rewritten with every clause tagged, `set_word`'s requires tightened, the `Heap::new` sentence withdrawn; T1 and T2 still **PROPOSED** | section 17 (branch `gc/generational-consolidated`) |
+| Consolidation and the trusted-text review | the side stack merged onto the main line; findings 1-6 and 8-10 fixed: a skipped full collection keeps the full collection owed (code, test, job `gen-glue-skipped`), T1 with two cases (untrusted heaps: H-CARDS-U; trusted heaps: also H-CARDS-T and H-ROOTS-T), T1 and T2 rewritten with every clause tagged, `set_word`'s requires tightened, the `Heap::new` sentence withdrawn; T1 and T2 still **PROPOSED** | section 17 (branch `gc/generational-consolidated`) |
 | F (rest) | open | section 6 |
 
 Inputs: the design study `opentoit-sandbox-artifacts/full-gc-study/README.md`
@@ -646,7 +646,8 @@ in the style of `TRUSTED.md` section 10 (the derivation point
 `entry::derive` and its clauses E1-E5) and of `CONTRACTS.toml`'s
 `sandbox_gc_verdicts`. Corrected in section 17 after an independent review
 (`opentoit-sandbox-artifacts/trusted-review/README.md`, findings 1-6, 9,
-10).
+10), and after a second and a third review (`trusted-review-2/`,
+`trusted-review-3/`: sections 17.7, 17.8).
 
 Each clause says what backs it: **[checked]** a run-time check before
 anything is read or written (if it fails, nothing changes and the C++ runs
@@ -654,7 +655,8 @@ a full collection instead); **[proved]** a theorem of this crate;
 **[model-checked]** an ESBMC job over the VM's glue code (bounded; LP64
 and ILP32; section 16.2); **[VeriFast]** a VeriFast proof of C++ code;
 **[reviewed]** argued from the source only; **[assumed: H-...]** a named
-hypothesis of this text.
+hypothesis of this text, not proved: H-ROOTS-T (E1-E5 for trusted heaps,
+case T), H-CARDS-U (E7, both cases) and H-CARDS-T (E7, case T).
 
 ### T1, the minor derivation point (`entry::derive_minor`) — PROPOSED: not in force
 
@@ -662,11 +664,14 @@ hypothesis of this text.
 > (`SandboxRustCollector::collect_minor`, src/sandbox_gc.cc; CMake
 > `TOIT_SANDBOX_RUST_GC_GEN`, hosts only, default off) runs a minor
 > collection of a process heap that the proved collector collects. Two
-> cases, which differ only in E7's backing: **case U**, the heap of an
-> untrusted (sandboxed) process (`TOIT_SANDBOX_GC=rust-inplace-minor`
-> selects these heaps only); **case T**, the heap of a trusted process (the
-> system process, a trusted container, the program `toit.run` runs:
-> `TOIT_SANDBOX_GC=rust-inplace-minor-all` selects every heap). It hands
+> cases, which differ only in the backing of E1-E5 and of E7: **case U**,
+> the heap of an untrusted (sandboxed) process
+> (`TOIT_SANDBOX_GC=rust-inplace-minor` selects these heaps only); **case
+> T**, the heap of a trusted process (the system process, a trusted
+> container, the program `toit.run` runs:
+> `TOIT_SANDBOX_GC=rust-inplace-minor-all` selects every heap), which
+> also rests on the named hypotheses H-ROOTS-T (E1-E5, below) and
+> H-CARDS-T (E7). It hands
 > over a process heap whose pages are split into the young pages (`ftab`,
 > `nf >= 1` pages: the pages the heap took since the last collection that
 > ran, the fresh page that collection kept among them if it kept one, in
@@ -677,9 +682,17 @@ hypothesis of this text.
 > before it calls `minor_collect` (Verus checks the call): `octx_ok`, by
 > the run-time check `gentry::check_octx`, and the running stack's card, by
 > `grun::mark_running`. Clauses E1-E5 are `entry::derive`'s (TRUSTED.md
-> section 10, approved, with their backing there) with these changes: in
-> E1, `mheap_ok` replaces `heap_ok` (objects outside the young pages may
-> refer to young objects) and `others_rest` replaces `others_ok` (header
+> section 10, approved, with their backing there) — approved for the heaps
+> of untrusted processes (case U). In case T they are assumed for trusted
+> heaps too: **H-ROOTS-T**, root completeness (`sandbox_gc_roots`, E2 and
+> E4: no C++ reference into the heap outside the enumerated slots; the
+> program heap refers to no process object), the heap's well-formedness
+> between collections (E1) and exclusivity (E3) for the heap of a trusted
+> process. Not proved, and not argued beyond the untrusted case.
+> Evidence: the verify mode's whole-heap checks after every collection.
+> In both cases E1-E5 apply with these changes: in E1, `mheap_ok`
+> replaces `heap_ok` (objects outside the young pages may refer to young
+> objects) and `others_rest` replaces `others_ok` (header
 > permissions only for the objects that are on no page: the program heap);
 > in E2 the root array has room for `rcap` words, the first `rlen` the
 > roots of `sandbox_gc_roots`; in E3 the mark and line words are those of
@@ -689,8 +702,8 @@ hypothesis of this text.
 > it in its own list) and a VM node whose key is an object on an old page
 > is left out (the collector would DELETE it, `gfin::theorem_old_key_delete`
 > [proved]; its key does not move and it has no lambda) [model-checked:
-> `gen-glue-nodes`, the count and the array, with `is_old` a harness
-> function of the key; the VM's `rust_gen_is_old` answers exactly "on an
+> `gen-glue-nodes` (slow tier, see T2), the count and the array, with
+> `is_old` a harness function of the key; the VM's `rust_gen_is_old` answers exactly "on an
 > old page" from the sorted old starts alone: `gen-glue-is-old`]. New
 > clauses:
 >
@@ -733,7 +746,8 @@ hypothesis of this text.
 >     collection, `gen-glue-full` after a full one]); since then
 >     allocation took young pages, with two exceptions, in both of which no
 >     minor collection runs: (a) generations off (the last collection left
->     the old space under `TOIT_SANDBOX_GC_GEN_MIN_KB`: the page list is the
+>     the old space under `TOIT_SANDBOX_GC_GEN_MIN_KB`, or a full
+>     collection could not grow the records, T2: the page list is the
 >     proved collector's and the last kept page's tail is allocated into;
 >     `rust_gen_active` is false and changes only at a collection that
 >     ran), (b) the tail of the last old page reopened at the heap's limit
@@ -746,9 +760,11 @@ hypothesis of this text.
 >     generational state [model-checked: `gen-glue-skipped`, the skipped
 >     branch of `rust_gen_after_full` only; model-checked in the
 >     configuration without the option: `gc-rebuild-*`, a collection
->     without its tables or without its first page changes nothing
->     (`SandboxRustCollector::collect` differs with the option only by the
->     test knob's `|| rust_gen_take_test_skip()`); reviewed:
+>     without its tables or without its first page changes nothing (on its
+>     skip paths `SandboxRustCollector::collect` differs with the option
+>     only by the test knob's `|| rust_gen_take_test_skip()`; its other
+>     difference, storing `chunks_` and `tused_`, comes after both skip
+>     points); reviewed:
 >     `TwoSpaceHeap::collect`'s sequencing with the option (the pages taken
 >     since the last collection read before the collection and handed in,
 >     `!collector.skipped()` handed in as `ran`)].
@@ -805,12 +821,13 @@ hypothesis of this text.
 >   [model-checked: `gen-glue-running`]. `collect_minor` then marks `x`'s
 >   card (`grun::mark_running`) and has `rs_ok`, `minor_collect`'s
 >   precondition [proved: `grun::lemma_rs_running`]. Why the rest holds:
->   - when the last collection that ran returned, no object was young
->     [proved: `gen::lemma_rs_empty_young`; T2: every survivor is on a page
->     that became old, and the card bytes cleared are the heap's own pages'
->     only: model-checked `gen-glue-cards` for one page's clearing,
->     `gen-glue-full` for the pages a full collection clears, reviewed for
->     the pages `collect_minor` clears];
+>   - when the last collection that ran returned, no object was young (T2:
+>     every survivor is on a page that became old, and the card bytes
+>     cleared are the heap's own pages' only: model-checked
+>     `gen-glue-cards` for one page's clearing, `gen-glue-full` for the
+>     pages a full collection clears, reviewed for the pages
+>     `collect_minor` clears), so any card state was a remembered set
+>     [proved: `gen::lemma_rs_empty_young`];
 >   - objects allocated since are young, or lie in an old page's tail
 >     while no minor collection may run (E6, `old_ok`), so a new object
 >     needs no mark;
@@ -821,9 +838,9 @@ hypothesis of this text.
 >       into a heap object is a mutator of `view::Heap`) [proved: the
 >       reference stores mark the card of the written object
 >       unconditionally: `Heap::set_field` and `Heap::set_element` ensure
->       `final(self).card_marked(obj)` (verified/core/src/view.rs, their
->       ensures at lines 2030 and 2105), `Heap::array_copy` ensures
->       `n != 0 ==> final(self).card_marked(dst)` (line 3129), each with
+>       `final(self).card_marked(obj)` (verified/core/src/view.rs, in each
+>       function's ensures), `Heap::array_copy` ensures
+>       `n != 0 ==> final(self).card_marked(dst)`, each with
 >       "no other mark changes but that card"; `Heap::lemma_card_byte` makes
 >       `card_marked(obj)` the byte at `card_index(obj) + bias`, the C++
 >       card of the object's header (`remembered_card.render`); the other
@@ -866,19 +883,25 @@ hypothesis of this text.
 >       src/sandbox_gc.cc: every `rust-inplace*` selection, `-minor-all`
 >       included, requires `program()->is_format2()`), so no heap a minor
 >       collection collects is written by the format-1 interpreter. Not
->       proved. Backing: a sample of 11 trusted-only stores of references
->       (the second review of these texts: `file.stat`, `pipe`,
->       `udp.receive` into an existing argument array, TLS internals, a
->       crypto key pair, the Linux GPIO chip and line information, the
->       terminal size, the programs registry, `process_messages`,
->       `list_add`, `fast_at`'s put) all store through `Array::at_put` or
+>       proved. Backing: a sample of 11 stores of references, 9 of them
+>       trusted-only (the second review of these texts: `file.stat`,
+>       `pipe`, `udp.receive` into an existing argument array, TLS
+>       internals, a crypto key pair, the Linux GPIO chip and line
+>       information, the terminal size, the programs registry,
+>       `process_messages`; and two that are not trusted-only: `list_add`,
+>       a port of the untrusted set that never falls back, and `fast_at`'s
+>       put, which serves `list_add` and the format-1 interpreter) all
+>       store through `Array::at_put` or
 >       `Instance::at_put`, which mark the header's card, or into fresh
 >       objects: a sample, not an inventory; the default C++ generational
 >       collector relies on the very same card marks for every trusted heap
 >       (a store that missed the barrier is a defect of the default build
 >       too); the verify mode `TOIT_SANDBOX_GC_VERIFY=1`
 >       checks the invariant itself before every minor collection and stops
->       the VM naming the object and slot, and the minor-mode test runs
+>       the VM naming the object and slot (the card half only: it walks
+>       the old pages, not the program heap, so it does not check that no
+>       process reference was written into the program heap), and the
+>       minor-mode test runs
 >       (sections 15.4, 17) found no violation: evidence, not proof.
 >   - the program heap holds no young reference: case U, it is immutable
 >     for an untrusted process [reviewed: the core's stores require `!ro`,
@@ -908,15 +931,20 @@ hypothesis of this text.
 > with `tn` young pages kept (`1 <= tn <= nf` [proved: `collect_minor`'s
 > ensures; checked: the glue stops the VM on more]), the C++ does what
 > `sandbox_gc_verdicts` says for a collection, with the young pages in the
-> role of the heap's pages:
+> role of the heap's pages (for a trusted heap, case T, under T1's
+> H-ROOTS-T: `sandbox_gc_verdicts` and `sandbox_gc_roots` were approved
+> for the collection of untrusted heaps only):
 > - it writes the roots back into their slots, in `iterate_roots`' order
 >   [reviewed: the whole-heap glue's loop];
 > - it acts on the node verdicts once each [model-checked:
->   `gen-glue-apply` (`rust_gen_apply_verdicts_of`, bounded: CXXV_NC
->   registered callback nodes, one queued node and up to two VM nodes,
->   keys old or young; `is_old` there is a harness function of the key,
->   and the VM's `rust_gen_is_old` is one: it reads only the sorted old
->   starts and answers exactly "on an old page", `gen-glue-is-old`) and,
+>   `gen-glue-apply` (`rust_gen_apply_verdicts_of`, bounded: one
+>   registered callback node (`CXXV_NC=1`), one queued node and up to two
+>   VM nodes, keys old or young; `is_old` there is a harness function of
+>   the key, and the VM's `rust_gen_is_old` is one: it reads only the
+>   sorted old starts and answers exactly "on an old page",
+>   `gen-glue-is-old`; `gen-glue-apply/LP64` and both `gen-glue-nodes`
+>   jobs of T1's E4 are in the slow tier, which the per-commit gate does
+>   not run: they run in the slow pass, `run.sh --slow`) and,
 >   for the callback nodes' path it shares with the whole-heap collection
 >   (`rust_gc_apply_callback_verdicts`, the same for old and young keys),
 >   the whole-heap families `gc-nodes-array`, `gc-nodes`, `gc-nodes-wide`]:
@@ -946,7 +974,9 @@ hypothesis of this text.
 >   of them pages of the heap's list]; this drops no
 >   needed mark, because after the collection no object is young (every
 >   survivor is on a kept page, now old);
-> - it changes no word of an old page below its used words; at or above
+> - it changes no word of an old page below its used words, except the
+>   debug shrink of T1's E6 (ii), which `verify_minor_after`'s walks do
+>   too (one-word fillers, no header moves); at or above
 >   them it writes only chunk-end sentinels: at the kept pages' new tops,
 >   and `SemiSpace::flush`'s at the allocation top, which is the last old
 >   page's top when the window was closed there [reviewed].
@@ -964,18 +994,24 @@ hypothesis of this text.
 > old) before the allocation is retried. After a full collection that
 > ran, the kept pages are the old pages in table order with their new tops
 > and their cards cleared, and the young space is empty and starts on a
-> fresh page: the spare page the collection kept (its cards cleared), or
-> the window closed at the last old page's top; with generations off (the
+> fresh page: the spare page the collection kept (its cards cleared; the
+> window over the empty spare page: `SandboxRustCollector::collect`, as
+> `sandbox_gc_verdicts` states it, model-checked without the option by
+> `gc-rebuild-*`), or the window closed at the last old page's top; with
+> generations off (the
 > old space under `TOIT_SANDBOX_GC_GEN_MIN_KB`) the window and the
 > reopenable tail stay as the proved collector left them; without room for
 > the records generations go off for the heap [model-checked:
 > `gen-glue-full`, `rust_gen_after_full`'s recording branch over one or
 > two kept pages with or without the spare page, the card clearing by the
-> contract `gen-glue-cards` checks, the records' growth not needed (its
-> failure: `gen-glue-old-reserve`, the branch reviewed); `gen-glue-fresh`,
-> `rust_gen_fresh_page`]. A full collection that is skipped (its tables
-> or the heap's first page cannot be had) changes nothing, the
-> generational state included [model-checked: `gen-glue-skipped`, the
+> contract `gen-glue-cards` checks, the records' growth, and its failure
+> (generations then off: mutant `gen-glue-full-room`), included;
+> `gen-glue-fresh`, `rust_gen_fresh_page`]. A full collection that is
+> skipped (its tables or the heap's first page cannot be had) changes
+> nothing, the generational state included (in the stress test mode,
+> `TOIT_SANDBOX_GC_STRESS`, `copying_cut_window` may still move the
+> allocation limit within the current page, never into an old page's
+> tail) [model-checked: `gen-glue-skipped`, the
 > skipped branch of `rust_gen_after_full` only; model-checked in the
 > configuration without the option: `gc-rebuild-*`, a collection without
 > its tables or its first page changes nothing; reviewed:
@@ -990,9 +1026,10 @@ hypothesis of this text.
 > ran, and `collect_minor` refuses unless `rust_gen_minor_allowed`
 > [checked: `collect_minor`'s first test; model-checked: the flag survives
 > a skipped full collection and `rust_gen_minor_allowed` then refuses
-> (`gen-glue-skipped`), only a full collection that ran clears it
-> (`gen-glue-skipped`, `gen-glue-full`); reviewed: the allocation paths
-> that set it or allocate with generations off, and `TwoSpaceHeap::
+> (`gen-glue-skipped`), `rust_gen_after_full` clears it only when the
+> collection ran (`gen-glue-skipped`, `gen-glue-full`); reviewed: no
+> other code clears it (its one assignment of false), the allocation
+> paths that set it or allocate with generations off, and `TwoSpaceHeap::
 > collect`'s sequencing].
 >
 > After either result, the next minor collection's E6-E9 are established
@@ -2155,7 +2192,9 @@ definition rather than make anything safer. T1 now has two cases:
   proved. It is backed today by the default C++ generational collector,
   which relies on the same card marks for every trusted heap, and by the
   verify mode, which checks the invariant before every minor collection in
-  the test suites (evidence, not proof).
+  the test suites (evidence, not proof). Section 17.8 adds **H-ROOTS-T**:
+  E1-E5 (root completeness, well-formedness, exclusivity) for trusted
+  heaps, whose approved backing covers untrusted heaps only.
 The verify mode stays as it was: it checks the invariant itself before
 every minor collection, in both cases (`minor-test.toit`, the sandbox
 ctests and the `rust-gc-all` section in the minor mode). The selection
@@ -2292,7 +2331,8 @@ exercises, and wording still false in details. Fixed:
   `is_old` stub; one mutant. `gen-glue-apply` now has a registered callback
   node too (`CXXV_NC=1`). The skip paths of `SandboxRustCollector::collect`
   are cited from `gc-rebuild-*` in the configuration without the option
-  (the function differs with it only in the test knob's disjunct) and
+  (on its skip paths the function differs with it only in the test knob's
+  disjunct; section 17.8) and
   `TwoSpaceHeap::collect`'s sequencing with the option is tagged reviewed:
   a job over it with the option (the minor branch, the statistics, the
   after-full call) in the style of `gc_rebuild.cc` was not written.
@@ -2340,7 +2380,8 @@ functions, extracted from src/; bounds as in section 16.2):
 | Claim | Tag | What is exercised |
 |---|---|---|
 | E1, E8: the young table is the list's young pages, sorted | model-checked `gen-glue-young-table`; checked `check_ftab` | `rust_gen_young_table`, up to 2 old and 2 young pages, symbolic starts |
-| E4: an old key's callback node gets the queued kind, its VM node is left out | model-checked `gen-glue-nodes`, `gen-glue-is-old` | `rust_gen_node_count_of`, `rust_gen_fill_nodes_of` with a harness `is_old`; `rust_gen_is_old` over up to 3 sorted starts |
+| E1-E5 for a trusted heap (case T): root completeness, well-formedness, exclusivity | assumed H-ROOTS-T | nothing beyond the verify mode's whole-heap checks after every collection (the approved backing of E1-E5 covers untrusted heaps only) |
+| E4: an old key's callback node gets the queued kind, its VM node is left out | model-checked `gen-glue-nodes` (slow tier), `gen-glue-is-old` | `rust_gen_node_count_of`, `rust_gen_fill_nodes_of` with a harness `is_old`; `rust_gen_is_old` over up to 3 sorted starts |
 | E6 `octx_ok` | checked `check_octx` | run time |
 | E6 the tables from the records | model-checked `gen-glue-old-tables` | `rust_gen_old_tables`, up to 2 pages |
 | E6 the records after a minor / a full collection | model-checked `gen-glue-relink` / `gen-glue-full` | `rust_gen_relink`, up to 3 + 3 pages / `rust_gen_after_full`'s recording branch, 1-2 kept pages, the card clearing by job 5's contract |
@@ -2348,16 +2389,60 @@ functions, extracted from src/; bounds as in section 16.2):
 | E6 `old_ok`: no minor while an object lies past an old page's used words | checked (`collect_minor`'s first test); model-checked `gen-glue-skipped`, `gen-glue-full`; `gc-rebuild-*` without the option; reviewed | `rust_gen_after_full` (both branches), `rust_gen_minor_allowed`; `SandboxRustCollector::collect` and `TwoSpaceHeap::collect` without the option; the sequencing with it and the flag's setting in `copying_allocate_slow`: reviewed |
 | E6 `otiled` at the last collection; (i)-(iii) since | proved (tiling); reviewed; model-checked (iii) | theorems; source review |
 | E7 the running stack's place and card | model-checked `gen-glue-running`; proved `grun::lemma_rs_running` | `rust_gen_find_running` (address arithmetic) |
-| E7 no young object after a collection; the cards cleared are the heap's own | proved `gen::lemma_rs_empty_young`; model-checked `gen-glue-cards`, `gen-glue-full`; reviewed | `rust_gen_clear_cards` on one page; the pages a full collection clears; the pages `collect_minor` clears: reviewed |
+| E7 no young object after a collection (T2), so any card state is a remembered set; the cards cleared are the heap's own | proved `gen::lemma_rs_empty_young` (the second part only); model-checked `gen-glue-cards`, `gen-glue-full`; reviewed | `rust_gen_clear_cards` on one page; the pages a full collection clears; the pages `collect_minor` clears: reviewed |
 | E7 the core's stores | proved | `set_field`, `set_element`, `array_copy` ensure `card_marked(obj)` |
 | E7 the C++ of an untrusted process | assumed H-CARDS-U | `[prim_cards]`: VeriFast and bounded ESBMC per primitive; the VM's other stores reviewed |
-| E7 the C++ of a trusted process | assumed H-CARDS-T | a sample of 11 stores; the default collector; verify mode |
+| E7 the C++ of a trusted process | assumed H-CARDS-T | a sample of 11 stores (9 trusted-only); the default collector; verify mode (the card half, not the program heap) |
 | E9 the buffers | reviewed; model-checked `gen-glue-reserve` | `rust_gen_reserve` |
-| T2 roots written back; sentinels; mark bits; no word below the used words | reviewed | |
-| T2 verdicts | model-checked `gen-glue-apply` (with `gen-glue-is-old`), `gc-nodes*` | `rust_gen_apply_verdicts_of`: 1 registered, 1 queued, up to 2 VM nodes, harness `is_old`; the shared callback path |
+| T2 roots written back; sentinels; mark bits; no word below the used words (but the debug shrink) | reviewed | |
+| T2 verdicts | model-checked `gen-glue-apply` (with `gen-glue-is-old`; LP64 in the slow tier), `gc-nodes*` | `rust_gen_apply_verdicts_of`: 1 registered, 1 queued, up to 2 VM nodes, harness `is_old`; the shared callback path |
 | T2 relink, each freed page once, no page added | model-checked `gen-glue-relink` | `rust_gen_relink` |
 | T2 fresh page, window closed | model-checked `gen-glue-fresh` | `rust_gen_fresh_page` |
 | T2 failures change nothing | proved (frame); model-checked `gen-glue-reserve`, `gen-glue-old-reserve`; reviewed | growth failures; `collect_minor`'s early returns reviewed |
-| T2 after a full collection that ran | model-checked `gen-glue-full`, `gen-glue-fresh` | as E6 |
+| T2 after a full collection that ran | model-checked `gen-glue-full`, `gen-glue-fresh`; `gc-rebuild-*` without the option | as E6, the records' growth and its failure included; the window over the empty spare page: `SandboxRustCollector::collect` |
 | T2 a skipped full collection | model-checked `gen-glue-skipped`; `gc-rebuild-*` without the option; reviewed | as E6 `old_ok` |
-| T2 the policy obligation | checked; model-checked `gen-glue-skipped`, `gen-glue-full`; reviewed | as E6 `old_ok` |
+| T2 the policy obligation | checked; model-checked `gen-glue-skipped`, `gen-glue-full`; reviewed | as E6 `old_ok`; that no other code clears the flag: reviewed (its one assignment of false) |
+
+### 17.8 The third review of the texts
+
+A third independent review (`opentoit-sandbox-artifacts/trusted-review-3/
+README.md`, read-only, at 478086ca2) found no soundness hole and no code
+to change, but wording to fix (its findings A-J). Fixed, wording only (no
+formal clause and no code changed; `entry_minor_ok` is unchanged):
+- **A, H-ROOTS-T.** Case T extended the approved clauses E1-E5 to trusted
+  heaps without saying so: their approval (TRUSTED.md sections 5 and 10,
+  `sandbox_gc_roots`) covers the heaps of untrusted processes only. T1
+  now names the hypothesis **H-ROOTS-T** (root completeness, the heap's
+  well-formedness between collections and exclusivity for trusted heaps:
+  not proved, not argued beyond the untrusted case; evidence: the verify
+  mode's whole-heap checks), in its opening, at E1-E5 and in the tag
+  legend; T2 says that its root write-back on a trusted heap rests on it.
+- **B-F, T2.** The records' growth and its failure are part of
+  `gen-glue-full` (mutant `gen-glue-full-room`); the window over the empty
+  spare page is `SandboxRustCollector::collect`'s (`gc-rebuild-*` without
+  the option); "only a full collection that ran clears the flag" is split
+  into what `gen-glue-skipped` and `gen-glue-full` check
+  (`rust_gen_after_full` clears it only when the collection ran) and the
+  reviewed fact that no other code clears it; the node bounds are spelled
+  out, and `gen-glue-apply/LP64` and both `gen-glue-nodes` jobs are noted
+  as slow-tier jobs, which the gate does not run; `verify_minor_after`'s
+  walks shrink stacks in place in the debug configuration of E6 (ii), as
+  `verify_minor_before`'s do.
+- **G, H, `set_word`.** Its doc comment no longer says that the ensures
+  keep `Heap::inv`: they imply its remembered-set clause
+  (`view::lemma_set_word_rs`); the rest is the body's claim, as for every
+  external_body `&mut self` function. The stale row of
+  `verified/core/TRUSTED.md` section 0 that listed `set_word` among the
+  accessors without ghost content is corrected.
+- **I, J, T1.** `gen::lemma_rs_empty_young` proves that with no young
+  object any card state is a remembered set; that no object is young is
+  T2's. The core's stores are cited by function, not by line.
+  `SandboxRustCollector::collect` differs with the option only by the
+  test knob on its skip paths (it also stores `chunks_` and `tused_`,
+  after both). The sample of 11 stores has 9 trusted-only ones. The
+  verify mode checks H-CARDS-T's card half only, not the program heap.
+  E6 (a) also names generations off because the records could not grow;
+  T2 notes that the stress test mode may move the allocation limit within
+  the current page after a skipped full collection. The header of the
+  harness `gen_nodes.cc` says 0 or 1 registered callback nodes, as the
+  code makes.
