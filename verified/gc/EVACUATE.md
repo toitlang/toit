@@ -544,7 +544,7 @@ beats both on every workload above 6.6 MB.
 | E1b | `evbridge.rs` | `ipc_done` (the bridge's part of a collection that keeps every page, any state), `lemma_sw_ipc`, `lemma_ipc_spec` (the spec's `collection`) | - | **done**, 2 items |
 | E3a | `evword.rs` | `fwd_ok`, `lemma_kept_addr`, `ev_word` (= `new_word`'s postcondition) | - | **done**, 4 items |
 | E2 | `evshared.rs`, `evsweep.rs`, `evcopy.rs` | the sweep with the live words per page (`sweep_lv`); selection (`ev_hist`, `ev_thresh`; `sel_ok`); the copy pass: per chosen page, objects by start bits, next fit per object over targets, forwarding store, the pre-check instead of the undo; ghost placement extended per object; ensures `evshared::ev_copied` (`ev_ok`, `fwd_ok`, the copies' words at `dkey`, kept objects' words, targets dense with their tops and sentinels, kept pages `swept`) | 1970 lines (8.5) | **done**, 83 items |
-| E3b | `evupdate.rs` | `update_obj` over destinations (`uwords` with `dkey`), the walk: kept pages by start bits (as `update_heap`, with the trace's bits), target pages by size over their dense run; `update_roots` and `update_nodes` copies with `ev_word` (nodes: the mark-bit test of `node_word`); ensures `slide::slid(pl)` and `roots_upd(pl)` and `node_out` | 700-900 lines, 1.5-2 weeks | |
+| E3b | `evupdate.rs` | `update_obj` over destinations (`uwords` with `dkey`), the walk: kept pages by start bits (as `update_heap`, with the trace's bits), target pages by size over their dense run; `update_roots` and `update_nodes` copies with `ev_word` (nodes: the mark-bit test of `node_word`); ensures `slide::slid(pl)` and `roots_upd(pl)` and `node_out` | 700-900 lines, 1.5-2 weeks | **done** (branch `gc/evacuate-e3b`, section "E3b: status") |
 | E4 | `evst.rs` | evacuated pages' sentinel; `ev_done`; assembly with `lemma_pl_objs`, `lemma_fate_ip`, `traced`; the tiling for the next minor collection (kept: `lemma_swept_otiled`; targets: dense; evacuated: empty); `tlive`; `collect_ev` | 400-600 lines, 1 week | |
 | E5 | `entry.rs`, `evbridge.rs`, glue | `entry::collect_evac` (`derive`, the budget argument, `smin = usize::MAX`), C entry behind a crate feature (hosts), no-panic and size; `ev_done` implies `evbridge::ipc_done` (then `lemma_ipc_spec`); C++: target pages (not at the quota), budget, the policy, `apply_sweep` unchanged; model-checker jobs: the sweep harness's contract (any tops, 0 anywhere) plus changed root and node words (as a compaction); trusted text | 1-2 weeks | |
 | E6 | `evfused.rs` | optional: the sweep of a kept page and its update in one walk (the selection then uses the previous collection's live counts or a cheap per-page count) | 2-3 weeks | after measuring E1-E5 |
@@ -710,6 +710,86 @@ modes `etd32`, `eva25f-1`, the build recipe in section 3.1).
   `icollect::lemma_fate_ip` (generic in `pl`).
 - Frame: only `dkey` words of marked objects on non-evacuated pages are
   written, so `fwd_ok` and `swept` of kept pages survive.
+
+### E3b: status (branch `gc/evacuate-e3b` from `gc/evacuate` 19d816fff)
+
+**Done** [proved, 64 and 32 bits, with and without the host features]:
+`src/evupdate.rs` (new, about 880 lines) on the shared interface
+`src/evshared.rs` (E2's published file, copied unchanged from
+`artifacts/gc-evacuate/evshared.rs`, version "initial", E2 branch
+611a447df). Precondition: exactly `evshared::ev_copied(c, h, mk, ev, pl,
+tg, fp, tused, tup, l, lw)` (no request outstanding; E3b's two requests,
+`evshared-requests.txt` R1 and R2, are what E2's file already says: the
+target flag `TG_MARK` in the first line word, the kept objects' words
+directly, `tdense` in E2's chain form).
+
+- Invariant `dwords(c, h, mk, pl, fp, cur, js, sk)`: `update::uwords` with
+  `slide::dkey` for `fkey` and `pl[j]` for `h.loc[j]` in the order test
+  (`dmap`). `lemma_dwords_init`: at `(0, 0)` from `ev_copied`'s copies' and
+  kept objects' words; `lemma_dwords_slid`: at `(nf, 0)` it is
+  `slide::slid(c, h, mk, pl, fp)` (`c.smin == usize::MAX`,
+  `sweepst::lemma_no_shrink`).
+- Frame `uframe(c, h, mk, pl, fp0, fp)`: `fshape` and every word that is
+  not a word of a marked object's destination (`dhit`) unchanged. Its
+  consequences for E4: `lemma_fwd_frame` (`fwd_ok` survives),
+  `lemma_uframe_ev` (every word of an evacuated page), `lemma_uframe_swept`
+  (a kept page stays `swept` at its top), `lemma_uframe_top` (a target
+  page's words at and above its top, so E2's zero sentinel there).
+  Design point 2 holds by construction: `obj_layout` is only called at a
+  destination (`lemma_draw_at`: the raw words there are the object's), the
+  only writes are reference slots at destinations (pages outside `ev`:
+  `lemma_no_dest_ev`), forwarding words are read as words (`ev_word`,
+  `ev_node_word`).
+- `ev_update_obj` (one object at its destination; `update::update_obj`
+  with `ev_word`; `lemma_dwords_lo`, `lemma_dwords_past`),
+  `ev_update_kept` (a page outside `ev` and `tg` by its start bits:
+  `lemma_kept_bit`, `lemma_kept_skip`, `nostr`), `ev_update_target` (a
+  target page by size while `k < top`: `dstart` gives the copy at `k`),
+  `ev_update_heap` (the page loop: top 0 skipped, `lemma_top0`; first line
+  word `TG_MARK` -> target walk, else kept walk; ensures `slid(pl)` and
+  `uframe(old, new)`), `ev_update_roots` (ensures
+  `update::roots_upd(c, h, mk, pl, rp, rptr, rv, rlen)`), `ev_node_word`
+  (`itrace::locate`, `tused[pi]`: non-zero -> `w`; else the mark bit, and
+  only if set the forwarding word), `ev_update_nodes` (ensures `nodes_mem`
+  and `node_out(c, h0, h, st, main, np, nodes[q], q)` for any `st` with
+  `st.pos == mk.pos`, `st.addr2 == naddr(c, h, mk, pl)`, through
+  `icollect::lemma_fate_ip`; so for `ip_st(c, h, mk, pl, fp, rp, tup, nf)`).
+- Requirements beyond `ev_copied` (all from the trace, as `collect_sw` has
+  them): `bits_ok(c, m, h, mk)`, `black_ok(h, mk)` and every marked object
+  black, `mbk_ok`, `lctx_ok`/`ltab_ok`; roots: `roots_in` and the roots'
+  referents marked; nodes: `inode_out` (as `icollect::update_nodes`).
+- Executable code = the prototype's update phase (`proto_evac.rs` step 3
+  and 4) with its proved replacements: the static `KIND` table is replaced
+  by `tused` (evacuated pages have top 0 already: E2 sets it, `fwd_ok`) and
+  E2's `TG_MARK` in the first line word (one load per page with a non-zero
+  top); `translate` is `ev_word` (E3a, unchanged); the nodes test the top
+  instead of `KIND == 1` before the mark bit (same result: a non-evacuated
+  page with top 0 holds no marked object); the statistics counters are
+  dropped. No algorithmic change; nothing to re-measure.
+
+Checks (logs `artifacts/gc-evacuate/logs/e3b-checks-*.log`):
+`verified/gc/check.sh` all sections: gc / gc-host / gc32 / gc32-host 743
+verified, 0 errors each (706 before: +37 `evupdate`); audit unchanged (3
+entries); cargo tests 32 + 32; no-panic sizes unchanged (in-place
+collector 5056 / 4702 bytes, sweeping collection 3476 / 3228).
+`verified/check.sh --only verus,verus32,verus-cargo,verus-gc,
+rlimit-margin,audit`: passed; the widest new function `ev_update_obj` at
+2.5 % of its limit (64 bits; 2.0 % at 32), none in the top 10;
+`THEOREMS.txt` regenerated (+3 top-level lemmas, the exec entry points
+`ev_update_heap`, `ev_update_roots`, `ev_update_nodes`). Device staticlib
+(`cmpcode.sh` against 19d816fff): xtensa and thumbv7m identical after
+normalization, .text 120845 / 107174 bytes. Seed/name stress
+(`gc-generational/bench_crate.sh`, 64/32 bits x crate names lib, toit_gc,
+zzz x Z3 seeds 0-3, 24 whole-crate runs; `logs/e3b-stress.log`): no
+failure anywhere; the 24 verified `evupdate` functions at most 3.6 %
+(`ev_update_kept`; `ev_update_nodes` 3.4, `ev_update_obj` 2.8,
+`ev_node_word` 2.3, the rest below 1 %).
+
+**What remains for E4** (no E3b work left): call `ev_update_heap`,
+`ev_update_roots` (with `fp` after the heap update: `lemma_fwd_frame`
+gives its `fwd_ok`), `ev_update_nodes`, then `ev_seal` and the assembly
+of 8.4; the kept pages' `swept` and the targets' sentinels come from
+`ev_copied` through `lemma_uframe_swept` / `lemma_uframe_top`.
 
 ### 8.4 E4: `src/evst.rs` (estimate 400-600 lines)
 

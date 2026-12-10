@@ -82,6 +82,7 @@ pub mod evword;
 pub mod evshared;
 pub mod evsweep;
 pub mod evcopy;
+pub mod evupdate;
 #[cfg(toit_gc_bridge)]
 pub mod bridge;
 #[cfg(toit_gc_bridge)]
