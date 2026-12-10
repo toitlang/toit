@@ -583,3 +583,139 @@ a free page for the statement whatever its words are.
   (`logs/checks-cmpcode2.log`).
 - Files: `src/evplace.rs`, `src/evword.rs`, `src/evbridge.rs` (new; the
   last only with the bridge, `toit_gc_bridge`), `src/lib.rs`.
+
+## 8. Handover: E2, E3b, E4 (GO from the lead; not started in code)
+
+The lead approved E2 -> E3b -> E4 on this branch (not E5/E6). The first
+agent ran out of context after E1/E1b/E3a; this section settles the
+lead's four design points and lists the remaining statements one by one.
+Rules: new modules, both word sizes, no assume/external_body/trusted
+additions, no rlimit raise, < 50 % of the limit, existing proofs and the
+device staticlib unchanged (`cmpcode.sh` vs aa8a2a36c), both check
+scripts green per commit, seed/name stress per stage
+(`gc-generational/bench_crate.sh`), THEOREMS.txt regenerated. The proved
+executable code must be the prototype's (`artifacts/gc-evacuate/scripts/
+proto_evac.rs`); where it differs, re-measure that phase (`measure.sh`
+modes `etd32`, `eva25f-1`, the build recipe in section 3.1).
+
+### 8.1 Design points, settled
+
+1. **No undo: a pre-check per page, without object sizes.** Next fit per
+   object has the property: if a switch to a new target page happens,
+   the page left plus the object that did not fit exceed `cap = pw - 1`
+   words, so any two consecutive target pages used hold more than `cap`
+   words together. Hence the objects of a page with `lv` live words need
+   at most `2 * lv / (cap + 1) + 2` target pages counting the current
+   one. Before evacuating page `p`, require that many target pages from
+   the current one on (the current one counted as one, whatever its
+   remainder); otherwise stop selecting. Then the copy never runs out and
+   the undo disappears (exec change: the prototype's undo branch never
+   ran; the check stops the evacuation at most about two pages of room
+   earlier: re-measure the copy phase and the peak pages once, expected
+   unmeasurable). Proof: a counter `a` (target pages advanced during this
+   page) and `w` (words placed during this page) with the invariant
+   `(a - 1) * (cap + 1) <= 2 * w` for `a >= 1`, from "on a switch,
+   `tc_old + sz > cap`" and "the new page starts with `sz`" (a pairing
+   argument, `nonlinear_arith` on the counters only). Alternative if this
+   lemma resists: a dry run per page (walk and sizes twice for evacuated
+   objects, about 2-3 % of an evacuation; measured cost of the copy phase
+   is 29-38 instructions per word).
+2. **No forwarded header is ever decoded.** Forwarding stores go only to
+   the first word of a marked object on an evacuated page, after its copy
+   is complete, and the copy walk then continues at `k + sz` with
+   `next_marked` on the start bits (it never decodes a word below `k + sz`
+   again). The update pass decodes objects only on pages with a non-zero
+   top that are not evacuated: kept objects (their pages never receive a
+   forwarding store) and copies (each copy's first word is the original
+   header, `cwords` below). `ev_word` reads forwarding words as words only.
+   Invariant to carry through E3b: `fwd_ok` (E3a) plus "every key written
+   since the copy lies on a non-evacuated page", so `fwd_ok` and the
+   copies' raw words (`raw_words_at` at `dkey`, which `obj_layout` needs)
+   are framed.
+3. **What the next collection needs.** The glue clears every page's mark
+   bits in `apply_sweep` (unchanged), frees the pages with top 0 and
+   rebuilds all tables at each call; line words are never trusted across
+   collections (`places` rewrites them; `derive` asks only `lshape`). So
+   the result must give: (a) every kept page `sweep::swept` up to its
+   top (the sweep's own result, framed through the copy and update: they
+   write no word below a kept page's top except reference slots of marked
+   objects, which keeps `swept`, whose conjuncts concern fillers and
+   marked objects' extents only); (b) every target page dense from 0 to
+   its top (`tdense` below); (c) every evacuated page top 0 with a zero
+   word at word 0; then `otiled`/`obounds`/`oapart` for the next minor
+   collection (`lemma_ev_tiled`, from `lemma_swept_otiled` and the dense
+   case of `tiling::lemma_kept_otiled`).
+4. **The targets need nothing from the glue.** A target is any page whose
+   sweep top is 0, i.e. with no MARKED object (`evplace::mfree`): its
+   words, dead objects included, may be overwritten (the statement says
+   nothing about dead objects' words). So the glue's added pages need only
+   what `derive` already checks of every page (in the table, address
+   order, the page size, mark words); E5's trusted text needs no clause
+   about them beyond "the glue may add pages before the call".
+
+### 8.2 E2: `src/evcopy.rs` (estimate 600-900 lines)
+
+- `sel_ok(c, h, mk, tup, ev)`: every page in `ev` has a non-zero sweep top;
+  every target candidate has top 0 (so `mfree` from `swept` with `e = 0`:
+  lemma `lemma_top0_mfree`: `swept(c, h, mk, fp, p, 0) ==> mfree(h, mk, p)`).
+- Storage of the per-page live words for the selection: `sweep_pages`
+  returns only their sum; call `sweep::sweep_page` in a new loop (as
+  `sweep_pages` does) and store each `lv` in the first line word of its
+  page (`lw[(p, 0)]`; `derive` gives `lshape`), i.e. no new memory. The
+  selection itself (histogram, threshold, budget, 90 % cap) needs no
+  proof beyond `sel_ok`.
+- `cinv(c, h, mk, fp0, fp, ev, pl, tp, tc, tup)`, the copy's state:
+  every marked object of a done evacuated page has `pl[j]` on a target
+  page `< tp` or on `tp` below `tc`; its words at `dkey(pl, j, k)` equal
+  `wval(obj(h, j), h.addr, k)` (old words, `from_ok` form); its first word
+  at `fkey(h, j, 0)` holds `daddr(c, pl, j)`; target pages before `tp`
+  dense up to their top in `tup`, `tp` dense up to `tc`; every key on a
+  page that is neither evacuated-and-done nor a used target equals `fp0`;
+  `ev_ok` restricted to the done objects (disjointness by the bump
+  pointer).
+- `copy_obj(c, pi, s, k, tp, ts, tc, ...)`: copies `sz` words
+  (`obj_layout` from the source), then the forwarding store; ensures the
+  per-object step of `cinv`.
+- `copy_page`: the start-bit walk (as `sweep_page`), the next-fit switch,
+  the counters of 8.1 (1); requires the pre-check.
+- `evacuate(...)`: the page loop; ensures `ev_ok(c, h, mk, ev, pl)`,
+  `fwd_ok(c, h, mk, ev, pl, fp, tused, tup)` (with the evacuated pages'
+  tops set to 0 at the end), `cwords` (the copies' words as in `cinv`),
+  `tdense(c, h, mk, pl, tup, p)` for every used target, and the frame for
+  every other key.
+
+### 8.3 E3b: `src/evupdate.rs` (estimate 700-900 lines)
+
+- `dwords(c, h, mk, pl, fp, cur, js, sk)`: `update::uwords` with `dkey`
+  for `fkey` and `pl[j]` for `h.loc[j]` in the order test: objects before
+  `cur` (destination order) hold `wval(obj, naddr(pl), k)`, the others
+  `wval(obj, h.addr, k)`; at the start it follows from `from_ok` (kept)
+  and `cwords` (copies); at the end it is `slide::slid(c, h, mk, pl, fp)`
+  (with `shrink::lemma_no_shrink`, `smin == usize::MAX`).
+- `ev_update_obj`: `update::update_obj` with `ev_word` and the object at
+  `dkey`; `ev_update_heap`: kept pages by start bits (the trace's
+  `bits_ok`; the walk's facts as `sweep_page`'s), target pages by size
+  over `tdense`, evacuated pages and pages with top 0 skipped.
+- `ev_update_roots`: `update::update_roots` with `ev_word`; ensures
+  `roots_upd(c, h, mk, pl, rp, rptr, rv, rlen)`.
+- `ev_node_word` (`icollect::node_word`'s shape: `locate`, the mark bit,
+  then `ev_word`) and `ev_update_nodes` (`icollect::update_nodes` with it);
+  ensures `node_out` for `ip_st(c, h, mk, pl, fp, rp, tup, nf)` via
+  `icollect::lemma_fate_ip` (generic in `pl`).
+- Frame: only `dkey` words of marked objects on non-evacuated pages are
+  written, so `fwd_ok` and `swept` of kept pages survive.
+
+### 8.4 E4: `src/evst.rs` (estimate 400-600 lines)
+
+- `ev_seal`: a zero at word 0 of every evacuated page (after the update);
+  gives `evplace::pl_tops` with `tn = nf`.
+- `ev_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, ev, pl, lw)`
+  as in 2.2 with the page facts of 8.1 (3) and `lw == tlive`.
+- `lemma_ev_tiled` (8.1 (3)).
+- `collect_ev`: `check_ftab`, `trace_ip`, the sweep loop with storage,
+  selection, `evacuate`, `ev_update_heap`, `ev_update_roots`,
+  `ev_update_nodes`, `ev_seal`; ensures `ev_done` or nothing changed;
+  assembly through `lemma_pl_objs` (with `lemma_ev_in`) and
+  `lemma_fate_ip`.
+- In `evbridge.rs` (bridge configuration): `lemma_ev_ipc`: `ev_done`
+  implies `ipc_done` (drop the page conjuncts), then `lemma_ipc_spec`.
