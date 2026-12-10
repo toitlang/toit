@@ -111,7 +111,7 @@ option(TOIT_SANDBOX_RUST_GC "Link the proved in-place collector for sandboxed he
 # sweeping full collection (verified/gc/SWEEP.md: crate feature `sweep`,
 # src/sandbox_gc.cc's glue under TOIT_SANDBOX_RUST_GC_SWEEP), selected per run
 # with TOIT_SANDBOX_GC=rust-sweep or rust-sweep-all. What the glue does with
-# its results is a PROPOSED amendment of the assumption sandbox_gc_verdicts
+# its results is the PROPOSED assumption sandbox_gc_sweep_verdicts
 # (SWEEP.md section 6), not in force; embedded builds ignore the option.
 option(TOIT_SANDBOX_RUST_GC_SWEEP "Hosts: link the proved collector's sweeping collection (SWEEP.md, proposed)" OFF)
 

@@ -29,7 +29,7 @@ GC_REBUILD_EMPTY=("${GC_REBUILD_CONFIG[@]}" -DCXXV_NF=0 -DCXXV_NP=1 -DCXXV_NR=1 
 GC_REBUILD=("${GC_REBUILD_CONFIG[@]}" -DCXXV_NF=1 -DCXXV_NP=1 -DCXXV_NR=1 -DCXXV_NN=1 -DCXXV_NCB=0 --unwind 3)
 GC_REBUILD_TWO=("${GC_REBUILD_CONFIG[@]}" -DCXXV_NF=2 -DCXXV_NP=2 -DCXXV_NR=1 -DCXXV_NN=1 -DCXXV_NCB=0 --unwind 4)
 # The sweep mode (CMake TOIT_SANDBOX_RUST_GC_SWEEP, hosts only; the PROPOSED
-# amendment S1-S6 of sandbox_gc_verdicts, verified/gc/SWEEP.md section 6):
+# assumption sandbox_gc_sweep_verdicts, S1-S6, verified/gc/SWEEP.md section 6):
 # the same harness with the policy (TwoSpaceHeap::rust_sweep_decide, real
 # code: either entry may be called) and, after a sweep, the page list from
 # any new tops, 0 among them in any position (SandboxRustCollector::

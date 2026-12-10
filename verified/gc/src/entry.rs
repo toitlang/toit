@@ -192,8 +192,8 @@ pub fn collect_inplace(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize,
 /// if the page table fails `collect_sw`'s check (nothing was written),
 /// else one more than the live words, the sum of the marked objects'
 /// sizes (`swlive::tlive`), which is at most the sum of the new tops.
-/// What the C++ does with the results is the PROPOSED amendment of the
-/// assumption `sandbox_gc_verdicts` (SWEEP.md section 6, not in force);
+/// What the C++ does with the results is the PROPOSED assumption
+/// `sandbox_gc_sweep_verdicts` (SWEEP.md section 6, not in force);
 /// the VM calls this only with CMake TOIT_SANDBOX_RUST_GC_SWEEP (hosts).
 pub fn collect_sweep(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize, sw: usize,
                      null: usize, map_cid: usize, list_cid: usize, tomb_cid: usize, large_cid: usize,

@@ -2226,8 +2226,8 @@ void SandboxRustCollector::collect() {
   uword pw = TOIT_PAGE_SIZE / WORD_SIZE;
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
   if (sweep_) {
-    // The sweeping collection (SWEEP.md; the PROPOSED amendment S1-S6 of
-    // sandbox_gc_verdicts): the same tables, no stack shrinking (smin is
+    // The sweeping collection (SWEEP.md; the PROPOSED assumption
+    // sandbox_gc_sweep_verdicts, S1-S6): the same tables, no stack shrinking (smin is
     // the entry's own), every page's new top in tused.
     USE(smin);
     t_call_ = OS::get_monotonic_time();
@@ -2401,7 +2401,7 @@ void SandboxRustCollector::verify_and_poison(Chunk** chunks, uword* tused) {
 // where they are, the words between them become one-word fillers, the word
 // after the last one the zero sentinel, the page's new top. Its statement is
 // sweepst::sw_done; what this glue does with the results is the PROPOSED
-// amendment (S1-S6) of the assumption sandbox_gc_verdicts (SWEEP.md section
+// assumption sandbox_gc_sweep_verdicts, S1-S6 (SWEEP.md section
 // 6), not in force. The fillers stay unused until a compaction: allocation
 // goes on above the tops only, in the spare page, a new page, or (without a
 // freed page) at the top of the last kept page.

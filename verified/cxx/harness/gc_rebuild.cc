@@ -570,8 +570,8 @@ extern "C" uword toit_gc_collect_sweep(uword* base, uword* ftab, uword nf, uword
 }  // namespace toit
 
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
-// The properties after a sweep (the PROPOSED amendment S1-S6 of
-// sandbox_gc_verdicts, verified/gc/SWEEP.md section 6), by group:
+// The properties after a sweep (the PROPOSED assumption
+// sandbox_gc_sweep_verdicts, S1-S6, verified/gc/SWEEP.md section 6), by group:
 //   results: every root slot holds the value at its position (S1); the
 //     verdicts applied once (S2);
 //   pages: the list is exactly the pages whose new top is non-zero, in table
