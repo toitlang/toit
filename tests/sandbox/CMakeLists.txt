@@ -136,6 +136,22 @@ if (TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED)
   set_tests_properties(${file} PROPERTIES TIMEOUT 600 ENVIRONMENT
       "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
 endif()
+# The evacuating full collection (hosts, CMake TOIT_SANDBOX_RUST_GC_EVACUATE;
+# verified/gc/EVACUATE.md): the tests run their programs' scenarios with
+# TOIT_SANDBOX_GC=rust-evacuate[-all] in the verify mode; each refusal path
+# refuses at the compacting collector's step (EVACUATE.md section 9).
+if (TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED)
+  foreach(name evacuate-test evacuate-refusal-test)
+    set(file "tests/sandbox/rust-gc/${name}.toit")
+    add_test(
+      NAME ${file}
+      COMMAND $<TARGET_FILE:toit.run> ${file} $<TARGET_FILE:toit.run>
+      WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+      )
+    set_tests_properties(${file} PROPERTIES TIMEOUT 900 ENVIRONMENT
+        "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
+  endforeach()
+endif()
 
 # The sandbox network services (experimental, docs/sandbox-policy.md,
 # "Network access"). The tests are their own project (they use the http

@@ -272,6 +272,9 @@ class TwoSpaceHeap {
   // last evacuation of this heap moved (the target pages' rule).
   bool rust_evac_ = false;
   uword rust_evac_last_words_ = 0;
+  // The bytes the heap may still take in pages (the target pages' admission
+  // and the policy's room test; src/sandbox_gc.cc).
+  word rust_evac_room();
 #endif
 
  public:

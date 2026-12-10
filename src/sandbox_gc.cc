@@ -1159,6 +1159,17 @@ extern "C" uword toit_gc_collect_evacuate(uword* base, uword* ftab, uword nf, uw
                                           uword* tused, uword budget, uword maxocc);
 static const uword RUST_GC_TG_MARK = 0xfffffffe;
 static const uword RUST_GC_EV_MARK = ~static_cast<uword>(0);
+
+// The highest occupancy of an evacuated page, per cent (EVACUATE.md section
+// 4: 90; host test knob TOIT_SANDBOX_GC_EVAC_MAXOCC; any value is safe).
+static uword rust_evac_maxocc() {
+  static word occ = -1;
+  if (occ < 0) {
+    const char* value = getenv("TOIT_SANDBOX_GC_EVAC_MAXOCC");
+    occ = value != null ? Utils::max<word>(atol(value), 0) : 90;
+  }
+  return static_cast<uword>(occ);
+}
 #endif
 
 // The words of the glue's tables: pages (chunk, start, mark words, line
@@ -2316,7 +2327,8 @@ void SandboxRustCollector::collect() {
       // The evacuating collection (EVACUATE.md; the PROPOSED extension of
       // sandbox_gc_sweep_verdicts, EVACUATE.md section 9): the sweep's
       // tables, a budget of a quarter of the table's words (the pages added
-      // above included), pages up to 90 % live.
+      // above included), pages up to 90 % live (test knob
+      // TOIT_SANDBOX_GC_EVAC_MAXOCC, per cent).
       budget_words_ = nf_ * pw / 4;
       result = toit_gc_collect_evacuate(reinterpret_cast<uword*>(ftab[0]), ftab, nf_, pw,
                                         program_->class_bits.data(), program_->class_bits.length(),
@@ -2324,7 +2336,7 @@ void SandboxRustCollector::collect() {
                                         Smi::value(program_->map_class_id()), Smi::value(program_->list_class_id()),
                                         Smi::value(program_->tombstone_class_id()), Smi::value(program_->large_array_class_id()),
                                         mtab, reinterpret_cast<uint32*>(mtab[0]), ltab, reinterpret_cast<uword*>(ltab[0]),
-                                        values, nroots, nodes, ncb, nn, tused, budget_words_, 90);
+                                        values, nroots, nodes, ncb, nn, tused, budget_words_, rust_evac_maxocc());
       t_return_ = OS::get_monotonic_time();
       if (result == 0) FATAL("sandbox Rust GC: the page table was refused (evacuation)");
       // The words moved: the tops of the target pages (proved: exactly the
@@ -2541,20 +2553,47 @@ void SandboxRustCollector::verify_and_poison(Chunk** chunks, uword* tused) {
 // a heap's garbage is rarely a whole page (EVACUATE.md 3.2), so the glue
 // adds empty pages before the call: 1.25 times the words the heap's last
 // evacuation moved, in pages, plus 2 (the first time a quarter of its
-// pages). Each is admitted as any page of the heap is (copying_allocate_slow):
-// only while TwoSpaceHeap::max_external_allocation (the heap's limit, its
-// quota and, for a sandboxed process, the sandbox heap floor) leaves a page,
-// and only with the tables for it; a page that can't be had is no error
+// pages). Each is admitted as a page the heap takes right after a collection
+// is: only while TwoSpaceHeap::rust_evac_room (its quota and, for a
+// sandboxed process, the sandbox heap floor) leaves a page, and only with
+// the tables for it; a page that can't be had is no error
 // (fewer targets: the collector evacuates less or nothing). The unused ones
 // leave with the evacuated pages (apply_sweep frees the pages of top 0 but
 // the spare page). The collector needs nothing of their contents (EVACUATE.md
 // 8.1 (4)): a sentinel at their start keeps the page list well formed in
 // the meantime.
+// The admission of a page is that of a page the heap takes right after a
+// collection: the heap quota (ObjectHeap::max_heap_size against the heap's
+// pages and external memory, ObjectHeap::reserved_heap_bytes: the limit a
+// collection installs for the rest of its primitive, ObjectHeap::gc) and,
+// for a sandboxed process, the sandbox heap floor (Process::
+// sandbox_heap_room). The heuristic limit that asks for a collection (twice
+// the heap after the last one) is a trigger, not a bound: a collection asked
+// for by it is typically where an evacuation is due. Without a quota and a
+// floor the room is unlimited (the want below bounds the pages).
+word TwoSpaceHeap::rust_evac_room() {
+  ObjectHeap* heap = process_heap_;
+  word room = INTPTR_MAX;
+  if (heap->has_max_heap_size()) {
+    // ObjectHeap::reserved_heap_bytes, saturating as it does.
+    uword external = heap->external_memory();
+    uword total = external > UINTPTR_MAX - size() ? UINTPTR_MAX : size() + external;
+    uword max = static_cast<uword>(heap->max_heap_size());
+    room = total >= max ? 0 : static_cast<word>(max - total);
+  }
+  Process* owner = process();
+  if (owner != null) {
+    word floor_room = owner->sandbox_heap_room();
+    if (floor_room >= 0 && floor_room < room) room = floor_room;
+  }
+  return room;
+}
+
 void SandboxRustCollector::add_targets(word nroots, word nn, word ncb) {
   uword cap = TOIT_PAGE_SIZE / WORD_SIZE - 1;
   uword last = heap_->rust_evac_last_words_;
   uword want = last == 0 ? (nf_ + 3) / 4 : (last + last / 4 + cap - 1) / cap + 2;
-  word room = heap_->max_external_allocation();
+  word room = heap_->rust_evac_room();
   uword admissible = room < TOIT_PAGE_SIZE ? 0 : static_cast<uword>(room) / TOIT_PAGE_SIZE;
   uword k = Utils::min(want, admissible);
   if (k == 0) return;
@@ -2562,7 +2601,9 @@ void SandboxRustCollector::add_targets(word nroots, word nn, word ncb) {
   // are had: if these can't be, they stay and no target is added).
   if (!heap_->rust_gc_reserve(rust_gc_words(nf_ + k, nroots, nn, ncb))) return;
   for (uword i = 0; i < k; i++) {
-    if (heap_->max_external_allocation() < TOIT_PAGE_SIZE) break;
+    // Each page on its own (the floor's room shrinks as the system heap
+    // gives pages).
+    if (heap_->rust_evac_room() < TOIT_PAGE_SIZE) break;
     Chunk* chunk = ObjectMemory::allocate_chunk(space_, TOIT_PAGE_SIZE);
     if (chunk == null) break;
     write_sentinel_at(chunk->start());
@@ -2570,6 +2611,14 @@ void SandboxRustCollector::add_targets(word nroots, word nn, word ncb) {
     nf_++;
     targets_added_++;
   }
+#ifndef TOIT_FREERTOS
+  // TOIT_SANDBOX_GC_VERIFY=1: the heap with its target pages is within its
+  // quota.
+  if (gc_verify_enabled() && targets_added_ > 0 && heap_->process_heap_->has_max_heap_size() &&
+      heap_->size() + heap_->process_heap_->external_memory() > static_cast<uword>(heap_->process_heap_->max_heap_size())) {
+    FATAL("sandbox Rust GC: %zu target pages beyond the heap quota", static_cast<size_t>(targets_added_));
+  }
+#endif
 #ifdef TOIT_SANDBOX_GC_PROTOTYPES
   if (heap_->stats_ != null) heap_->stats_->note_pages(heap_->size() / TOIT_PAGE_SIZE);
 #endif
@@ -2864,8 +2913,9 @@ void SandboxRustCollector::verify_sweep(Chunk** chunks, uword* tused) {
 // above stays, and the waste rule comes in two steps: when the waste is at
 // least max(1 page, 1/E of the kept pages), E = TOIT_SANDBOX_GC_EVAC_DIV
 // (default 32; 0: never), the collection evacuates (SWEEP_EVAC) if a target
-// page can be added (TwoSpaceHeap::max_external_allocation leaves two
-// pages; SandboxRustCollector::add_targets admits each page as any page);
+// page can be added (TwoSpaceHeap::rust_evac_room, the quota and the floor,
+// leaves two pages; SandboxRustCollector::add_targets admits each page as
+// any page);
 // otherwise the sweep's waste rule above decides between a sweep and a
 // compaction.
 // TOIT_SANDBOX_GC_SWEEP_FORCE=compact|sweep|evacuate (tests): every decision
@@ -2952,7 +3002,7 @@ bool TwoSpaceHeap::rust_sweep_decide(bool try_hard, int why) {
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
     uword ediv = rust_evac_ ? rust_evac_div() : 0;
     uword ebound = ediv == 0 ? 0 : Utils::max<uword>(TOIT_PAGE_SIZE, rust_sweep_kept_ * TOIT_PAGE_SIZE / ediv);
-    if (ediv != 0 && copying_waste_ >= ebound && max_external_allocation() >= 2 * TOIT_PAGE_SIZE) {
+    if (ediv != 0 && copying_waste_ >= ebound && rust_evac_room() >= 2 * TOIT_PAGE_SIZE) {
       reason = SWEEP_EVAC;
     } else
 #endif
