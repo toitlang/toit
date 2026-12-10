@@ -772,7 +772,12 @@ rlimit-margin,audit`: passed; the widest new function `ev_update_obj` at
 `THEOREMS.txt` regenerated (+3 top-level lemmas, the exec entry points
 `ev_update_heap`, `ev_update_roots`, `ev_update_nodes`). Device staticlib
 (`cmpcode.sh` against 19d816fff): xtensa and thumbv7m identical after
-normalization, .text 120845 / 107174 bytes. Seed/name stress: see below.
+normalization, .text 120845 / 107174 bytes. Seed/name stress
+(`gc-generational/bench_crate.sh`, 64/32 bits x crate names lib, toit_gc,
+zzz x Z3 seeds 0-3, 24 whole-crate runs; `logs/e3b-stress.log`): no
+failure anywhere; the 24 verified `evupdate` functions at most 3.6 %
+(`ev_update_kept`; `ev_update_nodes` 3.4, `ev_update_obj` 2.8,
+`ev_node_word` 2.3, the rest below 1 %).
 
 **What remains for E4** (no E3b work left): call `ev_update_heap`,
 `ev_update_roots` (with `fp` after the heap update: `lemma_fwd_frame`
