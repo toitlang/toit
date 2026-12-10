@@ -579,12 +579,33 @@ side at the same load, 526b2ee75's inputs against e188dc158's:
 `CALLABLE_FINALIZER_NODE_BYTES` (a `static const word` whose initializer
 ESBMC evaluates at run time, with its overflow checks; declared
 `constexpr` it gives the same formula); nothing the jobs observe changed,
-but the solver's path did. The retry does not rescue
-`gc-rebuild-empty/LP64` at e188dc158 (a family job, not a mutant: it no
-longer verifies within 1,800 s), and the other two are near the cap
-whatever the load: by the tier rule above (150 s alone) they belong in
-the slow tier, or need a fast-tier timeout of their own; that is left to
-the tier policy.
+but the solver's path did; the retry would not have rescued
+`gc-rebuild-empty/LP64` (no verdict in 1,800 s).
+
+The fix at the source: the constant is now an enumerator (`enum : word {
+CALLABLE_FINALIZER_NODE_BYTES = ... }`), whose value Clang computes and
+ESBMC takes as a constant: no initializer, no claims. Every job's formula
+is 526b2ee75's again (the same symex and VCC counts: event_notifiers.cc
+2050 assignments and 1050 VCCs, gc-rebuild-empty/LP64 7103 and 5560,
+task-transfer-always-detach/LP64 5186 and 1724), and side by side at the
+same load: `gc-rebuild-empty/LP64` 105.8 s against 526b2ee75's 105.7 s,
+`task-transfer-always-detach/LP64` 76 s of solver time against 147 s, and
+the ipc mutant 197 s against 158 s (its earlier 526b2ee75 run; the
+e188dc158 input took 386 to 522 s). The counts match but the formulas
+are not identical (the merge's other header changes, a virtual destructor
+and a declaration, stay): the ipc mutant's first violation is still
+visit_block's, and the recheck kills it (184 s). The value is unchanged (32 on 32-bit
+targets; a static_assert against the old expression compiled with the
+host flags at -m64 and -m32).
+
+A guard (run.sh): every ESBMC job's VCC count is recorded
+(`/logs/vcc-counts-TIER.tsv`, with the commit), and the end of a
+run prints NOTE lines when counts differ from the last run in the same
+work directory: how many jobs changed, grouped by the change (a header
+global shows as the same small increase in many jobs that do not extract
+the changed code), with up to ten examples; the evidence gets
+`vcc_count_changes`. Never a failure: a harness change moves its own
+counts too.
 
 What changed (mc_run): a CPU timeout on a loaded machine (the load at the
 start, or its peak while the job ran, at least `RUN_RETRY_LOAD`, default

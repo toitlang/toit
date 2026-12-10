@@ -103,9 +103,15 @@ class ToitFinalizerNode : public CallableFinalizerNode {
 
 // The bytes of system heap a callable finalizer node takes: the node, in
 // blocks of two words, and a header of two words (the devices' allocator,
-// cmpctmalloc: 32 bytes on 32-bit targets).
-static const word CALLABLE_FINALIZER_NODE_BYTES =
-    ((static_cast<word>(sizeof(ToitFinalizerNode)) + 2 * WORD_SIZE - 1) & ~(2 * WORD_SIZE - 1)) + 2 * WORD_SIZE;
+// cmpctmalloc: 32 bytes on 32-bit targets). An enumerator, not a `static
+// const word` (or constexpr): the model checker (ESBMC) initializes such a
+// variable at run time, with overflow checks of its arithmetic, in every
+// verification job that includes this header, which changes the jobs'
+// formulas (verified/cxx/annotated/README.md, "Load and the CPU-time cap").
+enum : word {
+  CALLABLE_FINALIZER_NODE_BYTES =
+      ((static_cast<word>(sizeof(ToitFinalizerNode)) + 2 * WORD_SIZE - 1) & ~(2 * WORD_SIZE - 1)) + 2 * WORD_SIZE
+};
 static_assert(sizeof(WeakMapFinalizerNode) == sizeof(ToitFinalizerNode), "one size for the callable nodes");
 
 class VmFinalizerNode : public FinalizerNode {
