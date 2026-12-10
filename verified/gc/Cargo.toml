@@ -51,6 +51,10 @@ page-guess = []
 # Hosts as well: the page guess's quotient by a shift instead of a division
 # (src/pshift.rs; verified/gc/PAUSE.md section 4).
 page-shift = []
+# Hosts as well: the page lookup that does not assume contiguous pages, an
+# interpolating search of the page table (src/pbracket.rs; LOOKUP.md);
+# with it the page guess is not used.
+page-bracket = []
 # Hosts as well: the update of the heap fused into the slide, one walk
 # instead of two (src/fslide.rs; verified/gc/PAUSE.md section 8).
 fused-slide = []

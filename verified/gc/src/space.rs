@@ -94,6 +94,14 @@ pub fn find_page(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usi
         r < c.nf ==> in_fpage(*c, r as int, w),
         r == c.nf ==> forall|i: int| 0 <= i < c.nf ==> !#[trigger] in_fpage(*c, i, w),
 {
+    // With the crate feature `page-bracket` (hosts): the search that does
+    // not assume contiguous pages (`pbracket::find_bracket`, LOOKUP.md).
+    #[cfg(feature = "page-bracket")]
+    {
+        if c.nf >= 1 {
+            return crate::pbracket::find_bracket(c, w, Tracked(ftp));
+        }
+    }
     // With the crate feature `page-guess` (hosts): first the O(1) guess
     // (`pguess::guess_page`, checked against the table), then the search.
     #[cfg(feature = "page-guess")]

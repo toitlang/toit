@@ -76,6 +76,7 @@ pub mod sweepst;
 pub mod swlive;
 pub mod pguess;
 pub mod pshift;
+pub mod pbracket;
 pub mod fslide;
 pub mod evplace;
 pub mod evword;
