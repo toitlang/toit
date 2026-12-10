@@ -904,8 +904,8 @@ the options off and with Kconfig TOIT_SANDBOX_RUST_GC, `fw-pair.sh` and
   exactly their property: `-window` (window), `-waste` (accounting: used
   bytes), `-keep` (pages: the list), `-sentinel` (pages: sentinels),
   `-live` (failure: live words above the tops), `-hard` (policy). The
-  seventh, `-roots`, was added after that run started and runs detached
-  before the slow tier (s1.md). Before the fix of 7e38e622c the job found
+  seventh, `-roots` (added later, run on its own), violates results: the
+  roots (219 s). Before the fix of 7e38e622c the job found
   the live-words defect described in 8.2.
 - **Model checker, slow tier** (started detached, see s1.md for the
   marker and the verdicts): `gc-rebuild-sweep/LP64`,
