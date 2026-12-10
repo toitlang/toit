@@ -430,12 +430,15 @@ mc_run() {
   # threaded), so that a loaded machine makes the run slower, not the
   # verdict a no-verdict; the wall clock only bounds a job that does not
   # get the CPU at all (RUN_WALL_FACTOR times the timeout, 4).
+  # (The soft CPU limit first: a hard limit below the soft one, unlimited
+  # until then, is refused, and the hard limit was never set before
+  # 2026-12-10.)
   local wall_limit=$((MC_TIMEOUT * ${RUN_WALL_FACTOR:-4})) load
   load=$(cut -d" " -f1 /proc/loadavg)
   local cpu0 cpu
   times > "$log.times"
   cpu0=$(children_cpu "$log.times")
-  ( ulimit -v "$cap_kb"; ulimit -H -t "$((MC_TIMEOUT + 30))"; ulimit -S -t "$MC_TIMEOUT"; exec timeout -k 30 "$wall_limit" "$@" ) > "$log" 2>&1 &
+  ( ulimit -v "$cap_kb"; ulimit -S -t "$MC_TIMEOUT"; ulimit -H -t "$((MC_TIMEOUT + 30))"; exec timeout -k 30 "$wall_limit" "$@" ) > "$log" 2>&1 &
   pid=$!
   # Stopped (run.sh interrupted or killed with TERM): stop the model
   # checker too; it holds memory that would no longer be reserved.
@@ -509,7 +512,9 @@ mc_run() {
   # checker's call (ec618_cbmc) names its platform (MC_PLATFORM).
   [ -n "${MC_PLATFORM:-}" ] && platform="$MC_PLATFORM"
   [ $words = 32 ] && [ $platform != host ] && pages=4k
-  printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$MC_VERDICT" "$words" "$pages" "$platform$abi" >> "$JOBS/model-check-config.tsv"
+  # (A recheck, mc-verdict.sh, is no job of its own.)
+  [ -n "${MC_RECHECK:-}" ] ||
+    printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$MC_VERDICT" "$words" "$pages" "$platform$abi" >> "$JOBS/model-check-config.tsv"
 }
 
 # mc_report NAME DETAIL LOG: prints the line for the last mc_run; returns 1
@@ -524,6 +529,11 @@ mc_report() {
   esac
   return 0
 }
+
+# mc_expected_violation: how a mutant or a finding decides that ESBMC showed
+# its property violated (a first violation of another harness assertion is
+# rechecked without it).
+source "$ANNOTATED_DIR/mc-verdict.sh"
 
 # --list: a model-checker job records its command line instead of running;
 # every other check is skipped, and the functions that start jobs run one
@@ -1058,17 +1068,19 @@ cpp_violation() {
   local CXXV_SRC="$src/src"
   source ../env.sh
   local log="$ACXX_WORK/logs/$job-$tag.log"
-  mc_run "$name" "$log" "$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE \
-    "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@"
+  local command=("$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE
+    "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@")
+  mc_run "$name" "$log" "${command[@]}"
   local detail=""
-  if [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ] &&
-      grep -A2 '^Violated property:' "$log" | grep -qxF "  $property"; then
-    MC_VERDICT=pass
-    detail="violates: $property"
-  elif [ "$MC_VERDICT" = pass ]; then
+  if [ "$MC_VERDICT" = pass ]; then
     MC_VERDICT=fail MC_REASON="the mutant verifies (expected a violation of: $property)"
   elif [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ]; then
-    MC_REASON="another property is violated (expected: $property)"
+    # The first violation, or a recheck's when it is another harness
+    # assertion (mc-verdict.sh).
+    if mc_expected_violation "$name" "$log" "$property" "${command[@]}"; then
+      MC_VERDICT=pass
+      detail="violates: $property$MC_RECHECK_NOTE"
+    fi
   fi
   mutant_record "$name" "$harness" "$property" "$from" "$to" "$@"
   mc_report "$name" "$detail" "$log"
@@ -1160,18 +1172,16 @@ cpp_finding() {
   shift 5
   source ../env.sh
   local log="$ACXX_WORK/logs/$job-$tag.log"
-  mc_run "$name" "$log" "$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE \
-    "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@"
-  if [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ] &&
-      grep -A2 '^Violated property:' "$log" | grep -qxF "  $property"; then
-    MC_VERDICT=pass
-    mc_report "$name" "finding: $property" "$log"
-  elif [ "$MC_VERDICT" = pass ]; then
+  local command=("$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE
+    "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@")
+  mc_run "$name" "$log" "${command[@]}"
+  if [ "$MC_VERDICT" = pass ]; then
     MC_VERDICT=fail MC_REASON="the finding no longer reproduces (expected a violation of: $property)"
     mc_report "$name" "" "$log"
-  elif [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ]; then
-    MC_REASON="another property is violated (expected: $property)"
-    mc_report "$name" "" "$log"
+  elif [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ] &&
+      mc_expected_violation "$name" "$log" "$property" "${command[@]}"; then
+    MC_VERDICT=pass
+    mc_report "$name" "finding: $property$MC_RECHECK_NOTE" "$log"
   else
     mc_report "$name" "" "$log"
   fi
