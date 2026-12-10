@@ -83,9 +83,12 @@ A job is in the slow tier when its CPU time alone exceeds a quarter of
 the fast tier's timeout (150 of 600 s; until 2026-11-28: more than 90 s of
 wall time when measured). Since 2026-11-28 every timeout is CPU time
 (`ulimit -t`), with a wall-clock bound of four times that
-(`RUN_WALL_FACTOR`): load makes a run slower, not a job a no-verdict; each
-row of the timing tables records the load at the start and the CPU time
-(`load=`, `cpu=` in the detail column), and `verified/tools/mc_times.sh`
+(`RUN_WALL_FACTOR`): load makes a run slower, and its CPU time larger too
+("Load and the CPU-time cap" below: a CPU timeout on a loaded machine runs
+once more with twice the time, as a RETRY); each
+row of the timing tables records the load at the start, its peak while
+the job ran and the job's CPU time (`load=`, `peakload=`, `cpu=` in the
+detail column), and `verified/tools/mc_times.sh`
 summarizes the tables per job (min, median, max). The
 measurements below (2026-11-23, 32 cores shared with unrelated work,
 up to six model-checker jobs at once, ESBMC 8.6.0) are the last record of
@@ -446,6 +449,155 @@ ecf647769); its new model-checker mutants about 650 jobs. The slow
 tier's mutant pass, 291 jobs, took 4,524 s (with them in the fast tier,
 the fast tier would take about 13,800 s). Its CPU per job: mostly 1 to
 60 s; the largest of the fast tier's new ones 101 to 133 s.
+
+### How a mutant's verdict is decided (branch mc/mutant-robust)
+
+A model-checker mutant (`cpp_violation`, `device_mutant` with ESBMC) is
+killed when ESBMC, on that run, prints a counterexample whose violated
+property is exactly the mutant's PROPERTY; a finding (`cpp_finding`) is
+decided the same way. `mc-verdict.sh` (`mc_expected_violation`) decides it.
+
+What ESBMC prints. Without `--multi-property`, ESBMC 8.6 solves one
+formula for all claims, takes the one model the solver returns, and prints
+its trace up to the first claim, in program order, that this model
+violates (`Violated property:`). The solver is deterministic: a fixed input
+gives the same model (each of the two mutants below gave the same first
+violation in the gate and in two reruns), but any change of the formula
+can change the model, and with it the property printed first when a
+mutation makes several assertions fail. At e188dc158 a merge that added a
+global to `src/heap_roots.h` (`CALLABLE_FINALIZER_NODE_BYTES`; 5 more VCCs,
+nothing the two harnesses run) turned two killed mutants into "another
+property is violated": `ipc-byte-array-visit-misses-last-transfer/LP64`
+(first: visit_block's "an out-of-line block: ..."; the expected main
+assertion fails on the same trace) and `not-oom-event-notifiers/ILP32`
+(below).
+
+The result table. ESBMC 8.6 prints a table of every claim after the trace.
+Its rows in this mode (ESBMC v8.6 `bmct::record_violated_properties`,
+`goto_symext::claim`): FAILED is a claim whose guarded condition (path
+guard implies condition) is not true in that one model, or cannot be
+evaluated ("an unevaluatable condition renders as violated"): further
+violations on the same trace (an assertion does not stop the symbolic
+execution); PASSED is a claim the simplifier discharged during symbolic
+execution; NOT CHECKED is a claim that holds in that model (decided
+nothing). The table is not used for a verdict: a FAILED row carries no
+trace of its own, an unevaluated condition counts as FAILED, and a row
+says nothing about checks that fail earlier on the trace.
+
+The recheck. When the first violation is another assertion of the
+harness (its location under `../harness/` or the inputs run.sh prepares
+under `$ACXX_WORK`, not the mutated copies of src/ there), the same command line runs once more without the
+claims of the harness assertions shown violated so far (`mc-recheck.sh`:
+ESBMC `--show-claims` lists the claims, `--show-claims --no-assertions`
+those of ESBMC's own checks; the recheck passes `--claim N` for every claim
+except the dropped user assertions). ESBMC's checks (overflow, bounds,
+pointers, alignment, unwinding) and every other assertion stay; a claim
+`--claim` does not select is dropped, never assumed. The mutant is killed
+when a recheck's first violation is PROPERTY; at most `RUN_RECHECKS` (3)
+rechecks. Why this is sound: a dropped assertion only observes (ESBMC
+does not assume an assertion after checking it, so dropping it leaves the
+executions as they were); the counterexample is ESBMC's, on that run, to
+exactly PROPERTY, and no kept check (in particular no undefined behaviour
+ESBMC detects) fails before it on that trace. What it admits: the trace
+may pass a dropped harness assertion that failed, also one in a stub that
+checks what the code under test hands it (a callee's precondition, such
+as "pages: only the heap's pages are freed") and then goes on with its
+modelled behaviour; the line names every dropped assertion. That is the
+per-claim meaning of `--multi-property` (an exemption list of such
+assertions would be the next strengthening; none is needed for the two
+mutants here). A first violation in the sources, a library model, or a
+check ESBMC adds during symbolic execution (dereference, alignment,
+unwinding) is not rechecked (the mutant fails as before); one of ESBMC's
+claims at a harness location (an overflow) is refused by mc-recheck.sh
+(two front-end runs, no solver run); a job run with `--multi-property`
+(gc2.sh) prints one block per violated claim and is killed by PROPERTY in
+any of them, as before; a recheck in which PROPERTY holds
+fails the mutant ("without the harness assertions it violates first ...
+the expected property holds"); a recheck without a verdict is a
+NOVERDICT. The `ok` line says `(recheck N; first without: ...)` and the
+usage of each run; the recheck's log is `LOG.recheckN` (with `LOG.claims.*`
+and `LOG.drop`), its timing row `NAME/ABI#recheckN` (it is no job of its
+own in the configuration counts). `--multi-property` would decide every
+claim separately (hundreds per harness: 2,049 in event_notifiers.cc with
+the library's); the recheck costs one listing and one solver run, and
+only for a mutant whose first violation is another harness assertion
+(two of about 1,000 mutants at e188dc158: 15 s for not-oom-event-notifiers;
+176 s for ipc-byte-array-visit-misses-last-transfer/LP64, whose first run
+takes 410 to 550 s). The ledger hash of a mutant is unchanged.
+
+`mc-verdict-self-test.sh` (section `mc-verdict-self-test` of
+`verified/check.sh --tests` and of the gate) runs ESBMC on a planted
+harness with two properties (`tests/mc_verdict_selftest.c`): a mutation
+that violates both is killed whichever comes first (directly, or by one
+recheck); one that violates only the other property is not; an overflow
+before the expected property, at first or in the recheck, is not dropped;
+two other properties first take two rechecks (the drops accumulate); an
+assertion outside the harness files, or in a mutated copy of the sources,
+is never dropped. With `RUN_RECHECKS=0` the cases that need a recheck
+fail, as they must.
+
+`not-oom-event-notifiers/ILP32` (scheduler.sh) runs with
+`-DCXXV_HEAP_NULL` (the null object always a heap reference). Under that
+option the unmutated harness itself has a spurious violation of "return
+the specified error or program null" (at 526b2ee75 and e188dc158 alike): on
+a registration path ESBMC places the static `null_words` at address 67, so
+the error word 71 (MALLOC_FAILED's) converted to a pointer in the harness
+is `&null_words[1]`, while the same integer converted in the primitive is
+an invalid object, and the two compare unequal. The family's job (the null
+object the extern word or a heap reference) verifies, and the unmutated
+harness under `-DCXXV_HEAP_NULL` without that one assertion verifies every
+other claim (2,048 of 2,049), not_oom included; the mutant's recheck shows
+not_oom violated on an unregistration path. Until e188dc158 the solver's
+model happened to violate not_oom first.
+
+### Load and the CPU-time cap (branch mc/mutant-robust)
+
+The fast tier's 600 s cap is CPU time, on the assumption that load makes a
+job slower but not costlier. On this machine (16 cores, two hardware
+threads each) that does not hold: from the fast tier's rows of 2026-12-04
+to 12-10 (about 6,000 rows of jobs above 30 s), a job's CPU time over its
+fastest run in that window averages 1.10 at a load below 8, 1.14 at 8 to
+16, 1.37 at 16 to 24, 1.57 at 24 to 32 and 1.64 above 32 (a thread that
+shares its core, lower clocks under all-core load, shared caches and
+memory bandwidth). For one input it varied more: the e188dc158 input of
+`ipc-byte-array-visit-misses-last-transfer/LP64` solved in 386, 472 and
+522 s in three runs at loads of 24 to 39, and
+`finalizer-header/ILP32` took 3.7 s of CPU at a load of 9 and ran out of
+6 s at a load of 20.
+
+At e188dc158 the fast tier gave two CPU timeouts, `gc-rebuild-empty/LP64`
+(728 s of CPU at a load of 25; 89 to 264 s in the gates before) and
+`task-transfer-always-detach/LP64` (725 s; 183 to 373 s before). Both are
+mostly the formula's doing: the merge added five VCCs to them (the header
+global of the previous section) and the solver's path changed. Side by
+side at the same load, 526b2ee75's inputs against e188dc158's:
+`task-transfer-always-detach/LP64` 110 s against 357 s of solver time
+(and 499 s for the same e188dc158 input under a load rising to 39),
+`gc-rebuild-empty/LP64` 112 s against no verdict in 1,800 s of CPU time (three times the cap), and
+`ipc-byte-array-visit-misses-last-transfer/LP64` 158 s (load 14) against
+386 to 522 s. The extra VCCs come from the dynamic initialization of
+`CALLABLE_FINALIZER_NODE_BYTES` (a `static const word` whose initializer
+ESBMC evaluates at run time, with its overflow checks; declared
+`constexpr` it gives the same formula); nothing the jobs observe changed,
+but the solver's path did. The retry does not rescue
+`gc-rebuild-empty/LP64` at e188dc158 (a family job, not a mutant: it no
+longer verifies within 1,800 s), and the other two are near the cap
+whatever the load: by the tier rule above (150 s alone) they belong in
+the slow tier, or need a fast-tier timeout of their own; that is left to
+the tier policy.
+
+What changed (mc_run): a CPU timeout on a loaded machine (the load at the
+start, or its peak while the job ran, at least `RUN_RETRY_LOAD`, default
+the physical cores) runs once more with `RUN_RETRY_SCALE` (2) times the
+CPU time; the output has a `RETRY` line, the verdict line of the second
+run ends with "after a RETRY: ..." and the first run's log is `LOG.first`;
+a second timeout is a NOVERDICT as before; the evidence counts the RETRY
+lines (`lines_retry`; `RUN_RETRY=0` turns it off). The measured CPU time
+(`cpu=` in the timing tables) now leaves out the memory sampler, a waited
+child that the measurement counted (10 to 17 % of a long job's), the peak
+load is recorded (`peakload=`), and the hard CPU limit (the cap plus 30 s)
+is in force: it was set before the soft one, which the shell refuses, so
+only the soft limit had been.
 
 ## The rendering: generated, not hand-written
 
@@ -4982,7 +5134,10 @@ harness's own list checks through the descriptors' links, not a walk.
   `metrics.sh`, `vf.sh`; `model-check-jobs.sh` (the slow tier and the
   per-job memory caps, "Two tiers"); `slow-tier.sh` (the slow tier of one
   word width as one command, with a summary table, "Evidence at every
-  gate run").
+  gate run"); `mc-verdict.sh`, `mc-recheck.sh`, `mc-verdict-self-test.sh`
+  and `tests/mc_verdict_selftest.c`: how a mutant's verdict is decided,
+  the recheck of a first violation of another harness assertion, and
+  their self-test ("How a mutant's verdict is decided").
 * `device-check.sh`, `device-differences.toml`, `device-constants.txt`,
   `device-model.sh`: the renderings under the device configuration;
   `device-mc-check.sh`, `device-coverage.txt`: the model-checker jobs and
