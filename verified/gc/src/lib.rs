@@ -74,6 +74,7 @@ pub mod gmin;
 pub mod sweep;
 pub mod sweepst;
 pub mod pguess;
+pub mod pshift;
 #[cfg(toit_gc_bridge)]
 pub mod bridge;
 #[cfg(toit_gc_bridge)]

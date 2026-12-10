@@ -48,7 +48,7 @@ split-loop = ["toit_vmverify/split-loop"]
 # Kconfig TOIT_SANDBOX_RUST_GC): without the feature the crate is not built.
 sandbox-gc = ["dep:toit_gc"]
 # The same with the host-only marker settings (verified/gc/Cargo.toml).
-sandbox-gc-host = ["sandbox-gc", "toit_gc/large-mark-stack", "toit_gc/page-guess"]
+sandbox-gc-host = ["sandbox-gc", "toit_gc/large-mark-stack", "toit_gc/page-guess", "toit_gc/page-shift"]
 
 [dependencies]
 toit_vmverify = { path = "..", default-features = false }

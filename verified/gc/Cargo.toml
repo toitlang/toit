@@ -38,6 +38,9 @@ verify = true
 # without them: their code is unchanged.
 large-mark-stack = []
 page-guess = []
+# Hosts as well: the page guess's quotient by a shift instead of a division
+# (src/pshift.rs; verified/gc/PAUSE.md section 4).
+page-shift = []
 
 [dependencies]
 vstd = { version = "=0.0.0-2026-11-01-0251", default-features = false }
