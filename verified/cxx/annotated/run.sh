@@ -584,6 +584,13 @@ mc_run() {
     MC_USAGE="$MC_USAGE; after a RETRY: $first"
   fi
   [ -n "${MC_RECHECK:-}" ] || mc_config_row "$name" "${@:3}"
+  # The job's VCC count (ESBMC's "Generated N VCC(s)"), compared at the end
+  # of the run with the last run's (vcc_count_notes).
+  if [ -z "${MC_RECHECK:-}" ]; then
+    local vccs
+    vccs=$(sed -n 's/^Generated \([0-9]*\) VCC(s).*/\1/p' "$log" | head -n 1)
+    [ -n "$vccs" ] && printf '%s\t%s\n' "$name" "$vccs" >> "$JOBS/vcc-counts.tsv"
+  fi
 }
 
 # mc_report NAME DETAIL LOG: prints the line for the last mc_run; returns 1
@@ -5002,6 +5009,43 @@ if [ "$silent_mutants" -gt 0 ]; then
   grep '^silent_mutant=' "$JOBS/evidence.body" | sed 's/^silent_mutant=/FAIL  mutant without a verdict line: /'
   failures=$((failures + silent_mutants))
 fi
+# The VCC counts (mc_run: ESBMC's "Generated N VCC(s)" per job) against the
+# last run of this work directory: NOTE lines, never a failure. A change
+# that many jobs share by the same amount, in jobs that do not extract the
+# changed code, is a header's doing (a global's dynamic initialization
+# added five overflow claims to every harness that includes
+# src/heap_roots.h at e188dc158, and the solver took 3 to 16 times longer:
+# README, "Load and the CPU-time cap"). The counts of the jobs this run did
+# not run are kept.
+VCC_COUNTS="$ACXX_WORK/logs/vcc-counts-$TIER.tsv"
+vcc_changes=0
+if [ -s "$JOBS/vcc-counts.tsv" ]; then
+  if [ -s "$VCC_COUNTS" ]; then
+    awk -F'\t' -v count="$JOBS/vcc-changes" -v since="$(cat "$VCC_COUNTS.commit" 2> /dev/null)" '
+      NR == FNR { old[$1] = $2; next }
+      ($1 in old) {
+        compared++
+        if (old[$1] == $2) next
+        d = $2 - old[$1]; n++; delta[d]++
+        if (n <= 10) examples = examples sprintf("NOTE  %-40s VCCs %d -> %d\n", $1, old[$1], $2)
+      }
+      END {
+        print n + 0 > count
+        if (n == 0) exit
+        by = ""
+        for (d in delta) by = by sprintf("%s%+d in %d", by == "" ? "" : ", ", d, delta[d])
+        printf "NOTE  VCC counts changed since the last run of this work directory (%s): %d of %d jobs (%s); a change shared by jobs that do not extract the changed code comes from a header (README, \"Load and the CPU-time cap\")\n", since == "" ? "commit unknown" : since, n, compared, by
+        printf "%s", examples
+        if (n > 10) printf "NOTE  ... and %d more (%s, %s)\n", n - 10, FILENAME, ARGV[1]
+      }' "$VCC_COUNTS" "$JOBS/vcc-counts.tsv" > "$JOBS/vcc-notes.txt"
+    vcc_changes=$(cat "$JOBS/vcc-changes" 2> /dev/null || echo 0)
+    cat "$JOBS/vcc-notes.txt"
+  fi
+  cat "$VCC_COUNTS" "$JOBS/vcc-counts.tsv" 2> /dev/null |
+    awk -F'\t' '{ v[$1] = $2 } END { for (k in v) print k "\t" v[k] }' | LC_ALL=C sort > "$VCC_COUNTS.new"
+  mv "$VCC_COUNTS.new" "$VCC_COUNTS"
+  git -C "$REPO_ROOT" rev-parse --short HEAD > "$VCC_COUNTS.commit" 2> /dev/null
+fi
 # The mutation coverage (mutation-check.sh, with its self-tests): every
 # model-checker family, its configuration classes, every property group of
 # a harness and every rendering has a mutant, or mutation-coverage.txt says
@@ -5031,6 +5075,7 @@ fi
   # mutants killed by a recheck (mc-verdict.sh).
   echo "lines_retry=$(cat "$JOBS"/[0-9]*.log 2> /dev/null | grep -c '^RETRY ')"
   echo "lines_killed_by_recheck=$(grep -c '^ok .*(recheck [0-9]' "$JOBS/verdicts.txt")"
+  echo "vcc_count_changes=$vcc_changes"
   # The model-checker jobs by the configuration they ran in (mc_run; the
   # list itself is model-check-config.tsv in the run's log directory).
   if [ -f "$JOBS/model-check-config.tsv" ]; then
