@@ -1732,3 +1732,230 @@ copy is 2 %); (iii) evacuating more often (every sweep) gives 1.35x
 sweep (30.7, 0.85x C++ in the sweep mode; 38.4 with holes); getting the
 longest pause to it needs a cheaper evacuation (E6: fused sweep and
 update; a page lookup without the contiguity assumption), not a policy.
+
+#### 9.5.5 The proof gaps' code (8.9) and the measurements
+
+The measurements ran before 8.9 was merged (a6ab28767). 8.9 changes two
+things in the executable code: no update pass when 0 words moved, and the
+selection tests a page's live words instead of its top. None of the 644
+measured evacuations moved 0 words (`grep moved=0` over `logs/m1`, `m2`),
+and on a heap the sweep produces a page with live words has a non-zero top
+and conversely, so the measured paths are the merged code's. After the
+merge: the sandbox ctests with every collection evacuating, verify mode,
+**199/199** (9093 evacuations, 172 MB moved into 28995 added pages;
+compactions try-hard 2437, quota 3465, bound 27, other 1;
+`logs/ctest-sandbox-merged.log`), `evacuate-refusal-test` again
+(`logs/evacuate-refusal-test-2.log`).
+
+### 9.6 Model checker (ESBMC)
+
+(Pending: the model-checker work runs on branch `gc/evacuate-e5-mc`; its jobs wait for the shared model-checker memory pool. Until it reports, no clause below is tagged *model-checked* for the evacuation.)
+
+### 9.7 Proof gaps
+
+Section 8.9: `lw <= stops(tup)` for the evacuation (`evst::collect_ev`
+ensures it exactly as `collect_sw` does), and `ev`, `tg` empty and nothing
+written when 0 words moved (the update pass is skipped). 858 verified in
+each of the four configurations.
+
+### 9.8 PROPOSED: `sandbox_gc_sweep_verdicts` extended to the evacuating collection
+
+**PROPOSED, not in force**; for the owner after an independent review. It
+extends SWEEP.md 6.1 (itself PROPOSED); 6.1 keeps governing the heap's
+sweeps, `sandbox_gc_verdicts` its compactions.
+
+**Scope.** A VM built with CMake TOIT_SANDBOX_RUST_GC_EVACUATE (hosts only:
+`verified/CMakeLists.txt` enables it only with TOIT_SANDBOX_RUST_GC_SWEEP
+and not for embedded builds; there is no Kconfig for it; default off); a
+heap selected by `TOIT_SANDBOX_GC=rust-evacuate` (untrusted processes) or
+`rust-evacuate-all` (every format-2 process: trusted ones as for
+`rust-inplace-all`, outside the sandbox guarantee); a full collection that
+the policy (`TwoSpaceHeap::rust_sweep_decide`, reason `SWEEP_EVAC`) decided
+to evacuate, made by `toit_gc_collect_evacuate` (`entry::collect_evacuate`)
+with the tables the compacting entry gets, built by the same code, after
+the target pages of (E0). Not combined with the tail-nursery modes (the
+evacuate modes are sweep modes: `enable_copying_gc`'s `FATAL` applies).
+
+> `requires`: a collection of the heap of a process selected as above by
+> `toit_gc_collect_evacuate`, under the heap's lock with the process not
+> running; the call returned `r`, and the tables hold the new tops
+> `tused[0..nf)` (one per page of the table, the pages of (E0) included,
+> any of them 0), the root values and the nodes' key and lambda words as
+> the collector wrote them, the verdicts in word 3 of every node, and in
+> the first line word of every page what the collector wrote there.
+>
+> `ensures`:
+> **(E0, before the call)** The glue added pages to the heap's page list
+> only after the tables for its `nf` pages were had (otherwise the
+> collection was skipped, the heap unchanged), only as many as it then
+> reserved the tables for (none if that reservation failed), each of
+> `TOIT_PAGE_SIZE` bytes from `ObjectMemory::allocate_chunk`, each only
+> while `TwoSpaceHeap::rust_evac_room()` was at least a page: the heap
+> quota (`max_heap_size`) less the heap's pages and external memory, and
+> for a sandboxed process at most `Process::sandbox_heap_room()`; at most
+> `want` of them (a quarter of the pages, or 1.25 times the words the
+> heap's last evacuation moved, in pages, plus 2). It wrote a sentinel at
+> each one's start and nothing else into it.
+> **(S1)** as 6.1's (S1): every root value written back into the slot it
+> was read from; the values may be new addresses.
+> **(S2)** as 6.1's (S2), unchanged; the key and lambda words KEEP and
+> QUEUE write back may be new addresses.
+> **(S3)** as 6.1's (S3), unchanged, over the table's pages including those
+> of (E0): the VM stopped if `r == 0`, if a top is `>= pw`, or if `r - 1`
+> exceeds the sum of the tops; otherwise the page list is exactly the
+> pages with a non-zero top in table order with sentinels at their tops,
+> then at most one page of top 0 as 6.1 says (an evacuated page or an
+> unused added page may be that page), every other page freed once.
+> **(S4)** as 6.1's (S4), unchanged.
+> **(S5)** as 6.1's (S5), unchanged; in addition the words moved, the sum
+> of `tused[i]` over the pages whose first line word is `0xfffffffe`
+> (`TG_MARK`) and whose top is below `pw`, read after the call and before
+> anything else writes the line words, become the heap's
+> `rust_evac_last_words_` if they are not 0 (read only by (E0)'s `want`).
+> **(S6)** as 6.1's (S6), unchanged; the line words are the collector's
+> scratch: the glue reads each page's first line word once (S5) and no
+> line word is relied on across collections.
+
+**What backs each clause** (tags as in 6.1; *model-checked* names only
+jobs with a verdict, 9.6):
+
+| clause | backing |
+|---|---|
+| requires | *proved*: `entry::collect_evacuate` ensures `r == 0 \|\| 1 <= r <= nf * pw`; `r == 0` is checked (`FATAL`). |
+| E0 | *tested*: verify mode checks after the additions that the heap is within its quota (`add_targets`; every run of 9.4); `evacuate-refusal-test` and `evacuate-test`'s quota scenario add target pages near the quota (with nothing moved: the refusal step within 1 %, the compacting collector's on 3 of 4 paths). *Reviewed*: the reservation before the additions, the per-page test, the floor's part (no floor job runs in this configuration, as for the mutator's pages, 6.1 not covered). |
+| S1 | *proved*: the values written back are the survivors' new addresses (`evst::ev_done`'s `ip_collected` with `update::roots_upd` under `naddr(pl)`, from `evupdate::ev_update_roots`; the whole collection a spec collection: `evbridge2::lemma_ev_spec`). *Tested*: verify mode (every root the start of a kept object). |
+| S2 | *proved*: the verdicts and written words are `fin_done`'s for the evacuation's state (`evupdate::ev_update_nodes`, `icollect::lemma_fate_ip`). *Reviewed*: FREE's address and size read before the call (`rust_gc_fill_nodes`, shared). |
+| S3 | *run-time checked*: the three `FATAL`s; *proved* never to fire for a top (`evst::ev_pages`: target tops in `1 ..= pw - 1`, the others `swept`, `e <= pw - 1`) and for the live words (8.9: `collect_ev` ensures `lw <= stops(tup)`). *Proved* (collector side): every live reference of the result points below the top of a page with a non-zero top (`ev_done`: `ip_collected`'s pages, `ev_pages`: the evacuated pages' tops are 0 and no destination lies on them, `evplace::ev_ok`), so freeing the pages of top 0 frees no live object. *Tested*: verify mode (no reference into a page of top 0; the list's pages walked to their tops) in every run of 9.4. |
+| S4 | *proved*: the pages after the evacuation are tiled up to their tops (`evst::lemma_ev_tiled`: kept pages swept, target pages dense, evacuated pages empty), so bumping from a top keeps them tiled. *Reviewed*: 6.1's S4 review (the window code is `apply_sweep`'s). |
+| S5 | *proved*: `lw == tlive` and `lw <= stops` (the waste is not negative); the pages whose first line word is `TG_MARK` are exactly the target pages (`collect_ev` ensures `kword == TG_MARK <==> tg.contains(p)`), each dense with copies up to its top (`ev_pages`: `tdense`). *Tested*: the cargo test `run_ev` checks that the targets' tops add up to the words moved; verify mode checks the targets dense and the sum at most the budget. |
+| S6 | unchanged code (`apply_sweep`). |
+
+**The policy and the heap quota** (not a clause; what "no out-of-memory
+regression" may claim for the evacuate modes):
+- *Per heap*: every refusal still comes after the retry loops' try-hard
+  collection, which compacts (`rust_sweep_decide` returns a compaction on
+  try-hard before the waste rule: *reviewed*, as in 6.1; *tested* per
+  refusal path: `evacuate-refusal-test`, a try-hard compaction in the trace
+  before each refusal). **But the refusal step is not the compacting
+  collector's**: the try-hard compaction holds exactly the live objects,
+  and how many fit into the quota's pages depends on their address order,
+  which evacuations (copies at the target pages' addresses) and a target
+  page kept as the spare page change. *Measured* (9.4): the same step on
+  external allocation and stack growth, 2021-2027 against 2026 on object
+  allocation, 991-992 against 992 on a received message; the tests require
+  1 %. Stated as a measured property, not a guarantee; the difference is
+  bounded by the page tails a compaction loses (at most one object less
+  than a page per page), not by the evacuation's pages, which are admitted
+  against the quota (E0) and gone after the collection unless used.
+- *During the collection* a heap holds up to (E0)'s pages more: within its
+  quota and, for a sandboxed process, the floor's room at each page's
+  admission. A trusted heap (`rust-evacuate-all`) has neither: its target
+  pages are bounded only by `want`; the policy's bound rule (no evacuation
+  while the system heap is below the growth mark) is checked before the
+  collection, not per page. Outside the sandbox guarantee, as every trusted
+  heap of the `-all` modes.
+- *Across processes*: as 6.1 (a heap collected for another process
+  compacts; a heap not reached keeps its last sweep's fillers), plus: a
+  sandboxed heap's evacuation takes pages from the system heap during its
+  collection, each admitted by the floor's room at that moment (racy
+  against other processes' allocations as every page admission is).
+- *Stack slack*: as 6.1 (an evacuation shrinks no stack:
+  `sweepst::lemma_no_shrink`, used by `evupdate`'s `lemma_dwords_slid`;
+  an evacuated stack is copied whole).
+
+**Not covered.** Heaps of more pages, added pages, roots or nodes than the
+jobs' (9.6; *reviewed*); every clause on LP64 or with several pages where
+9.6 has no verdict; devices (the option does not exist there; 9.9); the
+knobs beyond the jobs' symbolic values; the diagnostics and the trace;
+allocation after the collection (`copying_allocate_slow`, *reviewed* in
+6.1); the trusted heaps' target pages (above); the order dependence of the
+refusal step (above); the holes' trace penalty (a cost, 9.5.1).
+**Assumed** (named, unchanged): `entry::derive`'s postcondition (the added
+pages are ordinary entries of the tables it checks: E1-E3);
+`sandbox_gc_roots` (with the scope change below); `sandbox_gc_verdicts` for
+the heap's compactions and for `rust_gc_apply_verdicts` itself; 6.1 for its
+sweeps.
+
+**Scope changes in approved texts (old and new wording)**, each to be made
+together with this text and SWEEP.md 6.2 (whose new wordings these extend;
+"old" is the text in force):
+1. **CONTRACTS.toml, `sandbox_gc_roots.requires`.** Old: "a collection of
+   the heap of an untrusted process by toit_gc_collect_inplace
+   (TOIT_SANDBOX_RUST_GC), under the heap's lock with the process not
+   running". New: "... by toit_gc_collect_inplace (TOIT_SANDBOX_RUST_GC)
+   or, in a VM built with TOIT_SANDBOX_RUST_GC_SWEEP, by
+   toit_gc_collect_sweep, or, with TOIT_SANDBOX_RUST_GC_EVACUATE, by
+   toit_gc_collect_evacuate, under the heap's lock with the process not
+   running".
+2. **CONTRACTS.toml, `gc_equiv_trans` note**, "each such collection is
+   proved to be a spec collection (icollect::collect_ip's ip_done composed
+   with bridge::lemma_spec_collection_core_ip_w: gc_steps)". New: "...: a
+   compacting one by icollect::collect_ip's ip_done composed with
+   bridge::lemma_spec_collection_core_ip_w, a sweeping one
+   (TOIT_SANDBOX_RUST_GC_SWEEP) by sweepst::collect_sw's sw_done
+   (swbridge::lemma_sw_spec), an evacuating one
+   (TOIT_SANDBOX_RUST_GC_EVACUATE) by evst::collect_ev's ev_done
+   (evbridge2::lemma_ev_spec), both with the same theorem (gc_steps)"; the
+   assumptions it rests on gain "and, for a sweep or an evacuation,
+   sandbox_gc_sweep_verdicts (with its extension)".
+3. **CONTRACTS.toml, `stack_copy_equiv` note**: "(shrink::
+   lemma_same_abstraction; both of its collectors)" gains "; a sweep and an
+   evacuation shrink no stack (sweepst::lemma_no_shrink)", and its closing
+   list gains sandbox_gc_sweep_verdicts.
+4. **CONTRACTS.toml, `prim_retry` note**: "are verified/gc's in-place
+   collector, proved ..." becomes "are verified/gc's in-place collector,
+   compacting, sweeping (TOIT_SANDBOX_RUST_GC_SWEEP) or evacuating
+   (TOIT_SANDBOX_RUST_GC_EVACUATE), proved ... (entry::derive,
+   sandbox_gc_roots, sandbox_gc_verdicts, sandbox_gc_sweep_verdicts)".
+5. **`verified/cxx/harness/heap_quota_rust.cc`, H-GC-R, and
+   docs/sandbox-guarantee.md's H-GC-R paragraphs (around lines 326 and
+   1401).** Old: "TwoSpaceHeap::collect keeps a non-empty subset of the
+   copying space's pages (none added: the proved collector has no
+   to-space ...)". **This is no longer true for an evacuation**: it adds
+   pages before the call. New: "TwoSpaceHeap::collect ends with a
+   non-empty set of pages that are either pages of the copying space
+   before the collection or, after an evacuation
+   (TOIT_SANDBOX_RUST_GC_EVACUATE), pages it added for the collection, each
+   admitted while the heap's pages and external memory plus that page
+   stayed within the quota (sandbox_gc_sweep_verdicts' extension, (E0));
+   no page is added otherwise (the compacting and sweeping entries keep
+   every page of the table; the glue keeps ... as before)". The inductive
+   step of `heap_quota_rust` uses "a non-empty subset, none added"; the
+   owner must decide whether to re-run it with the weaker hypothesis "the
+   pages after the collection, with the external memory, within the quota
+   whenever they were before" (which (E0) gives) or to restrict the
+   heap-bound theorem's scope to the compacting and sweeping entries.
+   Until then the evacuate modes are outside `quota::
+   theorem_process_heap_bound`'s backing.
+6. **TRUSTED.md section 10, E1**: the sweep's new wording (6.2 item 6)
+   gains "; the pages the glue adds before an evacuating collection
+   (toit_gc_collect_evacuate) are heap pages of the table like any other
+   (E1-E3), whatever their contents: the collector reads no word of a page
+   that holds no object (`from_ok`)", and "What the C++ does with the
+   results" gains "after an evacuation: the extension of
+   sandbox_gc_sweep_verdicts (EVACUATE.md 9.8)".
+7. **TRUSTED.toml**: the forwarding item `toit_gc_collect_evacuate` (E4,
+   PROPOSED) stays as it is.
+
+### 9.9 Device builds
+
+- The device staticlib (`gc-generational/cmpcode.sh` against 19d816fff,
+  device profile, features `device-runtime,checked-loop,sandbox-gc`):
+  xtensa-esp32 and thumbv7m identical after normalization, .text 120845 /
+  107174 bytes (`logs/checks-cmpcode.log`; 8.9's run on its branch:
+  `logs/proof-e5-checks-cmpcode.log`). The release-profile setting of
+  9.5.0 is not used by the device profile.
+- The firmware was **not built** (no ESP-IDF tree in this worktree in
+  reasonable time). The argument from the diff instead: every C++ line of
+  this stage is under `#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE` or inside the
+  existing `#ifdef TOIT_SANDBOX_RUST_GC_SWEEP` regions, neither defined for
+  an embedded build (`verified/CMakeLists.txt`, no Kconfig);
+  `scripts/strip-host-blocks.pl` removes both as the preprocessor does and
+  leaves `src/sandbox_gc.cc` and `two_space_heap.h` identical to the
+  branch base f08ba9c60 but for two blank lines (`logs/device-text.log`);
+  `src/CMakeLists.txt` adds a block only under
+  `TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED`.
+
+### 9.10 What remains
+
+(Filled in at the end of the stage.)
