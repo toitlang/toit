@@ -72,8 +72,16 @@ gc_rebuild_inc() {
     # counters with rust_gc_kind and atomic_max, the table failure knob's
     # use, the table reservation, the collector class, the diagnostics'
     # reasons, the collection, the window cut and TwoSpaceHeap::collect.
+    # The evacuation mode's declaration of the evacuating entry and the line
+    # word marks are printed inside #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE (as
+    # in src/), and the glue's one load of a page's first line word is
+    # renamed to the harness's harness_line_word (ESBMC loses the provenance
+    # of the line words' addresses; the harness checks the address).
     awk '/^extern "C" uword toit_gc_collect_inplace\(/ { decl=1; found++ }
          decl { print; if (/\);$/) decl=0; next }
+         /^extern "C" uword toit_gc_collect_evacuate\(/ { print "#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE"; edecl=1; found++ }
+         edecl { print; if (/\);$/) { edecl=0; print "#endif" }; next }
+         /^static const uword RUST_GC_(TG|EV)_MARK = / { print "#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE"; print; print "#endif"; found++; next }
          /^static std::atomic<uint32> rust_gc_collections\{0\};$/ { block=1; found++ }
          block && /^static bool atomic_max\(/ { inmax=1 }
          block { print; if (inmax && /^}$/) { block=0; inmax=0 }; next }
@@ -83,23 +91,45 @@ gc_rebuild_inc() {
          /^class SandboxRustCollector \{$/ { cls=1; found++ }
          cls { print; if (/^};$/) cls=0; next }
          /^static uword rust_gc_words\(|^static bool rust_gc_table_drop\(|^static bool rust_gc_table_fail_now\(|^bool TwoSpaceHeap::rust_gc_reserve\(|^void SandboxRustCollector::collect\(\) \{$|^void TwoSpaceHeap::copying_cut_window\(\) \{$|^GcType TwoSpaceHeap::collect\(bool try_hard\) \{$/ { active=1; found++ }
-         active { print }
+         active { lw += gsub(/\*reinterpret_cast<uword\*>\(ltab\[i\]\)/, "harness_line_word(ltab[i])"); print }
          active && /^}$/ { active=0 }
-         END { if (found != 11 || active || decl || block || why || cls) exit 1 }' "$src/sandbox_gc.cc"
+         END { if (found != 14 || lw != 1 || active || decl || edecl || block || why || cls) exit 1 }' "$src/sandbox_gc.cc"
   } > "$inc/gc_rebuild.inc" &&
   {
-    # The sweep mode's functions (CMake TOIT_SANDBOX_RUST_GC_SWEEP, hosts):
-    # the policy's reasons, the policy and the page list after a sweep; inside
-    # the configuration's #ifdef, so empty for the other jobs.
+    # The policy's reasons (the sweep mode), before the collection that
+    # names them.
     echo "#ifdef TOIT_SANDBOX_RUST_GC_SWEEP"
     awk '/^enum RustSweepReason \{$/ { en=1; found++ }
          en { print; if (/^};$/) en=0; next }
-         /^bool TwoSpaceHeap::rust_sweep_decide\(|^void SandboxRustCollector::apply_sweep\(/ { active=1; found++ }
+         END { if (found != 1 || en) exit 1 }' "$src/sandbox_gc.cc" &&
+    echo "#endif"
+  } > "$inc/gc_rebuild_reasons.inc" &&
+  {
+    # The sweep mode's functions (CMake TOIT_SANDBOX_RUST_GC_SWEEP, hosts):
+    # the policy and the page list after a sweep; inside the configuration's
+    # #ifdef, so empty for the other jobs.
+    echo "#ifdef TOIT_SANDBOX_RUST_GC_SWEEP"
+    awk '/^bool TwoSpaceHeap::rust_sweep_decide\(|^void SandboxRustCollector::apply_sweep\(/ { active=1; found++ }
          active { print }
          active && /^}$/ { active=0 }
-         END { if (found != 3 || active || en) exit 1 }' "$src/sandbox_gc.cc" &&
+         END { if (found != 2 || active) exit 1 }' "$src/sandbox_gc.cc" &&
     echo "#endif"
-  } > "$inc/gc_rebuild_sweep.inc"
+  } > "$inc/gc_rebuild_sweep.inc" &&
+  {
+    # The evacuation mode's functions (CMake TOIT_SANDBOX_RUST_GC_EVACUATE,
+    # hosts): the room the target pages and the policy's room test read, the
+    # target pages, the floor's room; inside the configuration's #ifdef.
+    echo "#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE"
+    awk '/^word TwoSpaceHeap::rust_evac_room\(\) \{$|^void SandboxRustCollector::add_targets\(/ { active=1; found++ }
+         active { print }
+         active && /^}$/ { active=0 }
+         END { if (found != 2 || active) exit 1 }' "$src/sandbox_gc.cc" &&
+    awk '/^word Process::sandbox_heap_room\(\) \{$/ { active=1; found++ }
+         active { print }
+         active && /^}$/ { active=0 }
+         END { if (found != 1 || active) exit 1 }' "$src/process.cc" &&
+    echo "#endif"
+  } > "$inc/gc_rebuild_evac.inc"
 }
 # gc_rebuild_job JOB ABI BITS [OPTIONS...]: the extraction into the job's own
 # directory, then the job.
@@ -270,3 +300,101 @@ gc_rebuild_mutant gc-rebuild-sweep-roots ILP32 32 GC_REBUILD_SWEEP \
     apply_sweep(" \
   "    roots->rust_gc_apply_verdicts(nodes, external);
     apply_sweep("
+
+# The evacuation mode (CMake TOIT_SANDBOX_RUST_GC_EVACUATE with the sweep's,
+# hosts only; verified/gc/EVACUATE.md 8.8): the sweep mode's harness with the
+# policy's reason SWEEP_EVAC, the target pages added before the call
+# (SandboxRustCollector::add_targets, TwoSpaceHeap::rust_evac_room,
+# Process::sandbox_heap_room: real code) and the evacuating entry's stub
+# constrained by the Verus text; CXXV_EVAC_ONLY: a collection the policy did
+# not decide to evacuate ends after its policy check (the sweep jobs run that
+# code). CXXV_NP - CXXV_NF free page slots for the target pages (none: every
+# page wanted is admitted or refused, then cannot be had):
+#   gc-rebuild-evac         one page, no free slot: add_targets' admission, a
+#                           reservation that fails or not, a page that
+#                           cannot be had; the evacuation on one page;
+#   gc-rebuild-evac-target  one page and at most one target page (the table
+#                           of one or two pages: an evacuated page, a target
+#                           page, the spare page or a freed page beside a
+#                           kept one);
+#   gc-rebuild-evac-two     two pages and at most one target page: a page of
+#                           top 0 between kept ones, two kept pages in order.
+GC_REBUILD_EVAC_CONFIG=("${GC_REBUILD_SWEEP_CONFIG[@]}" -DTOIT_SANDBOX_RUST_GC_EVACUATE -DCXXV_EVAC_ONLY)
+GC_REBUILD_EVAC=("${GC_REBUILD_EVAC_CONFIG[@]}" -DCXXV_NF=1 -DCXXV_NP=1 -DCXXV_NR=1 -DCXXV_NN=1 -DCXXV_NCB=0 --unwind 3)
+GC_REBUILD_EVAC_TARGET=("${GC_REBUILD_EVAC_CONFIG[@]}" -DCXXV_NF=1 -DCXXV_NP=2 -DCXXV_NR=1 -DCXXV_NN=1 -DCXXV_NCB=0 --unwind 4)
+GC_REBUILD_EVAC_TWO=("${GC_REBUILD_EVAC_CONFIG[@]}" -DCXXV_NF=2 -DCXXV_NP=3 -DCXXV_NR=1 -DCXXV_NN=1 -DCXXV_NCB=0 --unwind 5)
+for abi in LP64:64 ILP32:32; do
+  a="${abi%:*}" b="${abi#*:}"
+  spawn gc_rebuild_job gc-rebuild-evac "$a" "$b" "${GC_REBUILD_EVAC[@]}"
+  spawn gc_rebuild_job gc-rebuild-evac-target "$a" "$b" "${GC_REBUILD_EVAC_TARGET[@]}"
+  spawn gc_rebuild_job gc-rebuild-evac-two "$a" "$b" "${GC_REBUILD_EVAC_TWO[@]}"
+done
+# One mutant per group, ILP32, one page without a free slot (slow tier:
+# model-check-jobs.sh). The roots mutant mutates the write-back line the
+# sweep shares (gc-rebuild-sweep-roots mutates it too): each family's job
+# kills it on its own path (the evacuation jobs cut the sweeping path).
+# The admission mutant is caught by the allocation stub's check, which
+# runs before the stub finds that no page slot is free.
+# results: the roots not written back after an evacuation (the sweep
+# branch's write-back, shared with the sweep).
+gc_rebuild_mutant gc-rebuild-evac-roots ILP32 32 GC_REBUILD_EVAC \
+  "results: every root slot holds the value the collector wrote at its position" \
+  "    for (word i = 0; i < nroots; i++) *slots[i] = reinterpret_cast<Object*>(values[i]);
+    roots->rust_gc_apply_verdicts(nodes, external);
+    apply_sweep(" \
+  "    roots->rust_gc_apply_verdicts(nodes, external);
+    apply_sweep("
+# nodes: the node array filled again after the call (the words read before
+# the evacuation handed to the verdicts: stale addresses).
+gc_rebuild_mutant gc-rebuild-evac-nodes ILP32 32 GC_REBUILD_EVAC \
+  "nodes: the node words handed to rust_gc_apply_verdicts are those the evacuation wrote" \
+  "    roots->rust_gc_apply_verdicts(nodes, external);
+    apply_sweep(" \
+  "    roots->rust_gc_fill_nodes(nodes, external);
+    roots->rust_gc_apply_verdicts(nodes, external);
+    apply_sweep("
+# pages: a page of top 0 (an evacuated or unused target page) kept on the
+# list.
+gc_rebuild_mutant gc-rebuild-evac-pages ILP32 32 GC_REBUILD_EVAC \
+  "pages: the list is the pages with a non-zero top in table order, then the first of top 0 if kept" \
+  "    GcMetadata::clear_mark_bits_for_chunk(chunks[i]);
+    if (tused[i] != 0) {" \
+  "    GcMetadata::clear_mark_bits_for_chunk(chunks[i]);
+    if (true) {"
+# admit: the target pages not admitted by the room (the want alone, without
+# the per-page test: either test alone admits the same pages).
+gc_rebuild_mutant gc-rebuild-evac-admit ILP32 32 GC_REBUILD_EVAC \
+  "admit: a target page is taken only while rust_evac_room leaves a page" \
+  "  uword k = Utils::min(want, admissible);
+  if (k == 0) return;
+  // The tables for the pages to come (the tables for the heap's own pages
+  // are had: if these can't be, they stay and no target is added).
+  if (!heap_->rust_gc_reserve(rust_gc_words(nf_ + k, nroots, nn, ncb))) return;
+  for (uword i = 0; i < k; i++) {
+    // Each page on its own (the floor's room shrinks as the system heap
+    // gives pages).
+    if (heap_->rust_evac_room() < TOIT_PAGE_SIZE) break;
+" \
+  "  uword k = want;
+  USE(admissible);
+  if (k == 0) return;
+  if (!heap_->rust_gc_reserve(rust_gc_words(nf_ + k, nroots, nn, ncb))) return;
+  for (uword i = 0; i < k; i++) {
+"
+# waste: the waste not recorded after an evacuation.
+gc_rebuild_mutant gc-rebuild-evac-waste ILP32 32 GC_REBUILD_EVAC \
+  "waste: after an evacuation the waste is the tops' bytes less the live bytes, the kept pages those with a live object" \
+  "  heap_->copying_waste_ = waste_bytes_;
+" ""
+# moved: the words moved summed over the pages not marked as targets.
+gc_rebuild_mutant gc-rebuild-evac-moved ILP32 32 GC_REBUILD_EVAC \
+  "moved: the words moved are the tops' sum of the pages marked TG_MARK" \
+  "== RUST_GC_TG_MARK && tused[i] < pw) words_moved_" \
+  "!= RUST_GC_TG_MARK && tused[i] < pw) words_moved_"
+# policy: a collection that tries hard may evacuate.
+gc_rebuild_mutant gc-rebuild-evac-policy ILP32 32 GC_REBUILD_EVAC \
+  "policy: a collection that tries hard, is for another process or is at a bound (floor, growth mark, refused page or allocation, quota) compacts" \
+  "  if (try_hard) {
+    reason = SWEEP_HARD;" \
+  "  if (false) {
+    reason = SWEEP_HARD;"

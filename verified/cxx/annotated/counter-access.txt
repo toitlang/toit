@@ -53,6 +53,9 @@ watch ::toit::SandboxRustCollector::collect
 # The sweeping collection's glue (CMake TOIT_SANDBOX_RUST_GC_SWEEP, hosts
 # only: the host-rgc-sweep configuration; verified/gc/SWEEP.md, PROPOSED).
 watch ::toit::SandboxRustCollector::apply_sweep
+# The evacuating collection's glue (CMake TOIT_SANDBOX_RUST_GC_EVACUATE, hosts
+# only: the host-rgc-evac configuration; verified/gc/EVACUATE.md, PROPOSED).
+watch ::toit::SandboxRustCollector::add_targets
 
 # The writers (every function that writes a counter field).
 write src/heap.cc ObjectHeap::ObjectHeap -- a new heap's first limit (the base case: heap-quota-run)
@@ -77,6 +80,8 @@ write src/sandbox_gc.cc TwoSpaceHeap::copying_allocate_slow -- the copying space
 write src/sandbox_gc.cc SandboxRustCollector::collect -- the copying space's page list after the proved collection: pages 0..tn-1 and the spare page kept, the others freed; a heap without pages gets one fresh page (gc-rebuild-empty, gc-rebuild, gc-rebuild-two: groups pages, accounting, failure; its contract H-GC-R in heap-quota-rust-step's LIMIT)
 # The sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP; host-rgc-sweep).
 write src/sandbox_gc.cc SandboxRustCollector::apply_sweep -- hosts only (CMake TOIT_SANDBOX_RUST_GC_SWEEP, never in a device build): the copying space's page list after a sweep: the pages with a non-zero new top in table order, then at most one page of top 0 as the allocation page, the others freed (gc-rebuild-sweep, gc-rebuild-sweep-two: groups pages, window, accounting, failure; PROPOSED assumption sandbox_gc_sweep_verdicts, S3-S6, verified/gc/SWEEP.md section 6)
+# The evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE; host-rgc-evac).
+write src/sandbox_gc.cc SandboxRustCollector::add_targets -- hosts only (CMake TOIT_SANDBOX_RUST_GC_EVACUATE, never in a device build): appends the target pages of an evacuation to the copying space's page list before the call, each admitted by TwoSpaceHeap::rust_evac_room (the quota and the sandbox heap floor) with the tables for it (gc-rebuild-evac: groups admit, pages, failure; apply_sweep keeps or frees them after the call)
 
 # The callers of the watched functions.
 call ObjectHeap::update_pending_limit src/heap.cc ObjectHeap::ObjectHeap -- construction (heap-quota-run)
@@ -131,3 +136,4 @@ call TwoSpaceHeap::collect src/heap.cc ObjectHeap::gc -- the collection with TOI
 call TwoSpaceHeap::collect_new_space src/sandbox_gc.cc TwoSpaceHeap::collect -- reviewed: a heap not in the copying mode (trusted heaps; on hosts with TOIT_SANDBOX_GC unset, every heap) collects with the generational driver as the default build does (heap-quota-gc-* prove collect_new_space called by ObjectHeap::gc directly, without TOIT_SANDBOX_COPYING_HEAP; this branch of `if (copying_)` adds only the prototypes' statistics, so no job runs it)
 call SandboxRustCollector::collect src/sandbox_gc.cc TwoSpaceHeap::collect -- the proved collection (gc-rebuild-*)
 call SandboxRustCollector::apply_sweep src/sandbox_gc.cc SandboxRustCollector::collect -- hosts only (TOIT_SANDBOX_RUST_GC_SWEEP): after a sweep (gc-rebuild-sweep*)
+call SandboxRustCollector::add_targets src/sandbox_gc.cc SandboxRustCollector::collect -- hosts only (TOIT_SANDBOX_RUST_GC_EVACUATE): before an evacuation, after the tables for the heap's own pages (gc-rebuild-evac*)

@@ -471,3 +471,22 @@ slow gc-rebuild-sweep-two/ILP32                    8  3600
 slow gc-rebuild-sweep-two-spare/ILP32              8  3600
 slow gc-rebuild-sweep-three/LP64                   12 21600
 slow gc-rebuild-sweep-three/ILP32                  10 10800
+# The evacuation mode's families (hosts only, CMake TOIT_SANDBOX_RUST_GC_EVACUATE;
+# mc-mutants/gc-rebuild.sh): all here. The smallest configuration (one page,
+# no free slot) measured 520-600 s CPU, 2.8 GB (2026-12-10, load 20-66;
+# with the compacting and sweeping paths cut after the policy, CXXV_EVAC_ONLY),
+# its mutants 260-330 s CPU, above 4 GB: beyond the tier rule's 150 s (no
+# smaller configuration found: 4 KB pages 502 s, without pointer and bounds
+# checks 429 s, with tables that never grow 501 s, one partition of the page
+# top 396 s; Boolector and Z3 slower). The others: budgets as the sweep's
+# families with the same table size; the one-target configuration had no
+# verdict at 600 s CPU, 5 GB.
+slow gc-rebuild-evac/ILP32                         6  2400
+for gc_rebuild_mutant in roots nodes pages admit waste moved policy; do
+  slow "gc-rebuild-evac-$gc_rebuild_mutant/ILP32" 6 1800
+done
+slow gc-rebuild-evac/LP64                          10 7200
+slow gc-rebuild-evac-target/ILP32                  12 10800
+slow gc-rebuild-evac-target/LP64                   20 21600
+slow gc-rebuild-evac-two/ILP32                     16 21600
+slow gc-rebuild-evac-two/LP64                      24 43200

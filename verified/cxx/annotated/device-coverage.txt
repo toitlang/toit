@@ -47,6 +47,19 @@ gc-rebuild-sweep-two branches * reviewed the sweeping collection's glue (TOIT_SA
 gc-rebuild-sweep-three pages reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
 gc-rebuild-sweep-three abi reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
 gc-rebuild-sweep-three branches * reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
+# The evacuating collection's glue (mc-mutants/gc-rebuild.sh, the
+# evacuation mode): CMake TOIT_SANDBOX_RUST_GC_EVACUATE is hosts only (it
+# needs the sweep's option; verified/CMakeLists.txt; no Kconfig), so this
+# code is not compiled for the devices.
+gc-rebuild-evac pages reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
+gc-rebuild-evac abi reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
+gc-rebuild-evac branches * reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
+gc-rebuild-evac-target pages reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
+gc-rebuild-evac-target abi reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
+gc-rebuild-evac-target branches * reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
+gc-rebuild-evac-two pages reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
+gc-rebuild-evac-two abi reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
+gc-rebuild-evac-two branches * reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
 gc-page-reservation branches * reviewed the hosts' page reservation (mmap, sys/mman.h): the harness does not compile for the devices
 image-backing analysis reviewed the hosts' image backing (src/os.cc, mmap, sys/mman.h), not compiled for the devices
 image-backing-debug analysis reviewed the hosts' image backing (src/os.cc, mmap, sys/mman.h), not compiled for the devices
