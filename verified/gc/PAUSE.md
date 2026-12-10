@@ -463,7 +463,16 @@ the same way (every reference the marker follows is looked up).
   xtensa identical with symbol names replaced (v0 back references); .text
   107174 / 120845 bytes as before.
 - `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,
-  rlimit-margin,audit`: see `logs/checks-gate.log` (section 7).
+  rlimit-margin,audit`: passed (`logs/checks-gate.log`): gc / gc-host /
+  gc32 / gc32-host 676 verified each; no function above 50 % of its limit
+  (largest in gc: `fin::fin_node` 39.8 % at 32 bits, unchanged;
+  `pshift::page_index` and `pguess::guess_page` are not in the top 10);
+  the audit's escape-hatch counts unchanged.
+- The measurement copy with this code (b1p) ran every measured workload
+  (140 runs) and, with `TOIT_SANDBOX_GC_VERIFY=1` (the glue's heap check
+  after each collection), large 8 and mixed 8 in the compacting and the
+  sweeping mode without a finding. The host ctests were not re-run on this
+  branch (the quotient is proved equal: no behaviour changed).
 - Seed/name stress (`gc-generational/bench_crate.sh`, widths 64/32, names
   lib/toit_gc/zzz, seeds 0-3): `logs/checks-bench.log` (section 7).
 
@@ -519,4 +528,4 @@ Files: `src/pshift.rs` (new), `src/pguess.rs` (the switch), `src/lib.rs`,
 b1 and b3, never committed), `logs/m1` (all modes, 3 runs), `logs/b1`,
 `logs/t1`-`t3` (interleaved variants), `callgrind/`, `logs/checks-*.log`.
 
-Gate results: (filled in below when the runs end).
+Gate results: section 5.3.
