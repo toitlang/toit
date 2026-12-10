@@ -233,6 +233,8 @@ BASE-ENV ::= {
   "TOIT_V2_UNCHECKED": "0",
   "TOIT_SANDBOX_GC_VERIFY": "1",
   "TOIT_SANDBOX_GC_SWEEP_TRACE": "1",
+  // The scenarios choose their decisions: none forced by the caller.
+  "TOIT_SANDBOX_GC_SWEEP_FORCE": "",
 }
 
 FORCED ::= {
