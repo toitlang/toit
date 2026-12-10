@@ -44,11 +44,13 @@ Tags as in PAUSE.md: **[measured]** (script and log named), **[proved]**
   two conjuncts of `place_ok` the statement needs (`place_in`), and
   `lemma_ev_in` shows every evacuation placement is one; the sweep's
   identity placement is the case of no evacuated page (`lemma_ploc_ev`).
-  The bridge (`swbridge::lemma_sw_spec`'s proof) is generic in the state:
-  no bridge or spec change. The per-reference translation is proved too
-  (`evword::ev_word`: the forwarding invariant `fwd_ok` gives exactly
-  `update::new_word`'s postcondition). 14 new verified items, 704 in each
-  of the four configurations.
+  The bridge applies to any state: `evbridge::lemma_ipc_spec` (proved)
+  gives the spec's `collection` from `ipc_done`, the part of `sw_done`
+  without the sweep's page facts, for any `St`: no bridge or spec change.
+  The per-reference translation is proved too (`evword::ev_word`: the
+  forwarding invariant `fwd_ok` gives exactly `update::new_word`'s
+  postcondition). 16 new verified items, 706 in each of the four
+  configurations.
 - **What the prototype found that the estimate missed** (section 3):
   (1) the benchmark's pages are born about 55 % (large) or 65 % (mixed)
   live and stay there (the live objects are allocated interleaved with
@@ -276,10 +278,16 @@ for any `pl`), the rest from the trace (`traced`) as in `collect_sw`. The
 bridge: `swbridge::lemma_sw_spec` uses of `sw_done` exactly `hide_ok`,
 `weak_ok`, the three `heap_ok`, `ip_collected` (any `st`, `tn = nf`),
 `fin_done` and the node equalities, and calls
-`bridge::lemma_spec_collection_core_ip_w` with them [read]; a copy for
-`ev_done` (`lemma_ev_spec`) is the same proof. **So the third abandon
+`bridge::lemma_spec_collection_core_ip_w` with them. **Proved**
+(`src/evbridge.rs`): `ipc_done(c, h, st, rptr, rv, nodes, nm, ncb, nn,
+tused)` is that part for an arbitrary `st`; `lemma_ipc_spec` applies the
+theorem to it (the conclusion `swbridge::sw_spec`: `zapped`, `collection`,
+the renamed heap's model, the stack and globals re-encoded), and
+`lemma_sw_ipc` shows the sweep's `sw_done` is an instance; `ev_done`
+implies `ipc_done` by dropping its page conjuncts. **So the third abandon
 criterion is met by proof**: the result is stated as `ip_collected` with
-`tn = nf`; no bridge or spec change.
+`tn = nf` and reaches the spec through the existing bridge theorem; no
+bridge or spec change.
 
 ### 2.3 What is reusable, what is new
 
@@ -530,11 +538,12 @@ beats both on every workload above 6.6 MB.
 | stage | module | statement | estimate | status |
 |---|---|---|---|---|
 | E1 | `evplace.rs` | `place_in`, `ev_ok`, `mfree`, `lemma_ev_in`, `lemma_ploc_ev`, `lemma_daddr_in`, `lemma_daddr4_in`, `lemma_naddr_distinct_in`, `pl_tops`, `lemma_pl_objs` (ip_collected for any `place_in` placement, `tn = nf`) | - | **done**, 10 items |
+| E1b | `evbridge.rs` | `ipc_done` (the bridge's part of a collection that keeps every page, any state), `lemma_sw_ipc`, `lemma_ipc_spec` (the spec's `collection`) | - | **done**, 2 items |
 | E3a | `evword.rs` | `fwd_ok`, `lemma_kept_addr`, `ev_word` (= `new_word`'s postcondition) | - | **done**, 4 items |
 | E2 | `evcopy.rs` | selection (exec; only "chosen pages have non-zero tops, targets have top 0"); the copy pass: per chosen page, objects by start bits, next fit per object over targets, forwarding store, undo of a page that does not fit; ghost placement extended per object; ensures `ev_ok`, `fwd_ok`, the copies' words at `dkey` = the old words (`wval` under `h.addr`), kept objects' and fillers' words unchanged (`pframe`-like), target tops and their density | 600-900 lines, 1-1.5 weeks | next |
 | E3b | `evupdate.rs` | `update_obj` over destinations (`uwords` with `dkey`), the walk: kept pages by start bits (as `update_heap`, with the trace's bits), target pages by size over their dense run; `update_roots` and `update_nodes` copies with `ev_word` (nodes: the mark-bit test of `node_word`); ensures `slide::slid(pl)` and `roots_upd(pl)` and `node_out` | 700-900 lines, 1.5-2 weeks | |
 | E4 | `evst.rs` | evacuated pages' sentinel; `ev_done`; assembly with `lemma_pl_objs`, `lemma_fate_ip`, `traced`; the tiling for the next minor collection (kept: `lemma_swept_otiled`; targets: dense; evacuated: empty); `tlive`; `collect_ev` | 400-600 lines, 1 week | |
-| E5 | `entry.rs`, `evbridge.rs`, glue | `entry::collect_evac` (`derive`, the budget argument, `smin = usize::MAX`), C entry behind a crate feature (hosts), no-panic and size; `lemma_ev_spec` (a copy of `lemma_sw_spec`); C++: target pages (not at the quota), budget, the policy, `apply_sweep` unchanged; model-checker jobs: the sweep harness's contract (any tops, 0 anywhere) plus changed root and node words (as a compaction); trusted text | 1-2 weeks | |
+| E5 | `entry.rs`, `evbridge.rs`, glue | `entry::collect_evac` (`derive`, the budget argument, `smin = usize::MAX`), C entry behind a crate feature (hosts), no-panic and size; `ev_done` implies `evbridge::ipc_done` (then `lemma_ipc_spec`); C++: target pages (not at the quota), budget, the policy, `apply_sweep` unchanged; model-checker jobs: the sweep harness's contract (any tops, 0 anywhere) plus changed root and node words (as a compaction); trusted text | 1-2 weeks | |
 | E6 | `evfused.rs` | optional: the sweep of a kept page and its update in one walk (the selection then uses the previous collection's live counts or a cheap per-page count) | 2-3 weeks | after measuring E1-E5 |
 
 Rules kept: new modules only, both word sizes, no assume / external_body /
@@ -555,8 +564,9 @@ a free page for the statement whatever its words are.
 
 ## 7. Checks and files
 
-- `verified/gc/check.sh`: Verus gc / gc-host / gc32 / gc32-host 704
-  verified, 0 errors each (690 before: +10 `evplace`, +4 `evword`); audit:
+- `verified/gc/check.sh`: Verus gc / gc-host / gc32 / gc32-host 706
+  verified, 0 errors each (690 before: +10 `evplace`, +4 `evword`, +2
+  `evbridge`); audit:
   escape hatches unchanged (3 entries); cargo tests; no-panic sizes
   unchanged (in-place collector 5056 / 4702 bytes, sweeping collection
   3476 / 3228). Logs `logs/checks-gc*.log`.
@@ -564,4 +574,5 @@ a free page for the statement whatever its words are.
   rlimit-margin,audit`: `logs/checks-gate.log`.
 - Device staticlib (`gc-generational/cmpcode.sh` against aa8a2a36c):
   `logs/checks-cmpcode.log`.
-- Files: `src/evplace.rs`, `src/evword.rs` (new), `src/lib.rs`.
+- Files: `src/evplace.rs`, `src/evword.rs`, `src/evbridge.rs` (new; the
+  last only with the bridge, `toit_gc_bridge`), `src/lib.rs`.
