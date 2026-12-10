@@ -478,7 +478,7 @@ pub proof fn theorem_initial(p: Program2, c: Cert, trusted: bool, heap0: Seq<Hea
         wf(p, c, initial_state(p, heap0, globals0)),
 
 ==============================================================================
-Top-level theorems: crate gc (21)
+Top-level theorems: crate gc (26)
 ==============================================================================
 
 --- lemma_roots_cover_live  (gc/src/bridge.rs)
@@ -547,6 +547,63 @@ pub proof fn lemma_spec_collection_core_fin(ap: Program2, cb: Seq<u16>, s: State
         &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
         &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
     }),
+
+--- lemma_sw_ipc  (gc/src/evbridge.rs)
+pub proof fn lemma_sw_ipc(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>,
+                          ncb: int, nn: int, tused: *mut usize, mk: Mk, lw: int)
+    requires crate::sweepst::sw_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw),
+    ensures ipc_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused),
+
+--- lemma_ipc_spec  (gc/src/evbridge.rs)
+pub proof fn lemma_ipc_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ctx, h: H, st: St, rptr: *mut usize,
+                            rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int,
+                            tused: *mut usize)
+    requires
+        ctx_ok(c), heap_ok(c, h),
+        ipc_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused),
+        nodes.len() == nn,
+        keys_ok(h, nodes, ncb), c.map_cid != c.list_cid, 0 <= ncb <= nodes.len(),
+        toit_spec::v2::sound::running_ok(ap, s),
+        roots_core(s, rv),
+        h.objs.len() == s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> #[trigger] obj_struct(saved(s).heap[i], h.objs[i], cb),
+        heap_model_ok(s.heap, h.addr, cb),
+        0 <= n0 <= s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] s.heap[i].ro <==> i < n0),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] from(h, i) <==> i >= n0),
+        forall|i: int| 0 <= i < ap.roots.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.roots[i]),
+        forall|i: int| 0 <= i < ap.literals.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.literals[i]),
+        null2(ap) == Value::Obj(c.nullid@ as usize),
+        weak_keys_maps(ap, saved(s), h, nodes, ncb), cids_ok(ap, c),
+    ensures
+        exists|hf: H| heap_ok(c, hf) && #[trigger] sw_spec(ap, cb, c, s, h, hf, st),
+
+--- lemma_place_in  (gc/src/evplace.rs)
+pub proof fn lemma_place_in(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>)
+    requires place_ok(c, h, mk, pl),
+    ensures place_in(c, h, mk, pl),
+
+--- lemma_ploc_ev  (gc/src/evplace.rs)
+pub proof fn lemma_ploc_ev(c: Ctx, h: H, mk: Mk)
+    requires ctx_ok(c), fpages_ok(c), heap_ok(c, h), mbk_ok(h, mk),
+    ensures ev_ok(c, h, mk, Set::empty(), crate::sweepst::ploc(h, mk)),
+
+--- lemma_pl_objs  (gc/src/evplace.rs)
+pub proof fn lemma_pl_objs(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, rv: Seq<AVal>, rvp: Seq<AVal>,
+                           fp: Map<(int, int), PointsTo<usize>>, rp: Map<int, PointsTo<usize>>, rptr: *mut usize,
+                           tused: *mut usize, tup: Map<int, PointsTo<usize>>)
+    requires
+        ctx_ok(c), fpages_ok(c), heap_ok(c, h),
+        mbk_ok(h, mk), mpar_ok(h, mk, rvp), black_ok(h, mk),
+        forall|j: int| #[trigger] marked(mk, j) ==> mk.black.contains(j),
+        place_in(c, h, mk, pl),
+        forall|j: int| #[trigger] from(h, j) && reachable(h, rv, j) ==> marked(mk, j),
+        slid(c, h, mk, pl, fp),
+        pl_tops(c, h, mk, pl, fp, tused, tup),
+        roots_upd(c, h, mk, pl, rp, rptr, rv, rv.len() as int),
+        forall|i: int| 0 <= i < rv.len() && #[trigger] rv[i] is Ref && from(h, rv[i]->Ref_0) ==> marked(mk, rv[i]->Ref_0),
+    ensures
+        ip_collected(c, h, ip_st(c, h, mk, pl, fp, rp, tup, c.nf as int), rptr, rv, rvp, tused, c.nf as int),
 
 --- lemma_spec_minor  (gc/src/gbridge.rs)
 pub proof fn lemma_spec_minor(ap: Program2, cb: Seq<u16>, s: State2, s1: State2, n0: int,
@@ -891,7 +948,7 @@ pub fn vprogram_of<'a>(e: &'a ExecProgram, methods: MTable<'a>, h: u16) -> (r: V
     ensures vview(&r) == pview2(e),
 
 ==============================================================================
-Verified exec entry points: crate gc (7)
+Verified exec entry points: crate gc (8)
 ==============================================================================
 
 --- collect_inplace  (gc/src/entry.rs)
@@ -907,6 +964,20 @@ pub fn collect_sweep(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, c
                      mtab: *mut usize, mbase: *mut u32, ltab: *mut usize, lbase: *mut usize,
                      rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize, tused: *mut usize) -> (r: usize)
     ensures r == 0 || 1 <= r <= nf * pw,
+
+--- ev_word  (gc/src/evword.rs)
+pub fn ev_word(c: &Ctx, tused: *mut usize, w: usize, Ghost(h): Ghost<H>, Ghost(v): Ghost<AVal>, Ghost(mk): Ghost<Mk>,
+               Ghost(ev): Ghost<Set<int>>, Ghost(pl): Ghost<Map<int, (int, int)>>,
+               Tracked(ro): Tracked<&Ro>, Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>,
+               Tracked(tup): Tracked<&Map<int, PointsTo<usize>>>) -> (r: (bool, usize))
+    requires
+        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mbk_ok(h, mk),
+        ev_ok(*c, h, mk, ev, pl), fshape(*c, *fp), fwd_ok(*c, h, mk, ev, pl, *fp, tused, *tup),
+        w == enc(h.addr, v), slot_ok(*c, h.objs.len() as int, v),
+        v is Ref && from(h, v->Ref_0) ==> marked(mk, v->Ref_0),
+    ensures
+        r.1 == enc(naddr(*c, h, mk, pl), v),
+        !r.0 ==> r.1 == w,
 
 --- minor_collect  (gc/src/gmin.rs)
 pub fn minor_collect(c: &Ctx, m: &MCtx, l: &LCtx, oc: &OCtx, rptr: *mut usize, rlen: usize, rcap: usize, sptr: *mut usize,
