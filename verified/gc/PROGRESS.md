@@ -1,5 +1,17 @@
 # verified/gc progress
 
+## The marker on hosts: larger mark stack, O(1) page guess (2026-12-10)
+
+Branch gc/marker-speed (SWEEP.md section 8). Measured: mark-stack rescans
+and the page table's binary search per reference are the marker's costs
+(a 1024-entry stack removes every rescan up to 128 MB; a direct page
+lookup cuts mark time by 40-45 %). Crate features `large-mark-stack`
+(MSTACK 1024) and `page-guess` (`pguess::guess_page` before the binary
+search in `space::find_page`), set by host builds only: the full
+collection -17/-39/-45 % at 6.6/26.4/105.6 MB live, the marker on par
+with the C++ one. Verus: 654 verified with and without the features at
+both widths; statements unchanged; device code identical.
+
 ## A non-compacting full collection: design and first pieces (2026-12-10)
 
 Branch gc/full-nocompact-design; design document `SWEEP.md` (also

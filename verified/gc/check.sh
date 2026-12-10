@@ -59,6 +59,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+HOST_FEATURES="--cfg feature=\"large-mark-stack\" --cfg feature=\"page-guess\""
 want() { [ -z "$ONLY" ] || [[ ",$ONLY," == *",$1,"* ]]; }
 
 FAILED=0
@@ -129,6 +130,10 @@ if want verus && [ -n "$V64" ]; then
   if export_deps "$V64" "$D64" --target "$W64_TARGET"; then
     # shellcheck disable=SC2046
     run_verus gc "$V64" "$BUILD/verus64.log" "$BUILD/verus64.json" --target "$W64_TARGET" $(bridge_args "$D64")
+    # The host features (Cargo.toml: large-mark-stack, page-guess) change the
+    # mark stack size and add the page guess: verified as well.
+    # shellcheck disable=SC2046
+    run_verus gc-host "$V64" "$BUILD/verus64h.log" "$BUILD/verus64h.json" --target "$W64_TARGET" $(bridge_args "$D64") $HOST_FEATURES
     [ -n "$JSON_DIR" ] && cp "$BUILD/verus64.json" "$JSON_DIR/gc.json"
   else
     fail "cannot export the spec and core crates (logs in $D64)"
@@ -140,6 +145,8 @@ if want verus32 && [ -n "$V32" ]; then
   if export_deps "$V32" "$D32" --target "$W32_TARGET"; then
     # shellcheck disable=SC2046
     run_verus gc32 "$V32" "$BUILD/verus32.log" "$BUILD/verus32.json" --target "$W32_TARGET" $(bridge_args "$D32")
+    # shellcheck disable=SC2046
+    run_verus gc32-host "$V32" "$BUILD/verus32h.log" "$BUILD/verus32h.json" --target "$W32_TARGET" $(bridge_args "$D32") $HOST_FEATURES
     [ -n "$JSON_DIR" ] && cp "$BUILD/verus32.json" "$JSON_DIR/gc.word32.json"
   else
     fail "cannot export the spec and core crates for $W32_TARGET (logs in $D32)"

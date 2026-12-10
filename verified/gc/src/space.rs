@@ -94,6 +94,17 @@ pub fn find_page(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usi
         r < c.nf ==> in_fpage(*c, r as int, w),
         r == c.nf ==> forall|i: int| 0 <= i < c.nf ==> !#[trigger] in_fpage(*c, i, w),
 {
+    // With the crate feature `page-guess` (hosts): first the O(1) guess
+    // (`pguess::guess_page`, checked against the table), then the search.
+    #[cfg(feature = "page-guess")]
+    {
+        if c.nf >= 1 {
+            let g = crate::pguess::guess_page(c, w, Tracked(ftp));
+            if g < c.nf {
+                return g;
+            }
+        }
+    }
     let pb = page_bytes(c);
     let mut lo: usize = 0;
     let mut hi: usize = c.nf;
