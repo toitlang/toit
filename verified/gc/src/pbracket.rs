@@ -25,13 +25,16 @@
 //! one whose page lies above the word excludes every page below
 //! `m - ceil((s - w) / pb)`.
 //!
-//! The probes: first page 0, then the end of the bracket on the side the
-//! last probe excluded: after a probe below the word its high end (the page
-//! the word is in if the pages from that probe on are contiguous: the
-//! second probe is the guess, `pguess`), after one above it its low end
-//! (the same guess from above: a run of holes costs one probe). After
-//! `PROBES` probes the rest of the bracket is binary-searched. The choice
-//! of the probe is only a heuristic: every probe is in the bracket, and the
+//! The probes: page 0 and the last page (a word outside the heap, which
+//! the guess leaves to a whole binary search, is decided by them); then,
+//! when the holes are few (the address span exceeds the pages by at most a
+//! quarter), the guess (the page the word is in if the pages from page 0
+//! on are contiguous) and the guess from above (the same from the guessed
+//! page down: a run of holes costs one probe), each narrowing the bracket
+//! (`narrow`); then the binary search of what is left. With many holes
+//! (several heaps interleaved) the guesses do not converge and cost more
+//! than binary-search iterations: the binary search at once. The choice of
+//! the probes is only a heuristic: every probe is in the bracket, and the
 //! bracket's invariant is the binary search's. `space::find_page` calls it
 //! only after its inline guess missed (out of line, cold: the guess's hit
 //! path is unchanged). Nothing new is read or trusted: the table is the
@@ -44,9 +47,6 @@ use crate::model::*;
 use crate::space::*;
 
 verus! {
-
-/// Probes at the bracket's ends before the binary search.
-pub const PROBES: usize = 4;
 
 /// Pages `j <= k` are at least `k - j` pages apart.
 pub proof fn lemma_spread(c: Ctx, j: int, k: int)
@@ -105,6 +105,91 @@ proof fn lemma_quot(q: int, pb: int, e: int)
     assert(0 <= e) by (nonlinear_arith) requires q == pb * e + q % pb, q % pb < pb, 0 <= q, 0 < pb;
 }
 
+/// The page size's log2 for the builds' page sizes (4 KB, 32 KB), else 0
+/// (the search is then the binary search).
+#[inline(always)]
+fn page_shift(pb: usize) -> (sh: usize)
+    ensures sh == 0 || (0 < sh < 32 && pb == vstd::arithmetic::power2::pow2(sh as nat)),
+{
+    proof { vstd::arithmetic::power2::lemma2_to64(); }
+    if pb == 32768 {
+        15
+    } else if pb == 4096 {
+        12
+    } else {
+        0
+    }
+}
+
+/// `d / pb` by the shift.
+#[inline(always)]
+fn quot(d: usize, pb: usize, sh: usize) -> (q: usize)
+    requires 0 < sh < 32, pb == vstd::arithmetic::power2::pow2(sh as nat),
+    ensures q == d / pb,
+{
+    proof { vstd::bits::lemma_usize_shr_is_div(d, sh); }
+    d >> sh
+}
+
+/// The bracket after a probe at `m` (page start `s`) that does not hold
+/// the word: narrowed to the side of the word and by the page distance.
+/// `None`: the page holds the word.
+#[inline(always)]
+fn narrow(c: &Ctx, w: usize, pb: usize, sh: usize, m: usize, s: usize, lo: usize, hi: usize) -> (r: Option<(usize, usize)>)
+    requires
+        ctx_ok(*c), fpages_ok(*c), pb == pbytes(*c), 0 < sh < 32, pb == vstd::arithmetic::power2::pow2(sh as nat),
+        lo <= m < hi <= c.nf, s == fs(*c, m as int),
+        forall|i: int| 0 <= i < lo ==> #[trigger] fs(*c, i) + pb <= w,
+        forall|i: int| hi <= i < c.nf ==> w <= #[trigger] fs(*c, i),
+    ensures
+        r is None ==> in_fpage(*c, m as int, w),
+        r matches Some((l, h)) ==> lo <= l <= h <= hi
+            && (forall|i: int| 0 <= i < l ==> #[trigger] fs(*c, i) + pb <= w)
+            && (forall|i: int| h <= i < c.nf ==> w <= #[trigger] fs(*c, i)),
+{
+    if w <= s {
+        proof {
+            assert forall|i: int| m <= i < c.nf implies w <= #[trigger] fs(*c, i) by {
+                if i > m { assert(fs(*c, m as int) + pb <= fs(*c, i)); }
+            }
+        }
+        let mut l = lo;
+        if m > lo {
+            assert(fs(*c, m as int) + pb < usize::MAX);
+            let e = quot(s - w + pb - 1, pb, sh);
+            if m - lo > e {
+                proof {
+                    lemma_quot((s - w + pb - 1) as int, pb as int, e as int);
+                    lemma_below(*c, w as int, m as int, e as int);
+                }
+                l = m - e;
+            }
+        }
+        Some((l, m))
+    } else if w - s >= pb {
+        proof {
+            assert forall|i: int| 0 <= i <= m implies #[trigger] fs(*c, i) + pb <= w by {
+                if i < m { assert(fs(*c, i) + pb <= fs(*c, m as int)); }
+            }
+        }
+        let l = m + 1;
+        let mut h = hi;
+        if l < hi {
+            let d = quot(w - s, pb, sh);
+            if d < hi - l {
+                proof {
+                    lemma_quot((w - s) as int, pb as int, d as int);
+                    lemma_above(*c, w as int, m as int, d as int);
+                }
+                h = l + d;
+            }
+        }
+        Some((l, h))
+    } else {
+        None
+    }
+}
+
 /// The from-space page that holds the tagged word `w`, or `nf`: the
 /// contract of `space::find_page`. Out of line and cold: `find_page` calls
 /// it only when the inline guess (`pguess`) did not hit.
@@ -118,74 +203,62 @@ pub fn find_bracket(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<
         r == c.nf ==> forall|i: int| 0 <= i < c.nf ==> !#[trigger] in_fpage(*c, i, w),
 {
     let pb = page_bytes(c);
-    let mut lo: usize = 0;
-    let mut hi: usize = c.nf;
-    // The side of the next probe: the bracket's low end after a probe
-    // above the word (and first), else its high end.
-    let mut up = true;
-    let mut k: usize = 0;
-    // Page 0's start once probed (0 before).
-    let mut s0: usize = 0;
-    while lo < hi && k < PROBES
-        invariant
-            ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c), pb == pbytes(*c),
-            lo <= hi <= c.nf,
-            forall|i: int| 0 <= i < lo ==> #[trigger] fs(*c, i) + pb <= w,
-            forall|i: int| hi <= i < c.nf ==> w <= #[trigger] fs(*c, i),
-        decreases hi - lo,
-    {
-        k += 1;
-        let mid = if up { lo } else { hi - 1 };
-        let s = ftab_at(c, mid, Tracked(ftp));
-        if mid == 0 {
-            s0 = s;
+    let nf = c.nf;
+    if nf == 0 {
+        return 0;
+    }
+    // A word outside the heap: below the first page or above the last.
+    let s0 = ftab_at(c, 0, Tracked(ftp));
+    if w <= s0 {
+        proof {
+            assert forall|i: int| 0 <= i < c.nf implies !#[trigger] in_fpage(*c, i, w) by {
+                if i > 0 { assert(fs(*c, 0) + pb <= fs(*c, i)); }
+            }
         }
-        if w <= s {
-            // Dense holes below this page (more than a fifth of the address
-            // span from page 0: several heaps interleaved), the guesses do
-            // not converge: binary search at once.
-            if s > s0 && crate::pshift::page_index(s - s0, pb) > mid + mid / 4 {
-                k = PROBES;
+        return nf;
+    }
+    if w - s0 < pb {
+        return 0;
+    }
+    let last = nf - 1;
+    let sl = ftab_at(c, last, Tracked(ftp));
+    if w > sl {
+        if w - sl < pb {
+            return last;
+        }
+        proof {
+            assert forall|i: int| 0 <= i < c.nf implies !#[trigger] in_fpage(*c, i, w) by {
+                if i < last { assert(fs(*c, i) + pb <= fs(*c, last as int)); }
             }
-            proof {
-                assert forall|i: int| mid <= i < c.nf implies w <= #[trigger] fs(*c, i) by {
-                    if i > mid { assert(fs(*c, mid as int) + pb <= fs(*c, i)); }
+        }
+        return nf;
+    }
+    // Page 0 lies below the word, the last page above it.
+    let mut lo: usize = 1;
+    let mut hi: usize = last;
+    proof {
+        assert forall|i: int| last <= i < c.nf implies w <= #[trigger] fs(*c, i) by {}
+    }
+    let sh = page_shift(pb);
+    // Holes few (the address span exceeds the pages by at most a quarter):
+    // the guess, then the guess from above. Else (several heaps
+    // interleaved: the guesses do not converge) the binary search at once.
+    if sh != 0 && lo < hi && quot(sl - s0, pb, sh) <= last + last / 4 {
+        let g = quot(w - s0, pb, sh);
+        if lo <= g && g < hi {
+            let sg = ftab_at(c, g, Tracked(ftp));
+            match narrow(c, w, pb, sh, g, sg, lo, hi) {
+                None => { return g; }
+                Some((l, h)) => { lo = l; hi = h; }
+            }
+            if lo < hi && lo < g {
+                let m = lo;
+                let sm = ftab_at(c, m, Tracked(ftp));
+                match narrow(c, w, pb, sh, m, sm, lo, hi) {
+                    None => { return m; }
+                    Some((l, h)) => { lo = l; hi = h; }
                 }
             }
-            hi = mid;
-            if mid > lo {
-                // s + pb < usize::MAX (fpages_ok), so no overflow.
-                assert(fs(*c, mid as int) + pb < usize::MAX);
-                let e = crate::pshift::page_index(s - w + pb - 1, pb);
-                if mid - lo > e {
-                    proof {
-                        lemma_quot((s - w + pb - 1) as int, pb as int, e as int);
-                        lemma_below(*c, w as int, mid as int, e as int);
-                    }
-                    lo = mid - e;
-                }
-            }
-            up = true;
-        } else if w - s >= pb {
-            proof {
-                assert forall|i: int| 0 <= i <= mid implies #[trigger] fs(*c, i) + pb <= w by {
-                    if i < mid { assert(fs(*c, i) + pb <= fs(*c, mid as int)); }
-                }
-            }
-            lo = mid + 1;
-            if lo < hi {
-                let d = crate::pshift::page_index(w - s, pb);
-                if d < hi - lo {
-                    proof {
-                        lemma_quot((w - s) as int, pb as int, d as int);
-                        lemma_above(*c, w as int, mid as int, d as int);
-                    }
-                    hi = lo + d;
-                }
-            }
-            up = false;
-        } else {
-            return mid;
         }
     }
     // The rest of the bracket: the binary search.
