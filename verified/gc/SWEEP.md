@@ -5,7 +5,7 @@ Copy: `opentoit-sandbox-artifacts/gc-sweep/README.md`. Measurements, scripts
 and the measurement-only patch: `opentoit-sandbox-artifacts/gc-sweep/`.
 
 **Stage S1 and the prototype gate: section 9** (side branch `gc/sweep-s1`
-from `wip/collector-proofs` 9dae5dc6b; the amendment of section 6 is
+from `wip/collector-proofs` 9dae5dc6b; the proposed assumption `sandbox_gc_sweep_verdicts` and the scope changes of section 6 are
 PROPOSED, not in force; hosts only; notes and logs:
 `opentoit-sandbox-artifacts/gc-sweep/s1.md`, `gc-sweep/s1/`).
 
@@ -61,9 +61,10 @@ read in the code; **[estimate]** mine, with its assumptions.
   no assume, no external_body, no trusted item, no rlimit change. Not
   linked: device code unchanged.
 - **New trusted text**: none for the collector (the existing derivation
-  point `entry::derive` serves a sweep entry). One amendment PROPOSED for
+  point `entry::derive` serves a sweep entry). One assumption PROPOSED for
   the C++ side of the entry: what the glue does with a sweep's results
-  (section 6).
+  (`sandbox_gc_sweep_verdicts`, section 6.1), with scope changes of approved
+  texts (6.2).
 - **Stage S2 done for hosts** (section 8, branch gc/marker-speed): a
   1024-entry mark stack (no rescans) and an O(1) page guess checked against
   the page table, as crate features set by host builds only: the proved
@@ -509,97 +510,260 @@ remaining gap is the marker's memory behaviour, not the policy.
 
 ## 6. Trusted text
 
-No new trusted function: a sweep entry reuses `entry::derive` (its
-`entry_ok` is the precondition of `collect_sw` minus nothing it needs, and
-`smin` appears in none of its clauses; the entry sets `smin` itself). The
-CONTRACTS.toml assumption `sandbox_gc_verdicts` (what the C++ does with the
-results) needs an amendment for a sweep:
+No new trusted function: the sweep entry reuses `entry::derive` (its
+`entry_ok` contains every precondition of `collect_sw`, and `smin` appears
+in none of its clauses; the entry passes `smin = usize::MAX` itself;
+*proved*: Verus checks the call). What the C++ does with a sweep's
+results is a **separate PROPOSED assumption `sandbox_gc_sweep_verdicts`**
+(6.1), not an amendment of the approved `sandbox_gc_verdicts`, which keeps
+governing every compacting collection, including those of a heap in a
+sweep mode. Approved texts that name only the compacting entry need scope
+changes, listed with their old and new wording in 6.2.
 
-**PROPOSED: not in force** (stage S1 final text, to be reviewed by an
-independent reviewer before approval; for CONTRACTS.toml's assumption
-`sandbox_gc_verdicts` (a second `requires`/`ensures` pair, or a sibling
-assumption `sandbox_gc_sweep_verdicts`) and TRUSTED.md section 10. Nothing
-of it is in CONTRACTS.toml or TRUSTED.md on this branch.)
+**PROPOSED: not in force.** Revised after the independent review
+(`opentoit-sandbox-artifacts/trusted-review-sweep/README.md`, findings
+F1-F11; 9.8 says what changed per finding). Nothing of 6.1 or 6.2 is in
+CONTRACTS.toml, TRUSTED.md, `heap_quota_rust.cc` or
+docs/sandbox-guarantee.md on this branch.
+
+### 6.1 The proposed assumption `sandbox_gc_sweep_verdicts`
 
 **Scope.** A VM built with CMake TOIT_SANDBOX_RUST_GC_SWEEP (hosts only:
-`verified/CMakeLists.txt` refuses the option for embedded builds; default
-off), a heap selected by `TOIT_SANDBOX_GC=rust-sweep` or `rust-sweep-all`,
-a full collection that the policy (`TwoSpaceHeap::rust_sweep_decide`)
-decided to sweep. The entry is `entry::collect_sweep` (C name
-`toit_gc_collect_sweep`): the same derivation point `entry::derive` with
-`smin` the largest word, called by the C++ with the same tables, built by
-the same code, as the compacting entry. The other collections of such a
-heap are compacting ones and keep the assumption as it stands.
+`verified/CMakeLists.txt` refuses the option for embedded builds, there is
+no Kconfig for it; default off); a heap selected by `TOIT_SANDBOX_GC=
+rust-sweep` (untrusted processes) or `rust-sweep-all` (every format-2
+process: trusted ones as for `rust-inplace-all`, outside the sandbox
+guarantee); a full collection that the policy (`TwoSpaceHeap::
+rust_sweep_decide`) decided to sweep, made by `toit_gc_collect_sweep`
+(`entry::collect_sweep`) with the tables the compacting entry gets, built
+by the same code. **Not combined with the tail-nursery modes**
+(`rust-inplace-gen*`, `gen_`): the selection gives one mode per run, and
+`enable_copying_gc` refuses a heap with both `gen_` and `rust_sweep_`
+(`FATAL`); a heap with both is outside this text.
 
-**The derivation point (no change).** `entry_ok` (E1-E5) does not mention
-`smin`, so the C++'s obligations for a sweep are those of a compaction
-word for word. *Proved* (Verus): `collect_sweep` calls `collect_sw` with
-what `derive` gives (`collect_sw`'s preconditions are a subset of
-`entry_ok`; the line words of E3 are given and not used). E1 at the *next*
-collection: the swept pages hold the marked objects where they were and
-one-word fillers below the tops; E1 requires nothing of words outside
-objects (`from_ok`), and the pages stay walkable object by object
-(*proved*: `sweep::swept` for every page, `sweep::lemma_swept_otiled`;
-*run-time checked* in the verify mode, below).
-
-**The text.**
-
-> `requires`: `toit_gc_collect_sweep` returned `r >= 1` with the new tops
-> `tused[0..nf)` (every page of the table, any of them 0) and the verdicts
-> in word 3 of every node.
+> `requires`: a collection of the heap of a process selected as above by
+> `toit_gc_collect_sweep`, under the heap's lock with the process not
+> running; the call returned `r`, and the tables hold the new tops
+> `tused[0..nf)` (one per page of the table, any of them 0) and the
+> verdicts in word 3 of every node.
 >
-> `ensures`: (S1) the C++ wrote every root value back into the slot it
-> was read from; (S2) it acted on each node's verdict exactly as after a
-> compacting collection (`ObjectHeap::rust_gc_apply_verdicts`, once, with
-> the arrays it filled before the call); (S3) it stopped the VM if a new
-> top is not a word index of the page (`tused[i] >= pw`: the sentinel
-> would lie outside it), or if the live words `r - 1` exceed the sum of
-> the new tops; else the heap's page list is exactly
-> the pages whose new top is non-zero, in table (address) order, each with
-> the chunk-end sentinel at its new top, then, if some page has top 0, at
-> most one such page, the first in table order, kept empty with a sentinel
-> at its start: always when no page has a non-zero top, otherwise when
-> `keep_spare_page` agrees; every other page's chunk freed exactly once
-> (to the trusted heaps' page pool when the collection retains, else to
-> the system heap); (S4) the allocation window is in the list's last
-> page, at the start of the kept page of top 0 if there is one, else at
-> the new top of the last page with a non-zero top, so that no allocation
-> is ever below a kept page's top; the reopenable tail is that last page
-> at its new top, and only with a kept page of top 0; (S5) `Space::size`
-> is the kept pages (at least one, at most the `nf` pages before); the
-> used bytes are the live bytes `(r - 1)` words, the bytes below the tops
-> that are not live (the fillers) are recorded as the heap's waste and
-> subtracted from the used bytes until the next compaction; no external
-> counter, limit or old-space page changed; (S6) every page's mark bits
-> cleared once.
+> `ensures`:
+> **(S1)** the C++ wrote every root value back into the slot it was read
+> from.
+> **(S2)** It called `ObjectHeap::rust_gc_apply_verdicts` once, after
+> (S1), with the node and external arrays it filled before the call, and
+> so acted on each verdict as `sandbox_gc_verdicts` states: KEEP (0) wrote
+> the key and lambda words back into the node; QUEUE (1) did the same and
+> moved a registered node to the end of `runnable_finalizers_` after the
+> nodes already queued; DELETE (2) unlinked and deleted the node; FREE (3,
+> VM nodes only) freed the key's external block with the address and
+> accounted size read before the call (`VmFinalizerNode::
+> free_external_memory`, which lowers `external_memory_`) and deleted the
+> node; any other verdict stops the VM.
+> **(S3)** It stopped the VM if `r == 0` (the page table was refused;
+> nothing was written), if a new top is not a word index of its page
+> (`tused[i] >= pw`: the sentinel would lie outside it), or if the live
+> words `r - 1` exceed the sum of the new tops. Otherwise the heap's page
+> list is exactly the pages whose new top is non-zero, in table (address)
+> order, each with the chunk-end sentinel at its new top (its start plus
+> `tused[i]` words), then, if some page has top 0, at most one such page,
+> the first in table order, kept empty with a sentinel at its start:
+> always when no page has a non-zero top, otherwise when
+> `keep_spare_page` agrees; every other page's chunk was freed exactly
+> once (to the trusted heaps' page pool when the collection retains, else
+> to the system heap).
+> **(S4)** The allocation page is the list's last page: the page of top 0
+> kept by (S3), with the top at its start, if there is one; else the last
+> page with a non-zero top, with the top at its new top. The limit is that
+> page's end (or less, under the test knob `TOIT_SANDBOX_GC_STRESS`). If
+> tail reuse is on (`rust_gc_reuse_tail`, host knob
+> `TOIT_SANDBOX_GC_REUSE_TAIL`, default off) and a page of top 0 was kept
+> beside pages with a non-zero top, the reopenable tail is the last page
+> with a non-zero top at its new top; otherwise there is none. The pages
+> taken since the collection count 1 with such a spare page, else 0.
+> **(S5)** `Space::size` is the pages of the list (those with a non-zero
+> top, plus the page of top 0 if kept: at least one, at most the `nf`
+> pages before). `copying_waste_` is set to the bytes below the tops that
+> are not live, `(sum of the tops - (r - 1))` words (each sweep replaces
+> it; a compaction of the heap sets it to 0; a skipped collection leaves
+> it and the heap unchanged); `new_space_used` is then the live bytes,
+> `(r - 1)` words, plus the bytes allocated since. The heap quota and the
+> sandbox heap floor read pages and external memory only
+> (`ObjectHeap::reserved_heap_bytes`, `max_external_allocation`), never
+> `copying_waste_`, so the fillers count against them; the waste is read
+> only by the policy's trigger, the diagnostics, `total_bytes_allocated`
+> and the process statistics. Apart from the FREE refunds of (S2), the
+> glue changes no external counter, no limit and no old-space page.
+> **(S6)** Every page's mark bits are cleared before the collection
+> returns (the next owner of a freed chunk finds them clear; the collector
+> itself needs no initial value of them: `mark::mperm`).
 
 **What backs each clause.** Tags: *proved* (Verus, both widths),
-*model-checked* (ESBMC 8.6, bounded; the job names what it runs),
-*run-time checked* (a check in the VM that stops it), *tested*,
-*reviewed*, *assumed*.
+*model-checked* (ESBMC 8.6, bounded; a tag names only jobs that have a
+verdict, and says what they run), *run-time checked* (a check in the VM
+that stops it), *tested*, *reviewed*, *assumed* (a named hypothesis).
+The harness is `verified/cxx/harness/gc_rebuild.cc` in its sweep mode: the
+VM's `TwoSpaceHeap::collect`, `SandboxRustCollector::collect` (both
+branches), `apply_sweep` and `rust_sweep_decide`, extracted from src/;
+the collector is its contract widened (any return value, any new tops, 0
+among them anywhere, any root values); one root, one VM node; any
+previous waste within the bytes below the tops (review F9).
+
+**Verdicts there are** (9.7 has the times and logs): `gc-rebuild-sweep/
+ILP32`, one page, 1621 properties passed, with its seven mutants each
+violating exactly its property (`-window`, `-waste`, `-keep`,
+`-sentinel`, `-live`, `-hard`, `-roots`), **on the harness and glue of
+484c6b17c**, that is before the review round's changes (the previous waste
+then assumed within the closed bytes, F9; no `SWEEP_OTHER` rule or growth
+mark rule in the policy, F4). The re-run on the current code and the slow
+tier (`gc-rebuild-sweep/LP64`, `gc-rebuild-sweep-two` at both widths with
+`-two-spare`, `gc-rebuild-sweep-three`) are running detached
+(`s1/logs/mc-r3.log`): **no verdict yet**, so no tag below names them. On
+one page the following never happen (review F1): a page freed or pooled,
+`keep_spare_page` called, a spare page beside a kept page (the tail,
+`copying_pages_since_gc_ == 1`), two kept pages in order, a page of top 0
+between kept ones; all of them are tagged *tested* or *reviewed* below.
 
 | clause | backing |
 |---|---|
-| S1 | *model-checked* by `gc-rebuild-sweep/ILP32` (fast tier; group "results": `SandboxRustCollector::collect`'s sweep branch, real code, the collector's contract widened to write any root values; the job asserts every slot holds the value at its position). The sweep branch's write-back loop is its own copy of the compacting branch's; its mutant is `gc-rebuild-sweep-roots` (the compacting branch's `gc-rebuild-roots` does not run it). *Proved*: the values are the ones read (`sw_done`: `ip_collected` with the identity address map), so the write-back changes no slot of a well-behaved run. |
-| S2 | *model-checked*: the call itself (once, after the roots, with the filled arrays) by `gc-rebuild-sweep*` (group "results"); what `rust_gc_apply_verdicts` does with each verdict by the existing `gc-nodes*` jobs (they run that function, independent of its caller). *Proved*: the verdicts after a sweep are the compaction's (`fin_done` in `sw_done`; the node fates through `icollect::lemma_fate_ip` with the identity placement). FREE's external block address and size are read before the call, as for a compaction: *reviewed* (the same code). |
-| S3 | *run-time checked*: a top `>= pw` and live words above the tops' sum stop the VM (`FATAL` in `apply_sweep`; *proved* not to happen: `swept` gives `e <= pw - 1`, `collect_sw` the sum bound). *Model-checked* by `gc-rebuild-sweep/ILP32` (one page, top 0 or not: groups "pages" and "failure"), with mutants `gc-rebuild-sweep-keep` (a page with a live object dropped), `-sentinel` (no sentinel at a top), `-live` (the live-word check removed: the job found the shift-before-check defect that commit 7e38e622c fixed, see 9.2); two pages (`gc-rebuild-sweep-two`, the page of top 0 kept or freed, mutant `gc-rebuild-sweep-two-spare`) and three pages (`gc-rebuild-sweep-three`, a page of top 0 between kept ones) are slow-tier jobs: **verdict pending** (section 9.4). *Proved* (collector side): a page with top 0 holds no marked object (`swept` with `e = 0`: every marked object of the page ends at or below 0, and objects have size >= 1); no word of a marked object changed (`swept_all`); `r - 1 <= sum of the tops` (`collect_sw`'s postcondition, `swlive::stops`). |
-| S4 | *model-checked* by `gc-rebuild-sweep/ILP32` (group "window": the top at a kept page of top 0's start or at the last kept page's new top, top < limit within the page, the tail, nothing pointing into a freed page; mutant `gc-rebuild-sweep-window`: the window at the last page's start). Why it matters, *proved*: the swept pages are tiled by objects and fillers exactly up to their tops (`lemma_swept_otiled`), so a bump allocator that starts at a top keeps them tiled. The later reopening of that tail (`copying_allocate_slow`) is the compacting mode's code with the tail this glue sets: *reviewed*; the `heap-quota-rust-*` jobs run that function for any tail but were not run with a sweep's state. |
-| S5 | *model-checked* by `gc-rebuild-sweep/ILP32` (group "accounting": `Space::size`, used bytes = live bytes, waste = tops less live, no counter or limit changed, `total_bytes_allocated` consistent; mutant `gc-rebuild-sweep-waste`). *Proved*: the live words are the sum of the marked objects' sizes (`sw_done`: `lw == tlive`). The heap quota's meaning is unchanged: `Space::size` is pages (the property `heap-quota-*` assume, H-GC-R); the fillers count against the quota. |
-| S6 | *model-checked* by `gc-rebuild-sweep*` (group "pages": every page's mark bits cleared exactly once). |
-| policy | not a clause of the amendment, but what the heap-quota claim needs ("a program that fits after a compaction is not refused after a sweep"): a collection that tries hard, follows a page refused at the floor or by the system, a refused external allocation, or is within a page of the quota compacts. *Model-checked* by `gc-rebuild-sweep*` (group "policy", `rust_sweep_decide` real code; mutant `gc-rebuild-sweep-hard`); *tested* (`tests/sandbox/rust-gc/sweep-test.toit`, quota scenario: the same refusal point as the compacting collector). |
-| verify mode | *run-time checked* on hosts with `TOIT_SANDBOX_GC_VERIFY=1` (a test mode, not a production check): after each sweep every kept page walked object by object from its start to exactly its top, the fillers' bytes equal to the waste and the objects' bytes to the live bytes, every root, finalizer root and field of a kept object the start of a kept object (not a filler) below a top, a reachability walk from the roots reaching exactly the kept objects; the rest of the pages poisoned. |
+| S1 | *model-checked* (one page, ILP32, at 484c6b17c): group "results", the sweep branch's write-back loop; mutant `-roots`. *Proved*: the values written back are the ones read (`sw_done`: `hide_ok`, `weak_ok`, `fin_done` keep `addr`, and the placement is the identity). *Tested*: verify mode (every root a kept object). |
+| S2 | *model-checked* (one page, ILP32, at 484c6b17c): `rust_gc_apply_verdicts` called once, after the roots, with the arrays filled before (a stub there; the existing `gc-nodes*` jobs, approved, check what that function does with each verdict, whoever calls it). *Proved*: the verdicts are those of `fin_done` for the identity placement (`icollect::lemma_fate_ip`). *Reviewed*: FREE's address and size are read before the call (`rust_gc_fill_nodes`, shared by both entries). |
+| S3 | *run-time checked*: `r == 0`, a top `>= pw` and live words above the tops' sum stop the VM (`FATAL`); the last two are *proved* never to happen (`swept` gives `e <= pw - 1`; `collect_sw` ensures `lw <= stops`). *Model-checked* on one page only (ILP32, at 484c6b17c): a page with a non-zero top kept with its sentinel, a page of top 0 kept as the empty page when it is the only one; mutants `-keep`, `-sentinel`, `-live` (`-live` found the defect fixed by 7e38e622c). *Tested* and *reviewed* (no verdict yet): freeing and pooling, `keep_spare_page`, the spare page beside kept pages, the order of several kept pages, a page of top 0 between kept ones (sandbox ctests 196/196 and the host suite 1300/1300 in the sweep mode with the verify mode, which checks the list's pages and their tops after every sweep). *Proved* (collector side): a page with top 0 holds no marked object; no word of a marked object changed (`swept_all`). |
+| S4 | *model-checked* on one page (ILP32, at 484c6b17c): the window at the last kept page's top, or at the empty page's start; mutant `-window`. *Reviewed*: the window in a spare page beside kept pages and the reopenable tail (with tail reuse on), no verdict yet. *Proved*: the swept pages are tiled up to their tops (`lemma_swept_otiled`), so bumping from a top keeps them tiled. |
+| S5 | *model-checked* on one page (ILP32, at 484c6b17c): `Space::size`, used bytes = live bytes, waste = tops less live, no counter or limit changed by the page glue (the verdicts stubbed), `total_bytes_allocated`; mutant `-waste`. *Proved*: `lw == tlive` (the sum of the marked objects' sizes). *Reviewed* (review F6): the waste's lifetime and its readers; the quota and floor read pages and external memory only. |
+| S6 | *model-checked* on one page (ILP32, at 484c6b17c): every page's mark bits cleared (exactly once outside the verify mode). |
 
-**Not covered.** Heaps of more than three pages, more than one root or
-node (*reviewed*, as for the compacting jobs); the slow-tier jobs above
-until they have a verdict; the generational glue (a sweep followed by a
-minor collection: stage S3; the sweep modes and the tail-nursery modes are
-separate selections and do not combine on this branch); devices (the
-option does not exist there; device builds are unchanged, section 9.6);
-the policy's knobs (`TOIT_SANDBOX_GC_SWEEP_*`, test and measurement
-knobs) beyond what the jobs' symbolic values cover; the diagnostics.
-**Assumed** (named): the existing assumptions `sandbox_gc_roots` and
-`sandbox_gc_verdicts` (for the compacting collections of the same heap)
-and `entry::derive`'s postcondition, unchanged.
+**The policy and the heap quota** (not a clause; what "no out-of-memory
+regression" may claim):
+- *Per heap* the claim holds because every refusal comes after a
+  try-hard collection: an object allocation (`v2_allocate`), a stack
+  growth (`v2_grow_stack`), a primitive's allocation including an external
+  allocation and a received message (`v2_primitive_failed`), and the C++
+  interpreter's (`Interpreter::gc` callers) all go through the
+  three-attempt GC-and-retry loop, whose second attempt calls
+  `Scheduler::gc(..., try_hard = true)`, which ends with
+  `process->gc(true)`; `rust_sweep_decide(true, ...)` compacts; the third
+  attempt refuses without collecting. So a heap is refused only right
+  after a compaction of itself, in the state compaction alone gives it.
+  *Reviewed* (the loops in `interpreter_v2.cc`, `interpreter.cc`,
+  `interpreter_run.cc`) and *tested* per refusal path
+  (`tests/sandbox/rust-gc/sweep-refusal-test.toit`: object allocation,
+  external allocation, stack growth, a received service reply; with the
+  waste trigger and the minimum off, each run fits at 90 % of the step at
+  which the compacting collector refuses it and is refused at twice that
+  step; and `sweep-test.toit`'s quota scenario: the same refusal step as
+  the compacting collector). The other compaction rules (the quota, the
+  floor and the growth mark, a refused page, the waste trigger) are
+  optimizations; the model-checked property "a collection that tries
+  hard, is for another process or is at a bound compacts" restates the
+  code's own conditions and is no evidence for the claim.
+- *Across processes* the claim is weaker, and this is a real difference
+  from compaction alone. A collection made for another process (a target
+  of a cross-process, idle-process or floor collection, its process
+  suspended) compacts the heaps it reaches (`SWEEP_OTHER`), and every
+  collection while the system heap is below the growth mark compacts (so
+  near the floor no new fillers are left). A heap that such a collection
+  does not reach (its process not preempted within the 1 s of
+  `Scheduler::gc`, or another cross-process collection under way) keeps
+  the fillers of its last sweep, where compaction alone would have left
+  none (it keeps its garbage either way). **Bound**: that heap's waste is
+  the dead words below the tops of the pages that kept a live object at
+  its last sweep. The trigger does not bound one sweep's waste; it bounds
+  the waste a sweep may carry over: a heap whose last sweep left at least
+  max(1 page, 1/8 of its kept pages) compacts at its next collection.
+  Measured (9.5, the large workloads with the default policy): at most
+  16.3 % of a heap's live plus waste bytes after a sweep, 6.6 % on
+  average over 1035 sweeps of heaps above 2 MB. Stated as a measured
+  bound, not a guarantee.
+- *Stack slack*: sweeps do not shrink stacks (`Ctx::smin` is the largest
+  word; `sweepst::lemma_no_shrink`), and the waste counts fillers only, so
+  the trigger does not see a stack that a compaction would shrink. Known
+  difference, bounded per task stack by its size, at most one page
+  (`TOIT_PAGE_SIZE` less the sentinel: a stack must fit in one page), until
+  the heap's next compaction; per heap it costs no refusal (the try-hard
+  rule above). Not counted towards the trigger: the glue does not know a
+  stack's slack without walking the stacks.
+
+**Not covered.** Heaps of more pages, roots or nodes than the jobs'
+(*reviewed*, as for the compacting jobs); the generational glue (a minor
+collection over swept pages; stage S3); devices (the option does not
+exist there; device builds unchanged, 9.6); the knobs beyond the jobs'
+symbolic values; the diagnostics; allocation after the collection
+(`copying_allocate_slow`: it appends pages or reopens the tail of (S4), so
+nothing is allocated below a kept top: *reviewed*; the `heap-quota-rust-*`
+jobs run it for any tail, but not from a sweep's state). **Assumed**
+(named, unchanged): `entry::derive`'s postcondition; `sandbox_gc_roots`
+(with the scope change of 6.2); `sandbox_gc_verdicts` for the heap's
+compacting collections and for `rust_gc_apply_verdicts` itself.
+
+### 6.2 Proposed scope changes in approved texts (old and new wording)
+
+Each to be made together with 6.1; none is made on this branch.
+
+1. **CONTRACTS.toml, `sandbox_gc_roots.requires`.**
+   Old: "a collection of the heap of an untrusted process by
+   toit_gc_collect_inplace (TOIT_SANDBOX_RUST_GC), under the heap's lock
+   with the process not running".
+   New: "a collection of the heap of an untrusted process by
+   toit_gc_collect_inplace (TOIT_SANDBOX_RUST_GC) or, in a VM built with
+   TOIT_SANDBOX_RUST_GC_SWEEP, by toit_gc_collect_sweep, under the heap's
+   lock with the process not running". (Its `ensures` is about the root
+   and node arrays the glue builds, the same code for both entries.)
+2. **CONTRACTS.toml, `gc_equiv_trans` note**, the sentence "each such
+   collection is proved to be a spec collection (icollect::collect_ip's
+   ip_done composed with bridge::lemma_spec_collection_core_ip_w: gc_steps)".
+   New: "each such collection is proved to be a spec collection: a
+   compacting one by icollect::collect_ip's ip_done composed with
+   bridge::lemma_spec_collection_core_ip_w, and, in a VM built with
+   TOIT_SANDBOX_RUST_GC_SWEEP, a sweeping one by sweepst::collect_sw's
+   sw_done composed with the same theorem (swbridge::lemma_sw_spec)
+   (gc_steps)", and "resting on ... the assumptions sandbox_gc_roots and
+   sandbox_gc_verdicts" gains "and, for a sweep, sandbox_gc_sweep_verdicts".
+3. **CONTRACTS.toml, `stack_copy_equiv` note**: "verified/gc's collector
+   proves the premise same_abstraction for every stack it shrinks
+   (shrink::lemma_same_abstraction; both of its collectors)". New: the same,
+   with "; a sweep shrinks no stack (sweepst::lemma_no_shrink)" appended,
+   and the closing list "(entry::derive, sandbox_gc_roots,
+   sandbox_gc_verdicts)" gains "sandbox_gc_sweep_verdicts".
+4. **CONTRACTS.toml, `prim_retry` note**, its last sentence: "... the
+   collections between the failed call and the retry (vm_equiv(b, b2)) are
+   verified/gc's in-place collector, proved to be spec collections as
+   stated at gc_equiv_trans (entry::derive, sandbox_gc_roots,
+   sandbox_gc_verdicts)". New: "... are verified/gc's in-place collector,
+   compacting or (TOIT_SANDBOX_RUST_GC_SWEEP) sweeping, proved to be spec
+   collections as stated at gc_equiv_trans (entry::derive, sandbox_gc_roots,
+   sandbox_gc_verdicts, sandbox_gc_sweep_verdicts)".
+5. **`verified/cxx/harness/heap_quota_rust.cc`, H-GC-R** (header, lines
+   48-55). Old: "TwoSpaceHeap::collect keeps a non-empty subset of the
+   copying space's pages (none added: the proved collector has no
+   to-space, its entry verified/gc entry::collect_inplace ensures `tn == 0
+   || 1 <= tn <= nf`; the glue SandboxRustCollector::collect keeps pages
+   0..tn of its table and at most page tn as the spare page and frees the
+   others: reviewed)". New: "TwoSpaceHeap::collect keeps a non-empty subset
+   of the copying space's pages and adds none (the proved collector has no
+   to-space; its entries return `tn == 0 || 1 <= tn <= nf`
+   (collect_inplace) or keep every page of the table with its new top
+   (collect_sweep); the glue keeps pages 0..tn of its table and at most page
+   tn as the spare page after a compaction (sandbox_gc_verdicts), the pages
+   with a non-zero top and at most one page of top 0 after a sweep
+   (sandbox_gc_sweep_verdicts), and frees the others: model-checked,
+   gc-rebuild-*, bounded)". The inductive step uses only "a non-empty
+   subset, none added", which docs/sandbox-guarantee.md already says
+   (around line 1403, unchanged); its evidence pointer (around line 326:
+   "model-checked for heaps of up to two pages, ESBMC gc-nodes-* and
+   gc-rebuild-*") gains "and, for a sweep, gc-rebuild-sweep* (the pages
+   and verdicts named in sandbox_gc_sweep_verdicts' tags)".
+6. **TRUSTED.md section 10, E1**: "the heap is well formed between
+   collections (the C++ heap invariant, as for the copying collector)".
+   New: "the heap is well formed between collections (the C++ heap
+   invariant, as for the copying collector; in a VM built with
+   TOIT_SANDBOX_RUST_GC_SWEEP the pages kept by a sweep also hold one-word
+   fillers, `FreeListRegion::single_free_word_header()`, between and before
+   objects below their tops, which every C++ heap walker accepts; the
+   collector reads no word outside an object: `from_ok` constrains object
+   words only, and trace, places, update and slide go by mark bits)". And
+   the paragraph "What the C++ does with the results" gains: "after a sweep
+   (toit_gc_collect_sweep): the assumption sandbox_gc_sweep_verdicts".
 
 ## 8. Stage S2: the marker (branch gc/marker-speed)
 
@@ -749,7 +913,7 @@ Branch gc/marker-speed (stage S2, commit 7f5750d5e):
 ## 9. Stage S1 and the prototype gate (branch `gc/sweep-s1`)
 
 Side branch from `wip/collector-proofs` 9dae5dc6b; hosts only; the
-amendment of section 6 is PROPOSED. Notes, scripts and logs:
+proposed assumption and scope changes of section 6 are PROPOSED (not in force). Notes, scripts and logs:
 `opentoit-sandbox-artifacts/gc-sweep/s1.md` and `gc-sweep/s1/`.
 
 ### 9.1 Rust (proved, both widths)
@@ -1010,7 +1174,98 @@ claim that sweeping brings the longest pause within 1.5x of the C++
 collector**: that needs S4 (the single-pass compaction) or a policy that
 compacts rarely or incrementally, measured again after S2. Measured on a
 saturated machine: the ratios are consistent across workloads and runs,
-the absolute times about 2x an idle core's.
+the absolute times about 2x an idle core's. **Superseded by 9.5.1** (the
+same gate with the marker of stage S2 merged).
+
+#### 9.5.1 The gate again, with the marker of stage S2 (after the merge)
+
+After merging `wip/collector-proofs` 4a74892cb (host features
+`large-mark-stack` and `page-guess`, staticlib `sandbox-gc-host`, which the
+host build now selects together with `sandbox-gc-sweep`). Build
+`build/msrc/build/host-sweepm2` (a copy of the sources with the
+measurement-only patch, so the model-checker runs, which extract from
+src/, never saw it: `s1/scripts/sweep-phases-v2.patch`); the patch now
+also counts **user instructions** (perf, `GcStats::instructions`) of each
+collector call and each C++ old-space collection, which do not depend on
+the load. Same workloads, modes, 5 runs, medians at >= 90 % of the largest
+live size (`s1/logs/r2/m-*.txt`, `s1/logs/r2/summary.txt`,
+`scripts/summarize2.awk`). Load average 27-36 on 32 hardware threads (no
+idle core; CPUs 12-15, one stream each).
+
+Per collection (thread CPU ms; million instructions in parentheses):
+
+| workload | live MB | sweep: trace / sweep / total | proved compaction | C++ old space | sweep / compaction | sweep / C++ | marker's share |
+|---|---:|---|---:|---:|---:|---:|---:|
+| large 8 30 | 6.6 | 4.2 / 1.6 / 5.6 (31.8) | 14.7 (108) | 4.9 (36.2) | 0.38 (0.29) | 1.15 (0.88) | 74 % |
+| large 32 30 | 26.4 | 20.3 / 6.9 / 27.3 (128) | 61.8 (431) | 54.4 (324) | 0.44 (0.30) | 0.50 (0.40) | 74 % |
+| large 128 20 | 105.6 | 72.7 / 27.8 / 102 (523) | 239 (1730) | 208 (1289) | 0.43 (0.30) | 0.49 (0.41) | 71 % |
+| mixed 32 40 | 19.4 | 12.9 / 3.3 / 16.3 (103) | 39.9 (324) | 40.6 (222) | 0.41 (0.32) | 0.40 (0.46) | 79 % |
+| mixed 128 40 | 77.3 | 57.9 / 12.6 / 70.3 (456) | 157 (1337) | 151 (882) | 0.45 (0.34) | 0.47 (0.52) | 82 % |
+| hog 3 | 139 | 149 / 25.1 / 178 (888) | 333 (2288) | 71.3 (360) | 0.53 (0.39) | 2.5 (2.5) | 84 % |
+
+Per run (medians; GC CPU and GC instructions summed over the run's
+collections; "longest": GCSTATS' longest collection, wall ms and million
+instructions; peak pages):
+
+| workload | mode | sweeps / waste compactions | GC CPU ms | GC Minstr | longest ms | longest Minstr | peak pages |
+|---|---|---|---:|---:|---:|---:|---:|
+| large 8 30 | gen | - | 9.8 (old space) | 302 | 5.0 | 36 | 273 |
+| | rust | 0 / 0 | 1033 | 7432 | 18.4 | 108 | 265 |
+| | sweep | 65 / 7 | 405 | 2509 | 16.7 | 114 | 315 |
+| | sweep-nw | 47 / 0 | 299 | 1707 | 12.8 | 42 | 492 |
+| large 32 30 | gen | - | 85 | 1477 | 55.8 | 324 | 1065 |
+| | rust | 0 / 0 | 1544 | 10827 | 75.7 | 432 | 1057 |
+| | sweep | 31 / 9 | 788 | 4357 | 69.6 | 459 | 1241 |
+| | sweep-nw | 28 / 0 | 552 | 2556 | 49.3 | 166 | 1848 |
+| large 128 20 | gen | - | 325 | 7016 | 210 | 1290 | 4097 |
+| | rust | 0 / 0 | 2871 | 20706 | 264 | 1732 | 4228 |
+| | sweep | 26 / 10 | 1697 | 10386 | 252 | 1839 | 4943 |
+| | sweep-nw | 27 / 0 | 996 | 5435 | 157 | 695 | 7267 |
+| mixed 32 40 | gen | - | 154 | 2314 | 41.8 | 222 | 1249 |
+| | rust | 0 / 0 | 1204 | 9669 | 45.4 | 325 | 777 |
+| | sweep | 35 / 5 | 561 | 3438 | 52.0 | 333 | 917 |
+| | sweep-nw | 31 / 0 | 677 | 2653 | 41.9 | 128 | 1201 |
+| mixed 128 40 | gen | - | 356 | 6280 | 153 | 883 | 4049 |
+| | rust | 0 / 0 | 1827 | 17320 | 165 | 1338 | 3097 |
+| | sweep | 26 / 6 | 1205 | 7895 | 214 | 1404 | 3491 |
+| | sweep-nw | 26 / 0 | 1160 | 4854 | 157 | 535 | 4642 |
+
+Waste and peak pages are as in 9.5 (the policy and the heap shapes did
+not change): the waste at the end 2-11 % with the trigger, 33-43 %
+without; at most 16.3 % of a heap's live plus waste bytes after one sweep
+(6.6 % on average over 1035 sweeps of heaps above 2 MB). Small heaps
+(json, richards, deltablue) compact every time, as `rust`.
+
+Reading:
+1. The marker of stage S2 halved the trace (large 128: 270 -> 73 ms
+   thread CPU at a lower load; in instructions the whole sweeping
+   collection is 523 Minstr); a sweeping collection now costs **0.29-0.39x
+   a proved compaction and 0.40-0.52x a C++ old-space collection in
+   instructions on the large heaps** (0.88x at 6.6 MB; 2.5x on hog, whose
+   marking is still 2.5x the C++'s). The marker is still 71-84 % of a
+   sweep.
+2. Total GC work: 0.34-0.50x of compaction every time in instructions
+   (0.39-0.66x in thread CPU).
+3. The longest pause is still a compaction (the trigger's), now 1.0-1.1x
+   the compaction-every-time longest, and against the C++ collector's
+   longest: **1.42x (large 32 and 128) to 1.59x (mixed 128) in
+   instructions, 1.20-1.40x in wall time**; 3.1x at 6.6 MB (a small heap:
+   36 Minstr for the C++). Without the trigger (`sweep-nw`) the longest
+   pause falls to 0.38-0.40x of compaction's and 0.51-0.61x the C++'s, in
+   instructions, at 1.5-1.9x the pages.
+
+**The gate's verdict, again** (section 5.3; abandon criterion: the
+longest pause above 1.5x the C++ old-space pause at 32 and 128 MB with
+S2's marker): with S2's marker the longest pause is 1.42x at 26.4 and
+105.6 MB live (instructions; 1.20-1.25x wall), 1.50x and 1.59x on the
+mixed workloads at 19.4 and 77.3 MB. **GO**: the criterion is met on the
+large workloads and missed by a small margin on the mixed ones, where the
+remaining gap is the trigger's compaction (update and slide), not the
+sweep (the typical sweep is half the C++'s). The typical full collection
+is a sweep at 0.4-0.5x the C++ old-space collection's work. Open: S4
+(the single-pass compaction) or a policy that compacts rarely for the
+longest pause on pointer-rich heaps; criterion 3 (the minor collection
+over swept pages, stage S3) still unmeasured.
 
 ### 9.6 Device builds unchanged
 
@@ -1022,6 +1277,26 @@ the options off and with Kconfig TOIT_SANDBOX_RUST_GC, `fw-pair.sh` and
 `rust_gc_all_cross_interval_ms`'s `#else` (hosts) branch.
 
 ### 9.7 Runs, verdicts and what remains
+
+**After the review round and the merge** (the first run's results below
+are kept as they were):
+- `verified/gc/check.sh`, all sections: 673 verified in each of gc,
+  gc-host, gc32, gc32-host (with and without the host marker features;
+  +1 `pguess::guess_page` from the merge, +1 `swbridge::lemma_sw_spec`);
+  32 tests per width; no panic paths, sizes unchanged (sweep entry 3476 /
+  3228 bytes).
+- Sweep-mode tests on the merged host build (staticlib features
+  `sandbox-gc-host,sandbox-gc-sweep`): `sweep-test.toit` passes;
+  `sweep-refusal-test.toit` passes (object 2026, external 51, stack 6,
+  receive 992: the same refusal step as the compacting collector); sandbox
+  ctests with `rust-sweep-all`, verify mode, `SWEEP_MIN_KB=0`: 196/196.
+- Model checker: the chain `s1/scripts/mc-chain.sh` runs detached, one
+  job at a time (log `s1/logs/mc-r3.log`, marker `MC-R3-DONE`, work dir
+  `build/acxx-mc3`): the fast sweep entries, then the slow
+  `gc-rebuild-sweep/LP64`, `gc-rebuild-sweep-two` (both widths,
+  `-two-spare`), the fast compacting entries again (the harness changed),
+  then `gc-rebuild-sweep-three`. Each job waits for the shared
+  model-checker memory pool (40 GB, held by other work most of the time).
 
 - **Whole host ctest suite** in the new mode, as `verified/check.sh --only
   rust-gc-all` does it (`RUST_GC_ALL_MODE=rust-sweep-all`, verify mode,
@@ -1073,3 +1348,57 @@ different compaction policy, measured after S2); S3 (the generational
 glue with sweeping full collections, criterion 3 of the gate); a
 re-measurement on an idle machine; the independent review of section 6's
 text, and only then CONTRACTS.toml and TRUSTED.md.
+
+### 9.8 The independent review and what changed
+
+Report: `opentoit-sandbox-artifacts/trusted-review-sweep/README.md`
+(reviewer read-only at b302534eb). It found no reachable quota or safety
+violation and confirmed: no allocation below a kept top after the
+collection; the C++ heap walkers accept one-word fillers; the pages are
+re-sorted at every collection, so E1-E5 hold at the next one; the two
+`FATAL` checks never fire (proved). Per finding:
+
+- **F1, F2 (tags cite jobs without verdicts; no LP64 verdict).** The tag
+  table of 6.1 now names only jobs with a verdict (9.7 lists them with
+  their times); clauses or cases whose jobs have none are tagged
+  *reviewed* or *tested* and listed under "not covered". The model-checker
+  runs were restarted after the harness and policy changes below (one at
+  a time): the fast tier of every `gc-rebuild` entry, then the slow tier's
+  `gc-rebuild-sweep/LP64`, `gc-rebuild-sweep-two` (both widths, mutant
+  `-two-spare`) and `gc-rebuild-sweep-three`.
+- **F3 (scope of other approved texts).** The text is now a separate
+  proposed assumption `sandbox_gc_sweep_verdicts` (6.1); the scope changes
+  of `sandbox_gc_roots.requires`, the `gc_equiv_trans`, `stack_copy_equiv`
+  and `prim_retry` notes, H-GC-R in `heap_quota_rust.cc` (and its evidence
+  pointer in docs/sandbox-guarantee.md) and TRUSTED.md section 10's E1 are
+  listed with old and new wording (6.2); none is applied on this branch.
+- **F4 (policy).** The per-heap claim is now argued by the retry loops'
+  try-hard attempt and tested per refusal path
+  (`sweep-refusal-test.toit`: object, external allocation, stack growth,
+  received message). Across processes: code change (commit 9533b114e) so
+  that a heap collected for another process (its process suspended by
+  `Scheduler::scan_gc_targets`: cross-process, idle-process, floor
+  collections) compacts, and every collection compacts while the system
+  heap is below the growth mark; a heap such a collection does not reach
+  keeps its last sweep's fillers: stated with its measured bound (6.1).
+  Stack slack: stated as a known difference with its bound.
+- **F5, F6 (S5).** Reworded: the FREE refunds lower `external_memory_`;
+  the waste's lifetime (set by each sweep, zeroed by a compaction,
+  unchanged by a skipped collection) and its readers (never the quota or
+  the floor); "the pages of the list".
+- **F7 (S4).** Reworded: the tail exists only with tail reuse on (default
+  off); the limit stated; "nothing allocated below a kept top" after the
+  collection moved to "not covered" as *reviewed*.
+- **F8 (the bridge read, not checked).** New lemma
+  `swbridge::lemma_sw_spec` (commit e59de45f3): the bridge theorem
+  applied to `sw_done`, both widths, with and without the host features
+  (673 verified); in THEOREMS.txt.
+- **F9 (harness precondition).** The previous waste is now assumed within
+  the closed bytes plus the allocation page's bytes below its top (the
+  real invariant, `new_space_used >= 0`), not within the closed bytes.
+- **F10 (wording).** S3 says that `r == 0` stops the VM; S6 says
+  "cleared" (verify mode clears and sets them once more) and that the
+  collector needs no initial value.
+- **F11 (generational exclusion).** In the Scope paragraph, and
+  `enable_copying_gc` refuses a heap with both `gen_` and `rust_sweep_`
+  (`FATAL`).
