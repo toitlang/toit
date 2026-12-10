@@ -70,10 +70,12 @@ Tags as in PAUSE.md: **[measured]** (script and log named), **[proved]**
   does that: no evacuation on hog). The mixed 128 longest (0.91x) misses the
   0.9x criterion by 1 %; fusing the sweep and the update of the kept pages
   (one walk) is the first optimization (section 6, stage E6).
-- **Proof plan** (section 6): E1 (placement and statement) and E3a
-  (translation) done; E2 copy, E3b update pass, E4 assembly and `ev_done`,
-  E5 entry, glue, bridge instance and trusted text (an extension of the
-  PROPOSED `sandbox_gc_sweep_verdicts`): 4-6 agent-weeks remaining.
+- **Proof plan** (section 6): E1 (placement and statement), E3a
+  (translation) and E2 (the copy pass, section 8.5: `evsweep.rs`,
+  `evcopy.rs`, the interface `evshared.rs`) done; E3b update pass, E4
+  assembly and `ev_done`, E5 entry, glue, bridge instance and trusted text
+  (an extension of the PROPOSED `sandbox_gc_sweep_verdicts`): 3-5
+  agent-weeks remaining.
 
 ## 1. Design (in the crate's vocabulary)
 
@@ -123,9 +125,10 @@ Tags as in PAUSE.md: **[measured]** (script and log named), **[proved]**
    then the object's first word (its header, in the old place) gets the
    copy's tagged address `fs(tp) + tc * W + 1`. If the targets run out in
    the middle of a page, that page's copies are undone (each header
-   restored from its copy) and the evacuation stops (it never happened in
-   the measurements; a dry run per page would avoid the undo at the price of
-   a second walk). A first version that put each page densely into ONE
+   restored from its copy) and the evacuation stops (a dry run per page
+   would avoid the undo at the price of a second walk). [Correction, stage
+   E2: the undo did happen in the measurements, 1-3 times per `etd32` run;
+   the proved copy has no undo but the pre-check of 8.1 (1), see 8.6.] A first version that put each page densely into ONE
    target page (no undo needed) used one target page per evacuated page
    above 50 % occupancy (`logs/x2`, `logs/x3`: `epages == tpages`, peak
    pages +60..+85 %): rejected.
@@ -540,7 +543,7 @@ beats both on every workload above 6.6 MB.
 | E1 | `evplace.rs` | `place_in`, `ev_ok`, `mfree`, `lemma_ev_in`, `lemma_ploc_ev`, `lemma_daddr_in`, `lemma_daddr4_in`, `lemma_naddr_distinct_in`, `pl_tops`, `lemma_pl_objs` (ip_collected for any `place_in` placement, `tn = nf`) | - | **done**, 10 items |
 | E1b | `evbridge.rs` | `ipc_done` (the bridge's part of a collection that keeps every page, any state), `lemma_sw_ipc`, `lemma_ipc_spec` (the spec's `collection`) | - | **done**, 2 items |
 | E3a | `evword.rs` | `fwd_ok`, `lemma_kept_addr`, `ev_word` (= `new_word`'s postcondition) | - | **done**, 4 items |
-| E2 | `evcopy.rs` | selection (exec; only "chosen pages have non-zero tops, targets have top 0"); the copy pass: per chosen page, objects by start bits, next fit per object over targets, forwarding store, undo of a page that does not fit; ghost placement extended per object; ensures `ev_ok`, `fwd_ok`, the copies' words at `dkey` = the old words (`wval` under `h.addr`), kept objects' and fillers' words unchanged (`pframe`-like), target tops and their density | 600-900 lines, 1-1.5 weeks | next |
+| E2 | `evshared.rs`, `evsweep.rs`, `evcopy.rs` | the sweep with the live words per page (`sweep_lv`); selection (`ev_hist`, `ev_thresh`; `sel_ok`); the copy pass: per chosen page, objects by start bits, next fit per object over targets, forwarding store, the pre-check instead of the undo; ghost placement extended per object; ensures `evshared::ev_copied` (`ev_ok`, `fwd_ok`, the copies' words at `dkey`, kept objects' words, targets dense with their tops and sentinels, kept pages `swept`) | 1970 lines (8.5) | **done**, 83 items |
 | E3b | `evupdate.rs` | `update_obj` over destinations (`uwords` with `dkey`), the walk: kept pages by start bits (as `update_heap`, with the trace's bits), target pages by size over their dense run; `update_roots` and `update_nodes` copies with `ev_word` (nodes: the mark-bit test of `node_word`); ensures `slide::slid(pl)` and `roots_upd(pl)` and `node_out` | 700-900 lines, 1.5-2 weeks | |
 | E4 | `evst.rs` | evacuated pages' sentinel; `ev_done`; assembly with `lemma_pl_objs`, `lemma_fate_ip`, `traced`; the tiling for the next minor collection (kept: `lemma_swept_otiled`; targets: dense; evacuated: empty); `tlive`; `collect_ev` | 400-600 lines, 1 week | |
 | E5 | `entry.rs`, `evbridge.rs`, glue | `entry::collect_evac` (`derive`, the budget argument, `smin = usize::MAX`), C entry behind a crate feature (hosts), no-panic and size; `ev_done` implies `evbridge::ipc_done` (then `lemma_ipc_spec`); C++: target pages (not at the quota), budget, the policy, `apply_sweep` unchanged; model-checker jobs: the sweep harness's contract (any tops, 0 anywhere) plus changed root and node words (as a compaction); trusted text | 1-2 weeks | |
@@ -564,6 +567,9 @@ a free page for the statement whatever its words are.
 
 ## 7. Checks and files
 
+(Stages E1, E1b, E3a. Stage E2: 789 verified items in each configuration,
+sections 8.5-8.6.)
+
 - `verified/gc/check.sh`: Verus gc / gc-host / gc32 / gc32-host 706
   verified, 0 errors each (690 before: +10 `evplace`, +4 `evword`, +2
   `evbridge`); audit:
@@ -584,7 +590,7 @@ a free page for the statement whatever its words are.
 - Files: `src/evplace.rs`, `src/evword.rs`, `src/evbridge.rs` (new; the
   last only with the bridge, `toit_gc_bridge`), `src/lib.rs`.
 
-## 8. Handover: E2, E3b, E4 (GO from the lead; not started in code)
+## 8. Handover: E2, E3b, E4 (GO from the lead; E2 done: 8.5)
 
 The lead approved E2 -> E3b -> E4 on this branch (not E5/E6). The first
 agent ran out of context after E1/E1b/E3a; this section settles the
@@ -653,7 +659,7 @@ modes `etd32`, `eva25f-1`, the build recipe in section 3.1).
    order, the page size, mark words); E5's trusted text needs no clause
    about them beyond "the glue may add pages before the call".
 
-### 8.2 E2: `src/evcopy.rs` (estimate 600-900 lines)
+### 8.2 E2: `src/evcopy.rs` (estimate 600-900 lines) -- done, see 8.5 for what was proved and what changed
 
 - `sel_ok(c, h, mk, tup, ev)`: every page in `ev` has a non-zero sweep top;
   every target candidate has top 0 (so `mfree` from `swept` with `e = 0`:
@@ -719,3 +725,171 @@ modes `etd32`, `eva25f-1`, the build recipe in section 3.1).
   `lemma_fate_ip`.
 - In `evbridge.rs` (bridge configuration): `lemma_ev_ipc`: `ev_done`
   implies `ipc_done` (drop the page conjuncts), then `lemma_ipc_spec`.
+- E2 notes for E4: call `evsweep::sweep_lv` (not `sweep::sweep_pages`:
+  same postcondition plus the live words in the first line words, which
+  needs `lctx_ok`/`ltab_ok`/`lshape` from `derive`); its postcondition
+  with `from_ok` of the trace and `swept_all`'s frame gives
+  `evcopy::ev_pre`; then `evacuate(c, m, l, tused, budget, maxocc, ...)`
+  (returns the words moved, for the glue's 1.25x rule). `lw` (the return
+  value) is `sweep_lv`'s; the line words are free again after the update
+  pass (the glue never reads them).
+
+### 8.5 Stage E2: proved (branch `gc/evacuate-e2`, 2026-12-10) [proved]
+
+**Modules** (new; no existing statement or proof changed):
+
+- `src/evshared.rs` (121 lines, no proofs): the interface E2 / E3b.
+  `sel_ok(c, tup0, ev, tg)`; `kword(lw, p)` (the first line word of page
+  `p`); `EV_MARK` (`usize::MAX`), `TG_MARK` (`0xffff_fffe`); `evobjs(h, mk,
+  ev)` (an `ISet`: vstd's `Set` is finite now); `cop`, `dstart`,
+  `tdense(c, h, ds, pl, p, e)` (the copies of `ds` on page `p` tile
+  `[0, e)`: one starts at 0 unless `e == 0`, after each comes another or
+  `e`); `ev_copied(c, h, mk, ev, pl, tg, fp, tused, tup, l, lw)` =
+  `ev_ok` + `fwd_ok` (E3a, used as it stands) + `fshape` + the copies'
+  words at `dkey` (old words, old map) + the kept objects' words at `fkey`
+  (old words) + every copy on a page of `tg` + each `tg` page outside
+  `ev`, `mfree`, top in `1 ..= pw - 1`, the zero sentinel at its top,
+  `tdense` up to its top + every other page outside `ev` `swept` with its
+  top + `lshape` + `kword == TG_MARK` exactly on `tg`. Copied to
+  `artifacts/gc-evacuate/evshared.rs`; changes logged in
+  `evshared-changes.txt` (none after the first version).
+- `src/evsweep.rs` (313 lines, 23 items): `kw_rd`/`kw_wr`, `sweep_lv`
+  (`sweep_pages`' loop with one line-word store per page; postcondition
+  `sweep_pages`' plus `kword(lw, p) == lsum(h, mk, p, 0, pw) <= tup[p]`),
+  `tperm` (the `tused` permissions with a `tup[p]` trigger as well: with
+  only the `wperm_ok` trigger, `tup[p].is_init()` was unprovable in a
+  function with an `ensures`), `cnt0` (candidates: pages with top 0 in
+  `a .. n`), `ev_hist`, `ev_thresh`.
+- `src/evcopy.rs` (1537 lines, 58 items): `lemma_top0_mfree`,
+  `lemma_need` (the pairing argument, `nonlinear_arith` on the counters
+  only) behind the opaque `pair_ok`/`need_ok`; `wr_pg`, `rd_pg`,
+  `copy_run` (one word loop), `next_cand`; the ghost state `Cs { ev, evp,
+  ds, pl, tg }` and the opaque invariant `cinv` = `cpl` (placement, density)
+  + `cwd` (copies' words, forwarding words, uncopied objects' words) +
+  `cfr` (frame: no word changed outside `evp`, `tg` and the current
+  target's `[0, tc)`) + `ctu` (tops, kinds, line words); the steps as
+  separate lemmas: `lemma_put` (one object; with `lemma_put_cpl`,
+  `lemma_put_cwd`, `lemma_tdense_push`, `lemma_tdense_other`),
+  `lemma_close` and `lemma_next` (a target switch), `lemma_enter`,
+  `lemma_done` (a page), `lemma_cinv_init`, `lemma_final` (`ev_copied`
+  and `sel_ok`); the executable functions, one loop each:
+  `switch_target`, `copy_page` (the start-bit walk), `ev_pages` (the page
+  loop), `evacuate`.
+
+**The statement**:
+
+```rust
+pub fn evacuate(c, m, l, tused, budget, maxocc, Ghost(h), Ghost(mk), Tracked(ro), Tracked(mtp), Tracked(mb),
+                Tracked(ltp), Tracked(lw), Tracked(fp), Tracked(tup)) -> (r: (usize, Ghost<Set<int>>, Ghost<Map<int, (int, int)>>, Ghost<Set<int>>))
+    requires ctx_ok, fpages_ok, ftab_ok, ctab_ok, heap_ok, mctx_ok, mtab_ok, bits_ok, *mb == mk.mb, mbk_ok(h, mk),
+             lctx_ok, ltab_ok, c.nf >= 1, ev_pre(*c, h, mk, *old(fp), tused, *old(tup), *l, *old(lw)),
+    ensures  ev_copied(*c, h, mk, r.1@, r.2@, r.3@, *final(fp), tused, *final(tup), *l, *final(lw)),
+             sel_ok(*c, *old(tup), r.1@, r.3@),
+```
+
+`ev_pre`: `fshape`, the marked objects' old words in place, `tperm`, every
+page `swept` with its top, `lshape`, each page's live words in its first
+line word (`sweep_lv`'s postcondition).
+
+**Changes to the executable algorithm** (against `proto_evac.rs`):
+
+1. The pre-check of design point 1 instead of the undo: before a chosen
+   page is evacuated, `2 * lv / pw + 2 <= tleft` (`tleft` = candidates
+   from the current target on, counted from `ev_hist`'s `nt`, one less
+   per switch), else the page loop stops. Proved: a switch never runs out
+   of candidates (`lemma_pair_switch`: with `a` switches and `w` words
+   placed during the page, `(a - 1) * pw + tc <= 2 * w`). As planned.
+2. **A zero sentinel at each target page's top** when the target is left
+   (one store per target page; forced by the proof: `pl_tops` and the
+   next collection's `ip_pages` ask for a zero word at every page's top).
+   The prototype wrote none: the word at a target's new top stayed what
+   it was (a dead object's word on a page that died, whatever the memory
+   held on an added page beyond its word-0 sentinel). A latent defect of
+   the prototype that its verify mode did not look for.
+3. The page kinds in the first line word instead of the prototype's static
+   `KIND` array: `lv` (the live words, from `sweep_lv`, instead of the
+   static `LIVE` array), `EV_MARK` for an evacuated page, `TG_MARK` for a
+   target page left. An evacuated page gets top 0 in `tused` at once
+   (the prototype: after the update pass), so `fwd_ok` holds when the copy
+   ends; the target search skips `EV_MARK` (the prototype: `KIND != 0`),
+   the page loop skips `kword > pw - 1` (the prototype: `KIND != 0`).
+4. `maxocc >= 100` is taken as 100 (the prototype's `maxocc * 64`
+   overflowed for large knobs); `acc + hist[b] > lim` is
+   `hist[b] > lim - acc` (equal; no overflow); the statistics are gone;
+   `evacuate` returns the words moved.
+
+Re-measurement of changes 1 and 2: see 8.6.
+
+**Checks** (commit a38b7fb7d, docs at the branch head):
+`verified/gc/check.sh` all sections: gc / gc-host / gc32 / gc32-host 789
+verified, 0 errors each (706 + 2 `evshared` + 23 `evsweep` + 58
+`evcopy`); escape hatches unchanged (3 entries); cargo tests; no-panic
+sizes unchanged (in-place 5056 / 4702, sweeping 3476 / 3228 bytes).
+Resource margin: the new functions at most 5.4 % of their limit
+(`copy_page`; then `lemma_final` 3.3 %, `lemma_put` 2.7 %, all others
+below 2 %) in all four configurations; the crate's widest unchanged
+(`fin::fin_node` 39.8 %). The gate and the device code: 8.6.
+
+### 8.6 Stage E2: gate, device code, stress, re-measurement
+
+- `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,
+  rlimit-margin,audit`: passed (`artifacts/gc-evacuate/logs/
+  e2-checks-gate.log`); gc 789 in each configuration; rlimit margin passed
+  (no function above 50 %); audit unchanged. `verified/THEOREMS.txt`
+  regenerated: `evcopy::evacuate` and `evsweep::sweep_lv` added (b1a488492).
+- Device staticlib (`gc-generational/cmpcode.sh` against 19d816fff):
+  xtensa identical with symbol names replaced, thumbv7m identical after
+  normalization, .text 120845 / 107174 bytes as before
+  (`logs/e2-checks-cmpcode.log`): nothing new is reachable from the device
+  entries.
+- Seed/name stress (`gc-generational/bench_crate.sh`, widths 64 and 32,
+  crate names lib / toit_gc / zzz, Z3 seeds 0-3: 24 whole-crate runs):
+  no function failed in any run; the new functions' widest share of the
+  limit `evcopy::lemma_put` 2.3-8.5 %, `copy_page` 3.7-6.4 %,
+  `lemma_final` 2.7-3.9 %, every other new one below 2 %; the crate's
+  widest unchanged (`places::lemma_inner_step` 41.1 %, `fin::fin_node`
+  39.8 %) (`logs/e2-stress.log`).
+- **Re-measurement of the pre-check and the target sentinel**
+  (`artifacts/gc-evacuate/e2/`: `proto_evac_e2.rs` is the measurement
+  prototype with changes 1 and 2 of 8.5 and nothing else; build
+  `e2/host-build.sh` in a fresh archive of aa8a2a36c with
+  `scripts/evac-proto.diff`; runs `e2/measure.sh`, logs `e2/logs/m4`,
+  summary `e2/logs/m4/summary.txt`). Correction of section 1.1 step 5 and
+  8.1 (1): **the prototype's undo did run**: in 1-3 of the 12-21
+  evacuations of each `etd32` run of `logs/m3` (its `noroom` counter;
+  the earlier reading "never happened" was wrong). The pre-check is
+  stricter than the undo: it stops when fewer than `2 * lv / pw + 2`
+  candidates remain (2 or 3, the current one counted), so it fires in
+  6-13 of the 13-22 evacuations of an `etd32` run and in 0-16 of the
+  32-78 of an `eva25f-1` run, each time leaving at most about two target
+  pages of room unused (they go back with `apply_sweep`). Instructions
+  per run, old -> E2 (one run each; the policy runs diverge after the
+  first evacuation that stops differently, so these are trajectories,
+  not paired measurements):
+
+  | workload | policy | longest (x C++) | peak pages | copy (median, Minstr) | GC Minstr |
+  |---|---|---|---|---|---|
+  | large 8 | etd32 | 52.3 -> 60.6 (1.44 -> 1.66) | 344 -> 338 | 1.3 -> 1.2 | 2516 -> 3055 |
+  | large 32 | etd32 | 207.9 -> 208.8 (0.64 -> 0.64) | 1326 -> 1270 | 10.6 -> 10.6 | 4225 -> 4396 |
+  | large 128 | etd32 | 927.1 -> 863.0 (0.71 -> 0.67) | 5431 -> 5177 | 74.7 -> 68.0 | 10720 -> 10341 |
+  | mixed 32 | etd32 | 177.4 -> 192.0 (0.79 -> 0.86) | 984 -> 949 | 8.3 -> 11.4 | 3852 -> 4018 |
+  | mixed 128 | etd32 | 809.2 -> 802.1 (0.91 -> 0.90) | 3628 -> 3655 | 46.6 -> 39.9 | 8483 -> 8904 |
+  | large 8 | eva25f-1 | 49.1 -> 48.9 | 287 -> 287 | 0.3 -> 0.3 | 3348 -> 3344 |
+  | large 32 | eva25f-1 | 200.7 -> 199.8 | 1163 -> 1163 | 4.3 -> 4.0 | 5060 -> 5002 |
+  | large 128 | eva25f-1 | 818.7 -> 816.6 | 4703 -> 4717 | 38.3 -> 34.5 | 10820 -> 10569 |
+  | mixed 32 | eva25f-1 | 189.6 -> 189.0 | 884 -> 884 | 0.5 -> 0.5 | 5530 -> 5524 |
+  | mixed 128 | eva25f-1 | 805.3 -> 774.4 | 3537 -> 3391 | 2.5 -> 2.6 | 10016 -> 10395 |
+
+  Reading: the copy phase per evacuated word is unchanged (the sentinel
+  store is one per target page); the policy outcomes move both ways
+  within the spread of trajectory changes (the longest pause against the
+  C++ collector: large 0.64 / 0.67, mixed 0.86 / 0.90 at 26-106 MB; the
+  0.9x criterion of section 5 holds on every workload in these runs, with
+  mixed 128 at 0.90). large 8 (6.6 MB, below the criterion's range) is
+  worse in this run. A less strict check (counting the current target's
+  room exactly instead of as one page) would stop later; it needs the
+  room in the pairing invariant and is not done. Verify mode
+  (`TOIT_SANDBOX_GC_VERIFY=1`, large 8 and mixed 8, modes evt10, evt25,
+  eva25f-1, eva10f0: 388 evacuations, the pre-check firing in 27 of them;
+  eva10f0 adds no pages, so its targets are pages that died, where the
+  sentinel matters): every run exit 0, no finding (`e2/logs/v2/verify.txt`).
