@@ -2644,13 +2644,21 @@ void SandboxRustCollector::verify_sweep(Chunk** chunks, uword* tused) {
 
 // The policy (SWEEP.md section 2.3): a full collection sweeps unless
 //   - it tries hard (the second attempt of the GC-and-retry protocol, the
-//     cross-process collections): a sweep frees whole pages only;
+//     cross-process collections): a sweep frees whole pages only. This rule
+//     is what makes a heap's refusals those of compaction alone: every
+//     refusal of an allocation, an external allocation, a stack growth or a
+//     received message comes after the retry loop's try-hard attempt,
+//     which compacts this heap (SWEEP.md section 6, the policy);
+//   - the heap is collected on behalf of another process (its process is
+//     suspended: a target of a cross-process, idle-process or floor
+//     collection), so every heap such a collection reaches is compacted;
 //   - the heap is at a bound a compaction may get it below: the page that
 //     asked for the collection was refused at the sandbox heap floor or by
-//     the system heap, the system refused an external allocation, or a page
-//     more would exceed the heap's quota (ObjectHeap::max_heap_size; the
-//     fillers count against it, Space::size being pages): so a program that
-//     fits after a compaction is never refused after a sweep alone;
+//     the system heap, the system refused an external allocation, the
+//     system heap is below the growth mark (the floor plus the growth
+//     headroom), or a page more would exceed the heap's quota
+//     (ObjectHeap::max_heap_size; the fillers count against it, Space::size
+//     being pages);
 //   - the heap is smaller than TOIT_SANDBOX_GC_SWEEP_MIN_KB (default 1024 KB;
 //     0: no minimum): small heaps compact every time (SWEEP.md 1.3: half of
 //     a small heap's partly live page is dead after a collection);
@@ -2660,7 +2668,7 @@ void SandboxRustCollector::verify_sweep(Chunk** chunks, uword* tused) {
 // TOIT_SANDBOX_GC_SWEEP_FORCE=compact|sweep (tests): every decision that the
 // rules above leave to the size and waste rules.
 enum RustSweepReason {
-  SWEEP_SWEEP, SWEEP_HARD, SWEEP_BOUND, SWEEP_QUOTA, SWEEP_SMALL, SWEEP_WASTE, SWEEP_FORCED, SWEEP_REASONS
+  SWEEP_SWEEP, SWEEP_HARD, SWEEP_BOUND, SWEEP_QUOTA, SWEEP_SMALL, SWEEP_WASTE, SWEEP_FORCED, SWEEP_OTHER, SWEEP_REASONS
 };
 
 static uword rust_sweep_min_bytes() {
@@ -2696,9 +2704,19 @@ static int rust_sweep_force() {
 bool TwoSpaceHeap::rust_sweep_decide(bool try_hard, int why) {
   int reason = SWEEP_SWEEP;
   ObjectHeap* heap = process_heap_;
+  Process* owner = process();
+  word floor = Process::sandbox_heap_floor();
   if (try_hard) {
     reason = SWEEP_HARD;
-  } else if (why == WHY_FLOOR || why == WHY_NOPAGE || why == WHY_OOM || heap->system_refused_memory()) {
+  } else if (owner != null && owner->is_suspended()) {
+    // Collected on behalf of another process: a target of a cross-process,
+    // idle-process or floor collection (Scheduler::scan_gc_targets suspends
+    // it), whose purpose is memory for someone else.
+    reason = SWEEP_OTHER;
+  } else if (why == WHY_FLOOR || why == WHY_NOPAGE || why == WHY_OOM || heap->system_refused_memory() ||
+             (floor > 0 && Process::system_free_bytes() < floor + Process::sandbox_growth_headroom())) {
+    // At a bound of this heap or of the system (below the growth mark,
+    // where sandboxed heaps can't grow).
     reason = SWEEP_BOUND;
   } else if (heap->has_max_heap_size() &&
              size() + heap->external_memory() + TOIT_PAGE_SIZE > static_cast<uword>(heap->max_heap_size())) {
@@ -2748,11 +2766,11 @@ static void rust_sweep_summary() {
     out = fopen(getenv("TOIT_SANDBOX_GC_SWEEP_TRACE"), "a");
     if (out == null) return;
   }
-  fprintf(out, "[rust-sweep-summary] sweeps=%u compactions: hard=%u bound=%u quota=%u small=%u waste=%u forced=%u"
+  fprintf(out, "[rust-sweep-summary] sweeps=%u compactions: hard=%u bound=%u quota=%u small=%u waste=%u forced=%u other=%u"
                   " call_ms: sweep=%llu compact=%llu max_call_us: sweep=%u compact=%u max_waste_kb=%llu\n",
           get(rust_sweep_counts[SWEEP_SWEEP]), get(rust_sweep_counts[SWEEP_HARD]), get(rust_sweep_counts[SWEEP_BOUND]),
           get(rust_sweep_counts[SWEEP_QUOTA]), get(rust_sweep_counts[SWEEP_SMALL]), get(rust_sweep_counts[SWEEP_WASTE]),
-          get(rust_sweep_counts[SWEEP_FORCED]),
+          get(rust_sweep_counts[SWEEP_FORCED]), get(rust_sweep_counts[SWEEP_OTHER]),
           static_cast<unsigned long long>(rust_sweep_call_us[0].load() / 1000),
           static_cast<unsigned long long>(rust_sweep_call_us[1].load() / 1000),
           get(rust_sweep_max_call_us[0]), get(rust_sweep_max_call_us[1]),
@@ -2773,7 +2791,7 @@ static void rust_sweep_record(bool swept, int reason, uword pages_before, uword 
   static std::atomic<bool> registered{false};
   if (!registered.exchange(true)) atexit(rust_sweep_summary);
   if (!rust_sweep_trace()) return;
-  static const char* const names[SWEEP_REASONS] = { "sweep", "hard", "bound", "quota", "small", "waste", "forced" };
+  static const char* const names[SWEEP_REASONS] = { "sweep", "hard", "bound", "quota", "small", "waste", "forced", "other" };
   fprintf(stderr, "[rust-sweep] %s reason=%s pages=%zu->%zu live_kb=%zu waste_kb=%zu build_us=%u call_us=%u apply_us=%u\n",
           swept ? "sweep" : "compact", names[reason], static_cast<size_t>(pages_before), static_cast<size_t>(pages_after),
           static_cast<size_t>(live / KB), static_cast<size_t>(waste / KB), build_us, call_us, apply_us);
@@ -2799,6 +2817,12 @@ void TwoSpaceHeap::enable_copying_gc() {
   if (nursery != null && atol(nursery) > 0) gen_nursery_pages_ = static_cast<uword>(atol(nursery));
   const char* nursery_pct = getenv("TOIT_SANDBOX_GC_NURSERY_PCT");
   if (nursery_pct != null && atol(nursery_pct) > 0) gen_nursery_pct_ = static_cast<uword>(atol(nursery_pct));
+#endif
+#if defined(TOIT_SANDBOX_RUST_GC_SWEEP) && defined(TOIT_SANDBOX_GC_TAIL)
+  // The sweeping full collection is not designed for the generational modes
+  // (a minor collection over swept pages: SWEEP.md stage S3). The selection
+  // gives one mode per run; this refuses any future mode that sets both.
+  if (gen_ && rust_sweep_) FATAL("sandbox GC: the sweep modes do not combine with the generational modes");
 #endif
 #ifndef TOIT_FREERTOS
 #ifdef TOIT_SANDBOX_GC_PROTOTYPES

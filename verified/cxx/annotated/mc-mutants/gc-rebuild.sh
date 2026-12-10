@@ -247,7 +247,7 @@ gc_rebuild_mutant gc-rebuild-sweep-live ILP32 32 GC_REBUILD_SWEEP \
   "  if (false) FATAL("
 # policy: a collection that tries hard sweeps.
 gc_rebuild_mutant gc-rebuild-sweep-hard ILP32 32 GC_REBUILD_SWEEP \
-  "policy: a collection that tries hard or is at a bound (floor, refused page or allocation, quota) compacts" \
+  "policy: a collection that tries hard, is for another process or is at a bound (floor, growth mark, refused page or allocation, quota) compacts" \
   "  if (try_hard) {
     reason = SWEEP_HARD;" \
   "  if (false) {

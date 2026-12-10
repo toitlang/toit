@@ -175,6 +175,7 @@ static int nf_h;
 static int before_seq[NP];  // The slots in list order.
 static uword before_top, before_limit;
 static uword before_top_index;  // The word of heap_pages at the top.
+static uword before_current_used;  // The allocation page's bytes below the top.
 static Chunk* before_current;
 static Chunk* before_tail;
 static uword before_external, before_used;
@@ -378,6 +379,13 @@ static int rust_sweep_force() {
   return force;
 }
 static void rust_sweep_record(bool, int, uword, uword, uword, uword, uint32, uint32, uint32) {}
+// The system heap's floor, growth headroom and free bytes (process.cc):
+// any values, fixed per run (main), so that the policy property can name
+// them.
+static word floor_h, headroom_h, free_h;
+word Process::sandbox_heap_floor() { return floor_h; }
+word Process::sandbox_growth_headroom() { return headroom_h; }
+word Process::system_free_bytes() { return free_h; }
 extern "C" uword toit_gc_collect_sweep(uword* base, uword* ftab, uword nf, uword pw, uint16* ctab, uword ncls,
                                        uword sw, uword null, uword map_cid, uword list_cid,
                                        uword tomb_cid, uword large_cid, uword* mtab, uint32* mbase, uword* ltab, uword* lbase,
@@ -748,6 +756,7 @@ int main() {
     space.top_ = start_of(current) + top_words * WORD_SIZE;
     space.limit_ = start_of(current) + limit_words * WORD_SIZE;
     before_top_index = current * PW + top_words;
+    before_current_used = top_words * WORD_SIZE;
     heap_pages[before_top_index] = 1;  // Not yet flushed.
     if (nondet_bool()) {
       int t = nondet_int();
@@ -803,14 +812,29 @@ int main() {
   CXXV_ASSUME(ext <= static_cast<uword>(4 * NP) * TOIT_PAGE_SIZE);
   heap->external_memory_.store(ext);
   heap->last_allocation_result_ = nondet_bool() ? ObjectHeap::ALLOCATION_OUT_OF_MEMORY : ObjectHeap::ALLOCATION_SUCCESS;
+  // The invariant: the waste is within the bytes below the tops, the closed
+  // pages' and the allocation page's (new_space_used >= 0). Not within the
+  // closed bytes alone: after a sweep without a spare page the last kept
+  // page, where allocation goes on, may hold most of the waste.
   space_heap.copying_waste_ = nondet_ulong();
-  CXXV_ASSUME(space_heap.copying_waste_ <= space_heap.copying_closed_used_);
+  CXXV_ASSUME(space_heap.copying_waste_ <= space_heap.copying_closed_used_ + before_current_used);
   space_heap.rust_sweep_kept_ = nondet_ulong();
   CXXV_ASSUME(space_heap.rust_sweep_kept_ <= static_cast<uword>(NP));
   uword before_waste = space_heap.copying_waste_;
-  // The bounds at which the policy must compact (rust_sweep_decide): the
-  // floor, a refused page or external allocation, the quota.
-  bool at_bound = why_h == WHY_FLOOR || why_h == WHY_NOPAGE || why_h == WHY_OOM ||
+  // The system heap and the process's state: any (a heap collected as the
+  // target of another process's collection has its process suspended).
+  floor_h = nondet_word();
+  headroom_h = nondet_word();
+  free_h = nondet_word();
+  CXXV_ASSUME(0 <= floor_h && floor_h < (1 << 24) && 0 <= headroom_h && headroom_h < (1 << 24) && 0 <= free_h);
+  int state_h = nondet_int();
+  CXXV_ASSUME(0 <= state_h && state_h <= Process::SUSPENDED_AWAITING_GC);
+  sandbox.state_ = static_cast<Process::State>(state_h);
+  // The bounds at which the policy must compact (rust_sweep_decide): a
+  // collection for another process, the floor, a refused page or external
+  // allocation, the system below the growth mark, the quota.
+  bool at_bound = sandbox.is_suspended() || (floor_h > 0 && free_h < floor_h + headroom_h) ||
+                  why_h == WHY_FLOOR || why_h == WHY_NOPAGE || why_h == WHY_OOM ||
                   heap->last_allocation_result_ == ObjectHeap::ALLOCATION_OUT_OF_MEMORY ||
                   (heap->max_heap_size_ != 0 &&
                    space.size() + ext + TOIT_PAGE_SIZE > static_cast<uword>(heap->max_heap_size_));
@@ -825,7 +849,7 @@ int main() {
   space_heap.collect(try_hard);
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
   CXXV_ASSERT(!sweep_called || !(try_hard || at_bound),
-              "policy: a collection that tries hard or is at a bound (floor, refused page or allocation, quota) compacts");
+              "policy: a collection that tries hard, is for another process or is at a bound (floor, growth mark, refused page or allocation, quota) compacts");
   if (calls == 0) {
     CXXV_ASSERT(space_heap.copying_waste_ == before_waste,
                 "failure: a collection without its tables changes nothing and reports the failure");
