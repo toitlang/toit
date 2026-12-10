@@ -1413,7 +1413,7 @@ class SandboxRustCollector {
   bool sweep_ = false;
   uword waste_bytes_ = 0;
   uword kept_pages_ = 0;
-  void apply_sweep(ObjectHeap* roots, Chunk** chunks, uword* tused, uword pw);
+  void apply_sweep(ObjectHeap* roots, Chunk** chunks, uword* tused, uword pw, uword live_words);
   void verify_sweep(Chunk** chunks, uword* tused);
 #endif
 
@@ -2240,12 +2240,12 @@ void SandboxRustCollector::collect() {
                                          values, nroots, nodes, ncb, nn, tused);
     t_return_ = OS::get_monotonic_time();
     if (result == 0) FATAL("sandbox Rust GC: the page table was refused (sweep)");
-    live_bytes_ = (result - 1) << WORD_SHIFT;
+    uword live_words = result - 1;
     // S1: the roots written back (unchanged values); S2: the verdicts acted
     // on as after a compaction.
     for (word i = 0; i < nroots; i++) *slots[i] = reinterpret_cast<Object*>(values[i]);
     roots->rust_gc_apply_verdicts(nodes, external);
-    apply_sweep(roots, chunks, tused, pw);
+    apply_sweep(roots, chunks, tused, pw, live_words);
     t_end_ = OS::get_monotonic_time();
     return;
   }
@@ -2416,7 +2416,7 @@ void SandboxRustCollector::verify_and_poison(Chunk** chunks, uword* tused) {
 // bytes below the tops of the pages closed for allocation) and
 // copying_waste_, the fillers' bytes, is subtracted.
 
-void SandboxRustCollector::apply_sweep(ObjectHeap* roots, Chunk** chunks, uword* tused, uword pw) {
+void SandboxRustCollector::apply_sweep(ObjectHeap* roots, Chunk** chunks, uword* tused, uword pw, uword live_words) {
   // S3: the sentinel at each kept page's top (below its last word).
   uword kept = 0;
   uword top_words = 0;
@@ -2434,9 +2434,10 @@ void SandboxRustCollector::apply_sweep(ObjectHeap* roots, Chunk** chunks, uword*
     }
   }
   // S5: the live words are at most the sum of the tops (proved:
-  // collect_sw's postcondition; checked).
-  uword live_words = live_bytes_ >> WORD_SHIFT;
+  // collect_sw's postcondition; checked here, before they are turned into
+  // bytes, so that no shift drops a bit of a value the contract excludes).
   if (live_words > top_words) FATAL("sandbox Rust GC: %zu live words above the tops' %zu", static_cast<size_t>(live_words), static_cast<size_t>(top_words));
+  live_bytes_ = live_words << WORD_SHIFT;
   waste_bytes_ = (top_words - live_words) << WORD_SHIFT;
   kept_pages_ = kept;
 #ifndef TOIT_FREERTOS
