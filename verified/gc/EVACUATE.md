@@ -1930,10 +1930,10 @@ regression" may claim for the evacuate modes):
   page kept as the spare page change. *Measured* (9.4): the same step on
   external allocation and stack growth, 2021-2027 against 2026 on object
   allocation, 991-992 against 992 on a received message; the tests require
-  1 %. Stated as a measured property, not a guarantee; the difference is
-  bounded by the page tails a compaction loses (at most one object less
-  than a page per page), not by the evacuation's pages, which are admitted
-  against the quota (E0) and gone after the collection unless used.
+  1 %. Stated as a measured property, not a guarantee: the difference is
+  one of page-tail packing (each page of the compacted heap loses less than
+  its next object), not the evacuation's pages, which are admitted against
+  the quota (E0) and gone after the collection unless used.
 - *During the collection* a heap holds up to (E0)'s pages more: within its
   quota and, for a sandboxed process, the floor's room at each page's
   admission. A trusted heap (`rust-evacuate-all`) has neither: its target
