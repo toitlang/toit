@@ -79,7 +79,9 @@ Tags as in PAUSE.md: **[measured]** (script and log named), **[proved]**
   `collection`; the entry `collect_evacuate` and its C symbol, proof side)
   done; E5 glue and trusted text (an extension of the PROPOSED
   `sandbox_gc_sweep_verdicts`; what differs from S1-S6: section 8.8)
-  remains, 1-2 agent-weeks.
+  is done on branch `gc/evacuate-e5` (section 9: glue, tests, the proved
+  code measured: longest pause 0.63-0.88x the C++ collector's at
+  19-106 MB, the PROPOSED text 9.8).
 
 ## 1. Design (in the crate's vocabulary)
 
@@ -550,7 +552,7 @@ beats both on every workload above 6.6 MB.
 | E2 | `evshared.rs`, `evsweep.rs`, `evcopy.rs` | the sweep with the live words per page (`sweep_lv`); selection (`ev_hist`, `ev_thresh`; `sel_ok`); the copy pass: per chosen page, objects by start bits, next fit per object over targets, forwarding store, the pre-check instead of the undo; ghost placement extended per object; ensures `evshared::ev_copied` (`ev_ok`, `fwd_ok`, the copies' words at `dkey`, kept objects' words, targets dense with their tops and sentinels, kept pages `swept`) | 1970 lines (8.5) | **done**, 83 items |
 | E3b | `evupdate.rs` | `update_obj` over destinations (`uwords` with `dkey`), the walk: kept pages by start bits (as `update_heap`, with the trace's bits), target pages by size over their dense run; `update_roots` and `update_nodes` copies with `ev_word` (nodes: the mark-bit test of `node_word`); ensures `slide::slid(pl)` and `roots_upd(pl)` and `node_out` | 700-900 lines, 1.5-2 weeks | **done** (branch `gc/evacuate-e3b`, section "E3b: status") |
 | E4 | `evst.rs`, `evbridge2.rs`, `entry.rs` | the seal (`ev_seal`); `ev_pages`, `ev_done`, `lemma_ev_sw` (no evacuated page: `sw_done`); `lemma_ev_tiled` (kept: swept; targets: dense; evacuated: empty); `collect_ev` (budget 0 or no target: the sweep path); `lemma_ev_ipc`, `lemma_ev_spec` (the spec's `collection`); the proof side of the entry (`entry::collect_evacuate`, C entry behind the crate feature `evacuate`, no-panic and sizes); moved from E5 | 400-600 lines, 1 week | **done** (8.7), 22 items |
-| E5 | glue, trusted text | C++: target pages through the quota's admission, budget, the policy, `apply_sweep` unchanged; the differences from S1-S6 listed in 8.8; model-checker jobs: the sweep harness's contract (any tops, 0 anywhere) plus changed root and node words (as a compaction); trusted text (an extension of `sandbox_gc_sweep_verdicts`), independent review, the owner | 1-2 weeks | next (not on this branch) |
+| E5 | glue, trusted text | C++: target pages through the quota's admission, budget, the policy, `apply_sweep` unchanged; the differences from S1-S6 listed in 8.8; model-checker jobs: the sweep harness's contract (any tops, 0 anywhere) plus changed root and node words (as a compaction); trusted text (an extension of `sandbox_gc_sweep_verdicts`), independent review, the owner | 1-2 weeks | **done on `gc/evacuate-e5`** (section 9): glue, verify mode, tests, measurements, model-checker mode (slow-tier verdicts pending), PROPOSED text 9.8; review and owner open |
 | E6 | `evfused.rs` | optional: the sweep of a kept page and its update in one walk (the selection then uses the previous collection's live counts or a cheap per-page count) | 2-3 weeks | after measuring E1-E5 |
 
 Rules kept: new modules only, both word sizes, no assume / external_body /
@@ -1749,7 +1751,92 @@ compactions try-hard 2437, quota 3465, bound 27, other 1;
 
 ### 9.6 Model checker (ESBMC)
 
-(Pending: the model-checker work runs on branch `gc/evacuate-e5-mc`; its jobs wait for the shared model-checker memory pool. Until it reports, no clause below is tagged *model-checked* for the evacuation.)
+Harness `verified/cxx/harness/gc_rebuild.cc`, evacuation mode (compiled
+with `-DTOIT_SANDBOX_RUST_GC_EVACUATE` on top of the sweep's define;
+merged from `gc/evacuate-e5-mc`, e4f478b98 and 170647d76). Real glue code
+extracted from src/ (`mc-mutants/gc-rebuild.sh`: `add_targets`,
+`rust_evac_room`, the evacuation branch of `SandboxRustCollector::collect`,
+`apply_sweep`, `rust_sweep_decide` with `SWEEP_EVAC`, the record in
+`TwoSpaceHeap::collect`; `Process::sandbox_heap_room` real, the system's
+free bytes falling by a page per page taken). `CXXV_EVAC_ONLY` ends every
+path the policy did not decide to evacuate after its policy check (those
+paths are the sweep and compacting jobs'). The collector is a stub
+constrained by exactly what Verus gives, each `__ESBMC_assume` citing its
+item: `r == 0` (nothing written: `collect_ev`'s `None`) or `r - 1 <= nf *
+(pw - 1)` (`entry::collect_evacuate`, `collect_ev`); tops `<= pw - 1`, 0
+anywhere (`ev_pages`: evacuated 0, targets `1 ..= pw - 1`, others `swept`);
+a first line word `TG_MARK` or anything else, `TG_MARK` only with a top
+`>= 1` (`collect_ev`'s `kword` equivalence, `ev_pages`); roots and node
+words any values; the live words NOT bounded by the tops' sum (the job was
+written before 8.9 was merged, so the glue's `FATAL` path is explored;
+8.9 now proves it unreachable); other line words and mark bits scratch.
+The target pages: `allocate_chunk` gives a free page slot or nothing, any
+quota, floor, external memory, table reservation outcome, verify switch.
+ESBMC loses the provenance of the line words, so the extraction renames
+the `TG_MARK` load to a harness function that checks the address it reads.
+
+Property groups: the sweep mode's (results, pages, window, accounting,
+failure) after an evacuation, and **nodes** (the node words handed to
+`rust_gc_apply_verdicts` are the collector's), **admit** (pages added only
+for an evacuation and before the call, each only while `rust_evac_room`
+leaves a page and with tables reserved for it, never more than reserved;
+the quota and the growth mark hold after the additions when they held
+before), **waste**, **moved** (the sum of the `TG_MARK` pages' tops into
+`rust_evac_last_words_`), **policy** (never on try-hard, for another
+process, at a bound, at the quota or outside an evacuate mode; unless
+forced, only above the minimum size and with the room test).
+
+**Verdicts** (ESBMC 8.6, Bitwuzla; load 20-67):
+
+| job | configuration | verdict | CPU | memory |
+|---|---|---|---:|---:|
+| `gc-rebuild-evac/ILP32` | one page, one root, one node, no free page slot (a target page can be asked for and refused, not had) | 1764 properties passed | 566 s (603 s) | 2.8 GB |
+| `gc-rebuild-evac/LP64` | the same | 1763 properties passed | 1848 s | 7.1 GB |
+| mutants `-roots`, `-nodes`, `-pages`, `-admit` (room test), `-waste`, `-moved`, `-policy` (room test dropped), ILP32 | the same | each violates exactly its group (results, nodes, pages, admit, waste, moved, policy) | 148-325 s | 2.8-3.3 GB |
+| `gc-rebuild-evac-target` (one page and one free slot: a target page added) and `gc-rebuild-evac-two` (two pages), both widths | | **no verdict yet**: detached chain (below); the target job had none at 600 s CPU | | |
+
+`-roots` mutates the write-back line the sweep shares; each job kills it
+on its own path. The try-hard exclusion is covered by
+`gc-rebuild-sweep-hard` (a first evacuation policy mutant that dropped it
+broke two properties non-deterministically). **The 150 s fast tier is not
+met**: the smallest configuration takes 520-600 s CPU on this machine (4
+kB pages 502 s, no pointer checks 429 s, tables that never grow 501 s,
+one top partition 396 s; Boolector and Z3 slower), against 334 s for
+`gc-rebuild-sweep/ILP32` and 223 s for `gc-rebuild/ILP32`; the whole
+evacuation family is in the slow tier (`model-check-jobs.sh`). Decision
+for the lead: keep it there, or put the one-page job and its mutants in
+the fast tier with an 8 GB cap as the sweep job is.
+
+**The existing families on this glue** (the lead's request): the
+compacting mutant `gc-rebuild-roots` did not apply (its text matched the
+write-back line of the compacting and of the sweep/evacuation branch: the
+sweep stage's defect); fixed (c72600261: the text includes the compacting
+branch's comment line); all 29 `gc-rebuild-*` mutants now apply exactly
+once. Fast family: `gc-rebuild-empty/ILP32` (and `-abi`, `-esp32`),
+`gc-rebuild/ILP32` (and `-abi`), `gc-rebuild-sweep/ILP32` pass; mutants
+empty-sentinel (ILP32, ILP32-esp32, LP64), roots (killed on the compacting
+path), skip, closed, window (ILP32, ILP32-esp32), sweep-window, -waste,
+-sentinel, -hard, -live, -roots, -keep each violate exactly their
+property; `gc-rebuild-empty/LP64` **no verdict** twice (out of CPU time at
+690 s and 717 s, load 24-67; the main checkout's gate run at 14:00 had the
+same; its formula is unchanged, 5560 VCCs). `gc-nodes` LP64 and ILP32 pass;
+mutants keep (both widths), verdict, free, delete, lists, queue, order each
+violate their property.
+
+**Detached**: `opentoit-sandbox-artifacts/gc-evacuate/e5/scripts/
+mc-chain-evac.sh` (setsid nohup, one job at a time, work directory
+`build/acxx-evac-slow` of the model-checker agent's worktree): log
+`opentoit-sandbox-artifacts/gc-evacuate/e5/logs/mc-evac.log`, marker
+`MC-EVAC-E5-DONE` on its last line; `gc-rebuild-evac/LP64` done (above),
+then `gc-rebuild-evac-target` ILP32, `-two` ILP32, `-target` LP64, `-two`
+LP64 (timeouts up to 43200 s).
+
+**Guards**: `mc-pitfall-check.sh`, `device-mc-check.sh` (entries "hosts
+only" for `gc-rebuild-evac`, `-target`, `-two`), `counter-access-check.sh`
+(71 accesses, all listed; new configuration `host-rgc-evac`; `add_targets`
+listed as a writer of the page list and its call from `collect`) and
+`render.sh --check` pass; the verification epoch is unchanged (e9d0cdb2,
+`cmake -DMODE=check`), no update needed (logs `guard-*.log`).
 
 ### 9.7 Proof gaps
 
@@ -1822,13 +1909,13 @@ jobs with a verdict, 9.6):
 | clause | backing |
 |---|---|
 | requires | *proved*: `entry::collect_evacuate` ensures `r == 0 \|\| 1 <= r <= nf * pw`; `r == 0` is checked (`FATAL`). |
-| E0 | *tested*: verify mode checks after the additions that the heap is within its quota (`add_targets`; every run of 9.4); `evacuate-refusal-test` and `evacuate-test`'s quota scenario add target pages near the quota (with nothing moved: the refusal step within 1 %, the compacting collector's on 3 of 4 paths). *Reviewed*: the reservation before the additions, the per-page test, the floor's part (no floor job runs in this configuration, as for the mutator's pages, 6.1 not covered). |
-| S1 | *proved*: the values written back are the survivors' new addresses (`evst::ev_done`'s `ip_collected` with `update::roots_upd` under `naddr(pl)`, from `evupdate::ev_update_roots`; the whole collection a spec collection: `evbridge2::lemma_ev_spec`). *Tested*: verify mode (every root the start of a kept object). |
-| S2 | *proved*: the verdicts and written words are `fin_done`'s for the evacuation's state (`evupdate::ev_update_nodes`, `icollect::lemma_fate_ip`). *Reviewed*: FREE's address and size read before the call (`rust_gc_fill_nodes`, shared). |
-| S3 | *run-time checked*: the three `FATAL`s; *proved* never to fire for a top (`evst::ev_pages`: target tops in `1 ..= pw - 1`, the others `swept`, `e <= pw - 1`) and for the live words (8.9: `collect_ev` ensures `lw <= stops(tup)`). *Proved* (collector side): every live reference of the result points below the top of a page with a non-zero top (`ev_done`: `ip_collected`'s pages, `ev_pages`: the evacuated pages' tops are 0 and no destination lies on them, `evplace::ev_ok`), so freeing the pages of top 0 frees no live object. *Tested*: verify mode (no reference into a page of top 0; the list's pages walked to their tops) in every run of 9.4. |
-| S4 | *proved*: the pages after the evacuation are tiled up to their tops (`evst::lemma_ev_tiled`: kept pages swept, target pages dense, evacuated pages empty), so bumping from a top keeps them tiled. *Reviewed*: 6.1's S4 review (the window code is `apply_sweep`'s). |
-| S5 | *proved*: `lw == tlive` and `lw <= stops` (the waste is not negative); the pages whose first line word is `TG_MARK` are exactly the target pages (`collect_ev` ensures `kword == TG_MARK <==> tg.contains(p)`), each dense with copies up to its top (`ev_pages`: `tdense`). *Tested*: the cargo test `run_ev` checks that the targets' tops add up to the words moved; verify mode checks the targets dense and the sum at most the budget. |
-| S6 | unchanged code (`apply_sweep`). |
+| E0 | *tested*: verify mode checks after the additions that the heap is within its quota (`add_targets`; every run of 9.4); `evacuate-refusal-test` and `evacuate-test`'s quota scenario add target pages near the quota (with nothing moved: the refusal step within 1 %, the compacting collector's on 3 of 4 paths). *Reviewed*: the reservation before the additions, the per-page test, the floor's part (no floor job runs in this configuration, as for the mutator's pages, 6.1 not covered). *Model-checked* (one page, no free page slot, ILP32 and LP64: `gc-rebuild-evac`): group "admit": no page is asked for unless the evacuation was decided, the room test and the table reservation come first, a refused page ends the additions and skips nothing, the quota and the growth mark hold afterwards; mutant `-admit` (room test dropped). **Not model-checked: a target page actually added** (`gc-rebuild-evac-target`, `-two`: no verdict yet). |
+| S1 | *proved*: the values written back are the survivors' new addresses (`evst::ev_done`'s `ip_collected` with `update::roots_upd` under `naddr(pl)`, from `evupdate::ev_update_roots`; the whole collection a spec collection: `evbridge2::lemma_ev_spec`). *Tested*: verify mode (every root the start of a kept object). *Model-checked* (one page, ILP32 and LP64: `gc-rebuild-evac`): group "results", each root slot holds the value the stub wrote; mutant `-roots`. |
+| S2 | *proved*: the verdicts and written words are `fin_done`'s for the evacuation's state (`evupdate::ev_update_nodes`, `icollect::lemma_fate_ip`). *Reviewed*: FREE's address and size read before the call (`rust_gc_fill_nodes`, shared). *Model-checked* (one page, ILP32 and LP64): group "nodes", `rust_gc_apply_verdicts` (a stub) called once, after the roots, with the node words the stub wrote; mutant `-nodes`. What that function does with each verdict: the approved `gc-nodes*` jobs (pass on this glue, 9.6). |
+| S3 | *run-time checked*: the three `FATAL`s; *proved* never to fire for a top (`evst::ev_pages`: target tops in `1 ..= pw - 1`, the others `swept`, `e <= pw - 1`) and for the live words (8.9: `collect_ev` ensures `lw <= stops(tup)`). *Proved* (collector side): every live reference of the result points below the top of a page with a non-zero top (`ev_done`: `ip_collected`'s pages, `ev_pages`: the evacuated pages' tops are 0 and no destination lies on them, `evplace::ev_ok`), so freeing the pages of top 0 frees no live object. *Tested*: verify mode (no reference into a page of top 0; the list's pages walked to their tops) in every run of 9.4. *Model-checked* on one page only (ILP32 and LP64): the page kept with its sentinel or kept empty as the only page, the three `FATAL`s (the live-words one reachable in the stub, which predates 8.9); mutant `-pages`. Freeing, a spare page beside kept pages, several pages: *tested* (above), no verdict (`-two`). |
+| S4 | *proved*: the pages after the evacuation are tiled up to their tops (`evst::lemma_ev_tiled`: kept pages swept, target pages dense, evacuated pages empty), so bumping from a top keeps them tiled. *Reviewed*: 6.1's S4 review (the window code is `apply_sweep`'s). *Model-checked* on one page (ILP32 and LP64): group "window" after an evacuation. |
+| S5 | *proved*: `lw == tlive` and `lw <= stops` (the waste is not negative); the pages whose first line word is `TG_MARK` are exactly the target pages (`collect_ev` ensures `kword == TG_MARK <==> tg.contains(p)`), each dense with copies up to its top (`ev_pages`: `tdense`). *Tested*: the cargo test `run_ev` checks that the targets' tops add up to the words moved; verify mode checks the targets dense and the sum at most the budget. *Model-checked* (one page, ILP32 and LP64): groups "waste" and "moved" (the sum of the `TG_MARK` pages' tops, read through a harness function that checks the address, ESBMC losing the line words' provenance); mutants `-waste`, `-moved`. |
+| S6 | unchanged code (`apply_sweep`). *Model-checked* (one page, ILP32 and LP64): mark bits cleared on every page. |
 
 **The policy and the heap quota** (not a clause; what "no out-of-memory
 regression" may claim for the evacuate modes):
@@ -1958,4 +2045,20 @@ together with this text and SWEEP.md 6.2 (whose new wordings these extend;
 
 ### 9.10 What remains
 
-(Filled in at the end of the stage.)
+- The detached model-checker chain's verdicts (`gc-rebuild-evac-target`
+  and `-two` at both widths; 9.6); until then E0's "a page added" and S3's
+  multi-page cases are *tested* only. The lead's decision on the fast tier
+  (9.6).
+- The independent review of 9.8, then the owner; nothing of 9.8 is in force.
+  H-GC-R (9.8 item 5) needs the owner's decision: the heap-bound theorem's
+  hypothesis "a non-empty subset, none added" does not hold for an
+  evacuation.
+- Time on a quiet machine (thread CPU here at load 26-53).
+- The trace's hole penalty in the evacuate mode's sweeps (9.5.1): a page
+  lookup without the contiguity assumption, or a glue policy that keeps
+  freed evacuated pages for the next allocations; measure first.
+- E6 (fused sweep and update) for the longest pause at small heaps
+  (9.5.4).
+- Seed/name stress for the functions 8.9 changed (`bench_crate.sh`, not
+  run).
+- The firmware build comparison (9.9: argued from the text, not built).
