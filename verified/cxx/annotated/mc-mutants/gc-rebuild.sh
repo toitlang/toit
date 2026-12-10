@@ -151,10 +151,14 @@ done
 
 # The other groups: one mutant each, ILP32 (the faster width).
 # results: the roots not written back.
+# (The compacting branch's write-back, with its comment: the sweep branch
+# has the same line, indented further, which the line alone also matches.)
 gc_rebuild_mutant gc-rebuild-roots ILP32 32 GC_REBUILD \
   "results: every root slot holds the value the collector wrote at its position" \
-  "  for (word i = 0; i < nroots; i++) *slots[i] = reinterpret_cast<Object*>(values[i]);
-" ""
+  "  // acted on (TRUSTED.md section 10, \"after the call\").
+  for (word i = 0; i < nroots; i++) *slots[i] = reinterpret_cast<Object*>(values[i]);
+" "  // acted on (TRUSTED.md section 10, \"after the call\").
+"
 # accounting: the allocation page's bytes counted as closed too.
 gc_rebuild_mutant gc-rebuild-closed ILP32 32 GC_REBUILD \
   "accounting: the used bytes are the live bytes" \
