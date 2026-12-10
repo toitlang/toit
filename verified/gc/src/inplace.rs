@@ -258,11 +258,18 @@ pub fn finish(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, tused:
         ip_collected(*c, h, ip_st(*c, h, mk, pl, *final(fp), *final(rp), *final(tup), tn as int), rptr, rv, rvp, tused, tn as int),
         crate::tiling::kept_dense(h, ip_st(*c, h, mk, pl, *final(fp), *final(rp), *final(tup), tn as int), tn as int),
 {
+    #[cfg(not(feature = "fused-slide"))]
     update_heap(c, m, l, Ghost(h), Ghost(mk), Ghost(pl), Ghost(rvp), Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(mb), Tracked(lw), Tracked(fp));
     update_roots(c, m, l, rptr, rlen, Ghost(h), Ghost(mk), Ghost(pl), Ghost(rv), Ghost(rvp), Tracked(ro), Tracked(mtp), Tracked(ltp),
                  Tracked(mb), Tracked(lw), Tracked(rp));
+    #[cfg(not(feature = "fused-slide"))]
     let tn = slide(c, m, l, tused, Ghost(h), Ghost(mk), Ghost(pl), Ghost(rvp), Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(mb), Tracked(lw),
                    Tracked(fp), Tracked(tup));
+    // With the crate feature `fused-slide` (hosts): the heap's update done
+    // by the slide (`fslide::fslide`, one walk), the same result.
+    #[cfg(feature = "fused-slide")]
+    let tn = crate::fslide::fslide(c, m, l, tused, Ghost(h), Ghost(mk), Ghost(pl), Ghost(rvp), Tracked(ro), Tracked(mtp), Tracked(ltp),
+                                   Tracked(mb), Tracked(lw), Tracked(fp), Tracked(tup));
     proof {
         lemma_ip_objs(*c, *m, *l, h, mk, *lw, pl, rv, rvp, *fp, *rp, rptr, tused, *tup, tn as int);
         crate::tiling::lemma_kept_dense(*c, h, mk, pl, *fp, *rp, tused, *tup, tn as int);

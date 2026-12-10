@@ -41,6 +41,9 @@ page-guess = []
 # Hosts as well: the page guess's quotient by a shift instead of a division
 # (src/pshift.rs; verified/gc/PAUSE.md section 4).
 page-shift = []
+# Hosts as well: the update of the heap fused into the slide, one walk
+# instead of two (src/fslide.rs; verified/gc/PAUSE.md section 8).
+fused-slide = []
 
 [dependencies]
 vstd = { version = "=0.0.0-2026-11-01-0251", default-features = false }
