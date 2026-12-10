@@ -478,7 +478,7 @@ pub proof fn theorem_initial(p: Program2, c: Cert, trusted: bool, heap0: Seq<Hea
         wf(p, c, initial_state(p, heap0, globals0)),
 
 ==============================================================================
-Top-level theorems: crate gc (20)
+Top-level theorems: crate gc (21)
 ==============================================================================
 
 --- lemma_roots_cover_live  (gc/src/bridge.rs)
@@ -740,6 +740,17 @@ pub proof fn lemma_same_abstraction(c: Ctx, o: AObj)
     requires obj_ok(o), htag(hdr(o)) == STACK_TAG, red(c, o) > 0,
     ensures same_abstraction(o, cimg(c, o)), stop(cimg(c, o)) == stop(o) - red(c, o), slen(cimg(c, o)) == slen(o) - red(c, o),
 
+--- lemma_swept_otiled  (gc/src/sweep.rs)
+pub proof fn lemma_swept_otiled(c: Ctx, h: H, mk: Mk, fp: Map<(int, int), PointsTo<usize>>,
+                                oc: OCtx, h2: H, ol: Map<int, (int, int)>, op: Map<(int, int), PointsTo<usize>>)
+    requires
+        heap_ok(c, h), oc.no == c.nf,
+        forall|p: int| 0 <= p < c.nf ==> #[trigger] swept(c, h, mk, fp, p, oend(oc, p)),
+        forall|j: int| #[trigger] ol.contains_key(j) <==> marked(mk, j) && from(h, j),
+        forall|j: int| #[trigger] ol.contains_key(j) ==> ol[j] == h.loc[j] && size(h2, j) == size(h, j),
+        forall|p: int, o: int| 0 <= p < c.nf && 0 <= o < oend(oc, p) ==> #[trigger] op[(p, o)] == fp[(p, o)],
+    ensures otiled(c, oc, h2, ol, op), obounds(oc, h2, ol), oapart(h2, ol),
+
 --- lemma_ip_done_dense  (gc/src/tiling.rs)
 pub proof fn lemma_ip_done_dense(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>,
                                  ncb: int, nn: int, tused: *mut usize, tn: int)
@@ -895,7 +906,7 @@ pub fn vprogram_of<'a>(e: &'a ExecProgram, methods: MTable<'a>, h: u16) -> (r: V
     ensures vview(&r) == pview2(e),
 
 ==============================================================================
-Verified exec entry points: crate gc (6)
+Verified exec entry points: crate gc (7)
 ==============================================================================
 
 --- collect_inplace  (gc/src/entry.rs)
@@ -1021,6 +1032,33 @@ pub fn copy_elements_rs(heap: &mut Heap, dst: usize, to: usize, src: usize, from
         from + n <= old(heap).objs()[s].body->Array_0.len(),
         rs_inv(*old(heap), yb),
     ensures rs_inv(*final(heap), yb),
+
+--- collect_sw  (gc/src/sweepst.rs)
+pub fn collect_sw(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize, tused: *mut usize,
+                  Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(nodes): Ghost<Seq<Node>>,
+                  Tracked(st): Tracked<&mut St>, Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
+                  Tracked(mb): Tracked<Map<(int, int), PointsTo<u32>>>, Tracked(nm): Tracked<&mut Map<int, PointsTo<usize>>>,
+                  Tracked(tup): Tracked<&mut Map<int, PointsTo<usize>>>) -> (r: Option<Tracked<Mk>>)
+    requires
+        ctx_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), others_ok(h, ro.others), c.smin == usize::MAX,
+        from_ok(*c, h, old(st).fp), roots_in(*c, h, old(st).rp, rptr, rv), rv.len() == rlen,
+        mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), mperm(*c, *m, mb),
+        c.map_cid != c.list_cid, keys_ok(h, nodes, ncb as int),
+        ncb <= nn, nodes.len() == nn,
+        forall|q: int| 0 <= q < ncb ==> (#[trigger] nodes[q]).kind <= KIND_WEAK_QUEUED,
+        forall|q: int| ncb <= q < nn ==> (#[trigger] nodes[q]).kind == KIND_VM,
+        forall|q: int| 0 <= q < nn ==> slot_ok(*c, h.objs.len() as int, (#[trigger] nodes[q]).key)
+            && slot_ok(*c, h.objs.len() as int, nodes[q].lam) && !nodes[q].hid && !nodes[q].zap,
+        nodes_mem(*old(nm), nptr, nn as int),
+        forall|q: int| 0 <= q < nn ==> #[trigger] node_in(*old(nm), h, nodes[q], q),
+        c.nf >= 1, tused@.addr + c.nf * W <= usize::MAX,
+        forall|p: int| 0 <= p < c.nf ==> #[trigger] wperm_ok(*old(tup), p, tused, p),
+    ensures
+        match r {
+            Some(mk) => sw_done(*c, h, sw_st(*c, h, mk@, final(st).fp, final(st).rp, *final(tup)), rptr, rv, nodes, *final(nm),
+                                ncb as int, nn as int, tused, mk@),
+            None => *final(st) == *old(st) && *final(nm) == *old(nm),
+        },
 
 ==============================================================================
 Verified exec entry points: crate vmverify (0)

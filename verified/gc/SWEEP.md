@@ -530,6 +530,15 @@ holds no marked object, and no word of a marked object changed
 
 - `verified/gc/check.sh`: all sections pass, 653 verified at both widths.
 - `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,rlimit-margin,audit`:
-  see the artifacts README (result recorded there).
-- Device code: `gc-generational/cmpcode.sh` against 9897dd143: see the
-  artifacts README.
+  passed (spec 1277, core 1369, core-split 1371 at 64 bits; 1277/1371/1373
+  at 32; cargo core 1369; gc 653 at both widths; rlimit margin passed, the
+  largest gc function is still `fin::fin_node` at 39.8 %, none of the new
+  functions is in the top 10, so each is below 33 %; audit passed: the gc
+  escape hatches unchanged, 16 `assume_new` and 1 `external_body`, all in
+  `entry::derive`). `verified/THEOREMS.txt` regenerated (one new entry,
+  `sweep::lemma_swept_otiled`).
+- Device code: `gc-generational/cmpcode.sh WT 9897dd143`: the device
+  staticlib with the collector disassembles identically after
+  normalization for xtensa-esp32-none-elf (toolchain toit-esp) and
+  thumbv7m-none-eabi (.text 120845 and 107174 bytes, as at the base): the
+  new modules are not linked.
