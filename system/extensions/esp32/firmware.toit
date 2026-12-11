@@ -25,10 +25,10 @@ class FirmwareServiceProvider extends EmbeddedFirmwareServiceProviderBase:
     super "system/firmware/esp32"
 
   is-validation-pending -> bool:
-    return (ota-state_ & OTA-STATE-VALIDATION-PENDING_) != 0
+    return (ota-state_ OTA-STATE-VALIDATION-PENDING_) != 0
 
   is-rollback-possible -> bool:
-    return (ota-state_ & OTA-STATE-ROLLBACK-POSSIBLE_) != 0
+    return (ota-state_ OTA-STATE-ROLLBACK-POSSIBLE_) != 0
 
   validate -> bool:
     return ota-validate_
@@ -127,7 +127,13 @@ ota-end_ size/int checksum/ByteArray? -> none:
 OTA-STATE-VALIDATION-PENDING_ /int ::= 1 << 0
 OTA-STATE-ROLLBACK-POSSIBLE_  /int ::= 1 << 1
 
-ota-state_ -> int:
+/**
+Returns the OTA-STATE-* bits selected by $mask.
+
+Only the requested states are computed: $OTA-STATE-ROLLBACK-POSSIBLE_ verifies
+  the image in the other OTA partition, which is slow.
+*/
+ota-state_ mask/int -> int:
   #primitive.esp32.ota-state
 
 ota-validate_ -> bool:
