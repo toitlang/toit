@@ -1,0 +1,537 @@
+# Small heaps: device-size measurement, promotion granularity, aging
+
+Branch `gc/small-heaps` (from `gc/gen-sweep-policy` 9739ab43a; a SIDE
+branch, hosts only; everything it says about T1/T2 is PROPOSED and nothing
+here reaches the main line without the owner). Durable copy, scripts,
+programs, prototype diffs and logs: `opentoit-sandbox-artifacts/gc-small-heaps/`.
+
+Tags: **[measured]** (script and log named), **[tested]**, **[read]**,
+**[estimate]**. No proof was added or changed on this branch.
+
+## 0. Short version
+
+- **A measurement error first.** The measurement glue of the earlier
+  studies printed 8 lines (`HWC src=minor`, `MINOR`) inside every proved
+  minor collection's counter window, about 4.5 Kinstr each: about 37 Kinstr
+  per minor collection on the 32-bit host and 32 on the 64-bit one were the
+  measurement's (section 1.2). GENSWEEP.md 8.1's "glue 45 K" of a small minor
+  collection is mostly that; the real glue is 11-28 Kinstr on small heaps.
+  The study's totals for proved minor collections are overstated by that much
+  (alloc 100, 64-bit: 9.0x -> 8.1x of the C++; 32-bit: 1.18x -> 0.84x). All
+  numbers below exclude the prints (`scripts/defer-prints.pl`).
+- **Device proxy** (32-bit host, 4 kB pages, the proved-collector options;
+  section 1): the C++ collector on devices DOES scavenge: its new space is one
+  page (`semi_space_size_ = TOIT_PAGE_SIZE`, 4 kB there) with one-scavenge
+  aging (the water mark). Against it, **the proved compacting collector
+  alone costs 2.9-44x the C++'s GC instructions** on the allocating
+  workloads (alloc 100 31x, 3 x alloc 200 44x, steady 17x, service 5.7x,
+  device-like programs under a 256 kB cap 3.9x; only the sandboxed
+  `gcload` heaps are at 0.55-1.03x), **the combined modes 0.19-1.0x** (both
+  `msweep` and `mevac`, every workload). So a generational mode is worth
+  having at device sizes, and the compacting collector alone is not the
+  right device collector for allocating programs. The combined modes' gap
+  at device sizes is **memory**, not time: peak pages 1.4-3.2x the C++'s on
+  every uncapped small heap (under a heap cap of 64-256 kB all collectors
+  sit at the cap).
+- **Options** (section 3), ranked: (d) **aging** (a minor collection whose
+  survivors fit in part of one page keeps that page young) changes no proved
+  statement and T1/T2 in five sentences; (P) counting the old pages' free
+  tails as waste in the sweep policy changes no statement and no T1/T2
+  sentence; (e) cheaper glue (persistent sorted old starts, word-wise card
+  checks) changes neither, gains little; (a) promotion into the old tail by
+  evacuation, (b) a mid-page young boundary, (c) the tail nursery need new
+  proofs of 6-10 agent-weeks each and change T1/T2 more.
+- **Prototypes** (section 4): aging + tails-as-waste in the sweep mode
+  (`msweep:a50+ac+wt`) meets the abandon criterion on the device proxy:
+  **alloc 100 1.98x instructions at 0.97x peak pages, 3 x alloc 200 1.21x at
+  1.20x** (steady 1.18x / 0.96x, service 1.67x / 1.04x, alloc 800 0.53x /
+  1.35x). Aging alone: alloc 100 0.97x / 1.45x, 3 x alloc 200 0.62x / 1.47x.
+  On the 64-bit host (32 kB pages) no option meets it: aging trades the full
+  collections for heavier minor collections (alloc 100 8.1x -> 8.9x at peak
+  2.0 -> 1.5x; with `wt` 9.8x at 1.0x). Large heaps: aging is neutral or
+  better (2 x large 8 1.31 -> 1.12-1.33x, mevac large 8 0.97 -> 0.83x);
+  `wt` raises the longest pause there (1.4-2.7x) and is for small heaps only.
+- **Implemented** (hosts, both off by default, section 5):
+  `TOIT_SANDBOX_GC_AGE_PCT` (aging with precise card retention) and
+  `TOIT_SANDBOX_GC_WASTE_TAILS`. Verify-mode tests: section 5.4. With aging
+  on, T1/T2 must read as section 5.2 says (not changed in `entry.rs`: the
+  default configuration is the one the PROPOSED texts describe).
+- **Plan** (section 6): for devices, aging + `wt` needs no proof; the two
+  facts its E7 argument cites can be made theorems in about a week (section
+  5.3). For desktops' tiny heaps the remaining gap is the minor collection's
+  fixed cost and whole-page promotion with 32 kB pages; only (a) addresses
+  it (estimate 1.9x on alloc 100, 64-bit), at 6-10 agent-weeks.
+
+## 1. The device proxy [measured]
+
+### 1.1 Method
+
+- Build: a measurement copy of the branch (`scripts/mk-msrc.sh` with
+  `W32=1`: `toolchains/host32.cmake`, `-DTOIT_HOST_SMALL_PAGES=ON`, the four
+  proved-collector options and the prototypes' statistics), the configuration
+  `verified/check.sh --only sandbox-4k` uses (`tools/host-small-pages.sh`),
+  plus the time study's glue (GC1 lines with hardware counters, user mode,
+  pinned; `GENF`, `MINOR`, glue ticks). The 64-bit copy is the same glue on
+  `toolchains/host.cmake`. Instruction counts repeat to the instruction
+  between runs; cycles were taken at load 7-15 on 32 threads.
+- Workloads: `progs/device-load.toit LIVE ROUNDS HEAP` (new: a live set of
+  LIVE kB of records, then the device suite's allocating kernels per round:
+  json, map/set, strings, gc-stress, tison, interpolation; HEAP > 0 caps the
+  trusted heap with `core.set-max-heap-size`): 30 kB at 64 and 128 kB caps,
+  60 kB at a 256 kB cap, 100 kB uncapped; GENSWEEP.md 8's small heaps
+  (`small-load.toit` alloc 100, 3 x alloc 200, alloc 800, steady 200,
+  service 100 x 2); the sandboxed `gcload.toit` (strings, worker).
+- Modes: `gen` (the C++ collector), `comp` (`rust-inplace-all`: the proved
+  compacting collector alone, what devices can enable today), `minor:g0`
+  (`rust-inplace-minor-all` with `GEN_MIN_KB=0`: compacting + minor at every
+  size), `msweep`, `mevac` (the combined modes, GENSWEEP.md 8 defaults).
+- Logs: `logs/Q32` (gen, msweep, mevac and the prototype modes), `logs/C32`
+  (comp, minor:g0), `logs/Q64`, `logs/L64` (64-bit); `logs/D32`, `logs/D64`,
+  `logs/P32`, `logs/P64` are the first runs, with the print overhead.
+
+### 1.2 The print overhead
+
+`minor-glue.pl` (GENSWEEP.md 6) printed its 7 `HWC src=minor` lines and the
+`MINOR` line between the counter reads of the collection's GC1 line; a
+`fprintf` of such a line is about 4.5 Kinstr. Measured with glue ticks
+(`scripts/glue-ticks.pl`) around each part of `collect_minor`: the part
+"write-back" was 44.6 Kinstr per minor collection with the prints, about 1
+without. `scripts/defer-prints.pl` now reads the counters around each
+measurement print and subtracts them from the GC1 line. The full
+collections' `RSX`/`RPH`/`GENF` lines were inside their windows too (1-3
+lines each, less important); the `[rust-sweep]` trace line is off now
+(`SWEEP_TRACE=0`). The C++ scavenges printed nothing inside their windows.
+
+### 1.3 Results, 32-bit with 4 kB pages (`logs/Q32`, `logs/C32`)
+
+Per workload: total GC Minstr / peak pages / longest collection Minstr;
+medians of 2 runs.
+
+| workload | C++ | comp | minor:g0 | msweep | mevac |
+|---|---|---|---|---|---|
+| device 30 kB, cap 64 kB | 1024 / 17 / 1.1 | 2683 / 16 / 1.0 | 927 / 16 / 1.0 | 996 / 16 / 1.0 | 996 / 16 / 1.0 |
+| device 30 kB, cap 128 kB | 685 / 33 / 1.2 | 2869 / 18 / 1.0 | 329 / 32 / 1.0 | 338 / 32 / 1.1 | 338 / 32 / 1.1 |
+| device 60 kB, cap 256 kB | 681 / 65 / 2.1 | 2657 / 25 / 1.7 | 219 / 64 / 1.8 | 183 / 64 / 1.8 | 183 / 64 / 1.8 |
+| device 100 kB, no cap | 489 / 61 / 2.9 | 1426 / 36 / 2.6 | 207 / 58 / 2.6 | 93 / 86 / 2.5 | 97 / 108 / 1.5 |
+| gcload strings (sandboxed) | 135 / 13 / 0.3 | 139 / 12 / 0.2 | 142 / 11 / 0.1 | 66 / 29 / 0.1 | 67 / 29 / 0.1 |
+| gcload worker (sandboxed) | 151 / 20 / 0.3 | 83 / 23 / 0.3 | 105 / 23 / 0.3 | 42 / 63 / 0.4 | 30 / 71 / 0.3 |
+| alloc 100 | 174 / 29 / 1.7 | 5417 / 17 / 1.5 | 671 / 28 / 1.5 | 147 / 80 / 1.6 | 146 / 76 / 1.0 |
+| steady 200 | 72 / 94 / 2.7 | 1229 / 57 / 2.4 | 99 / 90 / 2.5 | 44 / 272 / 3.0 | 41 / 272 / 0.8 |
+| 3 x alloc 200 | 374 / 138 / 3.2 | 16272 / 101 / 4.3 | 1011 / 164 / 4.6 | 373 / 226 / 4.8 | 376 / 233 / 2.9 |
+| service 100 x 2 | 213 / 81 / 3.3 | 1210 / 51 / 4.7 | 642 / 80 / 5.0 | 187 / 122 / 5.2 | 151 / 137 / 3.2 |
+| alloc 800 | 167 / 155 / 12.5 | 2626 / 131 / 11.7 | 111 / 210 / 11.9 | 63 / 244 / 4.3 | 63 / 244 / 4.3 |
+
+Collections per run (examples): alloc 100: C++ 12619 scavenges and 7 old-space
+collections; comp 3635 compactions; msweep 1303 minor + 90 full; device
+60/256: C++ 11124 + 95, msweep 800 + 54. The C++ collector's scavenges cost
+13-16 Kinstr each at 4 kB (a scavenge every 4 kB allocated); a proved minor
+collection 55-200 Kinstr (one every 12-40 kB).
+
+**The answer.** At device sizes a generational mode is worth having: the
+combined modes cost 0.19-1.0x the C++ collector's GC instructions on every
+workload (0.18-1.19x cycles) where the proved compacting collector alone
+costs 2.9-44x on the allocating ones. Their longest collection is at or
+below the C++'s on 9 of 11 (the C++'s longest is a mark-sweep or compaction
+of the old space too). The compacting collector alone has the smallest
+peak everywhere (0.38-1.15x): what the combined modes lose is memory, 1.4-3.2x
+the C++'s peak pages on the uncapped small heaps, 2.2-3.6x on the sandboxed
+`gcload` heaps (sweeps of 7 kB heaps, GENSWEEP.md 8.2 (b)). Under a heap cap
+(64-256 kB, as a device's free memory is) every collector holds the cap.
+Proof effort for devices therefore belongs to the minor collection and the
+policy that keeps its memory down, not to making the compacting collector
+alone faster.
+
+The 64-bit host (32 kB pages; `logs/Q64`) is different: alloc 100 8.1x,
+3 x alloc 200 6.3x, steady 1.7x, service 1.3x, alloc 800 1.4x (msweep, Minstr
+against the C++). Section 2 explains why.
+
+## 2. Where small heaps lose [measured]
+
+**Page consumption.** Every minor collection keeps at least one page and
+promotes it whole (T2). Promoted bytes and pages per MB allocated
+(`scripts/perbyte.awk`, `logs/D32`): alloc 100, 32-bit: the C++ promotes
+3 kB per MB, the proved minor collections 18 kB in 32 pages (128 kB of
+pages, 14 % full); 64-bit: 18 kB in 16 pages of 32 kB (512 kB, 3.5 % full).
+After a sweep the sparse pages stay (no compaction, the sweep's waste is the
+fillers only, not the free tails above the used words), and the heap's limit
+doubles the pages kept: alloc 100 (32-bit) went from 17 to 40 kept pages for
+the same 54 kB live over a run (`GENF` lines).
+
+**The minor collection's cost** per collection, Kinstr (`scripts/phases.awk`,
+`logs/Q32`, `logs/Q64`, msweep):
+
+| | glue | card scan | trace | places | finish (slide, update) | total |
+|---|---|---|---|---|---|---|
+| alloc 100, 32-bit | 28 | 12 | 8 | 11 | 12 | 72 |
+| alloc 800, 32-bit | 86 | 39 | 47 | 68 | 95 | 337 |
+| device 60/256, 32-bit | 30 | 25 | 28 | 25 | 52 | 163 |
+| alloc 100, 64-bit | 11-15 | 31-35 | 5 | 13 | 9 | 69-77 |
+| alloc 800, 64-bit | 45 | 49 | 51 | 80 | 104 | 328 |
+
+The glue's parts (glue ticks, alloc 800, 32-bit): old tables with the heap
+sort of the old starts 23 Kinstr, relinking and card clearing 45 Kinstr
+(both linear in the old pages, about 200 there), root walk 1, nodes 0.3,
+write-back 1. A C++ scavenge: 13-16 Kinstr (4 kB at 32-bit), 14-16 Kinstr
+(32 kB at 64-bit).
+
+**Why the 64-bit tiny heaps are 8x.** On alloc 100 (64-bit) the 977 minor
+collections cost 68 Minstr (1.8x the C++'s 2627 scavenges), the 298 full
+collections 233 Minstr: a 64 kB young space (`TRUSTED_GROWTH_PCT` gives
+trusted heaps max(2, kept / 4) pages) promotes a 32 kB page per minor
+collection into a heap of 4-8 pages, so the doubled limit is reached every
+3 minor collections. At 4 kB pages the same program promotes 4 kB per minor
+collection into a heap of 15-40 pages: 90 full collections, 52 Minstr.
+
+## 3. Options for promotion granularity
+
+Each with its change to the proved statements and to the PROPOSED T1/T2
+(`opentoit-sandbox-artifacts/trusted-texts-for-approval/README.md` 3.1, 3.2),
+and an estimate from the data.
+
+### (d) Aging: the survivors stay young while they fill little of one page
+
+**What.** When a minor collection keeps exactly one page and its new top is
+at most P % of the page, the glue does not promote it: the page list is the
+old pages then that page, which stays young (the only young page), and the
+allocation window opens at its new top. The next minor collection collects
+the survivors again with the new objects; a page is promoted when its
+survivors exceed P % or need a second page.
+
+**Forced by the proofs?** No [read]. `gmin::minor_collect` and
+`gspec::theorem_minor_collection` say nothing about what the kept pages
+become; `tiling::theorem_next_old_tiled` describes the next old space as the
+old pages with ALL kept pages appended, and an old space of the old pages
+alone is the special case of a selection (the tiling of the old pages after
+the write-back is `tiling::lemma_old_tiled_scatter`, from `minor_done` and the
+write-back's frame). The remembered set is where aging differs: T1's E7
+derives the invariant from "when the last collection returned no object was
+young" (`gen::lemma_rs_empty_young`), which aging makes false. Its
+replacement: an old object that refers to a survivor (now on the page kept
+young) referred to a young object before the collection, because the old
+objects' words after the collection are their words under the new address
+map (`gscan::lemma_old_words`, `old_words_ok`) and the address map is
+injective on live objects (`minor_objs`); so it was remembered (E7 then),
+and every young slot of a remembered object was gathered (`gscan::gathered`).
+Keeping the cards of every old page that holds a gathered slot whose
+written-back value points into the kept page therefore keeps E7 (objects do
+not span pages). The core's barrier contract is untouched (`rs_held` holds
+for every young boundary; T1 already says the core adds nothing beyond the
+marks).
+
+**T1/T2 change**: five sentences (section 5.2); no formal clause of
+`entry::derive_minor` changes.
+
+**Estimate [measured, prototype]**: 32-bit: peak pages -35-48 % on the
+allocating small heaps (alloc 100 80 -> 42, steady 272 -> 164, 3 x alloc 200
+226 -> 203, alloc 800 244 -> 208), GC instructions -38 % to +15 %. 64-bit:
+peak -25-70 %, instructions -10 % to +170 % (steady: survivors of half a
+32 kB page traced again by every minor collection of a 64 kB young space).
+
+### (P) The old pages' free tails as waste (policy)
+
+**What.** `rust_sweep_decide`'s waste rules (compact, or evacuate in the
+evacuate modes, when the waste is at least max(1 page, kept / 8)) count the
+fillers only (`copying_waste_`). With minor collections most of a small
+heap's waste is the free tails of promoted pages. Counting them makes the
+limit collections of small heaps compact or evacuate.
+
+**Statement / T1 / T2 change**: none (a rule of the sweep policy, which
+T1/T2 do not state; SWEEP.md 6.1's (S1)-(S6) do not name the waste rule's
+measure). `rust_sweep_decide` is extracted by the `gc-rebuild` jobs (section
+5.5).
+
+**Estimate [measured]**: 32-bit: peak pages to the C++'s (alloc 100 0.97x,
+steady 0.96x, service 1.04x) at 1.5-2.4x more GC instructions on those
+workloads (more, smaller full collections and more minor collections in a
+smaller heap: the young space is a quarter of the kept pages). Large heaps:
+longest pause 1.4-2.7x (`logs/L64`): small heaps only.
+
+### (e) A cheaper minor collection (glue; no proof)
+
+**What.** (e1) Keep the old pages' sorted starts across minor collections
+(append the promoted pages by a merge) instead of a heap sort per minor
+collection; (e2) test card bytes a word at a time; (e3) relink by removing
+the young suffix of the page list instead of rebuilding it. The card scan
+(`gscan::gather`) walks every dirty old page from its start (no object-start
+table): 12-49 Kinstr; an object-start table or a dirty-card summary would be
+a proof change (a new scan with its own statement) and a new trusted text
+for whoever maintains the table.
+
+**Change**: no statement, no T1/T2 sentence (T1's E6 tags `otabs_ok` and
+`rust_gen_is_old` as model-checked by `gen-glue-old-tables`,
+`gen-glue-is-old`: those jobs would need the persistent array; T2 describes
+the resulting page list, not how it is built).
+
+**Estimate [measured, prototype v2: e1 + e2]**: relinking and clearing 9.3 ->
+8.6 Kinstr per minor collection on alloc 100 (32-bit), 45 -> 39 on alloc 800;
+the sort's 4-23 Kinstr go. Below 5 % of the total on every small workload:
+not worth the model-checker work now.
+
+### (a) Promotion into the tail of the last old page (evacuation)
+
+**What.** minor = gather + trace of the young pages + evacuation of the
+survivors into the free tail of the last old page (then new pages) + update
+of the roots, the young survivors and the gathered slots. The crate's
+`evcopy`/`evupdate` do the copy with forwarding words and the update.
+
+**Proof change.** `collect_ev`'s targets are from-space pages with no marked
+object (`evplace::ev_ok`: `mfree(h, mk, dpg(pl, j))`), filled from offset 0
+(`evcopy`'s `tdense`, `lemma_top0_mfree`), and every destination is a
+from-space page (`dpg < c.nf`, `naddr` through the from-space table). An
+old page's tail is not a page of the from-space table, and its prefix holds
+old objects that the from-space model (`heap_ok`, `loc`, `in_from`) must not
+contain. Presenting the tail as "the free part of a page" via the tiling
+predicates does not reach the copy statement: the target page would have to
+enter the from table with its prefix's objects as non-from objects on a
+from page, which `fpages_ok`/`heap_ok` exclude. What is needed: targets
+outside the from table with a start offset per target (`ev_ok`'s target
+clause with `(page, offset)` from an old-page table, `tdense` from the
+offset, `naddr` for old-page destinations), a new driver (`gmin`'s
+`minor_collect` with `collect_ev` in place of `collect_ip`, the shadow
+reduction unchanged), the end-to-end theorem (a new `gspec`), and the next
+old space's tiling (the last old page's tiling extended by a dense run:
+`tiling::lemma_otiled_append`'s shape). Reusable: `gscan` (gather, scatter,
+`lemma_old_words`), `gen`'s reduction, `evupdate`'s update over destinations,
+`evword::ev_word`, `tiling`'s frame and append lemmas. Estimate 6-10
+agent-weeks (evcopy 1753 lines and evupdate 893 lines carry the from-page
+assumption throughout).
+
+**T1/T2 change**: T2's relinking sentence (no kept young page; the survivors
+are in the last old page's tail and new old pages, the young pages all
+freed); E6's `otiled` citation (a new theorem); E6's `old_ok` ("with the used
+words it returned" stays true). E7 unchanged (nothing young after the
+collection).
+
+**Estimate [estimate from the measured parts]**: 64-bit alloc 100: about
+1000 minor collections at 70-80 Kinstr plus the copy (about 2 instructions
+per survivor byte) and rare full collections (promotion 18 kB per MB: the
+limit doubles a few times per run): about 1.9x the C++ and peak near the
+C++'s. 32-bit: like aging + `wt` in memory, at aging's time.
+
+### (b) A mid-page young boundary; (c) the tail nursery
+
+**What.** (b) The young space starts at a word offset inside the last old
+page (survivors stay where they are, promoted in place; allocation continues
+in the same page). (c) Whole-page promotion, but the mutator allocates young
+objects in the promoted page's tail (T1's case T of the earlier tail-nursery
+prototype).
+
+**Proof change.** Both need the from-space to start mid-page: `ftab`
+entries are page starts, `in_from`/`loc`/`ip_pages` are whole pages, and
+`places` (the crate's widest proof, 2015 lines) and `slide` place objects
+from a page's start ("never later, order preserving"); the update's line
+words index whole pages. A start offset for the first page changes the
+placement statement and its density lemma (`tiling::lemma_pmap_dense`).
+Estimate 6-10 agent-weeks. (c) additionally changes T1's E6 `old_ok` (young
+objects above an old page's used words) and T2's fresh-page rule.
+
+**T1/T2 change**: E8 ("the young pages are the from-space"), T2's fresh-page
+rule, E6's `old_ok`; the most of all options.
+
+**Estimate**: as (a) in memory; slightly cheaper per minor collection (no
+copy of the old survivors) but the gc-tail-nursery measurement found the
+page-tail variants paid only with card marking on large heaps.
+
+### Ranking
+
+| option | gain at device size (32-bit, 4 kB) | gain at 64-bit tiny heaps | proof cost | T1/T2 change |
+|---|---|---|---|---|
+| (d) aging | memory -35-48 %, time -38..+15 % | memory -25-70 %, time -10..+170 % | none required; two facts (5.3) about 1 week to make theorems | 5 sentences (E7, scope, T2 relink and cards) |
+| (P) tails as waste | memory to 0.96-1.35x of the C++, time x1.5-2.4 | memory to 1.0x, time x1.2-1.9 | none | none |
+| (d) + (P) | **meets the criterion** (alloc 100 1.98x / 0.97x, 3 x 200 1.21x / 1.20x) | does not (9.8x / 1.0x) | as (d) | as (d) |
+| (e) glue | under 5 % | under 10 % | none | none (model-checker jobs) |
+| (a) tail evacuation | as (d)+(P) in memory, time as (d) [estimate] | about 1.9x / 1.0-1.3x [estimate] | 6-10 agent-weeks | T2 relink, E6 citation |
+| (b), (c) mid-page boundary | as (a) | as (a) | 6-10 agent-weeks | E6, E8, T2 fresh page |
+
+## 4. Prototypes and measurements against the abandon criterion [measured]
+
+Criterion (from the task): alloc 100 and 3 x alloc 200 within 2x of the C++
+collector's total GC instructions at no more than 1.3x its peak pages.
+
+Prototype diffs: `proto-v1.diff` (aging without card clearing, `wt`),
+`proto-v2.diff` (v1 + precise card retention `AGE_CARDS` + (e1) + (e2)).
+Verify mode (`TOIT_SANDBOX_GC_VERIFY=1`: the remembered-set invariant
+checked for every old object before every minor collection, the heap after)
+on alloc 100, steady 200, service 100 x 2 and device 60/256 in both combined
+modes at both widths: no stop [tested].
+
+32-bit, 4 kB pages (`logs/Q32`), against the C++: instructions / peak pages
+(a50 = `AGE_PCT=50`, ac = the precise card rule, wt = tails as waste):
+
+| workload | msweep | msweep:a50+ac | msweep:a50+ac+wt | mevac:a50+ac+wt | minor:g0+a50+ac |
+|---|---|---|---|---|---|
+| alloc 100 | 0.84 / 2.76 | 0.97 / 1.45 | **1.98 / 0.97** | 1.51 / 1.28 | 1.96 / 0.97 |
+| 3 x alloc 200 | 1.00 / 1.64 | 0.62 / 1.47 | **1.21 / 1.20** | 0.87 / 1.46 | 1.13 / 1.19 |
+| steady 200 | 0.61 / 2.89 | 0.74 / 1.74 | 1.18 / 0.96 | 0.95 / 1.19 | 1.20 / 0.96 |
+| service 100 x 2 | 0.88 / 1.51 | 0.90 / 1.43 | 1.67 / 1.04 | 0.79 / 1.56 | 3.04 / 0.99 |
+| alloc 800 | 0.38 / 1.57 | 0.37 / 1.34 | 0.53 / 1.35 | 0.42 / 1.25 | 0.45 / 1.34 |
+| device 100, no cap | 0.19 / 1.41 | 0.20 / 1.31 | 0.42 / 0.95 | 0.31 / 1.11 | 0.43 / 0.95 |
+| device 60, cap 256 kB | 0.27 / 0.98 | 0.27 / 0.98 | 0.31 / 0.98 | 0.27 / 0.98 | 0.31 / 0.98 |
+| gcload strings | 0.49 / 2.23 | 0.50 / 2.23 | 0.74 / 1.92 | 0.65 / 1.62 | 1.07 / 0.92 |
+| gcload worker | 0.28 / 3.15 | 0.24 / 3.10 | 0.25 / 3.10 | 0.22 / 3.10 | 0.70 / 1.15 |
+
+64-bit, 32 kB pages (`logs/Q64`):
+
+| workload | msweep | msweep:a50+ac | msweep:a25+ac | msweep:a50+ac+wt | msweep:a25+ac+wt |
+|---|---|---|---|---|---|
+| alloc 100 | 8.07 / 2.00 | 8.86 / 1.50 | 5.40 / 2.00 | 9.77 / 1.00 | 6.26 / 1.00 |
+| 3 x alloc 200 | 6.29 / 2.39 | 5.79 / 1.47 | 3.45 / 2.00 | 8.02 / 1.08 | 5.16 / 1.17 |
+| steady 200 | 1.68 / 5.35 | 4.67 / 1.65 | 3.80 / 1.76 | 7.25 / 0.94 | 5.60 / 0.94 |
+| service 100 x 2 | 1.30 / 1.72 | 1.29 / 1.56 | 1.26 / 1.60 | 2.23 / 0.96 | 2.23 / 0.96 |
+| alloc 800 | 1.38 / 2.00 | 1.27 / 1.41 | 1.27 / 1.41 | 1.68 / 1.32 | 1.63 / 1.35 |
+
+Large heaps, 64-bit (`logs/L64`, one run each), instructions / longest /
+peak against the C++: large 8 msweep 0.96 / 1.16 / 1.41, +a50+ac 0.97 /
+1.27 / 1.41, +wt 1.31 / 2.65 / 1.34; mevac 0.97 / 1.21 / 1.53, +a50+ac 0.83 /
+0.72 / 1.48; large 32 unchanged by aging (0.65), +wt 1.12 / 1.38; mixed 32
+0.21 everywhere, +wt 0.38 / 1.10; 2 x large 8 msweep 1.31 -> 1.33 (aging),
+mevac 1.37 -> 1.12. Aging hardly applies on large heaps (their minor
+collections keep more than one page); `wt` must not be used there.
+
+**Verdict.** On the device proxy (the product target) the glue/policy pair
+(d) + (P) meets the criterion without any proof change; aging alone meets
+the time half everywhere and halves the memory excess. On the 64-bit host no
+glue/policy option meets it; there the remaining cost is structural:
+whole-page promotion of 32 kB pages out of a 64 kB young space, and a minor
+collection's fixed 70 Kinstr against a scavenge's 15 Kinstr. Only (a), (b)
+or (c) changes the first; none of the options measured removes the second.
+
+## 5. Implemented on the branch (hosts; off by default)
+
+### 5.1 Code (`src/sandbox_gc.cc`, `two_space_heap.h/.cc`)
+
+- `TOIT_SANDBOX_GC_AGE_PCT=P` (0 = off, the default): `collect_minor` uses
+  a slot buffer of the heap's own (`rust_gen_slots_`, calloc'd, zero beyond
+  the entries the card scan wrote; zeroed again after each collection, all
+  of it after a fallback), so it learns the gathered slots. When the
+  collection kept exactly one page whose new top is at most P % of a page
+  (`rust_gen_age_wanted`), the page stays young: page list = old pages, then
+  it; the other young pages freed; the allocation window from its new top
+  (`rust_gen_age_page`); the cards of every old page cleared except the pages
+  holding a gathered slot whose written-back value points into the kept page
+  (`rust_gen_age_cards`; more than 64 such slots: every card kept). GCGEN2
+  gains `aged=` and `aged_bytes=`.
+- `TOIT_SANDBOX_GC_WASTE_TAILS=1` (off by default): with generations active,
+  `rust_sweep_decide`'s waste is the fillers plus the old pages' bytes above
+  their used words.
+- Unchanged: `TwoSpaceHeap::collect`, `copying_allocate_slow` (the aged page
+  is the current page with `copying_pages_since_gc_ = 1`: it counts as one
+  young page, and the old-tail reopening at the limit, which needs
+  `copying_pages_since_gc_ == 0`, does not apply), `rust_gen_after_full`,
+  `rust_gen_fresh_page`, `rust_gen_relink`, every proved function.
+
+### 5.2 What T1/T2 would say with aging on (PROPOSED wording; not applied)
+
+The texts in `trusted-texts-for-approval/README.md` describe the default
+(aging off) and stay true for it. With `TOIT_SANDBOX_GC_AGE_PCT` > 0 they
+would need, word for word:
+
+1. **T1, the scope paragraph**, "the young pages (`ftab`, `nf >= 1` pages:
+   the pages the heap took since the last collection that ran, the fresh
+   page that collection kept among them if it kept one, in address order)"
+   gains "and the page the last minor collection kept young (aging), if it
+   kept one".
+2. **T1, E6 `old_ok`**: "the old pages are the pages the last collection
+   that ran kept" -> "kept as old pages"; "since then allocation took young
+   pages" -> "young pages (the tail of a page kept young included)".
+3. **T1, E6 `otiled`**, after "`tiling::theorem_next_old_tiled` after a minor
+   collection": "(after a minor collection that kept its page young, the old
+   pages alone: the first `no` pages of that theorem's old space
+   [proved: to be added, 5.3 (i)])".
+4. **T1, E7, first bullet**, appended: "or, after a minor collection that
+   kept its page young, the young objects were that collection's survivors
+   (and objects allocated since); an old object that referred to one
+   referred to a young object before the collection [proved: to be added,
+   5.3 (ii), from `gscan::lemma_old_words` and `minor_objs`], so it was
+   remembered and its young slots were gathered [proved: `gscan::gathered`];
+   the C++ cleared no card of an old page holding a gathered slot whose
+   written-back value lies on the kept page [reviewed: `rust_gen_age_cards`;
+   model-checked: none yet]".
+5. **T2, relinking and cards**: after "...the young pages from `tn + 1` on
+   are freed, each exactly once; the heap gains no page": "With aging, when
+   `tn = 1` and the kept page's new top is at most `TOIT_SANDBOX_GC_AGE_PCT`
+   % of a page, the kept page instead stays young: the page list is the old
+   pages then it, the allocation window over it from its new top, the other
+   young pages freed, and the card bytes cleared are the old pages' but
+   those of 4. above". The sentence "this drops no needed mark, because
+   after the collection no object is young" gains "(with aging: by T1's E7
+   as amended)". T1's E9 gains "with aging, the slot buffer is a malloc'd
+   block of the heap's own (`rust_gen_slots_`)".
+
+The formal part of `entry::derive_minor` (its ensures) does not change; its
+doc comment (T1 word for word) would take 1.-4.
+
+### 5.3 Proofs that would back the amended E7 and E6 (not started)
+
+In the crate's vocabulary (`gen`, `gscan`, `gmin`, `tiling`):
+
+- (i) `tiling::theorem_old_tiled_aging`: from `theorem_next_old_tiled`'s
+  hypotheses, the old space `(oc, h2, ol, op)` with the old pages only (used
+  words unchanged, objects at their places, words after the write-back) is
+  `otiled`, `obounds`, `oapart`. Reuse: `lemma_old_tiled_scatter` already
+  proves the tiling; the theorem packages it with `minor_done`'s frame.
+  About 1 day.
+- (ii) `gscan::theorem_aging_remembered`: from `minor_done(c, oc, h, ol,
+  rem, st, ...)`, `rs_ok(h, rem)`: for every located old object `j` and
+  reference slot `k`, if the word at `gslot`'s place holds `enc(st.addr2,
+  AVal::Ref(i))` for a copied (young) `i`, then `rem(j)` and `(j, k)` is
+  some `gk[q]`. Reuse: `old_words_ok` (the word is `wval(obj(h, j),
+  st.addr2, k)`), `minor_objs`' distinct addresses of live objects and their
+  tag (a reference's encoding is odd, a small integer's even), `gathered`'s
+  completeness. About 3-4 days with both word sizes.
+- Glue side: a model-checker job over `rust_gen_age_cards` (bounded: the
+  kept page and the old pages' cards; property: no card of a page holding a
+  qualifying slot is changed, only the heap's own card bytes are written) in
+  the style of `gen-glue-cards`. About 2 days.
+
+### 5.4 Tests [tested]
+
+`build/host-all` (all four CMake options), verify mode:
+- sandbox ctests (`scripts/ctests.sh`, `TAG=age`) with
+  `AGE_PCT=50 WASTE_TAILS=1`: see `logs/ctest-summary.txt`;
+- the whole host ctest suite in both combined modes with aging on: see
+  `logs/rust-gc-all-*.log`.
+(Results in section 7.)
+
+### 5.5 Model-checker jobs whose extracted code changed
+
+`scripts/extracted.sh` (GENSWEEP.md 8.7's list of the functions the jobs
+extract) before and after: `TwoSpaceHeap::rust_sweep_decide` changed (the
+`waste` variable; the `#ifdef TOIT_SANDBOX_RUST_GC_GEN` block is empty in the
+configurations without the option, where `gc-rebuild` compiles it), so the
+`gc-rebuild` family's policy jobs need a re-run (`gc-rebuild-sweep`,
+`gc-rebuild-sweep-two`, `gc-rebuild-evac`, `gc-rebuild-evac-slots`; their
+harness, `verified/cxx/harness/gc_rebuild.cc`, is unchanged, so no mutant
+hash changes). No `gen-glue-*` job's function changed (`collect_minor`, which
+holds the aging branch, is not extracted; `rust_gen_relink`,
+`rust_gen_fresh_page`, `rust_gen_after_full`, `rust_gen_clear_cards`,
+`rust_gen_old_tables` are unchanged). New unextracted glue:
+`rust_gen_age_wanted`, `rust_gen_age_page`, `rust_gen_age_cards`. Not run here
+(the queue is full).
+
+## 6. Plan
+
+1. Devices (the product target): enable aging (`AGE_PCT` 50) and tails as
+   waste in the combined sweep mode for 4 kB-page builds, once the owner
+   accepts section 5.2's wording; add the two theorems of 5.3 (about a
+   week) and the `rust_gen_age_cards` job (2 days) so that the amended E7 is
+   proved and model-checked rather than reviewed. Then measure on a real
+   ESP32 (the proxy's cycles are a host's).
+2. The sandboxed tiny heaps (`gcload`: 2-3x peak in every sweep mode, 1.0-1.15x
+   with compaction): a small-heap floor for sweeping (`SWEEP_MIN_KB` of 16-64
+   kB rather than 0; GENSWEEP.md 8.2 (b) measured 1024) is policy only.
+3. Desktops' tiny heaps (64-bit, 100 kB live): (a) is the only measured
+   route to within 2x (estimate 1.9x); 6-10 agent-weeks, worth it only if
+   such heaps matter on hosts. Stages: A1 `ev_ok` with off-table targets and
+   start offsets (evplace, evword), A2 the copy (evcopy's `tdense` from an
+   offset), A3 the update over destinations (evupdate unchanged but for the
+   target walk), A4 the driver and the end-to-end theorem (a `gmin` variant
+   with the shadow reduction reused; `gspec`), A5 the next old space's tiling
+   (`tiling` append from an offset).
+4. (e) only with an object-start table for the card scan (a proof change),
+   if the card scan becomes the bottleneck on device programs (it is 12-39
+   Kinstr per minor collection here).
+
+## 7. What remains, and checks
+
+(Filled in at the end of the stage.)

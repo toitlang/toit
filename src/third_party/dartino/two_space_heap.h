@@ -379,6 +379,21 @@ class TwoSpaceHeap {
   // After any collection: the young space starts on a fresh page ([spare],
   // an empty page the collection kept, or a new one).
   void rust_gen_fresh_page(Chunk* spare);
+  // Aging (TOIT_SANDBOX_GC_AGE_PCT, off by default; SMALLHEAPS.md, PROPOSED:
+  // T1/T2 change with it): whether a minor collection that kept [tn] young
+  // pages, the first with [used] words, keeps that page young; the
+  // allocation window over its tail; the cards of the old pages after such
+  // a collection.
+  static bool rust_gen_age_wanted(uword tn, uword used);
+  void rust_gen_age_page(Chunk* chunk, uword used);
+  uword rust_gen_age_cards(Chunk* kept, uword used, const uword* slots, uword gathered);
+  // The slot buffer of the minor collections with aging: the heap's own,
+  // zero beyond the entries the last card scan wrote, so that the glue
+  // learns which slots were gathered.
+  uword* rust_gen_slots_ = null;
+  uword rust_gen_slots_capacity_ = 0;
+  uword rust_gen_aged_ = 0;            // Minors that kept their survivors young.
+  uint64 rust_gen_aged_bytes_ = 0;
   // Clears the card bytes of [chunk] (its own, GcMetadata).
   static bool rust_gen_clear_cards(Chunk* chunk, bool only_if_dirty);
   // Statistics (GCGEN2 line).
