@@ -1844,7 +1844,12 @@ pub fn do_line(c: &Ctx, m: &MCtx, l: &LCtx, pi: usize, li: usize, ms: usize, ls:
         ensures forall|k: int| e <= k < 32 * li + 32 ==> !#[trigger] mbit(*mb, pi as int, k),
         decreases c.pw as int - e as int,
     {
+        #[cfg(not(feature = "mark-scan"))]
         let r = next_marked(c, m, pi, ms, e, Tracked(&*mb));
+        // Hosts (`mark-scan`): the search ends at the line's end (or at `e`,
+        // when an object reaches past the line), GENSWEEP.md 6.3.
+        #[cfg(feature = "mark-scan")]
+        let r = crate::mscan::next_marked_lim(c, m, pi, ms, e, if e > b + 32 { e } else { b + 32 }, Tracked(&*mb));
         if r >= b + 32 {
             break;
         }

@@ -132,4 +132,73 @@ pub fn next_marked_tz(c: &Ctx, m: &MCtx, pi: usize, ms: usize, k0: usize, Tracke
     k
 }
 
+/// The next set bit at or after bit `k0` of page `pi`, searched only below
+/// `lim`: `lim` if there is none in `[k0, lim)`. `places::do_line` asks
+/// only whether a line has a marked object, so on a sparse page (a minor
+/// collection's young pages, GENSWEEP.md 6.3) it no longer reads the mark
+/// words up to the next object for every empty line.
+pub fn next_marked_lim(c: &Ctx, m: &MCtx, pi: usize, ms: usize, k0: usize, lim: usize,
+                       Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>) -> (r: usize)
+    requires
+        ctx_ok(*c), mctx_ok(*c, *m), mshape(*c, *m, *mb), pi < c.nf, ms == m.mss@[pi as int], k0 <= lim <= c.pw,
+    ensures
+        k0 <= r <= lim,
+        forall|q: int| k0 <= q < r ==> !#[trigger] mbit(*mb, pi as int, q),
+        r < lim ==> mbit(*mb, pi as int, r as int),
+{
+    let mut k = k0;
+    while k < lim
+        invariant
+            ctx_ok(*c), mctx_ok(*c, *m), mshape(*c, *m, *mb), pi < c.nf, ms == m.mss@[pi as int],
+            k0 <= k <= lim, lim <= c.pw,
+            forall|q: int| k0 <= q < k ==> !#[trigger] mbit(*mb, pi as int, q),
+        decreases lim - k,
+    {
+        let wi = k / 32;
+        let b = (k % 32) as u32;
+        proof {
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(k as int, 32);
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(c.pw as int, 32);
+            assert(wi < mwords(*c)) by (nonlinear_arith)
+                requires k < c.pw, k == 32 * (k / 32) + k % 32, c.pw == 32 * (c.pw / 32) + c.pw % 32, c.pw % 32 == 0, 0 <= k % 32 < 32,
+                    wi == k / 32, mwords(*c) == c.pw / 32;
+            assert(mb.contains_key((pi as int, wi as int)));
+            assert((wi + 1) * 32 <= c.pw) by (nonlinear_arith)
+                requires wi < c.pw / 32, c.pw == 32 * (c.pw / 32) + c.pw % 32, c.pw % 32 == 0;
+        }
+        let p = mword_ptr(c, m, ms, wi, Ghost(pi as int));
+        let x: u32 = *ptr_ref(p, Tracked(mb.tracked_borrow((pi as int, wi as int))));
+        let y = x >> b;
+        if y == 0 {
+            proof {
+                assert forall|q: int| k0 <= q < (wi + 1) * 32 implies !#[trigger] mbit(*mb, pi as int, q) by {
+                    if q >= k {
+                        lemma_word_of(k as int, q);
+                        lemma_bits_zero(x, b, (q % 32) as u32);
+                    }
+                }
+            }
+            let nk = (wi + 1) * 32;
+            k = if nk < lim { nk } else { lim };
+        } else {
+            let t = y.trailing_zeros();
+            proof {
+                lemma_next_bit(x, b, t);
+                assert(k + t < (wi + 1) * 32);
+                assert forall|q: int| k0 <= q < k + t implies !#[trigger] mbit(*mb, pi as int, q) by {
+                    if q >= k {
+                        lemma_word_of(k as int, q);
+                        assert(q % 32 == b + (q - k));
+                    }
+                }
+                lemma_word_of(k as int, (k + t) as int);
+                assert((k + t) % 32 == b + t);
+            }
+            let r = k + t as usize;
+            return if r < lim { r } else { lim };
+        }
+    }
+    k
+}
+
 } // verus!
