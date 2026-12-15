@@ -24,6 +24,7 @@ only shrink.
 | The finalizer pass (section 6) | the C++ acts on the verdicts; `weak_keys_maps`; the null object | the node array is what the C++ lists hold; the C++ unlinks, queues and frees as the verdicts say; weak-map keys are maps; `Ctx::null` is the program's null |
 | The tail bound and stack shrinking (section 7) | `tail::tiled` when `Ctx::tail`; `Ctx::smin`; `stack_copy_equiv` | the C++ gives each from-space page's used words and they are tiled by objects and one-word fillers; `smin` only decides how much a stack shrinks (any value is safe); the core reads a shrunk stack as the same state (the existing CONTRACTS.toml assumption) |
 | The VM's entry (section 10) | `entry::derive` (`external_body`, 16 `assume_new`): the crate's one derivation point; `toit_gc_collect_inplace` (a plain Rust forwarder, outside `verus!` for `no_mangle`) | the C++ hands over a heap satisfying `entry::entry_ok`, which is `icollect::collect_ip`'s precondition; what the C++ must do before and after the call (`sandbox_gc_roots`, `sandbox_gc_verdicts`, verified/CONTRACTS.toml) |
+| PROPOSED: awaiting the owner (last section) | `entry::derive_minor` (`external_body`, 27 `assume_new`), `toit_gc_collect_minor`: the minor collection's derivation point, linked only with CMake TOIT_SANDBOX_RUST_GC_GEN (hosts, default off) | T1 (GENERATIONAL.md section 9): the C++ hands over young and old pages satisfying `entry::entry_minor_ok`; T2 `sandbox_gc_minor_verdicts` |
 | Not verified | `nopanic/` (C entry points for size measurements: `unsafe` extern calls, `assume_new` for the ghost arguments), `tests/` | measurement and tests only; nothing in the VM |
 
 What is checked at run time instead of trusted: the from-space table (word
@@ -624,3 +625,76 @@ grow and can't is skipped before anything is written: the heap is unchanged
 and the allocation that asked for it fails with OUT_OF_MEMORY
 (tests/sandbox/rust-gc/table-oom-test.toit); a page whose tables can't grow
 is not added. Nothing in the glue stops the VM for want of memory.
+
+## PROPOSED: awaiting the owner
+
+**Nothing in this section is in force for a VM built without CMake
+TOIT_SANDBOX_RUST_GC_GEN (hosts only, default off; never on a device).**
+It is the integration of the generational minor collection
+(GENERATIONAL.md sections 9, 15 and 17; branch
+`gc/generational-consolidated`), listed here so that the escape-hatch list
+says what the code takes for granted; the owner has not approved the
+texts. They were corrected after three independent reviews
+(GENERATIONAL.md section 17).
+
+| Kind | Items | Statement |
+|---|---|---|
+| The minor entry | `entry::derive_minor` (`external_body`, 27 `assume_new`): the crate's second derivation point; `toit_gc_collect_minor` (a plain Rust forwarder, outside `verus!` for `no_mangle`) | T1 of GENERATIONAL.md section 9, clauses E1-E9, word for word in the doc comment of `derive_minor`; formally `entry::entry_minor_ok`. Two cases: untrusted heaps (E7 rests on the named hypothesis H-CARDS-U, whose primitive part is `[prim_cards]`) and trusted heaps (also H-ROOTS-T, E1-E5 for trusted heaps, and H-CARDS-T) |
+| After a minor | `sandbox_gc_minor_verdicts` (T2 of GENERATIONAL.md section 9; not yet in verified/CONTRACTS.toml) | what the C++ does with the results, and the policy obligation (no minor collection while an old page holds an object allocated after the last collection that ran) |
+
+**The derivation point.** `entry::derive_minor`'s postcondition: the
+contexts' executable fields are the C++'s arguments (young pages as
+`derive`'s, the old-space tables `otab`, `oused`, `cdtab`, their length
+`no`, the card bytes' provenance `cbase`), and `entry::entry_minor_ok`
+holds. `entry::collect_minor` (verified) then
+1. checks the old-space tables at run time (`gentry::check_octx`: at most
+   2^16 old pages, cards dividing a page, each page start word-aligned with
+   a page of room above it, its used words below its last word, its card
+   bytes' range without overflow): `octx_ok`, which the derivation
+   therefore does not claim (it claims only the tables' lengths,
+   `octx_shape`); on a failure it returns 0 having written nothing. It
+   does not check that `cdtab[p]` is page `p`'s card byte, nor that the
+   card bytes exist (T1's E6 says what backs those);
+2. dirties the running stack's card when the running stack is on an old
+   page (`grun::mark_running`, at `(run_p, run_o)`; `cdtab[run_p]` read from
+   the table): E7 is derived as `grun::rs_ok_but` for the running stack
+   `x`, and `grun::lemma_rs_running` turns it into `rs_ok`;
+3. calls `gmin::minor_collect` with what the derivation gave: Verus checks
+   that `entry_minor_ok`, `check_octx`'s and `mark_running`'s
+   postconditions are its precondition;
+4. returns `tn` (`1 <= tn <= nf`, proved from `minor_done`'s `ip_pages`) on
+   `MINOR_DONE`, `usize::MAX` on `MINOR_FULL`, 0 on `MINOR_BAD`.
+
+**The clauses and their backing**: T1 in GENERATIONAL.md section 9 tags
+each clause as checked at run time, proved, model-checked (the glue jobs
+`gen-glue-*`, section 16.2), VeriFast, reviewed, or assumed (the named
+hypotheses H-ROOTS-T of E1-E5, H-CARDS-U and H-CARDS-T of E7). In short:
+E1-E5 as section 10 over the young pages, approved for untrusted heaps
+only (sections 5 and 10); for trusted heaps they are the named hypothesis
+H-ROOTS-T (root completeness, well-formedness between collections,
+exclusivity: not proved, not argued beyond the untrusted case; evidence:
+the verify mode's whole-heap checks after every collection); E6's table
+contents and order are model-checked (`gen-glue-old-tables`,
+`gen-glue-relink`), its layout checked (`check_octx`, the old-prefix check), "no object beyond an old page's used
+words" checked by `collect_minor`'s refusal (`rust_gen_minor_allowed`) and
+model-checked for a skipped full collection (`gen-glue-skipped`), the
+tiling a theorem at the last collection plus reviewed facts (sizes do not
+change in place; the header's finalizer bit and other bits that do change
+are not read by the tiling or the card scan); E7 proved for the verified
+core's stores, `[prim_cards]` for the 150 primitives of the untrusted set
+(under `covered`, ESBMC parts bounded), the VM's other stores reviewed
+(H-CARDS-U), and for trusted heaps also H-CARDS-T (the trusted-only
+primitives and services, the program heap: not proved; the
+default C++ collector relies on the same cards, and the verify mode checks
+the invariant before every minor collection in the tests).
+
+**Verify mode** (hosts, `TOIT_SANDBOX_GC_VERIFY=1`; a test aid, not a
+check of the trusted base in production): before a minor collection the
+remembered-set invariant itself (every old object but the running stack
+with a young reference in a reference slot has a dirty header card; a
+violation stops the VM naming the object's class and the slot) and the old
+pages' tiling; after it every reference slot of the runtime and of every
+object on every page (old and kept young) must be the start of an object
+below its page's used words, a reference into a freed young page is
+reported as dangling, and a reachability walk from the roots checks every
+object it reaches.

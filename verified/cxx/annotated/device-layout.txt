@@ -115,6 +115,7 @@ toit::SpawnThread unmeasured a harness type (ec618_thread_spawn.cc): the thread 
 toit::SandboxRustCollector unmeasured src/sandbox_gc.cc, built only with TOIT_SANDBOX_RUST_GC (the probe builds without it): the glue's own class; the gc-rebuild jobs reach its members by name, nothing reads it as bytes
 toit::SandboxRustCollector unprobed its int64 members are the phase times (diagnostics, written and read by name); the gc-rebuild jobs run in the devices' layout too (ILP32-abi)
 toit::SandboxRustCollector::RootSlots unmeasured src/sandbox_gc.cc (TOIT_SANDBOX_RUST_GC only): a RootCallback with a pointer and a word, reached by name and through its virtual do_roots
+toit::OldPages unmeasured src/sandbox_gc.cc, built only with TOIT_SANDBOX_RUST_GC_GEN (hosts only, never for a device; the probe builds without it): the minor collection's glue's own struct, a pointer and a word; gen-glue-is-old builds it with an aggregate initializer and rust_gen_is_old reaches its members by name, nothing reads it as bytes
 
 # --- The scalar facts of abi-probe.cc (the abi configuration against a device).
 fact int32_is_int esp32,esp32s3,esp32c6,ec618 newlib's int32_t is long (glibc's int): the same width and conversions on a 32-bit target (device-differences.toml)

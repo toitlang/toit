@@ -122,6 +122,15 @@ option(TOIT_SANDBOX_RUST_GC_SWEEP "Hosts: link the proved collector's sweeping c
 # sandbox_gc_sweep_verdicts (EVACUATE.md section 9), not in force; embedded
 # builds ignore the option.
 option(TOIT_SANDBOX_RUST_GC_EVACUATE "Hosts: link the proved collector's evacuating collection (EVACUATE.md, proposed)" OFF)
+# The proved generational minor collection on top of TOIT_SANDBOX_RUST_GC (verified/gc/
+# GENERATIONAL.md section 15; stage C: its derivation point is PROPOSED,
+# awaiting the owner, verified/gc/TRUSTED.md): hosts only, default off;
+# selected per run with TOIT_SANDBOX_GC=rust-inplace-minor (untrusted
+# processes) or rust-inplace-minor-all. Not offered for devices (no Kconfig).
+if (NOT ${TOIT_IS_EMBEDDED})
+  option(TOIT_SANDBOX_RUST_GC_GEN "Link the proved minor collection (hosts; needs TOIT_SANDBOX_RUST_GC)" OFF)
+endif()
+set(TOIT_SANDBOX_RUST_GC_GEN_ENABLED OFF CACHE INTERNAL "")
 
 set(TOIT_VERIFIED_CORE_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_SANDBOX_ENABLED OFF CACHE INTERNAL "")
@@ -144,6 +153,9 @@ set(TOIT_VERIFIED_CORE_ENABLED ON CACHE INTERNAL "")
 set(TOIT_SANDBOX_ENABLED ${TOIT_SANDBOX} CACHE INTERNAL "")
 if (TOIT_SANDBOX AND TOIT_SANDBOX_RUST_GC)
   set(TOIT_SANDBOX_RUST_GC_ENABLED ON CACHE INTERNAL "")
+  if (TOIT_SANDBOX_RUST_GC_GEN AND NOT ${TOIT_IS_EMBEDDED})
+    set(TOIT_SANDBOX_RUST_GC_GEN_ENABLED ON CACHE INTERNAL "")
+  endif()
 elseif (TOIT_SANDBOX_RUST_GC)
   message(WARNING "TOIT_SANDBOX_RUST_GC needs TOIT_SANDBOX; building without the proved collector")
 endif()
@@ -223,6 +235,9 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
   else()
     # Hosts: the larger mark stack and the O(1) page guess (verified/gc/Cargo.toml).
     list(APPEND VCORE_FEATURES sandbox-gc-host)
+  endif()
+  if (TOIT_SANDBOX_RUST_GC_GEN_ENABLED)
+    list(APPEND VCORE_FEATURES sandbox-gc-gen)
   endif()
 endif()
 if (TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED)

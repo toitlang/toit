@@ -319,6 +319,12 @@ endif()
 if (TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED)
   target_compile_definitions(toit_vm PUBLIC TOIT_SANDBOX_RUST_GC_EVACUATE)
 endif()
+# The proved minor collection on top of the proved collector (verified/CMakeLists.txt,
+# TOIT_SANDBOX_RUST_GC_GEN; hosts only; src/sandbox_gc.cc). PUBLIC for the
+# same reason (TwoSpaceHeap's layout).
+if (TOIT_SANDBOX_RUST_GC_GEN_ENABLED)
+  target_compile_definitions(toit_vm PUBLIC TOIT_SANDBOX_RUST_GC_GEN)
+endif()
 # The C++ prototypes of the sandbox collectors (src/sandbox_gc.cc: the
 # copying and the in-place collector, TOIT_SANDBOX_GC=copying|inplace, the
 # heap dumps of verified/gc's differential test, TOIT_GC_STATS): hosts

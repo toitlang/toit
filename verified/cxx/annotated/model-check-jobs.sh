@@ -426,6 +426,17 @@ slow task-transfer/ILP32-abi                     3  1800
 slow heap-quota-run/ILP32-esp32                  6  1800
 slow scheduler-notify/ILP32-esp32                24  1800
 
+# The proved minor collection's glue (mc-mutants/gen.sh, hosts only): the
+# node array's job takes 191 s of CPU at LP64 (outside the queue, 4 GB, ESBMC
+# 8.6, 2026-12-04), over the fast tier's 150 s; its mutant likewise.
+slow gen-glue-nodes/LP64                          6  1800
+slow gen-glue-nodes/ILP32                         6  1800
+slow gen-glue-nodes-old-kind/LP64                 6  1800
+slow gen-glue-nodes-old-kind/ILP32                6  1800
+# Acting on the verdicts with a registered callback node (CXXV_NC=1):
+# 235 s at LP64 (ESBMC 8.6, 2026-12-09, under load), over the fast tier.
+slow gen-glue-apply/LP64                          6  1800
+
 # The whole-heap collection's finalizer nodes (mc-mutants/gc-nodes.sh): the
 # array's job (lists of up to 2/2/2 nodes) took 301 s at LP64 and acting on
 # the verdicts with 2/1/1 nodes 440 s (ESBMC 8.6, 2026-12-04/08, wall clock
@@ -440,7 +451,9 @@ done
 slow gc-nodes-array/ILP32                         6  1800
 slow gc-nodes-array-fill/ILP32                    6  1800
 # With the callable nodes' charge stubbed in the harness both ran out of
-# memory at 6 GB at LP64 (peak 5.7 GB virtual when stopped).
+# memory at 6 GB at LP64 (peak 5.7 GB virtual when stopped); with the minor
+# configuration in the harness (gc/generational-consolidated) as well (peak
+# 5.5 GB).
 slow gc-nodes-array/LP64                          8  1800
 slow gc-nodes-array-fill/LP64                     8  1800
 slow gc-nodes-array-count/LP64                    8  1800

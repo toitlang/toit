@@ -35,6 +35,12 @@ TwoSpaceHeap::~TwoSpaceHeap() {
 #ifdef TOIT_SANDBOX_RUST_GC
   free(rust_gc_tables_);
 #endif
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+  rust_gen_print_stats();
+  free(rust_gen_tables_);
+  free(rust_gen_old_);
+  free(rust_gen_used_);
+#endif
 }
 
 word TwoSpaceHeap::max_external_allocation() {

@@ -57,6 +57,11 @@ watch ::toit::SandboxRustCollector::apply_sweep
 # The evacuating collection's glue (CMake TOIT_SANDBOX_RUST_GC_EVACUATE, hosts
 # only: the host-rgc-evac configuration; verified/gc/EVACUATE.md, PROPOSED).
 watch ::toit::SandboxRustCollector::add_targets
+# The proved minor collection (TOIT_SANDBOX_RUST_GC_GEN, hosts only: the
+# host-rgcgen configuration of the check): the page list's writers.
+watch ::toit::SandboxRustCollector::collect_minor
+watch ::toit::TwoSpaceHeap::rust_gen_fresh_page
+watch ::toit::rust_gen_relink
 
 # The writers (every function that writes a counter field).
 write src/heap.cc ObjectHeap::ObjectHeap -- a new heap's first limit (the base case: heap-quota-run)
@@ -83,6 +88,12 @@ write src/sandbox_gc.cc SandboxRustCollector::collect -- the copying space's pag
 write src/sandbox_gc.cc SandboxRustCollector::apply_sweep -- hosts only (CMake TOIT_SANDBOX_RUST_GC_SWEEP, never in a device build): the copying space's page list after a sweep: the pages with a non-zero new top in table order, then at most one page of top 0 as the allocation page, the others freed (gc-rebuild-sweep, gc-rebuild-sweep-two: groups pages, window, accounting, failure; PROPOSED assumption sandbox_gc_sweep_verdicts, S3-S6, verified/gc/SWEEP.md section 6)
 # The evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE; host-rgc-evac).
 write src/sandbox_gc.cc SandboxRustCollector::add_targets -- hosts only (CMake TOIT_SANDBOX_RUST_GC_EVACUATE, never in a device build): appends the target pages of an evacuation to the copying space's page list before the call, each admitted by TwoSpaceHeap::rust_evac_room (the quota and the sandbox heap floor less the start bytes) with the tables for it, from the page pool first for a trusted heap; the heap can end the collection a page larger, within its quota (gc-rebuild-evac, -target, -two, -slots: groups admit, quota, pages, failure; apply_sweep keeps or frees them after the call; PROPOSED, verified/gc/EVACUATE.md 9.8)
+# The proved minor collection (TOIT_SANDBOX_RUST_GC_GEN, hosts only;
+# host-rgcgen). rust_gen_relink writes the list through the pointer
+# collect_minor passes (&space_->chunk_list_), which the access scan does
+# not follow: it is watched, and its one caller listed below.
+write src/sandbox_gc.cc SandboxRustCollector::collect_minor -- the page list after a minor collection, through rust_gen_relink: the old pages, then the kept young pages in table order; the first freed young page out of the list (the fresh page), the others freed; no page added (gen-glue-relink; the arguments reviewed)
+write src/sandbox_gc.cc TwoSpaceHeap::rust_gen_fresh_page -- appends the fresh page, a young page the collection kept (no page added: it was the heap's before the collection) (gen-glue-fresh)
 
 # The callers of the watched functions.
 call ObjectHeap::update_pending_limit src/heap.cc ObjectHeap::ObjectHeap -- construction (heap-quota-run)
@@ -141,3 +152,7 @@ call TwoSpaceHeap::collect_new_space src/sandbox_gc.cc TwoSpaceHeap::collect -- 
 call SandboxRustCollector::collect src/sandbox_gc.cc TwoSpaceHeap::collect -- the proved collection (gc-rebuild-*)
 call SandboxRustCollector::apply_sweep src/sandbox_gc.cc SandboxRustCollector::collect -- hosts only (TOIT_SANDBOX_RUST_GC_SWEEP): after a sweep (gc-rebuild-sweep*)
 call SandboxRustCollector::add_targets src/sandbox_gc.cc SandboxRustCollector::collect -- hosts only (TOIT_SANDBOX_RUST_GC_EVACUATE): before an evacuation, after the tables for the heap's own pages (gc-rebuild-evac*)
+call SandboxRustCollector::collect_minor src/sandbox_gc.cc TwoSpaceHeap::collect -- the minor collection (TOIT_SANDBOX_RUST_GC_GEN; only when rust_gen_minor_allowed, which collect_minor checks again; the sequencing reviewed)
+call rust_gen_relink src/sandbox_gc.cc SandboxRustCollector::collect_minor -- the relinking after MINOR_DONE (gen-glue-relink)
+call TwoSpaceHeap::rust_gen_fresh_page src/sandbox_gc.cc SandboxRustCollector::collect_minor -- the fresh page after a minor collection (gen-glue-fresh)
+call TwoSpaceHeap::rust_gen_fresh_page src/sandbox_gc.cc TwoSpaceHeap::rust_gen_after_full -- the window closed after a full collection that ran with generations on and no spare page (gen-glue-full, gen-glue-fresh)

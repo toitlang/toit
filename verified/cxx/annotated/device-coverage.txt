@@ -71,6 +71,21 @@ snapshot-bytecode-slice pages reviewed the hosts' snapshot reader (ImageAllocato
 snapshot-bytecode-slice branches * reviewed the hosts' snapshot reader (src/snapshot.cc, #ifndef TOIT_FREERTOS), not compiled for the devices
 snapshot-image-layout pages reviewed the hosts' snapshot reader (ImageAllocator, src/snapshot.cc under #ifndef TOIT_FREERTOS): not compiled for the devices
 snapshot-image-layout branches * reviewed the hosts' snapshot reader (src/snapshot.cc, #ifndef TOIT_FREERTOS), not compiled for the devices
+# The proved minor collection's glue (mc-mutants/gen.sh): CMake
+# TOIT_SANDBOX_RUST_GC_GEN is hosts only (verified/CMakeLists.txt defines it
+# only when not embedded; no Kconfig), so this code is not compiled for the
+# devices.
+gen-glue-cards pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
+gen-glue-fresh pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
+gen-glue-full pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
+gen-glue-is-old pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
+gen-glue-old-reserve pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
+gen-glue-old-tables pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
+gen-glue-relink pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
+gen-glue-reserve pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
+gen-glue-running pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
+gen-glue-skipped pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
+gen-glue-young-table pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
 
 # --- Covered by a device job of another family.
 initial-task-capacity pages covered-by initial-task-capacity-freertos/ILP32 the same harness with TOIT_FREERTOS: 32-bit words, 4 KB pages

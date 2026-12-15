@@ -15,17 +15,23 @@
 
 // The finalizer nodes around a collection by the proved collector
 // (src/heap.cc, the VM's code; the assumption sandbox_gc_verdicts of
-// verified/CONTRACTS.toml, H-GC-R of docs/sandbox-guarantee.md): the
-// whole-heap collection's (CMake TOIT_SANDBOX_RUST_GC) rust_gc_node_count_of,
-// rust_gc_fill_nodes_of and rust_gc_apply_verdicts_of (ObjectHeap::rust_gc_*
-// pass the heap's lists).
+// verified/CONTRACTS.toml, H-GC-R of docs/sandbox-guarantee.md):
+//   CXXV_NODES_MINOR=0 (CMake TOIT_SANDBOX_RUST_GC): the whole-heap
+//     collection's rust_gc_node_count_of, rust_gc_fill_nodes_of and
+//     rust_gc_apply_verdicts_of (ObjectHeap::rust_gc_* pass the heap's lists);
+//   CXXV_NODES_MINOR=1 (TOIT_SANDBOX_RUST_GC_GEN, hosts):
+//     the minor collection's rust_gen_*_of, over keys that are old or young
+//     (the predicate gives the same answer for a key in all three calls, as
+//     collect_minor's sorted old pages do: rust_gen_is_old reads only them,
+//     mc-mutants/gen.sh job gen-glue-is-old; GENERATIONAL.md 15.3, 17.7).
 // CXXV_NODES_PART=0: the count and the array (groups count, fill);
 // CXXV_NODES_PART=1: acting on the verdicts (the other groups), from the array
 // as the fill pass lays it out (part 0 checks that it does).
 // Bounds: lists of any subset of CXXV_NC registered callback nodes, CXXV_NQ
 // queued ones and CXXV_NV VM nodes (the jobs: model-check-jobs.sh, area
-// file gc-nodes.sh), each callback node a Toit or a weak-map node, each key
-// with its finalizer bit set or not; then any words the collector may write over the array's counted entries
+// files gc-nodes.sh and gen.sh), each callback node a Toit or a weak-map
+// node, each key with its finalizer bit set or not, old or young (minor);
+// then any words the collector may write over the array's counted entries
 // (kind, verdict, its two own words: anything, every verdict value included;
 // the key and lambda words: tagged addresses of a pool of MAXN objects), the
 // external words a block or null and any size. Words that stand for
@@ -35,7 +41,11 @@
 //     VM nodes), each node's kind, key, lambda (0 for a VM node), a clear
 //     verdict and own words, a VM node's external memory and size read
 //     before the collection (none unless the key's finalizer bit is set);
-//     exactly the counted entries written;
+//     exactly the counted entries written. Minor: a callback node with an
+//     old key with the queued Toit kind (2), a VM node with an old key left
+//     out;
+//   left (minor): a VM node left out of the array stays registered with its
+//     key, is neither freed nor deleted;
 //   verdict: a verdict a node's kind cannot get is fatal (toit::fail), and
 //     only such a verdict is;
 //   free: a VM node with FREE has its external memory freed once, with the
@@ -64,6 +74,9 @@
 #undef protected
 #undef private
 
+#ifndef CXXV_NODES_MINOR
+#define CXXV_NODES_MINOR 0
+#endif
 #ifndef CXXV_NODES_PART
 #define CXXV_NODES_PART 1
 #endif
@@ -107,6 +120,7 @@ void toit::fail(const char*, ...) {
 }
 
 static HeapObject* keys[MAXN];
+static bool old_key[MAXN];
 // Words that stand for addresses are addresses of these objects: ESBMC does
 // not model the round trip of other integers through a pointer exactly (an
 // integer outside every object becomes the invalid object, whose address is
@@ -154,6 +168,16 @@ void VmFinalizerNode::free_external_memory(uint8* memory, word size) {
   }
 }
 }  // namespace toit
+
+#if CXXV_NODES_MINOR
+static bool is_old(void*, HeapObject* key) {
+  for (int k = 0; k < MAXN; k++) {
+    if (key == keys[k]) return old_key[k];
+  }
+  CXXV_ASSERT(false, "count: only the registered keys are asked about");
+  return false;
+}
+#endif
 
 // A list's nodes, walked from its anchor (at most MAXN + 1 steps).
 struct Walk {
@@ -203,6 +227,7 @@ int main() {
     finalizer_bit[k] = false;
 #endif
     keys[k] = key;
+    old_key[k] = CXXV_NODES_MINOR ? nondet_bool() : false;
   }
   // The lists, each its present nodes in index order (any subset); node i
   // has key i and lambda i (a tagged address). kind_of: 0 registered, 1
@@ -229,15 +254,16 @@ int main() {
     if (present[i] && kind_of[i] == 1) runnable.append(all[i]);
     if (present[i] && kind_of[i] == 2) vms.append(all[i]);
   }
-  // In the array: entry slot[i] of node i; VM entry vm_slot[i] in the
-  // external words.
+  // In the array: entry slot[i] of node i, or -1 (minor: a VM node with an
+  // old key); VM entry vm_slot[i] in the external words.
   int slot[MAXN], vm_slot[MAXN];
   int expected_n = 0, expected_cb = 0, expected_vm = 0;
   for (int i = 0; i < MAXN; i++) {
     if (!present[i]) continue;
-    slot[i] = expected_n++;
+    bool left_out = kind_of[i] == 2 && old_key[i];
+    slot[i] = left_out ? -1 : expected_n++;
     if (kind_of[i] != 2) expected_cb++;
-    if (kind_of[i] == 2) vm_slot[i] = expected_vm++;
+    if (kind_of[i] == 2 && !left_out) vm_slot[i] = expected_vm++;
   }
   uword nodes[6 * (MAXN + SPARE)];
   uword external[2 * (CXXV_NV + SPARE)];
@@ -245,18 +271,28 @@ int main() {
 #if CXXV_NODES_PART == 0
   // COUNT AND FILL.
   word ncb = -1;
+#if CXXV_NODES_MINOR
+  word nn = rust_gen_node_count_of(registered, runnable, vms, &ncb, is_old, nullptr);
+#else
   word nn = rust_gc_node_count_of(registered, runnable, vms, &ncb);
+#endif
   CXXV_ASSERT(ncb == expected_cb && nn == expected_n, "count: the callback nodes, and every node in the array");
   CXXV_ASSUME(ncb == expected_cb && nn == expected_n);
   for (int s = 0; s < MAXN + SPARE; s++) nodes[6 * s] = 0x5a;  // The kind words: written or not.
   for (int s = 0; s < CXXV_NV + SPARE; s++) external[2 * s] = 0x5b;
+#if CXXV_NODES_MINOR
+  rust_gen_fill_nodes_of(registered, runnable, vms, nodes, external, is_old, nullptr);
+#else
   rust_gc_fill_nodes_of(registered, runnable, vms, nodes, external);
+#endif
   for (int i = 0; i < MAXN; i++) {
-    if (!present[i]) continue;
+    if (!present[i] || slot[i] < 0) continue;
     int s = slot[i];
     uword kind;
     if (kind_of[i] == 2) {
       kind = RUST_GC_KIND_VM;
+    } else if (CXXV_NODES_MINOR && old_key[i]) {
+      kind = 2;  // The queued Toit kind: KEEP whatever its key (gfin.rs).
     } else {
       kind = (kind_of[i] == 1 ? 2 : 0) + (keep_after[i] ? 1 : 0);
     }
@@ -307,7 +343,7 @@ int main() {
     external[2 * e + 1] = nondet_ulong();
   }
   for (int i = 0; i < MAXN; i++) {
-    if (!present[i]) continue;
+    if (!present[i] || slot[i] < 0) continue;
     int s = slot[i];
     verdict[i] = nodes[6 * s + 3];
     new_key[i] = nodes[6 * s + 1];
@@ -318,19 +354,35 @@ int main() {
     if (!valid) invalid_verdict = true;
   }
 
+#if CXXV_NODES_MINOR
+  rust_gen_apply_verdicts_of(registered, runnable, vms, nodes, external, is_old, nullptr);
+#else
   rust_gc_apply_verdicts_of(registered, runnable, vms, nodes, external);
+#endif
 
+  // Left out (minor): untouched. Checked first: a node that took another's
+  // entry would put the rest out of step.
+  bool left_in_vms[MAXN];
+  for (int i = 0; i < MAXN; i++) {
+    if (!present[i] || slot[i] >= 0) continue;
+    bool in_list = false;
+    for (auto node : vms) in_list = in_list || node == all[i];
+    CXXV_ASSERT(in_list && deleted[i] == 0 && freed[i] == 0 && all[i]->key() == keys[i],
+                "left: a VM node left out of the array stays registered with its key, neither freed nor deleted");
+    left_in_vms[i] = in_list;
+  }
+  USE(left_in_vms);
   CXXV_ASSERT(!invalid_verdict, "verdict: a verdict the node's kind cannot get is fatal");
   CXXV_ASSUME(!invalid_verdict);
 
   for (int i = 0; i < MAXN; i++) {
-    bool frees = present[i] && kind_of[i] == 2 && verdict[i] == RUST_GC_FREE;
+    bool frees = present[i] && slot[i] >= 0 && kind_of[i] == 2 && verdict[i] == RUST_GC_FREE;
     CXXV_ASSERT(freed[i] == (frees ? 1 : 0) &&
                 (!frees || (freed_memory[i] == external[2 * vm_slot[i]] && freed_size[i] == external[2 * vm_slot[i] + 1])),
                 "free: a FREEd node's external memory freed once, with the words read before the collection; no other");
   }
   for (int i = 0; i < MAXN; i++) {
-    bool dies = present[i] && (verdict[i] == RUST_GC_DELETE || verdict[i] == RUST_GC_FREE);
+    bool dies = present[i] && slot[i] >= 0 && (verdict[i] == RUST_GC_DELETE || verdict[i] == RUST_GC_FREE);
     CXXV_ASSERT(deleted[i] == (dies ? 1 : 0), "delete: a node with DELETE or FREE is deleted exactly once, no other node");
   }
 
@@ -344,13 +396,13 @@ int main() {
   }
 
   for (int i = 0; i < MAXN; i++) {
-    if (!present[i] || verdict[i] != RUST_GC_KEEP) continue;
+    if (!present[i] || slot[i] < 0 || verdict[i] != RUST_GC_KEEP) continue;
     bool words_back = reinterpret_cast<uword>(all[i]->key()) == new_key[i] &&
         (kind_of[i] == 2 || reinterpret_cast<uword>(static_cast<CallableFinalizerNode*>(all[i])->lambda()) == new_lambda[i]);
     CXXV_ASSERT(where[i] == kind_of[i] && words_back, "keep: a node with KEEP stays in its list with the collector's key and lambda");
   }
   for (int i = 0; i < MAXN; i++) {
-    if (!present[i] || verdict[i] != RUST_GC_QUEUE) continue;
+    if (!present[i] || slot[i] < 0 || verdict[i] != RUST_GC_QUEUE) continue;
     bool words_back = reinterpret_cast<uword>(all[i]->key()) == new_key[i] &&
         reinterpret_cast<uword>(static_cast<CallableFinalizerNode*>(all[i])->lambda()) == new_lambda[i];
     CXXV_ASSERT(where[i] == 1 && words_back, "queue: a node with QUEUE is in the queue with the collector's key and lambda");
@@ -361,7 +413,7 @@ int main() {
   er.count = eq.count = ev.count = 0;
   for (int i = 0; i < MAXN; i++) {
     if (!present[i]) continue;
-    bool kept = verdict[i] == RUST_GC_KEEP || (kind_of[i] == 1 && verdict[i] == RUST_GC_QUEUE);
+    bool kept = slot[i] < 0 || verdict[i] == RUST_GC_KEEP || (kind_of[i] == 1 && verdict[i] == RUST_GC_QUEUE);
     if (!kept) continue;
     Walk* e = kind_of[i] == 0 ? &er : (kind_of[i] == 1 ? &eq : &ev);
     e->index[e->count++] = i;

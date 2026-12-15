@@ -16,6 +16,7 @@
 namespace toit {
 
 class ScavengeVisitor;
+class SandboxRustCollector;
 
 class HeapObjectFunctionVisitor : public HeapObjectVisitor {
  public:
@@ -313,6 +314,104 @@ class TwoSpaceHeap {
   // The page list after a minor collection: [pages] in this order, the
   // allocation top in the last one, [closed] bytes used before it.
   void gen_install(Chunk** pages, word count, uword top, uword closed);
+#endif
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+  // The proved minor collection (src/sandbox_gc.cc, CMake
+  // TOIT_SANDBOX_RUST_GC_GEN, hosts only; TOIT_SANDBOX_GC=rust-inplace-minor
+  // or rust-inplace-minor-all). The first rust_gen_old_count_ pages of the
+  // copying space's page list are old (rust_gen_old_[i], used words
+  // rust_gen_used_[i]: kept by a collection that ran; allocated into again
+  // only in the tail of the last one reopened at the heap's limit, after
+  // which a full collection is owed, rust_gen_full_next_); the rest are
+  // young (taken since the last collection that ran, the first a fresh
+  // page). See SandboxRustCollector::collect_minor.
+ public:
+  bool is_rust_gen() const { return rust_gen_; }
+  // Prints the GCGEN2 line (TOIT_GC_STATS=1) when the heap goes away.
+  void rust_gen_print_stats();
+
+ private:
+  bool rust_gen_ = false;
+  uword rust_gen_old_count_ = 0;
+  uword rust_gen_old_capacity_ = 0;
+  Chunk** rust_gen_old_ = null;
+  uword* rust_gen_used_ = null;
+  uword rust_gen_old_bytes_ = 0;
+  // The next collection is a full one: the last old page's tail was reopened
+  // at the heap's limit (an old page then holds objects allocated since the
+  // last collection: no minor collection may run before a full collection
+  // that ran), a page could not be had, or the last minor collection freed
+  // too little. Set in copying_allocate_slow and collect, cleared only by
+  // rust_gen_after_full after a full collection that was not skipped;
+  // collect_minor refuses while it is set (rust_gen_minor_allowed).
+  bool rust_gen_full_next_ = false;
+  int rust_gen_next_why_ = 0;  // Why rust_gen_full_next_ (RUST_GEN_WHY_*).
+  // The tables of a minor collection (young pages, old pages, the root
+  // array with the room for gathered slots, the slot buffer, the nodes).
+  uword* rust_gen_tables_ = null;
+  uword rust_gen_capacity_ = 0;  // Words.
+  bool rust_gen_reserve(uword words);
+  bool rust_gen_old_reserve(uword pages);
+  // Whether generations are on for the heap now (the old space at least
+  // TOIT_SANDBOX_GC_GEN_MIN_KB) and the young pages that trigger a minor.
+  bool rust_gen_active() const;
+  uword rust_gen_young_pages() const;
+  // Whether a minor collection may run now: generations on and no full
+  // collection owed (every object outside the young pages lies on an old
+  // page below its used words; T1's E6).
+  bool rust_gen_minor_allowed() const;
+  // The generational state after a full collection. [ran]: the collection
+  // was not skipped; then the kept pages ([chunks], [tn] of the
+  // [pages_before], new tops [tused]) are old. A skipped collection changed
+  // nothing: the generational state stays as it was, including the pages
+  // taken since the last collection ([pages_since], before it) and any full
+  // collection owed.
+  void rust_gen_after_full(bool ran, uword pages_since, uword pages_before, Chunk** chunks, const uword* tused,
+                           uword tn, bool kept_spare);
+  // Test knob TOIT_SANDBOX_GC_GEN_TAIL_SKIP=1 (hosts): the heap's limit is
+  // taken as reached at the first page request after a minor collection
+  // that closed the window at the last old page's top, and the full
+  // collection after that tail reopening is skipped as if its tables could
+  // not be had (tests/sandbox/rust-gc/minor-test.toit, "tail-skip").
+  bool rust_gen_test_limit_ = false;
+  bool rust_gen_test_skip_ = false;
+  bool rust_gen_take_test_skip();
+  // After any collection: the young space starts on a fresh page ([spare],
+  // an empty page the collection kept, or a new one).
+  void rust_gen_fresh_page(Chunk* spare);
+  // Clears the card bytes of [chunk] (its own, GcMetadata).
+  static bool rust_gen_clear_cards(Chunk* chunk, bool only_if_dirty);
+  // Statistics (GCGEN2 line).
+  uword rust_gen_minors_ = 0;
+  uword rust_gen_fulls_ = 0;
+  uword rust_gen_fallbacks_ = 0;       // Minors that ended in a full collection (buffer, table check, tables).
+  uword rust_gen_buffer_full_ = 0;     // Of them: the root buffer filled up.
+  uword rust_gen_tails_ = 0;           // Old page tails reopened at the limit (copying_allocate_slow).
+  uword rust_gen_skipped_ = 0;         // Full collections skipped (no tables, no first page).
+  uint64 rust_gen_minor_us_ = 0;
+  uint64 rust_gen_max_minor_us_ = 0;
+  uint64 rust_gen_full_us_ = 0;
+  uint64 rust_gen_max_full_us_ = 0;
+  uint64 rust_gen_young_bytes_ = 0;    // Minors: young bytes before.
+  uint64 rust_gen_promoted_bytes_ = 0; // Minors: bytes kept (promoted).
+  uint64 rust_gen_dirty_pages_ = 0;    // Minors: old pages with a dirty card.
+  uword rust_gen_peak_pages_ = 0;
+  // Minors: the glue building the tables, the Rust call, acting on the
+  // results (us; SandboxRustCollector::build_us etc.), and the parts of the
+  // longest minor.
+  uint64 rust_gen_build_us_ = 0;
+  uint64 rust_gen_call_us_ = 0;
+  uint64 rust_gen_apply_us_ = 0;
+  uint32 rust_gen_max_parts_[3] = {0, 0, 0};
+  // Fulls: by reason (RUST_GEN_WHY_*), live bytes after them, the old space
+  // before them, old bytes dead at them (at least: the old space less
+  // everything live after), live bytes of the longest.
+  uword rust_gen_full_why_[7] = {0, 0, 0, 0, 0, 0, 0};
+  uint64 rust_gen_full_live_ = 0;
+  uint64 rust_gen_full_old_before_ = 0;
+  uint64 rust_gen_old_dead_ = 0;
+  uword rust_gen_max_full_live_ = 0;
+  int rust_gen_pid_ = -1;
 #endif
 #endif  // TOIT_SANDBOX_COPYING_HEAP
 #ifdef TOIT_SANDBOX_GC_PROTOTYPES

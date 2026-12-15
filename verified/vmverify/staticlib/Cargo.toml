@@ -55,6 +55,9 @@ sandbox-gc-sweep = ["sandbox-gc", "toit_gc/sweep"]
 sandbox-gc-evacuate = ["sandbox-gc-sweep", "toit_gc/evacuate"]
 # The same with the host-only marker settings (verified/gc/Cargo.toml).
 sandbox-gc-host = ["sandbox-gc", "toit_gc/large-mark-stack", "toit_gc/page-guess", "toit_gc/page-shift", "toit_gc/fused-slide", "toit_gc/page-bracket", "toit_gc/mark-scan", "toit_gc/page-bounds"]
+# Its minor collection's C entry (CMake TOIT_SANDBOX_RUST_GC_GEN, hosts only;
+# verified/gc/GENERATIONAL.md section 15).
+sandbox-gc-gen = ["sandbox-gc", "toit_gc/minor"]
 
 [dependencies]
 toit_vmverify = { path = "..", default-features = false }

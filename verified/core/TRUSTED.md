@@ -19,9 +19,205 @@ permissions (section 1). What remains, all of it:
 | Rust and target semantics | the `assume_specification`s of `pointer::wrapping_add` and `wrapping_offset`; `global size_of usize`, `size_of u8` (compile-time checked) | wrapping address arithmetic keeps the provenance; the word size |
 | vstd | `raw_ptr` axioms (`PointsTo`, `ptr_ref`, `ptr_mut_write`, `with_exposed_provenance`, `IsExposed`), `Map`, `Seq` | Verus' own trusted base. Note: a `PointsTo` grants writing; program-heap objects (read-only memory) get permissions too, and every verified write requires `!ro` (`set_field`, `set_element`, `content_*` with `writable`, `set_byte_at`, `set_string_hash_field`) |
 | Not memory | `Preemption::{word, store_clear, request}` (the scheduler's watermark, environment nondeterminism), `proven_unreachable`, the loader's and scheduler's `assume_new`s (section 6), the epoch (section 9), floating point (`prims/fp.rs`, the spec's uninterpreted float functions), `loader::Recorded::{untrusted, trusted_program}` (the verdict record), the semispace ownership and page metadata (`Runtime::allocation_window`, `inline_page_metadata`, section 9) | sections 6, 8, 9 |
-| The checked loop (programs not accepted; not built on devices) | `machine.rs` (plain Rust), and its raw accessors `Heap::{header, word, word64, set_word, byte, set_byte, half_word_at}` (no ghost content: the checked loop is not verified, its run-time checks keep them in bounds) | section 4 |
+| The checked loop (programs not accepted; not built on devices) | `machine.rs` (plain Rust), its raw accessors `Heap::{header, word, word64, byte, set_byte, half_word_at}` (no ghost content: the checked loop is not verified, its run-time checks keep them in bounds), and its store `Heap::set_word`, whose requires and ensures (the store and its card mark in the heap model) are AWAITING THE OWNER (next section) | section 4 |
 | Layout constants | src/layout.rs, checked against the C++ headers at build time (section 3) | |
 | FFI structs and trampolines | ffi.rs plain items, `cold!`, the `*_raw` trampolines | section 2, 4 |
+
+## AWAITING THE OWNER: the remembered-set invariant in the heap view (stage D; corrected after the trusted-text review)
+
+**Not approved.** Stage D of the generational collector
+(verified/gc/GENERATIONAL.md sections 3.3 and 14) makes the remembered-set
+invariant part of `view::Heap`'s type invariant. One trusted text is
+extended (`Heap::set_word`, below); the `Heap::new` sentence of the first
+version is withdrawn from the trusted text (section 2 below). Corrected
+on branch `gc/generational-consolidated` after an independent review
+(opentoit-sandbox-artifacts/trusted-review/README.md, findings 8 and 10;
+GENERATIONAL.md section 17), and in wording after a third review
+(opentoit-sandbox-artifacts/trusted-review-3/README.md, findings G and H;
+GENERATIONAL.md section 17.8).
+
+What the core proves (no trust): `HeapMem` gains the ghost fields
+`young_base` (the young objects are the ids from it on) and `running` (the
+running task's stack object), and holds the card-byte permissions
+(`HeapMem::cards`; they were a separate field of `Heap`, now part of the
+heap model `Heap::new` derives, so `Heap::new` has one `assume_new`
+fewer); `Heap::inv` gains `young_base <= objs.len()` and `rs_held`
+(opaque): every object with an id below `young_base`, not `running`, not
+read-only, that holds a reference to a young object (`view::young_ref`)
+has its card marked. Every verified mutator keeps it, for every value of
+`young_base` and `running`: the field and element stores and the array
+copy store the word(s) and then the card byte in one mutation of the heap
+model (`store_marked`, `copy_marked`: the type invariant is checked after
+both), inline allocation because marks only accumulate and the new object
+is young, blob stores because a blob holds no references. Public:
+`view::rs_inv`, `Heap::rs_inv_holds` (no code), `Heap::{young_base,
+running, bias, card_byte}`, `Heap::lemma_card_byte` (the link of
+`card_marked` to the card byte at `card_index(obj) + bias`, wrapping),
+`view::lemma_set_word_rs`. No executable change: the device code of the
+core is identical to the integration branch's (normalized disassembly: the
+device staticlib for xtensa-esp32-none-elf and thumbv7m-none-eabi, the core
+object for thumbv7m-none-eabi and riscv32imac; verified/gc/GENERATIONAL.md
+sections 14 and 17).
+
+### 1. `Heap::set_word` (external_body; only the checked loop calls it)
+
+Old:
+
+```rust
+    /// Stores into word `k` of an object of the process heap, with the
+    /// write barrier.
+    #[verifier::external_body]
+    #[inline(always)]
+    pub fn set_word(&mut self, obj: usize, k: usize, v: usize)
+        requires obj & 3 == 1,
+```
+
+New:
+
+```rust
+    /// Stores into word `k` of an object of the process heap, with the
+    /// write barrier: the object at `obj` (a writable instance or array of
+    /// the model, `k` one of its field or element words, `v` the word of a
+    /// value of the model) keeps its class, flag and other modelled words,
+    /// word `k` holds `v`; the other objects, the addresses and the
+    /// remembered-set bookkeeping stay; the card of `obj` is marked and no
+    /// mark is lost (its body stores the word and the card byte). These
+    /// ensures imply `Heap::inv`'s remembered-set clause
+    /// (`view::lemma_set_word_rs`); the rest of `Heap::inv` after the call
+    /// is, as for every external_body `&mut self` function, the body's own
+    /// claim. Only the checked loop calls it (plain Rust,
+    /// not checked by Verus): its four stores check the object's kind, the
+    /// word's bounds and that the object is writable at run time; that `obj`
+    /// and `v` are values of the model is the checked loop's own, unverified
+    /// operand-stack integrity (TRUSTED.md section 4 and "AWAITING THE
+    /// OWNER").
+    #[verifier::external_body]
+    #[inline(always)]
+    pub fn set_word(&mut self, obj: usize, k: usize, v: usize)
+        requires
+            obj & 3 == 1,
+            exists|id: int| 0 <= id < old(self).objs().len() && #[trigger] old(self).addrs()[id] == obj
+                && !old(self).objs()[id].ro
+                && (old(self).objs()[id].body is Instance || old(self).objs()[id].body is Array)
+                && is_word(old(self).objs()[id], k as int) && k >= 1
+                && !(old(self).objs()[id].body is Array && k == ARRAY_LENGTH_WORD),
+            exists|val: Value| crate::abs::enc(old(self).addrs(), val) == v,
+        ensures
+            final(self).acct() == old(self).acct(),
+            final(self).addrs() == old(self).addrs(),
+            final(self).class_bits() == old(self).class_bits(),
+            final(self).cptrs() == old(self).cptrs(),
+            final(self).young_base() == old(self).young_base(),
+            final(self).running() == old(self).running(),
+            final(self).bias() == old(self).bias(),
+            final(self).objs().len() == old(self).objs().len(),
+            forall|i: int| 0 <= i < old(self).objs().len() && old(self).addrs()[i] != obj ==>
+                #[trigger] final(self).objs()[i] == old(self).objs()[i],
+            forall|i: int| 0 <= i < old(self).objs().len() && old(self).addrs()[i] == obj ==> {
+                &&& (#[trigger] final(self).objs()[i]).class_id == old(self).objs()[i].class_id
+                &&& final(self).objs()[i].ro == old(self).objs()[i].ro
+                &&& forall|j: int| #[trigger] is_word(final(self).objs()[i], j) == is_word(old(self).objs()[i], j)
+                &&& is_word(old(self).objs()[i], k as int) ==>
+                        word_val(final(self).objs()[i], old(self).class_bits(), old(self).addrs(), k as int, v)
+                &&& forall|j: int, x: usize| j != k && is_word(old(self).objs()[i], j) ==>
+                        #[trigger] word_val(final(self).objs()[i], old(self).class_bits(), old(self).addrs(), j, x)
+                            == word_val(old(self).objs()[i], old(self).class_bits(), old(self).addrs(), j, x)
+            },
+            final(self).card_marked(obj),
+            forall|other: usize| #[trigger] final(self).card_marked(other) ==
+                (old(self).card_marked(other) || card_index(obj) == card_index(other)),
+```
+
+The body is unchanged (the word store, then `*(((obj - HEAP_TAG) >>
+CARD_SIZE_LOG_2).wrapping_add(bias)) = NEW_SPACE_POINTERS`). Why it is
+needed: as an external_body `&mut self` function, `set_word` already
+claimed `Heap::inv` of the heap after it (Verus assumes the type
+invariant of every value); with the remembered-set clause that claim
+grows. The new ensures say what the body does, and `view::
+lemma_set_word_rs` proves that they imply the clause, so the claim is no
+longer bare.
+
+Why the ensures are true for every call the requires admit (the review's
+finding 8: the first version bounded neither `k` nor `v`, and with `k` the
+header, an array's length word or a word past the object, or `v` the word
+of no value, they were false): `k` is a field word of an instance (`1 <= k
+< 1 + fields`) or an element word of an array (`2 <= k < 2 + length`), so
+the store stays inside the object (no other object changes) and touches
+neither the header (class) nor an array's length word; `v` is the word of
+a value of the model (a smi's word, an object's tagged address, ...), so
+the stored field or element has a model value whose word it is. The card
+byte the body writes is the one `card_marked(obj)` names
+(`Heap::lemma_card_byte`; distinct cards give distinct bytes: the add
+wraps and is injective).
+
+The four callers (`machine.rs`; by inspection: plain Rust, programs not
+accepted, not built on devices) check part of the requires at run time:
+`array_at` (INVOKE_AT_PUT's fast path) stores element `n` of an object
+whose class tag is the array tag (or a list's backing array, checked by
+`array_length`) after `n < length`, `n <` the array's length word and
+`!is_ro`; the field stores (`op_store_field`, `op_store_field_this`, the
+field accessor of INVOKE_AT_PUT) store field `f` after `field_store_ok`
+(`f <` the instance's field count from its class bits; not a task's stack
+or id field) and `!is_ro`. The rest is not checked: that `obj` (a
+heap-tagged word of the checked loop's operand stack) is an object of the
+model, and that `v` (another such word) is the word of a value of the
+model, rest on the checked loop keeping every operand-stack word a value,
+which is that loop's own unverified integrity (the trusted "checked loop"
+row of section 0, section 4: plain Rust, exercised under ASan with programs not
+accepted), not on heap integrity or `Heap::new`, which speak of the state
+at entry. That the C++'s `is_ro` range is the model's `ro` flag is the
+derivation's (`Heap::new`). No
+verified code calls `set_word`, so no proof uses these ensures; no VeriFast
+or ESBMC job covers its body (it is Rust). The card address it computes is
+the core's verified `write_barrier`'s (same expression); that this address
+is the C++ card of the object's header is
+`cxx/annotated/heap/remembered_card.render` (VeriFast:
+`GcMetadata::remembered_set_bias` and the published card table,
+`published_card_address`) together with the layout check of
+`CARD_SIZE_LOG_2`.
+
+**`Heap::set_byte`** (external_body, no contract; only the checked loop
+calls it: INVOKE_AT_PUT's fast path on a byte array, after its bounds and
+read-only checks) makes the same implicit claim, `Heap::inv` of the heap
+after it, which also grew with `rs_held`. It holds without a new text: the
+store changes one content byte of a byte array (inline or external), which
+`rs_held` does not read (`obj_vals` has no blob bytes; the card bytes,
+`young_base` and `running` are untouched), and the rest of `Heap::inv` is
+as before stage D. No verified code calls it either.
+
+### 2. `Heap::new` and the calls that may GC (derivation points, V2): no change
+
+The first version appended a sentence to the derivation point's text
+("the model's remembered-set bookkeeping: `young_base` is the number of
+objects at the last collection ..., every older, writable object other than
+the running stack that refers to a young object has its card byte
+marked"). **Withdrawn from the trusted text** (the review's finding 10):
+as Verus states it, nothing constrains `young_base` and `running` at these
+points (they are ghost fields of the permissions `Tracked::assume_new`
+creates, and no contract of a call that may GC mentions them), so the
+clause holds for `young_base == 0` and gives no proof a fact; and the
+claimed link ("the binding to the C++'s young boundary is T1's") did not
+exist: T1 (`entry::derive_minor`, GENERATIONAL.md section 9) states E7 on
+the collector's own heap model at the minor collection and never mentions
+the core's ghost fields. Making the link real would need a new trusted
+claim pinning `young_base` at `Heap::new` and after every call that may GC
+to the C++'s young boundary (in an object order the core's model does not
+have), which nobody proposes. The sentence is now a doc comment of
+`Heap::new` labelled "No formal content" (what the ghost fields designate);
+the derivation point's trusted text is the old one, unchanged:
+
+> TRUSTED (derivation point, at entry; the calls that may GC produce the
+> heap after them by their contracts): the process' heap is well formed
+> (V2): every object of the heap model (the ghost state the run loop's
+> precondition names) lies at its address with the header, fields, length
+> and elements `view::word_val` states, in the address space and accessed
+> by nothing else while the core runs: the permissions of those words and
+> the distinct GC card bytes covering writable objects, under the
+> published bias for this execution interval.
+
+What the core's invariant contributes to T1's E7 is evidence, not a link:
+every verified store of a reference into an existing object marks the card
+of its header (the mutators keep `rs_inv` for every young boundary).
 
 ## 1. Memory views and the memory model (`src/view.rs`)
 

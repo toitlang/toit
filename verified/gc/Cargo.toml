@@ -66,6 +66,10 @@ mark-scan = []
 # words outside decided by two compares; contiguous pages: the quotient;
 # many holes: the binary search without the guess; src/plk.rs; TIME.md).
 page-bounds = []
+# The minor collection's C entry `toit_gc_collect_minor` (entry.rs; CMake
+# TOIT_SANDBOX_RUST_GC_GEN, hosts only, through the VM library's feature
+# `sandbox-gc-gen`). The verified functions are compiled either way.
+minor = []
 
 [dependencies]
 vstd = { version = "=0.0.0-2026-11-01-0251", default-features = false }
