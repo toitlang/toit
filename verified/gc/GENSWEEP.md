@@ -50,6 +50,17 @@ features), **[measured]** (script and log named), **[tested]**,
   evacuate mode: 1.33x). The combined evacuate mode's longest pause is
   at or below the evacuate policy's everywhere. The card scan costs the
   same over swept pages as over compacted ones. **Next stage**: section 7.
+- **Policy** (section 8, branch `gc/gen-sweep-policy`): the benchmark set
+  had no small heap, where the combined modes spent 20-75x the C++
+  collector's GC instructions (generations off under 1 MB, every
+  collection a compaction). New defaults of the combined modes only:
+  generations at every size, sweeps at every size, evacuation at the
+  sweep's waste divisor; no reviewed rule, proof or extracted function
+  changed. Large 8 1.05-1.07x, 3 x large 32 1.13x, 2 x large 8 1.41-1.43x
+  in instructions (0.81-1.03x in cycles); the small heaps 0.4-9.7x; memory
+  above the C++'s on most workloads (section 8.4). What remains is page-
+  granular promotion, the minor collection's fixed cost and the page
+  lookup (8.8).
 
 ## 1. The merge
 
@@ -202,7 +213,8 @@ bytes, `page_clean`). Measured in section 6.3 (SWEEP.md gate criterion 3).
   `rust_sweep_decide` decides sweep / evacuation / compaction with every
   rule unchanged: try-hard compacts (the reason a heap's refusals are
   compaction's: the sweep review's F4), a heap collected for another
-  process compacts, bounds and quota compact, small heaps compact, the
+  process compacts, bounds and quota compact, small heaps compact
+  (`SWEEP_MIN_KB`, 0 in the combined modes since section 8), the
   waste rule (and in the evacuate modes the evacuation rule with
   `rust_evac_room`'s quota and floor margin, the evacuation review's B4,
   B5) decides the rest.
@@ -573,7 +585,9 @@ the sweep / evacuation texts (SWEEP.md 6.1/6.2, EVACUATE.md 9.8):
   [estimate, not measured]: generations from a smaller old space (the
   knob exists), and the heap-limit rule after a minor collection (the
   C++ grows its old space by promotion without a full collection until a
-  promotion fails). Both are policy; neither changes a proof.
+  promotion fails). Both are policy; neither changes a proof. (Measured
+  and decided in section 8: generations from size 0; the heap-limit rule
+  is the C++'s and stays.)
 - Of a minor collection after the `places` fix (large 8): `finish` (the
   fused slide and update over the young pages) 65 Minstr per run, the
   largest phase; `trace` 37, `gather` 32, `places` 46.
@@ -585,3 +599,412 @@ the sweep / evacuation texts (SWEEP.md 6.1/6.2, EVACUATE.md 9.8):
   cycle ratios (the instruction ratios agree in sign everywhere but
   large 32, where `msweep` / `mevac` are 0.70 / 0.76x in instructions and
   1.01 / 0.98x in cycles).
+- Policy: section 8 (the small heaps, the knobs, the chosen defaults).
+
+## 8. The policy of the combined modes (branch `gc/gen-sweep-policy`)
+
+Policy and measurement only: no proof, no trusted text, no function a
+model-checker job extracts is changed (8.7). Scripts, logs, the small
+workloads: `opentoit-sandbox-artifacts/gc-gen-sweep/policy/`.
+
+### 8.0 Short version
+
+- **The gap was larger than section 6 knew** [measured]: the benchmark set
+  had no small heap. On programs of 7 KB-1 MB live the combined modes with
+  the policy of section 2.4 spent **20-75x the C++ collector's GC
+  instructions on the allocation-heavy ones** (alloc 100 KB 34x, 3 x 200 KB
+  75x, 800 KB 20x) and 0.8-2.7x on the others. Cause: while the old space
+  is under `GEN_MIN_KB` (1 MB) generations are off, and a trusted heap's
+  growth target (`TRUSTED_GROWTH_PCT` 25: a collection every max(2, kept /
+  4) pages) makes every collection a full compaction of the whole heap: on
+  alloc 100, 955 compactions per run against the C++'s 2627 scavenges and
+  3 old-space collections. The same mechanism is section 6.3's "15 of 19
+  full collections" of large 8 (14 compactions, 57 of 362 Minstr).
+- **Chosen** (8.3): in the combined modes generations at every size
+  (`GEN_MIN_KB` 0), sweeps at every size (`SWEEP_MIN_KB` 0), evacuation at
+  the sweep's waste divisor (`EVAC_DIV` 8); the young space unchanged.
+  Every reviewed rule unchanged (try-hard compacts, a heap collected for
+  another process compacts, bounds and quota compact, `rust_evac_room`'s
+  quota and floor margin); the refusal paths refuse at the compacting
+  collector's step exactly (8.5).
+- **Result** (instructions; 8.6): large 8 1.20 -> 1.05x (`msweep`), 1.26
+  -> 1.07x (`mevac`); 3 x large 32 1.20 / 1.32 -> 1.13x; 2 x large 8 1.66 /
+  1.83 -> 1.41 / 1.43x; small heaps 0.8-75x -> 0.4-9.7x. In cycles (load
+  16-20): large 8 0.81x, 3 x large 32 0.81x, 2 x large 8 1.00-1.03x.
+  **Still missed**: 2 x large 8 in instructions, the allocation-heavy small
+  heaps (alloc 100 5.5x, 3 x alloc 200 4.5-7.2x, alloc 800 1.3-1.4x
+  cycles), service in `msweep` (1.46x). `mevac`'s longest pause against the
+  C++'s: large 8 1.70 -> 1.20x, 2 x large 8 2.20 -> 2.04x, 3 x large 32
+  1.36 -> 0.84x (cycles).
+- **Memory** (8.4): the proved minor modes hold more pages than the C++
+  collector on most workloads with either policy (large 8 +41-58 %, large
+  32 +24-31 %). The new policy doubles the small heaps' peak (alloc 100 6
+  -> 16 pages against the C++'s 8; sandboxed 7 KB heaps 9 -> 22-29 against
+  11-12): the price of sweeping small heaps. `SWEEP_MIN_KB=1024` keeps them
+  at the C++'s level for 2-3.5x their GC time (8.2 (b)).
+- **What remains is not policy** (8.8): (1) promotion by whole pages: a
+  minor collection keeps at least one 32 KB page for its survivors, so a
+  small heap's old space grows by a page per minor collection (16 pages per
+  MB allocated on alloc 100, against the C++'s 3 KB promoted per MB) and
+  reaches the doubled limit every few minor collections; (2) the minor
+  collection's fixed cost, about 100 Kinstr (a scavenge: 14-16 Kinstr);
+  (3) the trace's page lookup on non-contiguous page sets: a sweep of the
+  same live set costs 2.4x the trace instructions in two processes
+  (LOOKUP.md 7), and 331 vs 443 Minstr at the same 110 MB on two page
+  layouts of one process.
+
+### 8.1 The gap, by collection kind and trigger [measured]
+
+Measurement glue (`scripts/policy-glue.pl`, never committed): a `GENF` line
+per full collection of a heap with the minor modes (why: generations
+`off`, the heap's `limit`, ...; kind: sweep, compact, evac;
+`rust_sweep_decide`'s reason; pages; live). `scripts/pbreak.awk` sums per
+kind (the C++: `CPH` mark-sweep / compaction). Per run, Minstr (Mcyc), the
+old policy = the defaults at 92a352e5f (`logs/F/break-ACD.txt`, load
+16-20):
+
+| workload | C++: scavenges / mark-sweeps / compactions | combined, old policy: minor / full by kind |
+|---|---|---|
+| large 8 | 4010: 225 (105) / 8: 78 (32) / 1: 0.1 | `msweep` 111: 218 (74) / off-compact-small 14: 57 (16), off-sweep 2: 9, limit-sweep 2: 50 (29), limit-compact-waste 1: 29 (10); `mevac` limit-evacuate 2: 76 (35) |
+| 2 x large 8 | 8018: 448 (208) / 16: 152 (60) | `msweep` 221: 520 (165) / off-compact 27: 162 (46), limit-sweep 4.4: 210 (70), waste-compact 1.6: 78 (21) |
+| 3 x large 32 | 15343: 2375 (980) / 27: 496 (177) / 4: 973 (305) | `msweep` 150: 2576 (709) / off-compact 34: 116, limit-sweep 12: 1751 (548), waste-compact 3: 129; `mevac` limit-evacuate 9: 1602 (496) |
+| alloc 100 KB | 2627: 36 / 2: 1 | 955 off-compact-small: 1268 (354) |
+| 3 x alloc 200 KB | 5294: 83 / 9: 8 | 2008 off-compact-small: 6785 (1712) |
+
+- The C++ collector's old space grows by doubling from 32 KB (large 8's
+  mark-sweeps at 30 K, 92 K, 228 K, 489 K, 1 M, 2 M, 4.1 M, 6.9 M used).
+  The old policy's 14-34 full collections per heap below 1 MB are the
+  trusted growth target with generations off; above 1 MB the full
+  collections follow the same doubling (`ObjectHeap::update_pending_limit`,
+  the same function for both collectors).
+- The limit sweeps cost what the C++ mark-sweeps cost in one process
+  (large 8: 4 + 8 + 17 + 34 = 64 Minstr against 5 + 11 + 22 + 37 = 74),
+  **twice as much per live byte in two processes**: the 136-page sweep of
+  large 8 has a trace of 11.4 Minstr alone and 27.7 Minstr in 2 x large 8,
+  the same live set (`RSX` lines). That is the page lookup on interleaved
+  pages (LOOKUP.md 0: "several interleaved heaps +23-35 %"), not policy.
+- The minor collection per collected byte (`scripts/perbyte.awk`,
+  `logs/F/perbyte.txt`): at or below a scavenge on every large heap (large
+  8 1.94 vs 1.86 instructions per byte, large 32 4.4 vs 5.7, large 128 8.9
+  vs 15.9, hog 5.3 vs 27.4; cycles 0.25-0.8x); 1.2x in several processes
+  (2 x large 8 2.26 vs 1.86, 3 x large 32 7.1 vs 6.0: the lookup again);
+  2.3-3.4x on the tiny heaps (alloc 100: 1.50 vs 0.44), where a minor
+  collection of a 64 KB young space costs about 110 Kinstr
+  (`logs/one-alloc200-g0s0.log`: glue 45 K, card scan 28 K, `places` 18 K,
+  finish 13 K, trace 6 K) against a scavenge's 14-16 K. So the minor
+  collection, which compacts in place, is not the large heaps' problem;
+  a scavenge copies, and the data show no per-byte penalty of the
+  in-place compaction there.
+
+### 8.2 The knobs' curves [measured]
+
+Each cell: total GC Minstr / longest collection Minstr / peak pages,
+median of 2-3 runs (instruction counts are exact and repeat to the
+instruction; cycles in the logs). Workloads: the small set
+(`progs/small-load.toit`: alloc KB ROUNDS, steady, service, P processes),
+`trusted-load.toit` / `multi-load.toit` as in section 6, `gcload.toit`
+(sandboxed containers, no quota).
+
+**(a) `GEN_MIN_KB`** (KB of old-space used words; `msweep` with
+`SWEEP_MIN_KB` 0; `logs/b2`, `logs/curve-a.md`):
+
+| workload | C++ | 1024 | 256 | 64 | 0 |
+|---|---|---|---|---|---|
+| alloc 100 | 37 / 1 / 8 | 986 / 1 / 8 | 986 / 1 / 8 | 338 / 1 / 16 | 338 / 1 / 16 |
+| alloc 800 | 71 / 4 / 47 | 1437 / 10 / 41 | 109 / 4 / 76 | 111 / 5 / 76 | 112 / 5 / 76 |
+| steady 800 | 49 / 8 / 65 | 115 / 8 / 76 | 65 / 8 / 118 | 55 / 4 / 141 | 55 / 4 / 141 |
+| service 400 x 2 | 80 / 9 / 69 | 192 / 16 / 78 | 123 / 16 / 84 | 119 / 17 / 88 | 120 / 17 / 90 |
+| 3 x alloc 200 | 90 / 1 / 36 | 5183 / 4 / 33 | 4883 / 4 / 54 | 648 / 4 / 82 | 596 / 4 / 92 |
+| large 8 | 303 / 36 / 272 | 329 / 31 / 406 | 320 / 32 / 447 | 308 / 32 / 383 | 319 / 42 / 383 |
+| 2 x large 8 | 604 / 36 / 544 | 894 / 67 / 856 | 847 / 70 / 905 | 851 / 69 / 766 | 851 / 69 / 766 |
+| 3 x large 32 | 3844 / 324 / 3072 | 4288 / 293 / 3900 | 4552 / 310 / 3837 | 4334 / 301 / 3774 | 4336 / 301 / 3774 |
+
+A heap whose old space stays under the minimum keeps the old behaviour
+(256 on alloc 100 and 3 x alloc 200). **No floor**: with the costs of 8.1
+(a minor collection about 100 Kinstr plus 1-1.5 instructions per young
+byte; a compaction about 12.5 instructions per live byte, 2.6 Minstr at
+208 KB) a compaction of the whole heap is cheaper only below about 10 KB
+live, and the heaps that small (the sandboxed ones) never reach their
+young space before their limit, so no minor collection runs in them
+anyway. At every size measured (7 KB to 110 MB live) generations on were
+cheaper or equal. The rule is "always" (0).
+
+**(b) `SWEEP_MIN_KB`** (KB of the heap's pages; `GEN_MIN_KB` 0; `logs/b3`;
+the 1024 column and the sandboxed rows `logs/H` and `logs/F`):
+
+| workload | C++ | 0 | 128 | 256 | 1024 |
+|---|---|---|---|---|---|
+| alloc 100 | 38 / 1 / 8 | 338 / 1 / 16 | 328 / 1 / 16 | 340 / 1 / 16 | 742 / 1 / 8 |
+| alloc 800 | 71 / 4 / 47 | 112 / 5 / 76 | 112 / 5 / 76 | 110 / 4 / 78 | 122 / 8 / 76 |
+| steady 800 | 49 / 8 / 65 | 55 / 4 / 141 | 65 / 8 / 114 | 53 / 3 / 143 | 71 / 8 / 116 |
+| service 400 x 2 | 94 / 9 / 67 | 121 / 17 / 92 | 141 / 17 / 82 | 154 / 16 / 78 | 163 / 17 / 77 |
+| 3 x alloc 200 | 90 / 1 / 36 | 620 / 4 / 86 | 515 / 4 / 110 | 565 / 4 / 90 | 1966 / 4 / 42 |
+| gcload strings | 38 / 0.1 / 11 | 24 / 0.3 / 26 | - | - | 43 / 0.2 / 10 |
+| gcload worker | 37 / 0.2 / 12 | 16 / 0.4 / 28 | - | - | 38 / 0.3 / 9 |
+| large 8 | 303 / 36 / 272 | 319 / 42 / 383 | 321 / 42 / 383 | 286 / 34 / 460 | 312 / 35 / 447 |
+| 2 x large 8 | 604 / 36 / 544 | 844 / 69 / 766 | 860 / 69 / 766 | 766 / 66 / 920 | 822 / 65 / 898 |
+| 3 x large 32 | 3844 / 324 / 3072 | 4342 / 301 / 3774 | 4360 / 301 / 3774 | 4341 / 301 / 3774 | 4078 / 276 / 3909 |
+
+"Is 'below `SWEEP_MIN_KB` compact' still right now that minor collections
+exist?" has two answers. **For GC time, no**: with minor collections a
+small heap's full collections are the limit's, and sweeping them cuts the
+tiny heaps' GC instructions by half to two thirds (alloc 100 742 -> 338,
+3 x alloc 200 1966 -> 620, the sandboxed heaps 43 -> 24 and 38 -> 16).
+**For memory, yes**: a sweep keeps every page that holds a survivor and
+the doubled limit is then taken of those pages, so alloc 100 and the 7 KB
+sandboxed heaps double their peak (8 -> 16, 10 -> 26 pages). SWEEP.md 1.3's
+reason (half of a small heap's partly live page is dead after a
+collection) is a memory reason and still holds. The default (0) takes the
+time; the knob gives the memory back (8.3). The large heaps' differences
+between 0 and 256 are where the doubling sequence lands (below).
+
+**(c) The young space** (`GEN_MIN_KB` 0, `SWEEP_MIN_KB` 0; `logs/b3`,
+`logs/curve-c.md`): the divisor (8 = default; 4, 16), the minimum (256 KB
+instead of 1 MB), and the trusted growth target (which bounds a trusted
+heap's young space to max(2, old / 4) pages under 4 MB of old space) at
+50 and 100 %:
+
+| workload | default | div 4 | div 16 | min 256 KB | growth 50 % | growth 100 % |
+|---|---|---|---|---|---|---|
+| alloc 800 | 112 / 5 / 76 | 112 / 5 / 76 | 112 / 5 / 76 | 128 / 5 / 84 | 105 / 10 / 78 | 275 / 10 / 72 |
+| steady 800 | 55 / 4 / 141 | 55 / 4 / 141 | 55 / 4 / 141 | 93 / 8 / 178 | 65 / 8 / 92 | 74 / 8 / 80 |
+| 3 x alloc 200 | 620 / 4 / 86 | 651 / 4 / 82 | 627 / 4 / 80 | 644 / 4 / 85 | 548 / 4 / 72 | 1010 / 4 / 66 |
+| large 8 | 319 / 42 / 383 | 292 / 41 / 383 | 319 / 43 / 383 | 321 / 43 / 383 | 323 / 38 / 402 | 350 / 44 / 391 |
+| 2 x large 8 | 844 / 69 / 766 | 809 / 69 / 766 | 852 / 69 / 766 | 840 / 69 / 766 | 873 / 67 / 804 | 978 / 72 / 778 |
+| 3 x large 32 | 4342 / 301 / 3774 | 4258 / 302 / 3894 | 4495 / 302 / 3508 | 4260 / 301 / 3795 | 4630 / 298 / 3792 | 5064 / 307 / 3609 |
+
+Within +-5 % except divisor 4 on large 8 / 2 x large 8 (-9 / -4 %, the
+typical minor pause 2.3x) and a 100 % growth target (worse). On the small
+heaps the young space hardly matters: the room under the doubled limit is
+about the live size, so the limit ends the young space before its rule
+does. A smaller minimum for the sandboxed heaps (young space 1 MB, limit
+reached first: no minor collection runs in them) at 128 and 256 KB
+(`logs/F`, `mevac:ym128`, `mevac:ym256`): more minor collections and more
+instructions (strings 21 -> 38-63 Minstr), no memory gain. **Unchanged**;
+the knobs `TOIT_SANDBOX_GC_YOUNG_DIV`, `_YOUNG_MIN_KB`, `_YOUNG_MAX_KB`
+(KB of young pages) are new (f5ef356ff), defaults 8, 1024, 4096.
+
+**(d) The evacuation trigger** (`mevac`, `GEN_MIN_KB` 0, `SWEEP_MIN_KB` 0;
+`logs/b3`, `logs/r2`, `logs/G`, `logs/curve-d.md`): `EVAC_DIV` 8 / 16 / 32
+(the evacuate modes' default) / 64:
+
+| workload | 8 | 16 | 32 | 64 |
+|---|---|---|---|---|
+| alloc 800 | 107 / 4 / 78 | 154 / 6 / 77 | 165 / 6 / 71 | 165 / 6 / 71 |
+| steady 800 | 65 / 5 / 110 | 75 / 8 / 110 | 79 / 5 / 114 | 79 / 5 / 114 |
+| large 8 | 323 / 44 / 415 | 368 / 67 / 385 | 375 / 63 / 362 | 375 / 63 / 362 |
+| 2 x large 8 | 864 / 70 / 830 | 991 / 106 / 776 | 1009 / 103 / 724 | 1006 / 103 / 724 |
+| 3 x large 32 | 4342 / 301 / 3774 | 4628 / 432 / 3786 | 4609 / 409 / 3801 | 4787 / 401 / 3735 |
+| mixed 32 | 527 / 61 / 880 | 632 / 91 / 831 | 680 / 90 / 797 | 730 / 140 / 829 |
+| mixed 128 | 1928 / 255 / 2846 | 1929 / 236 / 2818 | 1933 / 236 / 2818 | 2106 / 346 / 2770 |
+| 4 x mixed 8 | 1574 / 43 / 1539 | 1720 / 62 / 1280 | 1622 / 52 / 1326 | - |
+
+Large 8's longest pause with 32 is an evacuation at the heap's limit in
+the growth phase (6.9 MB live: 63 Minstr against a sweep's 35): with minor
+collections the waste a growth-phase sweep leaves (the partly live young
+pages) is above 1/32 of the kept pages at every doubling, so every limit
+collection evacuated. With 8 an evacuation runs exactly where the sweep
+mode would compact (the waste rule's divisor) and none in the growth
+phase: total and longest at the sweep mode's on every workload. Its cost:
+fewer evacuations keep fewer pages dense (4 x mixed 8: peak 1539 against
+1280-1326 pages with 16-32).
+
+**The doubling lottery.** The large heaps' longest pause and peak depend
+on where the doubling sequence of the limit collections lands and on the
+page layout, which every change early in a run shifts: large 128's last
+sweep (110 MB live, the same live set every time) cost 608 / 608 / 425 /
+352 / 497 / 496 Minstr with `GEN_MIN_KB` 0 / 64 / 128 / 256 / 512 / 1024
+(`logs/r2`, `logs/r1`) and its trace alone 443 vs 331 Minstr between 0
+and 1024 (`RSX`): not monotonic in the knob, deterministic per
+configuration (repeated runs give identical instruction counts), caused by
+the page lookup's cost on the layout (LOOKUP.md 7), not by the policy's
+choice of collection.
+
+### 8.3 The chosen policy (defaults, hosts; d900d6b3e)
+
+In the combined modes (`TOIT_SANDBOX_GC=rust-minor-sweep[-all]`,
+`rust-minor-evacuate[-all]`: `sandbox_rust_combined_selected`) only; the
+sweep, evacuate and minor modes keep their defaults:
+
+| knob | unit | combined modes | elsewhere |
+|---|---|---|---|
+| `TOIT_SANDBOX_GC_GEN_MIN_KB` | KB of the old pages' used words (fillers included) | **0** (generations always) | 1024 |
+| `TOIT_SANDBOX_GC_SWEEP_MIN_KB` | KB of the heap's pages (`Space::size`) | **0** (sweeps at every size) | 1024 |
+| `TOIT_SANDBOX_GC_EVAC_DIV` | divisor D of the kept pages' bytes: evacuate when the waste is at least max(1 page, kept / D) | **8** (the sweep's waste divisor) | 32 |
+| `TOIT_SANDBOX_GC_YOUNG_DIV`, `_YOUNG_MIN_KB`, `_YOUNG_MAX_KB` | divisor; KB of young pages | 8, 1024, 4096 (unchanged) | same |
+| `TOIT_SANDBOX_GC_SWEEP_WASTE_DIV`, `_TRUSTED_GROWTH_PCT` | divisor; percent of the kept pages | 8, 25 (unchanged) | same |
+
+The heap's limit is unchanged (twice the heap's pages and external memory
+after a full collection, `ObjectHeap::update_pending_limit`, the C++
+collector's function too): with generations from size 0 the limit
+collections follow the C++'s doubling (large 8: 10 full collections
+against its 9), so no growth-factor change is needed; a larger factor
+would only trade memory, of which the minor modes already hold more
+(8.4). Every rule the reviews require stands in `rust_sweep_decide`,
+unchanged text: try-hard compacts (F4), a heap collected for another
+process compacts, a bound or the quota compacts, `rust_evac_room` keeps
+the quota and the floor margin (B4-B6). To prefer memory over GC time on
+small heaps: `TOIT_SANDBOX_GC_SWEEP_MIN_KB=1024` (8.2 (b), 8.4).
+
+### 8.4 Memory: peak pages against the C++ collector [measured]
+
+Peak pages = the most pages a heap held (GCSTATS `peak_pages`, summed over
+the workload's heaps: old and young pages, the spare page, the
+evacuation's target pages once added, the sweep's waste inside its pages;
+the C++: both spaces and the scavenge's to-space page). `logs/F`, the last
+column `logs/H`; **!** = more than +15 %:
+
+| workload | C++ | msweep | mevac | msweep, old | mevac, old | new, SWEEP_MIN 1024 |
+|---|---|---|---|---|---|---|
+| alloc 100 | 8 | 16 (2.00 !) | 18 (2.25 !) | 6 (0.75) | 6 (0.75) | 8 (1.00) |
+| alloc 800 | 47 | 76 (1.62 !) | 78 (1.66 !) | 41 (0.87) | 42 (0.89) | 76 (1.62 !) |
+| steady 800 | 65 | 141 (2.17 !) | 110 (1.69 !) | 127 (1.95 !) | 49 (0.75) | 116-145 (1.8-2.2 !) |
+| service 400 x 2 | 69 | 90 (1.30 !) | 91 (1.32 !) | 79 (1.14) | 89 (1.29 !) | 77-98 (1.1-1.4 !) |
+| 3 x alloc 200 | 36 | 106 (2.94 !) | 70 (1.94 !) | 27 (0.75) | 27 (0.75) | 42 (1.17 !) |
+| gcload strings | 11 | 26 (2.36 !) | 22 (2.00 !) | 9 (0.82) | 9 (0.82) | 10 (0.91) |
+| gcload worker | 12 | 28 (2.33 !) | 29 (2.42 !) | 9 (0.75) | 9 (0.75) | 9 (0.75) |
+| large 8 | 272 | 383 (1.41 !) | 415 (1.53 !) | 429 (1.58 !) | 421 (1.55 !) | 447 (1.64 !) |
+| 2 x large 8 | 544 | 766 (1.41 !) | 830 (1.53 !) | 860 (1.58 !) | 845 (1.55 !) | 898 (1.65 !) |
+| 3 x large 32 | 3072 | 3774 (1.23 !) | 3774 (1.23 !) | 3537 (1.15) | 3649 (1.19 !) | 3909 (1.27 !) |
+| 4 x mixed 8 | 1316 | 1540 (1.17 !) | 1536 (1.17 !) | 1484 (1.13) | 1256 (0.95) | 1434 (1.09) |
+| large 32 | 1064 | 1398 (1.31 !) | 1398 (1.31 !) | 1318 (1.24 !) | 1349 (1.27 !) | 1443 (1.36 !) |
+| large 128 | 4096 | 4198 (1.02) | 4198 (1.02) | 4223 (1.03) | 4438 (1.08) | 4200 (1.03) |
+| mixed 32 | 1247 | 880 (0.71) | 880 (0.71) | 879 (0.70) | 851 (0.68) | 863 (0.69) |
+| mixed 128 | 4048 | 2846 (0.70) | 2846 (0.70) | 2850 (0.70) | 2800 (0.69) | - |
+| hog 3 | 8177 | 8192 (1.00) | 8192 (1.00) | 8448 (1.03) | 8448 (1.03) | - |
+
+Why the proved minor modes hold more: (1) the doubled limit after a full
+collection is taken of the pages kept, and a sweep keeps partly live pages
+and never allocates into their holes (no free lists), where the C++'s
+mark-sweep reuses its free memory for promotion; (2) promotion keeps whole
+young pages (8.8). The large heaps' +23-58 % is there with either policy
+(where the last doubling lands decides it: 383-447 pages on large 8). The
+new policy adds the small heaps' doubling (sweeps, 8.2 (b)).
+
+### 8.5 Tests [tested]
+
+At d900d6b3e, `build/host-all` (all four CMake options), verify mode
+(`TOIT_SANDBOX_GC_VERIFY=1`), the default policy (no knob set):
+
+- Sandbox ctests (`scripts/ctests.sh`): `rust-minor-sweep-all` **212/212**,
+  `rust-minor-evacuate-all` **212/212** (`logs/ctest-pol-*.log`; section
+  5.1's `large-array-chain-snapshot` timeout did not occur).
+- `tests/sandbox/rust-gc/*` are part of those runs; the sweep and evacuate
+  refusal tests (they select `rust-sweep` / `rust-evacuate`, whose policy
+  is unchanged) pass. The same refusal scenarios in the combined modes
+  (`progs/refusal-combined-check.toit`, measurement only: a 3 MB quota,
+  object / external / stack / receive paths, fits at 90 % of the
+  compacting collector's step M, refused after a try-hard compaction):
+  the new policy refused at **exactly M** on every path in both modes
+  (2026, 51, 6, 992 steps); the old policy at M, M, M, M - 1
+  (`logs/refusal-combined.log`). No quota behaviour moved.
+- The whole host ctest suite (`verified/check.sh`'s `rust-gc-all`
+  command: `-LE flaky`, without `udp-reuse-port-test`) in
+  `rust-minor-evacuate-all`, verify mode: **1316/1316**
+  (`logs/rust-gc-all-mevac.log`: 1232 passed and 84 failed or not run for
+  want of test assets the first build lacked: the `toitp` snapshots, the C++
+  ctests, the vessels; after `ninja build_test_assets` the 84 passed,
+  `logs/rust-gc-all-mevac-rerun.log`). In `rust-minor-sweep-all`:
+  **1316/1316** (`logs/rust-gc-all-msweep.log`, 174 s).
+- `verified/cxx/annotated/render.sh --check`: 86 ok (no sidecar drift).
+
+### 8.6 Against the criterion [measured]
+
+`logs/F/ratios.txt`: medians of 3 runs (5 on large 8 and 2 x large 8),
+load 16-20 (lower than section 6's 54-81: the cycle ratios of the large
+heaps are lower here for both policies; compare within the table). Total
+GC and the longest collection against the C++ collector, cycles /
+instructions:
+
+| workload | msweep total | mevac total | mevac longest | old: msweep, mevac total | old: mevac longest |
+|---|---|---|---|---|---|
+| large 8 | 0.81 / 1.05 | 0.81 / 1.07 | 1.20 / 1.21 | 0.99 / 1.20, 0.96 / 1.26 | 1.70 / 1.30 |
+| 2 x large 8 | 1.00 / 1.41 | 1.03 / 1.43 | 2.04 / 1.91 | 1.13 / 1.66, 1.27 / 1.83 | 2.20 / 2.72 |
+| 3 x large 32 | 0.82 / 1.13 | 0.81 / 1.13 | 0.84 / 0.93 | 0.87 / 1.20, 0.99 / 1.32 | 1.36 / 1.40 |
+| 4 x mixed 8 | 0.19 / 0.24 | 0.18 / 0.24 | 0.59 / 0.77 | 0.17 / 0.26, 0.20 / 0.30 | 0.68 / 1.14 |
+| large 32 | 0.58 / 0.68 | 0.55 / 0.68 | 0.53 / 0.43 | 0.54 / 0.70, 0.65 / 0.76 | 0.90 / 0.58 |
+| large 128 | 0.49 / 0.55 | 0.50 / 0.55 | 0.64 / 0.47 | 0.50 / 0.53, 0.59 / 0.60 | 0.89 / 0.58 |
+| mixed 32 | 0.18 / 0.23 | 0.18 / 0.23 | 0.35 / 0.27 | 0.19 / 0.24, 0.19 / 0.25 | 0.32 / 0.27 |
+| mixed 128 | 0.27 / 0.31 | 0.28 / 0.31 | 0.30 / 0.29 | 0.27 / 0.31, 0.28 / 0.34 | 0.43 / 0.44 |
+| hog 3 | 0.35 / 0.22 | 0.34 / 0.23 | 0.83 / 0.42 | 0.33 / 0.23, 0.33 / 0.22 | 0.80 / 0.46 |
+| alloc 100 | 5.56 / 9.00 | 5.48 / 9.21 | 1.33 / 1.29 | 14.2 / 33.9 (both) | 2.00 / 1.86 |
+| alloc 800 | 1.29 / 1.57 | 1.40 / 1.51 | 1.71 / 0.86 | 12.4 / 20.1, 16.3 / 25.9 | 2.12 / 2.35 |
+| steady 800 | 0.86 / 1.12 | 1.06 / 1.34 | 1.07 / 0.67 | 1.26 / 1.88, 7.11 / 12.5 | 0.74 / 0.88 |
+| service 400 x 2 | 1.46 / 1.50 | 1.22 / 1.24 | 1.68 / 1.10 | 2.00 / 2.57, 2.33 / 2.71 | 2.03 / 1.55 |
+| 3 x alloc 200 | 4.47 / 6.14 | 7.24 / 9.66 | 3.00 / 2.27 | 34.2 / 75.2 (both) | 3.20 / 3.09 |
+| gcload strings | 0.57 / 0.62 | 0.65 / 0.56 | 2.00 / 2.00 | 0.82 / 1.12 (both) | 1.00 / 2.00 |
+| gcload worker | 0.45 / 0.43 | 0.50 / 0.40 | 1.50 / 1.50 | 0.65 / 0.77 (both) | 1.00 / 1.50 |
+
+(The small heaps' longest collections are 0.1-4 Mcyc: ratios of tiny
+numbers.) Typical collection (the median): a proved minor collection takes
+0.3-8 Mcyc on the large heaps against a scavenge's 0.01-0.15, 0.05-0.2 on
+the small ones against 0.007-0.03; the minor collections are 30-120x
+rarer.
+
+**Plainly**: total GC within 1.3x of the C++ collector in cycles on every
+large-heap workload in both modes (0.18-1.03x), and in instructions on all
+of them but 2 x large 8 (1.41-1.43x: the page lookup on two processes'
+interleaved pages, 8.1). On the small heaps: met by the sandboxed ones
+(0.4-0.65x), steady (0.86-1.06x cycles; 1.12-1.34x instructions) and
+service in `mevac` (1.22-1.24x); **missed** by the allocation-heavy small
+heaps (alloc 100 5.5x, 3 x alloc 200 4.5-7.2x, alloc 800 1.3-1.4x cycles)
+and service in `msweep` (1.46x). The evacuate policy's pauses: `mevac`'s
+longest is at or below the old policy's on every large workload and
+0.59-2.04x the C++'s (above it on large 8, 1.20x, and 2 x large 8, 2.04x,
+the latter a two-process sweep). Memory: 8.4, flagged on 12 of 16
+workloads (8 of them also with the old policy).
+
+Regression check on the large set (new against old, same mode,
+instructions; `logs/F`): every total lower or within 3 % but large 128
+`msweep` (+3.2 %); longest pause: `msweep` large 128 +22 %, large 32 +11 %
+(the doubling lottery of 8.2), `mevac` lower everywhere but mixed 32
+(+3.4 %); peak pages: large 32 +3.6-6 %, mixed 32 `mevac` +3.4 %, 4 x
+mixed 8 `mevac` +22 % (8.2 (d)). These exceed the 3 % rule: the first
+group is the page-layout effect on the trace, the last the evacuation
+divisor's trade (`EVAC_DIV=16` or 32 gives that memory back for 6-10 %
+more instructions and a longer longest pause on mixed 32 and 3 x large 32).
+
+### 8.7 Model-checker jobs
+
+**None affected.** `scripts/extracted.sh` prints every function of
+`src/sandbox_gc.cc` that `run.sh` (`heap_quota_inc`),
+`mc-mutants/gc-rebuild.sh` and `mc-mutants/gen.sh` extract
+(`TwoSpaceHeap::collect`, `rust_sweep_decide`, `copying_allocate_slow`,
+`rust_gc_adjust_limit`, `apply_sweep`, `rust_evac_room`, `add_targets`,
+the `rust_gen_*` glue): identical at 92a352e5f and d900d6b3e (1438
+lines). The defaults live in `rust_sweep_min_bytes` and `rust_evac_div`
+(stubbed with any value by `harness/gc_rebuild.cc`),
+`rust_gen_min_old_bytes` (stubbed by `harness/gen_glue.cc`) and
+`rust_gen_young_pages` (extracted by none); the mutant hashes cover only
+the harness directory. No job family needs a re-run for this branch; the
+`gc-rebuild` family was therefore not run.
+
+### 8.8 What remains (proof side and glue, not policy)
+
+1. **Promotion by whole pages on small heaps.** Every minor collection
+   keeps at least one young page for its survivors and closes it (T2's
+   fresh-page rule): alloc 100 keeps 16 pages per MB allocated for 20 KB
+   of survivors (`logs/F/perbyte.txt`, pages/MB); the old space reaches the
+   doubled limit after about live / 32 KB minor collections, and the full
+   collections there are 30-75 % of the small heaps' GC. GENERATIONAL.md's
+   design table assumed a 1 MB young space ("under 3 % with a 1 MB young
+   space"); a small trusted heap's young space is 2 pages and the loss up
+   to 50 %. Candidates: the next young space starting in the last kept
+   young page's tail (a mid-page young boundary: `collect_ip` over part of
+   a page, T1/T2 changes), or promotion into the last old page's tail.
+2. **The minor collection's fixed cost**, about 100 Kinstr on a 64 KB
+   young space (glue 45 K: tables, two root walks, the finalizer nodes;
+   card scan 28 K; `places` 18 K over two pages), a scavenge 14-16 K.
+3. **The page lookup on non-contiguous page sets** (LOOKUP.md 7): 2 x
+   large 8's sweeps cost 2.4x the trace instructions per live byte of one
+   process's, and one process's page layout moves a 110 MB sweep by a
+   third (8.2). An O(1) page index (as the C++'s `GcMetadata`) would bring
+   2 x large 8 under 1.3x in instructions by this count and end the
+   doubling lottery of the longest pause.
+4. **Memory**: the sweep's holes are never reused (no free lists; SWEEP.md
+   option (a)); the C++'s mark-sweep reuses them, most of the large heaps'
+   +23-58 %.
+5. Cycles moved with load by up to 1.6x between batches on the same build
+   (2 x large 8 `msweep` 1.64x the C++ at load 24-36, 1.04x at 16-19): the
+   proved phases are more memory-bound than the C++'s; the instruction
+   ratios are the stable ones.
