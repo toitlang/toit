@@ -473,7 +473,9 @@ slow gc-rebuild-sweep/LP64                         8  3600
 slow gc-rebuild-sweep-two/LP64                     11 10800
 slow gc-rebuild-sweep-two/ILP32                    8  3600
 slow gc-rebuild-sweep-two-spare/ILP32              8  3600
-slow gc-rebuild-sweep-three/LP64                   12 21600
+# sweep-three/LP64: out of memory at 12 GB after 80 s (gc/sweep-s1
+# 668b0345d, log mc-r3); 24 GB tried (review of EVACUATE.md 9.8).
+slow gc-rebuild-sweep-three/LP64                   24 43200
 slow gc-rebuild-sweep-three/ILP32                  10 10800
 # The evacuation mode's families (hosts only, CMake TOIT_SANDBOX_RUST_GC_EVACUATE;
 # mc-mutants/gc-rebuild.sh): all here. The smallest configuration (one page,
@@ -482,25 +484,27 @@ slow gc-rebuild-sweep-three/ILP32                  10 10800
 # its mutants 260-330 s CPU, above 4 GB: beyond the tier rule's 150 s (no
 # smaller configuration found: 4 KB pages 502 s, without pointer and bounds
 # checks 429 s, with tables that never grow 501 s, one partition of the page
-# top 396 s; Boolector and Z3 slower). The others: budgets as the sweep's
-# families with the same table size; the one-target configuration had no
-# verdict at 600 s CPU, 5 GB.
+# top 396 s; Boolector and Z3 slower). The others, measured at e4f478b98
+# (2026-12-10/11, load up to 74; caps about 1.5 times the peak resident,
+# timeouts 4 times the CPU time, as the tier rule says): -target/ILP32
+# 1709 s, 4.9 GB; -target/LP64 8294 s, 10.3 GB; -two/ILP32 2034 s, 7.0 GB;
+# -two/LP64 26904 s, 15.9 GB (18.5 virtual).
 slow gc-rebuild-evac/ILP32                         6  2400
 for gc_rebuild_mutant in roots nodes pages admit waste moved policy; do
   slow "gc-rebuild-evac-$gc_rebuild_mutant/ILP32" 6 1800
 done
 slow gc-rebuild-evac/LP64                          10 7500
-slow gc-rebuild-evac-target/ILP32                  12 10800
-slow gc-rebuild-evac-target/LP64                   20 21600
-slow gc-rebuild-evac-two/ILP32                     16 21600
-slow gc-rebuild-evac-two/LP64                      24 43200
+slow gc-rebuild-evac-target/ILP32                  10 10800
+slow gc-rebuild-evac-target/LP64                   18 36000
+slow gc-rebuild-evac-two/ILP32                     12 10800
+slow gc-rebuild-evac-two/LP64                      26 108000
 # The target pages' mutants (review of 9.8): on the -target configuration
 # (a target page added), budgets as its job's, doubled for run.sh's recheck
 # when the stub's own check is the first violation; the -slots job (one
 # page, two free slots: `want` exceeded) and its mutant as -two/ILP32's
 # (the same table size).
 for gc_rebuild_mutant in sentinel margin external; do
-  slow "gc-rebuild-evac-$gc_rebuild_mutant/ILP32" 12 21600
+  slow "gc-rebuild-evac-$gc_rebuild_mutant/ILP32" 10 21600
 done
-slow gc-rebuild-evac-slots/ILP32                   16 21600
-slow gc-rebuild-evac-slots-want/ILP32              16 21600
+slow gc-rebuild-evac-slots/ILP32                   12 10800
+slow gc-rebuild-evac-slots-want/ILP32              12 10800
