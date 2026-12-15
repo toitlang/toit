@@ -6,8 +6,15 @@ import expect show *
 import net.tcpip.stack show Stack
 import net.tcpip.configuration show Ipv4Configuration
 import net.tcpip.effects show *
+import net.tcpip.packet show PacketView
 import net.tcpip.tcp show *
 import net.tcpip.tcp-listener show TcpListener TcpListenerPolicy
+import net.tcpip.tcp-serial as serial
+import net.tcpip.wire.ethernet as ethernet
+import net.tcpip.wire.ipv4 as ipv4
+import net.tcpip.wire.tcp as tcp
+
+import .tcpip-conformance-support show ConformanceStack
 
 /** Two stacks joined by a lossy in-memory link with a virtual clock. */
 class Pair:
@@ -24,8 +31,12 @@ class Pair:
   frames-a-to-b/int := 0
   frames-b-to-a/int := 0
 
-  constructor --tcp-policy/TcpPolicy=TcpPolicy:
-    a = Stack #[2, 0, 0, 0, 0, 1] --ipv4=(Ipv4Configuration #[10, 0, 0, 1] 24) --tcp-policy=tcp-policy
+  constructor --tcp-policy/TcpPolicy=TcpPolicy --client-isn/int?=null:
+    a-address := Ipv4Configuration #[10, 0, 0, 1] 24
+    a-hardware := #[2, 0, 0, 0, 0, 1]
+    a = client-isn
+        ? ConformanceStack a-hardware --ipv4=a-address --mtu=1500 --tcp-policy=tcp-policy --isn=client-isn --step=0
+        : Stack a-hardware --ipv4=a-address --tcp-policy=tcp-policy
     b = Stack #[2, 0, 0, 0, 0, 2] --ipv4=(Ipv4Configuration #[10, 0, 0, 2] 24) --tcp-policy=tcp-policy
     a.set-link-up true now a-effects
     b.set-link-up true now b-effects
@@ -102,6 +113,7 @@ main:
   test-bulk-transfer 0
   test-bulk-transfer 7
   test-bulk-transfer 3
+  test-cumulative-partial-ack-across-wrap
   test-close-sequence
   test-refused
   test-syn-timeout
@@ -170,6 +182,46 @@ test-bulk-transfer drop-every/int:
       got += data.size
     got == back.size
   expect-equals back echoed
+
+/** An ACK across sequence rollover retires one flight and trims the next. */
+test-cumulative-partial-ack-across-wrap:
+  client-isn := 0xffff_fc00
+  pair := Pair --client-isn=client-isn
+  parts := connect pair
+  client/TcpConnection := parts[1]
+  server/TcpConnection := parts[2]
+  mss := client.send-mss
+  payload := ByteArray (3 * mss): (it * 7 + it / 253) & 0xff
+  initial-free := client.send-free-bytes
+  expect-equals payload.size (pair.a.tcp-write client payload pair.now pair.a-effects)
+  expect-equals 3 pair.a-effects.size
+  pair.a-effects.drain: null
+  expect-equals payload.size client.unacknowledged-bytes
+
+  acknowledged := mss + 101
+  next-sequence := serial.add client-isn (1 + acknowledged)
+  ack := tcp.build server.local-address client.local-address server.local-port client.local-port
+      client.receive-next_
+      next-sequence
+      tcp.FLAG-ACK
+      server.policy.receive-capacity
+      (PacketView #[])
+  packet := ipv4.build server.local-address client.local-address tcp.PROTOCOL-NUMBER (PacketView ack) --identification=0
+  frame := ethernet.build pair.a.hardware-address pair.b.hardware-address ethernet.ETHERTYPE-IPV4 (PacketView packet)
+  pair.now += 30_000
+  pair.a.handle-frame frame pair.now pair.a-effects
+  expect-equals (payload.size - acknowledged) client.unacknowledged-bytes
+  expect-equals (initial-free - payload.size + acknowledged) client.send-free-bytes
+  expect pair.a-effects.is-empty
+
+  pair.now = client.next-deadline
+  pair.a.handle-timeouts pair.now pair.a-effects
+  retry/TransmitEffect := pair.a-effects.take-first
+  retry-frame := ethernet.parse (PacketView retry.frame --to=retry.length)
+  segment := tcp.parse (ipv4.parse retry-frame.payload).payload
+  expect-equals next-sequence segment.sequence-number
+  expect-equals payload[acknowledged..2 * mss] segment.payload.copy
+  expect pair.a-effects.is-empty
 
 /**
 Closing a no-delay connection while data is still unsent must deliver the

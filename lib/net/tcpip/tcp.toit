@@ -306,8 +306,6 @@ class Flight_ implements FrameReceipt:
     if (flags & wire.FLAG-FIN) != 0: result--
     return result
 
-  end -> int: return serial.add sequence length
-
 /** Received bytes [start, end) in sequence space, beyond RCV.NXT. */
 class Range_:
   start/int
@@ -925,34 +923,35 @@ class TcpConnection:
 
   /** Removes acknowledged flights and returns the acknowledged payload bytes. */
   acknowledge-flights_ acknowledgment/int now-us/int -> int:
+    // Flights cover contiguous sequence space from SND.UNA. Work in lengths
+    // to avoid computing a potentially boxed end sequence for each flight.
+    remaining := serial.distance send-una_ acknowledgment
     payload := 0
     sampled := false
-    while flights_.size > 0:
+    while remaining > 0 and flights_.size > 0:
       flight/Flight_ := flights_.first
-      if serial.less-equal flight.end acknowledgment:
+      if remaining >= flight.length:
         if not sampled and not flight.retransmitted and not flight.probe and
             flight.sent-us > last-retransmit-us_:
           rto_.sample (max 1 (now-us - flight.sent-us))
           sampled = true
+        remaining -= flight.length
         payload += flight.payload-size
         repair-tail_ = false
         flights_.remove --at=0
         continue
-      if serial.less flight.sequence acknowledgment:
-        // Partial acknowledgment of a flight: trim it.
-        amount := serial.distance flight.sequence acknowledgment
-        // An ACK for a prefix sent after an MTU reduction makes the
-        // next prefix eligible immediately. Wait for the new window first.
-        if flight.retransmitted and flight.admitted-length == send-mss_ and
-            amount >= flight.admitted-length:
-          repair-tail_ = true
-        flight.sequence = acknowledgment
-        flight.length -= amount
-        flight.total-length = 0
-        if flight.candidate-mss > 0:
-          flight.candidate-length -= amount
-          if flight.candidate-length <= 0: flight.candidate-mss = 0
-        payload += amount
+      // An ACK for a prefix sent after an MTU reduction makes the
+      // next prefix eligible immediately. Wait for the new window first.
+      if flight.retransmitted and flight.admitted-length == send-mss_ and
+          remaining >= flight.admitted-length:
+        repair-tail_ = true
+      flight.sequence = acknowledgment
+      flight.length -= remaining
+      flight.total-length = 0
+      if flight.candidate-mss > 0:
+        flight.candidate-length -= remaining
+        if flight.candidate-length <= 0: flight.candidate-mss = 0
+      payload += remaining
       break
     return payload
 

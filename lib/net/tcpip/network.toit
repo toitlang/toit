@@ -641,7 +641,7 @@ class TcpSocket_ extends Object with io.CloseableInMixin io.CloseableOutMixin
     if data.size == 0: return 0
     while true:
       connection := connection_
-      // Small or non-fitting chunks take the ordinary copying path.
+      // Copy only the prefix that will fit if we can't transfer the entire chunk.
       if data.size > connection.send-free-bytes: return try-write_ data 0 data.size
       queued := network_.reactor_.command: | stack/Stack now/int effects/Effects |
         stack.tcp-write-owned connection data now effects
