@@ -3457,13 +3457,36 @@ bool TwoSpaceHeap::rust_gen_take_test_skip() {
   return true;
 }
 
+// The young space without TOIT_SANDBOX_GC_YOUNG_KB: clamp(old / D, MIN, MAX)
+// bytes, D = TOIT_SANDBOX_GC_YOUNG_DIV (default 8; at least 1), MIN =
+// TOIT_SANDBOX_GC_YOUNG_MIN_KB (default 1024 KB), MAX =
+// TOIT_SANDBOX_GC_YOUNG_MAX_KB (default 4096 KB; at least MIN).
+static uword rust_gen_young_div() {
+  static word value = -1;
+  if (value < 0) value = Utils::max<word>(rust_gen_env("TOIT_SANDBOX_GC_YOUNG_DIV", 8), 1);
+  return static_cast<uword>(value);
+}
+
+static uword rust_gen_young_min_bytes() {
+  static word value = -1;
+  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_YOUNG_MIN_KB", 1024) * KB;
+  return static_cast<uword>(value);
+}
+
+static uword rust_gen_young_max_bytes() {
+  static word value = -1;
+  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_YOUNG_MAX_KB", 4096) * KB;
+  return Utils::max<uword>(static_cast<uword>(value), rust_gen_young_min_bytes());
+}
+
 uword TwoSpaceHeap::rust_gen_young_pages() const {
   uword bytes;
   word fixed = rust_gen_young_kb();
   if (fixed > 0) {
     bytes = static_cast<uword>(fixed) * KB;
   } else {
-    bytes = Utils::min<uword>(Utils::max<uword>(rust_gen_old_bytes_ / 8, 1 * MB), 4 * MB);
+    bytes = Utils::min<uword>(Utils::max<uword>(rust_gen_old_bytes_ / rust_gen_young_div(), rust_gen_young_min_bytes()),
+                              rust_gen_young_max_bytes());
   }
   return Utils::max<uword>(bytes / TOIT_PAGE_SIZE, 1);
 }
