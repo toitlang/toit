@@ -347,6 +347,7 @@ namespace toit {
   PRIMITIVE(scan_read, 2)                    \
   PRIMITIVE(scan_cancel, 2)                  \
   PRIMITIVE(reconnect, 1)                    \
+  PRIMITIVE(release, 1)                      \
 
 #define MODULE_UDP(PRIMITIVE)                \
   PRIMITIVE(init, 0)                         \

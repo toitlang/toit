@@ -64,7 +64,7 @@ abstract class NetworkServiceClientBase extends ServiceClient implements Network
   udp-connect handle/int ip/ByteArray port/int -> none:
     invoke_ NetworkService.UDP-CONNECT-INDEX [handle, ip, port]
 
-  udp-receive handle/int -> List:
+  udp-receive handle/int -> List?:
     return invoke_ NetworkService.UDP-RECEIVE-INDEX handle
 
   udp-send handle/int data/ByteArray ip/ByteArray port/int -> none:
@@ -76,7 +76,7 @@ abstract class NetworkServiceClientBase extends ServiceClient implements Network
   tcp-listen handle/int port/int -> int:
     return invoke_ NetworkService.TCP-LISTEN-INDEX [handle, port]
 
-  tcp-accept handle/int -> int:
+  tcp-accept handle/int -> int?:
     return invoke_ NetworkService.TCP-ACCEPT-INDEX handle
 
   tcp-close-write handle/int -> none:
@@ -196,7 +196,7 @@ class NetworkResource extends ServiceResource:
   constructor provider/ServiceProvider client/int .state_ --notifiable/bool=false:
     super provider client --notifiable=notifiable
   on-closed -> none:
-    critical-do: state_.down
+    critical-do --respect-deadline=false: state_.down
 
 /**
 The $NetworkState monitor handles tracking the usage of a $NetworkModule. The
@@ -231,7 +231,7 @@ monitor NetworkState:
         // failed with an exception. That exception may be a cancelation,
         // and disconnecting is allowed to yield.
         if module:
-          critical-do: module.disconnect
+          critical-do --respect-deadline=false: module.disconnect
 
   up [--if-unconnected] -> NetworkModule?:
     module := module_
@@ -345,6 +345,7 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
     if index == NetworkService.UDP-RECEIVE-INDEX:
       socket ::= convert-to-socket_ client arguments
       datagram ::= socket.receive
+      if not datagram: return null
       address ::= datagram.address
       return [datagram.data, address.ip.to-byte-array, address.port]
     if index == NetworkService.UDP-SEND-INDEX:
@@ -361,12 +362,15 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
     if index == NetworkService.QUARANTINE-INDEX:
       return quarantine arguments
 
+    if index == NetworkService.UDP-OPEN-INDEX or index == NetworkService.UDP-OPEN-MULTICAST-INDEX or
+        index == NetworkService.TCP-CONNECT-INDEX or index == NetworkService.TCP-LISTEN-INDEX:
+      (resource client arguments[0]) as NetworkResource
+      if not network_ or network_.is-closed: throw "Network closed"
+
     if index == NetworkService.UDP-OPEN-INDEX:
       return udp-open client arguments[1]
     if index == NetworkService.UDP-OPEN-MULTICAST-INDEX:
       if not network_ is udp.MulticastInterface: throw "UNSUPPORTED"
-      // arguments = [handle, address, port, if-addr, reuse-address, reuse-port, loopback, ttl]
-      // arguments[0] is the network handle (not needed here).
       address := arguments[1]
       socket ::= (network_ as udp.MulticastInterface).udp-open-multicast
           --port=arguments[2]
@@ -375,10 +379,15 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
           --reuse-port=arguments[5]
           --loopback=arguments[6]
           --ttl=arguments[7]
-      if address:
-        // Deprecated path: auto-join a group.
-        socket.multicast-add-membership (net.IpAddress address)
-      return ProxyingSocketResource_ this client socket
+      try:
+        if address:
+          // Keep the deprecated form's automatic group membership.
+          socket.multicast-add-membership (net.IpAddress address)
+        return ProxyingSocketResource_ this client socket
+      finally: | is-exception _ |
+        if is-exception:
+          critical-do --respect-deadline=false:
+            catch --trace: socket.close
     if index == NetworkService.UDP-CONNECT-INDEX:
       socket ::= convert-to-socket_ client arguments[0]
       return socket.connect (convert-to-socket-address_ arguments 1)
@@ -389,7 +398,8 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
       return tcp-listen client arguments[1]
     if index == NetworkService.TCP-ACCEPT-INDEX:
       socket ::= convert-to-socket_ client arguments
-      return ProxyingSocketResource_ this client socket.accept
+      accepted := socket.accept
+      return accepted and ProxyingSocketResource_ this client accepted
     if index == NetworkService.TCP-CLOSE-WRITE-INDEX:
       socket ::= convert-to-socket_ client arguments
       return socket.close-write
@@ -464,8 +474,9 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
 
   connect -> none:
     network := open-network
-    network.on-closed:: disconnect
     network_ = network
+    network.on-closed:: disconnect
+    if not network_: throw "Network closed"
 
   disconnect -> none:
     network := network_
@@ -474,7 +485,7 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
     try:
       close-network network
     finally:
-      critical-do:
+      critical-do --respect-deadline=false:
         resources-do: | resource/ServiceResource |
           if resource is NetworkResource and not resource.is-closed:
             resource.notify_ NetworkService.NOTIFY-CLOSED --close
@@ -523,7 +534,9 @@ class SocketResourceProxy_ extends ServiceResourceProxy with io.CloseableInMixin
     return read_
 
   read_ -> ByteArray?:
-    return (client_ as NetworkServiceClientBase).socket-read handle_
+    handle := handle_
+    if not handle: return null
+    return (client_ as NetworkServiceClientBase).socket-read handle
 
   write data/io.Data from/int=0 to/int=data.byte-size -> int:
     return try-write_ data from to
@@ -552,8 +565,11 @@ class UdpSocketResourceProxy_ extends SocketResourceProxy_ implements udp.Socket
   constructor client/NetworkServiceClientBase handle/int:
     super client handle
 
-  receive -> udp.Datagram:
-    result ::= (client_ as NetworkServiceClientBase).udp-receive handle_
+  receive -> udp.Datagram?:
+    handle := handle_
+    if not handle: return null
+    result ::= (client_ as NetworkServiceClientBase).udp-receive handle
+    if not result: return null
     return udp.Datagram result[0] (convert-to-socket-address_ result 1)
 
   send datagram/udp.Datagram -> none:
@@ -643,8 +659,11 @@ class TcpServerSocketResourceProxy_ extends ServiceResourceProxy implements tcp.
     return convert-to-socket-address_ (client.socket-local-address handle_)
 
   accept -> tcp.Socket?:
+    handle := handle_
+    if not handle: return null
     client ::= client_ as NetworkServiceClientBase
-    socket ::= client.tcp-accept handle_
+    socket ::= client.tcp-accept handle
+    if not socket: return null
     return TcpSocketResourceProxy_ client socket
 
 class ProxyingSocketResource_ extends ServiceResource:

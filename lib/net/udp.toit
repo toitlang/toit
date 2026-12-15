@@ -31,7 +31,7 @@ interface Socket:
   local-address -> SocketAddress
 
   // Receive datagram from any peer.
-  receive -> Datagram
+  receive -> Datagram?
 
   // Send data to the address of the datagram.
   send datagram/Datagram -> none

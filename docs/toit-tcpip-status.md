@@ -1,18 +1,12 @@
 # Toit TCP/IP stack: status
 
-**Parked (2026-09-29).** The ESP32 firmware stays on lwIP. On the classic
-ESP32 the Toit stack reached about two thirds of lwIP's download rate, a
-quarter of its upload rate, three times its TCP round-trip time, and
-used roughly 20 KB more heap; the ESP32-S2 with Jaguar does not fit. The
-limit is structural: per-segment work runs in the interpreter, which is
-80-100x slower per call than on the host. The last soak (146 fresh HTTPS
-connections with the raw Wi-Fi watchdog) did not reproduce the radio
-stall seen earlier but had 8 rounds fail with `MALLOC_FAILED`. General
-VM, library, TLS and ESP32 fixes found during this work were split out as
-separate pull requests. This branch (`tcpip-lean`) is kept so the work
-can be revived, for example for targets without a usable C stack.
+The rebased stack runs in opt-in ESP32 firmware built with
+`make esp32-tcpip`. It provides the normal Toit Wi-Fi, network, TCP and UDP
+services. Wi-Fi setup, reconnection policy and network protocols run in Toit.
+The ESP-IDF driver handles the radio, 802.11 MAC and link authentication and
+hands Ethernet frames to Toit.
 
-Updated: 2026-09-23
+Updated 2026-12-15.
 
 The stack lives in `lib/net/tcpip`. The design is described in
 [`toit-tcpip-stack-design.md`](toit-tcpip-stack-design.md).
@@ -30,19 +24,23 @@ The stack lives in `lib/net/tcpip`. The design is described in
 | `raw-wifi.toit`, `tap.toit`, `virtual_link.toit` | Links: ESP32 raw Wi-Fi (`src/resources/raw_wifi_esp32.cc`), Linux TAP, in-memory virtual link. |
 | `system/extensions/esp32/wifi_tcpip.toit` | The Wi-Fi network provider used when firmware is built with `make esp32-tcpip`. |
 
-Tests: `tests/tcpip-*-test.toit` cover the core, TCP (including lossy
-transfers), DHCP, multicast, the socket layer over a virtual link, the
-proxied network service, and the RFC 9293 conformance corpus in
-`tests/conformance` (6 scenarios pass; 11 documented expected failures are
-listed in `tests/tcpip-conformance-test.toit`).
+The host suite covers loss and retransmission, DHCP, multicast, sockets over
+a virtual link, proxied network services and the RFC 9293 conformance corpus.
+The corpus has 7 passing scenarios and 10 expected failures listed in
+`tests/tcpip-conformance-test.toit`.
 
 ## Design rules
 
 - The core never allocates defensively against out-of-memory. A provider
   that runs out of memory fails like any other process; the system restarts
   it. Every transition is "allocate, then mutate, then emit effects".
-- Received frames are copied once into ordinary Toit byte arrays. No driver
-  buffers are pinned.
+- The raw Wi-Fi link lends one receive buffer at a time to the reactor.
+  Parsing and checksums read that buffer directly. The reactor releases it
+  after each frame, and the stack copies only the bytes it retains. Link
+  transitions drop queued frames and keep the active borrow valid until
+  frame handling finishes. The application receives ordinary owned bytes.
+- The stack builds outgoing frames in reusable storage. ESP-IDF takes one
+  copy when handing the frame to the Wi-Fi driver.
 - Timers are absolute microsecond deadlines in one heap; the reactor sleeps
   until the earliest one or until the link or a socket call wakes it.
 
@@ -60,7 +58,7 @@ toit compile -O2 --snapshot -o <jagdir>/assets/jaguar.snapshot <jaguar>/src/jagu
 JAG_TOIT_REPO_PATH=$PWD <jagdir>/jag flash build/esp32-tcpip/firmware.envelope --chip esp32 --port ...
 ```
 
-## Measurements (classic ESP32, 2026-09-23)
+## Historical measurements (classic ESP32, 2026-09-23)
 
 `examples/tcpip/bench-peer.toit` on a Linux host and `bench-device.toit` on
 the board, 256 KiB each way over Wi-Fi, TCP buffers 5840/5840 like lwIP:

@@ -90,7 +90,7 @@ interface NetworkService:
   udp-connect handle/int ip/ByteArray port/int -> none
   static UDP-CONNECT-INDEX /int ::= 101
 
-  udp-receive handle/int -> List
+  udp-receive handle/int -> List?
   static UDP-RECEIVE-INDEX /int ::= 102
 
   udp-send handle/int data/ByteArray ip/ByteArray port/int -> none
@@ -102,7 +102,7 @@ interface NetworkService:
   tcp-listen handle/int port/int -> int
   static TCP-LISTEN-INDEX /int ::= 201
 
-  tcp-accept handle/int -> int
+  tcp-accept handle/int -> int?
   static TCP-ACCEPT-INDEX /int ::= 202
 
   tcp-close-write handle/int -> none

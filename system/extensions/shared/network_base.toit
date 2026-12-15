@@ -61,7 +61,7 @@ abstract class NetworkServiceProviderBase extends ServiceProvider
     unreachable
   udp-connect handle/int ip/ByteArray port/int -> none:
     unreachable
-  udp-receive handle/int -> List:
+  udp-receive handle/int -> List?:
     unreachable
   udp-send handle/int data/ByteArray ip/ByteArray port/int -> none:
     unreachable
@@ -70,7 +70,7 @@ abstract class NetworkServiceProviderBase extends ServiceProvider
     unreachable
   tcp-listen handle/int port/int -> int:
     unreachable
-  tcp-accept handle/int -> int:
+  tcp-accept handle/int -> int?:
     unreachable
   tcp-close-write handle/int -> none:
     unreachable

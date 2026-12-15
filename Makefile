@@ -446,17 +446,19 @@ ec618: ec618-relocations
 	@echo Reloc: $(BUILD)/ec618/slot-reloc.bin
 
 # ESP32 VARIANTS
+ESP32_CXX = $(if $(filter esp32c3 esp32c6 esp32p4,$(IDF_TARGET)),riscv32-esp-elf-g++,xtensa-$(IDF_TARGET)-elf-g++)
+
 .PHONY: check-esp32-env
 check-esp32-env:
-ifeq ("", "$(shell command -v xtensa-esp32-elf-g++)")
-	$(error xtensa-esp32-elf-g++ not in path. Did you `source third_party/esp-idf/export.sh`?)
+ifeq ("", "$(shell command -v $(ESP32_CXX))")
+	$(error $(ESP32_CXX) not in path. Did you `source third_party/esp-idf/export.sh`?)
 endif
 
 IDF_PY := "$(IDF_PATH)/tools/idf.py"
 
 .PHONY: esp32
 esp32:
-	if [ "$(shell command -v xtensa-esp32-elf-g++)" = "" ]; then source '$(IDF_PATH)/export.sh'; fi; \
+	if [ "$(shell command -v $(ESP32_CXX))" = "" ]; then source '$(IDF_PATH)/export.sh'; fi; \
 	    $(MAKE) esp32-no-env
 
 .PHONY: esp32-no-env
@@ -467,7 +469,7 @@ esp32-no-env: check-env check-esp32-env sdk
 # Firmware with the Toit TCP/IP stack instead of lwIP, in a separate build
 # directory so it never disturbs the default sdkconfig.
 esp32-tcpip:
-	if [ "$(shell command -v xtensa-esp32-elf-g++)" = "" ]; then source '$(IDF_PATH)/export.sh'; fi; \
+	if [ "$(shell command -v $(ESP32_CXX))" = "" ]; then source '$(IDF_PATH)/export.sh'; fi; \
 	    $(MAKE) esp32-tcpip-no-env
 
 .PHONY: esp32-tcpip-no-env
@@ -502,7 +504,7 @@ esp32s3:
 # ESP32 MENU CONFIG
 .PHONY: menuconfig
 menuconfig:
-	if [ "$(shell command -v xtensa-esp32-elf-g++)" = "" ]; then source '$(IDF_PATH)/export.sh'; fi; \
+	if [ "$(shell command -v $(ESP32_CXX))" = "" ]; then source '$(IDF_PATH)/export.sh'; fi; \
 	    $(MAKE) menuconfig-no-env
 
 .PHONY: menuconfig-no-env
@@ -513,7 +515,7 @@ menuconfig-no-env: check-env check-esp32-env
 # ESP32 MENU CONFIG
 .PHONY: size-components
 size-components:
-	if [ "$(shell command -v xtensa-esp32-elf-g++)" = "" ]; then source '$(IDF_PATH)/export.sh'; fi; \
+	if [ "$(shell command -v $(ESP32_CXX))" = "" ]; then source '$(IDF_PATH)/export.sh'; fi; \
 	    $(MAKE) size-components-no-env
 
 .PHONY: size-components-no-env
@@ -522,7 +524,7 @@ size-components-no-env: check-env check-esp32-env
 
 .PHONY: flash
 flash:
-	if [ "$(shell command -v xtensa-esp32-elf-g++)" = "" ]; then source '$(IDF_PATH)/export.sh'; fi; \
+	if [ "$(shell command -v $(ESP32_CXX))" = "" ]; then source '$(IDF_PATH)/export.sh'; fi; \
 	    $(MAKE) flash-no-env
 
 .PHONY: flash-no-env

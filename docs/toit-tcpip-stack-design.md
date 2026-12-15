@@ -1,13 +1,5 @@
 # A TCP/IP stack integrated with Toit
 
-Status: architecture and active implementation document
-
-Repository baseline: `e77f2346` with ESP-IDF `5d6d9ed99e`
-
-Research date: 2026-09-03
-
-Last implementation review: 2026-09-11
-
 Current state and remaining work are tracked in
 [`toit-tcpip-status.md`](toit-tcpip-status.md).
 
@@ -67,9 +59,11 @@ new stack can replace lwIP.
 
 ## Implementation status
 
-The implementation lives in `lib/net/tcpip`. Its current state, test
-coverage and remaining work are tracked in
-[`toit-tcpip-status.md`](toit-tcpip-status.md).
+The implementation lives in `lib/net/tcpip`. The raw ESP32 Wi-Fi binding
+queues driver buffer handles and exposes each received frame as a scoped
+byte-array view during synchronous handling. It invalidates the view
+before returning the buffer. TCP, UDP and IPv4 reassembly copy any bytes
+they keep after handling a frame.
 
 ## Why the current boundary is expensive
 

@@ -14,11 +14,10 @@
 // directory of this repository.
 
 // Raw Ethernet-frame access to the ESP32 Wi-Fi driver for the Toit TCP/IP
-// stack. The driver's private RX callback copies each frame into a bounded
-// ring of fixed-size slots and returns the driver buffer immediately, the
-// same way esp-netif's Wi-Fi glue feeds lwIP. Transmission goes straight to
-// esp_wifi_internal_tx. Association, reconnection policy and everything
-// above Ethernet live in Toit.
+// stack. The RX callback queues driver buffers. Toit parses each frame
+// directly in its driver buffer and releases it after handling. The
+// ESP-IDF driver handles radio and MAC operations. Reconnection policy and
+// the network protocols live in Toit.
 
 #include "../top.h"
 
@@ -100,13 +99,13 @@ struct RawWifiStatistics {
 };
 
 // A bounded ring of frames still owned by the Wi-Fi driver. The RX callback
-// (Wi-Fi task) stores the driver's buffer handle; the VM copies the frame out
-// and returns the handle in task context, as esp-netif does for lwIP.
+// (Wi-Fi task) stores the driver's buffer handle; the VM borrows the frame
+// for one reactor turn and returns the handle in task context.
 class FrameRing {
  public:
   struct Slot {
     void* handle;
-    const uint8* data;
+    uint8* data;
     int length;
   };
 
@@ -121,7 +120,7 @@ class FrameRing {
   }
 
   // Wi-Fi task context. Returns whether the driver buffer was retained.
-  bool enqueue(void* handle, const uint8* data, int length) {
+  bool enqueue(void* handle, uint8* data, int length) {
     SpinLocker locker(&spinlock_);
     statistics_.received_frames++;
     statistics_.received_bytes += length;
@@ -141,24 +140,13 @@ class FrameRing {
     return true;
   }
 
-  // Returns the length of the oldest frame, or -1 when the ring is empty.
-  int peek() {
+  bool take(Slot* slot) {
     SpinLocker locker(&spinlock_);
-    if (count_ == 0) return -1;
-    return slots_[head_].length;
-  }
-
-  // Copies the oldest frame into destination if it has the expected length
-  // and returns its driver handle to release, or null.
-  void* consume(int expected_length, uint8* destination) {
-    SpinLocker locker(&spinlock_);
-    if (count_ == 0 || slots_[head_].length != expected_length) return null;
-    Slot& slot = slots_[head_];
-    memcpy(destination, slot.data, expected_length);
-    void* handle = slot.handle;
+    if (count_ == 0) return false;
+    *slot = slots_[head_];
     head_ = (head_ + 1) % size_;
     count_--;
-    return handle;
+    return true;
   }
 
   // Removes every frame; the caller releases the returned handles.
@@ -204,9 +192,8 @@ class FrameRing {
 
 class RawWifiResource;
 
-// The RX callback runs on the Wi-Fi task, so a mutex (not a spinlock) guards
-// the resource pointer: the copy into the ring must not run with interrupts
-// disabled, and close must wait for an in-flight callback.
+// Close takes this mutex to wait for an in-flight Wi-Fi callback before
+// releasing the resource.
 static SemaphoreHandle_t raw_wifi_callback_mutex = null;
 static RawWifiResource* raw_wifi_resource = null;
 
@@ -269,23 +256,41 @@ class RawWifiResource : public EventQueueResource {
   }
 
   // Wi-Fi task context. Retains the driver buffer and signals the VM.
-  bool enqueue_frame(void* handle, const uint8* data, int length) {
+  bool enqueue_frame(void* handle, uint8* data, int length) {
     {
       SpinLocker locker(&spinlock_);
       if (!connected_ || failure_ != ESP_OK) return false;
+      if (!ring_.enqueue(handle, data, length)) return false;
     }
-    if (!ring_.enqueue(handle, data, length)) return false;
     xSemaphoreGive(data_semaphore_);
     return true;
   }
 
-  int peek_frame() { return ring_.peek(); }
+  void set_frame_view(ByteArray* view) {
+    frame_view_ = view;
+    resource_group()->process()->object_heap()->add_external_root(&frame_view_);
+  }
 
-  bool consume_frame(int length, uint8* destination) {
-    void* handle = ring_.consume(length, destination);
-    if (handle == null) return false;
-    esp_wifi_internal_free_rx_buffer(handle);
-    return true;
+  ByteArray* borrow_frame(uint32 generation) {
+    FrameRing::Slot slot;
+    {
+      SpinLocker locker(&spinlock_);
+      if (!connected_ || generation != generation_ || !ring_.take(&slot)) return null;
+    }
+    ASSERT(borrowed_frame_ == null);
+    borrowed_frame_ = slot.handle;
+    ByteArray* view = ByteArray::cast(*frame_view_);
+    view->set_external_address(slot.length, slot.data);
+    return view;
+  }
+
+  bool has_borrowed_frame() const { return borrowed_frame_ != null; }
+
+  void release_frame() {
+    if (borrowed_frame_ == null) return;
+    ByteArray::cast(*frame_view_)->set_external_address(0, null);
+    esp_wifi_internal_free_rx_buffer(borrowed_frame_);
+    borrowed_frame_ = null;
   }
 
   void discard_frames() {
@@ -474,6 +479,11 @@ class RawWifiResource : public EventQueueResource {
   int disconnect_reason_ = 0;
   esp_err_t failure_ = ESP_OK;
   FrameRing ring_;
+  // Only the owning Toit process accesses the receive view and borrowed
+  // handle. Generation changes discard queued frames but leave this one
+  // alive until the synchronous handler finishes.
+  HeapRoot frame_view_{null};
+  void* borrowed_frame_ = null;
   RawWifiScanLifecycle scan_;
   RawWifiScanRecord<wifi_ap_record_t> scan_record_;
 
@@ -501,16 +511,15 @@ class RawWifiResource : public EventQueueResource {
   }
 
   void set_link(bool connected, int reason) {
-    bool changed;
     {
       SpinLocker locker(&spinlock_);
-      changed = connected_ != connected || !connected;
+      if (closing_ || (connected && connected_)) return;
       connected_ = connected;
       disconnect_reason_ = connected ? 0 : reason;
       generation_++;
     }
     if (!connected) discard_frames();
-    if (changed) enqueue_event(RAW_WIFI_LINK);
+    enqueue_event(RAW_WIFI_LINK);
   }
 
   void note_failure(esp_err_t error) {
@@ -526,8 +535,9 @@ class RawWifiResource : public EventQueueResource {
 };
 
 // Wi-Fi task context: the driver hands us a frame it owns. Retained frames
-// are released by the VM after copying; everything else is released here.
+// are released by the VM after processing; everything else is released here.
 static esp_err_t raw_wifi_receive(void* buffer, uint16_t length, void* eb) {
+  if (eb == null) return ESP_OK;
   bool retained = false;
   {
     MutexLocker locker(raw_wifi_callback_mutex);
@@ -695,14 +705,16 @@ RawWifiResource::~RawWifiResource() {
     scan_record_.discard();
   }
   if (initialization_state_ >= EVENT_HANDLER_REGISTERED) {
+    esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler);
     esp_wifi_internal_reg_rxcb(interface_, null);
     {
-      // Also waits for a callback that is still copying into the ring.
+      // Also waits for a callback that is still enqueuing a frame.
       MutexLocker locker(raw_wifi_callback_mutex);
       if (raw_wifi_resource == this) raw_wifi_resource = null;
     }
-    esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler);
   }
+  release_frame();
+  if (*frame_view_ != null) frame_view_.unlink();
   discard_frames();
   if (initialization_state_ >= WIFI_STARTED) {
     if (!ap_) {
@@ -740,13 +752,15 @@ PRIMITIVE(open) {
     FAIL(INVALID_ARGUMENT);
   }
   if (!ap && ssid_length != 0 && memchr(ssid.address(), 0, ssid_length) != null) FAIL(INVALID_ARGUMENT);
-  if (password_length != 0 && (password_length < 8 || password_length > 63)) FAIL(INVALID_ARGUMENT);
+  if (password_length > 63 || (ap && password_length != 0 && password_length < 8)) FAIL(INVALID_ARGUMENT);
   if (channel < (ap ? 1 : 0) || channel > 14) FAIL(INVALID_ARGUMENT);
   if (frame_capacity < kMinimumFrameCapacity || frame_capacity > kMaximumFrameCapacity) FAIL(INVALID_ARGUMENT);
   if (queue_size < 1 || queue_size > kMaximumQueueSize) FAIL(INVALID_ARGUMENT);
 
   ByteArray* resource_proxy = process->object_heap()->allocate_proxy();
   if (resource_proxy == null) FAIL(ALLOCATION_FAILED);
+  ByteArray* frame_view = process->object_heap()->allocate_proxy();
+  if (frame_view == null) FAIL(ALLOCATION_FAILED);
   ByteArray* mac = process->allocate_byte_array(6);
   if (mac == null) FAIL(ALLOCATION_FAILED);
   Array* result = process->object_heap()->allocate_array(3, process->null_object());
@@ -784,6 +798,7 @@ PRIMITIVE(open) {
     delete resource;
     return Primitive::os_error(error, process);
   }
+  resource->set_frame_view(frame_view);
   group->register_resource(resource);
   resource_proxy->set_external_address(resource);
   result->at_put(0, resource_proxy);
@@ -799,17 +814,20 @@ PRIMITIVE(close) {
   return process->null_object();
 }
 
-// Copies the oldest received frame into the caller's buffer and returns its
-// length, or null when no frame is pending.
+// Borrows the oldest frame for one synchronous call into the stack.
 PRIMITIVE(read) {
-  ARGS(RawWifiResource, resource, MutableBlob, buffer);
-  while (true) {
-    int length = resource->peek_frame();
-    if (length < 0) return process->null_object();
-    if (length > buffer.length()) FAIL(OUT_OF_BOUNDS);
-    if (resource->consume_frame(length, buffer.address())) return Smi::from(length);
-    // The ring changed underneath us (link reset); try again.
-  }
+  ARGS(RawWifiResource, resource, int64, generation);
+  if (generation < 0 || generation > UINT32_MAX) FAIL(INVALID_ARGUMENT);
+  if (resource->has_borrowed_frame()) FAIL(ALREADY_IN_USE);
+  ByteArray* frame = resource->borrow_frame(static_cast<uint32>(generation));
+  if (frame == null) return process->null_object();
+  return frame;
+}
+
+PRIMITIVE(release) {
+  ARGS(RawWifiResource, resource);
+  resource->release_frame();
+  return process->null_object();
 }
 
 // Returns true when the frame was handed to the driver, false when the link

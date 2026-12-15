@@ -14,8 +14,15 @@ abstract class ReactorLink:
   abstract is-closed -> bool
   /** Reports the next absolute link-maintenance deadline, if any. */
   abstract next-deadline -> int?
-  /** Returns one available event without waiting, servicing due maintenance. */
+  /**
+  Returns one available event without waiting, servicing due maintenance.
+
+  Frame data belongs to the link. The caller must handle it synchronously
+    and call $release-frame before polling again.
+  */
   abstract poll-event -> LinkEvent?
+  /** Releases a frame after handling, including on failure. */
+  release-frame -> none:
   /**
   Transmits the first $length bytes of $frame if the link's topology matches
     $generation. The buffer may be reused by the caller afterwards.
@@ -39,8 +46,8 @@ class LinkEvent:
   static LINK-STATE ::= 1
 
   kind/int
-  frame/ByteArray?
-  /** Number of valid bytes in $frame; the buffer may be reused after handling. */
+  frame/ByteArray? := ?
+  /** Number of valid bytes in $frame until the caller releases it. */
   length/int := ?
   connected/bool := ?
   generation/int := ?

@@ -229,19 +229,24 @@ class Stack:
     set-ipv4-configuration replacement now-us effects --reason="dns-changed"
 
   /** Drops all sockets and protocol state. Used when the owner shuts down. */
-  discard-all now-us/int effects/Effects -> none:
+  discard-all now-us/int effects/Effects --send-resets/bool=true -> none:
     udp-endpoints_.do: | endpoint/UdpEndpoint |
       endpoint.closed_ = true
       endpoint.clear-queue_
+      endpoint.memberships_ = []
+      effects.udp-closed endpoint
     udp-endpoints_ = []
     tcp-connections_.do: | connection/TcpConnection |
       if connection.state != STATE-CLOSED:
         connection.effects_ = effects
-        connection.abort "network-down" now-us effects
+        if send-resets: connection.abort "network-down" now-us effects
+        else: connection.enter-closed_ "network-down" effects
     tcp-connections_ = []
     time-waits_ = []
     tcp-listeners_.do: | listener/TcpListener |
       listener.closed_ = true
+      listener.half-open_ = []
+      listener.accept-queue_.clear
       effects.tcp-listener-closed listener "network-down"
     tcp-listeners_ = []
     neighbors_.clear effects

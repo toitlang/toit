@@ -35,6 +35,11 @@ class UdpReadableEffect:
   endpoint/UdpEndpoint
   constructor .endpoint:
 
+/** Reports terminal closure of a UDP endpoint. */
+class UdpClosedEffect:
+  endpoint/UdpEndpoint
+  constructor .endpoint:
+
 /** Reports an asynchronous network error for a UDP endpoint. */
 class UdpErrorEffect:
   endpoint/UdpEndpoint
@@ -122,6 +127,9 @@ class Effects:
 
   udp-readable endpoint/UdpEndpoint -> none:
     effects_.add (UdpReadableEffect endpoint)
+
+  udp-closed endpoint/UdpEndpoint -> none:
+    effects_.add (UdpClosedEffect endpoint)
 
   udp-error endpoint/UdpEndpoint reason/string destination/ByteArray port/int -> none:
     effects_.add (UdpErrorEffect endpoint reason destination.copy port)

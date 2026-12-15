@@ -15,22 +15,22 @@ import system.storage
 import system.api.network show NetworkService
 import system.api.wifi show WifiService
 import system.base.network show ProxyingNetworkServiceProvider NetworkResource
-import system.services show ServiceResource
 
+// Open the bucket only on the first request that needs persisted Wi-Fi settings.
 bucket_/storage.Bucket ::= storage.Bucket.open --flash "toitlang.org/wifi"
 
 /**
 The Wi-Fi network provider backed by the Toit TCP/IP stack.
 
-It serves the same $WifiService and $NetworkService selectors as the legacy
-  lwIP-based provider, but proxies every socket operation to a $StackNetwork
-  running on a $RawWifiLink in the system process.
+It serves the $WifiService and $NetworkService selectors, and proxies socket
+  operations to a $StackNetwork running on a $RawWifiLink in the system process.
 */
 class RawWifiServiceProvider extends ProxyingNetworkServiceProvider:
   static WIFI-CONFIG-STORE-KEY ::= "system/wifi"
   static CONNECT-TIMEOUT_ ::= Duration --s=24
   static DHCP-TIMEOUT_ ::= Duration --s=16
-  static AP-ADDRESS_ ::= #[192, 168, 4, 1]
+  // Match the standard ESP32 Wi-Fi provider's captive portal address.
+  static AP-ADDRESS_ ::= #[200, 200, 200, 1]
 
   logger_/log.Logger ::= log.default.with-name "wifi"
 
@@ -50,13 +50,12 @@ class RawWifiServiceProvider extends ProxyingNetworkServiceProvider:
     if index == WifiService.CONNECT-INDEX: return connect client arguments
     if index == WifiService.ESTABLISH-INDEX: return establish client arguments
     if index == WifiService.AP-INFO-INDEX:
-      resource client arguments  // Validates the handle.
+      (resource client arguments) as NetworkResource
       return ap-info
     if index == WifiService.SCAN-INDEX: return scan arguments
     if index == WifiService.CONFIGURE-INDEX: return configure arguments
     if index == NetworkService.SOCKET-WRITE-INDEX:
-      // The argument array was decoded for this request alone: hand it to
-      // the stack instead of copying it into the send buffer.
+      // The argument array belongs to this request and can move into the send buffer.
       socket := convert-to-socket_ client arguments[0]
       data := arguments[1]
       if socket is TcpSocket_ and data is ByteArray:
@@ -87,33 +86,43 @@ class RawWifiServiceProvider extends ProxyingNetworkServiceProvider:
     else: bucket_.remove WIFI-CONFIG-STORE-KEY
 
   acquire_ client/int requested/WifiConfiguration_ -> List:
-    requested_ = requested
-    state_.up: this
+    state_.up:
+      requested_ = requested
+      this
     try:
-      current_.check-compatible requested
-      resource := NetworkResource this client state_ --notifiable
-      return [resource.serialize-for-rpc, proxy-mask | NetworkService.PROXY-QUARANTINE, network_.name]
+      network := network_
+      current := current_
+      if not network or network.is-closed or not current: throw "Network closed"
+      current.check-compatible requested
+      result := [null, proxy-mask | NetworkService.PROXY-QUARANTINE, network.name]
+      result[0] = (NetworkResource this client state_ --notifiable).serialize-for-rpc
+      return result
     finally: | is-exception _ |
-      if is-exception: critical-do: state_.down
+      if is-exception:
+        critical-do --respect-deadline=false:
+          catch --trace: state_.down
 
   open-network -> net.Interface:
     configuration := requested_
+    requested_ = null
     radio := RawWifiLink configuration.ssid
         --password=configuration.password
         --ap=configuration.ap
         --broadcast=configuration.broadcast
         --channel=configuration.channel
-        --power-save=false  // EXPERIMENT: measure latency and throughput without modem sleep.
+        --no-power-save  // Keep the frame receive path responsive.
     network/WifiStackNetwork_? := null
     try:
       if configuration.ap:
         network = WifiStackNetwork_.ap radio
-        network.start-dhcp-server --config=(DhcpServerConfig --pool-size=4)
+        // DHCP leases can outlive a station's association with the AP.
+        network.start-dhcp-server --config=(DhcpServerConfig --pool-size=64)
         logger_.info "access point established" --tags={"ssid": configuration.ssid, "ip": network.address}
       else:
         network = WifiStackNetwork_.sta radio
         logger_.debug "connecting"
         if not (network.wait-for-link --timeout=CONNECT-TIMEOUT_):
+          if network.is-closed: throw "CONNECT_FAILED: link closed"
           logger_.warn "connect failed" --tags={"reason": "timeout"}
           throw "CONNECT_FAILED: timeout"
         logger_.debug "connected"
@@ -122,22 +131,23 @@ class RawWifiServiceProvider extends ProxyingNetworkServiceProvider:
           throw "IP_ASSIGN_FAILED"
         logger_.info "network address dynamically assigned through dhcp" --tags={"ip": network.address}
       current_ = configuration
-      result := network
-      network = null
-      return result
-    finally:
-      critical-do --respect-deadline=false:
-        if network: network.close
-        else if not current_: radio.close
+      return network
+    finally: | is-exception _ |
+      if is-exception:
+        critical-do --respect-deadline=false:
+          catch --trace:
+            if network: network.close
+            else: radio.close
 
   close-network network/net.Interface -> none:
     current_ = null
+    network.on-closed null
     network.close
 
   ap-info -> List:
     network := network_
     if not network or network.is-closed: throw "Network closed"
-    return convert-record_ (network as WifiStackNetwork_).radio.ap-info
+    return convert-records_ (network as WifiStackNetwork_).radio.ap-info
 
   scan config/Map -> List:
     channels/ByteArray := config[wifi.CONFIG-SCAN-CHANNELS]
@@ -151,23 +161,19 @@ class RawWifiServiceProvider extends ProxyingNetworkServiceProvider:
       finally:
         critical-do --respect-deadline=false: radio.close
     try:
-      network := network_ as WifiStackNetwork_
-      if network.radio.ap: throw "wifi is AP mode or not initialized"
-      return convert-records_ (network.radio.scan channels --passive=passive --period-ms=period)
+      network := network_
+      if not network or network.is-closed: throw "Network closed"
+      radio := (network as WifiStackNetwork_).radio
+      if radio.ap: throw "wifi is AP mode or not initialized"
+      return convert-records_ (radio.scan channels --passive=passive --period-ms=period)
     finally:
-      state_.down
+      critical-do --respect-deadline=false: state_.down
 
   /** Converts native byte SSIDs to the strings the Wi-Fi service returns. */
   static convert-records_ records/List -> List:
-    result := List records.size
-    for i := 0; i < records.size; i += 5:
-      result.replace i (convert-record_ records[i..i + 5])
-    return result
-
-  static convert-record_ record/List -> List:
-    ssid := record[0]
-    if ssid is ByteArray: ssid = ssid.to-string-non-throwing
-    return [ssid, record[1], record[2], record[3], record[4]]
+    for offset := 0; offset < records.size; offset += 5:
+      records[offset] = (records[offset] as ByteArray).to-string-non-throwing
+    return records
 
 class WifiConfiguration_:
   ssid/string
@@ -181,7 +187,7 @@ class WifiConfiguration_:
     if not name or name.is-empty: throw "wifi ssid not provided"
     ssid = name
     password = config.get wifi.CONFIG-PASSWORD --if-absent=: ""
-    if password.size != 0 and password.size < 8:
+    if ap and password.size != 0 and password.size < 8:
       throw "wifi password must be at least 8 characters"
     channel = ap ? (config.get wifi.CONFIG-CHANNEL --if-absent=: 1) : 0
     if ap and not 1 <= channel <= 13: throw "wifi channel must be between 1 and 13"

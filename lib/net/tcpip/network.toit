@@ -51,7 +51,7 @@ class StackNetwork implements net.Interface net-udp.MulticastInterface:
     stack := Stack.with-config config --tcp-policy=tcp-policy --udp-policy=udp-policy
     stack.enable-igmp
     reactor_ = Reactor_ stack link state_
-    reactor_.start_
+    reactor_.start_ (:: close)
 
   /** Creates an interface without an address; use $start-dhcp or $set-ipv4-configuration. */
   constructor.unconfigured .name link/ReactorLink hardware-address/ByteArray
@@ -63,7 +63,7 @@ class StackNetwork implements net.Interface net-udp.MulticastInterface:
     stack := Stack hardware-address --mtu=mtu --tcp-policy=tcp-policy --udp-policy=udp-policy
     stack.enable-igmp
     reactor_ = Reactor_ stack link state_
-    reactor_.start_
+    reactor_.start_ (:: close)
 
   is-closed -> bool: return closed_ or reactor_.is-closed
 
@@ -141,9 +141,12 @@ class StackNetwork implements net.Interface net-udp.MulticastInterface:
       --ttl/int=1:
     socket := open-udp_ (port or 0) --reuse-address=reuse-address --reuse-port=reuse-port
     socket.multicast-interface_ = if-addr
-    reactor_.command: | stack/Stack _ |
-      stack.udp-set-multicast socket.endpoint_ --ttl=ttl --loopback=loopback
-    return socket
+    try:
+      reactor_.command: | stack/Stack _ |
+        stack.udp-set-multicast socket.endpoint_ --ttl=ttl --loopback=loopback
+      return socket
+    finally: | is-exception _ |
+      if is-exception: catch --trace: socket.close
 
   udp-open-multicast -> net-udp.MulticastSocket
       address/net.IpAddress
@@ -158,8 +161,11 @@ class StackNetwork implements net.Interface net-udp.MulticastInterface:
         --reuse-port=reuse-port
         --loopback=loopback
         --ttl=ttl
-    socket.multicast-add-membership address
-    return socket
+    try:
+      socket.multicast-add-membership address
+      return socket
+    finally: | is-exception _ |
+      if is-exception: catch --trace: socket.close
 
   open-udp_ port/int --reuse-address/bool=false --reuse-port/bool=false -> UdpSocket_:
     socket := UdpSocket_ this
@@ -182,8 +188,11 @@ class StackNetwork implements net.Interface net-udp.MulticastInterface:
       connection.owner = socket
       connection
     socket.connection__ = connection
-    socket.signal_.wait-connected
-    return socket
+    try:
+      socket.signal_.wait-connected
+      return socket
+    finally: | is-exception _ |
+      if is-exception: catch --trace: socket.close
 
   tcp-listen port/int -> net-tcp.ServerSocket:
     socket := TcpServerSocket_ this
@@ -195,16 +204,24 @@ class StackNetwork implements net.Interface net-udp.MulticastInterface:
     return socket
 
   on-closed lambda/Lambda? -> none:
-    on-closed_ = lambda
+    if not lambda:
+      on-closed_ = null
+      return
+    if on-closed_: throw "ALREADY_IN_USE"
+    if is-closed: lambda.call
+    else: on-closed_ = lambda
 
   close -> none:
     if closed_: return
-    closed_ = true
-    reactor_.close
-    state_.mark-closed
-    callback := on-closed_
-    on-closed_ = null
-    if callback: callback.call
+    critical-do --respect-deadline=false:
+      closed_ = true
+      callback := on-closed_
+      on-closed_ = null
+      try:
+        reactor_.close
+      finally:
+        state_.mark-closed
+        if callback: callback.call
 
 /** Interface-level readiness shared between the reactor and waiters. */
 monitor NetworkState_:
@@ -218,24 +235,26 @@ monitor NetworkState_:
 
   wait-link-up --deadline/int? -> bool:
     try-await --deadline=deadline: link-up_ or closed_
-    return link-up_
+    return link-up_ and not closed_
 
   wait-configured --deadline/int? -> bool:
     try-await --deadline=deadline: configured_ or closed_
-    return configured_
+    return configured_ and not closed_
 
 /**
 Owns the stack and the link. All stack access goes through $mutex_.
 */
 class Reactor_:
+  static MAX-LINK-EVENTS-PER-PASS_ ::= 12
+
   stack_/Stack
   link_/ReactorLink
   state_/NetworkState_
   mutex_/monitor.Mutex := monitor.Mutex
   wakeup_/ReactorWakeup_ := ReactorWakeup_
   effects_/Effects := Effects
-  task_/Task? := null
   closed_/bool := false
+  failed_/bool := false
   link-generation_/int := 0
   dropped-frames_/int := 0
   // Temporary: reactor busy time (microseconds) and pass counts.
@@ -246,10 +265,16 @@ class Reactor_:
 
   is-closed -> bool: return closed_
 
-  start_ -> none:
+  start_ on-failure/Lambda -> none:
     link_.attach-wakeup wakeup_
     effects_.transmitter = :: | frame/ByteArray length/int | transmit_ frame length
-    task_ = task --background:: run_
+    task --background::
+      try:
+        catch --trace: run_
+      finally:
+        if not closed_:
+          failed_ = true
+          on-failure.call
     if TRACE-STATUS-MS_ > 0: task --background:: trace-status_
 
   /** Temporary: periodically prints the stack state for device debugging. */
@@ -279,35 +304,50 @@ class Reactor_:
       dropped-frames_++
 
   /** Executes $block with the stack, the time and an effects collector. */
-  command [block] -> any:
+  command --if-open/bool=false [block] -> any:
     return mutex_.do:
-      if closed_: throw "NETWORK_CLOSED"
+      if closed_:
+        if if-open: return null
+        throw "NETWORK_CLOSED"
       now := Time.monotonic-us
-      before := stack_.next-deadline
+      before := next-deadline_
       result := block.call stack_ now effects_
       dispatch_ now
       busy-us_ += Time.monotonic-us - now
       commands_++
       // The reactor sleeps until the deadline it last saw; wake it only
       // when the command armed an earlier one.
-      after := stack_.next-deadline
+      after := next-deadline_
       if after and (not before or after < before): wakeup_.signal
       result
 
   /** Services link events and timers; returns the next deadline. */
   service_ -> int?:
     now := Time.monotonic-us
-    while event := link_.poll-event:
+    remaining := MAX-LINK-EVENTS-PER-PASS_
+    while remaining > 0:
+      event := link_.poll-event
+      if not event: break
       if event.kind == LinkEvent.LINK-STATE:
         link-generation_ = event.generation
         stack_.set-link-up event.connected now effects_
         state_.set-link-up event.connected
       else if event.frame:
-        stack_.handle-view (PacketView event.frame --to=event.length) now effects_
-    stack_.handle-timeouts now effects_
-    dispatch_ now
+        try:
+          stack_.handle-view (PacketView event.frame --to=event.length) now effects_
+        finally:
+          link_.release-frame
+      remaining--
+    after-link := Time.monotonic-us
+    stack_.handle-timeouts after-link effects_
+    dispatch_ after-link
     busy-us_ += Time.monotonic-us - now
     services_++
+    // Continue draining after yielding so a busy link cannot starve sockets.
+    if remaining == 0: return after-link
+    return next-deadline_
+
+  next-deadline_ -> int?:
     next := stack_.next-deadline
     link-deadline := link_.next-deadline
     if link-deadline and (not next or link-deadline < next): next = link-deadline
@@ -316,13 +356,16 @@ class Reactor_:
   dispatch_ now/int -> none:
     effects_.drain: | effect |
       if effect is TransmitEffect:
-        transmit_ effect.frame effect.length
+        if not closed_: transmit_ effect.frame effect.length
       else if effect is ConfigurationChangedEffect:
         state_.set-configured (effect.configuration != null)
-        if effect.configuration: link_.ipv4-ready --generation=link-generation_
+        if not closed_ and effect.configuration: link_.ipv4-ready --generation=link-generation_
       else if effect is UdpReadableEffect:
         owner := effect.endpoint.owner
         if owner: (owner as UdpSocket_).signal_.notify --readable
+      else if effect is UdpClosedEffect:
+        owner := effect.endpoint.owner
+        if owner: (owner as UdpSocket_).signal_.notify --closed="closed"
       else if effect is UdpErrorEffect:
         owner := effect.endpoint.owner
         if owner: (owner as UdpSocket_).signal_.notify --error=effect.reason
@@ -352,19 +395,29 @@ class Reactor_:
 
   run_ -> none:
     while not closed_:
-      next := mutex_.do: closed_ ? null : service_
+      next := mutex_.do:
+        if closed_: return
+        if link_.is-closed: throw "LINK_CLOSED"
+        service_
       if closed_: return
-      wakeup_.wait --deadline=next
+      if next and next <= Time.monotonic-us:
+        yield
+      else:
+        wakeup_.wait --deadline=next
 
   close -> none:
-    mutex_.do:
-      if closed_: return
-      closed_ = true
-      now := Time.monotonic-us
-      stack_.discard-all now effects_
-      dispatch_ now
-      link_.detach-wakeup wakeup_
-    wakeup_.signal
+    try:
+      mutex_.do:
+        if closed_: return
+        closed_ = true
+        now := Time.monotonic-us
+        try:
+          stack_.discard-all now effects_ --send-resets=(not failed_ and not link_.is-closed)
+          dispatch_ now
+        finally:
+          link_.detach-wakeup wakeup_
+    finally:
+      wakeup_.signal
 
 /** Readiness flags of one socket facade. */
 monitor SocketSignal_:
@@ -385,7 +438,7 @@ monitor SocketSignal_:
 
   wait-connected -> none:
     await: connected_ or closed_
-    if not connected_: throw (closed_ or "NOT_CONNECTED")
+    if closed_: throw closed_
 
   /** Waits for readability. Returns false when the socket is closed. */
   wait-readable -> bool:
@@ -417,13 +470,17 @@ class UdpSocket_ implements net-udp.MulticastSocket:
 
   receive -> net-udp.Datagram?:
     while true:
-      datagram := network_.reactor_.command: | stack/Stack _ | stack.udp-receive endpoint_
+      if not endpoint__: return null
+      datagram := network_.reactor_.command --if-open: | stack/Stack _ |
+        endpoint := endpoint__
+        endpoint and stack.udp-receive endpoint
       if datagram:
         return net-udp.Datagram datagram.data \
             (net.SocketAddress (net.IpAddress datagram.source-address) datagram.source-port)
       if not signal_.wait-readable:
-        if endpoint__ == null: return null
-        throw signal_.closed-reason
+        reason := signal_.closed-reason
+        if reason == "closed": return null
+        throw reason
 
   send datagram/net-udp.Datagram -> none:
     address := datagram.address
@@ -448,9 +505,14 @@ class UdpSocket_ implements net-udp.MulticastSocket:
   close -> none:
     endpoint := endpoint__
     if not endpoint: return
-    endpoint__ = null
-    network_.reactor_.command: | stack/Stack now/int effects/Effects | stack.udp-close endpoint now effects
-    signal_.notify --closed="closed"
+    critical-do --respect-deadline=false:
+      endpoint__ = null
+      endpoint.owner = null
+      try:
+        network_.reactor_.command --if-open: | stack/Stack now/int effects/Effects |
+          stack.udp-close endpoint now effects
+      finally:
+        signal_.notify --closed="closed"
 
   mtu -> int: return 1472
 
@@ -585,26 +647,29 @@ class TcpSocket_ extends Object with io.CloseableInMixin io.CloseableOutMixin
     connection := connection__
     if TRACE-CLOSE_: print "tcpip: close-writer called connection=$(connection != null)"
     if not connection: return
-    network_.reactor_.command: | stack/Stack now/int effects/Effects |
+    network_.reactor_.command --if-open: | stack/Stack now/int effects/Effects |
       stack.tcp-close-write connection now effects
 
   close -> none:
     connection := connection__
     if TRACE-CLOSE_: print "tcpip: close called connection=$(connection != null)"
     if not connection: return
-    connection__ = null
-    connection.owner = null
-    if TRACE-CLOSE_:
-      link := network_.reactor_.link_
-      link-stats := link is RawWifiLink ? (link as RawWifiLink).statistics.stringify : ""
-      stats := system.process-stats
-      reactor := network_.reactor_
-      print "tcpip: close $connection.statistics dropped=$reactor.dropped-frames_ busy-us=$reactor.busy-us_ services=$reactor.services_ commands=$reactor.commands_ gcs=$stats[0]/$stats[9] allocated=$stats[4] $link-stats"
-    network_.reactor_.command: | stack/Stack now/int effects/Effects |
-      stack.tcp-close connection now effects
-    signal_.notify --closed="closed"
-    mark-reader-closed_
-    mark-writer-closed_
+    critical-do --respect-deadline=false:
+      connection__ = null
+      connection.owner = null
+      try:
+        if TRACE-CLOSE_:
+          link := network_.reactor_.link_
+          link-stats := link is RawWifiLink ? (link as RawWifiLink).statistics.stringify : ""
+          stats := system.process-stats
+          reactor := network_.reactor_
+          print "tcpip: close $connection.statistics dropped=$reactor.dropped-frames_ busy-us=$reactor.busy-us_ services=$reactor.services_ commands=$reactor.commands_ gcs=$stats[0]/$stats[9] allocated=$stats[4] $link-stats"
+        network_.reactor_.command --if-open: | stack/Stack now/int effects/Effects |
+          stack.tcp-close connection now effects
+      finally:
+        signal_.notify --closed="closed"
+        mark-reader-closed_
+        mark-writer-closed_
 
   mtu -> int: return connection_.send-mss
 
@@ -626,7 +691,8 @@ class TcpServerSocket_ implements net-tcp.ServerSocket:
       listener := listener_
       if not listener: return null
       socket := TcpSocket_ network_
-      connection := network_.reactor_.command: | stack/Stack _ |
+      connection := network_.reactor_.command --if-open: | stack/Stack _ |
+        if not listener_: return null
         connection := stack.tcp-accept listener
         if connection: connection.owner = socket
         connection
@@ -639,7 +705,11 @@ class TcpServerSocket_ implements net-tcp.ServerSocket:
   close -> none:
     listener := listener_
     if not listener: return
-    listener_ = null
-    network_.reactor_.command: | stack/Stack now/int effects/Effects |
-      stack.tcp-close-listener listener now effects
-    signal_.notify --closed="closed"
+    critical-do --respect-deadline=false:
+      listener_ = null
+      listener.owner = null
+      try:
+        network_.reactor_.command --if-open: | stack/Stack now/int effects/Effects |
+          stack.tcp-close-listener listener now effects
+      finally:
+        signal_.notify --closed="closed"

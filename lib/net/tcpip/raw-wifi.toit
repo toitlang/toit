@@ -68,7 +68,6 @@ class RawWifiLink extends ReactorLink:
   retry-ms_/int := RETRY-MINIMUM-MS_
   ipv4-ready-generation_/int? := null
   scan-lock_/Mutex := Mutex
-  buffer_/ByteArray
   frame-event_/LinkEvent
   connected_/bool := false
   // Watchdog: the driver has been seen to stop delivering frames without
@@ -103,16 +102,21 @@ class RawWifiLink extends ReactorLink:
     if scan-only and (ap or ssid.byte-size != 0): throw "INVALID_ARGUMENT"
     if not scan-only and not 0 < ssid.byte-size <= 32: throw "INVALID_ARGUMENT"
     if ap and channel == 0: channel = 6
+    frame-event_ = LinkEvent LinkEvent.FRAME null 0 false 0 0
     group := raw-wifi-resource-group_
     opened := raw-wifi-open_ group ap (ByteArray.from ssid) password channel \
         frame-capacity receive-queue-size broadcast power-save
-    buffer_ = ByteArray frame-capacity
-    frame-event_ = LinkEvent LinkEvent.FRAME buffer_ 0 false 0 0
-    resource_ = opened[0]
-    mac_ = opened[1]
-    mtu_ = opened[2]
-    state_ = ResourceState_ group opened[0]
-    add-finalizer this:: close
+    try:
+      resource_ = opened[0]
+      mac_ = opened[1]
+      mtu_ = opened[2]
+      state_ = ResourceState_ group opened[0]
+      add-finalizer this:: close
+    finally: | is-exception _ |
+      if is-exception:
+        critical-do --respect-deadline=false:
+          if state_: close
+          else: raw-wifi-close_ group opened[0]
 
   /** The six-byte MAC address of the radio. */
   mac -> ByteArray: return mac_
@@ -126,14 +130,16 @@ class RawWifiLink extends ReactorLink:
     resource := resource_
     state := state_
     if not resource or not state: return
-    critical-do:
+    critical-do --respect-deadline=false:
       resource_ = null
       state_ = null
       remove-finalizer this
       if wakeup_: wakeup_.signal
       wakeup_ = null
-      state.dispose
-      raw-wifi-close_ raw-wifi-resource-group_ resource
+      try:
+        state.dispose
+      finally:
+        raw-wifi-close_ raw-wifi-resource-group_ resource
 
   attach-wakeup wakeup/ReactorWakeup_ -> none:
     state := state_
@@ -150,10 +156,13 @@ class RawWifiLink extends ReactorLink:
     if state: state.set-callback:: null
 
   next-deadline -> int?:
-    if transmits-since-frame_ < WATCHDOG-TRANSMITS_ or not connected_: return retry-deadline-us_
+    if not watchdog-armed_: return retry-deadline-us_
     watchdog := last-frame-us_ + WATCHDOG-US_
     retry := retry-deadline-us_
     return (retry and retry < watchdog) ? retry : watchdog
+
+  watchdog-armed_ -> bool:
+    return connected_ and not ap and transmits-since-frame_ >= WATCHDOG-TRANSMITS_
 
   /** Whether the station is associated or the access point has a client. */
   is-connected -> bool:
@@ -172,7 +181,8 @@ class RawWifiLink extends ReactorLink:
     resource := resource_
     state := state_
     if not resource or not state: return null
-    bits := state.state
+    // The scan task owns the scan bit, even while the reactor is running.
+    bits := state.state & (RAW-WIFI-DATA_ | RAW-WIFI-LINK_ | RAW-WIFI-ERROR_)
     if bits != 0: state.clear-state bits
     if observed-generation_ < 0 or (bits & (RAW-WIFI-LINK_ | RAW-WIFI-ERROR_)) != 0:
       status := raw-wifi-status_ resource
@@ -183,6 +193,8 @@ class RawWifiLink extends ReactorLink:
         // disconnect schedules a retry.
         if observed-generation_ >= 0 or connected_: update-retry_ connected_
         observed-generation_ = generation
+        transmits-since-frame_ = 0
+        last-frame-us_ = Time.monotonic-us
         return LinkEvent LinkEvent.LINK-STATE null 0 connected_ generation status[2]
     if retry-deadline-us_:
       now := Time.monotonic-us
@@ -192,22 +204,27 @@ class RawWifiLink extends ReactorLink:
           // A rejected request (for example during a scan) is retried later.
           catch: raw-wifi-connect_ resource
           schedule-retry_ now
-    length := raw-wifi-read_ resource buffer_
-    if not length:
-      if connected_ and transmits-since-frame_ >= WATCHDOG-TRANSMITS_ and
-          Time.monotonic-us - last-frame-us_ >= WATCHDOG-US_:
+    now := Time.monotonic-us
+    frame := raw-wifi-read_ resource observed-generation_
+    if not frame:
+      if watchdog-armed_ and now - last-frame-us_ >= WATCHDOG-US_:
         transmits-since-frame_ = 0
-        last-frame-us_ = Time.monotonic-us
+        last-frame-us_ = now
         catch: raw-wifi-reconnect_ resource
       return null
-    last-frame-us_ = Time.monotonic-us
+    last-frame-us_ = now
     transmits-since-frame_ = 0
-    // The frame event is reused; it is valid until the next poll.
+    // Both the frame event and the native byte-array view are reused.
     event := frame-event_
-    event.length = length
+    event.frame = frame
+    event.length = frame.size
     event.connected = connected_
     event.generation = observed-generation_
     return event
+
+  release-frame -> none:
+    resource := resource_
+    if resource: raw-wifi-release_ resource
 
   update-retry_ connected/bool -> none:
     if connected:
@@ -225,8 +242,10 @@ class RawWifiLink extends ReactorLink:
     resource := resource_
     if not resource: throw "LINK_CLOSED"
     if generation == null: generation = observed-generation_
-    transmits-since-frame_++
-    return raw-wifi-write_ resource frame 0 length generation TRANSMIT-WAIT-MS_
+    sent := raw-wifi-write_ resource frame 0 length generation TRANSMIT-WAIT-MS_
+    if sent and not ap and transmits-since-frame_ < WATCHDOG-TRANSMITS_:
+      transmits-since-frame_++
+    return sent
 
   ipv4-ready --generation/int -> none:
     if ap or scan-only: return
@@ -288,9 +307,11 @@ raw-wifi-open_ group ap ssid password channel frame-capacity queue-size broadcas
 raw-wifi-close_ group resource:
   #primitive.raw-wifi.close
 
-// Copies the next frame into $buffer and returns its length, or null.
-raw-wifi-read_ resource buffer/ByteArray -> int?:
+raw-wifi-read_ resource generation/int -> ByteArray?:
   #primitive.raw-wifi.read
+
+raw-wifi-release_ resource -> none:
+  #primitive.raw-wifi.release
 
 raw-wifi-write_ resource data from to generation wait-ms -> bool:
   #primitive.raw-wifi.write

@@ -15,6 +15,13 @@ endif()
 idf_component_register(INCLUDE_DIRS "${TOIT_BASE_DIR}/src" "${TOIT_BASE_DIR}/include"
         REQUIRES ${TOIT_COMPONENT_REQUIRES})
 
+if(NOT CONFIG_LWIP_ENABLE)
+    # ESP-IDF's error-name table includes esp_mesh.h, which includes the lwIP
+    # address header even though it only uses esp_netif's address types.
+    idf_component_get_property(TOIT_ESP_COMMON_LIB esp_common COMPONENT_LIB)
+    target_include_directories(${TOIT_ESP_COMMON_LIB} PRIVATE "${COMPONENT_PATH}/compat/no_lwip")
+endif()
+
 cmake_policy(SET CMP0079 NEW)
 
 set(TOIT_SYSTEM_NAME "esp32")
