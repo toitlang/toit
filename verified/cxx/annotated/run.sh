@@ -147,11 +147,19 @@ defer() {
 #   RUN_KNOWN_NOVERDICT=1  also run the jobs known to give no verdict
 #   RUN_MC=0          skip the model-checker jobs (VeriFast iterations)
 #   RUN_MC_JOBS=N     at most N of this run's model-checker jobs at once
+#   RUN_RETRY=0       no second run of a CPU timeout on a loaded machine (mc_run)
+#   RUN_RETRY_LOAD    the load from which a CPU timeout runs once more (the
+#                     physical cores), RUN_RETRY_SCALE times the CPU time (2)
+#   RUN_RECHECKS      at most that many rechecks of a mutant whose first
+#                     violation is another harness assertion (3; mc-verdict.sh)
 # Each job's verdict, time and peak memory (resident and virtual, of its
 # whole process tree, sampled every second) are appended to
 # $ACXX_WORK/logs/model-check-TIER.tsv.
 gb_to_mb() { awk -v g="$1" -v s="${2:-1}" 'BEGIN {printf "%d", g * s * 1024}'; }
 MC_BUDGET_MB=$(gb_to_mb "${RUN_MEM_BUDGET:-40}")
+# The machine's physical cores (mc_run: above that load, CPU time inflates).
+MC_CORES=$(lscpu -p=core,socket 2> /dev/null | grep -v '^#' | sort -u | wc -l)
+[ "$MC_CORES" -gt 0 ] || MC_CORES=$(nproc)
 MC_STATS="$ACXX_WORK/logs/model-check-$TIER.tsv"
 [ -f "$MC_STATS" ] || printf 'job\ttier\tverdict\tseconds\tpeak_rss_mb\tpeak_vm_mb\tcap_mb\ttimeout_s\tdate\tdetail\n' > "$MC_STATS"
 MC_MEMFILE="$ACXX_HOME/work/model-check-memory"
@@ -391,8 +399,13 @@ mc_slot_acquire() {
 # mc_sample PID FILE: writes the peak resident and virtual size (kB) of
 # PID's process tree to FILE, every second, while PID runs.
 mc_sample() {
-  local root="$1" out="$2" rss=0 vm=0 all frontier kids r v p
+  local root="$1" out="$2" rss=0 vm=0 all frontier kids r v p load peak_load=0 l
   while [ -e "/proc/$root" ]; do
+    # The machine's load (1-minute average, in hundredths): its peak.
+    read -r load _ < /proc/loadavg
+    l=${load/./}
+    l=$((10#$l))
+    (( l > peak_load )) && peak_load=$l
     all="$root"
     frontier="$root"
     while kids=$(pgrep -d, -P "$frontier" 2> /dev/null) && [ -n "$kids" ]; do
@@ -403,9 +416,18 @@ mc_sample() {
       awk '/^VmHWM:/ {r += $2} /^VmPeak:/ {v += $2} END {print r + 0, v + 0}')
     (( r > rss )) && rss=$r
     (( v > vm )) && vm=$v
-    echo "$rss $vm" > "$out"
+    echo "$rss $vm $peak_load" > "$out"
     sleep 1
   done
+  # The sampler's own CPU time (it and its children), which mc_run's
+  # measurement of the job leaves out.
+  times > "$out.cpu"
+}
+
+# The CPU time (user + system, seconds) of a shell and its waited-for
+# children in the output of `times`.
+shell_cpu() {
+  awk '{ split($1, u, "m"); split($2, s, "m"); t += u[1] * 60 + u[2] + s[1] * 60 + s[2] } END { printf "%.1f", t }' "$1"
 }
 
 # The CPU time (user + system, seconds) of the waited-for children in the
@@ -415,27 +437,39 @@ children_cpu() {
   awk 'NR == 2 { split($1, u, "m"); split($2, s, "m"); printf "%.1f", u[1] * 60 + u[2] + s[1] * 60 + s[2] }' "$1"
 }
 
-# mc_run NAME LOG COMMAND...: runs COMMAND (output to LOG) under the cap and
-# the CPU-time timeout mc_select set, and classifies it: MC_VERDICT pass, fail or
-# noverdict, MC_REASON, and MC_USAGE (time and peak memory).
-mc_run() {
+# mc_run_once NAME LOG COMMAND...: runs COMMAND (output to LOG) under the cap
+# and the CPU-time timeout mc_select set, and classifies it: MC_VERDICT pass,
+# fail or noverdict, MC_REASON, and MC_USAGE (time and peak memory);
+# MC_CPU_OUT is 1 when it ran out of CPU time, and MC_LOAD_PEAK the peak
+# load (hundredths of the 1-minute average: at the start or sampled while
+# it ran). mc_run (below) runs it.
+mc_run_once() {
   local name="$1" log="$2"
   shift 2
   local cap_kb=$((MC_CAP_MB * 1024)) peak="$log.peak" start end status pid sampler rss vm
   mc_slot_acquire
   mem_acquire "$MC_CAP_MB" "$name"
   start=$(date +%s%N)
-  echo "0 0" > "$peak"
+  echo "0 0 0" > "$peak"
+  rm -f "$peak.cpu"
   # The timeout is CPU time (ulimit -t: the model checkers are single
-  # threaded), so that a loaded machine makes the run slower, not the
-  # verdict a no-verdict; the wall clock only bounds a job that does not
-  # get the CPU at all (RUN_WALL_FACTOR times the timeout, 4).
+  # threaded), so that a loaded machine makes the run slower, mostly; the
+  # wall clock only bounds a job that does not get the CPU at all
+  # (RUN_WALL_FACTOR times the timeout, 4). Load still inflates CPU time on
+  # this machine (two hardware threads per core, lower clocks, shared caches
+  # and memory bandwidth): from a job's fastest run, about 1.1 times at a
+  # load below 16 (its cores), 1.4 at 16 to 24, 1.6 above 24, and 3 to 4
+  # times at worst (README, "Load and the CPU-time cap"); mc_run retries a
+  # CPU timeout on a loaded machine once.
+  # (The soft CPU limit first: a hard limit below the soft one, unlimited
+  # until then, is refused, and the hard limit was never set before
+  # 2026-12-10.)
   local wall_limit=$((MC_TIMEOUT * ${RUN_WALL_FACTOR:-4})) load
   load=$(cut -d" " -f1 /proc/loadavg)
   local cpu0 cpu
   times > "$log.times"
   cpu0=$(children_cpu "$log.times")
-  ( ulimit -v "$cap_kb"; ulimit -H -t "$((MC_TIMEOUT + 30))"; ulimit -S -t "$MC_TIMEOUT"; exec timeout -k 30 "$wall_limit" "$@" ) > "$log" 2>&1 &
+  ( ulimit -v "$cap_kb"; ulimit -S -t "$MC_TIMEOUT"; ulimit -H -t "$((MC_TIMEOUT + 30))"; exec timeout -k 30 "$wall_limit" "$@" ) > "$log" 2>&1 &
   pid=$!
   # Stopped (run.sh interrupted or killed with TERM): stop the model
   # checker too; it holds memory that would no longer be reserved.
@@ -448,10 +482,17 @@ mc_run() {
   wait "$sampler"
   end=$(date +%s%N)
   times > "$log.times"
-  cpu=$(awk -v a="$cpu0" -v b="$(children_cpu "$log.times")" 'BEGIN { printf "%.1f", b - a }')
+  # (The sampler, a waited-for child too, left out.)
+  cpu=$(awk -v a="$cpu0" -v b="$(children_cpu "$log.times")" -v s="$(shell_cpu "$peak.cpu" 2> /dev/null)" 'BEGIN { printf "%.1f", b - a - s }')
   mem_release
   exec 5>&-
-  read -r rss vm < "$peak"
+  local peak_load
+  read -r rss vm peak_load < "$peak"
+  MC_LOAD_PEAK=$((10#${load/./}))
+  (( ${peak_load:-0} > MC_LOAD_PEAK )) && MC_LOAD_PEAK=$peak_load
+  local peak_text
+  peak_text=$(awk -v p="$MC_LOAD_PEAK" 'BEGIN { printf "%.2f", p / 100 }')
+  MC_CPU_OUT=0
   local tenths=$(((end - start) / 100000000))
   local secs="$((tenths / 10)).$((tenths % 10))"
   MC_USAGE=$(awk -v s="$secs" -v r="$rss" -v v="$vm" -v c="$MC_CAP_MB" \
@@ -471,7 +512,8 @@ mc_run() {
     MC_REASON=""
   elif [ $status -eq 152 ] || { [ $status -eq 137 ] && awk -v c="$cpu" -v t="$MC_TIMEOUT" 'BEGIN { exit !(c >= t) }'; }; then
     MC_VERDICT=noverdict
-    MC_REASON="out of CPU time ($MC_TIMEOUT s, load $load at the start)"
+    MC_REASON="out of CPU time ($MC_TIMEOUT s, load $load at the start, peak $peak_text)"
+    MC_CPU_OUT=1
   elif [ $status -eq 124 ] || { [ $status -eq 137 ] && (( tenths >= wall_limit * 10 )); }; then
     MC_VERDICT=noverdict
     MC_REASON="wall-clock timeout after $wall_limit s (load $load at the start)"
@@ -487,14 +529,20 @@ mc_run() {
     MC_REASON="error (exit $status)"
   fi
   printf '%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%s\t%s\n' "$name" "$TIER" "$MC_VERDICT" "$secs" $((rss / 1024)) $((vm / 1024)) \
-    "$MC_CAP_MB" "$MC_TIMEOUT" "$(date -Is)" "load=$load cpu=$cpu${MC_REASON:+; $MC_REASON}" >> "$MC_STATS"
-  # The configuration the job ran in, from its command line (the evidence
-  # counts them; device-mc-check.sh requires the device runs): word width,
-  # page size (src/top.h: 4 KB with 32-bit words and TOIT_FREERTOS, or with
-  # TOIT_HOST_SMALL_PAGES), platform branches (esp32: the firmware's platform
-  # macros; freertos: TOIT_FREERTOS alone; ec618: the EC618 CBMC jobs, preprocessed
-  # by its GCC; host), and the devices' data
-  # layout and char (abi: the ILP32-abi variants' -Wp,-malign-double).
+    "$MC_CAP_MB" "$MC_TIMEOUT" "$(date -Is)" "load=$load peakload=$peak_text cpu=$cpu${MC_REASON:+; $MC_REASON}" >> "$MC_STATS"
+}
+
+# mc_config_row NAME COMMAND...: the job's row of model-check-config.tsv
+# (MC_VERDICT its verdict): the configuration the job ran in, from its
+# command line (the evidence counts them; device-mc-check.sh requires the
+# device runs): word width, page size (src/top.h: 4 KB with 32-bit words and
+# TOIT_FREERTOS, or with TOIT_HOST_SMALL_PAGES), platform branches (esp32:
+# the firmware's platform macros; freertos: TOIT_FREERTOS alone; ec618: the
+# EC618 CBMC jobs, preprocessed by its GCC; host), and the devices' data
+# layout and char (abi: the ILP32-abi variants' -Wp,-malign-double).
+mc_config_row() {
+  local name="$1"
+  shift
   local w words=64 pages=32k platform=host abi=
   for w in "$@"; do
     case "$w" in
@@ -512,6 +560,39 @@ mc_run() {
   printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$MC_VERDICT" "$words" "$pages" "$platform$abi" >> "$JOBS/model-check-config.tsv"
 }
 
+# mc_run NAME LOG COMMAND...: mc_run_once; when it ran out of CPU time and
+# the machine's load (at the start or while it ran) was at least
+# RUN_RETRY_LOAD (default MC_CORES, the physical cores), once more with
+# RUN_RETRY_SCALE (2) times the CPU time, with a RETRY line in the output;
+# the verdict line of the second run says so, and the first run's log is
+# kept as LOG.first. Load inflates CPU time (mc_run_once: up to four times
+# for one input), so a CPU timeout on a loaded machine says little about
+# the job; a second timeout is a NOVERDICT as before. RUN_RETRY=0: no
+# retry.
+# Then the job's row of model-check-config.tsv (none for a recheck,
+# mc-verdict.sh: no job of its own).
+mc_run() {
+  local name="$1" log="$2" first
+  mc_run_once "$@"
+  if [ "$MC_VERDICT" = noverdict ] && [ "$MC_CPU_OUT" = 1 ] && [ "${RUN_RETRY:-1}" != 0 ] &&
+      (( MC_LOAD_PEAK >= ${RUN_RETRY_LOAD:-$MC_CORES} * 100 )); then
+    first="$MC_REASON ($MC_USAGE)"
+    mv "$log" "$log.first"
+    local MC_TIMEOUT=$((MC_TIMEOUT * ${RUN_RETRY_SCALE:-2}))
+    printf 'RETRY %-40s %s; once more with %d s of CPU time (the first run: %s)\n' "$name" "$first" "$MC_TIMEOUT" "$log.first"
+    mc_run_once "$@"
+    MC_USAGE="$MC_USAGE; after a RETRY: $first"
+  fi
+  [ -n "${MC_RECHECK:-}" ] || mc_config_row "$name" "${@:3}"
+  # The job's VCC count (ESBMC's "Generated N VCC(s)"), compared at the end
+  # of the run with the last run's (vcc_count_notes).
+  if [ -z "${MC_RECHECK:-}" ]; then
+    local vccs
+    vccs=$(sed -n 's/^Generated \([0-9]*\) VCC(s).*/\1/p' "$log" | head -n 1)
+    [ -n "$vccs" ] && printf '%s\t%s\n' "$name" "$vccs" >> "$JOBS/vcc-counts.tsv"
+  fi
+}
+
 # mc_report NAME DETAIL LOG: prints the line for the last mc_run; returns 1
 # for a FAIL (the job's failure count), 0 otherwise (a NOVERDICT is counted
 # from its line).
@@ -524,6 +605,11 @@ mc_report() {
   esac
   return 0
 }
+
+# mc_expected_violation: how a mutant or a finding decides that ESBMC showed
+# its property violated (a first violation of another harness assertion is
+# rechecked without it).
+source "$ANNOTATED_DIR/mc-verdict.sh"
 
 # --list: a model-checker job records its command line instead of running;
 # every other check is skipped, and the functions that start jobs run one
@@ -1058,17 +1144,19 @@ cpp_violation() {
   local CXXV_SRC="$src/src"
   source ../env.sh
   local log="$ACXX_WORK/logs/$job-$tag.log"
-  mc_run "$name" "$log" "$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE \
-    "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@"
+  local command=("$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE
+    "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@")
+  mc_run "$name" "$log" "${command[@]}"
   local detail=""
-  if [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ] &&
-      grep -A2 '^Violated property:' "$log" | grep -qxF "  $property"; then
-    MC_VERDICT=pass
-    detail="violates: $property"
-  elif [ "$MC_VERDICT" = pass ]; then
+  if [ "$MC_VERDICT" = pass ]; then
     MC_VERDICT=fail MC_REASON="the mutant verifies (expected a violation of: $property)"
   elif [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ]; then
-    MC_REASON="another property is violated (expected: $property)"
+    # The first violation, or a recheck's when it is another harness
+    # assertion (mc-verdict.sh).
+    if mc_expected_violation "$name" "$log" "$property" "${command[@]}"; then
+      MC_VERDICT=pass
+      detail="violates: $property$MC_RECHECK_NOTE"
+    fi
   fi
   mutant_record "$name" "$harness" "$property" "$from" "$to" "$@"
   mc_report "$name" "$detail" "$log"
@@ -1160,18 +1248,16 @@ cpp_finding() {
   shift 5
   source ../env.sh
   local log="$ACXX_WORK/logs/$job-$tag.log"
-  mc_run "$name" "$log" "$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE \
-    "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@"
-  if [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ] &&
-      grep -A2 '^Violated property:' "$log" | grep -qxF "  $property"; then
-    MC_VERDICT=pass
-    mc_report "$name" "finding: $property" "$log"
-  elif [ "$MC_VERDICT" = pass ]; then
+  local command=("$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE
+    "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@")
+  mc_run "$name" "$log" "${command[@]}"
+  if [ "$MC_VERDICT" = pass ]; then
     MC_VERDICT=fail MC_REASON="the finding no longer reproduces (expected a violation of: $property)"
     mc_report "$name" "" "$log"
-  elif [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ]; then
-    MC_REASON="another property is violated (expected: $property)"
-    mc_report "$name" "" "$log"
+  elif [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ] &&
+      mc_expected_violation "$name" "$log" "$property" "${command[@]}"; then
+    MC_VERDICT=pass
+    mc_report "$name" "finding: $property$MC_RECHECK_NOTE" "$log"
   else
     mc_report "$name" "" "$log"
   fi
@@ -2079,6 +2165,10 @@ heap_quota_inc() {
          active && /^}$/ { active=0; guard=0; print "#endif" }
          /^#else/ { guard=0 }
          END { if (found != 1 || active) exit 1 }' "$src/heap_roots.cc" &&
+    awk '/^void CallableFinalizerNode::charge\(ObjectHeap\* heap\) \{$|^CallableFinalizerNode::~CallableFinalizerNode\(\) \{$/ { active=1; found++ }
+         active { print }
+         active && /^}$/ { active=0 }
+         END { if (found != 2 || active) exit 1 }' "$src/heap_roots.cc" &&
     awk '/^ExternalAdmission MessageDecoder::register_external_allocations\(\) \{$/ { active=1; found++ }
          active { print }
          active && /^}$/ { active=0 }
@@ -2147,6 +2237,7 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32; do
   HEAP_LIMIT=("${pages[@]}" -DCXXV_HEAP_OPS=8 --unwind 3)
   HEAP_RECEIVE=("${pages[@]}" -DCXXV_HEAP_OPS=16 --unwind 9)
   HEAP_RUN=("${pages[@]}" --unwind 4)
+  HEAP_NODE=("${pages[@]}" -DCXXV_HEAP_OPS=32 --unwind 3)
   spawn heap_quota equivalence heap-quota-grow "$a" "$b" heap_quota_step "${HEAP_GROW[@]}"
   spawn heap_quota equivalence heap-quota-external "$a" "$b" heap_quota_step "${HEAP_EXTERNAL[@]}"
   spawn heap_quota equivalence heap-quota-refund "$a" "$b" heap_quota_step "${HEAP_REFUND[@]}"
@@ -2155,6 +2246,23 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32; do
   spawn heap_quota equivalence heap-quota-run "$a" "$b" heap_quota_run "${HEAP_RUN[@]}"
   spawn heap_quota equivalence heap-quota-floor-grow "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_GROW[@]}"
   spawn heap_quota equivalence heap-quota-floor-external "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_EXTERNAL[@]}"
+  # The callable finalizer nodes (branch proofs/uncharged-memory): charged
+  # while they exist, admitted against the quota and the floor; the mutants
+  # take the admission, the refund and the floor check out.
+  spawn heap_quota equivalence heap-quota-node "$a" "$b" heap_quota_step "${HEAP_NODE[@]}"
+  spawn heap_quota equivalence heap-quota-floor-node "$a" "$b" heap_quota_step -DCXXV_HEAP_FLOOR "${HEAP_NODE[@]}"
+  spawn heap_quota_mutant heap-quota-node-unadmitted "$a" "$b" heap_quota_step heap.cc \
+    "the heap stays within its quota" \
+    "if (!admit_callable_finalizer_node()) return false;" "" \
+    "${HEAP_NODE[@]}"
+  spawn heap_quota_mutant heap-quota-node-refund-lost "$a" "$b" heap_quota_step heap_roots.cc \
+    "the external counter is the sum of the live registrations" \
+    "heap_->unregister_external_allocation(CALLABLE_FINALIZER_NODE_BYTES);" "" \
+    "${HEAP_NODE[@]}"
+  spawn heap_quota_mutant heap-quota-floor-node-skipped "$a" "$b" heap_quota_step heap.cc \
+    "a sandbox's heap growth leaves the floor and the growth headroom free" \
+    "!process->sandbox_floor_allows(CALLABLE_FINALIZER_NODE_BYTES)" "false" \
+    -DCXXV_HEAP_FLOOR "${HEAP_NODE[@]}"
   # The slack (the initial page of a heap whose quota is below one page)
   # is needed: with the bound M itself a new heap exceeds it.
   spawn heap_quota finding heap-quota-slack "$a" "$b" heap_quota_run "the heap stays within its quota" \
@@ -2235,6 +2343,7 @@ done
 # symbolic floor settings give the room every value the device's can.
 spawn heap_quota equivalence heap-quota-floor-grow ILP32-esp32 32 heap_quota_step -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
 spawn heap_quota equivalence heap-quota-floor-external ILP32-esp32 32 heap_quota_step -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+spawn heap_quota equivalence heap-quota-floor-node ILP32-esp32 32 heap_quota_step -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=32 --unwind 3
 # The hosts' floor mutants, here too; and the device branches': the floor
 # setting taken as bytes instead of KB, the growth headroom dropped.
 spawn heap_quota_mutant heap-quota-floor-grow-skipped ILP32-esp32 32 heap_quota_step third_party/dartino/two_space_heap.cc \
@@ -2245,6 +2354,10 @@ spawn heap_quota_mutant heap-quota-floor-external-skipped ILP32-esp32 32 heap_qu
   "a sandbox's heap growth leaves the floor and the growth headroom free" \
   "!process_->sandbox_floor_allows(length)" "false" \
   -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+spawn heap_quota_mutant heap-quota-floor-node-skipped ILP32-esp32 32 heap_quota_step heap.cc \
+  "a sandbox's heap growth leaves the floor and the growth headroom free" \
+  "!process->sandbox_floor_allows(CALLABLE_FINALIZER_NODE_BYTES)" "false" \
+  -DCXXV_HEAP_FLOOR "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=32 --unwind 3
 spawn heap_quota_mutant heap-quota-floor-esp32-kconfig-unit ILP32-esp32 32 heap_quota_step process.cc \
   "a sandbox's heap growth leaves the floor and the growth headroom free" \
   "return static_cast<word>(CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB) * KB;" "return static_cast<word>(CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB);" \
@@ -2260,6 +2373,7 @@ spawn heap_quota_mutant heap-quota-floor-esp32-no-headroom ILP32-esp32 32 heap_q
 # only refuses), with a mutant each.
 spawn heap_quota equivalence heap-quota-grow ILP32-esp32 32 heap_quota_step "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
 spawn heap_quota equivalence heap-quota-external ILP32-esp32 32 heap_quota_step "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=2 --unwind 3
+spawn heap_quota equivalence heap-quota-node ILP32-esp32 32 heap_quota_step "${ESP32_CONFIG[@]}" -DCXXV_HEAP_OPS=32 --unwind 3
 spawn heap_quota equivalence heap-quota-run ILP32-esp32 32 heap_quota_run "${ESP32_CONFIG[@]}" --unwind 4
 spawn heap_quota_mutant heap-quota-past-limit ILP32-esp32 32 heap_quota_step heap.cc \
   "the heap stays within its quota" \
@@ -4062,6 +4176,15 @@ checked_by_jobs() {
     job="${job#checked-by=}"
     n=$((n + 1))
     for abi in LP64 ILP32; do
+      # Or a heap quota job spawned inside the widths loop (LP64, ILP32,
+      # ILP32-4k): its spawn line between the loop's header and its `done`.
+      if awk -v job="$job" '
+           $0 == "for abi in LP64:64 ILP32:32 ILP32-4k:32; do" { inloop = 1; next }
+           inloop && $0 == "done" { inloop = 0 }
+           inloop && index($0, "  spawn heap_quota equivalence " job " \"$a\" \"$b\" ") == 1 { found = 1 }
+           END { exit found ? 0 : 1 }' run.sh; then
+        continue
+      fi
       if ! grep -qE "^spawn cpp_equivalence $job $abi " run.sh; then
         printf 'FAIL  %-40s %s: no model-checker job %s/%s in run.sh\n' checked-by "$sidecar" "$job" "$abi"
         failures=$((failures + 1))
@@ -4886,6 +5009,43 @@ if [ "$silent_mutants" -gt 0 ]; then
   grep '^silent_mutant=' "$JOBS/evidence.body" | sed 's/^silent_mutant=/FAIL  mutant without a verdict line: /'
   failures=$((failures + silent_mutants))
 fi
+# The VCC counts (mc_run: ESBMC's "Generated N VCC(s)" per job) against the
+# last run of this work directory: NOTE lines, never a failure. A change
+# that many jobs share by the same amount, in jobs that do not extract the
+# changed code, is a header's doing (a global's dynamic initialization
+# added five overflow claims to every harness that includes
+# src/heap_roots.h at e188dc158, and the solver took 3 to 16 times longer:
+# README, "Load and the CPU-time cap"). The counts of the jobs this run did
+# not run are kept.
+VCC_COUNTS="$ACXX_WORK/logs/vcc-counts-$TIER.tsv"
+vcc_changes=0
+if [ -s "$JOBS/vcc-counts.tsv" ]; then
+  if [ -s "$VCC_COUNTS" ]; then
+    awk -F'\t' -v count="$JOBS/vcc-changes" -v since="$(cat "$VCC_COUNTS.commit" 2> /dev/null)" '
+      NR == FNR { old[$1] = $2; next }
+      ($1 in old) {
+        compared++
+        if (old[$1] == $2) next
+        d = $2 - old[$1]; n++; delta[d]++
+        if (n <= 10) examples = examples sprintf("NOTE  %-40s VCCs %d -> %d\n", $1, old[$1], $2)
+      }
+      END {
+        print n + 0 > count
+        if (n == 0) exit
+        by = ""
+        for (d in delta) by = by sprintf("%s%+d in %d", by == "" ? "" : ", ", d, delta[d])
+        printf "NOTE  VCC counts changed since the last run of this work directory (%s): %d of %d jobs (%s); a change shared by jobs that do not extract the changed code comes from a header (README, \"Load and the CPU-time cap\")\n", since == "" ? "commit unknown" : since, n, compared, by
+        printf "%s", examples
+        if (n > 10) printf "NOTE  ... and %d more (%s, %s)\n", n - 10, FILENAME, ARGV[1]
+      }' "$VCC_COUNTS" "$JOBS/vcc-counts.tsv" > "$JOBS/vcc-notes.txt"
+    vcc_changes=$(cat "$JOBS/vcc-changes" 2> /dev/null || echo 0)
+    cat "$JOBS/vcc-notes.txt"
+  fi
+  cat "$VCC_COUNTS" "$JOBS/vcc-counts.tsv" 2> /dev/null |
+    awk -F'\t' '{ v[$1] = $2 } END { for (k in v) print k "\t" v[k] }' | LC_ALL=C sort > "$VCC_COUNTS.new"
+  mv "$VCC_COUNTS.new" "$VCC_COUNTS"
+  git -C "$REPO_ROOT" rev-parse --short HEAD > "$VCC_COUNTS.commit" 2> /dev/null
+fi
 # The mutation coverage (mutation-check.sh, with its self-tests): every
 # model-checker family, its configuration classes, every property group of
 # a harness and every rendering has a mutant, or mutation-coverage.txt says
@@ -4911,6 +5071,11 @@ fi
   echo "lines_failed=$(grep -c '^FAIL ' "$JOBS/verdicts.txt")"
   echo "lines_noverdict=$(grep -c '^NOVERDICT ' "$JOBS/verdicts.txt")"
   echo "lines_skipped=$(grep -c '^SKIP ' "$JOBS/verdicts.txt")"
+  # The CPU timeouts on a loaded machine run once more (mc_run), and the
+  # mutants killed by a recheck (mc-verdict.sh).
+  echo "lines_retry=$(cat "$JOBS"/[0-9]*.log 2> /dev/null | grep -c '^RETRY ')"
+  echo "lines_killed_by_recheck=$(grep -c '^ok .*(recheck [0-9]' "$JOBS/verdicts.txt")"
+  echo "vcc_count_changes=$vcc_changes"
   # The model-checker jobs by the configuration they ran in (mc_run; the
   # list itself is model-check-config.tsv in the run's log directory).
   if [ -f "$JOBS/model-check-config.tsv" ]; then

@@ -24,7 +24,10 @@
 //       the external byte arrays and strings with an active VM finalizer
 //       (a byte array its external length, a string its length + 1, the
 //       sizes VmFinalizerNode::free_external_memory refunds) and an
-//       AllocationManager's buffer between its alloc and keep_result
+//       AllocationManager's buffer between its alloc and keep_result,
+//       and every callable finalizer node (add_finalizer's Toit and weak
+//       map nodes, CALLABLE_FINALIZER_NODE_BYTES each, from its constructor
+//       to its destructor; since branch proofs/uncharged-memory)
 //       (`registered` below);
 //   (B) P <= M and L <= M;
 //   (C) O + N + E <= max(M, TOIT_PAGE_SIZE) (so R does not saturate).
@@ -41,7 +44,9 @@
 // spare page (TwoSpaceHeap::spare_chunk_, one page, taken by a
 // scavenge when GcMetadata::large_heap_heuristics() > 60: the host default
 // 100; the device default 0 uses the shared spare page), the chunk
-// descriptors and page metadata, and the finalizer nodes (malloc).
+// descriptors and page metadata, and the VM finalizer nodes of external
+// objects (malloc; the callable nodes are charged since branch
+// proofs/uncharged-memory).
 //
 // A message's out-of-line blocks, which the receiver's decoder adopts as
 // external memory (MessageDecoder::register_external_allocations, from
@@ -211,7 +216,8 @@ SemiSpace::SemiSpace(Program* program, Chunk* chunk)
 //   (iii) otherwise it only releases whole chunks (sweep, compaction);
 //   (iv)  external memory is only refunded, by the finalizers of dead
 //         registrations (VmFinalizerNode::free_external_memory: the
-//         gc-external-finalizer jobs);
+//         gc-external-finalizer jobs) and the destructors of the callable
+//         nodes it deletes;
 //   (v)   it may take the per-heap spare page (outside the counters).
 GcType TwoSpaceHeap::collect_new_space(bool try_hard) {
   CXXV_ASSERT(this == &heap_under_test->two_space_heap_, "collect the heap under test");

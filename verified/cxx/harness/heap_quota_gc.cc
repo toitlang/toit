@@ -95,10 +95,12 @@
 //   S5  ObjectHeap::iterate_roots: with the scavenger, the real
 //       ScavengeVisitor::do_roots on the two root slots (every promotion is
 //       the real scavenge_root's, through S3); otherwise nothing;
-//   S6  the finalizer passes: callbacks and queue may do a GROW step; the VM
-//       finalizers' pass refunds each dead registration once, by the real
-//       ObjectHeap::unregister_external_allocation (REFUND: heap-quota-refund,
-//       gc-external-finalizer for the key's death);
+//   S6  the finalizer passes: callbacks and queue may do a GROW step; every
+//       pass refunds each dead registration once, by the real
+//       ObjectHeap::unregister_external_allocation (the VM finalizers'
+//       buffers: REFUND, heap-quota-refund, gc-external-finalizer for the
+//       key's death; the callable nodes the callback passes delete, their
+//       destructors: NODE, heap-quota-node);
 //   S7  compute_compaction_destinations: any value; the compaction
 //       (CompactingVisitor over the old space): each chunk's compaction top
 //       its start (emptied) or its usable end (full), any used total
@@ -367,17 +369,29 @@ void ObjectHeap::iterate_roots(RootCallback* visitor) {
 static uword registration[2];  // The first CXXV_REGISTRATIONS are refundable.
 static bool live[2];
 static uword refunded;
-void ObjectHeap::process_registered_callback_finalizers(RootCallback*, LivenessOracle*) { maybe_grow(); }
-void ObjectHeap::process_finalizer_queue(RootCallback*, LivenessOracle*) { maybe_grow(); }
-void ObjectHeap::process_registered_vm_finalizers(RootCallback*, LivenessOracle*) {
+// Each pass refunds dead registrations once: the VM finalizers' external
+// buffers, and (since branch proofs/uncharged-memory) the callable nodes
+// the callback passes delete (their destructors' refunds).
+static void refund_in_pass(ObjectHeap* heap) {
   for (unsigned i = 0; i < CXXV_REGISTRATIONS; i++) {
     if (live[i] && nondet_bool()) {
       live[i] = false;
       registered -= registration[i];
       refunded += registration[i];
-      unregister_external_allocation(static_cast<word>(registration[i]));
+      heap->unregister_external_allocation(static_cast<word>(registration[i]));
     }
   }
+}
+void ObjectHeap::process_registered_callback_finalizers(RootCallback*, LivenessOracle*) {
+  maybe_grow();
+  refund_in_pass(this);
+}
+void ObjectHeap::process_finalizer_queue(RootCallback*, LivenessOracle*) {
+  maybe_grow();
+  refund_in_pass(this);
+}
+void ObjectHeap::process_registered_vm_finalizers(RootCallback*, LivenessOracle*) {
+  refund_in_pass(this);
 }
 
 // S7.

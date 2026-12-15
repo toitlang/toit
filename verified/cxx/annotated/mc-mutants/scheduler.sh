@@ -313,12 +313,16 @@ sched_mc_plain abi ro-kept-event-notifiers event_notifiers primitive_events.cc \
 # reference (CXXV_NOT_OOM_OR_NULL; since this branch the null object is the
 # extern word or one, before only the word: the property was vacuous) and
 # the exact result on every path; -DCXXV_HEAP_NULL (always the heap
-# reference) makes not_oom, stated first, the one ESBMC reports at ILP32.
-# At LP64 and ILP32-abi ESBMC reported "return the specified error or
-# program null" instead, on a trace that shows the result as an invalid
-# object (2026-12-03; as timer-delete's first main mutant: the solver's
-# trace, the family's job holds), so the mutant runs at ILP32 only (the
-# family's other mutants cover its other configuration classes).
+# reference) states not_oom on every unregistration. Under that option the
+# unmutated harness has a spurious violation of "return the specified
+# error or program null" on a registration path (the error word converted
+# to a pointer twice, once into the static null_words that ESBMC places at
+# a small address, once to an invalid object: README, "How a mutant's
+# verdict is decided"); which of the two ESBMC prints first is the
+# solver's choice (LP64 and ILP32-abi on 2026-12-03, ILP32 since
+# e188dc158), and the recheck (mc-verdict.sh) decides not_oom. The mutant
+# runs at ILP32 only (the family's other mutants cover its other
+# configuration classes).
 spawn cpp_violation not-oom-event-notifiers ILP32 32 event_notifiers primitive_events.cc \
   "not_oom: the result of unregistration is no out-of-memory error" \
   "    if (source == null) FAIL(WRONG_OBJECT_TYPE);" \

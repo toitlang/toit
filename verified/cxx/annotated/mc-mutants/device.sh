@@ -96,12 +96,14 @@ device_mutant_verdict() {
       failed=$(sed -nE 's/^\[[^]]*\] (line [0-9]+ )?(.*): FAILURE$/\2/p' "$log" | sort -u)
       [ "$failed" = "$DM_PROPERTY" ] && violated=1
     else
-      grep -A2 '^Violated property:' "$log" | grep -qxF "  $DM_PROPERTY" && violated=1
+      # (A first violation of another harness assertion is rechecked:
+      # mc-verdict.sh; DM_COMMAND is the command line.)
+      mc_expected_violation "$DM_NAME" "$log" "$DM_PROPERTY" "${DM_COMMAND[@]}" && violated=1
     fi
   fi
   if [ $violated = 1 ]; then
     MC_VERDICT=pass
-    detail="violates: $DM_PROPERTY"
+    detail="violates: $DM_PROPERTY${MC_RECHECK_NOTE:-}"
   elif [ "$MC_VERDICT" = pass ]; then
     MC_VERDICT=fail MC_REASON="the mutant verifies (expected a violation of: $DM_PROPERTY)"
   elif [ "$MC_VERDICT" = fail ] && [ "$MC_REASON" = "property violated" ]; then
@@ -152,8 +154,9 @@ device_mutant_esbmc() {
   local CXXV_SRC="$REPO_ROOT/src"
   source ../env.sh
   local log="$DM_LOGS/$DM_JOB-$bits.log"
-  mc_run "$DM_NAME" "$log" "$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE \
-    "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@"
+  DM_COMMAND=("$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE
+    "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@")
+  mc_run "$DM_NAME" "$log" "${DM_COMMAND[@]}"
   device_mutant_verdict esbmc "$log" "$@"
 }
 

@@ -246,6 +246,8 @@ class ObjectHeap {
   word update_pending_limit();
 
  private:
+  // Whether a callable finalizer node fits the quota and the sandbox floor.
+  bool admit_callable_finalizer_node();
   bool prepend_callable_finalizer(Instance* key, Object* lambda, bool weak_map);
   void unlink_callable_finalizers(Instance* key);
   uword reserved_heap_bytes() const;

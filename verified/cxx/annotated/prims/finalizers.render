@@ -212,6 +212,33 @@ void RootCallback_do_roots(RootCallback *cb, Object **slots, word length);
 /*@ ensures root_visitor(cb, forward, cons(slots, seen)) &*& pointer((void **)slots, forward(old)); @*/
 
 @prototypes
+// The node's charge and its admission write the heap's external-memory
+// counter only, which no predicate here holds: the heap quota jobs
+// (heap-quota-node, ../harness/heap_quota_step.cc) prove their bodies keep
+// the accounting invariant.
+@render src/heap_roots.cc toit::CallableFinalizerNode::charge checked-by=heap-quota-node
+void CallableFinalizerNode::charge(ObjectHeap* heap)
+//@ requires true;
+//@ ensures true;
+{
+  heap->register_external_allocation(CALLABLE_FINALIZER_NODE_BYTES);
+}
+
+@render src/heap.cc toit::ObjectHeap::admit_callable_finalizer_node checked-by=heap-quota-node
+bool ObjectHeap::admit_callable_finalizer_node()
+//@ requires true;
+//@ ensures true;
+{
+  // As AllocationManager::alloc admits an external buffer.
+  Process* process = owner();
+  if (!process->should_allow_external_allocation(CALLABLE_FINALIZER_NODE_BYTES)) return false;
+  if (!process->sandbox_floor_allows(CALLABLE_FINALIZER_NODE_BYTES)) {
+    set_last_allocation_result(ALLOCATION_HIT_LIMIT);
+    return false;
+  }
+  return true;
+}
+
 @render src/objects.h toit::RootCallback::do_root tu=src/heap_roots.cc
   void do_root(Object** root)
   //@ requires root_visitor(self, ?forward, ?seen) &*& pointer((void **)root, ?old);
@@ -300,6 +327,7 @@ void VmFinalizerNode::roots_do(RootCallback* cb)
   //@ requires self->key_ |-> _ &*& self->heap_ |-> _ &*& self->lambda_ |-> _ &*& fresh_link(self);
   //@ ensures callback_fields(self, key, lambda, heap);
   {
+    charge(heap);
     //@ close callback_fields(self, key, lambda, heap);
   }
 
@@ -322,6 +350,8 @@ bool ObjectHeap::prepend_callable_finalizer(Instance* key, Object* lambda, bool 
 //@ requires [_]object_heap(self, ?p) &*& registered_callbacks(self, ?entries);
 //@ ensures registered_callbacks(self, result ? cons(registration(key, lambda, weak_map), entries) : entries);
 {
+  // The node's constructor charges it to the external memory.
+  if (!admit_callable_finalizer_node()) return false;
   CallableFinalizerNode* node;
   if (weak_map) {
     ASSERT(!key->can_be_toit_finalized(program()));

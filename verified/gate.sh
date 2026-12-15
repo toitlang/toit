@@ -24,6 +24,7 @@
 #     hot-flash-self-test,
 #     ieee, no-python, no-python-self-test,
 #     counter-access, counter-access-self-test,
+#     mc-verdict-self-test,
 #     ctest-accept-self-test,
 #     epoch, epoch-self-test,
 #     nopanic, ec618-nopanic, ec618-codegen,
@@ -161,6 +162,8 @@ declare -A DEPS=(
   [audit-test]="host-sdk"
   [no-python-self-test]=""
   [counter-access-self-test]=""
+  # ESBMC on a planted harness (verified/cxx/annotated/tests); no build.
+  [mc-verdict-self-test]=""
   [ctest-accept-self-test]=""
   [epoch-self-test]=""
   [layout-check]="host-tests-build"

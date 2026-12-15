@@ -434,11 +434,15 @@ slow scheduler-notify/ILP32-esp32                24  1800
 # jobs ran out of memory at 4 GB (peak 4.0 GB virtual at LP64), the count
 # mutant at LP64 at 6 GB too (peak 5.5 GB).
 for gc_nodes_abi in LP64 ILP32; do
-  slow "gc-nodes-array/$gc_nodes_abi" 6 1800
-  slow "gc-nodes-array-fill/$gc_nodes_abi" 6 1800
   slow "gc-nodes-wide/$gc_nodes_abi" 4 1800
   slow "gc-nodes-wide-keep/$gc_nodes_abi" 4 1800
 done
+slow gc-nodes-array/ILP32                         6  1800
+slow gc-nodes-array-fill/ILP32                    6  1800
+# With the callable nodes' charge stubbed in the harness both ran out of
+# memory at 6 GB at LP64 (peak 5.7 GB virtual when stopped).
+slow gc-nodes-array/LP64                          8  1800
+slow gc-nodes-array-fill/LP64                     8  1800
 slow gc-nodes-array-count/LP64                    8  1800
 
 # The page half of the whole-heap collection (mc-mutants/gc-rebuild.sh), CPU
