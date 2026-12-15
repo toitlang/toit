@@ -622,7 +622,7 @@ class TcpSocket_ extends Object with io.CloseableInMixin io.CloseableOutMixin
       connection := connection__
       if not connection: return null
       result := network_.reactor_.command: | stack/Stack now/int effects/Effects |
-        stack.tcp-read connection now effects --max-size=network_.read-chunk-size
+        stack.tcp-read connection now effects --max-size=(min network_.read-chunk-size stack.tcp-buffer-limit_)
       if result: return result.size == 0 ? null : result
       if not signal_.wait-readable:
         reason := signal_.closed-reason

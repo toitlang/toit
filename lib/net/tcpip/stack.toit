@@ -102,6 +102,7 @@ class Stack:
   /** Compact records of closed connections still in TIME-WAIT, oldest first. */
   time-waits_/List := []
   chunk-pool_/ChunkPool_ := ChunkPool_
+  tcp-buffer-limit_/int := 0xffff
   static MAX-TIME-WAITS_ ::= 16
   // Bumped whenever the IPv4 configuration changes; invalidates route caches.
   configuration-generation_/int := 0
@@ -1262,6 +1263,22 @@ class Stack:
 
   // --- TCP ------------------------------------------------------------------
 
+  /**
+  Caps each TCP send and receive queue at $bytes and keeps at most
+    $cached-chunks spare buffers on this interface. The connection's own
+    policy remains an upper bound. Omit both arguments to restore it.
+  */
+  set-tcp-buffer-limits now-us/int effects/Effects
+      --bytes/int=0xffff --cached-chunks/int=ChunkPool_.MAX-FREE -> none:
+    if not 0 < bytes <= 0xffff or not 0 <= cached-chunks <= ChunkPool_.MAX-FREE:
+      throw "INVALID_ARGUMENT"
+    chunk-pool_.set-limit cached-chunks
+    if bytes == tcp-buffer-limit_: return
+    tcp-buffer-limit_ = bytes
+    tcp-connections_.do: | connection/TcpConnection |
+      connection.update-buffer-limits_ now-us effects
+      finish-tcp_ connection now-us effects
+
   tcp-connection-count -> int: return tcp-connections_.size
   tcp-listener-count -> int: return tcp-listeners_.size
   tcp-contains-connection connection/TcpConnection -> bool:
@@ -1571,6 +1588,7 @@ class Stack:
         (segment.maximum-segment-size or (source.size == 16 ? DEFAULT-IPV6-MSS : DEFAULT-IPV4-MSS))
         segment.sack-permitted
     entry.window = segment.window
+    entry.promised-window = min listener.connection-policy.receive-capacity tcp-buffer-limit_
     listener.half-open_.add entry
     send-syn-ack_ entry now-us effects
     return FrameResult.replied
@@ -1599,7 +1617,7 @@ class Stack:
         cookie.initial-sequence
         ((segment.sequence-number + 1) & 0xffff_ffff)
         (tcp-wire.FLAG-SYN | tcp-wire.FLAG-ACK)
-        listener.connection-policy.receive-capacity
+        (min listener.connection-policy.receive-capacity tcp-buffer-limit_)
         (PacketView #[])
         --maximum-segment-size=(local-mss_ local)
     // Never queue a cookie behind address resolution.
@@ -1637,6 +1655,9 @@ class Stack:
         validation.remote-initial-sequence
         validation.peer-mss
         false
+    // Stateless cookies carry no window history. Honor the largest window
+    // we could have offered before the budget changed.
+    entry.promised-window = listener.connection-policy.receive-capacity
     return promote_ entry segment now-us effects
 
   send-syn-ack_ entry/TcpSynEntry_ now-us/int effects/Effects -> none:
@@ -1644,7 +1665,7 @@ class Stack:
         entry.iss
         ((entry.irs + 1) & 0xffff_ffff)
         (tcp-wire.FLAG-SYN | tcp-wire.FLAG-ACK)
-        entry.listener.connection-policy.receive-capacity
+        entry.promised-window
         (PacketView #[])
         --maximum-segment-size=(local-mss_ entry.local-address)
         --sack-permitted=entry.sack-permitted
@@ -1706,6 +1727,7 @@ class Stack:
         entry.remote-address
         entry.remote-port
         --local-mss=(local-mss_ entry.local-address)
+        --promised-window=entry.promised-window
     connection.effects_ = effects
     connection.open-passive entry.iss entry.irs
         --peer-mss=entry.peer-mss

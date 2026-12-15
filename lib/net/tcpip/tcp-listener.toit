@@ -35,6 +35,8 @@ class TcpSynEntry_ implements FrameReceipt:
   peer-mss/int
   sack-permitted/bool
   window/int := 0
+  /** Receive window offered in the SYN-ACK, including retransmissions. */
+  promised-window/int := 0
   retransmissions/int := 0
   syn-ack-admitted/bool := false
   /** Latest advisory, packed as type, code, and a 16-bit MTU (zero when absent). */

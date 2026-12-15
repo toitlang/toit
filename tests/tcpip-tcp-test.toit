@@ -121,6 +121,10 @@ main:
   test-listener-backlog
   test-keepalive
   test-persist
+  test-tcp-buffer-limits
+  test-pressure-with-reordering
+  test-pressure-during-handshake
+  test-connect-with-tcp-buffer-limits
   test-read-ownership
   test-close-with-unsent-data 0
   test-close-with-unsent-data 5
@@ -405,6 +409,131 @@ test-persist:
   expect-equals #[5, 6, 7, 8] (pair.b.tcp-read server pair.now pair.b-effects)
   expect-equals 0 client.unacknowledged-bytes
   expect-null client.next-deadline
+
+/** Tightening the limits keeps in-flight and queued bytes intact. */
+test-tcp-buffer-limits:
+  pair := Pair --tcp-policy=(TcpPolicy --delayed-ack-us=0)
+  parts := connect pair
+  client/TcpConnection := parts[1]
+  server/TcpConnection := parts[2]
+  mss := client.send-mss
+  capacity := 4 * mss
+  payload := ByteArray (7 * mss): (it * 7 + it / 253) & 0xff
+
+  expect-equals mss (pair.a.tcp-write client payload pair.now pair.a-effects --to=mss)
+  pair.pump
+  expect-equals mss server.unread-bytes
+  expect-equals capacity (pair.a.tcp-write client payload pair.now pair.a-effects --from=mss --to=(5 * mss))
+  expect-equals (3 * mss) client.unacknowledged-bytes
+
+  pair.a.set-tcp-buffer-limits pair.now pair.a-effects --bytes=mss --cached-chunks=0
+  pair.b.set-tcp-buffer-limits pair.now pair.b-effects --bytes=mss --cached-chunks=0
+  expect-equals 0 client.send-free-bytes
+  expect-equals 0 (pair.a.tcp-write client payload pair.now pair.a-effects --from=(5 * mss))
+  pair.pump
+  // The receiver still accepts the whole previously advertised window.
+  expect-equals capacity server.unread-bytes
+  expect-equals 0 client.unacknowledged-bytes
+  expect-equals 0 client.send-free-bytes
+  expect-equals 0 pair.a.chunk-pool_.free-count_
+  expect (not (pair.has-event pair.events-a: it is TcpWritableEffect))
+
+  4.repeat: | index |
+    expect-equals payload[index * mss..(index + 1) * mss] (pair.b.tcp-read server pair.now pair.b-effects)
+  expect-equals mss server.receive-queue_.capacity
+  pair.pump
+  expect-equals mss server.unread-bytes
+  expect-equals mss client.send-free-bytes
+  expect (pair.has-event pair.events-a: it is TcpWritableEffect)
+
+  // Keep the receiver's window closed until restoring its capacity.
+  expect-equals mss (pair.a.tcp-write client payload pair.now pair.a-effects --from=(5 * mss))
+  expect-equals 0 (pair.a.tcp-write client payload pair.now pair.a-effects --from=(6 * mss))
+  expect-equals 0 client.unacknowledged-bytes
+  pair.events-a.clear
+  pair.a.set-tcp-buffer-limits pair.now pair.a-effects
+  pair.pump
+  expect-equals (capacity - mss) client.send-free-bytes
+  expect (pair.has-event pair.events-a: it is TcpWritableEffect)
+  expect-equals mss server.unread-bytes
+
+  pair.b.set-tcp-buffer-limits pair.now pair.b-effects
+  pair.pump
+  expect-equals capacity server.receive-queue_.capacity
+  expect-equals (2 * mss) server.unread-bytes
+  expect-equals capacity client.send-free-bytes
+  expect-equals mss (pair.a.tcp-write client payload pair.now pair.a-effects --from=(6 * mss))
+  pair.pump
+  3.repeat: | index |
+    from := (index + 4) * mss
+    expect-equals payload[from..from + mss] (pair.b.tcp-read server pair.now pair.b-effects)
+  expect-null (pair.b.tcp-read server pair.now pair.b-effects)
+  expect-equals 0 client.statistics["retransmits"]
+
+/** Outstanding credit remains valid across sequence wrap and reordering. */
+test-pressure-with-reordering:
+  pair := Pair --client-isn=0xffff_f800 --tcp-policy=(TcpPolicy --receive-capacity=4380)
+  parts := connect pair
+  client/TcpConnection := parts[1]
+  server/TcpConnection := parts[2]
+  mss := client.send-mss
+  payload := ByteArray (3 * mss): (it / mss) + 1
+  expect-equals payload.size (pair.a.tcp-write client payload pair.now pair.a-effects)
+  first/TransmitEffect := pair.a-effects.take-first
+  pair.b.set-tcp-buffer-limits pair.now pair.b-effects --bytes=mss --cached-chunks=0
+  // Receive the later segments before filling the hole at the left edge.
+  2.repeat:
+    later/TransmitEffect := pair.a-effects.take-first
+    pair.b.handle-frame later.frame pair.now pair.b-effects
+    expect-equals payload.size server.receive-window_
+  pair.b.handle-frame first.frame pair.now pair.b-effects
+  expect-equals payload.size server.unread-bytes
+  expect-equals 0 server.receive-window_
+  expect-equals payload (pair.b.tcp-read server pair.now pair.b-effects --max-size=payload.size)
+  expect-equals mss server.receive-window_
+
+test-pressure-during-handshake:
+  pair := Pair --tcp-policy=(TcpPolicy --receive-capacity=3000 --send-capacity=2000)
+  listener := pair.b.tcp-listen 80
+  client := pair.a.tcp-connect #[10, 0, 0, 2] 80 pair.now pair.a-effects
+  while listener.half-open-count == 0: expect pair.step
+  pair.b.set-tcp-buffer-limits pair.now pair.b-effects --bytes=1460
+  pair.pump
+  server := pair.b.tcp-accept listener
+  expect-not-null server
+  expect-equals 3000 client.statistics["send-window"]
+  expect-equals 3000 server.receive-window_
+  expect-equals 1460 server.send-free-bytes
+  expect-throw "INVALID_ARGUMENT":
+    pair.b.set-tcp-buffer-limits pair.now pair.b-effects --bytes=0
+  expect-throw "INVALID_ARGUMENT":
+    pair.b.set-tcp-buffer-limits pair.now pair.b-effects --cached-chunks=-1
+  expect-equals 1460 server.send-free-bytes
+  pair.b.set-tcp-buffer-limits pair.now pair.b-effects
+  expect-equals 2000 server.send-free-bytes
+  expect-equals 3000 server.receive-window_
+
+test-connect-with-tcp-buffer-limits:
+  pair := Pair --tcp-policy=(TcpPolicy --delayed-ack-us=0)
+  pair.a.set-tcp-buffer-limits pair.now pair.a-effects --bytes=2920 --cached-chunks=1
+  pair.b.set-tcp-buffer-limits pair.now pair.b-effects --bytes=1460 --cached-chunks=0
+  parts := connect pair
+  client/TcpConnection := parts[1]
+  server/TcpConnection := parts[2]
+  expect-equals 2920 client.send-free-bytes
+  expect-equals 1460 server.send-free-bytes
+  expect-equals 1460 client.statistics["send-window"]
+  expect-equals 2920 server.statistics["send-window"]
+
+  payload := ByteArray 2920: (it * 7 + it / 253) & 0xff
+  expect-equals payload.size (pair.a.tcp-write client payload pair.now pair.a-effects)
+  pair.pump
+  expect-equals payload[..1460] (pair.b.tcp-read server pair.now pair.b-effects)
+  pair.pump
+  expect-equals payload[1460..] (pair.b.tcp-read server pair.now pair.b-effects)
+  expect-equals 1 pair.a.chunk-pool_.free-count_
+  pair.a.set-tcp-buffer-limits pair.now pair.a-effects --bytes=1460 --cached-chunks=0
+  expect-equals 0 pair.a.chunk-pool_.free-count_
 
 /** A segment handed to the application must never reenter the chunk pool. */
 test-read-ownership:

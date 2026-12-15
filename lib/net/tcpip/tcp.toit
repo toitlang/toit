@@ -118,6 +118,13 @@ class ChunkPool_:
 
   free_/Chunk_? := null
   free-count_/int := 0
+  limit_/int := MAX-FREE
+
+  set-limit limit/int -> none:
+    limit_ = limit
+    while free-count_ > limit:
+      free_ = free_.next
+      free-count_--
 
   take -> Chunk_:
     chunk := free_
@@ -130,7 +137,7 @@ class ChunkPool_:
     return Chunk_ (ByteArray CHUNK-SIZE)
 
   give chunk/Chunk_ -> none:
-    if not chunk.pooled or free-count_ >= MAX-FREE: return
+    if not chunk.pooled or free-count_ >= limit_: return
     chunk.next = free_
     free_ = chunk
     free-count_++
@@ -148,7 +155,7 @@ Only buffered bytes occupy chunks, so an idle connection holds no buffer
   memory and nothing is preallocated per connection.
 */
 class ChunkQueue_:
-  capacity/int
+  capacity/int := ?
   pool_/ChunkPool_
   head-chunk_/Chunk_? := null
   tail-chunk_/Chunk_? := null
@@ -157,7 +164,8 @@ class ChunkQueue_:
 
   constructor .capacity .pool_:
 
-  free -> int: return capacity - size
+  // A lower send limit can temporarily leave more bytes queued than fit.
+  free -> int: return max 0 (capacity - size)
 
   /** Returns a chunk with room at the tail, appending a fresh one if needed. */
   tail_ -> Chunk_:
@@ -388,7 +396,6 @@ class TcpConnection:
   receive-queue_/ChunkQueue_
   receive-next_/int := 0
   out-of-order_/List := []
-  out-of-order-bytes_/int := 0
   peer-fin-sequence_/int? := null
   eof-received_/bool := false
   fin-in-window_/bool := false
@@ -417,14 +424,31 @@ class TcpConnection:
   immediate-acks_/int := 0
 
   constructor .stack_ .policy .local-address .local-port .remote-address .remote-port
-      --local-mss/int:
+      --local-mss/int --promised-window/int=0:
     is-loopback = local-address == remote-address
     local-mss_ = local-mss
     challenge-tokens_ = policy.challenge-ack-burst
-    send-queue_ = ChunkQueue_ policy.send-capacity stack_.chunk-pool_
-    receive-queue_ = ChunkQueue_ policy.receive-capacity stack_.chunk-pool_
+    send-queue_ = ChunkQueue_ (min policy.send-capacity stack_.tcp-buffer-limit_) stack_.chunk-pool_
+    target := min policy.receive-capacity stack_.tcp-buffer-limit_
+    receive-queue_ = ChunkQueue_ (max promised-window target) stack_.chunk-pool_
     deadline.owner = this
-    last-advertised-window_ = policy.receive-capacity
+    last-advertised-window_ = receive-queue_.capacity
+
+  receive-target_ -> int: return min policy.receive-capacity stack_.tcp-buffer-limit_
+
+  /** Applies a changed stack budget without revoking credit or discarding data. */
+  update-buffer-limits_ now-us/int effects/Effects -> none:
+    old := send-queue_.capacity
+    send-queue_.capacity = min policy.send-capacity stack_.tcp-buffer-limit_
+    if writer-blocked_ and send-queue_.capacity > old and send-free-bytes > 0:
+      writer-blocked_ = false
+      effects.tcp-writable this
+    target := receive-target_
+    if target <= receive-queue_.capacity: return
+    receive-queue_.capacity = target
+    if state == STATE-ESTABLISHED or state == STATE-FIN-WAIT-1 or state == STATE-FIN-WAIT-2:
+      effects_ = effects
+      send-ack_ --now-us=now-us
 
   // --- Opening ---------------------------------------------------------------
 
@@ -555,11 +579,16 @@ class TcpConnection:
       if eof-received_: return #[]
       return null
     result := receive-queue_.take max-size
+    // Keep the advertised right edge fixed until enough data has drained.
+    // Each byte consumed lets us retire one byte of previously offered space.
+    target := receive-target_
+    if receive-queue_.capacity > target:
+      receive-queue_.capacity = max target (receive-queue_.capacity - result.size)
     if eof-received_ and receive-queue_.size == 0: fin-in-window_ = false
     // RFC 1122 receiver SWS avoidance: advertise the freed space once it
     // is worth a segment.
     window := receive-window_
-    if window - last-advertised-window_ >= (min local-mss_ (policy.receive-capacity / 2)):
+    if window - last-advertised-window_ >= (min local-mss_ (max 1 (target / 2))):
       request-ack_ now-us --immediate
       send-pending_ now-us effects
     return result
@@ -583,7 +612,6 @@ class TcpConnection:
     reader-closed_ = true
     receive-queue_.clear
     out-of-order_ = []
-    out-of-order-bytes_ = 0
     if not close-deadline-us_: close-deadline-us_ = now-us + policy.close-timeout-us
     close-write now-us effects
 
@@ -846,8 +874,9 @@ class TcpConnection:
     else:
       congestion_.acknowledge payload-acknowledged
     if payload-acknowledged > 0 and (writer-blocked_ or effects.notify-write-progress):
-      writer-blocked_ = false
-      effects.tcp-writable this
+      writable := send-free-bytes > 0
+      if writable: writer-blocked_ = false
+      if writable or effects.notify-write-progress: effects.tcp-writable this
     retransmit-deadline-us_ = flights_.size == 0 ? null : now-us + rto_.rto-us
     if fin-sequence_ and serial.less fin-sequence_ acknowledgment:
       fin-acknowledged_ now-us effects
@@ -1022,7 +1051,6 @@ class TcpConnection:
       peer-fin-sequence_ = null
       eof-received_ = true
       out-of-order_ = []
-      out-of-order-bytes_ = 0
       // Send the final ACK before entering TIME-WAIT clears our timers.
       fin-in-window_ = true
       send-ack_
@@ -1058,13 +1086,11 @@ class TcpConnection:
       data = ByteArray (serial.distance merged-start merged-end)
       merged.do: | range/Range_ |
         data.replace (serial.distance merged-start range.start) range.data
-        out-of-order-bytes_ -= range.data.size
       segment.copy-payload-to data --at=(serial.distance merged-start sequence) --from=from --to=(from + count)
     range := Range_ merged-start merged-end data
     kept.add range
     kept.sort --in-place: | a/Range_ b/Range_ | (serial.distance receive-next_ a.start) - (serial.distance receive-next_ b.start)
     out-of-order_ = kept
-    out-of-order-bytes_ += data.size
     // Most recent range first for SACK reporting.
     last-range_ = range
     return true
@@ -1076,7 +1102,6 @@ class TcpConnection:
       range/Range_ := out-of-order_.first
       if serial.less receive-next_ range.start: return
       out-of-order_.remove --at=0
-      out-of-order-bytes_ -= range.data.size
       if serial.less-equal range.end receive-next_: continue
       skip := serial.distance range.start receive-next_
       receive-queue_.append range.data skip range.data.size
@@ -1084,7 +1109,9 @@ class TcpConnection:
     if out-of-order_.size == 0: last-range_ = null
 
   receive-window_ -> int:
-    return receive-queue_.capacity - receive-queue_.size - out-of-order-bytes_ - (fin-in-window_ ? 1 : 0)
+    // Out-of-order ranges occupy positions inside this sequence span.
+    // Subtracting them again would retract the right edge on reordering.
+    return receive-queue_.free - (fin-in-window_ ? 1 : 0)
 
   in-receive-window_ sequence/int -> bool:
     window := receive-window_
@@ -1224,9 +1251,10 @@ class TcpConnection:
     challenge-tokens_--
     send-ack_
 
-  send-ack_ -> none:
+  send-ack_ --now-us/int=last-send-us_ -> none:
     acks-sent_++
-    transmit_ (build-segment_ send-next_ wire.FLAG-ACK 0 0 --acknowledgment=receive-next_)
+    size := build-segment_ send-next_ wire.FLAG-ACK 0 0 --acknowledgment=receive-next_
+    stack_.tcp-transmit_ this size now-us effects_
     ack-emitted_
 
   ack-emitted_ -> none:
@@ -1446,7 +1474,6 @@ class TcpConnection:
     flight-bytes_ = 0
     send-queue_.clear
     out-of-order_ = []
-    out-of-order-bytes_ = 0
     last-range_ = null
     if not keep-unread or reader-closed_:
       receive-queue_.clear
