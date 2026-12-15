@@ -2466,6 +2466,11 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32; do
   spawn heap_quota equivalence heap-quota-rust-evac-step "$a" "$b" heap_quota_rust "${cfg[@]}" -DCXXV_HEAP_OPS=12 --unwind 3
   spawn heap_quota finding heap-quota-rust-evac-slack "$a" "$b" heap_quota_rust "the heap stays within its quota" \
     "${cfg[@]}" -DCXXV_HGCR_EV_SLACK=TOIT_PAGE_SIZE -DCXXV_HEAP_OPS=8 --unwind 3
+  # The step's mutant in this configuration (as heap-quota-rust-trusted-limit).
+  spawn heap_quota_mutant heap-quota-rust-evac-trusted-limit "$a" "$b" heap_quota_rust sandbox_gc.cc \
+    "the limits stay within the quota" \
+    "if (max > 0 && wanted > max) wanted = max;" "" \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=12 --unwind 3
 done
 # The start mark (branch proofs/audit-leftovers; harness sandbox_start.cc):
 # Process::sandbox_start_check allows a sandboxed start exactly when there is
