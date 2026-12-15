@@ -353,14 +353,24 @@ Logs in `logs/` (ctest-*.log, ctest-summary.txt). Verify mode
   prover of its own, as `evplace`, `fin`, `inplace` and `statement` do
   for some functions; no rlimit raised): 20.1-20.8 % in that seed for
   all three crate names at both widths (`logs/bench-head2.log`). The
-  stress of the final text: RESULT-BENCH-FINAL.
+  stress of the final text (87be6a6c5; `logs/bench3.log`,
+  `logs/bench3-host.log`): 0 failures in 48 runs; largest share 41.1 %
+  without the host features (`places::lemma_inner_step`), 39.8 % with
+  them (`fin::fin_node`); `do_obj` at most 33.9 %, `do_line` 16.3 %,
+  `next_marked_lim` 1.5 %, `gsweep` 0.7 %.
 - Device staticlib (`gc-generational/cmpcode.sh` against
   `gc/generational-consolidated-2` 5447d5a63, whose device code includes
   stage D's barrier): xtensa-esp32 and thumbv7m "identical after
   normalization" at bfaefb8a4 (`logs/cmpcode.log`) and at e89f7746c
-  (`logs/cmpcode-final.log`).
+  (`logs/cmpcode-final.log`) and at 87be6a6c5 (`logs/cmpcode-head.log`).
 - `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,
-  rlimit-margin,audit` at the head: RESULT-GATE.
+  rlimit-margin,audit` at 87be6a6c5: passed (spec 1277, core 1381 / 1383
+  (64) and 1383 / 1385 (32), cargo 1277 / 1381, gc 918 / 925; no function
+  above 50 % of its limit outside RLIMIT.toml; THEOREMS.txt unchanged).
+- `render.sh --check` (on the merge): 86 ok. `counter-access-check.sh
+  --host-only` at the head: the four host configurations parse; its one
+  failure is the device-only table line of `rmt_esp32.cc`, which a
+  host-only run cannot find (`logs/counter-access.log`).
 
 ## 6. Measurements [measured]
 
