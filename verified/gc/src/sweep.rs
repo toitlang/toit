@@ -144,6 +144,7 @@ proof fn lemma_bit_obj(c: Ctx, m: MCtx, h: H, mk: Mk, pi: int, k: int) -> (j: in
 /// new top, after which it writes the zero sentinel, and the page's live
 /// words (`places::lsum`: the sum of its marked objects' sizes; SWEEP.md
 /// stage S1, `swlive`).
+#[cfg_attr(feature = "mark-scan", allow(unreachable_code))]
 pub fn sweep_page(c: &Ctx, m: &MCtx, pi: usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
                   Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
                   Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>,
@@ -157,6 +158,12 @@ pub fn sweep_page(c: &Ctx, m: &MCtx, pi: usize, Ghost(h): Ghost<H>, Ghost(mk): G
         swept(*c, h, mk, *final(fp), pi as int, r.0 as int),
         r.1 <= r.0, r.1 == lsum(h, mk, pi as int, 0, c.pw as int),
 {
+    // With the crate feature `mark-scan` (hosts): the next marked object
+    // from the bits alone (`swscan::sweep_page_d`, TIME.md).
+    #[cfg(feature = "mark-scan")]
+    {
+        return crate::swscan::sweep_page_d(c, m, pi, Ghost(h), Ghost(mk), Tracked(ro), Tracked(mtp), Tracked(mb), Tracked(fp));
+    }
     let ghost fp0 = *fp;
     let ghost p = pi as int;
     proof { lemma_fs_room(*c, p); lemma_w(); }

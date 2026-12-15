@@ -688,7 +688,8 @@ pub fn collect_ev(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, np
     if !check_ftab(c, Tracked(&ro.ftp)) {
         return None;
     }
-    let (hsr, n2r, hwr, nwr, hfr, mainr, Tracked(mk)) = trace_ip(c, m, rptr, rlen, nptr, ncb, nn, Ghost(h), Ghost(rv), Ghost(nodes),
+    let lk = crate::plk::make_lk(c, Tracked(&ro.ftp));
+    let (hsr, n2r, hwr, nwr, hfr, mainr, Tracked(mk)) = trace_ip(c, m, lk, rptr, rlen, nptr, ncb, nn, Ghost(h), Ghost(rv), Ghost(nodes),
                                                                  Tracked(st), Tracked(ro), Tracked(mtp), Tracked(mb), Tracked(nm));
     let ghost (hs, nodes2, hw, nodesw, hf, main) = (hsr@, n2r@, hwr@, nwr@, hfr@, mainr@);
     let ghost st0 = *st;
@@ -729,13 +730,13 @@ pub fn collect_ev(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, np
         return Some((lw, 0, Tracked(mk), Ghost(Set::<int>::empty()), Ghost(Set::<int>::empty()), Ghost(ploc(hf, mk))));
     }
     let ghost fp1 = st.fp;
-    ev_update_heap(c, m, l, tused, Ghost(hf), Ghost(mk), Ghost(ev), Ghost(pl), Ghost(tg), Tracked(ro), Tracked(mtp), Tracked(ltp),
+    ev_update_heap(c, lk, m, l, tused, Ghost(hf), Ghost(mk), Ghost(ev), Ghost(pl), Ghost(tg), Tracked(ro), Tracked(mtp), Tracked(ltp),
                    Tracked(&mk.mb), Tracked(&*lwm), Tracked(&*tup), Tracked(&mut st.fp));
     let ghost fp2 = st.fp;
     proof {
         lemma_fwd_frame(*c, hf, mk, ev, pl, fp1, fp2, tused, *tup);
     }
-    ev_update_roots(c, tused, rptr, rlen, Ghost(hf), Ghost(mk), Ghost(ev), Ghost(pl), Ghost(rv), Tracked(ro), Tracked(&st.fp),
+    ev_update_roots(c, lk, tused, rptr, rlen, Ghost(hf), Ghost(mk), Ghost(ev), Ghost(pl), Ghost(rv), Tracked(ro), Tracked(&st.fp),
                     Tracked(&*tup), Tracked(&mut st.rp));
     let ghost stg = ip_st(*c, hf, mk, pl, st.fp, st.rp, *tup, c.nf as int);
     proof {

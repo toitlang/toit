@@ -1227,7 +1227,7 @@ fn run_mark(arena: &mut Arena, h: &Heap) {
                   null: NULL, nullid: Ghost::assume_new(), fused: fused.as_mut_ptr(), tail: false, smin: usize::MAX,
                   map_cid: CLS_MAP, list_cid: CLS_LIST, tomb_cid: CLS_TOMB, large_cid: CLS_LARGE_ARRAY, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
     let m = MCtx { mtab: mtab.as_mut_ptr(), mbase: base, mss: Ghost::assume_new() };
-    let _ = mark(&c, &m, rootw.as_mut_ptr(), rootw.len(), Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(),
+    let _ = mark(&c, &m, toit_gc::plk::make_lk(&c, Tracked::assume_new()), rootw.as_mut_ptr(), rootw.len(), Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(),
                  Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
     assert!(arena.words == before, "the mark phase wrote the heap");
     assert_eq!(rootw, roots_before, "the mark phase wrote the roots");
@@ -1326,7 +1326,7 @@ fn run_inplace(arena: &mut Arena, h: &Heap) {
                   null: NULL, nullid: Ghost::assume_new(), fused: fused.as_mut_ptr(), tail: false, smin: usize::MAX,
                   map_cid: CLS_MAP, list_cid: CLS_LIST, tomb_cid: CLS_TOMB, large_cid: CLS_LARGE_ARRAY, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
     let m = MCtx { mtab: mtab.as_mut_ptr(), mbase, mss: Ghost::assume_new() };
-    let _ = mark(&c, &m, rootw.as_mut_ptr(), rootw.len(), Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(),
+    let _ = mark(&c, &m, toit_gc::plk::make_lk(&c, Tracked::assume_new()), rootw.as_mut_ptr(), rootw.len(), Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(),
                  Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
     let l = LCtx { ltab: ltab.as_mut_ptr(), lbase, lss: Ghost::assume_new() };
     toit_gc::places::places(&c, &m, &l, Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
@@ -1393,10 +1393,10 @@ fn run_inplace(arena: &mut Arena, h: &Heap) {
     let newaddr = |i: usize| -> usize {
         if let Some((dp, doff)) = dest.get(&i) { h.fpages[*dp] + doff * W + 1 } else { h.addr[i] }
     };
-    update_heap(&c, &m, &l, Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(),
+    update_heap(&c, &m, &l, toit_gc::plk::make_lk(&c, Tracked::assume_new()), Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(),
                 Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
                 Tracked::assume_new());
-    update_roots(&c, &m, &l, rootw.as_mut_ptr(), rootw.len(), Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(),
+    update_roots(&c, &m, &l, toit_gc::plk::make_lk(&c, Tracked::assume_new()), rootw.as_mut_ptr(), rootw.len(), Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(),
                  Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
                  Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
     let tn = slide(&c, &m, &l, tused.as_mut_ptr(), Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(),

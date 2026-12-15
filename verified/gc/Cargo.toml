@@ -51,9 +51,21 @@ page-guess = []
 # Hosts as well: the page guess's quotient by a shift instead of a division
 # (src/pshift.rs; verified/gc/PAUSE.md section 4).
 page-shift = []
+# Hosts as well: the page lookup that does not assume contiguous pages, an
+# interpolating search of the page table (src/pbracket.rs; LOOKUP.md);
+# with it the page guess is not used.
+page-bracket = []
 # Hosts as well: the update of the heap fused into the slide, one walk
 # instead of two (src/fslide.rs; verified/gc/PAUSE.md section 8).
 fused-slide = []
+# Hosts as well: the walk of the mark bits by whole words (the next set bit
+# by `trailing_zeros`), `mark::next_marked` (src/mscan.rs; TIME.md).
+mark-scan = []
+# Hosts as well: what the page lookup knows of a collection's page table, computed
+# once by the collection and passed to the lookups (the bounds of the pages:
+# words outside decided by two compares; contiguous pages: the quotient;
+# many holes: the binary search without the guess; src/plk.rs; TIME.md).
+page-bounds = []
 
 [dependencies]
 vstd = { version = "=0.0.0-2026-11-01-0251", default-features = false }

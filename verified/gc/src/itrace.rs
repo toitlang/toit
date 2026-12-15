@@ -41,6 +41,7 @@ use crate::statement::*;
 use crate::fin::*;
 use crate::weak::*;
 use crate::mark::*;
+use crate::plk::*;
 
 verus! {
 
@@ -806,14 +807,14 @@ pub open spec fn mquiet(c: Ctx, m: MCtx, h: H, mk: Mk, rvp: Seq<AVal>, stk: Seq<
 /// A marked weak map gets its hidden fields back (`ix`, `bk`: the words
 /// `ixw`, `bkw`), they are marked as its slots 3 and 4, and the marking is
 /// drained.
-pub fn restore_ip(c: &Ctx, m: &MCtx, t: &Tos, s: usize, off: usize, ixw: usize, bkw: usize,
+pub fn restore_ip(c: &Ctx, m: &MCtx, lk: Lk, t: &Tos, s: usize, off: usize, ixw: usize, bkw: usize,
                   stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
                   Ghost(hc): Ghost<H>, Ghost(k): Ghost<int>, Ghost(ix): Ghost<AVal>, Ghost(bk): Ghost<AVal>,
                   Ghost(rptr): Ghost<*mut usize>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(rvp): Ghost<Seq<AVal>>,
                   Tracked(st): Tracked<&mut St>, Tracked(mk): Tracked<&mut Mk>, Tracked(ro): Tracked<&Ro>,
                   Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>) -> (r: Ghost<H>)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, hc),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, hc),
         nocopy(*c, hc, *old(st), *t, rvp), roots_ok(*c, hc, *old(st), rptr, rv, 0),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         mquiet(*c, *m, hc, *old(mk), rvp, old(stk)@, *old(sp) as int, *old(ovf)),
@@ -901,11 +902,11 @@ pub fn restore_ip(c: &Ctx, m: &MCtx, t: &Tos, s: usize, off: usize, ixw: usize, 
         lemma_nocopy_from(*c, h2, *st, *t, rvp);
     }
     let ghost mk1 = *mk;
-    mark_val(c, m, ixw, stk, sp, ovf, Ghost(h2), Ghost(ix), Ghost((mk1.pos[k], 3int)), Ghost(rvp),
+    mark_val(c, m, lk, ixw, stk, sp, ovf, Ghost(h2), Ghost(ix), Ghost((mk1.pos[k], 3int)), Ghost(rvp),
              Ghost(c.nf as int), Ghost(0), Ghost(k), Tracked(mk), Tracked(ro), Tracked(mtp));
     let ghost mk2 = *mk;
     proof { assert(mk2.order[mk2.pos[k]] == k); assert(marked(mk1, k)); }
-    mark_val(c, m, bkw, stk, sp, ovf, Ghost(h2), Ghost(bk), Ghost((mk2.pos[k], 4int)), Ghost(rvp),
+    mark_val(c, m, lk, bkw, stk, sp, ovf, Ghost(h2), Ghost(bk), Ghost((mk2.pos[k], 4int)), Ghost(rvp),
              Ghost(c.nf as int), Ghost(0), Ghost(k), Tracked(mk), Tracked(ro), Tracked(mtp));
     proof {
         let mk3 = *mk;
@@ -998,7 +999,7 @@ pub fn restore_ip(c: &Ctx, m: &MCtx, t: &Tos, s: usize, off: usize, ixw: usize, 
         }
         lemma_nocopy_from(*c, h2, *st, *t, rvp);
     }
-    drain_all(c, m, stk, sp, ovf, Ghost(h2), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
+    drain_all(c, m, lk, stk, sp, ovf, Ghost(h2), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
     proof {
         lemma_mgrow_trans(mk0, mk4, *mk);
         if ix is Ref && from(h2, ix->Ref_0) { assert(marked(mk4, ix->Ref_0)); }
@@ -1021,7 +1022,7 @@ pub open spec fn wnodes_in(np: Map<int, PointsTo<usize>>, h: H, nodes: Seq<Node>
 /// a marked map gets its backing array's dead values nulled and its fields
 /// back (marked, and the marking drained); an unmarked one is reset. The
 /// node's mark word says whether values were nulled.
-pub fn weak_ip(c: &Ctx, m: &MCtx, t: &Tos, nptr: *mut usize, ncb: usize, nn: usize,
+pub fn weak_ip(c: &Ctx, m: &MCtx, lk: Lk, t: &Tos, nptr: *mut usize, ncb: usize, nn: usize,
                stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
                Ghost(h): Ghost<H>, Ghost(hs): Ghost<H>, Ghost(nodes): Ghost<Seq<Node>>, Ghost(nodes2): Ghost<Seq<Node>>,
                Ghost(rptr): Ghost<*mut usize>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(rvp): Ghost<Seq<AVal>>,
@@ -1029,7 +1030,7 @@ pub fn weak_ip(c: &Ctx, m: &MCtx, t: &Tos, nptr: *mut usize, ncb: usize, nn: usi
                Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(np): Tracked<&mut Map<int, PointsTo<usize>>>)
     -> (r: (Ghost<H>, Ghost<Seq<Node>>))
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, hs), heap_ok(*c, h),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, hs), heap_ok(*c, h),
         nocopy(*c, hs, *old(st), *t, rvp), roots_ok(*c, hs, *old(st), rptr, rv, 0),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         mquiet(*c, *m, hs, *old(mk), rvp, old(stk)@, *old(sp) as int, *old(ovf)),
@@ -1067,7 +1068,7 @@ pub fn weak_ip(c: &Ctx, m: &MCtx, t: &Tos, nptr: *mut usize, ncb: usize, nn: usi
     let mut i: usize = 0;
     while i < ncb
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, hs), heap_ok(*c, h), heap_ok(*c, hc),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, hs), heap_ok(*c, h), heap_ok(*c, hc),
             nocopy(*c, hc, *st, *t, rvp), roots_ok(*c, hc, *st, rptr, rv, 0),
             mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
             mquiet(*c, *m, hc, *mk, rvp, stk@, *sp as int, *ovf), mgrow(mk0, *mk),
@@ -1139,7 +1140,7 @@ pub fn weak_ip(c: &Ctx, m: &MCtx, t: &Tos, nptr: *mut usize, ncb: usize, nn: usi
                     assert(from(hb, k));
                     assert(lay(hidden(oj)) == lay(oj));
                 }
-                let hr = restore_ip(c, m, t, ks, koff, ixw, bkw, stk, sp, ovf, Ghost(hb), Ghost(k), Ghost(nd.ix), Ghost(nd.bk),
+                let hr = restore_ip(c, m, lk, t, ks, koff, ixw, bkw, stk, sp, ovf, Ghost(hb), Ghost(k), Ghost(nd.ix), Ghost(nd.bk),
                                     Ghost(rptr), Ghost(rv), Ghost(rvp), Tracked(st), Tracked(mk), Tracked(ro), Tracked(mtp));
                 proof {
                     h2 = hr@;
@@ -1404,12 +1405,12 @@ pub proof fn lemma_fin_roots_at(rv: Seq<AVal>, nodes: Seq<Node>, i: int)
 }
 
 /// Marks a root of the finalizer pass (a node's key or lambda) and drains.
-pub fn mark_root(c: &Ctx, m: &MCtx, w: usize, ri: Ghost<int>, stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
+pub fn mark_root(c: &Ctx, m: &MCtx, lk: Lk, w: usize, ri: Ghost<int>, stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
                  Ghost(h): Ghost<H>, Ghost(v): Ghost<AVal>, Ghost(rvp): Ghost<Seq<AVal>>,
                  Tracked(mk): Tracked<&mut Mk>, Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
                  Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         mquiet(*c, *m, h, *old(mk), rvp, old(stk)@, *old(sp) as int, *old(ovf)),
         w == enc(h.addr, v), slot_ok(*c, h.objs.len() as int, v),
@@ -1420,13 +1421,13 @@ pub fn mark_root(c: &Ctx, m: &MCtx, w: usize, ri: Ghost<int>, stk: &mut [usize; 
         mlive(h, *final(mk), v),
 {
     let ghost mk0 = *mk;
-    mark_val(c, m, w, stk, sp, ovf, Ghost(h), Ghost(v), Ghost((-1 - ri@, 0int)), Ghost(rvp),
+    mark_val(c, m, lk, w, stk, sp, ovf, Ghost(h), Ghost(v), Ghost((-1 - ri@, 0int)), Ghost(rvp),
              Ghost(c.nf as int), Ghost(0), Ghost(-1), Tracked(mk), Tracked(ro), Tracked(mtp));
     let ghost mk1 = *mk;
     proof {
         assert(pend_ok(h, mk1, *ovf, c.nf as int, 0, -1));
     }
-    drain_all(c, m, stk, sp, ovf, Ghost(h), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(fp));
+    drain_all(c, m, lk, stk, sp, ovf, Ghost(h), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(fp));
     proof {
         lemma_mgrow_trans(mk0, mk1, *mk);
         if v is Ref && from(h, v->Ref_0) { assert(marked(mk1, v->Ref_0)); }
@@ -1439,14 +1440,14 @@ pub fn mark_root(c: &Ctx, m: &MCtx, w: usize, ri: Ghost<int>, stk: &mut [usize; 
 /// map's goes to the queue) and its lambda alive; an unmarked key is killed:
 /// a Toit finalizer goes to the queue with its key nulled and its lambda
 /// alive, a weak map's node is deleted with the map reset.
-pub fn fin_node_ip(c: &Ctx, m: &MCtx, t: &Tos, nptr: *mut usize, i: usize, nn: usize,
+pub fn fin_node_ip(c: &Ctx, m: &MCtx, lk: Lk, t: &Tos, nptr: *mut usize, i: usize, nn: usize,
                    stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
                    Ghost(h0): Ghost<H>, Ghost(h): Ghost<H>, Ghost(nodes): Ghost<Seq<Node>>, Ghost(main): Ghost<Set<int>>,
                    Ghost(rptr): Ghost<*mut usize>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(rvp): Ghost<Seq<AVal>>,
                    Tracked(st): Tracked<&mut St>, Tracked(mk): Tracked<&mut Mk>, Tracked(ro): Tracked<&Ro>,
                    Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(np): Tracked<&mut Map<int, PointsTo<usize>>>) -> (r: Ghost<H>)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h0), heap_ok(*c, h),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h0), heap_ok(*c, h),
         heap_from(*c, h0, h), nocopy(*c, h, *old(st), *t, rvp), roots_ok(*c, h, *old(st), rptr, rv, 0),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         mquiet(*c, *m, h, *old(mk), rvp, old(stk)@, *old(sp) as int, *old(ovf)),
@@ -1489,9 +1490,9 @@ pub fn fin_node_ip(c: &Ctx, m: &MCtx, t: &Tos, nptr: *mut usize, i: usize, nn: u
     let k2: usize;
     let verdict: usize;
     if kind == KIND_TOIT_QUEUED {
-        mark_root(c, m, kw, Ghost(ki), stk, sp, ovf, Ghost(h), Ghost(nd.key), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
+        mark_root(c, m, lk, kw, Ghost(ki), stk, sp, ovf, Ghost(h), Ghost(nd.key), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
         let ghost mk1 = *mk;
-        mark_root(c, m, lw, Ghost(ki + 1), stk, sp, ovf, Ghost(h), Ghost(nd.lam), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
+        mark_root(c, m, lk, lw, Ghost(ki + 1), stk, sp, ovf, Ghost(h), Ghost(nd.lam), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
         proof {
             lemma_mgrow_trans(mk0, mk1, *mk);
             if nd.key is Ref && from(h, nd.key->Ref_0) { assert(marked(mk1, nd.key->Ref_0)); }
@@ -1503,7 +1504,7 @@ pub fn fin_node_ip(c: &Ctx, m: &MCtx, t: &Tos, nptr: *mut usize, i: usize, nn: u
         k2 = kw;
         verdict = DELETE;
     } else if mkd {
-        mark_root(c, m, lw, Ghost(ki + 1), stk, sp, ovf, Ghost(h), Ghost(nd.lam), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
+        mark_root(c, m, lk, lw, Ghost(ki + 1), stk, sp, ovf, Ghost(h), Ghost(nd.lam), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
         proof {
             assert(marked(*mk, nd.key->Ref_0));
             assert(zw == ZAPPED <==> nd.zap);
@@ -1536,7 +1537,7 @@ pub fn fin_node_ip(c: &Ctx, m: &MCtx, t: &Tos, nptr: *mut usize, i: usize, nn: u
         }
         if kind == KIND_TOIT {
             proof { lemma_nocopy_from(*c, hr, *st, *t, rvp); }
-            mark_root(c, m, lw, Ghost(ki + 1), stk, sp, ovf, Ghost(hr), Ghost(nd.lam), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
+            mark_root(c, m, lk, lw, Ghost(ki + 1), stk, sp, ovf, Ghost(hr), Ghost(nd.lam), Ghost(rvp), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
             k2 = c.null;
             verdict = QUEUE;
         } else {
@@ -1559,14 +1560,14 @@ pub fn fin_node_ip(c: &Ctx, m: &MCtx, t: &Tos, nptr: *mut usize, i: usize, nn: u
 }
 
 /// The callback nodes `0..ncb` in place (`fin::fin_pass`'s order).
-pub fn fin_ip(c: &Ctx, m: &MCtx, t: &Tos, nptr: *mut usize, ncb: usize, nn: usize,
+pub fn fin_ip(c: &Ctx, m: &MCtx, lk: Lk, t: &Tos, nptr: *mut usize, ncb: usize, nn: usize,
               stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
               Ghost(h0): Ghost<H>, Ghost(nodes): Ghost<Seq<Node>>, Ghost(main): Ghost<Set<int>>,
               Ghost(rptr): Ghost<*mut usize>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(rvp): Ghost<Seq<AVal>>,
               Tracked(st): Tracked<&mut St>, Tracked(mk): Tracked<&mut Mk>, Tracked(ro): Tracked<&Ro>,
               Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(np): Tracked<&mut Map<int, PointsTo<usize>>>) -> (r: Ghost<H>)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h0),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h0),
         nocopy(*c, h0, *old(st), *t, rvp), roots_ok(*c, h0, *old(st), rptr, rv, 0),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         mquiet(*c, *m, h0, *old(mk), rvp, old(stk)@, *old(sp) as int, *old(ovf)),
@@ -1599,7 +1600,7 @@ pub fn fin_ip(c: &Ctx, m: &MCtx, t: &Tos, nptr: *mut usize, ncb: usize, nn: usiz
     }
     while i < ncb
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h0),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h0),
             heap_from(*c, h0, hc), heap_ok(*c, hc), nocopy(*c, hc, *st, *t, rvp), roots_ok(*c, hc, *st, rptr, rv, 0),
             mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
             mquiet(*c, *m, hc, *mk, rvp, stk@, *sp as int, *ovf), mgrow(mk0, *mk),
@@ -1620,7 +1621,7 @@ pub fn fin_ip(c: &Ctx, m: &MCtx, t: &Tos, nptr: *mut usize, ncb: usize, nn: usiz
         let ghost mk1 = *mk;
         let ghost np1 = *np;
         proof { assert(node_in(*np, h0, nodes[i as int], i as int)); }
-        let r = fin_node_ip(c, m, t, nptr, i, nn, stk, sp, ovf, Ghost(h0), Ghost(hc), Ghost(nodes), Ghost(main), Ghost(rptr), Ghost(rv), Ghost(rvp),
+        let r = fin_node_ip(c, m, lk, t, nptr, i, nn, stk, sp, ovf, Ghost(h0), Ghost(hc), Ghost(nodes), Ghost(main), Ghost(rptr), Ghost(rv), Ghost(rvp),
                             Tracked(st), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(np));
         proof {
             let h2 = r@;
@@ -1777,13 +1778,13 @@ pub open spec fn traced(c: Ctx, m: MCtx, h: H, hs: H, hw: H, hf: H, mk: Mk, main
 
 /// THE IN-PLACE TRACE: the weak maps hidden, the roots marked, the weak
 /// pass, the finalizer pass, the VM nodes.
-pub fn trace_ip(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize,
+pub fn trace_ip(c: &Ctx, m: &MCtx, lk: Lk, rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize,
                 Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(nodes): Ghost<Seq<Node>>,
                 Tracked(st): Tracked<&mut St>, Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
                 Tracked(mb): Tracked<Map<(int, int), PointsTo<u32>>>, Tracked(nm): Tracked<&mut Map<int, PointsTo<usize>>>)
     -> (r: (Ghost<H>, Ghost<Seq<Node>>, Ghost<H>, Ghost<Seq<Node>>, Ghost<H>, Ghost<Set<int>>, Tracked<Mk>))
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), others_ok(h, ro.others),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), others_ok(h, ro.others),
         from_ok(*c, h, old(st).fp), roots_in(*c, h, old(st).rp, rptr, rv), rv.len() == rlen,
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), mperm(*c, *m, mb),
         c.map_cid != c.list_cid, keys_ok(h, nodes, ncb as int),
@@ -1855,7 +1856,7 @@ pub fn trace_ip(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut usi
     let mut i: usize = 0;
     while i < rlen
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, hs), from_ok(*c, hs, st.fp),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, hs), from_ok(*c, hs, st.fp),
             mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
             roots_ok(*c, hs, *st, rptr, rv, 0), rv.len() == rlen, i <= rlen, rvp == fin_roots(rv, nodes2),
             mk_inv(*c, *m, hs, mk, rvp, stk@, sp as int),
@@ -1873,7 +1874,7 @@ pub fn trace_ip(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut usi
         }
         let w = rd(rptr, i, Ghost(i as int), Tracked(&st.rp));
         let ghost mk1 = mk;
-        mark_val(c, m, w, &mut stk, &mut sp, &mut ovf, Ghost(hs), Ghost(rv[i as int]), Ghost((-1 - i, 0int)), Ghost(rvp),
+        mark_val(c, m, lk, w, &mut stk, &mut sp, &mut ovf, Ghost(hs), Ghost(rv[i as int]), Ghost((-1 - i, 0int)), Ghost(rvp),
                  Ghost(c.nf as int), Ghost(0), Ghost(-1), Tracked(&mut mk), Tracked(ro), Tracked(mtp));
         proof {
             assert forall|i2: int| 0 <= i2 < i + 1 && #[trigger] rv[i2] is Ref && from(hs, rv[i2]->Ref_0) implies marked(mk, rv[i2]->Ref_0) by {
@@ -1883,7 +1884,7 @@ pub fn trace_ip(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut usi
         i += 1;
     }
     let ghost mkr = mk;
-    drain_all(c, m, &mut stk, &mut sp, &mut ovf, Ghost(hs), Ghost(rvp), Tracked(&mut mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
+    drain_all(c, m, lk, &mut stk, &mut sp, &mut ovf, Ghost(hs), Ghost(rvp), Tracked(&mut mk), Tracked(ro), Tracked(mtp), Tracked(&st.fp));
     proof {
         assert forall|q: int| 0 <= q < ncb implies (#[trigger] nm[6 * q + 1]).is_init() && nm[6 * q + 1].value() == enc(h.addr, nodes[q].key) by {
             assert(node_in(nm0, h, nodes[q], q));
@@ -1893,7 +1894,7 @@ pub fn trace_ip(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut usi
         assert(wnodes_in(*nm, h, nodes, nodes2, ncb as int));
     }
     let ghost mkd = mk;
-    let (hwr, nwr) = weak_ip(c, m, &t, nptr, ncb, nn, &mut stk, &mut sp, &mut ovf, Ghost(h), Ghost(hs), Ghost(nodes), Ghost(nodes2),
+    let (hwr, nwr) = weak_ip(c, m, lk, &t, nptr, ncb, nn, &mut stk, &mut sp, &mut ovf, Ghost(h), Ghost(hs), Ghost(nodes), Ghost(nodes2),
                              Ghost(rptr), Ghost(rv), Ghost(rvp), Tracked(st), Tracked(&mut mk), Tracked(ro), Tracked(mtp), Tracked(nm));
     let ghost hw = hwr@;
     let ghost nodesw = nwr@;
@@ -1938,7 +1939,7 @@ pub fn trace_ip(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut usi
             && slot_ok(*c, hw.objs.len() as int, nodesw[q].lam) by {}
         lemma_nocopy_from(*c, hw, *st, t, rvp);
     }
-    let hfr = fin_ip(c, m, &t, nptr, ncb, nn, &mut stk, &mut sp, &mut ovf, Ghost(hw), Ghost(nodesw), gmain, Ghost(rptr), Ghost(rv),
+    let hfr = fin_ip(c, m, lk, &t, nptr, ncb, nn, &mut stk, &mut sp, &mut ovf, Ghost(hw), Ghost(nodesw), gmain, Ghost(rptr), Ghost(rv),
                      Ghost(fin_roots(rv, nodesw)), Tracked(st), Tracked(&mut mk), Tracked(ro), Tracked(mtp), Tracked(nm));
     let ghost hf = hfr@;
     let ghost nmf = *nm;

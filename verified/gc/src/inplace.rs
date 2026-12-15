@@ -27,6 +27,7 @@ use vstd::prelude::*;
 use vstd::raw_ptr::*;
 use crate::*;
 use crate::model::*;
+use crate::plk::*;
 use crate::layout::*;
 use crate::space::*;
 use crate::cheney::*;
@@ -237,7 +238,7 @@ pub proof fn lemma_ip_objs(c: Ctx, m: MCtx, l: LCtx, h: H, mk: Mk, lw: Map<(int,
 /// The phases after placement: the update of the heap and the roots, the
 /// slide (stacks shrunk). Returns the number of pages in use; the in-place
 /// statement holds.
-pub fn finish(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, tused: *mut usize,
+pub fn finish(c: &Ctx, m: &MCtx, l: &LCtx, lk: Lk, rptr: *mut usize, rlen: usize, tused: *mut usize,
               Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>, Ghost(pl): Ghost<Map<int, (int, int)>>,
               Ghost(rv): Ghost<Seq<AVal>>, Ghost(rvp): Ghost<Seq<AVal>>,
               Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,
@@ -245,7 +246,7 @@ pub fn finish(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, tused:
               Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>, Tracked(rp): Tracked<&mut Map<int, PointsTo<usize>>>,
               Tracked(tup): Tracked<&mut Map<int, PointsTo<usize>>>) -> (tn: usize)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
         placed(*c, *m, *l, h, mk, *lw, pl, rvp), *mb == mk.mb, dense(*c, h, mk, pl),
         forall|j: int| #[trigger] from(h, j) && reachable(h, rv, j) ==> marked(mk, j),
@@ -259,8 +260,8 @@ pub fn finish(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, tused:
         crate::tiling::kept_dense(h, ip_st(*c, h, mk, pl, *final(fp), *final(rp), *final(tup), tn as int), tn as int),
 {
     #[cfg(not(feature = "fused-slide"))]
-    update_heap(c, m, l, Ghost(h), Ghost(mk), Ghost(pl), Ghost(rvp), Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(mb), Tracked(lw), Tracked(fp));
-    update_roots(c, m, l, rptr, rlen, Ghost(h), Ghost(mk), Ghost(pl), Ghost(rv), Ghost(rvp), Tracked(ro), Tracked(mtp), Tracked(ltp),
+    update_heap(c, m, l, lk, Ghost(h), Ghost(mk), Ghost(pl), Ghost(rvp), Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(mb), Tracked(lw), Tracked(fp));
+    update_roots(c, m, l, lk, rptr, rlen, Ghost(h), Ghost(mk), Ghost(pl), Ghost(rv), Ghost(rvp), Tracked(ro), Tracked(mtp), Tracked(ltp),
                  Tracked(mb), Tracked(lw), Tracked(rp));
     #[cfg(not(feature = "fused-slide"))]
     let tn = slide(c, m, l, tused, Ghost(h), Ghost(mk), Ghost(pl), Ghost(rvp), Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(mb), Tracked(lw),
@@ -268,7 +269,7 @@ pub fn finish(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, tused:
     // With the crate feature `fused-slide` (hosts): the heap's update done
     // by the slide (`fslide::fslide`, one walk), the same result.
     #[cfg(feature = "fused-slide")]
-    let tn = crate::fslide::fslide(c, m, l, tused, Ghost(h), Ghost(mk), Ghost(pl), Ghost(rvp), Tracked(ro), Tracked(mtp), Tracked(ltp),
+    let tn = crate::fslide::fslide(c, m, l, lk, tused, Ghost(h), Ghost(mk), Ghost(pl), Ghost(rvp), Tracked(ro), Tracked(mtp), Tracked(ltp),
                                    Tracked(mb), Tracked(lw), Tracked(fp), Tracked(tup));
     proof {
         lemma_ip_objs(*c, *m, *l, h, mk, *lw, pl, rv, rvp, *fp, *rp, rptr, tused, *tup, tn as int);
@@ -320,13 +321,14 @@ pub fn collect_inplace(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usiz
     if !crate::places::check_pages_high(c, Tracked(&ro.ftp)) {
         return None;
     }
-    let Tracked(mut mk) = mark(c, m, rptr, rlen, Ghost(h), Ghost(rv), Tracked(ro), Tracked(mtp), Tracked(&*fp), Tracked(&*rp), Tracked(mb));
+    let lk = make_lk(c, Tracked(&ro.ftp));
+    let Tracked(mut mk) = mark(c, m, lk, rptr, rlen, Ghost(h), Ghost(rv), Tracked(ro), Tracked(mtp), Tracked(&*fp), Tracked(&*rp), Tracked(mb));
     let pl = crate::places::places(c, m, l, Ghost(h), Ghost(rv), Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(&*fp),
                                    Tracked(&mut mk), Tracked(lw));
     proof {
         lemma_roots_marked(*c, h, mk, rv);
     }
-    let tn = finish(c, m, l, rptr, rlen, tused, Ghost(h), Ghost(mk), Ghost(pl@), Ghost(rv), Ghost(rv), Tracked(ro), Tracked(mtp), Tracked(ltp),
+    let tn = finish(c, m, l, lk, rptr, rlen, tused, Ghost(h), Ghost(mk), Ghost(pl@), Ghost(rv), Ghost(rv), Tracked(ro), Tracked(mtp), Tracked(ltp),
                     Tracked(&mk.mb), Tracked(&*lw), Tracked(fp), Tracked(rp), Tracked(tup));
     Some((tn, Tracked(mk), pl))
 }

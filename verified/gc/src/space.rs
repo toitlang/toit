@@ -86,7 +86,9 @@ pub fn check_ftab(c: &Ctx, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>) ->
     true
 }
 
-/// The from-space page that holds the tagged word `w`, or `nf`.
+/// The from-space page that holds the tagged word `w`, or `nf`. (With
+/// `page-bracket` always inlined: the callers keep the guess inline.)
+#[cfg_attr(feature = "page-bracket", inline(always))]
 pub fn find_page(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>) -> (r: usize)
     requires ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c),
     ensures
@@ -103,6 +105,15 @@ pub fn find_page(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usi
             if g < c.nf {
                 return g;
             }
+        }
+    }
+    // With the crate feature `page-bracket` (hosts): the search when the
+    // guess missed, without assuming contiguous pages (out of line,
+    // `pbracket::find_bracket`, LOOKUP.md).
+    #[cfg(feature = "page-bracket")]
+    {
+        if c.nf >= 1 {
+            return crate::pbracket::find_bracket(c, w, Tracked(ftp));
         }
     }
     let pb = page_bytes(c);

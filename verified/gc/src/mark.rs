@@ -43,6 +43,7 @@ use crate::cheney::*;
 use crate::copy::*;
 use crate::collect::*;
 use crate::statement::*;
+use crate::plk::*;
 
 verus! {
 
@@ -356,12 +357,12 @@ pub proof fn lemma_one_obj(c: Ctx, h: H, j1: int, j2: int)
 /// Visits a value: if it designates an unmarked from-space object, marks it
 /// (its bit, the ghost order) and pushes it, or sets the overflow flag when
 /// the stack is full.
-pub fn mark_val(c: &Ctx, m: &MCtx, w: usize, stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
+pub fn mark_val(c: &Ctx, m: &MCtx, lk: Lk, w: usize, stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
                 Ghost(h): Ghost<H>, Ghost(v): Ghost<AVal>, Ghost(par): Ghost<(int, int)>, Ghost(rv): Ghost<Seq<AVal>>,
                 Ghost(lp): Ghost<int>, Ghost(lo): Ghost<int>, Ghost(ex): Ghost<int>,
                 Tracked(mk): Tracked<&mut Mk>, Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         mk_inv(*c, *m, h, *old(mk), rv, old(stk)@, *old(sp) as int),
         pend_ok(h, *old(mk), *old(ovf), lp, lo, ex),
         w == enc(h.addr, v), slot_ok(*c, h.objs.len() as int, v),
@@ -383,7 +384,10 @@ pub fn mark_val(c: &Ctx, m: &MCtx, w: usize, stk: &mut [usize; MSTACK], sp: &mut
 {
     let ghost mk0 = *mk;
     if w % 2 == 1 {
+        #[cfg(not(feature = "page-bounds"))]
         let pi = find_page(c, w, Tracked(&ro.ftp));
+        #[cfg(feature = "page-bounds")]
+        let pi = find_page_lk(c, lk, w, Tracked(&ro.ftp));
         if pi < c.nf {
             let ghost j = v->Ref_0;
             let s = ftab_at(c, pi, Tracked(&ro.ftp));
@@ -488,6 +492,7 @@ pub fn mark_val(c: &Ctx, m: &MCtx, w: usize, stk: &mut [usize; MSTACK], sp: &mut
                             assert(from(h, j) && h.loc[j] == (i2, k2));
                         }
                     }
+                    assert(mshape(*c, *m, mk1.mb));
                     assert(bits_ok(*c, *m, h, mk1));
                     assert(black_ok(h, mk1)) by {
                         assert forall|jj: int| #[trigger] mk1.black.contains(jj) implies marked(mk1, jj) by {
@@ -572,12 +577,12 @@ pub proof fn lemma_raw_at(c: Ctx, h: H, fp: Map<(int, int), PointsTo<usize>>, j:
 /// Visits the reference slots of marked object `j` (at word `off` of page
 /// `pi`, which starts at `s`): marks their from-space referents; `j` is
 /// black afterwards. Returns `j`'s size.
-pub fn scan_obj(c: &Ctx, m: &MCtx, pi: usize, s: usize, off: usize, stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
+pub fn scan_obj(c: &Ctx, m: &MCtx, lk: Lk, pi: usize, s: usize, off: usize, stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
                 Ghost(h): Ghost<H>, Ghost(j): Ghost<int>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(lp): Ghost<int>, Ghost(lo): Ghost<int>,
                 Tracked(mk): Tracked<&mut Mk>, Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
                 Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>) -> (sz: usize)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         mk_inv(*c, *m, h, *old(mk), rv, old(stk)@, *old(sp) as int),
         pend_ok(h, *old(mk), *old(ovf), lp, lo, j),
@@ -606,7 +611,7 @@ pub fn scan_obj(c: &Ctx, m: &MCtx, pi: usize, s: usize, off: usize, stk: &mut [u
     let mut si = lo_s;
     while si < hi_s
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
             mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
             mk_inv(*c, *m, h, *mk, rv, stk@, *sp as int),
             pend_ok(h, *mk, *ovf, lp, lo, j),
@@ -634,7 +639,7 @@ pub fn scan_obj(c: &Ctx, m: &MCtx, pi: usize, s: usize, off: usize, stk: &mut [u
             assert(mk1.order[mk1.pos[j]] == j);
         }
         let w = rd(page, off + si, Ghost((pi as int, off + si)), Tracked(fp));
-        mark_val(c, m, w, stk, sp, ovf, Ghost(h), Ghost(o.words[si as int]), Ghost((mk1.pos[j], si as int)), Ghost(rv),
+        mark_val(c, m, lk, w, stk, sp, ovf, Ghost(h), Ghost(o.words[si as int]), Ghost((mk1.pos[j], si as int)), Ghost(rv),
                  Ghost(lp), Ghost(lo), Ghost(j), Tracked(mk), Tracked(ro), Tracked(mtp));
         proof {
             lemma_mgrow_trans(mk0, mk1, *mk);
@@ -698,12 +703,12 @@ pub fn scan_obj(c: &Ctx, m: &MCtx, pi: usize, s: usize, off: usize, stk: &mut [u
 }
 
 /// Pops and visits objects until the stack is empty.
-pub fn empty_stack(c: &Ctx, m: &MCtx, stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
+pub fn empty_stack(c: &Ctx, m: &MCtx, lk: Lk, stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
                    Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(lp): Ghost<int>, Ghost(lo): Ghost<int>,
                    Tracked(mk): Tracked<&mut Mk>, Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
                    Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         mk_inv(*c, *m, h, *old(mk), rv, old(stk)@, *old(sp) as int),
         pend_ok(h, *old(mk), *old(ovf), lp, lo, -1),
@@ -719,7 +724,7 @@ pub fn empty_stack(c: &Ctx, m: &MCtx, stk: &mut [usize; MSTACK], sp: &mut usize,
     proof { lemma_mbound(h, *mk); }
     while *sp > 0
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
             mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
             mk_inv(*c, *m, h, *mk, rv, stk@, *sp as int),
             pend_ok(h, *mk, *ovf, lp, lo, -1),
@@ -771,7 +776,10 @@ pub fn empty_stack(c: &Ctx, m: &MCtx, stk: &mut [usize; MSTACK], sp: &mut usize,
             lemma_from_addr(*c, h, j);
             lemma_from_obj(*c, h, j);
         }
+        #[cfg(not(feature = "page-bounds"))]
         let pi = find_page(c, a, Tracked(&ro.ftp));
+        #[cfg(feature = "page-bounds")]
+        let pi = find_page_lk(c, lk, a, Tracked(&ro.ftp));
         proof {
             if pi == c.nf { assert(!in_fpage(*c, fpg(h, j), a)); }
             lemma_one_page(*c, pi as int, fpg(h, j), a);
@@ -780,7 +788,7 @@ pub fn empty_stack(c: &Ctx, m: &MCtx, stk: &mut [usize; MSTACK], sp: &mut usize,
         proof { lemma_offset(s as int, foff(h, j)); lemma_w(); }
         let off = (a - 1 - s) / W;
         let ghost mk2 = *mk;
-        scan_obj(c, m, pi, s, off, stk, sp, ovf, Ghost(h), Ghost(j), Ghost(rv), Ghost(lp), Ghost(lo),
+        scan_obj(c, m, lk, pi, s, off, stk, sp, ovf, Ghost(h), Ghost(j), Ghost(rv), Ghost(lp), Ghost(lo),
                  Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(fp));
         proof {
             assert forall|jj: int| #[trigger] marked(mk1, jj) implies marked(mk2, jj) && mk2.pos[jj] == mk1.pos[jj] by {}
@@ -809,6 +817,7 @@ pub proof fn lemma_word_of(k: int, q: int)
 }
 
 /// The first marked word of page `pi` at or after `k`, or `pw`.
+#[cfg_attr(feature = "mark-scan", allow(unreachable_code))]
 pub fn next_marked(c: &Ctx, m: &MCtx, pi: usize, ms: usize, k0: usize, Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>) -> (r: usize)
     requires
         ctx_ok(*c), mctx_ok(*c, *m), mshape(*c, *m, *mb), pi < c.nf, ms == m.mss@[pi as int], k0 <= c.pw,
@@ -817,6 +826,12 @@ pub fn next_marked(c: &Ctx, m: &MCtx, pi: usize, ms: usize, k0: usize, Tracked(m
         forall|q: int| k0 <= q < r ==> !#[trigger] mbit(*mb, pi as int, q),
         r < c.pw ==> mbit(*mb, pi as int, r as int),
 {
+    // With the crate feature `mark-scan` (hosts): by whole mark words
+    // (`mscan::next_marked_tz`, TIME.md).
+    #[cfg(feature = "mark-scan")]
+    {
+        return crate::mscan::next_marked_tz(c, m, pi, ms, k0, Tracked(mb));
+    }
     let mut k = k0;
     while k < c.pw
         invariant
@@ -860,12 +875,12 @@ pub fn next_marked(c: &Ctx, m: &MCtx, pi: usize, ms: usize, k0: usize, Tracked(m
 
 /// Visits every marked object again (after a mark-stack overflow), page by
 /// page, emptying the stack after each.
-pub fn rescan(c: &Ctx, m: &MCtx, stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
+pub fn rescan(c: &Ctx, m: &MCtx, lk: Lk, stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
               Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>,
               Tracked(mk): Tracked<&mut Mk>, Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
               Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         mk_inv(*c, *m, h, *old(mk), rv, old(stk)@, *old(sp) as int),
         *old(sp) == 0, !*old(ovf),
@@ -886,7 +901,7 @@ pub fn rescan(c: &Ctx, m: &MCtx, stk: &mut [usize; MSTACK], sp: &mut usize, ovf:
     let mut pi: usize = 0;
     while pi < c.nf
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
             mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
             mk_inv(*c, *m, h, *mk, rv, stk@, *sp as int),
             pend_ok(h, *mk, *ovf, pi as int, 0, -1),
@@ -899,7 +914,7 @@ pub fn rescan(c: &Ctx, m: &MCtx, stk: &mut [usize; MSTACK], sp: &mut usize, ovf:
         let mut k: usize = 0;
         while k < c.pw
             invariant
-                ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+                ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
                 mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
                 mk_inv(*c, *m, h, *mk, rv, stk@, *sp as int),
                 pend_ok(h, *mk, *ovf, pi as int, k as int, -1),
@@ -940,10 +955,10 @@ pub fn rescan(c: &Ctx, m: &MCtx, stk: &mut [usize; MSTACK], sp: &mut usize, ovf:
                         }
                     }
                 }
-                let sz = scan_obj(c, m, pi, s, k2, stk, sp, ovf, Ghost(h), Ghost(j), Ghost(rv), Ghost(pi as int), Ghost(k2 as int),
+                let sz = scan_obj(c, m, lk, pi, s, k2, stk, sp, ovf, Ghost(h), Ghost(j), Ghost(rv), Ghost(pi as int), Ghost(k2 as int),
                                   Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(fp));
                 let ghost mk2 = *mk;
-                empty_stack(c, m, stk, sp, ovf, Ghost(h), Ghost(rv), Ghost(pi as int), Ghost(k2 as int),
+                empty_stack(c, m, lk, stk, sp, ovf, Ghost(h), Ghost(rv), Ghost(pi as int), Ghost(k2 as int),
                             Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(fp));
                 proof {
                     lemma_mgrow_trans(mk1, mk2, *mk);
@@ -1114,12 +1129,12 @@ pub open spec fn mark_base(c: Ctx, m: MCtx, h: H, mk: Mk, rv: Seq<AVal>) -> bool
 /// the stack, and walks the marked objects again while the stack
 /// overflowed. Afterwards the bits are exactly the start words of the
 /// from-space objects the roots reach. The heap is only read.
-pub fn mark(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>,
+pub fn mark(c: &Ctx, m: &MCtx, lk: Lk, rptr: *mut usize, rlen: usize, Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>,
             Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
             Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>, Tracked(rp): Tracked<&Map<int, PointsTo<usize>>>,
             Tracked(mb): Tracked<Map<(int, int), PointsTo<u32>>>) -> (r: Tracked<Mk>)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), mperm(*c, *m, mb),
         roots_in(*c, h, *rp, rptr, rv), rv.len() == rlen,
     ensures
@@ -1154,7 +1169,7 @@ pub fn mark(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, Ghost(h): Ghost<H>
     let mut i: usize = 0;
     while i < rlen
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
             mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
             roots_in(*c, h, *rp, rptr, rv), rv.len() == rlen, i <= rlen,
             mk_inv(*c, *m, h, mk, rv, stk@, sp as int),
@@ -1169,7 +1184,7 @@ pub fn mark(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, Ghost(h): Ghost<H>
         }
         let w = rd(rptr, i, Ghost(i as int), Tracked(rp));
         let ghost mk1 = mk;
-        mark_val(c, m, w, &mut stk, &mut sp, &mut ovf, Ghost(h), Ghost(rv[i as int]), Ghost((-1 - i, 0int)), Ghost(rv),
+        mark_val(c, m, lk, w, &mut stk, &mut sp, &mut ovf, Ghost(h), Ghost(rv[i as int]), Ghost((-1 - i, 0int)), Ghost(rv),
                  Ghost(c.nf as int), Ghost(0), Ghost(-1), Tracked(&mut mk), Tracked(ro), Tracked(mtp));
         proof {
             assert forall|i2: int| 0 <= i2 < i + 1 && #[trigger] rv[i2] is Ref && from(h, rv[i2]->Ref_0) implies marked(mk, rv[i2]->Ref_0) by {
@@ -1179,7 +1194,7 @@ pub fn mark(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, Ghost(h): Ghost<H>
         i += 1;
     }
     let ghost mkr = mk;
-    drain_all(c, m, &mut stk, &mut sp, &mut ovf, Ghost(h), Ghost(rv), Tracked(&mut mk), Tracked(ro), Tracked(mtp), Tracked(fp));
+    drain_all(c, m, lk, &mut stk, &mut sp, &mut ovf, Ghost(h), Ghost(rv), Tracked(&mut mk), Tracked(ro), Tracked(mtp), Tracked(fp));
     proof {
         assert forall|i2: int| 0 <= i2 < rv.len() && #[trigger] rv[i2] is Ref && from(h, rv[i2]->Ref_0) implies marked(mk, rv[i2]->Ref_0) by {
             assert(marked(mkr, rv[i2]->Ref_0));
@@ -1191,12 +1206,12 @@ pub fn mark(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, Ghost(h): Ghost<H>
 
 /// Empties the stack, then walks the marked objects again while the stack
 /// overflowed: afterwards every marked object is black.
-pub fn drain_all(c: &Ctx, m: &MCtx, stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
+pub fn drain_all(c: &Ctx, m: &MCtx, lk: Lk, stk: &mut [usize; MSTACK], sp: &mut usize, ovf: &mut bool,
                  Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>,
                  Tracked(mk): Tracked<&mut Mk>, Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
                  Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         mk_inv(*c, *m, h, *old(mk), rv, old(stk)@, *old(sp) as int),
         pend_ok(h, *old(mk), *old(ovf), c.nf as int, 0, -1),
@@ -1207,12 +1222,12 @@ pub fn drain_all(c: &Ctx, m: &MCtx, stk: &mut [usize; MSTACK], sp: &mut usize, o
         forall|j: int| #[trigger] marked(*final(mk), j) ==> final(mk).black.contains(j),
 {
     let ghost mk0 = *mk;
-    empty_stack(c, m, stk, sp, ovf, Ghost(h), Ghost(rv), Ghost(c.nf as int), Ghost(0), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(fp));
+    empty_stack(c, m, lk, stk, sp, ovf, Ghost(h), Ghost(rv), Ghost(c.nf as int), Ghost(0), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(fp));
     proof { lemma_mbound(h, *mk); }
     let ghost mkr = *mk;
     while *ovf
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
             mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
             mk_inv(*c, *m, h, *mk, rv, stk@, *sp as int),
             pend_ok(h, *mk, *ovf, c.nf as int, 0, -1),
@@ -1221,7 +1236,7 @@ pub fn drain_all(c: &Ctx, m: &MCtx, stk: &mut [usize; MSTACK], sp: &mut usize, o
     {
         *ovf = false;
         let ghost mk1 = *mk;
-        rescan(c, m, stk, sp, ovf, Ghost(h), Ghost(rv), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(fp));
+        rescan(c, m, lk, stk, sp, ovf, Ghost(h), Ghost(rv), Tracked(mk), Tracked(ro), Tracked(mtp), Tracked(fp));
         proof {
             lemma_mgrow_trans(mk0, mk1, *mk);
             lemma_mbound(h, *mk);

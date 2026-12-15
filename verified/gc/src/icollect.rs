@@ -252,14 +252,15 @@ pub fn collect_ip(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, np
     if !crate::places::check_pages_high(c, Tracked(&ro.ftp)) {
         return None;
     }
-    let (hsr, n2r, hwr, nwr, hfr, mainr, Tracked(mut mk)) = trace_ip(c, m, rptr, rlen, nptr, ncb, nn, Ghost(h), Ghost(rv), Ghost(nodes),
+    let lk = crate::plk::make_lk(c, Tracked(&ro.ftp));
+    let (hsr, n2r, hwr, nwr, hfr, mainr, Tracked(mut mk)) = trace_ip(c, m, lk, rptr, rlen, nptr, ncb, nn, Ghost(h), Ghost(rv), Ghost(nodes),
                                                                      Tracked(st), Tracked(ro), Tracked(mtp), Tracked(mb), Tracked(nm));
     let ghost (hs, nodes2, hw, nodesw, hf, main) = (hsr@, n2r@, hwr@, nwr@, hfr@, mainr@);
     let ghost rvf = fin_roots(rv, nodesw);
     let ghost mkt = mk;
     let pl = crate::places::places(c, m, l, Ghost(hf), Ghost(rvf), Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(&st.fp),
                                    Tracked(&mut mk), Tracked(lw));
-    let tn = finish(c, m, l, rptr, rlen, tused, Ghost(hf), Ghost(mk), Ghost(pl@), Ghost(rv), Ghost(rvf), Tracked(ro), Tracked(mtp), Tracked(ltp),
+    let tn = finish(c, m, l, lk, rptr, rlen, tused, Ghost(hf), Ghost(mk), Ghost(pl@), Ghost(rv), Ghost(rvf), Tracked(ro), Tracked(mtp), Tracked(ltp),
                     Tracked(&mk.mb), Tracked(&*lw), Tracked(&mut st.fp), Tracked(&mut st.rp), Tracked(tup));
     let ghost sti = ip_st(*c, hf, mk, pl@, st.fp, st.rp, *tup, tn as int);
     proof {

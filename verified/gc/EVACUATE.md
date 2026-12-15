@@ -83,6 +83,17 @@ Tags as in PAUSE.md: **[measured]** (script and log named), **[proved]**
   code measured: longest pause 0.63-0.88x the C++ collector's at
   19-106 MB, the PROPOSED text 9.8).
 
+*Correction (2026-12-15, TIME.md, branch gc/time-study):* the "C++
+mark-sweep" column of 9.5.1 is the largest of the C++ collector's
+growth-phase mark-sweeps (6.6 / 15.9 / 63.7 / 15.8 / 15.8 MB live), not a
+mark-sweep of the row's live size; at the row's size the C++ collector
+compacts. At equal live size a forced C++ mark-sweep costs 36.2 / 147.0 /
+580.5 / 98.0 / 386.4 Minstr (20.0 / 56.0 / 309.5 / 66.2 / 262.2 Mcycles),
+about what the proved sweep costs (0.85-0.93x in instructions). The
+longest-pause ratios (against the C++ longest, its compaction) and 9.5.2's
+total GC in instructions (scavenges included) stand. TIME.md sections 2-3.
+
+
 ## 1. Design (in the crate's vocabulary)
 
 ### 1.1 The collection, step by step
@@ -1649,6 +1660,28 @@ over storage: a derivation clause, i.e. a trusted addition; or the glue
 could keep freed evacuated pages for the next allocations); it costs total
 GC work, not the longest pause (the longest is an evacuation, whose table
 has no holes).
+
+*Update (LOOKUP.md, branch gc/page-lookup):* measured per lookup, the
+holes explain roughly half of the penalty in instructions (large 128: 2.2
+M of an evacuate-mode sweep's 7.0 M lookups searched, about 9 iterations
+each); and a second cost was hidden in both modes: words outside every
+from-space page (above the last or below the first: 17-28 % of the
+lookups on mixed, 91 % on hog) searched the whole table to find nothing.
+The variation by layout remains (hog: two values per mode either way, see
+LOOKUP.md section 5). The host feature
+`page-bracket` (proved, no new input) handles both; results in LOOKUP.md
+section 5.
+
+*Correction (2026-12-15, TIME.md, branch gc/time-study):* the "C++
+mark-sweep" column of 9.5.1 is the largest of the C++ collector's
+growth-phase mark-sweeps (6.6 / 15.9 / 63.7 / 15.8 / 15.8 MB live), not a
+mark-sweep of the row's live size; at the row's size the C++ collector
+compacts. At equal live size a forced C++ mark-sweep costs 36.2 / 147.0 /
+580.5 / 98.0 / 386.4 Minstr (20.0 / 56.0 / 309.5 / 66.2 / 262.2 Mcycles),
+about what the proved sweep costs (0.85-0.93x in instructions). The
+longest-pause ratios (against the C++ longest, its compaction) and 9.5.2's
+total GC in instructions (scavenges included) stand. TIME.md sections 2-3.
+
 
 #### 9.5.2 Per run: the policy's longest pause, total work, waste, peak pages [measured]
 

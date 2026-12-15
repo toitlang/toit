@@ -77,6 +77,20 @@ read in the code; **[estimate]** mine, with its assumptions.
   compact); with a large mark stack 90-105 ms; with an O(1) page lookup as
   well 65-80 ms, about 1.2-1.4x the C++ mark-sweep.
 
+*Correction (2026-12-15, TIME.md, branch gc/time-study):* the C++
+"old-space collection" these comparisons use is, at the workloads' full
+live size, a COMPACTION (the C++ collector mark-sweeps only while the heap
+grows: at most 6.6 / 15.9 / 63.7 MB live on large 8 / 32 / 128, 15.8 MB on
+mixed). Section 9.7's "a sweeping collection costs 0.40-0.52x a C++
+old-space collection" and "the typical full collection is a sweep at
+0.4-0.5x the C++ old-space collection's work" therefore set the sweep
+beside the C++ compaction. Against a C++ mark-sweep of the same heap
+(forced, `TOIT_GC_FORCE=s`) the proved sweep costs 0.85-0.93x its
+instructions and 0.6-1.2x its cycles (mixed 0.6x, large 0.8-1.2x; hog
+2.1x): about even, not half. The C++ collector's typical collection is a
+scavenge (66-87 % of its GC cycles). TIME.md sections 2-3.
+
+
 ## 1. Measurements
 
 Host build `build/host-rgc` (TOIT_SANDBOX_RUST_GC=ON, Release) with the
@@ -921,6 +935,17 @@ table (built and checked by verified code) would handle sparse heaps, at
 the price of a storage permission from the C++ (a derive clause): only if
 multi-process hosts show interleaved pages.
 
+*Update (LOOKUP.md, branch gc/page-lookup):* they do (2-4 processes: as
+many holes as pages or more, the guess hits 0-1 %), evacuations leave
+holes in single heaps, and a word outside every from-space page (17-28 %
+of the lookups on mixed, 91 % on hog) also paid a full binary search.
+Host feature `page-bracket`: behind the unchanged guess, a cold
+out-of-line bracketed search (page 0, the guesses from below and above,
+then the binary search; dense holes go to the binary search at once),
+proved under `find_page`'s contract, no new input or derive clause.
+Measured: single heaps mixed -13..-25 %, hog -55..-68 %, contiguous
+within 1 %; several interleaved heaps +23-35 % (LOOKUP.md 5, 7).
+
 ### 8.3 Host numbers after the change ([measured], `logs/after-*.txt`)
 
 Committed host settings (`build/bins/feat`) against the previous build
@@ -1332,6 +1357,13 @@ Reading:
    36 Minstr for the C++). Without the trigger (`sweep-nw`) the longest
    pause falls to 0.38-0.40x of compaction's and 0.51-0.61x the C++'s, in
    instructions, at 1.5-1.9x the pages.
+
+*Correction (2026-12-15, TIME.md):* "C++ old-space collection" in
+reading 1 and in the verdict below is the C++ COMPACTION at these live
+sizes; against a C++ mark-sweep of the same heap the sweep is 0.85-0.93x
+in instructions (0.6-1.2x in cycles), not 0.4-0.5x. The longest-pause
+comparisons (against the C++ longest, its compaction) stand.
+
 
 **The gate's verdict, again** (section 5.3; abandon criterion: the
 longest pause above 1.5x the C++ old-space pause at 32 and 128 MB with
