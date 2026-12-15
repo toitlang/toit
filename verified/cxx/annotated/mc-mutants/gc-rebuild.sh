@@ -422,9 +422,12 @@ gc_rebuild_mutant gc-rebuild-evac-margin ILP32 32 GC_REBUILD_EVAC_TARGET \
   "      word margin = 0;"
 # quota: the quota's room without the external memory (a target page beyond
 # the quota; the collection may then keep more than the quota allows: the
-# evacuation variant of H-GC-R fails). The stub's own quota check at the
-# call may be the first violation (run.sh's recheck drops it).
-gc_rebuild_mutant gc-rebuild-evac-external ILP32 32 GC_REBUILD_EVAC_TARGET \
+# evacuation variant of H-GC-R fails). On two free slots: the policy
+# compacts when a page more would exceed the quota (SWEEP_QUOTA, before any
+# evacuation, forced ones included), so the first target page is always
+# within it; the second shows the mutation. The stub's own quota check at
+# the call may be the first violation (run.sh's recheck drops it).
+gc_rebuild_mutant gc-rebuild-evac-external ILP32 32 GC_REBUILD_EVAC_SLOTS \
   "quota: with a quota, the pages kept are at most those before, or with the external memory before within the quota (H-GC-R, evacuation variant)" \
   "    uword total = external > UINTPTR_MAX - size() ? UINTPTR_MAX : size() + external;" \
   "    uword total = size();

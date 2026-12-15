@@ -104,5 +104,5 @@ config gc-rebuild-sweep 64 the ILP32 mutants -window, -waste, -keep, -sentinel, 
 config gc-rebuild-sweep-two 64 its mutant -two-spare runs at ILP32 (the same glue); LP64 two pages cost 6900 s a run
 family gc-rebuild-sweep-three three pages add the page of top 0 between kept ones, whose properties (pages, window) the one- and two-page mutants kill; 1900 s (ILP32) a run, LP64 out of memory at 12 GB
 config gc-rebuild-evac 64 the ILP32 mutants -roots, -nodes, -pages, -admit, -waste, -moved, -policy kill each group; LP64 one page costs 1600 s a run
-config gc-rebuild-evac-target 64 its mutants -sentinel, -margin, -external run at ILP32 (the same glue); LP64 costs 8300 s a run
+config gc-rebuild-evac-target 64 its mutants -sentinel, -margin run at ILP32 (the same glue); LP64 costs 8300 s a run
 family gc-rebuild-evac-two its properties are -evac's and -target's (a second heap page), whose ILP32 mutants kill each group; 2000 s (ILP32) to 27000 s (LP64) a run
