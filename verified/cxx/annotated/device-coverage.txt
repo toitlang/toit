@@ -60,6 +60,7 @@ gc-rebuild-evac-target branches * reviewed the evacuating collection's glue (TOI
 gc-rebuild-evac-two pages reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
 gc-rebuild-evac-two abi reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
 gc-rebuild-evac-two branches * reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
+heap-quota-rust-evac-step abi reviewed the hosts' evacuating build (TOIT_SANDBOX_RUST_GC_EVACUATE), not compiled for the devices; heap-quota-rust-step runs the same code with the approved H-GC-R at ILP32-abi
 gc-rebuild-evac-slots pages reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
 gc-rebuild-evac-slots abi reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
 gc-rebuild-evac-slots branches * reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
