@@ -492,6 +492,7 @@ pub fn mark_val(c: &Ctx, m: &MCtx, lk: Lk, w: usize, stk: &mut [usize; MSTACK], 
                             assert(from(h, j) && h.loc[j] == (i2, k2));
                         }
                     }
+                    assert(mshape(*c, *m, mk1.mb));
                     assert(bits_ok(*c, *m, h, mk1));
                     assert(black_ok(h, mk1)) by {
                         assert forall|jj: int| #[trigger] mk1.black.contains(jj) implies marked(mk1, jj) by {
