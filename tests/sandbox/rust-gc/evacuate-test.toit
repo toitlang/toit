@@ -22,6 +22,8 @@ The scenarios, each a run of the program below:
             large integers, instances, lambdas, task stacks), a part of the
             live set replaced in every round, the contents checked; every
             collection evacuates (TOIT_SANDBOX_GC_SWEEP_FORCE=evacuate);
+            once more with the trusted heaps' page pool (target pages from
+            the pool, with old contents);
   weak      weak maps and finalizers across evacuations: the values held
             stay (and move), the others go, every dead object's finalizer
             runs once;
@@ -37,7 +39,11 @@ The scenarios, each a run of the program below:
             collector's step when target pages are added but nothing moves
             (they are admitted against the quota), and within 1 % of it, after
             a try-hard compaction, when objects moved (the compaction packs
-            them in an order the evacuations changed).
+            them in an order the evacuations changed);
+  floor     a sandbox on a simulated system heap with a floor, every
+            collection adding the target pages it can get: they leave the
+            growth mark plus the start bytes free (the margin), and without
+            start bytes they go beyond that bound.
 Registered only with TOIT_SANDBOX_RUST_GC_EVACUATE. The refusal paths one by
   one: evacuate-refusal-test.toit.
 */
@@ -255,12 +261,13 @@ main args:
     test-policy toit-run source
     test-sequence toit-run source
     test-quota toit-run source
+    test-floor toit-run source
   print "evacuate-test OK"
 
-run toit-run/string source/string what/string rounds/int env/Map -> List:
+run toit-run/string source/string what/string rounds/int env/Map --flags/List=[] -> List:
   environment := BASE-ENV.copy
   env.do: | key value | environment[key] = value
-  result := run-process [toit-run, source, what, "$rounds"] --timeout-ms=300_000 --environment=environment
+  result := run-process [toit-run] + flags + [source, what, "$rounds"] --timeout-ms=300_000 --environment=environment
   if result.exit-code != 0: print result.output
   expect-equals 0 result.exit-code
   return result.output.split "\n"
@@ -285,6 +292,16 @@ test-kinds toit-run/string source/string -> none:
   print "kinds: $(summary lines "kinds")"
   expect-equals 0 (count lines "sweep")
   expect (moving lines) > 0
+  // The same with the trusted heaps' page pool (the program runs in the
+  // trusted main process): freed pages go to the pool and target pages come
+  // from it first, with their old contents (the sentinel at their start is
+  // all the collector needs; the verify mode walks the result).
+  pool-env := FORCED.copy
+  pool-env["TOIT_SANDBOX_GC_TRUSTED_RETAIN_PAGES"] = "16"
+  pool-lines := run toit-run source "kinds" 12 pool-env
+  expect (pool-lines.any: it.starts-with "kinds OK 8")
+  print "kinds with the page pool: $(summary pool-lines "kinds")"
+  expect (moving pool-lines) > 0
 
 test-weak toit-run/string source/string -> none:
   lines := run toit-run source "weak" 10 FORCED
@@ -375,3 +392,43 @@ test-quota toit-run/string source/string -> none:
   expect (count big-lines "compact reason=hard") > 0
   print "quota: compacting refused at $m, target pages only at $admitted, evacuating at $big ($(moving big-lines) moving evacuations)"
   expect (big - m).abs * 100 <= m
+
+// The sandbox heap floor on the simulated system heap (4 MB; floor and
+// growth headroom 512 KB each: the growth mark at 1 MB). Every collection
+// the rules leave to the waste rule evacuates and moves nothing
+// (FORCE=evacuate, MAXOCC=0), so each adds the target pages it can get.
+// Their admission leaves the growth mark plus the start bytes free
+// (TwoSpaceHeap::rust_evac_room's margin, EVACUATE.md 9.8): with 1 MB of
+// start bytes a heap with its target pages stays within 4 - 1 - 1 = 2 MB
+// (the only sandbox: the simulated system heap counts sandboxed heaps
+// only); with 0 start bytes it takes target pages beyond that (so the
+// margin is what bounds them).
+FLOOR-SYSTEM ::= 4 * 1024 * 1024
+FLOOR-MARK ::= 1024 * 1024
+FLOOR-FLAGS ::= ["-Xsandbox_system_heap=$FLOOR-SYSTEM", "-Xsandbox_heap_floor=$(FLOOR-MARK / 2)",
+    "-Xsandbox_growth_headroom=$(FLOOR-MARK / 2)"]
+PAGE ::= 32 * 1024  // TOIT_PAGE_SIZE on 64-bit hosts.
+
+// The most pages a heap held with target pages added (the evacuations'
+// "pages=" before the collection: the heap's pages and its target pages).
+most-with-targets lines/List -> int:
+  most := 0
+  lines.do: | line/string |
+    if line.starts-with "[rust-sweep] evacuate" and not line.ends-with "targets=0":
+      pages := int.parse ((line.split "pages=")[1].split "->")[0]
+      most = max most pages
+  return most
+
+test-floor toit-run/string source/string -> none:
+  env := QUOTA-ENV.copy
+  env["TOIT_SANDBOX_GC_SWEEP_FORCE"] = "evacuate"
+  env["TOIT_SANDBOX_GC_EVAC_MAXOCC"] = "0"
+  START := 1024 * 1024
+  margin := run toit-run source "quota" 2_000 env --flags=(FLOOR-FLAGS + ["-Xsandbox_start_bytes=$START"])
+  none := run toit-run source "quota" 2_000 env --flags=(FLOOR-FLAGS + ["-Xsandbox_start_bytes=0"])
+  with-margin := most-with-targets margin
+  without := most-with-targets none
+  print "floor: most pages with targets $with-margin (start bytes 1 MB), $without (0); $(summary margin "quota")"
+  expect with-margin > 0
+  expect with-margin * PAGE <= FLOOR-SYSTEM - FLOOR-MARK - START
+  expect without * PAGE > FLOOR-SYSTEM - FLOOR-MARK - START

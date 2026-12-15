@@ -63,7 +63,10 @@
 //     nothing (top, limit, current page, tail) points into a freed page;
 //   accounting: the copying space's size (Space::size, the sum of its pages)
 //     is (tn + spare) pages: a page multiple, at least one page, at most
-//     the nf pages before (heap_quota_rust's hypothesis H-GC-R); the used
+//     the nf pages before (heap_quota_rust's hypothesis H-GC-R; after a
+//     sweep the same, after an evacuation at most the table's pages, which
+//     include the target pages: its evacuation variant, the property
+//     "quota: ..." below); the used
 //     bytes (new_space_used) are the live bytes, the sum of the new tops;
 //     the external counter, the limits and the empty old space unchanged by
 //     the glue (refunds are the FREE
@@ -102,15 +105,19 @@
 // The evacuation mode (-DTOIT_SANDBOX_RUST_GC_EVACUATE with the sweep's
 // define; verified/gc/EVACUATE.md 8.8): the policy may choose SWEEP_EVAC;
 // SandboxRustCollector::add_targets (real code) adds target pages before the
-// call: ObjectMemory::allocate_chunk gives a free page slot or nothing (any
-// outcome); TwoSpaceHeap::rust_evac_room (sandbox_gc.cc) and Process::
-// sandbox_heap_room (process.cc) are the VM's code (the system's free bytes
-// drop by a page per page taken), with any quota, floor and external
-// memory; the table reservation for the added pages may fail. The
-// collector toit_gc_collect_evacuate is constrained by exactly what the Verus
-// text gives (the stub cites each item); the glue reads each page's first
-// line word through harness_line_word (the extraction renames the glue's
-// one load there: ESBMC loses the line words' provenance, see above).
+// call: ObjectMemory::allocate_chunk (and, for a trusted heap, the page
+// pool's rust_pool_take) gives a free page slot, its first word garbage, or
+// nothing (any outcome); TwoSpaceHeap::rust_evac_room (sandbox_gc.cc) and
+// Process::sandbox_heap_room (process.cc) are the VM's code (the system's
+// free bytes drop by a page per page taken from it), with any quota, floor,
+// growth headroom, start bytes, external memory and words moved before; the
+// table reservation for the added pages may fail. The collector
+// toit_gc_collect_evacuate is constrained by exactly what the Verus text
+// gives (the stub cites each item; the tops are widened to any value, as
+// the sweep's: a top of pw or more must stop the VM); the glue reads each
+// page's first line word through harness_line_word (the extraction renames
+// the glue's one load there: ESBMC loses the line words' provenance, see
+// above).
 
 #include <stdlib.h>
 #include <string.h>
@@ -260,6 +267,11 @@ static const uword VERUS_TG_MARK = 0xfffffffe;
 static bool try_hard_h, at_bound_h, quota_ok_h, floor_ok_h;
 static word room_before;
 static uword size_before;
+// The target pages' slots (set when a slot is handed out), and whether the
+// glue wrote anything but a sentinel at a target page's start before the
+// call (record_sentinel).
+static bool added_slot[CXXV_NP];
+static bool target_other_write;
 static void admit_check();
 static void check_policy();
 static void evac_prune();
@@ -373,22 +385,33 @@ void fail(const char*, ...) {
 Chunk::Chunk(Space* owner, uword start, uword size)
     : owner_(owner), start_(start), end_(start + size), scavenge_pointer_(start_) {}
 
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+// A target page (add_targets): admitted (admit_check), then any free page
+// slot or nothing (no memory, or no slot left: the harness's bound); from
+// the system heap (its free bytes drop by the page) or the page pool. Its
+// first word is garbage (a page's old contents: the glue must write the
+// sentinel).
+static Chunk* target_page(Space* owner, bool system) {
+  admit_check();
+  int s = nondet_int();
+  if (nondet_bool() || !(0 <= s && s < NP) || in_list[s]) return null;
+  in_list[s] = true;
+  added_slot[s] = true;
+  before_seq[nf_t] = s;
+  nf_t++;
+  added_h++;
+  if (system) sys_taken += TOIT_PAGE_SIZE;
+  heap_pages[s * PW] = 1;
+  page[s]->owner_ = owner;
+  return page[s];
+}
+#endif
+
 Chunk* ObjectMemory::allocate_chunk(Space* owner, uword size) {
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
   if (nf_h > 0) {
-    // A target page (add_targets): admitted (admit_check), then any free
-    // page slot or nothing (no memory, or no slot left: the harness's bound).
     CXXV_ASSERT(size == static_cast<uword>(TOIT_PAGE_SIZE), "admit: a target page is a page");
-    admit_check();
-    int s = nondet_int();
-    if (nondet_bool() || !(0 <= s && s < NP) || in_list[s]) return null;
-    in_list[s] = true;
-    before_seq[nf_t] = s;
-    nf_t++;
-    added_h++;
-    sys_taken += TOIT_PAGE_SIZE;
-    page[s]->owner_ = owner;
-    return page[s];
+    return target_page(owner, true);
   }
 #endif
   CXXV_ASSERT(fresh_taken == 0 && nf_h == 0 && size == static_cast<uword>(TOIT_PAGE_SIZE),
@@ -473,6 +496,15 @@ static void rust_pool_put(Chunk* chunk) {
   CXXV_ASSERT(s >= 0 && retain_seen, "pages: a freed page goes to the pool only when the collection retains");
   if (s >= 0) pooled[s]++;
 }
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+// A target page from the trusted heaps' page pool (add_targets: a trusted
+// heap's first source, outside the pool's reserve mode), admitted as any.
+static Chunk* rust_pool_take(Space* owner) {
+  CXXV_ASSERT(!sandbox.policy()->is_untrusted() && !pool_knobs.reserve && nf_h > 0,
+              "admit: only a trusted heap takes target pages from the page pool, outside its reserve mode");
+  return target_page(owner, false);
+}
+#endif
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
 // The sweep mode's knobs (any value) and counters (nothing).
 static uword rust_sweep_waste_div() {
@@ -519,6 +551,10 @@ word Process::sandbox_heap_floor() { return floor_h; }
 word Process::sandbox_growth_headroom() { return headroom_h; }
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
 word Process::system_free_bytes() { return free_h > sys_taken ? free_h - sys_taken : 0; }
+// The start bytes (the margin rust_evac_room leaves above the growth mark):
+// any value, fixed per run.
+static word start_h;
+word Process::sandbox_start_bytes() { return start_h; }
 #else
 word Process::system_free_bytes() { return free_h; }
 #endif
@@ -540,6 +576,13 @@ static void record_sentinel(uword address) {
   uword base = pages_base;
   CXXV_ASSERT(address >= base && address - base < sizeof(heap_pages) && ((address - base) & (WORD_SIZE - 1)) == 0,
               "pages: every sentinel is written into a page of the heap");
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  // Before the call, a target page gets only its sentinel at its start.
+  if (calls == 0 && address >= base && address - base < sizeof(heap_pages)) {
+    uword s = (address - base) / TOIT_PAGE_SIZE;
+    if (added_slot[s] && address != start_of(static_cast<int>(s))) target_other_write = true;
+  }
+#endif
   if (address >= base && address - base < sizeof(heap_pages)) heap_pages[(address - base) >> WORD_SHIFT] = 0;
 }
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
@@ -778,8 +821,23 @@ extern "C" uword toit_gc_collect_evacuate(uword* base, uword* ftab, uword nf, uw
   CXXV_ASSERT(!quota_ok_h ||
               h.size() + h.process_heap_->external_memory() <= static_cast<uword>(h.process_heap_->max_heap_size_),
               "admit: the heap's pages and external memory stay within its quota when they were before");
-  CXXV_ASSERT(!floor_ok_h || Process::system_free_bytes() >= floor_h + headroom_h,
-              "admit: a sandboxed heap's pages leave the system's growth mark free when they did before");
+  CXXV_ASSERT(!floor_ok_h || Process::system_free_bytes() >= floor_h + headroom_h + start_h,
+              "admit: a sandboxed heap's pages leave the growth mark plus the start bytes free when they did before");
+  // admit: each target page on the page list after the heap's pages (so in
+  // Space::size and the quota from its addition), a sentinel at its start
+  // and nothing else written to it before the call.
+  bool targets_ok = list_is(nf_t, before_seq) && h.size() == static_cast<uword>(nf_t) * TOIT_PAGE_SIZE && !target_other_write;
+  for (int j = nf_h; j < nf_t; j++) {
+    if (heap_pages[before_seq[j] * PW] != 0) targets_ok = false;
+  }
+  CXXV_ASSERT(targets_ok, "admit: each target page is on the page list with a sentinel at its start and nothing else written to it before the call");
+  // admit: at most `want` target pages: while no evacuation since the last
+  // compaction moved a word, a quarter of the pages (rounded up); never more
+  // than a quarter plus 2 (gc-rebuild-evac-want has the free slots to exceed
+  // it; the other jobs at most one).
+  uword quarter = static_cast<uword>(nf_h + 3) / 4;
+  CXXV_ASSERT(static_cast<uword>(added_h) <= quarter + 2 && (before_last_words != 0 || static_cast<uword>(added_h) <= quarter),
+              "admit: at most want target pages, a quarter of the pages while nothing was moved, never more than a quarter plus 2");
   uword r = nondet_ulong();
   refused = r == 0;
   if (r == 0) {
@@ -793,14 +851,17 @@ extern "C" uword toit_gc_collect_evacuate(uword* base, uword* ftab, uword nf, uw
   CXXV_ASSUME(r - 1 <= nf * (PW - 1));
   uword sum = 0;
   bool zero = false;
+  bool full = false;
   moved_h = 0;
   for (uword i = 0; i < nf; i++) {
     uword t = nondet_ulong();
     // ev_pages (collect_ev's ev_done, on ip_st(.., final(tup), ..)): an
     // evacuated page has top 0, a target page 1 <= top <= pw - 1, every
     // other page is `swept` (sweep.rs: 0 <= e <= c.pw - 1): every top is at
-    // most pw - 1, 0 anywhere.
-    CXXV_ASSUME(t <= PW - 1);
+    // most pw - 1, 0 anywhere. NOT assumed here (widened, as the sweep's
+    // stub): a top of pw or more must stop the VM (apply_sweep's FATAL),
+    // which the property "failure: ..." checks.
+    if (t >= PW) full = true;
     tused[i] = t;
     tused_h[i] = t;
     sum += t;
@@ -816,7 +877,7 @@ extern "C" uword toit_gc_collect_evacuate(uword* base, uword* ftab, uword nf, uw
     if (rank_slot[i] >= 0) lines[rank_slot[i] * (LINE_BYTES / sizeof(uword))] = kind;
     // Garbage where the glue must write the sentinels: a kept page's top,
     // the first page of top 0's start.
-    if (t != 0 && rank_slot[i] >= 0) heap_pages[rank_slot[i] * PW + t] = 1;
+    if (t != 0 && t < PW && rank_slot[i] >= 0) heap_pages[rank_slot[i] * PW + t] = 1;
     if (t == 0 && !zero && rank_slot[i] >= 0) heap_pages[rank_slot[i] * PW] = 1;
     if (t == 0) zero = true;
   }
@@ -832,7 +893,7 @@ extern "C" uword toit_gc_collect_evacuate(uword* base, uword* ftab, uword nf, uw
   // not proved for the evacuation: EVACUATE.md 8.7 decision 4); the glue's
   // check stops the VM.
   sweep_live_h = r - 1;
-  stopping = sweep_live_h > sum;
+  stopping = full || sweep_live_h > sum;
   return r;
 }
 #endif
@@ -912,10 +973,20 @@ static void evac_prune() {
 //   nodes: the node words handed to rust_gc_apply_verdicts are those the
 //     evacuation wrote (rust_gc_apply_verdicts);
 //   admit: target pages only for an evacuation, before the call, each while
-//     rust_evac_room leaves a page and with the tables for it; never more
-//     pages than the tables were reserved for; the heap within its quota and
-//     a sandboxed heap above the growth mark after the additions when they
-//     were before (ObjectMemory::allocate_chunk, the collector's stub);
+//     rust_evac_room leaves a page and with the tables for it, from the
+//     page pool only for a trusted heap; never more pages than the tables
+//     were reserved for; the heap within its quota and a sandboxed heap's
+//     system above the growth mark plus the start bytes after the additions
+//     when they were before; each target page on the page list (in
+//     Space::size) with a sentinel at its start and nothing else written to
+//     it before the call; at most `want` pages (a quarter of the pages,
+//     rounded up, while nothing was moved; never more than a quarter plus
+//     2) (ObjectMemory::allocate_chunk, rust_pool_take, record_sentinel, the
+//     collector's stub);
+//   quota: after the collection of a heap with a quota the pages kept are
+//     at most those before,
+//     or with the external memory before within the quota (heap_quota_rust's
+//     evacuation variant of H-GC-R);
 //   waste: the tops' bytes less the live bytes, the kept pages counted;
 //   moved: the words moved are the tops' sum of the pages marked TG_MARK
 //     (the target pages' rule keeps it, the diagnostics get it);
@@ -1031,6 +1102,18 @@ static void check_sweep(TwoSpaceHeap& space_heap, SemiSpace& space, ObjectHeap* 
     CXXV_ASSERT(moved_h <= sum && space_heap.rust_evac_last_words_ == (moved_h > 0 ? moved_h : before_last_words) &&
                 record_called && record_moved == (moved_h << WORD_SHIFT) && record_targets == static_cast<uword>(added_h),
                 "moved: the words moved are the tops' sum of the pages marked TG_MARK");
+    // quota: what heap_quota_rust's evacuation variant of H-GC-R assumes of
+    // the collection of a heap with a quota (that job's heaps all have one;
+    // without a quota the target pages are bounded by `want` only, and an
+    // unused one kept as the spare page makes the heap a page larger): the
+    // pages kept are at most those before, or they and the external memory
+    // before the collection are within the quota (each added page was
+    // admitted against it). The external memory and the quota are
+    // unchanged by the glue (accounting, above); the counts are small (no
+    // wrap: at most 4 * NP pages each).
+    CXXV_ASSERT(heap->max_heap_size_ == 0 || size <= size_before ||
+                size + before_external <= static_cast<uword>(heap->max_heap_size_),
+                "quota: with a quota, the pages kept are at most those before, or with the external memory before within the quota (H-GC-R, evacuation variant)");
   }
 #endif
   exit(0);
@@ -1207,10 +1290,12 @@ int main() {
   CXXV_ASSUME(0 <= force_h && force_h <= 3);
   min_h = nondet_ulong();
   sys_taken = 0;
+  start_h = nondet_word();
+  CXXV_ASSUME(0 <= start_h && start_h < (1 << 24));
   room_before = space_heap.rust_evac_room();
   size_before = space_heap.size();
   quota_ok_h = heap->has_max_heap_size() && space.size() + ext <= static_cast<uword>(heap->max_heap_size_);
-  floor_ok_h = policy.is_untrusted() && floor_h > 0 && free_h >= floor_h + headroom_h;
+  floor_ok_h = policy.is_untrusted() && floor_h > 0 && free_h >= floor_h + headroom_h + start_h;
 #endif
 
   before_external = heap->external_memory_;

@@ -54,7 +54,11 @@
 // external memory only for registrations it ends (the FREE verdicts,
 // ObjectHeap::rust_gc_apply_verdicts, by the sizes rust_gc_fill_nodes read;
 // and, since branch proofs/uncharged-memory, the DELETE verdict of a
-// callable finalizer node, whose destructor refunds its charge);
+// callable finalizer node, whose destructor refunds its charge); in the
+// hosts' evacuating build (-DTOIT_SANDBOX_RUST_GC_EVACUATE, the jobs
+// heap-quota-rust-evac-*) its PROPOSED evacuation variant instead (the
+// collection may keep a page more than before, within the quota: the stub
+// below, verified/gc/EVACUATE.md 9.8);
 // a refunded or
 // transferred buffer is a live registration ((A)); H-CFG, H-SIM as in
 // heap_quota_step; H-ROOM: the room the policy gives trusted heaps of the
@@ -88,6 +92,12 @@ static void* clear_range(void* p, int, size_t) { return p; }
 
 #ifndef TOIT_SANDBOX_RUST_GC
 #error "heap_quota_rust is the TOIT_SANDBOX_RUST_GC configuration"
+#endif
+// The evacuation variant of H-GC-R (below) weakened by this many bytes: the
+// finding heap-quota-rust-evac-slack (a page) shows that its quota disjunct
+// is what keeps the bound.
+#ifndef CXXV_HGCR_EV_SLACK
+#define CXXV_HGCR_EV_SLACK 0
 #endif
 
 #include "rust_pool_knobs.h"  // src/: the declaration sandbox_gc.cc uses.
@@ -212,7 +222,28 @@ uword TwoSpaceHeap::rust_gc_table_words(uword) { return nondet_ulong(); }
 GcType TwoSpaceHeap::collect(bool) {
   CXXV_ASSERT(this == &heap_under_test->two_space_heap_ && copying_, "collect the copying heap under test");
   uword kept = nondet_ulong();
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  // PROPOSED (verified/gc/EVACUATE.md 9.8, scope change 5; not the approved
+  // H-GC-R): the hosts' evacuating build (CMake TOIT_SANDBOX_RUST_GC_EVACUATE).
+  // An evacuation adds target pages before the call (SandboxRustCollector::
+  // add_targets), each only while TwoSpaceHeap::rust_evac_room leaves a page:
+  // with a quota M, the heap's pages and external memory plus that page at
+  // most M (the floor only lowers the room); apply_sweep keeps a subset of the
+  // table's pages, the added ones among them (an unused target page is
+  // normally kept as the spare page). So the pages kept are at most the
+  // pages before (no page added) or, with a page added, at most the pages
+  // after the additions, whose sum with the external memory before the
+  // collection's refunds is at most M (gc-rebuild-evac*: "quota: ..."). The
+  // refunds below come after (they only lower the external memory).
+  // THE HYPOTHESIS H-GC-R, EVACUATION VARIANT.
+  CXXV_ASSUME(kept % TOIT_PAGE_SIZE == 0 && static_cast<uword>(TOIT_PAGE_SIZE) <= kept &&
+              (kept <= new_bytes ||
+               (process_heap_->max_heap_size_ > 0 &&
+                static_cast<WideBytes>(kept) + registered <=
+                    static_cast<WideBytes>(process_heap_->max_heap_size_) + CXXV_HGCR_EV_SLACK)));
+#else
   CXXV_ASSUME(kept % TOIT_PAGE_SIZE == 0 && static_cast<uword>(TOIT_PAGE_SIZE) <= kept && kept <= new_bytes);
+#endif
   new_bytes = kept;
   uword refund = nondet_ulong();
   CXXV_ASSUME(refund <= registered && refund <= static_cast<uword>(INTPTR_MAX));

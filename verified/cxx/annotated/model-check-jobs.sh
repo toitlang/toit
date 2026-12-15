@@ -494,3 +494,13 @@ slow gc-rebuild-evac-target/ILP32                  12 10800
 slow gc-rebuild-evac-target/LP64                   20 21600
 slow gc-rebuild-evac-two/ILP32                     16 21600
 slow gc-rebuild-evac-two/LP64                      24 43200
+# The target pages' mutants (review of 9.8): on the -target configuration
+# (a target page added), budgets as its job's, doubled for run.sh's recheck
+# when the stub's own check is the first violation; the -slots job (one
+# page, two free slots: `want` exceeded) and its mutant as -two/ILP32's
+# (the same table size).
+for gc_rebuild_mutant in sentinel margin external; do
+  slow "gc-rebuild-evac-$gc_rebuild_mutant/ILP32" 12 21600
+done
+slow gc-rebuild-evac-slots/ILP32                   16 21600
+slow gc-rebuild-evac-slots-want/ILP32              16 21600

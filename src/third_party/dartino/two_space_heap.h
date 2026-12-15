@@ -269,7 +269,8 @@ class TwoSpaceHeap {
   // CMake TOIT_SANDBOX_RUST_GC_EVACUATE (hosts), TOIT_SANDBOX_GC=rust-evacuate
   // or rust-evacuate-all: a sweep mode whose waste trigger evacuates
   // (rust_sweep_decide's reason SWEEP_EVAC; src/sandbox_gc.cc). The words the
-  // last evacuation of this heap moved (the target pages' rule).
+  // last evacuation of this heap that moved any moved, since its last
+  // compaction (0 after a compaction; the target pages' rule).
   bool rust_evac_ = false;
   uword rust_evac_last_words_ = 0;
   // The bytes the heap may still take in pages (the target pages' admission

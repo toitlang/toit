@@ -2449,6 +2449,24 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
     "if (max > 0 && wanted > max) wanted = max;" "" \
     "${cfg[@]}" -DCXXV_HEAP_OPS=12 --unwind 3
 done
+# The hosts' evacuating build (CMake TOIT_SANDBOX_RUST_GC_EVACUATE with the
+# sweep's; PROPOSED, verified/gc/EVACUATE.md 9.8): the collection by the
+# evacuation variant of H-GC-R (heap_quota_rust.cc's stub: the pages kept
+# at most those before, or with the external memory before the collection
+# within the quota), which mc-mutants/gc-rebuild.sh's evacuation jobs check
+# on the glue ("quota: ..."). Only the LIMIT step reaches the collection
+# (REFUND as in heap-quota-rust-step); the hosts' widths only (no device has
+# the build). The finding: the variant weakened by a page breaks the bound,
+# so its quota disjunct is what keeps it.
+RUST_GC_EVAC_CONFIG=("${RUST_GC_CONFIG[@]}" -DTOIT_SANDBOX_RUST_GC_SWEEP -DTOIT_SANDBOX_RUST_GC_EVACUATE)
+for abi in LP64:64 ILP32:32 ILP32-4k:32; do
+  a="${abi%:*}" b="${abi#*:}"
+  cfg=("${RUST_GC_EVAC_CONFIG[@]}")
+  if [ "$a" = ILP32-4k ]; then cfg+=(-DTOIT_HOST_SMALL_PAGES); fi
+  spawn heap_quota equivalence heap-quota-rust-evac-step "$a" "$b" heap_quota_rust "${cfg[@]}" -DCXXV_HEAP_OPS=12 --unwind 3
+  spawn heap_quota finding heap-quota-rust-evac-slack "$a" "$b" heap_quota_rust "the heap stays within its quota" \
+    "${cfg[@]}" -DCXXV_HGCR_EV_SLACK=TOIT_PAGE_SIZE -DCXXV_HEAP_OPS=8 --unwind 3
+done
 # The start mark (branch proofs/audit-leftovers; harness sandbox_start.cc):
 # Process::sandbox_start_check allows a sandboxed start exactly when there is
 # no floor, or the program waits for no restart and the free system heap it

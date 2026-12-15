@@ -318,17 +318,23 @@ gc_rebuild_mutant gc-rebuild-sweep-roots ILP32 32 GC_REBUILD_SWEEP \
 #                           page, the spare page or a freed page beside a
 #                           kept one);
 #   gc-rebuild-evac-two     two pages and at most one target page: a page of
-#                           top 0 between kept ones, two kept pages in order.
+#                           top 0 between kept ones, two kept pages in order,
+#                           a target page between the heap's two pages in
+#                           address order;
+#   gc-rebuild-evac-slots   one page and two free slots (ILP32 only): two
+#                           target pages, so that `want` can be exceeded.
 GC_REBUILD_EVAC_CONFIG=("${GC_REBUILD_SWEEP_CONFIG[@]}" -DTOIT_SANDBOX_RUST_GC_EVACUATE -DCXXV_EVAC_ONLY)
 GC_REBUILD_EVAC=("${GC_REBUILD_EVAC_CONFIG[@]}" -DCXXV_NF=1 -DCXXV_NP=1 -DCXXV_NR=1 -DCXXV_NN=1 -DCXXV_NCB=0 --unwind 3)
 GC_REBUILD_EVAC_TARGET=("${GC_REBUILD_EVAC_CONFIG[@]}" -DCXXV_NF=1 -DCXXV_NP=2 -DCXXV_NR=1 -DCXXV_NN=1 -DCXXV_NCB=0 --unwind 4)
 GC_REBUILD_EVAC_TWO=("${GC_REBUILD_EVAC_CONFIG[@]}" -DCXXV_NF=2 -DCXXV_NP=3 -DCXXV_NR=1 -DCXXV_NN=1 -DCXXV_NCB=0 --unwind 5)
+GC_REBUILD_EVAC_SLOTS=("${GC_REBUILD_EVAC_CONFIG[@]}" -DCXXV_NF=1 -DCXXV_NP=3 -DCXXV_NR=1 -DCXXV_NN=1 -DCXXV_NCB=0 --unwind 5)
 for abi in LP64:64 ILP32:32; do
   a="${abi%:*}" b="${abi#*:}"
   spawn gc_rebuild_job gc-rebuild-evac "$a" "$b" "${GC_REBUILD_EVAC[@]}"
   spawn gc_rebuild_job gc-rebuild-evac-target "$a" "$b" "${GC_REBUILD_EVAC_TARGET[@]}"
   spawn gc_rebuild_job gc-rebuild-evac-two "$a" "$b" "${GC_REBUILD_EVAC_TWO[@]}"
 done
+spawn gc_rebuild_job gc-rebuild-evac-slots ILP32 32 "${GC_REBUILD_EVAC_SLOTS[@]}"
 # One mutant per group, ILP32, one page without a free slot (slow tier:
 # model-check-jobs.sh). The roots mutant mutates the write-back line the
 # sweep shares (gc-rebuild-sweep-roots mutates it too): each family's job
@@ -399,3 +405,33 @@ gc_rebuild_mutant gc-rebuild-evac-policy ILP32 32 GC_REBUILD_EVAC \
   "policy: unless forced, an evacuation only at the minimum size and when rust_evac_room leaves two pages" \
   "copying_waste_ >= ebound && rust_evac_room() >= 2 * TOIT_PAGE_SIZE) {" \
   "copying_waste_ >= ebound) {"
+# The target pages, one page and one free slot (slow tier: the -target
+# configuration, where a target page is added). Each must violate exactly
+# its property (the review of EVACUATE.md 9.8, findings B1, B2, B5).
+# admit: no sentinel at a target page's start before the call.
+gc_rebuild_mutant gc-rebuild-evac-sentinel ILP32 32 GC_REBUILD_EVAC_TARGET \
+  "admit: each target page is on the page list with a sentinel at its start and nothing else written to it before the call" \
+  "    write_sentinel_at(chunk->start());
+    space_->chunk_list_.append(chunk);" \
+  "    space_->chunk_list_.append(chunk);"
+# admit: the floor's room without the margin (target pages down to the
+# growth mark: the start bytes taken).
+gc_rebuild_mutant gc-rebuild-evac-margin ILP32 32 GC_REBUILD_EVAC_TARGET \
+  "admit: a sandboxed heap's pages leave the growth mark plus the start bytes free when they did before" \
+  "      word margin = Process::sandbox_start_bytes();" \
+  "      word margin = 0;"
+# quota: the quota's room without the external memory (a target page beyond
+# the quota; the collection may then keep more than the quota allows: the
+# evacuation variant of H-GC-R fails). The stub's own quota check at the
+# call may be the first violation (run.sh's recheck drops it).
+gc_rebuild_mutant gc-rebuild-evac-external ILP32 32 GC_REBUILD_EVAC_TARGET \
+  "quota: with a quota, the pages kept are at most those before, or with the external memory before within the quota (H-GC-R, evacuation variant)" \
+  "    uword total = external > UINTPTR_MAX - size() ? UINTPTR_MAX : size() + external;" \
+  "    uword total = size();
+    USE(external);"
+# admit (two free slots, gc-rebuild-evac-slots): a page more than a quarter
+# of the pages while nothing was moved.
+gc_rebuild_mutant gc-rebuild-evac-slots-want ILP32 32 GC_REBUILD_EVAC_SLOTS \
+  "admit: at most want target pages, a quarter of the pages while nothing was moved, never more than a quarter plus 2" \
+  "  uword quarter = (nf_ + 3) / 4;" \
+  "  uword quarter = (nf_ + 3) / 4 + 1;"

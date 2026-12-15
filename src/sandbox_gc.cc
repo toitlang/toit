@@ -2551,26 +2551,42 @@ void SandboxRustCollector::verify_and_poison(Chunk** chunks, uword* tused) {
 //
 // The targets: the collector takes the pages whose top is 0 after the sweep;
 // a heap's garbage is rarely a whole page (EVACUATE.md 3.2), so the glue
-// adds empty pages before the call: 1.25 times the words the heap's last
-// evacuation moved, in pages, plus 2 (the first time a quarter of its
-// pages). Each is admitted as a page the heap takes right after a collection
+// adds empty pages before the call, at most `want` of them: while no
+// evacuation of this heap since its last compaction has moved a word, a
+// quarter of its pages (rounded up); else 1.25 times the words the last one
+// that moved any moved, in pages, plus 2; never more than a quarter of its
+// pages plus 2 (so `want` is bounded by the heap as it is, not by its
+// history; a compaction forgets the words moved: TwoSpaceHeap::collect).
+// A trusted heap takes them from the page pool first (as its growth does,
+// TwoSpaceHeap::copying_allocate_slow), then from the system heap.
+// Each is admitted as a page the heap takes right after a collection
 // is: only while TwoSpaceHeap::rust_evac_room (its quota and, for a
-// sandboxed process, the sandbox heap floor) leaves a page, and only with
-// the tables for it; a page that can't be had is no error
-// (fewer targets: the collector evacuates less or nothing). The unused ones
-// leave with the evacuated pages (apply_sweep frees the pages of top 0 but
-// the spare page). The collector needs nothing of their contents (EVACUATE.md
-// 8.1 (4)): a sentinel at their start keeps the page list well formed in
-// the meantime.
+// sandboxed process, the sandbox heap floor with a margin) leaves a page,
+// and only with the tables for it; a page that can't be had is no error
+// (fewer targets: the collector evacuates less or nothing). The pages are
+// on the heap's page list (Space::size, the quota) from their addition
+// until apply_sweep, which frees the pages of top 0 (the evacuated ones and
+// the unused targets) except the spare page: an unused target page is
+// normally kept as the spare page, so the heap can end the collection with
+// one page more than before (EVACUATE.md 9.8 (S5); within the quota: each
+// added page was admitted against it). The collector needs nothing of
+// their contents (EVACUATE.md 8.1 (4)): a sentinel at their start keeps the
+// page list well formed in the meantime.
 // The admission of a page is that of a page the heap takes right after a
 // collection: the heap quota (ObjectHeap::max_heap_size against the heap's
 // pages and external memory, ObjectHeap::reserved_heap_bytes: the limit a
 // collection installs for the rest of its primitive, ObjectHeap::gc) and,
-// for a sandboxed process, the sandbox heap floor (Process::
-// sandbox_heap_room). The heuristic limit that asks for a collection (twice
-// the heap after the last one) is a trigger, not a bound: a collection asked
-// for by it is typically where an evacuation is due. Without a quota and a
-// floor the room is unlimited (the want below bounds the pages).
+// for a sandboxed process with a floor, the system's free bytes above the
+// growth mark (Process::sandbox_heap_room) less a margin of the start bytes
+// (Process::sandbox_start_bytes): an evacuation never takes the system
+// below the growth mark plus the start bytes, so it never turns an allowed
+// sandbox start into a refused one, and other sandboxes keep at least the
+// start bytes above the growth mark for their growth while it holds its
+// pages (EVACUATE.md 9.8, the policy). The heuristic limit that asks for a
+// collection (twice the heap after the last one) is a trigger, not a bound:
+// a collection asked for by it is typically where an evacuation is due.
+// Without a quota and a floor the room is unlimited (`want` bounds the
+// pages).
 word TwoSpaceHeap::rust_evac_room() {
   ObjectHeap* heap = process_heap_;
   word room = INTPTR_MAX;
@@ -2584,7 +2600,12 @@ word TwoSpaceHeap::rust_evac_room() {
   Process* owner = process();
   if (owner != null) {
     word floor_room = owner->sandbox_heap_room();
-    if (floor_room >= 0 && floor_room < room) room = floor_room;
+    if (floor_room >= 0) {
+      // The margin: the start bytes stay free above the growth mark.
+      word margin = Process::sandbox_start_bytes();
+      floor_room = floor_room > margin ? floor_room - margin : 0;
+      if (floor_room < room) room = floor_room;
+    }
   }
   return room;
 }
@@ -2592,7 +2613,13 @@ word TwoSpaceHeap::rust_evac_room() {
 void SandboxRustCollector::add_targets(word nroots, word nn, word ncb) {
   uword cap = TOIT_PAGE_SIZE / WORD_SIZE - 1;
   uword last = heap_->rust_evac_last_words_;
-  uword want = last == 0 ? (nf_ + 3) / 4 : (last + last / 4 + cap - 1) / cap + 2;
+  uword quarter = (nf_ + 3) / 4;
+  uword want = last == 0 ? quarter : (last + last / 4 + cap - 1) / cap + 2;
+  want = Utils::min(want, quarter + 2);
+  // A trusted heap's pages come from the page pool first (as in
+  // TwoSpaceHeap::copying_allocate_slow; not in the pool's reserve mode).
+  Process* owner = heap_->process();
+  bool pool_heap = owner != null && !owner->policy()->is_untrusted() && !rust_pool_knobs().reserve;
   word room = heap_->rust_evac_room();
   uword admissible = room < TOIT_PAGE_SIZE ? 0 : static_cast<uword>(room) / TOIT_PAGE_SIZE;
   uword k = Utils::min(want, admissible);
@@ -2604,7 +2631,9 @@ void SandboxRustCollector::add_targets(word nroots, word nn, word ncb) {
     // Each page on its own (the floor's room shrinks as the system heap
     // gives pages).
     if (heap_->rust_evac_room() < TOIT_PAGE_SIZE) break;
-    Chunk* chunk = ObjectMemory::allocate_chunk(space_, TOIT_PAGE_SIZE);
+    Chunk* chunk = null;
+    if (pool_heap && rust_pool_size.load(std::memory_order_relaxed) > 0) chunk = rust_pool_take(space_);
+    if (chunk == null) chunk = ObjectMemory::allocate_chunk(space_, TOIT_PAGE_SIZE);
     if (chunk == null) break;
     write_sentinel_at(chunk->start());
     space_->chunk_list_.append(chunk);
@@ -3606,6 +3635,11 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
         } else {
           copying_waste_ = 0;
           rust_sweep_kept_ = 0;
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+          // A compaction forgets the words moved (the target pages' rule,
+          // SandboxRustCollector::add_targets, starts again from the heap).
+          rust_evac_last_words_ = 0;
+#endif
         }
         uword moved = 0;
         uword targets = 0;
