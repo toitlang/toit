@@ -1,0 +1,113 @@
+// Copyright (C) 2026 Toit contributors.
+// Use of this source code is governed by a Zero-Clause BSD license that can
+// be found in the tests/LICENSE file.
+
+// Exercises the stack through the proxied network service, the way ESP32
+// applications reach it.
+
+import expect show *
+import monitor
+import net
+import net.udp show Datagram
+import net.tcpip show *
+import net.tcpip.network show TcpSocket_
+import net.tcpip.stack show Stack
+import net.tcpip.tcp show STATE-CLOSED
+import system.api.network show NetworkService NetworkServiceClient
+import system.base.network show ProxyingNetworkServiceProvider
+
+class TestProvider extends ProxyingNetworkServiceProvider:
+  link/VirtualLink
+
+  constructor .link:
+    super "tcpip/test" --major=0 --minor=1
+    provides NetworkService.SELECTOR --handler=this --tags=["tcpip-test"]
+
+  proxy-mask -> int:
+    return NetworkService.PROXY-ADDRESS | NetworkService.PROXY-RESOLVE |
+        NetworkService.PROXY-UDP | NetworkService.PROXY-TCP
+
+  handle index/int arguments/any --gid/int --client/int -> any:
+    // Like the ESP32 provider: proxied writes hand their array to the stack.
+    if index == NetworkService.SOCKET-WRITE-INDEX:
+      socket := convert-to-socket_ client arguments[0]
+      data := arguments[1]
+      if socket is TcpSocket_ and data is ByteArray:
+        return (socket as TcpSocket_).write-owned data
+    return super index arguments --gid=gid --client=client
+
+  open-network -> net.Interface:
+    return StackNetwork "a" link (InterfaceConfig #[2, 0, 0, 0, 0, 1] #[10, 0, 0, 1])
+
+  close-network network/net.Interface -> none:
+    network.close
+
+main:
+  link-a := VirtualLink
+  link-b := VirtualLink
+  link-a.connect link-b
+  peer := StackNetwork "b" link-b (InterfaceConfig #[2, 0, 0, 0, 0, 2] #[10, 0, 0, 2])
+  provider := TestProvider link-a
+  provider.install
+  try:
+    selector := NetworkService.SELECTOR.restrict.allow --tag="tcpip-test"
+    client := NetworkServiceClient selector
+    client.open
+    network := net.open --service=client
+    test-echo-and-close network peer provider
+    test-udp network peer
+    network.close
+    client.close
+  finally:
+    provider.uninstall
+    peer.close
+  print "OK"
+
+test-echo-and-close network/net.Interface peer/StackNetwork provider/TestProvider:
+  server := peer.tcp-listen 8080
+  done := monitor.Latch
+  task::
+    socket := server.accept
+    while data := socket.in.read:
+      socket.out.write data
+    socket.close
+    done.set true
+  socket := network.tcp-connect "10.0.0.2" 8080
+  socket.no-delay = true
+  payload := ByteArray 30_000: it & 0xff
+  received := ByteArray payload.size
+  got := 0
+  reader := task::
+    while got < payload.size:
+      data := socket.in.read
+      if not data: break
+      received.replace got data
+      got += data.size
+  socket.out.write payload
+  with-timeout --ms=10_000:
+    while got < payload.size: sleep --ms=5
+  expect-equals payload received
+  socket.close
+  done.get
+  server.close
+  // The provider's stack must release the connection: the proxied close
+  // must reach the socket.
+  with-timeout --ms=2_000:
+    while true:
+      states := (provider.network_ as StackNetwork).stack-do: | stack/Stack _ |
+        stack.tcp-connections_.map: it.state
+      settled := states.every: | state/int | state == STATE-CLOSED
+      if settled: break
+      sleep --ms=10
+  rings := (provider.network_ as StackNetwork).stack-do: | stack/Stack _ |
+    stack.tcp-connections_.any: it.receive-queue_.size > 0 or it.send-queue_.size > 0
+  expect-not rings
+
+test-udp network/net.Interface peer/StackNetwork:
+  receiver := peer.udp-open --port=7000
+  sender := network.udp-open
+  sender.send (Datagram "ping".to-byte-array (net.SocketAddress (net.IpAddress #[10, 0, 0, 2]) 7000))
+  datagram := receiver.receive
+  expect-equals "ping" datagram.data.to-string
+  sender.close
+  receiver.close

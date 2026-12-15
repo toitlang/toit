@@ -1,0 +1,326 @@
+// Copyright (C) 2026 Toit contributors.
+// Use of this source code is governed by a Zero-Clause BSD license that can
+// be found in the tests/LICENSE file.
+
+import expect show *
+import net.tcpip.stack show Stack
+import net.tcpip.configuration show Ipv4Configuration
+import net.tcpip.effects show *
+import net.tcpip.tcp show *
+import net.tcpip.tcp-listener show TcpListener TcpListenerPolicy
+
+/** Two stacks joined by a lossy in-memory link with a virtual clock. */
+class Pair:
+  a/Stack
+  b/Stack
+  a-effects/Effects := Effects
+  b-effects/Effects := Effects
+  now/int := 1_000_000
+  /** Drops every n-th frame when non-zero. */
+  drop-every/int := 0
+  frame-counter_/int := 0
+  events-a/List := []
+  events-b/List := []
+  frames-a-to-b/int := 0
+  frames-b-to-a/int := 0
+
+  constructor --tcp-policy/TcpPolicy=TcpPolicy:
+    a = Stack #[2, 0, 0, 0, 0, 1] --ipv4=(Ipv4Configuration #[10, 0, 0, 1] 24) --tcp-policy=tcp-policy
+    b = Stack #[2, 0, 0, 0, 0, 2] --ipv4=(Ipv4Configuration #[10, 0, 0, 2] 24) --tcp-policy=tcp-policy
+    a.set-link-up true now a-effects
+    b.set-link-up true now b-effects
+
+  drop_ -> bool:
+    if drop-every == 0: return false
+    frame-counter_++
+    return frame-counter_ % drop-every == 0
+
+  /** Delivers pending frames once. Returns whether anything moved. */
+  step -> bool:
+    moved := false
+    while effect := a-effects.take-first:
+      if effect is TransmitEffect:
+        moved = true
+        frames-a-to-b++
+        if not drop_: b.handle-frame effect.frame now b-effects
+      else: events-a.add effect
+    while effect := b-effects.take-first:
+      if effect is TransmitEffect:
+        moved = true
+        frames-b-to-a++
+        if not drop_: a.handle-frame effect.frame now a-effects
+      else: events-b.add effect
+    return moved
+
+  /** Pumps frames; when idle, advances the clock to the next deadline. */
+  run --until/Lambda --max-us/int=600_000_000 -> none:
+    limit := now + max-us
+    while not until.call:
+      while step: null
+      if until.call: return
+      // The condition may have issued commands; deliver their frames before
+      // advancing the clock.
+      if step: continue
+      next := earliest a.next-deadline b.next-deadline
+      if not next or next > limit: throw "STALLED at $now (next=$next)"
+      if next > now: now = next
+      a.handle-timeouts now a-effects
+      b.handle-timeouts now b-effects
+
+  /** Pumps frames without advancing the clock. */
+  pump -> none:
+    while step: null
+
+  earliest x/int? y/int? -> int?:
+    if not x: return y
+    if not y: return x
+    return min x y
+
+  has-event events/List [predicate] -> bool:
+    return events.any: predicate.call it
+
+  take-events events/List [predicate] -> List:
+    return events.filter: predicate.call it
+
+connect pair/Pair -> List:
+  listener := pair.b.tcp-listen 80
+  client := pair.a.tcp-connect #[10, 0, 0, 2] 80 pair.now pair.a-effects
+  expect-equals STATE-SYN-SENT client.state
+  pair.run --until=::
+    (pair.has-event pair.events-a: it is TcpConnectedEffect) and
+        (pair.has-event pair.events-b: it is TcpAcceptableEffect)
+  expect-equals STATE-ESTABLISHED client.state
+  server := pair.b.tcp-accept listener
+  expect-not-null server
+  expect-equals STATE-ESTABLISHED server.state
+  expect-null (pair.b.tcp-accept listener)
+  return [listener, client, server]
+
+main:
+  test-handshake-and-echo
+  test-bulk-transfer 0
+  test-bulk-transfer 7
+  test-bulk-transfer 3
+  test-close-sequence
+  test-refused
+  test-syn-timeout
+  test-reset-on-data-after-close
+  test-listener-backlog
+  test-keepalive
+  test-close-with-unsent-data 0
+  test-close-with-unsent-data 5
+  test-link-loss
+  test-address-change
+  print "OK"
+
+test-handshake-and-echo:
+  pair := Pair
+  parts := connect pair
+  client/TcpConnection := parts[1]
+  server/TcpConnection := parts[2]
+  expect-equals 5 (pair.a.tcp-write client "hello".to-byte-array pair.now pair.a-effects)
+  pair.run --until=:: server.is-readable
+  expect (pair.has-event pair.events-b: it is TcpReadableEffect)
+  expect-equals "hello" (pair.b.tcp-read server pair.now pair.b-effects).to-string
+  expect-null (pair.b.tcp-read server pair.now pair.b-effects)
+  pair.b.tcp-write server "world".to-byte-array pair.now pair.b-effects
+  pair.run --until=:: client.is-readable
+  expect-equals "world" (pair.a.tcp-read client pair.now pair.a-effects).to-string
+  // Delayed ACKs are eventually sent: no unacknowledged data remains.
+  pair.run --until=:: client.unacknowledged-bytes == 0 and server.unacknowledged-bytes == 0
+  expect-not-null client.smoothed-rtt-us
+
+test-bulk-transfer drop-every/int:
+  pair := Pair
+  pair.drop-every = drop-every
+  parts := connect pair
+  client/TcpConnection := parts[1]
+  server/TcpConnection := parts[2]
+  total := 100_000
+  payload := ByteArray total: (it * 7 + it / 253) & 0xff
+  received := ByteArray total
+  sent := 0
+  got := 0
+  pair.run --max-us=3_600_000_000 --until=::
+    if sent < total:
+      sent += pair.a.tcp-write client payload pair.now pair.a-effects --from=sent
+    while data := pair.b.tcp-read server pair.now pair.b-effects:
+      if data.size == 0: break
+      received.replace got data
+      got += data.size
+    got == total
+  expect-equals payload received
+  // The stream is intact even with drops; retransmissions happened when lossy.
+  if drop-every != 0: expect (pair.frames-a-to-b > total / 1460 + 10)
+  pair.run --until=:: client.unacknowledged-bytes == 0
+  // Both directions at once.
+  back := ByteArray 20_000: it & 0xff
+  echoed := ByteArray 20_000
+  sent = 0
+  got = 0
+  pair.run --max-us=3_600_000_000 --until=::
+    if sent < back.size:
+      sent += pair.b.tcp-write server back pair.now pair.b-effects --from=sent
+    while data := pair.a.tcp-read client pair.now pair.a-effects:
+      if data.size == 0: break
+      echoed.replace got data
+      got += data.size
+    got == back.size
+  expect-equals back echoed
+
+/**
+Closing a no-delay connection while data is still unsent must deliver the
+  data, then the FIN, without corrupting the send accounting (regression:
+  the FIN's sequence byte was counted as unsent buffer space).
+*/
+test-close-with-unsent-data drop-every/int:
+  pair := Pair --tcp-policy=(TcpPolicy --send-capacity=5840 --receive-capacity=5840)
+  pair.drop-every = drop-every
+  parts := connect pair
+  client/TcpConnection := parts[1]
+  server/TcpConnection := parts[2]
+  pair.a.tcp-set-no-delay client true pair.now pair.a-effects
+  payload := ByteArray 5000: it & 0xff
+  written := pair.a.tcp-write client payload pair.now pair.a-effects
+  expect-equals payload.size written
+  pair.a.tcp-close client pair.now pair.a-effects
+  received := ByteArray payload.size
+  got := 0
+  pair.run --until=::
+    while data := pair.b.tcp-read server pair.now pair.b-effects:
+      if data.size == 0: break
+      received.replace got data
+      got += data.size
+    got == payload.size and (pair.has-event pair.events-b: it is TcpEofEffect)
+  expect-equals payload received
+  pair.b.tcp-close server pair.now pair.b-effects
+  pair.run --until=:: server.state == STATE-CLOSED and client.state == STATE-CLOSED
+  expect-equals 1 pair.a.time-wait-count
+  expect-equals 0 client.unacknowledged-bytes
+  expect (client.statistics["bytes-sent"] >= payload.size)
+
+/** A short link loss is transparent; a long one aborts connections. */
+test-link-loss:
+  pair := Pair
+  parts := connect pair
+  client/TcpConnection := parts[1]
+  server/TcpConnection := parts[2]
+  pair.a.set-link-up false pair.now pair.a-effects
+  pair.now += 5_000_000
+  pair.a.handle-timeouts pair.now pair.a-effects
+  pair.a.set-link-up true pair.now pair.a-effects
+  pair.a.tcp-write client "still here".to-byte-array pair.now pair.a-effects
+  pair.run --until=:: server.unread-bytes == 10
+  expect-equals STATE-ESTABLISHED client.state
+  pair.a.set-link-up false pair.now pair.a-effects
+  pair.run --max-us=60_000_000 --until=:: client.state == STATE-CLOSED
+  expect-equals "network-down" client.close-reason
+  expect-equals 0 pair.a.tcp-connection-count
+
+/** A new address aborts connections bound to the old one. */
+test-address-change:
+  pair := Pair
+  parts := connect pair
+  client/TcpConnection := parts[1]
+  pair.a.set-ipv4-configuration (Ipv4Configuration #[10, 0, 0, 7] 24) pair.now pair.a-effects
+  expect-equals STATE-CLOSED client.state
+  expect-equals "address-changed" client.close-reason
+  pair.pump
+  expect (pair.has-event pair.events-a: it is TcpClosedEffect)
+  // The same address again (a DHCP renewal) keeps connections.
+  pair = Pair
+  parts = connect pair
+  client = parts[1]
+  pair.a.set-ipv4-configuration (Ipv4Configuration #[10, 0, 0, 1] 24 --dns-servers=[#[1, 1, 1, 1]]) pair.now pair.a-effects
+  expect-equals STATE-ESTABLISHED client.state
+
+test-close-sequence:
+  pair := Pair
+  parts := connect pair
+  listener/TcpListener := parts[0]
+  client/TcpConnection := parts[1]
+  server/TcpConnection := parts[2]
+  pair.a.tcp-write client "bye".to-byte-array pair.now pair.a-effects
+  pair.a.tcp-close-write client pair.now pair.a-effects
+  pair.run --until=:: pair.has-event pair.events-b: it is TcpEofEffect
+  expect-equals "bye" (pair.b.tcp-read server pair.now pair.b-effects).to-string
+  expect-equals 0 (pair.b.tcp-read server pair.now pair.b-effects).size
+  expect-equals STATE-CLOSE-WAIT server.state
+  pair.run --until=:: client.state == STATE-FIN-WAIT-2
+  pair.b.tcp-write server "ok".to-byte-array pair.now pair.b-effects
+  pair.b.tcp-close server pair.now pair.b-effects
+  pair.run --until=:: (pair.has-event pair.events-a: it is TcpEofEffect) and server.state == STATE-CLOSED
+  expect-equals "ok" (pair.a.tcp-read client pair.now pair.a-effects).to-string
+  expect-equals 0 (pair.a.tcp-read client pair.now pair.a-effects).size
+  expect-equals STATE-CLOSED client.state
+  expect (pair.has-event pair.events-a: it is TcpClosedEffect)
+  expect-equals 0 pair.a.tcp-connection-count
+  expect-equals 1 pair.a.time-wait-count
+  expect-equals 0 pair.b.tcp-connection-count
+  pair.run --until=:: pair.a.time-wait-count == 0
+  expect (pair.now >= 1_000_000 + 60_000_000)
+  pair.b.tcp-close-listener listener pair.now pair.b-effects
+  pair.pump
+  expect (pair.has-event pair.events-b: it is TcpListenerClosedEffect)
+
+test-refused:
+  pair := Pair
+  client := pair.a.tcp-connect #[10, 0, 0, 2] 81 pair.now pair.a-effects
+  pair.run --until=:: client.state == STATE-CLOSED
+  expect-equals "connection-refused" client.close-reason
+  closed := pair.take-events pair.events-a: it is TcpClosedEffect
+  expect-equals 1 closed.size
+  expect-equals 0 pair.a.tcp-connection-count
+
+test-syn-timeout:
+  pair := Pair
+  pair.b.set-link-up false pair.now pair.b-effects
+  client := pair.a.tcp-connect #[10, 0, 0, 2] 81 pair.now pair.a-effects
+  pair.run --until=:: client.state == STATE-CLOSED
+  expect-equals "timeout" client.close-reason
+  // ARP never resolved; frames were dropped and SYNs retried.
+  expect (pair.now - 1_000_000 > 30_000_000)
+
+test-reset-on-data-after-close:
+  pair := Pair
+  parts := connect pair
+  client/TcpConnection := parts[1]
+  server/TcpConnection := parts[2]
+  pair.b.tcp-close server pair.now pair.b-effects
+  pair.run --until=:: client.state == STATE-CLOSE-WAIT
+  pair.a.tcp-write client "late".to-byte-array pair.now pair.a-effects
+  pair.run --until=:: client.state == STATE-CLOSED
+  expect-equals "reset" client.close-reason
+  expect-equals 0 pair.b.tcp-connection-count
+
+test-listener-backlog:
+  pair := Pair
+  listener := pair.b.tcp-listen 80 --policy=(TcpListenerPolicy --backlog=2)
+  clients := []
+  3.repeat:
+    clients.add (pair.a.tcp-connect #[10, 0, 0, 2] 80 pair.now pair.a-effects)
+  pair.run --until=:: (clients[0] as TcpConnection).state == STATE-ESTABLISHED and (clients[1] as TcpConnection).state == STATE-ESTABLISHED
+  pair.pump
+  expect-equals 2 listener.pending-count
+  expect-not-null (pair.b.tcp-accept listener)
+  expect-not-null (pair.b.tcp-accept listener)
+  expect-null (pair.b.tcp-accept listener)
+
+test-keepalive:
+  policy := TcpPolicy --keepalive-idle-us=10_000_000 --keepalive-interval-us=2_000_000 --keepalive-probes=3
+  pair := Pair --tcp-policy=policy
+  parts := connect pair
+  client/TcpConnection := parts[1]
+  server/TcpConnection := parts[2]
+  pair.a.tcp-set-keepalive client true pair.now pair.a-effects
+  pair.run --until=:: client.unacknowledged-bytes == 0 and server.unacknowledged-bytes == 0
+  before := pair.frames-a-to-b
+  // An idle connection is probed after the idle time and stays up while the
+  // peer answers.
+  pair.run --until=:: pair.frames-a-to-b >= before + 3
+  expect (pair.now >= 1_000_000 + 10_000_000)
+  expect-equals STATE-ESTABLISHED client.state
+  // A silent peer is detected after the configured probes.
+  pair.b.set-link-up false pair.now pair.b-effects
+  pair.run --until=:: client.state == STATE-CLOSED
+  expect-equals "timeout" client.close-reason

@@ -1,0 +1,1333 @@
+// Copyright (C) 2026 Toit contributors.
+// Use of this source code is governed by an MIT-style license that can be
+// found in the lib/LICENSE file.
+
+import io
+
+import .deadline-queue show DeadlineEntry
+import .effects show Effects
+import .packet show PacketView
+import .stack show Stack
+import .configuration show Ipv4RouteSelection ipv4-key
+import .neighbors show BROADCAST-HARDWARE-ADDRESS
+import .checksum show internet-checksum-sum_
+import .wire.ethernet as ethernet
+import .wire.ipv4 as ipv4
+import io show BIG-ENDIAN
+import .tcp-congestion show TcpReno
+import .tcp-rto show TcpRtoEstimator
+import .tcp-serial as serial
+import .wire.tcp as wire
+
+STATE-CLOSED ::= 0
+STATE-SYN-SENT ::= 1
+STATE-SYN-RECEIVED ::= 2
+STATE-ESTABLISHED ::= 3
+STATE-FIN-WAIT-1 ::= 4
+STATE-FIN-WAIT-2 ::= 5
+STATE-CLOSING ::= 6
+STATE-TIME-WAIT ::= 7
+STATE-CLOSE-WAIT ::= 8
+STATE-LAST-ACK ::= 9
+
+state-name state/int -> string:
+  return ["closed", "syn-sent", "syn-received", "established", "fin-wait-1",
+      "fin-wait-2", "closing", "time-wait", "close-wait", "last-ack"][state]
+
+DEFAULT-IPV4-MSS ::= 536
+MAX-OUT-OF-ORDER-RANGES_ ::= 8
+MAX-SACK-BLOCKS_ ::= 3
+
+/** Resource and timing policy for one TCP connection. */
+class TcpPolicy:
+  receive-capacity/int
+  send-capacity/int
+  maximum-flights/int
+  maximum-retransmissions/int
+  maximum-syn-retransmissions/int
+  msl-us/int
+  delayed-ack-us/int
+  sws-override-us/int
+  persist-maximum-us/int
+  close-timeout-us/int
+  /** Idle time before the first keepalive probe; keepalive is off unless enabled per connection. */
+  keepalive-idle-us/int
+  keepalive-interval-us/int
+  keepalive-probes/int
+  /** RFC 5961 challenge ACKs allowed per connection in a burst, and the refill interval. */
+  challenge-ack-burst/int
+  challenge-ack-refill-us/int
+
+  constructor
+      --.receive-capacity=5840
+      --.send-capacity=5840
+      --.maximum-flights=16
+      --.maximum-retransmissions=12
+      --.maximum-syn-retransmissions=6
+      --.msl-us=30_000_000
+      --.delayed-ack-us=40_000
+      --.sws-override-us=200_000
+      --.persist-maximum-us=60_000_000
+      --.close-timeout-us=120_000_000
+      --.keepalive-idle-us=7_200_000_000
+      --.keepalive-interval-us=75_000_000
+      --.keepalive-probes=9
+      --.challenge-ack-burst=4
+      --.challenge-ack-refill-us=500_000:
+    if keepalive-idle-us < 1_000_000 or keepalive-interval-us < 1_000_000 or keepalive-probes <= 0:
+      throw "INVALID_ARGUMENT"
+    if not 0 < challenge-ack-burst <= 64 or challenge-ack-refill-us < 1_000:
+      throw "INVALID_ARGUMENT"
+    if not 0 < receive-capacity <= 0xffff or not 0 < send-capacity <= 0xffff or
+        not 0 < maximum-flights <= 64 or maximum-retransmissions <= 0 or
+        maximum-syn-retransmissions <= 0 or msl-us < 1_000_000 or
+        not 0 <= delayed-ack-us < 500_000 or sws-override-us < 10_000 or
+        persist-maximum-us < 1_000_000 or close-timeout-us < 1_000_000:
+      throw "INVALID_ARGUMENT"
+
+/** A pooled buffer holding $size valid bytes at the start of $bytes. */
+class Chunk_:
+  bytes/ByteArray
+  size/int := 0
+  next/Chunk_? := null
+
+  constructor .bytes:
+
+  free -> int: return bytes.size - size
+
+/**
+Recycles chunk buffers so that steady-state traffic allocates nothing.
+
+Chunks are in-heap byte arrays of $CHUNK-SIZE bytes. The pool keeps at most
+  $MAX-FREE idle chunks, so its slack is bounded while buffered data only
+  costs what it occupies. Foreign (owned) arrays are never pooled.
+*/
+class ChunkPool_:
+  static CHUNK-SIZE ::= 1460
+  static MAX-FREE ::= 4
+
+  free_/Chunk_? := null
+  free-count_/int := 0
+
+  take -> Chunk_:
+    chunk := free_
+    if chunk:
+      free_ = chunk.next
+      free-count_--
+      chunk.next = null
+      chunk.size = 0
+      return chunk
+    return Chunk_ (ByteArray CHUNK-SIZE)
+
+  give chunk/Chunk_ -> none:
+    if chunk.bytes.size != CHUNK-SIZE or free-count_ >= MAX-FREE: return
+    chunk.next = free_
+    free_ = chunk
+    free-count_++
+
+  /** Drops the idle chunks. */
+  trim -> none:
+    free_ = null
+    free-count_ = 0
+
+/**
+A bounded FIFO of pooled chunks (a singly linked list); logical offset 0
+  is the oldest byte.
+
+Only buffered bytes occupy chunks, so an idle connection holds no buffer
+  memory and nothing is preallocated per connection.
+*/
+class ChunkQueue_:
+  capacity/int
+  pool_/ChunkPool_
+  head-chunk_/Chunk_? := null
+  tail-chunk_/Chunk_? := null
+  head_/int := 0  // Bytes of the first chunk already consumed.
+  size/int := 0
+
+  constructor .capacity .pool_:
+
+  free -> int: return capacity - size
+
+  /** Returns a chunk with room at the tail, appending a fresh one if needed. */
+  tail_ -> Chunk_:
+    last := tail-chunk_
+    if last and last.free > 0: return last
+    chunk := pool_.take
+    if last: last.next = chunk
+    else: head-chunk_ = chunk
+    tail-chunk_ = chunk
+    return chunk
+
+  /** Appends a copy of $data[$from..$to). */
+  append data/io.Data from/int to/int -> none:
+    while from < to:
+      chunk := tail_
+      count := to - from
+      if chunk.free < count: count = chunk.free
+      chunk.bytes.replace chunk.size data from (from + count)
+      chunk.size += count
+      size += count
+      from += count
+
+  /** Appends $count payload bytes of $segment starting at $from. */
+  append-segment segment/wire.Packet from/int count/int -> none:
+    while count > 0:
+      chunk := tail_
+      take := count < chunk.free ? count : chunk.free
+      segment.copy-payload-to chunk.bytes --at=chunk.size --from=from --to=(from + take)
+      chunk.size += take
+      size += take
+      from += take
+      count -= take
+
+  /**
+  Appends $bytes itself, without copying; the caller gives up the array.
+    It is dropped, not pooled, once consumed.
+  */
+  append-owned bytes/ByteArray -> none:
+    if bytes.size == 0: return
+    chunk := Chunk_ bytes
+    chunk.size = bytes.size
+    last := tail-chunk_
+    if last: last.next = chunk
+    else: head-chunk_ = chunk
+    tail-chunk_ = chunk
+    size += bytes.size
+
+  /** Drops $count bytes from the front. */
+  consume count/int -> none:
+    if not 0 <= count <= size: throw "OUT_OF_BOUNDS"
+    size -= count
+    while count > 0:
+      first := head-chunk_
+      available := first.size - head_
+      if count < available:
+        head_ += count
+        return
+      count -= available
+      remove-head_
+    if size == 0 and head-chunk_: remove-head_
+
+  remove-head_ -> none:
+    first := head-chunk_
+    head-chunk_ = first.next
+    if not head-chunk_: tail-chunk_ = null
+    head_ = 0
+    first.next = null
+    pool_.give first
+
+  /** Copies $count bytes from logical $offset into $target at $at. */
+  copy-to target/ByteArray at/int offset/int count/int -> none:
+    if not 0 <= offset <= size - count: throw "OUT_OF_BOUNDS"
+    if count == 0: return
+    skip := head_ + offset
+    chunk := head-chunk_
+    while chunk:
+      if skip >= chunk.size:
+        skip -= chunk.size
+      else:
+        available := chunk.size - skip
+        take := count < available ? count : available
+        target.replace at chunk.bytes skip (skip + take)
+        at += take
+        count -= take
+        skip = 0
+        if count == 0: return
+      chunk = chunk.next
+
+  /** Removes and returns up to $max-size bytes from the front. */
+  take max-size/int -> ByteArray:
+    count := size < max-size ? size : max-size
+    result := ByteArray count
+    copy-to result 0 0 count
+    consume count
+    return result
+
+  clear -> none:
+    while head-chunk_: remove-head_
+    size = 0
+
+/** One transmitted, unacknowledged range of sequence space. */
+class Flight_:
+  sequence/int := 0
+  length/int := 0
+  flags/int := 0
+  sent-us/int := 0
+  retransmissions/int := 0
+  retransmitted/bool := false
+  probe/bool := false
+
+  constructor .sequence .length .flags .sent-us:
+
+  payload-size -> int:
+    result := length
+    if (flags & wire.FLAG-SYN) != 0: result--
+    if (flags & wire.FLAG-FIN) != 0: result--
+    return result
+
+  end -> int: return serial.add sequence length
+
+/** Received bytes [start, end) in sequence space, beyond RCV.NXT. */
+class Range_:
+  start/int
+  end/int
+  data/ByteArray
+  constructor .start .end .data:
+
+/**
+One TCP connection.
+
+The connection is driven by a `Stack`: segments arrive through $handle,
+  timers through $handle-timeout, and application calls through $write,
+  $read, $close-write, $close and $abort. Every call may append effects and
+  build segments in the stack's frame buffer for immediate transmission.
+*/
+class TcpConnection:
+  static SEGMENT-OFFSET_ ::= 34  // Ethernet and IPv4 headers precede the segment in the stack's frame buffer.
+  static FRAME-HEADER-SIZE_ ::= 54  // Ethernet, IPv4 and option-free TCP headers.
+  header-template_/ByteArray? := null
+  ip-sum-base_/int := 0
+  tcp-sum-base_/int := 0
+
+  stack_/Stack
+  policy/TcpPolicy
+  /** Opaque owner reference for the socket layer. */
+  owner/any := null
+  /** The effects collector of the call in progress; set by the stack. */
+  effects_/Effects? := null
+  local-address/ByteArray
+  local-port/int
+  remote-address/ByteArray
+  remote-port/int
+  /** $remote-address as a 32-bit key, for lookups without allocation. */
+  remote-key/int
+  // Route cache, valid while the stack's configuration generation matches.
+  route_/Ipv4RouteSelection? := null
+  route-generation_/int := -1
+  state/int := STATE-CLOSED
+  close-reason/string? := null
+  deadline/DeadlineEntry := DeadlineEntry null
+
+  // Sender.
+  send-queue_/ChunkQueue_
+  send-una_/int := 0   // Sequence number of send-queue_ logical offset 0.
+  send-next_/int := 0
+  send-window_/int := 0
+  send-wl1_/int := 0
+  send-wl2_/int := 0
+  max-send-window_/int := 0
+  send-mss_/int := DEFAULT-IPV4-MSS
+  local-mss_/int
+  flights_/List := []
+  congestion_/TcpReno := TcpReno DEFAULT-IPV4-MSS
+  rto_/TcpRtoEstimator := TcpRtoEstimator
+  pending-fin_/bool := false
+  fin-sequence_/int? := null
+  no-delay_/bool := false
+  writer-blocked_/bool := false
+  recovery-end_/int := 0
+  retransmit-deadline-us_/int? := null
+  persist-deadline-us_/int? := null
+  persist-interval-us_/int := 0
+  sws-deadline-us_/int? := null
+  sws-override_/bool := false
+  last-send-us_/int := 0
+  // Karn: segments sent before the latest retransmission yield no RTT sample.
+  last-retransmit-us_/int := -1
+
+  // RFC 5961 challenge ACK throttling.
+  challenge-tokens_/int := 0
+  challenge-refilled-us_/int := 0
+
+  // Receiver.
+  receive-queue_/ChunkQueue_
+  receive-next_/int := 0
+  out-of-order_/List := []
+  out-of-order-bytes_/int := 0
+  peer-fin-sequence_/int? := null
+  eof-received_/bool := false
+  reader-closed_/bool := false
+  sack-permitted_/bool := false
+  last-advertised-window_/int := 0
+  ack-deadline-us_/int? := null
+  ack-pending-segments_/int := 0
+  ack-pending-bytes_/int := 0
+  close-deadline-us_/int? := null
+  keepalive_/bool := false
+  keepalive-deadline-us_/int? := null
+  keepalive-probes-sent_/int := 0
+  // Diagnostics.
+  segments-sent_/int := 0
+  retransmits_/int := 0
+  timeouts_/int := 0
+  fast-retransmits_/int := 0
+  duplicate-acks_/int := 0
+  zero-windows_/int := 0
+  bytes-sent_/int := 0
+  bytes-received_/int := 0
+  data-segments-received_/int := 0
+  out-of-order-segments_/int := 0
+  acks-sent_/int := 0
+  immediate-acks_/int := 0
+
+  constructor .stack_ .policy .local-address .local-port .remote-address .remote-port
+      --local-mss/int:
+    remote-key = ipv4-key remote-address
+    local-mss_ = local-mss
+    challenge-tokens_ = policy.challenge-ack-burst
+    send-queue_ = ChunkQueue_ policy.send-capacity stack_.chunk-pool_
+    receive-queue_ = ChunkQueue_ policy.receive-capacity stack_.chunk-pool_
+    deadline.owner = this
+    last-advertised-window_ = policy.receive-capacity
+
+  // --- Opening ---------------------------------------------------------------
+
+  /** Starts an active open with initial sequence number $iss. */
+  open-active iss/int now-us/int -> none:
+    send-una_ = iss
+    send-next_ = iss
+    recovery-end_ = iss
+    state = STATE-SYN-SENT
+    emit-flight_ (Flight_ iss 1 wire.FLAG-SYN now-us) now-us
+    send-next_ = serial.add iss 1
+
+  /**
+  Enters ESTABLISHED as the passive side after a completed handshake.
+
+  $iss is our initial sequence number, $irs the peer's, $peer-mss its
+    advertised MSS and $window its advertised window.
+  */
+  open-passive iss/int irs/int --peer-mss/int --window/int --sack-permitted/bool
+      now-us/int -> none:
+    send-una_ = serial.add iss 1
+    send-next_ = send-una_
+    recovery-end_ = send-una_
+    receive-next_ = serial.add irs 1
+    send-mss_ = min local-mss_ peer-mss
+    congestion_ = TcpReno send-mss_
+    sack-permitted_ = sack-permitted
+    send-window_ = window
+    max-send-window_ = window
+    send-wl1_ = receive-next_
+    send-wl2_ = send-una_
+    state = STATE-ESTABLISHED
+
+  // --- Queries ---------------------------------------------------------------
+
+  is-open -> bool:
+    return state != STATE-CLOSED
+
+  /** Whether $read can return data or EOF. */
+  is-readable -> bool:
+    return receive-queue_.size > 0 or eof-received_
+
+  unread-bytes -> int: return receive-queue_.size
+  send-free-bytes -> int: return send-queue_.free
+  /** Bytes in the send buffer not yet sent, excluding the FIN. */
+  unsent-bytes_ -> int:
+    in-flight := serial.distance send-una_ send-next_
+    // The FIN occupies sequence space but no buffer space.
+    if in-flight > 0 and fin-sequence_ and serial.less fin-sequence_ send-next_: in-flight--
+    result := send-queue_.size - in-flight
+    return result < 0 ? 0 : result
+  unacknowledged-bytes -> int: return serial.distance send-una_ send-next_
+  no-delay -> bool: return no-delay_
+  no-delay= value/bool -> none: no-delay_ = value
+  keepalive -> bool: return keepalive_
+
+  /** Enables or disables RFC 1122 keepalive probing; $now-us restarts the idle timer. */
+  set-keepalive value/bool now-us/int -> none:
+    keepalive_ = value
+    keepalive-probes-sent_ = 0
+    keepalive-deadline-us_ = value ? now-us + policy.keepalive-idle-us : null
+  smoothed-rtt-us -> int?: return rto_.smoothed-rtt-us
+  send-mss -> int: return send-mss_
+  congestion-window -> int: return congestion_.congestion-window
+
+  /** Counters for diagnostics. */
+  statistics -> Map:
+    return {
+      "segments-sent": segments-sent_, "bytes-sent": bytes-sent_, "bytes-received": bytes-received_,
+      "retransmits": retransmits_, "timeouts": timeouts_, "fast-retransmits": fast-retransmits_,
+      "duplicate-acks": duplicate-acks_, "zero-windows": zero-windows_,
+      "rto-us": rto_.rto-us, "srtt-us": rto_.smoothed-rtt-us, "cwnd": congestion_.congestion-window,
+      "send-window": send-window_, "send-mss": send-mss_,
+      "data-segments-received": data-segments-received_, "out-of-order": out-of-order-segments_,
+      "acks-sent": acks-sent_, "immediate-acks": immediate-acks_,
+    }
+
+  /** The earliest pending deadline for this connection, or null. */
+  next-deadline -> int?:
+    result := retransmit-deadline-us_
+    candidate := persist-deadline-us_
+    if candidate and (not result or candidate < result): result = candidate
+    candidate = ack-deadline-us_
+    if candidate and (not result or candidate < result): result = candidate
+    candidate = sws-deadline-us_
+    if candidate and (not result or candidate < result): result = candidate
+    candidate = close-deadline-us_
+    if candidate and (not result or candidate < result): result = candidate
+    candidate = keepalive-deadline-us_
+    if candidate and (not result or candidate < result): result = candidate
+    return result
+
+  // --- Application API --------------------------------------------------------
+
+  /**
+  Copies as much of $data[$from..$to] as fits into the send buffer and
+    returns the number of bytes accepted. Returns 0 when the buffer is full;
+    a `TcpWritableEffect` follows once space is available.
+  */
+  write data/io.Data from/int to/int now-us/int effects/Effects -> int:
+    if not 0 <= from <= to <= data.byte-size: throw "OUT_OF_BOUNDS"
+    if state != STATE-ESTABLISHED and state != STATE-CLOSE-WAIT: throw "NOT_CONNECTED"
+    if pending-fin_ or fin-sequence_: throw "WRITE_CLOSED"
+    count := to - from
+    free := send-queue_.free
+    if free < count: count = free
+    if count == 0:
+      writer-blocked_ = true
+      return 0
+    send-queue_.append data from (from + count)
+    send-pending_ now-us effects
+    return count
+
+  /**
+  Queues all of $data without copying when it fits the send buffer and
+    returns true; the caller must not touch $data afterwards. Returns false,
+    registering the writer as blocked, when it does not fit.
+  */
+  write-owned data/ByteArray now-us/int effects/Effects -> bool:
+    if state != STATE-ESTABLISHED and state != STATE-CLOSE-WAIT: throw "NOT_CONNECTED"
+    if pending-fin_ or fin-sequence_: throw "WRITE_CLOSED"
+    if send-queue_.free < data.size:
+      writer-blocked_ = true
+      return false
+    send-queue_.append-owned data
+    send-pending_ now-us effects
+    return true
+
+  /** Returns up to $max-size unread bytes, an empty array at EOF, or null when nothing is available. */
+  read --max-size/int=1460 now-us/int effects/Effects -> ByteArray?:
+    if reader-closed_: return #[]
+    if receive-queue_.size == 0:
+      if eof-received_: return #[]
+      return null
+    result := receive-queue_.take max-size
+    // RFC 1122 receiver SWS avoidance: advertise the freed space once it
+    // is worth a segment.
+    window := receive-window_
+    if window - last-advertised-window_ >= (min local-mss_ (policy.receive-capacity / 2)):
+      request-ack_ now-us --immediate
+      send-pending_ now-us effects
+    return result
+
+  /** Half-closes the sending side. */
+  close-write now-us/int effects/Effects -> none:
+    if state == STATE-CLOSED: return
+    if state == STATE-SYN-SENT:
+      abort "closed" now-us effects
+      return
+    if pending-fin_ or fin-sequence_: return
+    pending-fin_ = true
+    send-pending_ now-us effects
+
+  /**
+  Closes both directions. Unread data is discarded; data arriving later
+    resets the connection.
+  */
+  close now-us/int effects/Effects -> none:
+    if state == STATE-CLOSED: return
+    reader-closed_ = true
+    receive-queue_.clear
+    out-of-order_ = []
+    out-of-order-bytes_ = 0
+    if not close-deadline-us_: close-deadline-us_ = now-us + policy.close-timeout-us
+    close-write now-us effects
+
+  /** Sends a reset and closes immediately. */
+  abort reason/string now-us/int effects/Effects -> none:
+    if state == STATE-CLOSED: return
+    if state != STATE-SYN-SENT:
+      transmit_ (build-segment_ send-next_ (wire.FLAG-RST | wire.FLAG-ACK) 0 0 --acknowledgment=receive-next_)
+    enter-closed_ reason effects
+
+  // --- Timers ----------------------------------------------------------------
+
+  handle-timeout now-us/int effects/Effects -> none:
+    if state == STATE-CLOSED: return
+    if close-deadline-us_ and now-us >= close-deadline-us_:
+      abort "close-timeout" now-us effects
+      return
+    if retransmit-deadline-us_ and now-us >= retransmit-deadline-us_:
+      retransmit-deadline-us_ = null
+      handle-retransmit-timeout_ now-us effects
+      if state == STATE-CLOSED: return
+    if persist-deadline-us_ and now-us >= persist-deadline-us_:
+      persist-deadline-us_ = null
+      send-persist-probe_ now-us
+    if sws-deadline-us_ and now-us >= sws-deadline-us_:
+      sws-deadline-us_ = null
+      sws-override_ = true
+      send-pending_ now-us effects
+    if ack-deadline-us_ and now-us >= ack-deadline-us_:
+      send-ack_
+    if keepalive-deadline-us_ and now-us >= keepalive-deadline-us_:
+      handle-keepalive-timeout_ now-us effects
+
+  handle-keepalive-timeout_ now-us/int effects/Effects -> none:
+    keepalive-deadline-us_ = null
+    if not keepalive_ or (state != STATE-ESTABLISHED and state != STATE-CLOSE-WAIT): return
+    if flights_.size > 0:
+      // Data is outstanding; the retransmission timer covers liveness.
+      keepalive-deadline-us_ = now-us + policy.keepalive-interval-us
+      return
+    if keepalive-probes-sent_ >= policy.keepalive-probes:
+      abort "timeout" now-us effects
+      return
+    keepalive-probes-sent_++
+    // RFC 1122 4.2.3.6: a segment below SND.NXT with no data elicits an ACK.
+    transmit_ (build-segment_ (serial.add send-next_ -1) wire.FLAG-ACK 0 0 --acknowledgment=receive-next_)
+    keepalive-deadline-us_ = now-us + policy.keepalive-interval-us
+
+  handle-retransmit-timeout_ now-us/int effects/Effects -> none:
+    if flights_.size == 0: return
+    flight/Flight_ := flights_.first
+    maximum := (flight.flags & wire.FLAG-SYN) != 0
+        ? policy.maximum-syn-retransmissions
+        : policy.maximum-retransmissions
+    if flight.retransmissions >= maximum:
+      abort "timeout" now-us effects
+      return
+    first-timeout := flight.retransmissions == 0
+    flight.retransmissions++
+    flight.retransmitted = true
+    timeouts_++
+    rto_.backoff --syn=((flight.flags & wire.FLAG-SYN) != 0)
+    congestion_.timeout flight-bytes_ --reduce-threshold=first-timeout
+    recovery-end_ = send-next_
+    if (flight.flags & wire.FLAG-SYN) == 0 and flight.payload-size > send-mss_:
+      // The MSS shrank (path MTU discovery): split the flight first.
+      split-first-flight_ send-mss_
+    // Retransmit only the first flight, trimmed to the peer window.
+    length := flight.length
+    if (flight.flags & wire.FLAG-SYN) == 0 and flight.payload-size > 0 and
+        flight.payload-size > (max 1 send-window_):
+      length = max 1 send-window_
+    flags := flight.flags
+    if length < flight.length: flags &= ~wire.FLAG-FIN
+    emit-segment_ flight.sequence length flags now-us
+    flight.sent-us = now-us
+    last-retransmit-us_ = now-us
+    retransmit-deadline-us_ = now-us + rto_.rto-us
+
+  /** Splits the first flight so that its payload is at most $size bytes. */
+  split-first-flight_ size/int -> none:
+    flight/Flight_ := flights_.first
+    rest := Flight_ (serial.add flight.sequence size) (flight.length - size) flight.flags flight.sent-us
+    rest.retransmissions = flight.retransmissions
+    rest.retransmitted = flight.retransmitted
+    flight.length = size
+    flight.flags &= ~wire.FLAG-FIN
+    flights_.insert --at=1 rest
+
+  send-persist-probe_ now-us/int -> none:
+    if not (send-window_ == 0 and has-send-work_ and flights_.size == 0): return
+    // Probe with one byte of new data (or the FIN) beyond the window edge.
+    if unsent-bytes_ > 0:
+      flight := Flight_ send-next_ 1 (wire.FLAG-ACK | wire.FLAG-PSH) now-us
+      flight.probe = true
+      emit-flight_ flight now-us
+      send-next_ = serial.add send-next_ 1
+    else if pending-fin_:
+      send-fin_ now-us
+    persist-interval-us_ = min policy.persist-maximum-us (persist-interval-us_ * 2)
+    persist-deadline-us_ = now-us + persist-interval-us_
+
+  // --- Input -------------------------------------------------------------------
+
+  /** Processes one validated segment addressed to this connection. */
+  handle segment/wire.Packet now-us/int effects/Effects -> none:
+    if state == STATE-CLOSED: return
+    if keepalive_:
+      keepalive-probes-sent_ = 0
+      keepalive-deadline-us_ = now-us + policy.keepalive-idle-us
+    if state == STATE-SYN-SENT:
+      handle-syn-sent_ segment now-us effects
+    else:
+      handle-synchronized_ segment now-us effects
+    if state != STATE-CLOSED: send-pending_ now-us effects
+
+  handle-syn-sent_ segment/wire.Packet now-us/int effects/Effects -> none:
+    flags := segment.flags
+    has-ack := (flags & wire.FLAG-ACK) != 0
+    if has-ack:
+      acknowledgment := segment.acknowledgment-number
+      if not (serial.less send-una_ acknowledgment and serial.less-equal acknowledgment send-next_):
+        if (flags & wire.FLAG-RST) == 0:
+          transmit_ (build-segment_ acknowledgment wire.FLAG-RST 0 0)
+        return
+    if (flags & wire.FLAG-RST) != 0:
+      if has-ack: enter-closed_ "connection-refused" effects
+      return
+    if (flags & wire.FLAG-SYN) == 0: return
+    peer-mss := segment.maximum-segment-size or DEFAULT-IPV4-MSS
+    send-mss_ = min local-mss_ peer-mss
+    congestion_ = TcpReno send-mss_
+    sack-permitted_ = segment.sack-permitted
+    receive-next_ = serial.add segment.sequence-number 1
+    if has-ack:
+      flight/Flight_ := flights_.first
+      if not flight.retransmitted: rto_.sample (max 1 (now-us - flight.sent-us))
+      rto_.enter-established
+      flights_ = []
+      retransmit-deadline-us_ = null
+      send-una_ = segment.acknowledgment-number
+      recovery-end_ = send-una_
+      send-window_ = segment.window
+      max-send-window_ = segment.window
+      send-wl1_ = segment.sequence-number
+      send-wl2_ = segment.acknowledgment-number
+      state = STATE-ESTABLISHED
+      send-ack_
+      effects.tcp-connected this
+      if segment.payload-size > 0 or (flags & wire.FLAG-FIN) != 0:
+        receive-text_ segment now-us effects
+      return
+    // Simultaneous open: answer with SYN-ACK and wait for the ACK.
+    flight/Flight_ := flights_.first
+    flight.flags = wire.FLAG-SYN | wire.FLAG-ACK
+    flight.retransmitted = true
+    rto_.note-syn-retransmitted
+    send-window_ = segment.window
+    max-send-window_ = segment.window
+    send-wl1_ = segment.sequence-number
+    send-wl2_ = segment.acknowledgment-number
+    state = STATE-SYN-RECEIVED
+    emit-segment_ flight.sequence 1 flight.flags now-us
+    flight.sent-us = now-us
+    retransmit-deadline-us_ = now-us + rto_.rto-us
+
+  handle-synchronized_ segment/wire.Packet now-us/int effects/Effects -> none:
+    flags := segment.flags
+    sequence := segment.sequence-number
+    // RFC 5961: exact-sequence RST resets, in-window RST is challenged.
+    if (flags & wire.FLAG-RST) != 0:
+      if sequence == receive-next_:
+        reason := state == STATE-SYN-RECEIVED ? "connection-refused" : "reset"
+        enter-closed_ reason effects
+      else if in-receive-window_ sequence:
+        challenge-ack_ now-us
+      return
+    if (flags & wire.FLAG-SYN) != 0:
+      if state == STATE-SYN-RECEIVED and (serial.add sequence 1) == receive-next_ and
+          (flags & wire.FLAG-ACK) == 0:
+        // Retransmitted SYN of a simultaneous open: resend our SYN-ACK.
+        if flights_.size > 0: emit-segment_ flights_.first.sequence 1 flights_.first.flags now-us
+        return
+      challenge-ack_ now-us
+      return
+    if not segment-acceptable_ segment:
+      send-ack_
+      return
+    if (flags & wire.FLAG-ACK) == 0: return
+    acknowledgment := segment.acknowledgment-number
+    // RFC 5961 section 5: acknowledgments far below SND.UNA are challenged.
+    if serial.less acknowledgment (serial.add send-una_ (-max-send-window_)):
+      challenge-ack_ now-us
+      return
+    if state == STATE-SYN-RECEIVED:
+      if acknowledgment != send-next_:
+        transmit_ (build-segment_ acknowledgment wire.FLAG-RST 0 0)
+        return
+      flight/Flight_ := flights_.first
+      if not flight.retransmitted: rto_.sample (max 1 (now-us - flight.sent-us))
+      rto_.enter-established
+      flights_ = []
+      retransmit-deadline-us_ = null
+      send-una_ = acknowledgment
+      state = STATE-ESTABLISHED
+      effects.tcp-connected this
+    if serial.less send-next_ acknowledgment:
+      // Acknowledges data we have not sent yet.
+      send-ack_
+      return
+    process-ack_ segment acknowledgment now-us effects
+    if state == STATE-CLOSED: return
+    if segment.payload-size > 0 or (flags & wire.FLAG-FIN) != 0:
+      receive-text_ segment now-us effects
+
+  process-ack_ segment/wire.Packet acknowledgment/int now-us/int effects/Effects -> none:
+    payload-size := segment.payload-size
+    if serial.less send-una_ acknowledgment:
+      acknowledge-new_ acknowledgment now-us effects
+      if state == STATE-CLOSED: return
+    else if acknowledgment == send-una_ and payload-size == 0 and
+        (segment.flags & wire.FLAG-FIN) == 0 and
+        segment.window == send-window_ and flights_.size > 0 and
+        flight-bytes_ > 0:
+      // Duplicate ACK.
+      duplicate-acks_++
+      if congestion_.duplicate-ack flight-bytes_ --may-enter=(serial.less-equal recovery-end_ send-una_):
+        fast-retransmits_++
+        recovery-end_ = send-next_
+        flight/Flight_ := flights_.first
+        flight.retransmitted = true
+        emit-segment_ flight.sequence flight.length flight.flags now-us
+        flight.sent-us = now-us
+        last-retransmit-us_ = now-us
+    else if payload-size > 0 or (segment.flags & wire.FLAG-FIN) != 0:
+      congestion_.reset-duplicate-acks
+    update-send-window_ segment.sequence-number acknowledgment segment.window
+
+  /** Processes an acknowledgment of new data, $acknowledgment > SND.UNA. */
+  acknowledge-new_ acknowledgment/int now-us/int effects/Effects -> none:
+    was-recovering := congestion_.in-fast-recovery
+    partial := was-recovering and serial.less acknowledgment recovery-end_
+    payload-acknowledged := acknowledge-flights_ acknowledgment now-us
+    rto_.acknowledged
+    send-una_ = acknowledgment
+    if payload-acknowledged > 0: send-queue_.consume payload-acknowledged
+    if was-recovering and partial:
+      congestion_.acknowledge-partial (max 1 payload-acknowledged)
+      // NewReno: retransmit the next unacknowledged segment.
+      if flights_.size > 0:
+        flight/Flight_ := flights_.first
+        flight.retransmitted = true
+        emit-segment_ flight.sequence flight.length flight.flags now-us
+        flight.sent-us = now-us
+        last-retransmit-us_ = now-us
+    else:
+      congestion_.acknowledge payload-acknowledged
+    if writer-blocked_ and send-queue_.free > 0:
+      writer-blocked_ = false
+      effects.tcp-writable this
+    retransmit-deadline-us_ = flights_.size == 0 ? null : now-us + rto_.rto-us
+    if fin-sequence_ and serial.less fin-sequence_ acknowledgment:
+      fin-acknowledged_ now-us effects
+
+  update-send-window_ sequence/int acknowledgment/int window/int -> none:
+    if serial.less send-wl1_ sequence or
+        (send-wl1_ == sequence and serial.less-equal send-wl2_ acknowledgment):
+      send-window_ = window
+      send-wl1_ = sequence
+      send-wl2_ = acknowledgment
+      if send-window_ == 0: zero-windows_++
+      if send-window_ > max-send-window_: max-send-window_ = send-window_
+      if send-window_ > 0:
+        persist-deadline-us_ = null
+        persist-interval-us_ = 0
+
+  /**
+  Header prediction (the common in-order case): the segment is established
+    traffic with only ACK/PSH set, no options, SEG.SEQ == RCV.NXT, and an
+    acknowledgment that needs no recovery handling. Returns false, without
+    side effects, when the general path must handle the segment.
+  */
+  handle-fast data/ByteArray from/int size/int sequence/int acknowledgment/int window/int
+      now-us/int effects/Effects -> bool:
+    if state != STATE-ESTABLISHED or sequence != receive-next_: return false
+    if out-of-order_.size > 0 or (reader-closed_ and size > 0): return false
+    if size > receive-window_: return false
+    new-ack := acknowledgment != send-una_
+    if new-ack:
+      if not (serial.less send-una_ acknowledgment and serial.less-equal acknowledgment send-next_):
+        return false
+      if congestion_.in-fast-recovery or fin-sequence_: return false
+    else if size == 0 and flights_.size > 0:
+      // A duplicate ACK or window update needs the general path.
+      return false
+    if keepalive_:
+      keepalive-probes-sent_ = 0
+      keepalive-deadline-us_ = now-us + policy.keepalive-idle-us
+    if new-ack:
+      acknowledge-new_ acknowledgment now-us effects
+    else if size > 0:
+      congestion_.reset-duplicate-acks
+    update-send-window_ sequence acknowledgment window
+    if size > 0:
+      was-readable := receive-queue_.size > 0
+      receive-queue_.append data from (from + size)
+      receive-next_ = serial.add receive-next_ size
+      bytes-received_ += size
+      data-segments-received_++
+      request-ack_ now-us --bytes=size
+      if not was-readable and not reader-closed_: effects.tcp-readable this
+    send-pending_ now-us effects
+    return true
+
+  /** Removes acknowledged flights and returns the acknowledged payload bytes. */
+  acknowledge-flights_ acknowledgment/int now-us/int -> int:
+    payload := 0
+    sampled := false
+    while flights_.size > 0:
+      flight/Flight_ := flights_.first
+      if serial.less-equal flight.end acknowledgment:
+        if not sampled and not flight.retransmitted and not flight.probe and
+            flight.sent-us > last-retransmit-us_:
+          rto_.sample (max 1 (now-us - flight.sent-us))
+          sampled = true
+        payload += flight.payload-size
+        flights_.remove --at=0
+        continue
+      if serial.less flight.sequence acknowledgment:
+        // Partial acknowledgment of a flight: trim it.
+        amount := serial.distance flight.sequence acknowledgment
+        flight.sequence = acknowledgment
+        flight.length -= amount
+        payload += amount
+      break
+    return payload
+
+  fin-acknowledged_ now-us/int effects/Effects -> none:
+    if state == STATE-FIN-WAIT-1:
+      state = STATE-FIN-WAIT-2
+      if not close-deadline-us_: close-deadline-us_ = now-us + policy.close-timeout-us
+    else if state == STATE-CLOSING:
+      enter-time-wait_ now-us effects
+    else if state == STATE-LAST-ACK:
+      enter-closed_ "closed" effects
+
+  /** Stores in-window text and FIN, updating RCV.NXT and acknowledgments. */
+  receive-text_ segment/wire.Packet now-us/int effects/Effects -> none:
+    if state != STATE-ESTABLISHED and state != STATE-FIN-WAIT-1 and state != STATE-FIN-WAIT-2:
+      // No new data is accepted after the peer's FIN.
+      if segment.payload-size > 0: request-ack_ now-us --immediate
+      return
+    payload-size := segment.payload-size
+    sequence := segment.sequence-number
+    has-fin := (segment.flags & wire.FLAG-FIN) != 0
+    if reader-closed_ and payload-size > 0:
+      // RFC 2525 2.17: data after a full close is answered with a reset.
+      if serial.less receive-next_ (serial.add sequence payload-size):
+        abort "unread-data" now-us effects
+        return
+    was-readable := is-readable
+    window := receive-window_
+    // Trim to [RCV.NXT, RCV.NXT + RCV.WND).
+    from := 0
+    count := payload-size
+    if serial.less sequence receive-next_:
+      skip := serial.distance sequence receive-next_
+      if skip >= count:
+        from = count
+        count = 0
+      else:
+        from = skip
+        count -= skip
+      sequence = receive-next_
+    offset := serial.distance receive-next_ sequence
+    if offset >= window:
+      count = 0
+    else if count > window - offset:
+      count = window - offset
+      has-fin = false
+    fin-sequence := has-fin ? (serial.add segment.sequence-number payload-size) : null
+    in-order := offset == 0
+    if count > 0:
+      bytes-received_ += count
+      data-segments-received_++
+      if not in-order: out-of-order-segments_++
+      if in-order:
+        receive-queue_.append-segment segment from count
+        receive-next_ = serial.add receive-next_ count
+        coalesce-out-of-order_
+      else if not store-out-of-order_ sequence segment from count:
+        request-ack_ now-us --immediate
+        return
+    if fin-sequence: peer-fin-sequence_ = fin-sequence
+    if peer-fin-sequence_ and peer-fin-sequence_ == receive-next_:
+      receive-next_ = serial.add receive-next_ 1
+      peer-fin-sequence_ = null
+      eof-received_ = true
+      out-of-order_ = []
+      out-of-order-bytes_ = 0
+      request-ack_ now-us --immediate
+      effects.tcp-eof this
+      if state == STATE-ESTABLISHED: state = STATE-CLOSE-WAIT
+      else if state == STATE-FIN-WAIT-1: state = STATE-CLOSING
+      else if state == STATE-FIN-WAIT-2: enter-time-wait_ now-us effects
+    else if count > 0 and in-order and out-of-order_.size == 0 and not has-fin:
+      request-ack_ now-us --bytes=count
+    else:
+      request-ack_ now-us --immediate
+    if not was-readable and is-readable and not reader-closed_:
+      effects.tcp-readable this
+
+  store-out-of-order_ sequence/int segment/wire.Packet from/int count/int -> bool:
+    end := serial.add sequence count
+    // Merge overlapping or adjacent ranges into one contiguous chunk.
+    merged-start := sequence
+    merged-end := end
+    merged := []
+    kept := []
+    out-of-order_.do: | range/Range_ |
+      if serial.less range.end merged-start or serial.less merged-end range.start:
+        kept.add range
+      else:
+        merged.add range
+        if serial.less range.start merged-start: merged-start = range.start
+        if serial.less merged-end range.end: merged-end = range.end
+    if kept.size >= MAX-OUT-OF-ORDER-RANGES_: return false
+    data/ByteArray := ?
+    if merged.is-empty:
+      data = ByteArray count
+      segment.copy-payload-to data --at=0 --from=from --to=(from + count)
+    else:
+      data = ByteArray (serial.distance merged-start merged-end)
+      merged.do: | range/Range_ |
+        data.replace (serial.distance merged-start range.start) range.data
+        out-of-order-bytes_ -= range.data.size
+      segment.copy-payload-to data --at=(serial.distance merged-start sequence) --from=from --to=(from + count)
+    range := Range_ merged-start merged-end data
+    kept.add range
+    kept.sort --in-place: | a/Range_ b/Range_ | (serial.distance receive-next_ a.start) - (serial.distance receive-next_ b.start)
+    out-of-order_ = kept
+    out-of-order-bytes_ += data.size
+    // Most recent range first for SACK reporting.
+    last-range_ = range
+    return true
+
+  last-range_/Range_? := null
+
+  coalesce-out-of-order_ -> none:
+    while out-of-order_.size > 0:
+      range/Range_ := out-of-order_.first
+      if serial.less receive-next_ range.start: return
+      out-of-order_.remove --at=0
+      out-of-order-bytes_ -= range.data.size
+      if serial.less-equal range.end receive-next_: continue
+      skip := serial.distance range.start receive-next_
+      receive-queue_.append range.data skip range.data.size
+      receive-next_ = range.end
+    if out-of-order_.size == 0: last-range_ = null
+
+  receive-window_ -> int:
+    return receive-queue_.capacity - receive-queue_.size - out-of-order-bytes_
+
+  in-receive-window_ sequence/int -> bool:
+    window := receive-window_
+    if window == 0: return false
+    return serial.in-half-open-range sequence receive-next_ (serial.add receive-next_ window)
+
+  /** RFC 9293 section 3.10.7.4 segment acceptability. */
+  segment-acceptable_ segment/wire.Packet -> bool:
+    length := segment.sequence-length
+    window := receive-window_
+    sequence := segment.sequence-number
+    if length == 0:
+      if window == 0: return sequence == receive-next_
+      return in-receive-window_ sequence
+    if window == 0: return false
+    last := serial.add sequence (length - 1)
+    return (in-receive-window_ sequence) or (in-receive-window_ last)
+
+  // --- Output ------------------------------------------------------------------
+
+  request-ack_ now-us/int --immediate/bool=false --bytes/int=0 -> none:
+    if immediate:
+      immediate-acks_++
+      ack-deadline-us_ = now-us
+      return
+    ack-pending-segments_++
+    ack-pending-bytes_ += bytes
+    if policy.delayed-ack-us == 0 or ack-pending-segments_ >= 2 or
+        ack-pending-bytes_ >= 2 * local-mss_:
+      ack-deadline-us_ = now-us
+    else if not ack-deadline-us_:
+      ack-deadline-us_ = now-us + policy.delayed-ack-us
+
+  has-send-work_ -> bool:
+    return unsent-bytes_ > 0 or pending-fin_
+
+  flight-bytes_ -> int:
+    total := 0
+    flights_.do: | flight/Flight_ | total += flight.payload-size
+    return total
+
+  /** Sends whatever the windows allow, then a standalone ACK if one is due. */
+  send-pending_ now-us/int effects/Effects -> none:
+    if state == STATE-CLOSED or state == STATE-SYN-SENT: return
+    if state == STATE-SYN-RECEIVED:
+      if ack-deadline-us_ and ack-deadline-us_ <= now-us: send-ack_
+      return
+    pending := unsent-bytes_
+    if pending == 0 and not pending-fin_:
+      // Nothing to send; only a due acknowledgment.
+      if ack-deadline-us_ and ack-deadline-us_ <= now-us: send-ack_
+      return
+    if flights_.size == 0 and pending > 0 and last-send-us_ > 0 and
+        now-us - last-send-us_ >= rto_.rto-us:
+      congestion_.restart-after-idle
+    sent := 0
+    while flights_.size < policy.maximum-flights:
+      unsent := unsent-bytes_
+      if unsent == 0: break
+      in-flight := serial.distance send-una_ send-next_
+      usable-window := send-window_ - in-flight
+      if usable-window < 0: usable-window = 0
+      allowance := congestion_.send-allowance flight-bytes_ send-window_
+      if congestion_.duplicate-acks > 0 and congestion_.duplicate-acks < 3 and not congestion_.in-fast-recovery:
+        // RFC 3042 Limited Transmit.
+        allowance = max allowance (min (2 * send-mss_) usable-window)
+      amount := unsent
+      if send-mss_ < amount: amount = send-mss_
+      if allowance < amount: amount = allowance
+      if usable-window < amount: amount = usable-window
+      if amount <= 0: break
+      full := amount == send-mss_
+      if not no-delay_ and not full and in-flight > 0:
+        // Nagle: one small segment outstanding at a time.
+        break
+      if not full and amount < unsent and not sws-override_ and
+          not (max-send-window_ > 0 and 2 * amount >= max-send-window_):
+        // Sender SWS avoidance: wait a bit for a full segment or window.
+        if not sws-deadline-us_: sws-deadline-us_ = now-us + policy.sws-override-us
+        break
+      flags := wire.FLAG-ACK
+      if amount == unsent: flags |= wire.FLAG-PSH
+      emit-flight_ (Flight_ send-next_ amount flags now-us) now-us
+      send-next_ = serial.add send-next_ amount
+      sws-deadline-us_ = null
+      sws-override_ = false
+      sent++
+      if congestion_.duplicate-acks > 0 and not congestion_.in-fast-recovery: break
+    if pending-fin_ and unsent-bytes_ == 0:
+      in-flight := serial.distance send-una_ send-next_
+      if send-window_ - in-flight > 0 or in-flight == 0:
+        send-fin_ now-us
+        sent++
+    if send-window_ == 0 and has-send-work_ and flights_.size == 0 and not persist-deadline-us_:
+      if persist-interval-us_ == 0: persist-interval-us_ = rto_.rto-us
+      persist-deadline-us_ = now-us + persist-interval-us_
+    if sent == 0 and ack-deadline-us_ and ack-deadline-us_ <= now-us: send-ack_
+
+  send-fin_ now-us/int -> none:
+    pending-fin_ = false
+    fin-sequence_ = send-next_
+    emit-flight_ (Flight_ send-next_ 1 (wire.FLAG-ACK | wire.FLAG-FIN) now-us) now-us
+    send-next_ = serial.add send-next_ 1
+    if state == STATE-ESTABLISHED: state = STATE-FIN-WAIT-1
+    else if state == STATE-CLOSE-WAIT: state = STATE-LAST-ACK
+
+  emit-flight_ flight/Flight_ now-us/int -> none:
+    flights_.add flight
+    emit-segment_ flight.sequence flight.length flight.flags now-us
+    if not retransmit-deadline-us_: retransmit-deadline-us_ = now-us + rto_.rto-us
+    last-send-us_ = now-us
+
+  /** Builds and queues a segment covering [$sequence, $sequence + $length). */
+  emit-segment_ sequence/int length/int flags/int now-us/int -> none:
+    payload := length
+    if (flags & wire.FLAG-SYN) != 0: payload--
+    if (flags & wire.FLAG-FIN) != 0: payload--
+    segments-sent_++
+    bytes-sent_ += payload
+    if serial.less sequence send-next_ and payload > 0: retransmits_++
+    offset := serial.distance send-una_ sequence
+    if (flags & wire.FLAG-SYN) != 0:
+      transmit_ (build-segment_ sequence flags 0 0
+          --acknowledgment=((flags & wire.FLAG-ACK) != 0 ? receive-next_ : 0)
+          --syn)
+    else:
+      transmit_ (build-segment_ sequence flags offset payload --acknowledgment=receive-next_)
+    ack-emitted_
+
+  /** Sends an RFC 5961 challenge ACK, rate limited per connection (section 5). */
+  challenge-ack_ now-us/int -> none:
+    if now-us > challenge-refilled-us_:
+      refill := (now-us - challenge-refilled-us_) / policy.challenge-ack-refill-us
+      if refill > 0:
+        challenge-tokens_ = min policy.challenge-ack-burst (challenge-tokens_ + refill)
+        challenge-refilled-us_ += refill * policy.challenge-ack-refill-us
+    if challenge-tokens_ == 0: return
+    challenge-tokens_--
+    send-ack_
+
+  send-ack_ -> none:
+    acks-sent_++
+    transmit_ (build-segment_ send-next_ wire.FLAG-ACK 0 0 --acknowledgment=receive-next_)
+    ack-emitted_
+
+  ack-emitted_ -> none:
+    ack-deadline-us_ = null
+    ack-pending-segments_ = 0
+    ack-pending-bytes_ = 0
+    last-advertised-window_ = receive-window_
+
+  /**
+  Writes a segment into the stack's frame buffer and returns its length.
+
+  Payload bytes come from the send ring at $payload-offset.
+  */
+  /**
+  Builds a complete Ethernet/IPv4/TCP frame in the stack's frame buffer and
+    returns its length. The Ethernet destination is filled in by the
+    neighbor cache when the frame is sent.
+  */
+  build-segment_ sequence/int flags/int payload-offset/int payload-size/int
+      --acknowledgment/int=0 --syn/bool=false -> int:
+    if not syn and (sack-permitted_ and out-of-order_.size > 0 and (flags & wire.FLAG-RST) == 0):
+      return build-segment-with-options_ sequence flags payload-offset payload-size
+          --acknowledgment=acknowledgment
+    if syn:
+      return build-segment-with-options_ sequence flags payload-offset payload-size
+          --acknowledgment=acknowledgment
+          --syn
+    // Common case: no options. Start from the per-connection header template.
+    frame := stack_.tx-frame_
+    template := header-template_
+    if not template: template = build-header-template_
+    frame.replace 0 template
+    if payload-size > 0:
+      send-queue_.copy-to frame FRAME-HEADER-SIZE_ payload-offset payload-size
+    // IPv4: total length, identification, header checksum.
+    total := 40 + payload-size
+    identification := stack_.next-identification_
+    frame[16] = total >> 8
+    frame[17] = total
+    frame[18] = identification >> 8
+    frame[19] = identification
+    sum := ip-sum-base_ + total + identification
+    while sum > 0xffff: sum = (sum & 0xffff) + (sum >> 16)
+    sum = 0xffff - sum
+    frame[24] = sum >> 8
+    frame[25] = sum
+    // TCP: sequence, acknowledgment, flags, window, checksum.
+    BIG-ENDIAN.put-uint32 frame 38 sequence
+    BIG-ENDIAN.put-uint32 frame 42 acknowledgment
+    frame[47] = flags
+    window := (flags & wire.FLAG-RST) != 0 ? 0 : receive-window_
+    frame[48] = window >> 8
+    frame[49] = window
+    sum = tcp-sum-base_ + 20 + payload-size
+    while sum > 0xffff: sum = (sum & 0xffff) + (sum >> 16)
+    sum = 0xffff - (internet-checksum-sum_ frame SEGMENT-OFFSET_ (FRAME-HEADER-SIZE_ + payload-size) sum)
+    frame[50] = sum >> 8
+    frame[51] = sum
+    return FRAME-HEADER-SIZE_ + payload-size
+
+  /** The general builder, for segments carrying options. */
+  build-segment-with-options_ sequence/int flags/int payload-offset/int payload-size/int
+      --acknowledgment/int --syn/bool=false -> int:
+    edges/List? := null
+    if sack-permitted_ and not syn and out-of-order_.size > 0 and (flags & wire.FLAG-RST) == 0:
+      edges = sack-edges_
+    header-size := wire.MINIMUM-HEADER-SIZE
+    if syn: header-size += 8  // MSS (4) + SACK-permitted (2), padded.
+    if edges: header-size += 4 + 4 * edges.size
+    header-size = ((header-size + 3) / 4) * 4
+    frame := stack_.tx-frame_
+    if payload-size > 0:
+      send-queue_.copy-to frame (SEGMENT-OFFSET_ + header-size) payload-offset payload-size
+    window := (flags & wire.FLAG-RST) != 0 ? 0 : receive-window_
+    wire.write-header frame local-address remote-address local-port remote-port
+        sequence
+        acknowledgment
+        flags
+        window
+        --at=SEGMENT-OFFSET_
+        --payload-size=payload-size
+        --maximum-segment-size=(syn ? local-mss_ : null)
+        --sack-permitted=syn
+        --sack-edges=edges
+    segment-size := header-size + payload-size
+    ipv4.write-header frame local-address remote-address wire.PROTOCOL-NUMBER
+        --at=ethernet.ETHERNET-HEADER-SIZE
+        --payload-size=segment-size
+        --identification=stack_.next-identification_
+        --ttl=stack_.ttl
+        --dont-fragment
+    ethernet.write-header frame BROADCAST-HARDWARE-ADDRESS stack_.hardware-address ethernet.ETHERTYPE-IPV4
+    return SEGMENT-OFFSET_ + segment-size
+
+  /**
+  Builds the constant Ethernet, IPv4 and TCP header bytes of this connection
+    and the partial checksums over their constant words.
+  */
+  build-header-template_ -> ByteArray:
+    template := ByteArray FRAME-HEADER-SIZE_
+    ethernet.write-header template BROADCAST-HARDWARE-ADDRESS stack_.hardware-address ethernet.ETHERTYPE-IPV4
+    ipv4.write-header template local-address remote-address wire.PROTOCOL-NUMBER
+        --at=ethernet.ETHERNET-HEADER-SIZE
+        --payload-size=20
+        --identification=0
+        --ttl=stack_.ttl
+        --dont-fragment
+    // Length, identification and checksum are patched per segment.
+    template[16] = 0
+    template[17] = 0
+    template[24] = 0
+    template[25] = 0
+    ip-sum-base_ = internet-checksum-sum_ template 14 34 0
+    template[34] = local-port >> 8
+    template[35] = local-port
+    template[36] = remote-port >> 8
+    template[37] = remote-port
+    template[46] = 0x50  // Data offset 5, no options.
+    // Pseudo header: addresses and protocol; the length is added per segment.
+    tcp-sum-base_ = internet-checksum-sum_ template 26 34 wire.PROTOCOL-NUMBER
+    header-template_ = template
+    return template
+
+  /** Receiver SACK edges: the most recent range first, then the rest. */
+  sack-edges_ -> List:
+    edges := []
+    if last-range_:
+      edges.add last-range_.start
+      edges.add last-range_.end
+    out-of-order_.do: | range/Range_ |
+      if edges.size >= 2 * MAX-SACK-BLOCKS_: continue.do
+      if identical range last-range_: continue.do
+      edges.add range.start
+      edges.add range.end
+    return edges
+
+  /** Hands the segment just built into the stack's frame buffer to the stack. */
+  transmit_ length/int -> none:
+    stack_.tcp-transmit_ this length last-send-us_ effects_
+
+  /** Applies an ICMP fragmentation-needed report for this connection. */
+  reduce-path-mtu mtu/int now-us/int -> none:
+    mss := mtu - 40
+    if mss < 88 or mss >= send-mss_: return
+    send-mss_ = mss
+    congestion_.resize-smss-downward_ mss
+    // Retransmit promptly with the smaller segment size.
+    if flights_.size > 0: retransmit-deadline-us_ = now-us
+
+  // --- Termination -----------------------------------------------------------------
+
+  /**
+  Enters TIME-WAIT: the stack keeps a compact entry for 2 MSL and this
+    connection closes. Data delivered before the peer's FIN stays readable.
+  */
+  enter-time-wait_ now-us/int effects/Effects -> none:
+    stack_.enter-time-wait_ this now-us
+    enter-closed_ "closed" effects
+
+  enter-closed_ reason/string effects/Effects -> none:
+    state = STATE-CLOSED
+    clear-timers_
+    release-buffers_ --keep-unread=(reason == "closed")
+    close-reason = reason
+    effects.tcp-closed this reason
+
+  clear-timers_ -> none:
+    retransmit-deadline-us_ = null
+    persist-deadline-us_ = null
+    ack-deadline-us_ = null
+    sws-deadline-us_ = null
+    close-deadline-us_ = null
+    keepalive-deadline-us_ = null
+
+  release-buffers_ --keep-unread/bool -> none:
+    flights_ = []
+    send-queue_.clear
+    out-of-order_ = []
+    out-of-order-bytes_ = 0
+    last-range_ = null
+    if not keep-unread or reader-closed_:
+      receive-queue_.clear
+      eof-received_ = true

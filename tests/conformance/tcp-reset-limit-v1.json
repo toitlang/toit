@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "fixture": {
+    "sut_mac": "020000000002",
+    "sut_ip": "192.0.2.2",
+    "peer_mac": "020000000009",
+    "peer_ip": "192.0.2.1",
+    "prefix_length": 24,
+    "mtu": 1500,
+    "listen_port": 7777,
+    "server_isn": 5000,
+    "server_isn_step": 1,
+    "receive_capacity": 8,
+    "delayed_ack_us": 0,
+    "challenge_ack_burst": 2,
+    "challenge_ack_refill_us": 1000000,
+    "expected_server": [
+      {"source_port": 49152, "accepted": 1, "readable": 2, "reset_closed": 1},
+      {"source_port": 49153, "accepted": 1, "readable": 2, "reset_closed": 1}
+    ]
+  },
+  "scenarios": [
+    {
+      "name": "default-reset-limit-and-live-flow-noninterference",
+      "steps": [
+        {"op": "inject", "source_port": 49000, "destination_port": 7778, "sequence": 2000, "acknowledgment": 0, "flags": ["syn"], "window": 4096},
+        {"op": "expect_tx", "source_port": 7778, "destination_port": 49000, "sequence": 0, "acknowledgment": 2001, "flags": ["rst", "ack"], "window": 0},
+        {"op": "inject", "source_port": 49001, "destination_port": 7778, "sequence": 2001, "acknowledgment": 0, "flags": ["syn"], "window": 4096},
+        {"op": "expect_tx", "source_port": 7778, "destination_port": 49001, "sequence": 0, "acknowledgment": 2002, "flags": ["rst", "ack"], "window": 0},
+        {"op": "inject", "source_port": 49002, "destination_port": 7778, "sequence": 2002, "acknowledgment": 0, "flags": ["syn"], "window": 4096},
+        {"op": "expect_tx", "source_port": 7778, "destination_port": 49002, "sequence": 0, "acknowledgment": 2003, "flags": ["rst", "ack"], "window": 0},
+        {"op": "inject", "source_port": 49003, "destination_port": 7778, "sequence": 2003, "acknowledgment": 0, "flags": ["syn"], "window": 4096},
+        {"op": "expect_tx", "source_port": 7778, "destination_port": 49003, "sequence": 0, "acknowledgment": 2004, "flags": ["rst", "ack"], "window": 0},
+
+        {"op": "inject", "source_port": 49004, "destination_port": 7778, "sequence": 2004, "acknowledgment": 0, "flags": ["syn"], "window": 4096},
+        {"op": "inject", "source_port": 49005, "destination_port": 7778, "sequence": 2005, "acknowledgment": 0, "flags": ["syn"], "window": 4096},
+        {"op": "inject", "source_port": 49006, "destination_port": 7778, "sequence": 2006, "acknowledgment": 0, "flags": ["syn"], "window": 4096},
+        {"op": "inject", "source_port": 49007, "destination_port": 7778, "sequence": 2007, "acknowledgment": 0, "flags": ["syn"], "window": 4096},
+
+        {"op": "inject", "source_port": 49152, "sequence": 3000, "acknowledgment": 0, "flags": ["syn"], "window": 4096, "mss": 536},
+        {"op": "expect_tx", "source_port": 7777, "destination_port": 49152, "sequence": {"capture": "server_a"}, "acknowledgment": 3001, "flags": ["syn", "ack"], "window": 8, "mss": 1460, "admission": "accept"},
+        {"op": "inject", "source_port": 49152, "sequence": 3001, "acknowledgment": {"ref": "server_a", "add": 1}, "flags": ["ack"], "window": 4096},
+        {"op": "expect_event", "kind": "acceptable"},
+        {"op": "accept", "as": "connection", "source_port": 49152},
+
+        {"op": "inject", "source_port": 49008, "destination_port": 7778, "sequence": 2008, "acknowledgment": 0, "flags": ["syn"], "window": 4096},
+        {"op": "inject", "source_port": 49153, "sequence": 4000, "acknowledgment": 0, "flags": ["syn"], "window": 4096, "mss": 536},
+        {"op": "expect_tx", "source_port": 7777, "destination_port": 49153, "sequence": {"capture": "server_b"}, "acknowledgment": 4001, "flags": ["syn", "ack"], "window": 8, "mss": 1460, "admission": "accept"},
+        {"op": "inject", "source_port": 49153, "sequence": 4001, "acknowledgment": {"ref": "server_b", "add": 1}, "flags": ["ack"], "window": 4096},
+        {"op": "expect_event", "kind": "acceptable"},
+        {"op": "accept", "as": "connection", "source_port": 49153},
+
+        {"op": "inject", "source_port": 49009, "destination_port": 7778, "sequence": 2009, "acknowledgment": 0, "flags": ["syn"], "window": 4096},
+        {"op": "inject", "source_port": 49152, "sequence": 3001, "acknowledgment": {"ref": "server_a", "add": 1}, "flags": ["psh", "ack"], "window": 4096, "payload": "0102"},
+        {"op": "expect_event", "kind": "readable"},
+        {"op": "expect_tx", "source_port": 7777, "destination_port": 49152, "sequence": {"ref": "server_a", "add": 1}, "acknowledgment": 3003, "flags": ["ack"], "window": 6},
+
+        {"op": "inject", "source_port": 49010, "destination_port": 7778, "sequence": 2010, "acknowledgment": 0, "flags": ["syn"], "window": 4096},
+        {"op": "inject", "source_port": 49153, "sequence": 4001, "acknowledgment": {"ref": "server_b", "add": 1}, "flags": ["psh", "ack"], "window": 4096, "payload": "1112"},
+        {"op": "expect_event", "kind": "readable"},
+        {"op": "expect_tx", "source_port": 7777, "destination_port": 49153, "sequence": {"ref": "server_b", "add": 1}, "acknowledgment": 4003, "flags": ["ack"], "window": 6},
+
+        {"op": "inject", "source_port": 49011, "destination_port": 7778, "sequence": 2011, "acknowledgment": 0, "flags": ["syn"], "window": 4096},
+        {"op": "inject", "source_port": 49152, "sequence": 3003, "acknowledgment": {"ref": "server_a", "add": 1}, "flags": ["psh", "ack"], "window": 4096, "payload": "0304"},
+        {"op": "expect_event", "kind": "readable"},
+        {"op": "expect_tx", "source_port": 7777, "destination_port": 49152, "sequence": {"ref": "server_a", "add": 1}, "acknowledgment": 3005, "flags": ["ack"], "window": 4},
+
+        {"op": "inject", "source_port": 49012, "destination_port": 7778, "sequence": 2012, "acknowledgment": 0, "flags": ["syn"], "window": 4096},
+        {"op": "inject", "source_port": 49153, "sequence": 4003, "acknowledgment": {"ref": "server_b", "add": 1}, "flags": ["psh", "ack"], "window": 4096, "payload": "1314"},
+        {"op": "expect_event", "kind": "readable"},
+        {"op": "expect_tx", "source_port": 7777, "destination_port": 49153, "sequence": {"ref": "server_b", "add": 1}, "acknowledgment": 4005, "flags": ["ack"], "window": 4},
+
+        {"op": "inject", "source_port": 49152, "sequence": 3005, "acknowledgment": {"ref": "server_a", "add": 1}, "flags": ["rst", "ack"], "window": 4096},
+        {"op": "expect_event", "kind": "closed", "reason": "reset"},
+        {"op": "inject", "source_port": 49153, "sequence": 4005, "acknowledgment": {"ref": "server_b", "add": 1}, "flags": ["rst", "ack"], "window": 4096},
+        {"op": "expect_event", "kind": "closed", "reason": "reset"},
+        {"op": "assert", "target": "stack.tcp_connection_count", "equals": 0}
+      ]
+    }
+  ]
+}

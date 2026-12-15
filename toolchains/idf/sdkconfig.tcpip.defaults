@@ -1,0 +1,11 @@
+# Copyright (C) 2026 Toit contributors.
+# Overrides for firmware that uses the Toit TCP/IP stack instead of lwIP.
+# Apply after the target's sdkconfig, for example:
+#   -DSDKCONFIG_DEFAULTS="toolchains/esp32/sdkconfig;toolchains/idf/sdkconfig.tcpip.defaults"
+CONFIG_LWIP_ENABLE=n
+CONFIG_ESP_NETIF_PROVIDE_CUSTOM_IMPLEMENTATION=y
+CONFIG_TOIT_ENABLE_IP=n
+CONFIG_TOIT_ENABLE_WIFI=n
+CONFIG_TOIT_ENABLE_ETHERNET=n
+CONFIG_TOIT_ENABLE_RAW_WIFI=y
+CONFIG_TOIT_SYSTEM_SOURCE="system/extensions/esp32/boot_tcpip.toit"

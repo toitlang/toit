@@ -16,7 +16,8 @@
 #include "../top.h"
 
 #if defined(TOIT_ESP32) && (!defined(CONFIG_IDF_TARGET_ESP32P4))
-#if defined(CONFIG_TOIT_ENABLE_WIFI) || defined(CONFIG_TOIT_ENABLE_ESPNOW)
+#if defined(CONFIG_TOIT_ENABLE_WIFI) || defined(CONFIG_TOIT_ENABLE_RAW_WIFI) || \
+    defined(CONFIG_TOIT_ENABLE_ESPNOW)
 
 #include "wifi_espnow_esp32.h"
 #include "../resource_pool.h"
@@ -30,5 +31,5 @@ ResourcePool<int, kInvalidWifiEspnow> wifi_espnow_pool(
 
 } // namespace toit
 
-#endif // CONFIG_TOIT_ENABLE_WIFI || CONFIG_TOIT_ENABLE_ESPNOW
+#endif // CONFIG_TOIT_ENABLE_WIFI || CONFIG_TOIT_ENABLE_RAW_WIFI || CONFIG_TOIT_ENABLE_ESPNOW
 #endif // TOIT_ESP32 && !CONFIG_IDF_TARGET_ESP32P4

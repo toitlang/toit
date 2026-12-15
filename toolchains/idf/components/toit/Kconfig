@@ -196,9 +196,9 @@ menu "Toit"
             depends on LWIP_ENABLE && ESP_NETIF_TCPIP_LWIP
             help
                 Includes the lwIP event source and the native TCP/UDP
-                primitives in the Toit binary. Disabling this option alone
-                does not remove ESP-IDF's lwIP component from the build; also
-                disable LWIP_ENABLE for a build without lwIP.
+                primitives in the Toit binary. The Toit TCP/IP stack uses
+                raw link primitives and works with this option disabled.
+                To remove ESP-IDF's lwIP component, also disable LWIP_ENABLE.
 
         config TOIT_ENABLE_ETHERNET
             boolean "Enable Ethernet drivers on ESP32"
@@ -213,6 +213,16 @@ menu "Toit"
             depends on TOIT_ENABLE_IP
             help
                 WIFI support in the Toit binary.
+
+        config TOIT_ENABLE_RAW_WIFI
+            boolean "Enable raw Wi-Fi frames for the Toit TCP/IP stack"
+            default n
+            depends on ESP_WIFI_ENABLED
+            help
+                Includes bounded Ethernet-frame RX/TX primitives without
+                ESP-NETIF or lwIP. This can be enabled with TOIT_ENABLE_IP and
+                LWIP_ENABLE disabled. It shares exclusive radio ownership
+                with legacy Wi-Fi and ESP-Now.
 
         config TOIT_ENABLE_ESPNOW
             boolean "Enable ESP-Now on ESP32"

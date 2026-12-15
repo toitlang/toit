@@ -79,6 +79,7 @@ namespace toit {
   fn(MbedTlsSocket)                     \
   fn(RsaGenerationResource)             \
   fn(CellularEvents)                    \
+  fn(RawWifiResource)                   \
 
 // When adding a class make sure that they all are subclasses of
 // the BleCallbackResource. If it isn't update the Min/MaxTag below.
@@ -133,6 +134,8 @@ namespace toit {
   fn(EspNowResourceGroup)               \
   fn(CellularResourceGroup)             \
   fn(UnixSocketResourceGroup)           \
+  fn(TapResourceGroup)                  \
+  fn(RawWifiResourceGroup)              \
 
 #define MAKE_ENUM(name)                 \
   name##Tag,                            \

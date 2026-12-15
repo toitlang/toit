@@ -39,6 +39,10 @@ monitor ResourceState_:
   clear-state bits:
     state_ &= ~bits
 
+  /** The accumulated state bits, without waiting or clearing. */
+  state -> int:
+    return state_
+
   dispose:
     if resource_:
       unregister-monitor-notifier_ group_ resource_

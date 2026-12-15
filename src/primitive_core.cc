@@ -2246,6 +2246,25 @@ PRIMITIVE(byte_array_new_external) {
   return result;
 }
 
+// Adds the bytes [from, to) of the argument to the RFC 1071 one's complement
+// sum `initial` and returns the folded 16-bit sum. A byte at an odd offset
+// relative to `from` is the high byte of its word, so callers can chain calls
+// over consecutive ranges as long as each range but the last has even length.
+PRIMITIVE(internet_checksum) {
+  ARGS(Blob, data, word, from, word, to, word, initial);
+  if (from < 0 || from > to || to > data.length() || initial < 0 || initial > 0xffff) FAIL(OUT_OF_BOUNDS);
+  const uint8* bytes = data.address();
+  uint32 sum = initial;
+  word index = from;
+  while (index + 1 < to) {
+    sum += (bytes[index] << 8) | bytes[index + 1];
+    index += 2;
+  }
+  if (index < to) sum += bytes[index] << 8;
+  while (sum > 0xffff) sum = (sum & 0xffff) + (sum >> 16);
+  return Smi::from(sum);
+}
+
 PRIMITIVE(byte_array_replace) {
   ARGS(MutableBlob, receiver, int, index, Blob, source_object, int, from, int, to);
   if (index < 0 || from < 0 || to < 0 || to > source_object.length()) FAIL(OUT_OF_BOUNDS);

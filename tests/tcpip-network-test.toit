@@ -1,0 +1,147 @@
+// Copyright (C) 2026 Toit contributors.
+// Use of this source code is governed by a Zero-Clause BSD license that can
+// be found in the tests/LICENSE file.
+
+import expect show *
+import net
+import monitor
+import net.udp as udp
+import net.tcpip show *
+import net.tcpip.dhcp4-server show DhcpServerConfig
+
+/** Two socket-level networks over a virtual link. */
+class Networks:
+  a/StackNetwork
+  b/StackNetwork
+  link-a/VirtualLink := VirtualLink
+  link-b/VirtualLink := VirtualLink
+
+  constructor --dhcp/bool=false:
+    link-a.connect link-b
+    a = StackNetwork "a" link-a (InterfaceConfig #[2, 0, 0, 0, 0, 1] #[10, 0, 0, 1])
+    if dhcp:
+      b = StackNetwork.unconfigured "b" link-b #[2, 0, 0, 0, 0, 2]
+    else:
+      b = StackNetwork "b" link-b (InterfaceConfig #[2, 0, 0, 0, 0, 2] #[10, 0, 0, 2])
+
+  close -> none:
+    a.close
+    b.close
+
+main:
+  test-tcp
+  test-udp
+  test-multicast
+  test-dhcp
+  test-close-wakes-readers
+  print "OK"
+
+test-tcp:
+  networks := Networks
+  try:
+    server := networks.b.tcp-listen 8080
+    done := monitor.Latch
+    task::
+      socket := server.accept
+      expect-not-null socket
+      total := 0
+      while data := socket.in.read:
+        total += data.size
+        socket.out.write data
+      socket.out.close
+      socket.close
+      done.set total
+    client := networks.a.tcp-connect (net.SocketAddress (net.IpAddress #[10, 0, 0, 2]) 8080)
+    expect-equals 8080 client.peer-address.port
+    payload := ByteArray 50_000: it & 0xff
+    received := ByteArray payload.size
+    got := 0
+    reader := task::
+      while data := client.in.read:
+        received.replace got data
+        got += data.size
+    client.out.write payload
+    client.out.close
+    with-timeout --ms=10_000:
+      while got < payload.size: sleep --ms=5
+    expect-equals payload received
+    expect-equals payload.size done.get
+    client.close
+    server.close
+  finally:
+    networks.close
+
+test-udp:
+  networks := Networks
+  try:
+    receiver := networks.b.udp-open --port=7000
+    sender := networks.a.udp-open
+    sender.send (udp.Datagram "ping".to-byte-array (net.SocketAddress (net.IpAddress #[10, 0, 0, 2]) 7000))
+    datagram := receiver.receive
+    expect-equals "ping" datagram.data.to-string
+    expect-equals #[10, 0, 0, 1] datagram.address.ip.raw
+    receiver.send (udp.Datagram "pong".to-byte-array datagram.address)
+    expect-equals "pong" sender.receive.data.to-string
+    // Connected socket API.
+    sender.connect (net.SocketAddress (net.IpAddress #[10, 0, 0, 2]) 7000)
+    sender.write "again".to-byte-array
+    expect-equals "again" receiver.read.to-string
+    receiver.close
+    sender.close
+  finally:
+    networks.close
+
+test-multicast:
+  networks := Networks
+  try:
+    group := net.IpAddress #[224, 0, 0, 251]
+    receiver := networks.b.udp-open-multicast --port=5353 --reuse-port
+    receiver.multicast-add-membership group
+    sender := networks.a.udp-open-multicast
+    sender.send (udp.Datagram "mdns".to-byte-array (net.SocketAddress group 5353))
+    datagram := receiver.receive
+    expect-equals "mdns" datagram.data.to-string
+    receiver.close
+    sender.close
+  finally:
+    networks.close
+
+test-dhcp:
+  networks := Networks --dhcp
+  try:
+    networks.a.start-dhcp-server --config=(DhcpServerConfig --pool-size=2)
+    networks.b.start-dhcp --hostname="b"
+    expect (networks.b.wait-for-ipv4 --timeout=(Duration --s=10))
+    expect-equals #[10, 0, 0, 2] networks.b.address.raw
+    expect-equals "bound" networks.b.dhcp-state
+    expect-equals ["10.0.0.1"] networks.b.dns-servers
+    // Sockets work on the acquired address.
+    server := networks.a.tcp-listen 9000
+    client := networks.b.tcp-connect (net.SocketAddress (net.IpAddress #[10, 0, 0, 1]) 9000)
+    accepted := server.accept
+    client.out.write "hi"
+    expect-equals "hi" accepted.in.read.to-string
+    client.close
+    accepted.close
+    server.close
+  finally:
+    networks.close
+
+test-close-wakes-readers:
+  networks := Networks
+  try:
+    server := networks.b.tcp-listen 8081
+    client := networks.a.tcp-connect (net.SocketAddress (net.IpAddress #[10, 0, 0, 2]) 8081)
+    accepted := server.accept
+    // Peer close ends the stream.
+    accepted.close
+    expect-null client.in.read
+    client.close
+    // Closing a listener wakes accept.
+    result := monitor.Latch
+    task:: result.set (server.accept == null)
+    sleep --ms=20
+    server.close
+    expect result.get
+  finally:
+    networks.close

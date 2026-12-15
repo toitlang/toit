@@ -84,6 +84,8 @@ namespace toit {
   M(one_wire, MODULE_ONE_WIRE)               \
   M(watchdog, MODULE_WATCHDOG)               \
   M(zephyr, MODULE_ZEPHYR)                   \
+  M(tap,     MODULE_TAP)                     \
+  M(raw_wifi, MODULE_RAW_WIFI)               \
 
 #define MODULE_WATCHDOG(PRIMITIVE)           \
   PRIMITIVE(start, 1)                        \
@@ -286,6 +288,7 @@ namespace toit {
   PRIMITIVE(firmware_mapping_copy, 5)        \
   PRIMITIVE(rtc_user_bytes, 0)               \
   PRIMITIVE(hostname, 0)                     \
+  PRIMITIVE(internet_checksum, 4)            \
 
 #define MODULE_TIMER(PRIMITIVE)              \
   PRIMITIVE(init, 0)                         \
@@ -320,6 +323,30 @@ namespace toit {
   PRIMITIVE(error_number, 1)                 \
   PRIMITIVE(error, 1)                        \
   PRIMITIVE(path, 2)                         \
+
+#define MODULE_TAP(PRIMITIVE)                \
+  PRIMITIVE(init, 0)                         \
+  PRIMITIVE(open, 2)                         \
+  PRIMITIVE(close, 2)                        \
+  PRIMITIVE(read, 2)                         \
+  PRIMITIVE(write, 4)                        \
+
+#define MODULE_RAW_WIFI(PRIMITIVE)           \
+  PRIMITIVE(init, 0)                         \
+  PRIMITIVE(open, 9)                         \
+  PRIMITIVE(close, 2)                        \
+  PRIMITIVE(read, 2)                         \
+  PRIMITIVE(write, 6)                        \
+  PRIMITIVE(status, 1)                       \
+  PRIMITIVE(connect, 1)                      \
+  PRIMITIVE(ipv4_ready, 2)                   \
+  PRIMITIVE(stats, 1)                        \
+  PRIMITIVE(ap_info, 1)                      \
+  PRIMITIVE(scan_start, 4)                   \
+  PRIMITIVE(scan_state, 2)                   \
+  PRIMITIVE(scan_read, 2)                    \
+  PRIMITIVE(scan_cancel, 2)                  \
+  PRIMITIVE(reconnect, 1)                    \
 
 #define MODULE_UDP(PRIMITIVE)                \
   PRIMITIVE(init, 0)                         \
@@ -1241,6 +1268,8 @@ Object* get_absolute_path(Process* process, const wchar_t* pathname, wchar_t* ou
 #define _A_T_SpiFlashResourceGroup(N, name)  MAKE_UNPACKING_MACRO(SpiFlashResourceGroup, N, name)
 #define _A_T_SignalResourceGroup(N, name) MAKE_UNPACKING_MACRO(SignalResourceGroup, N, name)
 #define _A_T_SocketResourceGroup(N, name) MAKE_UNPACKING_MACRO(SocketResourceGroup, N, name)
+#define _A_T_TapResourceGroup(N, name)    MAKE_UNPACKING_MACRO(TapResourceGroup, N, name)
+#define _A_T_RawWifiResourceGroup(N, name) MAKE_UNPACKING_MACRO(RawWifiResourceGroup, N, name)
 #define _A_T_TcpResourceGroup(N, name)    MAKE_UNPACKING_MACRO(TcpResourceGroup, N, name)
 #define _A_T_UnixSocketResourceGroup(N, name) MAKE_UNPACKING_MACRO(UnixSocketResourceGroup, N, name)
 #define _A_T_MbedTlsResourceGroup(N, name)MAKE_UNPACKING_MACRO(MbedTlsResourceGroup, N, name)
@@ -1321,6 +1350,7 @@ Object* get_absolute_path(Process* process, const wchar_t* pathname, wchar_t* ou
 #define _A_T_TouchResource(N, name)       MAKE_UNPACKING_MACRO(TouchResource, N, name)
 #define _A_T_PcntUnitResource(N, name)    MAKE_UNPACKING_MACRO(PcntUnitResource, N, name)
 #define _A_T_EspNowResource(N, name)      MAKE_UNPACKING_MACRO(EspNowResource, N, name)
+#define _A_T_RawWifiResource(N, name)     MAKE_UNPACKING_MACRO(RawWifiResource, N, name)
 #define _A_T_RmtResource(N, name)         MAKE_UNPACKING_MACRO(RmtResource, N, name)
 #define _A_T_RmtSyncManagerResource(N, name)  MAKE_UNPACKING_MACRO(RmtSyncManagerResource, N, name)
 #define _A_T_RmtSyncManagerResource(N, name)  MAKE_UNPACKING_MACRO(RmtSyncManagerResource, N, name)

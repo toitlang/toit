@@ -463,6 +463,22 @@ esp32:
 esp32-no-env: check-env check-esp32-env sdk
 	cmake -E env IDF_TARGET=$(IDF_TARGET) IDF_CCACHE_ENABLE=1 python$(EXE_SUFFIX) $(IDF_PY) -C toolchains/$(ESP32_CHIP) -B $(BUILD)/$(ESP32_CHIP) -p "$(ESP32_PORT)" build
 
+.PHONY: esp32-tcpip
+# Firmware with the Toit TCP/IP stack instead of lwIP, in a separate build
+# directory so it never disturbs the default sdkconfig.
+esp32-tcpip:
+	if [ "$(shell command -v xtensa-esp32-elf-g++)" = "" ]; then source '$(IDF_PATH)/export.sh'; fi; \
+	    $(MAKE) esp32-tcpip-no-env
+
+.PHONY: esp32-tcpip-no-env
+esp32-tcpip-no-env: check-env check-esp32-env sdk
+	cmake -E env IDF_TARGET=$(IDF_TARGET) IDF_CCACHE_ENABLE=1 python$(EXE_SUFFIX) $(IDF_PY) -C toolchains/$(ESP32_CHIP) -B "$(abspath $(BUILD))/$(ESP32_CHIP)-tcpip" -p "$(ESP32_PORT)" \
+	    -DSDKCONFIG="$(abspath $(BUILD))/$(ESP32_CHIP)-tcpip/sdkconfig" \
+	    -DSDKCONFIG_DEFAULTS="$(CURDIR)/toolchains/$(ESP32_CHIP)/sdkconfig;$(CURDIR)/toolchains/idf/sdkconfig.tcpip.defaults" \
+	    -DTOIT_SDK_DIR="$(abspath $(BUILD))/$(HOST)/sdk" \
+	    -DCOMPONENTS="main;toit" \
+	    build
+
 .PHONY: esp32c3
 esp32c3:
 	$(MAKE) IDF_TARGET=esp32c3 ESP32_CHIP=esp32c3 esp32
