@@ -318,6 +318,22 @@ whole run (median), base -> bracket; C++ generational for reference:
 | mixed 128 | 7466/544 -> 6049/535 (1980 -> 1938) | 8176/940 -> 6664/696 (2936 -> 2421) | 15935/1117 -> 13225/871 (3056 -> 2411) | 6280/183 (1878) |
 | hog 3 | 13793/1447 -> 5037/939 (2276 -> 1640) | 13793/1813 -> 5037/1041 (2782 -> 1910) | 30990/2198 -> 12852/1377 (2971 -> 2178) | 14364/194 (2676) |
 
+*Correction (2026-12-15, TIME.md, branch gc/time-study):* two
+yardsticks in the tables above are wrong. (1) The "C++ mark-sweep" column
+is the largest growth-phase mark-sweep of the C++ collector, at 6.6 /
+15.9 / 63.7 / 15.8 / 15.8 / 99 MB live, not at the row's live size (where
+the C++ compacts); at equal live size a forced C++ mark-sweep costs 36.2 /
+147.0 / 580.5 / 98.0 / 386.4 / 168.3 Minstr, and the proved sweep is
+0.85-0.93x of it in instructions, 0.6-1.2x in cycles (hog 2.1x). So the
+proved sweep is NOT 1.4-1.5x (large) or 5-6x (mixed) a C++ mark-sweep.
+(2) The "C++ gen" GC thread CPU (8 / 44 / 159 / 92 / 183 / 194 ms) is its
+old-space collections only; with its scavenges it is 81 / 256 / 1039 / 467
+/ 1178 / 2521 ms per run (loaded machine), and the proved sweep policy's
+total GC is 5.8 / 2.8 / 1.41 / 0.99 / 0.87 / 0.59x the C++'s in cycles,
+not 1.4-13x. The IPC reading below compares collections of different
+kinds; at equal live size the proved code's IPC is the C++'s or higher.
+
+
 Reading: time ratios against the C++ collector are worse than the
 instruction ratios on the small and the large heaps (large 8: 1.62x in
 instructions, 2.4x in thread CPU; large 32/128: 0.63-0.65x instructions,

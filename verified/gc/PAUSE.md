@@ -80,6 +80,17 @@ statement-preserving placement avoids its per-object size decode.
   0.8-0.86x (mixed) of the C++ compaction, bounded by mark + update +
   sweep regardless of fragmentation. Abandon criteria in 6.3.
 
+*Note (2026-12-15, TIME.md, branch gc/time-study):* the longest-pause
+yardstick here is right: re-measured with hardware counters, the C++
+collector's longest collection is its compaction on every workload but
+large 8, and at equal live size its forced mark-sweep costs 0.45-0.55x its
+compaction in cycles (as section 3 says). Two things this document did not
+weigh: the C++ collector's typical collection is a scavenge (66-87 % of its
+GC cycles per run), and in cycles (not instructions) the proved trace is
+cheaper than the C++ mark at equal live size (large 128: 185 against 283
+Mcycles). TIME.md sections 2-4.
+
+
 ## 1. Method
 
 Measurement copy `build/msrc` (git archive of the branch head) with the
