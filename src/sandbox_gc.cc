@@ -259,6 +259,21 @@ static bool sandbox_rust_minor_selected() {
 }
 #endif
 
+#if defined(TOIT_SANDBOX_RUST_GC_GEN) && defined(TOIT_SANDBOX_RUST_GC_SWEEP)
+// The combined modes (rust-minor-sweep[-all], rust-minor-evacuate[-all];
+// verified/gc/GENSWEEP.md section 8): the defaults of the size and waste
+// knobs differ from the sweep, evacuate and minor modes' (rust_sweep_min_bytes,
+// rust_evac_div, rust_gen_min_old_bytes).
+static bool sandbox_rust_combined_selected() {
+  SandboxGcMode mode = sandbox_gc_mode();
+  if (mode == SANDBOX_GC_RUST_MINOR_SWEEP || mode == SANDBOX_GC_RUST_MINOR_SWEEP_ALL) return true;
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  if (mode == SANDBOX_GC_RUST_MINOR_EVACUATE || mode == SANDBOX_GC_RUST_MINOR_EVACUATE_ALL) return true;
+#endif
+  return false;
+}
+#endif
+
 bool sandbox_copying_gc_wanted(Process* process) {
   if (process->program() == null) return false;
   switch (sandbox_gc_mode()) {
@@ -3092,9 +3107,11 @@ void SandboxRustCollector::verify_sweep(Chunk** chunks, uword* tused) {
 //     headroom), or a page more would exceed the heap's quota
 //     (ObjectHeap::max_heap_size; the fillers count against it, Space::size
 //     being pages);
-//   - the heap is smaller than TOIT_SANDBOX_GC_SWEEP_MIN_KB (default 1024 KB;
-//     0: no minimum): small heaps compact every time (SWEEP.md 1.3: half of
-//     a small heap's partly live page is dead after a collection);
+//   - the heap is smaller than TOIT_SANDBOX_GC_SWEEP_MIN_KB (default 1024 KB,
+//     0 in the combined modes; 0: no minimum): small heaps compact every
+//     time (SWEEP.md 1.3: half of a small heap's partly live page is dead
+//     after a collection; with minor collections the combined modes sweep
+//     them, GENSWEEP.md 8);
 //   - the waste the last sweep left (its fillers) is at least max(1 page,
 //     1/D of the pages it kept), D = TOIT_SANDBOX_GC_SWEEP_WASTE_DIV
 //     (default 8; 0: no waste trigger).
@@ -3102,8 +3119,8 @@ void SandboxRustCollector::verify_sweep(Chunk** chunks, uword* tused) {
 // TOIT_SANDBOX_GC=rust-evacuate[-all]; EVACUATE.md section 4) every rule
 // above stays, and the waste rule comes in two steps: when the waste is at
 // least max(1 page, 1/E of the kept pages), E = TOIT_SANDBOX_GC_EVAC_DIV
-// (default 32; 0: never), the collection evacuates (SWEEP_EVAC) if a target
-// page can be added (TwoSpaceHeap::rust_evac_room, the quota and the floor
+// (default 32, 8 in the combined modes; 0: never), the collection evacuates
+// (SWEEP_EVAC) if a target page can be added (TwoSpaceHeap::rust_evac_room, the quota and the floor
 // less the start bytes, leaves two pages; SandboxRustCollector::add_targets
 // admits each page the same way);
 // otherwise (no room for target pages: near the quota, or a sandboxed heap
@@ -3126,11 +3143,19 @@ enum RustSweepReason {
   SWEEP_SWEEP, SWEEP_HARD, SWEEP_BOUND, SWEEP_QUOTA, SWEEP_SMALL, SWEEP_WASTE, SWEEP_FORCED, SWEEP_OTHER, SWEEP_EVAC, SWEEP_REASONS
 };
 
+// TOIT_SANDBOX_GC_SWEEP_MIN_KB: KB of the heap's pages (Space::size). Default
+// 1024; 0 in the combined modes (GENSWEEP.md 8: with minor collections the
+// growth-phase collections of small heaps sweep, as the C++ collector's
+// mark-sweeps).
 static uword rust_sweep_min_bytes() {
   static word bytes = -1;
   if (bytes < 0) {
+    word fallback = 1024;
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+    if (sandbox_rust_combined_selected()) fallback = 0;
+#endif
     const char* value = getenv("TOIT_SANDBOX_GC_SWEEP_MIN_KB");
-    bytes = (value != null ? Utils::max<word>(atol(value), 0) : 1024) * KB;
+    bytes = (value != null ? Utils::max<word>(atol(value), 0) : fallback) * KB;
   }
   return static_cast<uword>(bytes);
 }
@@ -3145,11 +3170,18 @@ static uword rust_sweep_waste_div() {
 }
 
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+// TOIT_SANDBOX_GC_EVAC_DIV: a divisor of the kept pages' bytes. Default 32; 8
+// in the combined modes, the sweep's waste divisor (GENSWEEP.md 8: an
+// evacuation where the sweep mode would compact, none in the growth phase).
 static uword rust_evac_div() {
   static word div = -1;
   if (div < 0) {
+    word fallback = 32;
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+    if (sandbox_rust_combined_selected()) fallback = 8;
+#endif
     const char* value = getenv("TOIT_SANDBOX_GC_EVAC_DIV");
-    div = value != null ? Utils::max<word>(atol(value), 0) : 32;
+    div = value != null ? Utils::max<word>(atol(value), 0) : fallback;
   }
   return static_cast<uword>(div);
 }
@@ -3355,9 +3387,12 @@ static void rust_sweep_record(bool swept, int reason, uword pages_before, uword 
 // collection in both cases.
 //
 // Policy (hosts): generations are on once the old space is at least
-// TOIT_SANDBOX_GC_GEN_MIN_KB (default 1024); then a minor collection runs
-// when the young pages reach clamp(old / 8, 1 MB, 4 MB) (TOIT_SANDBOX_GC_
-// YOUNG_KB: a fixed size instead) and a page is to be added; a full
+// TOIT_SANDBOX_GC_GEN_MIN_KB (default 1024; 0 in the combined modes,
+// GENSWEEP.md 8); then a minor collection runs when the young pages reach
+// clamp(old / 8, 1 MB, 4 MB) (TOIT_SANDBOX_GC_YOUNG_DIV, _YOUNG_MIN_KB,
+// _YOUNG_MAX_KB; TOIT_SANDBOX_GC_YOUNG_KB: a fixed size instead; a trusted
+// heap's growth target, rust_gc_trusted_collect_first, may ask earlier) and
+// a page is to be added; a full
 // collection when the heap reaches its limit (twice the heap after the last
 // full collection, ObjectHeap::update_pending_limit: the old space has
 // doubled), when the last minor collection freed less than a quarter of
@@ -3372,9 +3407,18 @@ static word rust_gen_env(const char* name, word fallback) {
   return Utils::max<word>(atol(value), 0);
 }
 
+// TOIT_SANDBOX_GC_GEN_MIN_KB: KB of the old pages' used words
+// (rust_gen_old_bytes_, fillers included). Default 1024; 0 (always) in the
+// combined modes (GENSWEEP.md 8).
 static uword rust_gen_min_old_bytes() {
   static word value = -1;
-  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_GEN_MIN_KB", 1024) * KB;
+  if (value < 0) {
+    word fallback = 1024;
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+    if (sandbox_rust_combined_selected()) fallback = 0;
+#endif
+    value = rust_gen_env("TOIT_SANDBOX_GC_GEN_MIN_KB", fallback) * KB;
+  }
   return static_cast<uword>(value);
 }
 
