@@ -47,10 +47,10 @@ class RawWifiStatistics:
 /**
 An ESP32 Wi-Fi radio exposed as an Ethernet frame link.
 
-Association and reconnection are handled here; the native driver only moves
-  frames and reports link transitions. A station reconnects with exponential
-  backoff after a disconnect. The link is the sole owner of the radio and
-  cannot coexist with the legacy Wi-Fi or ESP-Now drivers.
+The native driver moves frames and reports link transitions. A station
+  reconnects with exponential backoff after a disconnect. A station link,
+  a SoftAP link and ESP-NOW can share the radio on one channel. Each link
+  has its own MAC address, receive queue and connection state.
 */
 class RawWifiLink extends ReactorLink:
   static RETRY-MINIMUM-MS_ ::= 1000

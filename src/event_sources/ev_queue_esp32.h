@@ -41,7 +41,8 @@ constexpr int RMT_EVENT_QUEUE_SIZE = 8;
 constexpr int ESPNOW_EVENT_QUEUE_SIZE = 3;
 constexpr int SPI_EVENT_QUEUE_SIZE = 12;
 constexpr int RAW_WIFI_QUEUE_SIZE = 8;
-constexpr int RAW_WIFI_EVENT_QUEUE_SIZE = RAW_WIFI_QUEUE_SIZE + 1;
+// Station and SoftAP each contribute a control queue and a data semaphore.
+constexpr int RAW_WIFI_EVENT_QUEUE_SIZE = 2 * (RAW_WIFI_QUEUE_SIZE + 1);
 
 struct GpioEvent {
   word pin;

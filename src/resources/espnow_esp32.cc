@@ -26,6 +26,7 @@
 #endif
 #include <esp_now.h>
 #include <esp_log.h>
+#include <freertos/semphr.h>
 
 #include "wifi_espnow_esp32.h"
 
@@ -73,7 +74,6 @@ class DatagramPool {
     }
     datagrams_ = _new Datagram[receive_queue_size];
     if (!datagrams_) {
-      free(buffer_);
       FAIL(MALLOC_FAILED);
     }
     queue_size_ = receive_queue_size;
@@ -199,6 +199,18 @@ enum class EspNowEvent {
 };
 
 static DatagramPool* datagram_pool;
+// Keep callback targets valid while the Wi-Fi task enqueues events or datagrams.
+static StaticSemaphore_t callback_mutex_storage;
+static SemaphoreHandle_t callback_mutex;
+
+class EspNowCallbackLocker {
+ public:
+  EspNowCallbackLocker() {
+    if (xSemaphoreTake(callback_mutex, portMAX_DELAY) != pdTRUE) FATAL("unable to lock ESP-NOW callbacks");
+  }
+  ~EspNowCallbackLocker() { xSemaphoreGive(callback_mutex); }
+};
+
 // Only one message can be sent at a time, so we only need one status variable.
 static esp_now_send_status_t tx_status;
 // The size of the event queue.
@@ -214,6 +226,8 @@ static QueueHandle_t event_queue;
 
 // This function is registered as callback and will then be called on the high-priority WiFi task.
 static void espnow_send_cb(const uint8* mac_addr, esp_now_send_status_t status) {
+  EspNowCallbackLocker locker;
+  if (event_queue == null) return;
   tx_status = status;
   auto event = EspNowEvent::SEND_DONE;
   auto ret = xQueueSend(event_queue, &event, 0);
@@ -225,6 +239,8 @@ static void espnow_send_cb(const uint8* mac_addr, esp_now_send_status_t status) 
 
 // This function is registered as callback and will then be called on the high-priority WiFi task.
 static void espnow_recv_cb(const esp_now_recv_info_t* esp_now_info, const uint8* data, int data_len) {
+  EspNowCallbackLocker locker;
+  if (event_queue == null) return;
   bool overflow_queue_size = false;
   bool overflow_buffer_size = false;
   bool success = datagram_pool->enqueue(esp_now_info->src_addr,
@@ -265,6 +281,8 @@ class EspNowResourceGroup : public ResourceGroup {
   EspNowResourceGroup(Process* process, EventSource* event_source)
       : ResourceGroup(process, event_source) {}
 
+  void tear_down() override;
+
   uint32_t on_event(Resource* r, word data, uint32_t state) {
     auto event = static_cast<EspNowEvent>(data);
     switch (event) {
@@ -285,85 +303,105 @@ class EspNowResource : public EventQueueResource {
   TAG(EspNowResource);
 
   EspNowResource(EspNowResourceGroup* group, QueueHandle_t queue)
-      : EventQueueResource(group, queue)
-      , id_(kInvalidWifiEspnow) {}
+      : EventQueueResource(group, queue) {}
 
   ~EspNowResource() override;
 
   bool receive_event(word* data) override;
+  DatagramPool* datagrams() { return &datagrams_; }
+  void enable_callbacks();
+  void disable_callbacks();
 
   // Returns null if the initializations succeeded.
-  Object* init(Process* process, Blob pmk, int buffer_byte_size, int receive_queue_size);
+  Object* init(Process* process, Blob pmk, int channel, int buffer_byte_size, int receive_queue_size);
 
  private:
   enum class State {
     CONSTRUCTED,
     ESPNOW_CLAIMED,
-    POOL_ALLOCATED,
+#if !defined(CONFIG_TOIT_ENABLE_RAW_WIFI)
     WIFI_INITTED,
     WIFI_STARTED,
+#endif
     ESPNOW_INITTED,
     SEND_CALLBACK_REGISTERED,
     RECEIVE_CALLBACK_REGISTERED,
-    FULLY_INITIALIZED,
   };
   State state_ = State::CONSTRUCTED;
-  int id_;
+  DatagramPool datagrams_;
+#if !defined(CONFIG_TOIT_ENABLE_RAW_WIFI)
+  int id_ = kInvalidWifiEspnow;
+#endif
 };
 
-EspNowResource::~EspNowResource() {
-  switch (state_) {
-    case State::FULLY_INITIALIZED:
-    case State::RECEIVE_CALLBACK_REGISTERED:
-      esp_now_unregister_recv_cb();
-      [[fallthrough]];
-    case State::SEND_CALLBACK_REGISTERED:
-      esp_now_unregister_send_cb();
-      [[fallthrough]];
-    case State::ESPNOW_INITTED:
-      esp_now_deinit();
-      [[fallthrough]];
-    case State::WIFI_STARTED:
-      esp_wifi_stop();
-      [[fallthrough]];
-    case State::WIFI_INITTED:
-      esp_wifi_deinit();
-      [[fallthrough]];
-    case State::POOL_ALLOCATED:
-      delete datagram_pool;
-      datagram_pool = NULL;
-      [[fallthrough]];
-    case State::ESPNOW_CLAIMED:
-      wifi_espnow_pool.put(id_);
-      [[fallthrough]];
-    case State::CONSTRUCTED:
-      vQueueDelete(event_queue);
-      event_queue = null;
+void EspNowResourceGroup::tear_down() {
+  for (auto resource : resources()) {
+    static_cast<EspNowResource*>(resource)->disable_callbacks();
   }
+  ResourceGroup::tear_down();
+}
+
+void EspNowResource::enable_callbacks() {
+  EspNowCallbackLocker locker;
+  ASSERT(event_queue == null);
+  datagram_pool = &datagrams_;
+  event_queue = queue();
+}
+
+void EspNowResource::disable_callbacks() {
+  // Wait for the Wi-Fi task before the event source drains and removes this queue.
+  EspNowCallbackLocker locker;
+  ASSERT(event_queue == queue());
+  event_queue = null;
+  datagram_pool = null;
+}
+
+EspNowResource::~EspNowResource() {
+  if (state_ >= State::RECEIVE_CALLBACK_REGISTERED) esp_now_unregister_recv_cb();
+  if (state_ >= State::SEND_CALLBACK_REGISTERED) esp_now_unregister_send_cb();
+  if (state_ >= State::ESPNOW_INITTED) esp_now_deinit();
+#if !defined(CONFIG_TOIT_ENABLE_RAW_WIFI)
+  if (state_ >= State::WIFI_STARTED) esp_wifi_stop();
+  if (state_ >= State::WIFI_INITTED) esp_wifi_deinit();
+#endif
+  vQueueDelete(queue());
+  if (state_ < State::ESPNOW_CLAIMED) return;
+#if defined(CONFIG_TOIT_ENABLE_RAW_WIFI)
+  release_espnow_radio();
+#else
+  wifi_espnow_pool.put(id_);
+#endif
 }
 
 Object* EspNowResource::init(Process* process,
                              Blob pmk,
+                             int channel,
                              int buffer_byte_size,
                              int receive_queue_size) {
+  esp_err_t err;
+#if defined(CONFIG_TOIT_ENABLE_RAW_WIFI)
+  err = acquire_espnow_radio(channel);
+  if (err != ESP_OK) return Primitive::os_error(err, process);
+#else
   id_ = wifi_espnow_pool.any();
   if (id_ == kInvalidWifiEspnow) FAIL(ALREADY_IN_USE);
+#endif
 
   state_ = State::ESPNOW_CLAIMED;
 
-  datagram_pool = _new DatagramPool();
-  if (datagram_pool == null) {
-    FAIL(MALLOC_FAILED);
+  if (callback_mutex == null) {
+    callback_mutex = xSemaphoreCreateMutexStatic(&callback_mutex_storage);
+    if (callback_mutex == null) FAIL(MALLOC_FAILED);
   }
-  state_ = State::POOL_ALLOCATED;
 
-  auto init_result = datagram_pool->init(buffer_byte_size, receive_queue_size);
+  auto init_result = datagrams_.init(buffer_byte_size, receive_queue_size);
   if (init_result != null) {
     return init_result;
   }
 
+#if !defined(CONFIG_TOIT_ENABLE_RAW_WIFI)
   wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-  esp_err_t err = esp_wifi_init(&cfg);
+  err = esp_wifi_init(&cfg);
   if (err != ESP_OK) return Primitive::os_error(err, process);
   state_ = State::WIFI_INITTED;
 
@@ -385,6 +423,10 @@ Object* EspNowResource::init(Process* process,
   err = esp_wifi_set_protocol(WIFI_IF_STA, protocol);
   if (err != ESP_OK) return Primitive::os_error(err, process);
 
+  err = esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
+  if (err != ESP_OK) return Primitive::os_error(err, process);
+#endif
+
   err = esp_now_init();
   if (err != ESP_OK) return Primitive::os_error(err, process);
   state_ = State::ESPNOW_INITTED;
@@ -402,7 +444,6 @@ Object* EspNowResource::init(Process* process,
     if (err != ESP_OK) return Primitive::os_error(err, process);
   }
 
-  state_ = State::FULLY_INITIALIZED;
   return null;
 }
 
@@ -507,44 +548,42 @@ PRIMITIVE(create) {
   if (pmk.length() > 0 && pmk.length() != 16) FAIL(INVALID_ARGUMENT);
   if (buffer_byte_size < 1) FAIL(INVALID_ARGUMENT);
   if (receive_queue_size < 1) FAIL(INVALID_ARGUMENT);
+#if defined(CONFIG_TOIT_ENABLE_RAW_WIFI)
+  if (channel < 0 || channel > 14) FAIL(INVALID_ARGUMENT);
+#else
+  if (channel < 1 || channel > 14) FAIL(INVALID_ARGUMENT);
+#endif
 
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
 
-  event_queue = xQueueCreate(kEventQueueSize, sizeof(EspNowEvent));
-  if (!event_queue) {
+  QueueHandle_t queue = xQueueCreate(kEventQueueSize, sizeof(EspNowEvent));
+  if (!queue) {
     FAIL(MALLOC_FAILED);
   }
 
   EspNowResource* resource =
-      _new EspNowResource(group, event_queue);
+      _new EspNowResource(group, queue);
   if (!resource) {
-    vQueueDelete(event_queue);
+    vQueueDelete(queue);
     FAIL(MALLOC_FAILED);
   }
 
-  // From now on the resource is in charge of all allocations. The
-  // event_queue, too, is now deleted by it.
-
-  Object* init_result = resource->init(process, pmk, buffer_byte_size, receive_queue_size);
+  Object* init_result = resource->init(process, pmk, channel, buffer_byte_size, receive_queue_size);
   if (init_result != null) {
     delete resource;
     return init_result;
   }
 
   group->register_resource(resource);
+  resource->enable_callbacks();
   proxy->set_external_address(resource);
-
-  esp_err_t err = esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
-  if (err != ESP_OK) {
-    return Primitive::os_error(err, process);
-  }
-
   return proxy;
 }
 
 PRIMITIVE(close) {
   ARGS(EspNowResource, resource);
+  resource->disable_callbacks();
   resource->resource_group()->unregister_resource(resource);
   resource_proxy->clear_external_address();
   return process->null_object();
@@ -561,13 +600,15 @@ PRIMITIVE(send) {
 
 PRIMITIVE(send_succeeded) {
   ARGS(EspNowResource, resource);
+  EspNowCallbackLocker locker;
   return BOOL(tx_status == ESP_NOW_SEND_SUCCESS);
 }
 
 PRIMITIVE(receive) {
   ARGS(EspNowResource, resource);
 
-  Datagram peeked = datagram_pool->peek();
+  auto datagrams = resource->datagrams();
+  Datagram peeked = datagrams->peek();
   if (!peeked.is_valid()) return process->null_object();
 
   ByteArray* mac = process->allocate_byte_array(6);
@@ -583,7 +624,7 @@ PRIMITIVE(receive) {
       if (data == null) FAIL(ALLOCATION_FAILED);
     }
 
-    bool success = datagram_pool->consume(peeked, ByteArray::Bytes(data).address());
+    bool success = datagrams->consume(peeked, ByteArray::Bytes(data).address());
     if (success) {
       memcpy(ByteArray::Bytes(mac).address(), peeked.mac, 6);
 
@@ -594,7 +635,7 @@ PRIMITIVE(receive) {
     }
 
     // The oldest datagram was discarded to make space for a new one.
-    peeked = datagram_pool->peek();
+    peeked = datagrams->peek();
     if (!peeked.is_valid()) FATAL("Expected valid datagram");
   }
 }
@@ -614,14 +655,28 @@ PRIMITIVE(add_peer) {
     if (static_cast<int>(phy_mode) == -1) FAIL(INVALID_ARGUMENT);
   }
 
+  esp_err_t err;
+  wifi_interface_t interface = WIFI_IF_STA;
+#if defined(CONFIG_TOIT_ENABLE_RAW_WIFI)
+  if (mode != -1 && (phy_mode == WIFI_PHY_MODE_LR ||
+                     phy_rate == WIFI_PHY_RATE_LORA_250K ||
+                     phy_rate == WIFI_PHY_RATE_LORA_500K)) {
+    uint8 protocols;
+    err = esp_wifi_get_protocol(interface, &protocols);
+    if (err != ESP_OK) return Primitive::os_error(err, process);
+    if ((protocols & WIFI_PROTOCOL_LR) == 0) return Primitive::os_error(ESP_ERR_NOT_SUPPORTED, process);
+  }
+#else
   wifi_mode_t wifi_mode;
-  esp_err_t err = esp_wifi_get_mode(&wifi_mode);
+  err = esp_wifi_get_mode(&wifi_mode);
   if (err != ESP_OK) return Primitive::os_error(err, process);
+  if (wifi_mode == WIFI_MODE_AP) interface = WIFI_IF_AP;
+#endif
 
   esp_now_peer_info_t peer;
   memset(&peer, 0, sizeof(esp_now_peer_info_t));
   peer.channel = channel;
-  peer.ifidx = wifi_mode == WIFI_MODE_AP ? WIFI_IF_AP : WIFI_IF_STA;
+  peer.ifidx = interface;
   memcpy(&peer.peer_addr, mac.address(), ESP_NOW_ETH_ALEN);
   if (key.length()) {
     peer.encrypt = true;
@@ -639,7 +694,9 @@ PRIMITIVE(add_peer) {
       .ersu = false,
       .dcm = false,
     };
+#if !defined(CONFIG_TOIT_ENABLE_RAW_WIFI)
     esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_LR);
+#endif
     err = esp_now_set_peer_rate_config(peer.peer_addr, &rate_config);
     if (err != ESP_OK) {
       esp_now_del_peer(peer.peer_addr);

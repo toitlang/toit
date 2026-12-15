@@ -5,16 +5,27 @@
 import expect show *
 import monitor
 import net
+import net.modules.dns as dns
 import net.tcpip show InterfaceConfig LinkEvent Stack StackNetwork VirtualLink
+import net.udp as udp
+import net.wifi as wifi
 import system.api.network show NetworkService NetworkServiceClient
+import system.api.wifi show WifiServiceClient
 
 import .tcpip-proxy-test show TestProvider
-import ..system.extensions.esp32.wifi-tcpip show RawWifiServiceProvider
+import ..system.extensions.esp32.wifi-tcpip show RawWifiServiceProvider WifiConfiguration_
+
+STATION-ADDRESS ::= #[192, 0, 2, 1]
+STATION-PEER ::= #[192, 0, 2, 2]
+AP-ADDRESS ::= #[200, 200, 200, 1]
+AP-PEER ::= #[200, 200, 200, 2]
 
 main:
   test-scan-records
   test-proxy-network-close
   test-proxy-network-close --link-failure
+  test-dual-provider --no-ap-first
+  test-dual-provider --ap-first
   print "OK"
 
 test-scan-records:
@@ -103,3 +114,138 @@ test-connect-timeout network/StackNetwork:
       network.tcp-connect (net.SocketAddress (net.IpAddress #[10, 0, 0, 3]) 40000)
   expect-equals DEADLINE-EXCEEDED-ERROR error
   expect (network.stack-do: | stack/Stack _ | stack.tcp-connections_.is-empty)
+
+class VirtualWifiProvider extends RawWifiServiceProvider:
+  station-link/FailingLink ::= FailingLink
+  ap-link/FailingLink ::= FailingLink
+  fail-station-open/bool := false
+
+  open-network configuration/WifiConfiguration_ -> net.Interface:
+    if configuration.ap:
+      return StackNetwork "wifi:ap" ap-link
+          InterfaceConfig #[2, 0, 0, 0, 0, 3] AP-ADDRESS --dns-servers=[AP-PEER]
+    if fail-station-open: throw "TEST_STATION_OPEN_FAILED"
+    return StackNetwork "wifi:sta" station-link
+        InterfaceConfig #[2, 0, 0, 0, 0, 1] STATION-ADDRESS --dns-servers=[STATION-PEER]
+
+  ap-info network/net.Interface -> List:
+    if network.name == "wifi:ap": throw "wifi is AP mode or not initialized"
+    return ["upstream", #[2, 0, 0, 0, 0, 2], -45, 0, 1]
+
+test-dual-provider --ap-first/bool:
+  provider := VirtualWifiProvider
+  station-peer := open-peer provider.station-link STATION-PEER #[2, 0, 0, 0, 0, 2]
+  ap-peer := open-peer provider.ap-link AP-PEER #[2, 0, 0, 0, 0, 4]
+  provider.install
+  client := WifiServiceClient
+  other-client := WifiServiceClient
+  try:
+    client.open
+    other-client.open
+    station-config := {wifi.CONFIG-SSID: "upstream"}
+    ap-config := {wifi.CONFIG-SSID: "local"}
+    ap := null
+    if ap-first:
+      ap = wifi.Client client --name=null (client.establish ap-config)
+      provider.fail-station-open = true
+      expect-throw "TEST_STATION_OPEN_FAILED": client.connect station-config
+      expect-equals AP-ADDRESS ap.address.raw
+      provider.fail-station-open = false
+    station := wifi.Client client --name=null (client.connect station-config)
+    if not ap: ap = wifi.Client client --name=null (client.establish ap-config)
+
+    expect-equals STATION-ADDRESS station.address.raw
+    expect-equals AP-ADDRESS ap.address.raw
+    expect-equals "upstream" station.access-point.ssid
+    expect-throw "wifi is AP mode or not initialized": ap.access-point
+    expect-throw "wifi already connected with different credentials":
+      client.connect {wifi.CONFIG-SSID: "different"}
+    expect-throw "wifi already established on channel 1":
+      client.establish {wifi.CONFIG-SSID: "local", wifi.CONFIG-CHANNEL: 2}
+    expect-not-null (catch: other-client.address station.handle_)
+    expect-not-null (catch: other-client.udp-open ap.handle_ null)
+    expect-not-null (catch: other-client.ap-info station.handle_)
+
+    with-timeout --ms=5000:
+      test-interface station station-peer
+      test-interface ap ap-peer
+      if ap-first:
+        ap.close
+        expect-null provider.ap-state_.module
+        expect-not station.is-closed
+        test-interface station station-peer
+      else:
+        additional-station := wifi.Client other-client --name=null (other-client.connect station-config)
+        station-closed := monitor.Latch
+        additional-closed := monitor.Latch
+        station.on-closed:: station-closed.set true
+        additional-station.on-closed:: additional-closed.set true
+        provider.station-link.fail
+        expect station-closed.get
+        expect additional-closed.get
+        expect-null provider.station-state_.module
+        expect-not ap.is-closed
+        test-interface ap ap-peer
+    station.close
+    ap.close
+    expect-null provider.station-state_.module
+    expect-null provider.ap-state_.module
+  finally:
+    other-client.close
+    client.close
+    provider.uninstall
+    station-peer.close
+    ap-peer.close
+
+open-peer link/VirtualLink address/ByteArray mac/ByteArray -> StackNetwork:
+  peer-link := VirtualLink
+  link.connect peer-link
+  return StackNetwork "peer" peer-link (InterfaceConfig mac address)
+
+test-interface network/net.Interface peer/StackNetwork:
+  dns-server := peer.udp-open --port=53
+  task::
+    datagram := dns-server.receive
+    if datagram:
+      query := dns.decode-packet datagram.data
+      answer := dns.AResource "peer.test" 60 peer.address
+      response := dns.create-dns-packet query.questions [answer] --id=query.id --is-response
+      dns-server.send (udp.Datagram response datagram.address)
+  try:
+    expect-list-equals [peer.address] (network.resolve "peer.test")
+  finally:
+    dns-server.close
+
+  sender := network.udp-open
+  receiver := peer.udp-open
+  multicast-group := net.IpAddress #[239, 0, 0, 42]
+  multicast := (network as udp.MulticastInterface).udp-open-multicast --port=9000
+  try:
+    multicast.multicast-add-membership multicast-group
+    sender.send (udp.Datagram #[1] receiver.local-address)
+    expect-equals network.address receiver.receive.address.ip
+    expect-equals network.address multicast.multicast-interface
+    receiver.send (udp.Datagram #[2] (net.SocketAddress multicast-group 9000))
+    expect-equals #[2] multicast.receive.data
+  finally:
+    multicast.close
+    receiver.close
+    sender.close
+
+  peer-server := peer.tcp-listen 0
+  listener := network.tcp-listen peer-server.local-address.port
+  try:
+    socket := network.tcp-connect peer-server.local-address
+    accepted := peer-server.accept
+    expect-equals network.address accepted.peer-address.ip
+    accepted.close
+    socket.close
+
+    socket = peer.tcp-connect listener.local-address
+    accepted = listener.accept
+    expect-equals peer.address accepted.peer-address.ip
+    accepted.close
+    socket.close
+  finally:
+    listener.close
+    peer-server.close

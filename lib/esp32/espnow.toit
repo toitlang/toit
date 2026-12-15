@@ -32,8 +32,8 @@ ESP-NOW only supports 20 peers, although one peer-slot can be used
 By default only 7 keys can be used. This can be changed in the
   sdkconfig, but that requires building a custom envelope.
 
-In theory, ESP-NOW can run at the same times as Wifi, but this library
-  currently does not support this.
+Builds with the Toit TCP/IP stack can use ESP-NOW on the same radio and
+  channel as Wi-Fi. Other builds give ESP-NOW exclusive use of the radio.
 
 # Examples
 
@@ -369,7 +369,10 @@ class Service:
     with a key. Any communication with peers that don't have their own local
     keys is unencrypted even if a master $key is provided.
 
-  The $channel parameter must be a valid WiFi channel number.
+  The $channel parameter is a Wi-Fi channel number from 1 to 14. When
+    Wi-Fi is already active on the shared radio, an explicit channel must
+    match its current channel. On builds with the Toit TCP/IP stack, set
+    $channel to 0 to follow the radio's current Wi-Fi channel.
 
   # Advanced
   The $buffer-byte-size parameter sets the size of the internal buffer used
@@ -396,7 +399,7 @@ class Service:
       --.channel=6
       --buffer-byte-size/int=2048
       --queue-size/int=8:
-    if not 0 < channel <= 14: throw "INVALID_ARGUMENT"
+    if not 0 <= channel <= 14: throw "INVALID_ARGUMENT"
     if buffer-byte-size < 1 or buffer-byte-size % 128 != 0:
       throw "INVALID_ARGUMENT"
 
@@ -457,7 +460,8 @@ class Service:
   /**
   Adds a peer with the given $address, $key, $mode and $rate.
 
-  The channel of the peer is set to the channel of the service.
+  The channel of the peer is set to the channel of the service. When the
+    service uses channel 0, the peer follows the radio's current channel.
 
   If a local $key is provided, it is used for any communication with that peer.
     That same $key is also encrypted with the master $key provided during
@@ -472,7 +476,8 @@ class Service:
     By default the one provided at construction is used.
 
   For long-range operation use $mode set to $MODE-LR and $rate set to $RATE-LORA-250K
-    or $RATE-LORA-500K.
+    or $RATE-LORA-500K. On a shared radio, Wi-Fi must already have the
+    long-range protocol enabled.
   */
   add-peer address/Address -> none
       --key/Key?=null

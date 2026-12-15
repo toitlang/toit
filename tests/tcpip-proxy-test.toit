@@ -15,6 +15,7 @@ import net.tcpip.stack show Stack
 import net.tcpip.tcp show STATE-CLOSED
 import system.api.network show NetworkService NetworkServiceClient
 import system.base.network show ProxyingNetworkServiceProvider
+import system.services show ServiceResource
 
 class TestProvider extends ProxyingNetworkServiceProvider:
   link/VirtualLink
@@ -42,12 +43,30 @@ class TestProvider extends ProxyingNetworkServiceProvider:
   close-network network/net.Interface -> none:
     network.close
 
+class SocketHookProvider extends TestProvider:
+  calls/List ::= []
+
+  constructor link/VirtualLink:
+    super link
+
+  udp-open client/int port/int? -> ServiceResource:
+    calls.add ["udp-open", port]
+    return super client port
+
+  tcp-connect client/int ip/ByteArray port/int -> ServiceResource:
+    calls.add ["tcp-connect", ip, port]
+    return super client ip port
+
+  tcp-listen client/int port/int -> ServiceResource:
+    calls.add ["tcp-listen", port]
+    return super client port
+
 main:
   link-a := VirtualLink
   link-b := VirtualLink
   link-a.connect link-b
   peer := StackNetwork "b" link-b (InterfaceConfig #[2, 0, 0, 0, 0, 2] #[10, 0, 0, 2])
-  provider := TestProvider link-a
+  provider := SocketHookProvider link-a
   provider.install
   try:
     selector := NetworkService.SELECTOR.restrict.allow --tag="tcpip-test"
@@ -57,6 +76,19 @@ main:
     test-echo-and-close network peer provider
     test-accepted-keep-alive network peer
     test-udp network peer
+    other-client := NetworkServiceClient selector
+    other-client.open
+    try:
+      expect-not-null (catch: other-client.udp-open network.handle_ null)
+      expect-not-null (catch: other-client.tcp-connect network.handle_ #[10, 0, 0, 2] 8080)
+      expect-not-null (catch: other-client.tcp-listen network.handle_ 8081)
+    finally:
+      other-client.close
+    expect-list-equals [
+      ["tcp-connect", #[10, 0, 0, 2], 8080],
+      ["tcp-listen", 8081],
+      ["udp-open", null],
+    ] provider.calls
     network.close
     client.close
   finally:

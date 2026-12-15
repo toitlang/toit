@@ -121,6 +121,11 @@ open config/Map? -> Client
 Establishes a soft AP with the given $ssid and $password credentials.
 
 If the $password is the empty string, the AP will be open.
+
+On ESP32 firmware using the Toit TCP/IP stack, a station and a soft AP
+  can run at the same time. They share one radio, so the station's network
+  determines the channel while it is associated. Use the returned client
+  to open sockets on the AP's network.
 */
 establish --ssid/string --password/string -> Client
     --ipv6/bool=false

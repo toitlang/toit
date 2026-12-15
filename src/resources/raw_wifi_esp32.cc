@@ -194,8 +194,13 @@ class RawWifiResource;
 
 // Close takes this mutex to wait for an in-flight Wi-Fi callback before
 // releasing the resource.
-static SemaphoreHandle_t raw_wifi_callback_mutex = null;
-static RawWifiResource* raw_wifi_resource = null;
+static SemaphoreHandle_t callback_mutex() {
+  static StaticSemaphore_t storage;
+  static SemaphoreHandle_t mutex = xSemaphoreCreateMutexStatic(&storage);
+  return mutex;
+}
+static RawWifiResource* interfaces[2] = {};
+static_assert(WIFI_IF_STA == 0 && WIFI_IF_AP == 1);
 
 class RawWifiResourceGroup : public ResourceGroup {
  public:
@@ -334,7 +339,7 @@ class RawWifiResource : public EventQueueResource {
 
   esp_err_t ap_info(wifi_ap_record_t* record) {
     MutexLocker locker(mutex_);
-    if (closing_) return ESP_ERR_INVALID_STATE;
+    if (closing_ || ap_ || scan_only_) return ESP_ERR_INVALID_STATE;
     return esp_wifi_sta_get_ap_info(record);
   }
 
@@ -453,9 +458,7 @@ class RawWifiResource : public EventQueueResource {
  private:
   enum InitializationState {
     CONSTRUCTED,
-    WIFI_CLAIMED,
-    RING_INITIALIZED,
-    WIFI_INITIALIZED,
+    SLOT_CLAIMED,
     EVENT_HANDLER_REGISTERED,
     WIFI_STARTED,
   };
@@ -471,7 +474,7 @@ class RawWifiResource : public EventQueueResource {
   wifi_interface_t interface_;
   portMUX_TYPE spinlock_;
   InitializationState initialization_state_ = CONSTRUCTED;
-  int wifi_id_ = kInvalidWifiEspnow;
+  esp_event_handler_instance_t handler_ = null;
   int connected_stations_ = 0;
   // Link state, guarded by spinlock_.
   bool connected_ = false;
@@ -536,14 +539,14 @@ class RawWifiResource : public EventQueueResource {
 
 // Wi-Fi task context: the driver hands us a frame it owns. Retained frames
 // are released by the VM after processing; everything else is released here.
+template <wifi_interface_t interface>
 static esp_err_t raw_wifi_receive(void* buffer, uint16_t length, void* eb) {
   if (eb == null) return ESP_OK;
   bool retained = false;
   {
-    MutexLocker locker(raw_wifi_callback_mutex);
-    if (raw_wifi_resource != null) {
-      retained = raw_wifi_resource->enqueue_frame(eb, unvoid_cast<uint8*>(buffer), length);
-    }
+    MutexLocker locker(callback_mutex());
+    auto resource = interfaces[interface];
+    if (resource != null) retained = resource->enqueue_frame(eb, unvoid_cast<uint8*>(buffer), length);
   }
   if (!retained) esp_wifi_internal_free_rx_buffer(eb);
   return ESP_OK;
@@ -556,7 +559,7 @@ void RawWifiResource::wifi_event_handler(void* argument, esp_event_base_t event_
 }
 
 void RawWifiResource::handle_wifi_event(int32_t event_id, void* event_data) {
-  if (event_id == WIFI_EVENT_SCAN_DONE) {
+  if (!ap_ && event_id == WIFI_EVENT_SCAN_DONE) {
     {
       MutexLocker locker(mutex_);
       auto event = unvoid_cast<wifi_event_sta_scan_done_t*>(event_data);
@@ -575,7 +578,7 @@ void RawWifiResource::handle_wifi_event(int32_t event_id, void* event_data) {
         first = connected_stations_++ == 0;
       }
       if (first) {
-        esp_err_t error = esp_wifi_internal_reg_rxcb(interface_, raw_wifi_receive);
+        esp_err_t error = esp_wifi_internal_reg_rxcb(interface_, raw_wifi_receive<WIFI_IF_AP>);
         if (error == ESP_OK) set_link(true, 0);
         else note_failure(error);
       }
@@ -595,23 +598,13 @@ void RawWifiResource::handle_wifi_event(int32_t event_id, void* event_data) {
     }
     return;
   }
-  if (event_id == WIFI_EVENT_STA_START) {
-    {
-      MutexLocker locker(mutex_);
-      station_started_ = true;
-    }
-    if (!scan_only_) {
-      esp_err_t error = connect();
-      if (error != ESP_OK) note_failure(error);
-    }
-    wake_scan();
-  } else if (event_id == WIFI_EVENT_STA_CONNECTED) {
-    esp_err_t error = esp_wifi_internal_reg_rxcb(interface_, raw_wifi_receive);
+  if (event_id == WIFI_EVENT_STA_CONNECTED) {
+    esp_err_t error = esp_wifi_internal_reg_rxcb(interface_, raw_wifi_receive<WIFI_IF_STA>);
     if (error == ESP_OK) set_link(true, 0);
     else note_failure(error);
   } else if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
     auto event = unvoid_cast<wifi_event_sta_disconnected_t*>(event_data);
-    int reason = event == null ? WIFI_REASON_UNSPECIFIED : event->reason;
+    int reason = event == null ? static_cast<int>(WIFI_REASON_UNSPECIFIED) : event->reason;
     ESP_LOGW("raw_wifi", "station disconnected: reason %d", reason);
     esp_wifi_internal_reg_rxcb(interface_, null);
     set_link(false, reason);
@@ -628,31 +621,13 @@ Object* RawWifiResource::init(Process* process, const uint8* ssid, int ssid_leng
                               const char* password, int channel, int frame_capacity,
                               int queue_size, bool broadcast, bool power_save) {
   scan_only_ = !ap_ && ssid_length == 0;
-  if (raw_wifi_callback_mutex == null) {
-    raw_wifi_callback_mutex = xSemaphoreCreateMutex();
-    if (raw_wifi_callback_mutex == null) FAIL(MALLOC_FAILED);
-  }
-  wifi_id_ = wifi_espnow_pool.any();
-  if (wifi_id_ == kInvalidWifiEspnow) FAIL(ALREADY_IN_USE);
-  initialization_state_ = WIFI_CLAIMED;
-
   if (!ring_.init(frame_capacity, queue_size)) FAIL(MALLOC_FAILED);
-  initialization_state_ = RING_INITIALIZED;
-
-  wifi_init_config_t init_config = WIFI_INIT_CONFIG_DEFAULT();
-  init_config.nvs_enable = 0;
-  if (!OS::use_spiram_for_heap()) {
-    init_config.cache_tx_buf_num = 0;
-    init_config.feature_caps &= ~CONFIG_FEATURE_CACHE_TX_BUF_BIT;
+  {
+    MutexLocker locker(callback_mutex());
+    if (interfaces[interface_] != null) FAIL(ALREADY_IN_USE);
+    interfaces[interface_] = this;
   }
-  esp_err_t error = esp_wifi_init(&init_config);
-  if (error != ESP_OK) return Primitive::os_error(error, process);
-  initialization_state_ = WIFI_INITIALIZED;
-
-  error = esp_wifi_set_storage(WIFI_STORAGE_RAM);
-  if (error != ESP_OK) return Primitive::os_error(error, process);
-  error = esp_wifi_set_mode(ap_ ? WIFI_MODE_AP : WIFI_MODE_STA);
-  if (error != ESP_OK) return Primitive::os_error(error, process);
+  initialization_state_ = SLOT_CLAIMED;
 
   wifi_config_t config = {};
   if (ap_) {
@@ -671,25 +646,28 @@ Object* RawWifiResource::init(Process* process, const uint8* ssid, int ssid_leng
     config.sta.channel = channel;
     config.sta.scan_method = channel == 0 ? WIFI_ALL_CHANNEL_SCAN : WIFI_FAST_SCAN;
   }
-  if (!scan_only_) {
-    error = esp_wifi_set_config(interface_, &config);
-    if (error != ESP_OK) return Primitive::os_error(error, process);
-  }
-
-  error = esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, this);
+  // The legacy event registration API replaces an existing registration
+  // with the same handler. Each interface needs its own instance.
+  esp_err_t error = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler,
+                                                        this, &handler_);
   if (error != ESP_OK) return Primitive::os_error(error, process);
   initialization_state_ = EVENT_HANDLER_REGISTERED;
-
-  {
-    MutexLocker locker(raw_wifi_callback_mutex);
-    ASSERT(raw_wifi_resource == null);
-    raw_wifi_resource = this;
-  }
-
-  error = esp_wifi_start();
+  error = acquire_wifi_interface(interface_, scan_only_ ? null : &config, power_save);
   if (error != ESP_OK) return Primitive::os_error(error, process);
   initialization_state_ = WIFI_STARTED;
-  if (!power_save) esp_wifi_set_ps(WIFI_PS_NONE);
+
+  // The station may already be running for ESP-NOW. In that case the
+  // driver does not post another STA_START when this client attaches.
+  if (!ap_) {
+    {
+      MutexLocker locker(mutex_);
+      station_started_ = true;
+    }
+    if (!scan_only_) {
+      error = connect();
+      if (error != ESP_OK) return Primitive::os_error(error, process);
+    }
+  }
   return null;
 }
 
@@ -705,13 +683,8 @@ RawWifiResource::~RawWifiResource() {
     scan_record_.discard();
   }
   if (initialization_state_ >= EVENT_HANDLER_REGISTERED) {
-    esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler);
-    esp_wifi_internal_reg_rxcb(interface_, null);
-    {
-      // Also waits for a callback that is still enqueuing a frame.
-      MutexLocker locker(raw_wifi_callback_mutex);
-      if (raw_wifi_resource == this) raw_wifi_resource = null;
-    }
+    esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, handler_);
+    if (initialization_state_ >= WIFI_STARTED) esp_wifi_internal_reg_rxcb(interface_, null);
   }
   release_frame();
   if (*frame_view_ != null) frame_view_.unlink();
@@ -721,10 +694,15 @@ RawWifiResource::~RawWifiResource() {
       esp_wifi_scan_stop();
       esp_wifi_clear_ap_list();
     }
-    esp_wifi_stop();
+    release_wifi_interface(interface_);
   }
-  if (initialization_state_ >= WIFI_INITIALIZED) esp_wifi_deinit();
-  if (initialization_state_ >= WIFI_CLAIMED) wifi_espnow_pool.put(wifi_id_);
+  if (initialization_state_ >= SLOT_CLAIMED) {
+    // Keep the slot reserved through teardown. Callbacks see connected_
+    // cleared under the spinlock and cannot enqueue any more frames.
+    MutexLocker locker(callback_mutex());
+    ASSERT(interfaces[interface_] == this);
+    interfaces[interface_] = null;
+  }
   vSemaphoreDelete(mutex_);
   vSemaphoreDelete(data_semaphore_);
   vQueueDelete(event_queue_);

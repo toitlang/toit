@@ -14,7 +14,7 @@ import system.firmware
 import system.storage
 import system.api.network show NetworkService
 import system.api.wifi show WifiService
-import system.base.network show ProxyingNetworkServiceProvider NetworkResource
+import system.base.network show ProxyingNetworkServiceProviderBase NetworkModule NetworkState
 
 // Open the bucket only on the first request that needs persisted Wi-Fi settings.
 bucket_/storage.Bucket ::= storage.Bucket.open --flash "toitlang.org/wifi"
@@ -23,9 +23,9 @@ bucket_/storage.Bucket ::= storage.Bucket.open --flash "toitlang.org/wifi"
 The Wi-Fi network provider backed by the Toit TCP/IP stack.
 
 It serves the $WifiService and $NetworkService selectors, and proxies socket
-  operations to a $StackNetwork running on a $RawWifiLink in the system process.
+  operations to the station and access point networks in the system process.
 */
-class RawWifiServiceProvider extends ProxyingNetworkServiceProvider:
+class RawWifiServiceProvider extends ProxyingNetworkServiceProviderBase:
   static WIFI-CONFIG-STORE-KEY ::= "system/wifi"
   static CONNECT-TIMEOUT_ ::= Duration --s=24
   static DHCP-TIMEOUT_ ::= Duration --s=16
@@ -34,8 +34,8 @@ class RawWifiServiceProvider extends ProxyingNetworkServiceProvider:
 
   logger_/log.Logger ::= log.default.with-name "wifi"
 
-  requested_/WifiConfiguration_? := null
-  current_/WifiConfiguration_? := null
+  station-state_/NetworkState ::= NetworkState
+  ap-state_/NetworkState ::= NetworkState
 
   constructor:
     super "system/wifi/esp32" --major=0 --minor=1
@@ -50,8 +50,7 @@ class RawWifiServiceProvider extends ProxyingNetworkServiceProvider:
     if index == WifiService.CONNECT-INDEX: return connect client arguments
     if index == WifiService.ESTABLISH-INDEX: return establish client arguments
     if index == WifiService.AP-INFO-INDEX:
-      (resource client arguments) as NetworkResource
-      return ap-info
+      return ap-info (network-for client arguments)
     if index == WifiService.SCAN-INDEX: return scan arguments
     if index == WifiService.CONFIGURE-INDEX: return configure arguments
     if index == NetworkService.SOCKET-WRITE-INDEX:
@@ -86,25 +85,13 @@ class RawWifiServiceProvider extends ProxyingNetworkServiceProvider:
     else: bucket_.remove WIFI-CONFIG-STORE-KEY
 
   acquire_ client/int requested/WifiConfiguration_ -> List:
-    state_.up:
-      requested_ = requested
-      this
-    try:
-      network := network_
-      current := current_
-      if not network or network.is-closed or not current: throw "Network closed"
-      current.check-compatible requested
-      result := [null, proxy-mask | NetworkService.PROXY-QUARANTINE, network.name]
-      result[0] = (NetworkResource this client state_ --notifiable).serialize-for-rpc
-      return result
-    finally: | is-exception _ |
-      if is-exception:
-        critical-do --respect-deadline=false:
-          catch --trace: state_.down
+    state := requested.ap ? ap-state_ : station-state_
+    return acquire-network client state --create=(: WifiNetworkModule_ this requested):
+      | module/WifiNetworkModule_ |
+      module.configuration.check-compatible requested
+      module.network
 
-  open-network -> net.Interface:
-    configuration := requested_
-    requested_ = null
+  open-network configuration/WifiConfiguration_ -> net.Interface:
     radio := RawWifiLink configuration.ssid
         --password=configuration.password
         --ap=configuration.ap
@@ -133,7 +120,6 @@ class RawWifiServiceProvider extends ProxyingNetworkServiceProvider:
           logger_.info "network address dynamically assigned through dhcp" --tags={"ip": network.address}
         else if not configuration.ipv6 or network.ipv6-addresses.is-empty:
           throw "IP_ASSIGN_FAILED"
-      current_ = configuration
       return network
     finally: | is-exception _ |
       if is-exception:
@@ -142,41 +128,55 @@ class RawWifiServiceProvider extends ProxyingNetworkServiceProvider:
             if network: network.close
             else: radio.close
 
-  close-network network/net.Interface -> none:
-    current_ = null
-    network.on-closed null
-    network.close
-
-  ap-info -> List:
-    network := network_
-    if not network or network.is-closed: throw "Network closed"
-    return convert-records_ (network as WifiStackNetwork_).radio.ap-info
+  ap-info network/net.Interface -> List:
+    radio := (network as WifiStackNetwork_).radio
+    if radio.ap: throw "wifi is AP mode or not initialized"
+    return convert-records_ radio.ap-info
 
   scan config/Map -> List:
     channels/ByteArray := config[wifi.CONFIG-SCAN-CHANNELS]
     passive/bool := config[wifi.CONFIG-SCAN-PASSIVE]
     period/int := config[wifi.CONFIG-SCAN-PERIOD]
-    connected := state_.up --if-unconnected=:
-      // Scan with a temporary station that never associates.
+    module := station-state_.up --if-unconnected=:
+      // Scan with a temporary station that never associates, even if the AP is running.
       radio := RawWifiLink "" --scan-only --frame-capacity=64 --receive-queue-size=1
       try:
         return convert-records_ (radio.scan channels --passive=passive --period-ms=period)
       finally:
         critical-do --respect-deadline=false: radio.close
     try:
-      network := network_
+      network := (module as WifiNetworkModule_).network
       if not network or network.is-closed: throw "Network closed"
       radio := (network as WifiStackNetwork_).radio
-      if radio.ap: throw "wifi is AP mode or not initialized"
       return convert-records_ (radio.scan channels --passive=passive --period-ms=period)
     finally:
-      critical-do --respect-deadline=false: state_.down
+      critical-do --respect-deadline=false: station-state_.down
 
   /** Converts native byte SSIDs to the strings the Wi-Fi service returns. */
   static convert-records_ records/List -> List:
     for offset := 0; offset < records.size; offset += 5:
       records[offset] = (records[offset] as ByteArray).to-string-non-throwing
     return records
+
+/** Owns one station or AP interface for the duration of a connection. */
+class WifiNetworkModule_ implements NetworkModule:
+  provider_/RawWifiServiceProvider
+  configuration/WifiConfiguration_
+  network/net.Interface? := null
+
+  constructor .provider_ .configuration:
+
+  connect -> none:
+    opened := provider_.open-network configuration
+    network = opened
+    opened.on-closed:: disconnect
+    if not network: throw "Network closed"
+
+  disconnect -> none:
+    opened := network
+    if not opened: return
+    network = null
+    provider_.close-proxied-network opened: opened.close
 
 class WifiConfiguration_:
   ssid/string
@@ -199,8 +199,6 @@ class WifiConfiguration_:
     broadcast = ap ? (config.get wifi.CONFIG-BROADCAST --if-absent=: true) : true
 
   check-compatible requested/WifiConfiguration_ -> none:
-    if ap != requested.ap:
-      throw (ap ? "wifi already established in AP mode" : "wifi already connected in STA mode")
     if ssid != requested.ssid or password != requested.password:
       if ap: throw "wifi already established with different credentials"
       throw "wifi already connected with different credentials"

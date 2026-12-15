@@ -293,16 +293,8 @@ abstract class CloseableNetwork:
 
 // ----------------------------------------------------------------------------
 
-/**
-The $ProxyingNetworkServiceProvider makes it easy to proxy a network
-  interface and expose it as a provided service. The service can then
-  be used across process boundaries, which makes it possible to run
-  network drivers separate from the rest of the system.
-*/
-abstract class ProxyingNetworkServiceProvider extends ServiceProvider
-    implements NetworkModule ServiceHandler:
-  state_/NetworkState ::= NetworkState
-  network_/net.Interface? := null
+/** Serves network operations for the interface bound to each resource. */
+abstract class ProxyingNetworkServiceProviderBase extends ServiceProvider implements ServiceHandler:
 
   constructor name/string --major/int --minor/int --patch/int=0:
     super name --major=major --minor=minor --patch=patch
@@ -317,20 +309,7 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
   */
   abstract proxy-mask -> int
 
-  /**
-  Opens the proxied network.
-
-  Subclasses may decide to use the call to establish the underlying
-    connection in which case the call may throw exceptions and
-    possibly time out. In case of such exceptions, $close-network
-    is not called.
-  */
-  abstract open-network -> net.Interface
-
-  /**
-  Closes the proxied network.
-  */
-  abstract close-network network/net.Interface -> none
+  abstract connect client/int -> List
 
   /**
   Requests quarantining the network identified by $name.
@@ -361,23 +340,20 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
     if index == NetworkService.CONNECT-INDEX:
       return connect client
     if index == NetworkService.ADDRESS-INDEX:
-      return address (resource client arguments)
+      return address ((resource client arguments) as ProxyingNetworkResource_)
     if index == NetworkService.RESOLVE-INDEX:
-      return resolve (resource client arguments[0]) arguments[1]
+      return resolve ((resource client arguments[0]) as ProxyingNetworkResource_) arguments[1]
     if index == NetworkService.QUARANTINE-INDEX:
       return quarantine arguments
 
-    if index == NetworkService.UDP-OPEN-INDEX or index == NetworkService.UDP-OPEN-MULTICAST-INDEX or
-        index == NetworkService.TCP-CONNECT-INDEX or index == NetworkService.TCP-LISTEN-INDEX:
-      (resource client arguments[0]) as NetworkResource
-      if not network_ or network_.is-closed: throw "Network closed"
-
     if index == NetworkService.UDP-OPEN-INDEX:
-      return udp-open client arguments[1]
+      network := network-for client arguments[0]
+      return udp-open client arguments[1] --network=network
     if index == NetworkService.UDP-OPEN-MULTICAST-INDEX:
-      if not network_ is udp.MulticastInterface: throw "UNSUPPORTED"
+      network := network-for client arguments[0]
+      if not network is udp.MulticastInterface: throw "UNSUPPORTED"
       address := arguments[1]
-      socket ::= (network_ as udp.MulticastInterface).udp-open-multicast
+      socket ::= (network as udp.MulticastInterface).udp-open-multicast
           --port=arguments[2]
           --if-addr=(arguments[3] ? net.IpAddress arguments[3] : null)
           --reuse-address=arguments[4]
@@ -398,9 +374,11 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
       return socket.connect (convert-to-socket-address_ arguments 1)
 
     if index == NetworkService.TCP-CONNECT-INDEX:
-      return tcp-connect client arguments[1] arguments[2]
+      network := network-for client arguments[0]
+      return tcp-connect client arguments[1] arguments[2] --network=network
     if index == NetworkService.TCP-LISTEN-INDEX:
-      return tcp-listen client arguments[1]
+      network := network-for client arguments[0]
+      return tcp-listen client arguments[1] --network=network
     if index == NetworkService.TCP-ACCEPT-INDEX:
       socket ::= convert-to-socket_ client arguments
       accepted := socket.accept
@@ -470,16 +448,90 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
     resource ::= (resource client handle) as ProxyingSocketResource_
     return resource.socket
 
+  /** Returns the live interface identified by the client's network handle. */
+  network-for client/int handle/int -> net.Interface:
+    return ((resource client handle) as ProxyingNetworkResource_).active-network
+
+  address resource/ServiceResource -> ByteArray:
+    return (resource as ProxyingNetworkResource_).active-network.address.to-byte-array
+
+  resolve resource/ServiceResource host/string -> List:
+    results ::= (resource as ProxyingNetworkResource_).active-network.resolve host
+    return results.map: it.to-byte-array
+
+  udp-open client/int port/int? --network/net.Interface -> ServiceResource:
+    return ProxyingSocketResource_ this client (network.udp-open --port=port)
+
+  tcp-connect client/int ip/ByteArray port/int --network/net.Interface -> ServiceResource:
+    socket := network.tcp-connect (net.IpAddress ip).stringify port
+    return ProxyingSocketResource_ this client socket
+
+  tcp-listen client/int port/int --network/net.Interface -> ServiceResource:
+    return ProxyingSocketResource_ this client (network.tcp-listen port)
+
+  /** Acquires the module and binds a client resource to its interface. */
+  acquire-network client/int state/NetworkState [--create] [get-network] -> List:
+    module := state.up create
+    try:
+      network := get-network.call module
+      if not network or network.is-closed: throw "Network closed"
+      result := [null, proxy-mask | NetworkService.PROXY-QUARANTINE, network.name]
+      result[0] = (ProxyingNetworkResource_ this client state network).serialize-for-rpc
+      return result
+    finally: | is-exception _ |
+      if is-exception:
+        critical-do --respect-deadline=false:
+          catch --trace: state.down
+
+  /** Closes the interface and notifies the clients that hold resources for it. */
+  close-proxied-network network/net.Interface [close] -> none:
+    try:
+      network.on-closed null
+      close.call network
+    finally:
+      critical-do --respect-deadline=false:
+        resources-do: | resource/ServiceResource |
+          if resource is ProxyingNetworkResource_ and
+              not resource.is-closed and identical (resource as ProxyingNetworkResource_).network network:
+            resource.notify_ NetworkService.NOTIFY-CLOSED --close
+
+class ProxyingNetworkResource_ extends NetworkResource:
+  network/net.Interface
+
+  constructor provider/ServiceProvider client/int state/NetworkState .network:
+    super provider client state --notifiable
+
+  active-network -> net.Interface:
+    if network.is-closed: throw "Network closed"
+    return network
+
+/**
+Proxies an interface through the network service and keeps it open while a
+  client holds a resource for it.
+*/
+abstract class ProxyingNetworkServiceProvider extends ProxyingNetworkServiceProviderBase
+    implements NetworkModule:
+  state_/NetworkState ::= NetworkState
+  network_/net.Interface? := null
+
+  constructor name/string --major/int --minor/int --patch/int=0:
+    super name --major=major --minor=minor --patch=patch
+
+  /**
+  Opens the proxied network.
+
+  Subclasses may decide to use the call to establish the underlying
+    connection in which case the call may throw exceptions and
+    possibly time out. In case of such exceptions, $close-network
+    is not called.
+  */
+  abstract open-network -> net.Interface
+
+  /** Closes the proxied network. */
+  abstract close-network network/net.Interface -> none
+
   connect client/int -> List:
-    // We use 'this' service definition as the network module, so we get told
-    // when the module disconnects as a result of calling $NetworkState.down.
-    state_.up: this
-    resource := NetworkResource this client state_ --notifiable
-    return [
-      resource.serialize-for-rpc,
-      proxy-mask | NetworkService.PROXY-QUARANTINE,
-      network_.name
-    ]
+    return acquire-network client state_ --create=(: this): network_
 
   connect -> none:
     network := open-network
@@ -491,32 +543,29 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
     network := network_
     if not network: return
     network_ = null
-    try:
-      close-network network
-    finally:
-      critical-do --respect-deadline=false:
-        resources-do: | resource/ServiceResource |
-          if resource is NetworkResource and not resource.is-closed:
-            resource.notify_ NetworkService.NOTIFY-CLOSED --close
+    close-proxied-network network: close-network it
 
-  address resource/ServiceResource -> ByteArray:
-    return network_.address.to-byte-array
+  // Dispatch to the single-interface hooks after validating the network handle.
+  udp-open client/int port/int? --network/net.Interface -> ServiceResource:
+    if not identical network network_: throw "Network closed"
+    return udp-open client port
 
-  resolve resource/ServiceResource host/string -> List:
-    results ::= network_.resolve host
-    return results.map: it.to-byte-array
+  tcp-connect client/int ip/ByteArray port/int --network/net.Interface -> ServiceResource:
+    if not identical network network_: throw "Network closed"
+    return tcp-connect client ip port
+
+  tcp-listen client/int port/int --network/net.Interface -> ServiceResource:
+    if not identical network network_: throw "Network closed"
+    return tcp-listen client port
 
   udp-open client/int port/int? -> ServiceResource:
-    socket ::= network_.udp-open --port=port
-    return ProxyingSocketResource_ this client socket
+    return super client port --network=network_
 
   tcp-connect client/int ip/ByteArray port/int -> ServiceResource:
-    socket ::= network_.tcp-connect (net.IpAddress ip).stringify port
-    return ProxyingSocketResource_ this client socket
+    return super client ip port --network=network_
 
   tcp-listen client/int port/int -> ServiceResource:
-    socket ::= network_.tcp-listen port
-    return ProxyingSocketResource_ this client socket
+    return super client port --network=network_
 
 // ----------------------------------------------------------------------------
 
