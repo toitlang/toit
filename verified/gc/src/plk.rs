@@ -176,9 +176,10 @@ pub fn make_lk(c: &Ctx, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>) -> (l
     Lk {}
 }
 
-/// The binary search of the whole table (many holes: no guess).
+/// The binary search of the whole table (many holes: no guess; inline, as
+/// the search of `space::find_page` without `page-bracket`).
 #[cfg(feature = "page-bounds")]
-#[inline(never)]
+#[inline(always)]
 pub fn find_bin(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>) -> (r: usize)
     requires ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c),
     ensures
@@ -264,6 +265,20 @@ pub fn find_page_lk(c: &Ctx, lk: Lk, w: usize, Tracked(ftp): Tracked<&Map<int, P
         r < c.nf ==> in_fpage(*c, r as int, w),
         r == c.nf ==> forall|i: int| 0 <= i < c.nf ==> !#[trigger] in_fpage(*c, i, w),
 {
+    if lk.mode == 1 {
+        // A single heap with holes: the guess inline (as `find_page`); on a
+        // miss a word above the last page is decided by the bound, else the
+        // bracketed search (out of line).
+        let g = crate::pguess::guess_page(c, w, Tracked(ftp));
+        if g < c.nf {
+            return g;
+        }
+        if w >= lk.hi {
+            proof { lemma_outside(*c, w); }
+            return c.nf;
+        }
+        return crate::pbracket::find_bracket(c, w, Tracked(ftp));
+    }
     if w <= lk.lo || w >= lk.hi {
         proof {
             if c.nf >= 1 { lemma_outside(*c, w); }
@@ -275,9 +290,6 @@ pub fn find_page_lk(c: &Ctx, lk: Lk, w: usize, Tracked(ftp): Tracked<&Map<int, P
         let g = (w - lk.lo) >> lk.mode;
         proof { lemma_quotient(*c, lk, w, g as int); }
         return g;
-    }
-    if lk.mode == 1 {
-        return find_page(c, w, Tracked(ftp));
     }
     find_bin(c, w, Tracked(ftp))
 }
