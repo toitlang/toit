@@ -176,6 +176,13 @@ word ObjectHeap::update_pending_limit() {
     // limited by the max.
     new_limit = Utils::min(max_heap_size_, new_limit * 2);
   }
+  if (gc_target_ > 0) {
+    // Collect early while the live set is small. Leave at least two pages
+    // of growth above it so that exceeding the target does not cause a GC
+    // on every allocation. The hard limit still applies during retries.
+    word target = Utils::max(gc_target_, length + 2 * TOIT_PAGE_SIZE);
+    new_limit = Utils::min(new_limit, target);
+  }
   pending_limit_ = new_limit;
   return new_limit;
 }

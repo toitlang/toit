@@ -357,6 +357,10 @@ app-sdk-info -> string:
 set-max-heap-size_ size/int -> none:
   #primitive.core.set-max-heap-size
 
+/** Requests earlier collections near $size bytes. Zero restores the default. */
+set-gc-target_ size/int -> none:
+  #primitive.core.set-gc-target
+
 /** Simplistic profiler based on bytecode invocation counts. */
 class Profiler:
   /**

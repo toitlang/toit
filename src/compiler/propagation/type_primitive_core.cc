@@ -302,6 +302,7 @@ TYPE_PRIMITIVE_BOOL(profiler_stop)
 TYPE_PRIMITIVE_BYTE_ARRAY(profiler_encode)
 TYPE_PRIMITIVE_NULL(profiler_uninstall)
 TYPE_PRIMITIVE_NULL(set_max_heap_size)
+TYPE_PRIMITIVE_NULL(set_gc_target)
 TYPE_PRIMITIVE_BOOL(debug_set_memory_limit)
 
 TYPE_PRIMITIVE(dump_heap) {

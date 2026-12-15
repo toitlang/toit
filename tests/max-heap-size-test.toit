@@ -49,6 +49,26 @@ main:
     spawn:: eventually-fails 30000 --no-external
     sleep --ms=1000
 
+  test-gc-target
+
+test-gc-target:
+  page := 1 << PAGE-SIZE-LOG-2
+  set-max-heap-size_ (page * 10)
+  expect-throw "OUT_OF_RANGE": set-gc-target_ -1
+  set-gc-target_ (page * 3)
+  try:
+    // Exceed the target in one allocation. The retry after collection may
+    // use the full budget, and subsequent collections must keep it live.
+    before := system.process-stats[system.STATS-INDEX-FULL-GC-COUNT]
+    live := ByteArray.external (page * 4)
+    live[0] = 42
+    expect (system.process-stats[system.STATS-INDEX-FULL-GC-COUNT] > before)
+    expect-allocation-failed: ByteArray.external (page * 10)
+    expect-equals 42 live[0]
+  finally:
+    set-gc-target_ 0
+    set-max-heap-size_ 0
+
 eventually-fails limit --external/bool:
   print_ "$limit eventually fails"
   set-max-heap-size_ limit

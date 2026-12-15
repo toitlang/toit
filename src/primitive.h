@@ -289,6 +289,7 @@ namespace toit {
   PRIMITIVE(rtc_user_bytes, 0)               \
   PRIMITIVE(hostname, 0)                     \
   PRIMITIVE(internet_checksum, 4)            \
+  PRIMITIVE(set_gc_target, 1)                \
 
 #define MODULE_TIMER(PRIMITIVE)              \
   PRIMITIVE(init, 0)                         \

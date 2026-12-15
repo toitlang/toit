@@ -2710,6 +2710,14 @@ PRIMITIVE(set_max_heap_size) {
   return process->null_object();
 }
 
+PRIMITIVE(set_gc_target) {
+  ARGS(word, bytes);
+  if (bytes < 0) FAIL(OUT_OF_RANGE);
+  process->object_heap()->set_gc_target(bytes);
+  process->object_heap()->update_pending_limit();
+  return process->null_object();
+}
+
 PRIMITIVE(get_real_time_clock) {
   Array* result = process->object_heap()->allocate_array(2, Smi::zero());
   if (result == null) FAIL(ALLOCATION_FAILED);

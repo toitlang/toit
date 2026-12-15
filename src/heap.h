@@ -158,6 +158,7 @@ class ObjectHeap {
   void iterate_chunks(void* context, process_chunk_callback_t* callback);
 
   void set_max_heap_size(word bytes) { max_heap_size_ = bytes; }
+  void set_gc_target(word bytes) { gc_target_ = bytes; }
   word max_heap_size() const { return max_heap_size_; }
 
   word max_external_allocation();
@@ -210,6 +211,7 @@ class ObjectHeap {
   word pending_limit_ = 0;
 
   word max_heap_size_ = 0;  // Configured max heap size, incl. external allocation.
+  word gc_target_ = 0;  // Optional soft target, including external allocation.
   std::atomic<word> external_memory_;  // Allocated external memory in bytes.
   std::atomic<uint64> total_external_memory_;  // Includes memory that was later freed.
 
