@@ -80,6 +80,7 @@ pub mod pbracket;
 pub mod fslide;
 pub mod mscan;
 pub mod swscan;
+pub mod plk;
 pub mod evplace;
 pub mod evword;
 pub mod evshared;

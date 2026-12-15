@@ -61,6 +61,11 @@ fused-slide = []
 # Hosts as well: the walk of the mark bits by whole words (the next set bit
 # by `trailing_zeros`), `mark::next_marked` (src/mscan.rs; TIME.md).
 mark-scan = []
+# Hosts as well: what the page lookup knows of a collection's page table, computed
+# once by the collection and passed to the lookups (the bounds of the pages:
+# words outside decided by two compares; contiguous pages: the quotient;
+# many holes: the binary search without the guess; src/plk.rs; TIME.md).
+page-bounds = []
 
 [dependencies]
 vstd = { version = "=0.0.0-2026-11-01-0251", default-features = false }

@@ -273,7 +273,8 @@ pub fn collect_sw(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut u
     if !check_ftab(c, Tracked(&ro.ftp)) {
         return None;
     }
-    let (hsr, n2r, hwr, nwr, hfr, mainr, Tracked(mk)) = trace_ip(c, m, rptr, rlen, nptr, ncb, nn, Ghost(h), Ghost(rv), Ghost(nodes),
+    let lk = crate::plk::make_lk(c, Tracked(&ro.ftp));
+    let (hsr, n2r, hwr, nwr, hfr, mainr, Tracked(mk)) = trace_ip(c, m, lk, rptr, rlen, nptr, ncb, nn, Ghost(h), Ghost(rv), Ghost(nodes),
                                                                  Tracked(st), Tracked(ro), Tracked(mtp), Tracked(mb), Tracked(nm));
     let ghost (hs, nodes2, hw, nodesw, hf, main) = (hsr@, n2r@, hwr@, nwr@, hfr@, mainr@);
     let ghost rvf = fin_roots(rv, nodesw);

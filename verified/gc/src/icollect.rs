@@ -252,7 +252,8 @@ pub fn collect_ip(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, np
     if !crate::places::check_pages_high(c, Tracked(&ro.ftp)) {
         return None;
     }
-    let (hsr, n2r, hwr, nwr, hfr, mainr, Tracked(mut mk)) = trace_ip(c, m, rptr, rlen, nptr, ncb, nn, Ghost(h), Ghost(rv), Ghost(nodes),
+    let lk = crate::plk::make_lk(c, Tracked(&ro.ftp));
+    let (hsr, n2r, hwr, nwr, hfr, mainr, Tracked(mut mk)) = trace_ip(c, m, lk, rptr, rlen, nptr, ncb, nn, Ghost(h), Ghost(rv), Ghost(nodes),
                                                                      Tracked(st), Tracked(ro), Tracked(mtp), Tracked(mb), Tracked(nm));
     let ghost (hs, nodes2, hw, nodesw, hf, main) = (hsr@, n2r@, hwr@, nwr@, hfr@, mainr@);
     let ghost rvf = fin_roots(rv, nodesw);
