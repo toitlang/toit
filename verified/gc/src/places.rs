@@ -1708,7 +1708,10 @@ pub open spec fn line_inv(c: Ctx, h: H, mk: Mk, mb: Map<(int, int), PointsTo<u32
 }
 
 /// Places the object that starts at `r` in line `li` of page `pi` (found by
-/// the scan): its bits, its place.
+/// the scan): its bits, its place. In a prover of its own (its share of the
+/// limit varied with the module around it: 59 % under one seed and crate
+/// name, GENSWEEP.md 5.1).
+#[verifier::spinoff_prover]
 pub fn do_obj(c: &Ctx, m: &MCtx, pi: usize, li: usize, ms: usize, s: usize, r: usize,
               e: &mut usize, first: &mut bool, strd: &mut u32, dp: &mut usize, cur: &mut usize, lp: &mut usize,
               Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>, Ghost(lw0): Ghost<Map<(int, int), PointsTo<usize>>>,

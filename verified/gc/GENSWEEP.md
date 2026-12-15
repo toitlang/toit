@@ -39,7 +39,17 @@ features), **[measured]** (script and log named), **[tested]**,
   collection is a minor one by the minor modes' rules, else a full one
   whose kind the sweep modes' unchanged policy decides. `apply_sweep`
   hands the pages with a non-zero top over as the old pages (section 4).
-- **Measured**: section 6. **Next stage**: section 7.
+- **A speed fix found by the measurement** (e89f7746c, proved, host
+  feature `mark-scan`): `places` searched for each line's next object up
+  to the page's end, quadratic on the minor collection's sparse young
+  pages; the search now ends at the line. Minor collections -60 % on
+  large 8 (section 6.3).
+- **Measured** (section 6): total GC of the combined modes 0.22-1.71x the
+  C++ collector's (cycles); within 1.3x on 7 (sweep) / 6 (evacuate) of 9
+  workloads, NOT on 2 x large 8 and 3 x large 32 (and large 8 for the
+  evacuate mode: 1.33x). The combined evacuate mode's longest pause is
+  at or below the evacuate policy's everywhere. The card scan costs the
+  same over swept pages as over compacted ones. **Next stage**: section 7.
 
 ## 1. The merge
 
@@ -247,7 +257,20 @@ Checks: `verified/gc/check.sh --only verus,verus32,audit,test`: **914
 verified (plain) / 921 (host features) at 64 and 32 bits**, 0 errors (907
 / 914 before: +7); audit unchanged (no `assume`, `admit`,
 `external_body`, no TRUSTED.toml change, no rlimit raised); 39 tests per
-width. Stress and device code: section 5.
+width.
+
+Then (e89f7746c) `mscan::next_marked_lim`: `next_marked`'s contract below
+a limit (`k0 <= r <= lim`, no mark in `[k0, r)`, `r < lim ==>` marked),
+by whole mark words as `next_marked_tz`; `places::do_line` calls it with
+the line's end (or `e` when an object reaches past the line) under the
+host feature `mark-scan`, `next_marked` otherwise (the device statement
+is the same text). `verified/gc/check.sh`, all sections: **918 / 925
+verified at both widths**, audit unchanged, 39 tests per width, no-panic
+code sizes unchanged.
+
+Stress (`scripts/bench_crate.sh`, widths 64 and 32, crate names lib /
+toit_gc / zzz, Z3 seeds 0-3, with and without the host features): see
+section 5.1. Device staticlib: section 5.1.
 
 ## 4. Glue (hosts only)
 
@@ -280,11 +303,191 @@ width. Stress and device code: section 5.
 
 ## 5. Tests and checks
 
-(see section 6.4 for the logs; filled in as the runs finish)
+Logs in `logs/` (ctest-*.log, ctest-summary.txt). Verify mode
+(`TOIT_SANDBOX_GC_VERIFY=1`) in every run; `SWEEP_MIN_KB=0` in all.
 
-## 6. Measurements
+- `minor-test.toit` in the combined modes (`paths`, `buffer`, `stress`,
+  `tail-skip`, each in `rust-minor-sweep-all` and
+  `rust-minor-evacuate-all`, with `GEN_FULL_EVERY=5` and
+  `SWEEP_FORCE=cycle`): 8/8 [tested]. The `stress` run interleaves minor
+  collections with sweeps, evacuations and compactions and checks every
+  old-to-young reference after each collection; one run counted 210
+  minor collections, 19 sweeps, 19 evacuations (14 of them moved words)
+  and 29 compactions (`[rust-sweep]` trace).
+- Sandbox ctests, default policy, at the glue commit bfaefb8a4:
+  `rust-minor-sweep-all` and `rust-minor-evacuate-all` 211/212 each; the
+  failure is `cli/large-array-chain-snapshot`, a timeout at its own 120 s
+  limit (the verify mode's known slowness, also in the minor mode,
+  GENERATIONAL.md 17); alone it passes in 111 s (sweep) and times out at
+  120.2 s (evacuate) on this loaded machine.
+- The same with the minor collection forced on at every size
+  (`GEN_MIN_KB=0`, `YOUNG_KB=32`) and `GEN_FULL_EVERY=5`,
+  `SWEEP_FORCE=cycle`: 211/212 each, the same timeout; no verify-mode
+  stop anywhere.
+- Final runs at the head (all six proved modes, and the forced combined
+  ones): section 5.1.
 
-(filled in below)
+### 5.1 Final checks at e89f7746c
+
+- Sandbox ctests (212 with the new ones), verify mode: `rust-inplace-all`,
+  `rust-sweep-all`, `rust-evacuate-all` 212/212; `rust-inplace-minor-all`,
+  `rust-minor-sweep-all`, `rust-minor-evacuate-all` 211/212 (the same
+  `large-array-chain-snapshot` timeout, which the minor mode has on its
+  own branch too); forced (`GEN_MIN_KB=0`, `YOUNG_KB=32`,
+  `GEN_FULL_EVERY=5`, `SWEEP_FORCE=cycle`) `rust-minor-sweep-all` and
+  `rust-minor-evacuate-all` 211/212, the same timeout.
+- The whole host ctest suite (`verified/check.sh --only rust-gc-all`,
+  verify mode, every format-2 process): `rust-minor-evacuate-all`
+  1315/1316 (528 s), the same timeout;
+  `rust-minor-sweep-all` 1315/1316 (127 s), the same timeout.
+- Proof stress at e89f7746c (`logs/bench.log`, `logs/bench-host.log`;
+  widths 64 and 32, crate names lib / toit_gc / zzz, seeds 0-3, 24 runs
+  each): 0 failures with and without the host features; `gsweep` at most
+  0.7 % of the 30 M limit, `next_marked_lim` 1.5 %, `do_line` 18.4 %.
+  But with the host features `places::do_obj` (unchanged) took **59.1 %**
+  in one run (32 bits, crate name zzz, seed 1; 8-22 % in the other 23),
+  and 14.3 % in the same configuration at bfaefb8a4
+  (`logs/bench-pre-w32zzz1.log`, `bench-head-w32zzz1.log`):
+  deterministic, caused by the `places` module's new text around it, not
+  by its own proof. Fix: `#[verifier::spinoff_prover]` on `do_obj` (a
+  prover of its own, as `evplace`, `fin`, `inplace` and `statement` do
+  for some functions; no rlimit raised): 20.1-20.8 % in that seed for
+  all three crate names at both widths (`logs/bench-head2.log`). The
+  stress of the final text: RESULT-BENCH-FINAL.
+- Device staticlib (`gc-generational/cmpcode.sh` against
+  `gc/generational-consolidated-2` 5447d5a63, whose device code includes
+  stage D's barrier): xtensa-esp32 and thumbv7m "identical after
+  normalization" at bfaefb8a4 (`logs/cmpcode.log`) and at e89f7746c
+  (`logs/cmpcode-final.log`).
+- `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,
+  rlimit-margin,audit` at the head: RESULT-GATE.
+
+## 6. Measurements [measured]
+
+Method: the time study's (TIME.md section 1): measurement copies
+`build/msrc-fix` (e89f7746c, the head's code) and `build/msrc-base`
+(bfaefb8a4, before the `places` change), each with the time study's
+glue (`scripts/mk-msrc.sh`: per-phase ticks, a perf_event group per
+thread, user mode: cycles, instructions, branch misses, L1D, L2 or dTLB
+misses) plus `scripts/minor-glue.pl` (the counters per phase of every
+proved minor collection: gather = the card scan, then `collect_ip`'s
+check, trace, places, finish, then the write-back). One `GC1` line per
+collection of every heap (`t=s`: a C++ scavenge or a proved minor
+collection; `t=f`: anything else). Workloads `trusted-load.toit` large
+8/32/128, mixed 32/128, hog 3 and `multi-load.toit` (2 x large 8, 4 x
+mixed 8, 3 x large 32). Modes: `gen` (the C++ generational collector as it
+decides), `minor` (`rust-inplace-minor-all`: proved minor collections
+with proved compactions: the generational branch's mode), `sweep`,
+`evac` (`rust-sweep-all`, `rust-evacuate-all`: no minor collection),
+`msweep`, `mevac` (`rust-minor-sweep-all`, `rust-minor-evacuate-all`: the
+combined modes). Five streams pinned to CPUs 22-30 (one each), the two
+builds and all modes interleaved per spec and repetition (`scripts/
+matrix.sh`); 3 runs per mode (large 8: 11, large 32: 7, extra
+interleaved runs of gen, minor, msweep, mevac). **Load 54-81 on 32
+hardware threads throughout** (another session's model-checker jobs and
+this stage's proof stress): cycles carry the noise of TIME.md section 1
+(+-20 %, worse in pairs); instructions are exact. `scripts/gcsum.awk`:
+medians over the runs of each run's sums. Logs
+`logs/m-msrc-{fix,base}-{A,B,C,D,M,L1,L2}`, summaries
+`logs/summary-{fix,base}.txt`, the minor collection's phases
+`logs/minor-phases.txt`.
+
+### 6.1 Total GC per run, the C++ collector = 1 (Mcycles; Minstr in parentheses)
+
+| workload | C++ (gen): Mcyc, Minstr | minor (compacting + minor) | sweep | evac | **msweep** | **mevac** |
+|---|---|---|---|---|---|---|
+| large 8 | 206, 303 | 1.67 (1.85) | 15.0 (7.7) | 18.8 (11.1) | **1.18 (1.20)** | **1.33 (1.26)** |
+| large 32 | 908, 1477 | 1.09 (0.96) | 4.70 (2.59) | 5.97 (2.85) | **1.01 (0.70)** | **0.98 (0.76)** |
+| large 128 | 3974, 7017 | 0.88 (0.76) | 2.37 (1.23) | 2.60 (1.30) | **0.70 (0.53)** | **0.80 (0.60)** |
+| mixed 32 | 1894, 2314 | 0.31 (0.41) | 1.19 (1.12) | 1.42 (1.31) | **0.23 (0.24)** | **0.22 (0.25)** |
+| mixed 128 | 4198, 6281 | 0.37 (0.42) | 1.57 (0.82) | 1.51 (0.93) | **0.32 (0.31)** | **0.35 (0.34)** |
+| hog 3 | 7562, 14368 | 0.67 (0.31) | 0.73 (0.15) | 0.76 (0.15) | **0.57 (0.23)** | **0.57 (0.23)** |
+| 2 x large 8 | 400, 604 | 2.55 (2.85) | 20.4 (15.7) | 23.0 (16.9) | **1.71 (1.66)** | **1.58 (1.75)** |
+| 4 x mixed 8 | 5564, 6515 | 0.30 (0.40) | 1.89 (2.21) | 2.25 (2.49) | **0.25 (0.25)** | **0.29 (0.30)** |
+| 3 x large 32 | 2480, 3844 | 1.61 (1.78) | 6.56 (5.47) | 6.55 (5.31) | **1.36 (1.21)** | **1.56 (1.33)** |
+
+The C++ collector's collections per run: 4000-30000 scavenges and 9-77
+old-space collections; the proved minor modes: 60-470 minor collections
+(young space `clamp(old / 8, 1 MB, 4 MB)`) and 17-69 full ones.
+
+(The `sweep` and `evac` columns are 2-3x TIME.md 11.6's ratios on the
+small heaps: that session's load was 26-42, this one's 54-81, and the
+C++ column moves less with load than 80-170 full collections do; the
+ratios within this table are like with like.)
+
+### 6.2 Typical collection and longest pause (Mcycles)
+
+Typical = the median collection of a run (the C++: a scavenge; the
+combined modes: a minor collection). Longest = the run's longest
+collection (the C++: a compaction or, on large 8 and 2 x large 8, a
+growth mark-sweep (TIME.md 2); the proved modes: a full collection).
+
+| workload | typical: C++ / msweep / mevac | longest: C++ / evac / **mevac** / msweep | mevac / evac | mevac / C++ |
+|---|---|---|---|---|
+| large 8 | 0.017 / 0.85 / 0.96 | 28.9 / 81.5 / **56.3** / 37.5 | 0.69 | 1.95 |
+| large 32 | 0.093 / 6.4 / 6.0 | 222.9 / 271.6 / **218.8** / 175.9 | 0.81 | 0.98 |
+| large 128 | 0.176 / 15.9 / 17.5 | 842.2 / 1062.0 / **835.2** / 686.9 | 0.79 | 0.99 |
+| mixed 32 | 0.151 / 1.9 / 2.0 | 195.8 / 192.0 / **49.9** / 67.3 | 0.26 | 0.25 |
+| mixed 128 | 0.198 / 6.2 / 6.3 | 716.4 / 682.4 / **283.6** / 269.3 | 0.42 | 0.40 |
+| hog 3 | 0.190 / 20.2 / 20.2 | 524.3 / 444.1 / **406.1** / 375.6 | 0.91 | 0.77 |
+| 2 x large 8 | 0.018 / 0.94 / 1.02 | 26.5 / 106.0 / **64.0** / 62.4 | 0.60 | 2.42 |
+| 4 x mixed 8 | 0.142 / 1.6 / 1.7 | 57.3 / 57.2 / **50.3** / 49.6 | 0.88 | 0.88 |
+| 3 x large 32 | 0.101 / 8.5 / 8.8 | 198.9 / 392.1 / **388.5** / 278.4 | 0.99 | 1.95 |
+
+### 6.3 The minor collection's cost, the card scan, and the `places` fix
+
+Per run, the proved minor collections' phases (`logs/minor-phases.txt`,
+Mcycles / Minstr):
+
+- **Card scan over swept pages (SWEEP.md gate criterion 3)**: the same
+  as over compacted pages. `gather` per run in `minor` / `msweep` /
+  `mevac`: large 8 20.5 / 23.2 / 23.1 Mcyc (31.5 / 32.0 / 30.4 Minstr),
+  large 128 75.3 / 73.3 / 73.7 (147.1 / 142.7 / 144.7), hog 160.4 / 161.8
+  / 162.4 (331.9 / 332.6 / 332.6). The walk over fillers is word by word,
+  but only dirty pages are walked and their share is the same; on hog
+  (old List backing arrays written every round) the card scan is about a
+  quarter of the minor collections' work.
+- **`places` was quadratic on sparse pages**: before e89f7746c a minor
+  collection of large 8 spent 61 % of its call in `places` (343-348
+  Minstr per run), because `do_line` asked `next_marked` for the next
+  object of every line and, on a page with few survivors, every empty
+  line read the mark words up to the next object (`next_marked` ends at
+  the page). `mscan::next_marked_lim` ends the search at the line
+  (host feature `mark-scan`; proved, 918 / 925 verified at both widths,
+  device code unchanged): `places` per run 343-348 -> 46-47 Minstr on
+  large 8, 690-698 -> 497 on large 128, 567-573 -> 237-241 on mixed 128 (all
+  minor modes alike). Total GC per run, base -> fix, `msweep`: large 8
+  663 -> 363 Minstr, 2 x large 8 1608 -> 1005, mixed 32 870 -> 545,
+  large 32 1322 -> 1036, 3 x large 32 5193 -> 4633 (`summary-base.txt`,
+  `summary-fix.txt`). It speeds up every proved compaction too.
+- What remains of a minor collection on large 8 (msweep, per run): call
+  180 Minstr (trace 37, places 46, finish 65, gather 32), plus the glue
+  before and after it; per MB of young space about the C++ scavenges'
+  instructions (1.6-1.8 M against 1.9 M). The remaining gap of the small
+  heaps is the full collections: 19 per run against the C++'s 9, among
+  them 15 compactions of a heap under `GEN_MIN_KB` (generations off) and
+  3-4 sweeps or compactions of the whole heap at its limit (the large
+  ones: 6.8 MB live, 30-50 Mcyc each), where the C++ does 4 growth-phase
+  mark-sweeps of up to 6.6 MB.
+
+### 6.4 The answer
+
+**Does the combined mode bring total GC time to the C++ collector's
+level (within 1.3x on every workload) while keeping the evacuate
+policy's pauses? Not on every workload.** In cycles the combined sweep
+mode (`msweep`) is within 1.3x on 7 of 9 workloads (0.23-1.18x; at or
+below the C++ on large 32, large 128, mixed, hog and 4 x mixed 8) and
+misses on **2 x large 8 (1.71x)** and **3 x large 32 (1.36x)**; the
+combined evacuate mode (`mevac`) on 6 of 9, missing on **large 8 (1.33x),
+2 x large 8 (1.58x), 3 x large 32 (1.56x)**. In instructions the misses
+are 2 x large 8 (1.66x / 1.75x) and, for `mevac`, 3 x large 32 (1.33x).
+Against the modes without a minor collection the gap closed from 1.2-23x
+to 0.2-1.7x. **The pauses are kept**: `mevac`'s longest collection is at
+or below the evacuate policy's on every workload (0.26-0.99x) and at or
+below the C++'s longest on six (0.25-0.99x); it is 1.95-2.4x the C++'s on
+large 8, 2 x large 8 and 3 x large 32, where the C++'s longest is a
+growth-phase mark-sweep or the evacuation's full collection meets a
+small C++ old space.
 
 ## 7. For the next stage (not done here)
 
@@ -346,3 +549,29 @@ the sweep / evacuation texts (SWEEP.md 6.1/6.2, EVACUATE.md 9.8):
   `TOIT_SANDBOX_RUST_GC_GEN` and `_SWEEP` defined, so `apply_sweep`'s
   generational block is parsed in none (it writes no counter field:
   reviewed); a `host-rgc-all` configuration would close that.
+
+### 7.3 What remains of this stage's question
+
+- Total GC on the small heaps run in several processes (2 x large 8:
+  1.6-1.7x; 3 x large 32: 1.4-1.6x) and the combined evacuate mode on
+  large 8 (1.33x) is above the 1.3x criterion. Section 6.3 places the
+  rest in the full collections, not in the minor collection: 15 of 19
+  full collections per large-8 heap happen while its old space is under
+  `TOIT_SANDBOX_GC_GEN_MIN_KB` (1 MB: generations off, every collection a
+  compaction of a growing heap), and 3-4 at the heap's limit collect the
+  whole heap where the C++ does growth-phase mark-sweeps. Candidates
+  [estimate, not measured]: generations from a smaller old space (the
+  knob exists), and the heap-limit rule after a minor collection (the
+  C++ grows its old space by promotion without a full collection until a
+  promotion fails). Both are policy; neither changes a proof.
+- Of a minor collection after the `places` fix (large 8): `finish` (the
+  fused slide and update over the young pages) 65 Minstr per run, the
+  largest phase; `trace` 37, `gather` 32, `places` 46.
+- `cli/large-array-chain-snapshot` exceeds its 120 s limit in verify mode
+  in every mode with the minor collection (111-120 s alone on this
+  machine; it passes without verify mode); not a correctness failure.
+- The mutants of section 1 must be re-run and re-recorded by the owner.
+- Cycles were measured at load 54-81; a quiet machine would firm up the
+  cycle ratios (the instruction ratios agree in sign everywhere but
+  large 32, where `msweep` / `mevac` are 0.70 / 0.76x in instructions and
+  1.01 / 0.98x in cycles).

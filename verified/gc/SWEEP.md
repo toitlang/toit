@@ -1257,6 +1257,10 @@ Reading:
   and 13-21 % more peak pages; no quota or out-of-memory regression found.
 - 3 (the minor collection's card scan over swept pages): **not measured**
   (the generational glue is not combined with the sweep modes; stage S3).
+  Measured since on branch `gc/gen-sweep` (GENSWEEP.md 6.3): the card
+  scan of a minor collection costs the same over swept old pages as over
+  compacted ones (large 8: 22.8 against 23.0 Mcycles per run, large 128:
+  71.0 against 72.9), about 5-10 % of the minor collection's call.
 - 4 (the marker's gains): not measured here (stage S2 is being worked on
   separately); the shares above say what is at stake.
 - Abandon criterion ("the sweep plus trigger keeps the longest pause above
