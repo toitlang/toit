@@ -347,3 +347,27 @@ cheap; every proved collection is a full one).
 ## 10. The inline-decision variant (measured, reverted)
 
 d9c6481ea / 81c51fc5c (reverted by cca651b09, a12d99580): the guess plus words outside the heap decided inline, else the inline binary search from the bracket the guess leaves. Proved (876 verified in each configuration; device identical once the device path kept its statements). Measured (logs/fix-compare.txt): interleaved heaps +0.3..+3.7 % (4 mixed -8 %), mixed -8..-23 %, hog -76..-79 %, but contiguous large heaps +5..+12 % per collection (larger inline code on every hit). Neither variant meets all three criteria without per-collection state.
+
+*Per-collection state (2026-12-15, branch `gc/outside-words`, TIME.md
+section 11):* the host feature `page-bounds` (`src/plk.rs`) gives the
+lookups that state as an explicit argument computed by the collection
+from its checked table (`Lk`: the bounds of the pages, the page size's
+log2, the kind of search; `lk_ok` ties it to the table; not a `Ctx`
+field, no derive clause). A word outside the bounds is decided by two
+compares; contiguous tables: the quotient (no table read); tables where
+the guess finds at least half the pages: the guess from the lower bound
+checked against the table, the bracket on a miss; otherwise the binary
+search inline. Measured against the three criteria (instructions;
+`gc-time-study/outside-words/logs/compare-final*.txt`): contiguous heaps
++0.7..+1.0 % per collection (met at the edge); several interleaved heaps
+-0.7..+1.8 % against the guess and the binary search before
+`page-bracket` (met; mixed -11 %; -21..-25 % against `page-bracket`);
+single heaps: mixed -10..-12 %, hog -57..-61 % against `page-bracket`
+(kept and enlarged). The trade-off is resolved for those criteria; the
+price is on single heaps with holes (the evacuate policy's sweeps of the
+large heaps, +5..+8 %), where few words are outside and the bounds and
+the dispatch are pure cost. Five variants were measured (TIME.md 11.4):
+at this level every compare per lookup is about 1.5 % of the trace and
+the inliner's choices decide as much as the code. The last-page cache
+was not tried: after the bounds the remaining lookups of single heaps are
+guess hits (one table read), which a cache would not make cheaper.

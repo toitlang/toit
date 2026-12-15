@@ -70,6 +70,21 @@ Tags as in PAUSE.md: **[measured]** (script and log named), **[proved]**
   hog, 1.4x on large 128, 2.8-5.8x on the small and medium large heaps,
   where the C++ scavenges and the proved collector always collects the
   whole heap.
+- **Implemented and proved: `page-bounds`** (fix 2, host-only feature,
+  section 11; branch `gc/outside-words`): the collection computes the
+  bounds of its pages and the kind of search once from its checked page
+  table and passes them to every lookup of the marker and of both
+  updates as an explicit argument. Instructions per collection: hog's
+  sweeping collection **-57..-61 %** (trace 338.5 -> 122.6 Minstr, the
+  C++ mark is 113), its compaction -44 %; mixed -10..-12 % (sweep and
+  evacuation); several interleaved heaps **-21..-25 %** against the
+  previous head and within 2 % of the guess-and-binary-search lookup
+  before `page-bracket` (the regression of LOOKUP.md 5 is gone); contiguous
+  heaps +0.7..+1.0 % (trace +1.6 %); the evacuate policy's sweeps of the
+  large heaps (pages with holes) +5..+8 % (not among the criteria; open).
+  The proved sweep is now
+  0.83-0.86x a C++ mark-sweep of the same heap in instructions on every
+  workload, hog included (was 2.1x). Device library identical.
 
 ## 1. Method [measured]
 
@@ -251,7 +266,12 @@ stated; proof cost [estimate].
 1. **Done: `mark-scan`** (section 7). Gains as measured: sweep phase
    -18..-21 % cycles on large and mixed, -46 % on hog; evacuation copy
    -21..-25 % instructions; sweeping collections -6..-14 %.
-2. **Outside-the-heap words decided inline in the marker, with
+2. **Done: `page-bounds`** (section 11; branch `gc/outside-words`). As
+   measured: hog trace 338.5 -> 122.6 Minstr (the estimate below: 110-150),
+   cycles -29 %; mixed trace -14 %; large +1.6 % (estimate: within 1-2 %);
+   the multi-process regression of `page-bracket` gone. The original
+   proposal:
+   **Outside-the-heap words decided inline in the marker, with
    per-collection bounds as an explicit argument** (`lo = fs(0)`, `hi =
    fs(nf - 1) + pb`, computed once by the collection and passed through
    `mark_val`'s callers: `scan_obj`, `empty_stack`, `mark_root`, `rescan`,
@@ -474,8 +494,9 @@ whole heap), not the proved code's speed.
 
 ## 10. What remains
 
-- Item 2 of section 6 (outside-the-heap words with per-collection bounds):
-  the hog trace and part of mixed.
+- Item 2 of section 6: done (section 11). Left of it: the evacuate
+  policy's sweeps of the large heaps (pages with holes) pay +5..+8 %
+  instructions (11.5); the remaining lookup callers (section 11.2).
 - The sweep's header decode (item 3): the sweep phase's remaining 3x.
 - The decoupled walk in places / update / slide / evacuation (item 5).
 - The trace's 3x L2 misses per instruction on large 128 (section 4):
@@ -485,3 +506,208 @@ whole heap), not the proved code's speed.
   `nsau`, count leading zeros; RISC-V without Zbb has no count
   instruction) `trailing_zeros` may be a loop or a table: measure code size
   and cycles before enabling.
+- Fix 5 (the decoupled walk in places / update / slide / evacuation): not
+  attempted on this branch. The counters rank `places` on hog first (102
+  Mcyc at IPC 0.62, 4.9 L2 misses per 1000 instructions: latency-bound);
+  the fused slide and the evacuation's update run at IPC 2.1-3.0 on large
+  and mixed (not latency-bound: little to gain). `places` sets every
+  word's bit of an object while it walks (`fill_bits`), so the search from
+  `k + 1` must happen before the current object's bits are filled: more
+  than the day the item estimated.
+- `page-bounds` on devices: the bounds are two compares per lookup;
+  measure there (LOOKUP.md 6) before enabling.
+
+## 11. Implemented: `page-bounds` (fix 2) [proved, measured]
+
+Branch `gc/outside-words` from `gc/time-study` 22fd918b8 (a side branch,
+hosts only). Copy, scripts and logs:
+`opentoit-sandbox-artifacts/gc-time-study/outside-words/` (`scripts/`,
+`logs/`, `callgrind/`).
+
+### 11.1 The change
+
+Host-only crate feature `page-bounds` (`verified/gc/Cargo.toml`; set by
+the staticlib's `sandbox-gc-host` and by `check.sh`'s host
+configurations):
+
+- `src/plk.rs` (new): `Lk`, what a collection knows of its page table:
+  the bounds `lo = fs(0)` and `hi = fs(nf - 1) + pb`, the page size's
+  log2 `sh` and the kind of search; `lk_ok(c, lk)` ties them to the table
+  (for the contiguous kind also `contig(c)`: page `i` starts at `fs(0) + i
+  * pb`). `lk_ok` is opaque outside `plk` (revealed in `make_lk`,
+  `find_page_lk`, `lemma_quotient`): with its body visible, the
+  contiguity quantifier made `mark_val` and `empty_stack` fail under some
+  Z3 seeds (the stress of 11.3). `make_lk` computes it once per collection from the table
+  `check_ftab` checked: two table reads, the contiguity test (the last
+  page `nf - 1` pages after the first; `lemma_contig` from
+  `pbracket::lemma_spread`) and, for tables with holes, a count of the
+  pages the guess from page 0 finds (`guessed`, a loop over the table that
+  only chooses the search). `find_page_lk` has `space::find_page`'s
+  contract: a word at or below `lo` or at or above `hi` is in no page (two
+  compares, `lemma_outside`); contiguous pages: the quotient by a shift,
+  no table read (`lemma_quotient`); holes, with the guess finding at least
+  half the pages: the guess from `lo` checked against the table, the
+  bracketed search (`pbracket::find_bracket`) on a miss; otherwise
+  (interleaved heaps): the binary search, inline (`find_bin`).
+- The argument: `lk: Lk` passed by value through the marker (`mark_val`,
+  `scan_obj`, `empty_stack`, `rescan`, `drain_all`, `mark`; in `itrace`
+  `restore_ip`, `weak_ip`, `mark_root`, `fin_node_ip`, `fin_ip`,
+  `trace_ip`), the compaction's update (`new_word`, `update_obj`,
+  `update_heap`, `update_roots`, `fused_word`, `fslide_obj`, `fslide`,
+  `inplace::finish`) and the evacuation's update (`ev_word`,
+  `ev_update_obj`, `ev_update_kept`, `ev_update_target`, `ev_update_heap`,
+  `ev_update_roots`), with `lk_ok(*c, lk)` added to their `requires` and
+  loop invariants. The collections compute it after `check_ftab`
+  (`icollect::collect_ip`, `sweepst`, `evst`, `inplace::collect_inplace`).
+  It is not a `Ctx` field and nothing comes from the glue: `entry::derive`,
+  TRUSTED.md and TRUSTED.toml are unchanged. Every `ensures` is unchanged;
+  each lookup `let pi = find_page(..)` became two statements under
+  `cfg(not(feature))` / `cfg(feature)`, so the device statement is the
+  same text. `update::new_word` is `inline(always)` on hosts (`cfg_attr`;
+  otherwise its call per slot appeared in the fused slide).
+- Devices: without the feature `Lk` has no fields (a zero-sized value,
+  passed as nothing), `lk_ok` is `true`, `make_lk` returns `Lk {}`; the
+  device staticlib is byte-identical (11.3).
+- The crate's tests (`tests/collect.rs`) and `nopanic` harness pass
+  `make_lk(..)` to `mark`, `update_heap`, `update_roots`.
+
+Trust: no `assume`, `admit`, `external_body`, no TRUSTED.toml change, no
+rlimit raised.
+
+### 11.2 Where the lookups meet words outside
+
+callgrind by caller (`scripts/cg.sh`, `scripts/cgcmp.sh`,
+`callgrind/*-l8.out`, `*-m2l8.out`): the out-of-line search was called
+from `empty_stack` (the marker's slots, `mark_val` inlined there: 6.6 M per
+large 8 evacuate-policy run), `ev_update_heap` (`ev_word` inlined: 0.69 M),
+the roots' `mark_val` (3.7 k) and `ev_word` (0.9 k); the fused slide's
+`new_word` hits the guess on its contiguous tables but meets the same
+outside words as the trace (hog's compaction: -44 % instructions with
+the update converted). All of these take `lk`. Not
+converted (never outside, or rare): the slide's destination lookups
+(`slide`, `fslide`: one per live object, always inside), `itrace::locate`
+and `fin::key_status` (weak and finalizer nodes), `gscan` (the
+generational scan, not in these modes), `collect.rs` (the Cheney copy).
+
+### 11.3 Checks
+
+- `verified/gc/check.sh`, all sections (`logs/gc-check.log`): **892
+  verified, 0 errors in gc and gc32; 899 in gc-host and gc32-host** (887 /
+  881 before); audit unchanged (3 entries); tests 39 per width; nopanic
+  (device code sizes unchanged).
+- `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,rlimit-margin,audit`:
+  passed (`logs/check-gate.log`); no function above 50 % of its limit.
+- Seed and crate-name stress (`scripts/bench_crate.sh`, a copy of
+  `gc-generational/bench_crate.sh` with `HOST=1` for the host features;
+  `logs/bench.log`, `logs/bench-host.log`; widths 64 and 32, crate names
+  lib / toit_gc / zzz, seeds 0-3: 24 runs each, with and without the host
+  features): the first host run found `mark_val` (64 bits, seed 3) and
+  `empty_stack` (32 bits, seeds 1 and 3) failing, the second (after
+  `lk_ok` became opaque) `mark_val` (seeds 0 and 2): its `assert(bits_ok(..))`
+  after setting a bit; stating the conjunct `mshape` first (3b6a2118e)
+  fixed it. Final: **0 failures in 48 runs**; the largest share of the 30 M
+  limit anywhere 41.1 % (`places::lemma_inner_step`, untouched); the
+  touched functions: `mark_val` 8.3-10.6 %, `restore_ip` 14.4-31.9 % (33.0
+  % before), `fslide` 13.0-25.5 % (23.7 %), `plk` functions at most 0.7 %.
+- Device staticlib: `gc-generational/cmpcode.sh` against 19d816fff,
+  xtensa-esp32 and thumbv7m "identical after normalization" for the
+  marker step, the updates step and the final code (`logs/cmpcode.log`).
+- Host sandbox ctests (`build/host-rgc`, the staticlib's host features
+  incl. `page-bounds`), `TOIT_SANDBOX_GC_VERIFY=1`, `SWEEP_MIN_KB=0`:
+  **199/199** in each of `rust-inplace-all`, `rust-sweep-all`,
+  `rust-evacuate-all` (`logs/ctest-*.log`).
+
+### 11.4 The variants measured
+
+All verified. base = 22fd918b8 (the guess and `page-bracket`); nobr = the
+same without `page-bracket` (the guess and the binary search inline: the
+multi-process reference of LOOKUP.md 5). Instructions, trace per
+collection at full live size; interleaved heaps: GC per run against nobr
+(`logs/compare-b*.txt`, `compare-final*.txt`):
+
+| variant | contiguous (sweep mode) | holes (evacuate policy's sweeps, large) | mixed | hog | interleaved heaps vs nobr | compaction's finish |
+|---|---|---|---|---|---|---|
+| b1 052cb6412: marker only, bounds first, kind by address span | -1.0 % | +15..+25 % | -11 % | -64 % | +10..+14 % (large) | 0 |
+| b2 164bfee41: + updates, kind by guessed pages, binary search out of line | -1.0 % | +15..+23 % | -5..-11 % | -60 % | +8..+14 % (large) | +10..+20 % |
+| b3 57b0377d0: guess first for holes, binary search inline | +6 % | +12..+14 % | -11 % | -25 % (below-heap words missed the bound) | +2..+8 % (large) | +11..+20 % |
+| **b4 483abeeba: bounds, then per kind; `new_word` inline** | **+1.6 %** | **+7..+11 %** | **-11..-14 %** | **-64 %** | **-0.7..+1.8 % (mixed -11 %)** | **+0.8 %** |
+| b5 468734b2e: one guess from `lo` with the table check for both | +9 % | +6..+7 % | -6..-9 % | -64 % | -0.2..+1.1 % | +2 % |
+
+b5 is reverted (a4948a543): the branch's code is b4. LOOKUP.md 4's
+lesson, sharper: every per-lookup compare or load costs about 1.5 % of
+the trace, and what the compiler inlines decides the rest (b2's
+out-of-line binary search cost about 15 instructions per lookup in call
+and spills; b3's larger inline code made the contiguous trace +6 %).
+
+### 11.5 Before / after [measured]
+
+Builds `msrc-base` (22fd918b8) and `msrc-b4` (483abeeba), interleaved per
+run, 6 runs per mode (3 with L2, 3 with dTLB misses), two streams pinned
+to CPUs 6 and 10, load 12.9-24.6 (`logs/m-msrc-{base,b4}-F1`, `-F2`,
+`logs/compare-final.txt`). Medians at full live size; cycles carry the
+noise of section 1 (phases whose code did not change moved by up to 35 %
+between the builds here):
+
+| workload: collection (its phase) | Minstr base -> b4 | Mcyc base -> b4 |
+|---|---|---|
+| large 8: sweep (trace) | 30.80 -> 31.12 (20.39 -> 20.71) | 13.4 -> 13.0 |
+| large 32: sweep (trace) | 123.45 -> 124.73 (81.54 -> 82.82) | 55.7 -> 54.9 |
+| large 128: sweep (trace) | 496.8 -> 502.0 (326.1 -> 331.3) | 275.2 -> 229.9 |
+| large 128: evacuation (update) | 784.5 -> 783.8 (242.8 -> 237.0) | 414.2 -> 341.4 |
+| large 32 / 128: the evacuate policy's sweep | 135.7 -> 143.0 / 674.1 -> 728.1 | 59.9 -> 63.9 / 320.6 -> 219.7 |
+| large 128: compaction (finish) | 1531.5 -> 1543.0 (770.6 -> 777.0) | 647.9 -> 480.2 |
+| mixed 32: sweep (trace) | 90.83 -> 81.21 (68.99 -> 59.37) | 37.8 -> 28.8 |
+| mixed 128: sweep (trace) | 361.95 -> 323.60 (275.41 -> 236.98) | 148.2 -> 103.1 |
+| mixed 128: evacuation (update) | 568.3 -> 513.8 (189.9 -> 165.4) | 199.1 -> 236.5 |
+| mixed 128: compaction | 1043.6 -> 994.2 | 278.1 -> 332.0 |
+| hog: sweep (trace) | **355.7 -> 139.8 (338.5 -> 122.6)** | **218.6 -> 166.8 (184.5 -> 130.4)** |
+| hog: compaction (trace) | 843.7 -> 468.7 (333.4 -> 113.8) | 407.1 -> 332.0 |
+
+Per run (G lines): hog's total GC -29 % in cycles (sweep policy, 3150 ->
+2222 Mcyc) / -24 % (evacuate policy), its longest collection -25 % / -19 %;
+the other workloads within the noise (-18..+13 %).
+
+Several interleaved heaps (`progs/multi-load.toit`, the three builds
+interleaved, 3 runs per mode, CPU 18, load 12.9-27.5, `logs/m-msrc-*-FM`,
+`logs/compare-final-multi.txt`): GC instructions per run (all processes'
+collections), nobr / base / b4:
+
+| spec | sweep policy | evacuate policy |
+|---|---|---|
+| 2 x large 8 | 9406 / 12089 / 9529 (+1.3 % vs nobr) | 10149 / 12984 / 10240 (+0.9 %) |
+| 4 x large 8 | 18728 / 24031 / 19063 (+1.8 %) | 20251 / 25992 / 20347 (+0.5 %) |
+| 3 x large 32 | 20903 / 25706 / 21074 (+0.8 %) | 20555 / 25566 / 20417 (-0.7 %) |
+| 4 x mixed 8 | 16175 / 19185 / 14320 (-11.5 %) | 18290 / 21710 / 16268 (-11.1 %) |
+
+The trade-off of LOOKUP.md 10, against its three criteria: contiguous
+heaps +0.7..+1.0 % per collection (the criterion was within 1 %: met at
+its edge; the trace alone +1.6 %); interleaved heaps within 2 % of nobr
+(met; -21..-25 % against the previous head); the single-heap gains of
+mixed and hog kept and enlarged. Not met, and not among the criteria:
+the evacuate policy's sweeps of the large heaps (+5..+8 % per sweeping
+collection; their evacuations: large 32 / 128 even, large 8 +8 %): the
+bounds compare
+and the kind dispatch on a table with holes, where few words are outside.
+
+### 11.6 Against the C++ collector's actual behaviour
+
+The C++ modes on the base build (`logs/m-msrc-base-C1`, `logs/cpp-C1.hwc`,
+4 runs per mode, load 25.6-42.4: another session than 11.5, so the cycle
+ratios carry both sessions' noise; the instruction ratios are exact).
+Each comparison names the C++ collection (section 2):
+
+| workload | proved sweep (b4) / C++ mark-sweep at the same live (`gens`): Minstr; Mcyc | longest: C++ (gen) / sweep policy / evacuate policy, Mcyc | GC per run: C++ (gen, scavenges included) / sweep / evacuate policy, Mcyc |
+|---|---|---|---|
+| large 8 (6.6 MB) | 31.1 / 36.2 (0.86x); 13.0 / 19.3 | 23.8 (a growth mark-sweep) / 35.9 (1.5x) / 28.3 (1.2x) | 203 / 926 (4.6x) / 1025 (5.0x) |
+| large 32 (26.4) | 124.7 / 147.0 (0.85x); 54.9 / 82.3 | 136.2 (the compaction) / 120.2 (0.88x) / 104.0 (0.76x) | 729 / 1493 (2.0x) / 1780 (2.4x) |
+| large 128 (105.5) | 502.0 / 580.5 (0.86x); 229.9 / 284.4 | 460.7 (the compaction) / 601.3 (1.3x) / 395.7 (0.86x) | 2890 / 3791 (1.3x) / 3875 (1.3x) |
+| mixed 32 (19.3) | 81.2 / 98.0 (0.83x); 28.8 / 80.3 | 151.8 (a compaction) / 77.0 (0.51x) / 68.9 (0.45x) | 1417 / 953 (0.67x) / 1151 (0.81x) |
+| mixed 128 (77.2) | 323.6 / 386.4 (0.84x); 103.1 / 319.2 | 522.1 (a compaction) / 377.2 (0.72x) / 255.1 (0.49x) | 3416 / 1901 (0.56x) / 2291 (0.67x) |
+| hog (127) | **139.8 / 168.3 (0.83x; was 2.1x)**; 166.8 / 173.4 | 301.4 (a compaction) / 192.3 (0.64x) / 195.1 (0.65x) | 6703 / 2222 (0.33x) / 2256 (0.34x) |
+
+The typical C++ collection by count and by time remains the scavenge
+(4000-30000 per run, 0.04-0.19 Mcyc each). With `page-bounds` the proved
+sweep costs 0.83-0.86x a C++ mark-sweep of the same heap in instructions
+on every workload; hog is no longer the exception. The total-GC gap on
+large 8 / 32 is the missing minor collection (section 6c), not the
+lookup.
