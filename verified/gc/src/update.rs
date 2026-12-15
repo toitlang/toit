@@ -100,6 +100,7 @@ pub proof fn lemma_uraw_at(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, fp: M
 /// The new word of a slot holding `w` (the encoding of `v` under the old
 /// map): the referent's destination if it is a marked from-space object,
 /// else `w`.
+#[cfg_attr(feature = "page-bounds", inline(always))]
 pub fn new_word(c: &Ctx, m: &MCtx, l: &LCtx, lk: Lk, w: usize, Ghost(h): Ghost<H>, Ghost(v): Ghost<AVal>, Ghost(mk): Ghost<Mk>,
                 Ghost(pl): Ghost<Map<int, (int, int)>>, Ghost(rv): Ghost<Seq<AVal>>,
                 Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,

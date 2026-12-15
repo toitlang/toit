@@ -46,9 +46,9 @@ use crate::space::*;
 
 verus! {
 
-/// The collection's knowledge of its page table (`lk_ok`). `mode`: 0 the binary
-/// search, 1 the guess and the bracket, else the pages are contiguous and `mode` is the
-/// page size's log2.
+/// The collection's knowledge of its page table (`lk_ok`): the bounds `lo`,
+/// `hi`, the page size's log2 `sh` (0: not a power of two), and the search
+/// `kind`: 0 the binary search, 1 the guess and the bracket, 2 contiguous.
 #[derive(Clone, Copy)]
 pub struct Lk {
     #[cfg(feature = "page-bounds")]
@@ -56,7 +56,9 @@ pub struct Lk {
     #[cfg(feature = "page-bounds")]
     pub hi: usize,
     #[cfg(feature = "page-bounds")]
-    pub mode: usize,
+    pub sh: usize,
+    #[cfg(feature = "page-bounds")]
+    pub kind: usize,
 }
 
 /// The pages lie one after the other from the first.
@@ -67,9 +69,10 @@ pub open spec fn contig(c: Ctx) -> bool {
 /// `lk` describes the page table of `c`.
 #[cfg(feature = "page-bounds")]
 pub open spec fn lk_ok(c: Ctx, lk: Lk) -> bool {
-    &&& c.nf == 0 ==> lk.lo == 0 && lk.hi == 0 && lk.mode == 0
+    &&& c.nf == 0 ==> lk.lo == 0 && lk.hi == 0 && lk.kind == 0
     &&& c.nf >= 1 ==> lk.lo == fs(c, 0) && lk.hi == fs(c, c.nf - 1) + pbytes(c)
-    &&& lk.mode >= 2 ==> lk.mode < 32 && pbytes(c) == vstd::arithmetic::power2::pow2(lk.mode as nat) && contig(c)
+    &&& lk.kind != 0 ==> 0 < lk.sh < 32 && pbytes(c) == vstd::arithmetic::power2::pow2(lk.sh as nat)
+    &&& lk.kind == 2 ==> contig(c)
 }
 
 /// Without the feature: no knowledge.
@@ -115,7 +118,7 @@ pub fn make_lk(c: &Ctx, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>) -> (l
 {
     let nf = c.nf;
     if nf == 0 {
-        return Lk { lo: 0, hi: 0, mode: 0 };
+        return Lk { lo: 0, hi: 0, sh: 0, kind: 0 };
     }
     let pb = page_bytes(c);
     let s0 = ftab_at(c, 0, Tracked(ftp));
@@ -127,18 +130,18 @@ pub fn make_lk(c: &Ctx, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>) -> (l
         assert(0 <= l * pb) by (nonlinear_arith) requires l >= 0, pb >= 0;
     }
     let span = sl - s0;
-    let mut mode: usize = 0;
+    let mut kind: usize = 0;
     let sh: usize = if pb == 32768 { 15 } else if pb == 4096 { 12 } else { 0 };
     proof { vstd::arithmetic::power2::lemma2_to64(); }
     if sh != 0 {
         if span == l * pb {
             proof { lemma_contig(*c); }
-            mode = sh;
+            kind = 2;
         } else if 2 * guessed(c, s0, sh, Tracked(ftp)) >= nf {
-            mode = 1;
+            kind = 1;
         }
     }
-    Lk { lo: s0, hi, mode }
+    Lk { lo: s0, hi, sh, kind }
 }
 
 /// The pages the guess finds (those whose start is at the guessed page
@@ -231,7 +234,7 @@ pub fn find_bin(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usiz
 #[cfg(feature = "page-bounds")]
 proof fn lemma_quotient(c: Ctx, lk: Lk, w: usize, g: int)
     requires
-        ctx_ok(c), fpages_ok(c), lk_ok(c, lk), c.nf >= 1, lk.mode >= 2, w % 2 == 1,
+        ctx_ok(c), fpages_ok(c), lk_ok(c, lk), c.nf >= 1, lk.kind == 2, w % 2 == 1,
         fs(c, 0) < w < fs(c, c.nf - 1) + pbytes(c),
         g == (w - fs(c, 0)) / pbytes(c),
     ensures 0 <= g < c.nf, in_fpage(c, g, w),
@@ -265,31 +268,31 @@ pub fn find_page_lk(c: &Ctx, lk: Lk, w: usize, Tracked(ftp): Tracked<&Map<int, P
         r < c.nf ==> in_fpage(*c, r as int, w),
         r == c.nf ==> forall|i: int| 0 <= i < c.nf ==> !#[trigger] in_fpage(*c, i, w),
 {
-    if lk.mode == 1 {
-        // A single heap with holes: the guess inline (as `find_page`); on a
-        // miss a word above the last page is decided by the bound, else the
-        // bracketed search (out of line).
-        let g = crate::pguess::guess_page(c, w, Tracked(ftp));
-        if g < c.nf {
-            return g;
-        }
-        if w >= lk.hi {
-            proof { lemma_outside(*c, w); }
-            return c.nf;
-        }
-        return crate::pbracket::find_bracket(c, w, Tracked(ftp));
-    }
+    // Outside the bounds: in no page.
     if w <= lk.lo || w >= lk.hi {
         proof {
             if c.nf >= 1 { lemma_outside(*c, w); }
         }
         return c.nf;
     }
-    if lk.mode >= 2 {
-        proof { vstd::bits::lemma_usize_shr_is_div((w - lk.lo) as usize, lk.mode); }
-        let g = (w - lk.lo) >> lk.mode;
-        proof { lemma_quotient(*c, lk, w, g as int); }
-        return g;
+    if lk.kind != 0 {
+        // The page if the pages were contiguous from the first.
+        proof { vstd::bits::lemma_usize_shr_is_div((w - lk.lo) as usize, lk.sh); }
+        let g = (w - lk.lo) >> lk.sh;
+        if lk.kind == 2 {
+            proof { lemma_quotient(*c, lk, w, g as int); }
+            return g;
+        }
+        // A single heap with holes: the guess, checked against the table;
+        // on a miss the bracketed search (out of line).
+        if g < c.nf {
+            let pb = page_bytes(c);
+            let s = ftab_at(c, g, Tracked(ftp));
+            if w > s && w - s < pb {
+                return g;
+            }
+        }
+        return crate::pbracket::find_bracket(c, w, Tracked(ftp));
     }
     find_bin(c, w, Tracked(ftp))
 }
