@@ -2,7 +2,7 @@
 // Use of this source code is governed by an MIT-style license that can be
 // found in the lib/LICENSE file.
 
-import ..checksum show InternetChecksum internet-checksum-sum_
+import ..checksum show InternetChecksum internet-checksum-sum_ ipv6-checksum
 import ..packet show PacketView
 import .ipv4 as ipv4
 import io show BIG-ENDIAN
@@ -92,9 +92,11 @@ class Packet:
     if (flags & FLAG-FIN) != 0: result++
     return result
 
-  /** Validates the mandatory IPv4 pseudo-header TCP checksum. */
+  /** Validates the mandatory TCP checksum using IPv4 or IPv6 addresses. */
   checksum-valid source/ByteArray destination/ByteArray -> bool:
-    if source.size != 4 or destination.size != 4: return false
+    if source.size != destination.size: return false
+    if source.size == 16: return (ipv6-checksum source destination PROTOCOL-NUMBER bytes_) == 0
+    if source.size != 4: return false
     return (checksum-for_ source destination bytes_) == 0
 
   /**
@@ -197,7 +199,7 @@ checked-header-size_ source/ByteArray destination/ByteArray
     acknowledgment-number/int flags/int window/int payload-size/int
     maximum-segment-size/int? sack-permitted/bool sack-edges/List?
     urgent-pointer/int -> int:
-  if source.size != 4 or destination.size != 4 or
+  if source.size != destination.size or (source.size != 4 and source.size != 16) or
       not 0 < source-port <= 0xffff or
       not 0 < destination-port <= 0xffff or
       not 0 <= sequence-number <= 0xffff_ffff or
@@ -256,12 +258,16 @@ write-header_ result/ByteArray source/ByteArray destination/ByteArray
     option-offset += 2
     sack-edges.size.repeat: | index/int |
       BIG-ENDIAN.put-uint32 result (option-offset + 4 * index) sack-edges[index]
-  // Pseudo header: addresses, protocol and length.
-  sum := internet-checksum-sum_ source 0 4 0
-  sum = internet-checksum-sum_ destination 0 4 sum
-  sum = fold_ (sum + PROTOCOL-NUMBER + segment-size)
-  value := 0xffff - (internet-checksum-sum_ result at (at + segment-size) sum)
-  BIG-ENDIAN.put-uint16 result (at + 16) value
+  checksum/int := ?
+  if source.size == 4:
+    sum := internet-checksum-sum_ source 0 4 0
+    sum = internet-checksum-sum_ destination 0 4 sum
+    sum = fold_ (sum + PROTOCOL-NUMBER + segment-size)
+    checksum = 0xffff - (internet-checksum-sum_ result at (at + segment-size) sum)
+  else:
+    checksum = ipv6-checksum source destination PROTOCOL-NUMBER
+        PacketView result --from=at --to=(at + segment-size)
+  BIG-ENDIAN.put-uint16 result (at + 16) checksum
 
 /**
 Returns the one's complement checksum of a segment $data[$from..$to] under

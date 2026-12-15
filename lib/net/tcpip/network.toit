@@ -4,7 +4,6 @@
 
 import io
 import monitor
-import system
 import net
 import net.tcp as net-tcp
 import net.udp as net-udp
@@ -17,8 +16,7 @@ import .effects
 import .packet show PacketView
 import .reactor-link show ReactorLink LinkEvent
 import .reactor-wakeup show ReactorWakeup_
-import .raw-wifi show RawWifiLink  // Temporary, for the close trace.
-import .neighbors show NeighborEntry  // Temporary, for the status trace.
+
 import .stack show Stack
 import .tcp show TcpConnection TcpPolicy STATE-CLOSED
 import .tcp-listener show TcpListener TcpListenerPolicy
@@ -71,22 +69,52 @@ class StackNetwork implements net.Interface net-udp.MulticastInterface:
   stack-do [block] -> any:
     return reactor_.command block
 
+  /** Returns the IPv4 address if configured, otherwise a usable IPv6 address. */
   address -> net.IpAddress:
-    config := ipv4-configuration
-    if not config: throw "NETWORK_UNCONFIGURED"
-    return net.IpAddress config.address
+    return reactor_.command: | stack/Stack _ |
+      address := preferred-address_ stack
+      if not address: throw "NETWORK_UNCONFIGURED"
+      net.IpAddress address.copy
+
+  static preferred-address_ stack/Stack -> ByteArray?:
+    config := stack.ipv4-configuration
+    if config: return config.address
+    addresses := stack.ipv6-addresses
+    return addresses.is-empty ? null : addresses.last
+
+  static bound-address_ stack/Stack -> net.IpAddress:
+    address := preferred-address_ stack
+    bytes := address ? address.copy : (ByteArray (stack.ipv6-enabled ? 16 : 4))
+    return net.IpAddress bytes
 
   ipv4-configuration -> Ipv4Configuration?:
     return reactor_.command: | stack/Stack _ | stack.ipv4-configuration
 
+  /**
+  Enables IPv6 with an automatically configured link-local address.
+    An optional $address adds a static address on a /64 prefix.
+  */
+  enable-ipv6 --address/net.IpAddress?=null -> none:
+    reactor_.command: | stack/Stack now/int effects/Effects |
+      stack.enable-ipv6 now effects --address=(address and address.raw)
+
+  ipv6-enabled -> bool:
+    return reactor_.command: | stack/Stack _ | stack.ipv6-enabled
+
+  /** Returns the IPv6 addresses that are ready for traffic. */
+  ipv6-addresses -> List:
+    return reactor_.command: | stack/Stack _ |
+      stack.ipv6-addresses.map: net.IpAddress it
+
   is-link-up -> bool:
     return reactor_.command: | stack/Stack _ | stack.link-up
 
-  /** DNS servers of the current configuration, as strings. */
+  /** Returns the configured IPv4 and IPv6 DNS servers as strings. */
   dns-servers -> List:
-    config := ipv4-configuration
-    if not config: return []
-    return config.dns-servers.map: (net.IpAddress it).stringify
+    return reactor_.command: | stack/Stack _ |
+      config := stack.ipv4-configuration
+      ipv4-servers := config ? config.dns-servers : []
+      (ipv4-servers + stack.ipv6-dns-servers).map: (net.IpAddress it).stringify
 
   set-ipv4-configuration configuration/Ipv4Configuration -> none:
     reactor_.command: | stack/Stack now/int effects/Effects |
@@ -123,10 +151,19 @@ class StackNetwork implements net.Interface net-udp.MulticastInterface:
     return timeout ? Time.monotonic-us + timeout.in-us : null
 
   resolve host/string -> List:
+    if is-closed: throw "NETWORK_CLOSED"
+    if (host.contains ":") or (net.IpAddress.is-valid host): return [net.IpAddress.parse host]
+    if host == "localhost": return [net.IpAddress.parse "127.0.0.1"]
+    // A link-local address alone cannot reach Internet AAAA results.
+    // On IPv6-only links an A response would win the race with a usable AAAA.
+    ipv4 := true
+    ipv6 := false
+    reactor_.command: | stack/Stack _ |
+      ipv6 = stack.ipv6-enabled and (stack.ipv6_.has-global-address or (host.ends-with ".local"))
+      ipv4 = stack.is-ipv4-configured or not ipv6
     servers := dns-servers
-    if servers.is-empty: return dns.dns-lookup-multi host --network=this
-    client := dns.DnsClient servers
-    return dns.dns-lookup-multi host --network=this --client=client
+    client := servers.is-empty ? null : (dns.DnsClient servers)
+    return dns.dns-lookup-multi host --network=this --client=client --accept-ipv4=ipv4 --accept-ipv6=ipv6
 
   udp-open -> net-udp.Socket: return udp-open --port=null
   udp-open --port/int? -> net-udp.Socket:
@@ -256,18 +293,15 @@ class Reactor_:
   closed_/bool := false
   failed_/bool := false
   link-generation_/int := 0
-  dropped-frames_/int := 0
-  // Temporary: reactor busy time (microseconds) and pass counts.
-  busy-us_/int := 0
-  services_/int := 0
-  commands_/int := 0
+
   constructor .stack_ .link_ .state_:
 
   is-closed -> bool: return closed_
 
   start_ on-failure/Lambda -> none:
     link_.attach-wakeup wakeup_
-    effects_.transmitter = :: | frame/ByteArray length/int | transmit_ frame length
+    effects_.transmitter = :: | frame/ByteArray length/int |
+      link_.try-transmit frame --length=length --generation=link-generation_
     task --background::
       try:
         catch --trace: run_
@@ -275,35 +309,6 @@ class Reactor_:
         if not closed_:
           failed_ = true
           on-failure.call
-    if TRACE-STATUS-MS_ > 0: task --background:: trace-status_
-
-  /** Temporary: periodically prints the stack state for device debugging. */
-  trace-status_ -> none:
-    while not closed_:
-      sleep --ms=TRACE-STATUS-MS_
-      if closed_: return
-      line := command: | stack/Stack now/int effects/Effects |
-        parts := []
-        stack.tcp-connections_.do: | connection/TcpConnection |
-          parts.add "$connection.local-port>$connection.remote-port:$connection.state u=$connection.unacknowledged-bytes r=$connection.unread-bytes f=$connection.flights_.size d=$(connection.next-deadline ? connection.next-deadline - now : null)"
-        listeners := []
-        stack.tcp-listeners_.do: | listener/TcpListener |
-          listeners.add "$listener.local-port:h$listener.half-open-count/a$listener.accept-queue_.size"
-        neighbors := []
-        stack.neighbors_.do: | entry/NeighborEntry |
-          neighbors.add "$entry.ip-address:s$entry.state/a$entry.attempts/p$entry.pending_.size/d$(entry.deadline.deadline-us - now)"
-        next := stack.next-deadline
-        "tcpip: status connections=$parts listeners=$listeners neighbors=$neighbors deadlines=$stack.deadline-count next=$(next ? next - now : null) drops=$stack.drop-counts_ dropped=$dropped-frames_ busy=$busy-us_ services=$services_ commands=$commands_"
-      link := link_
-      link-stats := link is RawWifiLink ? (link as RawWifiLink).statistics.stringify : ""
-      stats := system.process-stats
-      print "$line gcs=$stats[0]/$stats[9] free=$stats[7] largest=$stats[8] $link-stats"
-
-  transmit_ frame/ByteArray length/int -> bool:
-    if not link_.try-transmit frame --length=length --generation=link-generation_:
-      dropped-frames_++
-      return false
-    return true
 
   /** Executes $block with the stack, the time and an effects collector. */
   command --if-open/bool=false [block] -> any:
@@ -315,8 +320,7 @@ class Reactor_:
       before := next-deadline_
       result := block.call stack_ now effects_
       dispatch_ now
-      busy-us_ += Time.monotonic-us - now
-      commands_++
+
       // The reactor sleeps until the deadline it last saw; wake it only
       // when the command armed an earlier one.
       after := next-deadline_
@@ -343,8 +347,7 @@ class Reactor_:
     after-link := Time.monotonic-us
     stack_.handle-timeouts after-link effects_
     dispatch_ after-link
-    busy-us_ += Time.monotonic-us - now
-    services_++
+
     // Continue draining after yielding so a busy link cannot starve sockets.
     if remaining == 0: return after-link
     return next-deadline_
@@ -358,7 +361,7 @@ class Reactor_:
   dispatch_ now/int -> none:
     effects_.drain: | effect |
       if effect is TransmitEffect:
-        if not closed_: transmit_ effect.frame effect.length
+        if not closed_: link_.try-transmit effect.frame --length=effect.length --generation=link-generation_
       else if effect is ConfigurationChangedEffect:
         state_.set-configured (effect.configuration != null)
         if not closed_ and effect.configuration: link_.ipv4-ready --generation=link-generation_
@@ -469,8 +472,14 @@ class UdpSocket_ implements net-udp.MulticastSocket:
   local-address -> net.SocketAddress:
     return network_.reactor_.command: | stack/Stack _ |
       endpoint := endpoint_
-      source := stack.ipv4-source-address_ endpoint.remote-address
-      return net.SocketAddress (net.IpAddress (source ? source.copy : #[0, 0, 0, 0])) endpoint.local-port
+      remote := endpoint.remote-address
+      if not remote: return net.SocketAddress (StackNetwork.bound-address_ stack) endpoint.local-port
+      ipv6 := stack.ipv6_
+      source := remote.size == 16
+          ? (ipv6 and (ipv6.source-for remote))
+          : (stack.ipv4-source-address_ remote)
+      bytes := source ? source.copy : (ByteArray remote.size)
+      return net.SocketAddress (net.IpAddress bytes) endpoint.local-port
 
   receive -> net-udp.Datagram?:
     while true:
@@ -521,7 +530,15 @@ class UdpSocket_ implements net-udp.MulticastSocket:
         signal_.notify --closed="closed"
 
   mtu -> int:
-    return network_.reactor_.command: | stack/Stack _ | stack.mtu - 28
+    return network_.reactor_.command: | stack/Stack _ |
+      endpoint := endpoint__
+      remote := endpoint and endpoint.remote-address
+      ipv4-limit := stack.mtu - 28
+      if remote and remote.size == 4: return ipv4-limit
+      ipv6 := stack.ipv6_
+      if not ipv6: return ipv4-limit
+      ipv6-limit := ipv6.mtu - 48
+      return remote ? ipv6-limit : (min ipv4-limit ipv6-limit)
 
   broadcast -> bool: return endpoint_.broadcast-enabled
   broadcast= value/bool -> none:
@@ -544,11 +561,13 @@ class UdpSocket_ implements net-udp.MulticastSocket:
 
   multicast-add-membership address/net.IpAddress -> none:
     network_.reactor_.command: | stack/Stack now/int effects/Effects |
-      stack.udp-join-multicast endpoint_ (ipv4-key address.raw) now effects
+      group := address.is-ipv6 ? address.raw : (ipv4-key address.raw)
+      stack.udp-join-multicast endpoint_ group now effects
 
   multicast-leave-membership address/net.IpAddress -> none:
     network_.reactor_.command: | stack/Stack now/int effects/Effects |
-      stack.udp-leave-multicast endpoint_ (ipv4-key address.raw) now effects
+      group := address.is-ipv6 ? address.raw : (ipv4-key address.raw)
+      stack.udp-leave-multicast endpoint_ group now effects
 
   multicast-interface -> net.IpAddress:
     return multicast-interface_ or network_.address
@@ -556,10 +575,6 @@ class UdpSocket_ implements net-udp.MulticastSocket:
   multicast-interface= address/net.IpAddress -> none:
     multicast-interface_ = address
 
-// Temporary tuning aid: logs per-connection counters on close.
-TRACE-CLOSE_ ::= false
-// Temporary: interval of the periodic status trace, 0 to disable.
-TRACE-STATUS-MS_ ::= 0
 
 /**
 Default largest read result. Four segments per read keep the number of
@@ -657,25 +672,17 @@ class TcpSocket_ extends Object with io.CloseableInMixin io.CloseableOutMixin
 
   close-writer_ -> none:
     connection := connection__
-    if TRACE-CLOSE_: print "tcpip: close-writer called connection=$(connection != null)"
     if not connection: return
     network_.reactor_.command --if-open: | stack/Stack now/int effects/Effects |
       stack.tcp-close-write connection now effects
 
   close -> none:
     connection := connection__
-    if TRACE-CLOSE_: print "tcpip: close called connection=$(connection != null)"
     if not connection: return
     critical-do --respect-deadline=false:
       connection__ = null
       connection.owner = null
       try:
-        if TRACE-CLOSE_:
-          link := network_.reactor_.link_
-          link-stats := link is RawWifiLink ? (link as RawWifiLink).statistics.stringify : ""
-          stats := system.process-stats
-          reactor := network_.reactor_
-          print "tcpip: close $connection.statistics dropped=$reactor.dropped-frames_ busy-us=$reactor.busy-us_ services=$reactor.services_ commands=$reactor.commands_ gcs=$stats[0]/$stats[9] allocated=$stats[4] $link-stats"
         network_.reactor_.command --if-open: | stack/Stack now/int effects/Effects |
           stack.tcp-close connection now effects
       finally:
@@ -695,8 +702,8 @@ class TcpServerSocket_ implements net-tcp.ServerSocket:
   local-address -> net.SocketAddress:
     listener := listener_
     if not listener: throw "NOT_CONNECTED"
-    config := network_.ipv4-configuration
-    return net.SocketAddress (net.IpAddress (config ? config.address : #[0, 0, 0, 0])) listener.local-port
+    return network_.reactor_.command: | stack/Stack _ |
+      net.SocketAddress (StackNetwork.bound-address_ stack) listener.local-port
 
   accept -> net-tcp.Socket?:
     while true:

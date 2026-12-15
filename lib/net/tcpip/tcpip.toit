@@ -32,8 +32,9 @@ export StackNetwork ReactorLink LinkEvent VirtualLink RawWifiLink RawWifiStatist
 /**
 A TCP/IP stack written in Toit.
 
-The stack provides Ethernet/IPv4, ARP, ICMP, UDP with broadcast and
-  multicast (IGMP), TCP, a DHCP client and a small DHCP server. $Stack is the
+The stack provides Ethernet, IPv4, ARP, IPv6 with neighbor discovery and
+  autoconfiguration, ICMP, UDP with broadcast and multicast (IGMP and MLD),
+  TCP, a DHCP client and a small DHCP server. $Stack is the
   synchronous protocol core; $StackNetwork runs it on a $ReactorLink and
   exposes ordinary `net` sockets.
 */

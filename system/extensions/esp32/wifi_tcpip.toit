@@ -115,11 +115,13 @@ class RawWifiServiceProvider extends ProxyingNetworkServiceProvider:
     try:
       if configuration.ap:
         network = WifiStackNetwork_.ap radio
+        if configuration.ipv6: network.enable-ipv6
         // DHCP leases can outlive a station's association with the AP.
         network.start-dhcp-server --config=(DhcpServerConfig --pool-size=64)
         logger_.info "access point established" --tags={"ssid": configuration.ssid, "ip": network.address}
       else:
         network = WifiStackNetwork_.sta radio
+        if configuration.ipv6: network.enable-ipv6
         logger_.debug "connecting"
         if not (network.wait-for-link --timeout=CONNECT-TIMEOUT_):
           if network.is-closed: throw "CONNECT_FAILED: link closed"
@@ -127,9 +129,10 @@ class RawWifiServiceProvider extends ProxyingNetworkServiceProvider:
           throw "CONNECT_FAILED: timeout"
         logger_.debug "connected"
         network.start-dhcp --hostname=system.hostname
-        if not (network.wait-for-ipv4 --timeout=DHCP-TIMEOUT_):
+        if network.wait-for-ipv4 --timeout=DHCP-TIMEOUT_:
+          logger_.info "network address dynamically assigned through dhcp" --tags={"ip": network.address}
+        else if not configuration.ipv6 or network.ipv6-addresses.is-empty:
           throw "IP_ASSIGN_FAILED"
-        logger_.info "network address dynamically assigned through dhcp" --tags={"ip": network.address}
       current_ = configuration
       return network
     finally: | is-exception _ |
@@ -179,6 +182,7 @@ class WifiConfiguration_:
   ssid/string
   password/string
   ap/bool
+  ipv6/bool
   channel/int
   broadcast/bool
 
@@ -186,6 +190,7 @@ class WifiConfiguration_:
     name := config.get wifi.CONFIG-SSID
     if not name or name.is-empty: throw "wifi ssid not provided"
     ssid = name
+    ipv6 = config.get wifi.CONFIG-IPV6 --if-absent=: false
     password = config.get wifi.CONFIG-PASSWORD --if-absent=: ""
     if ap and password.size != 0 and password.size < 8:
       throw "wifi password must be at least 8 characters"
@@ -199,6 +204,7 @@ class WifiConfiguration_:
     if ssid != requested.ssid or password != requested.password:
       if ap: throw "wifi already established with different credentials"
       throw "wifi already connected with different credentials"
+    if requested.ipv6 and not ipv6: throw "wifi already open without IPv6"
     if channel != requested.channel: throw "wifi already established on channel $channel"
     if broadcast != requested.broadcast:
       no := requested.broadcast ? "no " : ""

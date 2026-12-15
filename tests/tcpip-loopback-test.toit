@@ -14,24 +14,30 @@ LOOPBACK ::= #[127, 0, 0, 1]
 ADDRESS ::= #[10, 0, 0, 1]
 HARDWARE ::= #[2, 0, 0, 0, 0, 1]
 
+// A loopback socket must also work before the interface has carrier.
+class OfflineLink extends VirtualLink:
+  poll-event -> LinkEvent?: return null
+
 main:
   test-sockets --unconfigured
+  test-sockets --unconfigured --ipv6
   test-sockets --no-unconfigured
   test-address-and-link-changes
   test-simultaneous-close
   test-refused-udp
   print "OK"
 
-test-sockets --unconfigured/bool:
-  link := VirtualLink
+test-sockets --unconfigured/bool --ipv6/bool=false:
+  link := ipv6 ? OfflineLink : VirtualLink
   peer := VirtualLink
   link.connect peer
   policy := UdpReceivePolicy --max-datagram-size=4096
   network := unconfigured
       ? (StackNetwork.unconfigured "loopback" link HARDWARE --udp-policy=policy)
       : (StackNetwork "loopback" link (InterfaceConfig HARDWARE ADDRESS) --udp-policy=policy)
-  address := unconfigured ? LOOPBACK : ADDRESS
-  host := unconfigured ? "localhost" : "10.0.0.1"
+  address := ipv6 ? (net.IpAddress.parse "::1").raw : (unconfigured ? LOOPBACK : ADDRESS)
+  host := ipv6 ? "::1" : (unconfigured ? "localhost" : "10.0.0.1")
+  if ipv6: network.enable-ipv6
   try:
     with-timeout --ms=2000:
       listener := network.tcp-listen 8080

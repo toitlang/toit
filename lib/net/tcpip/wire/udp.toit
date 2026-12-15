@@ -2,7 +2,7 @@
 // Use of this source code is governed by an MIT-style license that can be
 // found in the lib/LICENSE file.
 
-import ..checksum show InternetChecksum
+import ..checksum show InternetChecksum ipv6-checksum
 import ..packet show PacketView
 import io show BIG-ENDIAN
 
@@ -23,9 +23,10 @@ class Packet:
   /** Returns the payload trimmed to the UDP length. */
   payload -> PacketView: return bytes_.subview HEADER-SIZE --to=length
 
-  /** Returns whether the optional IPv4 UDP checksum is valid. */
+  /** Validates the UDP checksum, allowing omission only for IPv4. */
   checksum-valid source/ByteArray destination/ByteArray -> bool:
-    if checksum == 0: return true
+    if source.size != destination.size or (source.size != 4 and source.size != 16): return false
+    if checksum == 0: return source.size == 4
     computed := checksum-for_ source destination (bytes_.subview 0 --to=length)
     return computed == 0
 
@@ -58,7 +59,7 @@ build-with-headroom source/ByteArray destination/ByteArray source-port/int desti
 write buffer/ByteArray source/ByteArray destination/ByteArray source-port/int destination-port/int
     payload/PacketView --at/int=0 -> none:
   length := HEADER-SIZE + payload.size
-  if source.size != 4 or destination.size != 4 or
+  if source.size != destination.size or (source.size != 4 and source.size != 16) or
       not 0 <= source-port <= 0xffff or not 0 <= destination-port <= 0xffff or
       length > 0xffff or at < 0 or at > buffer.size - length:
     throw "INVALID_ARGUMENT"
@@ -71,7 +72,7 @@ write buffer/ByteArray source/ByteArray destination/ByteArray source-port/int de
   BIG-ENDIAN.put-uint16 buffer (at + 6) (checksum == 0 ? 0xffff : checksum)
 
 checksum-for_ source/ByteArray destination/ByteArray datagram/PacketView -> int:
-  if source.size != 4 or destination.size != 4: throw "INVALID_ARGUMENT"
+  if source.size == 16: return ipv6-checksum source destination PROTOCOL-NUMBER datagram
   checksum := InternetChecksum
   checksum.add (PacketView source)
   checksum.add (PacketView destination)

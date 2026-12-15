@@ -7,6 +7,7 @@ import io show BIG-ENDIAN
 
 ETHERTYPE-IPV4 ::= 0x0800
 ETHERTYPE-ARP ::= 0x0806
+ETHERTYPE-IPV6 ::= 0x86dd
 ETHERNET-HEADER-SIZE ::= 14
 
 /** A validated view of an Ethernet II frame. */

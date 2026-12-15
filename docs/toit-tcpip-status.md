@@ -1,6 +1,6 @@
 # Toit TCP/IP stack: status
 
-The rebased IPv4 stack runs in opt-in ESP32 firmware built with
+The rebased dual-stack implementation runs in opt-in ESP32 firmware built with
 `make esp32-tcpip`. It provides the normal Toit Wi-Fi, network, TCP and UDP
 services. Wi-Fi configuration, reconnection policy and network protocols
 run in Toit. The ESP-IDF driver handles the radio, 802.11 MAC and link
@@ -16,6 +16,7 @@ The stack lives in `lib/net/tcpip`. The design is described in
 | Module | Content |
 | --- | --- |
 | `stack.toit` | Synchronous protocol core: Ethernet, ARP, IPv4 (loopback, routing, fragmentation, reassembly), ICMP, UDP, TCP glue, DHCP glue, IGMP glue. |
+| `ipv6-host.toit`, `ipv6-reassembly.toit` | IPv6 loopback, link-local addressing, Neighbor Discovery, duplicate address detection, router discovery, SLAAC, recursive DNS servers, ICMPv6, MLDv1, fragmentation and bounded reassembly. |
 | `tcp.toit`, `tcp-listener.toit` | TCP with pooled chunk queues for send/receive, header prediction fast path, per-connection header templates, RFC 5961 checks with challenge-ACK throttling, NewReno with limited transmit, receiver SACK, delayed ACK, Nagle, SWS avoidance, persist, keepalive, downward path MTU discovery, compact TIME-WAIT entries with reuse, bounded half-open table and SYN cookies on overflow. |
 | `dhcp4.toit`, `dhcp4-server.toit` | DHCP client (first offer, one ARP probe, hostname, renew/rebind) and a small SoftAP server. |
 | `igmp.toit`, `udp.toit` | IGMPv2 host with v1 compatibility; UDP endpoints with broadcast, multicast, shared bindings. |
@@ -47,6 +48,33 @@ The public `tcp.Socket.keep-alive` property works on direct, proxied and
 TLS sockets. External classes that implement `tcp.Socket` must provide its
 getter and setter. Proxied keepalive requires a provider with the new
 socket option.
+
+## IPv6
+
+IPv4 remains enabled by default. In firmware built with `make esp32-tcpip`,
+pass `--ipv6` to `wifi.open`, `wifi.configure` or `wifi.establish` with
+the SSID and password, or set `wifi.CONFIG-IPV6` to true in the configuration
+map. Enable it when opening the first client of a shared Wi-Fi connection.
+The provider runs IPv6 autoconfiguration alongside DHCPv4. An IPv6 station
+can keep a usable IPv6 address if DHCPv4 times out. The SoftAP provides
+link-local IPv6 connectivity and a DHCPv4 server. It does not advertise an
+IPv6 prefix or forward traffic.
+
+A direct `StackNetwork` accepts `network.enable-ipv6` or
+`network.enable-ipv6 --address=(net.IpAddress.parse "fd00::2")` for a
+static /64. Use `network.ipv6-addresses` to see addresses that have passed
+duplicate address detection. The ordinary `address` property prefers IPv4.
+The same TCP listener and UDP socket can serve both families. Link-local
+addresses belong to the network instance, so literals omit zone suffixes.
+
+The IPv6 host uses MAC-derived interface identifiers and /64 prefixes.
+It supports SLAAC and recursive DNS server options in router advertisements.
+Limits include four simultaneous reassemblies, 16 KiB of retained fragment
+data per interface and 8 KiB per source. DHCPv6, privacy addresses, IPsec,
+active routing headers and jumbograms are outside this implementation.
+The Linux TAP tests exercise TCP, UDP, ping and bidirectional fragmentation.
+The host tests also cover IPv6 DNS, multicast, loopback, address lifetimes
+and TCP recovery after an ICMPv6 Packet Too Big message.
 
 ## Design rules
 
@@ -112,6 +140,20 @@ connection and a 512-byte UDP echo. The medians for that pair were
 Toit stack, so the setup differs from the stock SoftAP comparison above.
 This run preceded the final listener overflow, PMTU tail repair and UDP
 transmit changes. Those changes passed host tests and firmware builds.
+
+Two classic ESP32s also ran the dual-stack provider with `--ipv6` on
+the station and SoftAP. After scanning and DHCPv4, they used link-local
+IPv6 for two integrity-checked 256 KiB transfers each way, TCP keepalive,
+50 single-byte echoes per connection and a 512-byte UDP echo.
+
+| IPv6 run | Download | Upload | TCP RTT |
+| --- | --- | --- | --- |
+| 1 | 261 kbit/s | 355 kbit/s | 70.4 ms |
+| 2 | 292 kbit/s | 320 kbit/s | 81.7 ms |
+
+These device runs preceded the last reactor instrumentation cleanup,
+DNS selection and router MTU updates. Host tests and firmware builds
+cover those final changes.
 
 ## Historical measurements (classic ESP32, 2026-09-23)
 

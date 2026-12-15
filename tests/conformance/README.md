@@ -196,8 +196,14 @@ tests/tcpip-tap-integration.sh build/host/sdk/bin/toit 2
 ```
 
 Each invocation creates a private Linux user and network namespace. The
-namespace must support TAP and AF_PACKET. The optional second argument
+namespace must support TAP, AF_PACKET and IPv6. The optional second argument
 chooses the Toit optimization level and defaults to 1.
+
+After the IPv4 corpus, a second TAP link runs the IPv6 socket server at
+MTU 1280. Linux checks ICMPv6 echo, fragmentation and reassembly counters,
+UDP echo, TCP transfer and orderly shutdown. This step uses Python 3 and
+`ping` with IPv6 support. Its output is in `ipv6-server.log` when artifacts
+are retained.
 
 ## Failure artifacts
 

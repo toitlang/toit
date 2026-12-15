@@ -8,6 +8,8 @@ import system.api.wifi show WifiServiceClient
 CONFIG-SSID      /string ::= "wifi.ssid"
 CONFIG-PASSWORD  /string ::= "wifi.password"
 
+/** Enables IPv6 autoconfiguration on the Toit TCP/IP provider. */
+CONFIG-IPV6      /string ::= "wifi.ipv6"
 CONFIG-BROADCAST /string ::= "wifi.broadcast"
 CONFIG-CHANNEL   /string ::= "wifi.channel"
 
@@ -97,10 +99,12 @@ class Client extends net.Client:
     return rssi / 65.0
 
 open --ssid/string --password/string -> Client
+    --ipv6/bool=false
     --name/string?=null
     --save/bool=false:
   return open --name=name --save=save {
     CONFIG-SSID: ssid,
+    CONFIG-IPV6: ipv6,
     CONFIG-PASSWORD: password,
   }
 
@@ -119,11 +123,13 @@ Establishes a soft AP with the given $ssid and $password credentials.
 If the $password is the empty string, the AP will be open.
 */
 establish --ssid/string --password/string -> Client
+    --ipv6/bool=false
     --name/string?=null
     --broadcast/bool=true
     --channel/int=1:
   return establish --name=name {
     CONFIG-SSID: ssid,
+    CONFIG-IPV6: ipv6,
     CONFIG-PASSWORD: password,
     CONFIG-BROADCAST: broadcast,
     CONFIG-CHANNEL: channel,
@@ -181,9 +187,10 @@ The new defaults will take effect on the next call to $open that
 Use $(open --ssid --password --save) to configure the WiFi
   service only after verifying that connecting succeeds.
 */
-configure --ssid/string --password/string -> none:
+configure --ssid/string --password/string --ipv6/bool=false -> none:
   configure {
     CONFIG-SSID: ssid,
+    CONFIG-IPV6: ipv6,
     CONFIG-PASSWORD: password,
   }
 

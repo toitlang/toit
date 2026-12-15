@@ -13,15 +13,20 @@ class IpAddress:
     return IpAddress bytes
 
   constructor.parse ip:
-    raw = ByteArray 4
-    i := 0
-    ip.split ".":
-      if i > 4: throw "BAD_FORMAT"
-      val := int.parse it
-      if not 0 <= val <= 255: throw "BAD_FORMAT"
-      raw[i] = val
-      i++
-    if i != 4: throw "BAD_FORMAT"
+    if ip.contains ":":
+      bytes := parse-ipv6_ ip
+      if not bytes: throw "BAD_FORMAT"
+      raw = bytes
+    else:
+      raw = ByteArray 4
+      i := 0
+      ip.split ".":
+        if i >= 4: throw "BAD_FORMAT"
+        val := int.parse it
+        if not 0 <= val <= 255: throw "BAD_FORMAT"
+        raw[i] = val
+        i++
+      if i != 4: throw "BAD_FORMAT"
 
   is-ipv6 -> bool: return raw.size == 16
 
@@ -68,7 +73,7 @@ class IpAddress:
   */
   static is-valid str/string --accept-ipv4/bool=true --accept-ipv6/bool=false -> bool:
     if accept-ipv4 and ipv4-string_ str: return true
-    return accept-ipv6 and ipv6-string_ str
+    return accept-ipv6 and (parse-ipv6_ str) != null
 
   static ipv4-string_ str/string -> bool:
     dots := 0
@@ -84,30 +89,66 @@ class IpAddress:
         dots++
       else:
         if not '0' <= char <= '9': return false
-    return dots == 3 and last-dot != str.size - 1
+    if dots != 3: return false
+    tail := str[last-dot + 1..]
+    if not 1 <= tail.size <= 3 or (tail.size > 1 and tail[0] == '0'): return false
+    return (int.parse tail) <= 255
 
-  static ipv6-string_ str/string -> bool:
-    found-double-colon := false
-    parts := 0
-    digits-since-last-colon := -1
-    str.do:
-      if it == ':':
-        if digits-since-last-colon > 4:
-          return false
-        else if digits-since-last-colon > 0:
-          parts++
-        else if digits-since-last-colon == 0:
-          if found-double-colon: return false
-          found-double-colon = true
-        digits-since-last-colon = 0
-      else:
-        hex-char-to-value it --if-error=(: return false)
-        if digits-since-last-colon < 0:
-          digits-since-last-colon = 1
-        else:
-          digits-since-last-colon++
-    if 1 <= digits-since-last-colon <= 4:
-      parts++
-    else if not str.ends-with "::":
-      return false
-    return (parts == 8 or (parts < 8 and found-double-colon))
+  static parse-ipv6_ str/string -> ByteArray?:
+    // At most six hexadecimal groups and a dotted IPv4 tail, or eight groups.
+    if not 2 <= str.size <= 45: return null
+    last-colon := str.index-of --last ":"
+    if last-colon < 0: return null
+    address := ByteArray 16
+    hex-end := address.size
+    tail := str[last-colon + 1..]
+    if tail.contains ".":
+      if not (write-embedded-ipv4_ tail address): return null
+      hex-end -= 4
+      // Keep the second colon if compression immediately precedes the tail.
+      if last-colon > 0 and str[last-colon - 1] == ':': last-colon++
+      str = str[..last-colon]
+
+    parts := str.split --at-first "::"
+    prefix/string := parts.first
+    if parts.size == 1:
+      groups := prefix.split ":"
+      if 2 * groups.size != hex-end: return null
+      if not (write-ipv6-groups_ groups address 0): return null
+      return address
+
+    suffix/string := parts.last
+    left := prefix == "" ? [] : prefix.split ":"
+    right := suffix == "" ? [] : suffix.split ":"
+    right-bytes := 2 * right.size
+    if 2 * left.size + right-bytes >= hex-end: return null
+    if not (write-ipv6-groups_ left address 0): return null
+    if not (write-ipv6-groups_ right address (hex-end - right-bytes)): return null
+    return address
+
+  static write-ipv6-groups_ groups/List address/ByteArray at/int -> bool:
+    groups.do: | group/string |
+      if not 1 <= group.size <= 4: return false
+      value := 0
+      group.do: | char |
+        digit := hex-char-to-value char --if-error=(: return false)
+        value = (value << 4) | digit
+      address[at] = value >> 8
+      address[at + 1] = value & 0xff
+      at += 2
+    return true
+
+  static write-embedded-ipv4_ tail/string address/ByteArray -> bool:
+    octets := tail.split "."
+    if octets.size != 4: return false
+    at := address.size - 4
+    octets.do: | octet/string |
+      if not 1 <= octet.size <= 3: return false
+      if octet.size > 1 and octet[0] == '0': return false
+      value := 0
+      octet.do: | char |
+        if not '0' <= char <= '9': return false
+        value = 10 * value + char - '0'
+      if value > 255: return false
+      address[at++] = value
+    return true

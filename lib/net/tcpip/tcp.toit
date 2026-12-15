@@ -8,11 +8,12 @@ import .deadline-queue show DeadlineEntry
 import .effects show Effects
 import .packet show PacketView
 import .stack show Stack
-import .configuration show Ipv4RouteSelection ipv4-key
+import .configuration show Ipv4RouteSelection
 import .neighbors show BROADCAST-HARDWARE-ADDRESS FrameReceipt
 import .checksum show internet-checksum-sum_
 import .wire.ethernet as ethernet
 import .wire.ipv4 as ipv4
+import .wire.ipv6 as ipv6
 import io show BIG-ENDIAN
 import .tcp-congestion show TcpReno
 import .tcp-rto show TcpRtoEstimator
@@ -35,6 +36,7 @@ state-name state/int -> string:
       "fin-wait-2", "closing", "time-wait", "close-wait", "last-ack"][state]
 
 DEFAULT-IPV4-MSS ::= 536
+DEFAULT-IPV6-MSS ::= 1220
 MAX-OUT-OF-ORDER-RANGES_ ::= 8
 MAX-SACK-BLOCKS_ ::= 3
 
@@ -273,22 +275,26 @@ class Flight_ implements FrameReceipt:
   retransmitted/bool := false
   probe/bool := false
   // Only an admitted transmission can supply evidence for an ICMP report.
-  identification/int := -1
+  identification/int? := null
   total-length/int := 0
   admitted-length/int := 0
   candidate-mss/int := 0
   candidate-length/int := 0
 
   record-admission frame/ByteArray -> none:
-    // ARP may have delayed this copy past a partial acknowledgment.
-    if (BIG-ENDIAN.uint32 frame 38) != sequence: return
+    // Neighbor resolution may have delayed this copy past a partial acknowledgment.
+    ip-size := frame[ethernet.ETHERNET-HEADER-SIZE] >> 4 == 6
+        ? ipv6.MINIMUM-HEADER-SIZE
+        : ipv4.MINIMUM-HEADER-SIZE
+    offset := ethernet.ETHERNET-HEADER-SIZE + ip-size
+    if (BIG-ENDIAN.uint32 frame (offset + 4)) != sequence: return
     total := frame.size - ethernet.ETHERNET-HEADER-SIZE
-    size := total - 20 - ((frame[46] >> 4) * 4)
-    if (frame[47] & (wire.FLAG-FIN | wire.FLAG-SYN)) != 0: size++
+    size := total - ip-size - ((frame[offset + 12] >> 4) * 4)
+    if (frame[offset + 13] & (wire.FLAG-FIN | wire.FLAG-SYN)) != 0: size++
     record-attempt frame total size
 
   record-attempt frame/ByteArray total/int size/int -> none:
-    identification = frame[18] << 8 | frame[19]
+    identification = frame[ethernet.ETHERNET-HEADER-SIZE] >> 4 == 4 ? frame[18] << 8 | frame[19] : null
     total-length = total
     admitted-length = size
 
@@ -336,8 +342,6 @@ class TcpConnection:
   local-port/int
   remote-address/ByteArray
   remote-port/int
-  /** $remote-address as a 32-bit key, for lookups without allocation. */
-  remote-key/int
   is-loopback/bool
   // Route cache, valid while the stack's configuration generation matches.
   route_/Ipv4RouteSelection? := null
@@ -359,7 +363,7 @@ class TcpConnection:
   send-wl2_/int := 0
   max-send-window_/int := 0
   send-mss_/int := DEFAULT-IPV4-MSS
-  local-mss_/int
+  local-mss_/int := DEFAULT-IPV4-MSS
   flights_/List := []
   congestion_/TcpReno := TcpReno DEFAULT-IPV4-MSS
   rto_/TcpRtoEstimator := TcpRtoEstimator
@@ -416,7 +420,6 @@ class TcpConnection:
 
   constructor .stack_ .policy .local-address .local-port .remote-address .remote-port
       --local-mss/int:
-    remote-key = ipv4-key remote-address
     is-loopback = local-address == remote-address
     local-mss_ = local-mss
     challenge-tokens_ = policy.challenge-ack-burst
@@ -719,7 +722,8 @@ class TcpConnection:
       if has-ack: enter-closed_ "connection-refused" effects
       return
     if (flags & wire.FLAG-SYN) == 0: return
-    peer-mss := segment.maximum-segment-size or DEFAULT-IPV4-MSS
+    default-mss := remote-address.size == 16 ? DEFAULT-IPV6-MSS : DEFAULT-IPV4-MSS
+    peer-mss := segment.maximum-segment-size or default-mss
     send-mss_ = min local-mss_ peer-mss
     congestion_ = TcpReno send-mss_ --initial-segments=policy.initial-segments
     sack-permitted_ = segment.sack-permitted
@@ -944,7 +948,7 @@ class TcpConnection:
           repair-tail_ = true
         flight.sequence = acknowledgment
         flight.length -= amount
-        flight.identification = -1
+        flight.total-length = 0
         if flight.candidate-mss > 0:
           flight.candidate-length -= amount
           if flight.candidate-length <= 0: flight.candidate-mss = 0
@@ -1233,19 +1237,17 @@ class TcpConnection:
     last-advertised-window_ = receive-window_
 
   /**
-  Builds a complete Ethernet/IPv4/TCP frame in the stack's frame buffer and
+  Builds a complete Ethernet/IP/TCP frame in the stack's frame buffer and
     returns its length. The Ethernet destination is filled in by the
     neighbor cache when the frame is sent.
   */
   build-segment_ sequence/int flags/int payload-offset/int payload-size/int
       --acknowledgment/int=0 --syn/bool=false -> int:
-    if not syn and (sack-permitted_ and out-of-order_.size > 0 and (flags & wire.FLAG-RST) == 0):
+    if syn or local-address.size == 16 or
+        (sack-permitted_ and out-of-order_.size > 0 and (flags & wire.FLAG-RST) == 0):
       return build-segment-with-options_ sequence flags payload-offset payload-size
           --acknowledgment=acknowledgment
-    if syn:
-      return build-segment-with-options_ sequence flags payload-offset payload-size
-          --acknowledgment=acknowledgment
-          --syn
+          --syn=syn
     // Common case: no options. Start from the per-connection header template.
     frame := stack_.tx-frame_
     template := header-template_
@@ -1279,7 +1281,7 @@ class TcpConnection:
     frame[51] = sum
     return FRAME-HEADER-SIZE_ + payload-size
 
-  /** The general builder, for segments carrying options. */
+  /** Builds an IPv6 segment or an IPv4 segment with TCP options. */
   build-segment-with-options_ sequence/int flags/int payload-offset/int payload-size/int
       --acknowledgment/int --syn/bool=false -> int:
     edges/List? := null
@@ -1294,29 +1296,39 @@ class TcpConnection:
     if syn: header-size += 8  // MSS (4) + SACK-permitted (2), padded.
     if edges: header-size += 4 + 4 * edges.size
     header-size = ((header-size + 3) / 4) * 4
+    is-ipv6 := local-address.size == 16
+    ip-size := is-ipv6 ? ipv6.MINIMUM-HEADER-SIZE : ipv4.MINIMUM-HEADER-SIZE
+    segment-offset := ethernet.ETHERNET-HEADER-SIZE + ip-size
     frame := stack_.tx-frame_
     if payload-size > 0:
-      send-queue_.copy-to frame (SEGMENT-OFFSET_ + header-size) payload-offset payload-size
+      send-queue_.copy-to frame (segment-offset + header-size) payload-offset payload-size
     window := (flags & wire.FLAG-RST) != 0 ? 0 : receive-window_
     wire.write-header frame local-address remote-address local-port remote-port
         sequence
         acknowledgment
         flags
         window
-        --at=SEGMENT-OFFSET_
+        --at=segment-offset
         --payload-size=payload-size
         --maximum-segment-size=(syn ? local-mss_ : null)
         --sack-permitted=syn
         --sack-edges=edges
     segment-size := header-size + payload-size
-    ipv4.write-header frame local-address remote-address wire.PROTOCOL-NUMBER
-        --at=ethernet.ETHERNET-HEADER-SIZE
-        --payload-size=segment-size
-        --identification=stack_.next-identification_
-        --ttl=stack_.ttl
-        --dont-fragment
-    ethernet.write-header frame BROADCAST-HARDWARE-ADDRESS stack_.hardware-address ethernet.ETHERTYPE-IPV4
-    return SEGMENT-OFFSET_ + segment-size
+    if is-ipv6:
+      ipv6.write-header frame local-address remote-address wire.PROTOCOL-NUMBER
+          --at=ethernet.ETHERNET-HEADER-SIZE
+          --payload-size=segment-size
+          --hop-limit=stack_.ttl
+      ethernet.write-header frame BROADCAST-HARDWARE-ADDRESS stack_.hardware-address ethernet.ETHERTYPE-IPV6
+    else:
+      ipv4.write-header frame local-address remote-address wire.PROTOCOL-NUMBER
+          --at=ethernet.ETHERNET-HEADER-SIZE
+          --payload-size=segment-size
+          --identification=stack_.next-identification_
+          --ttl=stack_.ttl
+          --dont-fragment
+      ethernet.write-header frame BROADCAST-HARDWARE-ADDRESS stack_.hardware-address ethernet.ETHERTYPE-IPV4
+    return segment-offset + segment-size
 
   /**
   Builds the constant Ethernet, IPv4 and TCP header bytes of this connection
@@ -1364,27 +1376,41 @@ class TcpConnection:
   transmit_ length/int -> none:
     stack_.tcp-transmit_ this length last-send-us_ effects_
 
+  /** Applies a smaller advertised link MTU to new segments and retransmissions. */
+  limit-mss_ limit/int -> none:
+    local-mss_ = min local-mss_ limit
+    if limit < send-mss_:
+      send-mss_ = limit
+      congestion_.resize-smss-downward_ limit
+
   /** Checks for an admitted, unacknowledged segment starting at $sequence. */
-  has-flight sequence/int -> bool:
+  has-flight sequence/int --total-length/int?=null -> bool:
     flights_.do: | flight/Flight_ |
-      if flight.sequence == sequence and flight.identification >= 0: return true
+      if flight.sequence == sequence and flight.total-length > 0 and
+          (not total-length or flight.total-length == total-length): return true
     return false
 
   /**
   Records a candidate path MTU for an exact quoted transmission. An ACK
     through its end discards the claim. Only a normal RTO applies it.
+
+  The $identification is the IPv4 Identification field, when present.
   */
-  reduce-path-mtu mtu/int --sequence/int --identification/int --total-length/int -> none:
-    if mtu == 0:
+  reduce-path-mtu mtu/int --sequence/int --identification/int?=null --total-length/int -> none:
+    is-ipv6 := local-address.size == 16
+    minimum-mtu := is-ipv6 ? (max 1280 policy.minimum-path-mtu) : policy.minimum-path-mtu
+    ip-size := is-ipv6 ? ipv6.MINIMUM-HEADER-SIZE : ipv4.MINIMUM-HEADER-SIZE
+    if mtu == 0 and not is-ipv6:
       // Older routers omit the MTU. Try the next lower RFC 1191 plateau.
       [68, 296, 508, 1006, 1492, 2002, 4352, 8166, 17914, 32000, 65535].do: | plateau/int |
         if plateau < total-length: mtu = plateau
-    if mtu < policy.minimum-path-mtu or mtu >= total-length or mtu - 40 >= send-mss_: return
+    candidate-mss := mtu - ip-size - wire.MINIMUM-HEADER-SIZE
+    if mtu < minimum-mtu or mtu >= total-length or candidate-mss >= send-mss_: return
     flights_.do: | flight/Flight_ |
       if flight.sequence != sequence: continue.do
       if flight.identification != identification or flight.total-length != total-length: return
-      if flight.candidate-mss == 0 or mtu - 40 < flight.candidate-mss:
-        flight.candidate-mss = mtu - 40
+      if flight.candidate-mss == 0 or candidate-mss < flight.candidate-mss:
+        flight.candidate-mss = candidate-mss
         flight.candidate-length = flight.admitted-length
       return
 

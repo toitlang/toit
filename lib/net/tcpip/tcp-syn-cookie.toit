@@ -227,20 +227,21 @@ class TcpSynCookies:
       remote-address/ByteArray local-port/int remote-port/int
       remote-initial-sequence/int mss-index/int -> int:
     key/ByteArray := keys_[slot]
-    input := ByteArray 45
+    ports-offset := 12 + local-address.size + remote-address.size
+    input := ByteArray (ports-offset + 25)
     input[0] = DOMAIN-0_
     input[1] = DOMAIN-1_
     input[2] = DOMAIN-2_
     input[3] = DOMAIN-3_
     put-uint64_ input 4 listener-instance
     input.replace 12 local-address
-    input.replace 16 remote-address
-    BIG-ENDIAN.put-uint16 input 20 local-port
-    BIG-ENDIAN.put-uint16 input 22 remote-port
-    BIG-ENDIAN.put-uint32 input 24 remote-initial-sequence
-    put-uint64_ input 28 epoch
-    put-uint64_ input 36 generation_
-    input[44] = mss-index
+    input.replace (12 + local-address.size) remote-address
+    BIG-ENDIAN.put-uint16 input ports-offset local-port
+    BIG-ENDIAN.put-uint16 input (ports-offset + 2) remote-port
+    BIG-ENDIAN.put-uint32 input (ports-offset + 4) remote-initial-sequence
+    put-uint64_ input (ports-offset + 8) epoch
+    put-uint64_ input (ports-offset + 16) generation_
+    input[ports-offset + 24] = mss-index
     digest := siphash input key --output-length=8
     return (digest[0] << 24 | digest[1] << 16 |
         digest[2] << 8 | digest[3]) & TAG-MASK_
@@ -248,8 +249,9 @@ class TcpSynCookies:
   validate-input_ listener-instance/int local-address/ByteArray
       remote-address/ByteArray local-port/int remote-port/int
       remote-initial-sequence/int advertised-mss/int now-us/int -> none:
-    if listener-instance < 0 or local-address.size != 4 or
-        remote-address.size != 4 or not 0 < local-port <= 0xffff or
+    if listener-instance < 0 or local-address.size != remote-address.size or
+        (local-address.size != 4 and local-address.size != 16) or
+        not 0 < local-port <= 0xffff or
         not 0 < remote-port <= 0xffff or
         not 0 <= remote-initial-sequence <= 0xffff_ffff or
         not 0 < advertised-mss <= 0xffff or now-us < 0:
