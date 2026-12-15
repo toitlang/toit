@@ -630,7 +630,7 @@ page count `nf_h` became the table's `nf_t`; in the sweep mode the same
 pages), so (a) is not a verdict on this branch's harness. **(b)** At
 bb84c1a70 (this branch: the evacuation's harness, whose sweep mode is
 compiled without its `#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE` additions):
-SWEEP-B. A tag below names (a) for the configurations (b) has not yet
+no verdict yet: `gc-rebuild-sweep-two` at both widths, `-two-spare`, `gc-rebuild-sweep-three` at ILP32 and at LP64 (24 GB), `gc-rebuild-sweep/LP64` and the fast tier's `gc-rebuild-sweep/ILP32` with its mutants run detached (EVACUATE.md 9.11). A tag below names (a) for the configurations (b) has not yet
 reported. On one page the following never happen (review F1): a page
 freed or pooled, `keep_spare_page` called, a spare page beside a kept page
 (the tail, `copying_pages_since_gc_ == 1`), two kept pages in order, a page
@@ -646,7 +646,7 @@ the last.
 | S5 | *model-checked* on one page (ILP32 and LP64): `Space::size`, used bytes = live bytes, waste = tops less live, no counter or limit changed by the page glue (the verdicts stubbed), `total_bytes_allocated`; mutant `-waste`. *Model-checked* on two pages (ILP32 and LP64): `Space::size` with the spare page, `copying_pages_since_gc_` = 1 with it. *Proved*: `lw == tlive` (the sum of the marked objects' sizes). *Reviewed* (review F6): the waste's lifetime and its readers; the quota and floor read pages and external memory only. |
 | S6 | *model-checked* on one and two pages (ILP32 and LP64) and three pages (ILP32): every page's mark bits cleared (exactly once outside the verify mode; the harness stubs `verify_sweep`, so the verify mode's second clear is *reviewed*). |
 
-Each "model-checked" above names (a)'s verdicts; where (b) (SWEEP-B) has a
+Each "model-checked" above names (a)'s verdicts; where (b) has a
 verdict for the same configuration the tag holds on this branch's harness
 too; where (b) has none it rests on (a) on the earlier harness (the sweep
 mode's changes since: the table's page count `nf_t` for `nf_h`, equal in
@@ -1513,7 +1513,7 @@ A1-A4 for this text; B1-B9 for the evacuation's, EVACUATE.md 9.11):
   at ILP32, `-two-spare` at ILP32; `gc-rebuild-sweep-three/LP64` had no
   verdict (out of memory at 12 GB). The harness changed since (the
   evacuation's), so the sweep's slow jobs run again on this branch
-  (`gc-evacuate/e5-review`, SWEEP-B in 6.1), `three/LP64` with 24 GB.
+  (`gc-evacuate/e5-review`, (b) in 6.1), `three/LP64` with 24 GB.
   "Not covered": more than two pages at LP64, more than three at ILP32.
 - **A2 (per-heap claim too strong).** 6.1's policy now says what the
   evacuation's says: refused only right after a compaction of itself,
