@@ -263,3 +263,71 @@ staticlib budget. Until then the binary search is the right device code.
   incl. `page-bracket`), `TOIT_SANDBOX_GC_VERIFY=1`, modes
   `rust-inplace-all`, `rust-sweep-all`, `rust-evacuate-all`:
   `logs/ctest-*.log`.
+
+## 9. Quiet-machine timings (copy of quiet-timings.md)
+
+
+Builds: `build/msrc-before` (8bf6643ec: guess + binary search, "base")
+and `build/msrc-after` (38f76ff6c: `page-bracket`, "bracket"), measurement
+copies (E5 phase ticks, thread-local counters). Workloads
+`progs/trusted-load.toit` large 8/32/128, mixed 32/128, hog 3. 5 runs per
+mode and build, builds interleaved per run (`scripts/interleave.sh`), each
+stream pinned to its own CPU (sweep CPU 4, evacuate 6, proved compaction 8,
+C++ 10; 4 streams at once). C++ modes (`gen`: generational, its old-space
+collections; `genc`: every old-space collection compacting) run on the
+base build only (the C++ collector does not use the crate). **Load average
+7.7-17.9 (median 11.7) on 32 hardware threads** over the series, 4 of it
+mine; no rise beyond that, no run flagged. Logs `logs/t-msrc-*-Q1..Q3`,
+`logs/q4-gen`; medians `logs/quiet-medians.txt`, `logs/wall-medians.txt`
+(`scripts/quiet.awk`).
+
+Per collection, medians (collections at >= 90 % of the run's largest live
+size, then over the 5 runs): **Minstr / thread-CPU ms**, base -> bracket:
+
+| workload | sweep (sweep policy) | evacuation (evac policy) | proved compaction | C++ compaction | C++ mark-sweep |
+|---|---|---|---|---|---|
+| large 8 | 30.7/4.5 -> 31.1/3.8 | 59.0/6.2 -> 57.8/5.8 | 96.4/8.0 -> 96.5/6.3 | 80.4/6.7 | 36.2/3.8 |
+| large 32 | 124.0/17.7 -> 125.3/18.6 | 192.0/21.3 -> 191.9/21.2 | 385.3/26.9 -> 385.9/28.0 | 323.5/24.3 | 86.5/7.8 |
+| large 128 | 505.8/61.4 -> 511.2/65.8 | 798.3/103.6 -> 798.8/84.5 | 1542.2/140.1 -> 1544.7/123.9 | 1288.7/115.7 | 346.4/32.1 |
+| mixed 32 | 105.2/8.6 -> 90.1/7.5 | 181.8/16.0 -> 149.9/15.1 | 297.2/20.9 -> 262.4/16.4 | 221.9/28.5 | 76.2/9.5 |
+| mixed 128 | 440.6/30.8 -> 359.3/33.2 | 715.3/86.1 -> 594.4/58.3 | 1229.1/72.0 -> 1047.0/61.2 | 882.4/88.1 | 72.6/9.1 |
+| hog 3 | 1081.6/105.5 -> 349.4/74.5 | (none) | 2348.0/156.4 -> 843.5/93.9 | 305.6/53.3 | 129.5/20.1 |
+
+The evacuate policy's longest collection against the C++ collector's
+longest (generational; its longest is a compaction except at large 8, a
+mark-sweep): **instruction ratio | thread-CPU ratio**, base -> bracket:
+
+| workload | evac longest Minstr/ms | C++ longest Minstr/ms | instructions | thread CPU |
+|---|---|---|---|---|
+| large 8 | 59.4/9.2 -> 59.1/9.3 | 36.4/3.8 | 1.63 -> 1.62 | 2.42 -> 2.45 |
+| large 32 | 203.0/28.0 -> 203.1/27.5 | 324.4/26.2 | 0.63 -> 0.63 | 1.07 -> 1.05 |
+| large 128 | 838.6/118.2 -> 839.1/103.2 | 1289.8/98.3 | 0.65 -> 0.65 | 1.20 -> 1.05 |
+| mixed 32 | 186.1/17.6 -> 153.0/15.6 | 222.3/30.5 | 0.84 -> 0.69 | 0.58 -> 0.51 |
+| mixed 128 | 727.3/99.6 -> 608.1/66.8 | 883.2/82.3 | 0.82 -> 0.69 | 1.21 -> 0.81 |
+| hog 3 | 1099.7/163.1 -> 364.9/87.5 | 360.5/64.0 | 3.05 -> 1.01 | 2.55 -> 1.37 |
+
+GC per run (all collections, Minstr / thread-CPU ms) and wall ms of the
+whole run (median), base -> bracket; C++ generational for reference:
+
+| workload | sweep policy | evacuate policy | proved compaction every time | C++ gen (wall) |
+|---|---|---|---|---|
+| large 8 | 2372/297 -> 2387/280 (wall 819 -> 792) | 3038/357 -> 3163/326 (960 -> 865) | 6646/579 -> 6637/444 (1286 -> 1031) | 302/8 (471) |
+| large 32 | 4070/536 -> 4016/464 (1320 -> 1205) | 4350/443 -> 4222/453 (1039 -> 1072) | 9676/686 -> 9568/731 (1424 -> 1524) | 1477/44 (653) |
+| large 128 | 9749/1023 -> 9302/1056 (2389 -> 2517) | 10173/1237 -> 9432/1087 (2686 -> 2417) | 18768/1542 -> 18009/1492 (3270 -> 3175) | 7016/159 (1592) |
+| mixed 32 | 3460/290 -> 2968/245 | 3975/321 -> 3329/304 (1157 -> 1148) | 8860/611 -> 7784/520 | 2314/92 (1230) |
+| mixed 128 | 7466/544 -> 6049/535 (1980 -> 1938) | 8176/940 -> 6664/696 (2936 -> 2421) | 15935/1117 -> 13225/871 (3056 -> 2411) | 6280/183 (1878) |
+| hog 3 | 13793/1447 -> 5037/939 (2276 -> 1640) | 13793/1813 -> 5037/1041 (2782 -> 1910) | 30990/2198 -> 12852/1377 (2971 -> 2178) | 14364/194 (2676) |
+
+Reading: time ratios against the C++ collector are worse than the
+instruction ratios on the small and the large heaps (large 8: 1.62x in
+instructions, 2.4x in thread CPU; large 32/128: 0.63-0.65x instructions,
+1.05-1.20x time): the proved code runs at fewer instructions per cycle
+than the C++ (about 6.5 against 9.6 Minstr per ms at large 8): branchy
+per-word code, bitmap reads. On mixed the proved evacuation is shorter in
+both (0.51-0.81x with the bracket). The proved GC totals per run stay
+1.4-13x the C++ generational collector's thread CPU (its scavenges are
+cheap; every proved collection is a full one).
+
+## 10. The inline-decision variant (measured, reverted)
+
+d9c6481ea / 81c51fc5c (reverted by cca651b09, a12d99580): the guess plus words outside the heap decided inline, else the inline binary search from the bracket the guess leaves. Proved (876 verified in each configuration; device identical once the device path kept its statements). Measured (logs/fix-compare.txt): interleaved heaps +0.3..+3.7 % (4 mixed -8 %), mixed -8..-23 %, hog -76..-79 %, but contiguous large heaps +5..+12 % per collection (larger inline code on every hit). Neither variant meets all three criteria without per-collection state.
