@@ -3,6 +3,8 @@
 // found in the lib/LICENSE file.
 
 import .deadline-queue show DeadlineEntry
+import .neighbors show FrameReceipt
+import .stack show TokenBucket_
 import .tcp show TcpConnection TcpPolicy
 
 /** Resource policy for one TCP listener. */
@@ -23,8 +25,9 @@ class TcpListenerPolicy:
       throw "INVALID_ARGUMENT"
 
 /** One half-open passive connection awaiting the handshake's final ACK. */
-class TcpSynEntry_:
+class TcpSynEntry_ implements FrameReceipt:
   listener/TcpListener
+  local-address/ByteArray
   remote-address/ByteArray
   remote-port/int
   iss/int
@@ -33,10 +36,16 @@ class TcpSynEntry_:
   sack-permitted/bool
   window/int := 0
   retransmissions/int := 0
+  syn-ack-admitted/bool := false
+  /** Latest advisory, packed as type, code, and a 16-bit MTU (zero when absent). */
+  icmp-error/int? := null
   deadline/DeadlineEntry := DeadlineEntry null
 
-  constructor .listener .remote-address .remote-port .iss .irs .peer-mss .sack-permitted:
+  constructor .listener .local-address .remote-address .remote-port .iss .irs .peer-mss .sack-permitted:
     deadline.owner = this
+
+  record-admission frame/ByteArray -> none:
+    syn-ack-admitted = true
 
 /** A passive TCP endpoint owned by a `Stack`. */
 class TcpListener:
@@ -49,7 +58,12 @@ class TcpListener:
   accept-queue_/Deque := Deque
   closed_/bool := false
 
-  constructor .local-port --.policy --.connection-policy:
+  // Verification stays disabled until the link accepts a cookie SYN-ACK.
+  instance_/int
+  cookie-epochs_/List? := null
+  verification-bucket_/TokenBucket_? := null
+
+  constructor .local-port --.policy --.connection-policy --.instance_=0:
 
   is-closed -> bool: return closed_
   half-open-count -> int: return half-open_.size
@@ -63,10 +77,13 @@ class TcpListener:
   /** Removes and returns the oldest established connection, or null. */
   accept -> TcpConnection?:
     if accept-queue_.is-empty: return null
-    return accept-queue_.remove-first
+    connection/TcpConnection := accept-queue_.remove-first
+    connection.accept-queue_ = null
+    return connection
 
-  find-half-open_ remote-address/ByteArray remote-port/int -> TcpSynEntry_?:
+  find-half-open_ remote-address/ByteArray remote-port/int --local-address/ByteArray -> TcpSynEntry_?:
     half-open_.do: | entry/TcpSynEntry_ |
-      if entry.remote-port == remote-port and entry.remote-address == remote-address:
+      if entry.remote-port == remote-port and entry.remote-address == remote-address and
+          entry.local-address == local-address:
         return entry
     return null

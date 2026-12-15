@@ -16,6 +16,12 @@ interface Socket implements reader.Reader:
   local-address -> SocketAddress
   peer-address -> SocketAddress
 
+  /** Returns whether TCP keepalive probes are enabled. */
+  keep-alive -> bool
+
+  /** Enables or disables TCP keepalive probes for this socket. */
+  keep-alive= value/bool
+
   // Returns true if TCP_NODELAY option is enabled.
   no-delay -> bool
 

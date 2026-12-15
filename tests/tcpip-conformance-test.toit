@@ -6,10 +6,8 @@
 Deterministic runner for the TCP conformance corpus in `tests/conformance/`.
 
 Every scenario runs against a fresh synchronous `Stack` with a virtual clock;
-  see `tcpip-conformance-support.toit` for the fixture mapping. Scenarios
-  listed in $EXPECTED-FAILURES encode behavior the lean stack deliberately
-  does not reproduce; the test fails when their outcome changes so the list
-  stays honest.
+  see `tcpip-conformance-support.toit` for the fixture mapping. Every
+  scenario must pass with the specified ordering of events and packets.
 
 Run from the repository root, or pass the corpus directory as the first
   argument.
@@ -25,34 +23,6 @@ import .tcpip-conformance-support show *
 RFC9293-CORPUS ::= "tcp-rfc9293-v1.json"
 RESET-LIMIT-CORPUS ::= "tcp-reset-limit-v1.json"
 INVALID-CORPUS ::= "tcp-invalid-v1.json"
-
-/**
-Scenarios whose expectations the lean stack does not meet, with the reason.
-
-Each entry is a substring that the failure message must contain.
-*/
-EXPECTED-FAILURES ::= {
-  "passive-syn-received-fallback":
-      "after returning to LISTEN the corpus expects a scripted ISN; the stack uses RFC 6528 ISNs",
-  "limited-transmit-small-window-loss":
-      "writable is only reported to a blocked writer; initial window is 4*SMSS, not 1*SMSS",
-  "application-write-rto-backoff-and-cancel":
-      "writable is only reported to a blocked writer",
-  "peer-half-close-read-and-graceful-reply":
-      "EOF is reported before the readable event and the ACK",
-  "application-abort-discards-data-and-rto":
-      "abort sends RST|ACK with SEG.ACK=RCV.NXT rather than a bare RST",
-  "last-ack-abort-is-silent-and-cancels-fin-rto":
-      "the receive window does not reserve a byte for the peer's FIN; abort in LAST-ACK sends a RST",
-  "icmp-network-error-is-advisory":
-      "no TcpNetworkErrorEffect",
-  "icmp-fragmentation-needed-defers-pmtu-until-rto":
-      "no TcpNetworkErrorEffect; MSS is reduced immediately and the flight is retransmitted unsplit",
-  "zero-window-probe-backoff-and-reopen":
-      "zero-window probes carry PSH and are backed off by the RTO timer, not the persist timer",
-  "default-reset-limit-and-live-flow-noninterference":
-      "stateless reset burst is 8, the corpus assumes 4",
-}
 
 main args/List:
   directory := corpus-directory args
@@ -74,21 +44,13 @@ main args/List:
       scenario/Map := value
       name/string := scenario["name"]
       error := catch: (ConformanceHarness fixture).run scenario
-      expected := EXPECTED-FAILURES.get name
       if not error:
-        if expected:
-          print "XPASS $name"
-          failures[name] = "passed although listed in EXPECTED-FAILURES"
-        else:
-          print "PASS  $name"
-          passed++
-      else if expected:
-        print "XFAIL $name: $error"
-        print "      known: $expected"
+        print "PASS  $name"
+        passed++
       else:
         print "FAIL  $name: $error"
         failures[name] = error
-  print "$passed passed, $(EXPECTED-FAILURES.size) expected failures, $(failures.size) unexpected"
+  print "$passed passed, $(failures.size) failed"
   if not failures.is-empty:
     failures.do: | name reason | print "UNEXPECTED $name: $reason"
     throw "TCPIP_CONFORMANCE_FAILURE"

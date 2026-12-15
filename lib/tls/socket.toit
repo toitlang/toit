@@ -156,6 +156,12 @@ class Socket extends Object with io.CloseableInMixin io.CloseableOutMixin implem
   peer-address -> net.SocketAddress:
     return socket_.peer-address
 
+  keep-alive -> bool:
+    return socket_.keep-alive
+
+  keep-alive= value/bool -> none:
+    socket_.keep-alive = value
+
   no-delay -> bool:
     return socket_.no-delay
 

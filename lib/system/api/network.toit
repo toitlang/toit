@@ -50,6 +50,7 @@ interface NetworkService:
   static SOCKET-OPTION-UDP-MULTICAST-IF         /int ::= 6
   static SOCKET-OPTION-UDP-MULTICAST-LEAVE      /int ::= 7
   static SOCKET-OPTION-TCP-NO-DELAY             /int ::= 100
+  static SOCKET-OPTION-TCP-KEEP-ALIVE           /int ::= 101
 
   /**
   The notification constants are used as arguments to $ServiceResource.notify_

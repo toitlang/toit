@@ -15,8 +15,8 @@ The stack lives in `lib/net/tcpip`. The design is described in
 
 | Module | Content |
 | --- | --- |
-| `stack.toit` | Synchronous protocol core: Ethernet, ARP, IPv4 (routing, fragmentation, reassembly), ICMP, UDP, TCP glue, DHCP glue, IGMP glue. |
-| `tcp.toit`, `tcp-listener.toit` | TCP with pooled chunk queues for send/receive, header prediction fast path, per-connection header templates, RFC 5961 checks with challenge-ACK throttling, NewReno with limited transmit, receiver SACK, delayed ACK, Nagle, SWS avoidance, persist, keepalive, compact TIME-WAIT entries with reuse, bounded half-open table. |
+| `stack.toit` | Synchronous protocol core: Ethernet, ARP, IPv4 (loopback, routing, fragmentation, reassembly), ICMP, UDP, TCP glue, DHCP glue, IGMP glue. |
+| `tcp.toit`, `tcp-listener.toit` | TCP with pooled chunk queues for send/receive, header prediction fast path, per-connection header templates, RFC 5961 checks with challenge-ACK throttling, NewReno with limited transmit, receiver SACK, delayed ACK, Nagle, SWS avoidance, persist, keepalive, downward path MTU discovery, compact TIME-WAIT entries with reuse, bounded half-open table and SYN cookies on overflow. |
 | `dhcp4.toit`, `dhcp4-server.toit` | DHCP client (first offer, one ARP probe, hostname, renew/rebind) and a small SoftAP server. |
 | `igmp.toit`, `udp.toit` | IGMPv2 host with v1 compatibility; UDP endpoints with broadcast, multicast, shared bindings. |
 | `neighbors.toit`, `deadline-queue.toit`, `effects.toit` | ARP cache with per-entry queue and LRU eviction, indexed min-heap timers, typed effects. |
@@ -24,10 +24,29 @@ The stack lives in `lib/net/tcpip`. The design is described in
 | `raw-wifi.toit`, `tap.toit`, `virtual_link.toit` | Links: ESP32 raw Wi-Fi (`src/resources/raw_wifi_esp32.cc`), Linux TAP, in-memory virtual link. |
 | `system/extensions/esp32/wifi_tcpip.toit` | The Wi-Fi network provider used when firmware is built with `make esp32-tcpip`. |
 
-The host suite covers loss and retransmission, DHCP, multicast, sockets over
-a virtual link, proxied network services and the RFC 9293 conformance corpus.
-The corpus has 7 passing scenarios and 10 expected failures listed in
-`tests/tcpip-conformance-test.toit`.
+The host suite covers loss and retransmission, DHCP, multicast, loopback,
+socket services and DNS and TLS consumers over both direct and proxied
+sockets. All 17 deterministic TCP scenarios pass, including the reset-limit
+scenario. The independent Linux TAP peer also passes all 16 scenarios in
+the shared RFC 9293 corpus at both optimization levels. See the
+[conformance runner instructions](../tests/conformance/README.md).
+
+The TCP listener keeps existing half-open handshakes when its table fills.
+It can use a stateless SYN cookie for a new handshake while the accept
+queue has space. The cookie path negotiates a conservative MSS and omits
+SACK. The normal connection path uses RFC 6528 initial sequence numbers.
+Only the conformance runners supply scripted sequence numbers.
+
+TCP treats matching ICMP errors as advisories. A fragmentation-needed
+message must quote the admitted segment's sequence, IPv4 identification,
+length and DF flag before it can lower the path MTU. A retransmission
+timeout confirms the reduction. Acknowledging the original transmission
+cancels it. Upward probing remains open.
+
+The public `tcp.Socket.keep-alive` property works on direct, proxied and
+TLS sockets. External classes that implement `tcp.Socket` must provide its
+getter and setter. Proxied keepalive requires a provider with the new
+socket option.
 
 ## Design rules
 
@@ -38,11 +57,14 @@ The corpus has 7 passing scenarios and 10 expected failures listed in
   Parsing and checksums read that buffer directly. The reactor releases it
   after each frame, and the stack copies only the bytes it retains. Link
   transitions drop queued frames and keep the active borrow valid until
-  frame handling finishes. The application receives ordinary owned bytes.
+  frame handling finishes. A read of one whole receive chunk can transfer
+  its storage directly to the application. Each UDP recipient owns its
+  payload and address bytes.
 - The stack builds outgoing frames in reusable storage. ESP-IDF takes one
   copy when handing the frame to the Wi-Fi driver. Proxied sends copy the
   application data into the service message so TCP writes and UDP sends
-  leave the caller's buffers reusable.
+  leave the caller's buffers reusable. UDP sends that fit the link MTU
+  write the payload and checksum directly into the transmit frame.
 - Timers are absolute microsecond deadlines in one heap; the reactor sleeps
   until the earliest one or until the link or a socket call wakes it.
 
@@ -81,6 +103,15 @@ in both directions and a 512-byte UDP echo against the stock SoftAP. The
 C6 medians were 2.43 Mbit/s down, 1.32 Mbit/s up and 14.5 ms TCP RTT.
 Two classic ESP32s running the Toit stack passed DHCP, scanning while
 associated, TCP transfer and UDP echo using the Toit SoftAP provider.
+
+In a separate test, both classic ESP32s enabled TCP keepalive through the
+network service. They completed three 256 KiB transfers each way with
+payload checks and reusable external send buffers, 50 TCP echoes per
+connection and a 512-byte UDP echo. The medians for that pair were
+441 kbit/s down, 444 kbit/s up and 50.3 ms RTT. Both endpoints ran the
+Toit stack, so the setup differs from the stock SoftAP comparison above.
+This run preceded the final listener overflow, PMTU tail repair and UDP
+transmit changes. Those changes passed host tests and firmware builds.
 
 ## Historical measurements (classic ESP32, 2026-09-23)
 
@@ -146,8 +177,7 @@ What the numbers mean:
 3. Device qualification on both boards with the new provider: Wi-Fi
    connect, DHCP, HTTP/TLS clients, reconnection; run the existing HTTP,
    TLS, MQTT and CoAP consumer tests over the provider.
-4. Expose keepalive through the socket API; SYN cookies under half-open
-   exhaustion; PMTU probing; return to LISTEN on a new SYN in SYN-RECEIVED
-   (conformance corpus finding).
+4. Add upward path MTU probing and aging, and qualify the listener
+   overflow fallback under sustained load on hardware.
 5. Ethernet link (`esp_eth`) and the remaining ESP32 variants.
 6. Independent review of the parsers and TCP sequence handling.

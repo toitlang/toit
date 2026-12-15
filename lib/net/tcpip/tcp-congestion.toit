@@ -11,11 +11,11 @@ class TcpReno:
   fast-recovery_/bool := false
   congestion-avoidance-acknowledged_/int := 0
 
-  constructor smss/int --initial-threshold/int=0x3fff_ffff:
-    if smss <= 0 or initial-threshold < 2 * smss: throw "INVALID_ARGUMENT"
+  constructor smss/int --initial-threshold/int=0x3fff_ffff --initial-segments/int=4:
+    if smss <= 0 or initial-threshold < 2 * smss or not 1 <= initial-segments <= 4: throw "INVALID_ARGUMENT"
     smss_ = smss
     // RFC 5681 section 3.1 initial window.
-    congestion-window_ = min (4 * smss) (max (2 * smss) 4380)
+    congestion-window_ = min (initial-segments * smss) (max (2 * smss) 4380)
     slow-start-threshold_ = max initial-threshold congestion-window_
 
   smss -> int: return smss_

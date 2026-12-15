@@ -98,6 +98,7 @@ connect pair/Pair -> List:
 
 main:
   test-handshake-and-echo
+  test-simultaneous-open
   test-bulk-transfer 0
   test-bulk-transfer 7
   test-bulk-transfer 3
@@ -107,6 +108,8 @@ main:
   test-reset-on-data-after-close
   test-listener-backlog
   test-keepalive
+  test-persist
+  test-read-ownership
   test-close-with-unsent-data 0
   test-close-with-unsent-data 5
   test-link-loss
@@ -324,3 +327,66 @@ test-keepalive:
   pair.b.set-link-up false pair.now pair.b-effects
   pair.run --until=:: client.state == STATE-CLOSED
   expect-equals "timeout" client.close-reason
+
+/** A slow reader can hold its window shut beyond the ordinary retry limit. */
+test-persist:
+  policy := TcpPolicy --receive-capacity=4 --maximum-retransmissions=2
+      --persist-maximum-us=1_000_000
+      --delayed-ack-us=0
+  pair := Pair --tcp-policy=policy
+  parts := connect pair
+  client/TcpConnection := parts[1]
+  server/TcpConnection := parts[2]
+  expect-equals 8 (pair.a.tcp-write client #[1, 2, 3, 4, 5, 6, 7, 8] pair.now pair.a-effects)
+  pair.pump
+  expect-equals 4 server.unread-bytes
+  expect-equals 0 client.unacknowledged-bytes
+  before := pair.frames-a-to-b
+  pair.run --until=:: pair.frames-a-to-b >= before + 12 or not client.is-open
+  expect-equals STATE-ESTABLISHED client.state
+  expect-equals 0 client.statistics["timeouts"]
+  expect-equals 1 client.unacknowledged-bytes
+  expect-equals #[1, 2, 3, 4] (pair.b.tcp-read server pair.now pair.b-effects)
+  // The window update does not ACK the probe. The missing byte must be
+  // retransmitted before the remainder without waiting for another timer.
+  pair.pump
+  expect-equals #[5, 6, 7, 8] (pair.b.tcp-read server pair.now pair.b-effects)
+  expect-equals 0 client.unacknowledged-bytes
+  expect-null client.next-deadline
+
+/** A segment handed to the application must never reenter the chunk pool. */
+test-read-ownership:
+  pair := Pair
+  parts := connect pair
+  client/TcpConnection := parts[1]
+  server/TcpConnection := parts[2]
+  bytes := ByteArray 1460: it & 0xff
+  pair.a.tcp-write client bytes pair.now pair.a-effects
+  pair.pump
+  first := pair.b.tcp-read server pair.now pair.b-effects
+  expect-equals bytes first
+  pair.a.tcp-write client (ByteArray 1460) pair.now pair.a-effects
+  pair.pump
+  second := pair.b.tcp-read server pair.now pair.b-effects
+  expect-equals (ByteArray 1460) second
+  expect-equals bytes first
+
+test-simultaneous-open:
+  pair := Pair
+  // Resolve both neighbors so both SYNs are in flight before either arrives.
+  receiver := pair.b.udp-bind 8
+  sender := pair.a.udp-bind 9
+  pair.a.udp-send-to sender #[10, 0, 0, 2] 8 #[0] pair.now pair.a-effects
+  pair.pump
+  pair.a.udp-close sender pair.now pair.a-effects
+  pair.b.udp-close receiver pair.now pair.b-effects
+  first := pair.a.tcp-connect #[10, 0, 0, 2] 42 pair.now pair.a-effects --local-port=41
+  second := pair.b.tcp-connect #[10, 0, 0, 1] 41 pair.now pair.b-effects --local-port=42
+  pair.pump
+  expect-equals STATE-ESTABLISHED first.state
+  expect-equals STATE-ESTABLISHED second.state
+  expect-null first.next-deadline
+  expect-null second.next-deadline
+  pair.a.tcp-write first #[1, 2, 3] pair.now pair.a-effects
+  pair.pump
+  expect-equals #[1, 2, 3] (pair.b.tcp-read second pair.now pair.b-effects)

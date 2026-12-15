@@ -7,6 +7,7 @@ import net.tcpip.stack show Stack
 import net.tcpip.configuration show Ipv4Configuration ipv4-key
 import net.tcpip.effects show *
 import net.tcpip.packet show PacketView
+import net.tcpip.udp show UdpDatagram UdpEndpoint UdpReceivePolicy
 import net.tcpip.wire.ethernet as ethernet
 import net.tcpip.wire.igmp as igmp
 import net.tcpip.wire.ipv4 as ipv4
@@ -83,6 +84,9 @@ main:
   test-join-report-leave
   test-query-response
   test-delivery
+  test-multicast-ownership
+  test-multicast-fragments
+  test-broadcast-ownership
   print "OK"
 
 test-join-report-leave:
@@ -175,3 +179,73 @@ test-delivery:
   while pair.step: null
   expect-null (pair.b.udp-receive receiver)
   expect (pair.b.drop-count "multicast-not-for-us") > 0
+
+test-multicast-ownership:
+  pair := Pair
+  local-first := bind-multicast pair.a pair.now pair.a-effects
+  local-second := bind-multicast pair.a pair.now pair.a-effects
+  remote-first := bind-multicast pair.b pair.now pair.b-effects
+  remote-second := bind-multicast pair.b pair.now pair.b-effects
+  sender := pair.a.udp-bind 0
+  address := GROUP.copy
+  payload := "hi".to-byte-array
+  expect (pair.a.udp-send-to sender address 5353 payload pair.now pair.a-effects).is-sent
+  while pair.step: null
+
+  mutate-datagram (pair.b.udp-receive remote-first)
+  expect-datagram (pair.b.udp-receive remote-second) GROUP
+  mutate-datagram (pair.a.udp-receive local-first)
+  expect-datagram (pair.a.udp-receive local-second) GROUP
+  expect-equals #[10, 0, 0, 1] pair.a.ipv4-configuration.address
+  expect-equals GROUP address
+  expect-equals "hi" payload.to-string
+
+test-broadcast-ownership:
+  pair := Pair
+  first := pair.b.udp-bind 5353 --reuse-port
+  second := pair.b.udp-bind 5353 --reuse-port
+  sender := pair.a.udp-bind 0
+  pair.a.udp-set-broadcast sender true
+  broadcast := #[255, 255, 255, 255]
+  expect (pair.a.udp-send-to sender broadcast 5353 "hi".to-byte-array pair.now pair.a-effects).is-sent
+  while pair.step: null
+
+  mutate-datagram (pair.b.udp-receive first)
+  expect-datagram (pair.b.udp-receive second) broadcast
+
+bind-multicast stack/Stack now/int effects/Effects -> UdpEndpoint:
+  endpoint := stack.udp-bind 5353 --reuse-port
+  stack.udp-join-multicast endpoint (ipv4-key GROUP) now effects
+  return endpoint
+
+mutate-datagram datagram/UdpDatagram? -> none:
+  expect-not-null datagram
+  datagram.source-address[0] = 99
+  datagram.destination-address[0] = 99
+  datagram.data[0] = 0
+
+expect-datagram datagram/UdpDatagram? destination/ByteArray -> none:
+  expect-not-null datagram
+  expect-equals #[10, 0, 0, 1] datagram.source-address
+  expect-equals destination datagram.destination-address
+  expect-equals "hi" datagram.data.to-string
+
+test-multicast-fragments:
+  pair := Pair
+  policy := UdpReceivePolicy --max-datagram-size=4096
+  receiver := pair.b.udp-bind 5353 --policy=policy
+  pair.b.udp-join-multicast receiver (ipv4-key GROUP) pair.now pair.b-effects
+  sender := bind-multicast pair.a pair.now pair.a-effects
+  while pair.step: null
+  payload := ByteArray 3001: it & 0xff
+  expect (pair.a.udp-send-to sender GROUP 5353 payload pair.now pair.a-effects).is-sent
+  while pair.step: null
+  expect-equals payload (pair.b.udp-receive receiver).data
+  // A TTL of zero confines the packet to local members.
+  pair.a.udp-set-multicast sender --ttl=0
+  before := pair.a-frames.size
+  expect (pair.a.udp-send-to sender GROUP 5353 #[1, 2, 3] pair.now pair.a-effects).is-sent
+  while pair.step: null
+  expect-equals before pair.a-frames.size
+  expect-equals #[1, 2, 3] (pair.a.udp-receive sender).data
+  expect-null (pair.b.udp-receive receiver)

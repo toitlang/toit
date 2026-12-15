@@ -437,6 +437,8 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
         return socket.multicast-interface.to-byte-array
       if option == NetworkService.SOCKET-OPTION-TCP-NO-DELAY:
         return socket.no-delay
+      if option == NetworkService.SOCKET-OPTION-TCP-KEEP-ALIVE:
+        return socket.keep-alive
     if index == NetworkService.SOCKET-SET-OPTION-INDEX:
       socket ::= convert-to-socket_ client arguments[0]
       option ::= arguments[1]
@@ -460,6 +462,8 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
         return socket.multicast-interface = (net.IpAddress value)
       if option == NetworkService.SOCKET-OPTION-TCP-NO-DELAY:
         return socket.no-delay = value
+      if option == NetworkService.SOCKET-OPTION-TCP-KEEP-ALIVE:
+        return socket.keep-alive = value
     unreachable
 
   convert-to-socket_ client/int handle/int -> any: /* udp.Socket | tcp.Socket | tcp.ServerSocket */
@@ -646,6 +650,14 @@ class UdpSocketResourceProxy_ extends SocketResourceProxy_ implements udp.Socket
 class TcpSocketResourceProxy_ extends SocketResourceProxy_ implements tcp.Socket:
   constructor client/NetworkServiceClientBase handle/int:
     super client handle
+
+  keep-alive -> bool:
+    client ::= client_ as NetworkServiceClientBase
+    return client.socket-get-option handle_ NetworkService.SOCKET-OPTION-TCP-KEEP-ALIVE
+
+  keep-alive= value/bool -> none:
+    client ::= client_ as NetworkServiceClientBase
+    client.socket-set-option handle_ NetworkService.SOCKET-OPTION-TCP-KEEP-ALIVE value
 
   no-delay -> bool:
     client ::= client_ as NetworkServiceClientBase

@@ -63,6 +63,16 @@ class TcpWritableEffect:
   connection/TcpConnection
   constructor .connection:
 
+/** Reports an advisory ICMPv4 error associated with a TCP connection. */
+class TcpNetworkErrorEffect:
+  connection/TcpConnection
+  icmp-type/int
+  icmp-code/int
+  quoted-sequence/int
+  /** The MTU reported by the ICMP message, when present. */
+  next-hop-mtu/int?
+  constructor .connection .icmp-type .icmp-code .quoted-sequence .next-hop-mtu:
+
 /** Reports an empty-to-nonempty listener accept queue transition. */
 class TcpAcceptableEffect:
   listener/TcpListener
@@ -93,10 +103,15 @@ The stack core never calls back into the owner; it appends effects here and
 */
 class Effects:
   effects_/Deque := Deque
+  /** Requests notification for every ACK freeing send space, even with no writer waiting. */
+  notify-write-progress/bool := false
+  /** Requests notification for every delivery of in-order bytes. */
+  notify-read-progress/bool := false
+
   /**
   When set, frames are handed to this block immediately instead of being
-    queued: `(frame, length) -> none`. The reactor installs the link here so
-    that the stack can build every frame in one reusable buffer.
+    queued. The block returns false when the link rejects the frame. The
+    reactor installs the link here so the stack can reuse one frame buffer.
   */
   transmitter/Lambda? := null
 
@@ -106,15 +121,15 @@ class Effects:
   With $scratch, the buffer is reused by the caller after this call, so a
     queued effect takes a copy.
   */
-  transmit frame/ByteArray --length/int=frame.size --scratch/bool=false -> none:
+  transmit frame/ByteArray --length/int=frame.size --scratch/bool=false -> bool:
     if transmitter:
-      transmitter.call frame length
-      return
+      return (transmitter.call frame length) != false
     if scratch:
       copy := ByteArray length
       copy.replace 0 frame 0 length
       frame = copy
     effects_.add (TransmitEffect frame length)
+    return true
 
   send-failed token/int? reason/string -> none:
     effects_.add (SendFailureEffect token reason)
@@ -142,6 +157,10 @@ class Effects:
 
   tcp-writable connection/TcpConnection -> none:
     effects_.add (TcpWritableEffect connection)
+
+  tcp-network-error connection/TcpConnection --icmp-type/int --icmp-code/int
+      --quoted-sequence/int --next-hop-mtu/int? -> none:
+    effects_.add (TcpNetworkErrorEffect connection icmp-type icmp-code quoted-sequence next-hop-mtu)
 
   tcp-acceptable listener/TcpListener -> none:
     effects_.add (TcpAcceptableEffect listener)

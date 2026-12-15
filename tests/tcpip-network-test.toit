@@ -8,6 +8,7 @@ import monitor
 import net.udp as udp
 import net.tcpip show *
 import net.tcpip.dhcp4-server show DhcpServerConfig
+import net.tcpip.network show TcpSocket_
 
 /** Two socket-level networks over a virtual link. */
 class Networks:
@@ -30,6 +31,7 @@ class Networks:
 
 main:
   test-tcp
+  test-keep-alive
   test-udp
   test-multicast
   test-dhcp
@@ -67,6 +69,33 @@ test-tcp:
     expect-equals payload received
     expect-equals payload.size done.get
     client.close
+    server.close
+  finally:
+    networks.close
+
+test-keep-alive:
+  networks := Networks
+  try:
+    server := networks.b.tcp-listen 8080
+    client := networks.a.tcp-connect "10.0.0.2" 8080
+    accepted := server.accept
+
+    expect-not client.keep-alive
+    expect-not accepted.keep-alive
+    connection := (client as TcpSocket_).connection_
+    expect-not (networks.a.stack-do: connection.deadline.is-armed)
+
+    client.keep-alive = true
+    expect client.keep-alive
+    expect-not accepted.keep-alive
+    expect (networks.a.stack-do: connection.deadline.is-armed)
+
+    client.keep-alive = false
+    expect-not client.keep-alive
+    expect-not (networks.a.stack-do: connection.deadline.is-armed)
+
+    client.close
+    accepted.close
     server.close
   finally:
     networks.close

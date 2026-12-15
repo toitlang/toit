@@ -55,6 +55,7 @@ main:
     client.open
     network := net.open --service=client
     test-echo-and-close network peer provider
+    test-accepted-keep-alive network peer
     test-udp network peer
     network.close
     client.close
@@ -73,6 +74,11 @@ test-echo-and-close network/net.Interface peer/StackNetwork provider/TestProvide
     socket.close
     done.set true
   socket := network.tcp-connect "10.0.0.2" 8080
+  expect-not socket.keep-alive
+  socket.keep-alive = true
+  expect socket.keep-alive
+  socket.keep-alive = false
+  expect-not socket.keep-alive
   socket.no-delay = true
   payload := ByteArray 30_000: it & 0xff
   received := ByteArray payload.size
@@ -107,6 +113,20 @@ test-echo-and-close network/net.Interface peer/StackNetwork provider/TestProvide
   rings := (provider.network_ as StackNetwork).stack-do: | stack/Stack _ |
     stack.tcp-connections_.any: it.receive-queue_.size > 0 or it.send-queue_.size > 0
   expect-not rings
+
+test-accepted-keep-alive network/net.Interface peer/StackNetwork:
+  server := network.tcp-listen 8081
+  client := peer.tcp-connect "10.0.0.1" 8081
+  accepted := server.accept
+  expect-not accepted.keep-alive
+  accepted.keep-alive = true
+  expect accepted.keep-alive
+  expect-not client.keep-alive
+  accepted.keep-alive = false
+  expect-not accepted.keep-alive
+  accepted.close
+  client.close
+  server.close
 
 test-udp network/net.Interface peer/StackNetwork:
   receiver := peer.udp-open --port=7000

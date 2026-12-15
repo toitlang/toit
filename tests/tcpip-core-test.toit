@@ -7,6 +7,7 @@ import net.tcpip.stack show Stack
 import net.tcpip.configuration show Ipv4Configuration
 import net.tcpip.effects show *
 import net.tcpip.packet show PacketView
+import net.tcpip.tcp show STATE-ESTABLISHED STATE-SYN-SENT
 import net.tcpip.udp show UdpDatagram UdpReceivePolicy
 import net.tcpip.wire.ethernet as ethernet
 import net.tcpip.wire.icmp4 as icmp4
@@ -55,7 +56,10 @@ class Pair:
 main:
   test-udp-echo
   test-arp-timeout
+  test-link-rejection
   test-icmp-echo
+  test-tcp-icmp-advisory
+  test-path-mtu
   test-port-unreachable
   test-fragmentation
   test-broadcast
@@ -99,6 +103,30 @@ test-udp-echo:
   pair.a.udp-close client pair.now pair.a-effects
   pair.b.udp-close server pair.now pair.b-effects
   expect-equals 0 pair.a.udp-endpoint-count
+
+/** Reports link backpressure and ignores ICMP quotes for rejected frames. */
+test-link-rejection:
+  pair := Pair
+  endpoint := pair.a.udp-bind 5000
+  peer := #[10, 0, 0, 2]
+  pair.b.udp-bind 5000
+  pair.a.udp-send-to endpoint peer 5000 #[1] pair.now pair.a-effects
+  pair.pump
+  rejected/ByteArray? := null
+  pair.a-effects.transmitter = :: | frame/ByteArray length/int |
+    rejected = frame[..length].copy
+    false
+  result := pair.a.udp-send-to endpoint peer 5000 #[1] pair.now pair.a-effects
+  expect result.is-rejected
+  expect-equals "link-busy" result.reason
+  connection := pair.a.tcp-connect peer 80 pair.now pair.a-effects
+  packet := ipv4.parse (ethernet.parse (PacketView rejected)).payload
+  expect (deliver-tcp-icmp-error pair packet.quote-for-error.copy).is-accepted
+  expect pair.a-effects.is-empty
+  expect-equals STATE-SYN-SENT connection.state
+  pair.a-effects.transmitter = null
+  pair.advance (connection.next-deadline - pair.now)
+  expect (pair.a-effects.take-first is TransmitEffect)
 
 test-arp-timeout:
   pair := Pair
@@ -144,6 +172,99 @@ test-icmp-echo:
     pair.a.send-ipv4 #[10, 0, 0, 2] ipv4.PROTOCOL-ICMP request pair.now pair.a-effects
   pair.pump
   expect pair.b.icmp-suppressed-count > 0
+
+test-tcp-icmp-advisory:
+  pair := Pair
+  peer-address := #[10, 0, 0, 2]
+  pair.b.udp-bind 5000
+  client := pair.a.udp-bind 5000
+  pair.a.udp-send-to client peer-address 5000 #[1] pair.now pair.a-effects
+  pair.pump
+
+  listener := pair.b.tcp-listen 80
+  connection := pair.a.tcp-connect peer-address listener.local-port pair.now pair.a-effects
+  deadline := pair.a.next-deadline
+  syn/TransmitEffect := pair.a-effects.take-first
+  frame := ethernet.parse (PacketView syn.frame)
+  packet := ipv4.parse frame.payload
+  quote := packet.quote-for-error.copy
+  sequence := BIG-ENDIAN.uint32 quote (packet.header-length + 4)
+
+  expect (deliver-tcp-icmp-error pair quote[..quote.size - 1]).is-dropped
+  corrupt := quote.copy
+  corrupt[8] ^= 1
+  expect (deliver-tcp-icmp-error pair corrupt).is-dropped
+  expect (deliver-tcp-icmp-error pair quote --code=16).is-dropped
+  wrong-port := quote.copy
+  BIG-ENDIAN.put-uint16 wrong-port (packet.header-length + 2) 81
+  expect (deliver-tcp-icmp-error pair wrong-port).is-accepted
+  wrong-sequence := quote.copy
+  BIG-ENDIAN.put-uint32 wrong-sequence (packet.header-length + 4) ((sequence + 1) & 0xffff_ffff)
+  expect (deliver-tcp-icmp-error pair wrong-sequence).is-accepted
+  expect pair.a-effects.is-empty
+
+  expect (deliver-tcp-icmp-error pair quote).is-accepted
+  error/TcpNetworkErrorEffect := pair.a-effects.take-first
+  expect (identical error.connection connection)
+  expect-equals icmp4.TYPE-DESTINATION-UNREACHABLE error.icmp-type
+  expect-equals 0 error.icmp-code
+  expect-equals sequence error.quoted-sequence
+  expect-null error.next-hop-mtu
+  expect-equals STATE-SYN-SENT connection.state
+  expect-equals deadline pair.a.next-deadline
+  expect pair.a-effects.is-empty
+
+  pair.b.handle-frame syn.frame pair.now pair.b-effects
+  pair.pump
+  expect-equals STATE-ESTABLISHED connection.state
+  expect (deliver-tcp-icmp-error pair quote).is-accepted
+  expect pair.a-effects.is-empty
+
+deliver-tcp-icmp-error pair/Pair quote/ByteArray --code/int=0 --mtu/int=0 -> FrameResult:
+  message := icmp4.build-destination-unreachable (PacketView quote) --code=code
+  if mtu != 0:
+    BIG-ENDIAN.put-uint16 message 6 mtu
+    BIG-ENDIAN.put-uint16 message 2 0
+    BIG-ENDIAN.put-uint16 message 2 (internet-checksum (PacketView message))
+  packet := ipv4.build #[10, 0, 0, 2] #[10, 0, 0, 1] ipv4.PROTOCOL-ICMP (PacketView message)
+      --identification=1
+  frame := ethernet.build pair.a.hardware-address pair.b.hardware-address ethernet.ETHERTYPE-IPV4
+      (PacketView packet)
+  return pair.a.handle-frame frame pair.now pair.a-effects
+
+/** Checks the entire repair, including the tail of a resegmented flight. */
+test-path-mtu:
+  pair := Pair
+  listener := pair.b.tcp-listen 80
+  client := pair.a.tcp-connect #[10, 0, 0, 2] 80 pair.now pair.a-effects
+  pair.pump
+  server := pair.b.tcp-accept listener
+  data := ByteArray 1460: it & 0xff
+  pair.a.tcp-write client data pair.now pair.a-effects
+  original/TransmitEffect := pair.a-effects.take-first
+  packet := ipv4.parse (ethernet.parse (PacketView original.frame)).payload
+  quote := packet.quote-for-error.copy
+  deadline := client.next-deadline
+  // A correct sequence alone is insufficient to reduce the path MTU.
+  modified := quote.copy
+  modified[5] ^= 1
+  BIG-ENDIAN.put-uint16 modified 10 0
+  BIG-ENDIAN.put-uint16 modified 10 (internet-checksum (PacketView modified --to=20))
+  deliver-tcp-icmp-error pair modified --code=4 --mtu=150
+  deliver-tcp-icmp-error pair quote --code=4 --mtu=300
+  expect-equals 1460 client.send-mss
+  expect-equals deadline client.next-deadline
+  pair.advance (deadline - pair.now)
+  expect-equals 260 client.send-mss
+  pair.pump
+  // With the smaller segments each delayed ACK should advance the repair.
+  6.repeat:
+    if client.unacknowledged-bytes > 0:
+      pair.advance 40_000
+      pair.pump
+  expect-equals 0 client.unacknowledged-bytes
+  expect-equals 1 client.statistics["timeouts"]
+  expect-equals data (pair.b.tcp-read server pair.now pair.b-effects)
 
 test-port-unreachable:
   pair := Pair

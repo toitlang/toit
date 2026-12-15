@@ -2,6 +2,7 @@
 // Use of this source code is governed by an MIT-style license that can be
 // found in the lib/LICENSE file.
 
+import crypto
 import io
 import io show BIG-ENDIAN
 
@@ -18,6 +19,7 @@ import .packet show PacketView
 import .tcp
 import .tcp-isn show initial-sequence
 import .tcp-listener
+import .tcp-syn-cookie show TcpSynCookies TcpSynCookiePolicy
 import .udp
 import .wire.arp as arp
 import .wire.dhcp4 as dhcp-wire
@@ -29,6 +31,7 @@ import .wire.tcp as tcp-wire
 import .wire.udp as udp-wire
 
 BROADCAST-IPV4-ADDRESS ::= #[255, 255, 255, 255]
+LOOPBACK-IPV4-ADDRESS_ ::= #[127, 0, 0, 1]
 EPHEMERAL-PORT-FIRST ::= 49152
 EPHEMERAL-PORT-LAST ::= 65535
 
@@ -105,13 +108,22 @@ class Stack:
   dhcp_/DhcpClient? := null
   dhcp-server_/DhcpServer? := null
   igmp_/IgmpHost? := null
-  isn-key_/ByteArray := ByteArray 16: random 256
-  reset-bucket_/TokenBucket_ := TokenBucket_ 8 100_000
+  isn-key_/ByteArray := crypto.random --size=16
+  next-listener-instance_/int := 0
+  cookie-policy_/TcpSynCookiePolicy := TcpSynCookiePolicy
+  cookie-bucket_/TokenBucket_? := null
+  cookies_/TcpSynCookies? := null
+  reset-bucket_/TokenBucket_ := TokenBucket_ 4 100_000
   identification_/int := (random 0x10000)
   drop-counts_/Map := {:}
   // Every outgoing frame is built here and handed to the link before the
   // next one is built; links and queued effects copy what they retain.
   tx-frame_/ByteArray := #[]
+  loopback-packets_/Deque := Deque
+  loopback-bytes_/int := 0
+  loopback-deadline_/int? := null
+  static MAX-LOOPBACK-PACKETS_ ::= 64
+  static MAX-LOOPBACK-BYTES_ ::= 65_535
 
   constructor.with-config config/InterfaceConfig
       --neighbor-policy/NeighborPolicy=NeighborPolicy
@@ -158,14 +170,15 @@ class Stack:
   link-up -> bool: return link-up_
 
   /**
-  Reports link availability. Link loss drops all pending output; TCP
-    connections survive a loss shorter than $LINK-DOWN-ABORT-US_ so that
-    a Wi-Fi reassociation keeping the same address is transparent.
+  Reports link availability. Link loss drops pending Ethernet output.
+    TCP connections using the link survive a loss shorter than
+    $LINK-DOWN-ABORT-US_ so reassociation with the same address is transparent.
   */
   set-link-up up/bool now-us/int effects/Effects -> none:
     if up == link-up_: return
     link-up_ = up
     if not up:
+      invalidate-cookies_
       neighbors_.clear effects
       reassembler_.clear
       deadlines_.cancel reassembly-deadline_
@@ -176,20 +189,27 @@ class Stack:
       if dhcp_: dhcp_.restart now-us effects
     if up and igmp_ and ipv4_: igmp_.report-all now-us effects
 
-  /** Aborts every TCP connection and half-open entry with $reason. */
-  abort-tcp-connections_ reason/string now-us/int effects/Effects -> none:
+  /** Aborts TCP state that does not match $keep. */
+  abort-tcp-connections_ reason/string now-us/int effects/Effects [keep] -> none:
     connections := tcp-connections_
     tcp-connections_ = []
     connections.do: | connection/TcpConnection |
+      if keep.call connection.local-address connection.remote-address:
+        tcp-connections_.add connection
+        continue.do
       if connection.state != STATE-CLOSED:
         connection.effects_ = effects
         connection.abort reason now-us effects
       deadlines_.cancel connection.deadline
     tcp-listeners_.do: | listener/TcpListener |
-      listener.half-open_.do: | entry/TcpSynEntry_ | deadlines_.cancel entry.deadline
-      listener.half-open_ = []
-    time-waits_.do: | entry/TimeWaitEntry_ | deadlines_.cancel entry.deadline
-    time-waits_ = []
+      listener.half-open_ = listener.half-open_.filter: | entry/TcpSynEntry_ |
+        if keep.call entry.local-address entry.remote-address: continue.filter true
+        deadlines_.cancel entry.deadline
+        false
+    time-waits_ = time-waits_.filter: | entry/TimeWaitEntry_ |
+      if keep.call entry.local-address entry.remote-address: continue.filter true
+      deadlines_.cancel entry.deadline
+      false
 
   ipv4-configuration -> Ipv4Configuration?: return ipv4_
   is-ipv4-configured -> bool: return ipv4_ != null
@@ -201,17 +221,19 @@ class Stack:
     ipv4_ = configuration
     configuration-generation_++
     if not previous or previous.address != configuration.address:
+      invalidate-cookies_
       neighbors_.clear effects
       reassembler_.clear
       // Connections bound to another address cannot continue.
-      if (tcp-connections_.any: it.local-address != configuration.address):
-        abort-tcp-connections_ "address-changed" now-us effects
+      abort-tcp-connections_ "address-changed" now-us effects: | local _ |
+        local == configuration.address or local == LOOPBACK-IPV4-ADDRESS_
       if igmp_ and link-up_: igmp_.report-all now-us effects
     effects.configuration-changed configuration reason
 
   /** Removes the IPv4 configuration. Sockets keep their bindings. */
   clear-ipv4-configuration now-us/int effects/Effects --reason/string="unconfigured" -> none:
     if not ipv4_: return
+    invalidate-cookies_
     ipv4_ = null
     configuration-generation_++
     neighbors_.clear effects
@@ -241,6 +263,7 @@ class Stack:
         connection.effects_ = effects
         if send-resets: connection.abort "network-down" now-us effects
         else: connection.enter-closed_ "network-down" effects
+    invalidate-cookies_
     tcp-connections_ = []
     time-waits_ = []
     tcp-listeners_.do: | listener/TcpListener |
@@ -251,15 +274,23 @@ class Stack:
     tcp-listeners_ = []
     neighbors_.clear effects
     reassembler_.clear
+    loopback-packets_.clear
+    loopback-bytes_ = 0
+    loopback-deadline_ = null
     deadlines_.clear
 
   // --- Timers -------------------------------------------------------------
 
   /** The earliest absolute deadline in microseconds, or null. */
-  next-deadline -> int?: return deadlines_.next-deadline
+  next-deadline -> int?:
+    deadline := deadlines_.next-deadline
+    pending := loopback-deadline_
+    if pending and (not deadline or pending < deadline): return pending
+    return deadline
 
-  /** Runs every deadline that is due at $now-us. */
+  /** Delivers pending loopback packets and runs protocol timers due at $now-us. */
   handle-timeouts now-us/int effects/Effects -> none:
+    handle-loopback_ now-us effects
     while entry := deadlines_.pop-due now-us:
       owner := entry.owner
       if owner is NeighborEntry:
@@ -278,7 +309,8 @@ class Stack:
         if expiry.quote: send-reassembly-timeout_ expiry.quote now-us effects
       arm-reassembly-deadline_
     else if kind == DEADLINE-LINK-DOWN_ and not link-up_:
-      abort-tcp-connections_ "network-down" now-us effects
+      abort-tcp-connections_ "network-down" now-us effects: | local remote |
+        local == remote and (is-local-address_ local)
 
   handle-deadline_ owner kind/int now-us/int effects/Effects -> none:
     if owner is DhcpClient:
@@ -365,6 +397,10 @@ class Stack:
     address := config.address
     if data[ip + 16] != address[0] or data[ip + 17] != address[1] or
         data[ip + 18] != address[2] or data[ip + 19] != address[3]:
+      return false
+    if data[ip + 12] == 127 or data[ip + 16] == 127 or
+        (data[ip + 12] == address[0] and data[ip + 13] == address[1] and
+            data[ip + 14] == address[2] and data[ip + 15] == address[3]):
       return false
     if (internet-checksum-sum_ data ip (ip + 20) 0) != 0xffff: return false
     tcp := ip + 20
@@ -453,6 +489,10 @@ class Stack:
     if error := packet.options-error: return drop_ error
     if packet.ttl == 0: return drop_ "expired-ipv4"
     if packet.total-length > mtu: return drop_ "ipv4-exceeds-mtu"
+    source-key := packet.source-key
+    destination-key := packet.destination-key
+    if (source-key >> 24) == 127 or (destination-key >> 24) == 127:
+      return drop_ "invalid-ipv4-loopback"
     source-hardware := frame.source
     if not valid-unicast-hardware-address source-hardware or
         source-hardware == hardware-address:
@@ -466,7 +506,6 @@ class Stack:
 
     config := ipv4_
     if not config: return drop_ "network-unconfigured"
-    destination-key := packet.destination-key
     for-us := destination-key == config.address-key
     broadcast := not for-us and config.is-local-broadcast-key destination-key
     multicast := not for-us and not broadcast and igmp-wire.is-group destination-key
@@ -481,7 +520,6 @@ class Stack:
         return drop_ "multicast-not-for-us"
     else:
       return drop_ "ipv4-not-for-us"
-    source-key := packet.source-key
     if source-key == config.address-key:
       effects.address-conflict source-hardware
       return drop_ "ipv4-source-conflict"
@@ -504,7 +542,7 @@ class Stack:
       return handle-icmp4_ frame packet now-us effects
     return handle-transport_ frame packet now-us effects
 
-  handle-transport_ frame/ethernet.EthernetFrame packet/ipv4.Packet now-us/int
+  handle-transport_ frame/ethernet.EthernetFrame? packet/ipv4.Packet now-us/int
       effects/Effects -> FrameResult:
     if packet.protocol == tcp-wire.PROTOCOL-NUMBER:
       return handle-tcp_ frame packet now-us effects
@@ -571,7 +609,7 @@ class Stack:
     server.handle message frame.source now-us effects
     return FrameResult.accepted
 
-  handle-icmp4_ frame/ethernet.EthernetFrame packet/ipv4.Packet now-us/int
+  handle-icmp4_ frame/ethernet.EthernetFrame? packet/ipv4.Packet now-us/int
       effects/Effects -> FrameResult:
     message := icmp4.parse packet.payload
     if not message: return drop_ "truncated-icmp4"
@@ -580,24 +618,26 @@ class Stack:
     if type == icmp4.TYPE-DESTINATION-UNREACHABLE or
         type == icmp4.TYPE-TIME-EXCEEDED or
         type == icmp4.TYPE-PARAMETER-PROBLEM:
-      return handle-icmp-error_ message now-us effects
+      return handle-icmp-error_ message effects --loopback=(frame == null)
     if type != icmp4.TYPE-ECHO-REQUEST or message.code != 0:
       return drop_ "unsupported-icmp4-message"
     if packet.payload.size > icmp-policy.max-echo-reply-bytes:
       return drop_ "icmp4-echo-too-large"
     if not icmp-bucket_.take now-us: return FrameResult.accepted
     reply := icmp4.build-echo-reply message
-    // Reply directly to the requesting hardware address; no ARP needed.
-    transmit-ipv4-to-hardware_ frame.source packet.source ipv4.PROTOCOL-ICMP reply effects
+    reply-ipv4_ frame packet ipv4.PROTOCOL-ICMP reply now-us effects
     return FrameResult.replied
 
-  handle-icmp-error_ message/icmp4.Packet now-us/int effects/Effects -> FrameResult:
+  handle-icmp-error_ message/icmp4.Packet effects/Effects --loopback/bool=false -> FrameResult:
     config := ipv4_
     quote := message.error-quote
     if not quote: return drop_ "invalid-icmp4-quote"
     quoted := ipv4.parse-quote quote
-    if not quoted or not quoted.checksum-valid or not quoted.source-equals config.address:
-      return drop_ "invalid-icmp4-quote"
+    if not quoted or not quoted.checksum-valid: return drop_ "invalid-icmp4-quote"
+    source := (quote.subview 12 --to=16).copy
+    if loopback:
+      if not is-local-address_ source: return drop_ "invalid-icmp4-quote"
+    else if not config or config.address != source: return drop_ "invalid-icmp4-quote"
     prefix := quoted.payload-prefix
     if prefix.size < 8: return drop_ "invalid-icmp4-quote"
     if quoted.protocol == ipv4.PROTOCOL-UDP:
@@ -609,36 +649,46 @@ class Stack:
       if endpoint and endpoint.is-connected:
         effects.udp-error endpoint "connection-refused" remote remote-port
       return FrameResult.accepted
-    return handle-transport-icmp-error_ message quoted now-us effects
+    return handle-tcp-icmp-error_ message quoted source effects
 
-  handle-transport-icmp-error_ message/icmp4.Packet quoted/ipv4.QuotedPacket now-us/int
+  handle-tcp-icmp-error_ message/icmp4.Packet quoted/ipv4.QuotedPacket source/ByteArray
       effects/Effects -> FrameResult:
     if quoted.protocol != tcp-wire.PROTOCOL-NUMBER: return drop_ "unsupported-icmp4-error"
+    if (quoted.fragmentation & 0xbfff) != 0 or
+        quoted.total-length < quoted.header-length + tcp-wire.MINIMUM-HEADER-SIZE:
+      return drop_ "invalid-icmp4-quote"
+    type := message.type
+    code := message.code
+    if (type == icmp4.TYPE-DESTINATION-UNREACHABLE and code > 15) or
+        (type == icmp4.TYPE-TIME-EXCEEDED and code > 1) or
+        (type == icmp4.TYPE-PARAMETER-PROBLEM and code > 2):
+      return drop_ "unsupported-icmp4-error"
     prefix := quoted.payload-prefix
     local-port := prefix.uint16 0
     remote-port := prefix.uint16 2
     sequence := prefix.uint32 4
-    connection := find-tcp-connection_ (ipv4-key quoted.destination) remote-port local-port
-    if not connection: return FrameResult.accepted
-    connection.effects_ = effects
-    // Only act on errors quoting outstanding data.
-    if not (serial-in-flight_ connection sequence): return FrameResult.accepted
-    if message.type == icmp4.TYPE-DESTINATION-UNREACHABLE:
-      code := message.code
-      if code == 4:
-        next-hop-mtu := message.next-hop-mtu
-        if next-hop-mtu: connection.reduce-path-mtu next-hop-mtu now-us
-      else if connection.state == STATE-SYN-SENT and (code == 0 or code == 1 or code == 2 or code == 3):
-        connection.abort "connection-refused" now-us effects
-    finish-tcp_ connection now-us effects
+    remote := quoted.destination
+    next-hop-mtu := message.next-hop-mtu
+    connection := find-tcp-connection_ (ipv4-key remote) remote-port local-port --local-address=source
+    if not connection:
+      listener := find-tcp-listener_ local-port
+      entry := listener and listener.find-half-open_ remote remote-port --local-address=source
+      if entry and entry.syn-ack-admitted and entry.iss == sequence:
+        entry.icmp-error = (type << 24) | (code << 16) | (next-hop-mtu or 0)
+      return FrameResult.accepted
+    if not (connection.has-flight sequence): return FrameResult.accepted
+    effects.tcp-network-error connection --icmp-type=type --icmp-code=code
+        --quoted-sequence=sequence
+        --next-hop-mtu=next-hop-mtu
+    if type == icmp4.TYPE-DESTINATION-UNREACHABLE and code == 4 and
+        quoted.header-length == ipv4.MINIMUM-HEADER-SIZE and quoted.fragmentation == 0x4000 and
+        (not next-hop-mtu or next-hop-mtu < quoted.total-length):
+      connection.reduce-path-mtu (next-hop-mtu or 0) --sequence=sequence
+          --identification=quoted.identification
+          --total-length=quoted.total-length
     return FrameResult.accepted
 
-  static serial-in-flight_ connection/TcpConnection sequence/int -> bool:
-    una := connection.send-una_
-    distance := (sequence - una) & 0xffff_ffff
-    return distance < ((connection.send-next_ - una) & 0xffff_ffff) or sequence == una
-
-  handle-udp_ frame/ethernet.EthernetFrame packet/ipv4.Packet now-us/int effects/Effects
+  handle-udp_ frame/ethernet.EthernetFrame? packet/ipv4.Packet now-us/int effects/Effects
       --quote/PacketView? --broadcast/bool -> FrameResult:
     datagram := udp-wire.parse packet.payload
     if not datagram: return drop_ "invalid-udp"
@@ -653,7 +703,6 @@ class Stack:
       group := igmp-wire.is-group (ipv4-key destination) ? (ipv4-key destination) : null
       delivered := false
       matched := false
-      data/ByteArray? := null
       udp-endpoints_.do: | endpoint/UdpEndpoint |
         if endpoint.local-port != destination-port: continue.do
         if group:
@@ -664,18 +713,18 @@ class Stack:
         if not endpoint.accepts source source-port: continue.do
         matched = true
         if not endpoint.can-enqueue payload.size: continue.do
-        if not data: data = payload.copy
-        deliver-udp_ endpoint (UdpDatagram source source-port destination destination-port data) effects
+        received := UdpDatagram source.copy source-port destination.copy destination-port payload.copy
+        deliver-udp_ endpoint received effects
         delivered = true
       if matched and not delivered: return drop_ "udp-receive-queue-full"
       return FrameResult.accepted
 
     endpoint := select-udp-endpoint_ destination-port source source-port
     if not endpoint:
-      if frame.destination-equals BROADCAST-HARDWARE-ADDRESS: return FrameResult.accepted
+      if frame and (frame.destination-equals BROADCAST-HARDWARE-ADDRESS): return FrameResult.accepted
       if not icmp-bucket_.take now-us: return FrameResult.accepted
       message := icmp4.build-destination-unreachable (quote or packet.quote-for-error) --code=3
-      transmit-ipv4-to-hardware_ frame.source source ipv4.PROTOCOL-ICMP message effects
+      reply-ipv4_ frame packet ipv4.PROTOCOL-ICMP message now-us effects
       return FrameResult.replied
     if not endpoint.can-enqueue payload.size: return drop_ "udp-receive-queue-full"
     deliver-udp_ endpoint (UdpDatagram source source-port destination destination-port payload.copy) effects
@@ -700,6 +749,59 @@ class Stack:
   static IP-OFFSET_ ::= 14
   static TRANSPORT-OFFSET_ ::= 34
 
+  is-local-address_ address/ByteArray -> bool:
+    if address == LOOPBACK-IPV4-ADDRESS_: return true
+    config := ipv4_
+    return config != null and address == config.address
+
+  ipv4-source-address_ destination/ByteArray? -> ByteArray?:
+    if destination == LOOPBACK-IPV4-ADDRESS_: return destination
+    config := ipv4_
+    return config and config.address
+
+  can-enqueue-loopback_ size/int -> bool:
+    return loopback-packets_.size < MAX-LOOPBACK-PACKETS_ and
+        size <= MAX-LOOPBACK-BYTES_ - loopback-bytes_
+
+  enqueue-loopback_ packet/PacketView now-us/int -> bool:
+    if not (can-enqueue-loopback_ packet.size): return false
+    queue-loopback_ packet.copy now-us
+    return true
+
+  queue-loopback_ packet/ByteArray now-us/int -> none:
+    loopback-packets_.add packet
+    loopback-bytes_ += packet.size
+    if not loopback-deadline_: loopback-deadline_ = now-us
+
+  /** Delivers queued IP packets after the sending operation has finished. */
+  handle-loopback_ now-us/int effects/Effects -> none:
+    when := loopback-deadline_
+    if not when or when > now-us: return
+    MAX-LOOPBACK-PACKETS_.repeat:
+      if loopback-packets_.is-empty:
+        loopback-deadline_ = null
+        return
+      bytes/ByteArray := loopback-packets_.remove-first
+      loopback-bytes_ -= bytes.size
+      packet := ipv4.parse (PacketView bytes)
+      if not packet or not (is-local-address_ packet.destination): continue.repeat
+      if packet.protocol == ipv4.PROTOCOL-UDP:
+        handle-udp_ null packet now-us effects --quote=null --no-broadcast
+      else if packet.protocol == ipv4.PROTOCOL-ICMP:
+        handle-icmp4_ null packet now-us effects
+      else:
+        handle-transport_ null packet now-us effects
+    if loopback-packets_.is-empty: loopback-deadline_ = null
+
+  reply-ipv4_ frame/ethernet.EthernetFrame? packet/ipv4.Packet protocol/int
+      payload/ByteArray now-us/int effects/Effects -> none:
+    if frame:
+      // The requesting hardware address is known, so no ARP is needed.
+      transmit-ipv4-to-hardware_ frame.source packet.source protocol payload effects
+    else:
+      send-ipv4 packet.source protocol payload now-us effects --source=packet.destination
+          --dont-fragment=(protocol == tcp-wire.PROTOCOL-NUMBER)
+
   /** Allocates the next IPv4 identification value. */
   next-identification_ -> int:
     result := identification_
@@ -709,16 +811,29 @@ class Stack:
   /**
   Sends $payload as an IPv4 packet to $destination.
 
-  The packet is routed and, when needed, queued for ARP resolution. Payloads
-    larger than the MTU are fragmented unless $dont-fragment is set.
+  Local traffic is queued for delivery. Ethernet traffic is routed and,
+    when needed, queued for ARP resolution. Ethernet payloads larger than the
+    MTU are fragmented unless $dont-fragment is set.
   */
   send-ipv4 destination/ByteArray protocol/int payload/ByteArray now-us/int effects/Effects
       --token/int?=null --ttl/int=this.ttl --dont-fragment/bool=false
-      --source/ByteArray?=null -> SendResult:
+      --source/ByteArray?=null --receipt/FrameReceipt?=null -> SendResult:
+    if is-local-address_ destination:
+      if source and source != destination: return SendResult.rejected "no-route"
+      size := payload.size + ipv4.MINIMUM-HEADER-SIZE
+      if size > 0xffff: return SendResult.rejected "message-too-long"
+      if not (can-enqueue-loopback_ size): return SendResult.rejected "loopback-queue-full"
+      packet := ipv4.build destination destination protocol (PacketView payload)
+          --identification=next-identification_
+          --ttl=ttl
+          --dont-fragment=dont-fragment
+      queue-loopback_ packet now-us
+      return SendResult.sent
     config := ipv4_
     if not link-up_: return SendResult.rejected "network-down"
     if not config and not source: return SendResult.rejected "network-unconfigured"
     source = source or config.address
+    if source.size == 4 and source[0] == 127: return SendResult.rejected "no-route"
     if payload.size + ipv4.MINIMUM-HEADER-SIZE > mtu:
       if dont-fragment: return SendResult.rejected "message-too-long"
       return send-fragments_ source destination protocol payload now-us effects --token=token --ttl=ttl
@@ -730,30 +845,32 @@ class Stack:
         --identification=next-identification_
         --ttl=ttl
         --dont-fragment=dont-fragment
-    return transmit-frame_ destination (TRANSPORT-OFFSET_ + payload.size) now-us effects --token=token
+    return transmit-frame_ destination (TRANSPORT-OFFSET_ + payload.size) now-us effects
+        --token=token
+        --receipt=receipt
 
   /**
   Transmits the IPv4 packet that $tx-frame_ holds (headers written, length
     $length), resolving the Ethernet destination for $destination.
   */
   transmit-frame_ destination/ByteArray length/int now-us/int effects/Effects
-      --token/int?=null -> SendResult:
+      --token/int?=null --receipt/FrameReceipt?=null -> SendResult:
     config := ipv4_
     tx := tx-frame_
     if destination == BROADCAST-IPV4-ADDRESS or (config and config.is-local-broadcast destination):
       ethernet.write-header tx BROADCAST-HARDWARE-ADDRESS hardware-address ethernet.ETHERTYPE-IPV4
-      effects.transmit tx --length=length --scratch
+      if not effects.transmit tx --length=length --scratch: return SendResult.rejected "link-busy"
       return SendResult.sent
     destination-key := ipv4-key destination
     if igmp-wire.is-group destination-key:
       ethernet.write-header tx (igmp-wire.ethernet-address destination-key) hardware-address ethernet.ETHERTYPE-IPV4
-      effects.transmit tx --length=length --scratch
+      if not effects.transmit tx --length=length --scratch: return SendResult.rejected "link-busy"
       return SendResult.sent
     if not config: return SendResult.rejected "network-unconfigured"
     route := config.select-route destination mtu
     if not route: return SendResult.rejected "no-route"
     ethernet.write-header tx BROADCAST-HARDWARE-ADDRESS hardware-address ethernet.ETHERTYPE-IPV4
-    return neighbors_.send tx length route.next-hop config.address now-us effects --token=token
+    return neighbors_.send tx length route.next-hop config.address now-us effects --token=token --receipt=receipt
 
   send-fragments_ source/ByteArray destination/ByteArray protocol/int payload/ByteArray now-us/int
       effects/Effects --token/int? --ttl/int -> SendResult:
@@ -764,10 +881,15 @@ class Stack:
         --mtu=mtu
         --headroom=ethernet.ETHERNET-HEADER-SIZE
     result := SendResult.sent
+    hardware/ByteArray? := null
+    if destination == BROADCAST-IPV4-ADDRESS or (config and config.is-local-broadcast destination):
+      hardware = BROADCAST-HARDWARE-ADDRESS
+    else if igmp-wire.is-group (ipv4-key destination):
+      hardware = igmp-wire.ethernet-address (ipv4-key destination)
     fragments.do: | fragment/ByteArray |
-      if destination == BROADCAST-IPV4-ADDRESS or (config and config.is-local-broadcast destination):
-        ethernet.write-header fragment BROADCAST-HARDWARE-ADDRESS hardware-address ethernet.ETHERTYPE-IPV4
-        effects.transmit fragment
+      if hardware:
+        ethernet.write-header fragment hardware hardware-address ethernet.ETHERTYPE-IPV4
+        if not effects.transmit fragment: return SendResult.rejected "link-busy"
       else:
         if not config: return SendResult.rejected "network-unconfigured"
         route := config.select-route destination mtu
@@ -790,7 +912,7 @@ class Stack:
           --headroom=ethernet.ETHERNET-HEADER-SIZE
       fragments.do: | fragment/ByteArray |
         ethernet.write-header fragment hardware hardware-address ethernet.ETHERTYPE-IPV4
-        effects.transmit fragment
+        if not effects.transmit fragment: return SendResult.rejected "link-busy"
       return SendResult.sent
     tx := tx-frame_
     tx.replace TRANSPORT-OFFSET_ payload
@@ -799,8 +921,10 @@ class Stack:
         --payload-size=payload.size
         --identification=next-identification_
         --ttl=ttl
+        --dont-fragment=(protocol == tcp-wire.PROTOCOL-NUMBER)
     ethernet.write-header tx hardware hardware-address ethernet.ETHERTYPE-IPV4
-    effects.transmit tx --length=(TRANSPORT-OFFSET_ + payload.size) --scratch
+    if not effects.transmit tx --length=(TRANSPORT-OFFSET_ + payload.size) --scratch:
+      return SendResult.rejected "link-busy"
     return SendResult.sent
 
   transmit-ipv4-to-hardware_ hardware/ByteArray destination/ByteArray protocol/int
@@ -814,17 +938,23 @@ class Stack:
     $tx-frame_. Segments are never fragmented; a segment that cannot be sent
     now is simply dropped and recovered by retransmission.
   */
-  tcp-transmit_ connection/TcpConnection length/int now-us/int effects/Effects -> none:
+  tcp-transmit_ connection/TcpConnection length/int now-us/int effects/Effects
+      --receipt/FrameReceipt?=null -> bool:
+    if connection.is-loopback:
+      if not is-local-address_ connection.remote-address: return false
+      return enqueue-loopback_ (PacketView tx-frame_ --from=IP-OFFSET_ --to=length) now-us
     config := ipv4_
-    if not link-up_ or not config: return
+    if not link-up_ or not config: return false
     route := connection.route_
     if not route or connection.route-generation_ != configuration-generation_:
       route = config.select-route connection.remote-address mtu
-      if not route: return
+      if not route: return false
       connection.route_ = route
       connection.route-generation_ = configuration-generation_
-    neighbors_.send tx-frame_ length route.next-hop config.address now-us effects
+    result := neighbors_.send tx-frame_ length route.next-hop config.address now-us effects
         --key=route.next-hop-key
+        --receipt=receipt
+    return result.is-sent
 
   send-reassembly-timeout_ quote/ByteArray now-us/int effects/Effects -> none:
     config := ipv4_
@@ -976,28 +1106,51 @@ class Stack:
     if address.size != 4 or not 0 < port <= 0xffff: return SendResult.rejected "invalid-argument"
     if endpoint.is-connected and not endpoint.accepts address port:
       return SendResult.rejected "invalid-argument"
+    source := ipv4-source-address_ address
+    if not source: return SendResult.rejected "network-unconfigured"
     config := ipv4_
-    if not config: return SendResult.rejected "network-unconfigured"
     key := ipv4-key address
-    broadcast := address == BROADCAST-IPV4-ADDRESS or config.is-local-broadcast address
+    broadcast := config and (config.is-local-broadcast address)
     if broadcast and not endpoint.broadcast-enabled: return SendResult.rejected "permission-denied"
+    length := udp-wire.HEADER-SIZE + data.size
+    size := ipv4.MINIMUM-HEADER-SIZE + length
+    if size > 0xffff: return SendResult.rejected "message-too-long"
+    local := is-local-address_ address
+    if not local and not link-up_: return SendResult.rejected "network-down"
     hops := ttl
     if igmp-wire.is-group key:
       hops = endpoint.multicast-ttl
       if endpoint.multicast-loopback: loop-back-multicast_ endpoint address port data effects
-    datagram := udp-wire.build config.address address endpoint.local-port port (PacketView data)
-    return send-ipv4 address ipv4.PROTOCOL-UDP datagram now-us effects
-        --token=token
+      if hops == 0: return SendResult.sent
+    if not local and size > mtu:
+      datagram := udp-wire.build source address endpoint.local-port port (PacketView data)
+      return send-fragments_ source address ipv4.PROTOCOL-UDP datagram now-us effects --token=token --ttl=hops
+    // Build directly in the reusable frame, or in the one packet that the
+    // loopback queue will own. Never retain the caller's data.
+    if local and not (can-enqueue-loopback_ size): return SendResult.rejected "loopback-queue-full"
+    buffer := local ? (ByteArray size) : tx-frame_
+    offset := local ? 0 : IP-OFFSET_
+    udp-wire.write buffer source address endpoint.local-port port (PacketView data)
+        --at=(offset + ipv4.MINIMUM-HEADER-SIZE)
+    ipv4.write-header buffer source address ipv4.PROTOCOL-UDP
+        --at=offset
+        --payload-size=length
+        --identification=next-identification_
         --ttl=hops
+    if local:
+      queue-loopback_ buffer now-us
+      return SendResult.sent
+    return transmit-frame_ address (TRANSPORT-OFFSET_ + length) now-us effects --token=token
 
   loop-back-multicast_ sender/UdpEndpoint address/ByteArray port/int data/ByteArray effects/Effects -> none:
     group := ipv4-key address
-    config := ipv4_
+    source := ipv4_.address
     udp-endpoints_.do: | endpoint/UdpEndpoint |
       if endpoint.local-port != port or not endpoint.memberships_.contains group: continue.do
-      if not endpoint.accepts config.address sender.local-port: continue.do
+      if not endpoint.accepts source sender.local-port: continue.do
       if not endpoint.can-enqueue data.size: continue.do
-      deliver-udp_ endpoint (UdpDatagram config.address sender.local-port address port data.copy) effects
+      received := UdpDatagram source.copy sender.local-port address.copy port data.copy
+      deliver-udp_ endpoint received effects
 
   /** Removes and returns the oldest queued datagram, or null. */
   udp-receive endpoint/UdpEndpoint -> UdpDatagram?:
@@ -1079,10 +1232,12 @@ class Stack:
           return connection
     return null
 
-  find-tcp-connection_ remote-key/int remote-port/int local-port/int -> TcpConnection?:
+  find-tcp-connection_ remote-key/int remote-port/int local-port/int
+      --local-address/ByteArray -> TcpConnection?:
     tcp-connections_.do: | connection/TcpConnection |
       if connection.state != STATE-CLOSED and connection.local-port == local-port and
-          connection.remote-port == remote-port and connection.remote-key == remote-key:
+          connection.remote-port == remote-port and connection.remote-key == remote-key and
+          connection.local-address == local-address:
         return connection
     return null
 
@@ -1104,6 +1259,7 @@ class Stack:
       oldest/TimeWaitEntry_ := time-waits_.remove --at=0
       deadlines_.cancel oldest.deadline
     entry := TimeWaitEntry_ connection.remote-key connection.remote-address connection.remote-port
+        connection.local-address
         connection.local-port
         connection.receive-next_
         connection.send-next_
@@ -1111,10 +1267,11 @@ class Stack:
     time-waits_.add entry
     deadlines_.arm entry.deadline (now-us + 2 * entry.msl-us) 0
 
-  find-time-wait_ remote-key/int remote-port/int local-port/int -> TimeWaitEntry_?:
+  find-time-wait_ remote-key/int remote-port/int local-port/int
+      --local-address/ByteArray -> TimeWaitEntry_?:
     time-waits_.do: | entry/TimeWaitEntry_ |
       if entry.local-port == local-port and entry.remote-port == remote-port and
-          entry.remote-key == remote-key:
+          entry.remote-key == remote-key and entry.local-address == local-address:
         return entry
     return null
 
@@ -1132,22 +1289,23 @@ class Stack:
         return null  // Continue with the listener.
       send-time-wait-ack_ entry source now-us effects
       return FrameResult.replied
-    if (flags & tcp-wire.FLAG-ACK) == 0: return FrameResult.accepted
-    // Retransmitted FIN: acknowledge and restart the timer.
+    if (flags & tcp-wire.FLAG-FIN) == 0 or (flags & tcp-wire.FLAG-ACK) == 0:
+      return FrameResult.accepted
+    // Acknowledge a retransmitted FIN and restart the timer.
     send-time-wait-ack_ entry source now-us effects
     deadlines_.arm entry.deadline (now-us + 2 * entry.msl-us) 0
     return FrameResult.replied
 
   send-time-wait-ack_ entry/TimeWaitEntry_ source/ByteArray now-us/int effects/Effects -> none:
-    config := ipv4_
-    if not config: return
-    ack := tcp-wire.build config.address source entry.local-port entry.remote-port
+    ack := tcp-wire.build entry.local-address source entry.local-port entry.remote-port
         entry.send-next
         entry.receive-next
         tcp-wire.FLAG-ACK
         0
         (PacketView #[])
-    send-ipv4 source tcp-wire.PROTOCOL-NUMBER ack now-us effects --dont-fragment
+    send-ipv4 source tcp-wire.PROTOCOL-NUMBER ack now-us effects
+        --source=entry.local-address
+        --dont-fragment
 
   drop-time-wait_ entry/TimeWaitEntry_ -> none:
     deadlines_.cancel entry.deadline
@@ -1157,19 +1315,28 @@ class Stack:
     delta := (second - first) & 0xffff_ffff
     return delta != 0 and delta < 0x8000_0000
 
+  /** Chooses the initial sequence number for a new connection. */
+  tcp-initial-sequence local/ByteArray local-port/int remote/ByteArray remote-port/int now-us/int -> int:
+    return initial-sequence isn-key_ local local-port remote remote-port now-us
+
   /** Starts an active open to $address:$port. */
   tcp-connect address/ByteArray port/int now-us/int effects/Effects
       --local-port/int=0 --policy/TcpPolicy=tcp-policy -> TcpConnection:
-    config := ipv4_
-    if not config: throw "NETWORK_UNCONFIGURED"
     if address.size != 4 or not 0 < port <= 0xffff: throw "INVALID_ARGUMENT"
-    if not config.select-route address mtu: throw "NO_ROUTE"
+    local-address/ByteArray := ?
+    if is-local-address_ address:
+      local-address = address.copy
+    else:
+      config := ipv4_
+      if not config: throw "NETWORK_UNCONFIGURED"
+      if not config.select-route address mtu: throw "NO_ROUTE"
+      local-address = config.address
     if local-port == 0:
       local-port = select-ephemeral-port_: | candidate | not tcp-port-in-use_ candidate
-    else if find-tcp-connection_ (ipv4-key address) port local-port:
+    else if find-tcp-connection_ (ipv4-key address) port local-port --local-address=local-address:
       throw "ADDRESS_IN_USE"
-    connection := TcpConnection this policy config.address local-port address.copy port --local-mss=local-mss_
-    iss := initial-sequence isn-key_ config.address local-port address port now-us
+    connection := TcpConnection this policy local-address local-port address.copy port --local-mss=local-mss_
+    iss := tcp-initial-sequence local-address local-port address port now-us
     tcp-connections_.add connection
     connection.effects_ = effects
     connection.open-active iss now-us
@@ -1184,7 +1351,9 @@ class Stack:
       port = select-ephemeral-port_: | candidate | not tcp-port-in-use_ candidate
     else if find-tcp-listener_ port:
       throw "ADDRESS_IN_USE"
+    if next-listener-instance_ == int.MAX: throw "INVALID_STATE"
     listener := TcpListener port --policy=policy --connection-policy=connection-policy
+        --instance_=(++next-listener-instance_)
     tcp-listeners_.add listener
     return listener
 
@@ -1263,14 +1432,16 @@ class Stack:
     if deadline: deadlines_.arm connection.deadline deadline 0
     else: deadlines_.cancel connection.deadline
 
-  handle-tcp_ frame/ethernet.EthernetFrame packet/ipv4.Packet now-us/int
+  handle-tcp_ frame/ethernet.EthernetFrame? packet/ipv4.Packet now-us/int
       effects/Effects -> FrameResult:
     segment := tcp-wire.parse packet.payload
     if not segment: return drop_ "invalid-tcp"
     if not segment.checksum-valid-in packet: return drop_ "invalid-tcp-checksum"
     if segment.source-port == 0 or segment.destination-port == 0: return drop_ "invalid-tcp-port"
     flags := segment.flags
+    local-address := frame ? ipv4_.address : packet.destination
     connection := find-tcp-connection_ packet.source-key segment.source-port segment.destination-port
+        --local-address=local-address
     if connection:
       connection.effects_ = effects
       connection.handle segment now-us effects
@@ -1278,30 +1449,36 @@ class Stack:
       return FrameResult.accepted
     source := packet.source
     time-wait := find-time-wait_ packet.source-key segment.source-port segment.destination-port
+        --local-address=local-address
     if time-wait:
       result := handle-time-wait-segment_ time-wait segment source now-us effects
       if result: return result
     listener := find-tcp-listener_ segment.destination-port
     if listener:
-      entry := listener.find-half-open_ source segment.source-port
+      entry := listener.find-half-open_ source segment.source-port --local-address=local-address
       if entry: return handle-syn-entry-segment_ listener entry segment source now-us effects
       if (flags & tcp-wire.FLAG-RST) != 0: return FrameResult.accepted
       if (flags & tcp-wire.FLAG-ACK) == 0:
         if (flags & tcp-wire.FLAG-SYN) != 0:
-          return handle-listener-syn_ listener segment source now-us effects
+          return handle-listener-syn_ listener segment source now-us effects --local-address=local-address
+              --source-hardware=(frame ? frame.source : null)
         return drop_ "tcp-listener-non-syn"
+      if listener.cookie-epochs_ and (flags & tcp-wire.FLAG-SYN) == 0:
+        result := handle-cookie-ack_ listener local-address source segment now-us effects
+        if result: return result
     if (flags & tcp-wire.FLAG-RST) != 0: return FrameResult.accepted
     // RFC 9293 3.10.7.1: no connection exists; reset.
     if not reset-bucket_.take now-us: return FrameResult.accepted
-    send-tcp-reset_ segment source frame.source now-us effects
+    send-tcp-reset_ frame packet segment now-us effects
     return FrameResult.replied
 
-  send-tcp-reset_ segment/tcp-wire.Packet source/ByteArray source-hardware/ByteArray
+  send-tcp-reset_ frame/ethernet.EthernetFrame? packet/ipv4.Packet segment/tcp-wire.Packet
       now-us/int effects/Effects -> none:
-    config := ipv4_
+    local-address := frame ? ipv4_.address : packet.destination
+    source := packet.source
     reset/ByteArray := ?
     if (segment.flags & tcp-wire.FLAG-ACK) != 0:
-      reset = tcp-wire.build config.address source segment.destination-port segment.source-port
+      reset = tcp-wire.build local-address source segment.destination-port segment.source-port
           segment.acknowledgment-number
           0
           tcp-wire.FLAG-RST
@@ -1309,21 +1486,24 @@ class Stack:
           (PacketView #[])
     else:
       acknowledgment := (segment.sequence-number + segment.sequence-length) & 0xffff_ffff
-      reset = tcp-wire.build config.address source segment.destination-port segment.source-port
+      reset = tcp-wire.build local-address source segment.destination-port segment.source-port
           0
           acknowledgment
           (tcp-wire.FLAG-RST | tcp-wire.FLAG-ACK)
           0
           (PacketView #[])
-    transmit-ipv4-to-hardware_ source-hardware source tcp-wire.PROTOCOL-NUMBER reset effects
+    reply-ipv4_ frame packet tcp-wire.PROTOCOL-NUMBER reset now-us effects
 
   handle-listener-syn_ listener/TcpListener segment/tcp-wire.Packet source/ByteArray
-      now-us/int effects/Effects -> FrameResult:
+      now-us/int effects/Effects --local-address/ByteArray --source-hardware/ByteArray? -> FrameResult:
     config := ipv4_
-    if not listener.can-admit: return drop_ "tcp-listener-full"
-    if not config.select-route source mtu: return drop_ "tcp-no-return-route"
-    iss := initial-sequence isn-key_ config.address listener.local-port source segment.source-port now-us
-    entry := TcpSynEntry_ listener source.copy segment.source-port iss segment.sequence-number
+    if listener.pending-count >= listener.policy.backlog: return drop_ "tcp-listener-full"
+    if not (is-local-address_ source) and not (config.select-route source mtu):
+      return drop_ "tcp-no-return-route"
+    if not listener.can-admit:
+      return send-cookie_ listener local-address source source-hardware segment now-us effects
+    iss := tcp-initial-sequence local-address listener.local-port source segment.source-port now-us
+    entry := TcpSynEntry_ listener local-address source segment.source-port iss segment.sequence-number
         (segment.maximum-segment-size or DEFAULT-IPV4-MSS)
         segment.sack-permitted
     entry.window = segment.window
@@ -1331,10 +1511,74 @@ class Stack:
     send-syn-ack_ entry now-us effects
     return FrameResult.replied
 
+  invalidate-cookies_ -> none:
+    if not cookies_: return
+    cookies_.invalidate
+    tcp-listeners_.do: | listener/TcpListener | listener.cookie-epochs_ = null
+
+  /**
+  Replies without holding a half-open entry when the listener is at capacity.
+    The cookie authenticates the peer MSS class. SACK is not negotiated here.
+  */
+  send-cookie_ listener/TcpListener local/ByteArray remote/ByteArray hardware/ByteArray?
+      segment/tcp-wire.Packet now-us/int effects/Effects -> FrameResult:
+    if not cookies_:
+      cookies_ = TcpSynCookies (:: crypto.random --size=16)
+      cookie-bucket_ = TokenBucket_ cookie-policy_.burst cookie-policy_.refill-interval-us
+    if not cookie-bucket_.take now-us: return drop_ "tcp-cookie-rate-limit"
+    cookie := cookies_.generate listener.instance_ local remote listener.local-port segment.source-port
+        segment.sequence-number
+        (segment.maximum-segment-size or DEFAULT-IPV4-MSS)
+        now-us
+    if not cookie: return drop_ "tcp-cookie-mss"
+    reply := tcp-wire.build local remote listener.local-port segment.source-port
+        cookie.initial-sequence
+        ((segment.sequence-number + 1) & 0xffff_ffff)
+        (tcp-wire.FLAG-SYN | tcp-wire.FLAG-ACK)
+        listener.connection-policy.receive-capacity
+        (PacketView #[])
+        --maximum-segment-size=local-mss_
+    // Use the source MAC of this packet. Never queue a cookie behind ARP.
+    result := hardware
+        ? (transmit-ipv4_ hardware local remote tcp-wire.PROTOCOL-NUMBER reply effects)
+        : (send-ipv4 remote tcp-wire.PROTOCOL-NUMBER reply now-us effects --source=local --dont-fragment)
+    if not result.is-sent: return drop_ "tcp-cookie-rejected"
+    if not listener.cookie-epochs_: listener.cookie-epochs_ = [-1, -1]
+    listener.cookie-epochs_[cookie.epoch & 1] = cookie.epoch
+    return FrameResult.replied
+
+  /** Verifies only cookies from epochs in which this listener sent a reply. */
+  handle-cookie-ack_ listener/TcpListener local/ByteArray remote/ByteArray segment/tcp-wire.Packet
+      now-us/int effects/Effects -> FrameResult?:
+    epochs := listener.cookie-epochs_
+    current := cookies_.current-epoch now-us
+    if (max epochs[0] epochs[1]) < current - 1:
+      listener.cookie-epochs_ = null
+      return null
+    ack := segment.acknowledgment-number
+    sequence := segment.sequence-number
+    epoch := cookies_.candidate-epoch ack sequence now-us
+    if epoch < 0 or epochs[epoch & 1] != epoch: return drop_ "tcp-cookie-epoch"
+    if not listener.verification-bucket_:
+      listener.verification-bucket_ = TokenBucket_ cookie-policy_.verification-burst
+          cookie-policy_.verification-refill-interval-us
+    if not listener.verification-bucket_.take now-us: return drop_ "tcp-cookie-verification-limit"
+    validation := cookies_.validate listener.instance_ local remote listener.local-port
+        segment.source-port
+        ack
+        sequence
+        now-us
+    if not validation.valid: return drop_ "tcp-cookie-invalid"
+    if listener.pending-count >= listener.policy.backlog: return drop_ "tcp-listener-full"
+    entry := TcpSynEntry_ listener local remote segment.source-port
+        validation.initial-sequence
+        validation.remote-initial-sequence
+        validation.peer-mss
+        false
+    return promote_ entry segment now-us effects
+
   send-syn-ack_ entry/TcpSynEntry_ now-us/int effects/Effects -> none:
-    config := ipv4_
-    if not config: return
-    segment := tcp-wire.build config.address entry.remote-address entry.listener.local-port entry.remote-port
+    segment := tcp-wire.build entry.local-address entry.remote-address entry.listener.local-port entry.remote-port
         entry.iss
         ((entry.irs + 1) & 0xffff_ffff)
         (tcp-wire.FLAG-SYN | tcp-wire.FLAG-ACK)
@@ -1342,7 +1586,12 @@ class Stack:
         (PacketView #[])
         --maximum-segment-size=local-mss_
         --sack-permitted=entry.sack-permitted
-    send-ipv4 entry.remote-address tcp-wire.PROTOCOL-NUMBER segment now-us effects --dont-fragment
+    result := send-ipv4 entry.remote-address tcp-wire.PROTOCOL-NUMBER segment now-us effects
+        --source=entry.local-address
+        --receipt=entry
+        --dont-fragment
+    if not entry.listener.half-open_.contains entry: return
+    if result.is-sent: entry.syn-ack-admitted = true
     timeout := entry.listener.policy.syn-ack-timeout-us << entry.retransmissions
     deadlines_.arm entry.deadline (now-us + timeout) 0
 
@@ -1374,21 +1623,27 @@ class Stack:
     if (flags & tcp-wire.FLAG-ACK) == 0: return FrameResult.accepted
     if segment.acknowledgment-number != expected-ack or segment.sequence-number != expected-sequence:
       if not reset-bucket_.take now-us: return FrameResult.accepted
-      config := ipv4_
-      reset := tcp-wire.build config.address source listener.local-port segment.source-port
+      reset := tcp-wire.build entry.local-address source listener.local-port segment.source-port
           segment.acknowledgment-number
           0
           tcp-wire.FLAG-RST
           0
           (PacketView #[])
-      send-ipv4 source tcp-wire.PROTOCOL-NUMBER reset now-us effects --dont-fragment
+      send-ipv4 source tcp-wire.PROTOCOL-NUMBER reset now-us effects
+          --source=entry.local-address
+          --dont-fragment
       return FrameResult.replied
-    // Handshake complete.
+    if not entry.syn-ack-admitted: return drop_ "tcp-unadmitted-syn-ack"
     drop-syn-entry_ entry
+    return promote_ entry segment now-us effects
+
+  /** Completes either a normal handshake or a verified cookie handshake. */
+  promote_ entry/TcpSynEntry_ segment/tcp-wire.Packet now-us/int effects/Effects -> FrameResult:
+    listener := entry.listener
+    flags := segment.flags
     if listener.accept-queue_.size >= listener.policy.backlog:
       return drop_ "tcp-listener-full"
-    config := ipv4_
-    connection := TcpConnection this listener.connection-policy config.address listener.local-port
+    connection := TcpConnection this listener.connection-policy entry.local-address listener.local-port
         entry.remote-address
         entry.remote-port
         --local-mss=local-mss_
@@ -1400,6 +1655,7 @@ class Stack:
         now-us
     tcp-connections_.add connection
     was-empty := listener.accept-queue_.is-empty
+    connection.accept-queue_ = listener.accept-queue_
     listener.accept-queue_.add connection
     if was-empty: effects.tcp-acceptable listener
     if segment.payload.size > 0 or (flags & tcp-wire.FLAG-FIN) != 0:
@@ -1422,11 +1678,12 @@ class TimeWaitEntry_:
   remote-key/int
   remote-address/ByteArray
   remote-port/int
+  local-address/ByteArray
   local-port/int
   receive-next/int
   send-next/int
   msl-us/int
   deadline/DeadlineEntry := DeadlineEntry null
 
-  constructor .remote-key .remote-address .remote-port .local-port .receive-next .send-next .msl-us:
+  constructor .remote-key .remote-address .remote-port .local-address .local-port .receive-next .send-next .msl-us:
     deadline.owner = this

@@ -10,15 +10,10 @@ Validates the closed v1 corpus schema in `tests/conformance/` and executes
   Transmissions and typed events are consumed from one ordered observation
   queue in the exact order the stack appended them to its $Effects.
 
-Fixture parameters map onto the lean stack as follows:
-- `receive_capacity` and `delayed_ack_us` become $TcpPolicy options;
-- `mtu`, addresses, prefix length and `listen_port` configure the stack;
-- `challenge_ack_burst` and `challenge_ack_refill_us` become $TcpPolicy
-  options; `server_isn` and `server_isn_step` are validated but cannot be
-  mapped: the lean
-  stack derives its ISN from RFC 6528 and has no challenge-ACK limiter.
-  Scenarios refer to the ISN through captures, so a scripted ISN is only
-  needed by expectations of the form `server_isn + step`.
+The fixture supplies the addresses, MTU, listener, receive window, ACK
+  timing, challenge limits and a deterministic ISN sequence. A one-segment
+  initial congestion window lets the peer exercise Limited Transmit. The
+  harness subscribes to write progress even without a blocked writer.
 */
 
 import encoding.hex as hex
@@ -43,6 +38,40 @@ UINT32-MAX_ ::= 0xffff_ffff
 is-conformance-command operation/string -> bool:
   return operation == "write" or operation == "read" or
       operation == "close_write" or operation == "abort"
+
+/**
+Builds the fixture policy with a one-segment initial congestion window so
+  the peer can observe Limited Transmit.
+*/
+conformance-tcp-policy fixture/Map -> TcpPolicy:
+  return TcpPolicy
+      --initial-segments=1
+      --receive-capacity=(required-int_ fixture "receive_capacity")
+      --delayed-ack-us=(required-int_ fixture "delayed_ack_us")
+      --challenge-ack-burst=(required-int_ fixture "challenge_ack_burst")
+      --challenge-ack-refill-us=(required-int_ fixture "challenge_ack_refill_us")
+
+/** Executes one application command, checking read bytes and abort cleanup. */
+perform-conformance-command stack/Stack connection/TcpConnection step/Map now-us/int effects/Effects -> none:
+  operation := step["op"]
+  if operation == "write":
+    payload := hex.decode (required-string_ step "payload")
+    count := stack.tcp-write connection payload now-us effects
+    if count != payload.size: throw "CONFORMANCE_WRITE_SHORT_$(count)_OF_$(payload.size)"
+  else if operation == "read":
+    payload := stack.tcp-read connection now-us effects --max-size=4096
+    if not payload or payload.is-empty: throw "CONFORMANCE_READ_MISMATCH"
+    require-bytes-equal_ (hex.decode (required-string_ step "payload")) payload "READ"
+  else if operation == "close_write":
+    stack.tcp-close-write connection now-us effects
+  else if operation == "abort":
+    stack.tcp-abort connection now-us effects --reason="aborted"
+    if connection.state != STATE-CLOSED or connection.unread-bytes != 0 or
+        connection.send-free-bytes != connection.policy.send-capacity or
+        connection.next-deadline or stack.tcp-contains-connection connection:
+      throw "CONFORMANCE_ABORT_RETAINED_STATE"
+  else:
+    throw "UNKNOWN_CONFORMANCE_COMMAND"
 
 // --- Document validation ------------------------------------------------------
 
@@ -84,8 +113,8 @@ validate-fixture_ fixture/Map -> none:
   ]
   validate-mac_ fixture "sut_mac"
   validate-mac_ fixture "peer_mac"
-  parse-ipv4_ (required-string_ fixture "sut_ip")
-  parse-ipv4_ (required-string_ fixture "peer_ip")
+  parse-conformance-ipv4 (required-string_ fixture "sut_ip")
+  parse-conformance-ipv4 (required-string_ fixture "peer_ip")
   required-int-range_ fixture "prefix_length" 0 32
   required-int-range_ fixture "mtu" 68 UINT16-MAX_
   required-int-range_ fixture "listen_port" 1 UINT16-MAX_
@@ -355,6 +384,22 @@ class Transmission_:
     flags := "flags=$(flag-names_ segment.flags) win=$(segment.window)"
     return "$ports $numbers $flags payload=$(segment.payload-size)"
 
+/** Supplies the fixture's deterministic sequence numbers only in tests. */
+class ConformanceStack extends Stack:
+  next-isn_/int := ?
+  step_/int
+
+  constructor mac/ByteArray --mtu/int --ipv4/Ipv4Configuration --tcp-policy/TcpPolicy
+      --isn/int --step/int:
+    next-isn_ = isn
+    step_ = step
+    super mac --mtu=mtu --ipv4=ipv4 --tcp-policy=tcp-policy
+
+  tcp-initial-sequence local/ByteArray local-port/int remote/ByteArray remote-port/int now-us/int -> int:
+    result := next-isn_
+    next-isn_ = (result + step_) & UINT32-MAX_
+    return result
+
 /** Runs the closed v1 TCP conformance scenario model against a pure $Stack. */
 class ConformanceHarness:
   fixture_/Map
@@ -366,18 +411,11 @@ class ConformanceHarness:
   stack/Stack
   listener/TcpListener
   now-us/int := 0
-  /**
-  The one effects collector for every stack call.
-
-  The stack's deadline dispatch (`Stack.handle-deadline_`) runs
-    `TcpConnection.handle-timeout` without refreshing the connection's cached
-    `effects_`, so timer-driven segments land in the collector of the previous
-    call. The production reactor also reuses a single collector.
-  */
   effects_/Effects := Effects
   observations_/Deque := Deque
   captures_/Map := {:}
   connection_/TcpConnection? := null
+  accepted_/Map := {:}
   last-tcp-quote_/ByteArray? := null
   identification_/int := 1
 
@@ -385,15 +423,15 @@ class ConformanceHarness:
     validate-fixture_ fixture_
     sut-mac_ = hex.decode (required-string_ fixture_ "sut_mac")
     peer-mac_ = hex.decode (required-string_ fixture_ "peer_mac")
-    sut-ip_ = parse-ipv4_ (required-string_ fixture_ "sut_ip")
-    peer-ip_ = parse-ipv4_ (required-string_ fixture_ "peer_ip")
+    sut-ip_ = parse-conformance-ipv4 (required-string_ fixture_ "sut_ip")
+    peer-ip_ = parse-conformance-ipv4 (required-string_ fixture_ "peer_ip")
     listen-port_ = required-int_ fixture_ "listen_port"
-    policy := TcpPolicy
-        --receive-capacity=(required-int_ fixture_ "receive_capacity")
-        --delayed-ack-us=(required-int_ fixture_ "delayed_ack_us")
-        --challenge-ack-burst=(required-int_ fixture_ "challenge_ack_burst")
-        --challenge-ack-refill-us=(required-int_ fixture_ "challenge_ack_refill_us")
-    stack = Stack sut-mac_
+    effects_.notify-write-progress = true
+    effects_.notify-read-progress = true
+    policy := conformance-tcp-policy fixture_
+    stack = ConformanceStack sut-mac_
+        --isn=(required-int_ fixture_ "server_isn")
+        --step=(required-int_ fixture_ "server_isn_step")
         --mtu=(required-int_ fixture_ "mtu")
         --ipv4=(Ipv4Configuration sut-ip_ (required-int_ fixture_ "prefix_length"))
         --tcp-policy=policy
@@ -459,7 +497,7 @@ class ConformanceHarness:
       connection := connection_
       if not connection or connection.remote-port != step["source_port"]:
         throw "MISSING_CONFORMANCE_COMMAND_CONNECTION"
-      perform-command_ connection step effects_
+      perform-conformance-command stack connection step now-us effects_
       capture-effects_
     else if operation == "advance":
       advance-to_ (required-int_ step "to_us")
@@ -472,29 +510,11 @@ class ConformanceHarness:
     else:
       throw "UNKNOWN_CONFORMANCE_OPERATION_$operation"
 
-  /** Executes one application command, checking read bytes and abort cleanup. */
-  perform-command_ connection/TcpConnection step/Map effects/Effects -> none:
-    operation := step["op"]
-    if operation == "write":
-      payload := hex.decode (required-string_ step "payload")
-      count := stack.tcp-write connection payload now-us effects
-      if count != payload.size: throw "CONFORMANCE_WRITE_SHORT_$(count)_OF_$(payload.size)"
-    else if operation == "read":
-      payload := stack.tcp-read connection now-us effects --max-size=4096
-      if not payload or payload.is-empty: throw "CONFORMANCE_READ_MISMATCH"
-      require-bytes-equal_ (hex.decode (required-string_ step "payload")) payload "READ"
-    else if operation == "close_write":
-      stack.tcp-close-write connection now-us effects
-    else if operation == "abort":
-      stack.tcp-abort connection now-us effects --reason="aborted"
-      if connection.state != STATE-CLOSED or connection.unread-bytes != 0 or
-          connection.send-free-bytes != connection.policy.send-capacity or
-          connection.next-deadline or stack.tcp-contains-connection connection:
-        throw "CONFORMANCE_ABORT_RETAINED_STATE"
-    else:
-      throw "UNKNOWN_CONFORMANCE_COMMAND"
-
   inject_ step/Map -> none:
+    // The reset-limiter corpus interleaves traffic on multiple live flows.
+    port := required-int_ step "source_port"
+    if (optional-int_ step "destination_port" listen-port_) == listen-port_ and accepted_.contains port:
+      connection_ = accepted_[port]
     payload := step.contains "payload"
         ? hex.decode (required-string_ step "payload")
         : #[]
@@ -579,10 +599,6 @@ class ConformanceHarness:
 
   expect-event_ step/Map -> none:
     kind := required-string_ step "kind"
-    if kind == "network_error":
-      // The lean stack acts on ICMP errors internally and has no
-      // TcpNetworkErrorEffect to report them to the application.
-      throw "UNSUPPORTED_EVENT_KIND_network_error"
     if observations_.is-empty: throw "MISSING_EVENT_$kind"
     event := observations_.remove-first
     if (event-kind_ event) != kind:
@@ -594,6 +610,14 @@ class ConformanceHarness:
       throw "UNEXPECTED_EVENT_CONNECTION"
     if kind == "closed":
       require-equal_ (required-string_ step "reason") event.reason "CLOSE_REASON"
+      accepted_.remove event.connection.remote-port
+    if event is TcpNetworkErrorEffect:
+      if not connection_: throw "MISSING_CONFORMANCE_NETWORK_ERROR_CONNECTION"
+      require-equal_ (required-int_ step "source_port") event.connection.remote-port "NETWORK_ERROR_SOURCE_PORT"
+      require-equal_ (required-int_ step "icmp_type") event.icmp-type "ICMP_TYPE"
+      require-equal_ (required-int_ step "icmp_code") event.icmp-code "ICMP_CODE"
+      require-equal_ (resolve-int_ (required_ step "quoted_sequence")) event.quoted-sequence "QUOTED_SEQUENCE"
+      require-equal_ (step.get "next_hop_mtu" --if-absent=: null) event.next-hop-mtu "NEXT_HOP_MTU"
 
   accept_ step/Map -> none:
     connection := stack.tcp-accept listener
@@ -601,6 +625,7 @@ class ConformanceHarness:
     if step.contains "source_port" and connection.remote-port != step["source_port"]:
       throw "CONFORMANCE_ACCEPT_PORT_MISMATCH"
     connection_ = connection
+    accepted_[connection.remote-port] = connection
 
   assert-state_ step/Map -> none:
     target := required-string_ step "target"
@@ -651,7 +676,7 @@ class ConformanceHarness:
     if packet.protocol != tcp.PROTOCOL-NUMBER or
         not packet.source-equals sut-ip_ or
         not packet.destination-equals peer-ip_ or
-        (packet.fragmentation & 0x3fff) != 0:
+        packet.fragmentation != 0x4000:
       throw "INVALID_IPV4_ENVELOPE"
     if not packet.checksum-valid: throw "INVALID_IPV4_CHECKSUM"
     segment := tcp.parse packet.payload
@@ -685,6 +710,7 @@ event-kind_ event -> string:
   if event is TcpAcceptableEffect: return "acceptable"
   if event is TcpReadableEffect: return "readable"
   if event is TcpWritableEffect: return "writable"
+  if event is TcpNetworkErrorEffect: return "network_error"
   if event is TcpEofEffect: return "eof"
   if event is TcpClosedEffect: return "closed"
   if event is TcpConnectedEffect: return "connected"
@@ -717,7 +743,8 @@ flags_ value -> int:
     else: throw "UNKNOWN_TCP_FLAG_$flag"
   return result
 
-parse-ipv4_ value/string -> ByteArray:
+/** Parses a canonical dotted-decimal fixture address. */
+parse-conformance-ipv4 value/string -> ByteArray:
   parts := value.split "."
   if parts.size != 4: throw "INVALID_IPV4_ADDRESS"
   result := ByteArray 4

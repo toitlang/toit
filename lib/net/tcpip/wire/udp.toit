@@ -49,21 +49,26 @@ The payload is copied once into the returned owned buffer. Length and checksum
 */
 build-with-headroom source/ByteArray destination/ByteArray source-port/int destination-port/int
     payload/PacketView --headroom/int=0 -> ByteArray:
-  if source.size != 4 or destination.size != 4 or
-      not 0 <= source-port <= 0xffff or
-      not 0 <= destination-port <= 0xffff or
-      payload.size > 0xffff - HEADER-SIZE or headroom < 0:
-    throw "INVALID_ARGUMENT"
-  length := HEADER-SIZE + payload.size
-  result := ByteArray (headroom + length)
-  BIG-ENDIAN.put-uint16 result headroom source-port
-  BIG-ENDIAN.put-uint16 result (headroom + 2) destination-port
-  BIG-ENDIAN.put-uint16 result (headroom + 4) length
-  BIG-ENDIAN.put-uint16 result (headroom + 6) 0
-  payload.copy-to result --at=(headroom + HEADER-SIZE)
-  checksum := checksum-for_ source destination (PacketView result --from=headroom)
-  BIG-ENDIAN.put-uint16 result (headroom + 6) (checksum == 0 ? 0xffff : checksum)
+  if payload.size > 0xffff - HEADER-SIZE or headroom < 0: throw "INVALID_ARGUMENT"
+  result := ByteArray (headroom + HEADER-SIZE + payload.size)
+  write result source destination source-port destination-port payload --at=headroom
   return result
+
+/** Writes one checksummed UDP datagram into $buffer starting at $at. */
+write buffer/ByteArray source/ByteArray destination/ByteArray source-port/int destination-port/int
+    payload/PacketView --at/int=0 -> none:
+  length := HEADER-SIZE + payload.size
+  if source.size != 4 or destination.size != 4 or
+      not 0 <= source-port <= 0xffff or not 0 <= destination-port <= 0xffff or
+      length > 0xffff or at < 0 or at > buffer.size - length:
+    throw "INVALID_ARGUMENT"
+  BIG-ENDIAN.put-uint16 buffer at source-port
+  BIG-ENDIAN.put-uint16 buffer (at + 2) destination-port
+  BIG-ENDIAN.put-uint16 buffer (at + 4) length
+  BIG-ENDIAN.put-uint16 buffer (at + 6) 0
+  payload.copy-to buffer --at=(at + HEADER-SIZE)
+  checksum := checksum-for_ source destination (PacketView buffer --from=at --to=(at + length))
+  BIG-ENDIAN.put-uint16 buffer (at + 6) (checksum == 0 ? 0xffff : checksum)
 
 checksum-for_ source/ByteArray destination/ByteArray datagram/PacketView -> int:
   if source.size != 4 or destination.size != 4: throw "INVALID_ARGUMENT"

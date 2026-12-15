@@ -299,9 +299,11 @@ class Reactor_:
       stats := system.process-stats
       print "$line gcs=$stats[0]/$stats[9] free=$stats[7] largest=$stats[8] $link-stats"
 
-  transmit_ frame/ByteArray length/int -> none:
+  transmit_ frame/ByteArray length/int -> bool:
     if not link_.try-transmit frame --length=length --generation=link-generation_:
       dropped-frames_++
+      return false
+    return true
 
   /** Executes $block with the stack, the time and an effects collector. */
   command --if-open/bool=false [block] -> any:
@@ -465,8 +467,10 @@ class UdpSocket_ implements net-udp.MulticastSocket:
     return endpoint
 
   local-address -> net.SocketAddress:
-    config := network_.ipv4-configuration
-    return net.SocketAddress (net.IpAddress (config ? config.address : #[0, 0, 0, 0])) endpoint_.local-port
+    return network_.reactor_.command: | stack/Stack _ |
+      endpoint := endpoint_
+      source := stack.ipv4-source-address_ endpoint.remote-address
+      return net.SocketAddress (net.IpAddress (source ? source.copy : #[0, 0, 0, 0])) endpoint.local-port
 
   receive -> net-udp.Datagram?:
     while true:
@@ -496,7 +500,9 @@ class UdpSocket_ implements net-udp.MulticastSocket:
     return datagram ? datagram.data : null
 
   write data/io.Data from/int=0 to/int=data.byte-size -> int:
-    bytes := ByteArray.from (data.byte-slice from to)
+    bytes := data is ByteArray and from == 0 and to == data.byte-size
+        ? data
+        : ByteArray.from (data.byte-slice from to)
     result := network_.reactor_.command: | stack/Stack now/int effects/Effects |
       stack.udp-send endpoint_ bytes now effects
     if result.is-rejected: throw result.reason
@@ -514,7 +520,8 @@ class UdpSocket_ implements net-udp.MulticastSocket:
       finally:
         signal_.notify --closed="closed"
 
-  mtu -> int: return 1472
+  mtu -> int:
+    return network_.reactor_.command: | stack/Stack _ | stack.mtu - 28
 
   broadcast -> bool: return endpoint_.broadcast-enabled
   broadcast= value/bool -> none:
@@ -582,6 +589,11 @@ class TcpSocket_ extends Object with io.CloseableInMixin io.CloseableOutMixin
   peer-address -> net.SocketAddress:
     connection := connection_
     return net.SocketAddress (net.IpAddress connection.remote-address) connection.remote-port
+
+  keep-alive -> bool: return connection_.keepalive
+  keep-alive= value/bool -> none:
+    network_.reactor_.command: | stack/Stack now/int effects/Effects |
+      stack.tcp-set-keepalive connection_ value now effects
 
   no-delay -> bool: return connection_.no-delay
   no-delay= value/bool -> none:

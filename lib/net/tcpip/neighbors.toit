@@ -41,11 +41,16 @@ class NeighborPolicy:
         max-entries <= 0 or max-pending-frames <= 0 or max-pending-bytes <= 0:
       throw "INVALID_ARGUMENT"
 
+/** Records delayed link admission after neighbor resolution. */
+interface FrameReceipt:
+  record-admission frame/ByteArray -> none
+
 /** A frame waiting for its next hop to resolve. */
 class PendingFrame_:
   frame/ByteArray
   token/int?
-  constructor .frame .token:
+  receipt/FrameReceipt?
+  constructor .frame .token .receipt:
 
 /** State for one IPv4 neighbor on the link. */
 class NeighborEntry:
@@ -123,23 +128,25 @@ class NeighborCache:
     $scratch the caller reuses the buffer, so a queued frame is copied.
   */
   send frame/ByteArray length/int next-hop/ByteArray local-address/ByteArray now-us/int
-      effects/Effects --token/int?=null --scratch/bool=true --key/int?=null -> SendResult:
+      effects/Effects --token/int?=null --scratch/bool=true --key/int?=null
+      --receipt/FrameReceipt?=null -> SendResult:
     if not key: key = ipv4-key_ next-hop
     entry := entries_.get key
     if entry:
       entry.last-used-us = now-us
       if entry.state == NEIGHBOR-REACHABLE:
         frame.replace 0 entry.hardware-address
-        effects.transmit frame --length=length --scratch=scratch
+        if not effects.transmit frame --length=length --scratch=scratch:
+          return SendResult.rejected "link-busy"
         return SendResult.sent
       if entry.state == NEIGHBOR-FAILED:
         return SendResult.rejected "neighbor-unreachable"
-      return enqueue_ entry frame length token
+      return enqueue_ entry frame length token receipt
     if entries_.size >= policy.max-entries and not evict_ now-us:
       return SendResult.rejected "neighbor-table-full"
     entry = NeighborEntry key next-hop now-us
     entries_[key] = entry
-    result := enqueue_ entry frame length token
+    result := enqueue_ entry frame length token receipt
     send-request_ entry local-address now-us effects
     return result
 
@@ -163,7 +170,10 @@ class NeighborCache:
       pending/PendingFrame_ := entry.pending_.remove-first
       entry.pending-bytes_ -= pending.frame.size
       pending.frame.replace 0 entry.hardware-address
-      effects.transmit pending.frame
+      if effects.transmit pending.frame:
+        if pending.receipt: pending.receipt.record-admission pending.frame
+      else if pending.token != null:
+        effects.send-failed pending.token "link-busy"
 
   /** Handles a due deadline owned by $entry. */
   handle-deadline entry/NeighborEntry kind/int local-address/ByteArray? now-us/int
@@ -188,13 +198,13 @@ class NeighborCache:
       drop-pending_ entry "network-down" effects
     entries_ = {:}
 
-  enqueue_ entry/NeighborEntry frame/ByteArray length/int token/int? -> SendResult:
+  enqueue_ entry/NeighborEntry frame/ByteArray length/int token/int? receipt/FrameReceipt? -> SendResult:
     if entry.pending_.size >= policy.max-pending-frames or
         entry.pending-bytes_ + length > policy.max-pending-bytes:
       return SendResult.rejected "neighbor-queue-full"
     copy := ByteArray length
     copy.replace 0 frame 0 length
-    entry.pending_.add (PendingFrame_ copy token)
+    entry.pending_.add (PendingFrame_ copy token receipt)
     entry.pending-bytes_ += length
     return SendResult.queued
 
