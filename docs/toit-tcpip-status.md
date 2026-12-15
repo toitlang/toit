@@ -6,7 +6,7 @@ services. Wi-Fi configuration, reconnection policy and network protocols
 run in Toit. The ESP-IDF driver handles the radio, 802.11 MAC and link
 authentication and hands Ethernet frames to Toit.
 
-Updated 2026-12-15.
+Updated 2026-12-16.
 
 The stack lives in `lib/net/tcpip`. The design is described in
 [`toit-tcpip-stack-design.md`](toit-tcpip-stack-design.md).
@@ -154,6 +154,66 @@ one transfer at a time. Both receivers verified the checksum. The minimum
 sampled free memory across both boards was 42.4 KiB, and the smallest
 observed largest free block was 32 KiB. TCP and UDP continued to work on
 the original link after each extra interface closed.
+
+## Adapting to memory pressure (classic ESP32, 2026-12-16)
+
+The Wi-Fi provider samples free memory and the largest free block every
+125 ms while at least one network is open. Station and SoftAP share the
+decision and the system process GC target. Each interface has its own
+chunk cache and Wi-Fi receive queue.
+
+| Budget | TCP bytes per direction per socket | Maximum socket read | Cached chunks | Wi-Fi RX frames | GC target |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Normal | 5840 | 5840 | 4 | 12 | 40 KiB |
+| Constrained | 2920 | 2920 | 1 | 6 | 32 KiB |
+| Critical | 1460 | 1460 | 0 | 3 | 24 KiB |
+
+Free memory below 56 KiB or a largest block below 32 KiB triggers
+constrained mode. Below 32 KiB free or a largest block below 16 KiB the
+provider enters critical mode. Recovery requires two consecutive samples
+with headroom. Leaving critical mode requires 44 KiB free and a 24 KiB
+block. Returning to normal requires 72 KiB free and a 48 KiB block.
+
+TCP throttles new writes and preserves unacknowledged bytes. It retires
+previously advertised receive space as the application reads, keeping the
+right edge of the receive window valid. The Wi-Fi limit applies to new
+frame admissions. Existing frames drain normally. The driver can drop
+arrivals when the queue is full. Tightening frees spare chunks and requests
+collection. The system heap ceiling and Wi-Fi driver pools stay unchanged.
+
+In the [pressure benchmark](../examples/tcpip/pressure.md) the station
+held 1 KiB external arrays while uploading to a second ESP32 running the
+stock SoftAP. The same application snapshot ran once on the previous
+fixed-budget firmware and once on the adaptive firmware. Each connection
+carried 256 KiB in each direction and 50 single-byte echoes. All checks
+passed. The table shows sampled minima in KiB and write rates in kbit/s.
+
+| Application RAM held | Fixed free | Adaptive free | Fixed largest block | Adaptive largest block | Fixed rate | Adaptive rate |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 KiB | 58.6 | 55.2 | 52 | 44 | 510 | 414 |
+| 24 KiB | 47.2 | 52.4 | 32 | 40 | 526 | 218 |
+| 40 KiB | 25.5 | 32.5 | 8 | 16 | 374 | 238 |
+| 48 KiB | 18.1 | 30.3 | 0.8 | 8 | 277 | 185 |
+| Released | 68.6 | 67.5 | 48 | 52 | 463 | 402 |
+
+The stages are short and the radio varies between runs. The numbers are
+observations for this workload. They do not guarantee an allocation size.
+
+An extended run held 0, 32, 48, 56, 64 and finally 0 KiB. Allocation size
+mattered. With 4096-byte external arrays, the 64 KiB stage ran at 184 kbit/s
+with 17.6 KiB free and a 12 KiB largest block. After release the rate reached
+422 kbit/s. With 512-byte arrays the transfer still completed, but that
+stage took 42.5 seconds at 8 kbit/s and the largest block fell to 1512 bytes.
+An earlier instrumented build using 1024-byte arrays timed out at the
+64 KiB stage with about 19 KiB free and less than 1 KiB contiguous. All
+three runs completed the 56 KiB stage. The controller cannot compact
+application-owned external arrays or guarantee space for driver allocations.
+
+The simultaneous station, SoftAP and ESP-NOW test also passed with the
+adaptive policy. Across both boards, the minimum sampled free memory was
+48.9 KiB and the smallest observed largest free block was 40 KiB. Both
+links transferred 256 KiB with checksum verification. The original link
+continued to work after closing the additional interfaces.
 
 ## Five-round comparison with the shared radio (classic ESP32, 2026-12-15)
 

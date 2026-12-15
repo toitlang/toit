@@ -82,3 +82,6 @@ Automatic collections can occur during transfers.
 
 For simultaneous station, SoftAP and ESP-NOW testing, see the
 [two-board Wi-Fi regression test](dual-wifi.md).
+
+To measure the effect of allocating application memory during a single
+TCP transfer, see the [memory pressure benchmark](pressure.md).
