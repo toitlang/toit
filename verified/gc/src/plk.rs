@@ -29,11 +29,12 @@
 //!   pages, and the page size a power of two): the page is the quotient,
 //!   without a table read.
 //! - Otherwise, when at least half the pages are where the guess from page
-//!   0 looks (a single heap with holes): the guess and the bracketed search
-//!   (`space::find_page` as it was).
+//!   0 looks (a single heap with holes): the guess from the lower bound (a
+//!   shift) checked against the table, the bracketed search
+//!   (`pbracket::find_bracket`, out of line) on a miss.
 //! - Else (several processes' pages interleaved): the binary search at
-//!   once (the guess would not hit). Counting the guessed pages is a loop
-//!   over the table once per collection; it only chooses the search.
+//!   once, inline (the guess would not hit). Counting the guessed pages is
+//!   a loop over the table once per collection; it only chooses the search.
 //!
 //! Without the feature `Lk` has no fields and `lk_ok` holds: the device
 //! code passes an empty value and looks up as before.
@@ -68,6 +69,7 @@ pub open spec fn contig(c: Ctx) -> bool {
 
 /// `lk` describes the page table of `c`.
 #[cfg(feature = "page-bounds")]
+#[verifier::opaque]
 pub open spec fn lk_ok(c: Ctx, lk: Lk) -> bool {
     &&& c.nf == 0 ==> lk.lo == 0 && lk.hi == 0 && lk.kind == 0
     &&& c.nf >= 1 ==> lk.lo == fs(c, 0) && lk.hi == fs(c, c.nf - 1) + pbytes(c)
@@ -77,6 +79,7 @@ pub open spec fn lk_ok(c: Ctx, lk: Lk) -> bool {
 
 /// Without the feature: no knowledge.
 #[cfg(not(feature = "page-bounds"))]
+#[verifier::opaque]
 pub open spec fn lk_ok(c: Ctx, lk: Lk) -> bool {
     true
 }
@@ -116,6 +119,7 @@ pub fn make_lk(c: &Ctx, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>) -> (l
     requires ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c),
     ensures lk_ok(*c, lk),
 {
+    proof { reveal(lk_ok); }
     let nf = c.nf;
     if nf == 0 {
         return Lk { lo: 0, hi: 0, sh: 0, kind: 0 };
@@ -176,6 +180,7 @@ pub fn make_lk(c: &Ctx, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>) -> (l
     requires ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c),
     ensures lk_ok(*c, lk),
 {
+    proof { reveal(lk_ok); }
     Lk {}
 }
 
@@ -239,6 +244,7 @@ proof fn lemma_quotient(c: Ctx, lk: Lk, w: usize, g: int)
         g == (w - fs(c, 0)) / pbytes(c),
     ensures 0 <= g < c.nf, in_fpage(c, g, w),
 {
+    reveal(lk_ok);
     lemma_w();
     let pb = pbytes(c);
     let d = w - fs(c, 0);
@@ -268,6 +274,7 @@ pub fn find_page_lk(c: &Ctx, lk: Lk, w: usize, Tracked(ftp): Tracked<&Map<int, P
         r < c.nf ==> in_fpage(*c, r as int, w),
         r == c.nf ==> forall|i: int| 0 <= i < c.nf ==> !#[trigger] in_fpage(*c, i, w),
 {
+    proof { reveal(lk_ok); }
     // Outside the bounds: in no page.
     if w <= lk.lo || w >= lk.hi {
         proof {
