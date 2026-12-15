@@ -36,6 +36,7 @@ TYPE_PRIMITIVE_ANY(scan_start)
 TYPE_PRIMITIVE_ANY(scan_state)
 TYPE_PRIMITIVE_ANY(scan_read)
 TYPE_PRIMITIVE_ANY(scan_cancel)
+TYPE_PRIMITIVE_NULL(set_receive_limit)
 
 } // namespace compiler
 } // namespace toit

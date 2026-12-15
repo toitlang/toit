@@ -226,6 +226,17 @@ class RawWifiLink extends ReactorLink:
     resource := resource_
     if resource: raw-wifi-release_ resource
 
+  /**
+  Sets the receive queue's admission limit to $count frames.
+
+  The limit must be positive and at most the link's configured receive queue
+    size. Frames already queued are retained.
+  */
+  set-receive-limit count/int -> none:
+    resource := resource_
+    if not resource: throw "LINK_CLOSED"
+    raw-wifi-set-receive-limit_ resource count
+
   update-retry_ connected/bool -> none:
     if connected:
       retry-deadline-us_ = null
@@ -312,6 +323,9 @@ raw-wifi-read_ resource generation/int -> ByteArray?:
 
 raw-wifi-release_ resource -> none:
   #primitive.raw-wifi.release
+
+raw-wifi-set-receive-limit_ resource count/int -> none:
+  #primitive.raw-wifi.set-receive-limit
 
 raw-wifi-write_ resource data from to generation wait-ms -> bool:
   #primitive.raw-wifi.write

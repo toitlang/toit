@@ -27,8 +27,6 @@ Bounds for the system process heap. The Toit stack allocates per segment,
 */
 SYSTEM-HEAP-LIMIT-MIN ::= 32 * 1024
 SYSTEM-HEAP-LIMIT-MAX ::= 64 * 1024
-// Allow another interface or a busy socket to exceed the usual working set.
-SYSTEM-GC-TARGET ::= 40 * 1024
 
 system-heap-limit -> int:
   free := (system.process-stats)[system.STATS-INDEX-SYSTEM-FREE-MEMORY]
@@ -37,7 +35,7 @@ system-heap-limit -> int:
 main:
   limit := system-heap-limit
   set-max-heap-size_ limit
-  set-gc-target_ SYSTEM-GC-TARGET
+  set-gc-target_ WifiBudget_.NORMAL.gc-target
   registry ::= FlashRegistry.scan
   service-manager ::= SystemServiceManager
   (FirmwareServiceProvider).install

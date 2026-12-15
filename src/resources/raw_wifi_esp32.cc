@@ -115,8 +115,16 @@ class FrameRing {
   bool init(int frame_capacity, int slots) {
     capacity_ = frame_capacity;
     size_ = slots;
+    receive_limit_ = slots;
     slots_ = _new Slot[slots];
     return slots_ != null;
+  }
+
+  bool set_receive_limit(int64 count) {
+    SpinLocker locker(&spinlock_);
+    if (count < 1 || count > size_) return false;
+    receive_limit_ = static_cast<int>(count);
+    return true;
   }
 
   // Wi-Fi task context. Returns whether the driver buffer was retained.
@@ -128,7 +136,7 @@ class FrameRing {
       statistics_.oversized_drops++;
       return false;
     }
-    if (count_ >= size_) {
+    if (count_ >= receive_limit_) {
       statistics_.full_drops++;
       return false;
     }
@@ -185,6 +193,7 @@ class FrameRing {
   Slot* slots_ = null;
   int capacity_ = 0;
   int size_ = 0;
+  int receive_limit_ = 0;
   int head_ = 0;
   int count_ = 0;
   RawWifiStatistics statistics_ = {};
@@ -270,6 +279,8 @@ class RawWifiResource : public EventQueueResource {
     xSemaphoreGive(data_semaphore_);
     return true;
   }
+
+  bool set_receive_limit(int64 count) { return ring_.set_receive_limit(count); }
 
   void set_frame_view(ByteArray* view) {
     frame_view_ = view;
@@ -805,6 +816,12 @@ PRIMITIVE(read) {
 PRIMITIVE(release) {
   ARGS(RawWifiResource, resource);
   resource->release_frame();
+  return process->null_object();
+}
+
+PRIMITIVE(set_receive_limit) {
+  ARGS(RawWifiResource, resource, int64, count);
+  if (!resource->set_receive_limit(count)) FAIL(INVALID_ARGUMENT);
   return process->null_object();
 }
 

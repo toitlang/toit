@@ -13,7 +13,7 @@ import system.api.network show NetworkService NetworkServiceClient
 import system.api.wifi show WifiServiceClient
 
 import .tcpip-proxy-test show TestProvider
-import ..system.extensions.esp32.wifi-tcpip show RawWifiServiceProvider WifiConfiguration_
+import ..system.extensions.esp32.wifi-tcpip show RawWifiServiceProvider WifiConfiguration_ WifiBudget_
 
 STATION-ADDRESS ::= #[192, 0, 2, 1]
 STATION-PEER ::= #[192, 0, 2, 2]
@@ -21,12 +21,33 @@ AP-ADDRESS ::= #[200, 200, 200, 1]
 AP-PEER ::= #[200, 200, 200, 2]
 
 main:
+  test-memory-pressure
   test-scan-records
   test-proxy-network-close
   test-proxy-network-close --link-failure
   test-dual-provider --no-ap-first
   test-dual-provider --ap-first
   print "OK"
+
+test-memory-pressure:
+  normal := WifiBudget_.NORMAL
+  constrained := WifiBudget_.CONSTRAINED
+  critical := WifiBudget_.CRITICAL
+  kib := 1024
+  // Either measure can tighten the budget, even with ample total memory.
+  expect-equals normal (normal.select (56 * kib) (32 * kib))
+  expect-equals constrained (normal.select (55 * kib) (48 * kib))
+  expect-equals constrained (normal.select (90 * kib) (31 * kib))
+  expect-equals critical (normal.select (90 * kib) (15 * kib))
+  expect-equals critical (constrained.select (31 * kib) (24 * kib))
+  // Require headroom on both measures before reopening the queues.
+  expect-equals critical (critical.select (43 * kib) (32 * kib))
+  expect-equals critical (critical.select (90 * kib) (23 * kib))
+  expect-equals constrained (critical.select (44 * kib) (24 * kib))
+  expect-equals constrained (constrained.select (71 * kib) (48 * kib))
+  expect-equals constrained (constrained.select (90 * kib) (47 * kib))
+  expect-equals normal (constrained.select (72 * kib) (48 * kib))
+  expect-equals normal (critical.select (96 * kib) (80 * kib))
 
 test-scan-records:
   bssid-a := #[1, 2, 3, 4, 5, 6]
