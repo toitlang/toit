@@ -57,11 +57,11 @@ Tags as in PAUSE.md: **[measured]** (script and log named), **[proved]**
   finds the next marked object from the bits alone, so successive header
   reads are independent. 887 verified (plain) / 881 (host) at both word
   sizes, nothing new in TRUSTED.toml, device library identical. Measured:
-  the evacuation's copy -21..-25 % instructions, the sweep phase -3..-8 %
-  instructions on large; **hog's sweep phase -44..-47 % cycles** (its
-  header misses now overlap; trace unchanged as the control), hog's sweep
-  collection -12..-14 %, its total GC -18..-20 %. On large and mixed the
-  cycle effect is within the noise of this (loaded) machine.
+  the sweep phase **-18..-21 % cycles on large and mixed, -46 % on hog**
+  (header misses now overlap; instructions -8..+58 %; the unchanged trace
+  as the control), the evacuation's copy -21..-25 % instructions; whole
+  sweeping collections -6..-14 % (hog -12 %), hog's total GC -11..-17 %
+  (6 interleaved runs per build, loaded machine: +-10 % noise).
 - **Where it stands now** (section 8): per collection at equal live the
   proved sweep is at or below a C++ mark-sweep (hog about 1.9x); the
   longest pause of the evacuate policy is 0.6-1.0x the C++ longest (a
@@ -184,8 +184,8 @@ Where the proved code loses, and where it does not (the task's list):
 - **IPC in general**: it does not lose. Its trace runs at 1.6-2.3 against
   the C++ mark's 1.1-1.9 and needs 0.6-0.8x the instructions; branch
   mispredicts are negligible (0.01 per 1000 against 0.4-1.7: the proved
-  marker's branches are regular, the C++'s virtual `roots_do` dispatch is
-  not). Exception: on large 128 the proved trace takes 3x the L2 misses
+  marker's branches are regular, the C++'s `roots_do` with its virtual callback
+  is not). Exception: on large 128 the proved trace takes 3x the L2 misses
   per instruction (2.1 M against 1.1 M per collection), unexplained here
   (the bitmap and tables are the same size as the C++'s; the order of
   traversal is depth-first in both).
@@ -248,19 +248,19 @@ stated; proof cost [estimate].
 
 **(a) Statement-preserving changes in the crate**
 
-1. **Done: `mark-scan`** (section 7). Gains as measured: evacuation copy
-   -21..-25 % instructions; sweep phase -3..-8 % instructions on large;
-   hog sweep phase -45 % cycles.
+1. **Done: `mark-scan`** (section 7). Gains as measured: sweep phase
+   -18..-21 % cycles on large and mixed, -46 % on hog; evacuation copy
+   -21..-25 % instructions; sweeping collections -6..-14 %.
 2. **Outside-the-heap words decided inline in the marker, with
    per-collection bounds as an explicit argument** (`lo = fs(0)`, `hi =
    fs(nf - 1) + pb`, computed once by the collection and passed through
    `mark_val`'s callers: `scan_obj`, `empty_stack`, `mark_root`, `rescan`,
    the finalizer and weak passes; NOT a `Ctx` field). A word outside `[lo,
    hi)` is no from-space object without any table read or call. Gain: hog
-   trace 338 -> about 130-150 Minstr (to near the C++'s 113), cycles
-   about -40 %; mixed trace -5..-10 % (17-28 % of its lookups are outside);
-   large within 1-2 % (6-7 % outside). With the same argument a
-   contiguity flag would let the guess's miss path decide without the
+   trace 338 -> about 110-150 Minstr (to near the C++'s 113; the lookup is
+   72 % of hog's collection instructions), cycles about -40..-50 %;
+   mixed trace -5..-10 % (17-28 % of its lookups are outside); large
+   within 1-2 % (6-7 % outside). With the same argument a contiguity flag would let the guess's miss path decide without the
    out-of-line search on single heaps, and a last-page cache (LOOKUP.md 2b,
    99.8 % hits) becomes possible. Proof: a new `Lk` value and its
    `lk_ok(c, lk)` precondition through about ten signatures; each
@@ -356,7 +356,28 @@ core crate already relies on for `leading_zeros` (`prims/ints.rs`,
 
 ### 7.2 Checks
 
-CHECKS-PLACEHOLDER
+- `verified/gc/check.sh`, all sections (`logs/gc-check.log`): **887
+  verified, 0 errors in gc and gc32; 881 in gc-host and gc32-host** (873
+  in each before: +14 plain, +8 host; under `mark-scan` the old loops of
+  `next_marked` and `sweep_page` after the feature's `return` are dead
+  code, whose 6 obligations Verus no longer counts; the new functions are
+  verified in every configuration); audit unchanged; tests 39 per width;
+  nopanic (device features: unchanged code).
+- `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,rlimit-margin,audit`:
+  passed (`logs/check-gate.log`); no function above 50 % of its limit, no
+  rlimit raised.
+- Seed and crate-name stress (`gc-generational/bench_crate.sh`, widths 64
+  and 32, crate names lib / toit_gc / zzz, seeds 0-3: 24 runs,
+  `logs/bench.log`): 0 failures anywhere; share of the 30 M limit:
+  `sweep_page_d` 3.3-5.2 %, `next_marked_tz` 1.0-1.5 %, the lemmas 0.1-0.2 %.
+- Device staticlib byte-identical: `gc-generational/cmpcode.sh` against
+  19d816fff, xtensa-esp32 and thumbv7m "identical after normalization"
+  (`logs/cmpcode.log`). `mark-scan` is not enabled on devices.
+- Host sandbox ctests (`build/host-rgc`: `TOIT_SANDBOX_RUST_GC`, `_SWEEP`,
+  `_EVACUATE`, release, the staticlib's host features incl. `mark-scan`),
+  `TOIT_SANDBOX_GC_VERIFY=1`, `SWEEP_MIN_KB=0`: **199/199** in each of
+  `rust-inplace-all`, `rust-sweep-all`, `rust-evacuate-all`
+  (`logs/ctest-*.log`).
 
 ### 7.3 Before / after [measured]
 
