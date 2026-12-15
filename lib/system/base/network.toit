@@ -52,9 +52,9 @@ abstract class NetworkServiceClientBase extends ServiceClient implements Network
       ttl/int:
     return invoke_ NetworkService.UDP-OPEN-MULTICAST-INDEX [
         handle,
-        address,
+        preserve-bytes_ address,
         port,
-        if-addr,
+        preserve-bytes_ if-addr,
         reuse-address,
         reuse-port,
         loopback,
@@ -62,16 +62,16 @@ abstract class NetworkServiceClientBase extends ServiceClient implements Network
 
 
   udp-connect handle/int ip/ByteArray port/int -> none:
-    invoke_ NetworkService.UDP-CONNECT-INDEX [handle, ip, port]
+    invoke_ NetworkService.UDP-CONNECT-INDEX [handle, preserve-bytes_ ip, port]
 
   udp-receive handle/int -> List?:
     return invoke_ NetworkService.UDP-RECEIVE-INDEX handle
 
   udp-send handle/int data/ByteArray ip/ByteArray port/int -> none:
-    invoke_ NetworkService.UDP-SEND-INDEX [handle, data, ip, port]
+    invoke_ NetworkService.UDP-SEND-INDEX [handle, preserve-bytes_ data, preserve-bytes_ ip, port]
 
   tcp-connect handle/int ip/ByteArray port/int -> int:
-    return invoke_ NetworkService.TCP-CONNECT-INDEX [handle, ip, port]
+    return invoke_ NetworkService.TCP-CONNECT-INDEX [handle, preserve-bytes_ ip, port]
 
   tcp-listen handle/int port/int -> int:
     return invoke_ NetworkService.TCP-LISTEN-INDEX [handle, port]
@@ -86,7 +86,7 @@ abstract class NetworkServiceClientBase extends ServiceClient implements Network
     return invoke_ NetworkService.SOCKET-GET-OPTION-INDEX [handle, option]
 
   socket-set-option handle/int option/int value/any -> none:
-    invoke_ NetworkService.SOCKET-SET-OPTION-INDEX [handle, option, value]
+    invoke_ NetworkService.SOCKET-SET-OPTION-INDEX [handle, option, preserve-bytes_ value]
 
   socket-local-address handle/int -> List:
     return invoke_ NetworkService.SOCKET-LOCAL-ADDRESS-INDEX handle
@@ -98,10 +98,15 @@ abstract class NetworkServiceClientBase extends ServiceClient implements Network
     return invoke_ NetworkService.SOCKET-READ-INDEX handle
 
   socket-write handle/int data:
-    return invoke_ NetworkService.SOCKET-WRITE-INDEX [handle, data]
+    return invoke_ NetworkService.SOCKET-WRITE-INDEX [handle, preserve-bytes_ data]
 
   socket-mtu handle/int -> int:
     return invoke_ NetworkService.SOCKET-MTU-INDEX handle
+
+  static preserve-bytes_ data:
+    // The encoder copies a slice of the data and leaves ownership with the caller.
+    if data is ByteArray_: return ByteArraySlice_ data 0 data.size
+    return data
 
 class NetworkResourceProxy extends ServiceResourceProxy:
   on-closed_/Lambda? := null

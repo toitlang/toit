@@ -1,10 +1,10 @@
 # Toit TCP/IP stack: status
 
-The rebased stack runs in opt-in ESP32 firmware built with
+The rebased IPv4 stack runs in opt-in ESP32 firmware built with
 `make esp32-tcpip`. It provides the normal Toit Wi-Fi, network, TCP and UDP
-services. Wi-Fi setup, reconnection policy and network protocols run in Toit.
-The ESP-IDF driver handles the radio, 802.11 MAC and link authentication and
-hands Ethernet frames to Toit.
+services. Wi-Fi configuration, reconnection policy and network protocols
+run in Toit. The ESP-IDF driver handles the radio, 802.11 MAC and link
+authentication and hands Ethernet frames to Toit.
 
 Updated 2026-12-15.
 
@@ -40,7 +40,9 @@ The corpus has 7 passing scenarios and 10 expected failures listed in
   transitions drop queued frames and keep the active borrow valid until
   frame handling finishes. The application receives ordinary owned bytes.
 - The stack builds outgoing frames in reusable storage. ESP-IDF takes one
-  copy when handing the frame to the Wi-Fi driver.
+  copy when handing the frame to the Wi-Fi driver. Proxied sends copy the
+  application data into the service message so TCP writes and UDP sends
+  leave the caller's buffers reusable.
 - Timers are absolute microsecond deadlines in one heap; the reactor sleeps
   until the earliest one or until the link or a socket call wakes it.
 
@@ -57,6 +59,28 @@ snapshot against that SDK before `jag flash`:
 toit compile -O2 --snapshot -o <jagdir>/assets/jaguar.snapshot <jaguar>/src/jaguar.toit
 JAG_TOIT_REPO_PATH=$PWD <jagdir>/jag flash build/esp32-tcpip/firmware.envelope --chip esp32 --port ...
 ```
+
+## SoftAP measurements (classic ESP32, 2026-12-15)
+
+A classic ESP32 station joined a second classic ESP32 running the stock
+lwIP SoftAP. Each station firmware ran five rounds of 256 KiB downloads,
+256 KiB uploads and 50 single-byte TCP echoes. Both peers checked payload
+lengths and checksums. The table gives medians.
+
+| Station firmware | Download | Upload | TCP RTT |
+| --- | ---: | ---: | ---: |
+| Toit stack, copy received frames | 576 kbit/s | 419 kbit/s | 38.1 ms |
+| Toit stack, borrow received frames | 576 kbit/s | 415 kbit/s | 38.8 ms |
+| lwIP | 567 kbit/s | 543 kbit/s | 27.3 ms |
+
+Borrowing removed the driver-to-Toit frame copy. TCP throughput was
+essentially unchanged in this setup.
+
+The ESP32-C6 also passed Wi-Fi scan, DHCP, five integrity-checked transfers
+in both directions and a 512-byte UDP echo against the stock SoftAP. The
+C6 medians were 2.43 Mbit/s down, 1.32 Mbit/s up and 14.5 ms TCP RTT.
+Two classic ESP32s running the Toit stack passed DHCP, scanning while
+associated, TCP transfer and UDP echo using the Toit SoftAP provider.
 
 ## Historical measurements (classic ESP32, 2026-09-23)
 

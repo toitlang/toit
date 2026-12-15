@@ -83,7 +83,12 @@ test-echo-and-close network/net.Interface peer/StackNetwork provider/TestProvide
       if not data: break
       received.replace got data
       got += data.size
-  socket.out.write payload
+  prefix := ByteArray.external 512
+  prefix.replace 0 payload 0 prefix.size
+  socket.out.write prefix
+  expect-equals 512 prefix.size
+  expect-equals payload[..512] prefix
+  socket.out.write payload 512
   with-timeout --ms=10_000:
     while got < payload.size: sleep --ms=5
   expect-equals payload received
@@ -106,8 +111,22 @@ test-echo-and-close network/net.Interface peer/StackNetwork provider/TestProvide
 test-udp network/net.Interface peer/StackNetwork:
   receiver := peer.udp-open --port=7000
   sender := network.udp-open
-  sender.send (Datagram "ping".to-byte-array (net.SocketAddress (net.IpAddress #[10, 0, 0, 2]) 7000))
-  datagram := receiver.receive
-  expect-equals "ping" datagram.data.to-string
+  destination-bytes := ByteArray.external 4
+  destination-bytes.replace 0 #[10, 0, 0, 2]
+  destination := net.SocketAddress (net.IpAddress destination-bytes) 7000
+  payload := ByteArray.external 512
+  payload.fill 0x5a
+  connected-payload := ByteArray.external 512
+  connected-payload.fill 0xa5
+  sender.send (Datagram payload destination)
+  expect-equals #[10, 0, 0, 2] destination-bytes
+  sender.connect destination
+  expect-equals #[10, 0, 0, 2] destination-bytes
+  expect-equals 512 (sender.write connected-payload)
+  expect-list-equals [512, 512] [payload.size, connected-payload.size]
+  expect-equals (ByteArray 512 --initial=0x5a) payload
+  expect-equals (ByteArray 512 --initial=0xa5) connected-payload
+  expect-equals payload receiver.receive.data
+  expect-equals connected-payload receiver.receive.data
   sender.close
   receiver.close
