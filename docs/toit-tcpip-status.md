@@ -110,6 +110,112 @@ toit compile -O2 --snapshot -o <jagdir>/assets/jaguar.snapshot <jaguar>/src/jagu
 JAG_TOIT_REPO_PATH=$PWD <jagdir>/jag flash build/esp32-tcpip/firmware.envelope --chip esp32 --port ...
 ```
 
+## Sharing the radio
+
+The Toit firmware supports one station, one SoftAP and one ESP-NOW service
+on the same radio. Open the two networks in either order. Keep the returned
+clients and use the appropriate client for each socket.
+
+```toit
+import esp32.espnow
+import net.wifi
+
+with-interfaces upstream/string upstream-password/string
+    local/string local-password/string [use]:
+  station := wifi.open --ssid=upstream --password=upstream-password
+  try:
+    ap := wifi.establish --ssid=local --password=local-password
+        --channel=station.access-point.channel
+    try:
+      service := espnow.Service --channel=0
+      try:
+        use.call station ap service
+      finally:
+        service.close
+    finally:
+      ap.close
+  finally:
+    station.close
+```
+
+Each network has its own protocol state, DHCP role, DNS configuration,
+socket bindings and receive queue. The provider does no forwarding or NAT.
+The station's associated channel takes precedence. ESP-NOW uses the station
+MAC and follows Wi-Fi with `--channel=0`. An explicit ESP-NOW channel must
+match the active radio at open time. The default is still 6. A later channel
+change can interrupt communication with fixed-channel peers.
+
+The [two-board test](../examples/tcpip/dual-wifi.md) passed on two classic
+ESP32s. Each board joined the other's AP. Both APs used the same subnet,
+IP address and ports. A scan while serving a station, rejection of a
+conflicting ESP-NOW channel and ESP-NOW broadcast exchanges all passed.
+With ESP-NOW still open, each station sent 256 KiB to the other board's AP,
+one transfer at a time. Both receivers verified the checksum. The minimum
+sampled free memory across both boards was 42.4 KiB, and the smallest
+observed largest free block was 32 KiB. TCP and UDP continued to work on
+the original link after each extra interface closed.
+
+## Five-round comparison with the shared radio (classic ESP32, 2026-12-15)
+
+The [SoftAP benchmark](../examples/tcpip/README.md) ran the same station
+snapshot on the same board with each firmware. The peer ran stock lwIP and
+was reset between runs. The station used only Wi-Fi station mode. Each
+round used a new TCP connection, 256 KiB each way and 50 single-byte echoes.
+The table gives median rates and median per-round mean RTT. Both peers
+verified payload length and Adler-32.
+
+| Station | Download (kbit/s) | Upload (kbit/s) | RTT (ms) |
+| --- | ---: | ---: | ---: |
+| lwIP | 356 | 456 | 28.2 |
+| Toit with 40 KiB collection target | 498 | 436 | 42.4 |
+
+Memory figures below are in KiB. The associated sample is taken after a
+collection. The other columns report the minimum sampled after reads and
+writes over all five rounds. The largest block measures how much contiguous
+memory was available. Sampling can miss transient allocations.
+
+| Station | Free after association | Free during download | Free during upload | Largest block during download | Largest block during upload |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| lwIP | 90.0 | 78.6 | 68.7 | 68 | 60 |
+| Toit | 96.5 | 57.3 | 55.4 | 36 | 44 |
+
+Free memory after closing the socket and collecting stayed at 96.2 KiB
+across the five Toit rounds. Toit had more room at idle and less during
+transfers. Upload rates were close in this run. Echo latency remains higher
+on Toit. Wi-Fi throughput varied across runs, particularly for lwIP.
+
+## Memory and transmit experiments (classic ESP32, 2026-12-15)
+
+The same station application ran against a stock lwIP SoftAP on a second
+classic ESP32. Each firmware ran three rounds with 256 KiB each way, reusable
+1024-byte send buffers, TCP_NODELAY, checksum verification and 50 single-byte
+echoes. Rates and RTT are medians. Free memory is the minimum sampled
+after reads or writes during that phase, in KiB. Short-lived allocations
+between samples can be missed. Sampling is included in the timings.
+
+| Station | Download (kbit/s) | Upload (kbit/s) | RTT (ms) | Free during download | Free during upload | Largest block during upload |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| lwIP | 363 | 664 | 23.8 | 81.4 | 70.8 | 60 |
+| Toit before tuning | 525 | 411 | 38.1 | 60.1 | 37.2 | 28 |
+| Toit with shared radio and 40 KiB hard limit | 535 | 429 | 38.5 | 72.4 | 64.6 | 56 |
+
+These exploratory runs used an earlier benchmark with different sampling
+and timing. The shared-radio run used the station alone and preceded the
+single-interface compatibility and teardown adjustments.
+
+The experimental 40 KiB hard limit exhausted the system process during
+a 256 KiB transfer with both interfaces and ESP-NOW open, despite 64 KiB
+of free system memory. The firmware now targets 40 KiB for collection
+and lets a larger live set grow up to the original boot-time ceiling
+(at most 64 KiB). Without PSRAM it limits dynamic TX buffers to eight and
+reduces static RX buffers to six if that covers the block-ACK window.
+
+An instrumented build submitted 1,431 frames through
+`esp_wifi_internal_tx_by_ref`. The driver took zero buffer references
+and reported no waits for TX buffers. The firmware retains the synchronous
+TX call and borrows RX frames. The experiment covered the classic ESP32
+without PSRAM.
+
 ## SoftAP measurements (classic ESP32, 2026-12-15)
 
 A classic ESP32 station joined a second classic ESP32 running the stock
