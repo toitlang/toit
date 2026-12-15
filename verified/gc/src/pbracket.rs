@@ -298,4 +298,68 @@ pub fn find_bracket(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<
     c.nf
 }
 
+/// The inline part of `find_page` with `page-bracket`: the guess (as
+/// `pguess::guess_page`), and a word it does not place decided where that
+/// is cheap: below page 0, or above the last page. `(r, lo, hi)`: `r <= nf`
+/// is the answer (the contract of `find_page`); else the word's page, if
+/// any, is in `lo..hi`, the bracket the binary search starts from (`hi`
+/// the guessed page when that lies above the word).
+#[inline(always)]
+pub fn guess_decide(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>) -> (r: (usize, usize, usize))
+    requires ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c), c.nf >= 1,
+    ensures
+        r.0 <= c.nf ==> (r.0 < c.nf ==> in_fpage(*c, r.0 as int, w))
+            && (r.0 == c.nf ==> forall|i: int| 0 <= i < c.nf ==> !#[trigger] in_fpage(*c, i, w)),
+        r.0 > c.nf ==> r.1 <= r.2 <= c.nf
+            && (forall|i: int| 0 <= i < r.1 ==> #[trigger] fs(*c, i) + pbytes(*c) <= w)
+            && (forall|i: int| r.2 <= i < c.nf ==> w <= #[trigger] fs(*c, i)),
+{
+    let pb = page_bytes(c);
+    let nf = c.nf;
+    let s0 = ftab_at(c, 0, Tracked(ftp));
+    if w <= s0 {
+        proof {
+            assert forall|i: int| 0 <= i < c.nf implies !#[trigger] in_fpage(*c, i, w) by {
+                if i > 0 { assert(fs(*c, 0) + pb <= fs(*c, i)); }
+            }
+        }
+        return (nf, 0, 0);
+    }
+    let g = crate::pshift::page_index(w - s0, pb);
+    proof { lemma_quot((w - s0) as int, pb as int, g as int); }
+    if g < nf {
+        let s = ftab_at(c, g, Tracked(ftp));
+        if w > s && w - s < pb {
+            return (g, 0, 0);
+        }
+        proof {
+            lemma_spread(*c, 0, g as int);
+            assert(w <= s);
+            assert(g >= 1);
+            assert(g * pb >= pb) by (nonlinear_arith) requires g >= 1, pb >= 0;
+            assert forall|i: int| g <= i < c.nf implies w <= #[trigger] fs(*c, i) by {
+                if i > g { assert(fs(*c, g as int) + pb <= fs(*c, i)); }
+            }
+        }
+        return (nf + 1, 1, g);
+    }
+    let last = nf - 1;
+    let sl = ftab_at(c, last, Tracked(ftp));
+    if w > sl {
+        if w - sl < pb {
+            return (last, 0, 0);
+        }
+        proof {
+            assert forall|i: int| 0 <= i < c.nf implies !#[trigger] in_fpage(*c, i, w) by {
+                if i < last { assert(fs(*c, i) + pb <= fs(*c, last as int)); }
+            }
+        }
+        return (nf, 0, 0);
+    }
+    proof {
+        assert(g * pb >= pb) by (nonlinear_arith) requires g >= 1, pb >= 0;
+    }
+    (nf + 1, 1, last)
+}
+
 } // verus!

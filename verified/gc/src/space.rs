@@ -98,7 +98,7 @@ pub fn find_page(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usi
 {
     // With the crate feature `page-guess` (hosts): first the O(1) guess
     // (`pguess::guess_page`, checked against the table), then the search.
-    #[cfg(feature = "page-guess")]
+    #[cfg(all(feature = "page-guess", not(feature = "page-bracket")))]
     {
         if c.nf >= 1 {
             let g = crate::pguess::guess_page(c, w, Tracked(ftp));
@@ -107,18 +107,24 @@ pub fn find_page(c: &Ctx, w: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usi
             }
         }
     }
-    // With the crate feature `page-bracket` (hosts): the search when the
-    // guess missed, without assuming contiguous pages (out of line,
-    // `pbracket::find_bracket`, LOOKUP.md).
+    // With the crate feature `page-bracket` (hosts): the guess, a word
+    // outside the heap decided by the end pages, else the binary search of
+    // the bracket they leave (`pbracket::guess_decide`, LOOKUP.md).
     #[cfg(feature = "page-bracket")]
-    {
-        if c.nf >= 1 {
-            return crate::pbracket::find_bracket(c, w, Tracked(ftp));
+    let (lo0, hi0) = if c.nf >= 1 {
+        let (r, l, h) = crate::pbracket::guess_decide(c, w, Tracked(ftp));
+        if r <= c.nf {
+            return r;
         }
-    }
+        (l, h)
+    } else {
+        (0, c.nf)
+    };
+    #[cfg(not(feature = "page-bracket"))]
+    let (lo0, hi0): (usize, usize) = (0, c.nf);
     let pb = page_bytes(c);
-    let mut lo: usize = 0;
-    let mut hi: usize = c.nf;
+    let mut lo: usize = lo0;
+    let mut hi: usize = hi0;
     while lo < hi
         invariant
             ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c), pb == pbytes(*c),
