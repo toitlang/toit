@@ -609,28 +609,49 @@ the collector is its contract widened (any return value, any new tops, 0
 among them anywhere, any root values); one root, one VM node; any
 previous waste within the bytes below the tops (review F9).
 
-**Verdicts there are** (9.7 has the times and logs), on the current code
-(after the review round's changes F4, F9): `gc-rebuild-sweep/ILP32`, one
-page, 1627 properties passed (392 s), with its seven mutants each
-violating exactly its property (`-window`, `-waste`, `-keep`,
-`-sentinel`, `-live`, `-hard`, `-roots`); `gc-rebuild-sweep/LP64`, one
-page, 1626 properties passed (1312 s, 6.1 GB). The rest of the slow tier
-(`gc-rebuild-sweep-two` at both widths with `-two-spare`,
-`gc-rebuild-sweep-three`) runs detached (`s1/logs/mc-r3.log`): **no
-verdict yet**, so no tag below names them. On
-one page the following never happen (review F1): a page freed or pooled,
-`keep_spare_page` called, a spare page beside a kept page (the tail,
-`copying_pages_since_gc_ == 1`), two kept pages in order, a page of top 0
-between kept ones; all of them are tagged *tested* or *reviewed* below.
+**Verdicts there are** (9.7 has the times and logs; the second review,
+`opentoit-sandbox-artifacts/trusted-review-evacuate/README.md`, finding
+A1). **(a)** At gc/sweep-s1 668b0345d (after the first review round's
+changes F4, F9; log `gc-sweep/s1/logs/mc-r3.log`):
+- `gc-rebuild-sweep/ILP32`, one page: 1627 properties passed (392 s), its
+  seven mutants each violating exactly its property (`-window`, `-waste`,
+  `-keep`, `-sentinel`, `-live`, `-hard`, `-roots`);
+- `gc-rebuild-sweep/LP64`, one page: 1626 passed (1312 s, 6.1 GB);
+- `gc-rebuild-sweep-two/LP64`, two pages: 1629 passed (6929 s, 8.6 GB);
+- `gc-rebuild-sweep-two/ILP32`: 1630 passed (1396 s);
+- mutant `gc-rebuild-sweep-two-spare/ILP32` violates "pages: every other
+  page freed exactly once, no kept page" (no LP64 mutant is defined);
+- `gc-rebuild-sweep-three/ILP32`, three pages: 1630 passed (1912 s,
+  6.0 GB);
+- `gc-rebuild-sweep-three/LP64`: **no verdict** (out of memory at 12 GB
+  after 80 s).
+The harness changed after 668b0345d (the evacuation's additions, the heap's
+page count `nf_h` became the table's `nf_t`; in the sweep mode the same
+pages), so (a) is not a verdict on this branch's harness. **(b)** At
+bb84c1a70 (this branch: the evacuation's harness, whose sweep mode is
+compiled without its `#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE` additions):
+SWEEP-B. A tag below names (a) for the configurations (b) has not yet
+reported. On one page the following never happen (review F1): a page
+freed or pooled, `keep_spare_page` called, a spare page beside a kept page
+(the tail, `copying_pages_since_gc_ == 1`), two kept pages in order, a page
+of top 0 between kept ones; two pages cover all but the last, three pages
+the last.
 
 | clause | backing |
 |---|---|
-| S1 | *model-checked* (one page, ILP32 and LP64): group "results", the sweep branch's write-back loop; mutant `-roots`. *Proved*: the values written back are the ones read (`sw_done`: `hide_ok`, `weak_ok`, `fin_done` keep `addr`, and the placement is the identity). *Tested*: verify mode (every root a kept object). |
-| S2 | *model-checked* (one page, ILP32 and LP64): `rust_gc_apply_verdicts` called once, after the roots, with the arrays filled before (a stub there; the existing `gc-nodes*` jobs, approved, check what that function does with each verdict, whoever calls it). *Proved*: the verdicts are those of `fin_done` for the identity placement (`icollect::lemma_fate_ip`). *Reviewed*: FREE's address and size are read before the call (`rust_gc_fill_nodes`, shared by both entries). |
-| S3 | *run-time checked*: `r == 0`, a top `>= pw` and live words above the tops' sum stop the VM (`FATAL`); the last two are *proved* never to happen (`swept` gives `e <= pw - 1`; `collect_sw` ensures `lw <= stops`). *Model-checked* on one page only (ILP32 and LP64): a page with a non-zero top kept with its sentinel, a page of top 0 kept as the empty page when it is the only one; mutants `-keep`, `-sentinel`, `-live` (`-live` found the defect fixed by 7e38e622c). *Tested* and *reviewed* (no verdict yet): freeing and pooling, `keep_spare_page`, the spare page beside kept pages, the order of several kept pages, a page of top 0 between kept ones (sandbox ctests 196/196 and the host suite 1300/1300 in the sweep mode with the verify mode, which checks the list's pages and their tops after every sweep). *Proved* (collector side): a page with top 0 holds no marked object; no word of a marked object changed (`swept_all`). |
-| S4 | *model-checked* on one page (ILP32 and LP64): the window at the last kept page's top, or at the empty page's start; mutant `-window`. *Reviewed*: the window in a spare page beside kept pages and the reopenable tail (with tail reuse on), no verdict yet. *Proved*: the swept pages are tiled up to their tops (`lemma_swept_otiled`), so bumping from a top keeps them tiled. |
-| S5 | *model-checked* on one page (ILP32 and LP64): `Space::size`, used bytes = live bytes, waste = tops less live, no counter or limit changed by the page glue (the verdicts stubbed), `total_bytes_allocated`; mutant `-waste`. *Proved*: `lw == tlive` (the sum of the marked objects' sizes). *Reviewed* (review F6): the waste's lifetime and its readers; the quota and floor read pages and external memory only. |
-| S6 | *model-checked* on one page (ILP32 and LP64): every page's mark bits cleared (exactly once outside the verify mode). |
+| S1 | *model-checked* (one and two pages at ILP32 and LP64, three pages at ILP32): group "results", the sweep branch's write-back loop; mutant `-roots`. *Proved*: the values written back are the ones read (`sw_done`: `hide_ok`, `weak_ok`, `fin_done` keep `addr`, and the placement is the identity). *Tested*: verify mode (every root a kept object). |
+| S2 | *model-checked* (one and two pages at ILP32 and LP64, three pages at ILP32): `rust_gc_apply_verdicts` called once, after the roots, with the arrays filled before (a stub there; the existing `gc-nodes*` jobs, approved, check what that function does with each verdict, whoever calls it). *Proved*: the verdicts are those of `fin_done` for the identity placement (`icollect::lemma_fate_ip`). *Reviewed*: FREE's address and size are read before the call (`rust_gc_fill_nodes`, shared by both entries). |
+| S3 | *run-time checked*: `r == 0`, a top `>= pw` and live words above the tops' sum stop the VM (`FATAL`); the last two are *proved* never to happen (`swept` gives `e <= pw - 1`; `collect_sw` ensures `lw <= stops`). *Model-checked* on one page (ILP32 and LP64): a page with a non-zero top kept with its sentinel, a page of top 0 kept as the empty page when it is the only one; mutants `-keep`, `-sentinel`, `-live` (`-live` found the defect fixed by 7e38e622c). *Model-checked* on two pages (ILP32 and LP64): freeing and pooling, `keep_spare_page`, the spare page beside kept pages, the order of several kept pages; mutant `-two-spare` (ILP32 only). *Model-checked* on three pages, ILP32 only (LP64: no verdict, *tested*): a page of top 0 between kept ones. *Tested* beyond: sandbox ctests 196/196 and the host suite 1300/1300 in the sweep mode with the verify mode, which checks the list's pages and their tops after every sweep. *Proved* (collector side): a page with top 0 holds no marked object; no word of a marked object changed (`swept_all`). |
+| S4 | *model-checked* on one page (ILP32 and LP64): the window at the last kept page's top, or at the empty page's start; mutant `-window` (it hits the branch without a spare page on one page). *Model-checked* on two pages (ILP32 and LP64): the window in a spare page beside kept pages and the reopenable tail (with tail reuse on); no mutant targets the tail property. *Proved*: the swept pages are tiled up to their tops (`lemma_swept_otiled`), so bumping from a top keeps them tiled. |
+| S5 | *model-checked* on one page (ILP32 and LP64): `Space::size`, used bytes = live bytes, waste = tops less live, no counter or limit changed by the page glue (the verdicts stubbed), `total_bytes_allocated`; mutant `-waste`. *Model-checked* on two pages (ILP32 and LP64): `Space::size` with the spare page, `copying_pages_since_gc_` = 1 with it. *Proved*: `lw == tlive` (the sum of the marked objects' sizes). *Reviewed* (review F6): the waste's lifetime and its readers; the quota and floor read pages and external memory only. |
+| S6 | *model-checked* on one and two pages (ILP32 and LP64) and three pages (ILP32): every page's mark bits cleared (exactly once outside the verify mode; the harness stubs `verify_sweep`, so the verify mode's second clear is *reviewed*). |
+
+Each "model-checked" above names (a)'s verdicts; where (b) (SWEEP-B) has a
+verdict for the same configuration the tag holds on this branch's harness
+too; where (b) has none it rests on (a) on the earlier harness (the sweep
+mode's changes since: the table's page count `nf_t` for `nf_h`, equal in
+the sweep mode, and the evacuation's additions under its `#ifdef`;
+*reviewed*, not re-checked).
 
 **The policy and the heap quota** (not a clause; what "no out-of-memory
 regression" may claim):
@@ -643,15 +664,25 @@ regression" may claim):
   `Scheduler::gc(..., try_hard = true)`, which ends with
   `process->gc(true)`; `rust_sweep_decide(true, ...)` compacts; the third
   attempt refuses without collecting. So a heap is refused only right
-  after a compaction of itself, in the state compaction alone gives it.
-  *Reviewed* (the loops in `interpreter_v2.cc`, `interpreter.cc`,
-  `interpreter_run.cc`) and *tested* per refusal path
-  (`tests/sandbox/rust-gc/sweep-refusal-test.toit`: object allocation,
-  external allocation, stack growth, a received service reply; with the
-  waste trigger and the minimum off, each run fits at 90 % of the step at
-  which the compacting collector refuses it and is refused at twice that
-  step; and `sweep-test.toit`'s quota scenario: the same refusal step as
-  the compacting collector). The other compaction rules (the quota, the
+  after a compaction of itself, holding exactly its live objects. **The
+  refusal step may differ from compaction alone's** by page-tail packing:
+  the compaction packs the live objects in their address order and each
+  page of the result loses a tail smaller than its next object, and sweeps
+  change that order (nothing slides; the spare page is the first page of
+  top 0 in address order, which can lie below kept pages, where a
+  compaction keeps page `tn` after them; other pages are freed, so later
+  pages come from other addresses). EVACUATE.md 9.4 measured this order
+  dependence after evacuations: up to 0.25 % (2021-2027 against 2026,
+  991-994 against 992). Every refusal still follows a try-hard
+  compaction. *Reviewed* (the loops in `interpreter_v2.cc`,
+  `interpreter.cc`, `interpreter_run.cc`); *measured*, not guaranteed,
+  for the step: `tests/sandbox/rust-gc/sweep-refusal-test.toit` (object
+  allocation, external allocation, stack growth, a received service
+  reply; with the waste trigger and the minimum off, each run fits at
+  90 % of the step at which the compacting collector refuses it and is
+  refused at twice that step) and `sweep-test.toit`'s quota scenario found
+  the compacting collector's step in their scenarios; a measurement, not
+  this argument. The other compaction rules (the quota, the
   floor and the growth mark, a refused page, the waste trigger) are
   optimizations; the model-checked property "a collection that tries
   hard, is for another process or is at a bound compacts" restates the
@@ -684,7 +715,8 @@ regression" may claim):
   stack's slack without walking the stacks.
 
 **Not covered.** Heaps of more pages, roots or nodes than the jobs'
-(*reviewed*, as for the compacting jobs); the generational glue (a minor
+(*reviewed*, as for the compacting jobs): more than two pages at LP64,
+more than three at ILP32; the generational glue (a minor
 collection over swept pages; stage S3); devices (the option does not
 exist there; device builds unchanged, 9.6); the knobs beyond the jobs'
 symbolic values; the diagnostics; allocation after the collection
@@ -763,6 +795,54 @@ Each to be made together with 6.1; none is made on this branch.
    words only, and trace, places, update and slide go by mark bits)". And
    the paragraph "What the C++ does with the results" gains: "after a sweep
    (toit_gc_collect_sweep): the assumption sandbox_gc_sweep_verdicts".
+
+Added after the second review (finding A3; the evacuation's list,
+EVACUATE.md 9.8, extends each of these with its own entry, and gives the
+combined wording where both change the same sentence):
+
+7. **TRUSTED.md section 10, its first paragraph.** Old: "the heap of an
+   untrusted process has the copying mode's shape and every collection of
+   it is one call of the C function `toit_gc_collect_inplace` (entry.rs)
+   from `SandboxRustCollector::collect`". New: "... every collection of it
+   is one call of the C function `toit_gc_collect_inplace` (entry.rs) or,
+   in a VM built with TOIT_SANDBOX_RUST_GC_SWEEP, of `toit_gc_collect_sweep`,
+   from `SandboxRustCollector::collect`, as the policy decides
+   (`TwoSpaceHeap::rust_sweep_decide`)".
+8. **TRUSTED.md section 10, E1**: "`smin` the C++ shrink room" becomes
+   "`smin` the C++ shrink room (the sweeping entry passes `usize::MAX`
+   itself: no stack shrinks)".
+9. **docs/sandbox-guarantee.md "Heap jobs" (around line 1477) and
+   `verified/core/TRUSTED.md` line 1650**: "The collector itself is proved
+   to add no page (`entry::collect_inplace` ensures `tn == 0 || 1 <= tn <=
+   nf`, ...)" and "H-GC-R, a hypothesis whose collector part is proved,
+   `entry::collect_inplace`'s postcondition `tn <= nf`" each gain the
+   sweep: "(the sweeping entry keeps every page of the table with its new
+   top, `entry::collect_sweep`; the glue keeps a subset: sandbox_gc_sweep_
+   verdicts (S3))". For a sweep the fact is structural (the entry writes
+   `nf` tops; the glue keeps a subset), not a postcondition about `tn`.
+10. **TRUSTED.md section 1, the page source (lines 56-60)**: "no
+    `PageSource` implementation is linked into the VM (the VM links the
+    in-place collector, which has no to-space: its entry
+    `entry::collect_inplace` is proved to keep at most the `nf` pages it
+    had ...)" gains "; the sweeping entry keeps the table's pages, so its
+    reservation of pages is 0 as well".
+11. **The trust inventories** (`verified/gc/TRUSTED.md`'s table, the row
+    "The VM's entry (section 10)"; docs/sandbox-guarantee.md around line
+    2059, "gc (4) ... 1 `plain_rust_item` (the C entry
+    `toit_gc_collect_inplace`)"): the forwarder `toit_gc_collect_sweep` is a
+    further `plain_rust_item` of a VM built with TOIT_SANDBOX_RUST_GC_SWEEP
+    (verified/TRUSTED.toml has it, PROPOSED): "gc (4; 5 in the hosts'
+    sweeping build) | ... (the C entry `toit_gc_collect_inplace`; and
+    `toit_gc_collect_sweep` in that build)".
+12. **CONTRACTS.toml, the comment above the gc assumptions (lines
+    152-158)**: "what the glue ... must do around the call of
+    toit_gc_collect_inplace" gains "(and, in the hosts' sweeping build, of
+    toit_gc_collect_sweep: sandbox_gc_roots as amended, and
+    sandbox_gc_sweep_verdicts, PROPOSED, instead of sandbox_gc_verdicts)".
+13. **If this text is approved from gc/sweep-s1** rather than from this
+    branch: merge c72600261 first (the approved text's mutant
+    `gc-rebuild-roots` does not apply on gc/sweep-s1, log mc-r3: its
+    mutation matched the sweep branch's write-back line as well).
 
 ## 8. Stage S2: the marker (branch gc/marker-speed)
 
@@ -1422,3 +1502,23 @@ re-sorted at every collection, so E1-E5 hold at the next one; the two
 - **F11 (generational exclusion).** In the Scope paragraph, and
   `enable_copying_gc` refuses a heap with both `gen_` and `rust_sweep_`
   (`FATAL`).
+
+### 9.9 The second review and what changed (branch gc/evacuate-e5-review)
+
+The second independent review
+(`opentoit-sandbox-artifacts/trusted-review-evacuate/README.md`, findings
+A1-A4 for this text; B1-B9 for the evacuation's, EVACUATE.md 9.11):
+- **A1 (stale tags).** The slow tier's verdicts of `s1/logs/mc-r3.log`
+  (at 668b0345d) are in 6.1's tags: two pages at both widths, three pages
+  at ILP32, `-two-spare` at ILP32; `gc-rebuild-sweep-three/LP64` had no
+  verdict (out of memory at 12 GB). The harness changed since (the
+  evacuation's), so the sweep's slow jobs run again on this branch
+  (`gc-evacuate/e5-review`, SWEEP-B in 6.1), `three/LP64` with 24 GB.
+  "Not covered": more than two pages at LP64, more than three at ILP32.
+- **A2 (per-heap claim too strong).** 6.1's policy now says what the
+  evacuation's says: refused only right after a compaction of itself,
+  holding exactly its live objects; the step may differ by page-tail
+  packing; the tests' equal steps are a measurement.
+- **A3 (scope list incomplete).** 6.2 items 7-13.
+- **A4** (S6's verify-mode double clear: review only): said in S6's tag.
+- 9.7's "what remains" for the model checker: done except `three/LP64`.

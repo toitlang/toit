@@ -1150,7 +1150,7 @@ file = "src/entry.rs"
 item = "toit_gc_collect_evacuate"
 kind = "plain_rust_item"
 count = 1
-justification = "The C entry of the evacuating collection (crate feature evacuate, which implies sweep; hosts only; no C++ calls it yet; branch gc/evacuate-e4, PROPOSED, not in force: gc/EVACUATE.md stage E4; the C++ side and its obligations are stage E5), outside verus! because Verus does not take no_mangle: forwards its arguments unchanged to the verified entry::collect_evacuate, which calls the same derivation point (derive) as collect_inplace; like collect_sweep it passes smin = usize::MAX itself (the entry has no smin parameter), and the two parameters beyond the sweep's, budget and maxocc, are forwarded unchanged (the verified function places no precondition on them)."
+justification = "The C entry of the evacuating collection (crate feature evacuate, which implies sweep; CMake TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only; src/sandbox_gc.cc declares it and calls it, branch gc/evacuate-e5; PROPOSED, not in force: gc/EVACUATE.md stage E4, and for what the C++ does before and after the call the extension of sandbox_gc_sweep_verdicts, gc/EVACUATE.md 9.8), outside verus! because Verus does not take no_mangle: forwards its arguments unchanged to the verified entry::collect_evacuate, which calls the same derivation point (derive) as collect_inplace; like collect_sweep it passes smin = usize::MAX itself (the entry has no smin parameter), and the two parameters beyond the sweep's, budget and maxocc, are forwarded unchanged (the verified function places no precondition on them)."
 
 [[trusted]]
 crate = "gc"

@@ -2942,11 +2942,12 @@ void SandboxRustCollector::verify_sweep(Chunk** chunks, uword* tused) {
 // above stays, and the waste rule comes in two steps: when the waste is at
 // least max(1 page, 1/E of the kept pages), E = TOIT_SANDBOX_GC_EVAC_DIV
 // (default 32; 0: never), the collection evacuates (SWEEP_EVAC) if a target
-// page can be added (TwoSpaceHeap::rust_evac_room, the quota and the floor,
-// leaves two pages; SandboxRustCollector::add_targets admits each page as
-// any page);
-// otherwise the sweep's waste rule above decides between a sweep and a
-// compaction.
+// page can be added (TwoSpaceHeap::rust_evac_room, the quota and the floor
+// less the start bytes, leaves two pages; SandboxRustCollector::add_targets
+// admits each page the same way);
+// otherwise (no room for target pages: near the quota, or a sandboxed heap
+// within the start bytes above the growth mark) the sweep's waste rule above
+// decides between a sweep and a compaction.
 // TOIT_SANDBOX_GC_SWEEP_FORCE=compact|sweep|evacuate (tests): every decision
 // that the rules above leave to the size and waste rules (evacuate: in the
 // evacuate modes only; elsewhere it sweeps).

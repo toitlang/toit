@@ -228,8 +228,11 @@ pub fn collect_sweep(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, c
 /// new addresses (as after a compaction); the pages the copies went to are
 /// those whose first line word is `evshared::TG_MARK`. Returns 0 if the
 /// page table fails `collect_ev`'s check (nothing was written), else one
-/// more than the live words (`swlive::tlive`). What the C++ does with the
-/// results is not stated yet (EVACUATE.md stage E5): no C++ calls this.
+/// more than the live words (`swlive::tlive`). The C++ glue
+/// (src/sandbox_gc.cc, CMake TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only)
+/// calls it through the C entry below after adding target pages to the
+/// table; what it does before and after the call is the PROPOSED extension
+/// of `sandbox_gc_sweep_verdicts` (EVACUATE.md 9.8), not in force.
 /// `#[inline]` (as `evst::collect_ev`): compiled only where used (the C
 /// entry), so the device library, which does not use it, is unchanged.
 #[inline]
@@ -286,7 +289,8 @@ pub extern "C" fn toit_gc_collect_sweep(base: *mut usize, ftab: *mut usize, nf: 
 }
 
 // The C entry of the evacuating collection (crate feature `evacuate`, which
-// implies `sweep`; hosts only; no C++ calls it yet: EVACUATE.md stage E5):
+// implies `sweep`; CMake TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only;
+// src/sandbox_gc.cc declares it and calls it, EVACUATE.md 9.8, PROPOSED):
 // `collect_evacuate`. Outside `verus!`; it only forwards.
 #[cfg(feature = "evacuate")]
 #[no_mangle]
