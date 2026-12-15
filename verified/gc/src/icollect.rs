@@ -260,7 +260,7 @@ pub fn collect_ip(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, np
     let ghost mkt = mk;
     let pl = crate::places::places(c, m, l, Ghost(hf), Ghost(rvf), Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(&st.fp),
                                    Tracked(&mut mk), Tracked(lw));
-    let tn = finish(c, m, l, rptr, rlen, tused, Ghost(hf), Ghost(mk), Ghost(pl@), Ghost(rv), Ghost(rvf), Tracked(ro), Tracked(mtp), Tracked(ltp),
+    let tn = finish(c, m, l, lk, rptr, rlen, tused, Ghost(hf), Ghost(mk), Ghost(pl@), Ghost(rv), Ghost(rvf), Tracked(ro), Tracked(mtp), Tracked(ltp),
                     Tracked(&mk.mb), Tracked(&*lw), Tracked(&mut st.fp), Tracked(&mut st.rp), Tracked(tup));
     let ghost sti = ip_st(*c, hf, mk, pl@, st.fp, st.rp, *tup, tn as int);
     proof {

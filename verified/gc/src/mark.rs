@@ -1128,12 +1128,12 @@ pub open spec fn mark_base(c: Ctx, m: MCtx, h: H, mk: Mk, rv: Seq<AVal>) -> bool
 /// the stack, and walks the marked objects again while the stack
 /// overflowed. Afterwards the bits are exactly the start words of the
 /// from-space objects the roots reach. The heap is only read.
-pub fn mark(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>,
+pub fn mark(c: &Ctx, m: &MCtx, lk: Lk, rptr: *mut usize, rlen: usize, Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>,
             Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
             Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>, Tracked(rp): Tracked<&Map<int, PointsTo<usize>>>,
             Tracked(mb): Tracked<Map<(int, int), PointsTo<u32>>>) -> (r: Tracked<Mk>)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), from_ok(*c, h, *fp),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), mperm(*c, *m, mb),
         roots_in(*c, h, *rp, rptr, rv), rv.len() == rlen,
     ensures
@@ -1145,7 +1145,6 @@ pub fn mark(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, Ghost(h): Ghost<H>
     let mut stk: [usize; MSTACK] = [0usize; MSTACK];
     let mut sp: usize = 0;
     let mut ovf = false;
-    let lk = make_lk(c, Tracked(&ro.ftp));
     proof {
         assert forall|j: int| #[trigger] from(h, j) implies (mbit(mk.mb, fpg(h, j), foff(h, j)) <==> marked(mk, j)) by {
             lemma_from_obj(*c, h, j);

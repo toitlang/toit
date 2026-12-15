@@ -85,7 +85,7 @@ pub extern "C" fn toit_gc_mark(base: *mut usize, ftab: *mut usize, nf: usize, pw
     let c = Ctx { base, ftab, nf, pw, ctab, ncls, sw, null, nullid: Ghost::assume_new(), fused: core::ptr::null_mut(), tail: false,
                   smin: usize::MAX, map_cid: 0, list_cid: 0, tomb_cid: 0, large_cid: 0, fss: Ghost::assume_new(), cbs: Ghost::assume_new() };
     let m = MCtx { mtab, mbase, mss: Ghost::assume_new() };
-    let _ = mark(&c, &m, roots, nroots, Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+    let _ = mark(&c, &m, toit_gc::plk::make_lk(&c, Tracked::assume_new()), roots, nroots, Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
                  Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
 }
 
@@ -128,7 +128,7 @@ pub extern "C" fn toit_gc_places(base: *mut usize, ftab: *mut usize, nf: usize, 
     if !check_pages_high(&c, Tracked::assume_new()) {
         return false;
     }
-    let _ = mark(&c, &m, roots, nroots, Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+    let _ = mark(&c, &m, toit_gc::plk::make_lk(&c, Tracked::assume_new()), roots, nroots, Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
                  Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());
     let _ = places(&c, &m, &l, Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
                    Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new());

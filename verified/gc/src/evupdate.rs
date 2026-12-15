@@ -39,6 +39,7 @@ use vstd::prelude::*;
 use vstd::raw_ptr::*;
 use crate::*;
 use crate::model::*;
+use crate::plk::*;
 use crate::layout::*;
 use crate::space::*;
 use crate::cheney::*;
@@ -304,13 +305,13 @@ proof fn lemma_dwords_past(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, fp: M
 
 /// Updates the reference slots of marked object `j` at its destination
 /// (word `off` of page `pi`, which starts at `s`). Returns its size.
-pub fn ev_update_obj(c: &Ctx, tused: *mut usize, pi: usize, s: usize, off: usize, Ghost(h): Ghost<H>, Ghost(j): Ghost<int>,
+pub fn ev_update_obj(c: &Ctx, lk: Lk, tused: *mut usize, pi: usize, s: usize, off: usize, Ghost(h): Ghost<H>, Ghost(j): Ghost<int>,
                      Ghost(mk): Ghost<Mk>, Ghost(ev): Ghost<Set<int>>, Ghost(pl): Ghost<Map<int, (int, int)>>,
                      Ghost(fp0): Ghost<Map<(int, int), PointsTo<usize>>>,
                      Tracked(ro): Tracked<&Ro>, Tracked(tup): Tracked<&Map<int, PointsTo<usize>>>,
                      Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>) -> (sz: usize)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mbk_ok(h, mk), black_ok(h, mk),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mbk_ok(h, mk), black_ok(h, mk),
         forall|x: int| #[trigger] marked(mk, x) ==> mk.black.contains(x),
         ev_ok(*c, h, mk, ev, pl), fwd_ok(*c, h, mk, ev, pl, fp0, tused, *tup),
         dwords(*c, h, mk, pl, *old(fp), pl[j], -1, 0), uframe(*c, h, mk, pl, fp0, *old(fp)),
@@ -336,7 +337,7 @@ pub fn ev_update_obj(c: &Ctx, tused: *mut usize, pi: usize, s: usize, off: usize
     let mut si = lo_s;
     while si < hi_s
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mbk_ok(h, mk), black_ok(h, mk),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mbk_ok(h, mk), black_ok(h, mk),
             forall|x: int| #[trigger] marked(mk, x) ==> mk.black.contains(x),
             ev_ok(*c, h, mk, ev, pl), place_in(*c, h, mk, pl), fwd_ok(*c, h, mk, ev, pl, fp0, tused, *tup),
             dwords(*c, h, mk, pl, *fp, cur, j, si as int), uframe(*c, h, mk, pl, fp0, *fp),
@@ -362,7 +363,7 @@ pub fn ev_update_obj(c: &Ctx, tused: *mut usize, pi: usize, s: usize, off: usize
             lemma_fwd_frame(*c, h, mk, ev, pl, fp0, *fp, tused, *tup);
         }
         let w = rd(page, off + si, Ghost((pi as int, off + si)), Tracked(&*fp));
-        let (changed, nw) = ev_word(c, tused, w, Ghost(h), Ghost(o.words[si as int]), Ghost(mk), Ghost(ev), Ghost(pl),
+        let (changed, nw) = ev_word(c, lk, tused, w, Ghost(h), Ghost(o.words[si as int]), Ghost(mk), Ghost(ev), Ghost(pl),
                                     Tracked(ro), Tracked(&*fp), Tracked(tup));
         let ghost fp1 = *fp;
         if changed {
@@ -480,14 +481,14 @@ proof fn lemma_kept_bit(c: Ctx, m: MCtx, h: H, mk: Mk, ev: Set<int>, pl: Map<int
 
 /// Updates the marked objects of kept page `pi` (outside `ev` and `tg`),
 /// walked by their start bits.
-fn ev_update_kept(c: &Ctx, m: &MCtx, tused: *mut usize, pi: usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
+fn ev_update_kept(c: &Ctx, lk: Lk, m: &MCtx, tused: *mut usize, pi: usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
                   Ghost(ev): Ghost<Set<int>>, Ghost(tg): Ghost<Set<int>>, Ghost(pl): Ghost<Map<int, (int, int)>>,
                   Ghost(fp0): Ghost<Map<(int, int), PointsTo<usize>>>,
                   Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
                   Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>, Tracked(tup): Tracked<&Map<int, PointsTo<usize>>>,
                   Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mbk_ok(h, mk), black_ok(h, mk),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mbk_ok(h, mk), black_ok(h, mk),
         forall|x: int| #[trigger] marked(mk, x) ==> mk.black.contains(x),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), bits_ok(*c, *m, h, mk), *mb == mk.mb,
         ev_ok(*c, h, mk, ev, pl), fwd_ok(*c, h, mk, ev, pl, fp0, tused, *tup),
@@ -508,7 +509,7 @@ fn ev_update_kept(c: &Ctx, m: &MCtx, tused: *mut usize, pi: usize, Ghost(h): Gho
     }
     while k < c.pw
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mbk_ok(h, mk), black_ok(h, mk),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mbk_ok(h, mk), black_ok(h, mk),
             forall|x: int| #[trigger] marked(mk, x) ==> mk.black.contains(x),
             mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), bits_ok(*c, *m, h, mk), *mb == mk.mb,
             ev_ok(*c, h, mk, ev, pl), fwd_ok(*c, h, mk, ev, pl, fp0, tused, *tup),
@@ -519,7 +520,7 @@ fn ev_update_kept(c: &Ctx, m: &MCtx, tused: *mut usize, pi: usize, Ghost(h): Gho
         decreases c.pw - k,
     {
         let ghost j = lemma_kept_bit(*c, *m, h, mk, ev, pl, p, k as int);
-        let sz = ev_update_obj(c, tused, pi, s, k, Ghost(h), Ghost(j), Ghost(mk), Ghost(ev), Ghost(pl), Ghost(fp0),
+        let sz = ev_update_obj(c, lk, tused, pi, s, k, Ghost(h), Ghost(j), Ghost(mk), Ghost(ev), Ghost(pl), Ghost(fp0),
                                Tracked(ro), Tracked(tup), Tracked(fp));
         let ghost k1 = k + sz;
         proof {
@@ -559,13 +560,13 @@ proof fn lemma_target_dest(c: Ctx, h: H, mk: Mk, ev: Set<int>, pl: Map<int, (int
 
 /// Updates the copies on target page `pi` (no marked object, dense up to
 /// `e`), walked by object size.
-fn ev_update_target(c: &Ctx, tused: *mut usize, pi: usize, e: usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
+fn ev_update_target(c: &Ctx, lk: Lk, tused: *mut usize, pi: usize, e: usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
                     Ghost(ev): Ghost<Set<int>>, Ghost(pl): Ghost<Map<int, (int, int)>>,
                     Ghost(fp0): Ghost<Map<(int, int), PointsTo<usize>>>,
                     Tracked(ro): Tracked<&Ro>, Tracked(tup): Tracked<&Map<int, PointsTo<usize>>>,
                     Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mbk_ok(h, mk), black_ok(h, mk),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mbk_ok(h, mk), black_ok(h, mk),
         forall|x: int| #[trigger] marked(mk, x) ==> mk.black.contains(x),
         ev_ok(*c, h, mk, ev, pl), fwd_ok(*c, h, mk, ev, pl, fp0, tused, *tup),
         pi < c.nf, mfree(h, mk, pi as int), tdense(*c, h, evobjs(h, mk, ev), pl, pi as int, e as int),
@@ -580,7 +581,7 @@ fn ev_update_target(c: &Ctx, tused: *mut usize, pi: usize, e: usize, Ghost(h): G
     let mut k: usize = 0;
     while k < e
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mbk_ok(h, mk), black_ok(h, mk),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mbk_ok(h, mk), black_ok(h, mk),
             forall|x: int| #[trigger] marked(mk, x) ==> mk.black.contains(x),
             ev_ok(*c, h, mk, ev, pl), place_in(*c, h, mk, pl), fwd_ok(*c, h, mk, ev, pl, fp0, tused, *tup),
             pi < c.nf, p == pi as int, ds == evobjs(h, mk, ev), tdense(*c, h, ds, pl, p, e as int), s == fs(*c, p),
@@ -594,7 +595,7 @@ fn ev_update_target(c: &Ctx, tused: *mut usize, pi: usize, e: usize, Ghost(h): G
             assert(pl[j] == (p, k as int));
             lemma_from_obj(*c, h, j);
         }
-        let sz = ev_update_obj(c, tused, pi, s, k, Ghost(h), Ghost(j), Ghost(mk), Ghost(ev), Ghost(pl), Ghost(fp0),
+        let sz = ev_update_obj(c, lk, tused, pi, s, k, Ghost(h), Ghost(j), Ghost(mk), Ghost(ev), Ghost(pl), Ghost(fp0),
                                Tracked(ro), Tracked(tup), Tracked(fp));
         k = k + sz;
     }
@@ -631,14 +632,14 @@ proof fn lemma_top0(c: Ctx, h: H, mk: Mk, ev: Set<int>, pl: Map<int, (int, int)>
 /// page by its start bits. Afterwards every marked object is at its
 /// destination under the new map (`slide::slid`), and only the
 /// destinations' words changed.
-pub fn ev_update_heap(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
+pub fn ev_update_heap(c: &Ctx, lk: Lk, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
                       Ghost(ev): Ghost<Set<int>>, Ghost(pl): Ghost<Map<int, (int, int)>>, Ghost(tg): Ghost<Set<int>>,
                       Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
                       Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>,
                       Tracked(lw): Tracked<&Map<(int, int), PointsTo<usize>>>, Tracked(tup): Tracked<&Map<int, PointsTo<usize>>>,
                       Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), c.smin == usize::MAX,
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), c.smin == usize::MAX,
         mbk_ok(h, mk), black_ok(h, mk), forall|x: int| #[trigger] marked(mk, x) ==> mk.black.contains(x),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), bits_ok(*c, *m, h, mk), *mb == mk.mb,
         lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
@@ -654,7 +655,7 @@ pub fn ev_update_heap(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): 
     let mut pi: usize = 0;
     while pi < c.nf
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h),
             mbk_ok(h, mk), black_ok(h, mk), forall|x: int| #[trigger] marked(mk, x) ==> mk.black.contains(x),
             mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), bits_ok(*c, *m, h, mk), *mb == mk.mb,
             lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
@@ -685,14 +686,14 @@ pub fn ev_update_heap(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): 
             let f: usize = *ptr_ref(lp, Tracked(lw.tracked_borrow((p, 0int))));
             if f == TG_MARK {
                 proof { assert(kword(*lw, p) == TG_MARK); }
-                ev_update_target(c, tused, pi, t, Ghost(h), Ghost(mk), Ghost(ev), Ghost(pl), Ghost(fp0),
+                ev_update_target(c, lk, tused, pi, t, Ghost(h), Ghost(mk), Ghost(ev), Ghost(pl), Ghost(fp0),
                                  Tracked(ro), Tracked(tup), Tracked(fp));
             } else {
                 proof {
                     assert(kword(*lw, p) != TG_MARK);
                     if ev.contains(p) { assert(tup[p].value() == 0); }
                 }
-                ev_update_kept(c, m, tused, pi, Ghost(h), Ghost(mk), Ghost(ev), Ghost(tg), Ghost(pl), Ghost(fp0),
+                ev_update_kept(c, lk, m, tused, pi, Ghost(h), Ghost(mk), Ghost(ev), Ghost(tg), Ghost(pl), Ghost(fp0),
                                Tracked(ro), Tracked(mtp), Tracked(mb), Tracked(tup), Tracked(fp));
             }
         }
@@ -706,12 +707,12 @@ pub fn ev_update_heap(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): 
 
 /// Updates the root words `[0, rlen)` of `rptr` (`rv`: their values; every
 /// from-space object they refer to is marked).
-pub fn ev_update_roots(c: &Ctx, tused: *mut usize, rptr: *mut usize, rlen: usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
+pub fn ev_update_roots(c: &Ctx, lk: Lk, tused: *mut usize, rptr: *mut usize, rlen: usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
                        Ghost(ev): Ghost<Set<int>>, Ghost(pl): Ghost<Map<int, (int, int)>>, Ghost(rv): Ghost<Seq<AVal>>,
                        Tracked(ro): Tracked<&Ro>, Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>,
                        Tracked(tup): Tracked<&Map<int, PointsTo<usize>>>, Tracked(rp): Tracked<&mut Map<int, PointsTo<usize>>>)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mbk_ok(h, mk),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mbk_ok(h, mk),
         ev_ok(*c, h, mk, ev, pl), fshape(*c, *fp), fwd_ok(*c, h, mk, ev, pl, *fp, tused, *tup),
         roots_in(*c, h, *old(rp), rptr, rv), rv.len() == rlen,
         forall|i: int| 0 <= i < rv.len() && #[trigger] rv[i] is Ref && from(h, rv[i]->Ref_0) ==> marked(mk, rv[i]->Ref_0),
@@ -721,7 +722,7 @@ pub fn ev_update_roots(c: &Ctx, tused: *mut usize, rptr: *mut usize, rlen: usize
     let mut i: usize = 0;
     while i < rlen
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mbk_ok(h, mk),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mbk_ok(h, mk),
             ev_ok(*c, h, mk, ev, pl), fshape(*c, *fp), fwd_ok(*c, h, mk, ev, pl, *fp, tused, *tup),
             roots_upd(*c, h, mk, pl, *rp, rptr, rv, i as int), rv.len() == rlen, i <= rlen,
             forall|i2: int| 0 <= i2 < rv.len() && #[trigger] rv[i2] is Ref && from(h, rv[i2]->Ref_0) ==> marked(mk, rv[i2]->Ref_0),
@@ -734,7 +735,7 @@ pub fn ev_update_roots(c: &Ctx, tused: *mut usize, rptr: *mut usize, rlen: usize
             assert(slot_ok(*c, h.objs.len() as int, rv[i as int]));
         }
         let w = rd(rptr, i, Ghost(i as int), Tracked(&*rp));
-        let (changed, nw) = ev_word(c, tused, w, Ghost(h), Ghost(rv[i as int]), Ghost(mk), Ghost(ev), Ghost(pl),
+        let (changed, nw) = ev_word(c, lk, tused, w, Ghost(h), Ghost(rv[i as int]), Ghost(mk), Ghost(ev), Ghost(pl),
                                     Tracked(ro), Tracked(fp), Tracked(tup));
         let ghost rp0 = *rp;
         if changed {

@@ -26,6 +26,7 @@ use vstd::prelude::*;
 use vstd::raw_ptr::*;
 use crate::*;
 use crate::model::*;
+use crate::plk::*;
 use crate::layout::*;
 use crate::space::*;
 use crate::cheney::*;
@@ -99,12 +100,12 @@ pub proof fn lemma_uraw_at(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, fp: M
 /// The new word of a slot holding `w` (the encoding of `v` under the old
 /// map): the referent's destination if it is a marked from-space object,
 /// else `w`.
-pub fn new_word(c: &Ctx, m: &MCtx, l: &LCtx, w: usize, Ghost(h): Ghost<H>, Ghost(v): Ghost<AVal>, Ghost(mk): Ghost<Mk>,
+pub fn new_word(c: &Ctx, m: &MCtx, l: &LCtx, lk: Lk, w: usize, Ghost(h): Ghost<H>, Ghost(v): Ghost<AVal>, Ghost(mk): Ghost<Mk>,
                 Ghost(pl): Ghost<Map<int, (int, int)>>, Ghost(rv): Ghost<Seq<AVal>>,
                 Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,
                 Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>, Tracked(lw): Tracked<&Map<(int, int), PointsTo<usize>>>) -> (r: (bool, usize))
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
         placed(*c, *m, *l, h, mk, *lw, pl, rv), *mb == mk.mb,
         w == enc(h.addr, v), slot_ok(*c, h.objs.len() as int, v),
@@ -117,7 +118,10 @@ pub fn new_word(c: &Ctx, m: &MCtx, l: &LCtx, w: usize, Ghost(h): Ghost<H>, Ghost
         if v is Ref && from(h, v->Ref_0) { lemma_from_addr(*c, h, v->Ref_0); }
     }
     if w % 2 == 1 {
+        #[cfg(not(feature = "page-bounds"))]
         let pi = find_page(c, w, Tracked(&ro.ftp));
+        #[cfg(feature = "page-bounds")]
+        let pi = find_page_lk(c, lk, w, Tracked(&ro.ftp));
         if pi < c.nf {
             let ghost j = v->Ref_0;
             let s = ftab_at(c, pi, Tracked(&ro.ftp));
@@ -139,13 +143,13 @@ pub fn new_word(c: &Ctx, m: &MCtx, l: &LCtx, w: usize, Ghost(h): Ghost<H>, Ghost
 
 /// Updates the reference slots of marked object `j` (at word `off` of page
 /// `pi`, which starts at `s`). Returns its size.
-pub fn update_obj(c: &Ctx, m: &MCtx, l: &LCtx, pi: usize, s: usize, off: usize, Ghost(h): Ghost<H>, Ghost(j): Ghost<int>,
+pub fn update_obj(c: &Ctx, m: &MCtx, l: &LCtx, lk: Lk, pi: usize, s: usize, off: usize, Ghost(h): Ghost<H>, Ghost(j): Ghost<int>,
                   Ghost(mk): Ghost<Mk>, Ghost(pl): Ghost<Map<int, (int, int)>>, Ghost(rv): Ghost<Seq<AVal>>,
                   Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,
                   Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>, Tracked(lw): Tracked<&Map<(int, int), PointsTo<usize>>>,
                   Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>) -> (sz: usize)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
         placed(*c, *m, *l, h, mk, *lw, pl, rv), *mb == mk.mb,
         uwords(*c, h, mk, pl, *old(fp), h.loc[j], -1, 0),
@@ -188,7 +192,7 @@ pub fn update_obj(c: &Ctx, m: &MCtx, l: &LCtx, pi: usize, s: usize, off: usize, 
     let mut si = lo_s;
     while si < hi_s
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
             lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
             placed(*c, *m, *l, h, mk, *lw, pl, rv), *mb == mk.mb,
             uwords(*c, h, mk, pl, *fp, cur, j, si as int),
@@ -213,7 +217,7 @@ pub fn update_obj(c: &Ctx, m: &MCtx, l: &LCtx, pi: usize, s: usize, off: usize, 
             }
         }
         let w = rd(page, off + si, Ghost((pi as int, off + si)), Tracked(&*fp));
-        let (changed, nw) = new_word(c, m, l, w, Ghost(h), Ghost(o.words[si as int]), Ghost(mk), Ghost(pl), Ghost(rv),
+        let (changed, nw) = new_word(c, m, l, lk, w, Ghost(h), Ghost(o.words[si as int]), Ghost(mk), Ghost(pl), Ghost(rv),
                                      Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(mb), Tracked(lw));
         let ghost fp0 = *fp;
         if changed {
@@ -262,13 +266,13 @@ pub fn update_obj(c: &Ctx, m: &MCtx, l: &LCtx, pi: usize, s: usize, off: usize, 
 }
 
 /// Updates the slots of every marked object, page by page.
-pub fn update_heap(c: &Ctx, m: &MCtx, l: &LCtx, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>, Ghost(pl): Ghost<Map<int, (int, int)>>,
+pub fn update_heap(c: &Ctx, m: &MCtx, l: &LCtx, lk: Lk, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>, Ghost(pl): Ghost<Map<int, (int, int)>>,
                    Ghost(rv): Ghost<Seq<AVal>>,
                    Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,
                    Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>, Tracked(lw): Tracked<&Map<(int, int), PointsTo<usize>>>,
                    Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
         placed(*c, *m, *l, h, mk, *lw, pl, rv), *mb == mk.mb,
         from_ok(*c, h, *old(fp)),
@@ -287,7 +291,7 @@ pub fn update_heap(c: &Ctx, m: &MCtx, l: &LCtx, Ghost(h): Ghost<H>, Ghost(mk): G
     let mut pi: usize = 0;
     while pi < c.nf
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
             lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
             placed(*c, *m, *l, h, mk, *lw, pl, rv), *mb == mk.mb,
             uwords(*c, h, mk, pl, *fp, (pi as int, 0int), -1, 0), pi <= c.nf,
@@ -298,7 +302,7 @@ pub fn update_heap(c: &Ctx, m: &MCtx, l: &LCtx, Ghost(h): Ghost<H>, Ghost(mk): G
         let mut k: usize = 0;
         while k < c.pw
             invariant
-                ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+                ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
                 lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
                 placed(*c, *m, *l, h, mk, *lw, pl, rv), *mb == mk.mb,
                 uwords(*c, h, mk, pl, *fp, (pi as int, k as int), -1, 0), pi < c.nf, k <= c.pw,
@@ -345,7 +349,7 @@ pub fn update_heap(c: &Ctx, m: &MCtx, l: &LCtx, Ghost(h): Ghost<H>, Ghost(mk): G
                         assert(lt2(h.loc[j2], h.loc[j]) == lt2(h.loc[j2], (pi as int, k as int)));
                     }
                 }
-                let sz = update_obj(c, m, l, pi, s, k2, Ghost(h), Ghost(j), Ghost(mk), Ghost(pl), Ghost(rv),
+                let sz = update_obj(c, m, l, lk, pi, s, k2, Ghost(h), Ghost(j), Ghost(mk), Ghost(pl), Ghost(rv),
                                     Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(mb), Tracked(lw), Tracked(fp));
                 proof {
                     assert forall|j2: int| #[trigger] marked(mk, j2) && fpg(h, j2) == pi implies
@@ -388,13 +392,13 @@ pub open spec fn roots_upd(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, rp: M
 
 /// Updates the root words `[0, rlen)` of `rptr` (`rv`: their values; every
 /// from-space object they refer to is marked).
-pub fn update_roots(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
+pub fn update_roots(c: &Ctx, m: &MCtx, l: &LCtx, lk: Lk, rptr: *mut usize, rlen: usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
                     Ghost(pl): Ghost<Map<int, (int, int)>>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(rvm): Ghost<Seq<AVal>>,
                     Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,
                     Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>, Tracked(lw): Tracked<&Map<(int, int), PointsTo<usize>>>,
                     Tracked(rp): Tracked<&mut Map<int, PointsTo<usize>>>)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
         placed(*c, *m, *l, h, mk, *lw, pl, rvm), *mb == mk.mb,
         roots_in(*c, h, *old(rp), rptr, rv), rv.len() == rlen,
@@ -405,7 +409,7 @@ pub fn update_roots(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, 
     let mut i: usize = 0;
     while i < rlen
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
             lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
             placed(*c, *m, *l, h, mk, *lw, pl, rvm), *mb == mk.mb,
             roots_upd(*c, h, mk, pl, *rp, rptr, rv, i as int), rv.len() == rlen, i <= rlen,
@@ -419,7 +423,7 @@ pub fn update_roots(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, 
             assert(slot_ok(*c, h.objs.len() as int, rv[i as int]));
         }
         let w = rd(rptr, i, Ghost(i as int), Tracked(&*rp));
-        let (changed, nw) = new_word(c, m, l, w, Ghost(h), Ghost(rv[i as int]), Ghost(mk), Ghost(pl), Ghost(rvm),
+        let (changed, nw) = new_word(c, m, l, lk, w, Ghost(h), Ghost(rv[i as int]), Ghost(mk), Ghost(pl), Ghost(rvm),
                                      Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(mb), Tracked(lw));
         let ghost rp0 = *rp;
         if changed {

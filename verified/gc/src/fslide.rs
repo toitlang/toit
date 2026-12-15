@@ -27,6 +27,7 @@ use vstd::prelude::*;
 use vstd::raw_ptr::*;
 use crate::*;
 use crate::model::*;
+use crate::plk::*;
 use crate::layout::*;
 use crate::space::*;
 use crate::cheney::*;
@@ -58,13 +59,13 @@ pub open spec fn fwords(c: Ctx, h: H, mk: Mk, pl: Map<int, (int, int)>, fp: Map<
 
 /// Word `t` of marked object `j`, read under the old map, and its new value
 /// (`update::new_word` for a reference slot, the word itself otherwise).
-pub fn fused_word(c: &Ctx, m: &MCtx, l: &LCtx, v0: usize, t: usize, lo_s: usize, hi_s: usize,
+pub fn fused_word(c: &Ctx, m: &MCtx, l: &LCtx, lk: Lk, v0: usize, t: usize, lo_s: usize, hi_s: usize,
                   Ghost(h): Ghost<H>, Ghost(j): Ghost<int>, Ghost(mk): Ghost<Mk>, Ghost(pl): Ghost<Map<int, (int, int)>>,
                   Ghost(rv): Ghost<Seq<AVal>>,
                   Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,
                   Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>, Tracked(lw): Tracked<&Map<(int, int), PointsTo<usize>>>) -> (v: usize)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
         placed(*c, *m, *l, h, mk, *lw, pl, rv), *mb == mk.mb,
         marked(mk, j), from(h, j), lo_s == lay(obj(h, j)).lo, hi_s == lay(obj(h, j)).hi, t < size(h, j),
@@ -84,7 +85,7 @@ pub fn fused_word(c: &Ctx, m: &MCtx, l: &LCtx, v0: usize, t: usize, lo_s: usize,
                 assert(marked(mk, o.words[t as int]->Ref_0));
             }
         }
-        let (_changed, nw) = new_word(c, m, l, v0, Ghost(h), Ghost(o.words[t as int]), Ghost(mk), Ghost(pl), Ghost(rv),
+        let (_changed, nw) = new_word(c, m, l, lk, v0, Ghost(h), Ghost(o.words[t as int]), Ghost(mk), Ghost(pl), Ghost(rv),
                                       Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(mb), Tracked(lw));
         nw
     } else {
@@ -100,7 +101,7 @@ pub fn fused_word(c: &Ctx, m: &MCtx, l: &LCtx, v0: usize, t: usize, lo_s: usize,
 /// Moves marked object `j` (at word `off` of page `pi`, start `s`) to its
 /// destination (page `dp` starting at `ds`, word `doff_`), translating its
 /// reference slots on the way, and raises the destination page's top.
-pub fn fslide_obj(c: &Ctx, m: &MCtx, l: &LCtx, pi: usize, s: usize, off: usize, dp: usize, ds: usize, dof: usize, tused: *mut usize,
+pub fn fslide_obj(c: &Ctx, m: &MCtx, l: &LCtx, lk: Lk, pi: usize, s: usize, off: usize, dp: usize, ds: usize, dof: usize, tused: *mut usize,
                   Ghost(h): Ghost<H>, Ghost(j): Ghost<int>, Ghost(mk): Ghost<Mk>, Ghost(pl): Ghost<Map<int, (int, int)>>,
                   Ghost(tn): Ghost<int>, Ghost(rv): Ghost<Seq<AVal>>,
                   Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,
@@ -108,7 +109,7 @@ pub fn fslide_obj(c: &Ctx, m: &MCtx, l: &LCtx, pi: usize, s: usize, off: usize, 
                   Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
                   Tracked(tup): Tracked<&mut Map<int, PointsTo<usize>>>) -> (sz: usize)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h),
         mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
         placed(*c, *m, *l, h, mk, *lw, pl, rv), *mb == mk.mb, mbk_ok(h, mk), place_ok(*c, h, mk, pl),
         fwords(*c, h, mk, pl, *old(fp), h.loc[j], -1, 0),
@@ -149,7 +150,7 @@ pub fn fslide_obj(c: &Ctx, m: &MCtx, l: &LCtx, pi: usize, s: usize, off: usize, 
     let mut t: usize = 0;
     while t < sz
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), heap_ok(*c, h),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), heap_ok(*c, h),
             mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp), lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
             placed(*c, *m, *l, h, mk, *lw, pl, rv), *mb == mk.mb,
             mbk_ok(h, mk), place_ok(*c, h, mk, pl), lo_s == lay(o).lo, hi_s == lay(o).hi,
@@ -171,7 +172,7 @@ pub fn fslide_obj(c: &Ctx, m: &MCtx, l: &LCtx, pi: usize, s: usize, off: usize, 
             assert((dof + t) * W <= c.pw * W) by (nonlinear_arith) requires dof + t <= c.pw, W > 0;
         }
         let v0 = rd(page, off + t, Ghost((pi as int, off + t)), Tracked(&*fp));
-        let v = fused_word(c, m, l, v0, t, lo_s, hi_s, Ghost(h), Ghost(j), Ghost(mk), Ghost(pl), Ghost(rv),
+        let v = fused_word(c, m, l, lk, v0, t, lo_s, hi_s, Ghost(h), Ghost(j), Ghost(mk), Ghost(pl), Ghost(rv),
                            Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(mb), Tracked(lw));
         let ghost fp0 = *fp;
         wr(dpage, dof + t, v, Ghost((dp as int, dof + t)), Tracked(fp));
@@ -322,13 +323,13 @@ pub fn fslide_obj(c: &Ctx, m: &MCtx, l: &LCtx, pi: usize, s: usize, off: usize, 
 /// THE FUSED UPDATE AND SLIDE: translates and slides every marked object,
 /// page by page, from the from-space words; returns the number of pages in
 /// use. The result is the slide's (`slide::slid_pages`).
-pub fn fslide(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
+pub fn fslide(c: &Ctx, m: &MCtx, l: &LCtx, lk: Lk, tused: *mut usize, Ghost(h): Ghost<H>, Ghost(mk): Ghost<Mk>,
              Ghost(pl): Ghost<Map<int, (int, int)>>, Ghost(rv): Ghost<Seq<AVal>>,
              Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>, Tracked(ltp): Tracked<&Map<int, PointsTo<usize>>>,
              Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>, Tracked(lw): Tracked<&Map<(int, int), PointsTo<usize>>>,
              Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>, Tracked(tup): Tracked<&mut Map<int, PointsTo<usize>>>) -> (tn: usize)
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
         lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
         placed(*c, *m, *l, h, mk, *lw, pl, rv), *mb == mk.mb,
         from_ok(*c, h, *old(fp)),
@@ -383,7 +384,7 @@ pub fn fslide(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>
     let mut pi: usize = 0;
     while pi < c.nf
         invariant
-            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+            ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
             lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
             placed(*c, *m, *l, h, mk, *lw, pl, rv), *mb == mk.mb,
             fwords(*c, h, mk, pl, *fp, (pi as int, 0int), -1, 0),
@@ -395,7 +396,7 @@ pub fn fslide(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>
         let mut k: usize = 0;
         while k < c.pw
             invariant
-                ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
+                ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp), heap_ok(*c, h), mctx_ok(*c, *m), mtab_ok(*c, *m, *mtp),
                 lctx_ok(*c, *l), ltab_ok(*c, *l, *ltp),
                 placed(*c, *m, *l, h, mk, *lw, pl, rv), *mb == mk.mb,
                 fwords(*c, h, mk, pl, *fp, (pi as int, k as int), -1, 0),
@@ -450,7 +451,7 @@ pub fn fslide(c: &Ctx, m: &MCtx, l: &LCtx, tused: *mut usize, Ghost(h): Ghost<H>
                 if dp + 1 > tn {
                     tn = dp + 1;
                 }
-                let sz = fslide_obj(c, m, l, pi, s, k2, dp, ds, dof, tused, Ghost(h), Ghost(j), Ghost(mk), Ghost(pl), Ghost(tn as int), Ghost(rv),
+                let sz = fslide_obj(c, m, l, lk, pi, s, k2, dp, ds, dof, tused, Ghost(h), Ghost(j), Ghost(mk), Ghost(pl), Ghost(tn as int), Ghost(rv),
                                     Tracked(ro), Tracked(mtp), Tracked(ltp), Tracked(mb), Tracked(lw), Tracked(fp), Tracked(tup));
                 proof {
                     assert forall|j2: int| #[trigger] marked(mk, j2) && fpg(h, j2) == pi implies

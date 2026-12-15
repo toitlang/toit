@@ -32,6 +32,7 @@ use vstd::prelude::*;
 use vstd::raw_ptr::*;
 use crate::*;
 use crate::model::*;
+use crate::plk::*;
 use crate::layout::*;
 use crate::space::*;
 use crate::cheney::*;
@@ -67,12 +68,12 @@ pub proof fn lemma_kept_addr(c: Ctx, h: H, mk: Mk, ev: Set<int>, pl: Map<int, (i
 
 /// The new word of a slot holding `w` (the encoding of `v` under the old
 /// map): the forwarding word of a referent on a page with top 0, else `w`.
-pub fn ev_word(c: &Ctx, tused: *mut usize, w: usize, Ghost(h): Ghost<H>, Ghost(v): Ghost<AVal>, Ghost(mk): Ghost<Mk>,
+pub fn ev_word(c: &Ctx, lk: Lk, tused: *mut usize, w: usize, Ghost(h): Ghost<H>, Ghost(v): Ghost<AVal>, Ghost(mk): Ghost<Mk>,
                Ghost(ev): Ghost<Set<int>>, Ghost(pl): Ghost<Map<int, (int, int)>>,
                Tracked(ro): Tracked<&Ro>, Tracked(fp): Tracked<&Map<(int, int), PointsTo<usize>>>,
                Tracked(tup): Tracked<&Map<int, PointsTo<usize>>>) -> (r: (bool, usize))
     requires
-        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mbk_ok(h, mk),
+        ctx_ok(*c), fpages_ok(*c), lk_ok(*c, lk), ftab_ok(*c, ro.ftp), heap_ok(*c, h), mbk_ok(h, mk),
         ev_ok(*c, h, mk, ev, pl), fshape(*c, *fp), fwd_ok(*c, h, mk, ev, pl, *fp, tused, *tup),
         w == enc(h.addr, v), slot_ok(*c, h.objs.len() as int, v),
         v is Ref && from(h, v->Ref_0) ==> marked(mk, v->Ref_0),
@@ -84,7 +85,10 @@ pub fn ev_word(c: &Ctx, tused: *mut usize, w: usize, Ghost(h): Ghost<H>, Ghost(v
         if v is Ref && from(h, v->Ref_0) { lemma_from_addr(*c, h, v->Ref_0); }
     }
     if w % 2 == 1 {
+        #[cfg(not(feature = "page-bounds"))]
         let pi = find_page(c, w, Tracked(&ro.ftp));
+        #[cfg(feature = "page-bounds")]
+        let pi = find_page_lk(c, lk, w, Tracked(&ro.ftp));
         if pi < c.nf {
             let ghost j = v->Ref_0;
             proof {

@@ -28,10 +28,12 @@
 //! - Pages contiguous from the first (the address span is exactly the
 //!   pages, and the page size a power of two): the page is the quotient,
 //!   without a table read.
-//! - Few holes (the span exceeds the pages by at most a quarter): the
-//!   guess and the bracketed search (`space::find_page` as it was).
-//! - Many holes (several processes' pages interleaved): the binary search
-//!   at once (the guess would not hit).
+//! - Otherwise, when at least half the pages are where the guess from page
+//!   0 looks (a single heap with holes): the guess and the bracketed search
+//!   (`space::find_page` as it was).
+//! - Else (several processes' pages interleaved): the binary search at
+//!   once (the guess would not hit). Counting the guessed pages is a loop
+//!   over the table once per collection; it only chooses the search.
 //!
 //! Without the feature `Lk` has no fields and `lk_ok` holds: the device
 //! code passes an empty value and looks up as before.
@@ -44,8 +46,8 @@ use crate::space::*;
 
 verus! {
 
-/// The collection's knowledge of its page table (`lk_ok`). `mode`: 0 many
-/// holes, 1 few holes, else the pages are contiguous and `mode` is the
+/// The collection's knowledge of its page table (`lk_ok`). `mode`: 0 the binary
+/// search, 1 the guess and the bracket, else the pages are contiguous and `mode` is the
 /// page size's log2.
 #[derive(Clone, Copy)]
 pub struct Lk {
@@ -132,11 +134,36 @@ pub fn make_lk(c: &Ctx, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>) -> (l
         if span == l * pb {
             proof { lemma_contig(*c); }
             mode = sh;
-        } else if span / pb <= l + l / 4 {
+        } else if 2 * guessed(c, s0, sh, Tracked(ftp)) >= nf {
             mode = 1;
         }
     }
     Lk { lo: s0, hi, mode }
+}
+
+/// The pages the guess finds (those whose start is at the guessed page
+/// index from page 0): only a heuristic for the choice of the search.
+#[cfg(feature = "page-bounds")]
+fn guessed(c: &Ctx, s0: usize, sh: usize, Tracked(ftp): Tracked<&Map<int, PointsTo<usize>>>) -> (n: usize)
+    requires ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c), c.nf >= 1, s0 == fs(*c, 0), sh == 12 || sh == 15,
+    ensures n <= c.nf,
+{
+    let mut n: usize = 0;
+    let mut i: usize = 1;
+    while i < c.nf
+        invariant
+            ctx_ok(*c), ftab_ok(*c, *ftp), fpages_ok(*c), c.nf >= 1, s0 == fs(*c, 0), sh == 12 || sh == 15,
+            1 <= i <= c.nf, n < i,
+        decreases c.nf - i,
+    {
+        let s = ftab_at(c, i, Tracked(ftp));
+        proof { assert(fs(*c, 0) + pbytes(*c) <= fs(*c, i as int)); }
+        if (s - s0) >> sh == i {
+            n += 1;
+        }
+        i += 1;
+    }
+    n + 1
 }
 
 /// Without the feature: the empty value.

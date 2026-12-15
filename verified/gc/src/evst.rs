@@ -730,13 +730,13 @@ pub fn collect_ev(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, np
         return Some((lw, 0, Tracked(mk), Ghost(Set::<int>::empty()), Ghost(Set::<int>::empty()), Ghost(ploc(hf, mk))));
     }
     let ghost fp1 = st.fp;
-    ev_update_heap(c, m, l, tused, Ghost(hf), Ghost(mk), Ghost(ev), Ghost(pl), Ghost(tg), Tracked(ro), Tracked(mtp), Tracked(ltp),
+    ev_update_heap(c, lk, m, l, tused, Ghost(hf), Ghost(mk), Ghost(ev), Ghost(pl), Ghost(tg), Tracked(ro), Tracked(mtp), Tracked(ltp),
                    Tracked(&mk.mb), Tracked(&*lwm), Tracked(&*tup), Tracked(&mut st.fp));
     let ghost fp2 = st.fp;
     proof {
         lemma_fwd_frame(*c, hf, mk, ev, pl, fp1, fp2, tused, *tup);
     }
-    ev_update_roots(c, tused, rptr, rlen, Ghost(hf), Ghost(mk), Ghost(ev), Ghost(pl), Ghost(rv), Tracked(ro), Tracked(&st.fp),
+    ev_update_roots(c, lk, tused, rptr, rlen, Ghost(hf), Ghost(mk), Ghost(ev), Ghost(pl), Ghost(rv), Tracked(ro), Tracked(&st.fp),
                     Tracked(&*tup), Tracked(&mut st.rp));
     let ghost stg = ip_st(*c, hf, mk, pl, st.fp, st.rp, *tup, c.nf as int);
     proof {
