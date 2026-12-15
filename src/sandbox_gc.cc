@@ -83,6 +83,19 @@ enum SandboxGcMode {
   SANDBOX_GC_RUST_INPLACE_MINOR,      // Untrusted processes.
   SANDBOX_GC_RUST_INPLACE_MINOR_ALL,  // Every format-2 process.
 #endif
+#if defined(TOIT_SANDBOX_RUST_GC_GEN) && defined(TOIT_SANDBOX_RUST_GC_SWEEP)
+  // The proved minor collection with the sweep modes' full collections
+  // (both CMake options, hosts only; verified/gc/GENSWEEP.md, PROPOSED):
+  // minor collections as in the minor modes, full ones swept or compacted
+  // by the sweep modes' policy.
+  SANDBOX_GC_RUST_MINOR_SWEEP,      // Untrusted processes.
+  SANDBOX_GC_RUST_MINOR_SWEEP_ALL,  // Every format-2 process.
+#endif
+#if defined(TOIT_SANDBOX_RUST_GC_GEN) && defined(TOIT_SANDBOX_RUST_GC_EVACUATE)
+  // The same with the evacuate modes' full collections.
+  SANDBOX_GC_RUST_MINOR_EVACUATE,      // Untrusted processes.
+  SANDBOX_GC_RUST_MINOR_EVACUATE_ALL,  // Every format-2 process.
+#endif
 };
 
 // Which heaps the proved collector collects: none (the generational
@@ -154,6 +167,18 @@ static SandboxGcMode sandbox_gc_mode() {
     } else if (strcmp(value, "rust-inplace-minor-all") == 0) {
       mode = SANDBOX_GC_RUST_INPLACE_MINOR_ALL;
 #endif
+#if defined(TOIT_SANDBOX_RUST_GC_GEN) && defined(TOIT_SANDBOX_RUST_GC_SWEEP)
+    } else if (strcmp(value, "rust-minor-sweep") == 0) {
+      mode = SANDBOX_GC_RUST_MINOR_SWEEP;
+    } else if (strcmp(value, "rust-minor-sweep-all") == 0) {
+      mode = SANDBOX_GC_RUST_MINOR_SWEEP_ALL;
+#endif
+#if defined(TOIT_SANDBOX_RUST_GC_GEN) && defined(TOIT_SANDBOX_RUST_GC_EVACUATE)
+    } else if (strcmp(value, "rust-minor-evacuate") == 0) {
+      mode = SANDBOX_GC_RUST_MINOR_EVACUATE;
+    } else if (strcmp(value, "rust-minor-evacuate-all") == 0) {
+      mode = SANDBOX_GC_RUST_MINOR_EVACUATE_ALL;
+#endif
     } else if (strcmp(value, "generational") != 0) {
       fprintf(stderr, "TOIT_SANDBOX_GC=%s: not a collector this VM has (CMake TOIT_SANDBOX_RUST_GC,"
                       " TOIT_SANDBOX_GC_PROTOTYPES); using the generational collector\n", value);
@@ -182,6 +207,12 @@ static bool sandbox_rust_gc_selected() {
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
   if (mode == SANDBOX_GC_RUST_INPLACE_MINOR || mode == SANDBOX_GC_RUST_INPLACE_MINOR_ALL) return true;
 #endif
+#if defined(TOIT_SANDBOX_RUST_GC_GEN) && defined(TOIT_SANDBOX_RUST_GC_SWEEP)
+  if (mode == SANDBOX_GC_RUST_MINOR_SWEEP || mode == SANDBOX_GC_RUST_MINOR_SWEEP_ALL) return true;
+#endif
+#if defined(TOIT_SANDBOX_RUST_GC_GEN) && defined(TOIT_SANDBOX_RUST_GC_EVACUATE)
+  if (mode == SANDBOX_GC_RUST_MINOR_EVACUATE || mode == SANDBOX_GC_RUST_MINOR_EVACUATE_ALL) return true;
+#endif
   return mode == SANDBOX_GC_RUST_INPLACE || mode == SANDBOX_GC_RUST_INPLACE_ALL ||
          mode == SANDBOX_GC_RUST_INPLACE_GEN || mode == SANDBOX_GC_RUST_INPLACE_GEN_ALL;
 }
@@ -194,6 +225,13 @@ static bool sandbox_rust_sweep_selected() {
   // The evacuate modes are sweep modes (their waste trigger evacuates).
   if (mode == SANDBOX_GC_RUST_EVACUATE || mode == SANDBOX_GC_RUST_EVACUATE_ALL) return true;
 #endif
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+  // The combined modes' full collections are the sweep modes'.
+  if (mode == SANDBOX_GC_RUST_MINOR_SWEEP || mode == SANDBOX_GC_RUST_MINOR_SWEEP_ALL) return true;
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  if (mode == SANDBOX_GC_RUST_MINOR_EVACUATE || mode == SANDBOX_GC_RUST_MINOR_EVACUATE_ALL) return true;
+#endif
+#endif
   return mode == SANDBOX_GC_RUST_SWEEP || mode == SANDBOX_GC_RUST_SWEEP_ALL;
 }
 #endif
@@ -201,6 +239,9 @@ static bool sandbox_rust_sweep_selected() {
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
 static bool sandbox_rust_evacuate_selected() {
   SandboxGcMode mode = sandbox_gc_mode();
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+  if (mode == SANDBOX_GC_RUST_MINOR_EVACUATE || mode == SANDBOX_GC_RUST_MINOR_EVACUATE_ALL) return true;
+#endif
   return mode == SANDBOX_GC_RUST_EVACUATE || mode == SANDBOX_GC_RUST_EVACUATE_ALL;
 }
 #endif
@@ -208,6 +249,12 @@ static bool sandbox_rust_evacuate_selected() {
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
 static bool sandbox_rust_minor_selected() {
   SandboxGcMode mode = sandbox_gc_mode();
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+  if (mode == SANDBOX_GC_RUST_MINOR_SWEEP || mode == SANDBOX_GC_RUST_MINOR_SWEEP_ALL) return true;
+#endif
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  if (mode == SANDBOX_GC_RUST_MINOR_EVACUATE || mode == SANDBOX_GC_RUST_MINOR_EVACUATE_ALL) return true;
+#endif
   return mode == SANDBOX_GC_RUST_INPLACE_MINOR || mode == SANDBOX_GC_RUST_INPLACE_MINOR_ALL;
 }
 #endif
@@ -237,6 +284,14 @@ bool sandbox_copying_gc_wanted(Process* process) {
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
     case SANDBOX_GC_RUST_INPLACE_MINOR: return process->policy()->is_untrusted() && process->program()->is_format2();
     case SANDBOX_GC_RUST_INPLACE_MINOR_ALL: return process->program()->is_format2();
+#endif
+#if defined(TOIT_SANDBOX_RUST_GC_GEN) && defined(TOIT_SANDBOX_RUST_GC_SWEEP)
+    case SANDBOX_GC_RUST_MINOR_SWEEP: return process->policy()->is_untrusted() && process->program()->is_format2();
+    case SANDBOX_GC_RUST_MINOR_SWEEP_ALL: return process->program()->is_format2();
+#endif
+#if defined(TOIT_SANDBOX_RUST_GC_GEN) && defined(TOIT_SANDBOX_RUST_GC_EVACUATE)
+    case SANDBOX_GC_RUST_MINOR_EVACUATE: return process->policy()->is_untrusted() && process->program()->is_format2();
+    case SANDBOX_GC_RUST_MINOR_EVACUATE_ALL: return process->program()->is_format2();
 #endif
   }
   return false;
@@ -1498,6 +1553,15 @@ class SandboxRustCollector {
   // page list (TwoSpaceHeap::rust_gen_after_full).
   Chunk** chunks() const { return chunks_; }
   uword* tused() const { return tused_; }
+  // The kept pages with live objects, chunks()[0 .. gen_kept()) (after a
+  // sweep or an evacuation: apply_sweep moves the pages with a non-zero
+  // new top to the front in table order, then the spare page, if kept).
+  uword gen_kept() const {
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+    if (sweep_) return kept_pages_;
+#endif
+    return tn_;
+  }
   // A minor collection of the young pages (TOIT_SANDBOX_RUST_GC_GEN):
   // MINOR_DONE, or MINOR_FALLBACK when nothing changed and a full collection
   // must run instead (the root buffer filled up, a table check failed, or
@@ -2800,6 +2864,28 @@ void SandboxRustCollector::apply_sweep(ObjectHeap* roots, Chunk** chunks, uword*
   tn_ = kept + (spare ? 1 : 0);
   heap_->copying_closed_used_ = closed;
   heap_->copying_waste_ = waste_bytes_;
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+  // With generations (the combined modes; GENSWEEP.md): the kept pages are
+  // the next old pages, in the page list's order (the pages with a non-zero
+  // top in table order) with their new tops, then the spare page:
+  // TwoSpaceHeap::rust_gen_after_full takes them from the front of the
+  // tables (gen_kept()). The rest of the tables is not read again.
+  if (heap_->rust_gen_) {
+    Chunk* spare_page = spare ? chunks[first_free] : null;
+    uword j = 0;
+    for (uword i = 0; i < nf_; i++) {
+      if (tused[i] == 0) continue;
+      chunks[j] = chunks[i];
+      tused[j] = tused[i];
+      j++;
+    }
+    if (j != kept) FATAL("sandbox Rust GC: %zu kept pages, %zu counted (sweep)", static_cast<size_t>(kept), static_cast<size_t>(j));
+    if (spare) {
+      chunks[j] = spare_page;
+      tused[j] = 0;
+    }
+  }
+#endif
 }
 
 #ifndef TOIT_FREERTOS
@@ -3025,7 +3111,17 @@ void SandboxRustCollector::verify_sweep(Chunk** chunks, uword* tused) {
 // decides between a sweep and a compaction.
 // TOIT_SANDBOX_GC_SWEEP_FORCE=compact|sweep|evacuate (tests): every decision
 // that the rules above leave to the size and waste rules (evacuate: in the
-// evacuate modes only; elsewhere it sweeps).
+// evacuate modes only; elsewhere it sweeps); cycle: sweep, evacuate,
+// compact in turn.
+// In the combined modes (TOIT_SANDBOX_GC=rust-minor-sweep[-all],
+// rust-minor-evacuate[-all]; CMake TOIT_SANDBOX_RUST_GC_GEN with _SWEEP or
+// _EVACUATE, hosts; verified/gc/GENSWEEP.md, PROPOSED) a collection is a
+// minor one by the minor modes' rules (TwoSpaceHeap::collect: not trying
+// hard, generations on, no full collection owed, and the heap below its
+// limit); otherwise it is a full one and every rule above decides its kind
+// unchanged. A minor collection takes no page and frees only young pages,
+// so the rules that make a heap's refusals those of compaction alone (the
+// try-hard rule) keep their reason.
 enum RustSweepReason {
   SWEEP_SWEEP, SWEEP_HARD, SWEEP_BOUND, SWEEP_QUOTA, SWEEP_SMALL, SWEEP_WASTE, SWEEP_FORCED, SWEEP_OTHER, SWEEP_EVAC, SWEEP_REASONS
 };
@@ -3068,8 +3164,18 @@ static int rust_sweep_force() {
     if (value != null && strcmp(value, "compact") == 0) force = 1;
     if (value != null && strcmp(value, "sweep") == 0) force = 2;
     if (value != null && strcmp(value, "evacuate") == 0) force = 3;
+    if (value != null && strcmp(value, "cycle") == 0) force = 4;
   }
   return force;
+}
+
+// TOIT_SANDBOX_GC_SWEEP_FORCE=cycle (tests, the combined modes): the
+// decisions left to the size and waste rules cycle through a sweep, an
+// evacuation (in the evacuate modes; elsewhere a sweep) and a compaction,
+// counted over the whole VM.
+static int rust_sweep_cycle_next() {
+  static std::atomic<uint32> counter{0};
+  return static_cast<int>(counter.fetch_add(1, std::memory_order_relaxed) % 3);
 }
 
 bool TwoSpaceHeap::rust_sweep_decide(bool try_hard, int why) {
@@ -3095,9 +3201,15 @@ bool TwoSpaceHeap::rust_sweep_decide(bool try_hard, int why) {
     // memory) against the quota.
     reason = SWEEP_QUOTA;
   } else if (rust_sweep_force() != 0) {
-    reason = rust_sweep_force() == 1 ? SWEEP_FORCED : SWEEP_SWEEP;
+    int force = rust_sweep_force();
+    if (force == 4) {
+      // cycle: sweep, evacuate, compact.
+      int step = rust_sweep_cycle_next();
+      force = step == 0 ? 2 : step == 1 ? 3 : 1;
+    }
+    reason = force == 1 ? SWEEP_FORCED : SWEEP_SWEEP;
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
-    if (rust_sweep_force() == 3 && rust_evac_) reason = SWEEP_EVAC;
+    if (force == 3 && rust_evac_) reason = SWEEP_EVAC;
 #endif
   } else if (size() < rust_sweep_min_bytes()) {
     reason = SWEEP_SMALL;
@@ -3293,6 +3405,16 @@ static word rust_gen_freed_pct() {
   return value;
 }
 
+// TOIT_SANDBOX_GC_GEN_FULL_EVERY (tests; TwoSpaceHeap::collect): whether
+// this collection, which would be a minor one, is a full one instead.
+static bool rust_gen_full_every_due() {
+  static word every = -1;
+  static std::atomic<uint32> counter{0};
+  if (every < 0) every = rust_gen_env("TOIT_SANDBOX_GC_GEN_FULL_EVERY", 0);
+  if (every == 0) return false;
+  return (counter.fetch_add(1, std::memory_order_relaxed) + 1) % static_cast<uint32>(every) == 0;
+}
+
 static uword rust_gen_room_min() {
   static word value = -1;
   if (value < 0) value = Utils::max<word>(rust_gen_env("TOIT_SANDBOX_GC_GEN_ROOM", 4096), 1);
@@ -3450,7 +3572,11 @@ void TwoSpaceHeap::rust_gen_after_full(bool ran, uword pages_since, uword pages_
     return;
   }
   // The kept pages, in table (address) order with their new tops, are the
-  // old pages (T2; their tiling: tiling::lemma_kept_otiled).
+  // old pages (T2; their tiling: tiling::lemma_kept_otiled). After a sweep
+  // or an evacuation (the combined modes, GENSWEEP.md, PROPOSED) they are
+  // the pages with a non-zero new top, in table order (apply_sweep moved
+  // them to the front of the tables), their fillers below the tops (their
+  // tiling: gsweep::theorem_sw_next_minor, theorem_ev_next_minor).
   rust_gen_old_bytes_ = 0;
   for (uword i = 0; i < tn; i++) {
     rust_gen_old_[i] = chunks[i];
@@ -3459,6 +3585,38 @@ void TwoSpaceHeap::rust_gen_after_full(bool ran, uword pages_since, uword pages_
     rust_gen_clear_cards(chunks[i], false);
   }
   rust_gen_old_count_ = tn;
+#ifndef TOIT_FREERTOS
+  // Verify mode: the records are the page list's first pages, each old page
+  // is tiled by objects and one-word fillers up to its used words (T1's E6
+  // for the next minor collection: tiling::lemma_kept_otiled after a
+  // compaction, gsweep::theorem_sw_next_minor / theorem_ev_next_minor after
+  // a sweep or an evacuation) and its cards are clear.
+  if (gc_verify_enabled()) {
+    uword index = 0;
+    for (auto chunk : semi_space_.chunk_list_) {
+      if (index < tn && chunk != rust_gen_old_[index]) FATAL("sandbox Rust GC: old page %zu is not the page list's", static_cast<size_t>(index));
+      index++;
+    }
+    if (index < tn) FATAL("sandbox Rust GC: %zu old pages, the page list has %zu", static_cast<size_t>(tn), static_cast<size_t>(index));
+    Program* program = process_heap_->program();
+    for (uword p = 0; p < tn; p++) {
+      uword current = rust_gen_old_[p]->start();
+      uword end = current + (rust_gen_used_[p] << WORD_SHIFT);
+      while (current < end) {
+        uword size = HeapObject::from_address(current)->size(program);
+        if (size == 0 || current + size > end) {
+          FATAL("sandbox Rust GC: old page %zu is not tiled at %p after a full collection", static_cast<size_t>(p), reinterpret_cast<void*>(current));
+        }
+        current += size;
+      }
+      uint8* card = GcMetadata::remembered_set_for(rust_gen_old_[p]->start());
+      uint8* card_end = GcMetadata::remembered_set_for(rust_gen_old_[p]->end());
+      for (; card < card_end; card++) {
+        if (*card != GcMetadata::NO_NEW_SPACE_POINTERS) FATAL("sandbox Rust GC: old page %zu has a dirty card after a full collection", static_cast<size_t>(p));
+      }
+    }
+  }
+#endif
   if (!rust_gen_active()) {
     // Generations off (the old space under TOIT_SANDBOX_GC_GEN_MIN_KB): the
     // next collection is a full one whatever is allocated where (the old
@@ -3619,6 +3777,12 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   if (total <= no) return MINOR_FALLBACK;  // No young page.
   nf_ = total - no;
   young_bytes_ = heap->new_space_used() - heap->rust_gen_old_bytes_;
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+  // After a sweep the used bytes leave out the old pages' fillers
+  // (copying_waste_), which rust_gen_old_bytes_ (the old pages' used words)
+  // counts.
+  young_bytes_ += heap->copying_waste_;
+#endif
   RootSlots counter;
   roots->iterate_roots(&counter);
   word nroots = counter.count;
@@ -3793,11 +3957,18 @@ class RustMinorCardCheck : public RootCallback {
 void SandboxRustCollector::verify_minor_before(Chunk** chunks, uword nf, HeapObject* running) {
   if (!gc_verify_enabled()) return;
   RustMinorCardCheck checker(program_, chunks, nf);
+  // A sweep's one-word fillers (the combined modes): stepped over, as the
+  // card scan does (gscan::scan_page).
+  uword filler = reinterpret_cast<uword>(FreeListRegion::single_free_word_header());
   for (uword p = 0; p < heap_->rust_gen_old_count_; p++) {
     uword start = heap_->rust_gen_old_[p]->start();
     uword end = start + (heap_->rust_gen_used_[p] << WORD_SHIFT);
     uword current = start;
     while (current < end) {
+      if (*reinterpret_cast<uword*>(current) == filler) {
+        current += WORD_SIZE;
+        continue;
+      }
       HeapObject* object = HeapObject::from_address(current);
       uword size = object->size(program_);
       if (size == 0 || current + size > end) {
@@ -3918,9 +4089,15 @@ void SandboxRustCollector::verify_minor_after(Chunk** young, uword nf, uword tn,
   qsort(freed, freed_count, sizeof(RustMinorPage), rust_minor_page_compare);
   for (uword p = 0; p < count; p++) pages[p].visited = bitmaps + p * bitmap_words;
   for (uword i = 0; i < nf; i++) GcMetadata::clear_mark_bits_for_chunk(young[i]);
+  // A sweep's one-word fillers (the combined modes, GENSWEEP.md) tile the
+  // old pages too, but they are no objects: a reference to one fails the
+  // check below (the sweep's own check, verify_sweep).
+  uword filler = reinterpret_cast<uword>(FreeListRegion::single_free_word_header());
   for (uword p = 0; p < count; p++) {
     for (uword current = pages[p].start; current < pages[p].top; ) {
-      *GcMetadata::mark_bits_for(current) |= 1u << ((current >> WORD_SHIFT) & 31);
+      if (*reinterpret_cast<uword*>(current) != filler) {
+        *GcMetadata::mark_bits_for(current) |= 1u << ((current >> WORD_SHIFT) & 31);
+      }
       uword size = HeapObject::from_address(current)->size(program_);
       if (size == 0 || current + size > pages[p].top) {
         FATAL("sandbox Rust GC (minor): a page is not tiled at %p after the collection", reinterpret_cast<void*>(current));
@@ -3934,6 +4111,10 @@ void SandboxRustCollector::verify_minor_after(Chunk** young, uword nf, uword tn,
   heap_->process_heap_->iterate_finalization_roots(&checker);
   for (uword p = 0; p < count; p++) {
     for (uword current = pages[p].start; current < pages[p].top; ) {
+      if (*reinterpret_cast<uword*>(current) == filler) {
+        current += WORD_SIZE;
+        continue;
+      }
       HeapObject* object = HeapObject::from_address(current);
       object->roots_do(program_, &checker);
       current += object->size(program_);
@@ -4513,6 +4694,12 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
         // has doubled since the last full collection), the last minor freed
         // too little, a page could not be had, or the caller tries hard.
         bool minor = !try_hard && rust_gen_minor_allowed() && max_external_allocation() >= TOIT_PAGE_SIZE;
+        // Test knob TOIT_SANDBOX_GC_GEN_FULL_EVERY=N: every N-th collection
+        // that would be a minor one is a full one, not trying hard (so that
+        // the sweep modes' policy decides its kind: with
+        // TOIT_SANDBOX_GC_SWEEP_FORCE=cycle, sweeps, evacuations and
+        // compactions in turn).
+        if (minor && rust_gen_full_every_due()) minor = false;
         // Why a full collection (GCGEN2 statistics).
         gen_why = try_hard ? RUST_GEN_WHY_HARD
             : rust_gen_full_next_ ? rust_gen_next_why_
@@ -4697,7 +4884,7 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
       if (rust_gen_) {
         rust_gen_after_full(!collector.skipped(), gen_pages_since, collector.pages_before(), collector.chunks(),
-                            collector.tused(), collector.pages_after(), collector.kept_spare());
+                            collector.tused(), collector.gen_kept(), collector.kept_spare());
         if (collector.skipped()) rust_gen_skipped_++;
         if (!collector.skipped()) {
           uint64 us = OS::get_monotonic_time() - gen_start;

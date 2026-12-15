@@ -21,6 +21,13 @@ Run in verify mode (TOIT_SANDBOX_GC_VERIFY=1): before each minor collection
   collection owed after an old page's tail was reopened at the heap's limit
   is skipped; no minor collection may run before a full collection that
   ran).
+
+The same modes run with the sweep modes' full collections
+  (TOIT_SANDBOX_GC=rust-minor-sweep-all, rust-minor-evacuate-all;
+  verified/gc/GENSWEEP.md): with TOIT_SANDBOX_GC_GEN_FULL_EVERY=5 and
+  TOIT_SANDBOX_GC_SWEEP_FORCE=cycle the minor collections run between
+  sweeps, evacuations and compactions, and every value is checked after
+  each collection.
 */
 
 import expect show *

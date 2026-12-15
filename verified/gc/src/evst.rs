@@ -96,6 +96,9 @@ pub open spec fn ev_pages(c: Ctx, h: H, mk: Mk, ev: Set<int>, tg: Set<int>, pl: 
 /// evacuation placement `pl` of the pages `ev` into the pages `tg`
 /// (`evplace::ev_ok`) instead of the identity, and the pages as
 /// `ev_pages` says instead of every page swept. `lw` is the live words.
+/// `mbk_ok(hf, mk)`: the marks are bookkept for the heap after the passes
+/// (from the trace, `mark::mark_base`; `lemma_ev_tiled` needs it, for the
+/// next minor collection: `gsweep::theorem_ev_next_minor`).
 pub open spec fn ev_done(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>,
                          ncb: int, nn: int, tused: *mut usize, mk: Mk, ev: Set<int>, tg: Set<int>, pl: Map<int, (int, int)>,
                          lw: int) -> bool {
@@ -107,7 +110,7 @@ pub open spec fn ev_done(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, 
         && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
         && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
             && nodesw[q].kind == nodes[q].kind)
-        && ev_pages(c, hf, mk, ev, tg, pl, st.tp, st.tus)
+        && ev_pages(c, hf, mk, ev, tg, pl, st.tp, st.tus) && mbk_ok(hf, mk)
         && lw == tlive(hf, mk, c.pw as int, c.nf as int)
 }
 
@@ -126,7 +129,7 @@ pub proof fn lemma_ev_sw(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, 
         && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
         && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
             && nodesw[q].kind == nodes[q].kind)
-        && ev_pages(c, hf, mk, ev, tg, pl, st.tp, st.tus)
+        && ev_pages(c, hf, mk, ev, tg, pl, st.tp, st.tus) && mbk_ok(hf, mk)
         && lw == tlive(hf, mk, c.pw as int, c.nf as int);
     assert forall|p: int| 0 <= p < c.nf implies #[trigger] swept(c, hf, mk, st.tp, p, st.tus[p]) by {
         if tg.contains(p) {
@@ -522,6 +525,7 @@ pub proof fn lemma_ev_intro(c: Ctx, m: MCtx, h: H, hs: H, nodes2: Seq<Node>, hw:
     ensures ev_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, ev, tg, pl, lw),
 {
     assert(fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main));
+    assert(mark_base(c, m, hf, mk, fin_roots(rv, nodesw)));
     assert(weak_ok(c, hs, hw, nodes2, nodesw, ncb));
 }
 

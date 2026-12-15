@@ -138,6 +138,41 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
       endif()
       set_tests_properties("${file}-${mode}" PROPERTIES TIMEOUT 300 ENVIRONMENT "${env}")
     endforeach()
+    # The minor collection with the sweep modes' full collections (CMake
+    # TOIT_SANDBOX_RUST_GC_SWEEP or _EVACUATE too; verified/gc/GENSWEEP.md):
+    # the same scenarios with TOIT_SANDBOX_GC=rust-minor-sweep-all or
+    # rust-minor-evacuate-all; every fifth collection that would be a minor
+    # one is a full one (TOIT_SANDBOX_GC_GEN_FULL_EVERY), and the full
+    # collections the policy leaves to its size and waste rules cycle
+    # through a sweep, an evacuation (in the evacuate mode) and a compaction
+    # (TOIT_SANDBOX_GC_SWEEP_FORCE=cycle): old-to-young references survive
+    # minor collections between sweeps, evacuations and compactions.
+    set(combined_modes)
+    if (TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED)
+      list(APPEND combined_modes rust-minor-sweep-all)
+    endif()
+    if (TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED)
+      list(APPEND combined_modes rust-minor-evacuate-all)
+    endif()
+    foreach(combined ${combined_modes})
+      foreach(mode paths buffer stress tail-skip)
+        set(name "${file}-${mode}-${combined}")
+        add_test(
+          NAME "${name}"
+          COMMAND $<TARGET_FILE:toit.run> ${file} ${mode}
+          WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+          )
+        string(REPLACE "rust-inplace-minor-all" "${combined}" env "${minor_env}")
+        set(env "${env};TOIT_SANDBOX_GC_SWEEP_MIN_KB=0;TOIT_SANDBOX_GC_SWEEP_FORCE=cycle;TOIT_SANDBOX_GC_GEN_FULL_EVERY=5")
+        if ("${mode}" STREQUAL "buffer")
+          set(env "${env};TOIT_SANDBOX_GC_GEN_ROOM=16")
+        endif()
+        if ("${mode}" STREQUAL "tail-skip")
+          set(env "${env};TOIT_SANDBOX_GC_GEN_TAIL_SKIP=1")
+        endif()
+        set_tests_properties("${name}" PROPERTIES TIMEOUT 300 ENVIRONMENT "${env}")
+      endforeach()
+    endforeach()
   endif()
 endif()
 # The sweeping full collection (hosts, CMake TOIT_SANDBOX_RUST_GC_SWEEP;

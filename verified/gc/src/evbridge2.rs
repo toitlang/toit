@@ -55,7 +55,7 @@ pub proof fn lemma_ev_ipc(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>,
         && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
         && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
             && nodesw[q].kind == nodes[q].kind)
-        && ev_pages(c, hf, mk, ev, tg, pl, st.tp, st.tus)
+        && ev_pages(c, hf, mk, ev, tg, pl, st.tp, st.tus) && mbk_ok(hf, mk)
         && lw == crate::swlive::tlive(hf, mk, c.pw as int, c.nf as int);
     assert(weak_ok(c, hs, hw, nodes2, nodesw, ncb) && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main));
 }
