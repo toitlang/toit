@@ -58,6 +58,9 @@ page-bracket = []
 # Hosts as well: the update of the heap fused into the slide, one walk
 # instead of two (src/fslide.rs; verified/gc/PAUSE.md section 8).
 fused-slide = []
+# Hosts as well: the walk of the mark bits by whole words (the next set bit
+# by `trailing_zeros`), `mark::next_marked` (src/mscan.rs; TIME.md).
+mark-scan = []
 
 [dependencies]
 vstd = { version = "=0.0.0-2026-11-01-0251", default-features = false }

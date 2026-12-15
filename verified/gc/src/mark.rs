@@ -809,6 +809,7 @@ pub proof fn lemma_word_of(k: int, q: int)
 }
 
 /// The first marked word of page `pi` at or after `k`, or `pw`.
+#[cfg_attr(feature = "mark-scan", allow(unreachable_code))]
 pub fn next_marked(c: &Ctx, m: &MCtx, pi: usize, ms: usize, k0: usize, Tracked(mb): Tracked<&Map<(int, int), PointsTo<u32>>>) -> (r: usize)
     requires
         ctx_ok(*c), mctx_ok(*c, *m), mshape(*c, *m, *mb), pi < c.nf, ms == m.mss@[pi as int], k0 <= c.pw,
@@ -817,6 +818,12 @@ pub fn next_marked(c: &Ctx, m: &MCtx, pi: usize, ms: usize, k0: usize, Tracked(m
         forall|q: int| k0 <= q < r ==> !#[trigger] mbit(*mb, pi as int, q),
         r < c.pw ==> mbit(*mb, pi as int, r as int),
 {
+    // With the crate feature `mark-scan` (hosts): by whole mark words
+    // (`mscan::next_marked_tz`, TIME.md).
+    #[cfg(feature = "mark-scan")]
+    {
+        return crate::mscan::next_marked_tz(c, m, pi, ms, k0, Tracked(mb));
+    }
     let mut k = k0;
     while k < c.pw
         invariant

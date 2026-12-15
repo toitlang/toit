@@ -78,6 +78,8 @@ pub mod pguess;
 pub mod pshift;
 pub mod pbracket;
 pub mod fslide;
+pub mod mscan;
+pub mod swscan;
 pub mod evplace;
 pub mod evword;
 pub mod evshared;
