@@ -60,6 +60,9 @@ gc-rebuild-evac-target branches * reviewed the evacuating collection's glue (TOI
 gc-rebuild-evac-two pages reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
 gc-rebuild-evac-two abi reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
 gc-rebuild-evac-two branches * reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
+gc-rebuild-evac-slots pages reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
+gc-rebuild-evac-slots abi reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
+gc-rebuild-evac-slots branches * reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
 gc-page-reservation branches * reviewed the hosts' page reservation (mmap, sys/mman.h): the harness does not compile for the devices
 image-backing analysis reviewed the hosts' image backing (src/os.cc, mmap, sys/mman.h), not compiled for the devices
 image-backing-debug analysis reviewed the hosts' image backing (src/os.cc, mmap, sys/mman.h), not compiled for the devices
