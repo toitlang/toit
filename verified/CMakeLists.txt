@@ -260,6 +260,19 @@ endif()
 if (TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED)
   list(APPEND VCORE_FEATURES sandbox-gc-evacuate)
 endif()
+# EXPERIMENTAL device measurement builds only: the proved collector's speed
+# features that hosts take (Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES,
+# space-separated crate features of verified/gc; DEVICE-GEN.md section 13).
+set(TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES "" CACHE STRING "Devices, EXPERIMENT only: speed features of the proved collector")
+if (TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENABLED AND NOT "${TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES}" STREQUAL "")
+  string(REPLACE " " ";" experiment_features "${TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES}")
+  foreach (feature ${experiment_features})
+    if (NOT feature MATCHES "^(mark-scan|fused-slide|page-guess|page-shift|page-bracket|page-bounds|large-mark-stack)$")
+      message(FATAL_ERROR "TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES: unknown feature '${feature}'")
+    endif()
+    list(APPEND VCORE_FEATURES "toit_gc/${feature}")
+  endforeach()
+endif()
 
 if (TOIT_VERIFIED_CORE_INFER)
   list(APPEND VCORE_FEATURES infer)

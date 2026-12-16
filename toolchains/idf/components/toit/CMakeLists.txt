@@ -127,8 +127,12 @@ endif()
 # evacuating collections linked too (verified/CMakeLists.txt).
 if (CONFIG_TOIT_SANDBOX_RUST_GC_EXPERIMENT)
     set(TOIT_SANDBOX_RUST_GC_EXPERIMENT ON CACHE BOOL "" FORCE)
+    # The speed features of the proved collector for the experiment
+    # (Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES).
+    set(TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES "${CONFIG_TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES}" CACHE STRING "" FORCE)
 else()
     set(TOIT_SANDBOX_RUST_GC_EXPERIMENT OFF CACHE BOOL "" FORCE)
+    set(TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES "" CACHE STRING "" FORCE)
 endif()
 
 # The bytecode format of the firmware's own programs (the system snapshot

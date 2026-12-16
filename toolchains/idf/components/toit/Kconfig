@@ -718,6 +718,18 @@ menu "Toit"
             TOIT_SANDBOX_GC=generational keeps the C++ collector (then
             turn TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK off).
 
+    config TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES
+        string "EXPERIMENTAL: the proved collector's speed features (crate features)"
+        default ""
+        depends on TOIT_SANDBOX_RUST_GC_EXPERIMENT
+        help
+            Space-separated features of the proved collector's crate
+            (verified/gc/Cargo.toml) that hosts take and devices do not:
+            mark-scan, fused-slide, page-guess, page-shift, page-bracket,
+            page-bounds, large-mark-stack. Each selects proved code; none
+            changes a proved statement (verified/gc/DEVICE-GEN.md,
+            section 13). Empty: the device build's collector.
+
     config TOIT_GC_DEVICE_STATS
         bool "EXPERIMENTAL: per-heap GC statistics (measurements only)"
         default n
