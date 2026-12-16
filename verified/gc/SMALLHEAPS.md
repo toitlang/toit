@@ -1766,7 +1766,41 @@ The mapping table's growth, allocation and `[prim_cards]` rows corrected
 jobs "slow tier: verdict pending on this line" (R5); R8's wording in the
 owner text.
 
-**Checks** (logs in `gen-package/logs/`): filled in below by the run.
+**Checks** (logs in `gen-package/logs/`). New module `src/gnext.rs`, proof
+only; no existing statement weakened (`grun::mark_running`,
+`gsweep::theorem_sw_next_minor`, `theorem_ev_next_minor` and five core
+stores strengthened); no assume, admit, external_body or trusted item; no
+rlimit raised.
+- `verified/gc/check.sh`, all sections: Verus **982 verified (plain) / 989
+  (host features) at 64 and at 32 bits**, 0 errors (964 / 971 before);
+  escape hatches unchanged (3 entries); 39 tests at both widths; no panic
+  paths, code sizes as before (`gc-check.log`).
+- `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,
+  rlimit-margin,audit`: passed (`verified-check.log`); core 1381 / 1383
+  (split) at 64 bits, 1383 / 1385 at 32, spec 1277; `THEOREMS.txt`
+  regenerated, the gc crate's top-level theorems 40 -> 46 (the composed
+  `gnext::theorem_minor_chain_next` and `_aging_next` call the two `gmut`
+  chains, which leave the list, as do `theorem_sw_next_minor` and
+  `theorem_ev_next_minor`, called by `lemma_sw_after`/`lemma_ev_after`).
+- Resource use: `gnext`'s largest `lemma_embed_places` 506 K of 30 M
+  (1.7 %), then `theorem_chain_after_compaction` 0.7 %; the gate's widest
+  unchanged (`loader::prepare` 46.1 %, `fin::fin_node` 39.8 %).
+- Device staticlib against `gc/generational-consolidated-2` 5447d5a63
+  (`gc-generational/cmpcode.sh`): xtensa-esp32-none-elf (48,959 lines,
+  .text 120,845) and thumbv7m-none-eabi (39,924 lines, .text 107,174)
+  **identical after normalization** (`cmpcode.log`).
+- Verification epoch: 668b7f77 -> **1a26eb71** (`view.rs` is a watched
+  input; recorded with `cmake -DMODE=update -P
+  verified/verification-epoch.cmake`).
+- Tests (`build/host-all`, release, all four options, built with the host
+  toit of this branch line): sandbox ctests in `rust-minor-sweep-all`,
+  verify mode, `AGE_PCT=50 WASTE_TAILS=1`: **216/216**
+  (`ctest-age-rust-minor-sweep-all.log`). (The first build attempt with the
+  main checkout's toit as `HOST_TOIT` failed on its snapshot format:
+  `host-build` rc 1 in `chain.txt`; nothing ran on it.)
+- Model checker: no C++ code changed (two comments in `sandbox_gc.cc`, no
+  line moved), so no job was re-run; the slow tier is still pending
+  (5.10, "For the lead").
 
 ## 6. Plan
 
