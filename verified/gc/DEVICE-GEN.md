@@ -70,6 +70,28 @@ with the fix and the cuts had no restart (before: one in each of 3). The remaini
 the cost of one proved collection on this chip (three times a scavenge;
 twice on the C6), in the multi-process workloads.
 
+**Stage 6** (sections 31-36, branch `gc/esp32-cost`): what one proved
+collection costs on the classic ESP32, with the Xtensa performance monitor
+per phase (instructions, code and data stalls, window exceptions). The
+"three times a scavenge" is per collection of a 2-4-page young space
+against a one-page scavenge, and it is the same 2-3x on the C6 in the same
+configuration; per young page the proved minor collection is 0.7-1.3x a
+scavenge. Neither collector runs from IRAM (map: the C++ scavenger is in
+the pinned hot flash group, the proved collector and its glue in 22 KB of
+unpinned flash); on the classic ESP32 29-77 % of every minor collection's and scavenge's cycles
+are code-fetch stalls (DIO flash at 40 MHz), worse with both cores busy.
+The minor path in IRAM (13.8 KB, linker-side placement, experiment only)
+takes 43-55 % off a minor collection and makes the GC cycles
+layout-independent: A reaches 1.12x the C++ collector's GC cycles (1.17x
+the default firmware's), wall time 8 % below, but the IRAM comes out of the
+heap on this chip (12.6 KB: start memory 86-90 KB against 106.5), which
+misses the memory target; without it the best is 1.22-1.27x. Pinning in
+flash and opt-level 3 do not help; window exceptions, data stalls and the
+missing NSAU are small. What remains: IRAM that is not heap (the Bluetooth
+controller's, the core's), the full collections at the limit in
+service20x2 (policy), and full collections at twice the C++'s
+instructions (proof work).
+
 Short version (section 9): the classic-ESP32 rig boards were absent, so
 the device runs are on the ESP32-C6 with a classic ESP32's free memory.
 The proved compacting collector alone costs 3.1-11x the C++ collector's
@@ -1843,3 +1865,437 @@ device were not touched.
 - A trusted heap's evacuation takes target pages without the margin the
   reviewed rule keeps for sandboxed heaps (section 28): not changed.
 - C (512-entry mark stack) was not run (it overflows the BLE task).
+
+# Stage 6: what one proved collection costs on the classic ESP32 (branch `gc/esp32-cost`)
+
+Branch `gc/esp32-cost` from `gc/esp32-memory` (47aeba137), a SIDE,
+MEASUREMENT branch. Everything trusted stays PROPOSED; no proof,
+statement, assumption text, model-checker harness or Rust source of the
+collector changed. The build changes are EXPERIMENTAL only (Kconfig strings
+under `TOIT_SANDBOX_RUST_GC_EXPERIMENT`, empty by default; section 36);
+the default firmware and the default device staticlib are byte-identical
+(section 36). Durable copy, scripts and logs:
+`opentoit-sandbox-artifacts/gc-gen-device/cost/` (`README.md` there).
+Boards: the two classic ESP32 (e1, e2) and the C6 `...5959032636` (c6),
+under the shared lease, `guard.sh` before every flash; no WiFi, no BLE.
+
+Configurations (all `x-` builds of stage 5 unless named otherwise): `gen`
+= the C++ collector in the experimental build (stage 5's reference);
+`f2st` = the DEFAULT firmware with the GC statistics only (the product's
+C++ collector: no proved collector linked); **A** = stage 5's
+configuration A with the cuts (`me-y0a25+ms.fs.pd@ysTkuF`). Firmware
+names with a prefix: `costi-`/`costd-`/`costw-` = the measurement patch
+(below), `ir-`/`irg-`/`irh-`/`irf-` = IRAM placements, `pin-` = the
+collector pinned in flash, `o3-` = the collector crate at opt-level 3,
+`pad20-` = the VM's flash code shifted by 20 bytes (layout check).
+
+## 31. Where the two collectors' code lives [map evidence]
+
+**Neither collector runs from IRAM.** IRAM (0x40080000-0x4009ffff, 131,072
+B) holds 129,516 B in every firmware of this stage without the SRAM1
+option (`_iram_end` 0x4009f9ec: 1,556 B free); its largest users are the
+verified core's loop and IRAM functions (`libtoit_rust_device.a`, 31.1 KB),
+the Bluetooth controller (`libbtdm_app.a`, 21.9 KB), `esp_hw_support`
+(10.4 KB), the PHY (9.0 KB) and `spi_flash` (8.3 KB) (`f2st` map). No
+function of either collector is among them.
+
+- **The C++ scavenger is in the pinned hot flash code** (Kconfig
+  `TOIT_PIN_HOT_FLASH_CODE`, `hot_flash_functions.txt` group A: the run
+  time's hottest flash code, 14 KB of code at 0x400d0020, one cache way).
+  Default firmware (`f2`, and `f2st`): `ObjectHeap::gc` 0x400d0f98,
+  `TwoSpaceHeap::do_scavenge` 0x400d0c9c, `ScavengeVisitor::do_roots`
+  0x400d15f4, `clone_into_space<SemiSpace>` 0x400d1abc,
+  `HeapObject::roots_do` 0x400d1748, `Stack::roots_do` 0x400d1ddc,
+  `OldSpace::visit_remembered_set` 0x400d1b80, `SemiSpace::complete_scavenge`
+  0x400d1f44, `swap_semi_spaces` 0x400d201c, `collect_new_space` 0x400d3298,
+  `ObjectHeap::iterate_roots` 0x400d2f34, `MarkingVisitor::do_roots`
+  0x400d1994. The old-space mark-compact is unpinned flash
+  (`perform_garbage_collection` 0x400f5b4c, `CompactingVisitor::visit`
+  0x400f526c, `OldSpace::sweep` 0x400f578c).
+- **The proved collector is in unpinned flash.** A (`x-` build, no
+  statistics patch): the `toit_gc` crate is 26 out-of-line functions,
+  9,693 B, at 0x401bf4a8-0x401c19ff (`collect_ip` 1,985 B, `trace_ip`
+  1,727, `toit_gc_collect_evacuate` 1,724, `toit_gc_collect_minor` 836,
+  the mark functions 902, the rest 2.5 KB) plus `space::find_page` and
+  `check_ftab` at 0x401e451c; everything else of it is inlined into
+  these. Its C++ glue (`src/sandbox_gc.cc`) is unpinned flash at
+  0x4010c2c0-0x4010f9xx: `TwoSpaceHeap::collect` 2,617 B,
+  `SandboxRustCollector::collect_minor` 2,063, `::collect` 1,731,
+  `copying_allocate_slow` 1,266, the `rust_gen_*` helpers about 2 KB.
+  (`TOIT_SANDBOX_RUST_GC_PIN`, which pins the compacting collector's
+  functions after the hot code, is off in every earlier stage's build.)
+- The flash is DIO at 40 MHz (`CONFIG_ESPTOOLPY_FLASHMODE_DIO`,
+  `FLASHFREQ_40M`); the cache is 32 KB per CPU, two-way, 32-byte lines,
+  shared by code, rodata and the program images.
+
+So the stage 5 suspicion was half right: the C++ hot path is not in IRAM
+either, but it sits in the pinned group that the interpreter's hottest
+code shares (deterministic sets), while the proved collector and its glue
+are 22 KB of unpinned flash code that every collection fetches cold.
+
+## 32. Per-phase cycles, instructions and stalls [measured]
+
+**Method.** The stage 2 phase ticks (`scripts/mkpatch.sh`, MEASUREMENT
+ONLY, never committed) plus the Xtensa performance monitor per phase
+(`scripts/pm.awk`): PM0 counts retired instructions, PM1 one event per
+firmware: `costi` = i-stall busy (instruction fetch stalled on a busy
+instruction memory: the flash-cache misses of code; cycles), `costd` =
+d-stall busy (the same for data: rodata and program images; cycles),
+`costw` = window overflow/underflow exceptions (count). A collection
+whose phases do not add up to its cycles (it moved to the other core) is
+left out of the phase sums (`phn`); lines that the two cores printed into
+each other are dropped (`cost.awk`). On the C6 (single core, no such
+counter) the same patch gives cycles per phase. One run per firmware on
+the classic ESP32 (e1), two on the C6 (`gendrv-c6`, ballast to 128 KB
+free); per-collection means over hundreds of collections
+(`scripts/phrow.sh`, `phcmp.sh`; logs `e1-cost{i,d,w}-*`, `c6-costi-*`).
+
+**Per collection, the minor collection against the scavenge** (kcyc =
+kilocycles; 240 MHz classic, 160 MHz C6; i-stall and d-stall in
+kilocycles; "other" = cycles minus instructions minus both stalls):
+
+| workload | collection | C6 kcyc | classic kcyc | kins | i-stall | d-stall | other | young pages |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| alloc30 | A minor | 152.7 | 315.0 | 77.5 | 175.8 | 18.5 | 43.2 | 2.00 |
+| alloc30 | C++ scavenge (gen) | 62.7 | 136.1 | 22.3 | 90.6 | 8.1 | 15.1 | 1 |
+| alloc30 | C++ scavenge (f2st, default) | | 116.3 | 22.3 | 71.0 | | | 1 |
+| steady40 | A minor | 60.4 | 160.1 | 50.3 | 65.4 | 12.6 | 31.8 | 2.00 |
+| steady40 | C++ scavenge (gen) | 25.6 | 61.8 | 19.3 | 22.8 | 3.0 | 16.7 | 1 |
+| dl60 | A minor | 253.0 | 416.9 | 173.8 | 120.0 | 14.4 | 108.7 | 4.09 |
+| dl60 | C++ scavenge (gen) | 80.8 | 150.4 | 51.6 | 49.0 | 4.7 | 45.1 | 1 |
+| alloc20x3 | A minor | 138.5 | 400.8 | 73.4 | 267.1 | 26.8 | 33.5 | 2.00 |
+| alloc20x3 | C++ scavenge (gen) | 61.8 | 197.1 | 21.8 | 151.0 | 13.0 | 11.3 | 1 |
+| service20x2 | A minor | 183.6 | 659.5 | 144.4 | 402.3 | 36.0 | 76.8 | 2.09 |
+| service20x2 | C++ scavenge (gen) | 112.3 | 319.4 | 59.5 | 190.6 | 21.3 | 48.0 | 1 |
+| dl60 | A compaction | 3,550.8 | 4,818.9 | 2,858.4 | 136.4 | 15.8 | 1,808.3 | |
+
+Window exceptions: under 100 per collection in every row (minor and
+scavenge alike; a dl60 compaction about 100): **not a cause**.
+
+Reading:
+- **The ratio is NOT a classic-ESP32 property.** Per collection the proved
+  minor collection costs 2.2-3.1x a scavenge on the C6 too (alloc30 2.4x,
+  steady40 2.4x, dl60 3.1x, alloc20x3 2.2x, service20x2 1.6x) and
+  2.0-2.8x on the classic ESP32 (2.3, 2.6, 2.8, 2.0, 2.1x), in the same
+  configuration. The "twice on the C6" of stage 2 compared configuration
+  `me` without cuts (a one-page minor collection, section 12) with a
+  one-page scavenge; with A's cuts (`y`: the young space `clamp(old/2, 8,
+  32 KB)`) a minor collection collects 2-4 young pages, a scavenge one
+  (the C++ new space is one 4 KB page). **Per young page** the minor
+  collection costs 0.7-1.3x a scavenge on both chips (classic: alloc30
+  157 against 136 kcyc, steady40 80 / 62, dl60 102 / 150, alloc20x3 200 /
+  197, service20x2 316 / 319).
+- **On the classic ESP32 both collectors stall on code fetches**: i-stall
+  is 29-67 % of the cycles of every minor collection and 33-77 % of every
+  scavenge (even from the pinned group: the interpreter evicts it between
+  collections). Instructions per collection: the minor collection 2.4-3.5x
+  a scavenge (its two to four pages, plus fixed work: section 14's glue,
+  the checks and the card scan of every old page); cycles not explained by
+  instructions and stalls: 1.5-1.9 cycles per instruction for both. Data stalls are
+  4-9 % (both).
+- **The fixed part is mostly cold code**: in alloc30 the glue before the
+  proved call (84 kcyc, 20 kins, 43 kcyc i-stall), the checks (21.5 kcyc
+  for 0.8 kins: 20 kcyc of it i-stall: the first touch of the crate's
+  code) and the glue after (52 kcyc, 6 kins, 39 kcyc i-stall) are half of
+  the 315 kcyc.
+- **Two cores make it worse for both**: alloc20x3 (three heaps on two
+  cores) and service20x2 (provider and clients) stall 1.5-2.3x more per
+  collection than the single-process alloc30 (the other core's misses
+  contend for the same SPI flash), and the classic/C6 cycle ratio of a
+  minor collection rises from 2.1 (alloc30) to 3.6 (service20x2); the
+  scavenge's from 2.2 to 2.8. The proved collector touches more code per
+  collection, so it pays more.
+- **Compactions are instruction-bound** (dl60: 2.86 M instructions, 3 %
+  i-stall), at 1.36x the C6's cycles (in time 0.9x).
+
+**What the totals are made of** (GC Mcyc by kind per workload, one run
+each: C6 `costi` 2 runs, classic e2 plain builds 3 runs; `kinds.awk`):
+
+| workload | C6 gen | C6 A (minor / full) | classic gen | classic A (minor / full) |
+|---|---:|---|---:|---|
+| alloc30 | 105 | 128 (127 / 1) | 200 | 245 (243 / 1) |
+| steady40 | 16 | 18 (17 / 1) | 30 | 52 (51 / 1) |
+| alloc20x3 | 159 | 183 (171 / 13) | 428 | 465 (439 / 26) |
+| service20x2 | 93 | 151 (72 / 79: 78 compactions) | 178 | 464 (240 / 225: 227 compactions) |
+| dl30 | 242 | 157 (69 / 88) | 347 | 379 (158 / 221) |
+| dl60 | 297 | 201 (48 / 153) | 396 | 358 (92 / 266) |
+
+The single-heap and allocation workloads keep the C6's ratio on the
+classic ESP32 (alloc30 1.22x on both, alloc20x3 1.15 / 1.09x); the gap
+of the classic ESP32 is service20x2 (+286 Mcyc of the 413 by which A
+exceeds gen over the six trusted workloads): 227 compactions against the
+C6's 78 (the heaps run at their limit in the classic ESP32's memory:
+section 29) and minor collections at 3.3x the C6's cycles (the two-core
+stalls above).
+
+## 33. The IRAM experiment, pinning, and the layout check [measured]
+
+**Mechanism (linker side only).** The Rust code: Kconfig
+`TOIT_SANDBOX_RUST_GC_EXPERIMENT_IRAM` (regular expressions for the crate's
+functions) renames their `.text`/`.literal` sections to `.iram1.toit_gc.*`
+in the device library (`localize-libm.cmake`, the step that already moves
+the core's loop and IRAM functions); the glue: Kconfig
+`TOIT_SANDBOX_RUST_GC_EXPERIMENT_IRAM_GLUE` renames C++ functions' sections
+in `libtoit_vm.a` after it is built (`gc_glue_iram.cmake`). No attribute
+in any source. With 1,556 B of IRAM free, more needs
+`ESP_SYSTEM_ESP32_SRAM1_REGION_AS_IRAM`: the IRAM beyond 0x400a0000 is
+taken from the top of the heap (`_heap_end`), byte for byte.
+
+**Code size per function group** (A, `toit_gc`, bytes of code; everything
+else is inlined into these): trace and mark 3,334 (`trace_ip` 1,727, the
+mark functions 902, `itrace` helpers 385, `find_bracket` 291 (page-bounds'
+lookup)); places, update, fused slide and nodes 2,344 (`collect_ip` 1,985,
+`node_word`, `dest_of`, `obj_layout`); sweep 605 (`toit_gc_collect_sweep`,
+`sweep_page_d`); evacuation 2,077 (`toit_gc_collect_evacuate` with its copy
+and update inlined, `ev_word`, `ev_node_word`, `ev_update_obj`); the minor
+entry with gather and scatter 836 (`toit_gc_collect_minor`); the
+compaction entry 205; shared lookups 321 (`make_lk`, `kill_key`,
+`find_page`, `check_ftab`). Glue of the minor path: `TwoSpaceHeap::collect`
+2,617, `collect_minor` 2,063, the `rust_gen_*` helpers about 2 KB; of the
+full collections: `SandboxRustCollector::collect` 1,731, `apply_sweep`
+558, `rust_sweep_decide` 599, `add_targets` 240.
+
+| variant | placed | collector bytes in IRAM | IRAM over the default (heap lost) |
+|---|---|---:|---:|
+| irf | what fits the free 1.5 KB: the minor entry, `find_page`, `check_ftab`, `make_lk` | 1,100 | 0 (432 B left) |
+| ir | the whole crate (26 functions) | 9,693 | 9,844 (8,288) |
+| irh | the minor collection's path: its entry, `collect_ip`, trace and mark, the lookups; glue `TwoSpaceHeap::collect`, `collect_minor`, the `rust_gen_*` helpers | 13,809 | 14,436 (12,880) |
+| irg | the whole crate and all its glue | 20,558 | 21,400 (19,844) |
+| pin | none: `TOIT_SANDBOX_RUST_GC_PIN` with the generational entries and glue added to the `f2g` list (a 23 KB group after the hot code) | 0 | 0 |
+| o3 | none: the crate at opt-level 3 (14 functions, 14,573 B: +4.9 KB) | 0 | 0 |
+
+**Per minor collection** (kcyc / kins / i-stall kcyc, one run each, e1):
+
+| variant | alloc30 | steady40 | dl60 | alloc20x3 | service20x2 |
+|---|---|---|---|---|---|
+| A (flash) | 315 / 77.5 / 176 | 160 / 50 / 65 | 417 / 174 / 120 | 401 / 73 / 267 | 660 / 144 / 402 |
+| irf | 313 / 90 / 153 | 165 / 50 / 72 | 406 / 176 / 106 | 388 / 79 / 244 | 575 / - / 441 |
+| ir | 231 / 80 / 87 | 122 / 42 / 42 | 381 / 183 / 66 | 278 / 71 / 146 | 478 / 144 / 215 |
+| irh | 168 / 82 / 25 | 125 / 66 / 5 | 294 / 167 / 12 | 181 / 73 / 51 | 327 / 142 / 69 |
+| irg | 178 / 88 / 23 | 99 / 50 / 5 | 296 / 166 / 12 | 182 / 77 / 44 | 313 / 142 / 56 |
+| pin | 348 / 78 / 209 | 154 / 40 / 78 | 470 / 190 / 144 | 453 / 74 / 318 | 654 / 150 / 385 |
+| o3 (flash) | 340 / 68 / 211 | 204 / 48 / 109 | | 473 / 69 / 339 | |
+| C++ scavenge (gen) | 136 / 22 / 91 | 62 / 19 / 23 | 150 / 52 / 49 | 197 / 22 / 151 | 319 / 60 / 191 |
+| C++ scavenge (f2st) | 116 / 22 / 71 | 47 / 19 / 9 | 123 / 50 / 25 | 159 / 22 / 110 | 272 / 60 / 149 |
+
+The phases of the alloc30 minor collection (kcyc; glue before / checks /
+gather / trace / places / update / slide / glue after): A flash 84 / 22 /
+35 / 51 / 26 / 6 / 37 / 52; ir 81 / 8 / 31 / 18 / 13 / 4 / 25 / 49; irg
+66 / 1 / 30 / 18 / 13 / 4 / 25 / 20; C6 (flash) 43 / 6 / 22 / 25 / 14 / 3
+/ 18 / 20. service20x2: A flash 170 / 44 / 70 / 115 / 44 / 13 / 113 / 79;
+irg 83 / 2 / 56 / 38 / 20 / 4 / 83 / 25.
+
+- **IRAM removes the code stalls**: with the minor path in IRAM (irh, irg)
+  the minor collection costs 43-55 % less (alloc30 315 -> 168-178,
+  alloc20x3 401 -> 181, service20x2 660 -> 313-327, steady40 160 ->
+  99-125, dl60 417 -> 294); the i-stall drops to 4-28 % of the cycles. The
+  Rust code alone (ir) takes half of that (the glue's cold code is the
+  other half: glue before and after 136 kcyc in alloc30 with everything
+  in flash, 130 with the crate alone in IRAM, 71-86 with the glue too). The minor
+  path (irh, 13.8 KB) gains as much as everything (irg, 20.6 KB).
+- With it, a proved minor collection is 0.9-2.0x a scavenge per
+  collection and 0.5-0.8x per young page on the classic ESP32, about the
+  C6's ratios (section 32); the classic/C6 cycle ratio of the alloc30 minor
+  collection falls from 2.1 to 1.1-1.2.
+- **What fits the default IRAM budget buys nothing** (irf: the checks
+  phase 22 -> 8 kcyc, the rest unchanged or worse).
+- **Pinning in flash is worse** (pin: +5 to +13 % per minor collection):
+  the collector's 23 KB group shares the cache sets of the hot group and
+  of everything else; the misses are capacity misses between collections,
+  not conflicts that a fixed layout removes.
+- **opt-level 3 in flash is worse** (o3: 8-14 % fewer instructions, +20 %
+  i-stall); it pays only for instruction-bound work: a dl60 compaction
+  4,819 -> 4,310 kcyc (-11 %), but the code is 4.9 KB larger (in IRAM:
+  4.9 KB more heap).
+
+**Layout-noise check** (the VM's flash code shifted by 20 bytes, `PAD=20`,
+3 runs each; e2 unless noted): A in flash 1,961 -> 2,027 Mcyc over the six
+trusted workloads (+3.4 %; alloc20x3 519 -> 555, +7 %; service20x2 459 ->
+480, +5 %; wall 51.11 -> 51.58 s); A with the crate in IRAM (ir, e1) 1,850
+-> 1,854 (+0.2 %; every workload within 3 %, wall 49.52 -> 49.79 s). The
+GC cycles in IRAM do not move with the layout; in flash they move by up to
+7 % per workload.
+
+## 34. Other causes checked [measured, inspected]
+
+- **Window exceptions** (Xtensa register windows, PM1 = 5/0x0020): under
+  100 per minor collection or scavenge, about 100 per dl60 compaction: the
+  proved code's deeper call chains (87 `callx8` in the crate; `trace_ip`
+  calls the mark functions out of line at opt-level "s") do not cost
+  window overflows here.
+- **Data stalls** (rodata, program images; PM1 = 3/0x0010): 4-9 % of a
+  collection for both collectors (alloc30 minor 18.5 kcyc, scavenge 8.1).
+  The de Bruijn table of `trailing_zeros` is in flash rodata; not a
+  measurable cost.
+- **The other core**: the classic ESP32 runs a scheduler thread per core;
+  in alloc20x3 and service20x2 the other core runs processes while one
+  collects, and both cores' cache misses go to the same SPI flash (DIO,
+  40 MHz). The stalls per collection rise 1.5-2.3x against the
+  single-process alloc30 for both collectors (section 32); with the minor
+  path in IRAM the proved collector is out of that contention (service20x2
+  minor 660 -> 313-327 kcyc). The heap lock: the collection holds only its
+  own heap's mutex; the minor tables given back and taken again after
+  every collection (knob T) go through `heap_caps_malloc`/`free`, whose
+  `multi_heap` core is in IRAM; part of the glue phases, not separated.
+- **NSAU**: rustc (toolchain `toit-esp`, 1.99.0) for
+  `xtensa-esp32-none-elf`, whose default target features include `nsa`,
+  compiles `u32::leading_zeros` to the bit-smearing and popcount sequence
+  (22 instructions with a `mull` and four literal loads) and
+  `trailing_zeros` to `x & -x`, `mull` and a byte table: the fork's LLVM
+  Xtensa backend has no CTLZ/CTTZ lowering to NSAU (GCC uses `nsau` 473
+  times in the same firmware, e.g. in `CompactingVisitor::visit`). No
+  reformulation in Rust source reaches NSAU without inline assembly (a
+  trusted assumption). The fix belongs in the compiler (toitlang/llvm-project:
+  lower `ctlz` to `NSAU` and `cttz(x)` to `31 - NSAU(x & -x)` under
+  FeatureNSA): no proof or source change; `mark-scan`'s bit search would
+  take about 4 instructions instead of about 10 and a table load. Its
+  share is small: the places phase of an alloc30 minor collection is 8 of
+  77 kins.
+- **Multiplications and divisions**: 12 `mull` in the crate (the de Bruijn
+  sites in `trace_ip`, `drain_all`, `collect_ip`, `sweep_page_d`, `vm_ip`,
+  the evacuation; `make_lk`), 3 `quou` (only in `toit_gc_collect_evacuate`,
+  per page, not per object). Not in a hot loop beyond the bit search.
+- **opt-level "s"** (`[profile.device.package.toit_gc]`, Cargo.toml):
+  measured with the new experiment string `..._EXPERIMENT_OPT=3` (o3):
+  8-17 % fewer instructions, 4.9 KB more code, more i-stalls in flash
+  (section 33). Worth having only together with IRAM, at 4.9 KB more IRAM.
+- **The experimental build itself**: the default firmware with statistics
+  (`f2st`, the product's C++ collector) runs the six trusted workloads in
+  43.85 s against 50.91 s for the C++ collector inside the experimental
+  build (`gen`), at 0.96x its GC cycles: alloc30 and alloc20x3 take 2.7
+  and 3.3 s longer outside the collector (the experimental build's
+  allocation paths or its flash layout: not traced). Wall times below are
+  compared with `gen` (same build family) and, for the product question,
+  with `f2st` too.
+
+## 35. Result against the C++ collector, and what remains [measured]
+
+**Where the cost goes** (alloc30 minor collection, kcyc per collection;
+one run each):
+
+| phase | C6 (flash) | classic, flash | classic, crate in IRAM (ir) | classic, minor path in IRAM (irh) | classic, all in IRAM (irg) | C++ scavenge, classic (gen / f2st) |
+|---|---:|---:|---:|---:|---:|---:|
+| glue before | 43.2 | 83.8 | 80.8 | 45.9 | 66.0 | 87.7 / 72.1 (set-up, roots) |
+| checks | 6.2 | 21.5 | 7.6 | 1.4 | 1.4 | |
+| gather (card scan) | 21.5 | 34.7 | 30.9 | 29.6 | 30.0 | 24.7 / 21.0 (remembered set) |
+| trace | 25.2 | 51.4 | 18.4 | 21.9 | 18.4 | 7.2 / 6.7 (copy loop) |
+| places | 13.8 | 26.3 | 12.7 | 13.0 | 12.7 | |
+| update + slide | 21.3 | 42.0 | 29.1 | 30.3 | 29.1 | |
+| glue after (with scatter, nodes) | 21.4 | 55.3 | 50.9 | 26.2 | 20.7 | 16.5 / 16.6 |
+| **total** | **152.7** | **315.0** | **230.5** | **168.4** | **178.3** | **136.1 / 116.3** |
+| of it i-stall | - | 175.8 | 86.5 | 24.7 | 22.7 | 90.6 / 71.0 |
+| young pages | 2.00 | 2.00 | 2.00 | 2.00 | 2.00 | 1 |
+
+**Totals** (six trusted workloads and gcload, 3 runs each, medians; e2
+unless marked e1; `logs/tables-totals.md`, `logs/tables-start.md`):
+
+| config | 6 trusted GC Mcyc (x gen / x f2st) | dl30 | dl60 | alloc30 | steady40 | alloc20x3 | service20x2 | gc-strings / gc-worker | longest ms (6 / all) | free at the driver's start KB | wall s (6; 3 runs) | heap lost to IRAM |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|---|---|---:|
+| gen (C++) | 1,548 (1.00 / 1.04) | 318 | 396 | 200 | 30 | 427 | 177 | 40 / 436 | 11.6 / 16.4 | 106.5-106.6 | 50.85-50.96 | 0 |
+| f2st (C++, default) | 1,488 (0.96 / 1.00) | 324 | 403 | 184 | 26 | 369 | 182 | 42 / 426 | 11.6 / 16.1 | 107.9-108.0 | 43.83-43.91 | 0 |
+| A (flash) | 1,961 (1.27 / 1.32) | 328 | 356 | 243 | 56 | 519 | 459 | 59 / 595 | 23.1 / 31.2 | 99.6-103.6 | 50.81-51.28 | 0 |
+| A, pinned | 2,097 (1.35 / 1.41) | 335 | 360 | 279 | 65 | 605 | 452 | 56 / 582 | 23.4 / 31.1 | 99.6-103.6 | 49.98-50.16 | 0 |
+| A, opt-level 3 (e1) | 2,029 (1.31 / 1.36) | 309 | 326 | 259 | 62 | 588 | 486 | 60 / 596 | 20.3 / 27.3 | 99.6-103.6 | 52.54-52.77 | 0 |
+| A, irf (in the free 1.5 KB) | 1,896 (1.22 / 1.27) | 316 | 319 | 231 | 52 | 526 | 453 | 58 / 577 | 22.7 / 31.0 | 99.3-103.3 | 52.13-52.61 | 0 |
+| A, ir (e1) | 1,850 (1.20 / 1.24) | 362 | 451 | 193 | 35 | 384 | 425 | 48 / 515 | 22.1 / 30.2 | 90.9-95.0 | 49.26-49.69 | 8.1 KB |
+| **A, irh** | **1,740 (1.12 / 1.17)** | 392 | 442 | 248 | 24 | 264 | 369 | 40 / 497 | 21.9 / 29.3 | 86.4-90.4 | 45.88-47.19 | 12.6 KB |
+| A, irg (e1) | 1,701 (1.10 / 1.14) | 283 | 423 | 240 | 36 | 325 | 393 | 36 / 462 | 21.8 / 28.9 | 79.4-83.4 | 47.20-50.12 | 19.4 KB |
+
+(Spread of the GC totals between runs of one firmware: under 3 %; between
+layouts in flash up to 7 % per workload (section 33), so A, irf and the
+pinned and o3 builds are not distinguishable beyond that. dl90 runs out of
+memory in 2-3 of 3 runs with every configuration of these builds, in all
+with `gen` and `f2st`.)
+
+**Answer.**
+- **Why "three times a scavenge"**: one proved minor collection collects
+  2-4 young pages (A's cuts), a C++ scavenge one; per collection the
+  ratio is 2-3x on the C6 as well. Per young page the proved minor
+  collection costs 0.7-1.3x a scavenge in flash and 0.5-0.8x with its path
+  in IRAM. The classic ESP32 adds a large code-fetch cost to BOTH
+  collectors (DIO flash at 40 MHz; 29-77 % of the cycles are i-stall), more
+  to the proved one (22 KB of unpinned flash code fetched cold at every
+  collection, worse while the other core runs), so a proved minor
+  collection costs 2.1-3.6x its C6 cycles where a scavenge costs 2.2-2.8x.
+- **The C++ collector's hot path is not in IRAM either**: it is in the
+  pinned hot flash group (section 31). Moving the proved minor path
+  (13.8 KB) into IRAM takes 43-55 % off a minor collection and makes the
+  GC cycles layout-independent; pinning it in flash or compiling it at
+  opt-level 3 does not help.
+- **The 1.2x target**: met in GC cycles only with IRAM taken from the
+  heap: irh 1.12x `gen` (1.17x the default firmware's C++ collector), irg
+  1.10x (1.14x); the longest collection is unchanged (21.8-21.9 ms against
+  11.6: 1.9x) and the wall time is 8 % BELOW `gen` (46.97 s against 50.91;
+  7 % above `f2st`'s 43.85). The start memory then misses stage 5's other
+  target (within 8 KB of the C++'s 106.5 KB): irh starts with 86.4-90.4 KB
+  (16-20 KB less), irg 79.4-83.4. Without giving up heap (A in flash, irf,
+  pinned, o3) the best is 1.22-1.27x.
+- **What the heap costs back**: the IRAM placements lose 8-19 KB of heap,
+  and dl30/dl60 then make more full collections (irh dl30 392 against 328
+  Mcyc, dl60 442 against 356): about half of the IRAM's gain on the other
+  workloads is spent there.
+
+**What remains, and what kind of work.**
+- *Linker and configuration only* (no proof, no glue): IRAM for the minor
+  path (13.8 KB) that does not come out of the heap. Candidates in today's
+  IRAM: the Bluetooth controller (21.9 KB; only for firmware without BLE),
+  the core's IRAM functions (chosen by the interpreter's time share; a
+  trade of interpreter speed against collector speed per byte, to be
+  measured with the hot-list method), or a faster flash setting (80 MHz or
+  QIO: every miss of both collectors and of the interpreter cheaper; a
+  product setting per module, not tried). The crate alone (ir, 9.8 KB)
+  gives half of the gain.
+- *Glue and policy*: service20x2 stays at 2.1-2.4x with IRAM: 227-420
+  compactions of the clients' and provider's heaps at their limits against
+  17 C++ mark-compacts, and their number grows with every KB the IRAM
+  takes. Fewer full collections at the limit (the small heaps' young space
+  and limits under memory pressure) is policy inside the reviewed rules.
+- *Proof*: a full collection is instruction-bound at about twice the C++'s
+  instructions (a service20x2 compaction 1.33 M instructions, 2.41 Mcyc,
+  against a C++ mark-compact's 0.54 M, 1.24 Mcyc), so the longest
+  collection stays 1.9x. A faster trace needs the larger mark stack of
+  configurations B/C (stack cost, section 19) or new proved speed work.
+- *Compiler*: NSAU for `ctlz`/`cttz` in the Xtensa LLVM fork (small).
+
+## 36. Changed build files, checks, boards
+
+**Build changes** (all EXPERIMENTAL, empty or off by default):
+- Kconfig `TOIT_SANDBOX_RUST_GC_EXPERIMENT_OPT`, `_IRAM`, `_IRAM_GLUE`
+  (strings, depending on `TOIT_SANDBOX_RUST_GC_EXPERIMENT`); the
+  component's `CMakeLists.txt` passes them on; `verified/CMakeLists.txt`
+  adds the cargo `--config profile.device.package.toit_gc.opt-level=...`
+  and `-DGC_IRAM_FUNCTIONS=...` only when they are set (the stamps are
+  unchanged when they are empty);
+  `verified/vmverify/staticlib/localize-libm.cmake` renames the named
+  sections (a new block that runs only with the variable);
+  `src/CMakeLists.txt` and the new
+  `toolchains/idf/components/toit/gc_glue_iram.cmake` rename the glue's
+  sections in `libtoit_vm.a` (POST_BUILD, only with the string).
+- `hot_flash_functions.txt`: optional `f2g` entries for the generational
+  modes' entries and glue, and the inlined verdicts lambda made optional;
+  only firmware with `TOIT_SANDBOX_RUST_GC_PIN` (default off) reads `f2g`
+  lines.
+- No Rust source, proof, statement, trusted text or harness changed; no
+  attribute added; `verified/gc/check.sh` was not needed (no crate source
+  or feature changed).
+
+**Checks.**
+- Default firmware byte-identical: `f2base` (47aeba137) against `f2`
+  (this branch's head): **17 loaded sections identical**
+  (`logs/cmp-loaded.log`).
+- Default device staticlib (`gc-generational/cmpcode.sh`, xtensa-esp32 and
+  thumbv7m): identical after normalization (`logs/cmpcode.log`).
+- Every gendrv boot of this stage ran the list to the end: no panic, reset,
+  Guru Meditation or verifier failure (the `faults` column of
+  `logs/chain-*.out`); dl90 out of memory as in the table.
+- The measurement patches (`scripts/cost{i,d,w}.patch`) were never
+  committed: `src/heap.cc` and `src/heap.h` are as at 47aeba137.
+
+**Boards and coordination.** e1 and e2 (classic ESP32) and the C6
+`...5959032636` under the shared lease (`~/tmp/esp32-use`, owner agent2;
+one claim per capture, heartbeat renewals every 2 minutes) with the lines
+in `~/tmp/esp32-use2.txt`; the other agent's file showed no use during
+this stage (its last line: finished using e2 at 09:40:56 UTC). Every flash
+after `guard.sh` (allow-list, chip type and MAC), full erase, no WiFi, no
+BLE, no flash read or dump. Left erased: e2 and the C6 at 13:42 UTC, e1 at
+13:43 UTC. The other C6, the H2 and the CH340 device were not touched.
