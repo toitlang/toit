@@ -146,7 +146,7 @@ endif()
 # is a regular expression, either for a C name of the crate (an entry that
 # starts with toit_gc_, matched as the whole section name after .text.:
 # toit_gc_collect_minor, toit_gc_[a-z_]+) or for the v0-mangled path in the
-# crate (an entry that starts with a digit, matched after the crate's name:
+# crate (any other entry, matched after the crate's name:
 # 6itrace8trace_ip; [0-9][A-Za-z0-9_]* takes every out-of-line function of
 # the crate). Empty (every other build): nothing changes here.
 if (GC_IRAM_FUNCTIONS)
@@ -166,10 +166,8 @@ if (GC_IRAM_FUNCTIONS)
   foreach (function IN LISTS gc_functions)
     if (function MATCHES "^toit_gc_")
       set(pattern "${function}")
-    elseif (function MATCHES "^[0-9]")
-      set(pattern "[^ ]*7toit_gc${function}")
     else()
-      message(FATAL_ERROR "GC_IRAM_FUNCTIONS: '${function}' starts neither with toit_gc_ nor with a digit")
+      set(pattern "[^ ]*7toit_gc${function}")
     endif()
     set(found FALSE)
     foreach (line IN LISTS objdump_lines)
