@@ -543,6 +543,15 @@ static int rust_sweep_force() {
 }
 static void rust_sweep_record(bool, int, uword, uword, uword, uword, uint32, uint32, uint32, uword = 0, uword = 0) {}
 #endif
+// TOIT_SANDBOX_GC_SWEEP_FORCE=cycle (force 4): the step of the cycle, any of
+// its three values. The force knob above stays in 0 .. 3 (the cycle's steps
+// give forces 2, 3 and 1, which it covers), so the policy never calls it
+// here; rust_sweep_decide names it.
+static int rust_sweep_cycle_next() {
+  int step = nondet_int();
+  CXXV_ASSUME(0 <= step && step <= 2);
+  return step;
+}
 // The system heap's floor, growth headroom and free bytes (process.cc):
 // any values, fixed per run (main), so that the policy property can name
 // them (in the evacuation mode the free bytes less the pages taken since).
