@@ -3484,6 +3484,24 @@ static word rust_gen_env(const char* name, word fallback) {
   return Utils::max<word>(atol(value), 0);
 }
 
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+// EXPERIMENTAL knobs of the device measurement builds (DEVICE-GEN.md
+// sections 14 and 15; off by default): TOIT_SANDBOX_GC_QUOTA_MINOR=1, a
+// minor collection first at a sandboxed heap's quota (TwoSpaceHeap::collect);
+// TOIT_SANDBOX_GC_CUTS=1, the glue cuts of a minor collection.
+static bool rust_gen_quota_minor() {
+  static word value = -1;
+  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_QUOTA_MINOR", 0);
+  return value == 1;
+}
+
+static bool rust_gen_cuts() {
+  static word value = -1;
+  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_CUTS", 0);
+  return value == 1;
+}
+#endif
+
 // TOIT_SANDBOX_GC_GEN_MIN_KB: KB of the old pages' used words
 // (rust_gen_old_bytes_, fillers included). Default 1024; 0 (always) in the
 // combined modes (GENSWEEP.md 8).
@@ -3648,6 +3666,24 @@ bool TwoSpaceHeap::rust_gen_clear_cards(Chunk* chunk, bool only_if_dirty) {
   // The page's own card bytes (T2: no other heap's): pages are card-aligned.
   uint8* from = GcMetadata::remembered_set_for(chunk->start());
   uint8* to = GcMetadata::remembered_set_for(chunk->end());
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+  if (only_if_dirty && rust_gen_cuts() && ((to - from) % WORD_SIZE) == 0) {
+    // EXPERIMENTAL cut (TOIT_SANDBOX_GC_CUTS=1, DEVICE-GEN.md section 14):
+    // the same test a word of card bytes at a time.
+    uword clean = (~static_cast<uword>(0) / 0xff) * static_cast<uint8>(GcMetadata::NO_NEW_SPACE_POINTERS);
+    bool dirty = false;
+    for (uint8* p = from; p < to; p += WORD_SIZE) {
+      uword w;
+      memcpy(&w, p, WORD_SIZE);
+      if (w != clean) {
+        dirty = true;
+        break;
+      }
+    }
+    if (!dirty) return false;
+    only_if_dirty = false;
+  }
+#endif
   if (only_if_dirty) {
     bool dirty = false;
     for (uint8* p = from; p < to; p++) {
@@ -3899,6 +3935,24 @@ static void rust_gen_old_tables(Chunk** old, const uword* used, uword no,
     cdtab[p] = reinterpret_cast<uword>(GcMetadata::remembered_set_for(otab[p]));
     osorted[p] = otab[p];
   }
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+  if (rust_gen_cuts()) {
+    // EXPERIMENTAL cut (TOIT_SANDBOX_GC_CUTS=1, DEVICE-GEN.md section 14):
+    // the same sorted array by insertion sort, linear on the old pages'
+    // usual near address order (pages kept by a full collection are in
+    // address order, promoted pages follow), instead of a heap sort.
+    for (uword i = 1; i < no; i++) {
+      uword v = osorted[i];
+      uword j = i;
+      while (j > 0 && osorted[j - 1] > v) {
+        osorted[j] = osorted[j - 1];
+        j--;
+      }
+      osorted[j] = v;
+    }
+    return;
+  }
+#endif
   rust_gen_sort_words(osorted, no);
 }
 
@@ -4969,6 +5023,18 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
         // has doubled since the last full collection), the last minor freed
         // too little, a page could not be had, or the caller tries hard.
         bool minor = !try_hard && rust_gen_minor_allowed() && max_external_allocation() >= TOIT_PAGE_SIZE;
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+        // EXPERIMENTAL prototype (knob TOIT_SANDBOX_GC_QUOTA_MINOR=1, off by
+        // default; verified/gc/DEVICE-GEN.md section 15): a sandboxed heap at
+        // its quota with aging on and a young space of one page (the aged
+        // page or the spare page) collects it with a minor collection
+        // first; the retry's collection tries hard as before. No page is
+        // added: a minor collection keeps at most its young pages.
+        if (!minor && !try_hard && rust_gen_quota_minor() && rust_gen_age_pct() > 0 && copying_pages_since_gc_ == 1 &&
+            rust_gen_minor_allowed() && process() != null && process()->policy()->is_untrusted()) {
+          minor = true;
+        }
+#endif
         // Test knob TOIT_SANDBOX_GC_GEN_FULL_EVERY=N: every N-th collection
         // that would be a minor one is a full one, not trying hard (so that
         // the sweep modes' policy decides its kind: with
