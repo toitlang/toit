@@ -76,6 +76,43 @@ through `BENCH_DONE` before moving to the next firmware.
 "$TOIT" tool firmware -e "$BENCH_DIR/esp32-tcpip.envelope" flash --port="$STATION_PORT"
 ```
 
+## Run the stack inside the application
+
+The [bundled station](bench-bundled.toit) opens the radio and the TCP/IP
+stack directly in the benchmark container. It uses the same Wi-Fi asset,
+memory policy and transfer code. Use `EXTENDED` for the heap measurements.
+Run from the repository root with the same peer and SDK as above.
+
+First keep the system image unchanged. Its Wi-Fi service stays idle. The
+benchmark must be the only container opening the station interface.
+
+```sh
+"$TOIT" compile -O2 --snapshot -o "$BENCH_DIR/bundled.snapshot" examples/tcpip/bench-bundled.toit
+"$TOIT" tool firmware -e build/esp32-tcpip/firmware.envelope container install \
+  --assets="$BENCH_DIR/wifi.assets" -o "$BENCH_DIR/bundled.envelope" \
+  bench-station "$BENCH_DIR/bundled.snapshot"
+"$TOIT" tool firmware -e "$BENCH_DIR/bundled.envelope" flash --port="$STATION_PORT"
+```
+
+For a single application that owns networking, omit the system Wi-Fi
+provider as well. This frees flash space by removing the second copy of
+the stack. The following commands replace the system snapshot in a new
+envelope and keep the exact same application and native firmware.
+
+```sh
+"$TOIT" compile -O2 --snapshot --project-root system -o "$BENCH_DIR/system.snapshot" \
+  system/extensions/esp32/boot_bundled.toit
+"$TOIT" tool firmware -e "$BENCH_DIR/bundled.envelope" container install --critical \
+  -o "$BENCH_DIR/standalone.envelope" system "$BENCH_DIR/system.snapshot"
+"$TOIT" tool firmware -e "$BENCH_DIR/standalone.envelope" flash --port="$STATION_PORT"
+```
+
+The application uses the provider's internal setup code without registering
+it as a service. Closing the application tears down its connections. Other
+containers, including Jaguar, cannot rely on system Wi-Fi in this image.
+The benchmark sets a collection target for the entire application heap.
+Applications with larger live data sets may need a different target.
+
 ## Read the results
 
 Each round uses a fresh TCP connection and sends the download

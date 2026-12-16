@@ -439,6 +439,104 @@ After release these rose to 75.6 and 68 KiB. Each stage timed just 40 or
 44 KiB of writes. The peer verified the entire 256 KiB upload and all
 50 echoes completed on the original connection.
 
+## Application-owned Wi-Fi and TCP/IP (classic ESP32, 2026-12-16)
+
+The [bundled benchmark](../examples/tcpip/linux-peer.md#run-the-stack-inside-the-application)
+opens the station and runs the reactor in the application process. It
+calls the provider's setup code directly without registering a service.
+The benchmark uses ordinary `net.Interface` sockets. This eliminates the
+socket RPCs. TCP still copies ordinary writes into its retransmission
+queue so that the application can reuse the send buffer immediately.
+
+The experiment has two deployment options. The first leaves the system
+Wi-Fi service installed and idle. The second uses
+[`boot_bundled.toit`](../system/extensions/esp32/boot_bundled.toit) to
+omit that service entirely. The application snapshot is identical in
+both cases. The native driver still grants only one station interface.
+This is a single-owner experiment. It does not reserve the interface for
+a particular container ID or export networking to other applications.
+
+| Deployment | Application snapshot (bytes) | Firmware binary (bytes) |
+| --- | ---: | ---: |
+| System provides Wi-Fi and TCP/IP | 132104 | 1589072 |
+| Bundled, system service idle | 281112 | 1654608 |
+| Bundled, system service omitted | 281112 | 1523536 |
+
+These are optimized snapshot sizes and the output of
+`firmware extract --format binary` with the benchmark installed.
+Omitting the duplicate stack saved 128 KiB in the firmware binary.
+The result was 64 KiB smaller than the service-based deployment.
+The full flash images all occupy 4 MiB including padding.
+
+The same Linux peer and classic ESP32 ran the extended test described
+above. All rows use 4096-byte application writes with TCP_NODELAY.
+Rates are Mbit/s.
+The 256 KiB columns are medians of five connections. Each 4 MiB column
+is a single transfer. RTT is the median of the five mean echo times.
+
+| Station | Channel / RSSI (dBm) | 256 KiB down | 256 KiB up | 4 MiB down | 4 MiB up | RTT (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Service, first run | 9 / −66 | 1.584 | 1.392 | 1.751 | 1.388 | 19.1 |
+| Bundled, system service idle | 2 / −42 | 2.329 | 1.388 | 2.345 | 1.421 | 11.8 |
+| Bundled, local reads | 2 / −42 | 2.239 | 1.453 | 2.274 | 1.385 | 11.6 |
+| Bundled, system service omitted | 2 / −40 | 2.081 | 1.382 | 2.181 | 1.370 | 11.6 |
+| Service, second run | 2 / −39 | 1.638 | 1.381 | 1.680 | 1.475 | 18.5 |
+
+Minimum free system heap and largest block in KiB were sampled during
+three additional transfers per run. Idle measurements follow collection
+after the last socket closed, with Wi-Fi still connected.
+
+| Station | Download free / largest | Upload free / largest | Idle free |
+| --- | ---: | ---: | ---: |
+| Service, first run | 50.9 / 44 | 53.8 / 48 | 84.2 |
+| Bundled, system service idle | 67.6 / 64 | 71.5 / 68 | 88.4 |
+| Bundled, local reads | 67.6 / 64 | 70.8 / 68 | 84.3 |
+| Bundled, system service omitted | 67.8 / 64 | 73.7 / 68 | 86.8 |
+| Service, second run | 57.3 / 40 | missing / 48 | 92.7 |
+
+The second service run and the standalone build associated on the same
+channel within 1 dB of one another. Bundling improved the median download
+rate by 27% and the sustained download rate by 30%. Median uploads were
+within 1 kbit/s of each other. The serial log lost digits from the second
+service run's upload heap sample. The peer verified the data.
+
+The local reads trial disabled `TcpPolicy.transfer-reads` in the
+application to allow direct delivery of a complete receive chunk.
+The other runs kept the provider's normal transferable buffers.
+
+### Upload packet sizes
+
+With TCP_NODELAY, the Linux peer received about 963 bytes per data
+segment from the standalone application and 1359 from the second
+service run. These estimates use `ss -tin` counters near the end of the
+4 MiB upload. The faster local writer can reach the limit of the send
+queue partway through an application write. TCP_NODELAY allows the
+stack to transmit that partial segment immediately.
+
+For a separate trial, setting `socket.no-delay = false` in
+`with-benchmark-socket` in [bench-device.toit](../examples/tcpip/bench-device.toit)
+enabled Nagle's algorithm on the ESP32. The peer kept TCP_NODELAY.
+On channel 2 at −40 dBm the standalone build averaged 1277 bytes per
+data segment. Its median upload rose to 1.622 Mbit/s and the sustained
+upload reached 1.620 Mbit/s. Downloads measured 2.153 and 2.126 Mbit/s.
+The service client with Nagle enabled also joined channel 2 at −40 dBm.
+Its median and sustained uploads were 1.212 and 1.234 Mbit/s. Downloads
+measured 1.764 and 1.686 Mbit/s. The minimum free heap during download
+and upload was 68.0 and 73.4 KiB for the standalone application and 53.2
+and 60.9 KiB for the service client. These single runs suggest that
+coalescing helped the direct writer more than the proxied writer.
+The benchmark still enables TCP_NODELAY by default.
+
+### Memory pressure
+
+The pressure test used the bundled application with the system service
+idle. Holding 0, 32, 48, 56, 64 and finally 0 KiB in 1 KiB external arrays
+gave write rates of 1555, 1015, 958, 573, 616 and 1686 kbit/s. At 64 KiB
+held, free memory and largest block reached minima of 15.3 and 12 KiB.
+They recovered to 80 and 76 KiB after release. Both checksums and all
+50 echoes passed on the same connection. Across all seven extended runs
+and this pressure test the Linux peer verified 64 connections.
+
 ## TCP buffer and ACK changes (classic ESP32, 2026-12-16)
 
 The [two-board benchmark](../examples/tcpip/README.md) used the same
