@@ -6,6 +6,25 @@ Durable copy, scripts, programs and logs:
 `opentoit-sandbox-artifacts/gc-gen-device/`. No proof, theorem, assumption
 text or model-checker harness changed.
 
+**Stage 2** (sections 12-18, branch `gc/gen-device-pause`): per-phase
+cycles on the device. The longest collection is always a compaction at
+the heap's limit; half of a full collection is the trace, and a proved
+compaction costs 2.0-2.2x a C++ mark-compact at the same used size (1.25-1.5x with all seven features). A
+one-page minor collection is 1.9-2.1x a one-page scavenge (not 5x: the
+old "310 kcyc" counted the full collections); its glue is 25-35 kcyc and
+glue cuts gain nothing. The proved speed features, enabled in the
+experimental build only (Kconfig `TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES`),
+do: `page-bounds` -15 %, `large-mark-stack` another -21 to -36 % of full
+collections (rescans), `mark-scan` -13 to -28 % of a minor collection;
+`page-guess`/`page-shift`/`page-bracket` alone are slower on the device.
+Best measured: `me-y0a25` + all seven features: 0.65x the C++
+collector's GC cycles, longest collection 28.9 ms against 20.7 (1.40x;
+stage 1: 2.26x), gcload heaps 1.01-1.10x; it needs 4 KB more stack per
+scheduler thread. Without that: mark-scan + fused-slide + page-bounds
+(verified as a subset): 0.88x, 35.1 ms. A minor collection at a 16 KB
+quota is allowed by the texts only where E6 holds; a prototype gained
+nothing. Next proof item: a 256-entry mark stack (half a day).
+
 Short version (section 9): the classic-ESP32 rig boards were absent, so
 the device runs are on the ESP32-C6 with a classic ESP32's free memory.
 The proved compacting collector alone costs 3.1-11x the C++ collector's
@@ -861,8 +880,8 @@ obligation: months).
 - Default device build unchanged: `scripts/cmp-loaded.sh f2base f2`
   (classic ESP32, base db5eca318 against c914e7dda with this file
   modified): 16 loaded sections identical, `.flash.appdesc` differs in the
-  version string only; at 0cd191620's successor (before the stage's later
-  commits) all 17 were identical. The default device staticlib
+  version string only (the first build of the stage, at db40d699e, had all
+  17 identical). The default device staticlib
   (`device-runtime,checked-loop,sandbox-gc`, xtensa-esp32 and thumbv7m):
   identical after normalization (`gc-generational/cmpcode.sh`,
   `logs/cmpcode.log`).
@@ -874,10 +893,10 @@ obligation: months).
   passed (`logs/check-sections.log`).
 - Verus with the device feature subsets: section 13 (949 verified, 0
   errors; `logs/verus32-all6.log`, `logs/verus-msfspd.log`).
-- Device runs: 88 boots on the C6 (the gendrv list each), every one to the
+- Device runs: 60 measured boots on the C6 (and one validation boot; the gendrv list each), every one to the
   end: no panic, reset, `Guru Meditation`, FATAL or verifier failure
   (`logs/run-r*.txt`, `faults` column). The measurement-only patch was
-  never committed (`git log -p` has no `crate::tick`).
+  never committed (no `crate::tick(` call in `git diff db5eca318` of `verified/gc/src`: that directory is unchanged).
 - What changed in the repository (all default off): `src/heap.h`,
   `src/heap.cc`, `src/third_party/dartino/two_space_heap.h` (statistics),
   `src/sandbox_gc.cc` (17 tick blocks and the minor collection's counts
