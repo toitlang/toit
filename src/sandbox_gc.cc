@@ -2447,6 +2447,9 @@ void SandboxRustCollector::collect() {
   // added) and admitted as any page is.
   if (evacuate_) add_targets(nroots, nn, ncb);
 #endif
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_TABLES);
+#endif
   uword* next = heap_->rust_gc_tables_;
   auto take = [&](uword n) { uword* result = next; next += n; return result; };
   Chunk** chunks = reinterpret_cast<Chunk**>(take(nf_));
@@ -2504,6 +2507,9 @@ void SandboxRustCollector::collect() {
     // sandbox_gc_sweep_verdicts, S1-S6): the same tables, no stack shrinking (smin is
     // the entry's own), every page's new top in tused.
     USE(smin);
+#ifdef TOIT_GC_DEVICE_STATS
+    toit_gc_tick(DEVICE_PH_CALL);
+#endif
     t_call_ = OS::get_monotonic_time();
     uword result;
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
@@ -2522,6 +2528,9 @@ void SandboxRustCollector::collect() {
                                         mtab, reinterpret_cast<uint32*>(mtab[0]), ltab, reinterpret_cast<uword*>(ltab[0]),
                                         values, nroots, nodes, ncb, nn, tused, budget_words_, rust_evac_maxocc());
       t_return_ = OS::get_monotonic_time();
+#ifdef TOIT_GC_DEVICE_STATS
+      toit_gc_tick(DEVICE_PH_APPLY);
+#endif
       if (result == 0) FATAL("sandbox Rust GC: the page table was refused (evacuation)");
       // The words moved: the tops of the target pages (proved: exactly the
       // pages whose first line word is TG_MARK, each dense with copies up to
@@ -2542,6 +2551,9 @@ void SandboxRustCollector::collect() {
                                      mtab, reinterpret_cast<uint32*>(mtab[0]), ltab, reinterpret_cast<uword*>(ltab[0]),
                                      values, nroots, nodes, ncb, nn, tused);
       t_return_ = OS::get_monotonic_time();
+#ifdef TOIT_GC_DEVICE_STATS
+      toit_gc_tick(DEVICE_PH_APPLY);
+#endif
     }
     if (result == 0) FATAL("sandbox Rust GC: the page table was refused (sweep)");
     uword live_words = result - 1;
@@ -2556,6 +2568,9 @@ void SandboxRustCollector::collect() {
     return;
   }
 #endif
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_CALL);
+#endif
   t_call_ = OS::get_monotonic_time();
   tn_ = toit_gc_collect_inplace(reinterpret_cast<uword*>(ftab[0]), ftab, nf_, pw,
                                 program_->class_bits.data(), program_->class_bits.length(),
@@ -2565,6 +2580,9 @@ void SandboxRustCollector::collect() {
                                 mtab, reinterpret_cast<uint32*>(mtab[0]), ltab, reinterpret_cast<uword*>(ltab[0]),
                                 values, nroots, nodes, ncb, nn, tused);
   t_return_ = OS::get_monotonic_time();
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_APPLY);
+#endif
   if (tn_ == 0 || tn_ > nf_) FATAL("sandbox Rust GC: the page table was refused (%zu)", static_cast<size_t>(tn_));
 
   // The results: the roots written back into their slots, the verdicts
@@ -2592,6 +2610,9 @@ void SandboxRustCollector::collect() {
   // collection. The spare page stays in the heap's size (the floor counts
   // it). Every page's mark bits are cleared (the next owner of a freed page
   // finds them clear; ObjectMemory::allocate_chunk clears them too).
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_PAGES);
+#endif
   bool spare = tn_ < nf_ && keep_spare_page(roots, tused[tn_ - 1]);
   while (space_->chunk_list_.remove_first() != null) {}
   for (uword i = 0; i < nf_; i++) {
@@ -2873,6 +2894,9 @@ void SandboxRustCollector::apply_sweep(ObjectHeap* roots, Chunk** chunks, uword*
   // the allocation goes on at the top of the last kept page. S6: every page's
   // mark bits are cleared.
   bool empty = kept == 0;
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_PAGES);
+#endif
   bool spare = first_free < nf_ && (empty || keep_spare_page(roots, tused[last]));
   while (space_->chunk_list_.remove_first() != null) {}
   for (uword i = 0; i < nf_; i++) {
@@ -3985,6 +4009,9 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   // The tables are the heap's (kept and grown); if they or the old-page
   // arrays can't grow, nothing was written: a full collection instead.
   if (!heap->rust_gen_reserve(words) || !heap->rust_gen_old_reserve(no + nf_)) return MINOR_FALLBACK;
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_TABLES);
+#endif
   uword* next = heap->rust_gen_tables_;
   auto take = [&](uword n) { uword* result = next; next += n; return result; };
   Chunk** chunks = reinterpret_cast<Chunk**>(take(nf_));
@@ -4058,6 +4085,9 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
       : ~static_cast<uword>(0);
   uword pw = TOIT_PAGE_SIZE / WORD_SIZE;
   uint8* cbase = GcMetadata::remembered_set_for(no > 0 ? otab[0] : ftab[0]);
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_CALL);
+#endif
   t_call_ = OS::get_monotonic_time();
   uword result = toit_gc_collect_minor(reinterpret_cast<uword*>(ftab[0]), ftab, nf_, pw,
                                        program_->class_bits.data(), program_->class_bits.length(),
@@ -4068,6 +4098,9 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
                                        values, nroots, rcap, sbuf, nodes, ncb, nn, tused,
                                        otab, oused, cdtab, no, cbase, run_p, run_o);
   t_return_ = OS::get_monotonic_time();
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_APPLY);
+#endif
   if (result == 0 || result == RUST_MINOR_FULL) {
     // T2: nothing of the heap changed (the real roots, the nodes, the pages,
     // the mark bits); a full collection runs instead.
@@ -4093,12 +4126,27 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   // T2: the young pages' mark bits cleared; the old page list followed by
   // the kept young pages in table order; the first freed young page kept
   // empty as the fresh page, the others freed.
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_MARKCLR);
+  heap->device_gc_info_[0] = static_cast<uint32>(nf_);
+  heap->device_gc_info_[1] = static_cast<uint32>(no);
+  heap->device_gc_info_[2] = static_cast<uint32>(live_bytes_);
+  heap->device_gc_info_[3] = static_cast<uint32>(nroots);
+  heap->device_gc_info_[4] = 0;
+  heap->device_gc_info_[5] = static_cast<uint32>(tn_);
+#endif
   for (uword i = 0; i < nf_; i++) GcMetadata::clear_mark_bits_for_chunk(chunks[i]);
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_PAGES);
+#endif
   if (aging) {
     // The gathered slots (slot addresses are never 0), then the buffer
     // zeroed again.
     uword gathered = 0;
     while (gathered < heap->rust_gen_slots_capacity_ && heap->rust_gen_slots_[gathered] != 0) gathered++;
+#ifdef TOIT_GC_DEVICE_STATS
+    heap->device_gc_info_[4] = static_cast<uint32>(gathered);
+#endif
     bool age = TwoSpaceHeap::rust_gen_age_wanted(tn_, tused[0]);
     if (age) {
       // Aging (PROPOSED, SMALLHEAPS.md section 5): the kept page stays
@@ -4937,6 +4985,9 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
           gen_why = RUST_GEN_WHY_FALLBACK;
           SandboxRustCollector minor_collector(this);
           if (minor_collector.collect_minor() == SandboxRustCollector::MINOR_DONE) {
+#ifdef TOIT_GC_DEVICE_STATS
+            toit_gc_tick(DEVICE_PH_POST);
+#endif
             uint64 us = OS::get_monotonic_time() - gen_start;
             rust_gen_minors_++;
             rust_gen_minor_us_ += us;
@@ -5026,6 +5077,9 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
       int core = rust_gc_core();
       int64 rust_start = OS::get_monotonic_time();
       collector.collect();
+#ifdef TOIT_GC_DEVICE_STATS
+      toit_gc_tick(DEVICE_PH_POST);
+#endif
 #ifdef TOIT_GC_DEVICE_STATS
       // src/heap.cc, DEVICE_GC_COMPACT, _SWEEP, _EVACUATE, _SKIPPED.
       device_gc_kind_ = 4;
@@ -5124,8 +5178,14 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
       }
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
       if (rust_gen_) {
+#ifdef TOIT_GC_DEVICE_STATS
+        toit_gc_tick(DEVICE_PH_PAGES);
+#endif
         rust_gen_after_full(!collector.skipped(), gen_pages_since, collector.pages_before(), collector.chunks(),
                             collector.tused(), collector.gen_kept(), collector.kept_spare());
+#ifdef TOIT_GC_DEVICE_STATS
+        toit_gc_tick(DEVICE_PH_POST);
+#endif
         if (collector.skipped()) rust_gen_skipped_++;
         if (!collector.skipped()) {
           uint64 us = OS::get_monotonic_time() - gen_start;

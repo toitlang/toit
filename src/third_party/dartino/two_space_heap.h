@@ -67,6 +67,10 @@ class TwoSpaceHeap {
   // collection of this copying-mode heap was (src/heap.cc, DEVICE_GC_*),
   // set by collect (src/sandbox_gc.cc).
   uint8 device_gc_kind_ = 0;
+  // What the last minor collection worked on (src/heap.cc prints the sums):
+  // young pages, old pages, survivor bytes, roots, gathered slots, pages
+  // kept; set by collect_minor (src/sandbox_gc.cc).
+  uint32 device_gc_info_[6] = {};
   // The bytes of the proved collector's tables this heap holds now (its
   // full collection's and, with generations, the minor collection's).
   uword device_gc_table_bytes() const {

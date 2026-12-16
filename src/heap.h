@@ -26,6 +26,37 @@
 
 namespace toit {
 
+#ifdef TOIT_GC_DEVICE_STATS
+// EXPERIMENTAL measurement (Kconfig TOIT_GC_DEVICE_STATS; src/heap.cc):
+// the phases of a collection. toit_gc_tick(P) ends the current phase and
+// starts phase P; the glue (src/sandbox_gc.cc) ticks its own phases, a
+// measurement-only patch of the collectors' code ticks theirs
+// (verified/gc/DEVICE-GEN.md, section 12). For the C++ collector: 1 roots,
+// 3 remembered set, 4 scavenge copy / mark, 5 destinations, 6 fix
+// pointers, 7 compact, 8 finalizers, 9 sweep, 13 mark bits cleared,
+// 14 semispace swap and old-space bookkeeping.
+enum {
+  DEVICE_PH_PRE,      // Glue: the policy, counting pages and roots.
+  DEVICE_PH_TABLES,   // Glue: the tables (pages sorted, metadata, roots, nodes).
+  DEVICE_PH_CALL,     // Proved: the entry's checks (derivation, check_ftab, the lookup).
+  DEVICE_PH_GATHER,   // Proved: the card scan (gather).
+  DEVICE_PH_TRACE,    // Proved: the trace.
+  DEVICE_PH_PLACES,   // Proved: the places.
+  DEVICE_PH_UPDATE,   // Proved: update (heap and roots).
+  DEVICE_PH_SLIDE,    // Proved: slide (with fused-slide: update and slide in one walk).
+  DEVICE_PH_NODES,    // Proved: the finalizer nodes.
+  DEVICE_PH_SWEEP,    // Proved: the sweep.
+  DEVICE_PH_COPY,     // Proved: the evacuation's copy.
+  DEVICE_PH_SCATTER,  // Proved: scatter (minor), seal (evacuation).
+  DEVICE_PH_APPLY,    // Glue: roots written back, verdicts, sentinels.
+  DEVICE_PH_MARKCLR,  // Glue: mark bits cleared.
+  DEVICE_PH_PAGES,    // Glue: the page list, freed pages, cards, the old-page tables.
+  DEVICE_PH_POST,     // Glue: the rest, until the collection returns.
+  DEVICE_PH_N,        // The number of phases.
+};
+extern "C" void toit_gc_tick(uword phase);
+#endif
+
 class ObjectNotifier;
 
 // A class that uses a RAII destructor to free memory already
@@ -346,6 +377,26 @@ class ObjectHeap {
   uword device_gc_min_largest_ = ~static_cast<uword>(0);  // The least largest free block at a collection.
   void device_gc_note(int kind, uint32 cycles, uword size_before, uword free_before, uword largest_before);
   void device_gc_print();
+  // Per phase (src/heap.cc, DEVICE_PH_*; toit_gc_tick): the cycles of each
+  // phase summed per kind slot (DEVICE_GC_SLOTS: the C++ collector's three
+  // kinds, or the proved one's minor, compacting, sweeping and evacuating
+  // collections) in units of 16 cycles, and the phases of each slot's
+  // longest collection in cycles. Full collections also by the heap's used
+  // bytes after them (bins of 16 KB): count, 16-cycle units, longest.
+  // Minor collections: young and old pages, survivor bytes, roots and
+  // gathered slots summed (TwoSpaceHeap::device_gc_info_).
+  static const int DEVICE_GC_SLOTS = 4;
+  static const int DEVICE_PH_COUNT = DEVICE_PH_N;
+  static const int DEVICE_GC_BINS = 8;
+  uint32 device_ph_sum_[DEVICE_GC_SLOTS][DEVICE_PH_COUNT] = {};
+  uint32 device_ph_max_[DEVICE_GC_SLOTS][DEVICE_PH_COUNT] = {};
+  uint32 device_ph_max_used_[DEVICE_GC_SLOTS] = {};
+  uint16 device_bin_n_[DEVICE_GC_SLOTS][DEVICE_GC_BINS] = {};
+  uint32 device_bin_sum_[DEVICE_GC_SLOTS][DEVICE_GC_BINS] = {};
+  uint32 device_bin_max_[DEVICE_GC_SLOTS][DEVICE_GC_BINS] = {};
+  uint32 device_minor_info_[6] = {};
+  uint32 device_minor_max_info_[6] = {};
+  void device_gc_phases_print();
 #endif
 
   // We can iterate all processes and their chunks in order
