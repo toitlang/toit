@@ -376,7 +376,7 @@ bool MessageEncoder::encode_byte_array(ByteArray* object) {
     ByteArray::Bytes bytes(object);
     write_uint8(TAG_BYTE_ARRAY);
     write_cardinal(bytes.length());
-    write_pointer(bytes.address());
+    write_pointer(object->address_for_transfer());
   }
   transferred_[transferred_count_++] = object;
   return true;
@@ -465,9 +465,9 @@ bool MessageEncoder::encode_copy(Object* object, int tag) {
   ASSERT(TAG_STRING_INLINE == TAG_STRING + 1);
   ASSERT(TAG_BYTE_ARRAY_INLINE == TAG_BYTE_ARRAY + 1);
 
-  const uint8* source;
+  const uint8* borrowed_source;
   word length = 0;
-  if (!object->byte_content(program_, &source, &length, STRINGS_OR_BYTE_ARRAYS)) {
+  if (!object->borrow_byte_content(program_, &borrowed_source, &length, STRINGS_OR_BYTE_ARRAYS)) {
     // TODO(kasper): Report meaningful error.
     return false;
   }
@@ -486,7 +486,7 @@ bool MessageEncoder::encode_copy(Object* object, int tag) {
     write_uint8(tag + 1);
     write_cardinal(length);
     if (!encoding_for_size()) {
-      memcpy(&buffer_[cursor_], source, length);
+      memcpy(&buffer_[cursor_], borrowed_source, length);
     }
     cursor_ += length;
     return true;
@@ -509,7 +509,7 @@ bool MessageEncoder::encode_copy(Object* object, int tag) {
       return false;
     }
     copied_[copied_count_++] = data;
-    memcpy(data, source, length + extra);
+    memcpy(data, borrowed_source, length + extra);
   }
   write_uint8(tag);
   write_cardinal(length);
@@ -788,7 +788,7 @@ Object* MessageDecoder::decode_byte_array(bool inlined) {
     result = process_->allocate_byte_array(length, false);
     if (result != null) {
       ByteArray::Bytes bytes(result);
-      memcpy(bytes.address(), &buffer_[cursor_], length);
+      memcpy(bytes.borrowed_address(), &buffer_[cursor_], length);
     }
     cursor_ += length;
   } else if (decoding_tison()) {
@@ -1253,10 +1253,10 @@ void create_and_start_external_message_handlers(VM* vm) {
 }
 
 int pid_for_external_id(String* id) {
-  auto c_id = id->as_cstr();
+  auto borrowed_id = id->borrowed_cstr();
   for (int i = 0; i < id_handler_entry_mapping_length; i++) {
     auto entry = id_handler_entry_mapping[i];
-    if (strcmp(c_id, entry.id) == 0) {
+    if (strcmp(borrowed_id, entry.id) == 0) {
       if (entry.handler == null) return -1;
       return entry.handler->pid();
     }

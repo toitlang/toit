@@ -499,14 +499,17 @@ PRIMITIVE(get_nonbuiltin) {
 
   for (int index = 0; index < arrays->length(); index++) {
     Object* block_array = arrays->at(index);
-    const uint8* bytes;
+    const uint8* borrowed_bytes;
     word length;
     if (!is_heap_object(block_array)) FAIL(WRONG_OBJECT_TYPE);
-    if (!block_array->byte_content(process->program(), &bytes, &length, STRINGS_OR_BYTE_ARRAYS)) FAIL(WRONG_OBJECT_TYPE);
+    if (!block_array->borrow_byte_content(process->program(), &borrowed_bytes, &length,
+                                          STRINGS_OR_BYTE_ARRAYS)) {
+      FAIL(WRONG_OBJECT_TYPE);
+    }
     // TODO: We should perhaps avoid redoing this verification if the data is
     // in flash and we already did it once.
     int hash_error;
-    if (!FontBlock::verify(bytes, length, null, &hash_error)) {
+    if (!FontBlock::verify(borrowed_bytes, length, null, &hash_error)) {
       if (hash_error != 0) return Sha::error(process, hash_error);
       FAIL(INVALID_ARGUMENT);
     }
@@ -515,12 +518,12 @@ PRIMITIVE(get_nonbuiltin) {
     bool was_allocated = false;
     // If the byte array is in the program image we should just point at it.
     if (HeapObject::cast(block_array)->on_program_heap(process)) {
-      font_characters = bytes;
+      font_characters = borrowed_bytes;
     } else {
       auto mutable_font_characters = manager.alloc(length);
       was_allocated = true;
       if (!mutable_font_characters) FAIL(ALLOCATION_FAILED);
-      memcpy(mutable_font_characters, bytes, length);
+      memcpy(mutable_font_characters, borrowed_bytes, length);
       font_characters = mutable_font_characters;
     }
     FontBlock* block = _new FontBlock(font_characters, was_allocated);
@@ -563,13 +566,13 @@ PRIMITIVE(delete_font) {
 
 void iterate_font_characters(Blob bytes, Font* font, const std::function<void (const FontCharacter*)>& f) {
   for (int i = 0; i < bytes.length(); i++) {
-    int c = bytes.address()[i];
+    int c = bytes.borrowed_address()[i];
     if (c >= 0x80) {
       int prefix = c;
       int nbytes = Utils::bytes_in_utf_8_sequence(prefix);
       c = Utils::payload_from_prefix(prefix);
       for (int j = 1; j < nbytes; j++) {
-        int b = bytes.address()[i + j];
+        int b = bytes.borrowed_address()[i + j];
         c <<= 6;
         c |= b & 0x3f;
       }

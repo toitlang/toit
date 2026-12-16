@@ -367,7 +367,7 @@ PRIMITIVE(write) {
   if (from < 0 || from > to || to > data.length()) FAIL(OUT_OF_RANGE);
   if (break_length < 0) FAIL(OUT_OF_RANGE);
 
-  ssize_t written = write(fd, data.address() + from, to - from);
+  ssize_t written = write(fd, data.borrowed_address() + from, to - from);
   if (written < 0) {
     if (errno != EAGAIN) return Primitive::os_error(errno, process);
     written = 0;
@@ -430,7 +430,7 @@ PRIMITIVE(read) {
   if (data == null) FAIL(ALLOCATION_FAILED);
 
   ByteArray::Bytes rx(data);
-  int received = read(fd, rx.address(), rx.length());
+  int received = read(fd, rx.borrowed_address(), rx.length());
   if (received < 0) {
     int read_errno = errno;
     if (read_errno == EAGAIN || read_errno == EWOULDBLOCK) {

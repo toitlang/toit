@@ -285,7 +285,7 @@ PRIMITIVE(slot_reloc_begin) {
   int length = table.length();
   uint8_t* copy = unvoid_cast<uint8_t*>(malloc(length));
   if (copy == null) FAIL(MALLOC_FAILED);
-  memcpy(copy, table.address(), length);
+  memcpy(copy, table.borrowed_address(), length);
   if (!slot_reloc_parse(copy, length, &slot_reloc_table)) {
     free(copy);
     FAIL(INVALID_ARGUMENT);
@@ -436,18 +436,18 @@ PRIMITIVE(slot_inactive_write) {
   // bytes must already be relocated when the sector is programmed. The
   // receiver writes sector-sized, sector-aligned chunks, so no reloc patch
   // site straddles a chunk boundary; slot_reloc_apply rejects a straddle.
-  const uint8_t* source = bytes.address();
+  const uint8_t* borrowed_source = bytes.borrowed_address();
   uint8_t* relocated = null;
   if (slot_reloc_armed && slot_reloc_delta != 0) {
     relocated = unvoid_cast<uint8_t*>(malloc(length));
     if (relocated == null) FAIL(MALLOC_FAILED);
-    memcpy(relocated, bytes.address(), length);
+    memcpy(relocated, bytes.borrowed_address(), length);
     if (!slot_reloc_apply(&slot_reloc_table, relocated, off, length,
                           slot_reloc_delta, SLOT_RELOC_TO_SLOT)) {
       free(relocated);
       FAIL(INVALID_ARGUMENT);
     }
-    source = relocated;
+    borrowed_source = relocated;
   }
 
   uint32_t saved_start = toit_ap_image_modify_start;
@@ -456,10 +456,10 @@ PRIMITIVE(slot_inactive_write) {
   toit_ap_image_modify_end = base_phys + slot_size();
 
   // BSP_QSPI_Write_Safe disables XIP for the duration of the call. The
-  // source must live in RAM — both Blob::address() (a process-heap pointer)
+  // borrowed_source must live in RAM — both Blob::borrowed_address() (a process-heap pointer)
   // and the relocation scratch are in MSMB RAM.
   int rc = BSP_QSPI_Write_Safe(
-      const_cast<uint8_t*>(source), dest, length);
+      const_cast<uint8_t*>(borrowed_source), dest, length);
 
   toit_ap_image_modify_start = saved_start;
   toit_ap_image_modify_end = saved_end;

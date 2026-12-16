@@ -916,7 +916,7 @@ static Object* transmit(Process* process,
   const int caps_flags = RMT_MEM_ALLOC_CAPS;
   uint8* buffer = unvoid_cast<uint8*>(heap_caps_malloc(items_bytes.length(), caps_flags));
   if (buffer == null) FAIL(MALLOC_FAILED);
-  memcpy(buffer, items_bytes.address(), items_bytes.length());
+  memcpy(buffer, items_bytes.borrowed_address(), items_bytes.length());
   out->set_buffer(buffer);
   Defer free_buffer { [&] {
     if (!successful_return) {
@@ -1165,7 +1165,7 @@ PRIMITIVE(sync_manager_reset) {
 PRIMITIVE(encoder_new) {
   ARGS(SimpleResourceGroup, group, Blob, bytes)
   if (bytes.length() == 0) FAIL(INVALID_ARGUMENT);
-  if (!RmtPatternEncoder::validate(bytes.address(), bytes.length())) FAIL(INVALID_ARGUMENT);
+  if (!RmtPatternEncoder::validate(bytes.borrowed_address(), bytes.length())) FAIL(INVALID_ARGUMENT);
 
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
@@ -1176,7 +1176,7 @@ PRIMITIVE(encoder_new) {
   bool handed_to_encoder = false;
   Defer del_buffer { [&] { if (!handed_to_encoder) free(buffer); } };
 
-  memcpy(buffer, bytes.address(), bytes.length());
+  memcpy(buffer, bytes.borrowed_address(), bytes.length());
 
   auto encoder_memory = heap_caps_malloc(sizeof(RmtPatternEncoder), SRAM_CAPS);
   if (!encoder_memory) FAIL(MALLOC_FAILED);

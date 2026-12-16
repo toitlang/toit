@@ -232,7 +232,7 @@ PRIMITIVE(stdin_read) {
   ByteArray* result = process->allocate_byte_array(size, true);
   if (result == 0) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes bytes(result);
-  int count = StdinResource::read(bytes.address(), size, &error);
+  int count = StdinResource::read(bytes.borrowed_address(), size, &error);
   if (error) return Primitive::os_error(error, process);
   if (!count) return Smi::from(-1);
   if (count < size) result->resize_external(process, count);

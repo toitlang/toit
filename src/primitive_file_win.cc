@@ -318,7 +318,7 @@ PRIMITIVE(write) {
   ssize_t current_offset = from;
   while (current_offset < to) {
     DWORD bytes_written;
-    BOOL success = WriteFile(handle, bytes.address() + current_offset, to - current_offset, &bytes_written, NULL);
+    BOOL success = WriteFile(handle, bytes.borrowed_address() + current_offset, to - current_offset, &bytes_written, NULL);
     if (!success) WINDOWS_ERROR;
     current_offset += bytes_written;
   }
@@ -676,7 +676,7 @@ PRIMITIVE(mkdtemp) {
   int ok = CreateDirectoryW(full_filename, null);
   if (ok == 0) WINDOWS_ERROR;
 
-  Utils::utf_16_to_8(full_filename, wcslen(full_filename), blob.address(), blob.length());
+  Utils::utf_16_to_8(full_filename, wcslen(full_filename), blob.borrowed_address(), blob.length());
 
   return result;
 }

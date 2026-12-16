@@ -181,7 +181,7 @@ PRIMITIVE(connect) {
   socklen_t size = sizeof(sockaddr);
   bzero((char*)&addr, size);
   addr.sin_family = AF_INET;
-  memcpy(&addr.sin_addr.s_addr, address.address(), address.length());
+  memcpy(&addr.sin_addr.s_addr, address.borrowed_address(), address.length());
   addr.sin_port = htons(port);
   int result = connect(id, reinterpret_cast<struct sockaddr*>(&addr), size);
   if (result != 0 && errno != EINPROGRESS) {
@@ -270,7 +270,7 @@ PRIMITIVE(write) {
 
   if (from < 0 || from > to || to > data.length()) FAIL(OUT_OF_BOUNDS);
 
-  int wrote = send(fd, data.address() + from, to - from, MSG_NOSIGNAL);
+  int wrote = send(fd, data.borrowed_address() + from, to - from, MSG_NOSIGNAL);
   if (wrote == -1) {
     if (errno == EWOULDBLOCK || errno == EAGAIN) return Smi::from(-1);
     return Primitive::os_error(errno, process);
@@ -295,7 +295,7 @@ PRIMITIVE(read)  {
   ByteArray* array = process->allocate_byte_array(available, /*force_external*/ true);
   if (array == null) FAIL(ALLOCATION_FAILED);
 
-  int read = recv(fd, ByteArray::Bytes(array).address(), available, 0);
+  int read = recv(fd, ByteArray::Bytes(array).borrowed_address(), available, 0);
   if (read == -1) {
     if (errno == EWOULDBLOCK || errno == EAGAIN) return Smi::from(-1);
     return Primitive::os_error(errno, process);

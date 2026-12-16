@@ -261,18 +261,30 @@ guaranteeing a particular allocation size or rate.
 
 ### Native ownership rules
 
+Use the `borrowed_` prefix for raw pointers into VM byte storage, including
+out parameters and pointers derived by slicing or casting. For example,
+
+```cpp
+const uint8* borrowed_payload = data.borrowed_address() + from;
+memcpy(destination, borrowed_payload, length);
+```
+
+Use the bytes synchronously. A borrow expires at the first safepoint,
+change of backing storage or return from the primitive. Never free, resize,
+queue or retain the pointer. The same rule applies to `String::borrowed_cstr()`.
+For longer lifetimes, copy the bytes or pin the backing array when supported.
+
 Movability belongs to the backing allocation. [Slice resolution](../src/objects.cc)
-adjusts the pointer before `Blob::address()` is called. Mutable access can
+adjusts the pointer before `Blob::borrowed_address()` is called. Mutable access can
 also replace a copy-on-write backing. Pinning only in that accessor would
 miss direct `ByteArray::Bytes` access and other paths.
 
-* A pooled array carries a distinct tag and a slot handle. The usual byte
-  views, including `Blob`, have the same lifetime as views into the movable
-  Toit heap. They expire at the next safepoint. The scheduler suspends a
-  process before collecting it from another thread.
+* A pooled array carries a distinct tag and a slot handle. Borrowing its
+  bytes through a view such as `Blob` does not keep the array alive. The
+  scheduler suspends a process before collecting it from another thread.
 * A native operation that retains pooled bytes must acquire a move-only
   [`ByteArray::Pin`](../src/objects.h) on the backing array before handing
-  out its address. Resolve slices to the backing array first. The slot is
+  out `pin.pinned_address()`. Resolve slices to the backing array first. The slot is
   a strong GC root until the last pin is destroyed. Keep the pin through
   completion or confirmed cancellation. Pin bookkeeping runs on the VM
   thread, with workers accessing only the bytes. A surviving pin keeps

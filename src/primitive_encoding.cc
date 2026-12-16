@@ -36,15 +36,15 @@ PRIMITIVE(base64_encode)  {
     buffer_bytes.at_put(i++, c);
   };
 
-  encoder.encode(data.address(), data.length(), put);
+  encoder.encode(data.borrowed_address(), data.length(), put);
   encoder.finish(put);
-  return process->allocate_string_or_error(char_cast(buffer_bytes.address()), out_len);
+  return process->allocate_string_or_error(char_cast(buffer_bytes.borrowed_address()), out_len);
 }
 
 // Unsigned, so that the callers can shift the error value.
 static uint32 get_for_decode(const Blob& bytes, int index, bool url_mode) {
   const uint32 ERROR = 0xffffffff;
-  uint8_t x = bytes.address()[index];
+  uint8_t x = bytes.borrowed_address()[index];
   if (url_mode && x == '_') return 63;
   if (x >= 'a') {
     if (x > 'z') return ERROR;
@@ -84,15 +84,15 @@ PRIMITIVE(base64_decode)  {
     if ((length & 3) != 0) FAIL(OUT_OF_RANGE);
     out_len = (length >> 2) * 3;
     // Trailing "=" signs indicate a slightly shorter output.
-    if (length > 0 && input.address()[static_cast<unsigned>(length) - 1] == '=') out_len--;
-    if (length > 1 && input.address()[static_cast<unsigned>(length) - 2] == '=') out_len--;
+    if (length > 0 && input.borrowed_address()[static_cast<unsigned>(length) - 1] == '=') out_len--;
+    if (length > 1 && input.borrowed_address()[static_cast<unsigned>(length) - 2] == '=') out_len--;
   }
 
 
   ByteArray* result = process->allocate_byte_array(out_len);
   if (result == null) FAIL(ALLOCATION_FAILED);
 
-  uint8* buffer = ByteArray::Bytes(result).address();
+  uint8* borrowed_buffer = ByteArray::Bytes(result).borrowed_address();
   // Iterate over the groups of 3 output characters that have 4 regular input characters.
   for (word i = 0, j = 0; i <= out_len - 3; i += 3, j += 4) {
     uint32_t wrd =
@@ -103,27 +103,29 @@ PRIMITIVE(base64_decode)  {
     // If any of the get_for_decode calls returned the error then some of the high
     // bits will be set, indicating invalid input.
     if (wrd >> 24 != 0) FAIL(OUT_OF_RANGE);
-    buffer[i + 0] = (wrd >> 16) & 0xff;
-    buffer[i + 1] = (wrd >> 8) & 0xff;
-    buffer[i + 2] = wrd & 0xff;
+    borrowed_buffer[i + 0] = (wrd >> 16) & 0xff;
+    borrowed_buffer[i + 1] = (wrd >> 8) & 0xff;
+    borrowed_buffer[i + 2] = wrd & 0xff;
   }
   int j = (out_len / 3) * 4;
   switch (out_len % 3) {
     case 1: {
       if (!url_mode) {
-        if (input.address()[j + 2] != '=' || input.address()[j + 3] != '=') FAIL(OUT_OF_RANGE);
+        if (input.borrowed_address()[j + 2] != '=' || input.borrowed_address()[j + 3] != '=') {
+          FAIL(OUT_OF_RANGE);
+        }
       }
       uint32_t wrd =
         (get_for_decode(input, j + 0, url_mode) << 6) |
         (get_for_decode(input, j + 1, url_mode) << 0);
       if (wrd >> 24 != 0) FAIL(OUT_OF_RANGE);
       if ((wrd & 0xf) != 0) FAIL(OUT_OF_RANGE);  // Unused bits must be zero.
-      buffer[out_len - 1] = (wrd >> 4) & 0xff;
+      borrowed_buffer[out_len - 1] = (wrd >> 4) & 0xff;
       break;
     }
     case 2: {
       if (!url_mode) {
-        if (input.address()[j + 3] != '=') FAIL(OUT_OF_RANGE);
+        if (input.borrowed_address()[j + 3] != '=') FAIL(OUT_OF_RANGE);
       }
       uint32_t wrd =
         (get_for_decode(input, j + 0, url_mode) << 12) |
@@ -131,8 +133,8 @@ PRIMITIVE(base64_decode)  {
         (get_for_decode(input, j + 2, url_mode) << 0);
       if (wrd >> 24 != 0) FAIL(OUT_OF_RANGE);
       if ((wrd & 0x3) != 0) FAIL(OUT_OF_RANGE);  // Unused bits must be zero.
-      buffer[out_len - 2] = (wrd >> 10) & 0xff;
-      buffer[out_len - 1] = (wrd >> 2) & 0xff;
+      borrowed_buffer[out_len - 2] = (wrd >> 10) & 0xff;
+      borrowed_buffer[out_len - 1] = (wrd >> 2) & 0xff;
       break;
     }
   }
@@ -155,7 +157,7 @@ PRIMITIVE(tison_encode) {
   ByteArray* result = process->allocate_byte_array(size);
   if (!result) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes bytes(result);
-  TisonEncoder encoder(process, bytes.address(), payload_size);
+  TisonEncoder encoder(process, bytes.borrowed_address(), payload_size);
   if (!encoder.encode(object)) {
     return encoder.create_error_object(process);
   }
@@ -164,7 +166,7 @@ PRIMITIVE(tison_encode) {
 
 PRIMITIVE(tison_decode) {
   ARGS(Blob, bytes);
-  TisonDecoder decoder(process, bytes.address(), bytes.length());
+  TisonDecoder decoder(process, bytes.borrowed_address(), bytes.length());
   Object* decoded = decoder.decode();
   if (decoder.allocation_failed()) FAIL(ALLOCATION_FAILED);
   if (decoder.malformed_input()) FAIL(WRONG_OBJECT_TYPE);

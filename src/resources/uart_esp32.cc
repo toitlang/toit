@@ -714,12 +714,12 @@ PRIMITIVE(write) {
     if (chunk_size > available) chunk_size = available;
     if (chunk_size == 0) break;
 
-    const char* src = reinterpret_cast<const char*>(data.address() + from + written);
+    const char* borrowed_src = reinterpret_cast<const char*>(data.borrowed_address() + from + written);
     bool is_last_chunk = (to_write == written + chunk_size);
     if (break_length == 0 || !is_last_chunk) {
-      err = uart_write_bytes(uart->port(), src, chunk_size);
+      err = uart_write_bytes(uart->port(), borrowed_src, chunk_size);
     } else {
-      err = uart_write_bytes_with_break(uart->port(), src, chunk_size, break_length);
+      err = uart_write_bytes_with_break(uart->port(), borrowed_src, chunk_size, break_length);
     }
     if (err < 0) return Primitive::os_error(err, process);
     written += chunk_size;
@@ -757,7 +757,7 @@ PRIMITIVE(read) {
   if (data == null) FAIL(ALLOCATION_FAILED);
 
   ByteArray::Bytes rx(data);
-  int read = uart_read_bytes(port, rx.address(), static_cast<uint32_t>(available), 0);
+  int read = uart_read_bytes(port, rx.borrowed_address(), static_cast<uint32_t>(available), 0);
   if (read != available) FAIL(INVALID_STATE);
   return data;
 }

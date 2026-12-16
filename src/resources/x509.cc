@@ -121,26 +121,28 @@ Object* X509ResourceGroup::get_certificate_data(Process* process, Object* input,
     // the size of the string including the termination character,
     // otherwise the parsing will fail.
     String* str = String::cast(input);
-    data = reinterpret_cast<const uint8_t*>(str->as_cstr());
+    const uint8* borrowed_data = reinterpret_cast<const uint8_t*>(str->borrowed_cstr());
     length = str->length() + 1;
     // Toit strings are stored null terminated.
-    ASSERT(data[length - 1] == '\0');
-    if (strlen(char_cast(data)) != length - 1) FAIL(INVALID_ARGUMENT);  // String with nulls in it.
-    if (!X509ResourceGroup::is_pem_format(data, length)) FAIL(INVALID_ARGUMENT);  // UTF-8 is not compatible with DER format.
+    ASSERT(borrowed_data[length - 1] == '\0');
+    if (strlen(char_cast(borrowed_data)) != length - 1) FAIL(INVALID_ARGUMENT);  // String with nulls in it.
+    if (!X509ResourceGroup::is_pem_format(borrowed_data, length)) FAIL(INVALID_ARGUMENT);  // UTF-8 is not compatible with DER format.
+    data = borrowed_data;
   } else if (input->byte_content(process->program(), &blob, STRINGS_OR_BYTE_ARRAYS)) {
     // If we're passed a byte array or a string slice, and it's in
     // PEM format, we hope that it ends with a zero character.
     // Otherwise parsing will fail.
-    data = blob.address();
+    const uint8* borrowed_data = blob.borrowed_address();
+    data = borrowed_data;
     length = blob.length();
-    bool is_pem = X509ResourceGroup::is_pem_format(data, length);
-    if (is_pem && (length < 1 || data[length - 1] != '\0')) {
+    bool is_pem = X509ResourceGroup::is_pem_format(borrowed_data, length);
+    if (is_pem && (length < 1 || borrowed_data[length - 1] != '\0')) {
       // We need to add a zero character to the end of the string.
       // We can't do that in place, so we need to allocate a new
       // string.
       uint8* new_data = _new uint8[length + 1];
       if (!new_data) FAIL(MALLOC_FAILED);
-      memcpy(new_data, data, length);
+      memcpy(new_data, borrowed_data, length);
       new_data[length] = '\0';
       data = new_data;
       length++;

@@ -452,13 +452,13 @@ PRIMITIVE(fd) {
 PRIMITIVE(write) {
   ARGS(WritePipeResource, pipe_resource, Blob, data, int, from, int, to);
 
-  const uint8* tx = data.address();
+  const uint8* borrowed_tx = data.borrowed_address();
   if (from < 0 || from > to || to > data.length()) FAIL(OUT_OF_RANGE);
-  tx += from;
+  borrowed_tx += from;
 
   if (!pipe_resource->ready_for_write()) return Smi::from(0);
 
-  if (!pipe_resource->send(tx, to - from)) WINDOWS_ERROR;
+  if (!pipe_resource->send(borrowed_tx, to - from)) WINDOWS_ERROR;
 
   return Smi::from(to - from);
 }
@@ -495,7 +495,7 @@ PRIMITIVE(read) {
 
   array->resize_external(process, read_resource->read_count());
 
-  memcpy(ByteArray::Bytes(array).address(), read_resource->read_buffer(), read_resource->read_count());
+  memcpy(ByteArray::Bytes(array).borrowed_address(), read_resource->read_buffer(), read_resource->read_count());
 
   if (!read_resource->issue_read_request()) {
     if (GetLastError() != ERROR_BROKEN_PIPE) WINDOWS_ERROR;
@@ -557,8 +557,8 @@ static Object* fork_helper(
       if (!is_key && element == process->null_object()) continue;
       if (!element->byte_content(process->program(), &blob, STRINGS_ONLY)) FAIL(WRONG_OBJECT_TYPE);
       if (blob.length() == 0) FAIL(INVALID_ARGUMENT);
-      const uint8* str = blob.address();
-      if (is_key && memchr(str, '=', blob.length()) != null) FAIL(INVALID_ARGUMENT);  // Key can't contain "=".
+      const uint8* borrowed_str = blob.borrowed_address();
+      if (is_key && memchr(borrowed_str, '=', blob.length()) != null) FAIL(INVALID_ARGUMENT);  // Key can't contain "=".
     }
   }
 

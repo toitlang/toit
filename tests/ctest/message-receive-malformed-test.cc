@@ -160,7 +160,7 @@ static void test(Program* program, ProcessGroup* group, bool spawn, word length,
     Array* array = Array::cast(result);
     if (array->length() != 3 || !is_byte_array(array->at(2))) FATAL("%s: wrong content", name);
     ByteArray::Bytes bytes(ByteArray::cast(array->at(2)));
-    if (bytes.length() != BLOCK_SIZE || bytes.address()[BLOCK_SIZE - 1] != 0x55) {
+    if (bytes.length() != BLOCK_SIZE || bytes.borrowed_address()[BLOCK_SIZE - 1] != 0x55) {
       FATAL("%s: wrong byte array", name);
     }
   }

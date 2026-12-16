@@ -22,19 +22,23 @@ void ZlibRle::output_byte(uint8 b) {
   // Sanity check that we are not overflowing the buffer.  This 'if' should
   // always be true.
   if (output_index_ != output_limit_) {
-    output_buffer_[output_index_++] = b;
+    borrowed_output_buffer_[output_index_++] = b;
   }
 }
 
-void ZlibRle::set_output_buffer(uint8* buffer, word index, word limit) {
-  output_buffer_ = buffer;
+void ZlibRle::borrow_output_buffer(uint8* borrowed_output, word index, word limit) {
+  ASSERT(borrowed_output_buffer_ == null);
+  borrowed_output_buffer_ = borrowed_output;
   output_index_ = index;
   output_limit_ = limit;
 }
 
-word ZlibRle::get_output_index() { return output_index_; }
+word ZlibRle::release_output_buffer() {
+  borrowed_output_buffer_ = null;
+  return output_index_;
+}
 
-word ZlibRle::add(const uint8* contents, intptr_t extra) {
+word ZlibRle::add(const uint8* borrowed_contents, intptr_t extra) {
   if (!initialized_) {
     partial_ = 0b011;    // 1 = last block, 01 = fixed huffman block.
     partial_bits_ = 3;   // 3 bits in output buffer.
@@ -45,7 +49,7 @@ word ZlibRle::add(const uint8* contents, intptr_t extra) {
     if (output_limit_ - output_index_ < 16) {
       return i;
     }
-    uint8 b = contents[i];
+    uint8 b = borrowed_contents[i];
     if (mode_ == LITERAL) {
       // We need at least 4 bytes of lookahead to make compression decisions.
       if (unemitted_bytes_valid_ < 4) {

@@ -150,7 +150,7 @@ PRIMITIVE(bind_socket) {
   socklen_t size = sizeof(sockaddr);
   bzero((char*)&addr, size);
   addr.sin_family = AF_INET;
-  memcpy(&addr.sin_addr.s_addr, address.address(), address.length());
+  memcpy(&addr.sin_addr.s_addr, address.borrowed_address(), address.length());
   addr.sin_port = htons(port);
   if (bind(fd, reinterpret_cast<struct sockaddr*>(&addr), size) != 0) {
     return Primitive::os_error(errno, process);
@@ -177,7 +177,7 @@ PRIMITIVE(bind) {
   socklen_t size = sizeof(sockaddr);
   bzero((char*)&addr, size);
   addr.sin_family = AF_INET;
-  memcpy(&addr.sin_addr.s_addr, address.address(), address.length());
+  memcpy(&addr.sin_addr.s_addr, address.borrowed_address(), address.length());
   addr.sin_port = htons(port);
   if (bind(id, reinterpret_cast<struct sockaddr*>(&addr), size) != 0) {
     close_keep_errno(id);
@@ -198,7 +198,7 @@ PRIMITIVE(connect) {
   socklen_t size = sizeof(sockaddr);
   bzero((char*)&addr, size);
   addr.sin_family = AF_INET;
-  memcpy(&addr.sin_addr.s_addr, address.address(), address.length());
+  memcpy(&addr.sin_addr.s_addr, address.borrowed_address(), address.length());
   addr.sin_port = htons(port);
   if (connect(fd, reinterpret_cast<struct sockaddr*>(&addr), size) != 0) {
     return Primitive::os_error(errno, process);
@@ -242,13 +242,13 @@ PRIMITIVE(receive) {
   if (read == 0) return process->null_object();
 
   ASSERT(read == available);
-  memcpy(ByteArray::Bytes(array).address(), buffer, read);
+  memcpy(ByteArray::Bytes(array).borrowed_address(), buffer, read);
 
   if (is_array(output)) {
     Array* out = Array::cast(output);
     if (out->length() < 3) FAIL(INVALID_ARGUMENT);
     out->at_put(0, array);
-    memcpy(ByteArray::Bytes(address).address(), &addr.sin_addr.s_addr, 4);
+    memcpy(ByteArray::Bytes(address).borrowed_address(), &addr.sin_addr.s_addr, 4);
     out->at_put(1, address);
     out->at_put(2, Smi::from(ntohs(addr.sin_port)));
     return out;
@@ -273,13 +273,13 @@ PRIMITIVE(send) {
     Blob address_bytes;
     if (!address->byte_content(process->program(), &address_bytes, STRINGS_OR_BYTE_ARRAYS)) FAIL(WRONG_OBJECT_TYPE);
     if (address_bytes.length() != 4) FAIL(OUT_OF_BOUNDS);
-    memcpy(&addr_in.sin_addr.s_addr, address_bytes.address(), address_bytes.length());
+    memcpy(&addr_in.sin_addr.s_addr, address_bytes.borrowed_address(), address_bytes.length());
     addr_in.sin_port = htons(port);
     addr = reinterpret_cast<struct sockaddr*>(&addr_in);
     size = sizeof(addr_in);
   }
 
-  int wrote = sendto(fd, data.address() + from, to - from, 0, addr, size);
+  int wrote = sendto(fd, data.borrowed_address() + from, to - from, 0, addr, size);
   if (wrote == -1) {
     if (errno == EWOULDBLOCK) return Smi::from(0);
     return Primitive::os_error(errno, process);
@@ -366,7 +366,7 @@ PRIMITIVE(get_option) {
       ByteArray* result = process->allocate_byte_array(4);
       if (result == null) FAIL(ALLOCATION_FAILED);
       ByteArray::Bytes bytes(result);
-      memcpy(bytes.address(), &addr.s_addr, 4);
+      memcpy(bytes.borrowed_address(), &addr.s_addr, 4);
       return result;
     }
 
@@ -423,7 +423,7 @@ PRIMITIVE(set_option) {
         FAIL(OUT_OF_BOUNDS);
       }
       struct ip_mreq mreq;
-      memcpy(&mreq.imr_multiaddr.s_addr, bytes.address(), 4);
+      memcpy(&mreq.imr_multiaddr.s_addr, bytes.borrowed_address(), 4);
       mreq.imr_interface.s_addr = htonl(INADDR_ANY);
       if (setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) == -1) {
         return Primitive::os_error(errno, process);
@@ -440,7 +440,7 @@ PRIMITIVE(set_option) {
         FAIL(OUT_OF_BOUNDS);
       }
       struct ip_mreq mreq;
-      memcpy(&mreq.imr_multiaddr.s_addr, bytes.address(), 4);
+      memcpy(&mreq.imr_multiaddr.s_addr, bytes.borrowed_address(), 4);
       mreq.imr_interface.s_addr = htonl(INADDR_ANY);
       if (setsockopt(fd, IPPROTO_IP, IP_DROP_MEMBERSHIP, &mreq, sizeof(mreq)) == -1) {
         return Primitive::os_error(errno, process);
@@ -465,7 +465,7 @@ PRIMITIVE(set_option) {
         FAIL(OUT_OF_BOUNDS);
       }
       struct in_addr addr;
-      memcpy(&addr.s_addr, bytes.address(), 4);
+      memcpy(&addr.s_addr, bytes.borrowed_address(), 4);
       if (setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &addr, sizeof(addr)) == -1) {
         return Primitive::os_error(errno, process);
       }

@@ -287,19 +287,19 @@ PRIMITIVE(pcm_convert) {
   word count = Utils::min(source.length() / source_bytes,
                           destination.length() / destination_bytes);
 
-  const uint8* source_start = source.address();
-  uint8* destination_start = destination.address();
-  bool backwards = destination_start == source_start &&
+  const uint8* borrowed_source_start = source.borrowed_address();
+  uint8* borrowed_destination_start = destination.borrowed_address();
+  bool backwards = borrowed_destination_start == borrowed_source_start &&
                    destination_bytes > source_bytes;
   if (backwards) {
     for (word i = count; i > 0; i--) {
-      int32 sample = read_q31(source_start + (i - 1) * source_bytes, from);
-      write_q31(destination_start + (i - 1) * destination_bytes, to, sample);
+      int32 sample = read_q31(borrowed_source_start + (i - 1) * source_bytes, from);
+      write_q31(borrowed_destination_start + (i - 1) * destination_bytes, to, sample);
     }
   } else {
     for (word i = 0; i < count; i++) {
-      int32 sample = read_q31(source_start + i * source_bytes, from);
-      write_q31(destination_start + i * destination_bytes, to, sample);
+      int32 sample = read_q31(borrowed_source_start + i * source_bytes, from);
+      write_q31(borrowed_destination_start + i * destination_bytes, to, sample);
     }
   }
   return Smi::from(count);
@@ -323,8 +323,8 @@ PRIMITIVE(pcm_extract) {
   word count = Utils::min(available, destination.length() / sample_bytes);
   for (word i = 0; i < count; i++) {
     word source_sample = (i * decimation * channels) + channel;
-    int32 sample = read_q31(source.address() + source_sample * sample_bytes, format);
-    write_q31(destination.address() + i * sample_bytes, format, sample);
+    int32 sample = read_q31(source.borrowed_address() + source_sample * sample_bytes, format);
+    write_q31(destination.borrowed_address() + i * sample_bytes, format, sample);
   }
   return Smi::from(count);
 #endif
@@ -361,11 +361,11 @@ PRIMITIVE(pcm_mix) {
       second_gain += static_cast<int>((static_cast<int64>(second_gain_end_q15 -
           second_gain_start_q15) * frame) / (frame_count - 1));
     }
-    int64 mixed = static_cast<int64>(read_q31(first.address() + offset, format)) *
+    int64 mixed = static_cast<int64>(read_q31(first.borrowed_address() + offset, format)) *
                     first_gain;
-    mixed += static_cast<int64>(read_q31(second.address() + offset, format)) *
+    mixed += static_cast<int64>(read_q31(second.borrowed_address() + offset, format)) *
              second_gain;
-    write_q31(destination.address() + offset, format,
+    write_q31(destination.borrowed_address() + offset, format,
               saturate_q31(mixed >> 15));
   }
   return Smi::from(count);
@@ -383,8 +383,8 @@ PRIMITIVE(dot_product) {
   float result = 0.0f;
   for (word i = 0; i < count; i++) {
     word offset = i * sample_bytes;
-    result += normalized(read_q31(first.address() + offset, format)) *
-              normalized(read_q31(second.address() + offset, format));
+    result += normalized(read_q31(first.borrowed_address() + offset, format)) *
+              normalized(read_q31(second.borrowed_address() + offset, format));
   }
   return Primitive::allocate_double(result, process);
 #endif
@@ -398,7 +398,7 @@ PRIMITIVE(reduce) {
   int sample_bytes = bytes_per_sample(format);
   if (sample_bytes == 0 || !valid_reduction(operation)) FAIL(INVALID_ARGUMENT);
   word count = source.length() / sample_bytes;
-  float result = reduce_samples(source.address(), count, sample_bytes, format,
+  float result = reduce_samples(source.borrowed_address(), count, sample_bytes, format,
                                 operation);
   return Primitive::allocate_double(result, process);
 #endif
@@ -421,10 +421,10 @@ PRIMITIVE(framed_energy) {
       : (sample_count - frame_size) / hop_size + 1;
   word count = Utils::min(available, destination.length() / 4);
   for (word frame = 0; frame < count; frame++) {
-    const uint8* start = source.address() + frame * hop_size * sample_bytes;
-    float energy = reduce_samples(start, frame_size, sample_bytes, format,
+    const uint8* borrowed_start = source.borrowed_address() + frame * hop_size * sample_bytes;
+    float energy = reduce_samples(borrowed_start, frame_size, sample_bytes, format,
                                   operation);
-    put_float32_le(destination.address() + frame * 4, energy);
+    put_float32_le(destination.borrowed_address() + frame * 4, energy);
   }
   return Smi::from(count);
 #endif
@@ -449,13 +449,13 @@ PRIMITIVE(normalized_correlation) {
   float pattern_sum = 0.0f;
   for (word i = 0; i < pattern_count; i++) {
     pattern_sum += normalized(read_q31(
-        pattern.address() + i * sample_bytes, format));
+        pattern.borrowed_address() + i * sample_bytes, format));
   }
   float pattern_mean = pattern_sum / pattern_count;
   float pattern_energy = 0.0f;
   for (word i = 0; i < pattern_count; i++) {
     float centered = normalized(read_q31(
-        pattern.address() + i * sample_bytes, format)) - pattern_mean;
+        pattern.borrowed_address() + i * sample_bytes, format)) - pattern_mean;
     pattern_energy += centered * centered;
   }
 
@@ -463,16 +463,16 @@ PRIMITIVE(normalized_correlation) {
     float signal_sum = 0.0f;
     for (word i = 0; i < pattern_count; i++) {
       signal_sum += normalized(read_q31(
-          signal.address() + (offset + i) * sample_bytes, format));
+          signal.borrowed_address() + (offset + i) * sample_bytes, format));
     }
     float signal_mean = signal_sum / pattern_count;
     float signal_energy = 0.0f;
     float covariance = 0.0f;
     for (word i = 0; i < pattern_count; i++) {
       float centered = normalized(read_q31(
-          signal.address() + (offset + i) * sample_bytes, format)) - signal_mean;
+          signal.borrowed_address() + (offset + i) * sample_bytes, format)) - signal_mean;
       float pattern_centered = normalized(read_q31(
-          pattern.address() + i * sample_bytes, format)) - pattern_mean;
+          pattern.borrowed_address() + i * sample_bytes, format)) - pattern_mean;
       signal_energy += centered * centered;
       covariance += centered * pattern_centered;
     }
@@ -480,7 +480,7 @@ PRIMITIVE(normalized_correlation) {
     float correlation = denominator <= 0.0f
         ? 0.0f
         : covariance / std::sqrt(denominator);
-    put_float32_le(destination.address() + offset * 4, correlation);
+    put_float32_le(destination.borrowed_address() + offset * 4, correlation);
   }
   return Smi::from(count);
 #endif
@@ -500,19 +500,19 @@ PRIMITIVE(goertzel) {
   if (destination.length() < coefficient_count * 4) FAIL(OUT_OF_RANGE);
   word sample_count = source.length() / sample_bytes;
   for (word frequency = 0; frequency < coefficient_count; frequency++) {
-    float coefficient = read_float32_le(coefficients.address() + frequency * 4);
+    float coefficient = read_float32_le(coefficients.borrowed_address() + frequency * 4);
     float previous = 0.0f;
     float previous_2 = 0.0f;
     for (word i = 0; i < sample_count; i++) {
-      float sample = normalized(read_q31(source.address() + i * sample_bytes,
-                                         format));
+      float sample = normalized(read_q31(
+          source.borrowed_address() + i * sample_bytes, format));
       float current = sample + coefficient * previous - previous_2;
       previous_2 = previous;
       previous = current;
     }
     float power = previous * previous + previous_2 * previous_2 -
                   coefficient * previous * previous_2;
-    put_float32_le(destination.address() + frequency * 4, power);
+    put_float32_le(destination.borrowed_address() + frequency * 4, power);
   }
   return Smi::from(coefficient_count);
 #endif
@@ -656,27 +656,27 @@ PRIMITIVE(real_fft_q15) {
   }
 
   for (int i = 0; i < size; i++) {
-    int32 real = read_q31(source.address() + i * sample_bytes, format) >> 16;
+    int32 real = read_q31(source.borrowed_address() + i * sample_bytes, format) >> 16;
     if (window.length() != 0) {
-      real = (real * read_int16_le(window.address() + i * 2)) >> 15;
+      real = (real * read_int16_le(window.borrowed_address() + i * 2)) >> 15;
     }
-    put_int16_le(scratch.address() + i * 4, saturate_q15(real));
-    put_int16_le(scratch.address() + i * 4 + 2, 0);
+    put_int16_le(scratch.borrowed_address() + i * 4, saturate_q15(real));
+    put_int16_le(scratch.borrowed_address() + i * 4 + 2, 0);
   }
 
-  fft_q15(scratch.address(), twiddles.address(), size, false);
+  fft_q15(scratch.borrowed_address(), twiddles.borrowed_address(), size, false);
 
   if (power) {
     for (word i = 0; i < bin_count; i++) {
-      float real = static_cast<float>(read_int16_le(scratch.address() + i * 4)) /
+      float real = static_cast<float>(read_int16_le(scratch.borrowed_address() + i * 4)) /
                    32768.0f;
       float imaginary = static_cast<float>(read_int16_le(
-          scratch.address() + i * 4 + 2)) / 32768.0f;
-      put_float32_le(destination.address() + i * 4,
+          scratch.borrowed_address() + i * 4 + 2)) / 32768.0f;
+      put_float32_le(destination.borrowed_address() + i * 4,
                      real * real + imaginary * imaginary);
     }
   } else {
-    memcpy(destination.address(), scratch.address(), destination_bytes);
+    memcpy(destination.borrowed_address(), scratch.borrowed_address(), destination_bytes);
   }
   return Smi::from(bin_count);
 #endif
@@ -697,10 +697,10 @@ PRIMITIVE(complex_fft_q15) {
       twiddles.length() != size * 2) {
     FAIL(INVALID_ARGUMENT);
   }
-  if (source.address() != destination.address()) {
-    memmove(destination.address(), source.address(), byte_size);
+  if (source.borrowed_address() != destination.borrowed_address()) {
+    memmove(destination.borrowed_address(), source.borrowed_address(), byte_size);
   }
-  fft_q15(destination.address(), twiddles.address(), size, inverse);
+  fft_q15(destination.borrowed_address(), twiddles.borrowed_address(), size, inverse);
   return Smi::from(size);
 #endif
 }
@@ -721,10 +721,10 @@ PRIMITIVE(complex_fft_float32) {
       twiddles.length() != size * 4) {
     FAIL(INVALID_ARGUMENT);
   }
-  if (source.address() != destination.address()) {
-    memmove(destination.address(), source.address(), byte_size);
+  if (source.borrowed_address() != destination.borrowed_address()) {
+    memmove(destination.borrowed_address(), source.borrowed_address(), byte_size);
   }
-  fft_float32(destination.address(), twiddles.address(), size, inverse);
+  fft_float32(destination.borrowed_address(), twiddles.borrowed_address(), size, inverse);
   return Smi::from(size);
 #endif
 }
@@ -741,12 +741,12 @@ PRIMITIVE(complex_multiply) {
     word count = Utils::min(first.length(), second.length()) / 4;
     count = Utils::min(count, destination.length() / 4);
     for (word i = 0; i < count; i++) {
-      const uint8* first_value = first.address() + i * 4;
-      const uint8* second_value = second.address() + i * 4;
-      int64 ar = read_int16_le(first_value);
-      int64 ai = read_int16_le(first_value + 2);
-      int64 br = read_int16_le(second_value);
-      int64 bi = read_int16_le(second_value + 2);
+      const uint8* borrowed_first_value = first.borrowed_address() + i * 4;
+      const uint8* borrowed_second_value = second.borrowed_address() + i * 4;
+      int64 ar = read_int16_le(borrowed_first_value);
+      int64 ai = read_int16_le(borrowed_first_value + 2);
+      int64 br = read_int16_le(borrowed_second_value);
+      int64 bi = read_int16_le(borrowed_second_value + 2);
       int64 real = conjugate_second ? ar * br + ai * bi
                                     : ar * br - ai * bi;
       int64 imaginary = conjugate_second ? ai * br - ar * bi
@@ -759,9 +759,9 @@ PRIMITIVE(complex_multiply) {
         real *= factor;
         imaginary *= factor;
       }
-      uint8* output = destination.address() + i * 4;
-      put_int16_le(output, saturate_q15(real));
-      put_int16_le(output + 2, saturate_q15(imaginary));
+      uint8* borrowed_output = destination.borrowed_address() + i * 4;
+      put_int16_le(borrowed_output, saturate_q15(real));
+      put_int16_le(borrowed_output + 2, saturate_q15(imaginary));
     }
     return Smi::from(count);
   }
@@ -772,19 +772,19 @@ PRIMITIVE(complex_multiply) {
   word count = Utils::min(first.length(), second.length()) / 8;
   count = Utils::min(count, destination.length() / 8);
   for (word i = 0; i < count; i++) {
-    const uint8* first_value = first.address() + i * 8;
-    const uint8* second_value = second.address() + i * 8;
-    float ar = read_float32_le(first_value);
-    float ai = read_float32_le(first_value + 4);
-    float br = read_float32_le(second_value);
-    float bi = read_float32_le(second_value + 4);
+    const uint8* borrowed_first_value = first.borrowed_address() + i * 8;
+    const uint8* borrowed_second_value = second.borrowed_address() + i * 8;
+    float ar = read_float32_le(borrowed_first_value);
+    float ai = read_float32_le(borrowed_first_value + 4);
+    float br = read_float32_le(borrowed_second_value);
+    float bi = read_float32_le(borrowed_second_value + 4);
     float real = conjugate_second ? ar * br + ai * bi
                                   : ar * br - ai * bi;
     float imaginary = conjugate_second ? ai * br - ar * bi
                                        : ar * bi + ai * br;
-    uint8* output = destination.address() + i * 8;
-    put_float32_le(output, real);
-    put_float32_le(output + 4, imaginary);
+    uint8* borrowed_output = destination.borrowed_address() + i * 8;
+    put_float32_le(borrowed_output, real);
+    put_float32_le(borrowed_output + 4, imaginary);
   }
   return Smi::from(count);
 #endif
@@ -808,22 +808,22 @@ PRIMITIVE(complex_magnitude) {
   word count = Utils::min(source.length() / value_bytes,
                           destination.length() / 4);
   for (word i = 0; i < count; i++) {
-    const uint8* value = source.address() + i * value_bytes;
+    const uint8* borrowed_value = source.borrowed_address() + i * value_bytes;
     float real;
     float imaginary;
     if (representation == 0) {
-      real = static_cast<float>(read_int16_le(value)) / 32768.0f;
-      imaginary = static_cast<float>(read_int16_le(value + 2)) / 32768.0f;
+      real = static_cast<float>(read_int16_le(borrowed_value)) / 32768.0f;
+      imaginary = static_cast<float>(read_int16_le(borrowed_value + 2)) / 32768.0f;
     } else {
 #if defined(CONFIG_TOIT_AUDIO_FLOAT_FFT) && CONFIG_TOIT_AUDIO_FLOAT_FFT
-      real = read_float32_le(value);
-      imaginary = read_float32_le(value + 4);
+      real = read_float32_le(borrowed_value);
+      imaginary = read_float32_le(borrowed_value + 4);
 #else
       UNREACHABLE();
 #endif
     }
     float power = real * real + imaginary * imaginary;
-    put_float32_le(destination.address() + i * 4,
+    put_float32_le(destination.borrowed_address() + i * 4,
                    squared ? power : std::sqrt(power));
   }
   return Smi::from(count);
@@ -848,51 +848,51 @@ PRIMITIVE(gcc_phat_delay) {
                                 static_cast<word>(size));
   word second_count = Utils::min(second.length() / sample_bytes,
                                  static_cast<word>(size));
-  uint8* first_fft = scratch.address();
-  uint8* second_fft = scratch.address() + size * 4;
+  uint8* borrowed_first_fft = scratch.borrowed_address();
+  uint8* borrowed_second_fft = scratch.borrowed_address() + size * 4;
   for (int i = 0; i < size; i++) {
     int32 first_sample = i < first_count
-        ? read_q31(first.address() + i * sample_bytes, format) >> 16
+        ? read_q31(first.borrowed_address() + i * sample_bytes, format) >> 16
         : 0;
     int32 second_sample = i < second_count
-        ? read_q31(second.address() + i * sample_bytes, format) >> 16
+        ? read_q31(second.borrowed_address() + i * sample_bytes, format) >> 16
         : 0;
-    put_int16_le(first_fft + i * 4, saturate_q15(first_sample));
-    put_int16_le(first_fft + i * 4 + 2, 0);
-    put_int16_le(second_fft + i * 4, saturate_q15(second_sample));
-    put_int16_le(second_fft + i * 4 + 2, 0);
+    put_int16_le(borrowed_first_fft + i * 4, saturate_q15(first_sample));
+    put_int16_le(borrowed_first_fft + i * 4 + 2, 0);
+    put_int16_le(borrowed_second_fft + i * 4, saturate_q15(second_sample));
+    put_int16_le(borrowed_second_fft + i * 4 + 2, 0);
   }
-  fft_q15(first_fft, twiddles.address(), size, false);
-  fft_q15(second_fft, twiddles.address(), size, false);
+  fft_q15(borrowed_first_fft, twiddles.borrowed_address(), size, false);
+  fft_q15(borrowed_second_fft, twiddles.borrowed_address(), size, false);
 
   // Cross-power spectrum: second * conjugate(first).  This convention makes a
   // positive lag mean that the second signal arrived later than the first.
   for (int i = 0; i < size; i++) {
-    int64 ar = read_int16_le(first_fft + i * 4);
-    int64 ai = read_int16_le(first_fft + i * 4 + 2);
-    int64 br = read_int16_le(second_fft + i * 4);
-    int64 bi = read_int16_le(second_fft + i * 4 + 2);
+    int64 ar = read_int16_le(borrowed_first_fft + i * 4);
+    int64 ai = read_int16_le(borrowed_first_fft + i * 4 + 2);
+    int64 br = read_int16_le(borrowed_second_fft + i * 4);
+    int64 bi = read_int16_le(borrowed_second_fft + i * 4 + 2);
     float real = static_cast<float>(br * ar + bi * ai);
     float imaginary = static_cast<float>(bi * ar - br * ai);
     float magnitude = std::sqrt(real * real + imaginary * imaginary);
     if (magnitude == 0.0f) {
-      put_int16_le(first_fft + i * 4, 0);
-      put_int16_le(first_fft + i * 4 + 2, 0);
+      put_int16_le(borrowed_first_fft + i * 4, 0);
+      put_int16_le(borrowed_first_fft + i * 4 + 2, 0);
     } else {
-      put_int16_le(first_fft + i * 4,
+      put_int16_le(borrowed_first_fft + i * 4,
                    saturate_q15(static_cast<int32>(real * 32767.0f / magnitude)));
-      put_int16_le(first_fft + i * 4 + 2,
+      put_int16_le(borrowed_first_fft + i * 4 + 2,
                    saturate_q15(static_cast<int32>(imaginary * 32767.0f /
                                                    magnitude)));
     }
   }
-  fft_q15(first_fft, twiddles.address(), size, true);
+  fft_q15(borrowed_first_fft, twiddles.borrowed_address(), size, true);
 
   int best_lag = 0;
-  int16 best = read_int16_le(first_fft);
+  int16 best = read_int16_le(borrowed_first_fft);
   for (int lag = -max_delay; lag <= max_delay; lag++) {
     int index = lag < 0 ? size + lag : lag;
-    int16 correlation = read_int16_le(first_fft + index * 4);
+    int16 correlation = read_int16_le(borrowed_first_fft + index * 4);
     if (correlation > best) {
       best = correlation;
       best_lag = lag;
@@ -916,37 +916,37 @@ PRIMITIVE(fir) {
   }
   word tap_count = coefficients.length() / 4;
   if (state.length() != 4 + tap_count * channels * 4) FAIL(INVALID_ARGUMENT);
-  word write_index = read_uint32_le(state.address());
+  word write_index = read_uint32_le(state.borrowed_address());
   if (write_index >= tap_count) FAIL(INVALID_ARGUMENT);
   word count = Utils::min(source.length(), destination.length()) / sample_bytes;
   count -= count % channels;
   word frames = count / channels;
-  uint8* history = state.address() + 4;
+  uint8* borrowed_history = state.borrowed_address() + 4;
   for (word frame = 0; frame < frames; frame++) {
     for (int channel = 0; channel < channels; channel++) {
       word sample_index = frame * channels + channel;
       float sample = normalized(read_q31(
-          source.address() + sample_index * sample_bytes, format));
-      put_float32_le(history + (write_index * channels + channel) * 4, sample);
+          source.borrowed_address() + sample_index * sample_bytes, format));
+      put_float32_le(borrowed_history + (write_index * channels + channel) * 4, sample);
     }
     for (int channel = 0; channel < channels; channel++) {
       float output = 0.0f;
       word history_index = write_index;
       for (word tap = 0; tap < tap_count; tap++) {
-        float coefficient = read_float32_le(coefficients.address() + tap * 4);
+        float coefficient = read_float32_le(coefficients.borrowed_address() + tap * 4);
         float sample = read_float32_le(
-            history + (history_index * channels + channel) * 4);
+            borrowed_history + (history_index * channels + channel) * 4);
         output += coefficient * sample;
         history_index = history_index == 0 ? tap_count - 1 : history_index - 1;
       }
       word sample_index = frame * channels + channel;
-      write_q31(destination.address() + sample_index * sample_bytes, format,
+      write_q31(destination.borrowed_address() + sample_index * sample_bytes, format,
                 normalized_to_q31(output));
     }
     write_index++;
     if (write_index == tap_count) write_index = 0;
   }
-  put_uint32_le(state.address(), write_index);
+  put_uint32_le(state.borrowed_address(), write_index);
   return Smi::from(count);
 #endif
 }
@@ -970,25 +970,25 @@ PRIMITIVE(biquad) {
   word section_count = coefficients.length() / 20;
   for (word sample_index = 0; sample_index < count; sample_index++) {
     word offset = sample_index * sample_bytes;
-    float value = normalized(read_q31(source.address() + offset, format));
+    float value = normalized(read_q31(source.borrowed_address() + offset, format));
     word channel = sample_index % channels;
     for (word section = 0; section < section_count; section++) {
-      const uint8* coefficient = coefficients.address() + section * 20;
-      uint8* section_state = state.address() +
+      const uint8* borrowed_coefficient = coefficients.borrowed_address() + section * 20;
+      uint8* borrowed_section_state = state.borrowed_address() +
           (section * channels + channel) * 8;
-      float b0 = read_float32_le(coefficient);
-      float b1 = read_float32_le(coefficient + 4);
-      float b2 = read_float32_le(coefficient + 8);
-      float a1 = read_float32_le(coefficient + 12);
-      float a2 = read_float32_le(coefficient + 16);
-      float z1 = read_float32_le(section_state);
-      float z2 = read_float32_le(section_state + 4);
+      float b0 = read_float32_le(borrowed_coefficient);
+      float b1 = read_float32_le(borrowed_coefficient + 4);
+      float b2 = read_float32_le(borrowed_coefficient + 8);
+      float a1 = read_float32_le(borrowed_coefficient + 12);
+      float a2 = read_float32_le(borrowed_coefficient + 16);
+      float z1 = read_float32_le(borrowed_section_state);
+      float z2 = read_float32_le(borrowed_section_state + 4);
       float output = b0 * value + z1;
-      put_float32_le(section_state, b1 * value - a1 * output + z2);
-      put_float32_le(section_state + 4, b2 * value - a2 * output);
+      put_float32_le(borrowed_section_state, b1 * value - a1 * output + z2);
+      put_float32_le(borrowed_section_state + 4, b2 * value - a2 * output);
       value = output;
     }
-    write_q31(destination.address() + offset, format, normalized_to_q31(value));
+    write_q31(destination.borrowed_address() + offset, format, normalized_to_q31(value));
   }
   return Smi::from(count);
 #endif
@@ -1012,13 +1012,13 @@ PRIMITIVE(resample_linear) {
   word destination_count = destination.length() / frame_bytes;
   word consumed = 0;
   word produced = 0;
-  uint32 initialized = read_uint32_le(state.address());
-  uint32 phase = read_uint32_le(state.address() + 8);
+  uint32 initialized = read_uint32_le(state.borrowed_address());
+  uint32 phase = read_uint32_le(state.borrowed_address() + 8);
 
   if (initialized == 0 && source_count != 0) {
     for (int channel = 0; channel < channels; channel++) {
-      int32 previous = read_q31(source.address() + channel * sample_bytes, format);
-      put_uint32_le(state.address() + 16 + channel * 4,
+      int32 previous = read_q31(source.borrowed_address() + channel * sample_bytes, format);
+      put_uint32_le(state.borrowed_address() + 16 + channel * 4,
                     static_cast<uint32>(previous));
     }
     consumed = 1;
@@ -1031,13 +1031,13 @@ PRIMITIVE(resample_linear) {
       if (produced == destination_count) goto done;
       for (int channel = 0; channel < channels; channel++) {
         int32 previous = static_cast<int32>(read_uint32_le(
-            state.address() + 16 + channel * 4));
-        int32 current = read_q31(source.address() + consumed * frame_bytes +
+            state.borrowed_address() + 16 + channel * 4));
+        int32 current = read_q31(source.borrowed_address() + consumed * frame_bytes +
                                  channel * sample_bytes, format);
         int64 difference = static_cast<int64>(current) - previous;
         int32 output = saturate_q31(previous +
             difference * phase / destination_rate);
-        write_q31(destination.address() + produced * frame_bytes +
+        write_q31(destination.borrowed_address() + produced * frame_bytes +
                   channel * sample_bytes, format, output);
       }
       produced++;
@@ -1045,9 +1045,9 @@ PRIMITIVE(resample_linear) {
     }
     phase -= destination_rate;
     for (int channel = 0; channel < channels; channel++) {
-      int32 current = read_q31(source.address() + consumed * frame_bytes +
+      int32 current = read_q31(source.borrowed_address() + consumed * frame_bytes +
                                channel * sample_bytes, format);
-      put_uint32_le(state.address() + 16 + channel * 4,
+      put_uint32_le(state.borrowed_address() + 16 + channel * 4,
                     static_cast<uint32>(current));
     }
     consumed++;
@@ -1059,8 +1059,8 @@ PRIMITIVE(resample_linear) {
       if (produced == destination_count) goto done;
       for (int channel = 0; channel < channels; channel++) {
         int32 previous = static_cast<int32>(read_uint32_le(
-            state.address() + 16 + channel * 4));
-        write_q31(destination.address() + produced * frame_bytes +
+            state.borrowed_address() + 16 + channel * 4));
+        write_q31(destination.borrowed_address() + produced * frame_bytes +
                   channel * sample_bytes, format, previous);
       }
       produced++;
@@ -1071,9 +1071,9 @@ PRIMITIVE(resample_linear) {
   }
 
 done:
-  put_uint32_le(state.address(), initialized);
-  put_uint32_le(state.address() + 8, phase);
-  put_uint32_le(state.address() + 12, consumed);
+  put_uint32_le(state.borrowed_address(), initialized);
+  put_uint32_le(state.borrowed_address() + 8, phase);
+  put_uint32_le(state.borrowed_address() + 12, consumed);
   return Smi::from(produced);
 #endif
 }

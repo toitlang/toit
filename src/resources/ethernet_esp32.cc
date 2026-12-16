@@ -479,7 +479,7 @@ PRIMITIVE(get_ip) {
   ByteArray* result = process->object_heap()->allocate_internal_byte_array(4);
   if (!result) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes bytes(result);
-  Utils::write_unaligned_uint32_le(bytes.address(), address);
+  Utils::write_unaligned_uint32_le(bytes.borrowed_address(), address);
   return result;
 }
 

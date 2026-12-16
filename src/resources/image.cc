@@ -87,8 +87,8 @@ PRIMITIVE(writer_write) {
   if (!Utils::is_aligned(to - from, WORD_SIZE)) FAIL(INVALID_ARGUMENT);
   word length = (to - from) / WORD_SIZE;
   if (length < 2 || length > ImageOutputStream::CHUNK_SIZE) FAIL(INVALID_ARGUMENT);
-  const word* data = reinterpret_cast<const word*>(content_bytes.address() + from);
-  Object* error = write_image_chunk(process, output, data, length);
+  const word* borrowed_data = reinterpret_cast<const word*>(content_bytes.borrowed_address() + from);
+  Object* error = write_image_chunk(process, output, borrowed_data, length);
   return error ? error : process->null_object();
 }
 
@@ -96,7 +96,7 @@ PRIMITIVE(writer_commit) {
   ARGS(ImageOutputStream, output, Blob, metadata_blob);
   uint8 metadata[FlashAllocation::Header::METADATA_SIZE];
   if (metadata_blob.length() != sizeof(metadata)) FAIL(INVALID_ARGUMENT);
-  memcpy(metadata, metadata_blob.address(), sizeof(metadata));
+  memcpy(metadata, metadata_blob.borrowed_address(), sizeof(metadata));
 
   ProgramImage image = output->image();
   if (!image.is_valid() || output->cursor() != image.end()) FAIL(OUT_OF_BOUNDS);

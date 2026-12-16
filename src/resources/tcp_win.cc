@@ -272,7 +272,7 @@ PRIMITIVE(connect) {
     WINDOWS_ERROR;
   }
 
-  ToitSocketAddress socket_address(address.address(), address.length(), port);
+  ToitSocketAddress socket_address(address.borrowed_address(), address.length(), port);
   int result = connect(socket, socket_address.as_socket_address(), socket_address.size());
   if (result == SOCKET_ERROR && WSAGetLastError() != WSAEINPROGRESS) {
     close_keep_errno(socket);
@@ -397,7 +397,7 @@ PRIMITIVE(write) {
 
   if (from < 0 || from > to || to > data.length()) FAIL(OUT_OF_BOUNDS);
 
-  int written = tcp_resource->send(data.address() + from, to - from);
+  int written = tcp_resource->send(data.borrowed_address() + from, to - from);
   if (written == SOCKET_ERROR) {
     if (WSAGetLastError() == WSAEWOULDBLOCK) return Smi::from(-1);
     WINDOWS_ERROR;
@@ -421,7 +421,7 @@ PRIMITIVE(read)  {
   ByteArray* array = process->allocate_byte_array(static_cast<int>(tcp_resource->read_count()));
   if (array == null) FAIL(ALLOCATION_FAILED);
 
-  memcpy(ByteArray::Bytes(array).address(), tcp_resource->read_buffer(), tcp_resource->read_count());
+  memcpy(ByteArray::Bytes(array).borrowed_address(), tcp_resource->read_buffer(), tcp_resource->read_count());
 
   if (!tcp_resource->issue_read_request()) WINDOWS_ERROR;
 

@@ -346,7 +346,7 @@ PRIMITIVE(write) {
   ARGS(UartResource, resource, Blob, bytes, int, from, int, to, int, break_length);
   if (from < 0 || from > to || to > bytes.length()) FAIL(OUT_OF_RANGE);
   if (break_length != 0) FAIL(UNIMPLEMENTED);
-  int count = resource->write(bytes.address() + from, to - from);
+  int count = resource->write(bytes.borrowed_address() + from, to - from);
   if (count < 0) return zephyr_error(count, process);
   return Smi::from(count);
 }
@@ -358,7 +358,7 @@ PRIMITIVE(read) {
   ByteArray* bytes = process->allocate_byte_array(count);
   if (!bytes) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes data(bytes);
-  resource->read(data.address(), count);
+  resource->read(data.borrowed_address(), count);
   return bytes;
 }
 PRIMITIVE(errors) { ARGS(UartResource, resource); return Primitive::integer(resource->errors(), process); }

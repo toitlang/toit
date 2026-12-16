@@ -314,7 +314,7 @@ PRIMITIVE(stdin_read) {
   bool uart_eof = false;
 #ifdef TOIT_STDIN_UART
   auto read_uart = [&]() -> int {
-    int count = ::read(STDIN_FILENO, bytes.address(), STDIN_BUFFER_SIZE);
+    int count = ::read(STDIN_FILENO, bytes.borrowed_address(), STDIN_BUFFER_SIZE);
     if (count < 0) {
       if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
       read_error = errno;
@@ -326,7 +326,7 @@ PRIMITIVE(stdin_read) {
 #endif
 #ifdef TOIT_STDIN_USB_SERIAL_JTAG
   auto read_usb = [&]() -> int {
-    int count = ::read(usb_serial_jtag_stdin_fd, bytes.address(), STDIN_BUFFER_SIZE);
+    int count = ::read(usb_serial_jtag_stdin_fd, bytes.borrowed_address(), STDIN_BUFFER_SIZE);
     if (count < 0) {
       if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
       read_error = errno;

@@ -1446,19 +1446,19 @@ static ble_uuid_any_t uuid_from_blob(Blob& blob) {
   switch (blob.length()) {
     case 2: {
       uuid.u.type = BLE_UUID_TYPE_16;
-      uint16 value = *reinterpret_cast<const uint16*>(blob.address());
+      uint16 value = *reinterpret_cast<const uint16*>(blob.borrowed_address());
       uuid.u16.value = __builtin_bswap16(value);
       break;
     }
     case 4: {
       uuid.u.type = BLE_UUID_TYPE_32;
-      uint32 value = *reinterpret_cast<const uint32*>(blob.address());
+      uint32 value = *reinterpret_cast<const uint32*>(blob.borrowed_address());
       uuid.u32.value = __builtin_bswap32(value);
       break;
     }
     default: {
       uuid.u.type = BLE_UUID_TYPE_128;
-      memcpy_reverse(uuid.u128.value, blob.address(), 16);
+      memcpy_reverse(uuid.u128.value, blob.borrowed_address(), 16);
       break;
     }
   }
@@ -1477,13 +1477,13 @@ static ByteArray* byte_array_from_uuid(Process* process, const ble_uuid_any_t& u
 
   switch (uuid.u.type) {
     case BLE_UUID_TYPE_16:
-      *reinterpret_cast<uint16*>(bytes.address()) = __builtin_bswap16(uuid.u16.value);
+      *reinterpret_cast<uint16*>(bytes.borrowed_address()) = __builtin_bswap16(uuid.u16.value);
       break;
     case BLE_UUID_TYPE_32:
-      *reinterpret_cast<uint32*>(bytes.address()) = __builtin_bswap32(uuid.u32.value);
+      *reinterpret_cast<uint32*>(bytes.borrowed_address()) = __builtin_bswap32(uuid.u32.value);
       break;
     default:
-      memcpy_reverse(bytes.address(), uuid.u128.value, sizeof(uuid.u128.value));
+      memcpy_reverse(bytes.borrowed_address(), uuid.u128.value, sizeof(uuid.u128.value));
       break;
   }
 
@@ -1512,7 +1512,7 @@ static Object* convert_mbuf_to_heap_object(Process* process, const os_mbuf* mbuf
   ByteArray::Bytes bytes(data);
   int offset = 0;
   for (const os_mbuf* current = mbuf; current; current = SLIST_NEXT(current, om_next)) {
-    memmove(bytes.address() + offset, current->om_data, current->om_len);
+    memmove(bytes.borrowed_address() + offset, current->om_data, current->om_len);
     offset += current->om_len;
   }
   return data;
@@ -2343,7 +2343,7 @@ static Object* blob_to_mbuf(Process* process, Blob& bytes, os_mbuf** result) {
   *result = null;
   // Empty data still needs an mbuf. NimBLE's write API dereferences it, and
   // its notification API treats null as a request to read the stored value.
-  os_mbuf* mbuf = ble_hs_mbuf_from_flat(bytes.address(), bytes.length());
+  os_mbuf* mbuf = ble_hs_mbuf_from_flat(bytes.borrowed_address(), bytes.length());
   // The fixed NimBLE pools are not reclaimed by a Toit GC. Retry after queued
   // packets have been released instead of reporting a heap allocation error.
   if (!mbuf) FAIL(QUOTA_EXCEEDED);
@@ -2372,7 +2372,7 @@ static Object* object_to_malloced_buffer(Process* process, Object* object, uint8
   if (bytes.length() == 0) return null;
   uint8* buffer = unvoid_cast<uint8*>(malloc(bytes.length()));
   if (!buffer) FAIL(MALLOC_FAILED);
-  memcpy(buffer, bytes.address(), bytes.length());
+  memcpy(buffer, bytes.borrowed_address(), bytes.length());
   *result = buffer;
   *length = bytes.length();
   return null;
@@ -2591,8 +2591,8 @@ PRIMITIVE(scan_next) {
   if (!id) FAIL(ALLOCATION_FAILED);
 
   ByteArray::Bytes id_bytes(id);
-  id_bytes.address()[0] = next->addr().type;
-  memcpy_reverse(id_bytes.address() + 1, next->addr().val, 6);
+  id_bytes.borrowed_address()[0] = next->addr().type;
+  memcpy_reverse(id_bytes.borrowed_address() + 1, next->addr().val, 6);
   array->at_put(0, id);
 
   array->at_put(1, Smi::from(next->rssi()));
@@ -2600,7 +2600,7 @@ PRIMITIVE(scan_next) {
     ByteArray* data = process->object_heap()->allocate_internal_byte_array(next->data_length());
     if (!data) FAIL(ALLOCATION_FAILED);
     ByteArray::Bytes data_bytes(data);
-    memcpy(data_bytes.address(), next->data(), next->data_length());
+    memcpy(data_bytes.borrowed_address(), next->data(), next->data_length());
     array->at_put(2, data);
   }
   bool is_connectable = next->event_type() == BLE_HCI_ADV_RPT_EVTYPE_ADV_IND ||
@@ -2648,8 +2648,8 @@ PRIMITIVE(connect) {
   }
 
   ble_addr_t addr{};
-  addr.type = address.address()[0];
-  memcpy_reverse(addr.val, address.address() + 1, 6);
+  addr.type = address.borrowed_address()[0];
+  memcpy_reverse(addr.val, address.borrowed_address() + 1, 6);
 
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
@@ -3037,7 +3037,7 @@ PRIMITIVE(advertise_start_raw) {
   if (BlePeripheralManagerResource::is_advertising()) FAIL(ALREADY_EXISTS);
   if (!peripheral_manager->ensure_token()) FAIL(ALLOCATION_FAILED);
 
-  int err = ble_gap_adv_set_data(data.address(), data.length());
+  int err = ble_gap_adv_set_data(data.borrowed_address(), data.length());
   if (err != BLE_ERR_SUCCESS) {
     if (err == BLE_HS_EMSGSIZE) FAIL(OUT_OF_RANGE);
     return nimble_stack_error(process, err);
@@ -3048,7 +3048,7 @@ PRIMITIVE(advertise_start_raw) {
     if (!scan_response->byte_content(process->program(), &scan_response_data, STRINGS_OR_BYTE_ARRAYS)) {
       FAIL(WRONG_OBJECT_TYPE);
     }
-    err = ble_gap_adv_rsp_set_data(scan_response_data.address(), scan_response_data.length());
+    err = ble_gap_adv_rsp_set_data(scan_response_data.borrowed_address(), scan_response_data.length());
     if (err != BLE_ERR_SUCCESS) {
       if (err == BLE_HS_EMSGSIZE) FAIL(OUT_OF_RANGE);
       return nimble_stack_error(process, err);
@@ -3531,8 +3531,8 @@ PRIMITIVE(get_bonded_peers) {
   for (int i = 0; i < num_peers; i++) {
     ByteArray* id = process->object_heap()->allocate_internal_byte_array(7);
     ByteArray::Bytes id_bytes(id);
-    id_bytes.address()[0] = bonds[i].type;
-    memcpy_reverse(id_bytes.address() + 1, bonds[i].val, 6);
+    id_bytes.borrowed_address()[0] = bonds[i].type;
+    memcpy_reverse(id_bytes.borrowed_address() + 1, bonds[i].val, 6);
     result->at_put(i, id);
   }
 

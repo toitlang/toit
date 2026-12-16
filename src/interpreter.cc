@@ -211,7 +211,7 @@ Object** Interpreter::push_error(Object** sp, Object* type, const char* message)
       return push_out_of_memory_error(sp);
     }
     ByteArray::Bytes bytes(trace);
-    memcpy(bytes.address(), buffer.content(), buffer.size());
+    memcpy(bytes.borrowed_address(), buffer.content(), buffer.size());
     PUSH(trace);
   } else {
     STACK_AT_PUT(0, process->program()->out_of_bounds());

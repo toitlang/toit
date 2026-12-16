@@ -398,7 +398,7 @@ PRIMITIVE(transfer_start) {
   int offset = 0;
   append_bits(buffer, &offset, static_cast<uint32_t>(command), device->command_bits());
   append_bits(buffer, &offset, static_cast<uint64_t>(address), device->address_bits());
-  memcpy(buffer + prefix_length, tx.address() + from, length);
+  memcpy(buffer + prefix_length, tx.borrowed_address() + from, length);
 
   device->ensure_config();
   // Establish the configured idle clock level while CS is still inactive.
@@ -462,7 +462,7 @@ PRIMITIVE(transfer_finish) {
       state->length > static_cast<uint32_t>(rx_out.length() - from)) FAIL(OUT_OF_BOUNDS);
   if (!state->done) return process->false_object();
   if (read && state->read) {
-    memcpy(rx_out.address() + from, state->buffer + state->prefix_length, state->length);
+    memcpy(rx_out.borrowed_address() + from, state->buffer + state->prefix_length, state->length);
   }
   release_transfer(state);
   return process->true_object();

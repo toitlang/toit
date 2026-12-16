@@ -494,7 +494,7 @@ uint16* Utils::create_new_environment(Process* process, uint16* previous_environ
       for (word i = 0; i < environment->length(); i += 2) {
         Blob key;
         environment->at(i)->byte_content(process->program(), &key, STRINGS_ONLY);
-        if (utf_8_equals_utf_16(key.address(), key.length(), p, utf_16_key_length)) {
+        if (utf_8_equals_utf_16(key.borrowed_address(), key.length(), p, utf_16_key_length)) {
           // Keys match, so we won't be taking this key-value pair from the old environment.
           in_new_environment = true;
           break;
@@ -517,13 +517,13 @@ uint16* Utils::create_new_environment(Process* process, uint16* previous_environ
         environment->at(i    )->byte_content(process->program(), &key, STRINGS_ONLY);
         environment->at(i + 1)->byte_content(process->program(), &value, STRINGS_ONLY);
         uint16* dest = writing ? new_environment + length_so_far : null;
-        word utf_16_key_length = utf_8_to_16(key.address(), key.length(), dest, new_environment_length - length_so_far);
+        word utf_16_key_length = utf_8_to_16(key.borrowed_address(), key.length(), dest, new_environment_length - length_so_far);
         length_so_far += utf_16_key_length + 1;
         if (writing) {
           new_environment[length_so_far - 1] = '=';
           dest = new_environment + length_so_far;
         }
-        word utf_16_value_length = utf_8_to_16(value.address(), value.length(), dest, new_environment_length - length_so_far);
+        word utf_16_value_length = utf_8_to_16(value.borrowed_address(), value.length(), dest, new_environment_length - length_so_far);
         length_so_far += utf_16_value_length + 1;
         if (writing) {
           new_environment[length_so_far - 1] = 0;

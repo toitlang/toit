@@ -1062,7 +1062,7 @@ PRIMITIVE(write) {
         // lossy num==1 special case.
         int chunk = len;
         if (chunk > (int)transfer->tx_buf_size) chunk = (int)transfer->tx_buf_size;
-        memcpy(transfer->tx_bufs[transfer->tx_active ^ 1], data.address() + from, chunk);
+        memcpy(transfer->tx_bufs[transfer->tx_active ^ 1], data.borrowed_address() + from, chunk);
         transfer->tx_pending_len = chunk;
         written = chunk;
       } else {
@@ -1074,7 +1074,7 @@ PRIMITIVE(write) {
       // load — a lost protocol ack stalls the whole test rig. SendPolling
       // is synchronous, drains the FIFO first, and is exercised constantly
       // by the print path; a single byte costs one frame time.
-      int32_t status32 = kDrivers[id]->SendPolling(data.address() + from, 1);
+      int32_t status32 = kDrivers[id]->SendPolling(data.borrowed_address() + from, 1);
       written = (status32 == ARM_DRIVER_OK) ? 1 : 0;
       // SendPolling drains the physical line before returning. There is no
       // asynchronous completion or drain-task work for this synchronous path.
@@ -1082,7 +1082,7 @@ PRIMITIVE(write) {
     } else {
       int chunk = len;
       if (chunk > (int)transfer->tx_buf_size) chunk = (int)transfer->tx_buf_size;
-      memcpy(transfer->tx_bufs[transfer->tx_active], data.address() + from, chunk);
+      memcpy(transfer->tx_bufs[transfer->tx_active], data.borrowed_address() + from, chunk);
       // A short transfer may never fill above the eight-byte early-empty
       // threshold, so no crossing interrupt follows its DMA completion.
       // Wait for an empty FIFO for these transfers. Longer transfers retain
@@ -1123,9 +1123,9 @@ PRIMITIVE(read) {
     ByteArray::Bytes bytes(result);
     uint32_t first = transfer->ring_size - tail;
     if (first > available) first = available;
-    memcpy(bytes.address(), transfer->ring + tail, first);
+    memcpy(bytes.borrowed_address(), transfer->ring + tail, first);
     if (available > first) {
-      memcpy(bytes.address() + first, transfer->ring, available - first);
+      memcpy(bytes.borrowed_address() + first, transfer->ring, available - first);
     }
     tail += available;
     if (tail >= transfer->ring_size) tail -= transfer->ring_size;

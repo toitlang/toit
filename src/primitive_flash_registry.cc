@@ -147,7 +147,7 @@ PRIMITIVE(write_non_header_pages) {
     ASSERT(reserved_offset == offset);
 
     int length = Utils::min(reservation->size() - FLASH_PAGE_SIZE, content.length());
-    if (!FlashRegistry::write_chunk(content.address(), offset + FLASH_PAGE_SIZE, length)) {
+    if (!FlashRegistry::write_chunk(content.borrowed_address(), offset + FLASH_PAGE_SIZE, length)) {
       FAIL(HARDWARE_ERROR);
     }
     return process->null_object();
@@ -224,13 +224,15 @@ PRIMITIVE(allocate) {
         FAIL(OUT_OF_BOUNDS);
       }
 
-      if (!FlashRegistry::write_chunk(content.address(), offset + header_offset, content_length)) {
+      if (!FlashRegistry::write_chunk(content.borrowed_address(), offset + header_offset,
+                                       content_length)) {
         FAIL(HARDWARE_ERROR);
       }
     }
 
     const void* memory = FlashRegistry::region(offset, size);
-    const FlashAllocation::Header header(memory, type, id.address(), size, metadata.address());
+    const FlashAllocation::Header header(memory, type, id.borrowed_address(), size,
+                                         metadata.borrowed_address());
     if (!FlashAllocation::commit(memory, size, &header)) FAIL(HARDWARE_ERROR);
     return process->null_object();
   }
@@ -384,18 +386,18 @@ PRIMITIVE(region_read) {
   if ((offset & 1) == 0) {
     FlashRegistry::flush();
     const uint8* region = FlashRegistry::region(offset, resource->size());
-    memcpy(bytes.address(), region + from, size);
+    memcpy(bytes.borrowed_address(), region + from, size);
   } else {
 #ifdef TOIT_ESP32
     uword region = offset - 1;
     uword source = region + from;
-    uint8* destination = bytes.address();
-    if (esp_flash_read(NULL, destination, source, size) != ESP_OK) {
+    uint8* borrowed_destination = bytes.borrowed_address();
+    if (esp_flash_read(NULL, borrowed_destination, source, size) != ESP_OK) {
       FAIL(HARDWARE_ERROR);
     }
 #else
     uint8* region = reinterpret_cast<uint8*>(offset - 1);
-    memcpy(bytes.address(), region + from, size);
+    memcpy(bytes.borrowed_address(), region + from, size);
 #endif
   }
   return process->null_object();
@@ -408,22 +410,22 @@ PRIMITIVE(region_write) {
   if (!is_within_bounds(resource, from, size)) FAIL(OUT_OF_BOUNDS);
   uword offset = resource->offset();
   if ((offset & 1) == 0) {
-    if (!FlashRegistry::write_chunk(bytes.address(), from + offset, size)) {
+    if (!FlashRegistry::write_chunk(bytes.borrowed_address(), from + offset, size)) {
       FAIL(HARDWARE_ERROR);
     }
   } else {
 #ifdef TOIT_ESP32
     uword region = offset - 1;
     uword destination = region + from;
-    const uint8* source = bytes.address();
-    if (esp_flash_write(NULL, source, destination, size) != ESP_OK) {
+    const uint8* borrowed_source = bytes.borrowed_address();
+    if (esp_flash_write(NULL, borrowed_source, destination, size) != ESP_OK) {
       FAIL(HARDWARE_ERROR);
     }
 #else
     uint8* region = reinterpret_cast<uint8*>(offset - 1);
     uint8* destination = region + from;
-    const uint8* source = bytes.address();
-    for (uword i = 0; i < size; i++) destination[i] &= source[i];
+    const uint8* borrowed_source = bytes.borrowed_address();
+    for (uword i = 0; i < size; i++) destination[i] &= borrowed_source[i];
 #endif
   }
   return process->null_object();

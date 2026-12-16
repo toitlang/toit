@@ -486,7 +486,7 @@ PRIMITIVE(take_outgoing) {
   ByteArray* array = process->allocate_byte_array(socket->outgoing_fullness());
   if (array == null) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes data_bytes(array);
-  memcpy(data_bytes.address(), socket->outgoing_buffer(), data_bytes.length());
+  memcpy(data_bytes.borrowed_address(), socket->outgoing_buffer(), data_bytes.length());
   socket->set_outgoing_fullness(0);
   return array;
 }
@@ -515,7 +515,7 @@ PRIMITIVE(set_incoming) {
     if (length != 0) {
       address = reinterpret_cast<uint8*>(malloc(length));
       if (address == null) FAIL(MALLOC_FAILED);
-      memcpy(address, blob.address() + from, length);
+      memcpy(address, blob.borrowed_address() + from, length);
     }
     socket->set_incoming(address, length);
     if (array != null && array->is_pooled() && !array->is_pinned()) {
@@ -624,7 +624,7 @@ PRIMITIVE(read)  {
 
   ByteArray* array = process->allocate_byte_array(size, /*force_external*/ true);
   if (array == null) FAIL(ALLOCATION_FAILED);
-  int read = mbedtls_ssl_read(&socket->ssl, ByteArray::Bytes(array).address(), size);
+  int read = mbedtls_ssl_read(&socket->ssl, ByteArray::Bytes(array).borrowed_address(), size);
   if (read == 0 || read == MBEDTLS_ERR_SSL_CONN_EOF || read == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
     return process->null_object();
   } else if (read == MBEDTLS_ERR_SSL_WANT_READ) {
@@ -646,7 +646,7 @@ PRIMITIVE(write) {
 
   if (from < 0 || from > to || to > data.length()) FAIL(OUT_OF_RANGE);
 
-  int wrote = mbedtls_ssl_write(&socket->ssl, data.address() + from, to - from);
+  int wrote = mbedtls_ssl_write(&socket->ssl, data.borrowed_address() + from, to - from);
   if (wrote == MBEDTLS_ERR_SSL_WANT_WRITE) wrote = 0;
 
   return Smi::from(wrote);
@@ -831,9 +831,14 @@ PRIMITIVE(add_root_certificate) {
 }
 
 PRIMITIVE(add_certificate) {
-  ARGS(BaseMbedTlsSocket, socket, X509Certificate, certificate, blob_or_string_with_terminating_null, private_key, blob_or_string_with_terminating_null, password);
+  ARGS(BaseMbedTlsSocket, socket,
+       X509Certificate, certificate,
+       blob_or_string_with_terminating_null, borrowed_private_key,
+       blob_or_string_with_terminating_null, borrowed_password);
 
-  int ret = socket->add_certificate(certificate, private_key, private_key_length, password, password_length);
+  int ret = socket->add_certificate(certificate,
+                                    borrowed_private_key, borrowed_private_key_length,
+                                    borrowed_password, borrowed_password_length);
   if (ret != 0) return tls_error(socket, process, ret);
   return process->null_object();
 }
@@ -962,11 +967,11 @@ PRIMITIVE(get_internals) {
   ByteArray* master_secret = process->allocate_byte_array(48);
   Array* result = process->object_heap()->allocate_array(9, Smi::zero());
   if (!encode_iv || !decode_iv || !encode_key || !decode_key || !result || !session_id || !session_ticket || !master_secret) FAIL(ALLOCATION_FAILED);
-  memcpy(ByteArray::Bytes(encode_iv).address(), socket->ssl.transform_out->iv_enc, iv_len);
-  memcpy(ByteArray::Bytes(decode_iv).address(), socket->ssl.transform_in->iv_dec, iv_len);
-  memcpy(ByteArray::Bytes(session_id).address(), socket->ssl.session->id, socket->ssl.session->id_len);
-  memcpy(ByteArray::Bytes(session_ticket).address(), socket->ssl.session->ticket, socket->ssl.session->ticket_len);
-  memcpy(ByteArray::Bytes(master_secret).address(), socket->ssl.session->master, 48);
+  memcpy(ByteArray::Bytes(encode_iv).borrowed_address(), socket->ssl.transform_out->iv_enc, iv_len);
+  memcpy(ByteArray::Bytes(decode_iv).borrowed_address(), socket->ssl.transform_in->iv_dec, iv_len);
+  memcpy(ByteArray::Bytes(session_id).borrowed_address(), socket->ssl.session->id, socket->ssl.session->id_len);
+  memcpy(ByteArray::Bytes(session_ticket).borrowed_address(), socket->ssl.session->ticket, socket->ssl.session->ticket_len);
+  memcpy(ByteArray::Bytes(master_secret).borrowed_address(), socket->ssl.session->master, 48);
   if (out_info->mode == MBEDTLS_MODE_GCM) {
     mbedtls_gcm_context* out_gcm_context = reinterpret_cast<mbedtls_gcm_context*>(out_cipher_ctx->cipher_ctx);
     mbedtls_gcm_context* in_gcm_context = reinterpret_cast<mbedtls_gcm_context*>(in_cipher_ctx->cipher_ctx);
@@ -988,22 +993,22 @@ PRIMITIVE(get_internals) {
     }
 #if MBEDTLS_VERSION_MAJOR >= 3
 #ifdef MBEDTLS_GCM_ALT
-    memcpy(ByteArray::Bytes(encode_key).address(), out_aes_context->key, key_len);
-    memcpy(ByteArray::Bytes(decode_key).address(), in_aes_context->key, key_len);
+    memcpy(ByteArray::Bytes(encode_key).borrowed_address(), out_aes_context->key, key_len);
+    memcpy(ByteArray::Bytes(decode_key).borrowed_address(), in_aes_context->key, key_len);
 #else
-    memcpy(ByteArray::Bytes(encode_key).address(), out_aes_context->buf + out_aes_context->rk_offset, key_len);
-    memcpy(ByteArray::Bytes(decode_key).address(), in_aes_context->buf + in_aes_context->rk_offset, key_len);
+    memcpy(ByteArray::Bytes(encode_key).borrowed_address(), out_aes_context->buf + out_aes_context->rk_offset, key_len);
+    memcpy(ByteArray::Bytes(decode_key).borrowed_address(), in_aes_context->buf + in_aes_context->rk_offset, key_len);
 #endif
 #elif defined(TOIT_ESP32)
     if (out_aes_context->key_bytes != key_len ||
         in_aes_context->key_bytes != key_len) {
       return process->null_object();
     }
-    memcpy(ByteArray::Bytes(encode_key).address(), out_aes_context->key, key_len);
-    memcpy(ByteArray::Bytes(decode_key).address(), in_aes_context->key, key_len);
+    memcpy(ByteArray::Bytes(encode_key).borrowed_address(), out_aes_context->key, key_len);
+    memcpy(ByteArray::Bytes(decode_key).borrowed_address(), in_aes_context->key, key_len);
 #else
-    memcpy(ByteArray::Bytes(encode_key).address(), out_aes_context->rk, key_len);
-    memcpy(ByteArray::Bytes(decode_key).address(), in_aes_context->rk, key_len);
+    memcpy(ByteArray::Bytes(encode_key).borrowed_address(), out_aes_context->rk, key_len);
+    memcpy(ByteArray::Bytes(decode_key).borrowed_address(), in_aes_context->rk, key_len);
 #endif
     result->at_put(0, Smi::from(ALGORITHM_AES_GCM));
   } else {
@@ -1012,8 +1017,8 @@ PRIMITIVE(get_internals) {
         &reinterpret_cast<mbedtls_chachapoly_context*>(out_cipher_ctx->cipher_ctx)->chacha20_ctx;
     mbedtls_chacha20_context* in_ccp_context =
         &reinterpret_cast<mbedtls_chachapoly_context*>(in_cipher_ctx->cipher_ctx)->chacha20_ctx;
-    memcpy(ByteArray::Bytes(encode_key).address(), reinterpret_cast<const uint8*>(&out_ccp_context->state[4]), key_len);
-    memcpy(ByteArray::Bytes(decode_key).address(), reinterpret_cast<const uint8*>(&in_ccp_context->state[4]), key_len);
+    memcpy(ByteArray::Bytes(encode_key).borrowed_address(), reinterpret_cast<const uint8*>(&out_ccp_context->state[4]), key_len);
+    memcpy(ByteArray::Bytes(decode_key).borrowed_address(), reinterpret_cast<const uint8*>(&in_ccp_context->state[4]), key_len);
     result->at_put(0, Smi::from(ALGORITHM_CHACHA20_POLY1305));
   }
   result->at_put(1, encode_key);
@@ -1030,7 +1035,7 @@ PRIMITIVE(get_internals) {
 
 PRIMITIVE(get_random) {
   ARGS(MutableBlob, destination);
-  EntropyMixer::instance()->get_entropy(destination.address(), destination.length());
+  EntropyMixer::instance()->get_entropy(destination.borrowed_address(), destination.length());
   return process->null_object();
 }
 

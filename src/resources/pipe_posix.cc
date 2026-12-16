@@ -234,7 +234,7 @@ PRIMITIVE(write) {
 
   if (from < 0 || from > to || to > data.length()) FAIL(OUT_OF_BOUNDS);
 
-  int written = write(fd, data.address() + from, to - from);
+  int written = write(fd, data.borrowed_address() + from, to - from);
   if (written >= 0) {
     return Smi::from(written);
   }
@@ -271,7 +271,7 @@ PRIMITIVE(read) {
   ByteArray* array = process->allocate_byte_array(available, /*force_external*/ true);
   if (array == null) FAIL(ALLOCATION_FAILED);
 
-  int read = ::read(fd, ByteArray::Bytes(array).address(), available);
+  int read = ::read(fd, ByteArray::Bytes(array).borrowed_address(), available);
   if (read == -1) {
     if (errno == EWOULDBLOCK) return Smi::from(-1);
     return Primitive::os_error(errno, process);
@@ -374,8 +374,8 @@ static Object* fork_helper(
       if (!is_key && element == process->null_object()) continue;
       if (!element->byte_content(process->program(), &blob, STRINGS_ONLY)) FAIL(WRONG_OBJECT_TYPE);
       if (blob.length() == 0) FAIL(INVALID_ARGUMENT);
-      const uint8* str = blob.address();
-      if (is_key && memchr(str, '=', blob.length()) != null) FAIL(INVALID_ARGUMENT);  // Key can't contain "=".
+      const uint8* borrowed_str = blob.borrowed_address();
+      if (is_key && memchr(borrowed_str, '=', blob.length()) != null) FAIL(INVALID_ARGUMENT);  // Key can't contain "=".
     }
   }
 
@@ -395,7 +395,7 @@ static Object* fork_helper(
   if (argv == null) FAIL(ALLOCATION_FAILED);
   for (word i = 0; i < args->length(); i++) {
     if (is_string(args->at(i))) {
-      argv[i] = String::cast(args->at(i))->as_cstr();
+      argv[i] = String::cast(args->at(i))->borrowed_cstr();
     } else {
       Blob blob;
       if (!args->at(i)->byte_content(process->program(), &blob, STRINGS_ONLY)) {
@@ -403,7 +403,7 @@ static Object* fork_helper(
       }
       word len = blob.length();
       char* c_string = unvoid_cast<char*>(malloc(len + 1));
-      memcpy(c_string, blob.address(), len);
+      memcpy(c_string, blob.borrowed_address(), len);
       c_string[len] = '\0';
       argv[i] = c_string;
     }
@@ -487,14 +487,14 @@ static Object* fork_helper(
       environment->at(i)->byte_content(process->program(), &key, STRINGS_ONLY);
       // We don't need to free this because we are in the child process and
       // will exec soon.
-      auto key_cstr = strndup(char_cast(key.address()), key.length());
+      auto key_cstr = strndup(char_cast(key.borrowed_address()), key.length());
       Object* value = environment->at(i + 1);
       if (value == process->null_object()) {
         unsetenv(key_cstr);
       } else {
         Blob value_blob;
         value->byte_content(process->program(), &value_blob, STRINGS_ONLY);
-        auto value_cstr = strndup(char_cast(value_blob.address()), value_blob.length());
+        auto value_cstr = strndup(char_cast(value_blob.borrowed_address()), value_blob.length());
         setenv(key_cstr, value_cstr, 1);
       }
     }

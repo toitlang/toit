@@ -601,7 +601,7 @@ PRIMITIVE(preload) {
   if (bus->run_.phase() != I2sRunState::STOPPED) FAIL(INVALID_STATE);
   if (!bus->tx_) FAIL(UNSUPPORTED);
   if (buffer.length() % bus->output_format_.frame_bytes() != 0) FAIL(INVALID_ARGUMENT);
-  return Smi::from(bus->transfer(const_cast<uint8_t*>(buffer.address()), buffer.length(), true));
+  return Smi::from(bus->transfer(const_cast<uint8_t*>(buffer.borrowed_address()), buffer.length(), true));
 }
 
 PRIMITIVE(write) {
@@ -610,7 +610,7 @@ PRIMITIVE(write) {
   if (bus->run_.phase() != I2sRunState::RUNNING) FAIL(INVALID_STATE);
   if (!bus->tx_) FAIL(UNSUPPORTED);
   if (buffer.length() % bus->output_format_.frame_bytes() != 0) FAIL(INVALID_ARGUMENT);
-  int written = bus->transfer(const_cast<uint8_t*>(buffer.address()), buffer.length(), true);
+  int written = bus->transfer(const_cast<uint8_t*>(buffer.borrowed_address()), buffer.length(), true);
   if (written < 0) FAIL(HARDWARE_ERROR);
   return Smi::from(written);
 }
@@ -621,7 +621,7 @@ PRIMITIVE(read_to_buffer) {
   if (bus->run_.phase() != I2sRunState::RUNNING) FAIL(INVALID_STATE);
   if (!bus->rx_) FAIL(UNSUPPORTED);
   if (buffer.length() < bus->input_format_.frame_bytes()) FAIL(INVALID_ARGUMENT);
-  int read = bus->transfer(buffer.address(), buffer.length(), false);
+  int read = bus->transfer(buffer.borrowed_address(), buffer.length(), false);
   if (read < 0) FAIL(HARDWARE_ERROR);
   return Smi::from(read);
 }

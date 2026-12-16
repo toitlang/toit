@@ -204,9 +204,8 @@ void VmFinalizerNode::free_external_memory() {
     ByteArray* byte_array = ByteArray::cast(key_);
     if (byte_array->external_tag() == MappedFileTag) return;  // TODO(erik): release mapped file, so flash storage can be reclaimed.
     ASSERT(byte_array->has_external_address());
-    ByteArray::Bytes bytes(byte_array);
-    memory = bytes.address();
-    accounting_size = bytes.length();
+    memory = byte_array->_external_address();
+    accounting_size = byte_array->_external_length();
     // Accounting size is 0 if the byte array is tagged, since we don't account
     // memory for Resources etc.
     ASSERT(byte_array->external_tag() == RawByteTag || byte_array->external_tag() == NullStructTag);

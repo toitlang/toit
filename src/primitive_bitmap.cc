@@ -32,7 +32,7 @@ MODULE_IMPLEMENTATION(bitmap, MODULE_BITMAP)
 
 PRIMITIVE(byte_zap) {
   ARGS(MutableBlob, bytes, int, value);
-  memset(bytes.address(), value, bytes.length());
+  memset(bytes.borrowed_address(), value, bytes.length());
   return Smi::from(bytes.length());
 }
 
@@ -93,13 +93,13 @@ PRIMITIVE(blit) {
   if (!(-0x80 < dest_pixel_stride && dest_pixel_stride <= 0x80)) {
     FAIL(INVALID_ARGUMENT);
   }
-  const uint8* lookup;
+  const uint8* borrowed_lookup;
   if (lut == process->null_object()) {
-    lookup = IDENTITY_LOOKUP;
+    borrowed_lookup = IDENTITY_LOOKUP;
   } else {
     Blob blob;
     if (!lut->byte_content(process->program(), &blob, STRINGS_OR_BYTE_ARRAYS)) FAIL(WRONG_OBJECT_TYPE);
-    lookup = blob.address();
+    borrowed_lookup = blob.borrowed_address();
     if (blob.length() < 0x100) FAIL(INVALID_ARGUMENT);
   }
   word abs_dest_pixel_stride = abs(dest_pixel_stride);
@@ -126,8 +126,8 @@ PRIMITIVE(blit) {
     word src_index = src_offset;
     word dest_index = dest_offset;
     for (word x = 0; x < pixels_per_line; x++, src_index += src_pixel_stride, dest_index += dest_pixel_stride) {
-      uint8_t pixel = src.address()[src_index];
-      uint16_t looked_up = lookup[pixel];
+      uint8_t pixel = src.borrowed_address()[src_index];
+      uint16_t looked_up = borrowed_lookup[pixel];
       looked_up |= looked_up << 8;
       looked_up >>= shift & 7;
       looked_up &= mask;
@@ -135,22 +135,23 @@ PRIMITIVE(blit) {
       // move this 'if' outside the loop for a better speed/code size
       // tradeoff.
       if (operation == OVERWRITE) {
-        dest.address()[dest_index] = looked_up;
+        dest.borrowed_address()[dest_index] = looked_up;
       } else if (operation == OR) {
-        dest.address()[dest_index] |= looked_up;
+        dest.borrowed_address()[dest_index] |= looked_up;
       } else if (operation == ADD) {
-        uint16_t value = dest.address()[dest_index];
+        uint16_t value = dest.borrowed_address()[dest_index];
         value += looked_up;
-        dest.address()[dest_index] = value > 0xff ? 0xff : value;
+        dest.borrowed_address()[dest_index] = value > 0xff ? 0xff : value;
       } else if (operation == AND) {
-        dest.address()[dest_index] &= looked_up;
+        dest.borrowed_address()[dest_index] &= looked_up;
       } else if (operation == XOR) {
-        dest.address()[dest_index] ^= looked_up;
+        dest.borrowed_address()[dest_index] ^= looked_up;
       } else {
         ASSERT(operation == ADD_16_LE);
-        uint32_t value = Utils::read_unaligned_uint16(dest.address() + dest_index);
+        uint32_t value = Utils::read_unaligned_uint16(dest.borrowed_address() + dest_index);
         value += looked_up;
-        Utils::write_unaligned_uint16(dest.address() + dest_index, value > 0xffff ? 0xffff : value);
+        Utils::write_unaligned_uint16(dest.borrowed_address() + dest_index,
+                                      value > 0xffff ? 0xffff : value);
       }
     }
     src_offset += src_line_stride;
@@ -578,18 +579,21 @@ PRIMITIVE(draw_text) {
   byte_array_height <<= 3;  // Height in pixels, not bytes.
   if (!(0 <= orientation && orientation <= 3)) FAIL(INVALID_ARGUMENT);
 
-  uint8* contents = bytes.address();
+  uint8* borrowed_contents = bytes.borrowed_address();
 
   switch (orientation) {
     case 0:
     case 2:
-      draw_text_orientation_0_180(x_base, y_base, color, orientation * 90, string, font, contents, byte_array_width, byte_array_height, false);
+      draw_text_orientation_0_180(x_base, y_base, color, orientation * 90, string, font,
+                                  borrowed_contents, byte_array_width, byte_array_height, false);
       break;
     case 1:
-      draw_text_orientation_90(x_base, y_base, color, string, font, contents, byte_array_width, byte_array_height);
+      draw_text_orientation_90(x_base, y_base, color, string, font, borrowed_contents,
+                               byte_array_width, byte_array_height);
       break;
     case 3:
-      draw_text_orientation_270(x_base, y_base, color, string, font, contents, byte_array_width, byte_array_height);
+      draw_text_orientation_270(x_base, y_base, color, string, font, borrowed_contents,
+                                byte_array_width, byte_array_height);
       break;
   }
   return process->null_object();
@@ -725,7 +729,7 @@ PRIMITIVE(draw_bitmap) {
     byte_array_height <<= 3;  // Height in pixels, not bytes.
   }
 
-  uint8* output_contents = bytes.address();
+  uint8* borrowed_output_contents = bytes.borrowed_address();
 
   int bytes_per_line = (bitmap_width + 7) >> 3;
   if (bitmap_offset < 0) FAIL(OUT_OF_BOUNDS);
@@ -735,10 +739,11 @@ PRIMITIVE(draw_bitmap) {
 
   if (!(0 <= orientation && orientation <= 3)) FAIL(INVALID_ARGUMENT);
 
-  const uint8* input_contents = in_bytes.address() + bitmap_offset;
+  const uint8* borrowed_input_contents = in_bytes.borrowed_address() + bitmap_offset;
 
-  DrawData capture(x_base, y_base, color, orientation * 90, byte_array_width, byte_array_height, output_contents);
-  BitmapSource bitmap_source(input_contents, bitmap_stride);
+  DrawData capture(x_base, y_base, color, orientation * 90, byte_array_width,
+                   byte_array_height, borrowed_output_contents);
+  BitmapSource bitmap_source(borrowed_input_contents, bitmap_stride);
   BitmapPixelBox bit_box(bitmap_width, bitmap_height);
 
   switch (orientation) {
@@ -794,7 +799,7 @@ PRIMITIVE(draw_bytemap) {
   word byte_array_height = bytes.length() / byte_array_width;
   if (byte_array_height * byte_array_width != bytes.length()) FAIL(OUT_OF_BOUNDS);
 
-  uint8* output_contents = bytes.address();
+  uint8* borrowed_output_contents = bytes.borrowed_address();
 
   if (pixels_per_line < 1) FAIL(OUT_OF_BOUNDS);
   if (source_line_stride < pixels_per_line) FAIL(OUT_OF_BOUNDS);
@@ -805,24 +810,27 @@ PRIMITIVE(draw_bytemap) {
 
   int color = 0;  // Unused.
   uint8 stack_alpha_map[256];
-  const uint8* alpha_map;
+  const uint8* borrowed_alpha_map;
   word alpha_length;
   if (is_smi(transparent_color)) {
     word index = Smi::value(transparent_color);
     if (!(-1 <= index && index < 256)) FAIL(INVALID_ARGUMENT);
     memset(stack_alpha_map, 0xff, sizeof(stack_alpha_map));
     if (index != -1) stack_alpha_map[index] = 0;
-    alpha_map = &stack_alpha_map[0];
+    borrowed_alpha_map = &stack_alpha_map[0];
     alpha_length = 256;
   } else {
     Blob alpha;
     if (!transparent_color->byte_content(process->program(), &alpha, STRINGS_OR_BYTE_ARRAYS)) FAIL(WRONG_OBJECT_TYPE);
-    alpha_map = alpha.address();
+    borrowed_alpha_map = alpha.borrowed_address();
     alpha_length = alpha.length();
   }
 
-  DrawData capture(x_base, y_base, color, orientation * 90, byte_array_width, byte_array_height, output_contents);
-  IndexedBytemapSource bytemap_source(in_bytes.address(), pixels_per_line, source_line_stride, palette.address(), palette.length(), alpha_map, alpha_length);
+  DrawData capture(x_base, y_base, color, orientation * 90, byte_array_width,
+                   byte_array_height, borrowed_output_contents);
+  IndexedBytemapSource bytemap_source(in_bytes.borrowed_address(), pixels_per_line,
+                                     source_line_stride, palette.borrowed_address(),
+                                     palette.length(), borrowed_alpha_map, alpha_length);
   if (bytemap_source.out_of_memory()) FAIL(MALLOC_FAILED);
 
   BitmapPixelBox bit_box(pixels_per_line, bitmap_height);
@@ -879,16 +887,18 @@ PRIMITIVE(byte_draw_text) {
 
   if (!(0 <= orientation && orientation <= 3)) FAIL(INVALID_ARGUMENT);
 
-  uint8* contents = bytes.address();
+  uint8* borrowed_contents = bytes.borrowed_address();
 
   switch (orientation) {
     case 0:
     case 2:
-      draw_text_orientation_0_180(x_base, y_base, color, orientation * 90, string, font, contents, byte_array_width, byte_array_height, true);
+      draw_text_orientation_0_180(x_base, y_base, color, orientation * 90, string, font,
+                                  borrowed_contents, byte_array_width, byte_array_height, true);
       break;
     case 1:
     case 3:
-      byte_draw_text_orientation_90_270(x_base, y_base, color, orientation * 90, string, font, contents, byte_array_width, byte_array_height);
+      byte_draw_text_orientation_90_270(x_base, y_base, color, orientation * 90, string, font,
+                                        borrowed_contents, byte_array_width, byte_array_height);
       break;
   }
   return process->null_object();
@@ -926,7 +936,7 @@ PRIMITIVE(rectangle) {
   if (y_base + height  > byte_array_height) {
     height = byte_array_height - y_base;
   }
-  uint8* contents = bytes.address();
+  uint8* borrowed_contents = bytes.borrowed_address();
   while (height > 0) {
     int page = y_base >> 3;
     int end_page = (y_base + height - 1) >> 3;
@@ -934,15 +944,19 @@ PRIMITIVE(rectangle) {
     if (page == end_page) {
       mask &= 0xff >> (7 - ((y_base + height - 1) & 7));
     }
-    uint8* end = contents + (page * byte_array_width) + x_base + width;
+    uint8* borrowed_end = borrowed_contents + (page * byte_array_width) + x_base + width;
     if (color) {
-      for (uint8* p = contents + (page * byte_array_width) + x_base; p < end; p++) {
-        *p |= mask;
+      for (uint8* borrowed_p = borrowed_contents + (page * byte_array_width) + x_base;
+           borrowed_p < borrowed_end;
+           borrowed_p++) {
+        *borrowed_p |= mask;
       }
     } else {
       mask = ~mask;
-      for (uint8* p = contents + (page * byte_array_width) + x_base; p < end; p++) {
-        *p &= mask;
+      for (uint8* borrowed_p = borrowed_contents + (page * byte_array_width) + x_base;
+           borrowed_p < borrowed_end;
+           borrowed_p++) {
+        *borrowed_p &= mask;
       }
     }
     if (page == end_page) {
@@ -987,12 +1001,12 @@ PRIMITIVE(byte_rectangle) {
   if (y_base + height  > byte_array_height) {
     height = byte_array_height - y_base;
   }
-  uint8* contents = bytes.address() + x_base + y_base * byte_array_width;
+  uint8* borrowed_contents = bytes.borrowed_address() + x_base + y_base * byte_array_width;
   for (int y = 0; y < height; y++) {
     for (int x = 0; x < width; x++) {
-      contents[x] = color;
+      borrowed_contents[x] = color;
     }
-    contents += byte_array_width;
+    borrowed_contents += byte_array_width;
   }
   return process->true_object();
 #endif  // CONFIG_TOIT_BYTE_DISPLAY
@@ -1022,7 +1036,7 @@ PRIMITIVE(bytemap_blur) {
   FAIL(UNIMPLEMENTED);
 #else
   ARGS(MutableBlob, bytes, int, width, int, x_blur_radius, int, y_blur_radius);
-  uint8* image = bytes.address();
+  uint8* borrowed_image = bytes.borrowed_address();
   if (width < 1) FAIL(OUT_OF_BOUNDS);
   word height = bytes.length() / width;
   if (height * width != bytes.length()) FAIL(OUT_OF_BOUNDS);
@@ -1053,18 +1067,19 @@ PRIMITIVE(bytemap_blur) {
         for (int i = -x_blur_radius + 1; i < x_blur_radius; i++) {
           uint32_t coefficient = coefficients[center + i];
           coefficients_sum += coefficient;
-          sum += coefficient * image[image_index + x + i];
+          sum += coefficient * borrowed_image[image_index + x + i];
         }
         ASSERT(coefficients_sum == 1 << shift);  // Fixed point arithmetic requires this.
         USE(coefficients_sum);
         sum >>= shift;
         // Flush old pixels to the image.
-        if (x - BUFFER_SIZE >= 0) image[image_index + x - BUFFER_SIZE] = buffer[x & BUFFER_MASK];
+        if (x - BUFFER_SIZE >= 0)
+          borrowed_image[image_index + x - BUFFER_SIZE] = buffer[x & BUFFER_MASK];
         buffer[x & BUFFER_MASK] = sum;
       }
       // Flush the rest of the pixels to the image.
       for (int x = Utils::max(0, width + 1 - x_blur_radius - BUFFER_SIZE); x <= width - x_blur_radius; x++) {
-        image[image_index + x] = buffer[x & BUFFER_MASK];
+        borrowed_image[image_index + x] = buffer[x & BUFFER_MASK];
       }
     }
   }
@@ -1078,17 +1093,18 @@ PRIMITIVE(bytemap_blur) {
         int image_index = (y - y_blur_radius + 1) * width + x;
         int sum = 0;
         for (int i = -y_blur_radius + 1; i < y_blur_radius; i++) {
-          sum += (uint32_t)(coefficients[center + i]) * image[image_index];
+          sum += (uint32_t)(coefficients[center + i]) * borrowed_image[image_index];
           image_index += width;
         }
         sum >>= shift;
-        if (y - BUFFER_SIZE >= 0) image[x + (y - BUFFER_SIZE) * width] = buffer[y & BUFFER_MASK];
+        if (y - BUFFER_SIZE >= 0)
+          borrowed_image[x + (y - BUFFER_SIZE) * width] = buffer[y & BUFFER_MASK];
         buffer[y & BUFFER_MASK] = sum;
       }
       word zero = 0;
       word y = Utils::max(zero, height + 1 - y_blur_radius - BUFFER_SIZE);
       for (int image_index = x + y * width; y <= height - y_blur_radius; y++) {
-        image[image_index] = buffer[y & BUFFER_MASK];
+        borrowed_image[image_index] = buffer[y & BUFFER_MASK];
         image_index += width;
       }
     }
@@ -1113,17 +1129,17 @@ PRIMITIVE(composit) {
   if (!bit) FAIL(UNIMPLEMENTED);
 #endif
 
-  uint8* dest_address = dest_bytes.address();
+  uint8* borrowed_dest_address = dest_bytes.borrowed_address();
   word dest_length = dest_bytes.length();
 
   // The frame opacity/transparency can be either an alpha map or a single opacity value.
   bool frame_opacity_lookup;
   int frame_opacity = 0;
-  const uint8* frame_opacity_bytes = frame_opacity_object.address();
+  const uint8* borrowed_frame_opacity_bytes = frame_opacity_object.borrowed_address();
   word frame_opacity_length = frame_opacity_object.length();
   if (frame_opacity_length == 1) {
     frame_opacity_lookup = false;
-    frame_opacity = frame_opacity_bytes[0];
+    frame_opacity = borrowed_frame_opacity_bytes[0];
   } else {
     frame_opacity_lookup = true;
     if (frame_opacity_length != dest_length) FAIL(OUT_OF_BOUNDS);
@@ -1132,11 +1148,11 @@ PRIMITIVE(composit) {
   // The painting opacity/transparency can be either an alpha map or a single opacity value.
   bool painting_opacity_lookup;
   int painting_opacity = 0;
-  const uint8* painting_opacity_bytes = painting_opacity_byte_array.address();
+  const uint8* borrowed_painting_opacity_bytes = painting_opacity_byte_array.borrowed_address();
   word painting_opacity_length = painting_opacity_byte_array.length();
   if (painting_opacity_length == 1) {
     painting_opacity_lookup = false;
-    painting_opacity = painting_opacity_bytes[0];
+    painting_opacity = borrowed_painting_opacity_bytes[0];
   } else {
     painting_opacity_lookup = true;
     if (painting_opacity_length != dest_length) FAIL(OUT_OF_BOUNDS);
@@ -1144,15 +1160,16 @@ PRIMITIVE(composit) {
 
   // Unless the frame is totally transparent (opacity 0) we need some frame
   // pixels to mix in.
-  const uint8* frame_pixels;
+  const uint8* borrowed_frame_pixels;
   word frame_length;
-  if (!frame->byte_content(process->program(), &frame_pixels, &frame_length, STRINGS_OR_BYTE_ARRAYS)) {
+  if (!frame->borrow_byte_content(process->program(), &borrowed_frame_pixels, &frame_length,
+                                  STRINGS_OR_BYTE_ARRAYS)) {
     if (frame_opacity != 0) FAIL(WRONG_OBJECT_TYPE);
   } else {
     if (frame_length != dest_length) FAIL(OUT_OF_BOUNDS);
   }
 
-  const uint8* painting_pixels = painting.address();
+  const uint8* borrowed_painting_pixels = painting.borrowed_address();
   word painting_length = painting.length();
   // The painting (window contents) must always be in the form of pixels.
   if (painting_length != dest_length) FAIL(OUT_OF_BOUNDS);
@@ -1160,46 +1177,55 @@ PRIMITIVE(composit) {
   if (bit) {
     // Bit version.  The images and opacities are all in a 1-bit-per-pixel format.
     for (word i = 0; i < dest_length; i++) {
-      int frame_mask = frame_opacity_lookup ? frame_opacity_bytes[i] : frame_opacity;
-      int painting_mask = painting_opacity_lookup ? painting_opacity_bytes[i] : painting_opacity;
+      int frame_mask = frame_opacity_lookup ? borrowed_frame_opacity_bytes[i] : frame_opacity;
+      int painting_mask = painting_opacity_lookup
+          ? borrowed_painting_opacity_bytes[i]
+          : painting_opacity;
       if (painting_mask == 0xff) {
         // Window area.
-        dest_address[i] = painting_pixels[i];
+        borrowed_dest_address[i] = borrowed_painting_pixels[i];
       } else {
         if (frame_mask == 0) {
-          dest_address[i] = (dest_address[i] & ~painting_mask) | (painting_pixels[i] & painting_mask);
+          borrowed_dest_address[i] = (borrowed_dest_address[i] & ~painting_mask) |
+                                     (borrowed_painting_pixels[i] & painting_mask);
         } else {
           // Mix frame with background.
-          int mix = (frame_pixels[i] & frame_mask) | (dest_address[i] & ~frame_mask);
+          int mix = (borrowed_frame_pixels[i] & frame_mask) |
+                    (borrowed_dest_address[i] & ~frame_mask);
           // Mix frame/background with window area.
-          dest_address[i] = (painting_pixels[i] & painting_mask) | (mix & ~painting_mask);
+          borrowed_dest_address[i] = (borrowed_painting_pixels[i] & painting_mask) |
+                                     (mix & ~painting_mask);
         }
       }
     }
   } else {
     // Byte version.  Opacities are 0-255 and pixels are also bytes.
     for (word i = 0; i < dest_length; i++) {
-      int frame_factor = frame_opacity_lookup ? frame_opacity_bytes[i] : frame_opacity;
-      int painting_factor = painting_opacity_lookup ? painting_opacity_bytes[i] : painting_opacity;
+      int frame_factor = frame_opacity_lookup ? borrowed_frame_opacity_bytes[i] : frame_opacity;
+      int painting_factor = painting_opacity_lookup
+          ? borrowed_painting_opacity_bytes[i]
+          : painting_opacity;
       if (painting_factor == 0xff) {
         // Window area.
-        dest_address[i] = painting_pixels[i];
+        borrowed_dest_address[i] = borrowed_painting_pixels[i];
       } else {
         // Edge area.  First mix frame and background.
         int mix;
         if (frame_factor == 0xff) {
-          mix = frame_pixels[i];
+          mix = borrowed_frame_pixels[i];
         } else if (frame_factor == 0) {
           if (painting_factor == 0) {
             // No painting and no frame, so just leave the background.
             continue;
           }
-          mix = dest_address[i];
+          mix = borrowed_dest_address[i];
         } else {
-          mix = (frame_pixels[i] * frame_factor + dest_address[i] * (256 - frame_factor)) >> 8;
+          mix = (borrowed_frame_pixels[i] * frame_factor +
+                 borrowed_dest_address[i] * (256 - frame_factor)) >> 8;
         }
         // Now mix shaded background with window area.
-        dest_address[i] = (painting_pixels[i] * painting_factor + mix * (256 - painting_factor)) >> 8;
+        borrowed_dest_address[i] = (borrowed_painting_pixels[i] * painting_factor +
+                                    mix * (256 - painting_factor)) >> 8;
       }
     }
   }

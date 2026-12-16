@@ -480,9 +480,9 @@ class WideCharAllocationManager : public AllocationManager {
   }
 
   inline wchar_t* to_wcs(Blob* blob, word* length_return = null) {
-    word utf_16_length = Utils::utf_8_to_16(blob->address(), blob->length());
+    word utf_16_length = Utils::utf_8_to_16(blob->borrowed_address(), blob->length());
     auto utf_16_string = unvoid_cast<uint16*>(this->calloc(utf_16_length + 1, sizeof(uint16)));
-    Utils::utf_8_to_16(blob->address(), blob->length(), utf_16_string, utf_16_length);
+    Utils::utf_8_to_16(blob->borrowed_address(), blob->length(), utf_16_string, utf_16_length);
     utf_16_string[utf_16_length] = 0;
     if (length_return) *length_return = utf_16_length;
     return reinterpret_cast<wchar_t*>(utf_16_string);

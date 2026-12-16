@@ -94,7 +94,7 @@ PRIMITIVE(read_bytes) {
   if (array == null) FAIL(ALLOCATION_FAILED);
 
   ByteArray::Bytes bytes(array);
-  err = nvs_get_blob(resource_group->handle(), key, bytes.address(), &length);
+  err = nvs_get_blob(resource_group->handle(), key, bytes.borrowed_address(), &length);
   if (err == ESP_ERR_NVS_NOT_FOUND) {
     return process->null_object();
   } else if (err != ESP_OK) {
@@ -118,7 +118,7 @@ PRIMITIVE(write_bytes) {
   // https://github.com/toitware/toit/issues/961
   AllowThrowingNew issue_961;
 
-  esp_err_t err = nvs_set_blob(resource_group->handle(), key, value.address(), value.length());
+  esp_err_t err = nvs_set_blob(resource_group->handle(), key, value.borrowed_address(), value.length());
   if (err != ESP_OK) return Primitive::os_error(err, process);
 
   err = nvs_commit(resource_group->handle());

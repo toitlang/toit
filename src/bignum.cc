@@ -67,10 +67,10 @@ PRIMITIVE(binary_operator) {
   mbedtls_mpi_init(&b_mpi);
   mbedtls_mpi_init(&x_mpi);
 
-  ret = mbedtls_mpi_read_binary(&a_mpi, a_limbs.address(), a_limbs.length());
+  ret = mbedtls_mpi_read_binary(&a_mpi, a_limbs.borrowed_address(), a_limbs.length());
   if (ret != 0) FAIL(MALLOC_FAILED);
 
-  ret = mbedtls_mpi_read_binary(&b_mpi, b_limbs.address(), b_limbs.length());
+  ret = mbedtls_mpi_read_binary(&b_mpi, b_limbs.borrowed_address(), b_limbs.length());
   if (ret != 0) {
     mbedtls_mpi_free(&a_mpi);
     FAIL(MALLOC_FAILED);
@@ -96,7 +96,7 @@ PRIMITIVE(binary_operator) {
   }
 
   bool sign = x_mpi.s == -1 ? true : false;
-  ret = mbedtls_mpi_write_binary(&x_mpi, ByteArray::Bytes(limbs).address(), n);
+  ret = mbedtls_mpi_write_binary(&x_mpi, ByteArray::Bytes(limbs).borrowed_address(), n);
   mbedtls_mpi_free(&x_mpi);
   if (ret) FAIL(INVALID_ARGUMENT);
 
@@ -123,16 +123,16 @@ PRIMITIVE(exp_mod) {
   mbedtls_mpi_init(&c_mpi);
   mbedtls_mpi_init(&x_mpi);
 
-  ret = mbedtls_mpi_read_binary(&a_mpi, a_limbs.address(), a_limbs.length());
+  ret = mbedtls_mpi_read_binary(&a_mpi, a_limbs.borrowed_address(), a_limbs.length());
   if (ret != 0) FAIL(MALLOC_FAILED);
 
-  ret = mbedtls_mpi_read_binary(&b_mpi, b_limbs.address(), b_limbs.length());
+  ret = mbedtls_mpi_read_binary(&b_mpi, b_limbs.borrowed_address(), b_limbs.length());
   if (ret != 0) {
     mbedtls_mpi_free(&a_mpi);
     FAIL(MALLOC_FAILED);
   }
 
-  ret = mbedtls_mpi_read_binary(&c_mpi, c_limbs.address(), c_limbs.length());
+  ret = mbedtls_mpi_read_binary(&c_mpi, c_limbs.borrowed_address(), c_limbs.length());
   if (ret != 0) {
     mbedtls_mpi_free(&b_mpi);
     mbedtls_mpi_free(&a_mpi);
@@ -160,7 +160,7 @@ PRIMITIVE(exp_mod) {
   }
 
   bool sign = x_mpi.s == -1 ? true : false;
-  ret = mbedtls_mpi_write_binary(&x_mpi, ByteArray::Bytes(limbs).address(), n);
+  ret = mbedtls_mpi_write_binary(&x_mpi, ByteArray::Bytes(limbs).borrowed_address(), n);
   mbedtls_mpi_free(&x_mpi);
   if (ret) FAIL(INVALID_ARGUMENT);
 

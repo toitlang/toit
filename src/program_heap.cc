@@ -197,7 +197,7 @@ ByteArray* ProgramHeap::allocate_byte_array(const uint8* data, int length) {
   // We are on the program heap which should never run out of memory.
   ASSERT(byte_array != null);
   ByteArray::Bytes bytes(byte_array);
-  if (length != 0) memcpy(bytes.address(), data, length);
+  if (length != 0) memcpy(bytes.borrowed_address(), data, length);
   return byte_array;
 }
 

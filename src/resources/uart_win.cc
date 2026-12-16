@@ -389,7 +389,7 @@ PRIMITIVE(write) {
   if (!uart_resource->ready_for_write()) return Smi::from(0);
 
   uword size = to - from;
-  if (!uart_resource->send(data.address() + from, size)) WINDOWS_ERROR;
+  if (!uart_resource->send(data.borrowed_address() + from, size)) WINDOWS_ERROR;
   return Smi::from(size);
 }
 
@@ -430,7 +430,7 @@ PRIMITIVE(read) {
   ByteArray* array = process->allocate_byte_array(static_cast<int>(available));
   if (array == null) FAIL(ALLOCATION_FAILED);
 
-  memcpy(ByteArray::Bytes(array).address(), uart_resource->read_buffer(), available);
+  memcpy(ByteArray::Bytes(array).borrowed_address(), uart_resource->read_buffer(), available);
   if (!uart_resource->issue_read_request()) WINDOWS_ERROR;
   return array;
 }

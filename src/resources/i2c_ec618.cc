@@ -1148,7 +1148,7 @@ PRIMITIVE(device_transfer_start) {
   if (tx.length() > 0) {
     buffers.tx = unvoid_cast<uint8_t*>(malloc(tx.length()));
     if (buffers.tx == null) FAIL(MALLOC_FAILED);
-    memcpy(buffers.tx, tx.address(), tx.length());
+    memcpy(buffers.tx, tx.borrowed_address(), tx.length());
   }
   if (rx_length > 0) {
     buffers.rx = unvoid_cast<uint8_t*>(malloc(rx_length));
@@ -1192,7 +1192,7 @@ PRIMITIVE(device_transfer_finish) {
 
   if (result == I2cResult::OK && state->rx != null) {
     uint32_t n = state->rx_len;
-    memcpy(rx_out.address(), state->rx, n);
+    memcpy(rx_out.borrowed_address(), state->rx, n);
   }
   if (result != I2cResult::OK) {
     quiesce(device->controller());

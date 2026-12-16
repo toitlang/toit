@@ -318,7 +318,7 @@ PRIMITIVE(device_close) {
 PRIMITIVE(transfer_start) {
   ARGS(SpiDevice, device, Blob, bytes, int, command, int64, address, int, from, int, to, bool, read, int, dc, bool, keep);
   if (from < 0 || from > to || to > bytes.length()) FAIL(OUT_OF_BOUNDS);
-  int result = device->start(bytes.address() + from, to - from, command, address, read, dc, keep);
+  int result = device->start(bytes.borrowed_address() + from, to - from, command, address, read, dc, keep);
   if (result == -EBUSY) FAIL(ALREADY_IN_USE);
   if (result == -EPERM) FAIL(INVALID_STATE);
   if (result == -EINVAL) FAIL(INVALID_ARGUMENT);
@@ -330,7 +330,7 @@ PRIMITIVE(transfer_start) {
 PRIMITIVE(transfer_finish) {
   ARGS(SpiDevice, device, MutableBlob, output, int, from, bool, read);
   if (from < 0 || from > output.length() || device->length() > output.length() - from) FAIL(OUT_OF_BOUNDS);
-  int result = device->finish(output.address() + from, read);
+  int result = device->finish(output.borrowed_address() + from, read);
   if (result < 0) return zephyr_error(result, process);
   return BOOL(result != 0);
 }

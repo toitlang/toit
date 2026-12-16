@@ -97,7 +97,7 @@ PRIMITIVE(sha1_add) {
   ARGS(Sha1, sha1, Blob, data, word, from, word, to);
 
   if (from < 0 || from > to || to > data.length()) FAIL(OUT_OF_RANGE);
-  sha1->add(data.address() + from, to - from);
+  sha1->add(data.borrowed_address() + from, to - from);
   return process->null_object();
 }
 
@@ -107,7 +107,7 @@ PRIMITIVE(sha1_get) {
   if (result == null) FAIL(ALLOCATION_FAILED);
   uint8 hash[20];
   sha1->get_hash(hash);
-  memcpy(ByteArray::Bytes(result).address(), hash, 20);
+  memcpy(ByteArray::Bytes(result).borrowed_address(), hash, 20);
   sha1->resource_group()->unregister_resource(sha1);
   sha1_proxy->clear_external_address();
   return result;
@@ -125,7 +125,7 @@ PRIMITIVE(blake2s_start) {
   if (key.length() > 0) {
     uint8 padded_key[Blake2s::BLOCK_SIZE];
     memset(padded_key, 0, Blake2s::BLOCK_SIZE);
-    memcpy(padded_key, key.address(), key.length());
+    memcpy(padded_key, key.borrowed_address(), key.length());
     blake->add(padded_key, Blake2s::BLOCK_SIZE);
   }
   proxy->set_external_address(blake);
@@ -156,7 +156,7 @@ PRIMITIVE(blake2s_add) {
   ARGS(Blake2s, blake, Blob, data, word, from, word, to);
 
   if (from < 0 || from > to || to > data.length()) FAIL(OUT_OF_RANGE);
-  blake->add(data.address() + from, to - from);
+  blake->add(data.borrowed_address() + from, to - from);
   return process->null_object();
 #else
   FAIL(UNIMPLEMENTED);
@@ -171,7 +171,7 @@ PRIMITIVE(blake2s_get) {
   if (result == null) FAIL(ALLOCATION_FAILED);
   uint8 hash[Blake2s::MAX_HASH_SIZE];
   blake->get_hash(hash);
-  memcpy(ByteArray::Bytes(result).address(), hash, size);
+  memcpy(ByteArray::Bytes(result).borrowed_address(), hash, size);
   blake->resource_group()->unregister_resource(blake);
   blake_proxy->clear_external_address();
   return result;
@@ -212,7 +212,9 @@ PRIMITIVE(sha_add) {
   ARGS(Sha, sha, Blob, data, word, from, word, to);
   if (!sha) FAIL(INVALID_ARGUMENT);
   if (from < 0 || from > to || to > data.length()) FAIL(OUT_OF_RANGE);
-  if (int error = sha->add(data.address() + from, to - from)) return Sha::error(process, error);
+  if (int error = sha->add(data.borrowed_address() + from, to - from)) {
+    return Sha::error(process, error);
+  }
   return process->null_object();
 }
 
@@ -221,7 +223,7 @@ PRIMITIVE(sha_get) {
   ByteArray* result = process->allocate_byte_array(sha->hash_length());
   if (result == null) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes bytes(result);
-  if (int error = sha->get(bytes.address())) return Sha::error(process, error);
+  if (int error = sha->get(bytes.borrowed_address())) return Sha::error(process, error);
   sha->resource_group()->unregister_resource(sha);
   sha_proxy->clear_external_address();
   return result;
@@ -235,7 +237,7 @@ PRIMITIVE(siphash_start) {
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
 
-  Siphash* siphash = _new Siphash(group, key.address(), output_length, c_rounds, d_rounds);
+  Siphash* siphash = _new Siphash(group, key.borrowed_address(), output_length, c_rounds, d_rounds);
   if (!siphash) FAIL(MALLOC_FAILED);
   proxy->set_external_address(siphash);
   return proxy;
@@ -264,7 +266,7 @@ PRIMITIVE(siphash_add) {
   ARGS(Siphash, siphash, Blob, data, word, from, word, to);
 
   if (from < 0 || from > to || to > data.length()) FAIL(OUT_OF_RANGE);
-  siphash->add(data.address() + from, to - from);
+  siphash->add(data.borrowed_address() + from, to - from);
   return process->null_object();
 #else
   FAIL(UNIMPLEMENTED);
@@ -276,7 +278,7 @@ PRIMITIVE(siphash_get) {
   ARGS(Siphash, siphash);
   ByteArray* result = process->allocate_byte_array(siphash->output_length());
   if (result == null) FAIL(ALLOCATION_FAILED);
-  siphash->get_hash(ByteArray::Bytes(result).address());
+  siphash->get_hash(ByteArray::Bytes(result).borrowed_address());
   siphash->resource_group()->unregister_resource(siphash);
   siphash_proxy->clear_external_address();
   return result;
@@ -449,12 +451,13 @@ PRIMITIVE(aead_init) {
   int err = 0;
   switch (mbedtls_cipher) {
     case MBEDTLS_CIPHER_ID_AES:
-      err = mbedtls_gcm_setkey(aead_context->gcm_context(), mbedtls_cipher, key.address(), key.length() * BYTE_BIT_SIZE);
+      err = mbedtls_gcm_setkey(aead_context->gcm_context(), mbedtls_cipher,
+                               key.borrowed_address(), key.length() * BYTE_BIT_SIZE);
       break;
 #if SUPPORT_CHACHA20_POLY1305
     case MBEDTLS_CIPHER_ID_CHACHA20:
       ASSERT(key.length() * BYTE_BIT_SIZE == 256);
-      err = mbedtls_chachapoly_setkey(aead_context->chachapoly_context(), key.address());
+      err = mbedtls_chachapoly_setkey(aead_context->chachapoly_context(), key.borrowed_address());
       break;
 #endif
     default:
@@ -503,21 +506,21 @@ PRIMITIVE(aead_start_message) {
       result = mbedtls_gcm_starts(
           context->gcm_context(),
           mode,
-          nonce.address(),
+          nonce.borrowed_address(),
           nonce.length());
       if (result == 0 && authenticated_data.length() != 0) {
         result = mbedtls_gcm_update_ad(
             context->gcm_context(),
-            authenticated_data.address(),
+            authenticated_data.borrowed_address(),
             authenticated_data.length());
       }
 #else
       result = mbedtls_gcm_starts(
           context->gcm_context(),
           mode,
-          nonce.address(),
+          nonce.borrowed_address(),
           nonce.length(),
-          authenticated_data.address(),
+          authenticated_data.borrowed_address(),
           authenticated_data.length());
 #endif
       break;
@@ -528,12 +531,12 @@ PRIMITIVE(aead_start_message) {
       mbedtls_chachapoly_mode_t mode = context->is_encrypt() ? MBEDTLS_CHACHAPOLY_ENCRYPT : MBEDTLS_CHACHAPOLY_DECRYPT;
       result = mbedtls_chachapoly_starts(
           context->chachapoly_context(),
-          nonce.address(),
+          nonce.borrowed_address(),
           mode);
       if (result == 0 && authenticated_data.length() != 0) {
         result = mbedtls_chachapoly_update_aad(
             context->chachapoly_context(),
-            authenticated_data.address(),
+            authenticated_data.borrowed_address(),
             authenticated_data.length());
       }
       break;
@@ -560,9 +563,9 @@ PRIMITIVE(aead_add) {
 
   static const word BLOCK_SIZE = AeadContext::BLOCK_SIZE;
 
-  uint8*       out_address = out.address();
-  const uint8* in_address  = in.address();
-  word         in_length   = in.length();
+  uint8* borrowed_out_address = out.borrowed_address();
+  const uint8* borrowed_in_address = in.borrowed_address();
+  word in_length = in.length();
 
   word output_length = Utils::round_down(
       context->number_of_buffered_bytes() + in_length,
@@ -582,29 +585,29 @@ PRIMITIVE(aead_add) {
     const word to_copy = Utils::min(
         BLOCK_SIZE - buffered,
         in_length);
-    memcpy(context->buffered_data() + buffered, in_address, to_copy);
-    in_address += to_copy;
+    memcpy(context->buffered_data() + buffered, borrowed_in_address, to_copy);
+    borrowed_in_address += to_copy;
     in_length -= to_copy;
     if (buffered + to_copy == BLOCK_SIZE) {
       // We filled the temporary buffer.
-      context->update(BLOCK_SIZE, context->buffered_data(), out_address);
-      out_address += BLOCK_SIZE;
+      context->update(BLOCK_SIZE, context->buffered_data(), borrowed_out_address);
+      borrowed_out_address += BLOCK_SIZE;
     }
   }
 
   word to_process = Utils::round_down(in_length, BLOCK_SIZE);
-  ASSERT(out_address + to_process <= out.address() + out.length());
+  ASSERT(borrowed_out_address + to_process <= out.borrowed_address() + out.length());
 
-  context->update(to_process, in_address, out_address);
+  context->update(to_process, borrowed_in_address, borrowed_out_address);
 
-  in_address  += to_process;
-  in_length   -= to_process;
-  out_address += to_process;
+  borrowed_in_address += to_process;
+  in_length -= to_process;
+  borrowed_out_address += to_process;
 
-  memcpy(context->buffered_data(), in_address, in_length);
+  memcpy(context->buffered_data(), borrowed_in_address, in_length);
 
   // Return the amount of data output.
-  return Smi::from(out_address - out.address());
+  return Smi::from(borrowed_out_address - out.borrowed_address());
 }
 
 PRIMITIVE(aead_get_tag_size) {
@@ -626,11 +629,12 @@ PRIMITIVE(aead_finish) {
   ByteArray::Bytes result_bytes(result);
 
   uword rest_output = 0;
-  int ok = context->update(rest, context->buffered_data(), result_bytes.address(), &rest_output);
+  int ok = context->update(rest, context->buffered_data(),
+                           result_bytes.borrowed_address(), &rest_output);
   if (ok != 0) return tls_error(null, process, ok);
 
   ok = context->finish(
-      result_bytes.address() + rest_output,
+      result_bytes.borrowed_address() + rest_output,
       result_bytes.length() - rest_output);
   if (ok != 0) return tls_error(null, process, ok);
 
@@ -649,7 +653,8 @@ PRIMITIVE(aead_verify) {
   if (rest.length() < context->number_of_buffered_bytes()) FAIL(INVALID_ARGUMENT);
 
   uword rest_output = 0;
-  int ok = context->update(context->number_of_buffered_bytes(), context->buffered_data(), rest.address(), &rest_output);
+  int ok = context->update(context->number_of_buffered_bytes(), context->buffered_data(),
+                           rest.borrowed_address(), &rest_output);
   if (ok != 0) return tls_error(null, process, ok);
 
   ASSERT(rest_output < AeadContext::BLOCK_SIZE);
@@ -663,10 +668,10 @@ PRIMITIVE(aead_verify) {
   uint8 zero = 0;
   // Constant time calculation.
   for (word i = 0; i < AeadContext::TAG_SIZE; i++) {
-    zero |= plaintext_and_tag[plaintext_from_finish + i] ^ verification_tag.address()[i];
+    zero |= plaintext_and_tag[plaintext_from_finish + i] ^ verification_tag.borrowed_address()[i];
   }
   if (zero == 0) {
-    memcpy(rest.address() + rest_output, plaintext_and_tag, plaintext_from_finish);
+    memcpy(rest.borrowed_address() + rest_output, plaintext_and_tag, plaintext_from_finish);
   }
   return Smi::from(zero);
 }
@@ -677,9 +682,9 @@ AesContext::AesContext(
     bool encrypt) : SimpleResource(group) {
   mbedtls_aes_init(&context_);
   if (encrypt) {
-    mbedtls_aes_setkey_enc(&context_, key->address(), key->length() * BYTE_BIT_SIZE);
+    mbedtls_aes_setkey_enc(&context_, key->borrowed_address(), key->length() * BYTE_BIT_SIZE);
   } else {
-    mbedtls_aes_setkey_dec(&context_, key->address(), key->length() * BYTE_BIT_SIZE);
+    mbedtls_aes_setkey_dec(&context_, key->borrowed_address(), key->length() * BYTE_BIT_SIZE);
   }
 }
 
@@ -717,7 +722,7 @@ PRIMITIVE(aes_init) {
     if (!aes) FAIL(MALLOC_FAILED);
     proxy->set_external_address(aes);
   } else {
-    AesCbcContext* aes = _new AesCbcContext(group, &key, iv.address(), encrypt);
+    AesCbcContext* aes = _new AesCbcContext(group, &key, iv.borrowed_address(), encrypt);
     if (!aes) FAIL(MALLOC_FAILED);
     proxy->set_external_address(aes);
   }
@@ -739,8 +744,8 @@ PRIMITIVE(aes_cbc_crypt) {
       encrypt ? MBEDTLS_AES_ENCRYPT : MBEDTLS_AES_DECRYPT,
       input.length(),
       static_cast<AesCbcContext*>(context)->iv_,
-      input.address(),
-      output_bytes.address());
+      input.borrowed_address(),
+      output_bytes.borrowed_address());
 
   return result;
 }
@@ -758,8 +763,8 @@ PRIMITIVE(aes_ecb_crypt) {
     mbedtls_aes_crypt_ecb(
         &context->context_,
         encrypt ? MBEDTLS_AES_ENCRYPT : MBEDTLS_AES_DECRYPT,
-        input.address() + offset,
-        output_bytes.address() + offset);
+        input.borrowed_address() + offset,
+        output_bytes.borrowed_address() + offset);
   }
 
   return result;
@@ -820,7 +825,7 @@ static mbedtls_md_type_t get_md_alg(int id) {
 }
 
 static bool is_pem(Blob key) {
-  return key.length() > 5 && memcmp(key.address(), "-----", 5) == 0;
+  return key.length() > 5 && memcmp(key.borrowed_address(), "-----", 5) == 0;
 }
 
 // Helper: parse a DER or PEM key blob into an mbedtls_pk_context.
@@ -836,30 +841,31 @@ static int rsa_parse_key_from_blob(mbedtls_pk_context* pk, Blob key, Blob passwo
   // Only allocate a copy for PEM (to add the null terminator).
   // For DER we pass the original buffer directly.
   unsigned char* buf = null;
-  const unsigned char* parse_buf;
+  const unsigned char* borrowed_parse_buf;
   size_t parse_len;
 
   if (pem) {
     buf = unvoid_cast<unsigned char*>(malloc(key.length() + 1));
     if (!buf) return MBEDTLS_ERR_PK_ALLOC_FAILED;
-    memcpy(buf, key.address(), key.length());
+    memcpy(buf, key.borrowed_address(), key.length());
     buf[key.length()] = '\0';
-    parse_buf = buf;
+    borrowed_parse_buf = buf;
     parse_len = key.length() + 1;
   } else {
-    parse_buf = key.address();
+    borrowed_parse_buf = key.borrowed_address();
     parse_len = key.length();
   }
 
   int ret;
   if (is_private) {
-    const unsigned char* pwd = password.length() > 0 ? password.address() : null;
+    const unsigned char* borrowed_password =
+        password.length() > 0 ? password.borrowed_address() : null;
     ret = mbedtls_pk_parse_key(pk,
-                               parse_buf, parse_len,
-                               pwd, password.length(),
-                               rsa_rng, null);
+                              borrowed_parse_buf, parse_len,
+                              borrowed_password, password.length(),
+                              rsa_rng, null);
   } else {
-    ret = mbedtls_pk_parse_public_key(pk, parse_buf, parse_len);
+    ret = mbedtls_pk_parse_public_key(pk, borrowed_parse_buf, parse_len);
   }
   free(buf);  // Safe: free(null) is a no-op.
   return ret;
@@ -897,7 +903,7 @@ static ByteArray* rsa_export_der(mbedtls_pk_context* pk, Process* process, bool 
     *ret_code = 0;  // Indicate allocation failure, not mbedtls error.
     return null;
   }
-  memcpy(ByteArray::Bytes(result).address(), buf + buf_size - ret, ret);
+  memcpy(ByteArray::Bytes(result).borrowed_address(), buf + buf_size - ret, ret);
   free(buf);
   *ret_code = ret;  // Positive value = success, indicates byte count.
   return result;
@@ -1145,8 +1151,8 @@ PRIMITIVE(rsa_generate_finish) {
     FAIL(ALLOCATION_FAILED);
   }
 
-  memcpy(ByteArray::Bytes(prv_der).address(), resource->prv_buf(), resource->prv_len());
-  memcpy(ByteArray::Bytes(pub_der).address(), resource->pub_buf(), resource->pub_len());
+  memcpy(ByteArray::Bytes(prv_der).borrowed_address(), resource->prv_buf(), resource->prv_len());
+  memcpy(ByteArray::Bytes(pub_der).borrowed_address(), resource->pub_buf(), resource->pub_len());
 
   Array* pair = process->object_heap()->allocate_array(2, process->null_object());
   if (pair == null) {
@@ -1250,14 +1256,14 @@ PRIMITIVE(rsa_sign) {
 
   uint8_t sig[MBEDTLS_PK_SIGNATURE_MAX_SIZE];
   size_t actual_len = 0;
-  ret = mbedtls_pk_sign(&pk, md_alg, digest.address(), digest.length(),
+  ret = mbedtls_pk_sign(&pk, md_alg, digest.borrowed_address(), digest.length(),
                         sig, sizeof(sig), &actual_len, rsa_rng, null);
 
   if (ret != 0) return tls_error(null, process, ret);
 
   ByteArray* result = process->allocate_byte_array(actual_len);
   if (result == null) FAIL(ALLOCATION_FAILED);
-  memcpy(ByteArray::Bytes(result).address(), sig, actual_len);
+  memcpy(ByteArray::Bytes(result).borrowed_address(), sig, actual_len);
   return result;
 }
 
@@ -1277,7 +1283,8 @@ PRIMITIVE(rsa_verify) {
   if (ret != 0) return tls_error(null, process, ret);
   if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_RSA)) FAIL(INVALID_ARGUMENT);
 
-  ret = mbedtls_pk_verify(&pk, md_alg, digest.address(), digest.length(), signature.address(), signature.length());
+  ret = mbedtls_pk_verify(&pk, md_alg, digest.borrowed_address(), digest.length(),
+                         signature.borrowed_address(), signature.length());
 
   return BOOL(ret == 0);
 }
@@ -1352,8 +1359,9 @@ PRIMITIVE(rsa_encrypt) {
   if (result == null) FAIL(ALLOCATION_FAILED);
 
   size_t output_len = 0;
-  ret = mbedtls_pk_encrypt(&pk, data.address(), data.length(),
-                           ByteArray::Bytes(result).address(), &output_len, output_size, rsa_rng, null);
+  ret = mbedtls_pk_encrypt(&pk, data.borrowed_address(), data.length(),
+                           ByteArray::Bytes(result).borrowed_address(), &output_len,
+                           output_size, rsa_rng, null);
 
   if (ret != 0) return tls_error(null, process, ret);
 
@@ -1384,8 +1392,9 @@ PRIMITIVE(rsa_decrypt) {
   if (result == null) FAIL(ALLOCATION_FAILED);
 
   size_t output_len = 0;
-  ret = mbedtls_pk_decrypt(&pk, data.address(), data.length(),
-                           ByteArray::Bytes(result).address(), &output_len, output_size, rsa_rng, null);
+  ret = mbedtls_pk_decrypt(&pk, data.borrowed_address(), data.length(),
+                           ByteArray::Bytes(result).borrowed_address(), &output_len,
+                           output_size, rsa_rng, null);
 
   if (ret != 0) return tls_error(null, process, ret);
 
@@ -1431,7 +1440,7 @@ static Object* ec_get_der_helper(Process* process, ByteArray* result, Blob key, 
   }
 
   ASSERT(ret <= ByteArray::Bytes(result).length());
-  memcpy(ByteArray::Bytes(result).address(), buf + buf_size - ret, ret);
+  memcpy(ByteArray::Bytes(result).borrowed_address(), buf + buf_size - ret, ret);
   free(buf);
   result->resize_external(process, ret);
   return result;
@@ -1490,14 +1499,14 @@ PRIMITIVE(ec_sign) {
 
   uint8_t sig[MBEDTLS_PK_SIGNATURE_MAX_SIZE];
   size_t actual_len = 0;
-  ret = mbedtls_pk_sign(&pk, md_alg, digest.address(), digest.length(),
+  ret = mbedtls_pk_sign(&pk, md_alg, digest.borrowed_address(), digest.length(),
                         sig, sizeof(sig), &actual_len, rsa_rng, null);
 
   if (ret != 0) return tls_error(null, process, ret);
 
   ByteArray* result = process->allocate_byte_array(actual_len);
   if (result == null) FAIL(ALLOCATION_FAILED);
-  memcpy(ByteArray::Bytes(result).address(), sig, actual_len);
+  memcpy(ByteArray::Bytes(result).borrowed_address(), sig, actual_len);
   return result;
 }
 
@@ -1515,7 +1524,8 @@ PRIMITIVE(ec_verify) {
   if (ret != 0) return tls_error(null, process, ret);
   if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_ECKEY)) FAIL(INVALID_ARGUMENT);
 
-  ret = mbedtls_pk_verify(&pk, md_alg, digest.address(), digest.length(), signature.address(), signature.length());
+  ret = mbedtls_pk_verify(&pk, md_alg, digest.borrowed_address(), digest.length(),
+                         signature.borrowed_address(), signature.length());
 
   return BOOL(ret == 0);
 }
@@ -1583,7 +1593,7 @@ PRIMITIVE(ec_compute_shared_secret) {
   size_t glen = (ec_prv->grp.pbits + 7) / 8;
   ASSERT(glen <= ByteArray::Bytes(result).length());
 
-  ret = mbedtls_mpi_write_binary(&R.X, ByteArray::Bytes(result).address(), glen);
+  ret = mbedtls_mpi_write_binary(&R.X, ByteArray::Bytes(result).borrowed_address(), glen);
   
   mbedtls_ecp_point_free(&R);
 

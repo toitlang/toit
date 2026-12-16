@@ -90,7 +90,7 @@ PRIMITIVE(stdin_read) {
   if (result == null) FAIL(ALLOCATION_FAILED);
 
   ByteArray::Bytes bytes(result);
-  int read = event_source->read(bytes.address(), size, &error);
+  int read = event_source->read(bytes.borrowed_address(), size, &error);
   if (error != 0) {
 #ifdef TOIT_WINDOWS
     return windows_error(process, error);

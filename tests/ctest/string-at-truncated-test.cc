@@ -59,7 +59,7 @@ static String* make_string(Process* process, const uint8* bytes, word length) {
   String* result = process->allocate_string(length);
   if (result == null) FATAL("allocation failed");
   String::MutableBytes content(result);
-  if (length > 0) memcpy(content.address(), bytes, length);
+  if (length > 0) memcpy(content.borrowed_address(), bytes, length);
   return result;
 }
 
@@ -87,7 +87,7 @@ static void test_truncated(Process* process, word length) {
   memset(bytes, 'a', sizeof bytes);
   String* s = make_string(process, bytes, length);
   for (int lead = 0xc0; lead <= 0xff; lead++) {
-    String::MutableBytes(s).address()[length - 1] = lead;
+    String::MutableBytes(s).borrowed_address()[length - 1] = lead;
     Object* result = string_at(process, s, length - 1);
     EXPECT(result == process->null_object());
     if (result != process->null_object()) {

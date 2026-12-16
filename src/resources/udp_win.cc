@@ -248,7 +248,7 @@ PRIMITIVE(bind_socket) {
   USE(proxy);
 
   SOCKET socket = resource->socket();
-  ToitSocketAddress socket_address(address.address(), address.length(), port);
+  ToitSocketAddress socket_address(address.borrowed_address(), address.length(), port);
   if (::bind(socket, socket_address.as_socket_address(), socket_address.size()) != 0) {
     WINDOWS_ERROR;
   }
@@ -280,7 +280,7 @@ PRIMITIVE(bind) {
     WINDOWS_ERROR;
   }
 
-  ToitSocketAddress socket_address(address.address(), address.length(), port);
+  ToitSocketAddress socket_address(address.borrowed_address(), address.length(), port);
   if (bind(socket, socket_address.as_socket_address(), socket_address.size()) != 0) {
     close_keep_errno(socket);
     WINDOWS_ERROR;
@@ -320,7 +320,7 @@ PRIMITIVE(connect) {
   if (address.length() != 4) FAIL(OUT_OF_BOUNDS);
   USE(proxy);
 
-  ToitSocketAddress socket_address(address.address(), address.length(), port);
+  ToitSocketAddress socket_address(address.borrowed_address(), address.length(), port);
 
   if (connect(udp_resource->socket(), socket_address.as_socket_address(), socket_address.size()) != 0) {
     WINDOWS_ERROR;
@@ -339,7 +339,7 @@ PRIMITIVE(send) {
   if (!udp_resource->ready_for_write()) return Smi::from(-1);
 
   bool send_result;
-  const uint8* send_buffer = data.address() + from;
+  const uint8* borrowed_send_buffer = data.borrowed_address() + from;
   int send_size = to - from;
 
   if (address != process->null_object()) {
@@ -347,10 +347,10 @@ PRIMITIVE(send) {
     if (!address->byte_content(process->program(), &address_bytes, STRINGS_OR_BYTE_ARRAYS)) FAIL(WRONG_OBJECT_TYPE);
     if (address_bytes.length() != 4) FAIL(OUT_OF_BOUNDS);
 
-    ToitSocketAddress socket_address(address_bytes.address(), address_bytes.length(), port);
-    send_result = udp_resource->send(send_buffer, send_size, &socket_address);
+    ToitSocketAddress socket_address(address_bytes.borrowed_address(), address_bytes.length(), port);
+    send_result = udp_resource->send(borrowed_send_buffer, send_size, &socket_address);
   } else {
-    send_result = udp_resource->send(send_buffer, send_size, null);
+    send_result = udp_resource->send(borrowed_send_buffer, send_size, null);
   }
   if (!send_result) WINDOWS_ERROR;
 
@@ -384,7 +384,7 @@ PRIMITIVE(receive) {
   ByteArray* array = process->allocate_byte_array(static_cast<int>(udp_resource->read_count()));
   if (array == null) FAIL(ALLOCATION_FAILED);
 
-  memcpy(ByteArray::Bytes(array).address(), udp_resource->read_buffer(), udp_resource->read_count());
+  memcpy(ByteArray::Bytes(array).borrowed_address(), udp_resource->read_buffer(), udp_resource->read_count());
 
   if (!udp_resource->issue_read_request()) WINDOWS_ERROR;
 
@@ -393,7 +393,7 @@ PRIMITIVE(receive) {
     if (out->length() != 3) FAIL(INVALID_ARGUMENT);
     out->at_put(0, array);
     ToitSocketAddress& read_peer_address = udp_resource->read_peer_address();
-    memcpy(ByteArray::Bytes(address).address(), read_peer_address.address(), read_peer_address.address_length());
+    memcpy(ByteArray::Bytes(address).borrowed_address(), read_peer_address.address(), read_peer_address.address_length());
     out->at_put(1, address);
     out->at_put(2, Smi::from(read_peer_address.port()));
     return out;
@@ -472,7 +472,7 @@ PRIMITIVE(get_option) {
       ByteArray* result = process->allocate_byte_array(4);
       if (result == null) FAIL(ALLOCATION_FAILED);
       ByteArray::Bytes bytes(result);
-      memcpy(bytes.address(), &addr.s_addr, 4);
+      memcpy(bytes.borrowed_address(), &addr.s_addr, 4);
       return result;
     }
 
@@ -533,7 +533,7 @@ PRIMITIVE(set_option) {
         FAIL(OUT_OF_BOUNDS);
       }
       struct ip_mreq mreq;
-      memcpy(&mreq.imr_multiaddr.s_addr, bytes.address(), 4);
+      memcpy(&mreq.imr_multiaddr.s_addr, bytes.borrowed_address(), 4);
       mreq.imr_interface.s_addr = htonl(INADDR_ANY);
       if (setsockopt(socket, IPPROTO_IP, IP_ADD_MEMBERSHIP,
                      reinterpret_cast<char*>(&mreq),
@@ -552,7 +552,7 @@ PRIMITIVE(set_option) {
         FAIL(OUT_OF_BOUNDS);
       }
       struct ip_mreq mreq;
-      memcpy(&mreq.imr_multiaddr.s_addr, bytes.address(), 4);
+      memcpy(&mreq.imr_multiaddr.s_addr, bytes.borrowed_address(), 4);
       mreq.imr_interface.s_addr = htonl(INADDR_ANY);
       if (setsockopt(socket, IPPROTO_IP, IP_DROP_MEMBERSHIP,
                      reinterpret_cast<char*>(&mreq),
@@ -579,7 +579,7 @@ PRIMITIVE(set_option) {
         FAIL(OUT_OF_BOUNDS);
       }
       struct in_addr addr;
-      memcpy(&addr.s_addr, bytes.address(), 4);
+      memcpy(&addr.s_addr, bytes.borrowed_address(), 4);
       if (setsockopt(socket, IPPROTO_IP, IP_MULTICAST_IF,
                      reinterpret_cast<const char*>(&addr),
                      sizeof(addr)) == SOCKET_ERROR) {

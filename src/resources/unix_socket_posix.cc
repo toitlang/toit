@@ -106,7 +106,7 @@ static bool make_address(const Blob& path, sockaddr_un* address, socklen_t* leng
   if (path.length() == 0 || path.length() >= static_cast<word>(sizeof(address->sun_path))) return false;
   memset(address, 0, sizeof(*address));
   address->sun_family = AF_UNIX;
-  memcpy(address->sun_path, path.address(), path.length());
+  memcpy(address->sun_path, path.borrowed_address(), path.length());
   *length = offsetof(sockaddr_un, sun_path) + path.length() + 1;
 #ifdef TOIT_BSD
   address->sun_len = *length;
@@ -213,7 +213,7 @@ PRIMITIVE(read) {
   if (array == null) FAIL(ALLOCATION_FAILED);
   ssize_t count;
   do {
-    count = recv(resource->id(), ByteArray::Bytes(array).address(), ByteArray::PREFERRED_IO_BUFFER_SIZE, 0);
+    count = recv(resource->id(), ByteArray::Bytes(array).borrowed_address(), ByteArray::PREFERRED_IO_BUFFER_SIZE, 0);
   } while (count == -1 && errno == EINTR);
   if (count == -1) {
     if (errno == EAGAIN || errno == EWOULDBLOCK) return Smi::from(-1);
@@ -234,7 +234,7 @@ PRIMITIVE(write) {
 #endif
   ssize_t count;
   do {
-    count = send(resource->id(), data.address() + from, to - from, flags);
+    count = send(resource->id(), data.borrowed_address() + from, to - from, flags);
   } while (count == -1 && errno == EINTR);
   if (count == -1) {
     if (errno == EAGAIN || errno == EWOULDBLOCK) return Smi::from(-1);
@@ -295,7 +295,7 @@ PRIMITIVE(path) {
   word path_length = strnlen(address.sun_path, size);
   ByteArray* array = process->allocate_byte_array(path_length);
   if (array == null) FAIL(ALLOCATION_FAILED);
-  memcpy(ByteArray::Bytes(array).address(), address.sun_path, path_length);
+  memcpy(ByteArray::Bytes(array).borrowed_address(), address.sun_path, path_length);
   return array;
 }
 

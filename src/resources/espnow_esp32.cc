@@ -440,7 +440,7 @@ Object* EspNowResource::init(Process* process,
   state_ = State::RECEIVE_CALLBACK_REGISTERED;
 
   if (pmk.length() > 0) {
-    err = esp_now_set_pmk(pmk.address());
+    err = esp_now_set_pmk(pmk.borrowed_address());
     if (err != ESP_OK) return Primitive::os_error(err, process);
   }
 
@@ -592,7 +592,7 @@ PRIMITIVE(close) {
 PRIMITIVE(send) {
   ARGS(EspNowResource, resource, Blob, mac, Blob, data);
 
-  esp_err_t err = esp_now_send(mac.address(), data.address(), data.length());
+  esp_err_t err = esp_now_send(mac.borrowed_address(), data.borrowed_address(), data.length());
   if (err != ESP_OK) return Primitive::os_error(err, process);
 
   return process->null_object();
@@ -624,9 +624,9 @@ PRIMITIVE(receive) {
       if (data == null) FAIL(ALLOCATION_FAILED);
     }
 
-    bool success = datagrams->consume(peeked, ByteArray::Bytes(data).address());
+    bool success = datagrams->consume(peeked, ByteArray::Bytes(data).borrowed_address());
     if (success) {
-      memcpy(ByteArray::Bytes(mac).address(), peeked.mac, 6);
+      memcpy(ByteArray::Bytes(mac).borrowed_address(), peeked.mac, 6);
 
       result->at_put(0, mac);
       result->at_put(1, data);
@@ -677,10 +677,10 @@ PRIMITIVE(add_peer) {
   memset(&peer, 0, sizeof(esp_now_peer_info_t));
   peer.channel = channel;
   peer.ifidx = interface;
-  memcpy(&peer.peer_addr, mac.address(), ESP_NOW_ETH_ALEN);
+  memcpy(&peer.peer_addr, mac.borrowed_address(), ESP_NOW_ETH_ALEN);
   if (key.length()) {
     peer.encrypt = true;
-    memcpy(peer.lmk, key.address(), ESP_NOW_KEY_LEN);
+    memcpy(peer.lmk, key.borrowed_address(), ESP_NOW_KEY_LEN);
   } else {
     peer.encrypt = false;
   }
@@ -710,7 +710,7 @@ PRIMITIVE(add_peer) {
 PRIMITIVE(remove_peer) {
   ARGS(EspNowResource, resource, Blob, mac);
 
-  esp_err_t err = esp_now_del_peer(mac.address());
+  esp_err_t err = esp_now_del_peer(mac.borrowed_address());
   if (err != ESP_OK) return Primitive::os_error(err, process);
   return process->null_object();
 }

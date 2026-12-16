@@ -122,7 +122,7 @@ Object* SpiResource::transfer_start(Blob data, int from, int length,
     }
   } };
 
-  memcpy(buffer, data.address() + from, length);
+  memcpy(buffer, data.borrowed_address() + from, length);
 
   auto tx_address = buffer;
   // Reuse the same buffer for reading.

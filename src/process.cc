@@ -445,7 +445,7 @@ String* Process::allocate_string(const wchar_t* content, word utf_16_length) {
 
   String::MutableBytes bytes(result);
 
-  Utils::utf_16_to_8(reinterpret_cast<const uint16*>(content), utf_16_length, bytes.address(), bytes.length());
+  Utils::utf_16_to_8(reinterpret_cast<const uint16*>(content), utf_16_length, bytes.borrowed_address(), bytes.length());
 
   return result;
 }

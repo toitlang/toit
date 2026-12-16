@@ -688,7 +688,7 @@ PRIMITIVE(target_create) {
   if (err != ESP_OK) return Primitive::os_error(err, process);
 
   err = i2c_slave_set_default_response(
-      resource->handle(), default_response.address(), default_response.length());
+      resource->handle(), default_response.borrowed_address(), default_response.length());
   if (err != ESP_OK) return Primitive::os_error(err, process);
 
   resource->owned_pins().adopt(reserver);
@@ -717,7 +717,7 @@ PRIMITIVE(target_receive) {
   if (result == null) FAIL(ALLOCATION_FAILED);
 
   size_t received = xMessageBufferReceive(
-      receive_buffer, ByteArray::Bytes(result).address(), length, 0);
+      receive_buffer, ByteArray::Bytes(result).borrowed_address(), length, 0);
   ASSERT(received == length);
   return result;
 }
@@ -730,7 +730,7 @@ PRIMITIVE(target_write) {
 
   uint32_t written = 0;
   esp_err_t err = i2c_slave_write(
-      target->handle(), buffer.address() + offset, length, &written, 0);
+      target->handle(), buffer.borrowed_address() + offset, length, &written, 0);
   if (err != ESP_OK) {
     return Primitive::os_error(err, process);
   }
@@ -905,7 +905,7 @@ PRIMITIVE(register_target_read) {
   if (length > target->register_count() - index) FAIL(OUT_OF_BOUNDS);
   ByteArray* result = process->allocate_byte_array(length);
   if (result == null) FAIL(ALLOCATION_FAILED);
-  target->read(index, ByteArray::Bytes(result).address(), length);
+  target->read(index, ByteArray::Bytes(result).borrowed_address(), length);
   return result;
 }
 
@@ -913,7 +913,7 @@ PRIMITIVE(register_target_write) {
   ARGS(I2cRegisterTargetResource, target, uint32, index, Blob, bytes);
   if (index > target->register_count()) FAIL(OUT_OF_BOUNDS);
   if (bytes.length() > target->register_count() - index) FAIL(OUT_OF_BOUNDS);
-  target->write(index, bytes.address(), bytes.length());
+  target->write(index, bytes.borrowed_address(), bytes.length());
   return process->null_object();
 }
 
@@ -1247,7 +1247,7 @@ PRIMITIVE(device_transfer_start) {
 
   auto bus = resource->bus();
   esp_err_t err = prepare_controller_operation(
-      bus, tx_buffer.address(), tx_buffer.length(), rx_length);
+      bus, tx_buffer.borrowed_address(), tx_buffer.length(), rx_length);
   if (err != ESP_OK) return Primitive::os_error(err, process);
   bool dispatched = false;
   Defer cancel_operation { [&] { if (!dispatched) bus->finish_operation(); } };
@@ -1271,7 +1271,7 @@ PRIMITIVE(device_transfer_finish) {
   if (resource->handle() == null || resource->bus() == null) FAIL(ALREADY_CLOSED);
   if (length < 0 || length > buffer.length()) FAIL(OUT_OF_BOUNDS);
   return finish_controller_operation(
-      resource->bus(), buffer.address(), length, process);
+      resource->bus(), buffer.borrowed_address(), length, process);
 }
 
 } // namespace toit

@@ -57,9 +57,9 @@ PRIMITIVE(adler32_add) {
   if (!adler32) FAIL(INVALID_ARGUMENT);
   if (from < 0 || to > data.length() || from > to) FAIL(OUT_OF_RANGE);
   if (unadd) {
-    adler32->unadd(data.address() + from, to - from);
+    adler32->unadd(data.borrowed_address() + from, to - from);
   } else {
-    adler32->add(data.address() + from, to - from);
+    adler32->add(data.borrowed_address() + from, to - from);
   }
   return process->null_object();
 }
@@ -69,7 +69,7 @@ PRIMITIVE(adler32_get) {
   ByteArray* result = process->allocate_byte_array(4);
   if (result == null) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes bytes(result);
-  adler_32->get(bytes.address());
+  adler_32->get(bytes.borrowed_address());
   if (destructive) {
     adler_32->resource_group()->unregister_resource(adler_32);
     adler_32_proxy->set_external_address(static_cast<Adler32*>(null));
@@ -105,9 +105,9 @@ PRIMITIVE(rle_add) {
   word destination_length = Utils::min(LIMIT_15_BIT, destination_bytes.length());
   to = Utils::min(to, from + LIMIT_15_BIT);
   if (index < 0 || index >= destination_length) FAIL(OUT_OF_RANGE);
-  rle->set_output_buffer(destination_bytes.address(), index, destination_length);
-  word read = rle->add(data.address() + from, to - from);
-  word written = rle->get_output_index() - index;
+  rle->borrow_output_buffer(destination_bytes.borrowed_address(), index, destination_length);
+  word read = rle->add(data.borrowed_address() + from, to - from);
+  word written = rle->release_output_buffer() - index;
   ASSERT(read < HARD_LIMIT && written < HARD_LIMIT && read >= 0 && written >= 0);
   return Smi::from(read | (written << 15));
 #endif
@@ -121,9 +121,9 @@ PRIMITIVE(rle_finish) {
   word LIMIT_15_BIT = 0x7000;
   word destination_length = Utils::min(LIMIT_15_BIT, destination_bytes.length());
   if (index < 0 || index >= destination_length) FAIL(OUT_OF_RANGE);
-  rle->set_output_buffer(destination_bytes.address(), index, destination_length);
+  rle->borrow_output_buffer(destination_bytes.borrowed_address(), index, destination_length);
   rle->finish();
-  word written = rle->get_output_index() - index;
+  word written = rle->release_output_buffer() - index;
   rle->resource_group()->unregister_resource(rle);
   rle_proxy->set_external_address(static_cast<ZlibRle*>(null));
   return Smi::from(written);
@@ -141,7 +141,7 @@ class Zlib : public SimpleResource {
 
   int init_deflate(int compression_level);
   int init_inflate();
-  int write(const uint8* data, word length, int* error_return);
+  int write(const uint8* borrowed_data, word length, int* error_return);
   int output_available();
   void get_output(uint8* buffer, word length);
   void close() { closed_ = true; }
@@ -185,12 +185,15 @@ Zlib::~Zlib() {
   }
 }
 
-int Zlib::write(const uint8* data, word length, int* error_return) {
-  stream_.next_in = const_cast<uint8*>(data);
+int Zlib::write(const uint8* borrowed_data, word length, int* error_return) {
+  stream_.next_in = const_cast<uint8*>(borrowed_data);
   stream_.avail_in = length;
   int result = deflate_ ? deflate(&stream_, Z_NO_FLUSH) : inflate(&stream_, Z_NO_FLUSH);
   *error_return = result;
   int written = length - stream_.avail_in;
+  // The caller resubmits any unconsumed bytes on the next write.
+  stream_.next_in = Z_NULL;
+  stream_.avail_in = 0;
   return written;
 }
 
@@ -264,7 +267,7 @@ PRIMITIVE(zlib_write) {
 #else
   ARGS(Zlib, zlib, Blob, data);
   int error;
-  int bytes_written = zlib->write(data.address(), data.length(), &error);
+  int bytes_written = zlib->write(data.borrowed_address(), data.length(), &error);
   if (error < 0 && error != Z_BUF_ERROR) return zlib_error(process, error);
   return Smi::from(bytes_written);
 #endif
@@ -280,7 +283,7 @@ PRIMITIVE(zlib_read) {
   ByteArray* result = process->allocate_byte_array(length);
   if (result == null) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes bytes(result);
-  zlib->get_output(bytes.address(), length);
+  zlib->get_output(bytes.borrowed_address(), length);
   return result;
 #endif
 }

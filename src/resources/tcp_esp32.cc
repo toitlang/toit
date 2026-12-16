@@ -320,8 +320,8 @@ PRIMITIVE(connect) {
   // memory to trivially avoid leaks.
   ip_addr_t addr;
   if (address.length() == 4) {
-    const uint8* a = address.address();
-    IP_ADDR4(&addr, a[0], a[1], a[2], a[3]);
+    const uint8* borrowed_address = address.borrowed_address();
+    IP_ADDR4(&addr, borrowed_address[0], borrowed_address[1], borrowed_address[2], borrowed_address[3]);
   } else {
     FAIL(OUT_OF_BOUNDS);
   }
@@ -422,7 +422,7 @@ PRIMITIVE(read)  {
     while (copied < allocation_size) {
       int to_copy = Utils::min(p->len - offset, allocation_size - copied);
       uint8* payload = unvoid_cast<uint8*>(p->payload);
-      memcpy(bytes.address() + copied, payload + offset, to_copy);
+      memcpy(bytes.borrowed_address() + copied, payload + offset, to_copy);
       copied += to_copy;
       offset += to_copy;
       if (offset == p->len) {
@@ -454,17 +454,17 @@ PRIMITIVE(read)  {
 PRIMITIVE(write) {
   ARGS(SocketResourceGroup, resource_group, LwipSocket, socket, Blob, data, int, from, int, to);
 
-  const uint8* content = data.address();
+  const uint8* borrowed_content = data.borrowed_address();
   if (from < 0 || from > to || to > data.length()) FAIL(OUT_OF_BOUNDS);
 
-  content += from;
+  borrowed_content += from;
   to -= from;
 
   if (to == 0) return Smi::from(to);
 
   CAPTURE4(
       LwipSocket*, socket,
-      const uint8_t*, content,
+      const uint8_t*, borrowed_content,
       int, to,
       Process*, process);
 
@@ -478,9 +478,9 @@ PRIMITIVE(write) {
 
 #ifdef TOIT_EC618
     // EC618's lwIP has extra parameters: RAI, exception data, sequence number.
-    err_t err = tcp_write(capture.socket->tpcb(), capture.content, to, TCP_WRITE_FLAG_COPY, 0, 0, 0);
+    err_t err = tcp_write(capture.socket->tpcb(), capture.borrowed_content, to, TCP_WRITE_FLAG_COPY, 0, 0, 0);
 #else
-    err_t err = tcp_write(capture.socket->tpcb(), capture.content, to, TCP_WRITE_FLAG_COPY);
+    err_t err = tcp_write(capture.socket->tpcb(), capture.borrowed_content, to, TCP_WRITE_FLAG_COPY);
 #endif
     if (err == ERR_OK) {
       // tcp_write only queues data. tcp_output applies Nagle and sends

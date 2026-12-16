@@ -1035,7 +1035,7 @@ PRIMITIVE(buffer_target_create) {
   if (miso_num >= 0 && response_buffer == null) FAIL(MALLOC_FAILED);
   Defer free_response { [&] { if (host_owned) free(response_buffer); } };
   if (response_buffer != null) {
-    memcpy(response_buffer, response.address(), buffer_size);
+    memcpy(response_buffer, response.borrowed_address(), buffer_size);
     memset(response_buffer + buffer_size, 0xff, driver_buffer_size - buffer_size);
   }
 
@@ -1177,7 +1177,7 @@ PRIMITIVE(buffer_target_read) {
   if (!target->can_transmit()) FAIL(INVALID_STATE);
   if (index > target->buffer_size() ||
       result.length() > target->buffer_size() - index) FAIL(OUT_OF_BOUNDS);
-  target->read_response(index, result.address(), result.length());
+  target->read_response(index, result.borrowed_address(), result.length());
   return process->null_object();
 }
 
@@ -1186,7 +1186,7 @@ PRIMITIVE(buffer_target_write) {
   if (!target->can_transmit()) FAIL(INVALID_STATE);
   if (index > target->buffer_size() ||
       bytes.length() > target->buffer_size() - index) FAIL(OUT_OF_BOUNDS);
-  target->write_response(index, bytes.address(), bytes.length());
+  target->write_response(index, bytes.borrowed_address(), bytes.length());
   return process->null_object();
 }
 
@@ -1194,7 +1194,7 @@ PRIMITIVE(buffer_target_receive) {
   ARGS(SpiBufferTargetResource, target, MutableBlob, result);
   if (!target->can_receive()) FAIL(INVALID_STATE);
   if (result.length() < target->buffer_size()) FAIL(OUT_OF_BOUNDS);
-  int received = target->take_receive(result.address());
+  int received = target->take_receive(result.borrowed_address());
   if (received == -2) FAIL(INVALID_STATE);
   return Smi::from(received);
 }
@@ -1247,7 +1247,7 @@ PRIMITIVE(target_transfer_start) {
   } };
   if (tx_buffer != null) {
     memset(tx_buffer, fill_byte, driver_transfer_size);
-    memcpy(tx_buffer, transmit.address(), transmit_size);
+    memcpy(tx_buffer, transmit.borrowed_address(), transmit_size);
   }
 
   // The driver programs one length for both directions. Even when the caller
@@ -1305,7 +1305,7 @@ PRIMITIVE(target_transfer_finish) {
 #endif
   size_t result_size = Utils::min(transferred_bytes, resource->receive_size());
   if (result_size != 0) {
-    memcpy(receive_buffer.address(), resource->receive_buffer(), result_size);
+    memcpy(receive_buffer.borrowed_address(), resource->receive_buffer(), result_size);
   }
   resource->finish_operation();
   return Smi::from(result_size);
@@ -1456,7 +1456,7 @@ PRIMITIVE(transfer_start) {
   // common 1-4 byte case. The descriptor remains alive until transfer_finish
   // retires it.
   bool use_inline_tx = length != 0 && length <= SpiDevice::INLINE_TX_SIZE;
-  const uint8_t* tx_data = length == 0 ? null : tx.address() + from;
+  const uint8_t* borrowed_tx_data = length == 0 ? null : tx.borrowed_address() + from;
   uint8_t* tx_buffer = use_inline_tx ? null : allocate_dma_buffer(length, 4);
   if (length != 0 && !use_inline_tx && tx_buffer == null) {
     return Primitive::os_error(ESP_ERR_NO_MEM, process);
@@ -1466,7 +1466,7 @@ PRIMITIVE(transfer_start) {
     if (!buffers_handed_to_resource) free(tx_buffer);
   } };
   if (length != 0 && !use_inline_tx) {
-    memcpy(tx_buffer, tx_data, length);
+    memcpy(tx_buffer, borrowed_tx_data, length);
   }
 
   if (device->dc() != -1) {
@@ -1482,7 +1482,7 @@ PRIMITIVE(transfer_start) {
   } };
 
   device->prepare_operation(
-      tx_data,
+      borrowed_tx_data,
       tx_buffer,
       rx_buffer,
       length,
@@ -1518,7 +1518,7 @@ PRIMITIVE(transfer_finish) {
   ASSERT(completed == device->transaction());
 
   if (read && length != 0) {
-    memcpy(data.address() + from, device->receive_buffer(), length);
+    memcpy(data.borrowed_address() + from, device->receive_buffer(), length);
   }
   device->finish_operation();
   return process->true_object();

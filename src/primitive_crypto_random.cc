@@ -50,12 +50,12 @@ PRIMITIVE(random) {
 #if defined(TOIT_ESP32)
   // We should eventually try to use std::random_device here too.
   // https://github.com/espressif/esp-idf/issues/11398
-  esp_fill_random(bytes.address(), size);
+  esp_fill_random(bytes.borrowed_address(), size);
 #elif defined(TOIT_EC618)
   // The hardware TRNG. std::random_device is NOT an option here: on newlib
   // it degenerates to a deterministically seeded PRNG.
   size_t filled = 0;
-  if (mbedtls_hardware_poll(null, bytes.address(), size, &filled) != 0 ||
+  if (mbedtls_hardware_poll(null, bytes.borrowed_address(), size, &filled) != 0 ||
       filled != static_cast<size_t>(size)) {
     FAIL(ERROR);
   }
@@ -64,9 +64,9 @@ PRIMITIVE(random) {
   // a cryptographic API on Windows.
   std::random_device device;
   std::uniform_int_distribution<> distribution(0, 255);
-  auto address = bytes.address();
+  auto borrowed_address = bytes.borrowed_address();
   for (int i = 0; i < size; i++) {
-    address[i] = distribution(device);
+    borrowed_address[i] = distribution(device);
   }
 #endif
 

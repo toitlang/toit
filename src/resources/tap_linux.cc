@@ -170,7 +170,7 @@ PRIMITIVE(read) {
   int received;
   do {
     received =
-        ::read(resource->id(), ByteArray::Bytes(result).address(), capacity);
+        ::read(resource->id(), ByteArray::Bytes(result).borrowed_address(), capacity);
   } while (received < 0 && errno == EINTR);
 
   if (received < 0) {
@@ -193,7 +193,7 @@ PRIMITIVE(write) {
 
   int written;
   do {
-    written = ::write(resource->id(), data.address() + from, to - from);
+    written = ::write(resource->id(), data.borrowed_address() + from, to - from);
   } while (written < 0 && errno == EINTR);
 
   if (written < 0) {

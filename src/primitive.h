@@ -1160,12 +1160,12 @@ namespace toit {
   if (_raw_##name != process->null_object()) {                                   \
     Blob _blob_##name;                                                           \
     if (!_raw_##name->byte_content(process->program(), &_blob_##name, STRINGS_ONLY)) FAIL(WRONG_OBJECT_TYPE); \
-    if (memchr(_blob_##name.address(), '\0', _blob_##name.length()) != null) {   \
+    if (memchr(_blob_##name.borrowed_address(), '\0', _blob_##name.length()) != null) {\
       FAIL(INVALID_ARGUMENT);                                                    \
     }                                                                            \
     _nonconst_##name = unvoid_cast<char*>(calloc(_blob_##name.length() + 1, 1)); \
     if (!_nonconst_##name) FAIL(MALLOC_FAILED);                                  \
-    memcpy(_nonconst_##name, _blob_##name.address(), _blob_##name.length());     \
+    memcpy(_nonconst_##name, _blob_##name.borrowed_address(), _blob_##name.length());\
   }                                                                              \
   const char* name = _nonconst_##name;                                           \
   AllocationManager _manager_##name(process, _nonconst_##name, 0);
@@ -1174,7 +1174,7 @@ namespace toit {
   Object* _raw_##name = __args[-(N)];                                           \
   Blob name;                                                                    \
   if (!_raw_##name->byte_content(process->program(), &name, STRINGS_ONLY)) FAIL(WRONG_OBJECT_TYPE); \
-  if (memchr(name.address(), '\0', name.length()) != null) FAIL(INVALID_ARGUMENT);
+  if (memchr(name.borrowed_address(), '\0', name.length()) != null) FAIL(INVALID_ARGUMENT);
 
 // If it's a string, then the length is calculated including the terminating
 // null.  Otherwise it's calculated without the terminating null.  MbedTLS
@@ -1188,7 +1188,7 @@ namespace toit {
   if (is_string(_raw_##name)) {                                         \
     /* Avoid copying */                                                 \
     auto str = String::cast(_raw_##name);                               \
-    name = unsigned_cast(str->as_cstr());                               \
+    name = unsigned_cast(str->borrowed_cstr());                         \
     name##_length = 1 + str->length();                                  \
   } else {                                                              \
     Blob _blob_##name;                                                  \
@@ -1197,10 +1197,10 @@ namespace toit {
       name##_length = 1 + _blob_##name.length();                        \
       name = _freed_##name = unvoid_cast<uint8*>(calloc(name##_length, 1)); \
       if (!_freed_##name) FAIL(MALLOC_FAILED);                          \
-      memcpy(_freed_##name, _blob_##name.address(), _blob_##name.length()); \
+      memcpy(_freed_##name, _blob_##name.borrowed_address(), _blob_##name.length());\
     } else if (_raw_##name->byte_content(process->program(), &_blob_##name, STRINGS_OR_BYTE_ARRAYS)) { \
       name##_length = _blob_##name.length();                            \
-      name = _blob_##name.address();                                    \
+      name = _blob_##name.borrowed_address();                           \
     } else if (_raw_##name != process->null_object()) {                 \
       FAIL(WRONG_OBJECT_TYPE);                                          \
     }                                                                   \
@@ -1228,7 +1228,7 @@ Object* get_absolute_path(Process* process, const wchar_t* pathname, wchar_t* ou
   Object* _raw_##name = __args[-(N)];                                        \
   Blob name##_blob;                                                          \
   if (!_raw_##name->byte_content(process->program(), &name##_blob, STRINGS_ONLY)) FAIL(WRONG_OBJECT_TYPE); \
-  if (memchr(name##_blob.address(), '\0', name##_blob.length()) != null) {   \
+  if (memchr(name##_blob.borrowed_address(), '\0', name##_blob.length()) != null) {\
     FAIL(INVALID_ARGUMENT);                                                  \
   }                                                                          \
   BLOB_TO_ABSOLUTE_PATH(name, name##_blob);

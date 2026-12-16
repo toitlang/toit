@@ -302,7 +302,7 @@ PRIMITIVE(device_transfer_start) {
   ARGS(I2cDeviceResource, device, Blob, tx, int, rx_length);
   if (rx_length < 0 || rx_length > 65535 || tx.length() > 65535) FAIL(OUT_OF_RANGE);
   if (!rx_length && !tx.length()) FAIL(INVALID_ARGUMENT);
-  int result = device->bus()->start(device, device->address(), device->speed(), tx.address(), tx.length(), rx_length);
+  int result = device->bus()->start(device, device->address(), device->speed(), tx.borrowed_address(), tx.length(), rx_length);
   if (result == -EBUSY) FAIL(ALREADY_IN_USE);
   if (result == -ENOMEM) FAIL(MALLOC_FAILED);
   if (result != 0) return zephyr_error(result, process);
@@ -314,7 +314,7 @@ PRIMITIVE(device_transfer_finish) {
   Locker locker(bus->resource_group()->event_source()->mutex());
   if (!bus->belongs_to(device) || !bus->completed()) FAIL(INVALID_STATE);
   if (length < bus->rx_length() || length > output.length()) FAIL(OUT_OF_BOUNDS);
-  int result = bus->finish_locked(locker, output.address());
+  int result = bus->finish_locked(locker, output.borrowed_address());
   // The pinned Nordic driver maps address/data NACK events to -EIO.
   return Smi::from(result == 0 ? 0 : result == -EIO ? 1 : result == -ETIMEDOUT ? 2 : 3);
 }

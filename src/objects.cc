@@ -25,15 +25,15 @@
 
 namespace toit {
 
-bool Object::byte_content(Program* program, const uint8** content, word* length, BlobKind strings_only) const {
-  return byte_content(program, content, length, strings_only, 0);
+bool Object::borrow_byte_content(Program* program, const uint8** borrowed_content, word* length, BlobKind strings_only) const {
+  return borrow_byte_content(program, borrowed_content, length, strings_only, 0);
 }
 
-bool Object::byte_content(Program* program, const uint8** content, word* length, BlobKind strings_only, int depth) const {
+bool Object::borrow_byte_content(Program* program, const uint8** borrowed_content, word* length, BlobKind strings_only, int depth) const {
   if (is_string(this)) {
     String::Bytes bytes(String::cast(this));
     *length = bytes.length();
-    *content = bytes.address();
+    *borrowed_content = bytes.borrowed_address();
     return true;
   }
   if (strings_only == STRINGS_OR_BYTE_ARRAYS && is_byte_array(this)) {
@@ -42,7 +42,7 @@ bool Object::byte_content(Program* program, const uint8** content, word* length,
     if (!byte_array->is_raw_bytes()) return false;
     ByteArray::ConstBytes bytes(byte_array);
     *length = bytes.length();
-    *content = bytes.address();
+    *borrowed_content = bytes.borrowed_address();
     return true;
   }
   if (is_instance(this)) {
@@ -51,7 +51,7 @@ bool Object::byte_content(Program* program, const uint8** content, word* length,
     auto class_id = instance->class_id();
     if (strings_only == STRINGS_OR_BYTE_ARRAYS && class_id == program->byte_array_cow_class_id()) {
       auto backing = instance->at(Instance::BYTE_ARRAY_COW_BACKING_INDEX);
-      return backing->byte_content(program, content, length, strings_only, depth + 1);
+      return backing->borrow_byte_content(program, borrowed_content, length, strings_only, depth + 1);
     } else if ((strings_only == STRINGS_OR_BYTE_ARRAYS && class_id == program->byte_array_slice_class_id())
           || class_id == program->string_slice_class_id()
           || class_id == program->string_byte_slice_class_id()) {
@@ -68,10 +68,10 @@ bool Object::byte_content(Program* program, const uint8** content, word* length,
       if (!is_smi(to)) return false;
       word from_value = Smi::value(from);
       word to_value = Smi::value(to);
-      bool inner_success = wrapped->byte_content(program, content, length, strings_only, depth + 1);
+      bool inner_success = wrapped->borrow_byte_content(program, borrowed_content, length, strings_only, depth + 1);
       if (!inner_success) return false;
       if (0 <= from_value && from_value <= to_value && to_value <= *length) {
-        *content += from_value;
+        *borrowed_content += from_value;
         *length = to_value - from_value;
         return true;
       }
@@ -82,16 +82,16 @@ bool Object::byte_content(Program* program, const uint8** content, word* length,
 }
 
 bool Object::byte_content(Program* program, Blob* blob, BlobKind strings_only) const {
-  const uint8* content = null;
+  const uint8* borrowed_content = null;
   word length = 0;
-  bool result = byte_content(program, &content, &length, strings_only);
-  *blob = Blob(content, length);
+  bool result = borrow_byte_content(program, &borrowed_content, &length, strings_only);
+  *blob = Blob(borrowed_content, length);
   return result;
 }
 
 bool Blob::slow_equals(const char* c_string) const {
   if (static_cast<size_t>(length()) != strlen(c_string)) return false;
-  return memcmp(address(), c_string, length()) == 0;
+  return memcmp(borrowed_address(), c_string, length()) == 0;
 }
 
 word HeapObject::size(Program* program) const {
@@ -218,11 +218,10 @@ bool HeapObject::can_be_toit_finalized(Program* program) const {
   if (tag != INSTANCE_TAG) return false;
   // Some instances are banned for Toit finalizers.  These are typically
   // things like string slices, which are implemented as special instances,
-  // but don't have identity.  We reuse the byte_content function to check
-  // this.
-  const uint8* dummy1;
-  word dummy2;
-  if (byte_content(program, &dummy1, &dummy2, STRINGS_OR_BYTE_ARRAYS)) {
+  // but don't have identity.  We use borrow_byte_content to check this.
+  const uint8* borrowed_unused;
+  word unused_length;
+  if (borrow_byte_content(program, &borrowed_unused, &unused_length, STRINGS_OR_BYTE_ARRAYS)) {
     // Can't finalize strings and byte arrays.  This is partly because it
     // doesn't make sense, but also because we only have one finalizer bit in
     // the header, and it's also for VM finalizers, that free external memory.
@@ -357,7 +356,7 @@ bool String::starts_with_vowel() {
 
 uint16 String::compute_hash_code() {
   Bytes bytes(this);
-  return compute_hash_code_for(reinterpret_cast<const char*>(bytes.address()), bytes.length());
+  return compute_hash_code_for(reinterpret_cast<const char*>(bytes.borrowed_address()), bytes.length());
 }
 
 uint16 String::compute_hash_code_for(const char* str) {
@@ -387,7 +386,7 @@ char* String::cstr_dup() {
   word len = bytes.length();
   char* buffer = unvoid_cast<char*>(malloc(len + 1));
   if (!buffer) return null;
-  memcpy(buffer, bytes.address(), len + 1);
+  memcpy(buffer, bytes.borrowed_address(), len + 1);
   return buffer;
 }
 
@@ -398,14 +397,14 @@ bool String::equals(Object* other) {
   if (hash_code() != other_string->hash_code()) return false;
   Bytes bytes(this);
   Bytes other_bytes(other_string);
-  return slow_equals(bytes.address(), bytes.length(), other_bytes.address(), other_bytes.length());
+  return slow_equals(bytes.borrowed_address(), bytes.length(), other_bytes.borrowed_address(), other_bytes.length());
 }
 
 int String::compare(String* other) {
   if (this == other) return 0;
   Bytes bytes(this);
   Bytes other_bytes(other);
-  return compare(bytes.address(), bytes.length(), other_bytes.address(), other_bytes.length());
+  return compare(bytes.borrowed_address(), bytes.length(), other_bytes.borrowed_address(), other_bytes.length());
 }
 
 bool String::slow_equals(const char* other) {
@@ -414,12 +413,12 @@ bool String::slow_equals(const char* other) {
 
 bool String::slow_equals(const char* other, word other_length) {
   Bytes bytes(this);
-  return slow_equals(reinterpret_cast<const char*>(bytes.address()), bytes.length(), other, other_length);
+  return slow_equals(reinterpret_cast<const char*>(bytes.borrowed_address()), bytes.length(), other, other_length);
 }
 
 bool String::_is_valid_utf8() {
   Bytes content(this);
-  return Utils::is_valid_utf_8(content.address(), content.length());
+  return Utils::is_valid_utf_8(content.borrowed_address(), content.length());
 }
 
 void PromotedTrack::zap() {
@@ -444,7 +443,7 @@ void ByteArray::write_content(SnapshotWriter* st) {
     if (!is_raw_bytes()) {
       FATAL("Can only serialize raw bytes");
     }
-    st->write_external_list_uint8(List<const uint8>(bytes.address(), bytes.length()));
+    st->write_external_list_uint8(List<const uint8>(bytes.borrowed_address(), bytes.length()));
   } else {
     for (word index = 0; index < bytes.length(); index++) {
       st->write_cardinal(bytes.at(index));
@@ -465,7 +464,7 @@ void String::write_content(SnapshotWriter* st) {
   word len = bytes.length();
   if (len > String::SNAPSHOT_INTERNAL_SIZE_CUTOFF) {
     // TODO(florian): we should remove the '\0'.
-    st->write_external_list_uint8(List<const uint8>(bytes.address(), bytes.length() + 1));
+    st->write_external_list_uint8(List<const uint8>(bytes.borrowed_address(), bytes.length() + 1));
   } else {
     ASSERT(content_on_heap());
     for (word index = 0; index < len; index++) st->write_byte(bytes.at(index));

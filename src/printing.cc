@@ -58,7 +58,7 @@ static const int format_length[] { BYTECODE_FORMATS(THE_LENGTH) -1 };
 void print_name(Printer* printer, String* string) {
   const word MAX = 300;
   String::Bytes bytes(string);
-  printer->print_buffer(bytes.address(), Utils::min(bytes.length(), MAX));
+  printer->print_buffer(bytes.borrowed_address(), Utils::min(bytes.length(), MAX));
   if (MAX < string->length()) printer->printf("...");
 }
 
@@ -289,7 +289,7 @@ class ShortPrintVisitor : public PrintVisitor {
     const word MAX = 1280;
     if (!toplevel_) printer_->printf("\"");
     String::Bytes bytes(string);
-    printer_->print_buffer(bytes.address(), Utils::min(bytes.length(), MAX));
+    printer_->print_buffer(bytes.borrowed_address(), Utils::min(bytes.length(), MAX));
     if (MAX < string->length()) printer_->printf("...");
     if (!toplevel_) printer_->printf("\"");
   }
@@ -367,7 +367,7 @@ class LongPrintVisitor : public PrintVisitor {
     print_heap_address(string);
     printer_->printf("string '");
     String::Bytes bytes(string);
-    printer_->print_buffer(bytes.address(), bytes.length());
+    printer_->print_buffer(bytes.borrowed_address(), bytes.length());
     printer_->printf("'\n");
   }
 

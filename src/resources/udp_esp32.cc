@@ -317,8 +317,8 @@ PRIMITIVE(bind_socket) {
 
   ip_addr_t addr;
   if (address.length() == 4) {
-    const uint8_t* a = address.address();
-    IP_ADDR4(&addr, a[0], a[1], a[2], a[3]);
+    const uint8_t* borrowed_address = address.borrowed_address();
+    IP_ADDR4(&addr, borrowed_address[0], borrowed_address[1], borrowed_address[2], borrowed_address[3]);
   } else {
     FAIL(OUT_OF_BOUNDS);
   }
@@ -341,8 +341,8 @@ PRIMITIVE(bind) {
 
   ip_addr_t addr;
   if (address.length() == 4) {
-    const uint8_t* a = address.address();
-    IP_ADDR4(&addr, a[0], a[1], a[2], a[3]);
+    const uint8_t* borrowed_address = address.borrowed_address();
+    IP_ADDR4(&addr, borrowed_address[0], borrowed_address[1], borrowed_address[2], borrowed_address[3]);
   } else {
     FAIL(OUT_OF_BOUNDS);
   }
@@ -390,8 +390,8 @@ PRIMITIVE(connect) {
 
   ip_addr_t addr;
   if (address.length() == 4) {
-    const uint8_t* a = address.address();
-    IP_ADDR4(&addr, a[0], a[1], a[2], a[3]);
+    const uint8_t* borrowed_address = address.borrowed_address();
+    IP_ADDR4(&addr, borrowed_address[0], borrowed_address[1], borrowed_address[2], borrowed_address[3]);
   } else {
     FAIL(OUT_OF_BOUNDS);
   }
@@ -439,7 +439,7 @@ PRIMITIVE(receive)  {
       return Primitive::mark_as_error(capture.process->program()->allocation_failed());
     }
 
-    memcpy(ByteArray::Bytes(array).address(), p->payload, p->len);
+    memcpy(ByteArray::Bytes(array).borrowed_address(), p->payload, p->len);
 
     if (is_array(capture.output)) {
       Array* out = Array::cast(capture.output);
@@ -447,7 +447,7 @@ PRIMITIVE(receive)  {
       out->at_put(0, array);
       ip_addr_t addr = packet->addr();
       uint32_t ipv4_address = ip_addr_get_ip4_u32(&addr);
-      memcpy(ByteArray::Bytes(address).address(), &ipv4_address, 4);
+      memcpy(ByteArray::Bytes(address).borrowed_address(), &ipv4_address, 4);
       out->at_put(1, address);
       out->at_put(2, Smi::from(packet->port()));
     } else {
@@ -463,10 +463,10 @@ PRIMITIVE(receive)  {
 PRIMITIVE(send) {
   ARGS(UdpResourceGroup, resource_group, UdpSocket, socket, Blob, data, int, from, int, to, Object, address, int, port);
 
-  const uint8* content = data.address();
+  const uint8* borrowed_content = data.borrowed_address();
   if (from < 0 || from > to || to > data.length()) FAIL(OUT_OF_BOUNDS);
 
-  content += from;
+  borrowed_content += from;
   to -= from;
 
   ip_addr_t addr;
@@ -474,8 +474,8 @@ PRIMITIVE(send) {
     Blob address_bytes;
     if (!address->byte_content(process->program(), &address_bytes, STRINGS_OR_BYTE_ARRAYS)) FAIL(WRONG_OBJECT_TYPE);
     if (address_bytes.length() == 4) {
-      const uint8_t* a = address_bytes.address();
-      IP_ADDR4(&addr, a[0], a[1], a[2], a[3]);
+      const uint8_t* borrowed_address = address_bytes.borrowed_address();
+      IP_ADDR4(&addr, borrowed_address[0], borrowed_address[1], borrowed_address[2], borrowed_address[3]);
     } else {
       FAIL(OUT_OF_BOUNDS);
     }
@@ -498,7 +498,7 @@ PRIMITIVE(send) {
       capture.socket->block_send();
       return Smi::from(-1);
     }
-    p->payload = const_cast<uint8_t*>(content);
+    p->payload = const_cast<uint8_t*>(borrowed_content);
 
     err_t err;
     // Don't use is_byte_array() here: the address may be a CoW byte array
@@ -592,7 +592,7 @@ PRIMITIVE(get_option) {
         if (result == null) FAIL(ALLOCATION_FAILED);
         ByteArray::Bytes bytes(result);
         uint32_t raw = ip4_addr_get_u32(&addr4);
-        memcpy(bytes.address(), &raw, 4);
+        memcpy(bytes.borrowed_address(), &raw, 4);
         return result;
 #endif
       }
@@ -642,8 +642,8 @@ PRIMITIVE(set_option) {
           FAIL(OUT_OF_BOUNDS);
         }
         ip_addr_t group_addr;
-        const uint8* a = bytes.address();
-        IP_ADDR4(&group_addr, a[0], a[1], a[2], a[3]);
+        const uint8* borrowed_address = bytes.borrowed_address();
+        IP_ADDR4(&group_addr, borrowed_address[0], borrowed_address[1], borrowed_address[2], borrowed_address[3]);
 #ifdef TOIT_EC618
         err_t err = ERR_VAL;  // Multicast is not supported on EC618.
 #else
@@ -662,8 +662,8 @@ PRIMITIVE(set_option) {
           FAIL(OUT_OF_BOUNDS);
         }
         ip_addr_t group_addr;
-        const uint8* a = bytes.address();
-        IP_ADDR4(&group_addr, a[0], a[1], a[2], a[3]);
+        const uint8* borrowed_address = bytes.borrowed_address();
+        IP_ADDR4(&group_addr, borrowed_address[0], borrowed_address[1], borrowed_address[2], borrowed_address[3]);
 #ifdef TOIT_EC618
         err_t err = ERR_VAL;  // Multicast is not supported on EC618.
 #else
@@ -702,7 +702,7 @@ PRIMITIVE(set_option) {
           FAIL(OUT_OF_BOUNDS);
         }
         ip4_addr_t addr4;
-        IP4_ADDR(&addr4, bytes.address()[0], bytes.address()[1], bytes.address()[2], bytes.address()[3]);
+        IP4_ADDR(&addr4, bytes.borrowed_address()[0], bytes.borrowed_address()[1], bytes.borrowed_address()[2], bytes.borrowed_address()[3]);
         udp_set_multicast_netif_addr(capture.socket->upcb(), &addr4);
         break;
 #endif

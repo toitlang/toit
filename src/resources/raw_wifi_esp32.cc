@@ -740,7 +740,7 @@ PRIMITIVE(open) {
   if (ssid_length > 32 || (ssid_length == 0 && (ap || password_length != 0 || channel != 0))) {
     FAIL(INVALID_ARGUMENT);
   }
-  if (!ap && ssid_length != 0 && memchr(ssid.address(), 0, ssid_length) != null) FAIL(INVALID_ARGUMENT);
+  if (!ap && ssid_length != 0 && memchr(ssid.borrowed_address(), 0, ssid_length) != null) FAIL(INVALID_ARGUMENT);
   if (password_length > 63 || (ap && password_length != 0 && password_length < 8)) FAIL(INVALID_ARGUMENT);
   if (channel < (ap ? 1 : 0) || channel > 14) FAIL(INVALID_ARGUMENT);
   if (frame_capacity < kMinimumFrameCapacity || frame_capacity > kMaximumFrameCapacity) FAIL(INVALID_ARGUMENT);
@@ -775,14 +775,14 @@ PRIMITIVE(open) {
     vQueueDelete(event_queue);
     FAIL(MALLOC_FAILED);
   }
-  Object* initialization_result = resource->init(process, ssid.address(), ssid_length, password,
+  Object* initialization_result = resource->init(process, ssid.borrowed_address(), ssid_length, password,
                                                  channel, frame_capacity, queue_size, broadcast,
                                                  power_save);
   if (initialization_result != null) {
     delete resource;
     return initialization_result;
   }
-  esp_err_t error = esp_wifi_get_mac(resource->interface(), ByteArray::Bytes(mac).address());
+  esp_err_t error = esp_wifi_get_mac(resource->interface(), ByteArray::Bytes(mac).borrowed_address());
   if (error != ESP_OK) {
     delete resource;
     return Primitive::os_error(error, process);
@@ -836,7 +836,7 @@ PRIMITIVE(write) {
   if (expected_generation < 0 || expected_generation > UINT32_MAX) FAIL(INVALID_ARGUMENT);
   if (wait_ms < 0 || wait_ms > 1000) FAIL(INVALID_ARGUMENT);
   esp_err_t error = ESP_OK;
-  if (!resource->transmit(static_cast<uint32>(expected_generation), data.address() + from, length,
+  if (!resource->transmit(static_cast<uint32>(expected_generation), data.borrowed_address() + from, length,
                           wait_ms, &error)) {
     return BOOL(false);
   }
@@ -921,10 +921,10 @@ static Object* ap_record_to_list(Process* process, const wifi_ap_record_t& recor
   if (result == null) FAIL(ALLOCATION_FAILED);
   ByteArray* ssid = process->allocate_byte_array(ssid_length);
   if (ssid == null) FAIL(ALLOCATION_FAILED);
-  memcpy(ByteArray::Bytes(ssid).address(), record.ssid, ssid_length);
+  memcpy(ByteArray::Bytes(ssid).borrowed_address(), record.ssid, ssid_length);
   ByteArray* bssid = process->allocate_byte_array(6);
   if (bssid == null) FAIL(ALLOCATION_FAILED);
-  memcpy(ByteArray::Bytes(bssid).address(), record.bssid, 6);
+  memcpy(ByteArray::Bytes(bssid).borrowed_address(), record.bssid, 6);
   result->at_put(0, ssid);
   result->at_put(1, bssid);
   result->at_put(2, Smi::from(record.rssi));

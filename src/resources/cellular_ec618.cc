@@ -164,7 +164,7 @@ PRIMITIVE(configure) {
   ctx.pdnType = CMI_PS_PDN_TYPE_IP_V4;
   ctx.apnPresentType = CMI_UPDATE_WITH_NEW;
   ctx.apnLength = apn.length();
-  memcpy(ctx.apnStr, apn.address(), apn.length());
+  memcpy(ctx.apnStr, apn.borrowed_address(), apn.length());
   CmsRetId ret = psSetCdgcont(0, &ctx);
   if (ret != CMS_RET_SUCC) FAIL(ERROR);
 
@@ -224,10 +224,10 @@ PRIMITIVE(get_ip) {
   ByteArray* result = process->object_heap()->allocate_internal_byte_array(4);
   if (result == null) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes bytes(result);
-  bytes.address()[0] = (addr >> 0) & 0xff;
-  bytes.address()[1] = (addr >> 8) & 0xff;
-  bytes.address()[2] = (addr >> 16) & 0xff;
-  bytes.address()[3] = (addr >> 24) & 0xff;
+  bytes.borrowed_address()[0] = (addr >> 0) & 0xff;
+  bytes.borrowed_address()[1] = (addr >> 8) & 0xff;
+  bytes.borrowed_address()[2] = (addr >> 16) & 0xff;
+  bytes.borrowed_address()[3] = (addr >> 24) & 0xff;
   return result;
 }
 

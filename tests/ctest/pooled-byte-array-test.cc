@@ -30,7 +30,7 @@ static ByteArray* new_array(ObjectHeap* heap, word length, uint8 value) {
   if (array == null || !array->is_pooled()) FATAL("pooled allocation failed");
   ByteArray::Bytes bytes(array);
   if (bytes.length() != length) FATAL("wrong pooled array length");
-  memset(bytes.address(), value, length);
+  memset(bytes.borrowed_address(), value, length);
   return array;
 }
 
@@ -69,7 +69,7 @@ static void test_transfer(ObjectHeap* heap, word length) {
   if (!single || !single->has_owned_external_memory()) FATAL("isolated buffer reserved a page");
   auto array = heap->allocate_application_byte_array(length);
   if (!array || !array->is_pooled()) FATAL("second allocation did not use the pool");
-  memset(ByteArray::Bytes(array).address(), 42, length);
+  memset(ByteArray::Bytes(array).borrowed_address(), 42, length);
   auto send = [&](bool commit) {
     MessageEncoder size(heap->owner(), null);
     if (!size.encode(array)) FATAL("size pass failed");
@@ -86,7 +86,7 @@ static void test_transfer(ObjectHeap* heap, word length) {
     ByteArray::Pin pin(array);
     send(true);
     if (!array->is_pinned()) FATAL("transfer detached a pinned slot");
-    check_bytes(pin.address(), length, 42);
+    check_bytes(pin.pinned_address(), length, 42);
   }
   send(true);
   if (array->is_pooled() || ByteArray::Bytes(array).length() != 0) FATAL("sender still owns the slot");
@@ -107,7 +107,7 @@ static void test_compaction(ObjectHeap* heap, word length) {
     ByteArray* array = new_array(heap, length, i + 1);
     arrays[i].root = array;
     heap->add_external_root(&arrays[i].root);
-    arrays[i].original_address = reinterpret_cast<uword>(ByteArray::Bytes(array).address());
+    arrays[i].original_address = reinterpret_cast<uword>(ByteArray::Bytes(array).borrowed_address());
   }
   check_pages(heap, baseline, TEST_PAGES);
 
@@ -121,8 +121,8 @@ static void test_compaction(ObjectHeap* heap, word length) {
     ByteArray* array = ByteArray::cast(*arrays[i].root);
     ByteArray::Bytes bytes(array);
     if (!array->is_pooled() || bytes.length() != length) FATAL("wrong compacted array representation");
-    check_bytes(bytes.address(), bytes.length(), i + 1);
-    if (reinterpret_cast<uword>(bytes.address()) != arrays[i].original_address) moved = true;
+    check_bytes(bytes.borrowed_address(), bytes.length(), i + 1);
+    if (reinterpret_cast<uword>(bytes.borrowed_address()) != arrays[i].original_address) moved = true;
     heap->remove_external_root(&arrays[i].root);
   }
   if (!moved) FATAL("compaction did not move any pooled buffers");
@@ -142,30 +142,30 @@ static void test_pins(ObjectHeap* heap, word length) {
   {
     ByteArray::Pin first_pin(ByteArray::cast(*first));
     ByteArray::Pin pin(std::move(first_pin));
-    uint8* first_address = pin.address();
+    uint8* first_pinned_address = pin.pinned_address();
     {
       ByteArray::Pin another_pin(ByteArray::cast(*first));
-      if (another_pin.address() != first_address) FATAL("pins have different addresses");
+      if (another_pin.pinned_address() != first_pinned_address) FATAL("pins have different addresses");
     }
     if (!ByteArray::cast(*first)->is_pinned()) FATAL("destroying one pin released another");
     heap->remove_external_root(&first);
 
     {
       ByteArray::Pin second_pin(ByteArray::cast(*second));
-      uint8* second_address = second_pin.address();
+      uint8* second_pinned_address = second_pin.pinned_address();
       heap->gc(true);
       check_pages(heap, baseline, 2);
-      if (pin.address() != first_address || second_pin.address() != second_address) {
+      if (pin.pinned_address() != first_pinned_address || second_pin.pinned_address() != second_pinned_address) {
         FATAL("compaction moved a pinned buffer");
       }
-      check_bytes(first_address, length, 1);
-      check_bytes(second_address, length, 3);
+      check_bytes(first_pinned_address, length, 1);
+      check_bytes(second_pinned_address, length, 3);
 
       bool found_pinned_owner = false;
       heap->do_objects([&](HeapObject* object) {
         if (!is_byte_array(object)) return;
         ByteArray* array = ByteArray::cast(object);
-        if (array->is_pinned() && ByteArray::Bytes(array).address() == first_address) found_pinned_owner = true;
+        if (array->is_pinned() && ByteArray::Bytes(array).borrowed_address() == first_pinned_address) found_pinned_owner = true;
       });
       if (!found_pinned_owner) FATAL("pin did not keep its owner alive");
     }
@@ -174,8 +174,8 @@ static void test_pins(ObjectHeap* heap, word length) {
     heap->remove_external_root(&second);
     heap->gc(true);
     check_pages(heap, baseline, 1);
-    if (pin.address() != first_address) FATAL("compaction moved a pinned buffer");
-    check_bytes(first_address, length, 1);
+    if (pin.pinned_address() != first_pinned_address) FATAL("compaction moved a pinned buffer");
+    check_bytes(first_pinned_address, length, 1);
   }
 
   heap->gc(true);
@@ -204,15 +204,15 @@ class ProcessTest {
 
     // A native driver can retain a pin after the process has terminated.
     ByteArray::Pin pin(new_array(heap, 512, 42));
-    uint8* address = pin.address();
+    uint8* pinned_address = pin.pinned_address();
     {
       Locker locker(scheduler->mutex_);
       group->remove(process);
     }
     delete process;
     delete group;
-    if (pin.address() != address) FATAL("process teardown moved a pinned buffer");
-    check_bytes(address, 512, 42);
+    if (pin.pinned_address() != pinned_address) FATAL("process teardown moved a pinned buffer");
+    check_bytes(pinned_address, 512, 42);
   }
 };
 

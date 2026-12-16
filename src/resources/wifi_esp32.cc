@@ -695,7 +695,7 @@ PRIMITIVE(get_ip) {
   ByteArray* result = process->object_heap()->allocate_internal_byte_array(4);
   if (!result) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes bytes(result);
-  Utils::write_unaligned_uint32_le(bytes.address(), group->ip_address(index));
+  Utils::write_unaligned_uint32_le(bytes.borrowed_address(), group->ip_address(index));
   return result;
 }
 
@@ -763,7 +763,7 @@ PRIMITIVE(read_scan) {
     ByteArray* bssid = process->allocate_byte_array(bssid_size);
     if (bssid == null) FAIL(ALLOCATION_FAILED);
 
-    memcpy(ByteArray::Bytes(bssid).address(), ap_record[i].bssid, bssid_size);
+    memcpy(ByteArray::Bytes(bssid).borrowed_address(), ap_record[i].bssid, bssid_size);
 
     ap_array->at_put(offset, ssid);
     ap_array->at_put(offset + 1, bssid);
@@ -804,7 +804,7 @@ PRIMITIVE(ap_info) {
   ByteArray* bssid = process->allocate_byte_array(bssid_size);
   if (bssid == null) FAIL(ALLOCATION_FAILED);
 
-  memcpy(ByteArray::Bytes(bssid).address(), ap_record.bssid, bssid_size);
+  memcpy(ByteArray::Bytes(bssid).borrowed_address(), ap_record.bssid, bssid_size);
 
   ap_array->at_put(0, ssid);
   ap_array->at_put(1, bssid);

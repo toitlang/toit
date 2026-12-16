@@ -165,14 +165,14 @@ static Object* write_on_std(const uint8* bytes, size_t length, bool is_stdout, b
 PRIMITIVE(write_on_stdout) {
   ARGS(Blob, message, bool, add_newline);
   bool is_stdout;
-  write_on_std(message.address(), message.length(), is_stdout=true, add_newline, process);
+  write_on_std(message.borrowed_address(), message.length(), is_stdout=true, add_newline, process);
   return process->null_object();
 }
 
 PRIMITIVE(write_on_stderr) {
   ARGS(Blob, message, bool, add_newline);
   bool is_stdout;
-  write_on_std(message.address(), message.length(), is_stdout=false, add_newline, process);
+  write_on_std(message.borrowed_address(), message.length(), is_stdout=false, add_newline, process);
   return process->null_object();
 }
 
@@ -388,21 +388,21 @@ PRIMITIVE(large_integer_equals)                LARGE_INTEGER_COMPARE(==)
 PRIMITIVE(byte_array_is_valid_string_content) {
   ARGS(Blob, bytes, int, start, int, end);
   if (!(0 <= start && start <= end && end <= bytes.length())) FAIL(OUT_OF_BOUNDS);
-  return BOOL(Utils::is_valid_utf_8(bytes.address() + start, end - start));
+  return BOOL(Utils::is_valid_utf_8(bytes.borrowed_address() + start, end - start));
 }
 
 PRIMITIVE(byte_array_convert_to_string) {
   ARGS(Blob, bytes, int, start, int, end);
   if (!(0 <= start && start <= end && end <= bytes.length())) FAIL(OUT_OF_BOUNDS);
-  if (!Utils::is_valid_utf_8(bytes.address() + start, end - start)) FAIL(ILLEGAL_UTF_8);
-  return process->allocate_string_or_error(char_cast(bytes.address()) + start, end - start);
+  if (!Utils::is_valid_utf_8(bytes.borrowed_address() + start, end - start)) FAIL(ILLEGAL_UTF_8);
+  return process->allocate_string_or_error(char_cast(bytes.borrowed_address()) + start, end - start);
 }
 
 PRIMITIVE(blob_index_of) {
   ARGS(Blob, bytes, int, byte, word, from, word, to);
   if (!(0 <= from && from <= to && to <= bytes.length())) FAIL(OUT_OF_BOUNDS);
 #if defined(__x86_64__) && !defined(__SANITIZE_THREAD__) && !defined(__SANITIZE_ADDRESS__) && !defined(TOIT_ASAN)
-  const uint8* address = bytes.address();
+  const uint8* borrowed_address = bytes.borrowed_address();
   // Algorithm from https://github.com/erikcorry/struhchuh.
   // Search for "*" using only aligned SSE2 128 bit loads. This may load data
   // either side of the string, but can never cause a fault because the loads are
@@ -410,7 +410,7 @@ PRIMITIVE(blob_index_of) {
   // at a higher granularity.  Threadsanitizer doesn't understand this and reports
   // use-after-frees. AddressSanitizer also rejects loads outside the allocation;
   // sanitizer builds use the bounded memchr path below.
-  int last_bits = reinterpret_cast<uintptr_t>(address + from) & 15;
+  int last_bits = reinterpret_cast<uintptr_t>(borrowed_address + from) & 15;
   // The movemask_epi8 instruction takes the top bit of each of the 16 bytes and
   // puts them in the low 16 bits of the register, so we use a 16 bit mask here.
   int alignment_mask = 0xffff << last_bits;
@@ -419,7 +419,7 @@ PRIMITIVE(blob_index_of) {
   const uint128_t mask = _mm_set1_epi8(byte);
   for (int i = from - last_bits; i < to; i += 16) {
     // Load aligned to a 128 bit XMM2 register.
-    uint128_t raw = *reinterpret_cast<const uint128_t*>(address + i);
+    uint128_t raw = *reinterpret_cast<const uint128_t*>(borrowed_address + i);
     // Puts 0xff or 0x00 in the corresponding bytes depending on whether the
     // bytes in the input are equal. PCMPEQB.
     uint128_t comparison = _mm_cmpeq_epi8(raw, mask);
@@ -437,10 +437,10 @@ PRIMITIVE(blob_index_of) {
   }
   return Smi::from(-1);
 #else
-  const uint8* from_address = bytes.address() + from;
+  const uint8* borrowed_from_address = bytes.borrowed_address() + from;
   word len = to - from;
-  const uint8* value = reinterpret_cast<const uint8*>(memchr(from_address, byte, len));
-  return Smi::from(value != null ? value - bytes.address() : -1);
+  const uint8* borrowed_value = reinterpret_cast<const uint8*>(memchr(borrowed_from_address, byte, len));
+  return Smi::from(borrowed_value != null ? borrowed_value - bytes.borrowed_address() : -1);
 #endif
 }
 
@@ -467,23 +467,23 @@ PRIMITIVE(crc) {
   if (to == from) return _raw_accumulator;
   if (from < 0 || to > data.length() || from > to) FAIL(OUT_OF_BOUNDS);
   Array* table = get_array_from_list(table_object, process);
-  const uint8* byte_table = null;
+  const uint8* borrowed_byte_table = null;
   if (table) {
     if (table->length() != 0x100) FAIL(INVALID_ARGUMENT);
   } else {
     Blob blob;
     if (!table_object->byte_content(process->program(), &blob, STRINGS_OR_BYTE_ARRAYS)) FAIL(WRONG_OBJECT_TYPE);
     if (blob.length() != 0x100) FAIL(INVALID_ARGUMENT);
-    byte_table = blob.address();
+    borrowed_byte_table = blob.borrowed_address();
   }
   for (word i = from; i < to; i++) {
-    uint8 byte = data.address()[i];
+    uint8 byte = data.borrowed_address()[i];
     uint64 index = accumulator;
     if (big_endian) index >>= width - 8;
     index = (byte ^ index) & 0xff;
     int64 entry;
-    if (byte_table) {
-      entry = byte_table[index];
+    if (borrowed_byte_table) {
+      entry = borrowed_byte_table[index];
     } else {
       Object* table_entry = table->at(index);
       INT64_VALUE_OR_WRONG_TYPE(int_table_entry, table_entry);
@@ -547,7 +547,7 @@ PRIMITIVE(string_write_to_byte_array) {
   if (dest_index < 0 || to - from > dest.length() - dest_index) FAIL(OUT_OF_BOUNDS);
   // The source and destination may be the same byte array (or overlapping
   // slices of it), so we must use memmove.
-  memmove(&dest.address()[dest_index], &source_bytes.address()[from], to - from);
+  memmove(&dest.borrowed_address()[dest_index], &source_bytes.borrowed_address()[from], to - from);
   return _raw_dest;
 }
 
@@ -564,7 +564,7 @@ PRIMITIVE(put_uint_big_endian) {
     FAIL(OUT_OF_BOUNDS);
   }
   for (int i = width - 1; i >= 0; i--) {
-    dest.address()[offset + i] = value;
+    dest.borrowed_address()[offset + i] = value;
     value >>= 8;
   }
   return process->null_object();
@@ -584,7 +584,7 @@ PRIMITIVE(put_uint_little_endian) {
   }
   uword width_minus_1 = unsigned_width - 1;
   for (uword i = 0; i <= width_minus_1; i++) {
-    dest.address()[offset + i] = value;
+    dest.borrowed_address()[offset + i] = value;
     value >>= 8;
   }
   return process->null_object();
@@ -602,7 +602,7 @@ PRIMITIVE(put_float_32_little_endian) {
     FAIL(OUT_OF_BOUNDS);
   }
   float raw = value;
-  memcpy(dest.address() + offset, &raw, sizeof raw);
+  memcpy(dest.borrowed_address() + offset, &raw, sizeof raw);
   return process->null_object();
 }
 
@@ -617,7 +617,7 @@ PRIMITIVE(put_float_64_little_endian) {
   if (unsigned_offset > length || unsigned_offset + 8 >= length) {
     FAIL(OUT_OF_BOUNDS);
   }
-  memcpy(dest.address() + offset, &value, sizeof value);
+  memcpy(dest.borrowed_address() + offset, &value, sizeof value);
   return process->null_object();
 }
 
@@ -636,7 +636,7 @@ PRIMITIVE(read_uint_big_endian) {
   uint64 value = 0;
   for (int i = 0; i < width; i++) {
     value <<= 8;
-    value |= source.address()[offset + i];
+    value |= source.borrowed_address()[offset + i];
   }
   return Primitive::integer(value, process);
 }
@@ -656,7 +656,7 @@ PRIMITIVE(read_uint_little_endian) {
   uint64 value = 0;
   for (word i = width - 1; i >= 0; i--) {
     value <<= 8;
-    value |= source.address()[offset + i];
+    value |= source.borrowed_address()[offset + i];
   }
   return Primitive::integer(value, process);
 }
@@ -674,10 +674,10 @@ PRIMITIVE(read_int_big_endian) {
     FAIL(OUT_OF_BOUNDS);
   }
   uword width_minus_1 = unsigned_width - 1;
-  int64 value = static_cast<int8>(source.address()[offset]);  // Sign extend.
+  int64 value = static_cast<int8>(source.borrowed_address()[offset]);  // Sign extend.
   for (uword i = 1; i <= width_minus_1; i++) {
     value = Utils::wrapping_shift_left(value, 8);
-    value |= source.address()[offset + i];
+    value |= source.borrowed_address()[offset + i];
   }
   return Primitive::integer(value, process);
 }
@@ -695,10 +695,10 @@ PRIMITIVE(read_int_little_endian) {
     FAIL(OUT_OF_BOUNDS);
   }
   uword width_minus_1 = unsigned_width - 1;
-  int64 value = static_cast<int8>(source.address()[offset + width_minus_1]);  // Sign extend.
+  int64 value = static_cast<int8>(source.borrowed_address()[offset + width_minus_1]);  // Sign extend.
   for (uword i = width_minus_1; i != 0; i--) {
     value = Utils::wrapping_shift_left(value, 8);
-    value |= source.address()[offset + i - 1];
+    value |= source.borrowed_address()[offset + i - 1];
   }
   return Primitive::integer(value, process);
 }
@@ -1094,14 +1094,14 @@ PRIMITIVE(int_parse) {
   uint64 result = 0;
   bool negative = false;
   word index = from;
-  const uint8* in = input.address();
-  if (in[index] == '-') {
+  const uint8* borrowed_in = input.borrowed_address();
+  if (borrowed_in[index] == '-') {
     negative = true;
     index++;
     if (index == to) FAIL(INVALID_ARGUMENT);
   }
   for (; index < to; index++) {
-    char c = in[index];
+    char c = borrowed_in[index];
     if ('0' <= c && c <= '9') {
       result *= 10;
       result += c - '0';
@@ -1117,9 +1117,9 @@ PRIMITIVE(int_parse) {
 PRIMITIVE(float_parse) {
   ARGS(Blob, input, word, from, word, to, int, block_arg_dont_use_this);
   if (!(0 <= from && from < to && to <= input.length())) FAIL(OUT_OF_RANGE);
-  const char* from_ptr = char_cast(input.address() + from);
+  const char* borrowed_from_ptr = char_cast(input.borrowed_address() + from);
   // strtod removes leading whitespace, but float.parse doesn't accept it.
-  if (isspace(*from_ptr)) FAIL(ERROR);
+  if (isspace(*borrowed_from_ptr)) FAIL(ERROR);
   bool needs_free = false;
   char* copied;
   if (!is_string(_raw_input) || to != input.length()) {  // Strings are null-terminated.
@@ -1127,15 +1127,15 @@ PRIMITIVE(float_parse) {
     // We have to copy the area we are interested in.
     copied = reinterpret_cast<char*>(malloc(to - from + 1));
     if (copied == null) FAIL(ALLOCATION_FAILED);
-    memcpy(copied, from_ptr, to - from);
+    memcpy(copied, borrowed_from_ptr, to - from);
     copied[to - from] = 0;
-    from_ptr = copied;
+    borrowed_from_ptr = copied;
     needs_free = true;
   }
-  char* ptr = null;
-  double result = strtod(from_ptr, &ptr);
+  char* borrowed_ptr = null;
+  double result = strtod(borrowed_from_ptr, &borrowed_ptr);
   // Throw exception if conversion failed or strtod did not process the entire string.
-  bool succeeded = *ptr == '\0';
+  bool succeeded = *borrowed_ptr == '\0';
   if (needs_free) free(copied);
   if (!succeeded) FAIL(ERROR);
   return Primitive::allocate_double(result, process);
@@ -1493,14 +1493,14 @@ PRIMITIVE(random) {
 
 PRIMITIVE(random_seed) {
   ARGS(Blob, seed);
-  process->random_seed(seed.address(), seed.length());
+  process->random_seed(seed.borrowed_address(), seed.length());
   return process->null_object();
 }
 
 PRIMITIVE(add_entropy) {
   PRIVILEGED;
   ARGS(Blob, data);
-  EntropyMixer::instance()->add_entropy(data.address(), data.length());
+  EntropyMixer::instance()->add_entropy(data.borrowed_address(), data.length());
   return process->null_object();
 }
 
@@ -1548,7 +1548,7 @@ PRIMITIVE(string_hash_code) {
 
 PRIMITIVE(blob_hash_code) {
   ARGS(Blob, receiver);
-  auto hash = String::compute_hash_code_for(reinterpret_cast<const char*>(receiver.address()),
+  auto hash = String::compute_hash_code_for(reinterpret_cast<const char*>(receiver.borrowed_address()),
                                             receiver.length());
   return Smi::from(hash);
 }
@@ -1557,10 +1557,10 @@ PRIMITIVE(hash_simple_json_string) {
   ARGS(Blob, bytes, word, offset);
   if (offset < 0) FAIL(INVALID_ARGUMENT);
   for (word i = offset; i < bytes.length(); i++) {
-    uint8 c = bytes.address()[i];
+    uint8 c = bytes.borrowed_address()[i];
     if (c == '\\') return Smi::from(-1);
     if (c == '"') {
-      auto hash = String::compute_hash_code_for(reinterpret_cast<const char*>(bytes.address() + offset),
+      auto hash = String::compute_hash_code_for(reinterpret_cast<const char*>(bytes.borrowed_address() + offset),
                                                 i - offset);
       return Smi::from(hash);
     }
@@ -1573,7 +1573,7 @@ PRIMITIVE(json_skip_whitespace) {
   if (offset < 0) FAIL(INVALID_ARGUMENT);
   word i = offset;
   for ( ; i < bytes.length(); i++) {
-    uint8 c = bytes.address()[i];
+    uint8 c = bytes.borrowed_address()[i];
     if (c != ' ' && c != '\n' && c != '\t' && c != '\r') return Smi::from(i);
   }
   return Smi::from(i);
@@ -1585,21 +1585,21 @@ PRIMITIVE(compare_simple_json_string) {
   if (string.length() >= bytes.length() - offset) {
     return BOOL(false);
   }
-  const uint8* start = bytes.address() + offset;
-  if (memchr(start, '"', bytes.length() - offset) != start + string.length()) {
+  const uint8* borrowed_start = bytes.borrowed_address() + offset;
+  if (memchr(borrowed_start, '"', bytes.length() - offset) != borrowed_start + string.length()) {
     return BOOL(false);
   }
-  return BOOL(memcmp(string.address(), start, string.length()) == 0);
+  return BOOL(memcmp(string.borrowed_address(), borrowed_start, string.length()) == 0);
 }
 
 PRIMITIVE(size_of_json_number) {
   ARGS(Blob, bytes, word, offset);
   if (offset < 0 || offset >= bytes.length() - 1) FAIL(INVALID_ARGUMENT);
   int is_float = 0;
-  const uint8* p = bytes.address() + offset;
-  const uint8* end = bytes.address() + bytes.length();
-  for ( ; p < end; p++) {
-    uint8 c = *p;
+  const uint8* borrowed_p = bytes.borrowed_address() + offset;
+  const uint8* borrowed_end = bytes.borrowed_address() + bytes.length();
+  for ( ; borrowed_p < borrowed_end; borrowed_p++) {
+    uint8 c = *borrowed_p;
     //                                                               {[
     // The only characters that can legally terminate a JSON number are:
     // character  Hex   Hex & 0x1f
@@ -1637,7 +1637,7 @@ PRIMITIVE(size_of_json_number) {
     if (c == '\r') break;  // Rarely the case.
     is_float |= (FLOAT_TABLE >> (c & 0x1f)) & 1;
   }
-  word result = p - bytes.address();
+  word result = borrowed_p - bytes.borrowed_address();
   return Smi::from(is_float ? -result : result);
 }
 
@@ -1654,7 +1654,7 @@ PRIMITIVE(blob_equals) {
   if (!receiver->byte_content(process->program(), &receiver_blob, STRINGS_OR_BYTE_ARRAYS)) FAIL(WRONG_OBJECT_TYPE);
   if (!other->byte_content(process->program(), &other_blob, STRINGS_OR_BYTE_ARRAYS)) FAIL(WRONG_OBJECT_TYPE);
   if (receiver_blob.length() != other_blob.length()) return BOOL(false);
-  return BOOL(memcmp(receiver_blob.address(), other_blob.address(), receiver_blob.length()) == 0);
+  return BOOL(memcmp(receiver_blob.borrowed_address(), other_blob.borrowed_address(), receiver_blob.length()) == 0);
 }
 
 PRIMITIVE(string_compare) {
@@ -1664,15 +1664,15 @@ PRIMITIVE(string_compare) {
   Blob other_blob;
   if (!receiver->byte_content(process->program(), &receiver_blob, STRINGS_ONLY)) FAIL(WRONG_OBJECT_TYPE);
   if (!other->byte_content(process->program(), &other_blob, STRINGS_ONLY)) FAIL(WRONG_OBJECT_TYPE);
-  return Smi::from(String::compare(receiver_blob.address(), receiver_blob.length(),
-                                   other_blob.address(), other_blob.length()));
+  return Smi::from(String::compare(receiver_blob.borrowed_address(), receiver_blob.length(),
+                                   other_blob.borrowed_address(), other_blob.length()));
 }
 
 PRIMITIVE(string_rune_count) {
   ARGS(Blob, bytes)
   word count = 0;
   const uword WORD_MASK = WORD_SIZE - 1;
-  const uint8* address = bytes.address();
+  const uint8* borrowed_address = bytes.borrowed_address();
   word len = bytes.length();
 #if defined(TOIT_ASAN) || defined(__SANITIZE_ADDRESS__)
   // The word-sized loads below read the bytes before and after the blob in
@@ -1680,7 +1680,7 @@ PRIMITIVE(string_rune_count) {
   // them (an external byte array is a malloced block of any size), so
   // sanitizer builds count byte by byte.
   for (word i = 0; i < len; i++) {
-    if ((address[i] & 0xc0) != 0x80) count++;
+    if ((borrowed_address[i] & 0xc0) != 0x80) count++;
   }
   return Smi::from(count);
 #endif
@@ -1688,8 +1688,8 @@ PRIMITIVE(string_rune_count) {
   // We have to ensure that the memory reads are word aligned to avoid memory
   // faults.
   // The first mask will make sure we skip over the bytes we don't need.
-  word skipped_start_bytes = reinterpret_cast<uword>(address) & WORD_MASK;
-  address -= skipped_start_bytes;  // Align the address
+  word skipped_start_bytes = reinterpret_cast<uword>(borrowed_address) & WORD_MASK;
+  borrowed_address -= skipped_start_bytes;  // Align the address
   len += skipped_start_bytes;
 
 #ifdef BUILD_64
@@ -1705,7 +1705,7 @@ PRIMITIVE(string_rune_count) {
   // Iterate over all word-sized chunks. The mask is updated at the end of the
   // loop to count the full word-sized chunks of the next iteration.
   for (word i = 0; i < len; i += WORD_SIZE) {
-    uword w = *reinterpret_cast<const uword*>(address + i);
+    uword w = *reinterpret_cast<const uword*>(borrowed_address + i);
     // The high bit in each byte of w should reflect whether we have an ASCII
     // character or the first byte of a multi-byte sequence.
     // w & (w << 1) captures the 11 prefix in the high bits of the first
@@ -1734,7 +1734,7 @@ PRIMITIVE(string_rune_count) {
   if ((len & WORD_MASK) != 0) {
     // We counted too many bytes in the last chunk. Count the extra runes we
     // caught this way and remove it from the total.
-    uword last_chunk = *reinterpret_cast<const uword*>(address + (len & ~WORD_MASK));
+    uword last_chunk = *reinterpret_cast<const uword*>(borrowed_address + (len & ~WORD_MASK));
     int last_chunk_bytes = len & WORD_MASK;
     // Skip the the 'last_chunk_bytes' as they should be counted, but keep the
     // mask for the remaining ones.
@@ -1943,8 +1943,8 @@ PRIMITIVE(string_add) {
   if (!receiver->byte_content(process->program(), &receiver_blob, STRINGS_ONLY)) FAIL(WRONG_OBJECT_TYPE);
   if (!other->byte_content(process->program(), &other_blob, STRINGS_ONLY)) FAIL(WRONG_OBJECT_TYPE);
   result = concat_strings(process,
-                          receiver_blob.address(), receiver_blob.length(),
-                          other_blob.address(), other_blob.length());
+                          receiver_blob.borrowed_address(), receiver_blob.length(),
+                          other_blob.borrowed_address(), other_blob.length());
   if (result == null) FAIL(ALLOCATION_FAILED);
   return result;
 }
@@ -2008,7 +2008,7 @@ PRIMITIVE(concat_strings) {
     Blob blob;
     HeapObject::cast(array->at(index))->byte_content(program, &blob, STRINGS_ONLY);
     word len = blob.length();
-    bytes._initialize(pos, blob.address(), 0, len);
+    bytes._initialize(pos, blob.borrowed_address(), 0, len);
     pos += len;
   }
   return result;
@@ -2017,7 +2017,7 @@ PRIMITIVE(concat_strings) {
 PRIMITIVE(string_at) {
   ARGS(StringOrSlice, receiver, int, index);
   if (index < 0 || index >= receiver.length()) FAIL(OUT_OF_BOUNDS);
-  int c = receiver.address()[index] & 0xff;
+  int c = receiver.borrowed_address()[index] & 0xff;
   if (c <= Utils::MAX_ASCII) return Smi::from(c);
   // Invalid index.  Return null.  This means you can still scan for ASCII characters very simply.
   if (!Utils::is_utf_8_prefix(c)) return process->null_object();
@@ -2032,7 +2032,7 @@ PRIMITIVE(string_at) {
   c = Utils::payload_from_prefix(c);
   for (int j = 1; j < n_byte_sequence; j++) {
     c <<= Utils::UTF_8_BITS_PER_BYTE;
-    c |= receiver.address()[index + j] & Utils::UTF_8_MASK;
+    c |= receiver.borrowed_address()[index + j] & Utils::UTF_8_MASK;
   }
   // An overlong sequence (in a string that isn't valid UTF-8) can decode to
   // an ASCII value.
@@ -2042,7 +2042,7 @@ PRIMITIVE(string_at) {
 PRIMITIVE(string_raw_at) {
   ARGS(StringOrSlice, receiver, int, index);
   if (index < 0 || index >= receiver.length()) FAIL(OUT_OF_BOUNDS);
-  int c = receiver.address()[index] & 0xff;
+  int c = receiver.borrowed_address()[index] & 0xff;
   return Smi::from(c);
 }
 
@@ -2052,7 +2052,7 @@ PRIMITIVE(utf_16_to_string) {
   if (utf_16.length() > 0x3fffffff) FAIL(OUT_OF_BOUNDS);
 
   int utf_8_length = Utils::utf_16_to_8(
-      reinterpret_cast<const uint16*>(utf_16.address()),
+      reinterpret_cast<const uint16*>(utf_16.borrowed_address()),
       utf_16.length() >> 1);
 
   String* result = process->allocate_string(utf_8_length);
@@ -2061,9 +2061,9 @@ PRIMITIVE(utf_16_to_string) {
   String::MutableBytes utf_8(result);
 
   Utils::utf_16_to_8(
-      reinterpret_cast<const uint16*>(utf_16.address()),
+      reinterpret_cast<const uint16*>(utf_16.borrowed_address()),
       utf_16.length() >> 1,
-      utf_8.address(),
+      utf_8.borrowed_address(),
       utf_8.length());
 
   return result;
@@ -2074,7 +2074,7 @@ PRIMITIVE(string_to_utf_16) {
   if (utf_8.length() > 0xfffffff) FAIL(OUT_OF_BOUNDS);
 
   int utf_16_length = Utils::utf_8_to_16(
-      utf_8.address(),
+      utf_8.borrowed_address(),
       utf_8.length());
 
   ByteArray* result = process->allocate_byte_array(utf_16_length << 1);
@@ -2083,9 +2083,9 @@ PRIMITIVE(string_to_utf_16) {
   ByteArray::Bytes bytes(result);
 
   Utils::utf_8_to_16(
-      utf_8.address(),
+      utf_8.borrowed_address(),
       utf_8.length(),
-      reinterpret_cast<uint16*>(bytes.address()),
+      reinterpret_cast<uint16*>(bytes.borrowed_address()),
       utf_16_length);
 
   return result;
@@ -2232,7 +2232,7 @@ PRIMITIVE(byte_array_new) {
   if (result == null) FAIL(ALLOCATION_FAILED);
   if (filler != 0) {
     ByteArray::Bytes bytes(result);
-    memset(bytes.address(), filler, length);
+    memset(bytes.borrowed_address(), filler, length);
   }
   return result;
 }
@@ -2252,14 +2252,14 @@ PRIMITIVE(byte_array_new_external) {
 PRIMITIVE(internet_checksum) {
   ARGS(Blob, data, word, from, word, to, word, initial);
   if (from < 0 || from > to || to > data.length() || initial < 0 || initial > 0xffff) FAIL(OUT_OF_BOUNDS);
-  const uint8* bytes = data.address();
+  const uint8* borrowed_bytes = data.borrowed_address();
   uint32 sum = initial;
   word index = from;
   while (index + 1 < to) {
-    sum += (bytes[index] << 8) | bytes[index + 1];
+    sum += (borrowed_bytes[index] << 8) | borrowed_bytes[index + 1];
     index += 2;
   }
-  if (index < to) sum += bytes[index] << 8;
+  if (index < to) sum += borrowed_bytes[index] << 8;
   while (sum > 0xffff) sum = (sum & 0xffff) + (sum >> 16);
   return Smi::from(sum);
 }
@@ -2270,9 +2270,9 @@ PRIMITIVE(byte_array_replace) {
   word length = to - from;
   if (length < 0 || index + length > receiver.length()) FAIL(OUT_OF_BOUNDS);
 
-  uint8* dest = receiver.address() + index;
-  const uint8* source = source_object.address() + from;
-  memmove(dest, source, length);
+  uint8* borrowed_dest = receiver.borrowed_address() + index;
+  const uint8* borrowed_source = source_object.borrowed_address() + from;
+  memmove(borrowed_dest, borrowed_source, length);
   return process->null_object();
 }
 
@@ -2587,7 +2587,7 @@ PRIMITIVE(encode_object) {
   ByteArray* result = process->allocate_byte_array(buffer.size());
   if (result == null) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes bytes(result);
-  memcpy(bytes.address(), buffer.content(), buffer.size());
+  memcpy(bytes.borrowed_address(), buffer.content(), buffer.size());
   return result;
 }
 
@@ -2609,7 +2609,7 @@ PRIMITIVE(encode_error) {
   ByteArray* result = process->allocate_byte_array(buffer.size());
   if (result == null) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes bytes(result);
-  memcpy(bytes.address(), buffer.content(), buffer.size());
+  memcpy(bytes.borrowed_address(), buffer.content(), buffer.size());
   return result;
 }
 
@@ -2691,7 +2691,7 @@ PRIMITIVE(profiler_encode) {
   ByteArray* result = process->allocate_byte_array(buffer.size());
   if (result == null) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes bytes(result);
-  memcpy(bytes.address(), buffer.content(), buffer.size());
+  memcpy(bytes.borrowed_address(), buffer.content(), buffer.size());
   return result;
 }
 
@@ -2857,9 +2857,9 @@ PRIMITIVE(dump_heap) {
   ByteArray* result = process->allocate_byte_array(size + padding);
   if (result == null) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes bytes(result);
-  uint8* contents = bytes.address();
+  uint8* borrowed_contents = bytes.borrowed_address();
 
-  word actual_size = heap_dump_to_byte_array(description, contents, size + padding);
+  word actual_size = heap_dump_to_byte_array(description, borrowed_contents, size + padding);
   if (actual_size < 0) {
     // Due to other threads allocating and freeing we may not succeed in creating
     // a heap layout dump, in which case we return null.
@@ -2867,7 +2867,7 @@ PRIMITIVE(dump_heap) {
   }
 
   // Fill up with ubjson no-ops.
-  memset(contents + actual_size, 'N', size + padding - actual_size);
+  memset(borrowed_contents + actual_size, 'N', size + padding - actual_size);
 
   return result;
 #else
@@ -3058,8 +3058,8 @@ PRIMITIVE(firmware_mapping_at) {
   // access. We read the full word before masking and shifting. This
   // asssumes that we're running on a little endian platform.
   index += offset;
-  const uint32* words = reinterpret_cast<const uint32*>(input.address());
-  uint32 shifted = words[index >> 2] >> ((index & 3) << 3);
+  const uint32* borrowed_words = reinterpret_cast<const uint32*>(input.borrowed_address());
+  uint32 shifted = borrowed_words[index >> 2] >> ((index & 3) << 3);
   return Smi::from(shifted & 0xff);
 #endif
 }
@@ -3084,14 +3084,14 @@ PRIMITIVE(firmware_mapping_copy) {
   // window is word-aligned (checked above), so the body sub-window is too.
   if (!ec618_active_firmware_copy(static_cast<uint32>(from + offset),
                                   static_cast<uint32>(to + offset),
-                                  output.address() + index)) {
+                                  output.borrowed_address() + index)) {
     FAIL(INVALID_ARGUMENT);
   }
 #else
   // Firmware is potentially mapped into memory that only allow word
   // access. We use an IRAM safe memcpy alternative that guarantees
   // always reading whole words to avoid issues with this.
-  iram_safe_memcpy(output.address() + index, input.address() + from + offset, bytes);
+  iram_safe_memcpy(output.borrowed_address() + index, input.borrowed_address() + from + offset, bytes);
 #endif
   return Smi::from(index + bytes);
 }

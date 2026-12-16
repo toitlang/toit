@@ -59,7 +59,7 @@ index f4f101fa5..55c494899 100644
 +
 +  bool matches(void* address) {
 +    for (word i = 0; i < count; i++) {
-+      if (ByteArray::Bytes(ByteArray::cast(held->at(i))).address() == address) return true;
++      if (ByteArray::Bytes(ByteArray::cast(held->at(i))).borrowed_address() == address) return true;
 +    }
 +    return false;
 +  }

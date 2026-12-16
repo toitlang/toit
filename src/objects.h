@@ -75,9 +75,14 @@ class Object {
 
   INLINE HeapObject* unmark();
 
-  // Primitive support that sets content and length iff receiver is String or ByteArray.
-  // Returns whether the content and length are set.
-  bool byte_content(Program* program, const uint8** content, word* length, BlobKind strings_only) const;
+  // VM byte pointer convention: a borrowed_ pointer (including any derived
+  // pointer) is for synchronous use only. Never free it, store it for later,
+  // or use it past a safepoint, backing change, or the end of the call.
+  // Keep the prefix on raw locals and out parameters. A Blob is a view,
+  // not a root. For longer lifetimes use an owned copy or a ByteArray::Pin.
+  //
+  // Returns whether the receiver provided string or byte array content.
+  bool borrow_byte_content(Program* program, const uint8** borrowed_content, word* length, BlobKind strings_only) const;
 
   // Same as above, but with a blob.
   bool byte_content(Program* program, Blob* blob, BlobKind strings_only) const;
@@ -87,7 +92,7 @@ class Object {
   // 'error' indicates the reason.  Most likely this is either a type error or
   // the function tried to allocate a ByteArray (for making a CowByteArray
   // mutable), but failed due to out-of-memory.
-  bool mutable_byte_content(Process* process, uint8** content, word* length, Error** error);
+  bool borrow_mutable_byte_content(Process* process, uint8** borrowed_content, word* length, Error** error);
 
   // Same as above, but with a blob.
   bool mutable_byte_content(Process* process, MutableBlob* blob, Error** error);
@@ -103,8 +108,8 @@ class Object {
   // recursing without bound.
   static const int MAX_BYTE_CONTENT_DEPTH = 8;
 
-  bool byte_content(Program* program, const uint8** content, word* length, BlobKind strings_only, int depth) const;
-  bool mutable_byte_content(Process* process, uint8** content, word* length, Error** error, int depth);
+  bool borrow_byte_content(Program* program, const uint8** borrowed_content, word* length, BlobKind strings_only, int depth) const;
+  bool borrow_mutable_byte_content(Process* process, uint8** borrowed_content, word* length, Error** error, int depth);
 };
 
 // A struct that is only used to get a different overload of the constructor.
@@ -114,17 +119,17 @@ struct uninitialized_t {};
 class Blob {
  public:
   inline Blob(uninitialized_t& u) {}
-  inline Blob() : address_(null), length_(0) {}
-  Blob(const uint8* address, word length)
-      : address_(address), length_(length) {}
+  inline Blob() : borrowed_address_(null), length_(0) {}
+  Blob(const uint8* borrowed_address, word length)
+      : borrowed_address_(borrowed_address), length_(length) {}
 
-  const uint8* address() const { return address_; }
+  const uint8* borrowed_address() const { return borrowed_address_; }
   word length() const { return length_; }
 
   bool slow_equals(const char* c_string) const;
 
  private:
-  const uint8* address_;
+  const uint8* borrowed_address_;
   word length_;
 };
 
@@ -132,15 +137,15 @@ class Blob {
 // Same as `Blob` but the mutable version of it.
 class MutableBlob {
  public:
-  MutableBlob() : address_(null), length_(0) {}
-  MutableBlob(uint8* address, word length)
-      : address_(address), length_(length) {}
+  MutableBlob() : borrowed_address_(null), length_(0) {}
+  MutableBlob(uint8* borrowed_address, word length)
+      : borrowed_address_(borrowed_address), length_(length) {}
 
-  uint8* address() { return address_; }
+  uint8* borrowed_address() { return borrowed_address_; }
   word length() { return length_; }
 
  private:
-  uint8* address_;
+  uint8* borrowed_address_;
   word length_;
 };
 
@@ -543,7 +548,7 @@ class ByteArray : public HeapObject {
     Pin& operator=(const Pin&) = delete;
     Pin(Pin&& other) : slot_(other.slot_) { other.slot_ = null; }
     ~Pin();
-    uint8* address() const { return slot_->data; }
+    uint8* pinned_address() const { return slot_->data; }
 
    private:
     Slot* slot_;
@@ -562,27 +567,27 @@ class ByteArray : public HeapObject {
     explicit Bytes(ByteArray* array) {
       word l = array->raw_length();
       if (l >= 0) {
-        address_ = array->content();
+        borrowed_address_ = array->content();
         length_ = l;
       } else {
-        address_ = array->byte_storage();
+        borrowed_address_ = array->byte_storage();
         length_ = -1 -l;
       }
       ASSERT(length() >= 0);
     }
-    Bytes(uint8* address, const word length) : address_(address), length_(length) {}
+    Bytes(uint8* borrowed_address, const word length) : borrowed_address_(borrowed_address), length_(length) {}
 
-    uint8* address() { return address_; }
+    uint8* borrowed_address() { return borrowed_address_; }
     word length() { return length_; }
 
     uint8 at(word index) {
       ASSERT(index >= 0 && index < length());
-      return *(address() + index);
+      return *(borrowed_address() + index);
     }
 
     void at_put(word index, uint8 value) {
       ASSERT(index >= 0 && index < length());
-      *(address() + index) = value;
+      *(borrowed_address() + index) = value;
     }
 
     bool is_valid_index(word index) {
@@ -590,7 +595,7 @@ class ByteArray : public HeapObject {
     }
 
    private:
-    uint8* address_;
+    uint8* borrowed_address_;
     word length_;
   };
 
@@ -599,21 +604,21 @@ class ByteArray : public HeapObject {
     explicit ConstBytes(const ByteArray* array) {
       word l = array->raw_length();
       if (l >= 0) {
-        address_ = array->content();
+        borrowed_address_ = array->content();
         length_ = l;
       } else {
-        address_ = array->byte_storage();
+        borrowed_address_ = array->byte_storage();
         length_ = -1 -l;
       }
       ASSERT(length() >= 0);
     }
-    ConstBytes(const uint8* address, const word length) : address_(address), length_(length) {}
+    ConstBytes(const uint8* borrowed_address, const word length) : borrowed_address_(borrowed_address), length_(length) {}
 
-    const uint8* address() { return address_; }
+    const uint8* borrowed_address() { return borrowed_address_; }
     word length() { return length_; }
 
    private:
-    const uint8* address_;
+    const uint8* borrowed_address_;
     word length_;
   };
 
@@ -627,6 +632,12 @@ class ByteArray : public HeapObject {
   static word max_internal_size();
 
  private:
+  // IPC stages this malloc base before committing the transfer with neuter().
+  uint8* address_for_transfer() const {
+    if (!has_owned_external_memory()) FATAL("Cannot transfer a non-owned allocation");
+    return _external_address();
+  }
+
   // Only transient views may unwrap a slot. In particular, a pooled
   // allocation must never reach free(), realloc(), or an IPC queue.
   uint8* byte_storage() const {
@@ -767,7 +778,7 @@ class ByteArray : public HeapObject {
 
   void _clear() {
     Bytes bytes(this);
-    memset(bytes.address(), 0, bytes.length());
+    memset(bytes.borrowed_address(), 0, bytes.length());
   }
 
   void _initialize(word length) {
@@ -789,6 +800,7 @@ class ByteArray : public HeapObject {
 
   friend class ObjectHeap;
   friend class ByteArrayPage;
+  friend class MessageEncoder;
   friend class ProgramHeap;
   friend class ShortPrintVisitor;
   friend class VmFinalizerNode;
@@ -1249,10 +1261,10 @@ class String : public HeapObject {
   void read_content(SnapshotReader* st, word length);
 #endif
 
-  // Returns a derived pointer that can be used as a null terminated c string.
+  // Borrows a null-terminated C string for this call. Use cstr_dup() to keep a copy.
   // Not all returned objects are mutable.
   // If the string is a literal it lives in a read-only area.
-  char* as_cstr() {
+  char* borrowed_cstr() {
     return reinterpret_cast<char*>(_as_utf8bytes());
   }
 
@@ -1310,22 +1322,22 @@ class String : public HeapObject {
     explicit Bytes(const String* string) {
       word len = string->_internal_length();
       if (len != SENTINEL) {
-        address_ = string->_as_utf8bytes();
+        borrowed_address_ = string->_as_utf8bytes();
         length_ = len;
       } else {
-        address_ = string->as_external();
+        borrowed_address_ = string->as_external();
         length_ = string->_external_length();
       }
       ASSERT(length() >= 0);
     }
-    Bytes(const uint8* address, const word length) : address_(address), length_(length) {}
+    Bytes(const uint8* borrowed_address, const word length) : borrowed_address_(borrowed_address), length_(length) {}
 
-    const uint8* address() { return address_; }
+    const uint8* borrowed_address() { return borrowed_address_; }
     word length() { return length_; }
 
     uint8 at(word index) {
       ASSERT(index >= 0 && index < length());
-      return *(address() + index);
+      return *(borrowed_address() + index);
     }
 
     bool is_valid_index(word index) {
@@ -1333,7 +1345,7 @@ class String : public HeapObject {
     }
 
    private:
-    const uint8* address_;
+    const uint8* borrowed_address_;
     word length_;
   };
 
@@ -1342,39 +1354,39 @@ class String : public HeapObject {
     explicit MutableBytes(String* string) {
       word len = string->_internal_length();
       if (len != SENTINEL) {
-        address_ = string->_as_utf8bytes();
+        borrowed_address_ = string->_as_utf8bytes();
         length_ = len;
       } else {
-        address_ = string->as_external();
+        borrowed_address_ = string->as_external();
         length_ = string->_external_length();
       }
       ASSERT(length() >= 0);
     }
 
-    uint8* address() { return address_; }
+    uint8* borrowed_address() { return borrowed_address_; }
     word length() { return length_; }
 
     void _initialize(const char* str) {
-      memcpy(address(), str, length());
+      memcpy(borrowed_address(), str, length());
     }
 
     void _initialize(word index, String* other, word start, word length) {
       Bytes ot(other);
-      memcpy(address() + index, ot.address() + start, length);
+      memcpy(borrowed_address() + index, ot.borrowed_address() + start, length);
     }
 
     void _initialize(word index, const uint8* chars, word start, word length) {
-      memcpy(address() + index, chars + start, length);
+      memcpy(borrowed_address() + index, chars + start, length);
     }
 
     void _at_put(word index, uint8 value) {
       ASSERT(index >= 0 && index < length());
-      *(address() + index) = value;
+      *(borrowed_address() + index) = value;
     }
 
     // Set zero at end to make content C look alike.
     void _set_end() {
-      *(address() + length()) = 0;
+      *(borrowed_address() + length()) = 0;
     }
 
     bool is_valid_index(word index) {
@@ -1382,7 +1394,7 @@ class String : public HeapObject {
     }
 
    private:
-    uint8* address_;
+    uint8* borrowed_address_;
     word length_;
   };
 

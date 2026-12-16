@@ -706,7 +706,7 @@ void BleServiceResource::delete_or_mark_for_deletion() {
 
 NSString* ns_string_from_blob(Blob &blob) {
   return [[NSString alloc]
-      initWithBytes:blob.address()
+      initWithBytes:blob.borrowed_address()
              length:blob.length()
            encoding:NSUTF8StringEncoding];
 }
@@ -905,7 +905,7 @@ PRIMITIVE(scan_next) {
         static_cast<int>([manufacturer_data length]));
     ByteArray::Bytes custom_data_bytes(custom_data);
     if (!custom_data) FAIL(ALLOCATION_FAILED);
-    memcpy(custom_data_bytes.address(), manufacturer_data.bytes, [manufacturer_data length]);
+    memcpy(custom_data_bytes.borrowed_address(), manufacturer_data.bytes, [manufacturer_data length]);
 
     array->at_put(4, custom_data);
   }
@@ -1115,7 +1115,7 @@ PRIMITIVE(get_value) {
   }
 
   ByteArray::Bytes bytes(byte_array);
-  memcpy(bytes.address(), data->data().bytes, [data->data() length]);
+  memcpy(bytes.borrowed_address(), data->data().bytes, [data->data() length]);
   delete data;
 
   return byte_array;
@@ -1133,7 +1133,7 @@ PRIMITIVE(write_value) {
       return Smi::from(2);
   }
 
-  NSData* data = [[NSData alloc] initWithBytes: bytes.address() length: bytes.length()];
+  NSData* data = [[NSData alloc] initWithBytes: bytes.borrowed_address() length: bytes.length()];
   [characteristic->characteristic().service.peripheral
           writeValue:data
    forCharacteristic:characteristic->characteristic()
@@ -1225,7 +1225,7 @@ PRIMITIVE(add_characteristic) {
   Blob bytes;
   if (!value->byte_content(process->program(), &bytes, STRINGS_OR_BYTE_ARRAYS)) FAIL(WRONG_BYTES_TYPE);
   if (bytes.length()) {
-    data = [[NSData alloc] initWithBytes:bytes.address() length:bytes.length()];
+    data = [[NSData alloc] initWithBytes:bytes.borrowed_address() length:bytes.length()];
   }
 
   CBMutableCharacteristic* characteristic =
@@ -1283,7 +1283,7 @@ PRIMITIVE(set_value) {
   if (!value->byte_content(process->program(), &bytes, STRINGS_OR_BYTE_ARRAYS)) FAIL(WRONG_BYTES_TYPE);
 
   auto characteristic = (CBMutableCharacteristic*) characteristic_resource->characteristic();
-  characteristic.value = [[NSData alloc] initWithBytes:bytes.address() length:bytes.length()];
+  characteristic.value = [[NSData alloc] initWithBytes:bytes.borrowed_address() length:bytes.length()];
 
   return process->null_object();
 }
@@ -1308,7 +1308,7 @@ PRIMITIVE(notify_characteristics_value) {
 
   auto characteristic = (CBMutableCharacteristic*) characteristic_resource->characteristic();
   [peripheral_manager->peripheral_manager()
-              updateValue:[[NSData alloc] initWithBytes:bytes.address() length:bytes.length()]
+              updateValue:[[NSData alloc] initWithBytes:bytes.borrowed_address() length:bytes.length()]
         forCharacteristic:characteristic
      onSubscribedCentrals:nil];
   return process->null_object();

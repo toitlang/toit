@@ -192,7 +192,7 @@ PRIMITIVE(ota_write) {
     uint8 buffer[64];
     for (int i = 0; identical && i < FLASH_PAGE_SIZE; i += 64) {
       esp_err_t err = esp_partition_read(ota_partition, ota_written + i, buffer, 64);
-      if (err != ESP_OK || memcmp(buffer, bytes.address() + i, 64) != 0) {
+      if (err != ESP_OK || memcmp(buffer, bytes.borrowed_address() + i, 64) != 0) {
         identical = false;
       }
     }
@@ -215,13 +215,13 @@ PRIMITIVE(ota_write) {
     }
   }
 
-  esp_err_t err = esp_partition_write(ota_partition, ota_written, reinterpret_cast<const void*>(bytes.address()), to_write);
+  esp_err_t err = esp_partition_write(ota_partition, ota_written, reinterpret_cast<const void*>(bytes.borrowed_address()), to_write);
 
   if (err == ESP_OK && to_write != bytes.length()) {
     // Last write can be a non-multiple of 16.  We pad it up.
     uint8 temp_buffer[FLASH_SEGMENT_SIZE];
     memset(temp_buffer, 0, FLASH_SEGMENT_SIZE);
-    memcpy(temp_buffer, bytes.address() + to_write, bytes.length() - to_write);
+    memcpy(temp_buffer, bytes.borrowed_address() + to_write, bytes.length() - to_write);
     err = esp_partition_write(ota_partition, ota_written, reinterpret_cast<const void*>(temp_buffer), bytes.length() - to_write);
   }
 
@@ -294,7 +294,7 @@ PRIMITIVE(ota_end) {
       if (int error = sha256->get(calculated)) return Sha::error(process, error);
       int diff = 0;
       for (int i = 0; i < Sha::HASH_LENGTH_256; i++) {
-        diff |= calculated[i] ^ checksum_bytes.address()[i];
+        diff |= calculated[i] ^ checksum_bytes.borrowed_address()[i];
       }
       if (diff != 0) {
         ESP_LOGE("Toit", "esp_image_verify failed!");
@@ -433,8 +433,8 @@ PRIMITIVE(get_mac_address) {
   if (result == null) FAIL(ALLOCATION_FAILED);
 
   ByteArray::Bytes bytes = ByteArray::Bytes(result);
-  esp_err_t err = esp_efuse_mac_get_default(bytes.address());
-  if (err != ESP_OK) memset(bytes.address(), 0, 6);
+  esp_err_t err = esp_efuse_mac_get_default(bytes.borrowed_address());
+  if (err != ESP_OK) memset(bytes.borrowed_address(), 0, 6);
 
   return result;
 }
@@ -579,7 +579,7 @@ PRIMITIVE(memory_page_report) {
   ByteArray* result = process->allocate_byte_array(buffer.size());
   if (result == null) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes bytes(result);
-  memcpy(bytes.address(), buffer.content(), buffer.size());
+  memcpy(bytes.borrowed_address(), buffer.content(), buffer.size());
   return result;
 }
 

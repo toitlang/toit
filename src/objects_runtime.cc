@@ -21,11 +21,11 @@
 
 namespace toit {
 
-bool Object::mutable_byte_content(Process* process, uint8** content, word* length, Error** error) {
-  return mutable_byte_content(process, content, length, error, 0);
+bool Object::borrow_mutable_byte_content(Process* process, uint8** borrowed_content, word* length, Error** error) {
+  return borrow_mutable_byte_content(process, borrowed_content, length, error, 0);
 }
 
-bool Object::mutable_byte_content(Process* process, uint8** content, word* length, Error** error, int depth) {
+bool Object::borrow_mutable_byte_content(Process* process, uint8** borrowed_content, word* length, Error** error, int depth) {
   *error = Error::from(process->program()->wrong_object_type());  // Default error if we return false.
   if (is_byte_array(this)) {
     auto byte_array = ByteArray::cast(this);
@@ -33,7 +33,7 @@ bool Object::mutable_byte_content(Process* process, uint8** content, word* lengt
     if (!byte_array->is_raw_bytes()) return false;
     ByteArray::Bytes bytes(byte_array);
     *length = bytes.length();
-    *content = bytes.address();
+    *borrowed_content = bytes.borrowed_address();
     return true;
   }
   if (!is_instance(this)) return false;
@@ -45,13 +45,13 @@ bool Object::mutable_byte_content(Process* process, uint8** content, word* lengt
     Object* backing = instance->at(Instance::BYTE_ARRAY_COW_BACKING_INDEX);
     auto is_mutable = instance->at(Instance::BYTE_ARRAY_COW_IS_MUTABLE_INDEX);
     if (is_mutable == process->true_object()) {
-      return backing->mutable_byte_content(process, content, length, error, depth + 1);
+      return backing->borrow_mutable_byte_content(process, borrowed_content, length, error, depth + 1);
     }
     ASSERT(is_mutable == process->false_object());
 
-    const uint8* immutable_content;
+    const uint8* borrowed_immutable_content;
     word immutable_length;
-    if (!backing->byte_content(program, &immutable_content, &immutable_length, STRINGS_OR_BYTE_ARRAYS, depth + 1)) {
+    if (!backing->borrow_byte_content(program, &borrowed_immutable_content, &immutable_length, STRINGS_OR_BYTE_ARRAYS, depth + 1)) {
       return false;
     }
 
@@ -62,11 +62,11 @@ bool Object::mutable_byte_content(Process* process, uint8** content, word* lengt
     }
 
     ByteArray::Bytes bytes(ByteArray::cast(new_backing));
-    memcpy(bytes.address(), immutable_content, immutable_length);
+    memcpy(bytes.borrowed_address(), borrowed_immutable_content, immutable_length);
 
     instance->at_put(0, new_backing);
     instance->at_put(1, process->true_object());
-    return new_backing->mutable_byte_content(process, content, length, error);
+    return new_backing->borrow_mutable_byte_content(process, borrowed_content, length, error);
   } else if (instance->class_id() == program->byte_array_slice_class_id()) {
     auto byte_array = instance->at(Instance::BYTE_ARRAY_SLICE_BYTE_ARRAY_INDEX);
     auto from = instance->at(Instance::BYTE_ARRAY_SLICE_FROM_INDEX);
@@ -77,10 +77,10 @@ bool Object::mutable_byte_content(Process* process, uint8** content, word* lengt
     if (!is_smi(to)) return false;
     word from_value = Smi::value(from);
     word to_value = Smi::value(to);
-    bool inner_success = byte_array->mutable_byte_content(process, content, length, error, depth + 1);
+    bool inner_success = byte_array->borrow_mutable_byte_content(process, borrowed_content, length, error, depth + 1);
     if (!inner_success) return false;
     if (0 <= from_value && from_value <= to_value && to_value <= *length) {
-      *content += from_value;
+      *borrowed_content += from_value;
       *length = to_value - from_value;
       return true;
     }
@@ -89,20 +89,19 @@ bool Object::mutable_byte_content(Process* process, uint8** content, word* lengt
 }
 
 bool Object::mutable_byte_content(Process* process, MutableBlob* blob, Error** error) {
-  uint8* content = null;
+  uint8* borrowed_content = null;
   word length = 0;
-  auto result = mutable_byte_content(process, &content, &length, error);
-  *blob = MutableBlob(content, length);
+  auto result = borrow_mutable_byte_content(process, &borrowed_content, &length, error);
+  *blob = MutableBlob(borrowed_content, length);
   return result;
 }
 
 uint8* ByteArray::neuter(Process* process) {
-  if (!has_owned_external_memory()) FATAL("Cannot transfer a non-owned allocation");
-  Bytes bytes(this);
-  process->unregister_external_allocation(bytes.length());
+  uint8* transferred = address_for_transfer();
+  process->unregister_external_allocation(_external_length());
   _set_external_address(null);
   _set_external_length(0);
-  return bytes.address();
+  return transferred;
 }
 
 void ByteArray::resize_external(Process* process, word new_length) {

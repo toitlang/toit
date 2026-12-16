@@ -546,7 +546,7 @@ PRIMITIVE(preload) {
   if (tx_handle == null) FAIL(UNSUPPORTED);
 
   size_t loaded = 0;
-  esp_err_t err = i2s_channel_preload_data(tx_handle, buffer.address(), buffer.length(), &loaded);
+  esp_err_t err = i2s_channel_preload_data(tx_handle, buffer.borrowed_address(), buffer.length(), &loaded);
   if (err != ESP_OK) return Primitive::os_error(err, process);
 
   return Smi::from(static_cast<word>(loaded));
@@ -572,7 +572,7 @@ PRIMITIVE(write) {
   auto tx_handle = resource->tx_handle();
   if (tx_handle == null) FAIL(UNSUPPORTED);
   size_t written = 0;
-  esp_err_t err = i2s_channel_write(tx_handle, buffer.address(), buffer.length(), &written, 0);
+  esp_err_t err = i2s_channel_write(tx_handle, buffer.borrowed_address(), buffer.length(), &written, 0);
   if (err != ESP_OK && err != ESP_ERR_TIMEOUT) {
     return Primitive::os_error(err, process);
   }
@@ -594,7 +594,7 @@ PRIMITIVE(read_to_buffer) {
   if (rx_handle == null) FAIL(UNSUPPORTED);
 
   size_t read = 0;
-  esp_err_t err = i2s_channel_read(rx_handle, buffer.address(), buffer.length(), &read, 0);
+  esp_err_t err = i2s_channel_read(rx_handle, buffer.borrowed_address(), buffer.length(), &read, 0);
   if (err != ESP_OK && err != ESP_ERR_TIMEOUT) return Primitive::os_error(err, process);
 
   return Smi::from(static_cast<word>(read));

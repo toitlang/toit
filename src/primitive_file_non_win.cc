@@ -93,7 +93,7 @@ PRIMITIVE(read_file_content_posix) {
   if (fd == -1) return return_open_error(process, errno);
   int position = 0;
   for (position = 0; position < file_size; ) {
-    int n = read(fd, result_bytes.address() + position, file_size - position);
+    int n = read(fd, result_bytes.borrowed_address() + position, file_size - position);
     if (n == -1) {
       if (errno == EINTR) continue;
       close(fd);
@@ -309,7 +309,7 @@ PRIMITIVE(write) {
   if (from > to || from < 0 || to > bytes.length()) FAIL(OUT_OF_BOUNDS);
   ssize_t current_offset = from;
   while (current_offset < to) {
-    ssize_t bytes_written = write(fd, bytes.address() + current_offset, to - current_offset);
+    ssize_t bytes_written = write(fd, bytes.borrowed_address() + current_offset, to - current_offset);
     if (bytes_written < 0) {
       if (errno == EINTR) continue;
       if (errno == EINVAL || errno == EBADF) FAIL(INVALID_ARGUMENT);
@@ -528,7 +528,7 @@ PRIMITIVE(readlink) {
   if (!string) FAIL(ALLOCATION_FAILED);
 
   String::MutableBytes mutable_string(string);
-  memcpy(mutable_string.address(), backing, result);
+  memcpy(mutable_string.borrowed_address(), backing, result);
 
   return string;
 #else
@@ -568,7 +568,7 @@ PRIMITIVE(mkdtemp) {
     return return_open_error(process, errno);
   }
   ASSERT(ok == mutable_buffer);
-  memcpy(ByteArray::Bytes(ByteArray::cast(result)).address(), mutable_buffer, total_len);
+  memcpy(ByteArray::Bytes(ByteArray::cast(result)).borrowed_address(), mutable_buffer, total_len);
   return result;
 }
 
