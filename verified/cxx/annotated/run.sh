@@ -2458,7 +2458,8 @@ done
 # defect of hosts and devices until gc/gen-consolidated-3) and the full
 # collection owed after every placement in an old page's tail (E6). Mutants:
 # the reopening at a refused page removed; the flag not set by it; the flag
-# not set by the reopening at the heap's limit.
+# not set by the reopening at the heap's limit; the flag cleared by a refused
+# young page.
 RUST_GC_GEN_CONFIG=("${RUST_GC_CONFIG[@]}" -DTOIT_SANDBOX_RUST_GC_GEN)
 for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
   a="${abi%:*}" b="${abi#*:}"
@@ -2479,6 +2480,11 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
     "an object placed in an old page's tail makes the next collection a full one" \
     $'    rust_gen_full_next_ = true;\n    rust_gen_next_why_ = RUST_GEN_WHY_PAGE;\n    rust_gen_tails_++;' \
     $'    rust_gen_next_why_ = RUST_GEN_WHY_PAGE;\n    rust_gen_tails_++;' \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+  spawn heap_quota_mutant heap-quota-rust-gen-page-clears "$a" "$b" heap_quota_rust sandbox_gc.cc \
+    "an allocation never clears the full collection owed" \
+    "    rust_gen_full_next_ = true;  // No page: the next collection is a full one." \
+    "    rust_gen_full_next_ = false;  // No page: the next collection is a full one." \
     "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
 done
 # The hosts' evacuating build (CMake TOIT_SANDBOX_RUST_GC_EVACUATE with the
