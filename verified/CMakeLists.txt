@@ -267,7 +267,7 @@ set(TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES "" CACHE STRING "Devices, EXPERIMEN
 if (TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENABLED AND NOT "${TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES}" STREQUAL "")
   string(REPLACE " " ";" experiment_features "${TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES}")
   foreach (feature ${experiment_features})
-    if (NOT feature MATCHES "^(mark-scan|fused-slide|page-guess|page-shift|page-bracket|page-bounds|large-mark-stack)$")
+    if (NOT feature MATCHES "^(mark-scan|fused-slide|page-guess|page-shift|page-bracket|page-bounds|large-mark-stack|mark-stack-512)$")
       message(FATAL_ERROR "TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES: unknown feature '${feature}'")
     endif()
     list(APPEND VCORE_FEATURES "toit_gc/${feature}")

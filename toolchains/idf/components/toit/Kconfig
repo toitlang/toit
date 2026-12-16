@@ -726,9 +726,11 @@ menu "Toit"
             Space-separated features of the proved collector's crate
             (verified/gc/Cargo.toml) that hosts take and devices do not:
             mark-scan, fused-slide, page-guess, page-shift, page-bracket,
-            page-bounds, large-mark-stack. Each selects proved code; none
-            changes a proved statement (verified/gc/DEVICE-GEN.md,
-            section 13). Empty: the device build's collector.
+            page-bounds, large-mark-stack; and mark-stack-512 (a 512-entry
+            mark stack, 2 KB of the collecting thread's stack; not with
+            large-mark-stack). Each selects proved code; none changes a
+            proved statement (verified/gc/DEVICE-GEN.md, sections 13 and
+            19). Empty: the device build's collector.
 
     config TOIT_GC_DEVICE_STATS
         bool "EXPERIMENTAL: per-heap GC statistics (measurements only)"
