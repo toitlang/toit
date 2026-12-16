@@ -93,6 +93,7 @@ pub mod gentry;
 pub mod gfin;
 pub mod gsweep;
 pub mod gage;
+pub mod gagekept;
 #[cfg(toit_gc_bridge)]
 pub mod bridge;
 #[cfg(toit_gc_bridge)]
