@@ -2241,8 +2241,25 @@ static void sandbox_rust_gc_print_why() {
          static_cast<int>(rust_gc_trusted_room()), get(rust_pool_rescued));
 }
 
+#if defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT) && defined(TOIT_SANDBOX_RUST_GC_GEN)
+static bool rust_gen_young_limit();
+#endif
+
 word TwoSpaceHeap::rust_gc_adjust_limit(word pending, uword reserved, word max) {
   if (!rust_inplace_ || process() == null || process()->policy()->is_untrusted()) return pending;
+#if defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT) && defined(TOIT_SANDBOX_RUST_GC_GEN)
+  // EXPERIMENTAL (TOIT_SANDBOX_GC_YOUNG_LIMIT=1, DEVICE-GEN.md stage 5): a
+  // trusted heap with generations may hold its young space on top of the
+  // doubled heap (the C++ collector's new space is outside the old space's
+  // limit), so that a small heap's minor collections are not all full
+  // collections at its limit.
+  if (rust_gen_ && rust_gen_young_limit() && rust_gen_active()) {
+    word young = static_cast<word>(rust_gen_young_pages() * TOIT_PAGE_SIZE);
+    word raised = pending > INTPTR_MAX - young ? INTPTR_MAX : pending + young;
+    if (max > 0 && raised > max) raised = max;
+    if (raised > pending) pending = raised;
+  }
+#endif
   word room = rust_gc_trusted_room_for(rust_gc_kind(process()));
   if (room <= 0 || reserved > static_cast<uword>(INTPTR_MAX / 2)) return pending;
   word wanted = static_cast<word>(reserved) + room;
@@ -3669,6 +3686,30 @@ static word rust_gen_tables_free() {
   static word value = -1;
   if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_GEN_TABLES_FREE", 0);
   return value;
+}
+
+// TOIT_SANDBOX_GC_YOUNG_LIMIT=1: TwoSpaceHeap::rust_gc_adjust_limit.
+static bool rust_gen_young_limit() {
+  static word value = -1;
+  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_YOUNG_LIMIT", 0);
+  return value == 1;
+}
+
+// With TOIT_SANDBOX_GC_YOUNG_EXT=1: whether an external allocation of
+// [size] bytes (a received message's out-of-line blocks, a primitive's
+// external byte array) is refused for now, so that the GC-and-retry
+// protocol runs a minor collection first: the young space (its pages and
+// the external memory taken since the last collection) is full. Never in
+// the retry (the collection ran; the retry takes the memory).
+bool TwoSpaceHeap::rust_gen_external_refused(word size) {
+  if (!rust_gen_ || !rust_gen_young_ext() || size <= 0 || !rust_gen_active() ||
+      process_heap_->retrying_primitive()) {
+    return false;
+  }
+  uword external = process_heap_->external_memory();
+  if (external <= rust_gen_ext_base_) return false;
+  uword young = copying_pages_since_gc_ * TOIT_PAGE_SIZE + (external - rust_gen_ext_base_) + static_cast<uword>(size);
+  return young >= rust_gen_young_pages() * TOIT_PAGE_SIZE;
 }
 
 uword TwoSpaceHeap::rust_gen_young_taken() {

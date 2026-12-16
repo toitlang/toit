@@ -371,6 +371,11 @@ class Process : public ProcessListFromProcessGroup::Element,
 
   bool should_allow_external_allocation(word size) {
     word max = object_heap_.max_external_allocation();
+#if defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT) && defined(TOIT_SANDBOX_RUST_GC_GEN)
+    // EXPERIMENTAL (DEVICE-GEN.md stage 5, TOIT_SANDBOX_GC_YOUNG_EXT): the
+    // young space is full: a minor collection first.
+    if (object_heap_.rust_gen_external_refused(size)) max = -1;
+#endif
     bool result = size >= 0 && size <= max;
     object_heap_.set_last_allocation_result(result ? ObjectHeap::ALLOCATION_SUCCESS : ObjectHeap::ALLOCATION_HIT_LIMIT);
     return result;

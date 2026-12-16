@@ -381,6 +381,9 @@ class TwoSpaceHeap {
   uword rust_gen_ext_base_ = 0;
   uword rust_gen_young_taken();
   void rust_gen_drop_tables();
+ public:
+  bool rust_gen_external_refused(word size);
+ private:
 #endif
   bool rust_gen_old_reserve(uword pages);
   // Whether generations are on for the heap now (the old space at least

@@ -183,6 +183,11 @@ class ObjectHeap {
   bool has_limit() const { return limit_ != max_heap_size_; }
   uword limit() const { return limit_; }
 
+#if defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT) && defined(TOIT_SANDBOX_RUST_GC_GEN)
+  // EXPERIMENTAL (src/sandbox_gc.cc, TwoSpaceHeap::rust_gen_external_refused).
+  bool rust_gen_external_refused(word size) { return two_space_heap_.rust_gen_external_refused(size); }
+#endif
+
   bool system_refused_memory() const {
     return
         last_allocation_result_ == ALLOCATION_OUT_OF_MEMORY ||
