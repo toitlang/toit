@@ -757,6 +757,18 @@ menu "Toit"
             heap) or less of the core in IRAM (verified/gc/DEVICE-GEN.md,
             stage 6).
 
+    config TOIT_SANDBOX_RUST_GC_EXPERIMENT_IRAM_GLUE
+        string "EXPERIMENTAL: functions of the proved collector's C++ glue for IRAM"
+        default ""
+        depends on TOIT_SANDBOX_RUST_GC_EXPERIMENT
+        help
+            Comma-separated regular expressions for mangled C++ names of
+            the VM library (the collector's glue: src/sandbox_gc.cc, the
+            collection paths of src/heap.cc) whose sections are renamed to
+            IRAM in the archive after it is built
+            (toolchains/idf/components/toit/gc_glue_iram.cmake). Same IRAM
+            budget as TOIT_SANDBOX_RUST_GC_EXPERIMENT_IRAM.
+
     config TOIT_GC_DEVICE_STATS
         bool "EXPERIMENTAL: per-heap GC statistics (measurements only)"
         default n
