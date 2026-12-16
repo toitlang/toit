@@ -1,0 +1,372 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Toit contributors. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A proposal for configuring Toit firmware services with a shared Pod specification and four deployment layouts.">
+  <title>Configuring services in Toit firmware</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f6f7fa;
+      --surface: #fff;
+      --ink: #172534;
+      --muted: #4b5c6e;
+      --line: #cdd7e3;
+      --navy: #172b42;
+      --link: #1d5683;
+      --teal: #136653;
+      --teal-soft: #e4f4ed;
+      --blue-soft: #edf2fb;
+      --measure: 70ch;
+      --content: 72rem;
+      --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-padding-top: 1.5rem; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font: 1rem/1.58 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    .wrap { width: min(var(--content), calc(100% - 3rem)); margin-inline: auto; }
+    .skip { position: absolute; inset: .5rem auto auto .5rem; padding: .5rem 1rem; background: var(--surface); transform: translateY(-200%); }
+    .skip:focus { transform: none; }
+    a { color: var(--link); text-underline-offset: .17em; }
+    a:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+    h1, h2, h3, p, figure, dl, pre { margin: 0; }
+    h1, h2, h3 { line-height: 1.14; letter-spacing: -.025em; }
+    h1 { font-size: clamp(2.4rem, 5.2vw, 4.65rem); max-width: 16ch; }
+    h2 { font-size: clamp(1.7rem, 3.1vw, 2.45rem); }
+    h3 { font-size: clamp(1.08rem, 1.6vw, 1.25rem); }
+    p { max-width: var(--measure); }
+    p + p { margin-top: .75rem; }
+    ul, ol { margin-block: .8rem 0; padding-inline-start: 1.4rem; }
+    li + li { margin-top: .45rem; }
+    code { font: .9em var(--mono); overflow-wrap: anywhere; }
+    pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }
+    pre code { font: inherit; }
+
+    .hero {
+      background: var(--navy);
+      color: #fff;
+      border-block-end: 4px solid #65c7ad;
+      padding-block: clamp(2.25rem, 6vw, 4.5rem);
+    }
+    .hero .wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(14rem, 20rem); align-items: end; gap: 2rem 5rem; }
+    .lead { color: #e5edf5; font-size: clamp(1.03rem, 1.8vw, 1.25rem); margin-top: 1.15rem; max-width: 57ch; }
+    .result {
+      border-inline-start: 2px solid #8ce2ca;
+      padding-inline-start: 1.2rem;
+      max-width: 32ch;
+      color: #e5edf5;
+    }
+    .result strong { display: block; color: #a4ead6; font-size: clamp(1.85rem, 4vw, 2.7rem); line-height: 1.15; font-variant-numeric: tabular-nums; }
+    .result a { color: #a4ead6; }
+    .contents { background: var(--surface); border-block-end: 1px solid var(--line); }
+    .contents ul { display: flex; flex-wrap: wrap; gap: .55rem 1.5rem; padding: .85rem 0; margin-block: 0; list-style: none; }
+    .contents li { margin: 0; }
+
+    main { padding-block: clamp(2.25rem, 5vw, 4rem); }
+    main section + section { margin-top: clamp(2.4rem, 6vw, 4.5rem); }
+    .intro { margin-top: .65rem; color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-block: 1.4rem; }
+    .card { padding: clamp(1rem, 2.5vw, 1.5rem); border: 1px solid var(--line); border-radius: .75rem; background: var(--surface); }
+    .card h3 + p { margin-top: .65rem; }
+    .card dl { display: grid; grid-template-columns: minmax(5.5rem, auto) minmax(0, 1fr); gap: .55rem .85rem; margin-top: .8rem; }
+    dt { color: var(--muted); font-weight: 650; }
+    dd { margin: 0; }
+    .diagram { margin-block: 1rem; min-height: 7rem; display: grid; align-content: center; }
+    .diagram-flow { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: .45rem; align-items: center; }
+    .program { display: grid; align-content: center; gap: .3rem; padding: .45rem; border: 1px dashed #8297b0; border-radius: .4rem; background: var(--blue-soft); }
+    .program-label { display: block; padding-inline: .25rem; font: 650 .77rem/1.4 var(--mono); color: var(--muted); }
+    .process { display: block; background: var(--surface); border: 1px solid #8297b0; border-radius: .25rem; padding: .25rem .4rem; text-align: center; font-size: .83rem; font-weight: 650; line-height: 1.35; }
+    .provider { background: var(--teal-soft); color: #135645; border-color: #589785; }
+    .bridge { font: 700 .73rem/1.5 var(--mono); color: var(--muted); text-align: center; }
+    .bridge::after { content: "⇄"; display: block; font-size: 1rem; line-height: 1; }
+    .local-call::after { content: "↔"; }
+    .highlight { border-inline-start: 3px solid var(--teal); padding-inline-start: 1rem; margin-block: 1.25rem; }
+    .highlight strong { color: var(--teal); }
+    .source { color: var(--muted); font-size: .89rem; margin-top: .65rem; overflow-wrap: anywhere; }
+
+    .guidance { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; margin-top: 1.25rem; }
+    .guidance article { border-block-start: 2px solid #9db1c7; padding-top: .85rem; }
+    .guidance h3 { margin-bottom: .5rem; }
+    .guidance p { max-width: none; }
+    .manifest { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .9fr); gap: 1.5rem; margin-block: 1.25rem; align-items: start; }
+    .manifest figcaption { padding: .65rem 1rem; border-block-end: 1px solid #4e677e; font-weight: 650; }
+    .manifest figure { background: var(--navy); color: #e8f1f8; border-radius: .75rem; overflow: hidden; }
+    .manifest pre { padding: 1rem; font: .9rem/1.65 var(--mono); }
+    .key { color: #a4ead6; }
+    .manifest h3 { margin-bottom: .6rem; }
+    .rules { margin-block-start: 1.4rem; }
+
+    .shared-note { margin-block: 1.25rem; }
+    .chart { margin-block: 1.35rem; }
+    table { width: 100%; border-collapse: collapse; background: var(--surface); font-variant-numeric: tabular-nums; }
+    caption { font-weight: 700; font-size: 1.15rem; text-align: start; padding-block-end: .55rem; }
+    th, td { padding: .6rem .8rem; border-block-end: 1px solid var(--line); text-align: end; }
+    th:first-child { text-align: start; }
+    thead th { background: var(--navy); color: white; font-size: .89rem; vertical-align: bottom; }
+    tbody th { font-weight: 620; }
+    tbody tr:last-child { background: var(--teal-soft); }
+    .track { margin-top: .3rem; display: block; max-width: 16rem; height: .3rem; background: #dce5ef; border-radius: 1rem; overflow: hidden; }
+    .fill { display: block; height: 100%; background: #627b97; }
+    tr:last-child .fill { background: var(--teal); }
+    .steps { display: grid; gap: 1rem; max-width: 78ch; }
+    .steps li { padding-inline-start: .4rem; }
+    .steps li::marker { font-weight: 700; color: var(--teal); }
+
+    @media (max-width: 55rem) {
+      .hero .wrap { grid-template-columns: 1fr; }
+      .guidance { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 43rem) {
+      .wrap { width: calc(100% - 1.75rem); }
+      .grid, .manifest { grid-template-columns: 1fr; }
+      th, td { padding: .52rem .45rem; font-size: .85rem; }
+    }
+    @media (max-width: 23rem) {
+      .card dl { grid-template-columns: 1fr; gap: .25rem; }
+      dd + dt { margin-top: .3rem; }
+      .process { padding-inline: .2rem; }
+    }
+    @page { margin: 12mm; }
+    @media print {
+      :root { --ink: #111; --muted: #334455; --line: #a1a7ad; font-size: 9.5pt; }
+      body { background: white; line-height: 1.33; }
+      .wrap { width: 100%; }
+      .contents, .skip { display: none; }
+      .hero { padding: 0 0 1rem; border-bottom: 1px solid #555; }
+      .hero .wrap { grid-template-columns: minmax(0, 1fr) 16rem; gap: 1.5rem; }
+      .hero, .hero p, .result strong, .hero a { color: #111; background: #fff; }
+      h1 { font-size: 23pt; max-width: none; }
+      h2 { font-size: 16pt; }
+      h3 { font-size: 11pt; }
+      h1, h2, h3, caption, thead { break-after: avoid; }
+      .lead { font-size: 10pt; margin-top: .65rem; }
+      .result strong { font-size: 17pt; }
+      main { padding-block: 1rem 0; }
+      main section + section { margin-top: 1.25rem; }
+      #services, #qemu { break-before: page; margin-top: 0; }
+      p, .steps { max-width: none; }
+      .grid { grid-template-columns: 1fr 1fr; margin-block: 1rem; }
+      .card, .manifest, .chart, .steps li, .guidance article { break-inside: avoid; }
+      .card { padding: .8rem; }
+      .diagram { min-height: 5.6rem; margin-block: .5rem; }
+      .guidance { grid-template-columns: 1fr; gap: .55rem; margin-top: .5rem; }
+      .guidance article { padding-top: .45rem; }
+      .guidance h3 { margin-bottom: .2rem; }
+      .source { margin-top: .35rem; }
+      .chart, .manifest, .shared-note { margin-block: .8rem; }
+      .steps { gap: .25rem; }
+      thead th, .manifest figure, .manifest .key { color: #111; background: #fff; }
+      .manifest { grid-template-columns: 1.15fr 1fr; }
+      .manifest figure { border: 1px solid #555; }
+      .manifest pre { font-size: 8.5pt; padding: .6rem; }
+      .rules { margin-top: .8rem; }
+      a { color: #111; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="hero">
+    <div class="wrap">
+      <div>
+        <h1>Configuring services in Toit firmware</h1>
+        <p class="lead">Bring Artemis-style Pod specifications to all Toit users. Keep the default envelope easy to use, let projects choose where providers run, and make shared program images an opt-in for deployments that can update together.</p>
+      </div>
+      <p class="result"><strong>49,184 bytes</strong> reclaimed inside the firmware extension by sharing one program across separate containers in the <a href="#qemu">ESP32 OpenETH test</a>.</p>
+    </div>
+  </header>
+
+  <nav class="contents" aria-label="On this page">
+    <ul class="wrap">
+      <li><a href="#layouts">Deployment layouts</a></li>
+      <li><a href="#services">Existing services</a></li>
+      <li><a href="#pod">Pod specification</a></li>
+      <li><a href="#qemu">QEMU results</a></li>
+      <li><a href="#next">Next steps</a></li>
+    </ul>
+  </nav>
+
+  <main id="main" class="wrap">
+    <section id="layouts" aria-labelledby="layouts-title">
+      <h2 id="layouts-title">Where providers run</h2>
+      <p class="intro">Use a system provider for trusted defaults, a standalone provider for independent updates, or an app-owned stack for single-application firmware. A shared image keeps the app and provider in separate containers while compiling their code together.</p>
+
+      <div class="grid">
+        <article class="card">
+          <h3>Provider in the system</h3>
+          <div class="diagram" aria-hidden="true">
+            <div class="diagram-flow">
+              <div class="program"><span class="program-label">System image</span><span class="process provider">Boot + provider</span></div>
+              <span class="bridge">RPC</span>
+              <div class="program"><span class="program-label">App image</span><span class="process">App</span></div>
+            </div>
+          </div>
+          <p>Choose an envelope profile or generate the system entry point with selected installers. The provider starts before apps and can share code with the boot program.</p>
+          <dl>
+            <dt>Runtime</dt><dd>Runs with boot privileges and shares the boot heap and failure domain. Apps use RPC.</dd>
+            <dt>Updates</dt><dd>Replace the system image when provider code changes.</dd>
+          </dl>
+        </article>
+
+        <article class="card">
+          <h3>Standalone provider</h3>
+          <div class="diagram" aria-hidden="true">
+            <div class="diagram-flow">
+              <div class="program"><span class="program-label">Provider image</span><span class="process provider">Provider</span></div>
+              <span class="bridge">RPC</span>
+              <div class="program"><span class="program-label">App image</span><span class="process">App</span></div>
+            </div>
+          </div>
+          <p>Install the provider alongside the app. Clients use the same service selector. Separate snapshots can duplicate library code.</p>
+          <dl>
+            <dt>Runtime</dt><dd>Each container has its own heap and resource ownership. The launcher or supervisor handles readiness and restarts.</dd>
+            <dt>Updates</dt><dd>Replace each image independently. Preserve a recovery path for the network provider that carries OTA.</dd>
+          </dl>
+        </article>
+
+        <article class="card">
+          <h3>Provider in the app</h3>
+          <div class="diagram" aria-hidden="true">
+            <div class="program">
+              <span class="program-label">One app image · one process</span>
+              <div class="diagram-flow">
+                <span class="process provider">Provider</span>
+                <span class="bridge local-call">Local</span>
+                <span class="process">App</span>
+              </div>
+            </div>
+          </div>
+          <p>Import the stack or manager and initialize it in the app. The app can call the library directly and omit the system copy of the provider.</p>
+          <dl>
+            <dt>Runtime</dt><dd>Provider and app share a heap, permissions, and lifetime. Other apps need a service endpoint.</dd>
+            <dt>Updates</dt><dd>Ship the app and stack together. This fits one owner of Wi-Fi or the certificate manager.</dd>
+          </dl>
+        </article>
+
+        <article class="card">
+          <h3>Separate containers from one shared program</h3>
+          <div class="diagram" aria-hidden="true">
+            <div class="program">
+              <span class="program-label">One shared program · two running roles</span>
+              <div class="diagram-flow">
+                <span class="process provider">Provider group</span>
+                <span class="bridge">RPC</span>
+                <span class="process">App group</span>
+              </div>
+            </div>
+          </div>
+          <p>Compile both roles together so they share immutable bytecode and literals in flash. A dispatcher starts each role in a fresh process group.</p>
+          <dl>
+            <dt>Runtime</dt><dd>Each process has its own heap and mutable globals. Scheduling and stop operations can target each container.</dd>
+            <dt>Updates</dt><dd>Roles share the image ID and assets. Uninstall and replacement apply to the entire image.</dd>
+          </dl>
+        </article>
+      </div>
+
+      <p>The existing envelope tool installs SDK-matched snapshots or images with assets, boot and critical flags. At boot, containers start asynchronously. A critical container error can terminate the system.</p>
+      <p class="source"><a href="../tools/firmware.toit#L428"><code>tools/firmware.toit</code></a> · <a href="../system/boot.toit"><code>system/boot.toit</code></a> · <a href="../system/containers.toit#L359"><code>system/containers.toit</code></a> · <a href="../src/scheduler.cc#L158"><code>src/scheduler.cc</code></a></p>
+    </section>
+
+    <section id="services" aria-labelledby="services-title">
+      <h2 id="services-title">How existing services fit</h2>
+      <div class="guidance">
+        <article>
+          <h3>Wi-Fi and TCP/IP</h3>
+          <p>ESP32 boots firmware, storage, and Wi-Fi providers in the system process. The Toit TCP/IP variant proxies sockets over RPC. <code>boot_bundled.toit</code> lets one app run the stack directly. In the classic ESP32 Wi-Fi benchmark, that layout with the system provider omitted used about 64 KiB less firmware than the service-based build. Leaving the idle provider installed added about 128 KiB to the direct-app build. The result covers one app and one stack.</p>
+          <p class="source"><a href="../system/extensions/esp32/boot.toit"><code>system/extensions/esp32/boot.toit</code></a> · <a href="../system/extensions/esp32/boot_tcpip.toit"><code>system/extensions/esp32/boot_tcpip.toit</code></a> · <a href="toit-tcpip-status.md#application-owned-wi-fi-and-tcpip-classic-esp32-2026-12-16"><code>docs/toit-tcpip-status.md</code></a></p>
+        </article>
+        <article>
+          <h3>BLE</h3>
+          <p>The BLE host branch generates a system entry point from selected installers. <code>CONFIG_TOIT_SYSTEM_BLE</code> selects the default provider separately from native controller-only HCI support. The default provider is low priority and serves BLE without pairing. A deployment can omit it and install a standalone provider with its own pairing policy.</p>
+          <p class="source"><a href="https://github.com/toitlang/toit/blob/a423cda4cee8c2c213a7f4eec6e52b62414d9a2e/docs/ble/README.md">BLE host branch · <code>docs/ble/README.md</code></a></p>
+        </article>
+        <article>
+          <h3>HTTPS certificates</h3>
+          <p>Christian’s <code>toit-cert-service</code> lets apps retrieve and watch certificates. <code>toit-cert-client</code> and <code>toit-acme</code> can run in the app or implement that IPC contract as daemons. Apps can import <code>toit-tls13</code> for the TLS transport. The certificate contract passes PEM private keys and exposes configuration and renewal. Consumers at different trust levels require caller authorization for certificate access, configuration, and renewal.</p>
+          <p class="source"><a href="https://github.com/close2/toit-cert-service/blob/main/src/cert-service.toit">Certificate contract</a> · <a href="https://github.com/close2/toit-cert-client"><code>toit-cert-client</code></a> · <a href="https://github.com/close2/toit-acme"><code>toit-acme</code></a> · <a href="https://github.com/close2/toit-tls13"><code>toit-tls13</code></a></p>
+        </article>
+      </div>
+    </section>
+
+    <section id="pod" aria-labelledby="pod-title">
+      <h2 id="pod-title">One Pod specification for local builds and Artemis</h2>
+      <p class="intro">Reuse the YAML/JSON model and build logic for <code>sdk-version</code>, <code>firmware-envelope</code>, <code>partitions</code>, <code>extends</code>, and named <code>containers</code> with source or snapshot entries.</p>
+      <p>Keep Artemis v1 working through a compatibility adapter. The Artemis layer owns <code>artemis-version</code>, <code>max-offline</code>, broker setup, and its existing connection and trigger semantics. Today Artemis installs compiled apps with the envelope trigger disabled and schedules them through its service. A local builder should validate which lifecycle fields the target can honor.</p>
+      <p class="source"><a href="https://toit.io/schemas/artemis/pod-specification/v1.json">Public Artemis Pod schema</a> · <a href="https://github.com/toitware/artemis-releases/blob/main/examples/specification.yaml">Artemis example</a> · <a href="https://github.com/toitware/artemis/blob/01f467950d87cc557878ce905fd0de5f0a20978c/src/cli/broker.toit#L835">Artemis · <code>src/cli/broker.toit</code></a></p>
+
+      <div class="manifest">
+        <figure>
+          <figcaption>Proposed local Pod input</figcaption>
+          <pre><code><span class="key">extends:</span> [profiles/esp32-openeth.yaml]
+<span class="key">containers:</span>
+  <span class="key">provider:</span>
+    <span class="key">entrypoint:</span> tests/qemu/ethernet-provider.toit
+    <span class="key">triggers:</span> [boot]
+  <span class="key">app:</span>
+    <span class="key">entrypoint:</span> tests/qemu/ethernet.toit
+    <span class="key">triggers:</span> [boot]</code></pre>
+        </figure>
+        <div>
+          <h3>Switch placement through the profile</h3>
+          <p>The example assumes a profile that pins the SDK and selects an OpenETH envelope with no system network provider. The entry points use paths from the repository root.</p>
+          <p>For a system provider, select a profile that installs Ethernet during boot and remove the <code>provider</code> entry. For an app-owned provider, keep the OpenETH profile, remove that entry, and set the app entry point to <code>tests/qemu/ethernet-local.toit</code>. That fixture installs the service locally. Direct calls such as those in the Wi-Fi benchmark require app code that invokes the library.</p>
+        </div>
+      </div>
+
+      <h3 class="rules">What the builder and launcher should enforce</h3>
+      <ul>
+        <li><strong>Profile compatibility.</strong> Pin a stock or custom envelope and validate SDK versions, manifest references, and native capabilities such as controller-only HCI. Print a build summary with the resolved containers, flags, and sizes. An optional system provider can eventually be selected by generating a system snapshot for the compatible VM. A different native driver or controller mode needs an appropriate native build.</li>
+        <li><strong>Service dependencies.</strong> Artemis <code>connections[].requires</code> names supporting containers for cellular and Ethernet. Generalize to versioned service selectors and an explicit provider where multiple candidates match. Validate missing dependencies, boot-time cycles, and exclusive hardware ownership. Bound readiness waits and reconnect on restart. Registration can precede usable Wi-Fi or an issued certificate.</li>
+        <li><strong>Access and provisioning.</strong> Pin a provider through trusted launch identity and authorize privileged calls using the caller’s identity. Provision device credentials separately so a firmware build can be reused.</li>
+      </ul>
+      <p class="source"><a href="https://github.com/toitware/artemis/blob/01f467950d87cc557878ce905fd0de5f0a20978c/src/cli/pod-specification.toit#L445">Artemis · <code>src/cli/pod-specification.toit</code></a> · <a href="../lib/system/services.toit#L186"><code>lib/system/services.toit</code></a></p>
+    </section>
+
+    <section id="qemu" aria-labelledby="qemu-title">
+      <h2 id="qemu-title">What the shared-image experiment established</h2>
+      <p class="intro">On the emulated ESP32, an OpenETH provider served two successive client containers from one program image. Both clients obtained a DHCP lease and exchanged TCP and UDP payloads with the host.</p>
+      <p class="shared-note">The launcher imported both roles and called <code>containers.start</code> with its own image and a role argument. The checks verified fresh mutable globals, distinct group IDs, both client exits, and an explicit provider stop. Simultaneous execution across two cores remains unmeasured.</p>
+      <p class="source"><a href="../tests/qemu/ethernet-shared.toit"><code>tests/qemu/ethernet-shared.toit</code></a> · <a href="../src/primitive_programs_registry.cc#L34"><code>src/primitive_programs_registry.cc</code></a> · <a href="../src/process.cc#L36"><code>src/process.cc</code></a> · <a href="../system/containers.toit#L48"><code>system/containers.toit</code></a></p>
+
+      <figure class="chart">
+        <table aria-describedby="flash-note">
+          <caption>Firmware extension space on the emulated ESP32</caption>
+          <thead>
+            <tr><th scope="col">Ethernet layout</th><th scope="col">Used before padding (bytes)</th><th scope="col">Free after padding (bytes)</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Provider in the app<span class="track" aria-hidden="true"><span class="fill" style="width: 76.6%"></span></span></th><td>200,800</td><td>61,344</td></tr>
+            <tr><th scope="row">Provider in the system<span class="track" aria-hidden="true"><span class="fill" style="width: 79.7%"></span></span></th><td>208,992</td><td>53,152</td></tr>
+            <tr><th scope="row">Separate program images<span class="track" aria-hidden="true"><span class="fill" style="width: 95.4%"></span></span></th><td>249,988</td><td>12,156</td></tr>
+            <tr><th scope="row">Shared program with launcher<span class="track" aria-hidden="true"><span class="fill" style="width: 76.6%"></span></span></th><td>200,804</td><td>61,340</td></tr>
+          </tbody>
+        </table>
+        <figcaption class="source" id="flash-note">Bars show the share used of the 262,144-byte padded extension. Each build used the same native firmware with no system Wi-Fi provider, optimized snapshots, and clients using the service API.</figcaption>
+      </figure>
+
+      <p class="highlight"><strong>Sharing reclaimed 49,184 bytes</strong> inside the firmware extension compared with separate images. All four extracted app binaries still occupied 1,610,304 bytes because the extension rounds up in 64 KiB increments. The <code>used-size</code> and <code>free-size</code> fields come from <code>firmware extract --format binary</code>. The extension includes the system, image table, and relocated programs. Configuration also occupies part of the free space. RAM use and OTA transfer size require separate measurements.</p>
+      <p class="source"><a href="../tests/qemu/README.md#run-ethernet-with-the-toit-tcpip-stack"><code>tests/qemu/README.md</code></a> · <a href="../tests/qemu/run-ethernet.sh"><code>tests/qemu/run-ethernet.sh</code></a> · <a href="../tools/firmware.toit#L1842"><code>tools/firmware.toit</code></a></p>
+
+      <h3 class="rules">When to share an image</h3>
+      <p>Generate the dispatcher for opt-in groups of mutually trusted apps with compatible SDK and package versions. Keep the privileged system in its own image. Today the caller chooses the role and all roles share an image ID and assets. A role argument cannot authorize access to private keys or BLE pairing. Keep apps with different trust levels separate until the launcher can verify each group’s identity, restrict its entry point, and supply its own assets. Keep independently updated apps in separate images.</p>
+    </section>
+
+    <section id="next" aria-labelledby="next-title">
+      <h2 id="next-title">Next implementation checks</h2>
+      <ol class="steps">
+        <li><strong>Build the same pair locally and with Artemis.</strong> Use a host envelope and a provider/client pair. Compare resolved entry points and assets. Verify delayed readiness, provider termination, and client reconnection. Keep an Artemis v1 spec as a compatibility fixture.</li>
+        <li><strong>Measure the four layouts on ESP32 hardware.</strong> Use the TCP and BLE fixtures to record extracted size, OTA slot headroom, idle and minimum free heap, largest free block, throughput, and provider recovery. Verify that BLE can acquire the controller and that a failed update of the network provider can recover. <a href="../examples/tcpip/README.md"><code>examples/tcpip/README.md</code></a> · <a href="https://github.com/toitlang/toit/blob/a423cda4cee8c2c213a7f4eec6e52b62414d9a2e/tests/ble-hardware/bench/README.md">BLE branch · <code>tests/ble-hardware/bench/README.md</code></a></li>
+        <li><strong>Generate the shared dispatcher from two Pod entries.</strong> Force a client failure and a provider restart, then check log attribution and service permissions. Compare OTA transfer sizes after changing one component in a shared image and in an independently updated snapshot.</li>
+      </ol>
+    </section>
+  </main>
+</body>
+</html>
