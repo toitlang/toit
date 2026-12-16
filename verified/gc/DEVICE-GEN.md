@@ -1112,3 +1112,146 @@ collections outside the scheduler threads are measured or moved (above);
 A until then. Not measured: A + `mark-stack-512` without the three
 lookup features that are slower alone (section 13); it would need its own
 Verus configuration.
+
+# Stage 4: the classic ESP32 (branch `gc/esp32-classic`)
+
+Branch `gc/esp32-classic` from `gc/stack-depth` (28e39b36b), a SIDE,
+MEASUREMENT branch: no source change; this file and STACK-DEPTH.md only.
+Durable copy, scripts, programs and logs:
+`opentoit-sandbox-artifacts/gc-gen-device/classic/` (`README.md` there).
+All numbers in this stage are from a **classic ESP32** (the product
+target: Xtensa LX6, dual core, 240 MHz, no SPIRAM, its real memory, NO
+ballast); the earlier stages' numbers are the C6's.
+
+## 20. Classic ESP32: boards and method [done]
+
+**Boards** (read-only esptool `flash-id` of every serial device, under the
+board-sharing protocol; `logs/inventory.md`): two classic ESP32
+(CP2102N `...e682e471...`: ESP32-D0WD-V3 rev v3.0, 4 MB flash, MAC
+c4:dd:57:5b:f6:20, "e1", used for every run below; CP2102N `...10cbfb2c...`:
+the other agent's board, MAC 98:cd:ac:61:6e:cc, busy or paired with e1 in
+that agent's LAN test the whole time, not used), two ESP32-C6 (the earlier
+stages' `...5959032636`, and an Espressif USB-JTAG board MAC
+40:4c:ca:ff:fe:41:31:20; not used), an ESP32-H2 (not permitted), a CH340
+where no ESP answered (not used), the FTDI JTAG probe (not touched). No
+ESP32-S3 or C3 is connected, so the optional third-chip sanity run was not
+possible. `scripts/guard.sh` allows exactly the two classic boards and the
+two C6 by by-id path and checks chip type and MAC before every flash.
+
+**Method**: as on the C6 (section 2; same Kconfig strings, `fw-gen.sh`
+`x-` builds with statistics, same programs) with these differences:
+- the driver is `progs/gendrv/gendrv.toit` (no ballast): the workloads get
+  whatever the configuration leaves free;
+- the firmware with the driver's container is 1.76 MB and does not fit the
+  default 0x1a0000 app partition: every flash uses `progs/partitions-test.csv`
+  (one 0x2c0000 app partition; full erase before the first run of each
+  firmware);
+- milliseconds are at 240 MHz (1 kcyc = 4.17 us); GCDEV times a collection
+  in CPU cycles on its core (a collection that changed cores by the us
+  clock, as on the C6);
+- configurations: `gen` (the C++ collector), `comp` (`rust-inplace-all`),
+  `me` = `me-y0a25` (the evacuating combined mode with aging 25 % and tails
+  as waste, no features), A = `me-y0a25+ms.fs.pd`, C =
+  `me-y0a25+all6.m512`; 3 boots each (`logs/e1-x-*-gendrv-r[123].txt`).
+
+Every one of the 15 gendrv boots ran the list to the end: no panic, reset,
+`Guru Meditation`, FATAL or verifier failure. Run-to-run spread: GC cycles
+under 3 % for the single-process workloads (as on the C6), wall times
+within 0-2 % for one firmware, except where a run made a different number
+of compactions (given as min-max below).
+
+## 21. Classic ESP32: the gendrv workloads (3 runs each) [measured]
+
+GC Mcyc per workload (median of 3; x the C++ collector), `logs/summary-e1.md`
+(`*`: out of memory in every run, exit 1):
+
+| config | dl30 | dl60 | dl90 | alloc30 | steady40 | alloc20x3 | service20x2 | gc-strings | gc-worker | 6 trusted | longest ms (6 / all) | sum of peaks KB | wall s (6) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| gen (C++) | 312 | 390 | 131* | 180 | 28 | 375 | 183 | 41 | 428 | 1,469 | 11.6 / 16.4 | 428 | 49.62 |
+| comp | 1,436 (4.60) | 1,389 (3.56) | 947 | 691 (3.84) | 324 (11.4) | 1,628 (4.34) | 1,127 (6.15) | 63 (1.52) | 580 (1.36) | **6,595 (4.49)** | 25.0 / 35.3 | 452 | 69.59 |
+| me | 451 (1.45) | 533 (1.37) | 337* | 261 (1.45) | 201 (7.08) | 564 (1.50) | 697 (3.80) | 70 (1.69) | 615 (1.44) | **2,707 (1.84)** | 25.5 / 33.9 | 536 | 58.41 |
+| A | 408 (1.31) | 476 (1.22) | 299* | 241 (1.34) | 186 (6.55) | 612 (1.63) | 680 (3.71) | 60 (1.44) | 599 (1.40) | **2,602 (1.77)** | 22.4 / 30.4 | 512 | 58.54 |
+| C | 330 (1.06) | 400 (1.03) | 264* | 245 (1.36) | 149 (5.26) | 516 (1.38) | 649 (3.54) | 53 (1.27) | 614 (1.44) | **2,290 (1.56)** | 19.2 / 25.8 | 524 | 53.81 |
+
+Collections by kind (median of 3; gen: scavenge / mark-sweep /
+mark-compact; the others: minor / compaction / sweep / evacuation),
+`logs/table-e1.md`:
+
+| workload | gen | comp | me | A | C |
+|---|---|---|---|---|---|
+| dl30 | 1665/3/81 | 553 | 362/106/2/4 | 362/106/2/4 | 332/93/2/13 |
+| dl60 | 1634/3/82 | 283 | 202/85/2/0 | 200/85/2/0 | 206/82/2/0 |
+| alloc30 | 1684/2/0 | 377 | 836/0/2/0 | 836/0/2/0 | 836/0/2/0 |
+| steady40 | 569/3/1 | 228 | 215/107/2/0 | 215/107/2/0 | 180/91/2/0 |
+| alloc20x3 | 2540/5/4 | 1212 | 1246/49/4/1 | 1245/106/4/0 | 1248/41/5/0 |
+| service20x2 | 672/2/17 | 1102 | 233/544/157/0 | 226/516/157/1 | 234/551/138/0 |
+| gc-strings | 593/0/8 | 197 | 2/196/1/0 | 1/195/1/0 | 1/195/1/0 |
+| gc-worker | 324/599/895 | 1387 | 2/1385/1/0 | 2/1385/1/0 | 2/1385/1/0 |
+
+Longest collection ms / peak heap KB / least free system memory at a
+collection KB / wall s median (min-max), `logs/longest-peak-free-wall-e1.txt`:
+
+| workload | gen | comp | me | A | C |
+|---|---|---|---|---|---|
+| dl30 | 7.5 / 96 / 4.2 / 8.02 (8.02-8.02) | 15.5 / 80 / 4.9 / 13.04 | 16.0 / 96 / 4.9 / 8.81 (8.47-8.81) | 13.7 / 96 / 4.9 / 8.77 (8.47-8.77) | 11.5 / 88 / 4.9 / 8.28 (8.28-8.45) |
+| dl60 | 11.6 / 96 / 6.9 / 8.40 | 25.0 / 108 / 7.3 / 12.55 | 25.5 / 100 / 7.2 / 9.04 (8.85-9.23) | 22.4 / 100 / 7.2 / 8.92 (8.74-9.09) | 19.2 / 100 / 7.2 / 8.52 (8.41-8.78) |
+| dl90 | 16.4* | 35.3 / 120 / 3.2 / 8.57 | 33.9* | 30.4* | 25.8* |
+| alloc30 | 2.0 / 28 / 74.9 / 12.54 | 7.9 / 36 / 64.2 / 14.72 | 6.2 / 40 / 32.0 / 13.44 | 5.2 / 40 / 32.1 / 13.45 | 4.9 / 40 / 32.0 / 12.53 |
+| steady40 | 3.7 / 44 / 50.6 / 3.26 | 6.3 / 48 / 39.8 / 4.52 | 7.3 / 80 / 7.5 / 5.09 (4.57-5.10) | 6.2 / 52 / 7.5 / 5.04 (5.01-5.31) | 5.9 / 80 / 7.5 / 3.92 (3.56-4.30) |
+| alloc20x3 | 2.7 / 76 / 30.1 / 12.68 | 6.4 / 100 / 1.7 / 15.45 | 7.0 / 108 / 5.1 / 13.89 (13.79-15.95) | 6.3 / 112 / 5.1 / 14.18 (14.01-14.43) | 5.9 / 108 / 3.3 / 12.76 (12.68-12.86) |
+| service20x2 | 6.6 / 88 / 4.8 / 4.72 | 11.4 / 80 / 28.5 / 9.31 (9.13-9.79) | 12.2 / 112 / 4.3 / 8.14 | 11.7 / 112 / 3.7 / 8.18 (7.99-8.85) | 10.1 / 108 / 3.9 / 7.80 (7.75-8.31) |
+| gc-strings | 2.1 / 28 / 80.1 / 5.23 | 2.1 / 32 / 59.9 / 5.43 | 2.8 / 40 / 31.0 / 5.52 | 2.0 / 40 / 31.6 / 5.46 | 2.1 / 40 / 35.1 / 5.09 |
+| gc-worker | 1.9 / 24 / 82.9 / 5.00 | 2.8 / 32 / 53.6 / 5.28 | 3.3 / 40 / 29.1 / 5.65 | 2.9 / 40 / 33.1 / 5.68 | 2.9 / 40 / 33.1 / 5.67 |
+
+**What differs from the C6, and why** [measured]:
+- **The workloads start with less memory under the proved collector.**
+  Free / largest block at the driver's start: gen 106.5 / 86 KB (all 3
+  runs), comp 88-96 / 78 KB, me, A and C 71-75 / 53-57 KB; before
+  steady40: gen 100 / 70 KB, C 74-77 / 29-33 KB. A heap report at an
+  out-of-memory (soak, section 22) shows the system process's heap at
+  8 pages (32 KB) under the proved collector. On the C6 the ballast hid
+  this: it took memory until 128 KB were free, whatever the other heaps
+  held (and its allocations collected them), so every configuration
+  started equal. Section 23 separates the two effects.
+- **So the generational modes run at the heap limit**: GCGEN2 `full_why`
+  (`scripts/gen2sum.sh`): me dl30 280 of 325 full collections at the
+  limit; steady40 213 of 253 (A: 371 of 380) are *fallbacks* (a minor
+  collection that could not get its to-space page collects fully);
+  service20x2 1,868 of 2,112 at the limit. Aging works where there is
+  room (alloc30: 2,499 of 2,508 minors aged; alloc20x3: 3,072 of 3,861)
+  and not in steady40 (0 aged). The least free memory at a collection is
+  3-8 KB in dl30/dl60/steady40/alloc20x3/service20x2 with every proved mode.
+- **dl90 runs out of memory with me, A and C** in every run (on the C6 they
+  completed it); comp completes it (8.57 s), the C++ collector does not.
+- Clock: the classic ESP32 needs more cycles per collection than the C6
+  for the same workload (gen dl30 312 against the C6's 235-239 Mcyc;
+  alloc20x3 375 against 150-163), for every collector.
+
+Reading:
+- **Compacting alone: 3.6-11.4x the C++ collector's GC cycles (4.49x
+  summed), wall +17 % to +97 % on the trusted workloads, longest
+  collection 2.2x.** As on the C6
+  (3.1-11x, 4.2x): holds.
+- **Evacuating combined mode: not at parity.** me 1.84x, A 1.77x, C 1.56x
+  summed over the six trusted workloads (C6: me-y0a25 1.07x, A 0.84-0.88x,
+  C 0.69x); per workload C 1.03-5.26x, the worst steady40 and service20x2
+  (compactions at the limit and fallbacks, above). Only dl30/dl60 with C
+  are near parity (1.06 / 1.03x). The sandboxed gcload heaps: 1.27-1.69x
+  (C6: 0.97-1.67x).
+- **Longest collection**: C 25.8 ms against 16.4 (1.57x), A 30.4 (1.85x),
+  me 33.9 (2.07x); on the workloads all complete, dl60: C 19.2 against
+  11.6 (1.66x), A 22.4 (1.93x). C6: C 1.40x, A 1.70x. About the same
+  ratios, A and me somewhat worse.
+- **Peak heap**: sum of the six trusted workloads' peaks 1.20x (A), 1.22x
+  (C), 1.25x (me), 1.06x (comp); C6: 1.47-1.60x. Lower here because the
+  heaps cannot grow: the limit, not the policy, decides. The least free
+  system memory at a collection is WORSE with the proved modes on the
+  small workloads (alloc30 32 KB against 75, steady40 7.5 against 51,
+  gcload 29-35 against 80-83; C6: no worse).
+- **Wall time** (six trusted workloads): gen 49.6 s, C 53.8 (+8 %), A
+  58.5 (+18 %), me 58.4 (+18 %), comp 69.6 (+40 %). The GC cycles explain
+  most of it (C: +3.4 s of GC for +4.2 s of wall; A: +4.7 s for +8.9 s;
+  comp: +21.4 s for +20.0 s). Per workload, wall differences below about
+  5 % (alloc30 12.53-13.45 s, gc-strings 5.09-5.52 s) are within the
+  layout noise of separate builds; steady40 and service20x2 (+20 % to
+  +97 %) are not.
