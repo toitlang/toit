@@ -20,7 +20,11 @@ answers the independent review of the aging delta: the VM's mutator as a
 step model and both chains as theorems (proof-only module `src/gmut.rs`),
 the harness stubs that let the `gen-glue` and `gc-rebuild` families build
 again, the job `gc-sweep-tails`, the cap of `TOIT_SANDBOX_GC_AGE_PCT`, and
-the wording (sections 5.2 and 5.10).
+the wording (sections 5.2 and 5.10). Branch `gc/gen-package` (from
+`gc/mutator-model` c2ff4f5fd; a side branch) answers the independent review
+of the mutator model: the card rows made literal, the next derivation and
+the full-collection starts proved (proof-only module `src/gnext.rs`), the
+H-CARDS texts rewritten, and the owner's one document (section 5.11).
 
 ## 0. Short version
 
@@ -98,6 +102,16 @@ the wording (sections 5.2 and 5.10).
   memory after the collection is proved to hold. What stays review: that
   the VM's steps are such steps (H-CARDS-U/T, the mapping of 5.10) and the
   renaming at the next derivation.
+- **The owner package** (branch `gc/gen-package`, section 5.11): after the
+  independent review of the mutator model (`trusted-review-mutator/`), the
+  renaming is a theorem given a stated embedding
+  (`gnext::theorem_next_derivation`), the chain starts from each full
+  collection's result (`gnext::theorem_chain_after_compaction`, `_sweep`,
+  `_evacuation`), `mark_running` and the core's blob stores export their
+  card facts, the two readings of a card byte agree by a lemma; H-CARDS-U/T
+  say exactly what the step model needs (`array_replace` with `dest ==
+  source` is reachable on hosts' checked loop); one owner document,
+  `trusted-texts-for-approval/README.md`.
 - **Plan** (section 6): for devices, aging + `wt` needs no proof; the two
   facts its E7 argument cites are theorems (section 5.3). For desktops' tiny heaps the remaining gap is the minor collection's
   fixed cost and whole-page promotion with 32 kB pages; only (a) addresses
@@ -598,8 +612,8 @@ named), [model-checked] (the job, its verdict in sections 5.8 and 5.10),
    barrier, and that stack has its header's card marked before the core
    writes another stack: at a task switch (`Interpreter::v2_task_transfer`,
    src/interpreter_v2.cc 190), at every exit from the core (228), before a
-   collection (`v2_gc`, 326), before and after a C++ primitive (565, 547)
-   and at stack growth (456); when a collection runs inside a stack growth
+   collection (`v2_gc`, 326), before a C++ primitive (565) and again after
+   a collection in its retry (547), and at stack growth (456); when a collection runs inside a stack growth
    after that mark (and may clear it, T2), the old stack is not written
    again (the new stack replaces it); (c) no card byte of an old page that
    is non-zero becomes zero]". (a) is `vstep`'s barrier clause with
@@ -1798,12 +1812,13 @@ copies of 0fe6ba8ae, one run each, prints excluded): 32-bit alloc 100
 within the glue savings of (e).
 
 **What remains.**
-1. The independent review of `gc/aging-glue` is done
-   (`trusted-review-aging/`); its findings are answered on
-   `gc/mutator-model` (5.10). A re-review of what changed in answer (the
-   chain theorems' statements, the step model and its mapping, 5.2's items
-   4-8, the harness stubs, `gc-sweep-tails`, the cap), then the owner's
-   decision, before aging can be the default anywhere.
+1. The independent reviews of `gc/aging-glue` (`trusted-review-aging/`)
+   and of `gc/mutator-model` (`trusted-review-mutator/`) are done and
+   answered (5.10, 5.11). A review of the consolidated owner document
+   (`trusted-texts-for-approval/README.md`) and of `gnext`, then the
+   owner's decision, before aging can be the default anywhere. G1 (that
+   the VM's steps are `vstep`s and that the chain's last state and the next
+   derivation describe the same memory, `gnext::embeds`) stays review.
 2. For the lead (5.10): the slow-tier jobs of the re-run families and the
    ledger recording (`mutation-check.sh --record`) of the families whose
    harness changed and of the new ones.

@@ -3678,8 +3678,8 @@ void TwoSpaceHeap::rust_gen_age_page(Chunk* chunk, uword used) {
 // and neither is any card byte: an old object that refers to a survivor
 // referred to a young object before the collection (gage::
 // theorem_aging_remembered), so its header card was dirty then (T1's E7)
-// and stays so (gage::age_cards_ok holds with the card bytes unchanged:
-// gagekept::lemma_age_cards_unchanged); the kept page's own card bytes are
+// and stays so (no card byte cleared: the hypothesis marks_kept(cp0,
+// cps[0]) of gmut::theorem_minor_chain_aging); the kept page's own card bytes are
 // not read while it is young and are cleared when it is promoted. Nothing
 // here reads a slot or an object, so what ran since the write-back (verify
 // mode's walk may shrink a stack in place) cannot mislead it. Returns
@@ -4143,7 +4143,7 @@ void SandboxRustCollector::verify_minor_before(Chunk** chunks, uword nf, HeapObj
 
 // Verify mode, after a minor collection that kept its page young (aging):
 // the remembered-set invariant for that page, the running stack included
-// (gage::theorem_aging_cards: rs_ok after the glue; the running stack's
+// (the start of gmut::theorem_minor_chain_aging: rs_ok after the glue; the running stack's
 // card was marked by grun::mark_running before the card scan, and the glue
 // clears no card byte).
 void SandboxRustCollector::verify_minor_aged(Chunk* kept, uword used) {
