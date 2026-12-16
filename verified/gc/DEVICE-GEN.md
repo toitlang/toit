@@ -647,4 +647,123 @@ Reading it:
   stack (4 KB against 256 B). Collections run on the scheduler threads
   (one per core, 8 KB stacks each, `Scheduler::start_thread`), so the cost
   is 3.75 KB more stack depth on each of them: @@STACK@@
-@@SECTIONS14@@
+
+## 14. The minor collection's fixed cost, and glue cuts [measured]
+
+Finer glue phases (second patch version: 9 = roots and nodes counted, the
+tables reserved; 10 = roots and nodes recorded, the running stack found;
+*tables* = the page and old-page tables alone), one-page young space
+(`me-y1a0`, 2 runs), mean kcyc per minor collection:
+
+| workload | old pages | kcyc | pre | page + old tables | count | record | checks | gather | apply | mark bits | pages | post |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| steady40 | 13.9 | 62 | 2.9 | 2.2 | 2.4 | 2.1 | 2.5 | 12.1 | 1.5 | 0.5 | 6.7 | 3.2 |
+| alloc30 | 8.0 | 122 | 6.3 | 5.4 | 5.7 | 4.3 | 4.4 | 14.3 | 3.7 | 0.8 | 6.4 | 6.4 |
+| dl60 | 21.0 | 181 | 4.7 | 4.8 | 3.6 | 3.1 | 3.7 | 24.8 | 2.1 | 0.4 | 9.1 | 4.2 |
+| dl90 | 26.5 | 186 | 4.7 | 6.2 | 3.5 | 3.3 | 3.6 | 31.6 | 2.1 | 0.3 | 10.8 | 4.1 |
+
+So the glue is 25-35 kcyc of a minor collection (15-45 %): about 2-6 for
+each of the policy, counting, recording, writing back and the rest, the
+page list and the cards growing with the old pages (0.3 kcyc per old
+page). Which of the brief's candidates exist:
+- *Tables rebuilt at every minor collection*: the page table (one young
+  page: nothing to sort), the old-page tables (`rust_gen_old_tables`: four
+  words per old page and a heap sort of their starts, 1-4 kcyc) and the
+  root and node arrays (counted, then recorded: two root walks, 5-13
+  kcyc). They could persist only with a model-checked invariant that they
+  equal what the rebuild would write (`gen-glue-old-tables` checks the
+  rebuild).
+- *The card scan over all old pages' cards*: it is proved code
+  (`gscan::gather`, 12-32 kcyc), not glue; the glue's own pass over the
+  cards is the clearing after the collection (in *pages*).
+- *Per-collection allocation or zeroing of buffers*: none in the steady
+  state: the tables are the heap's and grow only (`rust_gen_reserve`), the
+  slot buffer is zeroed only over the entries the scan wrote (aging).
+- *Mark-bit clearing over the whole heap*: not done; the glue clears the
+  young pages' bits only (0.2-1.2 kcyc).
+- *check_ftab / sorting*: `check_ftab` is proved code (in *checks*, with
+  the derivation: 1.5-7 kcyc); the sort is the old pages' heap sort.
+
+Two cuts that are glue-only and obviously sound, implemented under the
+experiment option behind `TOIT_SANDBOX_GC_CUTS=1` (default off; host text
+unchanged):
+1. `rust_gen_old_tables` (extracted for `gen-glue-old-tables`): the
+   sorted starts by insertion sort instead of `rust_gen_sort_words`' heap
+   sort (the same sorted array; the old pages are mostly in address
+   order). Measured: page + old tables 4.8-6.2 -> 2.3-2.4 kcyc on dl60 /
+   dl90 (`me-y1a0@c`).
+2. `TwoSpaceHeap::rust_gen_clear_cards` (extracted for the card-clearing
+   jobs): the dirty test a word of card bytes at a time (`memcpy` into a
+   word). Measured: *slower* on the C6, pages 9.1-10.8 -> 13.2-15.7 kcyc
+   (`memcpy` of an unaligned-typed pointer on a core without unaligned
+   loads: byte loads or a call); as written it is not a cut.
+Net per minor collection: +1 to +3 % (`me-y1a0@c` against `me-y1a0`: 123
+against 122, 184 against 181, 187 against 186; with the policy's young
+space `me-y0a25@c` 0-+10 %). Whole-workload GC totals of 2-run
+configurations move by up to 15 % with the number of collections (the
+trusted heaps' growth policy depends on time); the per-collection means
+are the comparison. **Glue cuts do not pay**: the largest possible one
+(both root walks, the tables, the cards) is 20-30 kcyc, below what
+`mark-scan` alone takes off (section 13). The hosts' conclusion
+(SMALLHEAPS.md (e): under 5 %) holds on the device too. Model-checker
+coverage if they were kept: `gen-glue-old-tables` and the card-clearing
+job would need the cut paths (`rust_gen_cuts()` true).
+
+What the minor collection's fixed cost is, then (the one-page rows above;
+the features for the per-page part): the glue 25-35 kcyc; the checks 2-7; the card scan 0.9-1.8
+kcyc per old page (12-32 at 8-27 old pages; the C++ remembered set: 7-31);
+places + update + slide about 7 per young page with the features (alloc30, all seven: 35 kcyc over 5.2 young pages, 0.5 KB survivors); then the
+survivors. The C++ scavenge's fixed part (set-up, roots, remembered set)
+is 25-50 kcyc.
+
+## 15. Sandboxed heaps under a 16 KB quota [measured, analysed]
+
+**Why no minor collection runs** (`GCGEN2` of the gcload worker's heap,
+`me-y0a25`, one run): 1,157 full collections: 540 *page* (an old page's
+tail was reopened at the quota, or a page was refused: the next
+collection must be full, T2's fresh-page rule / E6), 447 *hard* (the
+GC-and-retry protocol's second attempt, `attempts > 1`, or a cross-process
+request: try-hard collections compact by the reviewed rule), 169
+*limit*, 1 *off*; and the trusted provider's heap 210 full collections,
+209 of them try-hard: the worker's try-hard attempts collect every other
+process (`Scheduler::gc`, cross-process). The gate in
+`TwoSpaceHeap::collect` (`max_external_allocation() >= TOIT_PAGE_SIZE`)
+refuses a minor collection at the quota because without a page of room a
+promoted page leaves no fresh page for the young space (T2), and the next
+allocation reopens an old tail.
+
+**What the PROPOSED texts allow.** T2 lets a minor collection run when no
+old page holds an object allocated since the last collection that ran
+(E6, `rust_gen_minor_allowed`); with aging (SMALLHEAPS.md 5.2) the kept
+page may stay young with allocation in its tail. Neither text ties a minor
+collection to room under the quota. The quota rules do not either: a
+minor collection adds no page (`heap-quota-rust`: "a minor collection adds
+none"), and every refusal still follows the retry's try-hard compaction
+(a minor collection can only be a first attempt). So a minor collection
+at the quota is a policy change inside the texts, *when E6 holds*: not
+after a tail reopening (the 540 *page* collections), not on try-hard
+(447).
+
+**Prototype** (`TOIT_SANDBOX_GC_QUOTA_MINOR=1`, experiment only, default
+off; `TwoSpaceHeap::collect`): a sandboxed heap at its quota, aging on,
+young space one page (the aged or the spare page), E6 holding: a minor
+collection first. Measured (`me-y0a25@q`, 2 runs): 14 minor collections
+in the worker's heap per run, none aged (the survivors filled more than
+25 % of the page), so each promoted its page, the next allocation
+reopened an old tail and the next collection was full anyway: full
+collections 1,157 -> 1,157, gc-worker 440 -> 442 Mcyc, gc-strings 41 ->
+41. **No gain**; not recommended.
+
+**What it would take.** On a 3-4-page heap at its quota the old pages'
+tails are where the allocation goes (the reopening is what lets the heap
+use its last bytes before a refusal); a minor collection needs a young
+page of its own, which at the quota means refusing the tail reuse, i.e.
+collecting (and eventually refusing) earlier than the compacting
+collector does. That would move the refusal point the quota rule fixes
+("the refusal paths refuse at the compacting collector's step exactly",
+GENSWEEP.md 8): not done. The gap at small quotas is the full
+compaction's per-collection cost instead (gc-worker: 315 kcyc against the
+C++ collector's 167-204 per collection at the same heap), which the speed
+features close (section 16: gc-worker 1.08-1.09x, gc-strings 1.01-1.11x
+with six or seven features, against 1.41x and 1.62x without).
+@@SECTIONS16@@
