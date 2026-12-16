@@ -106,6 +106,12 @@ void ObjectMemory::free_chunk(Chunk* chunk) {
 // TOIT_SANDBOX_GC_GEN_MIN_KB (a knob read from the environment): any value.
 static uword cxxv_min_old_bytes;
 static uword rust_gen_min_old_bytes() { return cxxv_min_old_bytes; }
+// TOIT_SANDBOX_GC_VERIFY: off. rust_gen_after_full's verify-mode check
+// (hosts, after the full collection's own glue) only reads the page list,
+// the old pages' objects and their card bytes and stops the VM on a
+// mismatch; it writes nothing, so with it on the function does the same
+// or stops. The pages here have no memory behind them, so it is not run.
+static bool gc_verify_enabled() { return false; }
 #if CXXV_GEN_JOB == 11
 // Job 11: rust_gen_clear_cards by the contract job 5 checks of the real
 // function (it writes exactly the card bytes of [chunk], all cleared when
