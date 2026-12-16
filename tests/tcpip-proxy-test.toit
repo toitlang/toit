@@ -39,15 +39,24 @@ class TestProvider extends ProxyingNetworkServiceProvider:
 
   open-network -> net.Interface:
     return StackNetwork "a" link (InterfaceConfig #[2, 0, 0, 0, 0, 1] #[10, 0, 0, 1])
+        --tcp-policy=(TcpPolicy --transfer-reads)
 
   close-network network/net.Interface -> none:
     network.close
 
 class SocketHookProvider extends TestProvider:
   calls/List ::= []
+  bulk-reply/ByteArray? := null
 
   constructor link/VirtualLink:
     super link
+
+  handle index/int arguments/any --gid/int --client/int -> any:
+    result := super index arguments --gid=gid --client=client
+    // Keep the first reply to check the provider's ownership after the RPC.
+    if index == NetworkService.SOCKET-READ-INDEX and not bulk-reply:
+      bulk-reply = result
+    return result
 
   udp-open client/int port/int? -> ServiceResource:
     calls.add ["udp-open", port]
@@ -96,7 +105,7 @@ main:
     peer.close
   print "OK"
 
-test-echo-and-close network/net.Interface peer/StackNetwork provider/TestProvider:
+test-echo-and-close network/net.Interface peer/StackNetwork provider/SocketHookProvider:
   server := peer.tcp-listen 8080
   done := monitor.Latch
   task::
@@ -126,6 +135,12 @@ test-echo-and-close network/net.Interface peer/StackNetwork provider/TestProvide
   socket.out.write prefix
   expect-equals 512 prefix.size
   expect-equals payload[..512] prefix
+  // A 512-byte reply fits on the Toit heap. Sending a transferable reply
+  // empties the provider's array while preserving the original write buffer.
+  with-timeout --ms=2000:
+    while got < prefix.size: sleep --ms=1
+  expect-not-null provider.bulk-reply
+  expect provider.bulk-reply.is-empty
   socket.out.write payload 512
   with-timeout --ms=10_000:
     while got < payload.size: sleep --ms=5

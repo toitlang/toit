@@ -6,7 +6,7 @@ import encoding.tison
 import log
 import net
 import net.wifi as wifi
-import net.tcpip show Stack Effects RawWifiLink StackNetwork InterfaceConfig DhcpServerConfig
+import net.tcpip show Stack Effects RawWifiLink StackNetwork InterfaceConfig DhcpServerConfig TcpPolicy
 import net.tcpip.network show TcpSocket_
 import system
 import system.assets
@@ -210,8 +210,8 @@ class WifiConfiguration_:
 
 /** Limits for one interface. GC is shared by the whole system process. */
 class WifiBudget_:
-  static NORMAL ::= WifiBudget_ 5840 4 12 (40 * 1024)
-  static CONSTRAINED ::= WifiBudget_ 2920 1 6 (32 * 1024)
+  static NORMAL ::= WifiBudget_ 5840 4 12 (32 * 1024)
+  static CONSTRAINED ::= WifiBudget_ 2920 1 6 (28 * 1024)
   static CRITICAL ::= WifiBudget_ 1460 0 3 (24 * 1024)
 
   bytes/int
@@ -221,25 +221,45 @@ class WifiBudget_:
 
   constructor .bytes .cached .frames .gc-target:
 
-  /** Tightens on either shortage. Recovery requires headroom on both measures. */
-  select free/int largest/int -> WifiBudget_:
+  /** Selects a budget using separate thresholds for tightening and recovery. */
+  select --free/int --largest/int -> WifiBudget_:
     if free < 32 * 1024 or largest < 16 * 1024: return CRITICAL
     if this == CRITICAL and (free < 44 * 1024 or largest < 24 * 1024): return CRITICAL
     if free < 56 * 1024 or largest < 32 * 1024: return CONSTRAINED
-    if this != NORMAL and (free < 72 * 1024 or largest < 48 * 1024): return CONSTRAINED
+    if this != NORMAL and (free < 68 * 1024 or largest < 48 * 1024): return CONSTRAINED
     return NORMAL
+
+/** Tightens on one sample and recovers after two qualifying samples. */
+class WifiBudgetPolicy_:
+  budget_/WifiBudget_ := WifiBudget_.NORMAL
+  previous-candidate_/WifiBudget_ := WifiBudget_.NORMAL
+
+  budget -> WifiBudget_: return budget_
+
+  reset -> none:
+    budget_ = WifiBudget_.NORMAL
+    previous-candidate_ = budget_
+
+  sample --free/int --largest/int -> WifiBudget_:
+    candidate := budget_.select --free=free --largest=largest
+    // On recovery, use the largest budget that both samples support.
+    if candidate.bytes <= budget_.bytes or candidate.bytes <= previous-candidate_.bytes:
+      budget_ = candidate
+    else if previous-candidate_.bytes > budget_.bytes:
+      budget_ = previous-candidate_
+    previous-candidate_ = candidate
+    return budget_
 
 /** Samples once for both interfaces while either one is open. */
 monitor WifiMemory_:
   networks_/List := []
   stats_/List := List system.STATS-LIST-SIZE_
-  budget_/WifiBudget_ := WifiBudget_.NORMAL
+  policy_/WifiBudgetPolicy_ ::= WifiBudgetPolicy_
   running_/bool := false
-  recovering_/bool := false
 
   attach network/WifiStackNetwork_ -> none:
     networks_.add network
-    network.apply-budget budget_
+    network.apply-budget policy_.budget
     if running_: return
     task --background::
       while sample:
@@ -248,10 +268,9 @@ monitor WifiMemory_:
 
   detach network/WifiStackNetwork_ -> none:
     networks_.remove network
-    if networks_.is-empty and budget_ != WifiBudget_.NORMAL:
-      budget_ = WifiBudget_.NORMAL
-      recovering_ = false
-      set-gc-target_ budget_.gc-target
+    if networks_.is-empty and policy_.budget != WifiBudget_.NORMAL:
+      policy_.reset
+      set-gc-target_ WifiBudget_.NORMAL.gc-target
 
   // Hold the monitor while applying changes so neither interface closes
   // between the radio update and the TCP update.
@@ -262,20 +281,13 @@ monitor WifiMemory_:
     system.process-stats stats_
     free := stats_[system.STATS-INDEX-SYSTEM-FREE-MEMORY]
     largest := stats_[system.STATS-INDEX-SYSTEM-LARGEST-FREE]
-    next := budget_.select free largest
-    // A GC can briefly make a busy heap look empty. Require two healthy
-    // samples before relaxing limits, but respond to pressure immediately.
-    if next.bytes > budget_.bytes and not recovering_:
-      recovering_ = true
-      return true
-    recovering_ = false
-    if next == budget_: return true
-    tighter := next.bytes < budget_.bytes
-    budget_ = next
+    previous := policy_.budget
+    next := policy_.sample --free=free --largest=largest
+    if next == previous: return true
     set-gc-target_ next.gc-target
     networks_.do: | network/WifiStackNetwork_ | network.apply-budget next
     // Reclaim the trimmed chunks now even if the sockets have gone idle.
-    if tighter: system.process-stats --gc stats_
+    if next.bytes < previous.bytes: system.process-stats --gc stats_
     return true
 
 /** A stack network that owns and closes its radio. */
@@ -284,10 +296,11 @@ class WifiStackNetwork_ extends StackNetwork:
   memory_/WifiMemory_
 
   constructor.sta .radio .memory_:
-    super.unconfigured "wifi:sta" radio radio.mac --mtu=radio.mtu
+    super.unconfigured "wifi:sta" radio radio.mac --mtu=radio.mtu --tcp-policy=(TcpPolicy --transfer-reads)
 
   constructor.ap .radio .memory_:
     super "wifi:ap" radio (InterfaceConfig radio.mac RawWifiServiceProvider.AP-ADDRESS_ --mtu=radio.mtu)
+        --tcp-policy=(TcpPolicy --transfer-reads)
 
   apply-budget budget/WifiBudget_ -> none:
     reactor_.command --if-open: | stack/Stack now/int effects/Effects |

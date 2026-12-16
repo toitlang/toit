@@ -114,6 +114,7 @@ main:
   test-bulk-transfer 7
   test-bulk-transfer 3
   test-cumulative-partial-ack-across-wrap
+  test-ack-bounds-with-unsent-data
   test-close-sequence
   test-refused
   test-syn-timeout
@@ -126,6 +127,8 @@ main:
   test-pressure-during-handshake
   test-connect-with-tcp-buffer-limits
   test-read-ownership
+  test-transfer-reads
+  test-queue-tail
   test-close-with-unsent-data 0
   test-close-with-unsent-data 5
   test-link-loss
@@ -204,16 +207,8 @@ test-cumulative-partial-ack-across-wrap:
 
   acknowledged := mss + 101
   next-sequence := serial.add client-isn (1 + acknowledged)
-  ack := tcp.build server.local-address client.local-address server.local-port client.local-port
-      client.receive-next_
-      next-sequence
-      tcp.FLAG-ACK
-      server.policy.receive-capacity
-      (PacketView #[])
-  packet := ipv4.build server.local-address client.local-address tcp.PROTOCOL-NUMBER (PacketView ack) --identification=0
-  frame := ethernet.build pair.a.hardware-address pair.b.hardware-address ethernet.ETHERTYPE-IPV4 (PacketView packet)
   pair.now += 30_000
-  pair.a.handle-frame frame pair.now pair.a-effects
+  deliver-ack pair client server next-sequence
   expect-equals (payload.size - acknowledged) client.unacknowledged-bytes
   expect-equals (initial-free - payload.size + acknowledged) client.send-free-bytes
   expect pair.a-effects.is-empty
@@ -226,6 +221,67 @@ test-cumulative-partial-ack-across-wrap:
   expect-equals next-sequence segment.sequence-number
   expect-equals payload[acknowledged..2 * mss] segment.payload.copy
   expect pair.a-effects.is-empty
+
+/** Accepts an ACK at SND.NXT after rollover and rejects one beyond it. */
+test-ack-bounds-with-unsent-data:
+  client-isn := 0xffff_fc00
+  pair := Pair --client-isn=client-isn --tcp-policy=(TcpPolicy --initial-segments=1)
+  parts := connect pair
+  client/TcpConnection := parts[1]
+  server/TcpConnection := parts[2]
+  mss := client.send-mss
+  payload := ByteArray (2 * mss)
+  expect-equals payload.size (pair.a.tcp-write client payload pair.now pair.a-effects)
+  expect-equals mss client.unacknowledged-bytes
+  pair.a-effects.drain: null
+  free := client.send-free-bytes
+  next-sequence := serial.add client-isn (1 + mss)
+
+  // The byte at SND.NXT is queued for sending. A segment that ACKs it is discarded.
+  deliver-ack pair client server (serial.add next-sequence 1) --payload=#[42]
+  expect-equals 0 client.unread-bytes
+  expect-equals mss client.unacknowledged-bytes
+  expect-equals free client.send-free-bytes
+  expect (pair.a-effects.take-first is TransmitEffect)
+  expect pair.a-effects.is-empty
+
+  // A stale ACK leaves the send queue alone.
+  deliver-ack pair client server client-isn
+  expect-equals mss client.unacknowledged-bytes
+  expect-equals free client.send-free-bytes
+  expect pair.a-effects.is-empty
+
+  deliver-ack pair client server next-sequence
+  expect-equals (free + mss) client.send-free-bytes
+  expect-equals mss client.unacknowledged-bytes
+  expect (pair.a-effects.take-first is TransmitEffect)
+  expect pair.a-effects.is-empty
+
+  // Closing and reopening the window with the same ACK must not count
+  // toward fast retransmit, even with another segment outstanding.
+  deliver-ack pair client server next-sequence --window=0
+  expect-equals 0 client.statistics["send-window"]
+  expect-not-null client.persist-deadline-us_
+  deliver-ack pair client server next-sequence
+  expect-equals server.policy.receive-capacity client.statistics["send-window"]
+  expect-null client.persist-deadline-us_
+  expect-equals 0 client.statistics["duplicate-acks"]
+  deliver-ack pair client server next-sequence
+  expect-equals 1 client.statistics["duplicate-acks"]
+  expect-equals (free + mss) client.send-free-bytes
+  expect pair.a-effects.is-empty
+
+deliver-ack pair/Pair client/TcpConnection server/TcpConnection acknowledgment/int
+    --payload/ByteArray=#[] --window/int=server.policy.receive-capacity -> none:
+  ack := tcp.build server.local-address client.local-address server.local-port client.local-port
+      client.receive-next_
+      acknowledgment
+      tcp.FLAG-ACK
+      window
+      (PacketView payload)
+  packet := ipv4.build server.local-address client.local-address tcp.PROTOCOL-NUMBER (PacketView ack) --identification=0
+  frame := ethernet.build pair.a.hardware-address pair.b.hardware-address ethernet.ETHERTYPE-IPV4 (PacketView packet)
+  pair.a.handle-frame frame pair.now pair.a-effects
 
 /**
 Closing a no-delay connection while data is still unsent must deliver the
@@ -551,6 +607,45 @@ test-read-ownership:
   second := pair.b.tcp-read server pair.now pair.b-effects
   expect-equals (ByteArray 1460) second
   expect-equals bytes first
+
+/** RPC replies can outlive the receive chunks that supplied them. */
+test-transfer-reads:
+  pair := Pair --tcp-policy=(TcpPolicy --transfer-reads)
+  parts := connect pair
+  client/TcpConnection := parts[1]
+  server/TcpConnection := parts[2]
+  mss := client.send-mss
+  payload := ByteArray (2 * mss): (it * 7 + it / 253) & 0xff
+  pair.a.tcp-write client payload pair.now pair.a-effects
+  pair.pump
+  first := pair.b.tcp-read server pair.now pair.b-effects
+  expect-equals 1 pair.b.chunk-pool_.free-count_
+  second := pair.b.tcp-read server pair.now pair.b-effects --max-size=128
+  third := pair.b.tcp-read server pair.now pair.b-effects
+  expect-equals 2 pair.b.chunk-pool_.free-count_
+  pair.pump
+  pair.a.tcp-write client (ByteArray payload.size) pair.now pair.a-effects
+  pair.pump
+  expect-equals 0 pair.b.chunk-pool_.free-count_
+  expect-equals payload[..mss] first
+  expect-equals payload[mss..mss + 128] second
+  expect-equals payload[mss + 128..] third
+  expect-equals (ByteArray payload.size) (pair.b.tcp-read server pair.now pair.b-effects --max-size=payload.size)
+
+/** Covers new sends and retransmissions after a partial acknowledgment. */
+test-queue-tail:
+  queue := ChunkQueue_ 4096 ChunkPool_
+  queue.append-owned #[0, 1, 2, 3]
+  queue.append-owned #[4, 5, 6, 7, 8]
+  queue.consume 2
+  target := ByteArray 6
+  queue.copy-to target 1 3 4
+  expect-equals #[0, 5, 6, 7, 8, 0] target
+  queue.copy-to target 0 0 6
+  expect-equals #[2, 3, 4, 5, 6, 7] target
+  queue.consume 3
+  queue.copy-to target 0 0 4
+  expect-equals #[5, 6, 7, 8, 6, 7] target
 
 test-simultaneous-open:
   pair := Pair

@@ -13,7 +13,7 @@ import system.api.network show NetworkService NetworkServiceClient
 import system.api.wifi show WifiServiceClient
 
 import .tcpip-proxy-test show TestProvider
-import ..system.extensions.esp32.wifi-tcpip show RawWifiServiceProvider WifiConfiguration_ WifiBudget_
+import ..system.extensions.esp32.wifi-tcpip show RawWifiServiceProvider WifiConfiguration_ WifiBudget_ WifiBudgetPolicy_
 
 STATION-ADDRESS ::= #[192, 0, 2, 1]
 STATION-PEER ::= #[192, 0, 2, 2]
@@ -22,6 +22,7 @@ AP-PEER ::= #[200, 200, 200, 2]
 
 main:
   test-memory-pressure
+  test-memory-recovery
   test-scan-records
   test-proxy-network-close
   test-proxy-network-close --link-failure
@@ -35,19 +36,53 @@ test-memory-pressure:
   critical := WifiBudget_.CRITICAL
   kib := 1024
   // Either measure can tighten the budget, even with ample total memory.
-  expect-equals normal (normal.select (56 * kib) (32 * kib))
-  expect-equals constrained (normal.select (55 * kib) (48 * kib))
-  expect-equals constrained (normal.select (90 * kib) (31 * kib))
-  expect-equals critical (normal.select (90 * kib) (15 * kib))
-  expect-equals critical (constrained.select (31 * kib) (24 * kib))
+  expect-equals normal (normal.select --free=(56 * kib) --largest=(32 * kib))
+  expect-equals constrained (normal.select --free=(55 * kib) --largest=(48 * kib))
+  expect-equals constrained (normal.select --free=(90 * kib) --largest=(31 * kib))
+  expect-equals critical (normal.select --free=(90 * kib) --largest=(15 * kib))
+  expect-equals critical (constrained.select --free=(31 * kib) --largest=(24 * kib))
   // Require headroom on both measures before reopening the queues.
-  expect-equals critical (critical.select (43 * kib) (32 * kib))
-  expect-equals critical (critical.select (90 * kib) (23 * kib))
-  expect-equals constrained (critical.select (44 * kib) (24 * kib))
-  expect-equals constrained (constrained.select (71 * kib) (48 * kib))
-  expect-equals constrained (constrained.select (90 * kib) (47 * kib))
-  expect-equals normal (constrained.select (72 * kib) (48 * kib))
-  expect-equals normal (critical.select (96 * kib) (80 * kib))
+  expect-equals critical (critical.select --free=(43 * kib) --largest=(32 * kib))
+  expect-equals critical (critical.select --free=(90 * kib) --largest=(23 * kib))
+  expect-equals constrained (critical.select --free=(44 * kib) --largest=(24 * kib))
+  expect-equals constrained (constrained.select --free=(67 * kib) --largest=(48 * kib))
+  expect-equals constrained (constrained.select --free=(90 * kib) --largest=(47 * kib))
+  expect-equals normal (constrained.select --free=(68 * kib) --largest=(48 * kib))
+  expect-equals normal (critical.select --free=(96 * kib) --largest=(80 * kib))
+
+test-memory-recovery:
+  normal := WifiBudget_.NORMAL
+  constrained := WifiBudget_.CONSTRAINED
+  critical := WifiBudget_.CRITICAL
+  policy := WifiBudgetPolicy_
+  sample := :: | free/int largest/int |
+    policy.sample --free=(free * 1024) --largest=(largest * 1024)
+
+  // Two samples after releasing application buffers can restore the full budget.
+  expect-equals critical (sample.call 22 12)
+  expect-equals critical (sample.call 70 60)
+  expect-equals normal (sample.call 70 60)
+
+  // Mixed samples support only the smaller budget until normal headroom persists.
+  expect-equals critical (sample.call 22 12)
+  expect-equals critical (sample.call 44 24)
+  expect-equals constrained (sample.call 70 60)
+  expect-equals normal (sample.call 70 60)
+  expect-equals critical (sample.call 22 12)
+  expect-equals critical (sample.call 70 60)
+  expect-equals constrained (sample.call 44 24)
+  expect-equals constrained (sample.call 70 60)
+  expect-equals normal (sample.call 70 60)
+
+  // Either measure can interrupt recovery and the lower threshold holds normal.
+  expect-equals constrained (sample.call 55 48)
+  expect-equals constrained (sample.call 68 48)
+  expect-equals constrained (sample.call 68 47)
+  expect-equals constrained (sample.call 68 48)
+  expect-equals constrained (sample.call 67 60)
+  expect-equals constrained (sample.call 68 48)
+  expect-equals normal (sample.call 68 48)
+  expect-equals normal (sample.call 56 32)
 
 test-scan-records:
   bssid-a := #[1, 2, 3, 4, 5, 6]

@@ -31,6 +31,7 @@ class Networks:
 
 main:
   test-tcp
+  with-timeout --ms=5000: test-owned-write-after-wakeup
   test-keep-alive
   test-udp
   test-multicast
@@ -69,6 +70,35 @@ test-tcp:
     expect-equals payload received
     expect-equals payload.size done.get
     client.close
+    server.close
+  finally:
+    networks.close
+
+/** Rechecks ownership when a larger send budget wakes a blocked writer. */
+test-owned-write-after-wakeup:
+  networks := Networks
+  try:
+    server := networks.b.tcp-listen 8080
+    client := (networks.a.tcp-connect "10.0.0.2" 8080) as TcpSocket_
+    accepted := server.accept
+    connection := client.connection_
+    // Close the peer's receive window so that the next writes stay queued.
+    client.out.write (ByteArray 5840)
+    while connection.send-window_ != 0 or connection.unacknowledged-bytes != 0:
+      sleep --ms=1
+    networks.a.stack-do: | stack now effects |
+      stack.set-tcp-buffer-limits now effects --bytes=1460
+    expect-equals 1460 (client.write-owned (ByteArray 2048))
+    payload := ByteArray.external 1024
+    done := monitor.Latch
+    task:: done.set (client.write-owned payload)
+    while not connection.writer-blocked_: sleep --ms=1
+    networks.a.stack-do: | stack now effects |
+      stack.set-tcp-buffer-limits now effects --bytes=2920
+    expect-equals 1024 done.get
+    expect-identical payload connection.send-queue_.tail-chunk_.bytes
+    client.close
+    accepted.close
     server.close
   finally:
     networks.close

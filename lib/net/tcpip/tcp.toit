@@ -44,6 +44,8 @@ MAX-SACK-BLOCKS_ ::= 3
 class TcpPolicy:
   receive-capacity/int
   send-capacity/int
+  /** Prepares bulk read results for transfer to another process. */
+  transfer-reads/bool
   /** Caps the initial congestion window in full-sized segments. */
   initial-segments/int
   /** Lower bound on path MTU learned from ICMP. */
@@ -67,6 +69,7 @@ class TcpPolicy:
   constructor
       --.receive-capacity=5840
       --.send-capacity=5840
+      --.transfer-reads=false
       --.initial-segments=4
       --.minimum-path-mtu=128
       --.maximum-flights=16
@@ -239,6 +242,13 @@ class ChunkQueue_:
   copy-to target/ByteArray at/int offset/int count/int -> none:
     if not 0 <= offset <= size - count: throw "OUT_OF_BOUNDS"
     if count == 0: return
+    // A new send often consists of the most recently queued RPC buffer.
+    // Locate it from the end, even if the first chunk was partially ACKed.
+    last := tail-chunk_
+    tail-offset := last.size - (size - offset)
+    if tail-offset >= 0:
+      target.replace at last.bytes tail-offset (tail-offset + count)
+      return
     skip := head_ + offset
     chunk := head-chunk_
     while chunk:
@@ -255,16 +265,18 @@ class ChunkQueue_:
       chunk = chunk.next
 
   /** Removes and returns up to $max-size bytes from the front. */
-  take max-size/int -> ByteArray:
+  take max-size/int --transfer/bool=false -> ByteArray:
     count := size < max-size ? size : max-size
     first := head-chunk_
-    if first and head_ == 0 and count == first.bytes.size:
+    if not transfer and first and head_ == 0 and count == first.bytes.size:
       // Hand a whole segment directly to the reader. Do not recycle it.
       head-chunk_ = first.next
       if not head-chunk_: tail-chunk_ = null
       size -= count
       return first.bytes
-    result := ByteArray count
+    // The message encoder inlines up to 128 bytes. For larger RPC replies
+    // fill transferable storage directly and keep the receive chunks for reuse.
+    result := transfer and count > 128 ? (ByteArray.external count) : (ByteArray count)
     copy-to result 0 0 count
     consume count
     return result
@@ -578,7 +590,7 @@ class TcpConnection:
     if receive-queue_.size == 0:
       if eof-received_: return #[]
       return null
-    result := receive-queue_.take max-size
+    result := receive-queue_.take max-size --transfer=policy.transfer-reads
     // Keep the advertised right edge fixed until enough data has drained.
     // Each byte consumed lets us retire one byte of previously offered space.
     target := receive-target_
@@ -838,7 +850,7 @@ class TcpConnection:
   process-ack_ segment/wire.Packet acknowledgment/int now-us/int effects/Effects -> none:
     payload-size := segment.payload-size
     if serial.less send-una_ acknowledgment:
-      acknowledge-new_ acknowledgment now-us effects
+      acknowledge-new_ acknowledgment now-us effects --sequence-count=(serial.distance send-una_ acknowledgment)
       if state == STATE-CLOSED: return
     else if acknowledgment == send-una_ and payload-size == 0 and
         (segment.flags & wire.FLAG-FIN) == 0 and
@@ -856,10 +868,10 @@ class TcpConnection:
     update-send-window_ segment.sequence-number acknowledgment segment.window now-us
 
   /** Processes an acknowledgment of new data, $acknowledgment > SND.UNA. */
-  acknowledge-new_ acknowledgment/int now-us/int effects/Effects -> none:
+  acknowledge-new_ acknowledgment/int now-us/int effects/Effects --sequence-count/int -> none:
     was-recovering := congestion_.in-fast-recovery
     partial := was-recovering and serial.less acknowledgment recovery-end_
-    payload-acknowledged := acknowledge-flights_ acknowledgment now-us
+    payload-acknowledged := acknowledge-flights_ acknowledgment now-us --remaining=sequence-count
     rto_.acknowledged
     send-una_ = acknowledgment
     if payload-acknowledged > 0:
@@ -881,9 +893,14 @@ class TcpConnection:
     if fin-sequence_ and serial.less fin-sequence_ acknowledgment:
       fin-acknowledged_ now-us effects
 
-  update-send-window_ sequence/int acknowledgment/int window/int now-us/int -> none:
-    if serial.less send-wl1_ sequence or
-        (send-wl1_ == sequence and serial.less-equal send-wl2_ acknowledgment):
+  update-send-window_ sequence/int acknowledgment/int window/int now-us/int
+      --ack-base/int=acknowledgment -> none:
+    // On a one-way upload SEG.SEQ usually stays fixed. The fast path has
+    // already proved that ACK is at or ahead of its previous SND.UNA.
+    newer := send-wl1_ == sequence
+        ? (send-wl2_ == ack-base or (serial.less-equal send-wl2_ acknowledgment))
+        : (serial.less send-wl1_ sequence)
+    if newer:
       send-window_ = window
       send-wl1_ = sequence
       send-wl2_ = acknowledgment
@@ -923,22 +940,24 @@ class TcpConnection:
     if state != STATE-ESTABLISHED or sequence != receive-next_: return false
     if out-of-order_.size > 0 or peer-fin-sequence_ or (reader-closed_ and size > 0): return false
     if size > receive-window_: return false
-    new-ack := acknowledgment != send-una_
-    if new-ack:
-      if not (serial.less send-una_ acknowledgment and serial.less-equal acknowledgment send-next_):
-        return false
-      if congestion_.in-fast-recovery or fin-sequence_: return false
-    else if size == 0 and flights_.size > 0:
-      // A duplicate ACK or window update needs the general path.
+    ack-base := send-una_
+    sequence-count := 0
+    if acknowledgment != ack-base:
+      sequence-count = serial.distance ack-base acknowledgment
+      // With the SYN retired and no FIN outstanding, all outstanding sequence bytes are payload.
+      if sequence-count > flight-bytes_ or congestion_.in-fast-recovery or fin-sequence_: return false
+    else if size == 0 and flights_.size > 0 and window > 0 and window == send-window_:
+      // Only a duplicate ACK needs congestion processing on the general path.
+      // A pure window update can proceed without parsing the packet again.
       return false
     if keepalive_:
       keepalive-probes-sent_ = 0
       keepalive-deadline-us_ = now-us + policy.keepalive-idle-us
-    if new-ack:
-      acknowledge-new_ acknowledgment now-us effects
+    if sequence-count > 0:
+      acknowledge-new_ acknowledgment now-us effects --sequence-count=sequence-count
     else if size > 0:
       congestion_.reset-duplicate-acks
-    update-send-window_ sequence acknowledgment window now-us
+    update-send-window_ sequence acknowledgment window now-us --ack-base=ack-base
     if size > 0:
       was-readable := receive-queue_.size > 0
       receive-queue_.append data from (from + size)
@@ -951,10 +970,9 @@ class TcpConnection:
     return true
 
   /** Removes acknowledged flights and returns the acknowledged payload bytes. */
-  acknowledge-flights_ acknowledgment/int now-us/int -> int:
+  acknowledge-flights_ acknowledgment/int now-us/int --remaining/int -> int:
     // Flights cover contiguous sequence space from SND.UNA. Work in lengths
     // to avoid computing a potentially boxed end sequence for each flight.
-    remaining := serial.distance send-una_ acknowledgment
     payload := 0
     sampled := false
     while remaining > 0 and flights_.size > 0:
@@ -1169,16 +1187,15 @@ class TcpConnection:
       unsent := unsent-bytes_
       if unsent == 0: break
       in-flight := flight-bytes_
-      usable-window := send-window_ - in-flight
-      if usable-window < 0: usable-window = 0
-      allowance := congestion_.send-allowance flight-bytes_ send-window_
-      if congestion_.duplicate-acks > 0 and congestion_.duplicate-acks < 3 and not congestion_.in-fast-recovery:
-        // RFC 3042 Limited Transmit.
-        allowance = max allowance (min (2 * send-mss_) usable-window)
+      allowance := congestion_.send-allowance in-flight send-window_
+      duplicates := congestion_.duplicate-acks
+      if 0 < duplicates < 3 and not congestion_.in-fast-recovery:
+        // RFC 3042 Limited Transmit can exceed the congestion window.
+        // The normal allowance already respects the peer's window.
+        allowance = max allowance (min (2 * send-mss_) (send-window_ - in-flight))
       amount := unsent
       if send-mss_ < amount: amount = send-mss_
       if allowance < amount: amount = allowance
-      if usable-window < amount: amount = usable-window
       if amount <= 0: break
       full := amount == send-mss_
       if not no-delay_ and not full and in-flight > 0:
@@ -1196,7 +1213,7 @@ class TcpConnection:
       sws-deadline-us_ = null
       sws-override_ = false
       sent++
-      if congestion_.duplicate-acks > 0 and not congestion_.in-fast-recovery: break
+      if amount == unsent or (duplicates > 0 and not congestion_.in-fast-recovery): break
     if pending-fin_ and unsent-bytes_ == 0:
       in-flight := flight-bytes_
       if send-window_ - in-flight > 0:

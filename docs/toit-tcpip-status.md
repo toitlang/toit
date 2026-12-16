@@ -85,13 +85,19 @@ and TCP recovery after an ICMPv6 Packet Too Big message.
   Parsing and checksums read that buffer directly. The reactor releases it
   after each frame, and the stack copies only the bytes it retains. Link
   transitions drop queued frames and keep the active borrow valid until
-  frame handling finishes. A read of one whole receive chunk can transfer
-  its storage directly to the application. Each UDP recipient owns its
-  payload and address bytes.
+  frame handling finishes. Direct sockets can hand a whole receive chunk to
+  the application. Wi-Fi sockets served through RPC use `TcpPolicy` with
+  `--transfer-reads`. Reads above 128 bytes fill an external reply buffer
+  directly so the message encoder can transfer a standalone allocation
+  without another payload copy. The receive queue reuses its own chunks.
+  Each UDP recipient owns its payload and address bytes.
 - The stack builds outgoing frames in reusable storage. ESP-IDF takes one
   copy when handing the frame to the Wi-Fi driver. Proxied sends copy the
   application data into the service message so TCP writes and UDP sends
-  leave the caller's buffers reusable. UDP sends that fit the link MTU
+  leave the caller's buffers reusable. When a full queue wakes a writer,
+  TCP checks again whether it can keep the whole RPC argument. If only a
+  prefix fits, it copies that prefix and reports the partial write.
+  UDP sends that fit the link MTU
   write the payload and checksum directly into the transmit frame.
 - Timers are absolute microsecond deadlines in one heap; the reactor sleeps
   until the earliest one or until the link or a socket call wakes it.
@@ -164,15 +170,17 @@ chunk cache and Wi-Fi receive queue.
 
 | Budget | TCP bytes per direction per socket | Maximum socket read | Cached chunks | Wi-Fi RX frames | GC target |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Normal | 5840 | 5840 | 4 | 12 | 40 KiB |
-| Constrained | 2920 | 2920 | 1 | 6 | 32 KiB |
+| Normal | 5840 | 5840 | 4 | 12 | 32 KiB |
+| Constrained | 2920 | 2920 | 1 | 6 | 28 KiB |
 | Critical | 1460 | 1460 | 0 | 3 | 24 KiB |
 
 Free memory below 56 KiB or a largest block below 32 KiB triggers
 constrained mode. Below 32 KiB free or a largest block below 16 KiB the
-provider enters critical mode. Recovery requires two consecutive samples
-with headroom. Leaving critical mode requires 44 KiB free and a 24 KiB
-block. Returning to normal requires 72 KiB free and a 48 KiB block.
+provider enters critical mode. Recovery uses the largest budget supported
+by both of the last two samples. Leaving critical mode requires 44 KiB
+free and a 24 KiB block. Returning to normal requires 68 KiB free and a
+48 KiB block. Two qualifying samples can take the provider directly from
+critical to normal. The GC targets leave the system heap ceiling intact.
 
 TCP throttles new writes and preserves unacknowledged bytes. It retires
 previously advertised receive space as the application reads, keeping the
@@ -352,6 +360,53 @@ markers. Across two runs, the longest observed free run grew from 12 and
 change across the settling intervals. The experiment excludes packing time
 from the upload rate and does not measure a general VM compactor.
 
+## TCP buffer and ACK changes (classic ESP32, 2026-12-16)
+
+The [two-board benchmark](../examples/tcpip/README.md) used the same
+station application snapshot and the same lwIP SoftAP, reset between
+firmware runs. Each run opened five connections, each carrying 256 KiB
+in both directions with checksum verification and 50 single-byte echoes.
+Rates and RTT are medians. Memory numbers are the lowest observed free
+heap and largest contiguous block across all five rounds, in KiB.
+
+| Station | Download (kbit/s) | Upload (kbit/s) | RTT (ms) | Download free / largest | Upload free / largest |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Previous Toit (`3eba49d55`) | 401 | 267 | 40.9 | 62.4 / 48 | 56.7 / 52 |
+| Toit with transferable reads, revised budgets and TCP fast paths | 478 | 362 | 41.4 | 65.1 / 56 | 63.1 / 56 |
+
+Wi-Fi variation is substantial. The final firmware ranged from 354 to
+612 kbit/s down and 305 to 425 kbit/s up. An intermediate build with
+the memory changes and the first ACK changes ran at 389 and 258 kbit/s
+before the previous firmware was retested. The trials cannot isolate
+the contribution of each change.
+
+For context, an earlier five-round run on the same pair with the current
+VM and the lwIP provider measured 280 kbit/s down and 354 kbit/s up. It
+had 90.0 KiB free after association and minima of 78.5 KiB during download
+and 64.0 KiB during upload. The final Toit build had 96.3 KiB free after
+association and 96.1 KiB after closing each socket and collecting. The
+separate runs do not establish which stack is faster on a faster link.
+
+The [virtual benchmark](../examples/tcpip/bench-virtual.toit) ran on
+Linux using the same optimized VM and benchmark source with each SDK
+library revision. Four runs of five rounds per revision alternated in
+ABBA order, with 4 MiB in each direction per round. Median download
+rates were 193.6 and 197.7 Mbit/s, median uploads 192.0 and 198.0 Mbit/s.
+These results cover direct sockets and both TCP endpoints. For an ESP32
+station with a Linux peer, use the [LAN benchmark](../examples/tcpip/linux-peer.md).
+
+The extended [pressure test](../examples/tcpip/pressure.md) used 1 KiB
+external arrays. The final firmware wrote 416, 251, 186, 197, 184 and
+417 kbit/s at 0, 32, 48, 56, 64 and 0 KiB held, respectively. At 64 KiB
+the minimum sampled free heap was 8.9 KiB and the minimum largest block
+was 4 KiB. After release these rose to 66.6 and 60 KiB. Each stage times
+only 42 or 43 KiB of writes. The peer verified the entire upload.
+
+Both boards also passed the [simultaneous radio test](../examples/tcpip/dual-wifi.md)
+on the final build. With station, SoftAP and ESP-NOW open, the minimum
+sampled free memory was 51.0 KiB and the smallest observed largest block
+was 44 KiB. Each original link survived closure of the additional interfaces.
+
 ## Five-round comparison with the shared radio (classic ESP32, 2026-12-15)
 
 The [SoftAP benchmark](../examples/tcpip/README.md) ran the same station
@@ -402,8 +457,8 @@ single-interface compatibility and teardown adjustments.
 
 The experimental 40 KiB hard limit exhausted the system process during
 a 256 KiB transfer with both interfaces and ESP-NOW open, despite 64 KiB
-of free system memory. The firmware now targets 40 KiB for collection
-and lets a larger live set grow up to the original boot-time ceiling
+of free system memory. The next revision used 40 KiB as a collection
+target and let a larger live set grow up to the original boot-time ceiling
 (at most 64 KiB). Without PSRAM it limits dynamic TX buffers to eight and
 reduces static RX buffers to six if that covers the block-ACK window.
 
@@ -460,7 +515,7 @@ cover those final changes.
 
 ## Historical measurements (classic ESP32, 2026-09-23)
 
-`examples/tcpip/bench-peer.toit` on a Linux host and `bench-device.toit` on
+The original `examples/tcpip/bench-peer.toit` on Linux and `bench-device.toit` on
 the board, 256 KiB each way over Wi-Fi, TCP buffers 5840/5840 like lwIP:
 
 | Firmware | Download | Upload | TCP RTT | Free heap after |
