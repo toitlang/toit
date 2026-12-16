@@ -6,7 +6,20 @@ Durable copy, scripts, programs and logs:
 `opentoit-sandbox-artifacts/gc-gen-device/`. No proof, theorem, assumption
 text or model-checker harness changed.
 
-RESULTS: section 3 (filled in below).
+Short version (section 9): the classic-ESP32 rig boards were absent, so
+the device runs are on the ESP32-C6 with a classic ESP32's free memory.
+The proved compacting collector alone costs 3.1-11x the C++ collector's
+GC cycles (proxy: holds). Of the combined modes only the evacuating one
+reaches the C++ collector (0.99-1.07x summed; aging 25: 1.03x), the sweep
+mode 1.45-1.66x; per workload 0.55-1.84x, not the proxy's 0.19-1.0x.
+New on the device: the longest collection is 1.3-3.7x the C++'s (up to
+47 ms on 90 KB live). Memory: peak heap 1.0-2.1x, but no less free
+system memory, a larger live set fits, and dl60 never ran out of memory in
+the soak (the C++ collector: 8 of 17 rounds). Firmware +15.7 KB over the
+compacting build, tables 4-6 KB per heap. Device default if the owner
+approves the texts: `rust-minor-evacuate-all`, aging 25 %, tails as waste,
+the policy's young space, slot room 256 words. No classic-ESP32 run yet
+(section 10).
 
 ## 1. What a device build needed [done]
 
@@ -279,3 +292,162 @@ me's dl60 cycles); `mark-scan` (the mark walk by words) and `fused-slide`
 heaps of at most 40 pages is a binary search of 5-6 steps; `large-mark-stack`
 (1024 entries against 64) costs 4 KB of stack-like memory per collection.
 None was enabled (none was needed to build); not measured.
+
+## 6. The device perfbench set (C6, 3 runs each) [measured]
+
+`progs/suite/perfbench.toit` with its provider container (the earlier
+device rounds' set), as the boot container WITHOUT the ballast (about
+250 KB free on the C6: more room than a classic ESP32 has). Per benchmark
+the median over the 3 runs of the per-run medians (gen: us; the others:
+against gen); the per-run medians of every configuration lie within 1 %
+of each other. Last rows: the perfbench and provider heaps' collections
+and GC Mcyc (`logs/perf-c6.txt`, `logs/perf-c6.md`).
+
+| bench | gen | comp | minor | ms | msa | me | mea | me-y0a25 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| rpc-200 | 311630 | 1.01 | 1.02 | 1.00 | 1.02 | 1.02 | 1.00 | 1.00 |
+| rpc-echo-50 | 92105 | 0.97 | 1.03 | 0.98 | 1.04 | 0.99 | 0.99 | 0.98 |
+| yield-2k | 20526 | 1.05 | 1.04 | 1.07 | 1.06 | 1.03 | 1.01 | 1.01 |
+| tasks-1k | 266347 | 1.00 | 1.00 | 1.00 | 1.00 | 1.01 | 1.00 | 1.00 |
+| tison-2k | 86434 | 0.96 | 0.98 | 0.92 | 0.96 | 0.91 | 0.98 | 0.98 |
+| json | 266389 | 0.92 | 0.92 | 0.90 | 0.91 | 0.90 | 0.91 | 0.90 |
+| json-encode-30 | 95425 | 0.98 | 0.99 | 0.99 | 0.99 | 0.96 | 0.99 | 0.98 |
+| json-decode-30 | 138584 | 0.94 | 0.96 | 0.94 | 0.95 | 0.94 | 0.95 | 0.95 |
+| map-set | 141592 | 0.80 | 0.84 | 0.78 | 0.82 | 0.81 | 0.82 | 0.81 |
+| map-int-1k | 66225 | 0.86 | 0.87 | 0.82 | 0.83 | 0.82 | 0.88 | 0.86 |
+| set-str-1k | 39608 | 0.84 | 0.84 | 0.82 | 0.82 | 0.81 | 0.75 | 0.74 |
+| interp-1k | 17157 | 1.00 | 1.02 | 0.95 | 0.95 | 0.95 | 0.98 | 0.95 |
+| strings | 146451 | 1.00 | 1.02 | 1.00 | 1.03 | 0.97 | 1.02 | 1.02 |
+| gc-n | 1295 | 0.10 | 0.11 | 0.10 | 0.10 | 0.10 | 0.10 | 0.10 |
+| gc-Mcyc | 200.413 | 0.26 | 0.29 | 0.19 | 0.22 | 0.20 | 0.25 | 0.24 |
+
+With room, every proved mode collects a tenth as often as the C++
+collector and spends 0.19-0.29x its GC cycles; the allocation-heavy items
+run 8-25 % faster (map-set, map-int, set-str, json), the rest within
+-9 % / +7 %. This is the opposite of gc-all-device's classic-ESP32 result
+for the compacting collector (perfbench 1.20-1.60x slower) and is not a
+contradiction of section 3: here the trusted heaps' room (up to 32 KB
+between collections) is available; under a classic ESP32's memory
+(section 3) it is not. On a classic ESP32 these items need the runs of
+section 10.
+
+## 7. Soaks (C6, 15 minutes each, one per configuration) [measured]
+
+The gendrv list again and again for 15 minutes on one boot
+(`progs/gendrv/gendrv-c6-soak.toit`; includes the untrusted gcload
+worker with its RPC loop each round; `logs/soak-c6.txt`):
+
+| config | rounds | workloads | failed (not dl90) | dl90 failed | faults | GC Mcyc per round | longest ms | least free / least largest block at a collection (KB) | free after the last round (KB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---:|
+| gen | 17 | 153 | **8 (dl60, out of memory)** | 17 of 17 | 0 | 1,239 | 20.9 | 15.0 / 4.0 | 85 |
+| me | 14 | 126 | 0 | 0 of 14 | 0 | 1,846 | 47.3 | 13.3 / 3.3 | 116 |
+| mea | 15 | 135 | 0 | 5 of 15 | 0 | 1,710 | 48.0 | 16.9 / 4.0 | 118 |
+| me, aging 25 | 15 | 135 | 0 | 3 of 15 | 0 | 1,737 | 47.7 | 16.0 / 3.4 | 121 |
+
+No crash, panic, reset or FATAL in any soak. With the C++ collector dl60
+ran out of memory in 8 of 17 rounds after the first few (the system's
+free memory after a round fell from 118 to 89 KB over the soak, its
+largest block stayed at 56 KB); with the proved modes it never did, and
+dl90 fit in most rounds. The free memory after a round falls by about
+2 KB per round with every collector (118 -> 89 KB with gen, 145 -> 120 KB
+with me): not the collector's (not investigated). The GC cycles per round
+are not comparable between gen and the others: gen's dl90 fails at once
+and its dl60 fails in half the rounds.
+
+## 8. Verify mode [tested]
+
+The heap verify mode (`TOIT_SANDBOX_GC_VERIFY`) is host-only code
+(`#ifndef TOIT_FREERTOS` in the glue) and does not exist on devices, so the
+pass ran on the 32-bit host with 4 kB pages (`tools/host-small-pages.sh`'s
+configuration plus the four proved-collector options,
+`scripts/host32-build.sh`) with the device knobs (`GEN_ROOM=256`, aging 50
++ tails as waste where the configuration has them; `scripts/host32-verify.sh`):
+the gendrv workloads (device-load 30 and 60, alloc 30, steady 40, alloc
+20 x 3, service 20 x 2, gcload strings and worker untrusted) in the modes
+comp, minor, minora, ms, msa, me, mea and ms with a one-page young space
+and aging: **64 of 64 runs passed** (36,829 minor collections, 23,553 of
+them aged, and 16,925 full ones checked before and after; no FATAL, no
+verify failure; `logs/host32-verify.txt`, `host32-verify-msy1.txt`).
+
+## 9. The answer
+
+**On a device-size heap the host proxy's first conclusion holds, its
+second only in part.** Measured on the ESP32-C6 with a classic ESP32's
+free memory (the classic boards were not connected):
+
+1. The proved compacting collector alone is not the right device collector
+   for allocating programs: 3.1-11x the C++ collector's GC cycles
+   (4.2x summed), +18 % to +49 % wall time, under memory pressure. Holds.
+2. A generational mode is worth having, but only the evacuating one
+   reaches the C++ collector: me 0.99x and mea 1.07x of its GC cycles
+   summed over the six trusted workloads (0.55-1.84x per workload), me
+   with aging 25 1.03x; the sweep mode 1.45-1.66x, compacting + minor
+   1.85-1.92x. The proxy's 0.19-1.0x "on every workload" does not hold:
+   the multi-process small heaps (alloc20x3, service20x2) stay at
+   0.9-1.8x, and the sandboxed heaps (16 KB quota) never run a minor
+   collection and cost 1.4-1.7x in every proved mode.
+3. Pauses are the regression the proxy did not show: the proved modes'
+   longest collection is 5.5-10 ms on the small workloads and 19-47 ms on
+   30-90 KB live sets, 1.3-3.7x the C++ collector's (2.3-3 ms scavenges,
+   9-21 ms old-space compactions).
+4. Memory: peak heap 1.0-2.1x the C++'s (aging 25: 1.39x summed); the
+   least free system memory at a collection is as good or better
+   (15-30 KB against 17-25 KB), and the proved modes fit a live set the
+   C++ collector does not (90 KB in about 128 KB free).
+5. Firmware: +15.7 KB flash over the compacting build (+26.9 KB over the
+   default), +256 B static DRAM, no IRAM; the collector's tables 4-6 KB
+   per heap (compacting alone: 1-1.4 KB).
+
+**Recommended device defaults, IF the owner approves the PROPOSED texts**
+(T1/T2 with aging, SMALLHEAPS.md 5.2/5.6, and the sweep/evacuate verdicts):
+the evacuating combined mode (`rust-minor-evacuate-all`), aging at **25 %**
+of a page, tails as waste **on**, the young space left to the trusted
+heaps' growth policy (no fixed young-space size: 1, 2 and 4 pages cost
+1.27-2.73x), slot room **256 words** (1 KB; 2.5-3.5 % fallbacks on the
+largest live sets). Not before: the pause regression (item 3) needs an
+owner's decision or the full collection's speed features (section 5),
+and the classic ESP32 runs of section 10.
+
+## 10. Failures, and what remains
+
+- No crash, panic, reset, FATAL or verify failure in any device run
+  (24 + 30 gendrv boots, 24 perfbench boots, four 15-minute soaks) or
+  host verify run. Out of memory (exit 1, by design): dl90 with the C++
+  collector, minor, minora and ms in every run, with me-y1a50 and
+  me-y4a25 in 2 of 3, me-y4a50 in 3 of 3.
+- One build-time defect found and fixed in my own measurement code: ESP-IDF's
+  heap_caps local-minimum monitor faults with the VM's allocator
+  (cmpctmalloc: a store fault in `multi_heap_reset_minimum_free_bytes` on
+  the C6); GCDEV records the least largest free block instead.
+- NOT done: any run on a classic ESP32 (the rig boards were absent the
+  whole session). To do on the rig: `scripts/fw-gen.sh x-gen x-comp x-me
+  x-mea x-me-y0a25` (TARGET=esp32), then `scripts/run-gen.sh b1 esp32
+  <configs>` and the same on b2 (the driver without ballast:
+  `progs/gendrv/gendrv.toit`), the perf kind likewise, and the
+  `soak` kind (`progs/gendrv/gendrv-soak.toit`, no ballast).
+- Not measured: the host-only speed features on a device (section 5);
+  the soak with WiFi; a pause bound.
+
+## 11. Checks
+
+- Default device build unchanged: `scripts/cmp-loaded.sh f2base f2` at
+  b0e02ad1a and again at 7ecffc5f3: 16 loaded sections identical,
+  `.flash.appdesc` differs in the git-describe string only.
+- `verified/check.sh --only no-python,epoch,epoch-self-test,contracts,layout-device`:
+  passed (`logs/check-sections.log`); no epoch input changed (`heap.h`,
+  `two_space_heap.h` are reviewed non-inputs).
+- `verified/cxx/annotated/render.sh --check`: ok. `run.sh --quick
+  heap-quota-rust` (the jobs that extract `src/sandbox_gc.cc`): 33 ok.
+  `run.sh --quick gc-rebuild`: 14 ok, 8 FAIL with a parsing error in
+  `gc-rebuild-sweep*` (`use of undeclared identifier
+  'rust_sweep_cycle_next'`): PRE-EXISTING on the base (that function came
+  with bfaefb8a4, gc/gen-sweep, and the harness has no stub for it); not
+  touched here (the harnesses are out of this work's scope). The full
+  `run.sh --quick gc-` did not finish within 50 minutes next to other
+  agents' slow runs.
+- The host preprocessed text of `src/heap.cc`, `heap.h`,
+  `two_space_heap.h` is unchanged (every addition is under
+  `TOIT_GC_DEVICE_STATS` or `TOIT_ESP32`); `src/sandbox_gc.cc` changes on
+  hosts only by the three casts in print statements.
+- Verify-mode pass: section 8. Nothing under `verified/` changed but this
+  file and `verified/CMakeLists.txt`; no proof, no trusted text.
