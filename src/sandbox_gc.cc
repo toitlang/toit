@@ -3676,7 +3676,7 @@ void TwoSpaceHeap::rust_gen_age_page(Chunk* chunk, uword used) {
 // referred to a young object before the collection (gage::
 // theorem_aging_remembered), so its header card was dirty then (T1's E7)
 // and stays so (gage::age_cards_ok holds with the card bytes unchanged:
-// gage_none::lemma_age_cards_unchanged); the kept page's own card bytes are
+// gagekept::lemma_age_cards_unchanged); the kept page's own card bytes are
 // not read while it is young and are cleared when it is promoted. Nothing
 // here reads a slot or an object, so what ran since the write-back (verify
 // mode's walk may shrink a stack in place) cannot mislead it. Returns
@@ -4043,7 +4043,7 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   // empty as the fresh page, the others freed.
   for (uword i = 0; i < nf_; i++) GcMetadata::clear_mark_bits_for_chunk(chunks[i]);
   // Aging (PROPOSED, SMALLHEAPS.md section 5): the kept page stays young;
-  // no card byte is cleared.
+  // no card byte is written.
   if (heap->rust_gen_age(chunks, tused, nf_, tn_)) {
     heap->rust_gen_aged_++;
     heap->rust_gen_aged_bytes_ += live_bytes_;
