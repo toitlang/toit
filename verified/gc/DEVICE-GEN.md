@@ -34,6 +34,21 @@ C++ GC cycles, longest 28.9 ms) with 2.7 KB of the C6's scheduler stack
 left (B: 0.7 KB, A: 4.2 KB). Before it ships: collections also run on
 the NimBLE host task (4 KB) and under mbedTLS's allocation hook, unmeasured.
 
+**Stage 4** (sections 20-25, branch `gc/esp32-classic`): the same
+measurements on a **classic ESP32** with its real memory (no ballast).
+Compacting alone: 3.6-11.4x the C++ GC cycles (4.49x): as on the C6. The
+evacuating combined mode is NOT at parity there: me-y0a25 1.84x, A 1.77x,
+C 1.56x (C6: 1.07 / 0.84-0.88 / 0.69x): the proved configurations leave
+71-75 KB free at the driver's start (C++: 106.5 KB), the heaps run at their
+limit and minor collections fall back to full compactions when no
+to-space page is free; the C6's ballast hid both. With the same start
+memory the C++ collector fails 30-60 KB live sets that the proved modes
+complete. Longest collection C 1.57x, A 1.85x the C++'s; perfbench GC
+cycles 0.62-0.77x; in 15-minute soaks A and C each had one
+system-process out-of-memory restart (C++: none); C overflows the NimBLE
+task's stack on a BLE scan callback that collects (STACK-DEPTH.md
+section 7). One table per conclusion: section 24.
+
 Short version (section 9): the classic-ESP32 rig boards were absent, so
 the device runs are on the ESP32-C6 with a classic ESP32's free memory.
 The proved compacting collector alone costs 3.1-11x the C++ collector's
@@ -929,7 +944,7 @@ obligation: months).
 
 ## 18. Classic ESP32, and what remains
 
-- **Classic ESP32**: built, not run (the rig boards were absent at every
+- **Classic ESP32** (*run in stage 4, sections 20-25*): built, not run (the rig boards were absent at every
   check). Firmware for the rig: `x-me-y0a25+all7` and `x-gen` (statistics,
   no phase patch; `TARGET=esp32 scripts/fw-gen.sh`), sizes in section 16;
   to run: `scripts/run-gen.sh b1 esp32 x-gen x-me-y0a25+all7` (driver
@@ -1099,7 +1114,7 @@ sections identical, `.flash.appdesc` differs in the version string only
 (`v2.0.0-1473-g144a89b6b` / `v2.0.0-1475-gc708d6757`; both checks
 rerun at c708d6757).
 
-**Classic ESP32**: built (`xn-me-y0a25+all6.m512` for the size,
+**Classic ESP32** (*run in stage 4, sections 20-25*): built (`xn-me-y0a25+all6.m512` for the size,
 `x-me-y0a25+all6.m512` with statistics for the rig), not run. To run:
 `scripts/run-gen.sh b1 esp32 x-gen x-me-y0a25+all6.m512` (and b2), and
 `mkpatch-ms.sh`'s counters (an `xm-` build) for the two scheduler
@@ -1357,7 +1372,7 @@ So on the classic ESP32:
 | compacting alone 3-11x the C++ GC cycles | 3.1-11x, 4.2x summed | 3.6-11.4x, 4.49x summed; wall +17 % to +97 % | **yes** |
 | evacuating combined mode about at parity, better with features | me 0.99x, me-y0a25 1.07x, A 0.84-0.88x, C 0.69x | me-y0a25 1.84x, A 1.77x, C 1.56x; per workload C 1.03-5.26x (dl30/dl60 1.03-1.06x; steady40 5.3x, service20x2 3.5x) | **no** (section 21: full collections at the limit and minor-collection fallbacks in the classic ESP32's tight, fragmented memory) |
 | longest collection 1.4-1.7x the C++'s | C 1.40x (28.9 / 20.7 ms), A 1.70x | C 1.57x (25.8 / 16.4 ms), A 1.85x, me 2.07x; dl60 alone C 1.66x, A 1.93x | **about** (0.15-0.2 higher) |
-| peak heap about 1.5x, least free system memory no worse | peaks 1.47-1.60x; least free 15-30 KB against 17-25 | peaks 1.20-1.25x (the heaps cannot grow); start memory 71-75 KB against 106.5 KB; least free at a collection 29-35 KB against 75-83 KB on the small and sandboxed workloads | **peak: lower ratio; least free: no, worse** |
+| peak heap about 1.5x, least free system memory no worse | peaks 1.47-1.60x; least free 15-30 KB against 17-25 | peaks 1.20-1.25x (the heaps cannot grow); start memory 71-75 KB against 106.5 KB; least free at a collection 7.5-35 KB against 51-83 KB on the small and sandboxed workloads | **peak: lower ratio; least free: no, worse** |
 | proved modes fit live sets the C++ collector cannot | dl90 completes with comp, me, mea; the C++ collector fails | dl90 fails with gen, me, A, C (comp completes); at the same start memory (section 23) the C++ collector fails dl30, dl60, alloc20x3, service20x2, the proved modes complete them | **yes, at 30-60 KB live instead of 90** |
 | perfbench (room): proved modes collect less | 0.10-0.11x the collections, 0.19-0.29x the GC cycles; times 0.74-1.07x | 0.16-0.21x the collections, 0.62-0.77x the GC cycles; times 0.88-1.14x (layout noise) | **yes, smaller gain** |
 | soak: no crash, proved modes keep dl60 alive | no crash or restart; C++ dl60 out of memory in 8 of 17 rounds | no crash; C++ dl60 out of memory in 4 of 16 rounds; **A and C: one system-process out-of-memory restart each** after 11-12 rounds | **no**: a restart the C6 did not show |
@@ -1378,7 +1393,7 @@ than the proved configurations leave on a classic ESP32 (71-75 KB at the
 driver's start against the C++ collector's 106.5 KB) and collected the
 other heaps. In the same memory, though, the C++ collector cannot run 30-60
 KB live sets that the proved modes complete (section 23). Pauses are
-1.6-1.9x the C++ collector's (C6: 1.4-1.7x). In 15-minute soaks both A
+1.6-2.1x the C++ collector's (C 1.6x, A 1.9x; C6: 1.4-1.7x). In 15-minute soaks both A
 and C hit one system-process out-of-memory restart (C6: none), and C
 overflows the NimBLE host task's 4 KB stack on the first BLE scan callback
 that collects (STACK-DEPTH.md section 7). Not before a device default can
