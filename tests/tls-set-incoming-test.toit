@@ -29,6 +29,16 @@ test-set-incoming:
   session.tls-set-incoming_ socket external 3
   expect-equals 0 external.size
 
+  // A slot cannot be handed to the socket as a malloc base. Keep its
+  // neighbors live through replacement and check the consumed array.
+  [512, 1024].do: | size |
+    neighbors := List 3: ByteArray.external size
+    neighbors[2][0] = 42
+    session.tls-set-incoming_ socket neighbors[1] 3
+    expect-equals 0 neighbors[1].size
+    session.tls-set-incoming_ socket neighbors[0] 0
+    expect-equals 42 neighbors[2][0]
+
   // Other byte arrays are copied.
   internal := ByteArray 10
   session.tls-set-incoming_ socket internal 3

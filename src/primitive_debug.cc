@@ -68,8 +68,7 @@ PRIMITIVE(object_histogram) {
     int size = object->size(program);
     if (is_byte_array(object) && ByteArray::cast(object)->has_external_address()) {
       ByteArray* byte_array = ByteArray::cast(object);
-      word tag = byte_array->external_tag();
-      if (tag == RawByteTag) {
+      if (byte_array->is_raw_bytes()) {
         ByteArray::Bytes bytes(byte_array);
         size += bytes.length();
       }

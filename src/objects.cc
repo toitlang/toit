@@ -38,9 +38,8 @@ bool Object::byte_content(Program* program, const uint8** content, word* length,
   }
   if (strings_only == STRINGS_OR_BYTE_ARRAYS && is_byte_array(this)) {
     const ByteArray* byte_array = ByteArray::cast(this);
-    // External byte arrays can have structs in them. This is captured in the external tag.
-    // We only allow extracting the byte content from an external byte arrays iff it is tagged with RawByteType.
-    if (byte_array->has_external_address() && byte_array->external_tag() != RawByteTag) return false;
+    // Resource proxies also use ByteArray headers but have no byte content.
+    if (!byte_array->is_raw_bytes()) return false;
     ByteArray::ConstBytes bytes(byte_array);
     *length = bytes.length();
     *content = bytes.address();
@@ -442,7 +441,7 @@ void Array::write_content(SnapshotWriter* st) {
 void ByteArray::write_content(SnapshotWriter* st) {
   Bytes bytes(this);
   if (bytes.length() > SNAPSHOT_INTERNAL_SIZE_CUTOFF) {
-    if (has_external_address() && external_tag() != RawByteTag) {
+    if (!is_raw_bytes()) {
       FATAL("Can only serialize raw bytes");
     }
     st->write_external_list_uint8(List<const uint8>(bytes.address(), bytes.length()));

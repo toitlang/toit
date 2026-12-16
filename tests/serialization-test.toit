@@ -60,7 +60,8 @@ main:
   test-throwing-process-send
   test-tison-throwing
   test-proxy-process-send
-  test-external-message-limit
+  test-external-message-limit 256
+  test-external-message-limit 1024
   test-many-large-copies
   test-nonowned-message-preflight
   test-message-ownership
@@ -141,13 +142,13 @@ test-message-ownership:
   finally:
     clear-system-message-handler_ TestMessageHandler.TYPE
 
-test-external-message-limit:
+test-external-message-limit size/int:
   // Transferred buffers and copied slices share the decoder's eight slots.
   // Transfers can't be inlined, so a ninth transfer fails. Copies beyond
   // the eight slots are inlined instead. A trailing guard keeps a broken
   // size pass from committing any transfers.
   10.repeat: | transferred |
-    buffers := List 9: ByteArray.external 256
+    buffers := List 9: ByteArray.external size
     message := List 9: | i |
       buffers[i].fill i
       i < transferred ? buffers[i] : buffers[i][1..]
@@ -160,8 +161,8 @@ test-external-message-limit:
       expect-throw "TOO_MANY_EXTERNALS":
         process-send_ process-current-id_ TestMessageHandler.TYPE message
     buffers.do: | buffer |
-      expect-equals 256 buffer.size
-      expect-equals buffer[0] buffer[255]
+      expect-equals size buffer.size
+      expect-equals buffer[0] buffer[size - 1]
 
 test-many-large-copies:
   // More long strings and byte arrays than a message has out-of-line slots

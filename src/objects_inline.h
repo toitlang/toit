@@ -56,6 +56,7 @@ word String::max_internal_size_in_program() {
 
 template<typename T>
 T* ByteArray::as_external() {
+  if (is_pooled()) FATAL("Cannot use a pool slot as a native resource");
   int min = T::tag_min;
   int max = T::tag_max;
   ASSERT(min <= external_tag());

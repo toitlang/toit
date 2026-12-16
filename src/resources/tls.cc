@@ -498,11 +498,11 @@ PRIMITIVE(set_incoming) {
   if (from < 0 || from > blob.length()) FAIL(INVALID_ARGUMENT);
   // is_byte_array is quite strict.  For example, COW byte arrays are not
   // byte arrays.
-  if (is_byte_array(incoming) && ByteArray::cast(incoming)->has_owned_external_memory()) {
+  auto* array = is_byte_array(incoming) ? ByteArray::cast(incoming) : null;
+  if (array != null && array->has_owned_external_memory()) {
     // We need to neuter the byte array and steal its external data.  The
     // socket frees the packet, so it must get the start of the allocation.
-    uint8* address = const_cast<uint8*>(blob.address());
-    ByteArray::cast(incoming)->neuter(process);
+    uint8* address = array->neuter(process);
     socket->set_incoming(address, blob.length());
     socket->set_from(from);
   } else {
@@ -518,6 +518,9 @@ PRIMITIVE(set_incoming) {
       memcpy(address, blob.address() + from, length);
     }
     socket->set_incoming(address, length);
+    if (array != null && array->is_pooled() && !array->is_pinned()) {
+      process->object_heap()->release_pooled_byte_array(array);
+    }
   }
   return process->null_object();
 }

@@ -278,6 +278,7 @@ class Scheduler {
   ProcessGroupList groups_;
 
   friend class Process;
+  friend class ProcessTest;  // Construct test processes under the scheduler lock.
 };
 
 } // namespace toit

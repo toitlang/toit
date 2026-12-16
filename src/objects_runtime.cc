@@ -29,9 +29,8 @@ bool Object::mutable_byte_content(Process* process, uint8** content, word* lengt
   *error = Error::from(process->program()->wrong_object_type());  // Default error if we return false.
   if (is_byte_array(this)) {
     auto byte_array = ByteArray::cast(this);
-    // External byte arrays can have structs in them. This is captured in the external tag.
-    // We only allow extracting the byte content from an external byte arrays iff it is tagged with RawByteType.
-    if (byte_array->has_external_address() && byte_array->external_tag() != RawByteTag) return false;
+    // Resource proxies also use ByteArray headers but have no byte content.
+    if (!byte_array->is_raw_bytes()) return false;
     ByteArray::Bytes bytes(byte_array);
     *length = bytes.length();
     *content = bytes.address();
@@ -98,8 +97,7 @@ bool Object::mutable_byte_content(Process* process, MutableBlob* blob, Error** e
 }
 
 uint8* ByteArray::neuter(Process* process) {
-  ASSERT(has_owned_external_memory());
-  ASSERT(external_tag() == RawByteTag);
+  if (!has_owned_external_memory()) FATAL("Cannot transfer a non-owned allocation");
   Bytes bytes(this);
   process->unregister_external_allocation(bytes.length());
   _set_external_address(null);
@@ -108,8 +106,7 @@ uint8* ByteArray::neuter(Process* process) {
 }
 
 void ByteArray::resize_external(Process* process, word new_length) {
-  ASSERT(has_external_address());
-  ASSERT(external_tag() == RawByteTag);
+  if (!has_owned_external_memory()) FATAL("Cannot resize a non-owned allocation");
   ASSERT(new_length <= _external_length());
   process->unregister_external_allocation(_external_length());
   process->register_external_allocation(new_length);

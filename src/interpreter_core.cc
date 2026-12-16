@@ -149,8 +149,7 @@ bool Interpreter::fast_at(Process* process, Object* receiver, Object* arg, bool 
       return true;
     }
   } else if (byte_array != null &&
-       (!byte_array->has_external_address() ||
-        byte_array->external_tag() == RawByteTag ||
+       (byte_array->is_raw_bytes() ||
         (!is_put && byte_array->external_tag() == MappedFileTag))) {
     ByteArray::Bytes bytes(byte_array);
     if (!bytes.is_valid_index(n)) return false;

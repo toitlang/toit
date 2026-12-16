@@ -101,7 +101,7 @@ class EncodeVisitor : public Visitor {
     encoder_->write_byte('$');
     encoder_->write_byte('U');
     encoder_->write_byte('#');
-    if (byte_array->has_external_address() && byte_array->external_tag() != RawByteTag) {
+    if (!byte_array->is_raw_bytes()) {
       // A proxy for a C++ object (a resource, a resource group). Its external
       // address points to the C++ object, not to bytes.
       encoder_->write_int(0);

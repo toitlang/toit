@@ -109,6 +109,11 @@ MessageEncoder::~MessageEncoder() {
 uint8* MessageEncoder::take_buffer() {
   for (unsigned i = 0; i < transferred_count_; i++) {
     ByteArray* array = transferred_[i];
+    if (array->is_pooled()) {
+      // The message owns a copy, so the pool slot can be reused now.
+      process_->object_heap()->release_pooled_byte_array(array);
+      continue;
+    }
     // Neuter the byte array. The contents of the array is now linked to from
     // an enqueued SystemMessage and will be used to construct a new external
     // byte array in the receiving process.
@@ -345,7 +350,8 @@ bool MessageEncoder::reserve_external() {
 }
 
 bool MessageEncoder::encode_byte_array(ByteArray* object) {
-  if (encoding_tison() || !object->has_owned_external_memory()) {
+  bool pooled = object->is_pooled();
+  if (encoding_tison() || (pooled ? object->is_pinned() : !object->has_owned_external_memory())) {
     return encode_copy(object, TAG_BYTE_ARRAY);
   }
 
@@ -356,12 +362,22 @@ bool MessageEncoder::encode_byte_array(ByteArray* object) {
     if (transferred_[i] == object) return encode_copy(object, TAG_BYTE_ARRAY);
   }
 
-  ASSERT(!encoding_tison());
-  if (!reserve_external()) return false;
-  ByteArray::Bytes bytes(object);
-  write_uint8(TAG_BYTE_ARRAY);
-  write_cardinal(bytes.length());
-  write_pointer(bytes.address());
+  if (pooled) {
+    // Keep the quota behavior of an owned external array. encode_copy
+    // reserves the slot and manages the copy until the message is committed.
+    if (externals_count_ >= MESSAGING_ENCODING_MAX_EXTERNALS) {
+      too_many_externals_ = true;
+      return false;
+    }
+    ASSERT(ByteArray::Bytes(object).length() > MESSAGING_ENCODING_MAX_INLINED_SIZE);
+    if (!encode_copy(object, TAG_BYTE_ARRAY)) return false;
+  } else {
+    if (!reserve_external()) return false;
+    ByteArray::Bytes bytes(object);
+    write_uint8(TAG_BYTE_ARRAY);
+    write_cardinal(bytes.length());
+    write_pointer(bytes.address());
+  }
   transferred_[transferred_count_++] = object;
   return true;
 }

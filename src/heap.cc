@@ -15,6 +15,8 @@
 
 #include "heap.h"
 
+#include <limits.h>
+
 #include "flags.h"
 #include "heap_report.h"
 #include "heap_roots.h"
@@ -146,12 +148,227 @@ static void clean_up_finalizers(FinalizerNodeFifo* list) {
   }
 }
 
+// The allocator gives an exact 4096-byte request its own page on ESP32.
+// Keep the descriptor outside that page so four 1 KiB buffers fit exactly.
+// Slots replace individual malloc-backed finalizer nodes. The only pointers
+// into the moving Toit heap are their owner fields.
+class ByteArrayPage {
+ public:
+  static constexpr int SIZE = 4096;
+  using Slot = ByteArray::Slot;
+
+  ByteArrayPage(uint8* data, int length) : capacity(SIZE / length) {
+    for (int i = 0; i < capacity; i++) {
+      slots[i].page = this;
+      slots[i].data = data + i * length;
+    }
+  }
+
+  ~ByteArrayPage() {
+    ASSERT(!pinned());
+#ifdef TOIT_DEBUG
+    memset(slots[0].data, 0xdd, SIZE);
+#endif
+    free(slots[0].data);
+  }
+
+  bool pinned() const {
+    for (int i = 0; i < capacity; i++) {
+      if (slots[i].pins != 0) return true;
+    }
+    return false;
+  }
+
+  Slot* take(ByteArray* owner) {
+    for (int i = 0; i < capacity; i++) {
+      Slot* slot = &slots[i];
+      if (slot->owner != null) continue;
+      ASSERT(slot->pins == 0);
+      slot->owner = owner;
+      used++;
+      owner->_set_external_address(reinterpret_cast<uint8*>(slot));
+      owner->_set_external_tag(PooledByteTag);
+      return slot;
+    }
+    UNREACHABLE();
+  }
+
+  void release(ByteArray* owner) {
+    Slot* slot = owner->slot();
+    if (slot->owner != owner || slot->pins != 0) FATAL("Invalid byte array release");
+#ifdef TOIT_DEBUG
+    memset(slot->data, 0xdd, SIZE / capacity);
+#endif
+    slot->owner = null;
+    used--;
+    owner->_initialize_external_memory(0, null, false);
+    owner->_set_external_tag(RawByteTag);
+  }
+
+  // Pins are strong roots. Unpinned slots are processed only after all
+  // objects reachable through Toit finalizers have been marked or copied.
+  void visit(RootCallback* cb, bool strong, LivenessOracle* oracle = null) {
+    for (int i = 0; i < capacity; i++) {
+      Slot& slot = slots[i];
+      if (slot.owner == null || (slot.pins != 0) != strong) continue;
+      if (oracle && !oracle->is_alive(HeapObject::cast(slot.owner))) {
+        release(ByteArray::cast(slot.owner));
+      } else {
+        cb->do_root(&slot.owner);
+      }
+    }
+  }
+
+  ByteArrayPage* next = null;
+  const int capacity;
+  int used = 0;
+  Slot slots[8];
+};
+
+ByteArray::Pin::Pin(ByteArray* array) {
+  if (!array->is_pooled()) FATAL("Only pooled byte arrays have slots");
+  slot_ = array->slot();
+  if (slot_->owner != array || slot_->pins == UINT_MAX) FATAL("Invalid byte array pin");
+  slot_->pins++;
+}
+
+ByteArray::Pin::~Pin() {
+  if (slot_ == null) return;  // Moved.
+  ASSERT(slot_->pins != 0);
+  slot_->pins--;
+  // The process may have exited before the driver completed.
+  if (!slot_->owner && !slot_->page->pinned()) delete slot_->page;
+}
+
+ByteArray* ObjectHeap::allocate_application_byte_array(word length) {
+  if (length == 512 || length == 1024) {
+    // Don't reserve a page for a single long-lived buffer. Only check for
+    // an existing standalone buffer on entry into a new size class.
+    bool demand = byte_pages_[length == 512 ? 0 : 1] != null;
+    if (!demand) {
+      for (auto node : registered_vm_finalizers_) {
+        if (!is_byte_array(node->key())) continue;
+        auto array = ByteArray::cast(node->key());
+        if (array->has_owned_external_memory() && array->_external_length() == length) {
+          demand = true;
+          break;
+        }
+      }
+    }
+    if (demand) {
+      if (auto result = allocate_pooled_byte_array(length)) return result;
+    }
+  }
+  // An individual buffer may still fit when a page would breach the
+  // process limit or the allocator cannot provide a contiguous page.
+  return owner()->allocate_byte_array(length, true);
+}
+
+ByteArray* ObjectHeap::allocate_pooled_byte_array(word length) {
+  if (length != 512 && length != 1024) return null;
+  ByteArrayPage*& head = byte_pages_[length == 512 ? 0 : 1];
+  ByteArrayPage* page = head;
+  while (page && page->used == page->capacity) page = page->next;
+  if (!page) {
+    if (!owner()->should_allow_external_allocation(ByteArrayPage::SIZE)) return null;
+    HeapTagScope scope(ITERATE_CUSTOM_TAGS + EXTERNAL_BYTE_ARRAY_MALLOC_TAG);
+    auto data = static_cast<uint8*>(malloc(ByteArrayPage::SIZE));
+    if (!data) return null;
+    page = _new ByteArrayPage(data, length);
+    if (!page) {
+      free(data);
+      return null;
+    }
+  }
+  ByteArray* result = allocate_external_byte_array(length, null, false, false);
+  if (!result) {
+    if (!page->used) delete page;
+    return null;
+  }
+  if (!page->used) {
+    register_external_allocation(ByteArrayPage::SIZE);
+    page->next = head;
+    head = page;
+  }
+  auto slot = page->take(result);
+  memset(slot->data, 0, length);
+  return result;
+}
+
+void ObjectHeap::release_pooled_byte_array(ByteArray* array) {
+  if (!array->is_pooled()) FATAL("Expected a pooled byte array");
+  auto page = array->slot()->page;
+  page->release(array);
+  if (page->used != 0) return;
+  auto link = &byte_pages_[page->capacity == 8 ? 0 : 1];
+  while (*link != page) link = &(*link)->next;
+  *link = page->next;
+  unregister_external_allocation(ByteArrayPage::SIZE);
+  delete page;
+}
+
+void ObjectHeap::collect_byte_pages(bool compact) {
+  for (auto& head : byte_pages_) {
+    int holes = 0;
+    for (auto link = &head; *link;) {
+      auto page = *link;
+      if (page->used == 0) {
+        *link = page->next;
+        unregister_external_allocation(ByteArrayPage::SIZE);
+        delete page;
+      } else {
+        holes += page->capacity - page->used;
+        link = &page->next;
+      }
+    }
+    if (!compact || !head || holes < head->capacity) continue;
+
+    // Every evacuated page costs exactly 'capacity' holes, including
+    // those on the page itself. Unlink the sources first, so a destination
+    // is never evacuated again. No allocation or scratch page is required.
+    ByteArrayPage* sources = null;
+    for (auto link = &head; *link && holes >= (*link)->capacity;) {
+      auto page = *link;
+      if (page->used == page->capacity || page->pinned()) {
+        link = &page->next;
+        continue;
+      }
+      *link = page->next;
+      page->next = sources;
+      sources = page;
+      holes -= page->capacity;
+    }
+    auto dest = head;
+    while (sources) {
+      auto page = sources;
+      sources = page->next;
+      for (int i = 0; i < page->capacity; i++) {
+        auto& slot = page->slots[i];
+        if (!slot.owner) continue;
+        while (dest->used == dest->capacity) dest = dest->next;
+        auto target = dest->take(ByteArray::cast(slot.owner));
+        memcpy(target->data, slot.data, ByteArrayPage::SIZE / page->capacity);
+      }
+      unregister_external_allocation(ByteArrayPage::SIZE);
+      delete page;
+    }
+  }
+}
+
 ObjectHeap::~ObjectHeap() {
   // If the process is still linked into the ProcessGroup then this is
   // only called with the scheduler lock.  Once the process has been
   // unlinked, this may be called without the scheduler lock.  We don't
   // use the lock of the ObjectHeap itself for this.  Implicitly called
   // from the destructor of the Process.
+  for (auto head : byte_pages_) {
+    while (head) {
+      auto page = head;
+      head = page->next;
+      for (int i = 0; i < page->capacity; i++) page->slots[i].owner = null;
+      if (!page->pinned()) delete page;
+    }
+  }
   free(global_variables_);
 
   clean_up_finalizers(&registered_callback_finalizers_);
@@ -286,6 +503,9 @@ Stack* ObjectHeap::allocate_stack(word length) {
 }
 
 void ObjectHeap::iterate_roots(RootCallback* callback) {
+  for (auto head : byte_pages_) {
+    for (auto page = head; page; page = page->next) page->visit(callback, true);
+  }
   // Process the roots in the object heap.
   callback->do_root(reinterpret_cast<Object**>(&task_));
   callback->do_roots(global_variables_, program()->global_variables.length());
@@ -303,6 +523,7 @@ void ObjectHeap::iterate_chunks(void* context, process_chunk_callback_t* callbac
 GcType ObjectHeap::gc(bool try_hard) {
   Locker locker(mutex_);
   GcType type = two_space_heap_.collect_new_space(try_hard);
+  collect_byte_pages(try_hard || type != NEW_SPACE_GC);
   gc_count_++;
   if (type != NEW_SPACE_GC) {
     full_gc_count_++;
@@ -337,6 +558,9 @@ void ObjectHeap::process_registered_callback_finalizers(RootCallback* ss, Livene
 }
 
 void ObjectHeap::process_registered_vm_finalizers(RootCallback* ss, LivenessOracle* from_space) {
+  for (auto head : byte_pages_) {
+    for (auto page = head; page; page = page->next) page->visit(ss, false, from_space);
+  }
   process_registered_finalizers_helper(&registered_vm_finalizers_, ss, from_space, false);
 }
 
@@ -351,6 +575,9 @@ void ObjectHeap::process_registered_finalizers_helper(FinalizerNodeFifo* list, R
 }
 
 void ObjectHeap::iterate_finalization_roots(RootCallback* cb) {
+  for (auto head : byte_pages_) {
+    for (auto page = head; page; page = page->next) page->visit(cb, false);
+  }
   for (auto finalizer : registered_callback_finalizers_) finalizer->roots_do(cb);
   for (auto finalizer : registered_vm_finalizers_) finalizer->roots_do(cb);
   for (auto finalizer : runnable_finalizers_) finalizer->roots_do(cb);

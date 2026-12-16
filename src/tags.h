@@ -166,7 +166,8 @@ enum StructTag {
   // Misc.
   FontTag,
   ImageOutputStreamTag,
-  ChannelTag
+  ChannelTag,
+  PooledByteTag,  // A process-local slot, never a malloc base or a resource.
 };
 
 #undef MAKE_ENUM

@@ -69,6 +69,11 @@ class ObjectHeap {
   ByteArray* allocate_external_byte_array(word length, uint8* memory, bool dispose, bool clear_content = true);
   String* allocate_external_string(word length, uint8* memory, bool dispose);
   ByteArray* allocate_internal_byte_array(word length);
+  // Only for the ByteArray.external constructor. A native request for a
+  // standalone allocation must never silently become a pool slot.
+  ByteArray* allocate_application_byte_array(word length);
+  ByteArray* allocate_pooled_byte_array(word length);
+  void release_pooled_byte_array(ByteArray* array);
   String* allocate_internal_string(word length);
   Double* allocate_double(double value);
   LargeInteger* allocate_large_integer(int64 value);
@@ -224,6 +229,10 @@ class ObjectHeap {
 
   // A VM finalizer is on this list.
   FinalizerNodeFifo registered_vm_finalizers_;
+
+  // Pooled arrays use weak slots instead of individual VM finalizers.
+  ByteArrayPage* byte_pages_[2] = {};
+  void collect_byte_pages(bool compact);
 
   int gc_count_ = 0;
   int full_gc_count_ = 0;

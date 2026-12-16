@@ -1203,13 +1203,13 @@ interface ByteArray extends io.Data:
   /**
   Constructs a byte array where the data is not on the Toit heap.
 
-  The byte array's backing store is allocated using 'malloc' and is thus
-    not located on the Toit heap. This has the following consequences:
-  - The garbage collector can't move the data, which can lead to fragmentation.
-  - External byte arrays can be handed over to the system. The system would
-    then "neuter" the byte array, rendering it unusable in Toit. This can
-    be useful for performance reasons, as can sometimes avoid copying the data.
-    Only few functions neuter byte arrays and typically only on request.
+  The VM may pack external arrays into shared pages and move their bytes
+    during garbage collection. Slices continue to refer to the same array.
+
+  Some operations, including sending an external byte array to another
+    process, can take its contents and leave the original array empty.
+    The VM can transfer a standalone allocation directly. It copies data
+    that shares a page with other arrays.
 
   External byte arrays are not automatically faster than normal byte arrays.
     Unless you know what you are doing or have a specific use-case in mind,

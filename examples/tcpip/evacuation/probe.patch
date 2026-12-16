@@ -14,6 +14,15 @@ diff --git a/src/primitive_core.cc b/src/primitive_core.cc
 index f4f101fa5..55c494899 100644
 --- a/src/primitive_core.cc
 +++ b/src/primitive_core.cc
+@@ -2241,7 +2241,7 @@ PRIMITIVE(byte_array_at_put) {
+ PRIMITIVE(byte_array_new_external) {
+   ARGS(int, length);
+   if (length < 0) FAIL(OUT_OF_BOUNDS);
+-  ByteArray* result = process->object_heap()->allocate_application_byte_array(length);
++  ByteArray* result = process->allocate_byte_array(length, true);  // Standalone control.
+   if (result == null) FAIL(ALLOCATION_FAILED);
+   return result;
+ }
 @@ -2878,8 +2878,118 @@ PRIMITIVE(dump_heap) {
  #endif // def TOIT_CMPCTMALLOC
  }
@@ -50,7 +59,7 @@ index f4f101fa5..55c494899 100644
 +
 +  bool matches(void* address) {
 +    for (word i = 0; i < count; i++) {
-+      if (ByteArray::cast(held->at(i))->as_external() == address) return true;
++      if (ByteArray::Bytes(ByteArray::cast(held->at(i))).address() == address) return true;
 +    }
 +    return false;
 +  }

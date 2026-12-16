@@ -2192,13 +2192,13 @@ PRIMITIVE(list_add) {
 
 PRIMITIVE(byte_array_is_raw_bytes) {
   ARGS(ByteArray, byte_array);
-  bool result = (!byte_array->has_external_address()) || byte_array->external_tag() == RawByteTag;
+  bool result = byte_array->is_raw_bytes();
   return BOOL(result);
 }
 
 PRIMITIVE(byte_array_length) {
   ARGS(ByteArray, receiver);
-  if (!receiver->has_external_address() || receiver->external_tag() == RawByteTag || receiver->external_tag() == MappedFileTag) {
+  if (receiver->is_raw_bytes() || receiver->external_tag() == MappedFileTag) {
     return Smi::from(ByteArray::Bytes(receiver).length());
   }
   FAIL(WRONG_OBJECT_TYPE);
@@ -2206,7 +2206,7 @@ PRIMITIVE(byte_array_length) {
 
 PRIMITIVE(byte_array_at) {
   ARGS(ByteArray, receiver, int, index);
-  if (!receiver->has_external_address() || receiver->external_tag() == RawByteTag || receiver->external_tag() == MappedFileTag) {
+  if (receiver->is_raw_bytes() || receiver->external_tag() == MappedFileTag) {
     ByteArray::Bytes bytes(receiver);
     if (!bytes.is_valid_index(index)) FAIL(OUT_OF_BOUNDS);
     return Smi::from(bytes.at(index));
@@ -2216,7 +2216,7 @@ PRIMITIVE(byte_array_at) {
 
 PRIMITIVE(byte_array_at_put) {
   ARGS(ByteArray, receiver, int, index, int64, value);
-  if (!receiver->has_external_address() || receiver->external_tag() == RawByteTag) {
+  if (receiver->is_raw_bytes()) {
     ByteArray::Bytes bytes(receiver);
     if (!bytes.is_valid_index(index)) FAIL(OUT_OF_BOUNDS);
     bytes.at_put(index, (uint8) value);
@@ -2240,8 +2240,7 @@ PRIMITIVE(byte_array_new) {
 PRIMITIVE(byte_array_new_external) {
   ARGS(int, length);
   if (length < 0) FAIL(OUT_OF_BOUNDS);
-  bool force_external = true;
-  ByteArray* result = process->allocate_byte_array(length, force_external);
+  ByteArray* result = process->object_heap()->allocate_application_byte_array(length);
   if (result == null) FAIL(ALLOCATION_FAILED);
   return result;
 }

@@ -514,10 +514,49 @@ class Array : public HeapObject {
 };
 
 
+class ByteArrayPage;
+
 class ByteArray : public HeapObject {
+ private:
+  // The slot is a weak handle except while pinned. Only the owning process
+  // (or a collector with that process suspended) may change it.
+  struct Slot {
+    Object* owner = null;
+    ByteArrayPage* page;
+    uint8* data;
+    unsigned pins = 0;
+  };
+  Slot* slot() const {
+    ASSERT(is_pooled());
+    return reinterpret_cast<Slot*>(_external_address());
+  }
+
  public:
+  // Like internal arrays, ordinary byte views are valid only until the
+  // next safepoint. Native operations retaining pooled data must keep a Pin
+  // through completion, including cancellation. Acquire and release on
+  // the owning VM thread. Workers can use the bytes without touching the VM.
+  class Pin {
+   public:
+    explicit Pin(ByteArray* array);
+    Pin(const Pin&) = delete;
+    Pin& operator=(const Pin&) = delete;
+    Pin(Pin&& other) : slot_(other.slot_) { other.slot_ = null; }
+    ~Pin();
+    uint8* address() const { return slot_->data; }
+
+   private:
+    Slot* slot_;
+  };
+
+  bool is_pooled() const { return has_external_address() && external_tag() == PooledByteTag; }
+  bool is_pinned() const { return is_pooled() && slot()->pins != 0; }
+  bool is_raw_bytes() const {
+    return !has_external_address() || external_tag() == RawByteTag || external_tag() == PooledByteTag;
+  }
+
   // Abstraction to access the content of a ByteArray.
-  // Note that a ByteArray can have two representations.
+  // The backing may be inline, separately allocated, or in a pool slot.
   class Bytes {
    public:
     explicit Bytes(ByteArray* array) {
@@ -526,7 +565,7 @@ class ByteArray : public HeapObject {
         address_ = array->content();
         length_ = l;
       } else {
-        address_ = array->as_external();
+        address_ = array->byte_storage();
         length_ = -1 -l;
       }
       ASSERT(length() >= 0);
@@ -563,7 +602,7 @@ class ByteArray : public HeapObject {
         address_ = array->content();
         length_ = l;
       } else {
-        address_ = array->as_external();
+        address_ = array->byte_storage();
         length_ = -1 -l;
       }
       ASSERT(length() >= 0);
@@ -587,18 +626,16 @@ class ByteArray : public HeapObject {
   static inline word max_internal_size_in_program();
   static word max_internal_size();
 
-  uint8* as_external() {
-    ASSERT(external_tag() == RawByteTag || external_tag() == NullStructTag);
-    if (has_external_address()) return unsigned_cast(_external_address());
-    return 0;
+ private:
+  // Only transient views may unwrap a slot. In particular, a pooled
+  // allocation must never reach free(), realloc(), or an IPC queue.
+  uint8* byte_storage() const {
+    if (external_tag() == PooledByteTag) return slot()->data;
+    ASSERT(external_tag() == RawByteTag || external_tag() == NullStructTag || external_tag() == MappedFileTag);
+    return _external_address();
   }
 
-  const uint8* as_external() const {
-    ASSERT(external_tag() == RawByteTag || external_tag() == NullStructTag);
-    if (has_external_address()) return unsigned_cast(_external_address());
-    return 0;
-  }
-
+ public:
   word size() const {
     return has_external_address()
          ? external_allocation_size()
@@ -654,25 +691,28 @@ class ByteArray : public HeapObject {
   void resize_external(Process* process, word new_length);
 
   template<typename T> void set_external_address(T* value) {
+    if (is_pooled()) FATAL("Cannot overwrite a pool slot");
     _set_external_address(reinterpret_cast<uint8*>(value));
     _set_external_tag(T::tag);
   }
 
   void set_external_address(word length, uint8* value) {
+    if (is_pooled()) FATAL("Cannot overwrite a pool slot");
     _initialize_external_memory(length, value, false);
   }
 
   void clear_external_address() {
+    if (is_pooled()) FATAL("Cannot clear a pool slot");
     _set_external_address(null);
   }
 
-  // Whether the external memory belongs to this process and is freed by the
-  // VM finalizer. Only such byte arrays may be neutered. Others point at
-  // memory owned by someone else, like RTC memory or flash.
+  // Whether the external memory is a standalone allocation freed by the
+  // VM finalizer. Only these arrays may hand their address to a new owner.
+  // Pooled arrays, RTC memory and flash cannot be handed off this way.
   // The finalizer flag is shared with Toit finalizers, but `add-finalizer`
   // only accepts instances, so on a byte array it means the VM finalizer.
   bool has_owned_external_memory() const {
-    return has_external_address() && has_active_finalizer();
+    return has_external_address() && external_tag() == RawByteTag && has_active_finalizer();
   }
 
   uint8* neuter(Process* process);
@@ -748,6 +788,7 @@ class ByteArray : public HeapObject {
   }
 
   friend class ObjectHeap;
+  friend class ByteArrayPage;
   friend class ProgramHeap;
   friend class ShortPrintVisitor;
   friend class VmFinalizerNode;
