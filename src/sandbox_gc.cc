@@ -3692,6 +3692,24 @@ static word rust_gen_tables_free() {
   return value;
 }
 
+// EXPERIMENTAL policy knobs of stage 7 (DEVICE-GEN.md section 39; off by
+// default): TOIT_SANDBOX_GC_PAGE_MINOR=1, a young page the system heap
+// refused does not make the next collection a full one
+// (copying_allocate_slow); TOIT_SANDBOX_GC_LIMIT_MINOR=1 or 2, a trusted heap
+// at its limit runs a minor collection while its old space fits the limit
+// (TwoSpaceHeap::collect).
+static bool rust_gen_page_minor() {
+  static word value = -1;
+  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_PAGE_MINOR", 0);
+  return value == 1;
+}
+
+static word rust_gen_limit_minor() {
+  static word value = -1;
+  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_LIMIT_MINOR", 0);
+  return value == 1 || value == 2 ? value : 0;
+}
+
 // TOIT_SANDBOX_GC_YOUNG_LIMIT=1 (every trusted heap) or 2 (trusted
 // containers, not the system process): TwoSpaceHeap::rust_gc_adjust_limit.
 static word rust_gen_young_limit() {
@@ -4893,8 +4911,23 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
     rust_gc_why_ = WHY_NOPAGE;
 #endif
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+    // EXPERIMENTAL (TOIT_SANDBOX_GC_PAGE_MINOR=1, DEVICE-GEN.md stage 7): the
+    // system heap refused a young page while no full collection is owed and
+    // the young space has pages: the next collection may be a minor one
+    // (it frees the young pages' garbage and keeps the first freed page as
+    // the fresh one). E6 is untouched: no old page was allocated into (the
+    // flag stays set when a tail was reopened since the last full
+    // collection), and a minor collection that can't run falls back to a
+    // full one as before.
+    bool page_minor = rust_gen_page_minor() && !rust_gen_full_next_ && copying_pages_since_gc_ > 0 &&
+                      rust_gen_active();
+#endif
     rust_gen_full_next_ = true;  // No page: the next collection is a full one.
     rust_gen_next_why_ = RUST_GEN_WHY_PAGE;
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+    if (page_minor) rust_gen_full_next_ = false;
+#endif
 #endif
     return 0;
   }
@@ -5184,6 +5217,23 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
         if (!minor && !try_hard && rust_gen_quota_minor() && rust_gen_age_pct() > 0 && copying_pages_since_gc_ == 1 &&
             rust_gen_minor_allowed() && process() != null && process()->policy()->is_untrusted()) {
           minor = true;
+        }
+        // EXPERIMENTAL (TOIT_SANDBOX_GC_LIMIT_MINOR=1, DEVICE-GEN.md stage
+        // 7): a trusted heap at its limit runs a minor collection while its
+        // OLD space (old pages and external memory) and one more page are
+        // within the limit, as the C++ collector scavenges at any heap size
+        // and collects its old space only when the old space reaches the
+        // limit. Not trying hard, E6 holding (rust_gen_minor_allowed), young
+        // pages present; the limit itself is not raised (the young space
+        // counts toward it, so at the limit the young space is the pages
+        // the limit leaves). =2 also for a heap collected for another
+        // process (Scheduler::scan_gc_targets) whatever its limit.
+        if (!minor && !try_hard && rust_gen_limit_minor() != 0 && rust_gen_minor_allowed() &&
+            copying_pages_since_gc_ > 0 && process() != null && !process()->policy()->is_untrusted()) {
+          uword old = rust_gen_old_count_ * TOIT_PAGE_SIZE + process_heap_->external_memory();
+          word limit = process_heap_->limit();
+          if (limit > 0 && old + TOIT_PAGE_SIZE <= static_cast<uword>(limit)) minor = true;
+          if (rust_gen_limit_minor() == 2 && process()->is_suspended()) minor = true;
         }
 #endif
         // Test knob TOIT_SANDBOX_GC_GEN_FULL_EVERY=N: every N-th collection
