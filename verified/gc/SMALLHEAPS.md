@@ -10,7 +10,11 @@ Tags: **[measured]** (script and log named), **[tested]**, **[read]**,
 `gc/small-heaps`; branch `gc/aging-proofs` (from it, 7ab91cacf; a side
 branch) adds the proofs of section 5.3 (new module `src/gage.rs`, no
 existing statement or proof changed, no trusted text changed) and corrects
-section 5.2 (section 5.6).
+section 5.2 (section 5.6); branch `gc/aging-glue` (from `gc/aging-proofs`
+a789d2578; a side branch) makes an aging collection clear no card, adds the
+proof-only module `src/gagekept.rs`, the model-checker job `gen-glue-age`
+and the final wording (sections 5.2, 5.8, 5.9). Tags there also
+**[model-checked]** (the job and its verdict named) and **[reviewed]**.
 
 ## 0. Short version
 
@@ -65,15 +69,18 @@ section 5.2 (section 5.6).
   E6/E7 argument cites are theorems now (`gage::theorem_old_tiled_aging`,
   `theorem_aging_remembered`, `theorem_aging_cards`,
   `theorem_aging_chain`), with the glue's card clause as an explicit
-  hypothesis (`gage::age_cards_ok`). `rust_gen_age_cards` meets it in
-  every release configuration, but NOT in a `TOIT_DEBUG` build with
-  `-Xshrink_stacks_a_lot` in verify mode: it reads the slots after the
-  verify walk, which may shrink an old stack in place and move a gathered
-  slot's word (a defect, with a failing scenario and three one-line fixes:
-  section 5.6). Which slots were gathered it reads from the slot buffer,
-  whose contents `gmin::minor_collect`'s postcondition does not state
-  (reviewed, not proved). Section 5.2 corrected (5.6), after an
+  hypothesis (`gage::age_cards_ok`). Section 5.2 corrected (5.6), after an
   independent review.
+- **The final glue** (branch `gc/aging-glue`, section 5.8): an aging
+  collection **clears no card** (option (b): at most +1.1 % GC
+  instructions on the small heaps, up to 10 % less on the allocating
+  ones), so `age_cards_ok` holds with the card bytes unchanged
+  (`gagekept::lemma_age_cards_unchanged`, `theorem_aging_chain_kept`), the
+  slot buffer and its unproved contents are gone, and the debug-only
+  defect of 5.6 (whose scenario 5.8 corrects: only the running stack) is
+  removed. The aging step is `TwoSpaceHeap::rust_gen_age`, model-checked by
+  `gen-glue-age` (both widths, six property groups, each with a mutant).
+  The owner's summary: `trusted-texts-for-approval/AGING-DELTA.md`.
 - **Plan** (section 6): for devices, aging + `wt` needs no proof; the two
   facts its E7 argument cites are theorems (section 5.3). For desktops' tiny heaps the remaining gap is the minor collection's
   fixed cost and whole-page promotion with 32 kB pages; only (a) addresses
@@ -417,17 +424,17 @@ or (c) changes the first; none of the options measured removes the second.
 
 ### 5.1 Code (`src/sandbox_gc.cc`, `two_space_heap.h/.cc`)
 
-- `TOIT_SANDBOX_GC_AGE_PCT=P` (0 = off, the default): `collect_minor` uses
-  a slot buffer of the heap's own (`rust_gen_slots_`, calloc'd, zero beyond
-  the entries the card scan wrote; zeroed again after each collection, all
-  of it after a fallback), so it learns the gathered slots. When the
+- `TOIT_SANDBOX_GC_AGE_PCT=P` (0 = off, the default). When a minor
   collection kept exactly one page whose new top is at most P % of a page
   (`rust_gen_age_wanted`), the page stays young: page list = old pages, then
   it; the other young pages freed; the allocation window from its new top
-  (`rust_gen_age_page`); the cards of every old page cleared except the pages
-  holding a gathered slot whose written-back value points into the kept page
-  (`rust_gen_age_cards`; more than 64 such slots: every card kept). GCGEN2
-  gains `aged=` and `aged_bytes=`.
+  (`rust_gen_age_page`); **no card byte written** (`TwoSpaceHeap::
+  rust_gen_age` since `gc/aging-glue`, section 5.8; before it, on
+  `gc/small-heaps` and `gc/aging-proofs`, the glue read the gathered slots
+  from a slot buffer of the heap's own and cleared the cards of every old
+  page holding none whose value pointed into the kept page:
+  `rust_gen_age_cards`, `rust_gen_slots_`, removed). GCGEN2 gains `aged=`
+  and `aged_bytes=`.
 - `TOIT_SANDBOX_GC_WASTE_TAILS=1` (off by default): with generations active,
   `rust_sweep_decide`'s waste is the fillers plus the old pages' bytes above
   their used words.
@@ -441,8 +448,13 @@ or (c) changes the first; none of the options measured removes the second.
 
 The texts in `trusted-texts-for-approval/README.md` describe the default
 (aging off) and stay true for it. With `TOIT_SANDBOX_GC_AGE_PCT` > 0 they
-would need, word for word (corrected on `gc/aging-proofs`; what changed and
-why: section 5.6):
+would need, word for word (corrected on `gc/aging-proofs`, section 5.6; the
+final glue of `gc/aging-glue`, section 5.8: an aging collection writes no
+card byte, so the slot buffer, its refusal path and E9's sentence are gone,
+and the card clause is model-checked; the owner's summary is
+`trusted-texts-for-approval/AGING-DELTA.md`). Tags: [proved] (the theorem
+named), [model-checked] (the job, its verdict in section 5.8), [tested],
+[reviewed].
 
 1. **T1, the scope paragraph**, "the young pages (`ftab`, `nf >= 1` pages:
    the pages the heap took since the last collection that ran, the fresh
@@ -453,11 +465,13 @@ why: section 5.6):
    that ran kept, with the used words it returned" gains "; when that
    collection was a minor collection that kept its page young (aging), the
    old pages and their used words are those it was handed, unchanged: it
-   adds no old page and changes no used word [reviewed: the aging branch of
-   `collect_minor` writes neither `rust_gen_old_`, `rust_gen_used_` nor
-   `rust_gen_old_count_`, and relinks the old pages in their order before
-   the kept page]"; "since then allocation took young pages" -> "young
-   pages (the tail of a page kept young included)".
+   adds no old page and changes no used word [model-checked:
+   `gen-glue-age`, group `aging_old`: `rust_gen_age` leaves `rust_gen_old_`
+   and its entries, `rust_gen_used_` and its entries, `rust_gen_old_count_`
+   and `rust_gen_old_bytes_` as they were; reviewed: nothing else in
+   `collect_minor` writes them before it calls `rust_gen_age`, and it
+   returns right after an aging one]"; "since then allocation took young
+   pages" -> "young pages (the tail of a page kept young included)".
 3. **T1, E6 `otiled`**, after "`tiling::theorem_next_old_tiled` after a minor
    collection": "(after a minor collection that kept its page young, the old
    pages alone, with their used words, objects, places and sizes, and the
@@ -466,73 +480,78 @@ why: section 5.6):
    then the kept young pages in table order" gains "(with aging: the
    previous old pages only)", and "with the used words the collection
    returned [model-checked: ...]" gains "(with aging: those it was handed,
-   unchanged [reviewed])".
+   unchanged [model-checked: `gen-glue-age`, group `aging_old`])".
 4. **T1, E7, first bullet**, appended: "or, after a minor collection that
    kept its page young (aging), the young objects were that collection's
    survivors (and objects allocated since): an old reference slot that
    holds a survivor's new address held a reference to that survivor before
-   the collection, so its object was remembered and the slot was gathered,
-   and every gathered slot holds a survivor's new address, a word of the
-   kept page below its new top [proved: `gage::theorem_aging_remembered`];
-   the C++ cleared no non-zero card byte of an old page holding a gathered
-   slot (`gage::age_cards_ok` asks this for the gathered slots whose
-   written-back word lies on the kept page below its new top, which by the
-   theorem are all of them) [reviewed: the aging branch of `collect_minor`
-   and `rust_gen_age_cards`; that after `MINOR_DONE` slot words `0 .. n - 1`
-   of the slot buffer are the gathered slots' addresses and no word past `n`
-   was written [reviewed: `gscan::gather`'s `bufs_ok` and `scan_obj`; not in
-   `minor_collect`'s ensures]; model-checked: none yet], so the
-   remembered-set invariant held for the card bytes the C++ left [proved:
+   the collection, so its object was remembered then [proved:
+   `gage::theorem_aging_remembered`]; after the collection returned the C++
+   cleared no card byte [model-checked: `gen-glue-age`, group `aging_cards`:
+   `rust_gen_age` writes no card byte of the old pages, the kept page, the
+   freed pages or their neighbours, and group `age_cards_ok`: the glue
+   clause `gage::age_cards_ok` itself; reviewed: nothing else in
+   `collect_minor` between the collector's return and `rust_gen_age` clears
+   a card byte (it marks one only in the debug configuration of E6 (ii): a
+   stack the verify walk shrank)], so the clause holds with the card bytes
+   the card scan read [proved: `gagekept::lemma_age_cards_unchanged`], the
+   remembered-set invariant held for them [proved:
    `gage::theorem_aging_cards`], and the steps since kept it [proved in the
    collection's index space for steps that are `gage::mstep` (a mutation
    that keeps the object's layout, writes no program-heap object, keeps
    references inside the heap and marks the header's card of an old object
    other than the running stack; appending young objects; a task switch
    that marks the card of the stack that stops running; no card byte
-   cleared): `gage::theorem_aging_chain`, which also gives `minor_collect`'s
-   `rs_ok` after `grun::mark_running`; that the mutator's steps are such
-   steps rests on this clause's barrier bullets, H-CARDS-U, H-CARDS-T read
-   as including 'no card byte is cleared between collections', this
-   clause's program-heap bullet, E1 and E6 (i)-(ii), the debug shrink of E6
-   (ii) excepted (section 5.6); the renaming into the next collection's
-   index space is this derivation's [reviewed]]".
+   cleared): `gagekept::theorem_aging_chain_kept` (`gage::
+   theorem_aging_chain` with the run starting from the card bytes the scan
+   read), which also gives `minor_collect`'s `rs_ok` after
+   `grun::mark_running`; that the mutator's steps are such steps rests on
+   this clause's barrier bullets, H-CARDS-U, H-CARDS-T read as including
+   'no card byte is cleared between collections', this clause's
+   program-heap bullet, E1 and E6 (i)-(ii) (the debug shrink of E6 (ii)
+   changes a stack's size and is no such step: the tiling survives as E6
+   (ii) says, and the shrunk stack's card is marked [reviewed:
+   `rust_minor_verify_roots`]); the renaming into the next collection's
+   index space is this derivation's [reviewed]]; [tested: the verify mode
+   checks this invariant, the running stack included, after every minor
+   collection that kept its page young (`verify_minor_aged`)]".
 5. **T2, relinking and cards**: after "...the young pages from `tn + 1` on
    are freed, each exactly once; the heap gains no page": "With aging, when
    `tn = 1` and the kept page's new top is at most `TOIT_SANDBOX_GC_AGE_PCT`
    % of a page, the kept page instead stays young: the page list is the old
    pages, unchanged and in their order, then it; the old records
-   (`rust_gen_old_`, `rust_gen_used_`, `rust_gen_old_count_`) unchanged;
-   the allocation window over it from its new top (`rust_gen_age_page`;
-   there is no fresh page); the other young pages freed, each exactly once
-   [reviewed: the aging branch of `collect_minor`, `rust_gen_age_page`;
-   model-checked: none]; the sentence 'without a fresh page it closes the
-   allocation window at the last old page's top' and its jobs
-   (`gen-glue-relink`, `gen-glue-fresh`) apply without aging only". The
-   card bullet's list "the old pages that had a dirty card, the promoted
-   pages, the fresh page" becomes "without aging: [the list]; with aging: at
-   most the old pages other than those holding a gathered slot of T1's E7
-   as amended, and none when more than 64 gathered slots qualify (the kept
-   page's card bytes are not read while it is young, and are cleared when
-   it is promoted) [reviewed]", and its last sentence "this drops no needed
-   mark, because after the collection no object is young (every survivor is
-   on a kept page, now old)" becomes "this drops no needed mark: without
-   aging because after the collection no object is young (every survivor is
-   on a kept page, now old); with aging by `gage::theorem_aging_cards`". The
-   `MINOR_FULL` paragraph's list of refusals gains "with aging, the slot
-   buffer `rust_gen_slots_` cannot grow (its `calloc` fails, before anything
-   is written) [reviewed]". The last paragraph ("After either result, the
-   next minor collection's E6-E9 are established by this protocol: ... and
-   E7 holds by `gen::lemma_rs_empty_young` and the barriers of T1's E7")
-   gains "(after a minor collection that kept its page young: the old pages
-   alone are tiled, `gage::theorem_old_tiled_aging`, and E7 holds by
-   `gage::theorem_aging_cards` and `gage::theorem_aging_chain`)". T1's E9
-   gains "with aging, the slot buffer is `rust_gen_slots_`, a malloc'd block
-   of the heap's own of at least `rcap - rlen` words, all zero at the call
-   [reviewed: calloc'd; its first `n` words zeroed after every minor
-   collection that ran, all of it after a fallback]".
+   (`rust_gen_old_`, `rust_gen_used_`, `rust_gen_old_count_`,
+   `rust_gen_old_bytes_`) unchanged; the allocation window over it from its
+   new top to its end, with no current chunk and no reopened tail (there is
+   no fresh page); the other young pages freed, each exactly once, the kept
+   page not; otherwise nothing of this happens and the text without aging
+   applies [model-checked: `gen-glue-age`, groups `aging_when`,
+   `aging_relink`, `aging_window`, `aging_old`]; the sentence 'without a
+   fresh page it closes the allocation window at the last old page's top'
+   and its jobs (`gen-glue-relink`, `gen-glue-fresh`) apply without aging
+   only". The card bullet's list "the old pages that had a dirty card, the
+   promoted pages, the fresh page" becomes "without aging: [the list]; with
+   aging: none, it writes no card byte (the kept page's card bytes are not
+   read while it is young, and are cleared when it is promoted)
+   [model-checked: `gen-glue-age`, group `aging_cards`]", and its last
+   sentence "this drops no needed mark, because after the collection no
+   object is young (every survivor is on a kept page, now old)" becomes
+   "this drops no needed mark: without aging because after the collection
+   no object is young (every survivor is on a kept page, now old); with
+   aging because it clears none". The next bullet ("it changes no word of an
+   old page below its used words ...") gains "(with aging, the code that
+   keeps the page young reads and writes no page word [model-checked:
+   `gen-glue-age`: its pages have no memory behind them, ESBMC's pointer
+   checks])". The last paragraph ("After either result, the next minor
+   collection's E6-E9 are established by this protocol: ... and E7 holds by
+   `gen::lemma_rs_empty_young` and the barriers of T1's E7") gains "(after a
+   minor collection that kept its page young: the old pages alone are
+   tiled, `gage::theorem_old_tiled_aging`, and E7 holds by
+   `gage::theorem_aging_cards` and `gagekept::theorem_aging_chain_kept`)".
 
 The formal part of `entry::derive_minor` (its ensures) does not change; its
-doc comment (T1 word for word) would take 1.-4. and item 5's E9 sentence.
+doc comment (T1 word for word) would take 1.-4. E9 and T2's refusal
+paragraph do not change (the slot buffer of `gc/small-heaps` is gone).
 
 ### 5.3 Proofs that back the amended E6 and E7 [proved]
 
@@ -690,7 +709,8 @@ located old objects `ol` are the same).
   bytes; property: for each slot whose value `v` has `v & 3 == 1` and
   `start <= v - 1 < start + used * W`, every non-zero card byte of its page
   is non-zero afterwards; plus `gen-glue-cards`' "only the heap's own card
-  bytes are written". Not written here.
+  bytes are written". Not written here (on `gc/aging-glue` the glue clears
+  no card and `gen-glue-age` checks `age_cards_ok` literally: 5.8).
 
 - Checks, resource use and stress: section 5.7.
 
@@ -805,7 +825,7 @@ text was false with aging):
   scan, so its young slots were gathered and its page keeps its cards;
   afterwards as without aging (`mswitch`, `rs_ok_but`).
 
-**`rust_gen_age_cards` against `age_cards_ok` [read].** It collects every
+**`rust_gen_age_cards` against `age_cards_ok` [read; the function is gone since `gc/aging-glue`, section 5.8].** It collects every
 slot `i < gathered` whose current word `v` has `v & 3 == 1` and `start <=
 v - 1 < start + used * W` with `start = chunks[0]->start()` (= `ftab[0]` =
 `fs(c, 0)`) and `used = tused[0]` (= `st.tus[0]`), and aging requires
@@ -818,7 +838,9 @@ no card byte of a qualifying slot's page is written. By (ii) every gathered
 slot qualifies in `op`, the words right after the write-back.
 
 **A DEFECT (debug configuration only; found by the independent review of
-this section, confirmed in the source).** `rust_gen_age_cards` does not
+this section, confirmed in the source; its scenario is corrected and the
+defect removed in section 5.8: only the running stack can be shrunk there,
+and an aging collection now clears no card).** `rust_gen_age_cards` does not
 read `op`: it reads the slots' words in memory after
 `verify_minor_after(chunks, nf_, tn_, tused)` (src/sandbox_gc.cc: the
 verify call precedes the aging branch), whose walk calls `roots_do` on
@@ -846,7 +868,8 @@ branch). Fixes, any one: keep the cards of the pages of ALL gathered slots
 collection clear no card.
 
 **What that rests on beyond the proofs (a gap in the backing, not a
-failing behaviour).** The glue learns the gathered slots from the slot
+failing behaviour; closed in section 5.8 by option (b): the slot buffer is
+not read any more).** The glue learns the gathered slots from the slot
 buffer: (A) entries `0 .. n - 1` are the gathered slots' addresses
 (`gscan::gather` ensures it, `bufs_ok`, but `gmin::minor_collect`'s
 postcondition does not export the slot buffer's contents, so after
@@ -893,15 +916,258 @@ Logs: `opentoit-sandbox-artifacts/gc-small-heaps/aging-proofs/logs/`.
   (48,959 lines, .text 120,845 bytes) and thumbv7m-none-eabi (39,924 lines,
   .text 107,174) **identical after normalization** (`cmpcode.log`).
 
+### 5.8 The final aging glue (`gc/aging-glue`)
+
+Branch `gc/aging-glue` (from `gc/aging-proofs` a789d2578; a side branch,
+hosts only; T1/T2 as amended are PROPOSED). Durable copy, scripts and
+logs: `opentoit-sandbox-artifacts/gc-small-heaps/aging-glue/`.
+
+**The choice: (b), an aging collection clears no card [measured].** Of
+the two ways to close the slot-buffer gap of 5.6, (a) exports the gathered
+slots from `minor_collect` (a strengthened postcondition, an FFI result,
+the glue still reading slots after the verify walk), (b) lets the glue
+clear no card at all: `age_cards_ok` then holds with the card bytes
+unchanged and nothing reads the buffer. (b) was measured against the
+committed precise rule on the device proxy (32-bit host, 4 kB pages; two
+measurement copies, `m32-base` = a789d2578 and `m32-b` = a789d2578 with
+change (b), the study's glue and matrix, one run each: instruction counts
+repeat; `logs/M32-base`, `logs/M32-b`, `logs/M32-compare.txt`). Total GC
+instructions, (b) against the precise rule:
+
+| workload | msweep:a50 | msweep:a50+wt | mevac:a50+wt |
+|---|---|---|---|
+| device 30 kB, cap 64 kB | -0.02 % | -0.09 % | -0.05 % |
+| device 30 kB, cap 128 kB | +0.18 % | -0.11 % | +0.14 % |
+| device 60 kB, cap 256 kB | -0.10 % | -0.23 % | -0.70 % |
+| device 100 kB, no cap | -0.30 % | -0.10 % | -0.33 % |
+| gcload strings | +1.05 % | +1.14 % | +0.34 % |
+| gcload worker | +0.82 % | -0.26 % | +0.61 % |
+| alloc 100 | -6.00 % | -1.28 % | -4.64 % |
+| steady 200 | -6.61 % | -4.02 % | -6.30 % |
+| 3 x alloc 200 | -10.30 % | -2.72 % | -8.82 % |
+| service 100 x 2 | -0.96 % | -0.17 % | +0.24 % |
+| alloc 800 | -8.02 % | -4.14 % | -8.35 % |
+
+At most +1.14 % (under the 3 % bound; the two copies differ by up to
+0.5 % on gcload and 1.7 % on service in the mode without aging, where
+their code is the same: the multi-process runs are not fully
+deterministic), and cheaper on the allocating
+small heaps (all but `mevac` on service, +0.24 %): the card scan grows a little (alloc 100, `msweep:a50`, per
+minor collection: card scan 16.3 -> 17.2 Kinstr) but the glue's slot walk
+and per-page clearing go (glue 27.8 -> 22.2, total 76.2 -> 71.5 Kinstr;
+`scripts/phases.awk`). Peak pages are the same on every workload (one +1
+of 124), collection counts within 2 % or one collection (as much as the C++
+collector's and the non-aging mode's counts move between the two runs). Against the C++ collector the
+criterion configuration is now `msweep:a50+wt` alloc 100 **2.00x
+instructions at 0.97x peak pages**, 3 x alloc 200 **1.23x at 1.15x**
+(before: 2.03x / 0.97x and 1.24x / 1.18x in this matrix). (gc/aging-proofs'
+prototype data agreed: proto-v2's `a50` without the `ac` rule against
+`a50+ac`, `logs/Q32`, -2.5 % to +0.3 %.)
+
+What (b) removes: `rust_gen_age_cards` (its 64-slot limit), the heap's slot
+buffer `rust_gen_slots_` (its calloc, its two memsets, and its refusal
+path: a failed calloc fell back to a full collection), E9's amended sentence and T2's added refusal,
+and the clause's reliance on the slot buffer's contents (5.6 (A), (B)).
+No proved statement is strengthened, no FFI result changes, no device code
+changes (the C++ is under `TOIT_SANDBOX_RUST_GC_GEN`, hosts only; the
+Rust crate gains a proof-only module).
+
+**The code.** `TwoSpaceHeap::rust_gen_age(young, tused, nf, tn)`: unless
+`rust_gen_age_wanted(tn, tused[0])` it returns false and does nothing;
+else it rebuilds the page list (the old pages from the records, then
+`young[0]`), frees `young[1 .. nf - 1]`, opens the window
+(`rust_gen_age_page`) and returns true. It writes no card byte, no old
+record and reads no slot, object or page word. `collect_minor` calls it
+after the young pages' mark bits are cleared and returns `MINOR_DONE` when
+it aged (statistics, then `verify_minor_aged` in verify mode).
+
+**The defect of 5.6, corrected.** 5.6's failing scenario (a suspended
+task's stack) cannot happen: `verify_minor_before` runs `roots_do` on
+every old object but the running stack BEFORE the card scan, so in the
+debug configuration every such stack is shrunk there (its gathered slots
+are then the shrunk stack's), and an aggressive shrink of a stack that
+did not change since does nothing (its top is already at the minimum the
+same frame top gives). The one old stack `verify_minor_after` can shrink is
+the RUNNING stack (`verify_minor_before` skips it). With the old glue its
+page's cards could then be cleared (the moved young reference no longer
+read at its slot): `age_cards_ok` was false for its slot, and the
+remembered-set invariant after the glue (`theorem_aging_cards`'s
+conclusion, the running stack included) too. It was masked in practice
+(the running stack is exempt at the next derivation, `rs_ok_but`;
+`grun::mark_running` marks it before the next scan; the format-2 glue marks
+it at every task switch and after every collection in a primitive,
+src/interpreter_v2.cc), but it falsified the proved statement's
+hypothesis. Fixed by (b): the glue reads no slot, so what moves words
+before it cannot mislead it, and it clears no card. Moreover a stack the
+minor verify walks shrink now has its card marked
+(`rust_minor_verify_roots`, TOIT_DEBUG only; in `src/sandbox_gc.cc`, not in
+`Stack::shrink_v2_for_gc`: the compiler binary links src/objects.cc without
+the card table), so the shrink is a store with its barrier.
+
+What runs between the collector's return and `rust_gen_age` [reviewed,
+src/sandbox_gc.cc]: (1) the result checks (fallback, `tn <= nf`); (2) the
+write-back of the roots into `iterate_roots`' slots: `ObjectHeap::task_`,
+the `global_variables_` array, the external roots' and object notifiers'
+slots, all C++ memory, no heap word; (3) `rust_gen_apply_verdicts` (the
+malloc'd nodes and the heap's finalizer lists); (4) per kept page the
+chunk-end sentinel at its new top (a word of the young page) and the live
+byte count; (5) in verify mode `verify_minor_after`: mark bits (metadata),
+the poison of the kept pages' tails above their sentinels and of the freed
+pages (young pages), and `roots_do` over every object of the old and kept
+pages, which in the debug configuration shrinks the running stack if old
+(above; now with its card marked) and young stacks on the kept page; (6)
+the young pages' mark bits cleared. No old-space word is written and no
+object moves but by the debug shrink of (5). **The non-aging path** runs
+the same steps, then relinks and clears the cards of the old pages with a
+dirty card, the promoted pages and the fresh page: after it no object is
+young (every survivor is on a promoted page), so a word moved by the debug
+shrink cannot be a young reference whose mark is needed
+(`gen::lemma_rs_empty_young`): no defect there.
+
+**Reproduction: not feasible in reasonable time.** A `TOIT_DEBUG` host
+build with the four proved-collector options builds (`build/host-dbg`;
+the old code with only the new verify check backported,
+`logs/repro-check-backport.diff`, as `build/dbg-old`), but no generational
+test runs in it, with aging off and without `-Xshrink_stacks_a_lot` alike:
+shared semispace code's debug assertions fail first, (i) `SemiSpace::flush`'s
+`top_ < limit_` on the window `rust_gen_fresh_page` closes at the last old
+page's top (`top == limit`), and, with that relaxed locally (not
+committed), (ii) `SemiSpace::used`'s single-chunk assertion, reached from
+`TwoSpaceHeap::size` via `ObjectHeap::max_external_allocation`
+(`primitive_task_has_messages`) for any multi-page copying heap. The debug
+configuration of the sandbox copying heap is not maintained; fixing it is
+outside this branch (dartino code shared with the devices'
+configurations; `logs/repro-*.txt`). The check that would have caught the
+defect is now in every verify-mode run: `verify_minor_aged` checks the
+remembered-set invariant for the kept page after every aging collection,
+the running stack included (which `verify_minor_before` cannot: it skips
+it).
+
+**The proofs [proved].** New module `src/gagekept.rs` (2 verified items, proof
+only; no existing statement or proof changed; no assume, admit,
+external_body or trusted item; no rlimit raised):
+`lemma_age_cards_unchanged` (`age_cards_ok(c, st, tn, ol, gk, op, cp, cp)`
+for any slots and words) and `theorem_aging_chain_kept`
+(`gage::theorem_aging_chain` without the glue clause, the mutator's run
+starting from the card bytes `cp0` the scan read: `cps[0] == cp0`). Checks:
+section 5.9.
+
+**The model-checker job `gen-glue-age`** (`verified/cxx/harness/gen_age.cc`,
+`annotated/mc-mutants/gen-age.sh`; fast tier; LP64 and ILP32). Code under
+test, extracted from src/sandbox_gc.cc: `rust_gen_age`,
+`rust_gen_age_wanted`, `rust_gen_age_page` (the relink of `collect_minor`'s
+aging branch moved into `rust_gen_age` so that it can be extracted). The
+collector's result is constrained only by what the proofs and the glue's
+own checks give (the harness cites each): `1 <= tn <= nf <= 3`, `no <= 2`
+old pages with any used words below a page, new tops below a page, any
+percentage in [0, 100], a gathered slot on any old page with ANY word
+after the write-back (`theorem_aging_remembered` says it is a survivor's
+address; the property is checked for every word) and ANY card bytes. The
+pages are integer addresses with no memory behind them, so ESBMC's pointer
+checks also establish that the glue reads and writes no page word (a
+planted read of an old page's word is reported as a dereference failure:
+`logs/mc-page-read-check.txt`; not a mutant, as ESBMC's own checks are no
+property group). Groups
+and their mutants (each killed by its own property, both widths):
+
+| group | property | mutant |
+|---|---|---|
+| `age_cards_ok` | `gage::age_cards_ok`, literally: for the slot `q` and a card index `b < c.pw / CARD_WORDS`, if the slot's word is `kept_word` (tagged, on a kept page `p < tn` below its new top) and the card byte `(gslot(q).0, b)` was non-zero, it is non-zero after the glue; no card of a page without a qualifying slot is required to stay | `gen-glue-age-old-cards`: the old pages' cards cleared as without aging |
+| `aging_cards` | no card byte is written (old pages, the kept page, freed pages, neighbours) | `gen-glue-age-freed-cards`: the freed pages' cards cleared |
+| `aging_old` | the old records unchanged (`rust_gen_old_` and entries, `rust_gen_used_` and entries, count, bytes) | `gen-glue-age-records`: the kept page counted as old |
+| `aging_when` | ages exactly when the percentage is positive, one page was kept, its new top at most that percentage of a page; otherwise nothing changes (list, frees, window) | `gen-glue-age-two-pages`: aging with two kept pages |
+| `aging_relink` | the list is the old pages in order, then the kept page; the kept page not freed; the others freed once each; the heap never grows | `gen-glue-age-free-kept`: every young page freed |
+| `aging_window` | the window is the kept page from its new top to its end; no current chunk, no reopened tail; the old bytes closed; one young page | `gen-glue-age-window`: the window from the page's start |
+
+Verdicts (at 963b34134's src/sandbox_gc.cc; `logs/mc-gen-glue-age-4.log`):
+`gen-glue-age/LP64` 0 of 470 claims failed (15.2 s, peak 0.71 GB),
+`gen-glue-age/ILP32` 0 of 471 (7.0 s, 0.46 GB); all 12 mutants killed by
+their own property (5.7-23.2 s; `gen-glue-age-old-cards/ILP32` after one
+recheck, its first violation being `aging_cards`). Fast tier: well under
+150 s, default caps. Not covered: `collect_minor`'s call site and the steps
+before it (reviewed, above); `gen-glue-age` replaces 5.3's sketch of a job
+over `rust_gen_age_cards` (the function is gone).
+
+**Tests [tested]** (`build/host-all`, release, all four options, verify
+mode; `logs/ctest-*.log`, `logs/ctest-summary.txt`): the minor-test ctests
+with the four new aging ones (`minor-test.toit-{paths,stress}-aging`,
+`...-stress-rust-minor-{sweep,evacuate}-all-aging`) **16/16**; sandbox
+ctests with `AGE_PCT=50 WASTE_TAILS=1`: `rust-minor-sweep-all` **216/216**,
+`rust-minor-evacuate-all` **216/216**; forced (`AGE_PCT=75 WASTE_TAILS=1
+YOUNG_KB=32 GEN_FULL_EVERY=5 SWEEP_FORCE=cycle`): **215/216** in both modes, the failure
+`cli/large-array-chain-snapshot`'s verify-mode timeout at 120 s, as in
+5.4 and GENSWEEP.md 5 for the same forced configuration without aging;
+default configuration (knobs off): **216/216** in both modes. Every aging collection of these
+runs passed `verify_minor_aged`.
+
+### 5.9 Checks (`gc/aging-glue`)
+
+Logs: `opentoit-sandbox-artifacts/gc-small-heaps/aging-glue/logs/`.
+
+- `verified/gc/check.sh`, all sections (cc24a9bc8's tree): Verus **944
+  verified (plain) / 951 (host features) at 64 and at 32 bits**, 0 errors
+  (942 / 949 before: +2, `gagekept`); escape hatches unchanged (3 entries;
+  `--no-cheating`: 0 rejected locations); 39 tests per width; no-panic as
+  before (`gagekept` is proof only). The first run failed on two missing
+  imports of the new module (`gc-check-1-imports.log`).
+- `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,
+  rlimit-margin,audit`: passed (spec 1277, core 1381 / 1383 (64) and 1383 /
+  1385 (32), cargo 1950 / 1277 / 1381, gc as above); `THEOREMS.txt`
+  regenerated (9f12a1001): it gains `gagekept::theorem_aging_chain_kept`
+  and loses `gage::theorem_aging_chain` from its top-level list (the list
+  holds the proof functions nothing else references; the new theorem calls
+  it); `lemma_age_cards_unchanged` is referenced too.
+- Resource use: `theorem_aging_chain_kept` 63.5 K of 30 M (0.21 %),
+  `lemma_age_cards_unchanged` 8.9 K (0.03 %), at both widths, with and
+  without the host features; rlimit margin passed; no rlimit raised.
+- Stress (`gc-generational/bench_crate.sh`, the whole crate, widths 64 and
+  32, crate names lib / toit_gc / zzz, Z3 seeds 0-3, 24 runs; and the same
+  with the host features, `aging-proofs/scripts/bench_crate_host.sh`): 0
+  failures in 48 runs (`logs/bench-crate*.log`; the scripts exit 141, a
+  closed pipe of their report, after printing it); `gagekept` at most
+  0.21 % (`theorem_aging_chain_kept`), `gage` at most 2.3 % as before;
+  the crate's widest unchanged (`places::lemma_inner_step` 41.1 %,
+  `fin::fin_node` 39.8 %).
+- Device staticlib against `gc/generational-consolidated-2` 5447d5a63
+  (`gc-generational/cmpcode.sh`, at 9b8e8522f): xtensa-esp32-none-elf
+  (48,959 lines, .text 120,845 bytes) and thumbv7m-none-eabi (39,924 lines,
+  .text 107,174) **identical after normalization** (`logs/cmpcode.log`).
+- Model-checker matrix: `gen-glue-age` as in 5.8. `render.sh --check`
+  passed. Verification epoch: `cmake -DMODE=check -P
+  verified/verification-epoch.cmake` passed, epoch **668b7f77** unchanged
+  (no watched input changed; no update). `counter-access-check.sh` found
+  the new writer of the page list: `TwoSpaceHeap::rust_gen_age` now has its
+  `watch`, `write` and `call` lines in `counter-access.txt` (the aging
+  branch's writes were inline in `collect_minor` before, under its
+  existing line); then it passed (82 accesses, all listed). `mc-pitfall-check.sh` and
+  `device-mc-check.sh` exit 1, on failures that are not this branch's: 91
+  inputs Clang does not parse, 60 of the `gen-glue-*` families (their
+  extracted `rust_gen_after_full` calls `gc_verify_enabled`, which the
+  extraction leaves undeclared) and 31 of `gc-rebuild-
+  sweep*` and `gc-rebuild-evac*` (their extracted `rust_sweep_decide` calls
+  `rust_sweep_cycle_next`, added by bfaefb8a4), and, following from them,
+  device-mc-check's "stale entry" lines for those families (it could not
+  analyze them); both pre-existing: neither the extraction nor the
+  functions changed on this branch. `gen-glue-age`'s inputs parse, show no pitfall, and its
+  new `device-coverage.txt` entry (pages, hosts only) is accepted as needed.
+- **For the lead** (not done here): record the new mutants,
+  `mutation-check.sh --record` with the filter `gen-glue-age` (the family
+  and its six mutants, LP64 and ILP32: `gen-glue-age-old-cards`,
+  `-freed-cards`, `-records`, `-two-pages`, `-free-kept`, `-window`); the
+  `gc-rebuild` re-runs of 5.5 (their extracted text of the
+  `SandboxRustCollector` class also changed now, inside
+  `#ifdef TOIT_SANDBOX_RUST_GC_GEN`, which none of their configurations
+  defines: the program they check is unchanged); no other job's extracted
+  code changed (`gen_glue_inc`'s 14 functions are untouched).
+
 ## 6. Plan
 
 1. Devices (the product target): enable aging (`AGE_PCT` 50) and tails as
    waste in the combined sweep mode for 4 kB-page builds, once the owner
-   accepts section 5.2's wording; the theorems of 5.3 are proved
-   (`gc/aging-proofs`); add the `rust_gen_age_cards` job (2 days) and close
-   the slot-buffer gap of 5.6 so that the amended E7 is proved and
-   model-checked rather than reviewed. Then measure on a real
-   ESP32 (the proxy's cycles are a host's).
+   accepts section 5.2's wording (`trusted-texts-for-approval/
+   AGING-DELTA.md`); the theorems of 5.3 are proved (`gc/aging-proofs`),
+   the aging glue is final and model-checked (`gc/aging-glue`, 5.8). Then
+   measure on a real ESP32 (the proxy's cycles are a host's).
 2. The sandboxed tiny heaps (`gcload`: 2-3x peak in every sweep mode, 1.0-1.15x
    with compaction): a small-heap floor for sweeping (`SWEEP_MIN_KB` of 16-64
    kB rather than 0; GENSWEEP.md 8.2 (b) measured 1024) is policy only.
@@ -938,16 +1204,15 @@ copies of 0fe6ba8ae, one run each, prints excluded): 32-bit alloc 100
 within the glue savings of (e).
 
 **What remains.**
-1. The owner's decision on section 5.2's wording (as corrected on
-   `gc/aging-proofs`, 5.6) before aging can be the default anywhere. The
-   theorems of 5.3 are proved (`gc/aging-proofs`); what remains on that
-   side: a `rust_gen_age_cards` model-checker job for `age_cards_ok`
-   (5.3), and either exporting the slot buffer's contents from
-   `minor_collect` (a strengthening of a proved postcondition) with the
-   count returned to the glue, or an aging collection that clears no card
-   (5.6, the gap in the backing).
-2. Re-runs (not done here, the queue is full) of the `gc-rebuild` policy
-   jobs, whose extracted `rust_sweep_decide` changed text (5.5).
+1. The independent review of the final wording (5.2, `trusted-texts-for-
+   approval/AGING-DELTA.md`) and of `gc/aging-glue`'s code, then the
+   owner's decision, before aging can be the default anywhere. The proofs
+   (5.3, 5.8) and the job `gen-glue-age` (5.8) are done; the slot-buffer
+   gap of 5.6 is closed by option (b).
+2. Re-runs (not done here) of the `gc-rebuild` policy jobs, whose
+   extracted `rust_sweep_decide` changed text (5.5), and the recording of
+   `gen-glue-age`'s mutants (5.9). The pre-existing parse failures of
+   `mc-pitfall-check.sh` (5.9) are not this branch's.
 3. A default for devices: `msweep` with `AGE_PCT=50` and `WASTE_TAILS=1` for
    4 kB-page builds measured best (section 4); `WASTE_TAILS` must stay off
    for large heaps (longest pause 1.4-2.7x), so a device default needs a
@@ -961,3 +1226,6 @@ within the glue savings of (e).
    minor collections are too high by that much. Not re-measured here except
    for the small-heap set.
 7. Real-device confirmation on an ESP32 (this study is a host proxy).
+8. The debug configuration of the sandbox copying heap does not run (5.8:
+   `SemiSpace::flush` and `SemiSpace::used` assertions); fixing it would let
+   the `-Xshrink_stacks_a_lot` paths be tested.
