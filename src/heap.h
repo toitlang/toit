@@ -328,6 +328,24 @@ class ObjectHeap {
 
   HeapRootList external_roots_;
 
+#ifdef TOIT_GC_DEVICE_STATS
+  // EXPERIMENTAL measurement (Kconfig TOIT_GC_DEVICE_STATS, devices only,
+  // default off; verified/gc/DEVICE-GEN.md): this heap's collections by kind
+  // (src/heap.cc, DEVICE_GC_*), their CPU cycles, the longest, the largest
+  // heap size seen around a collection and the least free system memory at
+  // the start of one; printed as a "GCDEV" line when the heap dies.
+  static const int DEVICE_GC_KINDS = 8;
+  unsigned device_gc_n_[DEVICE_GC_KINDS] = {};
+  uint64 device_gc_cycles_[DEVICE_GC_KINDS] = {};
+  unsigned device_gc_max_[DEVICE_GC_KINDS] = {};
+  unsigned device_gc_migrated_ = 0;
+  uword device_gc_peak_size_ = 0;
+  uword device_gc_min_free_ = ~static_cast<uword>(0);
+  int64 device_gc_born_us_ = 0;
+  void device_gc_note(int kind, uint32 cycles, uword size_before, uword free_before);
+  void device_gc_print();
+#endif
+
   // We can iterate all processes and their chunks in order
   // to produce a memory report, but we can't do that in the
   // middle of a GC that frees and allocates chunks, so this

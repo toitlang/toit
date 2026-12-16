@@ -325,6 +325,12 @@ endif()
 if (TOIT_SANDBOX_RUST_GC_GEN_ENABLED)
   target_compile_definitions(toit_vm PUBLIC TOIT_SANDBOX_RUST_GC_GEN)
 endif()
+# EXPERIMENTAL device measurement builds (verified/CMakeLists.txt,
+# TOIT_SANDBOX_RUST_GC_EXPERIMENT; verified/gc/DEVICE-GEN.md): the collector
+# and its knobs from Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV.
+if (TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENABLED)
+  target_compile_definitions(toit_vm PUBLIC TOIT_SANDBOX_RUST_GC_EXPERIMENT)
+endif()
 # The C++ prototypes of the sandbox collectors (src/sandbox_gc.cc: the
 # copying and the in-place collector, TOIT_SANDBOX_GC=copying|inplace, the
 # heap dumps of verified/gc's differential test, TOIT_GC_STATS): hosts

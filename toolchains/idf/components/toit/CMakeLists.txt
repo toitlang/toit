@@ -122,6 +122,14 @@ if (CONFIG_TOIT_SANDBOX_RUST_GC)
 else()
     set(TOIT_SANDBOX_RUST_GC OFF CACHE BOOL "" FORCE)
 endif()
+# EXPERIMENTAL measurement builds (Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT,
+# default off; verified/gc/DEVICE-GEN.md): the proved minor, sweeping and
+# evacuating collections linked too (verified/CMakeLists.txt).
+if (CONFIG_TOIT_SANDBOX_RUST_GC_EXPERIMENT)
+    set(TOIT_SANDBOX_RUST_GC_EXPERIMENT ON CACHE BOOL "" FORCE)
+else()
+    set(TOIT_SANDBOX_RUST_GC_EXPERIMENT OFF CACHE BOOL "" FORCE)
+endif()
 
 # The bytecode format of the firmware's own programs (the system snapshot
 # and the entry program) and whether the C++ interpreter for format 1 is
@@ -270,6 +278,12 @@ target_link_libraries(${COMPONENT_LIB} INTERFACE toit_vm)
 # src/third_party/dartino/object_memory.cc).
 if (CONFIG_TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK)
     target_compile_definitions(toit_vm PRIVATE TOIT_NO_VM_SPARE_CHUNK)
+endif()
+# EXPERIMENTAL measurement (Kconfig TOIT_GC_DEVICE_STATS, default off): the
+# per-heap GC statistics of src/heap.cc. PUBLIC: it changes ObjectHeap's
+# and TwoSpaceHeap's layout.
+if (CONFIG_TOIT_GC_DEVICE_STATS)
+    target_compile_definitions(toit_vm PUBLIC TOIT_GC_DEVICE_STATS)
 endif()
 target_link_options(${COMPONENT_LIB} INTERFACE "SHELL: -Wl,--whole-archive $<TARGET_FILE:toit_vm> -Wl,--no-whole-archive")
 

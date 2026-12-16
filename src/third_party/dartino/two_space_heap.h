@@ -62,6 +62,12 @@ class TwoSpaceHeap {
   // space of pages, collected by a sandbox collector.
   void enable_copying_gc();
   bool is_copying() const { return copying_; }
+#ifdef TOIT_GC_DEVICE_STATS
+  // EXPERIMENTAL measurement (Kconfig TOIT_GC_DEVICE_STATS): what the last
+  // collection of this copying-mode heap was (src/heap.cc, DEVICE_GC_*),
+  // set by collect (src/sandbox_gc.cc).
+  uint8 device_gc_kind_ = 0;
+#endif
   // The allocation of the copying mode (ObjectHeap::allocate_raw): the
   // space grows by a page within the limit, else null asks for a
   // collection; old space is never used.

@@ -48,6 +48,34 @@ namespace toit {
 
 #ifdef TOIT_SANDBOX_COPYING_HEAP
 
+#if defined(TOIT_FREERTOS) && defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT)
+// EXPERIMENTAL measurement builds of devices (Kconfig
+// TOIT_SANDBOX_RUST_GC_EXPERIMENT, default off; verified/gc/DEVICE-GEN.md):
+// the collector and the knobs that hosts take from the environment
+// (TOIT_SANDBOX_GC, TOIT_SANDBOX_GC_AGE_PCT, ...) come from the build-time
+// string TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV ("NAME=VALUE NAME=VALUE ...").
+// Every getenv of this file reads it.
+static const char* sandbox_gc_experiment_getenv(const char* name) {
+  static char buffer[sizeof(CONFIG_TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV)];
+  static bool parsed = false;
+  if (!parsed) {
+    // Words separated by NULs.
+    memcpy(buffer, CONFIG_TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV, sizeof(buffer));
+    for (char* p = buffer; *p != '\0'; p++) {
+      if (*p == ' ') *p = '\0';
+    }
+    parsed = true;
+  }
+  size_t length = strlen(name);
+  for (const char* p = buffer; p < buffer + sizeof(buffer) - 1; p += strlen(p) + 1) {
+    if (*p == '\0') continue;
+    if (strncmp(p, name, length) == 0 && p[length] == '=') return p + length + 1;
+  }
+  return null;
+}
+#define getenv sandbox_gc_experiment_getenv
+#endif
+
 // --- Selection ---------------------------------------------------------------
 
 enum SandboxGcMode {
@@ -110,7 +138,9 @@ enum SandboxGcMode {
 // glue assumes (verified/CONTRACTS.toml, sandbox_gc_roots) is argued for
 // the heaps of untrusted processes only (verified/gc/TRUSTED.md section 5).
 static SandboxGcMode sandbox_gc_mode() {
-#ifdef TOIT_FREERTOS
+  // EXPERIMENTAL device builds (TOIT_SANDBOX_RUST_GC_EXPERIMENT) select as
+  // hosts do, from TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV (getenv above).
+#if defined(TOIT_FREERTOS) && !defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT)
 #if defined(TOIT_SANDBOX_RUST_GC) && defined(CONFIG_TOIT_SANDBOX_RUST_GC_ALL)
   // Kconfig TOIT_SANDBOX_RUST_GC_ALL: the proved collector for every process.
   return SANDBOX_GC_RUST_INPLACE_ALL;
@@ -3361,13 +3391,13 @@ static void rust_sweep_record(bool swept, int reason, uword pages_before, uword 
   if (evacuated) {
     fprintf(stderr, "[rust-sweep] evacuate reason=%s pages=%zu->%zu live_kb=%zu waste_kb=%zu build_us=%u call_us=%u apply_us=%u moved_kb=%zu targets=%zu\n",
             names[reason], static_cast<size_t>(pages_before), static_cast<size_t>(pages_after),
-            static_cast<size_t>(live / KB), static_cast<size_t>(waste / KB), build_us, call_us, apply_us,
+            static_cast<size_t>(live / KB), static_cast<size_t>(waste / KB), static_cast<unsigned>(build_us), static_cast<unsigned>(call_us), static_cast<unsigned>(apply_us),
             static_cast<size_t>(moved / KB), static_cast<size_t>(targets));
     return;
   }
   fprintf(stderr, "[rust-sweep] %s reason=%s pages=%zu->%zu live_kb=%zu waste_kb=%zu build_us=%u call_us=%u apply_us=%u\n",
           swept ? "sweep" : "compact", names[reason], static_cast<size_t>(pages_before), static_cast<size_t>(pages_after),
-          static_cast<size_t>(live / KB), static_cast<size_t>(waste / KB), build_us, call_us, apply_us);
+          static_cast<size_t>(live / KB), static_cast<size_t>(waste / KB), static_cast<unsigned>(build_us), static_cast<unsigned>(call_us), static_cast<unsigned>(apply_us));
 }
 #endif  // TOIT_SANDBOX_RUST_GC_SWEEP
 
@@ -4359,7 +4389,7 @@ void TwoSpaceHeap::rust_gen_print_stats() {
          static_cast<unsigned long long>(rust_gen_dirty_pages_), static_cast<size_t>(rust_gen_peak_pages_),
          static_cast<size_t>(rust_gen_old_count_), static_cast<size_t>(rust_gen_tails_),
          static_cast<unsigned long long>(rust_gen_build_us_), static_cast<unsigned long long>(rust_gen_call_us_),
-         static_cast<unsigned long long>(rust_gen_apply_us_), rust_gen_max_parts_[0], rust_gen_max_parts_[1], rust_gen_max_parts_[2],
+         static_cast<unsigned long long>(rust_gen_apply_us_), static_cast<unsigned>(rust_gen_max_parts_[0]), static_cast<unsigned>(rust_gen_max_parts_[1]), static_cast<unsigned>(rust_gen_max_parts_[2]),
          static_cast<size_t>(rust_gen_full_why_[0]), static_cast<size_t>(rust_gen_full_why_[1]), static_cast<size_t>(rust_gen_full_why_[2]),
          static_cast<size_t>(rust_gen_full_why_[3]), static_cast<size_t>(rust_gen_full_why_[4]), static_cast<size_t>(rust_gen_full_why_[5]),
          static_cast<unsigned long long>(rust_gen_full_live_), static_cast<unsigned long long>(rust_gen_full_old_before_),
@@ -4946,6 +4976,9 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
             rust_gc_why_ = WHY_NONE;
             copying_cut_window();
             total_bytes_allocated_.fetch_sub(new_space_used(), std::memory_order_relaxed);
+#ifdef TOIT_GC_DEVICE_STATS
+            device_gc_kind_ = 3;  // src/heap.cc, DEVICE_GC_MINOR.
+#endif
             type = NEW_SPACE_GC;
             goto done;
           }
@@ -4993,6 +5026,17 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
       int core = rust_gc_core();
       int64 rust_start = OS::get_monotonic_time();
       collector.collect();
+#ifdef TOIT_GC_DEVICE_STATS
+      // src/heap.cc, DEVICE_GC_COMPACT, _SWEEP, _EVACUATE, _SKIPPED.
+      device_gc_kind_ = 4;
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+      if (collector.swept()) device_gc_kind_ = 5;
+#endif
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+      if (collector.evacuated()) device_gc_kind_ = 6;
+#endif
+      if (collector.skipped() || collector.pages_before() == 0) device_gc_kind_ = 7;
+#endif
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
       if (rust_sweep_ && !collector.skipped() && collector.pages_before() > 0) {
         if (collector.swept()) {

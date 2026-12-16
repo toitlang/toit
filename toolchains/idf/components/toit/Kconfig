@@ -693,6 +693,42 @@ menu "Toit"
             collection it grows as before if it must. 0 turns this off
             (src/sandbox_gc.cc, rust_gc_collect_first).
 
+    config TOIT_SANDBOX_RUST_GC_EXPERIMENT
+        bool "EXPERIMENTAL: proved minor, sweeping and evacuating collections (measurements only)"
+        default n
+        depends on TOIT_SANDBOX_RUST_GC
+        help
+            EXPERIMENTAL, for measurements only; never for products. Links
+            the proved collector's minor (generational), sweeping and
+            evacuating collections, whose derivation points are PROPOSED
+            texts that are not in force (verified/gc/GENERATIONAL.md,
+            SWEEP.md, EVACUATE.md, SMALLHEAPS.md), and selects the
+            collector and its knobs as hosts do with the environment, from
+            TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV (verified/gc/DEVICE-GEN.md).
+
+    config TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV
+        string "EXPERIMENTAL: the collector and its knobs (hosts' TOIT_SANDBOX_GC* variables)"
+        default "TOIT_SANDBOX_GC=rust-minor-sweep-all TOIT_SANDBOX_GC_GEN_ROOM=256"
+        depends on TOIT_SANDBOX_RUST_GC_EXPERIMENT
+        help
+            Space-separated NAME=VALUE words that the glue
+            (src/sandbox_gc.cc) reads where hosts read the environment,
+            e.g. "TOIT_SANDBOX_GC=rust-minor-evacuate-all
+            TOIT_SANDBOX_GC_AGE_PCT=50 TOIT_SANDBOX_GC_WASTE_TAILS=1".
+            TOIT_SANDBOX_GC=generational keeps the C++ collector (then
+            turn TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK off).
+
+    config TOIT_GC_DEVICE_STATS
+        bool "EXPERIMENTAL: per-heap GC statistics (measurements only)"
+        default n
+        help
+            Times every collection in CPU cycles by kind (scavenge,
+            mark-sweep, mark-compact of the C++ collector; minor, compacting,
+            sweeping, evacuating collections of the proved one) and prints
+            one "GCDEV" line per heap when it dies, with the largest heap
+            size and the least free memory seen at its collections
+            (src/heap.cc; verified/gc/DEVICE-GEN.md).
+
     config TOIT_VERIFIED_CORE_OPT_LEVEL
         string "Rust opt-level of the verified core (3, s or z)"
         default "s" if IDF_TARGET_ARCH_XTENSA

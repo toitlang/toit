@@ -130,6 +130,13 @@ option(TOIT_SANDBOX_RUST_GC_EVACUATE "Hosts: link the proved collector's evacuat
 if (NOT ${TOIT_IS_EMBEDDED})
   option(TOIT_SANDBOX_RUST_GC_GEN "Link the proved minor collection (hosts; needs TOIT_SANDBOX_RUST_GC)" OFF)
 endif()
+# EXPERIMENTAL, devices only, default off (Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT;
+# verified/gc/DEVICE-GEN.md): a measurement build that links the minor,
+# sweeping and evacuating collections next to TOIT_SANDBOX_RUST_GC, the
+# collector chosen at build time (Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV).
+# Their derivation points are PROPOSED texts, not in force.
+option(TOIT_SANDBOX_RUST_GC_EXPERIMENT "Devices: link the proved minor, sweeping and evacuating collections (measurement only)" OFF)
+set(TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_SANDBOX_RUST_GC_GEN_ENABLED OFF CACHE INTERNAL "")
 
 set(TOIT_VERIFIED_CORE_ENABLED OFF CACHE INTERNAL "")
@@ -168,6 +175,13 @@ if (TOIT_SANDBOX_RUST_GC_EVACUATE AND TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED AND NOT
   set(TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED ON CACHE INTERNAL "")
 elseif (TOIT_SANDBOX_RUST_GC_EVACUATE)
   message(WARNING "TOIT_SANDBOX_RUST_GC_EVACUATE needs TOIT_SANDBOX_RUST_GC_SWEEP on a host build; building without the evacuating collection")
+endif()
+if (TOIT_SANDBOX_RUST_GC_EXPERIMENT AND TOIT_SANDBOX_RUST_GC_ENABLED AND ${TOIT_IS_EMBEDDED})
+  # EXPERIMENTAL device measurement build (above): all three, as on hosts.
+  set(TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENABLED ON CACHE INTERNAL "")
+  set(TOIT_SANDBOX_RUST_GC_GEN_ENABLED ON CACHE INTERNAL "")
+  set(TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED ON CACHE INTERNAL "")
+  set(TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED ON CACHE INTERNAL "")
 endif()
 set(TOIT_VERIFIED_CORE_INFER_ENABLED ${TOIT_VERIFIED_CORE_INFER} CACHE INTERNAL "")
 set(TOIT_VERIFIED_CORE_CHECKED_LOOP_ENABLED ${TOIT_VERIFIED_CORE_CHECKED_LOOP} CACHE INTERNAL "")
