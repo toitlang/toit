@@ -65,7 +65,8 @@ container's limit) bring the start to 99.4-103.4 KB (C++: 106.5) and A to
 dl90 completes). The system process's out-of-memory restart was a glue
 defect: a heap with generations failed an allocation when the system heap
 refused its fresh page although its last old page had room; fixed by
-reopening that tail (T2 with E6, as at the limit). The remaining gap is
+reopening that tail (T2 with E6, as at the limit); four 15-minute soaks
+with the fix and the cuts had no restart (before: one in each of 3). The remaining gap is
 the cost of one proved collection on this chip (three times a scavenge;
 twice on the C6), in the multi-process workloads.
 
@@ -1723,7 +1724,22 @@ again and again; `logs/e2-mem-x-me-y0a25+ms.fs.pd@ysTkF-soak-r1.txt`
 (the cuts without u, the gcload knob that only touches sandboxed heaps) and
 `logs/e1-mem-x-me-y0a25+ms.fs.pd@ysTkuF-soak-r[123].txt`):
 
-SOAKTABLE
+| soak | board | boots | rounds | failed (not dl90) | dl90 out of memory | system-process OOM restarts | free after a round KB (first -> last) |
+|---|---|---:|---:|---|---:|---:|---|
+| A without cuts or fix (stage 4's configuration, section 28) | e2 | 2 | 9, restart, 8 | 0 | 18 | **1** | 92 -> 80 (first round of the first boot, last of the second) |
+| A, cuts y s T k, fix | e2 | 1 | 13 | 1 (dl60) | 13 | 0 | 106 -> 81 |
+| A, cuts y s T k u, fix, run 1 | e1 | 1 | 13 | 0 | 11 | 0 | 106 -> 81 |
+| run 2 | e1 | 1 | 13 | 1 (dl60) | 13 | 0 | 106 -> 81 |
+| run 3 | e1 | 1 | 13 | 1 (dl60) | 13 | 0 | 106 -> 81 |
+
+No restart, panic, Guru Meditation or stack overflow in the four soaks
+with the fix (60 minutes, 52 rounds, 504 workloads); dl60 ran out of
+memory (exit 1, by design) in 3 of 52 rounds (the C++ collector: 4 of 16
+in stage 4), dl90 in most rounds after the first ones (the free memory
+after a round drifts down by about 2 KB per round with every collector,
+section 22). One soak per configuration is not a proof that the restart is
+gone: before the fix it came once per 13-15 minutes (3 soaks, 3 restarts:
+stage 4's A and C, and section 28's); with it, none in 60 minutes.
 
 **Against the target** (A within 1.2x of the C++ collector's GC cycles,
 start memory within 8 KB of the C++ build's): **the start memory is met**
@@ -1811,8 +1827,8 @@ released at its end, heartbeat renewals every 2 minutes) with the lines
 in `~/tmp/esp32-use2.txt`; the other agent's file showed no use during
 this stage (its last line: finished using e2 at 09:40:56 UTC). Every
 flash after `guard.sh` (allow-list, chip type and MAC), full erase, no
-WiFi, no BLE, no flash read or dump. e2 erased at 12:06 UTC; e1: section
-29's soaks, then erased (BOARDSE1). The C6 boards, the H2 and the CH340
+WiFi, no BLE, no flash read or dump. e2 erased at 12:06 UTC; e1 erased at 12:48 UTC after section
+29's soaks. The C6 boards, the H2 and the CH340
 device were not touched.
 
 **What remains.**
