@@ -273,6 +273,33 @@ if (TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENABLED AND NOT "${TOIT_SANDBOX_RUST_GC_EXPE
     list(APPEND VCORE_FEATURES "toit_gc/${feature}")
   endforeach()
 endif()
+# EXPERIMENTAL device measurement builds only (DEVICE-GEN.md stage 6): the
+# proved collector crate's opt-level (Kconfig
+# TOIT_SANDBOX_RUST_GC_EXPERIMENT_OPT; empty: Cargo.toml's profile) and
+# functions of it for IRAM (Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT_IRAM;
+# localize-libm.cmake, GC_IRAM_FUNCTIONS). Both change only where code is
+# placed and how it is compiled, not the crate's source or features.
+set(TOIT_SANDBOX_RUST_GC_EXPERIMENT_OPT "" CACHE STRING "Devices, EXPERIMENT only: opt-level of the proved collector's crate")
+set(TOIT_SANDBOX_RUST_GC_EXPERIMENT_IRAM "" CACHE STRING "Devices, EXPERIMENT only: functions of the proved collector for IRAM")
+set(VCORE_STAMP_EXTRA "")
+set(VCORE_GC_IRAM_ARGS)
+if (TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENABLED)
+  if (NOT "${TOIT_SANDBOX_RUST_GC_EXPERIMENT_OPT}" STREQUAL "")
+    set(level "${TOIT_SANDBOX_RUST_GC_EXPERIMENT_OPT}")
+    if (NOT level MATCHES "^([0-3]|s|z)$")
+      message(FATAL_ERROR "TOIT_SANDBOX_RUST_GC_EXPERIMENT_OPT: '${level}' is not 0-3, s or z")
+    endif()
+    if (NOT level MATCHES "^[0-3]$")
+      set(level "\"${level}\"")
+    endif()
+    list(APPEND VCORE_PROFILE_ARGS --config "profile.device.package.toit_gc.opt-level=${level}")
+    set(VCORE_STAMP_EXTRA "${VCORE_STAMP_EXTRA} gc-opt=${TOIT_SANDBOX_RUST_GC_EXPERIMENT_OPT}")
+  endif()
+  if (NOT "${TOIT_SANDBOX_RUST_GC_EXPERIMENT_IRAM}" STREQUAL "")
+    set(VCORE_GC_IRAM_ARGS "-DGC_IRAM_FUNCTIONS=${TOIT_SANDBOX_RUST_GC_EXPERIMENT_IRAM}")
+    set(VCORE_STAMP_EXTRA "${VCORE_STAMP_EXTRA} gc-iram=${TOIT_SANDBOX_RUST_GC_EXPERIMENT_IRAM}")
+  endif()
+endif()
 
 if (TOIT_VERIFIED_CORE_INFER)
   list(APPEND VCORE_FEATURES infer)
@@ -297,7 +324,7 @@ list(JOIN VCORE_FEATURES "," VCORE_FEATURES_JOINED)
 # Rebuild the library when the features change (e.g. TOIT_SANDBOX_RUST_GC
 # toggled in an existing build directory).
 set(VCORE_FEATURES_STAMP "${CMAKE_CURRENT_BINARY_DIR}/vcore-features.txt")
-file(CONFIGURE OUTPUT "${VCORE_FEATURES_STAMP}" CONTENT "features=${VCORE_FEATURES_JOINED}\n")
+file(CONFIGURE OUTPUT "${VCORE_FEATURES_STAMP}" CONTENT "features=${VCORE_FEATURES_JOINED}${VCORE_STAMP_EXTRA}\n")
 set(VCORE_FEATURE_ARGS --no-default-features --features "${VCORE_FEATURES_JOINED}")
 
 add_custom_command(
@@ -330,13 +357,14 @@ if (${TOIT_IS_EMBEDDED})
   # Rerun the step when the placement changes.
   set(VCORE_PLACEMENT_STAMP "${CMAKE_CURRENT_BINARY_DIR}/vcore-placement.txt")
   file(CONFIGURE OUTPUT "${VCORE_PLACEMENT_STAMP}"
-       CONTENT "loop-in-iram=${TOIT_VERIFIED_CORE_LOOP_IN_IRAM} iram-functions=${TOIT_VERIFIED_CORE_IRAM_FUNCTIONS}\n")
+       CONTENT "loop-in-iram=${TOIT_VERIFIED_CORE_LOOP_IN_IRAM} iram-functions=${TOIT_VERIFIED_CORE_IRAM_FUNCTIONS}${VCORE_STAMP_EXTRA}\n")
   set(VCORE_LINKED_LIB "${VCORE_LIB_DIR}/${CMAKE_STATIC_LIBRARY_PREFIX}toit_rust_device${CMAKE_STATIC_LIBRARY_SUFFIX}")
   add_custom_command(
     OUTPUT "${VCORE_LINKED_LIB}"
     COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DOBJCOPY=${CMAKE_OBJCOPY}
             -DOBJDUMP=${CMAKE_OBJDUMP} -DLOOP_IN_IRAM=${TOIT_VERIFIED_CORE_LOOP_IN_IRAM}
             "-DIRAM_FUNCTIONS=${TOIT_VERIFIED_CORE_IRAM_FUNCTIONS}"
+            ${VCORE_GC_IRAM_ARGS}
             -DINPUT=${VCORE_LIB} -DOUTPUT=${VCORE_LINKED_LIB}
             -P "${VMLIB_DIR}/localize-libm.cmake"
     DEPENDS "${VCORE_LIB}" "${VMLIB_DIR}/localize-libm.cmake" "${VCORE_PLACEMENT_STAMP}"

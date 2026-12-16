@@ -732,6 +732,31 @@ menu "Toit"
             proved statement (verified/gc/DEVICE-GEN.md, sections 13 and
             19). Empty: the device build's collector.
 
+    config TOIT_SANDBOX_RUST_GC_EXPERIMENT_OPT
+        string "EXPERIMENTAL: the proved collector's opt-level"
+        default ""
+        depends on TOIT_SANDBOX_RUST_GC_EXPERIMENT
+        help
+            The Rust opt-level (0-3, s, z) of the proved collector's crate
+            (verified/gc) in the device library; empty: Cargo.toml's device
+            profile ("s"). Changes how the crate is compiled, not its
+            source (verified/gc/DEVICE-GEN.md, stage 6).
+
+    config TOIT_SANDBOX_RUST_GC_EXPERIMENT_IRAM
+        string "EXPERIMENTAL: functions of the proved collector for IRAM"
+        default ""
+        depends on TOIT_SANDBOX_RUST_GC_EXPERIMENT
+        help
+            Comma-separated regular expressions for functions of the proved
+            collector's crate that the device library places in IRAM with
+            their literals (verified/vmverify/staticlib/localize-libm.cmake,
+            GC_IRAM_FUNCTIONS): a C name (toit_gc_collect_minor) or the
+            v0-mangled path in the crate (6itrace8trace_ip). On the classic
+            ESP32 the default build leaves about 1.5 KB of IRAM free: more
+            needs ESP_SYSTEM_ESP32_SRAM1_REGION_AS_IRAM (IRAM taken from the
+            heap) or less of the core in IRAM (verified/gc/DEVICE-GEN.md,
+            stage 6).
+
     config TOIT_GC_DEVICE_STATS
         bool "EXPERIMENTAL: per-heap GC statistics (measurements only)"
         default n
