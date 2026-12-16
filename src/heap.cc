@@ -56,13 +56,17 @@ enum {
   DEVICE_GC_SKIPPED,       // Proved: a collection that was skipped.
 };
 
-void ObjectHeap::device_gc_note(int kind, uint32 cycles, uword size_before, uword free_before) {
+void ObjectHeap::device_gc_note(int kind, uint32 cycles, uword size_before, uword free_before, uword largest_before) {
   if (kind < 0 || kind >= DEVICE_GC_KINDS) kind = DEVICE_GC_SKIPPED;
   device_gc_n_[kind]++;
   device_gc_cycles_[kind] += cycles;
   if (cycles > device_gc_max_[kind]) device_gc_max_[kind] = cycles;
   device_gc_peak_size_ = Utils::max(device_gc_peak_size_, Utils::max(size_before, two_space_heap_.size()));
   device_gc_min_free_ = Utils::min(device_gc_min_free_, free_before);
+  device_gc_min_largest_ = Utils::min(device_gc_min_largest_, largest_before);
+#ifdef TOIT_SANDBOX_COPYING_HEAP
+  device_gc_tables_max_ = Utils::max(device_gc_tables_max_, two_space_heap_.device_gc_table_bytes());
+#endif
 }
 
 void ObjectHeap::device_gc_print() {
@@ -71,12 +75,12 @@ void ObjectHeap::device_gc_print() {
   if (total == 0 || owner_ == null) return;
   static const char* const classes[3] = { "system", "trusted", "untrusted" };
   int kind = owner_->policy()->kind();
-  unsigned local_min = static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
+  unsigned local_min = static_cast<unsigned>(device_gc_min_largest_);
   // Kilocycles (240 MHz: 1 kcyc = 4.17 us).
-  printf("GCDEV pid=%d cls=%s life_ms=%u peak=%u min_free_gc=%u min_free_local=%u free_now=%u"
+  printf("GCDEV pid=%d cls=%s life_ms=%u peak=%u min_free_gc=%u min_largest_gc=%u free_now=%u"
          " n=%u,%u,%u,%u,%u,%u,%u,%u"
          " kcyc=%u,%u,%u,%u,%u,%u,%u,%u"
-         " maxkcyc=%u,%u,%u,%u,%u,%u,%u,%u migrated=%u\n",
+         " maxkcyc=%u,%u,%u,%u,%u,%u,%u,%u migrated=%u tables=%u\n",
          owner_->id(), (kind >= 0 && kind <= 2) ? classes[kind] : "?",
          static_cast<unsigned>((OS::get_monotonic_time() - device_gc_born_us_) / 1000),
          static_cast<unsigned>(Utils::max(device_gc_peak_size_, two_space_heap_.size())),
@@ -90,10 +94,8 @@ void ObjectHeap::device_gc_print() {
          static_cast<unsigned>(device_gc_cycles_[6] / 1000), static_cast<unsigned>(device_gc_cycles_[7] / 1000),
          device_gc_max_[0] / 1000, device_gc_max_[1] / 1000, device_gc_max_[2] / 1000, device_gc_max_[3] / 1000,
          device_gc_max_[4] / 1000, device_gc_max_[5] / 1000, device_gc_max_[6] / 1000, device_gc_max_[7] / 1000,
-         device_gc_migrated_);
+         device_gc_migrated_, static_cast<unsigned>(device_gc_tables_max_));
   fflush(stdout);
-  // The local minimum of free memory starts again (heap_caps' monitor).
-  heap_caps_monitor_local_minimum_free_size_start();
 }
 #endif
 
@@ -530,6 +532,7 @@ GcType ObjectHeap::gc(bool try_hard) {
 #if defined(TOIT_ESP32) && defined(TOIT_GC_DEVICE_STATS)
   uword device_size_before = two_space_heap_.size();
   uword device_free_before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+  uword device_largest_before = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
   BaseType_t device_core = xPortGetCoreID();
   int64 device_us = OS::get_monotonic_time();
   uint32 device_cycles = static_cast<uint32>(esp_cpu_get_cycle_count());
@@ -552,7 +555,7 @@ GcType ObjectHeap::gc(bool try_hard) {
 #ifdef TOIT_SANDBOX_COPYING_HEAP
     if (two_space_heap_.is_copying()) kind = two_space_heap_.device_gc_kind_;
 #endif
-    device_gc_note(kind, cycles, device_size_before, device_free_before);
+    device_gc_note(kind, cycles, device_size_before, device_free_before, device_largest_before);
   }
 #endif
 #if defined(TOIT_ESP32) && CONFIG_TOIT_HEARTBEAT_S > 0

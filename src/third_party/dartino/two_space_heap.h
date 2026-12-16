@@ -67,6 +67,18 @@ class TwoSpaceHeap {
   // collection of this copying-mode heap was (src/heap.cc, DEVICE_GC_*),
   // set by collect (src/sandbox_gc.cc).
   uint8 device_gc_kind_ = 0;
+  // The bytes of the proved collector's tables this heap holds now (its
+  // full collection's and, with generations, the minor collection's).
+  uword device_gc_table_bytes() const {
+    uword bytes = 0;
+#ifdef TOIT_SANDBOX_RUST_GC
+    bytes += rust_gc_capacity_ * WORD_SIZE;
+#endif
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+    bytes += rust_gen_capacity_ * WORD_SIZE + rust_gen_old_capacity_ * 2 * WORD_SIZE + rust_gen_slots_capacity_ * WORD_SIZE;
+#endif
+    return bytes;
+  }
 #endif
   // The allocation of the copying mode (ObjectHeap::allocate_raw): the
   // space grows by a page within the limit, else null asks for a
