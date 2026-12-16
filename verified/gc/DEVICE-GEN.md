@@ -83,7 +83,10 @@ are code-fetch stalls (DIO flash at 40 MHz), worse with both cores busy.
 The minor path in IRAM (13.8 KB, linker-side placement, experiment only)
 takes 43-55 % off a minor collection and makes the GC cycles
 layout-independent: A reaches 1.12x the C++ collector's GC cycles (1.17x
-the default firmware's), wall time 8 % below, but the IRAM comes out of the
+the default firmware's), wall time 8 % below *(below `gen`; corrected
+2026-12-16, stage 7: `gen` and every experimental build ran at a slow
+placement of the program images; at the default firmware's placement the
+comparison is section 38's)*, but the IRAM comes out of the
 heap on this chip (12.6 KB: start memory 86-90 KB against 106.5), which
 misses the memory target; without it the best is 1.22-1.27x. Pinning in
 flash and opt-level 3 do not help; window exceptions, data stalls and the
@@ -91,6 +94,29 @@ missing NSAU are small. What remains: IRAM that is not heap (the Bluetooth
 controller's, the core's), the full collections at the limit in
 service20x2 (policy), and full collections at twice the C++'s
 instructions (proof work).
+
+**Stage 7** (sections 37-42, branch `gc/esp32-wall`): the wall time against
+the DEFAULT firmware, and the compactions at the limit. Stage 6's open
+"+7 s outside the collector" of the C++ collector inside the experimental
+build is **flash layout, not code**: the mutator executes the default's
+instructions (+0.8 %) and stalls more on the flash cache, because the
+experimental build's 3.3 KB of extra rodata moves the program images to
+another offset modulo the cache's 16 KB way; moved back, it runs in 44.3 s
+against the default's 43.9 s. The same firmware varies by up to 12 %
+(43.8-49.2 s) with that offset, and the default firmware sits at the best
+offset measured, so every earlier classic-ESP32 wall time compared
+layouts as much as collectors. At the default firmware's placement:
+proved compacting +45 %, A +11 %, A with the minor path in IRAM +4 %
+(stage 6 said "at parity" and "8 % below", against `gen`); over three
+placements +42 %, +8 %, +2 %. The full collections at the heaps' limits
+(finding 2) come from young pages the system heap refused (28-80 % by
+workload) and the heaps' limits (35-84 %); 77-96 % of them compact by the
+reviewed rule "a bound compacts" (the classic ESP32 runs below the growth
+mark); no policy change inside the reviewed rules took more than 3 % off
+(a minor collection after a refused page or at the limit, the spare page,
+the tables kept, no or less room, aging 50 % all measured); relaxing the
+bound rule for trusted heaps would at most bring A's GC cycles from 1.31x
+to about 1.04x the default's (estimate, not implemented).
 
 Short version (section 9): the classic-ESP32 rig boards were absent, so
 the device runs are on the ESP32-C6 with a classic ESP32's free memory.
@@ -1324,6 +1350,14 @@ Reading:
   5 % (alloc30 12.53-13.45 s, gc-strings 5.09-5.52 s) are within the
   layout noise of separate builds; steady40 and service20x2 (+20 % to
   +97 %) are not.
+  *Corrected 2026-12-16 (stage 7, sections 37-38): `gen` is the C++
+  collector in the experimental build, whose program images land at a
+  slow offset modulo the 16 KB cache way; the DEFAULT firmware runs the six
+  workloads in 43.8 s, 6-7 s faster than `gen`, for that reason only. The
+  ratios above compare builds at similar offsets (all experimental); against
+  the default firmware every proved configuration is slower than this
+  paragraph says (section 38). The layout noise is up to 12 % of the total
+  and 25 % of alloc30 / alloc20x3, not "about 5 %".*
 
 ## 22. Classic ESP32: perfbench and soaks [measured]
 
@@ -1735,6 +1769,12 @@ GC Mcyc (median of 3; x gen); `*` = out of memory in every run:
 | me (cuts) | 99,352-103,376 | 1.8 | 26.4 / 35.2 | 580 | 54.16 (0-4 %) | 3/3 / 3/3 |
 | **A (cuts)** | **99,352-103,376** | 0.1 | 22.8 / 31.5 | 584 | 51.21 (0-3 %) | 3/3 / 3/3 |
 | stage 4 A | 70,936-75,192 | 3.7 | 22.4 / 30.4 | 512 | 58.54 | 3/3 / 0/3 |
+
+*(Wall column corrected 2026-12-16, stage 7: `gen` here is the C++
+collector in the experimental build; the DEFAULT firmware runs the six
+workloads in 43.8 s. The wall times of separately built firmware differ by
+up to 12 % with where the program images land (section 37); section 38
+compares at the default firmware's placement.)*
 
 (The start memory is 103.4 KB in the first run after a flash and 99.4 KB
 after a reset, in every configuration with the cuts; gen's does not move.
@@ -2167,6 +2207,11 @@ GC cycles in IRAM do not move with the layout; in flash they move by up to
   allocation paths or its flash layout: not traced). Wall times below are
   compared with `gen` (same build family) and, for the product question,
   with `f2st` too.
+  *Traced 2026-12-16 (stage 7, section 37): the flash layout. The
+  experimental build's 3.3 KB of extra rodata moves the program images to
+  a slow offset modulo the cache's 16 KB way; the mutator executes the
+  same instructions (+0.8 %) and stalls more. With its images moved to the
+  default's offset `gen` runs in 44.3 s.*
 
 ## 35. Result against the C++ collector, and what remains [measured]
 
@@ -2226,7 +2271,10 @@ with `gen` and `f2st`.)
   heap: irh 1.12x `gen` (1.17x the default firmware's C++ collector), irg
   1.10x (1.14x); the longest collection is unchanged (21.8-21.9 ms against
   11.6: 1.9x) and the wall time is 8 % BELOW `gen` (46.97 s against 50.91;
-  7 % above `f2st`'s 43.85). The start memory then misses stage 5's other
+  7 % above `f2st`'s 43.85; *corrected 2026-12-16, stage 7: both
+  comparisons are at different placements of the program images, which
+  alone move the total by up to 12 %; at the default firmware's placement
+  section 38's table holds*). The start memory then misses stage 5's other
   target (within 8 KB of the C++'s 106.5 KB): irh starts with 86.4-90.4 KB
   (16-20 KB less), irg 79.4-83.4. Without giving up heap (A in flash, irf,
   pinned, o3) the best is 1.22-1.27x.
@@ -2299,3 +2347,477 @@ this stage (its last line: finished using e2 at 09:40:56 UTC). Every flash
 after `guard.sh` (allow-list, chip type and MAC), full erase, no WiFi, no
 BLE, no flash read or dump. Left erased: e2 and the C6 at 13:42 UTC, e1 at
 13:43 UTC. The other C6, the H2 and the CH340 device were not touched.
+
+# Stage 7: wall time against the default firmware, and the compactions at the limit (branch `gc/esp32-wall`)
+
+Branch `gc/esp32-wall` from `gc/esp32-cost` (fedc199bb), a SIDE,
+MEASUREMENT branch. Everything trusted stays PROPOSED; no proof,
+statement, assumption text, model-checker harness or trusted text
+changed. The source change is EXPERIMENTAL only (two policy knobs under
+`TOIT_SANDBOX_RUST_GC_EXPERIMENT`, off by default, section 42); the
+default firmware and the default device staticlib are byte-identical
+(section 42). Durable copy, scripts, programs and logs:
+`opentoit-sandbox-artifacts/gc-gen-device/wall/` (`README.md` there).
+Boards: the two classic ESP32 (e1, e2) and the C6 `...5959032636`, under
+the shared lease, `guard.sh` before every flash; no WiFi, no BLE. All
+times at 240 MHz (classic) unless marked.
+
+## 37. Finding 1: the 7 s outside the collector is where the program images land [measured]
+
+**The question** (section 34): the default firmware with statistics
+(`f2st`) ran the six trusted workloads in 43.85 s, the C++ collector inside
+the experimental build (`gen`, `x-gen`) in 50.91 s at 0.96x its GC cycles;
+alloc30 and alloc20x3 took 2.7 and 3.3 s longer outside the collector.
+
+**Reproduced** on e1 with this stage's builds (one run each; the spread of
+one firmware's runs is 0-0.3 %): `f2st` 43.82 s (alloc30 10.09, alloc20x3
+9.66), `x-gen` 51.03 s (12.79, 13.03).
+
+**Not instructions: flash-cache stalls** (Kconfig `TOIT_HW_PERF`, the
+performance monitor per VM activity; `scripts/build-wall.sh hpt:`,
+driver `progs/gendrv/gendrv-hp6.toit`: alloc30, alloc20x3 and steady40 six
+times each, one counter mode per run, `scripts/hp.sh`; e2). The mutator =
+`Interpreter::run` less the collections inside it, in millions:
+
+| workload | build | cycles | instructions | i-stall busy | d-stall busy | rest |
+|---|---|---:|---:|---:|---:|---:|
+| alloc30 | f2st (hpt) | 2,381 | 781 | 292 | 784 | 524 |
+| alloc30 | x-gen (hpt) | 2,639 (+258) | 787 (+0.8 %) | 432 (+140) | 852 (+68) | 568 |
+| alloc20x3 (both cores) | f2st (hpt) | 4,595 | 1,179 | 1,240 | 1,630 | 546 |
+| alloc20x3 (both cores) | x-gen (hpt) | 5,110 (+515) | 1,187 (+0.7 %) | 1,576 (+336) | 1,783 (+153) | 564 |
+
+The two builds execute the same mutator instructions (+0.7-0.8 %: the
+mutator code is the same; the window exceptions are under 1 M in both); the
+extra cycles are code and data fetch stalls of the flash cache. Where they
+are (the `hp:` builds, `TOIT_HW_PERF_STALL_SAMPLES`: the PC latched every
+1,021 stall cycles, `scripts/pcmap.sh`; alloc30): 89 % (f2st) and 93 %
+(x-gen) of the data-stall samples are in the interpreter loop
+(`step::run_loop`, in IRAM: its reads of the program image in flash:
+bytecodes, literals, class tables; 465 K samples against 650 K); the code
+stalls are spread over the C++ primitives and allocation functions the
+loop calls (`Object::byte_content` 11 K -> 41 K samples, `primitive_blit`
+6 K -> 15 K, `Process::allocate_byte_array`, `allocate_internal_string`,
+`TwoSpaceHeap::allocate`, ...), most of them in the pinned hot group.
+
+**What else differs, inspected** (the brief's (b)-(d)): `x-gen` has the
+proved collector linked (`TOIT_SANDBOX_RUST_GC`, `_ALL`, `_EXPERIMENT`)
+but selects the C++ collector at run time. The mode is computed once
+(`sandbox_gc_mode` caches it in a static; the `getenv` shim parses the
+Kconfig string once); no `getenv` per allocation. The allocation fast path
+gains one test of the heap's copying flag (`ObjectHeap::allocate_raw`:
+`is_copying()`; `allocate_new_space` tests it only when the page is full),
+in every build with the proved collector, the main line's option build
+too; `copying_allocate` is never used by a C++ heap. The write barrier is
+the same in every build (section 1). `TOIT_GC_DEVICE_STATS` is in both
+(`f2st` is the default firmware WITH the statistics). Function sizes: 318
+functions differ, by 1-4 bytes in almost all (`Process` and `TwoSpaceHeap`
+field offsets); the hot group is the same functions in the same order,
+shifted by 24-164 bytes (it starts at 0x400d0020 in both). The scheduler
+differs only in `Scheduler::gc` (the cross-process request test, once per
+collection). Hence the measured +0.8 % of instructions.
+
+**Layout, systematic in kind, not in sign.** The experimental build's
+`.flash.rodata` is 3,312 bytes larger, so the program images, which the
+firmware tool appends right after the DROM segment (`tools/firmware.toit`,
+`extend-drom`), start 3,312 bytes later: at 1,488 bytes past a 16 KB
+boundary instead of 14,560 (the ESP32's cache: 32 KB per CPU, two ways of
+16 KB, 32-byte lines, shared by code, rodata and the program images: two
+addresses compete when they are equal modulo 16 KB). The build script's
+measurement knobs move one thing at a time (`scripts/fw.sh`: `PAD=N` shifts
+the VM's flash code by N bytes, `RPAD=N` shifts the rodata after `vm.cc`
+and the images by N bytes; neither is committed; one run each, e1; "image
+offset" = the end of `.flash.rodata` modulo 16 KB, where the images begin):
+
+| firmware | image offset | six trusted s | alloc30 | alloc20x3 | steady40 |
+|---|---:|---:|---:|---:|---:|
+| f2st (default) | 14,560 | **43.82** | 10.09 | 9.66 | 3.19 |
+| f2st, code +20 B / +44 B | 14,560 | 43.66 / 44.10 | 10.06 / 10.21 | 9.65 / 9.80 | 3.18 |
+| f2st, images +3,312 B | 1,488 | 47.74 | 11.60 | 11.50 | 3.16 |
+| f2st, images +4,096 B | 2,272 | 49.24 | 12.24 | 12.41 | 3.18 |
+| f2st, images +8,192 B | 6,368 | 47.59 | 11.29 | 11.14 | 4.13 |
+| f2st, images +11,000 B | 9,176 | 46.54 | 11.13 | 10.90 | 3.18 |
+| x-gen (C++ in the experimental build) | 1,488 | **51.03** | 12.79 | 13.03 | 3.28 |
+| x-gen, code +20 B / +44 B | 1,488 | 50.43 / 50.03 | 12.51 / 12.44 | 12.71 / 12.59 | 3.29 / 3.26 |
+| x-gen, images +784 B | 2,272 | 49.22 | 12.26 | 12.29 | 3.26 |
+| x-gen, images +4,096 B | 5,584 | 47.12 | 11.25 | 11.11 | 3.29 |
+| x-gen, images +4,880 B | 6,368 | 49.51 | 11.87 | 11.82 | 4.23 |
+| x-gen, images +6,000 B | 7,488 | 46.39 | 11.14 | 10.99 | 3.24 |
+| x-gen, images +8,192 B | 9,680 | 46.74 | 10.91 | 10.57 | 4.17 |
+| x-gen, images +13,072 B (the default's offset) | 14,560 | **44.34** | 10.07 | 9.77 | 3.26 |
+
+- Moving only the images of the DEFAULT firmware to the experimental
+  build's offset costs it 3.9 s (+9 %); moving the experimental build's
+  images to the default's offset gives back 6.7 s of its 7.2: at the same
+  image offset the C++ collector in the experimental build is 0.5 s (1.2 %)
+  slower, which its GC cycles (1,548 against 1,488 Mcyc, section 35:
+  +0.25 s) and the remaining code-layout differences explain.
+- Shifting the code by 20-44 bytes moves the totals by 0.4-1.4 %; the
+  image offset moves them by up to 12 %.
+- Over the offsets measured the two builds overlap: f2st 43.8-49.2 s
+  (five offsets, mean 47.0), x-gen 44.3-51.0 s (seven, mean 47.8). **The
+  default firmware sits at the best offset measured, the experimental
+  builds near the worst.** At the same four offsets (14,560 / 1,488 /
+  2,272 / 6,368) x-gen is +1.2 / +6.9 / 0.0 / +4.0 % above the default
+  (mean +3 %): its GC cycles (+4 % of the collector's share, +0.6 % of the
+  total) and the code layout, which the image shift does not equalize
+  (the code moved by 26 KB). steady40 has its own bad offsets (6,368 and
+  9,680: +30 %).
+
+So finding 1 is layout: the experimental build's mutator executes the
+default's instructions, and the extra time is flash-cache misses of the
+interpreter's program-image reads and of the C++ primitives it calls, set
+by where 3.3 KB more rodata puts the images. No glue or build matter under
+the experimental option causes it, so there is nothing there to fix; the
+hot list is pinned and identical in both. The fix that would remove this
+noise for every firmware is in the firmware tool (place the images at a
+fixed offset modulo 16 KB, chosen with the hot-list method) and possibly in
+the hot list (the hot primitives above); that changes the product
+(`tools/firmware.toit`) and was not made here (section 42).
+
+**Main line.** The effect is the main line's: the DEFAULT firmware itself
+runs these workloads 6-12 % slower when only its images move (any rodata
+change of a few KB does that). The main line's option build
+(`TOIT_SANDBOX_RUST_GC`, the proved collector for sandboxed processes,
+trusted heaps on the C++ collector; `f2strg`) ran 45.84 s (+4.6 %), and
+45.63 s with its images moved to the default's offset, 45.92 / 46.53 s
+with its code shifted by 20 / 44 bytes as well: about +1.9 s (+4 %) in
+each of these layouts, in alloc30 and alloc20x3 (+0.6-0.8 s each) and
+service20x2 (+0.3 s). Its mutator code is a subset of `x-gen`'s (the same
+allocation test, the same scheduler change), and `x-gen` at the same image
+offset is +0.5 s; so the option's code does not explain it either. It is a
+placement this study's two knobs do not move (the rodata before `vm.cc`,
+the code outside the VM: not separated). At two other image offsets it is
+closer: 49.53 s at 2,272 (the default firmware there: 49.24, +0.6 %) and
+48.38 s at 6,368 (47.59, +1.7 %); over the three, 47.85 s against 46.88
+(+2 %). So the option build is within the layout noise of the default
+but above it at all three offsets: a systematic cost of up to about 2 %
+is not excluded by these runs (the C++ collector inside the experimental
+build, a superset of its code, is at +1 % at the default's offset and
++0-4 % at the others).
+
+## 38. The wall-time comparisons again, against the default firmware [measured]
+
+Every earlier classic-ESP32 wall time compared firmware whose program
+images sat at different offsets modulo 16 KB, and used `gen` (an
+experimental build) as the C++ reference. Here every configuration runs
+with its images at the DEFAULT firmware's offset (14,560: `RPAD` = the
+difference, `scripts/build-wall.sh rpadN:`; `irh` through
+`build-iram.sh` with `RPAD`), 3 runs (f2st: e1 and e2; x-gen: 1 run;
+the boards agree within 0.2 %), and once more at two other offsets
+(2,272 and 6,368, the default firmware's images moved by 4,096 and 8,192
+bytes) for the spread. Six trusted workloads, seconds:
+
+| configuration | at the default's offset: median (min-max) | x default | mean over 3 offsets (range) | x default | GC Mcyc, 6 trusted (x default) | earlier statement |
+|---|---|---:|---|---:|---:|---|
+| C++, default firmware (`f2st`) | 43.90 (43.82-43.95) | 1.00 | 46.88 (43.82-49.24) | 1.00 | 1,487 (1.00) | 43.85 (stage 6) |
+| C++ in the experimental build (`x-gen`) | 44.34 (1 run) | 1.01 | 47.69 (44.34-49.51) | 1.02 | 1,551 (1.04) | 49.6-50.9: "the C++ collector" of stages 4-6 |
+| proved compacting (`x-comp`) | 63.65 (62.80-64.17) | 1.45 | 66.50 (63.65-68.07) | 1.42 | 6,559 (4.41) | 68.6-69.6 (stages 4-5: +38-40 % against `gen`) |
+| A with the cuts (`x-me-y0a25+ms.fs.pd@ysTkuF`) | 48.62 (48.30-48.69) | 1.11 | 50.47 (48.62-51.72) | 1.08 | 1,944 (1.31) | 51.21 (stage 5), 50.81-51.28 (stage 6): "about `gen`" |
+| A + the minor path in IRAM (`irh`) | 45.78 (45.10-47.31) | 1.04 | 47.70 (45.78-48.67) | 1.02 | 1,594 (1.07) | 45.88-47.19 (stage 6): "8 % below `gen`, 7 % above `f2st`" |
+
+So against the default firmware, at the same placement of the program
+images: the proved compacting collector +45 %, A +11 % (stage 5/6 said
++3 % / at parity against `gen`), A with the minor path in IRAM +4 %; over
+three placements +42 %, +8 % and +2 %. A's GC cycles explain 1.9 s of its
+4.8 s (1,944 against 1,487 Mcyc at 240 MHz); the rest is service20x2
+(+2.4 s, of it 1.1 s GC cycles: the full collections' cross-process
+collections and retries suspend the other processes) and alloc30 /
+alloc20x3 (+1.2-1.4 s each, of it 0.3-0.8 s GC): mutator time. With the
+performance monitor (`hpt-` builds of A and `x-gen`, whose images lie 432
+bytes apart, so not fully separated from layout) A's alloc30 mutator runs
+1.5 % more instructions (799 against 787 M; the young space's external
+accounting) and 12 % more cycles (2,970 against 2,639 M), all of it
+stalls (code +98 M, data +232 M cycles): after each collection the
+mutator fetches again what the collector's 22 KB of cold flash code and
+its tables evicted [inferred: consistent with the numbers, not
+isolated]. With the minor path in IRAM alloc30 and alloc20x3 run at
+the default's time (10.15 / 9.50 s against 10.09 / 9.66).
+
+## 39. Finding 2: why the full collections ran and why they compacted [measured]
+
+**Method.** A MEASUREMENT-ONLY patch (`scripts/why.patch`, never
+committed; firmware `why-...`): per heap, every full collection counted by
+why it was a full one (the GCGEN2 reason: generations off, at the limit,
+try-hard, a page refused or a tail reopened (E6), a minor collection that
+fell back) crossed with why the sweep policy (`rust_sweep_decide`) chose
+its kind (sweep; compaction because: try-hard, a bound (WHY_NOPAGE / OOM /
+floor, a system refusal, or the system heap below the growth mark: sandbox
+floor + headroom, 16 + 16 KB), the quota, small, waste, collected for
+another process; evacuation), and by what asked for the collection
+(`rust_gc_why_`); and events: tails reopened at the limit / at a refused
+page, young pages the system heap refused, why no minor collection ran
+(try-hard, E6 owed, at the limit), fallbacks (buffer full or tables
+refused), collections run for another process (minor / full). One `GCWHY`
+line per heap at its death (`scripts/why.sh` sums them per workload; lines
+the other core printed into are dropped and counted: service20x2 lost 5 of
+9 in the first build, whose line was printed piecewise; later builds print
+it in one call). Configuration A (section 29/35: `me-y0a25+ms.fs.pd@ysTkuF`).
+
+**Classic ESP32 (e2; the one-call build `why2-`, 2 runs) and the C6 (c6,
+ballast to 128 KB, 2 runs)**, full collections summed over the workload's
+heaps and runs (heap lines kept of all; C++: the GCDEV kinds of `f2st` and
+`x-gen` on e1, per run):
+
+| workload | board | fulls | why full: limit / page refused / fallback / off / try-hard | kind: compaction by bound / other process / try-hard / waste; sweep; evacuation | C++ per run: mark-compact / mark-sweep |
+|---|---|---:|---|---|---|
+| service20x2 | classic (5 of 6) | 327 | 130 / 159 / 23 / 5 / 10 | 269 / 18 / 10 / 0; 26; 4 | 16 / 2 |
+| service20x2 | C6 (6 of 6) | 146 | 63 / 76 / 1 / 6 / 0 | 99 / 9 / 0 / 0; 26; 12 | |
+| alloc20x3 | classic (7 of 8) | 40 | 14 / 11 / 4 / 7 / 4 | 30 / 2 / 4 / 0; 3; 1 | 4 / 6 |
+| alloc20x3 | C6 (8 of 8) | 25 | 9 / 4 / 0 / 8 / 4 | 7 / 3 / 4 / 0; 6; 5 | |
+| dl30 | classic | 140 | 118 / 5 / 15 / 2 / 0 | 108 / 0 / 0 / 0; 4; 28 | 81 / 3 |
+| dl30 | C6 | 94 | 78 / 10 / 4 / 2 / 0 | 10 / 0 / 0 / 0; 5; 79 | |
+| dl60 | classic | 106 | 4 / 85 / 15 / 2 / 0 | 102 / 0 / 0 / 0; 4; 0 | 82 / 3 |
+| dl60 | C6 | 85 | 4 / 69 / 10 / 2 / 0 | 70 / 0 / 0 / 0; 2; 13 | |
+
+The first `why` build's 3 runs (service20x2 4 of 9 heap lines kept) give
+the same shares: service20x2 limit 38 % / page 50 % / fallback 9 %,
+compactions by bound 86 %; alloc20x3 41 full collections per run there
+(20 here: this workload's number of full collections varies by run and
+build, 25-44 per run in sections 29-35); dl30 every limit collection a
+bound compaction in all 3 runs (the 28 evacuations above are one run
+whose memory stayed above the growth mark longer).
+
+Events (classic, `why2-`, 2 runs): service20x2 199 young pages refused by
+the system heap, 4 tails reopened at a refused page and none at the limit,
+164 collections with a full one owed (a refused page or E6), 130 at the
+limit, 23 fallbacks (all tables refused, none a full slot buffer), 20 full
+and 144 minor collections run for another process; alloc20x3 18 pages
+refused, 4 fallbacks (tables), 4 / 10; dl60 136 pages refused, 15
+fallbacks (12 a full slot buffer, room 256 words); dl30 7 pages refused,
+15 fallbacks (8 buffer). With the stage-5 cut T (the minor tables given
+back after every minor collection) a minor collection allocates its
+tables again each time, and under memory pressure that allocation fails:
+in the first build's alloc20x3 that was 29 of 123 full collections.
+
+Reading:
+- **Why a collection is a full one**: on the classic ESP32 a young page the
+  system heap refused (page: service20x2 49 %, dl60 80 %, alloc20x3 28 %)
+  or the heap's limit (service20x2 40 %, dl30 84 %, alloc20x3 35 %); the
+  fallbacks are the stage-5 cut T (tables allocated again under memory
+  pressure) and the slot buffer (dl30/dl60). A tail reopened (E6) owed 4 of
+  327 (service20x2), 0-2 elsewhere: **the chain "tail reopened -> E6 ->
+  full" is not the cause**; neither is the system process's tail fix.
+- **Why it compacts: the bound.** 77-96 % of the classic ESP32's full
+  collections (service20x2 82 %, dl60 96 %, dl30 77 %, alloc20x3 75 %)
+  compact by the reviewed rule "a bound compacts": the system heap had
+  refused a page (WHY_NOPAGE) or had less than the growth mark (sandbox
+  floor + headroom = 32 KB) free, which on a classic ESP32 running these
+  workloads is most of the time. On the C6 with 128 KB free the same limit
+  collections of dl30 evacuate (79 of 94); its service20x2 and dl60 page
+  refusals compact there too. Collected for another process: 6 %
+  (service20x2), try-hard 3 %. The waste rule decided no compaction.
+- **Against the C++ collector**: the same workload makes up to 9x as many
+  full collections where several heaps share the memory (service20x2 160
+  per run against 18; alloc20x3 20-44 against 10) and about as many or
+  fewer where one heap runs alone (dl30 70-78 against 84; dl60 53 against 85). The
+  multi-heap workloads' heaps hold more memory than the C++'s: in
+  service20x2 each client peaked at 40 KB (10 pages; C++: 8 KB) and the
+  provider at 92 KB (C++: 72 KB), so the system heap runs out of pages:
+  section 40.
+
+## 40. Policy changes inside the reviewed rules [measured]
+
+Each change on configuration A, every reviewed rule unchanged (every
+refusal follows a try-hard compaction; a heap collected for another
+process compacts; bounds and the quota compact; the quota and floor
+margins; T2's fresh page and E6 as PROPOSED). New knobs, experiment only
+(commit 219cf8729; `fw-gen.sh` letters):
+- **P** (`TOIT_SANDBOX_GC_PAGE_MINOR=1`, `copying_allocate_slow`): a young
+  page the system heap refused no longer owes a full collection when none
+  was owed and the young space has pages: the next collection may be a
+  minor one (it frees the young pages' garbage and keeps the first freed
+  page as the fresh one). E6 is untouched (no old page was allocated into;
+  a flag set by a tail reopening stays).
+- **L / M** (`TOIT_SANDBOX_GC_LIMIT_MINOR=1/2`, `TwoSpaceHeap::collect`): a
+  trusted heap at its limit runs a minor collection while its old space
+  (old pages and external memory) and one more page fit the limit, as the
+  C++ collector scavenges at any size and collects its old space only when
+  the old space reaches the limit (M: also a heap collected for another
+  process).
+Existing knobs: **S** (Kconfig `TOIT_SANDBOX_RUST_GC_TRUSTED_SPARE`: trusted
+heaps keep the spare page after a full collection, so the young space
+starts in a page in hand), **t** (the minor tables given back only by
+try-hard collections, instead of stage 5's T: after every minor
+collection), **Z** / **R** (no trusted room / at most 8 KB: a trusted
+heap's limit is its doubled heap plus its young space), **a50** (aging 50 %
+instead of 25 %).
+
+GC Mcyc (the `why` firmware, so the histograms come with them; x A's;
+e2, 2-3 runs; S and t+P on e1; the knob strings move the images by a few
+bytes only, the code not at all, except S):
+
+| config | runs | dl30 | dl60 | alloc30 | steady40 | alloc20x3 | service20x2 | gc-strings / gc-worker | 6 trusted | what changed in the histogram |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---|
+| A | 3 | 326 | 321 | 252 | 57 | 575 | 480 | 60 / 639 | 2,010 (1.00) | section 39 |
+| A + P | 3 | 0.99 | 1.03 | 1.06 | 0.95 | 0.95 | 0.90 | 1.08 / 1.01 | 1,953 (0.97) | page-refusal fulls of service20x2 122 -> 18; try-hard compactions 4 -> 37 and fallbacks 22 -> 40 instead: the minor collection after the refusal often leaves the retry without a page, and the GC-and-retry's second attempt compacts every heap |
+| A + L | 3 | 0.76 | 0.95 | 1.07 | 0.76 | 1.03 | **1.45** | 1.05 / 1.01 | 2,150 (1.07) | dl90 completes in 3 of 3 runs (A: 0); service20x2: 354 try-hard compactions and 112 full collections for another process (the minor collection at the limit leaves the retry at the limit: second attempt) |
+| A + S | 2 (e1) | 1.01 | 0.97 | 1.08 | 0.74 | 1.02 | 1.20 | 1.05 / 1.00 | 2,115 (1.05) | |
+| A + t + P | 2 (e1) | 0.81 | 1.10 | 0.97 | 0.91 | 1.30 | 1.39 | 1.12 / 1.02 | 2,326 (1.16) | the kept minor tables (2.8 KB per heap) cost more refusals |
+| A + Z | 2 | 1.00 | 1.07 | 1.02 | 0.66 | 0.97 | 1.10 | 1.09 / 1.01 | 2,046 (1.02) | service20x2 (one run, every heap line): limit 84 -> 129 full collections, page refusals 86 -> 85: the clients' smaller limits add collections and the refusals stay |
+| A + Z + P | 2 | 0.98 | 1.04 | 1.06 | 0.71 | 0.99 | 1.04 | 1.04 / 1.00 | 2,034 (1.01) | |
+| A + R | 2 | 1.00 | 1.07 | 1.02 | 0.69 | 0.96 | 1.15 | 1.05 / 1.00 | 2,065 (1.03) | |
+| A, aging 50 | 2 (e1) | 0.86 | 0.96 | 1.15 | 0.74 | **2.53** | 0.90 | 1.12 / 1.01 | 2,804 (1.40) | the three alloc20x3 heaps keep aged pages young near their limits |
+| A, aging 50 + P | 2 (e1) | 0.91 | 1.02 | 1.17 | 0.72 | **2.11** | 1.11 | 1.08 / 1.01 | 2,705 (1.35) | |
+
+(The ratios of S and t+P compare e1 runs with A's e2 runs: the two boards
+agree within 0.2 % for one firmware, sections 21 and 29.)
+
+Reading:
+- **No change inside the rules takes more than 3 % off** the six trusted
+  workloads; P, the best, takes 3 % (service20x2 -10 %, alloc20x3 -5 %) and
+  adds 3-8 % to dl60, alloc30 and gc-strings: within the per-workload
+  noise of these builds (section 33: up to 7 % in flash), but over the 3 %
+  the brief allows, so it is not adopted. Each change moves full
+  collections from one cause to another: fewer page refusals cost more
+  limit collections (Z, R) or try-hard retries (P, L); kept tables or
+  spare pages (t, S) cost the memory whose shortage causes the refusals;
+  aging 50 % keeps pages young near the limits and doubles alloc20x3.
+- **What the rules force.** The compactions are full collections at a
+  bound: 86-100 % of them on the classic ESP32 (section 39) compact
+  because the system heap is below the growth mark (sandbox floor 16 KB +
+  headroom 16 KB) or refused a page: the reviewed rule "bounds compact"
+  (GENSWEEP.md 2.4; the sweep review's rule set, unchanged in 8.3). Its
+  purpose is that a collection under a memory shortage gives pages back
+  (a sweep keeps every page with a live object). **Relaxing it for trusted
+  heaps** (sweep instead of compact below the growth mark, the refusal
+  rules unchanged) would at most halve the cost of those collections: a
+  sweep costs 0.47-0.5x a compaction of the same heap here (service20x2
+  575 against 1,234 kcyc; section 12's bins: 0.5x); the compactions are
+  about 910 of A's 2,010 Mcyc per run (dl30 264, dl60 328, service20x2 263,
+  alloc20x3 58), so A would reach about 1,550 Mcyc (1.04x the default's
+  1,487), less what the pages a sweep keeps cost in further refusals [an
+  upper bound, not measured: not implemented]. "A heap collected for
+  another process compacts" decides 6 % (service20x2) and try-hard 2 %:
+  small.
+- **Why so many full collections**: the multi-heap workloads' heaps hold
+  more memory than the C++'s (whole-page promotion on 2-10-page heaps; the
+  trusted room lets each client grow to 40 KB where the C++ client holds
+  8 KB), so the system heap runs out; and the classic ESP32 runs below the
+  growth mark, where every full collection compacts. The C6 (128 KB free)
+  sweeps or evacuates the same limit collections (dl30: 79 of 94
+  evacuations). That is the design of whole-page promotion plus the bound
+  rule, not a glue defect.
+
+## 41. Result: the classic ESP32 against the default firmware [measured]
+
+The best configuration reached is A itself (section 40: no policy change
+inside the reviewed rules beat it by more than 3 % without regressing a
+workload by more than that). Images at the default firmware's offset;
+medians of 3 runs (e1, e2); "over 3 offsets" = the mean (range) at three
+placements of the program images, one run at each but the default's:
+
+| | C++, default firmware (`f2st`) | A (flash) | A + minor path in IRAM (`irh`) |
+|---|---|---|---|
+| GC Mcyc, six trusted (x default) | 1,487 (1.00) | 1,944 (1.31) | 1,594 (1.07) |
+| GC Mcyc, gc-strings / gc-worker (sandboxed, 16 KB quota) | 43 / 426 | 62 / 619 | 41 / 490 |
+| wall s, six trusted, at the default's offset | 43.90 (43.82-43.95) | 48.62 (48.30-48.69), +11 % | 45.78 (45.10-47.31), +4 % |
+| wall s over 3 offsets | 46.88 (43.82-49.24) | 50.47 (48.62-51.72), +8 % | 47.70 (45.78-48.67), +2 % |
+| layout noise (same firmware, image offset only) | 12 % (5 offsets) | 6 % (3) | 6 % (3) |
+| longest collection ms (six trusted / all) | 11.6 / 16.1 | 23.2 / 31.3 (2.0x / 1.9x) | 21.9 / 29.2 (1.9x / 1.8x) |
+| free at the driver's start KB | 107.9 | 99.6-103.6 | 86.2-90.2 |
+| least free at a collection KB | 4.1 | 2.9 | 2.8 |
+| dl60 / dl90 completed (runs) | all / none | all / 1 of 3 | all / none |
+| toit.bin B (both with the GC statistics) | 1,467,120 | 1,499,280 (+32.2 KB) | 1,499,456 (+32.3 KB) |
+| IRAM / heap cost | 0 | 0 | 14.6 KB of IRAM (14.0 KB of it collector code) from SRAM1: 13.1 KB less heap |
+
+**Where the proved generational collector stands on the product
+target.** Against the default firmware, at the same placement of the
+program images, A costs 1.31x the GC cycles, +11 % wall time on the six
+trusted workloads (+8 % averaged over placements), twice the longest
+pause and 4-8 KB of start memory; it completes dl90 sometimes, which the
+C++ collector never does. With its minor path in IRAM it is at 1.07x the
+GC cycles and +2-4 % wall, but it gives up 13 KB of heap (start memory 17-
+22 KB below the default's). The gap sits in the multi-process workloads
+(service20x2 2.5x the GC cycles in flash, 2.0x with IRAM; alloc20x3 1.5x
+in flash, 0.86x with IRAM) and in the pause (every longest collection is
+a compaction at a bound); the single heaps are near the C++ collector
+(dl30 1.00x, dl60 0.75x in flash; alloc30 1.40x in flash, 0.78x with
+IRAM).
+
+**The three largest remaining items:**
+1. *Full collections at a bound compact at twice a C++ mark-compact's
+   cost* (77-96 % of A's full collections on this chip; the longest pause).
+   Either proof work on the full collection's speed (configuration C's
+   features are proved; they need the collections that run off the
+   scheduler threads moved, a C++ change, about a week, STACK-DEPTH.md) or
+   a review of "a bound compacts" for trusted heaps (sweep below the growth
+   mark, compact at a refusal: policy + review + the model-checker jobs of
+   the sweep decision, about a week; at most about -450 Mcyc, A to about
+   1.04x, section 40, before the cost of the pages a sweep keeps).
+   *Kind: proof or review/policy.*
+2. *Memory the generational heaps hold in multi-process workloads*
+   (whole-page promotion on 2-10-page heaps, the trusted room: the system
+   heap refuses young pages, and refusals and limits make 9x the C++'s
+   full collections in service20x2). Policy inside the rules does not move
+   it (section 40). Sub-page promotion (survivors into the last old page's
+   tail, or aging that keeps more than one page young) is a change of T2's
+   texts and the minor collection's proof. *Kind: proof (PROPOSED texts);
+   weeks.*
+3. *The collector's code in flash, and the placement of the program
+   images.* The minor path in IRAM takes 18 % off A's GC cycles and 6 %
+   off its wall time but costs 13 KB of heap; IRAM that is not heap (the
+   Bluetooth controller's 21.9 KB in firmware without BLE, the core's IRAM
+   functions by their time share) is a linker/configuration question
+   (days). The firmware tool's placement of the program images moves every
+   firmware's wall time by up to 12 %, the default's included: fixing their
+   offset modulo 16 KB (`tools/firmware.toit`, chosen with the hot-list
+   method) is tooling work of a few days, for the main line. *Kind:
+   linker/tooling.* (The NSAU lowering, section 34, stays small: compiler.)
+
+## 42. Changed glue, checks, boards, what remains
+
+**Source change** (commit 219cf8729; every line under
+`TOIT_SANDBOX_RUST_GC_EXPERIMENT`, inside `TOIT_SANDBOX_RUST_GC_GEN`; both
+knobs default off, and the configuration A measured in section 41 has them
+off). Functions whose text changed, for the model-checker jobs later (list
+only; no harness was run or changed):
+- `src/sandbox_gc.cc`: `TwoSpaceHeap::copying_allocate_slow` (knob P: the
+  refused-page path may leave `rust_gen_full_next_` clear when it was clear
+  and the young space has pages), `TwoSpaceHeap::collect` (knob L/M: a
+  minor collection at the limit while the old space fits it), and new:
+  `rust_gen_page_minor`, `rust_gen_limit_minor`.
+No proof, statement, PROPOSED text, harness or trusted text changed; the
+rules used: E6 (P leaves the flag set whenever a tail was reopened), the
+GC-and-retry protocol (a minor collection only as a first attempt; every
+refusal still follows the try-hard compaction).
+
+**Measurement only, never committed**: `scripts/why.patch` (the reason
+counters), `fw.sh`'s `PAD`/`RPAD` (build copies only), the `TOIT_HW_PERF`
+firmware (an existing Kconfig option, set in measurement builds only).
+`git diff fedc199bb -- src` holds no `wall_` line.
+
+**Checks.**
+- Default device build unchanged: the default classic-ESP32 firmware
+  (`f2`) at this branch's head against fedc199bb (`scripts/build-default.sh`,
+  `scripts/cmp-loaded.sh f2base f2`): **17 loaded sections identical**
+  (`logs/cmp-loaded.log`). The default device staticlib
+  (`gc-generational/cmpcode.sh`, xtensa-esp32 and thumbv7m): identical after
+  normalization (`logs/cmpcode.log`; nothing under `verified/` but this file
+  changed).
+- Hosts: the knobs are under `TOIT_SANDBOX_RUST_GC_EXPERIMENT`, which only
+  embedded builds define; the hosts' preprocessed text is the base's.
+- Device runs: every boot ran its list to the end: no panic, reset, Guru
+  Meditation, FATAL or verifier failure (the `faults` column of
+  `logs/chain-*.out`); out of memory (exit 1) only dl90, as in the tables.
+
+**Boards and coordination.** e1, e2 (classic ESP32) and the C6
+`...5959032636` under the shared lease (`~/tmp/esp32-use`, owner agent2;
+one claim per capture, heartbeat renewals every 2 minutes, released at the
+capture's end) with the lines in `~/tmp/esp32-use2.txt`; the other agent's
+file showed no use during this stage (its last line: finished using e2 at
+09:40:56 UTC). Every flash after `guard.sh` (allow-list, chip type and
+MAC), full erase, no WiFi, no BLE, no flash read or dump. Left erased:
+e2 and the C6 at 15:00 UTC, e1 at 15:10 UTC; no lease held at the end. The
+other C6, the H2 and the CH340 device were not touched.
+
+**What remains.**
+- The firmware tool's placement of the program images (section 37): a
+  fixed offset modulo 16 KB for every firmware, chosen by measurement; a
+  main-line tooling change, not made. Until then a wall-time comparison of
+  two firmware on the classic ESP32 must equalize the image offset
+  (`RPAD`) or average over several.
+- The review of "a bound compacts" for trusted heaps (section 40), and the
+  sub-page promotion question (section 41, item 2).
+- Not separated: which placement makes the main line's option build
+  `f2strg` 4 % slower than the default at the same image offset (section
+  37).
