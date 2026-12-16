@@ -360,6 +360,85 @@ markers. Across two runs, the longest observed free run grew from 12 and
 change across the settling intervals. The experiment excludes packing time
 from the upload rate and does not measure a general VM compactor.
 
+## Wired Linux peer (classic ESP32, 2026-12-16)
+
+### Baseline with 2048-byte write RPCs
+
+The [LAN benchmark](../examples/tcpip/linux-peer.md) ran on one classic
+ESP32 with the lwIP and Toit providers from this branch. Linux used Ethernet.
+All four associations used channel 2 with RSSI from −42 to −39 dBm. The
+first pair used the same access point, checked by BSSID. We reversed the
+order for the second pair. Each pair used the same application snapshot
+for both providers. The first pair used a prototype of the extended test
+and the second used the published `EXTENDED` mode.
+
+Each run timed five 256 KiB transfers and one 4 MiB transfer in each
+direction, followed by three separate 256 KiB rounds for heap sampling.
+All 36 connections passed length, Adler-32 and echo checks. The application
+reused a 4096-byte external send buffer and enabled TCP_NODELAY. Small
+transfer rates below are medians of five rounds. Large transfer rates are
+single observations. All rates are decimal Mbit/s from the ESP32's perspective.
+
+| Run | Station | 256 KiB down | 256 KiB up | 4 MiB down | 4 MiB up |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | lwIP | 1.803 | 4.575 | 1.979 | 4.426 |
+| 2 | Toit | 1.626 | 1.054 | 1.619 | 0.995 |
+| 3 | Toit | 1.621 | 1.022 | 1.744 | 0.987 |
+| 4 | lwIP | 1.834 | 4.387 | 1.762 | 4.124 |
+
+Across ten small transfers per provider, Toit reached 89% of lwIP's
+median download rate and 24% of its median upload rate. The median of
+the per-round mean echo times was 17.7 ms for Toit and 6.1 ms for lwIP.
+Near the end of the second pair's 4 MiB downloads, Linux `ss -tin` reported
+receive-window limits for 100% of busy time with Toit and 99% with lwIP.
+These counters describe the Linux sender during download.
+
+Memory figures are in KiB. Each column gives the lower observation across
+the two runs. Idle samples follow a collection with Wi-Fi connected and
+the TCP socket closed. Transfer samples follow each read or write and can
+miss short-lived allocations. Toit returned about 10 KiB more free heap
+after the last collection but dipped about 16 KiB lower during download.
+
+| Station | Idle before sampling | Download free / largest | Upload free / largest | Idle after sampling |
+| --- | ---: | ---: | ---: | ---: |
+| lwIP | 82.1 | 69.7 / 60 | 63.2 / 60 | 82.1 |
+| Toit | 84.2 | 53.3 / 44 | 62.3 / 52 | 92.6 |
+
+### Larger TCP write RPCs
+
+The TCP proxy split every 4096-byte application write into at least two
+requests. An experiment doubling the limit to 4096 bytes raised median
+upload throughput to 1.485 Mbit/s. The final client checks available memory
+before encoding writes over 2048 bytes. It retains the 2048-byte cap if
+free memory falls below 56 KiB or the largest free block falls below
+32 KiB. This check is independent of the
+provider's periodic budget decisions. Recompile the application to use it.
+
+Each follow-up ran the same extended benchmark once on the same board,
+channel and Linux peer. The system firmware stayed fixed. The last two
+columns show the lowest sampled free heap and largest block in KiB.
+
+| TCP write cap | 256 KiB down | 256 KiB up | 4 MiB down | 4 MiB up | Download free / largest | Upload free / largest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed 4096 | 1.607 | 1.485 | 1.847 | 1.475 | 57.1 / 48 | 59.9 / 52 |
+| Adaptive 2048 or 4096 | 1.710 | 1.443 | 1.646 | 1.464 | 53.2 / 44 | 54.1 / 48 |
+
+Relative to the ten baseline Toit rounds, the adaptive client's median
+upload improved 38%. Linux reported about 1347 bytes per incoming data
+segment near the end of the sustained upload, up from 1024 in run 3.
+The minimum sampled free heap during upload fell by 8.2 KiB. After the
+last collection 92.6 KiB was free. These measurements cover a single
+busy socket. Simultaneous uploads can put more pressure on memory.
+
+For a separate [pressure test](../examples/tcpip/pressure.md) the station
+used the Linux peer, a 4096-byte send buffer and 1024-byte external
+allocations. With 0, 32, 48, 56, 64 and finally 0 KiB held, the application
+wrote at 1520, 935, 669, 694, 686 and 1196 kbit/s. At 64 KiB held, minimum
+sampled free memory was 12.6 KiB and the minimum largest block was 4 KiB.
+After release these rose to 75.6 and 68 KiB. Each stage timed just 40 or
+44 KiB of writes. The peer verified the entire 256 KiB upload and all
+50 echoes completed on the original connection.
+
 ## TCP buffer and ACK changes (classic ESP32, 2026-12-16)
 
 The [two-board benchmark](../examples/tcpip/README.md) used the same

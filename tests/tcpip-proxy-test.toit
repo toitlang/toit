@@ -46,12 +46,15 @@ class TestProvider extends ProxyingNetworkServiceProvider:
 
 class SocketHookProvider extends TestProvider:
   calls/List ::= []
+  write-sizes/List ::= []
   bulk-reply/ByteArray? := null
 
   constructor link/VirtualLink:
     super link
 
   handle index/int arguments/any --gid/int --client/int -> any:
+    if index == NetworkService.SOCKET-WRITE-INDEX:
+      write-sizes.add arguments[1].size
     result := super index arguments --gid=gid --client=client
     // Keep the first reply to check the provider's ownership after the RPC.
     if index == NetworkService.SOCKET-READ-INDEX and not bulk-reply:
@@ -121,7 +124,7 @@ test-echo-and-close network/net.Interface peer/StackNetwork provider/SocketHookP
   socket.keep-alive = false
   expect-not socket.keep-alive
   socket.no-delay = true
-  payload := ByteArray 30_000: it & 0xff
+  payload := ByteArray 30_000: it % 251
   received := ByteArray payload.size
   got := 0
   reader := task::
@@ -141,7 +144,18 @@ test-echo-and-close network/net.Interface peer/StackNetwork provider/SocketHookP
     while got < prefix.size: sleep --ms=1
   expect-not-null provider.bulk-reply
   expect provider.bulk-reply.is-empty
-  socket.out.write payload 512
+  provider.write-sizes.clear
+  bulk := ByteArray.external 4096
+  bulk-end := prefix.size + bulk.size
+  bulk.replace 0 payload prefix.size bulk-end
+  socket.out.write bulk
+  expect-list-equals [4096] provider.write-sizes
+  expect-equals payload[prefix.size..bulk-end] bulk
+  provider.write-sizes.clear
+  socket.out.write payload bulk-end
+  expect provider.write-sizes.size > 1
+  expect-equals 4096 provider.write-sizes.first
+  expect (provider.write-sizes.every: it <= 4096)
   with-timeout --ms=10_000:
     while got < payload.size: sleep --ms=5
   expect-equals payload received

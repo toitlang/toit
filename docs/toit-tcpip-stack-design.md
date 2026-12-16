@@ -1509,16 +1509,22 @@ detaches both streams and symmetric state before external close callbacks and
 attempts both directions through `try/finally`; a reader failure cannot strand
 the writer. Cleanup errors remain observable under ordinary finally semantics.
 
-The existing proxy implementation performs blocking RPC reads and caps a
-write RPC at 2048 bytes. That is a valid compatibility implementation but not
-the final performance interface. The stack-facing service should support:
+The proxy performs blocking RPC reads. For TCP writes larger than 2048
+bytes the client checks available memory before encoding the request.
+It sends up to 4096 bytes per RPC when at least 56 KiB is free with a
+contiguous block of at least 32 KiB. Otherwise it keeps the 2048-byte cap.
+The client uses an instantaneous sample because the RPC argument needs
+space before the provider can check its own send budget. A partial write
+still returns only the accepted byte count. UDP keeps the original limit.
 
-- nonblocking `try-read(max)` and `try-write(data)` operations;
-- readiness notification/generation counters;
-- batched reads/writes where this reduces RPC overhead;
-- explicit owned-buffer transfer for zero-copy capable callers;
-- socket statistics and buffer-limit controls;
-- stable close/half-close/error behavior if either process dies.
+### Further improvements to the stack-facing service
+
+- Nonblocking `try-read(max)` and `try-write(data)` operations
+- Readiness notifications and generation counters
+- Batched reads and writes where this reduces RPC overhead
+- Explicit owned-buffer transfer for zero-copy capable callers
+- Socket statistics and buffer-limit controls
+- Stable close, half-close and error behavior if either process dies
 
 Old clients can implement blocking operations as “try, wait for readiness,
 retry”. No provider task then has to remain blocked for every outstanding

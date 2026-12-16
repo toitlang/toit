@@ -6,6 +6,7 @@ import io
 import net
 import net.udp
 import net.tcp
+import system
 
 import system.api.network
   show
@@ -575,7 +576,7 @@ convert-to-socket-address_ address/List offset/int=0 -> net.SocketAddress:
   return net.SocketAddress ip port
 
 class SocketResourceProxy_ extends ServiceResourceProxy with io.CloseableInMixin io.CloseableOutMixin:
-  static WRITE-DATA-SIZE-MAX_ /int ::= 2048
+  static WRITE-DATA-SIZE_ /int ::= 2048
 
   constructor client/NetworkServiceClientBase handle/int:
     super client handle
@@ -600,8 +601,11 @@ class SocketResourceProxy_ extends ServiceResourceProxy with io.CloseableInMixin
     return try-write_ data from to
 
   try-write_ data/io.Data from/int to/int -> int:
-    to = min to (from + WRITE-DATA-SIZE-MAX_)
-    return (client_ as NetworkServiceClientBase).socket-write handle_ (data.byte-slice from  to)
+    if to - from > WRITE-DATA-SIZE_:
+      to = min to (from + bulk-write-limit_)
+    return (client_ as NetworkServiceClientBase).socket-write handle_ (data.byte-slice from to)
+
+  bulk-write-limit_ -> int: return WRITE-DATA-SIZE_
 
   mtu -> int:
     return (client_ as NetworkServiceClientBase).socket-mtu handle_
@@ -697,8 +701,19 @@ class UdpSocketResourceProxy_ extends SocketResourceProxy_ implements udp.Socket
     client.socket-set-option handle_ NetworkService.SOCKET-OPTION-UDP-MULTICAST-IF address.to-byte-array
 
 class TcpSocketResourceProxy_ extends SocketResourceProxy_ implements tcp.Socket:
+  static stats_ /List ::= List system.STATS-LIST-SIZE_
+
   constructor client/NetworkServiceClientBase handle/int:
     super client handle
+
+  // Each RPC copies its argument before the provider can accept a prefix.
+  // Keep the smaller bound when RAM or contiguous space is scarce.
+  bulk-write-limit_ -> int:
+    system.process-stats stats_
+    if stats_[system.STATS-INDEX-SYSTEM-FREE-MEMORY] < 56 * 1024 or
+        stats_[system.STATS-INDEX-SYSTEM-LARGEST-FREE] < 32 * 1024:
+      return super
+    return 4096
 
   keep-alive -> bool:
     client ::= client_ as NetworkServiceClientBase
