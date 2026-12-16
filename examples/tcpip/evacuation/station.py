@@ -96,6 +96,9 @@ def main():
     mode.add_argument(
         "--packed", action="store_true", help="Pack 1024-byte views into 4096-byte pages."
     )
+    mode.add_argument(
+        "--vm", action="store_true", help="Check ordinary arrays on an uninstrumented VM."
+    )
     args = parser.parse_args()
     if args.packed and args.block_bytes != 1024:
         parser.error("--packed requires 1024-byte blocks")
@@ -113,6 +116,24 @@ def main():
             f"PRESSURE-BLOCK-BYTES ::= {args.block_bytes}",
         PRESSURE_STEP: PACKED_PRESSURE_STEP if args.packed else EXTERNAL_PRESSURE_STEP,
     }
+    if args.vm:
+        replacements[PRESSURE_STEP] = EXTERNAL_PRESSURE_STEP.replace(
+            "      held.add (ByteArray.external PRESSURE-BLOCK-BYTES)",
+            """      bytes := ByteArray.external PRESSURE-BLOCK-BYTES
+      bytes[0] = held.size + 1
+      bytes[bytes.size - 1] = 255 - held.size
+      held.add bytes""",
+        ).replace(
+            "    capture held stage",
+            """    held.size.repeat: | index/int |
+      bytes := held[index]
+      original := stage == 5 ? index * 2 : index
+      if bytes[0] != original + 1 or bytes[bytes.size - 1] != 255 - original:
+        throw "Corrupt pressure buffer"
+    stats := system.process-stats
+    print "SOFTAP_POOL stage=$stage reserved=$stats[system.STATS-INDEX-RESERVED-MEMORY] largest=$stats[system.STATS-INDEX-SYSTEM-LARGEST-FREE]"
+""".rstrip(),
+        )
     if args.packed:
         replacements.update({
             "SETTLE-MS ::= 300\n": (
@@ -128,6 +149,8 @@ def main():
         source = source.replace(original, replacement, 1)
 
     sys.stdout.write(source)
+    if args.vm:
+        return
     if args.packed:
         sys.stdout.write(PACKED_HELPERS)
     sys.stdout.write(

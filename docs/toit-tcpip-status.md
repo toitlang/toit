@@ -206,14 +206,87 @@ with 17.6 KiB free and a 12 KiB largest block. After release the rate reached
 stage took 42.5 seconds at 8 kbit/s and the largest block fell to 1512 bytes.
 An earlier instrumented build using 1024-byte arrays timed out at the
 64 KiB stage with about 19 KiB free and less than 1 KiB contiguous. All
-three runs completed the 56 KiB stage. The controller cannot compact
-application-owned external arrays or guarantee space for driver allocations.
+three runs completed the 56 KiB stage. These measurements predate the VM pool described below. The network
+controller alone could not compact application buffers.
 
 The simultaneous station, SoftAP and ESP-NOW test also passed with the
 adaptive policy. Across both boards, the minimum sampled free memory was
 48.9 KiB and the smallest observed largest free block was 40 KiB. Both
 links transferred 256 KiB with checksum verification. The original link
 continued to work after closing the additional interfaces.
+
+## VM pool for external buffers (classic ESP32, 2026-12-16)
+
+The [VM](../src/heap.cc) now packs repeated 512- and 1024-byte
+`ByteArray.external` requests into per-process 4096-byte pages. A single
+buffer stays on malloc. The VM starts a pool when it sees another owned
+standalone buffer of that size. If a page would exceed the process budget
+or cannot be allocated, the VM tries a standalone allocation. Native I/O
+allocators and Wi-Fi driver loans keep their existing storage.
+
+The process pays for a whole backing page until its last slot goes away.
+A partially occupied page can therefore cost more than separate allocations.
+A descriptor holds the weak references, data addresses and pin counts outside
+the page. On a 32-bit target it takes 140 bytes before malloc overhead,
+replacing four or eight separate finalizer nodes. Like other VM metadata,
+this descriptor affects system free memory but is outside the process's
+external payload accounting.
+
+Every collection releases empty pages. Full collections and hard allocation
+retries also compact partly occupied pages when a whole page can be returned
+using existing holes. The collector skips pinned sources and never allocates
+a scratch page. The native regression checks both sizes with four initially
+full pages. Keeping every other buffer live reduces that to two pages,
+preserving every byte.
+
+### On-device verification
+
+The [ordinary VM workload](../examples/tcpip/evacuation/README.md) used the
+same pair of classic ESP32s as the original experiment. It held 0, 32, 48,
+56 and 64 KiB, dropped alternate arrays, then released everything. Each
+direction transferred 256 KiB with checksum checks, followed by 50 echoes.
+The station checked both ends of each surviving array. It used the normal
+VM with no heap probe or application-level packing.
+
+| Array size | Earlier separate allocations at 64 KiB | VM pool at 64 KiB | Minimum free during that stage | Largest free block before upload at 64 → 32 KiB |
+| --- | ---: | ---: | ---: | ---: |
+| 512 B | 7 kbit/s | 184 kbit/s | 7744 B | 8 → 44 KiB |
+| 1024 B | Timeout, then system OOM | 183 kbit/s | 10568 B | 8 → 44 KiB |
+
+These are single runs of each size on the final firmware. The original runs
+included the allocator probe before timed writes. Radio conditions and
+unrelated allocations vary. The 512-byte run briefly had only 1536 bytes
+contiguous during upload. Packing improves the chance of progress without
+guaranteeing a particular allocation size or rate.
+
+### Native ownership rules
+
+Movability belongs to the backing allocation. [Slice resolution](../src/objects.cc)
+adjusts the pointer before `Blob::address()` is called. Mutable access can
+also replace a copy-on-write backing. Pinning only in that accessor would
+miss direct `ByteArray::Bytes` access and other paths.
+
+* A pooled array carries a distinct tag and a slot handle. The usual byte
+  views, including `Blob`, have the same lifetime as views into the movable
+  Toit heap. They expire at the next safepoint. The scheduler suspends a
+  process before collecting it from another thread.
+* A native operation that retains pooled bytes must acquire a move-only
+  [`ByteArray::Pin`](../src/objects.h) on the backing array before handing
+  out its address. Resolve slices to the backing array first. The slot is
+  a strong GC root until the last pin is destroyed. Keep the pin through
+  completion or confirmed cancellation. Pin bookkeeping runs on the VM
+  thread, with workers accessing only the bytes. A surviving pin keeps
+  its page alive through process teardown.
+* [IPC](../src/messaging.cc) prepares an independent copy and releases the
+  sender's slot only when committing the message. [TLS](../src/resources/tls.cc)
+  copies the requested suffix before consuming the slot. Pinned sources
+  retain their contents. Only standalone owned allocations can be detached
+  or resized through the malloc API.
+
+The C++ type system cannot stop a primitive from retaining a bare pointer
+from a short-lived view. Review new asynchronous consumers for that contract.
+The native test exercises independent pins, relocation, message rollback,
+discard, heap limits and shutdown under AddressSanitizer.
 
 ## External buffers and fragmentation (classic ESP32, 2026-12-16)
 
@@ -266,53 +339,6 @@ markers. Across two runs, the longest observed free run grew from 12 and
 16 KiB respectively to 44 KiB after packing and GC. Other allocations could
 change across the settling intervals. The experiment excludes packing time
 from the upload rate and does not measure a general VM compactor.
-
-### Ownership design for a VM implementation
-
-Start with a per-process pool for one size class. Allocate whole pages, keep
-slot occupancy and ownership metadata outside the payload pages, and
-compact only under pressure when the destination slots already exist. A
-full page or a page with a pinned survivor can be skipped. Measure metadata,
-copy time and the largest free run with real application lifetimes before
-widening eligibility. Retain the normal allocator for unsupported sizes.
-
-Make movability a property of the backing allocation. In
-[`objects.h`](../src/objects.h) a `Blob` already contains a pointer and a
-length. [Slice resolution](../src/objects.cc) adjusts that pointer before
-`Blob::address()` is called. Mutable access can also replace a copy-on-write
-backing. `ByteArray::Bytes` and direct pointer overloads bypass `Blob`. Pinning
-only in that accessor would miss those paths. The current finalizer flag
-says who frees memory but cannot establish exclusive access.
-
-* Give pooled storage a distinct representation. Resolve views to the
-  canonical owner and a checked range, after copy-on-write. Only the pool
-  may produce a pointer to a movable slot. Old accessors must reject the
-  new representation or first convert it to stable storage. Keep driver
-  loans such as [Wi-Fi RX](../src/resources/raw_wifi_esp32.cc) outside the pool.
-* For audited synchronous code, borrow through a scoped view and prevent
-  relocation until the primitive exits. A single no-relocation scope on
-  the owning process can cover all its short borrows if compaction runs
-  only at that process's safepoints. Reentrant code needs an explicit pin.
-* For asynchronous access, acquire a move-only pin **before** exposing
-  bytes. Each pin roots the owner through a [HeapRoot](../src/heap_roots.h)
-  and increments a checked count shared by every alias. The operation holds
-  the pin until completion or confirmed cancellation, including teardown.
-  Release it on the owning VM thread. Synchronize acquisition with relocation.
-  While pinned, exclude relocation, resize, detach and slot reuse.
-* A transfer requires unique ownership of an independently releasable
-  allocation. [IPC](../src/messaging.cc) and [TLS](../src/resources/tls.cc)
-  can already consume a malloc base. A slot inside a page must first be
-  copied into standalone storage, or the recipient must understand pooled
-  ownership. Prepare fallible work before committing a transfer, preserving
-  the original on failure. Keep queued data stable through decode or discard.
-
-C++ cannot prove that arbitrary native code discards a raw pointer on
-return. Keep the low-level access surface private, require explicit opt-in
-for audited borrows and give unknown consumers separate stable storage with
-a defined lifetime. Check for direct pointer extraction outside the adapters
-in CI. Stress builds should relocate every eligible slot at each legal
-safepoint, poison vacated slots, and test nested slices, concurrent pins,
-failed transfers, GC retries, process exit and delayed driver completion.
 
 ## Five-round comparison with the shared radio (classic ESP32, 2026-12-15)
 

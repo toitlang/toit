@@ -9,13 +9,31 @@ ESP32 with internal RAM and cmpctmalloc. It has two parts.
   The application owns every view. It actually copies the survivors into
   fewer pages, updates their views and requests GC.
 
-## Running it
+## Testing the built-in VM pool
+
+Use the stock peer and the normal station firmware from the
+[pressure benchmark](../pressure.md). From the repository root, generate
+the workload with the block size to test.
+
+```sh
+mkdir -p build/txperf
+python3 examples/tcpip/evacuation/station.py 1024 --vm >build/txperf/station.toit
+```
+
+Compile and install `build/txperf/station.toit` in place of
+`softap-pressure-station.toit`. Repeat with 512. This mode needs no
+patch or host replay. It checks markers across collections and prints
+`SOFTAP_POOL` with process reserved bytes and the system's largest free
+block after settling. Stages 4 and 5 bracket the drop from 64 to 32 KiB.
+Check for `SOFTAP_PRESSURE_DONE` at the end.
+
+## Reproducing the original experiment
 
 Use a dedicated pair of boards. Prepare the stock lwIP SoftAP peer and the
 private Wi-Fi asset as in the [benchmark instructions](../README.md). Leave the
 peer running. Start at the repository root with a clean VM source tree.
-The patch temporarily replaces the ESP32 serial heap report primitive and
-tags VM finalizer allocations. Keep the experiment firmware separate from
+The patch temporarily disables pooling, replaces the ESP32 serial heap
+report primitive and tags VM finalizer allocations. Keep the experiment firmware separate from
 normal builds.
 
 ```sh
