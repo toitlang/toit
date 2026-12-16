@@ -1096,7 +1096,8 @@ is identical after normalization to 5447d5a63's
 classic-ESP32 firmware (`f2`) against the base 144a89b6b's
 (`scripts/cmp-loaded.sh f2base f2`, `logs/cmp-loaded.log`): 16 loaded
 sections identical, `.flash.appdesc` differs in the version string only
-(`v2.0.0-1473-g144a89b6b` / `...-dirty`).
+(`v2.0.0-1473-g144a89b6b` / `v2.0.0-1475-gc708d6757`; both checks
+rerun at c708d6757).
 
 **Classic ESP32**: built (`xn-me-y0a25+all6.m512` for the size,
 `x-me-y0a25+all6.m512` with statistics for the rig), not run. To run:
