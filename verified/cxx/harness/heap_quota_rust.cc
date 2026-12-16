@@ -46,12 +46,17 @@
 // With generations (CMake TOIT_SANDBOX_RUST_GC_GEN, PROPOSED T1's E6 and T2,
 // verified/gc/GENERATIONAL.md 15.6 and 16.2; the jobs heap-quota-rust-gen-*, GROW
 // only) also, from any generational state under H-GEN-FRESH (below): when
-// the fresh page is refused (the system heap or the pool; the heap's limit
-// and the test knob reopen before the page provider is asked) while the
-// window is closed at the last old page's top and the object fits that
-// page's tail, the allocation succeeds there; an object placed in an old
-// page's tail sets the full collection owed (rust_gen_full_next_); no
-// allocation clears it.
+// the fresh page is refused (the system heap or the pool; where
+// max_external_allocation leaves less than a page, or under the test knob,
+// the tail is reopened before the page provider is asked) or the proved
+// collector's tables for it are refused while the window is closed at the
+// last old page's top and the object fits that page's tail, the allocation
+// succeeds there; an object placed in an old page's tail sets the full
+// collection owed (rust_gen_full_next_); no allocation clears it; a refused
+// page or table growth records a refused page as the next collection's
+// reason (rust_gc_why_ = WHY_NOPAGE: the full collection owed compacts,
+// rust_sweep_decide); a reopened tail adds exactly the object to the used
+// bytes (the closed bytes put back).
 //
 // Hypotheses (each used where named): the invariant (A) to (E) in the state
 // before (the induction hypothesis); H-GC-R, the collection's contract:
@@ -137,7 +142,15 @@ static void rust_pool_trim(bool, std::atomic<uint32>*) {}
 static bool rust_gc_cross_due() { return nondet_bool(); }
 static bool rust_gc_collect_first(uword) { return nondet_bool(); }
 static bool rust_gc_trusted_collect_first(int, uword, uword) { return nondet_bool(); }
-static bool rust_gc_tables_optional(Process*) { return nondet_bool(); }
+// Whether the proved collector's tables for a page more were refused and are
+// required (in the VM: a sandboxed heap; copying_allocate_slow asks only
+// after rust_gc_reserve failed): no page is added then. Any answer.
+static bool tables_refused = false;
+static bool rust_gc_tables_optional(Process*) {
+  bool optional = nondet_bool();
+  if (!optional) tables_refused = true;
+  return optional;
+}
 // The real one (the policy's kind, 0 to 2).
 static int rust_gc_kind(Process* process) {
   if (process == null) return PrimitivePolicy::TRUSTED;
@@ -398,12 +411,20 @@ int main() {
   pool_knobs.reserve = nondet_bool();
   rust_pool_size.store(nondet_int());
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
-  // The generations' state: any. H-GEN-FRESH (T2, model-checked on
-  // rust_gen_fresh_page by gen-glue-fresh): with generations on and no page
-  // taken since the last collection, the current page is the last old page
-  // and the allocation window is closed at its top, with no current chunk
-  // and no reopenable tail (the aging step and the spare page leave a page
-  // taken: copying_pages_since_gc_ == 1).
+  // The generations' state: any. H-GEN-FRESH (T2): with generations on and
+  // no page taken since the last collection, the current page is the last
+  // old page and the allocation window is closed at its top, with no
+  // current chunk and no reopenable tail; or, after a reopening of that
+  // tail, open over it with rust_gen_full_next_ set (not modelled: the flag
+  // is set and the compiled function has no assignment of false;
+  // reviewed). That rust_gen_fresh_page(null) establishes the closed window
+  // is model-checked (gen-glue-fresh); that every other end of a collection
+  // with generations active leaves a page taken (copying_pages_since_gc_ ==
+  // 1: the spare page, the aged page, the fresh page) is gen-glue-full,
+  // gen-glue-age and gen-glue-relink; that the state persists until the
+  // next allocation (the writers of the window, copying_current_ and
+  // rust_tail_chunk_; collect's sequencing, the skipped full collection
+  // included) is reviewed only.
   space_heap.rust_gen_ = nondet_bool();
   gen_active = nondet_bool();
   space_heap.rust_gen_full_next_ = nondet_bool();
@@ -419,6 +440,15 @@ int main() {
   }
   const bool full_owed_before = space_heap.rust_gen_full_next_;
   const uword tail_bytes = current->end() - space.top_;
+  // The reason of the next full collection recorded by the allocation path
+  // (rust_gc_why_, read by rust_sweep_decide): any value before.
+  int why_before = nondet_int();
+  CXXV_ASSUME(0 <= why_before && why_before < WHY_COUNT);
+  space_heap.rust_gc_why_ = static_cast<uint8>(why_before);
+  // The used bytes as TwoSpaceHeap::new_space_used counts them (this
+  // configuration has no fillers), in unsigned arithmetic: the closed
+  // pages' bytes and the current page up to the top.
+  const uword used_before = space_heap.copying_closed_used_ + (space.top_ - current->start());
 #endif
 
   const uword before_new = new_bytes, before_external = heap->external_memory_.load();
@@ -443,6 +473,25 @@ int main() {
     // top and the object fits that page's tail: the object goes there.
     CXXV_ASSERT(!(gen_closed && page_refused && tail_bytes > size && result == null),
                 "a refused fresh page reopens the last old page's tail when the object fits it");
+    // The same where the proved collector's tables for a page more are
+    // refused (a sandboxed heap: no page without them): the tail needs no
+    // page and no table growth.
+    CXXV_ASSERT(!(gen_closed && tables_refused && tail_bytes > size && result == null),
+                "a refused table growth reopens the last old page's tail when the object fits it");
+    // A refused page or table growth records a refused page as the reason,
+    // the tail reopened or not: the full collection that follows is at a
+    // bound and compacts (rust_sweep_decide's WHY_NOPAGE: gc-rebuild-sweep's
+    // policy property, mutant gc-rebuild-sweep-nopage); it does not sweep
+    // or evacuate (the system heap asked for target pages right after it
+    // refused one).
+    CXXV_ASSERT(!((page_refused && taken_chunk == nullptr) || tables_refused) || space_heap.rust_gc_why_ == WHY_NOPAGE,
+                "a refused page or table growth makes the next full collection one at a bound");
+    // A reopened tail (no page taken; the window was closed at the last old
+    // page's top) adds exactly the object to the used bytes: the bytes
+    // closed before the page request are put back.
+    CXXV_ASSERT(!(gen_closed && result != null && taken_chunk == nullptr) ||
+                    space_heap.copying_closed_used_ + (space.top_ - current->start()) == used_before + size,
+                "a reopened tail adds exactly the object to the used bytes");
     // E6: an object placed in an old page (the window closed at its top, no
     // page taken) makes the next collection a full one.
     CXXV_ASSERT(!(gen_closed && result != null && taken_chunk == nullptr) || space_heap.rust_gen_full_next_,

@@ -2634,6 +2634,21 @@ margins; T2's fresh page and E6 as PROPOSED). New knobs, experiment only
   C++ collector scavenges at any size and collects its old space only when
   the old space reaches the limit (M: also a heap collected for another
   process).
+
+*Correction (2026-12-16, review of `gc/gen-consolidated-3`, finding F5):*
+the first sentence's "a heap collected for another process compacts" does
+not hold under these knobs, nor in the combined modes without them. A
+target of a cross-process collection that does not try hard
+(`Scheduler::scan_gc_targets(targets, false)`) runs a minor collection
+whenever generations are active, no full collection is owed and it has room
+for a page (`TwoSpaceHeap::collect` has no `is_suspended()` test;
+`rust_sweep_decide`'s SWEEP_OTHER only decides the kind of a full
+collection); L adds a trusted target at its limit whose old space and a page
+fit the limit, M every trusted target with young pages whatever its limit.
+The measurements of this section stand; the rule, as stated, was not
+unchanged (`trusted-texts-for-approval/PENDING-EDITS.md` item 4 carries the
+texts' `[[COMBINED]]` qualifier).
+
 Existing knobs: **S** (Kconfig `TOIT_SANDBOX_RUST_GC_TRUSTED_SPARE`: trusted
 heaps keep the spare page after a full collection, so the young space
 starts in a page in hand), **t** (the minor tables given back only by

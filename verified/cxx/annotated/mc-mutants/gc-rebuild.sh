@@ -286,6 +286,13 @@ gc_rebuild_mutant gc-rebuild-sweep-hard ILP32 32 GC_REBUILD_SWEEP \
     reason = SWEEP_HARD;" \
   "  if (false) {
     reason = SWEEP_HARD;"
+# policy (gc/consolidated-fixes, review F4): a refused page (the system heap,
+# the page pool or the collector's tables; also after the last old page's
+# tail was reopened, heap-quota-rust-gen-grow) not a bound: it may sweep.
+gc_rebuild_mutant gc-rebuild-sweep-nopage ILP32 32 GC_REBUILD_SWEEP \
+  "policy: a collection that tries hard, is for another process or is at a bound (floor, growth mark, refused page or allocation, quota) compacts" \
+  "  } else if (why == WHY_FLOOR || why == WHY_NOPAGE || why == WHY_OOM ||" \
+  "  } else if (why == WHY_FLOOR || why == WHY_OOM ||"
 # pages (two pages): the kept page of top 0 freed as well.
 gc_rebuild_mutant gc-rebuild-sweep-two-spare ILP32 32 GC_REBUILD_SWEEP_TWO \
   "pages: every other page freed exactly once, no kept page" \
@@ -417,9 +424,17 @@ gc_rebuild_mutant gc-rebuild-evac-sentinel ILP32 32 GC_REBUILD_EVAC_TARGET \
 # admit: the floor's room without the margin (target pages down to the
 # growth mark: the start bytes taken).
 gc_rebuild_mutant gc-rebuild-evac-margin ILP32 32 GC_REBUILD_EVAC_TARGET \
-  "admit: a sandboxed heap's pages leave the growth mark plus the start bytes free when they did before" \
+  "admit: with a floor configured, a heap's pages leave the growth mark plus the start bytes free when they did before" \
   "      word margin = Process::sandbox_start_bytes();" \
   "      word margin = 0;"
+# admit (gc/consolidated-fixes, PENDING-EDITS item 2): a trusted heap's
+# target pages without the floor's room (the code before: only `want`, its
+# quota and the page provider bound them, the system taken below the growth
+# mark).
+gc_rebuild_mutant gc-rebuild-evac-trusted-margin ILP32 32 GC_REBUILD_EVAC_TARGET \
+  "admit: with a floor configured, a heap's pages leave the growth mark plus the start bytes free when they did before" \
+  "    if (floor_room < 0 && Process::sandbox_heap_floor() > 0) {" \
+  "    if (false) {"
 # quota: the quota's room without the external memory (a target page beyond
 # the quota; the collection may then keep more than the quota allows: the
 # evacuation variant of H-GC-R fails). On two free slots: the policy

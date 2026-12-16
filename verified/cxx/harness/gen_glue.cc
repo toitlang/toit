@@ -47,7 +47,9 @@
 //     trusted-text review's finding 1): a skipped full collection changes
 //     no generational state (old pages, used words, page list, window, pages
 //     taken since the last collection), so a full collection owed (an old
-//     page's tail reopened at the heap's limit) stays owed and no minor
+//     page's tail reopened where the fresh page is not taken: the heap's
+//     limit, quota or the sandbox floor, the collector's tables refused,
+//     or a refusal by the system heap or the page pool) stays owed and no minor
 //     collection is allowed before a full collection that ran; one that ran
 //     pays it (its result reduced to the heap's first page here; kept
 //     pages: job 11).

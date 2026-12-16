@@ -1562,8 +1562,12 @@ tables).
   `TOIT_SANDBOX_GC_GEN_MIN_KB` (default 1024) generations are off and the
   page list after a full collection stays exactly as the proved collector
   leaves it (the next collection is a full one anyway: the old space only
-  changes at a collection); at the heap's limit (a quota) with the window
-  closed, the last old page's tail is reopened and the next collection is
+  changes at a collection); where the fresh page is not taken with the
+  window closed (`max_external_allocation()` below a page: the heap's
+  limit, its quota or the sandbox floor; the proved collector's tables for
+  it refused; or a refusal by the system heap or the page pool: the latter
+  two since `gc/gen-consolidated-3` and `gc/consolidated-fixes`), the last
+  old page's tail is reopened and the next collection is
   a full one (`rust_gen_full_next_`), as the proved collector without
   generations would allocate there. Both keep T2's point: no minor
   collection runs while an old page holds an object allocated after the

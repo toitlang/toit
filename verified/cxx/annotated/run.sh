@@ -2451,15 +2451,21 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
 done
 # The generations' build (CMake TOIT_SANDBOX_RUST_GC_GEN; PROPOSED T1's E6
 # and T2, verified/gc/GENERATIONAL.md 15.6 and 16.2): GROW with the
-# generational branches of copying_allocate_slow compiled in, from any
-# generational state under H-GEN-FRESH (heap_quota_rust.cc): the invariant
-# (A) to (E), the tail of the last old page reopened when the fresh page is
-# refused (by the system heap or the pool; DEVICE-GEN.md section 28, a
-# defect of hosts and devices until gc/gen-consolidated-3) and the full
-# collection owed after every placement in an old page's tail (E6). Mutants:
-# the reopening at a refused page removed; the flag not set by it; the flag
-# not set by the reopening at the heap's limit; the flag cleared by a refused
-# young page.
+# generational branches of copying_allocate_slow compiled in (without
+# TOIT_SANDBOX_RUST_GC_EXPERIMENT), from any generational state under
+# H-GEN-FRESH (heap_quota_rust.cc: the window closed at the last old page's
+# top, or open over its reopened tail with the full collection owed, the
+# latter not modelled; reviewed): the invariant (A) to (E), the tail of the
+# last old page reopened when the fresh page is refused (by the system heap
+# or the pool; DEVICE-GEN.md section 28, a defect of hosts and devices until
+# gc/gen-consolidated-3) or its tables are (gc/consolidated-fixes, review
+# F1), the full collection owed after every placement in an old page's
+# tail (E6), a refused page as its reason (F4: it compacts) and the closed
+# bytes put back (F8). Mutants: the reopening at a refused page removed;
+# the reopening at refused tables removed; the flag not set by either; the
+# flag not set by the reopening at the heap's limit; the flag cleared by a
+# refused young page; the reason not set by either reopening; the closed
+# bytes not put back.
 RUST_GC_GEN_CONFIG=("${RUST_GC_CONFIG[@]}" -DTOIT_SANDBOX_RUST_GC_GEN)
 for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
   a="${abi%:*}" b="${abi#*:}"
@@ -2469,8 +2475,34 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
   spawn heap_quota equivalence heap-quota-rust-gen-grow "$a" "$b" heap_quota_rust "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
   spawn heap_quota_mutant heap-quota-rust-gen-no-reopen "$a" "$b" heap_quota_rust sandbox_gc.cc \
     "a refused fresh page reopens the last old page's tail when the object fits it" \
-    "    if (rust_gen_ && copying_pages_since_gc_ == 0 && rust_gen_active() && !semi_space_.chunk_list_.is_empty() &&" \
-    "    if (false && rust_gen_ && copying_pages_since_gc_ == 0 && rust_gen_active() && !semi_space_.chunk_list_.is_empty() &&" \
+    $'    if (old_tail_fits) {\n      copying_closed_used_ -=' \
+    $'    if (false) {\n      copying_closed_used_ -=' \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+  # gc/consolidated-fixes (review F1): the tables for a page more refused
+  # return before the tail is tried (the code before the fix).
+  spawn heap_quota_mutant heap-quota-rust-gen-tables-no-reopen "$a" "$b" heap_quota_rust sandbox_gc.cc \
+    "a refused table growth reopens the last old page's tail when the object fits it" \
+    $'        if (old_tail_fits) {\n          // No page without its tables' \
+    $'        if (false) {\n          // No page without its tables' \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+  spawn heap_quota_mutant heap-quota-rust-gen-tables-not-owed "$a" "$b" heap_quota_rust sandbox_gc.cc \
+    "an object placed in an old page's tail makes the next collection a full one" \
+    "          rust_gen_full_next_ = true;  // E6, as below." "" \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+  # Review F4: the reopenings leave the reason of the full collection owed
+  # unset (the code before the fix: it may sweep or evacuate).
+  spawn heap_quota_mutant heap-quota-rust-gen-refused-why "$a" "$b" heap_quota_rust sandbox_gc.cc \
+    "a refused page or table growth makes the next full collection one at a bound" \
+    $'      rust_gen_tails_++;\n      rust_gc_why_ = WHY_NOPAGE;' "      rust_gen_tails_++;" \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+  spawn heap_quota_mutant heap-quota-rust-gen-tables-why "$a" "$b" heap_quota_rust sandbox_gc.cc \
+    "a refused page or table growth makes the next full collection one at a bound" \
+    "          rust_gc_why_ = WHY_NOPAGE;  // The full collection owed compacts (rust_sweep_decide)." "" \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+  # Review F8: the bytes closed before the page request not put back.
+  spawn heap_quota_mutant heap-quota-rust-gen-closed-kept "$a" "$b" heap_quota_rust sandbox_gc.cc \
+    "a reopened tail adds exactly the object to the used bytes" \
+    "      copying_closed_used_ -= semi_space_.top_ - copying_current_chunk()->start();" "" \
     "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
   spawn heap_quota_mutant heap-quota-rust-gen-refused-not-owed "$a" "$b" heap_quota_rust sandbox_gc.cc \
     "an object placed in an old page's tail makes the next collection a full one" \

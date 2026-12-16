@@ -831,7 +831,7 @@ extern "C" uword toit_gc_collect_evacuate(uword* base, uword* ftab, uword nf, uw
               h.size() + h.process_heap_->external_memory() <= static_cast<uword>(h.process_heap_->max_heap_size_),
               "admit: the heap's pages and external memory stay within its quota when they were before");
   CXXV_ASSERT(!floor_ok_h || Process::system_free_bytes() >= floor_h + headroom_h + start_h,
-              "admit: a sandboxed heap's pages leave the growth mark plus the start bytes free when they did before");
+              "admit: with a floor configured, a heap's pages leave the growth mark plus the start bytes free when they did before");
   // admit: each target page on the page list after the heap's pages (so in
   // Space::size and the quota from its addition), a sentinel at its start
   // and nothing else written to it before the call.
@@ -984,9 +984,10 @@ static void evac_prune() {
 //   admit: target pages only for an evacuation, before the call, each while
 //     rust_evac_room leaves a page and with the tables for it, from the
 //     page pool only for a trusted heap; never more pages than the tables
-//     were reserved for; the heap within its quota and a sandboxed heap's
-//     system above the growth mark plus the start bytes after the additions
-//     when they were before; each target page on the page list (in
+//     were reserved for; the heap within its quota and, with a floor
+//     configured, the system above the growth mark plus the start bytes
+//     after the additions when they were before (every process, trusted
+//     ones too); each target page on the page list (in
 //     Space::size) with a sentinel at its start and nothing else written to
 //     it before the call; at most `want` pages (a quarter of the pages,
 //     rounded up, while nothing was moved; never more than a quarter plus
@@ -1304,7 +1305,9 @@ int main() {
   room_before = space_heap.rust_evac_room();
   size_before = space_heap.size();
   quota_ok_h = heap->has_max_heap_size() && space.size() + ext <= static_cast<uword>(heap->max_heap_size_);
-  floor_ok_h = policy.is_untrusted() && floor_h > 0 && free_h >= floor_h + headroom_h + start_h;
+  // Every process: a trusted heap keeps the margin too (gc/consolidated-fixes,
+  // review item 2 of PENDING-EDITS).
+  floor_ok_h = floor_h > 0 && free_h >= floor_h + headroom_h + start_h;
 #endif
 
   before_external = heap->external_memory_;

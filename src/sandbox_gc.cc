@@ -2795,8 +2795,9 @@ void SandboxRustCollector::verify_and_poison(Chunk** chunks, uword* tused) {
 // A trusted heap takes them from the page pool first (as its growth does,
 // TwoSpaceHeap::copying_allocate_slow), then from the system heap.
 // Each is admitted as a page the heap takes right after a collection
-// is: only while TwoSpaceHeap::rust_evac_room (its quota and, for a
-// sandboxed process, the sandbox heap floor with a margin) leaves a page,
+// is: only while TwoSpaceHeap::rust_evac_room (its quota and, when a sandbox
+// heap floor is configured, the room above the growth mark with a margin,
+// for every process) leaves a page,
 // and only with the tables for it; a page that can't be had is no error
 // (fewer targets: the collector evacuates less or nothing). The pages are
 // on the heap's page list (Space::size, the quota) from their addition
@@ -2811,8 +2812,9 @@ void SandboxRustCollector::verify_and_poison(Chunk** chunks, uword* tused) {
 // collection: the heap quota (ObjectHeap::max_heap_size against the heap's
 // pages and external memory, ObjectHeap::reserved_heap_bytes: the limit a
 // collection installs for the rest of its primitive, ObjectHeap::gc) and,
-// for a sandboxed process with a floor, the system's free bytes above the
-// growth mark (Process::sandbox_heap_room) less a margin of the start bytes
+// when a floor is configured, the system's free bytes above the growth mark
+// (Process::sandbox_heap_room; for a trusted process the same room, computed
+// here) less a margin of the start bytes
 // (Process::sandbox_start_bytes): an evacuation never takes the system
 // below the growth mark plus the start bytes, so it never turns an allowed
 // sandbox start into a refused one, and other sandboxes keep at least the
@@ -2835,6 +2837,16 @@ word TwoSpaceHeap::rust_evac_room() {
   Process* owner = process();
   if (owner != null) {
     word floor_room = owner->sandbox_heap_room();
+    if (floor_room < 0 && Process::sandbox_heap_floor() > 0) {
+      // A trusted process (sandbox_heap_room is the sandboxed processes'
+      // room): with a floor configured its evacuation keeps the same
+      // margin, so that its target pages never take the system below the
+      // growth mark plus the start bytes, which the other processes need
+      // (EVACUATE.md 9.8, (E0); PROPOSED).
+      const word mark = Process::sandbox_heap_floor() + Process::sandbox_growth_headroom();
+      const word free = Process::system_free_bytes();
+      floor_room = free > mark ? free - mark : 0;
+    }
     if (floor_room >= 0) {
       // The margin: the start bytes stay free above the growth mark.
       word margin = Process::sandbox_start_bytes();
@@ -3207,8 +3219,9 @@ void SandboxRustCollector::verify_sweep(Chunk** chunks, uword* tused) {
 // (SWEEP_EVAC) if a target page can be added (TwoSpaceHeap::rust_evac_room, the quota and the floor
 // less the start bytes, leaves two pages; SandboxRustCollector::add_targets
 // admits each page the same way);
-// otherwise (no room for target pages: near the quota, or a sandboxed heap
-// within the start bytes above the growth mark) the sweep's waste rule above
+// otherwise (no room for target pages: near the quota, or, with a floor
+// configured, within the start bytes above the growth mark) the sweep's
+// waste rule above
 // decides between a sweep and a compaction.
 // TOIT_SANDBOX_GC_SWEEP_FORCE=compact|sweep|evacuate (tests): every decision
 // that the rules above leave to the size and waste rules (evacuate: in the
@@ -3464,8 +3477,11 @@ static void rust_sweep_record(bool swept, int reason, uword pages_before, uword 
 // an earlier collection; their used words in rust_gen_used_), the rest are
 // young (taken since the last collection that ran; the first of them a fresh
 // page). Objects lie past an old page's used words only while generations
-// are off or after the last old page's tail was reopened at the heap's
-// limit; then no minor collection runs before a full collection that ran
+// are off or after the last old page's tail was reopened where the fresh
+// page is not taken (copying_allocate_slow: max_external_allocation below a
+// page, the collector's tables for it refused, or the system heap or the
+// page pool refusing it); then no minor collection runs before a full
+// collection that ran
 // (rust_gen_minor_allowed). A minor collection is
 // one call of entry::collect_minor (verified/gc/src/entry.rs) with the young
 // pages as from-space and the old pages' tables; it promotes every survivor
@@ -3597,8 +3613,10 @@ bool TwoSpaceHeap::rust_gen_active() const {
 // T1's E6 (every object outside the young pages lies on an old page below
 // its used words) holds exactly when no full collection is owed and
 // generations are on: an old page's tail is allocated into only when it is
-// reopened at the heap's limit or when the system heap refuses the fresh
-// page (copying_allocate_slow, which sets rust_gen_full_next_) or while generations are off (after a full
+// reopened where the fresh page is not taken (max_external_allocation below
+// a page, the collector's tables for it refused, or the system heap or the
+// page pool refusing it: copying_allocate_slow, which sets
+// rust_gen_full_next_) or while generations are off (after a full
 // collection that left the old space under TOIT_SANDBOX_GC_GEN_MIN_KB, the
 // page list is the proved collector's; rust_gen_active only changes at a
 // collection that ran). rust_gen_full_next_ is cleared only by
@@ -3828,7 +3846,9 @@ void TwoSpaceHeap::rust_gen_fresh_page(Chunk* spare) {
   // [spare] (an empty page the collection kept) allocation goes on there;
   // without it the allocation window is closed at the last old page's top,
   // so the next allocation takes a fresh page in copying_allocate_slow (where
-  // the heap's limit and the floor apply), never the tail of a kept page.
+  // the heap's limit and the floor apply), not the tail of a kept page
+  // (except the last old page's tail where that page is not taken, which
+  // makes the next collection a full one).
   copying_current_ = null;
   rust_tail_chunk_ = null;
   if (spare != null) {
@@ -4736,10 +4756,17 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
 #endif
   word room = max_external_allocation();
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
-  if (rust_gen_ && (room < TOIT_PAGE_SIZE || rust_gen_test_limit_) && copying_pages_since_gc_ == 0 && rust_gen_active() &&
-      !semi_space_.chunk_list_.is_empty() && copying_current_chunk()->end() - semi_space_.top_ > size) {
-    // The heap can't take a fresh page (its limit, a quota) and the window
-    // is closed at the last old page's top (rust_gen_fresh_page): allocate
+  // The window is closed at the last old page's top (rust_gen_fresh_page)
+  // and the object with its sentinel fits that page's tail: where the fresh
+  // page is not taken (below: the heap's room, the collector's tables, the
+  // page provider), the allocation goes on in that tail.
+  bool old_tail_fits = rust_gen_ && copying_pages_since_gc_ == 0 && rust_gen_active() &&
+                       !semi_space_.chunk_list_.is_empty() && copying_current_chunk()->end() - semi_space_.top_ > size;
+  if ((room < TOIT_PAGE_SIZE || rust_gen_test_limit_) && old_tail_fits) {
+    // The heap can't take a fresh page (max_external_allocation leaves less
+    // than a page: its limit, its quota or the sandbox heap floor; or the
+    // hosts' test knob) and the window is closed at the last old page's
+    // top (rust_gen_fresh_page): allocate
     // in that page's tail, as the proved collector without generations
     // does. Its objects are then not all old: the next collection is a full
     // one, and no minor collection runs before a full collection that ran
@@ -4838,6 +4865,21 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
     }
     if (!rust_gc_reserve(rust_gc_table_words(pages))) {
       if (!rust_gc_tables_optional(process())) {
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+        if (old_tail_fits) {
+          // No page without its tables, but the last old page's tail needs
+          // neither a page nor a table growth: reopened as for a page the
+          // system heap refuses (below; no bytes were closed yet).
+          rust_gen_full_next_ = true;  // E6, as below.
+          rust_gen_next_why_ = RUST_GEN_WHY_PAGE;
+          rust_gen_tails_++;
+          rust_gc_why_ = WHY_NOPAGE;  // The full collection owed compacts (rust_sweep_decide).
+          semi_space_.limit_ = copying_current_chunk()->end();
+          uword result = semi_space_.try_allocate(size);
+          copying_cut_window();
+          return result;
+        }
+#endif
         report_malloc_failed();
         rust_gc_why_ = WHY_NOPAGE;
         return 0;
@@ -4872,19 +4914,22 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
     // The system heap (or the page pool) refused the fresh page while the
     // window is closed at the last old page's top (rust_gen_fresh_page):
-    // allocate in that page's tail, as at the heap's limit above (T2 with
-    // E6: no page is added; the next collection is a full one and no minor
-    // collection runs before it, rust_gen_minor_allowed). Without this a
+    // allocate in that page's tail, as at the heap's limit and with the
+    // tables refused above (T2 with E6: no page is added; the next
+    // collection is a full one and no minor collection runs before it,
+    // rust_gen_minor_allowed). Without this a
     // heap whose last collection left room in its last page failed the
     // allocation (in the system process: a restart) whenever the system
     // heap had no free page (verified/gc/DEVICE-GEN.md section 28; hosts
-    // and devices).
-    if (rust_gen_ && copying_pages_since_gc_ == 0 && rust_gen_active() && !semi_space_.chunk_list_.is_empty() &&
-        copying_current_chunk()->end() - semi_space_.top_ > size) {
+    // and devices). The reason stays a refused page, as without the
+    // reopening: the full collection owed compacts (rust_sweep_decide's
+    // bound), it does not sweep or ask the system heap for target pages.
+    if (old_tail_fits) {
       copying_closed_used_ -= semi_space_.top_ - copying_current_chunk()->start();
       rust_gen_full_next_ = true;  // E6: the reopened tail's objects are not all old.
       rust_gen_next_why_ = RUST_GEN_WHY_PAGE;
       rust_gen_tails_++;
+      rust_gc_why_ = WHY_NOPAGE;
       semi_space_.limit_ = copying_current_chunk()->end();
       uword result = semi_space_.try_allocate(size);
       copying_cut_window();

@@ -344,9 +344,11 @@ class TwoSpaceHeap {
   // or rust-inplace-minor-all). The first rust_gen_old_count_ pages of the
   // copying space's page list are old (rust_gen_old_[i], used words
   // rust_gen_used_[i]: kept by a collection that ran; allocated into again
-  // only in the tail of the last one reopened at the heap's limit or when
-  // the system heap refuses the fresh page, after
-  // which a full collection is owed, rust_gen_full_next_); the rest are
+  // only in the tail of the last one reopened where the fresh page is not
+  // taken: max_external_allocation below a page (the heap's limit, quota or
+  // the sandbox floor), the collector's tables for it refused, or the
+  // system heap or the page pool refusing it; after which a full collection
+  // is owed, rust_gen_full_next_); the rest are
   // young (taken since the last collection that ran, the first a fresh
   // page). See SandboxRustCollector::collect_minor.
  public:
@@ -362,7 +364,9 @@ class TwoSpaceHeap {
   uword* rust_gen_used_ = null;
   uword rust_gen_old_bytes_ = 0;
   // The next collection is a full one: the last old page's tail was reopened
-  // at the heap's limit (an old page then holds objects allocated since the
+  // where the fresh page is not taken (max_external_allocation below a page,
+  // the collector's tables for it refused, or the system heap or the page
+  // pool refusing it; an old page then holds objects allocated since the
   // last collection: no minor collection may run before a full collection
   // that ran), a page could not be had, or the last minor collection freed
   // too little. Set in copying_allocate_slow and collect, cleared only by

@@ -517,7 +517,7 @@ slow gc-rebuild-evac-two/LP64                      26 108000
 # when the stub's own check is the first violation; the -slots job (one
 # page, two free slots: `want` exceeded) and its mutant as -two/ILP32's
 # (the same table size).
-for gc_rebuild_mutant in sentinel margin; do
+for gc_rebuild_mutant in sentinel margin trusted-margin; do
   slow "gc-rebuild-evac-$gc_rebuild_mutant/ILP32" 10 21600
 done
 slow gc-rebuild-evac-external/ILP32                12 21600
