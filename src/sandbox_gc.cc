@@ -4845,6 +4845,28 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
   }
 #endif
   if (chunk == null) {
+#if defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT) && defined(TOIT_SANDBOX_RUST_GC_GEN)
+    // EXPERIMENTAL fix (DEVICE-GEN.md stage 5, the system process's "out of
+    // memory" restart): the system heap refused the fresh page while the
+    // window is closed at the last old page's top (rust_gen_fresh_page):
+    // allocate in that page's tail, as at the heap's limit above (no page
+    // is added; the next collection is a full one and no minor collection
+    // runs before it, rust_gen_minor_allowed). Without this a heap whose
+    // last collection left room in its last page failed the allocation
+    // (and the system process restarted the device) whenever the system
+    // heap had no free page.
+    if (rust_gen_ && copying_pages_since_gc_ == 0 && rust_gen_active() && !semi_space_.chunk_list_.is_empty() &&
+        copying_current_chunk()->end() - semi_space_.top_ > size) {
+      copying_closed_used_ -= semi_space_.top_ - copying_current_chunk()->start();
+      rust_gen_full_next_ = true;
+      rust_gen_next_why_ = RUST_GEN_WHY_PAGE;
+      rust_gen_tails_++;
+      semi_space_.limit_ = copying_current_chunk()->end();
+      uword result = semi_space_.try_allocate(size);
+      copying_cut_window();
+      return result;
+    }
+#endif
     report_malloc_failed();
 #ifdef TOIT_SANDBOX_GC_TAIL
     gen_full_wanted_ = true;
