@@ -2242,18 +2242,22 @@ static void sandbox_rust_gc_print_why() {
 }
 
 #if defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT) && defined(TOIT_SANDBOX_RUST_GC_GEN)
-static bool rust_gen_young_limit();
+static word rust_gen_young_limit();
 #endif
 
 word TwoSpaceHeap::rust_gc_adjust_limit(word pending, uword reserved, word max) {
   if (!rust_inplace_ || process() == null || process()->policy()->is_untrusted()) return pending;
 #if defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT) && defined(TOIT_SANDBOX_RUST_GC_GEN)
-  // EXPERIMENTAL (TOIT_SANDBOX_GC_YOUNG_LIMIT=1, DEVICE-GEN.md stage 5): a
+  // EXPERIMENTAL (TOIT_SANDBOX_GC_YOUNG_LIMIT, DEVICE-GEN.md stage 5): a
   // trusted heap with generations may hold its young space on top of the
   // doubled heap (the C++ collector's new space is outside the old space's
   // limit), so that a small heap's minor collections are not all full
   // collections at its limit.
-  if (rust_gen_ && rust_gen_young_limit() && rust_gen_active()) {
+  // =2: trusted containers only, not the system process (whose idle young
+  // space then stays at its doubled heap).
+  word young_limit = rust_gen_young_limit();
+  if (young_limit == 2 && rust_gc_kind(process()) == PrimitivePolicy::SYSTEM) young_limit = 0;
+  if (rust_gen_ && young_limit != 0 && rust_gen_active()) {
     word young = static_cast<word>(rust_gen_young_pages() * TOIT_PAGE_SIZE);
     word raised = pending > INTPTR_MAX - young ? INTPTR_MAX : pending + young;
     if (max > 0 && raised > max) raised = max;
@@ -3688,11 +3692,12 @@ static word rust_gen_tables_free() {
   return value;
 }
 
-// TOIT_SANDBOX_GC_YOUNG_LIMIT=1: TwoSpaceHeap::rust_gc_adjust_limit.
-static bool rust_gen_young_limit() {
+// TOIT_SANDBOX_GC_YOUNG_LIMIT=1 (every trusted heap) or 2 (trusted
+// containers, not the system process): TwoSpaceHeap::rust_gc_adjust_limit.
+static word rust_gen_young_limit() {
   static word value = -1;
   if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_YOUNG_LIMIT", 0);
-  return value == 1;
+  return value == 1 || value == 2 ? value : 0;
 }
 
 // With TOIT_SANDBOX_GC_YOUNG_EXT=1: whether an external allocation of
