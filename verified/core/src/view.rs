@@ -2422,6 +2422,10 @@ impl Heap {
             final(self).class_bits() == old(self).class_bits(),
             final(self).cptrs() == old(self).cptrs(),
             final(self).young_base() == old(self).young_base(), final(self).running() == old(self).running(),
+            // No card byte changes: no reference is stored (the bias and every
+            // card byte the heap holds stay).
+            final(self).bias() == old(self).bias(),
+            forall|a: usize| #[trigger] final(self).card_byte(a) == old(self).card_byte(a),
     {
         proof {
             use_type_invariant(&*self);
@@ -3020,6 +3024,10 @@ impl Heap {
             final(self).class_bits() == old(self).class_bits(),
             final(self).cptrs() == old(self).cptrs(),
             final(self).young_base() == old(self).young_base(), final(self).running() == old(self).running(),
+            // No card byte changes: no reference is stored (the bias and every
+            // card byte the heap holds stay).
+            final(self).bias() == old(self).bias(),
+            forall|a: usize| #[trigger] final(self).card_byte(a) == old(self).card_byte(a),
     {
         proof {
             use_type_invariant(&*self);
@@ -3056,6 +3064,10 @@ impl Heap {
             final(self).class_bits() == old(self).class_bits(),
             final(self).cptrs() == old(self).cptrs(),
             final(self).young_base() == old(self).young_base(), final(self).running() == old(self).running(),
+            // No card byte changes: no reference is stored (the bias and every
+            // card byte the heap holds stay).
+            final(self).bias() == old(self).bias(),
+            forall|a: usize| #[trigger] final(self).card_byte(a) == old(self).card_byte(a),
     {
         proof {
             use_type_invariant(&*self);
@@ -3082,6 +3094,10 @@ impl Heap {
             final(self).class_bits() == old(self).class_bits(),
             final(self).cptrs() == old(self).cptrs(),
             final(self).young_base() == old(self).young_base(), final(self).running() == old(self).running(),
+            // No card byte changes: no reference is stored (the bias and every
+            // card byte the heap holds stay).
+            final(self).bias() == old(self).bias(),
+            forall|a: usize| #[trigger] final(self).card_byte(a) == old(self).card_byte(a),
     {
         proof {
             use_type_invariant(&*self);
@@ -3105,6 +3121,10 @@ impl Heap {
             final(self).class_bits() == old(self).class_bits(),
             final(self).cptrs() == old(self).cptrs(),
             final(self).young_base() == old(self).young_base(), final(self).running() == old(self).running(),
+            // No card byte changes: no reference is stored (the bias and every
+            // card byte the heap holds stay).
+            final(self).bias() == old(self).bias(),
+            forall|a: usize| #[trigger] final(self).card_byte(a) == old(self).card_byte(a),
     {
         proof {
             use_type_invariant(&*self);

@@ -29,6 +29,7 @@ use crate::model::*;
 use crate::cheney::*;
 use crate::gen::*;
 use crate::gscan::*;
+use crate::gage::*;
 
 verus! {
 
@@ -76,6 +77,9 @@ pub fn mark_running(c: &Ctx, oc: &OCtx, cd: usize, p: usize, o: usize, Ghost(ol)
         final(cp).dom() == old(cp).dom(),
         forall|j: int| #[trigger] rem_bytes(ol, *old(cp))(j) ==> rem_bytes(ol, *final(cp))(j),
         rem_bytes(ol, *final(cp))(x),
+        // No card byte that was not zero becomes zero (every card byte, not
+        // only the located objects': `gmut`'s chain theorems take it so).
+        marks_kept(*old(cp), *final(cp)),
 {
     let q = o / CARD_WORDS;
     let ghost key = (p as int, q as int);
@@ -109,6 +113,11 @@ pub fn mark_running(c: &Ctx, oc: &OCtx, cd: usize, p: usize, o: usize, Ghost(ol)
         }
         assert(opg(ol, x) == p as int && ooff(ol, x) / (CARD_WORDS as int) == q as int);
         assert(cp.dom() =~= cp0.dom());
+        assert forall|k2: (int, int)| #[trigger] cp0[k2].value() != 0u8 implies cp[k2].value() != 0u8 by {
+            if k2 != key {
+                assert(cp[k2] == cp0[k2]);
+            }
+        }
     }
 }
 

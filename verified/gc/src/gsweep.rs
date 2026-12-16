@@ -41,11 +41,13 @@
 //! - `theorem_ev_next_minor`: the same after an evacuation, with the
 //!   evacuation's placement (`evst::lemma_ev_tiled`).
 //!
-//! As for `tiling::theorem_next_old_tiled`, what remains of E6 between the
-//! collection and the next minor collection (no header, length or filler
-//! word of an old page changes; the pages handed over in this order) is
-//! T1's reviewed part, and the remembered set after a full collection is
-//! `gen::lemma_rs_empty_young` (no object is young then).
+//! Both also give the heap after the weak passes as well formed
+//! (`heap_ok`; added for `gnext`, which starts the mutator's chain from it:
+//! `gnext::theorem_chain_after_sweep`, `theorem_chain_after_evacuation`,
+//! where no header, length or filler word of an old page changing and the
+//! remembered set at the next minor collection are proved for runs of
+//! `gmut::vstep`). The pages handed over in this order are T1's reviewed
+//! part.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::*;
@@ -255,7 +257,7 @@ proof fn lemma_sw_next_one(c: Ctx, hf: H, mk: Mk, st: St, pm: Seq<int>,
 pub proof fn theorem_sw_next_minor(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>,
                                    nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, mk: Mk, lw: int)
     requires sw_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw),
-    ensures exists|hf: H| hf.loc == h.loc && hf.objs.len() == h.objs.len() && #[trigger] sw_next_tiled(c, hf, mk, st),
+    ensures exists|hf: H| hf.loc == h.loc && hf.objs.len() == h.objs.len() && heap_ok(c, hf) && #[trigger] sw_next_tiled(c, hf, mk, st),
 {
     let (hs, nodes2, hw, nodesw, hf, main) = choose|hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>|
         #![trigger weak_ok(c, hs, hw, nodes2, nodesw, ncb), fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
@@ -354,7 +356,7 @@ pub proof fn theorem_ev_next_minor(c: Ctx, h: H, st: St, rptr: *mut usize, rv: S
                                    nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, mk: Mk,
                                    ev: Set<int>, tg: Set<int>, pl: Map<int, (int, int)>, lw: int)
     requires ctx_ok(c), ev_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, ev, tg, pl, lw),
-    ensures exists|hf: H| hf.loc == h.loc && hf.objs.len() == h.objs.len() && #[trigger] ev_next_tiled(c, hf, mk, st, pl),
+    ensures exists|hf: H| hf.loc == h.loc && hf.objs.len() == h.objs.len() && heap_ok(c, hf) && #[trigger] ev_next_tiled(c, hf, mk, st, pl),
 {
     let (hs, nodes2, hw, nodesw, hf, main) = choose|hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>|
         #![trigger weak_ok(c, hs, hw, nodes2, nodesw, ncb), fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]

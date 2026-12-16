@@ -72,8 +72,12 @@
 //! was a free hypothesis of `gage::theorem_aging_chain`). The heap after
 //! weak processing that it is built from exists (`lemma_minor_after`).
 //! What stays outside: the steps are the VM's (H-CARDS-U/T, E1, the
-//! mapping of SMALLHEAPS.md 5.10), and the renaming into the next
-//! derivation's index space.
+//! mapping of SMALLHEAPS.md 5.10), and that the chain's last state and the
+//! next derivation describe the same memory (`gnext::embeds`; given it,
+//! `gnext::theorem_next_derivation` carries the conclusions into the next
+//! derivation's index space). The chains after a full collection, from
+//! its result: `gnext::theorem_chain_after_compaction`, `_sweep`,
+//! `_evacuation`.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::*;
@@ -631,7 +635,7 @@ pub open spec fn minor_after(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, s
 }
 
 /// A shrunk copy refers to what the object refers to.
-proof fn lemma_cimg_refs(c: Ctx, o: AObj, n: int)
+pub proof fn lemma_cimg_refs(c: Ctx, o: AObj, n: int)
     requires obj_ok(o), forall|k: int| lay(o).lo <= k < lay(o).hi ==> #[trigger] slot_ok(c, n, o.words[k]),
     ensures refs_below(cimg(c, o), n),
 {

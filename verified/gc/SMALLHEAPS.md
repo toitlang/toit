@@ -585,25 +585,40 @@ named), [model-checked] (the job, its verdict in sections 5.8 and 5.10),
 6. **T1, E7, H-CARDS-U** (its text, not a reading of it). Old: "[assumed:
    **H-CARDS-U**: every such store marks the card of the object's header,
    and no card byte of a heap object is cleared between collections]".
-   New: "[assumed: **H-CARDS-U**: every such store marks the card of the
-   object's header, and no card byte of a heap object is cleared between
-   two collections that ran, nor during a minor collection that kept its
-   page young (aging; its glue clears none: model-checked for
-   `rust_gen_age`, `gen-glue-age`, group `aging_cards`, reviewed for the
-   rest of `collect_minor`)]". Without aging a card cleared between
+   New (rewritten on `gc/gen-package` after the review of the mutator
+   model, R2; the owner's consolidated text:
+   `trusted-texts-for-approval/README.md` section 2): "[assumed:
+   **H-CARDS-U**: between two collections that ran, (a) a store by that
+   code that puts a reference into a reference slot of an existing object
+   marks the card of the object's header, unless every reference to a
+   young object that the object holds in a reference slot afterwards it
+   held in one of its reference slots before (a copy within the object:
+   `array_replace` with `dest == source`, which the C++ primitive does not
+   mark); (b) the core writes only the running task's stack without a
+   barrier, and that stack has its header's card marked before the core
+   writes another stack: at a task switch (`Interpreter::v2_task_transfer`,
+   src/interpreter_v2.cc 190), at every exit from the core (228), before a
+   collection (`v2_gc`, 326), before and after a C++ primitive (565, 547)
+   and at stack growth (456); when a collection runs inside a stack growth
+   after that mark (and may clear it, T2), the old stack is not written
+   again (the new stack replaces it); (c) no card byte of an old page that
+   is non-zero becomes zero]". (a) is `vstep`'s barrier clause with
+   `wr_noyoung`'s exception, (b) its clause (f) with the free choice of the
+   running stack after a collection, (c) its `marks_kept`. That an aging
+   collection's glue clears no card byte is T2's card bullet, not part of
+   the mutator hypothesis (R2 (d)). Without aging a card cleared between
    collections could only lose a mark that no young object needed after a
    collection; with aging such a clearing can free or move a live object.
 7. **T1, E7, H-CARDS-T** (its text). Old: "[assumed: **H-CARDS-T**: the
    trusted-only primitives (outside the 150) and the trusted services' C++
    keep the same invariant, and nothing writes a reference to a
-   process-heap object into the program heap]". New: "[assumed:
-   **H-CARDS-T**: the trusted-only primitives (outside the 150) and the
-   trusted services' C++ keep the same invariant: every store of a
-   reference into an existing object marks the card of the object's
-   header, and no card byte of a heap object is cleared between two
-   collections that ran, nor during a minor collection that kept its page
-   young; and nothing writes a reference to a process-heap object into the
-   program heap]".
+   process-heap object into the program heap]". New (`gc/gen-package`):
+   "[assumed: **H-CARDS-T**: the trusted-only primitives (outside the 150)
+   and the trusted services' C++ keep (a) and (c) of H-CARDS-U, and nothing
+   writes a reference to a process-heap object into the program heap; (b)
+   is the same code for trusted processes (on the checked loop, used for a
+   trusted program only when `TOIT_TRUSTED_CHECKED_LOOP` is set, every
+   primitive is the C++ one)]".
 8. **T1, E7 and E6 (i), both configurations** (the chain without aging,
    which was prose only): E7's first bullet "[proved:
    `gen::lemma_rs_empty_young`]" gains "; with the barrier bullets below,
@@ -1331,28 +1346,32 @@ instead.
 | core `Heap::set_field`, `set_element` (view.rs, ensures `card_marked(obj)` for any value, Smi included) | a field or element of an instance or array | `wr_marked` [proved contract] |
 | core `Heap::array_copy` (ensures `n != 0 ==> card_marked(dst)`, `dst == src` too) | elements | `wr_marked` [proved contract] |
 | core `Heap::set_word` (checked loop; body marks, contract AWAITING THE OWNER) | a field or element | `wr_marked` |
-| core `set_byte_at`, `content_set`, `content_copy`, `content_fill`, `set_string_hash_field` (no card in their ensures) | bytes of a byte array or string, a string's hash (low half of word 1) | `wr_raw` (no reference slots; `lay` unchanged: the string length is the high half) |
+| core `set_byte_at`, `content_set`, `content_copy`, `content_fill`, `set_string_hash_field` (since `gc/gen-package` their ensures say that the bias and every card byte stay: `marks_kept` [proved contract]) | bytes of a byte array or string, a string's hash (low half of word 1) | `wr_raw` (no reference slots; `lay` unchanged: the string length is the high half) |
 | core inline allocation (`register_inline`) | a new object | (d) |
+| C++ allocation (`ObjectHeap::allocate_raw` -> `copying_allocate`, heap.h 276-281: "old space is never used") | a new object | (d): young pages, except the reopened old-page tail (sets `rust_gen_full_next_`) and generations off: in both no minor collection follows, so no chain ends there; the `rust_tail_chunk_` reopening is off under generations (sandbox_gc.cc 3620, 3666, 3780); large objects never go to an old page in this mode (`new_space_allocation_failure`'s old-space path is the default collector's) (review of the mutator model, R7) |
 | core stores into the running stack (no barrier), its top at every exit | the running stack | (c): `j == x0` is exempt |
 | C++ `Array::at_put(Object*)`, `Instance::at_put(Object*)`, `Array::fill` (objects_inline.h: mark before the store) | any value | `wr_marked` |
 | C++ `Array::at_put(Smi*)`, `Instance::at_put(Smi*)` (objects.h, no barrier), `Task::detach_stack` (a Smi) | a Smi into a reference slot | `wr_raw` |
-| `array_replace` (primitive_core.cc: marks `dest` unless `dest == source`) | elements; within one array a `memmove` | `wr_marked`; `dest == source`: `wr_noyoung` (every value it writes was in one of the array's slots) |
+| `array_replace` (primitive_core.cc 2151: marks `dest` unless `dest == source`) | elements; within one array a `memmove` | `wr_marked`; `dest == source`: `wr_noyoung` (every value it writes was in one of the array's slots). REACHABLE on hosts (`gc/gen-package`): the verified loop runs the Rust port, which never falls back (`rarrays::rust_primitive_r`) and marks even for `dst == src`, but the checked loop (linked by default on hosts, `TOIT_VERIFIED_CORE_CHECKED_LOOP`) calls the C++ primitive for every primitive (`machine.rs` `op_primitive_cold` -> `toit_v2_primitive`), for an untrusted program the launch verifier did not accept (`process_group.cc` 94-103 refuses it only without the checked loop: case U) and a trusted one with `TOIT_TRUSTED_CHECKED_LOOP` (case T). H-CARDS-U (a) states the exception |
 | `String::_assign_hash_code`, the finalizer bit (`set_has_active_finalizer`, `clear_...`), `ByteArray::neuter`, `ByteArray::resize_external` (word 1 stays `-1 - length`) | header bit 5 (the tag is bits 1-4, the class id bits 6 and up), word 1 and the address of an external byte array | `wr_raw` (`lay` unchanged) |
 | `at_put_no_write_barrier` | fresh objects only [reviewed, T1 E7] | (d)'s young objects |
 | a task switch: `Interpreter::v2_task_transfer` marks `from_stack` (interpreter_v2.cc 190); the core's exit marks the running stack (228); `v2_gc` (326), after a collection in a primitive (547), before a primitive (565) | — | (f): `x1 != x0` marks `x0` |
 | a non-running stack set up: `v2_start_task` writes `to_stack`'s top and frames and marks it (176); the new task's first frames (144); `Stack::v2_initialize_new_task` (objects_inline.h 52); `Stack::v2_copy_to` into the grown stack (objects_runtime.cc 172) | a stack's top and words | `wr_marked` (and these stacks are young in practice: just allocated) |
-| stack growth (interpreter_v2.cc 456: the old stack marked; the new one young; `Task::set_stack` through `Instance::at_put`) | — | `wr_marked`, (d), (f) |
-| primitives of the untrusted set (`[prim_cards]`: an object whose reference words changed has its header's card marked; VeriFast 97, ESBMC 11 bounded, 42 Rust ports) | anything | `wr_marked` (reference words changed), `wr_raw` (raw words only) |
+| stack growth (interpreter_v2.cc 456: the old stack marked; the new one young; `Task::set_stack` through `Instance::at_put`) | — | `wr_marked`, (d), (f) without a collection inside the growth. With one (`toit_v2_grow_stack` 456-468: the old stack is marked BEFORE `v2_gc`), a promoting minor collection clears that card and nothing marks it again before `set_stack(new_stack)`: (f) is NOT the justification then (review of the mutator model, R7). Harmless: the run after the inner collection starts with the new stack as the running one (`xs` is free in every chain theorem), and the old stack is not written after the collection (`v2_copy_to` reads it), so it is an unchanged object of that run |
+| primitives of the untrusted set (`[prim_cards]`: an object whose reference words changed has its header's card marked; VeriFast 97, ESBMC 11 bounded, 42 Rust ports) | anything | `wr_marked` (reference words changed), `wr_raw` (raw words only: that the layout stays is review for blobs (length, external word) and headers, VeriFast's `o_words` being an instance's fields and an array's elements only, R7). The 42 ports replace the C++ on the verified loop only; on the hosts' checked loop their C++ bodies run: `array_at_put`, `list_add` through `Array::at_put`/`Instance::at_put` (marked), `array_replace` (above), the rest no reference store [reviewed] |
 | trusted-only primitives and services (case T) | anything | H-CARDS-T (as amended in 5.2) |
 | messages, finalizer and weak processing | fresh objects; malloc'd nodes, null and tombstones | (d); not heap objects |
 | the program heap | not written (case U: the core's stores require `!ro`, the copy-on-write writers refuse it; case T: H-CARDS-T) | `wr_noyoung` (an old object on no old page can never be remembered) |
 | sizes: a stack shrinks only in the collectors' root walks (objects.cc `Stack::roots_do`); strings and byte arrays get their length when created (heap.cc, program_heap.cc, snapshot reading) | — | (e) holds between collections; the debug shrink of E6 (ii) is inside a collection |
-| no card byte cleared between collections nor by an aging collection | — | H-CARDS-U/T as amended (5.2 items 6, 7) |
+| no card byte cleared between collections nor by an aging collection | — | between collections: H-CARDS-U/T (c) (5.2 items 6, 7 as rewritten on `gc/gen-package`); by an aging collection's glue: T2's card bullet (model-checked `gen-glue-age`, reviewed for the rest of `collect_minor`) |
+| card bytes are 0 or 1 (the core reads a mark as byte 1, `gmut` as non-zero) | — | `gnext::lemma_cards01`, `lemma_vstep_ones` [proved]: a step in the core's reading from 0/1 bytes is a `vstep`; every writer writes 0 or 1 [reviewed: the core's `mark_card` and `set_word` write `NEW_SPACE_POINTERS` (layout check: = the C++ 1), `GcMetadata::insert_into_remembered_set` (gc_metadata.h 455), `mark_running` 1u8, the clearing `memset(NO_NEW_SPACE_POINTERS)` (gc_metadata.h 76, sandbox_gc.cc 3609), a fresh table zero pages] |
 | no word of an old page outside an object written | — | `vframe`: the core writes inside objects (`obj_fits`, proved); the C++: review (the memory-safety residual of H-GC) |
 
 No path writes a young reference into an old object that is not running
 without marking its header's card: the step model holds for the real
-barrier as reviewed, and T1's H-CARDS-U is not contradicted. (Question
+barrier as reviewed (the authors' review; independently reviewed in
+`trusted-review-mutator/`, which corrected the growth and allocation rows),
+and T1's H-CARDS-U as rewritten on `gc/gen-package` is not contradicted. (Question
 (c) of the task: a non-running stack written by `v2_copy_to` or a task
 start is marked by the writer itself.)
 
@@ -1447,7 +1466,7 @@ for the new theorems):
 |---|---|
 | `mheap_ok(c, h)` | T1 E1 at the collection (PROPOSED, on approved E1; case T: H-ROOTS-T) |
 | `old_ok(c, oc, h, ol)` | T1 E6 `old_ok` (PROPOSED; reviewed, model-checked parts) |
-| `otiled(c, oc, h, ol, op0)` | proved at the previous collection: this chain's tiling (with the previous run), or `tiling::lemma_kept_otiled` and `theorem_chain_nothing_young` after a full one |
+| `otiled(c, oc, h, ol, op0)` | proved at the previous collection: this chain's tiling (with the previous run), or, after a full one, `gnext::theorem_chain_after_compaction` (from `ip_done`, through `tiling::lemma_kept_otiled`), `theorem_chain_after_sweep` (`sw_done`, `gsweep::theorem_sw_next_minor`), `theorem_chain_after_evacuation` (`ev_done`, `theorem_ev_next_minor`), each through `theorem_chain_nothing_young`; in this collection's numbering by `gnext::theorem_next_derivation` given `gnext::embeds` (`gc/gen-package`) |
 | `rs_ok(h, rem_bytes(ol, cp0))` (aging only) | proved: the previous chain's `rs_ok` (this theorem, `theorem_minor_chain` or `theorem_chain_nothing_young`), i.e. `minor_collect`'s precondition after `grun::mark_running` |
 | `rem` within `ol` (non-aging) | `rem_bytes(ol, _)`: by definition |
 | `0 <= ncb <= nn`, `nodes.len() == nn` | T1 E4 (PROPOSED) |
@@ -1460,9 +1479,9 @@ for the new theorems):
 | `oms[0] == op` (aging) | proved: the words after the write-back; model-checked: `rust_gen_age` reads and writes no page word (`gen-glue-age`); reviewed: the rest of `collect_minor` writes no old-page word (T2's word bullet; the debug shrink excepted) |
 | `old_obj(h, xs[0]) ==> ol.contains_key(xs[0])` (aging) | T1 E7's placement of the running stack (model-checked: `gen-glue-running`); the collection does not switch tasks [reviewed] |
 | `old_obj(hs[0], xs[0]) ==> ol2.contains_key(xs[0])` (non-aging) | old: as above; young: the running task's stack is reachable from the root `ObjectHeap::task_` (E2, approved), hence a survivor [reviewed] |
-| `vrun(...)`, `vframe(...)` | **the glue's own hypothesis**: the core's store contracts [proved]; H-CARDS-U, H-CARDS-T (as amended: 5.2 items 6, 7) [assumed]; E1, E6 (ii), E6 `old_ok` [PROPOSED]; the mapping above [reviewed] |
-| `marks_kept(cps.last(), cp3)`, the running stack's card in `cp3` | proved: `grun::mark_running`'s ensures at the next collection (or `cp3 == cps.last()` when the running stack is no old object; `run_p`/`run_o` model-checked, `gen-glue-running`) |
-| the renaming into the next derivation's index space | reviewed (the next derivation's E1) |
+| `vrun(...)`, `vframe(...)` | **the glue's own hypothesis**: the core's store contracts [proved; with card bytes 0 or 1, `gnext::lemma_vstep_ones`]; H-CARDS-U, H-CARDS-T (rewritten on `gc/gen-package`: 5.2 items 6, 7) [assumed]; E1, E6 (ii), E6 `old_ok` [PROPOSED]; the mapping above [reviewed] |
+| `marks_kept(cps.last(), cp3)`, the running stack's card in `cp3` | proved: `grun::mark_running`'s ensures at the next collection (`marks_kept(*old(cp), *final(cp))` is in its ensures since `gc/gen-package`; before, only the located objects' remembered set was, review R3) (or `cp3 == cps.last()` when the running stack is no old object; `run_p`/`run_o` model-checked, `gen-glue-running`) |
+| the renaming into the next derivation's index space | proved, given the embedding: `gnext::theorem_next_derivation` (from E1 `mheap_ok`, E6 `old_ok` and E7's placement of the running stack at the next call, and `gnext::embeds`); `embeds` itself (that both views describe the same memory) is review (G1 with E1, E6, E8) |
 
 Rows that were "reviewed" or "nothing" in the review's table and are now
 proved: the mutator's run (`mrun`, unsatisfiable) is replaced by `vrun`
@@ -1590,6 +1609,150 @@ again (`ctest --rerun-failed`, same environment): **85/85**. So
   too), `gc-rebuild` (its harness `gc_rebuild.cc` changed; after the slow
   pass), `gc-sweep-tails` (new: the family and its two mutants, LP64 and
   ILP32).
+
+### 5.11 The owner package (`gc/gen-package`)
+
+Branch `gc/gen-package` (from `gc/mutator-model` c2ff4f5fd; a side branch,
+hosts only; every trusted text on it is PROPOSED). Durable copy, scripts
+and logs: `opentoit-sandbox-artifacts/gc-small-heaps/gen-package/`. It
+answers the independent review of the mutator model
+(`opentoit-sandbox-artifacts/trusted-review-mutator/README.md`, R1-R9) and
+writes the owner's one document for the generational texts
+(`trusted-texts-for-approval/README.md`, superseding its 2026-12-09
+version, kept as `README-2026-12-09.md`, and `AGING-DELTA.md`). No
+executable code changed (no C++, no Rust that runs).
+
+**R3, the three "proved" rows made literal [proved].**
+- `grun::mark_running` ensures `marks_kept(*old(cp), *final(cp))` (every
+  card byte, not only the located objects' remembered set): the chain
+  theorems' hypothesis `marks_kept(cps.last(), cp3)` is its ensures now.
+- The core's blob stores (`Heap::set_byte_at`, `content_set`,
+  `content_copy`, `content_fill`, `set_string_hash_field`) ensure
+  `final(self).bias() == old(self).bias()` and `forall|a| final(self).
+  card_byte(a) == old(self).card_byte(a)`: a strengthening of proved
+  postconditions (their internal helpers already ensured `cards ==
+  old cards`; bodies and callers unchanged). With it `marks_kept` of those
+  steps is a contract, not a reading.
+- The card-byte domain: the core reads a mark as byte 1
+  (`card_marked`), `gmut`/`gage` as non-zero. `gnext::cards01` (every
+  card byte 0 or 1), `lemma_cards01` (on such bytes `rem_bytes` is
+  `rem_ones` and `marks_kept` is `ones_kept`) and `lemma_vstep_ones` (a
+  step in the core's reading from 0/1 bytes is a `vstep`). Every writer
+  writes 0 or 1 [reviewed]: the core's `mark_card` and `set_word`
+  (`NEW_SPACE_POINTERS`, = the C++ 1 by the layout check),
+  `GcMetadata::insert_into_remembered_set` (gc_metadata.h 455),
+  `mark_running` (1u8), the clearing `memset(NO_NEW_SPACE_POINTERS)`
+  (gc_metadata.h 76, sandbox_gc.cc 3609), fresh tables zero pages; also
+  the C++ collectors of the default configuration (two_space_heap.cc
+  155-169, object_memory_mark_sweep.cc 252/326/494), which do not run on
+  these heaps. So "non-zero" is modelled consistently: no writer writes
+  another value.
+
+**R4/G2, the next derivation [proved, given the embedding]** (new module
+`src/gnext.rs`, section 1). `embeds(r, h2, ol2, cp2, x2, oc2, op2, h, ol,
+cp, x, oc, op)`: a renaming `r` of the next derivation's objects into the
+chain's last state, (m1) injective into its objects (the chain's dead
+objects, young non-copied ones in `aged_heap` and old unlocated ones in
+`promoted_heap`, are no image), (m2) with equal `lay` and the reference
+slots' contents renamed (`rn`: `Ref(i)` to `Ref(r(i))`, raw words equal; a
+shrunk stack's extra words in `cimg` lie past its layout, so no truncation
+is needed), (m3) the same generation, (m4) the same running stack or the
+chain's is no old object, (m5) the same located objects at the same places,
+every located object of the chain an image, (m6) the same old pages, used
+words and old-page words below them, (m7) the same byte at each located
+object's header card.
+
+```rust
+pub proof fn theorem_next_derivation(c, oc, h, ol, cp, x, op, r, c2, oc2, h2, ol2, cp2, x2, op2, cp3)
+    requires
+        rs_ok_but(h, rem_bytes(ol, cp), x),
+        otiled(c, oc, h, ol, op), obounds(oc, h, ol), oapart(h, ol),
+        mheap_ok(c2, h2), old_ok(c2, oc2, h2, ol2),
+        old_obj(h2, x2) ==> ol2.contains_key(x2),
+        embeds(r, h2, ol2, cp2, x2, oc2, op2, h, ol, cp, x, oc, op),
+        marks_kept(cp2, cp3), ol2.contains_key(x2) ==> rem_bytes(ol2, cp3)(x2),
+    ensures
+        rs_ok_but(h2, rem_bytes(ol2, cp2), x2),
+        otiled(c2, oc2, h2, ol2, op2), obounds(oc2, h2, ol2), oapart(h2, ol2),
+        rs_ok(h2, rem_bytes(ol2, cp3)),
+```
+
+Its requires' first two lines are literally the chain theorems' ensures
+(`ol`, `oc` the chain's: `ol2`/`oc2` of `theorem_minor_chain`, `ol`/`oc2`
+of the aging chain, `ol1`/`oc1` of section 2's theorems); its ensures are
+literally `entry::entry_minor_ok`'s E7 conjunct, its E6 `otiled` conjunct,
+and `gmin::minor_collect`'s `rs_ok(h, rem_bytes(ol, *cp))` after
+`grun::mark_running` (`cp3`: its ensures), in the next index space.
+Composed: `theorem_minor_chain_next`, `theorem_minor_chain_aging_next`
+(each chain's requires plus the embedding; `cp3c` is the chain's own
+`cp3`). Non-vacuity: `lemma_embeds_id` (every state embeds itself).
+
+What it takes from T1's clauses at the next call, and what it proves:
+- taken: E1 (`mheap_ok(c2, h2)`: a reference slot's young target is an
+  object of `h2`), E6 (`old_ok(c2, oc2, h2, ol2)`: located objects are old
+  objects of `h2`), E7's placement of the running stack (`old_obj(h2, x2)
+  ==> ol2.contains_key(x2)`, model-checked `gen-glue-running`);
+- taken as the hypothesis `embeds` (NOT proved: it says that both views
+  describe the same memory): (m1)-(m2) are E1's word link at the next call
+  (the objects at the same addresses hold the same words) composed with the
+  refinement G1 (the chain's last state is that memory); (m3) is E8 (the
+  young pages are the pages taken since the last collection that ran, plus
+  the page kept young) with E6 `old_ok`'s allocation clause; (m4) E7's
+  `run_p`/`run_o`; (m5) E6 `old_ok` (every non-young object of the process
+  heap is located, at its address) with G1; (m6) E6 `otabs_ok`, the records
+  (`gen-glue-relink`, `gen-glue-age`, `gen-glue-old-tables`) and `owords_ok`
+  with `vframe`; (m7) E6 `cshape` (the same card bytes of the same pages);
+- proved: E7 (`rs_ok_but`), E6's tiling (`otiled`, `obounds`, `oapart`) and
+  `minor_collect`'s `rs_ok` after `mark_running`, in the next index space.
+So the review's G2 is now a theorem about a stated relation; what is not
+proved is exactly that the relation holds of the VM (G1 with E1, E6, E8).
+It was provable as the review expected; no fact was missing.
+
+**R6, the chain after a full collection [proved]** (`gnext` section 2).
+One theorem per collection kind, from the collection's proved result to
+the chain's conclusions, through `gmut::theorem_chain_nothing_young`:
+- `theorem_chain_after_compaction`: from `ip_after(c, h, st, rptr, rv, rvp,
+  tused, tn, hf)` (`hf` the heap after the weak passes; one exists:
+  `lemma_ip_after` from `icollect::ip_done`) and the glue's handover
+  `kept_handover` (the kept pages in table order with their new tops, the
+  copies at their places, the kept pages' words `st.tp`), a run from
+  `compacted_heap(c, hf, st)` (`gmut::promoted_heap(c, hf, hf, st)`:
+  nothing young); ensures nothing young at the start, the kept pages hold
+  the start heap's copies under its address map (the memory link), and the
+  chain's conclusions (tiling from `tiling::lemma_kept_otiled`);
+- `theorem_chain_after_sweep`: from `sw_after(c, h, mk, st, hf)`
+  (`lemma_sw_after` from `sweepst::sw_done` through `gsweep::
+  theorem_sw_next_minor`) and `gsweep::sw_next_old` (the glue's selection
+  `pm`), a run from `swept_heap(hf, st)`;
+- `theorem_chain_after_evacuation`: the same with `ev_after`,
+  `lemma_ev_after` (`evst::ev_done`, `theorem_ev_next_minor`) and
+  `ev_next_old`.
+`gsweep::theorem_sw_next_minor` and `theorem_ev_next_minor` gained
+`heap_ok(c, hf)` in their ensures (a strengthening: the chosen heap is
+`heap_ok` in their proofs already). Not proved for the sweep and the
+evacuation: the start heap's memory link (as the compaction's), which their
+statements do not export in this form; the running stack's place at the
+start stays a hypothesis in all three (a root, hence marked: reviewed).
+
+**R2, R5, R7, R8: the texts.** H-CARDS-U and H-CARDS-T rewritten (5.2 items
+6 and 7): (a) the barrier with `wr_noyoung`'s exception (`array_replace`
+with `dest == source`), (b) the stopped stacks with their sites and the
+growth interleaving, (c) `marks_kept` literally; the aging glue's card fact
+moved to T2's card bullet. **`array_replace` is reachable** for format-2
+heaps on hosts (the checked loop; the mapping table above): the old text
+was false of it, the new one is true either way. The same reading shows
+that `CONTRACTS.toml`'s `[unreachable]` (the 42 ports' C++ bodies) holds
+for the verified loop only; on the hosts' checked loop those C++ bodies
+run (reviewed: `array_at_put`, `list_add` mark through `at_put`;
+`array_replace` as above; the rest store no reference or Smis). The approved
+table is not changed here; the owner text lists the bodies as assumed.
+The mapping table's growth, allocation and `[prim_cards]` rows corrected
+(R7); the tags cite only verdicts on this line and mark `gen-glue-nodes`,
+`gen-glue-apply/LP64`, the slow `gc-rebuild*` and all `gc-rebuild-evac*`
+jobs "slow tier: verdict pending on this line" (R5); R8's wording in the
+owner text.
+
+**Checks** (logs in `gen-package/logs/`): filled in below by the run.
 
 ## 6. Plan
 
