@@ -141,7 +141,7 @@ void ObjectHeap::device_gc_print() {
   printf("GCDEV pid=%d cls=%s life_ms=%u peak=%u min_free_gc=%u min_largest_gc=%u free_now=%u"
          " n=%u,%u,%u,%u,%u,%u,%u,%u"
          " kcyc=%u,%u,%u,%u,%u,%u,%u,%u"
-         " maxkcyc=%u,%u,%u,%u,%u,%u,%u,%u migrated=%u tables=%u\n",
+         " maxkcyc=%u,%u,%u,%u,%u,%u,%u,%u migrated=%u tables=%u stack_free=%u\n",
          owner_->id(), (kind >= 0 && kind <= 2) ? classes[kind] : "?",
          static_cast<unsigned>((OS::get_monotonic_time() - device_gc_born_us_) / 1000),
          static_cast<unsigned>(Utils::max(device_gc_peak_size_, two_space_heap_.size())),
@@ -155,7 +155,10 @@ void ObjectHeap::device_gc_print() {
          static_cast<unsigned>(device_gc_cycles_[6] / 1000), static_cast<unsigned>(device_gc_cycles_[7] / 1000),
          device_gc_max_[0] / 1000, device_gc_max_[1] / 1000, device_gc_max_[2] / 1000, device_gc_max_[3] / 1000,
          device_gc_max_[4] / 1000, device_gc_max_[5] / 1000, device_gc_max_[6] / 1000, device_gc_max_[7] / 1000,
-         device_gc_migrated_, static_cast<unsigned>(device_gc_tables_max_));
+         device_gc_migrated_, static_cast<unsigned>(device_gc_tables_max_),
+         // The least free stack (bytes) the printing thread ever had (a scheduler
+         // thread: the collections of its heaps ran there).
+         static_cast<unsigned>(uxTaskGetStackHighWaterMark(null)));
   device_gc_phases_print();
   fflush(stdout);
 }
