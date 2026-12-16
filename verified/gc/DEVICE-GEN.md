@@ -1819,7 +1819,7 @@ texts); the message refusal uses the GC-and-retry protocol's existing
   gen; one dl60 in a soak; me's alloc20x3 in one run of the stage 4
   configuration, section 26).
 - The measurement patch (`scripts/mem.patch`) was never committed (`git
-  diff 93d979d59` has no `mem_state`, `MEMHEAP` or tag-5 line).
+  diff 93d979d59 -- src` has no `mem_state`, `MEMHEAP` or tag-5 line).
 
 **Boards and coordination.** Both classic boards were used under the
 shared lease (`~/tmp/esp32-use`, owner agent2; one claim per capture,
