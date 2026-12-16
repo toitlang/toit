@@ -3706,18 +3706,31 @@ static word rust_gen_young_limit() {
 // protocol runs a minor collection first: the young space (its pages and
 // the external memory taken since the last collection) is full. Never in
 // the retry (the collection ran; the retry takes the memory).
+static bool rust_gen_young_trusted_only();
+
 bool TwoSpaceHeap::rust_gen_external_refused(word size) {
   if (!rust_gen_ || !rust_gen_young_ext() || size <= 0 || !rust_gen_active() ||
       process_heap_->retrying_primitive()) {
     return false;
   }
+  if (rust_gen_young_trusted_only() && (process() == null || process()->policy()->is_untrusted())) return false;
   uword external = process_heap_->external_memory();
   if (external <= rust_gen_ext_base_) return false;
   uword young = copying_pages_since_gc_ * TOIT_PAGE_SIZE + (external - rust_gen_ext_base_) + static_cast<uword>(size);
   return young >= rust_gen_young_pages() * TOIT_PAGE_SIZE;
 }
 
+// TOIT_SANDBOX_GC_YOUNG_TRUSTED=1: the young-space trigger and the external
+// share (rust_gen_young_taken, rust_gen_external_refused) for trusted heaps
+// only; a sandboxed heap's collections stay its quota's and limit's.
+static bool rust_gen_young_trusted_only() {
+  static word value = -1;
+  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_YOUNG_TRUSTED", 0);
+  return value == 1;
+}
+
 uword TwoSpaceHeap::rust_gen_young_taken() {
+  if (rust_gen_young_trusted_only() && (process() == null || process()->policy()->is_untrusted())) return 0;
   uword pages = copying_pages_since_gc_;
   if (!rust_gen_young_ext()) return pages;
   uword external = process_heap_->external_memory();
