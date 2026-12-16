@@ -1315,3 +1315,105 @@ proved configurations, which start each round about 20 KB lower, reach
 the system process's limit within the 15 minutes and the C++ collector
 does not. On the C6 (ballast to 128 KB) no soak restarted. The C++
 collector's dl60 failed in 4 of 16 rounds (C6: 8 of 17).
+
+## 23. Classic ESP32: the same start memory for every collector [measured]
+
+To separate the two effects of section 21 (less memory at the start, and
+the collection itself), the C++ collector and the compacting one ran the
+gendrv list with a ballast that brings the free memory at the driver's
+start down to the proved generational modes' (`progs/gendrv/gendrv-eq.toit`:
+71 KB target, 4 KB byte arrays held by the driver, as on the C6; 3 runs
+each; `logs/e1-x-{gen,comp}-eq-r*.txt`, `logs/table-eq-e1.md`). Started at
+72 KB free (largest block 61 KB; ballast 48-52 KB) the C++ collector runs
+out of memory in **dl30 (2 of 3 runs), dl60 (3 of 3), alloc20x3 (3 of 3)
+and service20x2 (1 of 3)**, besides dl90; the compacting collector (67-71
+KB free) only in dl60 (1 of 3) and dl90. me, A and C, which start there
+without a ballast, complete dl30, dl60, alloc20x3 and service20x2 in every
+run (section 21). Where the C++ collector completes, its cost barely
+changes (alloc30 192 Mcyc against 180, steady40 31 against 28, gc-worker
+298 against 428): steady40 starts its workload with 39-43 KB free and a
+20 KB largest block there (C: 74-77 / 29-33 KB) and still costs 31 Mcyc
+against C's 149.
+
+So on the classic ESP32:
+- in the same memory the proved modes **fit** workloads the C++ collector
+  does not (the C6's dl90 result, here at 30-60 KB live); the proved
+  modes' configurations leave 31-35 KB less free at the driver's start
+  (the system process's heap under the trusted growth policy, and garbage
+  the C++ collector's allocations collect sooner: the gen driver held
+  14 KB of it before the ballast's allocations collected it);
+- the cost gap of steady40 and service20x2 is the collection, not the
+  start memory: a minor collection needs a free 4 kB-aligned page for its
+  to-space, and at a 2-8 KB largest free block it falls back to a full
+  compaction (steady40: 213 (me) to 371 (A) fallbacks over the 3 runs, none
+  aged), where the C++
+  scavenge copies into the VM's reserved spare chunk ("spare new-space"
+  in the heap reports) and needs no new memory.
+
+## 24. C6 against classic ESP32: does each conclusion hold? [measured]
+
+| conclusion (C6, sections 9, 16, 19; STACK-DEPTH.md) | C6 (ballast to 128 KB free) | classic ESP32 (real memory) | holds on the classic ESP32? |
+|---|---|---|---|
+| compacting alone 3-11x the C++ GC cycles | 3.1-11x, 4.2x summed | 3.6-11.4x, 4.49x summed; wall +17 % to +97 % | **yes** |
+| evacuating combined mode about at parity, better with features | me 0.99x, me-y0a25 1.07x, A 0.84-0.88x, C 0.69x | me-y0a25 1.84x, A 1.77x, C 1.56x; per workload C 1.03-5.26x (dl30/dl60 1.03-1.06x; steady40 5.3x, service20x2 3.5x) | **no** (section 21: full collections at the limit and minor-collection fallbacks in the classic ESP32's tight, fragmented memory) |
+| longest collection 1.4-1.7x the C++'s | C 1.40x (28.9 / 20.7 ms), A 1.70x | C 1.57x (25.8 / 16.4 ms), A 1.85x, me 2.07x; dl60 alone C 1.66x, A 1.93x | **about** (0.15-0.2 higher) |
+| peak heap about 1.5x, least free system memory no worse | peaks 1.47-1.60x; least free 15-30 KB against 17-25 | peaks 1.20-1.25x (the heaps cannot grow); start memory 71-75 KB against 106.5 KB; least free at a collection 29-35 KB against 75-83 KB on the small and sandboxed workloads | **peak: lower ratio; least free: no, worse** |
+| proved modes fit live sets the C++ collector cannot | dl90 completes with comp, me, mea; the C++ collector fails | dl90 fails with gen, me, A, C (comp completes); at the same start memory (section 23) the C++ collector fails dl30, dl60, alloc20x3, service20x2, the proved modes complete them | **yes, at 30-60 KB live instead of 90** |
+| perfbench (room): proved modes collect less | 0.10-0.11x the collections, 0.19-0.29x the GC cycles; times 0.74-1.07x | 0.16-0.21x the collections, 0.62-0.77x the GC cycles; times 0.88-1.14x (layout noise) | **yes, smaller gain** |
+| soak: no crash, proved modes keep dl60 alive | no crash or restart; C++ dl60 out of memory in 8 of 17 rounds | no crash; C++ dl60 out of memory in 4 of 16 rounds; **A and C: one system-process out-of-memory restart each** after 11-12 rounds | **no**: a restart the C6 did not show |
+| stack: scheduler threads | least free A 4,160-4,576, C 2,688-2,784 B of 8 KB | A 3,968-3,984, C 2,080-2,256 B | **yes**, 0.5-0.6 KB less |
+| stack: BLE scan callback | A 1,888 B left, C 96 B left (no crash) | A 1,216 B left, **C overflows** (3 of 3 runs) | **C: worse than predicted on the C6, as the static ESP32 table said** |
+
+## 25. Classic ESP32: the answer, failures, boards, checks
+
+**Answer.** On the product target the picture of stages 1-3 changes
+where memory matters. The compacting collector alone stays 3.6-11x the
+C++ collector's GC cycles (as on the C6). The evacuating combined mode
+does NOT reach the C++ collector here: 1.56x (C) to 1.84x (me) summed,
+because in a classic ESP32's real, fragmented memory the generational
+heaps run at their limit and the minor collection falls back to full
+compactions when it cannot get a to-space page; the C6 with a ballast to
+128 KB free did not show this, because the ballast both left more room
+than the proved configurations leave on a classic ESP32 (71-75 KB at the
+driver's start against the C++ collector's 106.5 KB) and collected the
+other heaps. In the same memory, though, the C++ collector cannot run 30-60
+KB live sets that the proved modes complete (section 23). Pauses are
+1.6-1.9x the C++ collector's (C6: 1.4-1.7x). In 15-minute soaks both A
+and C hit one system-process out-of-memory restart (C6: none), and C
+overflows the NimBLE host task's 4 KB stack on the first BLE scan callback
+that collects (STACK-DEPTH.md section 7). Not before a device default can
+be recommended for the classic ESP32: (1) the system process's and the
+trusted heaps' growth room under the proved collector (Kconfig
+`TOIT_SANDBOX_RUST_GC_TRUSTED_*`: up to 32 KB of room per heap) sized for
+a 100 KB device, (2) a minor collection that can run without a fresh page
+(or a reserved to-space page, as the C++ collector's spare chunk), and (3)
+the off-thread collections moved to a scheduler thread (for C) or the
+BLE task's stack grown. A remains the configuration that fits the stacks.
+
+**Failures.** None of my own runs crashed except where it measured an
+overflow: the 3 BLE-task overflows of C (expected by the static table) and
+the 2 system-process out-of-memory restarts in the soaks (a finding).
+Out of memory (exit 1, by design) as in the tables. A first attempt at a
+"squeeze" driver (allocate until failure, `gendrv-sq.toit`) killed the
+driver at the failing allocation (no catchable exception) and was replaced
+by the equal-start ballast (section 23). The default partition table
+cannot hold the statistics firmware with the driver's container (1.76 MB
+> 0x1a0000): the test layout was used. A coordination incident: my first
+flash attempt on e1 (2026-12-16 08:54:01-08:54:23 UTC: chip check, full
+erase in 17 s, the flash refused for the size) and its serial capture
+(08:54:25-08:57:28) overlapped another agent's LAN test, which had started
+using e1 as the peer of its leased board around 08:55 without a lease or a
+line for e1; I stopped at 08:57 and resumed after its test ended (08:58),
+holding the shared lease from then on.
+
+**Boards left**: e1 (`...e682e471...`) erased at 10:51 UTC; e2
+(`...10cbfb2c...`) erased at the end of its confirmation runs (below); the
+two C6, the H2 and the CH340 device untouched by this stage (chip checks
+only, read-only).
+
+**Checks.** No source, proof, harness or trusted text changed on this
+branch (this file and STACK-DEPTH.md only). Every flash went through
+`guard.sh` (path allow-list, esptool chip type and MAC); the shared lease
+was held for every board action after 08:59 UTC; no WiFi, no BLE
+connection or pairing (passive scan only), no flash read or dump; the
+artifacts hold no flash image or envelope.
