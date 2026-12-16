@@ -418,3 +418,19 @@ f2g:_ZZN4toit10ObjectHeap22rust_gc_apply_verdicts*
 f2g:_ZN4toit10ObjectHeap18rust_gc_node_countEPi
 f2g:_ZN4toit12TwoSpaceHeap15rust_gc_reserveEj
 f2g:_ZN4toit12TwoSpaceHeap19rust_gc_table_wordsEj
+# The generational modes' entries and glue (EXPERIMENTAL builds only,
+# Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT; verified/gc/DEVICE-GEN.md stage
+# 6): optional, they exist only when the minor, sweeping and evacuating
+# collections are linked.
+f2g:?toit_gc_collect_minor
+f2g:?toit_gc_collect_evacuate
+f2g:?toit_gc_collect_sweep
+f2g:?_ZN4toit20SandboxRustCollector13collect_minorEv
+f2g:?_ZN4toit20SandboxRustCollector11apply_sweepEPNS_10ObjectHeapEPPNS_5ChunkEPjjj
+f2g:?_ZN4toit20SandboxRustCollector11add_targetsEiii
+f2g:?_ZN4toit20SandboxRustCollector15keep_spare_pageEPNS_10ObjectHeapEj
+f2g:?_ZN4toit12TwoSpaceHeap*rust_g*
+f2g:?_ZNK4toit12TwoSpaceHeap*rust_g*
+f2g:?_ZN4toit10ObjectHeap*rust_g*
+f2g:?_ZN4toit12TwoSpaceHeap17rust_sweep_decideEbi
+f2g:?_ZN4toit12TwoSpaceHeap14rust_evac_roomEv
