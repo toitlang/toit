@@ -1789,6 +1789,14 @@ rlimit raised.
   (`gc-generational/cmpcode.sh`): xtensa-esp32-none-elf (48,959 lines,
   .text 120,845) and thumbv7m-none-eabi (39,924 lines, .text 107,174)
   **identical after normalization** (`cmpcode.log`).
+- Stress (`gc-generational/bench_crate.sh`, widths 64 and 32, crate names
+  lib / toit_gc / zzz, Z3 seeds 0-3): **0 failures in 24 runs**; `gnext` at
+  most 1.69 % (`lemma_embed_places`); the crate's widest unchanged
+  (`places::lemma_inner_step` 41.1 %, `fin::fin_node` 39.8 %); with the
+  host features (`aging-proofs/scripts/bench_crate_host.sh`): **0 failures
+  in 24 runs**, `gnext` at most 1.69 %, the widest `fin::fin_node` 39.8 %
+  (`bench-crate*.log`; both scripts exit 141, a closed pipe of their
+  report, after printing it).
 - Verification epoch: 668b7f77 -> **1a26eb71** (`view.rs` is a watched
   input; recorded with `cmake -DMODE=update -P
   verified/verification-epoch.cmake`).
