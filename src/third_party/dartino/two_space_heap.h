@@ -373,6 +373,15 @@ class TwoSpaceHeap {
   uword* rust_gen_tables_ = null;
   uword rust_gen_capacity_ = 0;  // Words.
   bool rust_gen_reserve(uword words);
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+  // EXPERIMENTAL (Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT; DEVICE-GEN.md
+  // stage 5): the external memory after the last collection, for the
+  // young space's external share (rust_gen_young_taken); the minor
+  // collection's tables and slot buffer given back (rust_gen_drop_tables).
+  uword rust_gen_ext_base_ = 0;
+  uword rust_gen_young_taken();
+  void rust_gen_drop_tables();
+#endif
   bool rust_gen_old_reserve(uword pages);
   // Whether generations are on for the heap now (the old space at least
   // TOIT_SANDBOX_GC_GEN_MIN_KB) and the young pages that trigger a minor.
