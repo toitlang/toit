@@ -138,6 +138,18 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
       endif()
       set_tests_properties("${file}-${mode}" PROPERTIES TIMEOUT 300 ENVIRONMENT "${env}")
     endforeach()
+    # Aging (TOIT_SANDBOX_GC_AGE_PCT, off by default; verified/gc/
+    # SMALLHEAPS.md section 5): a minor collection that keeps one page
+    # filled to at most half keeps that page young and clears no card; verify
+    # mode also checks the remembered set after every such collection.
+    foreach(mode paths stress)
+      add_test(
+        NAME "${file}-${mode}-aging"
+        COMMAND $<TARGET_FILE:toit.run> ${file} ${mode}
+        WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+        )
+      set_tests_properties("${file}-${mode}-aging" PROPERTIES TIMEOUT 300 ENVIRONMENT "${minor_env};TOIT_SANDBOX_GC_AGE_PCT=50")
+    endforeach()
     # The minor collection with the sweep modes' full collections (CMake
     # TOIT_SANDBOX_RUST_GC_SWEEP or _EVACUATE too; verified/gc/GENSWEEP.md):
     # the same scenarios with TOIT_SANDBOX_GC=rust-minor-sweep-all or
@@ -172,6 +184,18 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
         endif()
         set_tests_properties("${name}" PROPERTIES TIMEOUT 300 ENVIRONMENT "${env}")
       endforeach()
+      # Aging with the old pages' free tails as the sweep policy's waste
+      # (TOIT_SANDBOX_GC_WASTE_TAILS; SMALLHEAPS.md section 5).
+      set(name "${file}-stress-${combined}-aging")
+      add_test(
+        NAME "${name}"
+        COMMAND $<TARGET_FILE:toit.run> ${file} stress
+        WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+        )
+      string(REPLACE "rust-inplace-minor-all" "${combined}" env "${minor_env}")
+      set(env "${env};TOIT_SANDBOX_GC_SWEEP_MIN_KB=0;TOIT_SANDBOX_GC_SWEEP_FORCE=cycle;TOIT_SANDBOX_GC_GEN_FULL_EVERY=5")
+      set(env "${env};TOIT_SANDBOX_GC_AGE_PCT=50;TOIT_SANDBOX_GC_WASTE_TAILS=1")
+      set_tests_properties("${name}" PROPERTIES TIMEOUT 300 ENVIRONMENT "${env}")
     endforeach()
   endif()
 endif()

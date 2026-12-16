@@ -40,7 +40,6 @@ TwoSpaceHeap::~TwoSpaceHeap() {
   free(rust_gen_tables_);
   free(rust_gen_old_);
   free(rust_gen_used_);
-  free(rust_gen_slots_);
 #endif
 }
 

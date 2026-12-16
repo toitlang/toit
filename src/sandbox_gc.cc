@@ -1642,6 +1642,8 @@ class SandboxRustCollector {
   uword dirty_pages_ = 0;
   void verify_minor_before(Chunk** chunks, uword nf, HeapObject* running);
   void verify_minor_after(Chunk** young, uword nf, uword tn, uword* tused);
+  void verify_minor_aged(Chunk* kept, uword used);
+  void verify_old_cards(Chunk** young, uword nf, HeapObject* skip, bool aged);
 #endif
 
 #ifndef TOIT_FREERTOS
@@ -3665,39 +3667,29 @@ void TwoSpaceHeap::rust_gen_age_page(Chunk* chunk, uword used) {
   copying_pages_since_gc_ = 1;
 }
 
-// The old pages' cards after a minor collection that kept its survivors
-// young (on [kept], below [used] words): T1's E7 at the next minor
-// collection needs the header card of every old object that refers to a
-// survivor dirty. Such an object referred to a young object before the
-// collection (the old objects' words are their words under the new address
-// map, gscan::lemma_old_words), so it was remembered (E7 then), and every
-// young slot of a remembered object was gathered (gscan::gathered); its page
-// holds a gathered slot whose written-back value lies on [kept] (objects do
-// not span pages). The cards of exactly those pages are kept; every other
-// old page's cards are cleared. [slots] are the gathered slots' addresses
-// (their values written back). Returns the number of pages cleared.
-uword TwoSpaceHeap::rust_gen_age_cards(Chunk* kept, uword used, const uword* slots, uword gathered) {
-  uword start = kept->start();
-  uword end = start + (used << WORD_SHIFT);
-  static const uword KEEP_MAX = 64;
-  uword keep[KEEP_MAX];
-  uword nkeep = 0;
-  for (uword i = 0; i < gathered; i++) {
-    uword value = *reinterpret_cast<uword*>(slots[i]);
-    if ((value & Object::NON_SMI_TAG_MASK) != Object::HEAP_TAG) continue;
-    uword address = value - Object::HEAP_TAG;
-    if (address < start || address >= end) continue;
-    if (nkeep == KEEP_MAX) return 0;  // Many such slots: every card is kept (marks only over-approximate).
-    keep[nkeep++] = slots[i];
-  }
-  uword cleared = 0;
-  for (uword p = 0; p < rust_gen_old_count_; p++) {
-    Chunk* page = rust_gen_old_[p];
-    bool keep_page = false;
-    for (uword k = 0; k < nkeep && !keep_page; k++) keep_page = page->start() <= keep[k] && keep[k] < page->end();
-    if (!keep_page && rust_gen_clear_cards(page, true)) cleared++;
-  }
-  return cleared;
+// After a minor collection that kept [tn] of the [nf] young pages (table
+// order, new tops [tused]): when aging applies (rust_gen_age_wanted), the
+// kept page stays young: the page list is the old pages, unchanged and in
+// their order, then it; the other young pages are freed, each once; the
+// allocation window opens at its new top. The old records are not written,
+// and neither is any card byte: an old object that refers to a survivor
+// referred to a young object before the collection (gage::
+// theorem_aging_remembered), so its header card was dirty then (T1's E7)
+// and stays so (gage::age_cards_ok holds with the card bytes unchanged:
+// gage_none::lemma_age_cards_unchanged); the kept page's own card bytes are
+// not read while it is young and are cleared when it is promoted. Nothing
+// here reads a slot or an object, so what ran since the write-back (verify
+// mode's walk may shrink a stack in place) cannot mislead it. Returns
+// whether the page was kept young.
+bool TwoSpaceHeap::rust_gen_age(Chunk** young, const uword* tused, uword nf, uword tn) {
+  if (!rust_gen_age_wanted(tn, tused[0])) return false;
+  ChunkList* list = &semi_space_.chunk_list_;
+  while (list->remove_first() != null) {}
+  for (uword p = 0; p < rust_gen_old_count_; p++) list->append(rust_gen_old_[p]);
+  list->append(young[0]);
+  for (uword i = 1; i < nf; i++) ObjectMemory::free_chunk(young[i]);
+  rust_gen_age_page(young[0], tused[0]);
+  return true;
 }
 
 void TwoSpaceHeap::rust_gen_after_full(bool ran, uword pages_since, uword pages_before, Chunk** chunks, const uword* tused,
@@ -3969,19 +3961,6 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   Object*** slots = reinterpret_cast<Object***>(take(nroots));
   uword* values = take(rcap);
   uword* sbuf = take(room);
-  // With aging the slot buffer is the heap's own, zero beyond the entries
-  // the last card scan wrote (E9: a malloc'd block of its own).
-  bool aging = rust_gen_age_pct() > 0;
-  if (aging) {
-    if (heap->rust_gen_slots_capacity_ < room) {
-      uword* grown = static_cast<uword*>(calloc(room, WORD_SIZE));
-      if (grown == null) return MINOR_FALLBACK;
-      free(heap->rust_gen_slots_);
-      heap->rust_gen_slots_ = grown;
-      heap->rust_gen_slots_capacity_ = room;
-    }
-    sbuf = heap->rust_gen_slots_;
-  }
   uword* nodes = take(6 * Utils::max<word>(nn, 1));
   uword* external = take(2 * (nn - ncb));
 
@@ -4042,7 +4021,6 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
     // T2: nothing of the heap changed (the real roots, the nodes, the pages,
     // the mark bits); a full collection runs instead.
     buffer_full_ = result == RUST_MINOR_FULL;
-    if (aging) memset(heap->rust_gen_slots_, 0, heap->rust_gen_slots_capacity_ * WORD_SIZE);
     return MINOR_FALLBACK;
   }
   if (result > nf_) FATAL("sandbox Rust GC (minor): %zu pages kept of %zu", static_cast<size_t>(result), static_cast<size_t>(nf_));
@@ -4064,31 +4042,16 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   // the kept young pages in table order; the first freed young page kept
   // empty as the fresh page, the others freed.
   for (uword i = 0; i < nf_; i++) GcMetadata::clear_mark_bits_for_chunk(chunks[i]);
-  if (aging) {
-    // The gathered slots (slot addresses are never 0), then the buffer
-    // zeroed again.
-    uword gathered = 0;
-    while (gathered < heap->rust_gen_slots_capacity_ && heap->rust_gen_slots_[gathered] != 0) gathered++;
-    bool age = TwoSpaceHeap::rust_gen_age_wanted(tn_, tused[0]);
-    if (age) {
-      // Aging (PROPOSED, SMALLHEAPS.md section 5): the kept page stays
-      // young. The page list: the old pages, then it; the other young pages
-      // freed; the old pages' cards as rust_gen_age_cards says (its cards
-      // are not read while it is young; cleared when it is promoted).
-      dirty_pages_ += heap->rust_gen_age_cards(chunks[0], tused[0], heap->rust_gen_slots_, gathered);
-      while (space_->chunk_list_.remove_first() != null) {}
-      for (uword p = 0; p < no; p++) space_->chunk_list_.append(heap->rust_gen_old_[p]);
-      space_->chunk_list_.append(chunks[0]);
-      for (uword i = 1; i < nf_; i++) ObjectMemory::free_chunk(chunks[i]);
-      heap->rust_gen_age_page(chunks[0], tused[0]);
-      heap->rust_gen_aged_++;
-      heap->rust_gen_aged_bytes_ += live_bytes_;
-    }
-    memset(heap->rust_gen_slots_, 0, gathered * WORD_SIZE);
-    if (age) {
-      t_end_ = OS::get_monotonic_time();
-      return MINOR_DONE;
-    }
+  // Aging (PROPOSED, SMALLHEAPS.md section 5): the kept page stays young;
+  // no card byte is cleared.
+  if (heap->rust_gen_age(chunks, tused, nf_, tn_)) {
+    heap->rust_gen_aged_++;
+    heap->rust_gen_aged_bytes_ += live_bytes_;
+#ifndef TOIT_FREERTOS
+    verify_minor_aged(chunks[0], tused[0]);
+#endif
+    t_end_ = OS::get_monotonic_time();
+    return MINOR_DONE;
   }
   Chunk* spare = rust_gen_relink(&space_->chunk_list_, heap->rust_gen_old_, heap->rust_gen_used_, no,
                                  chunks, tused, nf_, tn_);
@@ -4116,6 +4079,8 @@ class RustMinorCardCheck : public RootCallback {
   RustMinorCardCheck(Program* program, Chunk** young, uword nf) : program_(program), young_(young), nf_(nf) {}
   HeapObject* holder = null;
   bool dirty = false;
+  // After an aging collection (verify_minor_aged) rather than before one.
+  bool aged = false;
   void do_roots(Object** roots, word length) override {
     for (word i = 0; i < length; i++) {
       Object* value = roots[i];
@@ -4123,9 +4088,11 @@ class RustMinorCardCheck : public RootCallback {
       uword address = reinterpret_cast<uword>(value) - Object::HEAP_TAG;
       if (!is_young(address) || dirty) continue;
       FATAL("sandbox Rust GC (minor): the old object %p (class %zd, tag %d) holds the young %p in its word %zd,"
-            " but its card is clean (a store without the write barrier)",
+            " but its card is clean (%s)",
             holder, static_cast<ssize_t>(Smi::value(holder->class_id())), static_cast<int>(holder->class_tag()), value,
-            static_cast<ssize_t>((reinterpret_cast<uword>(&roots[i]) - (reinterpret_cast<uword>(holder) - Object::HEAP_TAG)) >> WORD_SHIFT));
+            static_cast<ssize_t>((reinterpret_cast<uword>(&roots[i]) - (reinterpret_cast<uword>(holder) - Object::HEAP_TAG)) >> WORD_SHIFT),
+            aged ? "after an aging minor collection: a card cleared that the remembered set needs"
+                 : "a store without the write barrier");
     }
   }
 
@@ -4150,9 +4117,44 @@ class RustMinorCardCheck : public RootCallback {
   uword nf_;
 };
 
+// A verify-mode root walk of [object]. In a TOIT_DEBUG build run with
+// -Xshrink_stacks_a_lot, Stack::roots_do shrinks every stack it visits in
+// place (Stack::shrink_v2_for_gc: a memmove of the used part, fillers
+// after), here also an old stack around a minor collection: that is a store
+// into the stack, so the stack's header card is marked as the write
+// barrier would (verified/gc/SMALLHEAPS.md section 5.6).
+static void rust_minor_verify_roots(HeapObject* object, Program* program, RootCallback* cb) {
+#ifdef TOIT_DEBUG
+  word length = is_stack(object) ? Stack::cast(object)->length() : 0;
+  object->roots_do(program, cb);
+  if (is_stack(object) && Stack::cast(object)->length() != length) GcMetadata::insert_into_remembered_set(object);
+#else
+  object->roots_do(program, cb);
+#endif
+}
+
 void SandboxRustCollector::verify_minor_before(Chunk** chunks, uword nf, HeapObject* running) {
   if (!gc_verify_enabled()) return;
-  RustMinorCardCheck checker(program_, chunks, nf);
+  verify_old_cards(chunks, nf, running, false);
+}
+
+// Verify mode, after a minor collection that kept its page young (aging):
+// the remembered-set invariant for that page, the running stack included
+// (gage::theorem_aging_cards: rs_ok after the glue; the running stack's
+// card was marked by grun::mark_running before the card scan, and the glue
+// clears no card byte).
+void SandboxRustCollector::verify_minor_aged(Chunk* kept, uword used) {
+  if (!gc_verify_enabled()) return;
+  USE(used);
+  verify_old_cards(&kept, 1, null, true);
+}
+
+// Every old object but [skip] that refers into the [nf] pages [young]
+// (address order) has a dirty header card; the old pages are tiled.
+void SandboxRustCollector::verify_old_cards(Chunk** young, uword nf, HeapObject* skip, bool aged) {
+  RustMinorCardCheck checker(program_, young, nf);
+  checker.aged = aged;
+  HeapObject* running = skip;
   // A sweep's one-word fillers (the combined modes): stepped over, as the
   // card scan does (gscan::scan_page).
   uword filler = reinterpret_cast<uword>(FreeListRegion::single_free_word_header());
@@ -4173,7 +4175,7 @@ void SandboxRustCollector::verify_minor_before(Chunk** chunks, uword nf, HeapObj
       if (object != running) {
         checker.holder = object;
         checker.dirty = *GcMetadata::remembered_set_for(current) != GcMetadata::NO_NEW_SPACE_POINTERS;
-        object->roots_do(program_, &checker);
+        rust_minor_verify_roots(object, program_, &checker);
       }
       current += size;
     }
@@ -4312,7 +4314,7 @@ void SandboxRustCollector::verify_minor_after(Chunk** young, uword nf, uword tn,
         continue;
       }
       HeapObject* object = HeapObject::from_address(current);
-      object->roots_do(program_, &checker);
+      rust_minor_verify_roots(object, program_, &checker);
       current += object->size(program_);
     }
   }
@@ -4323,7 +4325,7 @@ void SandboxRustCollector::verify_minor_after(Chunk** young, uword nf, uword tn,
   heap_->process_heap_->iterate_roots(&checker);
   while (checker.worklist_size > 0) {
     HeapObject* object = checker.worklist[--checker.worklist_size];
-    object->roots_do(program_, &checker);
+    rust_minor_verify_roots(object, program_, &checker);
   }
   free(checker.worklist);
   for (uword p = 0; p < count; p++) {
