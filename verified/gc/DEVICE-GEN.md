@@ -1144,8 +1144,9 @@ ballast); the earlier stages' numbers are the C6's.
 board-sharing protocol; `logs/inventory.md`): two classic ESP32
 (CP2102N `...e682e471...`: ESP32-D0WD-V3 rev v3.0, 4 MB flash, MAC
 c4:dd:57:5b:f6:20, "e1", used for every run below; CP2102N `...10cbfb2c...`:
-the other agent's board, MAC 98:cd:ac:61:6e:cc, busy or paired with e1 in
-that agent's LAN test the whole time, not used), two ESP32-C6 (the earlier
+ESP32-D0WD rev v1.0, 4 MB, MAC 98:cd:ac:61:6e:cc, "e2", the other agent's
+LAN-test board (paired with e1 there) for most of the session, used at
+the end for a confirmation, section 21), two ESP32-C6 (the earlier
 stages' `...5959032636`, and an Espressif USB-JTAG board MAC
 40:4c:ca:ff:fe:41:31:20; not used), an ESP32-H2 (not permitted), a CH340
 where no ESP answered (not used), the FTDI JTAG probe (not touched). No
@@ -1241,6 +1242,16 @@ collection KB / wall s median (min-max), `logs/longest-peak-free-wall-e1.txt`:
 - Clock: the classic ESP32 needs more cycles per collection than the C6
   for the same workload (gen dl30 312 against the C6's 235-239 Mcyc;
   alloc20x3 375 against 150-163), for every collector.
+
+**Confirmation on the second classic ESP32** (e2, ESP32-D0WD rev v1.0, MAC
+98:cd:ac:61:6e:cc; free for a while after the other agent's test, taken
+under the lease; gen and C, 3 runs each; `logs/summary-e2.md`,
+`logs/table-e2.md`): the same start memory to the byte (gen
+106,528-106,640, C 70,936-75,192), gen 1,471 Mcyc over the six trusted
+workloads (e1: 1,469), C 2,253 (1.53x; e1: 2,290, 1.56x), longest
+collection C 25.6 ms against 16.0 (1.60x; e1: 1.57x). Per workload as on
+e1 except steady40 (C 75 Mcyc, 2.6x, against e1's 149, 5.3x: the number
+of compactions at the limit varies by run).
 
 Reading:
 - **Compacting alone: 3.6-11.4x the C++ collector's GC cycles (4.49x
@@ -1361,8 +1372,8 @@ So on the classic ESP32:
   start memory: a minor collection needs a free 4 kB-aligned page for its
   to-space, and at a 2-8 KB largest free block it falls back to a full
   compaction (steady40: 213 (me) to 371 (A) fallbacks over the 3 runs, none
-  aged), where the C++
-  scavenge copies into the VM's reserved spare chunk ("spare new-space"
+  aged), where the C++ scavenge copies into the VM's reserved spare chunk
+  ("spare new-space"
   in the heap reports) and needs no new memory.
 
 ## 24. C6 against classic ESP32: does each conclusion hold? [measured]
@@ -1422,7 +1433,7 @@ line for e1; I stopped at 08:57 and resumed after its test ended (08:58),
 holding the shared lease from then on.
 
 **Boards left**: e1 (`...e682e471...`) erased at 10:51 UTC; e2
-(`...10cbfb2c...`) erased at the end of its confirmation runs (below); the
+(`...10cbfb2c...`) erased at 11:00 UTC after its confirmation runs; the
 two C6, the H2 and the CH340 device untouched by this stage (chip checks
 only, read-only).
 
