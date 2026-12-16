@@ -142,3 +142,140 @@ longest ms / peak KB / min free KB / wall s
 | service20x2 | 7.5 / 96 / 21 / 4.66 | 13.0 / 96 / 48 / 6.46 | 14.0 / 132 / 15 / 6.86 | 13.8 / 124 / 14 / 7.02 | 14.0 / 136 / 15 / 6.86 | 13.9 / 128 / 10 / 5.94 | 14.4 / 200 / 15 / 5.46 | 13.5 / 152 / 22 / 4.55 |
 | gc-strings | 1.5 / 28 / 91 / 5.04 | 1.8 / 32 / 82 / 5.25 | 1.9 / 36 / 67 / 5.24 | 1.9 / 36 / 73 / 5.24 | 2.0 / 40 / 54 / 5.25 | 1.8 / 40 / 73 / 5.29 | 1.8 / 40 / 91 / 5.30 | 1.8 / 40 / 89 / 5.33 |
 | gc-worker | 1.6 / 24 / 94 / 4.26 | 2.7 / 36 / 68 / 4.83 | 2.7 / 36 / 37 / 4.94 | 2.8 / 36 / 42 / 4.96 | 2.7 / 36 / 35 / 4.97 | 2.8 / 36 / 46 / 5.02 | 2.7 / 40 / 80 / 5.01 | 2.8 / 40 / 58 / 5.03 |
+
+Reading the tables:
+
+- **The compacting collector alone** (what devices can enable today):
+  3.1-11x the C++ collector's GC cycles on the allocating trusted
+  workloads (4.2x summed), wall time +18 % to +49 %, longest collection
+  2-3x. The proxy said 2.9-44x: **holds**.
+- **The combined modes**: the proxy said 0.19-1.0x on every workload.
+  On the device that **holds only for the evacuating mode, and only in
+  sum**: me 0.55-1.84x (0.99x summed), mea 0.63-1.64x (1.07x); the sweep
+  mode is 0.74-3.6x (1.66x), aging + tails as waste brings it to 1.45x;
+  compacting + minor 0.94-4.2x (1.9x). The single-heap device-load and the
+  allocation loops are at or below the C++ collector with me/mea; the
+  multi-process workloads (alloc20x3: three spawned heaps of 20 KB live;
+  service20x2: a provider and two clients) stay at 1.6-1.8x with me and
+  0.9-1.6x with mea.
+- **Pauses: the proxy's "longest at or below the C++'s" does not hold.**
+  The C++ collector's longest collection is a scavenge (2.3-3.0 ms) where
+  the old space stays small and an old-space mark-compact (9-21 ms) on
+  dl30-dl90; every proved mode has full collections of 5.5-10 ms on the
+  small workloads and 19-47 ms on dl30-dl90 (1.3-3.7x).
+- **Memory: about the proxy's picture.** Peak heap (sum over a workload's
+  heaps) 1.0-2.1x the C++'s (proxy: 1.4-3.6x); the least free system
+  memory at a collection is NOT worse with me/mea (15-30 KB against
+  17-25 KB with the C++ collector): with every heap collected by the
+  proved collector the other heaps (system process, driver) are smaller
+  and there is no VM spare chunk.
+- **Fit**: dl90 (90 KB live in about 128 KB free) runs out of memory with
+  the C++ collector, minor, minora and ms in every run, and completes with
+  comp, msa, me and mea in every run.
+- **Sandboxed heaps** (gcload, 16 KB quota): no minor collection runs
+  there (the quota decides every collection: full ones); every proved mode
+  costs 1.4-1.7x the C++ collector's cycles (proxy: 0.55-1.03x), wall
+  +4 % (strings) and +17 % (worker).
+- End-to-end, me/mea are within -9 % to +8 % of the C++ collector on the
+  trusted workloads (dl60 me 7.76 s against 8.53 s, mea alloc30 8.44
+  against 8.83, mea dl60 9.24 against 8.53); comp is +18 % to +49 %.
+
+Why the device differs from the proxy [measured, `logs/gen2-c6main.txt`]:
+most full collections of the minor modes are at the heap's limit
+(`full_why` limit: 171 of 210 in ms dl30, 316 of 319 in ms alloc30):
+whole-page promotion doubles a small old space fast; aging removes them
+where the survivors fit half a page (alloc30, steady40: 1,320 of 1,389
+minors aged in msa, full collections 319 -> 21). And the device's young
+space is not the proxy's: on the device the trusted heaps' growth policy
+of the ALL configuration (Kconfig `TOIT_SANDBOX_RUST_GC_TRUSTED_*`:
+growth target 25 % of the kept pages, room up to 32 KB) decides when a
+minor collection runs; the same mea configuration on the 32-bit 4 kB host
+ran 303 minor collections on dl30 and 839 on alloc30 where the device ran
+103 and 277 (`logs/host32-verify*.txt`, one host run; cause not traced
+further).
+
+## 4. Young space and aging (C6, mode me with tails as waste, 3 runs each) [measured]
+
+Young space fixed at 1, 2 or 4 pages (`TOIT_SANDBOX_GC_YOUNG_KB` 4/8/16)
+or left to the policy (y0, as in section 3), aging 0/25/50 % of a page;
+summed over the six trusted workloads (`logs/summary-sweep.md`,
+`logs/table-c6sweep.md`):
+
+| config | 6-workload GC Mcyc (x gen) | sum of peaks KB | min free KB | longest ms | dl90 failed runs | gc-strings Mcyc |
+|---|---:|---:|---:|---:|---:|---:|
+| x-gen | 907 (1.00) | 436 | 17 | 14.9 | 3/3 | 23 |
+| x-comp | 3787 (4.18) | 484 | 26 | 32.4 | 0/3 | 38 |
+| x-minor | 1739 (1.92) | 604 | 14 | 34.0 | 3/3 | 40 |
+| x-minora | 1676 (1.85) | 524 | 9 | 33.6 | 3/3 | 40 |
+| x-ms | 1509 (1.66) | 672 | 11 | 34.1 | 3/3 | 40 |
+| x-msa | 1316 (1.45) | 588 | 10 | 35.0 | 0/3 | 40 |
+| x-me | 895 (0.99) | 768 | 15 | 35.0 | 0/3 | 40 |
+| x-mea | 968 (1.07) | 668 | 19 | 33.4 | 0/3 | 40 |
+| x-me-y0a25 | 934 (1.03) | 608 | 22 | 33.2 | 0/3 | 40 |
+| x-me-y1a0 | 2275 (2.51) | 736 | 19 | 29.5 | 0/3 | 80 |
+| x-me-y1a25 | 1591 (1.75) | 644 | 18 | 29.6 | 0/3 | 49 |
+| x-me-y1a50 | 2475 (2.73) | 572 | 18 | 34.2 | 2/3 | 68 |
+| x-me-y2a0 | 1528 (1.68) | 728 | 19 | 31.8 | 0/3 | 46 |
+| x-me-y2a25 | 1150 (1.27) | 644 | 18 | 29.2 | 0/3 | 48 |
+| x-me-y2a50 | 1151 (1.27) | 616 | 21 | 33.9 | 0/3 | 40 |
+| x-me-y4a0 | 1414 (1.56) | 656 | 10 | 33.4 | 0/3 | 40 |
+| x-me-y4a25 | 1164 (1.28) | 568 | 13 | 33.2 | 2/3 | 40 |
+| x-me-y4a50 | 1246 (1.37) | 560 | 13 | 32.3 | 3/3 | 40 |
+
+(x-me is y0 aging 0 without tails as waste; x-mea is y0 aging 50 with
+them; "longest" is the longest single collection over the six workloads.)
+
+- A fixed young space of 1-4 pages costs 1.3-2.7x the C++ collector's
+  cycles: a minor collection has a large fixed cost (tables, roots,
+  nodes, the card scan of every old page, the mark bits) that a small
+  young space pays too often: with a one-page young space a minor
+  collection of alloc30 costs about 310 kcycles (me-y1a0: 409 Mcyc for
+  1,314) where the C++ collector's one-page scavenge costs 58 (98 Mcyc
+  for 1,684). The policy's young space (y0: the
+  growth target and the room) is the cheapest everywhere.
+- Aging 25 at y0 (`x-me-y0a25`) is the best trade-off measured: 934 Mcyc
+  (1.03x the C++), peak sum 608 KB (C++ 436: 1.39x; me 768, mea 668), the
+  most free memory at a collection (22 KB), dl90 fits; per workload 0.56x
+  (alloc30) to 1.32x (alloc20x3), wall -6 % to +7 %.
+- Aging 50 with 4 pages (and y1a50, y4a25 partly) lost dl90 (out of
+  memory in 2-3 of 3 runs): aged pages are held young while the old space
+  is near the limit.
+
+## 5. RAM and firmware size [measured]
+
+**The collector's tables per heap** (GCDEV `tables`, the most a heap held;
+`TOIT_SANDBOX_GC_GEN_ROOM=256`): compacting alone 1.0-1.4 KB (5 words per
+page, 2 per root, 6-8 per finalizer node); the minor modes 4.0-5.0 KB; with
+aging 5.0-6.0 KB (the slot buffer, 1 KB more). That is per heap: the
+system process, every container and every spawned process (alloc20x3:
+four heaps, 12.6-15.5 KB). The minor collection's part is
+`5 nf + 4 no + 2 roots + 2 room + 6-8 per node` words plus the old-page
+arrays (2 words per old page, at least 16); `room` is the slot buffer and
+the root array's room for gathered slots: the hosts' default 4096 words
+would be 32 KB per heap at 32 bits, impossible here. With 256 words a full
+buffer made 15-21 of about 600 minor collections per 3 dl runs fall back to
+a full collection (2.5-3.5 %; none in the other workloads). The card
+table needs nothing new: it is GcMetadata's remembered set, allocated in
+every build (the C++ collector uses it). The C++ collector needs the VM's
+spare chunk (4 KB) instead.
+
+**Firmware (classic ESP32, `scripts/sizes.sh`; f2 = the default build):**
+
+| build | toit.bin | flash text+rodata | IRAM | static DRAM |
+|---|---:|---:|---:|---:|
+| f2 (default; base a789d2578 identical) | 1,464,160 | 1,258,988 | 129,514 | 57,748 |
+| f2rgcall (compacting, ALL) | 1,475,376 (+11,216) | 1,270,036 | 129,514 | 58,132 (+384) |
+| xn-ms (EXPERIMENT: minor + sweep + evacuate linked) | 1,491,088 (+26,928; +15,712 over f2rgcall) | 1,285,672 | 129,514 | 58,388 (+640) |
+| f2st / f2stall / x-ms (with the GCDEV statistics) | +1,232 / +1,360 / +1,424 over the same without | | 129,514 | +16 |
+
+No IRAM change (the collector runs from flash). The experimental build
+fits the 0x1a0000 app partition with 12 % free; with Jaguar about 20 KB of
+the 1,703,936 B margin would remain (estimate from gc-all-device's Jaguar
+size, not built). Which host-only speed features would matter: the full
+collections dominate the proved modes' cycles on dl30-dl90 (two thirds of
+me's dl60 cycles); `mark-scan` (the mark walk by words) and `fused-slide`
+(one walk for update and slide) speed exactly those; `page-guess`,
+`page-shift`, `page-bounds`, `page-bracket` speed the page lookup, which on
+heaps of at most 40 pages is a binary search of 5-6 steps; `large-mark-stack`
+(1024 entries against 64) costs 4 KB of stack-like memory per collection.
+None was enabled (none was needed to build); not measured.
