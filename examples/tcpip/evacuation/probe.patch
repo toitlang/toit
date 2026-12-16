@@ -1,0 +1,136 @@
+diff --git a/src/heap.cc b/src/heap.cc
+index 633fbcf56..91c766bdf 100644
+--- a/src/heap.cc
++++ b/src/heap.cc
+@@ -396,6 +396,7 @@ void ObjectHeap::remove_callable_finalizer(Instance* key) {
+ bool ObjectHeap::add_vm_finalizer(HeapObject* key) {
+   ASSERT(!key->can_be_toit_finalized(program()));
+   // We should already have checked whether the object is already registered.
++  HeapTagScope finalizer_tag(-42);  // Evacuation experiment.
+   auto node = _new VmFinalizerNode(key, this);
+   if (node == null) return false;  // Allocation failed.
+   registered_vm_finalizers_.append(node);
+diff --git a/src/primitive_core.cc b/src/primitive_core.cc
+index f4f101fa5..55c494899 100644
+--- a/src/primitive_core.cc
++++ b/src/primitive_core.cc
+@@ -2878,8 +2878,118 @@ PRIMITIVE(dump_heap) {
+ #endif // def TOIT_CMPCTMALLOC
+ }
+
++#if defined(TOIT_ESP32) && defined(TOIT_CMPCTMALLOC)
++// Experiment only. Use RTC RAM so the snapshot doesn't occupy the heap under test.
++// The benchmark runs a single station. No allocation or printing under heap locks.
++static RTC_NOINIT_ATTR uint32 spans[896];
++
++struct EvacuationProbe {
++  Array* held;
++  word count;
++  int used = 0;
++  uword arena = 0;
++  uword end = 0;
++  bool overflow = false;
++
++  enum Kind { ARENA, FREE, HELD, FINALIZER, EXTERNAL, FREE_PAGES, HELD_PAGE };
++
++  void record(Kind kind, uword address, uword size) {
++    // Classic ESP32 internal DRAM. Encode offsets and lengths in units of 8 bytes.
++    if (address < 0x3ff80000 || address >= 0x40000000 || ((address | size) & 7) ||
++        size >= 65536 || used >= 896) {
++      overflow = true;
++      return;
++    }
++    spans[used++] = ((address - 0x3ff80000) << 13) | size | kind;
++  }
++
++  void finish_arena() {
++    if (arena) record(ARENA, arena, end - arena);
++    arena = 0;
++  }
++
++  bool matches(void* address) {
++    for (word i = 0; i < count; i++) {
++      if (ByteArray::cast(held->at(i))->as_external() == address) return true;
++    }
++    return false;
++  }
++
++  static bool visit(void* data, void* raw_tag, void* pointer, uword size) {
++    auto p = static_cast<EvacuationProbe*>(data);
++    word tag = reinterpret_cast<word>(raw_tag);
++    uword address = reinterpret_cast<uword>(pointer);
++    // cmpctmalloc emits page runs first, then an arena prefix (possibly
++    // including the heap descriptor), alternating headers and payloads,
++    // and finally an 8-byte right sentinel.
++    if (p->arena && address != p->end) p->finish_arena();
++    if (tag == ITERATE_TAG_HEAP_OVERHEAD) {
++      if (size > 8) {
++        p->finish_arena();
++        p->arena = address + size - 16;
++      }
++      p->end = address + size;
++      return false;
++    }
++    bool page = !p->arena;
++    p->end = address + size;
++    Kind kind;
++    if (tag == ITERATE_TAG_FREE) {
++      kind = page ? FREE_PAGES : FREE;
++    } else if (tag == -42) {
++      kind = FINALIZER;
++    } else if (tag == ITERATE_CUSTOM_TAGS + EXTERNAL_BYTE_ARRAY_MALLOC_TAG) {
++      kind = p->matches(pointer) ? (page ? HELD_PAGE : HELD) : EXTERNAL;
++    } else {
++      return false;
++    }
++    // Include each suballocation's header in its extent.
++    if (!page) {
++      address -= 8;
++      size += 8;
++    }
++    while (size >= 65536) {
++      p->record(kind, address, 32768);
++      address += 32768;
++      size -= 32768;
++    }
++    p->record(kind, address, size);
++    return false;
++  }
++
++  void capture(int stage) {
++    heap_caps_iterate_tagged_memory_areas(this, null, visit, ITERATE_ALL_ALLOCATIONS | ITERATE_UNALLOCATED,
++                                         OS::toit_heap_caps_flags_for_heap());
++    finish_arena();
++    uint32 hash = 2166136261u;
++    for (int i = 0; i < used; i++) {
++      if (i % 10 == 0) printf("EVAC %d %d ", stage, i);
++      hash = (hash ^ spans[i]) * 16777619u;
++      printf("%08x", static_cast<unsigned>(spans[i]));
++      if (i % 10 == 9 || i + 1 == used) printf("\n");
++    }
++    printf("EVAC_END %d %d %d %08x %d\n", stage, static_cast<int>(count), used,
++           static_cast<unsigned>(hash), overflow);
++  }
++};
++#endif
++
+ PRIMITIVE(serial_print_heap_report) {
+-#ifdef TOIT_CMPCTMALLOC
++#if defined(TOIT_ESP32) && defined(TOIT_CMPCTMALLOC)
++  ARGS(Object, list, int, stage);
++  Array* held = get_array_from_list(list, process);
++  if (!held) FAIL(INVALID_ARGUMENT);
++  Object* size = Instance::cast(list)->at(Instance::LIST_SIZE_INDEX);
++  if (!is_smi(size)) FAIL(INVALID_ARGUMENT);
++  word count = Smi::value(size);
++  if (count < 0 || count > held->length()) FAIL(INVALID_ARGUMENT);
++  for (word i = 0; i < count; i++) {
++    Object* item = held->at(i);
++    if (!is_byte_array(item) || !ByteArray::cast(item)->has_owned_external_memory()) FAIL(INVALID_ARGUMENT);
++  }
++  EvacuationProbe probe{held, count};
++  probe.capture(stage);
++#elif defined(TOIT_CMPCTMALLOC)
+   ARGS(cstring, marker, int, max_pages);
+   OS::heap_summary_report(max_pages, marker, process);
+ #endif // def TOIT_CMPCTMALLOC

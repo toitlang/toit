@@ -215,6 +215,105 @@ adaptive policy. Across both boards, the minimum sampled free memory was
 links transferred 256 KiB with checksum verification. The original link
 continued to work after closing the additional interfaces.
 
+## External buffers and fragmentation (classic ESP32, 2026-12-16)
+
+The [evacuation experiment](../examples/tcpip/evacuation/README.md) suggests
+starting with dedicated pages for common buffer sizes. Moving live buffers
+becomes useful when lifetimes vary and pages are partly empty.
+
+The same classic ESP32 pair ran a Toit station and a stock lwIP SoftAP.
+The station held application buffers while uploading on an established
+TCP connection. At 64 KiB of live application data, these were the first
+runs for each layout. Each stage sent 36 KiB. Heap snapshots precede the
+timed stage. Radio throughput varies between runs.
+
+| Backing layout | Free bytes | Largest raw extent | Extra 4 KiB pages in replay | Upload kbit/s |
+| --- | ---: | ---: | ---: | ---: |
+| 128 × 512 B | 19616 | 8192 | 1 | 7 |
+| 64 × 1024 B | 21496 | 3032 | 0 | Timeout |
+| 16 × 4096 B | 23304 | 12288 | 0 | 197 |
+| 64 × 1024 B slices on 16 pages | 21536 | 12288 | 0 | 319 |
+
+The two 1 KiB layouts had almost identical free byte counts. With separate
+allocations a 4096-byte arena has 4072 bytes after its prefix and sentinel.
+Three 1032-byte chunks leave 976 bytes, too little for a fourth. Only two
+spare slots existed across the heap. Even ideal rearrangement inside the
+existing arenas could release zero pages. Three more arenas containing test
+buffers also had VM finalizer nodes as their only other live allocations.
+With slices, each backing allocation takes a full page directly. The second
+packed run reached 275 kbit/s at 64 KiB. Both packed runs passed the transfer
+checksums and 50 echoes. The 512-byte run took 39 seconds at that stage.
+A repeat with separate 1 KiB arrays exhausted memory in the system process
+during that stage. Its snapshot failed serial validation and was excluded
+from the replay.
+
+### After dropping alternate buffers
+
+The replay keeps all other allocations fixed and pays for destination space.
+These are independent maxima for page count and longest contiguous run.
+The 1 KiB run dropped alternate buffers earlier to stay below the timeout.
+
+| Layout | Live KiB before → after | Extra pages possible | Longest free run before → after replay |
+| --- | ---: | ---: | ---: |
+| 512 B | 64 → 32 | 10 | 8 → 20 KiB |
+| 1024 B | 56 → 28 | 10 | 12 → 40 KiB |
+| 4096 B | 64 → 32 | 0 | 16 → 52 KiB |
+
+The packed Toit control actually moved data. After alternate slices died,
+all sixteen pages were still live. The station copied 31 KiB within its
+own pool and released eight backing pages. It verified the surviving
+markers. Across two runs, the longest observed free run grew from 12 and
+16 KiB respectively to 44 KiB after packing and GC. Other allocations could
+change across the settling intervals. The experiment excludes packing time
+from the upload rate and does not measure a general VM compactor.
+
+### Ownership design for a VM implementation
+
+Start with a per-process pool for one size class. Allocate whole pages, keep
+slot occupancy and ownership metadata outside the payload pages, and
+compact only under pressure when the destination slots already exist. A
+full page or a page with a pinned survivor can be skipped. Measure metadata,
+copy time and the largest free run with real application lifetimes before
+widening eligibility. Retain the normal allocator for unsupported sizes.
+
+Make movability a property of the backing allocation. In
+[`objects.h`](../src/objects.h) a `Blob` already contains a pointer and a
+length. [Slice resolution](../src/objects.cc) adjusts that pointer before
+`Blob::address()` is called. Mutable access can also replace a copy-on-write
+backing. `ByteArray::Bytes` and direct pointer overloads bypass `Blob`. Pinning
+only in that accessor would miss those paths. The current finalizer flag
+says who frees memory but cannot establish exclusive access.
+
+* Give pooled storage a distinct representation. Resolve views to the
+  canonical owner and a checked range, after copy-on-write. Only the pool
+  may produce a pointer to a movable slot. Old accessors must reject the
+  new representation or first convert it to stable storage. Keep driver
+  loans such as [Wi-Fi RX](../src/resources/raw_wifi_esp32.cc) outside the pool.
+* For audited synchronous code, borrow through a scoped view and prevent
+  relocation until the primitive exits. A single no-relocation scope on
+  the owning process can cover all its short borrows if compaction runs
+  only at that process's safepoints. Reentrant code needs an explicit pin.
+* For asynchronous access, acquire a move-only pin **before** exposing
+  bytes. Each pin roots the owner through a [HeapRoot](../src/heap_roots.h)
+  and increments a checked count shared by every alias. The operation holds
+  the pin until completion or confirmed cancellation, including teardown.
+  Release it on the owning VM thread. Synchronize acquisition with relocation.
+  While pinned, exclude relocation, resize, detach and slot reuse.
+* A transfer requires unique ownership of an independently releasable
+  allocation. [IPC](../src/messaging.cc) and [TLS](../src/resources/tls.cc)
+  can already consume a malloc base. A slot inside a page must first be
+  copied into standalone storage, or the recipient must understand pooled
+  ownership. Prepare fallible work before committing a transfer, preserving
+  the original on failure. Keep queued data stable through decode or discard.
+
+C++ cannot prove that arbitrary native code discards a raw pointer on
+return. Keep the low-level access surface private, require explicit opt-in
+for audited borrows and give unknown consumers separate stable storage with
+a defined lifetime. Check for direct pointer extraction outside the adapters
+in CI. Stress builds should relocate every eligible slot at each legal
+safepoint, poison vacated slots, and test nested slices, concurrent pins,
+failed transfers, GC retries, process exit and delayed driver completion.
+
 ## Five-round comparison with the shared radio (classic ESP32, 2026-12-15)
 
 The [SoftAP benchmark](../examples/tcpip/README.md) ran the same station

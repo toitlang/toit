@@ -37,6 +37,10 @@ and vary `PRESSURE-BLOCK-BYTES` between 512, 1024 and 4096. Each stage's
 allocation must be a whole number of blocks. The extended test can exhaust
 the heap or time out, so use a dedicated test device.
 
+The [evacuation experiment](evacuation/README.md) measures which pages
+could be released by moving the surviving arrays. It also tests a Toit
+implementation that packs four 1 KiB slices onto each 4 KiB backing page.
+
 `SOFTAP_PRESSURE_UPLOAD` gives the held bytes and the rate at which the
 station writes the stage to TCP, in decimal kbit/s. The receiver acknowledges
 the complete upload after the last stage. The corresponding `SOFTAP_HEAP`
