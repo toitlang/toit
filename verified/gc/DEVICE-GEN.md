@@ -49,6 +49,26 @@ system-process out-of-memory restart (C++: none); C overflows the NimBLE
 task's stack on a BLE scan callback that collects (STACK-DEPTH.md
 section 7). One table per conclusion: section 24.
 
+**Stage 5** (sections 26-30, branch `gc/esp32-memory`): where the classic
+ESP32's memory went. The 35.9 KB that A left at the driver's start were
+garbage the trusted room let idle heaps keep (24.6 KB of the system
+process's dead external byte arrays, the gcload image's chunks; 12 KB of
+young pages and old tails in the system process and the driver), 2.4 KB
+of collector tables and 0.4 KB of static memory, less the C++ collector's
+4 KB spare chunk; after a round the minor tables add 4-5 KB per heap (1 KB
+of them unused with aging). Experimental cuts (a young space that scales
+with the old space and counts external memory, a minor collection before
+a message's blocks are adopted when it is full, no room for the system
+process, the minor tables given back, the young space on top of a trusted
+container's limit) bring the start to 99.4-103.4 KB (C++: 106.5) and A to
+1.38x the C++ collector's GC cycles (stage 4: 1.77x; dl30/dl60 at parity,
+dl90 completes). The system process's out-of-memory restart was a glue
+defect: a heap with generations failed an allocation when the system heap
+refused its fresh page although its last old page had room; fixed by
+reopening that tail (T2 with E6, as at the limit). The remaining gap is
+the cost of one proved collection on this chip (three times a scavenge;
+twice on the C6), in the multi-process workloads.
+
 Short version (section 9): the classic-ESP32 rig boards were absent, so
 the device runs are on the ESP32-C6 with a classic ESP32's free memory.
 The proved compacting collector alone costs 3.1-11x the C++ collector's
@@ -1443,3 +1463,367 @@ branch (this file and STACK-DEPTH.md only). Every flash went through
 was held for every board action after 08:59 UTC; no WiFi, no BLE
 connection or pairing (passive scan only), no flash read or dump; the
 artifacts hold no flash image or envelope.
+
+# Stage 5: where the classic ESP32's memory goes (branch `gc/esp32-memory`)
+
+Branch `gc/esp32-memory` from `gc/esp32-classic` (93d979d59), a SIDE,
+MEASUREMENT branch. Everything trusted here stays PROPOSED; no proof,
+statement, assumption text or model-checker harness changed, no trusted
+text added. The source changes are EXPERIMENTAL only (all under
+`TOIT_SANDBOX_RUST_GC_EXPERIMENT`, which only embedded builds define; the
+default firmware is byte-identical, section 30). Durable copy, scripts,
+programs and logs: `opentoit-sandbox-artifacts/gc-gen-device/memory/`
+(`README.md` there). Boards: the two classic ESP32 (e1, e2), under the
+shared lease, `guard.sh` before every flash; no WiFi, no BLE.
+
+## 26. The 32-35 KB at the driver's start, byte by byte [measured]
+
+**Method.** A MEASUREMENT-ONLY patch (`scripts/mem.patch`, never committed,
+applied by `fw.sh` to its build copy: `mem-` builds): the glue's table
+allocations (`rust_gc_reserve`, `rust_gen_reserve`, `rust_gen_old_reserve`,
+the slot buffer) carry heap tag 5 ("gc tables" in the heap report); the
+heap report also prints `MEMGLOBAL` (free, largest block, chunk bytes, the
+VM spare chunk) and one `MEMHEAP` line per process heap (pages, used,
+pages since the last collection, old pages and bytes, the four tables'
+bytes, external memory, limit, the minor collections' fallbacks by reason)
+and the `[rust-gc-tables]` counters. The driver (`progs/gendrv/gendrv.toit`)
+prints a heap report at its start (right after the `GENDRV start` line),
+before steady40, after every soak round and at its end. Same firmware
+family as stage 4 (`x-` statistics builds; `gen` is the experimental
+firmware with the C++ collector).
+
+At the driver's start two process heaps exist: the system process (pid 0)
+and the driver container (pid 1). C++ (`gen`): 106,504 B free; A
+(`me-y0a25+ms.fs.pd`, stage 4's configuration): 70,608 B (heap report;
+the `GENDRV` lines: 106,528-106,640 and 70,640, as in stage 4). me without
+features: 70,608, to the byte. Difference 35,896 B:
+
+| component | gen | A | A - gen (B) | per heap / global | when allocated | must it be that large? |
+|---|---:|---:|---:|---|---|---|
+| external byte arrays held by the system process (the gcload image's 4 KB chunks, received by RPC from the driver's `ContainerImageWriter`, dead) | 6,912 (2) | 31,488 (8) | **+24,576** | system process | at receipt; freed only by the system process's next collection | no: garbage. The system process's limit is its reserved bytes + the trusted room (`rust_gc_adjust_limit`: 50 % of the free memory above the growth mark, at most 32 KB), and a received message's blocks are charged without a check (`adopt_external_allocations`: only heaps with a quota check), so nothing collects it while it receives the image; the C++ collector's system process scavenges every 4 KB of new space and frees the young arrays |
+| Toit heap pages, system process | 5 (1 new + 4 old; 15,568 used) | 6 (5 old with 15,400 used + 1 young; 15,960 used) | +4,096 | system process | page by page | no: old pages' tails (whole-page promotion) |
+| Toit heap pages, driver | 3 (1 new + 2 old) | 5 (2 old + 3 young since its last collection; same 11 KB used) | +8,192 | driver | page by page | no: young garbage the room allows (pages since the last collection up to room/4 KB) |
+| VM spare chunk | 4,096 | 0 | -4,096 | global | VM start | C++ only (`NO_SPARE_CHUNK`) |
+| collector tables (tag 5) | 0 | 2,384 (6 blocks) | +2,384 | per heap: system 1,128 + 128, driver 912 + 128 | the full collection's tables when a page is added (`copying_allocate_slow`: "so that a collection allocates nothing"), grown only, kept; the old-page arrays (16 entries minimum) at the first collection | the full tables: 5 words per page + 2 per root + 6-8 per node + 64 words of slack, sized to the heap's pages when the page was added (not a maximum, but never shrunk); no minor table exists yet (no minor collection ran in either heap) |
+| allocator headers, thread/other, event source, lwip, untagged | | | +368 | global | | allocation counts |
+| static DRAM (`.dram0.bss`; `.data` equal) | 32,968 | 33,328 | +360 | global | link | the experiment's string buffer and the features' statics (the default firmware: section 5, +744 B with the experiment) |
+| **free** | **106,504** | **70,608** | **-35,896** | | | |
+
+Not in the difference: the GC metadata (mark bits, line words, the card
+table: 16,384 B in both: GcMetadata's, allocated at start for every
+build), thread stacks (thread/spawn 27,352 in both), the mark stack (in
+the trace's frame on the collecting thread's stack, 256 B with 64
+entries), the page pool (off: `TRUSTED_RETAIN_PAGES` 0, no page held), a
+spare page (trusted heaps keep none: `TRUSTED_SPARE` n), the Rust entry
+(allocates nothing: the tables are passed in).
+
+**After the first round** (the `driver-end` report; the minor collections'
+tables exist now): gen 113,520 free, A 85,920 (-27,600): system process 8
+pages (3 old with 11.7 KB + 5 young since its last collection; used 28.5
+KB) against 5 (+12 KB), driver 5 against 3 (+8 KB), tables 10,124 B (+10
+KB: per heap the full tables 1.0-1.2 KB, the minor tables 2.8-2.9 KB, the
+old-page arrays 128 B, the slot buffer 1,024 B), no spare chunk (-4 KB).
+Before steady40: 81,328 against 100,264 (-19 KB). **The minor
+collection's tables** (`collect_minor`: `5 nf + 4 no + nroots + rcap +
+room + 6 nn + 2 (nn - ncb)` words, `rcap = nroots + room`, room 256
+words): about 80 roots give 2.8 KB, of which 1 KB (the slot buffer's
+`room` words) is unused when aging is on (the slot buffer is then the
+heap's own 1 KB block): **pure waste**. They are sized to the collection
+that needed them, grown only and kept between collections, so every heap
+that ever ran a minor collection holds 4-5 KB of tables (full + minor +
+slots + old arrays): in `alloc20x3` six heaps (system, driver, the parent
+and three children) held about 21 KB at once (`MEMHEAP` at me's
+out-of-memory report, run 1).
+
+So the gap at the start is **garbage the trusted room lets idle heaps
+keep** (29 KB: the system process's dead image chunks and young pages, the
+driver's young pages), not tables (2.4 KB) or static memory (0.4 KB). It
+is in the compacting build too (87.5 KB free at the start: 19 KB of
+external arrays, 6 + 4 pages, 2.1 KB of tables).
+
+## 27. The cuts [measured]
+
+All under the experiment option, as knobs of the experiment's string
+(hosts' variable names; `fw-gen.sh` knob letters in parentheses), on A:
+
+- **T2, the slot buffer's words** (always on with the experiment, from
+  26504f9a3): with aging the minor collection's tables leave out the `room`
+  words of the slot buffer (`collect_minor`). -1,024 B per heap that ran a
+  minor collection (driver-end tables 10,124 -> 8,188 B with two heaps); no
+  cycle change (the words were never read).
+- **y, the young space** (`TOIT_SANDBOX_GC_YOUNG_MIN_KB=8 YOUNG_DIV=2
+  YOUNG_MAX_KB=32` plus the new `TOIT_SANDBOX_GC_YOUNG_EXT=1`): the young
+  space is `clamp(old / 2, 8 KB, 32 KB)` (the hosts' policy function
+  `rust_gen_young_pages`, with device values; before: 1 MB minimum, i.e.
+  the young space was whatever the trusted room allowed, up to 32 KB) and
+  the external memory taken since the last collection counts toward it, a
+  page per 4 KB (`rust_gen_young_taken` in `copying_allocate_slow`; and,
+  outside a retry, an external allocation or a received message's
+  out-of-line blocks are refused while the young space is full, so the
+  GC-and-retry protocol runs a minor collection first:
+  `rust_gen_external_refused` from `Process::adopt_external_allocations`
+  and `Process::should_allow_external_allocation`). The idle heaps then
+  hold one or two young pages and no dead external arrays.
+- **s, no room for the system process** (`TOIT_SANDBOX_GC_TRUSTED_ROOM_SYSTEM=0`,
+  the existing Kconfig knob `TRUSTED_ROOM_SYSTEM`; the experiment's string
+  may now set the trusted-heap knobs: `rust_gc_knob`): its limit is its
+  doubled heap, as with the C++ collector.
+- **t / T, the minor tables given back** (`TOIT_SANDBOX_GC_GEN_TABLES_FREE=1`:
+  a collection that tries hard first frees the heap's minor tables and slot
+  buffer; `=2`: every minor collection frees them when it is done, and the
+  next one allocates them again: `rust_gen_drop_tables` in
+  `TwoSpaceHeap::collect`). The full collection's tables stay (they are
+  what lets a collection allocate nothing).
+- **l / k, the young space on top of the limit** (`TOIT_SANDBOX_GC_YOUNG_LIMIT=1`
+  every trusted heap, `=2` trusted containers only: `rust_gc_adjust_limit`):
+  a trusted heap's limit after a full collection is its doubled heap plus
+  its young space (the C++ collector's new space is outside the old space's
+  limit). Without it a small heap (service20x2's clients: 3 KB live, 2-5
+  pages) is at its limit whenever free memory is below the growth mark
+  (room 0), and every collection is a full one at the limit (the clients:
+  236-325 full collections each, 1-10 minor ones).
+
+Not cut: the page pool (already off), the spare page (trusted heaps keep
+none), the full collection's tables (1-1.3 KB per heap; they are the
+reviewed "a collection allocates nothing" rule's), a smaller slot room
+(256 words: stage 1's fallbacks).
+
+**One run each** (A = the stage 4 configuration, mem build; 6 trusted =
+GC Mcyc over the six trusted workloads against gen's 1,495; start = the
+`GENDRV start` line; tables = the collector tables at the driver's end,
+two heaps; `logs/e1-mem-x-me-y0a25+ms.fs.pd*-gendrv-r1.txt`):
+
+| A + | start free B | tables at the end B | 6 trusted Mcyc (x gen) | service20x2 | clients' full / minor collections |
+|---|---:|---:|---:|---:|---|
+| (none) | 70,640 | 10,124 | 2,320 (1.55) | 735 (4.08) | 303/7, 336/1 |
+| y | 81,432 | 8,276 | 2,194 (1.47) | 659 (3.66) | |
+| s | 84,136 | 8,188 | 2,234 (1.49) | 643 (3.57) | |
+| t | 70,632 | 2,472 | 2,195 (1.47) | 659 (3.66) | |
+| y s t, without the message refusal | 85,472 | 7,908 | 2,176 (1.46) | 736 (4.09) | |
+| y s t | 97,824 | 7,980 | 2,217 (1.48) | 598 (3.32) | 246/6, 244/5 |
+| y s T | **103,496** | 2,416 | 2,341 (1.57) | 552 (3.06) | 63/70, 273/3 |
+| y s T l | 82,656 | 2,508 | **1,933 (1.29)** | **448 (2.48)** | 60/113, 80/108 |
+
+Single runs move by up to about 10 % (alloc20x3 483-724 Mcyc between
+runs of near-identical configurations); the start memory is exact (the
+same to within 100 B between runs and boards). Reading: y and s each give
+11-14 KB at the start; the message refusal is what frees the system
+process's dead image chunks (+12 KB: external arrays 19.2 KB -> 2.8 KB);
+T removes the idle heaps' minor tables (+5.7 KB at the start, -5.5 KB at
+the end); l converts the small heaps' full collections at the limit into
+minor ones (service20x2 -25 %) but raises the system process's limit too,
+which then holds 8 pages at the start again (-21 KB). Hence k (l for trusted
+containers only): **y s T k** is the configuration measured in section 29.
+
+## 28. The system process's out-of-memory restart [reproduced, cause found, fixed]
+
+**Reproduced** with A (stage 4's configuration, the mem build) in a
+15-minute soak on e2 (`logs/e2-mem-x-me-y0a25+ms.fs.pd-soak-r1.txt`): one
+"Out of memory in system process; restarting to attempt to recover." after
+round 9, as stage 4's A and C soaks on e1 (after rounds 11 and 12).
+
+**What failed.** The system process's stack growth ("out of memory in
+'stack grow' 81:121": a 121-word stack, 484 B) while dl90 was dying of its
+own out-of-memory (heap report just before: dl90 at 21 pages, 82 KB used;
+the system heap 9.8 KB free, largest block 2.3 KB). The system process's
+`MEMHEAP` at that moment: 8 pages, **all old** (8 old pages, 28.5 KB of
+their 32 KB used, no page since its last collection), tables 4.4 KB, no
+collection skipped for want of tables (`[rust-gc-tables] system ...
+skipped=0`), limit 0 (the retry runs under the hard limit only, so its
+`max_external_allocation` is unlimited).
+
+**Why the system process could not be helped.** After every collection
+of a heap with generations the young space starts on a fresh page: the
+allocation window is closed at the last old page's top
+(`rust_gen_fresh_page`, T2: "never the tail of a kept page"), so the next
+allocation takes a new page in `copying_allocate_slow`. Only when the
+heap's own limit or quota refuses that page does the glue reopen the last
+old page's tail (the reviewed rule: the next collection is then a full
+one, E6). When the **system heap** refuses it (`allocate_chunk` returns
+null), the allocation failed, although the last old page had about 4 KB
+free after the collection. Every collection of the GC-and-retry protocol
+(the last one trying hard: every process collected) ends the same way: a
+full collection leaves the free room at the old pages' tails and closes
+the window again [inferred from the code and the `MEMHEAP` state; the
+system process's collections are not logged one by one]. In the system
+process that is the restart (`report_allocation_failure`). Not the
+cross-process collection at the floor (trusted heaps have none), not
+target pages held by the system process (its 8 pages hold 28.5 KB of
+data), not tables (none skipped, none failed for the system process), not
+a page held by a user heap that a collection could give back (dl90 held 21
+pages of live data: it was dying of its own out-of-memory). The C++ collector does not have the problem (its new space
+is a page it keeps, and a scavenge needs no new memory), nor the
+compacting collector without generations (after a collection it allocates
+on at the top of the last kept page).
+
+**Fix** (glue, inside the reviewed rules; commit cadce845f, under the
+experiment option): in `TwoSpaceHeap::copying_allocate_slow`, when the
+system heap refuses the fresh page while the window is closed at the last
+old page's top (`copying_pages_since_gc_ == 0`, generations active, the
+object fits the tail), the tail is reopened exactly as at the heap's limit:
+no page is added, `rust_gen_full_next_` is set (why: page), so no minor
+collection runs before a full collection that ran (`rust_gen_minor_allowed`,
+E6); the closed-bytes count is put back. No rule changes: the reopening at
+a refused page is the reviewed tail-reopening (T2 with E6) at one more
+place where the fresh page can't be had. The same defect is in the hosts'
+code (the hosts' text was left unchanged here; the line belongs in the
+generations' glue for every build once the texts are approved, with the
+heap-quota-rust jobs re-run).
+
+The reviewed evacuation margin (`rust_evac_room`: the start bytes stay
+free above the growth mark) applies to sandboxed heaps only; a trusted
+heap's evacuation takes up to `want` target pages (a quarter of its pages
+plus two) whatever the system heap has left. It did not cause this restart
+(no evacuation in the failing sequence), but it is the same exposure in
+another place; a rule that applies the margin to trusted heaps too would
+be a policy change (not made: not needed for the soaks below).
+
+**Soaks with the fix** (A with the cuts of section 29: section 29's table).
+
+## 29. Classic ESP32 with the cuts: the table again [measured]
+
+Configurations (mem builds, 3 runs each; gen, comp and A on e1, me on e2:
+the two boards agree within 0.2 % for the same firmware, section 21):
+`gen` (the C++ collector), `comp` (`rust-inplace-all`), **me** = the
+evacuating combined mode without features with the cuts, **A** = me +
+mark-scan, fused-slide, page-bounds with the cuts. The cuts: y s T k u
+(sections 27, 28: the young space `clamp(old / 2, 8, 32 KB)` with its
+external share and the message refusal, for trusted heaps only (u); no
+room for the system process; the minor tables given back after every minor
+collection; the young space on top of a trusted container's doubled limit;
+the slot buffer's words; and the tail fix of section 28).
+`logs/e1-mem-x-gen-gendrv-r*.txt`, `e1-mem-x-comp-*`,
+`e2-mem-x-me-y0a25@ysTkuF-*`, `e1-mem-x-me-y0a25+ms.fs.pd@ysTkuF-*`.
+
+GC Mcyc (median of 3; x gen); `*` = out of memory in every run:
+
+| config | dl30 | dl60 | dl90 | alloc30 | steady40 | alloc20x3 | service20x2 | gc-strings | gc-worker | **6 trusted** |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| gen | 309 | 388 | 130* | 187 | 31 | 400 | 180 | 43 | 437 | **1,496** |
+| comp | 1,415 (4.58) | 1,396 (3.60) | 956 | 693 (3.70) | 326 (10.6) | 1,601 (4.00) | 1,139 (6.31) | 62 (1.45) | 587 (1.34) | **6,570 (4.39)** |
+| me (cuts) | 378 (1.22) | 405 (1.04) | 643 | 302 (1.61) | 54 (1.74) | 610 (1.53) | 495 (2.75) | 70 (1.63) | 637 (1.46) | **2,244 (1.50)** |
+| **A (cuts)** | 326 (1.06) | 363 (0.94) | 521 | 266 (1.42) | 39 (1.27) | 568 (1.42) | 495 (2.74) | 60 (1.39) | 657 (1.50) | **2,058 (1.38)** |
+| stage 4 A (no cuts, e1) | 408 (1.31) | 476 (1.22) | 299* | 241 (1.34) | 186 (6.55) | 612 (1.63) | 680 (3.71) | 60 (1.44) | 599 (1.40) | 2,602 (1.77) |
+
+| config | free at the driver's start B (`GENDRV` line, min-max) | least free at a collection KB | longest ms (6 / all) | sum of peaks KB (6) | wall s (6; spread per workload) | dl60 / dl90 completed |
+|---|---|---:|---|---:|---|---|
+| gen | 106,528-106,640 | 4.2 | 11.6 / 16.3 | 428 | 49.77 (0-0.3 %) | 3/3 / 0/3 |
+| comp | 87,488-95,856 | 1.5 | 25.2 / 35.4 | 436 | 68.57 (0-4 %) | 3/3 / 3/3 |
+| me (cuts) | 99,352-103,376 | 1.8 | 26.4 / 35.2 | 580 | 54.16 (0-4 %) | 3/3 / 3/3 |
+| **A (cuts)** | **99,352-103,376** | 0.1 | 22.8 / 31.5 | 584 | 51.21 (0-3 %) | 3/3 / 3/3 |
+| stage 4 A | 70,936-75,192 | 3.7 | 22.4 / 30.4 | 512 | 58.54 | 3/3 / 0/3 |
+
+(The start memory is 103.4 KB in the first run after a flash and 99.4 KB
+after a reset, in every configuration with the cuts; gen's does not move.
+The heap report a moment later says 95.2-99.2 KB: a page is taken between
+the two lines [which heap's, not traced].)
+
+**Soaks with the fix** (A with the cuts; 15 minutes each, the gendrv list
+again and again; `logs/e2-mem-x-me-y0a25+ms.fs.pd@ysTkF-soak-r1.txt`
+(the cuts without u, the gcload knob that only touches sandboxed heaps) and
+`logs/e1-mem-x-me-y0a25+ms.fs.pd@ysTkuF-soak-r[123].txt`):
+
+SOAKTABLE
+
+**Against the target** (A within 1.2x of the C++ collector's GC cycles,
+start memory within 8 KB of the C++ build's): **the start memory is met**
+(99.4-103.4 KB against 106.5 KB: 3.1-7.2 KB less), **the cycles are not**:
+1.38x over the six trusted workloads (stage 4: 1.77x); dl30 and dl60 are at
+parity (1.06x, 0.94x) and dl90 now completes in every run (the C++
+collector never does), steady40 went from 6.6x to 1.3x. What remains
+(+562 Mcyc over gen's 1,496; 1.2x would be 1,795):
+- **service20x2: +315 Mcyc** (2.74x). A provider (20 KB live, 18-22 pages)
+  and two clients (3 KB live, 2-5 pages) calling it: every heap collects
+  about as often as the C++ collector's (the clients 190-200 collections
+  each against 170 scavenges; with k half of them are minor now, before
+  almost all were full collections at the limit), but each collection costs
+  about three times a scavenge (a client's minor collection 650 kcyc, a
+  full one 550, a C++ scavenge 210); the provider's 50 full collections
+  (115 Mcyc) are at the limit or a refused page.
+- **alloc20x3: +168 Mcyc** (1.42x): three 20 KB heaps, 418 minor
+  collections each (as many as before the cuts), 450 kcyc each against the
+  C++ collector's 2,540 scavenges of about 150; aged in 95 % of them.
+- **alloc30 +79, steady40 +8, dl30 +17, dl60 -25 Mcyc.**
+So the remaining gap is the **cost of one proved collection on this chip**,
+not the number of collections or the memory: on the classic ESP32 a minor
+collection of a 2-3-page young space costs 450-650 kcyc, three times a
+one-page scavenge (on the C6 the same collection costs 57-180 kcyc, stage
+2, about twice a scavenge). The collector runs from flash and the classic
+ESP32's flash cache is the suspect [not measured: no cache-miss counter
+was read; the C++ collector's hot paths are also in flash, so the
+difference would be code size and locality]. A larger young space does
+not buy it back: A with the cuts and a 16 KB minimum young space (`z`
+instead of `y`; 2 runs on e2) spent 2,083 Mcyc (1.39x) and started with
+91,048-95,088 B (8 KB less). What would close it: the C6's per-collection
+costs (the hot collector code in IRAM, or the speed features that need a
+larger stack: C's mark stack, which overflows the BLE task, or B's).
+
+## 30. Changed glue, checks, boards, what remains
+
+**Source changes** (commits 26504f9a3, 8182edc69, cadce845f, 82d6a089e,
+864e71a0c; every line under `TOIT_SANDBOX_RUST_GC_EXPERIMENT`, the last
+four also under `TOIT_SANDBOX_RUST_GC_GEN`; knobs default off except the
+slot-buffer words and the tail fix, which are on in every experimental
+build). Functions whose text changed, for the model-checker jobs later
+(list only; no harness was run or changed):
+- `src/sandbox_gc.cc`: `rust_gc_knob` (the experiment's string may set
+  the trusted-heap knobs), `TwoSpaceHeap::rust_gc_adjust_limit` (k/l),
+  `SandboxRustCollector::collect_minor` (the slot-buffer words),
+  `TwoSpaceHeap::copying_allocate_slow` (the young trigger's external
+  share; the tail reopening at a refused page, section 28),
+  `TwoSpaceHeap::collect` (the minor tables given back; the external
+  base), and new: `rust_gen_young_ext`, `rust_gen_tables_free`,
+  `rust_gen_young_limit`, `rust_gen_young_trusted_only`,
+  `TwoSpaceHeap::rust_gen_young_taken`, `TwoSpaceHeap::rust_gen_drop_tables`,
+  `TwoSpaceHeap::rust_gen_external_refused`;
+- `src/process.cc`: `Process::adopt_external_allocations`;
+  `src/process.h`: `Process::should_allow_external_allocation`;
+  `src/heap.h`: `ObjectHeap::rust_gen_external_refused` (forwarding);
+  `src/third_party/dartino/two_space_heap.h`: the new members.
+No proof, statement, PROPOSED text, harness or trusted text changed. The
+rules used: T2's fresh page and tail reopening with E6 (section 28), the
+trusted-heap policy knobs (room, limit, growth: policy, not reviewed
+texts); the message refusal uses the GC-and-retry protocol's existing
+`EXTERNALS_NO_ROOM` path (a heap with a quota already takes it).
+
+**Checks.**
+- Default device build unchanged: the default classic-ESP32 firmware
+  (`f2`) at this branch's head against the base 93d979d59
+  (`scripts/build-default.sh`, `scripts/cmp-loaded.sh f2base f2`): **17
+  loaded sections identical** (the version string is pinned;
+  `logs/cmp-loaded.log`). The default device staticlib
+  (`gc-generational/cmpcode.sh`, xtensa-esp32 and thumbv7m): identical
+  (`logs/cmpcode.log`; nothing under `verified/` but this file changed).
+- Hosts: `TOIT_SANDBOX_RUST_GC_EXPERIMENT` is defined for embedded builds
+  only (`verified/CMakeLists.txt`), and every change is under it, so the
+  hosts' preprocessed text is the base's.
+- Device runs: every gendrv boot ran the list to the end, no panic, reset,
+  Guru Meditation, FATAL or verifier failure (`chain-mem-e[12].out`,
+  `faults` column); out of memory only where the tables say so (dl90 with
+  gen; one dl60 in a soak; me's alloc20x3 in one run of the stage 4
+  configuration, section 26).
+- The measurement patch (`scripts/mem.patch`) was never committed (`git
+  diff 93d979d59` has no `mem_state`, `MEMHEAP` or tag-5 line).
+
+**Boards and coordination.** Both classic boards were used under the
+shared lease (`~/tmp/esp32-use`, owner agent2; one claim per capture,
+released at its end, heartbeat renewals every 2 minutes) with the lines
+in `~/tmp/esp32-use2.txt`; the other agent's file showed no use during
+this stage (its last line: finished using e2 at 09:40:56 UTC). Every
+flash after `guard.sh` (allow-list, chip type and MAC), full erase, no
+WiFi, no BLE, no flash read or dump. e2 erased at 12:06 UTC; e1: section
+29's soaks, then erased (BOARDSE1). The C6 boards, the H2 and the CH340
+device were not touched.
+
+**What remains.**
+- The per-collection cost on the classic ESP32 (section 29: a proved
+  minor collection is about three times a scavenge there, twice on the
+  C6): measure where it goes (the phase patch of stage 2 on the classic
+  ESP32; a flash-cache miss count) and try the collector's hot code in
+  IRAM. This is the remaining 1.38x -> 1.2x.
+- The cuts are knobs; a device default would fold y s T k u into the
+  generations' policy (and the tail fix into the hosts' glue, with the
+  heap-quota-rust jobs re-run): an owner's decision, after the texts.
+- A trusted heap's evacuation takes target pages without the margin the
+  reviewed rule keeps for sandboxed heaps (section 28): not changed.
+- C (512-entry mark stack) was not run (it overflows the BLE task).
