@@ -2821,3 +2821,66 @@ other C6, the H2 and the CH340 device were not touched.
 - Not separated: which placement makes the main line's option build
   `f2strg` 4 % slower than the default at the same image offset (section
   37).
+
+# Stage 8: consolidation with the proof line (branch `gc/gen-consolidated-3`)
+
+Branch `gc/gen-consolidated-3` from the proof line `gc/gen-package`
+(48f0565ef) with `gc/esp32-wall` (d08905b2b) merged; a SIDE branch,
+everything trusted stays PROPOSED. Durable copy and logs:
+`opentoit-sandbox-artifacts/gen-consolidated-3/`. No board was run.
+
+## 43. What changed under the device experiments [code]
+
+**The aging glue is the proof line's.** An aging minor collection
+(`TwoSpaceHeap::rust_gen_age`, SMALLHEAPS.md section 5) clears no card
+byte and gathers no slot: `rust_gen_age_cards` and the heap's slot buffer
+(`rust_gen_slots_`) are gone. Dropped from this line with them:
+- the experiment's table sizing without the slot buffer's words (section
+  27, "T2, the slot buffer's words"; `sroom`): there is no separate slot
+  buffer any more, so the tables hold the `room` words once, with or
+  without aging (the memory of the cut, without the cut);
+- the gathered-slot count of `device_gc_info_[4]` (the fifth sum of the
+  `GCMINOR` line): always 0 now;
+- the slot buffer in `rust_gen_drop_tables` (knob t/T: the tables only)
+  and in `device_gc_table_bytes`.
+The `DEVICE_PH_PAGES` tick stays before the aging step, so the *pages*
+phase of an aging collection is `rust_gen_age` (list rebuild, frees, window)
+instead of the card pass plus the list rebuild.
+
+**The tail reopening of section 28 is common code.** The reopening when the
+system heap (or the page pool) refuses the fresh page is no longer under
+`TOIT_SANDBOX_RUST_GC_EXPERIMENT`: it is the generations' glue for hosts and
+devices (the hosts had the same defect), model-checked by
+`heap-quota-rust-gen-grow` with three mutants
+(`verified/cxx/annotated/run.sh`). The experimental device builds behave as
+before (they had the fix since cadce845f); the default device build has no
+generations and is unchanged.
+
+## 44. What of this document's numbers is no longer exactly the code [inferred]
+
+- **Every configuration with aging** (`a25`/`a50`: `x-mea`, `msa`,
+  `minora`, the `me-y*a*` and `ms-y*a*` sweeps of section 4, `me-y0a25`,
+  A, B, C and their IRAM, cut and policy variants in sections 13-16, 19-25,
+  26-30, 32-35 and 37-41): the aging step no longer clears the old pages'
+  cards (before: every old page's but those holding a gathered slot into the
+  kept page). The old cards stay dirty until the next promoting minor
+  collection clears them, so the minor collections after an aging one scan
+  more dirty cards (*gather* longer) and the aging collection's *pages*
+  phase is shorter; the GC cycles, the minor/full mix and the pause of these
+  configurations may move. Memory is about the same as with section 27's
+  cut (the slot buffer's words once, inside the tables).
+- **Configurations without aging** (`gen`, `comp`, `minor`, `ms`, `me`,
+  `x-me`, `f2*`): the minor glue they run is the same as before apart from
+  the slot buffer that only aging used; their numbers stand.
+- The `GCMINOR` gathered-slot sums (sections 12, 14) are not produced any
+  more (0).
+- `STACK-DEPTH.md`: `rust_gen_age_cards` had a 64-word array on its frame,
+  called after the Rust entry returned (not on the deepest path); the
+  depths there stay upper bounds [inferred; not re-measured].
+
+**To re-measure on boards** (when boards are free): on the classic ESP32,
+A (`me-y0a25+ms.fs.pd`, the sections 41-42 configuration, with and without
+`irh`) and C (`me-y0a25+all6.m512`) on the gendrv workloads, the soaks of
+section 28/29 (the restart's fix is the same code), and the per-phase cycles
+of an aging minor collection (section 32); on the C6, `me-y0a25`, A and B
+(sections 4 and 16). The non-aging configurations need no re-run.
