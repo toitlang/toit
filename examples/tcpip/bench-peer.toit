@@ -2,43 +2,42 @@
 // Use of this source code is governed by a Zero-Clause BSD license that can
 // be found in the examples/LICENSE file.
 
-// Host side of the TCP throughput benchmark; run with `toit run`, then run
-// bench-device.toit on the device with the host address.
 import net
 import net.tcp
 
-SIZE ::= 262144
+import .softap-bench-common show *
 
 main:
   network := net.open
-  server := network.tcp-listen 7799
-  print "BENCH_PEER_LISTENING"
-  while true:
-    socket := server.accept
-    if not socket: continue
-    task::
-      e := catch: serve socket
-      if e: print "BENCH_PEER_ERROR $e"
-      socket.close
+  chunk := make-chunk --bytes=4096
+  try:
+    server := network.tcp-listen TCP-PORT
+    try:
+      print "BENCH_PEER_LISTENING"
+      while true:
+        socket := server.accept
+        if not socket: continue
+        error := catch:
+          try:
+            with-timeout --ms=(2 * ROUND-TIMEOUT-MS): serve socket chunk
+          finally:
+            socket.close
+        if error: print "BENCH_PEER_ERROR $error"
+    finally:
+      server.close
+  finally:
+    network.close
 
-serve socket/tcp.Socket:
+serve socket/tcp.Socket chunk/ByteArray -> none:
   socket.no-delay = true
-  chunk := ByteArray 4096: it & 0xff
-  // Download: send SIZE bytes.
-  sent := 0
-  while sent < SIZE:
-    n := min chunk.size (SIZE - sent)
-    socket.out.write chunk[..n]
-    sent += n
-  // Upload: receive SIZE bytes.
-  got := 0
-  while got < SIZE:
-    data := socket.in.read
-    if not data: break
-    got += data.size
-  // RTT: echo 50 single bytes.
-  for i := 0; i < 50; i++:
-    data := socket.in.read
-    if not data: break
-    socket.out.write data
-  print "BENCH_PEER_DONE got=$got"
+  start-byte := socket.in.read-byte
+  if start-byte != START-BYTE and start-byte != LARGE-START-BYTE:
+    throw "Unexpected TCP start byte"
+  bytes := start-byte == LARGE-START-BYTE ? LARGE-TRANSFER-BYTES : TRANSFER-BYTES
+  write-transfer socket chunk --bytes=bytes
+  read-transfer socket --bytes=bytes
+  socket.out.write-byte UPLOAD-ACK --flush
+  ECHO-COUNT.repeat: | index/int |
+    if socket.in.read-byte != index: throw "Unexpected TCP echo request"
+    socket.out.write-byte index --flush
+  print "BENCH_PEER_DONE got=$bytes"

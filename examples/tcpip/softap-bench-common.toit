@@ -11,12 +11,15 @@ PEER-ADDRESS ::= "200.200.200.1"
 TCP-PORT ::= 7799
 CHANNEL ::= 6
 TRANSFER-BYTES ::= 256 * 1024
+LARGE-TRANSFER-BYTES ::= 4 * 1024 * 1024
 CHUNK-BYTES ::= 1024
 TRANSFER-ADLER32_ ::= 0x8f90_1de3
+LARGE-TRANSFER-ADLER32_ ::= 0x9eff_de30
 ECHO-COUNT ::= 50
 ROUNDS ::= 5
 ROUND-TIMEOUT-MS ::= 60_000
 START-BYTE ::= 's'
+LARGE-START-BYTE ::= 'L'
 UPLOAD-ACK ::= 'a'
 
 // All measurements on each device run in one task.
@@ -60,26 +63,35 @@ report-idle-heap --side/string --phase/string --round/int=0 -> none:
   system.process-stats --gc stats_
   print "SOFTAP_IDLE side=$side round=$round phase=$phase free_bytes=$stats_[system.STATS-INDEX-SYSTEM-FREE-MEMORY] largest_free_bytes=$stats_[system.STATS-INDEX-SYSTEM-LARGEST-FREE]"
 
-make-chunk -> ByteArray:
-  chunk := ByteArray.external CHUNK-BYTES
+make-chunk --bytes/int=CHUNK-BYTES -> ByteArray:
+  chunk := ByteArray.external bytes
   chunk.fill: it & 0xff
   return chunk
 
-write-transfer socket/tcp.Socket chunk/ByteArray --heap/HeapSamples -> none:
-  (TRANSFER-BYTES / CHUNK-BYTES).repeat:
+write-transfer socket/tcp.Socket chunk/ByteArray -> none
+    --bytes/int=TRANSFER-BYTES
+    --heap/HeapSamples?=null:
+  chunk-size := chunk.size
+  if bytes % chunk-size != 0: throw "TCP transfer needs whole chunks"
+  (bytes / chunk-size).repeat:
     socket.out.write chunk
-    heap.sample
-    if chunk.size != CHUNK-BYTES: throw "TCP write consumed the send buffer"
+    if heap: heap.sample
+    if chunk.size != chunk-size: throw "TCP write consumed the send buffer"
   socket.out.flush
 
-read-transfer socket/tcp.Socket --heap/HeapSamples -> none:
+read-transfer socket/tcp.Socket -> none
+    --bytes/int=TRANSFER-BYTES
+    --heap/HeapSamples?=null:
+  if bytes != TRANSFER-BYTES and bytes != LARGE-TRANSFER-BYTES:
+    throw "Unsupported TCP transfer size"
+  expected := bytes == TRANSFER-BYTES ? TRANSFER-ADLER32_ : LARGE-TRANSFER-ADLER32_
   checksum := Adler32
-  remaining := TRANSFER-BYTES
+  remaining := bytes
   while remaining > 0:
     data := socket.in.read --max-size=remaining
-    heap.sample
+    if heap: heap.sample
     if not data or data.is-empty: throw "Incomplete TCP transfer ($remaining bytes left)"
     checksum.add data
     remaining -= data.size
-  if (BIG-ENDIAN.uint32 checksum.get 0) != TRANSFER-ADLER32_:
+  if (BIG-ENDIAN.uint32 checksum.get 0) != expected:
     throw "TCP transfer checksum mismatch"

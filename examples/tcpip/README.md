@@ -4,6 +4,15 @@ Use two ESP32s. Keep the peer on the stock lwIP firmware and run the station
 first on stock lwIP and then on the Toit TCP/IP firmware. Keep the boards in
 the same positions and use the same test network and channel for both runs.
 The benchmark runs on an isolated Wi-Fi network and needs no internet access.
+For a faster peer on a shared LAN, see the [Linux peer benchmark](linux-peer.md).
+
+To measure the TCP code independently of radio conditions, run
+`build/host/sdk/bin/toit run -O2 examples/tcpip/bench-virtual.toit` on the host.
+This runs both endpoints in the same VM over a virtual Ethernet link. Each
+of five rounds transfers 4 MiB each way and verifies 50 single-byte echoes.
+The host run uses direct sockets. It excludes the Wi-Fi driver and service
+RPC costs. Use the transfer rates for comparisons between revisions on
+the same host. The free-memory fields apply only to embedded devices.
 
 ## Build and run
 
