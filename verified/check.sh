@@ -34,7 +34,8 @@
 #      check, the no-Python check, the hot flash list check of the classic
 #      ESP32 (toolchains/idf/components/toit/hot_flash_check.sh), the
 #      verification-epoch gate and the model-checker mutants' verdict
-#      (verified/cxx/annotated/mc-verdict-self-test.sh),
+#      (verified/cxx/annotated/mc-verdict-self-test.sh) and run.sh's job
+#      spawner (verified/cxx/annotated/spawner-self-test.sh),
 #      layout check, the VeriFast proofs of the residual C++
 #      (verified/cxx/annotated) and their device-configuration check, spec
 #      differential tests, the device
@@ -99,7 +100,7 @@ done
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
 BASE_SECTIONS=(verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table no-python counter-access epoch)
-TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test no-python-self-test counter-access-self-test mc-verdict-self-test hot-flash-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test no-python-self-test counter-access-self-test mc-verdict-self-test spawner-self-test hot-flash-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
@@ -530,6 +531,16 @@ sec_mc_verdict_self_test() {
     skip "mutant verdict self-test: ESBMC not installed (verified/cxx/install-tools.sh esbmc)"
   elif [ "$r" != 0 ]; then
     fail "mutant verdict self-test (a mutant's kill depends on which counterexample ESBMC prints first, or a recheck drops a check it must keep)"
+  fi
+}
+
+sec_spawner_self_test() {
+  section "Job spawner self-test (verified/cxx/annotated/spawner-self-test.sh)"
+  # Planted jobs through run.sh's spawner: a job's result is its own
+  # record, also when `wait` no longer knows its PID; a job without a
+  # record or a selected check without a verdict line fails by name.
+  if ! "$VERIFIED/cxx/annotated/spawner-self-test.sh"; then
+    fail "job spawner self-test (a job's result taken from a forgotten PID, or a lost verdict not reported)"
   fi
 }
 
