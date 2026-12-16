@@ -43,6 +43,15 @@
 //      has no branch on the copying mode and reaches no allocation.)
 // Also: a failed allocation (GROW, EXTERNAL) leaves the counters as they
 // were (the out-of-memory clause of verified/core's ffi::Allocator).
+// With generations (CMake TOIT_SANDBOX_RUST_GC_GEN, PROPOSED T1's E6 and T2,
+// verified/gc/GENERATIONAL.md 15.6 and 16.2; the jobs heap-quota-rust-gen-*, GROW
+// only) also, from any generational state under H-GEN-FRESH (below): when
+// the fresh page is refused (the system heap or the pool; the heap's limit
+// and the test knob reopen before the page provider is asked) while the
+// window is closed at the last old page's top and the object fits that
+// page's tail, the allocation succeeds there; an object placed in an old
+// page's tail sets the full collection owed (rust_gen_full_next_); no
+// allocation clears it.
 //
 // Hypotheses (each used where named): the invariant (A) to (E) in the state
 // before (the induction hypothesis); H-GC-R, the collection's contract:
@@ -142,6 +151,15 @@ static word rust_gc_trusted_room_for(int) {
   return room;
 }
 static Chunk* rust_pool_take(Space* owner);
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+// The generations' configuration (CMake TOIT_SANDBOX_RUST_GC_GEN; the jobs
+// heap-quota-rust-gen-*): src/sandbox_gc.cc's reasons of a full collection,
+// which copying_allocate_slow records.
+enum {
+  RUST_GEN_WHY_OFF, RUST_GEN_WHY_LIMIT, RUST_GEN_WHY_FREED, RUST_GEN_WHY_HARD, RUST_GEN_WHY_PAGE,
+  RUST_GEN_WHY_FALLBACK
+};
+#endif
 
 #define private public
 #define protected public
@@ -179,6 +197,14 @@ alignas(TOIT_PAGE_SIZE) static uword new_page[TOIT_PAGE_SIZE / sizeof(uword)];
 static Chunk* current_chunk;  // Typed objects (not placement in bytes: the list links are pointers).
 static Chunk* new_chunk;
 static Chunk* taken_chunk;
+// Whether the page provider (or the pool) refused a page in this step.
+static bool page_refused = false;
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+// rust_gen_active (src/sandbox_gc.cc: generations on for the heap now, from
+// the old records; it changes only at a collection that ran): any value,
+// the same throughout the step.
+static bool gen_active = false;
+#endif
 
 namespace toit {
 Chunk::Chunk(Space* owner, uword start, uword size)
@@ -191,7 +217,10 @@ static Chunk* hand_out_page(Space* owner, uword size) {
   CXXV_ASSERT(owner == heap_under_test->two_space_heap_.new_space() && size == static_cast<uword>(TOIT_PAGE_SIZE),
               "the copying space grows by whole pages");
   CXXV_ASSERT(taken_chunk == nullptr, "an allocation takes at most one page");
-  if (nondet_bool()) return nullptr;
+  if (nondet_bool()) {
+    page_refused = true;
+    return nullptr;
+  }
   CXXV_ASSUME(size <= UINTPTR_MAX - new_bytes);
   new_bytes += size;
   new_chunk->owner_ = owner;
@@ -211,6 +240,14 @@ void SemiSpace::flush() {
 
 bool TwoSpaceHeap::rust_gc_reserve(uword) { return nondet_bool(); }
 uword TwoSpaceHeap::rust_gc_table_words(uword) { return nondet_ulong(); }
+
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+// The generations' policy knobs read by copying_allocate_slow: whether they
+// are on (above) and the young space's pages (from the old records and
+// the TOIT_SANDBOX_GC_YOUNG_* knobs: any value).
+bool TwoSpaceHeap::rust_gen_active() const { return gen_active; }
+uword TwoSpaceHeap::rust_gen_young_pages() const { return nondet_ulong(); }
+#endif
 
 // H-GC-R. TwoSpaceHeap::collect in the copying mode: the proved collector
 // keeps a non-empty subset of the pages (the glue SandboxRustCollector::
@@ -360,6 +397,29 @@ int main() {
   pool_knobs.keep_hard = nondet_bool();
   pool_knobs.reserve = nondet_bool();
   rust_pool_size.store(nondet_int());
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+  // The generations' state: any. H-GEN-FRESH (T2, model-checked on
+  // rust_gen_fresh_page by gen-glue-fresh): with generations on and no page
+  // taken since the last collection, the current page is the last old page
+  // and the allocation window is closed at its top, with no current chunk
+  // and no reopenable tail (the aging step and the spare page leave a page
+  // taken: copying_pages_since_gc_ == 1).
+  space_heap.rust_gen_ = nondet_bool();
+  gen_active = nondet_bool();
+  space_heap.rust_gen_full_next_ = nondet_bool();
+  space_heap.rust_gen_next_why_ = nondet_int();
+  space_heap.rust_gen_test_limit_ = nondet_bool();
+  space_heap.rust_gen_test_skip_ = nondet_bool();
+  space_heap.rust_gen_tails_ = nondet_ulong();
+  const bool gen_closed = space_heap.rust_gen_ && gen_active && space_heap.copying_pages_since_gc_ == 0;
+  if (gen_closed) {
+    space.limit_ = space.top_;
+    space_heap.copying_current_ = nullptr;
+    space_heap.rust_tail_chunk_ = nullptr;
+  }
+  const bool full_owed_before = space_heap.rust_gen_full_next_;
+  const uword tail_bytes = current->end() - space.top_;
+#endif
 
   const uword before_new = new_bytes, before_external = heap->external_memory_.load();
   int operation = nondet_int();
@@ -375,6 +435,22 @@ int main() {
     // a failed allocation leaves the heap view, its counters included).
     CXXV_ASSERT(result != null || (new_bytes == before_new && heap->external_memory_.load() == before_external),
                 "a failed allocation leaves the counters as they were");
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+    // T2 with E6 (the young space starts on a fresh page; where it can't be
+    // had the last old page's tail is reopened): a fresh page refused (the
+    // heap's limit is the branch before the page provider; here the system
+    // heap or the pool) while the window is closed at the last old page's
+    // top and the object fits that page's tail: the object goes there.
+    CXXV_ASSERT(!(gen_closed && page_refused && tail_bytes > size && result == null),
+                "a refused fresh page reopens the last old page's tail when the object fits it");
+    // E6: an object placed in an old page (the window closed at its top, no
+    // page taken) makes the next collection a full one.
+    CXXV_ASSERT(!(gen_closed && result != null && taken_chunk == nullptr) || space_heap.rust_gen_full_next_,
+                "an object placed in an old page's tail makes the next collection a full one");
+    // The flag is never cleared by an allocation (only by a full collection
+    // that ran, rust_gen_after_full).
+    CXXV_ASSERT(!full_owed_before || space_heap.rust_gen_full_next_, "an allocation never clears the full collection owed");
+#endif
 #endif
 #if CXXV_HEAP_OPS & 2
   } else if (operation == 1) {

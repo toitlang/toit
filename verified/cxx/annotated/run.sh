@@ -2449,6 +2449,38 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
     "if (max > 0 && wanted > max) wanted = max;" "" \
     "${cfg[@]}" -DCXXV_HEAP_OPS=12 --unwind 3
 done
+# The generations' build (CMake TOIT_SANDBOX_RUST_GC_GEN; PROPOSED T1's E6
+# and T2, verified/gc/GENERATIONAL.md 15.6 and 16.2): GROW with the
+# generational branches of copying_allocate_slow compiled in, from any
+# generational state under H-GEN-FRESH (heap_quota_rust.cc): the invariant
+# (A) to (E), the tail of the last old page reopened when the fresh page is
+# refused (by the system heap or the pool; DEVICE-GEN.md section 28, a
+# defect of hosts and devices until gc/gen-consolidated-3) and the full
+# collection owed after every placement in an old page's tail (E6). Mutants:
+# the reopening at a refused page removed; the flag not set by it; the flag
+# not set by the reopening at the heap's limit.
+RUST_GC_GEN_CONFIG=("${RUST_GC_CONFIG[@]}" -DTOIT_SANDBOX_RUST_GC_GEN)
+for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
+  a="${abi%:*}" b="${abi#*:}"
+  cfg=("${RUST_GC_GEN_CONFIG[@]}")
+  if [ "$a" = ILP32-4k ]; then cfg+=(-DTOIT_HOST_SMALL_PAGES); fi
+  if [ "$a" = ILP32-esp32 ]; then cfg+=("${ESP32_CONFIG[@]}"); fi
+  spawn heap_quota equivalence heap-quota-rust-gen-grow "$a" "$b" heap_quota_rust "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+  spawn heap_quota_mutant heap-quota-rust-gen-no-reopen "$a" "$b" heap_quota_rust sandbox_gc.cc \
+    "a refused fresh page reopens the last old page's tail when the object fits it" \
+    "    if (rust_gen_ && copying_pages_since_gc_ == 0 && rust_gen_active() && !semi_space_.chunk_list_.is_empty() &&" \
+    "    if (false && rust_gen_ && copying_pages_since_gc_ == 0 && rust_gen_active() && !semi_space_.chunk_list_.is_empty() &&" \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+  spawn heap_quota_mutant heap-quota-rust-gen-refused-not-owed "$a" "$b" heap_quota_rust sandbox_gc.cc \
+    "an object placed in an old page's tail makes the next collection a full one" \
+    "      rust_gen_full_next_ = true;  // E6: the reopened tail's objects are not all old." "" \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+  spawn heap_quota_mutant heap-quota-rust-gen-limit-not-owed "$a" "$b" heap_quota_rust sandbox_gc.cc \
+    "an object placed in an old page's tail makes the next collection a full one" \
+    $'    rust_gen_full_next_ = true;\n    rust_gen_next_why_ = RUST_GEN_WHY_PAGE;\n    rust_gen_tails_++;' \
+    $'    rust_gen_next_why_ = RUST_GEN_WHY_PAGE;\n    rust_gen_tails_++;' \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+done
 # The hosts' evacuating build (CMake TOIT_SANDBOX_RUST_GC_EVACUATE with the
 # sweep's; PROPOSED, verified/gc/EVACUATE.md 9.8): the collection by the
 # evacuation variant of H-GC-R (heap_quota_rust.cc's stub: the pages kept

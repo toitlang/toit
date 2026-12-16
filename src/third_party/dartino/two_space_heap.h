@@ -344,7 +344,8 @@ class TwoSpaceHeap {
   // or rust-inplace-minor-all). The first rust_gen_old_count_ pages of the
   // copying space's page list are old (rust_gen_old_[i], used words
   // rust_gen_used_[i]: kept by a collection that ran; allocated into again
-  // only in the tail of the last one reopened at the heap's limit, after
+  // only in the tail of the last one reopened at the heap's limit or when
+  // the system heap refuses the fresh page, after
   // which a full collection is owed, rust_gen_full_next_); the rest are
   // young (taken since the last collection that ran, the first a fresh
   // page). See SandboxRustCollector::collect_minor.

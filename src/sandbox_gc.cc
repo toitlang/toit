@@ -3597,8 +3597,8 @@ bool TwoSpaceHeap::rust_gen_active() const {
 // T1's E6 (every object outside the young pages lies on an old page below
 // its used words) holds exactly when no full collection is owed and
 // generations are on: an old page's tail is allocated into only when it is
-// reopened at the heap's limit (copying_allocate_slow, which sets
-// rust_gen_full_next_) or while generations are off (after a full
+// reopened at the heap's limit or when the system heap refuses the fresh
+// page (copying_allocate_slow, which sets rust_gen_full_next_) or while generations are off (after a full
 // collection that left the old space under TOIT_SANDBOX_GC_GEN_MIN_KB, the
 // page list is the proved collector's; rust_gen_active only changes at a
 // collection that ran). rust_gen_full_next_ is cleared only by
@@ -4869,20 +4869,20 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
   }
 #endif
   if (chunk == null) {
-#if defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT) && defined(TOIT_SANDBOX_RUST_GC_GEN)
-    // EXPERIMENTAL fix (DEVICE-GEN.md stage 5, the system process's "out of
-    // memory" restart): the system heap refused the fresh page while the
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+    // The system heap (or the page pool) refused the fresh page while the
     // window is closed at the last old page's top (rust_gen_fresh_page):
-    // allocate in that page's tail, as at the heap's limit above (no page
-    // is added; the next collection is a full one and no minor collection
-    // runs before it, rust_gen_minor_allowed). Without this a heap whose
-    // last collection left room in its last page failed the allocation
-    // (and the system process restarted the device) whenever the system
-    // heap had no free page.
+    // allocate in that page's tail, as at the heap's limit above (T2 with
+    // E6: no page is added; the next collection is a full one and no minor
+    // collection runs before it, rust_gen_minor_allowed). Without this a
+    // heap whose last collection left room in its last page failed the
+    // allocation (in the system process: a restart) whenever the system
+    // heap had no free page (verified/gc/DEVICE-GEN.md section 28; hosts
+    // and devices).
     if (rust_gen_ && copying_pages_since_gc_ == 0 && rust_gen_active() && !semi_space_.chunk_list_.is_empty() &&
         copying_current_chunk()->end() - semi_space_.top_ > size) {
       copying_closed_used_ -= semi_space_.top_ - copying_current_chunk()->start();
-      rust_gen_full_next_ = true;
+      rust_gen_full_next_ = true;  // E6: the reopened tail's objects are not all old.
       rust_gen_next_why_ = RUST_GEN_WHY_PAGE;
       rust_gen_tails_++;
       semi_space_.limit_ = copying_current_chunk()->end();
