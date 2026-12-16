@@ -494,7 +494,7 @@ pub proof fn theorem_initial(p: Program2, c: Cert, trusted: bool, heap0: Seq<Hea
         wf(p, c, initial_state(p, heap0, globals0)),
 
 ==============================================================================
-Top-level theorems: crate gc (33)
+Top-level theorems: crate gc (40)
 ==============================================================================
 
 --- lemma_roots_cover_live  (gc/src/bridge.rs)
@@ -773,6 +773,128 @@ pub proof fn theorem_queued_keep(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)
         forall|j: int| nodes[q].key == AVal::Ref(j) && 0 <= j < h.objs.len() && !from(h, j)
             ==> #[trigger] st.addr2[j] == h.addr[j],
 
+--- lemma_wr_marked  (gc/src/gmut.rs)
+pub proof fn lemma_wr_marked(ol: Map<int, (int, int)>, h0: H, h1: H, cp1: Map<(int, int), PointsTo<u8>>, j: int)
+    requires wr_marked(ol, h0, cp1, j), old_obj(h0, j),
+    ensures rem_bytes(ol, cp1)(j),
+
+--- lemma_wr_noyoung  (gc/src/gmut.rs)
+pub proof fn lemma_wr_noyoung(h1: H, o0: AObj, o1: AObj)
+    requires wr_noyoung(h1, o0, o1), holds_young(h1, o1),
+    ensures holds_young(h1, o0),
+
+--- lemma_wr_raw  (gc/src/gmut.rs)
+pub proof fn lemma_wr_raw(h1: H, o0: AObj, o1: AObj)
+    requires wr_raw(o0, o1),
+    ensures wr_noyoung(h1, o0, o1),
+
+--- lemma_mstep_vstep  (gc/src/gmut.rs)
+pub proof fn lemma_mstep_vstep(ol: Map<int, (int, int)>, h0: H, cp0: Map<(int, int), PointsTo<u8>>, x0: int,
+                               h1: H, cp1: Map<(int, int), PointsTo<u8>>, x1: int)
+    requires mstep(ol, h0, cp0, x0, h1, cp1, x1), old_obj(h0, x0) ==> ol.contains_key(x0),
+    ensures vstep(ol, h0, cp0, x0, h1, cp1, x1),
+
+--- lemma_vstep_refl  (gc/src/gmut.rs)
+pub proof fn lemma_vstep_refl(ol: Map<int, (int, int)>, h: H, cp: Map<(int, int), PointsTo<u8>>, x: int)
+    requires old_obj(h, x) ==> ol.contains_key(x),
+    ensures vstep(ol, h, cp, x, h, cp, x),
+
+--- lemma_minor_after  (gc/src/gmut.rs)
+pub proof fn lemma_minor_after(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, rem: spec_fn(int) -> bool, st: St,
+                               rptr: *mut usize, rv: Seq<AVal>, g: Seq<AVal>, gk: Seq<(int, int)>, nodes: Seq<Node>,
+                               nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, tn: int,
+                               op0: Map<(int, int), PointsTo<usize>>, op: Map<(int, int), PointsTo<usize>>)
+    requires
+        mheap_ok(c, h), old_ok(c, oc, h, ol), otiled(c, oc, h, ol, op0),
+        forall|j: int| rem(j) ==> #[trigger] ol.contains_key(j),
+        0 <= ncb <= nn, nodes.len() == nn,
+        minor_done(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+        forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op[key] == op0[key],
+    ensures exists|hf: H| #[trigger] minor_after(c, oc, h, ol, st, tn, op, hf),
+
+--- theorem_minor_chain  (gc/src/gmut.rs)
+pub proof fn theorem_minor_chain(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, rem: spec_fn(int) -> bool, st: St,
+                                 rptr: *mut usize, rv: Seq<AVal>, g: Seq<AVal>, gk: Seq<(int, int)>, nodes: Seq<Node>,
+                                 nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, tn: int,
+                                 op0: Map<(int, int), PointsTo<usize>>, op: Map<(int, int), PointsTo<usize>>, hf: H,
+                                 oc2: OCtx, ol2: Map<int, (int, int)>,
+                                 hs: Seq<H>, cps: Seq<Map<(int, int), PointsTo<u8>>>, xs: Seq<int>,
+                                 oms: Seq<Map<(int, int), PointsTo<usize>>>, cp3: Map<(int, int), PointsTo<u8>>)
+    requires
+        // The minor collection: minor_collect's precondition (old space)
+        // and its result on MINOR_DONE.
+        mheap_ok(c, h), old_ok(c, oc, h, ol), otiled(c, oc, h, ol, op0),
+        forall|j: int| rem(j) ==> #[trigger] ol.contains_key(j),
+        0 <= ncb <= nn, nodes.len() == nn,
+        minor_done(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+        forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op[key] == op0[key],
+        minor_after(c, oc, h, ol, st, tn, op, hf),
+        // The relinked old space: the old pages, then the kept pages.
+        relinked(oc, h, ol, st, tn, op, oc2, ol2, oms[0]),
+        // The mutator: a run from the heap after the collection.
+        vrun(ol2, hs, cps, xs), vframe(oc2, ol2, hs, oms),
+        hs[0] == promoted_heap(c, h, hf, st),
+        old_obj(hs[0], xs[0]) ==> ol2.contains_key(xs[0]),
+        // The next minor collection: mark_running's ensures for cp3.
+        marks_kept(cps.last(), cp3), ol2.contains_key(xs.last()) ==> rem_bytes(ol2, cp3)(xs.last()),
+    ensures
+        // The start: nothing young; the old pages after the write-back and
+        // the kept pages hold its objects under its address map.
+        forall|j: int| !(#[trigger] from(hs[0], j)),
+        old_words_ok(oc, hs[0], ol, op, hs[0].addr),
+        forall|j: int, k: int| 0 <= j < h.objs.len() && copied(st, j) && 0 <= k < size(hf, j) ==>
+            (#[trigger] st.tp[(cpg(st, j), coff(st, j) + k)]).is_init()
+            && st.tp[(cpg(st, j), coff(st, j) + k)].value() == wval(obj(hs[0], j), hs[0].addr, k),
+        // E7 of the next minor collection, and minor_collect's rs_ok.
+        rs_ok_but(hs.last(), rem_bytes(ol2, cps.last()), xs.last()),
+        rs_ok(hs.last(), rem_bytes(ol2, cp3)),
+        // E6's tiling.
+        otiled(c, oc2, hs.last(), ol2, oms.last()), obounds(oc2, hs.last(), ol2), oapart(hs.last(), ol2),
+
+--- theorem_minor_chain_aging  (gc/src/gmut.rs)
+pub proof fn theorem_minor_chain_aging(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, st: St,
+                                       rptr: *mut usize, rv: Seq<AVal>, g: Seq<AVal>, gk: Seq<(int, int)>, nodes: Seq<Node>,
+                                       nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, tn: int,
+                                       op0: Map<(int, int), PointsTo<usize>>, op: Map<(int, int), PointsTo<usize>>,
+                                       cp0: Map<(int, int), PointsTo<u8>>, hf: H, oc2: OCtx,
+                                       hs: Seq<H>, cps: Seq<Map<(int, int), PointsTo<u8>>>, xs: Seq<int>,
+                                       oms: Seq<Map<(int, int), PointsTo<usize>>>, cp3: Map<(int, int), PointsTo<u8>>)
+    requires
+        // The minor collection: minor_collect's precondition (old space,
+        // invariant) and its result on MINOR_DONE.
+        mheap_ok(c, h), old_ok(c, oc, h, ol), otiled(c, oc, h, ol, op0),
+        rs_ok(h, rem_bytes(ol, cp0)),
+        0 <= ncb <= nn, nodes.len() == nn,
+        minor_done(c, oc, h, ol, rem_bytes(ol, cp0), st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+        forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op[key] == op0[key],
+        minor_after(c, oc, h, ol, st, tn, op, hf),
+        // The glue: it cleared no card byte the scan read.
+        marks_kept(cp0, cps[0]),
+        // The old pages: the same, with the same used words.
+        oc2.no == oc.no, forall|p: int| 0 <= p < oc.no ==> #[trigger] oend(oc2, p) == oend(oc, p),
+        // The mutator: a run from the heap after the collection.
+        vrun(ol, hs, cps, xs), vframe(oc2, ol, hs, oms),
+        hs[0] == aged_heap(c, h, hf, st), oms[0] == op,
+        old_obj(h, xs[0]) ==> ol.contains_key(xs[0]),
+        // The next minor collection: mark_running's ensures for cp3.
+        marks_kept(cps.last(), cp3), ol.contains_key(xs.last()) ==> rem_bytes(ol, cp3)(xs.last()),
+    ensures
+        // The start: the young objects are h's, the survivors at their new
+        // places; the old pages after the write-back and the kept page hold
+        // its objects under its address map.
+        forall|j: int| #[trigger] from(hs[0], j) <==> from(h, j),
+        forall|j: int| 0 <= j < h.objs.len() && #[trigger] copied(st, j) ==> 0 <= cpg(st, j) < tn
+            && hs[0].addr[j] == fs(c, cpg(st, j)) + coff(st, j) * W + 1,
+        old_words_ok(oc, hs[0], ol, op, hs[0].addr),
+        forall|j: int, k: int| 0 <= j < h.objs.len() && copied(st, j) && 0 <= k < size(hf, j) ==>
+            (#[trigger] st.tp[(cpg(st, j), coff(st, j) + k)]).is_init()
+            && st.tp[(cpg(st, j), coff(st, j) + k)].value() == wval(obj(hs[0], j), hs[0].addr, k),
+        // E7 of the next minor collection, and minor_collect's rs_ok.
+        rs_ok_but(hs.last(), rem_bytes(ol, cps.last()), xs.last()),
+        rs_ok(hs.last(), rem_bytes(ol, cp3)),
+        // E6's tiling.
+        otiled(c, oc2, hs.last(), ol, oms.last()), obounds(oc2, hs.last(), ol), oapart(hs.last(), ol),
+
 --- theorem_minor_collection  (gc/src/gspec.rs)
 pub proof fn theorem_minor_collection(ap: Program2, cb: Seq<u16>, s: State2, n0: int,
                                       c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, rem: spec_fn(int) -> bool,
@@ -876,11 +998,6 @@ pub proof fn lemma_rs_alloc(h1: Heap, h2: Heap, yb: int, o: HeapObj)
         forall|i: int| 0 <= i < h1.addrs().len() ==> #[trigger] h2.addrs()[i] == h1.addrs()[i],
         forall|a: usize| h1.card_marked(a) ==> #[trigger] h2.card_marked(a),
     ensures rs_inv(h2, yb),
-
---- lemma_same_abstraction  (gc/src/shrink.rs)
-pub proof fn lemma_same_abstraction(c: Ctx, o: AObj)
-    requires obj_ok(o), htag(hdr(o)) == STACK_TAG, red(c, o) > 0,
-    ensures same_abstraction(o, cimg(c, o)), stop(cimg(c, o)) == stop(o) - red(c, o), slen(cimg(c, o)) == slen(o) - red(c, o),
 
 --- lemma_sw_spec  (gc/src/swbridge.rs)
 pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ctx, h: H, st: St, rptr: *mut usize,
