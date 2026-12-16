@@ -3644,9 +3644,12 @@ void TwoSpaceHeap::rust_gen_fresh_page(Chunk* spare) {
 // next minor collection collects the survivors again. With whole-page
 // promotion every minor collection takes at least one page into the old
 // space; on small heaps that page is mostly empty (SMALLHEAPS.md section 2).
+// P is capped at 50, the largest value measured (SMALLHEAPS.md sections 4
+// and 5.10): a page kept young keeps at least half of it free, so the next
+// allocation finds room in its tail.
 static word rust_gen_age_pct() {
   static word value = -1;
-  if (value < 0) value = Utils::min<word>(rust_gen_env("TOIT_SANDBOX_GC_AGE_PCT", 0), 100);
+  if (value < 0) value = Utils::min<word>(rust_gen_env("TOIT_SANDBOX_GC_AGE_PCT", 0), 50);
   return value;
 }
 

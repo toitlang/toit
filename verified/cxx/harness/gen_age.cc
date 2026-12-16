@@ -38,8 +38,8 @@
 //     word (gage::theorem_aging_remembered: each is a survivor's new
 //     address on the kept page; the property is checked whatever it is),
 //     the card bytes as the card scan read them ANY bytes (cp0);
-//   - the aging percentage: any value in [0, 100] (rust_gen_age_pct's
-//     clamp; a stub).
+//   - the aging percentage: any value in [0, 100] (rust_gen_age_pct caps
+//     it at 50; a stub, more general than the VM).
 // The pages are integer addresses with no memory behind them (page k at
 // (16 + k) * PAGE): a read or write of any page word by the code under test
 // is an invalid-pointer dereference, which ESBMC's pointer checks report;
@@ -100,8 +100,8 @@ void ObjectMemory::free_chunk(Chunk* chunk) {
   CXXV_ASSERT(nfreed < 4, "aging_relink: a bounded number of pages is freed");
   freed[nfreed++] = chunk;
 }
-// TOIT_SANDBOX_GC_AGE_PCT (a knob read from the environment, clamped to
-// [0, 100]): any value.
+// TOIT_SANDBOX_GC_AGE_PCT (a knob read from the environment, capped at
+// 50): any value in [0, 100], a superset of what the VM uses.
 static word cxxv_age_pct;
 static word rust_gen_age_pct() { return cxxv_age_pct; }
 #include "gen_age.inc"
