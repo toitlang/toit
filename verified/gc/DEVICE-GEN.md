@@ -25,6 +25,15 @@ scheduler thread. Without that: mark-scan + fused-slide + page-bounds
 quota is allowed by the texts only where E6 holds; a prototype gained
 nothing. Next proof item: a 256-entry mark stack (half a day).
 
+**Stage 3** (section 19, branch `gc/mark-stack-256`): counted, 256
+entries do not help (every dl full collection still overflows: Toit's
+500-element arraylets push up to 511 entries); a 512-entry stack is
+proved (crate feature `mark-stack-512`, verified in `check.sh` as the
+experimental device configuration) and gives B's collector (C: 0.69x the
+C++ GC cycles, longest 28.9 ms) with 2.7 KB of the C6's scheduler stack
+left (B: 0.7 KB, A: 4.2 KB). Before it ships: collections also run on
+the NimBLE host task (4 KB) and under mbedTLS's allocation hook, unmeasured.
+
 Short version (section 9): the classic-ESP32 rig boards were absent, so
 the device runs are on the ESP32-C6 with a classic ESP32's free memory.
 The proved compacting collector alone costs 3.1-11x the C++ collector's
@@ -806,6 +815,12 @@ GC Mcyc per workload (median of 3; x the C++), `logs/summary-best.md`:
 | me-y0a25 | | | | | | | | 41 (1.67) | 440 (1.45) | 948 (1.07) | 34.8 / 46.9 | 664 |
 | **A** | 145 (0.62) | 313 (1.17) | 317 | 40 (0.37) | 7 (0.42) | 179 (1.09) | 97 (1.00) | 29 (1.18) | 342 (1.12) | **781 (0.88)** | **25.0 / 35.1** | 652 |
 | **B** | 111 (0.47) | 150 (0.56) | 181 | 40 (0.37) | 7 (0.38) | 170 (1.04) | 101 (1.04) | 25 (1.01) | 334 (1.10) | **579 (0.65)** | **20.2 / 28.9** | 712 |
+| **C** (stage 3, section 19) | 112 (0.48) | 203 (0.76) | 183 | 40 (0.38) | 11 (0.63) | 167 (1.02) | 84 (0.87) | 24 (0.97) | 330 (1.09) | **617 (0.69)** | **21.0 / 28.9** | 704 |
+
+(C = the six other features + `mark-stack-512`: B's per-collection cost
+with a 2 KB mark stack instead of 4 KB; its runs are stage 3's, where A
+and B measured 751 / 667 Mcyc over the six trusted workloads (dl60's
+number of compactions varies by run): section 19.)
 
 (`*`: the C++ collector runs out of memory on dl90 in every run; the
 proved configurations complete it.)
@@ -932,4 +947,167 @@ obligation: months).
   waste, policy young space, slot room 256) plus `mark-scan`,
   `fused-slide`, `page-bounds` (A, verified as a subset), and
   `large-mark-stack` once the scheduler threads' stacks are 4 KB larger or
-  a 256-entry stack is proved (B).
+  a 256-entry stack is proved (B). *Stage 3 (section 19): 256 entries do
+  not help; a 512-entry stack is proved and measured (C).*
+
+# Stage 3: the mark stack's size (branch `gc/mark-stack-256`)
+
+Branch `gc/mark-stack-256` from `gc/gen-device-pause` (144a89b6b), a SIDE
+branch. Durable copy, scripts and logs:
+`opentoit-sandbox-artifacts/gc-gen-device/mark-stack/` (`README.md`
+there). Board: the ESP32-C6 again, the earlier procedure (`guard.sh`
+before every flash, full erase, no WiFi, no dump); the classic-ESP32 and
+S3 rig boards were absent (`/dev/ttyEsp32*` missing).
+
+## 19. How deep the trace goes, and a 512-entry mark stack [measured, proved]
+
+**Counting.** A MEASUREMENT-ONLY patch (`scripts/mkpatch-ms.sh`, never
+committed): three counters in `verified/gc/src` (the stack's high-water
+mark after a push in `mark_val`, the refused pushes, the passes of
+`drain_all`'s rescan loop), taken after every collection by
+`ObjectHeap::gc` and printed per heap and kind (`GCMS`), with the least
+free stack of each scheduler thread (`GCMSSTACK`,
+`uxTaskGetStackHighWaterMark` of the tasks `Thread::spawn` made). Up to a
+stack's first refused push the trace pushes the same entries whatever
+the size, so with an unbounded stack a collection overflows a stack of S
+entries exactly when its high-water mark exceeds S.
+
+*Host first* (32-bit, 4 kB pages, the stack forced to 16,384 entries,
+`me-y0a25`, one run; `logs/host32-depth-ub*.txt`): largest high-water mark
+of the full / minor collections and the full collections above 64 / 128 /
+256 / 512 entries: dl30 305 / 181, 71 / 70 / 70 / 0 of 72; dl60 508 / 256,
+33 / 32 / 32 / 0 of 34; dl90 508 / 305, 15 / 14 / 13 / 0 of 16 (4 of 90
+minor collections above 256); steady40 223 (2 / 1 / 0 of 3); alloc30 100;
+alloc20x3 65-74; service20x2 95-96; gc-strings 105 (120 of 195 above 64);
+gc-worker 32. The deep stacks are Toit's arraylets: a `List` of more
+than 500 elements is backed by 500-element arrays, and scanning one
+pushes every fresh element (dl30-dl90 hold 256, 512, 768 records); 512
+is the first power of two above an arraylet and its path.
+
+*On the C6* (3 runs each; `scripts/msum.sh`, `logs/msum.md`): with 1,024
+entries (B) the largest marks are 305 / 511 / 508 (dl30 / dl60 / dl90,
+full) and 234-255 (minor); collections above 64 / 128 / 256 / 512, summed
+over 3 runs: dl30 459 / 246 / 207 / 0, dl60 595 / 235 / 212 / 0, dl90 352
+/ 162 / 147 / 0. With 64 entries (A) each of them rescans exactly once
+(rescans dl30 459, dl60 595, dl90 352; refused pushes 53,907 / 107,726 /
+105,831; alloc30 4, steady40 4, alloc20x3 27, service20x2 66, gc-strings
+360, gc-worker 0). With 256 entries (`xu-`: the size forced by the
+patch, NOT proved, measurement only): every dl full collection still
+rescans once (207 / 164 / 140), and the trace is no faster than A's
+(dl90 compaction 5,604 kcyc against A's 5,146; longest 38.9 ms). With 512
+(C): no refused push and no rescan in any workload; the largest mark is
+511 (dl60), one entry short of the limit.
+
+So 256 is not worth a proof; **512 is the size**: B's trace for half B's
+stack.
+
+**What it costs.** The mark stack is `[usize; MSTACK]` in the trace's
+frame (`itrace::trace_ip`; `mark::mark` has its own, never at the same
+time): 4 bytes per entry on the devices, 8 on LP64 hosts. 64 / 128 / 256 /
+512 / 1,024 entries: 256 B / 512 B / 1 KB / 2 KB / 4 KB. `trace_ip`'s frame:
+C6 under 400 B (A), 2,176 B (C), 4,224 B (B); classic ESP32 (`entry`)
+432 / 2,224 / 4,272 B. Collections run on the thread that asks for them:
+the scheduler threads (one per core, `OS::num_cores()`; 8 KB each,
+`Scheduler::start_thread`, raised from 4 KB for SD-card mounting; the C6
+has one, the classic ESP32 two). Least free stack of the C6's scheduler
+thread (minimum of 3 runs): A 4,160 B, 256 entries 3,744 B, **C 2,688 B**
+(2,800 in two runs), B 736 B. Classic ESP32: not measured (no board);
+its frame grows by the same 1.8 KB.
+
+**Proved** (commit 4a5455593): crate feature `mark-stack-512`
+(`verified/gc/Cargo.toml`; `MSTACK` 512, `lemma_mask` by `bit_vector`
+for 512; with `large-mark-stack` as well `MSTACK` is defined twice and
+the crate does not compile); the experimental Kconfig string accepts it.
+`verified/gc/check.sh` now verifies a third configuration, the
+experimental device features (`DEVICE_FEATURES`: the hosts' seven with
+`mark-stack-512` for `large-mark-stack`), at both widths: 949 verified,
+0 errors (64 and 32 bits; default 942, hosts 949); `verified/check.sh`'s
+rlimit-margin reads its JSON (`gc-dev-64`, `gc-dev-32`: largest
+`fin::fin_node` 39.8 %, as in the default configuration).
+`verified/check.sh --only verus,verus32,verus-cargo,verus-gc,rlimit-margin,audit`:
+passed (`logs/check-sections.log`); no new section, so `verified/gate.sh`
+is unchanged. No assume, admit, external_body or trusted text added (a
+`compile_error!` for the exclusion was an unlisted plain-Rust item for the
+audit, so the double definition does the job instead); no rlimit
+changed. Stress: section 19's last paragraph.
+
+**A, B, C on the C6** (`me-y0a25`, the evacuating combined mode with aging
+25 % and tails as waste; A = mark-scan + fused-slide + page-bounds, B =
+all seven with the 1,024-entry stack, C = the six others +
+`mark-stack-512`; all three with the counters, 3 runs each, the C++
+collector's runs of section 16 as the reference; `logs/summary-abc.md`,
+`logs/featcmp-abc.md`):
+
+| config | 6 trusted GC Mcyc (x C++) | gc-strings / gc-worker | dl90 compaction kcyc (trace) | dl30 evacuation | dl60 minor | longest ms (6 / all) | least free stack | peaks KB | wall s (6) | toit.bin (classic ESP32, `xn-`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| C++ (`gen`) | 889 | 25 / 304 | | | | 15.9 / 20.7 | | 444 | 46.65 | 1,464,160 (default build) |
+| A | 751 (0.84) | 29 / 334 | 5,146 (2,698) | 1,800 | 223 | 25.1 / 35.0 | 4,160 | 664 | 47.66 | 1,493,008 |
+| B | 667 (0.75) | 24 / 356 | 4,234 (1,552) | 1,383 | 197 | 21.0 / 28.8 | 736 | 664 | 46.52 | 1,493,776 |
+| **C** | **617 (0.69)** | 24 / 330 | **4,253 (1,554)** | 1,382 | 201 | **21.0 / 28.9** | **2,688** | 704 | 45.93 | 1,493,776 |
+| 256 (`xu-`, unproved) | 665 (0.75) | 24 / 354 | 5,604 (2,905) | 1,909 | 206 | 27.9 / 38.9 | 3,744 | 700 | 46.72 | |
+
+C is B per collection (compaction, evacuation, trace within 0.5 %; the
+longest collection 28.9 against 28.8 ms). The totals of dl60 and dl90
+depend on how many compactions a run makes, which varies by run (B's dl60:
+26 compactions in section 16, 72 here; the medians of 3 above): compare
+the per-collection columns. C against A: full collections -17 to -23 %
+(dl90 compaction 5,146 -> 4,253 kcyc, its trace -42 %; dl30 evacuation
+-23 %), the longest collection 35.0 -> 28.9 ms (-17 %), the six trusted
+workloads 751 -> 617 Mcyc (0.82x; 0.84x -> 0.69x the C++ collector),
+gcload 1.17 / 1.10x -> 0.97 / 1.09x the C++; minor collections equal
+within noise; firmware +768 B; 1,472 B less free stack.
+
+**Is C shippable, from the stack's point of view?** There is no written
+margin rule: the repository has none, ESP-IDF's RAM guide says to size a
+stack from its high-water mark and "allow some safety margin", and the
+builds detect an overflow only by the FreeRTOS canary at a context switch
+(`CONFIG_FREERTOS_CHECK_STACKOVERFLOW_CANARY`, no end-of-stack
+watchpoint), i.e. after memory next to the stack was overwritten. On the
+scheduler thread C leaves 2.7 KB of 8 (33 %) on these workloads, against
+B's 0.7 KB (9 %): by that measure C is shippable and B is not. **But a
+collection does not run only there** [read in the code, not measured]:
+`Scheduler::gc` collects the idle processes on the calling thread
+(`scan_gc_targets`), and it is called (a) from mbedTLS's allocation hook
+(`src/resources/tls.cc`, `tagging_mbedtls_calloc`: when a `calloc` fails
+inside a handshake, i.e. nested under mbedTLS's frames of 1.1-1.4 KB
+each), (b) from BLE callbacks on the NimBLE host task
+(`src/resources/ble_esp32.cc`, `BleCallbackScope::gc`;
+`CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=4096`), (c) from `toit_gc()`
+(`src/messaging.cc`, external C code). C adds 1.8 KB to each of those
+paths; on a 4 KB NimBLE task a 2.2 KB trace frame alone is half the stack.
+So C needs, before it ships: the least free stack measured on those paths
+(a handshake with the calloc hook firing; a BLE callback collecting), or
+those callers changed to have a scheduler thread collect (a C++ change
+outside this branch). The same question stands, smaller, for A and for the
+default device collector (64 entries), whose collection on the NimBLE task
+has not been measured either.
+
+**Stress** (`scripts/bench_crate.sh`, a copy of
+`gc-generational/bench_crate.sh` with `FEATURES`: the device
+configuration, 2 widths x 3 crate names x 4 seeds; `logs/bench-crate-dev.log`):
+24 runs, 618 functions each, none failed; widest `fin::fin_node`
+11.6-39.8 % of its limit, then `places::do_obj` 33.9 %, `weak::weak_live`
+33.8 %; every function under 40 % in every run.
+
+**Default build unchanged.** The default device staticlib
+(`device-runtime,checked-loop,sandbox-gc`, xtensa-esp32 and thumbv7m)
+is identical after normalization to 5447d5a63's
+(`gc-generational/cmpcode.sh`, `logs/cmpcode.log`); the default
+classic-ESP32 firmware (`f2`) against the base 144a89b6b's
+(`scripts/cmp-loaded.sh f2base f2`, `logs/cmp-loaded.log`): 16 loaded
+sections identical, `.flash.appdesc` differs in the version string only
+(`v2.0.0-1473-g144a89b6b` / `...-dirty`).
+
+**Classic ESP32**: built (`xn-me-y0a25+all6.m512` for the size,
+`x-me-y0a25+all6.m512` with statistics for the rig), not run. To run:
+`scripts/run-gen.sh b1 esp32 x-gen x-me-y0a25+all6.m512` (and b2), and
+`mkpatch-ms.sh`'s counters (an `xm-` build) for the two scheduler
+threads' least free stack.
+
+**Recommended device configuration, IF the owner approves the PROPOSED
+texts**: section 18's, with C's features (`mark-scan fused-slide
+page-guess page-shift page-bracket page-bounds mark-stack-512`) once the
+collections outside the scheduler threads are measured or moved (above);
+A until then. Not measured: A + `mark-stack-512` without the three
+lookup features that are slower alone (section 13); it would need its own
+Verus configuration.
