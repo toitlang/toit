@@ -1255,3 +1255,62 @@ Reading:
   5 % (alloc30 12.53-13.45 s, gc-strings 5.09-5.52 s) are within the
   layout noise of separate builds; steady40 and service20x2 (+20 % to
   +97 %) are not.
+
+## 22. Classic ESP32: perfbench and soaks [measured]
+
+**Perfbench** (`progs/suite/perfbench.toit` with its provider, 3 runs per
+configuration, no ballast; per benchmark the median of the per-run
+medians, against gen, and in parentheses the spread of the per-run
+medians; `logs/perf-e1.md`):
+
+| bench | gen (us) | comp | me | A | C |
+|---|---:|---:|---:|---:|---:|
+| rpc-200 | 366,426 (0.8 %) | 0.98 | 1.07 | 1.05 | 0.96 |
+| rpc-echo-50 | 105,162 (0.7 %) | 0.97 | 1.08 | 1.12 | 1.00 |
+| yield-2k | 21,687 (1.4 %) | 1.00 | 1.01 | 1.02 | 1.02 |
+| tasks-1k | 242,108 (0.3 %) | 1.00 | 1.00 | 1.00 | 1.00 |
+| tison-2k | 68,006 (0.2 %) | 1.03 | 1.04 | 1.00 | 0.98 |
+| json | 300,156 (1.0 %) | 0.89 | 0.93 | 0.93 | 1.00 |
+| json-encode-30 | 95,880 (0.5 %) | 0.98 | 0.95 | 0.94 | 0.98 |
+| json-decode-30 | 165,466 (0.4 %) | 0.88 | 1.03 | 0.99 | 1.14 |
+| map-set | 112,739 (0.5 %) | 0.93 | 1.08 | 0.97 | 1.02 |
+| map-int-1k | 52,964 (1.3 %) | 0.98 | 0.99 | 0.94 | 0.94 |
+| set-str-1k | 32,952 (0.1 %) | 0.94 | 0.94 | 0.92 | 0.91 |
+| interp-1k | 13,311 (1.5 %) | 0.99 | 0.95 | 0.94 | 0.95 |
+| strings | 139,138 (0.3 %) | 1.01 | 0.99 | 0.97 | 1.04 |
+| gc-n (perfbench + provider heaps) | 1,291 | 0.16 | 0.21 | 0.19 | 0.20 |
+| gc-Mcyc | 149.7 | 0.72 | 0.77 | 0.64 | 0.62 |
+
+The per-run medians of one firmware agree within 0-1.6 %. With the room
+the perfbench container has (it is the only workload), every proved
+configuration collects 5-6x less often than the C++ collector and spends
+0.62-0.77x its GC cycles (C6: 0.10-0.11x the collections, 0.19-0.29x the
+cycles). The benchmark times lie between 0.88x and 1.14x; the GC share of
+these benchmarks is small (150 Mcyc = 0.6 s over the whole set), so
+differences of this size between separate builds are the classic ESP32's
+flash-cache layout noise (DEVICE-GEN's brief: tison 63 against 86 ms from
+a code shift alone), not the collector: no benchmark is clearly faster or
+slower. The compacting collector is NOT 1.20-1.60x slower here (the
+gc-all-device result of an earlier compacting collector): 0.88-1.03x.
+
+**Soaks** (the gendrv list again and again for 15 minutes on one boot,
+`progs/gendrv/gendrv-soak.toit`, no ballast; one soak per configuration;
+the capture ends at 20 minutes; `logs/soak-e1.txt`):
+
+| config | boots | rounds | workloads | failed (not dl90) | dl90 failed | crashes | system-process OOM restarts | GC Mcyc | longest ms | least free / largest block at a collection KB | free after a round KB (first, last) |
+|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---|---|
+| gen | 1 | 15 + end | 144 | 4 (dl60) | 16 of 16 | 0 | 0 | 31,732 | 16.4 | 0.7 / 0.3 | 113 -> 84 |
+| A | 2 | 11, restart, 6 | 160 | 8 (5 dl60, 2 alloc20x3, 1 garbled line) | 18 | 0 | **1 (after round 11)** | 71,592 | 29.7 | 1.5 / 0.5 | 90 -> 73 (first boot) |
+| C | 2 | 12, restart, 6 | 166 | 11 (7 dl60, 4 alloc20x3) | 19 | 0 | **1 (after round 12)** | 67,369 | 25.7 | 2.5 / 0.6 | 94 -> 82 |
+
+No panic, Guru Meditation or stack overflow in any soak. **But both
+proved configurations restarted once**: "Out of memory in system process;
+restarting to attempt to recover." (a deep-sleep reset; the heap report
+just before it shows the system process's heap at 8 pages, 32 KB), after
+about 13 minutes, when a dl60 workload had taken the memory. The free
+memory after a round falls by about 2 KB per round with every collector
+(gen 113 -> 84 KB; the C6 showed the same, not the collector's), so the
+proved configurations, which start each round about 20 KB lower, reach
+the system process's limit within the 15 minutes and the C++ collector
+does not. On the C6 (ballast to 128 KB) no soak restarted. The C++
+collector's dl60 failed in 4 of 16 rounds (C6: 8 of 17).
