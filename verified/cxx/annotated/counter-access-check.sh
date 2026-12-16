@@ -70,6 +70,11 @@
 #                 TOIT_SANDBOX_RUST_GC_GEN, hosts only: the definitions of
 #                 the TOIT_SANDBOX_RUST_GC_GEN_ENABLED block too, so the
 #                 rust_gen_* glue; reference configuration host-rgc);
+#   host-rgc-all  host-rgc-evac with the minor collection too (all four
+#                 CMake options, as build/host-all: the code under
+#                 TOIT_SANDBOX_RUST_GC_GEN inside the sweep and evacuation
+#                 glue, apply_sweep's generational block; reference
+#                 configuration host-rgc-evac; skipped with it);
 #   esp32         the device configuration (env.sh device_cxx_flags: the
 #                 firmware's defines, so the TOIT_FREERTOS/TOIT_ESP32
 #                 branches);
@@ -81,7 +86,8 @@
 # watched function (a header's inline function is parsed in every unit
 # that includes it), and of those only the ones whose preprocessed text
 # differs from the reference configuration's (host-rgc: host;
-# host-rgc-sweep: host-rgc; host-rgc-evac: host-rgc-sweep; host-rgcgen:
+# host-rgc-sweep: host-rgc; host-rgc-evac: host-rgc-sweep; host-rgc-all:
+# host-rgc-evac; host-rgcgen:
 # host-rgc; esp32-rgcall:
 # esp32; esp32-rgc: esp32-rgcall): the same tokens give the same accesses,
 # already found there. The other Kconfig options of the collector only
@@ -162,32 +168,32 @@ rust_gc_gen_defines() {
 }
 
 # The compiler flags of the units $3... of root $1 in configuration $2
-# (host, host-rgc, host-rgc-sweep, host-rgc-evac, host-rgcgen or a device
+# (host, host-rgc, host-rgc-sweep, host-rgc-evac, host-rgc-all, host-rgcgen or a device
 # target), one line per unit
 # ("UNIT FLAGS", the flags quoted), into $WORK/flags.CONFIG; status 3 when
 # the device configuration is missing.
 unit_flags() {
   local root="$1" config="$2" unit flags=() extra=() sweep=() evac=()
   shift 2
-  if [ "$config" = host-rgc ] || [ "$config" = host-rgc-sweep ] || [ "$config" = host-rgc-evac ] || [ "$config" = host-rgcgen ]; then
+  if [ "$config" = host-rgc ] || [ "$config" = host-rgc-sweep ] || [ "$config" = host-rgc-evac ] || [ "$config" = host-rgcgen ] || [ "$config" = host-rgc-all ]; then
     mapfile -t extra < <(rust_gc_defines "$root") && [ ${#extra[@]} -gt 0 ] || return 1
   fi
-  if [ "$config" = host-rgc-sweep ] || [ "$config" = host-rgc-evac ]; then
+  if [ "$config" = host-rgc-sweep ] || [ "$config" = host-rgc-evac ] || [ "$config" = host-rgc-all ]; then
     mapfile -t sweep < <(rust_gc_sweep_defines "$root")
     [ ${#sweep[@]} -gt 0 ] || return 3
     extra+=("${sweep[@]}")
   fi
-  if [ "$config" = host-rgc-evac ]; then
+  if [ "$config" = host-rgc-evac ] || [ "$config" = host-rgc-all ]; then
     mapfile -t evac < <(rust_gc_evac_defines "$root")
     [ ${#evac[@]} -gt 0 ] || return 3
     extra+=("${evac[@]}")
   fi
-  if [ "$config" = host-rgcgen ]; then
+  if [ "$config" = host-rgcgen ] || [ "$config" = host-rgc-all ]; then
     local gen=()
     mapfile -t gen < <(rust_gc_gen_defines "$root") && [ ${#gen[@]} -gt 0 ] || return 1
     extra+=("${gen[@]}")
   fi
-  if [ "$config" = host ] || [ "$config" = host-rgc ] || [ "$config" = host-rgc-sweep ] || [ "$config" = host-rgc-evac ] || [ "$config" = host-rgcgen ]; then
+  if [ "$config" = host ] || [ "$config" = host-rgc ] || [ "$config" = host-rgc-sweep ] || [ "$config" = host-rgc-evac ] || [ "$config" = host-rgcgen ] || [ "$config" = host-rgc-all ]; then
     vm_cxx_flags "$root"
     flags=("${VM_CXX_FLAGS[@]}" "${extra[@]}" -DTOIT_VERIFICATION_EPOCH=0)
     for unit in "$@"; do
@@ -399,6 +405,11 @@ found_set() {
         scan "$root" host-rgc-evac "${cunits[@]}" > "$WORK/found.host-rgc-evac" || return 1
         echo "note: host-rgc-evac: ${#cunits[@]} of ${#dunits[@]} units parsed"
         sort -u "$WORK/found" "$WORK/found.host-rgc-evac" -o "$WORK/found"
+        unit_flags "$root" host-rgc-all "${dunits[@]}" || return 1
+        mapfile -t cunits < <(changed_units "$root" host-rgc-all host-rgc-evac "${dunits[@]}")
+        scan "$root" host-rgc-all "${cunits[@]}" > "$WORK/found.host-rgc-all" || return 1
+        echo "note: host-rgc-all: ${#cunits[@]} of ${#dunits[@]} units parsed"
+        sort -u "$WORK/found" "$WORK/found.host-rgc-all" -o "$WORK/found"
       elif [ "$r" != 3 ]; then
         return 1
       fi

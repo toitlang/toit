@@ -79,6 +79,7 @@ gen-glue-age pages reviewed the minor collection's aging glue (TOIT_SANDBOX_RUST
 gen-glue-cards pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
 gen-glue-fresh pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
 gen-glue-full pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
+gen-glue-full branches toit::TwoSpaceHeap::rust_gen_after_full reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices (its verify-mode check is #ifndef TOIT_FREERTOS)
 gen-glue-is-old pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
 gen-glue-old-reserve pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
 gen-glue-old-tables pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
@@ -86,7 +87,12 @@ gen-glue-relink pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC
 gen-glue-reserve pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
 gen-glue-running pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
 gen-glue-skipped pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
+gen-glue-skipped branches toit::TwoSpaceHeap::rust_gen_after_full reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices (its verify-mode check is #ifndef TOIT_FREERTOS)
 gen-glue-young-table pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
+# The sweep policy with the old pages' tails as waste (mc-mutants/sweep-tails.sh):
+# compiled with the sweep, evacuation and minor collection's options, all
+# hosts only.
+gc-sweep-tails pages reviewed the sweep policy's tails-as-waste knob (TOIT_SANDBOX_RUST_GC_SWEEP, _EVACUATE and _GEN, hosts only), not compiled for the devices
 
 # --- Covered by a device job of another family.
 initial-task-capacity pages covered-by initial-task-capacity-freertos/ILP32 the same harness with TOIT_FREERTOS: 32-bit words, 4 KB pages
