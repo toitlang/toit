@@ -42,10 +42,11 @@ Tags: **[measured]** (script and log named), **[tested]**, **[read]**,
   evacuation, (b) a mid-page young boundary, (c) the tail nursery need new
   proofs of 6-10 agent-weeks each and change T1/T2 more.
 - **Prototypes** (section 4): aging + tails-as-waste in the sweep mode
-  (`msweep:a50+ac+wt`) meets the abandon criterion on the device proxy:
-  **alloc 100 1.98x instructions at 0.97x peak pages, 3 x alloc 200 1.21x at
-  1.20x** (steady 1.18x / 0.96x, service 1.67x / 1.04x, alloc 800 0.53x /
-  1.35x). Aging alone: alloc 100 0.97x / 1.45x, 3 x alloc 200 0.62x / 1.47x.
+  (`msweep:a50+ac+wt`) meets the abandon criterion on the device proxy, at
+  its border: **alloc 100 1.98x instructions at 0.97x peak pages, 3 x alloc
+  200 1.21x at 1.20x** (prototype v2, which also had the glue savings (e));
+  the committed code (without (e)) 2.03x / 0.97x and 1.27x / 1.18x (steady
+  1.18-1.28x / 0.96x, service 1.67x / 1.04x, alloc 800 0.53-0.58x / 1.35x). Aging alone: alloc 100 0.97x / 1.45x, 3 x alloc 200 0.62x / 1.47x.
   On the 64-bit host (32 kB pages) no option meets it: aging trades the full
   collections for heavier minor collections (alloc 100 8.1x -> 8.9x at peak
   2.0 -> 1.5x; with `wt` 9.8x at 1.0x). Large heaps: aging is neutral or
@@ -338,7 +339,7 @@ page-tail variants paid only with card marking on large heaps.
 |---|---|---|---|---|
 | (d) aging | memory -35-48 %, time -38..+15 % | memory -25-70 %, time -10..+170 % | none required; two facts (5.3) about 1 week to make theorems | 5 sentences (E7, scope, T2 relink and cards) |
 | (P) tails as waste | memory to 0.96-1.35x of the C++, time x1.5-2.4 | memory to 1.0x, time x1.2-1.9 | none | none |
-| (d) + (P) | **meets the criterion** (alloc 100 1.98x / 0.97x, 3 x 200 1.21x / 1.20x) | does not (9.8x / 1.0x) | as (d) | as (d) |
+| (d) + (P) | **meets the criterion, at its border** (alloc 100 1.98-2.03x / 0.97x, 3 x 200 1.21-1.27x / 1.18-1.20x) | does not (9.8x / 1.0x) | as (d) | as (d) |
 | (e) glue | under 5 % | under 10 % | none | none (model-checker jobs) |
 | (a) tail evacuation | as (d)+(P) in memory, time as (d) [estimate] | about 1.9x / 1.0-1.3x [estimate] | 6-10 agent-weeks | T2 relink, E6 citation |
 | (b), (c) mid-page boundary | as (a) | as (a) | 6-10 agent-weeks | E6, E8, T2 fresh page |
@@ -486,12 +487,21 @@ In the crate's vocabulary (`gen`, `gscan`, `gmin`, `tiling`):
 
 ### 5.4 Tests [tested]
 
-`build/host-all` (all four CMake options), verify mode:
-- sandbox ctests (`scripts/ctests.sh`, `TAG=age`) with
-  `AGE_PCT=50 WASTE_TAILS=1`: see `logs/ctest-summary.txt`;
-- the whole host ctest suite in both combined modes with aging on: see
-  `logs/rust-gc-all-*.log`.
-(Results in section 7.)
+`build/host-all` (all four CMake options) at 0fe6ba8ae, verify mode
+(`logs/ctest-summary.txt`, `logs/ctest-*.log`, `logs/rust-gc-all-*.log`):
+- sandbox ctests with `AGE_PCT=50 WASTE_TAILS=1`: `rust-minor-sweep-all`
+  **212/212**, `rust-minor-evacuate-all` **212/212**; the `minor-test.toit`
+  runs among them use `rust-inplace-minor-all` with a one-page young space,
+  so aging also ran with compacting full collections (`stress`: 160 of 210
+  minor collections aged, checked after every collection);
+- forced (`AGE_PCT=75 WASTE_TAILS=1 YOUNG_KB=32 GEN_FULL_EVERY=5
+  SWEEP_FORCE=cycle`): 211/212 in both modes, the failure
+  `cli/large-array-chain-snapshot`'s verify-mode timeout at 120 s, which
+  GENSWEEP.md 5 records for the same forced configuration without aging;
+- the whole host suite (`-LE flaky`, without `udp-reuse-port-test`) with
+  `AGE_PCT=50 WASTE_TAILS=1`: `rust-minor-sweep-all` **1316/1316**,
+  `rust-minor-evacuate-all` **1316/1316**;
+- default configuration (both knobs off): see section 7.
 
 ### 5.5 Model-checker jobs whose extracted code changed
 
@@ -534,4 +544,40 @@ holds the aging branch, is not extracted; `rust_gen_relink`,
 
 ## 7. What remains, and checks
 
-(Filled in at the end of the stage.)
+**Checks at 0fe6ba8ae** (section 5.4 for the knobs on): default
+configuration (both knobs off), verify mode, sandbox ctests:
+`rust-minor-sweep-all` **212/212**, `rust-minor-evacuate-all` **212/212**.
+No file under `verified/` but this document changed: no proof, no Rust, no
+trusted text, no `TRUSTED.toml` entry, so `verified/gc/check.sh`,
+`verified/check.sh --only verus,...` and the device staticlib comparison
+(`gc-generational/cmpcode.sh`) have nothing new to check (the device
+staticlib is built from the unchanged crate; the C++ changes are in code
+compiled only with `TOIT_SANDBOX_RUST_GC_GEN`, hosts only).
+
+**Confirmation of the committed code** (`logs/I32`, `logs/I64`: measurement
+copies of 0fe6ba8ae, one run each, prints excluded): 32-bit alloc 100
+`msweep` 0.91x / 2.76x, `msweep:a50` 1.03x / 1.45x, `msweep:a50+wt` 2.03x /
+0.97x, `mevac:a50+wt` 1.57x / 1.28x; 3 x alloc 200 1.06 / 1.61, 0.70 / 1.46,
+1.27 / 1.18, 0.94 / 1.44; 64-bit alloc 100 8.2x / 2.0, 8.9x / 1.5, 9.8x /
+1.0 (instructions / peak pages against the C++): the prototype's numbers
+within the glue savings of (e).
+
+**What remains.**
+1. The owner's decision on section 5.2's wording before aging can be the
+   default anywhere; then the theorems of 5.3 and a `rust_gen_age_cards`
+   model-checker job.
+2. Re-runs (not done here, the queue is full) of the `gc-rebuild` policy
+   jobs, whose extracted `rust_sweep_decide` changed text (5.5).
+3. A default for devices: `msweep` with `AGE_PCT=50` and `WASTE_TAILS=1` for
+   4 kB-page builds measured best (section 4); `WASTE_TAILS` must stay off
+   for large heaps (longest pause 1.4-2.7x), so a device default needs a
+   size bound for it (for example only while the heap is under 1 MB), not
+   measured here.
+4. The sandboxed tiny heaps' memory in the sweep modes (2-3x; section 6.2).
+5. The 64-bit tiny heaps: option (a), if desktops' 100 kB heaps matter.
+6. The earlier studies' minor-collection totals (GENSWEEP.md 6 and 8,
+   GENERATIONAL.md 15-16) include the print overhead of section 1.2 (about
+   32-37 Kinstr per minor collection); their ratios for workloads with many
+   minor collections are too high by that much. Not re-measured here except
+   for the small-heap set.
+7. Real-device confirmation on an ESP32 (this study is a host proxy).
