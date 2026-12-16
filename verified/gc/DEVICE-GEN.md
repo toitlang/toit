@@ -1288,8 +1288,9 @@ configuration collects 5-6x less often than the C++ collector and spends
 cycles). The benchmark times lie between 0.88x and 1.14x; the GC share of
 these benchmarks is small (150 Mcyc = 0.6 s over the whole set), so
 differences of this size between separate builds are the classic ESP32's
-flash-cache layout noise (DEVICE-GEN's brief: tison 63 against 86 ms from
-a code shift alone), not the collector: no benchmark is clearly faster or
+flash-cache layout noise (end-to-end times are bimodal between builds: a
+code shift of a few bytes alone has moved tison-2k between 63 and 86 ms),
+not the collector: no benchmark is clearly faster or
 slower. The compacting collector is NOT 1.20-1.60x slower here (the
 gc-all-device result of an earlier compacting collector): 0.88-1.03x.
 

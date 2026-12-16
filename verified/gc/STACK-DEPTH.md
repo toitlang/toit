@@ -176,10 +176,69 @@ bytes; the C6's scan path keeps 704). Branches (local, not pushed):
 
 ## 6. What remains
 
-- Classic ESP32 not measured (rig boards absent): run
-  `scripts/run-stk.sh` with an ESP32 `stk-` build on `b1` / `b2`.
+- *Classic ESP32: measured on 2026-12-16, section 7 (C overflows the BLE
+  task there).*
 - The TLS and pairing paths are static only (no WiFi, no pairing).
 - For C (or A) on the main line: hand off-thread collections to a
   scheduler thread (a request that a scheduler thread serves while the
   caller waits, as the cross-process collection already waits for
   preemption), or give the BLE and TLS threads about 6.5 / 7.5 KB.
+
+## 7. Classic ESP32 [measured] (branch `gc/esp32-classic`)
+
+Measured on a classic ESP32 (ESP32-D0WD-V3 rev v3.0, the CP2102N board
+`...e682e471...`; DEVICE-GEN.md section 20) with section 3's method:
+`stk-` builds of the same four configurations for `TARGET=esp32`
+(`scripts/stk.patch`, unchanged: it has no target-specific part), the driver
+`progs/gendrv/stkdrv-esp32.toit` (stkdrv-c6.toit without the ballast:
+gendrv's workloads with the passive 300 ms BLE scan loop; no connection,
+no pairing, no WiFi), one run per configuration, three for C.
+Scripts and logs: `opentoit-sandbox-artifacts/gc-gen-device/classic/`
+(`scripts/run-gen.sh`, `stksum.sh`; `logs/e1-stk-*.txt`, `logs/measured.md`).
+The classic ESP32 has two scheduler threads (both `Toit`): both are
+listed.
+
+| config | thread | stack | deepest collection | free at its entry | least free | faults |
+|---|---|---:|---:|---:|---:|---|
+| C++ | scheduler 1 / 2 | 8,192 | 1,568 / 1,504 | 6,304 | 4,592 / 4,640 | none |
+| C++ | BLE | 4,096 | 1,504 | 3,312 | 1,808 | none |
+| compacting | scheduler 1 / 2 | 8,192 | 1,616 / 1,584 | 6,384 / 6,304 | 4,464 / 4,544 | none |
+| compacting | BLE | 4,096 | 1,616 | 3,376 | 1,696 | none |
+| A | scheduler 1 / 2 | 8,192 | 2,144 / 2,128 | 6,304 / 6,384 | 3,984 / 3,968 | none |
+| A | BLE | 4,096 | 2,096 | 3,312 | **1,216** | none |
+| C | BLE | 4,096 | | 3,312 (others) | **overflow** | `***ERROR*** A stack overflow in task BLE has been detected`, at the first scan callback that collects, in 3 of 3 runs (5 overflows: each a reset, the stop pattern ended the capture) |
+| C | scheduler 1 / 2 (without BLE, 2 runs) | 8,192 | 3,984-4,128 | 6,304 / 6,384 | **2,080-2,256** | none |
+
+(C's scheduler threads: the same `stk-` firmware with the driver without
+the BLE scan, `progs/gendrv/gendrv.toit`, 2 runs,
+`logs/e1-stk-xn-me-y0a25+all6.m512-gendrv-r[12].txt`; the `gcstk` task
+calling `toit_gc()`: 3,888 deep.)
+
+- **C overflows the NimBLE host task on the classic ESP32**, as section 4's
+  static table predicted (any BLE callback: -1,776): measured, not only
+  computed. On the C6 the same path kept 96 bytes. C cannot ship on a
+  classic ESP32 without moving the collection off that thread (or about
+  1-2 KB more stack for it). On the scheduler threads C keeps 2.1 KB of
+  8 KB (C6: 2.7 KB).
+- The other three keep 1.2-1.8 KB on the BLE task's scan path (A the
+  least: 1,216 B; C6: 1,888) and 4.0-4.6 KB on the scheduler threads (C6:
+  4.6-5.4 KB).
+- Callers measured: the scan-report path enters `Scheduler::gc` with 3,312
+  bytes free (784 bytes of callers, static 1,600: the static bound counts
+  every BLE callback); the scheduler threads with 6,064-6,384 free (at most
+  2,128 bytes of callers; the C6: 1,760, so the 1.3x scaling of section 4
+  was conservative: 1.2x).
+- Measured collection depth against the static depth below `Scheduler::gc`
+  (section 2, ESP32 rows): C++ 1,568 (static 2,064: the static worst
+  path, a scavenge promoting into a fresh old-space chunk, did not occur),
+  compacting 1,616 (1,504 + an interrupt frame), A 2,144 (2,224), C 4,128 (4,016 + an interrupt frame): the
+  static numbers hold as upper bounds (within one interrupt frame).
+- FreeRTOS's own high-water mark (`hwm=` in the GCSTK lines) is not used:
+  the measurement's repainting of the free stack erases its history.
+
+Verdict for the classic ESP32 with the measured callers (need = callers +
+static collection + 250 B interrupt frame; margin = stack - need, bytes):
+scheduler threads (2,128 B of callers): C++ 3,750, compacting 4,310, A 3,590,
+C 1,798 (measured 2,080); BLE scan path (784 B): C++ 998, compacting 1,558, A 838, **C -954**
+(measured: overflow). The pairing and TLS paths stay static only (section
+4's ESP32 table: A -112 / 0, C -1,904 / -1,792).
