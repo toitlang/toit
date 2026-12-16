@@ -110,8 +110,10 @@ H-CARDS texts rewritten, and the owner's one document (section 5.11).
   `_evacuation`), `mark_running` and the core's blob stores export their
   card facts, the two readings of a card byte agree by a lemma; H-CARDS-U/T
   say exactly what the step model needs (`array_replace` with `dest ==
-  source` is reachable on hosts' checked loop); one owner document,
-  `trusted-texts-for-approval/README.md`.
+  source` is reached only by trusted programs on the hosts' checked loop,
+  with `TOIT_TRUSTED_CHECKED_LOOP`); one owner document,
+  `trusted-texts-for-approval/README.md`, reviewed independently
+  (`trusted-review-package/`) and corrected.
 - **Plan** (section 6): for devices, aging + `wt` needs no proof; the two
   facts its E7 argument cites are theorems (section 5.3). For desktops' tiny heaps the remaining gap is the minor collection's
   fixed cost and whole-page promotion with 32 kB pages; only (a) addresses
@@ -604,19 +606,25 @@ named), [model-checked] (the job, its verdict in sections 5.8 and 5.10),
    `trusted-texts-for-approval/README.md` section 2): "[assumed:
    **H-CARDS-U**: between two collections that ran, (a) a store by that
    code that puts a reference into a reference slot of an existing object
-   marks the card of the object's header, unless every reference to a
-   young object that the object holds in a reference slot afterwards it
-   held in one of its reference slots before (a copy within the object:
-   `array_replace` with `dest == source`, which the C++ primitive does not
-   mark); (b) the core writes only the running task's stack without a
+   marks the card of the object's header (by the end of the C++ call that
+   made the store: the set-up sites write a stack, then mark it), unless
+   every reference to a young object that the object holds in a reference
+   slot afterwards it held in one of its reference slots before (a copy
+   within the object: `array_replace` with `dest == source`, which the C++
+   primitive does not mark; reached only by trusted programs on the checked
+   loop); (b) the core writes only the running task's stack without a
    barrier, and that stack has its header's card marked before the core
    writes another stack: at a task switch (`Interpreter::v2_task_transfer`,
    src/interpreter_v2.cc 190), at every exit from the core (228), before a
    collection (`v2_gc`, 326), before a C++ primitive (565) and again after
-   a collection in its retry (547), and at stack growth (456); when a collection runs inside a stack growth
-   after that mark (and may clear it, T2), the old stack is not written
-   again (the new stack replaces it); (c) no card byte of an old page that
-   is non-zero becomes zero]". (a) is `vstep`'s barrier clause with
+   a collection in its retry (547), and at stack growth (456); when a
+   collection runs inside a stack growth after that mark (and may clear
+   it, T2), the old stack is either replaced by the new one and not written
+   again, or, when the growth fails for want of memory
+   (`TOIT_V2_OUT_OF_MEMORY`), stays the running stack (the core throws on
+   it) and is marked again when it stops running; (c) no card byte of an
+   old page that is non-zero becomes zero]" (corrected after the final
+   review, `trusted-review-package/`, A1, A6, A8). (a) is `vstep`'s barrier clause with
    `wr_noyoung`'s exception, (b) its clause (f) with the free choice of the
    running stack after a collection, (c) its `marks_kept`. That an aging
    collection's glue clears no card byte is T2's card bullet, not part of
@@ -631,8 +639,12 @@ named), [model-checked] (the job, its verdict in sections 5.8 and 5.10),
    and the trusted services' C++ keep (a) and (c) of H-CARDS-U, and nothing
    writes a reference to a process-heap object into the program heap; (b)
    is the same code for trusted processes (on the checked loop, used for a
-   trusted program only when `TOIT_TRUSTED_CHECKED_LOOP` is set, every
-   primitive is the C++ one)]".
+   trusted program only when `TOIT_TRUSTED_CHECKED_LOOP` is set (hosts),
+   every primitive is the C++ one, the 42 ports' C++ bodies included
+   [reviewed: `array_at_put` and `list_add` store through `Array::at_put`
+   and `Instance::at_put`, which mark; `array_replace` marks `dest` unless
+   `dest == source`, (a)'s exception; the others store no reference or only
+   Smis])]".
 8. **T1, E7 and E6 (i), both configurations** (the chain without aging,
    which was prose only): E7's first bullet "[proved:
    `gen::lemma_rs_empty_young`]" gains "; with the barrier bullets below,
@@ -1366,19 +1378,19 @@ instead.
 | core stores into the running stack (no barrier), its top at every exit | the running stack | (c): `j == x0` is exempt |
 | C++ `Array::at_put(Object*)`, `Instance::at_put(Object*)`, `Array::fill` (objects_inline.h: mark before the store) | any value | `wr_marked` |
 | C++ `Array::at_put(Smi*)`, `Instance::at_put(Smi*)` (objects.h, no barrier), `Task::detach_stack` (a Smi) | a Smi into a reference slot | `wr_raw` |
-| `array_replace` (primitive_core.cc 2151: marks `dest` unless `dest == source`) | elements; within one array a `memmove` | `wr_marked`; `dest == source`: `wr_noyoung` (every value it writes was in one of the array's slots). REACHABLE on hosts (`gc/gen-package`): the verified loop runs the Rust port, which never falls back (`rarrays::rust_primitive_r`) and marks even for `dst == src`, but the checked loop (linked by default on hosts, `TOIT_VERIFIED_CORE_CHECKED_LOOP`) calls the C++ primitive for every primitive (`machine.rs` `op_primitive_cold` -> `toit_v2_primitive`), for an untrusted program the launch verifier did not accept (`process_group.cc` 94-103 refuses it only without the checked loop: case U) and a trusted one with `TOIT_TRUSTED_CHECKED_LOOP` (case T). H-CARDS-U (a) states the exception |
+| `array_replace` (primitive_core.cc 2151: marks `dest` unless `dest == source`) | elements; within one array a `memmove` | `wr_marked`; `dest == source`: `wr_noyoung` (every value it writes was in one of the array's slots). Reached only by TRUSTED programs on the hosts' checked loop, with `TOIT_TRUSTED_CHECKED_LOOP` (case T): the verified loop runs the Rust port, which never falls back (`rarrays::rust_primitive_r`) and marks even for `dst == src`; the checked loop calls the C++ primitive for every primitive (`machine.rs` `op_primitive_cold` -> `toit_v2_primitive`), but runs no untrusted program: one the verifier did not accept is refused with or without the checked loop (primitive_programs_registry.cc 157-187, `ProcessGroup::create` process_group.cc 74-92; 94-103 is a second, device-only refusal). An earlier version of this row (`gc/gen-package` 85e77118e) said case U reached it: wrong (final review, `trusted-review-package/` A1). H-CARDS-U (a) states the exception for H-CARDS-T's sake |
 | `String::_assign_hash_code`, the finalizer bit (`set_has_active_finalizer`, `clear_...`), `ByteArray::neuter`, `ByteArray::resize_external` (word 1 stays `-1 - length`) | header bit 5 (the tag is bits 1-4, the class id bits 6 and up), word 1 and the address of an external byte array | `wr_raw` (`lay` unchanged) |
 | `at_put_no_write_barrier` | fresh objects only [reviewed, T1 E7] | (d)'s young objects |
 | a task switch: `Interpreter::v2_task_transfer` marks `from_stack` (interpreter_v2.cc 190); the core's exit marks the running stack (228); `v2_gc` (326), after a collection in a primitive (547), before a primitive (565) | — | (f): `x1 != x0` marks `x0` |
-| a non-running stack set up: `v2_start_task` writes `to_stack`'s top and frames and marks it (176); the new task's first frames (144); `Stack::v2_initialize_new_task` (objects_inline.h 52); `Stack::v2_copy_to` into the grown stack (objects_runtime.cc 172) | a stack's top and words | `wr_marked` (and these stacks are young in practice: just allocated) |
-| stack growth (interpreter_v2.cc 456: the old stack marked; the new one young; `Task::set_stack` through `Instance::at_put`) | — | `wr_marked`, (d), (f) without a collection inside the growth. With one (`toit_v2_grow_stack` 456-468: the old stack is marked BEFORE `v2_gc`), a promoting minor collection clears that card and nothing marks it again before `set_stack(new_stack)`: (f) is NOT the justification then (review of the mutator model, R7). Harmless: the run after the inner collection starts with the new stack as the running one (`xs` is free in every chain theorem), and the old stack is not written after the collection (`v2_copy_to` reads it), so it is an unchanged object of that run |
-| primitives of the untrusted set (`[prim_cards]`: an object whose reference words changed has its header's card marked; VeriFast 97, ESBMC 11 bounded, 42 Rust ports) | anything | `wr_marked` (reference words changed), `wr_raw` (raw words only: that the layout stays is review for blobs (length, external word) and headers, VeriFast's `o_words` being an instance's fields and an array's elements only, R7). The 42 ports replace the C++ on the verified loop only; on the hosts' checked loop their C++ bodies run: `array_at_put`, `list_add` through `Array::at_put`/`Instance::at_put` (marked), `array_replace` (above), the rest no reference store [reviewed] |
+| a non-running stack set up: `v2_start_task` writes `to_stack`'s top and frames and marks it (176); the process's first task's first frames (`prepare_process_v2`, 144); `Stack::v2_initialize_new_task` (objects_inline.h 52); `Stack::v2_copy_to` into the grown stack (objects_runtime.cc 172) | a stack's top and words | `wr_marked` (and these stacks are young in practice: just allocated) |
+| stack growth (interpreter_v2.cc 456: the old stack marked; the new one young; `Task::set_stack` through `Instance::at_put`) | — | `wr_marked`, (d), (f) without a collection inside the growth. With one (`toit_v2_grow_stack` 456-468: the old stack is marked BEFORE `v2_gc`), a promoting minor collection clears that card and nothing marks it again before `set_stack(new_stack)`: (f) is NOT the justification then (review of the mutator model, R7). Harmless: the run after the inner collection starts with the new stack as the running one (`xs` is free in every chain theorem), and the old stack is not written after the collection (`v2_copy_to` reads it), so it is an unchanged object of that run. If the growth fails for want of memory (`TOIT_V2_OUT_OF_MEMORY`), the old stack stays the running stack (the core throws on it): the run after the inner collection starts with it as the exempt running stack, and it is marked again when it stops running (final review, A6) |
+| primitives of the untrusted set (`[prim_cards]`: an object whose reference words changed has its header's card marked; VeriFast 97, ESBMC 11 bounded, 42 Rust ports) | anything | `wr_marked` (reference words changed), `wr_raw` (raw words only: that the layout stays is review for blobs (length, external word) and headers, VeriFast's `o_words` being an instance's fields and an array's elements only, R7). The 42 ports replace the C++ on the verified loop, the only loop untrusted programs run on (so `[unreachable]` holds for case U); only trusted programs on the hosts' checked loop (`TOIT_TRUSTED_CHECKED_LOOP`) run their C++ bodies: `array_at_put`, `list_add` through `Array::at_put`/`Instance::at_put` (marked), `array_replace` (above), the rest no reference store [reviewed; under H-CARDS-T] |
 | trusted-only primitives and services (case T) | anything | H-CARDS-T (as amended in 5.2) |
 | messages, finalizer and weak processing | fresh objects; malloc'd nodes, null and tombstones | (d); not heap objects |
 | the program heap | not written (case U: the core's stores require `!ro`, the copy-on-write writers refuse it; case T: H-CARDS-T) | `wr_noyoung` (an old object on no old page can never be remembered) |
 | sizes: a stack shrinks only in the collectors' root walks (objects.cc `Stack::roots_do`); strings and byte arrays get their length when created (heap.cc, program_heap.cc, snapshot reading) | — | (e) holds between collections; the debug shrink of E6 (ii) is inside a collection |
 | no card byte cleared between collections nor by an aging collection | — | between collections: H-CARDS-U/T (c) (5.2 items 6, 7 as rewritten on `gc/gen-package`); by an aging collection's glue: T2's card bullet (model-checked `gen-glue-age`, reviewed for the rest of `collect_minor`) |
-| card bytes are 0 or 1 (the core reads a mark as byte 1, `gmut` as non-zero) | — | `gnext::lemma_cards01`, `lemma_vstep_ones` [proved]: a step in the core's reading from 0/1 bytes is a `vstep`; every writer writes 0 or 1 [reviewed: the core's `mark_card` and `set_word` write `NEW_SPACE_POINTERS` (layout check: = the C++ 1), `GcMetadata::insert_into_remembered_set` (gc_metadata.h 455), `mark_running` 1u8, the clearing `memset(NO_NEW_SPACE_POINTERS)` (gc_metadata.h 76, sandbox_gc.cc 3609), a fresh table zero pages] |
+| card bytes are 0 or 1 (the core reads a mark as byte 1, `gmut` as non-zero) | — | `gnext::lemma_cards01`, `lemma_vstep_ones` [proved]: a step in the core's reading from 0/1 bytes is a `vstep`; every writer writes 0 or 1 [reviewed: the core's `mark_card` and `set_word` write `NEW_SPACE_POINTERS` (layout check: = the C++ 1), `GcMetadata::insert_into_remembered_set` (gc_metadata.h 455), `mark_running` 1u8, the clearing `memset(NO_NEW_SPACE_POINTERS)` (gc_metadata.h 76, sandbox_gc.cc 3609), a fresh table zero pages; also the default C++ collectors' scavenge and mark-sweep (two_space_heap.cc 155-169, object_memory_mark_sweep.cc 252/326/493: 1 and 0), which never run on these heaps (a heap's collector is chosen once, heap.cc 262)] |
 | no word of an old page outside an object written | — | `vframe`: the core writes inside objects (`obj_fits`, proved); the C++: review (the memory-safety residual of H-GC) |
 
 No path writes a young reference into an old object that is not running
@@ -1752,14 +1764,32 @@ start stays a hypothesis in all three (a root, hence marked: reviewed).
 6 and 7): (a) the barrier with `wr_noyoung`'s exception (`array_replace`
 with `dest == source`), (b) the stopped stacks with their sites and the
 growth interleaving, (c) `marks_kept` literally; the aging glue's card fact
-moved to T2's card bullet. **`array_replace` is reachable** for format-2
-heaps on hosts (the checked loop; the mapping table above): the old text
-was false of it, the new one is true either way. The same reading shows
-that `CONTRACTS.toml`'s `[unreachable]` (the 42 ports' C++ bodies) holds
-for the verified loop only; on the hosts' checked loop those C++ bodies
-run (reviewed: `array_at_put`, `list_add` mark through `at_put`;
-`array_replace` as above; the rest store no reference or Smis). The approved
-table is not changed here; the owner text lists the bodies as assumed.
+moved to T2's card bullet. **`array_replace` with `dest == source` is
+reached only by trusted programs** on the hosts' checked loop, with
+`TOIT_TRUSTED_CHECKED_LOOP` (the mapping table above): the old text was
+false of that case-T path, the new one is true either way. An earlier
+version of this paragraph said the checked loop also runs untrusted
+programs the verifier did not accept, and that `CONTRACTS.toml`'s
+`[unreachable]` therefore held for the verified loop only. That was wrong
+(final review, `trusted-review-package/` A1, B1, checked against the code):
+an untrusted program the verifier did not accept is refused with or without
+the checked loop (primitive_programs_registry.cc 157-187,
+`ProcessGroup::create` process_group.cc 74-92), so untrusted programs run
+only on the verified loop and `[unreachable]` ("unreachable from untrusted
+code") is true. The 42 ports' C++ bodies run only for trusted programs on
+the checked loop and are listed under H-CARDS-T (reviewed: `array_at_put`,
+`list_add` mark through `at_put`; `array_replace` as above; the rest store
+no reference or Smis).
+
+**After the final review** (`trusted-review-package/README.md`, of
+524571d92): no soundness hole; the owner text corrected (A1-A8: the
+checked loop and case U; the board measurement of `gc-gen-device/
+DEVICE-GEN.md` in its summary; the embedding described as one refinement
+claim with the mapping; the combined modes' caveats, a trust row C1: the
+start heap after a sweep or an evacuation is not linked to memory, the
+handover is review only, no model-checker job; the review status; the
+stack-growth failure case; a glossary; smaller corrections). No proof or
+code changed in answer.
 The mapping table's growth, allocation and `[prim_cards]` rows corrected
 (R7); the tags cite only verdicts on this line and mark `gen-glue-nodes`,
 `gen-glue-apply/LP64`, the slow `gc-rebuild*` and all `gc-rebuild-evac*`
