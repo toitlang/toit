@@ -139,6 +139,60 @@ if (IRAM_FUNCTIONS)
     endif()
   endforeach()
 endif()
+# EXPERIMENTAL measurement builds only (Kconfig
+# TOIT_SANDBOX_RUST_GC_EXPERIMENT_IRAM, verified/gc/DEVICE-GEN.md stage 6):
+# -DGC_IRAM_FUNCTIONS=<list> moves functions of the proved collector
+# (crate toit_gc) to IRAM, with their literals: each comma-separated entry
+# is a regular expression, either for a C name of the crate (an entry that
+# starts with toit_gc_, matched as the whole section name after .text.:
+# toit_gc_collect_minor, toit_gc_[a-z_]+) or for the v0-mangled path in the
+# crate (any other entry, matched after the crate's name:
+# 6itrace8trace_ip; [0-9][A-Za-z0-9_]* takes every out-of-line function of
+# the crate). Empty (every other build): nothing changes here.
+if (GC_IRAM_FUNCTIONS)
+  if (NOT objdump_lines)
+    execute_process(
+      COMMAND "${OBJDUMP}" -h "${INPUT}"
+      OUTPUT_VARIABLE objdump_output
+      ERROR_QUIET
+      RESULT_VARIABLE objdump_result)
+    if (NOT objdump_result EQUAL 0)
+      message(FATAL_ERROR "${OBJDUMP} -h ${INPUT} failed")
+    endif()
+    string(REPLACE "\n" ";" objdump_lines "${objdump_output}")
+  endif()
+  string(REPLACE "," ";" gc_functions "${GC_IRAM_FUNCTIONS}")
+  set(gc_renamed)
+  foreach (function IN LISTS gc_functions)
+    if (function MATCHES "^toit_gc_")
+      set(pattern "${function}")
+    else()
+      set(pattern "[^ ]*7toit_gc${function}")
+    endif()
+    set(found FALSE)
+    foreach (line IN LISTS objdump_lines)
+      if (line MATCHES " (\\.(text|literal)\\.(${pattern})) ")
+        set(section "${CMAKE_MATCH_1}")
+        set(kind "${CMAKE_MATCH_2}")
+        set(name "${CMAKE_MATCH_3}")
+        list(FIND gc_renamed "${section}" seen)
+        if (seen GREATER -1)
+          continue()
+        endif()
+        list(APPEND gc_renamed "${section}")
+        if (kind STREQUAL "text")
+          list(APPEND args "--rename-section=${section}=.iram1.toit_gc.${name}")
+          set(found TRUE)
+        else()
+          list(APPEND args "--rename-section=${section}=.iram1.toit_gc.${name}.literal")
+        endif()
+      endif()
+    endforeach()
+    if (NOT found)
+      message(WARNING "GC_IRAM_FUNCTIONS: no section for ${function} in ${INPUT}")
+    endif()
+  endforeach()
+endif()
 execute_process(
   COMMAND "${OBJCOPY}" ${args} "${INPUT}" "${OUTPUT}.tmp"
   RESULT_VARIABLE objcopy_result)

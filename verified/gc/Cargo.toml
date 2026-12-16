@@ -47,6 +47,11 @@ evacuate = ["sweep"]
 # page guess before the binary search (SWEEP.md section 8). Devices build
 # without them: their code is unchanged.
 large-mark-stack = []
+# EXPERIMENTAL device builds only (Kconfig
+# TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES; DEVICE-GEN.md section 19): a
+# 512-entry mark stack (2 KB of the collecting thread's stack at 32 bits).
+# Excludes `large-mark-stack`.
+mark-stack-512 = []
 page-guess = []
 # Hosts as well: the page guess's quotient by a shift instead of a division
 # (src/pshift.rs; verified/gc/PAUSE.md section 4).

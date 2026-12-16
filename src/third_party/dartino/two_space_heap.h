@@ -62,6 +62,29 @@ class TwoSpaceHeap {
   // space of pages, collected by a sandbox collector.
   void enable_copying_gc();
   bool is_copying() const { return copying_; }
+#ifdef TOIT_GC_DEVICE_STATS
+  // EXPERIMENTAL measurement (Kconfig TOIT_GC_DEVICE_STATS): what the last
+  // collection of this copying-mode heap was (src/heap.cc, DEVICE_GC_*),
+  // set by collect (src/sandbox_gc.cc).
+  uint8 device_gc_kind_ = 0;
+  // What the last minor collection worked on (src/heap.cc prints the sums):
+  // young pages, old pages, survivor bytes, roots, 0 (the slots gathered
+  // under the removed aging slot buffer: no longer recorded), pages
+  // kept; set by collect_minor (src/sandbox_gc.cc).
+  uint32 device_gc_info_[6] = {};
+  // The bytes of the proved collector's tables this heap holds now (its
+  // full collection's and, with generations, the minor collection's).
+  uword device_gc_table_bytes() const {
+    uword bytes = 0;
+#ifdef TOIT_SANDBOX_RUST_GC
+    bytes += rust_gc_capacity_ * WORD_SIZE;
+#endif
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+    bytes += rust_gen_capacity_ * WORD_SIZE + rust_gen_old_capacity_ * 2 * WORD_SIZE;
+#endif
+    return bytes;
+  }
+#endif
   // The allocation of the copying mode (ObjectHeap::allocate_raw): the
   // space grows by a page within the limit, else null asks for a
   // collection; old space is never used.
@@ -351,6 +374,18 @@ class TwoSpaceHeap {
   uword* rust_gen_tables_ = null;
   uword rust_gen_capacity_ = 0;  // Words.
   bool rust_gen_reserve(uword words);
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+  // EXPERIMENTAL (Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT; DEVICE-GEN.md
+  // stage 5): the external memory after the last collection, for the
+  // young space's external share (rust_gen_young_taken); the minor
+  // collection's tables given back (rust_gen_drop_tables).
+  uword rust_gen_ext_base_ = 0;
+  uword rust_gen_young_taken();
+  void rust_gen_drop_tables();
+ public:
+  bool rust_gen_external_refused(word size);
+ private:
+#endif
   bool rust_gen_old_reserve(uword pages);
   // Whether generations are on for the heap now (the old space at least
   // TOIT_SANDBOX_GC_GEN_MIN_KB) and the young pages that trigger a minor.

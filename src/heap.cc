@@ -32,8 +32,189 @@
 #include "esp_heap_caps.h"
 #include <sdkconfig.h>
 #endif
+#if defined(TOIT_ESP32) && defined(TOIT_GC_DEVICE_STATS)
+#include <esp_cpu.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#endif
 
 namespace toit {
+
+#if defined(TOIT_ESP32) && defined(TOIT_GC_DEVICE_STATS)
+// EXPERIMENTAL measurement (Kconfig TOIT_GC_DEVICE_STATS, default off;
+// verified/gc/DEVICE-GEN.md): every collection of every heap, timed in CPU
+// cycles around TwoSpaceHeap::collect in ObjectHeap::gc, by kind; one
+// "GCDEV" line per heap that collected, when it dies.
+enum {
+  DEVICE_GC_SCAVENGE,      // C++: a scavenge alone.
+  DEVICE_GC_MARK_SWEEP,    // C++: a scavenge and an old-space mark-sweep.
+  DEVICE_GC_MARK_COMPACT,  // C++: a scavenge and an old-space mark-compact.
+  DEVICE_GC_MINOR,         // Proved: a minor collection.
+  DEVICE_GC_COMPACT,       // Proved: a full compacting collection.
+  DEVICE_GC_SWEEP,         // Proved: a full sweeping collection.
+  DEVICE_GC_EVACUATE,      // Proved: a full evacuating collection.
+  DEVICE_GC_SKIPPED,       // Proved: a collection that was skipped.
+};
+
+// The phases of the running collection, per core (the cycle counter is per
+// core; a heap's collections hold its mutex, two heaps may collect at once
+// on the two cores of a classic ESP32).
+struct DevicePhases {
+  uint32 last;
+  uword current;
+  uint32 cycles[DEVICE_PH_N];
+};
+static DevicePhases device_phases[portNUM_PROCESSORS];
+
+extern "C" void toit_gc_tick(uword phase) {
+  DevicePhases* p = &device_phases[xPortGetCoreID()];
+  uint32 now = static_cast<uint32>(esp_cpu_get_cycle_count());
+  p->cycles[p->current] += now - p->last;
+  p->last = now;
+  p->current = phase < DEVICE_PH_N ? phase : static_cast<uword>(DEVICE_PH_POST);
+}
+
+static void device_phases_start() {
+  DevicePhases* p = &device_phases[xPortGetCoreID()];
+  memset(p->cycles, 0, sizeof(p->cycles));
+  p->current = DEVICE_PH_PRE;
+  p->last = static_cast<uint32>(esp_cpu_get_cycle_count());
+}
+
+// The slot of a kind's phase sums: the C++ collector's kinds 0-2, the
+// proved collector's minor, compacting, sweeping, evacuating collections
+// 0-3; -1: a skipped collection.
+static int device_gc_slot(int kind) {
+  if (kind <= DEVICE_GC_MARK_COMPACT) return kind;
+  if (kind == DEVICE_GC_SKIPPED) return -1;
+  return kind - DEVICE_GC_MINOR;
+}
+
+void ObjectHeap::device_gc_note(int kind, uint32 cycles, uword size_before, uword free_before, uword largest_before) {
+  if (kind < 0 || kind >= DEVICE_GC_KINDS) kind = DEVICE_GC_SKIPPED;
+  {
+    // The phases (closed here: the rest of the collection is POST).
+    toit_gc_tick(DEVICE_PH_POST);
+    DevicePhases* p = &device_phases[xPortGetCoreID()];
+    p->cycles[DEVICE_PH_POST] += static_cast<uint32>(esp_cpu_get_cycle_count()) - p->last;
+    int slot = device_gc_slot(kind);
+    if (slot >= 0) {
+      for (int i = 0; i < DEVICE_PH_COUNT; i++) device_ph_sum_[slot][i] += p->cycles[i] >> 4;
+      uword used = two_space_heap_.used();
+      if (cycles > device_gc_max_[kind]) {
+        memcpy(device_ph_max_[slot], p->cycles, sizeof(p->cycles));
+        device_ph_max_used_[slot] = static_cast<uint32>(used);
+      }
+      if (kind != DEVICE_GC_MINOR && kind != DEVICE_GC_SCAVENGE) {
+        int bin = Utils::min<int>(static_cast<int>(used >> 14), DEVICE_GC_BINS - 1);
+        device_bin_n_[slot][bin]++;
+        device_bin_sum_[slot][bin] += cycles >> 4;
+        if (cycles > device_bin_max_[slot][bin]) device_bin_max_[slot][bin] = cycles;
+      }
+#ifdef TOIT_SANDBOX_COPYING_HEAP
+      if (kind == DEVICE_GC_MINOR) {
+        for (int i = 0; i < 6; i++) device_minor_info_[i] += two_space_heap_.device_gc_info_[i];
+        if (cycles > device_gc_max_[kind]) memcpy(device_minor_max_info_, two_space_heap_.device_gc_info_, sizeof(device_minor_max_info_));
+      }
+#endif
+    }
+  }
+  device_gc_n_[kind]++;
+  device_gc_cycles_[kind] += cycles;
+  if (cycles > device_gc_max_[kind]) device_gc_max_[kind] = cycles;
+  device_gc_peak_size_ = Utils::max(device_gc_peak_size_, Utils::max(size_before, two_space_heap_.size()));
+  device_gc_min_free_ = Utils::min(device_gc_min_free_, free_before);
+  device_gc_min_largest_ = Utils::min(device_gc_min_largest_, largest_before);
+#ifdef TOIT_SANDBOX_COPYING_HEAP
+  device_gc_tables_max_ = Utils::max(device_gc_tables_max_, two_space_heap_.device_gc_table_bytes());
+#endif
+}
+
+void ObjectHeap::device_gc_print() {
+  unsigned total = 0;
+  for (int i = 0; i < DEVICE_GC_KINDS; i++) total += device_gc_n_[i];
+  if (total == 0 || owner_ == null) return;
+  static const char* const classes[3] = { "system", "trusted", "untrusted" };
+  int kind = owner_->policy()->kind();
+  unsigned local_min = static_cast<unsigned>(device_gc_min_largest_);
+  // Kilocycles (240 MHz: 1 kcyc = 4.17 us).
+  printf("GCDEV pid=%d cls=%s life_ms=%u peak=%u min_free_gc=%u min_largest_gc=%u free_now=%u"
+         " n=%u,%u,%u,%u,%u,%u,%u,%u"
+         " kcyc=%u,%u,%u,%u,%u,%u,%u,%u"
+         " maxkcyc=%u,%u,%u,%u,%u,%u,%u,%u migrated=%u tables=%u stack_free=%u\n",
+         owner_->id(), (kind >= 0 && kind <= 2) ? classes[kind] : "?",
+         static_cast<unsigned>((OS::get_monotonic_time() - device_gc_born_us_) / 1000),
+         static_cast<unsigned>(Utils::max(device_gc_peak_size_, two_space_heap_.size())),
+         static_cast<unsigned>(device_gc_min_free_), local_min,
+         static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+         device_gc_n_[0], device_gc_n_[1], device_gc_n_[2], device_gc_n_[3],
+         device_gc_n_[4], device_gc_n_[5], device_gc_n_[6], device_gc_n_[7],
+         static_cast<unsigned>(device_gc_cycles_[0] / 1000), static_cast<unsigned>(device_gc_cycles_[1] / 1000),
+         static_cast<unsigned>(device_gc_cycles_[2] / 1000), static_cast<unsigned>(device_gc_cycles_[3] / 1000),
+         static_cast<unsigned>(device_gc_cycles_[4] / 1000), static_cast<unsigned>(device_gc_cycles_[5] / 1000),
+         static_cast<unsigned>(device_gc_cycles_[6] / 1000), static_cast<unsigned>(device_gc_cycles_[7] / 1000),
+         device_gc_max_[0] / 1000, device_gc_max_[1] / 1000, device_gc_max_[2] / 1000, device_gc_max_[3] / 1000,
+         device_gc_max_[4] / 1000, device_gc_max_[5] / 1000, device_gc_max_[6] / 1000, device_gc_max_[7] / 1000,
+         device_gc_migrated_, static_cast<unsigned>(device_gc_tables_max_),
+         // The least free stack (bytes) the printing thread ever had (a scheduler
+         // thread: the collections of its heaps ran there).
+         static_cast<unsigned>(uxTaskGetStackHighWaterMark(null)));
+  device_gc_phases_print();
+  fflush(stdout);
+}
+
+// One "GCPH" line per slot that ran: the phases' kilocycles summed, then
+// the longest collection's phases in kilocycles and the heap's used bytes
+// after it; one "GCBIN" line per slot of full collections: per 16 KB bin
+// of used bytes after the collection, count/kilocycles/longest kilocycles;
+// one "GCMINOR" line: the sums of young pages, old pages, survivor bytes,
+// roots, gathered slots (always 0: the aging slot buffer that counted them
+// was removed), pages kept, then the longest minor collection's.
+void ObjectHeap::device_gc_phases_print() {
+  static const char* const cxx[3] = { "scavenge", "marksweep", "markcompact" };
+  static const char* const proved[4] = { "minor", "compact", "sweep", "evacuate" };
+  bool copying = false;
+#ifdef TOIT_SANDBOX_COPYING_HEAP
+  copying = two_space_heap_.is_copying();
+#endif
+  for (int slot = 0; slot < DEVICE_GC_SLOTS; slot++) {
+    int kind = copying ? slot + DEVICE_GC_MINOR : slot;
+    if (!copying && slot == 3) continue;
+    if (device_gc_n_[kind] == 0) continue;
+    const char* name = copying ? proved[slot] : cxx[slot];
+    printf("GCPH pid=%d kind=%s n=%u sum=", owner_->id(), name, device_gc_n_[kind]);
+    for (int i = 0; i < DEVICE_PH_COUNT; i++) {
+      printf("%s%u", i == 0 ? "" : ",", static_cast<unsigned>((static_cast<uint64>(device_ph_sum_[slot][i]) << 4) / 1000));
+    }
+    printf(" max=");
+    for (int i = 0; i < DEVICE_PH_COUNT; i++) {
+      printf("%s%u", i == 0 ? "" : ",", static_cast<unsigned>(device_ph_max_[slot][i] / 1000));
+    }
+    printf(" maxused=%u\n", static_cast<unsigned>(device_ph_max_used_[slot]));
+    bool any = false;
+    for (int b = 0; b < DEVICE_GC_BINS; b++) any = any || device_bin_n_[slot][b] != 0;
+    if (any) {
+      printf("GCBIN pid=%d kind=%s", owner_->id(), name);
+      for (int b = 0; b < DEVICE_GC_BINS; b++) {
+        if (device_bin_n_[slot][b] == 0) continue;
+        printf(" %d:%u/%u/%u", b * 16, device_bin_n_[slot][b],
+               static_cast<unsigned>((static_cast<uint64>(device_bin_sum_[slot][b]) << 4) / 1000),
+               static_cast<unsigned>(device_bin_max_[slot][b] / 1000));
+      }
+      printf("\n");
+    }
+  }
+  if (copying && device_gc_n_[DEVICE_GC_MINOR] != 0) {
+    printf("GCMINOR pid=%d sum=%u,%u,%u,%u,%u,%u max=%u,%u,%u,%u,%u,%u\n", owner_->id(),
+           static_cast<unsigned>(device_minor_info_[0]), static_cast<unsigned>(device_minor_info_[1]),
+           static_cast<unsigned>(device_minor_info_[2]), static_cast<unsigned>(device_minor_info_[3]),
+           static_cast<unsigned>(device_minor_info_[4]), static_cast<unsigned>(device_minor_info_[5]),
+           static_cast<unsigned>(device_minor_max_info_[0]), static_cast<unsigned>(device_minor_max_info_[1]),
+           static_cast<unsigned>(device_minor_max_info_[2]), static_cast<unsigned>(device_minor_max_info_[3]),
+           static_cast<unsigned>(device_minor_max_info_[4]), static_cast<unsigned>(device_minor_max_info_[5]));
+  }
+}
+#endif
 
 #if defined(TOIT_ESP32) && CONFIG_TOIT_HEARTBEAT_S > 0
 // Diagnostic (with the heartbeat, src/scheduler.cc): the collections of the
@@ -257,6 +438,9 @@ ObjectHeap::ObjectHeap(Program* program, Process* owner, Chunk* initial_chunk, O
     , global_variables_(global_variables)
     , mutex_(mutex) {
   if (!initial_chunk) return;
+#if defined(TOIT_ESP32) && defined(TOIT_GC_DEVICE_STATS)
+  device_gc_born_us_ = OS::get_monotonic_time();
+#endif
 #ifdef TOIT_SANDBOX_COPYING_HEAP
   // Opt-in (src/sandbox_gc.h): a sandboxed process may use a sandbox collector.
   if (owner != null && sandbox_copying_gc_wanted(owner)) two_space_heap_.enable_copying_gc();
@@ -281,6 +465,9 @@ ObjectHeap::~ObjectHeap() {
   // unlinked, this may be called without the scheduler lock.  We don't
   // use the lock of the ObjectHeap itself for this.  Implicitly called
   // from the destructor of the Process.
+#if defined(TOIT_ESP32) && defined(TOIT_GC_DEVICE_STATS)
+  device_gc_print();
+#endif
   free(global_variables_);
 
   clean_up_finalizers(&registered_callback_finalizers_);
@@ -459,10 +646,35 @@ GcType ObjectHeap::gc(bool try_hard) {
   uword footprint_size_before = two_space_heap_.size();
 #endif
 #endif
+#if defined(TOIT_ESP32) && defined(TOIT_GC_DEVICE_STATS)
+  uword device_size_before = two_space_heap_.size();
+  uword device_free_before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+  uword device_largest_before = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+  BaseType_t device_core = xPortGetCoreID();
+  int64 device_us = OS::get_monotonic_time();
+  device_phases_start();
+  uint32 device_cycles = static_cast<uint32>(esp_cpu_get_cycle_count());
+#endif
 #ifdef TOIT_SANDBOX_COPYING_HEAP
   GcType type = two_space_heap_.collect(try_hard);
 #else
   GcType type = two_space_heap_.collect_new_space(try_hard);
+#endif
+#if defined(TOIT_ESP32) && defined(TOIT_GC_DEVICE_STATS)
+  {
+    // The cycle counter is per core: a collection that moved to the other
+    // core is timed by the microsecond clock instead.
+    uint32 cycles = static_cast<uint32>(esp_cpu_get_cycle_count()) - device_cycles;
+    if (xPortGetCoreID() != device_core) {
+      device_gc_migrated_++;
+      cycles = static_cast<uint32>((OS::get_monotonic_time() - device_us) * CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);
+    }
+    int kind = type == NEW_SPACE_GC ? DEVICE_GC_SCAVENGE : type == FULL_GC ? DEVICE_GC_MARK_SWEEP : DEVICE_GC_MARK_COMPACT;
+#ifdef TOIT_SANDBOX_COPYING_HEAP
+    if (two_space_heap_.is_copying()) kind = two_space_heap_.device_gc_kind_;
+#endif
+    device_gc_note(kind, cycles, device_size_before, device_free_before, device_largest_before);
+  }
 #endif
 #if defined(TOIT_ESP32) && CONFIG_TOIT_HEARTBEAT_S > 0
   bool heartbeat_copying = false;

@@ -325,6 +325,25 @@ endif()
 if (TOIT_SANDBOX_RUST_GC_GEN_ENABLED)
   target_compile_definitions(toit_vm PUBLIC TOIT_SANDBOX_RUST_GC_GEN)
 endif()
+# EXPERIMENTAL device measurement builds (verified/CMakeLists.txt,
+# TOIT_SANDBOX_RUST_GC_EXPERIMENT; verified/gc/DEVICE-GEN.md): the collector
+# and its knobs from Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV.
+if (TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENABLED)
+  target_compile_definitions(toit_vm PUBLIC TOIT_SANDBOX_RUST_GC_EXPERIMENT)
+  # Functions of the collector's C++ glue for IRAM (Kconfig
+  # TOIT_SANDBOX_RUST_GC_EXPERIMENT_IRAM_GLUE; DEVICE-GEN.md stage 6): their
+  # sections renamed in the archive after it is built
+  # (toolchains/idf/components/toit/gc_glue_iram.cmake). A build directory
+  # keeps the renaming until the archive is rebuilt: one directory per list.
+  set(TOIT_SANDBOX_RUST_GC_EXPERIMENT_IRAM_GLUE "" CACHE STRING "Devices, EXPERIMENT only: functions of the collector's glue for IRAM")
+  if (NOT "${TOIT_SANDBOX_RUST_GC_EXPERIMENT_IRAM_GLUE}" STREQUAL "")
+    add_custom_command(TARGET toit_vm POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -DOBJCOPY=${CMAKE_OBJCOPY} -DOBJDUMP=${CMAKE_OBJDUMP}
+              "-DFUNCTIONS=${TOIT_SANDBOX_RUST_GC_EXPERIMENT_IRAM_GLUE}" -DARCHIVE=$<TARGET_FILE:toit_vm>
+              -P "${CMAKE_CURRENT_SOURCE_DIR}/../toolchains/idf/components/toit/gc_glue_iram.cmake"
+      VERBATIM)
+  endif()
+endif()
 # The C++ prototypes of the sandbox collectors (src/sandbox_gc.cc: the
 # copying and the in-place collector, TOIT_SANDBOX_GC=copying|inplace, the
 # heap dumps of verified/gc's differential test, TOIT_GC_STATS): hosts

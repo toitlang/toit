@@ -191,6 +191,18 @@ ExternalAdmission Process::adopt_external_allocations(const word* sizes, uword c
       if (!should_allow_external_allocation(total)) return EXTERNALS_NO_ROOM;
     }
   }
+#if defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT) && defined(TOIT_SANDBOX_RUST_GC_GEN)
+  else {
+    // EXPERIMENTAL (DEVICE-GEN.md stage 5, TOIT_SANDBOX_GC_YOUNG_EXT): a
+    // heap without a quota whose young space is full collects first (the
+    // message stays queued; the retry adopts the blocks).
+    word total = 0;
+    for (uword i = 0; i < count; i++) {
+      if (sizes[i] > 0 && sizes[i] <= INTPTR_MAX - total) total += sizes[i];
+    }
+    if (object_heap_.rust_gen_external_refused(total)) return EXTERNALS_NO_ROOM;
+  }
+#endif
   for (uword i = 0; i < count; i++) register_external_allocation(sizes[i]);
   return EXTERNALS_ADOPTED;
 }

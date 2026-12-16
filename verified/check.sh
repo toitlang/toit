@@ -416,6 +416,10 @@ sec_rlimit_margin() {
     invs+=("$c-64=$LOGS/$c.json:$f" "$c-32=$LOGS/$c.word32.json:$f")
   done
   invs+=("cargo=$LOGS/cargo.json:toit_spec,toit_verified_core" "gc-64=$LOGS/gc.json:lib" "gc-32=$LOGS/gc.word32.json:lib")
+  # The collector's EXPERIMENTAL device configuration (verified/gc/check.sh's
+  # DEVICE_FEATURES), when that section wrote it.
+  [ -f "$LOGS/gc-dev.json" ] && invs+=("gc-dev-64=$LOGS/gc-dev.json:lib")
+  [ -f "$LOGS/gc-dev.word32.json" ] && invs+=("gc-dev-32=$LOGS/gc-dev.word32.json:lib")
   if ! "$VERIFIED/tools/rlimit_margin.sh" --tsv "$LOGS/rlimit.tsv" --evidence "$LOGS/rlimit-evidence.txt" "${invs[@]}"; then
     fail "resource margin: a proof is too close to its rlimit, or the margin cannot be computed (see above)"
   fi

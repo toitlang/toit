@@ -48,6 +48,34 @@ namespace toit {
 
 #ifdef TOIT_SANDBOX_COPYING_HEAP
 
+#if defined(TOIT_FREERTOS) && defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT)
+// EXPERIMENTAL measurement builds of devices (Kconfig
+// TOIT_SANDBOX_RUST_GC_EXPERIMENT, default off; verified/gc/DEVICE-GEN.md):
+// the collector and the knobs that hosts take from the environment
+// (TOIT_SANDBOX_GC, TOIT_SANDBOX_GC_AGE_PCT, ...) come from the build-time
+// string TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV ("NAME=VALUE NAME=VALUE ...").
+// Every getenv of this file reads it.
+static const char* sandbox_gc_experiment_getenv(const char* name) {
+  static char buffer[sizeof(CONFIG_TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV)];
+  static bool parsed = false;
+  if (!parsed) {
+    // Words separated by NULs.
+    memcpy(buffer, CONFIG_TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV, sizeof(buffer));
+    for (char* p = buffer; *p != '\0'; p++) {
+      if (*p == ' ') *p = '\0';
+    }
+    parsed = true;
+  }
+  size_t length = strlen(name);
+  for (const char* p = buffer; p < buffer + sizeof(buffer) - 1; p += strlen(p) + 1) {
+    if (*p == '\0') continue;
+    if (strncmp(p, name, length) == 0 && p[length] == '=') return p + length + 1;
+  }
+  return null;
+}
+#define getenv sandbox_gc_experiment_getenv
+#endif
+
 // --- Selection ---------------------------------------------------------------
 
 enum SandboxGcMode {
@@ -110,7 +138,9 @@ enum SandboxGcMode {
 // glue assumes (verified/CONTRACTS.toml, sandbox_gc_roots) is argued for
 // the heaps of untrusted processes only (verified/gc/TRUSTED.md section 5).
 static SandboxGcMode sandbox_gc_mode() {
-#ifdef TOIT_FREERTOS
+  // EXPERIMENTAL device builds (TOIT_SANDBOX_RUST_GC_EXPERIMENT) select as
+  // hosts do, from TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV (getenv above).
+#if defined(TOIT_FREERTOS) && !defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT)
 #if defined(TOIT_SANDBOX_RUST_GC) && defined(CONFIG_TOIT_SANDBOX_RUST_GC_ALL)
   // Kconfig TOIT_SANDBOX_RUST_GC_ALL: the proved collector for every process.
   return SANDBOX_GC_RUST_INPLACE_ALL;
@@ -1888,6 +1918,13 @@ static bool rust_gc_trusted_spare() {
 // environment variable [name] (a number; [host_default] without it).
 static int rust_gc_knob(int device, const char* name, int host_default) {
 #ifdef TOIT_FREERTOS
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+  // EXPERIMENTAL measurement builds (DEVICE-GEN.md stage 5): the
+  // experiment's string may set the hosts' variable instead of the Kconfig
+  // value.
+  const char* value = getenv(name);
+  if (value != null) return Utils::max<int>(atoi(value), 0);
+#endif
   USE(name);
   USE(host_default);
   return device < 0 ? 0 : device;
@@ -2206,8 +2243,29 @@ static void sandbox_rust_gc_print_why() {
          static_cast<int>(rust_gc_trusted_room()), get(rust_pool_rescued));
 }
 
+#if defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT) && defined(TOIT_SANDBOX_RUST_GC_GEN)
+static word rust_gen_young_limit();
+#endif
+
 word TwoSpaceHeap::rust_gc_adjust_limit(word pending, uword reserved, word max) {
   if (!rust_inplace_ || process() == null || process()->policy()->is_untrusted()) return pending;
+#if defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT) && defined(TOIT_SANDBOX_RUST_GC_GEN)
+  // EXPERIMENTAL (TOIT_SANDBOX_GC_YOUNG_LIMIT, DEVICE-GEN.md stage 5): a
+  // trusted heap with generations may hold its young space on top of the
+  // doubled heap (the C++ collector's new space is outside the old space's
+  // limit), so that a small heap's minor collections are not all full
+  // collections at its limit.
+  // =2: trusted containers only, not the system process (whose idle young
+  // space then stays at its doubled heap).
+  word young_limit = rust_gen_young_limit();
+  if (young_limit == 2 && rust_gc_kind(process()) == PrimitivePolicy::SYSTEM) young_limit = 0;
+  if (rust_gen_ && young_limit != 0 && rust_gen_active()) {
+    word young = static_cast<word>(rust_gen_young_pages() * TOIT_PAGE_SIZE);
+    word raised = pending > INTPTR_MAX - young ? INTPTR_MAX : pending + young;
+    if (max > 0 && raised > max) raised = max;
+    if (raised > pending) pending = raised;
+  }
+#endif
   word room = rust_gc_trusted_room_for(rust_gc_kind(process()));
   if (room <= 0 || reserved > static_cast<uword>(INTPTR_MAX / 2)) return pending;
   word wanted = static_cast<word>(reserved) + room;
@@ -2419,6 +2477,9 @@ void SandboxRustCollector::collect() {
   // added) and admitted as any page is.
   if (evacuate_) add_targets(nroots, nn, ncb);
 #endif
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_TABLES);
+#endif
   uword* next = heap_->rust_gc_tables_;
   auto take = [&](uword n) { uword* result = next; next += n; return result; };
   Chunk** chunks = reinterpret_cast<Chunk**>(take(nf_));
@@ -2476,6 +2537,9 @@ void SandboxRustCollector::collect() {
     // sandbox_gc_sweep_verdicts, S1-S6): the same tables, no stack shrinking (smin is
     // the entry's own), every page's new top in tused.
     USE(smin);
+#ifdef TOIT_GC_DEVICE_STATS
+    toit_gc_tick(DEVICE_PH_CALL);
+#endif
     t_call_ = OS::get_monotonic_time();
     uword result;
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
@@ -2494,6 +2558,9 @@ void SandboxRustCollector::collect() {
                                         mtab, reinterpret_cast<uint32*>(mtab[0]), ltab, reinterpret_cast<uword*>(ltab[0]),
                                         values, nroots, nodes, ncb, nn, tused, budget_words_, rust_evac_maxocc());
       t_return_ = OS::get_monotonic_time();
+#ifdef TOIT_GC_DEVICE_STATS
+      toit_gc_tick(DEVICE_PH_APPLY);
+#endif
       if (result == 0) FATAL("sandbox Rust GC: the page table was refused (evacuation)");
       // The words moved: the tops of the target pages (proved: exactly the
       // pages whose first line word is TG_MARK, each dense with copies up to
@@ -2514,6 +2581,9 @@ void SandboxRustCollector::collect() {
                                      mtab, reinterpret_cast<uint32*>(mtab[0]), ltab, reinterpret_cast<uword*>(ltab[0]),
                                      values, nroots, nodes, ncb, nn, tused);
       t_return_ = OS::get_monotonic_time();
+#ifdef TOIT_GC_DEVICE_STATS
+      toit_gc_tick(DEVICE_PH_APPLY);
+#endif
     }
     if (result == 0) FATAL("sandbox Rust GC: the page table was refused (sweep)");
     uword live_words = result - 1;
@@ -2528,6 +2598,9 @@ void SandboxRustCollector::collect() {
     return;
   }
 #endif
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_CALL);
+#endif
   t_call_ = OS::get_monotonic_time();
   tn_ = toit_gc_collect_inplace(reinterpret_cast<uword*>(ftab[0]), ftab, nf_, pw,
                                 program_->class_bits.data(), program_->class_bits.length(),
@@ -2537,6 +2610,9 @@ void SandboxRustCollector::collect() {
                                 mtab, reinterpret_cast<uint32*>(mtab[0]), ltab, reinterpret_cast<uword*>(ltab[0]),
                                 values, nroots, nodes, ncb, nn, tused);
   t_return_ = OS::get_monotonic_time();
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_APPLY);
+#endif
   if (tn_ == 0 || tn_ > nf_) FATAL("sandbox Rust GC: the page table was refused (%zu)", static_cast<size_t>(tn_));
 
   // The results: the roots written back into their slots, the verdicts
@@ -2564,6 +2640,9 @@ void SandboxRustCollector::collect() {
   // collection. The spare page stays in the heap's size (the floor counts
   // it). Every page's mark bits are cleared (the next owner of a freed page
   // finds them clear; ObjectMemory::allocate_chunk clears them too).
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_PAGES);
+#endif
   bool spare = tn_ < nf_ && keep_spare_page(roots, tused[tn_ - 1]);
   while (space_->chunk_list_.remove_first() != null) {}
   for (uword i = 0; i < nf_; i++) {
@@ -2845,6 +2924,9 @@ void SandboxRustCollector::apply_sweep(ObjectHeap* roots, Chunk** chunks, uword*
   // the allocation goes on at the top of the last kept page. S6: every page's
   // mark bits are cleared.
   bool empty = kept == 0;
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_PAGES);
+#endif
   bool spare = first_free < nf_ && (empty || keep_spare_page(roots, tused[last]));
   while (space_->chunk_list_.remove_first() != null) {}
   for (uword i = 0; i < nf_; i++) {
@@ -3363,13 +3445,13 @@ static void rust_sweep_record(bool swept, int reason, uword pages_before, uword 
   if (evacuated) {
     fprintf(stderr, "[rust-sweep] evacuate reason=%s pages=%zu->%zu live_kb=%zu waste_kb=%zu build_us=%u call_us=%u apply_us=%u moved_kb=%zu targets=%zu\n",
             names[reason], static_cast<size_t>(pages_before), static_cast<size_t>(pages_after),
-            static_cast<size_t>(live / KB), static_cast<size_t>(waste / KB), build_us, call_us, apply_us,
+            static_cast<size_t>(live / KB), static_cast<size_t>(waste / KB), static_cast<unsigned>(build_us), static_cast<unsigned>(call_us), static_cast<unsigned>(apply_us),
             static_cast<size_t>(moved / KB), static_cast<size_t>(targets));
     return;
   }
   fprintf(stderr, "[rust-sweep] %s reason=%s pages=%zu->%zu live_kb=%zu waste_kb=%zu build_us=%u call_us=%u apply_us=%u\n",
           swept ? "sweep" : "compact", names[reason], static_cast<size_t>(pages_before), static_cast<size_t>(pages_after),
-          static_cast<size_t>(live / KB), static_cast<size_t>(waste / KB), build_us, call_us, apply_us);
+          static_cast<size_t>(live / KB), static_cast<size_t>(waste / KB), static_cast<unsigned>(build_us), static_cast<unsigned>(call_us), static_cast<unsigned>(apply_us));
 }
 #endif  // TOIT_SANDBOX_RUST_GC_SWEEP
 
@@ -3431,6 +3513,24 @@ static word rust_gen_env(const char* name, word fallback) {
   if (value == null || value[0] == '\0') return fallback;
   return Utils::max<word>(atol(value), 0);
 }
+
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+// EXPERIMENTAL knobs of the device measurement builds (DEVICE-GEN.md
+// sections 14 and 15; off by default): TOIT_SANDBOX_GC_QUOTA_MINOR=1, a
+// minor collection first at a sandboxed heap's quota (TwoSpaceHeap::collect);
+// TOIT_SANDBOX_GC_CUTS=1, the glue cuts of a minor collection.
+static bool rust_gen_quota_minor() {
+  static word value = -1;
+  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_QUOTA_MINOR", 0);
+  return value == 1;
+}
+
+static bool rust_gen_cuts() {
+  static word value = -1;
+  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_CUTS", 0);
+  return value == 1;
+}
+#endif
 
 // TOIT_SANDBOX_GC_GEN_MIN_KB: KB of the old pages' used words
 // (rust_gen_old_bytes_, fillers included). Default 1024; 0 (always) in the
@@ -3570,6 +3670,101 @@ bool TwoSpaceHeap::rust_gen_reserve(uword words) {
   return true;
 }
 
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+// EXPERIMENTAL memory knobs of the device measurement builds (DEVICE-GEN.md
+// stage 5; off by default):
+// TOIT_SANDBOX_GC_YOUNG_EXT=1: the external memory a heap took since its
+// last collection counts toward its young space, a page per 4 KB (as a
+// scavenge frees the young external byte arrays of the C++ collector's heap
+// every new space).
+// TOIT_SANDBOX_GC_GEN_TABLES_FREE=1: a collection that tries hard (the
+// retry of a failed allocation, the collections of every process) first
+// gives back the minor collection's tables; =2: every
+// minor collection gives them back when it is done (they are allocated
+// again by the next one).
+static bool rust_gen_young_ext() {
+  static word value = -1;
+  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_YOUNG_EXT", 0);
+  return value == 1;
+}
+
+static word rust_gen_tables_free() {
+  static word value = -1;
+  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_GEN_TABLES_FREE", 0);
+  return value;
+}
+
+// EXPERIMENTAL policy knobs of stage 7 (DEVICE-GEN.md section 39; off by
+// default): TOIT_SANDBOX_GC_PAGE_MINOR=1, a young page the system heap
+// refused does not make the next collection a full one
+// (copying_allocate_slow); TOIT_SANDBOX_GC_LIMIT_MINOR=1 or 2, a trusted heap
+// at its limit runs a minor collection while its old space fits the limit
+// (TwoSpaceHeap::collect).
+static bool rust_gen_page_minor() {
+  static word value = -1;
+  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_PAGE_MINOR", 0);
+  return value == 1;
+}
+
+static word rust_gen_limit_minor() {
+  static word value = -1;
+  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_LIMIT_MINOR", 0);
+  return value == 1 || value == 2 ? value : 0;
+}
+
+// TOIT_SANDBOX_GC_YOUNG_LIMIT=1 (every trusted heap) or 2 (trusted
+// containers, not the system process): TwoSpaceHeap::rust_gc_adjust_limit.
+static word rust_gen_young_limit() {
+  static word value = -1;
+  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_YOUNG_LIMIT", 0);
+  return value == 1 || value == 2 ? value : 0;
+}
+
+// With TOIT_SANDBOX_GC_YOUNG_EXT=1: whether an external allocation of
+// [size] bytes (a received message's out-of-line blocks, a primitive's
+// external byte array) is refused for now, so that the GC-and-retry
+// protocol runs a minor collection first: the young space (its pages and
+// the external memory taken since the last collection) is full. Never in
+// the retry (the collection ran; the retry takes the memory).
+static bool rust_gen_young_trusted_only();
+
+bool TwoSpaceHeap::rust_gen_external_refused(word size) {
+  if (!rust_gen_ || !rust_gen_young_ext() || size <= 0 || !rust_gen_active() ||
+      process_heap_->retrying_primitive()) {
+    return false;
+  }
+  if (rust_gen_young_trusted_only() && (process() == null || process()->policy()->is_untrusted())) return false;
+  uword external = process_heap_->external_memory();
+  if (external <= rust_gen_ext_base_) return false;
+  uword young = copying_pages_since_gc_ * TOIT_PAGE_SIZE + (external - rust_gen_ext_base_) + static_cast<uword>(size);
+  return young >= rust_gen_young_pages() * TOIT_PAGE_SIZE;
+}
+
+// TOIT_SANDBOX_GC_YOUNG_TRUSTED=1: the young-space trigger and the external
+// share (rust_gen_young_taken, rust_gen_external_refused) for trusted heaps
+// only; a sandboxed heap's collections stay its quota's and limit's.
+static bool rust_gen_young_trusted_only() {
+  static word value = -1;
+  if (value < 0) value = rust_gen_env("TOIT_SANDBOX_GC_YOUNG_TRUSTED", 0);
+  return value == 1;
+}
+
+uword TwoSpaceHeap::rust_gen_young_taken() {
+  if (rust_gen_young_trusted_only() && (process() == null || process()->policy()->is_untrusted())) return 0;
+  uword pages = copying_pages_since_gc_;
+  if (!rust_gen_young_ext()) return pages;
+  uword external = process_heap_->external_memory();
+  if (external > rust_gen_ext_base_) pages += (external - rust_gen_ext_base_) / TOIT_PAGE_SIZE;
+  return pages;
+}
+
+void TwoSpaceHeap::rust_gen_drop_tables() {
+  free(rust_gen_tables_);
+  rust_gen_tables_ = null;
+  rust_gen_capacity_ = 0;
+}
+#endif
+
 bool TwoSpaceHeap::rust_gen_old_reserve(uword pages) {
   if (pages <= rust_gen_old_capacity_) return true;
   uword capacity = Utils::max<uword>(pages + pages / 2, 16);
@@ -3596,6 +3791,24 @@ bool TwoSpaceHeap::rust_gen_clear_cards(Chunk* chunk, bool only_if_dirty) {
   // The page's own card bytes (T2: no other heap's): pages are card-aligned.
   uint8* from = GcMetadata::remembered_set_for(chunk->start());
   uint8* to = GcMetadata::remembered_set_for(chunk->end());
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+  if (only_if_dirty && rust_gen_cuts() && ((to - from) % WORD_SIZE) == 0) {
+    // EXPERIMENTAL cut (TOIT_SANDBOX_GC_CUTS=1, DEVICE-GEN.md section 14):
+    // the same test a word of card bytes at a time.
+    uword clean = (~static_cast<uword>(0) / 0xff) * static_cast<uint8>(GcMetadata::NO_NEW_SPACE_POINTERS);
+    bool dirty = false;
+    for (uint8* p = from; p < to; p += WORD_SIZE) {
+      uword w;
+      memcpy(&w, p, WORD_SIZE);
+      if (w != clean) {
+        dirty = true;
+        break;
+      }
+    }
+    if (!dirty) return false;
+    only_if_dirty = false;
+  }
+#endif
   if (only_if_dirty) {
     bool dirty = false;
     for (uint8* p = from; p < to; p++) {
@@ -3840,6 +4053,24 @@ static void rust_gen_old_tables(Chunk** old, const uword* used, uword no,
     cdtab[p] = reinterpret_cast<uword>(GcMetadata::remembered_set_for(otab[p]));
     osorted[p] = otab[p];
   }
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+  if (rust_gen_cuts()) {
+    // EXPERIMENTAL cut (TOIT_SANDBOX_GC_CUTS=1, DEVICE-GEN.md section 14):
+    // the same sorted array by insertion sort, linear on the old pages'
+    // usual near address order (pages kept by a full collection are in
+    // address order, promoted pages follow), instead of a heap sort.
+    for (uword i = 1; i < no; i++) {
+      uword v = osorted[i];
+      uword j = i;
+      while (j > 0 && osorted[j - 1] > v) {
+        osorted[j] = osorted[j - 1];
+        j--;
+      }
+      osorted[j] = v;
+    }
+    return;
+  }
+#endif
   rust_gen_sort_words(osorted, no);
 }
 
@@ -3950,6 +4181,9 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   // The tables are the heap's (kept and grown); if they or the old-page
   // arrays can't grow, nothing was written: a full collection instead.
   if (!heap->rust_gen_reserve(words) || !heap->rust_gen_old_reserve(no + nf_)) return MINOR_FALLBACK;
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_TABLES);
+#endif
   uword* next = heap->rust_gen_tables_;
   auto take = [&](uword n) { uword* result = next; next += n; return result; };
   Chunk** chunks = reinterpret_cast<Chunk**>(take(nf_));
@@ -4010,6 +4244,9 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
       : ~static_cast<uword>(0);
   uword pw = TOIT_PAGE_SIZE / WORD_SIZE;
   uint8* cbase = GcMetadata::remembered_set_for(no > 0 ? otab[0] : ftab[0]);
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_CALL);
+#endif
   t_call_ = OS::get_monotonic_time();
   uword result = toit_gc_collect_minor(reinterpret_cast<uword*>(ftab[0]), ftab, nf_, pw,
                                        program_->class_bits.data(), program_->class_bits.length(),
@@ -4020,6 +4257,9 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
                                        values, nroots, rcap, sbuf, nodes, ncb, nn, tused,
                                        otab, oused, cdtab, no, cbase, run_p, run_o);
   t_return_ = OS::get_monotonic_time();
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_APPLY);
+#endif
   if (result == 0 || result == RUST_MINOR_FULL) {
     // T2: nothing of the heap changed (the real roots, the nodes, the pages,
     // the mark bits); a full collection runs instead.
@@ -4044,7 +4284,19 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   // T2: the young pages' mark bits cleared; the old page list followed by
   // the kept young pages in table order; the first freed young page kept
   // empty as the fresh page, the others freed.
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_MARKCLR);
+  heap->device_gc_info_[0] = static_cast<uint32>(nf_);
+  heap->device_gc_info_[1] = static_cast<uint32>(no);
+  heap->device_gc_info_[2] = static_cast<uint32>(live_bytes_);
+  heap->device_gc_info_[3] = static_cast<uint32>(nroots);
+  heap->device_gc_info_[4] = 0;
+  heap->device_gc_info_[5] = static_cast<uint32>(tn_);
+#endif
   for (uword i = 0; i < nf_; i++) GcMetadata::clear_mark_bits_for_chunk(chunks[i]);
+#ifdef TOIT_GC_DEVICE_STATS
+  toit_gc_tick(DEVICE_PH_PAGES);
+#endif
   // Aging (PROPOSED, SMALLHEAPS.md section 5): the kept page stays young;
   // no card byte is written.
   if (heap->rust_gen_age(chunks, tused, nf_, tn_)) {
@@ -4364,7 +4616,7 @@ void TwoSpaceHeap::rust_gen_print_stats() {
          static_cast<unsigned long long>(rust_gen_dirty_pages_), static_cast<size_t>(rust_gen_peak_pages_),
          static_cast<size_t>(rust_gen_old_count_), static_cast<size_t>(rust_gen_tails_),
          static_cast<unsigned long long>(rust_gen_build_us_), static_cast<unsigned long long>(rust_gen_call_us_),
-         static_cast<unsigned long long>(rust_gen_apply_us_), rust_gen_max_parts_[0], rust_gen_max_parts_[1], rust_gen_max_parts_[2],
+         static_cast<unsigned long long>(rust_gen_apply_us_), static_cast<unsigned>(rust_gen_max_parts_[0]), static_cast<unsigned>(rust_gen_max_parts_[1]), static_cast<unsigned>(rust_gen_max_parts_[2]),
          static_cast<size_t>(rust_gen_full_why_[0]), static_cast<size_t>(rust_gen_full_why_[1]), static_cast<size_t>(rust_gen_full_why_[2]),
          static_cast<size_t>(rust_gen_full_why_[3]), static_cast<size_t>(rust_gen_full_why_[4]), static_cast<size_t>(rust_gen_full_why_[5]),
          static_cast<unsigned long long>(rust_gen_full_live_), static_cast<unsigned long long>(rust_gen_full_old_before_),
@@ -4505,8 +4757,13 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
     copying_cut_window();
     return result;
   }
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+  if (rust_gen_ && room >= TOIT_PAGE_SIZE && rust_gen_active() &&
+      rust_gen_young_taken() >= rust_gen_young_pages() && !process_heap_->retrying_primitive()) {
+#else
   if (rust_gen_ && room >= TOIT_PAGE_SIZE && rust_gen_active() &&
       copying_pages_since_gc_ >= rust_gen_young_pages() && !process_heap_->retrying_primitive()) {
+#endif
     return 0;  // The young space is full: a minor collection (TwoSpaceHeap::collect).
   }
 #endif
@@ -4612,6 +4869,28 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
   }
 #endif
   if (chunk == null) {
+#if defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT) && defined(TOIT_SANDBOX_RUST_GC_GEN)
+    // EXPERIMENTAL fix (DEVICE-GEN.md stage 5, the system process's "out of
+    // memory" restart): the system heap refused the fresh page while the
+    // window is closed at the last old page's top (rust_gen_fresh_page):
+    // allocate in that page's tail, as at the heap's limit above (no page
+    // is added; the next collection is a full one and no minor collection
+    // runs before it, rust_gen_minor_allowed). Without this a heap whose
+    // last collection left room in its last page failed the allocation
+    // (and the system process restarted the device) whenever the system
+    // heap had no free page.
+    if (rust_gen_ && copying_pages_since_gc_ == 0 && rust_gen_active() && !semi_space_.chunk_list_.is_empty() &&
+        copying_current_chunk()->end() - semi_space_.top_ > size) {
+      copying_closed_used_ -= semi_space_.top_ - copying_current_chunk()->start();
+      rust_gen_full_next_ = true;
+      rust_gen_next_why_ = RUST_GEN_WHY_PAGE;
+      rust_gen_tails_++;
+      semi_space_.limit_ = copying_current_chunk()->end();
+      uword result = semi_space_.try_allocate(size);
+      copying_cut_window();
+      return result;
+    }
+#endif
     report_malloc_failed();
 #ifdef TOIT_SANDBOX_GC_TAIL
     gen_full_wanted_ = true;
@@ -4620,8 +4899,23 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
     rust_gc_why_ = WHY_NOPAGE;
 #endif
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+    // EXPERIMENTAL (TOIT_SANDBOX_GC_PAGE_MINOR=1, DEVICE-GEN.md stage 7): the
+    // system heap refused a young page while no full collection is owed and
+    // the young space has pages: the next collection may be a minor one
+    // (it frees the young pages' garbage and keeps the first freed page as
+    // the fresh one). E6 is untouched: no old page was allocated into (the
+    // flag stays set when a tail was reopened since the last full
+    // collection), and a minor collection that can't run falls back to a
+    // full one as before.
+    bool page_minor = rust_gen_page_minor() && !rust_gen_full_next_ && copying_pages_since_gc_ > 0 &&
+                      rust_gen_active();
+#endif
     rust_gen_full_next_ = true;  // No page: the next collection is a full one.
     rust_gen_next_why_ = RUST_GEN_WHY_PAGE;
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+    if (page_minor) rust_gen_full_next_ = false;
+#endif
 #endif
     return 0;
   }
@@ -4892,10 +5186,44 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
         if (rust_gen_pid_ < 0 && process() != null) rust_gen_pid_ = process()->id();
         rust_gen_peak_pages_ = Utils::max<uword>(rust_gen_peak_pages_, size() / TOIT_PAGE_SIZE);
         gen_start = OS::get_monotonic_time();
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+        // EXPERIMENTAL (TOIT_SANDBOX_GC_GEN_TABLES_FREE): a collection that
+        // tries hard is a full one; the minor tables go back first.
+        if (try_hard && rust_gen_tables_free() >= 1) rust_gen_drop_tables();
+#endif
         // A minor collection unless the heap is at its limit (the old space
         // has doubled since the last full collection), the last minor freed
         // too little, a page could not be had, or the caller tries hard.
         bool minor = !try_hard && rust_gen_minor_allowed() && max_external_allocation() >= TOIT_PAGE_SIZE;
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+        // EXPERIMENTAL prototype (knob TOIT_SANDBOX_GC_QUOTA_MINOR=1, off by
+        // default; verified/gc/DEVICE-GEN.md section 15): a sandboxed heap at
+        // its quota with aging on and a young space of one page (the aged
+        // page or the spare page) collects it with a minor collection
+        // first; the retry's collection tries hard as before. No page is
+        // added: a minor collection keeps at most its young pages.
+        if (!minor && !try_hard && rust_gen_quota_minor() && rust_gen_age_pct() > 0 && copying_pages_since_gc_ == 1 &&
+            rust_gen_minor_allowed() && process() != null && process()->policy()->is_untrusted()) {
+          minor = true;
+        }
+        // EXPERIMENTAL (TOIT_SANDBOX_GC_LIMIT_MINOR=1, DEVICE-GEN.md stage
+        // 7): a trusted heap at its limit runs a minor collection while its
+        // OLD space (old pages and external memory) and one more page are
+        // within the limit, as the C++ collector scavenges at any heap size
+        // and collects its old space only when the old space reaches the
+        // limit. Not trying hard, E6 holding (rust_gen_minor_allowed), young
+        // pages present; the limit itself is not raised (the young space
+        // counts toward it, so at the limit the young space is the pages
+        // the limit leaves). =2 also for a heap collected for another
+        // process (Scheduler::scan_gc_targets) whatever its limit.
+        if (!minor && !try_hard && rust_gen_limit_minor() != 0 && rust_gen_minor_allowed() &&
+            copying_pages_since_gc_ > 0 && process() != null && !process()->policy()->is_untrusted()) {
+          uword old = rust_gen_old_count_ * TOIT_PAGE_SIZE + process_heap_->external_memory();
+          word limit = process_heap_->limit();
+          if (limit > 0 && old + TOIT_PAGE_SIZE <= static_cast<uword>(limit)) minor = true;
+          if (rust_gen_limit_minor() == 2 && process()->is_suspended()) minor = true;
+        }
+#endif
         // Test knob TOIT_SANDBOX_GC_GEN_FULL_EVERY=N: every N-th collection
         // that would be a minor one is a full one, not trying hard (so that
         // the sweep modes' policy decides its kind: with
@@ -4912,6 +5240,9 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
           gen_why = RUST_GEN_WHY_FALLBACK;
           SandboxRustCollector minor_collector(this);
           if (minor_collector.collect_minor() == SandboxRustCollector::MINOR_DONE) {
+#ifdef TOIT_GC_DEVICE_STATS
+            toit_gc_tick(DEVICE_PH_POST);
+#endif
             uint64 us = OS::get_monotonic_time() - gen_start;
             rust_gen_minors_++;
             rust_gen_minor_us_ += us;
@@ -4951,6 +5282,12 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
             rust_gc_why_ = WHY_NONE;
             copying_cut_window();
             total_bytes_allocated_.fetch_sub(new_space_used(), std::memory_order_relaxed);
+#ifdef TOIT_GC_DEVICE_STATS
+            device_gc_kind_ = 3;  // src/heap.cc, DEVICE_GC_MINOR.
+#endif
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+            if (rust_gen_tables_free() == 2) rust_gen_drop_tables();
+#endif
             type = NEW_SPACE_GC;
             goto done;
           }
@@ -4998,6 +5335,20 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
       int core = rust_gc_core();
       int64 rust_start = OS::get_monotonic_time();
       collector.collect();
+#ifdef TOIT_GC_DEVICE_STATS
+      toit_gc_tick(DEVICE_PH_POST);
+#endif
+#ifdef TOIT_GC_DEVICE_STATS
+      // src/heap.cc, DEVICE_GC_COMPACT, _SWEEP, _EVACUATE, _SKIPPED.
+      device_gc_kind_ = 4;
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+      if (collector.swept()) device_gc_kind_ = 5;
+#endif
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+      if (collector.evacuated()) device_gc_kind_ = 6;
+#endif
+      if (collector.skipped() || collector.pages_before() == 0) device_gc_kind_ = 7;
+#endif
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
       if (rust_sweep_ && !collector.skipped() && collector.pages_before() > 0) {
         if (collector.swept()) {
@@ -5085,8 +5436,14 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
       }
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
       if (rust_gen_) {
+#ifdef TOIT_GC_DEVICE_STATS
+        toit_gc_tick(DEVICE_PH_PAGES);
+#endif
         rust_gen_after_full(!collector.skipped(), gen_pages_since, collector.pages_before(), collector.chunks(),
                             collector.tused(), collector.gen_kept(), collector.kept_spare());
+#ifdef TOIT_GC_DEVICE_STATS
+        toit_gc_tick(DEVICE_PH_POST);
+#endif
         if (collector.skipped()) rust_gen_skipped_++;
         if (!collector.skipped()) {
           uint64 us = OS::get_monotonic_time() - gen_start;
@@ -5219,6 +5576,10 @@ done:
     }
 #endif
   }
+#endif
+#ifdef TOIT_SANDBOX_RUST_GC_EXPERIMENT
+  // The young space's external share starts again (rust_gen_young_taken).
+  if (copying_) rust_gen_ext_base_ = process_heap_->external_memory();
 #endif
   return type;
 }
