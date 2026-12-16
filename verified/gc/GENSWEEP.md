@@ -552,6 +552,17 @@ the sweep / evacuation texts (SWEEP.md 6.1/6.2, EVACUATE.md 9.8):
    the kept pages (T2).
 6. The `sw_next_old` description is what the glue must match (3., 5.);
    no clause is added to `entry::derive_minor` (T1's formal part).
+7. **SWEEP.md 6.1 and EVACUATE.md 9.8, *Across processes*,** in the
+   `rust-minor-*` selections (added 2026-12-16 on `gc/consolidated-fixes`,
+   review of `gc/gen-consolidated-3` finding F5): "compacts the heaps it
+   reaches" holds for full collections. A target of a collection that does
+   not try hard (the first attempt after a failed malloc or a refused
+   system allocation) runs a minor collection when generations are active,
+   no full collection is owed and it has room for a page
+   (`TwoSpaceHeap::collect`). It then keeps its old pages' garbage and
+   fillers until its next full collection. "Every collection while the
+   system heap is below the growth mark compacts" holds for full
+   collections only: a trusted heap can run a minor collection there.
 
 ### 7.2 Model-checker jobs that would need a combined variant
 
