@@ -1,0 +1,7 @@
+# Copyright (C) 2026 Toit contributors.
+# QEMU's OpenCores Ethernet MAC is only available in the emulator.
+CONFIG_ETH_USE_OPENETH=y
+CONFIG_ETH_USE_ESP32_EMAC=n
+CONFIG_ETH_USE_SPI_ETHERNET=n
+# The test provides Ethernet and needs no system Wi-Fi service.
+CONFIG_TOIT_SYSTEM_SOURCE="system/extensions/esp32/boot_bundled.toit"

@@ -80,6 +80,7 @@ namespace toit {
   fn(RsaGenerationResource)             \
   fn(CellularEvents)                    \
   fn(RawWifiResource)                   \
+  fn(RawEthernetResource)               \
 
 // When adding a class make sure that they all are subclasses of
 // the BleCallbackResource. If it isn't update the Min/MaxTag below.
@@ -136,6 +137,7 @@ namespace toit {
   fn(UnixSocketResourceGroup)           \
   fn(TapResourceGroup)                  \
   fn(RawWifiResourceGroup)              \
+  fn(RawEthernetGroup)                  \
 
 #define MAKE_ENUM(name)                 \
   name##Tag,                            \

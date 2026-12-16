@@ -24,6 +24,7 @@ The stack lives in `lib/net/tcpip`. The design is described in
 | `network.toit` | `StackNetwork`: a `net.Interface` running the core on one reactor task with ordinary blocking sockets. |
 | `raw-wifi.toit`, `tap.toit`, `virtual_link.toit` | Links: ESP32 raw Wi-Fi (`src/resources/raw_wifi_esp32.cc`), Linux TAP, in-memory virtual link. |
 | `system/extensions/esp32/wifi_tcpip.toit` | The Wi-Fi network provider used when firmware is built with `make esp32-tcpip`. |
+| `raw-ethernet.toit`, `lib/esp32/net/ethernet-tcpip.toit` | Raw ESP-IDF OpenETH link and Ethernet service for the emulated ESP32. |
 
 The host suite covers loss and retransmission, DHCP, multicast, loopback,
 socket services and DNS and TLS consumers over both direct and proxied
@@ -48,6 +49,21 @@ The public `tcp.Socket.keep-alive` property works on direct, proxied and
 TLS sockets. External classes that implement `tcp.Socket` must provide its
 getter and setter. Proxied keepalive requires a provider with the new
 socket option.
+
+## Ethernet in QEMU
+
+The [OpenETH test](../tests/qemu/README.md#run-ethernet-with-the-toit-tcpip-stack)
+builds the ESP32 with lwIP disabled. ESP-IDF handles the emulated MAC and
+PHY. The native adapter queues up to eight driver-owned allocations and
+lends one frame at a time to the Toit reactor. The reactor releases each
+frame after parsing. The driver copies outgoing frames into its transmit
+descriptors before returning.
+
+`EthernetServiceProvider.mac-openeth` from `esp32.net.ethernet-tcpip`
+provides both `net.ethernet.open` and `net.open`. The clients share one
+interface and the last close stops the driver. DHCP, TCP and UDP run in
+Toit. This tests the Ethernet path independently of Wi-Fi. Physical
+RMII and SPI devices still need driver integration and board testing.
 
 ## IPv6
 
@@ -756,5 +772,5 @@ What the numbers mean:
    TLS, MQTT and CoAP consumer tests over the provider.
 4. Add upward path MTU probing and aging, and qualify the listener
    overflow fallback under sustained load on hardware.
-5. Ethernet link (`esp_eth`) and the remaining ESP32 variants.
+5. Physical Ethernet drivers (ESP32 EMAC and W5500) and the remaining ESP32 variants.
 6. Independent review of the parsers and TCP sequence handling.

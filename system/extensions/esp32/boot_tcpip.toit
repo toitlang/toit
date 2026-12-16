@@ -33,10 +33,11 @@ system-heap-limit -> int:
   return max SYSTEM-HEAP-LIMIT-MIN (min SYSTEM-HEAP-LIMIT-MAX (free / 2))
 
 main:
-  boot-system --wifi
+  boot-system:
+    (RawWifiServiceProvider).install
 
-/** Boots the ESP32 with the Wi-Fi service or leaves the radio to an application. */
-boot-system --wifi/bool:
+/** Installs the selected providers after storage is ready and before booting apps. */
+boot-system [install-providers]:
   limit := system-heap-limit
   set-max-heap-size_ limit
   set-gc-target_ WifiBudget_.NORMAL.gc-target
@@ -44,7 +45,7 @@ boot-system --wifi/bool:
   service-manager ::= SystemServiceManager
   (FirmwareServiceProvider).install
   (StorageServiceProviderEsp32 registry).install
-  if wifi: (RawWifiServiceProvider).install
+  install-providers.call
   container-manager := ContainerManager registry service-manager
   system-image := SystemImage container-manager
   container-manager.register-system-image system-image

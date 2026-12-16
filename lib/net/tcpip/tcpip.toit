@@ -11,6 +11,7 @@ import .igmp
 import .neighbors
 import .network
 import .packet
+import .raw-ethernet
 import .raw-wifi
 import .reactor-link
 import .stack
@@ -27,7 +28,7 @@ export DhcpClient DhcpClientPolicy DhcpLease DhcpServer DhcpServerConfig
 export IgmpHost
 export TcpConnection TcpPolicy TcpListener TcpListenerPolicy
 export UdpDatagram UdpEndpoint UdpReceivePolicy
-export StackNetwork ReactorLink LinkEvent VirtualLink RawWifiLink RawWifiStatistics TapLink
+export StackNetwork ReactorLink LinkEvent VirtualLink RawEthernetLink RawWifiLink RawWifiStatistics TapLink
 
 /**
 A TCP/IP stack written in Toit.

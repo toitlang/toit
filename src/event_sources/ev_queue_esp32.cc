@@ -41,6 +41,9 @@ constexpr int MAX_QUEUE_SET_SIZE =
 #ifdef CONFIG_TOIT_ENABLE_RAW_WIFI
     RAW_WIFI_EVENT_QUEUE_SIZE +
 #endif
+#if defined(CONFIG_ETH_USE_OPENETH) && !defined(CONFIG_LWIP_ENABLE)
+    RAW_ETHERNET_EVENT_QUEUE_SIZE +
+#endif
     1;
 
 EventQueueEventSource* EventQueueEventSource::instance_ = null;

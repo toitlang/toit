@@ -43,6 +43,7 @@ constexpr int SPI_EVENT_QUEUE_SIZE = 12;
 constexpr int RAW_WIFI_QUEUE_SIZE = 8;
 // Station and SoftAP each contribute a control queue and a data semaphore.
 constexpr int RAW_WIFI_EVENT_QUEUE_SIZE = 2 * (RAW_WIFI_QUEUE_SIZE + 1);
+constexpr int RAW_ETHERNET_EVENT_QUEUE_SIZE = 1;  // A single binary semaphore.
 
 struct GpioEvent {
   word pin;

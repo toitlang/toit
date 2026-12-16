@@ -1,4 +1,4 @@
-# Running ESP32 stdio tests with QEMU
+# Running ESP32 tests with QEMU
 
 These notes describe the workflow verified in August 2026 with the
 [`toitlang/qemu` v9.2.2-toitlang.2 release](https://github.com/toitlang/qemu/releases/tag/v9.2.2-toitlang.2).
@@ -21,7 +21,41 @@ QEMU=/tmp/qemu-toit-$QEMU_VERSION-linux-x86_64/bin/qemu-system-xtensa
 
 Release archives for other hosts are available on the same release page.
 
-## Run the automated tests
+## Run Ethernet with the Toit TCP/IP stack
+
+Use an ESP32-capable Xtensa QEMU with OpenETH and user networking.
+The test was verified with Espressif QEMU `esp_develop_9.2.2_20261109`.
+From the repository root, with the ESP-IDF toolchain installed, run
+
+```sh
+make sdk
+QEMU_SYSTEM_XTENSA=/path/to/qemu-system-xtensa tests/qemu/run-ethernet.sh
+```
+
+The script uses `build/host/sdk` or `$TOIT_SDK_DIR`. Its optional argument
+sets the build directory (default `build/openeth`). It builds one native
+ESP32 firmware with lwIP disabled and tests four layouts of the same
+Toit Ethernet provider. The first runs in the app, the second in a separate
+boot container, and the third in the system. In the fourth, a launcher starts
+separate provider and client containers from its own program image. It checks
+fresh globals and distinct group IDs as it replaces the client between rounds.
+The app uses the service API in all four cases. This firmware targets the
+emulated MAC only.
+
+The Python runner starts QEMU with `-nic user,model=open_eth` and uses
+loopback ports 36231 (TCP) and 36232 (UDP). No TAP setup or physical board
+is needed. Each guest gets a DHCP lease, exchanges 4,096 bytes over TCP,
+opens a second handle via `net.open`, closes the first handle and exchanges
+a 1,200-byte UDP datagram. Both endpoints check the payloads. The guest
+closes the last handle and repeats the whole sequence. To rerun just the
+separate-provider case with an existing build, use
+
+```sh
+QEMU_SYSTEM_XTENSA=/path/to/qemu-system-xtensa \
+  python3 tests/qemu/ethernet.py build/openeth/ethernet.bin
+```
+
+## Run the automated stdio tests
 
 After building the regular ESP32 and ESP32-S3 firmware, build a separate S3
 envelope whose primary console is USB Serial/JTAG and run all standard-stream

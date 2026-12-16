@@ -86,6 +86,7 @@ namespace toit {
   M(zephyr, MODULE_ZEPHYR)                   \
   M(tap,     MODULE_TAP)                     \
   M(raw_wifi, MODULE_RAW_WIFI)               \
+  M(raw_ethernet, MODULE_RAW_ETHERNET)       \
 
 #define MODULE_WATCHDOG(PRIMITIVE)           \
   PRIMITIVE(start, 1)                        \
@@ -331,6 +332,15 @@ namespace toit {
   PRIMITIVE(close, 2)                        \
   PRIMITIVE(read, 2)                         \
   PRIMITIVE(write, 4)                        \
+
+#define MODULE_RAW_ETHERNET(PRIMITIVE)       \
+  PRIMITIVE(init, 0)                         \
+  PRIMITIVE(open, 1)                         \
+  PRIMITIVE(close, 2)                        \
+  PRIMITIVE(status, 1)                       \
+  PRIMITIVE(read, 2)                         \
+  PRIMITIVE(release, 1)                      \
+  PRIMITIVE(write, 5)                        \
 
 #define MODULE_RAW_WIFI(PRIMITIVE)           \
   PRIMITIVE(init, 0)                         \
@@ -1273,6 +1283,8 @@ Object* get_absolute_path(Process* process, const wchar_t* pathname, wchar_t* ou
 #define _A_T_SocketResourceGroup(N, name) MAKE_UNPACKING_MACRO(SocketResourceGroup, N, name)
 #define _A_T_TapResourceGroup(N, name)    MAKE_UNPACKING_MACRO(TapResourceGroup, N, name)
 #define _A_T_RawWifiResourceGroup(N, name) MAKE_UNPACKING_MACRO(RawWifiResourceGroup, N, name)
+#define _A_T_RawEthernetGroup(N, name)    MAKE_UNPACKING_MACRO(RawEthernetGroup, N, name)
+#define _A_T_RawEthernetResource(N, name) MAKE_UNPACKING_MACRO(RawEthernetResource, N, name)
 #define _A_T_TcpResourceGroup(N, name)    MAKE_UNPACKING_MACRO(TcpResourceGroup, N, name)
 #define _A_T_UnixSocketResourceGroup(N, name) MAKE_UNPACKING_MACRO(UnixSocketResourceGroup, N, name)
 #define _A_T_MbedTlsResourceGroup(N, name)MAKE_UNPACKING_MACRO(MbedTlsResourceGroup, N, name)
