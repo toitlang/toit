@@ -451,3 +451,200 @@ and the classic ESP32 runs of section 10.
   hosts only by the three casts in print statements.
 - Verify-mode pass: section 8. Nothing under `verified/` changed but this
   file and `verified/CMakeLists.txt`; no proof, no trusted text.
+
+# Stage 2: where the time goes, and the pause (branch `gc/gen-device-pause`)
+
+Branch `gc/gen-device-pause` from `gc/gen-device` (db5eca318), a SIDE
+branch; every trusted text it relies on is PROPOSED, none changed or
+added; no proof, statement or model-checker harness changed. Durable
+copy, scripts, programs and logs: `opentoit-sandbox-artifacts/gc-gen-device/pause/`
+(`README.md` there lists them). Board: the ESP32-C6 again (by-id path,
+`scripts/guard.sh` before every flash, full erase, no WiFi, no flash dump;
+the earlier stage's procedure made none); the classic-ESP32 and S3 rig
+boards were absent at every check (`/dev/ttyEsp32*` missing). Same
+ballast (128 KB free), same workloads, same slot room (256 words).
+
+## 12. Per-phase cycles on the device [measured]
+
+**Instrumentation.** Committed, under Kconfig `TOIT_GC_DEVICE_STATS` only
+(default off; the default firmware is unchanged, section 17):
+`toit_gc_tick(P)` (`src/heap.cc`) ends the running phase and starts phase
+`P` (`src/heap.h`, `DEVICE_PH_*`; per core, cycle counter); `ObjectHeap::gc`
+opens the first phase, closes the last and adds them up per kind: per heap
+at its death a `GCPH` line per kind (phase sums, and the phases of the
+longest collection with the heap's used bytes after it), a `GCBIN` line
+(full collections by used bytes after them, 16 KB bins: count, mean,
+longest) and a `GCMINOR` line (young pages, old pages, survivor bytes,
+roots, gathered slots, kept pages, summed). The glue ticks its own phases
+(17 three-line `#ifdef TOIT_GC_DEVICE_STATS` blocks in `src/sandbox_gc.cc`).
+The collectors' inner phases come from a MEASUREMENT-ONLY patch, never
+committed, applied by `scripts/fw.sh` to its build copy (`xp-` builds;
+`scripts/mkpatch.sh` writes it: `crate::tick` calls at the phase
+boundaries of `entry.rs`'s C entries, `collect_ip`, `finish`, `collect_sw`,
+`collect_ev`, `minor_collect`, and `toit_gc_tick` calls in the C++
+collector's `do_scavenge`, `perform_garbage_collection`, `sweep_heap`,
+`compact_heap`; the second version also splits the minor collection's
+glue: phases 9/10 below). A tick costs a call and a counter read (about
+20 cycles; under 30 per collection).
+
+Phases: *glue before* = the policy, page and root counting, the tables
+(page table sorted, metadata words, old-page tables, roots, nodes);
+*checks* = the C entry, `check_ftab`, `check_octx`, `check_pages_high`,
+`make_lk`; *gather* = the card scan (C++: the remembered-set visit);
+*trace* (C++ scavenge: the copy loop; C++ old space: the scavenge's copy
+and the mark); *places* (C++: destinations); *update* (C++: the fix-up of
+new space and roots); *slide* (C++: the compacting visitor, which moves
+and fixes old objects; with `fused-slide`: update and slide in one walk);
+*nodes*; *sweep*; *copy* (evacuation); *scatter* (minor; evacuation:
+seal); *glue after* = roots written back, verdicts, sentinels, mark bits
+cleared, page list, freed pages, cards, the old-page tables, the rest.
+For the C++ rows *glue before* includes the roots (`iterate_roots`).
+
+Mean kilocycles per collection, configuration `me` (the evacuating
+combined mode, policy young space, no aging), 3 runs, and the C++
+collector (`gen`), 3 runs; `me-y1` is `me` with a one-page young space
+(`logs/phtable-main.md`):
+
+| config | workload | kind | n | kcyc | glue before | checks | gather | trace | places | update | slide | nodes | sweep | copy | scatter | glue after |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| me | steady40 | minor | 404 | 92 | 10.5 | 1.8 | 9.5 | 9.7 | 33.5 | 9.0 | 3.0 | 0.1 | | | 0.7 | 14.1 |
+| me | alloc30 | minor | 643 | 175 | 23.9 | 5.2 | 15.3 | 23.4 | 55.1 | 20.2 | 11.3 | 0.5 | | | 1.0 | 18.9 |
+| me | dl60 | minor | 455 | 333 | 19.7 | 3.3 | 26.2 | 101.6 | 62.1 | 62.0 | 38.6 | 0.2 | | | 1.3 | 18.0 |
+| me-y1 | steady40 | minor | 1506 | 57 | 10.1 | 1.5 | 12.1 | 6.7 | 9.6 | 5.9 | 1.0 | 0.1 | | | 0.7 | 9.8 |
+| me-y1 | alloc30 | minor | 3942 | 122 | 23.0 | 5.3 | 14.3 | 19.7 | 18.1 | 16.7 | 8.7 | 0.1 | | | 0.8 | 14.8 |
+| me-y1 | dl60 | minor | 3246 | 180 | 17.6 | 3.2 | 24.5 | 41.2 | 16.8 | 38.4 | 21.8 | 0.1 | | | 1.0 | 15.0 |
+| me | dl90 | compact | 86 | 6588 | 16.3 | 3.6 | 0.5 | 3163 | 672 | 1609 | 1091 | 0.9 | | | | 33.6 |
+| me | dl60 | compact | 44 | 4623 | 17.9 | 4.5 | 4.9 | 2166 | 531 | 1109 | 751 | 0.7 | | | | 38.7 |
+| me | dl60 | sweep | 71 | 2359 | 22.2 | 4.8 | 11.6 | 2056 | | | | 1.1 | 227 | | | 36.0 |
+| me | dl30 | evacuate | 29 | 2449 | 216.1 | 5.0 | 7.4 | 1333 | | 570 | | 0.8 | 149 | 75.4 | 1.6 | 91.5 |
+| me | gc-worker | compact | 4114 | 315 | 13.1 | 2.3 | 0.0 | 95.8 | 41.0 | 88.2 | 58.7 | 2.6 | | | | 13.4 |
+| gen | steady40 | scavenge | 1707 | 29 | 17.8 | | 6.7 | 1.7 | | | | 1.0 | | | | 1.6 |
+| gen | alloc30 | scavenge | 5052 | 64 | 31.3 | | 15.2 | 7.5 | | | | 2.5 | | | | 7.9 |
+| gen | dl60 | scavenge | 4941 | 86 | 19.8 | | 30.7 | 31.0 | | | | 1.0 | | | | 3.1 |
+| gen | dl60 | mark-compact | 177 | 2082 | 6.5 | | 37.0 | 1037 | 61.8 | 26.0 | 897 | 0.9 | | | | 16.1 |
+| gen | dl90 | mark-compact | 18 | 2623 | 10.7 | | 24.5 | 1282 | 68.7 | 19.2 | 1204 | 1.1 | | | | 13.3 |
+| gen | dl90 | mark-sweep | 33 | 1345 | 11.0 | | 32.4 | 1199 | 51.2 | | | 0.8 | 47.0 | | | 3.8 |
+| gen | gc-worker | mark-compact | 2685 | 204 | 17.6 | | 7.5 | 85.7 | 4.8 | 25.1 | 58.0 | 1.8 | | | | 3.0 |
+
+**Full collections, same used size** (`GCBIN`, mean kcyc per collection
+by the heap's used bytes after it; `logs/bins-*.md`): 16-32 KB: C++
+mark-compact 1,134, proved compaction 2,177-2,284 (1.9-2.0x), sweep 1,259,
+evacuation 2,002; 48-64 KB: 2,035 against 4,187-4,518 (2.1-2.2x), sweep
+2,366 (1.16x); 64-80 KB: 2,435 against 4,975-5,177 (2.1x); 80-96 KB:
+3,136 against 6,311-6,598 (2.0-2.1x); a sweep at 96 KB 4,053 against the
+C++ mark-sweep's 1,752 (2.3x). Per phase at 80-100 KB: the proved trace
+3,163 kcyc against the C++ scavenge-and-mark's 1,282 (2.5x at about the same
+used size), places + update + slide 3,371 against the C++'s
+destinations + compaction 1,292 (2.6x).
+
+**The longest collections** are compactions at the heap's limit, every
+time: dl90 7,488 kcyc (46.8 ms) at 103 KB used, dl60 5,514 (34.5 ms) at
+79 KB, dl30 3,020 (an evacuation at 52 KB) / 2,282 (a compaction at
+28 KB); on the small trusted workloads 1.1-2.2 Mcyc (7-14 ms): an
+evacuation (alloc30, at 18 KB: 415 kcyc of it the glue's target pages),
+compactions (steady40, alloc20x3, service20x2); trace is half of each,
+update + slide a third. The C++ collector's longest: its mark-compacts on
+dl30-dl90 (1.5-3.3 Mcyc, 9-21 ms), elsewhere old-space collections of small heaps (0.2-1.2 Mcyc).
+
+**The minor collection** (the `me` rows; `GCMINOR`): with the policy's
+young space it collects 2-6 young pages; the one-page minor collection
+(`me-y1`) costs 57 kcyc with almost no survivors (steady40: 58 B), 122
+with 0.5 KB (alloc30), 180 with 3.2 KB (dl60). Its parts:
+- *fixed, glue*: 20-40 kcyc (glue before 10-24, glue after 10-19: root
+  counting and recording, the tables, the page list, freeing pages, the
+  cards, the timestamps), the C++ scavenge's set-up and roots cost 18-31;
+- *fixed, proved*: the checks (1.5-5), and per young page whatever its
+  occupancy: places 9.6-18 (the walk of a page's 1,024 mark bits one bit
+  at a time; `mark-scan` cuts it, section 13), update and slide at least
+  6-7;
+- *per old page*: gather 9.5-31 (0.7-1.8 kcyc per old page: every old
+  page's card bytes, and each dirty page walked from its start; the C++
+  remembered set costs the same: 7-31);
+- *per survivor*: trace + update + slide about 32 kcyc per KB of
+  survivors (dl60: 101 kcyc for 3.2 KB).
+So a one-page minor collection is 1.9-2.1x a one-page scavenge (alloc30
+122 against 64, steady40 57 against 29, dl60 180 against 86); the old
+estimate "310 against 58" (section 4) divided all GC cycles, full
+collections included, by the minor collections.
+
+**Where `me` spends its GC cycles** (6 trusted workloads, 3 runs): minor
+collections 34 %, full collections 66 % (sweeps 38 %, compactions 20 %,
+evacuations 8 %); of the full collections' cycles the trace is 66 %.
+
+## 13. The proved speed features on the device [measured]
+
+`TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES` (Kconfig string, depends on the
+experiment option; `toolchains/idf/components/toit/CMakeLists.txt` passes
+it, `verified/CMakeLists.txt` checks each word against the seven crate
+features and appends `toit_gc/<feature>` to the staticlib's Cargo
+features only when the experiment is on). The default device staticlib is
+byte-identical (section 17). Each feature selects proved code; none
+changes a proved statement. Verus verifies the crate with none and with
+all seven features (`check.sh`); a device subset is a configuration of its
+own, so the two subsets used below were verified here with
+`scripts/verus-subset.sh` (a copy of `check.sh` with another feature list,
+in `build/tmp`): without `large-mark-stack` (six features) 949 verified,
+0 errors at 32 bits (`logs/verus32-all6.log`); `mark-scan` + `fused-slide`
++ `page-bounds` 949 verified, 0 errors at 64 and 32 bits
+(`logs/verus-msfspd.log`).
+
+**Target code.** The C6 build is `riscv32imac` (no Zbb): `trailing_zeros`
+compiles to the de Bruijn sequence (`x & -x`, `mul`, shift, a byte table
+in flash; no `__ctzsi2` call). The classic ESP32's Rust target compiles it
+the same way (`mull` + table; no `nsau` in the collector).
+
+Mean kcyc per collection of chosen cells, `me` with each feature (2 runs;
+`me` and all six 3 runs); the dl90 compaction's phases; the longest
+collection of the configuration (`logs/featcmp-*.md`):
+
+| config | alloc30 minor | steady40 minor | dl60 minor | alloc20x3 minor | dl60 compact | dl90 compact | dl60 sweep | dl30 evacuate | dl90 compact: trace / places / update+slide | dl60 sweep: trace / sweep | longest ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| me | 175 | 92 | 333 | 141 | 4623 | 6588 | 2359 | 2449 | 3163 / 672 / 2699 | 2056 / 227 | 46.8 |
+| + mark-scan | 137 | 66 | 291 | 115 | 4507 | 6422 | 2296 | 2397 | 3148 / 578 / 2639 | 2010 / 210 | 45.6 |
+| + fused-slide | 178 | 93 | 328 | 141 | 4462 | 6267 | 2366 | 2459 | 3162 / 700 / 2346 | 2060 / 230 | 44.9 |
+| + page-guess | 177 | 91 | 342 | 141 | 4905 | 7038 | 2481 | 2602 | 3423 / 675 / 2882 | 2178 / 224 | 50.2 |
+| + page-shift | 175 | 91 | 339 | 139 | 4758 | 6734 | 2408 | 2499 | 3253 / 676 / 2750 | 2100 / 232 | 47.8 |
+| + page-bracket | 174 | 88 | 341 | 141 | 5118 | 7275 | 2599 | 2642 | 3526 / 687 / 3006 | 2292 / 228 | 51.7 |
+| + page-bounds | 182 | 87 | 292 | 143 | 3984 | 5604 | 2065 | 2129 | 2704 / 687 / 2154 | 1759 / 230 | 38.4 |
+| + all six | 137 | 57 | 240 | 120 | 3686 | 5393 | 2042 | 2106 | 2696 / 584 / 2055 | 1751 / 212 | 36.9 |
+| + all seven | 134 | 55 | 208 | 120 | 2909 | 4206 | 1297 | 1655 | 1546 / 582 / 2021 | 1007 / 215 | 29.3 |
+
+Sums over the six trusted workloads (GC Mcyc, x the C++ collector's 889; 3 runs): `me` 852 (0.96x), all six 745 (0.84x), all seven 578 (0.65x); longest collection (trusted / all workloads) 34.5 / 46.8 ms, 26.2 / 36.9, 20.7 / 29.3 (C++: 15.9 / 20.7); dl90 (90 KB live): 246, 199, 150 Mcyc (`logs/summary-single.md`).
+
+Reading it:
+- `mark-scan` (the next mark bit by `trailing_zeros`, the sweep's walk
+  decoupled): places -55 to -68 % in a minor collection (the per-page walk
+  of section 12), so the minor collection -13 to -28 %; full collections
+  -2 to -3 %.
+- `fused-slide`: update + slide -13 % (dl90), compaction -5 %; nothing
+  else.
+- `page-bounds` (a per-collection lookup argument; outside-heap words
+  decided with two compares): trace -15 %, update + slide -20 %,
+  compaction -14 to -15 %, sweep -12 %, evacuation -13 %, the longest
+  collection 46.8 -> 38.4 ms. The biggest gain of the six.
+- `page-guess` (`(w - s0) / pb`: a division, 33+ cycles on this core),
+  `page-shift` (meant for the guess; alone +2-3 %) and
+  `page-bracket` alone make every full collection 2-10 % slower: on heaps
+  of at most 40 pages the binary search they replace is short. With
+  `page-bounds` they matter less (all six against `page-bounds` alone:
+  compaction -4 to -7 %, carried by `mark-scan` and `fused-slide`).
+- `large-mark-stack` (1,024 mark-stack entries against 64), on top of
+  the six: the trace -43 % (dl90 compaction 2,696 -> 1,546 kcyc; the dl60
+  sweep's 1,751 -> 1,007), compaction -21 %, sweep -36 %, evacuation
+  -21 %, the longest collection 36.9 -> 29.3 ms. On these heaps the
+  64-entry stack overflows and the trace rescans: the rescans were about
+  40 % of the trace's cycles [inferred from the difference; overflows were not counted]. The largest gain, and the only one
+  that costs RAM (below).
+- Firmware (classic ESP32, `xn-` builds without statistics, against
+  `xn-me`, 1,491,216 B toit.bin): mark-scan +464 B, fused-slide -144,
+  page-guess +224, page-shift 0, page-bracket +256, page-bounds +1,424
+  (+16 B static DRAM), all six +2,240 (+16 B DRAM), all seven +2,480; no
+  IRAM change. C6: all six +2,208 B, all seven +2,464, mark-scan +528.
+- RAM per heap: none of them (no table grows; `page-bounds`' lookup
+  argument is a few words on the collecting thread's stack, as are the
+  others' locals). `large-mark-stack` costs no RAM per heap either: its
+  mark stack is an array in the trace's frame on the collecting thread's
+  stack (4 KB against 256 B). Collections run on the scheduler threads
+  (one per core, 8 KB stacks each, `Scheduler::start_thread`), so the cost
+  is 3.75 KB more stack depth on each of them: @@STACK@@
+@@SECTIONS14@@
