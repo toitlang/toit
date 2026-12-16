@@ -646,7 +646,7 @@ Reading it:
   mark stack is an array in the trace's frame on the collecting thread's
   stack (4 KB against 256 B). Collections run on the scheduler threads
   (one per core, 8 KB stacks each, `Scheduler::start_thread`), so the cost
-  is 3.75 KB more stack depth on each of them: @@STACK@@
+  is 3.75 KB more stack depth on each of them: measured on the C6, the scheduler thread's least free stack fell from 4,144 B (64 entries) to 640 B (`GCDEV stack_free`, section 16): without growing those stacks by 4 KB each (two on a classic ESP32: 8 KB of RAM) it is not safe to take.
 
 ## 14. The minor collection's fixed cost, and glue cuts [measured]
 
@@ -766,4 +766,151 @@ compaction's per-collection cost instead (gc-worker: 315 kcyc against the
 C++ collector's 167-204 per collection at the same heap), which the speed
 features close (section 16: gc-worker 1.08-1.09x, gc-strings 1.01-1.11x
 with six or seven features, against 1.41x and 1.62x without).
-@@SECTIONS16@@
+
+## 16. Result: the best device configurations against the C++ collector [measured]
+
+Two configurations, 3 runs each, against the C++ collector (`gen`, 3
+runs); both the evacuating combined mode with aging 25 % and tails as
+waste, the policy's young space, slot room 256 words (`me-y0a25`, the
+earlier stage's recommendation):
+- **A** = `me-y0a25` + `mark-scan`, `fused-slide`, `page-bounds` (a
+  verified subset, section 13; no extra stack);
+- **B** = `me-y0a25` + all seven features (the hosts' verified set;
+  `large-mark-stack` needs 4 KB more stack per scheduler thread, below).
+
+GC Mcyc per workload (median of 3; x the C++), `logs/summary-best.md`:
+
+| config | dl30 | dl60 | dl90 | alloc30 | steady40 | alloc20x3 | service20x2 | gc-strings | gc-worker | 6 trusted | longest ms (6 / all) | sum of peaks KB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| gen (C++) | 235 | 268 | 40* | 107 | 17 | 163 | 97 | 25 | 304 | 889 | 15.9 / 20.7 | 444 |
+| me (stage 1's best) | 119 (0.50) | 183 (0.68) | 246 | 107 (1.00) | 26 (1.52) | 265 (1.62) | 152 (1.56) | 40 (1.62) | 430 (1.41) | 852 (0.96) | 34.5 / 46.8 | 772 |
+| me-y0a25 | | | | | | | | 41 (1.67) | 440 (1.45) | 948 (1.07) | 34.8 / 46.9 | 664 |
+| **A** | 145 (0.62) | 313 (1.17) | 317 | 40 (0.37) | 7 (0.42) | 179 (1.09) | 97 (1.00) | 29 (1.18) | 342 (1.12) | **781 (0.88)** | **25.0 / 35.1** | 652 |
+| **B** | 111 (0.47) | 150 (0.56) | 181 | 40 (0.37) | 7 (0.38) | 170 (1.04) | 101 (1.04) | 25 (1.01) | 334 (1.10) | **579 (0.65)** | **20.2 / 28.9** | 712 |
+
+(`*`: the C++ collector runs out of memory on dl90 in every run; the
+proved configurations complete it.)
+
+Against the C++ collector, configuration B (A in parentheses):
+- **Total GC cycles**: 0.65x (0.88x) over the six trusted workloads; per
+  workload 0.37-1.10x (0.37-1.18x); the sandboxed gcload heaps 1.01x /
+  1.10x (1.18x / 1.12x), against 1.62x / 1.41x without the features.
+- **Minor collection**: per collection (policy young space, 2-6 young
+  pages) 59 kcyc (steady40), 135 (alloc30), 205 (dl60); per young page 11,
+  25, 48 kcyc against the C++ one-page scavenge's 29, 64, 86 (0.4-0.56x).
+  A one-page minor collection without features was 1.9-2.1x a scavenge
+  (section 12); `mark-scan` takes 20-30 % off it.
+- **Longest collection**: 28.9 ms against 20.7 (1.40x) overall; per
+  workload 0.92-1.50x (dl30 1.39, dl60 1.27, dl90 1.40, steady40 0.92,
+  alloc20x3 1.31, service20x2 1.31, gc-strings 0.95, gc-worker 1.50) and
+  alloc30 2.5x (a 6.3 ms compaction against a 2.5 ms collection). A: 35.1
+  ms (1.70x). Stage 1's `me`: 46.8 ms (2.26x).
+- **Peak heap**: sum of the workloads' peaks 712 KB against 444 (1.60x;
+  A 1.47x); the least free system memory at a collection 20.6-28.4 KB
+  against 17.8-26.4 (no worse), and dl90 fits.
+- **RAM per heap**: the collector's tables 5.0-6.0 KB per heap (alloc20x3,
+  four heaps: 15.3 KB; the gcload worker 2.2 KB), as in stage 1; the
+  features add none. The C++ collector needs the VM's 4 KB spare chunk
+  instead. B also needs 3.5 KB more stack per scheduler thread: the least
+  free stack of the C6's scheduler thread (8 KB) was 4,144 B with A and
+  640 B with B (`GCDEV stack_free`), so B on a product needs the scheduler
+  threads' stacks grown by 4 KB each (classic ESP32: two threads, 8 KB of
+  RAM; `Scheduler::start_thread`), a C++ change outside this branch.
+- **Firmware** (classic ESP32, `xn-` builds, no statistics): A 1,493,008 B
+  toit.bin, B 1,493,776 B against the default build's 1,464,160 (+28.8 /
+  +29.6 KB; flash text+rodata +28.6 / +29.3 KB; static DRAM +744 B; no
+  IRAM change); +1.5 / +2.3 KB over `me-y0a25` without features. All fit
+  the 0x1a0000 app partition (13 % free).
+- **End-to-end** (wall time, median and min-max of 3): six trusted
+  workloads 45.70 s (B) and 47.66 s (A) against 46.65 s (-2 % / +2 %); per
+  workload B: dl30 7.47 (7.43-7.47) against 8.09, dl60 7.73 (7.69-8.59)
+  against 8.35, alloc30 8.35 (8.27-8.40) against 8.72, steady40 3.46
+  (3.46-3.53) against 3.44, alloc20x3 13.73 (13.69-13.77) against 13.39,
+  service20x2 4.96 (4.67-5.75) against 4.66, gc-strings 5.57 against
+  5.07, gc-worker 4.49 against 4.37.
+- The quota prototype on B (`me-y0a25+all7@q`, 3 runs): gc-worker 334 -> 360 Mcyc, gc-strings 25 -> 27: no gain, as in section 15.
+
+**What remains above the C++ collector, and why.**
+1. *The longest pause* (1.3-1.5x on the large live sets): it is a full
+   compaction at the heap's limit, and a proved compaction costs
+   1.25-1.5x a C++ mark-compact at the same used size even with every
+   feature (16-32 KB: 1,409 against 1,134 kcyc; 80-96 KB: 4,244 against 3,136; trace 1.2x, places + update + slide 2.0x).
+   The policy compacts at the limit by the reviewed rule ("bounds and
+   quota compact"); a sweep at the same size costs half of that (96 KB: 2,175 kcyc, 1.24x the C++ mark-sweep).
+2. *Small multi-process and sandboxed heaps* (alloc20x3, service20x2,
+   gcload: 1.0-1.1x): every heap pays the full collections' fixed part
+   and its tables; the gcload heaps run only full collections (section
+   15).
+3. *Memory*: 1.5-1.6x the peak heap (whole-page promotion, aging only
+   partly undoes it) and 5-6 KB of tables per heap.
+
+**The next proof-side item for devices.** A mark stack of 256 entries
+(`MSTACK` is a `cfg` constant; `lemma_mask` is the only proof that names
+its size, by `bit_vector`): about B's trace speed (the rescans begin
+above 64 entries; measure where they stop) for 1 KB of stack instead of
+4 KB, so no scheduler-thread stack has to grow. Estimate: half a day
+(the proof change is one lemma; Verus runs take 45 s), plus a device run.
+After it: a pause bound for the compaction at the limit, either by
+letting the policy sweep or evacuate there (a review of the quota and
+refusal rules with their model-checker jobs, not a new proof: about a
+week) or by an incremental mark (a new proof with a write-barrier
+obligation: months).
+
+## 17. Checks (stage 2)
+
+- Default device build unchanged: `scripts/cmp-loaded.sh f2base f2`
+  (classic ESP32, base db5eca318 against c914e7dda with this file
+  modified): 16 loaded sections identical, `.flash.appdesc` differs in the
+  version string only; at 0cd191620's successor (before the stage's later
+  commits) all 17 were identical. The default device staticlib
+  (`device-runtime,checked-loop,sandbox-gc`, xtensa-esp32 and thumbv7m):
+  identical after normalization (`gc-generational/cmpcode.sh`,
+  `logs/cmpcode.log`).
+- The host build's preprocessed text of `src/sandbox_gc.cc`, `src/heap.cc`
+  and `src/third_party/dartino/two_space_heap.cc` is the base's
+  (`scripts/host-pp.sh`): every addition is under `TOIT_GC_DEVICE_STATS`
+  or `TOIT_SANDBOX_RUST_GC_EXPERIMENT`.
+- `verified/check.sh --only no-python,epoch,epoch-self-test,contracts,layout-device`:
+  passed (`logs/check-sections.log`).
+- Verus with the device feature subsets: section 13 (949 verified, 0
+  errors; `logs/verus32-all6.log`, `logs/verus-msfspd.log`).
+- Device runs: 88 boots on the C6 (the gendrv list each), every one to the
+  end: no panic, reset, `Guru Meditation`, FATAL or verifier failure
+  (`logs/run-r*.txt`, `faults` column). The measurement-only patch was
+  never committed (`git log -p` has no `crate::tick`).
+- What changed in the repository (all default off): `src/heap.h`,
+  `src/heap.cc`, `src/third_party/dartino/two_space_heap.h` (statistics),
+  `src/sandbox_gc.cc` (17 tick blocks and the minor collection's counts
+  under `TOIT_GC_DEVICE_STATS`; the two cuts and the quota prototype under
+  `TOIT_SANDBOX_RUST_GC_EXPERIMENT`: `rust_gen_quota_minor`,
+  `rust_gen_cuts`, `rust_gen_old_tables`, `TwoSpaceHeap::rust_gen_clear_cards`,
+  `TwoSpaceHeap::collect`), the Kconfig string and its CMake plumbing
+  (`toolchains/idf/components/toit/Kconfig`, `CMakeLists.txt`,
+  `verified/CMakeLists.txt`), this file. Extracted functions whose
+  experiment-only text changed: `rust_gen_old_tables`
+  (`gen-glue-old-tables`), `TwoSpaceHeap::rust_gen_clear_cards` (the
+  card-clearing jobs), `TwoSpaceHeap::collect` (`heap-quota-rust`); the
+  harnesses parse the host configuration, where the text is unchanged
+  (not re-run).
+
+## 18. Classic ESP32, and what remains
+
+- **Classic ESP32**: built, not run (the rig boards were absent at every
+  check). Firmware for the rig: `x-me-y0a25+all7` and `x-gen` (statistics,
+  no phase patch; `TARGET=esp32 scripts/fw-gen.sh`), sizes in section 16;
+  to run: `scripts/run-gen.sh b1 esp32 x-gen x-me-y0a25+all7` (driver
+  without ballast, `progs/gendrv/gendrv.toit`), and the same on b2. The
+  Xtensa build compiles `trailing_zeros` without `nsau` (section 13): the
+  classic ESP32's `mark-scan` gain should resemble the C6's.
+- **Not done**: a mark stack between 64 and 1,024 entries (a proof
+  change: section 16's next item); the C++ change that grows the
+  scheduler threads' stacks for `large-mark-stack`; the word-wise card
+  test with aligned loads (section 14: as written, slower); soaks and the
+  perfbench set with the features; a count of mark-stack overflows (the
+  40 % rescan share is inferred).
+- **Recommended device configuration, IF the owner approves the PROPOSED
+  texts**: stage 1's (`rust-minor-evacuate-all`, aging 25 %, tails as
+  waste, policy young space, slot room 256) plus `mark-scan`,
+  `fused-slide`, `page-bounds` (A, verified as a subset), and
+  `large-mark-stack` once the scheduler threads' stacks are 4 KB larger or
+  a 256-entry stack is proved (B).
