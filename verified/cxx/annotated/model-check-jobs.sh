@@ -100,6 +100,7 @@ device_abi heap-quota-run
 device_abi heap-quota-rust-grow
 device_abi heap-quota-rust-external
 device_abi heap-quota-rust-step
+device_abi heap-quota-rust-gen-grow
 device_abi mailbox-delivery
 device_abi mailbox-quota-notice
 device_abi mailbox-quota-run
