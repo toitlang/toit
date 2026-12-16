@@ -6,7 +6,11 @@ here reaches the main line without the owner). Durable copy, scripts,
 programs, prototype diffs and logs: `opentoit-sandbox-artifacts/gc-small-heaps/`.
 
 Tags: **[measured]** (script and log named), **[tested]**, **[read]**,
-**[estimate]**. No proof was added or changed on this branch.
+**[estimate]**, **[proved]**. No proof was added or changed on
+`gc/small-heaps`; branch `gc/aging-proofs` (from it, 7ab91cacf; a side
+branch) adds the proofs of section 5.3 (new module `src/gage.rs`, no
+existing statement or proof changed, no trusted text changed) and corrects
+section 5.2 (section 5.6).
 
 ## 0. Short version
 
@@ -57,9 +61,21 @@ Tags: **[measured]** (script and log named), **[tested]**, **[read]**,
   `TOIT_SANDBOX_GC_WASTE_TAILS`. Verify-mode tests: section 5.4. With aging
   on, T1/T2 must read as section 5.2 says (not changed in `entry.rs`: the
   default configuration is the one the PROPOSED texts describe).
+- **Proved** (branch `gc/aging-proofs`, section 5.3): the facts aging's
+  E6/E7 argument cites are theorems now (`gage::theorem_old_tiled_aging`,
+  `theorem_aging_remembered`, `theorem_aging_cards`,
+  `theorem_aging_chain`), with the glue's card clause as an explicit
+  hypothesis (`gage::age_cards_ok`). `rust_gen_age_cards` meets it in
+  every release configuration, but NOT in a `TOIT_DEBUG` build with
+  `-Xshrink_stacks_a_lot` in verify mode: it reads the slots after the
+  verify walk, which may shrink an old stack in place and move a gathered
+  slot's word (a defect, with a failing scenario and three one-line fixes:
+  section 5.6). Which slots were gathered it reads from the slot buffer,
+  whose contents `gmin::minor_collect`'s postcondition does not state
+  (reviewed, not proved). Section 5.2 corrected (5.6), after an
+  independent review.
 - **Plan** (section 6): for devices, aging + `wt` needs no proof; the two
-  facts its E7 argument cites can be made theorems in about a week (section
-  5.3). For desktops' tiny heaps the remaining gap is the minor collection's
+  facts its E7 argument cites are theorems (section 5.3). For desktops' tiny heaps the remaining gap is the minor collection's
   fixed cost and whole-page promotion with 32 kB pages; only (a) addresses
   it (estimate 1.9x on alloc 100, 64-bit), at 6-10 agent-weeks.
 
@@ -337,7 +353,7 @@ page-tail variants paid only with card marking on large heaps.
 
 | option | gain at device size (32-bit, 4 kB) | gain at 64-bit tiny heaps | proof cost | T1/T2 change |
 |---|---|---|---|---|
-| (d) aging | memory -35-48 %, time -38..+15 % | memory -25-70 %, time -10..+170 % | none required; two facts (5.3) about 1 week to make theorems | 5 sentences (E7, scope, T2 relink and cards) |
+| (d) aging | memory -35-48 %, time -38..+15 % | memory -25-70 %, time -10..+170 % | none required; the facts it cites proved (5.3, `gc/aging-proofs`) | 5 sentences (E7, scope, T2 relink and cards) |
 | (P) tails as waste | memory to 0.96-1.35x of the C++, time x1.5-2.4 | memory to 1.0x, time x1.2-1.9 | none | none |
 | (d) + (P) | **meets the criterion, at its border** (alloc 100 1.98-2.03x / 0.97x, 3 x 200 1.21-1.27x / 1.18-1.20x) | does not (9.8x / 1.0x) | as (d) | as (d) |
 | (e) glue | under 5 % | under 10 % | none | none (model-checker jobs) |
@@ -425,65 +441,258 @@ or (c) changes the first; none of the options measured removes the second.
 
 The texts in `trusted-texts-for-approval/README.md` describe the default
 (aging off) and stay true for it. With `TOIT_SANDBOX_GC_AGE_PCT` > 0 they
-would need, word for word:
+would need, word for word (corrected on `gc/aging-proofs`; what changed and
+why: section 5.6):
 
 1. **T1, the scope paragraph**, "the young pages (`ftab`, `nf >= 1` pages:
    the pages the heap took since the last collection that ran, the fresh
    page that collection kept among them if it kept one, in address order)"
-   gains "and the page the last minor collection kept young (aging), if it
-   kept one".
+   gains "and, when the last collection that ran was a minor collection
+   that kept its page young (aging), that page".
 2. **T1, E6 `old_ok`**: "the old pages are the pages the last collection
-   that ran kept" -> "kept as old pages"; "since then allocation took young
-   pages" -> "young pages (the tail of a page kept young included)".
+   that ran kept, with the used words it returned" gains "; when that
+   collection was a minor collection that kept its page young (aging), the
+   old pages and their used words are those it was handed, unchanged: it
+   adds no old page and changes no used word [reviewed: the aging branch of
+   `collect_minor` writes neither `rust_gen_old_`, `rust_gen_used_` nor
+   `rust_gen_old_count_`, and relinks the old pages in their order before
+   the kept page]"; "since then allocation took young pages" -> "young
+   pages (the tail of a page kept young included)".
 3. **T1, E6 `otiled`**, after "`tiling::theorem_next_old_tiled` after a minor
    collection": "(after a minor collection that kept its page young, the old
-   pages alone: the first `no` pages of that theorem's old space
-   [proved: to be added, 5.3 (i)])".
+   pages alone, with their used words, objects, places and sizes, and the
+   words between objects as after the write-back: `gage::
+   theorem_old_tiled_aging` [proved])"; and in (iii) "the previous old pages,
+   then the kept young pages in table order" gains "(with aging: the
+   previous old pages only)", and "with the used words the collection
+   returned [model-checked: ...]" gains "(with aging: those it was handed,
+   unchanged [reviewed])".
 4. **T1, E7, first bullet**, appended: "or, after a minor collection that
-   kept its page young, the young objects were that collection's survivors
-   (and objects allocated since); an old object that referred to one
-   referred to a young object before the collection [proved: to be added,
-   5.3 (ii), from `gscan::lemma_old_words` and `minor_objs`], so it was
-   remembered and its young slots were gathered [proved: `gscan::gathered`];
-   the C++ cleared no card of an old page holding a gathered slot whose
-   written-back value lies on the kept page [reviewed: `rust_gen_age_cards`;
-   model-checked: none yet]".
+   kept its page young (aging), the young objects were that collection's
+   survivors (and objects allocated since): an old reference slot that
+   holds a survivor's new address held a reference to that survivor before
+   the collection, so its object was remembered and the slot was gathered,
+   and every gathered slot holds a survivor's new address, a word of the
+   kept page below its new top [proved: `gage::theorem_aging_remembered`];
+   the C++ cleared no non-zero card byte of an old page holding a gathered
+   slot (`gage::age_cards_ok` asks this for the gathered slots whose
+   written-back word lies on the kept page below its new top, which by the
+   theorem are all of them) [reviewed: the aging branch of `collect_minor`
+   and `rust_gen_age_cards`; that after `MINOR_DONE` slot words `0 .. n - 1`
+   of the slot buffer are the gathered slots' addresses and no word past `n`
+   was written [reviewed: `gscan::gather`'s `bufs_ok` and `scan_obj`; not in
+   `minor_collect`'s ensures]; model-checked: none yet], so the
+   remembered-set invariant held for the card bytes the C++ left [proved:
+   `gage::theorem_aging_cards`], and the steps since kept it [proved in the
+   collection's index space for steps that are `gage::mstep` (a mutation
+   that keeps the object's layout, writes no program-heap object, keeps
+   references inside the heap and marks the header's card of an old object
+   other than the running stack; appending young objects; a task switch
+   that marks the card of the stack that stops running; no card byte
+   cleared): `gage::theorem_aging_chain`, which also gives `minor_collect`'s
+   `rs_ok` after `grun::mark_running`; that the mutator's steps are such
+   steps rests on this clause's barrier bullets, H-CARDS-U, H-CARDS-T read
+   as including 'no card byte is cleared between collections', this
+   clause's program-heap bullet, E1 and E6 (i)-(ii), the debug shrink of E6
+   (ii) excepted (section 5.6); the renaming into the next collection's
+   index space is this derivation's [reviewed]]".
 5. **T2, relinking and cards**: after "...the young pages from `tn + 1` on
    are freed, each exactly once; the heap gains no page": "With aging, when
    `tn = 1` and the kept page's new top is at most `TOIT_SANDBOX_GC_AGE_PCT`
    % of a page, the kept page instead stays young: the page list is the old
-   pages then it, the allocation window over it from its new top, the other
-   young pages freed, and the card bytes cleared are the old pages' but
-   those of 4. above". The sentence "this drops no needed mark, because
-   after the collection no object is young" gains "(with aging: by T1's E7
-   as amended)". T1's E9 gains "with aging, the slot buffer is a malloc'd
-   block of the heap's own (`rust_gen_slots_`)".
+   pages, unchanged and in their order, then it; the old records
+   (`rust_gen_old_`, `rust_gen_used_`, `rust_gen_old_count_`) unchanged;
+   the allocation window over it from its new top (`rust_gen_age_page`;
+   there is no fresh page); the other young pages freed, each exactly once
+   [reviewed: the aging branch of `collect_minor`, `rust_gen_age_page`;
+   model-checked: none]; the sentence 'without a fresh page it closes the
+   allocation window at the last old page's top' and its jobs
+   (`gen-glue-relink`, `gen-glue-fresh`) apply without aging only". The
+   card bullet's list "the old pages that had a dirty card, the promoted
+   pages, the fresh page" becomes "without aging: [the list]; with aging: at
+   most the old pages other than those holding a gathered slot of T1's E7
+   as amended, and none when more than 64 gathered slots qualify (the kept
+   page's card bytes are not read while it is young, and are cleared when
+   it is promoted) [reviewed]", and its last sentence "this drops no needed
+   mark, because after the collection no object is young (every survivor is
+   on a kept page, now old)" becomes "this drops no needed mark: without
+   aging because after the collection no object is young (every survivor is
+   on a kept page, now old); with aging by `gage::theorem_aging_cards`". The
+   `MINOR_FULL` paragraph's list of refusals gains "with aging, the slot
+   buffer `rust_gen_slots_` cannot grow (its `calloc` fails, before anything
+   is written) [reviewed]". The last paragraph ("After either result, the
+   next minor collection's E6-E9 are established by this protocol: ... and
+   E7 holds by `gen::lemma_rs_empty_young` and the barriers of T1's E7")
+   gains "(after a minor collection that kept its page young: the old pages
+   alone are tiled, `gage::theorem_old_tiled_aging`, and E7 holds by
+   `gage::theorem_aging_cards` and `gage::theorem_aging_chain`)". T1's E9
+   gains "with aging, the slot buffer is `rust_gen_slots_`, a malloc'd block
+   of the heap's own of at least `rcap - rlen` words, all zero at the call
+   [reviewed: calloc'd; its first `n` words zeroed after every minor
+   collection that ran, all of it after a fallback]".
 
 The formal part of `entry::derive_minor` (its ensures) does not change; its
-doc comment (T1 word for word) would take 1.-4.
+doc comment (T1 word for word) would take 1.-4. and item 5's E9 sentence.
 
-### 5.3 Proofs that would back the amended E7 and E6 (not started)
+### 5.3 Proofs that back the amended E6 and E7 [proved]
 
-In the crate's vocabulary (`gen`, `gscan`, `gmin`, `tiling`):
+Branch `gc/aging-proofs`, new module `src/gage.rs` (24 verified items; no
+existing statement or proof changed; no `assume`, `admit`, `external_body`
+or trusted item; no rlimit raised). Vocabulary of `gen`, `gscan`, `gmin`,
+`grun`, `tiling`. The next minor collection's heap is described in the
+index space of the collection's heap `h`, as `tiling::
+theorem_next_old_tiled` does (with aging no page is promoted, so the
+located old objects `ol` are the same).
 
-- (i) `tiling::theorem_old_tiled_aging`: from `theorem_next_old_tiled`'s
-  hypotheses, the old space `(oc, h2, ol, op)` with the old pages only (used
-  words unchanged, objects at their places, words after the write-back) is
-  `otiled`, `obounds`, `oapart`. Reuse: `lemma_old_tiled_scatter` already
-  proves the tiling; the theorem packages it with `minor_done`'s frame.
-  About 1 day.
-- (ii) `gscan::theorem_aging_remembered`: from `minor_done(c, oc, h, ol,
-  rem, st, ...)`, `rs_ok(h, rem)`: for every located old object `j` and
-  reference slot `k`, if the word at `gslot`'s place holds `enc(st.addr2,
-  AVal::Ref(i))` for a copied (young) `i`, then `rem(j)` and `(j, k)` is
-  some `gk[q]`. Reuse: `old_words_ok` (the word is `wval(obj(h, j),
-  st.addr2, k)`), `minor_objs`' distinct addresses of live objects and their
-  tag (a reference's encoding is odd, a small integer's even), `gathered`'s
-  completeness. About 3-4 days with both word sizes.
-- Glue side: a model-checker job over `rust_gen_age_cards` (bounded: the
-  kept page and the old pages' cards; property: no card of a page holding a
-  qualifying slot is changed, only the heap's own card bytes are written) in
-  the style of `gen-glue-cards`. About 2 days.
+- (i) **`gage::theorem_old_tiled_aging`** (E6's tiling):
+
+  ```rust
+  pub proof fn theorem_old_tiled_aging(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op0, op)
+      requires
+          mheap_ok(c, h), old_ok(c, oc, h, ol), otiled(c, oc, h, ol, op0),
+          forall|j: int| rem(j) ==> #[trigger] ol.contains_key(j),
+          minor_done(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+          forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op[key] == op0[key],
+      ensures age_old_tiled(c, oc, h, ol, op),
+  ```
+
+  `age_old_tiled`: every `(oc2, h2, ol2, op2)` with `age_old` (the same
+  number of pages and used words, the same located objects at the same
+  places with the same sizes, and every word that starts no object and lies
+  inside none, i.e. a filler, as after the write-back) is `otiled`,
+  `obounds`, `oapart`. Headers and words inside objects may differ, so the
+  theorem also covers the time until the next minor collection given E6
+  (i)-(ii). Proof: `tiling::lemma_old_tiled_scatter`, then a transfer
+  (`lemma_age_transfer`).
+- (ii) **`gage::theorem_aging_remembered`** (the old slots that refer to
+  survivors are exactly the gathered ones):
+
+  ```rust
+  pub proof fn theorem_aging_remembered(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op)
+      requires
+          mheap_ok(c, h), old_ok(c, oc, h, ol), rs_ok(h, rem), forall|j: int| rem(j) ==> #[trigger] ol.contains_key(j),
+          0 <= ncb <= nn, nodes.len() == nn,
+          minor_done(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+      ensures
+          forall|j: int, k: int| ol.contains_key(j) && is_ref(obj(h, j), k) ==>
+              (survivor_word(h, st, (#[trigger] op[(opg(ol, j), ooff(ol, j) + k)]).value() as int) <==> has_slot(gk, j, k)),
+          forall|j: int, k: int, i: int| ol.contains_key(j) && is_ref(obj(h, j), k) && 0 <= i < h.objs.len() && copied(st, i)
+              && (#[trigger] op[(opg(ol, j), ooff(ol, j) + k)]).value() == #[trigger] st.addr2[i]
+              ==> obj(h, j).words[k] == AVal::Ref(i) && from(h, i) && rem(j) && has_slot(gk, j, k),
+          forall|q: int| 0 <= q < gk.len() ==> survivor_word(h, st, (#[trigger] op[gslot(ol, gk, q)]).value() as int)
+              && kept_word(c, st, tn, op[gslot(ol, gk, q)].value() as int),
+          forall|i: int| 0 <= i < h.objs.len() && #[trigger] copied(st, i) ==> kept_word(c, st, tn, st.addr2[i] as int),
+  ```
+
+  `survivor_word(h, st, w)`: `w` is `st.addr2[i]` for a copied `i`;
+  `kept_word(c, st, tn, w)`: `w % 4 == 1` and `w - 1` lies in `[fs(p), fs(p)
+  + st.tus[p] * W)` for a kept page `p < tn` (the test `rust_gen_age_cards`
+  makes, with `tn == 1`). The argument (`lemma_age_slot`): the slot's word
+  is `wval(obj(h, j), st.addr2, k)` (`old_words_ok`); a raw word of a
+  reference slot is not in the young pages (`slot_ok`), nor is an old
+  object's address (`mheap_ok`), while a survivor's new address is
+  (`objs_core`'s copies on pages `< tn`, `ip_pages`' `tss == fs`); so the
+  value was a young reference, its object remembered (`rs_ok`) and the slot
+  gathered (`gathered`), and the referent is that survivor (live addresses
+  distinct). Conversely (`lemma_age_gathered`): every gathered value is a
+  root of the collection, hence live, hence copied. **A consequence for the
+  glue: every gathered slot qualifies**, so `rust_gen_age_cards`'s value
+  test never skips a slot of `op` (the words right after the write-back);
+  it reads memory later, which is where the defect of section 5.6 comes
+  from.
+- (iii) **`gage::theorem_aging_cards`** (the invariant after the glue):
+
+  ```rust
+  pub proof fn theorem_aging_cards(c, oc, h, ol, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op, cp0, cp1)
+      requires
+          mheap_ok(c, h), octx_ok(c, oc), old_ok(c, oc, h, ol), rs_ok(h, rem_bytes(ol, cp0)),
+          0 <= ncb <= nn, nodes.len() == nn,
+          minor_done(c, oc, h, ol, rem_bytes(ol, cp0), st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+          age_cards_ok(c, st, tn, ol, gk, op, cp0, cp1),
+      ensures rs_ok(h, rem_bytes(ol, cp1)),
+  ```
+
+  `rs_ok(h, ...)` is about the heap before the collection; it is the
+  invariant after it, because the old objects' abstract words are unchanged
+  (their memory words are those words under the new address map) and every
+  young object an old object refers to is a survivor (`minor_objs`'
+  closure).
+- (iv) **`gage::theorem_aging_chain`** (minor with aging -> mutator steps
+  obeying the barrier -> the next minor collection's requires):
+
+  ```rust
+  pub proof fn theorem_aging_chain(c, oc, h, ol, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op0, op, cp0, cp1,
+                                   hs: Seq<H>, cps: Seq<Map<(int, int), PointsTo<u8>>>, xs: Seq<int>,
+                                   cp3: Map<(int, int), PointsTo<u8>>, oc2: OCtx, op2: Map<(int, int), PointsTo<usize>>)
+      requires
+          mheap_ok(c, h), octx_ok(c, oc), old_ok(c, oc, h, ol), otiled(c, oc, h, ol, op0),
+          rs_ok(h, rem_bytes(ol, cp0)),
+          0 <= ncb <= nn, nodes.len() == nn,
+          minor_done(c, oc, h, ol, rem_bytes(ol, cp0), st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+          forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op[key] == op0[key],
+          age_cards_ok(c, st, tn, ol, gk, op, cp0, cp1),
+          mrun(ol, hs, cps, xs),
+          hs[0].objs.len() == h.objs.len(), hs[0].loc == h.loc,
+          forall|j: int| 0 <= j < h.objs.len() && !from(h, j) ==> #[trigger] obj(hs[0], j) == obj(h, j),
+          cps[0] == cp1, old_obj(h, xs[0]) ==> ol.contains_key(xs[0]),
+          marks_kept(cps.last(), cp3), ol.contains_key(xs.last()) ==> rem_bytes(ol, cp3)(xs.last()),
+          oc2.no == oc.no, forall|p: int| 0 <= p < oc.no ==> #[trigger] oend(oc2, p) == oend(oc, p),
+          forall|p: int, o: int| 0 <= p < oc.no && 0 <= o < oend(oc, p) && !oobj_at(ol, p, o) && !oinside(h, ol, p, o)
+              ==> #[trigger] op2[(p, o)] == op[(p, o)],
+      ensures
+          rs_ok_but(hs.last(), rem_bytes(ol, cps.last()), xs.last()),
+          rs_ok(hs.last(), rem_bytes(ol, cp3)),
+          otiled(c, oc2, hs.last(), ol, op2), obounds(oc2, hs.last(), ol), oapart(hs.last(), ol),
+  ```
+
+  `mrun`: every step is `mstep`: `mstore` (one object's words change, its
+  layout does not, its references stay in the heap, the program heap is
+  not written, and THE BARRIER: if the object is on an old page and is not
+  the running stack, its header's card is marked), `malloc` (young objects
+  appended), or `mswitch` (the stack that stops running gets its header's
+  card marked when it is on an old page); in every step no card byte is
+  cleared (`marks_kept`). `cp3` is `grun::mark_running`'s result. The
+  first conclusion is `entry::entry_minor_ok`'s E7 clause, the second
+  `gmin::minor_collect`'s precondition (via `grun::lemma_rs_running`), the
+  third E6's tiling. Invariant: `mut_inv` (`rs_ok_but` for the running
+  stack, the running stack young or on an old page, the old objects'
+  references inside the heap), kept by every step (`lemma_mstep_inv`).
+
+  **There was no chain theorem for the non-aging case to extend.** `grun`
+  has `lemma_rs_running` only; the non-aging chain is `gen::
+  lemma_rs_empty_young` (after the collection), the core's barrier
+  contracts (`view::rs_inv`, stage D, for the verified core's stores) and
+  `grun::lemma_rs_running` (at the next entry), composed in T1's text, not
+  in a theorem. `theorem_aging_chain` is the first composed statement; its
+  mutator model is abstract (the steps' barrier is a hypothesis, which the
+  core's store contracts and H-CARDS-U provide for the real mutator).
+
+- **The glue hypothesis** (the PROPOSED clause, `gage::age_cards_ok`, minimal
+  in that every other card byte may be cleared and only non-zero bytes must
+  stay non-zero):
+
+  ```rust
+  pub open spec fn age_cards_ok(c, st, tn, ol, gk, op, cp0, cp1) -> bool {
+      forall|q: int, b: int| #![trigger cp1[(gslot(ol, gk, q).0, b)]]
+          0 <= q < gk.len() && 0 <= b < c.pw as int / (CARD_WORDS as int)
+          && kept_word(c, st, tn, op[gslot(ol, gk, q)].value() as int)
+          && cp0[(gslot(ol, gk, q).0, b)].value() != 0u8
+          ==> cp1[(gslot(ol, gk, q).0, b)].value() != 0u8
+  }
+  ```
+
+  In words: "for every gathered slot `q` whose word after the write-back is
+  a tagged address on the kept page below its new top, no card byte of the
+  old page holding slot `q` that was non-zero when the card scan read the
+  cards is zero after the glue". Checkable by a model-checker job over
+  `rust_gen_age_cards` in the style of `gen-glue-cards`: symbolic slot
+  addresses on up to two old pages, symbolic slot values, symbolic card
+  bytes; property: for each slot whose value `v` has `v & 3 == 1` and
+  `start <= v - 1 < start + used * W`, every non-zero card byte of its page
+  is non-zero afterwards; plus `gen-glue-cards`' "only the heap's own card
+  bytes are written". Not written here.
+
+- Checks, resource use and stress: section 5.7.
 
 ### 5.4 Tests [tested]
 
@@ -519,13 +728,179 @@ holds the aging branch, is not extracted; `rust_gen_relink`,
 `rust_gen_age_wanted`, `rust_gen_age_page`, `rust_gen_age_cards`. Not run here
 (the queue is full).
 
+### 5.6 Corrections to 5.2, and the glue against the hypothesis (`gc/aging-proofs`)
+
+**What changed in 5.2, and why** (the proofs of 5.3 needed it, or the
+text was false with aging):
+
+1. *Item 2 (`old_ok`)*: "kept" -> "kept as old pages" was still false: an
+   aging collection keeps no page as old and returns no used words for the
+   old pages; the old pages are the ones it was handed, unchanged. Now
+   said, with its backing (reviewed: the aging branch of `collect_minor`
+   writes none of the old records; the next collection's `otabs_ok` is then
+   `gen-glue-old-tables` over unchanged records).
+2. *Item 3 (`otiled`)*: it cited "the first `no` pages of
+   `theorem_next_old_tiled`'s old space"; that theorem only speaks about old
+   spaces with the kept pages appended (a prefix needs the selection
+   argument). Now cites `gage::theorem_old_tiled_aging`, which also lets
+   headers and object insides change (E6 (i)). E6 (iii)'s page order ("the
+   previous old pages, then the kept young pages") gains the aging case.
+3. *Item 4 (E7)*: it named `lemma_old_words` and `minor_objs`'
+   injectivity; the proof also needs that neither an old object's address
+   nor a raw word of a reference slot lies in the young pages (`mheap_ok`,
+   `slot_ok`) while every survivor's new address does (`objs_core`,
+   `ip_pages`). The glue clause is now exact (`age_cards_ok`: "no non-zero
+   card byte ... becomes zero", for slots whose word is on the kept page
+   below its new top), its reading of the slot buffer is named as reviewed
+   (below), and the steps since the collection are covered by
+   `theorem_aging_chain`.
+4. *Item 5 (T2)*: T2's last paragraph ("After either result ... E7 holds by
+   `gen::lemma_rs_empty_young` ...") was not amended and is false with
+   aging; amended. Also stated: with aging there is no fresh page (T2's
+   fresh-page sentence does not apply; the young space starts at offset 0
+   of the kept page, survivors below its new top, the window above), the
+   old records are unchanged, the kept page's card bytes are not cleared,
+   and E9's slot buffer is zero at the call (the glue's count depends on
+   it). After the independent review (finding numbers of its report, kept
+   with the logs): the T2 relink sentence "without a fresh page it closes
+   the window at the last old page's top" and its jobs apply without aging
+   only; the card bullet's list and "no object is young" are split into the
+   two cases, with "none cleared when more than 64 slots qualify"; the
+   aging branch's relinking and window are tagged reviewed (no job covers
+   `collect_minor`); a new refusal (the slot buffer's `calloc` fails);
+   E6 (iii)'s used words; the scope sentence now names the page only when
+   the last collection that ran was the aging one (a full collection after
+   it leaves nothing young); E7's citation of the chain says exactly what
+   `mstep` assumes and from which clauses that comes (layout: E6 (ii), the
+   debug shrink excepted; program heap: E7's last bullet; references in the
+   heap: E1; no card cleared: H-CARDS-U, and H-CARDS-T read so), and the
+   slot-buffer facts the glue uses are tagged reviewed in 5.2 itself, not
+   only here.
+
+**Checked, no condition missing** (each against the proofs):
+- *Objects promoted in the same collection that refer to survivors*: none.
+  The glue ages only with `tn == 1` and that page stays young, so nothing
+  is promoted; the theorems hold for any `tn` with every kept page young.
+- *Survivors referring to old objects*: young-to-old references need no
+  card (`rs_ok` constrains old holders only).
+- *Finalizer nodes and weak references*: nodes are not heap objects; a key
+  on the kept page is young for `rust_gen_is_old` (it reads the old
+  records only, unchanged), so E4 is unchanged; an old weak map whose
+  backing array is a survivor is an old object referring to a survivor:
+  covered by (ii); weak and finalizer processing change young objects only
+  (`gmin::lemma_weak_young`), so the old objects' words are those (ii)
+  uses.
+- *The fresh-page rule*: does not apply after an aging collection (no
+  fresh page; said in item 5); the policy obligation (no minor collection
+  while an old page holds an object allocated since) is unchanged:
+  allocation goes into the kept page, which is young.
+- *A survivor page that later fills up and is promoted by a minor that
+  keeps two pages*: that collection does not age; every survivor, the
+  earlier ones included, is promoted, nothing is young after it, and T2's
+  non-aging text and `gen::lemma_rs_empty_young` apply; the promoted
+  pages' card bytes (the formerly young page's, which barriers may have
+  dirtied) are cleared then (T2's "the promoted pages"). Likewise after a
+  full collection.
+- *The running stack*: `grun::mark_running` dirties its card before the
+  scan, so its young slots were gathered and its page keeps its cards;
+  afterwards as without aging (`mswitch`, `rs_ok_but`).
+
+**`rust_gen_age_cards` against `age_cards_ok` [read].** It collects every
+slot `i < gathered` whose current word `v` has `v & 3 == 1` and `start <=
+v - 1 < start + used * W` with `start = chunks[0]->start()` (= `ftab[0]` =
+`fs(c, 0)`) and `used = tused[0]` (= `st.tus[0]`), and aging requires
+`tn == 1` (`rust_gen_age_wanted`): that is `kept_word`. It then clears
+(`rust_gen_clear_cards`) the card bytes of exactly the old pages whose
+range contains none of the collected slot addresses, and with more than 64
+such slots it clears none. A gathered slot lies in the old page of its
+object (`gslot`), and the old pages are distinct chunks (E6, reviewed), so
+no card byte of a qualifying slot's page is written. By (ii) every gathered
+slot qualifies in `op`, the words right after the write-back.
+
+**A DEFECT (debug configuration only; found by the independent review of
+this section, confirmed in the source).** `rust_gen_age_cards` does not
+read `op`: it reads the slots' words in memory after
+`verify_minor_after(chunks, nf_, tn_, tused)` (src/sandbox_gc.cc: the
+verify call precedes the aging branch), whose walk calls `roots_do` on
+every old object. In a `TOIT_DEBUG` build run with `-Xshrink_stacks_a_lot`
+in verify mode (`TOIT_SANDBOX_GC_VERIFY=1`), the configuration T1's E6
+(ii) admits, that shrinks old stacks in place: `Stack::shrink_v2_for_gc`
+(src/objects.cc) `memmove`s the used part of the stack down by
+`reduction` words and marks no card. **Failing scenario**: a suspended
+task's stack `s` lies on old page `p`; its slot `k` holds the only young
+reference into the old space (to an object `y`) on that page; a minor
+collection runs with aging on (`AGE_PCT` > 0), `y` survives on the kept
+page and the write-back stores `y`'s new address into slot `k`;
+`verify_minor_after` shrinks `s`, moving that word to slot `k - reduction`;
+`rust_gen_age_cards` reads slot `k`'s address, finds another word there
+(not on the kept page), skips it, and clears the cards of page `p`. Now
+`s` (old, not running) holds a reference to young `y` with its header card
+clean: the remembered-set invariant is false for the next minor
+collection, whose card scan would skip `s`, so `y` would be freed or
+moved under `s` (with the verify mode on, `verify_minor_before` stops the
+VM first, naming `s`). Without aging this shrink is harmless (nothing is
+young after a collection). Not fixed here (no C++ change on this
+branch). Fixes, any one: keep the cards of the pages of ALL gathered slots
+(drop the value test: by (ii) it removes no slot in `op` anyway); or call
+`rust_gen_age_cards` before `verify_minor_after`; or let an aging
+collection clear no card.
+
+**What that rests on beyond the proofs (a gap in the backing, not a
+failing behaviour).** The glue learns the gathered slots from the slot
+buffer: (A) entries `0 .. n - 1` are the gathered slots' addresses
+(`gscan::gather` ensures it, `bufs_ok`, but `gmin::minor_collect`'s
+postcondition does not export the slot buffer's contents, so after
+`MINOR_DONE` nothing proved says so); (B) the count: entries up to the
+first zero word, which is right only if the card scan writes no entry past
+its count (true of `scan_obj`, which writes slot word `i` exactly when it
+appends entry `i`, but stated nowhere) and no slot address is 0 (true of
+heap pages). If (B) over-counted, the glue would dereference stale
+addresses (keeping more cards: safe for the invariant, not for memory); if
+it under-counted, a needed card could be cleared. Neither happens with the
+current Rust; (B) also needs the buffer zero at the call, which is the
+glue's own invariant (calloc'd, zeroed after each collection), resting on
+(B) inductively. For a later stage (a strengthening of a proved statement,
+not done here): `minor_collect` ensures `sbuf_ok(*c, *oc, ol, r.4@, *final(sp),
+sptr, r.4@.len())` and `collect_minor` returns the count, which the glue
+then uses instead of the zero scan; or, simplest, an aging collection
+clears no card at all (meets `age_cards_ok` trivially, costs card scans).
+
+### 5.7 Checks of the proofs (`gc/aging-proofs`)
+
+Logs: `opentoit-sandbox-artifacts/gc-small-heaps/aging-proofs/logs/`.
+
+- `verified/gc/check.sh`, all sections (4671a6d75): Verus **942 verified
+  (plain) / 949 (host features) at 64 and at 32 bits**, 0 errors (918 /
+  925 before: +24, all in `gage`); escape hatches unchanged (3 entries); 39
+  tests per width; no-panic as before (`gage` is proof only).
+- `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,
+  rlimit-margin,audit`: passed (spec 1277, core 1381 / 1383 (64) and 1383 /
+  1385 (32), cargo 1950 / 1277 / 1381, gc 942 / 949); `THEOREMS.txt`
+  regenerated: it gains exactly the four theorems (`theorem_old_tiled_aging`,
+  `theorem_aging_remembered`, `theorem_aging_cards`, `theorem_aging_chain`).
+- Resource use: every `gage` function verifies with `--rlimit 5` at both
+  widths, with and without the host features; the largest is
+  `lemma_age_facts` at 2.0 % of its limit (`theorem_aging_remembered` 1.25
+  %).
+- Stress (`gc-generational/bench_crate.sh`, the whole crate, widths 64 and
+  32, crate names lib / toit_gc / zzz, Z3 seeds 0-3, 24 runs; and the same
+  with the host features, a copy of the script with the feature flags):
+  0 failures in 48 runs; `gage` at most 2.3 % (`lemma_age_facts`), every
+  other `gage` function at most 1.3 %; the crate's widest unchanged
+  (`places::lemma_inner_step` 41.1 %, `fin::fin_node` 39.8 %).
+- Device staticlib against `gc/generational-consolidated-2` 5447d5a63
+  (`gc-generational/cmpcode.sh`, at c811de8ac): xtensa-esp32-none-elf
+  (48,959 lines, .text 120,845 bytes) and thumbv7m-none-eabi (39,924 lines,
+  .text 107,174) **identical after normalization** (`cmpcode.log`).
+
 ## 6. Plan
 
 1. Devices (the product target): enable aging (`AGE_PCT` 50) and tails as
    waste in the combined sweep mode for 4 kB-page builds, once the owner
-   accepts section 5.2's wording; add the two theorems of 5.3 (about a
-   week) and the `rust_gen_age_cards` job (2 days) so that the amended E7 is
-   proved and model-checked rather than reviewed. Then measure on a real
+   accepts section 5.2's wording; the theorems of 5.3 are proved
+   (`gc/aging-proofs`); add the `rust_gen_age_cards` job (2 days) and close
+   the slot-buffer gap of 5.6 so that the amended E7 is proved and
+   model-checked rather than reviewed. Then measure on a real
    ESP32 (the proxy's cycles are a host's).
 2. The sandboxed tiny heaps (`gcload`: 2-3x peak in every sweep mode, 1.0-1.15x
    with compaction): a small-heap floor for sweeping (`SWEEP_MIN_KB` of 16-64
@@ -563,9 +938,14 @@ copies of 0fe6ba8ae, one run each, prints excluded): 32-bit alloc 100
 within the glue savings of (e).
 
 **What remains.**
-1. The owner's decision on section 5.2's wording before aging can be the
-   default anywhere; then the theorems of 5.3 and a `rust_gen_age_cards`
-   model-checker job.
+1. The owner's decision on section 5.2's wording (as corrected on
+   `gc/aging-proofs`, 5.6) before aging can be the default anywhere. The
+   theorems of 5.3 are proved (`gc/aging-proofs`); what remains on that
+   side: a `rust_gen_age_cards` model-checker job for `age_cards_ok`
+   (5.3), and either exporting the slot buffer's contents from
+   `minor_collect` (a strengthening of a proved postcondition) with the
+   count returned to the glue, or an aging collection that clears no card
+   (5.6, the gap in the backing).
 2. Re-runs (not done here, the queue is full) of the `gc-rebuild` policy
    jobs, whose extracted `rust_sweep_decide` changed text (5.5).
 3. A default for devices: `msweep` with `AGE_PCT=50` and `WASTE_TAILS=1` for
