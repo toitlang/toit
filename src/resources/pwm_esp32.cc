@@ -124,10 +124,11 @@ static void deconfigure_channel(ledc_channel_t channel) {
 class PwmResourceGroup : public ResourceGroup {
  public:
   TAG(PwmResourceGroup);
-  PwmResourceGroup(Process* process, ledc_timer_t timer, uint32 max_value)
+  PwmResourceGroup(Process* process, ledc_timer_t timer, uint32 max_value, int max_frequency)
      : ResourceGroup(process)
      , timer_(timer)
-     , max_value_(max_value) {}
+     , max_value_(max_value)
+     , max_frequency_(max_frequency) {}
 
   ~PwmResourceGroup() {
     deconfigure_timer(timer_);
@@ -136,6 +137,7 @@ class PwmResourceGroup : public ResourceGroup {
 
   ledc_timer_t timer() { return timer_; }
   uint32 max_value() { return max_value_; }
+  int max_frequency() const { return max_frequency_; }
 
  protected:
   virtual void on_unregister_resource(Resource* r) {
@@ -159,6 +161,7 @@ class PwmResourceGroup : public ResourceGroup {
  private:
   ledc_timer_t timer_;
   uint32 max_value_;
+  int max_frequency_;
 };
 
 MODULE_IMPLEMENTATION(pwm, MODULE_PWM)
@@ -273,7 +276,7 @@ PRIMITIVE(init) {
     return Primitive::os_error(err, process);
   }
 
-  PwmResourceGroup* gpio = _new PwmResourceGroup(process, timer, (1 << resolution_bits) - 1);
+  PwmResourceGroup* gpio = _new PwmResourceGroup(process, timer, (1 << resolution_bits) - 1, max_frequency);
   if (!gpio) {
     deconfigure_timer(timer);
     ledc_timers.put(timer);
@@ -304,6 +307,11 @@ PRIMITIVE(start) {
 
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
+
+  bool pin_owned = false;
+  int raw_pin = gpio_decode_pin(pin, &pin_owned);
+  if (raw_pin < 0 || !GPIO_IS_VALID_OUTPUT_GPIO(raw_pin)) FAIL(INVALID_ARGUMENT);
+  if (pin_owned && gpio_is_restricted_pin(raw_pin)) FAIL(PERMISSION_DENIED);
 
   // Decode the pin and reserve it from the shared
   // pool. The reserver releases it again if we leave without calling `keep()`.
@@ -394,7 +402,7 @@ PRIMITIVE(frequency) {
 PRIMITIVE(set_frequency) {
   ARGS(PwmResourceGroup, resource_group, int, frequency);
 
-  if (frequency <= 0 || frequency > resource_group->max_value()) FAIL(OUT_OF_BOUNDS);
+  if (frequency <= 0 || frequency > resource_group->max_frequency()) FAIL(OUT_OF_BOUNDS);
 
   esp_err_t err = ledc_set_freq(SPEED_MODE, resource_group->timer(), static_cast<uint32>(frequency));
   if (err != ESP_OK) {

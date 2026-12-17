@@ -240,6 +240,18 @@ class DvpResource : public EventQueueResource {
 
   ~DvpResource() override;
 
+  void* operator new(size_t size, const std::nothrow_t&) noexcept {
+    return heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  }
+
+  void operator delete(void* ptr) noexcept {
+    heap_caps_free(ptr);
+  }
+
+  void operator delete(void* ptr, const std::nothrow_t&) noexcept {
+    heap_caps_free(ptr);
+  }
+
   GpioPins& owned_pins() { return owned_pins_; }
 
   bool receive_event(word* data) override;
@@ -313,6 +325,9 @@ class DvpResource : public EventQueueResource {
   static bool IRAM_ATTR gdma_eof_isr(gdma_channel_handle_t dma_chan,
                                       gdma_event_data_t* event_data,
                                       void* user_data);
+  static bool IRAM_ATTR gdma_error_isr(gdma_channel_handle_t dma_chan,
+                                        gdma_event_data_t* event_data,
+                                        void* user_data);
   static void IRAM_ATTR lcdcam_vsync_isr(void* arg);
 
   void IRAM_ATTR arm_gdma_isr_locked(int slot);
@@ -415,7 +430,9 @@ DvpResource::~DvpResource() {
 }
 
 void DvpResourceGroup::on_unregister_resource(Resource* resource) {
-  static_cast<DvpResource*>(resource)->neuter_and_unlink_leased_view();
+  auto* dvp = static_cast<DvpResource*>(resource);
+  dvp->stop();
+  dvp->neuter_and_unlink_leased_view();
 }
 
 bool DvpResource::receive_event(word* data) {
@@ -570,6 +587,17 @@ int64 DvpResource::dropped_frames() const {
 void DvpResource::free_frame_slots() {
   for (int i = 0; i < buffer_count_; i++) {
     if (slots_[i].buf != null) {
+#if defined(CONFIG_SOC_LCDCAM_CAM_SUPPORTED)
+      if ((slots_[i].compacted ||
+           slots_[i].state == SlotState::LEASED ||
+           slots_[i].state == SlotState::ACQUIRING) &&
+          esp_cache_get_line_size_by_addr(slots_[i].buf) > 0) {
+        esp_cache_msync(
+            slots_[i].buf,
+            slots_[i].alloc_size,
+            ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+      }
+#endif
       heap_caps_free(slots_[i].buf);
       slots_[i].buf = null;
       slots_[i].alloc_size = 0;
@@ -655,6 +683,21 @@ Object* DvpResource::acquire_frame(Process* process) {
       }
       portEXIT_CRITICAL(&spinlock_);
     }
+#if defined(CONFIG_IDF_TARGET_ESP32P4) && !defined(CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
+    if (!jpeg_ && byte_stride_ == 1 && byte_swap_ && !compacted) {
+      size_t swap_len = len & ~static_cast<size_t>(1);
+      for (size_t i = 0; i + 1 < swap_len; i += 2) {
+        uint8_t tmp = buf[i];
+        buf[i] = buf[i + 1];
+        buf[i + 1] = tmp;
+      }
+      portENTER_CRITICAL(&spinlock_);
+      if (acquiring_slot_ == slot) {
+        slots_[slot].compacted = true;
+      }
+      portEXIT_CRITICAL(&spinlock_);
+    }
+#endif
 #endif
 
     if (jpeg_ && !validated) {
@@ -1143,6 +1186,10 @@ void DvpResource::finish_i2s0_frame(int* capturing_slot,
   int slot = *capturing_slot;
   if (slot < 0) return;
 
+  bool dma_overrun = (I2S0.int_raw.in_dscr_empty != 0) || (I2S0.int_raw.in_dscr_err != 0);
+  I2S0.int_clr.in_dscr_empty = 1;
+  I2S0.int_clr.in_dscr_err = 1;
+
   stop_i2s0_capture();
   int64 ts_us = esp_timer_get_time();
 
@@ -1245,6 +1292,7 @@ void DvpResource::finish_i2s0_frame(int* capturing_slot,
   } else {
     ok = (final_len == buffer_size_ && bus_bytes_seen_ == raw_bus_size_);
   }
+  if (dma_overrun) ok = false;
 
   portENTER_CRITICAL(&spinlock_);
   if (ok) {
@@ -1592,6 +1640,8 @@ esp_err_t DvpResource::init_hw(const bool* data_owned,
 
   gdma_rx_event_callbacks_t cbs = {};
   cbs.on_recv_eof = gdma_eof_isr;
+  cbs.on_descr_empty = gdma_error_isr;
+  cbs.on_descr_err = gdma_error_isr;
   err = gdma_register_rx_event_callbacks(dma_chan_, &cbs, this);
   if (err != ESP_OK) return err;
 
@@ -1617,7 +1667,12 @@ esp_err_t DvpResource::init_hw(const bool* data_owned,
   hal_cfg.port = 0;
   hal_cfg.cam_data_width = 8;
   hal_cfg.bit_swap_en = false;
+#if defined(CONFIG_IDF_TARGET_ESP32P4) && !defined(CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
+  // P4 rev3+ does not support 8-bit hardware byte swap; software swaps in acquire_frame.
+  hal_cfg.byte_swap_en = false;
+#else
   hal_cfg.byte_swap_en = (byte_swap_ && !jpeg_ && byte_stride_ == 1);
+#endif
   cam_hal_init(&hal_, &hal_cfg);
   hal_initted_ = true;
 
@@ -1826,6 +1881,33 @@ bool DvpResource::gdma_eof_isr(gdma_channel_handle_t dma_chan,
     xQueueSendFromISR(self->queue(), &payload, &higher_priority_woken);
   }
   return higher_priority_woken == pdTRUE;
+}
+
+bool DvpResource::gdma_error_isr(gdma_channel_handle_t dma_chan,
+                                 gdma_event_data_t* event_data,
+                                 void* user_data) {
+  (void)dma_chan;
+  (void)event_data;
+  auto* self = static_cast<DvpResource*>(user_data);
+  portENTER_CRITICAL_ISR(&self->spinlock_);
+  if (self->running_) {
+    cam_ll_stop(self->hal_.hw);
+    gdma_stop(self->dma_chan_);
+    gdma_reset(self->dma_chan_);
+    cam_ll_fifo_reset(self->hal_.hw);
+    if (self->capturing_slot_ >= 0) {
+      self->abort_capture_slot_locked(self->capturing_slot_, true);
+    } else {
+      self->dropped_frames_++;
+    }
+    self->sync_state_ = SyncState::WAIT_VSYNC;
+    cam_ll_clear_interrupt_status(self->hal_.hw, kLcdCamVsyncIntMask);
+    PERIPH_RCC_ATOMIC() {
+      cam_ll_enable_interrupt(self->hal_.hw, kLcdCamVsyncIntMask, true);
+    }
+  }
+  portEXIT_CRITICAL_ISR(&self->spinlock_);
+  return false;
 }
 
 void DvpResource::resume_if_waiting_on_slot() {

@@ -111,7 +111,7 @@ test:
     dvp.Port --data=[64, 5, 13, 14, 18, 21, 22, 23] --pclk=PCLK-PIN --vsync=VSYNC-PIN --href=HREF-PIN --buffer-size=64
   expect-throw "PERMISSION_DENIED":
     dvp.Port
-        --data=[IS-S3 ? 26 : 6, 5, 13, 14, 18, 21, 22, 23]
+        --data=([IS-S3 ? 26 : 6] + DATA-PINS[1..])
         --pclk=PCLK-PIN
         --vsync=VSYNC-PIN
         --href=HREF-PIN
@@ -269,6 +269,12 @@ test-prime-and-state-transitions -> none:
       // Subsequent read-frame while stopped must fail immediately.
       expect-throw "INVALID_STATE":
         port.read-frame: null
+
+      // Rapid start/stop cycles must leave Port state consistent.
+      3.repeat:
+        port.start
+        port.stop
+        expect-throw "INVALID_STATE": port.read-frame: null
     finally:
       port.close
 
@@ -483,5 +489,8 @@ test-pwm-coexistence -> none:
   gen2 := pwm.Pwm --frequency=20_000_000
   xclk2 := gen2.start XCLK-PIN --duty-factor=0.5
   expect gen2.frequency >= 10_000_000
+  // Restricted flash pin must be rejected with PERMISSION_DENIED.
+  expect-throw "PERMISSION_DENIED":
+    gen2.start (IS-S3 ? 26 : 6) --duty-factor=0.5
   xclk2.close
   gen2.close

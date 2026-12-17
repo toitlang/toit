@@ -181,6 +181,9 @@ class GpioResource : public EventQueueResource {
     return interrupt_listeners_count_ == 0;
   }
 
+  /// Returns whether any interrupt listener is currently active on this pin.
+  bool has_interrupt_listeners() const { return interrupt_listeners_count_ > 0; }
+
   void set_last_edge_detection_timestamp(word timestamp) {
     last_edge_detection_ = timestamp;
   }
@@ -241,12 +244,32 @@ void GpioResourceGroup::on_unregister_resource(Resource* r) {
 }
 
 void GpioResourceGroup::restore_pin_isr_handler(int pin) {
-  SystemEventSource::instance()->run([pin]() -> void {
-    gpio_num_t gpio = static_cast<gpio_num_t>(pin);
+  Locker locker(EventQueueEventSource::instance()->mutex());
+  bool found = false;
+  bool enable_intr = false;
+  for (auto r : EventQueueEventSource::instance()->resources()) {
+    auto eq = static_cast<EventQueueResource*>(r);
+    if (eq->check_gpio(pin)) {
+      found = true;
+      enable_intr = static_cast<GpioResource*>(eq)->has_interrupt_listeners();
+      break;
+    }
+  }
+  if (!found) return;
+  struct RestoreCtx {
+    int pin;
+    bool enable_intr;
+  } ctx{pin, enable_intr};
+  SystemEventSource::instance()->run([&ctx]() -> void {
+    gpio_num_t gpio = static_cast<gpio_num_t>(ctx.pin);
     FATAL_IF_NOT_ESP_OK(gpio_intr_disable(gpio));
     FATAL_IF_NOT_ESP_OK(gpio_set_intr_type(gpio, GPIO_INTR_ANYEDGE));
     FATAL_IF_NOT_ESP_OK(gpio_isr_handler_add(gpio, isr_handler, reinterpret_cast<void*>(gpio)));
-    FATAL_IF_NOT_ESP_OK(gpio_intr_disable(gpio));
+    if (ctx.enable_intr) {
+      FATAL_IF_NOT_ESP_OK(gpio_intr_enable(gpio));
+    } else {
+      FATAL_IF_NOT_ESP_OK(gpio_intr_disable(gpio));
+    }
   });
 }
 

@@ -51,7 +51,7 @@ static inline int gpio_decode_pin(int encoded, bool* owned) {
     return encoded;
   }
   *owned = false;
-  if (encoded == -1) return -1;
+  if (encoded == -1 || encoded < -65) return -1;
   return -encoded - 2;
 }
 
@@ -92,7 +92,10 @@ class GpioPinReserver {
     int num = gpio_decode_pin(encoded, &owned);
     if (owned_out) *owned_out = owned;
     if (owned) {
-      ASSERT(0 <= num && num < 64);
+      if (num < 0 || num >= 64) {
+        *ok = false;
+        return -1;
+      }
       if (!gpio_pool_take(num)) {
         *ok = false;
         return -1;

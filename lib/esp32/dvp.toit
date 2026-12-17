@@ -286,11 +286,13 @@ class Port:
     the internal DMA bounce ring.
   */
   start -> none:
-    if not resource_: throw "CLOSED"
-    if started_: return
-    dvp-start_ resource_
-    state_.clear-state FRAME-READY-STATE_ | STOPPED-STATE_
-    started_ = true
+    close-mutex_.do:
+      if not resource_: throw "CLOSED"
+      if started_: return
+      critical-do --no-respect-deadline:
+        state_.clear-state FRAME-READY-STATE_ | STOPPED-STATE_
+        dvp-start_ resource_
+        started_ = true
 
   /**
   Stops DVP frame capture and discards any unread queued frames.
@@ -299,10 +301,12 @@ class Port:
     is available while the camera is idle.
   */
   stop -> none:
-    if not resource_: throw "CLOSED"
-    started_ = false
-    dvp-stop_ resource_
-    state_.clear-state FRAME-READY-STATE_
+    close-mutex_.do:
+      if not resource_: throw "CLOSED"
+      critical-do --no-respect-deadline:
+        started_ = false
+        dvp-stop_ resource_
+        state_.clear-state FRAME-READY-STATE_
 
   /**
   Leases the next captured frame to $block without copying the frame buffer.
