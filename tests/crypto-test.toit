@@ -8,8 +8,10 @@ import core
 import crypto show *
 import crypto.adler32 show *
 import crypto.aes show *
+import crypto.aes show aead-init_ aead-close_ aead-start-message_ aead-add_ aead-finish_ aead-verify_
 import crypto.blake2 show *
 import crypto.chacha20 show *
+import crypto.ec
 import crypto.sha show *
 import crypto.siphash show *
 import crypto.sha1 show *
@@ -55,6 +57,7 @@ main:
   chacha-test
   sip-test
   aead-simple-test
+  aead-security-test
   adler-test
   blake-test
   md5-test
@@ -542,6 +545,69 @@ random-test:
     zeros := 0
     b32.do: if it == 0: zeros++
     expect-equals true (zeros < 8)
+
+  // Ensure >64 byte entropy requests work across EntropyMixer chunks.
+  b96-a := ByteArray 96
+  b96-b := ByteArray 96
+  tls-get-random_ b96-a
+  tls-get-random_ b96-b
+  expect-not-equals b96-a b96-b
+  expect-not-equals (ByteArray 32) b96-a[64..96]
+
+aead-security-test:
+  key := ByteArray 16: it
+  iv := ByteArray 12: it + 1
+  plaintext := "0123456789abcdefHELLO".to-byte-array
+  ciphertext := (AesGcm.encryptor key iv).encrypt plaintext
+  payload := ciphertext[..plaintext.size]
+  tag := ciphertext[plaintext.size..]
+
+  // 1. Tag mismatch must not leak unauthenticated trailing plaintext.
+  ctx := aead-init_ core.resource-freeing-module_ key ALGORITHM-AES-GCM false
+  try:
+    aead-start-message_ ctx "" iv
+    out := ByteArray 16
+    expect-equals 16 (aead-add_ ctx payload out)
+    rest := ByteArray 5: 0x5a
+    bad-tag := tag.copy
+    bad-tag[0] ^= 0xff
+    expect-not-equals 0 (aead-verify_ ctx bad-tag rest)
+    expect-equals (ByteArray 5: 0x5a) rest
+  finally:
+    aead-close_ ctx
+
+  // 2. Oversized `rest` buffer must not OOB-read stack buffer, and post-verify
+  //    reuse without `start` must fail.
+  ctx2 := aead-init_ core.resource-freeing-module_ key ALGORITHM-AES-GCM false
+  try:
+    aead-start-message_ ctx2 "" iv
+    out := ByteArray 16
+    expect-equals 16 (aead-add_ ctx2 payload out)
+    big-rest := ByteArray 32: 0x5a
+    expect-equals 0 (aead-verify_ ctx2 tag big-rest)
+    expect-equals "HELLO".to-byte-array big-rest[..5]
+    expect-equals (ByteArray 27: 0x5a) big-rest[5..]
+    expect-invalid-argument: aead-add_ ctx2 #[1] (ByteArray 16)
+    expect-invalid-argument: aead-finish_ ctx2
+    expect-invalid-argument: aead-verify_ ctx2 tag (ByteArray 5)
+  finally:
+    aead-close_ ctx2
+
+  // 3. Overlapping `in` and `result` in `aead-add_` must be rejected.
+  ctx3 := aead-init_ core.resource-freeing-module_ key ALGORITHM-AES-GCM true
+  try:
+    aead-start-message_ ctx3 "" iv
+    shared := ByteArray 32
+    expect-invalid-argument: aead-add_ ctx3 shared shared
+  finally:
+    aead-close_ ctx3
+
+  // 4. ECIES encryption must use CSPRNG nonces and round-trip.
+  kp := ec.EcKeyPair.generate
+  ct1 := ec.Ecies.encrypt "secret payload" kp.public-key
+  ct2 := ec.Ecies.encrypt "secret payload" kp.public-key
+  expect-not-equals ct1 ct2
+  expect-equals "secret payload".to-byte-array (kp.decrypt-ecies ct1)
 
 SIP-VECTOR-8 ::= [
     #[0x31, 0x0e, 0x0e, 0xdd, 0x47, 0xdb, 0x6f, 0x72,],
