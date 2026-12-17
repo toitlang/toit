@@ -3,7 +3,6 @@
 // be found in the tests/LICENSE file.
 
 import gpio
-import monitor
 import net
 import uart
 
@@ -27,19 +26,27 @@ main:
       socket := server.accept
       if not socket: continue
       socket.no-delay = true
-      done := monitor.Latch
-      upstream := task::
-        try:
-          while data := port.in.read:
-            socket.out.write data --flush
-        finally:
-          critical-do: done.set true
       try:
-        while data := socket.in.read:
-          port.out.write data --flush
+        Task.group --required=1 [
+          ::
+            while true:
+              data := port.in.read
+              if not data: throw "Unexpected EOF on the UART control lane"
+              error := catch: socket.out.write data --flush
+              if error:
+                print "BUS-CONTROL upstream disconnected: $error"
+                break,
+          ::
+            while true:
+              data/ByteArray? := null
+              error := catch: data = socket.in.read
+              if error:
+                print "BUS-CONTROL downstream disconnected: $error"
+                break
+              if not data: break
+              port.out.write data --flush,
+        ]
       finally:
-        upstream.cancel
-        done.get
         socket.close
   finally:
     server.close
