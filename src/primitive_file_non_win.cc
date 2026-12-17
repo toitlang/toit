@@ -545,6 +545,9 @@ PRIMITIVE(mkdir) {
 }
 
 PRIMITIVE(mkdtemp) {
+#ifdef TOIT_EMBEDDED
+  FAIL(UNIMPLEMENTED);
+#else
   ARGS(cstring, prefix);
 
   const int X_COUNT = 6;
@@ -570,6 +573,7 @@ PRIMITIVE(mkdtemp) {
   ASSERT(ok == mutable_buffer);
   memcpy(ByteArray::Bytes(ByteArray::cast(result)).address(), mutable_buffer, total_len);
   return result;
+#endif
 }
 
 PRIMITIVE(is_open_file) {

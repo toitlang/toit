@@ -213,7 +213,7 @@ static_assert(kEventQueueSize <= ESPNOW_EVENT_QUEUE_SIZE,
 static QueueHandle_t event_queue;
 
 // This function is registered as callback and will then be called on the high-priority WiFi task.
-static void espnow_send_cb(const uint8* mac_addr, esp_now_send_status_t status) {
+static void espnow_send_cb(const esp_now_send_info_t* tx_info, esp_now_send_status_t status) {
   tx_status = status;
   auto event = EspNowEvent::SEND_DONE;
   auto ret = xQueueSend(event_queue, &event, 0);

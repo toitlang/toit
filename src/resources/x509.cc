@@ -64,6 +64,11 @@ Object* X509ResourceGroup::parse(Process* process, const uint8_t* encoded, size_
     }
   }
 
+  psa_status_t status = ensure_psa_crypto_initialized();
+  if (status != PSA_SUCCESS) {
+    return tls_error(null, process, status);
+  }
+
   X509Certificate* cert = _new X509Certificate(this);
   if (!cert) FAIL(MALLOC_FAILED);
 

@@ -421,7 +421,7 @@ PRIMITIVE(touchpad_wakeup_status) {
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
   FAIL(UNIMPLEMENTED);
 #elif SOC_TOUCH_SENSOR_SUPPORTED
-  touch_pad_t pad = esp_sleep_get_touchpad_wakeup_status();
+  touch_pad_t pad = static_cast<touch_pad_t>(esp_sleep_get_touchpad_wakeup_status());
   return Primitive::integer(touch_pad_to_pin_num(pad), process);
 #else
   return Smi::from(-1);

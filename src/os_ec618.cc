@@ -511,6 +511,7 @@ bool OS::set_real_time(struct timespec* time) {
 // mbedTLS threading (MBEDTLS_THREADING_ALT) backed by FreeRTOS mutexes.
 extern "C" {
   #include "mbedtls/threading.h"
+  #include "psa/crypto_driver_random.h"
 }
 
 static void toit_mbedtls_mutex_init(mbedtls_threading_mutex_t* mutex) {
@@ -562,6 +563,18 @@ extern "C" int mbedtls_hardware_poll(
     total += to_copy;
   }
   *olen = total;
+  return 0;
+}
+
+extern "C" int mbedtls_platform_get_entropy(psa_driver_get_entropy_flags_t flags,
+                                            size_t* estimate_bits,
+                                            unsigned char* output,
+                                            size_t output_size) {
+  (void)flags;
+  size_t olen = 0;
+  int ret = mbedtls_hardware_poll(null, output, output_size, &olen);
+  if (ret != 0) return ret;
+  *estimate_bits = olen * 8;
   return 0;
 }
 

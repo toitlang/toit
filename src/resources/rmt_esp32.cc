@@ -23,6 +23,7 @@
 #include <driver/rmt_encoder.h>
 #include <driver/gpio.h>
 #include <esp_attr.h>
+#include <hal/rmt_ll.h>
 
 #include "../objects_inline.h"
 #include "../primitive.h"
@@ -45,7 +46,7 @@
 
 namespace toit {
 
-static_assert(SOC_RMT_GROUPS * SOC_RMT_CHANNELS_PER_GROUP <= RMT_EVENT_QUEUE_SIZE,
+static_assert(RMT_LL_GET(INST_NUM) * RMT_LL_GET(CHANS_PER_INST) <= RMT_EVENT_QUEUE_SIZE,
               "Increase RMT_EVENT_QUEUE_SIZE");
 
 const int kReadState = 1 << 0;
@@ -762,8 +763,15 @@ PRIMITIVE(channel_new) {
   esp_err_t err;
   if (is_tx) {
     bool open_drain = kind == 2;
+    gpio_num_t pin = static_cast<gpio_num_t>(gpio_num);
+    if (open_drain) {
+      gpio_set_level(pin, 1);
+      gpio_od_enable(pin);
+    } else {
+      gpio_od_disable(pin);
+    }
     rmt_tx_channel_config_t cfg = {
-      .gpio_num = static_cast<gpio_num_t>(gpio_num),
+      .gpio_num = pin,
       .clk_src = RMT_CLK_SRC_DEFAULT,
       .resolution_hz = resolution,
       .mem_block_symbols = static_cast<size_t>(block_symbols),
@@ -772,9 +780,8 @@ PRIMITIVE(channel_new) {
       .flags = {
         .invert_out = false,
         .with_dma = with_dma,
-        .io_loop_back = true,
-        .io_od_mode = open_drain,
         .allow_pd = false,
+        .init_level = open_drain ? 1U : 0U,
       },
     };
     struct Allocation {
@@ -788,6 +795,9 @@ PRIMITIVE(channel_new) {
       allocation.result = rmt_new_tx_channel(allocation.config, allocation.handle);
     });
     err = allocation.result;
+    if (err == ESP_OK) {
+      gpio_input_enable(pin);
+    }
   } else {
     // Input.
     rmt_rx_channel_config_t cfg = {
@@ -799,7 +809,6 @@ PRIMITIVE(channel_new) {
       .flags = {
         .invert_in = false,
         .with_dma = with_dma,
-        .io_loop_back = false,
         .allow_pd = false,
       },
     };
@@ -1111,12 +1120,12 @@ PRIMITIVE(apply_carrier) {
 PRIMITIVE(sync_manager_new) {
   ARGS(SimpleResourceGroup, group, Array, channels)
 
-  if (channels->length() > SOC_RMT_CHANNELS_PER_GROUP) FAIL(INVALID_ARGUMENT);
+  if (channels->length() > RMT_LL_GET(CHANS_PER_INST)) FAIL(INVALID_ARGUMENT);
 
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
 
-  rmt_channel_handle_t handles[SOC_RMT_CHANNELS_PER_GROUP];
+  rmt_channel_handle_t handles[RMT_LL_GET(CHANS_PER_INST)];
   for (int i = 0; i < channels->length(); i++) {
     Object* o = channels->at(i);
     if (!is_byte_array(o)) FAIL(WRONG_OBJECT_TYPE);

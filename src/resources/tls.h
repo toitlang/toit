@@ -16,10 +16,8 @@
 #pragma once
 
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
-#include <mbedtls/ctr_drbg.h>
+#include <psa/crypto.h>
 #include <mbedtls/debug.h>
-#include <mbedtls/entropy.h>
-#include <mbedtls/gcm.h>
 #include <mbedtls/ssl_cookie.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crl.h>
@@ -43,6 +41,7 @@ enum AeadAlgorithmType {
 };
 
 Object* tls_error(BaseMbedTlsSocket* group, Process* process, int err);
+psa_status_t ensure_psa_crypto_initialized();
 bool ensure_handshake_memory();
 
 enum TLS_STATE {
@@ -158,12 +157,8 @@ class MbedTlsResourceGroup : public ResourceGroup {
   Object* tls_socket_create(Process* process, const char* hostname);
   Object* tls_handshake(Process* process, TlsSocket* socket);
 
-  mbedtls_entropy_context* entropy() { return &entropy_; }
-
  private:
   void init_conf(mbedtls_ssl_config* conf);
-  mbedtls_entropy_context entropy_;
-  mbedtls_ctr_drbg_context ctr_drbg_;
   Mode mode_;
 
   friend class BaseMbedTlsSocket;

@@ -31,7 +31,10 @@ target(TARGET_NAME)
         LIB_USER = LIB_USER .. TOIT_BUILD .. "/src/libtoit_vm.a "
         LIB_USER = LIB_USER .. TOIT_BUILD .. "/mbedtls/library/libmbedtls.a "
         LIB_USER = LIB_USER .. TOIT_BUILD .. "/mbedtls/library/libmbedx509.a "
-        LIB_USER = LIB_USER .. TOIT_BUILD .. "/mbedtls/library/libmbedcrypto.a "
+        LIB_USER = LIB_USER .. TOIT_BUILD .. "/mbedtls/tf-psa-crypto/core/libtfpsacrypto.a "
+        LIB_USER = LIB_USER .. TOIT_BUILD .. "/mbedtls/tf-psa-crypto/drivers/builtin/libbuiltin.a "
+        LIB_USER = LIB_USER .. TOIT_BUILD .. "/mbedtls/tf-psa-crypto/drivers/everest/libeverest.a "
+        LIB_USER = LIB_USER .. TOIT_BUILD .. "/mbedtls/tf-psa-crypto/drivers/p256-m/libp256-m.a "
     end
 target_end()
 

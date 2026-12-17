@@ -19,78 +19,64 @@
 
 namespace toit {
 
+static psa_algorithm_t algorithm_for_bits(int bits) {
+  switch (bits) {
+    case 224: return PSA_ALG_SHA_224;
+    case 256: return PSA_ALG_SHA_256;
+    case 384: return PSA_ALG_SHA_384;
+    case 512: return PSA_ALG_SHA_512;
+    default:
+      UNREACHABLE();
+  }
+}
+
 Sha::Sha(SimpleResourceGroup* group, int bits)
     : SimpleResource(group)
     , bits_(bits)
-    , status_(0) {
+    , status_(0)
+    , operation_(PSA_HASH_OPERATION_INIT) {
   ASSERT(bits == 224 || bits == 256 || bits == 384 || bits == 512);
-  if (bits == 224) {
-    mbedtls_sha256_init(&context_);
-    status_ = mbedtls_sha256_starts_ret(&context_, 1);
-  } else if (bits == 256) {
-    mbedtls_sha256_init(&context_);
-    status_ = mbedtls_sha256_starts_ret(&context_, 0);
-  } else if (bits == 384) {
-    mbedtls_sha512_init(&context_512_);
-    status_ = mbedtls_sha512_starts_ret(&context_512_, 1);
-  } else if (bits == 512) {
-    mbedtls_sha512_init(&context_512_);
-    status_ = mbedtls_sha512_starts_ret(&context_512_, 0);
+  psa_status_t init_status = psa_crypto_init();
+  if (init_status != PSA_SUCCESS) {
+    status_ = static_cast<int>(init_status);
+    return;
   }
+  status_ = static_cast<int>(psa_hash_setup(&operation_, algorithm_for_bits(bits)));
 }
 
 Sha::Sha(const Sha* parent)
     : SimpleResource(static_cast<SimpleResourceGroup*>(parent->resource_group()))
     , bits_(parent->bits_)
-    , status_(parent->status_) {
-  if (bits_ == 224) {
-    mbedtls_sha256_init(&context_);
-    mbedtls_sha256_clone(&context_, &parent->context_);
-  } else if (bits_ == 256) {
-    mbedtls_sha256_init(&context_);
-    mbedtls_sha256_clone(&context_, &parent->context_);
-  } else if (bits_ == 384) {
-    mbedtls_sha512_init(&context_512_);
-    mbedtls_sha512_clone(&context_512_, &parent->context_512_);
-  } else if (bits_ == 512) {
-    mbedtls_sha512_init(&context_512_);
-    mbedtls_sha512_clone(&context_512_, &parent->context_512_);
+    , status_(parent->status_)
+    , operation_(PSA_HASH_OPERATION_INIT) {
+  if (status_ == 0) {
+    status_ = static_cast<int>(psa_hash_clone(&parent->operation_, &operation_));
   }
 }
 
 Sha::~Sha() {
-  if (bits_ <= 256) {
-    mbedtls_sha256_free(&context_);
-  } else {
-    mbedtls_sha512_free(&context_512_);
-  }
+  psa_hash_abort(&operation_);
 }
 
 int Sha::add(const uint8* contents, intptr_t extra) {
-  if (status_ != 0) return status_;
-  if (bits_ <= 256) {
-    status_ = mbedtls_sha256_update_ret(&context_, contents, extra);
-  } else {
-    status_ = mbedtls_sha512_update_ret(&context_512_, contents, extra);
-  }
+  if (status_ != 0 || extra == 0) return status_;
+  status_ = static_cast<int>(psa_hash_update(&operation_, contents, extra));
   return status_;
 }
 
 int Sha::get(uint8_t* hash) {
   if (status_ != 0) return status_;
-  uint8 buffer[64];
-  if (bits_ <= 256) {
-    status_ = mbedtls_sha256_finish_ret(&context_, buffer);
-  } else {
-    status_ = mbedtls_sha512_finish_ret(&context_512_, buffer);
-  }
+  uint8 buffer[HASH_LENGTH_512];
+  size_t hash_len = 0;
+  status_ = static_cast<int>(psa_hash_finish(&operation_, buffer, sizeof(buffer), &hash_len));
   if (status_ != 0) return status_;
+  ASSERT(hash_len == static_cast<size_t>(bits_ >> 3));
   memcpy(hash, buffer, bits_ >> 3);
   return 0;
 }
 
 Object* Sha::error(Process* process, int code) {
-  if (code == -1) FAIL(MALLOC_FAILED);
+  if (code == -1 || code == PSA_ERROR_INSUFFICIENT_MEMORY) FAIL(MALLOC_FAILED);
   char message[64];
   snprintf(message, sizeof(message), "SHA operation failed (%d)", code);
   String* error = process->allocate_string(message);

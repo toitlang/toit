@@ -17,18 +17,12 @@
 
 #if !defined(TOIT_EMBEDDED) || CONFIG_TOIT_CRYPTO
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
-#include <mbedtls/chachapoly.h>
+#include <psa/crypto.h>
 #include <mbedtls/error.h>
-#include <mbedtls/gcm.h>
 #include <mbedtls/oid.h>
 #include <mbedtls/pem.h>
 #include <mbedtls/platform.h>
-#if MBEDTLS_VERSION_MAJOR >= 3
 #include <../library/ssl_misc.h>
-#include <mbedtls/cipher.h>
-#else
-#include <mbedtls/ssl_internal.h>
-#endif
 
 #ifdef TOIT_WINDOWS
 #include <windows.h>
@@ -50,8 +44,6 @@
 namespace toit {
 
 void MbedTlsResourceGroup::uninit() {
-  mbedtls_ctr_drbg_free(&ctr_drbg_);
-  mbedtls_entropy_free(&entropy_);
 }
 
 void BaseMbedTlsSocket::uninit_certs() {
@@ -60,27 +52,16 @@ void BaseMbedTlsSocket::uninit_certs() {
   private_key_ = null;
 }
 
-#if MBEDTLS_VERSION_MAJOR >= 3
-static int random_generator(void* arg, unsigned char* output, size_t len) {
-  auto mixer = reinterpret_cast<EntropyMixer*>(arg);
-  return mixer->get_entropy(output, len);
-}
-#endif
-
 int BaseMbedTlsSocket::add_certificate(X509Certificate* cert, const uint8_t* private_key, size_t private_key_length, const uint8_t* password, int password_length) {
   uninit_certs();  // Remove any old cert on the config.
 
+  psa_status_t status = ensure_psa_crypto_initialized();
+  if (status != PSA_SUCCESS) return status;
+
   private_key_ = _new mbedtls_pk_context;
-  if (!private_key_) return MBEDTLS_ERR_PK_ALLOC_FAILED;
+  if (!private_key_) return PSA_ERROR_INSUFFICIENT_MEMORY;
   mbedtls_pk_init(private_key_);
-#if MBEDTLS_VERSION_MAJOR >= 3
-  // We need a random number generator to blind the calculations in the RSA, to
-  // avoid timing attacks.
-  void* random_arg = reinterpret_cast<void*>(EntropyMixer::instance());
-  int ret = mbedtls_pk_parse_key(private_key_, private_key, private_key_length, password, password_length, random_generator, random_arg);
-#else
   int ret = mbedtls_pk_parse_key(private_key_, private_key, private_key_length, password, password_length);
-#endif
   if (ret < 0) {
     delete private_key_;
     private_key_ = null;
@@ -99,7 +80,7 @@ int BaseMbedTlsSocket::add_root_certificate(X509Certificate* cert) {
   ASSERT(!cert->cert()->next);
   // Do a shallow copy of the cert.
   *last = _new mbedtls_x509_crt(*(cert->cert()));
-  if (*last == null) return MBEDTLS_ERR_PK_ALLOC_FAILED;
+  if (*last == null) return PSA_ERROR_INSUFFICIENT_MEMORY;
   // By default we don't enable certificate verification in server mode, but if
   // the user adds a root that indicates that they certainly want verification.
   mbedtls_ssl_conf_authmode(&conf_, MBEDTLS_SSL_VERIFY_REQUIRED);
@@ -130,6 +111,20 @@ static void tagging_mbedtls_free(void* address) {
   free(address);
 }
 
+psa_status_t ensure_psa_crypto_initialized() {
+#if defined(MBEDTLS_PLATFORM_MEMORY) && !defined(MBEDTLS_PLATFORM_CALLOC_MACRO)
+  {
+    Locker locker(OS::tls_mutex());
+    static bool allocator_installed = false;
+    if (!allocator_installed) {
+      mbedtls_platform_set_calloc_free(tagging_mbedtls_calloc, tagging_mbedtls_free);
+      allocator_installed = true;
+    }
+  }
+#endif
+  return psa_crypto_init();
+}
+
 // Use the unparsed certificates on the process to find the right one
 // for this connection.
 static int toit_tls_find_root(void* context, const mbedtls_x509_crt* certificate, mbedtls_x509_crt** chain) {
@@ -140,7 +135,7 @@ static int toit_tls_find_root(void* context, const mbedtls_x509_crt* certificate
   int ret = mbedtls_x509_dn_gets(char_cast(&issuer_buffer[0]), MAX_SUBJECT, &certificate->issuer);
   if (ret < 0) goto failed;
   if (ret >= MAX_SUBJECT) {
-    ret = MBEDTLS_ERR_ASN1_BUF_TOO_SMALL;
+    ret = PSA_ERROR_BUFFER_TOO_SMALL;
     goto failed;
   } else {
     uint32 issuer_hash = BaseMbedTlsSocket::hash_subject(issuer_buffer, ret);
@@ -155,7 +150,7 @@ static int toit_tls_find_root(void* context, const mbedtls_x509_crt* certificate
       if (unparsed->subject_hash() != issuer_hash) continue;
       auto cert = unvoid_cast<mbedtls_x509_crt*>(tagging_mbedtls_calloc(1, sizeof(mbedtls_x509_crt)));
       if (!cert) {
-        ret = MBEDTLS_ERR_X509_ALLOC_FAILED;
+        ret = PSA_ERROR_INSUFFICIENT_MEMORY;
         goto failed;
       }
 
@@ -259,9 +254,10 @@ void BaseMbedTlsSocket::clear_error_data() {
 }
 
 void MbedTlsResourceGroup::init_conf(mbedtls_ssl_config* conf) {
+#if defined(MBEDTLS_PLATFORM_MEMORY) && !defined(MBEDTLS_PLATFORM_CALLOC_MACRO)
   mbedtls_platform_set_calloc_free(tagging_mbedtls_calloc, tagging_mbedtls_free);
+#endif
   mbedtls_ssl_config_init(conf);
-  mbedtls_ssl_conf_rng(conf, mbedtls_ctr_drbg_random, &ctr_drbg_);
   auto transport = MBEDTLS_SSL_TRANSPORT_STREAM;
   auto client_server = (mode_ == TLS_SERVER) ? MBEDTLS_SSL_IS_SERVER : MBEDTLS_SSL_IS_CLIENT;
 
@@ -284,10 +280,7 @@ void MbedTlsResourceGroup::init_conf(mbedtls_ssl_config* conf) {
 }
 
 int MbedTlsResourceGroup::init() {
-  mbedtls_ctr_drbg_init(&ctr_drbg_);
-  mbedtls_entropy_init(&entropy_);
-  int ret = mbedtls_ctr_drbg_seed(&ctr_drbg_, mbedtls_entropy_func, &entropy_, null, 0);
-  return ret;
+  return ensure_psa_crypto_initialized();
 }
 
 uint32_t MbedTlsResourceGroup::on_event(Resource* resource, word data, uint32_t state) {
@@ -338,20 +331,15 @@ MbedTlsSocket::~MbedTlsSocket() {
 MODULE_IMPLEMENTATION(tls, MODULE_TLS)
 
 bool is_tls_malloc_failure(int err) {
+  if (err == PSA_ERROR_INSUFFICIENT_MEMORY) return true;
   // For some reason Mbedtls doesn't seem to export this mask.
   static const int MBED_LOW_LEVEL_ERROR_MASK = 0x7f;
   // Error codes are negative so we use or-not instead of and.
   int lo_error = err | ~MBED_LOW_LEVEL_ERROR_MASK;
   int hi_error = err & ~MBED_LOW_LEVEL_ERROR_MASK;
-  if (hi_error == MBEDTLS_ERR_CIPHER_ALLOC_FAILED ||
-      hi_error == MBEDTLS_ERR_ECP_ALLOC_FAILED ||
-      hi_error == MBEDTLS_ERR_MD_ALLOC_FAILED ||
+  if (hi_error == MBEDTLS_ERR_X509_ALLOC_FAILED ||
       lo_error == MBEDTLS_ERR_MPI_ALLOC_FAILED ||
-      lo_error == MBEDTLS_ERR_ASN1_ALLOC_FAILED ||
-      hi_error == MBEDTLS_ERR_PEM_ALLOC_FAILED ||
-      hi_error == MBEDTLS_ERR_PK_ALLOC_FAILED ||
-      hi_error == MBEDTLS_ERR_SSL_ALLOC_FAILED ||
-      hi_error == MBEDTLS_ERR_X509_ALLOC_FAILED) {
+      hi_error == MBEDTLS_ERR_SSL_ALLOC_FAILED) {
     return true;
   }
   return false;
@@ -766,6 +754,10 @@ static Object* add_global_root(const uint8* data, size_t length, Object* hash, P
 
   uint32 subject_hash = 0;
   if (hash == process->null_object()) {
+    psa_status_t status = ensure_psa_crypto_initialized();
+    if (status != PSA_SUCCESS) {
+      return tls_error(null, process, status);
+    }
     // The global roots are parsed on demand, but we parse them now, then discard
     // the result, to get an early error message and the issuer data so we
     // know when to use it.
@@ -794,7 +786,7 @@ static Object* add_global_root(const uint8* data, size_t length, Object* hash, P
     ret = mbedtls_x509_dn_gets(char_cast(&subject_buffer[0]), MAX_SUBJECT, &cert.subject);
     mbedtls_x509_crt_free(&cert);
     if (ret < 0 || ret >= MAX_SUBJECT) {
-      return tls_error(null, process, ret < 0 ? ret : MBEDTLS_ERR_ASN1_BUF_TOO_SMALL);
+      return tls_error(null, process, ret < 0 ? ret : PSA_ERROR_BUFFER_TOO_SMALL);
     }
     subject_hash = BaseMbedTlsSocket::hash_subject(subject_buffer, ret);
   } else {
@@ -892,61 +884,64 @@ bool MbedTlsSocket::init() {
   return true;
 }
 
-#if MBEDTLS_VERSION_MAJOR >= 3 && MBEDTLS_VERSION_MINOR >= 5
-#define GET_KEY_BITLEN(info) (mbedtls_cipher_info_get_key_bitlen(info))
-#define GET_IV_SIZE(info) (mbedtls_cipher_info_get_iv_size(info))
-#else
-#define GET_KEY_BITLEN(info) (info->key_bitlen)
-#define GET_IV_SIZE(info) (info->iv_size)
-#endif
-
-static bool known_cipher_info(const mbedtls_cipher_info_t* info, size_t key_bitlen, int iv_len) {
-  if (info->mode == MBEDTLS_MODE_GCM) {
-    if (info->type != MBEDTLS_CIPHER_AES_128_GCM && info->type != MBEDTLS_CIPHER_AES_256_GCM) return false;
-    if (key_bitlen != 128 && key_bitlen != 192 && key_bitlen != 256) return false;
-    if (info->block_size != 16) return false;
-  } else if (info->mode == MBEDTLS_MODE_CHACHAPOLY) {
-    if (info->type != MBEDTLS_CIPHER_CHACHA20_POLY1305 && info->type != MBEDTLS_CIPHER_CHACHA20_POLY1305) return false;
-    if (key_bitlen != 256) return false;
-    if (info->block_size != 1) return false;
-  } else {
-    return false;
-  }
-  if (GET_KEY_BITLEN(info) != key_bitlen) return false;
-  if (iv_len != 12) return false;
-  if (GET_IV_SIZE(info) != 12) return false;
-  if ((info->flags & ~MBEDTLS_CIPHER_VARIABLE_IV_LEN) != 0) return false;
-  return true;
-}
-
-static bool known_transform(mbedtls_ssl_transform* transform, size_t iv_len) {
-  if (transform->taglen != 16) return false;
-  if (transform->ivlen != iv_len) return false;
-  return true;
-}
-
 PRIMITIVE(get_internals) {
   ARGS(BaseMbedTlsSocket, socket);
-  size_t iv_len = socket->ssl.transform_out->ivlen;
-  // mbedtls_cipher_context_t from include/mbedtls/cipher.h.
-  if (socket->ssl.transform_out == null || socket->ssl.transform_in == null) {
+  if (socket->ssl.transform_out == null ||
+      socket->ssl.transform_in == null ||
+      socket->ssl.session == null) {
     return Smi::from(42);  // Not ready yet.  This should not happen - it will throw in Toit.
   }
-  mbedtls_cipher_context_t* out_cipher_ctx = &socket->ssl.transform_out->cipher_ctx_enc;
-  mbedtls_cipher_context_t* in_cipher_ctx = &socket->ssl.transform_in->cipher_ctx_dec;
-  size_t key_bitlen = out_cipher_ctx->key_bitlen;
-  // mbedtls_cipher_info_t from include/mbedtls/cipher.h.
-  const mbedtls_cipher_info_t* out_info = out_cipher_ctx->cipher_info;
-  const mbedtls_cipher_info_t* in_info = in_cipher_ctx->cipher_info;
+  mbedtls_ssl_transform* transform_out = socket->ssl.transform_out;
+  mbedtls_ssl_transform* transform_in = socket->ssl.transform_in;
+  // SymmetricSession_ only handles TLS 1.2 record framing.
+  if (transform_out->tls_version != MBEDTLS_SSL_VERSION_TLS1_2 ||
+      transform_in->tls_version != MBEDTLS_SSL_VERSION_TLS1_2) {
+    return process->null_object();
+  }
+  size_t iv_len = transform_out->ivlen;
+  if (transform_out->psa_alg != transform_in->psa_alg ||
+      transform_out->taglen != 16 ||
+      transform_in->taglen != 16 ||
+      iv_len != 12 ||
+      transform_in->ivlen != iv_len) {
+    return process->null_object();
+  }
 
-  // Check the connection for parameters we can cope with.
-  if (out_info->mode != in_info->mode) return process->null_object();
-  if (!known_cipher_info(out_info, key_bitlen, iv_len)) return process->null_object();
-  if (!known_cipher_info(in_info, key_bitlen, iv_len)) return process->null_object();
-  if (!known_transform(socket->ssl.transform_out, iv_len)) return process->null_object();
-  if (!known_transform(socket->ssl.transform_in, iv_len)) return process->null_object();
-  if (in_cipher_ctx->key_bitlen != static_cast<int>(key_bitlen)) return process->null_object();
-  if (out_cipher_ctx->key_bitlen != static_cast<int>(key_bitlen)) return process->null_object();
+  int algorithm = -1;
+  psa_key_type_t expected_key_type = PSA_KEY_TYPE_NONE;
+  if (transform_out->psa_alg == PSA_ALG_GCM) {
+    algorithm = ALGORITHM_AES_GCM;
+    expected_key_type = PSA_KEY_TYPE_AES;
+  } else if (transform_out->psa_alg == PSA_ALG_CHACHA20_POLY1305) {
+    algorithm = ALGORITHM_CHACHA20_POLY1305;
+    expected_key_type = PSA_KEY_TYPE_CHACHA20;
+  } else {
+    return process->null_object();
+  }
+
+  psa_key_attributes_t out_attr = PSA_KEY_ATTRIBUTES_INIT;
+  psa_key_attributes_t in_attr = PSA_KEY_ATTRIBUTES_INIT;
+  psa_status_t status_out = psa_get_key_attributes(transform_out->psa_key_enc, &out_attr);
+  psa_status_t status_in = psa_get_key_attributes(transform_in->psa_key_dec, &in_attr);
+  psa_key_type_t out_type = psa_get_key_type(&out_attr);
+  psa_key_type_t in_type = psa_get_key_type(&in_attr);
+  size_t key_bitlen = psa_get_key_bits(&out_attr);
+  size_t in_key_bitlen = psa_get_key_bits(&in_attr);
+  psa_reset_key_attributes(&out_attr);
+  psa_reset_key_attributes(&in_attr);
+
+  if (status_out != PSA_SUCCESS ||
+      status_in != PSA_SUCCESS ||
+      out_type != expected_key_type ||
+      in_type != expected_key_type ||
+      key_bitlen != in_key_bitlen) {
+    return process->null_object();
+  }
+  if (algorithm == ALGORITHM_AES_GCM) {
+    if (key_bitlen != 128 && key_bitlen != 192 && key_bitlen != 256) return process->null_object();
+  } else {
+    if (key_bitlen != 256) return process->null_object();
+  }
 
   size_t key_len = key_bitlen >> 3;
 
@@ -959,60 +954,24 @@ PRIMITIVE(get_internals) {
   ByteArray* master_secret = process->allocate_byte_array(48);
   Array* result = process->object_heap()->allocate_array(9, Smi::zero());
   if (!encode_iv || !decode_iv || !encode_key || !decode_key || !result || !session_id || !session_ticket || !master_secret) FAIL(ALLOCATION_FAILED);
-  memcpy(ByteArray::Bytes(encode_iv).address(), socket->ssl.transform_out->iv_enc, iv_len);
-  memcpy(ByteArray::Bytes(decode_iv).address(), socket->ssl.transform_in->iv_dec, iv_len);
+
+  size_t exported_len = 0;
+  if (psa_export_key(transform_out->psa_key_enc,
+                     ByteArray::Bytes(encode_key).address(), key_len, &exported_len) != PSA_SUCCESS ||
+      exported_len != key_len ||
+      psa_export_key(transform_in->psa_key_dec,
+                     ByteArray::Bytes(decode_key).address(), key_len, &exported_len) != PSA_SUCCESS ||
+      exported_len != key_len) {
+    return process->null_object();
+  }
+
+  memcpy(ByteArray::Bytes(encode_iv).address(), transform_out->iv_enc, iv_len);
+  memcpy(ByteArray::Bytes(decode_iv).address(), transform_in->iv_dec, iv_len);
   memcpy(ByteArray::Bytes(session_id).address(), socket->ssl.session->id, socket->ssl.session->id_len);
   memcpy(ByteArray::Bytes(session_ticket).address(), socket->ssl.session->ticket, socket->ssl.session->ticket_len);
   memcpy(ByteArray::Bytes(master_secret).address(), socket->ssl.session->master, 48);
-  if (out_info->mode == MBEDTLS_MODE_GCM) {
-    mbedtls_gcm_context* out_gcm_context = reinterpret_cast<mbedtls_gcm_context*>(out_cipher_ctx->cipher_ctx);
-    mbedtls_gcm_context* in_gcm_context = reinterpret_cast<mbedtls_gcm_context*>(in_cipher_ctx->cipher_ctx);
-#if SOC_AES_SUPPORT_GCM
-    mbedtls_aes_context* out_aes_context = &out_gcm_context->aes_ctx;
-    mbedtls_aes_context* in_aes_context = &in_gcm_context->aes_ctx;
-#elif defined(MBEDTLS_GCM_ALT)
-    esp_aes_context* out_aes_context = &out_gcm_context->aes_ctx;
-    esp_aes_context* in_aes_context = &in_gcm_context->aes_ctx;
-#else
-    mbedtls_cipher_context_t* out_cipher_context = &out_gcm_context->cipher_ctx;
-    mbedtls_cipher_context_t* in_cipher_context = &in_gcm_context->cipher_ctx;
-    mbedtls_aes_context* out_aes_context = reinterpret_cast<mbedtls_aes_context*>(out_cipher_context->cipher_ctx);
-    mbedtls_aes_context* in_aes_context = reinterpret_cast<mbedtls_aes_context*>(in_cipher_context->cipher_ctx);
-#endif
-    if (out_gcm_context->mode != MBEDTLS_GCM_ENCRYPT ||
-        in_gcm_context->mode != MBEDTLS_GCM_DECRYPT) {
-      return process->null_object();
-    }
-#if MBEDTLS_VERSION_MAJOR >= 3
-#ifdef MBEDTLS_GCM_ALT
-    memcpy(ByteArray::Bytes(encode_key).address(), out_aes_context->key, key_len);
-    memcpy(ByteArray::Bytes(decode_key).address(), in_aes_context->key, key_len);
-#else
-    memcpy(ByteArray::Bytes(encode_key).address(), out_aes_context->buf + out_aes_context->rk_offset, key_len);
-    memcpy(ByteArray::Bytes(decode_key).address(), in_aes_context->buf + in_aes_context->rk_offset, key_len);
-#endif
-#elif defined(TOIT_ESP32)
-    if (out_aes_context->key_bytes != key_len ||
-        in_aes_context->key_bytes != key_len) {
-      return process->null_object();
-    }
-    memcpy(ByteArray::Bytes(encode_key).address(), out_aes_context->key, key_len);
-    memcpy(ByteArray::Bytes(decode_key).address(), in_aes_context->key, key_len);
-#else
-    memcpy(ByteArray::Bytes(encode_key).address(), out_aes_context->rk, key_len);
-    memcpy(ByteArray::Bytes(decode_key).address(), in_aes_context->rk, key_len);
-#endif
-    result->at_put(0, Smi::from(ALGORITHM_AES_GCM));
-  } else {
-    ASSERT(out_info->mode == MBEDTLS_MODE_CHACHAPOLY);
-    mbedtls_chacha20_context* out_ccp_context =
-        &reinterpret_cast<mbedtls_chachapoly_context*>(out_cipher_ctx->cipher_ctx)->chacha20_ctx;
-    mbedtls_chacha20_context* in_ccp_context =
-        &reinterpret_cast<mbedtls_chachapoly_context*>(in_cipher_ctx->cipher_ctx)->chacha20_ctx;
-    memcpy(ByteArray::Bytes(encode_key).address(), reinterpret_cast<const uint8*>(&out_ccp_context->state[4]), key_len);
-    memcpy(ByteArray::Bytes(decode_key).address(), reinterpret_cast<const uint8*>(&in_ccp_context->state[4]), key_len);
-    result->at_put(0, Smi::from(ALGORITHM_CHACHA20_POLY1305));
-  }
+
+  result->at_put(0, Smi::from(algorithm));
   result->at_put(1, encode_key);
   result->at_put(2, decode_key);
   result->at_put(3, encode_iv);

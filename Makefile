@@ -293,7 +293,7 @@ ec618-link: check-env host-tools
 	# Build the EC618 VM library.
 	mkdir -p $(BUILD)/ec618
 	(cd $(BUILD)/ec618 && cmake $(CURDIR) -G Ninja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DCMAKE_TOOLCHAIN_FILE=$(CURDIR)/toolchains/ec618.cmake -DEC618_GCC_PATH=$(EC618_GCC_PATH) --no-warn-unused-cli)
-	(cd $(BUILD)/ec618 && ninja toit_vm mbedtls mbedx509 mbedcrypto)
+	(cd $(BUILD)/ec618 && ninja toit_vm mbedtls mbedx509 tfpsacrypto)
 	# TWO-STAGE LINK: the slot links separately against the base's symbols
 	# (--just-symbols), so
 	# base and slot stop sharing a link. VM->PLAT calls resolve to the base's
@@ -328,7 +328,10 @@ ec618-link: check-env host-tools
 				$(BUILD)/ec618/src/libtoit_vm.a \
 				$(BUILD)/ec618/mbedtls/library/libmbedtls.a \
 				$(BUILD)/ec618/mbedtls/library/libmbedx509.a \
-				$(BUILD)/ec618/mbedtls/library/libmbedcrypto.a \
+				$(BUILD)/ec618/mbedtls/tf-psa-crypto/core/libtfpsacrypto.a \
+				$(BUILD)/ec618/mbedtls/tf-psa-crypto/drivers/builtin/libbuiltin.a \
+				$(BUILD)/ec618/mbedtls/tf-psa-crypto/drivers/everest/libeverest.a \
+				$(BUILD)/ec618/mbedtls/tf-psa-crypto/drivers/p256-m/libp256-m.a \
 			-Wl,--end-group -Wl,--no-whole-archive \
 			-o $(BUILD)/ec618/toit-slot-$$s.elf || exit 1; \
 		$(EC618_GCC_PATH)/bin/arm-none-eabi-objcopy -O binary \
@@ -353,7 +356,10 @@ ec618-link: check-env host-tools
 				$(BUILD)/ec618/src/libtoit_vm.a \
 				$(BUILD)/ec618/mbedtls/library/libmbedtls.a \
 				$(BUILD)/ec618/mbedtls/library/libmbedx509.a \
-				$(BUILD)/ec618/mbedtls/library/libmbedcrypto.a \
+				$(BUILD)/ec618/mbedtls/tf-psa-crypto/core/libtfpsacrypto.a \
+				$(BUILD)/ec618/mbedtls/tf-psa-crypto/drivers/builtin/libbuiltin.a \
+				$(BUILD)/ec618/mbedtls/tf-psa-crypto/drivers/everest/libeverest.a \
+				$(BUILD)/ec618/mbedtls/tf-psa-crypto/drivers/p256-m/libp256-m.a \
 			-Wl,--end-group -Wl,--no-whole-archive \
 			-o $(BUILD)/ec618/toit-slot-$$s.elf || exit 1; \
 		$(EC618_GCC_PATH)/bin/arm-none-eabi-objcopy -O binary \
@@ -665,8 +671,15 @@ update-pkgs:
 # flashing on the next esp-idf bump.
 .PHONY: check-esp-idf-assumption
 check-esp-idf-assumption:
+	@if grep -rIn '^CONFIG_SPI_FLASH_ROM_IMPL=y' toolchains; then \
+		echo "ERROR: CONFIG_SPI_FLASH_ROM_IMPL is enabled in toolchains/."; \
+		echo "tools/firmware.toit assumes the flash size is determined at runtime from the"; \
+		echo "bootloader image header only; ROM SPI flash driver does not support >=32MB."; \
+		exit 1; \
+	fi
 	@if grep -rIn 'CONFIG_ESPTOOLPY_FLASHSIZE' third_party/esp-idf/components src \
-			--include='*.c' --include='*.h' --include='*.cc' --include='*.cpp'; then \
+			--include='*.c' --include='*.h' --include='*.cc' --include='*.cpp' \
+			| grep -v -E 'esp_flash_spi_init\.c:.*CONFIG_SPI_FLASH_ROM_IMPL && \(CONFIG_ESPTOOLPY_FLASHSIZE_'; then \
 		echo "ERROR: CONFIG_ESPTOOLPY_FLASHSIZE is referenced in runtime sources (see above)."; \
 		echo "tools/firmware.toit assumes the flash size is determined at runtime from the"; \
 		echo "bootloader image header only. Review it before updating esp-idf."; \

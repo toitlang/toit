@@ -230,7 +230,6 @@ uint32 WifiResourceGroup::on_event_wifi(Resource* resource, word data, uint32 st
       uint32 outcome = WIFI_DISCONNECTED;
       switch (reason) {
         case WIFI_REASON_ASSOC_LEAVE:
-        case WIFI_REASON_ASSOC_EXPIRE:
         case WIFI_REASON_AUTH_EXPIRE:
         case WIFI_REASON_HANDSHAKE_TIMEOUT:
           reconnect = true;
@@ -662,7 +661,6 @@ PRIMITIVE(disconnect) {
 PRIMITIVE(disconnect_reason) {
   ARGS(WifiEvents, wifi);
   switch (wifi->disconnect_reason()) {
-    case WIFI_REASON_ASSOC_EXPIRE:
     case WIFI_REASON_ASSOC_LEAVE:
       return process->allocate_string_or_error("expired session");
     case WIFI_REASON_AUTH_EXPIRE:

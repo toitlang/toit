@@ -17,6 +17,7 @@
 
 #ifdef TOIT_ESP32
 
+#include <driver/gpio.h>
 #include <driver/ledc.h>
 #include <esp_clk_tree.h>
 
