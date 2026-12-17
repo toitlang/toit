@@ -5,6 +5,7 @@
 import expect show *
 
 import core
+import monitor
 import crypto show *
 import crypto.adler32 show *
 import crypto.aes show *
@@ -60,6 +61,7 @@ main:
   md5-test
   hmac-test
   random-test
+  concurrent-crypto-test
 
 hex-test -> none:
   expect-equals "" (hex.encode #[])
@@ -542,6 +544,70 @@ random-test:
     zeros := 0
     b32.do: if it == 0: zeros++
     expect-equals true (zeros < 8)
+
+  // Ensure >64-byte requests (chunked across MBEDTLS_ENTROPY_BLOCK_SIZE)
+  // populate all bytes including tail bytes beyond 64 bytes.
+  b65-a := ByteArray 65
+  b65-b := ByteArray 65
+  tls-get-random_ b65-a
+  tls-get-random_ b65-b
+  expect-not-equals b65-a b65-b
+  expect-not-equals (ByteArray 65) b65-a
+  while b65-a[64] == 0:
+    tls-get-random_ b65-a
+
+  b256-a := ByteArray 256
+  b256-b := ByteArray 256
+  tls-get-random_ b256-a
+  tls-get-random_ b256-b
+  expect-not-equals b256-a b256-b
+  expect-not-equals (ByteArray 256) b256-a
+  zeros-256 := 0
+  b256-a.do: if it == 0: zeros-256++
+  expect-equals true (zeros-256 < 32)
+
+concurrent-crypto-test:
+  key := ByteArray 32: it + 1
+  iv := ByteArray 12: it + 0x10
+  payload := ByteArray 128: (it * 7) & 0xff
+  expected-sha := sha256 payload
+  expected-hmac := hmac-sha256 --key=key payload
+
+  workers := 4
+  remaining := workers
+  done := monitor.Latch
+  workers.repeat: | worker |
+    task::
+      try:
+        prev := ByteArray 96
+        8.repeat: | iter |
+          buf := ByteArray 96
+          tls-get-random_ buf
+          expect-not-equals prev buf
+          prev = buf
+
+          expect-equals expected-sha (sha256 payload)
+          expect-equals expected-hmac (hmac-sha256 --key=key payload)
+
+          aad := #[(worker & 0xff), (iter & 0xff)]
+          encrypted := (ChaCha20Poly1305.encryptor key iv).encrypt payload --authenticated-data=aad
+          decrypted := (ChaCha20Poly1305.decryptor key iv).decrypt encrypted[..payload.size] --authenticated-data=aad --verification-tag=encrypted[payload.size..]
+          expect-equals payload decrypted
+          yield
+      finally:
+        remaining--
+        if remaining == 0: done.set true
+  done.get
+
+  // Verify >64 KB single-shot and incremental SHA-256 work without hitting
+  // allocator caps or extra PSA shadow copies.
+  large := ByteArray 131_072: it & 0xff
+  single := sha256 large
+  expect-equals 32 single.size
+  hasher := Sha256
+  hasher.add large[..65_536]
+  hasher.add large[65_536..]
+  expect-equals single hasher.get
 
 SIP-VECTOR-8 ::= [
     #[0x31, 0x0e, 0x0e, 0xdd, 0x47, 0xdb, 0x6f, 0x72,],

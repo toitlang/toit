@@ -13,11 +13,17 @@
 // The license can be found in the file `LICENSE` in the top level
 // directory of this repository.
 
+#pragma once
+
 #include "../top.h"
 
 #if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
 
+// Keep legacy v1/v2 touch sensor support on ESP32/S2/S3 without failing under -Werror.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wcpp"
 #include <driver/touch_sensor.h>
+#pragma GCC diagnostic pop
 
 namespace toit {
 

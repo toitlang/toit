@@ -265,8 +265,12 @@ void OS::tear_down() {
   tear_down_mutexes();
 }
 
+Thread* Thread::try_current() {
+  return unvoid_cast<Thread*>(pthread_getspecific(thread_key));
+}
+
 Thread* Thread::current() {
-  Thread* result = unvoid_cast<Thread*>(pthread_getspecific(thread_key));
+  Thread* result = try_current();
   if (result == null) FATAL("thread must be present");
   return result;
 }

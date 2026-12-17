@@ -366,7 +366,9 @@ void Process::_ensure_random_seeded() {
     FATAL("hardware entropy source unavailable");
   }
 #else
-  EntropyMixer::instance()->get_entropy(seed, sizeof(seed));
+  if (!EntropyMixer::instance()->get_entropy(seed, sizeof(seed))) {
+    FATAL("failed to get entropy");
+  }
 #endif
 #endif
   random_seed(seed, sizeof(seed));

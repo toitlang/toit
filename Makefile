@@ -329,9 +329,6 @@ ec618-link: check-env host-tools
 				$(BUILD)/ec618/mbedtls/library/libmbedtls.a \
 				$(BUILD)/ec618/mbedtls/library/libmbedx509.a \
 				$(BUILD)/ec618/mbedtls/tf-psa-crypto/core/libtfpsacrypto.a \
-				$(BUILD)/ec618/mbedtls/tf-psa-crypto/drivers/builtin/libbuiltin.a \
-				$(BUILD)/ec618/mbedtls/tf-psa-crypto/drivers/everest/libeverest.a \
-				$(BUILD)/ec618/mbedtls/tf-psa-crypto/drivers/p256-m/libp256-m.a \
 			-Wl,--end-group -Wl,--no-whole-archive \
 			-o $(BUILD)/ec618/toit-slot-$$s.elf || exit 1; \
 		$(EC618_GCC_PATH)/bin/arm-none-eabi-objcopy -O binary \
@@ -357,9 +354,6 @@ ec618-link: check-env host-tools
 				$(BUILD)/ec618/mbedtls/library/libmbedtls.a \
 				$(BUILD)/ec618/mbedtls/library/libmbedx509.a \
 				$(BUILD)/ec618/mbedtls/tf-psa-crypto/core/libtfpsacrypto.a \
-				$(BUILD)/ec618/mbedtls/tf-psa-crypto/drivers/builtin/libbuiltin.a \
-				$(BUILD)/ec618/mbedtls/tf-psa-crypto/drivers/everest/libeverest.a \
-				$(BUILD)/ec618/mbedtls/tf-psa-crypto/drivers/p256-m/libp256-m.a \
 			-Wl,--end-group -Wl,--no-whole-archive \
 			-o $(BUILD)/ec618/toit-slot-$$s.elf || exit 1; \
 		$(EC618_GCC_PATH)/bin/arm-none-eabi-objcopy -O binary \

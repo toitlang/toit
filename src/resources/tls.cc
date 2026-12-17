@@ -16,6 +16,11 @@
 #include "../top.h"
 
 #if !defined(TOIT_EMBEDDED) || CONFIG_TOIT_CRYPTO
+#ifdef TOIT_ESP32
+extern "C" {
+#include <esp_mem.h>
+}
+#endif
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
 #include <psa/crypto.h>
 #include <mbedtls/error.h>
@@ -62,7 +67,8 @@ int BaseMbedTlsSocket::add_certificate(X509Certificate* cert, const uint8_t* pri
   if (!private_key_) return PSA_ERROR_INSUFFICIENT_MEMORY;
   mbedtls_pk_init(private_key_);
   int ret = mbedtls_pk_parse_key(private_key_, private_key, private_key_length, password, password_length);
-  if (ret < 0) {
+  if (ret != 0) {
+    mbedtls_pk_free(private_key_);
     delete private_key_;
     private_key_ = null;
     return ret;
@@ -95,31 +101,41 @@ uint32 BaseMbedTlsSocket::hash_subject(uint8* buffer, word length) {
 }
 
 static void* tagging_mbedtls_calloc(size_t nelem, size_t size) {
-  // Sanity check inputs for security.
-  if (nelem > 0xffff || size > 0xffff) return null;
+  // Guard against nelem * size multiplication overflow.
+  if (nelem > 0 && size > SIZE_MAX / nelem) return null;
   HeapTagScope scope(ITERATE_CUSTOM_TAGS + BIGNUM_MALLOC_TAG);
   size_t total_size = nelem * size;
+#ifdef TOIT_ESP32
+  void* result = esp_mbedtls_mem_calloc(1, total_size);
+#else
   void* result = calloc(1, total_size);
-  if (!result) {
+#endif
+  if (!result && VM::current() != null && Thread::try_current() != null) {
     VM::current()->scheduler()->gc(null, /* malloc_failed = */ true, /* try_hard = */ true);
+#ifdef TOIT_ESP32
+    result = esp_mbedtls_mem_calloc(1, total_size);
+#else
     result = calloc(1, total_size);
+#endif
   }
   return result;
 }
 
 static void tagging_mbedtls_free(void* address) {
+#ifdef TOIT_ESP32
+  esp_mbedtls_mem_free(address);
+#else
   free(address);
+#endif
 }
 
 psa_status_t ensure_psa_crypto_initialized() {
+  Locker locker(OS::tls_mutex());
 #if defined(MBEDTLS_PLATFORM_MEMORY) && !defined(MBEDTLS_PLATFORM_CALLOC_MACRO)
-  {
-    Locker locker(OS::tls_mutex());
-    static bool allocator_installed = false;
-    if (!allocator_installed) {
-      mbedtls_platform_set_calloc_free(tagging_mbedtls_calloc, tagging_mbedtls_free);
-      allocator_installed = true;
-    }
+  static bool allocator_installed = false;
+  if (!allocator_installed) {
+    mbedtls_platform_set_calloc_free(tagging_mbedtls_calloc, tagging_mbedtls_free);
+    allocator_installed = true;
   }
 #endif
   return psa_crypto_init();
@@ -254,9 +270,6 @@ void BaseMbedTlsSocket::clear_error_data() {
 }
 
 void MbedTlsResourceGroup::init_conf(mbedtls_ssl_config* conf) {
-#if defined(MBEDTLS_PLATFORM_MEMORY) && !defined(MBEDTLS_PLATFORM_CALLOC_MACRO)
-  mbedtls_platform_set_calloc_free(tagging_mbedtls_calloc, tagging_mbedtls_free);
-#endif
   mbedtls_ssl_config_init(conf);
   auto transport = MBEDTLS_SSL_TRANSPORT_STREAM;
   auto client_server = (mode_ == TLS_SERVER) ? MBEDTLS_SSL_IS_SERVER : MBEDTLS_SSL_IS_CLIENT;
@@ -430,7 +443,9 @@ Object* tls_error(BaseMbedTlsSocket* socket, Process* process, int err) {
   // On small platforms we don't want to pay the 14k to have all the error
   // messages from MbedTLS, so we just print the code and a link to the
   // explanation.
-  else if (err < 0) {
+  else if (err <= -128 && err >= -255) {
+    snprintf(buffer, BUFFER_LEN, "PSA error %d", err);
+  } else if (err < 0) {
     int major = (-err) & 0xff80;
     int minor = (-err) & ~0xff80;
     const char* gist = "https://gist.github.com/erikcorry/b25bdcacf3e0086f8a2afb688420678e";
@@ -677,7 +692,10 @@ static Object* add_roots_from_store(const HCERTSTORE store, Process* process) {
       Object* result = add_global_root(data, size, process->null_object(), process, IGNORE_UNSUPPORTED_HASH);
       // Normally the result is a hash, but we don't need that here, so just
       // check for errors.
-      if (Primitive::is_error(result)) return result;
+          if (Primitive::is_error(result)) {
+            CertFreeCertificateContext(cert_context);
+            return result;
+          }
     }
     cert_context = CertEnumCertificatesInStore(store, cert_context);
   }
@@ -686,10 +704,12 @@ static Object* add_roots_from_store(const HCERTSTORE store, Process* process) {
 
 static Object* load_system_trusted_roots(Process* process) {
   const HCERTSTORE root_store = CertOpenStore(CERT_STORE_PROV_SYSTEM, 0, 0, CERT_SYSTEM_STORE_CURRENT_USER, L"ROOT");
+  Defer close_root_store { [&] { if (root_store) CertCloseStore(root_store, 0); } };
   Object* result = add_roots_from_store(root_store, process);
   if (Primitive::is_error(result)) return result;
 
   const HCERTSTORE ca_store = CertOpenStore(CERT_STORE_PROV_SYSTEM, 0, 0, CERT_SYSTEM_STORE_CURRENT_USER, L"CA");
+  Defer close_ca_store { [&] { if (ca_store) CertCloseStore(ca_store, 0); } };
   return add_roots_from_store(ca_store, process);
 }
 #endif
@@ -773,9 +793,14 @@ static Object* add_global_root(const uint8* data, size_t length, Object* hash, P
       mbedtls_x509_crt_free(&cert);
       int major_error = (-ret & 0xff80);
       if ((flags & IGNORE_UNSUPPORTED_HASH) != 0 &&
-          (-major_error == MBEDTLS_ERR_X509_UNKNOWN_SIG_ALG ||
+          (-major_error == MBEDTLS_ERR_X509_FEATURE_UNAVAILABLE ||
+           -major_error == MBEDTLS_ERR_X509_UNKNOWN_SIG_ALG ||
+           -major_error == MBEDTLS_ERR_X509_INVALID_ALG ||
            -major_error == MBEDTLS_ERR_X509_INVALID_EXTENSIONS ||
-           -major_error == MBEDTLS_ERR_ASN1_UNEXPECTED_TAG)) {
+           -major_error == MBEDTLS_ERR_ASN1_UNEXPECTED_TAG ||
+           ret == MBEDTLS_ERR_PK_UNKNOWN_PK_ALG ||
+           ret == MBEDTLS_ERR_PK_UNKNOWN_NAMED_CURVE ||
+           ret == PSA_ERROR_NOT_SUPPORTED)) {
         return process->null_object();
       } else {
         return tls_error(null, process, ret);
@@ -986,7 +1011,9 @@ PRIMITIVE(get_internals) {
 
 PRIMITIVE(get_random) {
   ARGS(MutableBlob, destination);
-  EntropyMixer::instance()->get_entropy(destination.address(), destination.length());
+  if (!EntropyMixer::instance()->get_entropy(destination.address(), destination.length())) {
+    FAIL(ERROR);
+  }
   return process->null_object();
 }
 

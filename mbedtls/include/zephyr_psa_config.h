@@ -9,7 +9,6 @@
 // Platform
 #define MBEDTLS_HAVE_ASM
 #define MBEDTLS_HAVE_TIME
-#define MBEDTLS_HAVE_TIME_DATE
 #define MBEDTLS_PLATFORM_TIME_ALT
 #define MBEDTLS_PLATFORM_MS_TIME_ALT
 
@@ -24,12 +23,13 @@
 // PSA Crypto with Zephyr hardware entropy driver (mbedtls_platform_get_entropy)
 #define MBEDTLS_PSA_CRYPTO_C
 #define MBEDTLS_PSA_DRIVER_GET_ENTROPY
+#define MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS
 
 #ifdef CONFIG_TOIT_PSA_CRYPTO
 // Zephyr's custom PSA provider uses this same library and these same headers.
 // Keep persistent key storage disabled: Bluetooth bonds need their own durable
 // settings backend, rather than PSA key IDs which disappear after reboot.
-#define MBEDTLS_PSA_KEY_SLOT_COUNT 16
+#define MBEDTLS_PSA_KEY_SLOT_COUNT 32
 #define PSA_WANT_ALG_CMAC 1
 #endif
 

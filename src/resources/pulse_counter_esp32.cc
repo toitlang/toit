@@ -155,14 +155,11 @@ PRIMITIVE(new_unit) {
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
 
-  pcnt_unit_config_t config = {
-    .low_limit = low_limit,
-    .high_limit = high_limit,
-    .intr_priority = 0,
-    .flags = {
-      .accum_count = 0,
-    }
-  };
+  pcnt_unit_config_t config = {};
+  config.group_id = 0;
+  config.clk_src = PCNT_CLK_SRC_DEFAULT;
+  config.low_limit = low_limit;
+  config.high_limit = high_limit;
   pcnt_unit_handle_t handle;
   esp_err_t err = pcnt_new_unit(&config, &handle);
   if (err != ESP_OK) return Primitive::os_error(err, process);

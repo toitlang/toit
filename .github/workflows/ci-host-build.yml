@@ -137,7 +137,7 @@ jobs:
         run: |
           mkdir ccache-debug
           cd build/host
-          /usr/bin/c++ -fdebug-prefix-map=/home/runner/work/toit/toit=. -Wall -ffunction-sections -fdata-sections -fno-exceptions -Os -fno-rtti -std=gnu++11 -fdiagnostics-color=always -I../../include -I../../mbedtls/include -I../../third_party/esp-idf/components/mbedtls/mbedtls/include -I../../third_party/esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include -I../../third_party/esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include -DMBEDTLS_CONFIG_FILE='"toit_config.h"' -DTF_PSA_CRYPTO_CONFIG_FILE='"toit_psa_config.h"' -DTOIT_DEPLOY -MD -MT src/CMakeFiles/toit_core.dir/primitive_events.cc.o -MF src/CMakeFiles/toit_core.dir/primitive_events.cc.o.d -E ../../src/primitive_events.cc > ../../ccache-debug/primitive_events.cc.i
+          /usr/bin/c++ -fdebug-prefix-map=/home/runner/work/toit/toit=. -Wall -ffunction-sections -fdata-sections -fno-exceptions -Os -fno-rtti -std=gnu++11 -fdiagnostics-color=always -I../../include -I../../mbedtls/include -I../../third_party/esp-idf/components/mbedtls/mbedtls/include -I../../third_party/esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include -I../../third_party/esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include -DMBEDTLS_CONFIG_FILE='"toit_config.h"' -DTF_PSA_CRYPTO_USER_CONFIG_FILE='"toit_psa_config.h"' -DTOIT_DEPLOY -MD -MT src/CMakeFiles/toit_core.dir/primitive_events.cc.o -MF src/CMakeFiles/toit_core.dir/primitive_events.cc.o.d -E ../../src/primitive_events.cc > ../../ccache-debug/primitive_events.cc.i
 
       - name: Upload ccache debug file
         if: runner.os == 'Linux'

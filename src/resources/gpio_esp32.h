@@ -117,6 +117,8 @@ class GpioPins {
  public:
   void adopt(const GpioPinReserver& reserver) { mask_ = reserver.mask(); }
 
+  bool any() const { return mask_ != 0; }
+
   // Like `adopt`, but adds to the already-owned pins instead of replacing them.
   // Used by peripherals that reserve pins across several primitive calls (e.g.
   // a pulse-counter unit that adds channels one at a time).

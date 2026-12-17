@@ -18,7 +18,6 @@
 #if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
 
 #include <driver/gpio.h>
-#include <driver/touch_sensor.h>
 
 #include "touch_esp32.h"
 

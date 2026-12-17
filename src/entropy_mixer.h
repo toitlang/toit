@@ -108,8 +108,15 @@ class EntropyMixer {
     ASSERT(mutex_ != null);
     Locker locker(mutex_);
 #if defined(MBEDTLS_ENTROPY_C)
-    int result = mbedtls_entropy_func(&context_, data, size);
-    return result == 0;
+    size_t offset = 0;
+    while (offset < size) {
+      size_t chunk = Utils::min(size - offset, static_cast<size_t>(MBEDTLS_ENTROPY_BLOCK_SIZE));
+      if (mbedtls_entropy_func(&context_, data + offset, chunk) != 0) {
+        return false;
+      }
+      offset += chunk;
+    }
+    return true;
 #else
 #if defined(TOIT_ESP32)
     esp_fill_random(data, size);
@@ -119,7 +126,8 @@ class EntropyMixer {
       return false;
     }
 #endif
-    if (has_manual_entropy_ && size > 0 && psa_crypto_init() == PSA_SUCCESS) {
+    if (has_manual_entropy_ && size > 0) {
+      if (psa_crypto_init() != PSA_SUCCESS) return false;
       size_t offset = 0;
       while (offset < size) {
         counter_++;
@@ -138,7 +146,7 @@ class EntropyMixer {
         }
         if (status != PSA_SUCCESS) {
           psa_hash_abort(&op);
-          break;
+          return false;
         }
         size_t chunk = Utils::min(size - offset, len);
         for (size_t i = 0; i < chunk; i++) {
@@ -146,6 +154,26 @@ class EntropyMixer {
         }
         offset += chunk;
       }
+      // Ratchet manual_pool_ forward for backtracking resistance.
+      counter_++;
+      uint8 next_pool[32];
+      size_t next_len = 0;
+      psa_hash_operation_t op = PSA_HASH_OPERATION_INIT;
+      psa_status_t status = psa_hash_setup(&op, PSA_ALG_SHA_256);
+      if (status == PSA_SUCCESS) {
+        status = psa_hash_update(&op, manual_pool_, sizeof(manual_pool_));
+      }
+      if (status == PSA_SUCCESS) {
+        status = psa_hash_update(&op, reinterpret_cast<const uint8*>(&counter_), sizeof(counter_));
+      }
+      if (status == PSA_SUCCESS) {
+        status = psa_hash_finish(&op, next_pool, sizeof(next_pool), &next_len);
+      }
+      if (status != PSA_SUCCESS || next_len != sizeof(manual_pool_)) {
+        psa_hash_abort(&op);
+        return false;
+      }
+      memcpy(manual_pool_, next_pool, sizeof(manual_pool_));
     }
     return true;
 #endif

@@ -23,6 +23,7 @@
 #include <driver/rmt_encoder.h>
 #include <driver/gpio.h>
 #include <esp_attr.h>
+#include <freertos/idf_additions.h>
 #include <hal/rmt_ll.h>
 
 #include "../objects_inline.h"
@@ -36,7 +37,7 @@
 #include "../event_sources/ev_queue_esp32.h"
 
 #define SRAM_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
-#if CONFIG_RMT_ISR_IRAM_SAFE || CONFIG_RMT_RECV_FUNC_IN_IRAM
+#if CONFIG_RMT_ISR_IRAM_SAFE || CONFIG_RMT_TX_ISR_CACHE_SAFE || CONFIG_RMT_RX_ISR_CACHE_SAFE || CONFIG_RMT_RECV_FUNC_IN_IRAM
 #define RMT_MEM_ALLOC_CAPS SRAM_CAPS
 #define RMT_IRAM_ATTR IRAM_ATTR
 #else
@@ -173,12 +174,16 @@ class RmtResource : public EventQueueResource {
               bool is_tx,
               bool with_dma,
               RmtInOut* in_out,
-              QueueHandle_t queue)
+              QueueHandle_t queue,
+              gpio_num_t pin,
+              bool open_drain)
       : EventQueueResource(group, queue)
       , handle_(handle)
       , is_tx_(is_tx)
       , with_dma_(with_dma)
-      , in_out_(in_out) {}
+      , in_out_(in_out)
+      , pin_(pin)
+      , open_drain_(open_drain) {}
 
   ~RmtResource() override;
 
@@ -211,6 +216,8 @@ class RmtResource : public EventQueueResource {
   bool is_tx_;
   bool with_dma_;
   RmtInOut* in_out_;
+  gpio_num_t pin_;
+  bool open_drain_;
   // GPIO pins reserved by this channel. Empty when the pin was provided as a
   // (deprecated) gpio.Pin that owns its own reservation.
   GpioPins owned_pins_;
@@ -434,8 +441,11 @@ esp_err_t RmtOut::disable() {
 RmtResource::~RmtResource() {
   if (is_enabled()) rmt_disable(handle());
   FATAL_IF_NOT_ESP_OK(rmt_del_channel(handle_));
-  vQueueDelete(queue());
+  vQueueDeleteWithCaps(queue());
   delete in_out_;
+  if (open_drain_ && !owned_pins_.any() && pin_ != GPIO_NUM_NC) {
+    gpio_od_disable(pin_);
+  }
   // Release any GPIO pins this channel reserved.
   owned_pins_.release();
 }
@@ -733,14 +743,18 @@ PRIMITIVE(channel_new) {
   int gpio_num = reserver.decode_and_take(pin_num, &reserve_ok);
   if (!reserve_ok) FAIL(ALREADY_IN_USE);
 
+  bool is_tx = kind != 0;
+  gpio_num_t pin = static_cast<gpio_num_t>(gpio_num);
+  if (!GPIO_IS_VALID_GPIO(pin) || (is_tx && !GPIO_IS_VALID_OUTPUT_GPIO(pin))) {
+    FAIL(INVALID_ARGUMENT);
+  }
+
   bool handed_to_resource = false;
 
   const int caps_flags = RMT_MEM_ALLOC_CAPS;
   auto resource_memory = heap_caps_malloc(sizeof(RmtResource), caps_flags);
   if (!resource_memory) FAIL(MALLOC_FAILED);
   Defer free_resource_memory { [&] { if (!handed_to_resource) free(resource_memory); } };
-
-  bool is_tx = kind != 0;
 
   RmtInOut* in_out;
   if (is_tx) {
@@ -755,20 +769,25 @@ PRIMITIVE(channel_new) {
   Defer free_in_out { [&] { if (!handed_to_resource) delete in_out; } };
 
   // No need for a big queue. We only allow one read/write at a time.
-  QueueHandle_t queue = xQueueCreate(1, sizeof(word));
+  QueueHandle_t queue = xQueueCreateWithCaps(1, sizeof(word), RMT_MEM_ALLOC_CAPS);
   if (queue == null) FAIL(MALLOC_FAILED);
-  Defer free_queue { [&] { if (!handed_to_resource) vQueueDelete(queue); } };
+  Defer free_queue { [&] { if (!handed_to_resource) vQueueDeleteWithCaps(queue); } };
+
+  bool open_drain = is_tx && kind == 2;
+  struct BorrowedOdRollback {
+    gpio_num_t pin;
+    bool active;
+    ~BorrowedOdRollback() {
+      if (active) gpio_od_disable(pin);
+    }
+  } disable_od{ pin, open_drain && !reserver.any() };
 
   rmt_channel_handle_t handle;
   esp_err_t err;
   if (is_tx) {
-    bool open_drain = kind == 2;
-    gpio_num_t pin = static_cast<gpio_num_t>(gpio_num);
     if (open_drain) {
-      gpio_set_level(pin, 1);
       gpio_od_enable(pin);
-    } else {
-      gpio_od_disable(pin);
+      gpio_set_level(pin, 1);
     }
     rmt_tx_channel_config_t cfg = {
       .gpio_num = pin,
@@ -796,6 +815,9 @@ PRIMITIVE(channel_new) {
     });
     err = allocation.result;
     if (err == ESP_OK) {
+      if (!open_drain) {
+        gpio_od_disable(pin);
+      }
       gpio_input_enable(pin);
     }
   } else {
@@ -829,8 +851,9 @@ PRIMITIVE(channel_new) {
   if (err != ESP_OK) return Primitive::os_error(err, process);
   Defer delete_channel { [&] { if (!handed_to_resource) rmt_del_channel(handle); } };
 
-  RmtResource* resource = new (resource_memory) RmtResource(resource_group, handle, is_tx, with_dma, in_out, queue);
+  RmtResource* resource = new (resource_memory) RmtResource(resource_group, handle, is_tx, with_dma, in_out, queue, pin, open_drain);
   handed_to_resource = true;
+  disable_od.active = false;
 
   if (is_tx) {
     rmt_tx_event_callbacks_t callbacks = {

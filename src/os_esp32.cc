@@ -448,8 +448,12 @@ void Thread::ensure_system_thread() {
   current_thread_ = thread;
 }
 
+Thread* Thread::try_current() {
+  return current_thread_;
+}
+
 Thread* Thread::current() {
-  Thread* result = current_thread_;
+  Thread* result = try_current();
   if (result == null) FATAL("thread must be present");
   return result;
 }

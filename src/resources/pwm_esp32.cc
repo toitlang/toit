@@ -118,13 +118,12 @@ class PwmResourceGroup : public ResourceGroup {
       // Reset the pin and return it to the shared pool.
       gpio_pool_put(pwm->num());
     } else {
-      gpio_config_t cfg = {
-          .pin_bit_mask = BIT64(pwm->num()),
-          .mode = GPIO_MODE_DISABLE,
-          .pull_up_en = GPIO_PULLUP_DISABLE,
-          .pull_down_en = GPIO_PULLDOWN_DISABLE,
-          .intr_type = GPIO_INTR_DISABLE,
-      };
+      gpio_config_t cfg = {};
+      cfg.pin_bit_mask = BIT64(pwm->num());
+      cfg.mode = GPIO_MODE_DISABLE;
+      cfg.pull_up_en = GPIO_PULLUP_DISABLE;
+      cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
+      cfg.intr_type = GPIO_INTR_DISABLE;
       gpio_config(&cfg);
     }
     ledc_channels.put(pwm->channel());
@@ -239,6 +238,7 @@ PRIMITIVE(start) {
     .flags = {
       .output_invert = false,
     },
+    .deconfigure = false,
   };
   esp_err_t err = ledc_channel_config(&config);
   if (err != ESP_OK) {

@@ -552,6 +552,7 @@ PRIMITIVE(create) {
     .flow_ctrl = hw_flowcontrol,
     // Unused if flow_ctrl is disabled, but 122 seems to be a common default, otherwise.
     .rx_flow_ctrl_thresh = 122,
+    .rx_glitch_filt_thresh = 0,
     .source_clk = UART_SCLK_DEFAULT,
     .flags = {
       .allow_pd = 0,

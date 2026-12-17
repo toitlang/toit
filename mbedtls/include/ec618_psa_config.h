@@ -22,6 +22,7 @@
 // PSA Crypto with custom hardware TRNG driver (mbedtls_platform_get_entropy)
 #define MBEDTLS_PSA_CRYPTO_C
 #define MBEDTLS_PSA_DRIVER_GET_ENTROPY
+#define MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS
 
 // Footprint optimization
 #define MBEDTLS_AES_FEWER_TABLES

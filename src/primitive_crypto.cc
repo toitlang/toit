@@ -25,6 +25,7 @@
 #include <psa/crypto.h>
 #include <mbedtls/psa_util.h>
 #include <mbedtls/pk.h>
+#include <mbedtls/platform_util.h>
 #include <mbedtls/private/bignum.h>
 #include <mbedtls/private/chachapoly.h>
 #include <mbedtls/private/cipher.h>
@@ -177,6 +178,8 @@ PRIMITIVE(blake2s_get) {
 PRIMITIVE(sha_start) {
   ARGS(SimpleResourceGroup, group, int, bits);
   if (bits != 224 && bits != 256 && bits != 384 && bits != 512) FAIL(INVALID_ARGUMENT);
+  psa_status_t status = ensure_psa_crypto_initialized();
+  if (status != PSA_SUCCESS) return Sha::error(process, static_cast<int>(status));
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
 
@@ -832,7 +835,10 @@ static int rsa_parse_key_from_blob(mbedtls_pk_context* pk, Blob key, Blob passwo
   } else {
     ret = mbedtls_pk_parse_public_key(pk, parse_buf, parse_len);
   }
-  free(buf);  // Safe: free(null) is a no-op.
+  if (buf != null) {
+    if (is_private) mbedtls_platform_zeroize(buf, parse_len);
+    free(buf);
+  }
   return ret;
 }
 
@@ -841,6 +847,7 @@ static int generate_rsa_pk(mbedtls_pk_context* pk, int bits) {
   if (status != PSA_SUCCESS) return status;
 
   psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  Defer reset_attributes{ [&attributes] { psa_reset_key_attributes(&attributes); } };
   psa_set_key_type(&attributes, PSA_KEY_TYPE_RSA_KEY_PAIR);
   psa_set_key_bits(&attributes, bits);
   psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_EXPORT);
@@ -848,10 +855,9 @@ static int generate_rsa_pk(mbedtls_pk_context* pk, int bits) {
   mbedtls_svc_key_id_t key_id = MBEDTLS_SVC_KEY_ID_INIT;
   status = psa_generate_key(&attributes, &key_id);
   if (status != PSA_SUCCESS) return status;
+  Defer destroy_key{ [&key_id] { psa_destroy_key(key_id); } };
 
-  int ret = mbedtls_pk_copy_from_psa(key_id, pk);
-  psa_destroy_key(key_id);
-  return ret;
+  return mbedtls_pk_copy_from_psa(key_id, pk);
 }
 
 static psa_ecc_family_t ecc_family_from_group(mbedtls_ecp_group_id grp_id) {
@@ -874,6 +880,17 @@ static psa_ecc_family_t ecc_family_from_group(mbedtls_ecp_group_id grp_id) {
   }
 }
 
+struct ScopedDerBuffer {
+  unsigned char* buf;
+  size_t zeroize_len;
+  ~ScopedDerBuffer() {
+    if (buf != null) {
+      if (zeroize_len > 0) mbedtls_platform_zeroize(buf, zeroize_len);
+      free(buf);
+    }
+  }
+};
+
 // Helper: export an mbedtls_pk_context to a freshly-allocated ByteArray in DER format.
 // Returns null and sets *ret_code to a non-zero mbedtls error on failure.
 static ByteArray* rsa_export_der(mbedtls_pk_context* pk, Process* process, bool is_private, int* ret_code) {
@@ -883,6 +900,7 @@ static ByteArray* rsa_export_der(mbedtls_pk_context* pk, Process* process, bool 
     *ret_code = PSA_ERROR_INSUFFICIENT_MEMORY;
     return null;
   }
+  ScopedDerBuffer cleanup_buf{ buf, is_private ? buf_size : 0 };
 
   int ret;
   if (is_private) {
@@ -892,7 +910,6 @@ static ByteArray* rsa_export_der(mbedtls_pk_context* pk, Process* process, bool 
   }
 
   if (ret < 0) {
-    free(buf);
     *ret_code = ret;
     return null;
   }
@@ -902,12 +919,10 @@ static ByteArray* rsa_export_der(mbedtls_pk_context* pk, Process* process, bool 
   // the buffer directly without copying.
   ByteArray* result = process->allocate_byte_array(ret, /*force_external*/ true);
   if (result == null) {
-    free(buf);
     *ret_code = 0;  // Indicate allocation failure, not mbedtls error.
     return null;
   }
   memcpy(ByteArray::Bytes(result).address(), buf + buf_size - ret, ret);
-  free(buf);
   *ret_code = ret;  // Positive value = success, indicates byte count.
   return result;
 }
@@ -958,7 +973,10 @@ class RsaGenerationResource : public Resource {
       : Resource(group), bits_(bits) {}
 
   ~RsaGenerationResource() {
-    if (prv_buf_) free(prv_buf_);
+    if (prv_buf_) {
+      mbedtls_platform_zeroize(prv_buf_, prv_len_ > 0 ? prv_len_ : RSA_PRV_DER_MAX_BYTES);
+      free(prv_buf_);
+    }
     if (pub_buf_) free(pub_buf_);
   }
 
@@ -1020,7 +1038,11 @@ class RsaGenerationResource : public Resource {
   }
 
   void free_and_release_buffers() {
-    free(prv_buf_); prv_buf_ = null;
+    if (prv_buf_) {
+      mbedtls_platform_zeroize(prv_buf_, prv_len_ > 0 ? prv_len_ : RSA_PRV_DER_MAX_BYTES);
+      free(prv_buf_);
+      prv_buf_ = null;
+    }
     free(pub_buf_); pub_buf_ = null;
   }
 
@@ -1055,6 +1077,9 @@ PRIMITIVE(rsa_generate_start) {
   ARGS(RsaGenerationResourceGroup, group, int, bits);
   if (bits != 1024 && bits != 2048 && bits != 3072 && bits != 4096) FAIL(INVALID_ARGUMENT);
 
+  psa_status_t status = ensure_psa_crypto_initialized();
+  if (status != PSA_SUCCESS) return tls_error(null, process, status);
+
   RsaGenerationResource* resource = _new RsaGenerationResource(group, bits);
   if (!resource) FAIL(MALLOC_FAILED);
 
@@ -1078,9 +1103,6 @@ PRIMITIVE(rsa_generate_start) {
     FAIL(MALLOC_FAILED);
   }
 
-  psa_status_t status = ensure_psa_crypto_initialized();
-  if (status != PSA_SUCCESS) return tls_error(null, process, status);
-
   resource->set_thread_running(true);
   group->register_resource(resource);
   thread->enqueue(resource, [](Resource* r) {
@@ -1097,8 +1119,9 @@ PRIMITIVE(rsa_generate_start) {
       if (prv_len < 0 || pub_len < 0) {
         ret = prv_len < 0 ? prv_len : pub_len;
       } else {
-        // mbedtls writes from the end. Move to start.
+        // mbedtls writes from the end. Move to start and zeroize tail before shrinking.
         memmove(prv, prv + RSA_PRV_DER_MAX_BYTES - prv_len, prv_len);
+        mbedtls_platform_zeroize(prv + prv_len, RSA_PRV_DER_MAX_BYTES - prv_len);
         memmove(pub, pub + RSA_PUB_DER_MAX_BYTES - pub_len, pub_len);
 
         // RSA_PRV_DER_MAX_BYTES is typically ~550 bytes, but generated keys
@@ -1357,6 +1380,7 @@ PRIMITIVE(rsa_encrypt) {
   if (!PSA_KEY_TYPE_IS_RSA(mbedtls_pk_get_key_type(&pk))) FAIL(INVALID_ARGUMENT);
 
   psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  Defer reset_attributes{ [&attributes] { psa_reset_key_attributes(&attributes); } };
   ret = mbedtls_pk_get_psa_attributes(&pk, PSA_KEY_USAGE_ENCRYPT, &attributes);
   if (ret != 0) return tls_error(null, process, ret);
   psa_set_key_algorithm(&attributes, psa_alg);
@@ -1405,6 +1429,7 @@ PRIMITIVE(rsa_decrypt) {
   if (!PSA_KEY_TYPE_IS_RSA(mbedtls_pk_get_key_type(&pk))) FAIL(INVALID_ARGUMENT);
 
   psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  Defer reset_attributes{ [&attributes] { psa_reset_key_attributes(&attributes); } };
   ret = mbedtls_pk_get_psa_attributes(&pk, PSA_KEY_USAGE_DECRYPT, &attributes);
   if (ret != 0) return tls_error(null, process, ret);
   psa_set_key_algorithm(&attributes, psa_alg);
@@ -1455,6 +1480,7 @@ static Object* ec_get_der_helper(Process* process, ByteArray* result, Blob key, 
   size_t buf_size = is_private ? RSA_PRV_DER_MAX_BYTES : RSA_PUB_DER_MAX_BYTES;
   unsigned char* buf = unvoid_cast<unsigned char*>(malloc(buf_size));
   if (!buf) FAIL(MALLOC_FAILED);
+  ScopedDerBuffer cleanup_buf{ buf, is_private ? buf_size : 0 };
 
   if (is_private) {
     ret = mbedtls_pk_write_key_der(&pk, buf, buf_size);
@@ -1463,14 +1489,12 @@ static Object* ec_get_der_helper(Process* process, ByteArray* result, Blob key, 
   }
 
   if (ret < 0) {
-    free(buf);
     result->resize_external(process, 0);
     return tls_error(null, process, ret);
   }
 
   ASSERT(ret <= ByteArray::Bytes(result).length());
   memcpy(ByteArray::Bytes(result).address(), buf + buf_size - ret, ret);
-  free(buf);
   result->resize_external(process, ret);
   return result;
 }
@@ -1490,6 +1514,7 @@ PRIMITIVE(ec_generate_key) {
   if (pair == null) FAIL(ALLOCATION_FAILED);
 
   psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  Defer reset_attributes{ [&attributes] { psa_reset_key_attributes(&attributes); } };
   psa_set_key_type(&attributes, PSA_KEY_TYPE_ECC_KEY_PAIR(family));
   psa_set_key_bits(&attributes, info->bit_size);
   psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_EXPORT);
@@ -1621,6 +1646,7 @@ PRIMITIVE(ec_compute_shared_secret) {
   }
 
   psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  Defer reset_attributes{ [&attributes] { psa_reset_key_attributes(&attributes); } };
   ret = mbedtls_pk_get_psa_attributes(&pk_prv, PSA_KEY_USAGE_DERIVE, &attributes);
   if (ret != 0) return tls_error(null, process, ret);
 

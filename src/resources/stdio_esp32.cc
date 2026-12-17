@@ -328,6 +328,7 @@ PRIMITIVE(stdin_read) {
   auto read_usb = [&]() -> int {
     int count = ::read(usb_serial_jtag_stdin_fd, bytes.address(), STDIN_BUFFER_SIZE);
     if (count < 0) {
+      // USB Serial/JTAG VFS returns EIO when no host terminal is connected.
       if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EIO) return 0;
       read_error = errno;
       return -1;

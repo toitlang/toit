@@ -283,8 +283,12 @@ void Thread::ensure_system_thread() {
   set_current_thread(thread);
 }
 
+Thread* Thread::try_current() {
+  return get_current_thread();
+}
+
 Thread* Thread::current() {
-  Thread* result = get_current_thread();
+  Thread* result = try_current();
   if (result == null) FATAL("thread must be present");
   return result;
 }
@@ -514,32 +518,149 @@ extern "C" {
   #include "psa/crypto_driver_random.h"
 }
 
-static void toit_mbedtls_mutex_init(mbedtls_threading_mutex_t* mutex) {
+struct toit_ec618_cond_waiter {
+  SemaphoreHandle_t semaphore;
+  struct toit_ec618_cond_waiter* next;
+};
+
+static int toit_mbedtls_mutex_init(mbedtls_platform_mutex_t* mutex) {
+  if (mutex == null) return MBEDTLS_ERR_THREADING_USAGE_ERROR;
   mutex->mutex = xSemaphoreCreateMutex();
   mutex->is_valid = mutex->mutex != null;
+  return mutex->is_valid ? 0 : MBEDTLS_ERR_THREADING_MUTEX_ERROR;
 }
 
-static void toit_mbedtls_mutex_free(mbedtls_threading_mutex_t* mutex) {
-  if (mutex->is_valid) {
-    vSemaphoreDelete(mutex->mutex);
-    mutex->is_valid = 0;
-  }
+static void toit_mbedtls_mutex_free(mbedtls_platform_mutex_t* mutex) {
+  if (mutex == null || !mutex->is_valid) return;
+  vSemaphoreDelete(mutex->mutex);
+  mutex->mutex = null;
+  mutex->is_valid = 0;
 }
 
-static int toit_mbedtls_mutex_lock(mbedtls_threading_mutex_t* mutex) {
-  if (!mutex->is_valid) return MBEDTLS_ERR_THREADING_BAD_INPUT_DATA;
+static int toit_mbedtls_mutex_lock(mbedtls_platform_mutex_t* mutex) {
+  if (mutex == null || !mutex->is_valid) return MBEDTLS_ERR_THREADING_USAGE_ERROR;
   if (xSemaphoreTake(mutex->mutex, portMAX_DELAY) != pdTRUE) {
     return MBEDTLS_ERR_THREADING_MUTEX_ERROR;
   }
   return 0;
 }
 
-static int toit_mbedtls_mutex_unlock(mbedtls_threading_mutex_t* mutex) {
-  if (!mutex->is_valid) return MBEDTLS_ERR_THREADING_BAD_INPUT_DATA;
+static int toit_mbedtls_mutex_unlock(mbedtls_platform_mutex_t* mutex) {
+  if (mutex == null || !mutex->is_valid) return MBEDTLS_ERR_THREADING_USAGE_ERROR;
   if (xSemaphoreGive(mutex->mutex) != pdTRUE) {
     return MBEDTLS_ERR_THREADING_MUTEX_ERROR;
   }
   return 0;
+}
+
+static void toit_ec618_cond_remove_waiter(mbedtls_platform_condition_variable_t* cond,
+                                         struct toit_ec618_cond_waiter* waiter) {
+  struct toit_ec618_cond_waiter** current = &cond->waiters;
+  while (*current != null) {
+    if (*current == waiter) {
+      *current = waiter->next;
+      waiter->next = null;
+      return;
+    }
+    current = &(*current)->next;
+  }
+}
+
+static int toit_mbedtls_cond_init(mbedtls_platform_condition_variable_t* cond) {
+  if (cond == null) return MBEDTLS_ERR_THREADING_USAGE_ERROR;
+  cond->mutex = xSemaphoreCreateMutex();
+  cond->waiters = null;
+  cond->is_valid = cond->mutex != null;
+  return cond->is_valid ? 0 : MBEDTLS_ERR_THREADING_MUTEX_ERROR;
+}
+
+static void toit_mbedtls_cond_free(mbedtls_platform_condition_variable_t* cond) {
+  if (cond == null || !cond->is_valid) return;
+  vSemaphoreDelete(cond->mutex);
+  cond->mutex = null;
+  cond->waiters = null;
+  cond->is_valid = 0;
+}
+
+static int toit_mbedtls_cond_signal(mbedtls_platform_condition_variable_t* cond) {
+  if (cond == null || !cond->is_valid) return MBEDTLS_ERR_THREADING_USAGE_ERROR;
+  if (xSemaphoreTake(cond->mutex, portMAX_DELAY) != pdTRUE) {
+    return MBEDTLS_ERR_THREADING_MUTEX_ERROR;
+  }
+  struct toit_ec618_cond_waiter* waiter = cond->waiters;
+  if (waiter != null) {
+    cond->waiters = waiter->next;
+    waiter->next = null;
+    if (xSemaphoreGive(waiter->semaphore) != pdTRUE) {
+      xSemaphoreGive(cond->mutex);
+      return MBEDTLS_ERR_THREADING_MUTEX_ERROR;
+    }
+  }
+  return (xSemaphoreGive(cond->mutex) == pdTRUE) ? 0 : MBEDTLS_ERR_THREADING_MUTEX_ERROR;
+}
+
+static int toit_mbedtls_cond_broadcast(mbedtls_platform_condition_variable_t* cond) {
+  if (cond == null || !cond->is_valid) return MBEDTLS_ERR_THREADING_USAGE_ERROR;
+  if (xSemaphoreTake(cond->mutex, portMAX_DELAY) != pdTRUE) {
+    return MBEDTLS_ERR_THREADING_MUTEX_ERROR;
+  }
+  struct toit_ec618_cond_waiter* waiter = cond->waiters;
+  cond->waiters = null;
+  while (waiter != null) {
+    struct toit_ec618_cond_waiter* next = waiter->next;
+    waiter->next = null;
+    if (xSemaphoreGive(waiter->semaphore) != pdTRUE) {
+      xSemaphoreGive(cond->mutex);
+      return MBEDTLS_ERR_THREADING_MUTEX_ERROR;
+    }
+    waiter = next;
+  }
+  return (xSemaphoreGive(cond->mutex) == pdTRUE) ? 0 : MBEDTLS_ERR_THREADING_MUTEX_ERROR;
+}
+
+static int toit_mbedtls_cond_wait(mbedtls_platform_condition_variable_t* cond,
+                                  mbedtls_platform_mutex_t* mutex) {
+  if (cond == null || mutex == null || !cond->is_valid || !mutex->is_valid) {
+    return MBEDTLS_ERR_THREADING_USAGE_ERROR;
+  }
+  struct toit_ec618_cond_waiter waiter = { xSemaphoreCreateBinary(), null };
+  if (waiter.semaphore == null) {
+    return MBEDTLS_ERR_THREADING_MUTEX_ERROR;
+  }
+  if (xSemaphoreTake(cond->mutex, portMAX_DELAY) != pdTRUE) {
+    vSemaphoreDelete(waiter.semaphore);
+    return MBEDTLS_ERR_THREADING_MUTEX_ERROR;
+  }
+  waiter.next = cond->waiters;
+  cond->waiters = &waiter;
+  if (xSemaphoreGive(cond->mutex) != pdTRUE) {
+    toit_ec618_cond_remove_waiter(cond, &waiter);
+    vSemaphoreDelete(waiter.semaphore);
+    return MBEDTLS_ERR_THREADING_MUTEX_ERROR;
+  }
+
+  int ret = toit_mbedtls_mutex_unlock(mutex);
+  if (ret != 0) {
+    if (xSemaphoreTake(cond->mutex, portMAX_DELAY) == pdTRUE) {
+      toit_ec618_cond_remove_waiter(cond, &waiter);
+      xSemaphoreGive(cond->mutex);
+    }
+    vSemaphoreDelete(waiter.semaphore);
+    return ret;
+  }
+
+  if (xSemaphoreTake(waiter.semaphore, portMAX_DELAY) != pdTRUE) {
+    if (xSemaphoreTake(cond->mutex, portMAX_DELAY) == pdTRUE) {
+      toit_ec618_cond_remove_waiter(cond, &waiter);
+      xSemaphoreGive(cond->mutex);
+    }
+    vSemaphoreDelete(waiter.semaphore);
+    toit_mbedtls_mutex_lock(mutex);
+    return MBEDTLS_ERR_THREADING_MUTEX_ERROR;
+  }
+
+  vSemaphoreDelete(waiter.semaphore);
+  return toit_mbedtls_mutex_lock(mutex);
 }
 
 void set_up_mbedtls_threading() {
@@ -547,7 +668,12 @@ void set_up_mbedtls_threading() {
       toit_mbedtls_mutex_init,
       toit_mbedtls_mutex_free,
       toit_mbedtls_mutex_lock,
-      toit_mbedtls_mutex_unlock);
+      toit_mbedtls_mutex_unlock,
+      toit_mbedtls_cond_init,
+      toit_mbedtls_cond_free,
+      toit_mbedtls_cond_signal,
+      toit_mbedtls_cond_broadcast,
+      toit_mbedtls_cond_wait);
 }
 
 // Hardware entropy from the SDK's MP_TRNG driver. rngGenRandom runs the
@@ -570,10 +696,10 @@ extern "C" int mbedtls_platform_get_entropy(psa_driver_get_entropy_flags_t flags
                                             size_t* estimate_bits,
                                             unsigned char* output,
                                             size_t output_size) {
-  (void)flags;
+  if (flags != 0) return PSA_ERROR_NOT_SUPPORTED;
   size_t olen = 0;
   int ret = mbedtls_hardware_poll(null, output, output_size, &olen);
-  if (ret != 0) return ret;
+  if (ret != 0 || (output_size > 0 && olen == 0)) return PSA_ERROR_INSUFFICIENT_ENTROPY;
   *estimate_bits = olen * 8;
   return 0;
 }
