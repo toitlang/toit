@@ -251,6 +251,17 @@ menu "Toit"
                 Disable this option to reduce firmware size while retaining
                 the transaction-at-a-time SPI target.
 
+        config TOIT_ENABLE_DVP
+            boolean "Enable parallel DVP camera capture on ESP32"
+            default "y" if IDF_TARGET_ESP32S3 || (IDF_TARGET_ESP32 && SPIRAM)
+            default "n"
+            depends on IDF_TARGET_ESP32 || SOC_LCDCAM_CAM_SUPPORTED
+            help
+                8-bit parallel DVP capture support (esp32.dvp) in the Toit binary.
+
+                Disable this option to reduce firmware size when parallel camera
+                capture is not needed.
+
         config TOIT_SPIRAM_HEAP
             boolean "Enable Toit heap in SPIRAM"
             default "y"

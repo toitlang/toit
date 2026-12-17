@@ -78,6 +78,7 @@ namespace toit {
   fn(EspNowResource)                    \
   fn(MbedTlsSocket)                     \
   fn(RsaGenerationResource)             \
+  fn(DvpResource)                       \
   fn(CellularEvents)                    \
 
 // When adding a class make sure that they all are subclasses of
@@ -131,6 +132,7 @@ namespace toit {
   fn(OneWireResourceGroup)              \
   fn(TouchResourceGroup)                \
   fn(EspNowResourceGroup)               \
+  fn(DvpResourceGroup)                  \
   fn(CellularResourceGroup)             \
   fn(UnixSocketResourceGroup)           \
 

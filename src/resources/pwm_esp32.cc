@@ -74,6 +74,14 @@ const ledc_clk_cfg_t kDefaultClk = LEDC_USE_APB_CLK;
 const ledc_clk_cfg_t kDefaultClk = LEDC_USE_RC_FAST_CLK;
 #endif
 
+#if SOC_LEDC_SUPPORT_APB_CLOCK
+const ledc_clk_cfg_t kHighSpeedClk = LEDC_USE_APB_CLK;
+#elif SOC_LEDC_SUPPORT_PLL_DIV_CLOCK
+const ledc_clk_cfg_t kHighSpeedClk = LEDC_USE_PLL_DIV_CLK;
+#else
+const ledc_clk_cfg_t kHighSpeedClk = kDefaultClk;
+#endif
+
 class PwmResource : public Resource {
  public:
   TAG(PwmResource);
@@ -139,15 +147,25 @@ MODULE_IMPLEMENTATION(pwm, MODULE_PWM)
 PRIMITIVE(init) {
   ARGS(int, frequency, int, max_frequency)
 
+  ledc_clk_cfg_t clk_cfg = kDefaultClk;
   uint32 src_clk_frequency = 0;
-  esp_err_t err = esp_clk_tree_src_get_freq_hz(static_cast<soc_module_clk_t>(kDefaultClk),
+  esp_err_t err = esp_clk_tree_src_get_freq_hz(static_cast<soc_module_clk_t>(clk_cfg),
                                                ESP_CLK_TREE_SRC_FREQ_PRECISION_EXACT,
                                                &src_clk_frequency);
   if (err != ESP_OK) return Primitive::os_error(err, process);
 
+  if (clk_cfg != kHighSpeedClk && max_frequency > static_cast<int>(src_clk_frequency >> 1)) {
+    clk_cfg = kHighSpeedClk;
+    err = esp_clk_tree_src_get_freq_hz(static_cast<soc_module_clk_t>(clk_cfg),
+                                       ESP_CLK_TREE_SRC_FREQ_PRECISION_EXACT,
+                                       &src_clk_frequency);
+    if (err != ESP_OK) return Primitive::os_error(err, process);
+  }
+
   // The max frequency is half the source clock frequency. At that frequency there are
   // only three duty-factors left: 0%, 50% and 100%.
-  if (frequency <= 0 || frequency > max_frequency || max_frequency > (src_clk_frequency >> 1)) {
+  if (frequency <= 0 || frequency > max_frequency ||
+      max_frequency > static_cast<int>(src_clk_frequency >> 1)) {
     FAIL(OUT_OF_BOUNDS);
   }
 
@@ -166,7 +184,7 @@ PRIMITIVE(init) {
     .timer_num = timer,
     // Start with the max_frequency, so that the clocks are correctly chosen.
     .freq_hz = static_cast<uint32>(max_frequency),
-    .clk_cfg = kDefaultClk,
+    .clk_cfg = clk_cfg,
     .deconfigure = false,
   };
 

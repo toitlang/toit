@@ -82,8 +82,20 @@ namespace toit {
   M(bignum,  MODULE_BIGNUM)                  \
   M(unix_socket, MODULE_UNIX_SOCKET)         \
   M(one_wire, MODULE_ONE_WIRE)               \
+  M(dvp, MODULE_DVP)                         \
   M(watchdog, MODULE_WATCHDOG)               \
   M(zephyr, MODULE_ZEPHYR)                   \
+
+#define MODULE_DVP(PRIMITIVE)                \
+  PRIMITIVE(init, 0)                         \
+  PRIMITIVE(close, 1)                        \
+  PRIMITIVE(create, 9)                       \
+  PRIMITIVE(destroy, 2)                      \
+  PRIMITIVE(start, 1)                        \
+  PRIMITIVE(stop, 1)                         \
+  PRIMITIVE(acquire_frame, 1)                \
+  PRIMITIVE(release_frame, 2)                \
+  PRIMITIVE(dropped_frames, 1)               \
 
 #define MODULE_WATCHDOG(PRIMITIVE)           \
   PRIMITIVE(start, 1)                        \
@@ -1259,6 +1271,7 @@ Object* get_absolute_path(Process* process, const wchar_t* pathname, wchar_t* ou
 #define _A_T_RmtResourceGroup(N, name)    MAKE_UNPACKING_MACRO(RmtResourceGroup, N, name)
 #define _A_T_PcntUnitResourceGroup(N, name) MAKE_UNPACKING_MACRO(PcntUnitResourceGroup, N, name)
 #define _A_T_EspNowResourceGroup(N, name) MAKE_UNPACKING_MACRO(EspNowResourceGroup, N, name)
+#define _A_T_DvpResourceGroup(N, name) MAKE_UNPACKING_MACRO(DvpResourceGroup, N, name)
 #define _A_T_RsaGenerationResourceGroup(N, name) MAKE_UNPACKING_MACRO(RsaGenerationResourceGroup, N, name)
 #define _A_T_CellularResourceGroup(N, name) MAKE_UNPACKING_MACRO(CellularResourceGroup, N, name)
 
@@ -1321,6 +1334,7 @@ Object* get_absolute_path(Process* process, const wchar_t* pathname, wchar_t* ou
 #define _A_T_TouchResource(N, name)       MAKE_UNPACKING_MACRO(TouchResource, N, name)
 #define _A_T_PcntUnitResource(N, name)    MAKE_UNPACKING_MACRO(PcntUnitResource, N, name)
 #define _A_T_EspNowResource(N, name)      MAKE_UNPACKING_MACRO(EspNowResource, N, name)
+#define _A_T_DvpResource(N, name)         MAKE_UNPACKING_MACRO(DvpResource, N, name)
 #define _A_T_RmtResource(N, name)         MAKE_UNPACKING_MACRO(RmtResource, N, name)
 #define _A_T_RmtSyncManagerResource(N, name)  MAKE_UNPACKING_MACRO(RmtSyncManagerResource, N, name)
 #define _A_T_RmtSyncManagerResource(N, name)  MAKE_UNPACKING_MACRO(RmtSyncManagerResource, N, name)
