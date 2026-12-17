@@ -27,8 +27,8 @@ AsyncEventThread::AsyncEventThread(const char* name, AsyncEventSource* event_sou
     , mutex_(OS::allocate_mutex(20, name))
     , queue_cond_(OS::allocate_condition_variable(mutex_)) {}
 
-void AsyncEventThread::start() {
-  spawn();
+bool AsyncEventThread::start(int stack_size) {
+  return spawn(stack_size);
 }
 
 void AsyncEventThread::stop() {

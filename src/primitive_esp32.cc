@@ -417,7 +417,7 @@ PRIMITIVE(ext1_wakeup_status) {
 PRIMITIVE(touchpad_wakeup_status) {
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
   FAIL(UNIMPLEMENTED);
-#elif SOC_TOUCH_SENSOR_SUPPORTED && SOC_TOUCH_SENSOR_VERSION < 3
+#elif defined(TOIT_HAS_LEGACY_TOUCH) && SOC_TOUCH_SENSOR_SUPPORTED && SOC_TOUCH_SENSOR_VERSION < 3
   int status = esp_sleep_get_touchpad_wakeup_status();
   if (status < 0) return Smi::from(-1);
 #if SOC_TOUCH_SENSOR_VERSION == 1

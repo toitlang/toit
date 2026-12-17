@@ -18,6 +18,7 @@
 #include "top.h"
 
 #include <mbedtls/build_info.h>
+#include <mbedtls/platform_util.h>
 #include <psa/crypto.h>
 
 #if defined(MBEDTLS_ENTROPY_C)
@@ -41,7 +42,8 @@ class EntropyMixer {
  public:
   EntropyMixer()
 #if !defined(TOIT_EC618) && !defined(TOIT_ZEPHYR)
-    : mutex_(OS::allocate_mutex(4, "Entropy mutex")) {
+    // Level 1 (do not nest with OS::tls_mutex()): OOM inside Mbed TLS calls Scheduler::gc (level 2).
+    : mutex_(OS::allocate_mutex(1, "Entropy mutex")) {
 #if defined(MBEDTLS_ENTROPY_C)
     mbedtls_entropy_init(&context_);
 #endif
@@ -65,7 +67,8 @@ class EntropyMixer {
 #if defined(TOIT_EC618) || defined(TOIT_ZEPHYR)
   void set_up() {
     ASSERT(mutex_ == null);
-    mutex_ = OS::allocate_mutex(4, "Entropy mutex");
+    // Level 1 (do not nest with OS::tls_mutex()): OOM inside Mbed TLS calls Scheduler::gc (level 2).
+    mutex_ = OS::allocate_mutex(1, "Entropy mutex");
 #if defined(MBEDTLS_ENTROPY_C)
     mbedtls_entropy_init(&context_);
 #endif
@@ -146,12 +149,14 @@ class EntropyMixer {
         }
         if (status != PSA_SUCCESS) {
           psa_hash_abort(&op);
+          mbedtls_platform_zeroize(block, sizeof(block));
           return false;
         }
         size_t chunk = Utils::min(size - offset, len);
         for (size_t i = 0; i < chunk; i++) {
           data[offset + i] ^= block[i];
         }
+        mbedtls_platform_zeroize(block, sizeof(block));
         offset += chunk;
       }
       // Ratchet manual_pool_ forward for backtracking resistance.
@@ -171,9 +176,11 @@ class EntropyMixer {
       }
       if (status != PSA_SUCCESS || next_len != sizeof(manual_pool_)) {
         psa_hash_abort(&op);
+        mbedtls_platform_zeroize(next_pool, sizeof(next_pool));
         return false;
       }
       memcpy(manual_pool_, next_pool, sizeof(manual_pool_));
+      mbedtls_platform_zeroize(next_pool, sizeof(next_pool));
     }
     return true;
 #endif

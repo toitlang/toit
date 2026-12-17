@@ -14,7 +14,10 @@
 #include "FreeRTOS.h"
 #include "semphr.h"
 
-struct toit_ec618_cond_waiter;
+struct toit_ec618_cond_waiter {
+  SemaphoreHandle_t semaphore;
+  struct toit_ec618_cond_waiter* next;
+};
 
 typedef struct mbedtls_platform_mutex_t {
   SemaphoreHandle_t mutex;

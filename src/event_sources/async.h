@@ -46,7 +46,7 @@ class AsyncEventThread : public Thread {
   /// The functions are run in the order they are enqueued.
   void enqueue(Resource* resource, const std::function<word (Resource*)>& func);
 
-  void start();
+  bool start(int stack_size = 0);
   // It is safe to call stop() multiple times.
   void stop();
 

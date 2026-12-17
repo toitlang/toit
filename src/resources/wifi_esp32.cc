@@ -17,10 +17,10 @@
 
 #ifdef TOIT_ESP32
 
-#include <esp_wifi.h>
 #include <nvs_flash.h>
-#if defined(CONFIG_TOIT_ENABLE_WIFI)
+#if defined(CONFIG_TOIT_ENABLE_WIFI) && (!defined(CONFIG_IDF_TARGET_ESP32P4))
 #include <esp_netif.h>
+#include <esp_wifi.h>
 #endif
 
 #include "wifi_espnow_esp32.h"

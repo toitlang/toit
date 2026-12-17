@@ -24,8 +24,9 @@
 #define MBEDTLS_PSA_DRIVER_GET_ENTROPY
 #define MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS
 
-// Footprint optimization
+// Footprint / performance optimization
 #define MBEDTLS_AES_FEWER_TABLES
+#define MBEDTLS_ECP_NIST_OPTIM
 
 // Support modules & built-in legacy glue used by Toit/X.509/TLS
 #define MBEDTLS_ASN1_PARSE_C

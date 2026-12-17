@@ -17,7 +17,8 @@
 
 #include "../top.h"
 
-#if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
+#if (defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)) && __has_include(<driver/touch_sensor.h>)
+#define TOIT_HAS_LEGACY_TOUCH 1
 
 // Keep legacy v1/v2 touch sensor support on ESP32/S2/S3 without failing under -Werror.
 #pragma GCC diagnostic push

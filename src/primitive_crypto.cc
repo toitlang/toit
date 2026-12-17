@@ -944,7 +944,10 @@ class RsaGenerationEventSource : public AsyncEventSource {
   AsyncEventThread* thread() {
     if (thread_ == null) {
       thread_ = _new AsyncEventThread("RSA Gen", this);
-      if (thread_) thread_->start();
+      if (thread_ && !thread_->start(12 * KB)) {
+        delete thread_;
+        thread_ = null;
+      }
     }
     return thread_;
   }

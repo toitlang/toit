@@ -214,6 +214,9 @@ static mbedtls_time_t tls_wall_time(mbedtls_time_t* result) {
 }
 
 void set_up_mbedtls_threading() {
+  static bool initialized = false;
+  if (initialized) return;
+  initialized = true;
   mbedtls_threading_set_alt(
       mbedtls_mutex_init,
       mbedtls_mutex_free,
@@ -249,6 +252,11 @@ extern "C" int mbedtls_platform_get_entropy(psa_driver_get_entropy_flags_t flags
   return 0;
 }
 }  // namespace toit
+
+extern "C" int toit_zephyr_init_mbedtls_threading(void) {
+  toit::set_up_mbedtls_threading();
+  return 0;
+}
 
 extern "C" int64_t mbedtls_ms_time(void) { return toit::OS::get_system_time() / 1000; }
 #endif  // TOIT_ZEPHYR

@@ -514,14 +514,10 @@ bool OS::set_real_time(struct timespec* time) {
 
 // mbedTLS threading (MBEDTLS_THREADING_ALT) backed by FreeRTOS mutexes.
 extern "C" {
+  #include "mbedtls/platform_util.h"
   #include "mbedtls/threading.h"
   #include "psa/crypto_driver_random.h"
 }
-
-struct toit_ec618_cond_waiter {
-  SemaphoreHandle_t semaphore;
-  struct toit_ec618_cond_waiter* next;
-};
 
 static int toit_mbedtls_mutex_init(mbedtls_platform_mutex_t* mutex) {
   if (mutex == null) return MBEDTLS_ERR_THREADING_USAGE_ERROR;
@@ -681,13 +677,17 @@ void set_up_mbedtls_threading() {
 extern "C" int mbedtls_hardware_poll(
     void* data, unsigned char* output, size_t len, size_t* olen) {
   size_t total = 0;
+  uint8_t rand_buf[24];
   while (total < len) {
-    uint8_t rand_buf[24];
-    if (rngGenRandom(rand_buf) != 0) return -1;
+    if (rngGenRandom(rand_buf) != 0) {
+      mbedtls_platform_zeroize(rand_buf, sizeof(rand_buf));
+      return -1;
+    }
     size_t to_copy = Utils::min(len - total, sizeof(rand_buf));
     memcpy(output + total, rand_buf, to_copy);
     total += to_copy;
   }
+  mbedtls_platform_zeroize(rand_buf, sizeof(rand_buf));
   *olen = total;
   return 0;
 }

@@ -37,7 +37,7 @@
 #include "../event_sources/ev_queue_esp32.h"
 
 #define SRAM_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
-#if CONFIG_RMT_ISR_IRAM_SAFE || CONFIG_RMT_TX_ISR_CACHE_SAFE || CONFIG_RMT_RX_ISR_CACHE_SAFE || CONFIG_RMT_RECV_FUNC_IN_IRAM
+#if CONFIG_RMT_ISR_IRAM_SAFE || CONFIG_RMT_OBJ_CACHE_SAFE || CONFIG_RMT_TX_ISR_CACHE_SAFE || CONFIG_RMT_RX_ISR_CACHE_SAFE || CONFIG_RMT_RECV_FUNC_IN_IRAM || CONFIG_RMT_TX_ISR_HANDLER_IN_IRAM || CONFIG_RMT_RX_ISR_HANDLER_IN_IRAM
 #define RMT_MEM_ALLOC_CAPS SRAM_CAPS
 #define RMT_IRAM_ATTR IRAM_ATTR
 #else
@@ -200,13 +200,11 @@ class RmtResource : public EventQueueResource {
 
   bool is_enabled() const { return state_ == ENABLED; }
 
-  RmtIn* in() const {
-    ASSERT(!is_tx_);
+  FORCE_INLINE RmtIn* in() const {
     return static_cast<RmtIn*>(in_out_);
   }
 
-  RmtOut* out() const {
-    ASSERT(is_tx_);
+  FORCE_INLINE RmtOut* out() const {
     return static_cast<RmtOut*>(in_out_);
   }
 

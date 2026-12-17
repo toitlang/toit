@@ -27,6 +27,12 @@ extern "C" {
 #include <mbedtls/oid.h>
 #include <mbedtls/pem.h>
 #include <mbedtls/platform.h>
+// Prevent tf_psa_crypto_platform_requirements.h (included via ssl_misc.h)
+// from defining __STDC_WANT_LIB_EXT1__=1 after <sys/_types.h> has already
+// been included without __errno_t on picolibc (Zephyr).
+#ifndef __STDC_WANT_LIB_EXT1__
+#define __STDC_WANT_LIB_EXT1__ 0
+#endif
 #include <../library/ssl_misc.h>
 
 #ifdef TOIT_WINDOWS
