@@ -102,6 +102,25 @@ class PwmResource : public Resource {
   bool owns_pin_;
 };
 
+static void deconfigure_timer(ledc_timer_t timer) {
+  ledc_timer_pause(SPEED_MODE, timer);
+  ledc_timer_rst(SPEED_MODE, timer);
+  ledc_timer_config_t config = {};
+  config.speed_mode = SPEED_MODE;
+  config.timer_num = timer;
+  config.deconfigure = true;
+  ledc_timer_config(&config);
+}
+
+static void deconfigure_channel(ledc_channel_t channel) {
+  ledc_stop(SPEED_MODE, channel, 0);
+  ledc_channel_config_t config = {};
+  config.speed_mode = SPEED_MODE;
+  config.channel = channel;
+  config.deconfigure = true;
+  ledc_channel_config(&config);
+}
+
 class PwmResourceGroup : public ResourceGroup {
  public:
   TAG(PwmResourceGroup);
@@ -111,7 +130,7 @@ class PwmResourceGroup : public ResourceGroup {
      , max_value_(max_value) {}
 
   ~PwmResourceGroup() {
-    ledc_timer_rst(SPEED_MODE, timer_);
+    deconfigure_timer(timer_);
     ledc_timers.put(timer_);
   }
 
@@ -121,7 +140,7 @@ class PwmResourceGroup : public ResourceGroup {
  protected:
   virtual void on_unregister_resource(Resource* r) {
     PwmResource* pwm = reinterpret_cast<PwmResource*>(r);
-    ledc_stop(SPEED_MODE, pwm->channel(), 0);
+    deconfigure_channel(pwm->channel());
     if (pwm->owns_pin()) {
       // Reset the pin and return it to the shared pool.
       gpio_pool_put(pwm->num());
@@ -144,33 +163,66 @@ class PwmResourceGroup : public ResourceGroup {
 
 MODULE_IMPLEMENTATION(pwm, MODULE_PWM)
 
-PRIMITIVE(init) {
-  ARGS(int, frequency, int, max_frequency)
-
-  ledc_clk_cfg_t clk_cfg = kDefaultClk;
+static esp_err_t query_clock_resolution(ledc_clk_cfg_t clk_cfg,
+                                          int frequency,
+                                          int max_frequency,
+                                          uint32* resolution_bits_out,
+                                          bool* out_of_bounds) {
+  *out_of_bounds = false;
   uint32 src_clk_frequency = 0;
   esp_err_t err = esp_clk_tree_src_get_freq_hz(static_cast<soc_module_clk_t>(clk_cfg),
                                                ESP_CLK_TREE_SRC_FREQ_PRECISION_EXACT,
                                                &src_clk_frequency);
-  if (err != ESP_OK) return Primitive::os_error(err, process);
-
-  if (clk_cfg != kHighSpeedClk && max_frequency > static_cast<int>(src_clk_frequency >> 1)) {
-    clk_cfg = kHighSpeedClk;
-    err = esp_clk_tree_src_get_freq_hz(static_cast<soc_module_clk_t>(clk_cfg),
-                                       ESP_CLK_TREE_SRC_FREQ_PRECISION_EXACT,
-                                       &src_clk_frequency);
-    if (err != ESP_OK) return Primitive::os_error(err, process);
-  }
+  if (err != ESP_OK) return err;
 
   // The max frequency is half the source clock frequency. At that frequency there are
   // only three duty-factors left: 0%, 50% and 100%.
-  if (frequency <= 0 || frequency > max_frequency ||
-      max_frequency > static_cast<int>(src_clk_frequency >> 1)) {
-    FAIL(OUT_OF_BOUNDS);
+  if (max_frequency > static_cast<int>(src_clk_frequency >> 1)) {
+    *out_of_bounds = true;
+    return ESP_OK;
   }
 
-  auto resolution_bits = ledc_find_suitable_duty_resolution(src_clk_frequency, max_frequency);
-  if (resolution_bits == 0) FAIL(OUT_OF_BOUNDS);
+  uint32 resolution_bits = ledc_find_suitable_duty_resolution(src_clk_frequency, max_frequency);
+  if (resolution_bits == 0) {
+    *out_of_bounds = true;
+    return ESP_OK;
+  }
+
+  // Ensure the timer divider can also reach the requested starting frequency at
+  // the chosen duty resolution (e.g. 80 MHz with 14-bit resolution bottoms out ~5 Hz).
+  uint64 min_freq = static_cast<uint64>(src_clk_frequency) / ((1ULL << resolution_bits) * 1023ULL);
+  if (min_freq >= static_cast<uint64>(frequency)) {
+    *out_of_bounds = true;
+    return ESP_OK;
+  }
+
+  *resolution_bits_out = resolution_bits;
+  return ESP_OK;
+}
+
+PRIMITIVE(init) {
+  ARGS(int, frequency, int, max_frequency)
+
+  if (frequency <= 0 || frequency > max_frequency) FAIL(OUT_OF_BOUNDS);
+
+  // Prefer the high-speed clock (APB/PLL_DIV, typically 80 MHz) whenever it can
+  // reach both `max_frequency` and `frequency`. On chips where low-speed timers
+  // share one global slow clock, this allows low-frequency PWM channels (e.g.
+  // 50 Hz servos) and multi-megahertz clock channels (e.g. 20 MHz XCLK) to
+  // coexist instead of locking the global clock to RC_FAST.
+  ledc_clk_cfg_t clk_cfg = kHighSpeedClk;
+  uint32 resolution_bits = 0;
+  bool out_of_bounds = false;
+  esp_err_t err = query_clock_resolution(clk_cfg, frequency, max_frequency, &resolution_bits, &out_of_bounds);
+  if (err != ESP_OK) return Primitive::os_error(err, process);
+
+  if (out_of_bounds) {
+    if (kHighSpeedClk == kDefaultClk) FAIL(OUT_OF_BOUNDS);
+    clk_cfg = kDefaultClk;
+    err = query_clock_resolution(clk_cfg, frequency, max_frequency, &resolution_bits, &out_of_bounds);
+    if (err != ESP_OK) return Primitive::os_error(err, process);
+    if (out_of_bounds) FAIL(OUT_OF_BOUNDS);
+  }
 
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
@@ -189,6 +241,26 @@ PRIMITIVE(init) {
   };
 
   err = ledc_timer_config(&config);
+  if (err == ESP_FAIL && clk_cfg != kDefaultClk) {
+    // Another active timer already locked the shared slow clock to kDefaultClk
+    // (e.g. an ultra-low-frequency RC_FAST timer). Fall back if possible.
+    uint32 fallback_bits = 0;
+    bool fallback_oob = false;
+    esp_err_t qerr = query_clock_resolution(kDefaultClk, frequency, max_frequency, &fallback_bits, &fallback_oob);
+    if (qerr != ESP_OK) {
+      ledc_timers.put(timer);
+      return Primitive::os_error(qerr, process);
+    }
+    if (fallback_oob) {
+      ledc_timers.put(timer);
+      FAIL(OUT_OF_BOUNDS);
+    }
+    clk_cfg = kDefaultClk;
+    resolution_bits = fallback_bits;
+    config.duty_resolution = static_cast<ledc_timer_bit_t>(resolution_bits);
+    config.clk_cfg = clk_cfg;
+    err = ledc_timer_config(&config);
+  }
   if (err != ESP_OK) {
     ledc_timers.put(timer);
     return Primitive::os_error(err, process);
@@ -196,14 +268,14 @@ PRIMITIVE(init) {
 
   err = ledc_set_freq(SPEED_MODE, timer, frequency);
   if (err != ESP_OK) {
-    ledc_timer_rst(SPEED_MODE, timer);
+    deconfigure_timer(timer);
     ledc_timers.put(timer);
     return Primitive::os_error(err, process);
   }
 
   PwmResourceGroup* gpio = _new PwmResourceGroup(process, timer, (1 << resolution_bits) - 1);
   if (!gpio) {
-    ledc_timer_rst(SPEED_MODE, timer);
+    deconfigure_timer(timer);
     ledc_timers.put(timer);
     FAIL(MALLOC_FAILED);
   }
@@ -266,7 +338,7 @@ PRIMITIVE(start) {
 
   PwmResource* pwm = _new PwmResource(resource_group, channel, static_cast<gpio_num_t>(pin_num), owns_pin);
   if (!pwm) {
-    ledc_stop(SPEED_MODE, channel, 0);
+    deconfigure_channel(channel);
     ledc_channels.put(channel);
     FAIL(MALLOC_FAILED);
   }

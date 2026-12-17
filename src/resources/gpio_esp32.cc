@@ -127,6 +127,10 @@ static bool is_restricted_pin(int num) {
 
 #endif
 
+bool gpio_is_restricted_pin(int num) {
+  return is_restricted_pin(num);
+}
+
 bool gpio_pool_take(int num) {
   return gpio_pins.take(num);
 }
@@ -202,6 +206,7 @@ class GpioResourceGroup : public ResourceGroup {
 
   virtual void on_register_resource(Resource* r);
   virtual void on_unregister_resource(Resource* r);
+  static void restore_pin_isr_handler(int pin);
 
  private:
   virtual uint32_t on_event(Resource* resource, word data, uint32_t state) {
@@ -233,6 +238,20 @@ void GpioResourceGroup::on_unregister_resource(Resource* r) {
   });
 
   gpio_pool_put(pin);
+}
+
+void GpioResourceGroup::restore_pin_isr_handler(int pin) {
+  SystemEventSource::instance()->run([pin]() -> void {
+    gpio_num_t gpio = static_cast<gpio_num_t>(pin);
+    FATAL_IF_NOT_ESP_OK(gpio_intr_disable(gpio));
+    FATAL_IF_NOT_ESP_OK(gpio_set_intr_type(gpio, GPIO_INTR_ANYEDGE));
+    FATAL_IF_NOT_ESP_OK(gpio_isr_handler_add(gpio, isr_handler, reinterpret_cast<void*>(gpio)));
+    FATAL_IF_NOT_ESP_OK(gpio_intr_disable(gpio));
+  });
+}
+
+void gpio_restore_pin_isr_handler(int pin) {
+  GpioResourceGroup::restore_pin_isr_handler(pin);
 }
 
 QueueHandle_t GpioResourceGroup::queue;

@@ -8,7 +8,7 @@ import monitor show Mutex ResourceState_
 /**
 8-bit parallel Digital Video Port (DVP) camera capture for ESP32 targets.
 
-This module exposes the sensor-agnostic hardware capture engine (`Port`) backed
+This module exposes the sensor-agnostic hardware capture engine ($Port) backed
   by `I2S0` parallel camera slave DMA on classic ESP32 or `LCD_CAM` + GDMA on
   ESP32-S3. Clock generation (`XCLK`), SCCB control (`I2C`), and sensor
   register configuration live in pure Toit packages on top of $Port.
@@ -46,7 +46,7 @@ A $Port reserves the configured data and synchronization GPIO pins (and `I2S0`
 */
 class Port:
   static FRAME-READY-STATE_ ::= 1 << 0
-  static ERROR-STATE_ ::= 1 << 1
+  static STOPPED-STATE_ ::= 1 << 1
 
   static FLAG-JPEG_ ::= 1 << 0
   static FLAG-GRAB-LATEST_ ::= 1 << 1
@@ -57,6 +57,7 @@ class Port:
 
   resource_ := null
   state_/ResourceState_? := null
+  started_/bool := false
   read-mutex_/Mutex ::= Mutex
   close-mutex_/Mutex ::= Mutex
   in-lease_/bool := false
@@ -81,6 +82,17 @@ class Port:
 
   When $grab-latest is true (the default), full ring buffers overwrite the oldest
     unread frame instead of stalling incoming frames.
+
+  By default, pixel data is sampled on the rising edge of `PCLK`
+    ($pclk-invert is false), active pixels are gated while `HREF` is high
+    ($href-invert is false), and frames begin on the active high-to-low blanking
+    transition of `VSYNC` ($vsync-invert is false). Setting any invert flag flips
+    the polarity of that control signal.
+
+  When $byte-swap is true on raw frames ($jpeg is false), adjacent byte pairs are
+    swapped when $byte-stride is `1` (requiring an even $buffer-size), or
+    odd-indexed bytes are kept instead of even-indexed bytes when $byte-stride
+    is `2` (e.g., to extract luminance from `UYVY` instead of `YUYV`).
   */
   constructor
       --data/List
@@ -96,7 +108,16 @@ class Port:
       --href-invert/bool=false
       --byte-swap/bool=false
       --byte-stride/int=1:
-    validate-args_ data pclk vsync href buffer-size buffer-count byte-stride --require-non-negative=true
+    validate-args_
+        data
+        pclk
+        vsync
+        href
+        buffer-size
+        buffer-count
+        byte-stride
+        --jpeg=jpeg
+        --byte-swap=byte-swap
     init_
         data
         pclk
@@ -138,7 +159,16 @@ class Port:
     plain-pclk := decode-plain-pin_ encoded-pclk
     plain-vsync := decode-plain-pin_ encoded-vsync
     plain-href := decode-plain-pin_ encoded-href
-    validate-args_ plain-data plain-pclk plain-vsync plain-href buffer-size buffer-count byte-stride --require-non-negative=true
+    validate-args_
+        plain-data
+        plain-pclk
+        plain-vsync
+        plain-href
+        buffer-size
+        buffer-count
+        byte-stride
+        --jpeg=jpeg
+        --byte-swap=byte-swap
     init_
         encoded-data
         encoded-pclk
@@ -156,10 +186,12 @@ class Port:
 
   static encode-pin_ value/any -> int:
     if value is int:
-      if value < 0: throw "INVALID_ARGUMENT"
+      if not 0 <= value < 64: throw "INVALID_ARGUMENT"
       return value
     if value is gpio.Pin:
-      return -((value as gpio.Pin).num + 2)
+      num := (value as gpio.Pin).num
+      if not 0 <= num < 64: throw "INVALID_ARGUMENT"
+      return -(num + 2)
     throw "INVALID_ARGUMENT"
 
   static decode-plain-pin_ encoded/int -> int:
@@ -174,19 +206,23 @@ class Port:
       buffer-size/int
       buffer-count/int
       byte-stride/int
-      --require-non-negative/bool -> none:
+      --jpeg/bool
+      --byte-swap/bool -> none:
     if data.size != 8: throw "INVALID_ARGUMENT"
     if buffer-size < 16: throw "INVALID_ARGUMENT"
     if not 1 <= buffer-count <= 3: throw "INVALID_ARGUMENT"
     if byte-stride != 1 and byte-stride != 2: throw "INVALID_ARGUMENT"
+    if jpeg and byte-swap: throw "INVALID_ARGUMENT"
+    if byte-swap and byte-stride == 1 and (buffer-size & 1) != 0:
+      throw "INVALID_ARGUMENT"
 
     seen := {}
     for i := 0; i < 8; i++:
       pin := data[i]
       if pin is not int: throw "INVALID_ARGUMENT"
-      if require-non-negative and pin < 0: throw "INVALID_ARGUMENT"
+      if not 0 <= pin < 64: throw "INVALID_ARGUMENT"
       seen.add pin
-    if require-non-negative and (pclk < 0 or vsync < 0 or href < 0):
+    if not 0 <= pclk < 64 or not 0 <= vsync < 64 or not 0 <= href < 64:
       throw "INVALID_ARGUMENT"
     seen.add pclk
     seen.add vsync
@@ -251,8 +287,10 @@ class Port:
   */
   start -> none:
     if not resource_: throw "CLOSED"
-    state_.clear-state ERROR-STATE_
+    if started_: return
     dvp-start_ resource_
+    state_.clear-state FRAME-READY-STATE_ | STOPPED-STATE_
+    started_ = true
 
   /**
   Stops DVP frame capture and discards any unread queued frames.
@@ -262,8 +300,9 @@ class Port:
   */
   stop -> none:
     if not resource_: throw "CLOSED"
+    started_ = false
     dvp-stop_ resource_
-    state_.clear-state FRAME-READY-STATE_ | ERROR-STATE_
+    state_.clear-state FRAME-READY-STATE_
 
   /**
   Leases the next captured frame to $block without copying the frame buffer.
@@ -276,24 +315,32 @@ class Port:
     beyond the dynamic extent of $block; use `bytes.copy` if long-lived storage
     is required.
 
-  Nested calls to $read-frame from within the same $block throw `"INVALID_STATE"`.
+  Throws `"INVALID_STATE"` if the port is not started (including if $stop is
+    called while waiting for a frame), or if called recursively from within an
+    active $block. Throws `"CLOSED"` if $close is called.
   */
   read-frame [block] -> any:
     if not resource_: throw "CLOSED"
+    if not started_: throw "INVALID_STATE"
     if identical lease-task_ Task.current: throw "INVALID_STATE"
     return read-mutex_.do:
       if in-lease_: throw "INVALID_STATE"
       acquired/Array_? := null
       while not acquired:
         if not resource_: throw "CLOSED"
+        if not started_: throw "INVALID_STATE"
         acquired = dvp-acquire-frame_ resource_
         if not acquired:
           state_.clear-state FRAME-READY-STATE_
           if not resource_: throw "CLOSED"
+          if not started_: throw "INVALID_STATE"
           acquired = dvp-acquire-frame_ resource_
           if not acquired:
-            state_.wait-for-state FRAME-READY-STATE_
+            bits := state_.wait-for-state (FRAME-READY-STATE_ | STOPPED-STATE_)
             if not resource_: throw "CLOSED"
+            if not started_: throw "INVALID_STATE"
+            if (bits & STOPPED-STATE_) != 0:
+              state_.clear-state STOPPED-STATE_
 
       bytes/ByteArray := acquired[0]
       timestamp-us/int := acquired[1]
@@ -316,6 +363,7 @@ class Port:
     close-mutex_.do:
       if not resource_: return
       critical-do --no-respect-deadline:
+        started_ = false
         release-leased_
         state_.dispose
         dvp-destroy_ dvp-resource-group_ resource_
@@ -334,9 +382,6 @@ dvp-resource-group_ ::= dvp-init_
 
 dvp-init_:
   #primitive.dvp.init
-
-dvp-close_ group:
-  #primitive.dvp.close
 
 dvp-create_ group data pclk vsync href buffer-size buffer-count byte-stride flags:
   #primitive.dvp.create

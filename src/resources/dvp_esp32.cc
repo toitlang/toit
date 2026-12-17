@@ -77,7 +77,7 @@ namespace {
 static_assert(2 <= DVP_EVENT_QUEUE_SIZE, "Increase DVP_EVENT_QUEUE_SIZE");
 
 const word kDvpFrameReadyState = 1 << 0;
-const word kDvpErrorState = 1 << 1;
+const word kDvpStoppedState = 1 << 1;
 
 const int kDvpFlagJpeg = 1 << 0;
 const int kDvpFlagGrabLatest = 1 << 1;
@@ -153,11 +153,7 @@ using DvpDmaDesc = dma_descriptor_align4_t;
 #elif defined(SOC_GDMA_TRIG_PERIPH_CAM0_BUS) && (SOC_GDMA_TRIG_PERIPH_CAM0_BUS == SOC_GDMA_BUS_AXI)
 using DvpDmaDesc = dma_descriptor_align8_t;
 #define DVP_GDMA_NEW_CHANNEL gdma_new_axi_channel
-#if CONFIG_SPIRAM
-#define DVP_GDMA_DESC_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA)
-#else
 #define DVP_GDMA_DESC_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
-#endif
 #else
 #error "Unsupported GDMA bus type for DVP"
 #endif
@@ -194,11 +190,13 @@ class DvpResourceGroup : public ResourceGroup {
       : ResourceGroup(process, event_source) {}
 
   uint32_t on_event(Resource* resource, word data, uint32_t state) override {
-    if (data & (kDvpFrameReadyState | kDvpErrorState)) {
+    if (data & (kDvpFrameReadyState | kDvpStoppedState)) {
       state |= static_cast<uint32_t>(data);
     }
     return state;
   }
+
+  void on_unregister_resource(Resource* resource) override;
 };
 
 class DvpResource : public EventQueueResource {
@@ -214,8 +212,11 @@ class DvpResource : public EventQueueResource {
               const int* data_pins,
               int pclk_pin,
               int vsync_pin,
-              int href_pin)
+              int href_pin,
+              bool vsync_owned)
       : EventQueueResource(group, event_queue)
+      , heap_(group->process()->object_heap())
+      , leased_view_(group->process()->null_object())
       , buffer_size_(buffer_size)
       , buffer_count_(buffer_count)
       , byte_stride_(byte_stride)
@@ -228,8 +229,10 @@ class DvpResource : public EventQueueResource {
       , raw_bus_size_(buffer_size * static_cast<size_t>(jpeg_ ? 1 : byte_stride))
       , pclk_pin_(pclk_pin)
       , vsync_pin_(vsync_pin)
-      , href_pin_(href_pin) {
+      , href_pin_(href_pin)
+      , vsync_owned_(vsync_owned) {
     spinlock_initialize(&spinlock_);
+    heap_->add_external_root(&leased_view_);
     for (int i = 0; i < kDvpDataWidth; i++) {
       data_pins_[i] = data_pins[i];
     }
@@ -243,7 +246,9 @@ class DvpResource : public EventQueueResource {
   Object* start(Process* process);
   void stop();
   Object* acquire_frame(Process* process);
-  void release_frame(ByteArray* leased_bytes);
+  bool release_frame(ByteArray* leased_bytes);
+  void neuter_leased_view();
+  void neuter_and_unlink_leased_view();
   int64 dropped_frames() const;
 
   static Object* create(DvpResourceGroup* group,
@@ -278,7 +283,6 @@ class DvpResource : public EventQueueResource {
 #endif
 
   void signal_from_task(word event);
-  void IRAM_ATTR signal_from_isr(word event, BaseType_t* higher_priority_woken);
 
   int IRAM_ATTR claim_capture_slot_locked();
   void IRAM_ATTR publish_captured_slot_locked(int slot, size_t len, int64 ts_us, bool need_sync);
@@ -289,7 +293,7 @@ class DvpResource : public EventQueueResource {
   void free_frame_slots();
   esp_err_t init_hw(const bool* data_owned, bool pclk_owned, bool vsync_owned, bool href_owned);
   void deinit_hw();
-  void release_acquiring_or_leased_locked();
+  void release_capturing_ready_and_acquiring_locked();
 
 #if defined(CONFIG_IDF_TARGET_ESP32)
   static void IRAM_ATTR vsync_isr(void* arg);
@@ -311,14 +315,12 @@ class DvpResource : public EventQueueResource {
                                       void* user_data);
   static void IRAM_ATTR lcdcam_vsync_isr(void* arg);
 
-  esp_err_t init_lcdcam_and_gdma(const bool* data_owned,
-                                 bool pclk_owned,
-                                 bool vsync_owned,
-                                 bool href_owned);
   void IRAM_ATTR arm_gdma_isr_locked(int slot);
   void resume_if_waiting_on_slot();
 #endif
 
+  ObjectHeap* heap_;
+  HeapRoot leased_view_;
   const size_t buffer_size_;
   const int buffer_count_;
   const int byte_stride_;
@@ -334,6 +336,7 @@ class DvpResource : public EventQueueResource {
   int pclk_pin_;
   int vsync_pin_;
   int href_pin_;
+  const bool vsync_owned_;
   GpioPins owned_pins_;
 
   mutable spinlock_t spinlock_;
@@ -375,8 +378,10 @@ class DvpResource : public EventQueueResource {
   bool has_last_sample2_ = false;
 #elif defined(CONFIG_SOC_LCDCAM_CAM_SUPPORTED)
   bool lcdcam_claimed_ = false;
+  bool cam_bus_acquired_ = false;
   bool cam_clock_enabled_ = false;
   bool cam_src_clk_enabled_ = false;
+  bool pins_routed_ = false;
   bool hal_initted_ = false;
   cam_hal_context_t hal_ = {};
   gdma_channel_handle_t dma_chan_ = null;
@@ -388,19 +393,29 @@ class DvpResource : public EventQueueResource {
   size_t int_align_ = 4;
   intr_handle_t vsync_intr_handle_ = null;
   SyncState sync_state_ = SyncState::STOPPED;
-  int64 capture_start_ts_us_ = 0;
 #endif
 };
 
 DvpResource::~DvpResource() {
   stop();
+  neuter_and_unlink_leased_view();
   deinit_hw();
   free_frame_slots();
+#if defined(CONFIG_IDF_TARGET_ESP32)
+  if (hw_queue_ != null) {
+    vQueueDeleteWithCaps(hw_queue_);
+    hw_queue_ = null;
+  }
+#endif
   QueueHandle_t q = queue();
   if (q != null) {
     vQueueDeleteWithCaps(q);
   }
   owned_pins_.release();
+}
+
+void DvpResourceGroup::on_unregister_resource(Resource* resource) {
+  static_cast<DvpResource*>(resource)->neuter_and_unlink_leased_view();
 }
 
 bool DvpResource::receive_event(word* data) {
@@ -415,20 +430,31 @@ bool DvpResource::receive_event(word* data) {
   return more;
 }
 
+void DvpResource::neuter_leased_view() {
+  if (heap_ == null) return;
+  Object* null_obj = heap_->program()->null_object();
+  if (*leased_view_ != null_obj) {
+    ByteArray* view = ByteArray::cast(*leased_view_);
+    if (view->has_external_address()) {
+      view->set_external_address(0, &kEmptyFrameSentinel);
+    }
+    leased_view_ = null_obj;
+  }
+}
+
+void DvpResource::neuter_and_unlink_leased_view() {
+  if (heap_ == null) return;
+  neuter_leased_view();
+  leased_view_.unlink();
+  heap_ = null;
+}
+
 void DvpResource::signal_from_task(word event) {
   portENTER_CRITICAL(&spinlock_);
   pending_event_ |= event;
   portEXIT_CRITICAL(&spinlock_);
   word payload = 0;
   xQueueSend(queue(), &payload, 0);
-}
-
-void DvpResource::signal_from_isr(word event, BaseType_t* higher_priority_woken) {
-  portENTER_CRITICAL_ISR(&spinlock_);
-  pending_event_ |= event;
-  portEXIT_CRITICAL_ISR(&spinlock_);
-  word payload = 0;
-  xQueueSendFromISR(queue(), &payload, higher_priority_woken);
 }
 
 int DvpResource::claim_capture_slot_locked() {
@@ -503,15 +529,21 @@ void DvpResource::return_slot_free(int slot, bool count_drop) {
   portEXIT_CRITICAL(&spinlock_);
 }
 
-void DvpResource::release_acquiring_or_leased_locked() {
+void DvpResource::release_capturing_ready_and_acquiring_locked() {
   if (capturing_slot_ >= 0) {
     slots_[capturing_slot_].state = SlotState::FREE;
     slots_[capturing_slot_].length = 0;
+    slots_[capturing_slot_].cpu_synced = false;
+    slots_[capturing_slot_].validated = false;
+    slots_[capturing_slot_].compacted = false;
     capturing_slot_ = -1;
   }
   if (acquiring_slot_ >= 0) {
     slots_[acquiring_slot_].state = SlotState::FREE;
     slots_[acquiring_slot_].length = 0;
+    slots_[acquiring_slot_].cpu_synced = false;
+    slots_[acquiring_slot_].validated = false;
+    slots_[acquiring_slot_].compacted = false;
     acquiring_slot_ = -1;
   }
   ready_head_ = 0;
@@ -520,6 +552,9 @@ void DvpResource::release_acquiring_or_leased_locked() {
     if (slots_[i].state == SlotState::READY) {
       slots_[i].state = SlotState::FREE;
       slots_[i].length = 0;
+      slots_[i].cpu_synced = false;
+      slots_[i].validated = false;
+      slots_[i].compacted = false;
     }
   }
   pending_event_ &= ~kDvpFrameReadyState;
@@ -608,8 +643,9 @@ Object* DvpResource::acquire_frame(Process* process) {
 
     if (!jpeg_ && byte_stride_ == 2 && !compacted) {
       size_t out_len = len / 2;
+      size_t src_offset = byte_swap_ ? 1 : 0;
       for (size_t i = 0; i < out_len; i++) {
-        buf[i] = buf[2 * i];
+        buf[i] = buf[2 * i + src_offset];
       }
       len = out_len;
       portENTER_CRITICAL(&spinlock_);
@@ -665,16 +701,16 @@ Object* DvpResource::acquire_frame(Process* process) {
     slots_[slot].state = SlotState::LEASED;
     portEXIT_CRITICAL(&spinlock_);
 
+    leased_view_ = view;
     result->at_put(0, view);
     result->at_put(1, ts_obj);
     return result;
   }
 }
 
-void DvpResource::release_frame(ByteArray* leased_bytes) {
-  if (leased_bytes->has_external_address()) {
-    leased_bytes->set_external_address(0, &kEmptyFrameSentinel);
-  }
+bool DvpResource::release_frame(ByteArray* leased_bytes) {
+  if (heap_ == null || *leased_view_ != leased_bytes) return false;
+  neuter_leased_view();
 
   int slot = -1;
   uint8_t* buf = null;
@@ -688,7 +724,7 @@ void DvpResource::release_frame(ByteArray* leased_bytes) {
   }
   portEXIT_CRITICAL(&spinlock_);
 
-  if (slot < 0) return;
+  if (slot < 0) return true;
 
 #if defined(CONFIG_SOC_LCDCAM_CAM_SUPPORTED)
   if (buf != null && esp_cache_get_line_size_by_addr(buf) > 0) {
@@ -703,6 +739,7 @@ void DvpResource::release_frame(ByteArray* leased_bytes) {
 #if defined(CONFIG_SOC_LCDCAM_CAM_SUPPORTED)
   resume_if_waiting_on_slot();
 #endif
+  return true;
 }
 
 Object* DvpResource::create(DvpResourceGroup* group,
@@ -734,16 +771,25 @@ Object* DvpResource::create(DvpResourceGroup* group,
       data_pins,
       pclk_pin,
       vsync_pin,
-      href_pin);
+      href_pin,
+      vsync_owned);
   if (resource == null) {
     vQueueDeleteWithCaps(event_queue);
     FAIL(MALLOC_FAILED);
   }
 
-  bool committed = false;
-  Defer cleanup { [&] {
-    if (!committed) delete resource;
-  } };
+  struct ResourceCleanup {
+    DvpResource** ptr;
+    ~ResourceCleanup() {
+      if (*ptr != null) delete *ptr;
+    }
+  } cleanup { &resource };
+
+#if defined(CONFIG_IDF_TARGET_ESP32)
+  resource->hw_queue_ = xQueueCreateWithCaps(
+      32, sizeof(uint8_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (resource->hw_queue_ == null) FAIL(MALLOC_FAILED);
+#endif
 
   esp_err_t err = resource->init_hw(data_owned, pclk_owned, vsync_owned, href_owned);
   if (err != ESP_OK) {
@@ -757,8 +803,8 @@ Object* DvpResource::create(DvpResourceGroup* group,
     FAIL(MALLOC_FAILED);
   }
 
-  committed = true;
   *out_resource = resource;
+  resource = null;
   return null;
 }
 
@@ -848,26 +894,42 @@ esp_err_t DvpResource::init_hw(const bool* data_owned,
   configure_i2s0_peripheral();
 
   gpio_num_t vsync_gpio = static_cast<gpio_num_t>(vsync_pin_);
-  err = gpio_set_intr_type(
-      vsync_gpio, vsync_invert_ ? GPIO_INTR_POSEDGE : GPIO_INTR_NEGEDGE);
-  if (err != ESP_OK) return err;
-  err = gpio_isr_handler_add(vsync_gpio, vsync_isr, this);
-  if (err != ESP_OK) return err;
-  vsync_isr_added_ = true;
   gpio_intr_disable(vsync_gpio);
+  err = gpio_set_intr_type(vsync_gpio, GPIO_INTR_DISABLE);
+  if (err != ESP_OK) return err;
+
+  struct VsSyncIsrInstallCtx {
+    DvpResource* self;
+    esp_err_t err;
+  } ctx { this, ESP_OK };
+  SystemEventSource::instance()->run([&ctx]() -> void {
+    gpio_num_t gpio = static_cast<gpio_num_t>(ctx.self->vsync_pin_);
+    ctx.err = gpio_isr_handler_add(gpio, vsync_isr, ctx.self);
+    if (ctx.err == ESP_OK) {
+      ctx.self->vsync_isr_added_ = true;
+      gpio_intr_disable(gpio);
+    }
+  });
+  if (ctx.err != ESP_OK) return ctx.err;
 
   hw_initialized_ = true;
   return ESP_OK;
 }
 
 void DvpResource::deinit_hw() {
-  if (!hw_initialized_ && !i2s_occupied_) return;
+  if (!hw_initialized_ && !i2s_occupied_ && !vsync_isr_added_) return;
 
   if (vsync_isr_added_) {
-    gpio_num_t vsync_gpio = static_cast<gpio_num_t>(vsync_pin_);
-    gpio_intr_disable(vsync_gpio);
-    gpio_set_intr_type(vsync_gpio, GPIO_INTR_DISABLE);
-    gpio_isr_handler_remove(vsync_gpio);
+    if (vsync_owned_) {
+      SystemEventSource::instance()->run([this]() -> void {
+        gpio_num_t vsync_gpio = static_cast<gpio_num_t>(vsync_pin_);
+        gpio_intr_disable(vsync_gpio);
+        gpio_set_intr_type(vsync_gpio, GPIO_INTR_DISABLE);
+        gpio_isr_handler_remove(vsync_gpio);
+      });
+    } else {
+      gpio_restore_pin_isr_handler(vsync_pin_);
+    }
     vsync_isr_added_ = false;
   }
 
@@ -888,6 +950,7 @@ void DvpResource::deinit_hw() {
 
 void DvpResource::vsync_isr(void* arg) {
   auto* self = static_cast<DvpResource*>(arg);
+  if (!self->running_) return;
   int level = gpio_ll_get_level(&GPIO, static_cast<uint32_t>(self->vsync_pin_));
   int blank_level = self->vsync_invert_ ? 1 : 0;
   if (level != blank_level) return;
@@ -920,16 +983,10 @@ bool DvpResource::allocate_bounce_ring() {
     num_chunks_ = 8;
     descs_per_chunk_ = 2;
   } else {
-    size_t words = 512;
-    while (words > 1 && (raw_bus_size_ % words) != 0) {
-      words--;
-    }
-    eof_words_ = words;
-    chunk_bytes_ = words * sizeof(uint32_t);
+    eof_words_ = 512;
+    chunk_bytes_ = 2048;
     descs_per_chunk_ = 1;
-    num_chunks_ = 32768 / chunk_bytes_;
-    if (num_chunks_ < 4) num_chunks_ = 4;
-    if (num_chunks_ > kMaxBounceChunks) num_chunks_ = kMaxBounceChunks;
+    num_chunks_ = 16;
   }
 
   for (size_t i = 0; i < num_chunks_; i++) {
@@ -1046,8 +1103,9 @@ void DvpResource::unpack_chunk(const uint8_t* dma_chunk,
     out = n;
     bus_bytes_seen_ += sample_words;
   } else if (byte_stride_ == 2) {
+    size_t target_parity = byte_swap_ ? 1 : 0;
     for (size_t i = 0; i < sample_words; i++) {
-      if ((bus_bytes_seen_ & 1) == 0 && out < max_bytes) {
+      if ((bus_bytes_seen_ & 1) == target_parity && out < max_bytes) {
         dst[out++] = dma_chunk[4 * i + 2];
       }
       bus_bytes_seen_++;
@@ -1098,11 +1156,12 @@ void DvpResource::finish_i2s0_frame(int* capturing_slot,
       xQueueReceive(hw_queue_, &next_raw, 0);
       size_t chunk_no = chunk_idx_ % num_chunks_;
       uint8_t tail_s2 = chunk_bufs_[chunk_no][4 * (eof_words_ - 1) + 0];
-      if (!jpeg_ && (*written + chunk_out > buffer_size_ ||
-                     bus_bytes_seen_ + eof_words_ > raw_bus_size_)) {
+      if (*written + chunk_out > buffer_size_ ||
+          (!jpeg_ && bus_bytes_seen_ + eof_words_ > raw_bus_size_)) {
         *written = buffer_size_ + 1;  // Mark overflow.
+        bus_bytes_seen_ += eof_words_;
       } else if (*written < buffer_size_ || (!jpeg_ && byte_stride_ == 2)) {
-        size_t avail = (*written <= buffer_size_) ? (buffer_size_ - *written) : 0;
+        size_t avail = buffer_size_ - *written;
         unpack_chunk(chunk_bufs_[chunk_no], eof_words_, slot, avail, written);
       } else {
         bus_bytes_seen_ += eof_words_;
@@ -1130,10 +1189,13 @@ void DvpResource::finish_i2s0_frame(int* capturing_slot,
       if (dma_words == 0) break;
 
       uint8_t tail_s2 = chunk_bufs_[chunk_no][4 * (dma_words - 1) + 0];
-      size_t avail = (*written <= buffer_size_) ? (buffer_size_ - *written) : 0;
-      if (!jpeg_ && bus_bytes_seen_ + dma_words > raw_bus_size_) {
+      if (*written > buffer_size_ ||
+          (jpeg_ && *written + dma_words > buffer_size_) ||
+          (!jpeg_ && bus_bytes_seen_ + dma_words > raw_bus_size_)) {
         *written = buffer_size_ + 1;
-      } else if (avail > 0 || (!jpeg_ && byte_stride_ == 2)) {
+        bus_bytes_seen_ += dma_words;
+      } else if (*written < buffer_size_ || (!jpeg_ && byte_stride_ == 2)) {
+        size_t avail = buffer_size_ - *written;
         unpack_chunk(chunk_bufs_[chunk_no], dma_words, slot, avail, written);
       } else {
         bus_bytes_seen_ += dma_words;
@@ -1157,14 +1219,18 @@ void DvpResource::finish_i2s0_frame(int* capturing_slot,
     if (has_last_sample2_) {
       uint8_t tail_word[4] = { 0, 0, last_sample2_, 0 };
       if (jpeg_) {
-        if (*written < buffer_size_) {
+        if (*written >= buffer_size_) {
+          *written = buffer_size_ + 1;
+        } else {
           unpack_chunk(tail_word, 1, slot, buffer_size_ - *written, written);
         }
-      } else if (bus_bytes_seen_ < raw_bus_size_) {
-        size_t avail = (*written <= buffer_size_) ? (buffer_size_ - *written) : 0;
-        unpack_chunk(tail_word, 1, slot, avail, written);
-      } else if (bus_bytes_seen_ > raw_bus_size_) {
-        *written = buffer_size_ + 1;
+      } else if (*written <= buffer_size_) {
+        if (bus_bytes_seen_ < raw_bus_size_) {
+          size_t avail = buffer_size_ - *written;
+          unpack_chunk(tail_word, 1, slot, avail, written);
+        } else {
+          *written = buffer_size_ + 1;
+        }
       }
     }
   }
@@ -1208,7 +1274,13 @@ void DvpResource::worker_loop() {
       &i2s_intr_handle_);
   worker_init_err_ = err;
   if (err == ESP_OK) {
-    gpio_intr_enable(static_cast<gpio_num_t>(vsync_pin_));
+    portENTER_CRITICAL(&spinlock_);
+    running_ = true;
+    portEXIT_CRITICAL(&spinlock_);
+    gpio_num_t vsync_gpio = static_cast<gpio_num_t>(vsync_pin_);
+    gpio_set_intr_type(
+        vsync_gpio, vsync_invert_ ? GPIO_INTR_POSEDGE : GPIO_INTR_NEGEDGE);
+    gpio_intr_enable(vsync_gpio);
   }
   xSemaphoreGive(ready_sem_);
   if (err != ESP_OK) {
@@ -1227,7 +1299,9 @@ void DvpResource::worker_loop() {
 
     switch (ev) {
       case HwEvent::STOP: {
-        gpio_intr_disable(static_cast<gpio_num_t>(vsync_pin_));
+        gpio_num_t vsync_gpio = static_cast<gpio_num_t>(vsync_pin_);
+        gpio_intr_disable(vsync_gpio);
+        gpio_set_intr_type(vsync_gpio, GPIO_INTR_DISABLE);
         stop_i2s0_capture();
         if (active_slot >= 0) {
           portENTER_CRITICAL(&spinlock_);
@@ -1256,10 +1330,15 @@ void DvpResource::worker_loop() {
           break;
         }
         uint8_t tail_s2 = chunk_bufs_[chunk_no][4 * (chunk_samples - 1) + 0];
-        if (!jpeg_ || written < buffer_size_) {
-          unpack_chunk(chunk_bufs_[chunk_no], chunk_samples, active_slot, buffer_size_ - written, &written);
+        if (jpeg_) {
+          if (written + chunk_samples > buffer_size_) {
+            written = buffer_size_ + 1;
+            bus_bytes_seen_ += chunk_samples;
+          } else {
+            unpack_chunk(chunk_bufs_[chunk_no], chunk_samples, active_slot, buffer_size_ - written, &written);
+          }
         } else {
-          bus_bytes_seen_ += chunk_samples;
+          unpack_chunk(chunk_bufs_[chunk_no], chunk_samples, active_slot, buffer_size_ - written, &written);
         }
         last_sample2_ = tail_s2;
         has_last_sample2_ = true;
@@ -1271,17 +1350,6 @@ void DvpResource::worker_loop() {
           dma_descs_[d].owner = 1;
         }
         chunk_idx_++;
-
-        if (!jpeg_ && written == buffer_size_ && bus_bytes_seen_ == raw_bus_size_) {
-          int64 ts_us = esp_timer_get_time();
-          stop_i2s0_capture();
-          portENTER_CRITICAL(&spinlock_);
-          publish_captured_slot_locked(active_slot, written, ts_us, /*need_sync=*/false);
-          portEXIT_CRITICAL(&spinlock_);
-          signal_from_task(kDvpFrameReadyState);
-          active_slot = -1;
-          written = 0;
-        }
         break;
       }
 
@@ -1313,13 +1381,18 @@ Object* DvpResource::start(Process* process) {
 
   if (!allocate_bounce_ring()) FAIL(MALLOC_FAILED);
 
-  hw_queue_ = xQueueCreateWithCaps(32, sizeof(uint8_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (hw_queue_ == null) FAIL(ALREADY_CLOSED);
+  xQueueReset(hw_queue_);
   ready_sem_ = xSemaphoreCreateBinary();
   stopped_sem_ = xSemaphoreCreateBinary();
-  if (hw_queue_ == null || ready_sem_ == null || stopped_sem_ == null) {
+  if (ready_sem_ == null || stopped_sem_ == null) {
     stop();
     FAIL(MALLOC_FAILED);
   }
+
+  portENTER_CRITICAL(&spinlock_);
+  pending_event_ &= ~(kDvpFrameReadyState | kDvpStoppedState);
+  portEXIT_CRITICAL(&spinlock_);
 
   worker_init_err_ = ESP_OK;
   BaseType_t core = tskNO_AFFINITY;
@@ -1349,13 +1422,14 @@ Object* DvpResource::start(Process* process) {
     return Primitive::os_error(err, process);
   }
 
-  portENTER_CRITICAL(&spinlock_);
-  running_ = true;
-  portEXIT_CRITICAL(&spinlock_);
   return null;
 }
 
 void DvpResource::stop() {
+  portENTER_CRITICAL(&spinlock_);
+  running_ = false;
+  portEXIT_CRITICAL(&spinlock_);
+
   if (worker_task_ != null) {
     uint8_t stop_ev = static_cast<uint8_t>(HwEvent::STOP);
     // Guarantee delivery even if hw_queue_ is full of unread VSYNC/EOF events.
@@ -1370,12 +1444,11 @@ void DvpResource::stop() {
 
   portENTER_CRITICAL(&spinlock_);
   running_ = false;
-  release_acquiring_or_leased_locked();
+  release_capturing_ready_and_acquiring_locked();
   portEXIT_CRITICAL(&spinlock_);
 
   if (hw_queue_ != null) {
-    vQueueDeleteWithCaps(hw_queue_);
-    hw_queue_ = null;
+    xQueueReset(hw_queue_);
   }
   if (ready_sem_ != null) {
     vSemaphoreDelete(ready_sem_);
@@ -1386,6 +1459,10 @@ void DvpResource::stop() {
     stopped_sem_ = null;
   }
   free_bounce_ring();
+
+  if (queue() != null) {
+    signal_from_task(kDvpStoppedState);
+  }
 }
 
 #elif defined(CONFIG_SOC_LCDCAM_CAM_SUPPORTED)
@@ -1463,6 +1540,7 @@ esp_err_t DvpResource::init_hw(const bool* data_owned,
       cam_ll_reset_register(0);
     }
   }
+  cam_bus_acquired_ = true;
 
   esp_err_t err = esp_clk_tree_enable_src(static_cast<soc_module_clk_t>(CAM_CLK_SRC_DEFAULT), true);
   if (err != ESP_OK) return err;
@@ -1533,6 +1611,7 @@ esp_err_t DvpResource::init_hw(const bool* data_owned,
   // LCD_CAM expects active-high blanking rising edge on cam_vsync_sig.
   esp_rom_gpio_connect_in_signal(
       vsync_pin_, cam_periph_signals.buses[0].vsync_sig, !vsync_invert_);
+  pins_routed_ = true;
 
   cam_hal_config_t hal_cfg = {};
   hal_cfg.port = 0;
@@ -1564,6 +1643,8 @@ esp_err_t DvpResource::init_hw(const bool* data_owned,
 }
 
 void DvpResource::deinit_hw() {
+  if (!lcdcam_claimed_) return;
+
   if (vsync_intr_handle_ != null) {
     esp_intr_free(vsync_intr_handle_);
     vsync_intr_handle_ = null;
@@ -1582,37 +1663,41 @@ void DvpResource::deinit_hw() {
     cam_hal_deinit(&hal_);
     hal_initted_ = false;
   }
-  for (int i = 0; i < kDvpDataWidth; i++) {
+  if (pins_routed_) {
+    for (int i = 0; i < kDvpDataWidth; i++) {
+      esp_rom_gpio_connect_in_signal(
+          GPIO_MATRIX_CONST_ZERO_INPUT, cam_periph_signals.buses[0].data_sigs[i], false);
+    }
     esp_rom_gpio_connect_in_signal(
-        GPIO_MATRIX_CONST_ZERO_INPUT, cam_periph_signals.buses[0].data_sigs[i], false);
+        GPIO_MATRIX_CONST_ZERO_INPUT, cam_periph_signals.buses[0].pclk_sig, false);
+    esp_rom_gpio_connect_in_signal(
+        GPIO_MATRIX_CONST_ZERO_INPUT, cam_periph_signals.buses[0].de_sig, false);
+    esp_rom_gpio_connect_in_signal(
+        GPIO_MATRIX_CONST_ZERO_INPUT, cam_periph_signals.buses[0].vsync_sig, false);
+    pins_routed_ = false;
   }
-  esp_rom_gpio_connect_in_signal(
-      GPIO_MATRIX_CONST_ZERO_INPUT, cam_periph_signals.buses[0].pclk_sig, false);
-  esp_rom_gpio_connect_in_signal(
-      GPIO_MATRIX_CONST_ZERO_INPUT, cam_periph_signals.buses[0].de_sig, false);
-  esp_rom_gpio_connect_in_signal(
-      GPIO_MATRIX_CONST_ZERO_INPUT, cam_periph_signals.buses[0].vsync_sig, false);
 
   if (cam_clock_enabled_) {
     PERIPH_RCC_ATOMIC() {
       cam_ll_enable_clk(0, false);
     }
+    cam_clock_enabled_ = false;
+  }
+  if (cam_bus_acquired_) {
     PERIPH_RCC_RELEASE_ATOMIC(cam_periph_signals.buses[0].module, ref_count) {
       if (ref_count == 0) {
         cam_ll_reset_register(0);
         cam_ll_enable_bus_clock(0, false);
       }
     }
-    cam_clock_enabled_ = false;
+    cam_bus_acquired_ = false;
   }
   if (cam_src_clk_enabled_) {
     esp_clk_tree_enable_src(static_cast<soc_module_clk_t>(CAM_CLK_SRC_DEFAULT), false);
     cam_src_clk_enabled_ = false;
   }
-  if (lcdcam_claimed_) {
-    release_lcdcam_controller();
-    lcdcam_claimed_ = false;
-  }
+  release_lcdcam_controller();
+  lcdcam_claimed_ = false;
   hw_initialized_ = false;
 }
 
@@ -1642,7 +1727,6 @@ void DvpResource::arm_gdma_isr_locked(int slot) {
     esp_cache_msync(descs_, desc_alloc_size_, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
   }
 
-  capture_start_ts_us_ = esp_timer_get_time();
   gdma_start(dma_chan_, reinterpret_cast<intptr_t>(&descs_[0]));
   cam_ll_reset(hal_.hw);
   cam_ll_fifo_reset(hal_.hw);
@@ -1651,8 +1735,8 @@ void DvpResource::arm_gdma_isr_locked(int slot) {
 
 void DvpResource::lcdcam_vsync_isr(void* arg) {
   auto* self = static_cast<DvpResource*>(arg);
-  if (!self->hal_.hw->lc_dma_int_st.cam_vsync_int_st) return;
-  self->hal_.hw->lc_dma_int_clr.cam_vsync_int_clr = 1;
+  if ((cam_ll_get_interrupt_status(self->hal_.hw) & kLcdCamVsyncIntMask) == 0) return;
+  cam_ll_clear_interrupt_status(self->hal_.hw, kLcdCamVsyncIntMask);
 
   portENTER_CRITICAL_ISR(&self->spinlock_);
   if (!self->running_ || self->sync_state_ != SyncState::WAIT_VSYNC) {
@@ -1662,19 +1746,32 @@ void DvpResource::lcdcam_vsync_isr(void* arg) {
   int slot = self->claim_capture_slot_locked();
   if (slot >= 0) {
     self->sync_state_ = SyncState::CAPTURING;
-    self->hal_.hw->lc_dma_int_ena.cam_vsync_int_ena = 0;
+    PERIPH_RCC_ATOMIC() {
+      cam_ll_enable_interrupt(self->hal_.hw, kLcdCamVsyncIntMask, false);
+    }
     self->arm_gdma_isr_locked(slot);
   }
   portEXIT_CRITICAL_ISR(&self->spinlock_);
 }
 
 bool DvpResource::gdma_eof_isr(gdma_channel_handle_t dma_chan,
-                                          gdma_event_data_t* event_data,
-                                          void* user_data) {
+                               gdma_event_data_t* event_data,
+                               void* user_data) {
   (void)dma_chan;
   (void)event_data;
   auto* self = static_cast<DvpResource*>(user_data);
   int64 ts_us = esp_timer_get_time();
+
+  bool notify = false;
+  portENTER_CRITICAL_ISR(&self->spinlock_);
+  if (!self->running_ || self->capturing_slot_ < 0) {
+    portEXIT_CRITICAL_ISR(&self->spinlock_);
+    return false;
+  }
+
+  if (esp_cache_get_line_size_by_addr(self->descs_) > 0) {
+    esp_cache_msync(self->descs_, self->desc_alloc_size_, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+  }
 
   size_t recv_len = 0;
   bool saw_suc_eof = false;
@@ -1687,13 +1784,6 @@ bool DvpResource::gdma_eof_isr(gdma_channel_handle_t dma_chan,
       break;
     }
     if (self->descs_[i].next == null) break;
-  }
-
-  bool notify = false;
-  portENTER_CRITICAL_ISR(&self->spinlock_);
-  if (!self->running_ || self->capturing_slot_ < 0) {
-    portEXIT_CRITICAL_ISR(&self->spinlock_);
-    return false;
   }
 
   int finished_slot = self->capturing_slot_;
@@ -1723,8 +1813,10 @@ bool DvpResource::gdma_eof_isr(gdma_channel_handle_t dma_chan,
     cam_ll_stop(self->hal_.hw);
     gdma_stop(self->dma_chan_);
     self->sync_state_ = SyncState::WAIT_VSYNC;
-    self->hal_.hw->lc_dma_int_clr.cam_vsync_int_clr = 1;
-    self->hal_.hw->lc_dma_int_ena.cam_vsync_int_ena = 1;
+    cam_ll_clear_interrupt_status(self->hal_.hw, kLcdCamVsyncIntMask);
+    PERIPH_RCC_ATOMIC() {
+      cam_ll_enable_interrupt(self->hal_.hw, kLcdCamVsyncIntMask, true);
+    }
   }
   portEXIT_CRITICAL_ISR(&self->spinlock_);
 
@@ -1740,8 +1832,10 @@ void DvpResource::resume_if_waiting_on_slot() {
   portENTER_CRITICAL(&spinlock_);
   if (running_ && sync_state_ == SyncState::WAIT_VSYNC && capturing_slot_ < 0) {
     // Next VSYNC interrupt will re-arm cleanly from frame boundary.
-    hal_.hw->lc_dma_int_clr.cam_vsync_int_clr = 1;
-    hal_.hw->lc_dma_int_ena.cam_vsync_int_ena = 1;
+    cam_ll_clear_interrupt_status(hal_.hw, kLcdCamVsyncIntMask);
+    PERIPH_RCC_ATOMIC() {
+      cam_ll_enable_interrupt(hal_.hw, kLcdCamVsyncIntMask, true);
+    }
   }
   portEXIT_CRITICAL(&spinlock_);
 }
@@ -1757,10 +1851,13 @@ Object* DvpResource::start(Process* process) {
   running_ = true;
   sync_state_ = SyncState::WAIT_VSYNC;
   capturing_slot_ = -1;
+  pending_event_ &= ~(kDvpFrameReadyState | kDvpStoppedState);
   cam_ll_stop(hal_.hw);
   gdma_stop(dma_chan_);
-  hal_.hw->lc_dma_int_clr.cam_vsync_int_clr = 1;
-  hal_.hw->lc_dma_int_ena.cam_vsync_int_ena = 1;
+  cam_ll_clear_interrupt_status(hal_.hw, kLcdCamVsyncIntMask);
+  PERIPH_RCC_ATOMIC() {
+    cam_ll_enable_interrupt(hal_.hw, kLcdCamVsyncIntMask, true);
+  }
   portEXIT_CRITICAL(&spinlock_);
   return null;
 }
@@ -1768,15 +1865,31 @@ Object* DvpResource::start(Process* process) {
 void DvpResource::stop() {
   if (!hw_initialized_) return;
 
+  uint8_t* dirty_buf = null;
+  size_t dirty_size = 0;
+
   portENTER_CRITICAL(&spinlock_);
   running_ = false;
   sync_state_ = SyncState::STOPPED;
-  hal_.hw->lc_dma_int_ena.cam_vsync_int_ena = 0;
-  hal_.hw->lc_dma_int_clr.cam_vsync_int_clr = 1;
+  PERIPH_RCC_ATOMIC() {
+    cam_ll_enable_interrupt(hal_.hw, kLcdCamVsyncIntMask, false);
+  }
+  cam_ll_clear_interrupt_status(hal_.hw, kLcdCamVsyncIntMask);
   cam_ll_stop(hal_.hw);
   if (dma_chan_ != null) gdma_stop(dma_chan_);
-  release_acquiring_or_leased_locked();
+  if (acquiring_slot_ >= 0 && slots_[acquiring_slot_].compacted) {
+    dirty_buf = slots_[acquiring_slot_].buf;
+    dirty_size = slots_[acquiring_slot_].alloc_size;
+  }
+  release_capturing_ready_and_acquiring_locked();
   portEXIT_CRITICAL(&spinlock_);
+
+  if (dirty_buf != null && esp_cache_get_line_size_by_addr(dirty_buf) > 0) {
+    esp_cache_msync(dirty_buf, dirty_size, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+  }
+  if (queue() != null) {
+    signal_from_task(kDvpStoppedState);
+  }
 }
 #endif
 
@@ -1800,6 +1913,17 @@ PRIMITIVE(close) {
   return process->null_object();
 }
 
+static Object* validate_encoded_pin(word encoded, Process* process) {
+  if (encoded == -1 || encoded < -(GPIO_NUM_MAX + 1) || encoded >= GPIO_NUM_MAX) {
+    FAIL(INVALID_ARGUMENT);
+  }
+  bool owned = false;
+  int num = gpio_decode_pin(static_cast<int>(encoded), &owned);
+  if (num < 0 || !GPIO_IS_VALID_GPIO(num)) FAIL(INVALID_ARGUMENT);
+  if (owned && gpio_is_restricted_pin(num)) FAIL(PERMISSION_DENIED);
+  return null;
+}
+
 PRIMITIVE(create) {
   ARGS(DvpResourceGroup, group,
        Array, data_pins,
@@ -1816,7 +1940,41 @@ PRIMITIVE(create) {
   if (buffer_count < 1 || buffer_count > kDvpMaxBuffers) FAIL(INVALID_ARGUMENT);
   if (byte_stride != 1 && byte_stride != 2) FAIL(INVALID_ARGUMENT);
   if ((flags & ~kDvpAllFlagsMask) != 0) FAIL(INVALID_ARGUMENT);
+  bool jpeg = (flags & kDvpFlagJpeg) != 0;
+  bool byte_swap = (flags & kDvpFlagByteSwap) != 0;
+  if (jpeg && byte_swap) FAIL(INVALID_ARGUMENT);
+  if (byte_swap && byte_stride == 1 && (buffer_size & 1) != 0) FAIL(INVALID_ARGUMENT);
   if (buffer_size > INT_MAX / byte_stride) FAIL(OUT_OF_RANGE);
+
+  word encoded_data[kDvpDataWidth] = {};
+  for (int i = 0; i < kDvpDataWidth; i++) {
+    Object* raw = data_pins->at(i);
+    if (!is_smi(raw)) FAIL(WRONG_OBJECT_TYPE);
+    encoded_data[i] = Smi::value(raw);
+    Object* pin_err = validate_encoded_pin(encoded_data[i], process);
+    if (pin_err != null) return pin_err;
+  }
+  Object* pin_err = validate_encoded_pin(pclk, process);
+  if (pin_err != null) return pin_err;
+  pin_err = validate_encoded_pin(vsync, process);
+  if (pin_err != null) return pin_err;
+  pin_err = validate_encoded_pin(href, process);
+  if (pin_err != null) return pin_err;
+
+  int all_pins[kDvpDataWidth + 3];
+  for (int i = 0; i < kDvpDataWidth; i++) {
+    bool unused_owned = false;
+    all_pins[i] = gpio_decode_pin(static_cast<int>(encoded_data[i]), &unused_owned);
+  }
+  bool unused_owned = false;
+  all_pins[kDvpDataWidth + 0] = gpio_decode_pin(pclk, &unused_owned);
+  all_pins[kDvpDataWidth + 1] = gpio_decode_pin(vsync, &unused_owned);
+  all_pins[kDvpDataWidth + 2] = gpio_decode_pin(href, &unused_owned);
+  for (int i = 0; i < kDvpDataWidth + 3; i++) {
+    for (int j = i + 1; j < kDvpDataWidth + 3; j++) {
+      if (all_pins[i] == all_pins[j]) FAIL(INVALID_ARGUMENT);
+    }
+  }
 
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
@@ -1827,43 +1985,19 @@ PRIMITIVE(create) {
   bool data_owned[kDvpDataWidth] = {};
 
   for (int i = 0; i < kDvpDataWidth; i++) {
-    Object* raw = data_pins->at(i);
-    if (!is_smi(raw)) FAIL(WRONG_OBJECT_TYPE);
-    word encoded = Smi::value(raw);
-    if (encoded == -1) FAIL(INVALID_ARGUMENT);
-    data_nums[i] = reserver.decode_and_take(encoded, &reserve_ok, &data_owned[i]);
+    data_nums[i] = reserver.decode_and_take(encoded_data[i], &reserve_ok, &data_owned[i]);
     if (!reserve_ok) FAIL(ALREADY_IN_USE);
-    if (data_nums[i] < 0 || !GPIO_IS_VALID_GPIO(data_nums[i])) FAIL(INVALID_ARGUMENT);
   }
 
   bool pclk_owned = false;
   bool vsync_owned = false;
   bool href_owned = false;
-  if (pclk == -1 || vsync == -1 || href == -1) FAIL(INVALID_ARGUMENT);
   int pclk_num = reserver.decode_and_take(pclk, &reserve_ok, &pclk_owned);
   if (!reserve_ok) FAIL(ALREADY_IN_USE);
   int vsync_num = reserver.decode_and_take(vsync, &reserve_ok, &vsync_owned);
   if (!reserve_ok) FAIL(ALREADY_IN_USE);
   int href_num = reserver.decode_and_take(href, &reserve_ok, &href_owned);
   if (!reserve_ok) FAIL(ALREADY_IN_USE);
-
-  if (pclk_num < 0 || !GPIO_IS_VALID_GPIO(pclk_num) ||
-      vsync_num < 0 || !GPIO_IS_VALID_GPIO(vsync_num) ||
-      href_num < 0 || !GPIO_IS_VALID_GPIO(href_num)) {
-    FAIL(INVALID_ARGUMENT);
-  }
-
-  // Reject duplicates even across non-owned deprecated/test pins.
-  int all_pins[kDvpDataWidth + 3];
-  for (int i = 0; i < kDvpDataWidth; i++) all_pins[i] = data_nums[i];
-  all_pins[kDvpDataWidth + 0] = pclk_num;
-  all_pins[kDvpDataWidth + 1] = vsync_num;
-  all_pins[kDvpDataWidth + 2] = href_num;
-  for (int i = 0; i < kDvpDataWidth + 3; i++) {
-    for (int j = i + 1; j < kDvpDataWidth + 3; j++) {
-      if (all_pins[i] == all_pins[j]) FAIL(INVALID_ARGUMENT);
-    }
-  }
 
   DvpResource* resource = null;
   Object* err = DvpResource::create(
@@ -1893,6 +2027,7 @@ PRIMITIVE(create) {
 
 PRIMITIVE(destroy) {
   ARGS(DvpResourceGroup, group, DvpResource, resource);
+  if (resource->resource_group() != group) FAIL(INVALID_ARGUMENT);
   resource->stop();
   group->unregister_resource(resource);
   resource_proxy->clear_external_address();
@@ -1919,7 +2054,7 @@ PRIMITIVE(acquire_frame) {
 
 PRIMITIVE(release_frame) {
   ARGS(DvpResource, resource, ByteArray, leased_bytes);
-  resource->release_frame(leased_bytes);
+  if (!resource->release_frame(leased_bytes)) FAIL(INVALID_ARGUMENT);
   return process->null_object();
 }
 

@@ -4456,6 +4456,8 @@ CONFIG_TOIT_ENABLE_SPI_TARGET=y
 # default:
 CONFIG_TOIT_ENABLE_SPI_BUFFER_TARGET=y
 # default:
+CONFIG_TOIT_ENABLE_DVP=y
+# default:
 CONFIG_TOIT_SPIRAM_HEAP=y
 # default:
 CONFIG_TOIT_SYSTEM_SOURCE="system/extensions/esp32/boot.toit"

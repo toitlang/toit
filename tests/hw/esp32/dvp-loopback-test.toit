@@ -7,6 +7,7 @@ import esp32.dvp
 import gpio
 import gpio.pwm
 import i2s
+import monitor
 import system
 
 import .test
@@ -14,17 +15,18 @@ import .test
 main:
   run-test: test
 
-is-s3 := system.architecture == system.ARCHITECTURE-ESP32S3
-DATA-PINS ::= is-s3
+IS-S3 ::= system.architecture == system.ARCHITECTURE-ESP32S3
+DATA-PINS ::= IS-S3
     ? [6, 7, 8, 11, 14, 15, 16, 18]
     : [4, 5, 13, 14, 18, 21, 22, 23]
-PCLK-PIN ::= is-s3 ? 39 : 25
-VSYNC-PIN ::= is-s3 ? 40 : 26
-HREF-PIN ::= is-s3 ? 41 : 33
-XCLK-PIN ::= is-s3 ? 48 : 32
-I2S-SCK ::= is-s3 ? 39 : 32
-I2S-WS ::= is-s3 ? 40 : 2
-I2S-TX ::= is-s3 ? 41 : 15
+PCLK-PIN ::= IS-S3 ? 39 : 25
+VSYNC-PIN ::= IS-S3 ? 40 : 26
+HREF-PIN ::= IS-S3 ? 41 : 33
+XCLK-PIN ::= IS-S3 ? 48 : 32
+SERVO-PIN ::= IS-S3 ? 5 : 27
+I2S-SCK ::= IS-S3 ? 39 : 32
+I2S-WS ::= IS-S3 ? 40 : 2
+I2S-TX ::= IS-S3 ? 41 : 15
 
 clock-byte data-pins/List pclk/gpio.Pin value/int -> none:
   for bit := 0; bit < 8; bit++:
@@ -104,18 +106,30 @@ test:
   check-pin := gpio.Pin DATA-PINS[0] --input
   check-pin.close
 
+  // Reject out-of-range pins and restricted flash pins for owned arguments.
+  expect-throw "INVALID_ARGUMENT":
+    dvp.Port --data=[64, 5, 13, 14, 18, 21, 22, 23] --pclk=PCLK-PIN --vsync=VSYNC-PIN --href=HREF-PIN --buffer-size=64
+  expect-throw "PERMISSION_DENIED":
+    dvp.Port
+        --data=[IS-S3 ? 26 : 6, 5, 13, 14, 18, 21, 22, 23]
+        --pclk=PCLK-PIN
+        --vsync=VSYNC-PIN
+        --href=HREF-PIN
+        --buffer-size=64
+
   // Verify I2S0 arbitration on classic ESP32.
-  if not is-s3:
+  if not IS-S3:
     test-i2s0-arbitration
 
-  // Verify raw capture, byte-swap, stride=2, nested lease guard, and neutering.
+  // Verify raw capture, prime sizes, overflow reject, concurrent stop, and borrowed VSYNC restore.
   test-raw-loopback
+  test-prime-and-state-transitions
   test-stride2-and-swap
 
-  // Verify variable-length JPEG capture, corrupt drop, and grab-latest ring policy.
+  // Verify variable-length JPEG capture, corrupt/overflow drop, and grab-latest ring policy.
   test-jpeg-loopback
 
-  // Verify PWM XCLK coexistence (20 MHz).
+  // Verify PWM XCLK coexistence (20 MHz + 50 Hz).
   test-pwm-coexistence
 
 test-i2s0-arbitration -> none:
@@ -200,6 +214,75 @@ test-raw-loopback -> none:
     finally:
       port.close
 
+test-prime-and-state-transitions -> none:
+  with-loopback-pins: | data-pins pclk vsync href |
+    // Pulse VSYNC *before* Port creation to ensure no stale/early IRQ state crashes.
+    pulse-blanking vsync href pclk
+    pulse-blanking vsync href pclk
+
+    port := dvp.Port.with-encoded-pins_
+        --data=data-pins
+        --pclk=pclk
+        --vsync=vsync
+        --href=href
+        --buffer-size=17
+        --buffer-count=2
+        --jpeg=false
+        --grab-latest=true
+    try:
+      // Unstarted port must fail immediately rather than hanging.
+      expect-throw "INVALID_STATE":
+        port.read-frame: null
+
+      port.start
+      sleep --ms=5
+      pulse-blanking vsync href pclk
+      sleep --ms=5
+
+      // Oversized 18-byte frame must be rejected cleanly.
+      oversized := ByteArray 18: it & 0xff
+      send-frame data-pins pclk vsync href oversized
+      sleep --ms=5
+
+      // Exact 17-byte prime frame must arrive cleanly.
+      prime := ByteArray 17: (it * 7 + 3) & 0xff
+      send-frame data-pins pclk vsync href prime
+      with-timeout --ms=2000:
+        port.read-frame: | bytes timestamp-us |
+          expect-equals prime bytes
+      expect port.dropped-frames >= 1
+
+      // Stopping while another task is blocked in read-frame must wake with INVALID_STATE.
+      reader-err := null
+      reader-done := monitor.Latch
+      task::
+        try:
+          reader-err = catch:
+            port.read-frame: null
+        finally:
+          reader-done.set true
+      sleep --ms=20
+      port.stop
+      with-timeout --ms=2000: reader-done.get
+      expect-equals "INVALID_STATE" reader-err
+
+      // Subsequent read-frame while stopped must fail immediately.
+      expect-throw "INVALID_STATE":
+        port.read-frame: null
+    finally:
+      port.close
+
+    // Verify borrowed VSYNC gpio.Pin ISR handler was restored on close.
+    vsync.set 0
+    edge-done := monitor.Latch
+    task::
+      with-timeout --ms=2000:
+        vsync.wait-for 1
+      edge-done.set true
+    sleep --ms=10
+    vsync.set 1
+    edge-done.get
+
 test-stride2-and-swap -> none:
   with-loopback-pins: | data-pins pclk vsync href |
     // 1. Byte-swap with stride 1.
@@ -255,6 +338,33 @@ test-stride2-and-swap -> none:
     finally:
       stride-port.close
 
+    // 3. Byte-stride 2 with byte-swap (extract odd Y bytes from UYVY-like pairs).
+    odd-port := dvp.Port.with-encoded-pins_
+        --data=data-pins
+        --pclk=pclk
+        --vsync=vsync
+        --href=href
+        --buffer-size=16
+        --buffer-count=2
+        --jpeg=false
+        --byte-stride=2
+        --byte-swap=true
+    try:
+      odd-port.start
+      sleep --ms=5
+      pulse-blanking vsync href pclk
+      sleep --ms=5
+
+      bus-bytes := ByteArray 32: (it % 2 == 1) ? (0x50 + it / 2) : 0x10
+      send-frame data-pins pclk vsync href bus-bytes
+      with-timeout --ms=2000:
+        odd-port.read-frame: | bytes timestamp-us |
+          expect-equals 16 bytes.size
+          for i := 0; i < 16; i++:
+            expect-equals (0x50 + i) bytes[i]
+    finally:
+      odd-port.close
+
 test-jpeg-loopback -> none:
   with-loopback-pins: | data-pins pclk vsync href |
     port := dvp.Port.with-encoded-pins_
@@ -276,6 +386,19 @@ test-jpeg-loopback -> none:
       corrupt := ByteArray 24: it + 1
       send-frame data-pins pclk vsync href corrupt
       sleep --ms=10
+
+      // Send an oversized JPEG (300 > 256) with an embedded EOI in the prefix; it must be dropped.
+      oversized-jpeg := ByteArray 300: 0x44
+      oversized-jpeg[0] = 0xff
+      oversized-jpeg[1] = 0xd8
+      oversized-jpeg[100] = 0xff
+      oversized-jpeg[101] = 0xd9
+      oversized-jpeg[298] = 0xff
+      oversized-jpeg[299] = 0xd9
+      drops-before := port.dropped-frames
+      send-frame data-pins pclk vsync href oversized-jpeg
+      sleep --ms=10
+      expect port.dropped-frames > drops-before
 
       // Send 3 valid variable-length JPEG frames into a 3-slot ring with grab-latest=true
       // (1 slot holds the next incoming capture, leaving f2 and f3 queued while f1 is dropped).
@@ -316,9 +439,14 @@ test-jpeg-loopback -> none:
       port.close
 
 test-pwm-coexistence -> none:
+  // Start low-frequency 50 Hz PWM first, then 20 MHz XCLK PWM to verify high-speed
+  // clock selection + close/reopen timer deconfiguration.
+  servo-gen := pwm.Pwm --frequency=50
+  servo := servo-gen.start SERVO-PIN --duty-factor=0.1
   generator := pwm.Pwm --frequency=20_000_000
   xclk := generator.start XCLK-PIN --duty-factor=0.5
   try:
+    expect servo-gen.frequency == 50
     expect generator.frequency >= 10_000_000
     with-loopback-pins: | data-pins pclk vsync href |
       port := dvp.Port.with-encoded-pins_
@@ -344,3 +472,16 @@ test-pwm-coexistence -> none:
   finally:
     xclk.close
     generator.close
+    servo.close
+    servo-gen.close
+
+  // Verify deconfigure allows clean close and reopen in reverse order.
+  servo-gen2 := pwm.Pwm --frequency=50
+  servo2 := servo-gen2.start SERVO-PIN --duty-factor=0.2
+  servo2.close
+  servo-gen2.close
+  gen2 := pwm.Pwm --frequency=20_000_000
+  xclk2 := gen2.start XCLK-PIN --duty-factor=0.5
+  expect gen2.frequency >= 10_000_000
+  xclk2.close
+  gen2.close

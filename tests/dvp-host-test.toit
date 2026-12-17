@@ -29,6 +29,18 @@ main:
   expect-throw "INVALID_ARGUMENT":
     dvp.Port --data=VALID-DATA --pclk=25 --vsync=25 --href=27 --buffer-size=64
 
+  // Out-of-range (>= 64) pin numbers.
+  expect-throw "INVALID_ARGUMENT":
+    dvp.Port --data=[64, 13, 14, 18, 19, 21, 22, 23] --pclk=25 --vsync=26 --href=27 --buffer-size=64
+  expect-throw "INVALID_ARGUMENT":
+    dvp.Port --data=VALID-DATA --pclk=64 --vsync=26 --href=27 --buffer-size=64
+
+  // Invalid byte-swap combinations.
+  expect-throw "INVALID_ARGUMENT":
+    dvp.Port --data=VALID-DATA --pclk=25 --vsync=26 --href=27 --buffer-size=64 --jpeg=true --byte-swap=true
+  expect-throw "INVALID_ARGUMENT":
+    dvp.Port --data=VALID-DATA --pclk=25 --vsync=26 --href=27 --buffer-size=17 --byte-swap=true
+
   // Invalid buffer sizes, buffer counts, and byte strides.
   expect-throw "INVALID_ARGUMENT":
     dvp.Port --data=VALID-DATA --pclk=25 --vsync=26 --href=27 --buffer-size=8

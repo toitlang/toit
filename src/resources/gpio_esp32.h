@@ -62,6 +62,13 @@ static inline void gpio_pool_put_mask(uint64_t mask) {
   }
 }
 
+// Returns whether `num` is a flash/PSRAM pin restricted by default on this chip.
+bool gpio_is_restricted_pin(int num);
+
+// Restores the standard Toit GPIO ISR handler on `pin` (e.g. after a peripheral
+// borrowed a `gpio.Pin` and installed its own ISR handler).
+void gpio_restore_pin_isr_handler(int pin);
+
 // Reserves a set of GPIO pins for a single peripheral transactionally.
 //
 // Decode each encoded pin with `decode_and_take`. If any reservation fails the
