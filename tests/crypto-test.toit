@@ -694,6 +694,18 @@ aead-security-test:
   finally:
     aead-close_ reuse-dec
 
+  // Single-shot `AesGcm.decrypt` must close the instance so a fixed-(key, IV)
+  // decryptor cannot be accidentally reused (even after `INVALID_SIGNATURE`).
+  single-dec := AesGcm.decryptor key iv
+  expect-equals plaintext (single-dec.decrypt ciphertext)
+  expect-throw "ALREADY_CLOSED": single-dec.decrypt ciphertext
+
+  bad-ct := ciphertext.copy
+  bad-ct[bad-ct.size - 1] ^= 0x01
+  bad-dec := AesGcm.decryptor key iv
+  expect-throw "INVALID_SIGNATURE": bad-dec.decrypt bad-ct
+  expect-throw "ALREADY_CLOSED": bad-dec.decrypt ciphertext
+
   // 5. ECIES encryption must use CSPRNG nonces and round-trip.
   kp := ec.EcKeyPair.generate
   ct1 := ec.Ecies.encrypt "secret payload" kp.public-key
