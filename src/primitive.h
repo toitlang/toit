@@ -88,7 +88,6 @@ namespace toit {
 
 #define MODULE_DVP(PRIMITIVE)                \
   PRIMITIVE(init, 0)                         \
-  PRIMITIVE(close, 1)                        \
   PRIMITIVE(create, 9)                       \
   PRIMITIVE(destroy, 2)                      \
   PRIMITIVE(start, 1)                        \

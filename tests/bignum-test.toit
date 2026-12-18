@@ -152,6 +152,10 @@ test-exp-mod:
           325D24D6A3C12710F10A09FA08AB87"""
   expect X == U
 
+  // Invalid modulus inputs must report INVALID_ARGUMENT rather than MALLOC_FAILED.
+  expect-equals "INVALID_ARGUMENT" (catch: mod-exp (Bignum.hex "02") (Bignum.hex "03") (Bignum.hex "00"))
+  expect-equals "INVALID_ARGUMENT" (catch: mod-exp (Bignum.hex "02") (Bignum.hex "03") (Bignum.hex "-05"))
+
 test-equality:
   four-0 := Bignum.hex "0000"
   expect-equals four-0 0

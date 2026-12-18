@@ -42,7 +42,7 @@ bool gpio_pool_take(int num);
 void gpio_pool_put(int num);
 
 // Decodes an encoded pin value.
-// Returns the GPIO number, or -1 for "no pin".
+// Returns the GPIO number, -1 for "no pin", or -2 for an invalid encoding.
 // Sets `*owned` to true when the caller must reserve the pin and release it
 // again when done (encoded >= 0); false for a deprecated `gpio.Pin`.
 static inline int gpio_decode_pin(int encoded, bool* owned) {
@@ -51,7 +51,8 @@ static inline int gpio_decode_pin(int encoded, bool* owned) {
     return encoded;
   }
   *owned = false;
-  if (encoded == -1 || encoded < -65) return -1;
+  if (encoded == -1) return -1;
+  if (encoded < -65) return -2;
   return -encoded - 2;
 }
 
@@ -91,11 +92,12 @@ class GpioPinReserver {
     bool owned;
     int num = gpio_decode_pin(encoded, &owned);
     if (owned_out) *owned_out = owned;
+    if (encoded == -1) return -1;
+    if (num < 0 || num >= 64) {
+      *ok = false;
+      return -2;
+    }
     if (owned) {
-      if (num < 0 || num >= 64) {
-        *ok = false;
-        return -1;
-      }
       if (!gpio_pool_take(num)) {
         *ok = false;
         return -1;

@@ -208,20 +208,27 @@ PRIMITIVE(init) {
 
   if (frequency <= 0 || frequency > max_frequency) FAIL(OUT_OF_BOUNDS);
 
-  // Prefer the high-speed clock (APB/PLL_DIV, typically 80 MHz) whenever it can
-  // reach both `max_frequency` and `frequency`. On chips where low-speed timers
-  // share one global slow clock, this allows low-frequency PWM channels (e.g.
-  // 50 Hz servos) and multi-megahertz clock channels (e.g. 20 MHz XCLK) to
-  // coexist instead of locking the global clock to RC_FAST.
-  ledc_clk_cfg_t clk_cfg = kHighSpeedClk;
+  // On ESP32-S3 with DVP enabled, prefer the high-speed APB clock so a low-frequency
+  // timer (e.g. 50 Hz servo) does not lock the shared slow clock to RC_FAST and
+  // prevent 20 MHz camera XCLK from coexisting. On all other targets (including
+  // C3/C6/H2/S2/P4), prefer kDefaultClk (RC_FAST_CLK on non-ESP32, preserving
+  // light-sleep PWM) and fall back to kHighSpeedClk only when needed.
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_TOIT_ENABLE_DVP)
+  ledc_clk_cfg_t primary_clk = kHighSpeedClk;
+  ledc_clk_cfg_t secondary_clk = kDefaultClk;
+#else
+  ledc_clk_cfg_t primary_clk = kDefaultClk;
+  ledc_clk_cfg_t secondary_clk = kHighSpeedClk;
+#endif
+  ledc_clk_cfg_t clk_cfg = primary_clk;
   uint32 resolution_bits = 0;
   bool out_of_bounds = false;
   esp_err_t err = query_clock_resolution(clk_cfg, frequency, max_frequency, &resolution_bits, &out_of_bounds);
   if (err != ESP_OK) return Primitive::os_error(err, process);
 
   if (out_of_bounds) {
-    if (kHighSpeedClk == kDefaultClk) FAIL(OUT_OF_BOUNDS);
-    clk_cfg = kDefaultClk;
+    if (secondary_clk == primary_clk) FAIL(OUT_OF_BOUNDS);
+    clk_cfg = secondary_clk;
     err = query_clock_resolution(clk_cfg, frequency, max_frequency, &resolution_bits, &out_of_bounds);
     if (err != ESP_OK) return Primitive::os_error(err, process);
     if (out_of_bounds) FAIL(OUT_OF_BOUNDS);
@@ -244,12 +251,13 @@ PRIMITIVE(init) {
   };
 
   err = ledc_timer_config(&config);
-  if (err == ESP_FAIL && clk_cfg != kDefaultClk) {
-    // Another active timer already locked the shared slow clock to kDefaultClk
-    // (e.g. an ultra-low-frequency RC_FAST timer). Fall back if possible.
+  if (err == ESP_FAIL && secondary_clk != primary_clk) {
+    // Another active timer already locked the shared slow clock to the alternate
+    // clock source. Fall back if the alternate clock can satisfy the request.
+    ledc_clk_cfg_t alt_clk = (clk_cfg == primary_clk) ? secondary_clk : primary_clk;
     uint32 fallback_bits = 0;
     bool fallback_oob = false;
-    esp_err_t qerr = query_clock_resolution(kDefaultClk, frequency, max_frequency, &fallback_bits, &fallback_oob);
+    esp_err_t qerr = query_clock_resolution(alt_clk, frequency, max_frequency, &fallback_bits, &fallback_oob);
     if (qerr != ESP_OK) {
       ledc_timers.put(timer);
       return Primitive::os_error(qerr, process);
@@ -258,7 +266,7 @@ PRIMITIVE(init) {
       ledc_timers.put(timer);
       FAIL(OUT_OF_BOUNDS);
     }
-    clk_cfg = kDefaultClk;
+    clk_cfg = alt_clk;
     resolution_bits = fallback_bits;
     config.duty_resolution = static_cast<ledc_timer_bit_t>(resolution_bits);
     config.clk_cfg = clk_cfg;

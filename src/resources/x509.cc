@@ -170,7 +170,7 @@ PRIMITIVE(parse) {
   if (result) return result;  // Error.
   bool in_flash = reinterpret_cast<const HeapObject*>(data)->on_program_heap(process);
   result = resource_group->parse(process, data, length, in_flash);
-  if (needs_delete) delete data;
+  if (needs_delete) delete[] data;
   return result;
 }
 

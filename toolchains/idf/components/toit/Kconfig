@@ -253,7 +253,7 @@ menu "Toit"
 
         config TOIT_ENABLE_DVP
             boolean "Enable parallel DVP camera capture on ESP32"
-            default "y" if IDF_TARGET_ESP32S3 || (IDF_TARGET_ESP32 && SPIRAM)
+            default "y" if IDF_TARGET_ESP32 || IDF_TARGET_ESP32S3
             default "n"
             depends on IDF_TARGET_ESP32 || SOC_LCDCAM_CAM_SUPPORTED
             select GDMA_ISR_HANDLER_IN_IRAM if SOC_GDMA_SUPPORTED

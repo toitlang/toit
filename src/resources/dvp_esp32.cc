@@ -215,6 +215,7 @@ class DvpResource : public EventQueueResource {
               int href_pin,
               bool vsync_owned)
       : EventQueueResource(group, event_queue)
+      , process_(group->process())
       , heap_(group->process()->object_heap())
       , leased_view_(group->process()->null_object())
       , buffer_size_(buffer_size)
@@ -297,11 +298,11 @@ class DvpResource : public EventQueueResource {
   void signal_from_task(word event);
 
   int IRAM_ATTR claim_capture_slot_locked();
-  void IRAM_ATTR publish_captured_slot_locked(int slot, size_t len, int64 ts_us, bool need_sync);
+  void IRAM_ATTR publish_captured_slot_locked(int slot, size_t len, int64 ts_us, bool need_sync, bool validated);
   void IRAM_ATTR abort_capture_slot_locked(int slot, bool count_drop);
   void return_slot_free(int slot, bool count_drop);
 
-  bool allocate_frame_slots();
+  Object* allocate_frame_slots(Process* process);
   void free_frame_slots();
   esp_err_t init_hw(const bool* data_owned, bool pclk_owned, bool vsync_owned, bool href_owned);
   void deinit_hw();
@@ -334,8 +335,10 @@ class DvpResource : public EventQueueResource {
   void resume_if_waiting_on_slot();
 #endif
 
+  Process* process_;
   ObjectHeap* heap_;
   HeapRoot leased_view_;
+  size_t tracked_external_bytes_ = 0;
   const size_t buffer_size_;
   const int buffer_count_;
   const int byte_stride_;
@@ -391,6 +394,7 @@ class DvpResource : public EventQueueResource {
   bool has_swap_carry_ = false;
   uint8_t last_sample2_ = 0;
   bool has_last_sample2_ = false;
+  volatile bool hw_queue_overflow_ = false;
 #elif defined(CONFIG_SOC_LCDCAM_CAM_SUPPORTED)
   bool lcdcam_claimed_ = false;
   bool cam_bus_acquired_ = false;
@@ -401,6 +405,8 @@ class DvpResource : public EventQueueResource {
   cam_hal_context_t hal_ = {};
   gdma_channel_handle_t dma_chan_ = null;
   DvpDmaDesc* descs_ = null;
+  uint8_t* overflow_buf_ = null;
+  size_t overflow_buf_size_ = 0;
   size_t desc_count_ = 0;
   size_t desc_alloc_size_ = 0;
   size_t max_desc_size_ = 0;
@@ -508,11 +514,12 @@ int DvpResource::claim_capture_slot_locked() {
 void DvpResource::publish_captured_slot_locked(int slot,
                                                         size_t len,
                                                         int64 ts_us,
-                                                        bool need_sync) {
+                                                        bool need_sync,
+                                                        bool validated) {
   slots_[slot].length = len;
   slots_[slot].timestamp_us = ts_us;
   slots_[slot].cpu_synced = !need_sync;
-  slots_[slot].validated = false;
+  slots_[slot].validated = validated;
   slots_[slot].compacted = false;
   slots_[slot].state = SlotState::READY;
   if (capturing_slot_ == slot) capturing_slot_ = -1;
@@ -602,6 +609,17 @@ void DvpResource::free_frame_slots() {
       slots_[i].buf = null;
       slots_[i].alloc_size = 0;
     }
+  }
+#if defined(CONFIG_SOC_LCDCAM_CAM_SUPPORTED)
+  if (overflow_buf_ != null) {
+    heap_caps_free(overflow_buf_);
+    overflow_buf_ = null;
+    overflow_buf_size_ = 0;
+  }
+#endif
+  if (tracked_external_bytes_ > 0) {
+    process_->unregister_external_allocation(static_cast<word>(tracked_external_bytes_));
+    tracked_external_bytes_ = 0;
   }
 }
 
@@ -842,9 +860,8 @@ Object* DvpResource::create(DvpResourceGroup* group,
     return Primitive::os_error(err, process);
   }
 
-  if (!resource->allocate_frame_slots()) {
-    FAIL(MALLOC_FAILED);
-  }
+  Object* alloc_err = resource->allocate_frame_slots(process);
+  if (alloc_err != null) return alloc_err;
 
   *out_resource = resource;
   resource = null;
@@ -853,7 +870,12 @@ Object* DvpResource::create(DvpResourceGroup* group,
 
 #if defined(CONFIG_IDF_TARGET_ESP32)
 
-bool DvpResource::allocate_frame_slots() {
+Object* DvpResource::allocate_frame_slots(Process* process) {
+  if (buffer_size_ > static_cast<size_t>(INT_MAX / buffer_count_)) FAIL(OUT_OF_RANGE);
+  size_t total_bytes = buffer_size_ * static_cast<size_t>(buffer_count_);
+  if (!process->should_allow_external_allocation(static_cast<word>(total_bytes))) {
+    FAIL(ALLOCATION_FAILED);
+  }
   for (int i = 0; i < buffer_count_; i++) {
     uint8_t* ptr = static_cast<uint8_t*>(
         heap_caps_malloc(buffer_size_, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -863,14 +885,16 @@ bool DvpResource::allocate_frame_slots() {
     }
     if (ptr == null) {
       free_frame_slots();
-      return false;
+      FAIL(MALLOC_FAILED);
     }
     slots_[i].buf = ptr;
     slots_[i].alloc_size = buffer_size_;
     slots_[i].align = 1;
     slots_[i].state = SlotState::FREE;
   }
-  return true;
+  tracked_external_bytes_ = total_bytes;
+  process_->register_external_allocation(static_cast<word>(tracked_external_bytes_));
+  return null;
 }
 
 void DvpResource::configure_i2s0_peripheral() {
@@ -884,6 +908,7 @@ void DvpResource::configure_i2s0_peripheral() {
   I2S0.lc_conf.ahbm_fifo_rst = 0;
   I2S0.lc_conf.ahbm_rst = 1;
   I2S0.lc_conf.ahbm_rst = 0;
+  I2S0.lc_conf.check_owner = 1;
 
   I2S0.conf.rx_slave_mod = 1;
   I2S0.conf.rx_right_first = 0;
@@ -1000,7 +1025,9 @@ void DvpResource::vsync_isr(void* arg) {
 
   BaseType_t higher_priority_woken = pdFALSE;
   uint8_t ev = static_cast<uint8_t>(HwEvent::VSYNC);
-  xQueueSendFromISR(self->hw_queue_, &ev, &higher_priority_woken);
+  if (xQueueSendFromISR(self->hw_queue_, &ev, &higher_priority_woken) != pdTRUE) {
+    __atomic_store_n(&self->hw_queue_overflow_, true, __ATOMIC_RELEASE);
+  }
   if (higher_priority_woken == pdTRUE) portYIELD_FROM_ISR();
 }
 
@@ -1014,7 +1041,9 @@ void DvpResource::i2s_dma_isr(void* arg) {
   if (status.in_suc_eof) {
     BaseType_t higher_priority_woken = pdFALSE;
     uint8_t ev = static_cast<uint8_t>(HwEvent::EOF_CHUNK);
-    xQueueSendFromISR(self->hw_queue_, &ev, &higher_priority_woken);
+    if (xQueueSendFromISR(self->hw_queue_, &ev, &higher_priority_woken) != pdTRUE) {
+      __atomic_store_n(&self->hw_queue_overflow_, true, __ATOMIC_RELEASE);
+    }
     if (higher_priority_woken == pdTRUE) portYIELD_FROM_ISR();
   }
 }
@@ -1099,6 +1128,7 @@ void DvpResource::reset_dma_ring() {
 }
 
 void DvpResource::start_i2s0_capture() {
+  __atomic_store_n(&hw_queue_overflow_, false, __ATOMIC_RELEASE);
   reset_dma_ring();
   I2S0.conf.rx_start = 0;
   I2S0.int_ena.in_suc_eof = 0;
@@ -1113,6 +1143,7 @@ void DvpResource::start_i2s0_capture() {
   I2S0.lc_conf.ahbm_fifo_rst = 0;
   I2S0.lc_conf.ahbm_rst = 1;
   I2S0.lc_conf.ahbm_rst = 0;
+  I2S0.lc_conf.check_owner = 1;
 
   I2S0.rx_eof_num = static_cast<uint32_t>(eof_words_);
   I2S0.in_link.addr = reinterpret_cast<uint32_t>(&dma_descs_[0]) & 0xfffff;
@@ -1292,11 +1323,12 @@ void DvpResource::finish_i2s0_frame(int* capturing_slot,
   } else {
     ok = (final_len == buffer_size_ && bus_bytes_seen_ == raw_bus_size_);
   }
-  if (dma_overrun) ok = false;
+  bool queue_overflow = __atomic_exchange_n(&hw_queue_overflow_, false, __ATOMIC_ACQ_REL);
+  if (dma_overrun || queue_overflow) ok = false;
 
   portENTER_CRITICAL(&spinlock_);
   if (ok) {
-    publish_captured_slot_locked(slot, final_len, ts_us, /*need_sync=*/false);
+    publish_captured_slot_locked(slot, final_len, ts_us, /*need_sync=*/false, /*validated=*/true);
   } else {
     abort_capture_slot_locked(slot, true);
   }
@@ -1407,6 +1439,7 @@ void DvpResource::worker_loop() {
         }
         portENTER_CRITICAL(&spinlock_);
         active_slot = claim_capture_slot_locked();
+        if (active_slot < 0) dropped_frames_++;
         portEXIT_CRITICAL(&spinlock_);
         if (active_slot >= 0) {
           written = 0;
@@ -1439,7 +1472,7 @@ Object* DvpResource::start(Process* process) {
   }
 
   portENTER_CRITICAL(&spinlock_);
-  pending_event_ &= ~(kDvpFrameReadyState | kDvpStoppedState);
+  pending_event_ &= ~kDvpFrameReadyState;
   portEXIT_CRITICAL(&spinlock_);
 
   worker_init_err_ = ESP_OK;
@@ -1515,7 +1548,7 @@ void DvpResource::stop() {
 
 #elif defined(CONFIG_SOC_LCDCAM_CAM_SUPPORTED)
 
-bool DvpResource::allocate_frame_slots() {
+Object* DvpResource::allocate_frame_slots(Process* process) {
   size_t psram_cache_align = 64;
   esp_cache_get_alignment(MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA, &psram_cache_align);
   psram_align_ = Utils::max(Utils::max(psram_align_, psram_cache_align), static_cast<size_t>(64));
@@ -1526,6 +1559,14 @@ bool DvpResource::allocate_frame_slots() {
 #endif
   int_align_ = Utils::max(Utils::max(int_align_, int_cache_align), static_cast<size_t>(4));
 
+  size_t max_slot_bytes = align_up(raw_bus_size_, psram_align_);
+  if (max_slot_bytes > static_cast<size_t>(INT_MAX / buffer_count_)) FAIL(OUT_OF_RANGE);
+  size_t estimated_total = max_slot_bytes * static_cast<size_t>(buffer_count_);
+  if (!process->should_allow_external_allocation(static_cast<word>(estimated_total))) {
+    FAIL(ALLOCATION_FAILED);
+  }
+
+  size_t allocated_bytes = 0;
   for (int i = 0; i < buffer_count_; i++) {
     size_t align = psram_align_;
     size_t alloc_size = align_up(raw_bus_size_, align);
@@ -1539,28 +1580,46 @@ bool DvpResource::allocate_frame_slots() {
     }
     if (ptr == null) {
       free_frame_slots();
-      return false;
+      FAIL(MALLOC_FAILED);
     }
     if (esp_cache_get_line_size_by_addr(ptr) > 0) {
       esp_err_t sync_err = esp_cache_msync(ptr, alloc_size, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
       if (sync_err != ESP_OK) {
         heap_caps_free(ptr);
         free_frame_slots();
-        return false;
+        return Primitive::os_error(sync_err, process);
       }
     }
     slots_[i].buf = ptr;
     slots_[i].alloc_size = alloc_size;
     slots_[i].align = align;
     slots_[i].state = SlotState::FREE;
+    allocated_bytes += alloc_size;
   }
 
-  // Allocate GDMA descriptor array large enough for the maximum slot size.
+  // Allocate a cache-aligned slack/overflow buffer appended as a trailing DMA
+  // descriptor so exact-sized raw frames do not trigger on_descr_empty before
+  // VSYNC EOF arrives, while genuine overruns spill into it and are rejected.
+  overflow_buf_size_ = Utils::max(int_align_, static_cast<size_t>(64));
+  overflow_buf_ = static_cast<uint8_t*>(
+      heap_caps_aligned_alloc(overflow_buf_size_, overflow_buf_size_, DVP_GDMA_DESC_CAPS));
+  if (overflow_buf_ == null) {
+    free_frame_slots();
+    FAIL(MALLOC_FAILED);
+  }
+  if (esp_cache_get_line_size_by_addr(overflow_buf_) > 0) {
+    esp_err_t sync_err = esp_cache_msync(overflow_buf_, overflow_buf_size_, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+    if (sync_err != ESP_OK) {
+      free_frame_slots();
+      return Primitive::os_error(sync_err, process);
+    }
+  }
+
+  // Allocate GDMA descriptor array large enough for the maximum slot size + 1 slack descriptor.
   size_t min_align = Utils::min(psram_align_, int_align_);
   max_desc_size_ = align_down(DMA_DESCRIPTOR_BUFFER_MAX_SIZE_4B_ALIGNED, psram_align_);
   if (max_desc_size_ < min_align) max_desc_size_ = DMA_DESCRIPTOR_BUFFER_MAX_SIZE_4B_ALIGNED;
-  size_t max_slot_bytes = align_up(raw_bus_size_, psram_align_);
-  desc_count_ = dma_desc_get_required_num(max_slot_bytes, max_desc_size_);
+  desc_count_ = dma_desc_get_required_num(max_slot_bytes, max_desc_size_) + 1;
   size_t desc_align = alignof(DvpDmaDesc);
   esp_cache_get_alignment(DVP_GDMA_DESC_CAPS, &desc_align);
   desc_align = Utils::max(desc_align, alignof(DvpDmaDesc));
@@ -1569,10 +1628,12 @@ bool DvpResource::allocate_frame_slots() {
       heap_caps_aligned_alloc(desc_align, desc_alloc_size_, DVP_GDMA_DESC_CAPS));
   if (descs_ == null) {
     free_frame_slots();
-    return false;
+    FAIL(MALLOC_FAILED);
   }
   memset(descs_, 0, desc_alloc_size_);
-  return true;
+  tracked_external_bytes_ = allocated_bytes;
+  process_->register_external_allocation(static_cast<word>(tracked_external_bytes_));
+  return null;
 }
 
 esp_err_t DvpResource::init_hw(const bool* data_owned,
@@ -1764,7 +1825,9 @@ void DvpResource::arm_gdma_isr_locked(int slot) {
   size_t remaining = slots_[slot].alloc_size;
   size_t chunk_max = max_desc_size_;
   size_t idx = 0;
-  while (remaining > 0 && idx < desc_count_) {
+  // Reserve the final descriptor for overflow_buf_ so exact-sized raw frames do
+  // not hit on_descr_empty before VSYNC end-of-frame arrives.
+  while (remaining > 0 && idx + 1 < desc_count_) {
     size_t node_size = Utils::min(remaining, chunk_max);
     descs_[idx].dw0.size = node_size;
     descs_[idx].dw0.length = 0;
@@ -1772,11 +1835,18 @@ void DvpResource::arm_gdma_isr_locked(int slot) {
     descs_[idx].dw0.suc_eof = 0;
     descs_[idx].dw0.owner = DMA_DESCRIPTOR_BUFFER_OWNER_DMA;
     descs_[idx].buffer = ptr;
-    descs_[idx].next = (remaining > node_size && idx + 1 < desc_count_) ? &descs_[idx + 1] : null;
+    descs_[idx].next = &descs_[idx + 1];
     ptr += node_size;
     remaining -= node_size;
     idx++;
   }
+  descs_[idx].dw0.size = overflow_buf_size_;
+  descs_[idx].dw0.length = 0;
+  descs_[idx].dw0.err_eof = 0;
+  descs_[idx].dw0.suc_eof = 0;
+  descs_[idx].dw0.owner = DMA_DESCRIPTOR_BUFFER_OWNER_DMA;
+  descs_[idx].buffer = overflow_buf_;
+  descs_[idx].next = null;
 
   if (esp_cache_get_line_size_by_addr(descs_) > 0) {
     esp_cache_msync(descs_, desc_alloc_size_, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
@@ -1805,6 +1875,8 @@ void DvpResource::lcdcam_vsync_isr(void* arg) {
       cam_ll_enable_interrupt(self->hal_.hw, kLcdCamVsyncIntMask, false);
     }
     self->arm_gdma_isr_locked(slot);
+  } else {
+    self->dropped_frames_++;
   }
   portEXIT_CRITICAL_ISR(&self->spinlock_);
 }
@@ -1854,7 +1926,7 @@ bool DvpResource::gdma_eof_isr(gdma_channel_handle_t dma_chan,
   }
 
   if (length_ok) {
-    self->publish_captured_slot_locked(finished_slot, recv_len, ts_us, /*need_sync=*/true);
+    self->publish_captured_slot_locked(finished_slot, recv_len, ts_us, /*need_sync=*/true, /*validated=*/false);
     notify = true;
   } else {
     self->abort_capture_slot_locked(finished_slot, true);
@@ -1933,7 +2005,7 @@ Object* DvpResource::start(Process* process) {
   running_ = true;
   sync_state_ = SyncState::WAIT_VSYNC;
   capturing_slot_ = -1;
-  pending_event_ &= ~(kDvpFrameReadyState | kDvpStoppedState);
+  pending_event_ &= ~kDvpFrameReadyState;
   cam_ll_stop(hal_.hw);
   gdma_stop(dma_chan_);
   cam_ll_clear_interrupt_status(hal_.hw, kLcdCamVsyncIntMask);
@@ -1986,13 +2058,6 @@ PRIMITIVE(init) {
 
   proxy->set_external_address(group);
   return proxy;
-}
-
-PRIMITIVE(close) {
-  ARGS(DvpResourceGroup, group);
-  group->tear_down();
-  group_proxy->clear_external_address();
-  return process->null_object();
 }
 
 static Object* validate_encoded_pin(word encoded, Process* process) {

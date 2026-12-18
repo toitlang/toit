@@ -94,7 +94,7 @@ static ByteArray* init_common(Process* process, const char* mount_point,
     return null;
   }
 
-  char* mount_point_buffer = static_cast<char*>(malloc(strlen(mount_point)));
+  char* mount_point_buffer = static_cast<char*>(malloc(strlen(mount_point) + 1));
   if (!mount_point_buffer) {
     *error = Primitive::mark_as_error(process->program()->malloc_failed());
     return null;

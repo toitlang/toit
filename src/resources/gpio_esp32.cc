@@ -244,31 +244,38 @@ void GpioResourceGroup::on_unregister_resource(Resource* r) {
 }
 
 void GpioResourceGroup::restore_pin_isr_handler(int pin) {
-  Locker locker(EventQueueEventSource::instance()->mutex());
   bool found = false;
   bool enable_intr = false;
-  for (auto r : EventQueueEventSource::instance()->resources()) {
-    auto eq = static_cast<EventQueueResource*>(r);
-    if (eq->check_gpio(pin)) {
-      found = true;
-      enable_intr = static_cast<GpioResource*>(eq)->has_interrupt_listeners();
-      break;
+  {
+    Locker locker(EventQueueEventSource::instance()->mutex());
+    for (auto r : EventQueueEventSource::instance()->resources()) {
+      auto eq = static_cast<EventQueueResource*>(r);
+      if (eq->check_gpio(pin)) {
+        found = true;
+        enable_intr = static_cast<GpioResource*>(eq)->has_interrupt_listeners();
+        break;
+      }
     }
   }
-  if (!found) return;
   struct RestoreCtx {
     int pin;
+    bool found;
     bool enable_intr;
-  } ctx{pin, enable_intr};
+  } ctx{pin, found, enable_intr};
   SystemEventSource::instance()->run([&ctx]() -> void {
     gpio_num_t gpio = static_cast<gpio_num_t>(ctx.pin);
     FATAL_IF_NOT_ESP_OK(gpio_intr_disable(gpio));
-    FATAL_IF_NOT_ESP_OK(gpio_set_intr_type(gpio, GPIO_INTR_ANYEDGE));
-    FATAL_IF_NOT_ESP_OK(gpio_isr_handler_add(gpio, isr_handler, reinterpret_cast<void*>(gpio)));
-    if (ctx.enable_intr) {
-      FATAL_IF_NOT_ESP_OK(gpio_intr_enable(gpio));
+    if (ctx.found) {
+      FATAL_IF_NOT_ESP_OK(gpio_set_intr_type(gpio, GPIO_INTR_ANYEDGE));
+      FATAL_IF_NOT_ESP_OK(gpio_isr_handler_add(gpio, isr_handler, reinterpret_cast<void*>(gpio)));
+      if (ctx.enable_intr) {
+        FATAL_IF_NOT_ESP_OK(gpio_intr_enable(gpio));
+      } else {
+        FATAL_IF_NOT_ESP_OK(gpio_intr_disable(gpio));
+      }
     } else {
-      FATAL_IF_NOT_ESP_OK(gpio_intr_disable(gpio));
+      FATAL_IF_NOT_ESP_OK(gpio_set_intr_type(gpio, GPIO_INTR_DISABLE));
+      gpio_isr_handler_remove(gpio);
     }
   });
 }

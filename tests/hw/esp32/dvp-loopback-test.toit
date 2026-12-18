@@ -16,14 +16,16 @@ main:
   run-test: test
 
 IS-S3 ::= system.architecture == system.ARCHITECTURE-ESP32S3
+// Classic ESP32 pins avoid the HW test rig's direct IO26-IO33 wire and
+// resistor-coupled pairs (12-14-32-25, 18-19-21) within the active loopback set.
 DATA-PINS ::= IS-S3
     ? [6, 7, 8, 11, 14, 15, 16, 18]
-    : [4, 5, 13, 14, 18, 21, 22, 23]
+    : [2, 4, 5, 13, 15, 21, 22, 23]
 PCLK-PIN ::= IS-S3 ? 39 : 25
 VSYNC-PIN ::= IS-S3 ? 40 : 26
-HREF-PIN ::= IS-S3 ? 41 : 33
+HREF-PIN ::= IS-S3 ? 41 : 27
 XCLK-PIN ::= IS-S3 ? 48 : 32
-SERVO-PIN ::= IS-S3 ? 5 : 27
+SERVO-PIN ::= IS-S3 ? 5 : 19
 I2S-SCK ::= IS-S3 ? 39 : 32
 I2S-WS ::= IS-S3 ? 40 : 2
 I2S-TX ::= IS-S3 ? 41 : 15
@@ -265,6 +267,23 @@ test-prime-and-state-transitions -> none:
       port.stop
       with-timeout --ms=2000: reader-done.get
       expect-equals "INVALID_STATE" reader-err
+
+      // Stopping and immediately restarting without yielding must still wake a blocked reader.
+      port.start
+      reader2-err := null
+      reader2-done := monitor.Latch
+      task::
+        try:
+          reader2-err = catch:
+            port.read-frame: null
+        finally:
+          reader2-done.set true
+      sleep --ms=20
+      port.stop
+      port.start
+      with-timeout --ms=2000: reader2-done.get
+      expect-equals "INVALID_STATE" reader2-err
+      port.stop
 
       // Subsequent read-frame while stopped must fail immediately.
       expect-throw "INVALID_STATE":

@@ -15,8 +15,7 @@
 
 #pragma once
 
-#define MBEDTLS_ALLOW_PRIVATE_ACCESS
-#include <mbedtls/private/aes.h>
+#include <psa/crypto.h>
 
 #include "top.h"
 #include "resource.h"
@@ -27,21 +26,26 @@ namespace toit {
 /**
   Super context class of the AES ciphers.
   This superclass is used for ECB ciphers, as
-  it uses nothing but the context_ supplied here.
-  Other ciphers in the AES family also uses the
-  context, but may need additional data to
+  it uses nothing but the PSA key handle supplied here.
+  Other ciphers in the AES family also use the
+  key handle, but may need additional data to
   function. The other AES cipher context
   classes should therefore inherit from this one.
 */
 class AesContext : public SimpleResource {
  public:
   TAG(AesContext);
-  AesContext(SimpleResourceGroup* group, const Blob* key, bool encrypt);
+  AesContext(SimpleResourceGroup* group, mbedtls_svc_key_id_t key_id, bool encrypt);
   virtual ~AesContext();
 
   static constexpr uint8 AES_BLOCK_SIZE = 16;
 
-  mbedtls_aes_context context_;
+  mbedtls_svc_key_id_t key_id() const { return key_id_; }
+  bool is_encrypt() const { return encrypt_; }
+
+ private:
+  mbedtls_svc_key_id_t key_id_;
+  bool encrypt_;
 };
 
 /*
@@ -53,7 +57,7 @@ class AesContext : public SimpleResource {
 class AesCbcContext : public AesContext {
  public:
   TAG(AesCbcContext);
-  AesCbcContext(SimpleResourceGroup* group, const Blob* key, const uint8* iv, bool encrypt);
+  AesCbcContext(SimpleResourceGroup* group, mbedtls_svc_key_id_t key_id, const uint8* iv, bool encrypt);
 
   uint8 iv_[AES_BLOCK_SIZE];
 };

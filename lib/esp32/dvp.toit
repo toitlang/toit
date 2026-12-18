@@ -9,9 +9,9 @@ import monitor show Mutex ResourceState_
 8-bit parallel Digital Video Port (DVP) camera capture for ESP32 targets.
 
 This module exposes the sensor-agnostic hardware capture engine ($Port) backed
-  by `I2S0` parallel camera slave DMA on classic ESP32 or `LCD_CAM` + GDMA on
-  ESP32-S3. Clock generation (`XCLK`), SCCB control (`I2C`), and sensor
-  register configuration live in pure Toit packages on top of $Port.
+  by `I2S0` parallel camera slave DMA on classic ESP32 or `cam_hal`/`cam_ll` +
+  GDMA on ESP32-S3 and ESP32-P4. Clock generation (`XCLK`), SCCB control (`I2C`),
+  and sensor register configuration live in pure Toit packages on top of $Port.
 
 # Examples
 
@@ -58,6 +58,7 @@ class Port:
   resource_ := null
   state_/ResourceState_? := null
   started_/bool := false
+  epoch_/int := 0
   read-mutex_/Mutex ::= Mutex
   close-mutex_/Mutex ::= Mutex
   in-lease_/bool := false
@@ -75,10 +76,15 @@ class Port:
     when available, falling back to internal RAM). On classic ESP32, the
     internal DMA bounce ring is only allocated between $start and $stop.
 
-  If $jpeg is true, frames are delimited by `VSYNC` and validated/trimmed to the
-    JPEG `SOI` (`0xFF 0xD8`) .. `EOI` (`0xFF 0xD9`) bounds. Otherwise frames must
-    deliver exact raw byte counts matching $buffer-size (with optional
-    $byte-stride subsampling such as `2` to extract `Y`-only grayscale from `YUYV`).
+  If $jpeg is true, $buffer-size is the maximum compressed frame size in bytes:
+    frames are delimited by `VSYNC`, validated/trimmed to the JPEG `SOI`
+    (`0xFF 0xD8`) .. `EOI` (`0xFF 0xD9`) bounds, and dropped if they overflow
+    $buffer-size or lack valid markers.
+  If $jpeg is false, $buffer-size is the exact expected output byte count per
+    frame (with optional $byte-stride subsampling such as `2` to extract
+    `Y`-only grayscale from `YUYV`); any raw frame whose received byte count
+    does not match $buffer-size exactly is dropped and counted in
+    $dropped-frames.
 
   When $grab-latest is true (the default), full ring buffers overwrite the oldest
     unread frame instead of stalling incoming frames.
@@ -290,7 +296,10 @@ class Port:
       if not resource_: throw "CLOSED"
       if started_: return
       critical-do --no-respect-deadline:
-        state_.clear-state FRAME-READY-STATE_ | STOPPED-STATE_
+        epoch_++
+        // Do not clear STOPPED-STATE_ here: a reader blocked during a stop/start
+        // transition without yielding must still wake and observe the epoch change.
+        state_.clear-state FRAME-READY-STATE_
         dvp-start_ resource_
         started_ = true
 
@@ -305,6 +314,7 @@ class Port:
       if not resource_: throw "CLOSED"
       critical-do --no-respect-deadline:
         started_ = false
+        epoch_++
         dvp-stop_ resource_
         state_.clear-state FRAME-READY-STATE_
 
@@ -319,32 +329,37 @@ class Port:
     beyond the dynamic extent of $block; use `bytes.copy` if long-lived storage
     is required.
 
+  This call blocks until a frame is available. Wrap it in `with-timeout` when
+    a bounded wait is desired (for example, `with-timeout --ms=5000: port.read-frame: ...`).
+
   Throws `"INVALID_STATE"` if the port is not started (including if $stop is
-    called while waiting for a frame), or if called recursively from within an
-    active $block. Throws `"CLOSED"` if $close is called.
+    called while waiting for a frame, even if followed immediately by $start),
+    or if called recursively from within an active $block. Throws `"CLOSED"` if
+    $close is called.
   */
   read-frame [block] -> any:
     if not resource_: throw "CLOSED"
     if not started_: throw "INVALID_STATE"
     if identical lease-task_ Task.current: throw "INVALID_STATE"
+    start-epoch := epoch_
     return read-mutex_.do:
       if in-lease_: throw "INVALID_STATE"
       acquired/Array_? := null
       while not acquired:
         if not resource_: throw "CLOSED"
-        if not started_: throw "INVALID_STATE"
+        if not started_ or epoch_ != start-epoch: throw "INVALID_STATE"
         acquired = dvp-acquire-frame_ resource_
         if not acquired:
           state_.clear-state FRAME-READY-STATE_
           if not resource_: throw "CLOSED"
-          if not started_: throw "INVALID_STATE"
+          if not started_ or epoch_ != start-epoch: throw "INVALID_STATE"
           acquired = dvp-acquire-frame_ resource_
           if not acquired:
             bits := state_.wait-for-state (FRAME-READY-STATE_ | STOPPED-STATE_)
             if not resource_: throw "CLOSED"
-            if not started_: throw "INVALID_STATE"
             if (bits & STOPPED-STATE_) != 0:
               state_.clear-state STOPPED-STATE_
+            if not started_ or epoch_ != start-epoch: throw "INVALID_STATE"
 
       bytes/ByteArray := acquired[0]
       timestamp-us/int := acquired[1]
