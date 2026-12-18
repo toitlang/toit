@@ -91,12 +91,17 @@ class WifiResourceGroup : public ResourceGroup {
   ~WifiResourceGroup() {
     esp_err_t err = ESP_OK;
     for (int i = 0; i < DEINIT_ATTEMPTS; i++) {
+      err = esp_wifi_stop();
+      if (err == ESP_OK) break;
+      vTaskDelay(DEINIT_DELAY_MS / portTICK_PERIOD_MS);
+    }
+    FATAL_IF_NOT_ESP_OK(err);
+    for (int i = 0; i < DEINIT_ATTEMPTS; i++) {
       // Similar to the disconnect and stop, we might get an error from the
       // esp-idf if a previous operation is still in process.
       // We will try to deinit the WiFi a few times before giving up.
-      err = esp_wifi_stop();
+      err = esp_wifi_deinit();
       if (err == ESP_OK) break;
-      // We couldn't stop. Wait a bit and try again.
       vTaskDelay(DEINIT_DELAY_MS / portTICK_PERIOD_MS);
     }
     FATAL_IF_NOT_ESP_OK(err);
