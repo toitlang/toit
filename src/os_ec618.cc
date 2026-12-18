@@ -289,6 +289,18 @@ Thread* Thread::current() {
   return result;
 }
 
+Thread* Thread::current_or_null() {
+  return get_current_thread();
+}
+
+void Thread::set_current(Thread* thread) {
+  if (thread == null) {
+    clear_current_thread();
+  } else {
+    set_current_thread(thread);
+  }
+}
+
 void OS::set_up() {
   Thread::ensure_system_thread();
   set_up_mutexes();
