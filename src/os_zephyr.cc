@@ -76,6 +76,14 @@ Thread* Thread::current() {
   return thread;
 }
 
+Thread* Thread::current_or_null() {
+  return current_thread();
+}
+
+void Thread::set_current(Thread* thread) {
+  k_thread_custom_data_set(thread);
+}
+
 void OS::set_up() {
   Thread::ensure_system_thread();
   set_up_mutexes();
