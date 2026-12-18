@@ -325,8 +325,16 @@ class AeadContext : public SimpleResource {
   inline mbedtls_cipher_id_t cipher_id() const { return cipher_id_; }
   inline bool is_encrypt() const { return encrypt_; }
   inline bool currently_generating_message() const { return currently_generating_message_; }
-  inline void set_currently_generating_message() { currently_generating_message_ = true; }
-  inline void finish_message() { currently_generating_message_ = false; }
+  inline void set_currently_generating_message() {
+    currently_generating_message_ = true;
+    length_ = 0;
+    mbedtls_platform_zeroize(buffered_data_, sizeof(buffered_data_));
+  }
+  inline void finish_message() {
+    currently_generating_message_ = false;
+    length_ = 0;
+    mbedtls_platform_zeroize(buffered_data_, sizeof(buffered_data_));
+  }
   inline void increment_length(word by) { length_ += by; }
   inline uint8* buffered_data() { return buffered_data_; }
   inline word number_of_buffered_bytes() const { return length_ & (BLOCK_SIZE - 1); }
@@ -545,7 +553,10 @@ PRIMITIVE(aead_start_message) {
       UNREACHABLE();
   }
 
-  if (result != 0) return tls_error(null, process, result);
+  if (result != 0) {
+    context->finish_message();
+    return tls_error(null, process, result);
+  }
 
   return process->null_object();
 }
@@ -954,7 +965,7 @@ class RsaGenerationEventSource : public AsyncEventSource {
   AsyncEventThread* thread() {
     if (thread_ == null) {
       thread_ = _new AsyncEventThread("RSA Gen", this);
-      if (thread_ && !thread_->start(12 * KB)) {
+      if (thread_ && !thread_->start()) {
         delete thread_;
         thread_ = null;
       }

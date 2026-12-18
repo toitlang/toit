@@ -602,7 +602,41 @@ aead-security-test:
   finally:
     aead-close_ ctx3
 
-  // 4. ECIES encryption must use CSPRNG nonces and round-trip.
+  // 4. Reusing an AEAD context for a second message must reset `length_` and
+  //    `buffered_data_` so trailing plaintext from message 1 never leaks into message 2.
+  iv2 := ByteArray 12: it + 100
+  msg1 := "abcde".to-byte-array  // 5 bytes (< 16-byte block).
+  msg2 := "hello world!".to-byte-array  // 12 bytes (< 16-byte block).
+  expected-ct2 := (AesGcm.encryptor key iv2).encrypt msg2
+  reuse-enc := aead-init_ core.resource-freeing-module_ key ALGORITHM-AES-GCM true
+  try:
+    aead-start-message_ reuse-enc "" iv
+    expect-equals 0 (aead-add_ reuse-enc msg1 (ByteArray 16))
+    ct1-tail := aead-finish_ reuse-enc
+    expect-equals (msg1.size + 16) ct1-tail.size
+
+    aead-start-message_ reuse-enc "" iv2
+    expect-equals 0 (aead-add_ reuse-enc msg2 (ByteArray 16))
+    ct2-tail := aead-finish_ reuse-enc
+    expect-equals expected-ct2 ct2-tail
+  finally:
+    aead-close_ reuse-enc
+
+  reuse-dec := aead-init_ core.resource-freeing-module_ key ALGORITHM-AES-GCM false
+  try:
+    aead-start-message_ reuse-dec "" iv
+    expect-equals 16 (aead-add_ reuse-dec payload (ByteArray 16))
+    expect-equals 0 (aead-verify_ reuse-dec tag (ByteArray 5))
+
+    aead-start-message_ reuse-dec "" iv2
+    expect-equals 0 (aead-add_ reuse-dec expected-ct2[..msg2.size] (ByteArray 16))
+    dec2-rest := ByteArray msg2.size
+    expect-equals 0 (aead-verify_ reuse-dec expected-ct2[msg2.size..] dec2-rest)
+    expect-equals msg2 dec2-rest
+  finally:
+    aead-close_ reuse-dec
+
+  // 5. ECIES encryption must use CSPRNG nonces and round-trip.
   kp := ec.EcKeyPair.generate
   ct1 := ec.Ecies.encrypt "secret payload" kp.public-key
   ct2 := ec.Ecies.encrypt "secret payload" kp.public-key

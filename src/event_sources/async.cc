@@ -28,7 +28,9 @@ AsyncEventThread::AsyncEventThread(const char* name, AsyncEventSource* event_sou
     , queue_cond_(OS::allocate_condition_variable(mutex_)) {}
 
 bool AsyncEventThread::start(int stack_size) {
-  return spawn(stack_size);
+  if (!spawn(stack_size)) return false;
+  started_ = true;
+  return true;
 }
 
 void AsyncEventThread::stop() {
@@ -40,7 +42,10 @@ void AsyncEventThread::stop() {
     state_ = STOPPED;
     OS::signal(queue_cond_);
   }
-  join();
+  if (started_) {
+    join();
+    started_ = false;
+  }
 }
 
 

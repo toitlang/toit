@@ -48,7 +48,8 @@ main:
   c.close
   s.close
 
-  // Verify ByteArray PEM private key handshake and early certificate resource cleanup.
+  // Verify ByteArray PEM private key handshake and mid-handshake x509 resource close
+  // (after both sides attach certificates, before certificate verification completes).
   s3 := Socket
   s4 := Socket
   s3.peer_ = s4
@@ -57,6 +58,12 @@ main:
   fresh-root := net.Certificate.parse TEST-ROOT-CERT-PEM
   fresh-server-cert := net.Certificate.parse TEST-LOCALHOST-CERT-PEM
   fresh-client-cert := net.Certificate.parse TEST-CLIENT-CERT-PEM
+  closed-mid-handshake := false
+  s3.on-first-write_ = ::
+    x509-close fresh-root.res_
+    x509-close fresh-server-cert.res_
+    x509-close fresh-client-cert.res_
+    closed-mid-handshake = true
 
   s2-srv := tls.Session.server s3.in s3.out
     --root-certificates=[fresh-root]
@@ -70,11 +77,9 @@ main:
     --certificate=tls.Certificate fresh-client-cert TEST-CLIENT-KEY-DIRECTLY-SIGNED.to-byte-array
   c2.write #[1, 2, 3, 4]
   expect-equals #[1, 2, 3, 4] c2.read
+  expect closed-mid-handshake
   c2.close
   s2-srv.close
-  x509-close fresh-root.res_
-  x509-close fresh-server-cert.res_
-  x509-close fresh-client-cert.res_
 
   // Verify low-level cert/key cloning survives early x509 resource close and
   // multiple `tls-add-certificate_` calls on one socket.
@@ -119,6 +124,7 @@ class Reader extends io.CloseableReader:
 monitor Socket:
   peer_ := null
   queue_ := []
+  on-first-write_/Lambda? := null
 
   in_/Reader? := null
   out_/Writer? := null
@@ -135,6 +141,10 @@ monitor Socket:
     queue_.add data
 
   write data from=0 to=data.size:
+    cb := on-first-write_
+    if cb:
+      on-first-write_ = null
+      cb.call
     peer_.put
       data.copy from to
     return to - from
