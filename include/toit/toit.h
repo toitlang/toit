@@ -248,11 +248,14 @@ toit_err_t toit_msg_request_fail(toit_msg_request_handle_t handle, const char* e
 /**
  * @brief Perform a garbage collection on all Toit processes.
  *
- * Like the other functions of this API, this function may be called from any
- * thread, including threads (tasks) that the Toit VM did not create, such as
- * an external service's own task. The collection runs on the calling thread's
- * stack. The same holds for the allocation wrappers below when the allocation
- * fails, and for the message functions above when they run out of memory.
+ * This function, the allocation wrappers below and the message functions
+ * above may be called from any thread, including threads (tasks) that the
+ * Toit VM did not create, such as an external service's own task.
+ *
+ * The collection runs on the calling thread's stack (on the ESP32 and
+ * ESP32-C6 it needs about 2 KB of it). The same holds for the allocation
+ * wrappers when the allocation fails, and for the message functions when
+ * they run out of memory.
  *
  * @return toit_err_t
  *     - TOIT_OK: The garbage collection was run successfully.
