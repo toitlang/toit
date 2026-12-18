@@ -320,6 +320,72 @@ The renderings' constant checks are also compiled with each device's
 compiler and flags by section `cxx-device` ("The device configuration",
 below), which lists every device difference.
 
+### The job spawner (branch mc/spawner-wait)
+
+run.sh starts every check as a background job (`spawn`, `spawner.sh`)
+and prints the jobs' outputs in order at the end (`spawn_collect`). Each
+job writes its own record when it ends, `$JOBS/N.record` (its exit status
+and how many verdict lines it printed; written to a temporary file and
+renamed, so a record is complete or absent), and appends every check it
+selects (`mc_select` for a model-checker job, `entry_run` for a VeriFast
+entry) to `$JOBS/N.expect` before running it. A job's result is its
+record's: its exit status is its failure count, as before. A job without a
+record (its shell was killed, or a full disk) and a selected check without
+a verdict line are FAIL lines that name the check (or the job's function
+and first argument when it selected none) and its command line; a check
+with more than one verdict line (the same check selected twice) is a FAIL.
+The closing line, before `failures: ...`, says how many checks were
+selected and how many have a verdict line, and how many jobs were spawned
+and how many have a record:
+
+    jobs: 432 jobs expected, 432 verdicts; 1516 jobs spawned, 1516 records
+
+and the evidence gets the same counts (`spawned_jobs`,
+`jobs_without_record`, `jobs_expected`, `jobs_with_verdict`,
+`jobs_without_verdict`, `jobs_duplicate_verdicts`); the gate's second look
+at the evidence requires the last three that count failures to be 0.
+
+Before 2026-12-16 the result was `wait PID`'s status. The weekly slow run
+of 2026-12-15 printed ten times `wait: pid N is not a child of this shell`
+and `FAIL  job N  exited with 127 before a verdict`, although none of the
+ten jobs had failed: eight were jobs of the fast tier (no output, exit
+status 0), two had printed their `ok` line. bash keeps the status of an
+ended background job until `wait` asks for it, but it discards it when it
+forks a new child that gets the same PID (bash's `make_child`: "new
+process, discard any saved status"); on a machine with heavy process churn
+the PIDs wrapped around (`pid_max` 4194304; the run's job PIDs went from
+4107018 to 770009 overnight), and run.sh's main shell forks several
+children a second while `spawn` throttles (`jobs`, `find`, `wc`, `sleep`),
+so some of them got the PIDs of jobs that had ended hours before their
+turn in the ordered `wait` loop. A full disk alone cannot do that (the
+status is in bash's memory); it can lose a job's output (its verdict
+line) while the job exits with 0, which the old loop did not notice. The
+self-test reproduces the recycled PID in a PID namespace of its own with
+`pid_max` 1000.
+
+The same run stopped for good in its last slow job: its PID was no longer
+in the slow tier's memory queue (`$MC_MEMFILE.slow-queue` was empty while
+it waited with nothing held: "0 of 40960 MB held ... waiting: 0 fast, 0
+slow jobs"), so it was never first. The queue files are rewritten under
+the lock (`live_pids`, and `grep -v ... > .new; mv` after an acquisition),
+and a failed write on a full disk empties them. A fast job rejoined its
+queue when its line was missing; a slow job now does too.
+
+`spawner-self-test.sh` (section `spawner-self-test` of verified/check.sh
+and the gate) runs planted jobs through `spawn` and `spawn_collect`: a
+normal one, one reaped before (bash 5.3 still answers a second `wait`), one
+whose PID is replaced by PID 1 (`wait` fails with 127: counted by its
+record), a silent one (no check, no output), one with `NAME:PART` lines,
+one killed before its verdict (no record: FAIL naming its check), one
+killed without a check (FAIL naming its function), one that exits 0
+without its line, one that exits 2 before its verdict, one with its own
+FAIL line, and two with the same check; the totals and the closing line
+must be right in a run of the good ones and in a run of all of them. Where
+an unprivileged PID namespace with its own `pid_max` exists (Linux 6.14
+and later), case `recycled` gives an ended job's PID to a command
+substitution of the spawner's shell, as in the weekly run: `wait` fails
+with 127, the record counts.
+
 ### Mutation coverage (branch proofs/mutation-coverage)
 
 A check with no mutant is weaker evidence than it looks: two audits found
@@ -5158,7 +5224,9 @@ harness's own list checks through the descriptors' links, not a walk.
   gate run"); `mc-verdict.sh`, `mc-recheck.sh`, `mc-verdict-self-test.sh`
   and `tests/mc_verdict_selftest.c`: how a mutant's verdict is decided,
   the recheck of a first violation of another harness assertion, and
-  their self-test ("How a mutant's verdict is decided").
+  their self-test ("How a mutant's verdict is decided"); `spawner.sh` and
+  `spawner-self-test.sh`: run.sh's jobs, their records and the closing
+  consistency line ("The job spawner").
 * `device-check.sh`, `device-differences.toml`, `device-constants.txt`,
   `device-model.sh`: the renderings under the device configuration;
   `device-mc-check.sh`, `device-coverage.txt`: the model-checker jobs and

@@ -107,18 +107,10 @@ trap 'trap - TERM INT HUP; kill -TERM $(jobs -p) 2> /dev/null; wait; exit 143' T
 # MAXJOBS, so the VeriFast jobs behind it start meanwhile. At most MAXJOBS
 # jobs wait at once (this run's share of the machine-wide memory queue).
 mkdir -p "$JOBS/waiting"
-spawn() {
-  local running waiting
-  while :; do
-    running=$(jobs -rp | wc -l)
-    waiting=$(find "$JOBS/waiting" -type f | wc -l)
-    (( running - waiting < MAXJOBS && waiting < MAXJOBS )) && break
-    sleep 1
-  done
-  ("$@") > "$JOBS/$njobs.log" 2>&1 &
-  pids+=($!)
-  njobs=$((njobs + 1))
-}
+# spawn COMMAND..., job_expect NAME, spawn_collect: spawner.sh. Each job
+# writes a record of how it ended; the results come from the records, not
+# from `wait` (README, "The job spawner").
+source "$ANNOTATED_DIR/spawner.sh"
 # The second phase's jobs, in order, each as a quoted command line.
 deferred=()
 defer() {
@@ -237,12 +229,14 @@ mc_select() {
       MC_CAP_MB=$(gb_to_mb "${FAST_MEM[$name]:-${RUN_FAST_MEM:-4}}" "${RUN_MEM_SCALE:-1}")
       MC_TIMEOUT=$(awk -v t="${RUN_FAST_TIMEOUT:-600}" -v s="${RUN_TIME_SCALE:-1}" 'BEGIN {printf "%d", t * s}')
     fi
+    job_expect "$name"
     return 0
   fi
   if [ -n "${SLOW_MEM[$name]+x}" ]; then
     MC_PASS=slow
     [ "$TIER" = slow ] || return 1
     if [ -n "${KNOWN_NOVERDICT[$name]+x}" ] && [ "${RUN_KNOWN_NOVERDICT:-0}" != 1 ]; then
+      job_expect "$name"
       printf 'NOVERDICT %-36s known: %s (not run; RUN_KNOWN_NOVERDICT=1 runs it)\n' "$name" "${KNOWN_NOVERDICT[$name]}"
       printf '%s\t%s\t%s\t\t\t\t\t\t%s\t%s\n' "$name" "$TIER" known-noverdict "$(date -Is)" "${KNOWN_NOVERDICT[$name]}" >> "$MC_STATS"
       return 1
@@ -255,6 +249,8 @@ mc_select() {
     MC_CAP_MB=$(gb_to_mb "${FAST_MEM[$name]:-${RUN_FAST_MEM:-4}}" "${RUN_MEM_SCALE:-1}")
     MC_TIMEOUT=$(awk -v t="${RUN_FAST_TIMEOUT:-600}" -v s="${RUN_TIME_SCALE:-1}" 'BEGIN {printf "%d", t * s}')
   fi
+  # (A selected job must print its verdict line: spawner.sh.)
+  job_expect "$name"
   return 0
 }
 
@@ -304,10 +300,16 @@ mem_acquire() {
     mapfile -t fast_queue < <(live_pids "$MC_MEMFILE.queue")
     mapfile -t slow_queue < <(live_pids "$MC_MEMFILE.slow-queue")
     mapfile -t slow_holders < <(live_pids "$MC_MEMFILE.slow")
-    # (Rejoin the queue if an older run.sh dropped the line.)
+    # (Rejoin the queue if an older run.sh dropped the line, or a full disk
+    # did: live_pids rewrites the files, and a failed write empties one.
+    # A slow job not in its queue waited for ever: the weekly run of
+    # 2026-12-15, README "The job spawner".)
     if [ "$TIER" = fast ] && ! printf '%s\n' "${fast_queue[@]}" | grep -qx "$me"; then
       echo "$me" >> "$MC_MEMFILE.queue"
       fast_queue+=("$me")
+    elif [ "$TIER" != fast ] && ! printf '%s\n' "${slow_queue[@]}" | grep -qx "$me"; then
+      echo "$me" >> "$MC_MEMFILE.slow-queue"
+      slow_queue+=("$me")
     fi
     slow_pids=()
     for pid in "${slow_holders[@]}"; do slow_pids[$pid]=1; done
@@ -686,7 +688,7 @@ render_check() {
 render_pid=""
 if [ -z "$filter" ] && [ "$TIER" = fast ]; then
   spawn render_check
-  render_pid="${pids[-1]}"
+  render_pid="${pids[-1]}" render_job=$((njobs - 1))
 fi
 
 # entry NAME EXPECT(pass|fail) EXPECTED-ERROR-REGEX FILE [EXTRA OPTIONS...]
@@ -706,6 +708,7 @@ entry_run() {
   for target in "$only"; do
     local full="$name/$target"
     [[ -n "$filter" && "$full" != *"$filter"* ]] && continue
+    job_expect "$full"
     local dir="$ANNOTATED_DIR"
     [[ "$target" = ILP32 && "$file" = *.gen.c ]] && dir="$GEN32"
     local out status start end
@@ -5030,10 +5033,10 @@ done
 MUTANT_PASS=
 
 # The second phase.
-render_status=0
+# (Its result is in its record: spawn_collect.)
 if [ -n "$render_pid" ]; then
-  wait "$render_pid"
-  render_status=$?
+  wait "$render_pid" 2> /dev/null
+  job_settle "$render_job"
 fi
 for d in "${deferred[@]}"; do
   eval "spawn $d"
@@ -5049,21 +5052,9 @@ if [ $LIST = 1 ]; then
   exit 0
 fi
 
-for i in "${!pids[@]}"; do
-  if [ "${pids[$i]}" = "$render_pid" ]; then
-    s=$render_status
-  else
-    wait "${pids[$i]}"
-    s=$?
-  fi
-  [ $s -ne 0 ] && failures=$((failures + s))
-  cat "$JOBS/$i.log"
-  # A job that failed before printing its verdict (e.g. a missing source
-  # file while preparing a harness).
-  if [ $s -ne 0 ] && ! grep -q '^FAIL' "$JOBS/$i.log"; then
-    printf 'FAIL  %-40s exited with %d before a verdict, see above and %s\n' "job $i" "$s" "$JOBS/$i.log"
-  fi
-done
+# Every job's output in order, its result from its record (spawner.sh), and
+# the closing line: every check the jobs selected has its verdict line.
+spawn_collect
 # The evidence of this run, machine-readable (verified/check.sh copies it
 # into the gate's log directory as cxx-evidence.txt): the drift check, the
 # constant checks, the entries, the mutants (each must be killed: an `ok`
@@ -5160,6 +5151,9 @@ fi
   echo "quick=$QUICK"
   echo "mutant_definitions_in_run_sh=$(grep -cE '^(device_)?mutant ' "$ANNOTATED_DIR/run.sh")"
   cat "$JOBS/evidence.body"
+  # The jobs and their records, the checks they selected and the verdict
+  # lines of those (spawn_collect).
+  printf '%s\n' "$SPAWN_SUMMARY"
   echo "lines_ok=$(grep -c '^ok ' "$JOBS/verdicts.txt")"
   echo "lines_failed=$(grep -c '^FAIL ' "$JOBS/verdicts.txt")"
   echo "lines_noverdict=$(grep -c '^NOVERDICT ' "$JOBS/verdicts.txt")"

@@ -56,6 +56,9 @@ device_mutant() {
     # (The checker's options are known only to the family's function: the
     # overrides below record the mutant for --list and in the ledger.)
     DM_NAME="$name" DM_JOB="$job" DM_HARNESS="$harness" DM_FILE="$file" DM_PROPERTY="$property"
+    # The family's own selections are not checks of this job (its verdict
+    # line names the mutant, which mc_select above recorded: spawner.sh).
+    SPAWN_JOB=""
     DM_FROM="$from" DM_TO="$to" DM_WORK="$ACXX_WORK" DM_LOGS="$ACXX_WORK/logs" DM_RAN=
     # The family's function reads its sources under REPO_ROOT and prepares
     # its inputs under ACXX_WORK (the mutant's own directories); the filter

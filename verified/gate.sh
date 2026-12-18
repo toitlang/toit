@@ -24,7 +24,7 @@
 #     hot-flash-self-test,
 #     ieee, no-python, no-python-self-test,
 #     counter-access, counter-access-self-test,
-#     mc-verdict-self-test,
+#     mc-verdict-self-test, spawner-self-test,
 #     ctest-accept-self-test,
 #     epoch, epoch-self-test,
 #     nopanic, ec618-nopanic, ec618-codegen,
@@ -164,6 +164,8 @@ declare -A DEPS=(
   [counter-access-self-test]=""
   # ESBMC on a planted harness (verified/cxx/annotated/tests); no build.
   [mc-verdict-self-test]=""
+  # Planted shell jobs through run.sh's spawner; no build.
+  [spawner-self-test]=""
   [ctest-accept-self-test]=""
   [epoch-self-test]=""
   [layout-check]="host-tests-build"
@@ -459,7 +461,9 @@ for tier in "" slow-; do
   part=cxx; [ -n "$tier" ] && part=cxx-slow
   if [ "${STATE[$part]:-}" = passed ]; then
     if ! grep -qx 'result=passed' "$ev" || ! grep -qx 'mutant_lines_survived_or_failed=0' "$ev" \
-        || ! grep -qx 'mutants_without_verdict=0' "$ev"; then
+        || ! grep -qx 'mutants_without_verdict=0' "$ev" \
+        || ! grep -qx 'jobs_without_record=0' "$ev" || ! grep -qx 'jobs_without_verdict=0' "$ev" \
+        || ! grep -qx 'jobs_duplicate_verdicts=0' "$ev"; then
       echo "gate: $part passed, but its evidence does not show every check passed and every mutant killed"
       bad=1
     fi
