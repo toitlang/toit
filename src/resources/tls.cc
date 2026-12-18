@@ -119,7 +119,12 @@ static void* tagging_mbedtls_calloc(size_t nelem, size_t size) {
   HeapTagScope scope(ITERATE_CUSTOM_TAGS + BIGNUM_MALLOC_TAG);
   size_t total_size = nelem * size;
   void* result = calloc(1, total_size);
-  if (!result) {
+  // The allocation functions of mbedTLS are global: other users of mbedTLS
+  // allocate through this function too, on their own tasks (on the ESP32,
+  // the WiFi supplicant with CONFIG_ESP_WIFI_MBEDTLS_CRYPTO). A thread the
+  // VM did not create does not collect: it gets null, as from mbedTLS's own
+  // calloc, and mbedTLS reports the failure to its caller.
+  if (!result && Thread::current_or_null() != null) {
     VM::current()->scheduler()->gc(null, /* malloc_failed = */ true, /* try_hard = */ true);
     result = calloc(1, total_size);
   }
