@@ -200,11 +200,15 @@ gc_rebuild_mutant gc-rebuild-skip ILP32 32 GC_REBUILD \
   "    rust_gc_tab_skipped[kind].fetch_add(1, std::memory_order_relaxed);
     heap_->report_malloc_failed();" \
   "    rust_gc_tab_skipped[kind].fetch_add(1, std::memory_order_relaxed);"
-# table: the pages sorted in descending address order.
+# table: the pages sorted in descending address order. (The minor
+# collection's rust_gen_young_table has the same insertion sort with an
+# unsigned index, which the comparison line alone also matches.)
 gc_rebuild_mutant gc-rebuild-two-order ILP32 32 GC_REBUILD_TWO \
   "table: the pages in address order, disjoint" \
-  "    while (j > 0 && chunks[j - 1]->start() > chunk->start()) {" \
-  "    while (j > 0 && chunks[j - 1]->start() < chunk->start()) {"
+  "    word j = count++;
+    while (j > 0 && chunks[j - 1]->start() > chunk->start()) {" \
+  "    word j = count++;
+    while (j > 0 && chunks[j - 1]->start() < chunk->start()) {"
 # pages: the spare page freed although kept on the list's place.
 gc_rebuild_mutant gc-rebuild-two-spare ILP32 32 GC_REBUILD_TWO \
   "pages: the list is the first tn pages in table order, then the spare page" \
@@ -407,11 +411,13 @@ gc_rebuild_mutant gc-rebuild-evac-moved ILP32 32 GC_REBUILD_EVAC \
 # policy: the evacuation trigger without its room test (an evacuation
 # without room for a target page). (The try-hard exclusion, shared with the
 # sweep, is gc-rebuild-sweep-hard's: dropped, it lets a try-hard collection
-# sweep or evacuate, two properties of this job.)
+# sweep or evacuate, two properties of this job.) (The waste is a local
+# since the tails-as-waste knob: copying_waste_, plus the old pages' tails
+# with that knob.)
 gc_rebuild_mutant gc-rebuild-evac-policy ILP32 32 GC_REBUILD_EVAC \
   "policy: unless forced, an evacuation only at the minimum size and when rust_evac_room leaves two pages" \
-  "copying_waste_ >= ebound && rust_evac_room() >= 2 * TOIT_PAGE_SIZE) {" \
-  "copying_waste_ >= ebound) {"
+  "waste >= ebound && rust_evac_room() >= 2 * TOIT_PAGE_SIZE) {" \
+  "waste >= ebound) {"
 # The target pages, one page and one free slot (slow tier: the -target
 # configuration, where a target page is added). Each must violate exactly
 # its property (the review of EVACUATE.md 9.8, findings B1, B2, B5).

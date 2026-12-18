@@ -483,8 +483,14 @@ slow gc-rebuild-two-spare/ILP32                     8  3600
 # mc-mutants/gc-rebuild.sh): one page at ILP32 in the fast tier, the rest
 # here (budgets as the compacting families' of the same size, not yet
 # measured: the first slow run sets them).
-slow gc-rebuild-sweep/LP64                         8  3600
-slow gc-rebuild-sweep-two/LP64                     11 10800
+# sweep/LP64: peak 7.30 GB virtual of 8 (e5-review, gen-package's slow
+# run, 1076-1229 s): 10 GB for margin. sweep-two/LP64: out of memory at
+# 11 GB twice since the harness grew (e5-review, gen-package 48f0565ef: peak
+# 9.63 GB resident, 10.75 virtual, after 200-520 s; it passed at 8.56 GB
+# before): 16 GB (about 1.5 times the last peak, below sweep-three's 17.1
+# virtual), the timeout doubled as no verdict measured its time since.
+slow gc-rebuild-sweep/LP64                        10  3600
+slow gc-rebuild-sweep-two/LP64                     16 21600
 slow gc-rebuild-sweep-two/ILP32                    8  3600
 slow gc-rebuild-sweep-two-spare/ILP32              8  3600
 # sweep-three/LP64: out of memory at 12 GB after 80 s (gc/sweep-s1
@@ -507,7 +513,10 @@ slow gc-rebuild-evac/ILP32                         6  2400
 for gc_rebuild_mutant in roots nodes pages admit waste moved policy; do
   slow "gc-rebuild-evac-$gc_rebuild_mutant/ILP32" 6 1800
 done
-slow gc-rebuild-evac/LP64                          10 7500
+# evac/LP64: peak 8.10 GB virtual of 10 (e5-review; 8.09 in gen-package's
+# slow run) before the harness modelled trusted heaps with a floor
+# (consolidated-fixes): 12 GB for margin.
+slow gc-rebuild-evac/LP64                          12 7500
 slow gc-rebuild-evac-target/ILP32                  10 10800
 slow gc-rebuild-evac-target/LP64                   18 36000
 slow gc-rebuild-evac-two/ILP32                     12 10800
