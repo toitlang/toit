@@ -29,6 +29,7 @@ class Thread {
   virtual ~Thread() {}
 
   static Thread* current();
+  static Thread* try_current();
 
   // Ensure a SystemThread has been assigned to the running thread.
   // This will guarantee Thread::current() will return non-null

@@ -119,6 +119,8 @@ set(TOIT_GENERIC_FLAGS "${TOIT_GENERIC_FLAGS} -Wall -ffunction-sections -fdata-s
 include_directories(
   "${TOIT_SDK_SOURCE_DIR}/include"
   "${IDF_PATH}/components/mbedtls/mbedtls/include"
+  "${IDF_PATH}/components/mbedtls/mbedtls/tf-psa-crypto/include"
+  "${IDF_PATH}/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include"
   )
 
 if (DEFINED USE_LWIP)
@@ -150,18 +152,18 @@ if ("${TOIT_SYSTEM_NAME}" MATCHES "esp32")
   # No need to set the flags, the same values are in the sdkconfig.
   # However, we need to include the esp32 config file to make sure that Toit and the compiled
   # MbedTLS sources agree on the defines.
-  set(MBEDTLS_C_FLAGS "-DMBEDTLS_CONFIG_FILE=\\\"mbedtls/esp_config.h\\\"")
+  set(MBEDTLS_C_FLAGS "-DMBEDTLS_CONFIG_FILE=\\\"mbedtls/esp_config.h\\\" -DTF_PSA_CRYPTO_USER_CONFIG_FILE=\\\"mbedtls/esp_config.h\\\"")
 elseif ("${TOIT_SYSTEM_NAME}" STREQUAL "ec618")
-  set(MBEDTLS_C_FLAGS "-DMBEDTLS_CONFIG_FILE=\\\"${CMAKE_SOURCE_DIR}/mbedtls/include/ec618_config.h\\\"")
+  set(MBEDTLS_C_FLAGS "-DMBEDTLS_CONFIG_FILE=\\\"${CMAKE_SOURCE_DIR}/mbedtls/include/ec618_config.h\\\" -DTF_PSA_CRYPTO_CONFIG_FILE=\\\"${CMAKE_SOURCE_DIR}/mbedtls/include/ec618_psa_config.h\\\"")
 elseif ("${TOIT_SYSTEM_NAME}" STREQUAL "zephyr")
-  set(MBEDTLS_C_FLAGS "-DMBEDTLS_CONFIG_FILE=\\\"${TOIT_SDK_SOURCE_DIR}/mbedtls/include/zephyr_config.h\\\"")
+  set(MBEDTLS_C_FLAGS "-DMBEDTLS_CONFIG_FILE=\\\"${TOIT_SDK_SOURCE_DIR}/mbedtls/include/zephyr_config.h\\\" -DTF_PSA_CRYPTO_CONFIG_FILE=\\\"${TOIT_SDK_SOURCE_DIR}/mbedtls/include/zephyr_psa_config.h\\\"")
 else()
   # For now we run with the full 16k size in the input buffer on host systems.
   # For devices we still run with a smaller buffer, which saves memory
   # pressure, but means the TLS connection often breaks after a while when the
   # counterpart makes the packets larger.  This ...IN_CONTENT_LEN define is
   # overriddden in sdkconfig files for devices.
-  set(MBEDTLS_C_FLAGS "-DMBEDTLS_CONFIG_FILE=\\\"${CMAKE_SOURCE_DIR}/mbedtls/include/toit_config.h\\\"")
+  set(MBEDTLS_C_FLAGS "-DMBEDTLS_CONFIG_FILE=\\\"${CMAKE_SOURCE_DIR}/mbedtls/include/toit_config.h\\\" -DTF_PSA_CRYPTO_USER_CONFIG_FILE=\\\"${CMAKE_SOURCE_DIR}/mbedtls/include/toit_psa_config.h\\\"")
 endif()
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${TOIT_GENERIC_FLAGS} ${TOIT_LWIP_C_FLAGS} ${MBEDTLS_C_FLAGS}")
@@ -243,6 +245,7 @@ if (NOT "${TOIT_SYSTEM_NAME}" MATCHES "esp32")
   # default to gnu_printf format checking and reject MBEDTLS_PRINTF_LONGLONG
   # ("I64d"), which mbedtls then turns into a -Werror with -Wformat=2.
   set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+  set(GEN_FILES OFF CACHE BOOL "" FORCE)
   add_subdirectory(
     "${IDF_PATH}/components/mbedtls/mbedtls"
     "${CMAKE_BINARY_DIR}/mbedtls"

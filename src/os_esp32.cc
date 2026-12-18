@@ -42,25 +42,10 @@
 #include "utils.h"
 #include "vm.h"
 
+#include <esp_rtc_time.h>
 #include <soc/soc.h>
 #include <soc/uart_reg.h>
 #include <hal/efuse_hal.h>
-
-#if CONFIG_IDF_TARGET_ESP32
-  #include <esp32/rtc.h>
-#elif CONFIG_IDF_TARGET_ESP32C3
-  #include <esp32c3/rtc.h>
-#elif CONFIG_IDF_TARGET_ESP32C6
-  #include <esp32c6/rtc.h>
-#elif CONFIG_IDF_TARGET_ESP32P4
-  #include <esp32p4/rtc.h>
-#elif CONFIG_IDF_TARGET_ESP32S2
-  #include <esp32s2/rtc.h>
-#elif CONFIG_IDF_TARGET_ESP32S3
-  #include <esp32s3/rtc.h>
-#else
-  #error "Unknown target"
-#endif
 
 #include "uuid.h"
 
@@ -463,8 +448,12 @@ void Thread::ensure_system_thread() {
   current_thread_ = thread;
 }
 
+Thread* Thread::try_current() {
+  return current_thread_;
+}
+
 Thread* Thread::current() {
-  Thread* result = current_thread_;
+  Thread* result = try_current();
   if (result == null) FATAL("thread must be present");
   return result;
 }
@@ -1008,7 +997,8 @@ bool OS::unsetenv(const char* variable) {
 bool OS::set_real_time(struct timespec* time) {
   if (clock_settime(CLOCK_REALTIME, time) == 0) return true;
   struct timeval timeofday{};
-  TIMESPEC_TO_TIMEVAL(&timeofday, time);
+  timeofday.tv_sec = time->tv_sec;
+  timeofday.tv_usec = time->tv_nsec / 1000;
   return settimeofday(&timeofday, NULL) == 0;
 }
 

@@ -15,9 +15,18 @@
 
 #include "../top.h"
 
-#if defined(TOIT_ESP32) && defined(CONFIG_TOIT_ENABLE_ETHERNET) && defined(CONFIG_ETH_USE_SPI_ETHERNET)
+#if defined(TOIT_ESP32) && defined(CONFIG_TOIT_ENABLE_ETHERNET) && (defined(CONFIG_ETH_USE_SPI_ETHERNET) || defined(CONFIG_ETH_USE_ESP32_EMAC) || defined(CONFIG_ETH_USE_OPENETH))
 
 #include <esp_eth.h>
+#if CONFIG_IDF_TARGET_ESP32 && (defined(CONFIG_ETH_USE_ESP32_EMAC) || defined(CONFIG_ETH_USE_OPENETH))
+#include <esp_eth_phy_ip101.h>
+#include <esp_eth_phy_lan87xx.h>
+#include <esp_eth_phy_dp83848.h>
+#endif
+#ifdef CONFIG_ETH_USE_SPI_ETHERNET
+#include <esp_eth_mac_w5500.h>
+#include <esp_eth_phy_w5500.h>
+#endif
 #include <esp_mac.h>
 #include <esp_netif.h>
 #include <rom/ets_sys.h>
@@ -186,7 +195,7 @@ MODULE_IMPLEMENTATION(ethernet, MODULE_ETHERNET)
 PRIMITIVE(init) {
   ARGS(int, mac_chip, int, phy_chip, int, phy_addr, int, phy_reset_num, int, mdc_num, int, mdio_num)
 
-#if (!CONFIG_IDF_TARGET_ESP32)
+#if (!CONFIG_IDF_TARGET_ESP32) || (!defined(CONFIG_ETH_USE_ESP32_EMAC) && !defined(CONFIG_ETH_USE_OPENETH))
   return Primitive::os_error(ESP_FAIL, process);
 #else
   ByteArray* proxy = process->object_heap()->allocate_proxy();
@@ -218,19 +227,23 @@ PRIMITIVE(init) {
   phy_config.phy_addr = phy_addr;
   phy_config.reset_gpio_num = phy_reset;
 
-  esp_eth_mac_t* mac;
+  esp_eth_mac_t* mac = null;
   if (mac_chip == MAC_CHIP_ESP32) {
+#ifdef CONFIG_ETH_USE_ESP32_EMAC
     eth_esp32_emac_config_t emac_config = ETH_ESP32_EMAC_DEFAULT_CONFIG();
     emac_config.smi_gpio.mdc_num = mdc;
     emac_config.smi_gpio.mdio_num = mdio;
     mac = esp_eth_mac_new_esp32(&emac_config, &mac_config);
-#ifdef CONFIG_ETH_USE_OPENETH
+#endif
   } else if (mac_chip == MAC_CHIP_OPENETH) {
+#ifdef CONFIG_ETH_USE_OPENETH
     // Openeth is the network driver that is used with QEMU.
     mac = esp_eth_mac_new_openeth(&mac_config);
     phy_config.autonego_timeout_ms = 100;
 #endif
   } else {
+    ethernet_pool.put(id);
+    esp_netif_destroy(netif);
     FAIL(INVALID_ARGUMENT);
   }
 
@@ -304,12 +317,10 @@ PRIMITIVE(init) {
 
 PRIMITIVE(init_spi) {
   ARGS(int, mac_chip, SpiResourceGroup, spi, int, frequency, int, cs, int, int_num)
+#ifndef CONFIG_ETH_USE_SPI_ETHERNET
+  FAIL(UNIMPLEMENTED);
+#else
 
-#ifndef CONFIG_ETH_SPI_ETHERNET_W5500
-  if (mac_chip == MAC_CHIP_W5500) {
-    return Primitive::os_error(ESP_ERR_NOT_SUPPORTED, process);
-  }
-#endif
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
 
@@ -359,15 +370,13 @@ PRIMITIVE(init_spi) {
   esp_eth_mac_t* mac = null;
   esp_eth_phy_t* phy = null;
   switch (mac_chip) {
-#ifdef CONFIG_ETH_SPI_ETHERNET_W5500
     case MAC_CHIP_W5500: {
       eth_w5500_config_t w5500_config = ETH_W5500_DEFAULT_CONFIG(spi_host, &spi_config);
-      w5500_config.int_gpio_num = interrupt_num;
+      w5500_config.base.int_gpio_num = interrupt_num;
       mac = esp_eth_mac_new_w5500(&w5500_config, &mac_config);
       phy = esp_eth_phy_new_w5500(&phy_config);
       break;
     }
-#endif
   }
   if (!phy || !mac) {
     ethernet_pool.put(id);
@@ -421,6 +430,7 @@ PRIMITIVE(init_spi) {
 
   proxy->set_external_address(resource_group);
   return proxy;
+#endif
 }
 
 PRIMITIVE(close) {
@@ -496,4 +506,4 @@ PRIMITIVE(set_hostname) {
 
 } // namespace toit
 
-#endif // defined(TOIT_ESP32) && defined(CONFIG_TOIT_ENABLE_ETHERNET) && defined(CONFIG_ETH_USE_SPI_ETHERNET)
+#endif // defined(TOIT_ESP32) && defined(CONFIG_TOIT_ENABLE_ETHERNET) && (defined(CONFIG_ETH_USE_SPI_ETHERNET) || defined(CONFIG_ETH_USE_ESP32_EMAC) || defined(CONFIG_ETH_USE_OPENETH))

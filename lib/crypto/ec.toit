@@ -230,7 +230,8 @@ class Ecies:
     aes-key := derived[0..16]
 
     // 4. Random nonce, travels in wire.
-    nonce := ByteArray 12: random 0 256
+    nonce := ByteArray 12
+    tls-get-random_ nonce
     
     // 5. AES-GCM Encryption
     gcm := AesGcm.encryptor aes-key nonce
@@ -300,3 +301,6 @@ ec-get-public-key-der_ key/io.Data -> ByteArray:
 
 ec-compute-shared-secret_ private-key-der/ByteArray public-key-der/ByteArray -> ByteArray:
   #primitive.crypto.ec-compute-shared-secret
+
+tls-get-random_ destination/ByteArray -> none:
+  #primitive.tls.get-random
