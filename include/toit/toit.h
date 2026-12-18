@@ -248,6 +248,19 @@ toit_err_t toit_msg_request_fail(toit_msg_request_handle_t handle, const char* e
 /**
  * @brief Perform a garbage collection on all Toit processes.
  *
+ * This function, the allocation wrappers below, and the message functions
+ * above may be called from any thread, including threads (tasks) that the
+ * Toit VM did not create, such as an external service's own task.
+ *
+ * When called from a thread that is not a Toit scheduler thread, the
+ * collection is normally handed off to a scheduler thread while the caller
+ * waits, so it does not run the collector on the calling thread's stack.
+ * Only under extreme out-of-memory conditions where the timed-wait resources
+ * for the hand-off cannot be allocated does it fall back to collecting
+ * non-running processes in place on the calling thread's stack. The same
+ * holds for the allocation wrappers when the allocation fails, and for the
+ * message functions when they run out of memory.
+ *
  * @return toit_err_t
  *     - TOIT_OK: The garbage collection was run successfully.
  */
