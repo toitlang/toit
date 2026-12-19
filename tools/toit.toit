@@ -182,9 +182,8 @@ main args/List:
             --help="""
               Run the program as an untrusted (sandboxed) container.
 
-              A source file is compiled as with 'compile --untrusted' (not at
-                optimization level 0); a snapshot must have been compiled with
-                'compile --untrusted'.""",
+              A source file is compiled as with 'compile --untrusted'; a
+                snapshot must have been compiled with 'compile --untrusted'.""",
       ]
       --rest=[
         cli.OptionPath "source"
@@ -227,8 +226,7 @@ main args/List:
               The output has only checked bytecodes and, for snapshots, the
                 certificate the device's verifier checks at install. The
                 compiler checks the snapshot with the same verifier and fails
-                if the verifier rejects the program. Needs optimization level
-                1 (the default) or 2.
+                if the verifier rejects the program.
 
               This is the only option a sandboxed program needs.""",
         cli.Option "os"
