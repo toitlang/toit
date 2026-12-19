@@ -130,9 +130,10 @@ mutants killed. Alone it gains 2-4 % on the classic ESP32: the waste rule,
 which counts the old pages' tails, compacts instead (stage 7's 1.04x
 assumed sweeps); rule 2 (a refused page too) gains nothing and escalates
 to try-hard. With the tails counted for the system process only
-(`WASTE_TAILS=2`), **A1h: 1.08-1.10x the default's GC cycles (A: 1.17-1.19x)
-and +7.9 % wall time (A: +11.7 %)**, start memory and dl90 as A, about 40-50
-KB more in the workloads' peaks; C6 0.82x, +1.4 %. Sub-page promotion: a
+(`WASTE_TAILS=2`), **A1h: 1.02x the default's GC cycles (A: 1.17-1.19x) and
++9.5 % wall time (A: +11.7 %)** on e1 (the measurement-patched binary of
+the same configuration: 1.06-1.08x, +7.9 %: layout), start memory and dl90
+as A, 40-55 KB more in the workloads' peaks; C6 0.82x, +1.4 %. Sub-page promotion: a
 shared promotion page fails `ev_ok`'s `mfree`; the smallest statement
 change (targets with a start offset, an evacuating minor driver) is 4-6
 agent-weeks; no prototype.
@@ -3140,57 +3141,76 @@ Reading:
   (102 KB), dl60 and dl90 complete.** The tails rule keeps the long-lived
   system heap dense; the workloads' heaps sweep below the mark.
 
+**A build hazard, found and corrected.** The first "unpatched" A1h firmware
+was the binary of w-A1h: built right after it with the same Kconfig string,
+it recompiled nothing (`fw.sh` restores the patched files from the worktree
+with their old modification times, older than the patched objects), and an
+A0h built the same way recompiled one file against objects of the patched
+headers and stopped at boot with a LoadProhibited exception in
+`ObjectHeap::retrying_primitive` (three runs on e2; `logs/broken0h-*`, a
+field-offset mismatch between objects, not the collector: the same
+configuration built from an empty tree runs). Those firmware's runs are
+kept as `logs/why2bin-*` and `logs/broken0h-*` and used only as runs of
+w-A1h; A1h and A0h were rebuilt from an empty build tree (`build-s11.sh`
+FRESH=1: 175 files compiled each; toit.bin 1,499,696 B for both, the same
+size). Every other firmware of this stage
+was built after a firmware with another Kconfig string (181-197 files
+compiled, sizes consistent).
+
 **The chosen configuration against the default and A, without the patch**
-(3 runs per board, each after a full erase and flash; `logs/tables-s11.md`):
+(each run after a full erase and flash; `logs/tables-s11.md`). A1h ran on
+e1 (3 runs; its e2 runs and the A0h control could not be run in this
+stage: the other agent held both boards for most of its last hour; A0 and
+A1h differ by 16 B, and the sandboxed workloads serve as the control):
 
 | | default firmware (`f2st`) | A, the rule before (`A0`) | **A1h** (rule 1, tails for the system process only) |
 |---|---|---|---|
-| GC Mcyc, six trusted, e1 / e2 (x default) | 1,565 / 1,562 | 1,838 (1.17) / 1,853 (1.19) | **1,717 (1.10) / 1,686 (1.08)** |
-| GC Mcyc, gc-strings / gc-worker (sandboxed) | 42 / 428 | 59-60 / 615-618 | 67-68 / 667 |
-| wall s, six trusted: median of 6 (min-max) | 44.88 (44.76-45.06) | 50.14 (49.89-50.21), +11.7 % | **48.44 (48.21-48.66), +7.9 %** |
-| longest collection ms (six / all) | 12.3 / 16.6-16.8 | 22.7 / 31.1-31.3 | 22.9 / 31.3-31.4 |
-| free at the driver's start KB | 107.9-108.0 | 103.6 | 102.0 |
-| least free at a collection KB | 3.5-4.1 | 1.6-2.2 | 1.9-2.1 |
-| sum of the workloads' peaks KB | 428 | 544-564 | 596-600 |
-| dl60 / dl90 completed (of 6) | 6 / 0 | 6 / 6 | 6 / 6 |
-| toit.bin B | 1,467,120 | 1,499,680 (+31.8 KB) | 1,500,656 (+32.7 KB) |
+| GC Mcyc, six trusted (x default) | e1 1,565 / e2 1,562 | e1 1,838 (1.17) / e2 1,853 (1.19) | **e1 1,601 (1.02)** |
+| GC Mcyc, gc-strings / gc-worker (sandboxed) | 42 / 428 | 59-60 / 615-618 | 60 / 611 |
+| wall s, six trusted: median (min-max; runs) | 44.88 (44.76-45.06; 6) | 50.14 (49.89-50.21; 6), +11.7 % | **49.05 (49.00-49.11; 3, e1), +9.5 % against e1's default (44.79)** |
+| longest collection ms (six / all) | 12.3 / 16.6-16.8 | 22.7 / 31.1-31.3 | 22.8 / 30.9 |
+| free at the driver's start KB | 107.9-108.0 | 103.6 | 103.6 |
+| least free at a collection KB | 3.5-4.1 | 1.6-2.2 | 2.5 |
+| sum of the workloads' peaks KB | 428 | 544-564 | 600 |
+| dl60 / dl90 completed | 6 / 0 of 6 | 6 / 6 of 6 | 3 / 3 of 3 |
+| toit.bin B | 1,467,120 | 1,499,680 (+31.8 KB) | 1,499,696 (+31.8 KB) |
 
-So against the default firmware the chosen configuration is at 1.08-1.10x
-the GC cycles (A: 1.17-1.19x; stage 9's A 1.15-1.16x) and +7.9 % wall
-time (A: +11.7 %; stage 9: +12.5 %); it holds about 40-50 KB more in the
-sum of the workloads' peaks than A (A1h sweeps where A compacted: the
-memory the rule trades for time) and 170 KB more than the default; the
-least free memory at a collection is as low as A's; start memory, the
-longest pause and dl60/dl90 as A.
+So against the default firmware the chosen configuration is at 1.02x the
+GC cycles (A: 1.17-1.19x; stage 9's A 1.15-1.16x) and +9.5 % wall time
+(A: +11.7 %; stage 9: +12.5 %); it holds about 40-55 KB more in the sum of
+the workloads' peaks than A (it sweeps where A compacted: the memory the
+rule trades for time) and 170 KB more than the default; the least free
+memory at a collection, the start memory, the longest pause and dl60/dl90
+as A.
 
-Per workload (e1, GC Mcyc, x the default; collections per run by kind:
-C++ scavenges / mark-sweeps / mark-compacts; proved minor / compactions /
-sweeps):
+Per workload (e1; GC Mcyc per run, average of the runs, x the default;
+collections per run: C++ scavenges / mark-compacts; proved minor /
+compactions / sweeps):
 
 | workload | default | A (rule 0) | A1h |
 |---|---|---|---|
-| dl30 | 341: 1,665 / 3 / 81 | 321 (0.94): 329 / 77 / 2 | 180 (0.53): 237 / 11 / 37 |
-| dl60 | 420: 1,634 / 3 / 82 | 311 (0.74): 198 / 48 / 2 | 282 (0.67): 191 / 36 / 12 |
-| alloc30 | 192: 1,684 / 2 / 0 | 230 (1.20): 825 / 0 / 1 | 201 (1.05): 681 / 0 / 2 |
-| steady40 | 30 | 37 (1.24) | 34 (1.12) |
-| alloc20x3 | 395: 2,541 / 6 / 4 | 479 (1.21): 1,255 / 17 / 2 | 535 (1.35): 1,249 / 9 / 14 |
-| service20x2 | 188: 506 / 1 / 17 | 460 (2.45): 427 / 201 / 20 | 486 (2.59): 314 / 145 / 114 |
-| gc-strings / gc-worker (sandboxed: no policy change) | 42 / 428 | 59 / 618 | 67 / 667 |
+| dl30 | 341: 1,665 / 81 | 362 (1.06): 382 / 93 / 6 | 213 (0.62): 282 / 30 / 41 |
+| dl60 | 420: 1,634 / 82 | 311 (0.74): 198 / 48 / 2 | 277 (0.66): 191 / 36 / 12 |
+| alloc30 | 192: 1,684 / 0 | 230 (1.20): 825 / 0 / 1 | 188 (0.98): 681 / 0 / 2 |
+| steady40 | 30 | 37 (1.24) | 32 (1.06) |
+| alloc20x3 | 395: 2,541 / 4 | 475 (1.20): 1,253 / 21 / 2 | 489 (1.24): 1,251 / 8 / 10 |
+| service20x2 | 155-188: 506 / 17 | 465 (2.5): 422 / 225 / 24 | 443 (2.4): 381 / 144 / 92 |
+| gc-strings / gc-worker (sandboxed: no policy change) | 42 / 428 | 58 / 618 | 60 / 612 |
 
-Reading: the gain is dl30, dl60, alloc30 and steady40 (their full
-collections below the mark sweep; dl30 1,665 -> 237 minor and 77 -> 11
-compactions with 37 sweeps); service20x2 moves 56 compactions per run to
-sweeps but its full collections cost about as much (sweeps there keep
-nearly every page: 0.69 against 1.03 Mcyc per collection) and it has 11
-try-hard escalations per run against 2; alloc20x3 runs the same
-collections at 14 % more cycles per minor collection. **Layout**: the two
-sandboxed workloads, whose collections no policy change touches, run 8-13 %
-slower in A1h than in A0 (gc-worker 667 against 615-618 Mcyc); the two
-firmware differ by 976 B of code and rodata (A0 was built before the tails
-mode was added); the same proportion on alloc20x3's minor collections is
-layout, not policy [inferred: same collections, same counts]. On the C6,
-where A and A1h have the same size, the controls agree (section 56).
-LAYOUT_A0H
+Reading: the gain is dl30, dl60, alloc30 and steady40: their full
+collections below the growth mark sweep (dl30: 93 -> 30 compactions, 41
+sweeps), and the containers' tails no longer force compactions; alloc30
+falls to the default's cycles (0.98x). service20x2 moves 80 compactions per
+run to sweeps, but its sweeps keep nearly every page (0.67 against 1.0-1.26
+Mcyc per collection) and it escalates to try-hard more often (11 per run
+against 2 in the w- runs): 2.5x -> 2.4x; alloc20x3 unchanged (its cost is
+the aging minor collections). The sandboxed controls are equal (60 / 612
+against 58 / 618): A0 and A1h differ by 16 B. **The wall time moves less
+than the GC cycles**: the patched binary of the same configuration (w-A1h,
+1.06-1.08x GC cycles) ran the six workloads in 48.3-48.5 s, the unpatched
+A1h (1.02x) in 49.0-49.1 s: the mutator's flash-cache layout (stages 7 and
+9: 1-4 % between firmware that differ in code and rodata) is as large as
+the policy's effect on the wall time.
 
 ## 55. Hosts: GENSWEEP.md 8's small and multi-process workloads [measured]
 
@@ -3230,7 +3250,7 @@ system heap below the growth mark from the start (`-Xsandbox_system_heap=1MB
 | soak | board | rounds | dl60 out of memory | dl90 out of memory | restarts, crashes | least free at a collection KB | free after a round KB (first -> last) | GC Mcyc |
 |---|---|---:|---:|---:|---|---:|---|---:|
 | A (rule 0) | e2 | 13 | 2 | 13 | 0, 0 | 0.0 | 106 -> 81 | 45,214 |
-| **A1h** | e1 | 14 | 3 | 14 | 0, 0 | 1.7 | 105 -> 75 | 43,929 |
+| **A1h** (the binary of w-A1h, with the measurement patch: section 54) | e1 | 14 | 3 | 14 | 0, 0 | 1.7 | 105 -> 75 | 43,929 |
 | (stage 9: the default) | e1 | 16 | 6 | 17 | 0, 0 | 1.6 | 115 -> 86 | 35,108 |
 
 No restart, panic, Guru Meditation or stack overflow; out of memory only in
@@ -3287,8 +3307,8 @@ minor collections keep their page young) promotion is rare and whole-page
 promotion costs little memory; there the cost is the aging collections
 themselves (alloc20x3's 1,239 minor collections per run cost 513 Mcyc
 against 2,541 scavenges at 385, section 54). With the stage-11 policy
-(section 54) the remaining gap is service20x2 (2.3-2.5x: about 290 full
-collections per run against the C++ collector's 19) and alloc20x3 (1.3x:
+(section 54) the remaining gap is service20x2 (2.4x: about 240 full
+collections per run against the C++ collector's 18) and alloc20x3 (1.24x:
 the aging minor collections).
 
 **The routes, re-evaluated with 4 KB pages and today's proved pieces**
@@ -3361,8 +3381,8 @@ changes SMALLHEAPS.md priced?
   off, whose re-traced survivors are alloc20x3's gap (its minor
   collections at 0.41 against a scavenge's 0.15 Mcyc), if the promotion
   page keeps the small heaps' limits from filling (not measurable without
-  the prototype). Six trusted workloads: from about 1.07x to roughly
-  0.95-1.0x the default's GC cycles [estimate].
+  the prototype). Six trusted workloads: from 1.02x to roughly 0.90-0.95x
+  the default's GC cycles [estimate].
 
 ## 58. What is unproved, with the plans [plan]
 
