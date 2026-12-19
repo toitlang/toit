@@ -1,0 +1,507 @@
+# Dense promotion: design, statements, plan (branch `gc/dense-promotion`)
+
+Branch `gc/dense-promotion` from `integrate/collectors` 501c94d57. Proof and
+design only: no C++ glue, harness, core, spec, CONTRACTS.toml, TRUSTED text or
+in-force text section changed; one new module (`src/gpart.rs`) and its
+`lib.rs` line. Tags as in the other documents: **[measured]** (a number from
+DEVICE-GEN.md, named), **[proved]** (Verus, this branch), **[read]** (from the
+code or the in-force texts), **[estimate]**.
+
+## 0. Short version
+
+- **Where the waste comes from** [read, measured]: the minor collection is
+  already a compaction. `gmin::minor_collect` runs `icollect::collect_ip`
+  on the young pages: `places` packs the survivors by next fit into a
+  PREFIX of the young pages in table order and `slide` moves them there, so
+  kept pages `0 .. tn-2` are full up to the next-fit waste and only the last
+  kept page is partly filled. T2 then promotes every kept page. The measured
+  59-73 % fill of promoted pages is that last page: dl30 promotes 1.77 pages
+  per promoting minor collection holding 4.2 KB of survivors (1.03 pages),
+  i.e. one full page and a nearly empty one (DEVICE-GEN.md 57).
+- **Chosen design: split promotion (S)** (section 2.4): promote the full kept
+  pages, keep the LAST kept page young (it becomes the first page of the next
+  young space; the allocation window continues in its tail, as aging does
+  today). The next minor collection's compaction fills it with the next
+  survivors; it is promoted when full. Object-granular, dense placement into
+  old pages filled completely, with the compactor that is already proved; no
+  extra page, no new table, no new collector code. It is aging (SMALLHEAPS.md
+  (d), in force) generalized from "no kept page promoted" to "all kept pages
+  but the last promoted".
+- **Why not the others** (section 2): (a) the evacuating minor collection
+  cannot use the last OLD page's tail as a target without a reduction change
+  (the old tail's objects are either non-from objects on a from page, which
+  `heap_ok` excludes, or young objects that old objects refer to without a
+  card, which breaks `rs_ok` and the shadow reduction: the earlier note's
+  "promotion page" overlooked this, 2.1); with fresh in-table targets it has
+  the same last-page tail and needs (S)'s young tail page anyway, plus a copy
+  and an update pass and target pages: dominated by (S). (b) the Cheney
+  scavenge EXISTS in the crate (`cheney.rs`, `copy.rs`, `collect.rs`,
+  `statement.rs`: milestones M1-M4, finalizers, weak maps, stack shrinking,
+  the bridge to the spec), so a Cheney minor collection costs 8-12
+  agent-weeks, not a new proof from nothing; it is the fastest per promoted
+  byte, but it needs a worst-case to-space reservation of the young space plus
+  a page at every minor collection (3-7 pages on the classic ESP32's policy
+  young space), exactly where memory is short: a later option for cycles,
+  not the memory fix (2.2). (c) compacting sparse promoted pages later moves
+  old objects, which needs a whole-heap update without an old-to-old
+  remembered set: that is the evacuating full collection that the measured
+  configuration already runs (2.3).
+- **Proved on this branch (stage D1)** [proved]: `src/gpart.rs`, 8 new
+  verified items, no existing statement changed: the next old space after a
+  split promotion is tiled (`lemma_split_old_one`, `lemma_split_after`), and
+  the chain minor collection -> mutator -> next minor collection holds
+  (`theorem_minor_chain_split`, `theorem_minor_chain_split_next`) with the
+  in-force aging card clause `gage::age_cards_ok` for the old pages and every
+  card byte of the promoted pages set (`promo_cards`). Section 6.
+- **Expected device effect** (section 5) [estimate from the measured
+  counts]: old-space growth per promoted byte 1.37-1.68x -> about 1.03x (the
+  next-fit waste); the old-space growth of dl30 / dl60 / service20x2 falls by
+  39 / 39 / 25 %, and with it the limit and page-refusal full collections;
+  the price is the re-trace of the young tail page's survivors at every
+  minor collection (up to one page; on average about half a page where
+  promotion is frequent), tunable by a fill threshold.
+- **Plan** (section 4): D1 proofs (done here), D2 the glue's precise card
+  pass and its proof obligation (optional), D3 glue + T1/T2 texts + model
+  checker jobs, D4 device measurement: about 2-3 agent-weeks after this
+  branch, against 4-6 (the earlier estimate for (a), which was too low: 2.1)
+  or 8-12 (b).
+
+## 1. The mechanism of the waste [read]
+
+- `gmin::minor_collect` = gather (`gscan::gather`) + `collect_ip` on the
+  young pages (the from-space table, sorted by address) + scatter. Its pages
+  statement `inplace::ip_pages`: `tn` kept pages, a prefix of the table, with
+  their new tops `st.tus`; `tiling::kept_dense`: each kept page is dense from
+  word 0 to its top.
+- `places.rs`: lines of 32 words; the objects that start in one line form a
+  block, blocks placed by next fit from the first page's first word. So a
+  kept page `p < tn - 1` ends where the next block did not fit: its waste is
+  less than one block (typically under 32 words of 1023, about 3 %).
+- T2 (in force): "the `tn` kept young pages in table order ... become old
+  pages with their new tops as used words"; with aging (`tn = 1`, new top at
+  most `TOIT_SANDBOX_GC_AGE_PCT` %) the one kept page stays young.
+- Measured (DEVICE-GEN.md 57, classic ESP32, aging 25 on): where minor
+  collections promote (dl30, dl60, service20x2: 85-97 % of them), they
+  promote 1.77-1.89 pages holding 4.2-5.2 KB of survivors, 59-73 % fill;
+  old-space growth per promoted byte 1.68 / 1.68 / 1.37. With aging, only the
+  ONE-page case is kept young; the multi-page case promotes the nearly empty
+  last page. That is the whole loss, up to the next-fit waste.
+
+## 2. The designs compared
+
+Device costs from DEVICE-GEN.md section 12 [measured]: a minor collection
+(policy young space, 2-6 young pages) costs 92-333 kcyc: fixed glue 20-40,
+places 9.6-18 per young page (bit walk), update+slide at least 6-7 per young
+page, gather 0.7-1.8 per old page, and about 32 kcyc per KB of survivors
+(trace + update + slide); the C++ scavenge 29-86 kcyc.
+
+### 2.1 (a) Evacuating minor collection with offset targets
+
+**What.** Trace the young pages, sweep them, copy every survivor into targets
+(the last old page's tail first, then fresh pages) with forwarding words,
+update roots, gathered slots and copies, free all young pages:
+`collect_ev` with targets that may start at an offset.
+
+**Where the targets can be** [read]:
+- *The last old page P in the minor collection's from table.* Its prefix
+  objects are old. As non-from objects they violate `model::heap_ok`
+  (`!in_from(c, h.addr[j])` for every object outside from-space; also
+  `others_ok`'s header permissions against `fshape`'s). As from objects
+  (young in the minor's view) the old objects that refer to them (old-to-old
+  references, recorded by no card since the cards are cleared after every
+  promoting minor collection) violate `gen::rs_ok`, so `gen::lemma_minor_objs`
+  and `gscan::lemma_old_words` (which need every old-to-young slot gathered)
+  do not apply; handing the prefix objects in as roots marks them but does
+  not repair `rs_ok`: the shadow nulls the ungathered old-to-prefix slots and
+  the write-back statement says nothing about them. Repairing it means a
+  third class of from objects (pinned: never moved, references to them need
+  no card), i.e. `rs_ok`, `shadow`, `lemma_minor_objs`, `lemma_old_words`,
+  T1's E7 relativized: a reduction change, 2-3 agent-weeks on top. The
+  earlier note (DEVICE-GEN.md 57, "P's prefix objects as roots") did not
+  see this; its 4-6 agent-weeks become 6-9.
+- *P outside the table* (a separate target table): `evplace::ev_ok`'s
+  `dpg < c.nf`, `update::naddr` through `fs`, `ip_collected`'s pages (`tn =
+  nf`) all assume destinations in the table: that is a to-space, i.e. (b)'s
+  `St` inside `collect_ev`: SMALLHEAPS.md (a)'s 6-10 agent-weeks.
+- *Fresh empty pages in the table* (`ev_ok` as stated, offset 0): the last
+  target page is partly filled, the same tail as today; unless it stays
+  young, which is (S) with a copy and an update pass more and target pages
+  to find before the call.
+- *A young tail page T in the table as an offset target* (`ev_ok`'s target
+  clause "marked objects of `dpg` below `start(dpg)`, copies above"): T's
+  objects are young, so it is re-traced like (S)'s; it also needs the offset
+  generalization of `ev_ok`/`sel_ok`/`tdense`/`evcopy` and `evupdate`'s
+  target walk (a target page is walked by size from word 0 today; with an
+  offset its prefix is walked by start bits), a new minor driver over
+  `collect_ev` with its spec theorem, and leaves T's dead objects as fillers
+  below its start (holes in promoted pages), where (S)'s compaction removes
+  them.
+
+**Device cost** [estimate]: trace + sweep (per young page) + copy + update
+(each reference: `find_page` and a top test, EVACUATE.md: the update pass
+costs about a trace) per survivor, about 1.5-2x the current per-survivor
+cost; fresh target pages reserved before the call (the evacuation's 1.25x
+rule); line words for `TG_MARK`. **Proof cost**: 5-9 agent-weeks depending on
+the target choice. **Verdict**: dominated by (S) in memory (holes, target
+pages), cycles (copy + update) and proof.
+
+### 2.2 (b) Cheney scavenge with forwarding pointers
+
+**What exists** [read]: the crate's first collector is a page-granular
+Cheney copy (`cheney.rs`: `St`, `Tos`, the invariant `inv`, next-fit
+`place`; `copy.rs`: the copy with its forwarding header; `collect.rs`:
+`forward`, the root loop, the scan; `statement.rs`: `collect`, its statement
+`collected` = `collected_objs` (`objs_core` + the copies' words) +
+`collected_pages`; `fin.rs`, `weak.rs`, `shrink.rs` for it; the bridge
+`bridge::lemma_spec_collection_core_w` takes `collected` to the spec). Its
+to-space pages come from `space::PageSource`, a trusted contract (TRUSTED.md
+section 1) with no implementation linked into the VM.
+
+**A Cheney minor collection** = gather + `statement::collect` on the young
+pages (to-space = old-space pages) + scatter. Reused unchanged: the
+reduction (`gen::lemma_minor_objs` takes `objs_core` for any `St`; `shadow`,
+`gathered`, `lemma_old_words`), the bridge. To change:
+- the old tail as the first to-space page: per-page start or capacity
+  (`tcopies_ok`'s `st.tloc[0] == (0, 0)`, `tpages_ok`'s permissions of all
+  `pw` words and `outside`, `cap_ok`'s page arithmetic, `collected_pages`),
+  the old statement the instance with start 0: 1.5-2.5 agent-weeks;
+- a verified page source over pages the entry hands in (a new T1 clause for
+  their permissions instead of the `PageSource` contract): 1 week;
+- the driver and its end-to-end theorem: 1-1.5 weeks;
+- the next old space's tiling from `tcopies_ok`'s `succ` chain, the chain
+  theorems (nothing young after it: `gmut::theorem_chain_nothing_young`
+  applies), `gnext` composition: 1.5-2 weeks;
+- aging needs two to-space queues (survivors of nursery pages to a young
+  to-space, of aged pages to the old one: the C++ water mark): the scan's
+  `processed` order over two queues, 2-3 weeks;
+- texts, glue, model-checker jobs: 1-1.5 weeks. Total **8-12 agent-weeks**.
+
+**Device cost** [estimate]: the cheapest per promoted byte: copy + scan of
+the survivors only, no mark bits, no places bit walk (9.6-18 kcyc per young
+page today), no update pass; close to the C++ scavenge (29-86 kcyc).
+**Memory**: the copy cannot stop half way, so the reservation must cover
+every young object surviving (`cap_ok`: `rs * (pw - mx) > nf * pw`): the
+young pages plus one, 3-7 pages (12-28 KB) on the classic ESP32's policy
+young space, at every minor collection, transient; when they cannot be had
+the minor collection must become a full one, i.e. most often exactly when
+the heap is near its limit. The C++ collector pays this with a permanent
+one-page semispace and a one-page young space; with the proved minor
+collection's fixed cost (20-40 kcyc glue, the card scan) a one-page young
+space costs 1.3-2.7x the C++ (DEVICE-GEN.md 4). **Verdict**: the right
+second step for cycles (it removes the per-young-page costs), not the
+memory fix; it would replace (S)'s young tail page by appending to the old
+tail directly.
+
+### 2.3 (c) Page promotion, then a partial compaction of sparse promoted pages
+
+Promoted pages are old: moving their objects means updating every reference
+to them, and old-to-old references are recorded nowhere (the cards record
+stores, and they are cleared after promotion). So the "cheap" compaction is a
+whole-heap pass: a trace plus an update of every old page, i.e. the
+evacuating full collection (`collect_ev`, combined mode `mevac`), which the
+measured configuration A already runs on its waste trigger and which still
+leaves +40 % peaks. Evacuating sparse pages "at the next minor collection"
+would need the old pages that refer to them: the whole old space. Does not
+reach dense placement at the cost of a minor collection. **Rejected.**
+
+### 2.4 (S) Split promotion [chosen]
+
+**What.** On `MINOR_DONE` with `tn` kept pages, the glue promotes kept pages
+`0 .. m` and keeps `m .. tn` young, `0 <= m < tn`; the policy: `m = tn - 1`
+(the last kept page young) when its new top is at most `X` % of the page,
+else `m = tn` (today's promotion). The young page is the first page of the
+next young space; the allocation window opens at its new top (as with aging
+today); the card bytes: those of the old pages as `gage::age_cards_ok`
+allows (the in-force aging clause: keep every card byte of an old page that
+holds a gathered slot whose new word lies on a kept page; "clear none", the
+in-force aging glue, is an instance), every card byte of the promoted pages
+SET (the promoted survivors may refer to the survivors kept young, and no
+card scan has seen them).
+
+**Why it is dense.** Promoted pages are kept pages `0 .. tn-2`: full up to
+the next-fit waste (< one 32-word line's block). The young tail page is
+collected again with the next young space; the compaction puts its survivors
+and the new survivors into a prefix again: it fills, and is promoted full.
+Dead objects of the tail page are compacted away (no holes).
+
+**Device cost** [estimate]: no new table, no extra page, the same minor
+collection; plus (i) the young tail page's survivors are traced, placed and
+updated again at each minor collection while it stays young (up to one page;
+on promoting workloads about half a page on average: about 2 KB at about 32
+kcyc per KB, +60 kcyc on a 150-330 kcyc minor collection; with `X = 50` about
+a quarter of that, at the price of promoting tail pages that are 50-100 %
+full); (ii) the promoted pages' cards are set, so the next card scan walks
+them once (about one page per promoting minor collection, comparable to one
+dirty old page today). Pause: the same as a minor collection with up to one
+page more of survivors.
+
+**Proof cost**: aging's proofs carry over; the new parts are the next old
+space with a prefix of the kept pages, the start heap with a split young set,
+and the cards of the promoted pages: D1, done on this branch (section 6).
+
+## 3. The chosen design precisely
+
+### 3.1 New spec predicates and theorems (`src/gpart.rs`) [proved]
+
+```rust
+/// Survivor j is on one of the first m kept pages (it is promoted).
+pub open spec fn promoted(h: H, st: St, m: int, j: int) -> bool {
+    0 <= j < h.objs.len() && copied(st, j) && cpg(st, j) < m
+}
+
+/// The next old space: the old pages (after the write-back), then kept
+/// pages 0 .. m (used words the tops, the promoted survivors at their
+/// places with their shrunk sizes, the kept pages' words). m == tn: next_old.
+pub open spec fn split_old(c, oc, h, ol, hf, st, m, op, oc2, h2, ol2, op2) -> bool {
+    &&& oc2.no == oc.no + m
+    &&& forall|p| 0 <= p < oc.no ==> oend(oc2, p) == oend(oc, p)
+    &&& forall|p| 0 <= p < m ==> oend(oc2, oc.no + p) == st.tus[p]
+    &&& forall|j| ol2.contains_key(j) <==> ol.contains_key(j) || promoted(h, st, m, j)
+    &&& forall|j| ol.contains_key(j) ==> ol2[j] == ol[j] && size(h2, j) == size(h, j)
+    &&& forall|j| promoted(h, st, m, j) ==> ol2[j] == (oc.no + cpg(st, j), coff(st, j))
+            && size(h2, j) == lay(cimg(c, obj(hf, j))).size
+    &&& forall|p, o| 0 <= p < oc.no && 0 <= o < oend(oc, p) ==> op2[(p, o)] == op[(p, o)]
+    &&& forall|p, o| 0 <= p < m && 0 <= o < st.tus[p] ==> op2[(oc.no + p, o)] == st.tp[(p, o)]
+}
+pub open spec fn split_old_all(c, oc, h, ol, hf, st, m, op) -> bool;   // every split_old space tiled, bounded, apart
+pub open spec fn split_after(c, oc, h, ol, st, tn, op, hf, m) -> bool {
+    minor_after(c, oc, h, ol, st, tn, op, hf) && split_old_all(c, oc, h, ol, hf, st, m, op)
+}
+/// The start heap: survivors as copied (shrunk), others as in h, the new
+/// address map; young: the survivors kept young and the dead young objects.
+pub open spec fn split_heap(c: Ctx, h: H, hf: H, st: St, m: int) -> H {
+    H { objs: after_objs(c, h, hf, st), addr: st.addr2,
+        loc: Map::new(h.loc.dom().filter(|j| !(copied(st, j) && cpg(st, j) < m)),
+                      |j| if copied(st, j) { (cpg(st, j), coff(st, j)) } else { h.loc[j] }) }
+}
+/// THE GLUE'S CARD CLAUSE FOR THE PROMOTED PAGES.
+pub open spec fn promo_cards(c: Ctx, oc: OCtx, m: int, cp: Map<(int, int), PointsTo<u8>>) -> bool {
+    forall|p, o| 0 <= p < m && 0 <= o < c.pw ==> cp[(oc.no + p, o / (CARD_WORDS as int))].value() != 0u8
+}
+/// T2's relinking for a split (m == tn: gmut::relinked).
+pub open spec fn split_relinked(oc, h, ol, st, m, op, oc2, ol2, om) -> bool;
+
+pub proof fn lemma_otiled_prefix(c, oc, h, ol, op, oc2, h2, ol2, op2)      // the first pages of a tiled space are tiled
+    requires otiled(c, oc, h, ol, op), obounds(oc, h, ol), oapart(h, ol), oc2.no <= oc.no,
+             (same used words, the objects on those pages at the same places and sizes, the same words below the used words),
+    ensures otiled(c, oc2, h2, ol2, op2), obounds(oc2, h2, ol2), oapart(h2, ol2);
+pub proof fn lemma_split_old_one(c, oc, h, ol, hf, st, rptr, rv, rvp, tused, tn, op, m, oc2, h2, ol2, op2)
+    requires mheap_ok(c, h), old_ok(c, oc, h, ol), otiled(c, oc, h, ol, op), obounds(oc, h, ol), oapart(h, ol),
+             heap_ok(c, hf), ip_collected(c, hf, st, rptr, rv, rvp, tused, tn), kept_dense(hf, st, tn),
+             hf.loc == h.loc, hf.objs.len() == h.objs.len(), 0 <= m <= tn,
+             split_old(c, oc, h, ol, hf, st, m, op, oc2, h2, ol2, op2),
+    ensures otiled(c, oc2, h2, ol2, op2), obounds(oc2, h2, ol2), oapart(h2, ol2);
+pub proof fn lemma_split_after(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op0, op, m)
+    requires (gmut::lemma_minor_after's requires), 0 <= m <= tn,
+    ensures exists|hf: H| split_after(c, oc, h, ol, st, tn, op, hf, m);
+pub proof fn lemma_kept_age_cards(c, st, tn, ol, gk, op, cp0, cp1)
+    requires marks_kept(cp0, cp1), ensures age_cards_ok(c, st, tn, ol, gk, op, cp0, cp1);
+pub proof fn lemma_split_tops(...)   requires minor_done(...), ensures 1 <= tn <= c.nf, st.tus.len() == tn, 0 <= st.tus[p] <= c.pw - 1;
+
+/// THE CHAIN WITH A SPLIT PROMOTION.
+pub proof fn theorem_minor_chain_split(c, oc, h, ol, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn,
+                                       op0, op, cp0, hf, m, oc2, ol2, hs, cps, xs, oms, cp3)
+    requires
+        mheap_ok(c, h), octx_ok(c, oc), old_ok(c, oc, h, ol), otiled(c, oc, h, ol, op0),
+        rs_ok(h, rem_bytes(ol, cp0)), 0 <= ncb <= nn, nodes.len() == nn,
+        minor_done(c, oc, h, ol, rem_bytes(ol, cp0), st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+        forall|key| !gslot_in(ol, gk, key) ==> op[key] == op0[key],
+        split_after(c, oc, h, ol, st, tn, op, hf, m), 0 <= m < tn,
+        age_cards_ok(c, st, tn, ol, gk, op, cp0, cps[0]),       // the old pages' cards (in-force aging clause)
+        promo_cards(c, oc, m, cps[0]),                          // every card of the promoted pages set
+        split_relinked(oc, h, ol, st, m, op, oc2, ol2, oms[0]),
+        vrun(ol2, hs, cps, xs), vframe(oc2, ol2, hs, oms),
+        hs[0] == split_heap(c, h, hf, st, m), old_obj(hs[0], xs[0]) ==> ol2.contains_key(xs[0]),
+        marks_kept(cps.last(), cp3), ol2.contains_key(xs.last()) ==> rem_bytes(ol2, cp3)(xs.last()),
+    ensures
+        forall|j| from(hs[0], j) <==> from(h, j) && !promoted(h, st, m, j),
+        old_words_ok(oc, hs[0], ol, op, hs[0].addr),
+        (the copies' words: wval(obj(hs[0], j), hs[0].addr, k) at (cpg, coff + k)),
+        rs_ok_but(hs.last(), rem_bytes(ol2, cps.last()), xs.last()),          // E7 of the next minor collection
+        rs_ok(hs.last(), rem_bytes(ol2, cp3)),                                 // minor_collect's rs_ok
+        otiled(c, oc2, hs.last(), ol2, oms.last()), obounds(oc2, hs.last(), ol2), oapart(hs.last(), ol2);   // E6's tiling
+pub proof fn theorem_minor_chain_split_next(...)   // the same, carried by gnext::embeds into the next derivation
+```
+
+### 3.2 What is reused, generalized, new
+
+- **Reused unchanged**: the minor collection and its statement
+  (`gmin::minor_collect`, `minor_done`, `collect_ip`, `places`, `slide`), the
+  reduction (`gen`), `gscan`, `tiling::lemma_kept_otiled`, `kept_oc`,
+  `kept_ol`, `lemma_otiled_append`, `lemma_old_tiled_scatter`,
+  `gage::theorem_aging_cards` and its clause `age_cards_ok`, `gmut`'s step
+  model (`vstep`, `vrun`, `vframe`, `vinv`, `lemma_vrun_chain`,
+  `after_objs`, `minor_after`, `lemma_cimg_refs`), `gnext::
+  theorem_next_derivation`, `embeds`, the bridge (`gbridge`, `gspec`: the
+  minor collection is the same, so `theorem_minor_collection` is untouched).
+- **Generalized, as new items beside the old ones** (no old statement
+  changed): `split_old` (`next_old` = `m == tn`), `split_relinked`
+  (`relinked` = `m == tn`), `split_heap` (`aged_heap` = `m == 0`),
+  `lemma_split_old_one` (gmut's private `lemma_next_old_all_one` =
+  `m == tn`), `lemma_split_after` (`gmut::lemma_minor_after` plus the split
+  spaces), `theorem_minor_chain_split` (`theorem_minor_chain_aging` with
+  `age_cards_ok` = `m == 0` up to the card clause; `theorem_minor_chain` =
+  `m == tn`, kept separate: there no card needs keeping).
+- **New**: `lemma_otiled_prefix`, `promo_cards`, `lemma_kept_age_cards`.
+
+### 3.3 Aging, cards, nodes, chains, combined modes
+
+- **Aging** is the case `m = 0` (and `tn = 1` today). The in-force rule
+  (`tn = 1`, top at most `AGE_PCT` %) stays valid; (S) adds the case
+  `tn >= 2`. The policy knob becomes "keep the last kept page young when its
+  new top is at most X %" (the proof holds for any `m < tn`).
+- **Cards**. Old pages: `age_cards_ok` (keep the cards of old pages holding
+  a gathered slot whose new word is a word of a kept page below its new top;
+  any other card byte may be cleared). The in-force aging glue clears none
+  (`lemma_kept_age_cards`); with (S) as the default every minor collection
+  would then keep every card, and the card scan would walk every page ever
+  written since the last full collection: the glue should implement the
+  precise clause (stage D2: the slots are in the slot buffer after the
+  write-back, the test is `gage::kept_word`). Promoted pages: every card
+  byte set (`promo_cards`; at the next scan they are walked once and cleared
+  unless the precise clause keeps them). A precise alternative (mark only the
+  promoted survivors that refer to the young page) would need a proved pass
+  over the promoted pages after the write-back: the same walk, done earlier;
+  not worth it.
+- **Finalizer and VM nodes**: the collection is unchanged, so the verdicts
+  and `gfin::theorem_old_key_delete`, `theorem_queued_keep` are unchanged;
+  what changes is the glue's node lists after the collection: nodes whose
+  key is a promoted survivor move to the old list (as with promotion), nodes
+  whose key is on the young page stay young (as with aging). `rust_gen_is_old`
+  answers "on an old page" from the old starts, which then include the
+  promoted pages and not the young one: the `gen-glue-apply` and
+  `gen-glue-is-old` jobs' harnesses need the split relinking (D3).
+- **Chains**: `theorem_minor_chain_split` ends where `theorem_minor_chain`
+  and `theorem_minor_chain_aging` end (E7 but for the running stack, the
+  next `rs_ok`, E6's tiling); `theorem_minor_chain_split_next` composes it
+  with `theorem_next_derivation`. The full-collection chains
+  (`theorem_chain_after_compaction`, `_sweep`, `_evacuation`) start from the
+  full collection's result and need nothing: a full collection collects the
+  young page with everything else.
+- **Combined modes** (sweeping, evacuating full collections): unchanged; the
+  young tail page is a young page like aging's.
+
+## 4. Stages
+
+| stage | content | estimate | state |
+|---|---|---|---|
+| D1 | `gpart.rs`: split next old space, start heap, chain, next derivation | 3-4 days | **done** (section 6) |
+| D2 | the glue's precise card clause for the old pages (`age_cards_ok`) as a verified Rust function over the slot buffer (`gscan`'s buffers) so the C++ only applies a byte list; its spec = `age_cards_ok` | 2-3 days | optional (the C++ can test `kept_word` itself, model-checked as `gen-glue-age` checks today) |
+| D3 | glue: `rust_gen_age` for `tn >= 2` (promote `0 .. tn-1`: the old records appended, cards SET; keep `tn - 1` young: window at its top), the card clause, the node lists; T1/T2 wording (section 7) for an independent review; model-checker jobs `gen-glue-age` (split group), `gen-glue-relink`, `gen-glue-cards`, `gen-glue-apply`, `gen-glue-is-old` harness updates; verify mode `verify_minor_aged` for the split | 1-1.5 weeks | |
+| D4 | classic ESP32 measurement (dl30, dl60, service20x2, alloc20x3, alloc30, steady40, gcload; X = 25/50/100; with and without D2), host ctests in verify mode | 3-4 days | |
+| (later) | (b): the Cheney minor collection into the old tail, for cycles | 8-12 weeks | not planned |
+
+Total (S): about 2-3 agent-weeks after this branch.
+
+## 5. Expected device effect [estimate from the measured counts of DEVICE-GEN.md 57]
+
+Old-space growth per promoted byte today: dl30 1.68, dl60 1.68, service20x2
+1.37 (promoted 2,694 / 1,703 / 2,983 KB per two runs). With (S) at `X = 100`
+the promoted pages are full up to the next-fit waste, about 3 % [estimate:
+half a 32-word block per 1,023-word page], so about 1.03:
+
+| workload | growth today KB | with (S) KB | change |
+|---|---:|---:|---:|
+| dl30 | 2,694 x 1.68 = 4,526 | 2,694 x 1.03 = 2,775 | -1,751 (-39 %) |
+| dl60 | 1,703 x 1.68 = 2,861 | 1,703 x 1.03 = 1,754 | -1,107 (-39 %) |
+| service20x2 | 2,983 x 1.37 = 4,087 | 2,983 x 1.03 = 3,072 | -1,015 (-25 %) |
+| alloc20x3 / alloc30 / steady40 | 118 x 2.51 / 29 x 1.51 / 56 x 1.15 | x 1.03 | small in KB |
+
+(The promoted bytes themselves fall too: tail-page objects that die before
+the page fills are not promoted; not counted.)
+
+- **Full collections**: the limit and page-refusal triggers fire per amount
+  of old-space growth, so their count falls in proportion: about -39 % on
+  dl30/dl60, -25 % on service20x2. For service20x2 (about 270 of 460 Mcyc
+  in full collections under the stage-11 policy) that is about -68 Mcyc.
+- **Minor collections**: + the tail page's re-trace. At `X = 100`, on
+  promoting workloads the tail page holds about half a page: +60 kcyc per
+  minor collection [estimate: 32 kcyc/KB x 2 KB], service20x2 668 minor
+  collections: +40 Mcyc; at `X = 50` about +10 Mcyc with growth about 1.12
+  instead of 1.03. Net on service20x2: about -30 to -55 Mcyc (2.4x -> about
+  2.2x the default's GC cycles); dl30/dl60 gain more (their full collections
+  are larger).
+- **Peaks** (+40 % against the C++ today, DEVICE-GEN.md 4, sum of peaks
+  608 against 436 KB): the free tails are 40 % / 41 % / 27 % of the promoted
+  pages' bytes; between two full collections the old space carries the tails
+  of every promotion since. Removing them lowers the old space at the limit
+  by up to that fraction of the growth since the last full collection; we
+  expect the peak gap to roughly halve on the promoting workloads [estimate;
+  D4 measures it].
+- **RAM, tables**: none added. **Pause**: a minor collection with up to one
+  page more of survivors (about +130 kcyc at most, 0.5 ms at 240 MHz).
+
+## 6. Proved on this branch [proved]
+
+`src/gpart.rs` (wired in `lib.rs` after `gnext`): `lemma_otiled_prefix`,
+`lemma_split_old_one`, `lemma_split_after`, `lemma_kept_age_cards`,
+`lemma_split_start` (private), `theorem_minor_chain_split`,
+`lemma_split_tops`, `theorem_minor_chain_split_next`: 8 verified items, no
+`assume`, `admit`, `external_body` or trusted item, no existing statement or
+proof changed. Verified counts per configuration: see section 8.
+
+## 7. Proposed trusted-text changes (for an independent review; NOT in force)
+
+The in-force texts are GENERATIONAL.md section 9 (T1, T2) as amended by
+SMALLHEAPS.md 5.2 (aging). Proposed wording (old -> new), applying only when
+the split rule is on (a new knob, e.g. `TOIT_SANDBOX_GC_SPLIT_PCT`):
+
+1. **T2, the relinking bullet**, after "otherwise nothing of this happens and
+   the text without aging applies":
+   - old: "With aging, when `tn = 1` and the kept page's new top is at most
+     `TOIT_SANDBOX_GC_AGE_PCT` % of a page ..., the kept page instead stays
+     young: ..."
+   - new (added after the aging sentence): "With the split rule, when `tn >=
+     2` and the last kept page's new top is at most `TOIT_SANDBOX_GC_SPLIT_PCT`
+     % of a page, kept pages `0 .. tn - 2` become old pages as without aging
+     (appended in table order with their new tops as used words, recorded in
+     the old records) and kept page `tn - 1` stays young as with aging (the
+     only young page, the allocation window over it from its new top to its
+     end, no fresh page); the young pages from `tn` on are freed, each exactly
+     once [model-checked: `gen-glue-age`, new group `split_relink`]."
+2. **T2, the card bullet**:
+   - old: "with aging: none, it writes no card byte ..."; "this drops no
+     needed mark: without aging because after the collection no object is
+     young ...; with aging because it clears none;"
+   - new: "with aging or the split rule: on the old pages it clears a card
+     byte only if no gathered slot of that page holds, after the write-back,
+     a tagged word of a kept page below its new top (`gage::age_cards_ok`;
+     clearing none is an instance, `gpart::lemma_kept_age_cards`); with the
+     split rule it sets every card byte of every promoted page
+     (`gpart::promo_cards`) [model-checked: `gen-glue-age`, groups
+     `aging_cards`, `split_cards`]; this drops no needed mark: ... with aging
+     and the split rule by `gpart::theorem_minor_chain_split` (the promoted
+     survivors are remembered by their pages' cards, the old objects by
+     `gage::theorem_aging_cards`)."
+3. **T2, the last paragraph** (the chains), add: "`gpart::
+   theorem_minor_chain_split` after a minor collection with the split rule
+   (the next old space tiled: `gpart::lemma_split_after`)".
+4. **T1, E6 `old_ok`**: "when that collection was a minor collection that
+   kept its page young, the old pages ... are those it was handed" -> add
+   "; with the split rule, those it was handed, then kept pages `0 .. tn - 2`
+   with their new tops"; **E6 `otiled`**: add "after a minor collection with
+   the split rule: `gpart::lemma_split_after` (`split_old_all`)"; **E6
+   (iii)**: "the previous old pages, then the kept young pages in table order
+   (with aging: the previous old pages only; with the split rule: the
+   previous old pages, then the kept pages but the last)"; the chain list:
+   add `gpart::theorem_minor_chain_split`.
+5. **T1, E7**, the aging paragraph ("or, after a minor collection that kept
+   its page young, ..."): add "or, after one with the split rule, the young
+   objects were the survivors on the page kept young (and objects allocated
+   since): an old object that refers to one was old at the card scan and
+   remembered then, and its card byte was not cleared (`age_cards_ok`), or it
+   is a promoted survivor, whose page's card bytes were all set [proved:
+   `gpart::theorem_minor_chain_split`; in this derivation's numbering
+   `gpart::theorem_minor_chain_split_next`]; [tested: `verify_minor_aged`
+   after a split]".
+
+No change to E1-E5, E8 ("the young pages are the from-space": the young
+page kept is a young page), T1's case split, H-ROOTS, H-CARDS.
+
+## 8. Checks
+
+See the end of this document's last stage report (section 9).
+
+## 9. State and next step
+
+(filled at the end of the stage)
