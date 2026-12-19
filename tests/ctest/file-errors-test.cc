@@ -10,9 +10,13 @@
 //   reports an error instead of adding -1 to its fill count and reading
 //   again (which looped forever).
 
+#include <stdlib.h>  // Defines __GLIBC__ and __GLIBC_MINOR__.
+
 #include "../../src/top.h"
 
-#if defined(__linux__) && defined(__GLIBC__)
+// mallinfo2 is in glibc 2.33 and newer.
+#if defined(__linux__) && defined(__GLIBC__) && \
+    (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
 
 #include <dirent.h>
 #include <errno.h>
@@ -210,10 +214,10 @@ int main(int argc, char** argv) {
   return 0;
 }
 
-#else  // !(defined(__linux__) && defined(__GLIBC__))
+#else
 
 // The test counts descriptors in /proc/self/fd and malloced bytes with
-// glibc's mallinfo2.
+// glibc's mallinfo2 (2.33 and newer).
 int main(int argc, char** argv) {
   return 0;
 }
