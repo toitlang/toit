@@ -3203,9 +3203,9 @@ void SandboxRustCollector::verify_sweep(Chunk** chunks, uword* tused) {
 //     headroom), or a page more would exceed the heap's quota
 //     (ObjectHeap::max_heap_size; the fillers count against it, Space::size
 //     being pages). For a TRUSTED heap the bound rule (rust_sweep_bound_rule,
-//     default 2; DEVICE-GEN.md stage 11) does not count the system below the
-//     growth mark nor a page refused to the heap: the rules below decide,
-//     and after a refused page no evacuation is chosen;
+//     default 1; DEVICE-GEN.md stage 11) does not count the system below the
+//     growth mark (rule 2: nor a page refused to the heap): the rules below
+//     decide; after a refused page no evacuation is chosen;
 //   - the heap is smaller than TOIT_SANDBOX_GC_SWEEP_MIN_KB (default 1024 KB,
 //     0 in the combined modes; 0: no minimum): small heaps compact every
 //     time (SWEEP.md 1.3: half of a small heap's partly live page is dead
@@ -3341,13 +3341,16 @@ static int rust_sweep_cycle_next() {
 // bounds compact a TRUSTED heap's full collection that neither tries hard nor
 // is made for another process.
 //   0: every bound (the rule before stage 11);
-//   1: every bound but the system below the growth mark (the floor plus the
-//      growth headroom): there the waste and evacuation rules decide, and an
-//      evacuation needs rust_evac_room's margin, which is 0 below the mark;
-//   2 (default): also not a page refused to this heap (WHY_NOPAGE: by the
+//   1 (default): every bound but the system below the growth mark (the floor
+//      plus the growth headroom): there the waste and evacuation rules
+//      decide, and an evacuation needs rust_evac_room's margin, which is 0 below the mark;
+//   2: also not a page refused to this heap (WHY_NOPAGE: by the
 //      system heap, the page pool or the collector's tables; also when the
 //      last old page's tail was reopened instead): the collection sweeps or
 //      compacts by the waste rule and never evacuates.
+//      Measured on the classic ESP32 (DEVICE-GEN.md section 54): no gain over
+//      1, and more try-hard escalations (a sweep that empties no page leaves
+//      the retry refused again), so 1 is the default.
 // The system's refusal of an external allocation (WHY_OOM, the last
 // allocation result) and the heap's quota compact under every rule; so does
 // every bound of a sandboxed heap (and of a heap without a process). What
@@ -3360,7 +3363,7 @@ static int rust_sweep_bound_rule() {
   static int rule = -1;
   if (rule < 0) {
     const char* value = getenv("TOIT_SANDBOX_GC_BOUND_RULE");
-    rule = 2;
+    rule = 1;
     if (value != null && value[0] >= '0' && value[0] <= '2' && value[1] == '\0') rule = value[0] - '0';
   }
   return rule;
@@ -5003,8 +5006,8 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
     // heap had no free page (verified/gc/DEVICE-GEN.md section 28; hosts
     // and devices). The reason stays a refused page, as without the
     // reopening: the full collection owed is one after a refused page
-    // (rust_sweep_decide): a sandboxed heap's compacts (a bound); a trusted
-    // heap's sweeps or compacts by the waste rule (the bound rule 2); it
+    // (rust_sweep_decide): it compacts (a bound), except a trusted heap.s
+    // under the bound rule 2, which sweeps or compacts by the waste rule; it
     // never asks the system heap for target pages.
     if (old_tail_fits) {
       copying_closed_used_ -= semi_space_.top_ - copying_current_chunk()->start();
