@@ -1,8 +1,8 @@
 # The minor collection with the sweeping and evacuating full collections (stage S3)
 
 Branch `gc/gen-sweep` (a SIDE branch, hosts only; everything it adds to a
-trusted text was PROPOSED, in force since 2026-12-19, and nothing here
-reaches the main line without the owner). Durable copy, scripts and logs:
+trusted text was PROPOSED then; in force since 2026-12-19 by independent
+review, section 7.1). Durable copy, scripts and logs:
 `opentoit-sandbox-artifacts/gc-gen-sweep/`.
 
 Tags: **[proved]** (Verus, 64 and 32 bits, with and without the host

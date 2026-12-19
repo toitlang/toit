@@ -2423,18 +2423,24 @@ What is UNPROVED in these texts, each with its plan:
 * (e) **Slow-tier model-checker verdicts pending.** A run of 2026-12-18
   on commit d47f4ebe4 is in progress
   (`opentoit-sandbox-artifacts/consolidated-slow/logs/slow.log`). As of
-  2026-12-19 10:31 CET finished: `gc-rebuild/LP64` 0 of 1218 properties
-  failed, `gc-rebuild-two/LP64` 0 of 1221, `gc-rebuild/ILP32-esp32` 0 of
-  1209, and the findings `gc-rebuild-window/LP64` and
-  `gc-rebuild-two-window/LP64` fail as they must (the property "window:
-  the allocation page is the last kept page" violated). Pending: the other
-  slow `gc-rebuild*` jobs (`gc-rebuild-two/ILP32`, `-two-window/ILP32` and
-  `/ILP32-esp32`, `-two-order`, `-two-spare`, `gc-rebuild-sweep*`,
-  `-sweep-two*`, `-sweep-three*`, `gc-rebuild-evac*`,
-  `gc-rebuild-two/ILP32-abi`), all slow jobs of `heap-quota-rust`,
-  `gen-glue` (among them `gen-glue-nodes` LP64 and ILP32,
-  `gen-glue-apply/LP64`) and `gc-nodes`, and the slow mutants of those
-  four families (among them `gc-rebuild-evac-trusted-margin`). Until they
+  2026-12-19 14:04 CET finished: the jobs `gc-rebuild/LP64` (0 of 1218
+  properties failed), `gc-rebuild-two/LP64` (0 of 1221) and
+  `gc-rebuild/ILP32-esp32` (0 of 1209); the mutants
+  `gc-rebuild-window/LP64`, `gc-rebuild-two-window` (LP64, ILP32,
+  ILP32-esp32), `gc-rebuild-two-order/ILP32` and
+  `gc-rebuild-two-spare/ILP32` killed (the run's ledger). Pending (slow
+  tier: verdict pending, run of 2026-12-18 on d47f4ebe4): the jobs
+  `gc-rebuild-two` (ILP32, ILP32-abi, ILP32-esp32), `gc-rebuild-sweep/LP64`,
+  `gc-rebuild-sweep-two` and `-sweep-three` (LP64, ILP32),
+  `gc-rebuild-evac`, `-evac-target`, `-evac-two` (LP64, ILP32),
+  `gc-rebuild-evac-slots/ILP32`, `heap-quota-rust-external` (ILP32,
+  ILP32-abi, ILP32-4k, ILP32-esp32), `gc-nodes-array` and `gc-nodes-wide`
+  (LP64, ILP32), `gen-glue-nodes` (LP64, ILP32) and `gen-glue-apply/LP64`;
+  and 21 slow mutants, among them every `gc-rebuild-evac-*/ILP32` mutant
+  (`gc-rebuild-evac-trusted-margin` included),
+  `gc-rebuild-sweep-two-spare/ILP32`, `gen-glue-nodes-old-kind`,
+  `gc-nodes-wide-keep`, `gc-nodes-array-fill`, `gc-nodes-array-count/LP64`
+  and `heap-quota-rust-failed-external-charge/LP64`. Until they
   finish, the clauses they back rest on the fast tier and review. Plan:
   the run's completion; a failure reopens the clause it backs.
 

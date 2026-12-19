@@ -673,7 +673,16 @@ verdict for the same configuration the tag holds on this branch's harness
 too; where (b) has none it rests on (a) on the earlier harness (the sweep
 mode's changes since: the table's page count `nf_t` for `nf_h`, equal in
 the sweep mode, and the evacuation's additions under its `#ifdef`;
-*reviewed*, not re-checked).
+*reviewed*, not re-checked). (c) At entry into force (2026-12-19, branch
+`integrate/collectors`, the code of `gc/consolidated-fixes` 6ae5f8189
+and d47f4ebe4): the fast tier's `gc-rebuild-sweep/ILP32` with its
+mutants: 0 of 1627 properties failed, and its eight mutants
+(`-window`, `-waste`, `-keep`, `-sentinel`, `-live`, `-hard`, `-nopage`,
+`-roots`) each violate their property; the slow `gc-rebuild-sweep*` jobs (`-sweep/LP64`,
+`-sweep-two` at both widths, `-two-spare`, `-sweep-three` at both widths)
+are in the slow-tier run of 2026-12-18 on d47f4ebe4: slow tier: verdict
+pending (run of 2026-12-18 on d47f4ebe4) for each, as of 2026-12-19 14:04. A tag
+above that names one of them rests on (a) until that run reports.
 
 **The policy and the heap quota** (not a clause; what "no out-of-memory
 regression" may claim):
