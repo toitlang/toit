@@ -50,7 +50,7 @@ const FlashAllocation* FlashRegistry::allocation(word offset) {
     FlashAllocation* probe = reinterpret_cast<FlashAllocation*>(region(offset, 0));
     if (probe->is_valid()) result = probe;
   } else {
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
     const EmbeddedDataExtension* extension = EmbeddedData::extension();
     const Program* probe = const_cast<Program*>(extension->program(offset - 1));
     if (probe->is_valid_embedded()) result = probe;
@@ -83,7 +83,7 @@ bool FlashRegistry::is_erased(word offset, word size) {
   word cursor = 0;
 
   word from_aligned = Utils::round_up(offset, sizeof(uword));
-  word unaligned_prefix = from_aligned - offset;
+  word unaligned_prefix = Utils::min(size, from_aligned - offset);
   if (unaligned_prefix > 0) {
     if (!is_erased_unaligned(memory, 0, unaligned_prefix)) return false;
     cursor = unaligned_prefix;
