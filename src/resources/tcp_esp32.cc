@@ -187,7 +187,15 @@ void LwipSocket::send_state() {
 
   if (read_buffer_ != null) state |= TCP_READ;
   if (!backlog_.is_empty()) state |= TCP_READ;
-  if (!send_closed_ && tpcb() != null && tcp_sndbuf(tpcb()) > 0) state |= TCP_WRITE;
+  // The tpcb of a listening socket is a 'struct tcp_pcb_listen', which is
+  // smaller than a 'struct tcp_pcb' and has no send buffer. Reading
+  // 'snd_buf' from it would read past the end of the listen pcb.
+  if (kind_ == kConnection &&
+      !send_closed_ &&
+      tpcb() != null &&
+      tcp_sndbuf(tpcb()) > 0) {
+    state |= TCP_WRITE;
+  }
   if (read_closed_) state |= TCP_READ;
   if (error_ != ERR_OK) state |= TCP_ERROR;
   if (needs_gc) state |= TCP_NEEDS_GC;
