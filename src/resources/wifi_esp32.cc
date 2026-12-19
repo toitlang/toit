@@ -340,6 +340,11 @@ uint32 WifiResourceGroup::on_event_ip(Resource* resource, word data, uint32 stat
     }
 
     case IP_EVENT_STA_LOST_IP: {
+      // ESP-IDF does not cancel the IP lost timer when a netif is destroyed.
+      // If the netif of the next connection gets the same address, the stale
+      // timer fires while it is still waiting for DHCP. Nothing can be lost
+      // before an address was assigned, so ignore the event then.
+      if (!has_ip_address(OWN_ADDRESS)) break;
       state |= WIFI_IP_LOST;
       clear_ip_addresses();
       break;

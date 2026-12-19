@@ -358,7 +358,11 @@ class WifiModule implements NetworkModule:
     // $monitor.ResourceState_ object, but since we're only
     // closing here it doesn't really matter. Room for
     // improvement though.
-    if (state & (WIFI-DISCONNECTED | WIFI-IP-LOST)) != 0: disconnect
+    // Once connected, a retryable disconnect reason (for example an AP that
+    // drops an inactive station) is still a disconnect: the station does not
+    // reconnect on its own, and nobody would notice until the IP lost timer
+    // fires minutes later.
+    if (state & (WIFI-DISCONNECTED | WIFI-IP-LOST | WIFI-RETRY)) != 0: disconnect
 
 // ----------------------------------------------------------------------------
 
