@@ -1001,6 +1001,20 @@ verifier rejects in untrusted programs. `--untrusted` emits only checked
 opcodes and ships the certificate. `toit run --untrusted` compiles that way
 by itself.
 
+`--untrusted` is the only option a sandboxed program needs, and it is
+checked: the compiler runs the sandbox verifier on its output as its last
+step (`toit.run --certify`: the certificate, then the check a launch or
+a device install makes with it), so a program the verifier rejects fails
+to compile, with an error naming the rejected method's source, and no
+snapshot is written. It needs optimization level 1 (the default) or 2:
+`-O0` is refused ("Sandboxed (--untrusted) programs need optimization
+level 1 or 2"; at -O0 the image keeps setters of the task fields the VM
+owns, which the verifier rejects). A snapshot compiled without the switch
+is refused at launch and install (FORMAT_2_REQUIRED for format 1,
+VERIFICATION_FAILED for trusted format-2 code or a missing certificate);
+docs/format2-migration.md, "Trusted and untrusted compilation", has the
+details.
+
 `toit.run` passes the flag to the boot program
 (`system/extensions/host/toit.run.toit`) as a third entry of the spawn
 arguments; the boot program marks the application image with

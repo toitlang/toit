@@ -2158,8 +2158,8 @@ static const int TASK_OWNED_FIELD_COUNT = 2;
 // doesn't know (at -O0 also every field assignment in a method). Reports
 // those calls, so that the error names the source. The verifier's check
 // after the compilation (toit.compile, certify_untrusted) stays the
-// authority; this only finds the source of the one rejection a program's
-// source can cause.
+// authority and names the rejected method; this names the program's
+// assignment instead of the task's setter, which the program never calls.
 static bool report_task_setter_calls(ir::Program* program, Diagnostics* diagnostics) {
   std::vector<Symbol> names;
   for (auto klass : program->classes()) {

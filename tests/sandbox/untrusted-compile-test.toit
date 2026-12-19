@@ -9,9 +9,10 @@
 // - it refuses -O0 (decision of 2026-12-19);
 // - it refuses a program the sandbox verifier rejects, as a compile error
 //   that names the source, and writes no snapshot: the assignment of a task
-//   field's name on a receiver of unknown type (the one rejection a
-//   program's source can cause), and a trusted snapshot given as input (the
-//   verifier's check after the compilation).
+//   field's name on a receiver of unknown type (named at the assignment:
+//   the rejected setter is not the one the program calls), and, by the verifier's check after the
+//   compilation, a library function the sandbox doesn't allow (deep sleep)
+//   and a trusted snapshot given as input.
 
 import expect show *
 import host.file
@@ -19,6 +20,7 @@ import .sandbox-util show *
 
 PROGRAM ::= "tests/sandbox/cli/print-main.toit"
 SETTER-PROGRAM ::= "tests/sandbox/dynamic-id-setter.toit"
+SLEEP-PROGRAM ::= "tests/sandbox/cli/deep-sleep-main.toit"
 
 main args:
   run := args[0]
@@ -65,6 +67,18 @@ main args:
     trusted-setter := run-process [compiler, "-w", snap-setter, SETTER-PROGRAM]
     expect-equals 0 trusted-setter.exit-code
     print "dynamic task-field setter: refused with its source position"
+
+    // A library function the sandbox doesn't allow (deep sleep, HALT 2):
+    // the verifier's check after the compilation names the function and
+    // its source position.
+    snap-sleep := "$dir/sleep.snapshot"
+    sleep := run-process [compiler, "--untrusted", "-w", snap-sleep, SLEEP-PROGRAM]
+    print sleep.output
+    expect-equals 1 sleep.exit-code
+    expect (sleep.output.contains "esp32.toit:")
+    expect (sleep.output.contains "error: The sandbox verifier rejects 'deep-sleep'")
+    expect-not (file.is-file snap-sleep)
+    print "deep sleep: refused with its source position"
 
     // A trusted snapshot as input: the verifier's check after the
     // compilation rejects it, names the method and points to the switch.

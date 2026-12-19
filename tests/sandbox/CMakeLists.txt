@@ -205,7 +205,7 @@ foreach(entry ${UNTRUSTED_RUN_TESTS})
           -DTMP=${CMAKE_CURRENT_BINARY_DIR}/cli-${name}-${mode}
           -P ${CMAKE_CURRENT_SOURCE_DIR}/run-untrusted.cmake
       )
-    set_tests_properties(${test_name} PROPERTIES TIMEOUT 40 ENVIRONMENT "TOIT_BYTECODE_FORMAT=2")
+    set_tests_properties(${test_name} PROPERTIES TIMEOUT 40)
   endforeach()
 endforeach()
 
@@ -235,7 +235,7 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
           -P ${CMAKE_CURRENT_SOURCE_DIR}/run-untrusted.cmake
       )
     set_tests_properties(${test_name} PROPERTIES TIMEOUT 40 ENVIRONMENT
-        "TOIT_BYTECODE_FORMAT=2;TOIT_SANDBOX_GC=rust-inplace")
+        "TOIT_SANDBOX_GC=rust-inplace")
   endforeach()
 endif()
 
@@ -250,7 +250,7 @@ add_test(
       -DTMP=${CMAKE_CURRENT_BINARY_DIR}/cli-cut-slice
       -P ${CMAKE_CURRENT_SOURCE_DIR}/run-cut-slice.cmake
   )
-set_tests_properties(tests/sandbox/cli/cut-slice-snapshot PROPERTIES TIMEOUT 60 ENVIRONMENT "TOIT_BYTECODE_FORMAT=2")
+set_tests_properties(tests/sandbox/cli/cut-slice-snapshot PROPERTIES TIMEOUT 60)
 
 # Strings that are not valid UTF-8, made the same way, given to the
 # primitives and the message encoder (the run-time half of
@@ -264,7 +264,7 @@ add_test(
       -DTMP=${CMAKE_CURRENT_BINARY_DIR}/cli-invalid-strings
       -P ${CMAKE_CURRENT_SOURCE_DIR}/run-cut-slice.cmake
   )
-set_tests_properties(tests/sandbox/cli/invalid-strings-snapshot PROPERTIES TIMEOUT 60 ENVIRONMENT "TOIT_BYTECODE_FORMAT=2")
+set_tests_properties(tests/sandbox/cli/invalid-strings-snapshot PROPERTIES TIMEOUT 60)
 
 # A list backed by a deep chain of large arrays, made by the program's own
 # (patched) core library: list_add used to crash the VM in the C++
@@ -284,7 +284,7 @@ add_test(
       -DTMP=${CMAKE_CURRENT_BINARY_DIR}/cli-large-array-chain
       -P ${CMAKE_CURRENT_SOURCE_DIR}/run-patched-lib.cmake
   )
-set_tests_properties(tests/sandbox/cli/large-array-chain-snapshot PROPERTIES TIMEOUT 120 ENVIRONMENT "TOIT_BYTECODE_FORMAT=2")
+set_tests_properties(tests/sandbox/cli/large-array-chain-snapshot PROPERTIES TIMEOUT 120)
 
 # FORMAT-1-ONLY (docs/format2-migration.md): delete with format 1.
 # A format-1 snapshot is refused as an untrusted container in every build:

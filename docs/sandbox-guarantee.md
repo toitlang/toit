@@ -116,7 +116,11 @@ Let *P* be a program in bytecode format 2, installed or launched as an
 untrusted container, so that the format-2 verifier ran on it under the
 untrusted rules and accepted it with its certificate (at install time on
 a device, with the verdict recorded under the current verification
-epoch; at launch on a host). Let the VM be built with the verified core
+epoch; at launch on a host). The compiler's switch for such programs is
+`toit compile --untrusted`: it emits the certificate, refuses -O0, and
+fails unless this verifier accepts the program (docs/format2-migration.md,
+"Trusted and untrusted compilation"); the theorem does not depend on the
+compiler, whose output is attacker input (section 2.3). Let the VM be built with the verified core
 (`TOIT_VERIFIED_CORE`). Then, under the contracts listed after the
 clauses (and in section 2), for every run of the process, at either word
 size (32 or 64 bits):
@@ -2580,7 +2584,13 @@ Between prose and theorems:
    are rejected by the verifier for an unrelated reason: at -O0 the
    compiler emits field setters `LOAD_LOCAL_0; STORE_FIELD_THIS; RETURN`,
    rejected with "STORE_FIELD_THIS rejected with kinds [Val, Val, Val]";
-   even `main: print "hi"` is rejected. Sandboxed programs are compiled at
+   even `main: print "hi"` is rejected. The setter is the task's `id_=`:
+   at -O0 field assignments stay setter calls, so the call of `id_=` in
+   `RpcSynchronizer_.send` (lib/rpc/rpc.toit, its own field) keeps the
+   task's setter, which stores a field the VM owns (`this_store_ok`). By
+   decision of 2026-12-19 the compiler's switch for
+   sandboxed programs, `toit compile --untrusted`, refuses -O0
+   (branch compiler/sandboxed-switch). Sandboxed programs are compiled at
    the default -O1.) Regression tests: `tests/sandbox/loop-forms-test.toit`
    (every form, untrusted, results checked), `loop-forms-opt-test.toit`
    (compiled at -O1 and -O2, run untrusted), and
