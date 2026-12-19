@@ -1478,8 +1478,12 @@ Hosts only. Copy, scripts and logs:
 `TwoSpaceHeap::rust_sweep_decide`: every rule of the sweep policy before
 the waste rule is unchanged and comes first (try-hard, a heap collected on
 behalf of another process, a bound: a refused page at the floor or by the
-system, a refused external allocation, the system below the growth mark;
-the quota; a forced decision; below `TOIT_SANDBOX_GC_SWEEP_MIN_KB`). Then,
+system, a refused external allocation, the system below the growth mark,
+where for a trusted heap the bound rule drops the growth mark and a
+refused page (SWEEP.md 6.1; DEVICE-GEN.md stage 11, PROPOSED wording); the
+quota; a forced decision; below `TOIT_SANDBOX_GC_SWEEP_MIN_KB`). After a
+refused page no evacuation is chosen, forced or not: the sweep's waste rule
+decides. Then,
 in the evacuate modes: if the last sweep's waste is at least max(1 page,
 1/E of its kept pages), E = `TOIT_SANDBOX_GC_EVAC_DIV` (default 32, the
 prototype's `etd32`; 0 never) and `rust_evac_room()` leaves two pages,
@@ -2031,9 +2035,13 @@ regression" may claim for the evacuate modes):
   floor; with a quota its target pages are within it, without one only
   `want` bounds them: at most ceil(nf/4) + 2 pages per evacuation, `nf`
   its pages before (and the system's memory: a page that can't be had
-  ends the additions), taken from the trusted heaps' page pool first. The
-  policy's bound rule (no evacuation while the system heap is below the
-  growth mark) is checked before the collection, not per page. Outside
+  ends the additions), taken from the trusted heaps' page pool first. Below
+  the growth mark no heap evacuates: a sandboxed heap compacts there (a
+  bound), and a trusted heap, for which the bound rule drops the growth
+  mark, finds no room (`rust_evac_room`'s margin, the growth mark plus the
+  start bytes, is checked before the collection and per page); after a
+  page refused to the heap no evacuation is chosen (stage 11, PROPOSED
+  wording). Outside
   the sandbox guarantee, as every trusted heap of the `-all` modes.
 - *Across processes*: as 6.1 (a heap collected for another process
   compacts; a heap not reached keeps its last sweep's fillers), plus a
