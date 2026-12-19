@@ -6,6 +6,8 @@
 # to a snapshot first (MODE), and checks the exit code and the output.
 # If UNEXPECTED_OUTPUT is not empty, the output must not match it.
 # RUN_FLAGS (optional): -X flags given to toit.run before --untrusted.
+# OPT (optional): the optimization level (-O0, -O1, -O2) the program is
+# compiled at, in either mode; empty for the default (-O1).
 
 if(MODE STREQUAL "snapshot")
   file(MAKE_DIRECTORY "${TMP}")
@@ -13,19 +15,21 @@ if(MODE STREQUAL "snapshot")
   # COMPILE_FLAGS: '--untrusted' compiles for an untrusted container (format
   # 2 without the trusted-only opcodes); empty for the format-1 variants.
   execute_process(
-    COMMAND "${TOIT_RUN}" ${COMPILE_FLAGS} -w "${SNAPSHOT}" "${PROGRAM}"
+    COMMAND "${TOIT_RUN}" ${COMPILE_FLAGS} ${OPT} -w "${SNAPSHOT}" "${PROGRAM}"
     RESULT_VARIABLE result
     )
   if(NOT result EQUAL 0)
     message(FATAL_ERROR "Compiling ${PROGRAM} failed: ${result}")
   endif()
   set(TARGET "${SNAPSHOT}")
+  set(RUN_OPT "")
 else()
   set(TARGET "${PROGRAM}")
+  set(RUN_OPT ${OPT})
 endif()
 
 execute_process(
-  COMMAND "${TOIT_RUN}" ${RUN_FLAGS} --untrusted "${TARGET}"
+  COMMAND "${TOIT_RUN}" ${RUN_FLAGS} --untrusted ${RUN_OPT} "${TARGET}"
   RESULT_VARIABLE result
   OUTPUT_VARIABLE stdout
   ERROR_VARIABLE stderr

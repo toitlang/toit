@@ -810,11 +810,6 @@ int main(int argc, char **argv) {
                        compiler_config,
                        false);  // Not for dependencies.
     } else {
-      if (Flags::untrusted && optimization_level == 0) {
-        // As toit.compile --untrusted (see there).
-        fprintf(stderr, "%s\n", compiler::UNTRUSTED_NEEDS_OPTIMIZATION);
-        exit(1);
-      }
       auto compiled = SnapshotBundle::invalid();
       { compiler::Compiler compiler;  // Scope the compiler, so we destroy it before running the interpreter.
         auto source_path = source_path_count == 0 ? null : source_paths[0];

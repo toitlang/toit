@@ -79,12 +79,14 @@ compiler/sandboxed-switch, 2026-12-19); `TOIT_BYTECODE_FORMAT`,
 `-Xbytecode_format`, `-Xv2_unchecked` and `TOIT_V2_UNCHECKED` stay for
 development. With it the compiler
 
-- refuses `-O0` ("Sandboxed (--untrusted) programs need optimization
-  level 1 or 2: the sandbox supports only optimized code, which keeps its
-  tested surface small"; decision of 2026-12-19). `toit.run --untrusted
-  -O0 prog.toit` is refused the same way. (The original cause, the
-  rejected task setters below, is gone: checked -O0 output of the sandbox
-  test programs now verifies; the refusal is a policy);
+- works at every optimization level, -O0 included (`toit.run --untrusted
+  -O0 prog.toit` too). From branch compiler/sandboxed-switch until branch
+  compiler/untrusted-o0 (both 2026-12-19) it refused -O0, because -O0
+  output kept the task setters below, which the verifier rejected; since
+  branch compiler/untrusted-task-stores they verify, and every program of
+  the sandbox tests and of `tests/*.toit` that verifies at -O1 (628)
+  verifies at -O0 and runs untrusted with the same results. The device's
+  verifier does not see the optimization level;
 - checks the program with the verifier as its last step: `toit.compile
   --untrusted -w` runs `toit.run --certify`, which infers the certificate
   and then checks the program with it as a launch with a shipped
