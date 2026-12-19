@@ -886,6 +886,20 @@ bool MbedTlsSocket::init() {
     FATAL("mbedtls_ssl_setup returned %x", ret);
   }
 
+#if defined(MBEDTLS_SSL_ECP_RESTARTABLE_ENABLED)
+  // With CONFIG_MBEDTLS_DYNAMIC_BUFFER, ESP-IDF replaces mbedtls_ssl_setup
+  // (components/mbedtls/port/dynamic/esp_ssl_tls.c) with a copy that zeroes
+  // the handshake parameters and guards the initialization of the restart
+  // context with a macro that doesn't exist (MBEDTLS_SSL_ECP_RESTARTABLE).
+  // A zeroed context claims a saved "parent is not trusted" state (the
+  // initial value is -1), so with an ECDHE-ECDSA cipher suite in TLS 1.2
+  // the first parent search skips the trusted roots: a certificate signed
+  // directly by a root was reported as NOT_TRUSTED. Initialize it here.
+  if (ssl.MBEDTLS_PRIVATE(handshake) != null) {
+    mbedtls_x509_crt_restart_init(&ssl.MBEDTLS_PRIVATE(handshake)->ecrs_ctx);
+  }
+#endif
+
   mbedtls_ssl_set_bio(&ssl, this, toit_tls_send, toit_tls_recv, null);
   mbedtls_ssl_conf_verify(&conf_, toit_tls_verify, this);
 
