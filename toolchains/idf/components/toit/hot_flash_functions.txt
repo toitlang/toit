@@ -434,3 +434,19 @@ f2g:?_ZNK4toit12TwoSpaceHeap*rust_g*
 f2g:?_ZN4toit10ObjectHeap*rust_g*
 f2g:?_ZN4toit12TwoSpaceHeap17rust_sweep_decideEbi
 f2g:?_ZN4toit12TwoSpaceHeap14rust_evac_roomEv
+# The allocation slow path of the proved modes (a page more for the young
+# space or the heap: TwoSpaceHeap::copying_allocate_slow and its callees)
+# and the glue's static helpers, which the stall-PC samples of the classic
+# ESP32 found in unpinned flash with the pinned group above
+# (verified/gc/DEVICE-GEN.md stage 12; optional: some exist only with the
+# minor, sweeping and evacuating collections).
+f2g:?_ZN4toitL*rust_g*
+f2g:?_ZN4toitL*rust_sweep*
+f2g:?_ZN4toitL*rust_pool*
+f2g:?_ZN4toitL10atomic_max*
+f2g:?_ZNK4toit12TwoSpaceHeap14new_space_usedEv
+f2g:?_ZNK4toit12TwoSpaceHeap4sizeEv
+f2g:?_ZN4toit10ObjectHeap12allocate_rawEi
+f2g:?_ZN4toit10GcMetadata25clear_mark_bits_for_chunkEPKNS_5ChunkE
+f2g:?_ZN4toit12ObjectMemory14allocate_chunkEPNS_5SpaceEj
+f2g:?_ZN4toit12ObjectMemory21allocate_chunk_helperEPNS_5SpaceEjPv
