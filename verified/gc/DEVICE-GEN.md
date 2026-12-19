@@ -130,8 +130,8 @@ mutants killed. Alone it gains 2-4 % on the classic ESP32: the waste rule,
 which counts the old pages' tails, compacts instead (stage 7's 1.04x
 assumed sweeps); rule 2 (a refused page too) gains nothing and escalates
 to try-hard. With the tails counted for the system process only
-(`WASTE_TAILS=2`), **A1h: 1.02x the default's GC cycles (A: 1.17-1.19x) and
-+9.5 % wall time (A: +11.7 %)** on e1 (the measurement-patched binary of
+(`WASTE_TAILS=2`), **A1h: 1.00-1.02x the default's GC cycles (A: 1.17-1.19x) and
++9.2 % wall time (A: +11.7 %)** (the measurement-patched binary of
 the same configuration: 1.06-1.08x, +7.9 %: layout), start memory and dl90
 as A, 40-55 KB more in the workloads' peaks; C6 0.82x, +1.4 %. Sub-page promotion: a
 shared promotion page fails `ev_ok`'s `mfree`; the smallest statement
@@ -3158,26 +3158,26 @@ was built after a firmware with another Kconfig string (181-197 files
 compiled, sizes consistent).
 
 **The chosen configuration against the default and A, without the patch**
-(each run after a full erase and flash; `logs/tables-s11.md`). A1h ran on
-e1 (3 runs; its e2 runs and the A0h control could not be run in this
-stage: the other agent held both boards for most of its last hour; A0 and
-A1h differ by 16 B, and the sandboxed workloads serve as the control):
+(each run after a full erase and flash; `logs/tables-s11.md`). A1h ran 3 times
+on each board (the A0h control could not be run in this stage: the other
+agent held both boards for most of its last hour; A0 and A1h differ by 16
+B, and the sandboxed workloads serve as the control):
 
 | | default firmware (`f2st`) | A, the rule before (`A0`) | **A1h** (rule 1, tails for the system process only) |
 |---|---|---|---|
-| GC Mcyc, six trusted (x default) | e1 1,565 / e2 1,562 | e1 1,838 (1.17) / e2 1,853 (1.19) | **e1 1,601 (1.02)** |
-| GC Mcyc, gc-strings / gc-worker (sandboxed) | 42 / 428 | 59-60 / 615-618 | 60 / 611 |
-| wall s, six trusted: median (min-max; runs) | 44.88 (44.76-45.06; 6) | 50.14 (49.89-50.21; 6), +11.7 % | **49.05 (49.00-49.11; 3, e1), +9.5 % against e1's default (44.79)** |
-| longest collection ms (six / all) | 12.3 / 16.6-16.8 | 22.7 / 31.1-31.3 | 22.8 / 30.9 |
+| GC Mcyc, six trusted (x default) | e1 1,565 / e2 1,562 | e1 1,838 (1.17) / e2 1,853 (1.19) | **e1 1,601 (1.02) / e2 1,569 (1.00)** |
+| GC Mcyc, gc-strings / gc-worker (sandboxed) | 42 / 428 | 59-60 / 615-618 | 60-61 / 611-614 |
+| wall s, six trusted: median of 6 (min-max) | 44.88 (44.76-45.06) | 50.14 (49.89-50.21), +11.7 % | **49.02 (48.80-49.11), +9.2 %** |
+| longest collection ms (six / all) | 12.3 / 16.6-16.8 | 22.7 / 31.1-31.3 | 22.8 / 30.9-31.0 |
 | free at the driver's start KB | 107.9-108.0 | 103.6 | 103.6 |
-| least free at a collection KB | 3.5-4.1 | 1.6-2.2 | 2.5 |
-| sum of the workloads' peaks KB | 428 | 544-564 | 600 |
-| dl60 / dl90 completed | 6 / 0 of 6 | 6 / 6 of 6 | 3 / 3 of 3 |
+| least free at a collection KB | 3.5-4.1 | 1.6-2.2 | 2.4-2.5 |
+| sum of the workloads' peaks KB | 428 | 544-564 | 600-620 |
+| dl60 / dl90 completed (of 6) | 6 / 0 | 6 / 6 | 6 / 6 |
 | toit.bin B | 1,467,120 | 1,499,680 (+31.8 KB) | 1,499,696 (+31.8 KB) |
 
-So against the default firmware the chosen configuration is at 1.02x the
-GC cycles (A: 1.17-1.19x; stage 9's A 1.15-1.16x) and +9.5 % wall time
-(A: +11.7 %; stage 9: +12.5 %); it holds about 40-55 KB more in the sum of
+So against the default firmware the chosen configuration is at 1.00-1.02x
+the GC cycles (A: 1.17-1.19x; stage 9's A 1.15-1.16x) and +9.2 % wall time
+(A: +11.7 %; stage 9: +12.5 %); it holds about 40-75 KB more in the sum of
 the workloads' peaks than A (it sweeps where A compacted: the memory the
 rule trades for time) and 170 KB more than the default; the least free
 memory at a collection, the start memory, the longest pause and dl60/dl90
@@ -3208,7 +3208,7 @@ the aging minor collections). The sandboxed controls are equal (60 / 612
 against 58 / 618): A0 and A1h differ by 16 B. **The wall time moves less
 than the GC cycles**: the patched binary of the same configuration (w-A1h,
 1.06-1.08x GC cycles) ran the six workloads in 48.3-48.5 s, the unpatched
-A1h (1.02x) in 49.0-49.1 s: the mutator's flash-cache layout (stages 7 and
+A1h (1.00-1.02x) in 48.8-49.1 s: the mutator's flash-cache layout (stages 7 and
 9: 1-4 % between firmware that differ in code and rodata) is as large as
 the policy's effect on the wall time.
 
