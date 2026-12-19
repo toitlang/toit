@@ -3202,7 +3202,10 @@ void SandboxRustCollector::verify_sweep(Chunk** chunks, uword* tused) {
 //     system heap is below the growth mark (the floor plus the growth
 //     headroom), or a page more would exceed the heap's quota
 //     (ObjectHeap::max_heap_size; the fillers count against it, Space::size
-//     being pages);
+//     being pages). For a TRUSTED heap the bound rule (rust_sweep_bound_rule,
+//     default 2; DEVICE-GEN.md stage 11) does not count the system below the
+//     growth mark nor a page refused to the heap: the rules below decide,
+//     and after a refused page no evacuation is chosen;
 //   - the heap is smaller than TOIT_SANDBOX_GC_SWEEP_MIN_KB (default 1024 KB,
 //     0 in the combined modes; 0: no minimum): small heaps compact every
 //     time (SWEEP.md 1.3: half of a small heap's partly live page is dead
@@ -3324,11 +3327,46 @@ static int rust_sweep_cycle_next() {
   return static_cast<int>(counter.fetch_add(1, std::memory_order_relaxed) % 3);
 }
 
+// The bound rule (TOIT_SANDBOX_GC_BOUND_RULE; verified/gc/DEVICE-GEN.md stage
+// 11, the policy paragraphs of SWEEP.md 6.1 and EVACUATE.md 9.8): which
+// bounds compact a TRUSTED heap's full collection that neither tries hard nor
+// is made for another process.
+//   0: every bound (the rule before stage 11);
+//   1: every bound but the system below the growth mark (the floor plus the
+//      growth headroom): there the waste and evacuation rules decide, and an
+//      evacuation needs rust_evac_room's margin, which is 0 below the mark;
+//   2 (default): also not a page refused to this heap (WHY_NOPAGE: by the
+//      system heap, the page pool or the collector's tables; also when the
+//      last old page's tail was reopened instead): the collection sweeps or
+//      compacts by the waste rule and never evacuates.
+// The system's refusal of an external allocation (WHY_OOM, the last
+// allocation result) and the heap's quota compact under every rule; so does
+// every bound of a sandboxed heap (and of a heap without a process). What
+// keeps the guarantees (DEVICE-GEN.md section 52): every refusal follows the
+// retry loops' try-hard attempt, which compacts (first rule below); a heap
+// collected for another process compacts (second rule); a sandbox refused at
+// the floor, or a sandbox start short of memory, asks for a cross-process
+// collection that tries hard, so the trusted heaps it reaches compact.
+static int rust_sweep_bound_rule() {
+  static int rule = -1;
+  if (rule < 0) {
+    const char* value = getenv("TOIT_SANDBOX_GC_BOUND_RULE");
+    rule = 2;
+    if (value != null && value[0] >= '0' && value[0] <= '2' && value[1] == '\0') rule = value[0] - '0';
+  }
+  return rule;
+}
+
 bool TwoSpaceHeap::rust_sweep_decide(bool try_hard, int why) {
   int reason = SWEEP_SWEEP;
   ObjectHeap* heap = process_heap_;
   Process* owner = process();
   word floor = Process::sandbox_heap_floor();
+  // The bound rule applies to trusted heaps only.
+  int rule = (owner != null && !owner->policy()->is_untrusted()) ? rust_sweep_bound_rule() : 0;
+  bool below_mark = floor > 0 && Process::system_free_bytes() < floor + Process::sandbox_growth_headroom();
+  bool refused_page = why == WHY_NOPAGE;
+  rust_sweep_relaxed_ = 0;
   if (try_hard) {
     reason = SWEEP_HARD;
   } else if (owner != null && owner->is_suspended()) {
@@ -3336,8 +3374,8 @@ bool TwoSpaceHeap::rust_sweep_decide(bool try_hard, int why) {
     // idle-process or floor collection (Scheduler::scan_gc_targets suspends
     // it), whose purpose is memory for someone else.
     reason = SWEEP_OTHER;
-  } else if (why == WHY_FLOOR || why == WHY_NOPAGE || why == WHY_OOM || heap->system_refused_memory() ||
-             (floor > 0 && Process::system_free_bytes() < floor + Process::sandbox_growth_headroom())) {
+  } else if (why == WHY_FLOOR || (refused_page && rule < 2) || why == WHY_OOM || heap->system_refused_memory() ||
+             (below_mark && rule < 1)) {
     // At a bound of this heap or of the system (below the growth mark,
     // where sandboxed heaps can't grow).
     reason = SWEEP_BOUND;
@@ -3355,7 +3393,8 @@ bool TwoSpaceHeap::rust_sweep_decide(bool try_hard, int why) {
     }
     reason = force == 1 ? SWEEP_FORCED : SWEEP_SWEEP;
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
-    if (force == 3 && rust_evac_) reason = SWEEP_EVAC;
+    // Never an evacuation right after a refused page (the bound rule).
+    if (force == 3 && rust_evac_ && !refused_page) reason = SWEEP_EVAC;
 #endif
   } else if (size() < rust_sweep_min_bytes()) {
     reason = SWEEP_SMALL;
@@ -3371,11 +3410,20 @@ bool TwoSpaceHeap::rust_sweep_decide(bool try_hard, int why) {
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
     uword ediv = rust_evac_ ? rust_evac_div() : 0;
     uword ebound = ediv == 0 ? 0 : Utils::max<uword>(TOIT_PAGE_SIZE, rust_sweep_kept_ * TOIT_PAGE_SIZE / ediv);
-    if (ediv != 0 && waste >= ebound && rust_evac_room() >= 2 * TOIT_PAGE_SIZE) {
+    // A page was just refused (the bound rule 2 lets such a collection get
+    // here): no target pages are asked for; the sweep's waste rule decides.
+    if (ediv != 0 && !refused_page && waste >= ebound && rust_evac_room() >= 2 * TOIT_PAGE_SIZE) {
       reason = SWEEP_EVAC;
     } else
 #endif
     if (div != 0 && waste >= bound) reason = SWEEP_WASTE;
+  }
+  if (reason != SWEEP_HARD && reason != SWEEP_OTHER && reason != SWEEP_BOUND) {
+    if (refused_page && rule >= 2) {
+      rust_sweep_relaxed_ = 2;
+    } else if (below_mark && rule >= 1) {
+      rust_sweep_relaxed_ = 1;
+    }
   }
   rust_sweep_reason_ = static_cast<uint8>(reason);
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
@@ -3395,6 +3443,15 @@ static std::atomic<uint32> rust_sweep_max_call_us[3];
 static std::atomic<uint64> rust_sweep_moved{0};
 static std::atomic<uint64> rust_sweep_targets{0};
 static std::atomic<uint64> rust_sweep_max_waste{0};
+// The bound rule's relaxed decisions (rust_sweep_relaxed_ 1, 2) by kind: 0 swept, 1
+// compacted, 2 evacuated.
+static std::atomic<uint32> rust_sweep_relaxed_counts[3][3];
+
+static void rust_sweep_count_relaxed(int relaxed, bool swept, int reason) {
+  if (relaxed <= 0 || relaxed > 2) return;
+  int kind = reason == SWEEP_EVAC ? 2 : swept ? 0 : 1;
+  rust_sweep_relaxed_counts[relaxed][kind].fetch_add(1, std::memory_order_relaxed);
+}
 
 // 0: off, 1: stderr, 2: the summary to a file.
 static int rust_sweep_trace_mode() {
@@ -3431,6 +3488,13 @@ static void rust_sweep_summary() {
             get(rust_sweep_counts[SWEEP_EVAC]), static_cast<unsigned long long>(rust_sweep_call_us[2].load() / 1000),
             get(rust_sweep_max_call_us[2]), static_cast<unsigned long long>(rust_sweep_moved.load() / KB),
             static_cast<unsigned long long>(rust_sweep_targets.load()));
+  }
+  if (get(rust_sweep_relaxed_counts[1][0]) + get(rust_sweep_relaxed_counts[1][1]) + get(rust_sweep_relaxed_counts[1][2]) +
+      get(rust_sweep_relaxed_counts[2][0]) + get(rust_sweep_relaxed_counts[2][1]) + get(rust_sweep_relaxed_counts[2][2]) > 0) {
+    // The bound rule's relaxed decisions: sweeps / compactions / evacuations.
+    fprintf(out, "[rust-sweep-summary] bound-rule=%d relaxed: mark=%u/%u/%u page=%u/%u/%u\n", rust_sweep_bound_rule(),
+            get(rust_sweep_relaxed_counts[1][0]), get(rust_sweep_relaxed_counts[1][1]), get(rust_sweep_relaxed_counts[1][2]),
+            get(rust_sweep_relaxed_counts[2][0]), get(rust_sweep_relaxed_counts[2][1]), get(rust_sweep_relaxed_counts[2][2]));
   }
   if (out != stderr) fclose(out);
 }
@@ -4873,7 +4937,7 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
           rust_gen_full_next_ = true;  // E6, as below.
           rust_gen_next_why_ = RUST_GEN_WHY_PAGE;
           rust_gen_tails_++;
-          rust_gc_why_ = WHY_NOPAGE;  // The full collection owed compacts (rust_sweep_decide).
+          rust_gc_why_ = WHY_NOPAGE;  // A refused page: the reason of the full collection owed (rust_sweep_decide).
           semi_space_.limit_ = copying_current_chunk()->end();
           uword result = semi_space_.try_allocate(size);
           copying_cut_window();
@@ -4922,8 +4986,10 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
     // allocation (in the system process: a restart) whenever the system
     // heap had no free page (verified/gc/DEVICE-GEN.md section 28; hosts
     // and devices). The reason stays a refused page, as without the
-    // reopening: the full collection owed compacts (rust_sweep_decide's
-    // bound), it does not sweep or ask the system heap for target pages.
+    // reopening: the full collection owed is one after a refused page
+    // (rust_sweep_decide): a sandboxed heap's compacts (a bound); a trusted
+    // heap's sweeps or compacts by the waste rule (the bound rule 2); it
+    // never asks the system heap for target pages.
     if (old_tail_fits) {
       copying_closed_used_ -= semi_space_.top_ - copying_current_chunk()->start();
       rust_gen_full_next_ = true;  // E6: the reopened tail's objects are not all old.
@@ -5418,6 +5484,7 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
           targets = collector.targets_added();
         }
 #endif
+        rust_sweep_count_relaxed(rust_sweep_relaxed_, collector.swept(), rust_sweep_reason_);
         rust_sweep_record(collector.swept(), rust_sweep_reason_, collector.pages_before(), collector.pages_after(),
                           collector.live_bytes(), copying_waste_, collector.build_us(), collector.call_us(),
                           collector.apply_us(), moved, targets);
