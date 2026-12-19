@@ -261,7 +261,14 @@ static bool certify_untrusted(const char* path, const SnapshotBundle& compiled, 
   }
   close(fds[0]);
   int status = 0;
-  bool ok = pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  bool exited = pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status);
+  if (exited && WEXITSTATUS(status) == 3) {
+    // An SDK built without sandbox support has no verifier.
+    fprintf(stderr, "error: This SDK is built without sandbox support: it can't check or certify "
+                    "sandboxed (--untrusted) programs\n");
+    return false;
+  }
+  bool ok = exited && WEXITSTATUS(status) == 0;
   if (!ok) report_rejection(report, compiled, from_snapshot);
   return ok;
 #else

@@ -400,7 +400,8 @@ static int verify_snapshot(int argc, char** argv) {
 // the untrusted policy (its rules and primitive table; --trusted: the
 // trusted ones), checks it as a device will, and writes the bundle with the certificate
 // member to <out> (default: in place). Returns 0 on success, 1 if the program
-// has no accepted certificate, 2 for usage errors. Called by toit.compile
+// has no accepted certificate, 2 for usage errors, 3 if this VM has no
+// verifier (built without sandbox support). Called by toit.compile
 // for format-2 snapshots compiled with --untrusted, as its last step: a
 // program it compiles with --untrusted is accepted by this verifier (the
 // rejection's reason, with the method and bci, goes to stderr, where
@@ -426,6 +427,13 @@ static int certify_snapshot(int argc, char** argv) {
     return 2;
   }
   if (out == null) out = path;
+#ifdef TOIT_NO_SANDBOX
+  // A VM without sandboxes (CMake/Kconfig TOIT_SANDBOX off) has no verifier:
+  // it can neither check nor certify a program (exit code 3, which
+  // toit.compile reports as such).
+  fprintf(stderr, "certify: this VM is built without sandbox support (TOIT_SANDBOX off): it has no verifier\n");
+  return 3;
+#endif
   SnapshotBundle bundle = SnapshotBundle::read_from_file(path);
   if (!bundle.is_valid()) return 2;
   uint8 uuid[UUID_SIZE];

@@ -6,6 +6,8 @@
 A VM built without sandboxes (CMake TOIT_SANDBOX=OFF, as a firmware without
   Kconfig TOIT_SANDBOX; docs/sandbox-policy.md, "Firmware without sandboxes")
   refuses untrusted containers cleanly and runs trusted programs as before:
+- `toit.compile --untrusted` is a compile error: the SDK has no verifier to
+  check or certify the program;
 - an image installed as untrusted is not committed (SANDBOX_NOT_SUPPORTED)
   and leaves no image behind;
 - a trusted image installs and runs; started untrusted (with or without
@@ -43,10 +45,20 @@ main args:
     source := "$dir/program.toit"
     write-file source PROGRAM
 
-    // Compiled for an untrusted container: such an SDK makes no certificate
-    // (it has no verifier), the image is refused before any verification.
+    // Such an SDK has no verifier: `toit.compile --untrusted` can neither
+    // check nor certify the program, a compile error that says so.
     untrusted-snapshot := "$dir/untrusted.snapshot"
-    compile-snapshot compiler source untrusted-snapshot --untrusted
+    compiled := run-process [compiler, "--untrusted", "-w", untrusted-snapshot, source]
+    print compiled.output
+    expect-equals 1 compiled.exit-code
+    expect (compiled.output.contains "This SDK is built without sandbox support")
+    expect-not (file.is-file untrusted-snapshot)
+
+    // Compiled for an untrusted container without the check and the
+    // certificate (-Xcertificate=false), the image is refused before any
+    // verification.
+    compiled = run-process [compiler, "--untrusted", "-Xcertificate=false", "-w", untrusted-snapshot, source]
+    expect-equals 0 compiled.exit-code
     untrusted-image := image toit untrusted-snapshot "$dir/untrusted.image" bits
     result := run-process ["setarch", "-R", run, installer, "install-untrusted", untrusted-image] --environment=environment --timeout-ms=60_000
     print result.output

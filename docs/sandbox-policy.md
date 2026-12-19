@@ -933,6 +933,13 @@ without the verified core):
 - trusted programs run exactly as with the option, on the same verified
   core, and quotas for trusted containers (`containers.start --quotas`)
   still work;
+- an SDK (host build) without the option can't compile sandboxed
+  programs: `toit compile --untrusted` needs the verifier to check the
+  program and make its certificate, and fails with "This SDK is built
+  without sandbox support: it can't check or certify sandboxed
+  (--untrusted) programs" (`toit.run --certify` exits with 3);
+  `-Xcertificate=false` still compiles the checked code without either
+  (development, tests/sandbox-off);
 - certificates: only snapshots compiled with `--untrusted` carry one
   (`toit compile --untrusted`; trusted and first-party snapshots, Jaguar
   and the system image have none), and a device never keeps one in flash
