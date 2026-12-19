@@ -838,6 +838,10 @@ class Method {
   uint8* entry() const { return &bytes_[ENTRY_OFFSET]; }
   int max_height() const { return (bytes_[KIND_HEIGHT_OFFSET] >> KIND_BITS) * 4; }
 
+  // The biggest arity and maximum stack height a method can have.
+  static int max_arity() { return ARITY_MASK; }
+  static int max_encodable_height() { return ((1 << HEIGHT_BITS) - 1) * 4; }
+
   uint8* bcp_from_bci(word bci) const { return &bytes_[ENTRY_OFFSET + bci]; }
   uint8* header_bcp() const { return bytes_; }
 

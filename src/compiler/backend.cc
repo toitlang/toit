@@ -239,7 +239,8 @@ Program* Backend::emit(ir::Program* ir_program,
               &dispatch_table,
               &typecheck_indexes,
               source_mapper(),
-              &program_builder);
+              &program_builder,
+              diagnostics_);
 
   for (int i = 0; i < globals.length(); i++) {
     auto global = globals[i];
