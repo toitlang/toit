@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "primitive.h"
+#include "resource.h"
 #include "process.h"
 #include "objects_inline.h"
 
@@ -85,17 +86,31 @@ Object* Primitive::os_error(int error, Process* process, const char* operation) 
 #else
   char* error_text = strerror(error);
 #endif
+  char* message = null;
   if (operation != null) {
     const char* format = "Failed to %s: %s";
     auto length = strlen(format) + strlen(operation) + strlen(error_text) + 1;
-    char* message = static_cast<char*>(malloc(length));
+    message = static_cast<char*>(malloc(length));
     if (message == null) FAIL(MALLOC_FAILED);
     snprintf(message, length, format, operation, error_text);
     error_text = message;
   }
   String* result = process->allocate_string(error_text);
+  free(message);
   if (result == null) FAIL(ALLOCATION_FAILED);
   return Error::from(result);
+}
+
+Object* os_error_after_effect(int error, Process* process) {
+  Object* result = Primitive::os_error(error, process);
+  if (Primitive::is_error(result)) {
+    Object* value = Primitive::unmark_from_error(process->program(), result);
+    if (value == process->program()->malloc_failed() ||
+        value == process->program()->allocation_failed()) {
+      FAIL(ERROR);
+    }
+  }
+  return result;
 }
 
 Object* Primitive::return_not_a_smi(Process* process, Object* value) {

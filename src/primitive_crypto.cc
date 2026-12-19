@@ -489,7 +489,6 @@ PRIMITIVE(aead_start_message) {
   ARGS(AeadContext, context, Blob, authenticated_data, Blob, nonce);
   if (context->currently_generating_message() != 0) FAIL(INVALID_ARGUMENT);
   if (nonce.length() != AeadContext::NONCE_SIZE) FAIL(INVALID_ARGUMENT);
-  context->set_currently_generating_message();
   int result = 0;
   switch (context->cipher_id()) {
     case MBEDTLS_CIPHER_ID_AES: {
@@ -539,6 +538,11 @@ PRIMITIVE(aead_start_message) {
   }
 
   if (result != 0) return tls_error(null, process, result);
+  // Only a started message counts: set before the start, the flag stayed
+  // set when the start failed, and the second call after a failure for want
+  // of memory (the error string's allocation included) failed with
+  // INVALID_ARGUMENT.
+  context->set_currently_generating_message();
 
   return process->null_object();
 }

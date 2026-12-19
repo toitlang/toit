@@ -703,7 +703,14 @@ PRIMITIVE(write) {
   while (to_write > written) {
     size_t available;
     esp_err_t err = uart_get_tx_buffer_free_size(uart->port(), &available);
-    if (err != ESP_OK) return Primitive::os_error(err, process);
+    // After a chunk was written, an error ends the write early: the next
+    // call reports it. A primitive that fails for want of memory (or
+    // reports an error with a string it cannot allocate) is called again
+    // from the start, and would write the chunks again.
+    if (err != ESP_OK) {
+      if (written > 0) break;
+      return Primitive::os_error(err, process);
+    }
 
     size_t chunk_size = to_write - written;
     // We write at most MAX_CHUNK_SIZE entries. Whenever an entry is retired, we
@@ -721,7 +728,10 @@ PRIMITIVE(write) {
     } else {
       err = uart_write_bytes_with_break(uart->port(), src, chunk_size, break_length);
     }
-    if (err < 0) return Primitive::os_error(err, process);
+    if (err < 0) {
+      if (written > 0) break;
+      return Primitive::os_error(err, process);
+    }
     written += chunk_size;
   }
   return Smi::from(written);

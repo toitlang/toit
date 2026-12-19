@@ -17,10 +17,8 @@
 // double, as IEC 60559 makes it: an out-of-range value becomes an
 // infinity); the bytes written are not modelled.
 //
-// Self-tests (run.sh): the end check of the 32-bit writer made two bytes
-// weaker (the C++ check `offset + 4 >= length` is one byte stricter than
-// needed, so one byte weaker still fits); the 64-bit writer's offset check
-// left out.
+// Self-tests (run.sh): the end check of the 32-bit writer made one byte
+// weaker; the 64-bit writer's offset check left out.
 @include ../model/model.cfg
 @verbatim
 #include <math.h>
@@ -108,7 +106,7 @@ PRIMITIVE(put_float_32_little_endian)
   // We don't need to check for <0 on unsigned values.  Can't have integer
   // overflow when they are both constrained in size (assuming the byte
   // array can't be close to 4Gbytes large).
-  if (unsigned_offset > length || unsigned_offset + 4 >= length) {
+  if (unsigned_offset > length || unsigned_offset + 4 > length) {
     FAIL(OUT_OF_BOUNDS);
   }
   float raw = value;
@@ -159,7 +157,7 @@ PRIMITIVE(put_float_64_little_endian)
   // We don't need to check for <0 on unsigned values.  Can't have integer
   // overflow when they are both constrained in size (assuming the byte
   // array can't be close to 4Gbytes large).
-  if (unsigned_offset > length || unsigned_offset + 8 >= length) {
+  if (unsigned_offset > length || unsigned_offset + 8 > length) {
     FAIL(OUT_OF_BOUNDS);
   }
   //@ heap_holes_open();
