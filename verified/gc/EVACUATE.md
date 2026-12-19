@@ -1891,9 +1891,11 @@ each of the four configurations.
 extends SWEEP.md 6.1 (itself PROPOSED); 6.1 keeps governing the heap's
 sweeps, `sandbox_gc_verdicts` its compactions.
 
-**Scope.** A VM built with CMake TOIT_SANDBOX_RUST_GC_EVACUATE (hosts only:
-`verified/CMakeLists.txt` enables it only with TOIT_SANDBOX_RUST_GC_SWEEP
-and not for embedded builds; there is no Kconfig for it; default off); a
+**Scope.** A VM built with CMake TOIT_SANDBOX_RUST_GC_EVACUATE (hosts
+only: `verified/CMakeLists.txt` enables it only with
+TOIT_SANDBOX_RUST_GC_SWEEP and not for embedded builds; there is no
+Kconfig for it; default off; the experimental device build
+`TOIT_SANDBOX_RUST_GC_EXPERIMENT` is outside this text's scope); a
 heap selected by `TOIT_SANDBOX_GC=rust-evacuate` (untrusted processes) or
 `rust-evacuate-all` (every format-2 process: trusted ones as for
 `rust-inplace-all`, outside the sandbox guarantee); a full collection that
@@ -1926,9 +1928,14 @@ evacuate modes are sweep modes: `enable_copying_gc`'s `FATAL` applies).
 > `TwoSpaceHeap::rust_evac_room()` was at least a page: if the heap has a
 > quota (`max_heap_size != 0`), at most the quota less the heap's pages and
 > external memory (as `ObjectHeap::reserved_heap_bytes`; without a quota no
-> quota bound), and for a sandboxed process with a sandbox heap floor at
-> most the system heap's free bytes above the growth mark less the start
-> bytes (`Process::sandbox_heap_room() - Process::sandbox_start_bytes()`).
+> quota bound), and, when a sandbox heap floor is configured
+> (`Process::sandbox_heap_floor() > 0`), for every process (sandboxed or
+> trusted) at most the system heap's free bytes above the growth mark less
+> the start bytes, 0 if that is negative. The room above the mark is
+> `Process::sandbox_heap_room()` for a sandboxed process. For a trusted
+> process it is the same quantity, `system_free_bytes() - (floor +
+> headroom)`, computed by `rust_evac_room`. Each is less
+> `Process::sandbox_start_bytes()`.
 > It wrote a sentinel at each one's start and nothing else into it. The
 > pages are on the heap's page list, so counted by `Space::size` and the
 > quota, from their addition until (S3).
@@ -1986,14 +1993,12 @@ round's properties, the margin, the cap on `want` and the page pool):
 the mutants `-roots`, `-nodes`, `-pages`, `-admit`, `-waste`, `-moved`,
 `-policy` at ILP32 [1p0], each violating exactly its property. **(b)** At
 bb84c1a70 (this round's harness and glue, the review's findings B1, B2,
-B5, B7), so far: [1p0] ILP32 1797 properties passed (586 s, 3.2 GB) and [1p1] ILP32 1797 passed (2110 s, 4.9 GB), both with every property of (b); [1p0] and [1p1] at LP64, [2p1] at both widths, [1p2], the mutants of (b) and the older mutants on (b)'s harness are running detached (9.11): no verdict yet. Where (b) has no verdict yet, a tag names (a) only,
-for the groups (a)'s harness had; the properties new in (b) are tagged
-*model-checked* only with a (b) verdict.
+B5, B7), so far: [1p0] ILP32 1797 properties passed (586 s, 3.2 GB) and [1p1] ILP32 1797 passed (2110 s, 4.9 GB), both with every property of (b); [1p0] and [1p1] at LP64, [2p1] at both widths, [1p2], the mutants of (b) and the older mutants on (b)'s harness are running detached (9.11): no verdict yet. Where (b) has no verdict yet, a tag names (a) only, for the groups (a)'s harness had; the properties new in (b) are tagged *model-checked* only with a (b) verdict. (c) At `gc/consolidated-fixes` 6ae5f8189 (`rust_evac_room` and `gc_rebuild.cc` changed: the trusted margin): no `gc-rebuild*` slow job has run. The verdicts of (a) and (b) are of the code before; the admission property for trusted heaps has none.
 
 | clause | backing |
 |---|---|
 | requires | *proved*: `entry::collect_evacuate` ensures `r == 0 \|\| 1 <= r <= nf * pw`; `r == 0` is checked (`FATAL`). |
-| E0 | *Model-checked*, group "admit": no page is asked for unless the evacuation was decided, and only before the call; each page only while `rust_evac_room` leaves a page and with the tables reserved for it; a refused page ends the additions and skips nothing; never more pages than the tables were reserved for; the heap within its quota and a sandboxed heap's system above the growth mark plus the start bytes after the additions when they were before (a): [1p0] and [1p1], [2p1] both widths; mutant `-admit` (the room test dropped). New in (b): the page pool only for a trusted heap outside its reserve mode; each target page on the page list (so in `Space::size`) with a sentinel at its start and nothing else written to it before the call; at most `want` pages (a quarter of the pages, rounded up, while nothing was moved; never more than a quarter plus 2: exceedable only in [1p2]); the start bytes kept above the growth mark; mutants `-sentinel`, `-margin` [1p1] and `-slots-want` [1p2], ILP32: (b) passed on [1p0] and [1p1] at ILP32; the mutants have no verdict yet. *Reviewed*: `want`'s formula after an evacuation that moved words (the property checks its cap and the case "nothing moved" only); the floor's room is read per page and is racy against other processes' allocations as every page admission is (the model has one process). *Tested*: verify mode checks the quota after the additions (`add_targets`, every run of 9.4); `evacuate-test`'s floor scenario (the heap with its target pages within the system heap less the growth mark less the start bytes: 64 pages of 2 MB at most, against 91 pages with 0 start bytes) and its page-pool run; `evacuate-refusal-test` and the quota scenario add target pages near the quota. |
+| E0 | *Model-checked*, group "admit": no page is asked for unless the evacuation was decided, and only before the call; each page only while `rust_evac_room` leaves a page and with the tables reserved for it; a refused page ends the additions and skips nothing; never more pages than the tables were reserved for; the heap within its quota and a sandboxed heap's system above the growth mark plus the start bytes after the additions when they were before (a) (since 6ae5f8189 with a floor configured every heap's, trusted ones too: property and mutant `gc-rebuild-evac-trusted-margin` written; slow tier: verdict pending): [1p0] and [1p1], [2p1] both widths; mutant `-admit` (the room test dropped). New in (b): the page pool only for a trusted heap outside its reserve mode; each target page on the page list (so in `Space::size`) with a sentinel at its start and nothing else written to it before the call; at most `want` pages (a quarter of the pages, rounded up, while nothing was moved; never more than a quarter plus 2: exceedable only in [1p2]); the start bytes kept above the growth mark; mutants `-sentinel`, `-margin` [1p1] and `-slots-want` [1p2], ILP32: (b) passed on [1p0] and [1p1] at ILP32; the mutants have no verdict yet. *Reviewed*: `want`'s formula after an evacuation that moved words (the property checks its cap and the case "nothing moved" only); the floor's room is read per page and is racy against other processes' allocations as every page admission is (the model has one process). *Tested*: verify mode checks the quota after the additions (`add_targets`, every run of 9.4); `evacuate-test`'s floor scenario (the heap with its target pages within the system heap less the growth mark less the start bytes: 64 pages of 2 MB at most, against 91 pages with 0 start bytes) and its page-pool run; `evacuate-refusal-test` and the quota scenario add target pages near the quota. |
 | S1 | *proved*: the values written back are the survivors' new addresses (`evst::ev_done`'s `ip_collected` with `update::roots_upd` under `naddr(pl)`, from `evupdate::ev_update_roots`; the whole collection a spec collection: `evbridge2::lemma_ev_spec`). *Tested*: verify mode (every root the start of a kept object). *Model-checked*, group "results" (each root slot holds the value the stub wrote): (a) [1p0], [1p1], [2p1] both widths; mutant `-roots`. |
 | S2 | *proved*: the verdicts and written words are `fin_done`'s for the evacuation's state (`evupdate::ev_update_nodes`, `icollect::lemma_fate_ip`). *Reviewed*: FREE's address and size read before the call (`rust_gc_fill_nodes`, shared). *Model-checked*, group "nodes" (`rust_gc_apply_verdicts`, a stub, called once, after the roots, with the node words the stub wrote): (a) [1p0], [1p1], [2p1] both widths; mutant `-nodes`. What that function does with each verdict: the approved `gc-nodes*` jobs. |
 | S3 | *Run-time checked*: the three `FATAL`s; *proved* never to fire for a top (`evst::ev_pages`: target tops in `1 ..= pw - 1`, the others `swept`, `e <= pw - 1`) and for the live words (8.9: `collect_ev` ensures `lw <= stops(tup)`). *Proved, composed by reading* (no single lemma states it): every live reference of the result points below the top of a page with a non-zero top (`ev_done`'s `ip_collected`, `ev_pages`: the evacuated pages' tops are 0 and no destination lies on them, `evplace::ev_ok`), so freeing the pages of top 0 frees no live object. *Model-checked*, group "pages" (the list is the pages with a non-zero top in table order, then the first of top 0 if kept: an evacuated page or an unused target page; sentinels; every other page freed or pooled exactly once; the live-words `FATAL`): (a) [1p0], [1p1], [2p1] both widths; mutant `-pages`; the `FATAL` on a top `>= pw` only in (b), whose stub no longer assumes the tops below `pw` (in (a) it was assumed away, as `ev_pages` proves; the sweep jobs reach it through the shared `apply_sweep`): (b) passed on [1p0] and [1p1] at ILP32. *Tested*: verify mode (no reference into a page of top 0; the list's pages walked to their tops) in every run of 9.4. |
@@ -2025,24 +2030,35 @@ regression" may claim for the evacuate modes):
   during the collection the heap holds up to (E0)'s pages more. For a
   heap with a quota both are within the quota (each page admitted against
   it: the heap quota's bound, docs/sandbox-guarantee.md clause 10, holds
-  with H-GC-R's evacuation variant, scope change 5). A sandboxed heap
-  with a floor also stays within the floor's room less the start bytes at
-  each page's admission. A trusted heap (`rust-evacuate-all`) has no
-  floor; with a quota its target pages are within it, without one only
-  `want` bounds them: at most ceil(nf/4) + 2 pages per evacuation, `nf`
-  its pages before (and the system's memory: a page that can't be had
-  ends the additions), taken from the trusted heaps' page pool first. The
-  policy's bound rule (no evacuation while the system heap is below the
-  growth mark) is checked before the collection, not per page. Outside
-  the sandbox guarantee, as every trusted heap of the `-all` modes.
+  with H-GC-R's evacuation variant, scope change 5). With a floor
+  configured, every heap (sandboxed, and trusted in `rust-evacuate-all`)
+  also stays within the floor's room less the start bytes at each page's
+  admission, pages from the trusted heaps' page pool included: no
+  evacuation takes the system below the growth mark plus the start bytes.
+  A trusted heap's target pages are also within its quota if it has one. A
+  trusted heap with neither a quota nor a floor configured (floor 0: hosts
+  by default, the EC618) is bounded only by `want`: at most ceil(nf/4) + 2
+  pages per evacuation, `nf` its pages before. It is also bounded by the
+  system's memory: a page that can't be had ends the additions. The pages
+  are taken from the trusted heaps' page pool first. The policy's bound
+  rule (no evacuation while the system heap is below the growth mark) is
+  checked before the collection, not per page. Trusted heaps stay outside
+  the sandbox guarantee, as every trusted heap of the `-all` modes; the
+  margin keeps their evacuations from taking what the other processes
+  need.
 - *Across processes*: as 6.1 (a heap collected for another process
   compacts; a heap not reached keeps its last sweep's fillers), plus a
-  difference no compacting or sweeping collection has: **a sandboxed
-  evacuation takes system memory for the length of its collection** (on
-  hosts the simulated system heap, the only kind of system heap with a
-  floor where the option exists). Bound: at most (E0)'s pages, and never
-  below the growth mark plus the start bytes (the margin of
-  `rust_evac_room`): so an evacuation by itself never turns an allowed
+  difference no compacting or sweeping collection has: **an evacuation
+  takes system memory for the length of its collection** (a sandboxed one;
+  with a floor configured, a trusted one too) (on hosts the simulated
+  system heap, the only kind of system heap with a floor where the option
+  exists; it counts the sandboxed heaps only, so on hosts a trusted
+  evacuation's pages do not lower it, and the margin stops a trusted
+  evacuation only while the sandboxes hold the system near the mark).
+  Bound: at most (E0)'s pages, and, with a
+  floor configured, never below the growth mark plus the start bytes (the
+  margin of `rust_evac_room`, every process): so an evacuation by itself
+  never turns an allowed
   sandbox start into a refused one, and while it holds its pages other
   sandboxes still have the start bytes above the growth mark for their
   growth and external allocations; beyond those bytes, another sandbox's
@@ -2052,8 +2068,11 @@ regression" may claim for the evacuate modes):
   the margin leaves no room for two pages the policy does not evacuate
   (the sweep's waste rule decides between a sweep and a compaction); with
   room for fewer target pages than `want`, the evacuation evacuates less
-  or nothing. *Model-checked*: the start bytes kept (E0, (b)); *tested*:
-  `evacuate-test`'s floor scenario. The floor's room is read per page and
+  or nothing. *Model-checked*: the start bytes kept (E0, (b)); trusted
+  heaps too since 6ae5f8189: `gc-rebuild-evac*`'s admission property,
+  mutant `gc-rebuild-evac-trusted-margin` (property and mutant written;
+  slow tier: verdict pending); *tested*: `evacuate-test`'s floor scenario
+  (sandboxed heaps). The floor's room is read per page and
   is racy against other processes' allocations, as every page admission
   is (on hosts at most one uncounted page per admitting process).
 - *Stack slack*: as 6.1 (an evacuation shrinks no stack:
@@ -2063,8 +2082,10 @@ regression" may claim for the evacuate modes):
 **Not covered.** Heaps of more pages, added pages, roots or nodes than the
 jobs' (*reviewed*): more than two heap pages or one target page at either
 width, except one heap page with two target pages at ILP32 ([1p2]); every
-clause and property where the tags name no verdict; devices (the option
-does not exist there; 9.9); the knobs beyond the jobs' symbolic values;
+clause and property where the tags name no verdict; devices (the CMake
+option does not exist there, 9.9; the experimental device build, Kconfig
+`TOIT_SANDBOX_RUST_GC_EXPERIMENT`, is outside this text's scope); the
+knobs beyond the jobs' symbolic values;
 the diagnostics and the trace; allocation after the collection
 (`copying_allocate_slow`, *reviewed* in 6.1); `want`'s formula after an
 evacuation that moved words (*reviewed*: only its cap and the case
@@ -2176,7 +2197,8 @@ together with this text and SWEEP.md 6.2 (whose new wordings these extend;
      sweeping entry keeps the table's pages (`entry::collect_sweep`: every
      page with its new top); an evacuation adds pages before the call
      (sandbox_gc_sweep_verdicts' extension, (E0), each admitted against the
-     quota and, for a sandbox, the floor less the start bytes)".
+     quota and, with a floor configured, the floor's room less the start
+     bytes; every process since 6ae5f8189)".
    - **(d) `verified/core/TRUSTED.md`, the heap accounting row** (line
      1650). Old: "... and the limit with the collection by H-GC-R, a
      hypothesis whose collector part is proved, `entry::collect_inplace`'s
@@ -2233,8 +2255,9 @@ together with this text and SWEEP.md 6.2 (whose new wordings these extend;
    the glue reserves pages before the call instead (the target pages of an
    evacuation, `SandboxRustCollector::add_targets`), and charges them to
    the heap's quota as this paragraph asks of a page source: each is
-   admitted against the quota (and, for a sandbox, the floor less the start
-   bytes) and is on the heap's page list, counted by `Space::size`, until
+   admitted against the quota (and, with a floor configured, the floor's
+   room less the start bytes; every process since 6ae5f8189) and is on the
+   heap's page list, counted by `Space::size`, until
    the collection ends (EVACUATE.md 9.8 (E0))".
 9. **docs/sandbox-guarantee.md, the floor and the sites that take system
    memory for a sandbox** (around lines 1312-1345). The floor's sites, old:

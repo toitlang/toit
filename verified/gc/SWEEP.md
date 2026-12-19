@@ -544,7 +544,9 @@ docs/sandbox-guarantee.md on this branch.
 
 **Scope.** A VM built with CMake TOIT_SANDBOX_RUST_GC_SWEEP (hosts only:
 `verified/CMakeLists.txt` refuses the option for embedded builds, there is
-no Kconfig for it; default off); a heap selected by `TOIT_SANDBOX_GC=
+no Kconfig for it; default off; the experimental device build
+`TOIT_SANDBOX_RUST_GC_EXPERIMENT` is outside this text's scope); a heap
+selected by `TOIT_SANDBOX_GC=
 rust-sweep` (untrusted processes) or `rust-sweep-all` (every format-2
 process: trusted ones as for `rust-inplace-all`, outside the sandbox
 guarantee); a full collection that the policy (`TwoSpaceHeap::
@@ -731,8 +733,10 @@ regression" may claim):
 **Not covered.** Heaps of more pages, roots or nodes than the jobs'
 (*reviewed*, as for the compacting jobs): more than two pages at LP64,
 more than three at ILP32; the generational glue (a minor
-collection over swept pages; stage S3); devices (the option does not
-exist there; device builds unchanged, 9.6); the knobs beyond the jobs'
+collection over swept pages; stage S3); devices (the CMake option does not
+exist there; default device builds unchanged, 9.6; the experimental device
+build, Kconfig `TOIT_SANDBOX_RUST_GC_EXPERIMENT`, is outside this text's
+scope); the knobs beyond the jobs'
 symbolic values; the diagnostics; allocation after the collection
 (`copying_allocate_slow`: it appends pages or reopens the tail of (S4), so
 nothing is allocated below a kept top: *reviewed*; the `heap-quota-rust-*`

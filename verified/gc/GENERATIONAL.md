@@ -662,7 +662,9 @@ case T), H-CARDS-U (E7, both cases) and H-CARDS-T (E7, case T).
 
 > **The derivation point of a minor collection.** The C++ caller
 > (`SandboxRustCollector::collect_minor`, src/sandbox_gc.cc; CMake
-> `TOIT_SANDBOX_RUST_GC_GEN`, hosts only, default off) runs a minor
+> `TOIT_SANDBOX_RUST_GC_GEN`, hosts only, default off; not the
+> experimental device build `TOIT_SANDBOX_RUST_GC_EXPERIMENT`) runs a
+> minor
 > collection of a process heap that the proved collector collects. Two
 > cases, which differ only in the backing of E1-E5 and of E7: **case U**,
 > the heap of an untrusted (sandboxed) process
@@ -750,10 +752,23 @@ case T), H-CARDS-U (E7, both cases) and H-CARDS-T (E7, case T).
 >     collection could not grow the records, T2: the page list is the
 >     proved collector's and the last kept page's tail is allocated into;
 >     `rust_gen_active` is false and changes only at a collection that
->     ran), (b) the tail of the last old page reopened at the heap's limit
->     (`copying_allocate_slow`, which sets `rust_gen_full_next_`, cleared
->     only after a full collection that ran) [reviewed: these are the
->     paths that allocate into an old page]. `collect_minor` refuses, before
+>     ran), (b) the tail of the last old page reopened where the fresh
+>     page is not taken: `max_external_allocation()` leaves less than a
+>     page (the heap's limit, its quota or the sandbox heap floor; on
+>     hosts also the test knob `TOIT_SANDBOX_GC_GEN_TAIL_SKIP`), the
+>     proved collector's tables for a page more can't be had (a sandboxed
+>     heap; a trusted heap takes the page without them), or the page
+>     provider refused it (the system heap, or the trusted heaps' page
+>     pool) (`copying_allocate_slow`, which sets `rust_gen_full_next_` in
+>     each case, cleared only after a full collection that ran)
+>     [model-checked: `heap-quota-rust-gen-grow` (LP64, ILP32, ILP32-4k,
+>     ILP32-esp32; ILP32-abi), in the configuration without
+>     `TOIT_SANDBOX_RUST_GC_EXPERIMENT`, from a state with the window
+>     closed at the last old page's top (H-GEN-FRESH): every placement in
+>     that tail sets the flag (mutants `-refused-not-owed`,
+>     `-tables-not-owed`, `-limit-not-owed`) and no allocation clears it
+>     (mutant `-page-clears`); reviewed: these are the paths that allocate
+>     into an old page]. `collect_minor` refuses, before
 >     reading or writing anything, unless `rust_gen_minor_allowed`
 >     (`!rust_gen_full_next_ && rust_gen_active()`) [checked]; a full
 >     collection that is skipped keeps the flag and every other part of the
@@ -927,7 +942,9 @@ case T), H-CARDS-U (E7, both cases) and H-CARDS-T (E7, case T).
 ### T2, after a minor collection (`sandbox_gc_minor_verdicts`) — PROPOSED: not in force
 
 > **sandbox_gc_minor_verdicts** (the C++ side of a minor collection of a
-> process heap, TOIT_SANDBOX_RUST_GC_GEN, both cases of T1). On `MINOR_DONE`
+> process heap, TOIT_SANDBOX_RUST_GC_GEN on hosts, not the experimental
+> device build TOIT_SANDBOX_RUST_GC_EXPERIMENT; both cases of T1). On
+> `MINOR_DONE`
 > with `tn` young pages kept (`1 <= tn <= nf` [proved: `collect_minor`'s
 > ensures; checked: the glue stops the VM on more]), the C++ does what
 > `sandbox_gc_verdicts` says for a collection, with the young pages in the
@@ -964,7 +981,19 @@ case T), H-CARDS-U (E7, both cases) and H-CARDS-T (E7, case T).
 >   without a fresh page it closes the allocation window at the last old
 >   page's top, so that the next allocation takes a new page in
 >   `copying_allocate_slow`, where the heap's limit and the sandbox floor
->   apply [model-checked: `gen-glue-fresh`];
+>   apply; when that page is not taken (`max_external_allocation()` below
+>   a page (on hosts also the test knob `TOIT_SANDBOX_GC_GEN_TAIL_SKIP`),
+>   the proved collector's tables for a page more refused (a sandboxed
+>   heap; a trusted heap takes the page without them), or a refusal by the
+>   system heap or the page pool) and the object with its sentinel fits
+>   the last old page's tail, the allocation goes on in that tail and the
+>   next collection is a full one (T1's E6 (b)); otherwise the allocation
+>   fails as without generations (null: a collection, and after the
+>   GC-and-retry protocol's try-hard attempt a refusal) [model-checked:
+>   `gen-glue-fresh`; `heap-quota-rust-gen-grow` (LP64, ILP32, ILP32-4k,
+>   ILP32-esp32, ILP32-abi; without `TOIT_SANDBOX_RUST_GC_EXPERIMENT`;
+>   from H-GEN-FRESH states), mutants `heap-quota-rust-gen-no-reopen`,
+>   `-tables-no-reopen` (four widths)];
 > - it clears card bytes of the heap's own pages only (no other heap's:
 >   the exclusivity argument of TRUSTED.md section 8 extended to the
 >   remembered set): the old pages that had a dirty card, the promoted
@@ -1020,17 +1049,27 @@ case T), H-CARDS-U (E7, both cases) and H-CARDS-T (E7, case T).
 > **The policy obligation.** No minor collection runs while an old page
 > holds an object allocated after the last collection that ran (T1's E6,
 > `old_ok`): allocation takes young pages except while generations are off
-> and in the tail of the last old page reopened at the heap's limit, which
-> sets `rust_gen_full_next_`; that flag is cleared only after a full
+> and in the tail of the last old page reopened where the fresh page is
+> not taken (`max_external_allocation()` below a page: the heap's limit,
+> quota or the sandbox floor; the proved collector's tables for it refused
+> (a sandboxed heap; a trusted heap takes the page without them); or a
+> refusal by the system heap or the page pool), which sets
+> `rust_gen_full_next_`; that flag is cleared only after a full
 > collection that ran, `rust_gen_active` changes only at a collection that
 > ran, and `collect_minor` refuses unless `rust_gen_minor_allowed`
 > [checked: `collect_minor`'s first test; model-checked: the flag survives
 > a skipped full collection and `rust_gen_minor_allowed` then refuses
 > (`gen-glue-skipped`), `rust_gen_after_full` clears it only when the
-> collection ran (`gen-glue-skipped`, `gen-glue-full`); reviewed: no
-> other code clears it (its one assignment of false), the allocation
-> paths that set it or allocate with generations off, and `TwoSpaceHeap::
-> collect`'s sequencing].
+> collection ran (`gen-glue-skipped`, `gen-glue-full`); model-checked: in
+> `copying_allocate_slow`, from H-GEN-FRESH states, every placement in the
+> last old page's tail sets it and no allocation clears it
+> (`heap-quota-rust-gen-grow`, LP64, ILP32, ILP32-4k, ILP32-esp32,
+> ILP32-abi; mutants `-refused-not-owed`, `-tables-not-owed`,
+> `-limit-not-owed`, `-page-clears`, at the first four); reviewed: no
+> other code clears it (its one assignment of false), the other allocation
+> paths that set it or allocate with generations off, the persistence of
+> H-GEN-FRESH until the next allocation, and `TwoSpaceHeap::collect`'s
+> sequencing].
 >
 > After either result, the next minor collection's E6-E9 are established
 > by this protocol: the kept pages are compacted (their tiling is

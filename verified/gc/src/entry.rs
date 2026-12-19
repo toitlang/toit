@@ -349,7 +349,9 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///
 /// **The derivation point of a minor collection.** The C++ caller
 /// (`SandboxRustCollector::collect_minor`, src/sandbox_gc.cc; CMake
-/// `TOIT_SANDBOX_RUST_GC_GEN`, hosts only, default off) runs a minor
+/// `TOIT_SANDBOX_RUST_GC_GEN`, hosts only, default off; not the
+/// experimental device build `TOIT_SANDBOX_RUST_GC_EXPERIMENT`) runs a
+/// minor
 /// collection of a process heap that the proved collector collects. Two
 /// cases, which differ only in the backing of E1-E5 and of E7: **case U**,
 /// the heap of an untrusted (sandboxed) process
@@ -437,10 +439,23 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///     collection could not grow the records, T2: the page list is the
 ///     proved collector's and the last kept page's tail is allocated into;
 ///     `rust_gen_active` is false and changes only at a collection that
-///     ran), (b) the tail of the last old page reopened at the heap's limit
-///     (`copying_allocate_slow`, which sets `rust_gen_full_next_`, cleared
-///     only after a full collection that ran) [reviewed: these are the
-///     paths that allocate into an old page]. `collect_minor` refuses, before
+///     ran), (b) the tail of the last old page reopened where the fresh
+///     page is not taken: `max_external_allocation()` leaves less than a
+///     page (the heap's limit, its quota or the sandbox heap floor; on
+///     hosts also the test knob `TOIT_SANDBOX_GC_GEN_TAIL_SKIP`), the
+///     proved collector's tables for a page more can't be had (a sandboxed
+///     heap; a trusted heap takes the page without them), or the page
+///     provider refused it (the system heap, or the trusted heaps' page
+///     pool) (`copying_allocate_slow`, which sets `rust_gen_full_next_` in
+///     each case, cleared only after a full collection that ran)
+///     [model-checked: `heap-quota-rust-gen-grow` (LP64, ILP32, ILP32-4k,
+///     ILP32-esp32; ILP32-abi), in the configuration without
+///     `TOIT_SANDBOX_RUST_GC_EXPERIMENT`, from a state with the window
+///     closed at the last old page's top (H-GEN-FRESH): every placement in
+///     that tail sets the flag (mutants `-refused-not-owed`,
+///     `-tables-not-owed`, `-limit-not-owed`) and no allocation clears it
+///     (mutant `-page-clears`); reviewed: these are the paths that allocate
+///     into an old page]. `collect_minor` refuses, before
 ///     reading or writing anything, unless `rust_gen_minor_allowed`
 ///     (`!rust_gen_full_next_ && rust_gen_active()`) [checked]; a full
 ///     collection that is skipped keeps the flag and every other part of the
