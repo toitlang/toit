@@ -117,10 +117,12 @@ untrusted container, so that the format-2 verifier ran on it under the
 untrusted rules and accepted it with its certificate (at install time on
 a device, with the verdict recorded under the current verification
 epoch; at launch on a host). The compiler's switch for such programs is
-`toit compile --untrusted`: it emits the certificate, refuses -O0, and
-fails unless this verifier accepts the program (docs/format2-migration.md,
-"Trusted and untrusted compilation"); the theorem does not depend on the
-compiler, whose output is attacker input (section 2.3). Let the VM be built with the verified core
+`toit compile --untrusted`: it emits the certificate, at any optimization
+level, and fails unless this verifier accepts the program
+(docs/format2-migration.md, "Trusted and untrusted compilation"); the
+theorem does not depend on the compiler or on the optimization level,
+which the verifier does not see: the compiler's output is attacker input
+(section 2.3). Let the VM be built with the verified core
 (`TOIT_VERIFIED_CORE`). Then, under the contracts listed after the
 clauses (and in section 2), for every run of the process, at either word
 size (32 or 64 bits):
@@ -2580,24 +2582,27 @@ Between prose and theorems:
    | a lambda where a block is expected (`10.repeat l`) | not legal: a compile error ("Method does not take any non-block arguments") | n/a | n/a |
 
    Measured: `asm loops` finds two loop steps per image, both `-> INVOKE_BLOCK`;
-   the program of every form runs untrusted at -O1 and -O2. (-O0 images
-   are rejected by the verifier for an unrelated reason: at -O0 the
-   compiler emits field setters `LOAD_LOCAL_0; STORE_FIELD_THIS; RETURN`,
+   the program of every form runs untrusted at -O0, -O1 and -O2. (Before
+   branch compiler/untrusted-task-stores, -O0 images were rejected by the
+   verifier for an unrelated reason: at -O0 the
+   compiler emitted field setters `LOAD_LOCAL_0; STORE_FIELD_THIS; RETURN`,
    rejected with "STORE_FIELD_THIS rejected with kinds [Val, Val, Val]";
-   even `main: print "hi"` is rejected. The setter is the task's `id_=`:
-   at -O0 field assignments stay setter calls, so the call of `id_=` in
-   `RpcSynchronizer_.send` (lib/rpc/rpc.toit, its own field) keeps the
-   task's setter, which stores a field the VM owns (`this_store_ok`). By
-   decision of 2026-12-19 the compiler's switch for
-   sandboxed programs, `toit compile --untrusted`, refuses -O0
-   (branch compiler/sandboxed-switch). Since branch
-   compiler/untrusted-task-stores the compiler emits the checked
-   STORE_FIELD for that setter in checked code, which raises
-   INVALID_PROGRAM on a task at run time (`field_writable`), so checked
-   -O0 output verifies; the refusal of -O0 stays, to keep the sandbox's
-   surface small. Sandboxed programs are compiled at the default -O1.) Regression tests: `tests/sandbox/loop-forms-test.toit`
+   even `main: print "hi"` was rejected. The setter was the task's `id_=`:
+   at -O0 field assignments stayed setter calls, so the call of `id_=` in
+   `RpcSynchronizer_.send` (lib/rpc/rpc.toit, its own field) kept the
+   task's setter, which stored a field the VM owns (`this_store_ok`).
+   Since that branch the compiler emits the checked STORE_FIELD for that
+   setter in checked code, which raises INVALID_PROGRAM on a task at run
+   time (`field_writable`), so checked -O0 output verifies. The SDK
+   (`toit compile --untrusted`, `toit run --untrusted`) refused -O0 from
+   branch compiler/sandboxed-switch until branch compiler/untrusted-o0
+   (both 2026-12-19), which allows it again: every program of the
+   sandbox tests and of `tests/*.toit` that verifies at -O1 (628) verifies
+   at -O0 too and runs untrusted with the same results. The optimization
+   level was never part of the guarantee: the verifier does not see it.
+   Sandboxed programs are compiled at -O1 by default.) Regression tests: `tests/sandbox/loop-forms-test.toit`
    (every form, untrusted, results checked), `loop-forms-opt-test.toit`
-   (compiled at -O1 and -O2, run untrusted), and
+   (compiled at -O0, -O1 and -O2, run untrusted), and
    `quota-run-time-loop-forms-test.toit` (a sandbox spinning in each of 16
    forms, 125 million block calls, 0.8 to 8.7 s unpreempted on the host,
    is killed with EXIT-CPU-BUDGET at a 20 ms run-time limit). The rule
