@@ -5,9 +5,12 @@
 // Primitive::os_error with an operation formats its message into a malloced
 // buffer. The buffer must be freed once the error string is allocated.
 
+#include <stdlib.h>  // Defines __GLIBC__ and __GLIBC_MINOR__.
+
 #include "../../src/top.h"
 
-#if defined(__GLIBC__)
+// mallinfo2 is in glibc 2.33 and newer.
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
 
 #include <errno.h>
 #include <malloc.h>
@@ -108,11 +111,11 @@ int main(int argc, char** argv) {
   return 0;
 }
 
-#else  // !defined(__GLIBC__)
+#else
 
 // The test counts the malloced bytes with glibc's mallinfo2.
 int main(int argc, char** argv) {
   return 0;
 }
 
-#endif  // defined(__GLIBC__)
+#endif
