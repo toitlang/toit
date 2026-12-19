@@ -81,6 +81,12 @@ device_pages old-space-retry
 device_pages process-blob-allocation
 device_pages stack-records
 device_pages task-id-exhaustion
+# The split-promotion glue (mc-mutants/gen-split.sh; verified/gc/DENSE.md):
+# compiled into the experimental device build too, so its ILP32 jobs run
+# again with the devices' 4 KB pages.
+device_pages gen-glue-split
+device_pages gen-glue-split-keep
+device_pages gen-glue-split-set-cards
 
 # The families whose code under test or property depends on the devices'
 # ABI (branch audit/device-abi-layout, device-mc-check.sh: the code

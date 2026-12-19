@@ -1,5 +1,7 @@
 # Dense promotion: design, statements, plan (branch `gc/dense-promotion`)
 
+Stages D3 and D4: branch `gc/split-promotion`, section 10 (work in progress).
+
 Branch `gc/dense-promotion` from `integrate/collectors` 501c94d57. Proof and
 design only: no C++ glue, harness, core, spec, CONTRACTS.toml, TRUSTED text or
 in-force text section changed; one new module (`src/gpart.rs`) and its
@@ -586,3 +588,126 @@ page kept is a young page), T1's case split, H-ROOTS, H-CARDS.
   `w - 1` in `[start(tn-1), start(tn-1) + top(tn-1) * W)` (`young_word`); then extend `gen-glue-age`
   with the groups `split_relink` and `split_cards` and `verify_minor_aged`
   for the split, and send section 7 to review.
+
+## 10. Stages D3 and D4 (branch `gc/split-promotion`)
+
+Branch `gc/split-promotion` from `gc/device-combined` ae4282088 (the measured
+device configuration A1h512), merged with `gc/dense-promotion` 459f5dd7b
+(eb38e5dd0; one conflict, EVACUATE.md's floor paragraph: the in-force wording
+kept, the device branch's stage-11 per-page margin noted). Durable copies,
+scripts, logs and the proposed text change: `opentoit-sandbox-artifacts/
+gc-dense-promotion/` (`TEXT-CHANGE.md`, `README.md`).
+
+### 10.1 The premise, checked first [measured]
+
+Measurement-only patch `scripts/fill.patch` (never committed): per heap, the
+promoting minor collections by kept pages `tn`, and the fill of each promoted
+page by position (the single kept page when `tn = 1`, the last kept page and
+the others when `tn >= 2`), printed as `GCFILL` at the heap's death;
+`scripts/fillsum.sh`. A1h512 (aging 25), classic ESP32 e1, gendrv.
+
+| workload | promoting minors (tn = 1 / 2 / 3+) | fill: single page (tn = 1) | fill: last kept page (tn >= 2) | fill: other kept pages | free tails words: single / last / other |
+|---|---|---:|---:|---:|---|
+| dl30 | 47 / 156 / 16 | 68 % | 11.5 % (146 of 172 below 10 %) | 95.0 % | 15,237 / 155,919 / 9,967 |
+| dl60 | 35 / 138 / 13 | 68 % | 16.2 % | 94.9 % | 11,343 / 129,507 / 9,075 |
+| service20x2 | 95 / 156 / 25 | 74 % | 61.5 % | 87.6 % | 25,499 / 71,276 / 26,164 |
+| alloc20x3, alloc30, steady40, gc-* | 5-15 each | 49-83 % | 47-87 % | 88-98 % | small |
+
+(e1, one run, `logs/e1-fill-x-me-y0a25+ms.fs.pd.m512@ysTkuF1h-gendrv-r1.txt`;
+the second run was not taken before the reboot. Host 64-bit, 32 KB pages,
+`logs/host-premise.sum`: the same shape, other pages 93-99 % full, last
+pages 4-23 %.)
+
+- **Confirmed for the promoting workloads**: the pages `0 .. tn-2` are 88-95 %
+  full (dl30/dl60 95 %: the next-fit waste of Toit's 500-element arraylets,
+  at most 496 words; service20x2 88 %), and the last kept page is the sparse
+  one (dl30 11.5 %, dl60 16 %: 86 % of the free tails).
+- **Not the whole waste**: the single kept page of `tn = 1` collections
+  (promoted because it is over the aging percentage, 68-74 % full) is 8-21 %
+  of the free tails; in service20x2 the last kept page is 62 % full and the
+  inner pages' next-fit waste (12 %) is a fifth of the tails. So the split is
+  applied to every `tn >= 1` that aging leaves (a single page above
+  `AGE_PCT` stays young too, `m = 0`): the remaining waste is the inner
+  pages' next-fit waste.
+
+### 10.2 The glue (D3) [code, model-checked, tested]
+
+`src/sandbox_gc.cc` (hosts and the experimental device build), knob
+`TOIT_SANDBOX_GC_SPLIT=X` (0 = off, the default; capped at 100):
+`rust_gen_split_wanted` (the last kept page's new top below X % of a page,
+any `tn >= 1`); aging is decided first and is unchanged. When the split
+applies: the slot buffer, zeroed before the call, is read right after the
+call (`rust_gen_split_keep`: each entry up to the first zero whose slot word
+is a tagged address on the page kept young below its new top marks its old
+page, found by binary search over the sorted old starts); `rust_gen_split`
+clears the old pages' card bytes except on the marked pages, appends kept
+pages `0 .. tn-2` to the old records with every card byte set, rebuilds the
+page list (old pages, promoted pages, the young page), frees the young pages
+from `tn` on and opens the window at the young page's top (no fresh page).
+Verify mode: `verify_minor_split` (page list, promoted records, promoted
+pages' cards, and the remembered set of the young page over every old
+object, the running stack included). GCGEN2: `split=`, `split_young=`,
+`promoted_pages=`.
+
+Which theorem each case instantiates: aging (`tn = 1`, top at most
+`AGE_PCT` %, no card written) `gmut::theorem_minor_chain_aging` (in force),
+also `gpart::theorem_minor_chain_split` with `m = 0`; the split with `tn >=
+2`: `gpart::theorem_minor_chain_split` with `m = tn - 1` (`split_cards_ok`
+with `young_word` over the one page `tn - 1`, `promo_cards`,
+`split_relinked`, `lemma_split_after`); the split with `tn = 1`: the same
+theorem with `m = 0` (`promo_cards` vacuous, `lemma_split_zero`); otherwise
+`gmut::theorem_minor_chain`. Full collections (compaction, sweep,
+evacuation) collect the young page with everything else: unchanged. The
+tail-nursery prototype (`TOIT_SANDBOX_GC_TAIL`) does not call
+`collect_minor`: unaffected.
+
+Model-checker jobs (`verified/cxx/harness/gen_split.cc`,
+`annotated/mc-mutants/gen-split.sh`; LP64, ILP32 and ILP32-4k, fast tier):
+`gen-glue-split` (groups `split_when`, `split_relink`, `split_old`,
+`split_window`, `promo_cards`, `split_cards_ok`, `split_clear`,
+`split_frame`; the card writers stubbed by their contracts),
+`gen-glue-split-keep` (`keep_ok`, `keep_exact`: the keep bytes are set
+exactly for the pages of the qualifying gathered slots, real memory),
+`gen-glue-split-set-cards` (`set_cards`); one mutant per property group, all
+killed (`logs/mc-gen-glue-split.log`).
+
+Host tests: `minor-test.toit` mode `split` (survivors over three pages per
+round, old holders referring to the young page across later collections);
+ctests `minor-test.toit-{split,paths,stress}-split-age{0,50}` and
+`-{split,stress}-rust-minor-{sweep,evacuate}-all-split-age{0,25}` in verify
+mode; the whole sandbox ctest set with the split on (X = 100, aging 25,
+verify mode) in rust-minor-evacuate-all and rust-minor-sweep-all: 230/230
+each. A defect check: the keep test disabled (every old page's cards
+cleared) stops the VM in verify mode on the split test ("a card cleared that
+the remembered set needs").
+
+The trusted texts are not edited; the proposed wording (corrected against
+section 7: the knob name, the strict test, `tn >= 1`, the page clause, the
+slot buffer as a reviewed point, the order in `collect_minor`, the verify
+function) and the points a reviewer should attack are in
+`gc-dense-promotion/TEXT-CHANGE.md`.
+
+### 10.3 Checks [checked]
+
+- `verified/gc/check.sh`: all configurations green (gc / gc-host / gc-dev /
+  gc-a512 995 / 1002 / 1002 / 1002 at 64 and 32 bits; `gpart.rs` verifies in
+  the `gc-a512` configurations), audit, tests, no-panic.
+- `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,rlimit-margin,audit`:
+  passed; `THEOREMS.txt` unchanged. `render.sh --check` ok; verification
+  epoch unchanged (1a26eb71, recorded); `mc-pitfall-check.sh` ok;
+  `counter-access-check.sh` ok (rust_gen_split listed); `device-mc-check.sh`
+  failed on the three new families (no 4 KB run), fixed by `device_pages`
+  entries; their ILP32-4k jobs were NOT yet run (reboot).
+- Default builds byte-identical: the device staticlib (`cmpcode.sh`, Xtensa
+  and thumbv7m) against `gc/device-combined`; the default firmware f2 of
+  `gc/device-combined`, of the merge and of the head: 17 of 17 loaded
+  sections identical (`logs/cmp-loaded.log`).
+
+### 10.4 D4: NOT measured yet
+
+The machine was rebooted during the board runs (the boards were shared
+with a long WiFi pressure test). Taken: e1 fill run 1 (the premise), e2
+f2st run 1, the ESP32-C6 (USB-JTAG board) f2st run 1 (that board then
+went into deep sleep without wakeup and left USB: it needs a replug).
+Everything else of D4 remains: see the artifacts README for the commands.
+
