@@ -242,3 +242,92 @@ scheduler threads (2,128 B of callers): C++ 3,750, compacting 4,310, A 3,590,
 C 1,798 (measured 2,080); BLE scan path (784 B): C++ 998, compacting 1,558, A 838, **C -954**
 (measured: overflow). The pairing and TLS paths stay static only (section
 4's ESP32 table: A -112 / 0, C -1,904 / -1,792).
+
+## 8. Collections handed to a scheduler thread [code, measured] (branch `gc/off-thread`, DEVICE-GEN.md stage 10)
+
+Since stage 10 the callers of section 1 that are not scheduler threads no
+longer collect on their own stacks: `BleCallbackScope::gc` (NimBLE host),
+`tagging_mbedtls_calloc` on a VM thread that is not a scheduler thread (the
+TLS thread; the NimBLE host under LE-SC pairing) and `toit_gc` (the C API's
+allocation wrappers and OOM retries on a task of an external component)
+call `Scheduler::gc_on_scheduler_thread()`: the request is posted, the idle
+scheduler threads are woken and the processes on the busy ones preempted,
+and a scheduler thread runs the same `gc(null, true, true)` from its loop
+while the caller waits (bounded: taken within 1 s, finished within 3 s, or
+the caller's allocation fails). On a scheduler thread (the interpreter, the
+primitives, the external services' callbacks, the TLS primitives) nothing
+changed. What still collects off a scheduler thread: `toit_gc` on a task
+whose timed-wait resources cannot be allocated (`OS::prepare_timed_wait`
+fails: it collects the idle processes in place, as before: the section 2
+depths apply), and every path while no scheduler thread runs (boot, exit).
+Design, deadlock analysis, timeout semantics:
+`opentoit-sandbox-artifacts/gc-gen-device/off-thread/DESIGN.md`.
+
+Measured with section 3's method (`scripts/stk.patch` adapted: the
+requester's side of a hand-off is recorded too, tag 4, and a `GCHO` line
+counts the hand-offs served, given up, and the longest wait; the `gcstk`
+task is a plain FreeRTOS task without a Toit `Thread`, through
+`ExternalThreadScope`, so it is the foreign-task path). "Before" = the same
+firmware with `scripts/stknh.patch` (no hand-off: every caller collects in
+place). One run each (C two); classic ESP32 e1/e2, C6 the USB-JTAG board;
+`logs/measured-*.md`, `logs/tables-s10.md`. Least free stack during any
+collection or hand-off of that task, bytes (deepest use below the entry in
+parentheses):
+
+| target | config | scheduler thread (8,192) | BLE (4,096) | foreign task gcstk (12,288) |
+|---|---|---|---|---|
+| ESP32 | C++, before | 4,576-4,672 (1,440-1,504) | 1,760-1,792 (1,584) | 10,512 (1,488) |
+| ESP32 | C++, hand-off | 4,592-4,656 (1,472-1,488) | **2,768 (560)** | **11,426 (558)** |
+| ESP32 | A, before | 3,744-3,984 (2,144-2,336) | 1,168-1,216 (2,128-2,176) | 9,824-9,840 (2,160-2,176) |
+| ESP32 | A, hand-off | 3,904-3,968 (2,176-2,224) | **2,768 (560)** | **11,426 (558)** |
+| ESP32 | A512, hand-off (2 runs, one a 15-min soak) | **1,920-2,192** (3,936-4,160) | 2,768 (560) | 11,426 (558) |
+| ESP32 | C, hand-off (2 runs) | **2,096-2,128** (3,984-4,128) | 2,768 (560) | 11,424-11,426 (558-560) |
+| C6 | C++, before | 5,408 (1,168) | 2,464 (1,200) | 10,944 (1,200) |
+| C6 | C++, hand-off | 5,408 (1,168) | **3,071 (593)** | **11,660 (484)** |
+| C6 | A, before | 4,496-4,560 (2,112) | 1,856 (1,808) | 10,336 (1,808) |
+| C6 | A, hand-off | 4,576 (2,112) | **3,071 (593)** | **11,660 (484)** |
+| C6 | A512, hand-off | 2,672 (3,904) | 3,071 (593) | 11,660 (484) |
+| C6 | C, hand-off (2 runs + a 15-min soak) | 2,672-2,784 (3,904) | 3,071-3,087 (593) | 11,648 (496) |
+
+No stack overflow, Guru Meditation or abort in any run. With the hand-off
+the BLE task keeps 2.8 KB (ESP32) / 3.1 KB (C6) of its 4 KB whatever the
+collector: the requester's wait path (Locker, condition wait) is 560-593
+bytes, against 1.2-2.2 KB for a collection in place (C: 3.9 KB, which
+overflowed the ESP32's BLE task in section 7). The foreign task needs
+about 560 bytes instead of up to 2.2 KB (C: about 4 KB). The scheduler
+threads carry the collections they serve (from the loop: entry free
+7,792 bytes, 1.5 KB more than an interpreter's collection) and their
+least free stack is unchanged by the hand-off; with the 512-entry mark
+stack it is 1.9-2.2 KB (ESP32) and 2.7-2.8 KB (C6), as in sections 3 and 7.
+
+Hand-offs (GCHO lines, the firmware with the counters): C6 stk runs 27-212
+served each, none given up, the longest wait 43-500 ms; classic ESP32 A512
+and C runs 156-185 served, none given up, the longest 1.0-2.0 s; the
+15-minute soaks: classic ESP32 A512 with BLE (stksoak) 982+ served, 0 given
+up, longest 2.0 s; C6 C with BLE 986 served, **4 given up** (no scheduler
+thread took the request within 1 s; the C6 has one scheduler thread: the
+case where it waits in a BLE primitive for the BLE lock that the
+requesting callback holds; the callbacks' allocations then fail, which the
+forced collections of the measurement ignore). The waits of 1-2 s are
+collections that waited their 1 s for a running process to stop (a
+process blocked on a lock the requester holds), as the in-place collection
+did before.
+
+Static (section 2's method, `scripts/analyze.sh` on the classic ESP32
+builds; rules unchanged): below `Scheduler::gc` 2,240 bytes (C++, with and
+without the hand-off), 4,032 (A512 and C); `serve_gc_request` (the loop's
+path) 2,272 / 4,064; the requester's wait path (`gc_on_scheduler_thread`
+with `Scheduler::gc` cut) 848 bytes in the A512 build (the C++ build's
+graph resolves an indirect call in the FreeRTOS lock path to a primitive
+and gives 1,888: an infeasible path of the conservative rules).
+
+Verdict: the margins of section 4 for the BLE, pairing, TLS and foreign
+paths no longer depend on the collector: the collection's 1.5-4 KB become
+about 0.6-0.85 KB of waiting. The pairing and TLS paths (static only, no
+WiFi, no pairing here): need = callers + wait path + interrupt frame =
+ESP32 1,728 + 848 + 250 = 2,826 of 4,096 (BLE pairing; before: C -1,904)
+and 2,640 + 848 + 250 = 3,738 of 5,120 (TLS; before: C -1,792); C6
+2,304 + 848 + 160 = 3,312 and 2,800 + 848 + 160 = 3,808. Every margin is
+now at least 0.78 KB for every collector, so the "1 KB more stack" fix
+of section 4 (branch `upstream/gc-off-thread-stack`) is not needed with
+the hand-off.
