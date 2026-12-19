@@ -118,6 +118,31 @@ the tables kept, no or less room, aging 50 % all measured); relaxing the
 bound rule for trusted heaps would at most bring A's GC cycles from 1.31x
 to about 1.04x the default's (estimate, not implemented).
 
+**Stage 10** (sections 52-60, branch `gc/off-thread`; stage 9, sections
+45-51, is on `gc/consolidated-device`): collections that threads other
+than the scheduler threads request (NimBLE callbacks, the mbedTLS hook on
+the TLS thread and under LE-SC pairing, the C API from foreign tasks) are
+**handed to a scheduler thread** (common code, every collector): the
+requester waits, bounded (taken within 1 s, done within 3 s, else its
+allocation fails). The 4 KB NimBLE task keeps 2.8 KB (ESP32) / 3.1 KB (C6)
+whatever the collector (before: C++ 1.8 / 2.5 KB, A 1.2 / 1.9 KB, C
+overflow); a foreign task needs 0.6 instead of up to 4.3 KB. Trusted texts
+unchanged; one harness fixture adapted. With collections only on the
+8 KB scheduler threads the **512-entry mark stack** fits (1.9-2.2 KB left
+on the ESP32, 2.7 KB on the C6; rule: static margin >= 1 KB and measured
+>= 1.5 KB) and stays in the frame. Classic ESP32 (fixed image placement),
+**A512** (A + `mark-stack-512`, verified as its own configuration):
+1.09-1.10x the default firmware's GC cycles (stage 9's A: 1.16x), wall
++10.4 % (+12.5 %), longest collection 25.3 ms = 1.52x (1.9x); the three
+page features add nothing (C: 1.14-1.15x). C6: A512 0.83x, +3.1 %. Soaks:
+gendrv 15 min clean (as stage 9); with BLE and forced collections a first
+version starved the BLE scan's process into the scheduler's 10 s
+dead-lock FATAL (a callback waited for two collections while holding the
+BLE lock), fixed (9ed46a863); the BLE soak then restarts the system
+process out of memory like the in-place and the default collector's runs
+(the regime's). Upstream: `upstream/gc-on-scheduler-thread` (BLE and TLS
+paths), not pushed.
+
 Short version (section 9): the classic-ESP32 rig boards were absent, so
 the device runs are on the ESP32-C6 with a classic ESP32's free memory.
 The proved compacting collector alone costs 3.1-11x the C++ collector's

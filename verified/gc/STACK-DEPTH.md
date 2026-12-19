@@ -10,6 +10,11 @@ configurations A (`me-y0a25+ms.fs.pd`: mark-scan, fused-slide, page-bounds,
 64-entry mark stack) and C (`me-y0a25+all6.m512`: the six features and
 `mark-stack-512`), both without statistics (`xn-`).
 
+**Stage 10** (section 8, branch `gc/off-thread`): the collections of the
+threads that are not scheduler threads are handed to a scheduler thread;
+the BLE, TLS, pairing and foreign-task paths need about 0.6-0.85 KB of
+waiting instead of the collection, whatever the collector.
+
 ## 1. Threads that collect [read in the code]
 
 Every collection goes through `Scheduler::gc` (or `collect_idle_for_floor`)
