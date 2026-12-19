@@ -84,11 +84,30 @@ class WifiResourceGroup : public ResourceGroup {
 
   esp_err_t start_scan(bool passive, int channel, uint32_t period_ms);
 
+  // The records of a finished scan, taken from the driver by read_scan
+  // (esp_wifi_scan_get_ap_records frees the driver's list) and kept until
+  // read_scan has built its result: a read_scan that fails for want of
+  // memory is called again from the start and finds them here.
+  bool has_scan_records() const { return scan_records_ != null; }
+  wifi_ap_record_t* scan_records() const { return scan_records_; }
+  uint16_t scan_record_count() const { return scan_record_count_; }
+  void set_scan_records(wifi_ap_record_t* records, uint16_t count) {
+    clear_scan_records();
+    scan_records_ = records;
+    scan_record_count_ = count;
+  }
+  void clear_scan_records() {
+    free(scan_records_);
+    scan_records_ = null;
+    scan_record_count_ = 0;
+  }
+
   esp_err_t set_hostname(const char* hostname) {
     return esp_netif_set_hostname(netif_, hostname);
   }
 
   ~WifiResourceGroup() {
+    clear_scan_records();
     esp_err_t err = ESP_OK;
     for (int i = 0; i < DEINIT_ATTEMPTS; i++) {
       // Similar to the disconnect and stop, we might get an error from the
@@ -110,6 +129,8 @@ class WifiResourceGroup : public ResourceGroup {
   int id_;
   esp_netif_t* netif_;
   uint32 ip_address_[NUMBER_OF_ADDRESSES];
+  wifi_ap_record_t* scan_records_ = null;
+  uint16_t scan_record_count_ = 0;
 
   // In STA mode, we allow the implementation to reconnect few times
   // on its own. This is useful to flush out weird state in the APs
@@ -474,6 +495,8 @@ esp_err_t WifiResourceGroup::start_scan(bool passive, int channel, uint32_t peri
     config.scan_time.active.min = period_ms;
   }
 
+  // Records of an earlier scan that read_scan did not deliver are stale now.
+  clear_scan_records();
   return esp_wifi_scan_start(&config, false);
 }
 
@@ -734,23 +757,32 @@ PRIMITIVE(start_scan) {
 PRIMITIVE(read_scan) {
   ARGS(WifiResourceGroup, group);
 
-  uint16_t count;
-  esp_err_t ret = esp_wifi_scan_get_ap_num(&count);
-  if (ret != ESP_OK) return Primitive::os_error(ret, process);
+  if (!group->has_scan_records()) {
+    uint16_t count;
+    esp_err_t ret = esp_wifi_scan_get_ap_num(&count);
+    if (ret != ESP_OK) return Primitive::os_error(ret, process);
 
-  if (count == 0) return process->program()->empty_array();
+    if (count == 0) return process->program()->empty_array();
 
-  size_t size = count * sizeof(wifi_ap_record_t);
-  MallocedBuffer data_buffer(size);
-  if (!data_buffer.has_content()) FAIL(MALLOC_FAILED);
+    size_t size = count * sizeof(wifi_ap_record_t);
+    MallocedBuffer data_buffer(size);
+    if (!data_buffer.has_content()) FAIL(MALLOC_FAILED);
 
-  uint16_t get_count = count;
-  wifi_ap_record_t* ap_record = reinterpret_cast<wifi_ap_record_t*>(data_buffer.content());
-  ret = esp_wifi_scan_get_ap_records(&get_count, ap_record);
-  if (ret != ESP_OK) return Primitive::os_error(ret, process);
+    uint16_t get_count = count;
+    wifi_ap_record_t* records = reinterpret_cast<wifi_ap_record_t*>(data_buffer.content());
+    ret = esp_wifi_scan_get_ap_records(&get_count, records);
+    if (ret != ESP_OK) return Primitive::os_error(ret, process);
+    if (get_count == 0) return process->program()->empty_array();
 
+    // The driver has freed its list: from here on the records exist only
+    // in the group, until the result below is built.
+    group->set_scan_records(reinterpret_cast<wifi_ap_record_t*>(data_buffer.take_content()), get_count);
+  }
+
+  wifi_ap_record_t* ap_record = group->scan_records();
+  uint16_t get_count = group->scan_record_count();
   const size_t element_count = 5;
-  size = element_count * get_count;
+  size_t size = element_count * get_count;
   Array* ap_array = process->object_heap()->allocate_array(size, Smi::zero());
   if (ap_array == null) FAIL(ALLOCATION_FAILED);
 
@@ -772,6 +804,7 @@ PRIMITIVE(read_scan) {
     ap_array->at_put(offset + 4, Smi::from(ap_record[i].primary));
   }
 
+  group->clear_scan_records();
   return ap_array;
 }
 
