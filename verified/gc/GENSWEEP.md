@@ -213,7 +213,8 @@ bytes, `page_clean`). Measured in section 6.3 (SWEEP.md gate criterion 3).
   `rust_sweep_decide` decides sweep / evacuation / compaction with every
   rule unchanged: try-hard compacts (the reason a heap's refusals are
   compaction's: the sweep review's F4), a heap collected for another
-  process compacts, bounds and quota compact, small heaps compact
+  process compacts, bounds and quota compact (for a trusted heap without
+  the growth mark: the bound rule, SWEEP.md 6.1), small heaps compact
   (`SWEEP_MIN_KB`, 0 in the combined modes since section 8), the
   waste rule (and in the evacuate modes the evacuation rule with
   `rust_evac_room`'s quota and floor margin, the evacuation review's B4,
@@ -562,9 +563,12 @@ the sweep / evacuation texts (SWEEP.md 6.1/6.2, EVACUATE.md 9.8):
    system allocation) runs a minor collection when generations are active,
    no full collection is owed and it has room for a page
    (`TwoSpaceHeap::collect`). It then keeps its old pages' garbage and
-   fillers until its next full collection. "Every collection while the
-   system heap is below the growth mark compacts" holds for full
-   collections only: a trusted heap can run a minor collection there.
+   fillers until its next full collection. "Every full collection of a
+   sandboxed heap while the system heap is below the growth mark
+   compacts" (SWEEP.md 6.1) holds for full collections only; a trusted
+   heap there runs minor collections, and its full collections compact
+   only by the rules the bound rule keeps. (Since the bound rule: in
+   force since 2026-12-19 by independent review, `review-bound-rule/`.)
 
 ### 7.2 Model-checker jobs that would need a combined variant
 
@@ -637,7 +641,9 @@ workloads: `opentoit-sandbox-artifacts/gc-gen-sweep/policy/`.
   (`GEN_MIN_KB` 0), sweeps at every size (`SWEEP_MIN_KB` 0), evacuation at
   the sweep's waste divisor (`EVAC_DIV` 8); the young space unchanged.
   Every reviewed rule unchanged (try-hard compacts, a heap collected for
-  another process compacts, bounds and quota compact, `rust_evac_room`'s
+  another process compacts, bounds and quota compact (a trusted heap's
+  without the growth mark since the bound rule, SWEEP.md 6.1),
+  `rust_evac_room`'s
   quota and floor margin); the refusal paths refuse at the compacting
   collector's step exactly (8.5).
 - **Result** (instructions; 8.6): large 8 1.20 -> 1.05x (`msweep`), 1.26
@@ -856,7 +862,10 @@ would only trade memory, of which the minor modes already hold more
 (8.4). Every rule the reviews require stands in `rust_sweep_decide`,
 unchanged text: try-hard compacts (F4), a heap collected for another
 process compacts, a bound or the quota compacts, `rust_evac_room` keeps
-the quota and the floor margin (B4-B6). To prefer memory over GC time on
+the quota and the floor margin (B4-B6). Since the bound rule (SWEEP.md
+6.1) the system below the growth mark is no bound for a trusted heap;
+without a floor (these measurements) no decision changes (DEVICE-GEN.md
+section 64). To prefer memory over GC time on
 small heaps: `TOIT_SANDBOX_GC_SWEEP_MIN_KB=1024` (8.2 (b), 8.4).
 
 ### 8.4 Memory: peak pages against the C++ collector [measured]

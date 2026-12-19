@@ -2362,7 +2362,7 @@ an independent critical review instead of his approval, and that parts not
 fully proved are acceptable when each has a written proof plan and is
 listed as UNPROVED. In force since that day, by independent review
 (reports under `opentoit-sandbox-artifacts/`: `trusted-review*/`,
-`review-consolidated-3/`, `review-pending-edits/`, `review-in-force/`): T1, the minor
+`review-consolidated-3/`, `review-pending-edits/`, `review-in-force/`, for the bound rule's rows `review-bound-rule/`): T1, the minor
 collection's derivation point `entry::derive_minor`
 (verified/gc/GENERATIONAL.md section 9, verified/gc/TRUSTED.md section
 11), cases U (untrusted heaps) and T (trusted heaps); T2,
@@ -2404,7 +2404,10 @@ assumed; what backs it; for what is UNPROVED, its proof plan.
 | H-GC-R's evacuation variant (EVACUATE.md 9.8 scope change 5 (a)) | after an evacuation the pages kept may exceed those before, but then the pages kept plus the external memory before are within the quota (`kept <= N || (M > 0 && kept + E <= M)`) | model-checked, bounded (`heap-quota-rust-evac-step`, LP64, ILP32, ILP32-4k; the finding `heap-quota-rust-evac-slack` shows a weaker hypothesis breaks the bound; the glue's side: `gc-rebuild-evac*`, group quota) | UNPROVED beyond the bounds. Plan: as for `add_targets` |
 | Aging (`TOIT_SANDBOX_GC_AGE_PCT` > 0, capped at 50) | a minor collection that kept one sparse page keeps it young; its glue (`rust_gen_age`) rebuilds the page list, frees the other young pages, opens the window, writes no card byte, no old record, no page word; no card byte is cleared between collections (H-CARDS-U (c)) | model-checked, bounded (`gen-glue-age`, LP64 0/470, ILP32 0/471; up to 2 old and 3 young pages); the call site reviewed; the chain proved (`gmut::theorem_minor_chain_aging`) | UNPROVED beyond the bounds and the call site. Plan: unbounded renderings (the code is three short loops) |
 | The combined modes (GENSWEEP.md 7.1) | after a sweep or an evacuation the glue (`apply_sweep`'s generational block, `rust_gen_after_full`) hands over the pages with a non-zero top as the old pages in table order with their tops, cards cleared | the old pages' tiling proved (`gsweep::theorem_sw_next_minor`, `theorem_ev_next_minor`; `gnext::theorem_chain_after_sweep`, `theorem_chain_after_evacuation`); the handover reviewed only | UNPROVED: (c) below |
-| The tails-as-waste knob (`TOIT_SANDBOX_GC_WASTE_TAILS`) | policy only, no trusted text: it can only turn a sweep into a compaction or an evacuation, or a compaction into an evacuation | model-checked (`gc-sweep-tails`, LP64 0/95, ILP32 0/95: the real `rust_sweep_decide` with the knob off and on) | none |
+| The tails-as-waste knob (`TOIT_SANDBOX_GC_WASTE_TAILS`) | policy only, no trusted text: it can only turn a sweep into a compaction or an evacuation, or a compaction into an evacuation; except for the system process's heap, for which the knob (1 or 2) also lets the bound rule apply (next row) | model-checked (`gc-sweep-tails`, LP64 0/103, ILP32 0/103 at ae4282088 (`gc/device-combined`) and HEADTAILS on this line: the real `rust_sweep_decide` with the knob off and on, the bound rule, the process kind and whether the tails count for the heap (`=2`) any values; property `tails_system_rule` and mutant `gc-sweep-tails-system-rule` for the system process's exception) | none |
+| The bound rule (`TOIT_SANDBOX_GC_BOUND_RULE`, default 1) | policy only, no trusted text: for a trusted heap's full collection that neither tries hard nor is made for another process the system below the growth mark (value 2: also a page refused to the heap) is no compaction bound; sandboxed heaps unchanged; the system process's heap keeps every bound unless its tails count as waste (`TOIT_SANDBOX_GC_WASTE_TAILS` 1 or 2, with generations; review of the bound rule, A6 (b)); no evacuation right after a refused page | model-checked, fast tier only (`gc-rebuild-sweep/ILP32` 0/1643 at e425b506a, 0/1644 with the system process's property at ae4282088, HEADCOUNT on this line; mutants killed, `-system-rule` among them); "no evacuation right after a refused page" (mutants `gc-rebuild-evac-nopage`, `-evac-nopage-forced`) and the slow sweep jobs: no verdict | none for the sandbox guarantee (trusted heaps are outside it; on hosts they are outside the simulated system heap). UNPROVED: that every refusal follows a try-hard compaction rests on the retry loops, reviewed and tested, not model-checked. Plan: a model-checker job of the loop itself (`v2_allocate`'s attempts and `Scheduler::gc`'s try-hard path extracted, the collection reduced to `rust_sweep_decide` and a stub; verified/gc/DEVICE-GEN.md section 67); 2-3 days. P5 ("no evacuation right after a refused page"): no verdict; plan: `gc-rebuild-evac/ILP32` and the two mutants at the next slow run |
+| Product risk of the bound rule (devices: the experimental build only) | not an assumption: under the bound rule a trusted heap below the growth mark holds more (its sweeps' fillers and its kept pages' tails) until a collection for another process reaches it; allocations outside the VM (WiFi, lwIP) get no collection, TLS and BLE ask for a cross-process collection that excludes the caller | measured on the classic ESP32 without WiFi or BLE (verified/gc/DEVICE-GEN.md section 63; review of the bound rule, A7): least free memory at a collection 2.4-2.5 KB (rule 0: 1.6-2.2; the C++ collector 3.5-4.1); the workloads' peaks 40-75 KB above rule 0 | UNMEASURED: driver allocation failures. Plan: before any product configuration, a run with WiFi, TLS and a sandbox under memory pressure at once (Kconfig help of `TOIT_SANDBOX_RUST_GC_EXPERIMENT`) |
+| The collections handed to a scheduler thread (`Scheduler::gc_on_scheduler_thread`, `serve_gc_request`, the scheduler loop's new branch; all builds, common code) | a thread that is no scheduler thread (a driver's task, a foreign thread) hands its collection to a scheduler thread and waits; every requester returns within 3 s, true only after a collection that started after its request (or the one under way) finished; at most one requested collection at a time; a request is withdrawn with its last waiter; no lock a requester holds is taken in the collection | the collection itself is the one the requester ran before (`Scheduler::gc(null, true, true)`, its targets suspended by `claim_gc_target`, each under its heap's lock: no trusted text changes); the protocol reviewed; tested (`external-gc-hand-off-toit-run`, `external-foreign-thread-toit-run`; device soaks, DEVICE-GEN.md section 58); `scheduler-worker-handoff` model-checked with a fixture that starts with no request pending (the new branch not modelled) | UNPROVED, plans in DEVICE-GEN.md section 59: (1) the hand-off protocol: a CBMC harness with two requesters and two scheduler threads as interleavings of their locked steps, with a mutant per claim, about a day; (2) lock reachability (the deadlock argument): every `Locker` reachable from `Scheduler::gc` listed from the stack study's call graph and checked against an allow-list in a script, half a day; (3) the scheduler loop's new branch: a second `scheduler-worker-handoff` fixture with a request pending, half a day |
 
 What is UNPROVED in these texts, each with its plan:
 
@@ -2466,7 +2469,23 @@ What is UNPROVED in these texts, each with its plan:
   `gc-nodes-wide-keep`, `gc-nodes-array-fill`, `gc-nodes-array-count/LP64`
   and `heap-quota-rust-failed-external-charge/LP64`. Until they
   finish, the clauses they back rest on the fast tier and review. Plan:
-  the run's completion; a failure reopens the clause it backs.
+  the run's completion; a failure reopens the clause it backs. That run
+  checks the policy before the bound rule and the harnesses of d47f4ebe4;
+  on this line's harnesses (the bound rule's properties; the comments
+  changed with them) no slow verdict exists yet, among them the new slow
+  mutants `gc-rebuild-evac-nopage/ILP32` and
+  `gc-rebuild-evac-nopage-forced/ILP32` (P5, "no evacuation right after a
+  refused page"). Plan: a slow-tier run on this line's head.
+* (f) **The device streams' C++ outside the proved collector** (all
+  builds; rows above): the hand-off of collections to a scheduler thread
+  (the protocol; that no lock a requester holds is reachable from
+  `Scheduler::gc`; the scheduler loop's new branch, not modelled by
+  `scheduler-worker-handoff`), and the retry loops on which "every refusal
+  follows a try-hard compaction" rests (reviewed and tested, not
+  model-checked). Plans: verified/gc/DEVICE-GEN.md sections 59 (a CBMC
+  harness of the protocol, about a day; a lock-reachability script over
+  the stack study's call graph, half a day; a second hand-off fixture,
+  half a day) and 67 (a model-checker job of the retry loop, 2-3 days).
 
 ## 3. What the claim does not cover
 

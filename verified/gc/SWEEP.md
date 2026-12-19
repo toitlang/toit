@@ -539,7 +539,8 @@ of 2026-12-19: trusted texts go into force after an independent critical
 review instead of his approval; reports under `opentoit-sandbox-artifacts/`:
 `trusted-review-sweep/` (findings F1-F11; 9.8 says what changed per
 finding), `trusted-review-evacuate/`, `review-consolidated-3/`,
-`review-pending-edits/`, `review-in-force/`). 6.1 is the `[[assumption]]`
+`review-pending-edits/`, `review-in-force/`; for the bound rule's
+passages of 6.1, `review-bound-rule/`). 6.1 is the `[[assumption]]`
 `sandbox_gc_sweep_verdicts` of `verified/CONTRACTS.toml` (whose entry
 points here for the full text); the scope changes of 6.2, in the combined
 wording of EVACUATE.md 9.8's list, are applied to CONTRACTS.toml,
@@ -692,6 +693,22 @@ mutants: 0 of 1627 properties failed, and its eight mutants
 are in the slow-tier run of 2026-12-18 on d47f4ebe4: slow tier: verdict
 pending (run of 2026-12-18 on d47f4ebe4) for each, as of 2026-12-19 14:04. A tag
 above that names one of them rests on (a) until that run reports.
+(d) The bound rule (`gc/bound-rule`, checked at e425b506a): the fast
+tier's `gc-rebuild-sweep/ILP32` 0 of 1643 properties failed; its mutants
+`-hard`, `-other`, `-nopage`, `-mark-rule`, `-sandbox-rule` each violate
+a policy property. With the system process's exception (review of the
+bound rule, A6 (b); `gc/device-combined`, DEVICE-GEN.md stage 12): 0 of
+1644 failed, the precise `-mark-rule` (review B1) and the new
+`-system-rule` each violate their property, and so does
+`gc-sweep-tails-system-rule` (`gc-sweep-tails` 0 of 103 at both widths);
+on this text's code (`integrate/collectors-3`) HEADCOUNT. The slow-tier
+verdicts of (c) are of the policy before the bound rule and cover none of
+its properties: `-sweep/LP64`, `-sweep-two`, `-two-spare`, `-sweep-three`
+and every `gc-rebuild-evac*` job, among them `gc-rebuild-evac-nopage` ("no
+evacuation right after a refused page") and `-evac-nopage-forced` (the
+forced evacuation's refused-page test removed), have no verdict on this
+code. (In force since 2026-12-19 by independent review,
+`review-bound-rule/`.)
 
 **The policy and the heap quota** (not a clause; what "no out-of-memory
 regression" may claim):
@@ -722,17 +739,55 @@ regression" may claim):
   90 % of the step at which the compacting collector refuses it and is
   refused at twice that step) and `sweep-test.toit`'s quota scenario found
   the compacting collector's step in their scenarios; a measurement, not
-  this argument. The other compaction rules (the quota, the
-  floor and the growth mark, a refused page, the waste trigger) are
-  optimizations; the model-checked property "a collection that tries
-  hard, is for another process or is at a bound compacts" restates the
-  code's own conditions and is no evidence for the claim.
+  this argument. The other compaction rules (the quota, the floor and the
+  growth mark, a refused page, the waste trigger) are optimizations. For a
+  trusted heap the bound rule (`TOIT_SANDBOX_GC_BOUND_RULE`, default 1;
+  verified/gc/DEVICE-GEN.md stage 11) drops one of them: the system heap
+  below the growth mark is no bound for a full collection of a trusted
+  heap that neither tries hard nor is made for another process; the later
+  rules decide (the quota, a forced decision, the minimum size, the
+  evacuation and waste rules). The value 2, a measurement setting, also
+  drops a page refused to a trusted heap; 0 is the rule before. The
+  system process's heap keeps every bound (the rule 0) unless
+  `TOIT_SANDBOX_GC_WASTE_TAILS` is 1 or 2 in a VM built with CMake
+  TOIT_SANDBOX_RUST_GC_GEN, the setting under which its old pages' tails
+  count as waste (review of the bound rule, A6 (b): the system process's
+  out-of-memory restarts a device). After a refused page no evacuation is
+  chosen, forced or not. A sandboxed heap's bounds are the same under
+  every value. The model-checked policy properties (harness
+  `check_bound_rule`, the rule's value and the process kind symbolic: "a
+  collection that tries hard compacts", "a collection for another process
+  compacts", "a trusted heap at a bound the bound rule keeps compacts", "a
+  sandboxed heap at a bound compacts", "the system process's heap at a
+  bound compacts unless its tails count as waste", "no evacuation right
+  after a refused page") restate the code's own conditions; the first,
+  with the retry loops (*reviewed*), is what the claim rests on, the
+  others are no evidence for it. Verdicts: (d) above. (The bound rule's
+  passages of this section: in force since 2026-12-19 by independent
+  review, `review-bound-rule/`.)
 - *Across processes* the claim is weaker, and this is a real difference
   from compaction alone. A collection made for another process (a target
   of a cross-process, idle-process or floor collection, its process
   suspended) compacts the heaps it reaches (`SWEEP_OTHER`), and every
-  collection while the system heap is below the growth mark compacts (so
-  near the floor no new fillers are left). A heap that such a collection
+  full collection of a sandboxed heap while the system heap is below the
+  growth mark compacts (so does the system process's heap unless its
+  tails count as waste: *Per heap*). A trusted heap below the growth mark
+  compacts there only when it tries hard, is collected for another
+  process, or by the later rules (the bound rule, *Per heap*); otherwise
+  its sweeps return its empty pages and keep their fillers, the tails of
+  its kept pages and its stacks' slack. What takes those back is a
+  collection made for another process: a sandbox refused a page at the
+  floor collects every process it can claim, trying hard, in its retry's
+  second attempt (already in its first through `rust_gc_cross_due` where
+  the cross interval is on: by default not in `rust-sweep-all` and
+  `rust-evacuate-all`); a sandbox start short of memory fails once with
+  `CROSS_PROCESS_GC`, whose retry collects every process trying hard, and
+  is refused if still short; a message refused at the floor is not
+  retried and collects only the processes idle for a second
+  (`Scheduler::collect_idle_for_floor`, at most once a second). On hosts
+  the simulated system heap counts the sandboxed heaps only
+  (`Process::count_simulated_heap`): no collection of a trusted heap
+  changes what the floor and the growth mark see there. A heap that such a collection
   does not reach (its process not preempted within the 1 s of
   `Scheduler::gc`, or another cross-process collection under way) keeps
   the fillers of its last sweep, where compaction alone would have left
@@ -741,7 +796,10 @@ regression" may claim):
   its last sweep. The trigger does not bound one sweep's waste; it bounds
   the waste a sweep may carry over: a heap whose last sweep left at least
   max(1 page, 1/8 of its kept pages) compacts at its next collection.
-  Measured (9.5, the large workloads with the default policy): at most
+  The free tails of the kept pages (above their tops) are not in this
+  waste; with generations the waste rule counts them for every heap with
+  `TOIT_SANDBOX_GC_WASTE_TAILS=1` and for the system process's heap only
+  with `=2`. Measured (9.5, the large workloads with the default policy): at most
   16.3 % of a heap's live plus waste bytes after a sweep, 6.6 % on
   average over 1035 sweeps of heaps above 2 MB. Stated as a measured
   bound, not a guarantee.

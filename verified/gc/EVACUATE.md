@@ -1478,8 +1478,15 @@ Hosts only. Copy, scripts and logs:
 `TwoSpaceHeap::rust_sweep_decide`: every rule of the sweep policy before
 the waste rule is unchanged and comes first (try-hard, a heap collected on
 behalf of another process, a bound: a refused page at the floor or by the
-system, a refused external allocation, the system below the growth mark;
-the quota; a forced decision; below `TOIT_SANDBOX_GC_SWEEP_MIN_KB`). Then,
+system, a refused external allocation, the system below the growth mark,
+where for a trusted heap the bound rule drops the growth mark (and with
+its value 2 a refused page; SWEEP.md 6.1; the system process's heap keeps
+both unless its tails count as waste); the quota; a forced decision; below
+`TOIT_SANDBOX_GC_SWEEP_MIN_KB`). After a refused page no evacuation is
+chosen, forced or not: the sweep's waste rule decides (a forced
+evacuation sweeps). (The bound rule's
+sentences: in force since 2026-12-19 by independent review,
+`review-bound-rule/`.) Then,
 in the evacuate modes: if the last sweep's waste is at least max(1 page,
 1/E of its kept pages), E = `TOIT_SANDBOX_GC_EVAC_DIV` (default 32, the
 prototype's `etd32`; 0 never) and `rust_evac_room()` leaves two pages,
@@ -1823,8 +1830,12 @@ leaves a page and with tables reserved for it, never more than reserved;
 the quota and the growth mark hold after the additions when they held
 before), **waste**, **moved** (the sum of the `TG_MARK` pages' tops into
 `rust_evac_last_words_`), **policy** (never on try-hard, for another
-process, at a bound, at the quota or outside an evacuate mode; unless
-forced, only above the minimum size and with the room test).
+process, at a bound the bound rule keeps for the heap (every bound for a
+sandboxed heap), at the quota or outside an evacuate mode; never right
+after a refused page; unless forced, only above the minimum size and with
+the room test; since the bound rule, in force since 2026-12-19 by
+independent review, `review-bound-rule/`: these verdicts below are of the
+policy before it).
 
 **Verdicts** (ESBMC 8.6, Bitwuzla; load 20-67):
 
@@ -1891,7 +1902,7 @@ each of the four configurations.
 of 2026-12-19: trusted texts go into force after an independent critical
 review instead of his approval; reports under `opentoit-sandbox-artifacts/`:
 `trusted-review-evacuate/`, `review-consolidated-3/`,
-`review-pending-edits/`, `review-in-force/`; the trusted heaps' evacuation margin of
+`review-pending-edits/`, `review-in-force/`, for the bound rule's sentences `review-bound-rule/`; the trusted heaps' evacuation margin of
 PENDING-EDITS item 2 kept). It extends SWEEP.md 6.1 (in force as well); 6.1 keeps governing the heap's
 sweeps, `sandbox_gc_verdicts` its compactions.
 
@@ -2047,9 +2058,16 @@ regression" may claim for the evacuate modes):
   by default, the EC618) is bounded only by `want`: at most ceil(nf/4) + 2
   pages per evacuation, `nf` its pages before. It is also bounded by the
   system's memory: a page that can't be had ends the additions. The pages
-  are taken from the trusted heaps' page pool first. The policy's bound
-  rule (no evacuation while the system heap is below the growth mark) is
-  checked before the collection, not per page. Trusted heaps stay outside
+  are taken from the trusted heaps' page pool first. Below the growth mark
+  no heap takes target pages: a sandboxed heap compacts there (a bound;
+  so does the system process's heap unless its tails count as waste,
+  SWEEP.md 6.1), and a trusted heap, for which the bound rule drops the
+  growth mark, finds no room (`rust_evac_room`'s margin, the growth mark
+  plus the start bytes, checked before the collection and per page; a
+  forced evacuation, `TOIT_SANDBOX_GC_SWEEP_FORCE=evacuate`, then runs
+  without target pages). After a page refused to the heap no evacuation
+  is chosen. (In force since 2026-12-19 by independent review,
+  `review-bound-rule/`.) Trusted heaps stay outside
   the sandbox guarantee, as every trusted heap of the `-all` modes; the
   margin keeps their evacuations from taking what the other processes
   need.
