@@ -227,7 +227,8 @@ and alloc20x3 move by up to 1 s in either firmware with any code-size
 change; the systematic part is service20x2 (+2.2 s, half outside the
 collector: page refills in its message primitives, cross-process waits),
 balanced by dl30 and dl60 (-1.8 s). Pinning the collector with its
-allocation path: -5 % GC cycles, +2 % wall at this layout (placement).
+allocation path: -2 to -5 % GC cycles, +1.1 % wall over three code
+layouts (its fixed addresses share the hot group's cache sets).
 
 Short version (section 9): the classic-ESP32 rig boards were absent, so
 the device runs are on the ESP32-C6 with a classic ESP32's free memory.
@@ -4240,10 +4241,19 @@ pinned group moves every unpinned function by 23.5-26.1 KB, and the
 mutator runs 0.9-1.0 s slower in alloc30 and alloc20x3 at this layout
 (`logs/gapwall-f2st-pin*.md`: "the rest" +0.4 / +0.15 s there against
 -0.37 / -0.64 s without the pin): a placement exchange of the kind of
-section 71 (3), not a cost of the pinned code. Not adopted as the
-measured configuration: at this layout it is +2 % wall for -5 % GC
-cycles; whether it pays off in the mean over layouts needs the PAD runs
-for it (not made). The list change stays (it acts only with the option).
+section 71 (3)? Over the three code layouts of section 71 (`pin2` with
+the same `PAD` shifts, e1, 2 runs each): 47.43 / 47.53 / 47.71 s (mean
+47.56) against A1h512's 46.51 / 46.35 / 48.23 (47.03) and the default's
+47.15; GC cycles 0.95 / 0.95 / 0.98x. So the cost is not one layout's:
+pinned, the collector's 26 KB sit at fixed addresses whose cache sets
+are the hot group's (every 16 KB of the 50 KB hot group, the mutator's
+pinned code), and each collection evicts the same mutator lines; unpinned
+it lands on sets that change with the layout [inferred: consistent with
+the numbers, not isolated]. Not adopted: -2 to -5 % GC cycles for +1.1 %
+wall over three layouts. The list change stays (it acts only with the
+option). The direction that remains is the collector's code in a place
+that shares no sets with the hot group (IRAM, stage 6: +12.4 KB of heap
+lost; or flash placed against the hot group's sets), linker work.
 
 ## 73. Soaks and the ESP32-C6 [measured]
 
@@ -4302,7 +4312,7 @@ dl90 completes (the default never), firmware +32.0 KB, no extra IRAM.
 4. *Code placement* (section 71 (3), 72): every code-size change moves
    alloc30 / alloc20x3 by up to 1 s, the default firmware's too; the
    collector pinned with its allocation path is -5 % GC cycles, but its
-   26 KB move the rest (+2 % wall at this layout).
+   26 KB share the hot group's cache sets (+1.1 % wall over three layouts).
    Pinning the mutator's hot unpinned functions (`x_compare_mixed`,
    `byte_array_new`, `ensure_room_all`, found here) for every firmware, or
    a pinned group for the collector that leaves the others' addresses
@@ -4334,5 +4344,5 @@ the started / still / finished lines in `~/tmp/esp32-use2.txt`.
 last line is of 2026-12-16). `guard.sh` (allow-list, chip type, MAC)
 before every flash; a full erase before every flash; no WiFi, no BLE, no
 flash read or dump. Left erased (erase-flash, no read): the C6 at 14:23,
-e1 at 14:46, e2 at 14:51 UTC; no lease held at the end. The USB-JTAG C6,
+e2 at 14:51, e1 at 15:02 UTC; no lease held at the end. The USB-JTAG C6,
 the ESP32-H2, the CH340 device and the FTDI probe were not touched.
