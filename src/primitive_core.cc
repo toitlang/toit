@@ -39,7 +39,7 @@ extern "C" {
 }
 #endif
 
-#if !defined(RAW) && !defined(TOIT_FREERTOS)
+#if !defined(RAW) && !defined(TOIT_EMBEDDED)
 #include "compiler/compiler.h"
 #endif
 
@@ -132,7 +132,7 @@ static Object* write_on_std(const uint8* bytes, size_t length, bool is_stdout, b
   return process->null_object();
 }
 
-#elif (_POSIX_C_SOURCE >= 199309L || _BSD_SOURCE) && defined(_POSIX_THREAD_SAFE_FUNCTIONS)
+#elif (_POSIX_C_SOURCE >= 199309L || _BSD_SOURCE) && defined(_POSIX_THREAD_SAFE_FUNCTIONS) && !defined(TOIT_ZEPHYR)
 
 static Object* write_on_std(const uint8* bytes, size_t length, bool is_stdout, bool newline, Process* process) {
   FILE* stream = is_stdout ? stdout : stderr;
@@ -560,7 +560,7 @@ PRIMITIVE(put_uint_big_endian) {
   // We don't need to check for <0 on unsigned values.  Can't have integer
   // overflow when they are both constrained in size (assuming the byte
   // array can't be close to 4Gbytes large).
-  if (unsigned_offset > length || unsigned_width > 9 || unsigned_offset + unsigned_width > length) {
+  if (unsigned_offset > length || unsigned_width > 8 || unsigned_offset + unsigned_width > length) {
     FAIL(OUT_OF_BOUNDS);
   }
   for (int i = width - 1; i >= 0; i--) {
@@ -573,15 +573,16 @@ PRIMITIVE(put_uint_big_endian) {
 PRIMITIVE(put_uint_little_endian) {
   ARGS(Object, unused, MutableBlob, dest, int, width, word, offset, int64, value);
   USE(unused);
-  unsigned width_minus_1 = width - 1;  // This means width 0 is rejected.
+  unsigned unsigned_width = width;
   uword unsigned_offset = offset;
   uword length = dest.length();
   // We don't need to check for <0 on unsigned values.  Can't have integer
   // overflow when they are both constrained in size (assuming the byte
   // array can't be close to 4Gbytes large).
-  if (unsigned_offset > length || width_minus_1 >= 8 || unsigned_offset + width_minus_1 >= length) {
+  if (unsigned_offset > length || unsigned_width == 0 || unsigned_width > 8 || unsigned_offset + unsigned_width > length) {
     FAIL(OUT_OF_BOUNDS);
   }
+  uword width_minus_1 = unsigned_width - 1;
   for (uword i = 0; i <= width_minus_1; i++) {
     dest.address()[offset + i] = value;
     value >>= 8;
@@ -663,15 +664,16 @@ PRIMITIVE(read_uint_little_endian) {
 PRIMITIVE(read_int_big_endian) {
   ARGS(Object, unused, Blob, source, int, width, word, offset);
   USE(unused);
-  unsigned width_minus_1 = width - 1;  // This means size 0 is rejected.
+  unsigned unsigned_width = width;
   uword unsigned_offset = offset;
   uword length = source.length();
   // We don't need to check for <0 on unsigned values.  Can't have integer
   // overflow when they are both constrained in size (assuming the byte
   // array can't be close to 4Gbytes large).
-  if (unsigned_offset > length || width_minus_1 >= 8 || unsigned_offset + width_minus_1 >= length) {
+  if (unsigned_offset > length || unsigned_width == 0 || unsigned_width > 8 || unsigned_offset + unsigned_width > length) {
     FAIL(OUT_OF_BOUNDS);
   }
+  uword width_minus_1 = unsigned_width - 1;
   int64 value = static_cast<int8>(source.address()[offset]);  // Sign extend.
   for (uword i = 1; i <= width_minus_1; i++) {
     value = Utils::wrapping_shift_left(value, 8);
@@ -683,15 +685,16 @@ PRIMITIVE(read_int_big_endian) {
 PRIMITIVE(read_int_little_endian) {
   ARGS(Object, unused, Blob, source, int, width, word, offset);
   USE(unused);
-  unsigned width_minus_1 = width - 1;  // This means size 0 is rejected.
+  unsigned unsigned_width = width;
   uword unsigned_offset = offset;
   uword length = source.length();
   // We don't need to check for <0 on unsigned values.  Can't have integer
   // overflow when they are both constrained in size (assuming the byte
   // array can't be close to 4Gbytes large).
-  if (unsigned_offset > length || width_minus_1 >= 8 || unsigned_offset + width_minus_1 >= length) {
+  if (unsigned_offset > length || unsigned_width == 0 || unsigned_width > 8 || unsigned_offset + unsigned_width > length) {
     FAIL(OUT_OF_BOUNDS);
   }
+  uword width_minus_1 = unsigned_width - 1;
   int64 value = static_cast<int8>(source.address()[offset + width_minus_1]);  // Sign extend.
   for (uword i = width_minus_1; i != 0; i--) {
     value = Utils::wrapping_shift_left(value, 8);
@@ -2570,7 +2573,7 @@ PRIMITIVE(encode_object) {
   return result;
 }
 
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
 #define STACK_ENCODING_BUFFER_SIZE (2*1024)
 #else
 #define STACK_ENCODING_BUFFER_SIZE (16*1024)
@@ -2705,7 +2708,7 @@ PRIMITIVE(get_real_time_clock) {
 }
 
 PRIMITIVE(set_real_time_clock) {
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
   ARGS(int64, tv_sec, int64, tv_nsec);
   if (sizeof(timespec::tv_sec) == sizeof(long) && (tv_sec < LONG_MIN || tv_sec > LONG_MAX)) FAIL(INVALID_ARGUMENT);
   if (tv_nsec < LONG_MIN || tv_nsec > LONG_MAX) FAIL(INVALID_ARGUMENT);
@@ -2857,7 +2860,7 @@ PRIMITIVE(serial_print_heap_report) {
 }
 
 PRIMITIVE(get_env) {
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
   // FreeRTOS supports environment variables, but we prefer not to expose them.
   FAIL(UNIMPLEMENTED);
 #else
@@ -2871,7 +2874,7 @@ PRIMITIVE(get_env) {
 }
 
 PRIMITIVE(set_env) {
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
   // FreeRTOS supports environment variables, but we prefer not to expose them.
   FAIL(UNIMPLEMENTED);
 #else
@@ -3113,6 +3116,9 @@ PRIMITIVE(hostname) {
   return process->allocate_string_or_error(buffer);
 #elif defined(TOIT_EC618)
   return process->allocate_string_or_error("ec618");
+#elif defined(TOIT_ZEPHYR)
+  return process->allocate_string_or_error(CONFIG_BOARD);
+
 #else
 #error "Unsupported platform"
 #endif

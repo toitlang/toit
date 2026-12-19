@@ -105,7 +105,7 @@ jobs:
             https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-win32.zip
           echo "d287439b3090843f3f4e29c7c41f81d958a5323aecefcf705c203bfd8ae3f2e7  $archive" |
             sha256sum --check -
-          unzip -q "$archive" -d "$runner_temp"
+          "$(cygpath --sysdir)/tar.exe" -xf "$archive" -C "$runner_temp"
           echo "EC618_GCC_PATH=$toolchain" >> "$GITHUB_ENV"
           echo "$toolchain/bin" >> "$GITHUB_PATH"
 
