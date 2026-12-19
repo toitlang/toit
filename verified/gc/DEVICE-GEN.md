@@ -3090,6 +3090,64 @@ A512: -11 % GC cycles against A, longest -24 %; C again no better than
 A512. (Stage 9's C6 A: 0.84x the default; the default firmware here runs
 45.2 s against stage 9's 46.1.)
 
+## 58. Soaks and the foreign-task probe [measured]
+
+**gendrv soak** (15 minutes, e1, A512 with the hand-off, as stage 9's):
+13 rounds, 126 workloads, none failed but dl90 (out of memory in 13
+rounds), no restart, panic or fault; GC 42,378 Mcyc, longest collection
+29.0 ms, least free memory at a collection 1.8 KB (largest block 0.5 KB),
+free after a round 106 -> 81 KB. Stage 9's A: 13 rounds, 41,517 Mcyc,
+30.7 ms, 1.3 / 0.5 KB, 106 -> 81 KB: the same.
+
+**BLE soaks** (15 minutes, `stkdrv-*-soak.toit`: the gendrv soak plus the
+passive scan loop, its callbacks forced to collect at most every 400 ms,
+and the gcstk task; stack firmware without statistics). With BLE running
+the driver starts with 65-74 KB free (classic ESP32; without BLE 100-104),
+so the workloads run near the end of memory:
+
+| board, firmware | boots | rounds | workloads failed (not dl90) | system-process OOM restarts | "Potential dead-lock" FATAL | hand-offs served / given up / longest wait |
+|---|---:|---:|---:|---:|---:|---|
+| e2, A in place (`stknh`) | 2 | 16 | 25 | 1 | 0 | - |
+| e1, A hand-off (before 9ed46a863) | 2 | 10 | 17 | 1 | **1** | (no counters) |
+| e2, A512 hand-off (before 9ed46a863) | 1 | 7 | 12 | 0 | **1** | 1,568 / 0 / 2.0 s |
+| e2, A512 hand-off (`stk2`, 9ed46a863) | 3 | 17 | 29 | 2 | 0 | 338+ / 0 / 1.01 s |
+| C6, C hand-off (before 9ed46a863) | 1 | 13 | 0 | 0 | 0 | 986 / **4** / 0.43 s |
+| e1 / e2, default C++, hand-off / in place | see section 60 | | | | | |
+
+The FATAL is the scheduler's watchdog (`Scheduler::tick`): a process (the
+driver, which runs the BLE scan primitives) made no progress for 10 s. Its
+cause, found from these runs: a callback holds the BLE lock while it waits
+for the hand-off; when a collection of every process was already under way,
+the first version waited for that one AND a new one, each waiting up to
+1 s for the driver, which is blocked on the BLE lock (longest wait 2.0 s);
+with callbacks forced back to back the NimBLE task held the lock most of
+the time and the driver starved. The in-place collection returned at once
+in that case (it finds the barrier taken). Since 9ed46a863 the requester
+waits for the collection under way (longest wait 1.01 s): no FATAL in its
+17 rounds, the same out-of-memory restarts of the system process as the
+in-place control (the regime's: BLE and the workloads exhaust the memory).
+The forced collections are a stress of the measurement (a real callback
+collects only when its allocation fails). The C6 soak (one scheduler
+thread) gave up 4 of 986 requests: no thread could take them within 1 s
+(the case of section 52 where the only scheduler thread waits for the BLE
+lock); no fault.
+
+**Foreign-task probe** (gc-foreign-thread's external service whose own
+FreeRTOS task, 6 KB stack, calls `toit_gc`, the allocation wrappers and
+`toit_msg_notify` in a loop; configuration C; e1/e2; `ftdrv`: 20 s idle,
+then 180 s with churn; `ftretry`: an allocation that only fits after the
+collection):
+
+| | stack used of 6,144 B | idle process collected in 20 s | ftdrv: stalls / notify errors | ftretry |
+|---|---:|---:|---|---|
+| C in place (`ftnh`) | 4,320 | 90 | 0 / 0 (828 loops) | 5/5 ok |
+| C hand-off (`ft2`) | **1,920** | 90 | 0 / 0 (828 loops) | 5/5 ok |
+
+(The probe's oversized retry allocation, largest block + 256 bytes, meant
+to stay unsatisfiable, succeeded 72 times in place and never with the
+hand-off: the collection's timing against the probe's allocations differs;
+the guaranteed case, ftretry, succeeds 5/5 in both.)
+
 ## 59. Proof and trust status, checks [checked]
 
 **Trusted texts: unchanged.** The collection a scheduler thread runs for a
@@ -3162,60 +3220,3 @@ non-input; the other changed files are not in the closure); not updated.
    branch returns to the loop under the lock with the counters advanced,
    the ready queue untouched and one watchdog feed per turn. Half a day.
 
-## 58. Soaks and the foreign-task probe [measured]
-
-**gendrv soak** (15 minutes, e1, A512 with the hand-off, as stage 9's):
-13 rounds, 126 workloads, none failed but dl90 (out of memory in 13
-rounds), no restart, panic or fault; GC 42,378 Mcyc, longest collection
-29.0 ms, least free memory at a collection 1.8 KB (largest block 0.5 KB),
-free after a round 106 -> 81 KB. Stage 9's A: 13 rounds, 41,517 Mcyc,
-30.7 ms, 1.3 / 0.5 KB, 106 -> 81 KB: the same.
-
-**BLE soaks** (15 minutes, `stkdrv-*-soak.toit`: the gendrv soak plus the
-passive scan loop, its callbacks forced to collect at most every 400 ms,
-and the gcstk task; stack firmware without statistics). With BLE running
-the driver starts with 65-74 KB free (classic ESP32; without BLE 100-104),
-so the workloads run near the end of memory:
-
-| board, firmware | boots | rounds | workloads failed (not dl90) | system-process OOM restarts | "Potential dead-lock" FATAL | hand-offs served / given up / longest wait |
-|---|---:|---:|---:|---:|---:|---|
-| e2, A in place (`stknh`) | 2 | 16 | 25 | 1 | 0 | - |
-| e1, A hand-off (before 9ed46a863) | 2 | 10 | 17 | 1 | **1** | (no counters) |
-| e2, A512 hand-off (before 9ed46a863) | 1 | 7 | 12 | 0 | **1** | 1,568 / 0 / 2.0 s |
-| e2, A512 hand-off (`stk2`, 9ed46a863) | 3 | 17 | 29 | 2 | 0 | 338+ / 0 / 1.01 s |
-| C6, C hand-off (before 9ed46a863) | 1 | 13 | 0 | 0 | 0 | 986 / **4** / 0.43 s |
-| e1 / e2, default C++, hand-off / in place | see section 60 | | | | | |
-
-The FATAL is the scheduler's watchdog (`Scheduler::tick`): a process (the
-driver, which runs the BLE scan primitives) made no progress for 10 s. Its
-cause, found from these runs: a callback holds the BLE lock while it waits
-for the hand-off; when a collection of every process was already under way,
-the first version waited for that one AND a new one, each waiting up to
-1 s for the driver, which is blocked on the BLE lock (longest wait 2.0 s);
-with callbacks forced back to back the NimBLE task held the lock most of
-the time and the driver starved. The in-place collection returned at once
-in that case (it finds the barrier taken). Since 9ed46a863 the requester
-waits for the collection under way (longest wait 1.01 s): no FATAL in its
-17 rounds, the same out-of-memory restarts of the system process as the
-in-place control (the regime's: BLE and the workloads exhaust the memory).
-The forced collections are a stress of the measurement (a real callback
-collects only when its allocation fails). The C6 soak (one scheduler
-thread) gave up 4 of 986 requests: no thread could take them within 1 s
-(the case of section 52 where the only scheduler thread waits for the BLE
-lock); no fault.
-
-**Foreign-task probe** (gc-foreign-thread's external service whose own
-FreeRTOS task, 6 KB stack, calls `toit_gc`, the allocation wrappers and
-`toit_msg_notify` in a loop; configuration C; e1/e2; `ftdrv`: 20 s idle,
-then 180 s with churn; `ftretry`: an allocation that only fits after the
-collection):
-
-| | stack used of 6,144 B | idle process collected in 20 s | ftdrv: stalls / notify errors | ftretry |
-|---|---:|---:|---|---|
-| C in place (`ftnh`) | 4,320 | 90 | 0 / 0 (828 loops) | 5/5 ok |
-| C hand-off (`ft2`) | **1,920** | 90 | 0 / 0 (828 loops) | 5/5 ok |
-
-(The probe's oversized retry allocation, largest block + 256 bytes, meant
-to stay unsatisfiable, succeeded 72 times in place and never with the
-hand-off: the collection's timing against the probe's allocations differs;
-the guaranteed case, ftretry, succeeds 5/5 in both.)
