@@ -252,9 +252,6 @@ PRIMITIVE(listen) {
   ByteArray* resource_proxy = process->object_heap()->allocate_proxy();
   if (resource_proxy == null) FAIL(ALLOCATION_FAILED);
 
-  LwipSocket* socket = _new LwipSocket(resource_group, LwipSocket::kListening);
-  if (socket == null) FAIL(MALLOC_FAILED);
-
   ip_addr_t bind_address;
   if (address->is_empty() || address->slow_equals("0.0.0.0")) {
     bind_address = *IP_ADDR_ANY;
@@ -264,6 +261,9 @@ PRIMITIVE(listen) {
     // We currently only implement binding to localhost or IN_ADDR_ANY.
     FAIL(UNIMPLEMENTED);
   }
+
+  LwipSocket* socket = _new LwipSocket(resource_group, LwipSocket::kListening);
+  if (socket == null) FAIL(MALLOC_FAILED);
 
   CAPTURE6(
       SocketResourceGroup*, resource_group,
