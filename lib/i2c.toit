@@ -602,8 +602,11 @@ class Bus:
     controller. If omitted or null, the platform default is used: 100 ms on
     ESP32, and no hardware timeout on EC618. EC618 does not support a custom
     clock-stretching timeout and rejects a non-null $timeout-us with
-    `UNIMPLEMENTED`. Use `with-timeout` to bound the whole operation on either
-    platform.
+    `UNIMPLEMENTED`. Zephyr also rejects a custom timeout. Its Nordic driver
+    uses a build-time timeout of 500 ms per message in the default firmware.
+    Use `with-timeout` to bound the wait for the whole operation. On Zephyr,
+    cancellation still waits for the worker to retire the transfer before
+    freeing the buffers.
 
   If $disable-ack-check is true, missing acknowledgements do not fail write
     transactions.
