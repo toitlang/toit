@@ -44,6 +44,9 @@ boot container-manager/ContainerManager -> int:
         return 1
       if exception:
         print-on-stderr_ "Failed to start container $image.id: $exception"
+        if exception == "FORMAT_2_REQUIRED" or exception == "VERIFICATION_FAILED":
+          // Only untrusted programs are verified (and must be in format 2).
+          print-on-stderr_ "Compile untrusted programs with 'toit compile --untrusted', which checks them with this verifier"
   // Only now, with every boot container started (or refused), may the
   // system end because none is running: a refused first container (for
   // example a format-1 image in flash after an update to a format-2

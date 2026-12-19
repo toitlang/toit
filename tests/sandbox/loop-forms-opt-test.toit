@@ -6,8 +6,8 @@
 // are accepted by the verifier and compute their results when run
 // untrusted: the optimizer neither inlines a block into the library's loop
 // nor emits a loop step anywhere else (the rule `loop_calls`: a loop step's
-// target is an INVOKE_BLOCK). (-O0 is not covered: at -O0 the compiler
-// emits field setters the verifier rejects, independent of loops.)
+// target is an INVOKE_BLOCK). (-O0 is not covered: `toit.compile --untrusted`
+// refuses -O0, see untrusted-compile-test.toit.)
 
 import expect show *
 import .sandbox-util show *

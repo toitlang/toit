@@ -196,6 +196,16 @@ bool SnapshotBundle::certificate(const uint8** bytes, int* length) const {
   return true;
 }
 
+bool SnapshotBundle::source_map(const uint8** bytes, int* length) const {
+  ar::MemoryReader reader(buffer_, size_);
+  ar::File file;
+  int status = reader.find(SOURCE_MAP_NAME, &file);
+  if (status != 0) return false;
+  *bytes = file.content();
+  *length = file.byte_size;
+  return true;
+}
+
 SnapshotBundle SnapshotBundle::with_certificate(List<uint8> certificate) const {
   List<uint8> snapshot_bytes;
   List<uint8> source_map;

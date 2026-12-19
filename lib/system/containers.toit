@@ -264,6 +264,13 @@ class ContainerImageWriter extends ServiceResourceProxy:
     certificate), and its containers always run sandboxed. A firmware
     built without sandbox support (Kconfig TOIT_SANDBOX) refuses the
     image with the error "SANDBOX_NOT_SUPPORTED".
+
+  The image of an untrusted program must come from a snapshot compiled
+    with `toit compile --untrusted` (the compiler checks the program with
+    the same verifier and adds the certificate). An image compiled
+    without it is refused with the error "FORMAT_2_REQUIRED" (bytecode
+    format 1) or "VERIFICATION_FAILED" (trusted-only bytecodes, or no
+    certificate).
   */
   commit -> uuid.Uuid
       --data/int=0

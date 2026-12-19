@@ -401,7 +401,10 @@ static int verify_snapshot(int argc, char** argv) {
 // trusted ones), checks it as a device will, and writes the bundle with the certificate
 // member to <out> (default: in place). Returns 0 on success, 1 if the program
 // has no accepted certificate, 2 for usage errors. Called by toit.compile
-// for format-2 snapshots.
+// for format-2 snapshots compiled with --untrusted, as its last step: a
+// program it compiles with --untrusted is accepted by this verifier (the
+// rejection's reason, with the method and bci, goes to stderr, where
+// toit.compile reads it to name the source).
 static int certify_snapshot(int argc, char** argv) {
   bool trusted = false;
   const char* path = null;
@@ -438,8 +441,13 @@ static int certify_snapshot(int argc, char** argv) {
             program->stale_v2_tag_digit(), path);
     return 1;
   }
-  // Format 1 has no certificate: nothing to do.
-  if (!program->is_format2()) return 0;
+  if (!program->is_format2()) {
+    // Format 1 has no certificate: nothing to do for trusted code. An
+    // untrusted container must be in format 2.
+    if (trusted) return 0;
+    fprintf(stderr, "certify: untrusted images must be in bytecode format 2\n");
+    return 1;
+  }
   V2MethodTable* table = V2MethodTable::compute(program);
   if (table == null) {
     fprintf(stderr, "certify: malformed format-2 method headers in %s\n", path);
@@ -448,8 +456,24 @@ static int certify_snapshot(int argc, char** argv) {
   uint8* certificate = null;
   word length = 0;
   bool ok = V2Verifier::certify(program, table, trusted, &certificate, &length);
+  if (!ok) {
+    // The reason: the verifier with inference prints the rejected method
+    // and bci.
+    V2Verifier::verify(program, table, trusted);
+    delete table;
+    return 1;
+  }
+  // The check a device or a launch with a shipped certificate makes
+  // (V2Verifier::verify with the certificate: the layout, the verifier on
+  // the certificate, the builtin classes), so that a certified snapshot is
+  // one the launch and install verifier accept.
+  ok = V2Verifier::verify(program, table, trusted, certificate, length);
   delete table;
-  if (!ok) return 1;
+  if (!ok) {
+    free(certificate);
+    fprintf(stderr, "certify: the verifier rejects the program with its certificate\n");
+    return 1;
+  }
   SnapshotBundle result = bundle.with_certificate(List<uint8>(certificate, length));
   free(certificate);
   ok = result.write_to_file(out);
@@ -778,6 +802,11 @@ int main(int argc, char **argv) {
                        compiler_config,
                        false);  // Not for dependencies.
     } else {
+      if (Flags::untrusted && optimization_level == 0) {
+        // As toit.compile --untrusted (see there).
+        fprintf(stderr, "%s\n", compiler::UNTRUSTED_NEEDS_OPTIMIZATION);
+        exit(1);
+      }
       auto compiled = SnapshotBundle::invalid();
       { compiler::Compiler compiler;  // Scope the compiler, so we destroy it before running the interpreter.
         auto source_path = source_path_count == 0 ? null : source_paths[0];

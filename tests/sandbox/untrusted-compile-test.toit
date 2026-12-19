@@ -1,0 +1,82 @@
+// Copyright (C) 2026 Toit contributors.
+// Use of this source code is governed by a Zero-Clause BSD license that can
+// be found in the tests/LICENSE file.
+
+// The compiler's switch for sandboxed programs, `toit.compile --untrusted`
+// (docs/format2-migration.md, "Trusted and untrusted compilation"):
+// - at -O1 (the default) and -O2 it writes a snapshot with the certificate
+//   that a launch requiring a shipped certificate (as devices do) accepts;
+// - it refuses -O0 (decision of 2026-12-19);
+// - it refuses a program the sandbox verifier rejects, as a compile error
+//   that names the source, and writes no snapshot: the assignment of a task
+//   field's name on a receiver of unknown type (the one rejection a
+//   program's source can cause), and a trusted snapshot given as input (the
+//   verifier's check after the compilation).
+
+import expect show *
+import host.file
+import .sandbox-util show *
+
+PROGRAM ::= "tests/sandbox/cli/print-main.toit"
+SETTER-PROGRAM ::= "tests/sandbox/dynamic-id-setter.toit"
+
+main args:
+  run := args[0]
+  compiler := args[1]
+
+  with-tmp-directory: | dir |
+    // Accepted at -O1 and -O2, with a certificate.
+    ["-O1", "-O2"].do: | level/string |
+      snap := "$dir/print$(level).snapshot"
+      compiled := run-process [compiler, level, "--untrusted", "-w", snap, PROGRAM]
+      if compiled.exit-code != 0: print compiled.output
+      expect-equals 0 compiled.exit-code
+      result := run-process [run, "--untrusted", snap]
+          --timeout-ms=60_000
+          --environment={"TOIT_REQUIRE_CERTIFICATE": "1"}
+      if result.exit-code != 0: print result.output
+      expect-equals 0 result.exit-code
+      expect (result.output.contains "hello from the sandbox")
+      print "$level: compiled, certified, accepted"
+
+    // -O0 is refused, by toit.compile and by toit.run (which compiles
+    // the source itself).
+    snap0 := "$dir/print-O0.snapshot"
+    refused := run-process [compiler, "-O0", "--untrusted", "-w", snap0, PROGRAM]
+    print refused.output
+    expect-equals 1 refused.exit-code
+    expect (refused.output.contains "need optimization level 1 or 2")
+    expect-not (file.is-file snap0)
+    refused = run-process [run, "--untrusted", "-O0", PROGRAM]
+    expect-equals 1 refused.exit-code
+    expect (refused.output.contains "need optimization level 1 or 2")
+    print "-O0: refused"
+
+    // A source construct the verifier rejects: a compile error naming it.
+    snap-setter := "$dir/setter.snapshot"
+    setter := run-process [compiler, "--untrusted", "-w", snap-setter, SETTER-PROGRAM]
+    print setter.output
+    expect-equals 1 setter.exit-code
+    expect (setter.output.contains "dynamic-id-setter.toit:15:")
+    expect (setter.output.contains "can't assign 'id_' on a receiver of unknown type")
+    expect-not (file.is-file snap-setter)
+    // Compiled without the switch the same program is trusted code, as
+    // before.
+    trusted-setter := run-process [compiler, "-w", snap-setter, SETTER-PROGRAM]
+    expect-equals 0 trusted-setter.exit-code
+    print "dynamic task-field setter: refused with its source position"
+
+    // A trusted snapshot as input: the verifier's check after the
+    // compilation rejects it, names the method and points to the switch.
+    trusted := "$dir/trusted.snapshot"
+    compiled := run-process [compiler, "-w", trusted, PROGRAM]
+        --environment={"TOIT_V2_UNCHECKED": "1"}
+    expect-equals 0 compiled.exit-code
+    resnap := "$dir/resnap.snapshot"
+    rejected := run-process [compiler, "--untrusted", "-w", resnap, trusted]
+    print rejected.output
+    expect-equals 1 rejected.exit-code
+    expect (rejected.output.contains "error: The sandbox verifier rejects '")
+    expect (rejected.output.contains "compile its source with --untrusted")
+    expect-not (file.is-file resnap)
+    print "trusted snapshot: refused"

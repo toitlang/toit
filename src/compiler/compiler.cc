@@ -2146,12 +2146,78 @@ static void drop_abstract_methods(ir::Program* ir_program) {
   }
 }
 
+// The fields of the task class the VM owns, the stack and the id
+// (verified/spec/src/v2/spec.rs, TASK_STACK_FIELD and TASK_ID_FIELD): the
+// sandbox verifier rejects a STORE_FIELD_THIS of them (`this_store_ok`).
+static const int TASK_OWNED_FIELD_COUNT = 2;
+
+// Sandboxed programs (--untrusted): a setter of a task field the VM owns is
+// compiled to a STORE_FIELD_THIS, which the verifier rejects. The library
+// never calls these setters, so they are tree-shaken, unless the program
+// calls a setter of the same name on a receiver whose class the compiler
+// doesn't know (at -O0 also every field assignment in a method). Reports
+// those calls, so that the error names the source. The verifier's check
+// after the compilation (toit.compile, certify_untrusted) stays the
+// authority; this only finds the source of the one rejection a program's
+// source can cause.
+static bool report_task_setter_calls(ir::Program* program, Diagnostics* diagnostics) {
+  std::vector<Symbol> names;
+  for (auto klass : program->classes()) {
+    if (!klass->is_task_class()) continue;
+    for (auto method : klass->methods()) {
+      if (!method->is_FieldStub()) continue;
+      auto stub = method->as_FieldStub();
+      if (stub->is_getter()) continue;
+      if (stub->field()->resolved_index() >= TASK_OWNED_FIELD_COUNT) continue;
+      names.push_back(stub->name());
+    }
+  }
+  if (names.empty()) return false;
+
+  class SetterCallFinder : public ir::TraversingVisitor {
+   public:
+    SetterCallFinder(const std::vector<Symbol>& names, Diagnostics* diagnostics)
+        : names_(names), diagnostics_(diagnostics) {}
+
+    void visit_CallVirtual(ir::CallVirtual* node) {
+      ir::TraversingVisitor::visit_CallVirtual(node);
+      if (!node->shape().is_setter()) return;
+      for (auto name : names_) {
+        if (!(node->selector() == name)) continue;
+        found_ = true;
+        diagnostics_->report_error(node->range(),
+                                   "Sandboxed (--untrusted) programs can't assign '%s' on a receiver "
+                                   "of unknown type: the call keeps the setter of the task's field '%s', "
+                                   "which the VM owns, and the sandbox verifier rejects that setter. "
+                                   "Give the receiver a type",
+                                   name.c_str(), name.c_str());
+      }
+    }
+
+    bool found() const { return found_; }
+
+   private:
+    const std::vector<Symbol>& names_;
+    Diagnostics* diagnostics_;
+    bool found_ = false;
+  };
+
+  SetterCallFinder finder(names, diagnostics);
+  for (auto klass : program->classes()) {
+    for (auto method : klass->methods()) finder.visit(method);
+  }
+  for (auto method : program->methods()) finder.visit(method);
+  for (auto global : program->globals()) finder.visit(global);
+  return finder.found();
+}
+
 toit::Program* construct_program(ir::Program* ir_program,
                                  SourceMapper* source_mapper,
                                  TypeOracle* oracle,
                                  TypeDatabase* propagated_types,
                                  bool run_optimizations,
-                                 MethodSelectorOffsets* method_selector_offsets) {
+                                 MethodSelectorOffsets* method_selector_offsets,
+                                 Diagnostics* diagnostics) {
   source_mapper->register_selectors(ir_program->classes());
 
   drop_abstract_methods(ir_program);
@@ -2184,6 +2250,15 @@ toit::Program* construct_program(ir::Program* ir_program,
   // Similarly, assign the global ids at the end, in case they can be tree
   // shaken or inlined.
   assign_global_ids(ir_program->globals());
+
+  // The program that is generated in format 2 (not the format-1 first pass
+  // of -O2).
+  if (Flags::untrusted && is_format2()) {
+    if (report_task_setter_calls(ir_program, diagnostics)) {
+      diagnostics->report_error("Compilation failed");
+      exit(1);
+    }
+  }
 
   Backend backend(source_mapper->manager(), source_mapper);
   auto program = backend.emit(ir_program, method_selector_offsets);
@@ -2441,7 +2516,8 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
                                    &oracle,
                                    null,
                                    run_optimizations,
-                                   &method_selector_offsets);
+                                   &method_selector_offsets,
+                                   diagnostics());
   set_bytecode_format(requested_format);
 
   SourceMapper optimized_source_mapper(source_manager());
@@ -2466,7 +2542,8 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
                                 &oracle,
                                 types,
                                 true,
-                                &method_selector_offsets);
+                                &method_selector_offsets,
+                                diagnostics());
     delete types;
   }
 

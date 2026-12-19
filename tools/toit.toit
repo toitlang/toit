@@ -179,7 +179,12 @@ main args/List:
       --help="Runs the given Toit source or snapshot file."
       --options=compile-analyze-run-options + compile-run-options + [
         cli.Flag "untrusted"
-            --help="Run the program as an untrusted (sandboxed) container.",
+            --help="""
+              Run the program as an untrusted (sandboxed) container.
+
+              A source file is compiled as with 'compile --untrusted' (not at
+                optimization level 0); a snapshot must have been compiled with
+                'compile --untrusted'.""",
       ]
       --rest=[
         cli.OptionPath "source"
@@ -220,7 +225,12 @@ main args/List:
               Compile for an untrusted (sandboxed) container.
 
               The output has only checked bytecodes and, for snapshots, the
-                certificate the device's verifier checks at install.""",
+                certificate the device's verifier checks at install. The
+                compiler checks the snapshot with the same verifier and fails
+                if the verifier rejects the program. Needs optimization level
+                1 (the default) or 2.
+
+              This is the only option a sandboxed program needs.""",
         cli.Option "os"
             --help="Set the target OS for cross compilation."
             --completion=:: | context/cli.CompletionContext | complete-cross-os context,
