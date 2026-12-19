@@ -4231,12 +4231,12 @@ Wave 6 (the Rust/C++ boundary, `ffi/`):
 * **The epoch the core relies on is sound only because the retry loops are
   bounded** (verified; no bug). The core keeps its stack view when the
   epoch word is unchanged (TRUSTED.md, Epoch). The word wraps; the proof
-  shows at most three v2_gc calls per allocation (two collections; the
-  third only reports the failure) and four calls per primitive call
-  (`toit_v2_allocate_exception` makes two allocations, so up to four
-  collections),
-  so an unchanged word is an unchanged count. The mutants ffi-*-retries
-  take a bound out: the proof fails.
+  shows at most three v2_gc calls per allocation, stack growth or
+  primitive call (two collections; the third only reports the failure)
+  and at most four calls of the primitive, so an unchanged word is an
+  unchanged count (`toit_v2_allocate_exception`, not rendered and without
+  an epoch clause, makes two allocations, so up to four collections). The
+  mutants ffi-*-retries take a bound out: the proof fails.
 * The string allocator now rejects `INTPTR_MAX` before adding its terminator.
   The native `process-blob-allocation` check covers both FFI entries and the
   process allocators across the full input word. The `byte-array-initialization`

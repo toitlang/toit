@@ -20,7 +20,7 @@ only shrink.
 | The entry (section 2) | the preconditions of `statement::collect` | the heap is well formed and the caller hands over exactly the permissions it describes |
 | Layout facts (section 4) | `layout.rs`: the sizes and reference slots of the VM's objects | the shared constants are proved equal to the core's (`bridge::lemma_layout_constants`; LAYOUT.toml checks those against the C++); the size rules the core does not have (string and byte array sizes, external objects, stacks) are checked against the C++ `HeapObject::size` by the differential test |
 | The bridge's hypotheses (section 3) | the preconditions of `bridge::lemma_bridge` | the collector's heap represents the spec's (proved for the VM's layouts from a structural description, `lemma_rep_vm`), the roots include the state's, the core's heap invariant |
-| The C++ root obligation (section 5) | `sandbox_gc_roots`: the root array and the finalizer nodes are every reference the C++ holds into the process heap | one statement about the C++ runtime (a CONTRACTS.toml `[[assumption]]`, approved); checked empirically by `TOIT_SANDBOX_GC_VERIFY` (from-space checked and poisoned after every collection) |
+| The C++ root obligation (section 5) | `sandbox_gc_roots`: the root array and the finalizer nodes are every reference the C++ holds into the process heap | one statement about the C++ runtime (a CONTRACTS.toml `[[assumption]]`: approved; its sweep, evacuation and minor-collection amendments in force since 2026-12-19); checked empirically by `TOIT_SANDBOX_GC_VERIFY` (from-space checked and poisoned after every collection) |
 | The finalizer pass (section 6) | the C++ acts on the verdicts; `weak_keys_maps`; the null object | the node array is what the C++ lists hold; the C++ unlinks, queues and frees as the verdicts say; weak-map keys are maps; `Ctx::null` is the program's null |
 | The tail bound and stack shrinking (section 7) | `tail::tiled` when `Ctx::tail`; `Ctx::smin`; `stack_copy_equiv` | the C++ gives each from-space page's used words and they are tiled by objects and one-word fillers; `smin` only decides how much a stack shrinks (any value is safe); the core reads a shrunk stack as the same state (the existing CONTRACTS.toml assumption) |
 | The VM's entry (section 10) | `entry::derive` (`external_body`, 16 `assume_new`): the crate's first derivation point (it also serves the sweeping and evacuating entries); `toit_gc_collect_inplace` and, in the hosts' sweeping and evacuating builds, `toit_gc_collect_sweep` and `toit_gc_collect_evacuate` (plain Rust forwarders, outside `verus!` for `no_mangle`) | the C++ hands over a heap satisfying `entry::entry_ok`, which is `icollect::collect_ip`'s precondition; what the C++ must do before and after the call (`sandbox_gc_roots`, `sandbox_gc_verdicts`, verified/CONTRACTS.toml; `sandbox_gc_sweep_verdicts` for a sweep or an evacuation, section 12) |
@@ -194,9 +194,9 @@ nothing else: its registers are saved in the stack object's header and its
 views are re-derived after every call that may collect (verified/core/
 TRUSTED.md section 1).
 
-What remains is one obligation on the C++ runtime, stated here verbatim
-(proposed `[[assumption]]` text for verified/CONTRACTS.toml at M5, when the
-collector is linked):
+What remains is one obligation on the C++ runtime, here in its originally
+approved wording (the current text, with the sweep's, the evacuation's and the
+minor collection's amendments, is `sandbox_gc_roots` in verified/CONTRACTS.toml):
 
 > **sandbox_gc_roots** (C++ root completeness for the copying collector of
 > sandboxed processes). At every collection of a sandboxed process's heap,
