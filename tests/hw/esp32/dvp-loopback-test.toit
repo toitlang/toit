@@ -27,8 +27,8 @@ HREF-PIN ::= IS-S3 ? 41 : 27
 XCLK-PIN ::= IS-S3 ? 48 : 32
 SERVO-PIN ::= IS-S3 ? 5 : 19
 I2S-SCK ::= IS-S3 ? 39 : 32
-I2S-WS ::= IS-S3 ? 40 : 2
-I2S-TX ::= IS-S3 ? 41 : 15
+I2S-WS ::= IS-S3 ? 40 : 18
+I2S-TX ::= IS-S3 ? 41 : 14
 
 clock-byte data-pins/List pclk/gpio.Pin value/int -> none:
   for bit := 0; bit < 8; bit++:
@@ -55,6 +55,13 @@ send-frame
   href.set 1
   bytes.do: | b |
     clock-byte data-pins pclk b
+  // Classic ESP32 I2S0 camera slave (`SM_0A00_0B00`) pushes each latched byte
+  // into its RX FIFO on the following active PCLK edge while HREF is high;
+  // under slow software bit-banging (unlike a continuous-PCLK camera sensor's
+  // synchronous HREF falling edge), pulse one trailing flush clock before
+  // dropping HREF. ESP32-S3 LCD_CAM writes N bytes on N active PCLK edges.
+  if not IS-S3:
+    tick-pclk pclk 1
   href.set 0
   tick-pclk pclk 8
   sleep --ms=2
@@ -123,8 +130,9 @@ test:
   if not IS-S3:
     test-i2s0-arbitration
 
-  // Verify raw capture, prime sizes, overflow reject, concurrent stop, and borrowed VSYNC restore.
+  // Verify raw capture, multi-chunk EOF_CHUNK, prime sizes, overflow reject, concurrent stop, and borrowed VSYNC restore.
   test-raw-loopback
+  test-multichunk-raw-loopback
   test-prime-and-state-transitions
   test-stride2-and-swap
 
@@ -213,6 +221,36 @@ test-raw-loopback -> none:
           leaked2 = bytes
           port.close
       expect-equals 0 leaked2.size
+    finally:
+      port.close
+
+test-multichunk-raw-loopback -> none:
+  with-loopback-pins: | data-pins pclk vsync href |
+    // 1536 bytes = 3 * 512 EOF_CHUNK boundaries on classic ESP32 I2S0.
+    size := 1536
+    port := dvp.Port.with-encoded-pins_
+        --data=data-pins
+        --pclk=pclk
+        --vsync=vsync
+        --href=href
+        --buffer-size=size
+        --buffer-count=2
+        --jpeg=false
+        --grab-latest=true
+    try:
+      port.start
+      sleep --ms=5
+      pulse-blanking vsync href pclk
+      sleep --ms=5
+
+      expected := ByteArray size: (it * 5 + 13) & 0xff
+      send-frame data-pins pclk vsync href expected
+      with-timeout --ms=4000:
+        port.read-frame: | bytes timestamp-us |
+          expect-equals size bytes.size
+          expect timestamp-us > 0
+          expect-equals expected bytes
+      expect-equals 0 port.dropped-frames
     finally:
       port.close
 

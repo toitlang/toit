@@ -392,8 +392,6 @@ class DvpResource : public EventQueueResource {
   size_t bus_bytes_seen_ = 0;
   uint8_t swap_carry_ = 0;
   bool has_swap_carry_ = false;
-  uint8_t last_sample2_ = 0;
-  bool has_last_sample2_ = false;
   volatile bool hw_queue_overflow_ = false;
 #elif defined(CONFIG_SOC_LCDCAM_CAM_SUPPORTED)
   bool lcdcam_claimed_ = false;
@@ -848,7 +846,7 @@ Object* DvpResource::create(DvpResourceGroup* group,
 
 #if defined(CONFIG_IDF_TARGET_ESP32)
   resource->hw_queue_ = xQueueCreateWithCaps(
-      32, sizeof(uint8_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+      64, sizeof(uint8_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (resource->hw_queue_ == null) FAIL(MALLOC_FAILED);
 #endif
 
@@ -926,7 +924,7 @@ void DvpResource::configure_i2s0_peripheral() {
   I2S0.clkm_conf.clk_en = 1;
 
   I2S0.fifo_conf.dscr_en = 1;
-  I2S0.fifo_conf.rx_fifo_mod = 0;  // SM_0A0B_0B0C: 0x00_s[k-1]_0x00_s[k].
+  I2S0.fifo_conf.rx_fifo_mod = 3;  // SM_0A00_0B00: 0x00_s[k]_0x00_0x00 (1 DMA word per PCLK).
   I2S0.fifo_conf.rx_fifo_mod_force_en = 1;
 
   I2S0.conf_chan.rx_chan_mod = 1;
@@ -1123,8 +1121,6 @@ void DvpResource::reset_dma_ring() {
   bus_bytes_seen_ = 0;
   has_swap_carry_ = false;
   swap_carry_ = 0;
-  has_last_sample2_ = false;
-  last_sample2_ = 0;
 }
 
 void DvpResource::start_i2s0_capture() {
@@ -1233,7 +1229,6 @@ void DvpResource::finish_i2s0_frame(int* capturing_slot,
            static_cast<HwEvent>(next_raw) == HwEvent::EOF_CHUNK) {
       xQueueReceive(hw_queue_, &next_raw, 0);
       size_t chunk_no = chunk_idx_ % num_chunks_;
-      uint8_t tail_s2 = chunk_bufs_[chunk_no][4 * (eof_words_ - 1) + 0];
       if (*written + chunk_out > buffer_size_ ||
           (!jpeg_ && bus_bytes_seen_ + eof_words_ > raw_bus_size_)) {
         *written = buffer_size_ + 1;  // Mark overflow.
@@ -1244,8 +1239,6 @@ void DvpResource::finish_i2s0_frame(int* capturing_slot,
       } else {
         bus_bytes_seen_ += eof_words_;
       }
-      last_sample2_ = tail_s2;
-      has_last_sample2_ = true;
       memset(chunk_bufs_[chunk_no], 0xff, chunk_bytes_);
       for (size_t sub = 0; sub < descs_per_chunk_; sub++) {
         size_t d = chunk_no * descs_per_chunk_ + sub;
@@ -1266,7 +1259,6 @@ void DvpResource::finish_i2s0_frame(int* capturing_slot,
       }
       if (dma_words == 0) break;
 
-      uint8_t tail_s2 = chunk_bufs_[chunk_no][4 * (dma_words - 1) + 0];
       if (*written > buffer_size_ ||
           (jpeg_ && *written + dma_words > buffer_size_) ||
           (!jpeg_ && bus_bytes_seen_ + dma_words > raw_bus_size_)) {
@@ -1278,8 +1270,6 @@ void DvpResource::finish_i2s0_frame(int* capturing_slot,
       } else {
         bus_bytes_seen_ += dma_words;
       }
-      last_sample2_ = tail_s2;
-      has_last_sample2_ = true;
 
       if (dma_words < eof_words_) break;
 
@@ -1291,25 +1281,6 @@ void DvpResource::finish_i2s0_frame(int* capturing_slot,
         dma_descs_[d].owner = 1;
       }
       chunk_idx_++;
-    }
-
-    // Extract the final held camera byte from sample2 of the last DMA word.
-    if (has_last_sample2_) {
-      uint8_t tail_word[4] = { 0, 0, last_sample2_, 0 };
-      if (jpeg_) {
-        if (*written >= buffer_size_) {
-          *written = buffer_size_ + 1;
-        } else {
-          unpack_chunk(tail_word, 1, slot, buffer_size_ - *written, written);
-        }
-      } else if (*written <= buffer_size_) {
-        if (bus_bytes_seen_ < raw_bus_size_) {
-          size_t avail = buffer_size_ - *written;
-          unpack_chunk(tail_word, 1, slot, avail, written);
-        } else {
-          *written = buffer_size_ + 1;
-        }
-      }
     }
   }
 
@@ -1409,7 +1380,6 @@ void DvpResource::worker_loop() {
           written = 0;
           break;
         }
-        uint8_t tail_s2 = chunk_bufs_[chunk_no][4 * (chunk_samples - 1) + 0];
         if (jpeg_) {
           if (written + chunk_samples > buffer_size_) {
             written = buffer_size_ + 1;
@@ -1420,8 +1390,6 @@ void DvpResource::worker_loop() {
         } else {
           unpack_chunk(chunk_bufs_[chunk_no], chunk_samples, active_slot, buffer_size_ - written, &written);
         }
-        last_sample2_ = tail_s2;
-        has_last_sample2_ = true;
         memset(chunk_bufs_[chunk_no], 0xff, chunk_bytes_);
         for (size_t sub = 0; sub < descs_per_chunk_; sub++) {
           size_t d = chunk_no * descs_per_chunk_ + sub;
@@ -1485,7 +1453,7 @@ Object* DvpResource::start(Process* process) {
       "dvp_worker",
       3072,
       this,
-      tskIDLE_PRIORITY + 3,
+      configMAX_PRIORITIES - 2,
       &worker_task_,
       core);
   if (ok != pdPASS) {
