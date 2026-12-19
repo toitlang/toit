@@ -2994,3 +2994,98 @@ collect: classic ESP32 C++ 1,760-1,792 -> **2,768**, A 1,168-1,216 ->
 bytes of collection -> 558. The scheduler threads: unchanged by the
 hand-off (C++ 4.6 KB, A 3.9-4.0 KB free); with the 512-entry mark stack
 1,920-2,192 bytes free on the classic ESP32, 2,672-2,784 on the C6.
+
+## 55. The mark stack: 512 entries, in `trace_ip`'s frame [measured, decided]
+
+With every collection on a scheduler thread (8,192 bytes), the 512-entry
+mark stack (crate feature `mark-stack-512`, 2.2 KB in `trace_ip`'s frame)
+only has to fit there. **Rule** applied, per thread that collects: (i)
+static margin = stack - (deepest caller measured at the collection's entry
++ static collection depth + an interrupt frame) >= 1 KB, and (ii) measured
+least free stack over the runs and a 15-minute soak >= 1.5 KB. Scheduler
+threads with A512:
+
+| | callers (measured) | static collection (`Scheduler::gc`, scripts/analyze.sh) | interrupt frame | margin (i) | least free measured (ii) |
+|---|---:|---:|---:|---:|---:|
+| classic ESP32 | 2,112 | 4,032 | 250 | **1,798** | **1,920** (soak 1,920-2,192) |
+| C6 | 1,760 (stage 3) | 3,824 (C, stage 3) | 160 | **2,448** | **2,672** |
+
+Both hold, on both chips, so the frame version stays: no new input of
+the proved entry. The alternative, a mark stack outside the frame (a
+buffer the glue supplies: a static one per scheduler thread, or in the
+heap's tables), would be a trusted-text change: the entry's requires gain
+"a mark-stack buffer of N entries, exclusively owned by the call, distinct
+from every heap page, root slot and table word", and the exclusivity
+obligation (verified/gc/TRUSTED.md) one buffer per thread that can
+collect at the same time (two scheduler threads on the ESP32); it would
+cost 2 KB of RAM per scheduler thread (4 KB on the ESP32) permanently or
+2 KB per heap, against stack that is already allocated. Not needed.
+Remaining risk outside the rule: an external service's callback (it runs
+on a scheduler thread) that calls `toit_malloc` deep in its own code: its
+collection runs at that depth (include/toit/toit.h says so); not measured
+(no such service in the firmware).
+
+Verified: `verified/gc/check.sh` has the configuration A512 (crate
+features `mark-stack-512`, `fused-slide`, `mark-scan`, `page-bounds`) as
+`gc-a512` / `gc32-a512`: 989 verified, 0 errors, 64- and 32-bit words
+(`logs/gc-check-verus.log`; the other six configurations unchanged: 982 /
+989 / 989 each).
+
+## 56. Classic ESP32: the configurations against the default firmware [measured]
+
+Medians of 3 runs per board (e1 / e2); x = against `nh-f2st` (the default
+firmware without the hand-off: the code before this stage); wall: the six
+trusted workloads; `logs/tables-s10.md`:
+
+| | `nh-f2st` (default) | `f2st` (default + hand-off) | `nh-A` (A, stage 9) | A + hand-off | **A512** + hand-off | C + hand-off |
+|---|---|---|---|---|---|---|
+| GC Mcyc, six trusted (x) | 1,580 / 1,572 | 1,533 / 1,529 (0.97) | 1,836 / 1,884 (1.16 / 1.20) | 1,758 / 1,793 (1.11 / 1.14) | **1,714 / 1,725 (1.09 / 1.10)** | 1,807 / 1,803 (1.14 / 1.15) |
+| GC Mcyc gc-strings / gc-worker | 39 / 425 | 38 / 424 | 59 / 610 | 61 / 580 | 55 / 613 | 52 / 621 |
+| wall s (x) | 45.54 / 45.52 | 46.48 / 46.53 (+2.1 %) | 49.70 / 49.97 (+9.4 %) | 50.59 / 50.80 (+11.3 %) | 50.26 / 50.27 (+10.4 %) | 49.29 / 49.25 (+8.2 %) |
+| longest collection ms (six / all) | 12.3 / 16.6 | 12.3 / 16.5 | 23.3 / 31.4 | 23.1 / 31.6 | **18.6 / 25.3** | 19.9 / 27.2 |
+| free at the driver's start KB | 107.9-108.0 | 107.9-108.0 | 99.6-103.6 | 91.3-107.7 | 99.6-103.6 | 99.6-103.6 |
+| least free at a collection KB | 3.7 / 4.1 | 3.4 / 5.9 | 2.3 / 2.6 | 1.6 / 2.5 | 1.5 / 2.6 | 2.5 / 2.3 |
+| sum of peaks KB | 428 | 424-428 | 588-592 | 592-596 | 584-588 | 584-588 |
+| dl90 completed (of 6) | 0 | 0 | 6 | 6 | 6 | 6 |
+| toit.bin B | 1,467,296 | 1,467,504 (+208) | 1,499,200 | 1,499,408 | 1,499,648 | 1,500,176 |
+
+Per workload (e1, x `nh-f2st`): A512 dl30 0.68, dl60 0.61, alloc30 1.15,
+steady40 1.42, alloc20x3 1.26, service20x2 2.34; A + hand-off 0.78, 0.68,
+1.22, 1.18, 1.14, 2.46.
+
+Reading:
+- **The hand-off costs nothing measurable here**: gendrv never collects
+  off a scheduler thread; `f2st` against `nh-f2st` and A against `nh-A`
+  differ by -3..-5 % GC cycles and +1.7..+2.1 % wall time with the same
+  collection paths: the flash layout of 208 bytes more code (stage 7: the
+  same firmware varies by up to 12 % with its layout). The wall times
+  below are therefore +-2 % layout.
+- **The 512-entry mark stack** (A512 against A, both with the hand-off):
+  GC cycles -2.5..-4 %, the longest collection -20 % (31.6 -> 25.3 ms;
+  1.52x the default's 16.6 instead of 1.9x), dl30/dl60 -13 %; nothing
+  worse. **The page features add nothing** (C against A512: +4..+5 % GC
+  cycles, longest +1.9 ms; wall -2 %, inside the layout noise).
+- **Standing on the product target (A512 with the hand-off)**: 1.09-1.10x
+  the default firmware's GC cycles (stage 9's A: 1.16x), wall +10.4 %
+  (stage 9's A: +12.5 %), longest collection 1.52x (stage 9: 1.9x), 4-8 KB
+  less free at the driver's start, the same as stage 9's A; dl90 completes
+  in every run (the default: never). The remaining GC gap is
+  service20x2 (2.3x: its compactions at the bound, stage 7), alloc20x3,
+  steady40, alloc30 and the sandboxed gcload heaps (1.15-1.45x).
+
+## 57. ESP32-C6 [measured]
+
+C6 `...5959032636`, `gendrv-c6` (ballast to 128 KB free), 3 runs each,
+160 MHz:
+
+| | `nh-f2st` | `f2st` | `nh-A` | A + hand-off | **A512** + hand-off | C + hand-off |
+|---|---|---|---|---|---|---|
+| GC Mcyc, six trusted (x) | 859 | 858 (1.00) | 793 (0.92) | 807 (0.94) | **715 (0.83)** | 737 (0.86) |
+| wall s | 45.21 | 45.22 | 47.61 (+5.3 %) | 46.95 (+3.8 %) | 46.60 (+3.1 %) | 46.62 (+3.1 %) |
+| longest ms (six / all) | 14.7 / 20.8 | 14.7 / 20.8 | 25.2 / 35.0 | 25.1 / 35.7 | **19.7 / 27.1** | 20.7 / 28.7 |
+| sum of peaks KB | 428 | 424 | 612 | 624 | 612 | 608 |
+| toit.bin B | 1,598,864 | 1,599,104 | 1,629,952 | 1,630,192 | 1,630,368 | 1,630,912 |
+
+A512: -11 % GC cycles against A, longest -24 %; C again no better than
+A512. (Stage 9's C6 A: 0.84x the default; the default firmware here runs
+45.2 s against stage 9's 46.1.)
