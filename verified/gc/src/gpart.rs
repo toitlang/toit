@@ -721,4 +721,38 @@ pub proof fn theorem_minor_chain_split_next(c: Ctx, oc: OCtx, h: H, ol: Map<int,
     theorem_next_derivation(c, oc1, hs.last(), ol1, cpl, xs.last(), oms.last(), r, c2, oc2, h2, ol2, cp2, x2, op2, cp3);
 }
 
+// ---------------------------------------------------------------------------
+// 4. The two ends: aging and full promotion as splits.
+
+/// AGING IS THE SPLIT OF NO PAGE: `split_heap` with `m == 0` is
+/// `gmut::aged_heap`, `split_old` describes the old pages alone, and
+/// `split_relinked` hands over the old space unchanged.
+pub proof fn lemma_split_zero(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, st: St, tn: int,
+                              op: Map<(int, int), PointsTo<usize>>, hf: H)
+    requires mheap_ok(c, h), minor_after(c, oc, h, ol, st, tn, op, hf),
+    ensures
+        split_heap(c, h, hf, st, 0) == aged_heap(c, h, hf, st),
+        forall|j: int| !(#[trigger] promoted(h, st, 0, j)),
+{
+    let n = h.objs.len() as int;
+    assert forall|j: int| copied(st, j) && 0 <= j < n implies cpg(st, j) >= 0 by {}
+    assert forall|j: int| h.loc.dom().contains(j) implies !(copied(st, j) && cpg(st, j) < 0) by {
+        if copied(st, j) {
+            assert(from(h, j));
+        }
+    }
+    assert(split_heap(c, h, hf, st, 0).loc =~= aged_heap(c, h, hf, st).loc);
+}
+
+/// FULL PROMOTION IS THE SPLIT OF EVERY KEPT PAGE: with `m == tn` the
+/// promoted survivors are all survivors (`split_old`, `split_relinked` are
+/// then `tiling::next_old`, `gmut::relinked`).
+pub proof fn lemma_split_all(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, st: St, tn: int,
+                             op: Map<(int, int), PointsTo<usize>>, hf: H)
+    requires minor_after(c, oc, h, ol, st, tn, op, hf),
+    ensures forall|j: int| #[trigger] promoted(h, st, tn, j) <==> 0 <= j < h.objs.len() && copied(st, j),
+{
+    assert forall|j: int| #[trigger] promoted(h, st, tn, j) <==> 0 <= j < h.objs.len() && copied(st, j) by {}
+}
+
 } // verus!

@@ -236,7 +236,11 @@ a quarter of that, at the price of promoting tail pages that are 50-100 %
 full); (ii) the promoted pages' cards are set, so the next card scan walks
 them once (about one page per promoting minor collection, comparable to one
 dirty old page today). Pause: the same as a minor collection with up to one
-page more of survivors.
+page more of survivors. Risk: aging at 50 % with a four-page young space lost
+dl90 (out of memory in 2-3 of 3 runs, DEVICE-GEN.md 4: pages held young
+while the old space was at its limit); (S) holds at most one page young, but
+D4 must run dl90, and the policy may promote the tail page (`m = tn`) when a
+collection runs at the limit (the proof covers both choices).
 
 **Proof cost**: aging's proofs carry over; the new parts are the next old
 space with a prefix of the kept pages, the start heap with a split young set,
@@ -353,7 +357,8 @@ pub proof fn theorem_minor_chain_split_next(...)   // the same, carried by gnext
   minor collection is the same, so `theorem_minor_collection` is untouched).
 - **Generalized, as new items beside the old ones** (no old statement
   changed): `split_old` (`next_old` = `m == tn`), `split_relinked`
-  (`relinked` = `m == tn`), `split_heap` (`aged_heap` = `m == 0`),
+  (`relinked` = `m == tn`), `split_heap` (`aged_heap` = `m == 0`, proved:
+  `lemma_split_zero`),
   `lemma_split_old_one` (gmut's private `lemma_next_old_all_one` =
   `m == tn`), `lemma_split_after` (`gmut::lemma_minor_after` plus the split
   spaces), `theorem_minor_chain_split` (`theorem_minor_chain_aging` with
@@ -457,10 +462,12 @@ the page fills are not promoted; not counted.)
 `lemma_split_old_one`, `lemma_split_after`, `lemma_age_split_cards`,
 `lemma_kept_age_cards`, `lemma_split_start` (private),
 `theorem_minor_chain_split`, `lemma_split_tops`,
-`theorem_minor_chain_split_next`; specs `promoted`, `split_old`,
+`theorem_minor_chain_split_next`, `lemma_split_zero` (aging is the
+split of no page: `split_heap(.., 0) == gmut::aged_heap`), `lemma_split_all`
+(with `m == tn` the promoted survivors are all survivors); specs `promoted`, `split_old`,
 `split_old_all`, `shrunk_heap`, `promo_ol`, `split_after`, `split_heap`,
-`promo_cards`, `young_word`, `split_cards_ok`, `split_relinked`: 11 verified
-items (9 functions and 2 `nonlinear_arith` blocks) in each configuration, no
+`promo_cards`, `young_word`, `split_cards_ok`, `split_relinked`: 13 verified
+items (11 functions and 2 `nonlinear_arith` blocks) in each configuration, no
 `assume`, `admit`, `external_body` or trusted item, no existing statement or
 proof changed. Verified counts per configuration: see section 8.
 
@@ -528,9 +535,14 @@ page kept is a young page), T1's case split, H-ROOTS, H-CARDS.
 
 - `verified/gc/check.sh` (all sections: Verus 64 and 32 bits in the three
   configurations, the escape-hatch audit, the tests, no-panic): green.
-  Verified items gc / gc-host / gc-dev: 993 / 1000 / 1000 at 64 and at 32
-  bits (from 982 / 989 / 989 at `integrate/collectors`: +11 each). Escape
+  Verified items gc / gc-host / gc-dev: 995 / 1002 / 1002 at 64 and at 32
+  bits (from 982 / 989 / 989 at `integrate/collectors`: +13 each). Escape
   hatches: unchanged (3 entries, all listed). Tests: 39 + 39.
+- `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,rlimit-margin,audit`
+  (spec, core, cargo, the collector, the resource margins, the audit):
+  passed; it regenerates `verified/THEOREMS.txt` (the new top-level
+  theorems; `gage::theorem_aging_remembered` is no longer top-level, `gpart`
+  uses it), committed with the proofs.
 - The new functions' resource use (64-bit, no features, of the 30,000,000
   limit): `theorem_minor_chain_split` 1.57 M (5.2 %), `lemma_split_old_one`
   0.53 M, `lemma_split_after` 0.50 M, the others below 0.24 M; the
@@ -539,8 +551,8 @@ page kept is a young page), T1's case split, H-ROOTS, H-CARDS.
 - `cmake -DMODE=check -P verified/verification-epoch.cmake`: the epoch is
   unchanged (no input of it changed).
 - No `assume`, `admit`, `external_body` or trusted item added; no file
-  outside `verified/gc/src/gpart.rs`, `verified/gc/src/lib.rs` (one line)
-  and this document changed.
+  outside `verified/gc/src/gpart.rs`, `verified/gc/src/lib.rs` (one line),
+  this document and the generated `verified/THEOREMS.txt` changed.
 
 ## 9. State and next step
 

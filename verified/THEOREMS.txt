@@ -494,7 +494,7 @@ pub proof fn theorem_initial(p: Program2, c: Cert, trusted: bool, heap0: Seq<Hea
         wf(p, c, initial_state(p, heap0, globals0)),
 
 ==============================================================================
-Top-level theorems: crate gc (46)
+Top-level theorems: crate gc (51)
 ==============================================================================
 
 --- lemma_roots_cover_live  (gc/src/bridge.rs)
@@ -622,25 +622,6 @@ pub proof fn theorem_old_tiled_aging(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, 
         minor_done(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
         forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op[key] == op0[key],
     ensures age_old_tiled(c, oc, h, ol, op),
-
---- theorem_aging_remembered  (gc/src/gage.rs)
-pub proof fn theorem_aging_remembered(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, rem: spec_fn(int) -> bool, st: St,
-                                      rptr: *mut usize, rv: Seq<AVal>, g: Seq<AVal>, gk: Seq<(int, int)>, nodes: Seq<Node>,
-                                      nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, tn: int,
-                                      op: Map<(int, int), PointsTo<usize>>)
-    requires
-        mheap_ok(c, h), old_ok(c, oc, h, ol), rs_ok(h, rem), forall|j: int| rem(j) ==> #[trigger] ol.contains_key(j),
-        0 <= ncb <= nn, nodes.len() == nn,
-        minor_done(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
-    ensures
-        forall|j: int, k: int| ol.contains_key(j) && is_ref(obj(h, j), k) ==>
-            (survivor_word(h, st, (#[trigger] op[(opg(ol, j), ooff(ol, j) + k)]).value() as int) <==> has_slot(gk, j, k)),
-        forall|j: int, k: int, i: int| ol.contains_key(j) && is_ref(obj(h, j), k) && 0 <= i < h.objs.len() && copied(st, i)
-            && (#[trigger] op[(opg(ol, j), ooff(ol, j) + k)]).value() == #[trigger] st.addr2[i]
-            ==> obj(h, j).words[k] == AVal::Ref(i) && from(h, i) && rem(j) && has_slot(gk, j, k),
-        forall|q: int| 0 <= q < gk.len() ==> survivor_word(h, st, (#[trigger] op[gslot(ol, gk, q)]).value() as int)
-            && kept_word(c, st, tn, op[gslot(ol, gk, q)].value() as int),
-        forall|i: int| 0 <= i < h.objs.len() && #[trigger] copied(st, i) ==> kept_word(c, st, tn, st.addr2[i] as int),
 
 --- theorem_aging_cards  (gc/src/gage.rs)
 pub proof fn theorem_aging_cards(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, st: St,
@@ -970,6 +951,86 @@ pub proof fn lemma_vstep_ones(ol: Map<int, (int, int)>, h0: H, cp0: Map<(int, in
                               h1: H, cp1: Map<(int, int), PointsTo<u8>>, x1: int)
     requires cards01(cp0), vstep_ones(ol, h0, cp0, x0, h1, cp1, x1),
     ensures vstep(ol, h0, cp0, x0, h1, cp1, x1),
+
+--- lemma_split_after  (gc/src/gpart.rs)
+pub proof fn lemma_split_after(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, rem: spec_fn(int) -> bool, st: St,
+                               rptr: *mut usize, rv: Seq<AVal>, g: Seq<AVal>, gk: Seq<(int, int)>, nodes: Seq<Node>,
+                               nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, tn: int,
+                               op0: Map<(int, int), PointsTo<usize>>, op: Map<(int, int), PointsTo<usize>>, m: int)
+    requires
+        mheap_ok(c, h), old_ok(c, oc, h, ol), otiled(c, oc, h, ol, op0),
+        forall|j: int| rem(j) ==> #[trigger] ol.contains_key(j),
+        0 <= ncb <= nn, nodes.len() == nn,
+        minor_done(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+        forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op[key] == op0[key],
+        0 <= m <= tn,
+    ensures exists|hf: H| #[trigger] split_after(c, oc, h, ol, st, tn, op, hf, m),
+
+--- lemma_age_split_cards  (gc/src/gpart.rs)
+pub proof fn lemma_age_split_cards(c: Ctx, st: St, m: int, tn: int, ol: Map<int, (int, int)>, gk: Seq<(int, int)>,
+                                   op: Map<(int, int), PointsTo<usize>>, cp0: Map<(int, int), PointsTo<u8>>,
+                                   cp1: Map<(int, int), PointsTo<u8>>)
+    requires 0 <= m, age_cards_ok(c, st, tn, ol, gk, op, cp0, cp1),
+    ensures split_cards_ok(c, st, m, tn, ol, gk, op, cp0, cp1),
+
+--- lemma_kept_age_cards  (gc/src/gpart.rs)
+pub proof fn lemma_kept_age_cards(c: Ctx, st: St, tn: int, ol: Map<int, (int, int)>, gk: Seq<(int, int)>,
+                                  op: Map<(int, int), PointsTo<usize>>, cp0: Map<(int, int), PointsTo<u8>>,
+                                  cp1: Map<(int, int), PointsTo<u8>>)
+    requires marks_kept(cp0, cp1),
+    ensures age_cards_ok(c, st, tn, ol, gk, op, cp0, cp1),
+
+--- theorem_minor_chain_split_next  (gc/src/gpart.rs)
+pub proof fn theorem_minor_chain_split_next(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, st: St,
+                                            rptr: *mut usize, rv: Seq<AVal>, g: Seq<AVal>, gk: Seq<(int, int)>, nodes: Seq<Node>,
+                                            nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, tn: int,
+                                            op0: Map<(int, int), PointsTo<usize>>, op: Map<(int, int), PointsTo<usize>>,
+                                            cp0: Map<(int, int), PointsTo<u8>>, hf: H, m: int, oc1: OCtx, ol1: Map<int, (int, int)>,
+                                            hs: Seq<H>, cps: Seq<Map<(int, int), PointsTo<u8>>>, xs: Seq<int>,
+                                            oms: Seq<Map<(int, int), PointsTo<usize>>>, cp3c: Map<(int, int), PointsTo<u8>>,
+                                            r: spec_fn(int) -> int,
+                                            c2: Ctx, oc2: OCtx, h2: H, ol2: Map<int, (int, int)>, cp2: Map<(int, int), PointsTo<u8>>,
+                                            x2: int, op2: Map<(int, int), PointsTo<usize>>, cp3: Map<(int, int), PointsTo<u8>>)
+    requires
+        // theorem_minor_chain_split's requires (`oc1`, `ol1` the relinked
+        // old space; `cp3c` its `cp3`).
+        mheap_ok(c, h), octx_ok(c, oc), old_ok(c, oc, h, ol), otiled(c, oc, h, ol, op0),
+        rs_ok(h, rem_bytes(ol, cp0)),
+        0 <= ncb <= nn, nodes.len() == nn,
+        minor_done(c, oc, h, ol, rem_bytes(ol, cp0), st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+        forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op[key] == op0[key],
+        split_after(c, oc, h, ol, st, tn, op, hf, m),
+        0 <= m < tn,
+        split_cards_ok(c, st, m, tn, ol, gk, op, cp0, cps[0]),
+        promo_cards(c, oc, m, cps[0]),
+        split_relinked(oc, h, ol, st, m, op, oc1, ol1, oms[0]),
+        vrun(ol1, hs, cps, xs), vframe(oc1, ol1, hs, oms),
+        hs[0] == split_heap(c, h, hf, st, m),
+        old_obj(hs[0], xs[0]) ==> ol1.contains_key(xs[0]),
+        marks_kept(cps.last(), cp3c), ol1.contains_key(xs.last()) ==> rem_bytes(ol1, cp3c)(xs.last()),
+        // The next derivation and the embedding.
+        mheap_ok(c2, h2), old_ok(c2, oc2, h2, ol2),
+        old_obj(h2, x2) ==> ol2.contains_key(x2),
+        embeds(r, h2, ol2, cp2, x2, oc2, op2, hs.last(), ol1, cps.last(), xs.last(), oc1, oms.last()),
+        marks_kept(cp2, cp3), ol2.contains_key(x2) ==> rem_bytes(ol2, cp3)(x2),
+    ensures
+        rs_ok_but(h2, rem_bytes(ol2, cp2), x2),
+        otiled(c2, oc2, h2, ol2, op2), obounds(oc2, h2, ol2), oapart(h2, ol2),
+        rs_ok(h2, rem_bytes(ol2, cp3)),
+
+--- lemma_split_zero  (gc/src/gpart.rs)
+pub proof fn lemma_split_zero(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, st: St, tn: int,
+                              op: Map<(int, int), PointsTo<usize>>, hf: H)
+    requires mheap_ok(c, h), minor_after(c, oc, h, ol, st, tn, op, hf),
+    ensures
+        split_heap(c, h, hf, st, 0) == aged_heap(c, h, hf, st),
+        forall|j: int| !(#[trigger] promoted(h, st, 0, j)),
+
+--- lemma_split_all  (gc/src/gpart.rs)
+pub proof fn lemma_split_all(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, st: St, tn: int,
+                             op: Map<(int, int), PointsTo<usize>>, hf: H)
+    requires minor_after(c, oc, h, ol, st, tn, op, hf),
+    ensures forall|j: int| #[trigger] promoted(h, st, tn, j) <==> 0 <= j < h.objs.len() && copied(st, j),
 
 --- theorem_minor_collection  (gc/src/gspec.rs)
 pub proof fn theorem_minor_collection(ap: Program2, cb: Seq<u16>, s: State2, n0: int,
