@@ -3062,7 +3062,7 @@ Reading:
   below are therefore +-2 % layout.
 - **The 512-entry mark stack** (A512 against A, both with the hand-off):
   GC cycles -2.5..-4 %, the longest collection -20 % (31.6 -> 25.3 ms;
-  1.52x the default's 16.6 instead of 1.9x), dl30/dl60 -13 %; nothing
+  1.52x the default's 16.6 instead of 1.9x), dl30/dl60 -10..-13 %; nothing
   worse. **The page features add nothing** (C against A512: +4..+5 % GC
   cycles, longest +1.9 ms; wall -2 %, inside the layout noise).
 - **Standing on the product target (A512 with the hand-off)**: 1.09-1.10x
@@ -3089,3 +3089,75 @@ C6 `...5959032636`, `gendrv-c6` (ballast to 128 KB free), 3 runs each,
 A512: -11 % GC cycles against A, longest -24 %; C again no better than
 A512. (Stage 9's C6 A: 0.84x the default; the default firmware here runs
 45.2 s against stage 9's 46.1.)
+
+## 59. Proof and trust status, checks [checked]
+
+**Trusted texts: unchanged.** The collection a scheduler thread runs for a
+requester is `Scheduler::gc(null, true, true)`, the call the requester ran
+before; its targets are the processes `claim_gc_target` suspended
+(SUSPENDED_IDLE / SUSPENDED_SCHEDULED, or SUSPENDED_AWAITING_GC under the
+cross-process barrier), each collected under its heap's lock
+(`ObjectHeap::gc`): the case "a target the scheduler suspended" of
+verified/gc/TRUSTED.md's exclusivity obligation and of CONTRACTS.toml's
+"under the heap's lock with the process not running". Neither text names
+the OS thread; the requester touches no heap while it waits. The proved
+entries' inputs are unchanged (the mark stack stays in the frame, section
+55). Who holds what when a scheduler thread collects for a foreign
+requester: the scheduler thread holds the scheduler lock only around
+target selection and resumption, each heap's lock during its collection
+(as before); the requester holds its own locks (BLE group, TLS mutex,
+NimBLE's, an external component's) and none of the VM's while it waits.
+
+**Model-checker harnesses.** Jobs that extract a function this branch
+changed (`verified/cxx/annotated/run.sh`, awk extractions): only
+`scheduler-worker-handoff` (it extracts `Scheduler::run`, which now
+serves requests). Its fixture started with an arbitrary Scheduler, so the
+new branch ran on a nondeterministic `gc_request_pending_` and the job
+FAILED ("one worker takes the dispatch lock before selecting work",
+`logs/mc-scheduler-worker-handoff-before-fixture.log`). Fixture change
+(9cd7cd268): the scheduler starts with no request pending or served; the
+branch itself is not modelled there (proof plan 3 below). Then: LP64,
+ILP32, ILP32-abi, ILP32-esp32 ok (793 properties each), and its 9 mutants
+each caught (`logs/mc-scheduler-worker-handoff.log`). `Scheduler::gc`,
+`toit_gc`, the BLE scope and the mbedTLS hook are extracted by no job.
+Jobs that include src/scheduler.h (the class gained six fields) without
+extracting a changed function, fast tier run with `--quick`:
+scheduler-gc-scan (4 ABIs + its mutants) ok; scheduler-gc-ownership,
+scheduler-notify, scheduler-target-queue: see section 60. Slow tier not
+run (none of its jobs extracts a changed function).
+
+**Other checks.** `render.sh --check`: rc 0, every rendering ok
+(`logs/render-check.log`). Verification epoch
+(`cmake -DMODE=check -P verified/verification-epoch.cmake`): "1a26eb71:
+recorded": no watched input changed (src/scheduler.h is a reviewed
+non-input; the other changed files are not in the closure); not updated.
+`verified/gc/check.sh --only verus,verus32`: all eight configurations
+0 errors (section 55). `verified/check.sh` / `gate.sh`: no new section.
+
+**Unproved, with a plan each** (C++ outside the proved collector):
+1. *The hand-off protocol* (`gc_on_scheduler_thread`, `serve_gc_request`,
+   the loop's branch): every requester returns within 3 s; it returns true
+   only after a collection that started after its request (or the one
+   under way when it asked) finished; at most one requested collection at
+   a time; a request is withdrawn with its last waiter; the five fields
+   only under the scheduler lock. Plan: a CBMC harness in the style of
+   `scheduler_worker_handoff.cc` that extracts the two functions and the
+   loop by awk and runs two requesters and two scheduler threads as
+   nondeterministic interleavings of their lock-protected steps (each
+   critical section one step; the clock a nondeterministic monotonic
+   value; `OS::wait_us` returns at any time not after its deadline),
+   asserting the claims with 3 loop turns per thread, plus one mutant per
+   claim (no waiter count, serving while serving, ticket = started). About
+   a day.
+2. *No lock of a requester in the collection* (the deadlock argument): no
+   `Locker` reachable from `Scheduler::gc` takes the BLE group mutex, the
+   TLS mutex or a resource-group mutex. Plan: from the stack study's call
+   graph (`scripts/static-callgraph.awk`, `static-gc.rules`) list every
+   `Locker` constructed below `Scheduler::gc` with its mutex and level,
+   and check the list against an allow-list (scheduler, heap, spare chunk,
+   process mutexes) in a script; function pointers outside the rules stay
+   a reviewed assumption. Half a day.
+3. *The loop's new branch in the worker hand-off fixture*: a second
+   fixture with `gc_request_pending_` nondeterministic that checks the
+   branch returns to the loop under the lock with the counters advanced,
+   the ready queue untouched and one watchdog feed per turn. Half a day.
