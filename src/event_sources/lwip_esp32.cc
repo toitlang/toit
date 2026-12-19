@@ -119,6 +119,40 @@ Object* lwip_error(Process* process, err_t err) {
   return Primitive::mark_as_error(str);
 }
 
+pbuf* lwip_detach_pbuf(pbuf* p) {
+#if LWIP_SUPPORT_CUSTOM_PBUF
+  bool has_custom = false;
+  for (pbuf* q = p; q != null; q = q->next) {
+    if ((q->flags & PBUF_FLAG_IS_CUSTOM) != 0) {
+      has_custom = true;
+      break;
+    }
+  }
+  if (!has_custom) return p;
+  // One heap pbuf per pbuf of the chain, so no allocation is larger than
+  // a received segment.
+  pbuf* copy = null;
+  for (pbuf* q = p; q != null; q = q->next) {
+    if (q->len == 0 && copy != null) continue;
+    pbuf* n = pbuf_alloc(PBUF_RAW, q->len, PBUF_RAM);
+    if (n == null) {
+      if (copy != null) pbuf_free(copy);
+      return null;
+    }
+    memcpy(n->payload, q->payload, q->len);
+    if (copy == null) {
+      copy = n;
+    } else {
+      pbuf_cat(copy, n);
+    }
+  }
+  pbuf_free(p);
+  return copy;
+#else
+  return p;
+#endif
+}
+
 LwipEventSource* LwipEventSource::instance_ = null;
 
 MODULE_IMPLEMENTATION(dhcp, MODULE_DHCP)

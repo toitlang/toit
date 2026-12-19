@@ -196,6 +196,18 @@ class UdpResourceGroup : public ResourceGroup {
 };
 
 void UdpSocket::on_recv(pbuf* p, const ip_addr_t* addr, u16_t port) {
+  // The packet stays here until it is read or the socket is closed, which
+  // can be after the network interface that received it is gone.
+  pbuf* detached = lwip_detach_pbuf(p);
+  if (detached == null) {
+    // Drop the packet and trigger a GC.
+    pbuf_free(p);
+    needs_gc = true;
+    send_state();
+    return;
+  }
+  p = detached;
+
   Packet* packet = spare_packet_;
   spare_packet_ = null;
   if (packet != null) {
