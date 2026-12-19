@@ -30,8 +30,12 @@ The scenarios, each a run of the program below:
             DEVICE-GEN.md stage 11): the kinds scenario in a trusted heap
             while the (simulated) system heap is below the growth mark:
             under rule 0 every collection compacts at the bound; under the
-            default rule the waste rule decides, the trace names the
-            relaxed decisions, and no collection compacts at the bound.
+            default rule the waste rule decides for the program's heap and
+            the trace names the relaxed decisions; the system process's
+            heap keeps the bound unless its old pages' tails count as waste
+            (review of the bound rule, A6): with
+            TOIT_SANDBOX_GC_WASTE_TAILS=2 no collection compacts at the
+            bound.
 Registered only with TOIT_SANDBOX_RUST_GC_SWEEP.
 */
 
@@ -338,15 +342,24 @@ test-mark toit-run/string source/string -> none:
   old-env["TOIT_SANDBOX_GC_BOUND_RULE"] = "0"
   old := run toit-run source "kinds" 12 old-env --flags=MARK-FLAGS
   new := run toit-run source "kinds" 12 env --flags=MARK-FLAGS
+  tails-env := env.copy
+  tails-env["TOIT_SANDBOX_GC_WASTE_TAILS"] = "2"
+  tails := run toit-run source "kinds" 12 tails-env --flags=MARK-FLAGS
   expect (old.any: it.starts-with "kinds OK 8")
   expect (new.any: it.starts-with "kinds OK 8")
+  expect (tails.any: it.starts-with "kinds OK 8")
   relaxed := new.filter: it.starts-with "[rust-sweep-relaxed] mark"
-  print "mark: rule 0 $(count old "sweep") sweeps, $(count old "compact reason=bound") at the bound; default rule $(count new "sweep") sweeps, $(count new "compact reason=bound") at the bound, $relaxed.size relaxed"
+  print "mark: rule 0 $(count old "sweep") sweeps, $(count old "compact reason=bound") at the bound; default rule $(count new "sweep") sweeps, $(count new "compact reason=bound") at the bound, $relaxed.size relaxed; with the system process's tails $(count tails "sweep") sweeps, $(count tails "compact reason=bound") at the bound"
   // Rule 0: below the growth mark every collection compacts.
   expect-equals 0 (count old "sweep")
   expect (count old "compact reason=bound") > 0
   expect (old.every: not it.starts-with "[rust-sweep-relaxed]")
-  // The default rule: the mark is no bound for a trusted heap.
-  expect-equals 0 (count new "compact reason=bound")
+  // The default rule: the mark is no bound for the program's (trusted)
+  // heap; the system process's heap keeps it (its tails do not count).
+  expect (count new "compact reason=bound") < (count old "compact reason=bound")
   expect (count new "sweep") > 0
   expect relaxed.size > 0
+  // The system process's tails counted (WASTE_TAILS=2): no heap compacts at
+  // the mark.
+  expect-equals 0 (count tails "compact reason=bound")
+  expect (count tails "sweep") > 0
