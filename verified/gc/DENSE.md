@@ -51,8 +51,10 @@ code or the in-force texts), **[estimate]**.
   split promotion is tiled (`lemma_split_old_one`, `lemma_split_after`), and
   the chain minor collection -> mutator -> next minor collection holds
   (`theorem_minor_chain_split`, `theorem_minor_chain_split_next`) with the
-  in-force aging card clause `gage::age_cards_ok` for the old pages and every
-  card byte of the promoted pages set (`promo_cards`). Section 6.
+  card clause `split_cards_ok` for the old pages (keep the cards of old
+  pages holding a gathered slot that now refers to the page kept young; the
+  in-force aging clause `gage::age_cards_ok` and "clear none" are instances)
+  and every card byte of the promoted pages set (`promo_cards`). Section 6.
 - **Expected device effect** (section 5) [estimate from the measured
   counts]: old-space growth per promoted byte 1.37-1.68x -> about 1.03x (the
   next-fit waste); the old-space growth of dl30 / dl60 / service20x2 falls by
@@ -211,10 +213,11 @@ reach dense placement at the cost of a minor collection. **Rejected.**
 (the last kept page young) when its new top is at most `X` % of the page,
 else `m = tn` (today's promotion). The young page is the first page of the
 next young space; the allocation window opens at its new top (as with aging
-today); the card bytes: those of the old pages as `gage::age_cards_ok`
-allows (the in-force aging clause: keep every card byte of an old page that
-holds a gathered slot whose new word lies on a kept page; "clear none", the
-in-force aging glue, is an instance), every card byte of the promoted pages
+today); the card bytes: those of the old pages as `split_cards_ok` allows
+(keep every card byte of an old page that holds a gathered slot whose new
+word lies on the page kept young below its new top: one range test per
+gathered slot; the in-force aging clause `gage::age_cards_ok`, all kept
+pages, and "clear none", the in-force aging glue, are instances), every card byte of the promoted pages
 SET (the promoted survivors may refer to the survivors kept young, and no
 card scan has seen them).
 
@@ -294,9 +297,23 @@ pub proof fn lemma_split_old_one(c, oc, h, ol, hf, st, rptr, rv, rvp, tused, tn,
 pub proof fn lemma_split_after(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op0, op, m)
     requires (gmut::lemma_minor_after's requires), 0 <= m <= tn,
     ensures exists|hf: H| split_after(c, oc, h, ol, st, tn, op, hf, m);
+/// The glue's test with the split rule: a tagged word of a page kept young below its new top.
+pub open spec fn young_word(c: Ctx, st: St, m: int, tn: int, w: int) -> bool {
+    w % 4 == 1 && exists|p: int| m <= p < tn && kept_on(c, st, p, w)
+}
+/// THE GLUE'S CARD CLAUSE FOR THE OLD PAGES WITH THE SPLIT RULE (age_cards_ok with young_word for kept_word).
+pub open spec fn split_cards_ok(c, st, m, tn, ol, gk, op, cp0, cp1) -> bool {
+    forall|q, b| 0 <= q < gk.len() && 0 <= b < c.pw as int / (CARD_WORDS as int)
+        && young_word(c, st, m, tn, op[gslot(ol, gk, q)].value() as int)
+        && cp0[(gslot(ol, gk, q).0, b)].value() != 0u8
+        ==> cp1[(gslot(ol, gk, q).0, b)].value() != 0u8
+}
+pub proof fn lemma_age_split_cards(c, st, m, tn, ol, gk, op, cp0, cp1)
+    requires 0 <= m, age_cards_ok(c, st, tn, ol, gk, op, cp0, cp1), ensures split_cards_ok(c, st, m, tn, ol, gk, op, cp0, cp1);
 pub proof fn lemma_kept_age_cards(c, st, tn, ol, gk, op, cp0, cp1)
     requires marks_kept(cp0, cp1), ensures age_cards_ok(c, st, tn, ol, gk, op, cp0, cp1);
-pub proof fn lemma_split_tops(...)   requires minor_done(...), ensures 1 <= tn <= c.nf, st.tus.len() == tn, 0 <= st.tus[p] <= c.pw - 1;
+pub proof fn lemma_split_tops(...)   requires minor_done(...), ensures 1 <= tn <= c.nf, st.tus.len() == tn, 0 <= st.tus[p] <= c.pw - 1,
+                                               every survivor below its page's top;
 
 /// THE CHAIN WITH A SPLIT PROMOTION.
 pub proof fn theorem_minor_chain_split(c, oc, h, ol, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn,
@@ -307,7 +324,7 @@ pub proof fn theorem_minor_chain_split(c, oc, h, ol, st, rptr, rv, g, gk, nodes,
         minor_done(c, oc, h, ol, rem_bytes(ol, cp0), st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
         forall|key| !gslot_in(ol, gk, key) ==> op[key] == op0[key],
         split_after(c, oc, h, ol, st, tn, op, hf, m), 0 <= m < tn,
-        age_cards_ok(c, st, tn, ol, gk, op, cp0, cps[0]),       // the old pages' cards (in-force aging clause)
+        split_cards_ok(c, st, m, tn, ol, gk, op, cp0, cps[0]),  // the old pages' cards (age_cards_ok and "none" are instances)
         promo_cards(c, oc, m, cps[0]),                          // every card of the promoted pages set
         split_relinked(oc, h, ol, st, m, op, oc2, ol2, oms[0]),
         vrun(ol2, hs, cps, xs), vframe(oc2, ol2, hs, oms),
@@ -329,7 +346,7 @@ pub proof fn theorem_minor_chain_split_next(...)   // the same, carried by gnext
   (`gmin::minor_collect`, `minor_done`, `collect_ip`, `places`, `slide`), the
   reduction (`gen`), `gscan`, `tiling::lemma_kept_otiled`, `kept_oc`,
   `kept_ol`, `lemma_otiled_append`, `lemma_old_tiled_scatter`,
-  `gage::theorem_aging_cards` and its clause `age_cards_ok`, `gmut`'s step
+  `gage::theorem_aging_remembered`, `kept_on`, `kept_word`, `age_cards_ok`, `gmut`'s step
   model (`vstep`, `vrun`, `vframe`, `vinv`, `lemma_vrun_chain`,
   `after_objs`, `minor_after`, `lemma_cimg_refs`), `gnext::
   theorem_next_derivation`, `embeds`, the bridge (`gbridge`, `gspec`: the
@@ -342,7 +359,7 @@ pub proof fn theorem_minor_chain_split_next(...)   // the same, carried by gnext
   spaces), `theorem_minor_chain_split` (`theorem_minor_chain_aging` with
   `age_cards_ok` = `m == 0` up to the card clause; `theorem_minor_chain` =
   `m == tn`, kept separate: there no card needs keeping).
-- **New**: `lemma_otiled_prefix`, `promo_cards`, `lemma_kept_age_cards`.
+- **New**: `lemma_otiled_prefix`, `promo_cards`, `young_word`, `split_cards_ok` (`age_cards_ok` restricted to the pages kept young), `lemma_age_split_cards`, `lemma_kept_age_cards`.
 
 ### 3.3 Aging, cards, nodes, chains, combined modes
 
@@ -350,14 +367,17 @@ pub proof fn theorem_minor_chain_split_next(...)   // the same, carried by gnext
   (`tn = 1`, top at most `AGE_PCT` %) stays valid; (S) adds the case
   `tn >= 2`. The policy knob becomes "keep the last kept page young when its
   new top is at most X %" (the proof holds for any `m < tn`).
-- **Cards**. Old pages: `age_cards_ok` (keep the cards of old pages holding
-  a gathered slot whose new word is a word of a kept page below its new top;
-  any other card byte may be cleared). The in-force aging glue clears none
+- **Cards**. Old pages: `split_cards_ok` (keep the cards of old pages holding
+  a gathered slot whose new word is a word of the page kept young below its
+  new top; any other card byte may be cleared: a slot that refers to a
+  promoted survivor needs no mark, the survivor is old now; the in-force
+  `age_cards_ok`, all kept pages, is an instance: `lemma_age_split_cards`). The in-force aging glue clears none
   (`lemma_kept_age_cards`); with (S) as the default every minor collection
   would then keep every card, and the card scan would walk every page ever
   written since the last full collection: the glue should implement the
   precise clause (stage D2: the slots are in the slot buffer after the
-  write-back, the test is `gage::kept_word`). Promoted pages: every card
+  write-back, the test is `young_word`: one range, the young page below its
+  top). Promoted pages: every card
   byte set (`promo_cards`; at the next scan they are walked once and cleared
   unless the precise clause keeps them). A precise alternative (mark only the
   promoted survivors that refer to the young page) would need a proved pass
@@ -386,7 +406,7 @@ pub proof fn theorem_minor_chain_split_next(...)   // the same, carried by gnext
 | stage | content | estimate | state |
 |---|---|---|---|
 | D1 | `gpart.rs`: split next old space, start heap, chain, next derivation | 3-4 days | **done** (section 6) |
-| D2 | the glue's precise card clause for the old pages (`age_cards_ok`) as a verified Rust function over the slot buffer (`gscan`'s buffers) so the C++ only applies a byte list; its spec = `age_cards_ok` | 2-3 days | optional (the C++ can test `kept_word` itself, model-checked as `gen-glue-age` checks today) |
+| D2 | the precise card clause for the old pages (`split_cards_ok`) as a verified Rust function over the slot buffer (`gscan`'s buffers) so the C++ only applies a byte list; its spec = `split_cards_ok` | 2-3 days | optional (the C++ can test `young_word`, one range per gathered slot, model-checked as `gen-glue-age` checks today) |
 | D3 | glue: `rust_gen_age` for `tn >= 2` (promote `0 .. tn-1`: the old records appended, cards SET; keep `tn - 1` young: window at its top), the card clause, the node lists; T1/T2 wording (section 7) for an independent review; model-checker jobs `gen-glue-age` (split group), `gen-glue-relink`, `gen-glue-cards`, `gen-glue-apply`, `gen-glue-is-old` harness updates; verify mode `verify_minor_aged` for the split | 1-1.5 weeks | |
 | D4 | classic ESP32 measurement (dl30, dl60, service20x2, alloc20x3, alloc30, steady40, gcload; X = 25/50/100; with and without D2), host ctests in verify mode | 3-4 days | |
 | (later) | (b): the Cheney minor collection into the old tail, for cycles | 8-12 weeks | not planned |
@@ -434,9 +454,13 @@ the page fills are not promoted; not counted.)
 ## 6. Proved on this branch [proved]
 
 `src/gpart.rs` (wired in `lib.rs` after `gnext`): `lemma_otiled_prefix`,
-`lemma_split_old_one`, `lemma_split_after`, `lemma_kept_age_cards`,
-`lemma_split_start` (private), `theorem_minor_chain_split`,
-`lemma_split_tops`, `theorem_minor_chain_split_next`: 8 verified items, no
+`lemma_split_old_one`, `lemma_split_after`, `lemma_age_split_cards`,
+`lemma_kept_age_cards`, `lemma_split_start` (private),
+`theorem_minor_chain_split`, `lemma_split_tops`,
+`theorem_minor_chain_split_next`; specs `promoted`, `split_old`,
+`split_old_all`, `shrunk_heap`, `promo_ol`, `split_after`, `split_heap`,
+`promo_cards`, `young_word`, `split_cards_ok`, `split_relinked`: 11 verified
+items (9 functions and 2 `nonlinear_arith` blocks) in each configuration, no
 `assume`, `admit`, `external_body` or trusted item, no existing statement or
 proof changed. Verified counts per configuration: see section 8.
 
@@ -465,14 +489,16 @@ the split rule is on (a new knob, e.g. `TOIT_SANDBOX_GC_SPLIT_PCT`):
      young ...; with aging because it clears none;"
    - new: "with aging or the split rule: on the old pages it clears a card
      byte only if no gathered slot of that page holds, after the write-back,
-     a tagged word of a kept page below its new top (`gage::age_cards_ok`;
-     clearing none is an instance, `gpart::lemma_kept_age_cards`); with the
-     split rule it sets every card byte of every promoted page
+     a tagged word of a page kept young below its new top
+     (`gpart::split_cards_ok`; testing all kept pages, `gage::age_cards_ok`,
+     and clearing none are instances: `gpart::lemma_age_split_cards`,
+     `lemma_kept_age_cards`); with the split rule it sets every card byte of every promoted page
      (`gpart::promo_cards`) [model-checked: `gen-glue-age`, groups
      `aging_cards`, `split_cards`]; this drops no needed mark: ... with aging
      and the split rule by `gpart::theorem_minor_chain_split` (the promoted
-     survivors are remembered by their pages' cards, the old objects by
-     `gage::theorem_aging_cards`)."
+     survivors are remembered by their pages' cards, the old objects because
+     their slots that refer to a survivor kept young were gathered
+     (`gage::theorem_aging_remembered`))."
 3. **T2, the last paragraph** (the chains), add: "`gpart::
    theorem_minor_chain_split` after a minor collection with the split rule
    (the next old space tiled: `gpart::lemma_split_after`)".
@@ -489,7 +515,7 @@ the split rule is on (a new knob, e.g. `TOIT_SANDBOX_GC_SPLIT_PCT`):
    its page young, ..."): add "or, after one with the split rule, the young
    objects were the survivors on the page kept young (and objects allocated
    since): an old object that refers to one was old at the card scan and
-   remembered then, and its card byte was not cleared (`age_cards_ok`), or it
+   remembered then, and its card byte was not cleared (`split_cards_ok`), or it
    is a promoted survivor, whose page's card bytes were all set [proved:
    `gpart::theorem_minor_chain_split`; in this derivation's numbering
    `gpart::theorem_minor_chain_split_next`]; [tested: `verify_minor_aged`
@@ -500,8 +526,51 @@ page kept is a young page), T1's case split, H-ROOTS, H-CARDS.
 
 ## 8. Checks
 
-See the end of this document's last stage report (section 9).
+- `verified/gc/check.sh` (all sections: Verus 64 and 32 bits in the three
+  configurations, the escape-hatch audit, the tests, no-panic): green.
+  Verified items gc / gc-host / gc-dev: 993 / 1000 / 1000 at 64 and at 32
+  bits (from 982 / 989 / 989 at `integrate/collectors`: +11 each). Escape
+  hatches: unchanged (3 entries, all listed). Tests: 39 + 39.
+- The new functions' resource use (64-bit, no features, of the 30,000,000
+  limit): `theorem_minor_chain_split` 1.57 M (5.2 %), `lemma_split_old_one`
+  0.53 M, `lemma_split_after` 0.50 M, the others below 0.24 M; the
+  device configurations' largest share stays `fin::fin_node`'s 39.8 %
+  [`verified/check.sh` section rlimit-margin].
+- `cmake -DMODE=check -P verified/verification-epoch.cmake`: the epoch is
+  unchanged (no input of it changed).
+- No `assume`, `admit`, `external_body` or trusted item added; no file
+  outside `verified/gc/src/gpart.rs`, `verified/gc/src/lib.rs` (one line)
+  and this document changed.
 
 ## 9. State and next step
 
-(filled at the end of the stage)
+- **State**: design chosen (split promotion, section 2.4); stage D1 proved
+  (section 6): the next old space and the chain for any split `0 <= m < tn`,
+  with the precise card clause for the old pages (`split_cards_ok`, of which
+  the in-force `age_cards_ok` and "clear none" are instances) and every card
+  byte of the promoted pages set (`promo_cards`).
+- **What remains** (section 4): D2 (optional: the card clause as a verified
+  function), D3 (glue: `rust_gen_age` for `tn >= 2`, the card clause, the
+  node lists; the T1/T2 wording of section 7 to an independent reviewer;
+  the model-checker jobs), D4 (classic ESP32 measurement: the growth per
+  promoted byte, the full-collection counts, the peaks, the minor
+  collections' cost, for `X` = 25 / 50 / 100).
+- **Not done here and why**: no fill statement for the promoted pages (that
+  each kept page but the last ends less than one block below its sentinel)
+  is proved: it is `places`' next fit (`pst`'s third case) but
+  `icollect::ip_done` does not expose the placement, so stating it for the
+  minor collection means adding a conjunct to `ip_done` (a strengthening of
+  `collect_ip`'s statement, which every `choose` of `ip_done` in `gmut`,
+  `tiling`, `gnext` and here restates): a separate decision for the owner;
+  the measurement (D4) shows the fill directly.
+- **Exact next step**: D3, the glue on a branch from this one: in
+  `TwoSpaceHeap::rust_gen_age` (`src/sandbox_gc.cc`) accept `tn >= 2` when
+  the split knob is on and kept page `tn - 1`'s new top is at most `X` % of
+  a page: append kept pages `0 .. tn - 2` to the old records as
+  `rust_gen_relink` does, SET their card bytes, keep page `tn - 1` as the
+  young page with the window at its top, free pages `tn ..`; clear the old
+  pages' card bytes except those of pages whose gathered slots (the slot
+  buffer after the write-back) hold a tagged word `w` (`w % 4 == 1`) with
+  `w - 1` in `[start(tn-1), start(tn-1) + top(tn-1) * W)` (`young_word`); then extend `gen-glue-age`
+  with the groups `split_relink` and `split_cards` and `verify_minor_aged`
+  for the split, and send section 7 to review.

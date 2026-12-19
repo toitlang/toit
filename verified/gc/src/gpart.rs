@@ -18,8 +18,8 @@
 //! (`0 <= m < tn`; the glue keeps the last one, the only one that is not
 //! full). `m == tn` is the promotion of every kept page
 //! (`gmut::theorem_minor_chain`), `m == 0` aging (`gmut::
-//! theorem_minor_chain_aging`, with the card clause `gage::age_cards_ok`
-//! instead of "no card byte cleared"). Proof only; nothing here changes a
+//! theorem_minor_chain_aging`, with the card clause `split_cards_ok` instead
+//! of "no card byte cleared"). Proof only; nothing here changes a
 //! proved statement or a trusted text.
 //!
 //! The minor collection compacts its survivors into a prefix of the young
@@ -43,8 +43,10 @@
 //!   refer to survivors kept young, and no card scan has seen them).
 //! - `theorem_minor_chain_split`: the chain minor collection -> mutator ->
 //!   next minor collection (E7, `minor_collect`'s `rs_ok`, E6's tiling),
-//!   with the old pages' card bytes as `gage::age_cards_ok` allows (the
-//!   in-force aging clause) and the promoted pages' cards set;
+//!   with the old pages' card bytes as `split_cards_ok` allows (keep the
+//!   cards of pages with a gathered slot that now refers to the page kept
+//!   young; the in-force aging clause `gage::age_cards_ok` and "none" are
+//!   instances) and the promoted pages' cards set;
 //!   `theorem_minor_chain_split_next` carries it into the next
 //!   derivation's numbering (`gnext::theorem_next_derivation`).
 
@@ -372,6 +374,49 @@ pub open spec fn promo_cards(c: Ctx, oc: OCtx, m: int, cp: Map<(int, int), Point
     forall|p: int, o: int| 0 <= p < m && 0 <= o < c.pw ==> #[trigger] cp[(oc.no + p, o / (CARD_WORDS as int))].value() != 0u8
 }
 
+/// `w` is a tagged word of one of the kept pages `m .. tn` (the pages kept
+/// young) below its new top: the glue's test with the split rule (one
+/// page, one range).
+pub open spec fn young_word(c: Ctx, st: St, m: int, tn: int, w: int) -> bool {
+    w % 4 == 1 && exists|p: int| m <= p < tn && #[trigger] kept_on(c, st, p, w)
+}
+
+/// THE GLUE'S CARD CLAUSE FOR THE OLD PAGES WITH THE SPLIT RULE:
+/// `gage::age_cards_ok` with the pages kept young in place of all kept
+/// pages: for every gathered entry `q` whose slot, after the write-back
+/// (`op`), holds a word of a page kept young below its new top
+/// (`young_word`), no card byte of that slot's old page that was not zero
+/// when the card scan read the cards (`cp0`) is zero afterwards (`cp1`).
+/// Every other card byte of an old page may be cleared (a slot that refers
+/// to a promoted survivor needs no mark: the survivor is old now).
+pub open spec fn split_cards_ok(c: Ctx, st: St, m: int, tn: int, ol: Map<int, (int, int)>, gk: Seq<(int, int)>,
+                                op: Map<(int, int), PointsTo<usize>>, cp0: Map<(int, int), PointsTo<u8>>,
+                                cp1: Map<(int, int), PointsTo<u8>>) -> bool {
+    forall|q: int, b: int| #![trigger cp1[(gslot(ol, gk, q).0, b)]]
+        0 <= q < gk.len() && 0 <= b < c.pw as int / (CARD_WORDS as int)
+        && young_word(c, st, m, tn, op[gslot(ol, gk, q)].value() as int)
+        && cp0[(gslot(ol, gk, q).0, b)].value() != 0u8
+        ==> cp1[(gslot(ol, gk, q).0, b)].value() != 0u8
+}
+
+/// The in-force aging clause (all kept pages) is an instance.
+pub proof fn lemma_age_split_cards(c: Ctx, st: St, m: int, tn: int, ol: Map<int, (int, int)>, gk: Seq<(int, int)>,
+                                   op: Map<(int, int), PointsTo<usize>>, cp0: Map<(int, int), PointsTo<u8>>,
+                                   cp1: Map<(int, int), PointsTo<u8>>)
+    requires 0 <= m, age_cards_ok(c, st, tn, ol, gk, op, cp0, cp1),
+    ensures split_cards_ok(c, st, m, tn, ol, gk, op, cp0, cp1),
+{
+    assert forall|q: int, b: int| 0 <= q < gk.len() && 0 <= b < c.pw as int / (CARD_WORDS as int)
+        && young_word(c, st, m, tn, op[gslot(ol, gk, q)].value() as int)
+        && cp0[(gslot(ol, gk, q).0, b)].value() != 0u8
+        implies #[trigger] cp1[(gslot(ol, gk, q).0, b)].value() != 0u8 by {
+        let w = op[gslot(ol, gk, q)].value() as int;
+        let p = choose|p: int| m <= p < tn && #[trigger] kept_on(c, st, p, w);
+        assert(kept_on(c, st, p, w));
+        assert(kept_word(c, st, tn, w));
+    }
+}
+
 /// The old space after a split promotion as the glue hands it over (T2's
 /// relinking): `oc2` the old pages, then kept pages `0 .. m` with their new
 /// tops as used words; `ol2` the old objects at their places, then the
@@ -454,8 +499,9 @@ proof fn lemma_split_start(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, st:
 /// exists): the run starts from `split_heap` (the survivors kept young
 /// young, the promoted ones old; the memory after the collection holds it:
 /// the ensures' first part) with card bytes in which the glue cleared only
-/// what `gage::age_cards_ok` allows (the in-force aging clause; "none", the
-/// in-force aging glue, is an instance: `lemma_kept_age_cards`) and set
+/// what `split_cards_ok` allows (the in-force aging clause and "none", the
+/// in-force aging glue, are instances: `lemma_age_split_cards`,
+/// `lemma_kept_age_cards`) and set
 /// every card byte of the promoted pages (`promo_cards`), on the next old
 /// space (`oc2`, `ol2`, `oms[0]`: the old pages, then kept pages `0 .. m`
 /// with their new tops), and ends in the next minor collection's E7,
@@ -478,9 +524,10 @@ pub proof fn theorem_minor_chain_split(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int
         forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op[key] == op0[key],
         split_after(c, oc, h, ol, st, tn, op, hf, m),
         0 <= m < tn,
-        // The glue's card bytes: the old pages' as the aging clause allows,
-        // every card byte of the promoted pages set.
-        age_cards_ok(c, st, tn, ol, gk, op, cp0, cps[0]),
+        // The glue's card bytes: the old pages' as the split clause allows
+        // (the aging clause is an instance: `lemma_age_split_cards`), every
+        // card byte of the promoted pages set.
+        split_cards_ok(c, st, m, tn, ol, gk, op, cp0, cps[0]),
         promo_cards(c, oc, m, cps[0]),
         // The relinked old space: the old pages, then kept pages 0 .. m.
         split_relinked(oc, h, ol, st, m, op, oc2, ol2, oms[0]),
@@ -520,8 +567,11 @@ pub proof fn theorem_minor_chain_split(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int
     }
     assert(split_old(c, oc, h, ol, hf, st, m, op, oc2, h0, ol2, oms[0]));
     assert(otiled(c, oc2, h0, ol2, oms[0]) && obounds(oc2, h0, ol2) && oapart(h0, ol2));
-    // The old pages' cards: the aging clause keeps the invariant for h.
-    theorem_aging_cards(c, oc, h, ol, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op, cp0, cps[0]);
+    // The gathered slots after the write-back hold survivors' new
+    // addresses, on the kept pages below their tops.
+    theorem_aging_remembered(c, oc, h, ol, rem_bytes(ol, cp0), st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op);
+    lemma_split_tops(c, oc, h, ol, rem_bytes(ol, cp0), st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op);
+    assert(gathered(h, rem_bytes(ol, cp0), g, gk));
     // The start invariant.
     assert forall|j: int, k: int| old_obj(h0, j) && j != xs[0] && is_ref(obj(h0, j), k) && #[trigger] yref(h0, obj(h0, j).words[k])
         implies rem_bytes(ol2, cps[0])(j) by {
@@ -532,21 +582,52 @@ pub proof fn theorem_minor_chain_split(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int
             assert(0 <= cpg(st, j) < m);
             assert(oend(oc2, oc.no + cpg(st, j)) == st.tus[cpg(st, j)]);
             assert(ooff(ol2, j) + size(h0, j) <= oend(oc2, opg(ol2, j)));
-            assert(minor_done(c, oc, h, ol, rem_bytes(ol, cp0), st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op));
-            lemma_split_tops(c, oc, h, ol, rem_bytes(ol, cp0), st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op);
             assert(0 <= coff(st, j) < c.pw);
             assert(cps[0][(oc.no + cpg(st, j), coff(st, j) / (CARD_WORDS as int))].value() != 0u8);
         } else {
-            // An object old before the collection: its words are h's.
+            // An object old before the collection: its words are h's; it
+            // was remembered, the slot gathered, and after the write-back
+            // the slot holds the new address of a survivor kept young.
             assert(!from(h, j));
             assert(!copied(st, j));
             assert(obj(h0, j) == obj(h, j));
-            let i = obj(h, j).words[k]->Ref_0;
+            let v = obj(h, j).words[k];
+            let i = v->Ref_0;
             assert(from(h0, i));
-            assert(from(h, i));
-            assert(yref(h, obj(h, j).words[k]));
+            assert(from(h, i) && !promoted(h, st, m, i));
+            assert(yref(h, v));
             assert(old_obj(h, j));
-            assert(rem_bytes(ol, cps[0])(j));
+            assert(rem_bytes(ol, cp0)(j));
+            assert(ol.contains_key(j));
+            let q = choose|q: int| 0 <= q < gk.len() && #[trigger] gk[q] == (j, k);
+            assert(gslot(ol, gk, q) == (opg(ol, j), ooff(ol, j) + k));
+            let w = op[gslot(ol, gk, q)].value();
+            assert(survivor_word(h, st, w as int));
+            let i2 = choose|i2: int| 0 <= i2 < h.objs.len() && #[trigger] copied(st, i2) && w as int == st.addr2[i2] as int;
+            assert(op[(opg(ol, j), ooff(ol, j) + k)].value() == st.addr2[i2]);
+            assert(obj(h, j).words[k] == AVal::Ref(i2));
+            assert(i2 == i);
+            assert(0 <= cpg(st, i) < tn && 0 <= coff(st, i) < st.tus[cpg(st, i)]);
+            assert(cpg(st, i) >= m);
+            assert(st.addr2[i] == fs(c, cpg(st, i)) + coff(st, i) * W + 1);
+            assert(kept_word(c, st, tn, st.addr2[i] as int));
+            assert((W as int) > 0);
+            assert(coff(st, i) * (W as int) < st.tus[cpg(st, i)] * (W as int)) by (nonlinear_arith)
+                requires 0 <= coff(st, i) < st.tus[cpg(st, i)], (W as int) > 0;
+            assert(kept_on(c, st, cpg(st, i), w as int));
+            assert(young_word(c, st, m, tn, w as int));
+            // The card of j's header was not zero at the scan, so it is not now.
+            assert(oobj_ok(c, oc, h, ol, j));
+            assert(obj_ok(obj(h, j)));
+            let o = ooff(ol, j);
+            assert(oend(oc, opg(ol, j)) <= c.pw - 1);
+            assert(0 <= o < c.pw);
+            assert(c.pw % CARD_WORDS == 0);
+            assert(0 <= o / 32 < c.pw as int / 32) by (nonlinear_arith)
+                requires 0 <= o < c.pw, c.pw % 32 == 0;
+            let b = o / (CARD_WORDS as int);
+            assert(cp0[(opg(ol, j), b)].value() != 0u8);
+            assert(cps[0][(gslot(ol, gk, q).0, b)].value() != 0u8);
             assert(ol2.contains_key(j) && ol2[j] == ol[j]);
         }
     }
@@ -565,8 +646,11 @@ pub proof fn lemma_split_tops(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, 
                               rptr: *mut usize, rv: Seq<AVal>, g: Seq<AVal>, gk: Seq<(int, int)>, nodes: Seq<Node>,
                               nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, tn: int,
                               op: Map<(int, int), PointsTo<usize>>)
-    requires minor_done(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
-    ensures 1 <= tn <= c.nf, st.tus.len() == tn, forall|p: int| 0 <= p < tn ==> 0 <= #[trigger] st.tus[p] <= c.pw - 1,
+    requires 0 <= ncb <= nn, nodes.len() == nn, minor_done(c, oc, h, ol, rem, st, rptr, rv, g, gk, nodes, nm, ncb, nn, tused, tn, op),
+    ensures
+        1 <= tn <= c.nf, st.tus.len() == tn, forall|p: int| 0 <= p < tn ==> 0 <= #[trigger] st.tus[p] <= c.pw - 1,
+        forall|i: int| 0 <= i < h.objs.len() && #[trigger] copied(st, i) ==>
+            0 <= cpg(st, i) < tn && 0 <= coff(st, i) < st.tus[cpg(st, i)],
 {
     let h1 = shadow(c, h);
     let rv2 = rv + g;
@@ -578,7 +662,14 @@ pub proof fn lemma_split_tops(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, 
         && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
             && nodesw[q].kind == nodes[q].kind)
         && kept_dense(hf, st, tn);
+    lemma_weak_young(c, h1, hs, nodes, nodes2, hw, nodesw, hf, st, rv2, nm, ncb, nn, main);
+    assert(h1.objs.len() == h.objs.len());
     assert(ip_pages(c, hf, st, tused, tn));
+    assert(collected_objs(c, hf, st, rptr, rv2, fin_roots(rv2, nodesw), tn));
+    assert forall|i: int| 0 <= i < h.objs.len() && #[trigger] copied(st, i) implies
+        0 <= cpg(st, i) < tn && 0 <= coff(st, i) < st.tus[cpg(st, i)] by {
+        assert(obj_ok(obj(hf, i)));
+    }
     assert forall|p: int| 0 <= p < tn implies 0 <= #[trigger] st.tus[p] <= c.pw - 1 by {
         assert(wperm_ok(st.tup, p, tused, p));
     }
@@ -607,7 +698,7 @@ pub proof fn theorem_minor_chain_split_next(c: Ctx, oc: OCtx, h: H, ol: Map<int,
         forall|key: (int, int)| !gslot_in(ol, gk, key) ==> #[trigger] op[key] == op0[key],
         split_after(c, oc, h, ol, st, tn, op, hf, m),
         0 <= m < tn,
-        age_cards_ok(c, st, tn, ol, gk, op, cp0, cps[0]),
+        split_cards_ok(c, st, m, tn, ol, gk, op, cp0, cps[0]),
         promo_cards(c, oc, m, cps[0]),
         split_relinked(oc, h, ol, st, m, op, oc1, ol1, oms[0]),
         vrun(ol1, hs, cps, xs), vframe(oc1, ol1, hs, oms),
