@@ -85,15 +85,17 @@ Object* Primitive::os_error(int error, Process* process, const char* operation) 
 #else
   char* error_text = strerror(error);
 #endif
+  char* message = null;
   if (operation != null) {
     const char* format = "Failed to %s: %s";
     auto length = strlen(format) + strlen(operation) + strlen(error_text) + 1;
-    char* message = static_cast<char*>(malloc(length));
+    message = static_cast<char*>(malloc(length));
     if (message == null) FAIL(MALLOC_FAILED);
     snprintf(message, length, format, operation, error_text);
     error_text = message;
   }
   String* result = process->allocate_string(error_text);
+  free(message);
   if (result == null) FAIL(ALLOCATION_FAILED);
   return Error::from(result);
 }
