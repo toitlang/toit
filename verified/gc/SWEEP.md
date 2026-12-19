@@ -750,17 +750,22 @@ regression" may claim):
   drops a page refused to a trusted heap; 0 is the rule before. The
   system process's heap keeps every bound (the rule 0) unless
   `TOIT_SANDBOX_GC_WASTE_TAILS` is 1 or 2 in a VM built with CMake
-  TOIT_SANDBOX_RUST_GC_GEN, the setting under which its old pages' tails
-  count as waste (review of the bound rule, A6 (b): the system process's
-  out-of-memory restarts a device). After a refused page no evacuation is
+  TOIT_SANDBOX_RUST_GC_GEN (review of the bound rule, A6 (b): the system
+  process's out-of-memory restarts a device). The knob alone decides: its
+  old pages' tails are counted as waste only while generations are active
+  for that heap (the minor modes), so in `rust-sweep-all` or
+  `rust-evacuate-all` with the knob set the system process's heap gets the
+  bound rule without its tails counted. After a refused page no evacuation is
   chosen, forced or not. A sandboxed heap's bounds are the same under
   every value. The model-checked policy properties (harness
   `check_bound_rule`, the rule's value and the process kind symbolic: "a
   collection that tries hard compacts", "a collection for another process
   compacts", "a trusted heap at a bound the bound rule keeps compacts", "a
   sandboxed heap at a bound compacts", "the system process's heap at a
-  bound compacts unless its tails count as waste", "no evacuation right
-  after a refused page") restate the code's own conditions; the first,
+  bound compacts unless its tails count as waste" (in the `gc-rebuild-*`
+  jobs, built without generations, unconditional; with the knob:
+  `gc-sweep-tails`' `tails_system_rule`), "no evacuation right after a
+  refused page") restate the code's own conditions; the first,
   with the retry loops (*reviewed*), is what the claim rests on, the
   others are no evidence for it. Verdicts: (d) above. (The bound rule's
   passages of this section: in force since 2026-12-19 by independent
@@ -770,10 +775,13 @@ regression" may claim):
   of a cross-process, idle-process or floor collection, its process
   suspended) compacts the heaps it reaches (`SWEEP_OTHER`), and every
   full collection of a sandboxed heap while the system heap is below the
-  growth mark compacts (so does the system process's heap unless its
-  tails count as waste: *Per heap*). A trusted heap below the growth mark
-  compacts there only when it tries hard, is collected for another
-  process, or by the later rules (the bound rule, *Per heap*); otherwise
+  growth mark compacts (so does the system process's heap unless
+  `TOIT_SANDBOX_GC_WASTE_TAILS` is 1 or 2: *Per heap*). A trusted heap
+  below the growth mark compacts there only when it tries hard, is
+  collected for another process, is at a bound the bound rule keeps for it
+  (a page or an external allocation refused to it; for the system
+  process's heap every bound unless `TOIT_SANDBOX_GC_WASTE_TAILS` is 1 or
+  2), or by the later rules (*Per heap*); otherwise
   its sweeps return its empty pages and keep their fillers, the tails of
   its kept pages and its stacks' slack. What takes those back is a
   collection made for another process: a sandbox refused a page at the
@@ -787,8 +795,8 @@ regression" may claim):
   (`Scheduler::collect_idle_for_floor`, at most once a second). On hosts
   the simulated system heap counts the sandboxed heaps only
   (`Process::count_simulated_heap`): no collection of a trusted heap
-  changes what the floor and the growth mark see there. A heap that such a collection
-  does not reach (its process not preempted within the 1 s of
+  changes what the floor and the growth mark see there. A heap that such
+  a collection does not reach (its process not preempted within the 1 s of
   `Scheduler::gc`, or another cross-process collection under way) keeps
   the fillers of its last sweep, where compaction alone would have left
   none (it keeps its garbage either way). **Bound**: that heap's waste is
@@ -799,7 +807,8 @@ regression" may claim):
   The free tails of the kept pages (above their tops) are not in this
   waste; with generations the waste rule counts them for every heap with
   `TOIT_SANDBOX_GC_WASTE_TAILS=1` and for the system process's heap only
-  with `=2`. Measured (9.5, the large workloads with the default policy): at most
+  with `=2`. Measured (9.5, the large workloads with the default
+  policy): at most
   16.3 % of a heap's live plus waste bytes after a sweep, 6.6 % on
   average over 1035 sweeps of heaps above 2 MB. Stated as a measured
   bound, not a guarantee.

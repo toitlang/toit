@@ -85,7 +85,9 @@ development. With it the compiler
   output kept the task setters below, which the verifier rejected; since
   branch compiler/untrusted-task-stores they verify, and every program of
   the sandbox tests and of `tests/*.toit` that verifies at -O1 (628)
-  verifies at -O0 and runs untrusted with the same results. The device's
+  verifies at -O0 and runs untrusted with the same exit code and output
+  (but 5 whose outputs differ by design: random numbers, timestamps,
+  process ids, a class id). The device's
   verifier does not see the optimization level;
 - checks the program with the verifier as its last step: `toit.compile
   --untrusted -w` runs `toit.run --certify`, which infers the certificate

@@ -713,7 +713,10 @@ menu "Toit"
             collection. Measured on the classic ESP32 without WiFi or BLE:
             the least free memory at a collection 2.4-2.5 KB (rule 0:
             1.6-2.2; the C++ collector 3.5-4.1); the workloads' peaks
-            40-75 KB above rule 0. Driver allocation failures were not
+            40-75 KB above rule 0 (stage 11); in stage 12, with the
+            default environment below (A1h512): 1.6-2.5 KB (rule 0:
+            0.3-1.2; the C++ collector 5.9), the peaks 190-200 KB above the
+            default firmware (DEVICE-GEN.md section 70). Driver allocation failures were not
             measured; a product configuration needs a run with WiFi, TLS and
             a sandbox under memory pressure at once. Newly possible: a
             sandbox refused because a trusted heap that was not paused in

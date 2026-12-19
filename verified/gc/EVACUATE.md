@@ -1481,10 +1481,11 @@ behalf of another process, a bound: a refused page at the floor or by the
 system, a refused external allocation, the system below the growth mark,
 where for a trusted heap the bound rule drops the growth mark (and with
 its value 2 a refused page; SWEEP.md 6.1; the system process's heap keeps
-both unless its tails count as waste); the quota; a forced decision; below
-`TOIT_SANDBOX_GC_SWEEP_MIN_KB`). After a refused page no evacuation is
-chosen, forced or not: the sweep's waste rule decides (a forced
-evacuation sweeps). (The bound rule's
+both unless `TOIT_SANDBOX_GC_WASTE_TAILS` is 1 or 2); the quota; a forced
+decision; below `TOIT_SANDBOX_GC_SWEEP_MIN_KB`). After a refused page no
+evacuation is chosen, forced or not: the later rules decide as for a
+sweep (the quota, a forced decision, the minimum size, the waste rule; a
+forced evacuation sweeps). (The bound rule's
 sentences: in force since 2026-12-19 by independent review,
 `review-bound-rule/`.) Then,
 in the evacuate modes: if the last sweep's waste is at least max(1 page,
@@ -2060,7 +2061,8 @@ regression" may claim for the evacuate modes):
   system's memory: a page that can't be had ends the additions. The pages
   are taken from the trusted heaps' page pool first. Below the growth mark
   no heap takes target pages: a sandboxed heap compacts there (a bound;
-  so does the system process's heap unless its tails count as waste,
+  so does the system process's heap unless
+  `TOIT_SANDBOX_GC_WASTE_TAILS` is 1 or 2,
   SWEEP.md 6.1), and a trusted heap, for which the bound rule drops the
   growth mark, finds no room (`rust_evac_room`'s margin, the growth mark
   plus the start bytes, checked before the collection and per page; a

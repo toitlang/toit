@@ -474,7 +474,9 @@ or (c) changes the first; none of the options measured removes the second.
   `rust_sweep_decide`'s waste is the fillers plus the old pages' bytes above
   their used words.
   `=2`: the tails count for the system process's heap only
-  (`rust_sweep_tails_counted`; DEVICE-GEN.md section 63).
+  (`rust_sweep_tails_counted`; DEVICE-GEN.md section 63). With 1 or 2 the
+  bound rule also applies to the system process's heap (without the knob
+  it keeps rule 0; SWEEP.md 6.1).
 - Unchanged: `TwoSpaceHeap::collect`, `copying_allocate_slow` (the aged page
   is the current page with `copying_pages_since_gc_ = 1`: it counts as one
   young page, and the old-tail reopening at the limit, which needs

@@ -746,4 +746,5 @@ bounds named in SWEEP.md 6.1 and EVACUATE.md 9.8) and reviewed beyond
 them; the policy is
 model-checked (`gc-sweep-tails`; the policy groups of `gc-rebuild-sweep*`;
 the bound rule's properties, with the system process's exception, by the
-fast tier only, SWEEP.md 6.1 (d)) and measured.
+fast tier only, SWEEP.md 6.1 (d); "no evacuation right after a refused
+page": no verdict) and measured.
