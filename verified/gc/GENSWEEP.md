@@ -213,7 +213,9 @@ bytes, `page_clean`). Measured in section 6.3 (SWEEP.md gate criterion 3).
   `rust_sweep_decide` decides sweep / evacuation / compaction with every
   rule unchanged: try-hard compacts (the reason a heap's refusals are
   compaction's: the sweep review's F4), a heap collected for another
-  process compacts, bounds and quota compact, small heaps compact
+  process compacts, bounds and quota compact (for a trusted heap without
+  the growth mark: the bound rule, DEVICE-GEN.md stage
+  11, PROPOSED wording), small heaps compact
   (`SWEEP_MIN_KB`, 0 in the combined modes since section 8), the
   waste rule (and in the evacuate modes the evacuation rule with
   `rust_evac_room`'s quota and floor margin, the evacuation review's B4,
@@ -854,7 +856,15 @@ would only trade memory, of which the minor modes already hold more
 (8.4). Every rule the reviews require stands in `rust_sweep_decide`,
 unchanged text: try-hard compacts (F4), a heap collected for another
 process compacts, a bound or the quota compacts, `rust_evac_room` keeps
-the quota and the floor margin (B4-B6). To prefer memory over GC time on
+the quota and the floor margin (B4-B6). *Since stage 11 of DEVICE-GEN.md
+(branch `gc/bound-rule`; PROPOSED wording, SWEEP.md 6.1)*: the bound rule
+(`TOIT_SANDBOX_GC_BOUND_RULE`, default 1) drops one bound for TRUSTED
+heaps, the system below the growth mark (its value 2 also a page refused
+to the heap; after a refused page no evacuation either); on hosts without a floor
+and without a refused page (the measurements of this section) no
+decision changes (stage 11, section 64); with a floor (the simulated
+system heap below the growth mark) the trusted small heaps sweep where
+they compacted. To prefer memory over GC time on
 small heaps: `TOIT_SANDBOX_GC_SWEEP_MIN_KB=1024` (8.2 (b), 8.4).
 
 ### 8.4 Memory: peak pages against the C++ collector [measured]

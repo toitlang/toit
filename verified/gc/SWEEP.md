@@ -696,17 +696,37 @@ regression" may claim):
   90 % of the step at which the compacting collector refuses it and is
   refused at twice that step) and `sweep-test.toit`'s quota scenario found
   the compacting collector's step in their scenarios; a measurement, not
-  this argument. The other compaction rules (the quota, the
-  floor and the growth mark, a refused page, the waste trigger) are
-  optimizations; the model-checked property "a collection that tries
-  hard, is for another process or is at a bound compacts" restates the
-  code's own conditions and is no evidence for the claim.
+  this argument. The other compaction rules (the quota, the floor and the
+  growth mark, a refused page, the waste trigger) are optimizations, and
+  for a trusted heap the bound rule (`TOIT_SANDBOX_GC_BOUND_RULE`, default
+  1; verified/gc/DEVICE-GEN.md stage 11) drops one of them: the system
+  below the growth mark is no bound for a trusted heap's collection that
+  neither tries hard nor is made for another process (the waste rule
+  decides); the rule's value 2 drops a page refused to the heap too (a
+  measurement setting). After a refused page no evacuation is chosen. A sandboxed heap's bounds are unchanged. The
+  model-checked properties (the policy group of `gc-rebuild-sweep*` and
+  `gc-rebuild-evac*`, the rule's value symbolic: "a collection that tries
+  hard compacts", "a collection for another process compacts", "a trusted
+  heap at a bound the bound rule keeps compacts", "a sandboxed heap at a
+  bound compacts", "no evacuation right after a refused page") restate
+  the code's own conditions; the first is the one the claim rests on,
+  together with the retry loops (*reviewed*), and the others are no
+  evidence for the claim. [PROPOSED wording, stage 11: in force after the
+  independent review; the text before is quoted in
+  `opentoit-sandbox-artifacts/gc-gen-device/bound-rule/POLICY-TEXT-CHANGE.md`.]
 - *Across processes* the claim is weaker, and this is a real difference
   from compaction alone. A collection made for another process (a target
   of a cross-process, idle-process or floor collection, its process
   suspended) compacts the heaps it reaches (`SWEEP_OTHER`), and every
-  collection while the system heap is below the growth mark compacts (so
-  near the floor no new fillers are left). A heap that such a collection
+  collection of a sandboxed heap while the system heap is below the growth
+  mark compacts. A trusted heap below the growth mark compacts only by the
+  waste rule (the bound rule): a sandbox that needs memory there asks for
+  it (a refusal at the floor asks for a cross-process collection that
+  tries hard, `rust_gc_cross_due`; a start short of memory fails with
+  `CROSS_PROCESS_GC`, and its retry collects every process trying hard),
+  and those collections compact every trusted heap they reach; until then
+  a trusted heap's sweeps return its empty pages and keep their fillers,
+  within the waste bound below. A heap that such a collection
   does not reach (its process not preempted within the 1 s of
   `Scheduler::gc`, or another cross-process collection under way) keeps
   the fillers of its last sweep, where compaction alone would have left

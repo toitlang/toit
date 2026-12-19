@@ -25,7 +25,13 @@ The scenarios, each a run of the program below:
   quota     a sandbox near its heap quota with fragmented pages: with the
             waste trigger off, the policy compacts at the quota, and the
             program fits as it does with the compacting collector alone;
-            one that does not fit after a compaction is refused with both.
+            one that does not fit after a compaction is refused with both;
+  mark      the bound rule (TOIT_SANDBOX_GC_BOUND_RULE, verified/gc/
+            DEVICE-GEN.md stage 11): the kinds scenario in a trusted heap
+            while the (simulated) system heap is below the growth mark:
+            under rule 0 every collection compacts at the bound; under the
+            default rule the waste rule decides, the trace names the
+            relaxed decisions, and no collection compacts at the bound.
 Registered only with TOIT_SANDBOX_RUST_GC_SWEEP.
 */
 
@@ -221,14 +227,15 @@ main args:
     test-stack toit-run source
     test-sequence toit-run source
     test-quota toit-run source
+    test-mark toit-run source
   print "sweep-test OK"
 
 /// Runs the program with [what] [rounds] and the environment; returns the
 /// output's lines.
-run toit-run/string source/string what/string rounds/int env/Map -> List:
+run toit-run/string source/string what/string rounds/int env/Map --flags/List=[] -> List:
   environment := BASE-ENV.copy
   env.do: | key value | environment[key] = value
-  result := run-process [toit-run, source, what, "$rounds"] --timeout-ms=300_000 --environment=environment
+  result := run-process [toit-run] + flags + [source, what, "$rounds"] --timeout-ms=300_000 --environment=environment
   if result.exit-code != 0: print result.output
   expect-equals 0 result.exit-code
   return result.output.split "\n"
@@ -316,3 +323,30 @@ test-quota toit-run/string source/string -> none:
   expect-equals 1 refused-compact.size
   // Refused at the same point: the sweep's waste costs no live data.
   expect-equals refused-compact refused-sweep
+
+// The simulated system heap (1 MB) is below the growth mark (floor and
+// growth headroom 1 MB each) from the start, so every full collection of
+// the trusted heap is one below the mark.
+MARK-FLAGS ::= ["-Xsandbox_system_heap=1000000", "-Xsandbox_heap_floor=1000000", "-Xsandbox_growth_headroom=1000000"]
+
+test-mark toit-run/string source/string -> none:
+  env := {
+    "TOIT_SANDBOX_GC": "rust-sweep-all",
+    "TOIT_SANDBOX_GC_SWEEP_MIN_KB": "0",
+  }
+  old-env := env.copy
+  old-env["TOIT_SANDBOX_GC_BOUND_RULE"] = "0"
+  old := run toit-run source "kinds" 12 old-env --flags=MARK-FLAGS
+  new := run toit-run source "kinds" 12 env --flags=MARK-FLAGS
+  expect (old.any: it.starts-with "kinds OK 8")
+  expect (new.any: it.starts-with "kinds OK 8")
+  relaxed := new.filter: it.starts-with "[rust-sweep-relaxed] mark"
+  print "mark: rule 0 $(count old "sweep") sweeps, $(count old "compact reason=bound") at the bound; default rule $(count new "sweep") sweeps, $(count new "compact reason=bound") at the bound, $relaxed.size relaxed"
+  // Rule 0: below the growth mark every collection compacts.
+  expect-equals 0 (count old "sweep")
+  expect (count old "compact reason=bound") > 0
+  expect (old.every: not it.starts-with "[rust-sweep-relaxed]")
+  // The default rule: the mark is no bound for a trusted heap.
+  expect-equals 0 (count new "compact reason=bound")
+  expect (count new "sweep") > 0
+  expect relaxed.size > 0

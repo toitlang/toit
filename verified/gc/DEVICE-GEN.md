@@ -143,6 +143,26 @@ process out of memory like the in-place and the default collector's runs
 (the regime's). Upstream: `upstream/gc-on-scheduler-thread` (BLE and TLS
 paths), not pushed.
 
+**Stage 11** (sections 61-68, branch `gc/bound-rule`, there sections
+52-59; merged after stage 10 on `gc/device-combined`): the rule "a collection at a bound compacts" relaxed for
+TRUSTED heaps in common code: the bound rule (`TOIT_SANDBOX_GC_BOUND_RULE`,
+default 1) makes the system below the growth mark no bound for a trusted
+heap's collection that neither tries hard nor is made for another process;
+try-hard, another process, the quota, the floor, a refused page or
+external allocation still compact, and sandboxed heaps are unchanged. Five
+policy properties with the rule symbolic, model-checked (fast tier),
+mutants killed. Alone it gains 2-4 % on the classic ESP32: the waste rule,
+which counts the old pages' tails, compacts instead (stage 7's 1.04x
+assumed sweeps); rule 2 (a refused page too) gains nothing and escalates
+to try-hard. With the tails counted for the system process only
+(`WASTE_TAILS=2`), **A1h: 1.00-1.02x the default's GC cycles (A: 1.17-1.19x) and
++9.2 % wall time (A: +11.7 %)** (the measurement-patched binary of
+the same configuration: 1.06-1.08x, +7.9 %: layout), start memory and dl90
+as A, 40-55 KB more in the workloads' peaks; C6 0.82x, +1.4 %. Sub-page promotion: a
+shared promotion page fails `ev_ok`'s `mfree`; the smallest statement
+change (targets with a start offset, an evacuating minor driver) is 4-6
+agent-weeks; no prototype.
+
 Short version (section 9): the classic-ESP32 rig boards were absent, so
 the device runs are on the ESP32-C6 with a classic ESP32's free memory.
 The proved compacting collector alone costs 3.1-11x the C++ collector's
@@ -3314,3 +3334,539 @@ the end.
   (system-process restarts): BLE takes about 30 KB; not a collector
   question, but a 15-minute soak with BLE and the gendrv list is not a
   clean pass/fail test there.
+
+# Stage 11: the bound rule (branch `gc/bound-rule`)
+
+Branch `gc/bound-rule` from `gc/consolidated-slow` (d47f4ebe4). Stage 9
+(sections 45-51, the consolidated code on boards with the fixed image
+placement) is on `gc/consolidated-device` and in
+`opentoit-sandbox-artifacts/gc-gen-device/consolidated/`. Stage 10 was
+developed in parallel on `gc/off-thread`; on `gc/device-combined` both are
+merged and this stage's sections (52-59 on `gc/bound-rule`) are numbered
+61-68. Goal (owner, 2026-12-19): the proved collector becomes the
+default collector; close the gap to the C++ collector on the classic ESP32.
+This stage changes the reviewed rule "a collection at a bound compacts"
+(stage 7's largest item, section 41 item 1) for trusted heaps, in common
+code (hosts and devices), with model-checker properties and mutants;
+measures it on the classic boards; and re-evaluates sub-page promotion.
+Durable copy, scripts and logs:
+`opentoit-sandbox-artifacts/gc-gen-device/bound-rule/` (`README.md`, and
+`POLICY-TEXT-CHANGE.md`: the old and new policy wording for the review).
+
+## 61. What "a bound compacts" protects, per trigger [analysed]
+
+The guarantees, and what carries each (POLICY-TEXT-CHANGE.md section 1 has
+the long form):
+- **G1, per heap, "no refusal that compaction would have avoided"**: every
+  refusal follows the GC-and-retry loops' second attempt, which tries hard,
+  and `rust_sweep_decide(true, ...)` compacts. Carried by the try-hard rule
+  alone (the first sweep review's F4; SWEEP.md 6.1 calls every other
+  compaction rule an optimization).
+- **G2, across processes, "memory goes back when another process needs
+  it"**: whoever needs memory asks for a collection of the others (a sandbox
+  refused at the floor: `rust_gc_cross_due`, a cross-process collection
+  that tries hard; a sandbox start short of memory: `CROSS_PROCESS_GC`, the
+  retry tries hard; any process's second attempt; an idle-process
+  collection after a refused malloc), and a heap collected for another
+  process compacts (`SWEEP_OTHER`). Carried by `SWEEP_OTHER` and try-hard.
+  The growth-mark rule added a proactive part ("near the floor no new
+  fillers"), which matters only for a heap no such collection reaches.
+- **G3, the quota and floor invariants** (`heap_quota.h` (A)-(D),
+  `heap_quota_rust.cc` (E), the quota bound of docs/sandbox-guarantee.md):
+  accounting that holds for every kind of collection (H-GC-R and its
+  evacuating variant; target pages admitted page by page, (E0)). No
+  compaction rule carries them.
+- **G4, the sandboxed heaps' refusal step** (the refusal tests' tolerance):
+  carried by G1; the quota and floor compactions make the first attempt end
+  where compaction ends.
+
+| trigger | protects | a sweep gives it? | an evacuation? | stage 11 |
+|---|---|---|---|---|
+| try-hard | G1 | no | no | compacts |
+| collected for another process | G2 | no (compaction returns the most) | no (takes pages) | compacts |
+| the heap's own limit | nothing (never a bound) | yes | when the margin allows | waste/evacuation rules, as before |
+| the quota | G4 (attempt 1 as compaction's) | G1 yes (attempt 2 compacts) | no room | compacts, every heap |
+| the floor (sandboxed heaps only) | G4, G2 | - | - | compacts |
+| the system refused an external allocation | the requester needs system bytes now | G1 yes; kept | no | compacts |
+| below the growth mark, sandboxed heap | G4, G2 | - | - | compacts |
+| below the growth mark, **trusted** heap | G2's proactive part | yes: the sandboxes that need pages ask and get compactions; a sweep returns every empty page | none possible: `rust_evac_room`'s margin (growth mark + start bytes) is 0 there | **no bound** (rule 1): the waste rule decides |
+| a refused page, sandboxed heap | G4 | - | - | compacts |
+| a refused page, **trusted** heap | the heap's own allocation (attempt 1; the full collection owed after a reopened tail) | G1 yes: an emptied page is kept as the spare page and the retry allocates there; else the retry is refused again and attempt 2 compacts (the price: an escalation, section 63) | **no**: it would ask the system for target pages right after it refused one (review-consolidated-3 F4) | compacts under the default rule 1; **no bound** under rule 2 (measured, section 63: no gain, more escalations), never an evacuation |
+
+**The rule** (`rust_sweep_bound_rule`, `TOIT_SANDBOX_GC_BOUND_RULE`, default
+1, chosen by the measurements of section 63): for a trusted heap's full collection that neither tries hard nor is
+made for another process, 0 = every bound compacts (the rule before), 1 =
+the system below the growth mark is no bound, 2 = a refused page is no
+bound either. After a refused page no evacuation is chosen under any
+value, forced or not. Sandboxed heaps
+(and a heap without a process) keep rule 0 whatever the knob says. Not
+implemented: a follow-up compaction inside the collection when a sweep at
+a refused page frees no page; the retry's try-hard attempt is that check
+(section 63 measures how often it runs).
+
+## 62. Implementation and checks [code, model-checked, tested]
+
+**Code** (common code: hosts and devices, not under the experiment option):
+`src/sandbox_gc.cc` `TwoSpaceHeap::rust_sweep_decide` (the rule; the
+evacuation branch and the forced evacuation skip a refused page),
+`rust_sweep_bound_rule` (new), `rust_sweep_count_relaxed` (new: counts and,
+with `TOIT_SANDBOX_GC_SWEEP_TRACE=1`, traces `[rust-sweep-relaxed] mark|page
+sweep|compact|evacuate`; the summary gets a `relaxed:` line),
+`TwoSpaceHeap::collect` (one call to it); `two_space_heap.h`:
+`rust_sweep_relaxed_`; comments at the two reopening sites of
+`copying_allocate_slow`. The default device build (no proved collector) is
+unaffected; the experimental device builds get the rule through the same
+code (knob letters `0`/`1`/`2` of `fw-gen.sh`).
+
+The old pages' tails as waste get a third value: `TOIT_SANDBOX_GC_WASTE_TAILS=2`
+counts them for the system process's heap only (`rust_sweep_waste_tails_mode`,
+`rust_sweep_tails_counted`; section 63 says why).
+
+**Model checker** (ESBMC 8.6; the jobs' own `ACXX_WORK` under the
+worktree's `build/`; fast tier only, the machine at load 80-110, so the
+times are wall-clock inflated). `verified/cxx/harness/gc_rebuild.cc`: the
+single policy property "a collection that tries hard, is for another
+process or is at a bound compacts" is replaced by `check_bound_rule`, five
+properties with the rule's value symbolic (0-2, fixed per run) and the
+process kind any: (P1) "a collection that tries hard compacts" (G1's
+carrier), (P2) "a collection for another process compacts" (G2), (P3) "a
+trusted heap at a bound the bound rule keeps compacts", (P4) "a sandboxed
+heap at a bound compacts" (G4: sandboxed heaps unchanged under every rule
+value), (P5) "no evacuation right after a refused page"; checked after the
+collection in the sweep jobs and in the evacuation jobs' `check_policy`
+(the evacuation properties name the same kept bounds). Mutants
+(`mc-mutants/gc-rebuild.sh`), each a minimal defect of `rust_sweep_decide`:
+`-hard` (P1, existed), `-other` (P2, new), `-nopage` (the refused page no
+bound under any rule: P3, existed, re-targeted), `-mark-rule` (rule 0 does
+not keep the growth mark: P3, new), `-sandbox-rule` (the rule applied to
+sandboxed heaps: P4, new), `-evac-nopage` (the evacuation branch without the
+refused-page test: P5, new, slow tier: the evacuation jobs are all slow).
+`verified/cxx/harness/sweep_tails.cc` (`gc-sweep-tails`, its stand-in
+environment): the policy kind, the rule and whether the tails count are any
+values; its two properties are unchanged.
+**Verdicts** (fast tier, `run.sh gc-rebuild-sweep`, commit e425b506a; the
+checked text of `rust_sweep_decide` is the same at the branch head: the
+later changes are the rule's default, outside the extracted function, and a
+line inside `#ifdef TOIT_SANDBOX_RUST_GC_GEN`, which these jobs do not
+define; `logs/mc-gc-rebuild-sweep-fast.log`): `gc-rebuild-sweep/ILP32` **1643
+properties passed**; its mutants each violate exactly their property:
+`-hard` (P1), `-other` (P2), `-nopage` and `-mark-rule` (P3; `-nopage`
+first violated P4 too and was rechecked without it), `-sandbox-rule` (P4),
+and the unchanged `-window`, `-waste`, `-keep`, `-sentinel`, `-live`,
+`-roots`: run.sh "failures: 0, no verdict: 0". `gc-sweep-tails` (both
+widths, with its two mutants): both jobs pass (properties `tails_late`, `tails_only_more`; commit 83d34cd5a, with the tails mode 2), both mutants (`-small`, `-less`) violate their property at both widths (`logs/mc-gc-sweep-tails-fast.log`). Not run here (slow tier,
+for the next slow run): `gc-rebuild-sweep/LP64`, `gc-rebuild-sweep-two`
+(both widths), `-two-spare/ILP32`, `gc-rebuild-sweep-three` (both widths),
+every `gc-rebuild-evac*` job and mutant, among them the new
+`gc-rebuild-evac-nopage/ILP32` (P5). The mutant ledger
+(`mutation-check.sh --record`) is not updated: `-hard` and `-nopage`
+changed, `-other`, `-mark-rule`, `-sandbox-rule`, `-evac-nopage` are new.
+Other checks: `counter-access-check.sh` ok (82 accesses, all listed),
+`device-mc-check.sh` ok (with `mc-pitfall-check.sh` ok), `render.sh
+--check` ok (86 renderings), the verification epoch unchanged
+(`1a26eb71`, recorded).
+
+**The retry loop is not model-checked.** No `heap-quota-rust-*` family runs
+the three attempts: they check the accounting step of each entry point
+(GROW, EXTERNAL, REFUND, LIMIT), and the collection by its contract H-GC-R.
+"Every refusal follows a try-hard compaction" rests on (P1), model-checked,
+and on the loops in `interpreter_v2.cc`, `interpreter.cc`,
+`interpreter_run.cc` and `Scheduler::gc`, *reviewed* (as in SWEEP.md 6.1);
+the refusal tests measure it (below).
+
+**Host tests** (`build/host` with the proved collector's host options;
+`opentoit-sandbox-artifacts/gc-gen-device/bound-rule/logs/ctest-*.log`).
+- `tests/sandbox/rust-gc/sweep-test.toit`, new scenario *mark*: a trusted
+  heap with the simulated system heap below the growth mark from the start;
+  rule 0: 0 sweeps, 76 compactions at the bound; the default rule: 51
+  sweeps, none at the bound, 66 relaxed decisions traced. Passes.
+- Sandbox ctests (`ctest -R ^tests/sandbox/`, 216 tests) with
+  `TOIT_SANDBOX_GC_VERIFY=1`, `SWEEP_MIN_KB=0`, the default rule:
+  `rust-sweep-all` **216/216**, `rust-evacuate-all` **216/216**,
+  `rust-minor-evacuate-all` **215/216**: `tests/sandbox/cli/
+  large-array-chain-snapshot` timed out at its 120 s limit, and does so with
+  rule 0 too (`logs/ctest-lacs.txt`: 120.8 s rule 2, 121.4 s rule 0, the
+  machine at load 80-110): the verify mode's walks under load, not the rule.
+  The refusal tests (`sweep-refusal-test`, `evacuate-refusal-test`) are in
+  the 216 and pass: their refusal steps within their tolerance (they run
+  without a floor, where no decision changes). In these suites no decision
+  was relaxed (the hosts' default floor is 0; no trusted page refused).
+
+## 63. Classic ESP32: the rule, the waste rule, and the configuration chosen [measured]
+
+**Firmware and method.** Every firmware built from `gc/bound-rule-measure`
+(this branch's policy commits plus the two image-placement commits of
+`fix/image-cache-offset`, cherry-picked; `scripts/build-s11.sh`, one device
+build tree) and flashed with that branch's `tools/firmware.toit` (a
+snapshot, `FWTOOL`): every program image at 5 KB within the 16 KB cache way,
+as in stage 9. The default firmware `f2st` (C++ collector, statistics) and
+configuration A of stages 7-9 (`x-me-y0a25+ms.fs.pd@ysTkuF`: the evacuating
+combined mode, aging 25 %, the old pages' tails as waste, the three speed
+features, the stage-5 cuts) with knob letters: the bound rule `0`/`1`/`2`;
+`v` the waste divisor 2; `w` the tails not counted; `h` the tails counted
+for the system process only (`TOIT_SANDBOX_GC_WASTE_TAILS=2`). `w-` = with
+the measurement patch `why2.patch` (the reasons, never committed). The
+gendrv driver as in stages 7-9 (six trusted workloads, dl90, the sandboxed
+gc-strings and gc-worker), on e1 and e2; **every run after a full erase and
+flash** (the boards were shared: section 68). GC Mcyc = medians per board.
+
+**The rule alone gains 2-4 %; the waste rule takes its place.** With the
+patch (same patch, nearly the same layout), six trusted workloads, GC Mcyc
+(x the default), e1 / e2, 2-3 runs per board:
+
+| configuration | e1 | e2 | wall s e1 / e2 | service20x2 per run: compactions by bound / waste / try-hard; sweeps |
+|---|---|---|---|---|
+| w-A0 (the rule before) | 1,987 (1.27) | 2,016 (1.29) | 50.38 / 50.57 | 184 / 6 / 2; 24 |
+| w-A1 (growth mark relaxed) | 1,907 (1.22) | 1,934 (1.24) | 50.12 / 50.21 | 55 / 43 / 6; 80 |
+| w-A2 (also a refused page) | 1,947 (1.24) | 1,935 (1.24) | 50.34 / 50.29 | 0 / 91 / 12; 72 |
+| w-A1v (rule 1, waste divisor 2) | 1,842 (1.18) | 1,820 (1.17) | 49.76 / 49.74 | 54 / 40 / 10; 78 |
+| w-A2v | 1,863 (1.19) | 1,866 (1.19) | 49.81 / 49.85 | 0 / 90 / 12; 76 |
+| w-A1w (rule 1, tails not waste) | 1,755 (1.12) | 1,701 (1.09) | 49.35 / 49.07 | 76 / 2 / 28; 127 |
+| w-A2w | 1,747 (1.12) | 1,730 (1.11) | 49.33 / 49.33 | 0 / 36 / 40; 192 |
+| w-A0h (rule 0, tails for the system process only) | | 1,948 (1.25) | / 49.89 | 97 / 0 / 0; 18 |
+| **w-A1h** (rule 1, tails for the system process only) | 1,658 (1.06) | 1,692 (1.08) | 48.27 / 48.52 | 72 / 2 / 11; 74 |
+
+(Reasons from the GCWHY lines, both boards' runs averaged; lines the other
+core garbled are dropped: about one in ten for service20x2.
+`logs/explore-summary.md`, `logs/explore-reasons.txt`.)
+
+Reading:
+- **Relaxing the bound moves the compactions to the waste rule.** Below
+  the growth mark the rule-0 compactions of service20x2 (184 per run)
+  become, under rule 1, 55 compactions at the remaining bounds (refused
+  pages), 43 by the waste rule and 80 sweeps; under rule 2, 91 by the waste
+  rule. The waste rule counts the old pages' free tails (A's
+  `WASTE_TAILS=1`, SMALLHEAPS.md (P)): with whole-page promotion every
+  small heap has at least a page of tails, so the waste rule's threshold,
+  max(1 page, kept / 8), is met at nearly every full collection. Stage 7's
+  estimate (A at about 1.04x, section 40) assumed the bound compactions
+  would sweep; they compact by the waste rule instead: rule 1 alone gains
+  2-4 %.
+- **Rule 2 gains nothing over rule 1 and escalates.** Its sweeps at a
+  refused page often empty no page, the retry is refused again, and
+  attempt 2 compacts every heap (try-hard 2 per run under rule 0, 6 under
+  rule 1, 12 under rule 2; with the tails off 28 against 40). So the
+  default is rule 1 (commit 64b165c61).
+- **Neither change alone, both together.** Rule 0 with the tails for the
+  system process only (w-A0h) is 1.25x: below the mark the bound compacts
+  first, whatever the waste rule says. Rule 1 with the tails as before
+  (w-A1) is 1.22-1.24x. Rule 1 with the tails off (w-A1w) is 1.09-1.12x,
+  but the system process then keeps its sparse promoted pages: 85.5 KB
+  free at the driver's start against 102-104 KB (the system heap 10 pages
+  against 6), and dl90 runs out of memory. **Rule 1 with the tails counted
+  for the system process only (A1h): 1.06-1.08x, the start memory of A
+  (102 KB), dl60 and dl90 complete.** The tails rule keeps the long-lived
+  system heap dense; the workloads' heaps sweep below the mark.
+
+**A build hazard, found and corrected.** The first "unpatched" A1h firmware
+was the binary of w-A1h: built right after it with the same Kconfig string,
+it recompiled nothing (`fw.sh` restores the patched files from the worktree
+with their old modification times, older than the patched objects), and an
+A0h built the same way recompiled one file against objects of the patched
+headers and stopped at boot with a LoadProhibited exception in
+`ObjectHeap::retrying_primitive` (three runs on e2; `logs/broken0h-*`, a
+field-offset mismatch between objects, not the collector: the same
+configuration built from an empty tree runs). Those firmware's runs are
+kept as `logs/why2bin-*` and `logs/broken0h-*` and used only as runs of
+w-A1h; A1h and A0h were rebuilt from an empty build tree (`build-s11.sh`
+FRESH=1: 175 files compiled each; toit.bin 1,499,696 B for both, the same
+size). Every other firmware of this stage
+was built after a firmware with another Kconfig string (181-197 files
+compiled, sizes consistent).
+
+**The chosen configuration against the default and A, without the patch**
+(each run after a full erase and flash; `logs/tables-s11.md`). A1h ran 3 times
+on each board (the A0h control could not be run in this stage: the other
+agent held both boards for most of its last hour; A0 and A1h differ by 16
+B, and the sandboxed workloads serve as the control):
+
+| | default firmware (`f2st`) | A, the rule before (`A0`) | **A1h** (rule 1, tails for the system process only) |
+|---|---|---|---|
+| GC Mcyc, six trusted (x default) | e1 1,565 / e2 1,562 | e1 1,838 (1.17) / e2 1,853 (1.19) | **e1 1,601 (1.02) / e2 1,569 (1.00)** |
+| GC Mcyc, gc-strings / gc-worker (sandboxed) | 42 / 428 | 59-60 / 615-618 | 60-61 / 611-614 |
+| wall s, six trusted: median of 6 (min-max) | 44.88 (44.76-45.06) | 50.14 (49.89-50.21), +11.7 % | **49.02 (48.80-49.11), +9.2 %** |
+| longest collection ms (six / all) | 12.3 / 16.6-16.8 | 22.7 / 31.1-31.3 | 22.8 / 30.9-31.0 |
+| free at the driver's start KB | 107.9-108.0 | 103.6 | 103.6 |
+| least free at a collection KB | 3.5-4.1 | 1.6-2.2 | 2.4-2.5 |
+| sum of the workloads' peaks KB | 428 | 544-564 | 600-620 |
+| dl60 / dl90 completed (of 6) | 6 / 0 | 6 / 6 | 6 / 6 |
+| toit.bin B | 1,467,120 | 1,499,680 (+31.8 KB) | 1,499,696 (+31.8 KB) |
+
+So against the default firmware the chosen configuration is at 1.00-1.02x
+the GC cycles (A: 1.17-1.19x; stage 9's A 1.15-1.16x) and +9.2 % wall time
+(A: +11.7 %; stage 9: +12.5 %); it holds about 40-75 KB more in the sum of
+the workloads' peaks than A (it sweeps where A compacted: the memory the
+rule trades for time) and 170 KB more than the default; the least free
+memory at a collection, the start memory, the longest pause and dl60/dl90
+as A.
+
+Per workload (e1; GC Mcyc per run, average of the runs, x the default;
+collections per run: C++ scavenges / mark-compacts; proved minor /
+compactions / sweeps):
+
+| workload | default | A (rule 0) | A1h |
+|---|---|---|---|
+| dl30 | 341: 1,665 / 81 | 362 (1.06): 382 / 93 / 6 | 213 (0.62): 282 / 30 / 41 |
+| dl60 | 420: 1,634 / 82 | 311 (0.74): 198 / 48 / 2 | 277 (0.66): 191 / 36 / 12 |
+| alloc30 | 192: 1,684 / 0 | 230 (1.20): 825 / 0 / 1 | 188 (0.98): 681 / 0 / 2 |
+| steady40 | 30 | 37 (1.24) | 32 (1.06) |
+| alloc20x3 | 395: 2,541 / 4 | 475 (1.20): 1,253 / 21 / 2 | 489 (1.24): 1,251 / 8 / 10 |
+| service20x2 | 155-188: 506 / 17 | 465 (2.5): 422 / 225 / 24 | 443 (2.4): 381 / 144 / 92 |
+| gc-strings / gc-worker (sandboxed: no policy change) | 42 / 428 | 58 / 618 | 60 / 612 |
+
+Reading: the gain is dl30, dl60, alloc30 and steady40: their full
+collections below the growth mark sweep (dl30: 93 -> 30 compactions, 41
+sweeps), and the containers' tails no longer force compactions; alloc30
+falls to the default's cycles (0.98x). service20x2 moves 80 compactions per
+run to sweeps, but its sweeps keep nearly every page (0.67 against 1.0-1.26
+Mcyc per collection) and it escalates to try-hard more often (11 per run
+against 2 in the w- runs): 2.5x -> 2.4x; alloc20x3 unchanged (its cost is
+the aging minor collections). The sandboxed controls are equal (60 / 612
+against 58 / 618): A0 and A1h differ by 16 B. **The wall time moves less
+than the GC cycles**: the patched binary of the same configuration (w-A1h,
+1.06-1.08x GC cycles) ran the six workloads in 48.3-48.5 s, the unpatched
+A1h (1.00-1.02x) in 48.8-49.1 s: the mutator's flash-cache layout (stages 7 and
+9: 1-4 % between firmware that differ in code and rodata) is as large as
+the policy's effect on the wall time.
+
+## 64. Hosts: GENSWEEP.md 8's small and multi-process workloads [measured]
+
+`scripts/host-small.sh` (`logs/host-small.txt`): `small-load.toit` alloc
+100 KB x 40, alloc 200 KB x 20 in 3 processes, steady 200 KB x 40, service
+100 KB x 20 with 2 clients; `rust-minor-evacuate-all` and
+`rust-minor-sweep-all`; rule 0 against rule 2 (2 includes 1's relaxation);
+2 repetitions; without a floor (the hosts' default) and with the simulated
+system heap below the growth mark from the start (`-Xsandbox_system_heap=1MB
+-Xsandbox_heap_floor=1MB -Xsandbox_growth_headroom=1MB`).
+- **Without a floor no decision differs**: the same numbers of minor and
+  full collections, sweeps, evacuations and waste compactions under both
+  rules in every single-process run (alloc 100: 1,216 minor, 465 full: 285
+  sweeps, 180 evacuations, evacuate mode), and within the multi-process
+  runs' own run-to-run spread (3 x alloc 200: 366-380 full collections).
+  No collection was relaxed (`relaxed:` lines absent): the growth mark
+  needs a floor, and no trusted page was refused.
+- **With the floor**, rule 0 compacts every full collection at the bound
+  (alloc 100: 597 compactions; 3 x alloc 200: 460; service: 207); rule 2
+  makes them the waste rule's (alloc 100: 253 sweeps and 144 waste
+  compactions of 397 full collections; 3 x alloc 200: 209-222 sweeps of
+  253-270; service: 53 of 79-80), the decisions of the runs without a
+  floor in the sweep mode; in the evacuate mode no evacuation below the
+  mark (the room margin).
+- **Instruction counts were not measured**: this machine has no `perf`,
+  and GENSWEEP.md 8's counter glue (`mk-msrc.sh`) was not rebuilt; the
+  microseconds of the GC lines vary by 2-3x between identical decisions at
+  the machine's load of 80-110 and are not reported. Since the decisions
+  without a floor are the same, the hosts' instruction counts of GENSWEEP.md
+  8 stand for the default configuration [inferred from the decisions].
+
+## 65. Soaks and the ESP32-C6 [measured]
+
+**Soaks** (15 minutes each, `gendrv-soak.toit`, the same time on two boards;
+`scripts/soaksum.sh`, `logs/e[12]-*-soak-r1.txt`):
+
+| soak | board | rounds | dl60 out of memory | dl90 out of memory | restarts, crashes | least free at a collection KB | free after a round KB (first -> last) | GC Mcyc |
+|---|---|---:|---:|---:|---|---:|---|---:|
+| A (rule 0) | e2 | 13 | 2 | 13 | 0, 0 | 0.0 | 106 -> 81 | 45,214 |
+| **A1h** | e1 | 14 | 1 | 14 | 0, 0 | 1.9 | 106 -> 77 | 42,926 |
+| w-A1h (the measurement-patched binary: section 63) | e1 | 14 | 3 | 14 | 0, 0 | 1.7 | 105 -> 75 | 43,929 |
+| (stage 9: the default) | e1 | 16 | 6 | 17 | 0, 0 | 1.6 | 115 -> 86 | 35,108 |
+
+No restart, panic, Guru Meditation or stack overflow; out of memory only in
+dl60 and dl90, as before; A1h runs one round more in the 15 minutes and
+drifts 29 KB over its 14 rounds (A: 25 KB over 13), and runs out of
+memory in dl60 once (A: twice; the patched binary three times).
+
+**ESP32-C6** (`...5959032636`, `gendrv-c6` with the ballast to 128 KB free,
+160 MHz, 3 runs each; `A0` and `A1h` of the same size, so the same layout):
+
+| | default `f2st` | A (rule 0) | A1h |
+|---|---|---|---|
+| GC Mcyc, six trusted (x default) | 885 | 810 (0.92) | **726 (0.82)** |
+| GC Mcyc, gc-strings / gc-worker | 21 / 301 | 31 / 350 | 31 / 349 |
+| wall s, six trusted (runs) | 46.20 46.17 46.17 | 47.54 47.62 47.68 (+3.2 %) | **47.27 46.71 46.82 (+1.4 %)** |
+| longest collection ms (six / all) | 14.9 / 20.9 | 25.5 / 35.6 | 24.6 / 34.9 |
+| least free at a collection KB | 13.8 | 18.6 | 18.7 |
+| sum of peaks KB | 432 | 628 | 652 |
+| dl60 / dl90 completed (of 3) | 3 / 0 | 3 / 3 | 3 / 3 |
+
+Per workload A -> A1h: dl30 0.63 -> 0.49x, dl60 0.68 -> 0.63x, alloc30 1.21
+-> 0.67x, steady40 0.65 -> 1.03x, alloc20x3 1.25 -> 1.28x, service20x2 1.56
+-> 1.62x (the C6 with 128 KB free runs above the growth mark more often:
+A already sweeps or evacuates there; A1h's gain is the sweeps below the
+mark and the containers' tails).
+
+## 66. Promotion granularity with the rule changed [measured, analysed]
+
+**How much whole-page promotion still costs** (classic ESP32, `w3-A2`:
+A with rule 2 and the measurement patch `why3.patch`, which counts per
+heap the promoting minor collections (those that did not keep their page
+young), the pages they promoted, the bytes those pages held and the young
+bytes they collected; e1, 2 runs summed; `scripts/why.sh`, `logs/tables-s11.md`):
+
+| workload | minor collections | promoting | pages promoted (per promoting minor) | fill of the promoted pages | bytes promoted KB | free tails left KB | old-space growth / bytes promoted |
+|---|---:|---:|---|---:|---:|---:|---:|
+| dl30 | 658 | 638 | 1,130 (1.77) | 60 % | 2,694 | 1,826 | 1.68 |
+| dl60 | 388 | 378 | 716 (1.89) | 59 % | 1,703 | 1,161 | 1.68 |
+| service20x2 | 668 | 569 | 1,025 (1.80) | 73 % | 2,983 | 1,117 | 1.37 |
+| alloc20x3 | 2,504 | 69 | 74 (1.07) | 40 % | 118 | 178 | 2.51 |
+| alloc30 | 1,662 | 7 | 11 (1.57) | 67 % | 29 | 15 | 1.51 |
+| steady40 | 556 | 10 | 16 (1.60) | 87 % | 56 | 8 | 1.15 |
+| gc-strings / gc-worker (sandboxed) | 7 / 10 | 7 / 10 | 7 / 10 (1.00) | 70 / 83 % | 20 / 33 | 8 / 7 | 1.43 / 1.21 |
+
+
+Reading: where minor collections promote (dl30, dl60, service20x2: 85-97 % of
+them), every promoted page is 59-73 % full, so the old space grows by
+1.37-1.68 times the bytes it receives; the C++ collector's old space grows by
+the bytes it promotes (a bump and free-list allocator), and it promotes
+only what survived two scavenges, so its growth per young byte is lower
+still [not measured on the device: the default firmware's statistics do not
+count promoted bytes; on hosts SMALLHEAPS.md 2 found 3 kB per MB against
+18 kB]. Where aging works (alloc20x3, alloc30, steady40: 96-99 % of the
+minor collections keep their page young) promotion is rare and whole-page
+promotion costs little memory; there the cost is the aging collections
+themselves (alloc20x3's 1,239 minor collections per run cost 513 Mcyc
+against 2,541 scavenges at 385, section 63). With the stage-11 policy
+(section 63) the remaining gap is service20x2 (2.4x: about 240 full
+collections per run against the C++ collector's 18) and alloc20x3 (1.24x:
+the aging minor collections).
+
+**The routes, re-evaluated with 4 KB pages and today's proved pieces**
+(SMALLHEAPS.md section 3: (a) survivors evacuated into the last old page's
+tail, (b)/(c) a mid-page young boundary, 6-10 agent-weeks each). The
+question asked: can the survivors go into the old space's free room with
+the evacuation's proved copy and update (`evcopy`, `evupdate`, `evst`), the
+sweep (`gsweep`) and the minor chain's theorems, without the statement
+changes SMALLHEAPS.md priced?
+
+- *Targets as they are stated.* `evplace::ev_ok` sends every evacuated
+  object to a page `dpg < c.nf` of the from table with `mfree(h, mk, dpg)`
+  (no marked object on it); `evst::sel_ok` takes as targets exactly the
+  pages whose top after the sweep phase is 0, and `evshared::tdense` fills
+  a target densely from offset 0 (`dstart(ds, pl, p, 0)`;
+  `evcopy::lemma_top0_mfree`). An old page's free tail is none of this: the
+  page is not in a minor collection's from table, and its prefix holds
+  objects.
+- *A shared "promotion page" P in the from table* (the brief's idea: one
+  whole page owned by the old space, kept open across minor collections,
+  its prefix old objects). Put into the minor collection's from table, P's
+  prefix objects are from-space objects of the collector's heap. The minor
+  collection marks only what its roots (stacks, gathered remembered slots)
+  reach, and old-to-old references are not traced, so most of P's prefix
+  is UNMARKED: `mfree(P)` would hold, but the sweep phase would make those
+  live old objects fillers (P's top after the sweep is its last marked
+  object's end), and a target is filled from offset 0 over them. Marked
+  instead (the glue hands every prefix object to the collection as a root:
+  at most one page of objects, traced again each minor collection, as
+  aging traces its kept page), they keep their place (`ev_ok`'s kept
+  clause) and `mfree(P)` is false: P is no target. **So `mfree` is not
+  satisfiable in a useful way: either the prefix is dead to the collector
+  or P is no target.**
+- *The smallest statement change found*: targets that may hold marked
+  objects below a start offset. (1) `ev_ok`'s target clause "`mfree(dpg)`"
+  becomes "every marked object of `dpg` lies below `start(dpg)`, and the
+  evacuated objects above it"; `sel_ok` takes pages whose top after the
+  sweep phase is below the page's last word, with `start(p) = tup0[p]`;
+  `tdense` from `start(p)` instead of 0; `evcopy`'s bump allocator starts
+  there (`lemma_top0_mfree` becomes "below the start, the swept objects");
+  the line-word tag `TG_MARK` of a target page must not clash with a page
+  that also keeps objects (a target's line words are written by the tag;
+  a swept page's line words are not read after the sweep: to be checked
+  in the proof, not assumed). (2) A minor driver over the evacuating
+  collection: from table = the young pages plus P, P's prefix objects as
+  roots (so marked and kept), the young pages all evacuated (`ev`), P and
+  fresh pages as targets; `gmin`'s reduction (gather, the shadow, scatter)
+  and `gscan`'s `lemma_old_words` reused; a new end-to-end theorem (the
+  `gspec` of this driver) and the next old space's tiling (P's tiling
+  extended by a dense run: `tiling::lemma_otiled_append`'s shape). (3)
+  T2's relinking sentence (no page kept young; P stays the promotion page,
+  overflow into fresh pages), E6's `old_ok` citation, E8 ("the young pages
+  are the from-space" gains P), and the gen-glue model-checker jobs.
+  Change (1) is useful on its own: a full evacuation could then fill the
+  free tails of kept pages (less waste after an evacuation).
+- *Estimate*: (1) 1-2 agent-weeks (evcopy's allocation and density proof
+  with an offset; the other `ev*` modules take `start` as a parameter);
+  (2) 2-3 agent-weeks (the driver and its chain theorem; the reduction
+  exists); (3) about a week (texts, glue, jobs, device measurement):
+  **4-6 agent-weeks** against SMALLHEAPS.md's 6-10 for (a), because P stays
+  a page of the from table (no destination outside it, `dpg < c.nf` holds)
+  and the copy and update are proved. Not days: **no prototype was made**.
+- *What it would buy* (an estimate from the counts above, not measured):
+  a promotion page removes the tails: the old space of dl30, dl60 and
+  service20x2 would grow by the promoted bytes instead of 1.37-1.68 times
+  them, so their limit and page-refusal full collections fall by roughly a
+  quarter to two fifths; for service20x2 (about 270 of its 460 Mcyc are
+  full collections under the stage-11 policy) that is about -70 to -110
+  Mcyc, 2.4x to about 1.9-2.0x the default; aging could then be switched
+  off, whose re-traced survivors are alloc20x3's gap (its minor
+  collections at 0.41 against a scavenge's 0.15 Mcyc), if the promotion
+  page keeps the small heaps' limits from filling (not measurable without
+  the prototype). Six trusted workloads: from 1.02x to roughly 0.90-0.95x
+  the default's GC cycles [estimate].
+
+## 67. What is unproved, with the plans [plan]
+
+The bound rule is policy: nothing of it is a proved statement, and no
+proved statement changed in this stage. Its parts and their backing:
+
+| part | backing now | plan |
+|---|---|---|
+| (P1)-(P4) of `rust_sweep_decide` (try-hard, another process, the kept bounds, sandboxed heaps) | *model-checked*, one page ILP32 (fast tier), the rule symbolic; mutants killed | the slow tier's sweep and evacuation jobs (listed in section 62) at the next slow run: no harness change needed |
+| (P5) no evacuation after a refused page | *model-checked* only by the slow evacuation jobs (none run here); *reviewed* | `gc-rebuild-evac/ILP32` and `gc-rebuild-evac-nopage/ILP32` at the next slow run (about 40 min and 30 min CPU) |
+| "every refusal follows a try-hard compaction" (G1) | (P1) model-checked; the retry loops *reviewed*; the refusal tests *tested* | a model-checker job of the loop itself: `v2_allocate`'s three attempts and `Scheduler::gc`'s try-hard path extracted, `TwoSpaceHeap::collect` reduced to `rust_sweep_decide` plus a stub of the collection, the allocation any result; property "an allocation returns null only after a collection of its heap with `try_hard` that compacted". About 2-3 days (the scheduler's locks and the preemption wait are the hard part: stubbed as the cross-process path being taken or not, any) |
+| G2's proactive part, weakened for trusted heaps below the growth mark | *reviewed*: the sandboxes' own requests (floor refusal, start short of memory) compact the trusted heaps they reach; *tested*: `sweep-test`'s mark scenario (decisions), the device runs (no sandbox start or growth failed: gcload's two sandboxed workloads ran in every run) | a host test with a sandbox that must start below the growth mark while a trusted heap sweeps (the start's `CROSS_PROCESS_GC` retry then compacts it): a day |
+| `TOIT_SANDBOX_GC_WASTE_TAILS=2` | a waste-rule optimization (no guarantee rests on it); *model-checked*: `gc-sweep-tails` (the tails change nothing outside the waste rule and only add waste), with "whether they count for this heap" any value | none needed |
+| the device configuration (the combined evacuating mode, aging, the speed features, the stage-5 cuts) | experimental build only (Kconfig `TOIT_SANDBOX_RUST_GC_EXPERIMENT`); its texts are the hosts' (PROPOSED T1/T2 and the sweep and evacuation texts, in force for hosts since 2026-12-19) | making it the default collector needs the device build of the minor, sweeping and evacuating collections out of the experiment option (CMake/Kconfig and the texts' scope: SWEEP-EVACUATE "Where it runs", T1/T2 section 0), the model-checker jobs' device variants for the combined glue (`device-mc-check.sh` lists the families), and the main line's decision on the configuration (this stage's A1h) |
+| sub-page promotion (section 66) | design only | 4-6 agent-weeks: the target offset in `ev_ok`/`sel_ok`/`tdense`/`evcopy` (1-2), the evacuating minor driver and its chain theorem (2-3), texts, glue, jobs (1) |
+
+## 68. Changes, boards, what remains
+
+**Commits on `gc/bound-rule`** (no proved statement, no Verus file, no
+assumption text in CONTRACTS.toml/TRUSTED.md changed; the PROPOSED policy
+wording in SWEEP.md 6.1, EVACUATE.md 9.2/9.8, GENSWEEP.md 2.4/8.3, for the
+review): e425b506a (the rule, harness, mutants), ec3853db4 (the relaxed
+trace, sweep-test's mark scenario), 0c8b31c9c (sweep-tails stand-in,
+texts), 83d34cd5a (`WASTE_TAILS=2`), 64b165c61 (default 1), and the
+DEVICE-GEN.md commits. **Functions changed** (for the integration and the
+off-thread line): `src/sandbox_gc.cc` `TwoSpaceHeap::rust_sweep_decide`,
+`TwoSpaceHeap::collect` (one call), new `rust_sweep_bound_rule`,
+`rust_sweep_count_relaxed`, `rust_sweep_waste_tails_mode`,
+`rust_sweep_tails_counted` (and `rust_sweep_waste_tails` now reads the
+mode), the summary print (`rust_sweep_summary`), comments in
+`copying_allocate_slow`; `two_space_heap.h`: `rust_sweep_relaxed_`;
+harnesses `gc_rebuild.cc`, `sweep_tails.cc`; `mc-mutants/gc-rebuild.sh`,
+`model-check-jobs.sh` (one slow mutant), `run.sh` (one mutant's search
+string follows a changed comment); `tests/sandbox/rust-gc/sweep-test.toit`.
+The measurement branch `gc/bound-rule-measure` (the policy commits plus the
+two image-placement commits) is not for merging.
+
+**Measurement only, never committed**: `scripts/why2.patch`, `why3.patch`
+(the reasons and promotion counters), the knob letters of `fw-gen.sh`.
+
+**Boards and coordination.** e1, e2 (classic ESP32) and the C6
+`...5959032636` under the shared lease (`~/tmp/esp32-use`, owner
+`agent2-boundrule`; one claim per capture, renewed every 2 minutes by a
+heartbeat tied to a marker file, released at the capture's end; no renewal
+failed), the lines in `~/tmp/esp32-use2.txt` (a note there names this
+owner; the off-thread agent writes to the same file as `agent2-offthread`).
+`~/tmp/esp32-use1.txt` (the other agent) showed no use today. The
+off-thread agent used e1, e2 and the C6 in between our captures all day;
+twice (09:56-10:03 UTC) it flashed its firmware between two of our
+captures, and our runs r3 of `w-A0` then ran ITS firmware after our reset
+(no GCWHY or GCGEN2 line): those two logs are kept as `logs/otherfw-*` and
+not used; from then on every run flashes after a full erase
+(`run-gen.sh` FLASHALL). Every flash after `guard.sh` (allow-list, chip
+type and MAC); no WiFi, no BLE, no flash read or dump. **Left erased** (esptool erase-flash, no read): the C6 at
+11:41 UTC, e2 at 12:59 UTC, e1 at 13:20 UTC; no lease held at the end. The
+other C6, the H2, the CH340 device and the FTDI probe were not touched.
+
+**What remains.**
+- The slow-tier jobs of section 62, and the mutant ledger.
+- The device configuration as the default collector: out of the
+  experiment option (section 67).
+- service20x2 (2.5x the default's GC cycles) and alloc20x3 (1.3x): the
+  first is whole-page promotion's old-space growth (section 66), the
+  second the aging minor collections' cost; sub-page promotion (4-6
+  agent-weeks) addresses both.
+- The layout noise between firmware of different code size (section 63):
+  a measurement method that equalises it (the A0h control of this stage,
+  or `RPAD` as in stage 7) for every comparison.

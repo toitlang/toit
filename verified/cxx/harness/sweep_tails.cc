@@ -45,10 +45,10 @@ namespace toit {
 
 enum { WHY_NONE, WHY_LIMIT, WHY_FLOOR, WHY_GROWTH, WHY_SOFT, WHY_NOPAGE, WHY_OOM };
 
-static bool refused_h, has_max_h, suspended_h, owner_h, tails_h, gen_h, active_h, evac_h;
+static bool refused_h, has_max_h, suspended_h, owner_h, tails_h, gen_h, active_h, evac_h, untrusted_h, counted_h;
 static word max_h, floor_h, free_h, headroom_h;
 static uword external_h, size_h, min_h, div_h, ediv_h, room_h;
-static int force_h, step_h;
+static int force_h, step_h, rule_h;
 
 class ObjectHeap {
  public:
@@ -58,8 +58,16 @@ class ObjectHeap {
   uword external_memory() const { return external_h; }
 };
 
+class PrimitivePolicy {
+ public:
+  bool is_untrusted() const { return untrusted_h; }
+};
+
+static PrimitivePolicy the_policy;
+
 class Process {
  public:
+  const PrimitivePolicy* policy() const { return &the_policy; }
   bool is_suspended() const { return suspended_h; }
   static word sandbox_heap_floor() { return floor_h; }
   static word system_free_bytes() { return free_h; }
@@ -69,13 +77,18 @@ class Process {
 static ObjectHeap the_object_heap;
 static Process the_process;
 
-// The knobs of the policy (sandbox_gc.cc): any values, fixed per run.
+// The knobs of the policy (sandbox_gc.cc; the bound rule 0 .. 2, any trust
+// kind): any values, fixed per run.
 static int rust_sweep_force() { return force_h; }
 static int rust_sweep_cycle_next() { return step_h; }
 static uword rust_sweep_min_bytes() { return min_h; }
 static uword rust_sweep_waste_div() { return div_h; }
 static uword rust_evac_div() { return ediv_h; }
 static bool rust_sweep_waste_tails() { return tails_h; }
+static int rust_sweep_bound_rule() { return rule_h; }
+// Whether the tails count for this heap (TOIT_SANDBOX_GC_WASTE_TAILS=2: the
+// system process's heap only): any value, fixed per run.
+static bool rust_sweep_tails_counted(Process*) { return counted_h; }
 
 class TwoSpaceHeap {
  public:
@@ -93,6 +106,7 @@ class TwoSpaceHeap {
   uword rust_sweep_kept_ = 0;
   bool rust_evac_ = false;
   uint8 rust_sweep_reason_ = 0;
+  uint8 rust_sweep_relaxed_ = 0;
 };
 
 #include "sweep_tails.inc"
@@ -113,6 +127,9 @@ int main() {
   gen_h = nondet_bool();
   active_h = nondet_bool();
   evac_h = nondet_bool();
+  untrusted_h = nondet_bool();
+  counted_h = nondet_bool();
+  rule_h = nondet_int();
   max_h = nondet_long();
   floor_h = nondet_long();
   free_h = nondet_long();
@@ -129,6 +146,7 @@ int main() {
   // step 0 .. 2; the divisors at most 64, as gc_rebuild.cc).
   CXXV_ASSUME(0 <= force_h && force_h <= 4);
   CXXV_ASSUME(0 <= step_h && step_h <= 2);
+  CXXV_ASSUME(0 <= rule_h && rule_h <= 2);
   CXXV_ASSUME(div_h <= 64 && ediv_h <= 64);
   // The system heap's floor, headroom and free bytes, the quota (as
   // gc_rebuild.cc: non-negative, the floor and headroom below 16 MB).
