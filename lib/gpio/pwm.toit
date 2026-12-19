@@ -77,15 +77,17 @@ class Pwm:
   /**
   Constructs the PWM generator with the given $frequency and $max-frequency.
 
-  The resolution of the PWM is dependent on the max frequency. The higher it is
-    the less resolution there is.
+  On ESP32, the maximum frequency sets the duty resolution. A higher maximum
+    gives less resolution.
 
   The frequency of the PWM must lie within a certain factor of the max frequency.
     For example, given a $max-frequency of 10KHz, the lowest frequency that is
     accepted is 20Hz.
 
-  The $max-frequency is limited to 40MHz.
-  The lowest acceptable frequency is 1Hz.
+  On ESP32, $max-frequency is limited to 40 MHz and the lowest acceptable
+    frequency is 1 Hz.
+  On nRF5340, both frequencies must be between 4 Hz and 5,333,333 Hz.
+    The current frequency sets the duty resolution.
 
   # Advanced
   On the ESP32, the duty resolution is computed as follows:

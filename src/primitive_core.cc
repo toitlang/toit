@@ -39,7 +39,7 @@ extern "C" {
 }
 #endif
 
-#if !defined(RAW) && !defined(TOIT_FREERTOS)
+#if !defined(RAW) && !defined(TOIT_EMBEDDED)
 #include "compiler/compiler.h"
 #endif
 
@@ -132,7 +132,7 @@ static Object* write_on_std(const uint8* bytes, size_t length, bool is_stdout, b
   return process->null_object();
 }
 
-#elif (_POSIX_C_SOURCE >= 199309L || _BSD_SOURCE) && defined(_POSIX_THREAD_SAFE_FUNCTIONS)
+#elif (_POSIX_C_SOURCE >= 199309L || _BSD_SOURCE) && defined(_POSIX_THREAD_SAFE_FUNCTIONS) && !defined(TOIT_ZEPHYR)
 
 static Object* write_on_std(const uint8* bytes, size_t length, bool is_stdout, bool newline, Process* process) {
   FILE* stream = is_stdout ? stdout : stderr;
@@ -2573,7 +2573,7 @@ PRIMITIVE(encode_object) {
   return result;
 }
 
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
 #define STACK_ENCODING_BUFFER_SIZE (2*1024)
 #else
 #define STACK_ENCODING_BUFFER_SIZE (16*1024)
@@ -2708,7 +2708,7 @@ PRIMITIVE(get_real_time_clock) {
 }
 
 PRIMITIVE(set_real_time_clock) {
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
   ARGS(int64, tv_sec, int64, tv_nsec);
   if (sizeof(timespec::tv_sec) == sizeof(long) && (tv_sec < LONG_MIN || tv_sec > LONG_MAX)) FAIL(INVALID_ARGUMENT);
   if (tv_nsec < LONG_MIN || tv_nsec > LONG_MAX) FAIL(INVALID_ARGUMENT);
@@ -2860,7 +2860,7 @@ PRIMITIVE(serial_print_heap_report) {
 }
 
 PRIMITIVE(get_env) {
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
   // FreeRTOS supports environment variables, but we prefer not to expose them.
   FAIL(UNIMPLEMENTED);
 #else
@@ -2874,7 +2874,7 @@ PRIMITIVE(get_env) {
 }
 
 PRIMITIVE(set_env) {
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
   // FreeRTOS supports environment variables, but we prefer not to expose them.
   FAIL(UNIMPLEMENTED);
 #else
@@ -3116,6 +3116,9 @@ PRIMITIVE(hostname) {
   return process->allocate_string_or_error(buffer);
 #elif defined(TOIT_EC618)
   return process->allocate_string_or_error("ec618");
+#elif defined(TOIT_ZEPHYR)
+  return process->allocate_string_or_error(CONFIG_BOARD);
+
 #else
 #error "Unsupported platform"
 #endif
