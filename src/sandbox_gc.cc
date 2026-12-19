@@ -3447,12 +3447,6 @@ static std::atomic<uint64> rust_sweep_max_waste{0};
 // compacted, 2 evacuated.
 static std::atomic<uint32> rust_sweep_relaxed_counts[3][3];
 
-static void rust_sweep_count_relaxed(int relaxed, bool swept, int reason) {
-  if (relaxed <= 0 || relaxed > 2) return;
-  int kind = reason == SWEEP_EVAC ? 2 : swept ? 0 : 1;
-  rust_sweep_relaxed_counts[relaxed][kind].fetch_add(1, std::memory_order_relaxed);
-}
-
 // 0: off, 1: stderr, 2: the summary to a file.
 static int rust_sweep_trace_mode() {
   static int trace = -1;
@@ -3466,6 +3460,19 @@ static int rust_sweep_trace_mode() {
 }
 
 static bool rust_sweep_trace() { return rust_sweep_trace_mode() == 1; }
+
+// A decision the bound rule relaxed (rust_sweep_relaxed_ 1: the growth mark,
+// 2: a refused page), by the collection's kind; traced as
+// "[rust-sweep-relaxed] mark|page sweep|compact|evacuate".
+static void rust_sweep_count_relaxed(int relaxed, bool swept, int reason) {
+  if (relaxed <= 0 || relaxed > 2) return;
+  int kind = reason == SWEEP_EVAC ? 2 : swept ? 0 : 1;
+  rust_sweep_relaxed_counts[relaxed][kind].fetch_add(1, std::memory_order_relaxed);
+  if (rust_sweep_trace()) {
+    static const char* const kinds[3] = { "sweep", "compact", "evacuate" };
+    fprintf(stderr, "[rust-sweep-relaxed] %s %s\n", relaxed == 1 ? "mark" : "page", kinds[kind]);
+  }
+}
 
 static void rust_sweep_summary() {
   auto get = [](std::atomic<uint32>& cell) { return static_cast<unsigned>(cell.load(std::memory_order_relaxed)); };
