@@ -1296,6 +1296,7 @@ toit_err_t toit_msg_notify(toit_msg_context_t* context,
                            int target_pid,
                            uint8_t* data, int length,
                            bool free_on_failure) {
+  toit::ExternalThreadScope thread_scope;
   auto handler = reinterpret_cast<toit::ExternalMessageHandler*>(context);
   auto type = toit::SYSTEM_EXTERNAL_NOTIFICATION;
   toit::message_err_t err = handler->send_with_err(target_pid, type, data, length, false);
@@ -1308,6 +1309,7 @@ toit_err_t toit_msg_notify(toit_msg_context_t* context,
 }
 
 toit_err_t toit_msg_request_fail(toit_msg_request_handle_t rpc_handle, const char* error) {
+  toit::ExternalThreadScope thread_scope;
   auto handler = reinterpret_cast<toit::ExternalMessageHandler*>(rpc_handle.context);
   toit::message_err_t err = handler->reply_rpc(rpc_handle.sender, rpc_handle.request_handle, true, error, null, 0, false);
   if (err == toit::MESSAGE_OOM) {
@@ -1318,6 +1320,7 @@ toit_err_t toit_msg_request_fail(toit_msg_request_handle_t rpc_handle, const cha
 }
 
 toit_err_t toit_msg_request_reply(toit_msg_request_handle_t rpc_handle, uint8_t* data, int length, bool free_on_failure) {
+  toit::ExternalThreadScope thread_scope;
   auto handler = reinterpret_cast<toit::ExternalMessageHandler*>(rpc_handle.context);
   toit::message_err_t err = handler->reply_rpc(rpc_handle.sender, rpc_handle.request_handle, false, null, data, length, false);
   if (err == toit::MESSAGE_OOM) {
@@ -1330,7 +1333,13 @@ toit_err_t toit_msg_request_reply(toit_msg_request_handle_t rpc_handle, uint8_t*
 
 // TODO(florian): this isn't really a messaging function. It should probably be somewhere else.
 toit_err_t toit_gc() {
-  toit::VM::current()->scheduler()->gc(NULL, true, true);
+  // The caller may be a task the VM did not create (an external service's
+  // own task). It runs the collection itself, on its own stack.
+  toit::ExternalThreadScope thread_scope;
+  // Collecting the running processes too waits for them to stop. If the
+  // memory for that wait is not available, collect only the others.
+  bool try_hard = toit::OS::prepare_timed_wait();
+  toit::VM::current()->scheduler()->gc(NULL, true, try_hard);
   return TOIT_OK;
 }
 
