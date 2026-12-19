@@ -124,15 +124,24 @@ int LwipSocket::on_connected(err_t err) {
   return err;
 }
 
-void LwipSocket::on_read(pbuf* p, err_t err) {
+err_t LwipSocket::on_read(pbuf* p, err_t err) {
   if (err != ERR_OK) {
     socket_error(err);
-    return;
+    return ERR_OK;
   }
 
   if (p == null) {
     read_closed_ = true;
   } else {
+    // The data stays here until it is read or the socket is closed, which
+    // can be after the network interface that received it is gone.
+    pbuf* detached = lwip_detach_pbuf(p);
+    if (detached == null) {
+      // LwIP keeps the refused data and delivers it again later.
+      socket_error(ERR_MEM);
+      return ERR_MEM;
+    }
+    p = detached;
     pbuf* e = read_buffer_;
     if (e != null) {
       pbuf_cat(e, p);
@@ -142,6 +151,7 @@ void LwipSocket::on_read(pbuf* p, err_t err) {
   }
 
   send_state();
+  return ERR_OK;
 }
 
 void LwipSocket::on_wrote(word length) {

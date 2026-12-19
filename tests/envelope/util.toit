@@ -118,8 +118,10 @@ class EnvelopeTest:
     exe := "$ota-active/run-image"
     return run-program_ [exe, ota-active, ota-inactive] --env=env --allow-fail=allow-fail
 
-  boot-backticks dir/string --env/Map?=null -> string:
+  boot-backticks dir/string --env/Map?=null --merge-stderr/bool=false -> string:
     boot_ dir --env=env: | args env |
+      if merge-stderr:
+        args = [args[0], "-c", "exec \"\$BASH\" \"\$0\" 2>&1", args[1]]
       return backticks_ args --env=env
     unreachable
 
