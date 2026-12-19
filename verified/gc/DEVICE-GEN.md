@@ -4031,7 +4031,15 @@ not applied here):
   `scheduler-worker-handoff*` jobs and mutants ok.
 - The lead's request (review A1): `gc-rebuild-evac/ILP32`,
   `gc-rebuild-evac-nopage/ILP32` and the new `-nopage-forced`
-  (`scripts/mc-slow-evac.sh`): [[MCSLOW]]
+  (`scripts/mc-slow-evac.sh`): **no verdict in this stage**: from 14:45
+  to the stage's end (16:25 CET) the first job waited for its 6 GB in the
+  shared model-checker memory pool (held by other runs' fast tiers; 50
+  fast and 128 slow jobs waiting). It was restarted with its work
+  directory outside the worktree's `build/` and keeps running after this
+  stage; its verdicts go to the artifacts' `logs/mc-slow-evac.out` and
+  `logs/mc-slow-gc-rebuild-evac*.log`. Until they report, P5 ("no
+  evacuation right after a refused page") and its two mutants are
+  unchecked (reviewed only), as stage 11 said.
 - `render.sh --check` ok; the verification epoch "1a26eb71: recorded"
   (no watched input changed; not updated); `mc-pitfall-check.sh` ok (the
   listing in the worktree's `build/`); `device-mc-check.sh` ok;
