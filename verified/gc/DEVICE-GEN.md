@@ -3220,3 +3220,66 @@ non-input; the other changed files are not in the closure); not updated.
    branch returns to the loop under the lock with the counters advanced,
    the ready queue untouched and one watchdog feed per turn. Half a day.
 
+
+## 60. Changed files, boards, what remains
+
+**Changes on `gc/off-thread`** (after the merge of `wip/collector-proofs`):
+src/scheduler.{h,cc} (`gc_on_scheduler_thread`, `serve_gc_request`, the
+run loop's branch, five fields; 1bdcbbe44, 9ed46a863),
+src/resources/ble_esp32.cc (`BleCallbackScope::gc`), src/resources/tls.cc
+(the mbedTLS hook), src/messaging.cc (`toit_gc`), include/toit/toit.h (the
+C API's thread note); tests/ctest/external-gc-hand-off-toit-run-{test.c,
+input.toit} (new); verified/cxx/harness/scheduler_worker_handoff.cc (the
+fixture, 9cd7cd268); verified/gc/check.sh (configuration A512); this
+document and STACK-DEPTH.md. `src/sandbox_gc.cc`: NOT changed. No proof,
+theorem, assumption or trusted text changed.
+
+**The default collector, BLE soak** (the control for section 58): default
+C++ with the hand-off (e1): 3 boots, 22 rounds, 45 workloads failed
+(dl90 25 times), 2 system-process out-of-memory restarts, no FATAL; in place
+(e2): see `logs/tables-s10.md` ("soaks"); both runs restart the system
+process out of memory like the proved configurations: the BLE soak's
+memory regime, not the collector's or the hand-off's.
+
+**Boards and coordination.** Classic ESP32 e1 and e2, the C6
+`...5959032636` (gendrv) and the C6 USB-JTAG board (stack runs), each
+capture under an `~/tmp/esp32-use` lease as owner `agent2-offthread`
+(claimed per capture, renewed every 2 minutes by the heartbeat, released
+at its end; no renewal failed), with the started / still / finished lines
+in `~/tmp/esp32-use2.txt` (shared with the other agent2, owner
+`agent2-boundrule`, which ran on the same boards today; its lines are its
+own). `guard.sh` (allow-list, chip type, MAC) before every flash; full
+erase before every flash; no WiFi, BLE passive scan only (no connection,
+no pairing, no advertising); no flash read or dump. The ESP32-H2, the
+CH340 device and the FTDI probe were not touched. The other agent's file
+(`esp32-use1.txt`) showed no use of these boards today. Lease contention:
+the other agent re-claims a board within a second of releasing it; the
+first chains (30 s polling, and waiting while the pair board was held)
+waited 20-40 minutes; `devuse2.sh` / `devuse3.sh` poll every second and do
+not wait for a pair board that agent2-boundrule leases itself. Every
+board left erased (times in section 60's artifacts copy, `README.md`).
+
+**What remains.**
+- The proof plans of section 59 (hand-off protocol, lock reachability,
+  the loop's branch in the worker fixture): about two days.
+- The NimBLE pairing and TLS paths are static only (no WiFi, no pairing).
+- The blocked case: when every scheduler thread waits for a lock the
+  requester holds (the C6: 4 of 986 forced requests in 15 minutes), the
+  allocation fails after 1 s where the in-place collection collected the
+  other processes. A BLE callback could release the BLE lock while it
+  waits only if the callbacks re-checked their resources after the wait
+  (a resource can be closed meanwhile): not done.
+- An external service's callback on a scheduler thread that calls
+  `toit_malloc` deep in its own code collects at that depth (up to about
+  4 KB with A512); `toit_gc` without timed-wait memory collects in place.
+- The proved collector as the default (the owner's goal): A512 with the
+  hand-off is at 1.09-1.10x the default firmware's GC cycles, +10.4 % wall
+  time and 1.52x the longest pause on the classic ESP32 (C6: 0.83x,
+  +3.1 %, 1.30x). The gap is the compactions at the bound in the
+  multi-process workloads (service20x2 2.3x; the bound rule, another
+  branch), the minor path's flash stalls (stage 6: in IRAM 0.95x but
+  12.4 KB less heap) and the sandboxed gcload heaps (1.4x).
+- The BLE soak exhausts the classic ESP32's memory with every collector
+  (system-process restarts): BLE takes about 30 KB; not a collector
+  question, but a 15-minute soak with BLE and the gendrv list is not a
+  clean pass/fail test there.
