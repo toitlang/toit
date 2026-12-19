@@ -3250,12 +3250,14 @@ system heap below the growth mark from the start (`-Xsandbox_system_heap=1MB
 | soak | board | rounds | dl60 out of memory | dl90 out of memory | restarts, crashes | least free at a collection KB | free after a round KB (first -> last) | GC Mcyc |
 |---|---|---:|---:|---:|---|---:|---|---:|
 | A (rule 0) | e2 | 13 | 2 | 13 | 0, 0 | 0.0 | 106 -> 81 | 45,214 |
-| **A1h** (the binary of w-A1h, with the measurement patch: section 54) | e1 | 14 | 3 | 14 | 0, 0 | 1.7 | 105 -> 75 | 43,929 |
+| **A1h** | e1 | 14 | 1 | 14 | 0, 0 | 1.9 | 106 -> 77 | 42,926 |
+| w-A1h (the measurement-patched binary: section 54) | e1 | 14 | 3 | 14 | 0, 0 | 1.7 | 105 -> 75 | 43,929 |
 | (stage 9: the default) | e1 | 16 | 6 | 17 | 0, 0 | 1.6 | 115 -> 86 | 35,108 |
 
 No restart, panic, Guru Meditation or stack overflow; out of memory only in
 dl60 and dl90, as before; A1h runs one round more in the 15 minutes and
-drifts 30 KB over its 14 rounds (A: 25 KB over 13).
+drifts 29 KB over its 14 rounds (A: 25 KB over 13), and runs out of
+memory in dl60 once (A: twice; the patched binary three times).
 
 **ESP32-C6** (`...5959032636`, `gendrv-c6` with the ballast to 128 KB free,
 160 MHz, 3 runs each; `A0` and `A1h` of the same size, so the same layout):
@@ -3436,7 +3438,9 @@ captures, and our runs r3 of `w-A0` then ran ITS firmware after our reset
 (no GCWHY or GCGEN2 line): those two logs are kept as `logs/otherfw-*` and
 not used; from then on every run flashes after a full erase
 (`run-gen.sh` FLASHALL). Every flash after `guard.sh` (allow-list, chip
-type and MAC); no WiFi, no BLE, no flash read or dump. BOARD_STATE
+type and MAC); no WiFi, no BLE, no flash read or dump. **Left erased** (esptool erase-flash, no read): the C6 at
+11:41 UTC, e2 at 12:59 UTC, e1 at 13:20 UTC; no lease held at the end. The
+other C6, the H2, the CH340 device and the FTDI probe were not touched.
 
 **What remains.**
 - The slow-tier jobs of section 53, and the mutant ledger.
