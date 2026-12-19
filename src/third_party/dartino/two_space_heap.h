@@ -288,9 +288,10 @@ class TwoSpaceHeap {
   // the decision's reason in rust_sweep_reason_ (RustSweepReason).
   bool rust_sweep_decide(bool try_hard, int why);
   uint8 rust_sweep_reason_ = 0;
-  // Which bound the last decision did not count for a trusted heap (the
-  // bound rule, rust_sweep_bound_rule; a diagnostic): 0 none, 1 the system
-  // below the growth mark, 2 a refused page.
+  // Which bound the bound rule (rust_sweep_bound_rule; a diagnostic) did not
+  // count for a trusted heap when that made the last decision a sweep or an
+  // evacuation instead of a compaction: 0 none, 1 the system below the
+  // growth mark, 2 a refused page.
   uint8 rust_sweep_relaxed_ = 0;
 #endif
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE

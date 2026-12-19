@@ -3205,7 +3205,9 @@ void SandboxRustCollector::verify_sweep(Chunk** chunks, uword* tused) {
 //     being pages). For a TRUSTED heap the bound rule (rust_sweep_bound_rule,
 //     default 1; DEVICE-GEN.md stage 11) does not count the system below the
 //     growth mark (rule 2: nor a page refused to the heap): the rules below
-//     decide; after a refused page no evacuation is chosen;
+//     decide; the system process's heap keeps every bound unless its old
+//     pages' tails count as waste; after a refused page no evacuation is
+//     chosen;
 //   - the heap is smaller than TOIT_SANDBOX_GC_SWEEP_MIN_KB (default 1024 KB,
 //     0 in the combined modes; 0: no minimum): small heaps compact every
 //     time (SWEEP.md 1.3: half of a small heap's partly live page is dead
@@ -3283,7 +3285,7 @@ static int rust_sweep_waste_tails_mode() {
   static int value = -1;
   if (value < 0) {
     const char* text = getenv("TOIT_SANDBOX_GC_WASTE_TAILS");
-    value = (text != null && (text[0] == '1' || text[0] == '2')) ? text[0] - '0' : 0;
+    value = (text != null && (text[0] == '1' || text[0] == '2') && text[1] == '\0') ? text[0] - '0' : 0;
   }
   return value;
 }
@@ -3353,12 +3355,20 @@ static int rust_sweep_cycle_next() {
 //      the retry refused again), so 1 is the default.
 // The system's refusal of an external allocation (WHY_OOM, the last
 // allocation result) and the heap's quota compact under every rule; so does
-// every bound of a sandboxed heap (and of a heap without a process). What
-// keeps the guarantees (DEVICE-GEN.md section 61): every refusal follows the
-// retry loops' try-hard attempt, which compacts (first rule below); a heap
-// collected for another process compacts (second rule); a sandbox refused at
-// the floor, or a sandbox start short of memory, asks for a cross-process
-// collection that tries hard, so the trusted heaps it reaches compact.
+// every bound of a sandboxed heap (and of a heap without a process), and of
+// the system process's heap unless its old pages' tails count as waste
+// (TOIT_SANDBOX_GC_WASTE_TAILS 1 or 2; rust_sweep_decide). What keeps the
+// guarantees (DEVICE-GEN.md section 61): every refusal follows the retry
+// loops' try-hard attempt, which compacts (first rule below); a heap
+// collected for another process compacts (second rule). A sandbox refused a
+// page at the floor collects every process it can claim, trying hard, in
+// its retry's second attempt (already in its first through
+// rust_gc_cross_due where the cross interval is on: not by default in
+// rust-sweep-all, rust-evacuate-all and the device builds); a sandbox start
+// short of memory fails once with CROSS_PROCESS_GC, whose retry does the
+// same. A trusted heap such a collection does not reach (busy on the other
+// core, or another cross-process collection under way) keeps its sweeps'
+// fillers and tails meanwhile (review of the bound rule, 2(c)).
 static int rust_sweep_bound_rule() {
   static int rule = -1;
   if (rule < 0) {
@@ -3374,8 +3384,22 @@ bool TwoSpaceHeap::rust_sweep_decide(bool try_hard, int why) {
   ObjectHeap* heap = process_heap_;
   Process* owner = process();
   word floor = Process::sandbox_heap_floor();
-  // The bound rule applies to trusted heaps only.
-  int rule = (owner != null && !owner->policy()->is_untrusted()) ? rust_sweep_bound_rule() : 0;
+  // The bound rule applies to trusted heaps only, and to the system
+  // process's heap only when its old pages' tails count as waste
+  // (TOIT_SANDBOX_GC_WASTE_TAILS 1 or 2; review of the bound rule, A6):
+  // without them its sweeps below the growth mark keep its sparse promoted
+  // pages (DEVICE-GEN.md section 63: 85.5 KB free at the driver's start
+  // instead of 102-104), and its out-of-memory restarts the device.
+  int rule = 0;
+  if (owner != null && !owner->policy()->is_untrusted()) {
+    rule = rust_sweep_bound_rule();
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+    bool system_tails = rust_sweep_waste_tails() && rust_sweep_tails_counted(owner);
+#else
+    bool system_tails = false;
+#endif
+    if (rust_gc_kind(owner) == PrimitivePolicy::SYSTEM && !system_tails) rule = 0;
+  }
   bool below_mark = floor > 0 && Process::system_free_bytes() < floor + Process::sandbox_growth_headroom();
   bool refused_page = why == WHY_NOPAGE;
   rust_sweep_relaxed_ = 0;
@@ -3430,7 +3454,11 @@ bool TwoSpaceHeap::rust_sweep_decide(bool try_hard, int why) {
 #endif
     if (div != 0 && waste >= bound) reason = SWEEP_WASTE;
   }
-  if (reason != SWEEP_HARD && reason != SWEEP_OTHER && reason != SWEEP_BOUND) {
+  // The diagnostic counts only the decisions the relaxed rule changed: a
+  // sweep or an evacuation where the rule before compacted (a compaction
+  // for the quota, the minimum size, a forced one or the waste is the same
+  // kind as the bound's; review of the bound rule, B6).
+  if (reason == SWEEP_SWEEP || reason == SWEEP_EVAC) {
     if (refused_page && rule >= 2) {
       rust_sweep_relaxed_ = 2;
     } else if (below_mark && rule >= 1) {
@@ -5006,7 +5034,7 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
     // heap had no free page (verified/gc/DEVICE-GEN.md section 28; hosts
     // and devices). The reason stays a refused page, as without the
     // reopening: the full collection owed is one after a refused page
-    // (rust_sweep_decide): it compacts (a bound), except a trusted heap.s
+    // (rust_sweep_decide): it compacts (a bound), except a trusted heap's
     // under the bound rule 2, which sweeps or compacts by the waste rule; it
     // never asks the system heap for target pages.
     if (old_tail_fits) {

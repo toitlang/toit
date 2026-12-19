@@ -221,7 +221,11 @@ static uword sweep_live_h;
 // (the floor, the growth mark, a refused page or allocation, the quota),
 // after a refused page (WHY_NOPAGE).
 static int rule_h;
-static bool hard_g, other_g, untrusted_g, kept_bound_g, any_bound_g, nopage_g;
+// system_g: the heap is the system process's, which keeps every bound
+// unless its old pages' tails count as waste (never in these jobs: they
+// compile rust_sweep_decide without generations; review of the bound rule,
+// A6).
+static bool hard_g, other_g, untrusted_g, system_g, kept_bound_g, any_bound_g, nopage_g;
 static void check_bound_rule(bool evac);
 #endif
 // The table's pages: the heap's nf_h pages and, in the evacuation mode, the
@@ -985,6 +989,8 @@ static void check_bound_rule(bool evac) {
               "policy: a trusted heap at a bound the bound rule keeps (floor, refused allocation, quota; the growth mark under rule 0; a refused page under rules 0 and 1) compacts");
   CXXV_ASSERT(!kind || !untrusted_g || !any_bound_g,
               "policy: a sandboxed heap at a bound (floor, growth mark, refused page or allocation, quota) compacts");
+  CXXV_ASSERT(!kind || !system_g || !any_bound_g,
+              "policy: the system process's heap at a bound (floor, growth mark, refused page or allocation, quota) compacts unless its tails count as waste");
   CXXV_ASSERT(!evac || !nopage_g,
               "policy: no evacuation right after a refused page");
 }
@@ -1331,6 +1337,7 @@ int main() {
   bool fixed_bound = why_h == WHY_FLOOR || why_h == WHY_OOM ||
                      heap->last_allocation_result_ == ObjectHeap::ALLOCATION_OUT_OF_MEMORY || quota_bound;
   untrusted_g = policy.is_untrusted();
+  system_g = policy.kind_ == PrimitivePolicy::SYSTEM;
   other_g = sandbox.is_suspended();
   nopage_g = why_h == WHY_NOPAGE;
   any_bound_g = fixed_bound || below_mark || nopage_g;
