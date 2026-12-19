@@ -3206,8 +3206,9 @@ outside the program heap.
 ### The card clause (branch gc/generational-stage-e)
 
 For the generational collector (verified/gc/GENERATIONAL.md, stage E):
-**not yet relied on** (no theorem or trusted text consumes it; the
-proposed derivation clause E7 of a minor collection would). A minor
+**relied on since 2026-12-19** by the derivation clause E7 of a minor
+collection (T1, in force by independent review; hosts' builds with
+TOIT_SANDBOX_RUST_GC_GEN only). A minor
 collection is sound only under the remembered-set invariant: every old,
 writable object that holds a reference to a young object has the card of
 its header marked in the GC's remembered set (GcMetadata,

@@ -424,7 +424,7 @@ class TwoSpaceHeap {
   // After any collection: the young space starts on a fresh page ([spare],
   // an empty page the collection kept, or a new one).
   void rust_gen_fresh_page(Chunk* spare);
-  // Aging (TOIT_SANDBOX_GC_AGE_PCT, off by default; SMALLHEAPS.md, PROPOSED:
+  // Aging (TOIT_SANDBOX_GC_AGE_PCT, off by default; SMALLHEAPS.md, in force:
   // T1/T2 change with it): whether a minor collection that kept [tn] young
   // pages, the first with [used] words, keeps that page young; the
   // allocation window over its tail; after such a collection (the page

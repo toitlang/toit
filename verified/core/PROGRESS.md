@@ -17,7 +17,7 @@ object; the first version, branch gc/generational-core-barrier, stored the
 card first: 2-4 % slower on the classic ESP32). Public: `rs_inv`,
 `Heap::rs_inv_holds`, `Heap::{young_base, running, bias, card_byte}`,
 `Heap::lemma_card_byte`, `lemma_set_word_rs`. Trusted texts extended,
-AWAITING THE OWNER (TRUSTED.md): `Heap::set_word`'s contract, the
+in force since 2026-12-19 (TRUSTED.md): `Heap::set_word`'s contract, the
 `Heap::new` sentence. New verification epoch c0a4571b. No handler proof
 changed. Corrected after the trusted-text review (branch
 gc/generational-consolidated, verified/gc/GENERATIONAL.md section 17):

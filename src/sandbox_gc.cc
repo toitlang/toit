@@ -92,7 +92,7 @@ enum SandboxGcMode {
   SANDBOX_GC_RUST_INPLACE_GEN_ALL,  // Every format-2 process.
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
   // The proved collector with sweeping full collections (CMake
-  // TOIT_SANDBOX_RUST_GC_SWEEP, hosts; verified/gc/SWEEP.md, PROPOSED):
+  // TOIT_SANDBOX_RUST_GC_SWEEP, hosts; verified/gc/SWEEP.md, in force):
   // compaction by the policy of SandboxRustCollector's sweep mode.
   SANDBOX_GC_RUST_SWEEP,      // Untrusted processes.
   SANDBOX_GC_RUST_SWEEP_ALL,  // Every format-2 process.
@@ -100,8 +100,8 @@ enum SandboxGcMode {
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
   // The sweep modes whose waste trigger evacuates instead of compacting
   // (CMake TOIT_SANDBOX_RUST_GC_EVACUATE, hosts; verified/gc/EVACUATE.md,
-  // PROPOSED).
-  SANDBOX_GC_RUST_EVACUATE,      // Untrusted processes.
+  // in force).
+  SANDBOX_GC_RUST_EVACUATE,     // Untrusted processes.
   SANDBOX_GC_RUST_EVACUATE_ALL,  // Every format-2 process.
 #endif
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
@@ -113,7 +113,7 @@ enum SandboxGcMode {
 #endif
 #if defined(TOIT_SANDBOX_RUST_GC_GEN) && defined(TOIT_SANDBOX_RUST_GC_SWEEP)
   // The proved minor collection with the sweep modes' full collections
-  // (both CMake options, hosts only; verified/gc/GENSWEEP.md, PROPOSED):
+  // (both CMake options, hosts only; verified/gc/GENSWEEP.md, in force):
   // minor collections as in the minor modes, full ones swept or compacted
   // by the sweep modes' policy.
   SANDBOX_GC_RUST_MINOR_SWEEP,      // Untrusted processes.
@@ -1256,8 +1256,8 @@ extern "C" uword toit_gc_collect_inplace(uword* base, uword* ftab, uword nf, uwo
                                          uword* roots, uword nroots, uword* nodes, uword ncb, uword nn,
                                          uword* tused);
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
-// The minor collection's entry (entry.rs, `collect_minor`; PROPOSED:
-// awaiting the owner, verified/gc/TRUSTED.md). Returns the young pages kept
+// The minor collection's entry (entry.rs, `collect_minor`; in force since
+// 2026-12-19, verified/gc/TRUSTED.md section 11). Returns the young pages kept
 // (1 <= tn <= nf), RUST_MINOR_FULL (the root buffer filled up) or 0 (a
 // table failed its check); in the last two cases nothing of the heap changed.
 extern "C" uword toit_gc_collect_minor(uword* base, uword* ftab, uword nf, uword pw, uint16* ctab, uword ncls,
@@ -2533,8 +2533,8 @@ void SandboxRustCollector::collect() {
   uword pw = TOIT_PAGE_SIZE / WORD_SIZE;
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
   if (sweep_) {
-    // The sweeping collection (SWEEP.md; the PROPOSED assumption
-    // sandbox_gc_sweep_verdicts, S1-S6): the same tables, no stack shrinking (smin is
+    // The sweeping collection (SWEEP.md; the assumption
+    // sandbox_gc_sweep_verdicts, S1-S6, in force): the same tables, no stack shrinking (smin is
     // the entry's own), every page's new top in tused.
     USE(smin);
 #ifdef TOIT_GC_DEVICE_STATS
@@ -2544,7 +2544,7 @@ void SandboxRustCollector::collect() {
     uword result;
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
     if (evacuate_) {
-      // The evacuating collection (EVACUATE.md; the PROPOSED extension of
+      // The evacuating collection (EVACUATE.md; the in-force extension of
       // sandbox_gc_sweep_verdicts, EVACUATE.md section 9): the sweep's
       // tables, a budget of a quarter of the table's words (the pages added
       // above included), pages up to 90 % live (test knob
@@ -2757,9 +2757,9 @@ void SandboxRustCollector::verify_and_poison(Chunk** chunks, uword* tused) {
 // in-place trace, then every page swept in place: its marked objects stay
 // where they are, the words between them become one-word fillers, the word
 // after the last one the zero sentinel, the page's new top. Its statement is
-// sweepst::sw_done; what this glue does with the results is the PROPOSED
+// sweepst::sw_done; what this glue does with the results is the
 // assumption sandbox_gc_sweep_verdicts, S1-S6 (SWEEP.md section
-// 6), not in force. The fillers stay unused until a compaction: allocation
+// 6), in force since 2026-12-19. The fillers stay unused until a compaction: allocation
 // goes on above the tops only, in the spare page, a new page, or (without a
 // freed page) at the top of the last kept page.
 //
@@ -2782,7 +2782,7 @@ void SandboxRustCollector::verify_and_poison(Chunk** chunks, uword* tused) {
 // pages without a live object (the targets), each old header holding the
 // copy's address, every reference translated, the evacuated pages' tops 0.
 // Its statement is evst::ev_done; the result has the sweep's shape, so
-// apply_sweep does what follows the call (EVACUATE.md section 9, PROPOSED).
+// apply_sweep does what follows the call (EVACUATE.md section 9, in force).
 //
 // The targets: the collector takes the pages whose top is 0 after the sweep;
 // a heap's garbage is rarely a whole page (EVACUATE.md 3.2), so the glue
@@ -2842,7 +2842,7 @@ word TwoSpaceHeap::rust_evac_room() {
       // room): with a floor configured its evacuation keeps the same
       // margin, so that its target pages never take the system below the
       // growth mark plus the start bytes, which the other processes need
-      // (EVACUATE.md 9.8, (E0); PROPOSED).
+      // (EVACUATE.md 9.8, (E0); in force).
       const word mark = Process::sandbox_heap_floor() + Process::sandbox_growth_headroom();
       const word free = Process::system_free_bytes();
       floor_room = free > mark ? free - mark : 0;
@@ -3234,7 +3234,7 @@ void SandboxRustCollector::verify_sweep(Chunk** chunks, uword* tused) {
 // compact in turn.
 // In the combined modes (TOIT_SANDBOX_GC=rust-minor-sweep[-all],
 // rust-minor-evacuate[-all]; CMake TOIT_SANDBOX_RUST_GC_GEN with _SWEEP or
-// _EVACUATE, hosts; verified/gc/GENSWEEP.md, PROPOSED) a collection is a
+// _EVACUATE, hosts; verified/gc/GENSWEEP.md, in force) a collection is a
 // minor one by the minor modes' rules (TwoSpaceHeap::collect: not trying
 // hard, generations on, no full collection owed, and the heap below its
 // limit); otherwise it is a full one and every rule above decides its kind
@@ -3607,8 +3607,8 @@ static void rust_sweep_record(bool swept, int reason, uword pages_before, uword 
 //
 // What the C++ guarantees for the call is the derivation point's text T1
 // and, for the results, T2 (verified/gc/GENERATIONAL.md section 9, verified/
-// gc/TRUSTED.md, "PROPOSED: awaiting the owner"); the comments below name
-// T1's clauses. T1 has two cases: TOIT_SANDBOX_GC=rust-inplace-minor runs
+// gc/TRUSTED.md section 11; in force since 2026-12-19); the comments below
+// name T1's clauses. T1 has two cases: TOIT_SANDBOX_GC=rust-inplace-minor runs
 // minor collections on the heaps of untrusted processes only (case U: the
 // remembered-set invariant rests on the verified core's barriers, the
 // primitives' card clauses of verified/CONTRACTS.toml [prim_cards] and the
@@ -3980,7 +3980,7 @@ void TwoSpaceHeap::rust_gen_fresh_page(Chunk* spare) {
   }
 }
 
-// Aging (verified/gc/SMALLHEAPS.md; off by default; PROPOSED: with it on,
+// Aging (verified/gc/SMALLHEAPS.md; off by default; in force: with it on,
 // T1's E7 and T2's relinking and card sentences read as SMALLHEAPS.md
 // section 5 says). TOIT_SANDBOX_GC_AGE_PCT=P (0: off): a minor collection
 // whose survivors fit one page and fill at most P % of it keeps that page
@@ -4068,7 +4068,7 @@ void TwoSpaceHeap::rust_gen_after_full(bool ran, uword pages_since, uword pages_
   }
   // The kept pages, in table (address) order with their new tops, are the
   // old pages (T2; their tiling: tiling::lemma_kept_otiled). After a sweep
-  // or an evacuation (the combined modes, GENSWEEP.md, PROPOSED) they are
+  // or an evacuation (the combined modes, GENSWEEP.md, in force) they are
   // the pages with a non-zero new top, in table order (apply_sweep moved
   // them to the front of the tables), their fillers below the tops (their
   // tiling: gsweep::theorem_sw_next_minor, theorem_ev_next_minor).
@@ -4428,7 +4428,7 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
 #ifdef TOIT_GC_DEVICE_STATS
   toit_gc_tick(DEVICE_PH_PAGES);
 #endif
-  // Aging (PROPOSED, SMALLHEAPS.md section 5): the kept page stays young;
+  // Aging (in force, SMALLHEAPS.md section 5): the kept page stays young;
   // no card byte is written.
   if (heap->rust_gen_age(chunks, tused, nf_, tn_)) {
     heap->rust_gen_aged_++;

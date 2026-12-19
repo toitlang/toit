@@ -52,10 +52,10 @@ watch ::toit::TwoSpaceHeap::copying_allocate_slow
 watch ::toit::TwoSpaceHeap::collect
 watch ::toit::SandboxRustCollector::collect
 # The sweeping collection's glue (CMake TOIT_SANDBOX_RUST_GC_SWEEP, hosts
-# only: the host-rgc-sweep configuration; verified/gc/SWEEP.md, PROPOSED).
+# only: the host-rgc-sweep configuration; verified/gc/SWEEP.md, in force).
 watch ::toit::SandboxRustCollector::apply_sweep
 # The evacuating collection's glue (CMake TOIT_SANDBOX_RUST_GC_EVACUATE, hosts
-# only: the host-rgc-evac configuration; verified/gc/EVACUATE.md, PROPOSED).
+# only: the host-rgc-evac configuration; verified/gc/EVACUATE.md, in force).
 watch ::toit::SandboxRustCollector::add_targets
 # The proved minor collection (TOIT_SANDBOX_RUST_GC_GEN, hosts only: the
 # host-rgcgen configuration of the check): the page list's writers.
@@ -86,16 +86,16 @@ write src/third_party/dartino/object_memory_mark_sweep.cc OldSpace::mark_chunk_e
 write src/sandbox_gc.cc TwoSpaceHeap::copying_allocate_slow -- the copying space grows by a page, from the system heap or a trusted heap's page pool, or reopens a page's tail (GROW: heap-quota-rust-grow, heap-quota-rust-step)
 write src/sandbox_gc.cc SandboxRustCollector::collect -- the copying space's page list after a compacting collection: pages 0..tn-1 and the spare page kept, the others freed (after a sweep or an evacuation: apply_sweep, below); a heap without pages gets one fresh page (gc-rebuild-empty, gc-rebuild, gc-rebuild-two: groups pages, accounting, failure; its contract H-GC-R in heap-quota-rust-step's LIMIT)
 # The sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP; host-rgc-sweep).
-write src/sandbox_gc.cc SandboxRustCollector::apply_sweep -- hosts only (CMake TOIT_SANDBOX_RUST_GC_SWEEP, never in a device build): the copying space's page list after a sweep: the pages with a non-zero new top in table order, then at most one page of top 0 as the allocation page, the others freed (gc-rebuild-sweep, gc-rebuild-sweep-two: groups pages, window, accounting, failure; PROPOSED assumption sandbox_gc_sweep_verdicts, S3-S6, verified/gc/SWEEP.md section 6)
+write src/sandbox_gc.cc SandboxRustCollector::apply_sweep -- hosts only (CMake TOIT_SANDBOX_RUST_GC_SWEEP, never in a device build): the copying space's page list after a sweep: the pages with a non-zero new top in table order, then at most one page of top 0 as the allocation page, the others freed (gc-rebuild-sweep, gc-rebuild-sweep-two: groups pages, window, accounting, failure; the assumption sandbox_gc_sweep_verdicts (in force), S3-S6, verified/gc/SWEEP.md section 6)
 # The evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE; host-rgc-evac).
-write src/sandbox_gc.cc SandboxRustCollector::add_targets -- hosts only (CMake TOIT_SANDBOX_RUST_GC_EVACUATE, never in a device build): appends the target pages of an evacuation to the copying space's page list before the call, each admitted by TwoSpaceHeap::rust_evac_room (the quota and, with a sandbox heap floor configured, the room above the growth mark less the start bytes, trusted heaps too) with the tables for it, from the page pool first for a trusted heap; the heap can end the collection a page larger, within its quota (gc-rebuild-evac, -target, -two, -slots: groups admit, quota, pages, failure; apply_sweep keeps or frees them after the call; PROPOSED, verified/gc/EVACUATE.md 9.8)
+write src/sandbox_gc.cc SandboxRustCollector::add_targets -- hosts only (CMake TOIT_SANDBOX_RUST_GC_EVACUATE, never in a device build): appends the target pages of an evacuation to the copying space's page list before the call, each admitted by TwoSpaceHeap::rust_evac_room (the quota and, with a sandbox heap floor configured, the room above the growth mark less the start bytes, trusted heaps too) with the tables for it, from the page pool first for a trusted heap; the heap can end the collection a page larger, within its quota (gc-rebuild-evac, -target, -two, -slots: groups admit, quota, pages, failure; apply_sweep keeps or frees them after the call; in force, verified/gc/EVACUATE.md 9.8)
 # The proved minor collection (TOIT_SANDBOX_RUST_GC_GEN, hosts only;
 # host-rgcgen). rust_gen_relink writes the list through the pointer
 # collect_minor passes (&space_->chunk_list_), which the access scan does
 # not follow: it is watched, and its one caller listed below.
 write src/sandbox_gc.cc SandboxRustCollector::collect_minor -- the page list after a minor collection, through rust_gen_relink: the old pages, then the kept young pages in table order; the first freed young page out of the list (the fresh page), the others freed; no page added (gen-glue-relink; the arguments reviewed)
 write src/sandbox_gc.cc TwoSpaceHeap::rust_gen_fresh_page -- appends the fresh page, a young page the collection kept (no page added: it was the heap's before the collection) (gen-glue-fresh)
-write src/sandbox_gc.cc TwoSpaceHeap::rust_gen_age -- aging (TOIT_SANDBOX_GC_AGE_PCT, off by default; PROPOSED, verified/gc/SMALLHEAPS.md 5.2, 5.8): after a minor collection that kept one page filled to at most the percentage, the page list rebuilt as the old pages in their order, then that page, which stays young; the other young pages freed, each once; no page added (gen-glue-age: groups aging_relink, aging_when)
+write src/sandbox_gc.cc TwoSpaceHeap::rust_gen_age -- aging (TOIT_SANDBOX_GC_AGE_PCT, off by default; in force, verified/gc/SMALLHEAPS.md 5.2, 5.8): after a minor collection that kept one page filled to at most the percentage, the page list rebuilt as the old pages in their order, then that page, which stays young; the other young pages freed, each once; no page added (gen-glue-age: groups aging_relink, aging_when)
 
 # The callers of the watched functions.
 call ObjectHeap::update_pending_limit src/heap.cc ObjectHeap::ObjectHeap -- construction (heap-quota-run)

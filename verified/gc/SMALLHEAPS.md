@@ -1,9 +1,10 @@
 # Small heaps: device-size measurement, promotion granularity, aging
 
 Branch `gc/small-heaps` (from `gc/gen-sweep-policy` 9739ab43a; a SIDE
-branch, hosts only; everything it says about T1/T2 is PROPOSED and nothing
-here reaches the main line without the owner). Durable copy, scripts,
-programs, prototype diffs and logs: `opentoit-sandbox-artifacts/gc-small-heaps/`.
+branch, hosts only; everything it says about T1/T2 was PROPOSED, in force
+since 2026-12-19, and nothing here reaches the main line without the
+owner). Durable copy, scripts, programs, prototype diffs and logs:
+`opentoit-sandbox-artifacts/gc-small-heaps/`.
 
 Tags: **[measured]** (script and log named), **[tested]**, **[read]**,
 **[estimate]**, **[proved]**. No proof was added or changed on
@@ -74,7 +75,7 @@ H-CARDS texts rewritten, and the owner's one document (section 5.11).
   `TOIT_SANDBOX_GC_AGE_PCT` (aging with precise card retention) and
   `TOIT_SANDBOX_GC_WASTE_TAILS`. Verify-mode tests: section 5.4. With aging
   on, T1/T2 must read as section 5.2 says (not changed in `entry.rs`: the
-  default configuration is the one the PROPOSED texts describe).
+  default configuration is the one the in-force texts describe).
 - **Proved** (branch `gc/aging-proofs`, section 5.3): the facts aging's
   E6/E7 argument cites are theorems now (`gage::theorem_old_tiled_aging`,
   `theorem_aging_remembered`, `theorem_aging_cards`,
@@ -241,9 +242,9 @@ collection into a heap of 15-40 pages: 90 full collections, 52 Minstr.
 
 ## 3. Options for promotion granularity
 
-Each with its change to the proved statements and to the PROPOSED T1/T2
-(`opentoit-sandbox-artifacts/trusted-texts-for-approval/README.md` 3.1, 3.2),
-and an estimate from the data.
+Each with its change to the proved statements and to T1/T2, in force since
+2026-12-19 (`opentoit-sandbox-artifacts/trusted-texts-for-approval/README.md`
+3.1, 3.2), and an estimate from the data.
 
 ### (d) Aging: the survivors stay young while they fill little of one page
 
@@ -478,7 +479,7 @@ or (c) changes the first; none of the options measured removes the second.
   `copying_pages_since_gc_ == 0`, does not apply), `rust_gen_after_full`,
   `rust_gen_fresh_page`, `rust_gen_relink`, every proved function.
 
-### 5.2 What T1/T2 would say with aging on (PROPOSED wording; not applied)
+### 5.2 What T1/T2 say with aging on (in force since 2026-12-19, as part of T1/T2)
 
 The texts in `trusted-texts-for-approval/README.md` describe the default
 (aging off) and stay true for it. With `TOIT_SANDBOX_GC_AGE_PCT` > 0 they
@@ -814,7 +815,7 @@ located old objects `ol` are the same).
   own hypothesis (F2); it is no longer cited. The statements of (i)-(iv)
   are unchanged.
 
-- **The glue hypothesis** (the PROPOSED clause, `gage::age_cards_ok`, minimal
+- **The glue hypothesis** (the in-force clause, `gage::age_cards_ok`, minimal
   in that every other card byte may be cleared and only non-zero bytes must
   stay non-zero):
 
@@ -1047,8 +1048,9 @@ Logs: `opentoit-sandbox-artifacts/gc-small-heaps/aging-proofs/logs/`.
 ### 5.8 The final aging glue (`gc/aging-glue`)
 
 Branch `gc/aging-glue` (from `gc/aging-proofs` a789d2578; a side branch,
-hosts only; T1/T2 as amended are PROPOSED). Durable copy, scripts and
-logs: `opentoit-sandbox-artifacts/gc-small-heaps/aging-glue/`.
+hosts only; T1/T2 as amended were PROPOSED, in force since 2026-12-19).
+Durable copy, scripts and logs:
+`opentoit-sandbox-artifacts/gc-small-heaps/aging-glue/`.
 
 **The choice: (b), an aging collection clears no card [measured].** Of
 the two ways to close the slot-buffer gap of 5.6, (a) exports the gathered
@@ -1293,8 +1295,9 @@ Logs: `opentoit-sandbox-artifacts/gc-small-heaps/aging-glue/logs/`.
 ### 5.10 The VM's mutator and both chains (`gc/mutator-model`)
 
 Branch `gc/mutator-model` (from `gc/aging-glue` eb56fb632; a side branch,
-hosts only; every trusted text on it is PROPOSED). Durable copy, scripts
-and logs: `opentoit-sandbox-artifacts/gc-small-heaps/mutator-model/`. It
+hosts only; every trusted text on it was PROPOSED, in force since
+2026-12-19). Durable copy, scripts and logs:
+`opentoit-sandbox-artifacts/gc-small-heaps/mutator-model/`. It
 answers the independent review of the aging delta
 (`opentoit-sandbox-artifacts/trusted-review-aging/README.md`, findings
 F1-F10): F1 and F2 by proofs, F3 by harness stubs, a new job and re-runs,
@@ -1371,7 +1374,7 @@ instead.
 |---|---|---|
 | core `Heap::set_field`, `set_element` (view.rs, ensures `card_marked(obj)` for any value, Smi included) | a field or element of an instance or array | `wr_marked` [proved contract] |
 | core `Heap::array_copy` (ensures `n != 0 ==> card_marked(dst)`, `dst == src` too) | elements | `wr_marked` [proved contract] |
-| core `Heap::set_word` (checked loop; body marks, contract AWAITING THE OWNER) | a field or element | `wr_marked` |
+| core `Heap::set_word` (checked loop; body marks, contract in force since 2026-12-19) | a field or element | `wr_marked` |
 | core `set_byte_at`, `content_set`, `content_copy`, `content_fill`, `set_string_hash_field` (since `gc/gen-package` their ensures say that the bias and every card byte stay: `marks_kept` [proved contract]) | bytes of a byte array or string, a string's hash (low half of word 1) | `wr_raw` (no reference slots; `lay` unchanged: the string length is the high half) |
 | core inline allocation (`register_inline`) | a new object | (d) |
 | C++ allocation (`ObjectHeap::allocate_raw` -> `copying_allocate`, heap.h 276-281: "old space is never used") | a new object | (d): young pages, except the reopened old-page tail (sets `rust_gen_full_next_`) and generations off: in both no minor collection follows, so no chain ends there; the `rust_tail_chunk_` reopening is off under generations (sandbox_gc.cc 3620, 3666, 3780); large objects never go to an old page in this mode (`new_space_allocation_failure`'s old-space path is the default collector's) (review of the mutator model, R7) |
@@ -1490,12 +1493,12 @@ for the new theorems):
 
 | Hypothesis | Supplied by |
 |---|---|
-| `mheap_ok(c, h)` | T1 E1 at the collection (PROPOSED, on approved E1; case T: H-ROOTS-T) |
-| `old_ok(c, oc, h, ol)` | T1 E6 `old_ok` (PROPOSED; reviewed, model-checked parts) |
+| `mheap_ok(c, h)` | T1 E1 at the collection (in force, on approved E1; case T: H-ROOTS-T) |
+| `old_ok(c, oc, h, ol)` | T1 E6 `old_ok` (in force; reviewed, model-checked parts) |
 | `otiled(c, oc, h, ol, op0)` | proved at the previous collection: this chain's tiling (with the previous run), or, after a full one, `gnext::theorem_chain_after_compaction` (from `ip_done`, through `tiling::lemma_kept_otiled`), `theorem_chain_after_sweep` (`sw_done`, `gsweep::theorem_sw_next_minor`), `theorem_chain_after_evacuation` (`ev_done`, `theorem_ev_next_minor`), each through `theorem_chain_nothing_young`; in this collection's numbering by `gnext::theorem_next_derivation` given `gnext::embeds` (`gc/gen-package`) |
 | `rs_ok(h, rem_bytes(ol, cp0))` (aging only) | proved: the previous chain's `rs_ok` (this theorem, `theorem_minor_chain` or `theorem_chain_nothing_young`), i.e. `minor_collect`'s precondition after `grun::mark_running` |
 | `rem` within `ol` (non-aging) | `rem_bytes(ol, _)`: by definition |
-| `0 <= ncb <= nn`, `nodes.len() == nn` | T1 E4 (PROPOSED) |
+| `0 <= ncb <= nn`, `nodes.len() == nn` | T1 E4 (in force) |
 | `minor_done(...)`, the write-back's frame | proved: `minor_collect`'s ensures on `MINOR_DONE` |
 | `minor_after(..., hf)` | proved: `lemma_minor_after` (an `hf` exists) |
 | `marks_kept(cp0, cps[0])` (aging only) | model-checked: `gen-glue-age`, group `aging_cards` (`rust_gen_age` writes no card byte); reviewed: nothing else in `collect_minor` after the scan clears one (the debug configuration marks one). Without aging: no hypothesis on the cards at all |
@@ -1505,7 +1508,7 @@ for the new theorems):
 | `oms[0] == op` (aging) | proved: the words after the write-back; model-checked: `rust_gen_age` reads and writes no page word (`gen-glue-age`); reviewed: the rest of `collect_minor` writes no old-page word (T2's word bullet; the debug shrink excepted) |
 | `old_obj(h, xs[0]) ==> ol.contains_key(xs[0])` (aging) | T1 E7's placement of the running stack (model-checked: `gen-glue-running`); the collection does not switch tasks [reviewed] |
 | `old_obj(hs[0], xs[0]) ==> ol2.contains_key(xs[0])` (non-aging) | old: as above; young: the running task's stack is reachable from the root `ObjectHeap::task_` (E2, approved), hence a survivor [reviewed] |
-| `vrun(...)`, `vframe(...)` | **the glue's own hypothesis**: the core's store contracts [proved; with card bytes 0 or 1, `gnext::lemma_vstep_ones`]; H-CARDS-U, H-CARDS-T (rewritten on `gc/gen-package`: 5.2 items 6, 7) [assumed]; E1, E6 (ii), E6 `old_ok` [PROPOSED]; the mapping above [reviewed] |
+| `vrun(...)`, `vframe(...)` | **the glue's own hypothesis**: the core's store contracts [proved; with card bytes 0 or 1, `gnext::lemma_vstep_ones`]; H-CARDS-U, H-CARDS-T (rewritten on `gc/gen-package`: 5.2 items 6, 7) [assumed]; E1, E6 (ii), E6 `old_ok` [in force]; the mapping above [reviewed] |
 | `marks_kept(cps.last(), cp3)`, the running stack's card in `cp3` | proved: `grun::mark_running`'s ensures at the next collection (`marks_kept(*old(cp), *final(cp))` is in its ensures since `gc/gen-package`; before, only the located objects' remembered set was, review R3) (or `cp3 == cps.last()` when the running stack is no old object; `run_p`/`run_o` model-checked, `gen-glue-running`) |
 | the renaming into the next derivation's index space | proved, given the embedding: `gnext::theorem_next_derivation` (from E1 `mheap_ok`, E6 `old_ok` and E7's placement of the running stack at the next call, and `gnext::embeds`); `embeds` itself (that both views describe the same memory) is review (G1 with E1, E6, E8) |
 
@@ -1639,8 +1642,9 @@ again (`ctest --rerun-failed`, same environment): **85/85**. So
 ### 5.11 The owner package (`gc/gen-package`)
 
 Branch `gc/gen-package` (from `gc/mutator-model` c2ff4f5fd; a side branch,
-hosts only; every trusted text on it is PROPOSED). Durable copy, scripts
-and logs: `opentoit-sandbox-artifacts/gc-small-heaps/gen-package/`. It
+hosts only; every trusted text on it was PROPOSED, in force since
+2026-12-19). Durable copy, scripts and logs:
+`opentoit-sandbox-artifacts/gc-small-heaps/gen-package/`. It
 answers the independent review of the mutator model
 (`opentoit-sandbox-artifacts/trusted-review-mutator/README.md`, R1-R9) and
 writes the owner's one document for the generational texts

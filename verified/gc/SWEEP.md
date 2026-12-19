@@ -5,8 +5,8 @@ Copy: `opentoit-sandbox-artifacts/gc-sweep/README.md`. Measurements, scripts
 and the measurement-only patch: `opentoit-sandbox-artifacts/gc-sweep/`.
 
 **Stage S1 and the prototype gate: section 9** (side branch `gc/sweep-s1`
-from `wip/collector-proofs` 9dae5dc6b; the proposed assumption `sandbox_gc_sweep_verdicts` and the scope changes of section 6 are
-PROPOSED, not in force; hosts only; notes and logs:
+from `wip/collector-proofs` 9dae5dc6b; the assumption `sandbox_gc_sweep_verdicts` and the scope changes of section 6 are
+in force since 2026-12-19 by independent review (section 6); hosts only; notes and logs:
 `opentoit-sandbox-artifacts/gc-sweep/s1.md`, `gc-sweep/s1/`).
 
 Confidence tags: **[measured]** this stage, on the host (scripts named);
@@ -61,7 +61,7 @@ read in the code; **[estimate]** mine, with its assumptions.
   no assume, no external_body, no trusted item, no rlimit change. Not
   linked: device code unchanged.
 - **New trusted text**: none for the collector (the existing derivation
-  point `entry::derive` serves a sweep entry). One assumption PROPOSED for
+  point `entry::derive` serves a sweep entry). One assumption (in force since 2026-12-19) for
   the C++ side of the entry: what the glue does with a sweep's results
   (`sandbox_gc_sweep_verdicts`, section 6.1), with scope changes of approved
   texts (6.2).
@@ -528,23 +528,31 @@ No new trusted function: the sweep entry reuses `entry::derive` (its
 `entry_ok` contains every precondition of `collect_sw`, and `smin` appears
 in none of its clauses; the entry passes `smin = usize::MAX` itself;
 *proved*: Verus checks the call). What the C++ does with a sweep's
-results is a **separate PROPOSED assumption `sandbox_gc_sweep_verdicts`**
+results is a **separate assumption `sandbox_gc_sweep_verdicts`**
 (6.1), not an amendment of the approved `sandbox_gc_verdicts`, which keeps
 governing every compacting collection, including those of a heap in a
 sweep mode. Approved texts that name only the compacting entry need scope
 changes, listed with their old and new wording in 6.2.
 
-**PROPOSED: not in force.** Revised after the independent review
-(`opentoit-sandbox-artifacts/trusted-review-sweep/README.md`, findings
-F1-F11; 9.8 says what changed per finding). Nothing of 6.1 or 6.2 is in
-CONTRACTS.toml, TRUSTED.md, `heap_quota_rust.cc` or
-docs/sandbox-guarantee.md on this branch.
+**In force since 2026-12-19 by independent review** (the owner's decision
+of 2026-12-19: trusted texts go into force after an independent critical
+review instead of his approval; reports under `opentoit-sandbox-artifacts/`:
+`trusted-review-sweep/` (findings F1-F11; 9.8 says what changed per
+finding), `trusted-review-evacuate/`, `review-consolidated-3/`,
+`review-pending-edits/`). 6.1 is the `[[assumption]]`
+`sandbox_gc_sweep_verdicts` of `verified/CONTRACTS.toml` (whose entry
+points here for the full text); the scope changes of 6.2, in the combined
+wording of EVACUATE.md 9.8's list, are applied to CONTRACTS.toml,
+TRUSTED.md (sections 1, 10 and 12), `heap_quota_rust.cc` and
+docs/sandbox-guarantee.md (branch `integrate/collectors`).
 
-### 6.1 The proposed assumption `sandbox_gc_sweep_verdicts`
+### 6.1 The assumption `sandbox_gc_sweep_verdicts` (in force since 2026-12-19)
 
 **Scope.** A VM built with CMake TOIT_SANDBOX_RUST_GC_SWEEP (hosts only:
 `verified/CMakeLists.txt` refuses the option for embedded builds, there is
-no Kconfig for it; default off); a heap selected by `TOIT_SANDBOX_GC=
+no Kconfig for it; default off; the experimental device build
+`TOIT_SANDBOX_RUST_GC_EXPERIMENT` is outside this text's scope); a heap
+selected by `TOIT_SANDBOX_GC=
 rust-sweep` (untrusted processes) or `rust-sweep-all` (every format-2
 process: trusted ones as for `rust-inplace-all`, outside the sandbox
 guarantee); a full collection that the policy (`TwoSpaceHeap::
@@ -665,7 +673,16 @@ verdict for the same configuration the tag holds on this branch's harness
 too; where (b) has none it rests on (a) on the earlier harness (the sweep
 mode's changes since: the table's page count `nf_t` for `nf_h`, equal in
 the sweep mode, and the evacuation's additions under its `#ifdef`;
-*reviewed*, not re-checked).
+*reviewed*, not re-checked). (c) At entry into force (2026-12-19, branch
+`integrate/collectors`, the code of `gc/consolidated-fixes` 6ae5f8189
+and d47f4ebe4): the fast tier's `gc-rebuild-sweep/ILP32` with its
+mutants: 0 of 1627 properties failed, and its eight mutants
+(`-window`, `-waste`, `-keep`, `-sentinel`, `-live`, `-hard`, `-nopage`,
+`-roots`) each violate their property; the slow `gc-rebuild-sweep*` jobs (`-sweep/LP64`,
+`-sweep-two` at both widths, `-two-spare`, `-sweep-three` at both widths)
+are in the slow-tier run of 2026-12-18 on d47f4ebe4: slow tier: verdict
+pending (run of 2026-12-18 on d47f4ebe4) for each, as of 2026-12-19 14:04. A tag
+above that names one of them rests on (a) until that run reports.
 
 **The policy and the heap quota** (not a clause; what "no out-of-memory
 regression" may claim):
@@ -751,8 +768,10 @@ regression" may claim):
 **Not covered.** Heaps of more pages, roots or nodes than the jobs'
 (*reviewed*, as for the compacting jobs): more than two pages at LP64,
 more than three at ILP32; the generational glue (a minor
-collection over swept pages; stage S3); devices (the option does not
-exist there; device builds unchanged, 9.6); the knobs beyond the jobs'
+collection over swept pages; stage S3); devices (the CMake option does not
+exist there; default device builds unchanged, 9.6; the experimental device
+build, Kconfig `TOIT_SANDBOX_RUST_GC_EXPERIMENT`, is outside this text's
+scope); the knobs beyond the jobs'
 symbolic values; the diagnostics; allocation after the collection
 (`copying_allocate_slow`: it appends pages or reopens the tail of (S4), so
 nothing is allocated below a kept top: *reviewed*; the `heap-quota-rust-*`
@@ -761,9 +780,11 @@ jobs run it for any tail, but not from a sweep's state). **Assumed**
 (with the scope change of 6.2); `sandbox_gc_verdicts` for the heap's
 compacting collections and for `rust_gc_apply_verdicts` itself.
 
-### 6.2 Proposed scope changes in approved texts (old and new wording)
+### 6.2 Scope changes in approved texts (old and new wording; applied)
 
-Each to be made together with 6.1; none is made on this branch.
+Made together with 6.1 on branch `integrate/collectors` (2026-12-19), in
+the combined wording of EVACUATE.md 9.8's list where both change the same
+sentence.
 
 1. **CONTRACTS.toml, `sandbox_gc_roots.requires`.**
    Old: "a collection of the heap of an untrusted process by
@@ -865,14 +886,14 @@ combined wording where both change the same sentence):
     2059, "gc (4) ... 1 `plain_rust_item` (the C entry
     `toit_gc_collect_inplace`)"): the forwarder `toit_gc_collect_sweep` is a
     further `plain_rust_item` of a VM built with TOIT_SANDBOX_RUST_GC_SWEEP
-    (verified/TRUSTED.toml has it, PROPOSED): "gc (4; 5 in the hosts'
+    (verified/TRUSTED.toml has it): "gc (4; 5 in the hosts'
     sweeping build) | ... (the C entry `toit_gc_collect_inplace`; and
     `toit_gc_collect_sweep` in that build)".
 12. **CONTRACTS.toml, the comment above the gc assumptions (lines
     152-158)**: "what the glue ... must do around the call of
     toit_gc_collect_inplace" gains "(and, in the hosts' sweeping build, of
     toit_gc_collect_sweep: sandbox_gc_roots as amended, and
-    sandbox_gc_sweep_verdicts, PROPOSED, instead of sandbox_gc_verdicts)".
+    sandbox_gc_sweep_verdicts, instead of sandbox_gc_verdicts)".
 13. **If this text is approved from gc/sweep-s1** rather than from this
     branch: merge c72600261 first (the approved text's mutant
     `gc-rebuild-roots` does not apply on gc/sweep-s1, log mc-r3: its
@@ -1037,7 +1058,7 @@ Branch gc/marker-speed (stage S2, commit 7f5750d5e):
 ## 9. Stage S1 and the prototype gate (branch `gc/sweep-s1`)
 
 Side branch from `wip/collector-proofs` 9dae5dc6b; hosts only; the
-proposed assumption and scope changes of section 6 are PROPOSED (not in force). Notes, scripts and logs:
+proposed assumption and scope changes of section 6 were PROPOSED then (in force since 2026-12-19, section 6). Notes, scripts and logs:
 `opentoit-sandbox-artifacts/gc-sweep/s1.md` and `gc-sweep/s1/`.
 
 ### 9.1 Rust (proved, both widths)
@@ -1060,7 +1081,7 @@ proposed assumption and scope changes of section 6 are PROPOSED (not in force). 
   uses: the line words (E3: `lctx_ok`, `ltab_ok`, `lshape`), so the C++
   must still hand them over (it does: the same table code). C entry
   `toit_gc_collect_sweep` behind the crate feature `sweep` (TRUSTED.toml: a
-  plain forwarding item like `toit_gc_collect_inplace`, marked PROPOSED);
+  plain forwarding item like `toit_gc_collect_inplace`, marked PROPOSED then; in force since 2026-12-19);
   the VM's library gets it with the staticlib feature `sandbox-gc-sweep`.
 - **No panic on the devices.** `check.sh`'s no-panic section links
   `toit_gc_collect_sweep` from a second build of the no-panic crate with the

@@ -96,6 +96,7 @@ pub mod gage;
 pub mod gagekept;
 pub mod gmut;
 pub mod gnext;
+pub mod gpart;
 #[cfg(toit_gc_bridge)]
 pub mod bridge;
 #[cfg(toit_gc_bridge)]

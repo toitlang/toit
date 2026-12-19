@@ -37,7 +37,7 @@
 //!   that refer to survivors are exactly the gathered slots.
 //! - `theorem_aging_cards`: if the glue keeps the cards of every old page
 //!   holding a gathered slot whose word lies on a kept page below its new
-//!   top (`age_cards_ok`, the PROPOSED glue clause), the remembered-set
+//!   top (`age_cards_ok`, the in-force glue clause), the remembered-set
 //!   invariant holds for the old objects with the card bytes after the
 //!   glue (`rs_ok(h, rem_bytes(ol, cp1))`).
 //! - `theorem_aging_chain`: then a run of mutator steps that obey the write
@@ -256,7 +256,7 @@ pub open spec fn kept_word(c: Ctx, st: St, tn: int, w: int) -> bool {
     w % 4 == 1 && exists|p: int| 0 <= p < tn && #[trigger] kept_on(c, st, p, w)
 }
 
-/// THE GLUE'S CARD CLAUSE AFTER AN AGING MINOR COLLECTION (the PROPOSED
+/// THE GLUE'S CARD CLAUSE AFTER AN AGING MINOR COLLECTION (the in-force
 /// clause for `rust_gen_age_cards`): for every gathered entry `q` whose
 /// slot, after the write-back (`op`), holds a word of a kept page below its
 /// new top (`kept_word`), no card byte of that slot's old page that was not

@@ -1,7 +1,9 @@
 # The proved generational modes on a device (measurement)
 
 Branch `gc/gen-device` (from `gc/aging-proofs` a789d2578; a SIDE branch,
-everything trusted here is PROPOSED; nothing reaches the main line).
+everything trusted here was PROPOSED, in force since 2026-12-19 for hosts;
+the experimental device build stays outside the texts' scope; nothing
+reaches the main line).
 Durable copy, scripts, programs and logs:
 `opentoit-sandbox-artifacts/gc-gen-device/`. No proof, theorem, assumption
 text or model-checker harness changed.
@@ -622,7 +624,7 @@ free memory (the classic boards were not connected):
    default), +256 B static DRAM, no IRAM; the collector's tables 4-6 KB
    per heap (compacting alone: 1-1.4 KB).
 
-**Recommended device defaults, IF the owner approves the PROPOSED texts**
+**Recommended device defaults, under the texts in force since 2026-12-19**
 (T1/T2 with aging, SMALLHEAPS.md 5.2/5.6, and the sweep/evacuate verdicts):
 the evacuating combined mode (`rust-minor-evacuate-all`), aging at **25 %**
 of a page, tails as waste **on**, the young space left to the trusted
@@ -679,8 +681,9 @@ and the classic ESP32 runs of section 10.
 # Stage 2: where the time goes, and the pause (branch `gc/gen-device-pause`)
 
 Branch `gc/gen-device-pause` from `gc/gen-device` (db5eca318), a SIDE
-branch; every trusted text it relies on is PROPOSED, none changed or
-added; no proof, statement or model-checker harness changed. Durable
+branch; every trusted text it relies on was PROPOSED (in force since
+2026-12-19), none changed or added; no proof, statement or model-checker
+harness changed. Durable
 copy, scripts, programs and logs: `opentoit-sandbox-artifacts/gc-gen-device/pause/`
 (`README.md` there lists them). Board: the ESP32-C6 again (by-id path,
 `scripts/guard.sh` before every flash, full erase, no WiFi, no flash dump;
@@ -956,7 +959,7 @@ refuses a minor collection at the quota because without a page of room a
 promoted page leaves no fresh page for the young space (T2), and the next
 allocation reopens an old tail.
 
-**What the PROPOSED texts allow.** T2 lets a minor collection run when no
+**What the in-force texts allow.** T2 lets a minor collection run when no
 old page holds an object allocated since the last collection that ran
 (E6, `rust_gen_minor_allowed`); with aging (SMALLHEAPS.md 5.2) the kept
 page may stay young with allocation in its tail. Neither text ties a minor
@@ -1138,8 +1141,8 @@ obligation: months).
   test with aligned loads (section 14: as written, slower); soaks and the
   perfbench set with the features; a count of mark-stack overflows (the
   40 % rescan share is inferred).
-- **Recommended device configuration, IF the owner approves the PROPOSED
-  texts**: stage 1's (`rust-minor-evacuate-all`, aging 25 %, tails as
+- **Recommended device configuration, under the texts in force since
+  2026-12-19**: stage 1's (`rust-minor-evacuate-all`, aging 25 %, tails as
   waste, policy young space, slot room 256) plus `mark-scan`,
   `fused-slide`, `page-bounds` (A, verified as a subset), and
   `large-mark-stack` once the scheduler threads' stacks are 4 KB larger or
@@ -1301,8 +1304,8 @@ rerun at c708d6757).
 `mkpatch-ms.sh`'s counters (an `xm-` build) for the two scheduler
 threads' least free stack.
 
-**Recommended device configuration, IF the owner approves the PROPOSED
-texts**: section 18's, with C's features (`mark-scan fused-slide
+**Recommended device configuration, under the texts in force since
+2026-12-19**: section 18's, with C's features (`mark-scan fused-slide
 page-guess page-shift page-bracket page-bounds mark-stack-512`) once the
 collections outside the scheduler threads are measured or moved (above);
 A until then. Not measured: A + `mark-stack-512` without the three
@@ -1636,8 +1639,9 @@ artifacts hold no flash image or envelope.
 # Stage 5: where the classic ESP32's memory goes (branch `gc/esp32-memory`)
 
 Branch `gc/esp32-memory` from `gc/esp32-classic` (93d979d59), a SIDE,
-MEASUREMENT branch. Everything trusted here stays PROPOSED; no proof,
-statement, assumption text or model-checker harness changed, no trusted
+MEASUREMENT branch. Everything trusted here stayed PROPOSED (in force since
+2026-12-19); no proof, statement, assumption text or model-checker harness
+changed, no trusted
 text added. The source changes are EXPERIMENTAL only (all under
 `TOIT_SANDBOX_RUST_GC_EXPERIMENT`, which only embedded builds define; the
 default firmware is byte-identical, section 30). Durable copy, scripts,
@@ -2021,9 +2025,9 @@ device were not touched.
 # Stage 6: what one proved collection costs on the classic ESP32 (branch `gc/esp32-cost`)
 
 Branch `gc/esp32-cost` from `gc/esp32-memory` (47aeba137), a SIDE,
-MEASUREMENT branch. Everything trusted stays PROPOSED; no proof,
-statement, assumption text, model-checker harness or Rust source of the
-collector changed. The build changes are EXPERIMENTAL only (Kconfig strings
+MEASUREMENT branch. Everything trusted stayed PROPOSED (in force since
+2026-12-19); no proof, statement, assumption text, model-checker harness or
+Rust source of the collector changed. The build changes are EXPERIMENTAL only (Kconfig strings
 under `TOIT_SANDBOX_RUST_GC_EXPERIMENT`, empty by default; section 36);
 the default firmware and the default device staticlib are byte-identical
 (section 36). Durable copy, scripts and logs:
@@ -2463,9 +2467,9 @@ BLE, no flash read or dump. Left erased: e2 and the C6 at 13:42 UTC, e1 at
 # Stage 7: wall time against the default firmware, and the compactions at the limit (branch `gc/esp32-wall`)
 
 Branch `gc/esp32-wall` from `gc/esp32-cost` (fedc199bb), a SIDE,
-MEASUREMENT branch. Everything trusted stays PROPOSED; no proof,
-statement, assumption text, model-checker harness or trusted text
-changed. The source change is EXPERIMENTAL only (two policy knobs under
+MEASUREMENT branch. Everything trusted stayed PROPOSED (in force since
+2026-12-19); no proof, statement, assumption text, model-checker harness
+or trusted text changed. The source change is EXPERIMENTAL only (two policy knobs under
 `TOIT_SANDBOX_RUST_GC_EXPERIMENT`, off by default, section 42); the
 default firmware and the default device staticlib are byte-identical
 (section 42). Durable copy, scripts, programs and logs:
@@ -2732,7 +2736,7 @@ Reading:
 Each change on configuration A, every reviewed rule unchanged (every
 refusal follows a try-hard compaction; a heap collected for another
 process compacts; bounds and the quota compact; the quota and floor
-margins; T2's fresh page and E6 as PROPOSED). New knobs, experiment only
+margins; T2's fresh page and E6, in force). New knobs, experiment only
 (commit 219cf8729; `fw-gen.sh` letters):
 - **P** (`TOIT_SANDBOX_GC_PAGE_MINOR=1`, `copying_allocate_slow`): a young
   page the system heap refused no longer owes a full collection when none
@@ -2878,7 +2882,7 @@ IRAM).
    full collections in service20x2). Policy inside the rules does not move
    it (section 40). Sub-page promotion (survivors into the last old page's
    tail, or aging that keeps more than one page young) is a change of T2's
-   texts and the minor collection's proof. *Kind: proof (PROPOSED texts);
+   texts and the minor collection's proof. *Kind: proof (texts changed);
    weeks.*
 3. *The collector's code in flash, and the placement of the program
    images.* The minor path in IRAM takes 18 % off A's GC cycles and 6 %
@@ -2953,8 +2957,8 @@ other C6, the H2 and the CH340 device were not touched.
 
 Branch `gc/gen-consolidated-3` from the proof line `gc/gen-package`
 (48f0565ef) with `gc/esp32-wall` (d08905b2b) merged; a SIDE branch,
-everything trusted stays PROPOSED. Durable copy and logs:
-`opentoit-sandbox-artifacts/gen-consolidated-3/`. No board was run.
+everything trusted stayed PROPOSED (in force since 2026-12-19). Durable
+copy and logs: `opentoit-sandbox-artifacts/gen-consolidated-3/`. No board was run.
 
 ## 43. What changed under the device experiments [code]
 

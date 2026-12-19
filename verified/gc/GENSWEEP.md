@@ -1,8 +1,8 @@
 # The minor collection with the sweeping and evacuating full collections (stage S3)
 
 Branch `gc/gen-sweep` (a SIDE branch, hosts only; everything it adds to a
-trusted text is PROPOSED and nothing here reaches the main line without
-the owner). Durable copy, scripts and logs:
+trusted text was PROPOSED then; in force since 2026-12-19 by independent
+review, section 7.1). Durable copy, scripts and logs:
 `opentoit-sandbox-artifacts/gc-gen-sweep/`.
 
 Tags: **[proved]** (Verus, 64 and 32 bits, with and without the host
@@ -515,7 +515,7 @@ small C++ old space.
 
 ## 7. For the next stage (not done here)
 
-### 7.1 PROPOSED clauses the combination adds or changes
+### 7.1 Clauses the combination adds or changes (in force since 2026-12-19, as part of T1/T2 and SWEEP.md 6.1 / EVACUATE.md 9.8)
 
 Relative to T1/T2 (`trusted-texts-for-approval/README.md` 3.1, 3.2) and
 the sweep / evacuation texts (SWEEP.md 6.1/6.2, EVACUATE.md 9.8):
@@ -547,10 +547,12 @@ the sweep / evacuation texts (SWEEP.md 6.1/6.2, EVACUATE.md 9.8):
    9.8 likewise.
 5. **SWEEP.md 6.1 (S4)** with generations active (old space at least
    `GEN_MIN_KB`): "The allocation page is the page of top 0 kept by (S3),
-   with the top at its start, if there is one; else the window is closed at
-   the last page with a non-zero top (the next allocation takes a fresh
+   with the top at its start, if there is one; else the window is closed
+   at the last page with a non-zero top (the next allocation takes a fresh
    page in `copying_allocate_slow`, T2's fresh-page rule); there is no
-   reopenable tail." (S5)'s accounting is unchanged; the old records are
+   reopenable tail (`rust_tail_chunk_`); T2: the last old page's tail may
+   be reopened when the fresh page is not taken." (S5)'s accounting is
+   unchanged; the old records are
    the kept pages (T2).
 6. The `sw_next_old` description is what the glue must match (3., 5.);
    no clause is added to `entry::derive_minor` (T1's formal part).

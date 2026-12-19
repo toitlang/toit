@@ -34,8 +34,9 @@
 //! `heap-quota-rust-*` (TOIT_SANDBOX_RUST_GC: the copying mode's growth,
 //! external allocation, refund and limit) prove that each C++ entry point
 //! keeps it, under the collectors' contracts H-GC (the generational one)
-//! and H-GC-R (the proved one's glue) (docs/sandbox-guarantee.md 1.2,
-//! "Heap jobs").
+//! and H-GC-R (the proved one's glue; in a VM built with
+//! TOIT_SANDBOX_RUST_GC_EVACUATE its evacuation variant)
+//! (docs/sandbox-guarantee.md 1.2, "Heap jobs").
 //!
 //! The run-level statement (`theorem_process_heap_bound`): in every state
 //! of every run of an untrusted program, and inside a run after every
