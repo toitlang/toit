@@ -141,6 +141,13 @@ class ResourceGroup : public ResourceGroupListFromProcess::Element {
 };
 typedef LinkedList<EventSource> EventSourceList;
 
+// As Primitive::os_error, for an error found after an effect that a second
+// call would repeat (bytes written, a connection accepted): a primitive that
+// fails for want of memory is called again from the start, so this never
+// returns an out-of-memory error. When the error string cannot be allocated
+// (or, on the ESP32, the error is ESP_ERR_NO_MEM) the error is ERROR.
+Object* os_error_after_effect(int error, Process* process);
+
 template <typename Resource>
 class AutoUnregisteringResource {
  public:
