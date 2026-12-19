@@ -1479,8 +1479,8 @@ Hosts only. Copy, scripts and logs:
 the waste rule is unchanged and comes first (try-hard, a heap collected on
 behalf of another process, a bound: a refused page at the floor or by the
 system, a refused external allocation, the system below the growth mark,
-where for a trusted heap the bound rule drops the growth mark and a
-refused page (SWEEP.md 6.1; DEVICE-GEN.md stage 11, PROPOSED wording); the
+where for a trusted heap the bound rule drops the growth mark (and with
+its value 2 a refused page; SWEEP.md 6.1; DEVICE-GEN.md stage 11, PROPOSED wording); the
 quota; a forced decision; below `TOIT_SANDBOX_GC_SWEEP_MIN_KB`). After a
 refused page no evacuation is chosen, forced or not: the sweep's waste rule
 decides. Then,

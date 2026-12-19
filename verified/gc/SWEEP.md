@@ -699,11 +699,11 @@ regression" may claim):
   this argument. The other compaction rules (the quota, the floor and the
   growth mark, a refused page, the waste trigger) are optimizations, and
   for a trusted heap the bound rule (`TOIT_SANDBOX_GC_BOUND_RULE`, default
-  2; verified/gc/DEVICE-GEN.md stage 11) drops two of them: the system
-  below the growth mark and a page refused to the heap are no bounds for
-  a trusted heap's collection that neither tries hard nor is made for
-  another process (the waste rule decides; after a refused page no
-  evacuation is chosen). A sandboxed heap's bounds are unchanged. The
+  1; verified/gc/DEVICE-GEN.md stage 11) drops one of them: the system
+  below the growth mark is no bound for a trusted heap's collection that
+  neither tries hard nor is made for another process (the waste rule
+  decides); the rule's value 2 drops a page refused to the heap too (a
+  measurement setting). After a refused page no evacuation is chosen. A sandboxed heap's bounds are unchanged. The
   model-checked properties (the policy group of `gc-rebuild-sweep*` and
   `gc-rebuild-evac*`, the rule's value symbolic: "a collection that tries
   hard compacts", "a collection for another process compacts", "a trusted

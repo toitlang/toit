@@ -2899,3 +2899,138 @@ A (`me-y0a25+ms.fs.pd`, the sections 41-42 configuration, with and without
 section 28/29 (the restart's fix is the same code), and the per-phase cycles
 of an aging minor collection (section 32); on the C6, `me-y0a25`, A and B
 (sections 4 and 16). The non-aging configurations need no re-run.
+
+# Stage 11: the bound rule (branch `gc/bound-rule`)
+
+Branch `gc/bound-rule` from `gc/consolidated-slow` (d47f4ebe4). Stage 9
+(sections 45-51, the consolidated code on boards with the fixed image
+placement) is on `gc/consolidated-device` and in
+`opentoit-sandbox-artifacts/gc-gen-device/consolidated/`; there is no stage
+10 on this line. Goal (owner, 2026-12-19): the proved collector becomes the
+default collector; close the gap to the C++ collector on the classic ESP32.
+This stage changes the reviewed rule "a collection at a bound compacts"
+(stage 7's largest item, section 41 item 1) for trusted heaps, in common
+code (hosts and devices), with model-checker properties and mutants;
+measures it on the classic boards; and re-evaluates sub-page promotion.
+Durable copy, scripts and logs:
+`opentoit-sandbox-artifacts/gc-gen-device/bound-rule/` (`README.md`, and
+`POLICY-TEXT-CHANGE.md`: the old and new policy wording for the review).
+
+## 52. What "a bound compacts" protects, per trigger [analysed]
+
+The guarantees, and what carries each (POLICY-TEXT-CHANGE.md section 1 has
+the long form):
+- **G1, per heap, "no refusal that compaction would have avoided"**: every
+  refusal follows the GC-and-retry loops' second attempt, which tries hard,
+  and `rust_sweep_decide(true, ...)` compacts. Carried by the try-hard rule
+  alone (the first sweep review's F4; SWEEP.md 6.1 calls every other
+  compaction rule an optimization).
+- **G2, across processes, "memory goes back when another process needs
+  it"**: whoever needs memory asks for a collection of the others (a sandbox
+  refused at the floor: `rust_gc_cross_due`, a cross-process collection
+  that tries hard; a sandbox start short of memory: `CROSS_PROCESS_GC`, the
+  retry tries hard; any process's second attempt; an idle-process
+  collection after a refused malloc), and a heap collected for another
+  process compacts (`SWEEP_OTHER`). Carried by `SWEEP_OTHER` and try-hard.
+  The growth-mark rule added a proactive part ("near the floor no new
+  fillers"), which matters only for a heap no such collection reaches.
+- **G3, the quota and floor invariants** (`heap_quota.h` (A)-(D),
+  `heap_quota_rust.cc` (E), the quota bound of docs/sandbox-guarantee.md):
+  accounting that holds for every kind of collection (H-GC-R and its
+  evacuating variant; target pages admitted page by page, (E0)). No
+  compaction rule carries them.
+- **G4, the sandboxed heaps' refusal step** (the refusal tests' tolerance):
+  carried by G1; the quota and floor compactions make the first attempt end
+  where compaction ends.
+
+| trigger | protects | a sweep gives it? | an evacuation? | stage 11 |
+|---|---|---|---|---|
+| try-hard | G1 | no | no | compacts |
+| collected for another process | G2 | no (compaction returns the most) | no (takes pages) | compacts |
+| the heap's own limit | nothing (never a bound) | yes | when the margin allows | waste/evacuation rules, as before |
+| the quota | G4 (attempt 1 as compaction's) | G1 yes (attempt 2 compacts) | no room | compacts, every heap |
+| the floor (sandboxed heaps only) | G4, G2 | - | - | compacts |
+| the system refused an external allocation | the requester needs system bytes now | G1 yes; kept | no | compacts |
+| below the growth mark, sandboxed heap | G4, G2 | - | - | compacts |
+| below the growth mark, **trusted** heap | G2's proactive part | yes: the sandboxes that need pages ask and get compactions; a sweep returns every empty page | none possible: `rust_evac_room`'s margin (growth mark + start bytes) is 0 there | **no bound** (rule 1): the waste rule decides |
+| a refused page, sandboxed heap | G4 | - | - | compacts |
+| a refused page, **trusted** heap | the heap's own allocation (attempt 1; the full collection owed after a reopened tail) | G1 yes: an emptied page is kept as the spare page and the retry allocates there; else the retry is refused again and attempt 2 compacts (the price: an escalation, section 54) | **no**: it would ask the system for target pages right after it refused one (review-consolidated-3 F4) | compacts under the default rule 1; **no bound** under rule 2 (measured, section 54: no gain, more escalations), never an evacuation |
+
+**The rule** (`rust_sweep_bound_rule`, `TOIT_SANDBOX_GC_BOUND_RULE`, default
+1, chosen by the measurements of section 54): for a trusted heap's full collection that neither tries hard nor is
+made for another process, 0 = every bound compacts (the rule before), 1 =
+the system below the growth mark is no bound, 2 = a refused page is no
+bound either. After a refused page no evacuation is chosen under any
+value, forced or not. Sandboxed heaps
+(and a heap without a process) keep rule 0 whatever the knob says. Not
+implemented: a follow-up compaction inside the collection when a sweep at
+a refused page frees no page; the retry's try-hard attempt is that check
+(section 54 measures how often it runs).
+
+## 53. Implementation and checks [code, model-checked, tested]
+
+**Code** (common code: hosts and devices, not under the experiment option):
+`src/sandbox_gc.cc` `TwoSpaceHeap::rust_sweep_decide` (the rule; the
+evacuation branch and the forced evacuation skip a refused page),
+`rust_sweep_bound_rule` (new), `rust_sweep_count_relaxed` (new: counts and,
+with `TOIT_SANDBOX_GC_SWEEP_TRACE=1`, traces `[rust-sweep-relaxed] mark|page
+sweep|compact|evacuate`; the summary gets a `relaxed:` line),
+`TwoSpaceHeap::collect` (one call to it); `two_space_heap.h`:
+`rust_sweep_relaxed_`; comments at the two reopening sites of
+`copying_allocate_slow`. The default device build (no proved collector) is
+unaffected; the experimental device builds get the rule through the same
+code (knob letters `0`/`1`/`2` of `fw-gen.sh`).
+
+The old pages' tails as waste get a third value: `TOIT_SANDBOX_GC_WASTE_TAILS=2`
+counts them for the system process's heap only (`rust_sweep_waste_tails_mode`,
+`rust_sweep_tails_counted`; section 54 says why).
+
+**Model checker** (ESBMC 8.6; the jobs' own `ACXX_WORK` under the
+worktree's `build/`; fast tier only, the machine at load 80-110, so the
+times are wall-clock inflated). `verified/cxx/harness/gc_rebuild.cc`: the
+single policy property "a collection that tries hard, is for another
+process or is at a bound compacts" is replaced by `check_bound_rule`, five
+properties with the rule's value symbolic (0-2, fixed per run) and the
+process kind any: (P1) "a collection that tries hard compacts" (G1's
+carrier), (P2) "a collection for another process compacts" (G2), (P3) "a
+trusted heap at a bound the bound rule keeps compacts", (P4) "a sandboxed
+heap at a bound compacts" (G4: sandboxed heaps unchanged under every rule
+value), (P5) "no evacuation right after a refused page"; checked after the
+collection in the sweep jobs and in the evacuation jobs' `check_policy`
+(the evacuation properties name the same kept bounds). Mutants
+(`mc-mutants/gc-rebuild.sh`), each a minimal defect of `rust_sweep_decide`:
+`-hard` (P1, existed), `-other` (P2, new), `-nopage` (the refused page no
+bound under any rule: P3, existed, re-targeted), `-mark-rule` (rule 0 does
+not keep the growth mark: P3, new), `-sandbox-rule` (the rule applied to
+sandboxed heaps: P4, new), `-evac-nopage` (the evacuation branch without the
+refused-page test: P5, new, slow tier: the evacuation jobs are all slow).
+`verified/cxx/harness/sweep_tails.cc` (`gc-sweep-tails`, its stand-in
+environment): the policy kind, the rule and whether the tails count are any
+values; its two properties are unchanged.
+MC_VERDICTS
+
+**The retry loop is not model-checked.** No `heap-quota-rust-*` family runs
+the three attempts: they check the accounting step of each entry point
+(GROW, EXTERNAL, REFUND, LIMIT), and the collection by its contract H-GC-R.
+"Every refusal follows a try-hard compaction" rests on (P1), model-checked,
+and on the loops in `interpreter_v2.cc`, `interpreter.cc`,
+`interpreter_run.cc` and `Scheduler::gc`, *reviewed* (as in SWEEP.md 6.1);
+the refusal tests measure it (below).
+
+**Host tests** (`build/host` with the proved collector's host options;
+`opentoit-sandbox-artifacts/gc-gen-device/bound-rule/logs/ctest-*.log`).
+- `tests/sandbox/rust-gc/sweep-test.toit`, new scenario *mark*: a trusted
+  heap with the simulated system heap below the growth mark from the start;
+  rule 0: 0 sweeps, 76 compactions at the bound; the default rule: 51
+  sweeps, none at the bound, 66 relaxed decisions traced. Passes.
+- Sandbox ctests (`ctest -R ^tests/sandbox/`, 216 tests) with
+  `TOIT_SANDBOX_GC_VERIFY=1`, `SWEEP_MIN_KB=0`, the default rule:
+  `rust-sweep-all` **216/216**, `rust-evacuate-all` **216/216**,
+  `rust-minor-evacuate-all` **215/216**: `tests/sandbox/cli/
+  large-array-chain-snapshot` timed out at its 120 s limit, and does so with
+  rule 0 too (`logs/ctest-lacs.txt`: 120.8 s rule 2, 121.4 s rule 0, the
+  machine at load 80-110): the verify mode's walks under load, not the rule.
+  The refusal tests (`sweep-refusal-test`, `evacuate-refusal-test`) are in
+  the 216 and pass: their refusal steps within their tolerance (they run
+  without a floor, where no decision changes). In these suites no decision
+  was relaxed (the hosts' default floor is 0; no trusted page refused).
