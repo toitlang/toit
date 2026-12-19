@@ -3007,7 +3007,27 @@ refused-page test: P5, new, slow tier: the evacuation jobs are all slow).
 `verified/cxx/harness/sweep_tails.cc` (`gc-sweep-tails`, its stand-in
 environment): the policy kind, the rule and whether the tails count are any
 values; its two properties are unchanged.
-MC_VERDICTS
+**Verdicts** (fast tier, `run.sh gc-rebuild-sweep`, commit e425b506a; the
+checked text of `rust_sweep_decide` is the same at the branch head: the
+later changes are the rule's default, outside the extracted function, and a
+line inside `#ifdef TOIT_SANDBOX_RUST_GC_GEN`, which these jobs do not
+define; `logs/mc-gc-rebuild-sweep-fast.log`): `gc-rebuild-sweep/ILP32` **1643
+properties passed**; its mutants each violate exactly their property:
+`-hard` (P1), `-other` (P2), `-nopage` and `-mark-rule` (P3; `-nopage`
+first violated P4 too and was rechecked without it), `-sandbox-rule` (P4),
+and the unchanged `-window`, `-waste`, `-keep`, `-sentinel`, `-live`,
+`-roots`: run.sh "failures: 0, no verdict: 0". `gc-sweep-tails` (both
+widths, with its two mutants): both jobs pass (properties `tails_late`, `tails_only_more`; commit 83d34cd5a, with the tails mode 2), both mutants (`-small`, `-less`) violate their property at both widths (`logs/mc-gc-sweep-tails-fast.log`). Not run here (slow tier,
+for the next slow run): `gc-rebuild-sweep/LP64`, `gc-rebuild-sweep-two`
+(both widths), `-two-spare/ILP32`, `gc-rebuild-sweep-three` (both widths),
+every `gc-rebuild-evac*` job and mutant, among them the new
+`gc-rebuild-evac-nopage/ILP32` (P5). The mutant ledger
+(`mutation-check.sh --record`) is not updated: `-hard` and `-nopage`
+changed, `-other`, `-mark-rule`, `-sandbox-rule`, `-evac-nopage` are new.
+Other checks: `counter-access-check.sh` ok (82 accesses, all listed),
+`device-mc-check.sh` ok (with `mc-pitfall-check.sh` ok), `render.sh
+--check` ok (86 renderings), the verification epoch unchanged
+(`1a26eb71`, recorded).
 
 **The retry loop is not model-checked.** No `heap-quota-rust-*` family runs
 the three attempts: they check the accounting step of each entry point
