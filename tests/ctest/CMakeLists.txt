@@ -202,18 +202,19 @@ foreach(file ${TOIT_TESTS})
   endif()
 endforeach()
 
-# prim-retry-test makes allocations fail: the linker routes the VM's mallocs
-# and its heap allocator through the test's wrappers. Linux (GNU ld) only;
-# the heap allocator's name is TwoSpaceHeap::allocate(uword), mangled.
-if (TARGET prim-retry-test)
-  if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+# prim-retry-test and io-retry-test make allocations fail: the linker routes
+# the VM's mallocs and its heap allocator through the test's wrappers. Linux
+# (GNU ld) only; the heap allocator's name is TwoSpaceHeap::allocate(uword),
+# mangled.
+foreach(retry_test prim-retry-test io-retry-test)
+  if (TARGET ${retry_test} AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if (CMAKE_SIZEOF_VOID_P EQUAL 8)
       set(PRIM_RETRY_HEAP_ALLOCATE _ZN4toit12TwoSpaceHeap8allocateEm)
     else()
       set(PRIM_RETRY_HEAP_ALLOCATE _ZN4toit12TwoSpaceHeap8allocateEj)
     endif()
-    target_link_options(prim-retry-test PRIVATE
+    target_link_options(${retry_test} PRIVATE
       -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free
       -Wl,--wrap=${PRIM_RETRY_HEAP_ALLOCATE})
   endif()
-endif()
+endforeach()
