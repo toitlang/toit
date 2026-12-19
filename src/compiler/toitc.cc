@@ -563,12 +563,6 @@ int main(int argc, char **argv) {
       print_usage(1);
     }
     Flags::bytecode_format = 2;
-    if (optimization_level == 0 && (bundle_filename != null || exe_filename != null)) {
-      // Decision of 2026-12-19: the compiler refuses to compile sandboxed
-      // programs at -O0 (docs/sandbox-guarantee.md, section 7 item 12).
-      fprintf(stderr, "%s\n", compiler::UNTRUSTED_NEEDS_OPTIMIZATION);
-      exit(1);
-    }
   }
   // Only the native host VM has the verified core that runs format 2 (the
   // VMs of the cross builds do not): executables for other targets default

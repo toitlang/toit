@@ -190,19 +190,27 @@ foreach(entry ${UNTRUSTED_RUN_TESTS})
   if(field_count GREATER 4)
     list(GET fields 4 unexpected)
   endif()
-  foreach(mode source snapshot)
-    set(test_name "tests/sandbox/cli/${name}-${mode}")
+  # Each program from source and from a snapshot, at the default level
+  # (-O1) and at -O0 (the -O0 variants: same exit code and output).
+  foreach(variant source snapshot source-O0 snapshot-O0)
+    string(REPLACE "-O0" "" mode "${variant}")
+    set(opt "")
+    if(variant MATCHES "-O0$")
+      set(opt "-O0")
+    endif()
+    set(test_name "tests/sandbox/cli/${name}-${variant}")
     add_test(
       NAME ${test_name}
       COMMAND ${CMAKE_COMMAND}
           -DTOIT_RUN=$<TARGET_FILE:toit.run>
           -DPROGRAM=${CMAKE_CURRENT_SOURCE_DIR}/cli/${program}
           -DMODE=${mode}
+          -DOPT=${opt}
           -DCOMPILE_FLAGS=--untrusted
           -DEXPECTED_EXIT=${exit_code}
           "-DEXPECTED_OUTPUT=${output}"
           "-DUNEXPECTED_OUTPUT=${unexpected}"
-          -DTMP=${CMAKE_CURRENT_BINARY_DIR}/cli-${name}-${mode}
+          -DTMP=${CMAKE_CURRENT_BINARY_DIR}/cli-${name}-${variant}
           -P ${CMAKE_CURRENT_SOURCE_DIR}/run-untrusted.cmake
       )
     set_tests_properties(${test_name} PROPERTIES TIMEOUT 40)

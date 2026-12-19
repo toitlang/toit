@@ -2,12 +2,11 @@
 // Use of this source code is governed by a Zero-Clause BSD license that can
 // be found in the tests/LICENSE file.
 
-// The loop forms of loop-forms.toit, compiled at -O1 (the default) and -O2,
-// are accepted by the verifier and compute their results when run
+// The loop forms of loop-forms.toit, compiled at -O0, -O1 (the default) and
+// -O2, are accepted by the verifier and compute their results when run
 // untrusted: the optimizer neither inlines a block into the library's loop
 // nor emits a loop step anywhere else (the rule `loop_calls`: a loop step's
-// target is an INVOKE_BLOCK). (-O0 is not covered: `toit.compile --untrusted`
-// refuses -O0, see untrusted-compile-test.toit.)
+// target is an INVOKE_BLOCK).
 
 import expect show *
 import .sandbox-util show *
@@ -19,7 +18,7 @@ main args:
   compiler := args[1]
 
   with-tmp-directory: | dir |
-    ["-O1", "-O2"].do: | level/string |
+    ["-O0", "-O1", "-O2"].do: | level/string |
       snap := "$dir/loop-forms$(level).snapshot"
       compiled := run-process [compiler, level, "--untrusted", "-w", snap, SOURCE]
       expect-equals 0 compiled.exit-code
