@@ -3120,7 +3120,7 @@ branch itself is not modelled there (proof plan 3 below). Then: LP64,
 ILP32, ILP32-abi, ILP32-esp32 ok (793 properties each), and its 9 mutants
 each caught (`logs/mc-scheduler-worker-handoff.log`). `Scheduler::gc`,
 `toit_gc`, the BLE scope and the mbedTLS hook are extracted by no job.
-Jobs that include src/scheduler.h (the class gained six fields) without
+Jobs that include src/scheduler.h (the class gained five fields) without
 extracting a changed function, fast tier run with `--quick`:
 scheduler-gc-scan (4 ABIs + its mutants) ok; scheduler-gc-ownership,
 scheduler-notify, scheduler-target-queue: see section 60. Slow tier not
