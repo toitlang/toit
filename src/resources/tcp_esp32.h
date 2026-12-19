@@ -57,10 +57,9 @@ class LwipSocket : public Resource, public BacklogSocketList::Element {
   int on_connected(err_t err);
 
   static err_t on_read(void* arg, tcp_pcb* tpcb, pbuf* p, err_t err) {
-    unvoid_cast<LwipSocket*>(arg)->on_read(p, err);
-    return ERR_OK;
+    return unvoid_cast<LwipSocket*>(arg)->on_read(p, err);
   }
-  void on_read(pbuf* p, err_t err);
+  err_t on_read(pbuf* p, err_t err);
 
   static err_t on_wrote(void* arg, tcp_pcb* tpcb, uint16_t length) {
     unvoid_cast<LwipSocket*>(arg)->on_wrote(length);

@@ -137,7 +137,7 @@ void Process::set_spawn_arguments(uint8* arguments) {
   spawn_arguments_ = arguments;
 }
 
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
 void Process::set_main_arguments(char** argv) {
   ASSERT(main_arguments_ == null);
   int argc = 0;
@@ -360,7 +360,14 @@ void Process::_ensure_random_seeded() {
     memset(seed, 0x42, sizeof(seed));
   }
 #else
+#if defined(TOIT_ZEPHYR)
+  // Fail closed when the hardware entropy source is unavailable.
+  if (!EntropyMixer::instance()->get_entropy(seed, sizeof(seed))) {
+    FATAL("hardware entropy source unavailable");
+  }
+#else
   EntropyMixer::instance()->get_entropy(seed, sizeof(seed));
+#endif
 #endif
   random_seed(seed, sizeof(seed));
   random_seeded_ = true;
