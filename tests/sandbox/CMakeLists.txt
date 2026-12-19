@@ -150,6 +150,26 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
         )
       set_tests_properties("${file}-${mode}-aging" PROPERTIES TIMEOUT 300 ENVIRONMENT "${minor_env};TOIT_SANDBOX_GC_AGE_PCT=50")
     endforeach()
+    # Split promotion (TOIT_SANDBOX_GC_SPLIT, off by default; verified/gc/
+    # DENSE.md, PROPOSED): with a young space of four pages the survivors
+    # span more than two pages; the full kept pages are promoted, the last
+    # one stays young; verify mode checks the page list, the promoted pages'
+    # cards and the remembered set after every split. With and without aging
+    # (aging decides the one-page case first), and with the paths and the
+    # stress scenarios.
+    foreach(age 0 50)
+      foreach(mode split paths stress)
+        set(name "${file}-${mode}-split-age${age}")
+        add_test(
+          NAME "${name}"
+          COMMAND $<TARGET_FILE:toit.run> ${file} ${mode}
+          WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+          )
+        string(REPLACE "TOIT_SANDBOX_GC_YOUNG_KB=32" "TOIT_SANDBOX_GC_YOUNG_KB=128" env "${minor_env}")
+        set_tests_properties("${name}" PROPERTIES TIMEOUT 300 ENVIRONMENT
+            "${env};TOIT_SANDBOX_GC_SPLIT=100;TOIT_SANDBOX_GC_AGE_PCT=${age}")
+      endforeach()
+    endforeach()
     # The minor collection with the sweep modes' full collections (CMake
     # TOIT_SANDBOX_RUST_GC_SWEEP or _EVACUATE too; verified/gc/GENSWEEP.md):
     # the same scenarios with TOIT_SANDBOX_GC=rust-minor-sweep-all or
@@ -196,6 +216,23 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
       set(env "${env};TOIT_SANDBOX_GC_SWEEP_MIN_KB=0;TOIT_SANDBOX_GC_SWEEP_FORCE=cycle;TOIT_SANDBOX_GC_GEN_FULL_EVERY=5")
       set(env "${env};TOIT_SANDBOX_GC_AGE_PCT=50;TOIT_SANDBOX_GC_WASTE_TAILS=1")
       set_tests_properties("${name}" PROPERTIES TIMEOUT 300 ENVIRONMENT "${env}")
+      # Split promotion between sweeps, evacuations and compactions (DENSE.md),
+      # with and without aging, the old pages' tails as waste.
+      foreach(age 0 25)
+        foreach(mode split stress)
+          set(name "${file}-${mode}-${combined}-split-age${age}")
+          add_test(
+            NAME "${name}"
+            COMMAND $<TARGET_FILE:toit.run> ${file} ${mode}
+            WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+            )
+          string(REPLACE "rust-inplace-minor-all" "${combined}" env "${minor_env}")
+          string(REPLACE "TOIT_SANDBOX_GC_YOUNG_KB=32" "TOIT_SANDBOX_GC_YOUNG_KB=128" env "${env}")
+          set(env "${env};TOIT_SANDBOX_GC_SWEEP_MIN_KB=0;TOIT_SANDBOX_GC_SWEEP_FORCE=cycle;TOIT_SANDBOX_GC_GEN_FULL_EVERY=5")
+          set(env "${env};TOIT_SANDBOX_GC_SPLIT=100;TOIT_SANDBOX_GC_AGE_PCT=${age};TOIT_SANDBOX_GC_WASTE_TAILS=1")
+          set_tests_properties("${name}" PROPERTIES TIMEOUT 300 ENVIRONMENT "${env}")
+        endforeach()
+      endforeach()
     endforeach()
   endif()
 endif()

@@ -20,7 +20,10 @@ Run in verify mode (TOIT_SANDBOX_GC_VERIFY=1): before each minor collection
   objects), "tail-skip" (run with TOIT_SANDBOX_GC_GEN_TAIL_SKIP=1: a full
   collection owed after an old page's tail was reopened at the heap's limit
   is skipped; no minor collection may run before a full collection that
-  ran).
+  ran), "split" (run with TOIT_SANDBOX_GC_SPLIT and a young space of
+  several pages: survivors spanning more than two pages, the full kept
+  pages promoted, the last one kept young, old objects referring to it
+  across later collections).
 
 The same modes run with the sweep modes' full collections
   (TOIT_SANDBOX_GC=rust-minor-sweep-all, rust-minor-evacuate-all;
@@ -125,6 +128,8 @@ main args:
     test-stress
   else if mode == "tail-skip":
     test-tail-skip
+  else if mode == "split":
+    test-split
   else:
     throw "unknown mode $mode"
   print "minors=$minors fulls-instead=$fulls-instead"
@@ -324,3 +329,37 @@ test-stress -> none:
       if h.field != null: expect (h.field.starts-with "s")
       if h.other != null: expect (h.other.field.starts-with "s")
   expect minors > 50
+
+test-split -> none:
+  // TOIT_SANDBOX_GC_SPLIT (verified/gc/DENSE.md): a minor collection whose
+  // last kept page is filled below the percentage promotes the other kept
+  // pages (every card byte set) and keeps that page young; the old pages'
+  // cards are cleared except where a gathered slot refers to it. Each round
+  // gives a part of the old holders young arrays of young strings, about
+  // three pages of survivors, so that the collection keeps more than two
+  // pages; the other holders keep referring to the survivors of earlier
+  // rounds, some of them on the page kept young, across later collections
+  // (verify mode checks the remembered set after each split). Every value
+  // is checked after each collection.
+  holders := List 192: Holder
+  rounds := List 192
+  full-gc
+  80.repeat: | round |
+    start := (round * 64) % holders.size
+    64.repeat: | k |
+      i := (start + k) % holders.size
+      h/Holder := holders[i]
+      h.field = Array_ 24: young-string "split$round-$i" it
+      rounds[i] = round
+      h.other = Holder (young-string "other$round" i)
+    collect-young
+    holders.size.repeat: | i |
+      h/Holder := holders[i]
+      if h.field != null:
+        array/Array_ := h.field
+        24.repeat: expect-equals (young-string "split$(rounds[i])-$i" it) array[it]
+      if h.other != null:
+        expect ((h.other as Holder).field.starts-with "other")
+  // Every fifth collection may be a full one (the combined modes' test
+  // knob), and collections also run while a round allocates: the minor
+  // ones are counted by the statistics (GCGEN2 split=), not here.
