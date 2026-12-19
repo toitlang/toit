@@ -2,7 +2,7 @@
 #
 # The model-checker jobs of the proved minor collection's glue (CMake
 # TOIT_SANDBOX_RUST_GC_GEN, hosts only; verified/gc/GENERATIONAL.md sections
-# 15.6 and 16.2; T1 and T2 are PROPOSED, awaiting the owner), families and
+# 15.6 and 16.2; T1 and T2 are in force since 2026-12-19), families and
 # mutants in this one file (sourced by run.sh with the other areas: every
 # helper is defined), so that they merge apart from the other areas. The
 # harness is ../harness/gen_glue.cc; the functions under test are extracted

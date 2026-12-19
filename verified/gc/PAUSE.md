@@ -1,7 +1,7 @@
 # The longest pause: what the proved compaction is made of, and how to bring it to the C++ collector's level
 
 Branch `gc/pause-design` from `gc/sweep-s1` 668b0345d (a SIDE branch: it
-carries the sweep's proposed, unapproved trusted text; nothing here reaches
+carries the sweep's then proposed (in force since 2026-12-19) trusted text; nothing here reaches
 the main line without the owner). Hosts only; the device code is unchanged
 (section 5.3). Copy: `opentoit-sandbox-artifacts/gc-pause/README.md`;
 scripts, logs, the measurement-only patch and the prototypes in the same

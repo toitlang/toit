@@ -2452,7 +2452,7 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
     "if (max > 0 && wanted > max) wanted = max;" "" \
     "${cfg[@]}" -DCXXV_HEAP_OPS=12 --unwind 3
 done
-# The generations' build (CMake TOIT_SANDBOX_RUST_GC_GEN; PROPOSED T1's E6
+# The generations' build (CMake TOIT_SANDBOX_RUST_GC_GEN; in-force T1's E6
 # and T2, verified/gc/GENERATIONAL.md 15.6 and 16.2): GROW with the
 # generational branches of copying_allocate_slow compiled in (without
 # TOIT_SANDBOX_RUST_GC_EXPERIMENT), from any generational state under
@@ -2523,7 +2523,7 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
     "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
 done
 # The hosts' evacuating build (CMake TOIT_SANDBOX_RUST_GC_EVACUATE with the
-# sweep's; PROPOSED, verified/gc/EVACUATE.md 9.8): the collection by the
+# sweep's; in force, verified/gc/EVACUATE.md 9.8): the collection by the
 # evacuation variant of H-GC-R (heap_quota_rust.cc's stub: the pages kept
 # at most those before, or with the external memory before the collection
 # within the quota), which mc-mutants/gc-rebuild.sh's evacuation jobs check

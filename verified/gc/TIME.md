@@ -1,7 +1,7 @@
 # Time, not only instructions: the proved collector against what the C++ collector actually does
 
 Branch `gc/time-study` from `gc/page-lookup` ab71d1e0d (a SIDE branch: it
-carries the proposed, unapproved sweeping and evacuating glue; hosts
+carries the then proposed (in force since 2026-12-19) sweeping and evacuating glue; hosts
 only). Copy, scripts and logs: `opentoit-sandbox-artifacts/gc-time-study/`
 (`scripts/`, `logs/`, `callgrind/`).
 

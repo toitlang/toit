@@ -23,8 +23,8 @@ only shrink.
 | The C++ root obligation (section 5) | `sandbox_gc_roots`: the root array and the finalizer nodes are every reference the C++ holds into the process heap | one statement about the C++ runtime (proposed CONTRACTS.toml text); checked empirically by `TOIT_SANDBOX_GC_VERIFY` (from-space checked and poisoned after every collection) |
 | The finalizer pass (section 6) | the C++ acts on the verdicts; `weak_keys_maps`; the null object | the node array is what the C++ lists hold; the C++ unlinks, queues and frees as the verdicts say; weak-map keys are maps; `Ctx::null` is the program's null |
 | The tail bound and stack shrinking (section 7) | `tail::tiled` when `Ctx::tail`; `Ctx::smin`; `stack_copy_equiv` | the C++ gives each from-space page's used words and they are tiled by objects and one-word fillers; `smin` only decides how much a stack shrinks (any value is safe); the core reads a shrunk stack as the same state (the existing CONTRACTS.toml assumption) |
-| The VM's entry (section 10) | `entry::derive` (`external_body`, 16 `assume_new`): the crate's one derivation point; `toit_gc_collect_inplace` (a plain Rust forwarder, outside `verus!` for `no_mangle`) | the C++ hands over a heap satisfying `entry::entry_ok`, which is `icollect::collect_ip`'s precondition; what the C++ must do before and after the call (`sandbox_gc_roots`, `sandbox_gc_verdicts`, verified/CONTRACTS.toml) |
-| PROPOSED: awaiting the owner (last section) | `entry::derive_minor` (`external_body`, 27 `assume_new`), `toit_gc_collect_minor`: the minor collection's derivation point, linked only with CMake TOIT_SANDBOX_RUST_GC_GEN (hosts, default off) | T1 (GENERATIONAL.md section 9): the C++ hands over young and old pages satisfying `entry::entry_minor_ok`; T2 `sandbox_gc_minor_verdicts` |
+| The VM's entry (section 10) | `entry::derive` (`external_body`, 16 `assume_new`): the crate's first derivation point (it also serves the sweeping and evacuating entries); `toit_gc_collect_inplace` and, in the hosts' sweeping and evacuating builds, `toit_gc_collect_sweep` and `toit_gc_collect_evacuate` (plain Rust forwarders, outside `verus!` for `no_mangle`) | the C++ hands over a heap satisfying `entry::entry_ok`, which is `icollect::collect_ip`'s precondition; what the C++ must do before and after the call (`sandbox_gc_roots`, `sandbox_gc_verdicts`, verified/CONTRACTS.toml; `sandbox_gc_sweep_verdicts` for a sweep or an evacuation, section 12) |
+| The minor entry (section 11; in force since 2026-12-19) | `entry::derive_minor` (`external_body`, 27 `assume_new`), `toit_gc_collect_minor`: the minor collection's derivation point, linked only with CMake TOIT_SANDBOX_RUST_GC_GEN (hosts, default off; not the experimental device build TOIT_SANDBOX_RUST_GC_EXPERIMENT) | T1 (GENERATIONAL.md section 9): the C++ hands over young and old pages satisfying `entry::entry_minor_ok`; T2 `sandbox_gc_minor_verdicts` (verified/CONTRACTS.toml) |
 | Not verified | `nopanic/` (C entry points for size measurements: `unsafe` extern calls, `assume_new` for the ghost arguments), `tests/` | measurement and tests only; nothing in the VM |
 
 What is checked at run time instead of trusted: the from-space table (word
@@ -58,7 +58,7 @@ The heap quota (docs/sandbox-guarantee.md clause 10, branch
 proofs/heap-bound): no `PageSource` implementation is linked into the VM
 (the VM links the in-place collector, which has no to-space: its entry
 `entry::collect_inplace` is proved to keep at most the `nf` pages it had,
-`tn == 0 || 1 <= tn <= nf`, so its reservation of pages is 0). An
+`tn == 0 || 1 <= tn <= nf`, so its reservation of pages is 0; the sweeping entry keeps the table's pages, so its reservation of pages is 0 as well). In a VM built with TOIT_SANDBOX_RUST_GC_EVACUATE the glue reserves pages before the call instead (the target pages of an evacuation, `SandboxRustCollector::add_targets`), and charges them to the heap's quota as this paragraph asks of a page source: each is admitted against the quota (and, with a floor configured, the floor's room less the start bytes; every process) and is on the heap's page list, counted by `Space::size`, until the collection ends (EVACUATE.md 9.8 (E0); in force since 2026-12-19). An
 implementation for the copying collector must charge `reserve(n)` to the
 heap's quota before it returns true (the collector then holds at most the
 `nf` from-space pages plus the `2 * nf + 1` it reserved, of which it keeps
@@ -503,8 +503,11 @@ untrusted processes, `rust-inplace-all` for every format-2 process, a test)
 or Kconfig TOIT_SANDBOX_RUST_GC (devices; default n, depends on
 TOIT_SANDBOX; then every untrusted process), the heap of an untrusted
 process has the copying mode's shape and every collection of it is one
-call of the C function `toit_gc_collect_inplace` (entry.rs) from
-`SandboxRustCollector::collect` (src/sandbox_gc.cc). Trusted processes keep
+call of the C function `toit_gc_collect_inplace` (entry.rs) or, in a VM
+built with TOIT_SANDBOX_RUST_GC_SWEEP, of `toit_gc_collect_sweep`, or,
+with TOIT_SANDBOX_RUST_GC_EVACUATE, of `toit_gc_collect_evacuate`, from
+`SandboxRustCollector::collect` (src/sandbox_gc.cc), as the policy decides
+(`TwoSpaceHeap::rust_sweep_decide`; section 12). Trusted processes keep
 the generational collector. Without the option the crate is not built
 (the VM's Rust library takes it as the optional dependency of its feature
 `sandbox-gc`, verified/vmverify/staticlib).
@@ -525,9 +528,18 @@ noted):
   nothing written otherwise, and the glue then stops the VM), each of
   `TOIT_PAGE_SIZE` bytes (checked, `pw = TOIT_PAGE_SIZE / WORD_SIZE`); the
   heap is well formed between collections (the C++ heap invariant, as for
-  the copying collector); `ctab` is `program->class_bits`, `sw` is
+  the copying collector; in a VM built with TOIT_SANDBOX_RUST_GC_SWEEP the
+  pages kept by a sweep also hold one-word fillers,
+  `FreeListRegion::single_free_word_header()`, between and before objects
+  below their tops, which every C++ heap walker accepts; the collector
+  reads no word outside an object: `from_ok` constrains object words only,
+  and trace, places, update and slide go by mark bits; the pages the glue
+  adds before an evacuating collection are heap pages of the table like
+  any other (E1-E3), whatever their contents: the collector reads no word
+  of a page that holds no object); `ctab` is `program->class_bits`, `sw` is
   `Stack::v2_array_word()`, `null` the program's null object, `smin` the
-  C++ shrink room, `map_cid`, `list_cid`, `tomb_cid`, `large_cid` the
+  C++ shrink room (the sweeping and evacuating entries pass `usize::MAX`
+  themselves: no stack shrinks), `map_cid`, `list_cid`, `tomb_cid`, `large_cid` the
   program's classes (map, list, tombstone, `LargeArray_`);
   `base` is the first page's address: the collector forms page addresses
   from it with `with_addr`, so its provenance stands for every page's (an
@@ -580,7 +592,10 @@ page's mark bits and frees the other chunks. The statement allows the spare
 page without a change: `slide::tops_ok` and `inplace::ip_pages` say page
 `tn` and the later ones hold no object of the heap after the collection,
 so what the glue does with them (free, or keep one empty with a sentinel at
-its start) changes no object.
+its start) changes no object. After a sweep (`toit_gc_collect_sweep`) what the C++
+does with the results is the assumption `sandbox_gc_sweep_verdicts`
+instead, and after an evacuation (`toit_gc_collect_evacuate`) its
+extension (section 12).
 
 **Checked at run time** (hosts, `TOIT_SANDBOX_GC_VERIFY=1`): after every
 collection every reference slot of the runtime (roots, finalizer nodes)
@@ -626,21 +641,23 @@ and the allocation that asked for it fails with OUT_OF_MEMORY
 (tests/sandbox/rust-gc/table-oom-test.toit); a page whose tables can't grow
 is not added. Nothing in the glue stops the VM for want of memory.
 
-## PROPOSED: awaiting the owner
+## 11. The minor collection's entry (`entry.rs`, TOIT_SANDBOX_RUST_GC_GEN)
 
-**Nothing in this section is in force for a VM built without CMake
-TOIT_SANDBOX_RUST_GC_GEN (hosts only, default off; never on a device).**
-It is the integration of the generational minor collection
-(GENERATIONAL.md sections 9, 15 and 17; branch
-`gc/generational-consolidated`), listed here so that the escape-hatch list
-says what the code takes for granted; the owner has not approved the
-texts. They were corrected after three independent reviews
-(GENERATIONAL.md section 17).
+**In force since 2026-12-19 by independent review** (the owner's decision
+of 2026-12-19: trusted texts go into force after an independent critical
+review instead of his approval; the reports are named in GENERATIONAL.md
+section 9). It applies to a VM built with CMake TOIT_SANDBOX_RUST_GC_GEN
+(hosts only, default off); the experimental device build (Kconfig
+TOIT_SANDBOX_RUST_GC_EXPERIMENT, default off) is outside its scope. It is
+the integration of the generational minor collection (GENERATIONAL.md
+sections 9, 15 and 17), with aging (`TOIT_SANDBOX_GC_AGE_PCT`) and the
+combined modes (`rust-minor-sweep[-all]`, `rust-minor-evacuate[-all]`,
+GENSWEEP.md 7.1) as T1 and T2 state them.
 
 | Kind | Items | Statement |
 |---|---|---|
 | The minor entry | `entry::derive_minor` (`external_body`, 27 `assume_new`): the crate's second derivation point; `toit_gc_collect_minor` (a plain Rust forwarder, outside `verus!` for `no_mangle`) | T1 of GENERATIONAL.md section 9, clauses E1-E9, word for word in the doc comment of `derive_minor`; formally `entry::entry_minor_ok`. Two cases: untrusted heaps (E7 rests on the named hypothesis H-CARDS-U, whose primitive part is `[prim_cards]`) and trusted heaps (also H-ROOTS-T, E1-E5 for trusted heaps, and H-CARDS-T) |
-| After a minor | `sandbox_gc_minor_verdicts` (T2 of GENERATIONAL.md section 9; not yet in verified/CONTRACTS.toml) | what the C++ does with the results, and the policy obligation (no minor collection while an old page holds an object allocated after the last collection that ran) |
+| After a minor | `sandbox_gc_minor_verdicts` (T2 of GENERATIONAL.md section 9; verified/CONTRACTS.toml) | what the C++ does with the results, and the policy obligation (no minor collection while an old page holds an object allocated after the last collection that ran) |
 
 **The derivation point.** `entry::derive_minor`'s postcondition: the
 contexts' executable fields are the C++'s arguments (young pages as
@@ -698,3 +715,34 @@ object on every page (old and kept young) must be the start of an object
 below its page's used words, a reference into a freed young page is
 reported as dangling, and a reachability walk from the roots checks every
 object it reaches.
+
+## 12. The sweeping and evacuating entries (TOIT_SANDBOX_RUST_GC_SWEEP, _EVACUATE)
+
+**In force since 2026-12-19 by independent review** (reports under
+`opentoit-sandbox-artifacts/`: `trusted-review-sweep/`,
+`trusted-review-evacuate/`, `review-consolidated-3/`,
+`review-pending-edits/`). With CMake TOIT_SANDBOX_RUST_GC_SWEEP (hosts
+only, default off) a full collection of a heap the proved collector
+collects is, as `TwoSpaceHeap::rust_sweep_decide` decides, a compaction
+(`toit_gc_collect_inplace`, section 10) or a sweep
+(`toit_gc_collect_sweep`); with TOIT_SANDBOX_RUST_GC_EVACUATE (which needs
+the sweep) also an evacuation (`toit_gc_collect_evacuate`). The experimental
+device build (Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT) is outside this
+section's scope.
+
+| Kind | Items | Statement |
+|---|---|---|
+| The entries | `entry::collect_sweep`, `entry::collect_evacuate` (verified; they call `entry::derive` with `smin = usize::MAX`), the forwarders `toit_gc_collect_sweep`, `toit_gc_collect_evacuate` (plain Rust items, verified/TRUSTED.toml) | no new derivation point: `entry::derive`'s E1-E5 (section 10, with the sweep's and the evacuation's scope changes there) |
+| After a sweep | `sandbox_gc_sweep_verdicts` (verified/CONTRACTS.toml; full text SWEEP.md 6.1, clauses S1-S6) | what the C++ does with a sweep's results: the roots and verdicts as for `sandbox_gc_verdicts`, the pages with a non-zero new top kept with their fillers, at most one page of top 0 kept, the others freed, the waste recorded for the policy |
+| After an evacuation | the extension of `sandbox_gc_sweep_verdicts` (EVACUATE.md 9.8: (E0) and the deltas to S1-S6) | the target pages the glue adds before the call (`SandboxRustCollector::add_targets`, admitted against the quota and, with a floor configured, the floor's room less the start bytes), and what it does with the pages after it |
+| The heap quota | H-GC-R's evacuating variant (`verified/cxx/harness/heap_quota_rust.cc`) | an evacuation may keep a page it added, within the quota (`kept <= N \|\| (M > 0 && kept + E <= M)`) |
+
+Backing, in short (the texts tag each clause): the collections are proved
+to be spec collections (`sweepst::collect_sw`'s `sw_done` with
+`swbridge::lemma_sw_spec`, `evst::collect_ev`'s `ev_done` with
+`evbridge2::lemma_ev_spec`); the glue is model-checked, bounded
+(`gc-rebuild-sweep*`, `gc-rebuild-evac*`, slow tier: small heaps, the
+bounds named in SWEEP.md 6.1 and EVACUATE.md 9.8) and reviewed beyond
+them; the policy is
+model-checked (`gc-sweep-tails`; the policy groups of `gc-rebuild-sweep*`)
+and measured.

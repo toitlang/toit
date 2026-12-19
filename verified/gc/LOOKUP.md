@@ -1,7 +1,7 @@
 # The page lookup without the contiguity assumption (host feature `page-bracket`)
 
 Branch `gc/page-lookup` from `gc/evacuate-e5` 8bf6643ec (a SIDE branch:
-it carries the proposed, unapproved sweeping and evacuating glue; nothing
+it carries the then proposed (in force since 2026-12-19) sweeping and evacuating glue; nothing
 here reaches the main line without the owner). Hosts only; the device code
 is unchanged (section 6). Copy, scripts and logs:
 `opentoit-sandbox-artifacts/gc-page-lookup/` (`scripts/`, `logs/`).

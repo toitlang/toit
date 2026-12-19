@@ -111,20 +111,20 @@ option(TOIT_SANDBOX_RUST_GC "Link the proved in-place collector for sandboxed he
 # sweeping full collection (verified/gc/SWEEP.md: crate feature `sweep`,
 # src/sandbox_gc.cc's glue under TOIT_SANDBOX_RUST_GC_SWEEP), selected per run
 # with TOIT_SANDBOX_GC=rust-sweep or rust-sweep-all. What the glue does with
-# its results is the PROPOSED assumption sandbox_gc_sweep_verdicts
-# (SWEEP.md section 6), not in force; embedded builds ignore the option.
-option(TOIT_SANDBOX_RUST_GC_SWEEP "Hosts: link the proved collector's sweeping collection (SWEEP.md, proposed)" OFF)
+# its results is the assumption sandbox_gc_sweep_verdicts (SWEEP.md
+# section 6), in force since 2026-12-19; embedded builds ignore the option.
+option(TOIT_SANDBOX_RUST_GC_SWEEP "Hosts: link the proved collector's sweeping collection (SWEEP.md 6.1)" OFF)
 # Hosts only, needs TOIT_SANDBOX_RUST_GC_SWEEP, default off: the proved
 # collector's evacuating collection (verified/gc/EVACUATE.md: crate feature
 # `evacuate`, src/sandbox_gc.cc's glue under TOIT_SANDBOX_RUST_GC_EVACUATE),
 # selected per run with TOIT_SANDBOX_GC=rust-evacuate or rust-evacuate-all.
-# What the glue does with its results is a PROPOSED extension of
-# sandbox_gc_sweep_verdicts (EVACUATE.md section 9), not in force; embedded
+# What the glue does with its results is an extension of
+# sandbox_gc_sweep_verdicts (EVACUATE.md section 9), in force; embedded
 # builds ignore the option.
-option(TOIT_SANDBOX_RUST_GC_EVACUATE "Hosts: link the proved collector's evacuating collection (EVACUATE.md, proposed)" OFF)
+option(TOIT_SANDBOX_RUST_GC_EVACUATE "Hosts: link the proved collector's evacuating collection (EVACUATE.md 9.8)" OFF)
 # The proved generational minor collection on top of TOIT_SANDBOX_RUST_GC (verified/gc/
-# GENERATIONAL.md section 15; stage C: its derivation point is PROPOSED,
-# awaiting the owner, verified/gc/TRUSTED.md): hosts only, default off;
+# GENERATIONAL.md section 15; stage C: its derivation point is in force
+# since 2026-12-19, verified/gc/TRUSTED.md section 11): hosts only, default off;
 # selected per run with TOIT_SANDBOX_GC=rust-inplace-minor (untrusted
 # processes) or rust-inplace-minor-all. Not offered for devices (no Kconfig).
 if (NOT ${TOIT_IS_EMBEDDED})
@@ -134,7 +134,7 @@ endif()
 # verified/gc/DEVICE-GEN.md): a measurement build that links the minor,
 # sweeping and evacuating collections next to TOIT_SANDBOX_RUST_GC, the
 # collector chosen at build time (Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV).
-# Their derivation points are PROPOSED texts, not in force.
+# Outside the in-force texts' scope: nothing is claimed for this build.
 option(TOIT_SANDBOX_RUST_GC_EXPERIMENT "Devices: link the proved minor, sweeping and evacuating collections (measurement only)" OFF)
 set(TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_SANDBOX_RUST_GC_GEN_ENABLED OFF CACHE INTERNAL "")

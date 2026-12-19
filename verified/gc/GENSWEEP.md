@@ -1,8 +1,8 @@
 # The minor collection with the sweeping and evacuating full collections (stage S3)
 
 Branch `gc/gen-sweep` (a SIDE branch, hosts only; everything it adds to a
-trusted text is PROPOSED and nothing here reaches the main line without
-the owner). Durable copy, scripts and logs:
+trusted text was PROPOSED, in force since 2026-12-19, and nothing here
+reaches the main line without the owner). Durable copy, scripts and logs:
 `opentoit-sandbox-artifacts/gc-gen-sweep/`.
 
 Tags: **[proved]** (Verus, 64 and 32 bits, with and without the host
@@ -513,7 +513,7 @@ small C++ old space.
 
 ## 7. For the next stage (not done here)
 
-### 7.1 PROPOSED clauses the combination adds or changes
+### 7.1 Clauses the combination adds or changes (in force since 2026-12-19, as part of T1/T2 and SWEEP.md 6.1 / EVACUATE.md 9.8)
 
 Relative to T1/T2 (`trusted-texts-for-approval/README.md` 3.1, 3.2) and
 the sweep / evacuation texts (SWEEP.md 6.1/6.2, EVACUATE.md 9.8):

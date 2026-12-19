@@ -3,7 +3,7 @@
 # The model-checker job of the minor collection's aging glue (CMake
 # TOIT_SANDBOX_RUST_GC_GEN, hosts only; TOIT_SANDBOX_GC_AGE_PCT, off by
 # default; verified/gc/SMALLHEAPS.md sections 5.2 and 5.8: the amended T1
-# and T2 are PROPOSED, awaiting the owner), its family and mutants in this
+# and T2 are in force since 2026-12-19), its family and mutants in this
 # one file (sourced by run.sh with the other areas: every helper of run.sh is
 # defined; it sorts before gen.sh, so it defines its own). The harness is
 # ../harness/gen_age.cc; the functions under test are extracted from

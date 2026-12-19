@@ -48,10 +48,10 @@ split-loop = ["toit_vmverify/split-loop"]
 # Kconfig TOIT_SANDBOX_RUST_GC): without the feature the crate is not built.
 sandbox-gc = ["dep:toit_gc"]
 # Hosts: the sweeping collection's C entry as well (CMake
-# TOIT_SANDBOX_RUST_GC_SWEEP; verified/gc/SWEEP.md, proposed).
+# TOIT_SANDBOX_RUST_GC_SWEEP; verified/gc/SWEEP.md 6.1, in force since 2026-12-19).
 sandbox-gc-sweep = ["sandbox-gc", "toit_gc/sweep"]
 # Hosts: the evacuating collection's C entry as well (CMake
-# TOIT_SANDBOX_RUST_GC_EVACUATE; verified/gc/EVACUATE.md, proposed).
+# TOIT_SANDBOX_RUST_GC_EVACUATE; verified/gc/EVACUATE.md 9.8, in force since 2026-12-19).
 sandbox-gc-evacuate = ["sandbox-gc-sweep", "toit_gc/evacuate"]
 # The same with the host-only marker settings (verified/gc/Cargo.toml).
 sandbox-gc-host = ["sandbox-gc", "toit_gc/large-mark-stack", "toit_gc/page-guess", "toit_gc/page-shift", "toit_gc/fused-slide", "toit_gc/page-bracket", "toit_gc/mark-scan", "toit_gc/page-bounds"]

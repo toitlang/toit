@@ -45,7 +45,7 @@ model, so a store and its barrier are one mutation of it, in the old
 order. The first version (branch gc/generational-core-barrier) stored the
 card first and cost 2-4 % on the classic ESP32. The link of a mark to the
 card byte (`Heap::lemma_card_byte`); `set_word`'s trusted contract and the
-`Heap::new` sentence AWAITING THE OWNER (verified/core/TRUSTED.md).
+`Heap::new` sentence, in force since 2026-12-19 (verified/core/TRUSTED.md).
 `src/grun.rs`: the running stack's card (`mark_running`,
 `lemma_rs_running`).
 
@@ -67,7 +67,7 @@ Branch gc/generational-chain (GENERATIONAL.md section 12).
   `tiling::theorem_next_old_tiled`: the old space of the next minor
   collection (old pages after the write-back, kept young pages appended in
   table order) is tiled, from the old pages' tiling before and
-  `minor_done`. Proposed E6 (section 9) keeps three derived items.
+  `minor_done`. E6 (section 9, in force) keeps three derived items.
 - `slide::slide`: `hide(fpages_ok)` (its pairwise order made most of the
   instantiations), `tiling::lemma_fs_room` for what the proof uses: 12-22 %
   of its limit under crate names lib/toit_gc/zzz, seeds 0-3, both widths

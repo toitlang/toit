@@ -94,7 +94,7 @@ rendering encoder/cardinal.c the proof of cardinal.h's step lemma (write_cardina
 rendering model/smi.c the shared Smi definitions checked against the renderings' imported contracts; ESBMC's smi-cpp job compares them with src/objects.h
 
 # --- The hosts' sweeping and evacuating collections (CMake
-# TOIT_SANDBOX_RUST_GC_SWEEP / _EVACUATE; mc-mutants/gc-rebuild.sh; PROPOSED
+# TOIT_SANDBOX_RUST_GC_SWEEP / _EVACUATE; mc-mutants/gc-rebuild.sh; in-force
 # texts, verified/gc/SWEEP.md 6.1, EVACUATE.md 9.8): the mutated glue is
 # width-independent C++, and each property group has an ILP32 mutant; the
 # LP64 and multi-page jobs check the same properties at a cost of 1300 s to

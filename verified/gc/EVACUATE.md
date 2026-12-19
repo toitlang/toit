@@ -1,8 +1,8 @@
 # Partial (evacuating) compaction: design, statement, prototype, verdict
 
 Branch `gc/evacuate` from `gc/pause-design` aa8a2a36c (a SIDE branch: it
-carries the sweep's PROPOSED, unapproved trusted text; nothing here reaches
-the main line without the owner). Hosts only; the device code is unchanged
+carried the sweep's trusted text, PROPOSED then; both texts are in force
+since 2026-12-19 by independent review, 9.8). Hosts only; the device code is unchanged
 (section 7). Copy, scripts, logs and the prototype diff:
 `opentoit-sandbox-artifacts/gc-evacuate/` (`scripts/evac-proto.diff` is the
 measurement-only prototype, never committed).
@@ -77,11 +77,11 @@ Tags as in PAUSE.md: **[measured]** (script and log named), **[proved]**
   the collection `collect_ev`, the tiling `lemma_ev_tiled`, the headline
   `evbridge2::lemma_ev_spec`: the evacuating collection is a spec
   `collection`; the entry `collect_evacuate` and its C symbol, proof side)
-  done; E5 glue and trusted text (an extension of the PROPOSED
+  done; E5 glue and trusted text (an extension of
   `sandbox_gc_sweep_verdicts`; what differs from S1-S6: section 8.8)
   is done on branch `gc/evacuate-e5` (section 9: glue, tests, the proved
   code measured: longest pause 0.63-0.88x the C++ collector's at
-  19-106 MB, the PROPOSED text 9.8).
+  19-106 MB, the text 9.8, in force since 2026-12-19).
 
 *Correction (2026-12-15, TIME.md, branch gc/time-study):* the "C++
 mark-sweep" column of 9.5.1 is the largest of the C++ collector's
@@ -563,13 +563,13 @@ beats both on every workload above 6.6 MB.
 | E2 | `evshared.rs`, `evsweep.rs`, `evcopy.rs` | the sweep with the live words per page (`sweep_lv`); selection (`ev_hist`, `ev_thresh`; `sel_ok`); the copy pass: per chosen page, objects by start bits, next fit per object over targets, forwarding store, the pre-check instead of the undo; ghost placement extended per object; ensures `evshared::ev_copied` (`ev_ok`, `fwd_ok`, the copies' words at `dkey`, kept objects' words, targets dense with their tops and sentinels, kept pages `swept`) | 1970 lines (8.5) | **done**, 83 items |
 | E3b | `evupdate.rs` | `update_obj` over destinations (`uwords` with `dkey`), the walk: kept pages by start bits (as `update_heap`, with the trace's bits), target pages by size over their dense run; `update_roots` and `update_nodes` copies with `ev_word` (nodes: the mark-bit test of `node_word`); ensures `slide::slid(pl)` and `roots_upd(pl)` and `node_out` | 700-900 lines, 1.5-2 weeks | **done** (branch `gc/evacuate-e3b`, section "E3b: status") |
 | E4 | `evst.rs`, `evbridge2.rs`, `entry.rs` | the seal (`ev_seal`); `ev_pages`, `ev_done`, `lemma_ev_sw` (no evacuated page: `sw_done`); `lemma_ev_tiled` (kept: swept; targets: dense; evacuated: empty); `collect_ev` (budget 0 or no target: the sweep path); `lemma_ev_ipc`, `lemma_ev_spec` (the spec's `collection`); the proof side of the entry (`entry::collect_evacuate`, C entry behind the crate feature `evacuate`, no-panic and sizes); moved from E5 | 400-600 lines, 1 week | **done** (8.7), 22 items |
-| E5 | glue, trusted text | C++: target pages through the quota's admission, budget, the policy, `apply_sweep` unchanged; the differences from S1-S6 listed in 8.8; model-checker jobs: the sweep harness's contract (any tops, 0 anywhere) plus changed root and node words (as a compaction); trusted text (an extension of `sandbox_gc_sweep_verdicts`), independent review, the owner | 1-2 weeks | **done on `gc/evacuate-e5`** (section 9): glue, verify mode, tests, measurements, model-checker mode (slow-tier verdicts pending), PROPOSED text 9.8; review and owner open |
+| E5 | glue, trusted text | C++: target pages through the quota's admission, budget, the policy, `apply_sweep` unchanged; the differences from S1-S6 listed in 8.8; model-checker jobs: the sweep harness's contract (any tops, 0 anywhere) plus changed root and node words (as a compaction); trusted text (an extension of `sandbox_gc_sweep_verdicts`), independent review, the owner | 1-2 weeks | **done on `gc/evacuate-e5`** (section 9): glue, verify mode, tests, measurements, model-checker mode (slow-tier verdicts pending), text 9.8 (in force since 2026-12-19 by independent review) |
 | E6 | `evfused.rs` | optional: the sweep of a kept page and its update in one walk (the selection then uses the previous collection's live counts or a cheap per-page count) | 2-3 weeks | after measuring E1-E5 |
 
 Rules kept: new modules only, both word sizes, no assume / external_body /
 trusted additions, no rlimit raise. **What the C++ glue and its trusted text
 need**: the result's shape is the sweep's, so `sandbox_gc_sweep_verdicts`
-(PROPOSED, SWEEP.md 6.1) extends rather than a new assumption: (i) its
+(SWEEP.md 6.1) extends rather than a new assumption: (i) its
 scope names the evacuating entry as well; (ii) after an evacuating
 collection the roots and the nodes' key and lambda words may hold new
 addresses (as after a compaction, `sandbox_gc_verdicts`' wording), every
@@ -1009,7 +1009,7 @@ configuration). No existing statement or proof changed.
 - `src/entry.rs`: `collect_evacuate` (verified) and the C entry
   `toit_gc_collect_evacuate` (crate feature `evacuate`, which implies
   `sweep`); `Cargo.toml` and `nopanic/Cargo.toml` the feature;
-  `verified/TRUSTED.toml` the forwarding item, PROPOSED as the sweep's.
+  `verified/TRUSTED.toml` the forwarding item, as the sweep's.
 - `tests/collect.rs`: `run_ev` (the evacuating collection on a concrete
   heap with pages of garbage added, checked as `run_ip`'s result against
   the reference, plus: the live words, the targets' tops add up to the
@@ -1171,7 +1171,7 @@ budget, maxocc) -> (r: usize) ensures r == 0 || 1 <= r <= nf * pw` =
 `derive(.., smin = usize::MAX, ..)` then `collect_ev`, as `collect_sweep`.
 C symbol `toit_gc_collect_evacuate` behind the crate feature `evacuate`
 (implies `sweep`), listed in TRUSTED.toml as a plain forwarding item,
-PROPOSED as the sweep's. No C++ glue, no CONTRACTS.toml or TRUSTED.md
+as the sweep's (PROPOSED then). No C++ glue, no CONTRACTS.toml or TRUSTED.md
 text (E5). The TRUSTED.toml justification was reviewed independently
 (a separate agent, read only): the forwarder passes all 24 arguments in
 order and returns the result unchanged; its two remarks (name `smin`, and
@@ -1394,11 +1394,11 @@ loaded, load average about 30):
 ## 9. Stage E5: glue, verify mode, tests, measurements, model checker, proposed text
 
 Branch `gc/evacuate-e5` from `gc/evacuate-e4` (f08ba9c60), a SIDE branch
-like its base: it carries the sweep's PROPOSED, unapproved text and adds
-the evacuation's (9.8), PROPOSED as well; nothing of either is in
-CONTRACTS.toml, TRUSTED.md or docs/sandbox-guarantee.md, and
-`heap_quota_rust.cc` has only the evacuating build's variant of H-GC-R
-beside the approved one, marked PROPOSED (9.8 scope change 5; 9.11).
+like its base: it carried the sweep's text and added the evacuation's (9.8), both
+PROPOSED then; both are in force since 2026-12-19 by independent review
+and applied to CONTRACTS.toml, TRUSTED.md, docs/sandbox-guarantee.md and
+`heap_quota_rust.cc` (H-GC-R with its evacuating variant) on branch
+`integrate/collectors` (9.8 scope change 5; 9.11).
 Hosts only. Copy, scripts and logs:
 `opentoit-sandbox-artifacts/gc-evacuate/e5/`.
 
@@ -1885,10 +1885,14 @@ ensures it exactly as `collect_sw` does), and `ev`, `tg` empty and nothing
 written when 0 words moved (the update pass is skipped). 858 verified in
 each of the four configurations.
 
-### 9.8 PROPOSED: `sandbox_gc_sweep_verdicts` extended to the evacuating collection
+### 9.8 `sandbox_gc_sweep_verdicts` extended to the evacuating collection (in force since 2026-12-19)
 
-**PROPOSED, not in force**; for the owner after an independent review. It
-extends SWEEP.md 6.1 (itself PROPOSED); 6.1 keeps governing the heap's
+**In force since 2026-12-19 by independent review** (the owner's decision
+of 2026-12-19: trusted texts go into force after an independent critical
+review instead of his approval; reports under `opentoit-sandbox-artifacts/`:
+`trusted-review-evacuate/`, `review-consolidated-3/`,
+`review-pending-edits/`; the trusted heaps' evacuation margin of
+PENDING-EDITS item 2 kept). It extends SWEEP.md 6.1 (in force as well); 6.1 keeps governing the heap's
 sweeps, `sandbox_gc_verdicts` its compactions.
 
 **Scope.** A VM built with CMake TOIT_SANDBOX_RUST_GC_EVACUATE (hosts
@@ -1998,7 +2002,7 @@ B5, B7), so far: [1p0] ILP32 1797 properties passed (586 s, 3.2 GB) and [1p1] IL
 | clause | backing |
 |---|---|
 | requires | *proved*: `entry::collect_evacuate` ensures `r == 0 \|\| 1 <= r <= nf * pw`; `r == 0` is checked (`FATAL`). |
-| E0 | *Model-checked*, group "admit": no page is asked for unless the evacuation was decided, and only before the call; each page only while `rust_evac_room` leaves a page and with the tables reserved for it; a refused page ends the additions and skips nothing; never more pages than the tables were reserved for; the heap within its quota and a sandboxed heap's system above the growth mark plus the start bytes after the additions when they were before (a) (since 6ae5f8189 with a floor configured every heap's, trusted ones too: property and mutant `gc-rebuild-evac-trusted-margin` written; slow tier: verdict pending): [1p0] and [1p1], [2p1] both widths; mutant `-admit` (the room test dropped). New in (b): the page pool only for a trusted heap outside its reserve mode; each target page on the page list (so in `Space::size`) with a sentinel at its start and nothing else written to it before the call; at most `want` pages (a quarter of the pages, rounded up, while nothing was moved; never more than a quarter plus 2: exceedable only in [1p2]); the start bytes kept above the growth mark; mutants `-sentinel`, `-margin` [1p1] and `-slots-want` [1p2], ILP32: (b) passed on [1p0] and [1p1] at ILP32; the mutants have no verdict yet. *Reviewed*: `want`'s formula after an evacuation that moved words (the property checks its cap and the case "nothing moved" only); the floor's room is read per page and is racy against other processes' allocations as every page admission is (the model has one process). *Tested*: verify mode checks the quota after the additions (`add_targets`, every run of 9.4); `evacuate-test`'s floor scenario (the heap with its target pages within the system heap less the growth mark less the start bytes: 64 pages of 2 MB at most, against 91 pages with 0 start bytes) and its page-pool run; `evacuate-refusal-test` and the quota scenario add target pages near the quota. |
+| E0 | *Model-checked*, group "admit": no page is asked for unless the evacuation was decided, and only before the call; each page only while `rust_evac_room` leaves a page and with the tables reserved for it; a refused page ends the additions and skips nothing; never more pages than the tables were reserved for; the heap within its quota and a sandboxed heap's system above the growth mark plus the start bytes after the additions when they were before (a) (since 6ae5f8189 with a floor configured every heap's, trusted ones too: property and mutant `gc-rebuild-evac-trusted-margin` written; slow tier: verdict pending (run of 2026-12-18 on d47f4ebe4)): [1p0] and [1p1], [2p1] both widths; mutant `-admit` (the room test dropped). New in (b): the page pool only for a trusted heap outside its reserve mode; each target page on the page list (so in `Space::size`) with a sentinel at its start and nothing else written to it before the call; at most `want` pages (a quarter of the pages, rounded up, while nothing was moved; never more than a quarter plus 2: exceedable only in [1p2]); the start bytes kept above the growth mark; mutants `-sentinel`, `-margin` [1p1] and `-slots-want` [1p2], ILP32: (b) passed on [1p0] and [1p1] at ILP32; the mutants have no verdict yet. *Reviewed*: `want`'s formula after an evacuation that moved words (the property checks its cap and the case "nothing moved" only); the floor's room is read per page and is racy against other processes' allocations as every page admission is (the model has one process). *Tested*: verify mode checks the quota after the additions (`add_targets`, every run of 9.4); `evacuate-test`'s floor scenario (the heap with its target pages within the system heap less the growth mark less the start bytes: 64 pages of 2 MB at most, against 91 pages with 0 start bytes) and its page-pool run; `evacuate-refusal-test` and the quota scenario add target pages near the quota. |
 | S1 | *proved*: the values written back are the survivors' new addresses (`evst::ev_done`'s `ip_collected` with `update::roots_upd` under `naddr(pl)`, from `evupdate::ev_update_roots`; the whole collection a spec collection: `evbridge2::lemma_ev_spec`). *Tested*: verify mode (every root the start of a kept object). *Model-checked*, group "results" (each root slot holds the value the stub wrote): (a) [1p0], [1p1], [2p1] both widths; mutant `-roots`. |
 | S2 | *proved*: the verdicts and written words are `fin_done`'s for the evacuation's state (`evupdate::ev_update_nodes`, `icollect::lemma_fate_ip`). *Reviewed*: FREE's address and size read before the call (`rust_gc_fill_nodes`, shared). *Model-checked*, group "nodes" (`rust_gc_apply_verdicts`, a stub, called once, after the roots, with the node words the stub wrote): (a) [1p0], [1p1], [2p1] both widths; mutant `-nodes`. What that function does with each verdict: the approved `gc-nodes*` jobs. |
 | S3 | *Run-time checked*: the three `FATAL`s; *proved* never to fire for a top (`evst::ev_pages`: target tops in `1 ..= pw - 1`, the others `swept`, `e <= pw - 1`) and for the live words (8.9: `collect_ev` ensures `lw <= stops(tup)`). *Proved, composed by reading* (no single lemma states it): every live reference of the result points below the top of a page with a non-zero top (`ev_done`'s `ip_collected`, `ev_pages`: the evacuated pages' tops are 0 and no destination lies on them, `evplace::ev_ok`), so freeing the pages of top 0 frees no live object. *Model-checked*, group "pages" (the list is the pages with a non-zero top in table order, then the first of top 0 if kept: an evacuated page or an unused target page; sentinels; every other page freed or pooled exactly once; the live-words `FATAL`): (a) [1p0], [1p1], [2p1] both widths; mutant `-pages`; the `FATAL` on a top `>= pw` only in (b), whose stub no longer assumes the tops below `pw` (in (a) it was assumed away, as `ev_pages` proves; the sweep jobs reach it through the shared `apply_sweep`): (b) passed on [1p0] and [1p1] at ILP32. *Tested*: verify mode (no reference into a page of top 0; the list's pages walked to their tops) in every run of 9.4. |
@@ -2071,7 +2075,7 @@ regression" may claim for the evacuate modes):
   or nothing. *Model-checked*: the start bytes kept (E0, (b)); trusted
   heaps too since 6ae5f8189: `gc-rebuild-evac*`'s admission property,
   mutant `gc-rebuild-evac-trusted-margin` (property and mutant written;
-  slow tier: verdict pending); *tested*: `evacuate-test`'s floor scenario
+  slow tier: verdict pending (run of 2026-12-18 on d47f4ebe4)); *tested*: `evacuate-test`'s floor scenario
   (sandboxed heaps). The floor's room is read per page and
   is racy against other processes' allocations, as every page admission
   is (on hosts at most one uncounted page per admitting process).
@@ -2101,9 +2105,10 @@ contents, scope change 6); `sandbox_gc_roots` (with the scope change
 below); `sandbox_gc_verdicts` for the heap's compactions and for
 `rust_gc_apply_verdicts` itself; 6.1 for its sweeps.
 
-**Scope changes in approved texts (old and new wording)**, each to be made
-together with this text and SWEEP.md 6.2 (whose new wordings these extend;
-"old" is the text in force):
+**Scope changes in approved texts (old and new wording)**, made together
+with this text and SWEEP.md 6.2 on branch `integrate/collectors`
+(2026-12-19; these wordings extend SWEEP.md 6.2's; "old" was the text in
+force before):
 1. **CONTRACTS.toml, `sandbox_gc_roots.requires`.** Old: "a collection of
    the heap of an untrusted process by toit_gc_collect_inplace
    (TOIT_SANDBOX_RUST_GC), under the heap's lock with the process not
@@ -2137,7 +2142,7 @@ together with this text and SWEEP.md 6.2 (whose new wordings these extend;
    more than the heap had; the bound holds, the hypothesis as worded does
    not). The texts in force are not edited on this branch; the evacuating
    build's variant is added beside H-GC-R in `heap_quota_rust.cc` (the
-   stub under `#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE`, marked PROPOSED) and
+   stub under `#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE`, marked PROPOSED then; in force since 2026-12-19) and
    checked by its own jobs (`heap-quota-rust-evac-step` at LP64, ILP32,
    ILP32-4k; the finding `heap-quota-rust-evac-slack`; the glue's side,
    the group "quota" of `gc-rebuild-evac*`). With approval:
@@ -2216,9 +2221,8 @@ together with this text and SWEEP.md 6.2 (whose new wordings these extend;
      evacuation variant)". Nothing on the Verus side changes: `acct_ok` is
      about the counters at C++ call boundaries, and the target pages exist
      only inside one call.
-   Until approved, clause 10 and the core's row do not cover a VM built
-   with TOIT_SANDBOX_RUST_GC_EVACUATE (a side branch's build; nothing on the
-   main line builds it).
+   Applied on branch `integrate/collectors` (2026-12-19): clause 10 and
+   the core's row now cover a VM built with TOIT_SANDBOX_RUST_GC_EVACUATE.
 6. **gc/TRUSTED.md section 10.** (a) Its first paragraph. Old: "the heap of
    an untrusted process has the copying mode's shape and every collection
    of it is one call of the C function `toit_gc_collect_inplace`
@@ -2239,11 +2243,10 @@ together with this text and SWEEP.md 6.2 (whose new wordings these extend;
    sandbox_gc_sweep_verdicts (EVACUATE.md 9.8)".
 7. **TRUSTED.toml**, the item `toit_gc_collect_evacuate`. Its justification
    said "no C++ calls it yet; ... the C++ side and its obligations are
-   stage E5", which E5 made false; on this branch (PROPOSED, the item
-   itself is) it reads: "(crate feature evacuate, which implies sweep;
+   stage E5", which E5 made false; in force since 2026-12-19 it reads: "(crate feature evacuate, which implies sweep;
    CMake TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only; src/sandbox_gc.cc
-   declares it and calls it, branch gc/evacuate-e5; PROPOSED, not in
-   force: gc/EVACUATE.md stage E4, and for what the C++ does before and
+   declares it and calls it, in force since 2026-12-19 by independent
+   review: gc/EVACUATE.md stage E4, gc/TRUSTED.md section 12, and for what the C++ does before and
    after the call the extension of sandbox_gc_sweep_verdicts, gc/EVACUATE.md
    9.8)", the rest unchanged.
 8. **gc/TRUSTED.md, the page source** (section 1, lines 56-60). Old: "no
@@ -2288,7 +2291,7 @@ together with this text and SWEEP.md 6.2 (whose new wordings these extend;
     forwarder ...)" becomes "`toit_gc_collect_inplace` and, in the hosts'
     sweeping and evacuating builds, `toit_gc_collect_sweep` and
     `toit_gc_collect_evacuate` (plain Rust forwarders ...)"; its last
-    column gains "sandbox_gc_sweep_verdicts (PROPOSED) for a sweep or an
+    column gains "sandbox_gc_sweep_verdicts for a sweep or an
     evacuation". docs/sandbox-guarantee.md's inventory (around line 2059),
     "gc (4) | ... 1 `plain_rust_item` (the C entry
     `toit_gc_collect_inplace`)" becomes "gc (4; 6 in the hosts' sweeping
@@ -2303,7 +2306,7 @@ together with this text and SWEEP.md 6.2 (whose new wordings these extend;
     New: "... around the call of toit_gc_collect_inplace (and, in the
     hosts' sweeping and evacuating builds, of toit_gc_collect_sweep and
     toit_gc_collect_evacuate: sandbox_gc_roots as amended, and
-    sandbox_gc_sweep_verdicts, PROPOSED, gc/SWEEP.md 6.1 and
+    sandbox_gc_sweep_verdicts, gc/SWEEP.md 6.1 and
     gc/EVACUATE.md 9.8, instead of sandbox_gc_verdicts)."
 
 ### 9.9 Device builds
@@ -2354,7 +2357,7 @@ scripts and logs: `opentoit-sandbox-artifacts/gc-evacuate/e5-review/`.
 - **B1 (high): the heap can end an evacuation a page larger.** Confirmed
   (an unused target page kept as the spare page). The sound fix, not a
   carve-out: (a) `heap_quota_rust.cc` gets the evacuating build's variant
-  of H-GC-R beside the approved one (PROPOSED, under `#ifdef
+  of H-GC-R beside the approved one (PROPOSED then, in force since 2026-12-19; under `#ifdef
   TOIT_SANDBOX_RUST_GC_EVACUATE`): the pages kept `kept`, the pages `N`
   and live registrations `E` before, the quota `M`: `kept % page == 0 &&
   page <= kept && (kept <= N || (M > 0 && kept + E <= M))`, before the
