@@ -1673,6 +1673,7 @@ class SandboxRustCollector {
   void verify_minor_before(Chunk** chunks, uword nf, HeapObject* running);
   void verify_minor_after(Chunk** young, uword nf, uword tn, uword* tused);
   void verify_minor_aged(Chunk* kept, uword used);
+  void verify_minor_split(Chunk** kept, uword tn, const uword* tused);
   void verify_old_cards(Chunk** young, uword nf, HeapObject* skip, bool aged);
 #endif
 
@@ -4039,6 +4040,133 @@ bool TwoSpaceHeap::rust_gen_age(Chunk** young, const uword* tused, uword nf, uwo
   return true;
 }
 
+// Split promotion (verified/gc/DENSE.md; off by default; PROPOSED: with it
+// on, T1's E6/E7 and T2's relinking and card sentences read as DENSE.md
+// section 7 proposes, awaiting an independent review). The minor collection
+// compacts its survivors into a prefix of the young pages (places' next fit,
+// slide), so the kept pages 0 .. tn-2 are full up to the next-fit waste and
+// only the last kept page is partly filled. TOIT_SANDBOX_GC_SPLIT=X (0: off,
+// capped at 100): when that last page's new top is below X % of a page, the
+// other kept pages are promoted and the last one stays young, the allocation
+// window over its tail (as aging keeps its one page); the next minor
+// collection compacts its survivors with the new ones, so promoted pages are
+// full. Aging (TOIT_SANDBOX_GC_AGE_PCT) is the case of no page promoted and
+// keeps its own rule and card behaviour; the split applies to any tn >= 1
+// that aging leaves (tn == 1 kept young with the split's card clause).
+// Proved: gpart::theorem_minor_chain_split (0 <= m < tn kept pages promoted;
+// here m = tn - 1).
+static word rust_gen_split_pct() {
+  static word value = -1;
+  if (value < 0) value = Utils::min<word>(rust_gen_env("TOIT_SANDBOX_GC_SPLIT", 0), 100);
+  return value;
+}
+
+bool TwoSpaceHeap::rust_gen_split_wanted(uword tn, uword used) {
+  word pct = rust_gen_split_pct();
+  return pct > 0 && tn >= 1 && (used << WORD_SHIFT) * 100 < static_cast<uword>(pct) * TOIT_PAGE_SIZE;
+}
+
+void TwoSpaceHeap::rust_gen_set_cards(Chunk* chunk) {
+  // The page's own card bytes (T2: no other heap's): pages are card-aligned.
+  uint8* from = GcMetadata::remembered_set_for(chunk->start());
+  uint8* to = GcMetadata::remembered_set_for(chunk->end());
+  memset(from, GcMetadata::NEW_SPACE_POINTERS, to - from);
+}
+
+// The index of the old page starting at [start] among the [no] sorted old
+// starts [osorted], or [no].
+static uword rust_gen_split_index(const uword* osorted, uword no, uword start) {
+  word low = 0;
+  word high = no;
+  while (low < high) {
+    word mid = (low + high) >> 1;
+    if (start < osorted[mid]) {
+      high = mid;
+    } else if (start > osorted[mid]) {
+      low = mid + 1;
+    } else {
+      return mid;
+    }
+  }
+  return no;
+}
+
+// The card clause for the old pages with the split rule (gpart::
+// split_cards_ok): the old pages (their sorted starts [osorted], [no] of
+// them) that must keep their card bytes: each that holds a gathered slot
+// whose word after the write-back is a tagged word (w % 4 == 1: HEAP_TAG
+// under NON_SMI_TAG_MASK) whose address lies on the page kept young below its
+// new top, [low, high) (gpart::young_word: one range test per gathered slot).
+// The gathered slots are the slot buffer's entries [sbuf] (absolute slot
+// addresses, gscan::bufs_ok) up to the first zero word or [room] entries:
+// the glue zeroes the buffer before the call, and the card scan appends
+// entries in order. Read right after the call, before anything else
+// writes the heap (verify mode's walk may shrink an old stack in place).
+// [keep] gets one byte per sorted old page, non-zero: keep.
+static void rust_gen_split_keep(const uword* osorted, uword no, const uword* sbuf, uword room, uword low, uword high,
+                                uint8* keep) {
+  for (uword p = 0; p < no; p++) keep[p] = 0;
+  for (uword i = 0; i < room && sbuf[i] != 0; i++) {
+    uword slot = sbuf[i];
+    uword w = *reinterpret_cast<const uword*>(slot);
+    if ((w & 3) != 1 || w - 1 < low || w - 1 >= high) continue;
+    // The slot's old page: the last sorted start at or below it.
+    word lo = 0;
+    word hi = no;
+    while (lo < hi) {
+      word mid = (lo + hi) >> 1;
+      if (osorted[mid] <= slot) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo > 0 && slot < osorted[lo - 1] + TOIT_PAGE_SIZE) keep[lo - 1] = 1;
+  }
+}
+
+// After a minor collection that kept [tn] of the [nf] young pages (table
+// order, new tops [tused]) when the split applies (rust_gen_split_wanted):
+// the card bytes of each old page cleared unless [keep] says it holds a
+// gathered slot that now refers to the page kept young (gpart::
+// split_cards_ok); kept pages 0 .. tn-2 become old pages (recorded after the
+// old ones with their new tops as used words, every card byte SET: gpart::
+// promo_cards, the promoted survivors may refer to the page kept young and
+// no card scan has seen them); page tn-1 stays young as aging keeps its page:
+// the page list is the old pages, unchanged and in their order, then the
+// promoted pages in table order, then it; the young pages from tn on are
+// freed, each once; the allocation window opens at its new top (no fresh
+// page). Its own card bytes are not written (not read while it is young;
+// written when it is promoted or kept by a full collection). Returns the
+// bytes promoted; [dirty] counts the old pages whose cards were cleared.
+uword TwoSpaceHeap::rust_gen_split(Chunk** young, const uword* tused, uword nf, uword tn, const uword* osorted,
+                                   const uint8* keep, uword* dirty) {
+  uword no = rust_gen_old_count_;
+  uword m = tn - 1;
+  for (uword p = 0; p < no; p++) {
+    uword index = rust_gen_split_index(osorted, no, rust_gen_old_[p]->start());
+    if (index < no && keep[index] != 0) continue;
+    if (rust_gen_clear_cards(rust_gen_old_[p], true)) (*dirty)++;
+  }
+  ChunkList* list = &semi_space_.chunk_list_;
+  while (list->remove_first() != null) {}
+  for (uword p = 0; p < no; p++) list->append(rust_gen_old_[p]);
+  uword bytes = 0;
+  for (uword i = 0; i < m; i++) {
+    list->append(young[i]);
+    rust_gen_old_[no + i] = young[i];
+    rust_gen_used_[no + i] = tused[i];
+    bytes += tused[i] << WORD_SHIFT;
+    rust_gen_set_cards(young[i]);
+  }
+  list->append(young[m]);
+  for (uword i = tn; i < nf; i++) ObjectMemory::free_chunk(young[i]);
+  rust_gen_old_count_ = no + m;
+  rust_gen_old_bytes_ += bytes;
+  rust_gen_age_page(young[m], tused[m]);
+  return bytes;
+}
+
 void TwoSpaceHeap::rust_gen_after_full(bool ran, uword pages_since, uword pages_before, Chunk** chunks, const uword* tused,
                                        uword tn, bool kept_spare) {
   if (!ran) {
@@ -4308,7 +4436,11 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   // back to a full collection: correct, slower).
   uword room = Utils::max<uword>(rust_gen_room_min(), (heap->rust_gen_old_bytes_ >> WORD_SHIFT) / 256);
   uword rcap = nroots + room;
+  // With the split rule (TOIT_SANDBOX_GC_SPLIT) one byte per old page more:
+  // which old pages keep their card bytes (rust_gen_split_keep).
+  uword kwords = rust_gen_split_pct() > 0 ? (no + WORD_SIZE - 1) / WORD_SIZE : 0;
   uword words = 5 * nf_ + 4 * no + nroots + rcap + room + 6 * Utils::max<word>(nn, 1) + 2 * (nn - ncb);
+  words += kwords;
   // The tables are the heap's (kept and grown); if they or the old-page
   // arrays can't grow, nothing was written: a full collection instead.
   if (!heap->rust_gen_reserve(words) || !heap->rust_gen_old_reserve(no + nf_)) return MINOR_FALLBACK;
@@ -4331,6 +4463,7 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   uword* sbuf = take(room);
   uword* nodes = take(6 * Utils::max<word>(nn, 1));
   uword* external = take(2 * (nn - ncb));
+  uint8* keep = reinterpret_cast<uint8*>(take(kwords));
 
   // E1, E3, E8: the young pages in address order (check_ftab checks it),
   // with their mark and line words.
@@ -4375,6 +4508,9 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
       : ~static_cast<uword>(0);
   uword pw = TOIT_PAGE_SIZE / WORD_SIZE;
   uint8* cbase = GcMetadata::remembered_set_for(no > 0 ? otab[0] : ftab[0]);
+  // With the split rule the glue reads the slot buffer after the call
+  // (rust_gen_split_keep): its entries count up to the first zero word.
+  if (kwords > 0) memset(sbuf, 0, room * WORD_SIZE);
 #ifdef TOIT_GC_DEVICE_STATS
   toit_gc_tick(DEVICE_PH_CALL);
 #endif
@@ -4399,6 +4535,17 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   }
   if (result > nf_) FATAL("sandbox Rust GC (minor): %zu pages kept of %zu", static_cast<size_t>(result), static_cast<size_t>(nf_));
   tn_ = result;
+  // Split promotion (DENSE.md, PROPOSED): when aging does not keep the page
+  // and the last kept page is filled below the split percentage, the other
+  // kept pages are promoted and it stays young. Its card clause for the old
+  // pages reads the gathered slots now, right after the write-back (the
+  // words gpart::split_cards_ok speaks of), before anything else runs.
+  bool split = kwords > 0 && !TwoSpaceHeap::rust_gen_age_wanted(tn_, tused[0]) &&
+               TwoSpaceHeap::rust_gen_split_wanted(tn_, tused[tn_ - 1]);
+  if (split) {
+    uword low = chunks[tn_ - 1]->start();
+    rust_gen_split_keep(osorted, no, sbuf, room, low, low + (tused[tn_ - 1] << WORD_SHIFT), keep);
+  }
 
   // T2: the roots written back, the verdicts acted on, a sentinel at each
   // kept young page's new top.
@@ -4439,8 +4586,23 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
     t_end_ = OS::get_monotonic_time();
     return MINOR_DONE;
   }
+  // Split promotion (DENSE.md, PROPOSED): kept pages 0 .. tn-2 promoted with
+  // their card bytes set, page tn-1 young, the old pages' cards cleared but
+  // where a gathered slot refers to that page.
+  if (split) {
+    heap->rust_gen_split(chunks, tused, nf_, tn_, osorted, keep, &dirty_pages_);
+    heap->rust_gen_split_count_++;
+    heap->rust_gen_split_young_ += tused[tn_ - 1] << WORD_SHIFT;
+    heap->rust_gen_promoted_pages_ += tn_ - 1;
+#ifndef TOIT_FREERTOS
+    verify_minor_split(chunks, tn_, tused);
+#endif
+    t_end_ = OS::get_monotonic_time();
+    return MINOR_DONE;
+  }
   Chunk* spare = rust_gen_relink(&space_->chunk_list_, heap->rust_gen_old_, heap->rust_gen_used_, no,
                                  chunks, tused, nf_, tn_);
+  heap->rust_gen_promoted_pages_ += tn_;
   heap->rust_gen_old_count_ = no + tn_;
   heap->rust_gen_old_bytes_ += live_bytes_;
   // T2: the cards of the heap's own pages cleared (nothing is young now):
@@ -4477,7 +4639,7 @@ class RustMinorCardCheck : public RootCallback {
             " but its card is clean (%s)",
             holder, static_cast<ssize_t>(Smi::value(holder->class_id())), static_cast<int>(holder->class_tag()), value,
             static_cast<ssize_t>((reinterpret_cast<uword>(&roots[i]) - (reinterpret_cast<uword>(holder) - Object::HEAP_TAG)) >> WORD_SHIFT),
-            aged ? "after an aging minor collection: a card cleared that the remembered set needs"
+            aged ? "after an aging or split minor collection: a card cleared that the remembered set needs"
                  : "a store without the write barrier");
     }
   }
@@ -4533,6 +4695,39 @@ void SandboxRustCollector::verify_minor_aged(Chunk* kept, uword used) {
   if (!gc_verify_enabled()) return;
   USE(used);
   verify_old_cards(&kept, 1, null, true);
+}
+
+// Verify mode, after a minor collection that split (DENSE.md): the page list
+// is the old records (the promoted pages last among them, each with its new
+// top as used words and every card byte set: gpart::promo_cards), then the
+// page kept young; and the remembered-set invariant for that page, the
+// running stack included, over every old page, the promoted ones too (the
+// start of gpart::theorem_minor_chain_split: rs_ok after the glue; a card
+// cleared that an old object referring to the young page needs is reported
+// here: the card clause gpart::split_cards_ok).
+void SandboxRustCollector::verify_minor_split(Chunk** kept, uword tn, const uword* tused) {
+  if (!gc_verify_enabled()) return;
+  uword no = heap_->rust_gen_old_count_;
+  if (no < tn - 1) FATAL("sandbox Rust GC (split): %zu old pages, %zu promoted", static_cast<size_t>(no), static_cast<size_t>(tn - 1));
+  uword index = 0;
+  for (auto chunk : space_->chunk_list_) {
+    Chunk* expected = index < no ? heap_->rust_gen_old_[index] : kept[tn - 1];
+    if (index > no || chunk != expected) FATAL("sandbox Rust GC (split): page %zu of the page list is not the expected one", static_cast<size_t>(index));
+    index++;
+  }
+  if (index != no + 1) FATAL("sandbox Rust GC (split): the page list has %zu pages, expected %zu", static_cast<size_t>(index), static_cast<size_t>(no + 1));
+  for (uword i = 0; i + 1 < tn; i++) {
+    uword p = no - (tn - 1) + i;
+    if (heap_->rust_gen_old_[p] != kept[i] || heap_->rust_gen_used_[p] != tused[i]) {
+      FATAL("sandbox Rust GC (split): promoted page %zu is not recorded as old page %zu", static_cast<size_t>(i), static_cast<size_t>(p));
+    }
+    uint8* card = GcMetadata::remembered_set_for(kept[i]->start());
+    uint8* card_end = GcMetadata::remembered_set_for(kept[i]->end());
+    for (; card < card_end; card++) {
+      if (*card == GcMetadata::NO_NEW_SPACE_POINTERS) FATAL("sandbox Rust GC (split): promoted page %zu has a clear card", static_cast<size_t>(i));
+    }
+  }
+  verify_old_cards(&kept[tn - 1], 1, null, true);
 }
 
 // Every old object but [skip] that refers into the [nf] pages [young]
@@ -4738,7 +4933,8 @@ void TwoSpaceHeap::rust_gen_print_stats() {
   printf("GCGEN2 pid=%d minors=%zu fulls=%zu fallbacks=%zu buffer_full=%zu minor_us=%llu max_minor_us=%llu full_us=%llu"
          " max_full_us=%llu young=%llu promoted=%llu dirty_pages=%llu peak_pages=%zu old_pages=%zu tails=%zu"
          " build_us=%llu call_us=%llu apply_us=%llu max_parts_us=%u,%u,%u"
-         " full_why=%zu,%zu,%zu,%zu,%zu,%zu full_live=%llu full_old_before=%llu old_dead=%llu max_full_live=%zu skipped=%zu aged=%zu aged_bytes=%llu\n", rust_gen_pid_,
+         " full_why=%zu,%zu,%zu,%zu,%zu,%zu full_live=%llu full_old_before=%llu old_dead=%llu max_full_live=%zu skipped=%zu aged=%zu aged_bytes=%llu"
+         " split=%zu split_young=%llu promoted_pages=%llu\n", rust_gen_pid_,
          static_cast<size_t>(rust_gen_minors_), static_cast<size_t>(rust_gen_fulls_),
          static_cast<size_t>(rust_gen_fallbacks_), static_cast<size_t>(rust_gen_buffer_full_),
          static_cast<unsigned long long>(rust_gen_minor_us_), static_cast<unsigned long long>(rust_gen_max_minor_us_),
@@ -4753,7 +4949,9 @@ void TwoSpaceHeap::rust_gen_print_stats() {
          static_cast<unsigned long long>(rust_gen_full_live_), static_cast<unsigned long long>(rust_gen_full_old_before_),
          static_cast<unsigned long long>(rust_gen_old_dead_), static_cast<size_t>(rust_gen_max_full_live_),
          static_cast<size_t>(rust_gen_skipped_), static_cast<size_t>(rust_gen_aged_),
-         static_cast<unsigned long long>(rust_gen_aged_bytes_));
+         static_cast<unsigned long long>(rust_gen_aged_bytes_),
+         static_cast<size_t>(rust_gen_split_count_), static_cast<unsigned long long>(rust_gen_split_young_),
+         static_cast<unsigned long long>(rust_gen_promoted_pages_));
   fflush(stdout);
 }
 #endif  // TOIT_SANDBOX_RUST_GC_GEN
