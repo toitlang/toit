@@ -546,9 +546,7 @@ wording of EVACUATE.md 9.8's list, are applied to CONTRACTS.toml,
 TRUSTED.md (sections 1, 10 and 12) and docs/sandbox-guarantee.md (branch
 `integrate/collectors`); H-GC-R in
 `verified/cxx/harness/heap_quota_rust.cc` is in force in the wording of
-EVACUATE.md 9.8 scope change 5 (a), but the harness's comments still say
-PROPOSED until its next change (kept so that the slow-tier kill records of
-the run of 2026-12-18 stay valid).
+EVACUATE.md 9.8 scope change 5 (a).
 
 ### 6.1 The assumption `sandbox_gc_sweep_verdicts` (in force since 2026-12-19)
 

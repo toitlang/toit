@@ -735,11 +735,7 @@ section's scope.
 | The entries | `entry::collect_sweep`, `entry::collect_evacuate` (verified; they call `entry::derive` with `smin = usize::MAX`), the forwarders `toit_gc_collect_sweep`, `toit_gc_collect_evacuate` (plain Rust items, verified/TRUSTED.toml) | no new derivation point: `entry::derive`'s E1-E5 (section 10, with the sweep's and the evacuation's scope changes there) |
 | After a sweep | `sandbox_gc_sweep_verdicts` (verified/CONTRACTS.toml; full text SWEEP.md 6.1, clauses S1-S6) | what the C++ does with a sweep's results: the roots and verdicts as for `sandbox_gc_verdicts`, the pages with a non-zero new top kept with their fillers, at most one page of top 0 kept, the others freed, the waste recorded for the policy |
 | After an evacuation | the extension of `sandbox_gc_sweep_verdicts` (EVACUATE.md 9.8: (E0) and the deltas to S1-S6) | the target pages the glue adds before the call (`SandboxRustCollector::add_targets`, admitted against the quota and, with a floor configured, the floor's room less the start bytes), and what it does with the pages after it |
-| The heap quota | H-GC-R's evacuating variant (EVACUATE.md 9.8 scope change 5 (a); the stub in `verified/cxx/harness/heap_quota_rust.cc`, whose comments still say PROPOSED, see SWEEP.md 6) | an evacuation may keep a page it added, within the quota (`kept <= N \|\| (M > 0 && kept + E <= M)`) |
-
-The comments of the harnesses gc_rebuild.cc, gen_glue.cc, gen_age.cc,
-gen_nodes.cc and heap_quota_rust.cc still say PROPOSED; they change with
-the next harness change that re-records the slow tier.
+| The heap quota | H-GC-R's evacuating variant (EVACUATE.md 9.8 scope change 5 (a); the stub in `verified/cxx/harness/heap_quota_rust.cc`) | an evacuation may keep a page it added, within the quota (`kept <= N \|\| (M > 0 && kept + E <= M)`) |
 
 Backing, in short (the texts tag each clause): the collections are proved
 to be spec collections (`sweepst::collect_sw`'s `sw_done` with

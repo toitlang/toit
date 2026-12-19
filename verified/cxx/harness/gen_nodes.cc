@@ -15,7 +15,7 @@
 
 // The node array of the proved minor collection (CMake
 // TOIT_SANDBOX_RUST_GC_GEN, hosts only; verified/gc/GENERATIONAL.md sections
-// 15.3 and 16.2; T1's E4 as amended, PROPOSED): ObjectHeap::
+// 15.3 and 16.2; T1's E4 as amended, in force): ObjectHeap::
 // rust_gen_node_count and rust_gen_fill_nodes (src/heap.cc, the VM's code;
 // job 3). Over every list of at most one registered callback finalizer, at
 // most one queued one and up to two VM finalizers, each key old or young

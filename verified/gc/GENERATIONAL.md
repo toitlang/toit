@@ -657,9 +657,7 @@ nothing here is claimed for it. Written in the style of `TRUSTED.md`
 section 10 (the derivation point `entry::derive` and its clauses E1-E5)
 and of `CONTRACTS.toml`'s `sandbox_gc_verdicts`. Corrected in section 17
 after the first three reviews, and after the later ones in the owner
-document. The harness comments of gen_glue.cc, gen_age.cc and
-gen_nodes.cc still say PROPOSED (kept for the slow tier's kill
-records).
+document.
 
 Each clause says what backs it: **[checked]** a run-time check before
 anything is read or written (if it fails, nothing changes and the C++ runs

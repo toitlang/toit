@@ -16,7 +16,7 @@
 // The aging glue of the proved minor collection (CMake
 // TOIT_SANDBOX_RUST_GC_GEN, hosts only; TOIT_SANDBOX_GC_AGE_PCT, off by
 // default; verified/gc/SMALLHEAPS.md sections 5.2 and 5.8: the amended T1
-// and T2 are PROPOSED, awaiting the owner). The functions under test are
+// and T2 are in force since 2026-12-19). The functions under test are
 // the VM's, extracted from src/sandbox_gc.cc by run.sh (gen_age_inc,
 // mc-mutants/gen-age.sh) into gen_age.inc: TwoSpaceHeap::{rust_gen_age,
 // rust_gen_age_wanted, rust_gen_age_page}.

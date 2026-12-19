@@ -995,7 +995,7 @@ static void check_bound_rule(bool evac) {
               "policy: no evacuation right after a refused page");
 }
 
-// The properties after a sweep (the PROPOSED assumption
+// The properties after a sweep (the in-force assumption
 // sandbox_gc_sweep_verdicts, S1-S6, verified/gc/SWEEP.md section 6), by group:
 //   results: every root slot holds the value at its position (S1); the
 //     verdicts applied once (S2);

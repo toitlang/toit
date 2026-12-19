@@ -15,8 +15,8 @@
 
 // The glue of the proved minor collection (CMake TOIT_SANDBOX_RUST_GC_GEN,
 // hosts only; verified/gc/GENERATIONAL.md sections 15.6 and 16.2; the
-// derivation point's T1 and the after-the-call text T2 are PROPOSED,
-// awaiting the owner). The functions under test are the VM's, extracted from
+// derivation point's T1 and the after-the-call text T2 are in force
+// since 2026-12-19). The functions under test are the VM's, extracted from
 // src/sandbox_gc.cc by run.sh (gen_glue_inc) into gen_glue.inc:
 // rust_gen_young_table, rust_gen_sort_words, rust_gen_old_tables,
 // rust_gen_find_running, rust_gen_relink, OldPages and rust_gen_is_old,

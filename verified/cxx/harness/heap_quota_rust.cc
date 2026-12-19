@@ -43,7 +43,7 @@
 //      has no branch on the copying mode and reaches no allocation.)
 // Also: a failed allocation (GROW, EXTERNAL) leaves the counters as they
 // were (the out-of-memory clause of verified/core's ffi::Allocator).
-// With generations (CMake TOIT_SANDBOX_RUST_GC_GEN, PROPOSED T1's E6 and T2,
+// With generations (CMake TOIT_SANDBOX_RUST_GC_GEN, T1's E6 and T2, in force since 2026-12-19,
 // verified/gc/GENERATIONAL.md 15.6 and 16.2; the jobs heap-quota-rust-gen-*, GROW
 // only) also, from any generational state under H-GEN-FRESH (below): when
 // the fresh page is refused (the system heap or the pool; where
@@ -60,17 +60,24 @@
 //
 // Hypotheses (each used where named): the invariant (A) to (E) in the state
 // before (the induction hypothesis); H-GC-R, the collection's contract:
-// TwoSpaceHeap::collect keeps a non-empty subset of the copying space's
-// pages (none added: the proved collector has no to-space, its entry
-// verified/gc entry::collect_inplace ensures `tn == 0 || 1 <= tn <= nf`; the
-// glue SandboxRustCollector::collect keeps pages 0..tn of its table and at
-// most page tn as the spare page and frees the others: reviewed) and refunds
+// TwoSpaceHeap::collect keeps a non-empty set of whole pages: a subset of
+// the copying space's pages (the compacting entry ensures `tn == 0 || 1 <=
+// tn <= nf`; the sweeping one keeps every page of the table with its new
+// top; the glue keeps pages 0..tn and at most page tn after a compaction,
+// the pages with a non-zero top and at most one of top 0 after a sweep, and
+// frees the others) or, in a VM built with TOIT_SANDBOX_RUST_GC_EVACUATE,
+// after an evacuation, a set of pages of the table, which includes the pages
+// the glue added before the call, each admitted while the heap's pages and
+// external memory plus that page stayed within the quota: then the pages
+// kept and the external memory before the collection are within the quota
+// (sandbox_gc_sweep_verdicts' extension, (E0) and (S5); model-checked,
+// gc-rebuild-*, bounded; in force since 2026-12-19); and refunds
 // external memory only for registrations it ends (the FREE verdicts,
 // ObjectHeap::rust_gc_apply_verdicts, by the sizes rust_gc_fill_nodes read;
 // and, since branch proofs/uncharged-memory, the DELETE verdict of a
 // callable finalizer node, whose destructor refunds its charge); in the
 // hosts' evacuating build (-DTOIT_SANDBOX_RUST_GC_EVACUATE, the jobs
-// heap-quota-rust-evac-*) its PROPOSED evacuation variant instead (the
+// heap-quota-rust-evac-*) its evacuation variant (the
 // collection may keep a page more than before, within the quota: the stub
 // below, verified/gc/EVACUATE.md 9.8);
 // a refunded or
@@ -273,8 +280,8 @@ GcType TwoSpaceHeap::collect(bool) {
   CXXV_ASSERT(this == &heap_under_test->two_space_heap_ && copying_, "collect the copying heap under test");
   uword kept = nondet_ulong();
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
-  // PROPOSED (verified/gc/EVACUATE.md 9.8, scope change 5; not the approved
-  // H-GC-R): the hosts' evacuating build (CMake TOIT_SANDBOX_RUST_GC_EVACUATE).
+  // H-GC-R's evacuation variant (verified/gc/EVACUATE.md 9.8, scope change 5;
+  // in force since 2026-12-19): the hosts' evacuating build (CMake TOIT_SANDBOX_RUST_GC_EVACUATE).
   // An evacuation adds target pages before the call (SandboxRustCollector::
   // add_targets), each only while TwoSpaceHeap::rust_evac_room leaves a page:
   // with a quota M, the heap's pages and external memory plus that page at
