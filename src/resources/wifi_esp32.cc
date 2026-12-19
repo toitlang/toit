@@ -358,6 +358,13 @@ uint32 WifiResourceGroup::on_event_ip(Resource* resource, word data, uint32 stat
       break;
     }
 
+    case IP_EVENT_NETIF_UP:
+    case IP_EVENT_NETIF_DOWN: {
+      // New in ESP-IDF 6: unified interface up/down notifications. The
+      // connection state already comes from the WiFi events.
+      break;
+    }
+
     default: {
       printf("[wifi] unhandled IP event: %" PRId32 "\n", system_event->id);
       break;
