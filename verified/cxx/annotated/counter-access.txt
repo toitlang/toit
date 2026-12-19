@@ -63,6 +63,7 @@ watch ::toit::SandboxRustCollector::collect_minor
 watch ::toit::TwoSpaceHeap::rust_gen_fresh_page
 watch ::toit::rust_gen_relink
 watch ::toit::TwoSpaceHeap::rust_gen_age
+watch ::toit::TwoSpaceHeap::rust_gen_split
 
 # The writers (every function that writes a counter field).
 write src/heap.cc ObjectHeap::ObjectHeap -- a new heap's first limit (the base case: heap-quota-run)
@@ -96,6 +97,7 @@ write src/sandbox_gc.cc SandboxRustCollector::add_targets -- hosts only (CMake T
 write src/sandbox_gc.cc SandboxRustCollector::collect_minor -- the page list after a minor collection, through rust_gen_relink: the old pages, then the kept young pages in table order; the first freed young page out of the list (the fresh page), the others freed; no page added (gen-glue-relink; the arguments reviewed)
 write src/sandbox_gc.cc TwoSpaceHeap::rust_gen_fresh_page -- appends the fresh page, a young page the collection kept (no page added: it was the heap's before the collection) (gen-glue-fresh)
 write src/sandbox_gc.cc TwoSpaceHeap::rust_gen_age -- aging (TOIT_SANDBOX_GC_AGE_PCT, off by default; in force, verified/gc/SMALLHEAPS.md 5.2, 5.8): after a minor collection that kept one page filled to at most the percentage, the page list rebuilt as the old pages in their order, then that page, which stays young; the other young pages freed, each once; no page added (gen-glue-age: groups aging_relink, aging_when)
+write src/sandbox_gc.cc TwoSpaceHeap::rust_gen_split -- split promotion (TOIT_SANDBOX_GC_SPLIT, off by default; PROPOSED, verified/gc/DENSE.md 7): after a minor collection whose last kept page is filled below the percentage, the page list rebuilt as the old pages in their order, then the promoted kept pages 0 .. tn-2 in table order, then the last kept page, which stays young; the young pages from tn on freed, each once; no page added (gen-glue-split: groups split_relink, split_when, split_window)
 
 # The callers of the watched functions.
 call ObjectHeap::update_pending_limit src/heap.cc ObjectHeap::ObjectHeap -- construction (heap-quota-run)
@@ -158,4 +160,5 @@ call SandboxRustCollector::collect_minor src/sandbox_gc.cc TwoSpaceHeap::collect
 call rust_gen_relink src/sandbox_gc.cc SandboxRustCollector::collect_minor -- the relinking after MINOR_DONE (gen-glue-relink)
 call TwoSpaceHeap::rust_gen_fresh_page src/sandbox_gc.cc SandboxRustCollector::collect_minor -- the fresh page after a minor collection (gen-glue-fresh)
 call TwoSpaceHeap::rust_gen_age src/sandbox_gc.cc SandboxRustCollector::collect_minor -- after MINOR_DONE, before the relinking: aging, when it applies (gen-glue-age; the arguments reviewed)
+call TwoSpaceHeap::rust_gen_split src/sandbox_gc.cc SandboxRustCollector::collect_minor -- after MINOR_DONE and aging, before the relinking: split promotion, when it applies (gen-glue-split; the arguments reviewed: the keep bytes from rust_gen_split_keep, gen-glue-split-keep)
 call TwoSpaceHeap::rust_gen_fresh_page src/sandbox_gc.cc TwoSpaceHeap::rust_gen_after_full -- the window closed after a full collection that ran with generations on and no spare page (gen-glue-full, gen-glue-fresh)
