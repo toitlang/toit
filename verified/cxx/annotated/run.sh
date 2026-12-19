@@ -1,4 +1,4 @@
-"if (unsigned_offset > length || unsigned_offset + 8 > length) {" "if (unsigned_offset + 8 > length) {"#!/usr/bin/env bash
+#!/usr/bin/env bash
 # Copyright (C) 2026 Toit contributors.
 #
 # The VeriFast matrix of the residual C++ (verified/cxx/annotated/README.md):
