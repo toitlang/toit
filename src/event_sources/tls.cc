@@ -38,7 +38,13 @@ bool TlsEventSource::start() {
   ASSERT(sockets_changed_ == null);
   sockets_changed_ = OS::allocate_condition_variable(mutex());
   if (sockets_changed_ == null) return false;
-  if (!spawn(5 * KB)) {
+  // The handshake runs mbedTLS on this thread, and mbedTLS's allocation
+  // hook (tagging_mbedtls_calloc in src/resources/tls.cc) collects every
+  // process on it when an allocation fails: up to about 2.6-2.8 KB of
+  // handshake frames (certificate callback, bignum arithmetic) under a
+  // collection of up to 2-2.4 KB. 5 KB left about 200 bytes or less on
+  // the ESP32.
+  if (!spawn(6 * KB)) {
     OS::dispose(sockets_changed_);
     sockets_changed_ = null;
     return false;
