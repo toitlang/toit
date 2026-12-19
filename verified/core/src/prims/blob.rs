@@ -1601,9 +1601,8 @@ pub fn put_endian(big: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOut
     (PrimOutcome::Success(rw), rv)
 }
 
-/// `put_float_64/32_little_endian(unused, dest, offset, value)`. The C++
-/// rejects an exact fit at the end (`offset + 8 >= length`); the Toit
-/// fallback then writes it.
+/// `put_float_64/32_little_endian(unused, dest, offset, value)`. As the
+/// C++: an exact fit at the end (`offset + 8 == length`) is written.
 pub fn put_float(f64: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 4,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
@@ -1624,7 +1623,7 @@ pub fn put_float(f64: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutc
         None => return fail(p, heap, ROOT_WRONG_OBJECT_TYPE),
     };
     let n: usize = if f64 { 8 } else { 4 };
-    if offset < 0 || offset as usize > dst.len || offset as usize + n >= dst.len { return fail(p, heap, ROOT_OUT_OF_BOUNDS); }
+    if offset < 0 || offset as usize > dst.len || offset as usize + n > dst.len { return fail(p, heap, ROOT_OUT_OF_BOUNDS); }
     let bits = if f64 { x } else { fp::to_raw32(x) as u64 };
     let ghost h0 = *heap;
     proof { lemma_post_refl(p, heap); }

@@ -634,9 +634,27 @@ void ByteGen::visit_LogicalBinary(LogicalBinary* node) {
   if (is_for_effect()) __ pop(1);
 }
 
+// The fields of a task the VM owns (verified/spec/src/v2/spec.rs,
+// TASK_STACK_FIELD = 0 and TASK_ID_FIELD = 1): the program may not read the
+// stack nor write either. The verifier rejects a LOAD_FIELD_THIS of the
+// stack and a STORE_FIELD_THIS of either in a method whose receiver range
+// includes the task class (`this_load_ok`, `this_store_ok`; such a method
+// is one of the task class: its superclass Object has no fields). In
+// checked code (programs for untrusted containers) these accesses are
+// compiled as LOAD_FIELD/STORE_FIELD instead, which check at run time
+// (`field_readable`, `field_writable`) and raise INVALID_PROGRAM on a
+// task: so the task's field setters, which a dynamic setter call of the
+// same name keeps in a program, verify and refuse the write if reached.
+// Trusted code (with the unchecked twins) is unchanged.
+static bool is_vm_owned_task_field(Field* field, bool store) {
+  if (v2_unchecked_enabled()) return false;
+  if (!field->holder()->is_task_class()) return false;
+  return field->resolved_index() <= (store ? 1 : 0);
+}
+
 void ByteGen::visit_FieldLoad(FieldLoad* node) {
   int index = node->field()->resolved_index();
-  if (index <= 0xff && is_declared_this(node->receiver())) {
+  if (index <= 0xff && is_declared_this(node->receiver()) && !is_vm_owned_task_field(node->field(), false)) {
     if (is_for_value()) __ load_field_this(index);
     return;
   }
@@ -649,7 +667,7 @@ void ByteGen::visit_FieldLoad(FieldLoad* node) {
 
 void ByteGen::visit_FieldStore(FieldStore* node) {
   int index = node->field()->resolved_index();
-  if (index <= 0xff && is_declared_this(node->receiver())) {
+  if (index <= 0xff && is_declared_this(node->receiver()) && !is_vm_owned_task_field(node->field(), true)) {
     visit_for_value(node->value());
     __ store_field_this(index);
     if (is_for_effect()) __ pop(1);

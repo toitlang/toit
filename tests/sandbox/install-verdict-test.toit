@@ -126,8 +126,10 @@ main args:
     expect-not (result.output.contains "exit: 0")
     expect (result.output.contains "listed: false")
 
-    // A program the verifier rejects (deep sleep) is not installed.
-    rejected := build-image toit compiler dir "deep-sleep" DEEP-SLEEP-PROGRAM bits
+    // A program the verifier rejects (deep sleep) is not installed. (The
+    // compiler refuses it with --untrusted: untrusted-compile-test.toit;
+    // -Xcertificate=false skips that check and the certificate.)
+    rejected := build-image toit compiler dir "deep-sleep" DEEP-SLEEP-PROGRAM bits --no-compile-check
     result = run-process ["setarch", "-R", run, installer, "install", rejected] --environment=environment --timeout-ms=120_000
     print result.output
     expect (result.output.contains "commit failed: VERIFICATION_FAILED")
@@ -174,12 +176,17 @@ main args:
   print "install-verdict-test OK"
 
 build-image toit/string compiler/string dir/string name/string source/string bits/int
-    --certificate/bool=true -> string:
+    --certificate/bool=true --compile-check/bool=true -> string:
   write-file "$dir/$(name).toit" source
   snapshot := "$dir/$(name).snapshot"
   // Images for untrusted containers: compiled with --untrusted, which ships
-  // the certificate.
-  compile-snapshot compiler "$dir/$(name).toit" snapshot --untrusted
+  // the certificate (and refuses a program the verifier rejects, unless
+  // -Xcertificate=false).
+  if compile-check:
+    compile-snapshot compiler "$dir/$(name).toit" snapshot --untrusted
+  else:
+    result := run-process [compiler, "--untrusted", "-Xcertificate=false", "-w", snapshot, "$dir/$(name).toit"]
+    if result.exit-code != 0: throw "compilation failed: $result.output"
   image := "$dir/$(name).image"
   command := [toit, "tool", "snapshot-to-image", "--format=binary", "-m$bits", "-o", image, snapshot]
   if not certificate: command.add "--no-certificate"

@@ -74,6 +74,59 @@ compile checked code without making the program untrusted; the sandbox
 tests use this for their trusted drivers, which start their own image as
 an untrusted container.
 
+`--untrusted` is the only thing a sandboxed program needs (branch
+compiler/sandboxed-switch, 2026-12-19); `TOIT_BYTECODE_FORMAT`,
+`-Xbytecode_format`, `-Xv2_unchecked` and `TOIT_V2_UNCHECKED` stay for
+development. With it the compiler
+
+- refuses `-O0` ("Sandboxed (--untrusted) programs need optimization
+  level 1 or 2: the sandbox supports only optimized code, which keeps its
+  tested surface small"; decision of 2026-12-19). `toit.run --untrusted
+  -O0 prog.toit` is refused the same way. (The original cause, the
+  rejected task setters below, is gone: checked -O0 output of the sandbox
+  test programs now verifies; the refusal is a policy);
+- checks the program with the verifier as its last step: `toit.compile
+  --untrusted -w` runs `toit.run --certify`, which infers the certificate
+  and then checks the program with it as a launch with a shipped
+  certificate and a device install do (`V2Verifier::verify` with the
+  certificate). A rejection is a compile error naming the rejected method
+  and its source position (from the snapshot's source map, also with
+  `--strip`), and no snapshot is written. So a snapshot written with
+  `--untrusted` is accepted by the verifier of the same build (the same
+  verification epoch). `-Xcertificate=false` skips the certificate and the
+  check (development only). Example: a program calling `esp32.deep-sleep`
+  (HALT 2, not allowed in the sandbox) fails with
+  `<sdk>/esp32/esp32.toit:122:27: error: The sandbox verifier rejects
+  'deep-sleep' (bci +6: HALT 2: HALT rejected with kinds [Val, Val])`;
+- compiles the accesses to the task fields the VM owns (field 0, the
+  stack: neither readable nor writable; field 1, the id: read-only;
+  `verified/spec/src/v2/spec.rs`, `field_readable`/`field_writable`) on
+  `this` with the checked LOAD_FIELD/STORE_FIELD instead of
+  LOAD_FIELD_THIS/STORE_FIELD_THIS (branch
+  compiler/untrusted-task-stores, `ByteGen::visit_FieldStore`; checked
+  code only, so trusted output is unchanged). The verifier rejects the
+  `_THIS` forms in a method of the task class (`this_load_ok`,
+  `this_store_ok`); the checked forms are accepted for any value operands
+  and check at run time: on a task's VM-owned field they raise
+  INVALID_PROGRAM and change nothing (`op_store_field`: `!field_writable`
+  -> `unchecked_fail`, which raises for a checked opcode). This matters
+  for the task's setter `id_=`: the library never calls it, but an
+  assignment of `id_` on a receiver of unknown type (`x.id_ = v` with `x`
+  untyped) keeps every setter named `id_` in the program at -O1 (and at
+  -O0 the library's own `RpcSynchronizer_.send` does). Such programs used
+  to be rejected; now they verify, `x.id_ = v` works on every other
+  receiver, and on a task it raises INVALID_PROGRAM (the virtual call's
+  field-accessor fast path checks `field_writable` too and falls back to
+  the setter's body).
+
+A snapshot compiled without the switch is refused at launch or install:
+format 1 with FORMAT_2_REQUIRED, trusted format 2 with VERIFICATION_FAILED
+("the program was compiled for trusted use; compile it with --untrusted"),
+format 2 without a certificate on a device with VERIFICATION_FAILED ("no
+certificate"); the boot path then prints "Compile untrusted programs with
+'toit compile --untrusted', which checks them with this verifier". Tests:
+`tests/sandbox/untrusted-compile-test.toit`.
+
 ## -O2 and the type propagator
 
 Decision: **format 1 stays a compiler-internal intermediate**; the

@@ -23,6 +23,7 @@
 #include "compiler.h"
 #include "executable.h"
 #include "../os.h"
+#include "../utils.h"
 
 #ifdef TOIT_POSIX
 #include <sys/wait.h>
@@ -50,7 +51,9 @@ static void print_usage(int exit_code) {
   printf("  [--os <system>]                          // Cross-compilation system target.\n");
   printf("  [--arch <architecture>]                  // Cross-compilation architecture target.\n");
   printf("  [--untrusted]                            // Compile for an untrusted (sandboxed) container:\n");
-  printf("                                            //   checked opcodes only, with a certificate.\n");
+  printf("                                            //   checked opcodes only, with a certificate; the\n");
+  printf("                                            //   sandbox verifier checks the result (an error if\n");
+  printf("                                            //   it rejects it). Needs -O1 (the default) or -O2.\n");
   printf("  [--strip]                                // Strip the output of debug information.\n");
   printf("  [--verbose]                              // Print compiler phase timings.\n");
   printf("  [--verbosity-level {debug|info|verbose|quiet|silent}]\n");
@@ -69,29 +72,174 @@ static bool generates_format2() {
   return compiler::requested_bytecode_format() == 2;
 }
 
-// Adds the shipped certificate (verified/spec/format/18-shipped-certificate.md)
-// to the format-2 snapshot bundle at [path]: runs `toit.run --certify` (next
-// to this executable), which infers the certificate from the program as
-// the VM loads it and checks it as a device will. A program without an
-// accepted certificate keeps its snapshot without one (a warning).
-static void add_certificate(const char* path) {
+// A method of the source map (src/compiler/source_mapper.cc,
+// SourceMapper::visit_method_info) and the source position of one of its
+// bytecodes.
+struct SourceMapMethod {
+  std::string name;
+  std::string holder;
+  std::string path;   // As diagnostics print it.
+  int line = 0;       // 1-based.
+  int column = 0;
+};
+
+// Finds the method whose code contains the absolute bytecode index [bci]
+// (method ids are the absolute bci of the method's header) in the source map
+// [data], and the position of the call at [offset] (from the method's body)
+// if one is recorded there. Returns false if the source map is malformed or
+// has no such method.
+static bool source_map_lookup(const uint8* data, int size, int bci, int offset, SourceMapMethod* result) {
+  int pos = 0;
+  bool ok = true;
+  auto read_int = [&]() -> int {
+    int value = 0;
+    int shift = 0;
+    while (true) {
+      if (pos >= size || shift > 28) { ok = false; return 0; }
+      uint8 byte = data[pos++];
+      value |= (byte & 0x7f) << shift;
+      if (byte < 128) return value;
+      shift += 7;
+    }
+  };
+  auto read_u32 = [&]() -> int {
+    if (pos + 4 > size) { ok = false; return 0; }
+    int value = data[pos] | (data[pos + 1] << 8) | (data[pos + 2] << 16) | (data[pos + 3] << 24);
+    pos += 4;
+    return value;
+  };
+  // The string table (tag 70177018), then the methods (tag 70177019).
+  if (read_u32() != 70177018) return false;
+  read_u32();  // Segment size.
+  std::vector<std::string> strings;
+  int count = read_int();
+  for (int i = 0; ok && i < count; i++) {
+    int length = read_int();
+    if (!ok || length < 0 || pos + length > size) return false;
+    strings.push_back(std::string(reinterpret_cast<const char*>(&data[pos]), length));
+    pos += length;
+  }
+  if (!ok || read_u32() != 70177019) return false;
+  read_u32();  // Segment size.
+  auto string_at = [&](int index) -> std::string {
+    if (index < 0 || index >= static_cast<int>(strings.size())) { ok = false; return ""; }
+    return strings[index];
+  };
+  int best_id = -1;
+  count = read_int();
+  for (int i = 0; ok && i < count; i++) {
+    int id = read_int();
+    read_int();  // Bytecode size.
+    if (pos + 2 > size) return false;
+    pos++;  // The method type.
+    if (data[pos++] != 0) read_int();  // The outer method or class.
+    SourceMapMethod method;
+    method.name = string_at(read_int());
+    method.holder = string_at(read_int());
+    string_at(read_int());  // The absolute path.
+    method.path = string_at(read_int());
+    method.line = read_int();
+    method.column = read_int();
+    bool better = id <= bci && id > best_id;
+    int positions = read_int();
+    for (int j = 0; ok && j < positions; j++) {
+      int position_bci = read_int();
+      int line = read_int();
+      int column = read_int();
+      if (better && position_bci == offset) {
+        method.line = line;
+        method.column = column;
+      }
+    }
+    int as_names = read_int();
+    for (int j = 0; ok && j < as_names; j++) {
+      read_int();
+      read_int();
+    }
+    if (ok && better) {
+      best_id = id;
+      *result = method;
+    }
+  }
+  return ok && best_id >= 0;
+}
+
+// Prints the source of a verifier rejection: [report] is what toit.run
+// --certify printed, whose "rejected: method M at bci B (+O): <reason>" line
+// names the absolute bci B of the rejected instruction and its offset O
+// from the method's body.
+static void report_rejection(const std::string& report, const SnapshotBundle& compiled, bool from_snapshot) {
+  const char* marker = "rejected: method ";
+  size_t start = report.find(marker);
+  long method = -1, bci = -1, offset = -1;
+  const char* reason = "";
+  std::string line;
+  if (start != std::string::npos) {
+    size_t end = report.find('\n', start);
+    line = report.substr(start, end == std::string::npos ? std::string::npos : end - start);
+    if (sscanf(line.c_str(), "rejected: method %ld at bci %ld (+%ld)", &method, &bci, &offset) != 3) bci = -1;
+    size_t colon = line.find("): ");
+    if (colon != std::string::npos) reason = line.c_str() + colon + 3;
+  }
+  const uint8* source_map = null;
+  int source_map_size = 0;
+  SourceMapMethod found;
+  if (bci >= 0 &&
+      compiled.source_map(&source_map, &source_map_size) &&
+      source_map_lookup(source_map, source_map_size,
+                        static_cast<int>(bci - offset), static_cast<int>(offset), &found)) {
+    std::string name = found.holder.empty() ? found.name : found.holder + "." + found.name;
+    fprintf(stderr, "%s:%d:%d: error: The sandbox verifier rejects '%s' (bci +%ld: %s)\n",
+            found.path.c_str(), found.line, found.column, name.c_str(), offset, reason);
+  } else if (bci >= 0) {
+    fprintf(stderr, "error: The sandbox verifier rejects method %ld at bci %ld (+%ld): %s\n",
+            method, bci, offset, reason);
+  }
+  fprintf(stderr, "error: The program can't run as an untrusted (sandboxed) container\n");
+  if (from_snapshot) {
+    fprintf(stderr, "note: The input is a snapshot, whose code is not compiled again: compile its source with --untrusted\n");
+  }
+}
+
+// The last step of compiling a sandboxed program (--untrusted): adds the
+// shipped certificate (verified/spec/format/18-shipped-certificate.md) to
+// the format-2 snapshot bundle at [path] by running `toit.run --certify`
+// (next to this executable; the compiler doesn't link the verifier), which
+// infers the certificate from the program as the VM loads it and checks
+// the program with it as a launch or a device install does. Returns false,
+// after printing the source of the rejection (from [compiled]'s source
+// map), if the verifier rejects the program: so a snapshot written with
+// --untrusted is one the verifier of the same build (the same verification
+// epoch) accepts.
+static bool certify_untrusted(const char* path, const SnapshotBundle& compiled, bool from_snapshot) {
 #ifdef TOIT_POSIX
   char* executable = OS::get_executable_path();
-  if (executable == null) return;
+  if (executable == null) {
+    fprintf(stderr, "error: can't find toit.run to check the sandboxed program\n");
+    return false;
+  }
   const char* dir = dirname(executable);
   int length = strlen(dir) + strlen("/toit.run") + 1;
   char* toit_run = unvoid_cast<char*>(malloc(length));
   snprintf(toit_run, length, "%s/toit.run", dir);
   free(executable);
+  Defer free_toit_run { [&] { free(toit_run); } };
   if (access(toit_run, X_OK) != 0) {
-    fprintf(stderr, "Warning: %s not found; the snapshot has no certificate\n", toit_run);
-    free(toit_run);
-    return;
+    fprintf(stderr, "error: %s not found: can't check the sandboxed program\n", toit_run);
+    return false;
+  }
+  int fds[2];
+  if (pipe(fds) != 0) {
+    fprintf(stderr, "error: can't check the sandboxed program: %s\n", strerror(errno));
+    return false;
   }
   fflush(stdout);
   fflush(stderr);
   pid_t pid = fork();
   if (pid == 0) {
+    close(fds[0]);
+    dup2(fds[1], 2);
+    close(fds[1]);
     // The certificate of a program for the untrusted policy: the untrusted
     // rules and the untrusted policy's primitive table, whose identity the
     // certificate's header records; the device checks it with the same
@@ -100,10 +248,32 @@ static void add_certificate(const char* path) {
     execv(toit_run, const_cast<char* const*>(args));
     _exit(127);
   }
+  close(fds[1]);
+  // The verifier's report, passed on.
+  std::string report;
+  char buffer[1024];
+  while (pid > 0) {
+    ssize_t n = read(fds[0], buffer, sizeof(buffer));
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) break;
+    report.append(buffer, n);
+    fwrite(buffer, 1, n, stderr);
+  }
+  close(fds[0]);
   int status = 0;
-  bool ok = pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
-  if (!ok) fprintf(stderr, "Warning: no certificate for %s (toit.run --certify failed)\n", path);
-  free(toit_run);
+  bool exited = pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status);
+  if (exited && WEXITSTATUS(status) == 3) {
+    // An SDK built without sandbox support has no verifier.
+    fprintf(stderr, "error: This SDK is built without sandbox support: it can't check or certify "
+                    "sandboxed (--untrusted) programs\n");
+    return false;
+  }
+  bool ok = exited && WEXITSTATUS(status) == 0;
+  if (!ok) report_rejection(report, compiled, from_snapshot);
+  return ok;
+#else
+  fprintf(stderr, "error: sandboxed programs can't be checked on this platform\n");
+  return false;
 #endif
 }
 
@@ -393,6 +563,12 @@ int main(int argc, char **argv) {
       print_usage(1);
     }
     Flags::bytecode_format = 2;
+    if (optimization_level == 0 && (bundle_filename != null || exe_filename != null)) {
+      // Decision of 2026-12-19: the compiler refuses to compile sandboxed
+      // programs at -O0 (docs/sandbox-guarantee.md, section 7 item 12).
+      fprintf(stderr, "%s\n", compiler::UNTRUSTED_NEEDS_OPTIMIZATION);
+      exit(1);
+    }
   }
   // Only the native host VM has the verified core that runs format 2 (the
   // VMs of the cross builds do not): executables for other targets default
@@ -475,9 +651,16 @@ int main(int argc, char **argv) {
                                   compiler_config);
     }
 
+    // The source map of a sandboxed program names the source of a verifier
+    // rejection, also when the written snapshot is stripped.
+    auto unstripped = SnapshotBundle::invalid();
     if (should_strip) {
       auto stripped = compiled.stripped();
-      free(compiled.buffer());
+      if (Flags::untrusted) {
+        unstripped = compiled;
+      } else {
+        free(compiled.buffer());
+      }
       compiled = stripped;
     }
     if (bundle_filename != null) {
@@ -485,12 +668,22 @@ int main(int argc, char **argv) {
         print_usage(1);
       }
       // Only code for untrusted containers needs the certificate: trusted
-      // (first-party) programs are not verified on the device.
-      if (generates_format2() && Flags::untrusted && Flags::certificate) add_certificate(bundle_filename);
+      // (first-party) programs are not verified on the device. The
+      // certification is the last step of compiling a sandboxed program: a
+      // program the verifier rejects is a compile error, and no snapshot is
+      // written. (-Xcertificate=false skips it: development only.)
+      if (generates_format2() && Flags::untrusted && Flags::certificate) {
+        if (!certify_untrusted(bundle_filename, unstripped.is_valid() ? unstripped : compiled,
+                               SnapshotBundle::is_bundle_file(source_path))) {
+          remove(bundle_filename);
+          exit_state = 1;
+        }
+      }
     } else {
       exit_state = create_executable(exe_filename, compiled, vessels_root, cross_os, cross_arch);
     }
     free(compiled.buffer());
+    free(unstripped.buffer());
   } else {
     fprintf(stderr, "invalid argument\n");
     print_usage(1);

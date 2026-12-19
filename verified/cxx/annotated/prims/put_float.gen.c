@@ -21,10 +21,8 @@
 // double, as IEC 60559 makes it: an out-of-range value becomes an
 // infinity); the bytes written are not modelled.
 //
-// Self-tests (run.sh): the end check of the 32-bit writer made two bytes
-// weaker (the C++ check `offset + 4 >= length` is one byte stricter than
-// needed, so one byte weaker still fits); the 64-bit writer's offset check
-// left out.
+// Self-tests (run.sh): the end check of the 32-bit writer made one byte
+// weaker; the 64-bit writer's offset check left out.
 #include <math.h>
 #include "../model/objects.gen.h"
 #include "../blob/mutable_byte_content.gen.h"
@@ -161,7 +159,7 @@ Object *primitive_put_float_32_little_endian(Process *process, Object **__args)
   //@ unsigned_of_signed(dl, sizeof(word) == 8 ? N64 : N32);
   uword length = /*@truncating@*/(uword)MutableBlob_length(&dest);
   //@ if (unsigned_offset <= length) unsigned_of_signed(unsigned_offset + 4, sizeof(word) == 8 ? N64 : N32);
-  if (unsigned_offset > length || unsigned_offset + 4 >= length) {
+  if (unsigned_offset > length || unsigned_offset + 4 > length) {
     return (Object *)((uword)((int)(Program_OUT_OF_BOUNDS_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
   }
   raw = (float)value;
@@ -227,7 +225,7 @@ Object *primitive_put_float_64_little_endian(Process *process, Object **__args)
   //@ unsigned_of_signed(dl, sizeof(word) == 8 ? N64 : N32);
   uword length = /*@truncating@*/(uword)MutableBlob_length(&dest);
   //@ if (unsigned_offset <= length) unsigned_of_signed(unsigned_offset + 8, sizeof(word) == 8 ? N64 : N32);
-  if (unsigned_offset > length || unsigned_offset + 8 >= length) {
+  if (unsigned_offset > length || unsigned_offset + 8 > length) {
     return (Object *)((uword)((int)(Program_OUT_OF_BOUNDS_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
   }
   //@ heap_holes_open();

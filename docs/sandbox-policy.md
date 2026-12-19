@@ -933,6 +933,13 @@ without the verified core):
 - trusted programs run exactly as with the option, on the same verified
   core, and quotas for trusted containers (`containers.start --quotas`)
   still work;
+- an SDK (host build) without the option can't compile sandboxed
+  programs: `toit compile --untrusted` needs the verifier to check the
+  program and make its certificate, and fails with "This SDK is built
+  without sandbox support: it can't check or certify sandboxed
+  (--untrusted) programs" (`toit.run --certify` exits with 3);
+  `-Xcertificate=false` still compiles the checked code without either
+  (development, tests/sandbox-off);
 - certificates: only snapshots compiled with `--untrusted` carry one
   (`toit compile --untrusted`; trusted and first-party snapshots, Jaguar
   and the system image have none), and a device never keeps one in flash
@@ -1000,6 +1007,20 @@ default it compiles first-party code, with trusted-only opcodes that the
 verifier rejects in untrusted programs. `--untrusted` emits only checked
 opcodes and ships the certificate. `toit run --untrusted` compiles that way
 by itself.
+
+`--untrusted` is the only option a sandboxed program needs, and it is
+checked: the compiler runs the sandbox verifier on its output as its last
+step (`toit.run --certify`: the certificate, then the check a launch or
+a device install makes with it), so a program the verifier rejects fails
+to compile, with an error naming the rejected method's source, and no
+snapshot is written. It needs optimization level 1 (the default) or 2:
+`-O0` is refused ("Sandboxed (--untrusted) programs need optimization
+level 1 or 2", by decision of 2026-12-19: the sandbox supports only the
+optimized code it is tested with). A snapshot compiled without the switch
+is refused at launch and install (FORMAT_2_REQUIRED for format 1,
+VERIFICATION_FAILED for trusted format-2 code or a missing certificate);
+docs/format2-migration.md, "Trusted and untrusted compilation", has the
+details.
 
 `toit.run` passes the flag to the boot program
 (`system/extensions/host/toit.run.toit`) as a third entry of the spawn

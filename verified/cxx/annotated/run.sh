@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+"if (unsigned_offset > length || unsigned_offset + 8 > length) {" "if (unsigned_offset + 8 > length) {"#!/usr/bin/env bash
 # Copyright (C) 2026 Toit contributors.
 #
 # The VeriFast matrix of the residual C++ (verified/cxx/annotated/README.md):
@@ -4173,9 +4173,9 @@ mutant byte-array-at-put-index prims/byte_array_access.render src/primitive_core
   "PRIMITIVE(byte_array_at_put)@@if (!bytes.is_valid_index(index)) FAIL(OUT_OF_BOUNDS);" "if (index < 0) FAIL(OUT_OF_BOUNDS);"
 entry put-float             pass "" prims/put_float.gen.c -allow_dead_code -prover z3v4.5
 mutant put-float-32-end prims/put_float.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "unsigned_offset + 4 >= length" "unsigned_offset + 2 >= length"
+  "unsigned_offset + 4 > length" "unsigned_offset + 3 > length"
 mutant put-float-64-offset prims/put_float.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "if (unsigned_offset > length || unsigned_offset + 8 >= length) {" "if (unsigned_offset + 8 >= length) {"
+  "if (unsigned_offset > length || unsigned_offset + 8 > length) {" "if (unsigned_offset + 8 > length) {"
 # string_at (wave 10, its C++ runs for a string that is not valid UTF-8):
 # the fix reverted (continuation bytes read as far as the lead byte
 # announces, past the string); only the end check taken out; only the

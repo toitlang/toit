@@ -78,6 +78,13 @@ class IntResource : public Resource {
 
   word id() { return id_; }
 
+  // Sets the id of a resource that is not yet registered. A primitive that
+  // creates a file descriptor (or accepts a connection) allocates the
+  // resource first: it is called again from the start when it fails for
+  // want of memory, and an allocation failing after the effect would lose
+  // or leak the descriptor.
+  void set_id(word id) { id_ = id; }
+
  private:
   word id_;
 };
@@ -140,6 +147,13 @@ class ResourceGroup : public ResourceGroupListFromProcess::Element {
   friend class EventSource;
 };
 typedef LinkedList<EventSource> EventSourceList;
+
+// As Primitive::os_error, for an error found after an effect that a second
+// call would repeat (bytes written, a connection accepted): a primitive that
+// fails for want of memory is called again from the start, so this never
+// returns an out-of-memory error. When the error string cannot be allocated
+// (or, on the ESP32, the error is ESP_ERR_NO_MEM) the error is ERROR.
+Object* os_error_after_effect(int error, Process* process);
 
 template <typename Resource>
 class AutoUnregisteringResource {

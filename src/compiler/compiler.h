@@ -42,6 +42,16 @@ class SymbolCanonicalizer;
 
 struct PipelineConfiguration;
 
+// The error for --untrusted (a sandboxed program) at -O0. By decision of
+// 2026-12-19 sandboxed programs are only compiled at -O1 or -O2, the
+// levels the sandbox is tested with: it keeps the surface small (-O0
+// output keeps every field access as an accessor call; it verifies since
+// the task-field stores are checked, ByteGen::visit_FieldStore, but is
+// larger and slower). docs/sandbox-guarantee.md, section 7 item 12.
+static const char* const UNTRUSTED_NEEDS_OPTIMIZATION =
+    "Sandboxed (--untrusted) programs need optimization level 1 or 2: "
+    "the sandbox supports only optimized code, which keeps its tested surface small";
+
 class Compiler {
  public:
   enum class DepFormat {

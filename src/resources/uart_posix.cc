@@ -297,15 +297,22 @@ PRIMITIVE(create_path) {
   ByteArray* resource_proxy = process->object_heap()->allocate_proxy();
   if (resource_proxy == null) FAIL(ALLOCATION_FAILED);
 
-  int id = resource_group->create_uart(path, speed, data_bits, stop_bits, parity);
-  if (id == -1) return Primitive::os_error(errno, process);
-  if (id == -2) FAIL(INVALID_ARGUMENT);
+  // Allocate the resource before opening the device: the primitive is called
+  // again from the start when it fails for want of memory, and the
+  // descriptor would leak.
+  IntResource* resource = _new IntResource(resource_group, -1);
+  if (resource == null) FAIL(MALLOC_FAILED);
 
-  IntResource* resource = resource_group->register_id(id);
-  // We are running on Linux. As such we should never have malloc that fails.
-  // Normally, we would need to clean up, if the allocation fails, but if that
-  // happens on Linux, we are in big trouble anyway.
-  if (!resource) FAIL(MALLOC_FAILED);
+  int id = resource_group->create_uart(path, speed, data_bits, stop_bits, parity);
+  if (id < 0) {
+    int error = errno;
+    delete resource;
+    if (id == -2) FAIL(INVALID_ARGUMENT);
+    return Primitive::os_error(error, process);
+  }
+
+  resource->set_id(id);
+  resource_group->register_resource(resource);
   resource_proxy->set_external_address(resource);
   return resource_proxy;
 }
@@ -367,25 +374,35 @@ PRIMITIVE(write) {
   if (from < 0 || from > to || to > data.length()) FAIL(OUT_OF_RANGE);
   if (break_length < 0) FAIL(OUT_OF_RANGE);
 
-  ssize_t written = write(fd, data.address() + from, to - from);
-  if (written < 0) {
-    if (errno != EAGAIN) return Primitive::os_error(errno, process);
-    written = 0;
-  }
-
-  int baud_rate = 0;
+  // Everything that can fail without an effect comes before the write: a
+  // primitive that fails for want of memory (an error string's allocation
+  // included) is called again from the start, and would write the bytes
+  // twice.
+  int ms = 0;
   if (break_length > 0) {
     // If we have a break, or need to wait we need the current baud_rate.
     struct termios tty;
     if (tcgetattr(fd, &tty) != 0) return Primitive::os_error(errno, process);
     // We assume that the input and output speed are the same and only query the output speed.
     speed_t speed = cfgetospeed(&tty);
-    baud_rate = baud_rate_to_int(speed);
+    int baud_rate = baud_rate_to_int(speed);
     // Toit (because of ESP32) defines the break-length as equal to the time it takes to write 1 bit.
     // Linux uses 'ms' instead. We need to get the baud-rate so we can convert from bit-duration to ms.
-    int ms = break_length * 1000 / baud_rate;
+    ms = break_length * 1000 / baud_rate;
     if (ms == 0) ms = 1;
-    if (tcsendbreak(fd, ms) != 0) return Primitive::os_error(errno, process);
+  }
+
+  ssize_t written = write(fd, data.address() + from, to - from);
+  if (written < 0) {
+    if (errno != EAGAIN) return Primitive::os_error(errno, process);
+    written = 0;
+  }
+
+  if (break_length > 0) {
+    if (tcsendbreak(fd, ms) != 0) {
+      if (written == 0) return Primitive::os_error(errno, process);
+      return os_error_after_effect(errno, process);
+    }
   }
 
   return Smi::from(written);

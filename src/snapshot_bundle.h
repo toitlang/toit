@@ -73,6 +73,11 @@ class SnapshotBundle {
   // this bundle's buffer. False if there is none.
   bool certificate(const uint8** bytes, int* length) const;
 
+  // The source map (debugging information; src/compiler/source_mapper.cc,
+  // SourceMapper::cook), pointing into this bundle's buffer. False if there
+  // is none (a stripped bundle).
+  bool source_map(const uint8** bytes, int* length) const;
+
   // A copy of this bundle with [certificate] as its certificate (replacing
   // any). The snapshot, its uuid, the source map and the sdk version are
   // kept: the uuid does not depend on the certificate.

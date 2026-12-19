@@ -137,17 +137,29 @@ PRIMITIVE(connect) {
   if (!make_address(path, &address, &length)) FAIL(INVALID_ARGUMENT);
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
+  // Allocate the resource before connecting: the primitive is called again
+  // from the start when it fails for want of memory, and the listener would
+  // see a connection that is closed right away.
+  IntResource* resource = _new IntResource(group, -1);
+  if (resource == null) FAIL(MALLOC_FAILED);
   int fd = create_socket();
-  if (fd == -1) return Primitive::os_error(errno, process);
+  if (fd == -1) {
+    int error = errno;
+    delete resource;
+    return Primitive::os_error(error, process);
+  }
   UnixSocketFd owner(fd);
-  if (!configure_socket(fd)) return Primitive::os_error(errno, process);
-  int result = ::connect(fd, reinterpret_cast<sockaddr*>(&address), length);
+  int result = configure_socket(fd) ? ::connect(fd, reinterpret_cast<sockaddr*>(&address), length) : -1;
   // EAGAIN on Linux means the listener's queue is full, not a pending
   // connection. Surface the error and let the caller retry with a new socket.
   // EINTR likewise leaves connection state uncertain; close rather than retry.
-  if (result == -1 && errno != EINPROGRESS) return Primitive::os_error(errno, process);
-  IntResource* resource = group->register_id(fd);
-  if (resource == null) FAIL(MALLOC_FAILED);
+  if (result == -1 && errno != EINPROGRESS) {
+    int error = errno;
+    delete resource;
+    return Primitive::os_error(error, process);
+  }
+  resource->set_id(fd);
+  group->register_resource(resource);
   owner.release();
   proxy->set_external_address(resource);
   return proxy;
@@ -185,6 +197,11 @@ PRIMITIVE(accept) {
   ARGS(UnixSocketResourceGroup, group, IntResource, listener);
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
+  // Allocate the resource before accepting: the primitive is called again
+  // from the start when it fails for want of memory, and an allocation
+  // failing after the accept would drop the connection.
+  IntResource* resource = _new IntResource(group, -1);
+  if (resource == null) FAIL(MALLOC_FAILED);
   int fd;
   do {
 #ifdef TOIT_LINUX
@@ -194,13 +211,22 @@ PRIMITIVE(accept) {
 #endif
   } while (fd == -1 && errno == EINTR);
   if (fd == -1) {
-    if (errno == EAGAIN || errno == EWOULDBLOCK) return process->null_object();
-    return Primitive::os_error(errno, process);
+    int error = errno;
+    delete resource;
+    if (error == EAGAIN || error == EWOULDBLOCK) return process->null_object();
+    return Primitive::os_error(error, process);
   }
   UnixSocketFd owner(fd);
-  if (!configure_socket(fd)) return Primitive::os_error(errno, process);
-  IntResource* resource = group->register_id(fd);
-  if (resource == null) FAIL(MALLOC_FAILED);
+  if (!configure_socket(fd)) {
+    // Only on BSD (Linux accepts the socket configured): the connection is
+    // closed and the error reported (never as an out-of-memory error: a
+    // second call would accept the next one).
+    int error = errno;
+    delete resource;
+    return os_error_after_effect(error, process);
+  }
+  resource->set_id(fd);
+  group->register_resource(resource);
   owner.release();
   proxy->set_external_address(resource);
   return proxy;
