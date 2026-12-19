@@ -4157,7 +4157,7 @@ counter mode per run; e1; `scripts/hpsum.awk`, `gap.awk`,
 (`TOIT_HW_PERF_STALL_SAMPLES`, driver `gendrv-hps`; `scripts/stallcmp.sh`,
 `logs/stallcmp-*.txt`). Both instrumented pairs land at OTHER layouts
 than the real firmware (their code is 3 KB larger): there A1h512 is +8.7 s
-(hpt) with the collector's own cycles at 2.1-2.6x the real firmware's in
+(hpt) with the collector's own cycles at 2.0-2.2x the real firmware's in
 alloc20x3 and service20x2 — itself a demonstration of (3) — so their
 seconds are not the real firmware's; their counts and instructions are:
 - **(a) the allocation path.** The core's inline bump allocation is the
@@ -4180,11 +4180,12 @@ seconds are not the real firmware's; their counts and instructions are:
   852 M (alloc30), +1 M of 437 M (steady40): under 1.2 %, barrier and the
   inline allocation included.
 - **(c) collection time outside the statistic**: `ObjectHeap::gc` outside
-  `TwoSpaceHeap::collect` is SHORTER with A1h512 (-1.24 s in the hpt pair:
-  the statistics' own heap walks and the limit updates, per collection;
-  the default collects 2-5x more often in all but service20x2; a product
-  build without the statistics saves the default more); `Scheduler::gc` outside `ObjectHeap::gc`
-  (target selection, suspending and resuming, the cross-process barrier)
+  `TwoSpaceHeap::collect` is SHORTER with A1h512 (-0.50 s in the hpt
+  pair, one garbled service20x2 run corrected: the statistics' own heap
+  walks and the limit updates, per collection; the default collects 2-5x
+  more often in all but service20x2; a product build without the
+  statistics saves the default more); `Scheduler::gc` outside
+  `ObjectHeap::gc` (target selection, suspending and resuming, the cross-process barrier)
   is longer: +0.69 s (service20x2 +0.54, alloc20x3 +0.16).
 - **(d) scheduling**: `run_process` outside `Interpreter::run` (a process
   waiting for another's collection to complete, `wait_for_any_gc_to_
