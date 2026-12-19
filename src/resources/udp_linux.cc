@@ -112,11 +112,20 @@ PRIMITIVE(create_socket) {
   ByteArray* resource_proxy = process->object_heap()->allocate_proxy();
   if (resource_proxy == null) FAIL(ALLOCATION_FAILED);
 
-  int id = resource_group->create_socket();
-  if (id == -1) return Primitive::os_error(errno, process);
+  // Allocate the resource first: the primitive is called again from the
+  // start when it fails for want of memory, and the socket would leak.
+  IntResource* resource = _new IntResource(resource_group, -1);
+  if (resource == null) FAIL(MALLOC_FAILED);
 
-  IntResource* resource = resource_group->register_id(id);
-  if (!resource) FAIL(MALLOC_FAILED);
+  int id = resource_group->create_socket();
+  if (id == -1) {
+    int error = errno;
+    delete resource;
+    return Primitive::os_error(error, process);
+  }
+
+  resource->set_id(id);
+  resource_group->register_resource(resource);
 
   resource_proxy->set_external_address(resource);
   return resource_proxy;
@@ -148,12 +157,17 @@ PRIMITIVE(bind) {
   ByteArray* resource_proxy = process->object_heap()->allocate_proxy();
   if (resource_proxy == null) FAIL(ALLOCATION_FAILED);
 
-  int id = resource_group->create_socket();
-  if (id == -1) return Primitive::os_error(errno, process);
+  // Allocate the resource first: the primitive is called again from the
+  // start when it fails for want of memory, and the socket would leak.
+  IntResource* resource = _new IntResource(resource_group, -1);
+  if (resource == null) FAIL(MALLOC_FAILED);
 
-  IntResource* resource = resource_group->register_id(id);
-  if (!resource) FAIL(MALLOC_FAILED);
-  AutoUnregisteringResource<IntResource> resource_manager(resource_group, resource);
+  int id = resource_group->create_socket();
+  if (id == -1) {
+    int error = errno;
+    delete resource;
+    return Primitive::os_error(error, process);
+  }
 
   struct sockaddr_in addr;
   socklen_t size = sizeof(sockaddr);
@@ -162,11 +176,16 @@ PRIMITIVE(bind) {
   memcpy(&addr.sin_addr.s_addr, address.address(), address.length());
   addr.sin_port = htons(port);
   if (bind(id, reinterpret_cast<struct sockaddr*>(&addr), size) != 0) {
-    close_keep_errno(id);
-    return Primitive::os_error(errno, process);
+    // Not registered yet: closed here, once.
+    int error = errno;
+    close(id);
+    delete resource;
+    return Primitive::os_error(error, process);
   }
 
-  resource_manager.set_external_address(resource_proxy);
+  resource->set_id(id);
+  resource_group->register_resource(resource);
+  resource_proxy->set_external_address(resource);
   return resource_proxy;
 }
 

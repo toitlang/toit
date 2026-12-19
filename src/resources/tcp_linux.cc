@@ -82,10 +82,9 @@ class SocketResourceGroup : public ResourceGroup {
     return id;
   }
 
+  // Accepts a pending connection as a non-blocking socket.
   int accept(int id) {
-    socklen_t size;
-    int fd = ::accept(id, null, &size);
-    return fd;
+    return ::accept4(id, null, null, SOCK_NONBLOCK);
   }
 
   void close_socket(int id) {
@@ -169,12 +168,24 @@ PRIMITIVE(connect) {
   ByteArray* resource_proxy = process->object_heap()->allocate_proxy();
   if (resource_proxy == null) FAIL(ALLOCATION_FAILED);
 
+  // Allocate the resource before connecting: the primitive is called again
+  // from the start when it fails for want of memory, and the peer would see
+  // a connection that is closed right away.
+  IntResource* resource = _new IntResource(resource_group, -1);
+  if (resource == null) FAIL(MALLOC_FAILED);
+
   int id = resource_group->create_socket();
-  if (id == -1) return Primitive::os_error(errno, process);
+  if (id == -1) {
+    int error = errno;
+    delete resource;
+    return Primitive::os_error(error, process);
+  }
 
   if (window_size != 0 && setsockopt(id, SOL_SOCKET, SO_RCVBUF, &window_size, sizeof(window_size)) == -1) {
-    close_keep_errno(id);
-    return Primitive::os_error(errno, process);
+    int error = errno;
+    close(id);
+    delete resource;
+    return Primitive::os_error(error, process);
   }
 
   struct sockaddr_in addr;
@@ -185,17 +196,15 @@ PRIMITIVE(connect) {
   addr.sin_port = htons(port);
   int result = connect(id, reinterpret_cast<struct sockaddr*>(&addr), size);
   if (result != 0 && errno != EINPROGRESS) {
-    close_keep_errno(id);
-    ASSERT(errno > 0);
-    return Primitive::os_error(errno, process);
-  }
-
-  IntResource* resource = resource_group->register_id(id);
-  if (!resource) {
+    int error = errno;
+    ASSERT(error > 0);
     close(id);
-    FAIL(MALLOC_FAILED);
+    delete resource;
+    return Primitive::os_error(error, process);
   }
 
+  resource->set_id(id);
+  resource_group->register_resource(resource);
   resource_proxy->set_external_address(resource);
   return resource_proxy;
 }
@@ -206,29 +215,27 @@ PRIMITIVE(accept) {
   ByteArray* resource_proxy = process->object_heap()->allocate_proxy();
   if (resource_proxy == null) FAIL(ALLOCATION_FAILED);
 
+  // Allocate the resource before accepting: the primitive is called again
+  // from the start when it fails for want of memory, and an allocation
+  // failing after the accept would drop the connection.
+  IntResource* resource = _new IntResource(resource_group, -1);
+  if (resource == null) FAIL(MALLOC_FAILED);
+
   int listen_fd = listen_fd_resource->id();
 
   int fd = resource_group->accept(listen_fd);
   if (fd == -1) {
-    if (errno == EWOULDBLOCK || errno == EAGAIN) {
+    int error = errno;
+    delete resource;
+    if (error == EWOULDBLOCK || error == EAGAIN) {
       return process->null_object();
     }
-    return Primitive::os_error(errno, process);
+    return Primitive::os_error(error, process);
   }
 
-  IntResource* resource = resource_group->register_id(fd);
-  if (!resource) {
-    close(fd);
-    FAIL(MALLOC_FAILED);
-  }
-  AutoUnregisteringResource<IntResource> resource_manager(resource_group, resource);
-
-  if (!mark_non_blocking(fd)) {
-    close_keep_errno(fd);
-    return Primitive::os_error(errno, process);
-  }
-
-  resource_manager.set_external_address(resource_proxy);
+  resource->set_id(fd);
+  resource_group->register_resource(resource);
+  resource_proxy->set_external_address(resource);
   return resource_proxy;
 }
 

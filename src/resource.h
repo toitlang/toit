@@ -78,6 +78,13 @@ class IntResource : public Resource {
 
   word id() { return id_; }
 
+  // Sets the id of a resource that is not yet registered. A primitive that
+  // creates a file descriptor (or accepts a connection) allocates the
+  // resource first: it is called again from the start when it fails for
+  // want of memory, and an allocation failing after the effect would lose
+  // or leak the descriptor.
+  void set_id(word id) { id_ = id; }
+
  private:
   word id_;
 };
