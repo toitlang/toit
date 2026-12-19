@@ -30,7 +30,7 @@ of 2026-12-19: trusted texts go into force after an independent critical
 review instead of his approval; reports under `opentoit-sandbox-artifacts/`:
 `trusted-review/`, `trusted-review-2/`, `trusted-review-3/`,
 `trusted-review-mutator/`, `trusted-review-package/`,
-`review-consolidated-3/`; the owner document
+`review-consolidated-3/`, `review-in-force/`; the owner document
 `trusted-texts-for-approval/README-current.md` section 4 quotes this
 section).
 
@@ -136,6 +136,10 @@ New:
             forall|other: usize| #[trigger] final(self).card_marked(other) ==
                 (old(self).card_marked(other) || card_index(obj) == card_index(other)),
 ```
+
+The doc comment's 'AWAITING THE OWNER' names this section by its former
+title; view.rs is an epoch input, so it is left until the file changes
+for another reason.
 
 The body is unchanged (the word store, then `*(((obj - HEAP_TAG) >>
 CARD_SIZE_LOG_2).wrapping_add(bias)) = NEW_SPACE_POINTERS`). Why it is

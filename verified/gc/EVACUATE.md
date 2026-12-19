@@ -1891,7 +1891,7 @@ each of the four configurations.
 of 2026-12-19: trusted texts go into force after an independent critical
 review instead of his approval; reports under `opentoit-sandbox-artifacts/`:
 `trusted-review-evacuate/`, `review-consolidated-3/`,
-`review-pending-edits/`; the trusted heaps' evacuation margin of
+`review-pending-edits/`, `review-in-force/`; the trusted heaps' evacuation margin of
 PENDING-EDITS item 2 kept). It extends SWEEP.md 6.1 (in force as well); 6.1 keeps governing the heap's
 sweeps, `sandbox_gc_verdicts` its compactions.
 
@@ -1908,6 +1908,9 @@ to evacuate, made by `toit_gc_collect_evacuate` (`entry::collect_evacuate`)
 with the tables the compacting entry gets, built by the same code, after
 the target pages of (E0). Not combined with the tail-nursery modes (the
 evacuate modes are sweep modes: `enable_copying_gc`'s `FATAL` applies).
+Combined with the proved minor collection only in the
+`rust-minor-evacuate[-all]` selections, as SWEEP.md 6.1 says for the
+sweep (GENSWEEP.md 7.1 items 4, 5 and 7).
 
 > `requires`: a collection of the heap of a process selected as above by
 > `toit_gc_collect_evacuate`, under the heap's lock with the process not

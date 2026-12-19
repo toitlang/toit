@@ -17,10 +17,10 @@ copy: `opentoit-sandbox-artifacts/gc-generational/README.md`.
 | B2: B'' (post-weak-processing state, end-to-end theorem `gspec::theorem_minor_collection`) | **done** (13 items) | `gspec.rs`; section 10 |
 | B2: density clause and `otiled` (tiling of kept pages from `collect_ip`, shrinks E6) | **done** (25 items): `ip_done` now carries `kept_dense`, `lemma_kept_otiled` gives `otiled` for the kept pages, `lemma_old_tiled_scatter` and `lemma_otiled_append` for the next old space | `tiling.rs`; section 11 (branch `gc/generational-density`) |
 | B2: the chain closed (`tiling::theorem_next_old_tiled`), robustness of `slide`, `collect`, `lemma_objs` | **done** | `tiling.rs`, `gmin.rs`, `slide.rs`, `statement.rs`; section 12 (branch `gc/generational-chain`) |
-| D: the core's barrier contract (section 3.3): `rs_inv` in `Heap`'s type invariant, the card-byte link, `set_word`'s contract, the running stack's card | **done** on branch `gc/generational-core-barrier-2`; device code identical to before; two trusted-text extensions, **in force since 2026-12-19** (`verified/core/TRUSTED.md`) | `verified/core/src/view.rs`, `grun.rs`; section 14 |
+| D: the core's barrier contract (section 3.3): `rs_inv` in `Heap`'s type invariant, the card-byte link, `set_word`'s contract, the running stack's card | **done** on branch `gc/generational-core-barrier-2`; device code identical to before; one trusted-text extension (`Heap::set_word`; the `Heap::new` sentence withdrawn), **in force since 2026-12-19** (`verified/core/TRUSTED.md`) | `verified/core/src/view.rs`, `grun.rs`; section 14 |
 | F (part): policy with data, glue model-checker jobs | **done on `gc/generational-stage-c2`**: freed-share rule off by default (it was not the cause of the full collections), full-collection cost analysed, 7 glue jobs written | section 16 |
 | C: VM integration, host first | **wired and measured** on the side branch `gc/generational-stage-c` (T1/T2 in force since 2026-12-19 by independent review, section 9): `entry::derive_minor` (T1, **in force since 2026-12-19**), the verified `entry::collect_minor`, the C++ glue behind CMake `TOIT_SANDBOX_RUST_GC_GEN` (hosts only), verify mode, tests, measurements; one contract mismatch found and fixed (finalizer nodes of old keys, `gfin.rs`) | `entry.rs`, `gentry.rs`, `gfin.rs`, `src/sandbox_gc.cc`; section 15 |
-| E: the C++ primitives' card clause (for the generational collector, not yet relied on) | **done for all 150 primitives of the untrusted set** (branches `gc/generational-stage-e`, `gc/generational-stage-e2`): VeriFast `refs_kept` (writes no reference) for 89 bodies, `carded` + `marks_kept` over the card table (`model/card_table.h`) for the 8 copy-on-write writers, ESBMC `card:` group for task_transfer and, since stage E2, the 10 other model-checker-only bodies (process_send, task_new, encode_error, timers, events: none writes a reference), 42 unreachable (Rust ports); open: the hypothesis `covered` (review note: README "The card clause"); no defect found | `verified/CONTRACTS.toml` `[prim_cards]`; `verified/cxx/annotated/README.md` "The card clause" |
+| E: the C++ primitives' card clause (for the generational collector; relied on since 2026-12-19 by T1's E7, hosts' TOIT_SANDBOX_RUST_GC_GEN builds) | **done for all 150 primitives of the untrusted set** (branches `gc/generational-stage-e`, `gc/generational-stage-e2`): VeriFast `refs_kept` (writes no reference) for 89 bodies, `carded` + `marks_kept` over the card table (`model/card_table.h`) for the 8 copy-on-write writers, ESBMC `card:` group for task_transfer and, since stage E2, the 10 other model-checker-only bodies (process_send, task_new, encode_error, timers, events: none writes a reference), 42 unreachable (Rust ports); open: the hypothesis `covered` (review note: README "The card clause"); no defect found | `verified/CONTRACTS.toml` `[prim_cards]`; `verified/cxx/annotated/README.md` "The card clause" |
 | Consolidation and the trusted-text review | the side stack merged onto the main line; findings 1-6 and 8-10 fixed: a skipped full collection keeps the full collection owed (code, test, job `gen-glue-skipped`), T1 with two cases (untrusted heaps: H-CARDS-U; trusted heaps: also H-CARDS-T and H-ROOTS-T), T1 and T2 rewritten with every clause tagged, `set_word`'s requires tightened, the `Heap::new` sentence withdrawn; T1 and T2 still **PROPOSED** | section 17 (branch `gc/generational-consolidated`) |
 | F (rest) | open | section 6 |
 
@@ -639,7 +639,7 @@ review instead of his approval; reports under
 `opentoit-sandbox-artifacts/`: `trusted-review/`, `trusted-review-2/`,
 `trusted-review-3/`, `trusted-review-mutator/`, `trusted-review-package/`,
 `trusted-review-aging/` (aging), `review-consolidated-3/`,
-`review-pending-edits/`). The wording below is that of the reviewed owner
+`review-pending-edits/`, `review-in-force/`). The wording below is that of the reviewed owner
 document (`trusted-texts-for-approval/README-current.md` sections 2 and 3,
 with PENDING-EDITS applied), its optional parts in force: the aging
 sentences (with `TOIT_SANDBOX_GC_AGE_PCT` > 0) and the combined modes'
@@ -657,7 +657,9 @@ nothing here is claimed for it. Written in the style of `TRUSTED.md`
 section 10 (the derivation point `entry::derive` and its clauses E1-E5)
 and of `CONTRACTS.toml`'s `sandbox_gc_verdicts`. Corrected in section 17
 after the first three reviews, and after the later ones in the owner
-document.
+document. The harness comments of gen_glue.cc, gen_age.cc and
+gen_nodes.cc still say PROPOSED (kept for the slow tier's kill
+records).
 
 Each clause says what backs it: **[checked]** a run-time check before
 anything is read or written (if it fails, nothing changes and the C++ runs
@@ -681,8 +683,8 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 > runs a minor collection of a process heap that the proved collector
 > collects. Two cases, which differ only in the backing of E1-E5 and of E7: **case U**, the heap
 > of an untrusted (sandboxed) process (`TOIT_SANDBOX_GC=rust-inplace-minor` selects these heaps only, and
-> so do `rust-minor-sweep`, `rust-minor-evacuate`, CMake `TOIT_SANDBOX_RUST_GC_GEN`
-> with `_SWEEP` / `_EVACUATE`); **case T**, the heap of a trusted process (the system process,
+> so do `rust-minor-sweep` and `rust-minor-evacuate` (in a VM built with CMake `TOIT_SANDBOX_RUST_GC_GEN`
+> and `_SWEEP` / `_EVACUATE`)); **case T**, the heap of a trusted process (the system process,
 > a trusted container, the program `toit.run` runs: `TOIT_SANDBOX_GC=rust-inplace-minor-all`, `rust-minor-sweep-all`
 > or `rust-minor-evacuate-all` selects every heap), which also
 > rests on the named hypotheses H-ROOTS-T (E1-E5, below) and H-CARDS-T (E7). It hands over a
@@ -1028,8 +1030,8 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 >   is kept empty as the fresh page (a sentinel at its start, appended as the only young page, the
 >   allocation window over all of it; its card bytes cleared, below); the young pages from
 >   `tn + 1` on are freed, each exactly once; the heap gains no page [model-checked:
->   `gen-glue-relink` (LP64 0/365, ILP32 0/366), `gen-glue-fresh` (LP64 0/342, ILP32 0/342)]
->   . With aging, when `tn = 1` and the kept page's new top is at most
+>   `gen-glue-relink` (LP64 0/365, ILP32 0/366), `gen-glue-fresh` (LP64 0/342, ILP32 0/342)].
+>   With aging, when `tn = 1` and the kept page's new top is at most
 >   `TOIT_SANDBOX_GC_AGE_PCT` % of a page (the percentage capped at 50), the kept page instead
 >   stays young: the page list is the old pages, unchanged and in their order, then it; the old
 >   records (`rust_gen_old_`, `rust_gen_used_`, `rust_gen_old_count_`, `rust_gen_old_bytes_`)

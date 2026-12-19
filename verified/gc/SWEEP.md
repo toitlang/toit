@@ -539,12 +539,16 @@ of 2026-12-19: trusted texts go into force after an independent critical
 review instead of his approval; reports under `opentoit-sandbox-artifacts/`:
 `trusted-review-sweep/` (findings F1-F11; 9.8 says what changed per
 finding), `trusted-review-evacuate/`, `review-consolidated-3/`,
-`review-pending-edits/`). 6.1 is the `[[assumption]]`
+`review-pending-edits/`, `review-in-force/`). 6.1 is the `[[assumption]]`
 `sandbox_gc_sweep_verdicts` of `verified/CONTRACTS.toml` (whose entry
 points here for the full text); the scope changes of 6.2, in the combined
 wording of EVACUATE.md 9.8's list, are applied to CONTRACTS.toml,
-TRUSTED.md (sections 1, 10 and 12), `heap_quota_rust.cc` and
-docs/sandbox-guarantee.md (branch `integrate/collectors`).
+TRUSTED.md (sections 1, 10 and 12) and docs/sandbox-guarantee.md (branch
+`integrate/collectors`); H-GC-R in
+`verified/cxx/harness/heap_quota_rust.cc` is in force in the wording of
+EVACUATE.md 9.8 scope change 5 (a), but the harness's comments still say
+PROPOSED until its next change (kept so that the slow-tier kill records of
+the run of 2026-12-18 stay valid).
 
 ### 6.1 The assumption `sandbox_gc_sweep_verdicts` (in force since 2026-12-19)
 
@@ -561,7 +565,14 @@ rust_sweep_decide`) decided to sweep, made by `toit_gc_collect_sweep`
 by the same code. **Not combined with the tail-nursery modes**
 (`rust-inplace-gen*`, `gen_`): the selection gives one mode per run, and
 `enable_copying_gc` refuses a heap with both `gen_` and `rust_sweep_`
-(`FATAL`); a heap with both is outside this text.
+(`FATAL`); a heap with both is outside this text. **Combined with the
+proved minor collection** only in the `rust-minor-sweep[-all]` and
+`rust-minor-evacuate[-all]` selections (CMake TOIT_SANDBOX_RUST_GC_GEN
+with this option, hosts): there a full collection the policy decided to
+sweep is in this text's scope, with (S4) as verified/gc/GENSWEEP.md 7.1
+item 5 says while generations are active and *Across processes*
+qualified as its item 7 says; what the minor collection then takes over
+is T2 (GENERATIONAL.md section 9).
 
 > `requires`: a collection of the heap of a process selected as above by
 > `toit_gc_collect_sweep`, under the heap's lock with the process not

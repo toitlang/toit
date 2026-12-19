@@ -18,7 +18,8 @@
 // (Scheduler::gc), the allocator, the policy
 // table and the primitives' contract (a function
 // pointer type), the write barrier. Verified: the retry loops (at most
-// three collections: a changed epoch cannot return to its initial word), the bound checks before the
+// three v2_gc calls, two of which collect, the third only reports the failure: a changed epoch
+// cannot return to its initial word), the bound checks before the
 // allocator and before the conversions, the arity check before a
 // primitive reads its arguments, the stack re-read after a GC, the copies
 // of stack growth, and the epoch accounting the core relies on (an
@@ -202,8 +203,9 @@ predicate prim_frame(int first) = true;
 // is_marked, unmarked, oom_error, other_error: model/objects.render.
 
 // The postcondition of an allocation that may collect: the state before
-// the allocation (`with_heap(b, objsm, Hm)`) is a's after the GCs, at
-// most three, so an unchanged epoch word means none moved anything; the
+// the allocation (`with_heap(b, objsm, Hm)`) is a's after the v2_gc calls, at
+// most three (two collections; the third only reports the failure), so an
+// unchanged epoch word means none moved anything; the
 // allocation appended r (or nothing).
 predicate alloc_post(Process *p, vmv a, int n, vmv b, int n2, void *r, list<void *> objsm, fixpoint(void *, oinfo) Hm) =
   vm_equiv(a, with_heap(b, objsm, Hm)) == true &*& same_frames(a, b) == true &*& n <= n2 &*& n2 <= n + 3 * GC_EPOCHS &*&
@@ -449,7 +451,8 @@ predicate entry_ok(PrimitiveEntry *e; void *fn, int arity) =
   e->function |-> fn &*& e->arity |-> arity &*& is_Primitive_Entry(fn) == true &*& prim_arity(fn) == arity &*& 0 <= arity;
 
 // What a call of toit_v2_primitive leaves: fn's completion on a, from its
-// last call (`raw`, after at most three collections and four calls), and
+// last call (`raw`, after at most four calls and three v2_gc calls between them, two
+// of which collect), and
 // the status and result word the core gets for it; an unchanged epoch
 // word means no collection, no task switch and the stack untouched.
 predicate prim_done(Program *prog, void *fn, vmv a, int n, vmv b, int n2, uword status, uword w, Object *raw) =

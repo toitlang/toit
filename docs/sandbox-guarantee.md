@@ -100,7 +100,13 @@ minor, sweeping and evacuating texts into force by independent review
 (section 2.8, the new inventory of what they assume and what is
 UNPROVED; clause 10 and 1.2, heap jobs: H-GC-R's evacuation variant, the
 floor's fourth site and two inventory rows; 2.3 to 2.5; section 6), for
-host builds with their CMake options only.
+host builds with their CMake options only. With it the main line takes the
+collector line's stage D (the remembered-set invariant in the core's
+heap view, `view.rs`, ghost only, and `Heap::set_word`'s contract): new
+verification epoch 1a26eb71 (e9d0cdb2 before). The default device code
+is otherwise unchanged (the epoch word only), but after a firmware update
+from an earlier build every installed untrusted container must be
+reinstalled.
 Where a number comes from a document
 rather than from code, the document is named.
 
@@ -122,11 +128,16 @@ Let *P* be a program in bytecode format 2, installed or launched as an
 untrusted container, so that the format-2 verifier ran on it under the
 untrusted rules and accepted it with its certificate (at install time on
 a device, with the verdict recorded under the current verification
-epoch; at launch on a host). The compiler's switch for such programs is
-`toit compile --untrusted`: it emits the certificate, refuses -O0, and
-fails unless this verifier accepts the program (docs/format2-migration.md,
-"Trusted and untrusted compilation"); the theorem does not depend on the
-compiler, whose output is attacker input (section 2.3). Let the VM be built with the verified core
+epoch; at launch on a host). The SDK's switch for such programs is
+`toit compile --untrusted`: it emits checked code only, refuses -O0 (as
+`toit run --untrusted` does), and writes the snapshot with its certificate
+only if the verifier of the same build accepts it
+(docs/format2-migration.md, "Trusted and untrusted compilation"). The
+theorem does not depend on how P was compiled: P and its certificate are
+attacker input (section 1.4), admitted by the device's verifier alone.
+The compiler is trusted only through the trusted containers and the
+system program it compiles, which are in the TCB (section 2.3, "Trusted
+programs"). Let the VM be built with the verified core
 (`TOIT_VERIFIED_CORE`). Then, under the contracts listed after the
 clauses (and in section 2), for every run of the process, at either word
 size (32 or 64 bits):
@@ -1049,11 +1060,13 @@ above); the old theorems keep their `!xf` form. (2) Primitive
 calls: the theorems count bytecode steps; a PRIMITIVE is one step and
 makes one call of `toit_v2_primitive` (`primitive::gc_call_primitive`,
 its only caller; by inspection), which runs the primitive's body up to 4
-times (the first call and up to three retries after collections,
-`v2_primitive_failed`); its running time is the C++'s, bounded only as
-listed above (input limits, the blit budget, the kill after the run-time
-limit, tests). The other C++ calls of a step (allocation, stack growth)
-collect at most three times before they give up (`interpreter_v2.cc`, the
+times (the first call and up to three retries, after two collections and
+a failure report, `v2_primitive_failed`); its running time is the C++'s,
+bounded only as listed above (input limits, the blit budget, the kill
+after the run-time limit, tests). The other C++ calls of a step
+(allocation, stack growth) collect at most twice per allocation before
+they give up (`toit_v2_allocate_exception` makes two allocations)
+(`interpreter_v2.cc`, the
 `attempts < 4` loops; by inspection). (3) `dretry` iterations: counted, bounded only
 under H-room.
 
@@ -2109,8 +2122,12 @@ What they amount to (verified/core/TRUSTED.md section 0 and 6):
 * **Derivation points**: where VM memory becomes a permission
   (`Table::from_raw`, `Globals::from_raw`, `StackMem::from_stack`,
   `Heap::new`, `Runtime::allocation_window`, `inline_page_metadata`, and
-  the views handed out after every call that may collect; 11
-  `assume_new` occurrences in all). Assumed: the VM's memory is well
+  the views handed out after every call that may collect; 6
+  `assume_new` occurrences at these points: `Table::from_raw` 1,
+  `Globals::from_raw` 1, `StackMem::from_stack` 2, `Heap::new` 1,
+  `Runtime::allocation_window` 1; with the loader's `Table::from_slice`
+  and `from_slice_even` and `machine::run`'s (below), 9 in the core).
+  Assumed: the VM's memory is well
   formed now, with the values the heap model says, under one card-table
   bias for the whole run. If wrong: the core's in-bounds proofs are about
   memory that is not the object. Note that through vstd's `raw_ptr`
@@ -2344,7 +2361,7 @@ an independent critical review instead of his approval, and that parts not
 fully proved are acceptable when each has a written proof plan and is
 listed as UNPROVED. In force since that day, by independent review
 (reports under `opentoit-sandbox-artifacts/`: `trusted-review*/`,
-`review-consolidated-3/`, `review-pending-edits/`): T1, the minor
+`review-consolidated-3/`, `review-pending-edits/`, `review-in-force/`): T1, the minor
 collection's derivation point `entry::derive_minor`
 (verified/gc/GENERATIONAL.md section 9, verified/gc/TRUSTED.md section
 11), cases U (untrusted heaps) and T (trusted heaps); T2,
@@ -2355,7 +2372,7 @@ collection's derivation point `entry::derive_minor`
 verified/gc/GENSWEEP.md 7.1); `sandbox_gc_sweep_verdicts`
 (verified/gc/SWEEP.md 6.1) and its extension for the evacuation
 (verified/gc/EVACUATE.md 9.8: (E0) and the deltas of S1-S6), with H-GC-R's
-evacuation variant (`verified/cxx/harness/heap_quota_rust.cc`), and the
+evacuation variant (EVACUATE.md 9.8 scope change 5 (a); the harness's comments still say PROPOSED), and the
 scope changes of the approved texts they bring (this document's in clause
 10 and 1.2, heap jobs). They apply only to host VMs built with the CMake
 options TOIT_SANDBOX_RUST_GC_GEN, TOIT_SANDBOX_RUST_GC_SWEEP or
@@ -2381,7 +2398,9 @@ assumed; what backs it; for what is UNPROVED, its proof plan.
 | The card table seam (T1 E7, `cshape`) | the card bytes exist, nothing else touches them during the call, the core's bias names the same bytes as the C++; every card byte is 0 or 1 | existence: model-checked `gc-host-pages` (bounded) and the hosts' run-time chunk admission; the bias: VeriFast (`published_card_address`); exclusivity and the 0-or-1 writers: reviewed (the readings agree on such bytes: `gnext::lemma_cards01`, proved) | UNPROVED: exclusivity, the writers. Plan: a gate over the card table's writers (small); exclusivity is a concurrency argument (hard) |
 | `sandbox_gc_sweep_verdicts` | what the C++ does with a sweep's results: which pages it keeps, frees or keeps as the spare page, the sentinels, the allocation window, the counters | model-checked, bounded (`gc-rebuild-sweep*`: one and two pages at LP64, up to three at ILP32); reviewed beyond; the verify mode in the tests | UNPROVED beyond the bounds; the slow `gc-rebuild-sweep*` verdicts pending, below. Plan: VeriFast renderings of `apply_sweep` with loop invariants; medium |
 | The evacuation extension (EVACUATE.md 9.8) | (E0): the target pages the glue adds before the call, each admitted against the quota and, with a floor configured, the floor's room less the start bytes (trusted heaps too, since 6ae5f8189); `want`, the number of targets, at most a quarter of the heap's pages plus 2; the deltas of S1-S6 | model-checked, bounded (`gc-rebuild-evac*`: one page with a target refused or added, two pages with a target, both widths; one page with two targets at ILP32); `want`'s cap and first case model-checked (ILP32 only), its formula after an evacuation that moved words reviewed; the trusted heaps' margin: property and mutant `gc-rebuild-evac-trusted-margin` written; a test with a floor | UNPROVED beyond the bounds; every `gc-rebuild-evac*` verdict on this line pending, below. Plan: unbounded proof of `add_targets` (small) and a VeriFast rendering of it |
-| H-GC-R's evacuation variant (`heap_quota_rust.cc`) | after an evacuation the pages kept may exceed those before, but then the pages kept plus the external memory before are within the quota (`kept <= N || (M > 0 && kept + E <= M)`) | model-checked, bounded (`heap-quota-rust-evac-step`, LP64, ILP32, ILP32-4k; the finding `heap-quota-rust-evac-slack` shows a weaker hypothesis breaks the bound; the glue's side: `gc-rebuild-evac*`, group quota) | UNPROVED beyond the bounds. Plan: as for `add_targets` |
+| Allocation after a sweep or an evacuation | nothing is allocated below a kept top (`copying_allocate_slow` appends pages or reopens the tail the glue names) | reviewed; the `heap-quota-rust-*` jobs run it from any tail, not from a sweep's state | UNPROVED. Plan: a model-checker job from a sweep's state; small |
+| Measured, not guaranteed (SWEEP.md 6.1, EVACUATE.md 9.8, the policy) | the refusal step equals compaction alone's up to page-tail packing (measured up to 0.25 %); a heap a cross-process collection does not reach keeps its last sweep's waste (measured at most 16.3 %); an evacuation holds system memory for its collection, never below the growth mark plus the start bytes with a floor | measurements; the margin model-checked (slow tier pending) | stated as measured properties; no proof planned |
+| H-GC-R's evacuation variant (EVACUATE.md 9.8 scope change 5 (a); the harness's comments still say PROPOSED) | after an evacuation the pages kept may exceed those before, but then the pages kept plus the external memory before are within the quota (`kept <= N || (M > 0 && kept + E <= M)`) | model-checked, bounded (`heap-quota-rust-evac-step`, LP64, ILP32, ILP32-4k; the finding `heap-quota-rust-evac-slack` shows a weaker hypothesis breaks the bound; the glue's side: `gc-rebuild-evac*`, group quota) | UNPROVED beyond the bounds. Plan: as for `add_targets` |
 | Aging (`TOIT_SANDBOX_GC_AGE_PCT` > 0, capped at 50) | a minor collection that kept one sparse page keeps it young; its glue (`rust_gen_age`) rebuilds the page list, frees the other young pages, opens the window, writes no card byte, no old record, no page word; no card byte is cleared between collections (H-CARDS-U (c)) | model-checked, bounded (`gen-glue-age`, LP64 0/470, ILP32 0/471; up to 2 old and 3 young pages); the call site reviewed; the chain proved (`gmut::theorem_minor_chain_aging`) | UNPROVED beyond the bounds and the call site. Plan: unbounded renderings (the code is three short loops) |
 | The combined modes (GENSWEEP.md 7.1) | after a sweep or an evacuation the glue (`apply_sweep`'s generational block, `rust_gen_after_full`) hands over the pages with a non-zero top as the old pages in table order with their tops, cards cleared | the old pages' tiling proved (`gsweep::theorem_sw_next_minor`, `theorem_ev_next_minor`; `gnext::theorem_chain_after_sweep`, `theorem_chain_after_evacuation`); the handover reviewed only | UNPROVED: (c) below |
 | The tails-as-waste knob (`TOIT_SANDBOX_GC_WASTE_TAILS`) | policy only, no trusted text: it can only turn a sweep into a compaction or an evacuation, or a compaction into an evacuation | model-checked (`gc-sweep-tails`, LP64 0/95, ILP32 0/95: the real `rust_sweep_decide` with the knob off and on) | none |
@@ -2637,7 +2656,10 @@ the effort. Sizes: small (hours to a day), days, weeks.
   extension and H-GC-R's evacuation variant are in force since that day
   by independent review, for the hosts' builds with the CMake options
   TOIT_SANDBOX_RUST_GC_GEN, _SWEEP or _EVACUATE (section 2.8, with the
-  UNPROVED parts and their plans).
+  UNPROVED parts and their plans). H-GC-R's evacuation variant amends the
+  heap-quota argument of clause 10, whose accounting clause is still
+  AWAITING THE OWNER (above): clause 10's bound for the evacuating build
+  has that clause's status.
 
 ## 7. Discrepancies found while writing this
 
@@ -2751,22 +2773,27 @@ Between prose and theorems:
    | a lambda where a block is expected (`10.repeat l`) | not legal: a compile error ("Method does not take any non-block arguments") | n/a | n/a |
 
    Measured: `asm loops` finds two loop steps per image, both `-> INVOKE_BLOCK`;
-   the program of every form runs untrusted at -O1 and -O2. (-O0 images
-   are rejected by the verifier for an unrelated reason: at -O0 the
-   compiler emits field setters `LOAD_LOCAL_0; STORE_FIELD_THIS; RETURN`,
+   the program of every form runs untrusted at -O1 and -O2. (Before
+   branch compiler/untrusted-task-stores, -O0 images were rejected by the
+   verifier for an unrelated reason: at -O0 the
+   compiler emitted field setters `LOAD_LOCAL_0; STORE_FIELD_THIS; RETURN`,
    rejected with "STORE_FIELD_THIS rejected with kinds [Val, Val, Val]";
-   even `main: print "hi"` is rejected. The setter is the task's `id_=`:
-   at -O0 field assignments stay setter calls, so the call of `id_=` in
-   `RpcSynchronizer_.send` (lib/rpc/rpc.toit, its own field) keeps the
-   task's setter, which stores a field the VM owns (`this_store_ok`). By
+   even `main: print "hi"` was rejected. The setter was the task's `id_=`:
+   at -O0 field assignments stayed setter calls, so the call of `id_=` in
+   `RpcSynchronizer_.send` (lib/rpc/rpc.toit, its own field) kept the
+   task's setter, which stored a field the VM owns (`this_store_ok`). By
    decision of 2026-12-19 the compiler's switch for
    sandboxed programs, `toit compile --untrusted`, refuses -O0
    (branch compiler/sandboxed-switch). Since branch
    compiler/untrusted-task-stores the compiler emits the checked
    STORE_FIELD for that setter in checked code, which raises
-   INVALID_PROGRAM on a task at run time (`field_writable`), so checked
-   -O0 output verifies; the refusal of -O0 stays, to keep the sandbox's
-   surface small. Sandboxed programs are compiled at the default -O1.) Regression tests: `tests/sandbox/loop-forms-test.toit`
+   INVALID_PROGRAM on a task at run time (`field_writable`), so the
+   checked -O0 output of the sandbox test programs verifies. The refusal
+   of -O0 stays, to keep the tested surface small; it is the SDK's
+   (`toit compile`, `toit run`), not the device's: the verifier does not
+   see the optimization level, and a -O0 program that verifies is covered
+   by the theorem like any other. Sandboxed programs are compiled at -O1
+   (the default) or -O2.) Regression tests: `tests/sandbox/loop-forms-test.toit`
    (every form, untrusted, results checked), `loop-forms-opt-test.toit`
    (compiled at -O1 and -O2, run untrusted), and
    `quota-run-time-loop-forms-test.toit` (a sandbox spinning in each of 16

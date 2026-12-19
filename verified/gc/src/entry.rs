@@ -355,8 +355,8 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 /// runs a minor collection of a process heap that the proved collector
 /// collects. Two cases, which differ only in the backing of E1-E5 and of E7: **case U**, the heap
 /// of an untrusted (sandboxed) process (`TOIT_SANDBOX_GC=rust-inplace-minor` selects these heaps only, and
-/// so do `rust-minor-sweep`, `rust-minor-evacuate`, CMake `TOIT_SANDBOX_RUST_GC_GEN`
-/// with `_SWEEP` / `_EVACUATE`); **case T**, the heap of a trusted process (the system process,
+/// so do `rust-minor-sweep` and `rust-minor-evacuate` (in a VM built with CMake `TOIT_SANDBOX_RUST_GC_GEN`
+/// and `_SWEEP` / `_EVACUATE`)); **case T**, the heap of a trusted process (the system process,
 /// a trusted container, the program `toit.run` runs: `TOIT_SANDBOX_GC=rust-inplace-minor-all`, `rust-minor-sweep-all`
 /// or `rust-minor-evacuate-all` selects every heap), which also
 /// rests on the named hypotheses H-ROOTS-T (E1-E5, below) and H-CARDS-T (E7). It hands over a

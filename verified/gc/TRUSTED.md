@@ -20,7 +20,7 @@ only shrink.
 | The entry (section 2) | the preconditions of `statement::collect` | the heap is well formed and the caller hands over exactly the permissions it describes |
 | Layout facts (section 4) | `layout.rs`: the sizes and reference slots of the VM's objects | the shared constants are proved equal to the core's (`bridge::lemma_layout_constants`; LAYOUT.toml checks those against the C++); the size rules the core does not have (string and byte array sizes, external objects, stacks) are checked against the C++ `HeapObject::size` by the differential test |
 | The bridge's hypotheses (section 3) | the preconditions of `bridge::lemma_bridge` | the collector's heap represents the spec's (proved for the VM's layouts from a structural description, `lemma_rep_vm`), the roots include the state's, the core's heap invariant |
-| The C++ root obligation (section 5) | `sandbox_gc_roots`: the root array and the finalizer nodes are every reference the C++ holds into the process heap | one statement about the C++ runtime (proposed CONTRACTS.toml text); checked empirically by `TOIT_SANDBOX_GC_VERIFY` (from-space checked and poisoned after every collection) |
+| The C++ root obligation (section 5) | `sandbox_gc_roots`: the root array and the finalizer nodes are every reference the C++ holds into the process heap | one statement about the C++ runtime (a CONTRACTS.toml `[[assumption]]`, approved); checked empirically by `TOIT_SANDBOX_GC_VERIFY` (from-space checked and poisoned after every collection) |
 | The finalizer pass (section 6) | the C++ acts on the verdicts; `weak_keys_maps`; the null object | the node array is what the C++ lists hold; the C++ unlinks, queues and frees as the verdicts say; weak-map keys are maps; `Ctx::null` is the program's null |
 | The tail bound and stack shrinking (section 7) | `tail::tiled` when `Ctx::tail`; `Ctx::smin`; `stack_copy_equiv` | the C++ gives each from-space page's used words and they are tiled by objects and one-word fillers; `smin` only decides how much a stack shrinks (any value is safe); the core reads a shrunk stack as the same state (the existing CONTRACTS.toml assumption) |
 | The VM's entry (section 10) | `entry::derive` (`external_body`, 16 `assume_new`): the crate's first derivation point (it also serves the sweeping and evacuating entries); `toit_gc_collect_inplace` and, in the hosts' sweeping and evacuating builds, `toit_gc_collect_sweep` and `toit_gc_collect_evacuate` (plain Rust forwarders, outside `verus!` for `no_mangle`) | the C++ hands over a heap satisfying `entry::entry_ok`, which is `icollect::collect_ip`'s precondition; what the C++ must do before and after the call (`sandbox_gc_roots`, `sandbox_gc_verdicts`, verified/CONTRACTS.toml; `sandbox_gc_sweep_verdicts` for a sweep or an evacuation, section 12) |
@@ -721,7 +721,7 @@ object it reaches.
 **In force since 2026-12-19 by independent review** (reports under
 `opentoit-sandbox-artifacts/`: `trusted-review-sweep/`,
 `trusted-review-evacuate/`, `review-consolidated-3/`,
-`review-pending-edits/`). With CMake TOIT_SANDBOX_RUST_GC_SWEEP (hosts
+`review-pending-edits/`, `review-in-force/`). With CMake TOIT_SANDBOX_RUST_GC_SWEEP (hosts
 only, default off) a full collection of a heap the proved collector
 collects is, as `TwoSpaceHeap::rust_sweep_decide` decides, a compaction
 (`toit_gc_collect_inplace`, section 10) or a sweep
@@ -735,7 +735,11 @@ section's scope.
 | The entries | `entry::collect_sweep`, `entry::collect_evacuate` (verified; they call `entry::derive` with `smin = usize::MAX`), the forwarders `toit_gc_collect_sweep`, `toit_gc_collect_evacuate` (plain Rust items, verified/TRUSTED.toml) | no new derivation point: `entry::derive`'s E1-E5 (section 10, with the sweep's and the evacuation's scope changes there) |
 | After a sweep | `sandbox_gc_sweep_verdicts` (verified/CONTRACTS.toml; full text SWEEP.md 6.1, clauses S1-S6) | what the C++ does with a sweep's results: the roots and verdicts as for `sandbox_gc_verdicts`, the pages with a non-zero new top kept with their fillers, at most one page of top 0 kept, the others freed, the waste recorded for the policy |
 | After an evacuation | the extension of `sandbox_gc_sweep_verdicts` (EVACUATE.md 9.8: (E0) and the deltas to S1-S6) | the target pages the glue adds before the call (`SandboxRustCollector::add_targets`, admitted against the quota and, with a floor configured, the floor's room less the start bytes), and what it does with the pages after it |
-| The heap quota | H-GC-R's evacuating variant (`verified/cxx/harness/heap_quota_rust.cc`) | an evacuation may keep a page it added, within the quota (`kept <= N \|\| (M > 0 && kept + E <= M)`) |
+| The heap quota | H-GC-R's evacuating variant (EVACUATE.md 9.8 scope change 5 (a); the stub in `verified/cxx/harness/heap_quota_rust.cc`, whose comments still say PROPOSED, see SWEEP.md 6) | an evacuation may keep a page it added, within the quota (`kept <= N \|\| (M > 0 && kept + E <= M)`) |
+
+The comments of the harnesses gc_rebuild.cc, gen_glue.cc, gen_age.cc,
+gen_nodes.cc and heap_quota_rust.cc still say PROPOSED; they change with
+the next harness change that re-records the slow tier.
 
 Backing, in short (the texts tag each clause): the collections are proved
 to be spec collections (`sweepst::collect_sw`'s `sw_done` with

@@ -167,7 +167,7 @@ note = "The retry protocol of the C++ primitives (v2_primitive_failed, as Interp
 [[assumption]]
 name = "sandbox_gc_roots"
 rendering = ""
-requires = "a collection of the heap of an untrusted process by toit_gc_collect_inplace (TOIT_SANDBOX_RUST_GC) or, in a VM built with TOIT_SANDBOX_RUST_GC_SWEEP, by toit_gc_collect_sweep, or, with TOIT_SANDBOX_RUST_GC_EVACUATE, by toit_gc_collect_evacuate, under the heap's lock with the process not running"
+requires = "a collection of the heap of an untrusted process by toit_gc_collect_inplace (TOIT_SANDBOX_RUST_GC) or, in a VM built with TOIT_SANDBOX_RUST_GC_SWEEP, by toit_gc_collect_sweep, or, with TOIT_SANDBOX_RUST_GC_EVACUATE, by toit_gc_collect_evacuate, or, in a VM built with TOIT_SANDBOX_RUST_GC_GEN, a minor collection by toit_gc_collect_minor (the roots are then the root array's first rlen words, and the node array is as T1's E4 amends it: a callback node whose key is on an old page handed over with the queued Toit kind, a VM node whose key is on an old page left out; gc/GENERATIONAL.md section 9), under the heap's lock with the process not running"
 ensures = "the root array holds, in this order: (1) ObjectHeap::task_, (2) the program()->global_variables.length() slots of ObjectHeap::global_variables_, (3) the slot of every HeapRoot of external_roots_, (4) ObjectNotifier::object_ of every node of object_notifiers_ (ObjectHeap::iterate_roots); the node array holds every finalizer node with its kind: (5) key and lambda of every node of registered_callback_finalizers_ (kind 0 Toit, 1 weak map) then of runnable_finalizers_ (2, 3), (6) the key of every VmFinalizerNode of registered_vm_finalizers_ (4), each list in its order (ObjectHeap::rust_gc_fill_nodes); apart from these slots and the stack object of the running task (reached from (1)) the C++ runtime holds no reference into the heap's pages that it reads after the collection"
 note = "Root completeness (gc/TRUSTED.md section 5, where the argument is: the verified core keeps its state in the running task's stack object; primitives that fail for want of memory are run again from the start; the message encoder and decoder hold heap references only within one encoding or decoding, which never collects; the program heap and null, true, false refer to no process object; no other process or scheduler structure holds a reference into the heap). On the Verus side it is clause E2 and E4 of entry::entry_ok (roots_in, node_in, nodes_mem) and the bridge's roots_cover (the root array starts with the task and the globals). Checked empirically by TOIT_SANDBOX_GC_VERIFY=1 (after every collection every reference slot of the runtime and of the kept objects must be an object start below its page's new top; the rest of the pages is poisoned)."
 
@@ -181,16 +181,16 @@ note = "What the C++ does with the collector's results (ObjectHeap::rust_gc_appl
 [[assumption]]
 name = "sandbox_gc_sweep_verdicts"
 rendering = ""
-requires = "a VM built with CMake TOIT_SANDBOX_RUST_GC_SWEEP (hosts only, default off; not the experimental device build TOIT_SANDBOX_RUST_GC_EXPERIMENT); toit_gc_collect_sweep, or with TOIT_SANDBOX_RUST_GC_EVACUATE toit_gc_collect_evacuate, returned its result for a heap that SandboxRustCollector::collect handed over as entry::derive's E1-E5 say (gc/TRUSTED.md sections 10 and 12), the target pages of an evacuation added before the call as EVACUATE.md 9.8 (E0) says"
+requires = "a VM built with CMake TOIT_SANDBOX_RUST_GC_SWEEP (hosts only, default off; not the experimental device build TOIT_SANDBOX_RUST_GC_EXPERIMENT); a heap selected by TOIT_SANDBOX_GC=rust-sweep[-all] or rust-evacuate[-all] (and, as GENSWEEP.md 7.1 says, rust-minor-sweep[-all], rust-minor-evacuate[-all]), collected under the heap's lock with the process not running; toit_gc_collect_sweep, or with TOIT_SANDBOX_RUST_GC_EVACUATE toit_gc_collect_evacuate, returned its result for a heap that SandboxRustCollector::collect handed over as entry::derive's E1-E5 say (gc/TRUSTED.md sections 10 and 12), the target pages of an evacuation added before the call as EVACUATE.md 9.8 (E0) says"
 ensures = "the C++ does what gc/SWEEP.md 6.1 (clauses S1-S6) says, extended for an evacuation by gc/EVACUATE.md 9.8 (E0 and the deltas to S1-S6): the roots and node verdicts applied as for sandbox_gc_verdicts; the pages with a non-zero new top kept in table order with a sentinel at each top and their one-word fillers, at most one page of top 0 kept (S3, S4), every other page freed once (or pooled), every page's mark bits cleared, the accounting and the waste as S5 states; for an evacuation, the target pages admitted against the quota and, with a sandbox heap floor configured, the floor's room less the start bytes (every process), at most want of them"
-note = "The sweeping and evacuating full collections' C++ side (SandboxRustCollector::apply_sweep, add_targets, TwoSpaceHeap::rust_sweep_decide, rust_evac_room; src/sandbox_gc.cc). In force since 2026-12-19 by independent review (reports: opentoit-sandbox-artifacts/trusted-review-sweep/, trusted-review-evacuate/, review-consolidated-3/, review-pending-edits/). The full text with its tags is gc/SWEEP.md 6.1 and gc/EVACUATE.md 9.8; in the rust-minor-* selections GENSWEEP.md 7.1 items 5 and 7 qualify (S4) and Across processes. Model-checked, bounded (ESBMC, the VM's code extracted from src/): gc-rebuild-sweep*, gc-rebuild-evac* (slow tier; verdicts as the texts' tags say; the run of 2026-12-18 on d47f4ebe4 is pending for most), the policy by gc-sweep-tails and the policy groups of gc-rebuild-sweep*; the heap quota's step under H-GC-R's evacuating variant by heap-quota-rust-evac-step. Reviewed: larger heaps, more roots and nodes."
+note = "The sweeping and evacuating full collections' C++ side (SandboxRustCollector::apply_sweep, add_targets, TwoSpaceHeap::rust_sweep_decide, rust_evac_room; src/sandbox_gc.cc). In force since 2026-12-19 by independent review (reports: opentoit-sandbox-artifacts/trusted-review-sweep/, trusted-review-evacuate/, review-consolidated-3/, review-pending-edits/, review-in-force/). The full text with its tags is gc/SWEEP.md 6.1 and gc/EVACUATE.md 9.8; in the rust-minor-* selections GENSWEEP.md 7.1 items 4, 5 and 7 extend the scope and qualify (S4) and Across processes. Model-checked, bounded (ESBMC, the VM's code extracted from src/): gc-rebuild-sweep*, gc-rebuild-evac* (slow tier; verdicts as the texts' tags say; the run of 2026-12-18 on d47f4ebe4 is pending for most), the policy by gc-sweep-tails and the policy groups of gc-rebuild-sweep*; the heap quota's step under H-GC-R's evacuating variant by heap-quota-rust-evac-step. Reviewed: larger heaps, more roots and nodes."
 
 [[assumption]]
 name = "sandbox_gc_minor_verdicts"
 rendering = ""
 requires = "a VM built with CMake TOIT_SANDBOX_RUST_GC_GEN (hosts only, default off; not the experimental device build TOIT_SANDBOX_RUST_GC_EXPERIMENT); toit_gc_collect_minor returned MINOR_DONE with tn young pages kept, MINOR_FULL or MINOR_BAD for a heap that SandboxRustCollector::collect_minor handed over as entry::derive_minor's T1 (E1-E9) says"
-ensures = "the C++ does what T2 of gc/GENERATIONAL.md section 9 says: on MINOR_DONE the roots and verdicts written back as sandbox_gc_verdicts says with the young pages in the role of the heap's pages, the kept young pages appended to the old pages (or, with aging, the one kept page kept young), only its own card bytes cleared (with aging none), no old word below the used words changed; on MINOR_FULL or MINOR_BAD nothing changed and a full collection runs; and the policy obligation: no minor collection while an old page holds an object allocated after the last collection that ran (rust_gen_full_next_)"
-note = "The minor collection's C++ side (SandboxRustCollector::collect_minor, rust_gen_relink, rust_gen_age, rust_gen_after_full, copying_allocate_slow; src/sandbox_gc.cc). In force since 2026-12-19 by independent review (reports: opentoit-sandbox-artifacts/trusted-review/, trusted-review-2/, trusted-review-3/, trusted-review-mutator/, trusted-review-package/, trusted-review-aging/, review-consolidated-3/, review-pending-edits/). The full text with its tags is T2 in gc/GENERATIONAL.md section 9, including the aging (TOIT_SANDBOX_GC_AGE_PCT) and combined-mode (rust-minor-sweep, rust-minor-evacuate) sentences. Model-checked, bounded: gen-glue-* (apply, relink, full, skipped, fresh, age, cards, old-tables, nodes; some slow tier, pending as the tags say), heap-quota-rust-gen-grow for copying_allocate_slow. Reviewed: larger heaps, the sequencing of TwoSpaceHeap::collect, the persistence of H-GEN-FRESH."
+ensures = "the C++ does what T2 of gc/GENERATIONAL.md section 9 says: on MINOR_DONE the roots and verdicts written back as sandbox_gc_verdicts says with the young pages in the role of the heap's pages, the kept young pages appended to the old pages (or, with aging, the one kept page kept young), only its own card bytes cleared (with aging none), no old word below the used words changed (but the debug shrink of T1's E6 (ii)); on MINOR_FULL or MINOR_BAD (and when collect_minor refuses or its tables cannot grow) nothing of the heap changed but possibly the running stack's header card (marked) and flush's sentinel at the allocation top, and a full collection runs, after which the old space is as T2 says (a skipped one changes nothing); and the policy obligation: no minor collection while an old page holds an object allocated after the last collection that ran (rust_gen_full_next_)"
+note = "The minor collection's C++ side (SandboxRustCollector::collect_minor, rust_gen_relink, rust_gen_age, rust_gen_after_full, copying_allocate_slow; src/sandbox_gc.cc). In force since 2026-12-19 by independent review (reports: opentoit-sandbox-artifacts/trusted-review/, trusted-review-2/, trusted-review-3/, trusted-review-mutator/, trusted-review-package/, trusted-review-aging/, review-consolidated-3/, review-pending-edits/, review-in-force/). The full text with its tags is T2 in gc/GENERATIONAL.md section 9, including the aging (TOIT_SANDBOX_GC_AGE_PCT) and combined-mode (rust-minor-sweep, rust-minor-evacuate) sentences. Model-checked, bounded: gen-glue-* (apply, relink, full, skipped, fresh, age, cards, old-tables, nodes; some slow tier, pending as the tags say), heap-quota-rust-gen-grow for copying_allocate_slow. Reviewed: larger heaps, the sequencing of TwoSpaceHeap::collect, the persistence of H-GEN-FRESH."
 
 
 [[contract]]
@@ -231,7 +231,7 @@ verus_file = "core/src/alloc.rs"
 verus_fn = "gc_allocate_instance"
 cxx_fn = "toit_v2_allocate_instance"
 rendering = "cxx/annotated/ffi/interpreter_v2.gen.c"
-status = "verified (VeriFast, LP64 and ILP32; wave 6): the lambda and the v2_allocate instance (closure rules), at most three collections, the epoch"
+status = "verified (VeriFast, LP64 and ILP32; wave 6): the lambda and the v2_allocate instance (closure rules), at most four allocations and three v2_gc calls (two collections; the third call only reports the failure), the epoch"
 
 [[clause]]
 contract = "gc_allocate_instance"
@@ -276,7 +276,7 @@ contract = "gc_allocate_instance"
 side = "ensures"
 name = "epoch"
 verus = "!r.1 ==> crate::primitive::unmoved(*final(m), *old(m))"
-note = "The epoch contract (TRUSTED.md, Epoch): when the C++ reports no GC, nothing moved. VeriFast: in alloc_post, `epoch_word(n2) == epoch_word(n) ? with_heap(b, objsm, Hm) == a`: the epoch word the core compares is unchanged only if no collection ran, because v2_allocate collects at most three times (the loop bound; mutant ffi-allocate-retries) and each collection moves the count by at most one."
+note = "The epoch contract (TRUSTED.md, Epoch): when the C++ reports no GC, nothing moved. VeriFast: in alloc_post, `epoch_word(n2) == epoch_word(n) ? with_heap(b, objsm, Hm) == a`: the epoch word the core compares is unchanged only if no collection ran, because v2_allocate calls v2_gc at most three times (the loop bound; mutant ffi-allocate-retries), each call moving the count by at most one (one collection; the third call only reports the failure and moves nothing)."
 
 [[contract]]
 name = "gc_allocate_double"
@@ -362,7 +362,7 @@ verus_file = "core/src/primitive.rs"
 verus_fn = "gc_call_primitive"
 cxx_fn = "toit_v2_primitive"
 rendering = "cxx/annotated/ffi/interpreter_v2.gen.c"
-status = "verified (VeriFast, LP64 and ILP32; wave 6): toit_v2_primitive and v2_primitive_failed (the arity check, the arguments' address in the frame, the retry protocol with the stack re-read after each GC, at most three collections and four calls, the epoch); each primitive's own contract is the function type Primitive_Entry's (TRUSTED.md section 8)"
+status = "verified (VeriFast, LP64 and ILP32; wave 6): toit_v2_primitive and v2_primitive_failed (the arity check, the arguments' address in the frame, the retry protocol with the stack re-read after each GC, at most four calls and three v2_gc calls between them (two collections; the third only reports the failure), the epoch); each primitive's own contract is the function type Primitive_Entry's (TRUSTED.md section 8)"
 
 [[clause]]
 contract = "gc_call_primitive"
@@ -427,7 +427,7 @@ contract = "gc_call_primitive"
 side = "ensures"
 name = "epoch"
 verus = "r.0 != V2_PRIMITIVE_ABSENT && !r.2 ==> unmoved(*final(m), *old(m))"
-note = "The epoch contract (TRUSTED.md, Epoch): no GC, nothing moved. VeriFast: in prim_done, `epoch_word(n2) == epoch_word(n) ? same_stack(a, b)`: at most three collections and four calls (each at most PRIM_EPOCHS task switches), so an unchanged word is an unchanged count (mutant ffi-primitive-retries)."
+note = "The epoch contract (TRUSTED.md, Epoch): no GC, nothing moved. VeriFast: in prim_done, `epoch_word(n2) == epoch_word(n) ? same_stack(a, b)`: at most four calls (each at most PRIM_EPOCHS task switches) and three v2_gc calls (each at most GC_EPOCHS; the third only reports, so two collections), so an unchanged word is an unchanged count (mutant ffi-primitive-retries)."
 
 # The allocation without a GC of the Rust primitives (ffi::Allocator,
 # verified/core/src/ffi.rs; TRUSTED.md section 8, "Allocation without
@@ -1041,8 +1041,10 @@ b = [
   { name = "core.put_float_32_little_endian", evidence = "verifast", rendering = "cxx/annotated/prims/put_float.gen.c" },
   { name = "bitmap.byte_zap", evidence = "verifast", rendering = "cxx/annotated/prims/byte_zap.gen.c" },
   { name = "bitmap.blit", evidence = "verifast", rendering = "cxx/annotated/prims/blit.gen.c" },
-  # Process state: the registration follows the allocation it needs, or is
-  # undone when the allocation fails.
+  # Process state: the registration (the node linked, then the key's finalizer
+  # bit) follows the one allocation it needs (the node, admitted against the
+  # quota and floor first); a refused or failed allocation changes nothing,
+  # so nothing is undone.
   { name = "core.add_finalizer", evidence = "verifast", rendering = "cxx/annotated/prims/finalizers.gen.c" },
   { name = "core.task_has_messages", evidence = "verifast", rendering = "cxx/annotated/decoder/message_decoder.gen.c" },
   # The receive primitives: on a failure for want of memory the message
