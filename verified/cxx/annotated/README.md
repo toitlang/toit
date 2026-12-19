@@ -3953,11 +3953,13 @@ behind a port runs, two audits):
   array (results and bytes written; the undefined subtraction itself shows
   only under the proofs or a sanitizer). Upstream master: the same three
   primitives.
-* Observation, not changed: put_float_32_little_endian and
-  put_float_64_little_endian reject the exact fit (`offset + 4 >= length`:
-  an offset of length - 4 fails with OUT_OF_BOUNDS though the 4 bytes fit;
-  the Rust port mirrors it). Not a safety issue: lib/io/byte-order.toit's
-  fallback then writes the bytes with put-int32 / put-int64.
+* put_float_32_little_endian and put_float_64_little_endian rejected the
+  exact fit (`offset + 4 >= length`: an offset of length - 4 failed with
+  OUT_OF_BOUNDS though the 4 bytes fit; the Rust port mirrored it). Not a
+  safety issue: lib/io/byte-order.toit's fallback then wrote the bytes
+  with put-int32 / put-int64. Fixed (branch fix/restart-hazards: `>` in
+  both and in the port); tests/byte-order-test.toit calls the primitives
+  directly at the end of the array.
   put_uint_big_endian accepts a width of 9 (the ninth byte is the sign
   byte of the arithmetic shift); the port mirrors it, and both are inside
   the bounds check (wave 10: an off-by-one, fixed, see above).
