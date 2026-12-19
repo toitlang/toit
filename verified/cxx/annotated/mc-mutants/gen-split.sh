@@ -79,7 +79,7 @@ for abi in LP64:64 ILP32:32; do
     "    rust_gen_set_cards(young[i]);" "" --unwind "$split_unwind"
   # The keep bytes ignored: every old page's cards cleared as without the split.
   spawn gen_split_mutant gen-glue-split-cards-ok "$a" "$b" 1 \
-    "split_cards_ok: a kept old page's card byte is unchanged" \
+    "split_cards_ok: a kept old page's card bytes are not written" \
     "    if (index < no && keep[index] != 0) continue;" "    if (index < no && keep[index] == 0xff) continue;" --unwind "$split_unwind"
   # The split at a last page filled to exactly the percentage.
   spawn gen_split_mutant gen-glue-split-when "$a" "$b" 1 \
@@ -97,10 +97,10 @@ for abi in LP64:64 ILP32:32; do
     "keep_exact: only a page with such a slot keeps its cards" \
     "    if ((w & 3) != 1 || w - 1 < low || w - 1 >= high) continue;" "    if ((w & 3) != 1 || w - 1 < low || w - 1 > high) continue;" --unwind 4
   # rust_gen_set_cards (job 3): it writes exactly the page's card bytes, all
-  # non-zero (a page's card bytes: 128 at LP64, 32 at ILP32).
-  spawn gen_split gen-glue-split-set-cards "$a" "$b" 3 --unwind 130
+  # non-zero (a page's card bytes: 128 at LP64, 256 at ILP32: 32 KB pages).
+  spawn gen_split gen-glue-split-set-cards "$a" "$b" 3 --unwind 260
   # One card byte past the page set (the next page's, maybe another heap's).
   spawn gen_split_mutant gen-glue-split-set-cards-overrun "$a" "$b" 3 \
     "set_cards: no other page's card byte is written" \
-    "  memset(from, GcMetadata::NEW_SPACE_POINTERS, to - from);" "  memset(from, GcMetadata::NEW_SPACE_POINTERS, to - from + 1);" --unwind 130
+    "  memset(from, GcMetadata::NEW_SPACE_POINTERS, to - from);" "  memset(from, GcMetadata::NEW_SPACE_POINTERS, to - from + 1);" --unwind 260
 done
