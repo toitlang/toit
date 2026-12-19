@@ -3,18 +3,25 @@
 // be found in the tests/LICENSE file.
 
 // Input of untrusted-compile-test.toit: assigns 'id_' on a receiver of
-// unknown type. At -O1 the call keeps every setter named 'id_' in the
-// program, among them the one of the task's 'id_' field, which the VM owns
-// (the sandbox verifier rejects it), so `toit.compile --untrusted` refuses
-// the program and names this line.
+// unknown type. The call keeps every setter named 'id_' in the program,
+// among them the one of the task's 'id_' field, which the VM owns. In a
+// sandboxed program that setter stores with the checked STORE_FIELD
+// (ByteGen::visit_FieldStore), so the program verifies; the store into a
+// task raises INVALID_PROGRAM and leaves the task's id unchanged.
 
 class Counter:
   id_ := 0
 
 set-id receiver value:
-  receiver.id_ = value  // The rejected assignment (line 15).
+  receiver.id_ = value
 
 main:
   counter := Counter
   set-id counter 3
-  print counter.id_
+  print "counter: $counter.id_"
+
+  task/any := Task.current
+  before := task.id
+  exception := catch: set-id task 12345
+  print "task store: $exception"
+  print "task id unchanged: $(task.id == before)"

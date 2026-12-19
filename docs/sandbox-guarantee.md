@@ -2590,8 +2590,12 @@ Between prose and theorems:
    task's setter, which stores a field the VM owns (`this_store_ok`). By
    decision of 2026-12-19 the compiler's switch for
    sandboxed programs, `toit compile --untrusted`, refuses -O0
-   (branch compiler/sandboxed-switch). Sandboxed programs are compiled at
-   the default -O1.) Regression tests: `tests/sandbox/loop-forms-test.toit`
+   (branch compiler/sandboxed-switch). Since branch
+   compiler/untrusted-task-stores the compiler emits the checked
+   STORE_FIELD for that setter in checked code, which raises
+   INVALID_PROGRAM on a task at run time (`field_writable`), so checked
+   -O0 output verifies; the refusal of -O0 stays, to keep the sandbox's
+   surface small. Sandboxed programs are compiled at the default -O1.) Regression tests: `tests/sandbox/loop-forms-test.toit`
    (every form, untrusted, results checked), `loop-forms-opt-test.toit`
    (compiled at -O1 and -O2, run untrusted), and
    `quota-run-time-loop-forms-test.toit` (a sandbox spinning in each of 16

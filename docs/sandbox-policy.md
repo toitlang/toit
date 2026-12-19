@@ -1015,8 +1015,8 @@ a device install makes with it), so a program the verifier rejects fails
 to compile, with an error naming the rejected method's source, and no
 snapshot is written. It needs optimization level 1 (the default) or 2:
 `-O0` is refused ("Sandboxed (--untrusted) programs need optimization
-level 1 or 2"; at -O0 the image keeps setters of the task fields the VM
-owns, which the verifier rejects). A snapshot compiled without the switch
+level 1 or 2", by decision of 2026-12-19: the sandbox supports only the
+optimized code it is tested with). A snapshot compiled without the switch
 is refused at launch and install (FORMAT_2_REQUIRED for format 1,
 VERIFICATION_FAILED for trusted format-2 code or a missing certificate);
 docs/format2-migration.md, "Trusted and untrusted compilation", has the

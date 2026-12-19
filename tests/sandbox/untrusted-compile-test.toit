@@ -7,12 +7,12 @@
 // - at -O1 (the default) and -O2 it writes a snapshot with the certificate
 //   that a launch requiring a shipped certificate (as devices do) accepts;
 // - it refuses -O0 (decision of 2026-12-19);
+// - an assignment of a task field's name on a receiver of unknown type
+//   compiles and verifies; its store into a task raises INVALID_PROGRAM;
 // - it refuses a program the sandbox verifier rejects, as a compile error
-//   that names the source, and writes no snapshot: the assignment of a task
-//   field's name on a receiver of unknown type (named at the assignment:
-//   the rejected setter is not the one the program calls), and, by the verifier's check after the
-//   compilation, a library function the sandbox doesn't allow (deep sleep)
-//   and a trusted snapshot given as input.
+//   that names the source, and writes no snapshot (the verifier's check
+//   after the compilation): a library function the sandbox doesn't allow
+//   (deep sleep) and a trusted snapshot given as input.
 
 import expect show *
 import host.file
@@ -54,19 +54,25 @@ main args:
     expect (refused.output.contains "need optimization level 1 or 2")
     print "-O0: refused"
 
-    // A source construct the verifier rejects: a compile error naming it.
-    snap-setter := "$dir/setter.snapshot"
-    setter := run-process [compiler, "--untrusted", "-w", snap-setter, SETTER-PROGRAM]
-    print setter.output
-    expect-equals 1 setter.exit-code
-    expect (setter.output.contains "dynamic-id-setter.toit:15:")
-    expect (setter.output.contains "can't assign 'id_' on a receiver of unknown type")
-    expect-not (file.is-file snap-setter)
-    // Compiled without the switch the same program is trusted code, as
-    // before.
-    trusted-setter := run-process [compiler, "-w", snap-setter, SETTER-PROGRAM]
-    expect-equals 0 trusted-setter.exit-code
-    print "dynamic task-field setter: refused with its source position"
+    // An assignment of a task field's name on a receiver of unknown type
+    // keeps the task's setter, which stores with the checked STORE_FIELD in
+    // a sandboxed program: it compiles and verifies at -O1 and -O2, works
+    // on other receivers, and on a task raises INVALID_PROGRAM without
+    // changing the task's id.
+    ["-O1", "-O2"].do: | level/string |
+      snap-setter := "$dir/setter$(level).snapshot"
+      setter := run-process [compiler, level, "--untrusted", "-w", snap-setter, SETTER-PROGRAM]
+      if setter.exit-code != 0: print setter.output
+      expect-equals 0 setter.exit-code
+      result := run-process [run, "--untrusted", snap-setter]
+          --timeout-ms=60_000
+          --environment={"TOIT_REQUIRE_CERTIFICATE": "1"}
+      print result.output
+      expect-equals 0 result.exit-code
+      expect (result.output.contains "counter: 3")
+      expect (result.output.contains "task store: INVALID_PROGRAM")
+      expect (result.output.contains "task id unchanged: true")
+      print "$level: dynamic task-field setter accepted, its store into a task refused"
 
     // A library function the sandbox doesn't allow (deep sleep, HALT 2):
     // the verifier's check after the compilation names the function and
