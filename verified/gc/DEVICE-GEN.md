@@ -4020,7 +4020,15 @@ not applied here):
   `gc-sweep-tails` both widths 0 of 103 failed, its three mutants
   (`-small`, `-less`, the new `-system-rule`) violate their properties
   (`logs/mc-gc-rebuild-fast.log`, `mc-gc-sweep-tails-fast.log`);
-  `scheduler-*` (the hand-off's families): [[MCSCHED]]
+  `scheduler-*` (the hand-off's families, model-checker jobs and the
+  VeriFast entries of the same names): 101 ok, 11 failed for want of the
+  32-bit renderings (a filtered `run.sh` does not run `render.sh --check`,
+  which writes `$ACXX_WORK/gen/ilp32`; "No such file
+  '../model/constants.h'"); after `render.sh --check` those 11 (the ILP32
+  entries of `scheduler-ready-dispatch`, `-gc-workers`, `-gc-targets` and
+  `device_entries:pages`) pass with their mutants
+  (`logs/mc-scheduler--fast.log`, `mc-rerun-*.log`); all 13
+  `scheduler-worker-handoff*` jobs and mutants ok.
 - The lead's request (review A1): `gc-rebuild-evac/ILP32`,
   `gc-rebuild-evac-nopage/ILP32` and the new `-nopage-forced`
   (`scripts/mc-slow-evac.sh`): [[MCSLOW]]
