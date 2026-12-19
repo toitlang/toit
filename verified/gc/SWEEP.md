@@ -701,7 +701,8 @@ bound rule, A6 (b); `gc/device-combined`, DEVICE-GEN.md stage 12): 0 of
 1644 failed, the precise `-mark-rule` (review B1) and the new
 `-system-rule` each violate their property, and so does
 `gc-sweep-tails-system-rule` (`gc-sweep-tails` 0 of 103 at both widths);
-on this text's code (`integrate/collectors-3`) HEADCOUNT. The slow-tier
+on this text's code (`integrate/collectors-3`, its harness and code since d81eb7d62): 0 of 1644
+failed, and each of its 12 mutants violates its property. The slow-tier
 verdicts of (c) are of the policy before the bound rule and cover none of
 its properties: `-sweep/LP64`, `-sweep-two`, `-two-spare`, `-sweep-three`
 and every `gc-rebuild-evac*` job, among them `gc-rebuild-evac-nopage` ("no
