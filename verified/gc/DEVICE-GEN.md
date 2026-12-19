@@ -4088,8 +4088,9 @@ ms (expected about 25: it is A512's 25.3); the wall time **at the default
 firmware's** (stage 11's A1h: +9.2 %; section 71 says why).
 
 **Attribution: the rule, the tails, the rule with the tails** (e1 / e2, 3
-runs; A0, A0h and A1h512 are the same binary but the environment string
-(1,500,416 B), so the same layout; A0 = stage 10's A512 policy):
+runs; A0, A0h and A1h512 differ only in the Kconfig environment string
+and have the same size, 1,500,416 B, so the same layout; A0 = stage 10's
+A512 policy):
 
 | | bound rule | `WASTE_TAILS` | GC Mcyc six (x) | wall s | least free KB | peaks KB |
 |---|---|---|---|---|---|---|
@@ -4150,7 +4151,7 @@ the default):
 
 | cause | seconds | how measured |
 |---|---:|---|
-| (1) collector cycles (the statistic) | **-0.00** (dl30/dl60 -1.50, alloc20x3 +0.46, service20x2 +0.95, others +0.12) | GCDEV, the real firmware |
+| (1) collector cycles (the statistic) | **-0.00** (dl30/dl60 -1.50, alloc20x3 +0.46, service20x2 +0.95, alloc30 and steady40 +0.08) | GCDEV, the real firmware |
 | (2) service20x2 outside the statistic | **+1.24** (stage 11: about +1.0; the PIN build +1.6) | gendrv rest; mechanism below |
 | (3) the other workloads outside the statistic (mutator placement) | **-1.21** at this layout (stage 11's firmware: about +3.3 in alloc30 and alloc20x3 alone); over the three layouts above the total gap moves from -0.65 to +0.25 s | gendrv rest; PAD builds |
 | total | **+0.02** | |
