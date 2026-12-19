@@ -3276,13 +3276,22 @@ static uword rust_sweep_waste_div() {
 // by minor collections are mostly made of on small heaps; the fillers alone
 // (copying_waste_) miss them, so sweeps keep the sparse pages and the
 // doubled limit is taken of them.
-static bool rust_sweep_waste_tails() {
+// =2 (stage 11, DEVICE-GEN.md section 54): the tails count for the system
+// process's heap only (long-lived: its sparse pages are memory the whole
+// device misses), not for the other heaps (rust_sweep_tails_counted).
+static int rust_sweep_waste_tails_mode() {
   static int value = -1;
   if (value < 0) {
     const char* text = getenv("TOIT_SANDBOX_GC_WASTE_TAILS");
-    value = (text != null && text[0] == '1') ? 1 : 0;
+    value = (text != null && (text[0] == '1' || text[0] == '2')) ? text[0] - '0' : 0;
   }
-  return value == 1;
+  return value;
+}
+
+static bool rust_sweep_waste_tails() { return rust_sweep_waste_tails_mode() != 0; }
+
+static bool rust_sweep_tails_counted(Process* owner) {
+  return rust_sweep_waste_tails_mode() != 2 || rust_gc_kind(owner) == PrimitivePolicy::SYSTEM;
 }
 #endif
 
@@ -3401,7 +3410,7 @@ bool TwoSpaceHeap::rust_sweep_decide(bool try_hard, int why) {
   } else {
     uword waste = copying_waste_;
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
-    if (rust_sweep_waste_tails() && rust_gen_ && rust_gen_active()) {
+    if (rust_sweep_waste_tails() && rust_sweep_tails_counted(owner) && rust_gen_ && rust_gen_active()) {
       waste += rust_gen_old_count_ * TOIT_PAGE_SIZE - rust_gen_old_bytes_;
     }
 #endif

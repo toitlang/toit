@@ -45,7 +45,7 @@ namespace toit {
 
 enum { WHY_NONE, WHY_LIMIT, WHY_FLOOR, WHY_GROWTH, WHY_SOFT, WHY_NOPAGE, WHY_OOM };
 
-static bool refused_h, has_max_h, suspended_h, owner_h, tails_h, gen_h, active_h, evac_h, untrusted_h;
+static bool refused_h, has_max_h, suspended_h, owner_h, tails_h, gen_h, active_h, evac_h, untrusted_h, counted_h;
 static word max_h, floor_h, free_h, headroom_h;
 static uword external_h, size_h, min_h, div_h, ediv_h, room_h;
 static int force_h, step_h, rule_h;
@@ -86,6 +86,9 @@ static uword rust_sweep_waste_div() { return div_h; }
 static uword rust_evac_div() { return ediv_h; }
 static bool rust_sweep_waste_tails() { return tails_h; }
 static int rust_sweep_bound_rule() { return rule_h; }
+// Whether the tails count for this heap (TOIT_SANDBOX_GC_WASTE_TAILS=2: the
+// system process's heap only): any value, fixed per run.
+static bool rust_sweep_tails_counted(Process*) { return counted_h; }
 
 class TwoSpaceHeap {
  public:
@@ -125,6 +128,7 @@ int main() {
   active_h = nondet_bool();
   evac_h = nondet_bool();
   untrusted_h = nondet_bool();
+  counted_h = nondet_bool();
   rule_h = nondet_int();
   max_h = nondet_long();
   floor_h = nondet_long();
