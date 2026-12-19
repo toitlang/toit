@@ -14,8 +14,9 @@
 #include <sys_malloc.h>
 #endif
 #include "mbedtls/threading.h"
-#include "mbedtls/entropy.h"
+#include "mbedtls/private/entropy.h"
 #include "mbedtls/platform_time.h"
+#include "psa/crypto_driver_random.h"
 
 #include "os.h"
 #include "os_zephyr.h"
@@ -70,8 +71,12 @@ void Thread::ensure_system_thread() {
   if (thread == null) FATAL("unable to allocate system thread");
   k_thread_custom_data_set(thread);
 }
+Thread* Thread::try_current() {
+  return current_thread();
+}
+
 Thread* Thread::current() {
-  auto thread = current_thread();
+  auto thread = try_current();
   if (thread == null) FATAL("thread must be present");
   return thread;
 }
@@ -157,20 +162,48 @@ bool OS::setenv(const char* name, const char* value) { return false; }
 bool OS::unsetenv(const char* name) { return false; }
 bool OS::get_process_cpu_times(int64* user_us, int64* system_us) { return false; }
 
-static void mbedtls_mutex_init(mbedtls_threading_mutex_t* mutex) {
+static int mbedtls_mutex_init(mbedtls_platform_mutex_t* mutex) {
+  if (mutex == null) return MBEDTLS_ERR_THREADING_USAGE_ERROR;
   k_mutex_init(&mutex->mutex);
   mutex->is_valid = true;
+  return 0;
 }
-static void mbedtls_mutex_free(mbedtls_threading_mutex_t* mutex) {
+static void mbedtls_mutex_free(mbedtls_platform_mutex_t* mutex) {
+  if (mutex == null) return;
   mutex->is_valid = false;
 }
-static int mbedtls_mutex_lock(mbedtls_threading_mutex_t* mutex) {
-  if (!mutex->is_valid) return MBEDTLS_ERR_THREADING_BAD_INPUT_DATA;
+static int mbedtls_mutex_lock(mbedtls_platform_mutex_t* mutex) {
+  if (mutex == null || !mutex->is_valid) return MBEDTLS_ERR_THREADING_USAGE_ERROR;
   return k_mutex_lock(&mutex->mutex, K_FOREVER) == 0 ? 0 : MBEDTLS_ERR_THREADING_MUTEX_ERROR;
 }
-static int mbedtls_mutex_unlock(mbedtls_threading_mutex_t* mutex) {
-  if (!mutex->is_valid) return MBEDTLS_ERR_THREADING_BAD_INPUT_DATA;
+static int mbedtls_mutex_unlock(mbedtls_platform_mutex_t* mutex) {
+  if (mutex == null || !mutex->is_valid) return MBEDTLS_ERR_THREADING_USAGE_ERROR;
   return k_mutex_unlock(&mutex->mutex) == 0 ? 0 : MBEDTLS_ERR_THREADING_MUTEX_ERROR;
+}
+static int mbedtls_cond_init(mbedtls_platform_condition_variable_t* cond) {
+  if (cond == null) return MBEDTLS_ERR_THREADING_USAGE_ERROR;
+  if (k_condvar_init(&cond->cond) != 0) return MBEDTLS_ERR_THREADING_MUTEX_ERROR;
+  cond->is_valid = true;
+  return 0;
+}
+static void mbedtls_cond_free(mbedtls_platform_condition_variable_t* cond) {
+  if (cond == null) return;
+  cond->is_valid = false;
+}
+static int mbedtls_cond_signal(mbedtls_platform_condition_variable_t* cond) {
+  if (cond == null || !cond->is_valid) return MBEDTLS_ERR_THREADING_USAGE_ERROR;
+  return k_condvar_signal(&cond->cond) >= 0 ? 0 : MBEDTLS_ERR_THREADING_MUTEX_ERROR;
+}
+static int mbedtls_cond_broadcast(mbedtls_platform_condition_variable_t* cond) {
+  if (cond == null || !cond->is_valid) return MBEDTLS_ERR_THREADING_USAGE_ERROR;
+  return k_condvar_broadcast(&cond->cond) >= 0 ? 0 : MBEDTLS_ERR_THREADING_MUTEX_ERROR;
+}
+static int mbedtls_cond_wait(mbedtls_platform_condition_variable_t* cond,
+                             mbedtls_platform_mutex_t* mutex) {
+  if (cond == null || mutex == null || !cond->is_valid || !mutex->is_valid) {
+    return MBEDTLS_ERR_THREADING_USAGE_ERROR;
+  }
+  return k_condvar_wait(&cond->cond, &mutex->mutex, K_FOREVER) == 0 ? 0 : MBEDTLS_ERR_THREADING_MUTEX_ERROR;
 }
 static mbedtls_time_t tls_wall_time(mbedtls_time_t* result) {
   struct timespec now;
@@ -181,7 +214,19 @@ static mbedtls_time_t tls_wall_time(mbedtls_time_t* result) {
 }
 
 void set_up_mbedtls_threading() {
-  mbedtls_threading_set_alt(mbedtls_mutex_init, mbedtls_mutex_free, mbedtls_mutex_lock, mbedtls_mutex_unlock);
+  static bool initialized = false;
+  if (initialized) return;
+  initialized = true;
+  mbedtls_threading_set_alt(
+      mbedtls_mutex_init,
+      mbedtls_mutex_free,
+      mbedtls_mutex_lock,
+      mbedtls_mutex_unlock,
+      mbedtls_cond_init,
+      mbedtls_cond_free,
+      mbedtls_cond_signal,
+      mbedtls_cond_broadcast,
+      mbedtls_cond_wait);
   mbedtls_platform_set_time(tls_wall_time);
 }
 extern "C" int mbedtls_hardware_poll(void*, unsigned char* output, size_t length, size_t* olen) {
@@ -195,7 +240,23 @@ extern "C" int mbedtls_hardware_poll(void*, unsigned char* output, size_t length
   }
   return 0;
 }
+extern "C" int mbedtls_platform_get_entropy(psa_driver_get_entropy_flags_t flags,
+                                            size_t* estimate_bits,
+                                            unsigned char* output,
+                                            size_t output_size) {
+  if (flags != 0) return PSA_ERROR_NOT_SUPPORTED;
+  size_t olen = 0;
+  int ret = mbedtls_hardware_poll(null, output, output_size, &olen);
+  if (ret != 0 || (output_size > 0 && olen == 0)) return PSA_ERROR_INSUFFICIENT_ENTROPY;
+  *estimate_bits = olen * 8;
+  return 0;
+}
 }  // namespace toit
+
+extern "C" int toit_zephyr_init_mbedtls_threading(void) {
+  toit::set_up_mbedtls_threading();
+  return 0;
+}
 
 extern "C" int64_t mbedtls_ms_time(void) { return toit::OS::get_system_time() / 1000; }
 #endif  // TOIT_ZEPHYR

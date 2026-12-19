@@ -17,10 +17,10 @@
 
 #ifdef TOIT_ESP32
 
-#include <esp_wifi.h>
 #include <nvs_flash.h>
-#if defined(CONFIG_TOIT_ENABLE_WIFI)
+#if defined(CONFIG_TOIT_ENABLE_WIFI) && (!defined(CONFIG_IDF_TARGET_ESP32P4))
 #include <esp_netif.h>
+#include <esp_wifi.h>
 #endif
 
 #include "wifi_espnow_esp32.h"
@@ -91,12 +91,17 @@ class WifiResourceGroup : public ResourceGroup {
   ~WifiResourceGroup() {
     esp_err_t err = ESP_OK;
     for (int i = 0; i < DEINIT_ATTEMPTS; i++) {
+      err = esp_wifi_stop();
+      if (err == ESP_OK) break;
+      vTaskDelay(DEINIT_DELAY_MS / portTICK_PERIOD_MS);
+    }
+    FATAL_IF_NOT_ESP_OK(err);
+    for (int i = 0; i < DEINIT_ATTEMPTS; i++) {
       // Similar to the disconnect and stop, we might get an error from the
       // esp-idf if a previous operation is still in process.
       // We will try to deinit the WiFi a few times before giving up.
-      err = esp_wifi_stop();
+      err = esp_wifi_deinit();
       if (err == ESP_OK) break;
-      // We couldn't stop. Wait a bit and try again.
       vTaskDelay(DEINIT_DELAY_MS / portTICK_PERIOD_MS);
     }
     FATAL_IF_NOT_ESP_OK(err);
@@ -230,7 +235,7 @@ uint32 WifiResourceGroup::on_event_wifi(Resource* resource, word data, uint32 st
       uint32 outcome = WIFI_DISCONNECTED;
       switch (reason) {
         case WIFI_REASON_ASSOC_LEAVE:
-        case WIFI_REASON_ASSOC_EXPIRE:
+        case WIFI_REASON_DISASSOC_DUE_TO_INACTIVITY:
         case WIFI_REASON_AUTH_EXPIRE:
         case WIFI_REASON_HANDSHAKE_TIMEOUT:
           reconnect = true;
@@ -662,8 +667,8 @@ PRIMITIVE(disconnect) {
 PRIMITIVE(disconnect_reason) {
   ARGS(WifiEvents, wifi);
   switch (wifi->disconnect_reason()) {
-    case WIFI_REASON_ASSOC_EXPIRE:
     case WIFI_REASON_ASSOC_LEAVE:
+    case WIFI_REASON_DISASSOC_DUE_TO_INACTIVITY:
       return process->allocate_string_or_error("expired session");
     case WIFI_REASON_AUTH_EXPIRE:
       return process->allocate_string_or_error("expired authentication");

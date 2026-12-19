@@ -738,6 +738,8 @@ class ToitHandshake_:
     if not compare-byte-arrays_ server-hello.session-id session-id_:
       // Session ID not accepted.  Abandon and reconnect, using MbedTLS.
       throw "RESUME_FAILED"
+    if server-hello.cipher-suite != cipher-suite_.id:
+      throw "PROTOCOL_ERROR"
     next-server-packet := session_.extract-first-message_
     if next-server-packet[0] == HANDSHAKE_ and next-server-packet[5] == NEW-SESSION-TICKET_:
       session-ticket_ = next-server-packet[9..]
@@ -1040,6 +1042,7 @@ class SymmetricSession_:
         explicit-iv = #[]
         8.repeat: iv[4 + it] ^= sequence-number[it]
 
+      if encrypted-length < Aead_.TAG-SIZE + explicit-iv.size: throw "PROTOCOL_ERROR"
       plaintext-length := encrypted-length - Aead_.TAG-SIZE - explicit-iv.size
       decryptor := read-keys.new-decryptor iv
       // Accumulate plaintext in a local to ensure that no data is read by the

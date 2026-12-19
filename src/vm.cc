@@ -23,6 +23,9 @@
 #include "primitive.h"
 #include "printing.h"
 #include "resource.h"
+#if !defined(TOIT_EMBEDDED) || CONFIG_TOIT_CRYPTO
+#include "resources/tls.h"
+#endif
 #include "scheduler.h"
 #include "vm.h"
 
@@ -48,6 +51,9 @@ VM::VM() {
   event_manager_ = _new EventSourceManager();
   nop_event_source_ = _new NopEventSource();
   event_manager_->add_event_source(nop_event_source_);
+#if !defined(TOIT_EMBEDDED) || CONFIG_TOIT_CRYPTO
+  (void)ensure_psa_crypto_initialized();
+#endif
 }
 
 VM::~VM() {

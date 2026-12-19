@@ -217,6 +217,7 @@ menu "Toit"
         config TOIT_ENABLE_ESPNOW
             boolean "Enable ESP-Now on ESP32"
             default "y"
+            depends on !IDF_TARGET_ESP32P4 && ESP_WIFI_ENABLED
             help
                 ESP-Now support in the Toit binary.
 
@@ -249,6 +250,21 @@ menu "Toit"
 
                 Disable this option to reduce firmware size while retaining
                 the transaction-at-a-time SPI target.
+
+        config TOIT_ENABLE_DVP
+            boolean "Enable parallel DVP camera capture on ESP32"
+            default "y" if IDF_TARGET_ESP32 || IDF_TARGET_ESP32S3
+            default "n"
+            depends on IDF_TARGET_ESP32 || SOC_LCDCAM_CAM_SUPPORTED
+            select GDMA_ISR_HANDLER_IN_IRAM if SOC_GDMA_SUPPORTED
+            select GDMA_CTRL_FUNC_IN_IRAM if SOC_GDMA_SUPPORTED
+            select ESP_PERIPH_CTRL_FUNC_IN_IRAM if SOC_LCDCAM_CAM_SUPPORTED
+            select ESP_TIMER_IN_IRAM
+            help
+                8-bit parallel DVP capture support (esp32.dvp) in the Toit binary.
+
+                Disable this option to reduce firmware size when parallel camera
+                capture is not needed.
 
         config TOIT_SPIRAM_HEAP
             boolean "Enable Toit heap in SPIRAM"
