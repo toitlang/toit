@@ -138,7 +138,7 @@ page features add nothing (C: 1.14-1.15x). C6: A512 0.83x, +3.1 %. Soaks:
 gendrv 15 min clean (as stage 9); with BLE and forced collections a first
 version starved the BLE scan's process into the scheduler's 10 s
 dead-lock FATAL (a callback waited for two collections while holding the
-BLE lock), fixed (9ed46a863); the BLE soak then restarts the system
+BLE lock), fixed (e6bb5f500; on `gc/off-thread-measure` 9ed46a863); the BLE soak then restarts the system
 process out of memory like the in-place and the default collector's runs
 (the regime's). Upstream: `upstream/gc-on-scheduler-thread` (BLE and TLS
 paths), not pushed.
@@ -2936,7 +2936,10 @@ from there. Measurement firmware from the local branch
 image at 5 KB within the classic ESP32's 16 KB cache way). A SIDE branch;
 every trusted text stays PROPOSED. Durable copy, scripts, logs:
 `opentoit-sandbox-artifacts/gc-gen-device/off-thread/` (`DESIGN.md`: the
-hand-off's design, deadlock analysis and proof plans).
+hand-off's design, deadlock analysis and proof plans). The firmware
+were built from `gc/off-thread-measure`, where the code commits have other
+hashes: 9cd7cd268 = a38eadd3a here (the fixture), 9ed46a863 = e6bb5f500
+(the wait for a collection under way).
 
 ## 52. The hand-off [code]
 
@@ -3133,11 +3136,11 @@ so the workloads run near the end of memory:
 | board, firmware | boots | rounds | workloads failed (not dl90) | system-process OOM restarts | "Potential dead-lock" FATAL | hand-offs served / given up / longest wait |
 |---|---:|---:|---:|---:|---:|---|
 | e2, A in place (`stknh`) | 2 | 16 | 25 | 1 | 0 | - |
-| e1, A hand-off (before 9ed46a863) | 2 | 10 | 17 | 1 | **1** | (no counters) |
-| e2, A512 hand-off (before 9ed46a863) | 1 | 7 | 12 | 0 | **1** | 1,568 / 0 / 2.0 s |
-| e2, A512 hand-off (`stk2`, 9ed46a863) | 3 | 17 | 29 | 2 | 0 | 338+ / 0 / 1.01 s |
-| C6, C hand-off (before 9ed46a863) | 1 | 13 | 0 | 0 | 0 | 986 / **4** / 0.43 s |
-| e1 / e2, default C++, hand-off / in place | see section 60 | | | | | |
+| e1, A hand-off (before e6bb5f500) | 2 | 10 | 17 | 1 | **1** | (no counters) |
+| e2, A512 hand-off (before e6bb5f500) | 1 | 7 | 12 | 0 | **1** | 1,568 / 0 / 2.0 s |
+| e2, A512 hand-off (`stk2`, e6bb5f500) | 3 | 17 | 29 | 2 | 0 | 2,736 / 0 / 1.04 s |
+| C6, C hand-off (before e6bb5f500) | 1 | 13 | 0 | 0 | 0 | 986 / **4** / 0.43 s |
+| e1, default C++ hand-off / e2, in place | 3 / 3 | 22 / 26 | 45 / 80 | 2 / 2 | 0 / 0 | (no counters) |
 
 The FATAL is the scheduler's watchdog (`Scheduler::tick`): a process (the
 driver, which runs the BLE scan primitives) made no progress for 10 s. Its
@@ -3147,8 +3150,8 @@ the first version waited for that one AND a new one, each waiting up to
 1 s for the driver, which is blocked on the BLE lock (longest wait 2.0 s);
 with callbacks forced back to back the NimBLE task held the lock most of
 the time and the driver starved. The in-place collection returned at once
-in that case (it finds the barrier taken). Since 9ed46a863 the requester
-waits for the collection under way (longest wait 1.01 s): no FATAL in its
+in that case (it finds the barrier taken). Since e6bb5f500 the requester
+waits for the collection under way (longest wait 1.04 s): no FATAL in its
 17 rounds, the same out-of-memory restarts of the system process as the
 in-place control (the regime's: BLE and the workloads exhaust the memory).
 The forced collections are a stress of the measurement (a real callback
@@ -3198,7 +3201,7 @@ serves requests). Its fixture started with an arbitrary Scheduler, so the
 new branch ran on a nondeterministic `gc_request_pending_` and the job
 FAILED ("one worker takes the dispatch lock before selecting work",
 `logs/mc-scheduler-worker-handoff-before-fixture.log`). Fixture change
-(9cd7cd268): the scheduler starts with no request pending or served; the
+(a38eadd3a): the scheduler starts with no request pending or served; the
 branch itself is not modelled there (proof plan 3 below). Then: LP64,
 ILP32, ILP32-abi, ILP32-esp32 ok (793 properties each), and its 9 mutants
 each caught (`logs/mc-scheduler-worker-handoff.log`). `Scheduler::gc`,
@@ -3250,20 +3253,21 @@ non-input; the other changed files are not in the closure); not updated.
 
 **Changes on `gc/off-thread`** (after the merge of `wip/collector-proofs`):
 src/scheduler.{h,cc} (`gc_on_scheduler_thread`, `serve_gc_request`, the
-run loop's branch, five fields; 1bdcbbe44, 9ed46a863),
+run loop's branch, five fields; 1bdcbbe44, e6bb5f500),
 src/resources/ble_esp32.cc (`BleCallbackScope::gc`), src/resources/tls.cc
 (the mbedTLS hook), src/messaging.cc (`toit_gc`), include/toit/toit.h (the
 C API's thread note); tests/ctest/external-gc-hand-off-toit-run-{test.c,
 input.toit} (new); verified/cxx/harness/scheduler_worker_handoff.cc (the
-fixture, 9cd7cd268); verified/gc/check.sh (configuration A512); this
+fixture, a38eadd3a); verified/gc/check.sh (configuration A512); this
 document and STACK-DEPTH.md. `src/sandbox_gc.cc`: NOT changed. No proof,
 theorem, assumption or trusted text changed.
 
 **The default collector, BLE soak** (the control for section 58): default
 C++ with the hand-off (e1): 3 boots, 22 rounds, 45 workloads failed
-(dl90 25 times), 2 system-process out-of-memory restarts, no FATAL; in place
-(e2): see `logs/tables-s10.md` ("soaks"); both runs restart the system
-process out of memory like the proved configurations: the BLE soak's
+(dl90 25 times), 2 system-process out-of-memory restarts, no FATAL; in place (e2): 3 boots, 26 rounds,
+80 workloads failed (dl90 29 times), 2 system-process restarts, no FATAL.
+Both restart the system process out of memory like the proved
+configurations: the BLE soak's
 memory regime, not the collector's or the hand-off's.
 
 **Boards and coordination.** Classic ESP32 e1 and e2, the C6
@@ -3282,7 +3286,9 @@ the other agent re-claims a board within a second of releasing it; the
 first chains (30 s polling, and waiting while the pair board was held)
 waited 20-40 minutes; `devuse2.sh` / `devuse3.sh` poll every second and do
 not wait for a pair board that agent2-boundrule leases itself. Every
-board left erased (times in section 60's artifacts copy, `README.md`).
+board left erased (erase-flash, no read): the USB-JTAG C6 at 11:09, the C6
+`...5959032636` at 11:26, e1 at 13:03, e2 at 13:21 UTC; no lease held at
+the end.
 
 **What remains.**
 - The proof plans of section 59 (hand-off protocol, lock reachability,

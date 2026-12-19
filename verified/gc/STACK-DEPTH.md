@@ -308,8 +308,9 @@ stack it is 1.9-2.2 KB (ESP32) and 2.7-2.8 KB (C6), as in sections 3 and 7.
 Hand-offs (GCHO lines, the firmware with the counters): C6 stk runs 27-212
 served each, none given up, the longest wait 43-500 ms; classic ESP32 A512
 and C runs 156-185 served, none given up, the longest 1.0-2.0 s; the
-15-minute soaks: classic ESP32 A512 with BLE (stksoak) 982+ served, 0 given
-up, longest 2.0 s; C6 C with BLE 986 served, **4 given up** (no scheduler
+15-minute soaks: classic ESP32 A512 with BLE (stksoak) 1,568 served, 0 given
+up, longest 2.0 s (after e6bb5f500, DEVICE-GEN.md section 58: 2,736, 0, 1.04 s);
+C6 C with BLE 986 served, **4 given up** (no scheduler
 thread took the request within 1 s; the C6 has one scheduler thread: the
 case where it waits in a BLE primitive for the BLE lock that the
 requesting callback holds; the callbacks' allocations then fail, which the
