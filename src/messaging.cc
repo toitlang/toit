@@ -1452,12 +1452,18 @@ toit_err_t toit_msg_request_reply(toit_msg_request_handle_t rpc_handle, uint8_t*
 // TODO(florian): this isn't really a messaging function. It should probably be somewhere else.
 toit_err_t toit_gc() {
   // The caller may be a task the VM did not create (an external service's
-  // own task). It runs the collection itself, on its own stack.
+  // own task). On a thread that is not a scheduler thread the collection
+  // runs on a scheduler thread while this one waits (bounded); on a
+  // scheduler thread (the service's callbacks) it runs here.
   toit::ExternalThreadScope thread_scope;
-  // Collecting the running processes too waits for them to stop. If the
-  // memory for that wait is not available, collect only the others.
-  bool try_hard = toit::OS::prepare_timed_wait();
-  toit::VM::current()->scheduler()->gc(NULL, true, try_hard);
+  if (toit::OS::prepare_timed_wait()) {
+    toit::VM::current()->scheduler()->gc_on_scheduler_thread();
+  } else {
+    // Without the memory for a timed wait this thread can neither wait for
+    // a scheduler thread nor for the running processes to stop: it
+    // collects only the others, on its own stack.
+    toit::VM::current()->scheduler()->gc(NULL, true, false);
+  }
   return TOIT_OK;
 }
 
