@@ -257,6 +257,23 @@ menu "Toit"
             help
                 Enables the possibility of allocating Toit heap in the SPIRAM.
 
+        config TOIT_SYSTEM_HEAP_RESERVE
+            int "Internal memory (bytes) the Toit heap leaves for native code"
+            default 8192
+            range 0 65536
+            help
+                The Toit heap does not take a new page of internal memory if
+                fewer than this many bytes would remain free afterwards.  The
+                process collects garbage instead, before the WiFi driver,
+                lwIP and Bluetooth (which allocate on demand, for example for
+                every received packet) run out of memory.  A failing native
+                allocation does not trigger a Toit garbage collection, so
+                without a reserve the Toit heap can grow until WiFi drops
+                packets and beacons, which ends in a disconnect.
+
+                Not used when the Toit heap is in SPIRAM.  Set to 0 to let the
+                Toit heap use all internal memory.
+
         config TOIT_SYSTEM_SOURCE
             string "Toit source file for system"
             default "system/extensions/esp32/boot.toit"
