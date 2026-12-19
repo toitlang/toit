@@ -65,4 +65,10 @@ for abi in LP64:64 ILP32:32; do
     "tails_only_more: the knob only turns a sweep into a compaction or an evacuation, or a compaction into an evacuation" \
     "      waste += rust_gen_old_count_ * TOIT_PAGE_SIZE - rust_gen_old_bytes_;" \
     "      waste = rust_gen_old_count_ * TOIT_PAGE_SIZE - rust_gen_old_bytes_;"
+  # The system process's heap relaxed by the bound rule although its tails
+  # do not count (review of the bound rule, A6).
+  spawn sweep_tails_mutant gc-sweep-tails-system-rule "$a" "$b" \
+    "tails_system_rule: without its tails counted the system process's heap compacts at the growth mark and at a refused page" \
+    "    if (rust_gc_kind(owner) == PrimitivePolicy::SYSTEM && !system_tails) rule = 0;" \
+    "    if (false) rule = 0;"
 done

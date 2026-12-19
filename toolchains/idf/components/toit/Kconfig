@@ -705,10 +705,23 @@ menu "Toit"
             SWEEP.md, EVACUATE.md, SMALLHEAPS.md), and selects the
             collector and its knobs as hosts do with the environment, from
             TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV (verified/gc/DEVICE-GEN.md).
+            Product risk of the bound rule (review of the bound rule, A7;
+            DEVICE-GEN.md, head): under it a trusted heap below the growth
+            mark keeps its sweeps' fillers and tails until a collection for
+            another process reaches it. Allocations outside the VM (WiFi,
+            lwIP; TLS and BLE ask for a cross-process collection) get no
+            collection. Measured on the classic ESP32 without WiFi or BLE:
+            the least free memory at a collection 2.4-2.5 KB (rule 0:
+            1.6-2.2; the C++ collector 3.5-4.1); the workloads' peaks
+            40-75 KB above rule 0. Driver allocation failures were not
+            measured; a product configuration needs a run with WiFi, TLS and
+            a sandbox under memory pressure at once. Newly possible: a
+            sandbox refused because a trusted heap that was not paused in
+            time kept space a compaction would have freed.
 
     config TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV
         string "EXPERIMENTAL: the collector and its knobs (hosts' TOIT_SANDBOX_GC* variables)"
-        default "TOIT_SANDBOX_GC=rust-minor-sweep-all TOIT_SANDBOX_GC_GEN_ROOM=256"
+        default "TOIT_SANDBOX_GC=rust-minor-evacuate-all TOIT_SANDBOX_GC_YOUNG_KB=0 TOIT_SANDBOX_GC_AGE_PCT=25 TOIT_SANDBOX_GC_WASTE_TAILS=2 TOIT_SANDBOX_GC_GEN_ROOM=256 TOIT_SANDBOX_GC_YOUNG_EXT=1 TOIT_SANDBOX_GC_YOUNG_MIN_KB=8 TOIT_SANDBOX_GC_YOUNG_DIV=2 TOIT_SANDBOX_GC_YOUNG_MAX_KB=32 TOIT_SANDBOX_GC_TRUSTED_ROOM_SYSTEM=0 TOIT_SANDBOX_GC_GEN_TABLES_FREE=2 TOIT_SANDBOX_GC_YOUNG_LIMIT=2 TOIT_SANDBOX_GC_YOUNG_TRUSTED=1 TOIT_SANDBOX_GC_BOUND_RULE=1"
         depends on TOIT_SANDBOX_RUST_GC_EXPERIMENT
         help
             Space-separated NAME=VALUE words that the glue
@@ -716,11 +729,16 @@ menu "Toit"
             e.g. "TOIT_SANDBOX_GC=rust-minor-evacuate-all
             TOIT_SANDBOX_GC_AGE_PCT=50 TOIT_SANDBOX_GC_WASTE_TAILS=1".
             TOIT_SANDBOX_GC=generational keeps the C++ collector (then
-            turn TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK off).
+            turn TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK off). The default is
+            the configuration measured on the classic ESP32
+            (verified/gc/DEVICE-GEN.md stages 11-12, "A1h512", with the
+            features' default below): the evacuating combined mode, aging
+            25 %, the stage-5 cuts, the bound rule 1 with the old pages'
+            tails counted as waste for the system process only.
 
     config TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES
         string "EXPERIMENTAL: the proved collector's speed features (crate features)"
-        default ""
+        default "mark-scan fused-slide page-bounds mark-stack-512"
         depends on TOIT_SANDBOX_RUST_GC_EXPERIMENT
         help
             Space-separated features of the proved collector's crate
@@ -730,7 +748,9 @@ menu "Toit"
             mark stack, 2 KB of the collecting thread's stack; not with
             large-mark-stack). Each selects proved code; none changes a
             proved statement (verified/gc/DEVICE-GEN.md, sections 13 and
-            19). Empty: the device build's collector.
+            19). Default: the measured configuration's (the 512-entry
+            stack needs every collection on a scheduler thread,
+            DEVICE-GEN.md stage 10). Empty: the device build's collector.
 
     config TOIT_SANDBOX_RUST_GC_EXPERIMENT_OPT
         string "EXPERIMENTAL: the proved collector's opt-level"

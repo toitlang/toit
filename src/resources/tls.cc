@@ -124,8 +124,11 @@ static void* tagging_mbedtls_calloc(size_t nelem, size_t size) {
   // the WiFi supplicant with CONFIG_ESP_WIFI_MBEDTLS_CRYPTO). A thread the
   // VM did not create does not collect: it gets null, as from mbedTLS's own
   // calloc, and mbedTLS reports the failure to its caller.
+  // On a thread of the VM that is not a scheduler thread (the TLS thread,
+  // the NimBLE host under LE Secure Connections pairing) the collection
+  // runs on a scheduler thread while this one waits (bounded).
   if (!result && Thread::current_or_null() != null) {
-    VM::current()->scheduler()->gc(null, /* malloc_failed = */ true, /* try_hard = */ true);
+    VM::current()->scheduler()->gc_on_scheduler_thread();
     result = calloc(1, total_size);
   }
   return result;

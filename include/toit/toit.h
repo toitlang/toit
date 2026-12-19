@@ -252,10 +252,18 @@ toit_err_t toit_msg_request_fail(toit_msg_request_handle_t handle, const char* e
  * above may be called from any thread, including threads (tasks) that the
  * Toit VM did not create, such as an external service's own task.
  *
- * The collection runs on the calling thread's stack (on the ESP32 and
- * ESP32-C6 it needs up to about 4 KB of it, depending on the collector).
- * The same holds for the allocation wrappers when the allocation fails, and
- * for the message functions when they run out of memory.
+ * On a thread that does not run Toit code, the collection runs on one of
+ * the VM's scheduler threads while the calling thread waits (at most a few
+ * seconds; if no scheduler thread is free in that time, for example because
+ * all of them wait for a lock the caller holds, nothing is collected for
+ * this call). Only if the memory for that timed wait cannot be allocated
+ * does the collection run on the calling thread's stack (on the ESP32 and
+ * ESP32-C6 it then needs up to about 4 KB of it, depending on the
+ * collector), and then it collects only the processes that are not
+ * running. The same holds for the allocation wrappers when the allocation
+ * fails, and for the message functions when they run out of memory.
+ * Called from a callback of an external service (which runs on a
+ * scheduler thread), the collection runs on that thread.
  *
  * @return toit_err_t
  *     - TOIT_OK: The garbage collection was run successfully.

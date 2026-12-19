@@ -343,6 +343,11 @@ int main() {
   new (&scheduler.threads_) SchedulerThreadList();
   scheduler.threads_.prepend(&worker);
   scheduler.gc_condition_ = &condition;
+  // No collection requested by a thread that is not a scheduler thread
+  // (Scheduler::gc_on_scheduler_thread): this fixture is one dispatch; the
+  // worker loop's branch that serves such a request is not modeled here.
+  scheduler.gc_request_pending_ = false;
+  scheduler.gc_request_serving_ = false;
   initial_barrier = nondet_bool();
   scheduler.gc_cross_processes_ = initial_barrier;
   unrelated = initial_barrier && nondet_bool();

@@ -540,6 +540,14 @@ void Scheduler::run(SchedulerThread* scheduler_thread) {
     // Service the platform watchdog (a no-op where there is none).
     OS::feed_watchdog();
 
+    // A thread that is not a scheduler thread waits for a collection
+    // (gc_on_scheduler_thread). One at a time: a second thread runs
+    // processes meanwhile.
+    if (gc_request_pending_ && !gc_request_serving_) {
+      serve_gc_request(locker);
+      continue;
+    }
+
     if (ready_count_ == 0) {
       HW_PERF_SCOPE(HWP_IDLE);
       OS::wait(has_processes_);
@@ -684,6 +692,78 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
 #endif
     OS::signal_all(gc_condition_);
   }
+}
+
+bool Scheduler::gc_on_scheduler_thread() {
+  Thread* current = Thread::current();
+  { Locker locker(mutex_);
+    bool here = num_threads_ == 0 || has_exit_reason();
+    for (SchedulerThread* thread : threads_) {
+      if (thread == current) here = true;
+    }
+    if (!here && gc_cross_processes_) {
+      // A collection of every process is under way (an interpreter's that
+      // tries hard, or a requested one). In place, this call did nothing
+      // then (gc() finds the barrier taken). Waiting for that collection
+      // instead of a new one keeps the caller's wait, and the locks it holds
+      // meanwhile (the BLE callbacks hold the BLE lock), at one collection.
+      int64 deadline = OS::get_monotonic_time() + GC_HAND_OFF_TOTAL_US;
+      while (gc_cross_processes_) {
+        int64 now = OS::get_monotonic_time();
+        if (now >= deadline || has_exit_reason()) return false;
+        OS::wait_us(gc_condition_, deadline - now);
+      }
+      return true;
+    }
+    if (!here) {
+      // A collection that starts after this point serves this request: the
+      // one numbered [ticket], or any later one.
+      uint32 ticket = gc_requests_started_ + 1;
+      gc_request_pending_ = true;
+      gc_request_waiters_++;
+      // Get a scheduler thread back to its loop: wake the idle ones,
+      // preempt the processes the others run. (A thread inside a primitive
+      // or an external process's runner comes back when that returns.)
+      for (SchedulerThread* thread : threads_) {
+        Process* running = thread->interpreter()->process();
+        if (running != null) running->signal(Process::PREEMPT);
+      }
+      OS::signal_all(has_processes_);
+      int64 start = OS::get_monotonic_time();
+      while (true) {
+        if (static_cast<int32>(gc_requests_finished_ - ticket) >= 0) {
+          gc_request_waiters_--;
+          return true;
+        }
+        bool taken = static_cast<int32>(gc_requests_started_ - ticket) >= 0;
+        int64 deadline = start + (taken ? GC_HAND_OFF_TOTAL_US : GC_HAND_OFF_TAKE_US);
+        int64 now = OS::get_monotonic_time();
+        if (now >= deadline || has_exit_reason()) {
+          // Withdraw the request unless another thread waits for it too.
+          if (--gc_request_waiters_ == 0) gc_request_pending_ = false;
+          return false;
+        }
+        OS::wait_us(gc_condition_, deadline - now);
+      }
+    }
+  }
+  gc(null, /* malloc_failed = */ true, /* try_hard = */ true);
+  return true;
+}
+
+void Scheduler::serve_gc_request(Locker& locker) {
+  ASSERT(gc_request_pending_ && !gc_request_serving_);
+  gc_request_pending_ = false;
+  gc_request_serving_ = true;
+  gc_requests_started_++;
+  { Unlocker unlock(locker);
+    // This thread runs no process: the collection is the one the requester
+    // would have run on its own thread.
+    gc(null, /* malloc_failed = */ true, /* try_hard = */ true);
+  }
+  gc_request_serving_ = false;
+  gc_requests_finished_++;
+  OS::signal_all(gc_condition_);
 }
 
 #if defined(TOIT_ESP32) && CONFIG_TOIT_HEARTBEAT_S > 0

@@ -25,9 +25,11 @@
 #            (--json-dir DIR: copied to DIR/gc.json and DIR/gc.word32.json,
 #            the device configuration's to DIR/gc-dev.json and
 #            DIR/gc-dev.word32.json, for verified/check.sh section
-#            rlimit-margin). Each verifies three configurations: no crate
-#            features (devices), the hosts' features (HOST_FEATURES) and the
-#            EXPERIMENTAL device features (DEVICE_FEATURES).
+#            rlimit-margin). Each verifies four configurations: no crate
+#            features (devices), the hosts' features (HOST_FEATURES), the
+#            EXPERIMENTAL device features (DEVICE_FEATURES) and the
+#            EXPERIMENTAL device configuration A with the 512-entry mark
+#            stack (DEVICE_A512_FEATURES).
 #   audit    The escape hatches of src/ against the crate's entries in
 #            verified/TRUSTED.toml (counts per file and kind; unlisted or
 #            changed counts fail; verified/tools/trust_audit.toit checks the
@@ -68,6 +70,9 @@ HOST_FEATURES="--cfg feature=\"large-mark-stack\" --cfg feature=\"page-guess\" -
 # TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES; DEVICE-GEN.md section 19): the
 # hosts' features with the 512-entry mark stack instead of the 1024-entry one.
 DEVICE_FEATURES="--cfg feature=\"mark-stack-512\" --cfg feature=\"page-guess\" --cfg feature=\"page-shift\" --cfg feature=\"fused-slide\" --cfg feature=\"page-bracket\" --cfg feature=\"mark-scan\" --cfg feature=\"page-bounds\""
+# The EXPERIMENTAL device configuration A with the 512-entry mark stack
+# (DEVICE-GEN.md stage 10): mark-scan, fused-slide and page-bounds only.
+DEVICE_A512_FEATURES="--cfg feature=\"mark-stack-512\" --cfg feature=\"fused-slide\" --cfg feature=\"mark-scan\" --cfg feature=\"page-bounds\""
 want() { [ -z "$ONLY" ] || [[ ",$ONLY," == *",$1,"* ]]; }
 
 FAILED=0
@@ -145,6 +150,8 @@ if want verus && [ -n "$V64" ]; then
     # The EXPERIMENTAL device features (mark-stack-512 instead of large-mark-stack).
     # shellcheck disable=SC2046
     run_verus gc-dev "$V64" "$BUILD/verus64d.log" "$BUILD/verus64d.json" --target "$W64_TARGET" $(bridge_args "$D64") $DEVICE_FEATURES
+    # shellcheck disable=SC2046
+    run_verus gc-a512 "$V64" "$BUILD/verus64a.log" "$BUILD/verus64a.json" --target "$W64_TARGET" $(bridge_args "$D64") $DEVICE_A512_FEATURES
     [ -n "$JSON_DIR" ] && cp "$BUILD/verus64.json" "$JSON_DIR/gc.json" && cp "$BUILD/verus64d.json" "$JSON_DIR/gc-dev.json"
   else
     fail "cannot export the spec and core crates (logs in $D64)"
@@ -160,6 +167,8 @@ if want verus32 && [ -n "$V32" ]; then
     run_verus gc32-host "$V32" "$BUILD/verus32h.log" "$BUILD/verus32h.json" --target "$W32_TARGET" $(bridge_args "$D32") $HOST_FEATURES
     # shellcheck disable=SC2046
     run_verus gc32-dev "$V32" "$BUILD/verus32d.log" "$BUILD/verus32d.json" --target "$W32_TARGET" $(bridge_args "$D32") $DEVICE_FEATURES
+    # shellcheck disable=SC2046
+    run_verus gc32-a512 "$V32" "$BUILD/verus32a.log" "$BUILD/verus32a.json" --target "$W32_TARGET" $(bridge_args "$D32") $DEVICE_A512_FEATURES
     [ -n "$JSON_DIR" ] && cp "$BUILD/verus32.json" "$JSON_DIR/gc.word32.json" && cp "$BUILD/verus32d.json" "$JSON_DIR/gc-dev.word32.json"
   else
     fail "cannot export the spec and core crates for $W32_TARGET (logs in $D32)"

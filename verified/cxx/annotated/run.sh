@@ -2500,7 +2500,7 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
     "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
   spawn heap_quota_mutant heap-quota-rust-gen-tables-why "$a" "$b" heap_quota_rust sandbox_gc.cc \
     "a refused page or table growth makes the next full collection one at a bound" \
-    "          rust_gc_why_ = WHY_NOPAGE;  // The full collection owed compacts (rust_sweep_decide)." "" \
+    "          rust_gc_why_ = WHY_NOPAGE;  // A refused page: the reason of the full collection owed (rust_sweep_decide)." "" \
     "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
   # Review F8: the bytes closed before the page request not put back.
   spawn heap_quota_mutant heap-quota-rust-gen-closed-kept "$a" "$b" heap_quota_rust sandbox_gc.cc \

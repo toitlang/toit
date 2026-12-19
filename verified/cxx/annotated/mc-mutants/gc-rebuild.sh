@@ -283,20 +283,49 @@ gc_rebuild_mutant gc-rebuild-sweep-live ILP32 32 GC_REBUILD_SWEEP \
   "failure: the VM stops when the live words exceed the tops' sum" \
   "  if (live_words > top_words) FATAL(" \
   "  if (false) FATAL("
-# policy: a collection that tries hard sweeps.
+# policy: a collection that tries hard sweeps (every refusal follows the
+# retry loops' try-hard attempt: it must compact).
 gc_rebuild_mutant gc-rebuild-sweep-hard ILP32 32 GC_REBUILD_SWEEP \
-  "policy: a collection that tries hard, is for another process or is at a bound (floor, growth mark, refused page or allocation, quota) compacts" \
+  "policy: a collection that tries hard compacts" \
   "  if (try_hard) {
     reason = SWEEP_HARD;" \
   "  if (false) {
     reason = SWEEP_HARD;"
-# policy (gc/consolidated-fixes, review F4): a refused page (the system heap,
-# the page pool or the collector's tables; also after the last old page's
-# tail was reopened, heap-quota-rust-gen-grow) not a bound: it may sweep.
+# policy: a heap collected for another process (its process suspended) may
+# sweep.
+gc_rebuild_mutant gc-rebuild-sweep-other ILP32 32 GC_REBUILD_SWEEP \
+  "policy: a collection for another process compacts" \
+  "  } else if (owner != null && owner->is_suspended()) {" \
+  "  } else if (false) {"
+# policy (gc/consolidated-fixes, review F4; the bound rule, DEVICE-GEN.md
+# stage 11): a refused page (the system heap, the page pool or the
+# collector's tables; also after the last old page's tail was reopened,
+# heap-quota-rust-gen-grow) not a bound under any rule: a trusted heap may
+# sweep under rules 0 and 1 (a sandboxed heap too: the next property).
 gc_rebuild_mutant gc-rebuild-sweep-nopage ILP32 32 GC_REBUILD_SWEEP \
-  "policy: a collection that tries hard, is for another process or is at a bound (floor, growth mark, refused page or allocation, quota) compacts" \
-  "  } else if (why == WHY_FLOOR || why == WHY_NOPAGE || why == WHY_OOM ||" \
+  "policy: a trusted heap at a bound the bound rule keeps (floor, refused allocation, quota; the growth mark under rule 0; a refused page under rules 0 and 1) compacts" \
+  "  } else if (why == WHY_FLOOR || (refused_page && rule < 2) || why == WHY_OOM ||" \
   "  } else if (why == WHY_FLOOR || why == WHY_OOM ||"
+# policy (the bound rule): a trusted heap under rule 0 does not keep the
+# growth mark either (rule 0 read as rule 1 for trusted heaps only; the
+# sandboxed heaps keep it: review of the bound rule, B1).
+gc_rebuild_mutant gc-rebuild-sweep-mark-rule ILP32 32 GC_REBUILD_SWEEP \
+  "policy: a trusted heap at a bound the bound rule keeps (floor, refused allocation, quota; the growth mark under rule 0; a refused page under rules 0 and 1) compacts" \
+  "    rule = rust_sweep_bound_rule();" \
+  "    rule = rust_sweep_bound_rule() == 0 ? 1 : rust_sweep_bound_rule();"
+# policy (the bound rule): the rule applied to sandboxed heaps too (the
+# sandbox guarantee's quota and floor clauses rest on their compactions).
+gc_rebuild_mutant gc-rebuild-sweep-sandbox-rule ILP32 32 GC_REBUILD_SWEEP \
+  "policy: a sandboxed heap at a bound (floor, growth mark, refused page or allocation, quota) compacts" \
+  "  if (owner != null && !owner->policy()->is_untrusted()) {" \
+  "  if (owner != null) {"
+# policy (the bound rule, review A6): the system process's heap relaxed
+# like a trusted container's although its tails do not count as waste
+# (these jobs compile no generations: they never count).
+gc_rebuild_mutant gc-rebuild-sweep-system-rule ILP32 32 GC_REBUILD_SWEEP \
+  "policy: the system process's heap at a bound (floor, growth mark, refused page or allocation, quota) compacts unless its tails count as waste" \
+  "    if (rust_gc_kind(owner) == PrimitivePolicy::SYSTEM && !system_tails) rule = 0;" \
+  "    if (false) rule = 0;"
 # pages (two pages): the kept page of top 0 freed as well.
 gc_rebuild_mutant gc-rebuild-sweep-two-spare ILP32 32 GC_REBUILD_SWEEP_TWO \
   "pages: every other page freed exactly once, no kept page" \
@@ -418,6 +447,20 @@ gc_rebuild_mutant gc-rebuild-evac-policy ILP32 32 GC_REBUILD_EVAC \
   "policy: unless forced, an evacuation only at the minimum size and when rust_evac_room leaves two pages" \
   "waste >= ebound && rust_evac_room() >= 2 * TOIT_PAGE_SIZE) {" \
   "waste >= ebound) {"
+# policy (the bound rule, DEVICE-GEN.md stage 11): a trusted heap's
+# collection right after a refused page (rule 2 lets it past the bounds) may
+# evacuate, asking the system heap for target pages right after it refused
+# one.
+gc_rebuild_mutant gc-rebuild-evac-nopage ILP32 32 GC_REBUILD_EVAC \
+  "policy: no evacuation right after a refused page" \
+  "    if (ediv != 0 && !refused_page && waste >= ebound" \
+  "    if (ediv != 0 && waste >= ebound"
+# policy (the bound rule): the forced evacuation (TOIT_SANDBOX_GC_SWEEP_FORCE
+# =evacuate) right after a refused page (review of the bound rule, B1).
+gc_rebuild_mutant gc-rebuild-evac-nopage-forced ILP32 32 GC_REBUILD_EVAC \
+  "policy: no evacuation right after a refused page" \
+  "    if (force == 3 && rust_evac_ && !refused_page) reason = SWEEP_EVAC;" \
+  "    if (force == 3 && rust_evac_) reason = SWEEP_EVAC;"
 # The target pages, one page and one free slot (slow tier: the -target
 # configuration, where a target page is added). Each must violate exactly
 # its property (the review of EVACUATE.md 9.8, findings B1, B2, B5).

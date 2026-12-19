@@ -214,6 +214,19 @@ static uword tused_h[NP];
 // one), the live words it returned.
 static bool sweep_called;
 static uword sweep_live_h;
+// The bound rule (rust_sweep_bound_rule, DEVICE-GEN.md stage 11): its value
+// 0 .. 2, fixed per run; the state its properties name (main): the
+// collection tries hard, is for another process (its process suspended),
+// the heap is sandboxed, at a bound the rule keeps for it, at any bound
+// (the floor, the growth mark, a refused page or allocation, the quota),
+// after a refused page (WHY_NOPAGE).
+static int rule_h;
+// system_g: the heap is the system process's, which keeps every bound
+// unless its old pages' tails count as waste (never in these jobs: they
+// compile rust_sweep_decide without generations; review of the bound rule,
+// A6).
+static bool hard_g, other_g, untrusted_g, system_g, kept_bound_g, any_bound_g, nopage_g;
+static void check_bound_rule(bool evac);
 #endif
 // The table's pages: the heap's nf_h pages and, in the evacuation mode, the
 // target pages added before the call (nf_t = nf_h + added_h).
@@ -506,6 +519,9 @@ static Chunk* rust_pool_take(Space* owner) {
 }
 #endif
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+// The bound rule: fixed per run (main); its diagnostic counter: nothing.
+static int rust_sweep_bound_rule() { return rule_h; }
+static void rust_sweep_count_relaxed(int, bool, int) {}
 // The sweep mode's knobs (any value) and counters (nothing).
 static uword rust_sweep_waste_div() {
   uword div = nondet_ulong();
@@ -931,8 +947,7 @@ static void admit_check() {
 static void check_policy() {
   TwoSpaceHeap& h = heap_under_test;
   bool evac = h.rust_sweep_reason_ == SWEEP_EVAC;
-  CXXV_ASSERT(!(sweep_called || evac_called) || !(try_hard_h || at_bound_h),
-              "policy: a collection that tries hard, is for another process or is at a bound (floor, growth mark, refused page or allocation, quota) compacts");
+  check_bound_rule(evac);
   CXXV_ASSERT(!evac || (!try_hard_h && !at_bound_h && h.rust_evac_),
               "policy: an evacuation is never chosen on try-hard, for another process, at a bound or the quota, outside an evacuate mode");
   CXXV_ASSERT(!evac || force_h == 3 || (size_before >= min_h && room_before >= 2 * TOIT_PAGE_SIZE),
@@ -954,6 +969,32 @@ static void evac_prune() {
 #endif
 
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+// The policy's guarantees under the bound rule (rust_sweep_decide; SWEEP.md
+// 6.1 and EVACUATE.md 9.8 as amended in DEVICE-GEN.md stage 11), for the
+// rule's every value: a collection that sweeps or evacuates [kind] neither
+// tries hard (so the retry loops' try-hard attempt, after which alone a
+// heap is refused, compacts), nor is made for another process, nor (a
+// trusted heap) is at a bound the rule keeps, nor (a sandboxed heap) is at
+// any bound; no evacuation right after a refused page.
+static void check_bound_rule(bool evac) {
+  bool kind = sweep_called;
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  kind = kind || evac_called || evac;
+#endif
+  CXXV_ASSERT(!kind || !hard_g,
+              "policy: a collection that tries hard compacts");
+  CXXV_ASSERT(!kind || !other_g,
+              "policy: a collection for another process compacts");
+  CXXV_ASSERT(!kind || untrusted_g || !kept_bound_g,
+              "policy: a trusted heap at a bound the bound rule keeps (floor, refused allocation, quota; the growth mark under rule 0; a refused page under rules 0 and 1) compacts");
+  CXXV_ASSERT(!kind || !untrusted_g || !any_bound_g,
+              "policy: a sandboxed heap at a bound (floor, growth mark, refused page or allocation, quota) compacts");
+  CXXV_ASSERT(!kind || !system_g || !any_bound_g,
+              "policy: the system process's heap at a bound (floor, growth mark, refused page or allocation, quota) compacts unless its tails count as waste");
+  CXXV_ASSERT(!evac || !nopage_g,
+              "policy: no evacuation right after a refused page");
+}
+
 // The properties after a sweep (the PROPOSED assumption
 // sandbox_gc_sweep_verdicts, S1-S6, verified/gc/SWEEP.md section 6), by group:
 //   results: every root slot holds the value at its position (S1); the
@@ -1281,14 +1322,28 @@ int main() {
   int state_h = nondet_int();
   CXXV_ASSUME(0 <= state_h && state_h <= Process::SUSPENDED_AWAITING_GC);
   sandbox.state_ = static_cast<Process::State>(state_h);
-  // The bounds at which the policy must compact (rust_sweep_decide): a
-  // collection for another process, the floor, a refused page or external
-  // allocation, the system below the growth mark, the quota.
-  bool at_bound = sandbox.is_suspended() || (floor_h > 0 && free_h < floor_h + headroom_h) ||
-                  why_h == WHY_FLOOR || why_h == WHY_NOPAGE || why_h == WHY_OOM ||
-                  heap->last_allocation_result_ == ObjectHeap::ALLOCATION_OUT_OF_MEMORY ||
-                  (heap->max_heap_size_ != 0 &&
-                   space.size() + ext + TOIT_PAGE_SIZE > static_cast<uword>(heap->max_heap_size_));
+  // The bound rule's value, any, fixed per run.
+  rule_h = nondet_int();
+  CXXV_ASSUME(0 <= rule_h && rule_h <= 2);
+  // The bounds (rust_sweep_decide): the floor, a refused page or external
+  // allocation, the system below the growth mark, the quota; those the
+  // bound rule keeps for a trusted heap (rule 0: all; rule 1: all but the
+  // growth mark; rule 2: also not a refused page); a sandboxed heap's: all.
+  // With a collection for another process: the bounds at which the policy
+  // must compact (at_bound, the evacuation properties' check_policy).
+  bool below_mark = floor_h > 0 && free_h < floor_h + headroom_h;
+  bool quota_bound = heap->max_heap_size_ != 0 &&
+                     space.size() + ext + TOIT_PAGE_SIZE > static_cast<uword>(heap->max_heap_size_);
+  bool fixed_bound = why_h == WHY_FLOOR || why_h == WHY_OOM ||
+                     heap->last_allocation_result_ == ObjectHeap::ALLOCATION_OUT_OF_MEMORY || quota_bound;
+  untrusted_g = policy.is_untrusted();
+  system_g = policy.kind_ == PrimitivePolicy::SYSTEM;
+  other_g = sandbox.is_suspended();
+  nopage_g = why_h == WHY_NOPAGE;
+  any_bound_g = fixed_bound || below_mark || nopage_g;
+  kept_bound_g = fixed_bound || (below_mark && rule_h < 1) || (nopage_g && rule_h < 2);
+  bool at_bound = other_g || (untrusted_g ? any_bound_g : kept_bound_g);
+  (void) at_bound;
 #endif
 #ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
   // The evacuation mode: an evacuate mode or a sweep mode of the evacuation
@@ -1320,10 +1375,16 @@ int main() {
   try_hard_h = try_hard;
   at_bound_h = at_bound;
 #endif
+#ifdef TOIT_SANDBOX_RUST_GC_SWEEP
+  hard_g = try_hard;
+#endif
   space_heap.collect(try_hard);
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
-  CXXV_ASSERT(!sweep_called || !(try_hard || at_bound),
-              "policy: a collection that tries hard, is for another process or is at a bound (floor, growth mark, refused page or allocation, quota) compacts");
+#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
+  check_bound_rule(space_heap.rust_sweep_reason_ == SWEEP_EVAC);
+#else
+  check_bound_rule(false);
+#endif
   if (calls == 0) {
     CXXV_ASSERT(space_heap.copying_waste_ == before_waste,
                 "failure: a collection without its tables changes nothing and reports the failure");

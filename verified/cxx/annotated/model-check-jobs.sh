@@ -510,7 +510,7 @@ slow gc-rebuild-sweep-three/ILP32                  10 10800
 # 1709 s, 4.9 GB; -target/LP64 8294 s, 10.3 GB; -two/ILP32 2034 s, 7.0 GB;
 # -two/LP64 26904 s, 15.9 GB (18.5 virtual).
 slow gc-rebuild-evac/ILP32                         6  2400
-for gc_rebuild_mutant in roots nodes pages admit waste moved policy; do
+for gc_rebuild_mutant in roots nodes pages admit waste moved policy nopage nopage-forced; do
   slow "gc-rebuild-evac-$gc_rebuild_mutant/ILP32" 6 1800
 done
 # evac/LP64: peak 8.10 GB virtual of 10 (e5-review; 8.09 in gen-package's
