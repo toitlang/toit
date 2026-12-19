@@ -2899,3 +2899,98 @@ A (`me-y0a25+ms.fs.pd`, the sections 41-42 configuration, with and without
 section 28/29 (the restart's fix is the same code), and the per-phase cycles
 of an aging minor collection (section 32); on the C6, `me-y0a25`, A and B
 (sections 4 and 16). The non-aging configurations need no re-run.
+
+# Stage 10: collections handed to a scheduler thread, and the 512-entry mark stack (branch `gc/off-thread`)
+
+Branch `gc/off-thread` (from `gc/consolidated-slow` d47f4ebe4, merged with
+`wip/collector-proofs` 639d8c5e5: `ExternalThreadScope`). Stage 9
+(sections 45-51) is on `gc/consolidated-device`; its numbers are cited
+from there. Measurement firmware from the local branch
+`gc/off-thread-measure` = this branch + the two image-placement commits of
+`fix/image-cache-offset` (as stage 9: 56c634f3d, 94851b597; every program
+image at 5 KB within the classic ESP32's 16 KB cache way). A SIDE branch;
+every trusted text stays PROPOSED. Durable copy, scripts, logs:
+`opentoit-sandbox-artifacts/gc-gen-device/off-thread/` (`DESIGN.md`: the
+hand-off's design, deadlock analysis and proof plans).
+
+## 52. The hand-off [code]
+
+Common code, every collector: `Scheduler::gc_on_scheduler_thread()`
+(src/scheduler.{h,cc}). A thread that is not a scheduler thread posts a
+request, wakes the idle scheduler threads and preempts the processes the
+busy ones run, and waits; a scheduler thread's loop (`Scheduler::run`,
+between two processes) runs the same `gc(null, malloc_failed=true,
+try_hard=true)` the requester ran before (`serve_gc_request`, one at a
+time; tickets: a collection that starts after a request serves it). The
+wait is bounded: no scheduler thread took the request within 1 s, or it is
+not finished within 3 s: the call returns false and the caller's retry of
+its allocation fails (null, as mbedTLS's own calloc; the BLE callbacks'
+`kBleMallocFailed` paths; NULL / `TOIT_ERR_OOM` from the C API). On a
+scheduler thread, before the first one runs and at exit: in place, as
+before. Callers moved: `BleCallbackScope::gc` (NimBLE host), the mbedTLS
+hook `tagging_mbedtls_calloc` on a VM thread (TLS thread; NimBLE host under
+LE-SC pairing), `toit_gc` and through it the C API's allocation wrappers
+and OOM retries (a task of an external component). Not moved: `toit_gc`
+when `OS::prepare_timed_wait()` cannot allocate the wait resources (no
+bounded wait possible: it collects the idle processes in place, as
+before); the hook on a task without a Toit `Thread` (never collected).
+Semantic change, one: if every scheduler thread is blocked on a lock the
+requester holds (a BLE primitive waiting for the BLE lock that the
+callback holds; the C6 has one scheduler thread), the request is not taken
+and the allocation fails after 1 s, where the in-place collection
+collected the other processes after its 1 s preemption wait. Deadlock
+free: the collection takes no lock a requester can hold (levels 0-1: the
+BLE group mutex, the TLS mutex; the collector takes the scheduler (2) and
+heap (6) locks), and every wait is bounded. Details: `DESIGN.md`.
+
+Tests: host ctests (default build) external/messaging/RPC/TLS 49/49, the
+foreign-thread ctest 30/30 and a new one,
+`tests/ctest/external-gc-hand-off-toit-run-test.c` (four foreign threads
+call `toit_gc` and `toit_malloc` 20 times each, at once, while the Toit
+process is idle or busy; a call that is not served within 1 s fails the
+test), 25/25; in `build/host-all` with `rust-minor-evacuate-all` and
+`TOIT_SANDBOX_GC_VERIFY=1`: the sandbox ctests 215/216 (the one failure
+`cli/large-array-chain-snapshot`'s 120 s timeout, also alone, at a load
+average of 94 on the machine; it does not use the C API or the threads
+changed here), external/messaging/RPC/TLS 50/50, the hand-off and
+foreign-thread ctests 20/20 each.
+
+## 53. Firmware, method, mishaps [done]
+
+`scripts/build-s10.sh`, `build-s10c.sh` (one build tree per target,
+deleted after the target). Configurations (the knob strings of stage 9):
+default `f2st`; A = `x-me-y0a25+ms.fs.pd@ysTkuF`; **A512** = A +
+`mark-stack-512`; **C** = A + `page-guess` + `page-shift` + `page-bracket`
++ `mark-stack-512`. Every firmware has the hand-off; `nh-` = MEASUREMENT
+ONLY `scripts/nh.patch` (no hand-off: the code before this stage). Stack
+firmware: `stk-` / `stknh-` (`scripts/stk.patch`, `stknh.patch`; no
+statistics, `xn-`). Method as stage 9: gendrv (six trusted workloads, dl90,
+the sandboxed gcload workloads), 3 runs per firmware and board (the first
+after a full erase and flash), classic ESP32 e1 and e2, C6
+`...5959032636` (`gendrv-c6`, ballast to 128 KB free); stack runs on e1,
+e2 and the C6 USB-JTAG board (`stkdrv`: gendrv + a passive BLE scan loop
+whose callbacks force a collection at most every 400 ms, + the `gcstk`
+task calling `toit_gc()` from a plain FreeRTOS task every 1.5 s).
+
+Mishaps (no board harm; logs in `logs/discarded/` with a README): (1) the
+first "no hand-off" patch was broken (a perl substitution inserted a dead
+global instead of changing the line): those `noho-`/`stknoho-` firmware had
+the hand-off; rebuilt as `nh-`/`stknh-`, every number here is from the
+fixed ones. (2) A `cmake .` in `build/host` replaced the SDK's pinned
+version string; envelopes made meanwhile were rejected by the firmware
+tool (A512 rebuilt; `scripts/sdkpin.sh`). (3) The C6 stack firmware of
+the proved configurations do not fit the C6's default app partition with
+the driver (1,902,976 > 1,900,544 B): run with the test partitions
+(`TESTPARTS=1`); a run after the failed flash ran the previous firmware
+and was discarded (`run-gen2.sh` now stops after a failed flash).
+
+## 54. Stacks before and after [measured]
+
+STACK-DEPTH.md section 8 (the table; `logs/measured-*.md`). In short,
+least free stack of the 4 KB NimBLE host task with BLE callbacks that
+collect: classic ESP32 C++ 1,760-1,792 -> **2,768**, A 1,168-1,216 ->
+**2,768**, A512 / C (in place: overflow, section 7) -> **2,768**; C6 C++
+2,464 -> 3,071, A 1,856 -> 3,071. The foreign task (`gcstk`): 1,488-2,176
+bytes of collection -> 558. The scheduler threads: unchanged by the
+hand-off (C++ 4.6 KB, A 3.9-4.0 KB free); with the 512-entry mark stack
+1,920-2,192 bytes free on the classic ESP32, 2,672-2,784 on the C6.
