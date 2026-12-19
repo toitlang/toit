@@ -701,6 +701,20 @@ bool Scheduler::gc_on_scheduler_thread() {
     for (SchedulerThread* thread : threads_) {
       if (thread == current) here = true;
     }
+    if (!here && gc_cross_processes_) {
+      // A collection of every process is under way (an interpreter's that
+      // tries hard, or a requested one). In place, this call did nothing
+      // then (gc() finds the barrier taken). Waiting for that collection
+      // instead of a new one keeps the caller's wait, and the locks it holds
+      // meanwhile (the BLE callbacks hold the BLE lock), at one collection.
+      int64 deadline = OS::get_monotonic_time() + GC_HAND_OFF_TOTAL_US;
+      while (gc_cross_processes_) {
+        int64 now = OS::get_monotonic_time();
+        if (now >= deadline || has_exit_reason()) return false;
+        OS::wait_us(gc_condition_, deadline - now);
+      }
+      return true;
+    }
     if (!here) {
       // A collection that starts after this point serves this request: the
       // one numbered [ticket], or any later one.

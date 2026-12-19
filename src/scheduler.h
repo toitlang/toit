@@ -173,7 +173,9 @@ class Scheduler {
   // gc(null, true, true) (every idle or preempted process, trying hard),
   // but on a scheduler thread: the caller posts a request, wakes or
   // preempts the scheduler threads, and waits until a scheduler thread has
-  // run a collection that started after the request. So the collection
+  // run a collection that started after the request (or, if a collection
+  // of every process is under way when it asks, until that one finished:
+  // in place, the call did nothing then). So the collection
   // needs a scheduler thread's stack, not the caller's. The wait is
   // bounded: if no scheduler thread takes the request within
   // GC_HAND_OFF_TAKE_US (all of them busy in primitives, for example one
