@@ -354,17 +354,6 @@ class Scheduler {
   // Number of OS threads that we're waiting for to be preempted for GC.
   int gc_waiting_for_preemption_;
 
-  // A collection requested by gc_on_scheduler_thread that no scheduler
-  // thread has started yet.
-  bool gc_request_pending_ = false;
-  // A scheduler thread is running a requested collection.
-  bool gc_request_serving_ = false;
-  // Threads waiting in gc_on_scheduler_thread.
-  int gc_request_waiters_ = 0;
-  // Requested collections started / finished (wrapping counters).
-  uint32 gc_requests_started_ = 0;
-  uint32 gc_requests_finished_ = 0;
-
   int num_processes_;
   int next_group_id_;
   int next_process_id_;
