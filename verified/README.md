@@ -26,6 +26,7 @@ directory of this repository.
 | `TRUSTED.toml` | Allowlist of every place where code is trusted instead of proven. |
 | `THEOREMS.txt` | Generated list of what the crates claim, for review. |
 | `RLIMIT.toml` | The proofs' resource margin: the threshold share of its rlimit no verified function may exceed in any Verus invocation of the gate, and the reviewed exceptions. |
+| `VERUS-PIN` | The Verus release the proofs are checked with (version, archive SHA-256, toolchain, vstd); `tools/verus_pinned.sh` locates it (below). |
 | `tools/` | Toit tools (a Toit project; `make download-packages` installs its packages): the escape-hatch scanner `trust_audit.toit` used by `check.sh` (regression test: `tools/tests/trust_audit_test.sh`), the test drivers and their shared `harness.toit`. Run them with `toit run verified/tools/NAME.toit -- ARGS`. |
 
 ## The gate: `verified/check.sh`
@@ -45,9 +46,9 @@ It fails (non-zero exit) unless:
    core with Cargo's default features, as the ctest `verified_core_verify`
    runs it) and `verus-gc` (the collector, both widths). All of them prove
    against one vstd: the crates.io version the lock files pin, with its
-   `alloc` feature, verified by the same Verus and Z3
-   (`tools/verus_target.sh`; docs/sandbox-guarantee.md section 2.1 lists
-   the invocations). Verified-item counts and times are printed. Then
+   `alloc` feature, verified by the same Verus and Z3 (the release
+   `VERUS-PIN` pins, below; `tools/verus_target.sh`;
+   docs/sandbox-guarantee.md section 2.1 lists the invocations). Verified-item counts and times are printed. Then
    section `rlimit-margin` (`tools/rlimit_margin.sh`) reads the
    per-function resource use of all of them (Verus' JSON output) and fails
    when a function used more than the threshold share of its rlimit
@@ -126,6 +127,83 @@ Reported, never failing: allowlisted items that `core/TRUSTED.md` (or
 spec fns, proof fns with an empty body and a non-trivial `ensures`,
 `#[verifier::rlimit]` overrides. `THEOREMS.txt` is rewritten on every run;
 commit it, and review its diff, whenever it changes.
+
+## The Verus pin: `VERUS-PIN`
+
+The proofs are checked with one Verus release, pinned in `VERUS-PIN`: its
+version (`0.2026.11.02.8bf68ee`), the release archive's name, SHA-256 and
+URL (the asset of the GitHub release `release/VERSION` of
+verus-lang/verus), the archive's top directory, the Rust toolchain the
+release needs (its `version.json`: `1.99.1`), the Z3 it ships (4.16.0) and
+the crates.io vstd the crates' `Cargo.lock` files pin. Every use of Verus
+in the repository runs that release: `check.sh` (all sections; its `ieee`
+section uses the release's Z3), `gc/check.sh`, `tools/verus_target.sh`,
+`tools/rlimit_margin.sh`, `tools/proof_stress.sh`, the `verus-trial` job
+of `cxx/annotated/run.sh` and the ctest `verified_core_verify`
+(`cargo verus verify`). A `verus` of another version on the `PATH` (a
+system update of the `verus-bin` package, for example) is never used.
+
+`tools/verus_pinned.sh` prints the release's directory (`--run CMD ...`
+runs CMD with it first on the `PATH` and `VERUS_Z3_PATH` its Z3). It takes,
+in this order:
+
+1. `$TOIT_VERUS_DIR`, if set; its `verus --version` must be the pinned
+   version, else the script fails (it never falls back silently);
+2. the directory of the `verus` on the `PATH` (links resolved), if it
+   reports the pinned version;
+3. the cache `${TOIT_VERUS_CACHE:-${XDG_CACHE_HOME:-~/.cache}/toit-sandbox/verus}/VERSION`,
+   shared by all worktrees (about 133 MB per version). When it is missing
+   it is filled once, under a lock, from the first available archive:
+   `$TOIT_VERUS_ARCHIVE`; the AUR package's download in
+   `~/.cache/yay/verus-bin/`; a download of the pinned URL (not with
+   `TOIT_VERUS_OFFLINE=1`). The archive's SHA-256 is checked against the
+   pin before it is unpacked (an archive named by `TOIT_VERUS_ARCHIVE` or
+   downloaded with another hash is refused); it is unpacked beside the
+   cache entry and renamed into place.
+
+It also checks that the pinned Rust toolchain is installed. When it fails,
+its message names the pin, the `verus` on the `PATH` and how to provide
+the archive. `verus_target.sh` builds each per-target installation
+(`build/verus-TARGET`) from that directory (its stamp holds the version
+and the directory) and fails when a crate's `Cargo.lock` pins another vstd
+than `VERUS-PIN`. Section `verus-pin-self-test` (`verus_pinned.sh
+--self-test`) checks the order and the refusals with fake releases and
+archives in temporary caches. Old cache entries are not removed
+automatically: delete `~/.cache/toit-sandbox/verus/OLD-VERSION` by hand.
+
+To move to a newer Verus release:
+
+1. Take the release's x86-64 Linux asset
+   (`https://github.com/verus-lang/verus/releases/download/release/VERSION/verus-VERSION-x86-linux.zip`),
+   compute its SHA-256 and compare it with an independent record (the
+   AUR package `verus-bin`'s `sha256sums` for that version). Read its
+   `verus-x86-linux/version.json` for the toolchain and run its `z3
+   --version`.
+2. Update `VERUS-PIN` (version, archive, sha256, url, toolchain, z3, vstd)
+   and, in every crate (`core`, `spec`, `gc`, `gc/nopanic`, `vmverify`,
+   `vmverify/staticlib`, `certdiff`), the versions of `vstd` and its companions
+   (`verus_builtin`, `verus_builtin_macros`, `verus_state_machines_macros`,
+   `verus_syn`, `verus_prettyplease`) in `Cargo.lock` to the crates.io
+   release published with it (`cargo update -p vstd --precise
+   0.0.0-YYYY-MM-DD-HHMM`; the vstd of a release is named after its date,
+   one or two days before the release's own). Install the toolchain and
+   its i686 target (`rustup toolchain install T; rustup +T target add
+   i686-unknown-linux-gnu`).
+3. Run the whole gate (`verified/gate.sh`) and `check.sh --only
+   proof-stress`. Expect to break: vstd's API (renamed or moved lemmas,
+   broadcast groups, `prelude` items the `verus!` macro expands to: the
+   2026-12-13 release does not compile the 2026-11-01 vstd), proofs that
+   need more or other hints and functions closer to their rlimit
+   (`RLIMIT.toml`), the attribute list of `tools/trust_audit.toit`
+   ("checked against Verus 0.2026.11.02") and the `--no-cheating` output
+   the audit cross-checks (its fixtures in `tools/tests/trust_audit/`),
+   the JSON output `check.sh`, `rlimit_margin.sh` and `proof_stress.sh`
+   read. `THEOREMS.txt` must not change except where a proof was changed
+   on purpose.
+4. The verification epoch does not depend on the Verus version (toolchains
+   are not among its inputs; `verification-epoch.cmake`), but
+   docs/sandbox-guarantee.md section 2.1 names the version: that is an
+   in-force text, changed by its review process in the same change.
 
 ## Escape-hatch kinds (`kind` in `TRUSTED.toml`)
 

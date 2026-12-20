@@ -31,7 +31,7 @@
 #      recorded verification epoch is the one of the sources
 #      (verified/verification-epoch.cmake).
 #   3. With --tests: the self-tests of the audit, the resource-margin
-#      check, the no-Python check, the hot flash list check of the classic
+#      check, the Verus pin (verified/tools/verus_pinned.sh), the no-Python check, the hot flash list check of the classic
 #      ESP32 (toolchains/idf/components/toit/hot_flash_check.sh), the
 #      verification-epoch gate and the model-checker mutants' verdict
 #      (verified/cxx/annotated/mc-verdict-self-test.sh) and run.sh's job
@@ -101,7 +101,7 @@ done
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
 BASE_SECTIONS=(verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table no-python counter-access epoch)
-TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test no-python-self-test counter-access-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test no-python-self-test counter-access-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
@@ -191,18 +191,36 @@ build_locked() {
 #
 # All of them prove against one vstd: the crates.io sources the crates'
 # Cargo.lock pins, with the features Cargo resolves for the core (`alloc`),
-# verified by the same Verus executable and Z3 (verified/tools/
-# verus_target.sh builds that vstd for the direct invocations, one Verus
+# verified by the same Verus executable and Z3: the release verified/VERUS-PIN
+# pins, located by verified/tools/verus_pinned.sh (never another `verus`
+# on the PATH; use_pinned_verus puts its directory first on the PATH of
+# this process, so `verus`, `cargo verus` and its Z3 are the pinned ones;
+# verified/tools/verus_target.sh builds that vstd for the direct invocations, one Verus
 # installation per word width in build/verus-TARGET; cargo builds and
 # verifies it for verus-cargo).
 W64_TARGET=x86_64-unknown-linux-gnu
 WORD32_TARGET=i686-unknown-linux-gnu
-# The Verus installation for TARGET (verus_target.sh); its path on stdout.
+# The pinned Verus first on the PATH (once per process); VERUS_PINNED_DIR
+# and VERUS_PINNED_VERSION. Returns non-zero (the reason on stderr) when it
+# cannot be located. Call it directly, not in a command substitution.
+VERUS_PINNED_DIR=""
+VERUS_PINNED_VERSION="(not located)"
+use_pinned_verus() {
+  [ -n "$VERUS_PINNED_DIR" ] && return 0
+  local dir
+  dir="$("$VERIFIED/tools/verus_pinned.sh")" || return 1
+  VERUS_PINNED_DIR="$dir"
+  VERUS_PINNED_VERSION="$("$VERIFIED/tools/verus_pinned.sh" --version)"
+  PATH="$dir:$PATH"
+  # Verus takes its solver from VERUS_Z3_PATH when that is set: the
+  # release's own.
+  VERUS_Z3_PATH="$dir/z3"
+  export PATH VERUS_Z3_PATH
+}
+
+# The Verus installation for TARGET (verus_target.sh: the pinned Verus with
+# vstd built for TARGET); its path on stdout.
 pinned_verus() {
-  if ! command -v verus > /dev/null; then
-    echo "verus is not installed" >&2
-    return 1
-  fi
   # verus_target.sh builds into the checkout's build directory; one at a
   # time (sections running in parallel, two gate runs of one checkout).
   mkdir -p "$REPO/build"
@@ -283,7 +301,8 @@ verify_crate() {  # WIDTH NAME
 }
 
 sec_verus() {
-  section "Verus ($(verus --version 2>/dev/null | sed -n 's/^ *Version: //p')), 64-bit words ($W64_TARGET)"
+  use_pinned_verus
+  section "Verus ($VERUS_PINNED_VERSION), 64-bit words ($W64_TARGET)"
   if ! command -v jq > /dev/null; then
     fail "Verus: jq is not installed (it reads Verus' JSON output)"
     return
@@ -318,7 +337,8 @@ sec_verus() {
 # cfg'd constants of layout.rs). This is the proof for the 32-bit host and
 # the riscv32 devices.
 sec_verus32() {
-  section "Verus, 32-bit words ($WORD32_TARGET)"
+  use_pinned_verus
+  section "Verus ($VERUS_PINNED_VERSION), 32-bit words ($WORD32_TARGET)"
   if ! command -v jq > /dev/null; then
     fail "Verus: jq is not installed (it reads Verus' JSON output)"
     return
@@ -345,10 +365,16 @@ sec_verus32() {
 # results are removed first), so that their JSON output is complete.
 sec_verus_cargo() {
   section "Verus via Cargo (cargo verus verify on verified/core)"
-  if ! command -v cargo-verus > /dev/null; then
-    fail "cargo-verus is not installed"
+  # The pinned release's cargo-verus (first on the PATH), never another.
+  if ! use_pinned_verus; then
+    fail "Verus via Cargo: the pinned Verus cannot be located (verified/tools/verus_pinned.sh, see above)"
     return
   fi
+  if [ "$(command -v cargo-verus)" != "$VERUS_PINNED_DIR/cargo-verus" ]; then
+    fail "Verus via Cargo: cargo-verus is $(command -v cargo-verus), not the pinned $VERUS_PINNED_DIR/cargo-verus"
+    return
+  fi
+  echo "cargo-verus: $VERUS_PINNED_DIR/cargo-verus (Verus $VERUS_PINNED_VERSION)"
   if ! command -v jq > /dev/null; then
     fail "Verus: jq is not installed (it reads Verus' JSON output)"
     return
@@ -396,6 +422,7 @@ sec_verus_cargo() {
 # output here, for section rlimit-margin).
 sec_verus_gc() {
   section "Verus on the collector (verified/gc/check.sh --only verus,verus32)"
+  # (gc/check.sh locates the pinned Verus itself, through verus_target.sh.)
   if ! "$VERIFIED/gc/check.sh" --only verus,verus32 --json-dir "$LOGS" > "$LOGS/gc-verus.log" 2>&1; then
     cat "$LOGS/gc-verus.log"
     fail "Verus on the collector (verified/gc/check.sh)"
@@ -452,8 +479,9 @@ sec_audit() {
   section "Escape-hatch audit"
   # The cross-check with Verus' detector: the `verus --no-cheating` logs
   # section `verus` wrote (core-split's under the crate name `core` too).
+  # Required whenever the pinned Verus is available here.
   local args=("${AUDIT_ARGS[@]}") c
-  if command -v verus > /dev/null; then
+  if use_pinned_verus; then
     for c in "${CRATES[@]}"; do
       if [ ! -f "$LOGS/$c.nocheat.log" ]; then
         fail "escape-hatch audit: no verus --no-cheating log of $c in $LOGS (run section verus first, with the same --logs)"
@@ -461,6 +489,8 @@ sec_audit() {
       fi
       args+=(--verus-no-cheating-log "${c%-split}=$LOGS/$c.nocheat.log")
     done
+  else
+    echo "note: no pinned Verus here: no cross-check with verus --no-cheating"
   fi
   if ! tools_ready; then
     fail "escape-hatch audit: cannot run verified/tools/trust_audit.toit"
@@ -572,10 +602,15 @@ sec_epoch() {
 
 sec_ieee() {
   section "IEEE binary64 specification checks"
-  local z3_bin="${VERUS_Z3_PATH:-$(command -v z3)}" query result
-  if [ -z "$z3_bin" ] && command -v verus >/dev/null; then
-    z3_bin="$(dirname "$(realpath "$(command -v verus)")")/z3"
+  # The Z3 of the pinned Verus release (the one its proofs use), else
+  # VERUS_Z3_PATH or a z3 on the PATH.
+  local z3_bin query result
+  if use_pinned_verus; then
+    z3_bin="$VERUS_PINNED_DIR/z3"
+  else
+    z3_bin="${VERUS_Z3_PATH:-$(command -v z3)}"
   fi
+  echo "Z3: $z3_bin ($("$z3_bin" --version 2> /dev/null))"
   for query in "$VERIFIED"/spec/tests/binary64-*.smt2; do
     if result=$("$z3_bin" "$query") && [ "$result" = unsat ]; then
       echo "$(basename "$query") passed"
@@ -600,6 +635,18 @@ sec_rlimit_margin_self_test() {
   # verdicts.
   if ! "$VERIFIED/tools/rlimit_margin.sh" --self-test; then
     fail "resource-margin check self-test"
+  fi
+}
+
+# The locator of the pinned Verus (verified/tools/verus_pinned.sh): a verus
+# of another version first on the PATH, a TOIT_VERUS_DIR of another
+# version, an archive whose SHA-256 differs from the pin, an empty cache
+# offline without an archive, a fake archive unpacked once by two
+# concurrent runs (temporary caches; the shared cache is only read).
+sec_verus_pin_self_test() {
+  section "Verus pin self-test (verified/tools/verus_pinned.sh --self-test)"
+  if ! "$VERIFIED/tools/verus_pinned.sh" --self-test; then
+    fail "Verus pin self-test (another Verus than the pinned one would be used, or an archive used unchecked)"
   fi
 }
 

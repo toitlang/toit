@@ -1,0 +1,42 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; version
+# 2.1 only.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# The license can be found in the file `LICENSE` in the top level
+# directory of this repository.
+
+# The Verus release that verifies the proofs. Every use of Verus in the
+# repository (verified/check.sh, verified/gc/check.sh, verified/tools/
+# verus_target.sh, the ctest verified_core_verify, ...) runs the executables
+# that verified/tools/verus_pinned.sh locates for this pin: a `verus` whose
+# `--version` is `version`, or the release archive below, unpacked once
+# into a cache shared by all worktrees after its SHA-256 is checked.
+# Moving to another release: verified/README.md, "The Verus pin".
+#
+# One `key = value` per line; read by verus_pinned.sh and verus_target.sh.
+version = 0.2026.11.02.8bf68ee
+# The release asset (x86-64 Linux) and its SHA-256: the AUR package
+# verus-bin 0.2026.11.02.8bf68ee-1 (its PKGBUILD's sha256sums) records the
+# same hash for the same URL.
+archive = verus-0.2026.11.02.8bf68ee-x86-linux.zip
+sha256 = f3a0119292df8855e4435da8130bee1873b0e6a60c306accf81a08ea687bba3c
+url = https://github.com/verus-lang/verus/releases/download/release/0.2026.11.02.8bf68ee/verus-0.2026.11.02.8bf68ee-x86-linux.zip
+# The archive's top-level directory (the executables, Z3, the prebuilt vstd).
+directory = verus-x86-linux
+# The Rust toolchain the release was built against (its version.json);
+# Verus runs rustc through rustup with it, so it must be installed.
+toolchain = 1.99.1-x86_64-unknown-linux-gnu
+# The Z3 the release ships (informational: the archive's hash covers it).
+z3 = 4.16.0
+# The crates.io vstd (and verus_builtin) the crates' Cargo.lock files pin:
+# built and verified from source by this Verus (verus_target.sh, section
+# verus-cargo). verus_target.sh fails when a lock file pins another one.
+vstd = 0.0.0-2026-11-01-0251
