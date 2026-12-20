@@ -181,7 +181,8 @@ void SemiSpace::flush()
 /*@ ensures self->top_ |-> top &*& (empty ? true : pointer((void **)top, 0)); @*/
 {
   if (!is_empty()) {
-    ASSERT(top_ < limit_);
+    ASSERT(top_ <= limit_);
+    ASSERT(top_ < limit_ || includes(top_));
     write_sentinel_at(top_);
   }
 }

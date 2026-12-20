@@ -50,8 +50,14 @@ void SemiSpace::update_base_and_limit(Chunk* chunk, uword top) {
 
 void SemiSpace::flush() {
   if (!is_empty()) {
-    // Set sentinel at allocation end.
-    ASSERT(top_ < limit_);
+    // Set sentinel at allocation end. The sentinel's word must be a word of
+    // a chunk of this space. The window normally ends at its chunk's end
+    // (top_ < limit_); the sandbox copying heap (src/sandbox_gc.cc) also
+    // closes it at a page's top (top_ == limit_: rust_gen_fresh_page, the
+    // last old page's used words are at most its words minus one) or cuts
+    // it below the chunk's end (copying_cut_window).
+    ASSERT(top_ <= limit_);
+    ASSERT(top_ < limit_ || includes(top_));
     write_sentinel_at(top_);
   }
 }

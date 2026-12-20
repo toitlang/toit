@@ -16,6 +16,7 @@ template <typename A, typename B> struct vf_same {
 };
 struct vf_probe_0 : ObjectHeap { static_assert((TOIT_PAGE_SIZE) == (32768), "TOIT_PAGE_SIZE"); static_assert(vf_same<decltype(TOIT_PAGE_SIZE), decltype(32768)>::value, "type of TOIT_PAGE_SIZE"); };
 struct vf_probe_1 : ObjectHeap { static_assert((_UNLIMITED_EXPANSION) == (((word)0x7fffffff)), "ObjectHeap__UNLIMITED_EXPANSION"); static_assert(vf_same<decltype(_UNLIMITED_EXPANSION), decltype(((word)0x7fffffff))>::value, "type of ObjectHeap__UNLIMITED_EXPANSION"); };
+struct vf_probe_2 : Space { static_assert((NEW_SPACE_PAGE) == (2), "NEW_SPACE_PAGE"); };
 static_assert((ObjectHeap::ALLOCATION_HIT_LIMIT) == (1), "ObjectHeap_ALLOCATION_HIT_LIMIT");
 static_assert((ObjectHeap::ALLOCATION_SUCCESS) == (0), "ObjectHeap_ALLOCATION_SUCCESS");
 }  // namespace toit

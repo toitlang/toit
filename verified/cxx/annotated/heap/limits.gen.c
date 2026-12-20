@@ -181,7 +181,7 @@ uword Space_size(Space *self)
   //@ open [f]chunk_chain(anchor, anchor, _, _);
   //@ close [f]chunk_chain(anchor, anchor, nil, 0);
   //@ restore_chain(f, done, first, anchor, anchor);
-  // ASSERT(Space_used(self) <= result): release build, not evaluated.
+  // ASSERT(((int)self->page_type_ == (int)NEW_SPACE_PAGE && ChunkList_first(&self->chunk_list_) != ChunkList_last(&self->chunk_list_)) || Space_used(self) <= result): release build, not evaluated.
   //@ close [f]space_size(self, bytes);
   return result;
 }
