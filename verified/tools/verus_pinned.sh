@@ -38,7 +38,8 @@
 # Usage: verified/tools/verus_pinned.sh                print the directory
 #        verified/tools/verus_pinned.sh --version      print the pinned version
 #        verified/tools/verus_pinned.sh --run CMD ARG...
-#                         run CMD with the directory first on the PATH
+#                         run CMD with the directory first on the PATH (and
+#                         VERUS_Z3_PATH its z3)
 #        verified/tools/verus_pinned.sh --self-test
 # Environment: TOIT_VERUS_DIR, TOIT_VERUS_CACHE, TOIT_VERUS_ARCHIVE,
 # TOIT_VERUS_OFFLINE (above); TOIT_VERUS_PIN, another pin file (the
@@ -340,7 +341,7 @@ case "${1:-}" in
     shift
     [ $# -gt 0 ] || die "--run needs a command"
     DIR="$(locate)"
-    PATH="$DIR:$PATH" exec "$@"
+    PATH="$DIR:$PATH" VERUS_Z3_PATH="$DIR/z3" exec "$@"
     ;;
   --self-test) self_test ;;
   -h|--help) sed -n '/^# Locates/,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;

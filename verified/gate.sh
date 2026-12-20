@@ -21,6 +21,7 @@
 #   host-sdk, asan-build, verus, verus32,      -
 #     verus-cargo, verus-gc,
 #     rlimit-margin-self-test, proof-stress-self-test,
+#     verus-pin-self-test,
 #     hot-flash-self-test,
 #     ieee, no-python, no-python-self-test,
 #     counter-access, counter-access-self-test,
@@ -146,6 +147,8 @@ declare -A DEPS=(
   [rlimit-margin]="~verus ~verus32 ~verus-cargo ~verus-gc"
   [rlimit-margin-self-test]=""
   [proof-stress-self-test]=""
+  # The Verus locator on fake releases and archives in temporary caches.
+  [verus-pin-self-test]=""
   # The self-test of the post-link check of the hot flash list (shell and
   # awk on planted inputs; no build).
   [hot-flash-self-test]=""
