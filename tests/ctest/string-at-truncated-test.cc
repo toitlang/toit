@@ -130,8 +130,9 @@ static void run(Program* program) {
   for (word length = 1; length <= 9; length++) test_truncated(process, length);
   test_truncated_inside(process);
   test_external(process);
-  group->remove(process);
+  group->begin_process_teardown(process);
   delete process;
+  group->finish_process_teardown();
   delete group;
 }
 

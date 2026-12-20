@@ -70,8 +70,9 @@ static Process* new_process(Program* program, ProcessGroup* group) {
 }
 
 static void delete_process(ProcessGroup* group, Process* process) {
-  group->remove(process);
+  group->begin_process_teardown(process);
   delete process;
+  group->finish_process_teardown();
 }
 
 static Object* call(Process* process, int index, std::initializer_list<Object*> args) {

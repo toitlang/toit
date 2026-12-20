@@ -54,8 +54,9 @@ static void os_error_in_new_process(Program* program, ProcessGroup* group) {
   if (is_string(value)) {
     EXPECT(strncmp(String::cast(value)->as_cstr(), "Failed to test the message: ", 28) == 0);
   }
-  group->remove(process);
+  group->begin_process_teardown(process);
   delete process;
+  group->finish_process_teardown();
 }
 
 static void run(Program* program) {
