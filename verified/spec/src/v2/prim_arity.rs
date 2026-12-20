@@ -271,7 +271,7 @@ pub const PRIM_TABLE: &[(&str, &[(&str, u8)])] = &[
         ("ota_begin", 2),
         ("ota_write", 1),
         ("ota_end", 2),
-        ("ota_state", 0),
+        ("ota_state", 1),
         ("ota_validate", 0),
         ("ota_rollback", 0),
         ("reset_reason", 0),
@@ -882,5 +882,11 @@ pub const PRIM_TABLE: &[(&str, &[(&str, u8)])] = &[
         ("start", 1),
         ("feed", 0),
         ("stop", 0),
+    ]),
+    ("zephyr", &[
+        ("reset_reason", 0),
+        ("supported_reset_reasons", 0),
+        ("prepare_poweroff", 2),
+        ("validate_sleep", 1),
     ]),
 ];
