@@ -1,0 +1,13 @@
+// Copyright (C) 2026 Toit contributors.
+import system.containers
+import net.tcp
+import .remote as remote
+
+connect raw/tcp.Socket host/string -> List:
+  image := (containers.images.filter: it.name == "handshaker").first
+  worker := containers.start image.id
+  try:
+    return remote.connect raw host
+  finally:
+    if worker.stop != 0: throw "PROVIDER_STOP_FAILED"
+    worker.close

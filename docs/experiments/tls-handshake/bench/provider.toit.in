@@ -1,0 +1,91 @@
+// Copyright (C) 2026 Toit contributors.
+import system.services
+import system
+import io
+import monitor
+import net
+import net.tcp
+import .api as api
+
+// Single active handshake. Every blocking read sends the buffered flight
+// to the caller, which replies with one complete TLS record.
+monitor Slot:
+  item := null
+  put value:
+    await: item == null
+    item = value
+  take:
+    await: item != null
+    v := item
+    item = null
+    return v
+
+class Wire implements tcp.Socket:
+  input/Input? := null
+  in -> Input: return input
+  constructor:
+    input = Input this
+  out/io.Buffer := io.Buffer
+  no-delay/bool := true
+  keep-alive/bool := false
+  request ::= Slot
+  response ::= Slot
+
+  send state:
+    data := out.bytes.copy
+    out.clear
+    response.put [data, state]
+
+  local-address -> net.SocketAddress: unreachable
+  peer-address -> net.SocketAddress: unreachable
+  mtu -> int: return 1500
+  read -> ByteArray?: return in.read
+  write data/io.Data from/int=0 to/int=data.byte-size -> int:
+    return out.write data from to
+  close-write: out.close
+  close: in.close
+
+class Input extends io.CloseableReader:
+  wire/Wire
+  constructor .wire:
+  read_ -> ByteArray?:
+    wire.send null
+    return wire.request.take
+  close_:
+
+class Provider extends services.ServiceProvider implements services.ServiceHandler:
+  runner/Lambda
+  active/Wire? := null
+  owner/int? := null
+  worker/Task? := null
+
+  constructor .runner:
+    super "lab/tls" --major=1 --minor=0
+    provides api.SELECTOR --handler=this
+
+  handle index/int args/any --gid/int --client/int -> any:
+    if index == 0:
+      if active: throw "BUSY"
+      owner = client
+      wire := Wire
+      active = wire
+      worker = task::
+        e := catch --trace:
+          wire.send (runner.call wire args)
+        if e: wire.response.put [#[], "$e"]
+    else:
+      if client != owner: throw "BAD_OWNER"
+      active.request.put args
+    return active.response.take
+
+  on-closed client/int -> none:
+    if client == owner:
+      if worker: worker.cancel
+      worker = null
+      active = null
+      owner = null
+
+serve runner/Lambda:
+  provider := Provider runner
+  provider.install
+  print "PROVIDER-READY"

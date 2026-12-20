@@ -1,0 +1,40 @@
+// Copyright (C) 2026 Toit contributors.
+import tls.session as s
+import net.tcp
+import net
+import io
+
+unpack data/List -> s.KeyData_:
+  k := s.KeyData_ --key=data[0] --iv=data[1] --algorithm=data[2]
+  k.sequence-number_ = data[3]
+  return k
+
+// Use the SDK's record implementation directly. Its parent closes the
+// streams on authentication errors. This adapter cannot start handshakes.
+class RecordSocket extends Object with io.CloseableInMixin io.CloseableOutMixin implements tcp.Socket:
+  raw/tcp.Socket
+  session/s.SymmetricSession_
+
+  constructor .raw state/List:
+    parent := s.Session.client raw.in raw.out
+    session = s.SymmetricSession_ parent raw.out raw.in (unpack state[0]) (unpack state[1])
+
+  read -> ByteArray?: return read_
+  read_ -> ByteArray?: return session.read
+  write data/io.Data from/int=0 to/int=data.byte-size -> int:
+    return try-write_ data from to
+  try-write_ data/io.Data from/int to/int -> int: return session.write data from to
+  close: raw.close
+  close-write: close-writer_
+  close-writer_: raw.out.close
+  close-reader_:
+  local-address -> net.SocketAddress: return raw.local-address
+  peer-address -> net.SocketAddress: return raw.peer-address
+  keep-alive -> bool: return raw.keep-alive
+  keep-alive= value/bool: raw.keep-alive = value
+  no-delay -> bool: return raw.no-delay
+  no-delay= value/bool: raw.no-delay = value
+  mtu -> int: return raw.mtu - 29
+
+attach raw/tcp.Socket name/string state/List -> tcp.Socket:
+  return RecordSocket raw state

@@ -1,0 +1,31 @@
+// Copyright (C) 2026 Toit contributors.
+import net.tcp
+import tls13
+import tls13.record
+import tls13.key-schedule
+import tls13.socket show HandshakeSession
+
+attach raw/tcp.Socket name/string state/List -> tcp.Socket:
+  socket := tls13.Socket.with-handshake raw (:: | transport allow-eof |
+    suites := [tls13.TLS-AES-128-GCM-SHA256, tls13.TLS-AES-256-GCM-SHA384, tls13.TLS-CHACHA20-POLY1305-SHA256]
+    suite := (suites.filter: it.id == state[0]).first
+    reader := record.RecordReader raw.in suite
+    writer := record.RecordWriter raw.out suite
+    reader.set-read-keys (record.TrafficKeys.from-secret suite state[1])
+    writer.set-write-keys (record.TrafficKeys.from-secret suite state[2])
+    schedule := key-schedule.KeySchedule suite
+    schedule.drop-transcript
+    HandshakeSession
+        --suite=suite
+        --record-reader=reader
+        --record-writer=writer
+        --key-schedule=schedule
+        --read-secret=state[1]
+        --write-secret=state[2]
+        --alpn-protocol=state[3]
+        --server-name=name
+        --session-resumed=false
+        --is-client=true
+  )
+  socket.handshake
+  return socket

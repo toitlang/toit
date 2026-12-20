@@ -1,0 +1,20 @@
+// Copyright (C) 2026 Toit contributors.
+import tls
+import tls.session as s
+import net.tcp
+import .cert as cert
+
+connect raw/tcp.Socket host/string -> tls.Socket:
+  (tls.RootCertificate cert.DER).install
+  result := tls.Socket.client raw --server-name=host
+  result.handshake
+  if result.session-mode != tls.SESSION-MODE-TOIT: throw "UNSUPPORTED_HANDOFF"
+  return result
+
+pack k/s.KeyData_ -> List:
+  return [k.key, k.iv, k.algorithm, k.sequence-number_]
+
+export-session raw/tcp.Socket host/string -> List:
+  socket := connect raw host
+  sym := socket.session_.symmetric-session_
+  return [pack sym.write-keys, pack sym.read-keys]
