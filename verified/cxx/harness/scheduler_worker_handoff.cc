@@ -418,7 +418,7 @@ int main() {
   bool device_request = ran && (outcome == Interpreter::Result::DEEP_SLEEP || outcome == Interpreter::Result::RESET);
   bool should_halt = external && device_request && !killed;
   bool exits = killed || (ran && outcome == Interpreter::Result::TERMINATED) || (!external && device_request);
-  bool yielded = ran && outcome == Interpreter::Result::YIELDED && !(peer_gc && !external);
+  bool yielded = ran && outcome == Interpreter::Result::YIELDED && !(peer_gc && !external && !self_collect);
   CXXV_ASSERT(held && unbound() && subject->run_timestamp_ == -1 && clock_reads == 2 &&
               subject->cpu_time_us_ == prior_cpu + (stop_time - start_time) && executed == ran && unlocks == ran,
               "retire both bindings and account for exactly one dispatch interval");

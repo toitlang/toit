@@ -26,6 +26,11 @@ extern Mutex mutex;
 extern ConditionVariable condition;
 static bool held, hard, other_owner, waiter, scanned, released;
 static bool has_worker, timed_out, late_arrival, waited, preempted;
+// The collector runs on a thread of its own, not on the worker's (a collection
+// on the worker's own thread never asks its process: #3460, the
+// scheduler-worker-handoff job's self_collect case).
+static char collector_thread[1];
+Thread* Thread::current() { return reinterpret_cast<Thread*>(collector_thread); }
 
 static void arrive_at_barrier() {
   CXXV_ASSERT(held, "serialize acknowledgment and suspension under the scheduler lock");
