@@ -411,7 +411,9 @@ the budget, the slow floor's reserve, the waiting fast jobs, the slow
 budget). The formats of the older files are unchanged, so run.sh copies of
 other checkouts that predate the floor still share the pool (their slow
 jobs wait for an empty fast queue, as before). A line counts only while
-its PID is a running shell (`/proc/PID/comm` `bash`, `sh` or `*.sh`): after
+its PID runs the same interpreter binary as the shell that reads the pool
+(`/proc/PID/exe`; not the name: `/proc/PID/comm` is cut at 15 characters
+and is the script's name for a script run through its shebang): after
 the reboot of 2026-12-19 the pool files listed jobs of the last boot, whose
 PIDs a new process could get and keep "live" for ever; a start time in the
 lines would have made them unreadable to the older copies (to which a line
@@ -423,7 +425,9 @@ it), a fast job that fits the budget waits for a waiting slow job's need,
 a slow job of 20 GB starts alone while a fast job waits and one of 26 GB
 (above the slow budget) waits for the fast queue, every job ends, stale
 lines (a `sleep` process's PID, a dead PID) neither hold memory nor block
-a queue and are dropped, and the reservations never exceed the budget.
+a queue and are dropped, a job shell run through its shebang with a name
+longer than 15 characters counts as live and its memory against the
+budget, and the reservations never exceed the budget.
 
 ### Mutation coverage (branch proofs/mutation-coverage)
 
