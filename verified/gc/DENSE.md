@@ -636,7 +636,10 @@ pages 4-23 %.)
 ### 10.2 The glue (D3) [code, model-checked, tested]
 
 `src/sandbox_gc.cc` (hosts and the experimental device build), knob
-`TOIT_SANDBOX_GC_SPLIT=X` (0 = off, the default; capped at 100):
+`TOIT_SANDBOX_GC_SPLIT=X` (0 = off, the default; capped at 50 since
+67321b990, review B1: at X = 100 single pages kept young cost 2.1x the GC
+cycles, section 10.4; the experimental device build's Kconfig default is
+25 since 2e74761b0):
 `rust_gen_split_wanted` (the last kept page's new top below X % of a page,
 any `tn >= 1`); aging is decided first and is unchanged. When the split
 applies: the slot buffer, zeroed before the call, is read right after the
@@ -671,16 +674,31 @@ Model-checker jobs (`verified/cxx/harness/gen_split.cc`,
 `split_frame`; the card writers stubbed by their contracts),
 `gen-glue-split-keep` (`keep_ok`, `keep_exact`: the keep bytes are set
 exactly for the pages of the qualifying gathered slots, real memory),
-`gen-glue-split-set-cards` (`set_cards`); one mutant per property group, all
-killed (`logs/mc-gen-glue-split.log`).
+`gen-glue-split-set-cards` (`set_cards`). Corrected after the review of
+2026-12-20 (A11; DENSE.md said "one mutant per property group", which was
+false: `split_clear` and `split_frame` had none, nor the device class):
+at d57792ef4 `gen-glue-split-keep` also has `keep_reads` (the keep test
+stores only into its keep bytes; A6) and `set_cards` requires
+`NEW_SPACE_POINTERS` (B2); 14 mutants per width, every property group
+with one (`-free-young`, `-records`, `-window`, `-promo-cards`,
+`-cards-ok`, `-when`, `-index`, `-frame`, `-clear`, `-keep-first`,
+`-keep-store`, `-keep-range`, `-set-cards-overrun`, `-set-cards-value`),
+and at ILP32-4k one per family (`-index`, `-keep-range`,
+`-set-cards-overrun`); all killed; verdicts LP64 / ILP32 / ILP32-4k:
+`gen-glue-split` 0/538, 0/546, 0/546; `-keep` 0/278 each; `-set-cards`
+0/245 each (`logs/mc-gen-glue-split-d57792ef4.log`).
+`mutation-check.sh` lists no gap of these families.
 
 Host tests: `minor-test.toit` mode `split` (survivors over three pages per
 round, old holders referring to the young page across later collections);
-ctests `minor-test.toit-{split,paths,stress}-split-age{0,50}` and
+ctests `minor-test.toit-{split,paths,stress}-split-age{0,50}` (X = 50;
+X = 100 before the cap), `-{split,stress}-split30-age0` (X = 30: the knob
+on and the split off above 30 %; review B4) and
 `-{split,stress}-rust-minor-{sweep,evacuate}-all-split-age{0,25}` in verify
 mode; the whole sandbox ctest set with the split on (X = 100, aging 25,
 verify mode) in rust-minor-evacuate-all and rust-minor-sweep-all: 230/230
-each. A defect check: the keep test disabled (every old page's cards
+each; at 2e74761b0 (the cap at 50) with X = 25: 232/232 each, minor-test
+32/32 (`logs/ctests-split.out`). A defect check: the keep test disabled (every old page's cards
 cleared) stops the VM in verify mode on the split test ("a card cleared that
 the remembered set needs").
 
@@ -700,17 +718,75 @@ function) and the points a reviewer should attack are in
   epoch unchanged (1a26eb71, recorded); `mc-pitfall-check.sh` ok;
   `counter-access-check.sh` ok (rust_gen_split listed); `device-mc-check.sh`
   failed on the three new families (no 4 KB run), fixed by `device_pages`
-  entries; their ILP32-4k jobs were NOT yet run (reboot).
+  entries. (Corrected, review B5: their ILP32-4k jobs did run after the
+  reboot, at ed7dde45f: 0/546, 0/271, 0/245, `logs/mc-gen-glue-split-2.log`;
+  `device-mc-check.sh` then ok.)
+- At d57792ef4 (the review's mutants and properties; logs named by the
+  commit): fast tier with mutants of `gen-glue` (the split families
+  included), `gc-rebuild`, `heap-quota-rust-gen`: failures 0, no verdict 0
+  each; `mc-pitfall-check.sh`, `device-mc-check.sh`, `counter-access-check.sh`
+  (84 accesses), `render.sh --check` ok, epoch 1a26eb71 recorded;
+  `mutation-check.sh` (not `--record`): no coverage gap (267 of 270
+  families with mutants, 331 of 368 groups guarded, the rest listed); its
+  85 problems are all "no recorded killed run of its current text" of
+  mutants this checkout did not run (`gc-rebuild-evac` slow tier,
+  `heap-quota-rust`, `scheduler-worker-handoff`, `gc-sweep-tails`, ...),
+  none of the split families' (`logs/mutation-check-d57792ef4-b.log`).
 - Default builds byte-identical: the device staticlib (`cmpcode.sh`, Xtensa
   and thumbv7m) against `gc/device-combined`; the default firmware f2 of
   `gc/device-combined`, of the merge and of the head: 17 of 17 loaded
-  sections identical (`logs/cmp-loaded.log`).
+  sections identical (`logs/cmp-loaded.log`). At 2e74761b0 (the Kconfig
+  default X = 25): f2 against 648409feb's 16 of 17 identical, only
+  `.flash.appdesc` (the version string; `logs/cmp-loaded-final.log`); the
+  staticlib identical (`logs/cmpcode-final.log`).
 
-### 10.4 D4: NOT measured yet
+### 10.4 D4: measured [measured]
 
-The machine was rebooted during the board runs (the boards were shared
-with a long WiFi pressure test). Taken: e1 fill run 1 (the premise), e2
-f2st run 1, the ESP32-C6 (USB-JTAG board) f2st run 1 (that board then
-went into deep sleep without wakeup and left USB: it needs a replug).
-Everything else of D4 remains: see the artifacts README for the commands.
+Classic ESP32 e1, gendrv, 4 runs per configuration (DEVICE-GEN.md
+sections 75-78, `logs/tables-split.md`); medians, against the default
+firmware (C++ collector):
+
+| | default | A1h512 (X = 0) | **X = 25** | X = 50 | X = 100 |
+|---|---|---|---|---|---|
+| GC Mcyc six (x default) | 1,560 | 1,571 (1.01) | **1,638 (1.05)** | 1,870 (1.20) | 3,306 (2.12) |
+| wall s six | 46.44 | 48.11 | **48.58** | 50.33 | 60.16 |
+| sum of the workloads' peaks KB | 428 | 624 | **584** | 552 | 536 |
+| least free at a collection KB | 4.1 | 1.2 | 2.1 | 2.2 | 2.8 |
+| dl90 completed (of 4) | 0 | 4 | 4 | 0 | 4 |
+| old-space growth per promoted byte, dl30 / dl60 | | 1.74 / 1.67 | 1.17 / 1.16 | 1.09 / 1.10 | 1.06 / 1.04 |
+
+- **The memory gap closed partly**: 40 KB of 196 at X = 25 (72 at X = 50,
+  88 at X = 100). The split removes the promoted pages' sparse last page
+  (dl30's peak 108 -> 92 KB, the default's 96); the rest of the gap is the
+  young space of the multi-process and small workloads and the old pages'
+  tails between full collections, which promotion does not touch.
+- **The cost** is more minor collections, not dearer ones: per collection
+  -0.4 % to +4 % (the zeroing of `room` words +0-2 kcyc; the card scan with
+  the promoted pages' set cards inside the call's 0-3 %), but dl30 +28 %,
+  alloc30 +22 %, alloc20x3 +19 % more minor collections (the page kept
+  young holds young space; its survivors are traced and copied again).
+- **X = 25 chosen**, the experimental build's Kconfig default since
+  2e74761b0. X = 50 lost dl90 in every run; X = 100 doubles the GC cycles
+  (single pages kept young at any fill), hence the cap at 50.
+- Soak and C6: DEVICE-GEN.md section 78.
+
+### 10.5 What remains
+
+- *The inner pages' next-fit waste* (5 % dl30/dl60, 12 % service20x2):
+  only a placement that back-fills earlier pages (a change of the proved
+  `places`/`slide` and their theorems) removes it.
+- *The slot buffer's count and contents* (review item 2, UNPROVED): plan,
+  not done here. Add to `gmin::minor_collect`'s ensures (and pass it
+  through `entry::collect_minor`'s): `r.0 == MINOR_DONE ==>
+  gscan::sbuf_ok(*c, *oc, ol, r.4@, *final(sp), sptr, r.4@.len())` (the
+  words `0 .. ng` are the gathered slots' addresses) and `forall|i| ng <= i
+  < rcap - rlen ==> final(sp)[i] == old(sp)[i]` (as permissions' values) (the words from `ng` on
+  unchanged). `gather` writes the buffer and `scatter` only reads it, so
+  both follow from their ensures (`lemma_sbuf` already relates them); it
+  adds a conjunct to an existing ensures clause, so it needs the owner's
+  rule for that (all proofs unchanged otherwise, `verified/gc/check.sh`
+  green, the verification epoch unchanged: `verified/gc/` is not an epoch
+  input). Then the A5/A9 UNPROVED line becomes "proved".
+- *A precise card pass* for the promoted pages (stage D2): not visible in
+  the measured cost (above).
 
