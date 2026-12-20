@@ -20,6 +20,12 @@ static void publish_heap_stats(Process*);
 }
 
 using namespace toit;
+
+// The hand-off's statistics: static members, defined in scheduler.cc.
+uint32 Scheduler::gc_hand_off_give_ups_under_way_ = 0;
+uint32 Scheduler::gc_hand_off_give_ups_untaken_ = 0;
+uint32 Scheduler::gc_hand_off_give_ups_taken_ = 0;
+uint32 Scheduler::gc_preemption_timeouts_ = 0;
 extern Scheduler scheduler;
 extern SchedulerThread worker, other_worker;
 extern Process other_active;
@@ -43,6 +49,7 @@ static bool held, external, finished, executed, mailbox_held;
 static bool published, requested;
 static bool initial_barrier, peer_gc, kill_during, messaged, ready, terminated;
 static uint8 initial_signals, kill_code;
+static bool tail_woken;
 static int64 result_value;
 static unsigned waits, unlocks, clock_reads, preemptions, acknowledgments;
 static bool unrelated, peer_returned, finish_gc_during_run, in_collector, deadline_expired, owner_released;
@@ -131,6 +138,14 @@ void OS::signal_all(ConditionVariable* cv) {
                 worker.gc_preemption_requested_ == (!external && !self_collect) && scheduler.gc_waiting_for_preemption_ == 0,
                 "the collector releases its barrier with the running subject still bound");
     owner_released = true;
+    return;
+  }
+  if (finished) {
+    // The loop's end (handoff_finished runs when run_process returned, after
+    // every acknowledgment) wakes the threads waiting in
+    // gc_on_scheduler_thread: no request is served any more.
+    CXXV_ASSERT(held && cv == &condition && !tail_woken, "the loop's end wakes the collection hand-off's waiters once");
+    tail_woken = true;
     return;
   }
   if (!clock_reads) {
@@ -424,7 +439,7 @@ int main() {
               "retire both bindings and account for exactly one dispatch interval");
   CXXV_ASSERT(read_header == (ran && !external && outcome == Interpreter::Result::PREEMPTED) &&
               profiler_balance == 0 && profiler_starts == profiling, "skipped runs never reuse a prior profile sample");
-  CXXV_ASSERT(finished && watchdogs == 1 && notified_peer == with_peer && scheduler.num_threads_ == unrelated && peer_returned == unrelated &&
+  CXXV_ASSERT(finished && tail_woken && watchdogs == 1 && notified_peer == with_peer && scheduler.num_threads_ == unrelated && peer_returned == unrelated &&
               halted == should_halt && terminated == exits && ready == (!exits && !should_halt && (!yielded || messaged)) &&
               waits == initial_barrier + (ran && peer_gc && !finish_gc_during_run && !exits && !should_halt) &&
               acknowledgments == (ran && peer_gc && !finish_gc_during_run && !external) && !worker.gc_preemption_requested_ &&
