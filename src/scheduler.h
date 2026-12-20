@@ -191,11 +191,13 @@ class Scheduler {
   // waiting for a lock that the caller holds), or the collection hasn't
   // finished within GC_HAND_OFF_TOTAL_US, returns false without a
   // collection for this caller; the caller's allocation then fails.
-  // On a scheduler thread, and while no scheduler thread runs (before the
-  // first starts, at exit), collects on the calling thread as gc() does,
-  // and returns true. The caller needs a Thread (ExternalThreadScope) whose
-  // timed waits work (OS::prepare_timed_wait). It must not hold the
-  // scheduler lock or a lock of a higher level.
+  // On a scheduler thread, and on hosts before the first scheduler thread
+  // starts, collects on the calling thread as gc() does, and returns true.
+  // Once the VM exits (an exit reason is set), returns false without a
+  // collection, and a caller that waits gives up. The caller needs a
+  // Thread (ExternalThreadScope) whose timed waits work
+  // (OS::prepare_timed_wait). It must not hold the scheduler lock or a lock
+  // of a higher level.
   bool gc_on_scheduler_thread();
   static const int64 GC_HAND_OFF_TAKE_US = 1000000;
   static const int64 GC_HAND_OFF_TOTAL_US = 3000000;

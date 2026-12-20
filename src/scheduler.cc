@@ -568,6 +568,9 @@ void Scheduler::run(SchedulerThread* scheduler_thread) {
 
   // Notify potential other thread, that no more processes are left.
   OS::signal(has_processes_);
+  // Wake the threads waiting in gc_on_scheduler_thread: no request is
+  // served any more.
+  OS::signal_all(gc_condition_);
 
   num_threads_--;
 
@@ -712,11 +715,16 @@ bool Scheduler::gc_on_scheduler_thread() {
 }
 
 Scheduler::GcHandOffStep Scheduler::start_gc_hand_off(Thread* current, GcHandOff* hand_off, int64* wait_us) {
-  bool here = num_threads_ == 0 || has_exit_reason();
   for (SchedulerThread* thread : threads_) {
-    if (thread == current) here = true;
+    if (thread == current) return GC_HAND_OFF_IN_PLACE;
   }
-  if (here) return GC_HAND_OFF_IN_PLACE;
+  // At exit the scheduler threads leave their loops (or have left them),
+  // and nothing serves a request. Collecting in place would need this
+  // thread's stack (a driver's task: a few KB); the allocation fails
+  // instead.
+  if (has_exit_reason()) return GC_HAND_OFF_FAILED;
+  // Hosts, before the first scheduler thread starts: nothing else runs.
+  if (num_threads_ == 0) return GC_HAND_OFF_IN_PLACE;
   hand_off->start = OS::get_monotonic_time();
   if (gc_cross_processes_) {
     // A collection of every process is under way (an interpreter's that
@@ -1318,6 +1326,9 @@ void Scheduler::terminate_execution(Locker& locker, ExitState exit) {
   }
 
   OS::signal(has_processes_);
+  // The threads waiting in gc_on_scheduler_thread give up: one of them
+  // may hold a lock that a scheduler thread waits for.
+  OS::signal_all(gc_condition_);
 }
 
 void Scheduler::tick(Locker& locker, int64 now) {
