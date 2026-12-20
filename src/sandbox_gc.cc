@@ -3356,8 +3356,9 @@ static int rust_sweep_cycle_next() {
 // The system's refusal of an external allocation (WHY_OOM, the last
 // allocation result) and the heap's quota compact under every rule; so does
 // every bound of a sandboxed heap (and of a heap without a process), and of
-// the system process's heap unless its old pages' tails count as waste
-// (TOIT_SANDBOX_GC_WASTE_TAILS 1 or 2; rust_sweep_decide). What keeps the
+// the system process's heap unless the waste rule counts its old pages'
+// tails (TOIT_SANDBOX_GC_WASTE_TAILS 1 or 2 with generations active for the
+// heap; rust_sweep_decide). What keeps the
 // guarantees (DEVICE-GEN.md section 61): every refusal follows the retry
 // loops' try-hard attempt, which compacts (first rule below); a heap
 // collected for another process compacts (second rule). A sandbox refused a
@@ -3384,21 +3385,25 @@ bool TwoSpaceHeap::rust_sweep_decide(bool try_hard, int why) {
   ObjectHeap* heap = process_heap_;
   Process* owner = process();
   word floor = Process::sandbox_heap_floor();
+  // Whether the waste rule below counts this heap's old pages' free tails:
+  // TOIT_SANDBOX_GC_WASTE_TAILS 1, or 2 and the system process's heap
+  // (rust_sweep_tails_counted), with generations active for this heap.
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+  bool tails_counted = rust_sweep_waste_tails() && rust_sweep_tails_counted(owner) && rust_gen_ && rust_gen_active();
+#else
+  bool tails_counted = false;
+#endif
   // The bound rule applies to trusted heaps only, and to the system
-  // process's heap only when its old pages' tails count as waste
-  // (TOIT_SANDBOX_GC_WASTE_TAILS 1 or 2; review of the bound rule, A6):
-  // without them its sweeps below the growth mark keep its sparse promoted
-  // pages (DEVICE-GEN.md section 63: 85.5 KB free at the driver's start
-  // instead of 102-104), and its out-of-memory restarts the device.
+  // process's heap only when the waste rule counts its tails (review of the
+  // bound rule, A6; finding 1 of the independent check, decided 2026-12-20:
+  // the knob alone does not lift the exception): without them its sweeps
+  // below the growth mark keep its sparse promoted pages (DEVICE-GEN.md
+  // section 63: 85.5 KB free at the driver's start instead of 102-104), and
+  // its out-of-memory restarts the device.
   int rule = 0;
   if (owner != null && !owner->policy()->is_untrusted()) {
     rule = rust_sweep_bound_rule();
-#ifdef TOIT_SANDBOX_RUST_GC_GEN
-    bool system_tails = rust_sweep_waste_tails() && rust_sweep_tails_counted(owner);
-#else
-    bool system_tails = false;
-#endif
-    if (rust_gc_kind(owner) == PrimitivePolicy::SYSTEM && !system_tails) rule = 0;
+    if (rust_gc_kind(owner) == PrimitivePolicy::SYSTEM && !tails_counted) rule = 0;
   }
   bool below_mark = floor > 0 && Process::system_free_bytes() < floor + Process::sandbox_growth_headroom();
   bool refused_page = why == WHY_NOPAGE;
@@ -3437,7 +3442,7 @@ bool TwoSpaceHeap::rust_sweep_decide(bool try_hard, int why) {
   } else {
     uword waste = copying_waste_;
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
-    if (rust_sweep_waste_tails() && rust_sweep_tails_counted(owner) && rust_gen_ && rust_gen_active()) {
+    if (tails_counted) {
       waste += rust_gen_old_count_ * TOIT_PAGE_SIZE - rust_gen_old_bytes_;
     }
 #endif

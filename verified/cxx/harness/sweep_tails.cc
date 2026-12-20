@@ -27,8 +27,10 @@
 // state is decided twice, with the knob off and on. The knob's effects: the
 // tails' bytes added to the waste, and for the system process's heap, when
 // its tails count, the bound rule (review of the bound rule, A6: the system
-// process keeps every bound, rule 0, unless its tails count as waste); the
-// first two properties are about the heaps where only the first applies.
+// process keeps every bound, rule 0, unless the waste rule counts its
+// tails: the knob on, the tails counted for this heap, generations active
+// for it; since 2026-12-20 not the knob alone); the first two properties
+// are about the heaps where only the first applies.
 // Properties (each with a mutant, mc-mutants/sweep-tails.sh):
 //   tails_late: whenever the decision with the knob off is not one of the
 //     waste rule's (the try-hard, other-process, bound, quota, forced and
@@ -37,10 +39,13 @@
 //   tails_only_more: otherwise the knob can only turn a sweep into a
 //     compaction or an evacuation, or a compaction into an evacuation
 //     (more waste: never the other way);
-//   tails_system_rule: with the knob off, a collection of the system
-//     process's heap that neither tries hard nor is for another process
-//     compacts at the growth mark and at a refused page (rule 0), whatever
-//     the bound rule's value.
+//   tails_system_rule: unless the waste rule counts its tails (the knob on,
+//     counted for this heap, generations active), a collection of the
+//     system process's heap that neither tries hard nor is for another
+//     process compacts at the growth mark and at a refused page (rule 0),
+//     whatever the bound rule's value: with the knob off, and with it on
+//     when the tails are not counted for this heap or generations are
+//     inactive.
 // The environment is a stand-in (not the VM's classes): a TwoSpaceHeap with
 // exactly the members the function reads, an ObjectHeap and a Process with
 // the methods it calls, all returning values fixed per run.
@@ -201,18 +206,21 @@ int main() {
   // and the cycle's): with the knob off no waste rule ran when the force
   // knob was set.
   bool forced = force_h != 0;
-  // The system process's heap whose tails count: the knob also switches the
-  // bound rule (rule 0 with it off, the rule's value with it on).
+  // The system process's heap whose tails the waste rule counts with the
+  // knob on: the knob also switches the bound rule (rule 0 with it off, the
+  // rule's value with it on).
   bool system = owner_h && kind_h == PrimitivePolicy::SYSTEM;
-  bool coupled = system && counted_h && rule_h > 0;
+  bool counted = counted_h && gen_h && active_h;
+  // (Only at the bounds the rule drops: the growth mark, a refused page.)
+  bool below_mark = floor_h > 0 && free_h < floor_h + headroom_h;
+  bool coupled = system && counted && rule_h > 0 && (below_mark || why == WHY_NOPAGE);
   CXXV_ASSERT(coupled || !(forced || !waste_rule(r0)) || (r1 == r0 && results[1] == results[0]),
               "tails_late: outside the waste rule the knob changes nothing");
   CXXV_ASSERT(coupled || r1 == r0 || (r0 == SWEEP_SWEEP && (r1 == SWEEP_WASTE || r1 == SWEEP_EVAC)) ||
               (r0 == SWEEP_WASTE && r1 == SWEEP_EVAC),
               "tails_only_more: the knob only turns a sweep into a compaction or an evacuation, or a compaction into an evacuation");
-  bool below_mark = floor_h > 0 && free_h < floor_h + headroom_h;
-  CXXV_ASSERT(!(system && !try_hard && !suspended_h && (below_mark || why == WHY_NOPAGE)) ||
-              (r0 == SWEEP_BOUND && !results[0]),
+  bool system_bound = system && !try_hard && !suspended_h && (below_mark || why == WHY_NOPAGE);
+  CXXV_ASSERT(!system_bound || ((r0 == SWEEP_BOUND && !results[0]) && (counted || (r1 == SWEEP_BOUND && !results[1]))),
               "tails_system_rule: without its tails counted the system process's heap compacts at the growth mark and at a refused page");
   return 0;
 }

@@ -349,7 +349,7 @@ test-mark toit-run/string source/string -> none:
   expect (new.any: it.starts-with "kinds OK 8")
   expect (tails.any: it.starts-with "kinds OK 8")
   relaxed := new.filter: it.starts-with "[rust-sweep-relaxed] mark"
-  print "mark: rule 0 $(count old "sweep") sweeps, $(count old "compact reason=bound") at the bound; default rule $(count new "sweep") sweeps, $(count new "compact reason=bound") at the bound, $relaxed.size relaxed; with the system process's tails $(count tails "sweep") sweeps, $(count tails "compact reason=bound") at the bound"
+  print "mark: rule 0 $(count old "sweep") sweeps, $(count old "compact reason=bound") at the bound; default rule $(count new "sweep") sweeps, $(count new "compact reason=bound") at the bound, $relaxed.size relaxed; with WASTE_TAILS=2 $(count tails "sweep") sweeps, $(count tails "compact reason=bound") at the bound"
   // Rule 0: below the growth mark every collection compacts.
   expect-equals 0 (count old "sweep")
   expect (count old "compact reason=bound") > 0
@@ -359,7 +359,10 @@ test-mark toit-run/string source/string -> none:
   expect (count new "compact reason=bound") < (count old "compact reason=bound")
   expect (count new "sweep") > 0
   expect relaxed.size > 0
-  // The system process's tails counted (WASTE_TAILS=2): no heap compacts at
-  // the mark.
-  expect-equals 0 (count tails "compact reason=bound")
+  // WASTE_TAILS=2 without generations (rust-sweep-all): the waste rule
+  // counts no tails, so the system process's heap keeps its exception and
+  // compacts at the mark as with the default (since 2026-12-20: before,
+  // the knob alone lifted the exception and no heap compacted there).
+  expect-equals (count new "compact reason=bound") (count tails "compact reason=bound")
+  expect (count tails "compact reason=bound") > 0
   expect (count tails "sweep") > 0

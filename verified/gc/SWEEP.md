@@ -40,7 +40,10 @@ read in the code; **[estimate]** mine, with its assumptions.
   runs of 32 words or more, so a free-run allocator (option (b)) would win
   back at most 3 % of the heap at 128 MB. On a small-device heap (4 kB
   pages, 10-100 KB) partly live pages are 48-61 % dead: **compaction every
-  time stays the policy there.**
+  time stays the policy there.** [Superseded by later stages for the
+  combined modes: there `TOIT_SANDBOX_GC_SWEEP_MIN_KB` defaults to 0, so
+  small heaps sweep too (GENSWEEP.md 8; `rust_sweep_min_bytes`); the
+  sweep and evacuation modes alone keep 1024 KB.]
 - **Compaction** is the existing `icollect::collect_ip`, unchanged,
   triggered when the waste a sweep leaves (sum of new tops minus live
   words) exceeds a threshold, on try-hard, and always below a heap size
@@ -275,6 +278,10 @@ generations are on.**
   Without generations the glue may reopen the largest tails as bump
   regions (the existing "tail reopening" of the last page after a
   compaction, generalized); allocation at a page's top keeps the tiling.
+  [Superseded by later stages: the code reopens only the tail of the
+  page before the spare page (`rust_gc_reuse_tail`, host knob
+  `TOIT_SANDBOX_GC_REUSE_TAIL=1`, Kconfig
+  TOIT_SANDBOX_RUST_GC_REUSE_TAIL), off by default.]
   With generations on: not reused (young must stay in tail pages).
 
 ### 2.3 Compaction trigger
@@ -701,6 +708,14 @@ bound rule, A6 (b); `gc/device-combined`, DEVICE-GEN.md stage 12): 0 of
 1644 failed, the precise `-mark-rule` (review B1) and the new
 `-system-rule` each violate their property, and so does
 `gc-sweep-tails-system-rule` (`gc-sweep-tails` 0 of 103 at both widths);
+with the exception lifted only when the waste rule counts the tails
+(2026-12-20; the harness's `tails_system_rule` for both decisions, its
+exemption of the other two properties narrowed to the growth mark and a
+refused page): `gc-sweep-tails` 0 of 103 at LP64 and ILP32, and
+`-system-rule` and the new `gc-sweep-tails-system-knob` (the exception
+lifted by the knob alone, the code before) violate `tails_system_rule`
+at both widths; `gc-rebuild-sweep/ILP32` 0 of 1644, its 12 mutants
+killed;
 on this text's code (`integrate/collectors-3`, its harness and code since d81eb7d62): 0 of 1644
 failed, and each of its 12 mutants violates its property. The slow-tier
 verdicts of (c) are of the policy before the bound rule and cover none of
@@ -749,14 +764,16 @@ regression" may claim):
   rules decide (the quota, a forced decision, the minimum size, the
   evacuation and waste rules). The value 2, a measurement setting, also
   drops a page refused to a trusted heap; 0 is the rule before. The
-  system process's heap keeps every bound (the rule 0) unless
-  `TOIT_SANDBOX_GC_WASTE_TAILS` is 1 or 2 in a VM built with CMake
-  TOIT_SANDBOX_RUST_GC_GEN (review of the bound rule, A6 (b): the system
-  process's out-of-memory restarts a device). The knob alone decides: its
-  old pages' tails are counted as waste only while generations are active
-  for that heap (the minor modes), so in `rust-sweep-all` or
-  `rust-evacuate-all` with the knob set the system process's heap gets the
-  bound rule without its tails counted. After a refused page no evacuation is
+  system process's heap keeps every bound (the rule 0) unless the waste
+  rule counts its old pages' tails: `TOIT_SANDBOX_GC_WASTE_TAILS` 1 or 2
+  in a VM built with CMake TOIT_SANDBOX_RUST_GC_GEN, and generations
+  active for that heap (the minor modes; review of the bound rule, A6 (b):
+  the system process's out-of-memory restarts a device). The same
+  predicate decides both (`tails_counted` in `rust_sweep_decide`; since
+  2026-12-20, finding 1 of the independent check: before, the knob alone
+  lifted the exception, so in `rust-sweep-all` or `rust-evacuate-all` with
+  the knob set the system process's heap got the bound rule without its
+  tails counted; now it keeps rule 0 there). After a refused page no evacuation is
   chosen, forced or not. A sandboxed heap's bounds are the same under
   every value. The model-checked policy properties (harness
   `check_bound_rule`, the rule's value and the process kind symbolic: "a
@@ -776,13 +793,13 @@ regression" may claim):
   of a cross-process, idle-process or floor collection, its process
   suspended) compacts the heaps it reaches (`SWEEP_OTHER`), and every
   full collection of a sandboxed heap while the system heap is below the
-  growth mark compacts (so does the system process's heap unless
-  `TOIT_SANDBOX_GC_WASTE_TAILS` is 1 or 2: *Per heap*). A trusted heap
+  growth mark compacts (so does the system process's heap unless the
+  waste rule counts its tails: *Per heap*). A trusted heap
   below the growth mark compacts there only when it tries hard, is
   collected for another process, is at a bound the bound rule keeps for it
   (a page or an external allocation refused to it; for the system
-  process's heap every bound unless `TOIT_SANDBOX_GC_WASTE_TAILS` is 1 or
-  2), or by the later rules (*Per heap*); otherwise
+  process's heap every bound unless the waste rule counts its tails), or
+  by the later rules (*Per heap*); otherwise
   its sweeps return its empty pages and keep their fillers, the tails of
   its kept pages and its stacks' slack. What takes those back is a
   collection made for another process: a sandbox refused a page at the

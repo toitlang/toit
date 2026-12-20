@@ -700,9 +700,10 @@ menu "Toit"
         help
             EXPERIMENTAL, for measurements only; never for products. Links
             the proved collector's minor (generational), sweeping and
-            evacuating collections, whose derivation points are PROPOSED
-            texts that are not in force (verified/gc/GENERATIONAL.md,
-            SWEEP.md, EVACUATE.md, SMALLHEAPS.md), and selects the
+            evacuating collections, whose derivation points are in force
+            for host builds since 2026-12-19 (verified/gc/GENERATIONAL.md,
+            SWEEP.md, EVACUATE.md, SMALLHEAPS.md); device builds are
+            outside every one of those texts. Selects the
             collector and its knobs as hosts do with the environment, from
             TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV (verified/gc/DEVICE-GEN.md).
             Product risk of the bound rule (review of the bound rule, A7;
@@ -737,7 +738,10 @@ menu "Toit"
             (verified/gc/DEVICE-GEN.md stages 11-12, "A1h512", with the
             features' default below): the evacuating combined mode, aging
             25 %, the stage-5 cuts, the bound rule 1 with the old pages'
-            tails counted as waste for the system process only.
+            tails counted as waste for the system process only (its heap
+            gets the bound rule only while the waste rule counts its
+            tails, i.e. generations are active for it; otherwise it keeps
+            rule 0, every bound compacts).
 
     config TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES
         string "EXPERIMENTAL: the proved collector's speed features (crate features)"

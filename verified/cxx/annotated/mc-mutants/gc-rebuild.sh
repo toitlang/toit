@@ -324,7 +324,7 @@ gc_rebuild_mutant gc-rebuild-sweep-sandbox-rule ILP32 32 GC_REBUILD_SWEEP \
 # (these jobs compile no generations: they never count).
 gc_rebuild_mutant gc-rebuild-sweep-system-rule ILP32 32 GC_REBUILD_SWEEP \
   "policy: the system process's heap at a bound (floor, growth mark, refused page or allocation, quota) compacts unless its tails count as waste" \
-  "    if (rust_gc_kind(owner) == PrimitivePolicy::SYSTEM && !system_tails) rule = 0;" \
+  "    if (rust_gc_kind(owner) == PrimitivePolicy::SYSTEM && !tails_counted) rule = 0;" \
   "    if (false) rule = 0;"
 # pages (two pages): the kept page of top 0 freed as well.
 gc_rebuild_mutant gc-rebuild-sweep-two-spare ILP32 32 GC_REBUILD_SWEEP_TWO \

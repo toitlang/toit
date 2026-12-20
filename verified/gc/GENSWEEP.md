@@ -864,8 +864,8 @@ unchanged text: try-hard compacts (F4), a heap collected for another
 process compacts, a bound or the quota compacts, `rust_evac_room` keeps
 the quota and the floor margin (B4-B6). Since the bound rule (SWEEP.md
 6.1) the system below the growth mark is no bound for a trusted heap
-(the system process's heap only with `TOIT_SANDBOX_GC_WASTE_TAILS` 1 or
-2);
+(the system process's heap only when the waste rule counts its tails:
+`TOIT_SANDBOX_GC_WASTE_TAILS` 1 or 2 with generations active for it);
 without a floor (these measurements) no decision changes (DEVICE-GEN.md
 section 64). To prefer memory over GC time on
 small heaps: `TOIT_SANDBOX_GC_SWEEP_MIN_KB=1024` (8.2 (b), 8.4).

@@ -69,6 +69,14 @@ for abi in LP64:64 ILP32:32; do
   # do not count (review of the bound rule, A6).
   spawn sweep_tails_mutant gc-sweep-tails-system-rule "$a" "$b" \
     "tails_system_rule: without its tails counted the system process's heap compacts at the growth mark and at a refused page" \
-    "    if (rust_gc_kind(owner) == PrimitivePolicy::SYSTEM && !system_tails) rule = 0;" \
+    "    if (rust_gc_kind(owner) == PrimitivePolicy::SYSTEM && !tails_counted) rule = 0;" \
     "    if (false) rule = 0;"
+  # The exception lifted by the knob alone, as before 2026-12-20 (finding 1
+  # of the independent check of the bound rule's texts): the system
+  # process's heap relaxed while the waste rule does not count its tails
+  # (generations inactive, or the tails not counted for it).
+  spawn sweep_tails_mutant gc-sweep-tails-system-knob "$a" "$b" \
+    "tails_system_rule: without its tails counted the system process's heap compacts at the growth mark and at a refused page" \
+    "    if (rust_gc_kind(owner) == PrimitivePolicy::SYSTEM && !tails_counted) rule = 0;" \
+    "    if (rust_gc_kind(owner) == PrimitivePolicy::SYSTEM && !(rust_sweep_waste_tails() && rust_sweep_tails_counted(owner))) rule = 0;"
 done

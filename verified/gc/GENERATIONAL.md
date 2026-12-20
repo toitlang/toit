@@ -77,7 +77,10 @@ earlier artifact's measurement; **[estimate]** mine.
   `set_word`'s trusted contract, an open link from `card_marked` to the
   card byte, the running stack).
 - **Design** (section 4): generations off on the classic ESP32 (the minor
-  degenerates to the current collector); on hosts/SPIRAM a young space of
+  degenerates to the current collector) [superseded by later stages: the
+  experimental device builds run the minor collection on the classic
+  ESP32, DEVICE-GEN.md and Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT; the
+  default device build has no proved minor collection]; on hosts/SPIRAM a young space of
   whole pages (1-4 MB on hosts), en masse promotion, the existing cards
   (32 words, header card, `GcMetadata` remembered set), clean old pages
   skipped by their card bytes, cards cleared freely after any collection
@@ -355,7 +358,7 @@ epoch), not needed for correctness.
 
 | Decision | Choice | Reasons |
 |---|---|---|
-| Targets | **Classic ESP32 (4 kB pages, ~100 kB)**: generations off; every collection is the full one (young = all pages; `collect_ip` as today). **SPIRAM** (4 kB pages, MB heaps): optional, for typical pauses. **Hosts** (32 kB pages, MB-GB heaps): on when the old space exceeds a threshold (e.g. 1 MB) | prototype: on small heaps C1 is 0.9-4x the whole-heap GC time, never the 1.5x better the study required; on 8-128 MB heaps minors of 0.05-1.3 ms and 0.3-0.8x total GC time [measured, gc-tail-nursery 4.5, 6]. The full collection stays the longest pause everywhere (230 ms at 128 MB) |
+| Targets | **Classic ESP32 (4 kB pages, ~100 kB)**: generations off; every collection is the full one (young = all pages; `collect_ip` as today) [superseded by later stages: the experimental device builds run generations there, DEVICE-GEN.md]. **SPIRAM** (4 kB pages, MB heaps): optional, for typical pauses. **Hosts** (32 kB pages, MB-GB heaps): on when the old space exceeds a threshold (e.g. 1 MB) | prototype: on small heaps C1 is 0.9-4x the whole-heap GC time, never the 1.5x better the study required; on 8-128 MB heaps minors of 0.05-1.3 ms and 0.3-0.8x total GC time [measured, gc-tail-nursery 4.5, 6]. The full collection stays the longest pause everywhere (230 ms at 128 MB) |
 | Degenerate case | a minor with no old pages is exactly a full collection (`gather` scans nothing, `rv + g = rv`); a full collection is `collect_ip` on all pages | one code path; the device build can omit `gscan` |
 | Young space shape | **whole pages** (the pages allocated since the last collection), page-aligned boundary: after any collection the next allocation opens a fresh page | the from-space of the proved collector is a set of whole pages (`ftab`, `in_from`, `loc`, `ip_pages`): `collect_ip` runs unchanged on the young pages. A mid-page boundary (study's tail nursery) needs an offset in mark/places/slide/`ip_pages`. Cost: at most one page tail per collection until the next full collection (under 3 % with a 1 MB young space of 32 kB pages) |
 | Young size policy | hosts: `Y = clamp(old / 8, 32 pages = 1 MB, 128 pages = 4 MB)`; minor when the young pages reach Y or a page cannot be added; full when the old space exceeds the pending limit (2x live after the last full), on try-hard, or when a minor freed under 25 % of the young space | a nursery proportional to the old space avoids the quadratic growth pathology [measured, gc-tail-nursery 5.3]; 1-4 MB young: minors 0.3-1.3 ms (4 ms worst) [estimate from measurement] |

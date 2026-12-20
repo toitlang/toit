@@ -36,7 +36,9 @@ prototypes it ports are in `src/sandbox_gc.cc`.
   backing array nulled, fields given back; dead maps reset), `trace`
   (hide, roots, scan, weak pass, scan).
 - `src/mark.rs`: the in-place collector's mark phase: the VM's mark
-  bitmap, a 64-entry mark stack with overflow rescans; `mark_done`.
+  bitmap, a mark stack with overflow rescans (64 entries; 512 with the
+  crate feature `mark-stack-512`, 1024 with `large-mark-stack`:
+  Cargo.toml); `mark_done`.
 - `src/pop.rs`: popcount below a bit position (from the placement branch).
 - `src/dest.rs`: the placement interface (`placed`: `place_ok`, `fbits_ok`,
   `lines_ok`) and `dest_of`.
