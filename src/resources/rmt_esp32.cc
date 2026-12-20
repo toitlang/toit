@@ -531,7 +531,7 @@ RMT_IRAM_ATTR static bool tx_done(rmt_channel_t* channel,
                                   void* user_ctx) {
   auto resource = reinterpret_cast<RmtResource*>(user_ctx);
   auto queue = resource->queue();
-  BaseType_t higher_was_woken;
+  BaseType_t higher_was_woken = pdFALSE;
   Event payload = {
     .state = kWriteState,
   };
@@ -549,7 +549,7 @@ RMT_IRAM_ATTR static bool rx_done(rmt_channel_t* channel,
                                   void* user_ctx) {
   auto resource = reinterpret_cast<RmtResource*>(user_ctx);
   auto queue = resource->queue();
-  BaseType_t higher_was_woken;
+  BaseType_t higher_was_woken = pdFALSE;
   Event payload = {
     .state = kReadState,
   };
