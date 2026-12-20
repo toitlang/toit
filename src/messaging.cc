@@ -1456,13 +1456,13 @@ toit_err_t toit_gc() {
   // runs on a scheduler thread while this one waits (bounded); on a
   // scheduler thread (the service's callbacks) it runs here.
   toit::ExternalThreadScope thread_scope;
+  // Without the memory for a timed wait this thread can't wait for a
+  // scheduler thread: it collects nothing (the memory is short then, and
+  // a collection on this thread's stack, of unknown size, could overflow
+  // it). As when the hand-off times out, a retried allocation finds only
+  // the memory freed meanwhile.
   if (toit::OS::prepare_timed_wait()) {
     toit::VM::current()->scheduler()->gc_on_scheduler_thread();
-  } else {
-    // Without the memory for a timed wait this thread can neither wait for
-    // a scheduler thread nor for the running processes to stop: it
-    // collects only the others, on its own stack.
-    toit::VM::current()->scheduler()->gc(NULL, true, false);
   }
   return TOIT_OK;
 }

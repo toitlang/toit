@@ -256,17 +256,19 @@ toit_err_t toit_msg_request_fail(toit_msg_request_handle_t handle, const char* e
  * the VM's scheduler threads while the calling thread waits (at most a few
  * seconds; if no scheduler thread is free in that time, for example because
  * all of them wait for a lock the caller holds, nothing is collected for
- * this call). Only if the memory for that timed wait cannot be allocated
- * does the collection run on the calling thread's stack (on the ESP32 and
- * ESP32-C6 it then needs up to about 4 KB of it, depending on the
- * collector), and then it collects only the processes that are not
- * running. The same holds for the allocation wrappers when the allocation
+ * this call). If the memory for that timed wait cannot be allocated (the
+ * system is out of memory then), nothing is collected for this call either:
+ * the collection never runs on the calling thread's stack, whose size the
+ * VM does not know. Once the VM exits, nothing is collected. In these
+ * cases a retried allocation finds only the memory that was freed
+ * meanwhile. The same holds for the allocation wrappers when the allocation
  * fails, and for the message functions when they run out of memory.
  * Called from a callback of an external service (which runs on a
  * scheduler thread), the collection runs on that thread.
  *
  * @return toit_err_t
- *     - TOIT_OK: The garbage collection was run successfully.
+ *     - TOIT_OK: Always, also when nothing was collected for the call (see
+ *       above).
  */
 toit_err_t toit_gc();
 
