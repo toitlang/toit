@@ -5,6 +5,9 @@
 #undef TOIT_FREERTOS
 #include "mutex.h"
 #define TOIT_FREERTOS
+// src/top.h, included before, defines TOIT_EMBEDDED with TOIT_FREERTOS (upstream
+// #3322); the sources below test it.
+#define TOIT_EMBEDDED
 #ifdef CXXV_ESP32
 #define TOIT_ESP32
 #endif
