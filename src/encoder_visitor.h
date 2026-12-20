@@ -39,19 +39,27 @@ class EncodeVisitor : public Visitor {
 
   // Restrictions when encoding collections.
   const word MAX_NOF_ARRAY_ELEMENTS = 10;
-  // Arrays and lists can contain themselves. Deeper ones are encoded as null.
+  // Arrays and lists can contain themselves. Deeper ones are encoded like
+  // opaque instances (as upstream does since #3374), without their content.
   const int MAX_NESTING_LEVEL = 16;
 
-  // Whether an array or list at this level is left out. Once the buffer has
-  // overflowed, the result is discarded, so stop visiting; this also bounds
-  // the work for collections that contain themselves several times.
-  bool skip_collection() {
+  // Whether the array or list [collection] at this level is left out. Once
+  // the buffer has overflowed, the result is discarded, so stop visiting;
+  // this also bounds the work for collections that contain themselves
+  // several times.
+  bool skip_collection(HeapObject* collection) {
     if (encoder_->buffer()->has_overflow()) return true;
     if (level_ >= MAX_NESTING_LEVEL) {
-      encoder_->write_byte('Z');
+      write_opaque(collection);
       return true;
     }
     return false;
+  }
+
+  // Encodes the object as an instance of its class, without any content.
+  void write_opaque(HeapObject* object) {
+    encoder_->write_header(1, 'I');
+    encoder_->write_int(Smi::value(object->class_id()));
   }
 
   void visit_smi(Smi* smi) {
@@ -72,7 +80,7 @@ class EncodeVisitor : public Visitor {
   }
 
   void visit_array(Array* array) {
-    if (skip_collection()) return;
+    if (skip_collection(array)) return;
     visit_elements(array, array->length(), 'A');
   }
 
@@ -112,14 +120,13 @@ class EncodeVisitor : public Visitor {
       // The backing storage in a list can be either an array -- or a
       // large array. Only optimize if it isn't large.
       // We use the same layout assumptions for List_ as the interpreter.
-      if (skip_collection()) return;
+      if (skip_collection(instance)) return;
       visit_elements(
           Array::cast(instance->at(Instance::LIST_ARRAY_INDEX)),
           Smi::value(instance->at(Instance::LIST_SIZE_INDEX)),
           'L');
     } else {
-      encoder_->write_header(1, 'I');
-      encoder_->write_int(Smi::value(class_id));
+      write_opaque(instance);
     }
   }
 
