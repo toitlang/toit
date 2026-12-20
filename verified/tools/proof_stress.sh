@@ -198,6 +198,14 @@ run_stress() {
   local start
   start=$(date +%s)
 
+  # The pinned Verus (verified/VERUS-PIN) first on the PATH, its Z3 the solver.
+  local vdir
+  if ! vdir="$("$VERIFIED/tools/verus_pinned.sh")"; then
+    echo "FAIL: the pinned Verus cannot be located (verified/tools/verus_pinned.sh)"
+    return 1
+  fi
+  export PATH="$vdir:$PATH" VERUS_Z3_PATH="$vdir/z3"
+
   # The installations and exports.
   local t
   for t in x86_64-unknown-linux-gnu i686-unknown-linux-gnu; do
@@ -352,7 +360,13 @@ aggregate() {
 # must report it with a pass rate under 100 % and fail, pass on a robust
 # lemma, and see the renamed crate's functions under the gate's names.
 self_test() {
-  local tmp
+  # The pinned Verus (verified/VERUS-PIN) first on the PATH.
+  local tmp vdir
+  if ! vdir="$("$VERIFIED/tools/verus_pinned.sh")"; then
+    echo "FAIL  self-test: the pinned Verus cannot be located (verified/tools/verus_pinned.sh)"
+    return 1
+  fi
+  export PATH="$vdir:$PATH" VERUS_Z3_PATH="$vdir/z3"
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/proof-stress-self-test.XXXXXX")"
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'" RETURN

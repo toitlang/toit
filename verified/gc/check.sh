@@ -20,8 +20,9 @@
 #            verified by verified/check.sh, here only exported).
 #   verus32  The same with 32-bit words (i686).
 #            Both with the Verus installations of verified/check.sh
-#            (verified/tools/verus_target.sh: the vstd every proof of the
-#            gate uses), JSON output with the per-function resource use
+#            (verified/tools/verus_target.sh: the pinned Verus,
+#            verified/VERUS-PIN, and the vstd every proof of the gate
+#            uses), JSON output with the per-function resource use
 #            (--json-dir DIR: copied to DIR/gc.json and DIR/gc.word32.json
 #            for verified/check.sh section rlimit-margin).
 #   audit    The escape hatches of src/ against the crate's entries in
@@ -112,6 +113,16 @@ run_verus() {  # NAME VERUS LOG JSON [ARGS...]
     fail "$name: Verus did not report 0 errors (log: $log)"
   fi
 }
+
+# The pinned Verus (verified/VERUS-PIN, verified/tools/verus_pinned.sh) first
+# on the PATH, its Z3 the solver; never another version.
+if want verus || want verus32 || want audit; then
+  if VERUS_DIR="$("$VERIFIED/tools/verus_pinned.sh")"; then
+    export PATH="$VERUS_DIR:$PATH" VERUS_Z3_PATH="$VERUS_DIR/z3"
+  else
+    fail "the pinned Verus cannot be located (verified/tools/verus_pinned.sh, see above)"
+  fi
+fi
 
 # The installations first: their stamps are part of the cache key.
 V64=""; V32=""
