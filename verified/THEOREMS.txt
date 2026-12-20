@@ -494,7 +494,7 @@ pub proof fn theorem_initial(p: Program2, c: Cert, trusted: bool, heap0: Seq<Hea
         wf(p, c, initial_state(p, heap0, globals0)),
 
 ==============================================================================
-Top-level theorems: crate gc (46)
+Top-level theorems: crate gc (49)
 ==============================================================================
 
 --- lemma_roots_cover_live  (gc/src/bridge.rs)
@@ -922,6 +922,32 @@ pub proof fn lemma_sw_after(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal
                             nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, mk: Mk, lw: int)
     requires sw_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw),
     ensures exists|hf: H| #[trigger] sw_after(c, h, mk, st, hf),
+
+--- lemma_sw_after_linked  (gc/src/gnext.rs)
+pub proof fn lemma_sw_after_linked(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>,
+                                   nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, mk: Mk, lw: int)
+    requires c.smin == usize::MAX, sw_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw),
+    ensures exists|hf: H| #[trigger] sw_after(c, h, mk, st, hf) && swept_linked(hf, st),
+
+--- lemma_ev_after_linked  (gc/src/gnext.rs)
+pub proof fn lemma_ev_after_linked(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>,
+                                   nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, mk: Mk,
+                                   ev: Set<int>, tg: Set<int>, pl: Map<int, (int, int)>, lw: int)
+    requires ctx_ok(c), c.smin == usize::MAX, ev_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, ev, tg, pl, lw),
+    ensures exists|hf: H| #[trigger] ev_after(c, h, mk, st, pl, hf) && swept_linked(hf, st) && mbk_ok(hf, mk),
+
+--- lemma_sw_after_placed  (gc/src/gnext.rs)
+pub proof fn lemma_sw_after_placed(c: Ctx, h: H, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>,
+                                   nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, mk: Mk,
+                                   fp: Map<(int, int), PointsTo<usize>>, rp: Map<int, PointsTo<usize>>,
+                                   tup: Map<int, PointsTo<usize>>, lw: int)
+    requires
+        c.smin == usize::MAX,
+        sw_done_mbk(c, h, sw_st(c, h, mk, fp, rp, tup), rptr, rv, nodes, nm, ncb, nn, tused, mk, lw),
+    ensures
+        exists|hf: H| #[trigger] sw_after(c, h, mk, sw_st(c, h, mk, fp, rp, tup), hf)
+            && swept_linked(hf, sw_st(c, h, mk, fp, rp, tup)) && mbk_ok(hf, mk)
+            && placed_at(hf, mk, sw_st(c, h, mk, fp, rp, tup), hf.loc),
 
 --- theorem_chain_after_sweep  (gc/src/gnext.rs)
 pub proof fn theorem_chain_after_sweep(c: Ctx, h: H, mk: Mk, st: St, hf: H, pm: Seq<int>, oc1: OCtx, ol1: Map<int, (int, int)>,
