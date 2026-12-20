@@ -1,0 +1,183 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# The table of size-writer-check.sh: the words an object's size depends on
+# (verified/gc/GENERATIONAL.md section 9, T1's E6 (ii) and `layout::lay`:
+# the header (class tag and id), an array's and a byte array's length word,
+# a string's length, a stack's length; and the words E6 (i) names that
+# change but no size depends on: the header's finalizer bit, an external
+# byte array's length (word 1 stays negative), a stack's top), the
+# functions watched for their callers, and every writer found (text after
+# ` -- ` is the reason). E6 (ii) is about OLD objects between collections
+# on a heap the proved collector collects with generations (hosts,
+# TOIT_SANDBOX_RUST_GC_GEN, format-2 programs: TwoSpaceHeap::is_copying).
+# The reasons' kinds:
+#   new        the object written was just allocated by the writer or its
+#              caller: allocation takes young pages (or, with a full
+#              collection owed, rust_gen_full_next_, the last old page's
+#              tail above its used words: E6 (b)); no existing object
+#              changes size;
+#   program    the program heap (ProgramHeap, snapshot reading of a
+#              program): never collected, not a process heap;
+#   bit        a word E6 (i) lists that no size depends on (the
+#              finalizer bit, word bit 5; an external byte array's word 1,
+#              -1 - length; a stack's top);
+#   c++gc      a C++ collector (the dartino scavenger and mark-sweep, the
+#              host prototypes): TwoSpaceHeap::collect runs them only for a
+#              heap that is not in copying mode, never for a heap the
+#              proved collector collects;
+#   debug      the debug exception of E6 (ii): Stack::shrink_v2_for_gc with
+#              `aggressive` (Flags::shrink_stacks_a_lot, a constexpr false
+#              without TOIT_DEBUG) in the verify mode's walks;
+#   read       the name is read, nothing is written.
+
+offset ::toit::HeapObject::HEADER_OFFSET
+offset ::toit::Array::LENGTH_OFFSET
+offset ::toit::ByteArray::LENGTH_OFFSET
+offset ::toit::String::INTERNAL_LENGTH_OFFSET
+offset ::toit::String::EXTERNAL_LENGTH_OFFSET
+offset ::toit::Stack::LENGTH_OFFSET
+offset ::toit::Stack::TOP_OFFSET
+
+# The setters of those words, the functions between them and their callers
+# that also write other objects, and the one-word filler's header (the
+# freed words of a shrunk stack; a sweep's fillers are the proved
+# collector's).
+watch ::toit::HeapObject::_set_header
+watch ::toit::HeapObject::set_has_active_finalizer
+watch ::toit::HeapObject::clear_has_active_finalizer
+watch ::toit::HeapObject::set_forwarding_address
+watch ::toit::Array::_set_length
+watch ::toit::Array::_initialize
+watch ::toit::Array::_initialize_no_write_barrier
+watch ::toit::ByteArray::_set_length
+watch ::toit::ByteArray::_set_external_length
+watch ::toit::ByteArray::_initialize
+watch ::toit::ByteArray::_initialize_external_memory
+watch ::toit::ByteArray::set_external_address/2
+watch ::toit::String::_set_length
+watch ::toit::String::_set_external_length
+watch ::toit::Stack::_set_length
+watch ::toit::Stack::_set_top
+watch ::toit::Stack::v2_set_top
+watch ::toit::Stack::_initialize
+watch ::toit::Stack::shrink_v2_for_gc
+watch ::toit::FreeListRegion::single_free_word_header
+watch ::toit::FreeListRegion::create_at
+watch ::toit::FreeList::add_region
+
+# The setters themselves (objects.h): their callers are listed below.
+write src/objects.h HeapObject::_set_header -- the setter of the header word; callers below
+write src/objects.h HeapObject::set_forwarding_address -- c++gc: a forwarding header in the scavenger's from-space; caller below
+write src/objects.h Array::_set_length -- the setter of an array's length; callers below
+write src/objects.h ByteArray::_set_length -- the setter of a byte array's word 1; callers below
+write src/objects.h String::_set_length -- the setter of a string's length; callers below
+write src/objects.h String::_set_external_length -- the setter of an external string's length (its internal length is the sentinel); callers below
+write src/objects.h Stack::_set_length -- the setter of a stack's length; callers below
+write src/objects.h Stack::_set_top -- the setter of a stack's top; callers below
+
+# Inline helpers of objects.h.
+call HeapObject::_set_header src/objects.h HeapObject::_set_header -- the overload taking a class id and tag; callers below
+call HeapObject::_set_header src/objects.h HeapObject::set_has_active_finalizer -- bit: the header with the finalizer bit set (class tag and id kept)
+call HeapObject::_set_header src/objects.h HeapObject::clear_has_active_finalizer -- bit: the header with the finalizer bit cleared (class tag and id kept)
+call Array::_set_length src/objects.h Array::_initialize -- new: callers below
+call Array::_set_length src/objects.h Array::_initialize_no_write_barrier -- new: callers below
+call ByteArray::_set_length src/objects.h ByteArray::_initialize -- new: callers below
+call ByteArray::_set_length src/objects.h ByteArray::_set_external_length -- bit when external (word 1 = -1 - length, negative); its callers below
+call ByteArray::_set_external_length src/objects.h ByteArray::_initialize_external_memory -- new (callers below), or a proxy (set_external_address with a length)
+call ByteArray::_initialize_external_memory src/objects.h ByteArray::set_external_address -- bit: the overload with a length; its callers (below) pass a proxy, an external byte array (ObjectHeap::allocate_proxy), whose word 1 stays negative
+call String::_set_length src/objects.h String::_set_external_length -- the internal length's sentinel of a new external string; callers below
+call Stack::_set_length src/objects.h Stack::_initialize -- new: caller below
+call Stack::_set_top src/objects.h Stack::_initialize -- new: caller below
+call Stack::_set_top src/objects.h Stack::v2_set_top -- bit: a stack's top; callers below
+call Stack::_set_top src/objects_inline.h Stack::v2_initialize_new_task -- bit: a stack's top (a new task's stack)
+
+# Allocation of process heap objects (heap.cc).
+call HeapObject::_set_header src/heap.cc ObjectHeap::allocate_array -- new
+call Array::_initialize_no_write_barrier src/heap.cc ObjectHeap::allocate_array -- new
+call HeapObject::_set_header src/heap.cc ObjectHeap::allocate_double -- new
+call HeapObject::_set_header src/heap.cc ObjectHeap::allocate_external_byte_array -- new
+call ByteArray::_initialize_external_memory src/heap.cc ObjectHeap::allocate_external_byte_array -- new
+call HeapObject::_set_header src/heap.cc ObjectHeap::allocate_external_string -- new
+call String::_set_external_length src/heap.cc ObjectHeap::allocate_external_string -- new
+call HeapObject::_set_header src/heap.cc ObjectHeap::allocate_instance -- new
+call HeapObject::_set_header src/heap.cc ObjectHeap::allocate_internal_byte_array -- new
+call ByteArray::_initialize src/heap.cc ObjectHeap::allocate_internal_byte_array -- new
+call HeapObject::_set_header src/heap.cc ObjectHeap::allocate_internal_string -- new
+call String::_set_length src/heap.cc ObjectHeap::allocate_internal_string -- new
+call HeapObject::_set_header src/heap.cc ObjectHeap::allocate_large_integer -- new
+call HeapObject::_set_header src/heap.cc ObjectHeap::allocate_stack -- new
+call Stack::_initialize src/heap.cc ObjectHeap::allocate_stack -- new
+call HeapObject::_set_header src/interpreter.cc Interpreter::float_op -- new: the result double, just allocated (allocate_new_space)
+
+# The finalizer bit.
+call HeapObject::set_has_active_finalizer src/heap.cc ObjectHeap::add_callable_finalizer -- bit
+call HeapObject::set_has_active_finalizer src/heap.cc ObjectHeap::add_vm_finalizer -- bit
+call HeapObject::clear_has_active_finalizer src/heap.cc ObjectHeap::remove_callable_finalizer -- bit
+call HeapObject::clear_has_active_finalizer src/heap_roots.cc ToitFinalizerNode::weak_processing -- bit
+call HeapObject::clear_has_active_finalizer src/heap_roots.cc WeakMapFinalizerNode::weak_processing -- bit
+call HeapObject::clear_has_active_finalizer src/messaging.cc MessageDecoder::remove_disposing_finalizers -- bit
+call HeapObject::clear_has_active_finalizer src/messaging.cc MessageEncoder::take_buffer -- bit
+
+# External byte arrays (word 1 = -1 - length stays negative).
+call ByteArray::_set_external_length src/objects_runtime.cc ByteArray::neuter -- bit: an external byte array (has_owned_external_memory, asserted; its callers neuter external buffers)
+call ByteArray::_set_external_length src/objects_runtime.cc ByteArray::resize_external -- bit: an external byte array (has_external_address, asserted)
+call ByteArray::set_external_address/2 src/primitive_core.cc PRIMITIVE(firmware_map) -- bit: a proxy (allocate_proxy); devices
+call ByteArray::set_external_address/2 src/primitive_file_non_win.cc PRIMITIVE(readdir) -- bit: a proxy (allocate_proxy)
+call ByteArray::set_external_address/2 src/primitive_flash_registry.cc PRIMITIVE(get_all_pages) -- bit: a proxy (allocate_proxy)
+call ByteArray::set_external_address/2 src/primitive_flash_registry.cc PRIMITIVE(get_header_page) -- bit: a proxy (allocate_proxy)
+
+# A stack's top.
+call Stack::v2_set_top src/interpreter_v2.cc Interpreter::prepare_process_v2 -- bit: a stack's top
+call Stack::v2_set_top src/interpreter_v2.cc v2_start_task -- bit: a stack's top
+call Stack::_set_top src/objects_runtime.cc Stack::copy_to -- bit: the top of the copy (a new, larger stack)
+call Stack::_set_top src/objects_runtime.cc Stack::v2_copy_to -- bit: the top of the copy (a new, larger stack)
+call Stack::_set_top src/objects_runtime.cc Stack::transfer_from_interpreter -- bit: the running stack's top
+call Stack::_set_top src/objects_runtime.cc Stack::transfer_to_interpreter -- bit: the running stack's top
+
+# Stack shrinking (Stack::roots_do).
+call Stack::shrink_v2_for_gc src/objects.cc Stack::roots_do -- debug, c++gc: format 2 shrinks only with `aggressive` (debug) or a root callback whose shrink_stacks() is true (the C++ collectors' marking and scavenging visitors, the host prototypes' collectors: c++gc); the proved collector's own walks and the verify mode's checkers return false
+call Stack::_set_length src/objects.cc Stack::shrink_v2_for_gc -- debug, c++gc (see Stack::roots_do): the shrink lowers length and top by the words given up, moves no header
+call Stack::_set_top src/objects.cc Stack::shrink_v2_for_gc -- debug, c++gc (see Stack::roots_do)
+call FreeListRegion::single_free_word_header src/objects.cc Stack::shrink_v2_for_gc -- debug, c++gc (see Stack::roots_do): the words given up become one-word fillers (the stack's extent stays tiled)
+call HeapObject::_set_header src/objects.cc Stack::roots_do -- format 1 only (the proved collector collects format-2 heaps): the one-word fillers of a format-1 shrink, c++gc
+call Stack::_set_length src/objects.cc Stack::roots_do -- format 1 only: c++gc
+call Stack::_set_top src/objects.cc Stack::roots_do -- format 1 only: c++gc
+
+# Snapshot reading and the program heap.
+call HeapObject::_set_header src/objects.cc HeapObject::_set_header -- the overload taking the program; callers below
+call Array::_set_length src/objects.cc Array::read_content -- new: an object SnapshotReader::read_object allocated
+call ByteArray::_set_length src/objects.cc ByteArray::read_content -- new: an object SnapshotReader::read_object allocated
+call ByteArray::_set_external_length src/objects.cc ByteArray::read_content -- new: an object SnapshotReader::read_object allocated
+call String::_set_length src/objects.cc String::read_content -- new: an object SnapshotReader::read_object allocated
+call String::_set_external_length src/objects.cc String::read_content -- new: an object SnapshotReader::read_object allocated
+call HeapObject::_set_header src/snapshot.cc SnapshotReader::read_integer -- new: an object the reader allocated
+call HeapObject::_set_header src/snapshot.cc SnapshotReader::read_object -- new: an object the reader allocated
+call HeapObject::_set_header src/program_heap.cc ProgramHeap::allocate_array -- program, new
+call Array::_initialize src/program_heap.cc ProgramHeap::allocate_array -- program, new
+call Array::_initialize_no_write_barrier src/program_heap.cc ProgramHeap::allocate_array -- program, new
+call HeapObject::_set_header src/program_heap.cc ProgramHeap::allocate_double -- program, new
+call HeapObject::_set_header src/program_heap.cc ProgramHeap::allocate_external_byte_array -- program, new
+call ByteArray::_initialize_external_memory src/program_heap.cc ProgramHeap::allocate_external_byte_array -- program, new
+call HeapObject::_set_header src/program_heap.cc ProgramHeap::allocate_external_string -- program, new
+call String::_set_external_length src/program_heap.cc ProgramHeap::allocate_external_string -- program, new
+call HeapObject::_set_header src/program_heap.cc ProgramHeap::allocate_instance -- program, new
+call HeapObject::_set_header src/program_heap.cc ProgramHeap::allocate_internal_byte_array -- program, new
+call ByteArray::_initialize src/program_heap.cc ProgramHeap::allocate_internal_byte_array -- program, new
+call HeapObject::_set_header src/program_heap.cc ProgramHeap::allocate_internal_string -- program, new
+call String::_set_length src/program_heap.cc ProgramHeap::allocate_internal_string -- program, new
+call HeapObject::_set_header src/program_heap.cc ProgramHeap::allocate_large_integer -- program, new
+
+# The C++ collectors' old space (dartino).
+call HeapObject::set_forwarding_address src/third_party/dartino/two_space_heap.cc ScavengeVisitor::clone_into_space -- c++gc
+call HeapObject::_set_header src/third_party/dartino/object_memory_mark_sweep.cc PromotedTrack::initialize -- c++gc: the scavenger's promotion track in the C++ old space
+call FreeList::add_region src/third_party/dartino/object_memory_mark_sweep.cc OldSpace::flush -- c++gc: the C++ old space's free list
+call FreeList::add_region src/third_party/dartino/object_memory_mark_sweep.cc OldSpace::mark_chunk_ends_free -- c++gc
+call FreeList::add_region src/third_party/dartino/object_memory_mark_sweep.cc OldSpace::sweep -- c++gc
+call FreeListRegion::single_free_word_header src/third_party/dartino/object_memory_mark_sweep.cc OldSpace::sweep -- c++gc
+call FreeListRegion::create_at src/third_party/dartino/object_memory.h FreeList::add_region -- c++gc: the C++ old space's free regions (callers above)
+call HeapObject::_set_header src/objects.cc FreeListRegion::create_at -- c++gc: a free region's header (caller above)
+
+# The verify mode's walks over the proved collector's pages.
+call FreeListRegion::single_free_word_header src/sandbox_gc.cc SandboxRustCollector::verify_minor_after -- read: steps over one-word fillers
+call FreeListRegion::single_free_word_header src/sandbox_gc.cc SandboxRustCollector::verify_old_cards -- read: steps over one-word fillers
+call FreeListRegion::single_free_word_header src/sandbox_gc.cc SandboxRustCollector::verify_sweep -- read: steps over one-word fillers

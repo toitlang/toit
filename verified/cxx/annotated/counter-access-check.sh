@@ -46,6 +46,12 @@
 #                              insert_after, insert_before, unlink_next,
 #                              unlink_prev, operator=) outside linked.h's
 #                              DoubleLinkedList and DoubleLinkedListElement.
+# Other tables (size-writer-check.sh's size-writers.txt) also have `offset`
+# lines: every use of such a constant in a function, but inside the
+# arguments of a reading accessor of objects.h (_at, _word_at, ...), is a
+# `write` (or `lambda`) line; a table may then have no `field` line. A
+# watched NAME/N watches only the overloads of N parameters (CALLEE is
+# written NAME/N).
 # FUNCTION is the function as its definition spells it (Class::name; an
 # in-class definition gets its class), PRIMITIVE(name) for a primitive. The
 # found set must equal the table's `write`/`lambda`/`call`/`addr`/`link`
@@ -331,10 +337,13 @@ name_at() {
 
 # The queries of table $1: sets QUERY and CALLEES.
 make_queries() {
-  local table="$1" fields watched=() w
+  local table="$1" fields offsets watched=() w
   fields=$(awk '$1 == "field" { printf "%s\"%s\"", (n++ ? "," : ""), $2 }' "$table")
+  offsets=$(awk '$1 == "offset" { printf "%s\"%s\"", (n++ ? "," : ""), $2 }' "$table")
   mapfile -t watched < <(awk '$1 == "watch" { print $2 }' "$table")
-  [ -n "$fields" ] && [ ${#watched[@]} -gt 0 ] || { echo "counter-access-check: no field or watch lines in $table" >&2; return 1; }
+  { [ -n "$fields" ] || [ -n "$offsets" ]; } && [ ${#watched[@]} -gt 0 ] || { echo "counter-access-check: no field, offset or watch lines in $table" >&2; return 1; }
+  # A table of offsets only (size-writers.txt): no field matches.
+  [ -n "$fields" ] || fields='"::toit::counter_access_no_field_"'
   local named='functionDecl(isDefinition(), unless(cxxMethodDecl(ofClass(cxxRecordDecl(isLambda())))), optionally(anyOf(hasParent(cxxRecordDecl(unless(isLambda())).bind("c")), hasParent(functionTemplateDecl(hasParent(cxxRecordDecl(unless(isLambda())).bind("c"))))))).bind("f")'
   local reader='cxxMethodDecl(anyOf(cxxConversionDecl(), hasAnyName("load", "is_empty", "first", "last", "begin", "end", "is_linked")))'
   # A read member call, also through at most two qualification or base casts.
@@ -344,24 +353,40 @@ make_queries() {
   local cast2="hasParent(implicitCastExpr($kinds, $cast1))"
   local readctx="anyOf(hasParent(implicitCastExpr(hasCastKind(\"CK_LValueToRValue\"))), $call, $cast1, $cast2, hasParent(varDecl(hasParent(declStmt(hasParent(cxxForRangeStmt()))))))"
   local write="member(fieldDecl(hasAnyName($fields))), unless($readctx)"
+  # The head of the two write queries (without its closing parenthesis).
+  local writer="memberExpr($write"
+  if [ -n "$offsets" ]; then
+    # An offset constant (`offset` lines: the words the raw accessors of
+    # objects.h address) used anywhere but inside the arguments of a reading
+    # accessor (_at, _word_at, ...): a write through _at_put, _word_at_put,
+    # _root_at, _raw_at, arithmetic on it, ...
+    local raw_reader='cxxMethodDecl(hasAnyName("_at", "_word_at", "_half_word_at", "_byte_at", "_int64_at", "_double_at", "_uint16_at"))'
+    writer="expr(anyOf(memberExpr($write), declRefExpr(to(varDecl(hasAnyName($offsets))), unless(hasAncestor(callExpr(callee($raw_reader))))))"
+  fi
   QUERY=(
     "set output diag"
     "set bind-root false"
-    "match memberExpr($write, unless(hasAncestor(lambdaExpr())), hasAncestor($named)).bind(\"w\")"
-    "match memberExpr($write, hasAncestor(lambdaExpr()), hasAncestor($named)).bind(\"w\")"
+    "match $writer, unless(hasAncestor(lambdaExpr())), hasAncestor($named)).bind(\"w\")"
+    "match $writer, hasAncestor(lambdaExpr()), hasAncestor($named)).bind(\"w\")"
     "match cxxMemberCallExpr(callee(cxxMethodDecl(hasAnyName(\"unlink\", \"insert_after\", \"insert_before\", \"unlink_next\", \"unlink_prev\", \"operator=\"), ofClass(classTemplateSpecializationDecl(hasName(\"::DoubleLinkedListElement\"), hasTemplateArgument(0, refersToType(hasDeclaration(cxxRecordDecl(hasName(\"::toit::Chunk\"))))))))), unless(hasAncestor(classTemplateSpecializationDecl(hasAnyName(\"::DoubleLinkedList\", \"::DoubleLinkedListElement\")))), hasAncestor($named)).bind(\"w\")"
   )
   CALLEES=()
+  # A watched NAME/N: only the overloads of N parameters.
+  local fd
   for w in "${watched[@]}"; do
-    QUERY+=("match expr(anyOf(memberExpr(member(functionDecl(hasName(\"$w\")))), declRefExpr(to(functionDecl(hasName(\"$w\"))))), hasAncestor($named)).bind(\"w\")")
+    fd="functionDecl(hasName(\"$w\"))"
+    [[ "$w" == */* ]] && fd="functionDecl(hasName(\"${w%/*}\"), parameterCountIs(${w##*/}))"
+    QUERY+=("match expr(anyOf(memberExpr(member($fd)), declRefExpr(to($fd))), hasAncestor($named)).bind(\"w\")")
     CALLEES+=("${w#::toit::}")
   done
   for w in "${watched[@]}"; do
-    QUERY+=("match expr(anyOf(memberExpr(member(functionDecl(hasName(\"$w\"))), unless(hasParent(cxxMemberCallExpr()))), declRefExpr(to(functionDecl(hasName(\"$w\"))), unless(hasParent(implicitCastExpr(hasCastKind(\"CK_FunctionToPointerDecay\"), hasParent(callExpr())))))), hasAncestor($named)).bind(\"w\")")
+    fd="functionDecl(hasName(\"$w\"))"
+    [[ "$w" == */* ]] && fd="functionDecl(hasName(\"${w%/*}\"), parameterCountIs(${w##*/}))"
+    QUERY+=("match expr(anyOf(memberExpr(member($fd), unless(hasParent(cxxMemberCallExpr()))), declRefExpr(to($fd), unless(hasParent(implicitCastExpr(hasCastKind(\"CK_FunctionToPointerDecay\"), hasParent(callExpr())))))), hasAncestor($named)).bind(\"w\")")
   done
   # Words that preselect the device units (a unit that names none of them
   # can't reference a field or a watched function).
-  WORDS=$(awk '$1 == "field" || $1 == "watch" { n = split($2, p, "::"); print p[n] }' "$table" | sort -u | paste -sd'|')
+  WORDS=$(awk '$1 == "field" || $1 == "offset" || $1 == "watch" { n = split($2, p, "::"); sub(/\/[0-9]+$/, "", p[n]); print p[n] }' "$table" | sort -u | paste -sd'|')
 }
 
 # The units of root $1 (as src/CMakeLists.txt globs them).
@@ -454,7 +479,7 @@ check() {
   extra=$(comm -23 "$WORK/found" "$WORK/expected")
   missing=$(comm -13 "$WORK/found" "$WORK/expected")
   if [ -n "$extra" ]; then
-    echo "Counter accesses the table does not list (add them with a reason, or remove the access):"
+    echo "${CHECK_LABEL:-Counter accesses} the table does not list (add them with a reason, or remove the access):"
     echo "$extra" | sed 's/^/  /'
     status=1
   fi
@@ -463,7 +488,7 @@ check() {
     echo "$missing" | sed 's/^/  /'
     status=1
   fi
-  [ "$status" = 0 ] && echo "counter access: $(wc -l < "$WORK/found") accesses, all listed ($table)"
+  [ "$status" = 0 ] && echo "${CHECK_NAME:-counter access}: $(wc -l < "$WORK/found") accesses, all listed ($table)"
   return $status
 }
 
