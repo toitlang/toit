@@ -16,6 +16,10 @@
 
 # The gate for verified/: run before every merge. See verified/README.md.
 #
+#   0. The tools whose versions the repository records (Verus and CaDiCaL
+#      through their pins, ESBMC, CBMC, VeriFast) are there at those
+#      versions (verified/tools/pinned_tools_check.sh); when not, no other
+#      section runs.
 #   1. Verus on verified/core and verified/spec: 0 errors required, for
 #      64-bit words (the host) and for 32-bit words (i686 target); the core
 #      in both configurations of its run loop (whole, and split with the
@@ -31,7 +35,8 @@
 #      recorded verification epoch is the one of the sources
 #      (verified/verification-epoch.cmake).
 #   3. With --tests: the self-tests of the audit, the resource-margin
-#      check, the Verus pin (verified/tools/verus_pinned.sh), the no-Python check, the hot flash list check of the classic
+#      check, the Verus and CaDiCaL pins (verified/tools/verus_pinned.sh,
+#      cadical_pinned.sh) and the pinned-tools check, the no-Python check, the hot flash list check of the classic
 #      ESP32 (toolchains/idf/components/toit/hot_flash_check.sh), the
 #      verification-epoch gate and the model-checker mutants' verdict
 #      (verified/cxx/annotated/mc-verdict-self-test.sh) and run.sh's job
@@ -100,8 +105,8 @@ done
 
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
-BASE_SECTIONS=(verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table no-python counter-access epoch)
-TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test no-python-self-test counter-access-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+BASE_SECTIONS=(pinned-tools verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table no-python counter-access epoch)
+TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test cadical-pin-self-test pinned-tools-self-test no-python-self-test counter-access-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
@@ -515,6 +520,19 @@ sec_layout_table() {
   fi
 }
 
+# The tools whose versions the repository records are there and report
+# those versions (verified/tools/pinned_tools_check.sh: Verus and CaDiCaL
+# through their pins, ESBMC, CBMC and VeriFast of the tools directory). The
+# first section: when it fails, check.sh runs no other (gate.sh: no other
+# part starts), instead of failing hours later on the section that needs
+# the tool.
+sec_pinned_tools() {
+  section "Pinned tools (verified/tools/pinned_tools_check.sh)"
+  if ! "$VERIFIED/tools/pinned_tools_check.sh"; then
+    fail "pinned tools: a tool is missing or reports another version than the recorded one (see the FAIL lines)"
+  fi
+}
+
 sec_no_python() {
   section "No Python in the repository (verified/tools/no_python_check.sh)"
   # The tooling is Toit, shell, CMake, or Rust inside verified/. Its self-test
@@ -643,6 +661,29 @@ sec_verus_pin_self_test() {
   section "Verus pin self-test (verified/tools/verus_pinned.sh --self-test)"
   if ! "$VERIFIED/tools/verus_pinned.sh" --self-test; then
     fail "Verus pin self-test (another Verus than the pinned one would be used, or an archive used unchecked)"
+  fi
+}
+
+# The locator of the pinned CaDiCaL (verified/tools/cadical_pinned.sh), as
+# Verus' above: a cadical of another version first on the PATH or in
+# TOIT_CADICAL_DIR, an archive whose SHA-256 differs from the pin, an empty
+# cache offline, a fake source archive built once by two concurrent runs, a
+# build that reports another version (temporary caches; the shared cache is
+# only read).
+sec_cadical_pin_self_test() {
+  section "CaDiCaL pin self-test (verified/tools/cadical_pinned.sh --self-test)"
+  if ! "$VERIFIED/tools/cadical_pinned.sh" --self-test; then
+    fail "CaDiCaL pin self-test (another solver than the pinned one would be used, or an archive used unchecked)"
+  fi
+}
+
+# The environment check on fake tools: every tool at its recorded version
+# passes; another ESBMC, VeriFast, CaDiCaL or Verus and a missing CBMC fail,
+# each named.
+sec_pinned_tools_self_test() {
+  section "Pinned tools check self-test (verified/tools/pinned_tools_check.sh --self-test)"
+  if ! "$VERIFIED/tools/pinned_tools_check.sh" --self-test; then
+    fail "pinned tools check self-test (a missing tool or another version would not stop the gate)"
   fi
 }
 
@@ -1300,6 +1341,12 @@ for s in "${SECTIONS[@]}"; do
     status=passed
   fi
   RESULTS+=("$(printf '%-22s %-8s %5d s' "$s" "$status" "$secs")")
+  # Without the pinned tools the other sections would fail late, or check
+  # with other tools: none runs.
+  if [ "$s" = pinned-tools ] && [ "$status" = FAIL ] && [ "${#SECTIONS[@]}" -gt 1 ]; then
+    fail "the other sections were not run (section pinned-tools failed)"
+    break
+  fi
 done
 
 section "Summary"
