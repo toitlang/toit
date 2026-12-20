@@ -4046,18 +4046,21 @@ bool TwoSpaceHeap::rust_gen_age(Chunk** young, const uword* tused, uword nf, uwo
 // compacts its survivors into a prefix of the young pages (places' next fit,
 // slide), so the kept pages 0 .. tn-2 are full up to the next-fit waste and
 // only the last kept page is partly filled. TOIT_SANDBOX_GC_SPLIT=X (0: off,
-// capped at 100): when that last page's new top is below X % of a page, the
-// other kept pages are promoted and the last one stays young, the allocation
+// capped at 50 as aging is; DEVICE-GEN.md stage 14): when that last page's
+// new top is below X % of a page, the other kept pages are promoted and the last one stays young, the allocation
 // window over its tail (as aging keeps its one page); the next minor
 // collection compacts its survivors with the new ones, so promoted pages are
 // full. Aging (TOIT_SANDBOX_GC_AGE_PCT) is the case of no page promoted and
 // keeps its own rule and card behaviour; the split applies to any tn >= 1
 // that aging leaves (tn == 1 kept young with the split's card clause).
 // Proved: gpart::theorem_minor_chain_split (0 <= m < tn kept pages promoted;
-// here m = tn - 1).
+// here m = tn - 1). The cap: above 50 a page kept young (tn = 1) may have
+// too little room left in its tail, and with a one-page young space a
+// minor collection that frees nothing runs before the try-hard full one
+// (measured on the classic ESP32 at X = 100: 1.9x the GC cycles of X = 0).
 static word rust_gen_split_pct() {
   static word value = -1;
-  if (value < 0) value = Utils::min<word>(rust_gen_env("TOIT_SANDBOX_GC_SPLIT", 0), 100);
+  if (value < 0) value = Utils::min<word>(rust_gen_env("TOIT_SANDBOX_GC_SPLIT", 0), 50);
   return value;
 }
 
@@ -4438,7 +4441,8 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   uword rcap = nroots + room;
   // With the split rule (TOIT_SANDBOX_GC_SPLIT) one byte per old page more:
   // which old pages keep their card bytes (rust_gen_split_keep).
-  uword kwords = rust_gen_split_pct() > 0 ? (no + WORD_SIZE - 1) / WORD_SIZE : 0;
+  bool split_on = rust_gen_split_pct() > 0;
+  uword kwords = split_on ? (no + WORD_SIZE - 1) / WORD_SIZE : 0;
   uword words = 5 * nf_ + 4 * no + nroots + rcap + room + 6 * Utils::max<word>(nn, 1) + 2 * (nn - ncb);
   words += kwords;
   // The tables are the heap's (kept and grown); if they or the old-page
@@ -4510,7 +4514,7 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   uint8* cbase = GcMetadata::remembered_set_for(no > 0 ? otab[0] : ftab[0]);
   // With the split rule the glue reads the slot buffer after the call
   // (rust_gen_split_keep): its entries count up to the first zero word.
-  if (kwords > 0) memset(sbuf, 0, room * WORD_SIZE);
+  if (split_on) memset(sbuf, 0, room * WORD_SIZE);
 #ifdef TOIT_GC_DEVICE_STATS
   toit_gc_tick(DEVICE_PH_CALL);
 #endif
@@ -4540,7 +4544,7 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   // kept pages are promoted and it stays young. Its card clause for the old
   // pages reads the gathered slots now, right after the write-back (the
   // words gpart::split_cards_ok speaks of), before anything else runs.
-  bool split = kwords > 0 && !TwoSpaceHeap::rust_gen_age_wanted(tn_, tused[0]) &&
+  bool split = split_on && !TwoSpaceHeap::rust_gen_age_wanted(tn_, tused[0]) &&
                TwoSpaceHeap::rust_gen_split_wanted(tn_, tused[tn_ - 1]);
   if (split) {
     uword low = chunks[tn_ - 1]->start();

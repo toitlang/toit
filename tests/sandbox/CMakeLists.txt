@@ -167,8 +167,22 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
           )
         string(REPLACE "TOIT_SANDBOX_GC_YOUNG_KB=32" "TOIT_SANDBOX_GC_YOUNG_KB=128" env "${minor_env}")
         set_tests_properties("${name}" PROPERTIES TIMEOUT 300 ENVIRONMENT
-            "${env};TOIT_SANDBOX_GC_SPLIT=100;TOIT_SANDBOX_GC_AGE_PCT=${age}")
+            "${env};TOIT_SANDBOX_GC_SPLIT=50;TOIT_SANDBOX_GC_AGE_PCT=${age}")
       endforeach()
+    endforeach()
+    # The split at 30 %: the knob on, the split off where the last kept page
+    # is filled to 30 % or more (the full promotion), and split_when's
+    # boundary, in verify mode.
+    foreach(mode split stress)
+      set(name "${file}-${mode}-split30-age0")
+      add_test(
+        NAME "${name}"
+        COMMAND $<TARGET_FILE:toit.run> ${file} ${mode}
+        WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+        )
+      string(REPLACE "TOIT_SANDBOX_GC_YOUNG_KB=32" "TOIT_SANDBOX_GC_YOUNG_KB=128" env "${minor_env}")
+      set_tests_properties("${name}" PROPERTIES TIMEOUT 300 ENVIRONMENT
+          "${env};TOIT_SANDBOX_GC_SPLIT=30;TOIT_SANDBOX_GC_AGE_PCT=0")
     endforeach()
     # The minor collection with the sweep modes' full collections (CMake
     # TOIT_SANDBOX_RUST_GC_SWEEP or _EVACUATE too; verified/gc/GENSWEEP.md):
@@ -229,7 +243,7 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
           string(REPLACE "rust-inplace-minor-all" "${combined}" env "${minor_env}")
           string(REPLACE "TOIT_SANDBOX_GC_YOUNG_KB=32" "TOIT_SANDBOX_GC_YOUNG_KB=128" env "${env}")
           set(env "${env};TOIT_SANDBOX_GC_SWEEP_MIN_KB=0;TOIT_SANDBOX_GC_SWEEP_FORCE=cycle;TOIT_SANDBOX_GC_GEN_FULL_EVERY=5")
-          set(env "${env};TOIT_SANDBOX_GC_SPLIT=100;TOIT_SANDBOX_GC_AGE_PCT=${age};TOIT_SANDBOX_GC_WASTE_TAILS=1")
+          set(env "${env};TOIT_SANDBOX_GC_SPLIT=50;TOIT_SANDBOX_GC_AGE_PCT=${age};TOIT_SANDBOX_GC_WASTE_TAILS=1")
           set_tests_properties("${name}" PROPERTIES TIMEOUT 300 ENVIRONMENT "${env}")
         endforeach()
       endforeach()
