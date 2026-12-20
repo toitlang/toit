@@ -23,6 +23,7 @@
 #include "../../src/flags.h"
 #include "../../src/flash_registry.h"
 #include "../../src/heap.h"
+#include "../../src/messaging.h"
 #include "../../src/objects_inline.h"
 #include "../../src/os.h"
 #include "../../src/primitive.h"
@@ -61,16 +62,16 @@ class Writer {
     byte(static_cast<uint8>(value));
   }
 
-  void pointer(void* value) {
-    for (unsigned i = 0; i < sizeof(value); i++) byte(0);
-    memcpy(&buffer_[cursor_ - sizeof(value)], &value, sizeof(value));
-  }
 
-  // An out-of-line byte array, as the encoder writes a transferred one.
+  // An out-of-line byte array, as the encoder writes a transferred one: on
+  // this line its tag in the encoding, the block and its length in the
+  // message's table (MessageEncoder::write_block).
   void external_byte_array(uint8* block, word length) {
     byte(TAG_BYTE_ARRAY);
-    cardinal(length);
-    pointer(block);
+    if (blocks_ == 2) FATAL("too many blocks");
+    block_data_[blocks_] = block;
+    block_lengths_[blocks_] = static_cast<uint32>(length);
+    blocks_++;
   }
 
   // An array of `length` zeros.
@@ -85,10 +86,32 @@ class Writer {
 
   uint8* buffer() const { return buffer_; }
 
+  // The message in this line's format (MessageEncoder::finish): the header
+  // (the size of the encoding and the number of blocks), the table of the
+  // blocks (their pointers, then their lengths) and the encoding. Frees the
+  // encoding's buffer.
+  uint8* take_message() {
+    word offset = messaging_encoding_offset(blocks_);
+    uint8* result = unvoid_cast<uint8*>(malloc(offset + cursor_));
+    if (result == null) FATAL("malloc failed");
+    uint32 header[2] = { static_cast<uint32>(cursor_), blocks_ };
+    memcpy(result, header, sizeof(header));
+    uint8* table = result + MESSAGING_HEADER_SIZE;
+    memcpy(table, block_data_, blocks_ * sizeof(uint8*));
+    memcpy(table + blocks_ * sizeof(uint8*), block_lengths_, blocks_ * sizeof(uint32));
+    memcpy(result + offset, buffer_, cursor_);
+    free(buffer_);
+    buffer_ = null;
+    return result;
+  }
+
  private:
   uint8* buffer_;
   word capacity_;
   word cursor_ = 0;
+  uint8* block_data_[2];
+  uint32 block_lengths_[2];
+  uint32 blocks_ = 0;
 };
 
 static uint8* new_block() {
@@ -116,7 +139,7 @@ static uint8* message(word length) {
   writer.external_byte_array(new_block(), BLOCK_SIZE);
   writer.zeros(length);
   writer.external_byte_array(new_block(), BLOCK_SIZE);
-  return writer.buffer();
+  return writer.take_message();
 }
 
 typedef Object* (*PrimitiveFunction)(Process* process, Object** args);
