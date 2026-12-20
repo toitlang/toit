@@ -24,7 +24,7 @@
 #     hot-flash-self-test,
 #     ieee, no-python, no-python-self-test,
 #     counter-access, counter-access-self-test,
-#     mc-verdict-self-test, spawner-self-test,
+#     mc-verdict-self-test, spawner-self-test, pool-self-test,
 #     ctest-accept-self-test,
 #     epoch, epoch-self-test,
 #     nopanic, ec618-nopanic, ec618-codegen,
@@ -166,6 +166,8 @@ declare -A DEPS=(
   [mc-verdict-self-test]=""
   # Planted shell jobs through run.sh's spawner; no build.
   [spawner-self-test]=""
+  # Planted shell jobs in a memory pool of their own; no build.
+  [pool-self-test]=""
   [ctest-accept-self-test]=""
   [epoch-self-test]=""
   [layout-check]="host-tests-build"

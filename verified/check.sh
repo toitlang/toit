@@ -35,7 +35,8 @@
 #      ESP32 (toolchains/idf/components/toit/hot_flash_check.sh), the
 #      verification-epoch gate and the model-checker mutants' verdict
 #      (verified/cxx/annotated/mc-verdict-self-test.sh) and run.sh's job
-#      spawner (verified/cxx/annotated/spawner-self-test.sh),
+#      spawner (verified/cxx/annotated/spawner-self-test.sh) and its
+#      model-checker memory pool (verified/cxx/annotated/pool-self-test.sh),
 #      layout check, the VeriFast proofs of the residual C++
 #      (verified/cxx/annotated) and their device-configuration check, spec
 #      differential tests, the device
@@ -100,7 +101,7 @@ done
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
 BASE_SECTIONS=(verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table no-python counter-access epoch)
-TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test no-python-self-test counter-access-self-test mc-verdict-self-test spawner-self-test hot-flash-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test no-python-self-test counter-access-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
@@ -545,6 +546,16 @@ sec_spawner_self_test() {
   # record or a selected check without a verdict line fails by name.
   if ! "$VERIFIED/cxx/annotated/spawner-self-test.sh"; then
     fail "job spawner self-test (a job's result taken from a forgotten PID, or a lost verdict not reported)"
+  fi
+}
+
+sec_pool_self_test() {
+  section "Model-checker memory pool self-test (verified/cxx/annotated/pool-self-test.sh)"
+  # Planted jobs in a pool of their own: a slow job within the slow floor
+  # starts while fast jobs wait, fast jobs leave it room, the budget holds,
+  # no circular wait, stale lines do not count.
+  if ! "$VERIFIED/cxx/annotated/pool-self-test.sh"; then
+    fail "memory pool self-test (a slow job starved by waiting fast jobs, the budget exceeded, a deadlock, or a stale line counted)"
   fi
 }
 
