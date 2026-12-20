@@ -19,6 +19,10 @@
 #                  fast job waits; one above the slow budget (26 GB) waits
 #                  for the fast queue; a fast job starts when nothing holds
 #                  memory: every job ends (no deadlock);
+#   long-name      a job shell that is a script run through its shebang,
+#                  its name longer than /proc/PID/comm's 15 characters,
+#                  counts as live and its memory against the budget (until
+#                  2026-12-20 a test by comm read it as dead);
 #   stale          lines of a process that is no shell (a `sleep`, as a PID
 #                  of the last boot that a new process got) and of a dead
 #                  PID neither hold memory nor block a queue, and are
@@ -148,6 +152,42 @@ go f6
 expect large "the large slow job starts when the fast job ends" within 5 "acquired s5"
 go s5
 expect large "every job ended (no deadlock)" within 5 "released s5"
+
+# long-name
+# A job shell that is a script run through its shebang, its name longer than
+# the 15 characters of /proc/PID/comm. (Its shebang names this shell's
+# binary itself: through `env` the comm would be `bash`.)
+LONG="$WORK/planted-job-with-a-long-name.sh"
+{
+  echo "#!$(readlink -f "/proc/$$/exe")"
+  cat <<'SCRIPT'
+# A planted job (pool-self-test.sh): mem_acquire MB NAME, then hold until
+# $WORK/go-NAME exists.
+gb_to_mb() { awk -v g="$1" -v s="${2:-1}" 'BEGIN {printf "%d", g * s * 1024}'; }
+source "$ANNOTATED_DIR/mem-pool.sh"
+exec 7>> "$WORK/messages"
+mem_acquire "$1" "$2"
+echo "acquired $2" >> "$WORK/events"
+until [ -e "$WORK/go-$2" ] || [ -e "$WORK/go-all" ]; do sleep 0.05; done
+mem_release
+echo "released $2" >> "$WORK/events"
+SCRIPT
+} > "$LONG"
+chmod +x "$LONG"
+ANNOTATED_DIR="$ANNOTATED_DIR" WORK="$WORK" MC_BUDGET_MB="$MC_BUDGET_MB" MC_MEMFILE="$MC_MEMFILE" \
+  MC_POOL_POLL="$MC_POOL_POLL" JOBS="$JOBS" TIER=fast "$LONG" $((30 * G)) l1 &
+long=$!
+within 5 "acquired l1"
+expect long-name "its comm is cut ($(cat "/proc/$long/comm" 2> /dev/null)) and its line is kept" \
+  bash -c '[ "$(cat "/proc/$1/comm")" = planted-job-wit ] && grep -q "^$1 " "$2"' _ "$long" "$MC_MEMFILE"
+expect long-name "pool_live takes it for live" pool_live "$long"
+job fast f9 16
+expect long-name "its memory is held against the budget: a fast job waits" not_within 2 "acquired f9"
+go l1
+expect long-name "the fast job starts when it ends" within 5 "acquired f9"
+go f9
+within 5 "released f9"
+wait "$long"
 
 # budget (the cases above; the stale case plants lines that are no
 # reservation)

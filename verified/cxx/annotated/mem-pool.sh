@@ -41,18 +41,19 @@
 MC_SLOW_BUDGET_MB=$(gb_to_mb "${RUN_SLOW_BUDGET:-$(awk -v b="${RUN_MEM_BUDGET:-40}" 'BEGIN {print (b > 32 ? b - 16 : b / 2)}')}")
 MC_SLOW_FLOOR_MB=$(gb_to_mb "${RUN_SLOW_FLOOR:-12}")
 (( MC_SLOW_FLOOR_MB > MC_SLOW_BUDGET_MB )) && MC_SLOW_FLOOR_MB=$MC_SLOW_BUDGET_MB
-# pool_live PID: PID is a running shell. A job holds and waits as a bash
-# subshell of run.sh, so a line whose PID another kind of process has (a
-# process of the last boot whose PID a new one got: after the reboot of
-# 2026-12-19 the files listed dead jobs) no longer counts. (A shell that
-# got such a PID still does, until it ends: the files keep the PID only.)
+# pool_live PID: PID runs the same interpreter binary as this shell. A job
+# holds and waits as a bash subshell of run.sh, so a line whose PID another
+# program has (a process of the last boot whose PID a new one got: after
+# the reboot of 2026-12-19 the files listed dead jobs) no longer counts.
+# Not by the name (/proc/PID/comm is cut at 15 characters and is the
+# script's name for a script run through its shebang: a job shell would
+# read as dead and its memory not count) and without a fork. A shell that
+# got such a PID still counts until it ends (the files keep the PID only),
+# and so does a dead PID that no process has. A job shell under another
+# bash binary than this one (none today: every copy starts with
+# `#!/usr/bin/env bash`) would read as dead: its memory would not count.
 pool_live() {
-  local comm
-  [ -n "$1" ] && read -r comm 2> /dev/null < "/proc/$1/comm" || return 1
-  case "$comm" in
-    bash|sh|*.sh) return 0 ;;
-  esac
-  return 1
+  [ -n "$1" ] && [ "/proc/$1/exe" -ef "/proc/$$/exe" ]
 }
 # live_pids FILE: the PIDs in FILE whose process still runs, in order (and
 # FILE rewritten with only those).
