@@ -298,6 +298,28 @@ class Scheduler {
   // calling scheduler thread (between two processes).
   void serve_gc_request(Locker& locker);
 
+  // The state of a gc_on_scheduler_thread call between its waits.
+  struct GcHandOff {
+    // Waits for the collection of every process that was under way when
+    // the call came, not for a requested one.
+    bool cross;
+    // The requested collection the call waits for (not [cross]).
+    uint32 ticket;
+    // When the call came (OS::get_monotonic_time).
+    int64 start;
+  };
+  enum GcHandOffStep {
+    GC_HAND_OFF_IN_PLACE,   // Collect on the calling thread.
+    GC_HAND_OFF_COLLECTED,  // Done: a collection served the call.
+    GC_HAND_OFF_FAILED,     // Done: no collection for the call.
+    GC_HAND_OFF_WAIT,       // Wait on gc_condition_, then continue.
+  };
+  // The steps of gc_on_scheduler_thread, under the scheduler lock: the
+  // first (it posts the request), and the one after each wait. For
+  // GC_HAND_OFF_WAIT they set [wait_us] to the time to wait (> 0).
+  GcHandOffStep start_gc_hand_off(Thread* current, GcHandOff* hand_off, int64* wait_us);
+  GcHandOffStep continue_gc_hand_off(GcHandOff* hand_off, int64* wait_us);
+
   SchedulerThread* start_thread(Locker& locker);
 
   void process_ready(Process* process);
