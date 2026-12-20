@@ -1102,7 +1102,7 @@ void Scheduler::terminate_process(Locker& locker, Process* process, uint8 exit_v
   // that the message for the boot process will not be assumed to be handled by
   // the boot process that is going away.
   if (send_system_message(locker, message) != MESSAGE_OK) {
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
     printf("[message: cannot send termination message for pid %d]\n", id);
 #endif
     delete message;
