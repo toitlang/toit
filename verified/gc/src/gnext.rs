@@ -74,6 +74,8 @@ use crate::weak::*;
 use crate::mark::*;
 use crate::inplace::*;
 use crate::icollect::*;
+use crate::sweep::*;
+use crate::swlive::*;
 use crate::sweepst::*;
 use crate::evst::*;
 use crate::gen::*;
@@ -610,6 +612,118 @@ pub proof fn lemma_ev_after(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal
     theorem_ev_next_minor(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, ev, tg, pl, lw);
     let hf = choose|hf: H| hf.loc == h.loc && hf.objs.len() == h.objs.len() && heap_ok(c, hf) && #[trigger] ev_next_tiled(c, hf, mk, st, pl);
     assert(ev_after(c, h, mk, st, pl, hf));
+}
+
+/// THE MEMORY LINK AFTER A SWEEP OR AN EVACUATION (as the compaction's,
+/// `theorem_chain_after_compaction`'s first ensures): every copy's words in
+/// the pages after the collection (`st.tp`) are the words of its object in
+/// the swept heap, encoded under the swept heap's address map.
+pub open spec fn swept_linked(hf: H, st: St) -> bool {
+    forall|j: int, k: int| 0 <= j < hf.objs.len() && copied(st, j) && 0 <= k < size(hf, j) ==>
+        (#[trigger] st.tp[(cpg(st, j), coff(st, j) + k)]).is_init()
+        && st.tp[(cpg(st, j), coff(st, j) + k)].value() == wval(obj(swept_heap(hf, st), j), swept_heap(hf, st).addr, k)
+}
+
+/// The copies are the marked objects of the heap, each at its place under
+/// the placement `pl` (after a sweep `sweepst::ploc`, the objects' own
+/// places; after an evacuation the evacuation's placement): the
+/// coordinates `gsweep::sw_next_old` and `ev_next_old` hand over.
+pub open spec fn placed_at(h: H, mk: Mk, st: St, pl: Map<int, (int, int)>) -> bool {
+    &&& forall|j: int| 0 <= j < h.objs.len() ==> (#[trigger] copied(st, j) <==> marked(mk, j) && from(h, j))
+    &&& forall|j: int| 0 <= j < h.objs.len() && #[trigger] copied(st, j) ==> cpg(st, j) == pl[j].0 && coff(st, j) == pl[j].1
+}
+
+/// The memory link after a sweep: the heap after its weak passes of
+/// `lemma_sw_after` with its copies' words (no stack is shrunk: `c.smin`
+/// the largest word, as `sweepst::collect_sw` requires).
+pub proof fn lemma_sw_after_linked(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>,
+                                   nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, mk: Mk, lw: int)
+    requires c.smin == usize::MAX, sw_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw),
+    ensures exists|hf: H| #[trigger] sw_after(c, h, mk, st, hf) && swept_linked(hf, st),
+{
+    let (hs, nodes2, hw, nodesw, hf, main) = choose|hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>|
+        #![trigger weak_ok(c, hs, hw, nodes2, nodesw, ncb), fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
+        hide_ok(c, h, hs, nodes, nodes2, ncb) && weak_ok(c, hs, hw, nodes2, nodesw, ncb)
+        && heap_ok(c, hs) && heap_ok(c, hw) && heap_ok(c, hf)
+        && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, c.nf as int)
+        && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
+        && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
+            && nodesw[q].kind == nodes[q].kind)
+        && (forall|p: int| 0 <= p < c.nf ==> #[trigger] swept(c, hf, mk, st.tp, p, st.tus[p]))
+        && lw == tlive(hf, mk, c.pw as int, c.nf as int);
+    assert(hs.loc == h.loc && hs.objs.len() == h.objs.len());
+    assert(hw.loc == h.loc && hw.objs.len() == h.objs.len());
+    assert(hf.loc == h.loc && hf.objs.len() == h.objs.len());
+    lemma_sw_next_tiled_of(c, hf, mk, st);
+    assert(sw_after(c, h, mk, st, hf));
+    lemma_swept_linked(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused);
+}
+
+/// The memory link after an evacuation: the heap after its weak passes of
+/// `lemma_ev_after` with its copies' words, and its marks well formed (for
+/// `lemma_placed_at`).
+pub proof fn lemma_ev_after_linked(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>,
+                                   nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, mk: Mk,
+                                   ev: Set<int>, tg: Set<int>, pl: Map<int, (int, int)>, lw: int)
+    requires ctx_ok(c), c.smin == usize::MAX, ev_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, ev, tg, pl, lw),
+    ensures exists|hf: H| #[trigger] ev_after(c, h, mk, st, pl, hf) && swept_linked(hf, st) && mbk_ok(hf, mk),
+{
+    let (hs, nodes2, hw, nodesw, hf, main) = choose|hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>|
+        #![trigger weak_ok(c, hs, hw, nodes2, nodesw, ncb), fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
+        hide_ok(c, h, hs, nodes, nodes2, ncb) && weak_ok(c, hs, hw, nodes2, nodesw, ncb)
+        && heap_ok(c, hs) && heap_ok(c, hw) && heap_ok(c, hf)
+        && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, c.nf as int)
+        && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
+        && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
+            && nodesw[q].kind == nodes[q].kind)
+        && ev_pages(c, hf, mk, ev, tg, pl, st.tp, st.tus) && mbk_ok(hf, mk)
+        && lw == tlive(hf, mk, c.pw as int, c.nf as int);
+    assert(hs.loc == h.loc && hs.objs.len() == h.objs.len());
+    assert(hw.loc == h.loc && hw.objs.len() == h.objs.len());
+    assert(hf.loc == h.loc && hf.objs.len() == h.objs.len());
+    lemma_ev_next_tiled_of(c, hf, mk, ev, tg, pl, st);
+    assert(ev_after(c, h, mk, st, pl, hf));
+    lemma_swept_linked(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused);
+}
+
+/// The copies' words without shrinking are the swept heap's.
+proof fn lemma_swept_linked(c: Ctx, hf: H, st: St, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>, tused: *mut usize)
+    requires c.smin == usize::MAX, ip_collected(c, hf, st, rptr, rv, rvp, tused, c.nf as int),
+    ensures swept_linked(hf, st),
+{
+    assert(collected_objs(c, hf, st, rptr, rv, rvp, c.nf as int));
+    assert forall|j: int, k: int| 0 <= j < hf.objs.len() && copied(st, j) && 0 <= k < size(hf, j) implies
+        (#[trigger] st.tp[(cpg(st, j), coff(st, j) + k)]).is_init()
+        && st.tp[(cpg(st, j), coff(st, j) + k)].value() == wval(obj(swept_heap(hf, st), j), swept_heap(hf, st).addr, k) by {
+        lemma_no_shrink(c, obj(hf, j));
+        assert(obj(swept_heap(hf, st), j) == obj(hf, j));
+    }
+}
+
+/// THE COPIES' PLACES: the state an in-place collection leaves for the
+/// placement `pl` (`inplace::ip_st`: a sweep's `sweepst::sw_st` with
+/// `sweepst::ploc`, an evacuation's as `evst::collect_ev` ensures) has the
+/// marked objects as its copies, each at its place under `pl`, when the
+/// marks are well formed for a heap `hf` with `h`'s places
+/// (`lemma_ev_after_linked` gives them for an evacuation's heap after its
+/// weak passes).
+pub proof fn lemma_placed_at(c: Ctx, h: H, hf: H, mk: Mk, pl: Map<int, (int, int)>, fp: Map<(int, int), PointsTo<usize>>,
+                             rp: Map<int, PointsTo<usize>>, tup: Map<int, PointsTo<usize>>, tn: int)
+    requires mbk_ok(hf, mk), hf.loc == h.loc,
+    ensures placed_at(h, mk, ip_st(c, h, mk, pl, fp, rp, tup, tn), pl),
+{
+    let st = ip_st(c, h, mk, pl, fp, rp, tup, tn);
+    assert forall|j: int| 0 <= j < h.objs.len() implies (#[trigger] copied(st, j) <==> marked(mk, j) && from(h, j)) by {
+        if marked(mk, j) {
+            assert(mk.order[mk.pos[j]] == j);
+            assert(from(hf, mk.order[mk.pos[j]]));
+        }
+    }
+    assert forall|j: int| 0 <= j < h.objs.len() && #[trigger] copied(st, j) implies cpg(st, j) == pl[j].0 && coff(st, j) == pl[j].1 by {
+        assert(marked(mk, j));
+        assert(0 <= mk.pos[j] < mk.order.len() && mk.order[mk.pos[j]] == j);
+        assert(st.tloc[st.pos[j]] == pl[j]);
+    }
 }
 
 /// The swept heap's start: nothing young, the old objects' references in

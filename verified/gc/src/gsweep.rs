@@ -278,6 +278,22 @@ pub proof fn theorem_sw_next_minor(c: Ctx, h: H, st: St, rptr: *mut usize, rv: S
     assert(sw_next_tiled(c, hf, mk, st));
 }
 
+/// `sw_next_tiled` for a given heap after the weak passes (for
+/// `gnext::lemma_sw_after_linked`, which needs it for the same `hf` as the
+/// collection's other facts): from that heap's sweep of every page.
+pub proof fn lemma_sw_next_tiled_of(c: Ctx, hf: H, mk: Mk, st: St)
+    requires
+        heap_ok(c, hf),
+        forall|p: int| 0 <= p < c.nf ==> #[trigger] swept(c, hf, mk, st.tp, p, st.tus[p]),
+    ensures sw_next_tiled(c, hf, mk, st),
+{
+    assert forall|pm: Seq<int>, oc2: OCtx, h2: H, ol2: Map<int, (int, int)>, op2: Map<(int, int), PointsTo<usize>>|
+        #[trigger] sw_next_old(c, hf, mk, st, pm, oc2, h2, ol2, op2) implies
+        otiled(c, oc2, h2, ol2, op2) && obounds(oc2, h2, ol2) && oapart(h2, ol2) by {
+        lemma_sw_next_one(c, hf, mk, st, pm, oc2, h2, ol2, op2);
+    }
+}
+
 /// Hiding and the weak pass keep every object's place and the object count.
 proof fn lemma_hide_weak_loc(c: Ctx, h: H, hs: H, nodes: Seq<Node>, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, ncb: int)
     requires hide_ok(c, h, hs, nodes, nodes2, ncb), weak_ok(c, hs, hw, nodes2, nodesw, ncb),
@@ -376,6 +392,20 @@ pub proof fn theorem_ev_next_minor(c: Ctx, h: H, st: St, rptr: *mut usize, rv: S
         lemma_ev_next_one(c, hf, mk, ev, tg, pl, st, pm, oc2, h2, ol2, op2);
     }
     assert(ev_next_tiled(c, hf, mk, st, pl));
+}
+
+/// `ev_next_tiled` for a given heap after the weak passes (for
+/// `gnext::lemma_ev_after_linked`): from that heap's evacuated, target and
+/// swept pages.
+pub proof fn lemma_ev_next_tiled_of(c: Ctx, hf: H, mk: Mk, ev: Set<int>, tg: Set<int>, pl: Map<int, (int, int)>, st: St)
+    requires ctx_ok(c), heap_ok(c, hf), mbk_ok(hf, mk), ev_pages(c, hf, mk, ev, tg, pl, st.tp, st.tus),
+    ensures ev_next_tiled(c, hf, mk, st, pl),
+{
+    assert forall|pm: Seq<int>, oc2: OCtx, h2: H, ol2: Map<int, (int, int)>, op2: Map<(int, int), PointsTo<usize>>|
+        #[trigger] ev_next_old(c, hf, mk, st, pl, pm, oc2, h2, ol2, op2) implies
+        otiled(c, oc2, h2, ol2, op2) && obounds(oc2, h2, ol2) && oapart(h2, ol2) by {
+        lemma_ev_next_one(c, hf, mk, ev, tg, pl, st, pm, oc2, h2, ol2, op2);
+    }
 }
 
 } // verus!
