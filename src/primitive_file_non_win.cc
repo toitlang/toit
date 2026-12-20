@@ -99,7 +99,10 @@ PRIMITIVE(read_file_content_posix) {
       close(fd);
       FAIL(ERROR);
     }
-    if (n == 0) FAIL(INVALID_ARGUMENT);  // File changed size?
+    if (n == 0) {
+      close(fd);
+      FAIL(INVALID_ARGUMENT);  // File changed size?
+    }
     position += n;
   }
   close(fd);
@@ -288,7 +291,11 @@ PRIMITIVE(read) {
     ssize_t bytes_read = read(fd, buffer + buffer_fullness, SIZE - buffer_fullness);
     if (bytes_read < 0) {
       if (errno == EINTR) continue;
+      // The bytes read so far are returned; the next call reports the
+      // error. Reported now, they would be lost.
+      if (buffer_fullness > 0) break;
       if (errno == EINVAL || errno == EISDIR || errno == EBADF) FAIL(INVALID_ARGUMENT);
+      FAIL(ERROR);
     }
     buffer_fullness += bytes_read;
     if (bytes_read == 0) break;
@@ -599,10 +606,8 @@ PRIMITIVE(realpath) {
     FAIL(ERROR);
   }
   String* result = process->allocate_string(c_result);
-  if (result == null) {
-    free(c_result);
-    FAIL(ALLOCATION_FAILED);
-  }
+  free(c_result);
+  if (result == null) FAIL(ALLOCATION_FAILED);
   return result;
 #endif // TOIT_FREERTOS
 }
