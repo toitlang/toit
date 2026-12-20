@@ -805,6 +805,7 @@ void Scheduler::serve_gc_request(Locker& locker) {
   gc_request_serving_ = true;
   gc_requests_started_++;
   bool collected;
+  uint32 seen = gc_cross_collections_finished_;
   { Unlocker unlock(locker);
     // This thread runs no process: the collection is the one the requester
     // would have run on its own thread.
@@ -814,11 +815,10 @@ void Scheduler::serve_gc_request(Locker& locker) {
     // Another thread's collection of every process held the barrier, so
     // gc() collected nothing. It started after the requests this serves
     // (a request is posted only while the barrier is free), and so does
-    // any that holds the barrier now: wait until the one that holds it now
-    // has finished. This can't dead-lock: the collector waits for no
-    // request, and this thread runs no process, so it is not one of the
+    // any that held the barrier since this serve started: wait until one
+    // of them has finished. This can't dead-lock: the collector waits for
+    // no request, and this thread runs no process, so it is not one of the
     // threads that collector waits for to stop.
-    uint32 seen = gc_cross_collections_finished_;
     while (gc_cross_processes_ && gc_cross_collections_finished_ == seen) {
       OS::wait(gc_condition_);
     }
