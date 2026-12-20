@@ -398,6 +398,20 @@ class Scheduler {
   // Number of OS threads that we're waiting for to be preempted for GC.
   int gc_waiting_for_preemption_;
 
+  // Statistics (wrapping counters, under the lock; printed by the ESP32's
+  // diagnostic heartbeat): the gc_on_scheduler_thread calls that gave up
+  // (at their deadline, or at exit) waiting for a collection under way,
+  // for a requested collection that no scheduler thread had started, and
+  // for one that was started; and the collections of every process whose
+  // wait for the running processes to stop timed out (1 s). The requested
+  // collections that were served are gc_requests_finished_. Static: there
+  // is one scheduler, and members would grow the object every model
+  // checker job that includes this header encodes.
+  static uint32 gc_hand_off_give_ups_under_way_;
+  static uint32 gc_hand_off_give_ups_untaken_;
+  static uint32 gc_hand_off_give_ups_taken_;
+  static uint32 gc_preemption_timeouts_;
+
   int num_processes_;
   int next_group_id_;
   int next_process_id_;

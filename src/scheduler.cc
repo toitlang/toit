@@ -55,6 +55,11 @@ void SchedulerThread::entry() {
   scheduler_->run(this);
 }
 
+uint32 Scheduler::gc_hand_off_give_ups_under_way_ = 0;
+uint32 Scheduler::gc_hand_off_give_ups_untaken_ = 0;
+uint32 Scheduler::gc_hand_off_give_ups_taken_ = 0;
+uint32 Scheduler::gc_preemption_timeouts_ = 0;
+
 Scheduler::Scheduler()
     : mutex_(OS::allocate_mutex(2, "Scheduler"))
     , has_processes_(OS::allocate_condition_variable(mutex_))
@@ -650,6 +655,7 @@ bool Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
               process, is_boot_process ? "*" : " ",
               gc_waiting_for_preemption_);
 #endif
+          gc_preemption_timeouts_++;
           gc_waiting_for_preemption_ = 0;
         }
       }
@@ -764,7 +770,10 @@ Scheduler::GcHandOffStep Scheduler::continue_gc_hand_off(GcHandOff* hand_off, in
     if (gc_cross_collections_finished_ != hand_off->seen) return GC_HAND_OFF_COLLECTED;
     int64 deadline = hand_off->start + GC_HAND_OFF_TOTAL_US;
     int64 now = OS::get_monotonic_time();
-    if (now >= deadline || has_exit_reason()) return GC_HAND_OFF_FAILED;
+    if (now >= deadline || has_exit_reason()) {
+      gc_hand_off_give_ups_under_way_++;
+      return GC_HAND_OFF_FAILED;
+    }
     *wait_us = deadline - now;
     return GC_HAND_OFF_WAIT;
   }
@@ -776,6 +785,11 @@ Scheduler::GcHandOffStep Scheduler::continue_gc_hand_off(GcHandOff* hand_off, in
     // Not taken yet: withdraw the request unless another thread waits for
     // it too. (Once taken, the serving thread finishes the collection.)
     if (!taken && --gc_request_untaken_ == 0) gc_request_pending_ = false;
+    if (taken) {
+      gc_hand_off_give_ups_taken_++;
+    } else {
+      gc_hand_off_give_ups_untaken_++;
+    }
     return GC_HAND_OFF_FAILED;
   }
   *wait_us = deadline - now;
@@ -1357,6 +1371,15 @@ void Scheduler::tick(Locker& locker, int64 now) {
     printf("[floor-gc] collections=%u processes=%u\n",
            static_cast<unsigned>(floor_collections.load()),
            static_cast<unsigned>(floor_collected_processes.load()));
+    // The collections handed to a scheduler thread (gc_on_scheduler_thread)
+    // and the preemption waits of collections of every process that timed
+    // out. (tick runs under the scheduler lock.)
+    printf("[gc-hand-off] served=%u gave-up-untaken=%u gave-up-taken=%u gave-up-under-way=%u preemption-timeouts=%u\n",
+           static_cast<unsigned>(gc_requests_finished_),
+           static_cast<unsigned>(gc_hand_off_give_ups_untaken_),
+           static_cast<unsigned>(gc_hand_off_give_ups_taken_),
+           static_cast<unsigned>(gc_hand_off_give_ups_under_way_),
+           static_cast<unsigned>(gc_preemption_timeouts_));
     // Every heap's collections by the class of its process (src/heap.cc).
     ObjectHeap::heartbeat_print_classes(); TOIT_PAGE_MAP_PRINT("hb");
 #ifdef CONFIG_TOIT_SANDBOX_GC_FOOTPRINT
