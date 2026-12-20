@@ -345,7 +345,16 @@ run_check() {
 # of (it still verifies); the check must fail on it and pass once it is
 # allowed. Then synthetic outputs for the other verdicts.
 self_test() {
-  local verus="${VERUS:-verus}" t n=0 failed=0
+  # The pinned Verus (verified/VERUS-PIN), unless VERUS names one.
+  local verus="${VERUS:-}" t n=0 failed=0 vdir
+  if [ -z "$verus" ]; then
+    if ! vdir="$("$VERIFIED/tools/verus_pinned.sh")"; then
+      echo "FAIL  self-test: the pinned Verus cannot be located (verified/tools/verus_pinned.sh)"
+      return 1
+    fi
+    verus="$vdir/verus"
+    export VERUS_Z3_PATH="$vdir/z3"
+  fi
   local tmp
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/rlimit-margin-self-test.XXXXXX")"
   # shellcheck disable=SC2064
