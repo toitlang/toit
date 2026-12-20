@@ -2399,14 +2399,6 @@ PRIMITIVE(process_send) {
   // Sandboxed processes may only send the RPC and trace message types and
   // the non-reserved types. Their targets are checked by the scheduler.
   if (!policy->may_send_type(type)) FAIL(PERMISSION_DENIED);
-  // The life-cycle notices are created by the scheduler only. The system
-  // process trusts them, and without a boot process the payload of a
-  // TERMINATED notice becomes the exit state of the VM. Checked before
-  // anything is encoded (upstream checks after the encoding; the result is
-  // the same).
-  if (type == SystemMessage::TERMINATED || type == SystemMessage::SPAWNED) {
-    FAIL(PERMISSION_DENIED);
-  }
   // Trace messages may only go to the system process.
   if (policy->restricts_messaging() && type == SYSTEM_TRACE && process_id >= 0 &&
       process_id != VM::current()->scheduler()->boot_process_id()) {
@@ -2439,6 +2431,15 @@ PRIMITIVE(process_send) {
   MessageEncoder encoder(process, buffer, size, externals);  // Takes over buffer.
   if (!encoder.encode(array)) {
     return encoder.create_error_object(process);
+  }
+
+  // The life-cycle notices are created by the scheduler only. The system
+  // process trusts them, and without a boot process the payload of a
+  // TERMINATED notice becomes the exit state of the VM. The encoder frees
+  // the buffer and its copied blocks, and transfers no byte array (that
+  // happens in take_buffer).
+  if (type == SystemMessage::TERMINATED || type == SystemMessage::SPAWNED) {
+    FAIL(PERMISSION_DENIED);
   }
 
   // Takes over the buffer and neutralizes the MessageEncoder.
