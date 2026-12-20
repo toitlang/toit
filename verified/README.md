@@ -27,7 +27,7 @@ directory of this repository.
 | `THEOREMS.txt` | Generated list of what the crates claim, for review. |
 | `RLIMIT.toml` | The proofs' resource margin: the threshold share of its rlimit no verified function may exceed in any Verus invocation of the gate, and the reviewed exceptions. |
 | `VERUS-PIN` | The Verus release the proofs are checked with (version, archive SHA-256, toolchain, vstd); `tools/verus_pinned.sh` locates it (below). |
-| `tools/` | Toit tools (a Toit project; `make download-packages` installs its packages): the escape-hatch scanner `trust_audit.toit` used by `check.sh` (regression test: `tools/tests/trust_audit_test.sh`), the test drivers and their shared `harness.toit`. Run them with `toit run verified/tools/NAME.toit -- ARGS`. |
+| `tools/` | Toit tools (a Toit project; `make download-packages` installs its packages): the escape-hatch scanner `trust_audit.toit` used by `check.sh` (regression test: `tools/tests/trust_audit_test.sh`), the test drivers and their shared `harness.toit`. Run them with `toit run verified/tools/NAME.toit -- ARGS`. `gen_prim_arity.toit` generates the verifier's primitive table `spec/src/v2/prim_arity.rs` from `src/primitive.h`: after every change of a module or primitive there, run `toit run verified/tools/gen_prim_arity.toit` (from a fresh worktree: `tools/worktree-setup.sh` first, which installs the packages; or `toit pkg install --project-root verified/tools`) and commit the table; `check.sh` section `prim-arity` fails while it is stale. |
 
 ## The gate: `verified/check.sh`
 

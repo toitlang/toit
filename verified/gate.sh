@@ -32,7 +32,7 @@
 #     xtensa-codegen
 #   host-tests-build, host32-build             host-sdk
 #   cxx, cxx-device, spec-tests, vmverify,     host-sdk
-#     contracts,
+#     contracts, prim-arity, prim-arity-self-test,
 #     layout-table, audit-test
 #   audit                                      host-sdk, verus
 #   rlimit-margin                              (after) verus, verus32,
@@ -157,6 +157,9 @@ declare -A DEPS=(
   [audit]="~verus host-sdk"
   [contracts]="host-sdk"
   [layout-table]="host-sdk"
+  # The generator of the primitive table (Toit, the build's SDK).
+  [prim-arity]="host-sdk"
+  [prim-arity-self-test]="host-sdk"
   [no-python]=""
   # clang-query over the VM's units (host and esp32 flags); no build.
   [counter-access]=""

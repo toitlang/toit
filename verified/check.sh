@@ -27,11 +27,14 @@
 #   2. Escape-hatch audit against verified/TRUSTED.toml (and a cross-check
 #      with `verus --no-cheating`); writes verified/THEOREMS.txt. The leaf
 #      contracts of verified/CONTRACTS.toml against both of their sides.
+#      The verifier's primitive table is the generator's output for
+#      src/primitive.h (verified/tools/prim_arity_check.sh).
 #      No Python in the repository (verified/tools/no_python_check.sh). The
 #      recorded verification epoch is the one of the sources
 #      (verified/verification-epoch.cmake).
 #   3. With --tests: the self-tests of the audit, the resource-margin
-#      check, the Verus pin (verified/tools/verus_pinned.sh), the no-Python check, the hot flash list check of the classic
+#      check, the Verus pin (verified/tools/verus_pinned.sh), the primitive
+#      table check, the no-Python check, the hot flash list check of the classic
 #      ESP32 (toolchains/idf/components/toit/hot_flash_check.sh), the
 #      verification-epoch gate and the model-checker mutants' verdict
 #      (verified/cxx/annotated/mc-verdict-self-test.sh) and run.sh's job
@@ -100,8 +103,8 @@ done
 
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
-BASE_SECTIONS=(verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table no-python counter-access epoch)
-TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test no-python-self-test counter-access-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+BASE_SECTIONS=(verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table prim-arity no-python counter-access epoch)
+TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test prim-arity-self-test no-python-self-test counter-access-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
@@ -516,6 +519,29 @@ sec_layout_table() {
     fail "layout table: cannot run verified/tools/layout_table.toit"
   elif ! "$TOIT_BIN" run "$VERIFIED/tools/layout_table.toit" -- --check --root "$VERIFIED"; then
     fail "layout table: verified/LAYOUT.toml differs from layout.rs or its generated checks (see above)"
+  fi
+}
+
+# The verifier's primitive table (verified/spec/src/v2/prim_arity.rs) is
+# the generator's output for src/primitive.h, byte for byte
+# (verified/tools/prim_arity_check.sh; regenerate with
+# verified/tools/gen_prim_arity.toit). Its self-test (a changed arity, a
+# renamed primitive, an appended module, a hand edit) runs with --tests.
+sec_prim_arity() {
+  section "Primitive table up to date (verified/tools/prim_arity_check.sh)"
+  if ! tools_ready; then
+    fail "primitive table: cannot run verified/tools/gen_prim_arity.toit"
+  elif ! TOIT="$TOIT_BIN" "$VERIFIED/tools/prim_arity_check.sh"; then
+    fail "primitive table: verified/spec/src/v2/prim_arity.rs is stale (see above)"
+  fi
+}
+
+sec_prim_arity_self_test() {
+  section "Primitive table check self-test (verified/tools/prim_arity_check.sh --self-test)"
+  if ! tools_ready; then
+    fail "primitive table self-test: cannot run verified/tools/gen_prim_arity.toit"
+  elif ! TOIT="$TOIT_BIN" "$VERIFIED/tools/prim_arity_check.sh" --self-test; then
+    fail "primitive table check self-test"
   fi
 }
 
