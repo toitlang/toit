@@ -1824,7 +1824,18 @@ extract-binary-content -> ByteArray
   relocation-base := table-address + 5 * 4 + image-table.size
   images := []
   index := 0
+  way-size := binary.image-cache-way-size
   containers.do: | container/ContainerEntry |
+    if way-size != 0:
+      // Start the image at the same position within a cache way in every
+      // firmware, so that its cache lines do not depend on the size of the
+      // binary's read-only data or of the images in front of it.
+      gap := image-cache-gap relocation-base
+          --way-size=way-size
+          --offset=binary.image-cache-way-offset
+      if gap != 0:
+        images.add (ByteArray gap)
+        relocation-base += gap
     image-size := container.relocated-size
 
     LITTLE-ENDIAN.put-uint32 image-table index * 8
@@ -1881,6 +1892,14 @@ extract-binary-content -> ByteArray
 
   binary.patch-extend-drom system-uuid table-address extension
   return binary.bits
+
+/**
+Returns the number of bytes to skip from $address to the next address whose
+  position within a cache way of $way-size bytes (a power of two) is
+  $offset.
+*/
+image-cache-gap address/int --way-size/int --offset/int -> int:
+  return (offset - address) & (way-size - 1)
 
 show-cmd -> cli.Command:
   return cli.Command "show"
@@ -2308,6 +2327,23 @@ interface AddressMap:
   drom-map-start -> int
   drom-map-end -> int
 
+  /**
+  The size of one way of the flash cache through which the CPU reads the
+    images in the DROM extension, or 0 if the images are not placed
+    relative to it.
+  Two flash addresses compete for the same cache lines when they are equal
+    modulo this size. The memory mapping of flash pages (64 KB) keeps an
+    address' position within the way, so the position of an image in its
+    way is known when the firmware is put together.
+  */
+  image-cache-way-size -> int
+
+  /**
+  The position within a cache way ($image-cache-way-size) at which every
+    image in the DROM extension starts.
+  */
+  image-cache-way-offset -> int
+
 // See <<chiptype>/include/soc/soc.h for these constants.
 // drom-map-start is the constant SOC_DROM_LOW.
 // drom-map-end is the constant SOC_DROM_HIGH.
@@ -2315,27 +2351,57 @@ class Esp32AddressMap implements AddressMap:
   drom-map-start ::= 0x3f400000
   drom-map-end   ::= 0x3f800000
 
+  // The classic ESP32 reads code, read-only data and the images through
+  // one cache per CPU: 32 KB, two ways of 16 KB, 32-byte lines (ESP32
+  // TRM, section 3.3.4). With only two ways, the interpreter's reads of an
+  // image (the program object and its tables at the start of the image,
+  // the bytecodes) evict the flash code the primitives run when they map
+  // to the same lines. Before the images were placed, a program's speed
+  // changed by up to 12 % (benchmarks by up to 80 %) with the size of the
+  // VM's read-only data, which decided where the images began.
+  // Every image now starts at the same position within the way, so its
+  // cache lines no longer depend on the size of the read-only data. Of the
+  // positions measured over the whole way (steps of 1 KB) with two program
+  // sets, 5 KB was the best for one and within 2 % of the best for the
+  // other; only 4-6 KB were within 4 % of the best for both.
+  image-cache-way-size ::= 16 * 1024
+  image-cache-way-offset ::= 5 * 1024
+
+// The caches of the other chips have four or more ways (the default
+// configurations of the ESP32-S3 and ESP32-C3: 8; ESP32-C6: 4), so a few
+// hot lines of an image do not evict the hot code; their images are not
+// placed.
 class Esp32C3AddressMap implements AddressMap:
   drom-map-start ::= 0x3c000000
   drom-map-end   ::= 0x3c800000
+  image-cache-way-size ::= 0
+  image-cache-way-offset ::= 0
 
 class Esp32C6AddressMap implements AddressMap:
   // TODO(florian): the DROM map is dependent on SOC_MMU_PAGE_SIZE which
   // can be configured through sdkconfig.
   drom-map-start ::= 0x42000000
   drom-map-end   ::= 0x43000000
+  image-cache-way-size ::= 0
+  image-cache-way-offset ::= 0
 
 class Esp32P4AddressMap implements AddressMap:
   drom-map-start ::= 0x40000000
   drom-map-end   ::= 0x44000000
+  image-cache-way-size ::= 0
+  image-cache-way-offset ::= 0
 
 class Esp32S2AddressMap implements AddressMap:
   drom-map-start ::= 0x3f000000
   drom-map-end   ::= 0x3ff80000
+  image-cache-way-size ::= 0
+  image-cache-way-offset ::= 0
 
 class Esp32S3AddressMap implements AddressMap:
   drom-map-start ::= 0x3c000000
   drom-map-end   ::= 0x3e000000
+  image-cache-way-size ::= 0
+  image-cache-way-offset ::= 0
 
 class Esp32Binary:
   static MAGIC-OFFSET_         ::= 0
@@ -2469,6 +2535,12 @@ class Esp32Binary:
 
   hash-appended -> bool:
     return header_[HASH-APPENDED-OFFSET_] == 1
+
+  image-cache-way-size -> int:
+    return address-map_.image-cache-way-size
+
+  image-cache-way-offset -> int:
+    return address-map_.image-cache-way-offset
 
   extend-drom-address -> int:
     drom := find-last-drom-segment_
