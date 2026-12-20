@@ -417,7 +417,19 @@ add_test(
       -DTMP=${CMAKE_CURRENT_BINARY_DIR}/cli-large-array-chain
       -P ${CMAKE_CURRENT_SOURCE_DIR}/run-patched-lib.cmake
   )
-set_tests_properties(tests/sandbox/cli/large-array-chain-snapshot PROPERTIES TIMEOUT 120)
+# The chain is a million live objects. A build with the proved collector
+# (or the C++ prototypes, TOIT_SANDBOX_GC_PROTOTYPES) may run it in verify
+# mode (TOIT_SANDBOX_GC_VERIFY=1 from the caller's environment, as in
+# check.sh --only rust-gc-all and the integration runs): every collection
+# then walks the whole old space, so the run time grows with the square of
+# the chain (rust-minor-evacuate-all: 10 s for 250000, 35 s for 500000,
+# 75-164 s for 1000000 depending on the load) while the collector itself
+# takes 2 s. The 600 s cap is for that mode; other builds keep 120 s.
+if (TOIT_SANDBOX_RUST_GC_ENABLED OR TOIT_SANDBOX_GC_PROTOTYPES)
+  set_tests_properties(tests/sandbox/cli/large-array-chain-snapshot PROPERTIES TIMEOUT 600)
+else()
+  set_tests_properties(tests/sandbox/cli/large-array-chain-snapshot PROPERTIES TIMEOUT 120)
+endif()
 
 # FORMAT-1-ONLY (docs/format2-migration.md): delete with format 1.
 # A format-1 snapshot is refused as an untrusted container in every build:
