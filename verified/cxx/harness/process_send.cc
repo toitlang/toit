@@ -261,7 +261,10 @@ int main() {
   bool size_error = !size_ok || total > MESSAGING_ENCODING_MAX_SIZE;
   bool allocate = admitted && !size_error && !over;
   bool write = allocate && buffer_ok;
-  bool send = write && write_ok && message_ok;
+  // The life-cycle notices (upstream #3398) are refused after the encoding,
+  // before the message is made: the encoder frees the buffer.
+  bool lifecycle = message_type == SystemMessage::TERMINATED || message_type == SystemMessage::SPAWNED;
+  bool send = write && write_ok && !lifecycle && message_ok;
   Object* expected;
   if (arg_error >= 0) expected = failure(arg_error);
   else if (!admitted) expected = failure(Program::PERMISSION_DENIED_INDEX);
@@ -269,11 +272,13 @@ int main() {
   else if (size_error) expected = size_error_value;
   else if (!buffer_ok) expected = failure(Program::MALLOC_FAILED_INDEX);
   else if (!write_ok) expected = write_error_value;
+  else if (lifecycle) expected = failure(Program::PERMISSION_DENIED_INDEX);
   else if (!message_ok) expected = failure(Program::MALLOC_FAILED_INDEX);
   else if (status == MESSAGE_PERMISSION_DENIED) expected = failure(Program::PERMISSION_DENIED_INDEX);
   else if (restricted && status == MESSAGE_QUOTA_EXCEEDED) expected = failure(Program::QUOTA_EXCEEDED_INDEX);
   else expected = status == MESSAGE_OK ? sender->true_object() : sender->false_object();
   CXXV_ASSERT(reinterpret_cast<uword>(result) == reinterpret_cast<uword>(expected), "return the exact value or tagged error");
+  CXXV_ASSERT(!lifecycle || publications == 0, "publish no life-cycle notice (TERMINATED, SPAWNED) from a sender");
   CXXV_ASSERT(passes == static_cast<unsigned>(admitted) + write && allocations == allocate &&
               publications == send && deliveries == send, "execute exactly the permitted stages");
   CXXV_ASSERT(floor_collections == (send && status == MESSAGE_QUOTA_EXCEEDED), "ask for the floor collection after each refused delivery");

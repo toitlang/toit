@@ -2615,6 +2615,16 @@ process_send_oom_mutant_esp32() {
     "${ESP32_CONFIG[@]}"
 }
 spawn process_send_oom_mutant_esp32
+# The life-cycle notices sent (upstream #3398 missing): a process makes the
+# system process see a TERMINATED or SPAWNED notice it did not send.
+process_send_lifecycle_mutant() {
+  local inc="$ACXX_WORK/process-send-lifecycle-$2"
+  rm -rf "$inc"
+  MUTANT_PREPARE="process_send_model {SRC} $inc" cpp_violation process-send-lifecycle "$1" "$2" process_send primitive_core.cc \
+    "publish no life-cycle notice (TERMINATED, SPAWNED) from a sender" \
+    "  if (type == SystemMessage::TERMINATED || type == SystemMessage::SPAWNED) {" "  if (false) {" "-I$inc" --unwindsetname "$PROCESS_SEND_UNWIND"
+}
+spawn process_send_lifecycle_mutant LP64 64
 # The read-only clause's mutant (CONTRACTS.toml [prim_readonly]): the pid
 # argument marked with a finalizer before it is decoded (a program-heap
 # large integer would be written).
