@@ -53,7 +53,8 @@
 //     new top to its end, no current chunk, no reopened tail, the old
 //     pages' bytes closed, one young page.
 //   promo_cards: every promoted page's card bytes are set (with job 3:
-//     every card byte non-zero, gpart::promo_cards).
+//     every card byte NEW_SPACE_POINTERS, which gpart::promo_cards needs
+//     non-zero).
 //   split_cards_ok: no card byte of an old page whose keep byte is non-zero
 //     is written (with job 2: gpart::split_cards_ok, a non-zero card byte of
 //     a page with a qualifying gathered slot stays non-zero).
@@ -72,12 +73,15 @@
 //   keep_ok: for each entry before the first zero (and within room) whose
 //     word is tagged (w % 4 == 1) with w - 1 in [low, high) (gpart::
 //     young_word), the keep byte of its page is non-zero;
-//   keep_exact: a keep byte is non-zero only for a page with such an entry.
+//   keep_exact: a keep byte is non-zero only for a page with such an entry;
+//   keep_reads: the function stores only into its keep bytes (any word of
+//     the old pages, the slot buffer and the sorted starts unchanged).
 //
 // 3 SET CARDS (gen-glue-split-set-cards). rust_gen_set_cards on one of three
 // pages of a card table (the metadata bias set as gen_glue.cc's job 5 sets
 // it), one byte of the table symbolic: set_cards: every card byte of the
-// page is non-zero afterwards, no other byte is written.
+// page is NEW_SPACE_POINTERS (1) afterwards (gnext::lemma_cards01: every
+// card writer writes 0 or 1), no other byte is written.
 //
 // Stubs, outside the properties: Chunk's constructor (a descriptor),
 // ObjectMemory::free_chunk (records), the metadata bias, rust_gen_split_pct,
@@ -108,8 +112,8 @@ void ObjectMemory::free_chunk(Chunk* chunk) {
   CXXV_ASSERT(nfreed < 4, "split_relink: a bounded number of pages is freed");
   freed[nfreed++] = chunk;
 }
-// TOIT_SANDBOX_GC_SPLIT (a knob read from the environment, capped at 100):
-// any value in [0, 100].
+// TOIT_SANDBOX_GC_SPLIT (a knob read from the environment, capped at 50):
+// any value in [0, 100] (a superset).
 static word cxxv_split_pct;
 static word rust_gen_split_pct() { return cxxv_split_pct; }
 #if CXXV_SPLIT_JOB == 3
@@ -317,8 +321,21 @@ int main() {
   uword high = nondet_ulong();
   CXXV_ASSUME(low <= high);
   uint8 keep[2] = { 7, 7 };  // Anything before: the function writes every byte it hands back.
+  // The words the function may only read: the entries' words (as the
+  // properties below read them), any one word of the old pages, the buffer,
+  // the sorted starts.
+  uword w0[3];
+  for (uword i = 0; i < 3; i++) w0[i] = mem[where[i]];
+  uword j = nondet_upto(2 * PW - 1);
+  uword mj = mem[j];
+  uword sbuf0[3] = { sbuf[0], sbuf[1], sbuf[2] };
+  uword os0[2] = { osorted[0], osorted[1] };
 
   rust_gen_split_keep(osorted, no, sbuf, room, low, high, keep);
+
+  CXXV_ASSERT(mem[j] == mj && sbuf[0] == sbuf0[0] && sbuf[1] == sbuf0[1] && sbuf[2] == sbuf0[2] &&
+              osorted[0] == os0[0] && osorted[1] == os0[1],
+              "keep_reads: the function stores only into its keep bytes");
 
   // The entries the glue counts: up to the first zero word, within room.
   bool qualifies[2] = { false, false };
@@ -326,7 +343,7 @@ int main() {
   for (uword i = 0; i < 3; i++) {
     if (i >= room || sbuf[i] == 0) live = false;
     if (!live) continue;
-    uword w = mem[where[i]];
+    uword w = w0[i];
     bool young = (w & 3) == 1 && low <= w - 1 && w - 1 < high;
     uword page = where[i] / PW;
     if (young) {
@@ -360,7 +377,7 @@ int main() {
   uint8 before = table[q];
   TwoSpaceHeap::rust_gen_set_cards(page);
   if (q >= 1 + k * CARDS && q < 1 + (k + 1) * CARDS) {
-    CXXV_ASSERT(table[q] != 0, "set_cards: every card byte of the page is set");
+    CXXV_ASSERT(table[q] == GcMetadata::NEW_SPACE_POINTERS, "set_cards: every card byte of the page is set to NEW_SPACE_POINTERS");
   } else {
     CXXV_ASSERT(table[q] == before, "set_cards: no other page's card byte is written");
   }

@@ -8,8 +8,9 @@
 # after gen-age.sh and gen.sh, and defines its own). The harness is
 # ../harness/gen_split.cc (CXXV_SPLIT_JOB 1: the relinking, the window and
 # the card bytes; 2: the keep bytes from the slot buffer); the functions under
-# test are extracted from src/sandbox_gc.cc (gen_split_inc). Hosts only:
-# LP64 and ILP32.
+# test are extracted from src/sandbox_gc.cc (gen_split_inc). LP64 and ILP32;
+# the jobs run at ILP32-4k too (model-check-jobs.sh device_pages), with one
+# mutant per family there.
 
 GEN_SPLIT_CONFIG=(-DTOIT_SANDBOX_COPYING_HEAP -DTOIT_SANDBOX_RUST_GC -DTOIT_SANDBOX_RUST_GC_GEN)
 
@@ -86,21 +87,67 @@ for abi in LP64:64 ILP32:32; do
     "split_when: the split applies exactly when the last kept page is filled below the percentage" \
     "  return pct > 0 && tn >= 1 && (used << WORD_SHIFT) * 100 < static_cast<uword>(pct) * TOIT_PAGE_SIZE;" \
     "  return pct > 0 && tn >= 1 && (used << WORD_SHIFT) * 100 <= static_cast<uword>(pct) * TOIT_PAGE_SIZE;" --unwind "$split_unwind"
+  # The keep bytes looked up by the protocol order instead of the sorted
+  # index (the two orders differ when the old pages are not in address order).
+  spawn gen_split_mutant gen-glue-split-index "$a" "$b" 1 \
+    "split_cards_ok: a kept old page's card bytes are not written" \
+    "    if (index < no && keep[index] != 0) continue;" "    if (p < no && keep[p] != 0) continue;" --unwind "$split_unwind"
+  # The page kept young given set card bytes too.
+  spawn gen_split_mutant gen-glue-split-frame "$a" "$b" 1 \
+    "split_frame: only promoted pages' card bytes are set" \
+    "  list->append(young[m]);" "  rust_gen_set_cards(young[m]);
+  list->append(young[m]);" --unwind "$split_unwind"
+  # An old page's card bytes cleared unconditionally (only_if_dirty false:
+  # every unkept old page counted as dirty, not the glue's clearing).
+  spawn gen_split_mutant gen-glue-split-clear "$a" "$b" 1 \
+    "split_clear: an old page's card bytes are cleared unless the page is kept" \
+    "    if (rust_gen_clear_cards(rust_gen_old_[p], true)) (*dirty)++;" \
+    "    if (rust_gen_clear_cards(rust_gen_old_[p], false)) (*dirty)++;" --unwind "$split_unwind"
   # The keep bytes from the slot buffer (job 2).
   spawn gen_split gen-glue-split-keep "$a" "$b" 2 --unwind 4
   # The first gathered slot skipped.
   spawn gen_split_mutant gen-glue-split-keep-first "$a" "$b" 2 \
     "keep_ok: the page of a gathered slot that refers to the young page keeps its cards" \
     "  for (uword i = 0; i < room && sbuf[i] != 0; i++) {" "  for (uword i = 1; i < room && sbuf[i] != 0; i++) {" --unwind 4
+  # The keep test clears the qualifying slot it read (a store outside the
+  # keep bytes).
+  spawn gen_split_mutant gen-glue-split-keep-store "$a" "$b" 2 \
+    "keep_reads: the function stores only into its keep bytes" \
+    "    if (lo > 0 && slot < osorted[lo - 1] + TOIT_PAGE_SIZE) keep[lo - 1] = 1;" \
+    "    if (lo > 0 && slot < osorted[lo - 1] + TOIT_PAGE_SIZE) keep[lo - 1] = 1;
+    *reinterpret_cast<uword*>(slot) = 0;" --unwind 4
   # The young page's top taken as its end (a slot above the top counts).
   spawn gen_split_mutant gen-glue-split-keep-range "$a" "$b" 2 \
     "keep_exact: only a page with such a slot keeps its cards" \
     "    if ((w & 3) != 1 || w - 1 < low || w - 1 >= high) continue;" "    if ((w & 3) != 1 || w - 1 < low || w - 1 > high) continue;" --unwind 4
   # rust_gen_set_cards (job 3): it writes exactly the page's card bytes, all
-  # non-zero (a page's card bytes: 128 at LP64, 256 at ILP32: 32 KB pages).
+  # NEW_SPACE_POINTERS (a page's card bytes: 128 at LP64, 256 at ILP32: 32
+  # KB pages).
   spawn gen_split gen-glue-split-set-cards "$a" "$b" 3 --unwind 260
   # One card byte past the page set (the next page's, maybe another heap's).
   spawn gen_split_mutant gen-glue-split-set-cards-overrun "$a" "$b" 3 \
     "set_cards: no other page's card byte is written" \
     "  memset(from, GcMetadata::NEW_SPACE_POINTERS, to - from);" "  memset(from, GcMetadata::NEW_SPACE_POINTERS, to - from + 1);" --unwind 260
+  # The card bytes set to another non-zero value (E7: every card writer
+  # writes 0 or 1).
+  spawn gen_split_mutant gen-glue-split-set-cards-value "$a" "$b" 3 \
+    "set_cards: every card byte of the page is set to NEW_SPACE_POINTERS" \
+    "  memset(from, GcMetadata::NEW_SPACE_POINTERS, to - from);" "  memset(from, 2, to - from);" --unwind 260
 done
+
+# The device class (ILP32-4k: the devices' 4 KB pages; the three families
+# are device_pages families, model-check-jobs.sh): one mutant of each family
+# there too (the same code as ILP32, the page size differs).
+split_unwind=8
+spawn gen_split_mutant gen-glue-split-index ILP32-4k 32 1 \
+  "split_cards_ok: a kept old page's card bytes are not written" \
+  "    if (index < no && keep[index] != 0) continue;" "    if (p < no && keep[p] != 0) continue;" \
+  --unwind "$split_unwind" -DTOIT_HOST_SMALL_PAGES
+spawn gen_split_mutant gen-glue-split-keep-range ILP32-4k 32 2 \
+  "keep_exact: only a page with such a slot keeps its cards" \
+  "    if ((w & 3) != 1 || w - 1 < low || w - 1 >= high) continue;" "    if ((w & 3) != 1 || w - 1 < low || w - 1 > high) continue;" \
+  --unwind 4 -DTOIT_HOST_SMALL_PAGES
+spawn gen_split_mutant gen-glue-split-set-cards-overrun ILP32-4k 32 3 \
+  "set_cards: no other page's card byte is written" \
+  "  memset(from, GcMetadata::NEW_SPACE_POINTERS, to - from);" "  memset(from, GcMetadata::NEW_SPACE_POINTERS, to - from + 1);" \
+  --unwind 260 -DTOIT_HOST_SMALL_PAGES
