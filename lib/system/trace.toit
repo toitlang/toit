@@ -18,13 +18,13 @@ send-trace-message message/ByteArray -> none:
   unhandled/ByteArray? := message
   try:
     service := service_
-    // The trace service is called through RPC, and an RPC call made while
-    // this process processes its messages (a trace of a system message
-    // handler's exception) waits for a reply that only the message
-    // processing it is part of could take from the mailbox: it would wait
-    // forever, and with it every task of this process. Such traces go to the
-    // system process directly.
     if is-processing-messages_:
+      // The trace service is called through RPC. While this process is
+      // processing its messages (for example when a system message handler
+      // threw), the reply could only be taken from the mailbox by the
+      // message processing that is waiting for the call: the call would wait
+      // forever, and so would every task of this process. Such traces go to
+      // the system process directly.
       service = null
     else if service:
       unhandled = service.handle-trace message

@@ -180,6 +180,7 @@ endif()
 
 add_library(
   toit_vm
+  ${TOIT_VM_LIBRARY_TYPE}
   ${toit_vm_SRC}
   ${toit_vm_core_SRC}
   )

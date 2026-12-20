@@ -114,7 +114,7 @@ static int format_shortest_decimal(char* buffer, uint64 significand, int exponen
 static uint64 shortest_significand(double value, int* exponent) {
   auto v = jkj::dragonbox::to_decimal(value,
     jkj::dragonbox::policy::sign::ignore
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
     , jkj::dragonbox::policy::cache::compact
 #endif
   );

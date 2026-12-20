@@ -295,7 +295,7 @@ PRIMITIVE(read) {
       // error. Reported now, they would be lost.
       if (buffer_fullness > 0) break;
       if (errno == EINVAL || errno == EISDIR || errno == EBADF) FAIL(INVALID_ARGUMENT);
-      return Primitive::os_error(errno, process);
+      FAIL(ERROR);
     }
     buffer_fullness += bytes_read;
     if (bytes_read == 0) break;

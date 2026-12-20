@@ -28,7 +28,7 @@
 
 #include "objects_inline.h"
 
-#if defined(TOIT_FREERTOS)
+#if defined(TOIT_EMBEDDED)
 #undef TOIT_CHECK_PROPAGATED_TYPES
 #endif
 
@@ -343,7 +343,7 @@ inline word mul(word a, word b) { return a * b; }
 inline bool intrinsic_add(Object* a, Object* b, Smi** result) {
   return Interpreter::are_smis(a, b) &&
 #ifdef BUILD_32
-    !__builtin_sadd_overflow((word) a, (word) b, (word*) result);
+    !__builtin_add_overflow((word) a, (word) b, (word*) result);
 #elif BUILD_64
     !LP64(__builtin_sadd,_overflow)((word) a, (word) b, (word*) result);
 #endif
@@ -353,7 +353,7 @@ inline bool intrinsic_add(Object* a, Object* b, Smi** result) {
 inline bool intrinsic_sub(Object* a, Object* b, Smi** result) {
   return Interpreter::are_smis(a, b) &&
 #ifdef BUILD_32
-    !__builtin_ssub_overflow((word) a, (word) b, (word*) result);
+    !__builtin_sub_overflow((word) a, (word) b, (word*) result);
 #elif BUILD_64
     !LP64(__builtin_ssub,_overflow)((word) a, (word) b, (word*) result);
 #endif
@@ -363,7 +363,7 @@ inline bool intrinsic_sub(Object* a, Object* b, Smi** result) {
 inline bool intrinsic_mul(Object* a, Object* b, Smi** result) {
   return Interpreter::are_smis(a, b) &&
 #ifdef BUILD_32
-    !__builtin_smul_overflow((word) a, ((word) b) >> 1, (word*) result);
+    !__builtin_mul_overflow((word) a, ((word) b) >> 1, (word*) result);
 #elif BUILD_64
     !LP64(__builtin_smul,_overflow)((word) a, ((word) b) >> 1, (word*) result);
 #endif
@@ -1085,9 +1085,10 @@ Interpreter::Result Interpreter::run() {
   OPCODE_BEGIN(opcode);                                                \
     Object* a0 = STACK_AT(1);                                          \
     Object* a1 = STACK_AT(0);                                          \
-    if (are_smis(a0, a1) && (a1 != Smi::zero()) &&                     \
-        !(a0 == Smi::from(Smi::MIN_SMI_VALUE) && a1 == Smi::from(-1))) { \
-      /* MIN_SMI / -1 does not fit in a smi; let the slow path promote. */ \
+    /* MIN_SMI / -1 is not a smi. Leave it to the slow path. */        \
+    bool min_by_minus_one =                                            \
+        a0 == Smi::from(Smi::MIN_SMI_VALUE) && a1 == Smi::from(-1);    \
+    if (are_smis(a0, a1) && a1 != Smi::zero() && !min_by_minus_one) {  \
       word i0 = Smi::value(a0);                                        \
       word i1 = Smi::value(a1);                                        \
       STACK_AT_PUT(1, Smi::from(i0 op i1));                            \
