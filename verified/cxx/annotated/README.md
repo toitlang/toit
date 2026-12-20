@@ -59,18 +59,21 @@ by all checkouts on the machine (`$ACXX_HOME/work/model-check-memory`)
 while it runs: memory, not the core count, limits how many run at once.
 Jobs waiting for memory queue first come, first served within their tier,
 but a slow-tier run of one checkout cannot stall the gate of another:
-fast jobs never wait for slow ones, slow jobs wait while any fast job
-waits, and the slow jobs together hold at most `RUN_SLOW_BUDGET` (the
-budget less 16 GB), so the fast tier always has 16 GB (a slow job larger
-than that runs when no other slow job holds memory). A job that has
-waited 30 s says on `run.sh`'s stderr what it waits for, and again every
-10 minutes. Stopping `run.sh` (TERM, INT) stops its model checkers.
+fast jobs wait for no slow job beyond the slow floor, slow jobs beyond
+the floor wait while any fast job waits, and the slow jobs together hold
+at most `RUN_SLOW_BUDGET` (the budget less 16 GB), so the fast tier
+always has 16 GB (a slow job larger than that runs when no other slow job
+holds memory); and the gates cannot starve a slow run: within the slow
+floor (`RUN_SLOW_FLOOR`, 12 GB) a slow job starts even while fast jobs
+wait, and the fast jobs leave it room (`mem-pool.sh`; "The job spawner").
+A job that has waited 30 s says on `run.sh`'s stderr what it waits for
+and which rule holds it back, and again every 10 minutes. Stopping `run.sh` (TERM, INT) stops its model checkers.
 A job prints one of `ok` (its expected verdict), `FAIL` (`property
 violated`, or `error`), or `NOVERDICT` (out of time or memory, or killed
 by a signal: nothing was proved or refuted). A no-verdict is never an
 `ok`; `run.sh` exits with 1 when something failed, otherwise with 4 when
 a job gave no verdict. Settings (environment, memory in GB): 
-`RUN_MEM_BUDGET` (40), `RUN_SLOW_BUDGET` (24), `RUN_FAST_MEM` (4; `fast_cap` raises it per job),
+`RUN_MEM_BUDGET` (40), `RUN_SLOW_BUDGET` (24), `RUN_SLOW_FLOOR` (12), `RUN_FAST_MEM` (4; `fast_cap` raises it per job),
 `RUN_FAST_TIMEOUT` (600 s), `RUN_SLOW_MEM` and `RUN_SLOW_TIMEOUT` (16,
 7200 s: for a `slow` entry without its own), `RUN_MEM_SCALE` and
 `RUN_TIME_SCALE` (scale every cap or timeout), `RUN_KNOWN_NOVERDICT=1`
@@ -385,6 +388,46 @@ an unprivileged PID namespace with its own `pid_max` exists (Linux 6.14
 and later), case `recycled` gives an ended job's PID to a command
 substitution of the spawner's shell, as in the weekly run: `wait` fails
 with 127, the record counts.
+
+The memory pool (`mem-pool.sh`, sourced by run.sh; `mem_acquire`,
+`mem_release`). Until 2026-12-20 a slow job was admitted only when the
+fast queue was empty. On 2026-12-19 the gates and the fast tiers of other
+checkouts kept that queue non-empty for 12 hours, and a detached slow run
+made almost no progress. Now the slow job at the head of its queue starts
+even while fast jobs wait when it is *within the floor*: the slow jobs then
+hold at most `RUN_SLOW_FLOOR` (12 GB, at most the slow budget), or it is
+the only slow job and at most the slow budget; the total must fit the
+budget. While such a job waits for room, a fast job leaves its need free
+(it starts only if the memory held plus its own need fit in the budget
+less that need; a fast job still starts when nothing holds memory, so
+nothing deadlocks). The slow jobs' needs are in `$MC_MEMFILE.slow-need`
+(lines `PID MB`). A waiting slow job beyond the floor reserves nothing (the
+fast jobs would wait for it and it for them, until a running slow job
+ended); it waits as before for an empty fast queue and the slow budget.
+So the fast tier keeps at least the budget less the slow budget, the total
+never exceeds the budget, and a slow run always advances. The waiting
+message names the rule that holds a job back (an earlier job of its tier,
+the budget, the slow floor's reserve, the waiting fast jobs, the slow
+budget). The formats of the older files are unchanged, so run.sh copies of
+other checkouts that predate the floor still share the pool (their slow
+jobs wait for an empty fast queue, as before). A line counts only while
+its PID runs the same interpreter binary as the shell that reads the pool
+(`/proc/PID/exe`; not the name: `/proc/PID/comm` is cut at 15 characters
+and is the script's name for a script run through its shebang): after
+the reboot of 2026-12-19 the pool files listed jobs of the last boot, whose
+PIDs a new process could get and keep "live" for ever; a start time in the
+lines would have made them unreadable to the older copies (to which a line
+`PID START` is a dead process). `pool-self-test.sh` (section
+`pool-self-test` of verified/check.sh and the gate) runs planted jobs in a
+pool of its own: a slow job within the floor starts while a fast job
+waits, one beyond it waits and reserves nothing (the fast job starts, then
+it), a fast job that fits the budget waits for a waiting slow job's need,
+a slow job of 20 GB starts alone while a fast job waits and one of 26 GB
+(above the slow budget) waits for the fast queue, every job ends, stale
+lines (a `sleep` process's PID, a dead PID) neither hold memory nor block
+a queue and are dropped, a job shell run through its shebang with a name
+longer than 15 characters counts as live and its memory against the
+budget, and the reservations never exceed the budget.
 
 ### Mutation coverage (branch proofs/mutation-coverage)
 

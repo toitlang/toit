@@ -132,6 +132,8 @@ defer() {
 # (--slow) only those. Settings (environment; memory in GB):
 #   RUN_MEM_BUDGET    the memory of all model-checker jobs at once (40)
 #   RUN_SLOW_BUDGET   of which slow-tier jobs hold at most (the budget less 16)
+#   RUN_SLOW_FLOOR    of which slow-tier jobs get even while fast jobs wait
+#                     (12, at most the slow budget; mem-pool.sh)
 #   RUN_FAST_MEM      a fast job's cap (4)    RUN_FAST_TIMEOUT  (600 s)
 #   RUN_SLOW_MEM      a slow job's cap when its entry gives none (16)
 #   RUN_SLOW_TIMEOUT  a slow job's timeout when its entry gives none (7200 s)
@@ -254,123 +256,8 @@ mc_select() {
   return 0
 }
 
-# Reserve and give back MB of the machine-wide budget. The reservations are
-# lines `PID MB` in $MC_MEMFILE; those of dead processes no longer count.
-# Jobs waiting for memory queue first come, first served within their
-# tier, so a large job is not starved by smaller ones that keep fitting:
-# fast jobs in $MC_MEMFILE.queue, slow jobs in $MC_MEMFILE.slow-queue (lines
-# `PID`). $MC_MEMFILE.slow lists the slow jobs that hold memory. (The
-# first version had only the first two files, in these formats; it still
-# works beside this one, its jobs counting as fast.) The tiers do not wait
-# for each other the same way, so a slow-tier run of one checkout cannot
-# stall the gate of another:
-#   - a fast job waits only for earlier fast jobs and for room in the
-#     budget;
-#   - a slow job also waits while any fast job waits, and the slow jobs
-#     together hold at most RUN_SLOW_BUDGET (the budget less 16 GB), so
-#     the fast tier always has 16 GB. A slow job larger than that runs
-#     when no other slow job holds memory.
-# A job larger than the whole budget runs when nothing else holds any.
-MC_SLOW_BUDGET_MB=$(gb_to_mb "${RUN_SLOW_BUDGET:-$(awk -v b="${RUN_MEM_BUDGET:-40}" 'BEGIN {print (b > 32 ? b - 16 : b / 2)}')}")
-# live_pids FILE: the PIDs in FILE whose process still runs, in order (and
-# FILE rewritten with only those).
-live_pids() {
-  local pid live=()
-  if [ -f "$1" ]; then
-    while read -r pid; do
-      [ -n "$pid" ] && [ -e "/proc/$pid" ] && live+=("$pid")
-    done < "$1"
-  fi
-  printf '%s\n' "${live[@]}" | grep . > "$1"
-  cat "$1"
-}
-mem_acquire() {
-  local need="$1" name="$2" used slow_used pid mb lines ok waited=0 said=-1 own_queue me="$BASHPID"
-  local fast_queue=() slow_queue=() slow_holders=()
-  local -A slow_pids=()
-  own_queue="$MC_MEMFILE.queue"
-  [ "$TIER" != fast ] && own_queue="$MC_MEMFILE.slow-queue"
-  exec 8>> "$MC_MEMFILE.lock"
-  flock 8
-  echo "$me" >> "$own_queue"
-  exec 8>&-
-  while :; do
-    exec 8>> "$MC_MEMFILE.lock"
-    flock 8
-    mapfile -t fast_queue < <(live_pids "$MC_MEMFILE.queue")
-    mapfile -t slow_queue < <(live_pids "$MC_MEMFILE.slow-queue")
-    mapfile -t slow_holders < <(live_pids "$MC_MEMFILE.slow")
-    # (Rejoin the queue if an older run.sh dropped the line, or a full disk
-    # did: live_pids rewrites the files, and a failed write empties one.
-    # A slow job not in its queue waited for ever: the weekly run of
-    # 2026-12-15, README "The job spawner".)
-    if [ "$TIER" = fast ] && ! printf '%s\n' "${fast_queue[@]}" | grep -qx "$me"; then
-      echo "$me" >> "$MC_MEMFILE.queue"
-      fast_queue+=("$me")
-    elif [ "$TIER" != fast ] && ! printf '%s\n' "${slow_queue[@]}" | grep -qx "$me"; then
-      echo "$me" >> "$MC_MEMFILE.slow-queue"
-      slow_queue+=("$me")
-    fi
-    slow_pids=()
-    for pid in "${slow_holders[@]}"; do slow_pids[$pid]=1; done
-    lines=()
-    used=0
-    slow_used=0
-    if [ -f "$MC_MEMFILE" ]; then
-      while read -r pid mb; do
-        [ -n "$pid" ] && [ -e "/proc/$pid" ] || continue
-        lines+=("$pid $mb")
-        used=$((used + mb))
-        [ -n "${slow_pids[$pid]:-}" ] && slow_used=$((slow_used + mb))
-      done < "$MC_MEMFILE"
-    fi
-    ok=0
-    if [ "$TIER" = fast ]; then
-      [ "${fast_queue[0]:-}" = "$me" ] && (( used == 0 || used + need <= MC_BUDGET_MB )) && ok=1
-    elif [ "${slow_queue[0]:-}" = "$me" ] && [ ${#fast_queue[@]} -eq 0 ] \
-        && (( used == 0 || used + need <= MC_BUDGET_MB )) \
-        && (( slow_used == 0 || slow_used + need <= MC_SLOW_BUDGET_MB )); then
-      ok=1
-    fi
-    if (( ok )); then
-      rm -f "$JOBS/waiting/$me"
-      lines+=("$BASHPID $need")
-      printf '%s\n' "${lines[@]}" > "$MC_MEMFILE"
-      grep -vx "$me" "$own_queue" > "$own_queue.new"
-      mv "$own_queue.new" "$own_queue"
-      [ "$TIER" != fast ] && echo "$me" >> "$MC_MEMFILE.slow"
-      exec 8>&-
-      (( said >= 0 )) && printf '%s  %-40s got its %d MB after %d s\n' "$(date +%T)" "$name" "$need" "$waited" >&7
-      return 0
-    fi
-    exec 8>&-
-    # Waiting: no longer counted as a running job (spawn).
-    : > "$JOBS/waiting/$me"
-    # After 30 s, say what it waits for (on run.sh's stderr), then every
-    # 10 minutes.
-    if (( waited >= 30 && (said < 0 || waited - said >= 600) )); then
-      printf '%s  %-40s waits for %d MB of model-checker memory: %d of %d MB held (%d by slow-tier jobs, at most %d); waiting: %d fast, %d slow jobs (%s)\n' \
-        "$(date +%T)" "$name" "$need" "$used" "$MC_BUDGET_MB" "$slow_used" "$MC_SLOW_BUDGET_MB" \
-        "${#fast_queue[@]}" "${#slow_queue[@]}" "$MC_MEMFILE" >&7
-      said=$waited
-    fi
-    sleep 3
-    waited=$((waited + 3))
-  done
-}
-mem_release() {
-  exec 8>> "$MC_MEMFILE.lock"
-  flock 8
-  if [ -f "$MC_MEMFILE" ]; then
-    grep -v "^$BASHPID " "$MC_MEMFILE" > "$MC_MEMFILE.new"
-    mv "$MC_MEMFILE.new" "$MC_MEMFILE"
-  fi
-  if [ -f "$MC_MEMFILE.slow" ]; then
-    grep -vx "$BASHPID" "$MC_MEMFILE.slow" > "$MC_MEMFILE.slow.new"
-    mv "$MC_MEMFILE.slow.new" "$MC_MEMFILE.slow"
-  fi
-  exec 8>&-
-}
+# The machine-wide memory pool: mem_acquire, mem_release (mem-pool.sh).
+source "$ANNOTATED_DIR/mem-pool.sh"
 
 # mc_slot_acquire: with RUN_MC_JOBS=N, at most N of this run's
 # model-checker jobs run at once (a machine shared with others: the memory
