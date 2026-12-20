@@ -28,9 +28,10 @@
 # other checkouts: the ccache cache (CCACHE_BASEDIR, see
 # tools/worktree-setup.sh), cargo's registry, the toit package cache, the
 # ESP-IDF and EC618 SDK sources (links into the main checkout, read only),
-# the matrix's tools and its machine-wide model-checker memory queue.
-# Not shared: the build directories, the 32-bit Verus libraries
-# (build/verus-*), the matrix's renderings and logs.
+# the matrix's tools and its machine-wide model-checker memory queue, the
+# pinned Verus release (verified/tools/verus_pinned.sh: its cache).
+# Not shared: the build directories, the per-target Verus installations
+# with their vstd (build/verus-*), the matrix's renderings and logs.
 #
 # Afterwards the matrix's work directory keeps only its logs (the
 # model-checker timing table is copied to LOG-DIR); changes the gate made

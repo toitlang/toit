@@ -4810,12 +4810,13 @@ rust_entries() {
 # The same five in Verus, with vstd::raw_ptr permissions.
 verus_trial() {
   [[ -n "$filter" && "verus-trial" != *"$filter"* ]] && return 0
-  if ! command -v verus > /dev/null; then
-    printf 'SKIP  %-40s no verus\n' verus-trial
+  # The pinned Verus (verified/VERUS-PIN), never another version.
+  local out
+  if ! out=$("$ANNOTATED_DIR/../../tools/verus_pinned.sh" 2>&1); then
+    printf 'SKIP  %-40s no pinned verus: %s\n' verus-trial "$(echo "$out" | tail -1)"
     return 0
   fi
-  local out
-  out=$(cd rust && verus --crate-type=lib verus_pptr.rs 2>&1)
+  out=$(cd rust && "$ANNOTATED_DIR/../../tools/verus_pinned.sh" --run verus --crate-type=lib verus_pptr.rs 2>&1)
   if echo "$out" | grep -q "verification results:: [0-9]* verified, 0 errors"; then
     printf 'ok    %-40s pass: %s\n' verus-trial "$(echo "$out" | grep 'verification results')"
     return 0
