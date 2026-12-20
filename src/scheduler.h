@@ -170,8 +170,11 @@ class Scheduler {
   bool kill(const Program* program);
 
   // Collects garbage from the given process or some of the non-running
-  // processes in the system.
-  void gc(Process* process, bool malloc_failed, bool try_hard);
+  // processes in the system. Returns whether this call held the barrier of
+  // a collection of every process (gc_cross_processes_): false when it
+  // didn't try hard, or another collection of every process was under way
+  // (it then collected only [process]).
+  bool gc(Process* process, bool malloc_failed, bool try_hard);
 
   // For a thread that is not a scheduler thread and that wants memory: the
   // NimBLE host's callbacks, the mbedTLS allocation hook on the TLS thread,
@@ -303,6 +306,8 @@ class Scheduler {
     // Waits for the collection of every process that was under way when
     // the call came, not for a requested one.
     bool cross;
+    // For [cross]: gc_cross_collections_finished_ when the call came.
+    uint32 seen;
     // The requested collection the call waits for (not [cross]).
     uint32 ticket;
     // When the call came (OS::get_monotonic_time).
@@ -377,6 +382,12 @@ class Scheduler {
 
   // Are we currently doing a cross-process GC?
   bool gc_cross_processes_;
+  // The collections of every process that finished (gc() released
+  // gc_cross_processes_; a wrapping counter). A thread that waits for the
+  // collection under way compares it: when the barrier is released and taken
+  // again before the thread runs, the flag alone would make it wait for the
+  // second collection too.
+  uint32 gc_cross_collections_finished_ = 0;
 
   // Number of OS threads that we're waiting for to be preempted for GC.
   int gc_waiting_for_preemption_;

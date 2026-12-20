@@ -597,7 +597,7 @@ bool Scheduler::kill(const Program* program) {
   return false;
 }
 
-void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
+bool Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
   HW_PERF_SCOPE(HWP_GC);
 #ifdef TOIT_SANDBOX_RUST_GC
   // A heap of the proved collector refused a page at the sandbox heap floor
@@ -681,6 +681,7 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
   if (doing_cross_process_gc) {
     Locker locker(mutex_);
     gc_cross_processes_ = false;
+    gc_cross_collections_finished_++;
 #ifdef TOIT_GC_LOGGING
     int64 microseconds = OS::get_monotonic_time() - start;
     printf("[gc @ %p%s | cross process gc with %zu gcs, took %d.%03dms]\n",
@@ -691,6 +692,7 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
 #endif
     OS::signal_all(gc_condition_);
   }
+  return doing_cross_process_gc;
 }
 
 bool Scheduler::gc_on_scheduler_thread() {
@@ -723,6 +725,7 @@ Scheduler::GcHandOffStep Scheduler::start_gc_hand_off(Thread* current, GcHandOff
     // instead of a new one keeps the caller's wait, and the locks it holds
     // meanwhile (the BLE callbacks hold the BLE lock), at one collection.
     hand_off->cross = true;
+    hand_off->seen = gc_cross_collections_finished_;
     hand_off->ticket = 0;
     return continue_gc_hand_off(hand_off, wait_us);
   }
@@ -745,7 +748,9 @@ Scheduler::GcHandOffStep Scheduler::start_gc_hand_off(Thread* current, GcHandOff
 
 Scheduler::GcHandOffStep Scheduler::continue_gc_hand_off(GcHandOff* hand_off, int64* wait_us) {
   if (hand_off->cross) {
-    if (!gc_cross_processes_) return GC_HAND_OFF_COLLECTED;
+    // The collection under way when the call came has finished (the
+    // barrier may be held again, by a later one).
+    if (gc_cross_collections_finished_ != hand_off->seen) return GC_HAND_OFF_COLLECTED;
     int64 deadline = hand_off->start + GC_HAND_OFF_TOTAL_US;
     int64 now = OS::get_monotonic_time();
     if (now >= deadline || has_exit_reason()) return GC_HAND_OFF_FAILED;
@@ -773,10 +778,24 @@ void Scheduler::serve_gc_request(Locker& locker) {
   gc_request_pending_ = false;
   gc_request_serving_ = true;
   gc_requests_started_++;
+  bool collected;
   { Unlocker unlock(locker);
     // This thread runs no process: the collection is the one the requester
     // would have run on its own thread.
-    gc(null, /* malloc_failed = */ true, /* try_hard = */ true);
+    collected = gc(null, /* malloc_failed = */ true, /* try_hard = */ true);
+  }
+  if (!collected) {
+    // Another thread's collection of every process held the barrier, so
+    // gc() collected nothing. It started after the requests this serves
+    // (a request is posted only while the barrier is free), and so does
+    // any that holds the barrier now: wait until the one that holds it now
+    // has finished. This can't dead-lock: the collector waits for no
+    // request, and this thread runs no process, so it is not one of the
+    // threads that collector waits for to stop.
+    uint32 seen = gc_cross_collections_finished_;
+    while (gc_cross_processes_ && gc_cross_collections_finished_ == seen) {
+      OS::wait(gc_condition_);
+    }
   }
   gc_request_serving_ = false;
   gc_requests_finished_++;
