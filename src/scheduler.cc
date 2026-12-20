@@ -477,6 +477,10 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
       gc_waiting_for_preemption_ = 0;
 
       for (SchedulerThread* thread : threads_) {
+        // The calling thread cannot stop at a preemption point while it
+        // waits here: its process is inside a primitive (mbedTLS's
+        // allocation hook collects with no requesting process).
+        if (thread == Thread::current()) continue;
         Process* running_process = thread->interpreter()->process();
         if (running_process != null && running_process != process) {
           running_process->signal(Process::PREEMPT);
