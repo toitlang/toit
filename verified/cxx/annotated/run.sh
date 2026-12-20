@@ -3800,7 +3800,7 @@ entry primitive-random      pass "" prims/random.gen.c -prover z3v4.5
 mutant primitive-random-seed-length prims/random.render src/process.cc "Cannot prove|No matching" "-prover z3v4.5" \
   "size -= sizeof(random_state0_);" ""
 mutant primitive-random-seed-failure prims/random.render src/process.cc "Cannot prove|No matching" "-prover z3v4.5" \
-  "if (!EntropyMixer::instance()->get_entropy(seed, sizeof(seed))) {@@    memset(seed, 0x42, sizeof(seed));" ""
+  "#else\n  if (!EntropyMixer::instance()->get_entropy(seed, sizeof(seed))) {@@    memset(seed, 0x42, sizeof(seed));" ""
 mutant primitive-random-state prims/random.render src/process.cc "Cannot prove" "-prover z3v4.5" \
   "random_state1_ = s1;" "random_state1_ = s0;"
 mutant primitive-random-mask prims/random.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \
