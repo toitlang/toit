@@ -131,17 +131,17 @@ device_mutant_cbmc() {
     "-I$REPO_ROOT/toolchains/ec618/project/src/cmpctmalloc" "../harness/$harness.c" \
     -o "$inc/$harness.i" || { echo "FAIL  $DM_NAME: the harness does not preprocess"; return 1; }
   local -a solver_options=()
-  local solver_tmp="${TMPDIR:-/tmp}"
-  if [[ "$harness" == ec618_page_realloc_commit || "$harness" == ec618_thread_tags ]]; then
-    solver_options+=(--slice-formula)
-    if command -v cadical >/dev/null; then
-      solver_options+=(--external-sat-solver cadical)
-      solver_tmp="$inc"
-    fi
+  local solver_tmp="${TMPDIR:-/tmp}" solver_path="$PATH"
+  if ec618_solver_harness "$harness"; then
+    # The pinned CaDiCaL, as run.sh's ec618_cbmc: required, never CBMC's
+    # own solver instead (the options are part of the mutant's ledger hash).
+    solver_options+=(--slice-formula --external-sat-solver cadical)
+    solver_tmp="$inc"
+    solver_path="$(ec618_solver "$DM_NAME")" || return 1
   fi
   local options=(--32 --unwinding-assertions --unwind "$unwind" "${solver_options[@]}")
   device_mutant_list "${options[@]}"
-  MC_PLATFORM=ec618 TMPDIR="$solver_tmp" mc_run "$DM_NAME" "$log" "$CBMC_BIN/cbmc" "$inc/$harness.i" "${options[@]}"
+  MC_PLATFORM=ec618 TMPDIR="$solver_tmp" PATH="$solver_path" mc_run "$DM_NAME" "$log" "$CBMC_BIN/cbmc" "$inc/$harness.i" "${options[@]}"
   device_mutant_verdict cbmc "$log" "${options[@]}"
 }
 

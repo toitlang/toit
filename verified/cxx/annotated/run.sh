@@ -1521,6 +1521,34 @@ ec618_clear_pages() {
   entry_run ILP32 "$name" pass "" "$inc/clear_pages.c" -prover z3v4.5
 }
 spawn ec618_clear_pages
+# The harnesses CBMC proves with the SAT solver CaDiCaL (--external-sat-solver
+# cadical; --slice-formula too): its built-in solver needs several times
+# the CPU time on them (verified/cxx/annotated/README.md, "The EC618
+# families' solver").
+ec618_solver_harness() {
+  [[ "$1" == ec618_page_realloc_commit || "$1" == ec618_thread_tags ]]
+}
+# ec618_solver NAME: the PATH for CBMC's run of the check NAME: the
+# directory of the CaDiCaL pinned by verified/CADICAL-PIN
+# (verified/tools/cadical_pinned.sh) first. When it cannot be located, a
+# FAIL line for NAME and status 1: the check never runs with another
+# solver. (A --list run only records the command line: the PATH as it is.)
+ec618_solver() {
+  local dir err
+  if [ $LIST = 1 ]; then echo "$PATH"; return 0; fi
+  # (The checkout's script: a mutant's REPO_ROOT is its mutated tree.)
+  err="$(mktemp "${TMPDIR:-/tmp}/cadical-pinned.XXXXXX")" || return 1
+  if ! dir="$("$CHECKOUT_ROOT/verified/tools/cadical_pinned.sh" 2> "$err")"; then
+    # (The job's stderr is its log: spawner.sh.)
+    cat "$err" >&2
+    printf 'FAIL  %-40s the pinned SAT solver CaDiCaL cannot be located (verified/tools/cadical_pinned.sh: %s)\n' "$1" \
+      "$(tail -1 "$err")" >&2
+    rm -f "$err"
+    return 1
+  fi
+  rm -f "$err"
+  echo "$dir:$PATH"
+}
 ec618_cbmc() {
   local name="$1" inc="$2" harness="$3" unwind="$4"
   mc_select "$name/ILP32" || return 0
@@ -1530,18 +1558,17 @@ ec618_cbmc() {
     "-I$REPO_ROOT/toolchains/ec618/project/src/cmpctmalloc" "../harness/$harness.c" \
     -o "$inc/$harness.i" || return 1
   local -a solver_options=()
-  local solver_tmp="${TMPDIR:-/tmp}"
-  if [[ "$harness" == ec618_page_realloc_commit || "$harness" == ec618_thread_tags ]]; then
-    solver_options+=(--slice-formula)
-    if command -v cadical >/dev/null; then
-      solver_options+=(--external-sat-solver cadical)
-      solver_tmp="$inc"
-    fi
+  local solver_tmp="${TMPDIR:-/tmp}" solver_path="$PATH"
+  if ec618_solver_harness "$harness"; then
+    # The pinned CaDiCaL (ec618_solver); no fallback to CBMC's own solver.
+    solver_options+=(--slice-formula --external-sat-solver cadical)
+    solver_tmp="$inc"
+    solver_path="$(ec618_solver "$name/ILP32")" || return 1
   fi
   # Its configuration (mc_run's record): the EC618's, the harness
   # preprocessed by its GCC for the Cortex-M3 before CBMC sees it (cbmc gets
   # only --32), the allocator's 4 KB pages.
-  MC_PLATFORM=ec618 TMPDIR="$solver_tmp" mc_run "$name/ILP32" "$log" \
+  MC_PLATFORM=ec618 TMPDIR="$solver_tmp" PATH="$solver_path" mc_run "$name/ILP32" "$log" \
     "$CBMC_BIN/cbmc" "$inc/$harness.i" --32 --unwinding-assertions --unwind "$unwind" "${solver_options[@]}"
   mc_report "$name/ILP32" "$(grep 'of .* failed' "$log")" "$log"
 }
