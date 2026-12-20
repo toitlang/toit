@@ -23,6 +23,7 @@
 #     rlimit-margin-self-test, proof-stress-self-test,
 #     verus-pin-self-test,
 #     hot-flash-self-test,
+#     firmware-config-self-test,
 #     ieee, no-python, no-python-self-test,
 #     counter-access, counter-access-self-test,
 #     mc-verdict-self-test, spawner-self-test, pool-self-test,
@@ -152,6 +153,9 @@ declare -A DEPS=(
   # The self-test of the post-link check of the hot flash list (shell and
   # awk on planted inputs; no build).
   [hot-flash-self-test]=""
+  # The self-test of device_firmware.sh's check that a firmware is what its
+  # configuration's name promises (planted symbol tables; no build).
+  [firmware-config-self-test]=""
   # The audit reads the `verus --no-cheating` logs section verus writes
   # (also when a proof fails, as in a serial check.sh run).
   [audit]="~verus host-sdk"

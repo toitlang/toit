@@ -35,7 +35,9 @@
 #   3. With --tests: the self-tests of the audit, the resource-margin
 #      check, the Verus pin (verified/tools/verus_pinned.sh), the primitive
 #      table check, the no-Python check, the hot flash list check of the classic
-#      ESP32 (toolchains/idf/components/toit/hot_flash_check.sh), the
+#      ESP32 (toolchains/idf/components/toit/hot_flash_check.sh), the check
+#      that a device firmware is what its configuration's name promises
+#      (verified/tools/firmware_config_check.sh), the
 #      verification-epoch gate and the model-checker mutants' verdict
 #      (verified/cxx/annotated/mc-verdict-self-test.sh) and run.sh's job
 #      spawner (verified/cxx/annotated/spawner-self-test.sh) and its
@@ -104,7 +106,7 @@ done
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
 BASE_SECTIONS=(verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table prim-arity no-python counter-access epoch)
-TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test prim-arity-self-test no-python-self-test counter-access-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test prim-arity-self-test no-python-self-test counter-access-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test firmware-config-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
@@ -721,6 +723,17 @@ sec_hot_flash_self_test() {
   section "Hot flash list check self-test (toolchains/idf/components/toit/hot_flash_check.sh --self-test)"
   if ! bash "$REPO/toolchains/idf/components/toit/hot_flash_check.sh" --self-test; then
     fail "hot flash list check self-test"
+  fi
+}
+
+# The check device_firmware.sh runs after each firmware it builds (the
+# requested sdkconfig lines survived the configuration step; the image has
+# the code the configuration's name promises: verified core, verifier,
+# collector), on planted symbol tables and configurations; no build.
+sec_firmware_config_self_test() {
+  section "Firmware configuration check self-test (verified/tools/firmware_config_check.sh --self-test)"
+  if ! "$VERIFIED/tools/firmware_config_check.sh" --self-test; then
+    fail "firmware configuration check self-test (a firmware that is not what its name promises would pass)"
   fi
 }
 
