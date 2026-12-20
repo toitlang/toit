@@ -778,6 +778,7 @@ pub fn collect_minor(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, c
         proof { lemma_rs_running(h, rem_bytes(ol, cp0), rem_bytes(ol, cp0), x); }
     }
     let ghost nodes = d.nodes@;
+    let ghost sp0 = sp;
     let (code, tn, sti, _g, _gk) = minor_collect(&d.c, &d.m, &d.l, &oc, rptr, rlen, rcap, sptr, nptr, ncb, nn, tused,
                                                  d.h, Ghost(ol), d.rv, d.nodes, Tracked(&mut st), Tracked(ro),
                                                  Tracked(&mtp), Tracked(&ltp), d.mb, Tracked(&mut lw), Tracked(&mut nm),
@@ -800,6 +801,11 @@ pub fn collect_minor(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, c
                     && nodesw[q].lam == nodes[q].lam && nodesw[q].kind == nodes[q].kind)
                 && crate::tiling::kept_dense(hf, s, tn as int);
             assert(ip_pages(c, hf, s, tused, tn as int));
+            // The slot buffer as the glue's keep test with the split rule
+            // reads it (`rust_gen_split_keep`): E9's `rcap - rlen` words, the
+            // gathered slots' addresses first, none 0, then the words as the
+            // C++ handed them over (`gpart::lemma_split_keep_cards`).
+            assert(sbuf_post(c, oc, ol, _gk@, sp0, sp, sptr, rcap - rlen));
         }
         tn
     } else if code == MINOR_FULL {

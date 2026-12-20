@@ -307,6 +307,21 @@ pub open spec fn bufs_grow(rp0: Map<int, PointsTo<usize>>, rp1: Map<int, PointsT
     &&& forall|i: int| 0 <= i < g0.len() ==> #[trigger] g1[i] == g0[i] && gk1[i] == gk0[i]
 }
 
+/// The slot buffer's words `n .. cap` are those of `sp0` (the card scan
+/// writes word `n` only when it appends the `n`-th entry).
+pub open spec fn sbuf_rest(sp0: Map<int, PointsTo<usize>>, sp1: Map<int, PointsTo<usize>>, n: int, cap: int) -> bool {
+    forall|i: int| n <= i < cap ==> #[trigger] sp1[i] == sp0[i]
+}
+
+/// `sbuf_rest` is transitive (the count only grows).
+pub proof fn lemma_rest_trans(sp0: Map<int, PointsTo<usize>>, sp1: Map<int, PointsTo<usize>>, sp2: Map<int, PointsTo<usize>>,
+                              n1: int, n2: int, cap: int)
+    requires sbuf_rest(sp0, sp1, n1, cap), sbuf_rest(sp1, sp2, n2, cap), n1 <= n2,
+    ensures sbuf_rest(sp0, sp2, n2, cap),
+{
+    assert forall|i: int| n2 <= i < cap implies #[trigger] sp2[i] == sp0[i] by { assert(sp2[i] == sp1[i]); }
+}
+
 /// Growing is transitive.
 pub proof fn lemma_grow_trans(rp0: Map<int, PointsTo<usize>>, rp1: Map<int, PointsTo<usize>>, rp2: Map<int, PointsTo<usize>>,
                               rptr: *mut usize, rlen: int, rcap: int,
@@ -360,6 +375,7 @@ pub fn scan_obj(c: &Ctx, oc: &OCtx, page: *mut usize, s: usize, cd: usize, p: us
         before_slot(ol, old(gk)@, p as int, o as int), slots_distinct(ol, old(gk)@),
     ensures
         bufs_grow(*old(rp), *final(rp), rptr, rlen as int, rcap as int, *old(sp), *final(sp), sptr, old(g)@, final(g)@, old(gk)@, final(gk)@),
+        sbuf_rest(*old(sp), *final(sp), final(g)@.len() as int, rcap - rlen),
         ok ==> *final(cnt) == final(g)@.len() && rlen + *final(cnt) <= rcap
             && bufs_ok(*c, *oc, h, ol, rem_bytes(ol, *cp), *final(rp), rptr, rlen as int, *final(sp), sptr, final(g)@, final(gk)@)
             && before_slot(ol, final(gk)@, p as int, o + sz) && slots_distinct(ol, final(gk)@)
@@ -419,6 +435,7 @@ pub fn scan_obj(c: &Ctx, oc: &OCtx, page: *mut usize, s: usize, cd: usize, p: us
             o + sz <= c.pw - 1,
             sz == size(h, j), lo == lay(obj(h, j)).lo, hi == lay(obj(h, j)).hi, lo <= k <= hi, hi <= sz,
             bufs_grow(rp0, *rp, rptr, rlen as int, rcap as int, sp0, *sp, sptr, g0, g@, gk0, gk@),
+            sbuf_rest(sp0, *sp, g@.len() as int, rcap - rlen),
             *cnt == g@.len(), rlen + *cnt <= rcap,
             bufs_ok(*c, *oc, h, ol, rem, *rp, rptr, rlen as int, *sp, sptr, g@, gk@),
             before_slot(ol, gk@, p as int, o + k), slots_distinct(ol, gk@),
@@ -513,6 +530,11 @@ pub fn scan_obj(c: &Ctx, oc: &OCtx, page: *mut usize, s: usize, cd: usize, p: us
                     }
                     assert forall|i2: int| 0 <= i2 < rlen implies #[trigger] rp[i2] == rp0[i2] by {
                         assert(rp[i2] == rp1[i2]);
+                    }
+                }
+                assert(sbuf_rest(sp0, *sp, g@.len() as int, rcap - rlen)) by {
+                    assert forall|i2: int| g@.len() <= i2 < rcap - rlen implies #[trigger] sp[i2] == sp0[i2] by {
+                        assert(sp[i2] == sp1[i2]);
                     }
                 }
             }
@@ -633,6 +655,7 @@ fn scan_step(c: &Ctx, oc: &OCtx, page: *mut usize, s: usize, cd: usize, p: usize
         slots_distinct(ol, old(gk)@),
     ensures
         bufs_grow(*old(rp), *final(rp), rptr, rlen as int, rcap as int, *old(sp), *final(sp), sptr, old(g)@, final(g)@, old(gk)@, final(gk)@),
+        sbuf_rest(*old(sp), *final(sp), final(g)@.len() as int, rcap - rlen),
         r.0 ==> *final(cnt) == final(g)@.len() && rlen + *final(cnt) <= rcap && r.1 >= 1 && o + r.1 <= oend(*oc, p as int)
             && bufs_ok(*c, *oc, h, ol, rem_bytes(ol, *cp), *final(rp), rptr, rlen as int, *final(sp), sptr, final(g)@, final(gk)@)
             && slots_distinct(ol, final(gk)@)
@@ -708,6 +731,7 @@ pub fn scan_page(c: &Ctx, oc: &OCtx, s: usize, cd: usize, e: usize, p: usize,
         before_slot(ol, old(gk)@, p as int, 0), slots_distinct(ol, old(gk)@),
     ensures
         bufs_grow(*old(rp), *final(rp), rptr, rlen as int, rcap as int, *old(sp), *final(sp), sptr, old(g)@, final(g)@, old(gk)@, final(gk)@),
+        sbuf_rest(*old(sp), *final(sp), final(g)@.len() as int, rcap - rlen),
         ok ==> *final(cnt) == final(g)@.len() && rlen + *final(cnt) <= rcap
             && bufs_ok(*c, *oc, h, ol, rem_bytes(ol, *cp), *final(rp), rptr, rlen as int, *final(sp), sptr, final(g)@, final(gk)@)
             && before_slot(ol, final(gk)@, p + 1, 0) && slots_distinct(ol, final(gk)@)
@@ -740,6 +764,7 @@ pub fn scan_page(c: &Ctx, oc: &OCtx, s: usize, cd: usize, e: usize, p: usize,
             page == optr(*c, *oc, pg), page@.addr == s, os(*oc, pg) + pbytes(*c) < usize::MAX,
             walk_ok(*oc, h, ol, *op, rem, gk@, pg, o as int),
             bufs_grow(rp0, *rp, rptr, rlen as int, rcap as int, sp0, *sp, sptr, g0, g@, gk0, gk@),
+            sbuf_rest(sp0, *sp, g@.len() as int, rcap - rlen),
             *cnt == g@.len(), rlen + *cnt <= rcap,
             bufs_ok(*c, *oc, h, ol, rem, *rp, rptr, rlen as int, *sp, sptr, g@, gk@),
             slots_distinct(ol, gk@),
@@ -771,7 +796,10 @@ pub fn scan_page(c: &Ctx, oc: &OCtx, s: usize, cd: usize, e: usize, p: usize,
             proof { assert(!ofiller(*op, pg, o0)); assert(oobj_at(ol, pg, o0)); }
             let (ok, sz) = scan_step(c, oc, page, s, cd, p, o, rptr, rlen, rcap, sptr, cnt, Ghost(h), Ghost(ol), g, gk,
                                      Tracked(ftp), Tracked(ctp), Tracked(op), Tracked(cp), Tracked(rp), Tracked(sp));
-            proof { lemma_grow_trans(rp0, rp1, *rp, rptr, rlen as int, rcap as int, sp0, sp1, *sp, sptr, g0, g1, g@, gk0, gk1, gk@); }
+            proof {
+                lemma_grow_trans(rp0, rp1, *rp, rptr, rlen as int, rcap as int, sp0, sp1, *sp, sptr, g0, g1, g@, gk0, gk1, gk@);
+                lemma_rest_trans(sp0, sp1, *sp, g1.len() as int, g@.len() as int, rcap - rlen);
+            }
             if !ok {
                 return false;
             }
@@ -863,6 +891,7 @@ pub fn gather(c: &Ctx, oc: &OCtx, rptr: *mut usize, rlen: usize, rcap: usize, sp
         bufcap_ok(*final(rp), rptr, rlen as int, rcap as int, *final(sp), sptr),
         final(rp).dom() == old(rp).dom() && final(sp).dom() == old(sp).dom(),
         forall|i: int| 0 <= i < rlen ==> #[trigger] final(rp)[i] == old(rp)[i],
+        sbuf_rest(*old(sp), *final(sp), r.2@.len() as int, rcap - rlen),
         r.0 ==> r.1 == r.2@.len() && rlen + r.1 <= rcap
             && bufs_ok(*c, *oc, h, ol, rem_bytes(ol, *cp), *final(rp), rptr, rlen as int, *final(sp), sptr, r.2@, r.3@)
             && gathered(h, rem_bytes(ol, *cp), r.2@, r.3@) && slots_distinct(ol, r.3@),
@@ -883,6 +912,7 @@ pub fn gather(c: &Ctx, oc: &OCtx, rptr: *mut usize, rlen: usize, rcap: usize, sp
             rem == rem_bytes(ol, *cp), rp0 == *old(rp), sp0 == *old(sp),
             p <= oc.no,
             bufs_grow(rp0, *rp, rptr, rlen as int, rcap as int, sp0, *sp, sptr, Seq::<AVal>::empty(), g@, Seq::<(int, int)>::empty(), gk@),
+            sbuf_rest(sp0, *sp, g@.len() as int, rcap - rlen),
             cnt == g@.len(), rlen + cnt <= rcap,
             bufs_ok(*c, *oc, h, ol, rem, *rp, rptr, rlen as int, *sp, sptr, g@, gk@),
             before_slot(ol, gk@, p as int, 0), slots_distinct(ol, gk@),
@@ -920,6 +950,7 @@ pub fn gather(c: &Ctx, oc: &OCtx, rptr: *mut usize, rlen: usize, rcap: usize, sp
         proof {
             lemma_grow_trans(rp0, rp1, *rp, rptr, rlen as int, rcap as int, sp0, sp1, *sp, sptr,
                              Seq::<AVal>::empty(), g1, g@, Seq::<(int, int)>::empty(), gk1, gk@);
+            lemma_rest_trans(sp0, sp1, *sp, g1.len() as int, g@.len() as int, rcap - rlen);
         }
         if !ok {
             return (false, cnt, g, gk);
@@ -967,6 +998,19 @@ pub open spec fn sbuf_ok(c: Ctx, oc: OCtx, ol: Map<int, (int, int)>, gk: Seq<(in
     forall|i: int| 0 <= i < n ==> #[trigger] wperm_ok(sp, i, sptr, i) && sp[i].is_init()
         && 0 <= gslot(ol, gk, i).0 < oc.no && 0 <= gslot(ol, gk, i).1 < c.pw
         && sp[i].value() == oaddr(oc, gslot(ol, gk, i).0, gslot(ol, gk, i).1)
+}
+
+/// THE SLOT BUFFER AFTER A MINOR COLLECTION (what the glue's keep test of
+/// the split rule reads, `rust_gen_split_keep`): its first `gk.len()` words,
+/// at most `room`, are the gathered slots' addresses (`sbuf_ok`), none of
+/// them 0; its words from `gk.len()` on, below `room`, are those of `sp0`
+/// (before the call).
+pub open spec fn sbuf_post(c: Ctx, oc: OCtx, ol: Map<int, (int, int)>, gk: Seq<(int, int)>, sp0: Map<int, PointsTo<usize>>,
+                           sp1: Map<int, PointsTo<usize>>, sptr: *mut usize, room: int) -> bool {
+    &&& gk.len() <= room
+    &&& sbuf_ok(c, oc, ol, gk, sp1, sptr, gk.len() as int)
+    &&& forall|i: int| 0 <= i < gk.len() ==> #[trigger] sp1[i].value() != 0usize
+    &&& sbuf_rest(sp0, sp1, gk.len() as int, room)
 }
 
 /// THE WRITE-BACK: root word `rlen + i` into the slot of entry `i`, for
