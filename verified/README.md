@@ -27,6 +27,7 @@ directory of this repository.
 | `THEOREMS.txt` | Generated list of what the crates claim, for review. |
 | `RLIMIT.toml` | The proofs' resource margin: the threshold share of its rlimit no verified function may exceed in any Verus invocation of the gate, and the reviewed exceptions. |
 | `VERUS-PIN` | The Verus release the proofs are checked with (version, archive SHA-256, toolchain, vstd); `tools/verus_pinned.sh` locates it (below). |
+| `CADICAL-PIN` | The SAT solver CaDiCaL of two EC618 CBMC families (version, source archive SHA-256); `tools/cadical_pinned.sh` locates or builds it (below). |
 | `tools/` | Toit tools (a Toit project; `make download-packages` installs its packages): the escape-hatch scanner `trust_audit.toit` used by `check.sh` (regression test: `tools/tests/trust_audit_test.sh`), the test drivers and their shared `harness.toit`. Run them with `toit run verified/tools/NAME.toit -- ARGS`. |
 
 ## The gate: `verified/check.sh`
@@ -40,6 +41,9 @@ verified/check.sh --tests    # also layout check, spec tests, sandbox ctests
 
 It fails (non-zero exit) unless:
 
+0. **The pinned tools** are there at their recorded versions (section
+   `pinned-tools`, the first; when it fails no other section runs: "The
+   pinned tools check" below).
 1. **Verus** reports `0 errors` in every invocation of sections `verus`
    (spec, core, core with `split-loop`; 64-bit words), `verus32` (the same
    for 32-bit words), `verus-cargo` (`cargo verus verify` on `core/`: the
@@ -204,6 +208,77 @@ To move to a newer Verus release:
    are not among its inputs; `verification-epoch.cmake`), but
    docs/sandbox-guarantee.md section 2.1 names the version: that is an
    in-force text, changed by its review process in the same change.
+
+## The CaDiCaL pin: `CADICAL-PIN`
+
+Two EC618 CBMC families of the residual C++ matrix
+(`gc-ec618-page-realloc_commit`, `gc-ec618-thread-tags`) and their mutants
+run CBMC with the SAT solver CaDiCaL (`--external-sat-solver cadical`;
+`cxx/annotated/README.md`, "The EC618 families' solver"). The solver is
+pinned in `CADICAL-PIN`: its version (`2.1.2`), and the source archive of
+the upstream release tag `rel-2.1.2` of arminbiere/cadical (GitHub's
+archive of the tag: the release has no other assets), its name, SHA-256
+and URL. The archive the AUR package `lean` downloads for its own build
+(`~/.cache/yay/lean/cadical-2.1.2.tar.gz`, PKGBUILD `sha256sums`) has the
+same bytes (checked 2026-12-20). The jobs require it: they fail, naming
+the locator, when it cannot be located, and never run with CBMC's
+built-in solver.
+
+`tools/cadical_pinned.sh` prints the directory of the pinned `cadical`
+(`--run CMD ...` runs CMD with it first on the `PATH`). It takes, in this
+order:
+
+1. `$TOIT_CADICAL_DIR`, if set; its `cadical --version` must be the pinned
+   version, else the script fails (it never falls back silently);
+2. the directory of the `cadical` on the `PATH` (links resolved), if it
+   reports the pinned version;
+3. the cache `${TOIT_CADICAL_CACHE:-${XDG_CACHE_HOME:-~/.cache}/toit-sandbox/cadical}/VERSION`,
+   shared by all worktrees (1.4 MB: the executable, its license and
+   `BUILD-INFO`, which records the archive, the compiler and the flags).
+   When it is missing it is built once, under a lock, from the first
+   available source archive: `$TOIT_CADICAL_ARCHIVE`; lean's download in
+   `~/.cache/yay/lean/` (only when its SHA-256 is the pin's); a download
+   of the pinned URL (not with `TOIT_CADICAL_OFFLINE=1`). The archive's
+   SHA-256 is checked against the pin before it is unpacked. The build is
+   the solver's own `./configure && make` with the system's C++ compiler
+   (`CXX`, `CXXFLAGS` and the like unset; `TOIT_CADICAL_JOBS`, make's job
+   count, 4), in a directory beside the cache entry; the result is renamed
+   into place only when its `cadical --version` is the pinned one (about
+   45 s of wall time, 2.5 min of CPU time, with GCC 16.2).
+
+The build is not bit-for-bit reproducible (CaDiCaL records the build date
+and compiler in its binary), and it need not be: which build of the solver
+runs does not change a verdict (whether CBMC's formula is satisfiable does
+not depend on the solver's build), only the run time. The pin keeps the
+run times the jobs' CPU-time limits were set for, and keeps the jobs'
+command lines, and with them the mutants' ledger hashes, fixed. Section
+`cadical-pin-self-test` (`cadical_pinned.sh --self-test`) checks the order
+and the refusals with fake solvers and source archives in temporary
+caches. To move to another CaDiCaL release: update `CADICAL-PIN` (version,
+archive, sha256, url, directory; compare the hash with an independent
+record, such as a distribution's package of that version), run the two
+families and their mutants (`cxx/annotated/run.sh gc-ec618-`,
+`run.sh --slow-mutants gc-ec618-`) and compare their CPU times with the
+limits. Old cache entries are not removed automatically.
+
+## The pinned tools check: section `pinned-tools`
+
+`check.sh`'s first section, `pinned-tools` (`tools/pinned_tools_check.sh`),
+checks that the tools whose versions the repository records are there at
+those versions, one line each: Verus (`verus_pinned.sh`) and CaDiCaL
+(`cadical_pinned.sh`, which builds it into the cache when it is missing),
+ESBMC and CBMC of the tools directory (`cxx/env.sh`) against
+`ESBMC_VERSION` and `CBMC_VERSION` of `cxx/install-tools.sh`, VeriFast
+(`cxx/annotated/env.sh`) against the `VERIFAST_VERSION` that file sets by
+default. When it fails, `check.sh` runs no other section and `gate.sh`
+starts no other part (every part needs it): a gate in a changed
+environment (a system update, a missing tools directory) fails in seconds,
+naming the tool, instead of after hours on the part that uses it. Section
+`pinned-tools-self-test` runs it on fake tools.
+
+Tools the gate takes from the system without a recorded version (the host
+compilers, Clang and `clang-query`, CMake, the default Rust toolchain,
+`jq`, binutils, the device GCCs found by search) are not checked here.
 
 ## Escape-hatch kinds (`kind` in `TRUSTED.toml`)
 
