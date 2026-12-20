@@ -1342,11 +1342,14 @@ device_page_backend() {
   fi
   awk -v esp="$platform" '
     /^bool OS::use_spiram_for_(heap|metadata)_ =|^static const int (EXTERNAL_CAPS|INTERNAL_CAPS) =/ { print; constants++ }
+    /^#ifdef CONFIG_TOIT_SYSTEM_HEAP_RESERVE$/ { reserve_block=1; reserve++ }
+    reserve_block { print }
+    reserve_block && /^#endif$/ { reserve_block=0 }
     /^(void\*|void|bool|int) OS::(allocate_pages|free_pages|grab_virtual_memory|ungrab_virtual_memory|use_virtual_memory|unuse_virtual_memory|toit_heap_caps_flags_for_heap|toit_heap_caps_flags_for_metadata)\(/ { active=1; n++ }
     /^(void|word) OS::(get_heap_tag|set_heap_tag)\(.*\) \{$/ { active=1; tags++ }
     active { print }
     active && (/^}/ || /^void OS::unuse_virtual_memory.*{}$/) { active=0 }
-    END { if (active || tags != 2 || n != (esp == "esp32" ? 8 : 6) || constants != (esp == "esp32" ? 4 : 0)) exit 1 }
+    END { if (active || reserve_block || tags != 2 || n != (esp == "esp32" ? 8 : 6) || constants != (esp == "esp32" ? 4 : 0) || reserve != (esp == "esp32" ? 1 : 0)) exit 1 }
   ' "$REPO_ROOT/src/os_$platform.cc" > "$inc/page_backend.inc" || return 1
   cpp_equivalence "$name" ILP32 32 device_page_backend "-I$inc" -DTOIT_FREERTOS "${flags[@]}"
 }

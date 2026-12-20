@@ -81,6 +81,14 @@ static void heap_caps_free(void* address) {
   CXXV_ASSERT(!releasing_metadata, "heap_caps_free releases the heap pages");
   checked_free(address);
 }
+// The free internal memory the page allocation reads (#3462): any amount.
+static uword free_internal;
+static unsigned free_size_calls;
+static size_t heap_caps_get_free_size(int caps) {
+  ++free_size_calls;
+  CXXV_ASSERT(caps == expected_caps(heap_external), "read the free memory of the heap's own capabilities");
+  return free_internal;
+}
 #endif
 static void checked_libc_free(void* address) {
 #ifdef CXXV_ESP32
@@ -117,8 +125,29 @@ int main() {
   CXXV_ASSUME(bytes > 0 && bytes <= UINTPTR_MAX - (TOIT_PAGE_SIZE - 1));
   page_bytes = (bytes / TOIT_PAGE_SIZE + (bytes % TOIT_PAGE_SIZE != 0)) * TOIT_PAGE_SIZE;
   page_result = reinterpret_cast<void*>(static_cast<uword>(nondet_uint()));
+#ifdef CXXV_ESP32
+  free_internal = nondet_uint();
+#endif
   CXXV_ASSUME(reinterpret_cast<uword>(page_result) % TOIT_PAGE_SIZE == 0);
   void* pages = OS::allocate_pages(bytes);
+#ifdef CXXV_ESP32
+  // The reserve for native code (#3462): a page of internal memory is not
+  // taken if less than SYSTEM_HEAP_RESERVE (8 KB, the Kconfig default)
+  // would remain free; then the allocator is not called and the result is
+  // null (the heap collects and retries). A page that fits is always
+  // requested. (A request so large that size + reserve wraps is not
+  // refused; the allocator cannot satisfy it.)
+  uint64 needed = static_cast<uint64>(page_bytes) + SYSTEM_HEAP_RESERVE;
+  CXXV_ASSERT(heap_external ? free_size_calls == 0 : free_size_calls == 1,
+              "check the free internal memory exactly for a heap in internal memory");
+  CXXV_ASSERT(heap_external || page_calls == 0 || free_internal >= needed || needed > UINTPTR_MAX,
+              "never take a page of internal memory that leaves less than the reserve free");
+  CXXV_ASSERT(heap_external || free_internal < needed || page_calls == 1,
+              "request every page that leaves the reserve free");
+  bool refused = page_calls == 0;
+  CXXV_ASSERT(!refused || (pages == nullptr && tag == initial_tag), "a refused page is null and leaves the tag");
+  if (refused) return 0;
+#endif
   CXXV_ASSERT(page_calls == 1 && tag == initial_tag && pages == page_result,
               "restore the caller's tag and propagate page allocation success or failure");
   if (pages) OS::free_pages(pages, page_bytes);

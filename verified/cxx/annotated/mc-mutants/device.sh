@@ -381,6 +381,14 @@ spawn device_mutant gc-pages-esp32-metadata-caps device_page_backend src/os_esp3
   "toit_heap_caps_flags_for_metadata());" \
   "toit_heap_caps_flags_for_heap());" \
   device_page_backend esp32
+# The reserve for native code (#3462) left out: a page of internal memory
+# is taken while it leaves less than the reserve free: "never take a page of
+# internal memory that leaves less than the reserve free".
+spawn device_mutant gc-pages-esp32-no-reserve device_page_backend src/os_esp32.cc \
+  "never take a page of internal memory that leaves less than the reserve free" \
+  "    if (free < size + SYSTEM_HEAP_RESERVE) return null;" \
+  "    if (free < size) return null;" \
+  device_page_backend esp32
 
 # ec618-thread-map (ESBMC): the interrupt mask guard restores the interrupt
 # state before its closing barrier: "barrier inside masked section".
