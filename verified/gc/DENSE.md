@@ -775,18 +775,44 @@ firmware (C++ collector):
 - *The inner pages' next-fit waste* (5 % dl30/dl60, 12 % service20x2):
   only a placement that back-fills earlier pages (a change of the proved
   `places`/`slide` and their theorems) removes it.
-- *The slot buffer's count and contents* (review item 2, UNPROVED): plan,
-  not done here. Add to `gmin::minor_collect`'s ensures (and pass it
-  through `entry::collect_minor`'s): `r.0 == MINOR_DONE ==>
-  gscan::sbuf_ok(*c, *oc, ol, r.4@, *final(sp), sptr, r.4@.len())` (the
-  words `0 .. ng` are the gathered slots' addresses) and `forall|i| ng <= i
-  < rcap - rlen ==> final(sp)[i] == old(sp)[i]` (as permissions' values) (the words from `ng` on
-  unchanged). `gather` writes the buffer and `scatter` only reads it, so
-  both follow from their ensures (`lemma_sbuf` already relates them); it
-  adds a conjunct to an existing ensures clause, so it needs the owner's
-  rule for that (all proofs unchanged otherwise, `verified/gc/check.sh`
-  green, the verification epoch unchanged: `verified/gc/` is not an epoch
-  input). Then the A5/A9 UNPROVED line becomes "proved".
+- *The slot buffer's count and contents* (review item 2): **done** on
+  branch `gc/slotbuf-post` (artifacts `gc-slotbuf-post/`), proof only.
+  `gmin::minor_collect`'s ensures gained one conjunct (no other changed):
+  `r.0 == MINOR_DONE ==> gscan::sbuf_post(*c, *oc, ol, r.4@, *old(sp),
+  *final(sp), sptr, rcap - rlen)`, where `sbuf_post` says: the `ng =
+  r.4@.len()` entries fit (`ng <= rcap - rlen`), the words `0 .. ng` are
+  the gathered slots' addresses (`sbuf_ok`), none of them 0 (a reference
+  slot is never an object's header word: `lay.lo >= 1`), and the words
+  `ng .. rcap - rlen` are those before the call (`sbuf_rest`, whole
+  permissions, so their values). The frame `sbuf_rest` is new in the
+  ensures of `scan_obj`, `scan_step`, `scan_page` and `gather` (each
+  unconditional: a refused append writes nothing), with
+  `gscan::lemma_rest_trans`; `gmin::lemma_sbuf` gained the non-zero
+  conjunct. `entry::collect_minor`'s ensures cannot name the ghost state
+  its derivation creates: it asserts `sbuf_post` for the derived buffer in
+  its body (Verus checks it, as it does `ip_pages`). The link to the card
+  clause, the theorem the texts cite: `gpart::lemma_split_keep_cards`:
+  from `sbuf_post` and the glue's zeros before the call (`sp0`'s words
+  initialized to 0, reviewed: the `memset` when X > 0), the words the
+  keep test reads (`gpart::keep_entry`: below `room`, no zero word up to
+  it) are exactly the first `ng`, and the page-wide keep test
+  (`gpart::keep_cards_ok`: a non-zero card byte of old page `p` stays
+  non-zero when a word the test reads is the address of a word of `p`
+  holding a `young_word` after the write-back) implies
+  `gpart::split_cards_ok` (what `theorem_minor_chain_split` takes).
+  Composition with the model checker: `gen-glue-split-keep`'s `keep_ok`
+  (the keep byte of an entry's page set) and `gen-glue-split`'s
+  `split_cards_ok` group (no card byte of a page with its keep byte set
+  written) together give `keep_cards_ok`, with the page found by the
+  sorted index as both jobs check. Checks: `verified/gc/check.sh` green, gc / gc-host /
+  gc-dev / gc-a512 995 / 1002 / 1002 / 1002 -> 998 / 1005 / 1005 / 1005 at
+  64 and 32 bits (the new `lemma_rest_trans`, `lemma_split_keep_cards`);
+  rlimits of the changed functions within +5 % (`scan_obj`), +16 %
+  (`scan_page`), +12 % (`scan_step`), +2 % (`minor_collect`); verification
+  epoch unchanged (1a26eb71; `verified/gc/` is no input); the device
+  staticlib identical (`cmpcode.sh`, Xtensa and thumbv7m). The proposed
+  wording replacing the A5/A9 UNPROVED line by "proved":
+  `gc-slotbuf-post/TEXT-CHANGE.md`.
 - *A precise card pass* for the promoted pages (stage D2): not visible in
   the measured cost (above).
 
