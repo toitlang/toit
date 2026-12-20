@@ -27,7 +27,10 @@ static const int MAX_BYTECODE_VALUE = UCHAR_MAX;
 static const int MAX_USHORT_VALUE   = USHRT_MAX;
 
 inline void Emitter::emit(Opcode opcode, int value) {
-  ASSERT(MIN_BYTECODE_VALUE <= value && value <= MAX_BYTECODE_VALUE);
+  ASSERT(MIN_BYTECODE_VALUE <= value);
+  // Offsets of locals and parameters can be too big for their one-byte
+  // operand. The byte generator reports an error in that case.
+  if (value > MAX_BYTECODE_VALUE) has_operand_overflow_ = true;
   emit_opcode(opcode);
   emit_uint8(value);
 }

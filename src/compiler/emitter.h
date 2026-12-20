@@ -37,29 +37,30 @@ class ExpressionStack {
     BLOCK_CONSTRUCTION_TOKEN
   };
 
-  ExpressionStack() : data_(), types_(data_, CAPACITY), height_(0) {}
+  ExpressionStack() {}
 
-  int height() const { return height_; }
+  int height() const { return static_cast<int>(types_.size()); }
   int max_height() const { return max_height_; }
 
-  Type type(int n) const { return types_[height_ - n - 1]; }
+  Type type(int n) const { return types_[height() - n - 1]; }
 
   void push(Type type) {
-    types_[height_++] = type;
-    max_height_ = std::max(max_height_, height_);
+    types_.push_back(type);
+    max_height_ = std::max(max_height_, height());
   }
-  void pop(int n = 1) { ASSERT(n >= 0 && n <= height_); height_ -= n; }
+  void pop(int n = 1) {
+    ASSERT(n >= 0 && n <= height());
+    types_.resize(types_.size() - n);
+  }
 
   void reserve(int count) {
-    max_height_ = std::max(max_height_, height_ + count);
+    max_height_ = std::max(max_height_, height() + count);
   }
 
  private:
-  static const int CAPACITY = 128;
-  Type data_[CAPACITY];
-
-  List<Type> types_;
-  int height_;
+  // The stack grows as needed. Methods whose stack is too high for the
+  // VM are rejected by the byte generator with a diagnostic.
+  std::vector<Type> types_;
   int max_height_ = 0;
 };
 
@@ -84,6 +85,11 @@ class Emitter {
   int arity() const { return arity_; }
   int height() const { return stack_.height(); }
   int max_height() const { return stack_.max_height(); }
+
+  // Whether an operand didn't fit into its one-byte encoding. This happens
+  // when a local or parameter is too deep in the stack to be addressed. The
+  // emitted bytecodes are then invalid and must not be used.
+  bool has_operand_overflow() const { return has_operand_overflow_; }
 
   void bind(Label* label);
 
@@ -204,6 +210,7 @@ class Emitter {
   unsigned last_bound_;
 
   ExpressionStack stack_;
+  bool has_operand_overflow_ = false;
 
   word extend(word value);
 
