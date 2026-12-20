@@ -830,7 +830,8 @@ sec_cxx() {
   section "VeriFast proofs of the residual C++ (verified/cxx/annotated/run.sh)"
   # The renderings must match the sources (drift fails), the constants the
   # headers, and every proof and reverted-bug self-test its verdict. Skipped
-  # (exit status 3) when VeriFast is not installed.
+  # (exit status 3) when VeriFast is not installed, or a check printed a
+  # SKIP line (a tool it needs is missing).
   if ! tools_ready; then
     fail "VeriFast proofs: cannot run verified/tools/cxx_render.toit"
     return
@@ -962,18 +963,19 @@ sec_nopanic() {
   fi
 }
 
-# EC618 (thumbv7m): the Rust target and an arm-none-eabi-gcc.
+# EC618 (thumbv7m): the Rust target and the SDK-pinned GNU Arm GCC 2021.10
+# (EC618_GCC_PATH, else xmake's gnu_rm 2021.10; as nopanic_check.sh and
+# thumb_codegen_check.sh take it: never another arm-none-eabi-gcc).
 ec618_tools() {
   rustup target list --installed 2> /dev/null | grep -q '^thumbv7m-none-eabi$' \
     && { [ -x "${EC618_GCC_PATH:-/nonexistent}/bin/arm-none-eabi-gcc" ] \
-         || ls "$HOME"/.xmake/packages/g/gnu_rm/*/*/bin/arm-none-eabi-gcc > /dev/null 2>&1 \
-         || command -v arm-none-eabi-gcc > /dev/null; }
+         || ls "$HOME"/.xmake/packages/g/gnu_rm/2021.10/*/bin/arm-none-eabi-gcc > /dev/null 2>&1; }
 }
 
 sec_ec618_nopanic() {
   section "EC618 (thumbv7m): no panic paths (nopanic_check.sh)"
   if ! ec618_tools; then
-    skip "no thumbv7m-none-eabi Rust target or no arm-none-eabi-gcc"
+    skip "no thumbv7m-none-eabi Rust target or no GNU Arm GCC 2021.10 (EC618_GCC_PATH, ~/.xmake/packages/g/gnu_rm/2021.10)"
   elif ! NOPANIC_ARCH=arm "$VERIFIED/vmverify/tests/nopanic_check.sh" > "$LOGS/nopanic-arm.log" 2>&1; then
     cat "$LOGS/nopanic-arm.log"
     fail "device library links panic machinery on thumbv7m (nopanic_check.sh)"
@@ -985,7 +987,7 @@ sec_ec618_nopanic() {
 sec_ec618_codegen() {
   section "EC618 (thumbv7m): code generation (thumb_codegen_check.sh)"
   if ! ec618_tools; then
-    skip "no thumbv7m-none-eabi Rust target or no arm-none-eabi-gcc"
+    skip "no thumbv7m-none-eabi Rust target or no GNU Arm GCC 2021.10 (EC618_GCC_PATH, ~/.xmake/packages/g/gnu_rm/2021.10)"
   elif ! "$VERIFIED/vmverify/tests/thumb_codegen_check.sh" > "$LOGS/thumb-codegen.log" 2>&1; then
     cat "$LOGS/thumb-codegen.log"
     fail "thumbv7m code generation (thumb_codegen_check.sh)"
@@ -1186,7 +1188,12 @@ sec_sandbox_off() {
     skip "sandbox-off: $dir has no verified core (cargo missing?)"
     return
   fi
-  if nm "$dir/sdk/lib/toit/bin/toit.run" | grep -qE ' T toit_vmverify_(verify|certify)$'; then
+  # (The symbols must be readable: an nm that fails or prints nothing must
+  # not pass as "no verifier"; `main` is always there.)
+  local syms
+  if ! syms="$(nm "$dir/sdk/lib/toit/bin/toit.run")" || ! grep -qE ' T main$' <<< "$syms"; then
+    fail "sandbox-off: cannot read the symbols of $dir/sdk/lib/toit/bin/toit.run (nm)"
+  elif grep -qE ' T toit_vmverify_(verify|certify)$' <<< "$syms"; then
     fail "sandbox-off: the verifier is linked into $dir/sdk/lib/toit/bin/toit.run"
   else
     echo "no verifier in toit.run ($(stat -c %s "$dir/sdk/lib/toit/bin/toit.run") bytes)"

@@ -37,7 +37,9 @@
 # Exit status: 0 when every entry has its expected verdict; 1 when one has
 # not (a FAIL line); 4 when none failed but a model-checker job gave no
 # verdict (a NOVERDICT line: out of time or memory). Exit status 3 (and a
-# SKIP line) when VeriFast is not installed (install-tools.sh).
+# SKIP line) when VeriFast is not installed (install-tools.sh), or when
+# none failed and none lacks a verdict but a check printed a SKIP line (a
+# tool it needs is missing: it was not checked).
 
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
@@ -5008,11 +5010,20 @@ if [ "$TIER" = fast ]; then
 else
   echo "failures: $failures, no verdict: $noverdicts (slow tier: $slow_jobs jobs; times and peaks in $MC_STATS)"
 fi
-if [ "$failures" -gt 0 ]; then result=FAILED; elif [ "$noverdicts" -gt 0 ]; then result=NOVERDICT; else result=passed; fi
+# A check that printed a SKIP line (a tool it needs is missing: the
+# VeriFast Rust toolchain, the pinned Verus) was not checked: the run is
+# skipped (exit 3, as without VeriFast), never passed.
+skipped=$(grep -c '^SKIP ' "$JOBS/verdicts.txt")
+if [ "$failures" -gt 0 ]; then result=FAILED; elif [ "$noverdicts" -gt 0 ]; then result=NOVERDICT
+elif [ "$skipped" -gt 0 ]; then result=SKIPPED; else result=passed; fi
 echo "failures=$failures" >> "$EVIDENCE"
 echo "result=$result" >> "$EVIDENCE"
 if [ "$failures" -gt 0 ]; then exit 1; fi
 if [ "$noverdicts" -gt 0 ]; then exit 4; fi
+if [ "$skipped" -gt 0 ]; then
+  echo "skipped: $skipped checks printed a SKIP line (above): not checked"
+  exit 3
+fi
 # A successful fast-tier run leaves its logs (and the 32-bit renderings,
 # gen/, which a later filtered run's ILP32 proofs use), not its scratch:
 # render.sh's Clang AST dumps (about 1.6 GB, made anew by every run) and

@@ -54,9 +54,10 @@ TARGET=thumbv7m-none-eabi
 LEVELS=("$@")
 if [ ${#LEVELS[@]} -eq 0 ]; then LEVELS=(3); fi
 
+# The SDK-pinned GNU Arm GCC 2021.10 (as verified/tools/device_config.sh):
+# never another arm-none-eabi-gcc (the system's is another version).
 GCC="$(ls -d "${EC618_GCC_PATH:-/nonexistent}/bin/arm-none-eabi-gcc" \
-    "$HOME"/.xmake/packages/g/gnu_rm/*/*/bin/arm-none-eabi-gcc 2>/dev/null | head -1 || true)"
-[ -n "$GCC" ] || GCC="$(command -v arm-none-eabi-gcc || true)"
+    "$HOME"/.xmake/packages/g/gnu_rm/2021.10/*/bin/arm-none-eabi-gcc 2>/dev/null | head -1 || true)"
 [ -x "$GCC" ] || { echo "arm-none-eabi-gcc not found" >&2; exit 1; }
 BIN="$(dirname "$GCC")"
 CFLAGS=(-mcpu=cortex-m3 -mthumb)
