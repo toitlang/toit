@@ -181,7 +181,22 @@ menu "Toit"
             boolean "Enable crypto functions on ESP32"
             default "y"
             help
-                This includes certificate and TLS support.
+                This includes hashes, ciphers, RSA and elliptic curves. Native
+                TLS and certificate support is controlled by TOIT_TLS.
+
+        config TOIT_TLS
+            boolean "Enable native TLS and X.509 support on ESP32"
+            default "y"
+            depends on TOIT_CRYPTO
+            help
+                Includes the MbedTLS-based TLS sockets and X.509 certificates
+                behind the `tls` and `net.x509` libraries.
+
+                Disable this option to reduce firmware size when the
+                applications only use the crypto primitives (hashes, ciphers,
+                RSA, elliptic curves), for example with a TLS implementation
+                written in Toit. The `tls` and `net.x509` libraries are then
+                unavailable.
 
         config TOIT_CRYPTO_EXTRA
             boolean "Enable extra crypto functions on ESP32"

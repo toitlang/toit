@@ -35,13 +35,6 @@ class MbedTlsResourceGroup;
 class BaseMbedTlsSocket;
 class X509Certificate;
 
-// These numbers must stay in sync with constants in aes.toit.
-enum AeadAlgorithmType {
-  ALGORITHM_AES_GCM = 0,
-  ALGORITHM_CHACHA20_POLY1305 = 1,
-  NUMBER_OF_ALGORITHM_TYPES = 2
-};
-
 Object* tls_error(BaseMbedTlsSocket* group, Process* process, int err);
 bool ensure_handshake_memory();
 
@@ -51,8 +44,6 @@ enum TLS_STATE {
   TLS_WANT_WRITE = 1 << 2,
   TLS_SENT_HELLO_VERIFY = 1 << 3,
 };
-
-bool is_tls_malloc_failure(int err);
 
 const int ISSUER_DETAIL = 0;
 const int SUBJECT_DETAIL = 1;
