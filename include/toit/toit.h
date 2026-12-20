@@ -258,11 +258,12 @@ toit_err_t toit_msg_request_fail(toit_msg_request_handle_t handle, const char* e
  * all of them wait for a lock the caller holds, nothing is collected for
  * this call). If the memory for that timed wait cannot be allocated (the
  * system is out of memory then), nothing is collected for this call either:
- * the collection never runs on the calling thread's stack, whose size the
- * VM does not know. Once the VM exits, nothing is collected. In these
- * cases a retried allocation finds only the memory that was freed
- * meanwhile. The same holds for the allocation wrappers when the allocation
- * fails, and for the message functions when they run out of memory.
+ * the collection never runs on the stack of a thread that is not a
+ * scheduler thread, whose size the VM does not know. Once the VM exits,
+ * nothing is collected. In these cases a retried allocation finds only the
+ * memory that was freed meanwhile. The same holds for the allocation
+ * wrappers when the allocation fails, and for the message functions when
+ * they run out of memory.
  * Called from a callback of an external service (which runs on a
  * scheduler thread), the collection runs on that thread.
  *
