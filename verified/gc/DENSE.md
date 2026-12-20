@@ -396,8 +396,11 @@ pub proof fn theorem_minor_chain_split_next(...)   // the same, carried by gnext
   key is a promoted survivor move to the old list (as with promotion), nodes
   whose key is on the young page stay young (as with aging). `rust_gen_is_old`
   answers "on an old page" from the old starts, which then include the
-  promoted pages and not the young one: the `gen-glue-apply` and
-  `gen-glue-is-old` jobs' harnesses need the split relinking (D3).
+  promoted pages and not the young one. (Corrected after the review of
+  2026-12-20, B5: the node classification is recomputed at every collection
+  from the old records, `rust_gen_is_old` over the sorted starts taken
+  before the call; no state persists, so the `gen-glue-apply` and
+  `gen-glue-is-old` harnesses need no split relinking.)
 - **Chains**: `theorem_minor_chain_split` ends where `theorem_minor_chain`
   and `theorem_minor_chain_aging` end (E7 but for the running stack, the
   next `rs_ok`, E6's tiling); `theorem_minor_chain_split_next` composes it
