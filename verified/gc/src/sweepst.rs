@@ -238,10 +238,33 @@ pub open spec fn sw_done(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, 
         && lw == tlive(hf, mk, c.pw as int, c.nf as int)
 }
 
+/// `sw_done` with the sweep's marks bookkept for the heap after its weak and
+/// finalizer passes (`mbk_ok(hf, mk)`, from the trace, as `evst::ev_done`
+/// states it), for the same witnesses. `collect_sw` ensures it beside
+/// `sw_done`; `gnext::lemma_sw_after_placed` takes from it the copies'
+/// coordinates (`cpg == fpg`, `coff == foff`) that `gsweep::sw_next_old`
+/// names.
+pub open spec fn sw_done_mbk(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>,
+                             ncb: int, nn: int, tused: *mut usize, mk: Mk, lw: int) -> bool {
+    exists|hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>|
+        #![trigger weak_ok(c, hs, hw, nodes2, nodesw, ncb), fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
+        hide_ok(c, h, hs, nodes, nodes2, ncb) && weak_ok(c, hs, hw, nodes2, nodesw, ncb)
+        && heap_ok(c, hs) && heap_ok(c, hw) && heap_ok(c, hf)
+        && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, c.nf as int)
+        && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
+        && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
+            && nodesw[q].kind == nodes[q].kind)
+        && (forall|p: int| 0 <= p < c.nf ==> #[trigger] swept(c, hf, mk, st.tp, p, st.tus[p]))
+        && lw == tlive(hf, mk, c.pw as int, c.nf as int)
+        && mbk_ok(hf, mk)
+}
+
 /// THE SWEEPING COLLECTION: checks the page table, traces (weak maps,
 /// finalizers: `itrace::trace_ip`), sweeps every page. The node slots and
 /// the roots keep their words (every survivor keeps its address). Either
-/// the statement holds, or nothing changed.
+/// the statement holds, or nothing changed. Beside the statement,
+/// `sw_done_mbk`: the same with the marks bookkept for the heap after the
+/// passes.
 pub fn collect_sw(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize, tused: *mut usize,
                   Ghost(h): Ghost<H>, Ghost(rv): Ghost<Seq<AVal>>, Ghost(nodes): Ghost<Seq<Node>>,
                   Tracked(st): Tracked<&mut St>, Tracked(ro): Tracked<&Ro>, Tracked(mtp): Tracked<&Map<int, PointsTo<usize>>>,
@@ -266,7 +289,9 @@ pub fn collect_sw(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut u
             Some((lw, mk)) => sw_done(*c, h, sw_st(*c, h, mk@, final(st).fp, final(st).rp, *final(tup)), rptr, rv, nodes, *final(nm),
                                       ncb as int, nn as int, tused, mk@, lw as int)
                 && lw <= stops(*final(tup), c.nf as int) && stops(*final(tup), c.nf as int) <= c.nf * (c.pw - 1)
-                && lw < c.nf * c.pw && c.nf * c.pw < usize::MAX,
+                && lw < c.nf * c.pw && c.nf * c.pw < usize::MAX
+                && sw_done_mbk(*c, h, sw_st(*c, h, mk@, final(st).fp, final(st).rp, *final(tup)), rptr, rv, nodes, *final(nm),
+                               ncb as int, nn as int, tused, mk@, lw as int),
             None => *final(st) == *old(st) && *final(nm) == *old(nm),
         },
 {

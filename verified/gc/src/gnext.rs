@@ -726,6 +726,56 @@ pub proof fn lemma_placed_at(c: Ctx, h: H, hf: H, mk: Mk, pl: Map<int, (int, int
     }
 }
 
+/// THE MEMORY LINK AFTER A SWEEP WITH THE COPIES' COORDINATES (on a par with
+/// `lemma_ev_after_linked` and `lemma_placed_at` after an evacuation): if
+/// the sweeping collection returned (`sweepst::sw_done_mbk`, which
+/// `sweepst::collect_sw` ensures beside `sw_done`, for its state
+/// `sweepst::sw_st`), the heap `hf` after its weak passes of `lemma_sw_after`
+/// has its copies' words (`swept_linked`), its marks well formed, and its
+/// copies are its marked objects, each on its own page and offset
+/// (`placed_at` under `hf.loc`: `cpg == fpg`, `coff == foff`, the
+/// coordinates `gsweep::sw_next_old` hands over).
+pub proof fn lemma_sw_after_placed(c: Ctx, h: H, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>,
+                                   nm: Map<int, PointsTo<usize>>, ncb: int, nn: int, tused: *mut usize, mk: Mk,
+                                   fp: Map<(int, int), PointsTo<usize>>, rp: Map<int, PointsTo<usize>>,
+                                   tup: Map<int, PointsTo<usize>>, lw: int)
+    requires
+        c.smin == usize::MAX,
+        sw_done_mbk(c, h, sw_st(c, h, mk, fp, rp, tup), rptr, rv, nodes, nm, ncb, nn, tused, mk, lw),
+    ensures
+        exists|hf: H| #[trigger] sw_after(c, h, mk, sw_st(c, h, mk, fp, rp, tup), hf)
+            && swept_linked(hf, sw_st(c, h, mk, fp, rp, tup)) && mbk_ok(hf, mk)
+            && placed_at(hf, mk, sw_st(c, h, mk, fp, rp, tup), hf.loc),
+{
+    let st = sw_st(c, h, mk, fp, rp, tup);
+    let (hs, nodes2, hw, nodesw, hf, main) = choose|hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>|
+        #![trigger weak_ok(c, hs, hw, nodes2, nodesw, ncb), fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
+        hide_ok(c, h, hs, nodes, nodes2, ncb) && weak_ok(c, hs, hw, nodes2, nodesw, ncb)
+        && heap_ok(c, hs) && heap_ok(c, hw) && heap_ok(c, hf)
+        && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, c.nf as int)
+        && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
+        && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
+            && nodesw[q].kind == nodes[q].kind)
+        && (forall|p: int| 0 <= p < c.nf ==> #[trigger] swept(c, hf, mk, st.tp, p, st.tus[p]))
+        && lw == tlive(hf, mk, c.pw as int, c.nf as int)
+        && mbk_ok(hf, mk);
+    assert(hs.loc == h.loc && hs.objs.len() == h.objs.len());
+    assert(hw.loc == h.loc && hw.objs.len() == h.objs.len());
+    assert(hf.loc == h.loc && hf.objs.len() == h.objs.len());
+    lemma_sw_next_tiled_of(c, hf, mk, st);
+    assert(sw_after(c, h, mk, st, hf));
+    lemma_swept_linked(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused);
+    // The identity placement's coordinates (`sweepst::ploc`: `h.loc`, which
+    // is `hf.loc`).
+    lemma_placed_at(c, h, hf, mk, ploc(h, mk), fp, rp, tup, c.nf as int);
+    assert(placed_at(h, mk, st, h.loc));
+    assert(placed_at(hf, mk, st, hf.loc)) by {
+        assert forall|j: int| 0 <= j < hf.objs.len() implies (#[trigger] copied(st, j) <==> marked(mk, j) && from(hf, j)) by {
+            assert(from(hf, j) == from(h, j));
+        }
+    }
+}
+
 /// The swept heap's start: nothing young, the old objects' references in
 /// the heap, the located objects objects of the heap.
 proof fn lemma_swept_start(c: Ctx, hf: H, st: St, ol1: Map<int, (int, int)>, mk: Mk)
