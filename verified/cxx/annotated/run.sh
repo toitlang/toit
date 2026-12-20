@@ -821,6 +821,9 @@ mutant scheduler-gc-workers-count heap/scheduler_workers.render src/scheduler.cc
   "running_process->signal(Process::PREEMPT);\n      count++;" "running_process->signal(Process::PREEMPT);\n      count--;"
 mutant scheduler-gc-workers-wrong-ack heap/scheduler_workers.render src/scheduler.cc 'Cannot prove|No matching heap chunks: notifications' "" \
   "if (worker->take_gc_preemption_request() && gc_waiting_for_preemption_ > 0)" "if (!worker->take_gc_preemption_request() && gc_waiting_for_preemption_ > 0)"
+# The calling thread's own process is asked to stop (#3460 missing).
+mutant scheduler-gc-workers-self heap/scheduler_workers.render src/scheduler.h 'Cannot prove' "" \
+  "running != requester && this != current;" "running != requester;"
 entry scheduler-gc-targets pass "" heap/scheduler_targets.gen.c
 mutant scheduler-gc-targets-scan heap/scheduler_targets.render src/scheduler.cc 'No matching heap chunks: scans' "" \
   "scan_gc_target(target, try_hard);" "scan_gc_target(target, !try_hard);"

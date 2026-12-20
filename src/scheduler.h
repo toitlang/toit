@@ -44,9 +44,14 @@ class SchedulerThread : public Thread, public SchedulerThreadList::Element {
   friend class Scheduler;
 
   // The scheduler lock protects this mark across GC requests and timeouts.
+  // The calling thread's own process is never asked: it can't stop at a
+  // preemption point while its thread waits for it in Scheduler::gc (a
+  // primitive that collects, like mbedTLS's allocation hook, on a scheduler
+  // thread); the wait would always time out.
   Process* mark_for_gc_preemption(Process* requester) {
     Process* running = interpreter()->process();
-    gc_preemption_requested_ = running != null && running != requester;
+    Thread* current = Thread::current();
+    gc_preemption_requested_ = running != null && running != requester && this != current;
     return gc_preemption_requested_ ? running : null;
   }
 

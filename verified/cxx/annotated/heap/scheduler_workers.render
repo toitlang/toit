@@ -11,32 +11,46 @@ typedef struct SchedulerThread { struct SchedulerThread *next_; Interpreter inte
 typedef struct SchedulerThreadList { SchedulerThread anchor_; } SchedulerThreadList;
 typedef struct ConditionVariable { char unused; } ConditionVariable;
 typedef struct Scheduler { SchedulerThreadList threads_; int gc_waiting_for_preemption_; ConditionVariable *gc_condition_; } Scheduler;
+// Thread::current() returns the SchedulerThread of a scheduler thread (its
+// first base): the rendering compares the two pointers.
+typedef SchedulerThread Thread;
 /*@
-predicate workers(SchedulerThread *p, bool marked, Process *requester; list<Process *> running) =
+// The calling thread (Thread::current()). A request never asks its process to
+// stop: it can't while its thread waits in Scheduler::gc (#3460). A list of
+// running processes holds what a request sees of each worker: its process,
+// or none (0) for the calling thread.
+predicate current_thread(SchedulerThread *t);
+predicate workers(SchedulerThread *p, bool marked, Process *requester, SchedulerThread *caller; list<Process *> running) =
   p == 0 ? running == nil : p->next_ |-> ?next &*& p->interpreter_.process_ |-> ?process &*&
-    p->gc_preemption_requested_ |-> ?flag &*& (!marked || flag == (process != 0 && process != requester)) &*&
-    pointer_within_limits(&p->interpreter_) == true &*& workers(next,marked,requester,?rest) &*& running == cons(process,rest);
+    p->gc_preemption_requested_ |-> ?flag &*&
+    (!marked || flag == ((p == caller ? (Process *)0 : process) != 0 && (p == caller ? (Process *)0 : process) != requester)) &*&
+    pointer_within_limits(&p->interpreter_) == true &*& (p == caller || (uintptr_t)p != (uintptr_t)caller) == true &*&
+    workers(next,marked,requester,caller,?rest) &*&
+    running == cons((p == caller ? (Process *)0 : process),rest);
 predicate past(list<SchedulerThread *> done, SchedulerThread *first, SchedulerThread *cursor, Process *requester,
-               list<Process *> all, list<Process *> rest) =
+               SchedulerThread *caller, list<Process *> all, list<Process *> rest) =
   switch(done) {
     case nil: return first == cursor &*& all == rest;
     case cons(t,tail): return t != 0 &*& t->next_ |-> cursor &*& t->interpreter_.process_ |-> ?p &*&
-      t->gc_preemption_requested_ |-> (p != 0 && p != requester) &*&
-      pointer_within_limits(&t->interpreter_) == true &*& past(tail,first,t,requester,all,cons(p,rest));
+      t->gc_preemption_requested_ |-> ((t == caller ? (Process *)0 : p) != 0 && (t == caller ? (Process *)0 : p) != requester) &*&
+      pointer_within_limits(&t->interpreter_) == true &*& (t == caller || (uintptr_t)t != (uintptr_t)caller) == true &*&
+      past(tail,first,t,requester,caller,all,cons((t == caller ? (Process *)0 : p),rest));
   };
-lemma void restore(list<SchedulerThread *> done, SchedulerThread *first, SchedulerThread *cursor, Process *requester)
-  requires past(done,first,cursor,requester,?all,?rest) &*& workers(cursor,true,requester,rest);
-  ensures workers(first,true,requester,all);
+lemma void restore(list<SchedulerThread *> done, SchedulerThread *first, SchedulerThread *cursor, Process *requester,
+                  SchedulerThread *caller)
+  requires past(done,first,cursor,requester,caller,?all,?rest) &*& workers(cursor,true,requester,caller,rest);
+  ensures workers(first,true,requester,caller,all);
 {
-  open past(done,first,cursor,requester,all,rest);
+  open past(done,first,cursor,requester,caller,all,rest);
   switch(done) {
     case nil:
     case cons(t,tail):
-      close workers(t,true,requester,_);
-      restore(tail,first,t,requester);
+      close workers(t,true,requester,caller,_);
+      restore(tail,first,t,requester,caller);
   }
 }
-// Live process pointers compare by address; null denotes an idle worker.
+// Live process pointers compare by address; null denotes an idle worker. The worker
+// pointers compare by address with the calling thread's (workers, past, bindings).
 fixpoint bool comparable(Process *r, list<Process *> ps) {
   switch(ps) {
     case nil: return true;
@@ -70,6 +84,10 @@ void OS_signal_all(ConditionVariable *cv);
 //@ requires notifications(cv,?count);
 //@ ensures notifications(cv,count+1);
 //@ terminates;
+Thread *Thread_current();
+//@ requires [?f]current_thread(?t);
+//@ ensures [f]current_thread(t) &*& result == t;
+//@ terminates;
 @prototypes
 @render src/scheduler.h toit::SchedulerThread::interpreter tu=src/scheduler.cc
   Interpreter* interpreter()
@@ -86,45 +104,50 @@ void OS_signal_all(ConditionVariable *cv);
 @render src/scheduler.h toit::SchedulerThread::mark_for_gc_preemption tu=src/scheduler.cc
   Process* mark_for_gc_preemption(Process* requester)
   /*@ requires pointer_within_limits(&self->interpreter_) == true &*& self->interpreter_.process_ |-> ?p &*&
-               self->gc_preemption_requested_ |-> _ &*& comparable(requester,cons(p,nil)) == true; @*/
-  /*@ ensures self->interpreter_.process_ |-> p &*& self->gc_preemption_requested_ |-> (p != 0 && p != requester) &*&
-              result == (p != 0 && p != requester ? p : (Process*)0); @*/
+               self->gc_preemption_requested_ |-> _ &*& [?f]current_thread(?caller) &*&
+               (self == caller || (uintptr_t)self != (uintptr_t)caller) == true &*&
+               comparable(requester,cons((self == caller ? (Process *)0 : p),nil)) == true; @*/
+  /*@ ensures self->interpreter_.process_ |-> p &*& [f]current_thread(caller) &*&
+              self->gc_preemption_requested_ |-> ((self == caller ? (Process *)0 : p) != 0 && (self == caller ? (Process *)0 : p) != requester) &*&
+              result == ((self == caller ? (Process *)0 : p) != 0 && (self == caller ? (Process *)0 : p) != requester ? p : (Process*)0); @*/
   //@ terminates;
   {
     Process* running = interpreter()->process();
-    gc_preemption_requested_ = running != null && running != requester;
+    Thread* current = Thread::current();
+    gc_preemption_requested_ = running != null && running != requester && this != current;
     return gc_preemption_requested_ ? running : null;
   }
 @render src/scheduler.cc toit::Scheduler::request_gc_preemption
 int Scheduler::request_gc_preemption(Process* process)
-/*@ requires pointer_within_limits(&self->threads_) == true &*& self->threads_.anchor_.next_ |-> ?first &*&
-      workers(first,false,process,?all) &*& comparable(process,all) == true &*& length(all) <= INT_MAX &*& signals(peers(process,all)); @*/
-/*@ ensures self->threads_.anchor_.next_ |-> first &*& workers(first,true,process,all) &*&
+/*@ requires pointer_within_limits(&self->threads_) == true &*& self->threads_.anchor_.next_ |-> ?first &*& [?f]current_thread(?caller) &*&
+      workers(first,false,process,caller,?all) &*& comparable(process,all) == true &*& length(all) <= INT_MAX &*& signals(peers(process,all)); @*/
+/*@ ensures self->threads_.anchor_.next_ |-> first &*& [f]current_thread(caller) &*& workers(first,true,process,caller,all) &*&
       result == length(peers(process,all)) &*& signals(nil); @*/
 //@ terminates;
 {
   int count = 0;
   //@ bounded(process,all);
   //@ list<SchedulerThread *> done = nil;
-  //@ close past(done,first,first,process,all,all);
+  //@ close past(done,first,first,process,caller,all,all);
   for (SchedulerThread* thread : threads_)
-    /*@ invariant __end1 == 0 &*& past(done,first,__begin1,process,all,?rest) &*& workers(__begin1,false,process,rest) &*& comparable(process,rest) == true &*&
+    /*@ invariant __end1 == 0 &*& [f]current_thread(caller) &*& past(done,first,__begin1,process,caller,all,?rest) &*&
+          workers(__begin1,false,process,caller,rest) &*& comparable(process,rest) == true &*&
           signals(peers(process,rest)) &*& count+length(peers(process,rest)) == length(peers(process,all)); @*/
     //@ decreases length(rest);
   {
-    //@ open workers(thread,false,process,rest);
+    //@ open workers(thread,false,process,caller,rest);
     Process* running_process = thread->mark_for_gc_preemption(process);
     if (running_process != null) {
       running_process->signal(Process::PREEMPT);
       count++;
     }
     //@ assert thread->next_ |-> ?next;
-    //@ close past(cons(thread,done),first,next,process,all,tail(rest));
+    //@ close past(cons(thread,done),first,next,process,caller,all,tail(rest));
     //@ done = cons(thread,done);
   }
-  //@ open workers(0,false,process,_);
-  //@ close workers(0,true,process,nil);
-  //@ restore(done,first,0,process);
+  //@ open workers(0,false,process,caller,_);
+  //@ close workers(0,true,process,caller,nil);
+  //@ restore(done,first,0,process,caller);
   return count;
 }
 @render src/scheduler.h toit::SchedulerThread::take_gc_preemption_request tu=src/scheduler.cc
@@ -152,45 +175,46 @@ void Scheduler::acknowledge_gc_preemption(SchedulerThread* worker)
 @verbatim
 /*@
 // Separate the mutable request bits from the bindings observed at request time.
-predicate bindings(SchedulerThread *p, list<Process *> ps; list<SchedulerThread *> ws) =
+predicate bindings(SchedulerThread *p, SchedulerThread *caller, list<Process *> ps; list<SchedulerThread *> ws) =
   switch (ps) {
     case nil: return p == 0 &*& ws == nil;
-    case cons(process, rest): return p != 0 &*& p->next_ |-> ?next &*&
-      p->interpreter_.process_ |-> process &*& pointer_within_limits(&p->interpreter_) == true &*&
-      bindings(next,rest,?tail) &*& ws == cons(p,tail);
+    case cons(sp, rest): return p != 0 &*& p->next_ |-> ?next &*&
+      p->interpreter_.process_ |-> ?process &*& sp == (p == caller ? (Process *)0 : process) &*&
+      pointer_within_limits(&p->interpreter_) == true &*& (p == caller || (uintptr_t)p != (uintptr_t)caller) == true &*&
+      bindings(next,caller,rest,?tail) &*& ws == cons(p,tail);
   };
 predicate flags(list<SchedulerThread *> ws; int count) =
   switch (ws) {
     case nil: return count == 0;
     case cons(w,rest): return w->gc_preemption_requested_ |-> ?b &*& flags(rest,?n) &*& count == n+(b ? 1 : 0);
   };
-lemma void initial_flags(SchedulerThread *p, Process *requester, list<Process *> ps)
-  requires workers(p,true,requester,ps);
-  ensures bindings(p,ps,?ws) &*& flags(ws,length(peers(requester,ps)));
+lemma void initial_flags(SchedulerThread *p, Process *requester, SchedulerThread *caller, list<Process *> ps)
+  requires workers(p,true,requester,caller,ps);
+  ensures bindings(p,caller,ps,?ws) &*& flags(ws,length(peers(requester,ps)));
 {
-  open workers(p,true,requester,ps);
+  open workers(p,true,requester,caller,ps);
   switch (ps) {
-    case nil: close bindings(p,ps,nil); close flags(nil,0);
+    case nil: close bindings(p,caller,ps,nil); close flags(nil,0);
     case cons(process,rest):
-      initial_flags(p->next_,requester,rest);
-      assert bindings(_,rest,?tail);
-      close bindings(p,ps,cons(p,tail));
+      initial_flags(p->next_,requester,caller,rest);
+      assert bindings(_,caller,rest,?tail);
+      close bindings(p,caller,ps,cons(p,tail));
       close flags(cons(p,tail),_);
   }
 }
 
 // Rebuild the request traversal's input, including unconsumed timeout marks.
-lemma void prepare_request(SchedulerThread *p, Process *requester, list<Process *> ps)
-  requires bindings(p,ps,?ws) &*& flags(ws,?pending);
-  ensures workers(p,false,requester,ps);
+lemma void prepare_request(SchedulerThread *p, Process *requester, SchedulerThread *caller, list<Process *> ps)
+  requires bindings(p,caller,ps,?ws) &*& flags(ws,?pending);
+  ensures workers(p,false,requester,caller,ps);
 {
-  open bindings(p,ps,ws);
+  open bindings(p,caller,ps,ws);
   open flags(ws,pending);
   switch (ps) {
     case nil:
-    case cons(process,rest): prepare_request(p->next_,requester,rest);
+    case cons(process,rest): prepare_request(p->next_,requester,caller,rest);
   }
-  close workers(p,false,requester,ps);
+  close workers(p,false,requester,caller,ps);
 }
 
 // Frame out every other worker's bit while the chosen worker acknowledges.
@@ -254,13 +278,13 @@ void check_worker_return(Scheduler *s, SchedulerThread *worker, bool timed_out)
 // Request initialization as performed by Scheduler::gc under the mutex.
 void check_new_request(Scheduler *s, Process *requester)
 /*@ requires pointer_within_limits(&s->threads_) == true &*& s->threads_.anchor_.next_ |-> ?first &*&
-      bindings(first,?ps,?ws) &*& flags(ws,?old_pending) &*& s->gc_waiting_for_preemption_ |-> _ &*&
+      [?f]current_thread(?caller) &*& bindings(first,caller,?ps,?ws) &*& flags(ws,?old_pending) &*& s->gc_waiting_for_preemption_ |-> _ &*&
       comparable(requester,ps) == true &*& length(ps) <= INT_MAX &*& signals(peers(requester,ps)); @*/
-/*@ ensures s->threads_.anchor_.next_ |-> first &*& bindings(first,ps,?current) &*& flags(current,?pending) &*&
+/*@ ensures s->threads_.anchor_.next_ |-> first &*& [f]current_thread(caller) &*& bindings(first,caller,ps,?current) &*& flags(current,?pending) &*&
       s->gc_waiting_for_preemption_ |-> pending &*& pending == length(peers(requester,ps)) &*& signals(nil); @*/
 //@ terminates;
 {
-  //@ prepare_request(first,requester,ps);
+  //@ prepare_request(first,requester,caller,ps);
   s->gc_waiting_for_preemption_ = Scheduler_request_gc_preemption(s,requester);
-  //@ initial_flags(first,requester,ps);
+  //@ initial_flags(first,requester,caller,ps);
 }
