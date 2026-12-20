@@ -66,6 +66,10 @@ test-start run/string dir/string image/string -> none:
   flash := "$dir/start.registry"
   environment := {"TOIT_FLASH_REGISTRY_FILE": flash, "TOIT_VERIFY_TIME": "1"}
   installer := "tests/sandbox/install-verdict-installer.toit"
+  // The "verifier:" lines of a run that starts no untrusted program (the
+  // VM's own verifications of its trusted programs in debug builds): the
+  // checks that the image is not verified leave them out.
+  baseline := baseline-output run installer environment "$dir/start-baseline.registry"
   result := run-process ["setarch", "-R", run, installer, "install", image] --environment=environment --timeout-ms=120_000
   print result.output
   expect (result.output.contains "verified: 1")
@@ -83,7 +87,7 @@ test-start run/string dir/string image/string -> none:
   // The same epoch (a new VM of the same build): runs on the recorded
   // verdict, without verifying again.
   output := start.call true
-  expect-not (output.contains "verifier: ")
+  expect-equals [] (new-verifier-lines output baseline)
   expect (output.contains TARGET)
   expect (output.contains "exit: 0")
 
@@ -94,7 +98,7 @@ test-start run/string dir/string image/string -> none:
   expect-not (output.contains TARGET)
   expect (output.contains "start failed: VERIFICATION_FAILED")
   expect (output.contains "verdict of verification epoch $(hex other), not $(hex epoch): reinstall it")
-  expect-not (output.contains "verifier: ")
+  expect-equals [] (new-verifier-lines output baseline)
 
   // With this firmware's epoch it is a verdict again: the decision is the
   // epoch.

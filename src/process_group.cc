@@ -78,10 +78,16 @@ ProcessGroup* ProcessGroup::create(int id, Program* program, AlignedMemoryBase* 
       // -Xverify / TOIT_VERIFY a trusted program is verified (trusted
       // rules) on the table it runs, so that it runs on the verified loop.
       // Debug builds verify trusted programs too, as a check on the
-      // compiler (V2MethodTable::verify_trusted_by_default).
+      // compiler (V2MethodTable::verify_trusted_by_default), but only when
+      // the verifier can: a program here has no shipped certificate, so
+      // without the inference (-Xrequire_certificate,
+      // TOIT_REQUIRE_CERTIFICATE=1) the check could only refuse it for the
+      // missing certificate, and a debug VM would refuse its own boot
+      // program where a release VM runs it.
       bool untrusted = policy->is_untrusted();
+      bool check_trusted = V2MethodTable::verify_trusted_by_default() && V2Verifier::infers();
       if (v2_methods != null
-          && (untrusted || Verifier::is_enabled() || V2MethodTable::verify_trusted_by_default())
+          && (untrusted || Verifier::is_enabled() || check_trusted)
           && !V2Verifier::verify(program, v2_methods, !untrusted)) {
         delete v2_methods;
         v2_methods = null;
