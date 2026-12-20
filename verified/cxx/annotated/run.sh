@@ -1888,19 +1888,19 @@ spawn cpp_equivalence encode-trace-error-body LP64 64 encode_trace_readonly -DCX
 spawn cpp_equivalence encode-trace-error-body ILP32 32 encode_trace_readonly -DCXXV_TRACE_ERROR_BODY --unwind 17
 spawn cpp_violation encode-trace-writes-instance LP64 64 encode_trace_readonly encoder_visitor.h \
   "trace_readonly: the array and the instance are unchanged" \
-  "      encoder_->write_header(1, 'I');" \
-  "      instance->at_put(0, class_id);
-      encoder_->write_header(1, 'I');" -DCXXV_TRACE_INSTANCE --unwind 11
+  "    encoder_->write_header(1, 'I');" \
+  "    Instance::cast(object)->at_put(0, object->class_id());
+    encoder_->write_header(1, 'I');" -DCXXV_TRACE_INSTANCE --unwind 11
 spawn cpp_violation encode-trace-writes-instance ILP32 32 encode_trace_readonly encoder_visitor.h \
   "trace_readonly: the array and the instance are unchanged" \
-  "      encoder_->write_header(1, 'I');" \
-  "      instance->at_put(0, class_id);
-      encoder_->write_header(1, 'I');" -DCXXV_TRACE_INSTANCE --unwind 11
+  "    encoder_->write_header(1, 'I');" \
+  "    Instance::cast(object)->at_put(0, object->class_id());
+    encoder_->write_header(1, 'I');" -DCXXV_TRACE_INSTANCE --unwind 11
 spawn cpp_violation encode-trace-writes-instance ILP32-esp32 32 encode_trace_readonly encoder_visitor.h \
   "trace_readonly: the array and the instance are unchanged" \
-  "      encoder_->write_header(1, 'I');" \
-  "      instance->at_put(0, class_id);
-      encoder_->write_header(1, 'I');" -DCXXV_TRACE_INSTANCE --unwind 11 "${ESP32_CONFIG[@]}"
+  "    encoder_->write_header(1, 'I');" \
+  "    Instance::cast(object)->at_put(0, object->class_id());
+    encoder_->write_header(1, 'I');" -DCXXV_TRACE_INSTANCE --unwind 11 "${ESP32_CONFIG[@]}"
 spawn cpp_equivalence encoder-frames LP64 64 encoder_frames --unwind 9
 spawn cpp_equivalence encoder-frames ILP32 32 encoder_frames --unwind 9
 spawn cpp_equivalence encoder-frames-freertos ILP32 32 encoder_frames --unwind 9 -DCXXV_FREERTOS_TRACE
