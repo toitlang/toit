@@ -810,7 +810,11 @@ firmware (C++ collector):
   rlimits of the changed functions within +5 % (`scan_obj`), +16 %
   (`scan_page`), +12 % (`scan_step`), +2 % (`minor_collect`); verification
   epoch unchanged (1a26eb71; `verified/gc/` is no input); the device
-  staticlib identical (`cmpcode.sh`, Xtensa and thumbv7m). The proposed
+  staticlib identical (`cmpcode.sh`, Xtensa and thumbv7m);
+  `verified/check.sh --only verus,verus32,verus-cargo,verus-gc,rlimit-margin,audit,contracts,epoch`
+  passed, `THEOREMS.txt` regenerated (top-level theorems of the gc crate
+  51 -> 52: `lemma_split_keep_cards`), `CONTRACTS.toml` unchanged (no
+  exec entry's contract changed). The proposed
   wording replacing the A5/A9 UNPROVED line by "proved":
   `gc-slotbuf-post/TEXT-CHANGE.md`.
 - *A precise card pass* for the promoted pages (stage D2): not visible in
