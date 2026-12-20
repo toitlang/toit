@@ -730,11 +730,14 @@ Scheduler::GcHandOffStep Scheduler::start_gc_hand_off(Thread* current, GcHandOff
     return continue_gc_hand_off(hand_off, wait_us);
   }
   // A collection that starts after this point serves this request: the
-  // one numbered [ticket], or any later one.
+  // one numbered [ticket], or any later one. Also while a requested
+  // collection is being served (its gc() may have passed this thread's
+  // garbage already, and the caller retries an allocation that failed):
+  // the request waits for the next one.
   hand_off->cross = false;
   hand_off->ticket = gc_requests_started_ + 1;
   gc_request_pending_ = true;
-  gc_request_waiters_++;
+  gc_request_untaken_++;
   // Get a scheduler thread back to its loop: wake the idle ones,
   // preempt the processes the others run. (A thread inside a primitive
   // or an external process's runner comes back when that returns.)
@@ -757,16 +760,14 @@ Scheduler::GcHandOffStep Scheduler::continue_gc_hand_off(GcHandOff* hand_off, in
     *wait_us = deadline - now;
     return GC_HAND_OFF_WAIT;
   }
-  if (static_cast<int32>(gc_requests_finished_ - hand_off->ticket) >= 0) {
-    gc_request_waiters_--;
-    return GC_HAND_OFF_COLLECTED;
-  }
+  if (static_cast<int32>(gc_requests_finished_ - hand_off->ticket) >= 0) return GC_HAND_OFF_COLLECTED;
   bool taken = static_cast<int32>(gc_requests_started_ - hand_off->ticket) >= 0;
   int64 deadline = hand_off->start + (taken ? GC_HAND_OFF_TOTAL_US : GC_HAND_OFF_TAKE_US);
   int64 now = OS::get_monotonic_time();
   if (now >= deadline || has_exit_reason()) {
-    // Withdraw the request unless another thread waits for it too.
-    if (--gc_request_waiters_ == 0) gc_request_pending_ = false;
+    // Not taken yet: withdraw the request unless another thread waits for
+    // it too. (Once taken, the serving thread finishes the collection.)
+    if (!taken && --gc_request_untaken_ == 0) gc_request_pending_ = false;
     return GC_HAND_OFF_FAILED;
   }
   *wait_us = deadline - now;
@@ -774,8 +775,11 @@ Scheduler::GcHandOffStep Scheduler::continue_gc_hand_off(GcHandOff* hand_off, in
 }
 
 void Scheduler::serve_gc_request(Locker& locker) {
-  ASSERT(gc_request_pending_ && !gc_request_serving_);
+  ASSERT(gc_request_pending_ && !gc_request_serving_ && gc_request_untaken_ > 0);
+  // Takes every waiting request: each waits for the collection numbered
+  // gc_requests_started_ + 1.
   gc_request_pending_ = false;
+  gc_request_untaken_ = 0;
   gc_request_serving_ = true;
   gc_requests_started_++;
   bool collected;

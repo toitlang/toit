@@ -370,12 +370,16 @@ class Scheduler {
   ConditionVariable* gc_condition_;
 
   // A collection requested by gc_on_scheduler_thread that no scheduler
-  // thread has started yet.
+  // thread has started yet: gc_request_untaken_ > 0.
   bool gc_request_pending_ = false;
   // A scheduler thread is running a requested collection.
   bool gc_request_serving_ = false;
-  // Threads waiting in gc_on_scheduler_thread.
-  int gc_request_waiters_ = 0;
+  // Threads waiting in gc_on_scheduler_thread for a requested collection
+  // that no scheduler thread has started yet (each waits for the one
+  // numbered gc_requests_started_ + 1). The threads whose collection was
+  // started are not counted: a request is withdrawn when the last thread
+  // that waits for it gives up.
+  int gc_request_untaken_ = 0;
   // Requested collections started / finished (wrapping counters).
   uint32 gc_requests_started_ = 0;
   uint32 gc_requests_finished_ = 0;
