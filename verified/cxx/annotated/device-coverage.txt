@@ -61,6 +61,33 @@ gc-rebuild-evac-two pages reviewed the evacuating collection's glue (TOIT_SANDBO
 gc-rebuild-evac-two abi reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
 gc-rebuild-evac-two branches * reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
 heap-quota-rust-evac-step abi reviewed the hosts' evacuating build (TOIT_SANDBOX_RUST_GC_EVACUATE), not compiled for the devices; heap-quota-rust-step runs the same code with the approved H-GC-R at ILP32-abi
+# The combined modes' handover (mc-mutants/gen-sweep.sh) and allocation after a
+# sweep (mc-mutants/heap-quota-swept.sh): the sweep, evacuation and generation
+# options together are hosts only (verified/CMakeLists.txt).
+gen-glue-full-sweep pages reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
+gen-glue-full-sweep branches * reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
+gc-rebuild-gen-empty pages reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
+gc-rebuild-gen-empty abi reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
+gc-rebuild-gen-empty branches * reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
+gc-rebuild-gen-sweep pages reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
+gc-rebuild-gen-sweep abi reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
+gc-rebuild-gen-sweep branches * reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
+gc-rebuild-gen-sweep-two pages reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
+gc-rebuild-gen-sweep-two abi reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
+gc-rebuild-gen-sweep-two branches * reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
+gc-rebuild-gen-evac pages reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices
+gc-rebuild-gen-evac abi reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices
+gc-rebuild-gen-evac branches * reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices
+gc-rebuild-gen-evac-target pages reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices
+gc-rebuild-gen-evac-target abi reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices
+gc-rebuild-gen-evac-target branches * reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices
+heap-quota-swept-grow abi reviewed the hosts' sweeping build (TOIT_SANDBOX_RUST_GC_SWEEP), not compiled for the devices; heap-quota-rust-grow runs the allocation path at ILP32-abi and ILP32-esp32
+heap-quota-swept-grow branches * reviewed the hosts' sweeping build (TOIT_SANDBOX_RUST_GC_SWEEP), not compiled for the devices; heap-quota-rust-grow runs the allocation path at ILP32-abi and ILP32-esp32
+heap-quota-swept-comb-grow abi reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices; heap-quota-rust-grow runs the allocation path at ILP32-abi and ILP32-esp32
+heap-quota-swept-comb-grow branches * reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices; heap-quota-rust-grow runs the allocation path at ILP32-abi and ILP32-esp32
+heap-quota-rust-comb-grow abi reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices; heap-quota-rust-grow runs the allocation path at ILP32-abi and ILP32-esp32
+heap-quota-rust-comb-grow branches * reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices; heap-quota-rust-grow runs the allocation path at ILP32-abi and ILP32-esp32
+heap-quota-rust-comb-step abi reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices; heap-quota-rust-step runs the same code with the approved H-GC-R at ILP32-abi
 gc-rebuild-evac-slots pages reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
 gc-rebuild-evac-slots abi reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
 gc-rebuild-evac-slots branches * reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
