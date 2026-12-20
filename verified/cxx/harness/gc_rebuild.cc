@@ -660,7 +660,7 @@ bool SandboxRustCollector::keep_spare_page(ObjectHeap*, uword) {
   return keep_answer;
 }
 
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
 void SandboxRustCollector::verify_and_poison(Chunk**, uword*) {}
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
 // The hosts' test mode (nothing); it runs before the page list is rebuilt:

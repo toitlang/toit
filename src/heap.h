@@ -119,7 +119,7 @@ class ObjectHeap {
   void process_registered_vm_finalizers(RootCallback* cb, LivenessOracle* oracle);
 
   void iterate_finalization_roots(RootCallback* cb);
-#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_EMBEDDED)
   // The heap dumps of the differential test (src/sandbox_gc.cc, TOIT_GC_DUMP):
   // calls [f] for every finalizer node: list (0 registered callback, 1
   // runnable, 2 VM), kind (0 Toit, 1 weak map, 4 VM), the node, its key and

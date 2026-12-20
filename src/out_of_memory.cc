@@ -35,7 +35,7 @@ void report_allocation_failure(Process* process, const char* reason, word parame
   word suppressed = 0;
   if (scheduler->should_report_allocation_failure(process, &suppressed)) {
     if (suppressed > 0) {
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
       printf(
 #else
       fprintf(stderr,
@@ -57,7 +57,7 @@ void report_allocation_failure(Process* process, const char* reason, word parame
     // follows, and if that fails too, the operation fails with
     // OUT_OF_MEMORY for the system code that called it, which fails the
     // request.
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
     printf(
 #else
     fprintf(stderr,
@@ -68,7 +68,7 @@ void report_allocation_failure(Process* process, const char* reason, word parame
   OS::out_of_memory("Out of memory in system process");
 }
 
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
 
 bool inject_system_allocation_failure(Process* process, const char* site) {
   return false;

@@ -218,7 +218,7 @@ static SandboxGcMode sandbox_gc_mode() {
 #endif
 }
 
-#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_EMBEDDED)
 static bool sandbox_inplace_gc_selected() {
   SandboxGcMode mode = sandbox_gc_mode();
   return mode == SANDBOX_GC_INPLACE || mode == SANDBOX_GC_INPLACE_ALL;
@@ -342,7 +342,7 @@ bool sandbox_copying_gc_wanted(Process* process) {
   return false;
 }
 
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
 // TOIT_SANDBOX_GC_VERIFY=1 (hosts): the collectors check and poison after
 // every collection.
 static bool gc_verify_enabled() {
@@ -443,7 +443,7 @@ class SandboxCopyingCollector : public RootCallback, public LivenessOracle {
   void forward_weak_container(Object** slot);
   void forward_elements(Array* array);
   void free_from_space();
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
   void verify_and_poison();
 #endif
 };
@@ -609,7 +609,7 @@ void SandboxCopyingCollector::forward_elements(Array* array) {
   }
 }
 
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
 // TOIT_SANDBOX_GC_VERIFY=1 (hosts only, a test of the C++ root enumeration,
 // verified/gc/TRUSTED.md section 5): after a collection, no root slot the
 // runtime holds (iterate_roots, the finalizer nodes) and no reference slot
@@ -683,7 +683,7 @@ void SandboxCopyingCollector::collect() {
   roots->process_registered_vm_finalizers(this, this);
   scan();
 
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
   verify_and_poison();
 #endif
   free_from_space();
@@ -702,7 +702,7 @@ void SandboxCopyingCollector::collect() {
 
 #endif  // TOIT_SANDBOX_GC_PROTOTYPES
 
-#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_EMBEDDED)
 // --- The in-place collector (prototype, hosts only) ----------------------------
 //
 // TOIT_SANDBOX_GC=inplace (untrusted processes) or inplace-all: the heap
@@ -1234,7 +1234,7 @@ void SandboxInPlaceCollector::collect() {
   space_->limit_ = last->end();
   heap_->copying_closed_used_ = closed;
 }
-#endif  // TOIT_SANDBOX_GC_PROTOTYPES && !TOIT_FREERTOS
+#endif  // TOIT_SANDBOX_GC_PROTOTYPES && !TOIT_EMBEDDED
 
 #ifdef TOIT_SANDBOX_RUST_GC
 // --- The proved in-place collector (verified/gc) ----------------------------
@@ -1676,7 +1676,7 @@ class SandboxRustCollector {
   void verify_old_cards(Chunk** young, uword nf, HeapObject* skip, bool aged);
 #endif
 
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
   void verify_and_poison(Chunk** chunks, uword* tused);
 #endif
   bool keep_spare_page(ObjectHeap* roots, uword last_used_words);
@@ -2202,7 +2202,7 @@ static void rust_pool_tick() {
 // collections, idle collections).
 // Recorded on hosts and in devices with the heartbeat (Kconfig
 // TOIT_HEARTBEAT_S), which prints them.
-#if !defined(TOIT_FREERTOS) || (defined(CONFIG_TOIT_HEARTBEAT_S) && CONFIG_TOIT_HEARTBEAT_S > 0)
+#if !defined(TOIT_EMBEDDED) || (defined(CONFIG_TOIT_HEARTBEAT_S) && CONFIG_TOIT_HEARTBEAT_S > 0)
 #define RUST_GC_WHY 1
 #else
 #define RUST_GC_WHY 0
@@ -2627,7 +2627,7 @@ void SandboxRustCollector::collect() {
     live_bytes_ += tused[i] << WORD_SHIFT;
     if (i + 1 < tn_) closed += tused[i] << WORD_SHIFT;
   }
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
   verify_and_poison(chunks, tused);
 #endif
   // The page list: the first tn pages in address order and, if the
@@ -2677,7 +2677,7 @@ void SandboxRustCollector::collect() {
   t_end_ = OS::get_monotonic_time();
 }
 
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
 // TOIT_SANDBOX_GC_VERIFY=1: after the collection, every reference the
 // runtime holds into the heap's pages (roots, finalizer nodes, the fields of
 // every object in the kept pages) must be the start of an object below the
@@ -2747,7 +2747,7 @@ void SandboxRustCollector::verify_and_poison(Chunk** chunks, uword* tused) {
     }
   }
 }
-#endif  // TOIT_FREERTOS
+#endif  // TOIT_EMBEDDED
 
 #ifdef TOIT_SANDBOX_RUST_GC_SWEEP
 // --- The sweeping full collection (CMake TOIT_SANDBOX_RUST_GC_SWEEP) ---------
@@ -2887,7 +2887,7 @@ void SandboxRustCollector::add_targets(word nroots, word nn, word ncb) {
     nf_++;
     targets_added_++;
   }
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
   // TOIT_SANDBOX_GC_VERIFY=1: the heap with its target pages is within its
   // quota.
   if (gc_verify_enabled() && targets_added_ > 0 && heap_->process_heap_->has_max_heap_size() &&
@@ -2925,7 +2925,7 @@ void SandboxRustCollector::apply_sweep(ObjectHeap* roots, Chunk** chunks, uword*
   live_bytes_ = live_words << WORD_SHIFT;
   waste_bytes_ = (top_words - live_words) << WORD_SHIFT;
   kept_pages_ = kept;
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
   verify_sweep(chunks, tused);
 #endif
   // S3, S4: the page list. The pages with a non-zero top in table order;
@@ -2999,7 +2999,7 @@ void SandboxRustCollector::apply_sweep(ObjectHeap* roots, Chunk** chunks, uword*
 #endif
 }
 
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
 // TOIT_SANDBOX_GC_VERIFY=1 after a sweep: every kept page is walked object by
 // object, fillers included, from its start to exactly its top (the sentinel
 // there); the fillers are exactly the one-word filler and their bytes are
@@ -3184,7 +3184,7 @@ void SandboxRustCollector::verify_sweep(Chunk** chunks, uword* tused) {
     }
   }
 }
-#endif  // TOIT_FREERTOS
+#endif  // TOIT_EMBEDDED
 
 // The policy (SWEEP.md section 2.3): a full collection sweeps unless
 //   - it tries hard (the second attempt of the GC-and-retry protocol, the
@@ -4085,7 +4085,7 @@ void TwoSpaceHeap::rust_gen_after_full(bool ran, uword pages_since, uword pages_
     rust_gen_clear_cards(chunks[i], false);
   }
   rust_gen_old_count_ = tn;
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
   // Verify mode: the records are the page list's first pages, each old page
   // is tiled by objects and one-word fillers up to its used words (T1's E6
   // for the next minor collection: tiling::lemma_kept_otiled after a
@@ -4370,7 +4370,7 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   uword run_o;
   rust_gen_find_running(otab, oused, no, running == null ? 0 : reinterpret_cast<uword>(running) - Object::HEAP_TAG,
                         &run_p, &run_o);
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
   verify_minor_before(chunks, nf_, running);
 #endif
 
@@ -4414,7 +4414,7 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
     write_sentinel_at(chunks[i]->start() + (tused[i] << WORD_SHIFT));
     live_bytes_ += tused[i] << WORD_SHIFT;
   }
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
   verify_minor_after(chunks, nf_, tn_, tused);
 #endif
   // T2: the young pages' mark bits cleared; the old page list followed by
@@ -4438,7 +4438,7 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   if (heap->rust_gen_age(chunks, tused, nf_, tn_)) {
     heap->rust_gen_aged_++;
     heap->rust_gen_aged_bytes_ += live_bytes_;
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
     verify_minor_aged(chunks[0], tused[0]);
 #endif
     t_end_ = OS::get_monotonic_time();
@@ -4460,7 +4460,7 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   return MINOR_DONE;
 }
 
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
 // Verify mode (TOIT_SANDBOX_GC_VERIFY=1), before the call: the remembered-set
 // invariant T1's E7 derives (every old object but the running stack that
 // holds a young reference has a dirty header card) and the old pages' tiling
@@ -4734,7 +4734,7 @@ void SandboxRustCollector::verify_minor_after(Chunk** young, uword nf, uword tn,
     }
   }
 }
-#endif  // TOIT_FREERTOS
+#endif  // TOIT_EMBEDDED
 
 void TwoSpaceHeap::rust_gen_print_stats() {
   if (!rust_gen_ && rust_gen_minors_ == 0 && rust_gen_fulls_ == 0) return;
@@ -4796,7 +4796,7 @@ void TwoSpaceHeap::enable_copying_gc() {
   // gives one mode per run; this refuses any future mode that sets both.
   if (gen_ && rust_sweep_) FATAL("sandbox GC: the sweep modes do not combine with the generational modes");
 #endif
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
 #ifdef TOIT_SANDBOX_GC_PROTOTYPES
   inplace_ = sandbox_inplace_gc_selected();
 #endif
@@ -5100,7 +5100,7 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
 // --- Statistics (TOIT_SANDBOX_GC_PROTOTYPES) ----------------------------------
 
 bool GcStats::enabled() {
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
   return false;
 #else
   static int enabled = -1;
@@ -5164,7 +5164,7 @@ void GcStats::record_copying(uword from_pages, uword to_pages, uword copied, uwo
 
 // --- Heap dumps for the differential test of the proved collector -----------
 
-#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_EMBEDDED)
 // With TOIT_GC_DUMP=DIR, every copying collection writes the heap before it
 // (DIR/gc-OSPID-PID-N-before.bin) and after it (-after.bin), up to
 // TOIT_GC_DUMP_MAX (default 50) collections per process: the pages, the
@@ -5300,7 +5300,7 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
       stats_->untrusted = owner->policy()->is_untrusted();
     }
     stats_->copying = copying_;
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
     stats_->inplace = inplace_;
 #endif
 #ifdef TOIT_SANDBOX_RUST_GC
@@ -5335,7 +5335,7 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
 #endif
 #ifdef TOIT_SANDBOX_RUST_GC
     if (rust_inplace_) {
-#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_EMBEDDED)
       dump_copying_heap("before");
 #endif
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
@@ -5580,7 +5580,7 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
         rust_gc_last_kept.store(static_cast<uint32>(collector.pages_after()), std::memory_order_relaxed);
         atomic_max(&rust_gc_max_kept, static_cast<uint32>(collector.pages_after()));
       }
-#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_EMBEDDED)
       dump_copying_heap("after");
       if (getenv("TOIT_GC_DUMP") != null) copying_dump_count_++;
 #endif
@@ -5648,7 +5648,7 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
       goto done;
     }
 #endif
-#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_EMBEDDED)
     dump_copying_heap("before");
     if (inplace_) {
       SandboxInPlaceCollector collector(this);
@@ -5680,7 +5680,7 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
 #ifdef TOIT_SANDBOX_GC_PROTOTYPES
     SandboxCopyingCollector collector(this);
     collector.collect();
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
     dump_copying_heap("after");
     if (getenv("TOIT_GC_DUMP") != null) copying_dump_count_++;
 #endif
@@ -5714,7 +5714,7 @@ GcType TwoSpaceHeap::collect(bool try_hard) {
     }
 #endif
   }
-#if defined(TOIT_SANDBOX_RUST_GC) || (defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS))
+#if defined(TOIT_SANDBOX_RUST_GC) || (defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_EMBEDDED))
 done:
 #endif
 #ifdef TOIT_SANDBOX_GC_PROTOTYPES

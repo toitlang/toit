@@ -57,7 +57,7 @@
 // processes) or rust-inplace-gen-all (every format-2 process). Unproved C++,
 // hosts only, in a VM built with both TOIT_SANDBOX_RUST_GC and
 // TOIT_SANDBOX_GC_PROTOTYPES; never in a device or default build.
-#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && defined(TOIT_SANDBOX_RUST_GC) && !defined(TOIT_FREERTOS)
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && defined(TOIT_SANDBOX_RUST_GC) && !defined(TOIT_EMBEDDED)
 #define TOIT_SANDBOX_GC_TAIL 1
 #endif
 
