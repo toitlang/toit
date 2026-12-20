@@ -26,7 +26,6 @@
 namespace toit {
 namespace compiler {
 
-class Diagnostics;
 class ProgramBuilder;
 
 class ByteGen : private ir::Visitor {
@@ -36,15 +35,13 @@ class ByteGen : private ir::Visitor {
           DispatchTable* dispatch_table,
           UnorderedMap<ir::Class*, int>* typecheck_indexes,
           SourceMapper* source_mapper,
-          ProgramBuilder* program_builder,
-          Diagnostics* diagnostics)
+          ProgramBuilder* program_builder)
       : lookup_failure_(lookup_failure)
       , max_captured_count_(max_captured_count)
       , dispatch_table_(dispatch_table)
       , typecheck_indexes_(typecheck_indexes)
       , source_mapper_(source_mapper)
       , program_builder_(program_builder)
-      , diagnostics_(diagnostics)
       , method_(null)
       , method_mapper_(SourceMapper::MethodMapper::invalid())
       , emitter_(null)
@@ -81,9 +78,7 @@ class ByteGen : private ir::Visitor {
 
   // Reports an error and aborts the compilation if the emitted code of
   // a function doesn't fit the limits of the method encoding.
-  // The arity of a lambda includes its captured variables.
-  void check_method_limits(Source::Range range, int arity, bool has_captured_variables,
-                           const Emitter& emitter);
+  void check_method_limits(Source::Range range, const Emitter& emitter);
 
  private:
   ir::Method* const lookup_failure_;
@@ -92,7 +87,6 @@ class ByteGen : private ir::Visitor {
   UnorderedMap<ir::Class*, int>* const typecheck_indexes_;
   SourceMapper* const source_mapper_;
   ProgramBuilder* const program_builder_;
-  Diagnostics* const diagnostics_;
 
   // Updated only at the outermost method/global.
   // This means that nested blocks/lambdas share the same `method_`.

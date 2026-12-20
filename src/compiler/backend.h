@@ -32,20 +32,16 @@ class SymbolCanonicalizer;
 
 class Backend {
  public:
-  Backend(SourceManager* source_manager, SourceMapper* source_mapper, Diagnostics* diagnostics)
+  explicit Backend(SourceManager* source_manager, SourceMapper* source_mapper)
       : source_manager_(source_manager)
-      , source_mapper_(source_mapper)
-      , diagnostics_(diagnostics) {}
+      , source_mapper_(source_mapper) {}
 
   // As a side-effect fills in the source-mapper.
-  // Aborts the compilation with an error if a method exceeds the limits of
-  // the bytecode format.
   Program* emit(ir::Program* program, MethodSelectorOffsets* method_selector_offsets);
 
  private:
   SourceManager* source_manager_;
   SourceMapper* source_mapper_;
-  Diagnostics* diagnostics_;
 
   SourceMapper* source_mapper() { return source_mapper_; }
   void assign_global_ids(List<ir::Global*> globals);
