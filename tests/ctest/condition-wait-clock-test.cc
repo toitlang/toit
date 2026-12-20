@@ -5,10 +5,10 @@
 // Checks that a timed condition wait (OS::wait_us) doesn't depend on the
 // wall clock: the hand-off of collections to a scheduler thread
 // (Scheduler::gc_on_scheduler_thread) bounds its waits with it. This test
-// replaces clock_gettime for CLOCK_REALTIME by one that runs ahead by
-// SKEW_S seconds once the wait has started, as if the wall clock had been
-// stepped. A deadline on the wall clock would then be reached early; one
-// on the monotonic clock is not affected.
+// replaces clock_gettime for CLOCK_REALTIME by one that is SKEW_S seconds
+// behind (then 5 s ahead), as if the wall clock had been stepped. A
+// deadline on the wall clock would then lie in the past (the wait returns
+// at once) or 5 s later; one on the monotonic clock is not affected.
 
 #include <cstdio>
 #include <cstdlib>
