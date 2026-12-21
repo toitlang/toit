@@ -8,6 +8,7 @@
 # RUN_FLAGS (optional): -X flags given to toit.run before --untrusted.
 # OPT (optional): the optimization level (-O0, -O1, -O2) the program is
 # compiled at, in either mode; empty for the default (-O1).
+# PROGRAM_ARGS (optional): the program's arguments.
 
 if(MODE STREQUAL "snapshot")
   file(MAKE_DIRECTORY "${TMP}")
@@ -29,7 +30,7 @@ else()
 endif()
 
 execute_process(
-  COMMAND "${TOIT_RUN}" ${RUN_FLAGS} --untrusted ${RUN_OPT} "${TARGET}"
+  COMMAND "${TOIT_RUN}" ${RUN_FLAGS} --untrusted ${RUN_OPT} "${TARGET}" ${PROGRAM_ARGS}
   RESULT_VARIABLE result
   OUTPUT_VARIABLE stdout
   ERROR_VARIABLE stderr

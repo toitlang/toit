@@ -3,6 +3,7 @@
 // be found in the tests/LICENSE file.
 
 import expect show *
+import host.os
 import system.api.service-discovery show ServiceDiscoveryServiceClient
 import .sandbox
 
@@ -54,8 +55,15 @@ recurse n/int -> int:
   if n == 0: return 0
   return 1 + (recurse n - 1)
 
+// The recursion depth of phase 3 (read by the driver): 300, scaled by
+// TOIT_TEST_DEPTH_PERCENT (tests/sandbox/CMakeLists.txt: 20 on the 32-bit
+// host build with 4 kB pages, whose stack, one page, holds about 140 frames).
+recursion-depth -> int:
+  percent := os.env.get "TOIT_TEST_DEPTH_PERCENT"
+  return 300 * (percent ? int.parse percent : 100) / 100
+
 main args:
-  sandbox-test args --error="DONE" --during=(:: probe it): | arguments/Map |
+  sandbox-test args --error="DONE" --during=(:: probe it) --prepare=(:: {"depth": recursion-depth}): | arguments/Map |
     // Phase 1: a tight loop.
     start := Time.monotonic-us
     x := 0
@@ -83,7 +91,7 @@ main args:
     // Phase 3: deep recursion.
     start = Time.monotonic-us
     while Time.monotonic-us - start < PHASE-US / 2:
-      recurse 300
+      recurse arguments["depth"]
 
     // Phase 4: many tasks that only yield.
     stop := false
