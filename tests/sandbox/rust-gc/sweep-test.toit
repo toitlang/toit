@@ -325,8 +325,24 @@ test-quota toit-run/string source/string -> none:
   refused-sweep := big-sweep.filter: it.starts-with "quota ALLOCATION_FAILED "
   refused-compact := big-compact.filter: it.starts-with "quota ALLOCATION_FAILED "
   expect-equals 1 refused-compact.size
-  // Refused at the same point: the sweep's waste costs no live data.
-  expect-equals refused-compact refused-sweep
+  expect-equals 1 refused-sweep.size
+  // Refused right after a try-hard compaction, so the sweep's waste costs
+  // no live data: refused at the compacting collector's step up to the
+  // pages' tails, which depend on the order the compaction packs the live
+  // objects in, and the sweeps changed it (SWEEP.md 6.1: the step may
+  // differ by page-tail packing; 64-bit hosts: the same step, the 32-bit
+  // host build: one step earlier, 2156 against 2157). 1 % as in
+  // evacuate-test's quota scenario. Sweeps instead of the compactions at
+  // the quota and when trying hard refuse far earlier (a mutant on the
+  // 32-bit build: the fit above fails; sweep-refusal-test's object path
+  // is refused at 1357 against 2157); sweeps instead of the try-hard
+  // compactions alone refuse at about the same step (the quota rule still
+  // compacts), which only the trace shows.
+  expect (count big-sweep "compact reason=hard") > 0
+  m := int.parse (refused-compact[0].split " ")[2]
+  at := int.parse (refused-sweep[0].split " ")[2]
+  expect (at - m).abs * 100 <= m
+  expect-equals (refused-compact[0].split " ")[3] (refused-sweep[0].split " ")[3]
 
 // The simulated system heap (1 MB) is below the growth mark (floor and
 // growth headroom 1 MB each) from the start, so every full collection of

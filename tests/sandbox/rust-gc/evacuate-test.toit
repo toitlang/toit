@@ -31,8 +31,9 @@ The scenarios, each a run of the program below:
             evacuated whole) while every collection evacuates;
   policy    the default policy on a growing fragmented heap: sweeps, and
             evacuations when the waste reaches 1/32 of the kept pages;
-  sequence  in a sandbox with a heap quota: a sweep, an evacuation, a sweep,
-            a compaction (at the quota or trying hard), in this order;
+  sequence  in a sandbox growing until its heap quota refuses it: a sweep,
+            an evacuation, a sweep, a compaction (at the quota or trying
+            hard), in this order;
   quota     a sandbox near its heap quota with fragmented pages, the
             waste compaction off: the program fits as with the compacting
             collector; one that does not fit is refused at the compacting
@@ -341,8 +342,12 @@ QUOTA-ENV ::= {
 }
 
 test-sequence toit-run/string source/string -> none:
-  lines := run toit-run source "quota" 2_000 QUOTA-ENV
-  expect (lines.any: it.starts-with "quota fits 2000")
+  // More chunks than fit (as test-quota's TOO-BIG), so that the heap
+  // reaches its quota on every word size and page size, where the policy
+  // compacts: 2,000 chunks reached it on 64-bit hosts only (the 32-bit
+  // build's heap stayed below it and never compacted).
+  lines := run toit-run source "quota" 4_000 QUOTA-ENV
+  refused-at lines
   // A sweep, an evacuation, a sweep, a compaction, in this order.
   state := 0
   (collections lines).do: | line/string |
