@@ -15,11 +15,12 @@
 # directory of this repository.
 
 # Builds the Verus installation the gate's proofs run with, for one Rust
-# target: a copy of the installed Verus executables (and its Z3), next to
+# target: a copy of the pinned Verus executables (verified/VERUS-PIN, located
+# by verus_pinned.sh; their Z3 linked), next to
 # verus_builtin and vstd built here for TARGET from the crates.io sources
 # that the crates' Cargo.lock files pin, with vstd's `alloc` feature only.
 #
-# Why not the installed vstd: the installed Verus ships a prebuilt vstd
+# Why not the release's vstd: the Verus release ships a prebuilt vstd
 # (vstd.vir, with `std` and `alloc`, built by the Verus release and not
 # verified here) for the host only and loads it from the directory of its
 # executable. The crates' own dependency (`cargo verus verify`, the
@@ -40,8 +41,8 @@
 #
 # Usage: verified/tools/verus_target.sh [--no-verify] TARGET OUT-DIR
 # Prints the path of the Verus executable to run (with `--target TARGET`)
-# on success. The result is cached in OUT-DIR (keyed by the Verus version,
-# the vstd version and features, and the target).
+# on success. The result is cached in OUT-DIR (keyed by the Verus version and
+# directory, the vstd version and features, and the target).
 
 set -euo pipefail
 
@@ -68,11 +69,19 @@ fi
 # The features Cargo resolves for vstd when it builds the core (and the
 # collector, which needs none of them).
 VSTD_FEATURES=(alloc)
-VERUS_BIN="$(readlink -f "$(command -v verus)")"
-VERUS_DIR="$(dirname "$VERUS_BIN")"
-VERUS_VERSION="$(verus --version 2>/dev/null | sed -n 's/^ *Version: //p')"
+# The pinned Verus (never another version on the PATH).
+VERUS_DIR="$("$(dirname "${BASH_SOURCE[0]}")/verus_pinned.sh")" || exit 1
+VERUS_VERSION="$("$VERUS_DIR/verus" --version 2>/dev/null | sed -n "s/^ *Version: //p")"
+PIN_VSTD="$(sed -n "s/^vstd *= *//p" "$(dirname "${BASH_SOURCE[0]}")/../VERUS-PIN")"
+for l in "$LOCK" "$(dirname "$LOCK")"/../{spec,gc}/Cargo.lock; do
+  v="$(sed -n '/^name = "vstd"$/{n;s/^version = "\(.*\)"$/\1/p}' "$l")"
+  if [ "$v" != "$PIN_VSTD" ]; then
+    log "$l pins vstd $v, verified/VERUS-PIN says $PIN_VSTD (for Verus $VERUS_VERSION): update both together (verified/README.md, \"The Verus pin\")"
+    exit 1
+  fi
+done
 TOOLCHAIN="$(sed -n 's/.*"toolchain": "\([^ "]*\).*/\1/p' "$VERUS_DIR/version.json")"
-STAMP="$VERUS_VERSION $VSTD_VERSION features=${VSTD_FEATURES[*]} edition=2021 $TARGET verify=$VERIFY"
+STAMP="$VERUS_VERSION dir=$VERUS_DIR $VSTD_VERSION features=${VSTD_FEATURES[*]} edition=2021 $TARGET verify=$VERIFY"
 
 if [ -f "$OUT/stamp" ] && [ "$(cat "$OUT/stamp")" = "$STAMP" ] && [ -x "$OUT/verus" ]; then
   echo "$OUT/verus"

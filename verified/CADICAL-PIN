@@ -1,0 +1,45 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; version
+# 2.1 only.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# The license can be found in the file `LICENSE` in the top level
+# directory of this repository.
+
+# The SAT solver CaDiCaL that CBMC runs (--external-sat-solver cadical) for
+# the EC618 families gc-ec618-page-realloc_commit and gc-ec618-thread-tags
+# of verified/cxx/annotated/run.sh and their mutants
+# (verified/cxx/annotated/mc-mutants/device.sh). Both require it: they run
+# the `cadical` in the directory verified/tools/cadical_pinned.sh locates
+# for this pin (a `cadical` whose `--version` is `version`, or one built
+# once from the source archive below into a cache shared by all worktrees,
+# after its SHA-256 is checked), and fail when it cannot be located; they
+# never fall back to CBMC's built-in solver. verified/README.md, "The
+# CaDiCaL pin".
+#
+# Which build of the solver runs does not change a verdict: a SAT solver's
+# answer (satisfiable or not) is a property of the formula CBMC writes; the
+# build (compiler, flags, version) changes only how long the answer takes.
+# The pin keeps the run times, and with them the gate's CPU-time limits,
+# what they were measured with (README of verified/cxx/annotated, "The
+# EC618 families' solver").
+#
+# One `key = value` per line; read by cadical_pinned.sh.
+version = 2.1.2
+# The source archive of the upstream tag rel-2.1.2 (arminbiere/cadical on
+# GitHub; the release has no assets, its source archive is the tag's): the
+# same bytes as the AUR package lean 4.27.0's download of it (its PKGBUILD's
+# sha256sums record this hash for codeload.github.com/.../rel-2.1.2, where
+# the URL below redirects), checked 2026-12-20.
+archive = cadical-rel-2.1.2.tar.gz
+sha256 = 292c2bb8d712d6d05fce3d3df63b922b8fa45e03974a79f7bae5bf68c284f131
+url = https://github.com/arminbiere/cadical/archive/refs/tags/rel-2.1.2.tar.gz
+# The archive's top-level directory (configure, makefile, src/).
+directory = cadical-rel-2.1.2

@@ -414,7 +414,8 @@ if command -v clang++ > /dev/null && rustup target list --installed 2> /dev/null
     fail "i686: the probes did not build"
   fi
 else
-  echo "note  no clang++ or no i686-unknown-linux-gnu Rust target: no comparison with the host's 32-bit layout"
+  # (Counted: the comparison is part of the check, not optional.)
+  skip "no clang++ or no i686-unknown-linux-gnu Rust target: no comparison with the host's 32-bit layout"
 fi
 
 # --- The targets. ------------------------------------------------------------------
