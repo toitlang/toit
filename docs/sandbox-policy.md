@@ -296,6 +296,17 @@ program. A value of 0 means unlimited. Defaults of the untrusted policy:
 | total CPU time (`cpu_budget_us`) | unlimited | unlimited | `Scheduler::tick` |
 | allowed-target set (`max_send_grants`) | 64 | 64 | `ProcessGroup::grant_send_to` |
 
+An allocation that does not fit in the heap quota after the collections
+fails where it is made: the program gets `OUT_OF_MEMORY` (from an
+instruction, or when not even the exception object fits) or
+`ALLOCATION_FAILED` (from a primitive), a catchable exception thrown at the
+allocation. Uncaught, it ends the program like any uncaught exception (exit
+value 1); nothing else is affected (tests/sandbox/quota-heap-uncaught-test.toit).
+A program at its quota must therefore not allocate outside a `catch` until
+it has released memory: whether a small object still fits there depends on
+the word size and the page layout (a list literal after a fill to the quota
+failed on the 32-bit host build only, try-finally-resource-test).
+
 The heap quota counts the heap's pages and the external memory charged to
 it: external strings and byte arrays, the finalizer nodes of `add_finalizer`
 (since branch proofs/uncharged-memory: 32 bytes each on 32-bit targets,
