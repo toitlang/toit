@@ -44,7 +44,11 @@
 //     deadline moves the clock there (other waiters may wake late).
 // Condition variables are modelled precisely: a waiter returns after a
 // signal sent while it waited, at its deadline, or on a counted spurious
-// wake-up (at most one per run), so a missing signal is seen. The counters
+// wake-up (at most one per run: more are equivalent, since the requesters'
+// deadlines are absolute from their call and continue_gc_hand_off changes
+// nothing until it gives up, and the serve's and the idle wait re-check
+// their conditions; the ESP32's condition variable has none), so a missing
+// signal is seen. The counters
 // start anywhere in their 32-bit range (wrap-around included); the clock
 // is a constant (a symbolic one multiplies the solver's time by ten; the
 // protocol only compares times with each other).
@@ -65,14 +69,19 @@
 //       finished (a ghost count of barrier takes), or, for a call that
 //       found the barrier held, after that collection finished; a call
 //       waits for the barrier's holder exactly when there is one;
-//   B3  such a call doesn't wait on once that collection has finished;
+//   B3  such a call doesn't wait on once that collection has finished; the
+//       serving thread doesn't wait once a collection released the barrier
+//       since its serve began;
 //   P7  wait bounds: GC_HAND_OFF_TOTAL_US from the call, TAKE_US while
 //       untaken; a give-up only at the deadline or at exit;
 //   G   a requester whose collection finished doesn't give up;
 //   L   no lost wake-up: a requester woken only by its deadline finds its
-//       collection unfinished;
+//       collection unfinished; the serving thread waits only while a
+//       collection holds the barrier (every release signals, so its wait
+//       ends);
 //   E   at exit (terminate_execution, a thread leaving its loop) a waiting
-//       requester is signalled;
+//       requester is signalled, and no requester waits again once the VM
+//       exits;
 //   P9  in place only on a scheduler thread, or (hosts) before the first
 //       one starts; at exit a thread that is no scheduler thread gets no
 //       collection;
@@ -210,12 +219,16 @@ static bool g_took;
 static uint32 serves_begun, serves_done;
 // The serving thread waits on gc_condition_ for the collection holding the barrier.
 static bool serve_waiting, serve_signalled;
+// A barrier release since the serve began (its gc() was called).
+static bool serve_released;
 static unsigned serve_waits;
 // Inside a serve (its collection, or its wait for the barrier): the steps
 // run there can't serve (InnerScheduler) and never nest deeper.
 static int depth;
 
 static void world_step();
+static void served_collection_step();
+static void check_invariants();
 
 void Locker::enter() {
   CXXV_ASSERT(this->mutex() == &scheduler_mutex && !held, "P1: the scheduler lock is taken by one thread at a time");
@@ -244,6 +257,7 @@ void Interpreter::preempt() {
 
 // A barrier release: the requests waiting for a collection see it.
 static void ghost_release(uint32 take) {
+  if (tm[0].phase == T_SERVING || tm[1].phase == T_SERVING) serve_released = true;
   for (int r = 0; r < REQUESTERS; r++) {
     RequesterModel& m = rm[r];
     if (m.phase != R_WAITING) continue;
@@ -332,6 +346,12 @@ void OS::wait(ConditionVariable* cv) {
   // leaving thread's signals): a bound for the model checker's unwinding of
   // serve_gc_request's loop.
   CXXV_ASSUME(serve_waits++ < 3);
+  // Every release of the barrier signals gc_condition_: a wait while it is
+  // free could last until some later collection of every process.
+  CXXV_ASSERT(scheduler.gc_cross_processes_, "L: the serving thread waits only while a collection holds the barrier");
+  // A collection that held the barrier since the serve began started after
+  // the requests it serves: once one has finished, the serve is done.
+  CXXV_ASSERT(!serve_released, "B3: the serving thread doesn't wait once a collection released the barrier since its serve began");
   held = false;
   serve_waiting = true;
   serve_signalled = false;
@@ -407,10 +427,17 @@ bool Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
   }
   CXXV_ASSERT(served > 0, "U: a scheduler thread serves only a collection that a waiting thread requested");
   serve_waits = 0;
+  serve_released = false;
   tm[t].phase = T_SERVING;
   g = G_PRE;
   unsigned steps = 0;
   depth++;
+  // gc() takes the lock and looks at the barrier at once (no step of the
+  // others before), or after some steps (a world step of the collection).
+  if (nondet_bool()) {
+    served_collection_step();
+    check_invariants();
+  }
   // Until the collection is done; the other actors may run after it
   // too (gc() releases its lock, then the serve takes it again).
   while (true) {
@@ -483,6 +510,7 @@ static void handle(int r, Scheduler::GcHandOffStep step, int64 wait_us, bool by_
       CXXV_ASSERT(h.cross || m.taken || now + wait_us <= h.start + Scheduler::GC_HAND_OFF_TAKE_US,
                   "P7: a request no scheduler thread has taken waits at most GC_HAND_OFF_TAKE_US");
       CXXV_ASSERT(!(h.cross && m.under_way_finished), "B3: a requester returns once the collection under way finished");
+      CXXV_ASSERT(!scheduler.has_exit_reason(), "E: a requester doesn't wait again once the VM exits");
       m.deadline = now + wait_us;
       m.signalled = false;
       m.exit_woken = false;

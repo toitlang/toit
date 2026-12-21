@@ -2888,6 +2888,11 @@ scheduler_gc_handoff() {
 # the first one starts).
 SCHEDULER_GC_HANDOFF_SERVE=(-DCXXV_HANDOFF_THREADS=2 -DCXXV_HANDOFF_SERVES=1 -DCXXV_HANDOFF_STEPS=2 -DCXXV_HANDOFF_INNER=2 --unwind 4)
 SCHEDULER_GC_HANDOFF_STEPS=(-DCXXV_HANDOFF_THREADS=2 -DCXXV_HANDOFF_ANY_COUNT -DCXXV_HANDOFF_SERVES=0 -DCXXV_HANDOFF_STEPS=8 --unwind 9)
+# scheduler-gc-handoff-second: one scheduler thread (the ESP32-C6), two
+# serves: a request posted during the first serve (while its collection
+# has not taken the barrier yet, or after it released it) is served by the
+# second. (Two threads: no verdict in 11 minutes.)
+SCHEDULER_GC_HANDOFF_SECOND=(-DCXXV_HANDOFF_THREADS=1 -DCXXV_HANDOFF_SERVES=2 -DCXXV_HANDOFF_STEPS=1 -DCXXV_HANDOFF_INNER=2 --unwind 4)
 # Larger bounds (the slow tier, model-check-jobs.sh): three steps around a
 # serve and three during each of its waits; two serves.
 SCHEDULER_GC_HANDOFF_LONG=(-DCXXV_HANDOFF_THREADS=2 -DCXXV_HANDOFF_SERVES=1 -DCXXV_HANDOFF_STEPS=3 -DCXXV_HANDOFF_INNER=3 --unwind 4)
@@ -2968,6 +2973,7 @@ spawn scheduler_gc_handoff scheduler-gc-handoff LP64 64 "${SCHEDULER_GC_HANDOFF_
 spawn scheduler_gc_handoff scheduler-gc-handoff ILP32 32 "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
 spawn scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64 "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
 spawn scheduler_gc_handoff scheduler-gc-handoff-steps ILP32 32 "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+spawn scheduler_gc_handoff scheduler-gc-handoff-second LP64 64 "${SCHEDULER_GC_HANDOFF_SECOND[@]}"
 spawn scheduler_gc_handoff scheduler-gc-handoff-long LP64 64 "${SCHEDULER_GC_HANDOFF_LONG[@]}"
 spawn scheduler_gc_handoff scheduler-gc-handoff-two LP64 64 "${SCHEDULER_GC_HANDOFF_TWO[@]}"
 spawn cpp_equivalence task-id-exhaustion LP64 64 task_id_exhaustion --unwind 2
