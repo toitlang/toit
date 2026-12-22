@@ -521,11 +521,7 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
     { Locker locker(mutex_);
       for (ProcessGroup* group : groups_) {
         for (Process* target : group->processes()) {
-          if (target->program() == null) continue;  // External process.
-          if (target->state() != Process::RUNNING && !target->idle_since_gc()) {
-            if (target->state() != Process::SUSPENDED_AWAITING_GC) {
-              gc_suspend_process(locker, target);
-            }
+          if (claim_gc_target(locker, target, doing_cross_process_gc)) {
             targets.append(target);
           }
         }
@@ -901,6 +897,19 @@ void Scheduler::update_priority(Locker& locker, Process* process, uint8 priority
     process->set_state(Process::IDLE);
     process_ready(locker, process);
   }
+}
+
+bool Scheduler::claim_gc_target(Locker& locker, Process* target, bool doing_cross_process_gc) {
+  if (target->program() == null) return false;  // External process.
+  if (target->idle_since_gc()) return false;
+  // Only one thread at a time does a cross-process GC, and the waiting processes
+  // stay suspended until it is done. Any other thread must leave them alone.
+  if (target->state() == Process::SUSPENDED_AWAITING_GC) return doing_cross_process_gc;
+  // A running process can't be collected, and a suspended one already belongs
+  // to a GC on another thread.
+  if (target->state() != Process::IDLE && target->state() != Process::SCHEDULED) return false;
+  gc_suspend_process(locker, target);
+  return true;
 }
 
 void Scheduler::gc_suspend_process(Locker& locker, Process* process) {
