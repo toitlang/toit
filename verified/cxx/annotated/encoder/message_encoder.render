@@ -157,7 +157,7 @@ fixpoint bool enc_ok(list<void *> objs, fixpoint(void *, oinfo) H, list<unsigned
 
 lemma void enc_ok_block(list<void *> objs, fixpoint(void *, oinfo) H, list<unsigned char> bs, list<eblock> xs, int tag, eblock x)
   requires (tag == TAG_STRING || tag == TAG_BYTE_ARRAY) &*& ekind(x) == (tag == TAG_STRING) &*& transferred(objs, H, x) == true;
-  ensures enc_ok(objs, H, bs, xs) ? enc_ok(objs, H, append(bs, cons(tag, nil)), append(xs, cons(x, nil))) == true : true;
+  ensures (!enc_ok(objs, H, bs, xs) || enc_ok(objs, H, append(bs, cons(tag, nil)), append(xs, cons(x, nil)))) == true;
 {
   if (enc_ok(objs, H, bs, xs)) {
     fmt_block(bs, map(ekind, xs), tag);
@@ -207,6 +207,52 @@ lemma void encoder_unreserve(MessageEncoder *e)
   open enc_tables(e, 1);
   close enc_tables(e, 0);
   close encoder(e, ids);
+}
+
+// The values that refer to no block, as steps of the invariant (each lemma
+// makes the case distinction inside, so that the functions' proofs do not):
+// a tag alone; a tag and a cardinal; a tag, a length and that many bytes; a
+// tag and eight bytes.
+lemma void step_tag(list<unsigned char> bs, list<bool> ks, int tag)
+  requires tag == TAG_NULL || tag == TAG_TRUE || tag == TAG_FALSE;
+  ensures (!fmt_at(bs, ks, m_tag) || fmt_at(append(bs, cons(tag, nil)), ks, m_tag)) == true;
+{
+  if (fmt_at(bs, ks, m_tag)) fmt_tag(bs, ks, tag);
+}
+
+lemma void step_card(list<unsigned char> bs, list<bool> ks, int tag, list<unsigned char> bs2, int v)
+  requires (tag == TAG_POSITIVE_SMI || tag == TAG_NEGATIVE_SMI || tag == TAG_ARRAY || tag == TAG_MAP) &*&
+           grown(append(bs, cons(tag, nil)), bs2) == true &*& card_whole(false, added(append(bs, cons(tag, nil)), bs2), v) == true;
+  ensures (!fmt_at(bs, ks, m_tag) || fmt_at(bs2, ks, m_tag)) == true;
+{
+  if (fmt_at(bs, ks, m_tag)) {
+    fmt_tag(bs, ks, tag);
+    fmt_card(append(bs, cons(tag, nil)), ks, false, added(append(bs, cons(tag, nil)), bs2), v);
+  }
+}
+
+lemma void step_inline(list<unsigned char> bs, list<bool> ks, int tag, list<unsigned char> bs2, list<unsigned char> bs3, int v)
+  requires (tag == TAG_STRING_INLINE || tag == TAG_BYTE_ARRAY_INLINE) &*&
+           grown(append(bs, cons(tag, nil)), bs2) == true &*& card_whole(true, added(append(bs, cons(tag, nil)), bs2), v) == true &*&
+           grown(bs2, bs3) == true &*& length(added(bs2, bs3)) == v;
+  ensures (!fmt_at(bs, ks, m_tag) || fmt_at(bs3, ks, m_tag)) == true;
+{
+  if (fmt_at(bs, ks, m_tag)) {
+    fmt_tag(bs, ks, tag);
+    fmt_card(append(bs, cons(tag, nil)), ks, true, added(append(bs, cons(tag, nil)), bs2), v);
+    fmt_raw(bs2, ks, added(bs2, bs3));
+  }
+}
+
+lemma void step_raw(list<unsigned char> bs, list<bool> ks, int tag, list<unsigned char> bs2)
+  requires (tag == TAG_DOUBLE || tag == TAG_LARGE_INTEGER) &*&
+           grown(append(bs, cons(tag, nil)), bs2) == true &*& length(added(append(bs, cons(tag, nil)), bs2)) == 8;
+  ensures (!fmt_at(bs, ks, m_tag) || fmt_at(bs2, ks, m_tag)) == true;
+{
+  if (fmt_at(bs, ks, m_tag)) {
+    fmt_tag(bs, ks, tag);
+    fmt_raw(append(bs, cons(tag, nil)), ks, added(append(bs, cons(tag, nil)), bs2));
+  }
 }
 
 // Every byte array's content length is in [0, MAX_BLOB].
@@ -624,7 +670,7 @@ MessageEncoder::MessageEncoder(Process* process, uint8* buffer, word size, unsig
                [?f]heap(?objs, ?H) &*& good(objs, object) == true; @*/
   /*@ ensures encoder(self, ids) &*& self->nesting_ |-> 0 &*& [f]heap(objs, H) &*&
               // Success: the finished message, which the invariant describes.
-              (result ? enc_done(self, b, m, cap, ?bs1, ?xs1) &*& (enc_ok(objs, H, bs, xs) ? enc_ok(objs, H, bs1, xs1) == true : true) :
+              (result ? enc_done(self, b, m, cap, ?bs1, ?xs1) &*& (!(enc_ok(objs, H, bs, xs)) || enc_ok(objs, H, bs1, xs1)) == true :
                  enc_out(self, b, m, cap, _, _, _, _)); @*/
   {
     ASSERT(!encoding_tison());
@@ -654,7 +700,7 @@ bool MessageEncoder::reserve_external()
 bool MessageEncoder::encode_copy(Object* object, int tag)
 /*@ requires encoder(self, ?ids) &*& enc_out(self, ?b, ?m, ?cap, ?bs, ?xs, ?c, ?x) &*& c + x <= MESSAGING_ENCODING_MAX_SIZE &*&
              [?f]heap(?objs, ?H) &*& good(objs, object) == true &*& (tag == TAG_STRING || tag == TAG_BYTE_ARRAY); @*/
-//@ ensures encoder(self, ids) &*& enc_out(self, b, m, cap, ?bs1, ?xs1, ?c1, ?x1) &*& c <= c1 &*& (result && enc_ok(objs, H, bs, xs) ? enc_ok(objs, H, bs1, xs1) == true : true) &*& [f]heap(objs, H);
+//@ ensures encoder(self, ids) &*& enc_out(self, b, m, cap, ?bs1, ?xs1, ?c1, ?x1) &*& c <= c1 &*& (!(result && enc_ok(objs, H, bs, xs)) || enc_ok(objs, H, bs1, xs1)) == true &*& [f]heap(objs, H);
 {
   ASSERT(tag == TAG_STRING || tag == TAG_BYTE_ARRAY);
   ASSERT(TAG_STRING_INLINE == TAG_STRING + 1);
@@ -714,7 +760,6 @@ bool MessageEncoder::encode_copy(Object* object, int tag)
     write_uint8(tag + 1);
     write_cardinal(length);
     //@ assert enc_out(self, b, m, cap, ?bs2, xs, _, x);
-    //@ if (enc_ok(objs, H, bs, xs)) { fmt_tag(bs, map(ekind, xs), tag + 1); fmt_card(append(bs, cons(tag + 1, nil)), map(ekind, xs), true, added(append(bs, cons(tag + 1, nil)), bs2), length); }
     //@ heap_holes_open();
     //@ blob_take(bl);
     //@ if (a != base) uchars_split(base, (uword)a - (uword)base);
@@ -722,7 +767,7 @@ bool MessageEncoder::encode_copy(Object* object, int tag)
     //@ uchars_to_chars(a);
     write_bytes(source, length);
     //@ assert enc_out(self, b, m, cap, ?bs3, xs, _, x);
-    //@ if (enc_ok(objs, H, bs, xs)) fmt_raw(bs2, map(ekind, xs), added(bs2, bs3));
+    //@ step_inline(bs, map(ekind, xs), tag + 1, bs2, bs3, length);
     //@ chars_to_uchars(a);
     //@ uchars_join(a);
     //@ if (a != base) uchars_join(base);
@@ -795,7 +840,7 @@ bool MessageEncoder::encode_copy(Object* object, int tag)
 bool MessageEncoder::encode_byte_array(ByteArray* object)
 /*@ requires encoder(self, ?ids) &*& enc_out(self, ?b, ?m, ?cap, ?bs, ?xs, ?c, ?x) &*& c + x <= MESSAGING_ENCODING_MAX_SIZE &*&
              [?f]heap(?objs, ?H) &*& has_tag(H, object, BYTE_ARRAY_TAG) == true &*& mem(object, objs) == true; @*/
-//@ ensures encoder(self, ids) &*& enc_out(self, b, m, cap, ?bs1, ?xs1, ?c1, ?x1) &*& c <= c1 &*& (result && enc_ok(objs, H, bs, xs) ? enc_ok(objs, H, bs1, xs1) == true : true) &*& [f]heap(objs, H);
+//@ ensures encoder(self, ids) &*& enc_out(self, b, m, cap, ?bs1, ?xs1, ?c1, ?x1) &*& c <= c1 &*& (!(result && enc_ok(objs, H, bs, xs)) || enc_ok(objs, H, bs1, xs1)) == true &*& [f]heap(objs, H);
 {
   if (encoding_tison() || !object->has_owned_external_memory()) {
     return encode_copy(object, TAG_BYTE_ARRAY);
@@ -899,7 +944,7 @@ bool TisonEncoder::encode(Object* object)
 @render src/messaging.cc toit::MessageEncoder::encode_any
 bool MessageEncoder::encode_any(Object* object)
 //@ requires encoder(self, ?ids) &*& enc_out(self, ?b, ?m, ?cap, ?bs, ?xs, ?c, ?x) &*& self->nesting_ |-> ?n &*& 0 <= n &*& n <= MESSAGING_ENCODING_MAX_NESTING &*& [?f]heap(?objs, ?H) &*& good(objs, object) == true;
-//@ ensures encoder(self, ids) &*& enc_out(self, b, m, cap, ?bs1, ?xs1, ?c1, ?x1) &*& c <= c1 &*& (result && enc_ok(objs, H, bs, xs) ? enc_ok(objs, H, bs1, xs1) == true : true) &*& self->nesting_ |-> n &*& [f]heap(objs, H);
+//@ ensures encoder(self, ids) &*& enc_out(self, b, m, cap, ?bs1, ?xs1, ?c1, ?x1) &*& c <= c1 &*& (!(result && enc_ok(objs, H, bs, xs)) || enc_ok(objs, H, bs1, xs1)) == true &*& self->nesting_ |-> n &*& [f]heap(objs, H);
 {
   NestingTracker tracking(&nesting_);
   if (nesting_ > MESSAGING_ENCODING_MAX_NESTING) {
@@ -947,15 +992,15 @@ bool MessageEncoder::encode_any(Object* object)
     }
   } else if (object == program->null_object()) {
     write_uint8(TAG_NULL);
-    //@ if (enc_ok(objs, H, bs, xs)) fmt_tag(bs, map(ekind, xs), TAG_NULL);
+    //@ step_tag(bs, map(ekind, xs), TAG_NULL);
     return true;
   } else if (object == program->true_object()) {
     write_uint8(TAG_TRUE);
-    //@ if (enc_ok(objs, H, bs, xs)) fmt_tag(bs, map(ekind, xs), TAG_TRUE);
+    //@ step_tag(bs, map(ekind, xs), TAG_TRUE);
     return true;
   } else if (object == program->false_object()) {
     write_uint8(TAG_FALSE);
-    //@ if (enc_ok(objs, H, bs, xs)) fmt_tag(bs, map(ekind, xs), TAG_FALSE);
+    //@ step_tag(bs, map(ekind, xs), TAG_FALSE);
     return true;
   } else if (is_byte_array(object)) {
     return encode_byte_array(ByteArray::cast(object));
@@ -963,7 +1008,7 @@ bool MessageEncoder::encode_any(Object* object)
     write_uint8(TAG_DOUBLE);
     write_uint64(bit_cast<uint64>(Double::cast(object)->value()));
     //@ assert enc_out(self, b, m, cap, ?bs2, xs, _, x);
-    //@ if (enc_ok(objs, H, bs, xs)) { fmt_tag(bs, map(ekind, xs), TAG_DOUBLE); fmt_raw(append(bs, cons(TAG_DOUBLE, nil)), map(ekind, xs), added(append(bs, cons(TAG_DOUBLE, nil)), bs2)); }
+    //@ step_raw(bs, map(ekind, xs), TAG_DOUBLE, bs2);
     return true;
   } else if (is_string(object)) {
     return encode_copy(object, TAG_STRING);
@@ -974,7 +1019,7 @@ bool MessageEncoder::encode_any(Object* object)
     write_uint8(TAG_LARGE_INTEGER);
     write_uint64(bit_cast<uint64>(LargeInteger::cast(object)->value()));
     //@ assert enc_out(self, b, m, cap, ?bs2, xs, _, x);
-    //@ if (enc_ok(objs, H, bs, xs)) { fmt_tag(bs, map(ekind, xs), TAG_LARGE_INTEGER); fmt_raw(append(bs, cons(TAG_LARGE_INTEGER, nil)), map(ekind, xs), added(append(bs, cons(TAG_LARGE_INTEGER, nil)), bs2)); }
+    //@ step_raw(bs, map(ekind, xs), TAG_LARGE_INTEGER, bs2);
     return true;
   } else if (is_heap_object(object)) {
     if (!encoding_tison()) {
@@ -988,26 +1033,26 @@ bool MessageEncoder::encode_any(Object* object)
 void MessageEncoder::encode_smi(Object* object)
 //@ requires enc_out(self, ?b, ?m, ?cap, ?bs, ?xs, ?c, ?x) &*& c + x <= MESSAGING_ENCODING_MAX_SIZE &*& is_smi_w((uword)object) == true;
 /*@ ensures enc_out(self, b, m, cap, ?bs1, xs, ?c1, x) &*& c < c1 &*&
-            (fmt_at(bs, map(ekind, xs), m_tag) ? fmt_at(bs1, map(ekind, xs), m_tag) == true : true); @*/
+            (!fmt_at(bs, map(ekind, xs), m_tag) || fmt_at(bs1, map(ekind, xs), m_tag)) == true; @*/
 {
   word value = Smi::value(object);
   if (value >= 0) {
     write_uint8(TAG_POSITIVE_SMI);
     write_cardinal(value);
     //@ assert enc_out(self, b, m, cap, ?bs2, xs, _, x);
-    //@ if (fmt_at(bs, map(ekind, xs), m_tag)) { fmt_tag(bs, map(ekind, xs), TAG_POSITIVE_SMI); fmt_card(append(bs, cons(TAG_POSITIVE_SMI, nil)), map(ekind, xs), false, added(append(bs, cons(TAG_POSITIVE_SMI, nil)), bs2), value); }
+    //@ step_card(bs, map(ekind, xs), TAG_POSITIVE_SMI, bs2, value);
   } else {
     write_uint8(TAG_NEGATIVE_SMI);
     write_cardinal(-value);
     //@ assert enc_out(self, b, m, cap, ?bs2, xs, _, x);
-    //@ if (fmt_at(bs, map(ekind, xs), m_tag)) { fmt_tag(bs, map(ekind, xs), TAG_NEGATIVE_SMI); fmt_card(append(bs, cons(TAG_NEGATIVE_SMI, nil)), map(ekind, xs), false, added(append(bs, cons(TAG_NEGATIVE_SMI, nil)), bs2), -value); }
+    //@ step_card(bs, map(ekind, xs), TAG_NEGATIVE_SMI, bs2, -value);
   }
 }
 
 @render src/messaging.cc toit::MessageEncoder::encode_array
 bool MessageEncoder::encode_array(Array* object, word from, word to)
 //@ requires encoder(self, ?ids) &*& enc_out(self, ?b, ?m, ?cap, ?bs, ?xs, ?c, ?x) &*& c + x <= MESSAGING_ENCODING_MAX_SIZE &*& self->nesting_ |-> ?n &*& 0 <= n &*& n <= MESSAGING_ENCODING_MAX_NESTING &*& [?f]heap(?objs, ?H) &*& mem(object, objs) == true &*& has_tag(H, object, ARRAY_TAG) == true &*& smi_range(from) == true &*& smi_range(to) == true;
-//@ ensures encoder(self, ids) &*& enc_out(self, b, m, cap, ?bs1, ?xs1, ?c1, ?x1) &*& c <= c1 &*& (result && enc_ok(objs, H, bs, xs) ? enc_ok(objs, H, bs1, xs1) == true : true) &*& self->nesting_ |-> n &*& [f]heap(objs, H);
+//@ ensures encoder(self, ids) &*& enc_out(self, b, m, cap, ?bs1, ?xs1, ?c1, ?x1) &*& c <= c1 &*& (!(result && enc_ok(objs, H, bs, xs)) || enc_ok(objs, H, bs1, xs1)) == true &*& self->nesting_ |-> n &*& [f]heap(objs, H);
 {
   if (from < 0 || from > to || to > object->length()) return false;
   // The receiver can't decode an array longer than a process heap holds (a
@@ -1016,9 +1061,9 @@ bool MessageEncoder::encode_array(Array* object, word from, word to)
   write_uint8(TAG_ARRAY);
   write_cardinal(to - from);
   //@ assert enc_out(self, b, m, cap, ?bs2, xs, _, x);
-  //@ if (fmt_at(bs, map(ekind, xs), m_tag)) { fmt_tag(bs, map(ekind, xs), TAG_ARRAY); fmt_card(append(bs, cons(TAG_ARRAY, nil)), map(ekind, xs), false, added(append(bs, cons(TAG_ARRAY, nil)), bs2), to - from); }
+  //@ step_card(bs, map(ekind, xs), TAG_ARRAY, bs2, to - from);
   for (word i = from; i < to; i++)
-  //@ invariant encoder(self, ids) &*& enc_out(self, b, m, cap, ?bsi, ?xsi, ?ci, ?xi) &*& (enc_ok(objs, H, bs, xs) ? enc_ok(objs, H, bsi, xsi) == true : true) &*& c <= ci &*& self->nesting_ |-> n &*& [f]heap(objs, H) &*& from <= i &*& to <= o_len(H(object));
+  //@ invariant encoder(self, ids) &*& enc_out(self, b, m, cap, ?bsi, ?xsi, ?ci, ?xi) &*& (!(enc_ok(objs, H, bs, xs)) || enc_ok(objs, H, bsi, xsi)) == true &*& c <= ci &*& self->nesting_ |-> n &*& [f]heap(objs, H) &*& from <= i &*& to <= o_len(H(object));
   {
     if (!encode_any(object->at(i))) return false;
   }
@@ -1028,7 +1073,7 @@ bool MessageEncoder::encode_array(Array* object, word from, word to)
 @render src/messaging.cc toit::MessageEncoder::encode_list_slice
 bool MessageEncoder::encode_list_slice(Instance* instance)
 //@ requires encoder(self, ?ids) &*& enc_out(self, ?b, ?m, ?cap, ?bs, ?xs, ?c, ?x) &*& c + x <= MESSAGING_ENCODING_MAX_SIZE &*& self->nesting_ |-> ?n &*& 0 <= n &*& n <= MESSAGING_ENCODING_MAX_NESTING &*& [?f]heap(?objs, ?H) &*& mem(instance, objs) == true &*& has_tag(H, instance, INSTANCE_TAG) == true &*& header_cid(o_hw(H(instance))) == list_slice_cid(ids);
-//@ ensures encoder(self, ids) &*& enc_out(self, b, m, cap, ?bs1, ?xs1, ?c1, ?x1) &*& c <= c1 &*& (result && enc_ok(objs, H, bs, xs) ? enc_ok(objs, H, bs1, xs1) == true : true) &*& self->nesting_ |-> n &*& [f]heap(objs, H);
+//@ ensures encoder(self, ids) &*& enc_out(self, b, m, cap, ?bs1, ?xs1, ?c1, ?x1) &*& c <= c1 &*& (!(result && enc_ok(objs, H, bs, xs)) || enc_ok(objs, H, bs1, xs1)) == true &*& self->nesting_ |-> n &*& [f]heap(objs, H);
 {
   //@ encoder_facts(self);
   //@ heap_facts(instance);
@@ -1062,7 +1107,7 @@ bool MessageEncoder::encode_list_slice(Instance* instance)
 @render src/messaging.cc toit::MessageEncoder::encode_list
 bool MessageEncoder::encode_list(Instance* instance, word from, word to)
 //@ requires encoder(self, ?ids) &*& enc_out(self, ?b, ?m, ?cap, ?bs, ?xs, ?c, ?x) &*& c + x <= MESSAGING_ENCODING_MAX_SIZE &*& self->nesting_ |-> ?n &*& 0 <= n &*& n <= MESSAGING_ENCODING_MAX_NESTING &*& [?f]heap(?objs, ?H) &*& mem(instance, objs) == true &*& has_tag(H, instance, INSTANCE_TAG) == true &*& header_cid(o_hw(H(instance))) == list_cid(ids) &*& smi_range(from) == true &*& smi_range(to) == true;
-//@ ensures encoder(self, ids) &*& enc_out(self, b, m, cap, ?bs1, ?xs1, ?c1, ?x1) &*& c <= c1 &*& (result && enc_ok(objs, H, bs, xs) ? enc_ok(objs, H, bs1, xs1) == true : true) &*& self->nesting_ |-> n &*& [f]heap(objs, H);
+//@ ensures encoder(self, ids) &*& enc_out(self, b, m, cap, ?bs1, ?xs1, ?c1, ?x1) &*& c <= c1 &*& (!(result && enc_ok(objs, H, bs, xs)) || enc_ok(objs, H, bs1, xs1)) == true &*& self->nesting_ |-> n &*& [f]heap(objs, H);
 {
   //@ encoder_facts(self);
   //@ heap_facts(instance);
@@ -1092,7 +1137,7 @@ bool MessageEncoder::encode_list(Instance* instance, word from, word to)
 @render src/messaging.cc toit::MessageEncoder::encode_map
 bool MessageEncoder::encode_map(Instance* instance)
 //@ requires encoder(self, ?ids) &*& enc_out(self, ?b, ?m, ?cap, ?bs, ?xs, ?c, ?x) &*& c + x <= MESSAGING_ENCODING_MAX_SIZE &*& self->nesting_ |-> ?n &*& 0 <= n &*& n <= MESSAGING_ENCODING_MAX_NESTING &*& [?f]heap(?objs, ?H) &*& mem(instance, objs) == true &*& has_tag(H, instance, INSTANCE_TAG) == true &*& header_cid(o_hw(H(instance))) == map_cid(ids);
-//@ ensures encoder(self, ids) &*& enc_out(self, b, m, cap, ?bs1, ?xs1, ?c1, ?x1) &*& c <= c1 &*& (result && enc_ok(objs, H, bs, xs) ? enc_ok(objs, H, bs1, xs1) == true : true) &*& self->nesting_ |-> n &*& [f]heap(objs, H);
+//@ ensures encoder(self, ids) &*& enc_out(self, b, m, cap, ?bs1, ?xs1, ?c1, ?x1) &*& c <= c1 &*& (!(result && enc_ok(objs, H, bs, xs)) || enc_ok(objs, H, bs1, xs1)) == true &*& self->nesting_ |-> n &*& [f]heap(objs, H);
 {
   write_uint8(TAG_MAP);
 
@@ -1112,7 +1157,7 @@ bool MessageEncoder::encode_map(Instance* instance)
 
   write_cardinal(size);
   //@ assert enc_out(self, b, m, cap, ?bs2, xs, _, x);
-  //@ if (fmt_at(bs, map(ekind, xs), m_tag)) { fmt_tag(bs, map(ekind, xs), TAG_MAP); fmt_card(append(bs, cons(TAG_MAP, nil)), map(ekind, xs), false, added(append(bs, cons(TAG_MAP, nil)), bs2), size); }
+  //@ step_card(bs, map(ekind, xs), TAG_MAP, bs2, size);
   if (size == 0) return true;
   word limit = -1;
   Smi* class_id = backing->class_id();
@@ -1151,7 +1196,7 @@ bool MessageEncoder::encode_map(Instance* instance)
   }
   word count = 0;
   for (word i = 0; count < size && i + 1 < limit; i += 2)
-  //@ invariant encoder(self, ids) &*& enc_out(self, b, m, cap, ?bsi, ?xsi, ?ci, ?xi) &*& (enc_ok(objs, H, bs, xs) ? enc_ok(objs, H, bsi, xsi) == true : true) &*& c <= ci &*& self->nesting_ |-> n &*& [f]heap(objs, H) &*& 0 <= i &*& i <= o_len(H(array)) + 1 &*& 0 <= count &*& count <= size &*& limit <= o_len(H(array));
+  //@ invariant encoder(self, ids) &*& enc_out(self, b, m, cap, ?bsi, ?xsi, ?ci, ?xi) &*& (!(enc_ok(objs, H, bs, xs)) || enc_ok(objs, H, bsi, xsi)) == true &*& c <= ci &*& self->nesting_ |-> n &*& [f]heap(objs, H) &*& 0 <= i &*& i <= o_len(H(array)) + 1 &*& 0 <= count &*& count <= size &*& limit <= o_len(H(array));
   {
     Object* key = array->at(i);
     Object* value = array->at(i + 1);

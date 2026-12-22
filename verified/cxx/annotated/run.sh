@@ -3414,6 +3414,22 @@ mutant encoder-cardinal-shift encoder/message_encoder.render src/messaging.cc "C
   "    value >>= 7;" "    value >>= 6;"
 mutant encoder-uint32-width encoder/message_encoder.render src/messaging.cc "Cannot prove|No matching" "" \
   "write_bytes(&value, sizeof(uint32));" "write_bytes(&value, sizeof(uint64));"
+# What the receiver relies on (model/message_format.h; the decoder makes
+# strings and byte arrays over the blocks, of the table's lengths): a
+# string's copy without its terminator (the byte stays unwritten); its
+# block without the byte for it; a copy one byte short; the table's length
+# one more than the block has; a string's block entered as a byte array's
+# (and with it any tag that is not the block's).
+mutant encoder-string-unterminated encoder/message_encoder.render src/messaging.cc "No matching|Cannot prove" "" \
+  "    if (extra != 0) static_cast<uint8*>(data)[length] = 0;\n" ""
+mutant encoder-string-no-extra encoder/message_encoder.render src/messaging.cc "No matching|Cannot prove" "" \
+  "int extra = (tag == TAG_STRING) ? 1 : 0;" "int extra = 0;"
+mutant encoder-copy-short encoder/message_encoder.render src/messaging.cc "No matching|Cannot prove" "" \
+  "memcpy(data, source, length);" "memcpy(data, source, length - 1);"
+mutant encoder-table-length encoder/message_encoder.render src/messaging.cc "No matching|Cannot prove" "" \
+  "uint32 block_length = static_cast<uint32>(length);" "uint32 block_length = static_cast<uint32>(length + 1);"
+mutant encoder-block-tag encoder/message_encoder.render src/messaging.cc "No matching|Cannot prove" "" \
+  "  write_block(tag, data, length);" "  write_block(TAG_BYTE_ARRAY, data, length);"
 entry ipc-map-traversal       pass "" encoder/ipc_map.gen.c
 mutant ipc-map-traversal-value encoder/ipc_map.render src/messaging.cc 'map_prefix|failed_pair' "" \
     'Object* value = array->at(i + 1);' 'Object* value = array->at(i);'
@@ -3432,6 +3448,29 @@ mutant ipc-array-traversal-repeat encoder/ipc_array.render src/messaging.cc 'nth
     'if (!encode_any(object->at(i))) return false;' 'if (!encode_any(object->at(from))) return false;'
 # The bound of write_cardinal's bytes (encoder/cardinal.h), with Z3.
 entry cardinal              pass "" encoder/cardinal.c -prover z3v4.5
+
+# The format of an inter-process message, shared by the encoder, the sender
+# and the decoder (model/message_format.h): the grammar's lemmas and the
+# link msg_made (a finished message is the whole message the decoder is
+# proved for). Each width over its own renderings.
+spawn entry_run LP64 message-format pass "" model/message_format.c -I "$ANNOTATED_DIR/model"
+defer entry_run ILP32 message-format pass "" model/message_format.c -I "$GEN32/model"
+# What the strengthened contracts of allocate_external_string and
+# allocate_external_byte_array ask of the block (decoder/external_blocks.h):
+# a written block of the right size is accepted, and nothing less. The first
+# two failing ones verified before (proofs of concept of the review of
+# core/string-content).
+block_test() {
+  [ "$TIER" = fast ] || return 0
+  [ "$2" = fail ] && echo "$1" >> "$JOBS/negative-names"
+  spawn entry_run LP64 "$@" -I "$ANNOTATED_DIR/decoder"
+  defer entry_run ILP32 "$@" -I "$GEN32/decoder"
+}
+block_test external-string             pass "" decoder/external_string.c
+block_test external-string-unwritten   fail "No matching heap chunks: uchars" decoder/negative_unwritten_string.c
+block_test external-string-beyond-block fail "Cannot prove block_bytes\(4999, true\) <= 10" decoder/negative_length_beyond_block.c
+block_test external-string-no-terminator fail "Cannot prove block_bytes\(5000, true\) <= 5000" decoder/negative_no_terminator.c
+block_test external-byte-array-beyond-block fail "Cannot prove block_bytes\(5001, false\) <= 5000" decoder/negative_byte_array_beyond_block.c
 
 # 4. Reverted bugs. f708ad5d (message encoder bounds):
 # - encode_array with only the release-dropped ASSERT(from <= to): the
@@ -3529,6 +3568,13 @@ mutant decoder-uint64-bound decoder/message_decoder.render src/messaging.cc "8 \
 # mutant's src/): the byte at the end of the input is read.
 mutant decoder-uint8-bound decoder/message_decoder.render src/messaging.h "No matching|uchars|cap" "$DEC_OPTS" \
   "return (cursor < size_) ? buffer_[cursor] : 0;" "return (cursor <= size_) ? buffer_[cursor] : 0;"
+# The blocks (decoder/external_blocks.h): a byte array's block made a
+# string (no terminator: a read, and maybe a write, past the block), a
+# length one more than the table's.
+mutant decoder-block-kind decoder/message_decoder.render src/messaging.cc "at_block" "$DEC_OPTS" \
+  "case TAG_BYTE_ARRAY:\n      return decode_byte_array(false);" "case TAG_BYTE_ARRAY:\n      return decode_string(false);"
+mutant decoder-block-length decoder/message_decoder.render src/messaging.cc "msg_block|Cannot prove|No matching" "$DEC_OPTS" \
+  "  *length = block_length;" "  *length = block_length + 1;"
 # read_cardinal_64: without the size check (#3362) the shift is
 # undefined; without the digit check (wave 3) the sum wraps.
 mutant decoder-cardinal-shift decoder/message_decoder.render src/messaging.cc "shift|7 \* k|digit|overflow" "$DEC_OPTS" \
@@ -3867,7 +3913,7 @@ mutant sender-block-length sender/external_send.render src/messaging.cc "Cannot 
 mutant sender-free-callers-data sender/external_send.render src/messaging.cc "block|No matching|Cannot prove" "$SEND_OPTS" \
   "ExternalSystemMessageHandler::send_(int pid, int type, void* data, word length, bool free_on_failure)@@    if (free_on_failure) free(data);" \
   "    free(data);" \
-  "SIDECAR::    if (free_on_failure) /*@ open block(data); @*/ free(data);" "    /*@ open block(data); @*/ free(data);"
+  "SIDECAR::    if (free_on_failure) /*@ { open block(length)(data); msg_block_open(data); } @*/ free(data);" "    /*@ { open block(length)(data); msg_block_open(data); } @*/ free(data);"
 # A failed send without free_on_failure deletes the message with its
 # buffer: the deletion frees the data the caller still owns.
 mutant sender-delete-with-buffer sender/external_send.render src/messaging.cc "sys_msg|No matching|Cannot prove" "$SEND_OPTS" \
@@ -3883,6 +3929,9 @@ mutant sender-reserve-external-limit sender/external_send.render src/messaging.c
   "if (externals_count_ >= MESSAGING_ENCODING_MAX_EXTERNALS) {" "if (externals_count_ > MESSAGING_ENCODING_MAX_EXTERNALS) {"
 mutant sender-finish-table sender/external_send.render src/messaging.cc "Cannot prove" "$SEND_OPTS" \
   "blocks_ != table_size_)" "blocks_ > table_size_)"
+# The data entered as a string's block: it has no terminator.
+mutant sender-block-tag sender/external_send.render src/messaging.cc "Cannot prove|No matching" "$SEND_OPTS" \
+  "MessageEncoder::encode_bytes_external(void* data, word length, bool free_on_failure)@@  write_block(TAG_BYTE_ARRAY, data, length);" "  write_block(TAG_STRING, data, length);"
 mutant sender-block-table-index sender/external_send.render src/messaging.cc "Cannot prove|No matching|bounds" "$SEND_OPTS" \
   "if (index < table_size_) {" "if (index <= table_size_) {"
 

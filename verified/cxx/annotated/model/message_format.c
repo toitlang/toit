@@ -3,7 +3,7 @@
 // The proofs of message_format.h (run.sh: `message-format`, LP64 and
 // ILP32).
 
-#include "message_format.h"
+#include <message_format.h>
 
 /*@
 lemma void mrun_append(mst s, list<unsigned char> xs, list<unsigned char> ys)
