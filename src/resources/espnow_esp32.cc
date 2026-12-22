@@ -327,7 +327,7 @@ EspNowResource::~EspNowResource() {
       esp_wifi_stop();
       [[fallthrough]];
     case State::WIFI_INITTED:
-      esp_wifi_deinit();
+      wifi_driver_deinit();
       [[fallthrough]];
     case State::POOL_ALLOCATED:
       delete datagram_pool;
@@ -363,7 +363,7 @@ Object* EspNowResource::init(Process* process,
   }
 
   wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-  esp_err_t err = esp_wifi_init(&cfg);
+  esp_err_t err = wifi_driver_init(&cfg);
   if (err != ESP_OK) return Primitive::os_error(err, process);
   state_ = State::WIFI_INITTED;
 
@@ -373,7 +373,8 @@ Object* EspNowResource::init(Process* process,
   err = esp_wifi_set_mode(WIFI_MODE_STA);
   if (err != ESP_OK) return Primitive::os_error(err, process);
 
-  err = esp_wifi_start();
+  if (!wifi_driver_start_memory_available()) FAIL(MALLOC_FAILED);
+  err = wifi_driver_start();
   if (err != ESP_OK) return Primitive::os_error(err, process);
   state_ = State::WIFI_STARTED;
 
