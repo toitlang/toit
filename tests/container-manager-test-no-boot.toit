@@ -1,0 +1,95 @@
+// Copyright (C) 2026 Toit contributors.
+// Use of this source code is governed by a Zero-Clause BSD license that can
+// be found in the tests/LICENSE file.
+
+// Tests the bookkeeping of the system's container manager.
+
+import expect show *
+import uuid
+
+import ..system.containers
+import ..system.flash.registry
+import ..system.services
+
+class TestImage extends ContainerImage:
+  static next-pid_/int := 100_000
+
+  id/uuid.Uuid
+  spawn-fails/bool := false
+
+  constructor manager/ContainerManager name/string:
+    id = uuid.Uuid.uuid5 "container-manager-test" name
+    super manager
+    manager.register-image this
+
+  spawn container/Container arguments/any -> int:
+    if spawn-fails: throw "OUT_OF_MEMORY"
+    return next-pid_++
+
+  stop-all -> none:
+    manager.on-image-stop-all_ this
+
+  delete -> none:
+    stop-all
+    manager.unregister-image id
+
+terminate manager/ContainerManager container/Container -> none:
+  container.pids_.to-list.do: | pid/int |
+    manager.on-message SYSTEM-TERMINATED_ container.id pid 0
+
+main:
+  manager := ContainerManager FlashRegistry.scan SystemServiceManager
+  system-image := TestImage manager "system"
+  manager.register-system-image system-image
+  system-image.load.start
+
+  test-normal-exit manager
+  test-failed-start manager
+  test-uninstall manager
+  exit 0  // The installed service providers keep the process alive.
+
+test-normal-exit manager/ContainerManager:
+  image := TestImage manager "normal-exit"
+  first := image.load
+  first.start
+  second := image.load
+  second.start
+  terminate manager first
+  expect-equals 1 (manager.containers-by-image_.get image.id).size
+  terminate manager second
+  // A container that ended isn't kept alive.
+  expect-not (manager.containers-by-image_.contains image.id)
+  expect-equals 1 manager.containers-by-id_.size
+
+test-failed-start manager/ContainerManager:
+  image := TestImage manager "failed-start"
+  running := image.load
+  running.start
+  image.spawn-fails = true
+  container := image.load
+  expect-throw "OUT_OF_MEMORY": container.start
+  // Only the system and the running container are left.
+  expect-equals 2 manager.containers-by-id_.size
+  // The start can be tried again.
+  image.spawn-fails = false
+  container.start
+  expect-equals 3 manager.containers-by-id_.size
+  terminate manager container
+  terminate manager running
+  expect-equals 1 manager.containers-by-id_.size
+  // The system may shut down.
+  expect manager.done_.has-value
+
+test-uninstall manager/ContainerManager:
+  image := TestImage manager "uninstall"
+  not-started := image.load
+  failed := image.load
+  image.spawn-fails = true
+  expect-throw "OUT_OF_MEMORY": failed.start
+  image.spawn-fails = false
+  image.load.start
+  image.load.start
+  image.delete
+  expect-null (manager.lookup-image image.id)
+  expect-not (manager.containers-by-image_.contains image.id)
+  expect-equals 1 manager.containers-by-id_.size
