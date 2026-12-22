@@ -411,9 +411,13 @@ class Bus:
         (gpio.to-pin-num_ sck)
         (gpio.to-pin-num_ ws)
         master
-    state_ = ResourceState_ resource-group_ i2s_
-
-    add-finalizer this:: close
+    initialized := false
+    try:
+      state_ = ResourceState_ resource-group_ i2s_
+      add-finalizer this:: close
+      initialized = true
+    finally:
+      if not initialized: close
 
   /**
   Configures the channel.
