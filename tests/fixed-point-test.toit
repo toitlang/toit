@@ -182,6 +182,11 @@ main:
   // Two FixedPoint Objects that are not equal should not generally have the
   // same hash code
   expect h != (FixedPoint 5.51).hash-code
+  // The number of decimals doesn't matter for equality.
+  ["5.5", "5.50", "5.5000"].do: expect-equals h (FixedPoint it).hash-code
+  ["-30", "-30.0", "-30.00"].do: expect-equals (FixedPoint "-30").hash-code (FixedPoint it).hash-code
+  expect-equals 0 (FixedPoint "0.000").hash-code
+  expect-equals "x" { (FixedPoint "1.50"): "x" }[FixedPoint "1.5"]
 
 check-div-mod value/FixedPoint divisor/int:
   dividend := (value / divisor).to-int
