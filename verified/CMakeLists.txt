@@ -28,9 +28,10 @@
 #                              the format-2 verifier (vmverify/README.md).
 #   toit_verified_core_layout  runs the layout contract check; toit_vm
 #                              depends on it, so a mismatch fails the build.
-#   verified_core_verify       runs `cargo verus verify` (not part of ALL;
-#                              also registered as a ctest when cargo-verus
-#                              is available).
+#   verified_core_verify       runs `cargo verus verify` with the pinned
+#                              Verus (verified/VERUS-PIN; not part of ALL;
+#                              also registered as a ctest when that Verus is
+#                              available without a download).
 
 #   TOIT_VERIFIED_CORE_INFER   (default ON for hosts, OFF for embedded builds)
 #                              links the certificate inference (vmverify
@@ -417,18 +418,28 @@ add_test(
   COMMAND $<TARGET_FILE:toit_verified_core_layout_check>
 )
 
-find_program(TOIT_CARGO_VERUS cargo-verus)
+# The pinned Verus release (verified/tools/verus_pinned.sh): its cargo-verus
+# runs, never another version on the PATH. The ctest is registered when the
+# release is available here without a download (on the PATH, in the shared
+# cache, or as a local archive the script unpacks into the cache).
+set(TOIT_VERUS_PINNED "${TOIT_VERIFIED_CORE_SOURCE_DIR}/tools/verus_pinned.sh")
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env TOIT_VERUS_OFFLINE=1 "${TOIT_VERUS_PINNED}"
+  RESULT_VARIABLE TOIT_VERUS_PINNED_RESULT
+  OUTPUT_QUIET
+  ERROR_QUIET
+)
 add_custom_target(verified_core_verify
-  COMMAND "${TOIT_CARGO}" verus verify --manifest-path "${VCORE_DIR}/Cargo.toml"
+  COMMAND "${TOIT_VERUS_PINNED}" --run "${TOIT_CARGO}" verus verify --manifest-path "${VCORE_DIR}/Cargo.toml"
           --target-dir "${VCORE_TARGET_DIR}/verus"
   WORKING_DIRECTORY "${VCORE_DIR}"
   USES_TERMINAL
   VERBATIM
 )
-if (TOIT_CARGO_VERUS)
+if (TOIT_VERUS_PINNED_RESULT EQUAL 0)
   add_test(
     NAME verified_core_verify
-    COMMAND "${TOIT_CARGO}" verus verify --manifest-path "${VCORE_DIR}/Cargo.toml"
+    COMMAND "${TOIT_VERUS_PINNED}" --run "${TOIT_CARGO}" verus verify --manifest-path "${VCORE_DIR}/Cargo.toml"
             --target-dir "${VCORE_TARGET_DIR}/verus"
     WORKING_DIRECTORY "${VCORE_DIR}"
   )

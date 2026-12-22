@@ -37,7 +37,9 @@
 # Exit status: 0 when every entry has its expected verdict; 1 when one has
 # not (a FAIL line); 4 when none failed but a model-checker job gave no
 # verdict (a NOVERDICT line: out of time or memory). Exit status 3 (and a
-# SKIP line) when VeriFast is not installed (install-tools.sh).
+# SKIP line) when VeriFast is not installed (install-tools.sh), or when
+# none failed and none lacks a verdict but a check printed a SKIP line (a
+# tool it needs is missing: it was not checked).
 
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
@@ -1521,6 +1523,34 @@ ec618_clear_pages() {
   entry_run ILP32 "$name" pass "" "$inc/clear_pages.c" -prover z3v4.5
 }
 spawn ec618_clear_pages
+# The harnesses CBMC proves with the SAT solver CaDiCaL (--external-sat-solver
+# cadical; --slice-formula too): its built-in solver needs several times
+# the CPU time on them (verified/cxx/annotated/README.md, "The EC618
+# families' solver").
+ec618_solver_harness() {
+  [[ "$1" == ec618_page_realloc_commit || "$1" == ec618_thread_tags ]]
+}
+# ec618_solver NAME: the PATH for CBMC's run of the check NAME: the
+# directory of the CaDiCaL pinned by verified/CADICAL-PIN
+# (verified/tools/cadical_pinned.sh) first. When it cannot be located, a
+# FAIL line for NAME and status 1: the check never runs with another
+# solver. (A --list run only records the command line: the PATH as it is.)
+ec618_solver() {
+  local dir err
+  if [ $LIST = 1 ]; then echo "$PATH"; return 0; fi
+  # (The checkout's script: a mutant's REPO_ROOT is its mutated tree.)
+  err="$(mktemp "${TMPDIR:-/tmp}/cadical-pinned.XXXXXX")" || return 1
+  if ! dir="$("$CHECKOUT_ROOT/verified/tools/cadical_pinned.sh" 2> "$err")"; then
+    # (The job's stderr is its log: spawner.sh.)
+    cat "$err" >&2
+    printf 'FAIL  %-40s the pinned SAT solver CaDiCaL cannot be located (verified/tools/cadical_pinned.sh: %s)\n' "$1" \
+      "$(tail -1 "$err")" >&2
+    rm -f "$err"
+    return 1
+  fi
+  rm -f "$err"
+  echo "$dir:$PATH"
+}
 ec618_cbmc() {
   local name="$1" inc="$2" harness="$3" unwind="$4"
   mc_select "$name/ILP32" || return 0
@@ -1530,18 +1560,17 @@ ec618_cbmc() {
     "-I$REPO_ROOT/toolchains/ec618/project/src/cmpctmalloc" "../harness/$harness.c" \
     -o "$inc/$harness.i" || return 1
   local -a solver_options=()
-  local solver_tmp="${TMPDIR:-/tmp}"
-  if [[ "$harness" == ec618_page_realloc_commit || "$harness" == ec618_thread_tags ]]; then
-    solver_options+=(--slice-formula)
-    if command -v cadical >/dev/null; then
-      solver_options+=(--external-sat-solver cadical)
-      solver_tmp="$inc"
-    fi
+  local solver_tmp="${TMPDIR:-/tmp}" solver_path="$PATH"
+  if ec618_solver_harness "$harness"; then
+    # The pinned CaDiCaL (ec618_solver); no fallback to CBMC's own solver.
+    solver_options+=(--slice-formula --external-sat-solver cadical)
+    solver_tmp="$inc"
+    solver_path="$(ec618_solver "$name/ILP32")" || return 1
   fi
   # Its configuration (mc_run's record): the EC618's, the harness
   # preprocessed by its GCC for the Cortex-M3 before CBMC sees it (cbmc gets
   # only --32), the allocator's 4 KB pages.
-  MC_PLATFORM=ec618 TMPDIR="$solver_tmp" mc_run "$name/ILP32" "$log" \
+  MC_PLATFORM=ec618 TMPDIR="$solver_tmp" PATH="$solver_path" mc_run "$name/ILP32" "$log" \
     "$CBMC_BIN/cbmc" "$inc/$harness.i" --32 --unwinding-assertions --unwind "$unwind" "${solver_options[@]}"
   mc_report "$name/ILP32" "$(grep 'of .* failed' "$log")" "$log"
 }
@@ -4794,12 +4823,13 @@ rust_entries() {
 # The same five in Verus, with vstd::raw_ptr permissions.
 verus_trial() {
   [[ -n "$filter" && "verus-trial" != *"$filter"* ]] && return 0
-  if ! command -v verus > /dev/null; then
-    printf 'SKIP  %-40s no verus\n' verus-trial
+  # The pinned Verus (verified/VERUS-PIN), never another version.
+  local out
+  if ! out=$("$ANNOTATED_DIR/../../tools/verus_pinned.sh" 2>&1); then
+    printf 'SKIP  %-40s no pinned verus: %s\n' verus-trial "$(echo "$out" | tail -1)"
     return 0
   fi
-  local out
-  out=$(cd rust && verus --crate-type=lib verus_pptr.rs 2>&1)
+  out=$(cd rust && "$ANNOTATED_DIR/../../tools/verus_pinned.sh" --run verus --crate-type=lib verus_pptr.rs 2>&1)
   if echo "$out" | grep -q "verification results:: [0-9]* verified, 0 errors"; then
     printf 'ok    %-40s pass: %s\n' verus-trial "$(echo "$out" | grep 'verification results')"
     return 0
@@ -5073,11 +5103,20 @@ if [ "$TIER" = fast ]; then
 else
   echo "failures: $failures, no verdict: $noverdicts (slow tier: $slow_jobs jobs; times and peaks in $MC_STATS)"
 fi
-if [ "$failures" -gt 0 ]; then result=FAILED; elif [ "$noverdicts" -gt 0 ]; then result=NOVERDICT; else result=passed; fi
+# A check that printed a SKIP line (a tool it needs is missing: the
+# VeriFast Rust toolchain, the pinned Verus) was not checked: the run is
+# skipped (exit 3, as without VeriFast), never passed.
+skipped=$(grep -c '^SKIP ' "$JOBS/verdicts.txt")
+if [ "$failures" -gt 0 ]; then result=FAILED; elif [ "$noverdicts" -gt 0 ]; then result=NOVERDICT
+elif [ "$skipped" -gt 0 ]; then result=SKIPPED; else result=passed; fi
 echo "failures=$failures" >> "$EVIDENCE"
 echo "result=$result" >> "$EVIDENCE"
 if [ "$failures" -gt 0 ]; then exit 1; fi
 if [ "$noverdicts" -gt 0 ]; then exit 4; fi
+if [ "$skipped" -gt 0 ]; then
+  echo "skipped: $skipped checks printed a SKIP line (above): not checked"
+  exit 3
+fi
 # A successful fast-tier run leaves its logs (and the 32-bit renderings,
 # gen/, which a later filtered run's ILP32 proofs use), not its scratch:
 # render.sh's Clang AST dumps (about 1.6 GB, made anew by every run) and

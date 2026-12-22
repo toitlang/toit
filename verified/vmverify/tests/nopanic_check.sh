@@ -62,9 +62,10 @@ case "$ARCH" in
     TARGET=thumbv7m-none-eabi
     PREFIX=arm-none-eabi
     CFLAGS=(-mcpu=cortex-m3 -mthumb)
+    # The SDK-pinned GNU Arm GCC 2021.10 (as verified/tools/device_config.sh):
+    # never another arm-none-eabi-gcc (the system's is another version).
     GCC="$(ls -d "${EC618_GCC_PATH:-/nonexistent}/bin/arm-none-eabi-gcc" \
-        "$HOME"/.xmake/packages/g/gnu_rm/*/*/bin/arm-none-eabi-gcc 2>/dev/null | head -1 || true)"
-    [ -n "$GCC" ] || GCC="$(command -v arm-none-eabi-gcc || true)"
+        "$HOME"/.xmake/packages/g/gnu_rm/2021.10/*/bin/arm-none-eabi-gcc 2>/dev/null | head -1 || true)"
     ;;
   *) echo "unknown NOPANIC_ARCH: $ARCH" >&2; exit 2 ;;
 esac

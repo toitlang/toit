@@ -18,9 +18,12 @@
 # run in parallel:
 #
 #   part                                       needs
+#   pinned-tools                               - (every other part needs it)
 #   host-sdk, asan-build, verus, verus32,      -
 #     verus-cargo, verus-gc,
 #     rlimit-margin-self-test, proof-stress-self-test,
+#     verus-pin-self-test, cadical-pin-self-test,
+#     pinned-tools-self-test,
 #     hot-flash-self-test,
 #     ieee, no-python, no-python-self-test,
 #     counter-access, counter-access-self-test,
@@ -136,7 +139,9 @@ declare -A DEPS=(
   # After the sections that write into build/host (ninja, cmake): ctest
   # reads its test lists at start.
   [ctest-host]="host-tests-build ~layout-check ~sandbox-ctests"
-  # check.sh sections.
+  # check.sh sections. pinned-tools: every other part waits for it, and
+  # none runs when it fails (below).
+  [pinned-tools]=""
   [verus]=""
   [verus32]=""
   [verus-cargo]=""
@@ -146,6 +151,11 @@ declare -A DEPS=(
   [rlimit-margin]="~verus ~verus32 ~verus-cargo ~verus-gc"
   [rlimit-margin-self-test]=""
   [proof-stress-self-test]=""
+  # The Verus locator on fake releases and archives in temporary caches.
+  [verus-pin-self-test]=""
+  # The CaDiCaL locator, likewise; the pinned-tools check on fake tools.
+  [cadical-pin-self-test]=""
+  [pinned-tools-self-test]=""
   # The self-test of the post-link check of the hot flash list (shell and
   # awk on planted inputs; no build).
   [hot-flash-self-test]=""
@@ -195,6 +205,12 @@ declare -A DEPS=(
   [redteam5-T]="host-sdk asan-build"
   [redteam6-L]="host-sdk asan-build"
 )
+# Every part needs pinned-tools (the tools whose versions the repository
+# records are there, at those versions): in a changed environment the gate
+# stops after seconds, naming the tool, instead of failing hours later.
+for p in "${!DEPS[@]}"; do
+  [ "$p" = pinned-tools ] || DEPS[$p]="pinned-tools ${DEPS[$p]}"
+done
 
 # Writes into build/host take check.sh's lock of that directory (its
 # layout check runs ninja there, its sandbox section cmake).

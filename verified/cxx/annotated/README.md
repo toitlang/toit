@@ -290,6 +290,43 @@ work on the machine some took up to 314 s (gc-compaction-card-rank/LP64),
 within the fast tier's 600 s timeout. Their peaks were below 2.3 GB,
 except the five with a `fast_cap` (2.4 to 7.0 GB resident).
 
+### The EC618 families' solver (branch fix/cadical-pin)
+
+Two EC618 CBMC families, `gc-ec618-page-realloc_commit` and
+`gc-ec618-thread-tags` (`ec618_solver_harness` in `run.sh`), and their
+mutants (`mc-mutants/device.sh`) run CBMC with `--slice-formula
+--external-sat-solver cadical`: CBMC writes the formula as a CNF file
+into the job's input directory (its `TMPDIR`) and runs the SAT solver
+CaDiCaL on it, instead of its built-in solver, which needs several times
+the CPU time on these two (`gc-ec618-thread-tags/ILP32` ran out of
+1200 s of CPU time without it; with it, 12 s; see below). The solver is
+the one `verified/CADICAL-PIN` pins (2.1.2), located by
+`verified/tools/cadical_pinned.sh` (`verified/README.md`, "The CaDiCaL
+pin"): `ec618_solver` puts its directory first on CBMC's `PATH`. It is
+required: when the locator fails, the job prints a `FAIL` line that names
+the script and its message, and CBMC does not run; the options never
+change (they are part of the mutants' ledger hashes, `mutant_hash`: with
+other options a mutant's recorded kill no longer counts). A `--list` run
+only records the command line and does not locate the solver.
+
+Until 2026-12-20 the option was added only when a `cadical` happened to be
+on the `PATH` (it came with the system's `lean` package until a system
+update on 2026-12-19 removed it): the jobs then ran with the built-in
+solver, the thread-tags job ran out of time, and the three slow
+mutant pass mutants of the two families were stale in the ledger.
+
+Which build of the solver runs does not change a verdict: whether the
+formula is satisfiable is a property of the formula, the build (compiler,
+flags) changes only how long the answer takes. The pin keeps the run times
+the CPU-time limits were set for. Measured with the pinned solver
+(2026-12-20, load 9 to 19 on the 32 cores): `gc-ec618-thread-tags/ILP32`
+11.5 s and `gc-ec618-page-realloc_commit/ILP32` 59.5 s of CPU time, of
+the fast tier's 600 s; the three mutants of the slow mutant pass, their
+listed command lines run by hand (each killed: only its property fails),
+`gc-ec618-page-realloc_commit-shrink-start` 79.1 s,
+`gc-ec618-thread-tags-clear-owner` 11.1 s and
+`gc-ec618-thread-tags-sample-unlocked` 7.8 s.
+
 ### Evidence at every gate run
 
 Since 2026-11-28 every run of the matrix writes its evidence,
