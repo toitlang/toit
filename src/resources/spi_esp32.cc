@@ -292,10 +292,18 @@ SpiResourceGroup::SpiResourceGroup(Process* process,
     , host_device_(host_device)
     , half_duplex_(half_duplex) {}
 
-SpiResourceGroup::~SpiResourceGroup() {
+esp_err_t SpiResourceGroup::free_bus() {
+  if (is_bus_freed_) return ESP_OK;
+  esp_err_t err = ESP_OK;
   SystemEventSource::instance()->run([&]() -> void {
-    FATAL_IF_NOT_ESP_OK(spi_bus_free(host_device_));
+    err = spi_bus_free(host_device_);
   });
+  if (err == ESP_OK) is_bus_freed_ = true;
+  return err;
+}
+
+SpiResourceGroup::~SpiResourceGroup() {
+  FATAL_IF_NOT_ESP_OK(free_bus());
   spi_host_devices.put(host_device_);
   // Release any GPIO pins this bus reserved (mosi/miso/clock).
   owned_pins_.release();
@@ -1332,6 +1340,10 @@ PRIMITIVE(buffer_target_dropped_receive_count) { FAIL(UNIMPLEMENTED); }
 
 PRIMITIVE(close) {
   ARGS(SpiResourceGroup, spi);
+  // The destructor can't report errors. Free the bus here, as it might still be in use.
+  esp_err_t err = spi->free_bus();
+  if (err == ESP_ERR_INVALID_STATE) FAIL(INVALID_STATE);
+  if (err != ESP_OK) return Primitive::os_error(err, process);
   spi->tear_down();
   spi_proxy->clear_external_address();
   return process->null_object();

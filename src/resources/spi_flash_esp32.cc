@@ -94,7 +94,7 @@ static ByteArray* init_common(Process* process, const char* mount_point,
     return null;
   }
 
-  char* mount_point_buffer = static_cast<char*>(malloc(strlen(mount_point)));
+  char* mount_point_buffer = static_cast<char*>(malloc(strlen(mount_point) + 1));
   if (!mount_point_buffer) {
     *error = Primitive::mark_as_error(process->program()->malloc_failed());
     return null;
@@ -279,7 +279,7 @@ PRIMITIVE(init_nand_flash) {
       .queue_size = 1
   };
   spi_device_handle_t nand_spi_device;
-  esp_err_t ret = spi_bus_add_device(SPI3_HOST, &dev_cfg, &nand_spi_device);
+  esp_err_t ret = spi_bus_add_device(spi_bus->host_device(), &dev_cfg, &nand_spi_device);
   if (ret != ESP_OK) {
     group->tear_down();
     return Primitive::os_error(ret, process);
