@@ -72,6 +72,7 @@ class SystemEventSource : public EventSource {
   ConditionVariable* run_cond_;
   bool in_run_;
   bool is_run_done_;
+  const std::function<void ()>* run_function_ = null;
 
   static SystemEventSource* instance_;
 };
