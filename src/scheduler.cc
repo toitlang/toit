@@ -346,20 +346,23 @@ int Scheduler::spawn(Program* program, ProcessGroup* process_group, int priority
   SystemMessage* termination = new_process_message(SystemMessage::TERMINATED, process_group->id());
   if (!termination) return INVALID_PROCESS_ID;
 
+  // Allocate both messages before creating the process: the process takes over
+  // the termination message and the arguments, and registers itself with the group.
+  SystemMessage* spawned = new_process_message(SystemMessage::SPAWNED, process_group->id());
+  if (!spawned) {
+    delete termination;
+    return INVALID_PROCESS_ID;
+  }
+
   // Takes over the initial_memory.
   Process* process = _new Process(program, process_group, termination, method, initial_memory);
   if (!process) {
+    delete spawned;
     delete termination;
     return INVALID_PROCESS_ID;
   }
   process->set_spawn_arguments(arguments->take_buffer());  // Neuters the encoder.
 
-  SystemMessage* spawned = new_process_message(SystemMessage::SPAWNED, process_group->id());
-  if (!spawned) {
-    delete termination;
-    delete process;
-    return INVALID_PROCESS_ID;
-  }
   int pid = process->id();
   spawned->set_pid(pid);
   // Send the SPAWNED message before returning from the call to spawn. This is necessary
