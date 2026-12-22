@@ -644,7 +644,8 @@ class Pin_ extends PinBase:
           // Assume an overflow happened (either the event or config timestamp).
           if event-timestamp < config-timestamp: return
         state_.clear-state GPIO-STATE-EDGE-TRIGGERED_
-        // The following test shouldn't be necessary, but doesn't hurt either.
+        // The event source also wakes us up when the pin is reconfigured. In that
+        // case there might not have been any edge.
         if get == value: return
     finally:
       if resource_:
