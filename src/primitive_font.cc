@@ -525,10 +525,14 @@ PRIMITIVE(get_nonbuiltin) {
     }
     FontBlock* block = _new FontBlock(font_characters, was_allocated);
     if (!block) FAIL(MALLOC_FAILED);
-    if (!font->add(block)) FAIL(MALLOC_FAILED);
-    // TODO(kasper): This looks fishy. What happens if processing the next
-    // entry fails? Do we just leak the memory allocated up to that point?
+    // From now on the block owns the memory, and the font owns the block. If
+    // we fail to process a later entry, then the font is deleted.
     manager.keep_result();
+    if (was_allocated) font->add_external_size(length);
+    if (!font->add(block)) {
+      delete block;
+      FAIL(MALLOC_FAILED);
+    }
   }
 
   proxy->set_external_address(font_manager.keep_result());

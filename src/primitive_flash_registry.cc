@@ -269,9 +269,10 @@ PRIMITIVE(revoke_access) {
   PRIVILEGED;
   ARGS(int, client, int, handle);
   Locker locker(OS::global_mutex());
-  grants.remove_where([&](RegionGrant* grant) -> bool {
+  RegionGrant* removed = grants.remove_where([&](RegionGrant* grant) -> bool {
     return grant->client() == client && grant->handle() == handle;
   });
+  delete removed;
   return process->null_object();
 }
 
