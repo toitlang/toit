@@ -31,6 +31,9 @@ main:
     if exception:
       expect-equals DEADLINE-EXCEEDED-ERROR exception
       timeouts++
+      // Another thread closes the file descriptor. Don't poll for that: the
+      // allocations could trigger a GC, whose finalizers hide a leak.
+      sleep --ms=100
       expect-equals before count-sockets
     else:
       expect connected.size < 100
