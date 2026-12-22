@@ -173,17 +173,6 @@ class UartResourceGroup : public ResourceGroup {
   UartResourceGroup(Process* process, EventSource* event_source)
       : ResourceGroup(process, event_source){}
 
-  void on_unregister_resource(Resource* r) override {
-    auto uart_res = reinterpret_cast<UartResource*>(r);
-#ifdef CONFIG_ESP_CONSOLE_UART
-    if (uart_res->is_console()) {
-      console_uart_port.put(uart_res->port());
-      return;
-    }
-#endif
-    uart_ports.put(uart_res->port());
-  }
-
   uint32 on_event(Resource* r, word data, uint32 state) override;
 };
 
@@ -202,6 +191,15 @@ UartResource::~UartResource() {
   }
   // Release any GPIO pins this port reserved.
   owned_pins_.release();
+  // Only return the port now that its driver is gone. Otherwise another process
+  // could take the port and fail to install its driver, or lose it again.
+#ifdef CONFIG_ESP_CONSOLE_UART
+  if (is_console_) {
+    console_uart_port.put(port_);
+    return;
+  }
+#endif
+  uart_ports.put(port_);
 }
 
 bool UartResource::receive_event(word* data) {
@@ -432,7 +430,7 @@ PRIMITIVE(create) {
     // It's theoretically possible to share pins for TX and RX, but that could
     // damage the hardware, if the pins aren't configured for open-drain and pull-up.
     // For now we just disallow it.
-    UNIMPLEMENTED();
+    FAIL(INVALID_ARGUMENT);
   }
   if (rts >= 0 && !GPIO_IS_VALID_OUTPUT_GPIO(rts)) FAIL(INVALID_ARGUMENT);
   if (cts >= 0 && !GPIO_IS_VALID_GPIO(cts)) FAIL(INVALID_ARGUMENT);
@@ -695,6 +693,8 @@ PRIMITIVE(write) {
 
   if (from < 0 || from > to || to > data.length()) FAIL(OUT_OF_RANGE);
   if (break_length < 0 || break_length >= 256) FAIL(OUT_OF_RANGE);
+  // Without a tx pin there is no buffer. The caller would wait forever for room.
+  if (uart->tx_buffer_size() == 0) FAIL(UNSUPPORTED);
 
   size_t to_write = to - from;
   size_t MAX_CHUNK_SIZE = uart->tx_buffer_size() / 4;
