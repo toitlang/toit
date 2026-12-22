@@ -1260,7 +1260,13 @@ mutants = [
 # card_clause.h, property group `card: `). New objects need no mark (the
 # allocator returns young objects; the C++ two-space heap marks an object
 # it allocates in the old space at once, two_space_heap.cc
-# record_direct_old_allocation, proved in heap/young_allocation.render).
+# record_direct_old_allocation, proved in heap/young_allocation.render; a
+# heap of the proved collector with generations, TOIT_SANDBOX_RUST_GC_GEN,
+# can allocate in the last old page's tail, src/sandbox_gc.cc
+# copying_allocate_slow: no mark, but rust_gen_full_next_ is set there,
+# model-checked, bounded: heap-quota-rust-gen-grow; that a full collection
+# then comes before any minor one is a run-time check whose persistence is
+# unproved: docs/sandbox-guarantee.md 2.8, "The policy obligation").
 # contract_check.toit derives the evidence per primitive of the untrusted
 # set and prints the tally: "verifast" (every rendered definition states
 # refs_kept, hands the heap back unchanged or holds no heap), "verifast-
