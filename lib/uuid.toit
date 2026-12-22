@@ -81,9 +81,9 @@ class Uuid:
     while i < str.size and index < uuid.size:
       if (str.at --raw i) == '-': i++
       if i + 1 >= str.size: return if-error.call
-      v := hex-char-to-value str[i++] --if-error=error-handler
+      v := hex-char-to-value (str.at --raw i++) --if-error=error-handler
       v <<= 4
-      v |= hex-char-to-value str[i++] --if-error=error-handler
+      v |= hex-char-to-value (str.at --raw i++) --if-error=error-handler
       uuid[index++] = v
     if i < str.size or index != uuid.size:
       return if-error.call
