@@ -302,6 +302,7 @@ PRIMITIVE(partition_find) {
     // TODO(kasper): Use mmap and get the right alignment.
     size = Utils::round_up(size, FLASH_PAGE_SIZE);
     partition = static_cast<word*>(malloc(size + sizeof(word)));
+    if (partition == null) FAIL(MALLOC_FAILED);
     memset(partition + 1, 0xff, size);
     *partition = size;
     AllowThrowingNew host_only;
