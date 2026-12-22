@@ -188,20 +188,20 @@ test-performance myself/int -> none:
 test-blocking myself/int broker/RpcBroker -> none:
   // Check that we can still make progress even if all but one
   // processing task are blocked.
-  test-blocking myself broker (RpcBroker.MAX-TASKS - 1):
+  test-blocking myself broker (RpcBroker.MAX-TASKS-PER-PROCESS - 1):
     test-simple myself
 
   // Check that we get timeouts if we require too many tasks
   // to process at once.
-  test-blocking myself broker (RpcBroker.MAX-TASKS):
+  test-blocking myself broker (RpcBroker.MAX-TASKS-PER-PROCESS):
     expect.expect-throw DEADLINE-EXCEEDED-ERROR:
       with-timeout --ms=200:
         test-simple myself
 
   // Check that the max request limit is honored.
-  test-blocking myself broker (RpcBroker.MAX-TASKS):
+  test-blocking myself broker (RpcBroker.MAX-TASKS-PER-PROCESS):
     expected-exception ::= "Cannot enqueue more requests"
-    capacity ::= RpcBroker.MAX-REQUESTS - RpcBroker.MAX-TASKS
+    capacity ::= RpcBroker.MAX-REQUESTS - RpcBroker.MAX-TASKS-PER-PROCESS
     tasks ::= capacity + 3  // Create three too many tasks.
     done ::= monitor.Semaphore
     exceptions := 0
@@ -400,7 +400,7 @@ test-timeouts myself/int broker/RpcBroker --cancel/bool -> none:
       latches[index] = monitor.Latch
       if not arrivals[index].has-value: arrivals[index].set true
       arrived++
-      if arrived == RpcBroker.MAX-TASKS: all-tasks-busy.set true
+      if arrived == RpcBroker.MAX-TASKS-PER-PROCESS: all-tasks-busy.set true
       // Block until canceled.
       (monitor.Latch).get
     finally:
@@ -468,12 +468,12 @@ test-timeouts myself/int broker/RpcBroker --cancel/bool -> none:
   expect.expect-equals RpcBroker.MAX-REQUESTS canceled
 
   unprocessed = canceled = 0
-  RpcBroker.MAX-TASKS.repeat: | index |
+  RpcBroker.MAX-TASKS-PER-PROCESS.repeat: | index |
     task:: test.call index
-  RpcBroker.MAX-TASKS.repeat:
+  RpcBroker.MAX-TASKS-PER-PROCESS.repeat:
     done.down
   expect.expect-equals 0 unprocessed
-  expect.expect-equals RpcBroker.MAX-TASKS canceled
+  expect.expect-equals RpcBroker.MAX-TASKS-PER-PROCESS canceled
 
   // There are more requests than processing tasks. Cancel them when the
   // tasks are busy, so that some requests are canceled before they were
@@ -490,7 +490,7 @@ test-timeouts myself/int broker/RpcBroker --cancel/bool -> none:
   // unprocessed request and starts processing while we are canceling
   // other requests.
   expect.expect-equals RpcBroker.MAX-REQUESTS (unprocessed + canceled)
-  expect.expect canceled >= RpcBroker.MAX-TASKS
+  expect.expect canceled >= RpcBroker.MAX-TASKS-PER-PROCESS
 
   // Unregister procedure and make sure it's gone.
   broker.unregister-procedure name
@@ -503,20 +503,20 @@ test-ensure-processing-task myself/int broker/RpcBroker -> none:
     (monitor.Latch).get
 
   // Block all processing tasks one-by-one, but cancel them after a little while.
-  RpcBroker.MAX-TASKS.repeat:
+  RpcBroker.MAX-TASKS-PER-PROCESS.repeat:
     expect.expect-throw DEADLINE-EXCEEDED-ERROR:
       with-timeout --ms=50: rpc.invoke myself name []
   with-timeout --ms=200: test myself 42
 
   // Block all processing tasks at once, but cancel them after a little while.
   done := monitor.Semaphore
-  RpcBroker.MAX-TASKS.repeat:
+  RpcBroker.MAX-TASKS-PER-PROCESS.repeat:
     task::
       expect.expect-throw DEADLINE-EXCEEDED-ERROR:
         with-timeout --ms=50: rpc.invoke myself name []
       done.up
   with-timeout --ms=200: test myself 87
-  RpcBroker.MAX-TASKS.repeat: done.down
+  RpcBroker.MAX-TASKS-PER-PROCESS.repeat: done.down
 
   // Unregister procedure and make sure it's gone.
   broker.unregister-procedure name
@@ -524,7 +524,7 @@ test-ensure-processing-task myself/int broker/RpcBroker -> none:
 
 test-terminate myself/int broker/TestBroker -> none:
   test-terminate myself broker 1
-  test-terminate myself broker RpcBroker.MAX-TASKS
+  test-terminate myself broker RpcBroker.MAX-TASKS-PER-PROCESS
   test-terminate myself broker RpcBroker.MAX-REQUESTS
 
 test-terminate myself/int broker/TestBroker n/int -> none:

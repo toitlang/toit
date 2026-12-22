@@ -16,7 +16,11 @@
 import rpc show RpcSerializable
 
 class RpcBroker implements SystemMessageHandler_:
-  static MAX-TASKS/int     ::= 16
+  // Tasks are only started when there are requests for them, and end when idle.
+  static MAX-TASKS/int     ::= 32
+  // Many requests block for a long time, like reading from a socket or waiting
+  // for an event. A single process can't take all tasks for them.
+  static MAX-TASKS-PER-PROCESS/int ::= 24
   static MAX-REQUESTS/int? ::= 64
 
   procedures_/Map ::= {:}
@@ -156,17 +160,23 @@ monitor RpcRequestQueue_:
 
   remove-first task-index/int -> RpcRequest_?:
     while true:
+      // Find the first request of a process that may use another task.
+      previous/RpcRequest_? := null
       request := first_
+      while request and not may-process_ request.pid:
+        previous = request
+        request = request.next
       if not request:
         deadline := Time.monotonic-us + (IDLE-TIME-MS * 1_000)
-        if not (try-await --deadline=deadline: first_ != null):
+        if not (try-await --deadline=deadline: has-processable-request_):
           return null
         continue
 
-      // Dequeue the first request from the linked list.
+      // Dequeue the request from the linked list.
       next := request.next
-      if identical last_ request: last_ = next
-      first_ = next
+      if identical last_ request: last_ = previous
+      if previous: previous.next = next
+      else: first_ = next
 
       // Mark the request as being processed by the task with the
       // given index while still holding the monitor lock. This
@@ -174,6 +184,19 @@ monitor RpcRequestQueue_:
       // though it isn't in the linked list anymore.
       processing-requests_[task-index] = request
       return request
+
+  has-processable-request_ -> bool:
+    request := first_
+    while request:
+      if may-process_ request.pid: return true
+      request = request.next
+    return false
+
+  may-process_ pid/int -> bool:
+    count := 0
+    processing-requests_.do: | request/RpcRequest_? |
+      if request and request.pid == pid: count++
+    return count < RpcBroker.MAX-TASKS-PER-PROCESS
 
   cancel [predicate] -> none:
     // First we get rid of any unprocessed request where the 'predicate' block
