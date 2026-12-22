@@ -3550,7 +3550,7 @@ entry radix                 pass "" model/radix.c -allow_dead_code -prover z3v4.
 # The length checks before the inline copies: the copy leaves the input.
 mutant decoder-string-length decoder/message_decoder.render src/messaging.cc "result (63|31)\)\) cap" "$DEC_OPTS" \
   "MessageDecoder::decode_string(bool inlined)@@if (length < 0 || length > remaining()) return mark_malformed();" "if (length < 0) return mark_malformed();"
-mutant decoder-byte-array-length decoder/message_decoder.render src/messaging.cc "1073741823|div 18446744073709551615 4|div 4294967295 4" "$DEC_OPTS" \
+mutant decoder-byte-array-length decoder/message_decoder.render src/messaging.cc "result (63|31)\)\) cap" "$DEC_OPTS" \
   "MessageDecoder::decode_byte_array(bool inlined)@@if (length < 0 || length > remaining()) return mark_malformed();" "if (length < 0) return mark_malformed();"
 # The length checks before the array and map allocations: an allocation
 # larger than the input left.
@@ -3573,7 +3573,7 @@ mutant decoder-uint8-bound decoder/message_decoder.render src/messaging.h "No ma
 # length one more than the table's.
 mutant decoder-block-kind decoder/message_decoder.render src/messaging.cc "at_block" "$DEC_OPTS" \
   "case TAG_BYTE_ARRAY:\n      return decode_byte_array(false);" "case TAG_BYTE_ARRAY:\n      return decode_string(false);"
-mutant decoder-block-length decoder/message_decoder.render src/messaging.cc "msg_block|Cannot prove|No matching" "$DEC_OPTS" \
+mutant decoder-block-table-length decoder/message_decoder.render src/messaging.cc "msg_block|Cannot prove|No matching" "$DEC_OPTS" \
   "  *length = block_length;" "  *length = block_length + 1;"
 # read_cardinal_64: without the size check (#3362) the shift is
 # undefined; without the digit check (wave 3) the sum wraps.
@@ -3584,16 +3584,16 @@ mutant decoder-cardinal-digit decoder/message_decoder.render src/messaging.cc "1
 # read_cardinal: a 64-bit cardinal is not a word on ILP32 (on LP64 the
 # check is dead): without the check the conversion to uword overflows.
 mutant decoder-cardinal-word decoder/message_decoder.render src/messaging.cc "ILP32:overflow|truncat|uword" "$DEC_OPTS" \
-  "  if (result > UINTPTR_MAX) {\n    mark_malformed();\n    return 0;\n  }\n  return static_cast<uword>(result);" "  return static_cast<uword>(result);"
+  "  if (result > UINTPTR_MAX) {" "  if (false) {"
 # Finding 3 (wave 4): the smi tags' magnitude above INT64_MAX (the
 # conversion to int64 overflows); without the smi range check in
 # decode_integer a value in the smi range is allocated as a large integer
 # (not canonical: decode_integer's postcondition, a smi for a value in the
 # smi range, fails; until wave 6 the allocator's `canonical` clause did).
 mutant decoder-smi-magnitude decoder/message_decoder.render src/messaging.cc "overflow|int64|9223372036854775807" "$DEC_OPTS" \
-  "case TAG_POSITIVE_SMI: {\n      uint64 value = read_cardinal_64();\n      if (value > static_cast<uint64>(INT64_MAX)) return mark_malformed();\n" "case TAG_POSITIVE_SMI: {\n      uint64 value = read_cardinal_64();\n"
+  "if (value > static_cast<uint64>(INT64_MAX)) return mark_malformed();\n      return decode_integer(static_cast<int64>(value));" "return decode_integer(static_cast<int64>(value));"
 mutant decoder-negative-smi-magnitude decoder/message_decoder.render src/messaging.cc "overflow|int64|9223372036854775807" "$DEC_OPTS" \
-  "case TAG_NEGATIVE_SMI: {\n      uint64 value = read_cardinal_64();\n      if (value > static_cast<uint64>(INT64_MAX)) return mark_malformed();\n" "case TAG_NEGATIVE_SMI: {\n      uint64 value = read_cardinal_64();\n"
+  "if (value > static_cast<uint64>(INT64_MAX)) return mark_malformed();\n      return decode_integer(-static_cast<int64>(value));" "return decode_integer(-static_cast<int64>(value));"
 mutant decoder-integer-canonical decoder/message_decoder.render src/messaging.cc "smi_range|smi_val|is_smi_w" "$DEC_OPTS" \
   "  if (Smi::is_valid(value)) return Smi::from(static_cast<word>(value));\n" ""
 # decode_external_data (the external message handlers, wave 4): without
