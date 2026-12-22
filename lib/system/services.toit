@@ -498,6 +498,14 @@ class ServiceProvider:
     handle ::= _new-resource-handle_ notifiable
     resources ::= _resources_.get client --init=(: {:})
     resources[handle] = resource
+    // Remember which request created the resource. If the client doesn't wait for
+    // the reply, then nobody else can close the resource.
+    request := _manager_ ? _manager_.broker_.current-request_ : null
+    if request:
+      owner := _manager_.clients_.get client
+      if owner == null or owner == request.pid:
+        request.add-resource resource
+        resource._request-id_ = request.id
     return handle
 
   _find-resource_ client/int handle/int -> ServiceResource?:
@@ -551,6 +559,8 @@ abstract class ServiceResource implements rpc.RpcSerializable:
   _provider_/ServiceProvider? := ?
   _client_/int ::= ?
   _handle_/int? := null
+  // The id of the RPC request that created this resource.
+  _request-id_/int? := null
 
   constructor ._provider_ ._client_ --notifiable/bool=false:
     _handle_ = _provider_._register-resource_ _client_ this notifiable
@@ -725,15 +735,42 @@ class ServiceManager_ implements SystemMessageHandler_:
       client/int ::= arguments[0]
       check-client-owner_ client pid
       handler/ServiceHandler ::= handlers-by-client_.get client --if-absent=(: throw "HANDLER_NOT_FOUND")
-      handler.handle arguments[1] arguments[2] --gid=gid --client=client
+      result := handler.handle arguments[1] arguments[2] --gid=gid --client=client
+      request := broker_.current-request_
+      if not clients_.contains client and request.has-resources:
+        // The client was closed in the meantime. That closed its resources, but
+        // not those that the handler created afterwards.
+        request.close-resources
+        throw "Client closed"
+      result
     broker_.register-procedure RPC-SERVICES-CLOSE-RESOURCE_:: | arguments _ pid |
       client/int ::= arguments[0]
       check-client-owner_ client pid
       providers-by-client_.get client --if-present=: | provider/ServiceProvider |
         resource/ServiceResource? := provider._find-resource_ client arguments[1]
         if resource: resource.close
+    broker_.on-late-cancel_ = :: | pid id | close-abandoned-resources_ pid id
     broker_.install
     uninitialized = false
+
+  /**
+  Closes the resources that were created by the RPC request $id from $pid.
+
+  The client gave up on the request while the reply was on its way, so it doesn't
+    know the handles of the resources.
+  */
+  close-abandoned-resources_ pid/int id/int -> none:
+    abandoned := []
+    clients-by-pid_.get pid --if-present=: | clients/Set |
+      clients.do: | client/int |
+        provider/ServiceProvider := providers-by-client_[client]
+        provider._resources_.get client --if-present=: | resources/Map |
+          resources.do: | _ resource/ServiceResource |
+            if resource._request-id_ == id: abandoned.add resource
+    if abandoned.is-empty: return
+    // Closing can block, and we are processing messages here.
+    task --name="Close abandoned resources" --background::
+      abandoned.do: | resource/ServiceResource | catch --trace: resource.close
 
   check-client-owner_ client/int pid/int -> none:
     owner/int? := clients_.get client
