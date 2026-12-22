@@ -715,14 +715,23 @@ abstract class Channel_:
   static CHANNEL-KIND-OUTPUT_ ::= 1
   static CHANNEL-KIND-OUTPUT-OPEN-DRAIN_ ::= 2
 
-  state_/ResourceState_
+  state_/ResourceState_? := null
 
   resource_ /ByteArray? := ?
 
   constructor.from-sub_ .resource_:
-    state_ = ResourceState_ resource-group_ resource_
-    reset
-    add-finalizer this:: close
+    initialized := false
+    try:
+      state_ = ResourceState_ resource-group_ resource_
+      reset
+      add-finalizer this:: close
+      initialized = true
+    finally:
+      if not initialized:
+        critical-do --no-respect-deadline:
+          if state_: state_.dispose
+          rmt-channel-delete_ resource-group_ resource_
+          resource_ = null
 
   /** Closes the channel. */
   close -> none:
@@ -1116,13 +1125,23 @@ class ChannelInOut:
     // reservation. This negative-encoding path must be kept even once the
     // user-facing gpio.Pin form is removed.
     shared /any := this.pin
-    // The input channel must be created before the output channel for open-drain.
-    in = In shared --resolution=resolution --memory-blocks=in-memory-blocks
-    out = Out shared
-        --resolution=resolution
-        --memory-blocks=out-memory-blocks
-        --open-drain=open-drain
-        --pull-up=pull-up
+    in-channel/In? := null
+    out-channel/Out? := null
+    try:
+      // The input channel must be created before the output channel for open-drain.
+      in-channel = In shared --resolution=resolution --memory-blocks=in-memory-blocks
+      out-channel = Out shared
+          --resolution=resolution
+          --memory-blocks=out-memory-blocks
+          --open-drain=open-drain
+          --pull-up=pull-up
+    finally:
+      if not out-channel:
+        critical-do --no-respect-deadline:
+          if in-channel: in-channel.close
+          if owns-pin_: shared.close
+    in = in-channel
+    out = out-channel
 
   /** Closes both channels, and the pin if this object created it. */
   close -> none:
