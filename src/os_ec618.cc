@@ -310,7 +310,7 @@ void OS::signal(ConditionVariable* condition) { condition->signal(); }
 void OS::signal_all(ConditionVariable* condition) { condition->signal_all(); }
 void OS::dispose(ConditionVariable* condition) { delete condition; }
 
-void* OS::allocate_pages(uword size) {
+void* OS::allocate_pages(uword size, bool use_reserve) {
   size = Utils::round_up(size, TOIT_PAGE_SIZE);
   HeapTagScope scope(ITERATE_CUSTOM_TAGS + TOIT_HEAP_MALLOC_TAG);
   // aligned_alloc → newlib _memalign_r → __wrap__memalign_r → cmpct.

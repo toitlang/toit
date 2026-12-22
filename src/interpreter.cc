@@ -24,6 +24,7 @@
 #include "vm.h"
 
 #include <cmath> // isnan, isinf
+#include <unistd.h>
 
 namespace toit {
 
@@ -102,15 +103,41 @@ void Interpreter::prepare_task(Method entry, Instance* code) {
   push(process_->program()->frame_marker());
 }
 
+#ifdef TOIT_ESP32
+static const int MAX_SYSTEM_ALLOCATION_RETRIES = 50;
+static const int SYSTEM_ALLOCATION_RETRY_DELAY_US = 10 * 1000;
+#endif
+
 Object** Interpreter::gc(
     Object** sp,
     bool malloc_failed,
-    int attempts,
+    int& attempts,
     bool force_cross_process,
     const char* reason,
     int parameter1,
     int parameter2) {
   ASSERT(attempts >= 1 && attempts <= 3);  // Allocation attempts.
+  if (attempts == 1) system_allocation_retries_ = 0;
+#ifdef TOIT_ESP32
+  // If the system process doesn't get its memory, the whole device restarts.
+  // Often the memory is only missing for a few milliseconds, for example
+  // because network buffers wait for an acknowledgement. Let the system process
+  // use the memory that is reserved for native code, and try for a while.
+  if (attempts == 3 &&
+      system_allocation_retries_ < MAX_SYSTEM_ALLOCATION_RETRIES &&
+      VM::current()->scheduler()->is_boot_process(process_)) {
+    bool is_first = system_allocation_retries_ == 0;
+    system_allocation_retries_++;
+    process_->object_heap()->use_native_reserve();
+    store_stack(sp);
+    if (!is_first) usleep(SYSTEM_ALLOCATION_RETRY_DELAY_US);
+    // Once in a while also collect the garbage of the other processes.
+    bool try_hard = system_allocation_retries_ % 10 == 0;
+    VM::current()->scheduler()->gc(process_, malloc_failed, try_hard || force_cross_process);
+    attempts = 2;  // The caller increments it, and ends up here again.
+    return load_stack();
+  }
+#endif
   if (attempts == 3) {
     static const int BUFFER_SIZE = 50;
     char buffer[BUFFER_SIZE];
