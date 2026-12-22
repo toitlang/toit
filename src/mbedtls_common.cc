@@ -17,6 +17,8 @@
 
 #if !defined(TOIT_EMBEDDED) || defined(CONFIG_TOIT_CRYPTO)
 
+#include <atomic>
+
 #include <mbedtls/asn1.h>
 #include <mbedtls/bignum.h>
 #include <mbedtls/cipher.h>
@@ -25,6 +27,7 @@
 #include <mbedtls/md.h>
 #include <mbedtls/pem.h>
 #include <mbedtls/pk.h>
+#include <mbedtls/platform.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509.h>
 
@@ -32,6 +35,8 @@
 #include "objects_inline.h"
 #include "primitive.h"
 #include "process.h"
+#include "scheduler.h"
+#include "vm.h"
 
 namespace toit {
 
@@ -78,6 +83,48 @@ void mbedtls_error_message(int err, char* buffer, size_t buffer_length) {
   }
 #endif
   buffer[buffer_length - 1] = '\0';
+}
+
+// The number of allocations of MbedTLS that failed for good.
+static std::atomic<uint32> failed_mbedtls_allocations(0);
+
+void* tagging_mbedtls_calloc(size_t nelem, size_t size) {
+  // Sanity check inputs for security.
+  if (nelem > 0xffff || size > 0xffff) return null;
+  HeapTagScope scope(ITERATE_CUSTOM_TAGS + BIGNUM_MALLOC_TAG);
+  size_t total_size = nelem * size;
+  void* result = calloc(1, total_size);
+  // On a thread of the VM that is not a scheduler thread (the TLS thread,
+  // the NimBLE host under LE Secure Connections pairing) the collection
+  // runs on a scheduler thread while this one waits (bounded).
+  if (!result) {
+    VM::current()->scheduler()->gc_on_scheduler_thread();
+    result = calloc(1, total_size);
+    if (!result) failed_mbedtls_allocations++;
+  }
+  return result;
+}
+
+void tagging_mbedtls_free(void* address) {
+  free(address);
+}
+
+void install_mbedtls_allocator() {
+  mbedtls_platform_set_calloc_free(tagging_mbedtls_calloc, tagging_mbedtls_free);
+}
+
+MbedTlsAllocationCheck::MbedTlsAllocationCheck() {
+  install_mbedtls_allocator();
+  failures_at_start_ = failed_mbedtls_allocations;
+}
+
+bool MbedTlsAllocationCheck::has_failed() const {
+  return failed_mbedtls_allocations != failures_at_start_;
+}
+
+Object* MbedTlsAllocationCheck::error(Process* process, int err) const {
+  if (has_failed()) FAIL(MALLOC_FAILED);
+  return mbedtls_error(process, err);
 }
 
 Object* mbedtls_error(Process* process, int err) {

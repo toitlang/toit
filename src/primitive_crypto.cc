@@ -1197,15 +1197,16 @@ PRIMITIVE(rsa_generate) {
 
   if (bits != 1024 && bits != 2048 && bits != 3072 && bits != 4096) FAIL(INVALID_ARGUMENT);
 
+  MbedTlsAllocationCheck allocations;
   mbedtls_pk_context pk;
   mbedtls_pk_init(&pk);
   Defer free_pk{ [&pk] { mbedtls_pk_free(&pk); } };
 
   int ret = mbedtls_pk_setup(&pk, mbedtls_pk_info_from_type(MBEDTLS_PK_RSA));
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (ret != 0) return allocations.error(process, ret);
 
   ret = mbedtls_rsa_gen_key(mbedtls_pk_rsa(pk), rsa_rng, null, bits, 65537);
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (ret != 0) return allocations.error(process, ret);
 
   int prv_ret, pub_ret;
   ByteArray* prv_der = rsa_export_der(&pk, process, true, &prv_ret);
@@ -1215,11 +1216,11 @@ PRIMITIVE(rsa_generate) {
   }
 
   if (prv_der == null) {
-    if (prv_ret != 0) return mbedtls_error(process, prv_ret);
+    if (prv_ret != 0) return allocations.error(process, prv_ret);
     FAIL(ALLOCATION_FAILED);
   }
   if (pub_der == null) {
-    if (pub_ret != 0) return mbedtls_error(process, pub_ret);
+    if (pub_ret != 0) return allocations.error(process, pub_ret);
     FAIL(ALLOCATION_FAILED);
   }
 
@@ -1238,12 +1239,13 @@ PRIMITIVE(rsa_sign) {
   mbedtls_md_type_t md_alg = get_md_alg(hash_algo_id);
   if (md_alg == MBEDTLS_MD_NONE) FAIL(INVALID_ARGUMENT);
 
+  MbedTlsAllocationCheck allocations;
   mbedtls_pk_context pk;
   mbedtls_pk_init(&pk);
   Defer free_pk{ [&pk] { mbedtls_pk_free(&pk); } };
 
   int ret = rsa_parse_key_from_blob(&pk, private_key_der, Blob(), true,process);
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (ret != 0) return allocations.error(process, ret);
   if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_RSA)) FAIL(INVALID_ARGUMENT);
 
   uint8_t sig[MBEDTLS_PK_SIGNATURE_MAX_SIZE];
@@ -1251,7 +1253,7 @@ PRIMITIVE(rsa_sign) {
   ret = mbedtls_pk_sign(&pk, md_alg, digest.address(), digest.length(),
                         sig, sizeof(sig), &actual_len, rsa_rng, null);
 
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (ret != 0) return allocations.error(process, ret);
 
   ByteArray* result = process->allocate_byte_array(actual_len);
   if (result == null) FAIL(ALLOCATION_FAILED);
@@ -1267,18 +1269,19 @@ PRIMITIVE(rsa_verify) {
   mbedtls_md_type_t md_alg = get_md_alg(hash_algo_id);
   if (md_alg == MBEDTLS_MD_NONE) FAIL(INVALID_ARGUMENT);
 
+  MbedTlsAllocationCheck allocations;
   mbedtls_pk_context pk;
   mbedtls_pk_init(&pk);
   Defer free_pk{ [&pk] { mbedtls_pk_free(&pk); } };
 
   int ret = rsa_parse_key_from_blob(&pk, public_key_der, Blob(), false, process);
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (ret != 0) return allocations.error(process, ret);
   if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_RSA)) FAIL(INVALID_ARGUMENT);
 
   ret = mbedtls_pk_verify(&pk, md_alg, digest.address(), digest.length(), signature.address(), signature.length());
   // A failed allocation says nothing about the signature. Failing lets the
   // VM collect garbage and retry instead of rejecting a valid signature.
-  if (is_mbedtls_malloc_failure(ret)) FAIL(MALLOC_FAILED);
+  if (ret != 0 && (allocations.has_failed() || is_mbedtls_malloc_failure(ret))) FAIL(MALLOC_FAILED);
 
   return BOOL(ret == 0);
 }
@@ -1286,19 +1289,20 @@ PRIMITIVE(rsa_verify) {
 PRIMITIVE(rsa_get_private_key_der) {
   ARGS(Blob, key, Blob, password);
 
+  MbedTlsAllocationCheck allocations;
   mbedtls_pk_context pk;
   mbedtls_pk_init(&pk);
   Defer free_pk{ [&pk] { mbedtls_pk_free(&pk); } };
 
   int ret = rsa_parse_key_from_blob(&pk, key, password, true, process);
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (ret != 0) return allocations.error(process, ret);
   if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_RSA)) FAIL(INVALID_ARGUMENT);
 
   int export_ret;
   ByteArray* result = rsa_export_der(&pk, process, true, &export_ret);
 
   if (result == null) {
-    if (export_ret != 0) return mbedtls_error(process, export_ret);
+    if (export_ret != 0) return allocations.error(process, export_ret);
     FAIL(ALLOCATION_FAILED);
   }
   return result;
@@ -1307,6 +1311,7 @@ PRIMITIVE(rsa_get_private_key_der) {
 PRIMITIVE(rsa_get_public_key_der) {
   ARGS(Blob, key);
 
+  MbedTlsAllocationCheck allocations;
   mbedtls_pk_context pk;
   mbedtls_pk_init(&pk);
   Defer free_pk{ [&pk] { mbedtls_pk_free(&pk); } };
@@ -1317,14 +1322,14 @@ PRIMITIVE(rsa_get_public_key_der) {
   if (ret != 0) {
     ret = rsa_parse_key_from_blob(&pk, key, Blob(), false, process);
   }
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (ret != 0) return allocations.error(process, ret);
   if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_RSA)) FAIL(INVALID_ARGUMENT);
 
   int export_ret;
   ByteArray* result = rsa_export_der(&pk, process, false, &export_ret);
 
   if (result == null) {
-    if (export_ret != 0) return mbedtls_error(process, export_ret);
+    if (export_ret != 0) return allocations.error(process, export_ret);
     FAIL(ALLOCATION_FAILED);
   }
   return result;
@@ -1336,12 +1341,13 @@ PRIMITIVE(rsa_encrypt) {
   if (is_pem(public_key_der)) FAIL(INVALID_ARGUMENT);
   if (padding_mode != RSA_PADDING_PKCS1_V15 && padding_mode != RSA_PADDING_OAEP_V21) FAIL(INVALID_ARGUMENT);
 
+  MbedTlsAllocationCheck allocations;
   mbedtls_pk_context pk;
   mbedtls_pk_init(&pk);
   Defer free_pk{ [&pk] { mbedtls_pk_free(&pk); } };
 
   int ret = rsa_parse_key_from_blob(&pk, public_key_der, Blob(), false,process);
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (ret != 0) return allocations.error(process, ret);
   if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_RSA)) FAIL(INVALID_ARGUMENT);
 
   int padding = (padding_mode == RSA_PADDING_OAEP_V21) ? MBEDTLS_RSA_PKCS_V21 : MBEDTLS_RSA_PKCS_V15;
@@ -1356,7 +1362,7 @@ PRIMITIVE(rsa_encrypt) {
   ret = mbedtls_pk_encrypt(&pk, data.address(), data.length(),
                            ByteArray::Bytes(result).address(), &output_len, output_size, rsa_rng, null);
 
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (ret != 0) return allocations.error(process, ret);
 
   result->resize_external(process, output_len);
   return result;
@@ -1368,12 +1374,13 @@ PRIMITIVE(rsa_decrypt) {
   if (is_pem(private_key_der)) FAIL(INVALID_ARGUMENT);
   if (padding_mode != RSA_PADDING_PKCS1_V15 && padding_mode != RSA_PADDING_OAEP_V21) FAIL(INVALID_ARGUMENT);
 
+  MbedTlsAllocationCheck allocations;
   mbedtls_pk_context pk;
   mbedtls_pk_init(&pk);
   Defer free_pk{ [&pk] { mbedtls_pk_free(&pk); } };
 
   int ret = rsa_parse_key_from_blob(&pk, private_key_der, Blob(), true, process);
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (ret != 0) return allocations.error(process, ret);
   if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_RSA)) FAIL(INVALID_ARGUMENT);
 
   int padding = (padding_mode == RSA_PADDING_OAEP_V21) ? MBEDTLS_RSA_PKCS_V21 : MBEDTLS_RSA_PKCS_V15;
@@ -1388,13 +1395,14 @@ PRIMITIVE(rsa_decrypt) {
   ret = mbedtls_pk_decrypt(&pk, data.address(), data.length(),
                            ByteArray::Bytes(result).address(), &output_len, output_size, rsa_rng, null);
 
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (ret != 0) return allocations.error(process, ret);
 
   result->resize_external(process, output_len);
   return result;
 }
 
 static Object* ec_get_der_helper(Process* process, ByteArray* result, Blob key, Blob password, bool is_private) {
+  MbedTlsAllocationCheck allocations;
   mbedtls_pk_context pk;
   mbedtls_pk_init(&pk);
   Defer free_pk{ [&pk] { mbedtls_pk_free(&pk); } };
@@ -1408,7 +1416,7 @@ static Object* ec_get_der_helper(Process* process, ByteArray* result, Blob key, 
   }
   if (ret != 0) {
     result->resize_external(process, 0);
-    return mbedtls_error(process, ret);
+    return allocations.error(process, ret);
   }
   if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_ECKEY)) {
     result->resize_external(process, 0);
@@ -1428,7 +1436,7 @@ static Object* ec_get_der_helper(Process* process, ByteArray* result, Blob key, 
   if (ret < 0) {
     free(buf);
     result->resize_external(process, 0);
-    return mbedtls_error(process, ret);
+    return allocations.error(process, ret);
   }
 
   ASSERT(ret <= ByteArray::Bytes(result).length());
@@ -1447,26 +1455,27 @@ PRIMITIVE(ec_generate_key) {
   Array* pair = process->object_heap()->allocate_array(2, process->null_object());
   if (pair == null) FAIL(ALLOCATION_FAILED);
 
+  MbedTlsAllocationCheck allocations;
   mbedtls_pk_context pk;
   mbedtls_pk_init(&pk);
   Defer free_pk{ [&pk] { mbedtls_pk_free(&pk); } };
 
   int ret = mbedtls_pk_setup(&pk, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY));
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (ret != 0) return allocations.error(process, ret);
 
   ret = mbedtls_ecp_gen_key(info->grp_id, mbedtls_pk_ec(pk), rsa_rng, null);
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (ret != 0) return allocations.error(process, ret);
 
   int prv_ret, pub_ret;
   ByteArray* prv_der = rsa_export_der(&pk, process, true, &prv_ret);
   if (prv_der == null) {
-    if (prv_ret != 0) return mbedtls_error(process, prv_ret);
+    if (prv_ret != 0) return allocations.error(process, prv_ret);
     FAIL(ALLOCATION_FAILED);
   }
 
   ByteArray* pub_der = rsa_export_der(&pk, process, false, &pub_ret);
   if (pub_der == null) {
-    if (pub_ret != 0) return mbedtls_error(process, pub_ret);
+    if (pub_ret != 0) return allocations.error(process, pub_ret);
     FAIL(ALLOCATION_FAILED);
   }
 
@@ -1481,12 +1490,13 @@ PRIMITIVE(ec_sign) {
   mbedtls_md_type_t md_alg = get_md_alg(hash_algo_id);
   if (md_alg == MBEDTLS_MD_NONE) FAIL(INVALID_ARGUMENT);
 
+  MbedTlsAllocationCheck allocations;
   mbedtls_pk_context pk;
   mbedtls_pk_init(&pk);
   Defer free_pk{ [&pk] { mbedtls_pk_free(&pk); } };
 
   int ret = rsa_parse_key_from_blob(&pk, private_key_der, Blob(), true, process);
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (ret != 0) return allocations.error(process, ret);
   if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_ECKEY)) FAIL(INVALID_ARGUMENT);
 
   uint8_t sig[MBEDTLS_PK_SIGNATURE_MAX_SIZE];
@@ -1494,7 +1504,7 @@ PRIMITIVE(ec_sign) {
   ret = mbedtls_pk_sign(&pk, md_alg, digest.address(), digest.length(),
                         sig, sizeof(sig), &actual_len, rsa_rng, null);
 
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (ret != 0) return allocations.error(process, ret);
 
   ByteArray* result = process->allocate_byte_array(actual_len);
   if (result == null) FAIL(ALLOCATION_FAILED);
@@ -1508,18 +1518,19 @@ PRIMITIVE(ec_verify) {
   mbedtls_md_type_t md_alg = get_md_alg(hash_algo_id);
   if (md_alg == MBEDTLS_MD_NONE) FAIL(INVALID_ARGUMENT);
 
+  MbedTlsAllocationCheck allocations;
   mbedtls_pk_context pk;
   mbedtls_pk_init(&pk);
   Defer free_pk{ [&pk] { mbedtls_pk_free(&pk); } };
 
   int ret = rsa_parse_key_from_blob(&pk, public_key_der, Blob(), false, process);
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (ret != 0) return allocations.error(process, ret);
   if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_ECKEY)) FAIL(INVALID_ARGUMENT);
 
   ret = mbedtls_pk_verify(&pk, md_alg, digest.address(), digest.length(), signature.address(), signature.length());
   // A failed allocation says nothing about the signature. Failing lets the
   // VM collect garbage and retry instead of rejecting a valid signature.
-  if (is_mbedtls_malloc_failure(ret)) FAIL(MALLOC_FAILED);
+  if (ret != 0 && (allocations.has_failed() || is_mbedtls_malloc_failure(ret))) FAIL(MALLOC_FAILED);
 
   return BOOL(ret == 0);
 }
@@ -1548,6 +1559,7 @@ PRIMITIVE(ec_compute_shared_secret) {
   ByteArray* result = process->allocate_byte_array(GLEN_MAX, /*force_external*/ true);
   if (result == null) FAIL(ALLOCATION_FAILED);
 
+  MbedTlsAllocationCheck allocations;
   mbedtls_pk_context pk_prv, pk_pub;
   mbedtls_pk_init(&pk_prv);
   mbedtls_pk_init(&pk_pub);
@@ -1556,12 +1568,12 @@ PRIMITIVE(ec_compute_shared_secret) {
 
   int ret = rsa_parse_key_from_blob(&pk_prv, private_key_der, Blob(), true, process);
   if (ret != 0) {    
-    return mbedtls_error(process, ret);
+    return allocations.error(process, ret);
   }
 
   ret = rsa_parse_key_from_blob(&pk_pub, public_key_der, Blob(), false, process);
   if (ret != 0) {
-    return mbedtls_error(process, ret);
+    return allocations.error(process, ret);
   }
 
   if (!mbedtls_pk_can_do(&pk_prv, MBEDTLS_PK_ECKEY) || !mbedtls_pk_can_do(&pk_pub, MBEDTLS_PK_ECKEY)) {    
@@ -1581,7 +1593,7 @@ PRIMITIVE(ec_compute_shared_secret) {
   ret = mbedtls_ecp_mul(&ec_prv->grp, &R, &ec_prv->d, &ec_pub->Q, rsa_rng, null);
   if (ret != 0) {
     mbedtls_ecp_point_free(&R);    
-    return mbedtls_error(process, ret);
+    return allocations.error(process, ret);
   }
 
   size_t glen = (ec_prv->grp.pbits + 7) / 8;
@@ -1592,7 +1604,7 @@ PRIMITIVE(ec_compute_shared_secret) {
   mbedtls_ecp_point_free(&R);
 
   if (ret != 0) {    
-    return mbedtls_error(process, ret);
+    return allocations.error(process, ret);
   }
 
   result->resize_external(process, glen);

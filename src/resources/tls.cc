@@ -114,26 +114,6 @@ uint32 BaseMbedTlsSocket::hash_subject(uint8* buffer, word length) {
   return Utils::crc32(0xce77509, buffer, length);
 }
 
-static void* tagging_mbedtls_calloc(size_t nelem, size_t size) {
-  // Sanity check inputs for security.
-  if (nelem > 0xffff || size > 0xffff) return null;
-  HeapTagScope scope(ITERATE_CUSTOM_TAGS + BIGNUM_MALLOC_TAG);
-  size_t total_size = nelem * size;
-  void* result = calloc(1, total_size);
-  // On a thread of the VM that is not a scheduler thread (the TLS thread,
-  // the NimBLE host under LE Secure Connections pairing) the collection
-  // runs on a scheduler thread while this one waits (bounded).
-  if (!result) {
-    VM::current()->scheduler()->gc_on_scheduler_thread();
-    result = calloc(1, total_size);
-  }
-  return result;
-}
-
-static void tagging_mbedtls_free(void* address) {
-  free(address);
-}
-
 // Use the unparsed certificates on the process to find the right one
 // for this connection.
 static int toit_tls_find_root(void* context, const mbedtls_x509_crt* certificate, mbedtls_x509_crt** chain) {
@@ -263,7 +243,7 @@ void BaseMbedTlsSocket::clear_error_data() {
 }
 
 void MbedTlsResourceGroup::init_conf(mbedtls_ssl_config* conf) {
-  mbedtls_platform_set_calloc_free(tagging_mbedtls_calloc, tagging_mbedtls_free);
+  install_mbedtls_allocator();
   mbedtls_ssl_config_init(conf);
   mbedtls_ssl_conf_rng(conf, mbedtls_ctr_drbg_random, &ctr_drbg_);
   auto transport = MBEDTLS_SSL_TRANSPORT_STREAM;
