@@ -158,6 +158,8 @@ monitor Inbox:
   error_ := null
   high-water/int := 0
 
+  size -> int: return queue_.size
+
   add packet/Packet -> none:
     if error_: throw error_
     if queue_.size >= 32: throw "L2CAP_QUEUE_OVERFLOW"

@@ -66,6 +66,8 @@ class Central extends Object with LinkSecurity_ LinkControl_ LinkEstablishment_:
   early-acl-recovered/int := 0
   early-acl-max-delay-us/int := 0
   receive-limit_/int
+  // Whether a task currently waits for a stalled link; see $watch-stall_.
+  stall-watched_/bool := false
   cleanup_/Cleanup_ ::= Cleanup_
 
   /**
@@ -231,6 +233,8 @@ class Central extends Object with LinkSecurity_ LinkControl_ LinkEstablishment_:
         link.stop_ error
         cleanup_.start
         tracked = true
+        // The other links must not wait for the end of this one.
+        link.release-held-credits_
         task --background --name="BLE link cleanup"::
           try:
             failure := catch:
@@ -340,7 +344,9 @@ class Central extends Object with LinkSecurity_ LinkControl_ LinkEstablishment_:
       if link.closing_: return
       error := catch:
         pdu := link.reassembler_.accept packet
-        if pdu: link.inbox_.add pdu
+        if pdu:
+          link.deliver_ pdu packet
+          watch-stall_
       if error: abort link --error=error
       return
     if (acl.completed-do packet: | handle/int count/int |
@@ -363,9 +369,11 @@ class Central extends Object with LinkSecurity_ LinkControl_ LinkEstablishment_:
         if find-link_ completion.handle: throw "HCI_UNEXPECTED_CONNECTION"
         link := Link completion --acl-count=acl-quota_ --receive-limit=receive-limit_
             --credit-pool=credit-pool_
+        link.controller_ = controller_
         link.local-random-address_ = pending-local-random-address_
         if completion.role != 0: link.features-known_ null
         links_[completion.handle] = link
+        watch-stall_
         on-connected link
         if not early-acl_.is-empty:
           if Time.monotonic-us >= early-acl-deadline_: throw "HCI_EARLY_ACL_TIMEOUT"
@@ -455,6 +463,34 @@ class Central extends Object with LinkSecurity_ LinkControl_ LinkEstablishment_:
     // Nothing in the host needs the remaining events, so they must not be able
     // to fill the queue and thereby close the owner.
     events_.add packet --drop-if-full
+
+  /**
+  Watches a link that stops all others, since it holds all receive credits.
+
+  That is fine as long as the application still reads from the link. If it
+    doesn't for $timeouts.RECEIVE-STALL, ends the link.
+  */
+  watch-stall_ -> none:
+    if stall-watched_ or not stalled_: return
+    stall-watched_ = true
+    task --background --name="BLE receive stall"::
+      try:
+        while stalled_:
+          returned := controller_.returned-credits
+          sleep timeouts.RECEIVE-STALL
+          // A stall can't end, or start again, without a returned credit.
+          if stalled_ and controller_.returned-credits == returned: abort-slowest_
+      finally:
+        stall-watched_ = false
+
+  stalled_ -> bool:
+    return not error_ and links_.size > 1 and controller_.receive-stalled
+
+  abort-slowest_ -> none:
+    slowest/Link? := null
+    links_.do --values: | link/Link |
+      if not slowest or link.held-credits_.size > slowest.held-credits_.size: slowest = link
+    abort slowest --error="L2CAP_RECEIVE_STALLED"
 
   /**
   Holds an ACL packet that arrived without a link.

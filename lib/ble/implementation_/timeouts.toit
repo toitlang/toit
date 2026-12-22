@@ -23,6 +23,14 @@ JOIN ::= Duration --s=3
 /** One ATT request's response (the protocol allows 30 s; we expect less). */
 ATT-REQUEST ::= Duration --s=3  // Core Vol 3 Part F 3.3.3 transaction timeout.
 
+/**
+How long one link may keep all receive credits of a controller with several links.
+
+Without credits, no link gets any data. The application may even be waiting
+  for one link before it reads from the other.
+*/
+RECEIVE-STALL ::= Duration --s=2
+
 /** Draining accounted controller buffers before ending a link. */
 DRAIN ::= Duration --s=3
 

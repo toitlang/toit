@@ -217,7 +217,7 @@ class Controller:
       completed = true
       return result
     finally:
-      if receipt:
+      if receipt and not receipt.is-held:
         if completed:
           return-receipt_ receipt
         else:
@@ -225,6 +225,27 @@ class Controller:
           // but must not replace the packet-processing error or cancellation.
           catch: return-receipt_ receipt
       if not ended-credits_.is-empty: catch: return-ended-credits_
+
+  /**
+  Keeps the ACL credit of $packet beyond the current $consume scope.
+
+  Without new credits, the controller stops the peers from sending. Returns null
+    if there is no such credit. Otherwise the caller must pass the result to
+    $return-credit once the data was taken, or when it isn't needed anymore.
+  */
+  hold-credit packet/ByteArray -> receive-credits.Receipt?:
+    return receive-credits_ and (receive-credits_.hold packet)
+
+  /** Returns a credit from $hold-credit. */
+  return-credit receipt/receive-credits.Receipt -> none: return-receipt_ receipt
+
+  /** Whether no link can receive data, because all credits are held. */
+  receive-stalled -> bool:
+    return receive-credits_ != null and receive-credits_.is-stalled
+
+  /** The number of credits that were returned so far. */
+  returned-credits -> int:
+    return receive-credits_ ? receive-credits_.returned : 0
 
   owe-credits_ handle/int count/int -> none:
     bounds := transport_ is ReceiveBounds ? (transport_ as ReceiveBounds) : null

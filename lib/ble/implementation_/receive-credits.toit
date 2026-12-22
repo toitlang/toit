@@ -26,6 +26,8 @@ Does not enable flow control or send commands. The caller records connection
 class ReceiveCredits:
   capacity/int
   outstanding_/int := 0
+  /** The number of credits that were returned, or invalidated by a disconnection. */
+  returned/int := 0
   accounts_/Map := {:}
   receipts_/List := []
   closed_/bool := false
@@ -64,6 +66,21 @@ class ReceiveCredits:
     account.outstanding++
     return receipt
 
+  /**
+  Keeps the credit of $packet beyond its processing, until the caller returns it.
+
+  Returns null if there is no such credit.
+  */
+  hold packet/ByteArray -> Receipt?:
+    receipt := find packet
+    if receipt: receipt.is-held = true
+    return receipt
+
+  /** Whether the controller has no credit left, because all are held. */
+  is-stalled -> bool:
+    if receipts_.size < capacity: return false
+    return receipts_.every: | receipt/Receipt | receipt.is-held
+
   /** Finds a currently charged packet by identity, not byte equality. */
   find packet/ByteArray -> Receipt?:
     receipts_.do: | receipt/Receipt |
@@ -83,6 +100,7 @@ class ReceiveCredits:
     account.active = false
     unreturned := account.outstanding
     outstanding_ -= unreturned
+    returned += unreturned
     account.outstanding = 0
     size := receipts_.size
     size.repeat: | i/int |
@@ -114,6 +132,7 @@ class ReceiveCredits:
       receipts_.remove receipt
       receipt.account_.outstanding--
       outstanding_--
+      returned++
 
   check-open_ -> none:
     if closed_: throw "HCI_RX_CREDITS_CLOSED"
@@ -124,6 +143,8 @@ class Receipt:
   account_/Account_
   packet_/ByteArray? := ?
   finished_/bool := false
+  /** Whether a consumer returns this credit later; see $ReceiveCredits.hold. */
+  is-held/bool := false
 
   constructor.create_ .owner_ .account_ packet/ByteArray:
     packet_ = packet
