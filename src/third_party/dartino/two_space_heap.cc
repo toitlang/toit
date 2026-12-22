@@ -236,7 +236,7 @@ GcType TwoSpaceHeap::collect_new_space(bool try_hard) {
     // Try to move new-spaces down in memory.
     Chunk* new_spare_chunk = ObjectMemory::allocate_chunk(null, TOIT_PAGE_SIZE);
     if (new_spare_chunk) {
-      if (new_spare_chunk < spare_chunk) {
+      if (new_spare_chunk->start() < spare_chunk->start()) {
         ObjectMemory::free_chunk(spare_chunk);
         spare_chunk = new_spare_chunk;
       } else {
