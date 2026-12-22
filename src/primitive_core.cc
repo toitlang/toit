@@ -1081,7 +1081,8 @@ PRIMITIVE(float_round) {
   if (precision < 0 || precision > 15) FAIL(INVALID_ARGUMENT);
   if (isnan(receiver)) FAIL(OUT_OF_RANGE);
   if (receiver > pow(10,54)) return _raw_receiver;
-  int factor = pow(10, precision);
+  // For a precision of 10 or more the factor doesn't fit into an int.
+  double factor = pow(10, precision);
   return Primitive::allocate_double(round(receiver * factor) / factor, process);
 }
 
