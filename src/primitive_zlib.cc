@@ -149,7 +149,7 @@ class Zlib : public SimpleResource {
 
  private:
   static const int ZLIB_BUFFER_SIZE = 16384;
-  z_stream stream_;
+  z_stream stream_ = {};
   bool deflate_;
   bool closed_ = false;
   uint8 output_buffer_[ZLIB_BUFFER_SIZE];
@@ -233,7 +233,7 @@ PRIMITIVE(zlib_init_deflate) {
   if (!zlib) FAIL(MALLOC_FAILED);
   int result = zlib->init_deflate(compression_level);
   if (result < 0) {
-    delete zlib;
+    group->unregister_resource(zlib);  // Deletes the resource.
     return zlib_error(process, result);
   }
   proxy->set_external_address(zlib);
@@ -252,7 +252,7 @@ PRIMITIVE(zlib_init_inflate) {
   if (!zlib) FAIL(MALLOC_FAILED);
   int result = zlib->init_inflate();
   if (result < 0) {
-    delete zlib;
+    group->unregister_resource(zlib);  // Deletes the resource.
     return zlib_error(process, result);
   }
   proxy->set_external_address(zlib);
