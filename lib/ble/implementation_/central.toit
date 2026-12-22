@@ -197,17 +197,20 @@ class Central extends Object with LinkSecurity_ LinkControl_ LinkEstablishment_:
         // A stopped link reports what stopped it, not a generic identity error.
         if (find-link_ link.info.handle) != link or not link.connected: throw (link.error or "HCI_INVALID_LINK")
         check.call
+        started := false
         completed := false
         try:
           acl.fragments-do link.info.handle channel payload --limit=acl-length_: | packet/ByteArray |
             link.credits_.take
+            started = true
             if not link.connected: throw "HCI_LINK_DISCONNECTED"
             controller_.send-acl packet:
               check.call
               link.connected
           completed = true
         finally:
-          if not completed and link.connected: abort link --error="HCI_ACL_SEND_ABORTED"
+          // Without a credit, nothing was sent, and the link remains usable.
+          if started and not completed and link.connected: abort link --error="HCI_ACL_SEND_ABORTED"
 
   /**
   Stops a failed link and schedules bounded controller disconnection.

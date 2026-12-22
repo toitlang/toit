@@ -89,6 +89,8 @@ abstract mixin LinkEstablishment_:
     pending_ = pending
     submitted := false
     delivered := false
+    link/Link? := null
+    completed := false
     status/hci.Pending? := null
     try:
       return with-timeout timeout:
@@ -105,7 +107,7 @@ abstract mixin LinkEstablishment_:
         delivered = true
         if result is connection.Completion:
           throw (ConnectionError result.status)
-        link/Link := result
+        link = result
         // Connecting by identity (types 2, 3) matches the resolved identity.
         matches := address-type >= 2
             ? link.info.identity-address == peer and link.info.identity-address-type == address-type - 2
@@ -117,6 +119,7 @@ abstract mixin LinkEstablishment_:
         read-features_ link
         if not link.connected: throw (lost_ link)
         request-phy_ link
+        completed = true
         return link
     finally:
       if submitted and not delivered:
@@ -138,6 +141,11 @@ abstract mixin LinkEstablishment_:
                 result := pending.get
                 if result is Link: disconnect_ result
         if cleanup-error: fail_ cleanup-error
+      if link and not completed and link.connected:
+        // The caller never sees this link, so nobody else can end it.
+        critical-do --no-respect-deadline:
+          disconnect-error := catch: disconnect_ link
+          if disconnect-error: fail_ disconnect-error
       pending_ = null
       pending-local-random-address_ = null
       busy_ = false
