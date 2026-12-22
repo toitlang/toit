@@ -2559,8 +2559,20 @@ What is UNPROVED in these texts, each with its plan:
 * **Side channels.** Timing, allocation and counting channels are not
   addressed (docs/sandbox-policy.md lists them as accepted).
 * **Confidentiality and integrity between processes** as a theorem
-  (noninterference). They follow from memory safety only under the
-  assumptions of section 2.
+  (noninterference). Integrity follows from memory safety only under the
+  assumptions of section 2. Confidentiality does not follow from them:
+  **not proved: that a primitive that returns a new string has written
+  every byte of it.** The allocator hands out a string's content bytes as
+  the memory holds them (a heap page or a malloced block can still hold
+  what its previous owner, also another process, left there), and no
+  contract of a string-producing primitive, Rust port or C++, states that
+  it writes them all: one that did not would verify, and would show the
+  old bytes to the program. The same holds for a byte array that the C++
+  makes around an existing buffer (a message's bytes, a file's, a
+  device's: `allocate_external_byte_array` without clearing). That the
+  string primitives write all bytes is shown by reading only. (Arrays,
+  instances and the byte arrays of `Process::allocate_byte_array` are
+  filled when they are allocated.)
 * **What primitives and services do**: their correctness, their effects
   on devices, files, network, other processes.
 * **Trusted code**: the system process and trusted containers are not
@@ -2623,7 +2635,8 @@ name the model it is relative to, list every assumption.
 > call only the primitives its policy allows (relative to the policy's
 > table, which the firmware computes from the policy). Its memory,
 > message and time quotas are enforced and tested but not proved.
-> Availability and side channels are not covered.
+> Availability, confidentiality between processes and side channels are
+> not covered.
 
 **(ii) After the finite list of section 5: items 1 to 10, 12 and 13.**
 
