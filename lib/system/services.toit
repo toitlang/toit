@@ -335,6 +335,13 @@ class ServiceClient:
   stringify -> string:
     return "service:$_name_@$(_major_).$(_minor_).$(_patch_)"
 
+  /**
+  Whether the $exception of a service call means that the provider is gone,
+    because its process has stopped or because it was uninstalled.
+  */
+  static is-provider-gone_ exception/any -> bool:
+    return exception == "NO_SUCH_PROCESS" or exception == "HANDLER_NOT_FOUND"
+
   invoke_ index/int arguments/any -> any:
     id := _id_
     if not id: throw "Client closed"
