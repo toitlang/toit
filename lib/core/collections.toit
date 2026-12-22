@@ -2052,6 +2052,8 @@ class List_ extends List:
       to += slice.from_
       source = slice.list_
     if source is List_:
+      // The backing array may be bigger than the list.
+      if to > source.size: throw "OUT_OF_BOUNDS"
       // Array may be bigger than this List_, so we must check for
       // that before delegating to the Array_ method, while being
       // careful about integer overflow.
@@ -3692,7 +3694,14 @@ class Deque extends List implements Collection:
   */
   resize new-size/int:
     if new-size < 0: throw "OUT_OF_BOUNDS"
-    backing_.resize start_ + new-size
+    new-end := start_ + new-size
+    if new-end >= end_:
+      backing_.resize new-end
+      return
+    // The methods that are inherited from $List use this to remove elements.
+    backing_.fill --from=new-end --to=end_ null
+    end_ = new-end
+    shrink-if-needed_
 
   /**
   Reserves $amount additional space in the backing store of this instance.
