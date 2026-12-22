@@ -267,6 +267,7 @@ setup-failures:
 class BoundedRadio extends fixture.FakeTransport implements ReceiveBounds:
   max-packet-size -> int: return 264
   receive-queue-capacity -> int?: return 16
+  keeps-credits-of-ended-links -> bool: return false
 
 bounded-transport-limits:
   radio := BoundedRadio

@@ -52,6 +52,8 @@ class NativeTransport implements Transport ReceiveBounds:
     sample := diagnostics
     return sample and sample.capacity
 
+  keeps-credits-of-ended-links -> bool: return false
+
   initialize_ adapter/int --management/bool=false -> none:
     // Enter the protected scope before acquiring the native resource, so any
     // failure after the open releases it.
