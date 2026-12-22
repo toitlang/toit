@@ -571,6 +571,7 @@ esp_err_t WifiResourceGroup::start_scan(bool passive, int channel, uint32_t peri
 MODULE_IMPLEMENTATION(wifi, MODULE_WIFI)
 
 PRIMITIVE(init) {
+  process->object_heap()->set_allocation_failure_recoverable();
   ARGS(bool, ap);
 
   HeapTagScope scope(ITERATE_CUSTOM_TAGS + WIFI_MALLOC_TAG);
@@ -684,6 +685,7 @@ PRIMITIVE(close) {
 }
 
 PRIMITIVE(connect) {
+  process->object_heap()->set_allocation_failure_recoverable();
   ARGS(WifiResourceGroup, group, cstring, ssid, cstring, password);
   HeapTagScope scope(ITERATE_CUSTOM_TAGS + WIFI_MALLOC_TAG);
 
@@ -710,6 +712,7 @@ PRIMITIVE(connect) {
 }
 
 PRIMITIVE(establish) {
+  process->object_heap()->set_allocation_failure_recoverable();
   ARGS(WifiResourceGroup, group, cstring, ssid, cstring, password, bool, broadcast, int, channel);
   HeapTagScope scope(ITERATE_CUSTOM_TAGS + WIFI_MALLOC_TAG);
 
@@ -736,6 +739,7 @@ PRIMITIVE(establish) {
 }
 
 PRIMITIVE(setup_ip) {
+  process->object_heap()->set_allocation_failure_recoverable();
   ARGS(WifiResourceGroup, group);
   HeapTagScope scope(ITERATE_CUSTOM_TAGS + WIFI_MALLOC_TAG);
 
@@ -782,6 +786,7 @@ PRIMITIVE(disconnect_reason) {
 }
 
 PRIMITIVE(get_ip) {
+  process->object_heap()->set_allocation_failure_recoverable();
   ARGS(WifiResourceGroup, group, int, index);
   if (index < 0 || index >= WifiResourceGroup::NUMBER_OF_ADDRESSES) {
     FAIL(INVALID_ARGUMENT);
@@ -799,6 +804,7 @@ PRIMITIVE(get_ip) {
 }
 
 PRIMITIVE(init_scan) {
+  process->object_heap()->set_allocation_failure_recoverable();
   ARGS(WifiResourceGroup, group)
 
   ByteArray* proxy = process->object_heap()->allocate_proxy();
@@ -820,6 +826,7 @@ PRIMITIVE(init_scan) {
 }
 
 PRIMITIVE(start_scan) {
+  process->object_heap()->set_allocation_failure_recoverable();
   ARGS(WifiResourceGroup, group, int, channel, bool, passive, int, period_ms);
 
   esp_err_t ret = group->start_scan(passive, channel, period_ms);
@@ -831,6 +838,7 @@ PRIMITIVE(start_scan) {
 }
 
 PRIMITIVE(read_scan) {
+  process->object_heap()->set_allocation_failure_recoverable();
   ARGS(WifiResourceGroup, group);
 
   if (!group->has_scan_records()) {
@@ -885,6 +893,7 @@ PRIMITIVE(read_scan) {
 }
 
 PRIMITIVE(set_hostname) {
+  process->object_heap()->set_allocation_failure_recoverable();
   ARGS(WifiResourceGroup, group, cstring, hostname);
 
   if (strlen(hostname) > 32) FAIL(INVALID_ARGUMENT);
@@ -896,6 +905,7 @@ PRIMITIVE(set_hostname) {
 }
 
 PRIMITIVE(ap_info) {
+  process->object_heap()->set_allocation_failure_recoverable();
   ARGS(WifiResourceGroup, group);
 
   wifi_ap_record_t ap_record;

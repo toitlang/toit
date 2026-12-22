@@ -270,7 +270,10 @@ abstract class ContainerServiceProvider extends ServiceProvider
     relocated-size := size - (size / IMAGE-CHUNK-SIZE) * IMAGE-WORD-SIZE
     reservation := image-registry.reserve relocated-size
     if not reservation: throw "No space left in flash"
-    return create-container-image-writer_ client reservation
+    try:
+      return create-container-image-writer_ client reservation
+    finally: | is-exception _ |
+      if is-exception: reservation.close
 
   /**
   Creates a new container image writer service resource.

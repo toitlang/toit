@@ -49,11 +49,13 @@ class FlashRegistry:
     result := slot.offset
     // Make sure we can erase the slot before we return it.
     if (flash-registry-erase_ result size) < size: throw "Unable to erase flash at $result"
+    // If this throws, then the hole must not have been adjusted yet.
+    reservation := FlashReservation result size
     // Remember to adjust the hole slot so that future calls to this method
     // will not return an overlapping region.
     slot.offset += size
     slot.size -= size
-    return FlashReservation result size
+    return reservation
 
   allocate reservation/FlashReservation -> FlashAllocation
       --type/int
@@ -64,7 +66,7 @@ class FlashRegistry:
       offset := reservation.offset
       size := reservation.size
       flash-registry-allocate_ offset size type id.to-byte-array metadata content
-      allocation := FlashAllocation offset size
+      allocation := FlashAllocation.committed offset size
       allocations_[offset] = allocation
       return allocation
     finally:

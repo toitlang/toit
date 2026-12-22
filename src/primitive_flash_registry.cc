@@ -110,6 +110,7 @@ PRIMITIVE(get_size) {
 }
 
 PRIMITIVE(get_header_page) {
+  process->object_heap()->set_allocation_failure_recoverable();
   PRIVILEGED;
   ARGS(word, offset);
   ByteArray* proxy = process->object_heap()->allocate_proxy();
@@ -124,6 +125,7 @@ PRIMITIVE(get_header_page) {
 }
 
 PRIMITIVE(get_all_pages) {
+  process->object_heap()->set_allocation_failure_recoverable();
   PRIVILEGED;
   ARGS(word, offset);
   ByteArray* proxy = process->object_heap()->allocate_proxy();
@@ -157,6 +159,7 @@ PRIMITIVE(write_non_header_pages) {
 }
 
 PRIMITIVE(reserve_hole) {
+  process->object_heap()->set_allocation_failure_recoverable();
   PRIVILEGED;
   ARGS(word, offset, word, size);
   ASSERT(Utils::is_aligned(offset, FLASH_PAGE_SIZE));
@@ -238,6 +241,7 @@ PRIMITIVE(allocate) {
 }
 
 PRIMITIVE(grant_access) {
+  process->object_heap()->set_allocation_failure_recoverable();
   PRIVILEGED;
   ARGS(int, client, int, handle, uword, offset, uword, size, bool, writable);
   RegionGrant* grant = _new RegionGrant(client, handle, offset, size, writable);
@@ -276,6 +280,7 @@ PRIMITIVE(revoke_access) {
 }
 
 PRIMITIVE(partition_find) {
+  process->object_heap()->set_allocation_failure_recoverable();
   PRIVILEGED;
   ARGS(cstring, path, int, type, uword, size);
 #if defined(TOIT_EC618) || defined(TOIT_ZEPHYR)

@@ -1148,6 +1148,7 @@ Interpreter::Result Interpreter::run() {
         }
 
         if (attempts > 3) {
+          process_->object_heap()->leave_primitive();
           sp = push_error(sp, result, "");
           goto THROW_IMPLEMENTATION;
         }

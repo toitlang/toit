@@ -58,6 +58,19 @@ class FlashAllocation implements FlashRegion:
     to := from + FLASH-ALLOCATION-HEADER-ID-SIZE
     id = Uuid header-page_[from..to]
 
+  /**
+  Constructs the allocation at the $offset, whose header was just written.
+
+  If that fails (the system process can be out of memory), erases the header
+    again. Otherwise the request that wrote the allocation would fail, but the
+    allocation would show up after the next boot.
+  */
+  static committed offset/int size/int=-1 -> FlashAllocation:
+    try:
+      return FlashAllocation offset size
+    finally: | is-exception _ |
+      if is-exception: flash-registry-erase_ offset FLASH-REGISTRY-PAGE-SIZE
+
   size -> int:
     if size_ == -1: size_ = flash-registry-get-size_ offset
     return size_

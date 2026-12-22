@@ -169,8 +169,17 @@ class ObjectHeap {
 
   bool retrying_primitive() const { return retrying_primitive_; }
 
+  // Declares that the current primitive leaves nothing behind when it fails to
+  // allocate, and that its callers in the system process handle the exception.
+  // Without it, the device restarts when the system process runs out of memory.
+  // Must be called before the ARGS of the primitive, since these can allocate too.
+  // Reset when the primitive ends.
+  void set_allocation_failure_recoverable() { allocation_failure_recoverable_ = true; }
+  bool allocation_failure_recoverable() const { return allocation_failure_recoverable_; }
+
   void leave_primitive() {
     retrying_primitive_ = false;
+    allocation_failure_recoverable_ = false;
     if (limit_ != pending_limit_) install_heap_limit();
   }
 
@@ -194,6 +203,7 @@ class ObjectHeap {
   void install_heap_limit();
 
   bool retrying_primitive_ = false;
+  bool allocation_failure_recoverable_ = false;
   AllocationResult last_allocation_result_ = ALLOCATION_SUCCESS;
 
   void process_registered_finalizers_helper(FinalizerNodeFifo* list, RootCallback* cb, LivenessOracle* oracle, bool in_closure_queue);
