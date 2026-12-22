@@ -614,8 +614,11 @@ PRIMITIVE(init) {
     esp_wifi_set_default_wifi_sta_handlers();
   }
 
+  // The WiFi driver keeps its settings in RAM (see nvs_enable below), so it
+  // also works if the partition is damaged. The content of the partition
+  // belongs to others: don't erase it.
   esp_err_t err = nvs_flash_init();
-  if (err != ESP_OK) {
+  if (err == ESP_ERR_NO_MEM) {
     esp_netif_destroy_default_wifi(netif);
     wifi_espnow_pool.put(id);
     return Primitive::os_error(err, process);
