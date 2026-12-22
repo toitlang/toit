@@ -40,6 +40,10 @@ extern "C" int mbedtls_hardware_poll(void* data, unsigned char* output,
 #include "mbedtls/ecp.h"
 #include "mbedtls/platform_util.h"
 
+#if defined(TOIT_ESP32)
+#include <soc/soc_caps.h>
+#endif
+
 #include "aes.h"
 #include "objects.h"
 #include "objects_inline.h"
@@ -336,6 +340,8 @@ class AeadContext : public SimpleResource {
     mbedtls_platform_zeroize(buffered_data_, sizeof(buffered_data_));
   }
   inline void increment_length(word by) { length_ += by; }
+  inline uint64_t length() const { return length_; }
+  inline void set_length(uint64_t length) { length_ = length; }
   inline uint8* buffered_data() { return buffered_data_; }
   inline word number_of_buffered_bytes() const { return length_ & (BLOCK_SIZE - 1); }
   word update(word size, const uint8* input_data, uint8* output_data, uword* output_length = null);
@@ -420,6 +426,53 @@ AeadContext::~AeadContext(){
       UNREACHABLE();
   }
 }
+
+// Whether AES operations of MbedTLS allocate memory.
+//
+// The DMA implementation of ESP-IDF allocates descriptors for each operation.
+// If that fails it returns -1, like for all its other errors.
+#if defined(TOIT_ESP32) && SOC_AES_SUPPORT_DMA
+static const bool AES_ALLOCATES = true;
+#else
+static const bool AES_ALLOCATES = false;
+#endif
+
+static bool is_aes_malloc_failure(int err) {
+  return AES_ALLOCATES && err == -1;
+}
+
+// Remembers the state of an $AeadContext, so that a primitive that ran out of
+// memory can be repeated by the VM after a garbage collection.
+//
+// A failed operation can already have changed the state. When decrypting, the
+// authentication includes the ciphertext at that point.
+class AeadCheckpoint {
+ public:
+  explicit AeadCheckpoint(AeadContext* context) : context_(context), length_(context->length()) {
+    // The context has no pointers to state that changes, so it can be copied.
+    if (is_needed()) memcpy(&gcm_context_, context->gcm_context(), sizeof(gcm_context_));
+  }
+
+  ~AeadCheckpoint() {
+    // The context contains the key.
+    if (is_needed()) mbedtls_platform_zeroize(&gcm_context_, sizeof(gcm_context_));
+  }
+
+  // Returns whether the operation can be repeated.
+  bool restore_if_malloc_failure(int err) {
+    if (!is_needed() || !is_aes_malloc_failure(err)) return false;
+    memcpy(context_->gcm_context(), &gcm_context_, sizeof(gcm_context_));
+    context_->set_length(length_);
+    return true;
+  }
+
+ private:
+  bool is_needed() const { return AES_ALLOCATES && context_->cipher_id() == MBEDTLS_CIPHER_ID_AES; }
+
+  AeadContext* context_;
+  uint64_t length_;
+  mbedtls_gcm_context gcm_context_;
+};
 
 PRIMITIVE(aead_init) {
   ARGS(SimpleResourceGroup, group, Blob, key, int, algorithm, bool, encrypt);
@@ -590,6 +643,8 @@ PRIMITIVE(aead_add) {
     FAIL(INVALID_ARGUMENT);
   }
 
+  AeadCheckpoint checkpoint(context);
+
   word buffered = context->number_of_buffered_bytes();
   // We cache buffered above because the next line changes the result of
   // context->number_of_buffered_bytes().
@@ -607,6 +662,8 @@ PRIMITIVE(aead_add) {
       // We filled the temporary buffer.
       word err = context->update(BLOCK_SIZE, context->buffered_data(), out_address);
       if (err != 0) {
+        // The buffered bytes are still there, and the output is written again.
+        if (checkpoint.restore_if_malloc_failure(err)) FAIL(MALLOC_FAILED);
         context->finish_message();
         return tls_error(null, process, err);
       }
@@ -620,6 +677,7 @@ PRIMITIVE(aead_add) {
   if (to_process > 0) {
     word err = context->update(to_process, in_address, out_address);
     if (err != 0) {
+      if (checkpoint.restore_if_malloc_failure(err)) FAIL(MALLOC_FAILED);
       context->finish_message();
       return tls_error(null, process, err);
     }
@@ -655,9 +713,11 @@ PRIMITIVE(aead_finish) {
   if (result == null) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes result_bytes(result);
 
+  AeadCheckpoint checkpoint(context);
   uword rest_output = 0;
   int ok = context->update(rest, context->buffered_data(), result_bytes.address(), &rest_output);
   if (ok != 0) {
+    if (checkpoint.restore_if_malloc_failure(ok)) FAIL(MALLOC_FAILED);
     context->finish_message();
     return tls_error(null, process, ok);
   }
@@ -665,6 +725,7 @@ PRIMITIVE(aead_finish) {
   ok = context->finish(
       result_bytes.address() + rest_output,
       result_bytes.length() - rest_output);
+  if (checkpoint.restore_if_malloc_failure(ok)) FAIL(MALLOC_FAILED);
   context->finish_message();
   if (ok != 0) return tls_error(null, process, ok);
 
@@ -684,10 +745,13 @@ PRIMITIVE(aead_verify) {
   word buffered = context->number_of_buffered_bytes();
   if (rest.length() < buffered) FAIL(INVALID_ARGUMENT);
 
+  AeadCheckpoint checkpoint(context);
   uint8 final_block[AeadContext::BLOCK_SIZE];
   uword rest_output = 0;
   int ok = context->update(buffered, context->buffered_data(), final_block, &rest_output);
   if (ok != 0) {
+    // On failure, the output is already cleared.
+    if (checkpoint.restore_if_malloc_failure(ok)) FAIL(MALLOC_FAILED);
     context->finish_message();
     mbedtls_platform_zeroize(final_block, sizeof(final_block));
     return tls_error(null, process, ok);
@@ -697,6 +761,10 @@ PRIMITIVE(aead_verify) {
   ASSERT(rest_output <= static_cast<uword>(rest.length()));
   uint8 computed_tag[AeadContext::TAG_SIZE];
   ok = context->finish(computed_tag, AeadContext::TAG_SIZE);
+  if (checkpoint.restore_if_malloc_failure(ok)) {
+    mbedtls_platform_zeroize(final_block, sizeof(final_block));
+    FAIL(MALLOC_FAILED);
+  }
   context->finish_message();
   if (ok != 0) {
     mbedtls_platform_zeroize(final_block, sizeof(final_block));
@@ -779,13 +847,17 @@ PRIMITIVE(aes_cbc_crypt) {
 
   ByteArray::Bytes output_bytes(result);
 
-  mbedtls_aes_crypt_cbc(
+  if (input.length() == 0) return result;  // Rejected by the ESP-IDF implementation.
+  // The IV only changes if the operation succeeds, so it can be repeated.
+  int err = mbedtls_aes_crypt_cbc(
       &context->context_,
       encrypt ? MBEDTLS_AES_ENCRYPT : MBEDTLS_AES_DECRYPT,
       input.length(),
       static_cast<AesCbcContext*>(context)->iv_,
       input.address(),
       output_bytes.address());
+  if (is_aes_malloc_failure(err)) FAIL(MALLOC_FAILED);
+  if (err != 0) return tls_error(null, process, err);
 
   return result;
 }
