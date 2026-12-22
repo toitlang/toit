@@ -37,8 +37,10 @@ Owns the table after successful construction. All subsequent table mutations
   waits for storage. Mutation pauses admission, and removal closes the selected
   slot's owners before storage IO. Other slots' live connections remain usable.
 
-An ambiguous storage failure permanently stops admission through this instance;
-  close it and apply explicit storage recovery before constructing another.
+A pairing or $Registry.add that fails while storing its bond is undone. A failed or
+  interrupted removal or migration permanently stops admission through this
+  instance, as does a failed insertion that can't be undone. Close the registry and
+  apply explicit storage recovery before constructing another.
   This is an in-process policy, not a durable revocation journal or an authorized
   administration RPC API. Already extracted candidates and owners constructed
   outside this registry are not tracked. Callers still close each returned owner
@@ -127,37 +129,74 @@ class Registry:
       if owner and (owner.matches host link): throw "BLE_BOND_OWNER_EXISTS"
     return index
 
+  /** Stores the candidate of a finished pairing and binds the owner to its slot. */
   admit_ owner/Bonding candidate/Candidate -> none:
-    change_ null:
-      require-owner_ owner --allow-paused
-      // Two pending pairings may eventually disclose the same stable identity.
-      // Recheck after distribution, under the mutation lock, before any write.
-      entry := snapshot_.find --local-address=candidate.local.address
-          --local-address-type=candidate.local.address-type
-          --peer-address=candidate.peer.address
-          --peer-address-type=candidate.peer.address-type
-      if entry: throw "BLE_BOND_ALREADY_EXISTS"
-      slot := add_ candidate
-      // Close can run while storage IO is pending. Do not publish admission
-      // to a lifetime that has ended, even if storage may already have changed.
-      require-owner_ owner --allow-paused
-      owner.bind_ slot candidate
+    insert_ candidate --owner=owner
 
   /** Adds without replacing or evicting any existing bond. */
   add candidate/Candidate -> int:
-    return change_ null: add_ candidate
+    return insert_ candidate
 
-  add_ candidate/Candidate -> int:
-    if not configuration_: return table_.add candidate
+  insert_ candidate/Candidate --owner/Bonding?=null -> int:
+    return mutex_.do:
+      check-open_
+      if owner:
+        require-owner_ owner
+        // Two pending pairings may eventually disclose the same stable identity.
+        // Recheck after distribution, under the mutation lock, before any write.
+        entry := snapshot_.find --local-address=candidate.local.address
+            --local-address-type=candidate.local.address-type
+            --peer-address=candidate.peer.address
+            --peer-address-type=candidate.peer.address-type
+        if entry: throw "BLE_BOND_ALREADY_EXISTS"
+      slot := free-slot_
+      next-revision := crypto.random --size=16
+      // The peer can disconnect at any time, which cancels the pairing task.
+      // Finish the storage step nevertheless, so that its outcome is known.
+      critical-do --no-respect-deadline:
+        paused_ = true
+        stored := false
+        try:
+          // Clear before insertion, even when the caller reuses identical keys.
+          if configuration_: configuration_.remove slot
+          table_.save slot candidate
+          snapshot_ = table_.snapshot
+          if owner:
+            // Do not admit a connection that ended during the IO.
+            require-owner_ owner --allow-paused
+            if Task.current.is-canceled or not owner.pairing_.encrypted:
+              throw "BLE_BOND_OWNER_EXPIRED"
+            owner.bind_ slot candidate
+          stored = true
+        finally:
+          if not stored: discard_ slot
+          revision_ = next-revision
+          paused_ = false
+      slot
+
+  free-slot_ -> int:
     occupied := snapshot_.bonds.map: it.slot
     table_.capacity.repeat: | slot/int |
-      if occupied.contains slot: continue.repeat
-      // Clear before insertion, even when the caller reuses identical keys.
-      configuration_.remove slot
-      added := table_.add candidate
-      if added != slot: throw "BLE_BOND_SLOT_CHANGED"
-      return added
+      if not occupied.contains slot: return slot
     throw "BLE_BOND_TABLE_FULL"
+
+  /**
+  Restores the snapshot after a failed insertion into the free $slot.
+
+  The slot may be empty, or contain the new record. Other slots were not
+    touched, so their bonds stay usable. Admission only stops if the storage
+    can't be brought back to a known state.
+  */
+  discard_ slot/int -> none:
+    error := catch: snapshot_ = table_.snapshot
+    // Don't write if nothing was stored: the storage might be full.
+    if not error and not (snapshot_.bonds.any: it.slot == slot): return
+    error = catch:
+      table_.remove slot
+      snapshot_ = table_.snapshot
+    if error:
+      failed_ = true
+      snapshot_ = null
 
   /**
   Selects protected CCCDs for a tracked security owner and database revision.
@@ -296,10 +335,7 @@ class Registry:
           result = operation.call
           snapshot_ = table_.snapshot
           revision_ = next-revision
-        if error:
-          // These admission refusals precede mutation; other failures may be ambiguous.
-          if error == "BLE_BOND_TABLE_FULL" or error == "BLE_BOND_ALREADY_EXISTS": succeeded = true
-          throw error
+        if error: throw error
         succeeded = true
         return result
       finally:

@@ -74,9 +74,11 @@ CCCD store. Resumption looks up a record by the local and peer typed addresses,
 creates a `Resume` owner that installs the key before the peer's first event,
 and requires authenticated records where the policy says so. Fresh pairing goes
 through `Registry.bond`, which persists the candidate before exposing encrypted
-access and refuses to replace a known peer silently. Mutation pauses admission;
-an ambiguous storage failure stops admission until the registry is recreated
-under an explicit recovery policy.
+access and refuses to replace a known peer silently. Mutation pauses admission.
+A pairing whose record can't be stored, or whose peer disconnects during the
+write, leaves no bond and doesn't affect other peers. A failed or interrupted
+removal or migration, or a failed insertion that can't be undone, stops
+admission until the registry is recreated under an explicit recovery policy.
 
 Records are sealed with AES-GCM under a caller-supplied 32-byte key, bound to
 the backend namespace and slot, and verified by read-back. Revocation writes a

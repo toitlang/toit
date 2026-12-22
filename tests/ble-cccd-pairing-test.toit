@@ -36,11 +36,47 @@ main:
       run "storage-error" --peripheral=peripheral
     run "close"
     run "cancel"
+    run "disconnect"
+    run "disconnect" --peripheral
     run "declined"
     run "duplicate"
     run "full"
     run "delayed-identity" --peripheral --numeric
     run "revoke" --peripheral --numeric
+    failed-add
+
+/** A failed insertion must not affect the bonds of other peers. */
+failed-add:
+  local := Identity (ByteArray 16 --initial=1) #[6, 5, 4, 3, 2, 1] 0
+  candidates := List 2: bond.Candidate (ByteArray 16 --initial=(it + 1)) local
+      Identity (ByteArray 16 --initial=(it + 2)) #[it, 2, 3, 4, 5, 6] 0
+      --no-authenticated
+  backend := storage.MemoryRecords {:}
+  registry := bond-registry.Registry
+      bond-table.Table backend (ByteArray 32 --initial=42) --capacity=2
+  find-first := :
+    registry.resolve-peer-identity
+        --local-address=local.address
+        --local-address-type=0
+        --peer-address=candidates[0].peer.address
+        --peer-address-type=0
+  try:
+    expect-equals 0 (registry.add candidates[0])
+    backend.fail-after-write = true
+    expect-throw "STORAGE_FAILED": registry.add candidates[1]
+    backend.fail-after-write = false
+    expect-equals [0] (registry.bonds.map: it.slot)
+    expect-not-null find-first.call
+    expect-equals 1 (registry.add candidates[1])
+    registry.remove 1
+    // If the failed insertion can't be undone, the registry stops.
+    backend.fail-after-write = true
+    backend.ignore-delete = true
+    expect-throw "STORAGE_FAILED": registry.add candidates[1]
+    expect-throw "BLE_BOND_REGISTRY_FAILED": registry.bonds
+    expect-throw "BLE_BOND_REGISTRY_FAILED": find-first.call
+  finally:
+    registry.close
 
 class HeldRecords extends storage.MemoryRecords:
   hold/bool := true
@@ -182,15 +218,24 @@ run mode/string --peripheral/bool=false --numeric/bool=false:
     expect (not server.notify 3)
     if mode == "close": owner.close
     if mode == "cancel": worker.cancel
+    if mode == "disconnect":
+      radio.received.add #[4, 5, 4, 0, 0x34, 2, 0x13]
+      link.wait-disconnected
     backend.release.set true
     ended.get
-    if mode == "storage-error" or mode == "close" or mode == "cancel":
+    if mode == "storage-error" or mode == "close" or mode == "cancel" or mode == "disconnect":
       expect (not owner.encrypted and not owner.authenticated and not link.connected)
       expect (configuration-entries.is-empty)
       if mode == "storage-error": expect-equals "STORAGE_FAILED" result
       if mode == "close": expect-equals "BLE_BOND_OWNER_EXPIRED" result
-      expect-throw "BLE_BOND_REGISTRY_FAILED": registry.bonds
-      expect-throw "BLE_BOND_REGISTRY_FAILED": store.load
+      // Only this pairing is lost. The registry accepts other peers and a retry.
+      expect-throw "BLE_BOND_OWNER_EXPIRED": store.load
+      expect-equals [] registry.bonds
+      expect-equals [] table.occupied
+      backend.fail-after-write = false
+      expect-equals 0
+          registry.add
+              bond.Candidate (ByteArray 16 --initial=3) local peer-id --no-authenticated
       return
     expect-null result
     expect owner.encrypted
