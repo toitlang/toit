@@ -59,4 +59,39 @@ lemma void truncate_signed_id(int x, nat n)
   Z_truncate_signed_id(z, n);
 }
 
+// A value with bit n set and none above it: negative after the conversion.
+lemma void Z_truncate_signed_high(Z z, nat n)
+  requires pow_nat(2, n) <= int_of_Z(z) &*& int_of_Z(z) < 2 * pow_nat(2, n);
+  ensures int_of_Z(Z_truncate_signed(z, n)) < 0;
+{
+  switch (n) {
+    case zero:
+      switch (z) {
+        case Zsign(b):
+        case Zdigit(z0, b0):
+      }
+    case succ(n0):
+      pow2_pos(n0);
+      switch (z) {
+        case Zsign(b):
+        case Zdigit(z0, b0): Z_truncate_signed_high(z0, n0);
+      }
+  }
+}
+
+// A uword as a word: the value itself when it fits, else negative.
+lemma void uword_as_word(int x)
+  requires 0 <= x &*& x <= UINTPTR_MAX;
+  ensures 2 * x <= UINTPTR_MAX ? truncate_signed(x, 8 * sizeof(intptr_t) - 1) == x : truncate_signed(x, 8 * sizeof(intptr_t) - 1) < 0;
+{
+  nat n = sizeof(intptr_t) == 8 ? N63 : N31;
+  if (2 * x <= UINTPTR_MAX) {
+    truncate_signed_id(x, n);
+  } else {
+    Z z = int_of_Z_of_uintN(x, sizeof(intptr_t) == 8 ? N64 : N32);
+    truncate_signed_def(x, z, n);
+    Z_truncate_signed_high(z, n);
+  }
+}
+
 #endif
