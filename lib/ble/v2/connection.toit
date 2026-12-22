@@ -53,10 +53,11 @@ class Connection:
   on-release_/Lambda? := null
   client_/rpc.Client? := null
 
-  constructor.central_ .central_ .peer --mtu/int --client/rpc.Client:
+  constructor.central_ .central_ .peer --mtu/int --client/rpc.Client --on-release/Lambda:
     role = ROLE-CENTRAL
     mtu_ = mtu
     client_ = client
+    on-release_ = on-release
     start-watcher_
 
   constructor.peripheral_ .session_ .peer --on-release/Lambda:
@@ -398,14 +399,19 @@ class Subscription:
 
   constructor.start_ .characteristic --indications/bool? --queue-limit/int:
     ready := monitor.Latch
-    task --background::
+    holder := task --background::
       error := catch:
         characteristic.subscribe --indications=indications --queue-limit=queue-limit: | values/Values |
           ready.set values
           stop_.get
       if not ready.has-value: ready.set error
       critical-do --no-respect-deadline: ended_.set error
-    started := ready.get
+    started := null
+    try:
+      started = ready.get
+    finally:
+      // Nobody gets this subscription, so nobody else can close it.
+      if not started: holder.cancel
     if started is not Values: throw started
     values_ = started
 
