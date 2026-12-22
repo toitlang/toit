@@ -691,7 +691,8 @@ class Session extends services.ServiceResourceProxy with GattClient:
 
   The default is one second; the supported range is one microsecond through
     ten seconds. Read, write-validation and accepted-write hooks each receive
-    this budget, including RPC delivery time. This is not the ATT transaction
+    this budget, including RPC delivery time. For accepted-write hooks it starts
+    when the application takes the record. This is not the ATT transaction
     timeout or a guarantee that the peer waits as long. Expired replies remain
     invalid. Accepted writes are not rolled back when their written hook fails.
     The provider also bounds all serving work for one ATT PDU to ten seconds;
