@@ -128,12 +128,14 @@ static int ota_size = 0;
 static int ota_written = 0;
 
 PRIMITIVE(ota_current_partition_name) {
+  process->object_heap()->set_allocation_failure_recoverable();
   const esp_partition_t* current_partition = esp_ota_get_running_partition();
   if (current_partition == null) FAIL(ERROR);
   return process->allocate_string_or_error(current_partition->label);
 }
 
 PRIMITIVE(ota_begin) {
+  process->object_heap()->set_allocation_failure_recoverable();
   PRIVILEGED;
   ARGS(int, from, int, to);
   if (!(0 <= from && from < to)) {
@@ -236,6 +238,7 @@ PRIMITIVE(ota_write) {
 }
 
 PRIMITIVE(ota_end) {
+  process->object_heap()->set_allocation_failure_recoverable();
   PRIVILEGED;
   ARGS(int, size, Object, expected);
   esp_err_t err = ESP_OK;
