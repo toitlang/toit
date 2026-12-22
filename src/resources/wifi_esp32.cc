@@ -606,15 +606,16 @@ PRIMITIVE(init) {
     FAIL(MALLOC_FAILED);
   }
 
+  esp_err_t err;
   if (ap) {
-    esp_netif_attach_wifi_ap(netif);
-    esp_wifi_set_default_wifi_ap_handlers();
+    err = esp_netif_attach_wifi_ap(netif);
+    if (err == ESP_OK) err = esp_wifi_set_default_wifi_ap_handlers();
   } else {
-    esp_netif_attach_wifi_station(netif);
-    esp_wifi_set_default_wifi_sta_handlers();
+    err = esp_netif_attach_wifi_station(netif);
+    if (err == ESP_OK) err = esp_wifi_set_default_wifi_sta_handlers();
   }
 
-  esp_err_t err = nvs_flash_init();
+  if (err == ESP_OK) err = nvs_flash_init();
   if (err != ESP_OK) {
     esp_netif_destroy_default_wifi(netif);
     wifi_espnow_pool.put(id);

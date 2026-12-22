@@ -76,8 +76,8 @@ class EthernetResourceGroup : public ResourceGroup {
       , eth_handle_(eth_handle)
       , netif_glue_(netif_glue) {}
 
-  void connect() {
-    ESP_ERROR_CHECK(esp_eth_start(eth_handle_));
+  esp_err_t connect() {
+    return esp_eth_start(eth_handle_);
   }
 
   ~EthernetResourceGroup() {
@@ -440,7 +440,11 @@ PRIMITIVE(connect) {
   if (ethernet == null) FAIL(MALLOC_FAILED);
 
   group->register_resource(ethernet);
-  group->connect();
+  esp_err_t err = group->connect();
+  if (err != ESP_OK) {
+    group->unregister_resource(ethernet);
+    return Primitive::os_error(err, process);
+  }
 
   proxy->set_external_address(ethernet);
   return proxy;
