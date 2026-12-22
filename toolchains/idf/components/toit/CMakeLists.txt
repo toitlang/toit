@@ -62,6 +62,10 @@ target_compile_options(toit_vm PRIVATE
 
 target_link_libraries(${COMPONENT_LIB} INTERFACE toit_vm)
 target_link_options(${COMPONENT_LIB} INTERFACE "SHELL: -Wl,--whole-archive $<TARGET_FILE:toit_vm> -Wl,--no-whole-archive")
+if(CONFIG_TOIT_ENABLE_IP)
+    # See lwip_reserve_esp32.cc.
+    target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=memp_malloc" "-Wl,--wrap=memp_free")
+endif()
 
 idf_component_set_property(${COMPONENT_NAME} TOIT_SDK_DIR ${TOIT_SDK_DIR})
 idf_component_set_property(${COMPONENT_NAME} SYSTEM_SNAPSHOT ${CMAKE_BINARY_DIR}/system.snapshot)
