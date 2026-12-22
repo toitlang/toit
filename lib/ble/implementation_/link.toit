@@ -8,6 +8,7 @@ import .smp-legacy show LegacyKey
 import .connection as connection
 import .encryption as encryption
 import .acl as acl
+import .timeouts as timeouts
 
 /**
 One LE connection lifetime as seen by its owner (`central.Central`).
@@ -92,6 +93,12 @@ class Link:
 
   /** Returns the latest successfully applied parameters; $info is the initial snapshot. */
   parameters -> connection.Update: return parameters_
+
+  /** The time within which the controller reports the end of this link once it was asked to end it. */
+  disconnect-timeout_ -> Duration:
+    // The unit of the supervision timeout is 10 ms.
+    supervision := Duration --ms=(parameters_.supervision-timeout * 10)
+    return max timeouts.CLEANUP (supervision + timeouts.DISCONNECT-SLACK)
 
   /** Returns the last accepted peer request's failure, or null. */
   peer-parameter-error: return peer-parameter-error_

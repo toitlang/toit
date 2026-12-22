@@ -263,7 +263,7 @@ class Session extends rpc.Session:
             if pool_:
               if link_:
                 disconnect-error := catch:
-                  with-timeout timeouts.CLEANUP: link_.wait-disconnected
+                  with-timeout link_.disconnect-timeout_: link_.wait-disconnected
                 if disconnect-error and not link_.has-ended: throw disconnect-error
             else if host_: host_.wait-closed
             else if controller_: controller_.wait-closed

@@ -268,7 +268,7 @@ class Central extends Object with LinkSecurity_ LinkControl_ LinkEstablishment_:
     // The peer may have disconnected while the command was in flight.
     if error and link.connected_: throw error
     // The engine bounds the command; this owner bounds the completion event.
-    with-timeout timeouts.CLEANUP: link.wait-disconnected
+    with-timeout link.disconnect-timeout_: link.wait-disconnected
 
   /** Describes a link that ended during setup, with its reason when known. */
   lost_ link/Link -> ConnectionLost:

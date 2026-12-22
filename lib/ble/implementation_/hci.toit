@@ -164,12 +164,11 @@ class Controller:
       --status-event/bool=false [allowed] -> Pending:
     packet := command-packet opcode parameters
     check-open_
-    deadline := Time.monotonic-us + timeout.in-us
     // Everything the command needs exists before the slot is reserved, so an
     // allocation failure cannot strand a reserved slot or a sent packet.
     latch := monitor.Latch
     pending := Pending opcode latch
-    if not (engine_.acquire latch opcode status-event deadline allowed): throw "HCI_COMMAND_NOT_SENT"
+    if not (engine_.acquire latch opcode status-event timeout allowed): throw "HCI_COMMAND_NOT_SENT"
     sent := false
     try:
       // An interrupted transport send leaves ownership of the next response
@@ -417,8 +416,13 @@ monitor Engine_:
   deadline_/int := 0
   error_ := null
 
-  /** Reserves the slot for $latch; false when $allowed declines at the boundary. */
-  acquire latch/monitor.Latch opcode/int status-event/bool deadline/int [allowed] -> bool:
+  /**
+  Reserves the slot for $latch; false when $allowed declines at the boundary.
+
+  The $timeout starts when the slot is reserved. It bounds the controller's
+    answer, so the time that earlier commands take must not count.
+  */
+  acquire latch/monitor.Latch opcode/int status-event/bool timeout/Duration [allowed] -> bool:
     await: error_ or (credits_ > 0 and pending_ == null)
     if error_: throw error_
     if not allowed.call: return false
@@ -426,7 +430,7 @@ monitor Engine_:
     pending_ = latch
     opcode_ = opcode
     status-event_ = status-event
-    deadline_ = deadline
+    deadline_ = Time.monotonic-us + timeout.in-us
     return true
 
   /** Applies a response from the receive task; opcode zero only updates credits. */

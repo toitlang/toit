@@ -242,7 +242,7 @@ class Client:
   A completed peer-initiated exchange is already sufficient. Repeated calls do
     not send another exchange. Request Not Supported leaves MTU at its default.
   */
-  exchange-mtu --timeout/Duration=(Duration --s=3) -> int:
+  exchange-mtu --timeout/Duration=timeouts.ATT-REQUEST -> int:
     return with-timeout timeout:
       mutex_.do:
         if error_: throw error_
@@ -265,9 +265,12 @@ class Client:
   With $database-revision, checks the revision after acquiring the request lock
     and before transmitting. A change during an ordinary request is reported
     after draining its wire response; the request is never retried automatically.
+
+  An expired $timeout, or a shorter deadline of the caller, ends the link: the
+    protocol allows no other request before the response.
   */
   request bytes/ByteArray --response/int --database-revision/int?=null
-      --timeout/Duration=(Duration --s=3) -> ByteArray:
+      --timeout/Duration=timeouts.ATT-REQUEST -> ByteArray:
     if bytes.is-empty or bytes.size > 517 or not 1 <= response <= 255:
       throw "INVALID_ARGUMENT"
     if bytes[0] == 2: throw "ATT_USE_EXCHANGE_MTU"
@@ -442,7 +445,7 @@ class Client:
             canceled := false
             try:
               critical-do --no-respect-deadline:
-                response := with-timeout timeouts.ATT-REQUEST: request_ #[0x18, 0] 0x19
+                response := with-timeout timeouts.CLEANUP: request_ #[0x18, 0] 0x19
                 if response != #[0x19]: throw "ATT_MALFORMED_RESPONSE"
                 canceled = true
             finally:

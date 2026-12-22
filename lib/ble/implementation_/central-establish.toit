@@ -134,9 +134,8 @@ abstract mixin LinkEstablishment_:
               if cancel-error:
                 if not (cancel-error is hci.CommandError): throw cancel-error
                 if cancel-error.status != 0x0c: throw cancel-error
-              with-timeout timeouts.CLEANUP:
-                result := pending.get
-                if result is Link: disconnect_ result
+              result := with-timeout timeouts.CLEANUP: pending.get
+              if result is Link: disconnect_ result
         if cleanup-error: fail_ cleanup-error
       pending_ = null
       pending-local-random-address_ = null
@@ -203,7 +202,7 @@ abstract mixin LinkEstablishment_:
   Uses legacy connectable advertising with public or host-selected random address.
     Advertising stops before returning the link. A rejected setup command leaves
     other links usable. Once the reader has registered a connection, interrupted setup
-    disconnects that link with a separate three-second cleanup bound.
+    disconnects that link with a separate cleanup bound.
     Aborting while advertising is still pending closes the owner, preventing an
     orphaned late connection. Failed cleanup also closes the owner.
     The provisional Central name also covers this shared link-owner operation.

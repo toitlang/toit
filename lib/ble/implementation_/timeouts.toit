@@ -17,11 +17,27 @@ COMMAND ::= Duration --s=3
 /** Releasing protocol state after failure: disconnects, joins, credit returns. */
 CLEANUP ::= Duration --s=3
 
+/**
+The slack on top of a link's supervision timeout when waiting for its end.
+
+A controller reports the end of a link when the peer acknowledges it, or when
+  the supervision timeout passed because the peer is gone.
+*/
+DISCONNECT-SLACK ::= Duration --s=1
+
+/** The end of any link: the longest supervision timeout (32 s) with slack. */
+DISCONNECT ::= Duration --s=35
+
 /** Waiting for the receive task of a closed owner to end. */
 JOIN ::= Duration --s=3
 
-/** One ATT request's response (the protocol allows 30 s; we expect less). */
-ATT-REQUEST ::= Duration --s=3  // Core Vol 3 Part F 3.3.3 transaction timeout.
+/**
+One ATT request's response.
+
+A peer may ask its user, write flash, or skip connection events before it
+  answers. Giving up earlier costs the link, as no other request may follow.
+*/
+ATT-REQUEST ::= Duration --s=30  // Core Vol 3 Part F 3.3.3 transaction timeout.
 
 /** Draining accounted controller buffers before ending a link. */
 DRAIN ::= Duration --s=3
