@@ -31,10 +31,13 @@ codecs:
   [
     #[4, 0x3e, 9, 3, 0, 0x34, 2, 18, 0, 0, 0, 0],
     #[4, 0x3e, 10, 3, 0, 0xff, 0xff, 18, 0, 0, 0, 0x90, 1],
-    #[4, 0x3e, 10, 3, 0, 0x34, 2, 5, 0, 0, 0, 0x90, 1],
-    #[4, 0x3e, 10, 3, 0, 0x34, 2, 40, 0, 0, 0, 10, 0],
   ].do: | bytes/ByteArray |
     expect-throw "HCI_MALFORMED_CONNECTION_EVENT": connection.decode-update bytes
+  // The peer chooses the timing, so odd values are not malformed.
+  odd := connection.decode-update #[4, 0x3e, 10, 3, 0, 0x34, 2, 5, 0, 0, 0, 0x90, 1]
+  expect-equals 5 odd.interval
+  odd = connection.decode-update #[4, 0x3e, 10, 3, 0, 0x34, 2, 40, 0, 0, 0, 10, 0]
+  expect-equals 10 odd.supervision-timeout
   failed := UPDATE.copy
   failed[4] = 0x3b
   failed[7] = 0

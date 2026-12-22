@@ -40,6 +40,7 @@ LE-SET-DEFAULT-PHY ::= 0x2031
 LE-SET-PHY ::= 0x2032
 SET-CONTROLLER-TO-HOST-FLOW-CONTROL ::= 0x0c31
 HOST-BUFFER-SIZE ::= 0x0c33
+HOST-NUMBER-OF-COMPLETED-PACKETS ::= 0x0c35
 
 /** Encodes an HCI command packet, including its packet-type byte. */
 command-packet opcode/int parameters/ByteArray -> ByteArray:
@@ -248,7 +249,8 @@ class Controller:
     credits := receive-credits_
     if not credits: return
     if packet[0] == 2:
-      credits.received packet
+      // Disconnection already returned the credits of data that arrives late.
+      if credits.tracks ((io.LITTLE-ENDIAN.uint16 packet 1) & 0x0fff): credits.received packet
     else if packet[1] == 5:
       if packet.size != 7 or packet[3] != 0: throw "HCI_RX_INVALID_DISCONNECTION"
       handle := io.LITTLE-ENDIAN.uint16 packet 4
@@ -433,6 +435,9 @@ monitor Engine_:
   settle opcode/int status-event/bool result/ByteArray credits/int -> none:
     credits_ = credits
     if opcode == 0: return
+    // Sent outside the command slot and only answered to report an error (Vol 4
+    // Part E, 7.3.40), for example when the link ended before the credit arrived.
+    if opcode == HOST-NUMBER-OF-COMPLETED-PACKETS: return
     pending := pending_
     if not pending or opcode != opcode_: throw "HCI_UNEXPECTED_COMMAND_RESPONSE"
     if result.is-empty: throw "HCI_MALFORMED_RESPONSE"

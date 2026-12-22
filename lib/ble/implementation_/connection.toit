@@ -66,6 +66,10 @@ Decodes a legacy connection completion for the expected role, or returns null.
 
 Failed completions do not have meaningful connection parameters. Their fields
   are cleared, leaving only status. Role zero is central; role one is peripheral.
+
+The interval, latency and supervision timeout are reported as they are, even
+  outside the ranges of the specification: a remote central chooses them, and
+  the link runs with them if the controller accepted them.
 */
 decode-completion packet/ByteArray --role/int=0 -> Completion?:
   if role != 0 and role != 1: throw "INVALID_ARGUMENT"
@@ -83,9 +87,6 @@ decode-completion packet/ByteArray --role/int=0 -> Completion?:
   interval := io.LITTLE-ENDIAN.uint16 packet 15
   latency := io.LITTLE-ENDIAN.uint16 packet 17
   timeout := io.LITTLE-ENDIAN.uint16 packet 19
-  if not 6 <= interval <= 3200 or not 0 <= latency <= 499 or
-      not 10 <= timeout <= 3200 or timeout * 4 <= (latency + 1) * interval:
-    throw "HCI_MALFORMED_CONNECTION_EVENT"
   return Completion status handle packet[8] packet[9..15] interval latency timeout --role=role
 
 /**
@@ -110,9 +111,6 @@ decode-enhanced-completion packet/ByteArray --role/int=0 -> Completion?:
   interval := io.LITTLE-ENDIAN.uint16 packet 27
   latency := io.LITTLE-ENDIAN.uint16 packet 29
   timeout := io.LITTLE-ENDIAN.uint16 packet 31
-  if not 6 <= interval <= 3200 or not 0 <= latency <= 499 or
-      not 10 <= timeout <= 3200 or timeout * 4 <= (latency + 1) * interval:
-    throw "HCI_MALFORMED_CONNECTION_EVENT"
   address := packet[9..15].copy
   peer-rpa := packet[21..27]
   resolved-rpa := peer-rpa.any: it != 0
@@ -162,7 +160,11 @@ class Update:
 
   constructor .status .handle .interval .latency .supervision-timeout:
 
-/** Decodes LE Connection Update Complete; null means an unrelated event. */
+/**
+Decodes LE Connection Update Complete; null means an unrelated event.
+
+Like $decode-completion, does not judge the parameters the peer chose.
+*/
 decode-update packet/ByteArray -> Update?:
   // Core 6.3, Vol 4 Part E, 7.7.65.3.
   hci.validate-packet packet
@@ -176,9 +178,6 @@ decode-update packet/ByteArray -> Update?:
   interval := io.LITTLE-ENDIAN.uint16 packet 7
   latency := io.LITTLE-ENDIAN.uint16 packet 9
   timeout := io.LITTLE-ENDIAN.uint16 packet 11
-  if not 6 <= interval <= 3200 or not 0 <= latency <= 499 or
-      not 10 <= timeout <= 3200 or timeout * 4 <= (latency + 1) * interval:
-    throw "HCI_MALFORMED_CONNECTION_EVENT"
   return Update 0 handle interval latency timeout
 
 /** Encodes LE Connection Update. */
