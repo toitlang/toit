@@ -155,9 +155,8 @@ class Interpreter {
 
  private:
   Object** const PREEMPTION_MARKER = reinterpret_cast<Object**>(UINTPTR_MAX);
-  // The number of additional attempts for the current allocation of the system
-  // process.
-  int system_allocation_retries_ = 0;
+  // The number of additional attempts for the current allocation.
+  int allocation_retries_ = 0;
 
   Process* process_;
 

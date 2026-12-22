@@ -516,8 +516,8 @@ class ObjectMemory {
   // Allocate a new chunk for a given space. All chunk sizes are
   // rounded up the page size and the allocated memory is aligned
   // to a page boundary.
-  // If 'use_reserve' is true, also uses memory that is reserved for native code.
-  static Chunk* allocate_chunk(Space* space, uword size, bool use_reserve = false);
+  static Chunk* allocate_chunk(Space* space, uword size,
+                               OS::ReserveUse reserve_use = OS::USE_NO_RESERVE);
 
   // Release the chunk.
   static void free_chunk(Chunk* chunk);

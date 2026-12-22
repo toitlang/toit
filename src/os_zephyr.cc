@@ -113,7 +113,7 @@ void OS::signal(ConditionVariable* condition) { condition->signal(); }
 void OS::signal_all(ConditionVariable* condition) { condition->signal_all(); }
 void OS::dispose(ConditionVariable* condition) { delete condition; }
 
-void* OS::allocate_pages(uword size, bool use_reserve) { return memalign(TOIT_PAGE_SIZE, Utils::round_up(size, TOIT_PAGE_SIZE)); }
+void* OS::allocate_pages(uword size, ReserveUse reserve_use) { return memalign(TOIT_PAGE_SIZE, Utils::round_up(size, TOIT_PAGE_SIZE)); }
 void OS::free_pages(void* address, uword size) { free(address); }
 void* OS::grab_virtual_memory(void* address, uword size) { return allocate_pages(size); }
 void OS::ungrab_virtual_memory(void* address, uword size) { free(address); }

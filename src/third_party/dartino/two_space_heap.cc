@@ -31,8 +31,8 @@ word TwoSpaceHeap::max_external_allocation() {
   return process_heap_->max_external_allocation();
 }
 
-bool TwoSpaceHeap::may_use_native_reserve() {
-  return process_heap_->may_use_native_reserve();
+OS::ReserveUse TwoSpaceHeap::reserve_use() {
+  return process_heap_->reserve_use();
 }
 
 Process* TwoSpaceHeap::process() {

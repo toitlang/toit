@@ -171,12 +171,12 @@ class ObjectHeap {
 
   // Lets the heap take pages that are otherwise reserved for native code.
   // Reset when the current allocation or primitive ends.
-  void use_native_reserve() { may_use_native_reserve_ = true; }
-  bool may_use_native_reserve() const { return may_use_native_reserve_; }
+  void set_reserve_use(OS::ReserveUse value) { reserve_use_ = value; }
+  OS::ReserveUse reserve_use() const { return reserve_use_; }
 
   void leave_primitive() {
     retrying_primitive_ = false;
-    may_use_native_reserve_ = false;
+    reserve_use_ = OS::USE_NO_RESERVE;
     if (limit_ != pending_limit_) install_heap_limit();
   }
 
@@ -200,7 +200,7 @@ class ObjectHeap {
   void install_heap_limit();
 
   bool retrying_primitive_ = false;
-  bool may_use_native_reserve_ = false;
+  OS::ReserveUse reserve_use_ = OS::USE_NO_RESERVE;
   AllocationResult last_allocation_result_ = ALLOCATION_SUCCESS;
 
   void process_registered_finalizers_helper(FinalizerNodeFifo* list, RootCallback* cb, LivenessOracle* oracle, bool in_closure_queue);
