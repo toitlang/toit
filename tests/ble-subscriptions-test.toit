@@ -15,6 +15,7 @@ main:
   with-timeout --ms=10_000:
     isolated-overflow
     shared-budget
+    unsolicited-values
     close-wakes-streams
 
 cccd transport handle/int bits/int:
@@ -171,6 +172,34 @@ shared-budget:
     expect-equals 0 client.queued-updates
   finally:
     if waiter: waiter.cancel
+    responder.cancel
+    if client: client.close
+    host.close
+    host.wait-closed
+
+// Values that nobody subscribed to must not use up the budget of subscriptions.
+unsolicited-values:
+  transport := fixture.FakeTransport
+  host := central.Central (hci.Controller transport)
+  client/att.Client? := null
+  responder := task::
+    fixture.status-reply transport fixture.create-command
+    transport.received.add fixture.connection-event
+    40.repeat:
+      wire.incoming transport #[0x1b, 9, 0, it]
+      yield
+    wire.outgoing transport #[0x0a, 1, 0]
+    wire.incoming transport #[0x0b, 7]
+    cccd transport 4 1
+    wire.incoming transport #[0x1b, 3, 0, 5]
+    cccd transport 4 0
+  try:
+    client = att.Client host (host.connect #[1, 2, 3, 4, 5, 6] --address-type=1)
+    expect-equals #[7] (client.read 1)
+    client.subscribe 3 --cccd=4: | data/att.Subscription |
+      expect-equals #[5] data.receive
+      expect-equals 0 data.dropped
+  finally:
     responder.cancel
     if client: client.close
     host.close

@@ -47,7 +47,10 @@ class Notification:
   constructor .handle .value --indication/bool=false:
     this.indication = indication
 
-/** Shared managed update capacity for one ATT client. */
+/** How many values without a subscription a client keeps. */
+UNSCOPED-LIMIT_ ::= 8
+
+/** Shared managed update capacity of one ATT client's subscriptions. */
 monitor UpdateBudget_:
   queued_/int := 0
 
@@ -134,7 +137,9 @@ class Client:
   opcode_/int := 0
   expected_/int := 0
   updates_/UpdateBudget_ ::= UpdateBudget_
-  notifications_/UpdateQueue_
+  // Values that no subscription asked for. They have their own budget, as
+  // often nobody reads them, and the peer can send any number of them.
+  notifications_/UpdateQueue_ ::= UpdateQueue_ UpdateBudget_ UNSCOPED-LIMIT_
   reader_/Task? := null
   reader-ended_/monitor.Latch ::= monitor.Latch
   error_ := null
@@ -157,7 +162,6 @@ class Client:
     if not 23 <= mtu-limit <= 517 or mtu-limit > link_.receive-limit:
       throw "INVALID_ARGUMENT"
     mtu-limit_ = mtu-limit
-    notifications_ = UpdateQueue_ updates_ 32
     if not (host_.owns-link link_): throw "HCI_INVALID_LINK"
     link_.claim-receive this
     reader_ = task --background --name="ATT receive"::
@@ -185,7 +189,6 @@ class Client:
       throw "INVALID_ARGUMENT"
     if not (host_.owns-link link_): throw "HCI_INVALID_LINK"
     mtu-limit_ = mtu-limit
-    notifications_ = UpdateQueue_ updates_ 32
     attached_ = true
     on-mtu_ = on-mtu
     mtu_ = mtu
@@ -450,7 +453,7 @@ class Client:
 
   dropped-notifications -> int: return notifications_.dropped
 
-  /** Returns updates queued across all scoped and unscoped streams (at most 32). */
+  /** Returns updates queued across all subscriptions (at most 32). */
   queued-updates -> int: return updates_.queued
 
   /**
@@ -463,8 +466,8 @@ class Client:
     With $indications, writes bit 1 of $cccd instead of bit 0. Indications are
     confirmed by the receive task; confirmation means protocol receipt, not
     application processing. Each stream holds at most $queue-limit packets
-    (1–32, default 8), sharing a 32-packet budget with all other scoped streams
-    and unscoped delivery. Overflow is reported by the affected stream, including
+    (1–32, default 8), sharing a 32-packet budget with all other scoped streams.
+    Overflow is reported by the affected stream, including
     a waiting receiver. Closing a scope discards its queued packets. Capacity is
     not reserved per stream; a full shared budget can overflow an empty stream.
     A monitored database change invalidates application streams. Their cleanup
@@ -515,7 +518,11 @@ class Client:
       // the scoped block's original failure or cancellation for its caller.
       if cleanup-error and not is-exception: throw cleanup-error
 
-  /** Waits for a notification or indication, reporting any queue overflow explicitly. */
+  /**
+  Waits for a notification or indication that belongs to no subscription.
+
+  Keeps at most 8 of them, and reports an overflow explicitly.
+  */
   receive-notification -> Notification:
     if notifications_.dropped != 0: throw "ATT_NOTIFICATION_OVERFLOW"
     notification := notifications_.take: | bytes/ByteArray |

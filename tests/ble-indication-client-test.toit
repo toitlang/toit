@@ -101,7 +101,7 @@ overflow:
   responder := task::
     fixture.status-reply transport fixture.create-command
     transport.received.add fixture.connection-event
-    33.repeat:
+    9.repeat:
       wire.incoming transport #[0x1d, 3, 0, 7]
       wire.outgoing transport #[0x1e]
     // A request barrier ensures the last confirmed indication has been queued.
