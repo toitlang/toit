@@ -51,17 +51,17 @@ map: | mapping/FirmwareMapping |
 ```
 */
 map --from/int=0 --to/int?=null [block] -> none:
-  mapping/FirmwareMapping_? := null
-  if _client_:
-    data := firmware-map_ _client_.content
+  content := _client_ ? _client_.content : null
+  data := _client_ ? firmware-map_ content : null
+  try:
+    mapping/FirmwareMapping_? := null
     if data:
       if not to: to = data.size
       if 0 <= from <= to <= data.size:
         mapping = FirmwareMapping_ data from (to - from)
-  try:
     block.call mapping
   finally:
-    if mapping: firmware-unmap_ mapping.data_
+    if data: firmware-unmap_ data
 
 /**
 Returns whether the currently executing firmware is

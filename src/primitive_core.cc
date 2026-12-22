@@ -2914,8 +2914,11 @@ PRIMITIVE(word_size) {
 }
 
 #ifdef TOIT_ESP32
+// The mapping of the running firmware is shared by everyone who asked for it.
+// Protected by the global mutex.
 static spi_flash_mmap_handle_t firmware_mmap_handle;
-static bool firmware_is_mapped = false;
+static const void* firmware_mapped_to = null;
+static int firmware_mapping_users = 0;
 #endif
 
 #ifdef TOIT_EC618
@@ -2938,12 +2941,6 @@ PRIMITIVE(firmware_map) {
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
 
-  if (firmware_is_mapped) {
-    spi_flash_munmap(firmware_mmap_handle);
-    firmware_is_mapped = false;
-    FAIL(QUOTA_EXCEEDED);
-  }
-
   const esp_partition_t* current_partition = esp_ota_get_running_partition();
   if (current_partition == null) FAIL(ERROR);
 
@@ -2952,24 +2949,26 @@ PRIMITIVE(firmware_map) {
   memory = ESP_PARTITION_MMAP_INST;
 #endif
 
-  const void* mapped_to = null;
-  esp_err_t err = esp_partition_mmap(
-      current_partition,
-      0,  // Offset from start of partition.
-      current_partition->size,
-      memory,
-      &mapped_to,
-      &firmware_mmap_handle);
-  if (err == ESP_ERR_NO_MEM) {
-    FAIL(MALLOC_FAILED);
-  } else if (err != ESP_OK) {
-    FAIL(ERROR);
+  Locker locker(OS::global_mutex());
+  if (firmware_mapping_users == 0) {
+    esp_err_t err = esp_partition_mmap(
+        current_partition,
+        0,  // Offset from start of partition.
+        current_partition->size,
+        memory,
+        &firmware_mapped_to,
+        &firmware_mmap_handle);
+    if (err == ESP_ERR_NO_MEM) {
+      FAIL(MALLOC_FAILED);
+    } else if (err != ESP_OK) {
+      FAIL(ERROR);
+    }
   }
 
-  firmware_is_mapped = true;
+  firmware_mapping_users++;
   proxy->set_external_address(
       current_partition->size,
-      const_cast<uint8*>(reinterpret_cast<const uint8*>(mapped_to)));
+      const_cast<uint8*>(reinterpret_cast<const uint8*>(firmware_mapped_to)));
   return proxy;
 #elif defined(TOIT_EC618)
   if (bytes != process->null_object()) {
@@ -2997,10 +2996,16 @@ PRIMITIVE(firmware_map) {
 PRIMITIVE(firmware_unmap) {
 #ifdef TOIT_ESP32
   ARGS(ByteArray, proxy);
-  if (!firmware_is_mapped) process->null_object();
-  spi_flash_munmap(firmware_mmap_handle);
-  firmware_is_mapped = false;
+  Locker locker(OS::global_mutex());
+  // Ignore byte arrays that aren't mappings, or that have been unmapped already.
+  if (firmware_mapping_users == 0 || ByteArray::Bytes(proxy).address() != firmware_mapped_to) {
+    return process->null_object();
+  }
   proxy->clear_external_address();
+  if (--firmware_mapping_users == 0) {
+    spi_flash_munmap(firmware_mmap_handle);
+    firmware_mapped_to = null;
+  }
 #elif defined(TOIT_EC618)
   ARGS(ByteArray, proxy);
   proxy->clear_external_address();
