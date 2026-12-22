@@ -26,6 +26,6 @@ String *length_beyond_block(ObjectHeap *heap)
     free(memory);
     return 0;
   }
-  //@ gc_owns(result, memory);
+  //@ leak lends_block(result, memory, _, _);  // The VM finalizer owns the block.
   return result;
 }

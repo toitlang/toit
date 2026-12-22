@@ -27,10 +27,21 @@
 // write pass that does not fit is refused (finish, TisonEncoder::encode).
 // Unbounded: any heap, any sizes, any nesting.
 //
+// What an inter-process message holds (../model/message_format.h): a write
+// pass that succeeds has written an encoding of the format (`fmt_at`), and
+// entry j of the table is the j-th out-of-line block: a malloced copy of
+// the content's length, one byte more for a string, every byte written, or
+// the external bytes of a byte array of the heap that is transferred
+// (`enc_done`, `eblocks`). With the transferred blocks taken out of the
+// heap (ByteArray::neuter, model/byte_array_ownership.render) that is what
+// the decoder needs (`msg_made`: `msg_whole`).
+//
 // Self-tests (run.sh): f708ad5d (encoder bounds) reverted; the size limit
 // and the blob check of the 32-bit overflow fix taken out; the external
 // table bound taken out; the room checks of the writers and of the table
-// taken out; finish without its checks.
+// taken out; finish without its checks; an out-of-line string without its
+// terminator or without the room for it, a copy one byte short, a table
+// entry with another length and one with another kind.
 @include ../model/model.cfg
 @raii NestingTracker
 @raii HeapTagScope

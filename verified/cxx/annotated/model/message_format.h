@@ -31,7 +31,7 @@
 
 #include <stdlib.h>
 #include "objects.gen.h"
-#include "../decoder/radix.h"
+#include "radix.h"
 //@ #include <listex.gh>
 
 /*@

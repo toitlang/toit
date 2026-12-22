@@ -17,20 +17,15 @@
 // external string or byte array o: its VM finalizer frees it (the GC's
 // side, trusted), unless the finalizer bit is cleared, which gives the
 // block back (HeapObject::clear_has_active_finalizer).
-predicate finalized(void *o, void *p, int l, bool str;);
+predicate lends_block(void *o, void *p, int l, bool str;);
+predicate finalized(void *o, void *p) = lends_block(o, p, _, _);
 
-// THE GC'S SIDE (trusted, like the allocator): an object whose VM
-// finalizer is active owns its block; dropping the right to take it back
-// (the decoded objects of a successful decode, now reachable) leaves it to
-// the finalizer.
-lemma void gc_owns(void *o, void *p);
-  requires finalized(o, p, ?l, ?str);
-  ensures true;
 @*/
 
-// src/heap.h, ASSUMED (src/heap.cc is not rendered): an external string or byte array over a block of a message
-// (IPC only), with a VM finalizer (dispose), which takes the block; or
-// null and the block stays with the caller. The block has the object's
+// src/heap.h, ASSUMED (src/heap.cc is not rendered): an external string or
+// byte array over a block of a message (IPC only), with a VM finalizer
+// (dispose), which takes the block; or null and the block stays with the
+// caller. The block has the object's
 // length, all of it written, and a string's one byte more, written too (the
 // function reads memory[length] and may write the terminator there): the
 // caller must prove it (msg_block, ../model/message_format.h). The object
@@ -40,12 +35,12 @@ String *ObjectHeap_allocate_external_string(ObjectHeap *self, word length, uint8
              dispose == true &*& 0 <= length &*& length < MESSAGING_ENCODING_MAX_SIZE; @*/
 /*@ ensures [f]process(p, prog, ids) &*& allocated(objs, H, p, result, ?objs2, ?H2) &*&
             (result == 0 ? msg_block(memory, length, true) :
-               has_tag(H2, result, STRING_TAG) == true &*& blob_len(H2, result) == length &*& finalized(result, memory, length, true)); @*/
+               has_tag(H2, result, STRING_TAG) == true &*& blob_len(H2, result) == length &*& lends_block(result, memory, length, true)); @*/
 ByteArray *ObjectHeap_allocate_external_byte_array(ObjectHeap *self, word length, uint8 *memory, bool dispose, bool clear_content);
 /*@ requires [_]object_heap(self, ?p) &*& [?f]process(p, ?prog, ?ids) &*& heap(?objs, ?H) &*& msg_block(memory, length, false) &*&
              dispose == true &*& clear_content == false &*& 0 <= length &*& length < MESSAGING_ENCODING_MAX_SIZE; @*/
 /*@ ensures [f]process(p, prog, ids) &*& allocated(objs, H, p, result, ?objs2, ?H2) &*&
             (result == 0 ? msg_block(memory, length, false) :
-               has_tag(H2, result, BYTE_ARRAY_TAG) == true &*& blob_len(H2, result) == length &*& finalized(result, memory, length, false)); @*/
+               has_tag(H2, result, BYTE_ARRAY_TAG) == true &*& blob_len(H2, result) == length &*& lends_block(result, memory, length, false)); @*/
 
 #endif

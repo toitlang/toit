@@ -34,9 +34,17 @@
 // blocks than the externals table holds, or an encoding above the size
 // limit, is malformed), takes block j from entry j of the table (checked
 // against the table's length), checks a block's length before allocating
-// over it, and a successful decode has taken every block. No property of
-// the encoding is assumed (since branch ipc/prove-assumptions; before, six
-// named assumptions ipc_* stood for "the message is the encoder's output").
+// over it, and a successful decode has taken every block. No read depends
+// on what the encoding holds (since branch ipc/prove-assumptions; before,
+// six named assumptions ipc_* stood for "the message is the encoder's
+// output"). What the decoder cannot check it needs of the message: that
+// block j has the size the table states, one byte more for a string, and is
+// written, and that the encoding is of the format, so that block j is a
+// string's exactly when the decoder meets a string's tag for it
+// (`msg_whole`, ../model/message_format.h: the encoder's proofs, encoder/
+// and sender/, end there). The decoder's cursor follows the format's
+// automaton, and allocate_external_string and _byte_array, whose contracts
+// are assumed (external_blocks.h), take only such a block.
 // The GC's gc_owns remains. The externals table is written below its bound
 // (the FATAL is the check).
 //
@@ -57,7 +65,10 @@
 // check of read_cardinal (ILP32); the smi magnitude checks; the smi range
 // check of decode_integer; the externals table bound; the header checks,
 // the table bound and the block length check of read_block, the
-// all-blocks-taken check of decode and of the external decoders.
+// all-blocks-taken check of decode and of the external decoders; a string
+// made for a byte array's tag and a length other than the table's; next to
+// this file: allocations over an unwritten block, over one shorter than the
+// object and over one without the terminator's byte (negative_*.c).
 #include <stdio.h>
 #include <stdlib.h>
 #include "../utf8/validator.gen.h"
@@ -117,7 +128,7 @@ typedef struct NestingTracker NestingTracker;
 // table. Whoever owns the message owns the buffer and the blocks
 // (`msg_whole`). A decoder for a process lends each block it takes to the
 // external string or byte array it allocates over it (the object's VM
-// finalizer frees it: `finalized`); on a failure the decoder's caller takes
+// finalizer frees it: `lends_block`); on a failure the decoder's caller takes
 // them back (remove_disposing_finalizers), and the message is whole again;
 // on a success the objects keep them and only the buffer is freed. A
 // decoder without a process (the external message handlers) hands each
@@ -134,7 +145,7 @@ predicate lent(list<void *> ps, list<unsigned int> bls, list<bool> ks, list<opti
     case nil: return bls == nil &*& ks == nil &*& os == nil &*& ls == nil;
     case cons(p, ps0): return
       bls != nil &*& ks != nil &*& os != nil &*& ls != nil &*& head(os) != none &*& head(ls) != none &*&
-      finalized(the(head(os)), p, head(bls), head(ks)) &*& lent(ps0, tail(bls), tail(ks), tail(os), tail(ls));
+      lends_block(the(head(os)), p, head(bls), head(ks)) &*& lent(ps0, tail(bls), tail(ks), tail(os), tail(ls));
   };
 
 // Whether the decoder takes the header of n blocks and an encoding of size
@@ -225,7 +236,15 @@ predicate dec_af(MessageDecoder *d, real fb, Process *proc, prog_ids ids, int fm
 // The precondition of register_external: the decoder whose block k was
 // lent to o (dec_out, with the object's token).
 predicate dec_pend(MessageDecoder *d, real fb, Process *proc, prog_ids ids, int fmt, uint8 *b, list<unsigned char> bs, int cap, list<void *> old, list<void *> cur, int c, int st, int k, void *o) =
-  dec_out(d, fb, proc, ids, fmt, b, bs, cap, old, cur, ?p, ?l, ?str, c, st, k) &*& finalized(o, p, l, str);
+  dec_out(d, fb, proc, ids, fmt, b, bs, cap, old, cur, ?p, ?l, ?str, c, st, k) &*& lends_block(o, p, l, str);
+
+// THE GC'S SIDE (trusted, like the allocator): an object whose VM
+// finalizer is active owns its block; dropping the right to take it back
+// (the decoded objects of a successful decode, now reachable) leaves it to
+// the finalizer.
+lemma void gc_owns(void *o, void *p);
+  requires finalized(o, p);
+  ensures true;
 
 // A decoder for a process has no allocation failure behind it (it stops
 // at its first failure): the condition of its reads and marks, so that a
@@ -464,7 +483,7 @@ lemma void take_update<t>(list<t> xs, int k, t v)
 }
 
 lemma void lent_snoc(list<void *> ps, list<option<void *> > os, list<option<intptr_t> > ls, void *p, void *o, intptr_t l)
-  requires lent(ps, ?bls, ?ks, os, ls) &*& finalized(o, p, ?bl, ?str);
+  requires lent(ps, ?bls, ?ks, os, ls) &*& lends_block(o, p, ?bl, ?str);
   ensures lent(append(ps, cons(p, nil)), append(bls, cons(bl, nil)), append(ks, cons(str, nil)), append(os, cons(some(o), nil)), append(ls, cons(some(l), nil)));
 {
   open lent(ps, bls, ks, os, ls);
@@ -808,7 +827,7 @@ void fail(const char *format, ...);
 // block back (the GC's side, trusted: neither the finalizer nor the dying
 // heap frees the memory of an object whose bit is clear).
 void HeapObject_clear_has_active_finalizer(HeapObject *self);
-//@ requires finalized(self, ?p, ?l, ?str) &*& header(self, ?hw);
+//@ requires lends_block(self, ?p, ?l, ?str) &*& header(self, ?hw);
 //@ ensures msg_block(p, l, str) &*& header(self, hw + (active_flag(hw) ? -32 : 0));
 
 // ---------------------------------------------------------------------------
@@ -985,6 +1004,7 @@ lemma void lent_to_gc(list<void *> ps, list<option<void *> > os, list<option<int
   switch (ps) {
     case nil:
     case cons(p, ps0):
+      close finalized(the(head(os)), p);
       gc_owns(the(head(os)), p);
       lent_to_gc(ps0, tail(os), tail(ls));
       switch (ls) { case nil: case cons(l, ls0): switch (l) { case none: case some(v): } }

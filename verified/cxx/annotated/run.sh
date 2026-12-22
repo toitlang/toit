@@ -3544,9 +3544,9 @@ mutant decoder-read-uint32-room decoder/message_decoder.render src/messaging.cc 
   "uint32 MessageDecoder::read_uint32()@@  if (next <= size_) {" "  if (next <= size_ + 1) {"
 mutant decoder-double-overflow decoder/message_decoder.render src/messaging.cc "Cannot prove" "$DEC_OPTS" \
   "Object* MessageDecoder::decode_double()@@  if (value == 0 && overflown()) return mark_malformed();" ""
-# The bound of read_cardinal's digits (decoder/radix.h), with Z3.
+# The bound of read_cardinal's digits (model/radix.h), with Z3.
 # `-allow_dead_code`: on ILP32 the cases of the shifts above 28.
-entry radix                 pass "" decoder/radix.c -allow_dead_code -prover z3v4.5
+entry radix                 pass "" model/radix.c -allow_dead_code -prover z3v4.5
 # The length checks before the inline copies: the copy leaves the input.
 mutant decoder-string-length decoder/message_decoder.render src/messaging.cc "result (63|31)\)\) cap" "$DEC_OPTS" \
   "MessageDecoder::decode_string(bool inlined)@@if (length < 0 || length > remaining()) return mark_malformed();" "if (length < 0) return mark_malformed();"

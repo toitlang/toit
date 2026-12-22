@@ -18,6 +18,11 @@
 // values; finish succeeds, except for data the format can't hold: a
 // length at the size limit or above, an exception too long to inline, for
 // which both passes fail). Memory safety and no overflow on either width.
+// The message handed to the scheduler is one the decoder can take
+// (`msg_whole`, ../model/message_format.h): the encoding is of the format,
+// its block is the caller's data, a byte array of the length the table
+// states. That the data are `length` written bytes in a malloced block is
+// the caller's duty (the C API's: toit_msg_notify, toit_msg_request_reply).
 //
 // Trusted (contracts): the scheduler's send_message (takes the message, or
 // gives it back on a failure without free_on_failure), the message's
