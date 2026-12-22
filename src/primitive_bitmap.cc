@@ -203,8 +203,16 @@ static void draw_orientation_0_180_helper(BitmapDecompresser& decompresser, cons
   }
   int left = capture.x_base + xoffset;
   int right = capture.x_base + xoffset + width;
-  if (right >= capture.byte_array_width) right = capture.byte_array_width;
-  if (right < 0) right = -1;
+  // Return early if the box is entirely to the left or to the right of the
+  // output. Characters of long texts are often outside of the output.
+  if (right >= capture.byte_array_width) {
+    if (left >= capture.byte_array_width) return;
+    right = capture.byte_array_width;
+  }
+  if (right < 0) {
+    if (left < 0) return;
+    right = -1;
+  }
   for (int y = top; y != bottom; y += sign) {
     if (y < 0 || y >= capture.byte_array_height) {
       decompresser.skip_next_line();
@@ -285,8 +293,16 @@ static void draw_orientation_0_180_byte_helper(BytemapDecompresser& decompresser
   }
   int left = capture.x_base + xoffset;
   int right = capture.x_base + xoffset + width;
-  if (right >= capture.byte_array_width) right = capture.byte_array_width;
-  if (right < 0) right = -1;
+  // Return early if the box is entirely to the left or to the right of the
+  // output. Characters of long texts are often outside of the output.
+  if (right >= capture.byte_array_width) {
+    if (left >= capture.byte_array_width) return;
+    right = capture.byte_array_width;
+  }
+  if (right < 0) {
+    if (left < 0) return;
+    right = -1;
+  }
   for (int y = top; y != bottom; y += sign) {
     if (y < 0 || y >= capture.byte_array_height) {
       decompresser.skip_next_line();
@@ -727,9 +743,12 @@ PRIMITIVE(draw_bitmap) {
 
   uint8* output_contents = bytes.address();
 
-  int bytes_per_line = (bitmap_width + 7) >> 3;
   if (bitmap_offset < 0) FAIL(OUT_OF_BOUNDS);
   if (bitmap_width < 1 || bitmap_stride < 1) FAIL(OUT_OF_BOUNDS);
+  // Avoid overflows in the calculations below.
+  static const int TOO_BIG = 0x8000000;
+  if (bitmap_width > TOO_BIG || bitmap_stride > TOO_BIG) FAIL(OUT_OF_BOUNDS);
+  int bytes_per_line = (bitmap_width + 7) >> 3;
   word bitmap_height = (in_bytes.length() - bitmap_offset + bitmap_stride - bytes_per_line) / bitmap_stride;
   if (bitmap_height * bitmap_stride - bitmap_stride + bytes_per_line > in_bytes.length() - bitmap_offset) FAIL(OUT_OF_BOUNDS);
 
@@ -910,7 +929,7 @@ PRIMITIVE(rectangle) {
     FAIL(OUT_OF_RANGE);
   }
   if (x_base >= byte_array_width || y_base >= byte_array_height || x_base + width <= 0 || y_base + height <= 0 || height == 0 || width == 0) {
-    return process->null_object();
+    return process->false_object();
   }
   if (x_base < 0) {
     width += x_base;
@@ -946,14 +965,14 @@ PRIMITIVE(rectangle) {
       }
     }
     if (page == end_page) {
-      return process->null_object();
+      return process->true_object();
     }
     int new_y_base = (y_base + 8) & ~7;
     int step = new_y_base - y_base;
     height -= step;
     y_base = new_y_base;
   }
-  return process->null_object();
+  return process->true_object();
 #endif  // CONFIG_TOIT_BIT_DISPLAY
 }
 
@@ -989,9 +1008,7 @@ PRIMITIVE(byte_rectangle) {
   }
   uint8* contents = bytes.address() + x_base + y_base * byte_array_width;
   for (int y = 0; y < height; y++) {
-    for (int x = 0; x < width; x++) {
-      contents[x] = color;
-    }
+    memset(contents, color, width);
     contents += byte_array_width;
   }
   return process->true_object();
@@ -1150,7 +1167,7 @@ PRIMITIVE(composit) {
   const uint8* frame_pixels;
   word frame_length;
   if (!frame->byte_content(process->program(), &frame_pixels, &frame_length, STRINGS_OR_BYTE_ARRAYS)) {
-    if (frame_opacity != 0) FAIL(WRONG_OBJECT_TYPE);
+    if (frame_opacity_lookup || frame_opacity != 0) FAIL(WRONG_OBJECT_TYPE);
   } else {
     if (frame_length != dest_length) FAIL(OUT_OF_BOUNDS);
   }

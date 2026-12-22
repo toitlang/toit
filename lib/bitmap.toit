@@ -101,8 +101,8 @@ bitmap-draw-bitmap x /int y /int -> none
 bitmap-draw-bitmap_ x y color orientation source source-offset source-width source-line-stride destination destination-width bytewise -> none:
   #primitive.bitmap.draw-bitmap: | error |
     io.primitive-redo-io-data_ error source: | bytes-source |
-      bitmap-draw-bitmap x y color orientation bytes-source \
-          source-offset source-width destination destination-width bytewise
+      bitmap-draw-bitmap_ x y color orientation bytes-source \
+          source-offset source-width source-line-stride destination destination-width bytewise
 
 /**
 Draws an indexed bytemap on a byte-oriented frame buffer.
@@ -158,8 +158,8 @@ bitmap-draw-bytemap x /int y /int -> none
 bitmap-draw-bytemap_ x y transparent-color orientation source source-width source-line-stride palette destination-array destination-width -> none:
   #primitive.bitmap.draw-bytemap: | error |
     io.primitive-redo-io-data_ error source: | bytes-source |
-      bitmap-draw-bytemap x y transparent-color orientation bytes-source \
-          source-width palette destination-array destination-width
+      bitmap-draw-bytemap_ x y transparent-color orientation bytes-source \
+          source-width source-line-stride palette destination-array destination-width
 
 /// Fills a frame buffer with a single color (0: black, 1: white)
 bitmap-zap byte-array/ByteArray color/int:
