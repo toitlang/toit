@@ -69,6 +69,35 @@ void LwipSocket::tear_down() {
   }
 }
 
+err_t LwipSocket::shutdown_write() {
+  err_t err = tcp_shutdown(tpcb_, 0, 1);
+  if (err != ERR_OK) return err;
+  is_write_shut_down_ = true;
+  release_closed_tpcb();
+  return ERR_OK;
+}
+
+// Once both sides are closed, LwIP finishes the connection on its own, and frees
+// the tpcb when it is done with it. It doesn't always tell us: there is no call
+// to the error callback when the tpcb leaves the TIME_WAIT state, or when it is
+// recycled in that state because there are too many connections. So we have to
+// let go of it here.
+void LwipSocket::release_closed_tpcb() {
+  if (tpcb_ == null || !read_closed_ || !is_write_shut_down_) return;
+  tcp_recv(tpcb_, null);
+  tcp_sent(tpcb_, null);
+  tcp_err(tpcb_, null);
+  tcp_arg(tpcb_, null);
+  tpcb_ = null;
+}
+
+void LwipSocket::remember_addresses() {
+  local_ip_ = ip_addr_get_ip4_u32(&tpcb_->local_ip);
+  peer_ip_ = ip_addr_get_ip4_u32(&tpcb_->remote_ip);
+  local_port_ = tpcb_->local_port;
+  peer_port_ = tpcb_->remote_port;
+}
+
 class SocketResourceGroup : public ResourceGroup {
  public:
   TAG(SocketResourceGroup);
@@ -116,6 +145,7 @@ int LwipSocket::on_connected(err_t err) {
   // According to the documentation err is currently always ERR_OK, but trying
   // to be defensive here.
   if (err == ERR_OK) {
+    remember_addresses();
     tcp_recv(tpcb_, on_read);
   } else {
     socket_error(err);
@@ -132,6 +162,7 @@ err_t LwipSocket::on_read(pbuf* p, err_t err) {
 
   if (p == null) {
     read_closed_ = true;
+    release_closed_tpcb();
   } else {
     // The data stays here until it is read or the socket is closed, which
     // can be after the network interface that received it is gone.
@@ -158,7 +189,7 @@ void LwipSocket::on_wrote(word length) {
   send_pending_ -= length;
 
   if (send_closed_ && send_pending_ == 0) {
-    err_t err = tcp_shutdown(tpcb_, 0, 1);
+    err_t err = shutdown_write();
     if (err != ERR_OK) socket_error(err);
     return;
   }
@@ -231,14 +262,20 @@ int LwipSocket::new_backlog_socket(tcp_pcb* tpcb) {
   tcp_arg(tpcb, socket);
   tcp_err(tpcb, on_error);
   tcp_recv(tpcb, on_read);
+  socket->remember_addresses();
 
+  // Without this LwIP considers the connection as accepted when we return, and
+  // the backlog would not limit the number of waiting connections.
+  tcp_backlog_delayed(tpcb);
   backlog_.append(socket);
   return ERR_OK;
 }
 
 // May return null if there is nothing in the backlog.
 LwipSocket* LwipSocket::accept() {
-  return backlog_.remove_first();
+  LwipSocket* socket = backlog_.remove_first();
+  if (socket != null && socket->tpcb() != null) tcp_backlog_accepted(socket->tpcb());
+  return socket;
 }
 
 MODULE_IMPLEMENTATION(tcp, MODULE_TCP)
@@ -480,6 +517,7 @@ PRIMITIVE(write) {
     Process* process = capture.process;
 
     if (capture.socket->error() != ERR_OK) return lwip_error(process, capture.socket->error());
+    if (capture.socket->tpcb() == null) return lwip_error(process, ERR_CLSD);
 
     int to = Utils::min<int>(tcp_sndbuf(capture.socket->tpcb()), capture.to);
     if (to == 0) return Smi::from(-1);
@@ -519,6 +557,8 @@ PRIMITIVE(close_write) {
   return resource_group->event_source()->call_on_thread([&]() -> Object* {
     if (socket->error() != ERR_OK) return lwip_error(process, socket->error());
     socket->mark_send_closed();
+    // Already closed in both directions.
+    if (socket->tpcb() == null) return process->null_object();
 
     if (socket->send_pending() > 0) {
       // Write routine already running.
@@ -527,7 +567,7 @@ PRIMITIVE(close_write) {
       return process->null_object();
     }
 
-    err_t err = tcp_shutdown(socket->tpcb(), 0, 1);
+    err_t err = socket->shutdown_write();
     if (err != ERR_OK) return lwip_error(process, err);
     return process->null_object();
   });
@@ -551,9 +591,11 @@ PRIMITIVE(error) {
 }
 
 static Object* get_address(LwipSocket* socket, Process* process, bool peer) {
-  uint32 address = peer ?
-    ip_addr_get_ip4_u32(&socket->tpcb()->remote_ip) :
-    ip_addr_get_ip4_u32(&socket->tpcb()->local_ip);
+  tcp_pcb* tpcb = socket->tpcb();
+  uint32 address = peer ? socket->peer_ip() : socket->local_ip();
+  if (tpcb != null) {
+    address = ip_addr_get_ip4_u32(peer ? &tpcb->remote_ip : &tpcb->local_ip);
+  }
   char buffer[16];
   word length = sprintf(buffer,
                         "%" PRIu32 ".%" PRIu32 ".%" PRIu32 ".%" PRIu32,
@@ -573,11 +615,14 @@ PRIMITIVE(get_option) {
 
     if (capture.socket->error() != ERR_OK) return lwip_error(process, capture.socket->error());
 
+    tcp_pcb* tpcb = capture.socket->tpcb();
     switch (capture.option) {
       case TCP_KEEP_ALIVE:
+        if (tpcb == null) return lwip_error(process, ERR_CLSD);
         return BOOL(capture.socket->tpcb()->so_options & SOF_KEEPALIVE);
 
       case TCP_NO_DELAY:
+        if (tpcb == null) return lwip_error(process, ERR_CLSD);
         return BOOL(tcp_nagle_disabled(capture.socket->tpcb()));
 
       case TCP_WINDOW_SIZE:
@@ -587,10 +632,10 @@ PRIMITIVE(get_option) {
         return Smi::from(TCP_SND_BUF);
 
       case TCP_PORT:
-        return Smi::from(capture.socket->tpcb()->local_port);
+        return Smi::from(tpcb != null ? tpcb->local_port : capture.socket->local_port());
 
       case TCP_PEER_PORT:
-        return Smi::from(capture.socket->tpcb()->remote_port);
+        return Smi::from(tpcb != null ? tpcb->remote_port : capture.socket->peer_port());
 
       case TCP_ADDRESS:
         return get_address(capture.socket, process, false);
@@ -612,6 +657,8 @@ PRIMITIVE(set_option) {
     Process* process = capture.process;
 
     if (capture.socket->error() != ERR_OK) return lwip_error(process, capture.socket->error());
+
+    if (capture.socket->tpcb() == null) return lwip_error(process, ERR_CLSD);
 
     switch (capture.option) {
       case TCP_KEEP_ALIVE:
