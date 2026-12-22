@@ -72,10 +72,8 @@ class DatagramPool {
       FAIL(MALLOC_FAILED);
     }
     datagrams_ = _new Datagram[receive_queue_size];
-    if (!datagrams_) {
-      free(buffer_);
-      FAIL(MALLOC_FAILED);
-    }
+    // The destructor frees the buffer.
+    if (!datagrams_) FAIL(MALLOC_FAILED);
     queue_size_ = receive_queue_size;
     buffer_size_ = buffer_byte_size;
     return null;
@@ -104,16 +102,10 @@ class DatagramPool {
         continue;
       }
 
-      if (used_ > 0) {
-        Datagram* oldest = &datagrams_[head_];
-        int used_buffer = newest->offset + newest->len - oldest->offset;
-        if (used_buffer < 0) used_buffer += buffer_size_;
-        int free_buffer = buffer_size_ - used_buffer;
-        if (free_buffer < data_size) {
-          *overflow_buffer_size = true;
-          drop_oldest(locker);
-          continue;
-        }
+      if (buffer_size_ - used_bytes_ < data_size) {
+        *overflow_buffer_size = true;
+        drop_oldest(locker);
+        continue;
       }
       break;
     }
@@ -134,6 +126,7 @@ class DatagramPool {
     }
     memcpy(datagram->mac, mac, 6);
     used_++;
+    used_bytes_ += data_size;
     return true;
   }
 
@@ -178,10 +171,14 @@ class DatagramPool {
   struct Datagram* datagrams_ = null;
   int head_ = 0;
   int used_ = 0;
+  // The number of bytes of the buffer that are in use. Can't be computed from the
+  // offsets: they are the same for an empty and for a full buffer.
+  int used_bytes_ = 0;
   int queue_size_ = 0;
 
   void drop_oldest(const SpinLocker& locker) {
     ASSERT(used_ > 0);
+    used_bytes_ -= datagrams_[head_].len;
     head_ = (head_ + 1) % queue_size_;
     used_--;
   }
@@ -284,9 +281,10 @@ class EspNowResource : public EventQueueResource {
  public:
   TAG(EspNowResource);
 
-  EspNowResource(EspNowResourceGroup* group, QueueHandle_t queue)
+  // Takes over the queue, and the id that was claimed from the wifi_espnow_pool.
+  EspNowResource(EspNowResourceGroup* group, QueueHandle_t queue, int id)
       : EventQueueResource(group, queue)
-      , id_(kInvalidWifiEspnow) {}
+      , id_(id) {}
 
   ~EspNowResource() override;
 
@@ -298,7 +296,6 @@ class EspNowResource : public EventQueueResource {
  private:
   enum class State {
     CONSTRUCTED,
-    ESPNOW_CLAIMED,
     POOL_ALLOCATED,
     WIFI_INITTED,
     WIFI_STARTED,
@@ -333,12 +330,12 @@ EspNowResource::~EspNowResource() {
       delete datagram_pool;
       datagram_pool = NULL;
       [[fallthrough]];
-    case State::ESPNOW_CLAIMED:
-      wifi_espnow_pool.put(id_);
-      [[fallthrough]];
     case State::CONSTRUCTED:
       vQueueDelete(event_queue);
       event_queue = null;
+      // Last, since another process can now create a resource, and then uses the
+      // same static variables.
+      wifi_espnow_pool.put(id_);
   }
 }
 
@@ -346,11 +343,6 @@ Object* EspNowResource::init(Process* process,
                              Blob pmk,
                              int buffer_byte_size,
                              int receive_queue_size) {
-  id_ = wifi_espnow_pool.any();
-  if (id_ == kInvalidWifiEspnow) FAIL(ALREADY_IN_USE);
-
-  state_ = State::ESPNOW_CLAIMED;
-
   datagram_pool = _new DatagramPool();
   if (datagram_pool == null) {
     FAIL(MALLOC_FAILED);
@@ -511,20 +503,28 @@ PRIMITIVE(create) {
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
 
+  // The static variables, like the event_queue, may only be changed by the owner
+  // of the id. Otherwise we would break a resource that is already in use.
+  int id = wifi_espnow_pool.any();
+  if (id == kInvalidWifiEspnow) FAIL(ALREADY_IN_USE);
+
   event_queue = xQueueCreate(kEventQueueSize, sizeof(EspNowEvent));
   if (!event_queue) {
+    wifi_espnow_pool.put(id);
     FAIL(MALLOC_FAILED);
   }
 
   EspNowResource* resource =
-      _new EspNowResource(group, event_queue);
+      _new EspNowResource(group, event_queue, id);
   if (!resource) {
     vQueueDelete(event_queue);
+    event_queue = null;
+    wifi_espnow_pool.put(id);
     FAIL(MALLOC_FAILED);
   }
 
   // From now on the resource is in charge of all allocations. The
-  // event_queue, too, is now deleted by it.
+  // event_queue and the id, too, are now released by it.
 
   Object* init_result = resource->init(process, pmk, buffer_byte_size, receive_queue_size);
   if (init_result != null) {
