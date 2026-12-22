@@ -33,6 +33,13 @@
 #include <soc/soc.h>
 #include <soc/rtc.h>
 
+#if defined(CONFIG_MBEDTLS_AES_USE_INTERRUPT)
+#include <mbedtls/aes.h>
+#endif
+#if defined(CONFIG_MBEDTLS_MPI_USE_INTERRUPT)
+#include <mbedtls/bignum.h>
+#endif
+
 #include "driver/gpio.h"
 #include "driver/rtc_io.h"
 
@@ -85,11 +92,42 @@ const Program* setup_program(bool supports_ota) {
   return boot.program;
 }
 
+// Makes MbedTLS allocate the interrupts of the AES and RSA accelerators.
+//
+// Otherwise it allocates them when they are used for the first time, and aborts
+// if that fails. That is typically in the first TLS handshake, when there is the
+// least memory. Once allocated, the interrupts are never freed.
+static void allocate_crypto_interrupts() {
+#if defined(CONFIG_TOIT_CRYPTO) && defined(CONFIG_MBEDTLS_AES_USE_INTERRUPT)
+  mbedtls_aes_context aes;
+  mbedtls_aes_init(&aes);
+  mbedtls_aes_free(&aes);
+#endif
+#if defined(CONFIG_TOIT_CRYPTO) && defined(CONFIG_MBEDTLS_MPI_USE_INTERRUPT)
+  // Only an exponentiation uses the interrupt. The numbers don't matter.
+  mbedtls_mpi result, base, exponent, modulus;
+  mbedtls_mpi_init(&result);
+  mbedtls_mpi_init(&base);
+  mbedtls_mpi_init(&exponent);
+  mbedtls_mpi_init(&modulus);
+  int err = mbedtls_mpi_lset(&base, 3);
+  if (err == 0) err = mbedtls_mpi_lset(&exponent, 5);
+  if (err == 0) err = mbedtls_mpi_lset(&modulus, 7);
+  if (err == 0) err = mbedtls_mpi_exp_mod(&result, &base, &exponent, &modulus, null);
+  if (err != 0) ets_printf("[toit] WARN: unable to set up the RSA accelerator: %d\n", err);
+  mbedtls_mpi_free(&result);
+  mbedtls_mpi_free(&base);
+  mbedtls_mpi_free(&exponent);
+  mbedtls_mpi_free(&modulus);
+#endif
+}
+
 static void start() {
   RtcMemory::set_up();
   FlashRegistry::set_up();
   OS::set_up();
   ObjectMemory::set_up();
+  allocate_crypto_interrupts();
 
   // The Toit firmware only supports OTAs if we can find the OTA app partition.
   bool supports_ota = NULL != esp_partition_find_first(
