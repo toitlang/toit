@@ -191,6 +191,8 @@ class Font : public SimpleResource {
 
  public:
   const FontCharacter* get_char(int cp, bool substitute_mojibake=true);
+  // Returns null if the font does not have the character.
+  const FontCharacter* find_char(int cp);
 
  private:
   // Checks whether we have found the correct section (range of 16 code

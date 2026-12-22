@@ -39,6 +39,7 @@ namespace toit {
 bool FontBlock::verify(const uint8* data, uint32 length, const char* name, int* hash_error) {
   *hash_error = 0;
   // Sanity checks - is it a font file?
+  if (length <= 40) return false;
   // TODO: If we support big endian then this needs fixing.
   if (Utils::read_unaligned_uint32(data) != 0x7017f097) return false;
   if (Utils::read_unaligned_uint32(data + 4) != length) return false;
@@ -146,25 +147,26 @@ extern const uint8 FONT_PAGE_ToitLogo[235];
 static const FontCharacter* create_replacement(int code_point);
 
 const FontCharacter* Font::get_char(int cp, bool substitue_mojibake) {
+  const FontCharacter* result = find_char(cp);
+  if (result == null && substitue_mojibake) return create_replacement(cp);
+  return result;
+}
+
+const FontCharacter* Font::find_char(int cp) {
   int hashed = (cp >> _CACHE_GRANULARITY_BITS) ^ (cp >> 6) ^ (cp >> 10) ^ (cp >> 14);
   hashed &= _CACHE_SIZE - 1;
   if (!_does_section_match(cache_[hashed], cp)) {
     const FontCharacter* c = _get_section_for_code_point(cp);
-    if (c == null) {
-      if (substitue_mojibake)
-        return create_replacement(cp);
-      else
-        return null;
-    }
+    if (c == null) return null;
     cache_[hashed] = c;
   }
   const FontCharacter* c = cache_[hashed];
   while (c != null) {
     if (c->code_point() == cp) return c;
-    if (!_does_section_match(c, cp)) return create_replacement(cp);
+    if (!_does_section_match(c, cp)) return null;
     c = c ->next();
   }
-  return create_replacement(cp);
+  return null;
 }
 
 const FontCharacter* Font::_get_section_for_code_point(int code_point) {
