@@ -34,6 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../model/objects.gen.h"
+#include "../model/message_format.h"
 //@ #include "../model/arith.gh"
 
 typedef int MessageFormat;
@@ -100,8 +101,15 @@ typedef struct ExternalSystemMessageHandler ExternalSystemMessageHandler;
 
 
 /*@
-// A malloced block (the caller's data, a copy the encoder owns).
-predicate block(void *p;) = malloc_block(p, ?n) &*& chars_(p, n, _);
+// The data of an external message, a malloced block: its caller says it has
+// l bytes and wrote them (the C API: toit_ext.h), and the receiver makes a
+// byte array of l bytes over it (a message's block, ../model/message_format.h).
+predicate_ctor block(int l)(void *p;) = msg_block(p, l, false);
+// A malloced block or null, as free() takes it.
+predicate fblock(void *p;) = malloc_block(p, ?n) &*& chars_(p, n, _);
+// The table's entry for the data p.
+fixpoint eblock dblock(int l, void *p) { return eblock(p, l, false, true, 0); }
+fixpoint list<eblock> dblocks(int l, list<void *> ds) { return map((dblock)(l), ds); }
 
 // The bytes an encoding of the values written so far takes: write_cardinal
 // writes card_len(v) bytes.
@@ -123,10 +131,6 @@ lemma void card_len_step(int v)
   else if (q < 72057594037927936) {} else if (q < 9223372036854775808) {} else {}
 }
 
-// The offset of the encoding in a message of n blocks
-// (messaging_encoding_offset; the decoder's msg_offset).
-fixpoint int msg_offset(int n) { return MESSAGING_HEADER_SIZE + n * (sizeof(void *) + sizeof(unsigned int)); }
-
 // Whether the data of a byte array goes into the table (a content length).
 fixpoint bool data_ok(int length) { return length < MESSAGING_ENCODING_MAX_SIZE; }
 
@@ -146,26 +150,41 @@ fixpoint int reply_size(int id, bool is_exception, int elen, int length) {
 predicate buf_in(uint8 *buffer, int cap) =
   buffer == 0 ? cap == 0 : malloc_block(buffer, cap) &*& chars_((void *)buffer, cap, _);
 
+// The length of the data the encoder is for (a ghost argument of the
+// constructors).
+predicate dlen(int l) = true;
+
 // The exception string of an RPC reply (none for a normal reply).
 predicate exc_str(bool is_exception, char *exception, real fe, list<char> ecs) =
   is_exception ? [fe]string(exception, ecs) : ecs == nil;
 
+// What the message m of the write pass holds: its malloced block of msz
+// bytes: the header (written once finished: fin), the table of t blocks
+// with the data ds entered (each of l bytes), and the room with the bytes
+// encoded (../model/message_format.h).
+predicate ext_msg(bool fin, uint8 *m, int msz, int t, list<unsigned char> bs, list<void *> ds, int l;) =
+  malloc_block(m, msz) &*& msg_offset(t) <= msz &*& length(bs) <= 1000 &*& 0 <= t &*& t <= MESSAGING_ENCODING_MAX_EXTERNALS &*& pointer_within_limits(m) == true &*&
+  pointer_within_limits((char *)m + MESSAGING_HEADER_SIZE) == true &*&
+  (fin ? uint_bytes((char *)m, length(bs)) &*& uint_bytes((char *)m + sizeof(unsigned int), t) :
+     chars_((char *)m, MESSAGING_HEADER_SIZE, _)) &*&
+  etable(m, t, dblocks(l, ds)) &*& enc_bytes(m + msg_offset(t), msz - msg_offset(t), bs);
+
 // The encoder of an external handler (no process: no transfers, IPC
 // format): the message m (null for the size pass; else a malloced block of
-// msz bytes it owns: the header and the table of t blocks, then the room of
-// the encoding), the encoding's bytes c, the externals reserved (k) and
-// the blocks entered (bl), and the copies it owns (copied_).
-predicate ext_encoder(MessageEncoder *e, uint8 *m, int msz, int t, int c, int k, int bl, list<void *> copies) =
+// msz bytes it owns, finished or not: ext_msg), the bytes bs encoded, the
+// externals reserved (k), the data ds entered as blocks, each of l bytes,
+// and the data it owns (copied_).
+predicate ext_encoder(MessageEncoder *e, bool fin, uint8 *m, int msz, int t, list<unsigned char> bs, int k, list<void *> ds, int l, list<void *> copies) =
   e->process_ |-> 0 &*& e->program_ |-> 0 &*& e->format_ |-> MESSAGE_FORMAT_IPC &*&
-  e->message_ |-> m &*& e->take_ownership_of_buffer_ |-> ?own &*& e->table_size_ |-> t &*& e->blocks_ |-> bl &*&
+  e->message_ |-> m &*& e->take_ownership_of_buffer_ |-> ?own &*& e->table_size_ |-> t &*& e->blocks_ |-> entered(length(ds), t) &*&
   e->buffer_ |-> ?b &*& e->capacity_ |-> ?cap &*&
-  0 <= t &*& t <= MESSAGING_ENCODING_MAX_EXTERNALS &*& 0 <= bl &*& bl <= t + 1 &*&
+  0 <= t &*& t <= MESSAGING_ENCODING_MAX_EXTERNALS &*&
   (m == 0 ?
      msz == 0 &*& t == 0 &*& b == 0 &*& cap == 0
    :
-     own == true &*& malloc_block(m, msz) &*& b == m + msg_offset(t) &*& b != 0 &*& cap == msz - msg_offset(t) &*& 0 <= cap &*&
-     chars_((char *)m, msg_offset(t), _) &*& uchars_(b, cap, _) &*& pointer_within_limits(m) == true) &*&
-  e->cursor_ |-> c &*& 0 <= c &*& c <= 1000 &*&
+     own == true &*& b == m + msg_offset(t) &*& b != 0 &*& cap == msz - msg_offset(t) &*& 0 <= cap &*&
+     ext_msg(fin, m, msz, t, bs, ds, l)) &*&
+  e->cursor_ |-> length(bs) &*& length(bs) <= 1000 &*&
   e->external_bytes_ |-> _ &*& e->nesting_ |-> _ &*& e->problematic_class_id_ |-> _ &*&
   e->nesting_too_deep_ |-> _ &*& e->too_many_externals_ |-> _ &*& e->too_large_ |-> _ &*& e->over_limit_ |-> _ &*&
   e->max_total_size_ |-> _ &*& e->malloc_failed_ |-> _ &*&
@@ -173,7 +192,7 @@ predicate ext_encoder(MessageEncoder *e, uint8 *m, int msz, int t, int c, int k,
   e->copied_count_ |-> length(copies) &*& length(copies) <= k &*&
   pointers(e->copied_, length(copies), copies) &*&
   pointers_(e->copied_ + length(copies), MESSAGING_ENCODING_MAX_EXTERNALS - length(copies), _) &*&
-  foreach(copies, block) &*&
+  foreach(copies, block(l)) &*&
   e->transferred_count_ |-> 0 &*& pointers_(e->transferred_, MESSAGING_ENCODING_MAX_EXTERNALS, _);
 
 // The encoder after take_buffer: nothing owned (the copies' entries null).
@@ -189,24 +208,28 @@ predicate ext_encoder_taken(MessageEncoder *e; int n) =
   pointers_(e->copied_ + n, MESSAGING_ENCODING_MAX_EXTERNALS - n, _) &*&
   e->transferred_count_ |-> 0 &*& pointers_(e->transferred_, MESSAGING_ENCODING_MAX_EXTERNALS, _);
 
-// A system message that owns its buffer and the blocks it lists (TRUSTED:
-// the receive side's msg_whole, decoder/, for a message the encoder wrote).
-predicate sys_msg(SystemMessage *m, uint8 *b, list<void *> blocks) =
+// A system message: its fields. A message to send has a finished buffer b
+// (ebuf: header, table, the encoding bs) and every block xs of its table;
+// the encoding refers to them in order and by their kinds. That is the
+// whole message (msg_whole) the receiving side's decoder is proved for:
+// lemma msg_made of ../model/message_format.h.
+predicate sys_msg(SystemMessage *m, uint8 *b) =
   m->type_ |-> _ &*& m->gid_ |-> _ &*& m->pid_ |-> _ &*& m->data_ |-> b &*& m->size_ |-> _ &*&
   m->restricted_ |-> _ &*& m->restricted_max_count_ |-> _ &*& m->restricted_max_bytes_ |-> _ &*&
-  m->sender_budget_ |-> _ &*&
-  (b == 0 ? true : malloc_block(b, ?cap) &*& uchars_(b, cap, _)) &*& foreach(blocks, block);
+  m->sender_budget_ |-> _;
+predicate sys_data(uint8 *b, list<unsigned char> bs, list<eblock> xs) =
+  malloc_block(b, ?msz) &*& ebuf(b, msz - msg_offset(length(xs)), bs, xs) &*& fmt_at(bs, map(ekind, xs), m_tag) == true;
 
 predicate handler(ExternalSystemMessageHandler *h; VM *vm, Process *p) = h->vm_ |-> vm &*& h->process_ |-> p;
 
-lemma void foreach_append_one(list<void *> xs, void *x)
-  requires foreach(xs, block) &*& block(x);
-  ensures foreach(append(xs, cons(x, nil)), block);
+lemma void foreach_append_one(list<void *> xs, void *x, int l)
+  requires foreach(xs, block(l)) &*& block(l)(x);
+  ensures foreach(append(xs, cons(x, nil)), block(l));
 {
-  open foreach(xs, block);
+  open foreach(xs, block(l));
   switch (xs) {
-    case nil: close foreach(nil, block); close foreach(cons(x, nil), block);
-    case cons(y, ys): foreach_append_one(ys, x); close foreach(append(xs, cons(x, nil)), block);
+    case nil: close foreach(nil, block(l)); close foreach(cons(x, nil), block(l));
+    case cons(y, ys): foreach_append_one(ys, x, l); close foreach(append(xs, cons(x, nil)), block(l));
   }
 }
 
@@ -220,22 +243,49 @@ lemma void take_update_append(list<void *> ps, int n, void *x)
   }
 }
 
-// A write of n bytes at offset c of the header and table (chars_ of l
-// bytes at m), and back.
-lemma void head_take(uint8 *m, int c, int n)
-  requires chars_((char *)m, ?l, _) &*& 0 <= c &*& 0 <= n &*& c + n <= l;
-  ensures chars_((char *)m, c, _) &*& chars_((char *)m + c, n, _) &*& chars_((char *)m + c + n, l - c - n, _);
+// The data as the message's blocks, and back.
+lemma void data_blocks(list<void *> ds, int l)
+  requires foreach(ds, block(l));
+  ensures eblocks(dblocks(l, ds), true);
 {
-  chars__split((char *)m, c);
-  chars__split((char *)m + c, n);
+  open foreach(ds, block(l));
+  switch (ds) {
+    case nil:
+    case cons(d, ds0): open block(l)(d); data_blocks(ds0, l);
+  }
+  close eblocks(dblocks(l, ds), true);
 }
 
-lemma void head_give(uint8 *m, int c, int n)
-  requires chars_((char *)m, c, _) &*& chars((char *)m + c, n, _) &*& chars_((char *)m + c + n, ?r, _);
-  ensures chars_((char *)m, c + n + r, _);
+lemma void blocks_data(list<void *> ds, int l)
+  requires eblocks(dblocks(l, ds), true);
+  ensures foreach(ds, block(l));
 {
-  chars_chars__join((char *)m + c);
-  chars__join((char *)m);
+  open eblocks(dblocks(l, ds), true);
+  switch (ds) {
+    case nil:
+    case cons(d, ds0): close block(l)(d); blocks_data(ds0, l);
+  }
+  close foreach(ds, block(l));
+}
+
+// The data as blocks to free.
+lemma void blocks_free(list<void *> ds, int l)
+  requires foreach(ds, block(l));
+  ensures foreach(ds, fblock);
+{
+  open foreach(ds, block(l));
+  switch (ds) {
+    case nil:
+    case cons(d, ds0): open block(l)(d); msg_block_open(d); close fblock(d); blocks_free(ds0, l);
+  }
+  close foreach(ds, fblock);
+}
+
+lemma void dblocks_snoc(int l, list<void *> ds, void *d)
+  requires true;
+  ensures dblocks(l, append(ds, cons(d, nil))) == append(dblocks(l, ds), cons(dblock(l, d), nil));
+{
+  map_append((dblock)(l), ds, cons(d, nil));
 }
 @*/
 // The allocation and deletion of a SystemMessage (operator new (nothrow),
@@ -252,7 +302,7 @@ SystemMessage *SystemMessage_new_nothrow(void);
 // whose buffer is gone (free_data_but_keep_externals: the references are
 // the caller's again).
 void SystemMessage_delete(SystemMessage *m);
-//@ requires sys_msg(m, 0, ?blocks) &*& message_base(m);
+//@ requires sys_msg(m, 0) &*& message_base(m);
 //@ ensures true;
 /*@
 predicate message_base_(SystemMessage *m);
@@ -266,12 +316,14 @@ void Message_ctor(SystemMessage *self);
 // The scheduler (src/scheduler.cc Scheduler::send_message): queues the
 // message (the receiver owns it and the data it references), or, on a
 // failure, deletes it when free_on_failure (everything freed) and gives it
-// back otherwise (the caller still owns it and its references).
+// back otherwise (the caller still owns it and its references). The message
+// must be whole: the receiver's decoder makes strings and byte arrays over
+// its blocks, of the lengths the table gives (sys_data, eblocks).
 message_err_t Scheduler_send_message(Scheduler *self, int process_id, Message *message, bool free_on_failure);
-/*@ requires sys_msg((SystemMessage *)message, ?b, ?blocks) &*& message_base((SystemMessage *)message) &*&
-             foreach(?extra, block); @*/
+/*@ requires sys_msg((SystemMessage *)message, ?b) &*& message_base((SystemMessage *)message) &*& b != 0 &*&
+             sys_data(b, ?bs, ?xs) &*& eblocks(xs, true); @*/
 /*@ ensures result == MESSAGE_OK || free_on_failure ? true :
-            sys_msg((SystemMessage *)message, b, blocks) &*& message_base((SystemMessage *)message) &*& foreach(extra, block); @*/
+            sys_msg((SystemMessage *)message, b) &*& message_base((SystemMessage *)message) &*& sys_data(b, bs, xs) &*& eblocks(xs, true); @*/
 Scheduler *VM_scheduler(VM *self);
 //@ requires true;
 //@ ensures true;
@@ -314,41 +366,90 @@ predicate ext_enc_end(MessageEncoder *e) =
   e->nesting_too_deep_ |-> _ &*& e->too_many_externals_ |-> _ &*& e->too_large_ |-> _ &*& e->over_limit_ |-> _ &*&
   e->max_total_size_ |-> _ &*& e->malloc_failed_ |-> _ &*& e->externals_count_ |-> _ &*&
   e->copied_count_ |-> ?n &*& 0 <= n &*& n <= MESSAGING_ENCODING_MAX_EXTERNALS &*&
-  pointers(e->copied_, n, ?cps) &*& foreach(cps, block) &*& pointers_(e->copied_ + n, MESSAGING_ENCODING_MAX_EXTERNALS - n, _) &*&
+  pointers(e->copied_, n, ?cps) &*& foreach(cps, fblock) &*& pointers_(e->copied_ + n, MESSAGING_ENCODING_MAX_EXTERNALS - n, _) &*&
   e->transferred_count_ |-> _ &*& pointers_(e->transferred_, MESSAGING_ENCODING_MAX_EXTERNALS, _);
 
-// The message of an encoder as one block (its header and table, then the
-// room of the encoding).
-lemma void msg_join(uint8 *m, int t, int msz)
-  requires chars_((char *)m, msg_offset(t), _) &*& uchars_(m + msg_offset(t), msz - msg_offset(t), _) &*&
-           0 <= msg_offset(t) &*& msg_offset(t) <= msz;
-  ensures chars_((char *)m, msz, _);
+// The message of an encoder as one block.
+lemma void msg_join(uint8 *m)
+  requires ext_msg(?fin, m, ?msz, ?t, ?bs, ?ds, ?l);
+  ensures malloc_block(m, msz) &*& chars_((char *)m, msz, _);
 {
-  uchars__to_chars_(m + msg_offset(t));
+  open ext_msg(fin, m, msz, t, bs, ds, l);
+  list<eblock> xs = dblocks(l, ds);
+  if (fin) {
+    open uint_bytes((char *)m, _);
+    open uint_bytes((char *)m + sizeof(unsigned int), _);
+    chars_join((char *)m);
+    chars_to_chars_((char *)m);
+  }
+  open etable(m, t, xs);
+  char *p = (char *)m + MESSAGING_HEADER_SIZE;
+  if (length(xs) <= t) {
+    eptrs_chars(p, xs);
+    elens_chars(p + t * sizeof(void *), xs);
+    chars_chars__join(p);
+    chars_chars__join(p + t * sizeof(void *));
+    chars__join(p);
+  }
+  open enc_bytes(m + msg_offset(t), msz - msg_offset(t), bs);
+  if (length(bs) <= msz - msg_offset(t)) {
+    uchars_to_chars(m + msg_offset(t));
+    uchars__to_chars_(m + msg_offset(t) + length(bs));
+    chars_chars__join((char *)m + msg_offset(t));
+  } else {
+    uchars__to_chars_(m + msg_offset(t));
+  }
+  chars__join(p);
   chars__join((char *)m);
 }
 
+// The buffer of a message that comes back, as one block.
+lemma void sys_data_join(uint8 *b)
+  requires sys_data(b, ?bs, ?xs);
+  ensures malloc_block(b, ?n) &*& chars_((char *)b, n, _);
+{
+  open sys_data(b, bs, xs);
+  open ebuf(b, ?cap, bs, xs);
+  int t = length(xs);
+  open uint_bytes((char *)b, _);
+  open uint_bytes((char *)b + sizeof(unsigned int), _);
+  chars_join((char *)b);
+  chars_to_chars_((char *)b);
+  open etable(b, t, xs);
+  char *p = (char *)b + MESSAGING_HEADER_SIZE;
+  eptrs_chars(p, xs);
+  elens_chars(p + t * sizeof(void *), xs);
+  chars_chars__join(p);
+  chars_chars__join(p + t * sizeof(void *));
+  chars__join(p);
+  uchars_to_chars(b + msg_offset(t));
+  chars_chars__join((char *)b + msg_offset(t));
+  chars__join(p);
+  chars__join((char *)b);
+}
+
 lemma void live_end(MessageEncoder *e)
-  requires ext_encoder(e, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies);
+  requires ext_encoder(e, ?fin, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies);
   ensures ext_enc_end(e);
 {
-  open ext_encoder(e, m, msz, t, c, k, bl, copies);
-  if (m != 0) msg_join(m, t, msz);
+  open ext_encoder(e, fin, m, msz, t, bs, k, ds, l, copies);
+  blocks_free(copies, l);
+  if (m != 0) msg_join(m);
   close ext_enc_end(e);
 }
 
 lemma void nulls_blocks(list<void *> xs)
   requires all_eq(xs, (void *)0) == true;
-  ensures foreach(xs, block);
+  ensures foreach(xs, fblock);
 {
   switch (xs) {
-    case nil: close foreach(nil, block);
+    case nil: close foreach(nil, fblock);
     case cons(x, xs0):
       nulls_blocks(xs0);
       malloc_block_null();
       close chars_(0, 0, nil);
-      close block(0);
-      close foreach(xs, block);
+      close fblock(0);
+      close foreach(xs, fblock);
   }
 }
 
@@ -380,25 +481,6 @@ lemma void drop_all<t>(list<t> xs, int n)
     case nil:
     case cons(x, xs0): drop_all(xs0, n - 1);
   }
-}
-
-lemma void buf_take(uint8 *b, int c, int n)
-  requires uchars_(b, ?cap, _) &*& 0 <= c &*& 0 <= n &*& c + n <= cap;
-  ensures uchars_(b, c, _) &*& uchars_(b + c, n, _) &*& uchars_(b + c + n, cap - c - n, _);
-{
-  uchars__split(b, c);
-  uchars__split(b + c, n);
-}
-
-lemma void buf_give(uint8 *b, int c, int n)
-  requires uchars_(b, c, _) &*& chars((void *)(b + c), n, _) &*& uchars_(b + c + n, ?r, _);
-  ensures uchars_(b, c + n + r, _);
-{
-  uchars__to_chars_(b);
-  uchars__to_chars_(b + c + n);
-  chars_chars__join((void *)(b + c));
-  chars__join((void *)b);
-  chars__to_uchars_(b);
 }
 
 lemma void all_eq_take_update(list<void *> ps, int i)
@@ -446,10 +528,10 @@ void MessageEncoder_ctor__Processp_uint8p_word_unsignedint_MessageFormat_bool(Me
              self->too_large_ |-> _ &*& self->over_limit_ |-> _ &*& self->max_total_size_ |-> _ &*& self->malloc_failed_ |-> _ &*&
              self->externals_count_ |-> _ &*& self->copied_count_ |-> _ &*& self->transferred_count_ |-> _ &*&
              pointers_(self->copied_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& pointers_(self->transferred_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
-             process == 0 &*& format == MESSAGE_FORMAT_IPC &*& buf_in(buffer, size) &*&
+             process == 0 &*& format == MESSAGE_FORMAT_IPC &*& buf_in(buffer, size) &*& dlen(?l) &*&
              (buffer == 0 ? externals == 0 :
                 take_ownership_of_buffer == true &*& externals <= MESSAGING_ENCODING_MAX_EXTERNALS &*& msg_offset(externals) <= size); @*/
-//@ ensures ext_encoder(self, buffer, size, externals, 0, 0, 0, nil);
+//@ ensures ext_encoder(self, false, buffer, size, externals, nil, 0, nil, l, nil);
 
 // C++: src/messaging.h toit::MessageEncoder::MessageEncoder
 void MessageEncoder_ctor__Processp(MessageEncoder *self, Process *process);
@@ -460,8 +542,8 @@ void MessageEncoder_ctor__Processp(MessageEncoder *self, Process *process);
                self->too_large_ |-> _ &*& self->over_limit_ |-> _ &*& self->max_total_size_ |-> _ &*& self->malloc_failed_ |-> _ &*&
                self->externals_count_ |-> _ &*& self->copied_count_ |-> _ &*& self->transferred_count_ |-> _ &*&
                pointers_(self->copied_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& pointers_(self->transferred_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
-               process == 0 &*& buf_in(0, 0); @*/
-//@ ensures ext_encoder(self, 0, 0, 0, 0, 0, 0, nil);
+               process == 0 &*& buf_in(0, 0) &*& dlen(?l); @*/
+//@ ensures ext_encoder(self, false, 0, 0, 0, nil, 0, nil, l, nil);
 
 // C++: src/messaging.h toit::MessageEncoder::MessageEncoder
 void MessageEncoder_ctor__Processp_uint8p_word_unsignedint(MessageEncoder *self, Process *process, uint8 *buffer, word size, unsigned int externals);
@@ -472,24 +554,24 @@ void MessageEncoder_ctor__Processp_uint8p_word_unsignedint(MessageEncoder *self,
                self->too_large_ |-> _ &*& self->over_limit_ |-> _ &*& self->max_total_size_ |-> _ &*& self->malloc_failed_ |-> _ &*&
                self->externals_count_ |-> _ &*& self->copied_count_ |-> _ &*& self->transferred_count_ |-> _ &*&
                pointers_(self->copied_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& pointers_(self->transferred_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
-               process == 0 &*& buf_in(buffer, size) &*& buffer != 0 &*&
+               process == 0 &*& buf_in(buffer, size) &*& dlen(?l) &*& buffer != 0 &*&
                externals <= MESSAGING_ENCODING_MAX_EXTERNALS &*& msg_offset(externals) <= size; @*/
-//@ ensures ext_encoder(self, buffer, size, externals, 0, 0, 0, nil);
+//@ ensures ext_encoder(self, false, buffer, size, externals, nil, 0, nil, l, nil);
 
 // C++: src/messaging.h toit::MessageEncoder::size
 word MessageEncoder_size(MessageEncoder *self);
-//@ requires [?f]ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies);
-//@ ensures [f]ext_encoder(self, m, msz, t, c, k, bl, copies) &*& result == c;
+//@ requires [?f]ext_encoder(self, ?fin, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies);
+//@ ensures [f]ext_encoder(self, fin, m, msz, t, bs, k, ds, l, copies) &*& result == length(bs);
 
 // C++: src/messaging.h toit::MessageEncoder::buffer_size
 word MessageEncoder_buffer_size(MessageEncoder *self);
-//@ requires [?f]ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies);
-//@ ensures [f]ext_encoder(self, m, msz, t, c, k, bl, copies) &*& result == msg_offset(k) + c;
+//@ requires [?f]ext_encoder(self, ?fin, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies);
+//@ ensures [f]ext_encoder(self, fin, m, msz, t, bs, k, ds, l, copies) &*& result == msg_offset(k) + length(bs);
 
 // C++: src/messaging.h toit::MessageEncoder::externals_count
 unsigned int MessageEncoder_externals_count(MessageEncoder *self);
-//@ requires [?f]ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies);
-//@ ensures [f]ext_encoder(self, m, msz, t, c, k, bl, copies) &*& result == k;
+//@ requires [?f]ext_encoder(self, ?fin, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies);
+//@ ensures [f]ext_encoder(self, fin, m, msz, t, bs, k, ds, l, copies) &*& result == k;
 
 // C++: src/messaging.h toit::MessageEncoder::encoding_for_size
 bool MessageEncoder_encoding_for_size(MessageEncoder *self);
@@ -503,30 +585,33 @@ bool MessageEncoder_encoding_tison(MessageEncoder *self);
 
 // C++: src/messaging.h toit::MessageEncoder::write_uint8
 void MessageEncoder_write_uint8(MessageEncoder *self, uint8 value);
-//@ requires ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies) &*& c + 1 <= 1000;
-//@ ensures ext_encoder(self, m, msz, t, c + 1, k, bl, copies);
+//@ requires ext_encoder(self, false, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies) &*& length(bs) + 1 <= 1000;
+//@ ensures ext_encoder(self, false, m, msz, t, append(bs, cons(value, nil)), k, ds, l, copies);
 
 // C++: src/messaging.cc toit::MessageEncoder::write_cardinal
 void MessageEncoder_write_cardinal(MessageEncoder *self, uword value);
-//@ requires ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies) &*& c + 10 <= 1000;
-//@ ensures ext_encoder(self, m, msz, t, c + card_len(value), k, bl, copies);
+//@ requires ext_encoder(self, false, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies) &*& length(bs) + 10 <= 1000;
+/*@ ensures ext_encoder(self, false, m, msz, t, ?bs1, k, ds, l, copies) &*& length(bs1) == length(bs) + card_len(value) &*&
+            grown(bs, bs1) == true &*& card_whole(true, added(bs, bs1), value) == true &*& card_whole(false, added(bs, bs1), value) == true; @*/
 
 // C++: src/messaging.cc toit::MessageEncoder::write_bytes
 void MessageEncoder_write_bytes(MessageEncoder *self, void *data, word length);
-/*@ requires ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies) &*& 0 <= length &*& c + length <= 1000 &*&
+/*@ requires ext_encoder(self, false, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies) &*& 0 <= length &*& length(bs) + length <= 1000 &*&
              [?f]chars((char *)data, length, ?cs); @*/
-//@ ensures ext_encoder(self, m, msz, t, c + length, k, bl, copies) &*& [f]chars((char *)data, length, cs);
+/*@ ensures ext_encoder(self, false, m, msz, t, ?bs1, k, ds, l, copies) &*& grown(bs, bs1) == true &*&
+            length(added(bs, bs1)) == length &*& length(bs1) == length(bs) + length &*& [f]chars((char *)data, length, cs); @*/
 
 // C++: src/messaging.cc toit::MessageEncoder::write_block
 void MessageEncoder_write_block(MessageEncoder *self, uint8 tag, void *data, word length);
-/*@ requires ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies) &*& c + 1 <= 1000 &*&
-             0 <= length &*& length <= MESSAGING_ENCODING_MAX_SIZE; @*/
-//@ ensures ext_encoder(self, m, msz, t, c + 1, k, (bl > t ? bl : bl + 1), copies);
+/*@ requires ext_encoder(self, false, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies) &*& length(bs) + 1 <= 1000 &*&
+             0 <= length &*& length <= MESSAGING_ENCODING_MAX_SIZE &*& length == l; @*/
+//@ ensures ext_encoder(self, false, m, msz, t, append(bs, cons(tag, nil)), k, append(ds, cons(data, nil)), l, copies);
 
 // C++: src/messaging.cc toit::MessageEncoder::finish
 bool MessageEncoder_finish(MessageEncoder *self);
-//@ requires ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies);
-//@ ensures ext_encoder(self, m, msz, t, c, k, bl, copies) &*& result == (m == 0 || (c <= msz - msg_offset(t) && bl == t));
+//@ requires ext_encoder(self, false, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies);
+/*@ ensures ext_encoder(self, result && m != 0, m, msz, t, bs, k, ds, l, copies) &*&
+            result == (m == 0 || (length(bs) <= msz - msg_offset(t) && length(ds) == t)); @*/
 
 // C++: src/messaging.cc toit::MessageEncoder::reserve_external
 bool MessageEncoder_reserve_external(MessageEncoder *self);
@@ -536,23 +621,26 @@ bool MessageEncoder_reserve_external(MessageEncoder *self);
 
 // C++: src/messaging.cc toit::MessageEncoder::encode_bytes_external
 bool MessageEncoder_encode_bytes_external(MessageEncoder *self, void *data, word length, bool free_on_failure);
-/*@ requires ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies) &*& k < MESSAGING_ENCODING_MAX_EXTERNALS &*& 0 <= length &*&
-             c + 1 <= 1000 &*& (m != 0 && free_on_failure ? block(data) : true); @*/
-/*@ ensures ext_encoder(self, m, msz, t, c + (data_ok(length) ? 1 : 0), k + 1,
-                        (data_ok(length) ? (bl > t ? bl : bl + 1) : bl),
+/*@ requires ext_encoder(self, false, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies) &*& k < MESSAGING_ENCODING_MAX_EXTERNALS &*& 0 <= length &*&
+             length(bs) + 1 <= 1000 &*& length == l &*& (m != 0 && free_on_failure ? block(l)(data) : true); @*/
+/*@ ensures ext_encoder(self, false, m, msz, t, (data_ok(length) ? append(bs, cons(TAG_BYTE_ARRAY, nil)) : bs), k + 1,
+                        (data_ok(length) ? append(ds, cons(data, nil)) : ds), l,
                         (m != 0 && free_on_failure ? append(copies, cons(data, nil)) : copies)) &*&
             result == data_ok(length); @*/
 
 // C++: src/messaging.cc toit::MessageEncoder::encode_rpc_reply_external
 bool MessageEncoder_encode_rpc_reply_external(MessageEncoder *self, int id, bool is_exception, char *exception, void *data, word length, bool free_on_failure);
-/*@ requires ext_encoder(self, ?m, ?msz, ?t, 0, 0, 0, ?copies) &*& 0 <= id &*& 0 <= length &*&
-             exc_str(is_exception, exception, ?fe, ?ecs) &*&
-             (!is_exception && m != 0 && free_on_failure ? block(data) : true); @*/
+/*@ requires ext_encoder(self, false, ?m, ?msz, ?t, nil, 0, nil, ?l, ?copies) &*& 0 <= id &*& 0 <= length &*&
+             exc_str(is_exception, exception, ?fe, ?ecs) &*& (is_exception || length == l) &*&
+             (!is_exception && m != 0 && free_on_failure ? block(l)(data) : true); @*/
 /*@ ensures exc_str(is_exception, exception, fe, ecs) &*&
-            ext_encoder(self, m, msz, t, reply_size(id, is_exception, length(ecs), length), (is_exception ? 0 : 1),
-                        (!is_exception && data_ok(length) ? 1 : 0),
+            ext_encoder(self, false, m, msz, t, ?bs1, (is_exception ? 0 : 1),
+                        (!is_exception && data_ok(length) ? cons(data, nil) : nil), l,
                         (!is_exception && m != 0 && free_on_failure ? append(copies, cons(data, nil)) : copies)) &*&
-            result == (is_exception ? length(ecs) <= MESSAGING_ENCODING_MAX_INLINED_SIZE : data_ok(length)); @*/
+            length(bs1) == reply_size(id, is_exception, length(ecs), length) &*&
+            result == (is_exception ? length(ecs) <= MESSAGING_ENCODING_MAX_INLINED_SIZE : data_ok(length)) &*&
+            // The encoding refers to the data, as a byte array.
+            (result ? fmt_at(bs1, (is_exception ? nil : cons(false, nil)), m_tag) == true : true); @*/
 
 // C++: src/messaging.cc toit::MessageEncoder::~MessageEncoder
 void MessageEncoder_dtor(MessageEncoder *self);
@@ -568,41 +656,45 @@ void MessageEncoder_dtor(MessageEncoder *self);
 
 // C++: src/messaging.cc toit::MessageEncoder::take_buffer
 uint8 *MessageEncoder_take_buffer(MessageEncoder *self);
-//@ requires ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies);
-/*@ ensures ext_encoder_taken(self, length(copies)) &*& result == m &*& foreach(copies, block) &*&
-            (m == 0 ? true : malloc_block(m, msz) &*& uchars_(m, msz, _)); @*/
+//@ requires ext_encoder(self, ?fin, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies);
+/*@ ensures ext_encoder_taken(self, length(copies)) &*& result == m &*& foreach(copies, block(l)) &*&
+            (m == 0 ? true : ext_msg(fin, m, msz, t, bs, ds, l)); @*/
 
 // C++: src/messaging.h toit::SystemMessage::free_data_but_keep_externals
 void SystemMessage_free_data_but_keep_externals(SystemMessage *self);
-//@ requires sys_msg(self, ?b, ?blocks);
-//@ ensures sys_msg(self, 0, blocks);
+//@ requires sys_msg(self, ?b) &*& (b == 0 ? true : malloc_block(b, ?n) &*& chars_((char *)b, n, _));
+//@ ensures sys_msg(self, 0);
 
 // C++: src/messaging.cc toit::SystemMessage::SystemMessage
 void SystemMessage_ctor__int_int_int_MessageEncoderp(SystemMessage *self, int type, int gid, int pid, MessageEncoder *encoder);
 /*@ requires self->type_ |-> _ &*& self->gid_ |-> _ &*& self->pid_ |-> _ &*& self->data_ |-> _ &*& self->size_ |-> _ &*&
              self->restricted_ |-> _ &*& self->restricted_max_count_ |-> _ &*& self->restricted_max_bytes_ |-> _ &*&
              self->sender_budget_ |-> _ &*&
-             message_base_(self) &*& ext_encoder(encoder, ?b, ?msz, ?t, ?c, ?k, ?bl, ?copies); @*/
-//@ ensures sys_msg(self, b, copies) &*& message_base(self) &*& ext_encoder_taken(encoder, length(copies));
+             message_base_(self) &*& ext_encoder(encoder, ?fin, ?b, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies); @*/
+/*@ ensures sys_msg(self, b) &*& message_base(self) &*& ext_encoder_taken(encoder, length(copies)) &*& foreach(copies, block(l)) &*&
+            (b == 0 ? true : ext_msg(fin, b, msz, t, bs, ds, l)); @*/
 
 // C++: src/messaging.cc toit::ExternalSystemMessageHandler::send_
 message_err_t ExternalSystemMessageHandler_send___int_int_MessageEncoderp_bool(ExternalSystemMessageHandler *self, int pid, int type, MessageEncoder *encoder, bool free_on_failure);
-/*@ requires [?fh]handler(self, ?vm, ?p) &*& ext_encoder(encoder, ?b, ?msz, ?t, ?c, ?k, ?bl, ?copies) &*& foreach(?extra, block) &*&
-             (free_on_failure ? extra == nil : copies == nil); @*/
+/*@ requires [?fh]handler(self, ?vm, ?p) &*& ext_encoder(encoder, true, ?b, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies) &*& foreach(?extra, block(l)) &*&
+             (free_on_failure ? extra == nil : copies == nil) &*&
+             // A finished message, and all the data it refers to.
+             b != 0 &*& length(bs) <= msz - msg_offset(t) &*& length(ds) == t &*& ds == append(copies, extra) &*&
+             fmt_at(bs, map(ekind, dblocks(l, ds)), m_tag) == true; @*/
 /*@ ensures [fh]handler(self, vm, p) &*& ext_enc_end(encoder) &*&
-            (result == MESSAGE_OK || free_on_failure ? true : foreach(extra, block)); @*/
+            (result == MESSAGE_OK || free_on_failure ? true : foreach(extra, block(l))); @*/
 
 // C++: src/messaging.cc toit::ExternalSystemMessageHandler::send_
 message_err_t ExternalSystemMessageHandler_send___int_int_voidp_word_bool(ExternalSystemMessageHandler *self, int pid, int type, void *data, word length, bool free_on_failure);
-//@ requires [?fh]handler(self, ?vm, ?p) &*& block(data) &*& 0 <= length;
-//@ ensures [fh]handler(self, vm, p) &*& (result == MESSAGE_OK || free_on_failure ? true : block(data));
+//@ requires [?fh]handler(self, ?vm, ?p) &*& block(length)(data) &*& 0 <= length;
+//@ ensures [fh]handler(self, vm, p) &*& (result == MESSAGE_OK || free_on_failure ? true : block(length)(data));
 
 // C++: src/messaging.cc toit::ExternalSystemMessageHandler::reply_rpc
 message_err_t ExternalSystemMessageHandler_reply_rpc(ExternalSystemMessageHandler *self, int pid, int id, bool is_exception, char *exception, void *data, word length, bool free_on_failure);
 /*@ requires [?fh]handler(self, ?vm, ?p) &*& 0 <= id &*& 0 <= length &*& exc_str(is_exception, exception, ?fe, ?ecs) &*&
-             (is_exception ? true : block(data)); @*/
+             (is_exception ? true : block(length)(data)); @*/
 /*@ ensures [fh]handler(self, vm, p) &*& exc_str(is_exception, exception, fe, ecs) &*&
-            (is_exception || result == MESSAGE_OK || free_on_failure ? true : block(data)); @*/
+            (is_exception || result == MESSAGE_OK || free_on_failure ? true : block(length)(data)); @*/
 
 // C++: src/messaging.h toit::messaging_encoding_offset
 word messaging_encoding_offset(uword blocks)
@@ -621,10 +713,10 @@ void MessageEncoder_ctor__Processp_uint8p_word_unsignedint_MessageFormat_bool(Me
              self->too_large_ |-> _ &*& self->over_limit_ |-> _ &*& self->max_total_size_ |-> _ &*& self->malloc_failed_ |-> _ &*&
              self->externals_count_ |-> _ &*& self->copied_count_ |-> _ &*& self->transferred_count_ |-> _ &*&
              pointers_(self->copied_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& pointers_(self->transferred_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
-             process == 0 &*& format == MESSAGE_FORMAT_IPC &*& buf_in(buffer, size) &*&
+             process == 0 &*& format == MESSAGE_FORMAT_IPC &*& buf_in(buffer, size) &*& dlen(?l) &*&
              (buffer == 0 ? externals == 0 :
                 take_ownership_of_buffer == true &*& externals <= MESSAGING_ENCODING_MAX_EXTERNALS &*& msg_offset(externals) <= size); @*/
-//@ ensures ext_encoder(self, buffer, size, externals, 0, 0, 0, nil);
+//@ ensures ext_encoder(self, false, buffer, size, externals, nil, 0, nil, l, nil);
 {
   self->process_ = process;
   self->program_ = process != 0 ? Process_program(process) : 0;
@@ -649,11 +741,12 @@ void MessageEncoder_ctor__Processp_uint8p_word_unsignedint_MessageFormat_bool(Me
   self->copied_count_ = 0;
   self->transferred_count_ = 0;
   //@ open buf_in(buffer, size);
+  //@ open dlen(l);
   //@ pointers__split(self->copied_, 0);
   //@ close pointers(self->copied_, 0, nil);
-  //@ close foreach(nil, block);
+  //@ close foreach(nil, block(l));
   if (buffer == 0) {
-    /*@ close ext_encoder(self, buffer, size, externals, 0, 0, 0, nil); @*/
+    /*@ close ext_encoder(self, false, buffer, size, externals, nil, 0, nil, l, nil); @*/
     return;
   }
   if ((int)format == (int)MESSAGE_FORMAT_TISON) {
@@ -668,9 +761,20 @@ void MessageEncoder_ctor__Processp_uint8p_word_unsignedint_MessageFormat_bool(Me
     self->table_size_ = externals;
     self->buffer_ = buffer + offset;
     self->capacity_ = size - offset;
+    //@ int t = externals;
     //@ chars__split((char *)buffer, offset);
     //@ chars__to_uchars_(buffer + offset);
-    //@ close ext_encoder(self, buffer, size, externals, 0, 0, 0, nil);
+    //@ chars__split((char *)buffer, MESSAGING_HEADER_SIZE);
+    //@ chars__limits((char *)buffer);
+    //@ chars__split((char *)buffer + MESSAGING_HEADER_SIZE, t * sizeof(void *));
+    //@ chars__limits((char *)buffer + MESSAGING_HEADER_SIZE);
+    //@ close eptrs((char *)buffer + MESSAGING_HEADER_SIZE, nil);
+    //@ close elens((char *)buffer + MESSAGING_HEADER_SIZE + t * sizeof(void *), nil);
+    //@ close etable(buffer, t, nil);
+    //@ close uchars(buffer + offset, 0, nil);
+    //@ close enc_bytes(buffer + offset, size - offset, nil);
+    //@ close ext_msg(false, buffer, size, t, nil, nil, l);
+    //@ close ext_encoder(self, false, buffer, size, externals, nil, 0, nil, l, nil);
   }
 }
 
@@ -683,8 +787,8 @@ void MessageEncoder_ctor__Processp(MessageEncoder *self, Process *process)
                self->too_large_ |-> _ &*& self->over_limit_ |-> _ &*& self->max_total_size_ |-> _ &*& self->malloc_failed_ |-> _ &*&
                self->externals_count_ |-> _ &*& self->copied_count_ |-> _ &*& self->transferred_count_ |-> _ &*&
                pointers_(self->copied_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& pointers_(self->transferred_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
-               process == 0 &*& buf_in(0, 0); @*/
-//@ ensures ext_encoder(self, 0, 0, 0, 0, 0, 0, nil);
+               process == 0 &*& buf_in(0, 0) &*& dlen(?l); @*/
+//@ ensures ext_encoder(self, false, 0, 0, 0, nil, 0, nil, l, nil);
 {
   MessageEncoder_ctor__Processp_uint8p_word_unsignedint_MessageFormat_bool(self, process, 0, 0, 0, MESSAGE_FORMAT_IPC, false);
 }
@@ -698,48 +802,48 @@ void MessageEncoder_ctor__Processp_uint8p_word_unsignedint(MessageEncoder *self,
                self->too_large_ |-> _ &*& self->over_limit_ |-> _ &*& self->max_total_size_ |-> _ &*& self->malloc_failed_ |-> _ &*&
                self->externals_count_ |-> _ &*& self->copied_count_ |-> _ &*& self->transferred_count_ |-> _ &*&
                pointers_(self->copied_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*& pointers_(self->transferred_, MESSAGING_ENCODING_MAX_EXTERNALS, _) &*&
-               process == 0 &*& buf_in(buffer, size) &*& buffer != 0 &*&
+               process == 0 &*& buf_in(buffer, size) &*& dlen(?l) &*& buffer != 0 &*&
                externals <= MESSAGING_ENCODING_MAX_EXTERNALS &*& msg_offset(externals) <= size; @*/
-//@ ensures ext_encoder(self, buffer, size, externals, 0, 0, 0, nil);
+//@ ensures ext_encoder(self, false, buffer, size, externals, nil, 0, nil, l, nil);
 {
   MessageEncoder_ctor__Processp_uint8p_word_unsignedint_MessageFormat_bool(self, process, buffer, size, externals, MESSAGE_FORMAT_IPC, true);
 }
 
 // C++: src/messaging.h toit::MessageEncoder::size
 word MessageEncoder_size(MessageEncoder *self)
-//@ requires [?f]ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies);
-//@ ensures [f]ext_encoder(self, m, msz, t, c, k, bl, copies) &*& result == c;
+//@ requires [?f]ext_encoder(self, ?fin, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies);
+//@ ensures [f]ext_encoder(self, fin, m, msz, t, bs, k, ds, l, copies) &*& result == length(bs);
 {
-  //@ open [f]ext_encoder(self, m, msz, t, c, k, bl, copies);
+  //@ open [f]ext_encoder(self, fin, m, msz, t, bs, k, ds, l, copies);
   {
     word result0 = self->cursor_;
-    //@ close [f]ext_encoder(self, m, msz, t, c, k, bl, copies);
+    //@ close [f]ext_encoder(self, fin, m, msz, t, bs, k, ds, l, copies);
     return result0;
   }
 }
 
 // C++: src/messaging.h toit::MessageEncoder::buffer_size
 word MessageEncoder_buffer_size(MessageEncoder *self)
-//@ requires [?f]ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies);
-//@ ensures [f]ext_encoder(self, m, msz, t, c, k, bl, copies) &*& result == msg_offset(k) + c;
+//@ requires [?f]ext_encoder(self, ?fin, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies);
+//@ ensures [f]ext_encoder(self, fin, m, msz, t, bs, k, ds, l, copies) &*& result == msg_offset(k) + length(bs);
 {
-  //@ open [f]ext_encoder(self, m, msz, t, c, k, bl, copies);
+  //@ open [f]ext_encoder(self, fin, m, msz, t, bs, k, ds, l, copies);
   {
     word result0 = MessageEncoder_encoding_tison(self) ? self->cursor_ : messaging_encoding_offset((uword)self->externals_count_) + self->cursor_;
-    //@ close [f]ext_encoder(self, m, msz, t, c, k, bl, copies);
+    //@ close [f]ext_encoder(self, fin, m, msz, t, bs, k, ds, l, copies);
     return result0;
   }
 }
 
 // C++: src/messaging.h toit::MessageEncoder::externals_count
 unsigned int MessageEncoder_externals_count(MessageEncoder *self)
-//@ requires [?f]ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies);
-//@ ensures [f]ext_encoder(self, m, msz, t, c, k, bl, copies) &*& result == k;
+//@ requires [?f]ext_encoder(self, ?fin, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies);
+//@ ensures [f]ext_encoder(self, fin, m, msz, t, bs, k, ds, l, copies) &*& result == k;
 {
-  //@ open [f]ext_encoder(self, m, msz, t, c, k, bl, copies);
+  //@ open [f]ext_encoder(self, fin, m, msz, t, bs, k, ds, l, copies);
   {
     unsigned int result0 = self->externals_count_;
-    //@ close [f]ext_encoder(self, m, msz, t, c, k, bl, copies);
+    //@ close [f]ext_encoder(self, fin, m, msz, t, bs, k, ds, l, copies);
     return result0;
   }
 }
@@ -762,118 +866,180 @@ bool MessageEncoder_encoding_tison(MessageEncoder *self)
 
 // C++: src/messaging.h toit::MessageEncoder::write_uint8
 void MessageEncoder_write_uint8(MessageEncoder *self, uint8 value)
-//@ requires ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies) &*& c + 1 <= 1000;
-//@ ensures ext_encoder(self, m, msz, t, c + 1, k, bl, copies);
+//@ requires ext_encoder(self, false, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies) &*& length(bs) + 1 <= 1000;
+//@ ensures ext_encoder(self, false, m, msz, t, append(bs, cons(value, nil)), k, ds, l, copies);
 {
-  //@ open ext_encoder(self, m, msz, t, c, k, bl, copies);
+  //@ open ext_encoder(self, false, m, msz, t, bs, k, ds, l, copies);
+  //@ assert self->buffer_ |-> ?b &*& self->capacity_ |-> ?cap;
+  //@ int c = length(bs);
+  //@ if (m != 0) { open ext_msg(false, m, msz, t, bs, ds, l); open enc_bytes(b, cap, bs); }
   if (self->cursor_ < self->capacity_) {
     self->buffer_[self->cursor_] = value;
   }
   self->cursor_++;
-  //@ close ext_encoder(self, m, msz, t, c + 1, k, bl, copies);
+  //@ if (c < cap) { close uchars(b + c + 1, 0, nil); close uchars(b + c, 1, cons(value, nil)); uchars_join(b); }
+  //@ if (m != 0 && c == cap) { uchars_to_uchars_(b); open uchars_(b + c, 0, _); }
+  //@ if (m != 0) { close enc_bytes(b, cap, append(bs, cons(value, nil))); close ext_msg(false, m, msz, t, append(bs, cons(value, nil)), ds, l); }
+  //@ close ext_encoder(self, false, m, msz, t, append(bs, cons(value, nil)), k, ds, l, copies);
 }
 
 // C++: src/messaging.cc toit::MessageEncoder::write_cardinal
 void MessageEncoder_write_cardinal(MessageEncoder *self, uword value)
-//@ requires ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies) &*& c + 10 <= 1000;
-//@ ensures ext_encoder(self, m, msz, t, c + card_len(value), k, bl, copies);
+//@ requires ext_encoder(self, false, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies) &*& length(bs) + 10 <= 1000;
+/*@ ensures ext_encoder(self, false, m, msz, t, ?bs1, k, ds, l, copies) &*& length(bs1) == length(bs) + card_len(value) &*&
+            grown(bs, bs1) == true &*& card_whole(true, added(bs, bs1), value) == true &*& card_whole(false, added(bs, bs1), value) == true; @*/
 {
   //@ int j = 0;
   //@ uword v0 = value;
+  //@ append_nil(bs);
+  //@ list<unsigned char> cs = nil;
+  //@ int acc = 0;
   while (value >= 128)
-  //@ invariant ext_encoder(self, m, msz, t, c + j, k, bl, copies) &*& 0 <= j &*& j + card_len(value) == card_len(v0) &*& card_len(v0) <= 10;
+  /*@ invariant ext_encoder(self, false, m, msz, t, append(bs, cs), k, ds, l, copies) &*& length(cs) == j &*&
+        0 <= j &*& j <= 9 &*& j + card_len(value) == card_len(v0) &*& card_len(v0) <= 10 &*&
+        card_part(true, cs, j, acc) == true &*& card_part(false, cs, j, acc) == true &*&
+        0 <= acc &*& acc < pow128(j) &*& acc + value * pow128(j) == v0; @*/
   {
     //@ card_len_step(value);
     //@ div_rem_nonneg(value, 128);
+    //@ int digit = value % 128;
+    //@ emit_digit(value, j, acc);
+    //@ card_part_step(true, cs, j, acc, digit);
+    //@ card_part_step(false, cs, j, acc, digit);
+    //@ append_assoc(bs, cs, cons(digit + 128, nil));
     MessageEncoder_write_uint8(self, (uint8)(value % 128 + 128));
     //@ shiftright_div(value, succ(succ(succ(succ(succ(succ(succ(zero))))))));
     value >>= 7;
+    //@ cs = append(cs, cons(digit + 128, nil));
+    //@ acc += digit * pow128(j);
     //@ j++;
   }
+  //@ card_part_step(true, cs, j, acc, value);
+  //@ card_part_step(false, cs, j, acc, value);
+  //@ append_assoc(bs, cs, cons(value, nil));
   MessageEncoder_write_uint8(self, (uint8)value);
+  //@ added_append(bs, append(cs, cons(value, nil)));
 }
 
 // C++: src/messaging.cc toit::MessageEncoder::write_bytes
 void MessageEncoder_write_bytes(MessageEncoder *self, void *data, word length)
-/*@ requires ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies) &*& 0 <= length &*& c + length <= 1000 &*&
+/*@ requires ext_encoder(self, false, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies) &*& 0 <= length &*& length(bs) + length <= 1000 &*&
              [?f]chars((char *)data, length, ?cs); @*/
-//@ ensures ext_encoder(self, m, msz, t, c + length, k, bl, copies) &*& [f]chars((char *)data, length, cs);
+/*@ ensures ext_encoder(self, false, m, msz, t, ?bs1, k, ds, l, copies) &*& grown(bs, bs1) == true &*&
+            length(added(bs, bs1)) == length &*& length(bs1) == length(bs) + length &*& [f]chars((char *)data, length, cs); @*/
 {
-  //@ open ext_encoder(self, m, msz, t, c, k, bl, copies);
-  //@ assert self->buffer_ |-> ?b;
+  //@ open ext_encoder(self, false, m, msz, t, bs, k, ds, l, copies);
+  //@ assert self->buffer_ |-> ?b &*& self->capacity_ |-> ?cap;
+  //@ int c = length(bs);
+  //@ chars_inv();
+  //@ list<unsigned char> bs2 = append(bs, map(uchar_of_char, cs));
+  //@ if (m != 0) { open ext_msg(false, m, msz, t, bs, ds, l); open enc_bytes(b, cap, bs); }
   if (0 < length && length <= self->capacity_ - self->cursor_) {
-    //@ buf_take(b, c, length);
+    //@ uchars__split(b + c, length);
+    //@ uchars__to_chars_(b + c);
     memcpy((void *)&self->buffer_[self->cursor_], data, (size_t)length);
-    //@ buf_give(b, c, length);
+    //@ chars_to_uchars(b + c);
+    //@ uchars_join(b);
   }
   self->cursor_ += length;
-  //@ close ext_encoder(self, m, msz, t, c + length, k, bl, copies);
+  //@ if (length == 0) { switch (cs) { case nil: case cons(c0, cs0): } append_nil(bs); }
+  //@ if (m != 0 && c <= cap && c + length > cap) { uchars_to_uchars_(b); uchars__to_chars_(b); uchars__to_chars_(b + c); chars__join((void *)b); chars__to_uchars_(b); }
+  //@ if (m != 0) { close enc_bytes(b, cap, bs2); close ext_msg(false, m, msz, t, bs2, ds, l); }
+  //@ close ext_encoder(self, false, m, msz, t, bs2, k, ds, l, copies);
+  //@ added_append(bs, map(uchar_of_char, cs));
 }
 
 // C++: src/messaging.cc toit::MessageEncoder::write_block
 void MessageEncoder_write_block(MessageEncoder *self, uint8 tag, void *data, word length)
-/*@ requires ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies) &*& c + 1 <= 1000 &*&
-             0 <= length &*& length <= MESSAGING_ENCODING_MAX_SIZE; @*/
-//@ ensures ext_encoder(self, m, msz, t, c + 1, k, (bl > t ? bl : bl + 1), copies);
+/*@ requires ext_encoder(self, false, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies) &*& length(bs) + 1 <= 1000 &*&
+             0 <= length &*& length <= MESSAGING_ENCODING_MAX_SIZE &*& length == l; @*/
+//@ ensures ext_encoder(self, false, m, msz, t, append(bs, cons(tag, nil)), k, append(ds, cons(data, nil)), l, copies);
 {
   MessageEncoder_write_uint8(self, tag);
-  //@ open ext_encoder(self, m, msz, t, c + 1, k, bl, copies);
+  //@ list<unsigned char> bs1 = append(bs, cons(tag, nil));
+  //@ list<void *> ds1 = append(ds, cons(data, nil));
+  //@ list<eblock> xs = dblocks(l, ds);
+  //@ dblocks_snoc(l, ds, data);
+  //@ open ext_encoder(self, false, m, msz, t, bs1, k, ds, l, copies);
+  //@ if (m != 0) { open ext_msg(false, m, msz, t, bs1, ds, l); open etable(m, t, xs); }
   if (self->blocks_ > self->table_size_) {
-    /*@ close ext_encoder(self, m, msz, t, c + 1, k, bl, copies); @*/
+    /*@ { if (m != 0) { close etable(m, t, dblocks(l, ds1)); close ext_msg(false, m, msz, t, bs1, ds1, l); } close ext_encoder(self, false, m, msz, t, bs1, k, ds1, l, copies); } @*/
     return;
   }
   unsigned int index = self->blocks_++;
   if (index < self->table_size_) {
     uint32 block_length;
-    //@ chars__limits((char *)m);
     uint8 *table = self->message_ + (int)MESSAGING_HEADER_SIZE;
-    //@ head_take(m, MESSAGING_HEADER_SIZE + index * sizeof(void *), sizeof(void *));
+    //@ char *pp = (char *)m + MESSAGING_HEADER_SIZE + index * sizeof(void *);
+    //@ chars__split(pp, sizeof(void *));
     //@ pointer_to_chars(&data);
     memcpy((void *)(table + (size_t)index * sizeof(void *)), (void *)&data, sizeof(void *));
     //@ chars_to_pointer(&data);
-    //@ head_give(m, MESSAGING_HEADER_SIZE + index * sizeof(void *), sizeof(void *));
+    //@ close ptr_bytes(pp, data);
+    //@ eptrs_snoc((char *)m + MESSAGING_HEADER_SIZE, xs, dblock(l, data));
     block_length = (uint32)length;
-    //@ head_take(m, MESSAGING_HEADER_SIZE + t * sizeof(void *) + index * sizeof(unsigned int), sizeof(unsigned int));
-    //@ u_integer_to_chars(&block_length);
+    //@ char *pl = (char *)m + MESSAGING_HEADER_SIZE + t * sizeof(void *) + index * sizeof(unsigned int);
+    //@ chars__split(pl, sizeof(unsigned int));
+    //@ uint_to_chars(&block_length);
+    //@ open uint_bytes((void *)&block_length, length);
     memcpy((void *)(table + (size_t)self->table_size_ * sizeof(void *) + (size_t)index * sizeof(uint32)), (void *)&block_length, sizeof(uint32));
     //@ chars_to_u_integer(&block_length);
-    //@ head_give(m, MESSAGING_HEADER_SIZE + t * sizeof(void *) + index * sizeof(unsigned int), sizeof(unsigned int));
+    //@ close uint_bytes(pl, length);
+    //@ elens_snoc((char *)m + MESSAGING_HEADER_SIZE + t * sizeof(void *), xs, dblock(l, data));
   }
-  //@ close ext_encoder(self, m, msz, t, c + 1, k, bl + 1, copies);
+  /*@
+  if (m != 0) {
+    if (length(xs) == t) {
+      eptrs_chars((char *)m + MESSAGING_HEADER_SIZE, xs);
+      elens_chars((char *)m + MESSAGING_HEADER_SIZE + t * sizeof(void *), xs);
+      open chars_((char *)m + MESSAGING_HEADER_SIZE + t * sizeof(void *), 0, _);
+      open chars_((char *)m + MESSAGING_HEADER_SIZE + t * sizeof(void *) + t * sizeof(unsigned int), 0, _);
+      chars_join((char *)m + MESSAGING_HEADER_SIZE);
+      chars_to_chars_((char *)m + MESSAGING_HEADER_SIZE);
+    }
+    close etable(m, t, dblocks(l, ds1));
+    close ext_msg(false, m, msz, t, bs1, ds1, l);
+  }
+  @*/
+  //@ close ext_encoder(self, false, m, msz, t, bs1, k, ds1, l, copies);
 }
 
 // C++: src/messaging.cc toit::MessageEncoder::finish
 bool MessageEncoder_finish(MessageEncoder *self)
-//@ requires ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies);
-//@ ensures ext_encoder(self, m, msz, t, c, k, bl, copies) &*& result == (m == 0 || (c <= msz - msg_offset(t) && bl == t));
+//@ requires ext_encoder(self, false, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies);
+/*@ ensures ext_encoder(self, result && m != 0, m, msz, t, bs, k, ds, l, copies) &*&
+            result == (m == 0 || (length(bs) <= msz - msg_offset(t) && length(ds) == t)); @*/
 {
   uint32 size;
   uint32 count;
-  //@ open ext_encoder(self, m, msz, t, c, k, bl, copies);
+  //@ open ext_encoder(self, false, m, msz, t, bs, k, ds, l, copies);
   if (self->message_ == 0) {
-    /*@ close ext_encoder(self, m, msz, t, c, k, bl, copies); @*/
+    /*@ close ext_encoder(self, false, m, msz, t, bs, k, ds, l, copies); @*/
     return true;
   }
   if (self->buffer_ == 0 || self->cursor_ > self->capacity_ || self->blocks_ != self->table_size_) {
-    /*@ close ext_encoder(self, m, msz, t, c, k, bl, copies); @*/
+    /*@ close ext_encoder(self, false, m, msz, t, bs, k, ds, l, copies); @*/
     return false;
   }
   size = (uint32)self->cursor_;
   count = self->table_size_;
-  //@ head_take(m, 0, sizeof(unsigned int));
-  //@ u_integer_to_chars(&size);
+  //@ open ext_msg(false, m, msz, t, bs, ds, l);
+  //@ chars__split((char *)m, sizeof(unsigned int));
+  //@ uint_to_chars(&size);
+  //@ open uint_bytes((void *)&size, _);
   memcpy((void *)self->message_, (void *)&size, sizeof(uint32));
   //@ chars_to_u_integer(&size);
-  //@ head_give(m, 0, sizeof(unsigned int));
-  //@ chars__limits((char *)m);
-  //@ head_take(m, sizeof(unsigned int), sizeof(unsigned int));
-  //@ u_integer_to_chars(&count);
+  //@ close uint_bytes((char *)m, length(bs));
+  //@ uint_to_chars(&count);
+  //@ open uint_bytes((void *)&count, _);
+  //@ chars__limits((char *)m + sizeof(unsigned int));
   memcpy((void *)(self->message_ + sizeof(uint32)), (void *)&count, sizeof(uint32));
   //@ chars_to_u_integer(&count);
-  //@ head_give(m, sizeof(unsigned int), sizeof(unsigned int));
+  //@ close uint_bytes((char *)m + sizeof(unsigned int), t);
   {
     bool result0 = true;
-    //@ close ext_encoder(self, m, msz, t, c, k, bl, copies);
+    //@ close ext_msg(true, m, msz, t, bs, ds, l);
+    //@ close ext_encoder(self, true, m, msz, t, bs, k, ds, l, copies);
     return result0;
   }
 }
@@ -894,14 +1060,14 @@ bool MessageEncoder_reserve_external(MessageEncoder *self)
 
 // C++: src/messaging.cc toit::MessageEncoder::encode_bytes_external
 bool MessageEncoder_encode_bytes_external(MessageEncoder *self, void *data, word length, bool free_on_failure)
-/*@ requires ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies) &*& k < MESSAGING_ENCODING_MAX_EXTERNALS &*& 0 <= length &*&
-             c + 1 <= 1000 &*& (m != 0 && free_on_failure ? block(data) : true); @*/
-/*@ ensures ext_encoder(self, m, msz, t, c + (data_ok(length) ? 1 : 0), k + 1,
-                        (data_ok(length) ? (bl > t ? bl : bl + 1) : bl),
+/*@ requires ext_encoder(self, false, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies) &*& k < MESSAGING_ENCODING_MAX_EXTERNALS &*& 0 <= length &*&
+             length(bs) + 1 <= 1000 &*& length == l &*& (m != 0 && free_on_failure ? block(l)(data) : true); @*/
+/*@ ensures ext_encoder(self, false, m, msz, t, (data_ok(length) ? append(bs, cons(TAG_BYTE_ARRAY, nil)) : bs), k + 1,
+                        (data_ok(length) ? append(ds, cons(data, nil)) : ds), l,
                         (m != 0 && free_on_failure ? append(copies, cons(data, nil)) : copies)) &*&
             result == data_ok(length); @*/
 {
-  //@ open ext_encoder(self, m, msz, t, c, k, bl, copies);
+  //@ open ext_encoder(self, false, m, msz, t, bs, k, ds, l, copies);
   if (MessageEncoder_encoding_tison(self)) {
     return false;
   }
@@ -911,13 +1077,13 @@ bool MessageEncoder_encode_bytes_external(MessageEncoder *self, void *data, word
   //@ assert self->buffer_ |-> ?b;
   if (!MessageEncoder_encoding_for_size(self) && free_on_failure) {
     //@ open pointers_(self->copied_ + length(copies), _, _);
-    //@ foreach_append_one(copies, data);
+    //@ foreach_append_one(copies, data, l);
     self->copied_[self->copied_count_++] = data;
     //@ close pointers(self->copied_ + length(copies) + 1, 0, nil);
     //@ close pointers(self->copied_ + length(copies), 1, cons(data, nil));
     //@ pointers_join(self->copied_);
   }
-  //@ close ext_encoder(self, m, msz, t, c, k + 1, bl, (m != 0 && free_on_failure ? append(copies, cons(data, nil)) : copies));
+  //@ close ext_encoder(self, false, m, msz, t, bs, k + 1, ds, l, (m != 0 && free_on_failure ? append(copies, cons(data, nil)) : copies));
   if (length < 0 || length >= (word)MESSAGING_ENCODING_MAX_SIZE) {
     return false;
   }
@@ -927,26 +1093,38 @@ bool MessageEncoder_encode_bytes_external(MessageEncoder *self, void *data, word
 
 // C++: src/messaging.cc toit::MessageEncoder::encode_rpc_reply_external
 bool MessageEncoder_encode_rpc_reply_external(MessageEncoder *self, int id, bool is_exception, char *exception, void *data, word length, bool free_on_failure)
-/*@ requires ext_encoder(self, ?m, ?msz, ?t, 0, 0, 0, ?copies) &*& 0 <= id &*& 0 <= length &*&
-             exc_str(is_exception, exception, ?fe, ?ecs) &*&
-             (!is_exception && m != 0 && free_on_failure ? block(data) : true); @*/
+/*@ requires ext_encoder(self, false, ?m, ?msz, ?t, nil, 0, nil, ?l, ?copies) &*& 0 <= id &*& 0 <= length &*&
+             exc_str(is_exception, exception, ?fe, ?ecs) &*& (is_exception || length == l) &*&
+             (!is_exception && m != 0 && free_on_failure ? block(l)(data) : true); @*/
 /*@ ensures exc_str(is_exception, exception, fe, ecs) &*&
-            ext_encoder(self, m, msz, t, reply_size(id, is_exception, length(ecs), length), (is_exception ? 0 : 1),
-                        (!is_exception && data_ok(length) ? 1 : 0),
+            ext_encoder(self, false, m, msz, t, ?bs1, (is_exception ? 0 : 1),
+                        (!is_exception && data_ok(length) ? cons(data, nil) : nil), l,
                         (!is_exception && m != 0 && free_on_failure ? append(copies, cons(data, nil)) : copies)) &*&
-            result == (is_exception ? length(ecs) <= MESSAGING_ENCODING_MAX_INLINED_SIZE : data_ok(length)); @*/
+            length(bs1) == reply_size(id, is_exception, length(ecs), length) &*&
+            result == (is_exception ? length(ecs) <= MESSAGING_ENCODING_MAX_INLINED_SIZE : data_ok(length)) &*&
+            // The encoding refers to the data, as a byte array.
+            (result ? fmt_at(bs1, (is_exception ? nil : cons(false, nil)), m_tag) == true : true); @*/
 {
-  //@ open ext_encoder(self, m, msz, t, 0, 0, 0, copies);
+  //@ open ext_encoder(self, false, m, msz, t, nil, 0, nil, l, copies);
   if (MessageEncoder_encoding_tison(self)) {
     return false;
   }
-  //@ close ext_encoder(self, m, msz, t, 0, 0, 0, copies);
+  //@ close ext_encoder(self, false, m, msz, t, nil, 0, nil, l, copies);
   MessageEncoder_write_uint8(self, (uint8)TAG_ARRAY);
+  //@ fmt_tag(nil, nil, TAG_ARRAY);
   MessageEncoder_write_cardinal(self, (uword)(is_exception ? 4 : 3));
+  //@ assert ext_encoder(self, false, m, msz, t, ?b1, 0, nil, l, copies);
+  //@ fmt_card(cons(TAG_ARRAY, nil), nil, false, added(cons(TAG_ARRAY, nil), b1), is_exception ? 4 : 3);
   MessageEncoder_write_uint8(self, (uint8)TAG_POSITIVE_SMI);
+  //@ fmt_tag(b1, nil, TAG_POSITIVE_SMI);
   MessageEncoder_write_cardinal(self, (uword)id);
+  //@ list<unsigned char> b2 = append(b1, cons(TAG_POSITIVE_SMI, nil));
+  //@ assert ext_encoder(self, false, m, msz, t, ?b3, 0, nil, l, copies);
+  //@ fmt_card(b2, nil, false, added(b2, b3), id);
   if (is_exception) {
     MessageEncoder_write_uint8(self, (uint8)TAG_TRUE);
+    //@ fmt_tag(b3, nil, TAG_TRUE);
+    //@ list<unsigned char> b4 = append(b3, cons(TAG_TRUE, nil));
     //@ open exc_str(is_exception, exception, fe, ecs);
     int exception_length = (int)strnlen(exception, (size_t)((int)MESSAGING_ENCODING_MAX_INLINED_SIZE + 1));
     if (exception_length > (int)MESSAGING_ENCODING_MAX_INLINED_SIZE) {
@@ -954,15 +1132,24 @@ bool MessageEncoder_encode_rpc_reply_external(MessageEncoder *self, int id, bool
       return false;
     }
     MessageEncoder_write_uint8(self, (uint8)TAG_STRING_INLINE);
+    //@ fmt_tag(b4, nil, TAG_STRING_INLINE);
     MessageEncoder_write_cardinal(self, (uword)exception_length);
+    //@ list<unsigned char> b5 = append(b4, cons(TAG_STRING_INLINE, nil));
+    //@ assert ext_encoder(self, false, m, msz, t, ?b6, 0, nil, l, copies);
+    //@ fmt_card(b5, nil, true, added(b5, b6), exception_length);
     //@ string_prefix(exception, exception_length);
     MessageEncoder_write_bytes(self, (void *)exception, (word)exception_length);
+    //@ assert ext_encoder(self, false, m, msz, t, ?b7, 0, nil, l, copies);
+    //@ fmt_raw(b6, nil, added(b6, b7));
     //@ string_unprefix(exception, exception_length, ecs);
     //@ close exc_str(is_exception, exception, fe, ecs);
     MessageEncoder_write_uint8(self, (uint8)TAG_NULL);
+    //@ fmt_tag(b7, nil, TAG_NULL);
     return true;
   } else {
     MessageEncoder_write_uint8(self, (uint8)TAG_FALSE);
+    //@ fmt_tag(b3, nil, TAG_FALSE);
+    //@ if (data_ok(length)) fmt_block(append(b3, cons(TAG_FALSE, nil)), nil, TAG_BYTE_ARRAY);
     return MessageEncoder_encode_bytes_external(self, data, length, free_on_failure);
   }
 }
@@ -983,15 +1170,15 @@ void MessageEncoder_dtor(MessageEncoder *self)
   //@ assert self->copied_count_ |-> ?n &*& pointers(self->copied_, n, ?cps);
   for (unsigned int i = 0; i < self->copied_count_; i++)
   /*@ invariant self->copied_count_ |-> n &*& pointers(self->copied_, n, cps) &*& length(cps) == n &*&
-                0 <= i &*& i <= n &*& foreach(drop(i, cps), block); @*/
+                0 <= i &*& i <= n &*& foreach(drop(i, cps), fblock); @*/
   {
     //@ drop_n_plus_one(i, cps);
-    //@ open foreach(drop(i, cps), block);
-    //@ open block(nth(i, cps));
+    //@ open foreach(drop(i, cps), fblock);
+    //@ open fblock(nth(i, cps));
     free(self->copied_[i]);
   }
   //@ drop_all(cps, n);
-  //@ open foreach(drop(n, cps), block);
+  //@ open foreach(drop(n, cps), fblock);
   //@ pointers_pointers__join(self->copied_);
   if (self->take_ownership_of_buffer_) {
     free((void *)self->message_);
@@ -1000,11 +1187,11 @@ void MessageEncoder_dtor(MessageEncoder *self)
 
 // C++: src/messaging.cc toit::MessageEncoder::take_buffer
 uint8 *MessageEncoder_take_buffer(MessageEncoder *self)
-//@ requires ext_encoder(self, ?m, ?msz, ?t, ?c, ?k, ?bl, ?copies);
-/*@ ensures ext_encoder_taken(self, length(copies)) &*& result == m &*& foreach(copies, block) &*&
-            (m == 0 ? true : malloc_block(m, msz) &*& uchars_(m, msz, _)); @*/
+//@ requires ext_encoder(self, ?fin, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies);
+/*@ ensures ext_encoder_taken(self, length(copies)) &*& result == m &*& foreach(copies, block(l)) &*&
+            (m == 0 ? true : ext_msg(fin, m, msz, t, bs, ds, l)); @*/
 {
-  //@ open ext_encoder(self, m, msz, t, c, k, bl, copies);
+  //@ open ext_encoder(self, fin, m, msz, t, bs, k, ds, l, copies);
   for (unsigned int i = 0; i < self->transferred_count_; i++)
   //@ invariant self->transferred_count_ |-> 0 &*& 0 <= i;
   {
@@ -1027,20 +1214,18 @@ uint8 *MessageEncoder_take_buffer(MessageEncoder *self)
   //@ assert pointers(self->copied_, length(copies), ?cps1);
   //@ take_all(cps1);
   //@ close ext_encoder_taken(self, length(copies));
-  //@ if (m != 0) { msg_join(m, t, msz); chars__to_uchars_(m); }
   return result;
 }
 
 // C++: src/messaging.h toit::SystemMessage::free_data_but_keep_externals
 void SystemMessage_free_data_but_keep_externals(SystemMessage *self)
-//@ requires sys_msg(self, ?b, ?blocks);
-//@ ensures sys_msg(self, 0, blocks);
+//@ requires sys_msg(self, ?b) &*& (b == 0 ? true : malloc_block(b, ?n) &*& chars_((char *)b, n, _));
+//@ ensures sys_msg(self, 0);
 {
-  //@ open sys_msg(self, b, blocks);
-  //@ if (b != 0) uchars__to_chars_(b);
+  //@ open sys_msg(self, b);
   free((void *)self->data_);
   self->data_ = 0;
-  //@ close sys_msg(self, 0, blocks);
+  //@ close sys_msg(self, 0);
 }
 
 // C++: src/messaging.cc toit::SystemMessage::SystemMessage
@@ -1048,8 +1233,9 @@ void SystemMessage_ctor__int_int_int_MessageEncoderp(SystemMessage *self, int ty
 /*@ requires self->type_ |-> _ &*& self->gid_ |-> _ &*& self->pid_ |-> _ &*& self->data_ |-> _ &*& self->size_ |-> _ &*&
              self->restricted_ |-> _ &*& self->restricted_max_count_ |-> _ &*& self->restricted_max_bytes_ |-> _ &*&
              self->sender_budget_ |-> _ &*&
-             message_base_(self) &*& ext_encoder(encoder, ?b, ?msz, ?t, ?c, ?k, ?bl, ?copies); @*/
-//@ ensures sys_msg(self, b, copies) &*& message_base(self) &*& ext_encoder_taken(encoder, length(copies));
+             message_base_(self) &*& ext_encoder(encoder, ?fin, ?b, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies); @*/
+/*@ ensures sys_msg(self, b) &*& message_base(self) &*& ext_encoder_taken(encoder, length(copies)) &*& foreach(copies, block(l)) &*&
+            (b == 0 ? true : ext_msg(fin, b, msz, t, bs, ds, l)); @*/
 {
   Message_ctor(self);
   self->type_ = type;
@@ -1061,15 +1247,18 @@ void SystemMessage_ctor__int_int_int_MessageEncoderp(SystemMessage *self, int ty
   self->restricted_max_count_ = 0;
   self->restricted_max_bytes_ = 0;
   self->sender_budget_ = 0;
-  //@ close sys_msg(self, b, copies);
+  //@ close sys_msg(self, b);
 }
 
 // C++: src/messaging.cc toit::ExternalSystemMessageHandler::send_
 message_err_t ExternalSystemMessageHandler_send___int_int_MessageEncoderp_bool(ExternalSystemMessageHandler *self, int pid, int type, MessageEncoder *encoder, bool free_on_failure)
-/*@ requires [?fh]handler(self, ?vm, ?p) &*& ext_encoder(encoder, ?b, ?msz, ?t, ?c, ?k, ?bl, ?copies) &*& foreach(?extra, block) &*&
-             (free_on_failure ? extra == nil : copies == nil); @*/
+/*@ requires [?fh]handler(self, ?vm, ?p) &*& ext_encoder(encoder, true, ?b, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies) &*& foreach(?extra, block(l)) &*&
+             (free_on_failure ? extra == nil : copies == nil) &*&
+             // A finished message, and all the data it refers to.
+             b != 0 &*& length(bs) <= msz - msg_offset(t) &*& length(ds) == t &*& ds == append(copies, extra) &*&
+             fmt_at(bs, map(ekind, dblocks(l, ds)), m_tag) == true; @*/
 /*@ ensures [fh]handler(self, vm, p) &*& ext_enc_end(encoder) &*&
-            (result == MESSAGE_OK || free_on_failure ? true : foreach(extra, block)); @*/
+            (result == MESSAGE_OK || free_on_failure ? true : foreach(extra, block(l))); @*/
 {
   //@ open [fh]handler(self, vm, p);
   SystemMessage *system_message = SystemMessage_new_nothrow();
@@ -1078,14 +1267,31 @@ message_err_t ExternalSystemMessageHandler_send___int_int_MessageEncoderp_bool(E
   }
   if (system_message == 0) {
     //@ live_end(encoder);
-    //@ if (free_on_failure) open foreach(extra, block);
+    //@ if (free_on_failure) open foreach(extra, block(l));
     //@ close [fh]handler(self, vm, p);
     return MESSAGE_OOM;
   }
   //@ taken_end(encoder);
+  /*@
+  {
+  if (free_on_failure) { append_nil(copies); open foreach(extra, block(l)); } else { open foreach(copies, block(l)); }
+  data_blocks(ds, l);
+  open ext_msg(true, b, msz, t, bs, ds, l);
+  open enc_bytes(b + msg_offset(t), msz - msg_offset(t), bs);
+  uchars__to_chars_(b + msg_offset(t) + length(bs));
+  close ebuf(b, msz - msg_offset(t), bs, dblocks(l, ds));
+  close sys_data(b, bs, dblocks(l, ds));
+  }
+  @*/
   message_err_t result = Scheduler_send_message(VM_scheduler(self->vm_), pid, system_message, free_on_failure);
   // ASSERT((int)result == (int)MESSAGE_OK || (int)result == (int)MESSAGE_NO_SUCH_RECEIVER || (int)result == (int)MESSAGE_QUOTA_EXCEEDED): release build, not evaluated.
   if ((int)result != (int)MESSAGE_OK && !free_on_failure) {
+    /*@
+    {
+    sys_data_join(b);
+    blocks_data(ds, l);
+    }
+    @*/
     SystemMessage_free_data_but_keep_externals(system_message);
     SystemMessage_delete(system_message);
   }
@@ -1095,12 +1301,13 @@ message_err_t ExternalSystemMessageHandler_send___int_int_MessageEncoderp_bool(E
 
 // C++: src/messaging.cc toit::ExternalSystemMessageHandler::send_
 message_err_t ExternalSystemMessageHandler_send___int_int_voidp_word_bool(ExternalSystemMessageHandler *self, int pid, int type, void *data, word length, bool free_on_failure)
-//@ requires [?fh]handler(self, ?vm, ?p) &*& block(data) &*& 0 <= length;
-//@ ensures [fh]handler(self, vm, p) &*& (result == MESSAGE_OK || free_on_failure ? true : block(data));
+//@ requires [?fh]handler(self, ?vm, ?p) &*& block(length)(data) &*& 0 <= length;
+//@ ensures [fh]handler(self, vm, p) &*& (result == MESSAGE_OK || free_on_failure ? true : block(length)(data));
 {
   MessageEncoder encoder;
   word buffer_size = 0;
   //@ close buf_in(0, 0);
+  //@ close dlen(length);
   {
     MessageEncoder encoder_1;
     MessageEncoder_ctor__Processp(&encoder_1, 0);
@@ -1112,12 +1319,13 @@ message_err_t ExternalSystemMessageHandler_send___int_int_voidp_word_bool(Extern
   uint8 *buffer = unvoid_cast_uint8p(malloc((size_t)buffer_size));
   if (buffer == 0) {
     if (free_on_failure) {
-      /*@ open block(data); @*/
+      /*@ { open block(length)(data); msg_block_open(data); } @*/
       free(data);
     }
     return MESSAGE_OOM;
   }
   //@ close buf_in(buffer, buffer_size);
+  //@ close dlen(length);
   MessageEncoder_ctor__Processp_uint8p_word_unsignedint(&encoder, 0, buffer, buffer_size, 1);
   if (!MessageEncoder_encode_bytes_external(&encoder, data, length, free_on_failure) || !MessageEncoder_finish(&encoder)) {
     //@ live_end(&encoder);
@@ -1127,11 +1335,12 @@ message_err_t ExternalSystemMessageHandler_send___int_int_voidp_word_bool(Extern
       return result0;
     }
   }
-  //@ close foreach(nil, block);
-  //@ if (!free_on_failure) close foreach(cons(data, nil), block);
+  //@ close foreach(nil, block(length));
+  //@ if (!free_on_failure) close foreach(cons(data, nil), block(length));
+  //@ fmt_block(nil, nil, TAG_BYTE_ARRAY);
   {
     message_err_t result1 = ExternalSystemMessageHandler_send___int_int_MessageEncoderp_bool(self, pid, type, &encoder, free_on_failure);
-    //@ if (!free_on_failure && result1 != MESSAGE_OK) { open foreach(cons(data, nil), block); open foreach(nil, block); }
+    //@ if (!free_on_failure && result1 != MESSAGE_OK) { open foreach(cons(data, nil), block(length)); open foreach(nil, block(length)); }
     MessageEncoder_dtor(&encoder);
     return result1;
   }
@@ -1140,14 +1349,15 @@ message_err_t ExternalSystemMessageHandler_send___int_int_voidp_word_bool(Extern
 // C++: src/messaging.cc toit::ExternalSystemMessageHandler::reply_rpc
 message_err_t ExternalSystemMessageHandler_reply_rpc(ExternalSystemMessageHandler *self, int pid, int id, bool is_exception, char *exception, void *data, word length, bool free_on_failure)
 /*@ requires [?fh]handler(self, ?vm, ?p) &*& 0 <= id &*& 0 <= length &*& exc_str(is_exception, exception, ?fe, ?ecs) &*&
-             (is_exception ? true : block(data)); @*/
+             (is_exception ? true : block(length)(data)); @*/
 /*@ ensures [fh]handler(self, vm, p) &*& exc_str(is_exception, exception, fe, ecs) &*&
-            (is_exception || result == MESSAGE_OK || free_on_failure ? true : block(data)); @*/
+            (is_exception || result == MESSAGE_OK || free_on_failure ? true : block(length)(data)); @*/
 {
   MessageEncoder encoder;
   word buffer_size = 0;
   unsigned int externals = 0;
   //@ close buf_in(0, 0);
+  //@ close dlen(length);
   {
     MessageEncoder encoder_1;
     MessageEncoder_ctor__Processp(&encoder_1, 0);
@@ -1160,12 +1370,13 @@ message_err_t ExternalSystemMessageHandler_reply_rpc(ExternalSystemMessageHandle
   uint8 *buffer = unvoid_cast_uint8p(malloc((size_t)buffer_size));
   if (buffer == 0) {
     if (free_on_failure && !is_exception) {
-      /*@ open block(data); @*/
+      /*@ { open block(length)(data); msg_block_open(data); } @*/
       free(data);
     }
     return MESSAGE_OOM;
   }
   //@ close buf_in(buffer, buffer_size);
+  //@ close dlen(length);
   MessageEncoder_ctor__Processp_uint8p_word_unsignedint(&encoder, 0, buffer, buffer_size, externals);
   if (!MessageEncoder_encode_rpc_reply_external(&encoder, id, is_exception, exception, data, length, free_on_failure) || !MessageEncoder_finish(&encoder)) {
     //@ live_end(&encoder);
@@ -1176,11 +1387,11 @@ message_err_t ExternalSystemMessageHandler_reply_rpc(ExternalSystemMessageHandle
     }
   }
   int type = (int)SYSTEM_RPC_REPLY;
-  //@ close foreach(nil, block);
-  //@ if (!is_exception && !free_on_failure) close foreach(cons(data, nil), block);
+  //@ close foreach(nil, block(length));
+  //@ if (!is_exception && !free_on_failure) close foreach(cons(data, nil), block(length));
   {
     message_err_t result1 = ExternalSystemMessageHandler_send___int_int_MessageEncoderp_bool(self, pid, type, &encoder, free_on_failure);
-    //@ if (!free_on_failure && result1 != MESSAGE_OK) { if (!is_exception) open foreach(cons(data, nil), block); open foreach(nil, block); }
+    //@ if (!free_on_failure && result1 != MESSAGE_OK) { if (!is_exception) open foreach(cons(data, nil), block(length)); open foreach(nil, block(length)); }
     MessageEncoder_dtor(&encoder);
     return result1;
   }

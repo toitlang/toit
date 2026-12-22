@@ -217,6 +217,13 @@ lemma void fmt_raw(list<unsigned char> bs, list<bool> ks, list<unsigned char> rs
   }
 }
 
+lemma void added_append(list<unsigned char> bs, list<unsigned char> cs)
+  requires true;
+  ensures added(bs, append(bs, cs)) == cs;
+{
+  drop_append(length(bs), bs, cs);
+}
+
 lemma void eblocks_snoc(list<eblock> xs, eblock x, bool own)
   requires eblocks(xs, own) &*& (eown(x) == own ? msg_block(eptr(x), elen(x), ekind(x)) : true);
   ensures eblocks(append(xs, cons(x, nil)), own);

@@ -107,6 +107,21 @@ typedef struct HeapTagScope HeapTagScope;
 predicate enc_bytes(uint8 *b, int cap, list<unsigned char> bs;) =
   length(bs) <= cap ? uchars(b, length(bs), bs) &*& uchars_(b + length(bs), cap - length(bs), _) : uchars_(b, cap, _);
 
+// What the write pass (b != 0) holds: the room, its own blocks and, for an
+// inter-process message (m != 0), the header and the table of t blocks at
+// m, just before the encoding.
+predicate enc_room(uint8 *b, uint8 *m, int t, int cap, list<unsigned char> bs, list<eblock> xs;) =
+  b == 0 ?
+     cap == 0 &*& t == 0
+   :
+     enc_bytes(b, cap, bs) &*& eblocks(xs, true) &*&
+     (m == 0 ? t == 0 :
+        b == m + msg_offset(t) &*& chars_((char *)m, MESSAGING_HEADER_SIZE, _) &*& etable(m, t, xs) &*&
+        pointer_within_limits(m) == true &*& pointer_within_limits((char *)m + MESSAGING_HEADER_SIZE) == true);
+
+// The blocks are counted up to one more than the table holds.
+fixpoint int entered(int n, int t) { return n <= t ? n : t + 1; }
+
 // The output: the bytes bs encoded and the blocks xs entered so far
 // (../model/message_format.h), the counters, and, in the write pass, the
 // buffer b of cap bytes where the encoding goes (the size pass: no buffer,
@@ -114,19 +129,12 @@ predicate enc_bytes(uint8 *b, int cap, list<unsigned char> bs;) =
 // writes the header and the table of t blocks at m, just before the
 // encoding; one that had no room for them has no buffer and writes
 // nothing. The blocks the write pass copied are its own (eblocks). The
-// blocks entered are counted up to one more than the table holds. The
 // sizes stay below the limit plus ENC_SLACK.
 predicate enc_out(MessageEncoder *e, uint8 *b, uint8 *m, int cap, list<unsigned char> bs, list<eblock> xs; int c, int x) =
   e->buffer_ |-> b &*& e->capacity_ |-> cap &*& e->message_ |-> m &*& e->table_size_ |-> ?t &*&
-  e->blocks_ |-> (length(xs) <= t ? length(xs) : t + 1) &*&
+  e->blocks_ |-> entered(length(xs), t) &*&
   0 <= cap &*& 0 <= t &*& t <= MESSAGING_ENCODING_MAX_EXTERNALS &*&
-  (b == 0 ?
-     cap == 0 &*& t == 0
-   :
-     enc_bytes(b, cap, bs) &*& eblocks(xs, true) &*&
-     (m == 0 ? t == 0 :
-        b == m + msg_offset(t) &*& chars_((char *)m, MESSAGING_HEADER_SIZE, _) &*& etable(m, t, xs) &*&
-        pointer_within_limits(m) == true &*& pointer_within_limits((char *)m + MESSAGING_HEADER_SIZE) == true)) &*&
+  enc_room(b, m, t, cap, bs, xs) &*&
   e->cursor_ |-> c &*& e->external_bytes_ |-> x &*& c == length(bs) &*& 0 <= x &*& c + x <= MESSAGING_ENCODING_MAX_SIZE + ENC_SLACK;
 
 // The output that finish() accepted: a size pass or TISON as it was; the
@@ -562,6 +570,7 @@ void MessageEncoder_write_uint8(MessageEncoder *self, uint8 value)
 //@ ensures enc_out(self, b, m, cap, append(bs, cons(value, nil)), xs, c + 1, x);
 {
   //@ open enc_out(self, b, m, cap, bs, xs, c, x);
+  //@ open enc_room(b, m, ?t, cap, bs, xs);
   //@ if (b != 0) open enc_bytes(b, cap, bs);
   if (self->cursor_ < self->capacity_) {
     self->buffer_[self->cursor_] = value;
@@ -570,6 +579,7 @@ void MessageEncoder_write_uint8(MessageEncoder *self, uint8 value)
   //@ if (b != 0 && c == cap) { uchars_to_uchars_(b); open uchars_(b + c, 0, _); }
   self->cursor_++;
   //@ if (b != 0) close enc_bytes(b, cap, append(bs, cons(value, nil)));
+  //@ close enc_room(b, m, t, cap, append(bs, cons(value, nil)), xs);
   //@ close enc_out(self, b, m, cap, append(bs, cons(value, nil)), xs, c + 1, x);
 }
 
@@ -618,6 +628,7 @@ void MessageEncoder_write_bytes(MessageEncoder *self, void *data, word length)
             length(added(bs, bs1)) == length &*& [f]chars((char *)data, length, cs); @*/
 {
   //@ open enc_out(self, b, m, cap, bs, xs, c, x);
+  //@ open enc_room(b, m, ?t, cap, bs, xs);
   //@ if (b != 0) open enc_bytes(b, cap, bs);
   //@ chars_inv();
   if (0 < length && length <= self->capacity_ - self->cursor_) {
@@ -631,6 +642,7 @@ void MessageEncoder_write_bytes(MessageEncoder *self, void *data, word length)
   //@ if (length == 0) { switch (cs) { case nil: case cons(c0, cs0): } append_nil(bs); }
   //@ if (b != 0 && c <= cap && c + length > cap) { uchars_to_uchars_(b); uchars__to_chars_(b); uchars__to_chars_(b + c); chars__join((void *)b); chars__to_uchars_(b); }
   //@ if (b != 0) close enc_bytes(b, cap, append(bs, map(uchar_of_char, cs)));
+  //@ close enc_room(b, m, t, cap, append(bs, map(uchar_of_char, cs)), xs);
   //@ close enc_out(self, b, m, cap, append(bs, map(uchar_of_char, cs)), xs, c + length, x);
   //@ added_append(bs, map(uchar_of_char, cs));
 }
@@ -668,10 +680,11 @@ void MessageEncoder_write_block(MessageEncoder *self, uint8 tag, void *data, wor
   //@ open enc_out(self, b, m, cap, append(bs, cons(tag, nil)), xs, c + 1, x);
   //@ assert self->table_size_ |-> ?t;
   //@ list<eblock> ys = append(xs, cons(y, nil));
+  //@ open enc_room(b, m, t, cap, append(bs, cons(tag, nil)), xs);
   //@ if (b != 0) eblocks_snoc(xs, y, true);
   //@ if (b != 0 && m != 0) open etable(m, t, xs);
   if (self->blocks_ > self->table_size_) {
-    /*@ { if (b != 0 && m != 0) close etable(m, t, ys); close enc_out(self, b, m, cap, append(bs, cons(tag, nil)), ys, c + 1, x); } @*/
+    /*@ { if (b != 0 && m != 0) close etable(m, t, ys); close enc_room(b, m, t, cap, append(bs, cons(tag, nil)), ys); close enc_out(self, b, m, cap, append(bs, cons(tag, nil)), ys, c + 1, x); } @*/
     return;
   }
   unsigned int index = self->blocks_++;
@@ -696,6 +709,7 @@ void MessageEncoder_write_block(MessageEncoder *self, uint8 tag, void *data, wor
     //@ elens_snoc((char *)m + MESSAGING_HEADER_SIZE + t * sizeof(void *), xs, y);
   }
   /*@
+  {
   if (b != 0 && m != 0) {
     if (length(xs) == t) {
       eptrs_chars((char *)m + MESSAGING_HEADER_SIZE, xs);
@@ -706,6 +720,8 @@ void MessageEncoder_write_block(MessageEncoder *self, uint8 tag, void *data, wor
       chars_to_chars_((char *)m + MESSAGING_HEADER_SIZE);
     }
     close etable(m, t, ys);
+  }
+  close enc_room(b, m, t, cap, append(bs, cons(tag, nil)), ys);
   }
   @*/
   //@ close enc_out(self, b, m, cap, append(bs, cons(tag, nil)), ys, c + 1, x);
@@ -723,8 +739,9 @@ bool MessageEncoder_finish(MessageEncoder *self)
     /*@ { close enc_out(self, b, m, cap, bs, xs, c, x); close enc_done(self, b, m, cap, bs, xs); } @*/
     return true;
   }
+  //@ open enc_room(b, m, ?t, cap, bs, xs);
   if (self->buffer_ == 0 || self->cursor_ > self->capacity_ || self->blocks_ != self->table_size_) {
-    /*@ close enc_out(self, b, m, cap, bs, xs, c, x); @*/
+    /*@ { close enc_room(b, m, t, cap, bs, xs); close enc_out(self, b, m, cap, bs, xs, c, x); } @*/
     return false;
   }
   size = (uint32)self->cursor_;
@@ -806,7 +823,7 @@ void MessageEncoder_ctor__Processp_uint8p_word_unsignedint_MessageFormat_bool(Me
   //@ close enc_tables(self, 0);
   //@ close encoder(self, ids);
   if (buffer == 0) {
-    /*@ close enc_out(self, 0, 0, 0, nil, nil, 0, 0); @*/
+    /*@ { close enc_room(0, 0, 0, 0, nil, nil); close enc_out(self, 0, 0, 0, nil, nil, 0, 0); } @*/
     return;
   }
   if ((int)format == (int)MESSAGE_FORMAT_TISON) {
@@ -815,6 +832,7 @@ void MessageEncoder_ctor__Processp_uint8p_word_unsignedint_MessageFormat_bool(Me
     //@ close uchars(buffer, 0, nil);
     //@ close enc_bytes(buffer, size, nil);
     //@ close eblocks(nil, true);
+    //@ close enc_room(buffer, 0, 0, size, nil, nil);
     //@ close enc_out(self, buffer, 0, size, nil, nil, 0, 0);
     return;
   }
@@ -837,9 +855,10 @@ void MessageEncoder_ctor__Processp_uint8p_word_unsignedint_MessageFormat_bool(Me
     //@ close uchars(buffer + offset, 0, nil);
     //@ close enc_bytes(buffer + offset, size - offset, nil);
     //@ close eblocks(nil, true);
+    //@ close enc_room(buffer + offset, buffer, t, size - offset, nil, nil);
     //@ close enc_out(self, buffer + offset, buffer, size - offset, nil, nil, 0, 0);
   }
-  //@ if (!(externals <= MESSAGING_ENCODING_MAX_EXTERNALS && msg_offset(externals) <= size)) close enc_out(self, 0, buffer, 0, nil, nil, 0, 0);
+  //@ if (!(externals <= MESSAGING_ENCODING_MAX_EXTERNALS && msg_offset(externals) <= size)) { close enc_room(0, buffer, 0, 0, nil, nil); close enc_out(self, 0, buffer, 0, nil, nil, 0, 0); }
 }
 
 // C++: src/messaging.h toit::MessageEncoder::encode

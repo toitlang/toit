@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include "objects.gen.h"
 #include "../decoder/radix.h"
+//@ #include <listex.gh>
 
 /*@
 
@@ -206,6 +207,13 @@ lemma void fmt_raw(list<unsigned char> bs, list<bool> ks, list<unsigned char> rs
   requires fmt_at(bs, ks, length(rs) == 0 ? m_tag : m_raw(length(rs))) == true;
   ensures fmt_at(append(bs, rs), ks, m_tag) == true;
 
+// The bytes a call added: bs1 is bs and then those.
+fixpoint list<unsigned char> added(list<unsigned char> bs, list<unsigned char> bs1) { return drop(length(bs), bs1); }
+fixpoint bool grown(list<unsigned char> bs, list<unsigned char> bs1) { return bs1 == append(bs, added(bs, bs1)); }
+lemma void added_append(list<unsigned char> bs, list<unsigned char> cs);
+  requires true;
+  ensures added(bs, append(bs, cs)) == cs;
+
 // A block entered in the table: its address, length and kind (true: a
 // string), and the byte array whose external bytes it is, unless the
 // encoder made (or was given) it (own).
@@ -270,6 +278,14 @@ predicate etable(uint8 *m, int t, list<eblock> xs;) =
     chars_((char *)m + MESSAGING_HEADER_SIZE + t * sizeof(void *) + length(xs) * sizeof(unsigned int), (t - length(xs)) * sizeof(unsigned int), _)
   :
     chars_((char *)m + MESSAGING_HEADER_SIZE, t * (sizeof(void *) + sizeof(unsigned int)), _);
+
+// The first bytes of the room (cap bytes at b) hold the encoding bs so far;
+// once it is longer than the room, what the room holds is not said.
+predicate enc_bytes(uint8 *b, int cap, list<unsigned char> bs;) =
+  length(bs) <= cap ? uchars(b, length(bs), bs) &*& uchars_(b + length(bs), cap - length(bs), _) : uchars_(b, cap, _);
+
+// The blocks are counted up to one more than the table holds.
+fixpoint int entered(int n, int t) { return n <= t ? n : t + 1; }
 
 // The message the encoder finished: the header, the full table, the
 // encoding and the rest of the buffer.
