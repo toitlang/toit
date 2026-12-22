@@ -310,6 +310,7 @@ Interpreter::Result Interpreter::run() {
 #endif
   preemption_method_header_bcp_ = null;
   uword index__ = 0;
+  uword failure_length__ = 0;
   Object** sp;
   uint8* bcp;
 
@@ -478,9 +479,8 @@ Interpreter::Result Interpreter::run() {
   OPCODE_BEGIN(LOAD_GLOBAL_VAR_DYNAMIC);
     int global_index = Smi::value(POP());
     if (!(0 <= global_index && global_index < program->global_variables.length())) {
-      PUSH(Smi::from(program->absolute_bci_from_bcp(bcp)));
-      Method target = program->program_failure();
-      CALL_METHOD(target, LOAD_GLOBAL_VAR_DYNAMIC_LENGTH);
+      failure_length__ = LOAD_GLOBAL_VAR_DYNAMIC_LENGTH;
+      goto PROGRAM_FAILURE;
     }
     Object** global_variables = process_->object_heap()->global_variables();
     PUSH(global_variables[global_index]);
@@ -514,9 +514,8 @@ Interpreter::Result Interpreter::run() {
     Object* value = POP();
     int global_index = Smi::value(POP());
     if (!(0 <= global_index && global_index < program->global_variables.length())) {
-      PUSH(Smi::from(program->absolute_bci_from_bcp(bcp)));
-      Method target = program->program_failure();
-      CALL_METHOD(target, STORE_GLOBAL_VAR_DYNAMIC_LENGTH);
+      failure_length__ = STORE_GLOBAL_VAR_DYNAMIC_LENGTH;
+      goto PROGRAM_FAILURE;
     }
     Object** global_variables = process_->object_heap()->global_variables();
     global_variables[global_index] = value;
@@ -690,9 +689,8 @@ Interpreter::Result Interpreter::run() {
     Method target(program->bytecodes, Smi::value(method_id));
     unsigned call_arity = target.arity();
     if (call_arity != 0) {
-      PUSH(Smi::from(program->absolute_bci_from_bcp(bcp)));
-      target = program->program_failure();
-      CALL_METHOD(target, INVOKE_INITIALIZER_TAIL_LENGTH);
+      failure_length__ = INVOKE_INITIALIZER_TAIL_LENGTH;
+      goto PROGRAM_FAILURE;
     }
     // TODO(florian): share code with tail call and lambda invocation.
     // Find bcp.
@@ -785,6 +783,16 @@ Interpreter::Result Interpreter::run() {
       target = program->lookup_failure();
     }
     CALL_METHOD(target, INVOKE_EQ_LENGTH);
+  }
+
+  // Bytecodes that find the program invalid jump here, with
+  // failure_length__ set to their length, instead of each pushing the bci
+  // and calling the program failure themselves: the interpreter is in IRAM
+  // on the ESP32, which has little room left.
+  PROGRAM_FAILURE: {
+    PUSH(Smi::from(program->absolute_bci_from_bcp(bcp)));
+    Method target = program->program_failure();
+    CALL_METHOD(target, failure_length__);
   }
 
   OPCODE_BEGIN(IDENTICAL);
@@ -1063,6 +1071,14 @@ Interpreter::Result Interpreter::run() {
     Object* argument = receiver->at(1);
     if (is_array(argument)) {
       captured_size = Array::cast(argument)->length();
+    }
+    // The captured arguments are an array of exactly the method's captured
+    // count, or one value that is not an array. The program can store
+    // anything in the lambda's fields, and a mismatch would make the code
+    // below drop the wrong number of stack slots.
+    if (captured_size != target.captured_count()) {
+      failure_length__ = INVOKE_LAMBDA_TAIL_LENGTH;
+      goto PROGRAM_FAILURE;
     }
     int user_arity = target.arity() - captured_size;
     if (static_cast<int>(bci_offset) < user_arity) {

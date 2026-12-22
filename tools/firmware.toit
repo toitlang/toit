@@ -1864,12 +1864,11 @@ extract-binary-content -> ByteArray
   reserved := 1024 - config-encoded.size
   if reserved > 0: extension += ByteArray reserved
 
-  // This is a pretty serious padding up. We do it to guarantee
-  // that segments that follow this one do not change their
-  // alignment within the individual flash pages, which seems
-  // to be a requirement. It might be possible to get away with
-  // less padding somehow.
-  extension = pad extension 64 * 1024
+  // Segment data must be word aligned. The flash-mapped segments that
+  // follow keep their alignment within the flash pages because the
+  // binary lays out its segments again (see $Esp32Binary.patch-extend-drom),
+  // so there is no need to pad to a full flash page.
+  extension = pad extension 4
   free-size := extension.size - used-size
 
   // Update the extension header.
@@ -2307,35 +2306,51 @@ for more details on the format.
 interface AddressMap:
   drom-map-start -> int
   drom-map-end -> int
+  irom-map-start -> int
+  irom-map-end -> int
 
-// See <<chiptype>/include/soc/soc.h for these constants.
+// See <chiptype>/include/soc/soc.h for these constants.
 // drom-map-start is the constant SOC_DROM_LOW.
 // drom-map-end is the constant SOC_DROM_HIGH.
+// irom-map-start is the constant SOC_IROM_LOW.
+// irom-map-end is the constant SOC_IROM_HIGH.
 class Esp32AddressMap implements AddressMap:
   drom-map-start ::= 0x3f400000
   drom-map-end   ::= 0x3f800000
+  irom-map-start ::= 0x400d0000
+  irom-map-end   ::= 0x40400000
 
 class Esp32C3AddressMap implements AddressMap:
   drom-map-start ::= 0x3c000000
   drom-map-end   ::= 0x3c800000
+  irom-map-start ::= 0x42000000
+  irom-map-end   ::= 0x42800000
 
 class Esp32C6AddressMap implements AddressMap:
-  // TODO(florian): the DROM map is dependent on SOC_MMU_PAGE_SIZE which
+  // TODO(florian): the DROM/IROM map is dependent on SOC_MMU_PAGE_SIZE which
   // can be configured through sdkconfig.
   drom-map-start ::= 0x42000000
   drom-map-end   ::= 0x43000000
+  irom-map-start ::= 0x42000000
+  irom-map-end   ::= 0x43000000
 
 class Esp32P4AddressMap implements AddressMap:
   drom-map-start ::= 0x40000000
   drom-map-end   ::= 0x44000000
+  irom-map-start ::= 0x40000000
+  irom-map-end   ::= 0x44000000
 
 class Esp32S2AddressMap implements AddressMap:
   drom-map-start ::= 0x3f000000
   drom-map-end   ::= 0x3ff80000
+  irom-map-start ::= 0x40080000
+  irom-map-end   ::= 0x40800000
 
 class Esp32S3AddressMap implements AddressMap:
   drom-map-start ::= 0x3c000000
   drom-map-end   ::= 0x3e000000
+  irom-map-start ::= 0x42000000
+  irom-map-end   ::= 0x44000000
 
 class Esp32Binary:
   static MAGIC-OFFSET_         ::= 0
@@ -2344,6 +2359,8 @@ class Esp32Binary:
   static CHIP-ID-OFFSET_       ::= 12
   static HASH-APPENDED-OFFSET_ ::= 23
   static HEADER-SIZE_          ::= 24
+  static MAX-SEGMENTS_         ::= 16  // ESP_IMAGE_MAX_SEGMENTS.
+  static MMU-PAGE-SIZE_        ::= 0x10000
 
   static ESP-IMAGE-HEADER-MAGIC_ ::= 0xe9
   static ESP-CHECKSUM-MAGIC_     ::= 0xef
@@ -2377,7 +2394,7 @@ class Esp32Binary:
   }
 
   header_/ByteArray
-  segments_/List
+  segments_/List := ?
   chip-id_/int
   address-map_/AddressMap
 
@@ -2476,13 +2493,13 @@ class Esp32Binary:
     return drom.address + drom.size
 
   patch-extend-drom system-uuid/Uuid table-address/int bits/ByteArray -> none:
-    if (bits.size & 0xffff) != 0: throw "cannot extend with partial flash pages (64KB)"
+    if (bits.size & 3) != 0: throw "cannot extend with unaligned data"
     // We look for the last DROM segment, because it will grow into
     // unused virtual memory, so we can extend that without relocating
     // other segments (which we don't know how to).
     drom := find-last-drom-segment_
     if not drom: throw "cannot append to non-existing DROM segment"
-    transform-drom-segment_ drom: | segment/ByteArray |
+    transform-drom-segment_ drom --extended=drom.address --unextended-size=drom.size: | segment/ByteArray |
       patch-details-esp32 segment system-uuid table-address
       segment + bits
 
@@ -2508,30 +2525,142 @@ class Esp32Binary:
     free := LITTLE-ENDIAN.uint32 drom.bits unextended-size + 8
     return [unextended-size, used, free]
 
-  transform-drom-segment_ drom/Esp32BinarySegment [block] -> none:
+  transform-drom-segment_ drom/Esp32BinarySegment --extended/int?=null --unextended-size/int?=null [block] -> none:
     // Run through all the segments and transform the DROM one.
-    // All segments following that must be displaced in flash if
-    // the DROM segment changed size.
-    displacement := 0
-    segments_.size.repeat:
-      segment/Esp32BinarySegment := segments_[it]
-      if segment == drom:
-        bits := segment.bits
-        size-before := bits.size
-        transformed := block.call bits
-        size-after := transformed.size
-        segments_[it] = Esp32BinarySegment transformed
-            --offset=segment.offset
-            --address=segment.address
-        displacement = size-after - size-before
-      else if displacement != 0:
-        segments_[it] = Esp32BinarySegment segment.bits
-            --offset=segment.offset + displacement
-            --address=segment.address
+    // If the DROM segment changed size, the segments that follow
+    // it must be laid out again.
+    transformed := block.call drom.bits
+    if transformed.size == drom.size:
+      index := segments_.index-of drom
+      segments_[index] = Esp32BinarySegment transformed
+          --offset=drom.offset
+          --address=drom.address
+      return
+    segments := segments_.map: | segment/Esp32BinarySegment |
+      segment == drom
+          ? Esp32BinarySegment transformed --offset=0 --address=drom.address
+          : segment
+    lay-out_ segments --extended=extended --unextended-size=unextended-size
+
+  is-flash-mapped_ address/int -> bool:
+    return (address-map_.drom-map-start <= address < address-map_.drom-map-end) or
+        (address-map_.irom-map-start <= address < address-map_.irom-map-end)
+
+  static pad-extended-drom_ bits/ByteArray extra/int --unextended-size/int? -> ByteArray:
+    padded := bits + (ByteArray extra)
+    if unextended-size and bits.size - unextended-size >= 5 * 4:
+      marker := LITTLE-ENDIAN.uint32 padded unextended-size
+      if marker == 0x98dfc301:
+        checksum := 0
+        5.repeat: checksum ^= LITTLE-ENDIAN.uint32 padded unextended-size + 4 * it
+        if checksum == 0xb3147ee9:
+          used := LITTLE-ENDIAN.uint32 padded unextended-size + 4
+          free := LITTLE-ENDIAN.uint32 padded unextended-size + 8
+          if unextended-size + used + free == bits.size:
+            new-free := free + extra
+            old-checksum := LITTLE-ENDIAN.uint32 padded unextended-size + 16
+            new-checksum := old-checksum ^ free ^ new-free
+            LITTLE-ENDIAN.put-uint32 padded (unextended-size + 8) new-free
+            LITTLE-ENDIAN.put-uint32 padded (unextended-size + 16) new-checksum
+    return padded
+
+  /**
+  Assigns new flash offsets to the given $segments.
+
+  The flash-mapped segments (DROM and IROM) keep their order and are placed at
+    the first offset that has the right alignment within a flash page. The gaps
+    in front of them are filled with the RAM-loaded segments, which are split
+    where necessary. This is what esptool does when it builds the image, and it
+    means that the image only grows by the bytes that are added to a segment,
+    instead of by whole flash pages.
+
+  Pre-existing zero-address padding segments are discarded and regenerated only
+    where needed.
+
+  If $extended is not null, the segment loaded at $extended is the DROM segment
+    that was extended. Its end is only followed by unused bytes, so it may be
+    padded when a gap is too small to hold a segment. If $unextended-size is
+    also given and the extension starts with a valid DROM extension header, its
+    free size and checksum are updated to cover the added padding.
+  */
+  lay-out_ segments/List --extended/int?=null --unextended-size/int?=null -> none:
+    pending := []  // The RAM-loaded segments. Adjacent ones are merged.
+    fixed := []    // The flash-mapped segments.
+    segments.do: | segment/Esp32BinarySegment |
+      if segment.address == 0:
+        // Discard pre-existing padding segments; fresh ones are added below
+        // if a gap cannot be filled with RAM-loaded segments.
+        continue.do
+      else if is-flash-mapped_ segment.address:
+        fixed.add segment
+      else if not pending.is-empty and pending.last.address + pending.last.size == segment.address:
+        last/Esp32BinarySegment := pending.last
+        pending[pending.size - 1] = Esp32BinarySegment (last.bits + segment.bits)
+            --offset=0
+            --address=last.address
+      else:
+        pending.add segment
+
+    result := []
+    offset := HEADER-SIZE_
+    add := : | bits/ByteArray address/int |
+      segment := Esp32BinarySegment bits --offset=offset --address=address
+      result.add segment
+      offset = segment.end
+
+    fixed.do: | segment/Esp32BinarySegment |
+      data-offset := offset + Esp32BinarySegment.HEADER-SIZE_
+      gap := (segment.address - data-offset) % MMU-PAGE-SIZE_
+      if gap < 0: gap += MMU-PAGE-SIZE_
+      if gap == 4 or gap == 8:
+        // The gap cannot hold a segment with its header.
+        if extended and not result.is-empty and result.last.address == extended:
+          last/Esp32BinarySegment := result.last
+          result.resize result.size - 1
+          offset = last.offset
+          padded := pad-extended-drom_ last.bits gap --unextended-size=unextended-size
+          add.call padded last.address
+          gap = 0
+        else:
+          gap += MMU-PAGE-SIZE_
+      // Prefer whole segments, in their original order.
+      index := 0
+      while index < pending.size and gap > 0:
+        candidate/Esp32BinarySegment := pending[index]
+        rest := gap - Esp32BinarySegment.HEADER-SIZE_ - candidate.size
+        if rest == 0 or rest >= Esp32BinarySegment.HEADER-SIZE_ + 4:
+          add.call candidate.bits candidate.address
+          pending.remove --at=index
+          gap = rest
+        else:
+          index++
+      if gap > 0:
+        // Split the first segment that is big enough.
+        size := gap - Esp32BinarySegment.HEADER-SIZE_
+        index = -1
+        pending.size.repeat:
+          if index < 0 and pending[it].size > size: index = it
+        if index >= 0:
+          candidate/Esp32BinarySegment := pending[index]
+          add.call candidate.bits[..size] candidate.address
+          pending[index] = Esp32BinarySegment candidate.bits[size..]
+              --offset=0
+              --address=candidate.address + size
+        else:
+          // Not enough RAM-loaded data. The bootloader skips segments
+          // with a load address of zero.
+          add.call (ByteArray size) 0
+      add.call segment.bits segment.address
+
+    pending.do: | segment/Esp32BinarySegment |
+      add.call segment.bits segment.address
+    if result.size > MAX-SEGMENTS_:
+      throw "too many segments: $result.size"
+    segments_ = result
+    header_[SEGMENT-COUNT-OFFSET_] = result.size
 
   find-last-drom-segment_ -> Esp32BinarySegment?:
     last := null
-    address-map/AddressMap? := CHIP-ADDRESS-MAPS_.get chip-id_
     segments_.do: | segment/Esp32BinarySegment |
       address := segment.address
       if not address-map_.drom-map-start <= address < address-map_.drom-map-end: continue.do

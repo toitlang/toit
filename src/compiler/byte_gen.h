@@ -66,6 +66,7 @@ class ByteGen : private ir::Visitor {
   int _assemble_block(ir::Code* node);
   int _assemble_lambda(ir::Code* node);
   int _assemble_nested_function(ir::Node* body,
+                                Source::Range range,
                                 int arity,
                                 bool is_block,
                                 int captured_count,   // Only used if it is a lambda.
@@ -74,6 +75,10 @@ class ByteGen : private ir::Visitor {
   void update_absolute_positions(int absolute_entry_bci,
                                  const List<AbsoluteUse*>& uses,
                                  const List<AbsoluteReference>& references);
+
+  // Reports an error and aborts the compilation if the emitted code of
+  // a function doesn't fit the limits of the method encoding.
+  void check_method_limits(Source::Range range, const Emitter& emitter);
 
  private:
   ir::Method* const lookup_failure_;
@@ -92,8 +97,9 @@ class ByteGen : private ir::Visitor {
   Emitter* emitter_;
   std::vector<Emitter*> outer_emitters_stack_;
 
-  // The height of every local.
-  int local_heights_[128];
+  // The height of every local. Only the first `locals_count_` entries are
+  // valid.
+  std::vector<int> local_heights_;
   // The number of locals that have been registered so far.
   int locals_count_;
 
@@ -113,7 +119,11 @@ class ByteGen : private ir::Visitor {
   }
 
   int register_local(int height) {
-    local_heights_[locals_count_] = height;
+    if (locals_count_ == static_cast<int>(local_heights_.size())) {
+      local_heights_.push_back(height);
+    } else {
+      local_heights_[locals_count_] = height;
+    }
     return locals_count_++;
   }
 
