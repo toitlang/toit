@@ -46,7 +46,9 @@ void Program::write(SnapshotWriter* st) {
   }
   st->write_cardinal(ENTRY_POINTS_COUNT);
   for (int i = 0; i < ENTRY_POINTS_COUNT; i++) {
-    st->write_cardinal(entry_point_indexes_[i]);
+    // The index is -1 for entry points that aren't used. Write it with 32 bits,
+    // so that 32-bit VMs can read snapshots of 64-bit compilers.
+    st->write_cardinal(static_cast<uint32>(entry_point_indexes_[i]));
   }
   st->write_external_list_uint16(class_check_ids);
   st->write_external_list_uint16(interface_check_offsets);
