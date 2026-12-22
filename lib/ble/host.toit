@@ -3,6 +3,7 @@
 // found in the lib/LICENSE file.
 
 import io
+import log
 import monitor
 
 import .adapter
@@ -167,6 +168,7 @@ class HostRemoteService_ extends RemoteService:
 class HostRemoteCharacteristic_ extends RemoteCharacteristic:
   remote_/v2.RemoteCharacteristic
   subscription_/v2.Subscription? := null
+  subscription-failed_/bool := false
 
   constructor service/HostRemoteService_ .remote_:
     super.host_ service remote_.uuid remote_.properties
@@ -185,11 +187,20 @@ class HostRemoteCharacteristic_ extends RemoteCharacteristic:
   wait-for-notification_ -> ByteArray?:
     subscription := subscription_
     if not subscription: throw "Characteristic is not subscribed"
-    return subscription.receive
+    try:
+      return subscription.receive
+    finally: | is-exception exception |
+      // Any other error is final for the subscription, for example an overflow.
+      if is-exception and exception.value != DEADLINE-EXCEEDED-ERROR and exception.value != CANCELED-ERROR:
+        subscription-failed_ = true
 
   set-subscription_ subscribe/bool -> none:
     if subscribe:
-      if subscription_: return
+      if subscription_:
+        if not subscription-failed_: return
+        // The caller subscribes again to recover.
+        set-subscription_ false
+      subscription-failed_ = false
       // Notifications when the characteristic offers them, indications otherwise.
       indications := properties & CHARACTERISTIC-PROPERTY-NOTIFY == 0
       subscription_ = remote_.subscribe --queue-limit=32 --indications=indications
@@ -272,7 +283,17 @@ class HostPeripheral_ extends Peripheral:
           --name=(name_ or "Toit")
     else:
       peripheral_.set-advertisement data --scan-response=scan-response
-    accepting_ = task:: accept-connections_
+    // Report a failure to start here, where the application can see it.
+    started := monitor.Latch
+    // Like all of the peripheral's tasks in the background, so that
+    // advertising alone does not keep the container running.
+    accepting_ = task --background:: accept-connections_ started
+    advertising := false
+    try:
+      started.get
+      advertising = true
+    finally:
+      if not advertising: critical-do --no-respect-deadline: stop-advertise
 
   stop-advertise:
     if broadcast_:
@@ -284,26 +305,40 @@ class HostPeripheral_ extends Peripheral:
     accepting_ = null
     if accepting and accepting != Task.current: accepting.cancel
 
-  /** Accepts centrals while advertising is on; each one is served until it leaves. */
-  accept-connections_ -> none:
+  /**
+  Accepts centrals while advertising is on; each one is served until it leaves.
+
+  Sets $started once advertising works, or to the reason why it doesn't.
+  */
+  accept-connections_ started/monitor.Latch -> none:
     peripheral := peripheral_
-    while peripheral_ == peripheral and not closed_:
-      connection/v2.Connection? := null
-      error := catch: connection = peripheral.accept
-      if not connection:
-        if error == CANCELED-ERROR or error == "BLE_CLOSED": return
-        // The provider could not advertise right now (for example while it
-        // still releases a previous link); retry at a gentle pace.
-        sleep --ms=250
-        continue
-      task:: watch-connection_ connection
+    logged := null
+    try:
+      while peripheral_ == peripheral and not closed_:
+        connection/v2.Connection? := null
+        error := catch:
+          connection = peripheral.accept_:
+            if not started.has-value: started.set true
+            logged = null
+        if not connection:
+          if error == "BLE_CLOSED": return
+          if not started.has-value:
+            started.set error --exception
+            return
+          // Advertising worked before, so try again at a gentle pace.
+          if error != logged: log.warn "BLE advertising failed" --tags={"error": error}
+          logged = error
+          sleep --ms=250
+          continue
+        task --background:: watch-connection_ connection
+    finally:
+      critical-do --no-respect-deadline:
+        if not started.has-value: started.set "BLE_ADVERTISING_STOPPED" --exception
 
   watch-connection_ connection/v2.Connection -> none:
     catch: connection.wait-closed
     connection.close
-    peripheral := peripheral_
-    if peripheral and peripheral.connections.is-empty:
-      services_.do: | service/HostLocalService_ | service.disconnected_
+    services_.do: | service/HostLocalService_ | service.disconnected_ connection
 
   /** The handle of a server element on the first connected central, or 0. */
   handle-of_ element -> int:
@@ -329,22 +364,39 @@ class HostLocalService_ extends LocalService:
   build-v2_ -> none:
     characteristics_.do: | characteristic/HostLocalCharacteristic_ | characteristic.build-v2_ service_
 
-  disconnected_ -> none:
-    characteristics_.do: | characteristic/HostLocalCharacteristic_ | characteristic.disconnected_
+  disconnected_ connection/v2.Connection -> none:
+    characteristics_.do: | characteristic/HostLocalCharacteristic_ | characteristic.disconnected_ connection
 
 /** A read or write that a handler block answers; see $HostLocalCharacteristic_.handle-request_. */
 class Request_:
   /** The proposed value of a write; null for a read. */
   value/ByteArray?
+  is-skipped/bool := false
   answer_/monitor.Latch ::= monitor.Latch
 
   constructor .value:
 
-  /** Waits for the answer: the value for a read, null for an accepted write. */
-  wait -> ByteArray?: return answer_.get
+  /**
+  Waits for the answer: the value for a read, null for an accepted write.
+
+  Gives up after $timeout-ms, since the request blocks all others of its central.
+  */
+  wait --timeout-ms/int -> ByteArray?:
+    try:
+      return with-timeout --ms=timeout-ms: answer_.get
+    finally: | is-exception _ |
+      if is-exception: critical-do --no-respect-deadline: fail "BLE_REQUEST_EXPIRED"
+
+  /** Whether the request got its answer, or nobody waits for one anymore. */
+  is-done -> bool: return answer_.has-value
 
   reply value/ByteArray? -> none:
     if not answer_.has-value: answer_.set value
+
+  /** Accepts a write that no handler saw. */
+  skip -> none:
+    is-skipped = true
+    reply null
 
   fail error -> none:
     if not answer_.has-value: answer_.set error --exception
@@ -358,6 +410,9 @@ class HostLocalCharacteristic_ extends LocalCharacteristic:
   written_/Values_ ::= Values_
   requests_/Values_? := null
   handling-writes_/bool := false
+  // The connections whose current write a handler already saw.
+  handled_/List ::= []
+  request-timeout-ms_/int := LocalService.DEFAULT-WRITE-TIMEOUT-MS
 
   constructor service/HostLocalService_ uuid/BleUuid properties/int permissions/int value/io.Data? read-timeout-ms/int:
     peripheral_ = service.peripheral-manager as HostPeripheral_
@@ -376,8 +431,8 @@ class HostLocalCharacteristic_ extends LocalCharacteristic:
     // round trips; empty/null initial values support callback reads per LocalService.
     dynamic-read := readable and (not initial-has-value_ or read-handler-used_)
     on-read := dynamic-read ? (:: | connection/v2.Connection | serve-read_) : null
-    validate := writable ? (:: | connection/v2.Connection value/ByteArray | serve-validate_ value) : null
-    on-write := (writable or command) ? (:: | connection/v2.Connection value/ByteArray | serve-written_ value) : null
+    validate := writable ? (:: | connection/v2.Connection value/ByteArray | serve-validate_ connection value) : null
+    on-write := (writable or command) ? (:: | connection/v2.Connection value/ByteArray | serve-written_ connection value) : null
     characteristic_ = v2-service.add-characteristic uuid --read=readable --write=writable --write-without-response=command --on-read=on-read --validate=validate --on-write=on-write
         --notify=(properties & CHARACTERISTIC-PROPERTY-NOTIFY != 0)
         --indicate=(properties & CHARACTERISTIC-PROPERTY-INDICATE != 0)
@@ -394,9 +449,8 @@ class HostLocalCharacteristic_ extends LocalCharacteristic:
     if requests: requests.fail "BLE_CLOSED"
     super
 
-  disconnected_ -> none:
-    requests := requests_
-    if requests: requests.fail "Disconnected"
+  disconnected_ connection/v2.Connection -> none:
+    handled_.remove connection
 
   set-value value/io.Data?:
     value_ = value ? (ByteArray.from value) : #[]
@@ -431,14 +485,22 @@ class HostLocalCharacteristic_ extends LocalCharacteristic:
     requests := Values_
     requests_ = requests
     handling-writes_ = not for-read
+    // The provider answers for us after its own timeout, which is this default.
+    request-timeout-ms_ = min timeout-ms LocalService.DEFAULT-WRITE-TIMEOUT-MS
+    request := null
     try:
       if not for-read:
         // Deliver any values accumulated before the write handler attached.
         written_.drain.do: | queued/ByteArray | block.call queued
       while true:
-        request := null
+        request = null
         error := catch: request = requests.take
-        if error: return
+        if error:
+          // Only closing ends the handler. It keeps waiting for the next
+          // central when one leaves.
+          if error == "BLE_CLOSED": return
+          throw error
+        if request is Request_ and request.is-done: continue
         if for-read:
           value := block.call
           request.reply (ByteArray.from value)
@@ -448,30 +510,46 @@ class HostLocalCharacteristic_ extends LocalCharacteristic:
         else:
           block.call request.value
           request.reply null
-    finally:
-      requests_ = null
-      handling-writes_ = false
+    finally: | is-exception _ |
+      critical-do --no-respect-deadline:
+        requests_ = null
+        handling-writes_ = false
+        // Answer what this handler still owes, or the centrals wait in vain.
+        // For answered requests this does nothing.
+        if request is Request_:
+          // A block that saw a write and left the loop accepted the write.
+          if for-read or is-exception: request.fail (v2.AttError v2.AttError.UNLIKELY-ERROR)
+          else: request.reply null
+        requests.drain.do: | queued |
+          if queued is ByteArray: catch: written_.add queued
+          else if for-read: queued.fail (v2.AttError v2.AttError.UNLIKELY-ERROR)
+          else: queued.skip
 
   serve-read_ -> ByteArray:
     requests := requests_
     if requests and not handling-writes_:
       request := Request_ null
       requests.add request
-      return request.wait
+      return request.wait --timeout-ms=request-timeout-ms_
     return characteristic_ ? characteristic_.value : value_.copy
 
-  serve-validate_ value/ByteArray -> none:
+  serve-validate_ connection/v2.Connection value/ByteArray -> none:
+    handled_.remove connection
     requests := requests_
     if requests and handling-writes_:
       request := Request_ value
       requests.add request
-      request.wait
+      request.wait --timeout-ms=request-timeout-ms_
+      if not request.is-skipped: handled_.add connection
 
-  serve-written_ value/ByteArray -> none:
+  serve-written_ connection/v2.Connection value/ByteArray -> none:
+    // A handler that validated the write saw its value already.
+    if handled_.contains connection:
+      handled_.remove connection
+      return
     requests := requests_
     if requests and handling-writes_:
-      // Validated writes reached the handler already; commands arrive here.
-      if properties & CHARACTERISTIC-PROPERTY-WRITE == 0: requests.add value
+      requests.add value
       return
     written_.add value
 

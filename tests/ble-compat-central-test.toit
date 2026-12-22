@@ -23,6 +23,7 @@ main:
     database.add-service #[0xf0, 0xff]
     database.add-characteristic #[0xf1, 0xff] --read --write --notify --value=#[7]
     emulator := database.session
+    subscriptions := 0
     responder := task::
       catch --unwind=(: it != "FAKE_CLOSED"):
         radio := provider.radio
@@ -38,10 +39,14 @@ main:
           if response:
             wire.incoming radio response
             emulator.response-sent
-          // Subscribing brings one notification of the value that follows.
+          // Subscribing brings one notification of the value that follows, and
+          // the second time more than the queue holds.
           if request[0] == 0x12 and request.size == 5 and request[3] == 1 and request[4] == 0:
             handle := request[1] | (request[2] << 8)
-            wire.incoming radio #[0x1b, handle - 1, 0, 9]
+            subscriptions++
+            (subscriptions == 2 ? 40 : 1).repeat:
+              wire.incoming radio #[0x1b, handle - 1, 0, 9]
+              yield
     done := monitor.Latch
     application := task::
       error := catch --trace: run
@@ -76,6 +81,14 @@ run -> none:
   descriptors := characteristic.discover-descriptors
   expect (descriptors.any: it.uuid == (BleUuid "2902"))
   expect-throw "Characteristic is not subscribed": characteristic.wait-for-notification
+  characteristic.subscribe
+  expect-equals #[9] characteristic.wait-for-notification
+  characteristic.unsubscribe
+  // Subscribing again recovers from an overflow.
+  characteristic.subscribe
+  sleep --ms=100
+  expect-throw "ATT_NOTIFICATION_OVERFLOW":
+    33.repeat: characteristic.wait-for-notification
   characteristic.subscribe
   expect-equals #[9] characteristic.wait-for-notification
   characteristic.unsubscribe
