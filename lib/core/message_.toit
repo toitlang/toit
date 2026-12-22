@@ -191,7 +191,11 @@ monitor MessageProcessor_:
     // task the chance to release memory (and fails the call, if that task is
     // the caller). The reply handler drops malformed replies without
     // throwing, so it only fails when this process is out of memory.
-    if type == SYSTEM-RPC-REPLY_ and exception == "OUT_OF_MEMORY": throw exception
+    if type == SYSTEM-RPC-REPLY_
+        and (exception == "OUT_OF_MEMORY"
+            or exception == "ALLOCATION_FAILED"
+            or exception == "MALLOC_FAILED"):
+      throw exception
 
   run message/Array_ -> bool:
     if message_ or not task_: return false
