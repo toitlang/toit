@@ -61,13 +61,16 @@ class SystemEventSource : public EventSource {
 
   void on_register_resource(Locker& locker, Resource* resource) override;
 
-  void on_unregister_resource(Locker& locker, Resource* resource) override;
-
   // Run the function on the system event core.
   void run(const std::function<void ()>& func);
 
  private:
   static void on_event(void* arg, esp_event_base_t base, int32_t id, void* event_data);
+
+  // WiFi, IP and Ethernet events.
+  static const int MAX_REGISTERED_BASES = 4;
+  esp_event_base_t registered_bases_[MAX_REGISTERED_BASES];
+  int number_of_registered_bases_ = 0;
 
   ConditionVariable* run_cond_;
   bool in_run_;

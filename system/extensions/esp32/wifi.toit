@@ -166,12 +166,15 @@ class WifiServiceProvider extends NetworkServiceProviderBase implements udp.Inte
       // the state lock, so others can't interfere with us. They
       // will have to wait their turn to bring the network up.
       unconnected := WifiModule.sta this "" ""
-      return unconnected.scan channels passive period --close
+      try:
+        return unconnected.scan channels passive period
+      finally:
+        critical-do: unconnected.disconnect
     try:
       // Scan using the connected network module.
       return (connected as WifiModule).scan channels passive period
     finally:
-      state_.down
+      critical-do: state_.down
 
   configure config/Map? -> none:
     if config:
@@ -249,18 +252,20 @@ class WifiModule implements NetworkModule:
     // to make sure we still clean up. Logging and disposing
     // are (potentially) monitor operations, so we have to be
     // extra careful around those.
-    critical-do:
-      logger_.debug "closing"
-      if wifi-events_:
-        wifi-events_.dispose
-        wifi-events_ = null
-      if ip-events_:
-        ip-events_.dispose
-        ip-events_ = null
-
-    wifi-close_ resource-group
-    address_ = null
-    service.on-module-closed this
+    try:
+      critical-do:
+        if wifi-events_:
+          wifi-events_.dispose
+          wifi-events_ = null
+        if ip-events_:
+          ip-events_.dispose
+          ip-events_ = null
+        logger_.debug "closing"
+    finally:
+      // Without this the WiFi can't be used again until the next restart.
+      wifi-close_ resource-group
+      address_ = null
+      service.on-module-closed this
 
   wait-for-connected_:
     try:
@@ -331,7 +336,7 @@ class WifiModule implements NetworkModule:
   ap-info -> List:
     return wifi-get-ap-info_ resource-group_
 
-  scan channels/ByteArray passive/bool period/int --close/bool=false -> List:
+  scan channels/ByteArray passive/bool period/int -> List:
     if ap or not resource-group_:
       throw "wifi is AP mode or not initialized"
 
@@ -348,10 +353,9 @@ class WifiModule implements NetworkModule:
         result.add-all array
       return result
     finally:
-      scan-events.dispose
-      if close:
-        wifi-close_ resource-group_
-        resource-group_ = null
+      critical-do: scan-events.dispose
+      // If the network was closed in the meantime, then the resource is gone.
+      if resource-group_: wifi-disconnect_ resource-group_ resource
 
   on-event_ state/int:
     // TODO(kasper): We should be clearing the state in the
