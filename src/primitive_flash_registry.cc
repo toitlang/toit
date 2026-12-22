@@ -458,7 +458,7 @@ PRIMITIVE(region_is_erased) {
 #else
     uint8* region = reinterpret_cast<uint8*>(offset - 1);
     for (uword i = 0; i < size; i++) {
-      if (region[i] != 0xff) return BOOL(false);
+      if (region[from + i] != 0xff) return BOOL(false);
     }
     return BOOL(true);
 #endif

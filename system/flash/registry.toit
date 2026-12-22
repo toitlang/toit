@@ -25,6 +25,8 @@ class FlashRegistry:
   static SCAN-HOLE_ ::= 0
   static SCAN-ALLOCATION_ ::= 1
 
+  static ERASE-STEP_ ::= 64 * 1024
+
   allocations_/Map ::= {:}  // Map<int, FlashAllocation>
   holes_/List? := null      // List<FlashHole_>
 
@@ -48,7 +50,7 @@ class FlashRegistry:
     slot/FlashHole_ := holes[random holes.size]
     result := slot.offset
     // Make sure we can erase the slot before we return it.
-    if (flash-registry-erase_ result size) < size: throw "Unable to erase flash at $result"
+    erase_ result size
     // Remember to adjust the hole slot so that future calls to this method
     // will not return an overlapping region.
     slot.offset += size
@@ -76,6 +78,17 @@ class FlashRegistry:
     // Erasing the first page removes the full header. This is enough
     // to fully invalidate the allocation.
     flash-registry-erase_ allocation.offset FLASH-REGISTRY-PAGE-SIZE
+
+  // Erases in steps. Erasing a large region can take longer than the VM lets a
+  // single primitive run before it assumes a dead-lock and restarts. The steps
+  // end at multiples of the step size, so the flash can erase whole blocks.
+  static erase_ offset/int size/int -> none:
+    to := offset + size
+    while offset < to:
+      end := min to ((round-down offset ERASE-STEP_) + ERASE-STEP_)
+      if (flash-registry-erase_ offset (end - offset)) < end - offset:
+        throw "Unable to erase flash at $offset"
+      offset = end
 
   // Scan through the flash and update the given allocations map to reflect that
   // actual allocations found. If an allocation exists before and after the scan, we
