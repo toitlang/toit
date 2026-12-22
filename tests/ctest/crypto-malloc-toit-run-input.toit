@@ -84,6 +84,14 @@ main:
   test "rsa decrypt":
     expect-equals message (rsa-key.decrypt encrypted).to-string
 
+  // The key is generated on another thread, so the VM can't just repeat the
+  // computation. The program must get the right error, though.
+  [1, 2, 5, 20].do: | position/int |
+    fail-allocation position
+    expect-throw "MALLOC_FAILED": rsa.RsaKey.generate --bits=1024
+    expect (fail-allocation 0)
+  rsa.RsaKey.generate --bits=1024
+
   // Real errors are still reported as such.
   expect-not (key.verify "other" signature)
   expect-throw "INVALID_ARGUMENT": ec.EcKey.parse-public rsa-key.public-key.der

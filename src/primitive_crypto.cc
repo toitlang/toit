@@ -910,12 +910,23 @@ static const int RSA_PADDING_OAEP_V21  = 1;
 
 class RsaGenerationEventSource : public AsyncEventSource {
  public:
+  // Creates the instance if necessary. Returns null if that fails, in which case
+  // the next call tries again.
+  static RsaGenerationEventSource* ensure_instance() {
+    Locker locker(OS::global_mutex());
+    if (instance_ == null) instance_ = _new RsaGenerationEventSource();
+    return instance_;
+  }
+
+  // Must only be used if there is a resource group, since that needed the instance.
   static RsaGenerationEventSource* instance() {
-    static RsaGenerationEventSource* instance = _new RsaGenerationEventSource();
-    return instance;
+    ASSERT(instance_ != null);
+    return instance_;
   }
 
   AsyncEventThread* thread() {
+    // Several processes can generate keys at the same time.
+    Locker locker(mutex());
     if (thread_ == null) {
       thread_ = _new AsyncEventThread("RSA Gen", this);
       if (thread_) thread_->start();
@@ -925,14 +936,17 @@ class RsaGenerationEventSource : public AsyncEventSource {
  private:
   RsaGenerationEventSource() : AsyncEventSource("RsaGeneration") {}
   void on_event(Resource* resource, word data) override;
+  static RsaGenerationEventSource* instance_;
   AsyncEventThread* thread_ = null;
 };
+
+RsaGenerationEventSource* RsaGenerationEventSource::instance_ = null;
 
 class RsaGenerationResourceGroup : public ResourceGroup {
  public:
   TAG(RsaGenerationResourceGroup);
-  explicit RsaGenerationResourceGroup(Process* process)
-      : ResourceGroup(process, RsaGenerationEventSource::instance()) {}
+  RsaGenerationResourceGroup(Process* process, RsaGenerationEventSource* event_source)
+      : ResourceGroup(process, event_source) {}
 
  protected:
   uint32 on_event(Resource* resource, word data, uint32_t state) override {
@@ -1034,7 +1048,9 @@ void RsaGenerationEventSource::on_event(Resource* resource, word data) {
 PRIMITIVE(rsa_generate_init) {
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
-  RsaGenerationResourceGroup* group = _new RsaGenerationResourceGroup(process);
+  RsaGenerationEventSource* event_source = RsaGenerationEventSource::ensure_instance();
+  if (event_source == null) FAIL(MALLOC_FAILED);
+  RsaGenerationResourceGroup* group = _new RsaGenerationResourceGroup(process, event_source);
   if (group == null) FAIL(MALLOC_FAILED);
   proxy->set_external_address(group);
   return proxy;
@@ -1071,6 +1087,7 @@ PRIMITIVE(rsa_generate_start) {
   group->register_resource(resource);
   thread->enqueue(resource, [](Resource* r) {
     RsaGenerationResource* res = static_cast<RsaGenerationResource*>(r);
+    MbedTlsAllocationCheck allocations;
     mbedtls_pk_context pk;
     mbedtls_pk_init(&pk);
     int ret = mbedtls_pk_setup(&pk, mbedtls_pk_info_from_type(MBEDTLS_PK_RSA));
@@ -1106,6 +1123,8 @@ PRIMITIVE(rsa_generate_start) {
       }
     }
     mbedtls_pk_free(&pk);
+    // Some errors hide that an allocation failed.
+    if (ret != 0 && allocations.has_failed()) ret = MBEDTLS_ERR_PK_ALLOC_FAILED;
     res->set_error(ret);
     return (word)1; // Indicate done.
   });
@@ -1122,10 +1141,9 @@ PRIMITIVE(rsa_generate_finish) {
   if (resource->is_thread_running()) FAIL(INVALID_STATE);
 
   if (resource->error() != 0) {
-    int err = resource->error();
-    resource->resource_group()->unregister_resource(resource);
-    resource_proxy->clear_external_address();
-    return mbedtls_error(process, err);
+    // Keep the resource: this can report a failed allocation, and then the VM
+    // calls the primitive again. The caller closes the group in any case.
+    return mbedtls_error(process, resource->error());
   }
 
   // Attempt a best-effort final realloc in case the one in the generation
