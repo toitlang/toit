@@ -10,6 +10,12 @@ text or model-checker harness changed.
 
 ## Where the proved collector stands on devices today (2026-12-19, stage 12)
 
+(Stage 14, 2026-12-20, sections 75-78: the experimental build's default
+adds split promotion at 25 %: the workloads' peaks 584 instead of 624 KB
+against the default firmware's 428, GC cycles 1.05x the default's, wall
+time +1.0 % against A1h512 of the same code layout, dl90 still
+completes; the table below is stage 12's.)
+
 Branch `gc/device-combined` (stages 10 and 11 merged, the review's code
 fixes); configuration **A1h512**: the evacuating combined mode, aging
 25 %, mark-scan + fused-slide + page-bounds + the 512-entry mark stack,
@@ -231,6 +237,18 @@ collector: page refills in its message primitives, cross-process waits),
 balanced by dl30 and dl60 (-1.8 s). Pinning the collector with its
 allocation path: -2 to -5 % GC cycles, +1.1 % wall over three code
 layouts (its fixed addresses share the hot group's cache sets).
+
+**Stage 14** (sections 75-78, branch `gc/split-promotion`; DENSE.md
+section 10): split promotion (`TOIT_SANDBOX_GC_SPLIT=X`: the last kept
+page of a minor collection stays young when filled below X %) on the
+classic ESP32 e1, 4 runs each: X = 25 cuts dl30/dl60's old-space growth
+per promoted byte from 1.67-1.74 to 1.16-1.17 and the sum of the
+workloads' peaks by 40 KB (of +196 KB against the default firmware), for
++4 % GC cycles (1.05x the default) and +1.0 % wall time; X = 50 loses dl90,
+X = 100 doubles the GC cycles (capped at 50 now). The split's cost is more
+minor collections (+19-28 %), not dearer ones. The rest of the memory gap
+is the young space and the tails, not promotion. X = 25 is the
+experimental build's default now.
 
 Short version (section 9): the classic-ESP32 rig boards were absent, so
 the device runs are on the ESP32-C6 with a classic ESP32's free memory.
@@ -4367,3 +4385,221 @@ before every flash; a full erase before every flash; no WiFi, no BLE, no
 flash read or dump. Left erased (erase-flash, no read): the C6 at 14:23,
 e2 at 14:51, e1 at 15:02 UTC; no lease held at the end. The USB-JTAG C6,
 the ESP32-H2, the CH340 device and the FTDI probe were not touched.
+
+## 75. Stage 14: split promotion on the boards; method [measured]
+
+Branch `gc/split-promotion` (from `gc/device-combined`, with
+`gc/dense-promotion`'s proof `gpart.rs`; verified/gc/DENSE.md section 10).
+The proved minor collection compacts its survivors into a prefix of the
+young pages and promoted every kept page, the last, partly filled one too:
+promoted pages were 57-60 % full on average in dl30/dl60 (old-space growth
+1.67-1.74x the promoted bytes). Split promotion (`TOIT_SANDBOX_GC_SPLIT=X`):
+when aging does not keep the page and the last kept page is filled below X
+%, the other kept pages are promoted (every card byte set) and the last one
+stays young.
+
+Configurations (`fw-gen.sh` strings, the `%X` suffix adds
+`TOIT_SANDBOX_GC_SPLIT=X`): default `f2st` (the C++ collector with the GC
+statistics); A1h512 = `x-me-y0a25+ms.fs.pd.m512@ysTkuF1h` (X = 0); X = 25,
+50, 100. Built from an empty tree from 648409feb with the image-placement
+commits (`placement.patch`, programs at the fixed 5 KB placement); every
+binary's version string and environment string checked before use (C6:
+cde75f127, the same sources). The glue changed after these builds only by
+the review's B1/B3 (67321b990: the cap at 50, which X = 100 measures the
+reason for, and an equivalent flag test). gendrv, classic ESP32 **e1 only**
+(e2 was not connected): **4 runs per configuration**, interleaved (run 1
+of every configuration, then run 2, ...), each after a full erase and a
+flash; then a 15-minute soak of the chosen X on e1; the ESP32-C6
+(`...5959032636`, `gendrv-c6`) 2 runs each of f2st, X = 25, 50, 100.
+Scripts and logs: `opentoit-sandbox-artifacts/gc-dense-promotion/`
+(`logs/tables-split.md`; `scripts/gensum.sh`: GCGEN2 promotion per
+workload; `scripts/minorcost.sh`: minor-collection phases per
+collection). The fill of promoted pages is the promoted bytes over the
+promoted pages' 4 KB (GCGEN2); the per-position fill of DENSE.md 10.1
+(`fill.patch`) is A1h512's, one run (the patch hooks the full promotion
+only, so it does not see the split's promotions).
+
+## 76. Classic ESP32: the split against the default firmware [measured]
+
+e1, medians of 4 runs (`logs/tables-split.md`):
+
+| | default `f2st` | A1h512 (X = 0) | **X = 25** | X = 50 | X = 100 |
+|---|---|---|---|---|---|
+| GC Mcyc, six trusted (x default) | 1,560 | 1,571 (1.01) | **1,638 (1.05)** | 1,870 (1.20) | 3,306 (2.12) |
+| per workload: dl30 / dl60 | 331 / 410 | 150 / 242 | 186 / 214 | 200 / 239 | 188 / 209 |
+| alloc30 / steady40 | 195 / 29 | 201 / 42 | 244 / 43 | 265 / 44 | 898 / 80 |
+| alloc20x3 / service20x2 | 408 / 188 | 526 / 410 | 542 / 409 | 718 / 404 | 1,160 / 770 |
+| gc-strings / gc-worker (sandboxed) | 38 / 428 | 59 / 640 | 59 / 641 | 58 / 644 | 60 / 624 |
+| wall s, six trusted (median; 4 runs) | 46.44 (46.37-46.65) | 48.11 (47.99-48.26) | **48.58 (48.55-48.67)** | 50.33 (50.25-51.75) | 60.16 (59.08-62.46) |
+| longest collection ms (six / all) | 12.2 / 16.5 | 18.3 / 25.2 | 17.9 / 25.0 | 30.7 / 30.7 | 17.9 / 25.2 |
+| free at the driver's start KB | 107.9 | 103.5 | 103.4 | 103.4 | 102.3 |
+| least free at a collection KB (min of 4) | 4.1 | 1.2 | 2.1 | 2.2 | 2.8 |
+| **sum of the six workloads' peaks KB** | **428** | **624** | **584** | 552 | 536 |
+| peaks dl30 / dl60 / alloc30 / steady40 / alloc20x3 / service20x2 | 96 / 96 / 28 / 44 / 76 / 88 | 108 / 116 / 48 / 52 / 132 / 168 | 92 / 116 / 48 / 52 / 132 / 144 | 80 / 112 / 44 / 52 / 124 / 140 | 108 / 116 / 28 / 48 / 104 / 132 |
+| dl60 / dl90 completed (of 4) | 4 / 0 | 4 / 4 | 4 / 4 | **4 / 0** | 4 / 4 |
+| old-space growth per promoted byte, dl30 / dl60 / service20x2 | | 1.74 / 1.67 / 1.35 | **1.17 / 1.16 / 1.29** | 1.09 / 1.10 / 1.24 | 1.06 / 1.04 / 1.18 |
+| fill of the promoted pages, same | | 57 / 60 / 74 % | **85 / 86 / 77 %** | 92 / 91 / 81 % | 94 / 96 / 85 % |
+| old pages promoted per run, dl30 / dl60 | | 417 / 372 | 338 / 233 | 312 / 256 | 234 / 188 |
+| minor collections per run, dl30 / alloc30 / alloc20x3 / service20x2 | (scavenges 1,665 / - / 2,540 / 675) | 238 / 681 / 616 / 232 | 305 / 828 / 730 / 233 | 356 / 861 / 1,729 / 372 | 353 / 2,240 / 2,479 / 818 |
+| splits per run, dl30 / dl60 / alloc30 / service20x2 | | 0 | 193 / 120 / 0 / 18 | 276 / 153 / 233 / 108 | 338 / 234 / 2,240 / 886 |
+| toit.bin B | 1,467,600 | 1,501,392 | 1,501,408 | 1,501,408 | 1,501,408 |
+
+(Minor collections per run: GCPH counts over 4 runs / 4; the alloc20x3 and
+service20x2 GCGEN2 sums drop the lines the other core printed into.
+alloc20x3's growth per promoted byte is not shown: one garbled line per run
+skews its small promoted total. Full collections by reason per run, dl30:
+A1h512 49 (limit 32, page 5, fallback 11), X = 25 49 (limit 21, page 23,
+fallback 4); dl60 48 / 47 (page 39 / 26, fallback 6 / 18).)
+
+**The memory gap.** Against the default firmware, the sum of the peaks is
++196 KB with A1h512 (this build; stage 12: +190-200) and **+156 KB with X =
+25**: the split closes 40 KB of it (20 %); X = 50 closes 72 KB (37 %) and
+X = 100 88 KB (45 %). What it removes is what it targets: the promoted
+pages' free tails. dl30's old-space growth per promoted byte falls from
+1.74 to 1.17 (X = 25) and 1.09 (X = 50), its promoted pages from 417 to
+338 / 312 per run, its peak from 108 KB to 92 / 80 KB (the default: 96).
+**The rest of the gap is not promotion waste**: alloc20x3 (+56 KB), the
+alloc30 / steady40 pair (+28 KB) and dl60 (+20 KB) promote almost nothing
+or full pages, and keep their peaks with any X; their excess is the young
+space (each process's 2-4 pages, the 8 KB minimum, the pages aging keeps)
+and the old pages' tails between full collections. service20x2 (+56-80 KB,
+it varies from run to run with the three processes' timing) splits rarely
+at 25 % (18 of 233 minor collections: its last kept pages are 62 % full)
+and its inner pages carry a 12 % next-fit waste (DENSE.md 10.1).
+
+**The cost.** The split's per-collection cost is small; the minor
+collections become MORE frequent. Per minor collection (`minorcost.sh`,
+kcyc, 4 runs; A1h512 -> X = 25): dl30 364.5 -> 363.0, dl60 390 -> 406,
+alloc30 297 -> 300, alloc20x3 422 -> 423, service20x2 613 -> 632; of that
+the glue's table phase (the slot buffer's zeroing of `room` words is in
+it) 15.9-50.4 -> 17.0-52.5 (+0-2 kcyc), the proved call (card scan with
+the promoted pages' set cards, the re-traced young page, places, update,
+slide) +0-8 kcyc (0-3 %), the page list and cards -3 to +5 kcyc. The
+number of minor collections: dl30 +28 %, alloc30 +22 %, alloc20x3 +19 %,
+service20x2 +0 %: the page kept young holds a part of the young space
+(the young-space rule counts its words), so the next minor collection
+comes sooner, and its survivors are traced and copied again until a page
+fills. That is the "re-trace of the young tail page": +4 % GC cycles at X
+= 25 (1.05x against A1h512's 1.01x), +19 % at X = 50 (alloc20x3: 2.8x the
+minor collections), and at X = 100 single pages kept young at any fill
+(alloc30: 2,240 minor collections per run against 681, each a page kept
+young that cannot take the next allocation) double the GC cycles; hence
+the cap at 50 (review B1). A precise card pass for the promoted pages
+(DENSE.md stage D2: set only the cards of objects that refer to the page
+kept young) would save part of the card scan inside the call, which is
+within the 0-3 % above: not visible in this measurement.
+
+**Wall time** moves with the GC cycles: X = 25 +1.0 % against A1h512
+(+0.47 s), X = 50 +4.6 %, X = 100 +25 %. A1h512 itself is +3.6 % against
+the default here (stage 12, another build: +0.0 %): this build's code size
+(the split glue, +1 KB) moved the unpinned flash code (section 71: up to
+1 s per workload in either firmware); X = 25 has A1h512's layout (16 B
+more, the environment string).
+
+**X = 50 loses dl90** in all four runs (out of memory in a primitive, 28
+pages of the process, the system's largest free block 3 KB): at 90 KB of
+live data a page kept young at up to half a page is room the full
+collection at the limit no longer has, and the minor collections at the
+limit (7 per run, against 95 with X = 0) promote nothing. X = 25 and X =
+100 complete dl90 4/4 [measured; the mechanism inferred, not traced].
+
+**Chosen: X = 25.** It removes most of the promoted pages' waste in the
+workloads that promote (dl30/dl60 fill 85-86 % against 57-60 %), the peaks
+-40 KB, the least free memory at a collection 2.1 against 1.2 KB, dl90
+still completes, the longest collection unchanged, for +4 % GC cycles and
++1.0 % wall time. X = 50 buys another 32 KB of peaks for +15 % GC cycles,
+a 30.7 ms longest collection and dl90. The experimental build's Kconfig
+default is now `TOIT_SANDBOX_GC_SPLIT=25` (2e74761b0): the measured
+configuration is the default experimental build.
+
+## 77. What remains of the memory gap [measured, estimate]
+
+1. *The inner pages' next-fit waste* (5 % in dl30/dl60, 12 % in
+   service20x2; DENSE.md 10.1): `places` assigns the survivors in address
+   order to the first page with room from the current one on (next fit);
+   an object that does not fit the current page's rest (dl's 2 KB
+   arraylets: up to 496 words) starts the next page and the rest stays
+   empty. Removing it needs a placement that back-fills an earlier page's
+   rest with later, smaller survivors (first fit over the kept pages'
+   tails), which breaks the address-order property the slide and the
+   proofs of `places` rely on (objects move only downwards, in order):
+   a change of the proved `places`/`slide` pair and their theorems
+   (*proof, weeks*); or full collections that compact the promoted pages
+   (they do already, at the limit). Not glue.
+2. *The young space* (alloc20x3, alloc30/steady40, part of service20x2:
+   about 100 of the remaining 156 KB): each process's young space of 2-4
+   pages (8 KB minimum) plus a page aging or the split keeps young.
+   Smaller minimum young spaces or not counting the kept page into the
+   young budget trade GC cycles against memory (*policy, days*).
+3. *service20x2's tails* between full collections (the bound rule keeps
+   trusted heaps' sweep tails, section 67; A7's product risk).
+
+## 78. Soak, ESP32-C6, checks, boards [measured, checked]
+
+**Soak** (15 minutes, `gendrv-soak.toit`, e1, X = 25; `scripts/soaksum.sh`;
+the earlier rows are section 73's, e2):
+
+| soak | rounds | workloads | failed (not dl90) | dl90 out of memory | restarts, crashes | GC Mcyc | longest kcyc | least free at a collection KB | free after a round KB |
+|---|---:|---:|---|---:|---|---:|---:|---:|---|
+| **X = 25** (e1) | 14 | 135 | 1 (dl60) | 14 | 0, 0 | 40,424 | 7,011 (29.2 ms) | 2.1 | 106 -> 77 |
+| A1h512 (stage 12, e2) | 14 | 135 | 3 (dl60 2, alloc20x3 1) | 14 | 0, 0 | 38,863 | 6,107 (25.4 ms) | 1.8 | 106 -> 81 |
+| default `f2st` (stage 12, e2) | 15 | 144 | 4 (dl60) | 16 | 0, 0 | 32,849 | 3,900 (16.3 ms) | 0.0 | 115 -> 86 |
+
+No restart, panic, Guru Meditation or stack overflow (one boot, 0 system
+out-of-memory restarts). The longest collection of the soak, 29.2 ms, is
+longer than in the gendrv runs (25.0 ms) and than A1h512's soak; one soak
+each, on different boards, so not attributed.
+
+
+**ESP32-C6** (`...5959032636`, `gendrv-c6`, ballast to 128 KB free, 2 runs
+each; X = 0 not re-run: stage 12's A1h512 625 Mcyc, peaks 652 KB):
+
+| | default `f2st` | **X = 25** | X = 50 | X = 100 |
+|---|---|---|---|---|
+| GC Mcyc six (x) | 860 | **636 (0.74)** | 733 (0.85) | 1,574 (1.83) |
+| wall s six (per run) | 45.39 / 45.44 | 45.63 / 45.94 (+0.8 %) | 47.90 / 46.79 | 58.03 / 56.45 |
+| longest ms (six / all; 160 MHz) | 14.9 / 20.8 | 19.7 / 26.9 | 20.0 / 27.3 | 18.9 / 27.0 |
+| least free at a collection KB | 13.7 | 17.8 | 16.5 | 16.5 |
+| sum of peaks KB | 432 | 648 | 600 | 504 |
+| dl60 / dl90 completed (of 2) | 2 / 0 | 2 / 2 | 2 / 2 | 2 / 2 |
+| toit.bin B | 1,599,184 | 1,632,192 | 1,632,192 | 1,632,192 |
+
+On the C6 X = 25 is at stage 12's A1h512 (0.74 against 0.73x, peaks 648
+against 652 KB); X = 50 completes dl90 there (its heap has 128 KB free).
+
+**Default builds** unchanged: the default firmware f2 of 648409feb and of
+2e74761b0 (each with the placement commits, empty trees): 16 of 17 loaded
+sections identical, `.flash.appdesc` differs (the git-describe string;
+`logs/cmp-loaded-final.log`); the default device staticlib (`cmpcode.sh`,
+xtensa-esp32 and thumbv7m, separate build directories) against
+gc/device-combined ae4282088: identical after normalization
+(`logs/cmpcode-final.log`). The split is compiled only with
+`TOIT_SANDBOX_RUST_GC_GEN`; the Kconfig default changed only under
+`TOIT_SANDBOX_RUST_GC_EXPERIMENT`.
+
+**Checks** (logs named by the commit in the artifacts directory): the
+review's mutants and properties (DENSE.md 10.2) at d57792ef4: fast tier
+with mutants of `gen-glue` (the split families included), `gc-rebuild`,
+`heap-quota-rust-gen`: failures 0, no verdict 0 each;
+`device-mc-check.sh`, `mc-pitfall-check.sh`, `counter-access-check.sh`,
+`render.sh --check` ok, epoch 1a26eb71 recorded; `mutation-check.sh` no
+coverage gap (its 85 problems: kills of other families' mutants not run in
+this checkout, none of the split families'). Host ctests at 2e74761b0
+(the cap at 50) with X = 25, aging 25, verify mode: the sandbox set
+232/232 in rust-minor-evacuate-all and rust-minor-sweep-all, minor-test
+32/32 (the two new X = 30 tests included).
+
+
+**Boards and coordination.** e1 and the C6 `...5959032636` only (e2 and
+the USB-JTAG C6 were not connected), each capture under an
+`~/tmp/esp32-use` lease as owner `agent2-split` (claimed per capture,
+renewed every 2 minutes by a heartbeat tied to a marker file, released at
+the capture's end), with the started / still / finished lines in
+`~/tmp/esp32-use2.txt`; `guard.sh` (allow-list, chip type, MAC) before
+every flash; a full erase before every flash; no WiFi, no BLE, no flash
+read. Left erased (erase-flash under the lease, chip and MAC
+checked, no read): the C6 at 13:45 UTC, e1 at 14:34 UTC; no lease held at
+the end. `~/tmp/esp32-use1.txt` (the other agent) showed no board use
+today (its last line is of 2026-12-16). The other attached serial devices
+were not touched.
+

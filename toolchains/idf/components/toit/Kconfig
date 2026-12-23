@@ -742,7 +742,7 @@ menu "Toit"
 
     config TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV
         string "EXPERIMENTAL: the collector and its knobs (hosts' TOIT_SANDBOX_GC* variables)"
-        default "TOIT_SANDBOX_GC=rust-minor-evacuate-all TOIT_SANDBOX_GC_YOUNG_KB=0 TOIT_SANDBOX_GC_AGE_PCT=25 TOIT_SANDBOX_GC_WASTE_TAILS=2 TOIT_SANDBOX_GC_GEN_ROOM=256 TOIT_SANDBOX_GC_YOUNG_EXT=1 TOIT_SANDBOX_GC_YOUNG_MIN_KB=8 TOIT_SANDBOX_GC_YOUNG_DIV=2 TOIT_SANDBOX_GC_YOUNG_MAX_KB=32 TOIT_SANDBOX_GC_TRUSTED_ROOM_SYSTEM=0 TOIT_SANDBOX_GC_GEN_TABLES_FREE=2 TOIT_SANDBOX_GC_YOUNG_LIMIT=2 TOIT_SANDBOX_GC_YOUNG_TRUSTED=1 TOIT_SANDBOX_GC_BOUND_RULE=1"
+        default "TOIT_SANDBOX_GC=rust-minor-evacuate-all TOIT_SANDBOX_GC_YOUNG_KB=0 TOIT_SANDBOX_GC_AGE_PCT=25 TOIT_SANDBOX_GC_WASTE_TAILS=2 TOIT_SANDBOX_GC_GEN_ROOM=256 TOIT_SANDBOX_GC_YOUNG_EXT=1 TOIT_SANDBOX_GC_YOUNG_MIN_KB=8 TOIT_SANDBOX_GC_YOUNG_DIV=2 TOIT_SANDBOX_GC_YOUNG_MAX_KB=32 TOIT_SANDBOX_GC_TRUSTED_ROOM_SYSTEM=0 TOIT_SANDBOX_GC_GEN_TABLES_FREE=2 TOIT_SANDBOX_GC_YOUNG_LIMIT=2 TOIT_SANDBOX_GC_YOUNG_TRUSTED=1 TOIT_SANDBOX_GC_BOUND_RULE=1 TOIT_SANDBOX_GC_SPLIT=25"
         depends on TOIT_SANDBOX_RUST_GC_EXPERIMENT
         help
             Space-separated NAME=VALUE words that the glue
@@ -758,7 +758,10 @@ menu "Toit"
             tails counted as waste for the system process only (its heap
             gets the bound rule only while the waste rule counts its
             tails, i.e. generations are active for it; otherwise it keeps
-            rule 0, every bound compacts).
+            rule 0, every bound compacts), and split promotion at 25 %
+            (TOIT_SANDBOX_GC_SPLIT=25, stage 14: the last kept page of a
+            minor collection stays young when it is filled below a quarter,
+            the other kept pages are promoted).
 
     config TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES
         string "EXPERIMENTAL: the proved collector's speed features (crate features)"

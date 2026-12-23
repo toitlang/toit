@@ -435,6 +435,24 @@ class TwoSpaceHeap {
   bool rust_gen_age(Chunk** young, const uword* tused, uword nf, uword tn);
   uword rust_gen_aged_ = 0;            // Minors that kept their survivors young.
   uint64 rust_gen_aged_bytes_ = 0;
+  // Split promotion (TOIT_SANDBOX_GC_SPLIT, off by default; verified/gc/
+  // DENSE.md, PROPOSED: T1/T2 change with it, DENSE.md section 7): whether a
+  // minor collection that kept [tn] young pages, the last with [used] words,
+  // keeps that last page young and promotes the others; after such a
+  // collection (the old pages' card bytes cleared as [keep] allows, the
+  // promoted pages recorded as old pages with every card byte set, the page
+  // list rebuilt, the young pages past the kept ones freed, the window opened
+  // at the last kept page's top) the bytes promoted. [osorted] are the old
+  // pages' starts before the collection, sorted, [keep] one byte each (non-zero:
+  // the page keeps its card bytes); [dirty] counts the old pages cleared.
+  static bool rust_gen_split_wanted(uword tn, uword used);
+  uword rust_gen_split(Chunk** young, const uword* tused, uword nf, uword tn, const uword* osorted, const uint8* keep,
+                       uword* dirty);
+  // Sets every card byte of [chunk] (its own, GcMetadata).
+  static void rust_gen_set_cards(Chunk* chunk);
+  uword rust_gen_split_count_ = 0;      // Minors that split (promoted all kept pages but the last).
+  uint64 rust_gen_split_young_ = 0;     // Of them: the bytes kept young on the last page.
+  uint64 rust_gen_promoted_pages_ = 0;  // Minors: pages that became old pages.
   // Clears the card bytes of [chunk] (its own, GcMetadata).
   static bool rust_gen_clear_cards(Chunk* chunk, bool only_if_dirty);
   // Statistics (GCGEN2 line).
