@@ -236,8 +236,11 @@ class EthernetServiceProvider extends EthernetServiceProviderBase_:
     unreachable
 
   connect client/int -> List:
-    state_.up: EthernetModule_ this create-resource-group_
+    module := (state_.up: EthernetModule_ this create-resource-group_) as EthernetModule_
     try:
+      // The link can be lost before the resource exists. The client would never
+      // hear about it. Nothing yields between this check and the creation.
+      if module.is-closed: throw "CONNECT_FAILED"
       resource := NetworkResource this client state_ --notifiable
       return [
         resource.serialize-for-rpc,
@@ -292,6 +295,9 @@ class EthernetModule_ implements NetworkModule:
 
   constructor .service create-resource-group/Lambda:
     resource-group_ = create-resource-group.call
+
+  is-closed -> bool:
+    return resource-group_ == null
 
   address -> net.IpAddress:
     if not address_: throw "NETWORK_CLOSED"
