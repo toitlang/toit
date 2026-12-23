@@ -98,6 +98,8 @@ decode bytes/ByteArray [--on-error] -> any:
 Decodes the $bytes, which is a ByteArray in single document YAML format.
 The result is null, or an instance of int, bool, float, string, List, or Map.
   The list elements and map values will also be one of these types.
+If an alias refers to a list or map, then the result contains the same instance
+  multiple times.
 */
 decode bytes/ByteArray [--if-error] -> any:
   return decode_ bytes --if-error=if-error
