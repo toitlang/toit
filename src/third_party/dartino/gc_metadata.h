@@ -206,18 +206,31 @@ class GcMetadata {
     return (reinterpret_cast<uword>(object) >> WORD_SHIFT) & 31;
   }
 
-  static INLINE uword* cumulative_mark_bits_for(HeapObject* object) {
-    uword address = reinterpret_cast<uword>(object);
-    ASSERT(in_metadata_range(address));
-    uword result = (singleton_.cumulative_mark_bits_bias_ +
-                    (address >> CUMULATIVE_MARK_BITS_SHIFT)) &
-                   ~(sizeof(uword) - 1);
-    return reinterpret_cast<uword*>(result);
+  // Destination of an object that starts at the start of the given line. See
+  // calculate_object_destinations.
+  static INLINE uword line_destination(uword line) {
+    ASSERT(in_metadata_range(line));
+#ifdef TOIT_ESP32
+    if (singleton_.short_destinations_ != null) {
+      uword index = (line - singleton_.lowest_address_) >> CARD_SIZE_LOG_2;
+      return short_destinations_base() + (singleton_.short_destinations_[index] << WORD_SHIFT);
+    }
+#endif
+    return *cumulative_mark_bits_for(line);
   }
 
-  static INLINE uword* cumulative_mark_bits_for(uword address) {
-    ASSERT(in_metadata_range(address));
-    return cumulative_mark_bits_for(reinterpret_cast<HeapObject*>(address));
+  static INLINE void set_line_destination(uword line, uword destination) {
+    ASSERT(in_metadata_range(line));
+#ifdef TOIT_ESP32
+    if (singleton_.short_destinations_ != null) {
+      uword index = (line - singleton_.lowest_address_) >> CARD_SIZE_LOG_2;
+      uword offset = (destination - short_destinations_base()) >> WORD_SHIFT;
+      ASSERT(offset <= 0xffff);
+      singleton_.short_destinations_[index] = offset;
+      return;
+    }
+#endif
+    *cumulative_mark_bits_for(line) = destination;
   }
 
   class Destination {
@@ -399,7 +412,7 @@ class GcMetadata {
         (reinterpret_cast<uword>(pre_compaction) >> WORD_SHIFT) & 31;
     uint32 mask = ~(0xffffffff << word_position);
     uint32 bits = *mark_bits_for(pre_compaction) & mask;
-    uword base = *cumulative_mark_bits_for(pre_compaction);
+    uword base = line_destination(reinterpret_cast<uword>(pre_compaction));
     return base + (Utils::popcount(bits) << WORD_SHIFT);
   }
 
@@ -478,6 +491,25 @@ class GcMetadata {
 
   void set_up_singleton();
 
+  static INLINE uword* cumulative_mark_bits_for(uword address) {
+    ASSERT(in_metadata_range(address));
+    uword result = (singleton_.cumulative_mark_bits_bias_ +
+                    (address >> CUMULATIVE_MARK_BITS_SHIFT)) &
+                   ~(sizeof(uword) - 1);
+    return reinterpret_cast<uword*>(result);
+  }
+
+#ifdef TOIT_ESP32
+  // The largest heap area for which the destinations fit in 16 bits. The
+  // destination of a line can be up to one line below the start of a chunk,
+  // if the line starts with the tail of an object that moved to another chunk.
+  static const uword MAX_SHORT_DESTINATIONS_EXTENT = (WORD_SIZE << 16) - CARD_SIZE;
+
+  static INLINE uword short_destinations_base() {
+    return singleton_.lowest_address_ - CARD_SIZE;
+  }
+#endif
+
   static void slow_mark(HeapObject* object, uword size);
   static uword end_of_destination_of_last_live_object_starting_before(
       Program* program, uword line, uword limit, uword* src_end_return = null);
@@ -497,6 +529,11 @@ class GcMetadata {
   uint8_t* mark_stack_overflow_bits_;
   uint8_t* page_type_bytes_;
   uword* cumulative_mark_bit_counts_;
+#ifdef TOIT_ESP32
+  // Used instead of cumulative_mark_bit_counts_ if the heap area is small.
+  // Contains word offsets from short_destinations_base().
+  uint16* short_destinations_ = null;
+#endif
   uword starts_bias_;
   uword remembered_set_bias_;
   uword mark_bits_bias_;
