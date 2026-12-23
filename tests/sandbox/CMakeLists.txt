@@ -514,13 +514,20 @@ add_test(
 # The chain is a million live objects. A build with the proved collector
 # (or the C++ prototypes, TOIT_SANDBOX_GC_PROTOTYPES) may run it in verify
 # mode (TOIT_SANDBOX_GC_VERIFY=1 from the caller's environment, as in
-# check.sh --only rust-gc-all and the integration runs): every collection
-# then walks the whole old space, so the run time grows with the square of
-# the chain (rust-minor-evacuate-all: 10 s for 250000, 35 s for 500000,
-# 75-164 s for 1000000 depending on the load) while the collector itself
-# takes 2 s. The 600 s cap is for that mode; other builds keep 120 s.
+# check.sh --only rust-gc-all and the integration runs): every minor
+# collection's checks then walk the whole old space (the remembered-set
+# check before it once, about a fifth of the time; the tiling, reference
+# and reachability checks after it several times, about four fifths:
+# SandboxRustCollector::verify_old_cards, verify_minor_after). The number
+# of minor collections and the old space both grow with the chain, so the
+# run time grows with its square (rust-minor-evacuate-all at load 55: 5 s
+# in 495 minor collections for 125000, 19 s in 999 for 250000, 64 s in 1750
+# for 500000; without verify 0.1 s, 0.3 s and 0.8 s). No single check is
+# quadratic, and a check of a part of the heap would miss what the mode is
+# for. 1000000 took up to 597 s in an integration run on the loaded
+# machine: the cap is three times that; other builds keep 120 s.
 if (TOIT_SANDBOX_RUST_GC_ENABLED OR TOIT_SANDBOX_GC_PROTOTYPES)
-  set_tests_properties(tests/sandbox/cli/large-array-chain-snapshot PROPERTIES TIMEOUT 600)
+  set_tests_properties(tests/sandbox/cli/large-array-chain-snapshot PROPERTIES TIMEOUT 1800)
 else()
   set_tests_properties(tests/sandbox/cli/large-array-chain-snapshot PROPERTIES TIMEOUT 120)
 endif()
