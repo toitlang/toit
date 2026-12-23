@@ -24,6 +24,7 @@ main:
   test-reserved
   test-indented-block
   test-implicit-key
+  test-colon-in-plain-scalar
 
 test-stringify:
   expect-equals "testing" (yaml.stringify "testing")
@@ -649,3 +650,11 @@ test-implicit-key:
   expect-structural-equals {
     "foo/{bar}": "the '{' and '}' is valid in an implicit key."
   } result
+
+/// A ':' is part of a plain scalar if it is followed by a non-space character.
+test-colon-in-plain-scalar:
+  expect-structural-equals { "a": "b:c" } (yaml.parse "a: b:c")
+  expect-structural-equals { "a": "b :cd" } (yaml.parse "a: b\n  :cd")
+  expect-structural-equals { "a": "b ::cd" } (yaml.parse "a: b\n  ::cd")
+  expect-structural-equals { "a:": "b" } (yaml.parse "a:: b")
+  expect-structural-equals { "a:": "b" } (yaml.parse "{a:: b}")

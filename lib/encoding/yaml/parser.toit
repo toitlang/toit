@@ -221,7 +221,9 @@ abstract class PegParserBase_:
     null and false are considered false values, everything else is true.
   */
   lookahead [block] -> bool:
-    result := try-parse block
+    rollback-mark := mark
+    result := block.call
+    rollback rollback-mark
     return not (not result) // Boolify the result.
 
   /**
