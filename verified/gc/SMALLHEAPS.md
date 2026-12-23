@@ -1916,6 +1916,9 @@ within the glue savings of (e).
    minor collections are too high by that much. Not re-measured here except
    for the small-heap set.
 7. Real-device confirmation on an ESP32 (this study is a host proxy).
-8. The debug configuration of the sandbox copying heap does not run (5.8:
-   `SemiSpace::flush` and `SemiSpace::used` assertions); fixing it would let
-   the `-Xshrink_stacks_a_lot` paths be tested.
+8. Done (branch fix/gen-debug-build): the debug configuration runs (the
+   assertions of `SemiSpace::flush` and `Space::size` admit the copying
+   heap); minor-test `shrink` with `-Xshrink_stacks_a_lot` in a
+   `TOIT_DEBUG` build (a release build ignores the flag) runs in-place
+   shrinks of 5.6/5.8 in the minor mode, with aging and in the combined
+   modes. Run by hand, not in the gate (docs/sandbox-guarantee.md 2.8 (d)).

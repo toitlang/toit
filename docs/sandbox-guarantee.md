@@ -2451,7 +2451,7 @@ assumed; what backs it; for what is UNPROVED, its proof plan.
 | H-ROOTS-T (T1, case T) | for a trusted heap: no C++ reference into the heap outside the enumerated roots, the program heap refers to no process object, the heap is well formed between collections, the collector has exclusive access | tested: the verify mode's whole-heap checks after every collection; not argued beyond untrusted heaps | UNPROVED. Plan: an inventory of every C++ reference trusted code holds (like gc/TRUSTED.md section 5); a proof is large |
 | H-CARDS-U (T1 E7) | (a) a store by the VM's C++ outside the verified core, or by one of the 150 primitives, that puts a reference into an existing object marks its header's card; (b) a stack stops running only with its card marked; (c) no non-zero card byte of an old page becomes zero between collections | the primitives: `[prim_cards]` (97 VeriFast proofs, 11 bounded ESBMC jobs, 42 Rust ports on the verified loop; section 2.4); the VM's own stores and (b), (c): reviewed (the store-path table, verified/gc/SMALLHEAPS.md 5.10); the verify mode checks the remembered set before every minor collection in the tests | UNPROVED for the VM's stores and beyond the 11 jobs' bounds. Plan: VeriFast renderings of the 11 ESBMC primitives and of the store sites; medium |
 | H-CARDS-T (T1 E7, case T) | the trusted-only primitives and the trusted services' C++ keep (a) and (c) of H-CARDS-U, and nothing writes a reference to a process object into the program heap (with `TOIT_TRUSTED_CHECKED_LOOP`, hosts: also the 42 ports' C++ bodies) | reviewed: a sample of 11 stores; the verify mode's card check in the tests | UNPROVED. Plan: the per-primitive card proofs of `[prim_cards]` extended to about 900 more primitives and the services' C++; large |
-| E6, the old pages (T1) | the old-space tables (`otab`, `oused`, `cdtab`) describe the old pages; old objects do not change size in place and the C++ writes no word of an old page outside an object (E6 (ii)) | `octx_ok` run-time checked (`gentry::check_octx`); the tables' contents model-checked, bounded (`gen-glue-old-tables`, from the records `rust_gen_relink` and `rust_gen_after_full` write: `gen-glue-relink`, `gen-glue-full`); E6 (ii) and the pages' distinctness reviewed | UNPROVED beyond the jobs' bounds and for E6 (ii). Plan: unbounded renderings of the glue; for E6 (ii) a gate that lists every writer of header, length and stack-top words, medium |
+| E6, the old pages (T1) | the old-space tables (`otab`, `oused`, `cdtab`) describe the old pages; old objects do not change size in place and the C++ writes no word of an old page outside an object (E6 (ii)) | `octx_ok` run-time checked (`gentry::check_octx`); the tables' contents model-checked, bounded (`gen-glue-old-tables`, from the records `rust_gen_relink` and `rust_gen_after_full` write: `gen-glue-relink`, `gen-glue-full`); E6 (ii): the writers of header, length, stack-top and filler words gated (`size-writers`: every writer by name, each with its reviewed reason), its debug exception tested by hand, not in the gate (a 64-bit `TOIT_DEBUG` host build, `-Xshrink_stacks_a_lot`, minor-test `shrink` in the verify mode; item (d)); the pages' distinctness reviewed | UNPROVED beyond the jobs' bounds; E6 (ii) reviewed over the gate's list (writes not through the listed names: memory safety). Plan: unbounded renderings of the glue, medium |
 | T2, `sandbox_gc_minor_verdicts` | what the C++ does with a minor collection's results: the page list, the old records, the card clearing, the verdicts, the window | model-checked, bounded (the `gen-glue-*` jobs: at most 3 pages; 1 registered, 1 queued, 2 VM finalizer nodes); reviewed beyond the bounds | UNPROVED beyond the bounds; `gen-glue-apply/LP64` and `gen-glue-nodes` (slow tier) pending, below. Plan: unbounded VeriFast renderings of the about 14 glue functions |
 | The policy obligation ("full collection owed", `rust_gen_full_next_`) | set whenever an old page's tail is reopened, when the system heap refuses a page, and by the "freed too little" knob (off by default); cleared only by a full collection that ran; a minor collection runs only when it is clear | run-time check (`collect_minor` refuses unless allowed); model-checked: setting in `copying_allocate_slow` (`heap-quota-rust-gen-grow`, from H-GEN-FRESH states), clearing (`gen-glue-skipped`, `gen-glue-full`); its persistence and the other places that set it reviewed | UNPROVED: the persistence. Plan: a model-checker job over `TwoSpaceHeap::collect`; medium |
 | `Heap::set_word` (verified core) | its `external_body` contract: the store and the card mark, nothing else changes | the body (one store, one card byte) reviewed; that its ensures imply `Heap::inv`'s remembered-set clause proved (`view::lemma_set_word_rs`); only the checked loop calls it (trusted programs, `TOIT_TRUSTED_CHECKED_LOOP`, hosts; not built on devices) | UNPROVED: that `obj` and `v` are values of the model rests on the checked loop's operand-stack integrity (reviewed, ASan runs). Plan: verifying the checked loop; large |
@@ -2499,14 +2499,32 @@ What is UNPROVED in these texts, each with its plan:
   after a sweep, `heap-quota-rust-*` in the combined mode, a
   counter-access configuration with both options), and a memory-link
   lemma as for the compaction; small to medium.
-* (d) **Debug builds of the generational heap cannot run** (pre-existing
-  `SemiSpace::flush` and `SemiSpace::used` assertions in the shared
-  semispace code), so the exception of T1 E6 (ii) in the debug
-  configuration (`TOIT_DEBUG` with `-Xshrink_stacks_a_lot`, which shrinks
-  old stacks in place in the verify walk) is untested. Plan: fix the debug
-  configuration of the sandbox copying heap so that those paths run in
-  the tests (SMALLHEAPS.md section 7, "What remains", item 8), and the gate
-  over the writers of header, length and stack-top words of E6 (ii).
+* (d) **The writers of E6 (ii) are gated, not proved.** The debug
+  configuration of the generational heap runs (branch fix/gen-debug-build:
+  the shared semispace code's `SemiSpace::flush` and `Space::size`
+  assertions now admit the copying heap's closed window and its many
+  pages; assertion-only, release object code unchanged by the author's
+  comparison). Run by hand in round 4a (2026-12-23), in a 64-bit host
+  `TOIT_DEBUG` build: the sandbox ctests pass, 264 of 264 each, in the
+  default mode and, with the verify mode on, in `rust-minor-sweep-all` and
+  `rust-minor-evacuate-all`. No gate runs the ctests of a `TOIT_DEBUG`
+  build, and the other generational modes, 32-bit words and 4 KB pages had
+  no such run. Among those tests is minor-test's mode `shrink`, run with
+  `-Xshrink_stacks_a_lot` (a release build ignores the flag), in which
+  verify walks shrink stacks in place (the exception of T1 E6 (ii)):
+  observed in `verify_minor_before` (a suspended task's stack),
+  `verify_minor_after` and a full collection's `verify_sweep`; not observed
+  in `verify_and_poison` (reviewed). The old pages' tiling and the
+  remembered set hold at every later check. The gate `size-writers`
+  (`verified/cxx/annotated/size-writer-check.sh`, table
+  `size-writers.txt`) lists every C++ writer, by name, of a header word, an
+  array's, byte array's or string's length, a stack's length or top and a
+  one-word filler's header, each with why it cannot change an old
+  object's size in place or that it is the debug exception; a new writer
+  fails. It parses the host and device configurations, not a `TOIT_DEBUG`
+  one. What it does not see: writes not through those names (raw
+  `uword*` stores, memcpy over objects): memory safety and review. Plan:
+  none beyond the gate; the reasons stay reviewed.
 * (e) **Slow-tier model-checker verdicts pending.** A run of 2026-12-18
   on commit d47f4ebe4 is in progress
   (`opentoit-sandbox-artifacts/consolidated-slow/logs/slow.log`). As of

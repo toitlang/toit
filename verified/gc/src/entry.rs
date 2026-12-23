@@ -472,9 +472,11 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///     with the kept young pages appended, from the old pages' tiling before it, `minor_done` and
 ///     the write-back's frame) (after a minor collection that kept its page young, the old
 ///     pages alone, with their used words, objects, places and sizes, and the words between objects
-///     as after the write-back: `gage::theorem_old_tiled_aging` [proved]; in the debug configuration
-///     of (ii) the verify walk after the write-back may shrink the running stack; the tiling then
-///     rests on (ii)'s argument, not on this theorem) (after a minor collection with the split rule,
+///     as after the write-back: `gage::theorem_old_tiled_aging` [proved]; in the debug
+///     configuration of (ii) the verify walks may shrink stacks in place (the running one after the
+///     write-back, the others before the call, the kept pages' after a full collection); the tiling
+///     then rests on (ii)'s argument, not on this theorem) (after a minor collection with the split
+///     rule,
 ///     the old pages then kept pages `0 .. tn - 2`: `gpart::lemma_split_after` (`split_old_all`)
 ///     [proved]); `tiling::lemma_kept_otiled` after a
 ///     compacting full one; after a sweeping full collection
@@ -508,11 +510,19 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///     reads it again. (ii) No object changes its size in place between collections in this mode
 ///     (stacks are shrunk only by the C++ collectors' root walks, which do not run here; the proved
 ///     collector shrinks them itself), except in a `TOIT_DEBUG` build run with
-///     `-Xshrink_stacks_a_lot` in verify mode: there the verify walk's `roots_do` shrinks old stacks
-///     in place after the old tables were built; the tiling survives, because the shrink fills the
-///     freed words with one-word fillers and moves no header, and the derivation takes the stack as
-///     it is at the call [reviewed; that configuration cannot run today, so this exception is
-///     untested]. (iii) The C++ hands the old pages over in the protocol's order (the previous old
+///     `-Xshrink_stacks_a_lot` in verify mode: there the verify walks' `roots_do` shrink stacks in
+///     place: `verify_minor_before` the old stacks but the running one (after the old tables were
+///     built, before the call), `verify_minor_after` the running stack and the kept pages' stacks
+///     (after the write-back, before the kept pages are recorded), and after a full collection
+///     `verify_and_poison` and `verify_sweep` the kept pages' stacks (before `rust_gen_after_full`
+///     records them); the tiling survives and the tables stay right, because the shrink fills the
+///     freed words with one-word fillers, moves no header and changes no page's used words, and the
+///     derivation takes the stack as it is at the call [reviewed; tested by hand, not in the gate,
+///     for the shrinks in `verify_minor_before`, `verify_minor_after` and `verify_sweep` (not
+///     observed in `verify_and_poison`): minor-test `shrink` in a 64-bit `TOIT_DEBUG` host build,
+///     the verify mode's checks of tiling and remembered set; the writers of these words are gated:
+///     `size-writers`]. (iii) The C++ hands the old pages over in the protocol's order (the
+///     previous old
 ///     pages, then the kept young pages in table order (with aging: the previous old pages only; with
 ///     the split rule: the previous old pages, then the kept young pages but the last)) with the used
 ///     words the collection returned (with aging: those it was handed, unchanged [model-checked:
