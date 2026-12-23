@@ -1,0 +1,17 @@
+== package.yaml
+environment:
+  sdk: "2.0.0-alpha.30"
+dependencies:
+  local:
+    path: local
+==================
+OK
+[pkg, install, --recompute]
+==================
+== package.lock
+sdk: ^2.0.0-alpha.30
+prefixes:
+  local: local
+packages:
+  local:
+    path: local

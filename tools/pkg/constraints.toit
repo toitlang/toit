@@ -117,18 +117,29 @@ class Constraint:
     return hash-code_
 
   /**
+  Whether the constraint has a minimum version.
+
+  See $to-min-version.
+  */
+  has-min-version -> bool:
+    return simple-constraints.any: | constraint/SimpleConstraint |
+      constraint.comparator == ">=" or constraint.comparator == "="
+
+  /**
   Returns the minimum version that satisfies the constraint.
 
-  This constraint must be of the form `">=x.y.z,<a.b.c"` in which case
-    it returns `x.y.z`.
+  This constraint must have a lower bound that is included in the range. For
+    example, `"^x.y.z"`, `">=x.y.z"`, or `">=x.y.z,<a.b.c"`, in which case it
+    returns `x.y.z`.
   */
   to-min-version -> SemanticVersion:
-    if simple-constraints.size != 2 or
-        (simple-constraints[0] as SimpleConstraint).comparator != ">=" or
-        (simple-constraints[1] as SimpleConstraint).comparator != "<":
-      throw "Unexpected SDK constraint"
-    simple/SimpleConstraint := simple-constraints[0]
-    return simple.constraint-version
+    result/SemanticVersion? := null
+    simple-constraints.do: | constraint/SimpleConstraint |
+      if constraint.comparator == ">=" or constraint.comparator == "=":
+        version := constraint.constraint-version
+        if not result or version > result: result = version
+    if not result: throw "Constraint without minimum version: $source"
+    return result
 
 class SimpleConstraint:
   comparator/string
