@@ -71,10 +71,26 @@ class FlashBucket:
       cache-allocation_ = allocation
       cache-sequence_ = decode-sequence_ allocation.metadata
       pages := flash-get-all-pages_ allocation.offset
-      entries := assets.decode pages[FLASH-ALLOCATION-HEADER-SIZE..]
-      // The found entry values point into flash. Copy them to RAM before the
-      // currently cached allocation can be freed.
-      cache-entries_ = entries.map: | key value | value.copy
+      entries/Map? := null
+      // If the contents are damaged, then the bucket is treated as empty. Otherwise
+      // it could never be used again. The next update replaces the allocation.
+      catch --trace --unwind=(: not is-damage_ it):
+        entries = assets.decode pages[FLASH-ALLOCATION-HEADER-SIZE..]
+      if entries:
+        // The found entry values point into flash. Copy them to RAM before the
+        // currently cached allocation can be freed.
+        cache-entries_ = entries.map: | key value | value.copy
+
+  /**
+  Whether the $error of decoding a bucket is caused by its contents.
+
+  Other errors, like a lack of memory, must not make a bucket look empty: the
+    next update would then drop its entries.
+  */
+  static is-damage_ error/any -> bool:
+    return error == "OUT_OF_BOUNDS"
+        or error == "ILLEGAL_UTF_8"
+        or error is string and error.starts-with "cannot decode assets"
 
   constructor root/string --registry/FlashRegistry:
     instance := instances_.get root --init=:

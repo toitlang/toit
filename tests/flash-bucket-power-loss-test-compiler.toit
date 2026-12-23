@@ -46,6 +46,8 @@ main args:
     test-power-loss flash run
     file.delete flash
     test-remove flash run
+    file.delete flash
+    test-damaged flash run
   finally:
     directory.rmdir --recursive dir
 
@@ -70,6 +72,31 @@ test-remove flash/string [run]:
 
   expect-equals "value=null" (run.call ["remove"])
   expect-equals "value=null" (run.call ["get"])
+
+/** A damaged bucket is empty, but can still be used. */
+test-damaged flash/string [run]:
+  // The offsets of the marker, and of the size of the first key.
+  [0, 8].do: | content-offset/int |
+    expect-equals "value=1" (run.call ["set", "1"])
+    damage-bucket flash content-offset
+    expect ((run.call ["get"]).ends-with "value=null")
+    expect ((run.call ["set", "2"]).ends-with "value=2")
+    expect-equals "value=2" (run.call ["get"])
+
+/** Flips a bit in the contents of the only allocation. */
+damage-bucket flash/string content-offset/int:
+  HEADER-SIZE ::= 48
+  pages := read-pages flash
+  // Pages that were never used contain zeros.
+  used := pages.filter: | page/ByteArray | page.any: it != 0xff and it != 0
+  expect-equals 1 used.size
+  // The highest bit of the 32-bit word.
+  used[0][HEADER-SIZE + content-offset + 3] ^= 0x80
+  stream := file.Stream.for-write flash
+  try:
+    pages.do: stream.out.write it
+  finally:
+    stream.close
 
 read-pages flash/string -> List:
   stream := file.Stream.for-read flash
