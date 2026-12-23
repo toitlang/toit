@@ -389,6 +389,13 @@ spawn device_mutant gc-pages-esp32-no-reserve device_page_backend src/os_esp32.c
   "    if (free < size + SYSTEM_HEAP_RESERVE) return null;" \
   "    if (free < size) return null;" \
   device_page_backend esp32
+# With the heap in external memory every page is refused, the allocator
+# never called: "always request a page of external memory".
+spawn device_mutant gc-pages-esp32-external-refused device_page_backend src/os_esp32.cc \
+  "always request a page of external memory" \
+  $'  HeapTagScope scope(ITERATE_CUSTOM_TAGS + TOIT_HEAP_MALLOC_TAG);\n  void* allocation = heap_caps_aligned_alloc(' \
+  $'  if (use_spiram_for_heap()) return null;\n  HeapTagScope scope(ITERATE_CUSTOM_TAGS + TOIT_HEAP_MALLOC_TAG);\n  void* allocation = heap_caps_aligned_alloc(' \
+  device_page_backend esp32
 
 # ec618-thread-map (ESBMC): the interrupt mask guard restores the interrupt
 # state before its closing barrier: "barrier inside masked section".

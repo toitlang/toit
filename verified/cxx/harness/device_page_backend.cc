@@ -146,6 +146,7 @@ int main() {
               "request every page that leaves the reserve free");
   bool refused = page_calls == 0;
   CXXV_ASSERT(!refused || (pages == nullptr && tag == initial_tag), "a refused page is null and leaves the tag");
+  CXXV_ASSERT(!heap_external || page_calls == 1, "always request a page of external memory");
   if (refused) return 0;
 #endif
   CXXV_ASSERT(page_calls == 1 && tag == initial_tag && pages == page_result,
