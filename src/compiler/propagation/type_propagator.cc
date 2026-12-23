@@ -899,13 +899,16 @@ bool TypePropagator::handle_typecheck_result(TypeScope* scope, uint8* site, bool
   } else {
     ASSERT(can_fail);
     stack->push_bool_specific(program(), false);
-    if (as_check) {
+  }
+  output(site)->type().add_all(stack->local(0), words_per_type());
+  if (as_check) {
+    stack->pop();
+    if (can_fail) {
+      // The check throws when it fails, even if it can also succeed.
       ensure_as_check_failure();
       scope->throw_maybe();
     }
   }
-  output(site)->type().add_all(stack->local(0), words_per_type());
-  if (as_check) stack->pop();
   return can_succeed;
 }
 
