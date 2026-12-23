@@ -75,7 +75,7 @@ Object* return_open_error(Process* process, int err) {
   if (err == EPERM || err == EACCES || err == EROFS) FAIL(PERMISSION_DENIED);
   if (err == EDQUOT || err == EMFILE || err == ENFILE || err == ENOSPC) FAIL(QUOTA_EXCEEDED);
   if (err == EEXIST) FAIL(ALREADY_EXISTS);
-  if (err == EINVAL || err == EISDIR || err == ENAMETOOLONG) FAIL(INVALID_ARGUMENT);
+  if (err == EINVAL || err == EISDIR || err == ENAMETOOLONG || err == ENXIO) FAIL(INVALID_ARGUMENT);
   if (err == ENODEV || err == ENOENT || err == ENOTDIR) FAIL(FILE_NOT_FOUND);
   if (err == ENOMEM) FAIL(MALLOC_FAILED);
   FAIL(ERROR);
@@ -150,6 +150,11 @@ PRIMITIVE(open) {
   if ((flags & FILE_APPEND) != 0) os_flags |= O_APPEND;
   if ((flags & FILE_CREAT) != 0) os_flags |= O_CREAT;
   if ((flags & FILE_TRUNC) != 0) os_flags |= O_TRUNC;
+#ifndef TOIT_FREERTOS
+  // Opening a FIFO or a device can block until there is another end.  We only
+  // reject these after opening them.  The flag has no effect on regular files.
+  os_flags |= O_NONBLOCK;
+#endif
   bool is_dev_null = strcmp(pathname, "/dev/null") == 0;
   int fd = FILE_OPEN_(current_dir(process), pathname, os_flags, mode);
   AutoCloser closer(fd);
