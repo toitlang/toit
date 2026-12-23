@@ -27,17 +27,34 @@ main args:
       result = run toit-exe tmp-dir --flag=flag --before="while x == 1:" --count=15_000
       expect-too-big result
 
+      // Loops can be at any position in a method, also when profiling.
+      result = run toit-exe tmp-dir --flag=flag --count=15_000 --after=[
+        "  sum := 0",
+        "  Profiler.install false",
+        "  Profiler.start",
+        "  for i := 0; i < 1_000_000; i++: sum += i",
+        "  Profiler.stop",
+        "  print sum",
+      ]
+      expect-equals 0 result.exit-code
+      expect-equals "499999500000\ndone" result.stdout.trim
+
 expect-too-big result/ForkResult:
   expect-equals 1 result.exit-code
   expect (result.stderr.contains "Too much code in one method")
 
-run toit-exe/ToitExecutable tmp-dir/string --before/string --count/int --flag/string="-O1" -> ForkResult:
+run toit-exe/ToitExecutable tmp-dir/string --count/int -> ForkResult
+    --before/string?=null
+    --after/List=[]
+    --flag/string="-O1":
   lines := [
     "main args:",
     "  x := args.size",
-    "  $before",
   ]
-  count.repeat: lines.add "    foo x"
+  if before: lines.add "  $before"
+  indentation := before ? "    " : "  "
+  count.repeat: lines.add "$(indentation)foo x"
+  lines.add-all after
   lines.add "  print \"done\""
   lines.add "foo x: return x"
   path := "$tmp-dir/big.toit"

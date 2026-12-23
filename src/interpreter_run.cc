@@ -171,11 +171,18 @@ Method Program::find_method(Object* receiver, word offset) {
     }                                                                 \
   }
 
+// Backward branches encode their distance to the entry of the method. Returns
+// null if the distance didn't fit.
+static uint8* header_from_backward_branch(uint8* branch_bcp) {
+  uint16 distance = Utils::read_unaligned_uint16(branch_bcp + 3);
+  return distance == 0xffff ? null : Method::header_from_entry(branch_bcp - distance);
+}
+
 // CHECK_PREEMPT checks for preemption by looking at the watermark.
-#define CHECK_PREEMPT(entry)                                          \
+#define CHECK_PREEMPT(branch_bcp)                                     \
   if (watermark_ == PREEMPTION_MARKER) {                              \
     watermark_ = null;                                                \
-    preemption_method_header_bcp_ = Method::header_from_entry(entry); \
+    preemption_method_header_bcp_ = header_from_backward_branch(branch_bcp); \
     static_assert(FRAME_SIZE == 2, "Unexpected frame size");          \
     PUSH(reinterpret_cast<Object*>(bcp));                             \
     PUSH(program->frame_marker());                                    \
@@ -1030,35 +1037,35 @@ Interpreter::Result Interpreter::run() {
   OPCODE_END();
 
   OPCODE_BEGIN(BRANCH_BACK);
-    uint8* entry = bcp - Utils::read_unaligned_uint16(bcp + 3);
+    uint8* branch_bcp = bcp;
     bcp -= Utils::read_unaligned_uint16(bcp + 1);
-    CHECK_PREEMPT(entry);
+    CHECK_PREEMPT(branch_bcp);
     DISPATCH(0);
   OPCODE_END();
 
   OPCODE_BEGIN(BRANCH_BACK_IF_TRUE);
     if (is_true_value(program, POP())) {
-      uint8* entry = bcp - Utils::read_unaligned_uint16(bcp + 3);
+      uint8* branch_bcp = bcp;
       bcp -= Utils::read_unaligned_uint16(bcp + 1);
-      CHECK_PREEMPT(entry);
+      CHECK_PREEMPT(branch_bcp);
       DISPATCH(0);
     }
   OPCODE_END();
 
   OPCODE_BEGIN(BRANCH_BACK_IF_FALSE);
     if (!is_true_value(program, POP())) {
-      uint8* entry = bcp - Utils::read_unaligned_uint16(bcp + 3);
+      uint8* branch_bcp = bcp;
       bcp -= Utils::read_unaligned_uint16(bcp + 1);
-      CHECK_PREEMPT(entry);
+      CHECK_PREEMPT(branch_bcp);
       DISPATCH(0);
     }
   OPCODE_END();
 
   OPCODE_BEGIN(BRANCH_BACK_IF_NOT_NULL);
     if (POP() != program->null_object()) {
-      uint8* entry = bcp - Utils::read_unaligned_uint16(bcp + 3);
+      uint8* branch_bcp = bcp;
       bcp -= Utils::read_unaligned_uint16(bcp + 1);
-      CHECK_PREEMPT(entry);
+      CHECK_PREEMPT(branch_bcp);
       DISPATCH(0);
     }
   OPCODE_END();

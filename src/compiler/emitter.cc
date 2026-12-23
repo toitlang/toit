@@ -469,12 +469,12 @@ void Emitter::branch(Condition condition, Label* label) {
   if (label->is_bound()) {
     int offset = -(label->position() - position);
     ASSERT(offset >= 0);
-    // Backward branches also encode their own position, which is at least as
-    // big as the offset.
-    if (position > MAX_USHORT_VALUE) has_branch_overflow_ = true;
+    if (offset > MAX_USHORT_VALUE) has_branch_overflow_ = true;
     emit_opcode(op);
     emit_uint16(offset);
-    emit_uint16(position);
+    // The position is only used to find the method for the profiler, so it
+    // doesn't need to fit. The biggest value means that it is unknown.
+    emit_uint16(Utils::min(position, MAX_USHORT_VALUE));
   } else {
     label->use(position, height());
     emit_opcode(op);
