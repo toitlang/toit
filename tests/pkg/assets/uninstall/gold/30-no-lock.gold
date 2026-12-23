@@ -1,0 +1,9 @@
+Aborted
+[pkg, clean]
+Error: Project has no package.lock file. Run 'toit pkg install' first.
+==================
+OK
+[pkg, uninstall, pkg1]
+==================
+== package.yaml
+dependencies: {}

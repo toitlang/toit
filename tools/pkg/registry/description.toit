@@ -94,7 +94,7 @@ class Description:
 
   ref-hash -> string: return content_.get HASH-KEY_
 
-  description -> string: return content_[DESCRIPTION-KEY_]
+  description -> string: return content_.get DESCRIPTION-KEY_ --if-absent=: ""
 
   version -> SemanticVersion:
     if not cached-version_:

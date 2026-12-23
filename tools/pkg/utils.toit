@@ -142,8 +142,11 @@ Makes files below the given $path read-only and directories writable.
 make-files-read-only_ path/string -> none:
   if file.is-directory path:
     stream := directory.DirectoryStream path
-    while child := stream.next:
-      make-files-read-only_ (fs.join path child)
+    try:
+      while child := stream.next:
+        make-files-read-only_ (fs.join path child)
+    finally:
+      stream.close
 
     stat := file.stat path
     if not stat: return
