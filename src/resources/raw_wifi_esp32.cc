@@ -653,6 +653,7 @@ Object* RawWifiResource::init(Process* process, const uint8* ssid, int ssid_leng
     config.ap.pairwise_cipher = WIFI_CIPHER_TYPE_CCMP;
   } else {
     memcpy(config.sta.ssid, ssid, ssid_length);
+    // The driver doesn't need a terminating '\0' if the password fills the field.
     strncpy(char_cast(config.sta.password), password, sizeof(config.sta.password));
     config.sta.channel = channel;
     config.sta.scan_method = channel == 0 ? WIFI_ALL_CHANNEL_SCAN : WIFI_FAST_SCAN;
@@ -741,7 +742,8 @@ PRIMITIVE(open) {
     FAIL(INVALID_ARGUMENT);
   }
   if (!ap && ssid_length != 0 && memchr(ssid.borrowed_address(), 0, ssid_length) != null) FAIL(INVALID_ARGUMENT);
-  if (password_length > 63 || (ap && password_length != 0 && password_length < 8)) FAIL(INVALID_ARGUMENT);
+  // A station password with 64 characters is the key itself, in hexadecimal.
+  if (password_length > (ap ? 63 : 64) || (ap && password_length != 0 && password_length < 8)) FAIL(INVALID_ARGUMENT);
   if (channel < (ap ? 1 : 0) || channel > 14) FAIL(INVALID_ARGUMENT);
   if (frame_capacity < kMinimumFrameCapacity || frame_capacity > kMaximumFrameCapacity) FAIL(INVALID_ARGUMENT);
   if (queue_size < 1 || queue_size > kMaximumQueueSize) FAIL(INVALID_ARGUMENT);
