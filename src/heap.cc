@@ -117,6 +117,7 @@ InitialMemoryManager::~InitialMemoryManager() {
   if (initial_chunk) {
     ObjectMemory::free_chunk(initial_chunk);
   }
+  free(global_variables);
   if (heap_mutex) {
     OS::dispose(heap_mutex);
   }
