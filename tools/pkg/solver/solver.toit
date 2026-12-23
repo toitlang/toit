@@ -52,7 +52,16 @@ class UndoInformation:
   */
   url-major/string? := null
 
-  constructor --.working-queue-size:
+  /**
+  Indexes into the working queue of the earlier decisions that are responsible
+    for the candidates that were rejected so far.
+
+  Only other choices at these entries can lead to a solution, if none of the
+    candidates works out.
+  */
+  conflicts/Set
+
+  constructor --.working-queue-size --.conflicts:
 
 class UndoStack:
   stack_/List ::= []  // Of UndoInformation.
@@ -97,6 +106,19 @@ class SolverState:
   working-queue/List ::= []  // Of PackageDependency.
 
   /**
+  For each entry in the $working-queue the index of the entry that added it.
+
+  The dependencies of the project itself have the index -1.
+  */
+  origins/List ::= []  // Of int.
+
+  /**
+  From url-major to the index of the entry in the $working-queue that
+    chose the version in $packages.
+  */
+  deciders/Map ::= {:}
+
+  /**
   Information necessary to continue exploring all possible packages for
     dependencies.
 
@@ -113,9 +135,13 @@ class SolverState:
 
   /**
   Adds the given $dependencies to the working queue.
+
+  The $origin is the index of the entry that has these dependencies, or -1 for
+    the dependencies of the project.
   */
-  add-dependencies dependencies/List:
+  add-dependencies dependencies/List --origin/int:
     working-queue.add-all dependencies
+    dependencies.size.repeat: origins.add origin
 
   /**
   Builds a solution, using the current state.
@@ -258,8 +284,10 @@ class Solver:
         warn_ "SDK version '$sdk-version' does not satisfy the minimal SDK requirement '^$min-sdk-version'"
         return null
 
-    state_.add-dependencies dependencies
+    state_.add-dependencies dependencies --origin=-1
     working-index := 0
+    // The conflicts of the current entry that are known from earlier attempts.
+    conflicts/Set := {}
 
     // Solving strategy:
     // - The working queue contains dependencies that haven't been solved yet.
@@ -273,29 +301,52 @@ class Solver:
     // - The continuations queue contains the information necessary to test the next
     //   package if we don't find a solution with the current one.
     // - The undo-queue contains the backtracking information.
+    // - If no candidate of an entry works out, we go back to the latest entry that
+    //   is responsible for that. Trying other candidates for the entries in between
+    //   can't help, and would take exponential time.
     while true:
       if working-index >= state_.working-queue.size:
         // We have a solution.
         return state_.build-solution
 
-      if working-index < 0:
-        // No solution was found.
-        return null
-
       entry := state_.working-queue[working-index]
       continuation := state_.continuation-for working-index
       solve-dependency_ entry continuation
+          --working-index=working-index
+          --conflicts=conflicts
           --on-success=: | next-continuation/int undo-information/UndoInformation |
             working-index++
             state_.continuations.push next-continuation
             state_.undos.push undo-information
+            conflicts = {}
           --on-failure=:
-            working-index--
-            if state_.undos.size > 0:
+            back-to := conflicts.reduce --initial=-1: | a b | max a b
+            // If only the dependencies of the project are responsible, then
+            // there is no solution.
+            if back-to < 0: return null
+            while working-index > back-to:
+              working-index--
               undo := state_.undos.pop
               apply-undo_ undo
+              if working-index > back-to:
+                state_.continuations.pop
+              else:
+                conflicts.remove back-to
+                conflicts.add-all undo.conflicts
 
-  solve-dependency_ dependency/PackageDependency index/int  [--on-success] [--on-failure]:
+  /**
+  Finds the next candidate for the given $dependency, starting at $index.
+
+  Adds the indexes of the entries that are responsible for rejected candidates
+    to the given $conflicts.
+  */
+  solve-dependency_ dependency/PackageDependency index/int
+      --working-index/int
+      --conflicts/Set
+      [--on-success]
+      [--on-failure]:
+    // Without the entry that added it, the dependency wouldn't need to be satisfied.
+    conflicts.add state_.origins[working-index]
     url := dependency.url
     available/List := database_.get-solver-packages url
     if available.is-empty:
@@ -325,15 +376,18 @@ class Solver:
       existing := state_.packages.get url-major
       if existing and candidate.version != existing:
         // We only look at the same version as defined by an earlier dependency.
+        conflicts.add state_.deciders[url-major]
         continue
 
       undo := UndoInformation
           --working-queue-size=state_.working-queue.size
+          --conflicts=conflicts
 
       if not existing:
         // First time we set a concrete version for this URL-major.
         state_.packages[url-major] = candidate.version
-        state_.add-dependencies candidate.dependencies
+        state_.deciders[url-major] = working-index
+        state_.add-dependencies candidate.dependencies --origin=working-index
         // If we undo this entry, we have to remove it from the partial solution.
         undo.url-major = url-major
 
@@ -351,9 +405,11 @@ class Solver:
   apply-undo_ undo/UndoInformation:
     if undo.working-queue-size != 0:
       state_.working-queue.resize undo.working-queue-size
+      state_.origins.resize undo.working-queue-size
 
     if undo.url-major:
       state_.packages.remove undo.url-major
+      state_.deciders.remove undo.url-major
 
   warn_ msg/string:
     if printed-errors_.contains msg: return
