@@ -163,6 +163,51 @@ write-file path/string --ui/cli.Ui [block] -> none:
   finally:
     stream.close
 
+/**
+Calls the given $block with a writer for the file at $path.
+
+An existing file is only replaced once the block has written everything. If the
+  program is interrupted or the disk is full, the old contents survive.
+*/
+replace-file path/string --ui/cli.Ui [block] -> none:
+  if not file.is-file path:
+    // A new file, or something like '/dev/stdout'.
+    write-file path --ui=ui block
+    return
+
+  // Renaming would also replace read-only files.
+  exception := catch: (file.Stream path file.WRONLY).close
+  if exception: ui.abort "Failed to open '$path' for writing ($exception)."
+  // If it is a symbolic link, replace the file it points to.
+  target := directory.realpath path
+
+  is-windows := system.platform == system.PLATFORM-WINDOWS
+  unique := "$target.$(%08x random 0x1_0000_0000)"
+  tmp-path := "$(unique).tmp"
+  exception = catch:
+    try:
+      stream := file.Stream.for-write tmp-path
+      try:
+        block.call (io.Writer.adapt stream)
+      finally:
+        stream.close
+      if is-windows:
+        // On Windows, 'rename' doesn't replace existing files.
+        old-path := "$(unique).old"
+        file.rename target old-path
+        try:
+          file.rename tmp-path target
+        finally: | is-exception _ |
+          if is-exception: file.rename old-path target
+        catch: file.delete old-path
+      else:
+        file.chmod tmp-path (file.stat target)[file.ST-MODE]
+        file.rename tmp-path target
+    finally: | is-exception _ |
+      if is-exception: catch: file.delete tmp-path
+  if exception:
+    ui.abort "Failed to write '$path' ($exception). The file was not changed."
+
 main arguments/List:
   firmware-cmd := build-command --legacy-create-layout
   firmware-cmd.run arguments
@@ -2070,7 +2115,7 @@ class Envelope:
         version_ = ENVELOPE-FORMAT-VERSION-ZEPHYR-NRF5340
 
   store path/string --ui/cli.Ui -> none:
-    write-file path --ui=ui: | writer/io.Writer |
+    replace-file path --ui=ui: | writer/io.Writer |
       ar := ar.ArWriter writer
 
       // Add the envelope info entry.
