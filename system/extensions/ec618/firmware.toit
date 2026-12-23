@@ -86,6 +86,11 @@ class FirmwareServiceProvider extends EmbeddedFirmwareServiceProviderBase:
 
   firmware-writer-open client/int from/int to/int -> FirmwareWriter:
     if writer_: throw "ALREADY_IN_USE"
+    // During a trial the inactive slot holds the known-good firmware. If we
+    // overwrite it and the device resets, then the rollback boots an incomplete
+    // image, and nothing gets the device out of that. The update couldn't be
+    // staged anyway before the running firmware is validated.
+    if slot.trial: throw "FIRMWARE_NOT_VALIDATED"
     // Firmware-sector program/erase mode and relocation are global too. Enter
     // program mode before publishing the resource and unwind it if resource
     // construction/registration fails. The modem stays on: with a matched CP
