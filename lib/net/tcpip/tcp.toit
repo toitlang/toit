@@ -857,7 +857,8 @@ class TcpConnection:
       return
     acceptable := segment-acceptable_ segment
     if not acceptable and not at-window-edge_ sequence:
-      send-ack_ now-us
+      if segment.sequence-length > 0: send-ack_ now-us
+      else: challenge-ack_ now-us
       return
     if (flags & wire.FLAG-ACK) == 0: return
     acknowledgment := segment.acknowledgment-number
@@ -879,7 +880,7 @@ class TcpConnection:
       effects.tcp-connected this
     if serial.less send-next_ acknowledgment:
       // Acknowledges data we have not sent yet.
-      send-ack_ now-us
+      challenge-ack_ now-us
       return
     process-ack_ segment acknowledgment now-us effects
     if state == STATE-CLOSED: return
@@ -1326,7 +1327,12 @@ class TcpConnection:
       flight.record-attempt stack_.tx-frame_ (size - ethernet.ETHERNET-HEADER-SIZE) length
     ack-emitted_
 
-  /** Sends an RFC 5961 challenge ACK, rate limited per connection (section 5). */
+  /**
+  Sends an RFC 5961 challenge ACK, rate limited per connection (section 5).
+
+  Without the limit, two sides that disagree about the sequence numbers would
+    answer each other's acknowledgments forever.
+  */
   challenge-ack_ now-us/int -> none:
     if now-us > challenge-refilled-us_:
       refill := (now-us - challenge-refilled-us_) / policy.challenge-ack-refill-us
