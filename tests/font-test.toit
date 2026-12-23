@@ -24,6 +24,7 @@ main:
   test-pixel-width-bad-utf-8
   test-known-text-extents
   test-missing-glyph-substitution
+  test-code-points-after-last-glyph
   test-hash
 
 test-hash:
@@ -155,3 +156,39 @@ test-missing-glyph-substitution:
     sans10.contains -1
   expect-throw "OUT_OF_RANGE":
     sans10.contains 0x110000
+
+/// The width of the replacement for a glyph that isn't in the font.
+REPLACEMENT-WIDTH ::= 16
+
+/**
+Creates a font for the code points 0x00-0x7f that contains only an 'a'.
+The $tail is the data that follows the glyph.
+*/
+font-with-tail tail/ByteArray -> Font:
+  bytes := #[0x97, 0xf0, 0x17, 0x70]  // Magic number.
+      + (ByteArray 4)                 // The length. Set below.
+      + (ByteArray 32)                // No checksum.
+      + #['f', 0, 0, 0, 't', 0x7f, 0, 0, 0]
+      + #[5, 4, 1, 0, 0, 'a', 1, 0]
+      + tail
+  bytes[4] = bytes.size
+  return Font [bytes]
+
+/// The end of a block of glyphs is a single 0xff byte.
+test-code-points-after-last-glyph:
+  font := font-with-tail #[0xff]
+  expect-equals 5 (font.pixel-width "a")
+  // In the same section as the last glyph.
+  expect-equals REPLACEMENT-WIDTH (font.pixel-width "b")
+  // In a later section.
+  expect-equals REPLACEMENT-WIDTH (font.pixel-width "p")
+
+  // Bytes that follow the end marker aren't a glyph.
+  font = font-with-tail #[0xff, 1, 1, 0, 0, 'p', 1, 0, 0xff]
+  expect-equals 5 (font.pixel-width "a")
+  expect-equals REPLACEMENT-WIDTH (font.pixel-width "p")
+  expect-not (font.contains 'p')
+
+  // Bytes that follow the end marker aren't another end marker either.
+  font = font-with-tail #[0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+  expect-equals REPLACEMENT-WIDTH (font.pixel-width "p")
