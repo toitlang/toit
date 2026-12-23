@@ -85,7 +85,8 @@ class Client:
 
   stream-end token/Token -> none:
     logger_.debug "stream ended"
-    sessions_.leave token
+    pending := sessions_.leave token
+    if pending and pending.message: discard-payload_ pending.message
 
   oneway msg/Message -> none:
     logger_.debug "sending oneway request" --tags={"path": msg.path}
@@ -157,13 +158,24 @@ class Client:
   stream_ msg/Message --token-id=null --use-max-progress-delay=true [on-message]:
     token := stream-start --token-id=token-id
     msg.token = token
+    reply/Message? := null
     try:
       send_ msg
       while true:
-        reply := read-response_ token --use-max-progress-delay=use-max-progress-delay
+        reply = read-response_ token --use-max-progress-delay=use-max-progress-delay
         on-message.call reply
-    finally:
+    finally: | is-exception _ |
+      if is-exception and reply: discard-payload_ reply
       stream-end token
+
+  /**
+  Discards the payload of a $message that nobody is going to read.
+
+  The transport can't deliver other messages until the payload has been read.
+  */
+  discard-payload_ message/Message -> none:
+    // If the transport is closed, then there isn't anything to discard.
+    catch: if message.payload: message.payload.drain
 
   read-response_ token/Token --use-max-progress-delay=true -> Message:
     // If enabled, cap the delay between each response.
@@ -204,15 +216,24 @@ monitor Sessions_:
 
   sequence-number_ := 0
 
+  /// The error for all sessions, once the client is closed.
+  closed-error_ := null
+
   enter token:
     sessions_.update token --if-absent=null: throw "INVALID_TOKEN"
 
-  leave token:
+  /** Ends the session. Returns the response that wasn't read yet, if any. */
+  leave token -> Response?:
+    pending := sessions_.get token
     sessions_.remove token
+    return pending
 
   get-response token:
     response := null
-    await: response = sessions_.get token --if-absent=: Response.error null SESSION-CLOSED-ERROR
+    await:
+      response = sessions_.get token --if-absent=: Response.error null SESSION-CLOSED-ERROR
+      response or closed-error_
+    if not response: return Response.error null closed-error_
     if sessions_.contains token: sessions_[token] = null
     return response
 
@@ -223,7 +244,6 @@ monitor Sessions_:
     sessions_.update response.token --if-absent=(:return false): response
     return true
 
+  /** Terminates all sessions with the $error, once their pending responses are read. */
   abort error:
-    // Terminate non-completed sessions with an closed error.
-    sessions_.map --in-place: | token response |
-      response ? response : Response.error null error
+    closed-error_ = error
