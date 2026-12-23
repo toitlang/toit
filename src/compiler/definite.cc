@@ -49,6 +49,13 @@ class State {
       *this = other;
       return;
     }
+    // If one of the paths has ended (for example, because of a `return`), then
+    // only the variables of the other one matter.
+    if (other.does_return_ && !does_return_) return;
+    if (does_return_ && !other.does_return_) {
+      *this = other;
+      return;
+    }
 
     auto& other_map = other.map_;
     for (auto& p : map_.underlying_map()) {
@@ -368,6 +375,11 @@ class DefiniteChecker : public Visitor {
         loop_state_.continue_state.merge(state_);
       }
     }
+    // The code after the `break` or `continue` isn't executed. When merging,
+    // this must not have an impact on the variables of other paths.
+    // The state after the loop doesn't depend on this state.
+    state_.clear_variables();
+    state_.mark_return();
   }
 
   void visit_Reference(Reference* node) { UNREACHABLE(); }
