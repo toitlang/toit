@@ -1191,6 +1191,14 @@ extract-binary-ec618 envelope/Envelope --config-encoded/ByteArray --ui/cli.Ui ->
 FLASH-SIZES-MB_ ::= [1, 2, 4, 8, 16, 32, 64, 128]
 
 /**
+The value of the bytes in erased flash.
+
+Writing to flash can only clear bits, so a program can only write to a partition
+  without erasing it first, if it has this value.
+*/
+ERASED-FLASH-BYTE_ ::= 0xff
+
+/**
 Returns the smallest flash size (in bytes) that the ESP32 supports and that is
   big enough to hold a partition table reaching up to $used-bytes.
 */
@@ -1275,7 +1283,7 @@ esptool-major-version_ esptool/List -> int?:
 write-partitions_ output-path/string partitions/Map --flashing/Map --ui/cli.Ui:
   flash-size := parse-flash-size_ flashing["flash_settings"]["flash_size"] --ui=ui
 
-  out-image := ByteArray flash-size
+  out-image := ByteArray flash-size --initial=ERASED-FLASH-BYTE_
   partitions.do: | offset/int content/ByteArray |
     out-image.replace offset content
   write-file output-path --ui=ui: it.write out-image
@@ -1347,7 +1355,7 @@ build-esp32-image invocation/cli.Invocation envelope/Envelope --config-encoded/B
     else:
       size := int.parse value --if-error=:
         ui.abort "Malformed partition size '$value'."
-      partition-content = ByteArray size
+      partition-content = ByteArray (round-up size 4096) --initial=ERASED-FLASH-BYTE_
     partition-content = pad partition-content 4096
 
     existing-partition := partition-table.find --name=name

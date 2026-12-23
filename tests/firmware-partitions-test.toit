@@ -50,6 +50,14 @@ test dir/string:
   expect-equals 0x77 image[OTADATA-OFFSET]
   image = extract dir envelope --table=VALID-TABLE --partition="file:ota_1=$dir/data"
   expect-equals 0x77 image[0x20000]
+
+  // Empty partitions and the parts without partition are like erased flash.
+  image = extract dir envelope --table=VALID-TABLE --partition="empty:ota_1=0x2000"
+  expect-equals (ByteArray 0x10000 --initial=0xff) image[0x20000..0x30000]
+  image = extract dir envelope --table=VALID-TABLE --partition="empty:data=5000"
+  expect-equals (ByteArray 0x2000 --initial=0xff) image[0x30000..0x32000]
+  expect-equals (ByteArray 0x1000 --initial=0xff) image[0..0x1000]
+
   // The firmware can't be replaced.
   expect-abort "'ota_0' contains the firmware":
     extract dir envelope --table=VALID-TABLE --partition="file:ota_0=$dir/data"
