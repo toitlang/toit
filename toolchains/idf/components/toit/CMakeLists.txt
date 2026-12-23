@@ -63,6 +63,14 @@ target_compile_options(toit_vm PRIVATE
 target_link_libraries(${COMPONENT_LIB} INTERFACE toit_vm)
 target_link_options(${COMPONENT_LIB} INTERFACE "SHELL: -Wl,--whole-archive $<TARGET_FILE:toit_vm> -Wl,--no-whole-archive")
 
+if(CONFIG_IDF_TARGET_ESP32)
+    # Put the functions that run all the time next to each other, so that they
+    # don't evict each other from the flash cache.
+    set(TOIT_HOT_FUNCTIONS ${COMPONENT_PATH}/hot-functions.ld)
+    target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--section-ordering-file=${TOIT_HOT_FUNCTIONS}")
+    idf_build_set_property(__LINK_DEPENDS ${TOIT_HOT_FUNCTIONS} APPEND)
+endif()
+
 idf_component_set_property(${COMPONENT_NAME} TOIT_SDK_DIR ${TOIT_SDK_DIR})
 idf_component_set_property(${COMPONENT_NAME} SYSTEM_SNAPSHOT ${CMAKE_BINARY_DIR}/system.snapshot)
 idf_component_set_property(${COMPONENT_NAME} TOIT ${TOIT})
