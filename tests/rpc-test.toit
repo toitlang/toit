@@ -201,7 +201,7 @@ test-blocking myself/int broker/RpcBroker -> none:
   // Check that the max request limit is honored.
   test-blocking myself broker (RpcBroker.MAX-TASKS-PER-PROCESS):
     expected-exception ::= "Cannot enqueue more requests"
-    capacity ::= RpcBroker.MAX-REQUESTS - RpcBroker.MAX-TASKS-PER-PROCESS
+    capacity ::= RpcBroker.MAX-REQUESTS-PER-PROCESS - RpcBroker.MAX-TASKS-PER-PROCESS
     tasks ::= capacity + 3  // Create three too many tasks.
     done ::= monitor.Semaphore
     exceptions := 0
@@ -460,12 +460,12 @@ test-timeouts myself/int broker/RpcBroker --cancel/bool -> none:
     done.up
 
   unprocessed = canceled = 0
-  RpcBroker.MAX-REQUESTS.repeat: | index |
+  RpcBroker.MAX-REQUESTS-PER-PROCESS.repeat: | index |
     test.call index
-  RpcBroker.MAX-REQUESTS.repeat:
+  RpcBroker.MAX-REQUESTS-PER-PROCESS.repeat:
     done.down
   expect.expect-equals 0 unprocessed
-  expect.expect-equals RpcBroker.MAX-REQUESTS canceled
+  expect.expect-equals RpcBroker.MAX-REQUESTS-PER-PROCESS canceled
 
   unprocessed = canceled = 0
   RpcBroker.MAX-TASKS-PER-PROCESS.repeat: | index |
@@ -482,14 +482,14 @@ test-timeouts myself/int broker/RpcBroker --cancel/bool -> none:
   arrived = 0
   all-tasks-busy = monitor.Latch
   unprocessed = canceled = 0
-  RpcBroker.MAX-REQUESTS.repeat: | index |
+  RpcBroker.MAX-REQUESTS-PER-PROCESS.repeat: | index |
     task:: test.call index
-  RpcBroker.MAX-REQUESTS.repeat:
+  RpcBroker.MAX-REQUESTS-PER-PROCESS.repeat:
     done.down
   // It is possible that a canceled processing tasks grabs hold of an
   // unprocessed request and starts processing while we are canceling
   // other requests.
-  expect.expect-equals RpcBroker.MAX-REQUESTS (unprocessed + canceled)
+  expect.expect-equals RpcBroker.MAX-REQUESTS-PER-PROCESS (unprocessed + canceled)
   expect.expect canceled >= RpcBroker.MAX-TASKS-PER-PROCESS
 
   // Unregister procedure and make sure it's gone.
@@ -525,7 +525,7 @@ test-ensure-processing-task myself/int broker/RpcBroker -> none:
 test-terminate myself/int broker/TestBroker -> none:
   test-terminate myself broker 1
   test-terminate myself broker RpcBroker.MAX-TASKS-PER-PROCESS
-  test-terminate myself broker RpcBroker.MAX-REQUESTS
+  test-terminate myself broker RpcBroker.MAX-REQUESTS-PER-PROCESS
 
 test-terminate myself/int broker/TestBroker n/int -> none:
   name ::= 803
