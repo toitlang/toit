@@ -86,7 +86,7 @@ class TypeSet {
   }
 
   bool is_block() const {
-    return bits_[0] == 1;
+    return (bits_[0] & BLOCK_BIT) != 0;
   }
 
   int size(int words_per_type) const;
@@ -99,8 +99,22 @@ class TypeSet {
   }
 
   void set_block(BlockTemplate* block) {
-    bits_[0] = 1;
+    bits_[0] = BLOCK_BIT;
     bits_[1] = reinterpret_cast<uword>(block);
+  }
+
+  // Blocks that were passed to the current method as an argument.
+  //
+  // If a method calls itself, then all activations can share the block
+  // templates. An argument can thus be a block that is defined in the current
+  // method, even though it was created by another activation of it.
+  bool is_block_argument() const {
+    return (bits_[0] & BLOCK_ARGUMENT_BIT) != 0 && is_block();
+  }
+
+  void set_block_argument(BlockTemplate* block) {
+    set_block(block);
+    bits_[0] |= BLOCK_ARGUMENT_BIT;
   }
 
   bool contains(unsigned type) const {
@@ -219,6 +233,10 @@ class TypeSet {
   }
 
  private:
+  // Markers in the first word. The first one is never set for other types.
+  static const uword BLOCK_BIT = 1;
+  static const uword BLOCK_ARGUMENT_BIT = 2;
+
   explicit TypeSet(uword* bits)
       : bits_(bits) {}
 
