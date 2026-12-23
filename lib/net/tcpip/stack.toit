@@ -1709,9 +1709,7 @@ class Stack:
           tcp-wire.FLAG-RST
           0
           (PacketView #[])
-      send-ipv4 source tcp-wire.PROTOCOL-NUMBER reset now-us effects
-          --source=entry.local-address
-          --dont-fragment
+      send-tcp_ entry.local-address source reset now-us effects
       return FrameResult.replied
     if not entry.syn-ack-admitted: return drop_ "tcp-unadmitted-syn-ack"
     drop-syn-entry_ entry
