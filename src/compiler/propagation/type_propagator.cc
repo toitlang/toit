@@ -1708,11 +1708,23 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
   OPCODE_END();
 
   OPCODE_BEGIN(INTRINSIC_SMI_REPEAT);
+    // The intrinsic returns null from the surrounding method when it is
+    // done. This matters when the block never returns normally: without
+    // elements, the block isn't called, and the caller continues.
+    ASSERT(scope->level() == 0);
+    stack->push_null(program);
+    method->ret(propagator, stack);
     // Fall-through to generic case.
     stack->pop();
   OPCODE_END();
 
   OPCODE_BEGIN(INTRINSIC_ARRAY_DO);
+    // The intrinsic returns null from the surrounding method when it is
+    // done. This matters when the block never returns normally: without
+    // elements, the block isn't called, and the caller continues.
+    ASSERT(scope->level() == 0);
+    stack->push_null(program);
+    method->ret(propagator, stack);
     // Fall-through to generic case.
     stack->pop();
   OPCODE_END();
