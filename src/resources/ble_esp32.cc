@@ -1964,7 +1964,8 @@ int ToitCallback::call_toit(BleCallbackScope& scope,
     // Due to the unlocker other BLE calls are allowed, but they might
     // be blocked by us (the NimBLE thread) being stuck here. Due to the timeout,
     // this can only be temporary.
-    OS::wait_us(condition_, 1000 * timeout_ms_);
+    // The Toit code could have been faster than us.
+    if (state_ == WAITING_FOR_VALUE) OS::wait_us(condition_, 1000 * timeout_ms_);
   }
   int result = BLE_ERR_SUCCESS;
   switch (state_) {
@@ -1989,6 +1990,8 @@ int ToitCallback::call_toit(BleCallbackScope& scope,
       result = BLE_ERR_OPERATION_CANCELLED;
       break;
   }
+  // From now on nobody waits for a value, and the NimBLE thread doesn't use this object.
+  state_ = NO_CALLBACK;
   if (pending_deletion_) {
     delete this;
   }
@@ -3506,10 +3509,11 @@ PRIMITIVE(toit_callback_reply) {
 
   Locker locker(characteristic->group()->mutex());
 
-  // We might throw if the callback is too late.
-  if (!characteristic->toit_callback_needs_value(for_read)) FAIL(INVALID_STATE);
-
   if (!for_read && value != process->null_object()) FAIL(INVALID_ARGUMENT);
+
+  // If the callback is too late, then the request has already been answered with an error.
+  // The program should continue to handle requests, so it isn't an error here.
+  if (!characteristic->toit_callback_needs_value(for_read)) return process->null_object();
 
   uint8* value_buffer = null;
   uint16 value_length = 0;
