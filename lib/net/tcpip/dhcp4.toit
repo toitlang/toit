@@ -299,9 +299,10 @@ class DhcpClient:
     lease-us := lease-seconds * 1_000_000
     renewal := message.option-uint32 wire.OPTION-RENEWAL-TIME
     rebinding := message.option-uint32 wire.OPTION-REBINDING-TIME
-    renewal-us := renewal ? renewal * 1_000_000 : lease-us / 2
-    rebinding-us := rebinding ? rebinding * 1_000_000 : lease-us * 7 / 8
     // Clamp degenerate timers instead of rejecting the lease.
+    // A timer of 0 would renew again as soon as the server has answered.
+    renewal-us := renewal and renewal > 0 ? renewal * 1_000_000 : lease-us / 2
+    rebinding-us := rebinding and rebinding > 0 ? rebinding * 1_000_000 : lease-us * 7 / 8
     if rebinding-us >= lease-us: rebinding-us = lease-us * 7 / 8
     if renewal-us >= rebinding-us: renewal-us = rebinding-us / 2
     // The constructor rejects the network and broadcast addresses of the prefix.
