@@ -475,6 +475,12 @@ class Duration implements Comparable:
   /** This duration in hours. */
   in-h  -> int: return ns_ / NANOSECONDS-PER-HOUR
 
+  /** The hash code of this duration. */
+  hash-code -> int:
+    // The lower bits of whole seconds, minutes and hours are 0. Mix the bits. The
+    // result fits in a small integer on all platforms.
+    return (ns_ * 0x1e37_79b9_7f4a_7c15) >>> 34
+
   /** Whether this duration is 0 ($Duration.ZERO). */
   is-zero -> bool:
     return ns_ == 0
