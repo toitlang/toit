@@ -485,18 +485,18 @@ slow gc-nodes-array-count/LP64                    8  1800
 # the LP64 jobs, the one-page ESP32 job and the two-page family with their
 # mutants are in the slow tier.
 slow gc-rebuild/LP64                               8  3600
-slow gc-rebuild-window/LP64                        8  3600
+slow gc-rebuild-window/LP64                        6  3600
 slow gc-rebuild/ILP32-esp32                       6  1800
 slow gc-rebuild-two/LP64                          11 10800
-slow gc-rebuild-two-window/LP64                   11 10800
+slow gc-rebuild-two-window/LP64                    9 10800
 slow gc-rebuild-two/ILP32                          8  3600
-slow gc-rebuild-two-window/ILP32                   8  3600
+slow gc-rebuild-two-window/ILP32                   5  3600
 for gc_rebuild_abi in ILP32-esp32 ILP32-abi; do
   slow "gc-rebuild-two/$gc_rebuild_abi" 8 7200
 done
-slow gc-rebuild-two-window/ILP32-esp32              8  7200
-slow gc-rebuild-two-order/ILP32                     8  3600
-slow gc-rebuild-two-spare/ILP32                     8  3600
+slow gc-rebuild-two-window/ILP32-esp32              5  7200
+slow gc-rebuild-two-order/ILP32                     5  3600
+slow gc-rebuild-two-spare/ILP32                     5  3600
 # The sweep mode's families (hosts only, CMake TOIT_SANDBOX_RUST_GC_SWEEP;
 # mc-mutants/gc-rebuild.sh): one page at ILP32 in the fast tier, the rest
 # here (budgets as the compacting families' of the same size, not yet
@@ -510,7 +510,7 @@ slow gc-rebuild-two-spare/ILP32                     8  3600
 slow gc-rebuild-sweep/LP64                        10  3600
 slow gc-rebuild-sweep-two/LP64                     16 21600
 slow gc-rebuild-sweep-two/ILP32                    8  3600
-slow gc-rebuild-sweep-two-spare/ILP32              8  3600
+slow gc-rebuild-sweep-two-spare/ILP32              7  3600
 # sweep-three/LP64: out of memory at 12 GB after 80 s (gc/sweep-s1
 # 668b0345d, log mc-r3); 24 GB tried (review of EVACUATE.md 9.8).
 slow gc-rebuild-sweep-three/LP64                   24 43200
@@ -529,7 +529,7 @@ slow gc-rebuild-sweep-three/ILP32                  10 10800
 # -two/LP64 26904 s, 15.9 GB (18.5 virtual).
 slow gc-rebuild-evac/ILP32                         6  2400
 for gc_rebuild_mutant in roots nodes pages admit waste moved policy nopage nopage-forced; do
-  slow "gc-rebuild-evac-$gc_rebuild_mutant/ILP32" 6 1800
+  slow "gc-rebuild-evac-$gc_rebuild_mutant/ILP32" 5 1800
 done
 # evac/LP64: peak 8.10 GB virtual of 10 (e5-review; 8.09 in gen-package's
 # slow run) before the harness modelled trusted heaps with a floor
@@ -545,7 +545,7 @@ slow gc-rebuild-evac-two/LP64                      26 108000
 # page, two free slots: `want` exceeded) and its mutant as -two/ILP32's
 # (the same table size).
 for gc_rebuild_mutant in sentinel margin trusted-margin; do
-  slow "gc-rebuild-evac-$gc_rebuild_mutant/ILP32" 10 21600
+  slow "gc-rebuild-evac-$gc_rebuild_mutant/ILP32" 8 21600
 done
 slow gc-rebuild-evac-external/ILP32                12 21600
 slow gc-rebuild-evac-slots/ILP32                   12 10800
