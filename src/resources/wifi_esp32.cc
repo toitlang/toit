@@ -17,6 +17,7 @@
 
 #ifdef TOIT_ESP32
 
+#include <esp_heap_caps.h>
 #include <esp_wifi.h>
 #include <nvs_flash.h>
 #if defined(CONFIG_TOIT_ENABLE_WIFI)
@@ -46,6 +47,65 @@ enum {
   WIFI_RETRY        = 1 << 4,
   WIFI_SCAN_DONE    = 1 << 5,
 };
+
+// Once the WiFi driver is initialized it stays so (esp_wifi_init returns at
+// once afterwards); only the error paths of the init primitive deinitialize
+// it.
+static bool wifi_driver_initialized = false;
+// Whether the driver was started since boot (its first start calibrates the
+// PHY).
+static bool wifi_driver_started = false;
+
+// The first initialization and the first start of the driver must not run
+// out of memory:
+// - An initialization that runs out of memory keeps the static RX buffers
+//   it got: ESP-IDF prints "Expected to init 10 rx buffer, actual is N", and
+//   its error path can't deinitialize the half-initialized driver ("Failed
+//   to deinit Wi-Fi driver (0x3001)"), so N x 1.6 KB stay allocated until
+//   the next restart, and every retry loses more.
+// - The first start allocates the PHY calibration data in the WiFi task
+//   and ESP-IDF aborts if it can't ("phy_init: failed to allocate memory for
+//   RF calibration data").
+// So before the first initialization the RX buffers and room for the rest
+// of the initialization and the first start, and before the first start the
+// room for the start, are allocated and freed: if that fails, the call fails
+// with MALLOC_FAILED (ESP_ERR_NO_MEM) before the driver has allocated
+// anything, and a later call can try again. The block counts are estimates.
+static const int WIFI_RX_BUFFER_PROBE_SIZE = 1664;
+static const int WIFI_PROBE_BLOCK_SIZE = 4096;
+static const int WIFI_INIT_PROBE_BLOCKS = 6;
+static const int WIFI_START_PROBE_BLOCKS = 3;
+
+static bool wifi_memory_available(int rx_buffers, int blocks) {
+  void* allocations[CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM + WIFI_INIT_PROBE_BLOCKS];
+  const int count = rx_buffers + blocks;
+  bool ok = true;
+  for (int i = 0; i < count; i++) {
+    int size = i < rx_buffers ? WIFI_RX_BUFFER_PROBE_SIZE : WIFI_PROBE_BLOCK_SIZE;
+    allocations[i] = ok ? heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : null;
+    if (allocations[i] == null) ok = false;
+  }
+  for (int i = 0; i < count; i++) heap_caps_free(allocations[i]);
+  return ok;
+}
+
+static bool wifi_driver_init_memory_available() {
+  return wifi_driver_initialized ||
+      wifi_memory_available(CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM, WIFI_INIT_PROBE_BLOCKS);
+}
+
+static bool wifi_driver_start_memory_available() {
+  return wifi_driver_started || wifi_memory_available(0, WIFI_START_PROBE_BLOCKS);
+}
+
+// The callers probe (wifi_driver_start_memory_available) before they set
+// the state of the events to STARTING, so a failed probe leaves nothing to
+// stop.
+static esp_err_t wifi_driver_start() {
+  esp_err_t err = esp_wifi_start();
+  if (err == ESP_OK) wifi_driver_started = true;
+  return err;
+}
 
 class WifiEvents;
 
@@ -84,11 +144,30 @@ class WifiResourceGroup : public ResourceGroup {
 
   esp_err_t start_scan(bool passive, int channel, uint32_t period_ms);
 
+  // The records of a finished scan, taken from the driver by read_scan
+  // (esp_wifi_scan_get_ap_records frees the driver's list) and kept until
+  // read_scan has built its result: a read_scan that fails for want of
+  // memory is called again from the start and finds them here.
+  bool has_scan_records() const { return scan_records_ != null; }
+  wifi_ap_record_t* scan_records() const { return scan_records_; }
+  uint16_t scan_record_count() const { return scan_record_count_; }
+  void set_scan_records(wifi_ap_record_t* records, uint16_t count) {
+    clear_scan_records();
+    scan_records_ = records;
+    scan_record_count_ = count;
+  }
+  void clear_scan_records() {
+    free(scan_records_);
+    scan_records_ = null;
+    scan_record_count_ = 0;
+  }
+
   esp_err_t set_hostname(const char* hostname) {
     return esp_netif_set_hostname(netif_, hostname);
   }
 
   ~WifiResourceGroup() {
+    clear_scan_records();
     esp_err_t err = ESP_OK;
     for (int i = 0; i < DEINIT_ATTEMPTS; i++) {
       // Similar to the disconnect and stop, we might get an error from the
@@ -110,6 +189,8 @@ class WifiResourceGroup : public ResourceGroup {
   int id_;
   esp_netif_t* netif_;
   uint32 ip_address_[NUMBER_OF_ADDRESSES];
+  wifi_ap_record_t* scan_records_ = null;
+  uint16_t scan_record_count_ = 0;
 
   // In STA mode, we allow the implementation to reconnect few times
   // on its own. This is useful to flush out weird state in the APs
@@ -340,6 +421,11 @@ uint32 WifiResourceGroup::on_event_ip(Resource* resource, word data, uint32 stat
     }
 
     case IP_EVENT_STA_LOST_IP: {
+      // ESP-IDF does not cancel the IP lost timer when a netif is destroyed.
+      // If the netif of the next connection gets the same address, the stale
+      // timer fires while it is still waiting for DHCP. Nothing can be lost
+      // before an address was assigned, so ignore the event then.
+      if (!has_ip_address(OWN_ADDRESS)) break;
       state |= WIFI_IP_LOST;
       clear_ip_addresses();
       break;
@@ -385,6 +471,7 @@ uint32_t WifiResourceGroup::on_event(Resource* resource, word data, uint32_t sta
 }
 
 esp_err_t WifiResourceGroup::connect(WifiEvents* events, const char* ssid, const char* password) {
+  if (!wifi_driver_start_memory_available()) return ESP_ERR_NO_MEM;
   // Configure the WiFi to _start_ the channel scan from the last connected channel.
   // If there has been no previous connection, then the channel is 0 which causes a normal scan.
   uint8 channel = RtcMemory::wifi_channel();
@@ -417,7 +504,7 @@ esp_err_t WifiResourceGroup::connect(WifiEvents* events, const char* ssid, const
   // Request to start the WiFi stack. We will try to connect to
   // the network when we get the WIFI_EVENT_STA_START callback.
   events->set_state(WifiEvents::STARTING);
-  return esp_wifi_start();
+  return wifi_driver_start();
 }
 
 
@@ -426,6 +513,7 @@ esp_err_t WifiResourceGroup::establish(WifiEvents* events,
                                        const char* password,
                                        bool broadcast,
                                        int channel) {
+  if (!wifi_driver_start_memory_available()) return ESP_ERR_NO_MEM;
   esp_err_t err = esp_wifi_set_mode(WIFI_MODE_AP);
   if (err != ESP_OK) return err;
 
@@ -450,16 +538,17 @@ esp_err_t WifiResourceGroup::establish(WifiEvents* events,
 
   reconnects_remaining_ = 0;
   events->set_state(WifiEvents::STARTING);
-  return esp_wifi_start();
+  return wifi_driver_start();
 }
 
 esp_err_t WifiResourceGroup::init_scan(WifiEvents* events) {
+  if (!wifi_driver_start_memory_available()) return ESP_ERR_NO_MEM;
   esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
   if (err != ESP_OK) return err;
 
   reconnects_remaining_ = 0;
   events->set_state(WifiEvents::STARTING);
-  return esp_wifi_start();
+  return wifi_driver_start();
 }
 
 esp_err_t WifiResourceGroup::start_scan(bool passive, int channel, uint32_t period_ms) {
@@ -474,6 +563,8 @@ esp_err_t WifiResourceGroup::start_scan(bool passive, int channel, uint32_t peri
     config.scan_time.active.min = period_ms;
   }
 
+  // Records of an earlier scan that read_scan did not deliver are stale now.
+  clear_scan_records();
   return esp_wifi_scan_start(&config, false);
 }
 
@@ -540,15 +631,22 @@ PRIMITIVE(init) {
     init_config.cache_tx_buf_num = 0;
     init_config.feature_caps &= ~CONFIG_FEATURE_CACHE_TX_BUF_BIT;
   }
+  if (!wifi_driver_init_memory_available()) {
+    esp_netif_destroy_default_wifi(netif);
+    wifi_espnow_pool.put(id);
+    FAIL(MALLOC_FAILED);
+  }
   err = esp_wifi_init(&init_config);
   if (err != ESP_OK) {
     esp_netif_destroy_default_wifi(netif);
     wifi_espnow_pool.put(id);
     return Primitive::os_error(err, process);
   }
+  wifi_driver_initialized = true;
 
   err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
   if (err != ESP_OK) {
+    wifi_driver_initialized = false;
     FATAL_IF_NOT_ESP_OK(esp_wifi_deinit());
     esp_netif_destroy_default_wifi(netif);
     wifi_espnow_pool.put(id);
@@ -558,6 +656,7 @@ PRIMITIVE(init) {
   WifiResourceGroup* resource_group = _new WifiResourceGroup(
       process, SystemEventSource::instance(), id, netif);
   if (!resource_group) {
+    wifi_driver_initialized = false;
     FATAL_IF_NOT_ESP_OK(esp_wifi_deinit());
     esp_netif_destroy_default_wifi(netif);
     wifi_espnow_pool.put(id);
@@ -734,23 +833,32 @@ PRIMITIVE(start_scan) {
 PRIMITIVE(read_scan) {
   ARGS(WifiResourceGroup, group);
 
-  uint16_t count;
-  esp_err_t ret = esp_wifi_scan_get_ap_num(&count);
-  if (ret != ESP_OK) return Primitive::os_error(ret, process);
+  if (!group->has_scan_records()) {
+    uint16_t count;
+    esp_err_t ret = esp_wifi_scan_get_ap_num(&count);
+    if (ret != ESP_OK) return Primitive::os_error(ret, process);
 
-  if (count == 0) return process->program()->empty_array();
+    if (count == 0) return process->program()->empty_array();
 
-  size_t size = count * sizeof(wifi_ap_record_t);
-  MallocedBuffer data_buffer(size);
-  if (!data_buffer.has_content()) FAIL(MALLOC_FAILED);
+    size_t size = count * sizeof(wifi_ap_record_t);
+    MallocedBuffer data_buffer(size);
+    if (!data_buffer.has_content()) FAIL(MALLOC_FAILED);
 
-  uint16_t get_count = count;
-  wifi_ap_record_t* ap_record = reinterpret_cast<wifi_ap_record_t*>(data_buffer.content());
-  ret = esp_wifi_scan_get_ap_records(&get_count, ap_record);
-  if (ret != ESP_OK) return Primitive::os_error(ret, process);
+    uint16_t get_count = count;
+    wifi_ap_record_t* records = reinterpret_cast<wifi_ap_record_t*>(data_buffer.content());
+    ret = esp_wifi_scan_get_ap_records(&get_count, records);
+    if (ret != ESP_OK) return Primitive::os_error(ret, process);
+    if (get_count == 0) return process->program()->empty_array();
 
+    // The driver has freed its list: from here on the records exist only
+    // in the group, until the result below is built.
+    group->set_scan_records(reinterpret_cast<wifi_ap_record_t*>(data_buffer.take_content()), get_count);
+  }
+
+  wifi_ap_record_t* ap_record = group->scan_records();
+  uint16_t get_count = group->scan_record_count();
   const size_t element_count = 5;
-  size = element_count * get_count;
+  size_t size = element_count * get_count;
   Array* ap_array = process->object_heap()->allocate_array(size, Smi::zero());
   if (ap_array == null) FAIL(ALLOCATION_FAILED);
 
@@ -772,6 +880,7 @@ PRIMITIVE(read_scan) {
     ap_array->at_put(offset + 4, Smi::from(ap_record[i].primary));
   }
 
+  group->clear_scan_records();
   return ap_array;
 }
 

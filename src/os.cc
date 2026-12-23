@@ -17,7 +17,7 @@
 
 #include <errno.h>
 #include <limits.h>
-#ifndef TOIT_EC618
+#if !defined(TOIT_EC618) && !defined(TOIT_ZEPHYR)
 #include <pthread.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -78,12 +78,15 @@ void OS::timespec_increment(timespec* ts, int64 ns) {
   if (ts->tv_nsec >= ns_per_second) {
     ts->tv_nsec -= ns_per_second;
     ts->tv_sec++;
+  } else if (ts->tv_nsec < 0) {
+    ts->tv_nsec += ns_per_second;
+    ts->tv_sec--;
   }
   ASSERT(ts->tv_nsec >= 0);
   ASSERT(ts->tv_nsec < ns_per_second);
 }
 
-#ifdef TOIT_EC618
+#if defined(TOIT_EC618) || defined(TOIT_ZEPHYR)
 bool OS::monotonic_gettime(int64* timestamp) {
   *timestamp = OS::get_system_time();
   return true;
@@ -146,7 +149,7 @@ bool OS::get_real_time(struct timespec* time) {
   time->tv_nsec = utc->UTCms * 1000000LL;
   return true;
 }
-#else
+#elif !defined(TOIT_ZEPHYR)
 bool OS::get_real_time(struct timespec* time) {
   if (clock_gettime(CLOCK_REALTIME, time) == 0) return true;
 
@@ -188,7 +191,7 @@ AlignedMemory::~AlignedMemory() {
   }
 }
 
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
 
 OS::HeapMemoryRange OS::single_range_ = { 0 };
 
@@ -311,6 +314,6 @@ OS::HeapMemoryRange OS::get_heap_memory_range() {
   return single_range_;
 }
 
-#endif  // ndef TOIT_FREERTOS
+#endif  // ndef TOIT_EMBEDDED
 
 } // namespace toit

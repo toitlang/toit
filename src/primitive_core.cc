@@ -39,7 +39,7 @@ extern "C" {
 }
 #endif
 
-#if !defined(RAW) && !defined(TOIT_FREERTOS)
+#if !defined(RAW) && !defined(TOIT_EMBEDDED)
 #include "compiler/compiler.h"
 #endif
 
@@ -132,7 +132,7 @@ static Object* write_on_std(const uint8* bytes, size_t length, bool is_stdout, b
   return process->null_object();
 }
 
-#elif (_POSIX_C_SOURCE >= 199309L || _BSD_SOURCE) && defined(_POSIX_THREAD_SAFE_FUNCTIONS)
+#elif (_POSIX_C_SOURCE >= 199309L || _BSD_SOURCE) && defined(_POSIX_THREAD_SAFE_FUNCTIONS) && !defined(TOIT_ZEPHYR)
 
 static Object* write_on_std(const uint8* bytes, size_t length, bool is_stdout, bool newline, Process* process) {
   FILE* stream = is_stdout ? stdout : stderr;
@@ -598,7 +598,7 @@ PRIMITIVE(put_float_32_little_endian) {
   // We don't need to check for <0 on unsigned values.  Can't have integer
   // overflow when they are both constrained in size (assuming the byte
   // array can't be close to 4Gbytes large).
-  if (unsigned_offset > length || unsigned_offset + 4 >= length) {
+  if (unsigned_offset > length || unsigned_offset + 4 > length) {
     FAIL(OUT_OF_BOUNDS);
   }
   float raw = value;
@@ -614,7 +614,7 @@ PRIMITIVE(put_float_64_little_endian) {
   // We don't need to check for <0 on unsigned values.  Can't have integer
   // overflow when they are both constrained in size (assuming the byte
   // array can't be close to 4Gbytes large).
-  if (unsigned_offset > length || unsigned_offset + 8 >= length) {
+  if (unsigned_offset > length || unsigned_offset + 8 > length) {
     FAIL(OUT_OF_BOUNDS);
   }
   memcpy(dest.address() + offset, &value, sizeof value);
@@ -1414,9 +1414,14 @@ PRIMITIVE(seconds_since_epoch_local) {
   } else {
     FAIL(WRONG_OBJECT_TYPE);
   }
+  // Some C libraries (ESP-IDF's newlib, macOS) fail for out-of-range years
+  // without setting errno. They set the weekday only on success, also when
+  // the timestamp itself is -1 (1969-12-31T23:59:59 UTC).
+  decomposed.tm_wday = -1;
   errno = 0;
   int64 result = mktime(&decomposed);
-  if (result == -1 && errno != 0) {
+  bool failed = result == -1 && (decomposed.tm_wday == -1 || errno != 0);
+  if (failed) {
     return process->null_object();
   }
   return Primitive::integer(result, process);
@@ -2573,7 +2578,7 @@ PRIMITIVE(encode_object) {
   return result;
 }
 
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
 #define STACK_ENCODING_BUFFER_SIZE (2*1024)
 #else
 #define STACK_ENCODING_BUFFER_SIZE (16*1024)
@@ -2708,7 +2713,7 @@ PRIMITIVE(get_real_time_clock) {
 }
 
 PRIMITIVE(set_real_time_clock) {
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
   ARGS(int64, tv_sec, int64, tv_nsec);
   if (sizeof(timespec::tv_sec) == sizeof(long) && (tv_sec < LONG_MIN || tv_sec > LONG_MAX)) FAIL(INVALID_ARGUMENT);
   if (tv_nsec < LONG_MIN || tv_nsec > LONG_MAX) FAIL(INVALID_ARGUMENT);
@@ -2860,7 +2865,7 @@ PRIMITIVE(serial_print_heap_report) {
 }
 
 PRIMITIVE(get_env) {
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
   // FreeRTOS supports environment variables, but we prefer not to expose them.
   FAIL(UNIMPLEMENTED);
 #else
@@ -2874,7 +2879,7 @@ PRIMITIVE(get_env) {
 }
 
 PRIMITIVE(set_env) {
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
   // FreeRTOS supports environment variables, but we prefer not to expose them.
   FAIL(UNIMPLEMENTED);
 #else
@@ -3116,6 +3121,9 @@ PRIMITIVE(hostname) {
   return process->allocate_string_or_error(buffer);
 #elif defined(TOIT_EC618)
   return process->allocate_string_or_error("ec618");
+#elif defined(TOIT_ZEPHYR)
+  return process->allocate_string_or_error(CONFIG_BOARD);
+
 #else
 #error "Unsupported platform"
 #endif

@@ -15,7 +15,7 @@
 
 #include "../top.h"
 
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
 
 #include "../heap.h"
 #include "../objects_inline.h"
@@ -55,6 +55,7 @@ PRIMITIVE(launch) {
 
   Snapshot snapshot(bytes.address(), bytes.length());
   auto image = snapshot.read_image(program_id.address());
+  if (!image.is_valid()) FAIL(INVALID_ARGUMENT);
   Program* program = image.program();
   ProcessGroup* process_group = ProcessGroup::create(gid, program, image.memory());
   ASSERT(process_group);  // Allocations only fail on devices.
@@ -74,4 +75,4 @@ PRIMITIVE(launch) {
 
 } // namespace toit
 
-#endif // ndef TOIT_FREERTOS
+#endif // ndef TOIT_EMBEDDED

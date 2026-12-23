@@ -23,7 +23,7 @@
 #include "top.h"
 #include "uuid.h"
 
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
 
 #include "snapshot_bundle.h"
 #include "ar.h"
@@ -137,7 +137,9 @@ Snapshot SnapshotBundle::snapshot() {
   ar::MemoryReader reader(buffer_, size_);
   ar::File file;
   int status = reader.find("snapshot", &file);
-  if (status != 0) FATAL("Invalid SnapshotBundle");
+  // Bundles can come from untrusted sources. Reading an invalid snapshot
+  // yields an invalid image.
+  if (status != 0) return Snapshot::invalid();
   return Snapshot(file.content(), file.byte_size);
 }
 
@@ -224,4 +226,4 @@ bool SnapshotBundle::write_to_file(const char* bundle_filename, bool silent) {
 
 } // namespace toit
 
-#endif  // TOIT_FREERTOS
+#endif  // TOIT_EMBEDDED
