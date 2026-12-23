@@ -18,6 +18,16 @@ field ::toit::ObjectHeap::external_memory_
 field ::toit::Space::chunk_list_
 field ::toit::Chunk::start_
 field ::toit::Chunk::end_
+# The fields of the collection hand-off (gc_on_scheduler_thread; the
+# scheduler-gc-handoff jobs model its steps as atomic: every writer below
+# holds the scheduler lock).
+field ::toit::Scheduler::gc_request_pending_
+field ::toit::Scheduler::gc_request_serving_
+field ::toit::Scheduler::gc_request_untaken_
+field ::toit::Scheduler::gc_requests_started_
+field ::toit::Scheduler::gc_requests_finished_
+field ::toit::Scheduler::gc_cross_processes_
+field ::toit::Scheduler::gc_cross_collections_finished_
 
 # The watched functions: the writers, and the functions between them and
 # the steps that start them (their callers are listed below).
@@ -159,3 +169,11 @@ call rust_gen_relink src/sandbox_gc.cc SandboxRustCollector::collect_minor -- th
 call TwoSpaceHeap::rust_gen_fresh_page src/sandbox_gc.cc SandboxRustCollector::collect_minor -- the fresh page after a minor collection (gen-glue-fresh)
 call TwoSpaceHeap::rust_gen_age src/sandbox_gc.cc SandboxRustCollector::collect_minor -- after MINOR_DONE, before the relinking: aging, when it applies (gen-glue-age; the arguments reviewed)
 call TwoSpaceHeap::rust_gen_fresh_page src/sandbox_gc.cc TwoSpaceHeap::rust_gen_after_full -- the window closed after a full collection that ran with generations on and no spare page (gen-glue-full, gen-glue-fresh)
+# The collection hand-off's fields (all builds; the scheduler-gc-handoff
+# jobs run the four functions with a check that each step holds the
+# scheduler lock, P1). Their initial values (the Scheduler constructor, the
+# default member initializers) are no writes here.
+write src/scheduler.cc Scheduler::gc -- the barrier taken and released, the finished collections counted, under its Locker (scheduler-gc-scan checks the count; scheduler-gc-handoff stubs gc() by that contract)
+write src/scheduler.cc Scheduler::start_gc_hand_off -- a request posted (pending, untaken), under the lock gc_on_scheduler_thread holds (scheduler-gc-handoff)
+write src/scheduler.cc Scheduler::continue_gc_hand_off -- an untaken request withdrawn by its last waiter, under the lock gc_on_scheduler_thread holds (scheduler-gc-handoff)
+write src/scheduler.cc Scheduler::serve_gc_request -- a serve takes the requests and counts its collection, under the loop's lock, outside its Unlocker (scheduler-gc-handoff)

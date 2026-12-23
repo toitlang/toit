@@ -2784,7 +2784,7 @@ scheduler_gc_scan() {
   filtered_out "${name%%/*}" "${name#*/}" && return 0
   local inc="$ACXX_WORK/scheduler-gc-scan-$bits"
   mkdir -p "$inc" || return 1
-  awk '/^void Scheduler::gc\(/ { active=1; gc++ }
+  awk '/^bool Scheduler::gc\(/ { active=1; gc++ }
        /^void Scheduler::acknowledge_gc_preemption\(/ { active=1; ack++ }
        /^int Scheduler::request_gc_preemption\(/ { active=1; request++ }
        /^void Scheduler::select_gc_targets\(/ { active=1; select_count++ }
@@ -2811,7 +2811,7 @@ scheduler_worker_handoff() {
        /^void Scheduler::wait_for_any_gc_to_complete\(/ { active=1; barrier++ }
        /^void Scheduler::acknowledge_gc_preemption\(/ { active=1; ack++ }
        /^int Scheduler::request_gc_preemption\(/ { active=1; request++ }
-       /^void Scheduler::gc\(/ { active=1; gc++ }
+       /^bool Scheduler::gc\(/ { active=1; gc++ }
        /^void Scheduler::select_gc_targets\(/ { active=1; select_count++ }
        /^void Scheduler::scan_gc_target\(/ { active=1; one++ }
        /^size_t Scheduler::scan_gc_targets\(/ { active=1; scan++ }
@@ -2828,6 +2828,104 @@ scheduler_worker_handoff() {
   cpp_equivalence scheduler-worker-handoff "$abi" "$bits" scheduler_worker_handoff "-I$inc" --unwind 2 \
       --unwindsetname N@toit@S@Scheduler@request_gc_preemption:0:3,N@toit@S@Scheduler@run_process:0:3
 }
+# The collections handed to a scheduler thread (gc_on_scheduler_thread,
+# serve_gc_request, the scheduler loop's branch; harness/
+# scheduler_gc_handoff.cc). The inputs: Scheduler::run cut into one turn of
+# its loop (the loop's head becomes a one-turn for, so that `continue` ends
+# the turn; the tail after the loop runs only once an exit reason is set),
+# the hand-off's steps start_gc_hand_off and continue_gc_hand_off,
+# serve_gc_request and terminate_execution as they are, and the loop once
+# more as InnerScheduler::run (the turns the other threads take during a
+# serve; its idle wait renamed cxxv_idle_wait). gc_on_scheduler_thread's
+# glue (the wait around the steps, which the harness models: a requester's
+# start, its wakes, its result) must be the text below: a change of it
+# fails here, for review and the harness's update.
+SCHEDULER_GC_HANDOFF_GLUE='bool Scheduler::gc_on_scheduler_thread() {
+  Thread* current = Thread::current();
+  { Locker locker(mutex_);
+    GcHandOff hand_off;
+    int64 wait_us = 0;
+    GcHandOffStep step = start_gc_hand_off(current, &hand_off, &wait_us);
+    while (step == GC_HAND_OFF_WAIT) {
+      OS::wait_us(gc_condition_, wait_us);
+      step = continue_gc_hand_off(&hand_off, &wait_us);
+    }
+    if (step != GC_HAND_OFF_IN_PLACE) return step == GC_HAND_OFF_COLLECTED;
+  }
+  gc(null, /* malloc_failed = */ true, /* try_hard = */ true);
+  return true;
+}'
+# scheduler_gc_handoff_inc SRC INC: the inputs from SRC/scheduler.cc into
+# INC/scheduler_gc_handoff.inc.
+scheduler_gc_handoff_inc() {
+  local src="$1" inc="$2" glue
+  glue=$(awk '/^bool Scheduler::gc_on_scheduler_thread\(\) \{$/ { active=1 }
+              active { print }
+              active && /^}$/ { exit }' "$src/scheduler.cc")
+  if [ "$glue" != "$SCHEDULER_GC_HANDOFF_GLUE" ]; then
+    echo "scheduler-gc-handoff: gc_on_scheduler_thread is not the glue the harness models (run.sh, SCHEDULER_GC_HANDOFF_GLUE)" >&2
+    return 1
+  fi
+  awk '/^void Scheduler::run\(SchedulerThread\* scheduler_thread\) \{$/ { in_run=1; run++ }
+       in_run {
+         line = $0
+         if (line == "  while (!has_exit_reason()) {") {
+           line = "  if (!has_exit_reason()) for (int cxxv_turn = 0; cxxv_turn < 1; cxxv_turn++) {"
+           turns++; in_loop=1
+         } else if (in_loop && line == "  }") {
+           body[n++] = line
+           line = "  if (!has_exit_reason()) return;"
+           closes++; in_loop=0
+         }
+         body[n++] = line
+         if ($0 ~ /^}$/) in_run=0
+         next
+       }
+       /^Scheduler::GcHandOffStep Scheduler::start_gc_hand_off\(/ { active=1; start++ }
+       /^Scheduler::GcHandOffStep Scheduler::continue_gc_hand_off\(/ { active=1; cont++ }
+       /^void Scheduler::serve_gc_request\(Locker& locker\) \{$/ { active=1; serve++ }
+       /^void Scheduler::terminate_execution\(Locker& locker, ExitState exit\) \{$/ { active=1; term++ }
+       active { print }
+       active && /^}$/ { active=0 }
+       END {
+         for (i = 0; i < n; i++) print body[i]
+         for (i = 0; i < n; i++) {
+           line = body[i]
+           if (i == 0) heads += sub(/^void Scheduler::run\(/, "void InnerScheduler::run(", line)
+           idles += gsub(/OS::wait\(has_processes_\)/, "cxxv_idle_wait(has_processes_)", line)
+           print line
+         }
+         if (run != 1 || start != 1 || cont != 1 || serve != 1 || term != 1 || turns != 1 || closes != 1 ||
+             heads != 1 || idles != 1 || active || in_run || in_loop) exit 1
+       }' "$src/scheduler.cc" > "$inc/scheduler_gc_handoff.inc"
+}
+# scheduler_gc_handoff JOB ABI BITS OPTIONS...: a job of the harness (its
+# shape in OPTIONS: SCHEDULER_GC_HANDOFF_* below).
+scheduler_gc_handoff() {
+  local job="$1" abi="$2" bits="$3" name="$1/$2"
+  shift 3
+  filtered_out "${name%%/*}" "${name#*/}" && return 0
+  local inc="$ACXX_WORK/$job-$bits"
+  mkdir -p "$inc" || return 1
+  scheduler_gc_handoff_inc "$REPO_ROOT/src" "$inc" || return 1
+  cpp_equivalence "$job" "$abi" "$bits" scheduler_gc_handoff "-I$inc" "$@"
+}
+# The shapes (the harness's head comment): scheduler-gc-handoff, a serve
+# with steps before and after it and steps during its collection and its
+# wait for the barrier, two scheduler threads; scheduler-gc-handoff-steps,
+# no serve, longer runs, up to two scheduler threads (none: hosts before
+# the first one starts).
+SCHEDULER_GC_HANDOFF_SERVE=(-DCXXV_HANDOFF_THREADS=2 -DCXXV_HANDOFF_SERVES=1 -DCXXV_HANDOFF_STEPS=2 -DCXXV_HANDOFF_INNER=2 --unwind 4)
+SCHEDULER_GC_HANDOFF_STEPS=(-DCXXV_HANDOFF_THREADS=2 -DCXXV_HANDOFF_ANY_COUNT -DCXXV_HANDOFF_SERVES=0 -DCXXV_HANDOFF_STEPS=8 --unwind 9)
+# scheduler-gc-handoff-second: one scheduler thread (the ESP32-C6), two
+# serves: a request posted during the first serve (while its collection
+# has not taken the barrier yet, or after it released it) is served by the
+# second. (Two threads: no verdict in 11 minutes.)
+SCHEDULER_GC_HANDOFF_SECOND=(-DCXXV_HANDOFF_THREADS=1 -DCXXV_HANDOFF_SERVES=2 -DCXXV_HANDOFF_STEPS=1 -DCXXV_HANDOFF_INNER=2 --unwind 4)
+# Larger bounds (the slow tier, model-check-jobs.sh): three steps around a
+# serve and three during each of its waits; two serves.
+SCHEDULER_GC_HANDOFF_LONG=(-DCXXV_HANDOFF_THREADS=2 -DCXXV_HANDOFF_SERVES=1 -DCXXV_HANDOFF_STEPS=3 -DCXXV_HANDOFF_INNER=3 --unwind 4)
+SCHEDULER_GC_HANDOFF_TWO=(-DCXXV_HANDOFF_THREADS=2 -DCXXV_HANDOFF_SERVES=2 -DCXXV_HANDOFF_STEPS=2 -DCXXV_HANDOFF_INNER=2 --unwind 4)
 scheduler_gc_ownership() {
   local abi="$1" bits="$2" name="scheduler-gc-ownership/$1"
   filtered_out "${name%%/*}" "${name#*/}" && return 0
@@ -2900,6 +2998,13 @@ spawn scheduler_teardown LP64 64
 spawn scheduler_teardown ILP32 32
 spawn scheduler_delivery LP64 64
 spawn scheduler_delivery ILP32 32
+spawn scheduler_gc_handoff scheduler-gc-handoff LP64 64 "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+spawn scheduler_gc_handoff scheduler-gc-handoff ILP32 32 "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+spawn scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64 "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+spawn scheduler_gc_handoff scheduler-gc-handoff-steps ILP32 32 "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+spawn scheduler_gc_handoff scheduler-gc-handoff-second LP64 64 "${SCHEDULER_GC_HANDOFF_SECOND[@]}"
+spawn scheduler_gc_handoff scheduler-gc-handoff-long LP64 64 "${SCHEDULER_GC_HANDOFF_LONG[@]}"
+spawn scheduler_gc_handoff scheduler-gc-handoff-two LP64 64 "${SCHEDULER_GC_HANDOFF_TWO[@]}"
 spawn cpp_equivalence task-id-exhaustion LP64 64 task_id_exhaustion --unwind 2
 spawn cpp_equivalence task-id-exhaustion ILP32 32 task_id_exhaustion --unwind 2
 spawn cpp_equivalence task-new LP64 64 task_new -DRAW

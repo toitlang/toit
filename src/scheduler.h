@@ -170,8 +170,11 @@ class Scheduler {
   bool kill(const Program* program);
 
   // Collects garbage from the given process or some of the non-running
-  // processes in the system.
-  void gc(Process* process, bool malloc_failed, bool try_hard);
+  // processes in the system. Returns whether this call held the barrier of
+  // a collection of every process (gc_cross_processes_): false when it
+  // didn't try hard, or another collection of every process was under way
+  // (it then collected only [process]).
+  bool gc(Process* process, bool malloc_failed, bool try_hard);
 
   // For a thread that is not a scheduler thread and that wants memory: the
   // NimBLE host's callbacks, the mbedTLS allocation hook on the TLS thread,
@@ -188,11 +191,13 @@ class Scheduler {
   // waiting for a lock that the caller holds), or the collection hasn't
   // finished within GC_HAND_OFF_TOTAL_US, returns false without a
   // collection for this caller; the caller's allocation then fails.
-  // On a scheduler thread, and while no scheduler thread runs (before the
-  // first starts, at exit), collects on the calling thread as gc() does,
-  // and returns true. The caller needs a Thread (ExternalThreadScope) whose
-  // timed waits work (OS::prepare_timed_wait). It must not hold the
-  // scheduler lock or a lock of a higher level.
+  // On a scheduler thread, and on hosts before the first scheduler thread
+  // starts, collects on the calling thread as gc() does, and returns true.
+  // Once the VM exits (an exit reason is set), returns false without a
+  // collection, and a caller that waits gives up. The caller needs a
+  // Thread (ExternalThreadScope) whose timed waits work
+  // (OS::prepare_timed_wait). It must not hold the scheduler lock or a lock
+  // of a higher level.
   bool gc_on_scheduler_thread();
   static const int64 GC_HAND_OFF_TAKE_US = 1000000;
   static const int64 GC_HAND_OFF_TOTAL_US = 3000000;
@@ -298,6 +303,30 @@ class Scheduler {
   // calling scheduler thread (between two processes).
   void serve_gc_request(Locker& locker);
 
+  // The state of a gc_on_scheduler_thread call between its waits.
+  struct GcHandOff {
+    // Waits for the collection of every process that was under way when
+    // the call came, not for a requested one.
+    bool cross;
+    // For [cross]: gc_cross_collections_finished_ when the call came.
+    uint32 seen;
+    // The requested collection the call waits for (not [cross]).
+    uint32 ticket;
+    // When the call came (OS::get_monotonic_time).
+    int64 start;
+  };
+  enum GcHandOffStep {
+    GC_HAND_OFF_IN_PLACE,   // Collect on the calling thread.
+    GC_HAND_OFF_COLLECTED,  // Done: a collection served the call.
+    GC_HAND_OFF_FAILED,     // Done: no collection for the call.
+    GC_HAND_OFF_WAIT,       // Wait on gc_condition_, then continue.
+  };
+  // The steps of gc_on_scheduler_thread, under the scheduler lock: the
+  // first (it posts the request), and the one after each wait. For
+  // GC_HAND_OFF_WAIT they set [wait_us] to the time to wait (> 0).
+  GcHandOffStep start_gc_hand_off(Thread* current, GcHandOff* hand_off, int64* wait_us);
+  GcHandOffStep continue_gc_hand_off(GcHandOff* hand_off, int64* wait_us);
+
   SchedulerThread* start_thread(Locker& locker);
 
   void process_ready(Process* process);
@@ -343,21 +372,45 @@ class Scheduler {
   ConditionVariable* gc_condition_;
 
   // A collection requested by gc_on_scheduler_thread that no scheduler
-  // thread has started yet.
+  // thread has started yet: gc_request_untaken_ > 0.
   bool gc_request_pending_ = false;
   // A scheduler thread is running a requested collection.
   bool gc_request_serving_ = false;
-  // Threads waiting in gc_on_scheduler_thread.
-  int gc_request_waiters_ = 0;
+  // Threads waiting in gc_on_scheduler_thread for a requested collection
+  // that no scheduler thread has started yet (each waits for the one
+  // numbered gc_requests_started_ + 1). The threads whose collection was
+  // started are not counted: a request is withdrawn when the last thread
+  // that waits for it gives up.
+  int gc_request_untaken_ = 0;
   // Requested collections started / finished (wrapping counters).
   uint32 gc_requests_started_ = 0;
   uint32 gc_requests_finished_ = 0;
 
   // Are we currently doing a cross-process GC?
   bool gc_cross_processes_;
+  // The collections of every process that finished (gc() released
+  // gc_cross_processes_; a wrapping counter). A thread that waits for the
+  // collection under way compares it: when the barrier is released and taken
+  // again before the thread runs, the flag alone would make it wait for the
+  // second collection too.
+  uint32 gc_cross_collections_finished_ = 0;
 
   // Number of OS threads that we're waiting for to be preempted for GC.
   int gc_waiting_for_preemption_;
+
+  // Statistics (wrapping counters, under the lock; printed by the ESP32's
+  // diagnostic heartbeat): the gc_on_scheduler_thread calls that gave up
+  // (at their deadline, or at exit) waiting for a collection under way,
+  // for a requested collection that no scheduler thread had started, and
+  // for one that was started; and the collections of every process whose
+  // wait for the running processes to stop timed out (1 s). The requested
+  // collections that were served are gc_requests_finished_. Static: there
+  // is one scheduler, and members would grow the object every model
+  // checker job that includes this header encodes.
+  static uint32 gc_hand_off_give_ups_under_way_;
+  static uint32 gc_hand_off_give_ups_untaken_;
+  static uint32 gc_hand_off_give_ups_taken_;
+  static uint32 gc_preemption_timeouts_;
 
   int num_processes_;
   int next_group_id_;

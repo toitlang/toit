@@ -155,13 +155,11 @@ class ConditionVariable {
     // come from user code (for example a timer deadline of int.MAX).
     if (us > OS::MAX_WAIT_US) us = OS::MAX_WAIT_US;
 
-    // TODO: We really should use monotonic time here.
-    struct timespec deadline = { 0, };
-    if (!OS::get_real_time(&deadline)) {
-      FATAL("cannot get time for deadline");
-    }
-    OS::timespec_increment(&deadline, us * 1000LL);
-    int error = pthread_cond_timedwait(&cond_, &mutex_->mutex_, &deadline);
+    // A relative wait (winpthreads): a step of the wall clock must not
+    // lengthen or shorten it.
+    struct timespec delay = { 0, };
+    OS::timespec_increment(&delay, us * 1000LL);
+    int error = pthread_cond_timedwait_relative_np(&cond_, &mutex_->mutex_, &delay);
     if (error == 0) return true;
     if (error == ETIMEDOUT) return false;
     FATAL("pthread_cond_timedwait() error: %d", error);

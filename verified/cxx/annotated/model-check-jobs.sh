@@ -117,6 +117,10 @@ device_abi scheduler-spawn
 device_abi scheduler-target-queue
 device_abi scheduler-teardown
 device_abi scheduler-worker-handoff
+# The collection hand-off (common code, the same on the devices): its
+# Scheduler and its steps' record hold int64 members.
+device_abi scheduler-gc-handoff
+device_abi scheduler-gc-handoff-steps
 device_abi task-new
 device_abi task-transfer
 device_abi timer-arm
@@ -332,6 +336,14 @@ slow process-array-allocation/LP64 3 3600
 slow scheduler-notify/ILP32                       24  1800
 slow scheduler-spawn/ILP32                       4  1800
 slow scheduler-spawn/LP64                        7  2580
+# The collection hand-off with larger bounds (2026-12-20, branch
+# fix/gc-handoff): ESBMC alone, LP64, at load about 30, a harness without
+# the steps after a release: no verdict after 1800 s (killed at that cap,
+# 2.4 to 3.1 GB resident). The fast families' shapes: 220 s
+# (scheduler-gc-handoff/LP64) and 70 s (-steps). Caps unmeasured: the
+# first slow run measures them.
+slow scheduler-gc-handoff-long/LP64             8  14400
+slow scheduler-gc-handoff-two/LP64              8  14400
 slow snapshot-image-layout/LP64                  3  1800
 slow task-all-fields/ILP32                       3  1800
 slow task-all-fields/LP64                        3  1800

@@ -66,6 +66,10 @@ group sandbox_start "a start is short of memory exactly when the free system hea
 group process_blob_allocation "consult the requesting process quota" one process and one heap exist; the message checks only `this`, and the number of calls is checked by "select exactly the valid allocation path"
 
 # --- Clause groups and families without a mutant (areas scheduler, image).
+family scheduler-gc-handoff-long the harness and options of scheduler-gc-handoff with larger bounds (slow tier, LP64 only): its mutants run in scheduler-gc-handoff and scheduler-gc-handoff-steps, at every width, where each takes a few minutes
+family scheduler-gc-handoff-two as scheduler-gc-handoff-long: two serves instead of one
+group scheduler_gc_handoff "P8" the loop serves at the top of a turn, where no process is bound to the thread: run_process unbinds it before it returns (scheduler-worker-handoff proves that), and no text of the extracted code binds one before the branch; a mutant would have to move the branch into run_process, outside the extraction
+group scheduler_gc_handoff "model" the stubs' domain checks (each stub is called only as the model handles it: the condition variables it signals, the waits the extracted steps never do); a violation is a gap of the harness, not of the protocol, and the protocol's mutants pass them
 group timer_arm "not_oom" timer.arm has no failure path of its own (every error comes from the shared ARGS unpacking): no realistic MALLOC_FAILED defect in src/; the property is checked (the null object is the extern word or a heap reference since this branch; before, only the word, and it held vacuously)
 group timer_init "ro_kept" the snapshotted object is a static of the harness the primitive cannot reach: only a wild pointer could write it, which ESBMC reports as a pointer violation
 # The card clause (CONTRACTS.toml [prim_cards]) where the job's snapshots

@@ -159,6 +159,12 @@ sched_mc_variants esp32 "scheduler_gc_scan {ABI} {BITS}" "scheduler-gc-scan-{BIT
   scheduler_gc_scan scheduler.cc "scan the claimed heap once outside the lock before releasing the barrier" \
   $'      select_gc_targets(locker, &targets, doing_cross_process_gc);\n    }\n\n#ifdef TOIT_SANDBOX_RUST_GC\n    gcs = scan_gc_targets(targets, try_hard || targets_hard);\n#else\n    gcs = scan_gc_targets(targets, try_hard);\n#endif\n' \
   $'      select_gc_targets(locker, &targets, doing_cross_process_gc);\n\n#ifdef TOIT_SANDBOX_RUST_GC\n      gcs = scan_gc_targets(targets, try_hard || targets_hard);\n#else\n      gcs = scan_gc_targets(targets, try_hard);\n#endif\n    }\n' --unwind 2
+# The barrier is released without counting the finished collection (the
+# requests waiting for the collection under way, gc_on_scheduler_thread,
+# would not see it end).
+spawn sched_mc_mutant "scheduler_gc_scan LP64 64" scheduler-gc-scan-64 scheduler-gc-scan-uncounted LP64 64 \
+  scheduler_gc_scan scheduler.cc "gc: the collection is counted as finished when the barrier is released" \
+  $'    gc_cross_processes_ = false;\n    gc_cross_collections_finished_++;\n' $'    gc_cross_processes_ = false;\n' --unwind 2
 
 # ---------------------------------------------------------------- scheduler-worker-handoff
 # (Scheduler::run, run_process and the collector they meet;
@@ -449,3 +455,305 @@ spawn sched_mc_mutant event_worker_start ec618-event-worker-start ec618-event-wo
   $'  if (!spawn()) FATAL("Failed to start timer worker");\n  instance_ = this;' \
   $'  instance_ = this;\n  if (!spawn()) FATAL("Failed to start timer worker");' \
   --unwind 35
+
+# ---------------------------------------------------------------- scheduler-gc-handoff
+# (gc_on_scheduler_thread's steps, serve_gc_request, the scheduler loop's
+# branch and tail, terminate_execution; harness/scheduler_gc_handoff.cc. Two
+# families: scheduler-gc-handoff with a serve, scheduler-gc-handoff-steps
+# without one but with longer runs and any number of threads, none too.
+# The options of each are run.sh's SCHEDULER_GC_HANDOFF_SERVE and _STEPS.)
+
+# A request posted while one is being served waits for the collection under
+# way, which may have passed the caller's garbage (the ticket is the
+# collection started last, not the next one).
+sched_mc_variants abi "scheduler_gc_handoff scheduler-gc-handoff {ABI} {BITS}" "scheduler-gc-handoff-{BITS}" scheduler-gc-handoff-ticket-started \
+  scheduler_gc_handoff scheduler.cc "P5: a requester returns true only after a collection that started after its request finished" \
+  "  hand_off->ticket = gc_requests_started_ + 1;" "  hand_off->ticket = gc_requests_started_;" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# A request waits for the collection after the next one (ticket one too
+# far): the counters' invariant.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-ticket-ahead LP64 64 \
+  scheduler_gc_handoff scheduler.cc "I3: an untaken request waits for the next collection to start" \
+  "  hand_off->ticket = gc_requests_started_ + 1;" "  hand_off->ticket = gc_requests_started_ + 2;" \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# A request that no thread waits for any more stays pending (the give-up
+# withdraws its count but not the request): a scheduler thread serves a
+# collection nobody asked for.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-withdraw-kept LP64 64 \
+  scheduler_gc_handoff scheduler.cc "U: a scheduler thread serves only a collection that a waiting thread requested" \
+  "    if (!taken && --gc_request_untaken_ == 0) gc_request_pending_ = false;" "    if (!taken) --gc_request_untaken_;" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# A second thread serves a request while one is being served (the loop's
+# !gc_request_serving_ dropped).
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-serving-dropped LP64 64 \
+  scheduler_gc_handoff scheduler.cc "I2: one requested collection at a time" \
+  "    if (gc_request_pending_ && !gc_request_serving_) {" "    if (gc_request_pending_) {" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# A requester that gives up withdraws the request although another thread
+# still waits for it untaken.
+sched_mc_variants abi "scheduler_gc_handoff scheduler-gc-handoff-steps {ABI} {BITS}" "scheduler-gc-handoff-steps-{BITS}" scheduler-gc-handoff-give-up-clears \
+  scheduler_gc_handoff scheduler.cc "I4: a request is pending exactly while a thread waits for it untaken" \
+  "    if (!taken && --gc_request_untaken_ == 0) gc_request_pending_ = false;" \
+  $'    if (!taken) gc_request_untaken_--;\n    gc_request_pending_ = false;' \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# A requester that gives up untaken is not counted off (the decrement
+# dropped): the request stays pending after its last waiter left.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-no-decrement LP64 64 \
+  scheduler_gc_handoff scheduler.cc "I4: a request is pending exactly while a thread waits for it untaken" \
+  "    if (!taken && --gc_request_untaken_ == 0) gc_request_pending_ = false;" \
+  "    if (!taken && gc_request_untaken_ == 1) gc_request_pending_ = false;" \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# The served collection's end is not signalled: the requesters find it only
+# at their deadlines (a lost wake-up).
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-serve-no-signal LP64 64 \
+  scheduler_gc_handoff scheduler.cc "L: a requester woken only by its deadline finds no collection finished (no lost wake-up)" \
+  $'  gc_requests_finished_++;\n  OS::signal_all(gc_condition_);\n}' $'  gc_requests_finished_++;\n}' \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# A requester whose collection has just finished does not see it (> for >=
+# in the finished test) and gives up.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-finished-strict LP64 64 \
+  scheduler_gc_handoff scheduler.cc "G: a requester whose collection finished doesn't give up" \
+  "  if (static_cast<int32>(gc_requests_finished_ - hand_off->ticket) >= 0) return GC_HAND_OFF_COLLECTED;" \
+  "  if (static_cast<int32>(gc_requests_finished_ - hand_off->ticket) > 0) return GC_HAND_OFF_COLLECTED;" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# A taken request is treated as untaken (> for >= in the taken test): its
+# requester gives up at the shorter deadline while it is being served, and
+# counts itself off the untaken requests.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-taken-strict LP64 64 \
+  scheduler_gc_handoff scheduler.cc "I4: a request is pending exactly while a thread waits for it untaken" \
+  "  bool taken = static_cast<int32>(gc_requests_started_ - hand_off->ticket) >= 0;" \
+  "  bool taken = static_cast<int32>(gc_requests_started_ - hand_off->ticket) > 0;" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# The two wait bounds swapped: an untaken request waits the total bound.
+sched_mc_variants abi "scheduler_gc_handoff scheduler-gc-handoff-steps {ABI} {BITS}" "scheduler-gc-handoff-steps-{BITS}" scheduler-gc-handoff-timeouts-swapped \
+  scheduler_gc_handoff scheduler.cc "P7: a request no scheduler thread has taken waits at most GC_HAND_OFF_TAKE_US" \
+  "(taken ? GC_HAND_OFF_TOTAL_US : GC_HAND_OFF_TAKE_US)" "(taken ? GC_HAND_OFF_TAKE_US : GC_HAND_OFF_TOTAL_US)" \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# A call made while a collection of every process holds the barrier posts
+# a request instead of waiting for that collection (the branch dropped).
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-no-barrier-branch LP64 64 \
+  scheduler_gc_handoff scheduler.cc "P5: a call waits for the collection under way exactly when there is one" \
+  $'  if (gc_cross_processes_) {\n    // A collection of every process is under way' $'  if (false) {\n    // A collection of every process is under way' \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# A request does not wake the idle scheduler threads (has_processes_'s
+# signal dropped): nothing serves it.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-no-wake LP64 64 \
+  scheduler_gc_handoff scheduler.cc "I6: a pending request has a scheduler thread on its way back to the loop" \
+  $'  OS::signal_all(has_processes_);\n  return continue_gc_hand_off(hand_off, wait_us);' $'  return continue_gc_hand_off(hand_off, wait_us);' \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# The served collection runs with the scheduler lock held (the Unlocker
+# dropped).
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-serve-locked LP64 64 \
+  scheduler_gc_handoff scheduler.cc "P1: the served collection is gc(null, true, true), without the scheduler lock" \
+  $'  { Unlocker unlock(locker);\n    // This thread runs no process' $'  {\n    // This thread runs no process' \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# Review defect A2 again: a serve whose gc() found the barrier taken (and
+# collected nothing) reports its collection finished at once.
+sched_mc_variants abi "scheduler_gc_handoff scheduler-gc-handoff {ABI} {BITS}" "scheduler-gc-handoff-{BITS}" scheduler-gc-handoff-a2-no-wait \
+  scheduler_gc_handoff scheduler.cc "P5: a requester returns true only after a collection that started after its request finished" \
+  "  if (!collected) {" "  if (false) {" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# Review weakness B3 again: a call that found a collection under way waits
+# until the barrier is free, not until that collection has finished (a
+# later one may hold it again: ABA).
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-b3-flag LP64 64 \
+  scheduler_gc_handoff scheduler.cc "B3: a requester returns once the collection under way finished" \
+  "    if (gc_cross_collections_finished_ != hand_off->seen) return GC_HAND_OFF_COLLECTED;" \
+  "    if (!gc_cross_processes_) return GC_HAND_OFF_COLLECTED;" \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# Review defect A3 again: taken requests stay counted (the waiter count of
+# before): a request outlives its last waiter, and a scheduler thread later
+# serves a collection nobody waits for. (The unrequested collection itself
+# needs a second serve: the slow tier's scheduler-gc-handoff-two; within
+# these bounds the count that outlives the requests is the violation.)
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-a3-waiters LP64 64 \
+  scheduler_gc_handoff scheduler.cc "I4: a request is pending exactly while a thread waits for it untaken" \
+  $'  gc_request_untaken_ = 0;\n' "" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# Review defect A4 again: at exit a thread that is no scheduler thread
+# collects in place, on its own stack.
+sched_mc_variants abi "scheduler_gc_handoff scheduler-gc-handoff-steps {ABI} {BITS}" "scheduler-gc-handoff-steps-{BITS}" scheduler-gc-handoff-a4-in-place \
+  scheduler_gc_handoff scheduler.cc "P9: at exit a thread that is no scheduler thread gets no collection" \
+  "  if (has_exit_reason()) return GC_HAND_OFF_FAILED;" "  if (has_exit_reason()) return GC_HAND_OFF_IN_PLACE;" \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# Review defect A4 again: a scheduler thread leaves its loop without waking
+# the requesters (the loop tail's signal dropped): they wait out their
+# deadlines at exit.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-a4-tail-silent LP64 64 \
+  scheduler_gc_handoff scheduler.cc "E: a requester waiting at exit is woken when the scheduler threads stop serving" \
+  $'  // Wake the threads waiting in gc_on_scheduler_thread: no request is\n  // served any more.\n  OS::signal_all(gc_condition_);\n' "" \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# Every other condition, wait and signal of the hand-off's functions
+# (start_gc_hand_off, continue_gc_hand_off, serve_gc_request, the loop's
+# turn, terminate_execution): one mutant each, LP64 (the review of the
+# fixes, opentoit-sandbox-artifacts/review-gc-handoff-fix; the table in
+# opentoit-sandbox-artifacts/gc-handoff-fix/README.md). Equivalent, so not
+# here: serve_gc_request's "if (!collected)" as "if (true)" and its wait
+# without "gc_cross_processes_ &&" (since the count is read before gc(),
+# a gc() that held the barrier, or a holder that released it, has moved
+# the count, so the loop doesn't run); the statistics' increments.
+# A scheduler thread hands its collection off.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-sched-not-in-place LP64 64 \
+  scheduler_gc_handoff scheduler.cc "P9: a scheduler thread collects in place" \
+  "    if (thread == current) return GC_HAND_OFF_IN_PLACE;" "    if (false && thread == current) return GC_HAND_OFF_IN_PLACE;" \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# Before the first scheduler thread starts, a request waits for nobody.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-no-threads-hand-off LP64 64 \
+  scheduler_gc_handoff scheduler.cc "I6: a pending request has a scheduler thread on its way back to the loop" \
+  "  if (num_threads_ == 0) return GC_HAND_OFF_IN_PLACE;" "  if (false) return GC_HAND_OFF_IN_PLACE;" \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# A thread that is no scheduler thread collects in place while scheduler
+# threads run.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-threads-in-place LP64 64 \
+  scheduler_gc_handoff scheduler.cc "P9: a thread that is no scheduler thread collects in place only before the first scheduler thread starts" \
+  "  if (num_threads_ == 0) return GC_HAND_OFF_IN_PLACE;" "  if (num_threads_ != 0) return GC_HAND_OFF_IN_PLACE;" \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# The barrier branch is taken when the barrier is free.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-barrier-negated LP64 64 \
+  scheduler_gc_handoff scheduler.cc "P5: a call waits for the collection under way exactly when there is one" \
+  $'  if (gc_cross_processes_) {\n    // A collection of every' $'  if (!gc_cross_processes_) {\n    // A collection of every' \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# The barrier branch counts from a stale count.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-seen-ahead LP64 64 \
+  scheduler_gc_handoff scheduler.cc "P5: a requester that found a collection under way returns true only after that one finished" \
+  "    hand_off->seen = gc_cross_collections_finished_;" "    hand_off->seen = gc_cross_collections_finished_ - 1;" \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# A request is not marked pending.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-no-pending LP64 64 \
+  scheduler_gc_handoff scheduler.cc "I4: a request is pending exactly while a thread waits for it untaken" \
+  $'  gc_request_pending_ = true;\n' "" \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# A request is not counted untaken.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-no-untaken-inc LP64 64 \
+  scheduler_gc_handoff scheduler.cc "I4: a request is pending exactly while a thread waits for it untaken" \
+  $'  gc_request_untaken_++;\n' "" \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# The running processes are not asked to stop for a request.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-no-preempt LP64 64 \
+  scheduler_gc_handoff scheduler.cc "I6: a pending request has a scheduler thread on its way back to the loop" \
+  "    if (running != null) running->signal(Process::PREEMPT);" "    if (false) running->signal(Process::PREEMPT);" \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# The barrier branch never sees its collection finish.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-cross-never LP64 64 \
+  scheduler_gc_handoff scheduler.cc "B3: a requester returns once the collection under way finished" \
+  "    if (gc_cross_collections_finished_ != hand_off->seen) return GC_HAND_OFF_COLLECTED;" "    if (false) return GC_HAND_OFF_COLLECTED;" \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# The barrier branch returns while its collection still runs.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-cross-equal LP64 64 \
+  scheduler_gc_handoff scheduler.cc "P5: a requester that found a collection under way returns true only after that one finished" \
+  "    if (gc_cross_collections_finished_ != hand_off->seen) return GC_HAND_OFF_COLLECTED;" "    if (gc_cross_collections_finished_ == hand_off->seen) return GC_HAND_OFF_COLLECTED;" \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# The barrier branch gives up after the untaken bound.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-cross-take LP64 64 \
+  scheduler_gc_handoff scheduler.cc "P7: a requester gives up only at its deadline or at exit" \
+  "    int64 deadline = hand_off->start + GC_HAND_OFF_TOTAL_US;" "    int64 deadline = hand_off->start + GC_HAND_OFF_TAKE_US;" \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# The barrier branch ignores the exit (waits until its deadline).
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-cross-ignores-exit LP64 64 \
+  scheduler_gc_handoff scheduler.cc "E: a requester doesn't wait again once the VM exits" \
+  $'    if (now >= deadline || has_exit_reason()) {\n      gc_hand_off_give_ups_under_way_++;' $'    if (now >= deadline) {\n      gc_hand_off_give_ups_under_way_++;' \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# The barrier branch ignores its deadline.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-cross-no-deadline LP64 64 \
+  scheduler_gc_handoff scheduler.cc "P7: a requester waits at most GC_HAND_OFF_TOTAL_US after its call" \
+  $'    if (now >= deadline || has_exit_reason()) {\n      gc_hand_off_give_ups_under_way_++;' $'    if (has_exit_reason()) {\n      gc_hand_off_give_ups_under_way_++;' \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# The barrier branch waits once more at its deadline (> for >=).
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-cross-late LP64 64 \
+  scheduler_gc_handoff scheduler.cc "P7: a requester waits at most GC_HAND_OFF_TOTAL_US after its call" \
+  $'    if (now >= deadline || has_exit_reason()) {\n      gc_hand_off_give_ups_under_way_++;' $'    if (now > deadline || has_exit_reason()) {\n      gc_hand_off_give_ups_under_way_++;' \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# A request ignores the exit (the review's M2).
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-ignores-exit LP64 64 \
+  scheduler_gc_handoff scheduler.cc "E: a requester doesn't wait again once the VM exits" \
+  $'  if (now >= deadline || has_exit_reason()) {\n    // Not taken yet' $'  if (now >= deadline) {\n    // Not taken yet' \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# A request ignores its deadline.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-no-deadline LP64 64 \
+  scheduler_gc_handoff scheduler.cc "P7: a requester waits at most GC_HAND_OFF_TOTAL_US after its call" \
+  $'  if (now >= deadline || has_exit_reason()) {\n    // Not taken yet' $'  if (has_exit_reason()) {\n    // Not taken yet' \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# A request waits once more at its deadline (> for >=).
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-late LP64 64 \
+  scheduler_gc_handoff scheduler.cc "P7: a requester waits at most GC_HAND_OFF_TOTAL_US after its call" \
+  $'  if (now >= deadline || has_exit_reason()) {\n    // Not taken yet' $'  if (now > deadline || has_exit_reason()) {\n    // Not taken yet' \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# A taken request that gives up decrements the untaken count.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-taken-decrements LP64 64 \
+  scheduler_gc_handoff scheduler.cc "I4: a request is pending exactly while a thread waits for it untaken" \
+  "    if (!taken && --gc_request_untaken_ == 0) gc_request_pending_ = false;" "    if (--gc_request_untaken_ == 0) gc_request_pending_ = false;" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# A serve leaves the request pending.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-serve-keeps-pending LP64 64 \
+  scheduler_gc_handoff scheduler.cc "I4: a request is pending exactly while a thread waits for it untaken" \
+  $'  gc_request_pending_ = false;\n  gc_request_untaken_ = 0;' "  gc_request_untaken_ = 0;" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# A serve doesn't mark itself.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-serve-no-serving LP64 64 \
+  scheduler_gc_handoff scheduler.cc "I2: a requested collection is being served exactly when one was started and has not finished" \
+  $'  gc_request_serving_ = true;\n' "" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# A serve doesn't count its start.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-serve-no-started LP64 64 \
+  scheduler_gc_handoff scheduler.cc "U: a scheduler thread serves only a collection that a waiting thread requested" \
+  $'  gc_requests_started_++;\n  bool collected;' "  bool collected;" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# A serve that collected nothing counts from a stale count.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-serve-seen-ahead LP64 64 \
+  scheduler_gc_handoff scheduler.cc "P5: a requester returns true only after a collection that started after its request finished" \
+  "  uint32 seen = gc_cross_collections_finished_;" "  uint32 seen = gc_cross_collections_finished_ - 1;" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# A serve reads the count after gc() (before the review's F5): it may wait for
+# a second collection.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-serve-seen-late LP64 64 \
+  scheduler_gc_handoff scheduler.cc "B3: the serving thread doesn't wait once a collection released the barrier since its serve began" \
+  "    while (gc_cross_processes_ && gc_cross_collections_finished_ == seen) {" $'    seen = gc_cross_collections_finished_;\n    while (gc_cross_processes_ && gc_cross_collections_finished_ == seen) {' \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# The review's M1 on the code before F5: the serve waits while the barrier is
+# free.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-serve-wait-free-late LP64 64 \
+  scheduler_gc_handoff scheduler.cc "L: the serving thread waits only while a collection holds the barrier" \
+  "    while (gc_cross_processes_ && gc_cross_collections_finished_ == seen) {" $'    seen = gc_cross_collections_finished_;\n    while (gc_cross_collections_finished_ == seen) {' \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# A serve waits until the barrier is free, through later collections.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-serve-wait-any LP64 64 \
+  scheduler_gc_handoff scheduler.cc "B3: the serving thread doesn't wait once a collection released the barrier since its serve began" \
+  "    while (gc_cross_processes_ && gc_cross_collections_finished_ == seen) {" "    while (gc_cross_processes_) {" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# A serve waits once (the review's M3): a spurious wake-up ends it.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-serve-wait-once LP64 64 \
+  scheduler_gc_handoff scheduler.cc "P5: a requester returns true only after a collection that started after its request finished" \
+  "    while (gc_cross_processes_ && gc_cross_collections_finished_ == seen) {" "    if (gc_cross_processes_ && gc_cross_collections_finished_ == seen) {" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# A serve doesn't unmark itself.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-serve-serving-stays LP64 64 \
+  scheduler_gc_handoff scheduler.cc "I2: a requested collection is being served exactly when one was started and has not finished" \
+  $'  gc_request_serving_ = false;\n  gc_requests_finished_++;' "  gc_requests_finished_++;" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# A serve doesn't count its end.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-serve-no-finished LP64 64 \
+  scheduler_gc_handoff scheduler.cc "I2: a requested collection is being served exactly when one was started and has not finished" \
+  $'  gc_requests_finished_++;\n  OS::signal_all(gc_condition_);\n}' $'  OS::signal_all(gc_condition_);\n}' \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# The loop serves without a pending request.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-serve-unrequested LP64 64 \
+  scheduler_gc_handoff scheduler.cc "U: a scheduler thread serves only a collection that a waiting thread requested" \
+  "    if (gc_request_pending_ && !gc_request_serving_) {" "    if (!gc_request_serving_) {" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# The loop's turn goes on after a serve.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff LP64 64" scheduler-gc-handoff-64 scheduler-gc-handoff-serve-no-continue LP64 64 \
+  scheduler_gc_handoff scheduler.cc "I3: a taken request waits for the collection being served" \
+  $'      serve_gc_request(locker);\n      continue;' "      serve_gc_request(locker);" \
+  "${SCHEDULER_GC_HANDOFF_SERVE[@]}"
+# terminate_execution doesn't wake the requesters.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-steps LP64 64" scheduler-gc-handoff-steps-64 scheduler-gc-handoff-terminate-silent LP64 64 \
+  scheduler_gc_handoff scheduler.cc "E: a requester waiting at exit is woken when the scheduler threads stop serving" \
+  $'  // may hold a lock that a scheduler thread waits for.\n  OS::signal_all(gc_condition_);' "  // may hold a lock that a scheduler thread waits for." \
+  "${SCHEDULER_GC_HANDOFF_STEPS[@]}"
+# A request posted during a serve counts the serve under way as its own
+# (the relaxed ticket): with a second serve, the requester returns when
+# the first one finishes.
+spawn sched_mc_mutant "scheduler_gc_handoff scheduler-gc-handoff-second LP64 64" scheduler-gc-handoff-second-64 scheduler-gc-handoff-second-ticket-started LP64 64 \
+  scheduler_gc_handoff scheduler.cc "P5: a requester returns true only after a collection that started after its request finished" \
+  "  hand_off->ticket = gc_requests_started_ + 1;" "  hand_off->ticket = gc_requests_started_;" \
+  "${SCHEDULER_GC_HANDOFF_SECOND[@]}"
