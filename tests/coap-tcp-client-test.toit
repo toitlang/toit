@@ -8,6 +8,7 @@ import coap.message as coap
 import coap.option as coap
 import expect show *
 import io
+import monitor
 
 // Inject known token id, as the token is random.
 TOKEN-ID_ ::= ByteArray 4: it + 42
@@ -26,6 +27,7 @@ main:
   test-payload-read-without-end
   test-unread-payload
   test-unread-pending-response
+  test-canceled-observe
 
 test-get:
   socket := TestSocket
@@ -181,6 +183,34 @@ test-unread-pending-response:
       sleep --ms=20
       throw "CALLBACK_ERROR"
 
+  expect-usable client socket
+  client.close
+
+/// Canceling the task ends the session, and doesn't block the client.
+test-canceled-observe:
+  socket := TestSocket
+  client := coap.Client
+    coap.TcpTransport socket --send-csm=false
+
+  // The second response is for the ended session.
+  socket.instruct
+    #[0b0001_0100, 1, 42, 43, 44, 45, 96]
+    #[0b0011_0100, 69, 42, 43, 44, 45, 96, 0xff, 97,
+      0b0100_0100, 69, 42, 43, 44, 45, 97, 1, 0xff, 98]
+  in-callback := monitor.Latch
+  done := monitor.Latch
+  observe-task := task::
+    try:
+      client.stream (observe-message client) --token-id=TOKEN-ID_:
+        in-callback.set true
+        sleep --ms=10_000
+    finally:
+      critical-do: done.set true
+  with-timeout --ms=5_000: in-callback.get
+  observe-task.cancel
+  with-timeout --ms=5_000: done.get
+
+  // Uses the same token.
   expect-usable client socket
   client.close
 

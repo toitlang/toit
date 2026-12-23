@@ -165,8 +165,12 @@ class Client:
         reply = read-response_ token --use-max-progress-delay=use-max-progress-delay
         on-message.call reply
     finally: | is-exception _ |
-      if is-exception and reply: discard-payload_ reply
-      stream-end token
+      // Canceling the task is the normal way to stop an observation. If the session
+      // stays, then the next responses for it block the client. The transport has
+      // its own timeout for reading a payload.
+      critical-do --no-respect-deadline:
+        if is-exception and reply: discard-payload_ reply
+        stream-end token
 
   /**
   Discards the payload of a $message that nobody is going to read.
