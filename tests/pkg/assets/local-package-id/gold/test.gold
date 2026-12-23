@@ -1,0 +1,43 @@
+OK
+[pkg, init]
+==================
+OK
+[pkg, install, --local, my lib]
+Package 'my lib' installed with prefix 'spaces'.
+==================
+OK
+[pkg, install, --local, my_lib]
+Package 'my_lib' installed with prefix 'underscore'.
+==================
+OK
+[pkg, install, --local, sub/my_lib]
+Package 'sub/my_lib' installed with prefix 'other-underscore'.
+==================
+OK
+[pkg, install, --local, büro+x]
+Package 'büro+x' installed with prefix 'non-ascii'.
+==================
+== package.lock
+prefixes:
+  non-ascii: b_ro+x
+  other-underscore: my_lib-2-3
+  spaces: my_lib
+  underscore: my_lib-2
+packages:
+  b_ro+x:
+    path: büro+x
+    prefixes:
+      spaces: my_lib
+  my_lib:
+    path: my lib
+  my_lib-2:
+    path: my_lib
+  my_lib-2-3:
+    path: sub/my_lib
+==================
+exec main.toit
+spaces
+underscore
+other-underscore
+non-ascii
+Exit Code: 0
