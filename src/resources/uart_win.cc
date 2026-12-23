@@ -126,7 +126,12 @@ public:
 
     DWORD tmp;
     bool send_result = WriteFile(uart_, write_buffer_, length, &tmp, write_overlapped_.get());
-    return write_overlapped_.issued(send_result, GetLastError());
+    if (!write_overlapped_.issued(send_result, GetLastError())) {
+      // Nothing was started, so no event will tell us that we can write again.
+      write_ready_ = true;
+      return false;
+    }
+    return true;
   }
 
   uint32_t on_event(HANDLE event, uint32_t state) override {

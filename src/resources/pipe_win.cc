@@ -166,7 +166,12 @@ class WritePipeResource : public HandlePipeResource {
 
     DWORD tmp;
     bool send_result = WriteFile(handle(), write_buffer_, length, &tmp, overlapped().get());
-    return overlapped().issued(send_result, GetLastError());
+    if (!overlapped().issued(send_result, GetLastError())) {
+      // Nothing was started, so no event will tell us that we can write again.
+      write_ready_ = true;
+      return false;
+    }
+    return true;
   }
 
  private:
