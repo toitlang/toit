@@ -438,6 +438,8 @@ monitor SocketSignal_:
   readable_/bool := false
   writable_/bool := false
   closed_/string? := null
+  // An error that is reported to one waiting task. The socket stays usable.
+  error_/string? := null
 
   notify --connected/bool=false --readable/bool=false --writable/bool=false
       --closed/string?=null --error/string?=null -> none:
@@ -445,7 +447,7 @@ monitor SocketSignal_:
     if readable: readable_ = true
     if writable: writable_ = true
     if closed: closed_ = closed
-    if error: closed_ = error
+    if error: error_ = error
 
   clear-readable -> none: readable_ = false
   clear-writable -> none: writable_ = false
@@ -456,9 +458,16 @@ monitor SocketSignal_:
     await: connected_ or closed_
     if closed_: throw closed_
 
-  /** Waits for readability. Returns false when the socket is closed. */
+  /**
+  Waits for readability. Returns false when the socket is closed.
+  Throws a pending error once.
+  */
   wait-readable -> bool:
-    await: readable_ or closed_
+    await: readable_ or error_ or closed_
+    if error_ and not closed_:
+      error := error_
+      error_ = null
+      throw error
     return closed_ == null
 
   wait-writable -> bool:

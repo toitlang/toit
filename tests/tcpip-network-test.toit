@@ -39,6 +39,7 @@ main:
   test-close-wakes-readers
   test-concurrent-receivers
   test-concurrent-accepts
+  test-udp-error-is-reported-once
   print "OK"
 
 test-tcp:
@@ -247,5 +248,31 @@ test-concurrent-accepts:
     clients.do: it.close
     accepted.do: it.close
     server.close
+  finally:
+    networks.close
+
+/** An unreachable port must not disable a connected UDP socket for good. */
+test-udp-error-is-reported-once:
+  networks := Networks
+  try:
+    socket := networks.a.udp-open
+    socket.connect (net.SocketAddress (net.IpAddress #[10, 0, 0, 2]) 7002)
+    socket.write "nobody listens"
+    expect-throw "connection-refused": with-timeout --ms=2000: socket.receive
+    // The peer starts listening. The same socket must work now.
+    peer := networks.b.udp-open --port=7002
+    socket.write "hello"
+    datagram := with-timeout --ms=2000: peer.receive
+    peer.send (udp.Datagram "answer".to-byte-array datagram.address)
+    answer := with-timeout --ms=2000:
+      sleep --ms=20
+      socket.receive
+    expect-equals "answer" answer.data.to-string
+    task::
+      sleep --ms=50
+      peer.send (udp.Datagram "later".to-byte-array datagram.address)
+    expect-equals "later" (with-timeout --ms=2000: socket.receive).data.to-string
+    peer.close
+    socket.close
   finally:
     networks.close
