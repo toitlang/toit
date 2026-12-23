@@ -91,7 +91,7 @@ test-rectangles:
 test-bad-arguments bitmap/ByteArray:
   canvas := ByteArray WIDTH * HEIGHT
   expect-throw "OUT_OF_BOUNDS":
-    bitmap-draw-bitmap 0 0 --color=1 --source=bitmap --source-width=0x7fff_ffff --destination=canvas --destination-width=WIDTH --bytewise
+    bitmap-draw-bitmap 0 0 --color=1 --source=bitmap --source-width=0x3fff_ffff --destination=canvas --destination-width=WIDTH --bytewise
   // An opacity map needs a frame.
   expect-throw "WRONG_OBJECT_TYPE":
     composit-bytes canvas (ByteArray canvas.size --initial=1) null #[0] canvas false
