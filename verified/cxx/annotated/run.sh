@@ -64,6 +64,7 @@ if [ $LIST = 1 ]; then
   mkdir -p "$ACXX_WORK/logs"
   LIST_OUT="$ACXX_WORK/jobs.tsv"
   : > "$LIST_OUT"
+  : > "$ACXX_WORK/selected.txt"
 fi
 # The slow tier renders nothing and writes only its own jobs' files, so it
 # has its own lock: the fast tier can run in this checkout meanwhile.
@@ -215,6 +216,7 @@ mc_select() {
   local name="$1"
   [[ -n "$filter" && "$name" != *"$filter"* ]] && return 1
   if [ $LIST = 1 ]; then
+    echo "$name" >> "$ACXX_WORK/selected.txt"
     MC_LIST_TIER=fast
     [ -n "${SLOW_MEM[$name]+x}" ] && MC_LIST_TIER=slow
     [ "${MUTANT_PASS:-}" = slow-mutants ] && MC_LIST_TIER=slow-mutants
@@ -4608,6 +4610,12 @@ if [ $LIST = 1 ]; then
     { base = $1; sub(/\/[^\/]*$/, "", base)
       kind = (base in mut) ? "mutant" : (base in neg) ? "finding" : "job"
       print $1 "\t" $2 "\t" kind "\t" $3 }' "$LIST_OUT" | tee "$ACXX_WORK/listing.tsv"
+  # A check that was selected and is not listed: its mutation does not apply
+  # once, or its inputs could not be prepared (spawn dropped the message).
+  # The VeriFast mutants are not covered: they are listed as they are
+  # written, and only a run applies them (mutant.sh fails if it can't).
+  unlisted=$(LC_ALL=C comm -23 <(LC_ALL=C sort -u "$ACXX_WORK/selected.txt") <(cut -f1 "$LIST_OUT" | sed 's/:.*//' | LC_ALL=C sort -u))
+  [ -z "$unlisted" ] || { sed 's/^/FAIL  run.sh --list: selected but not listed: /' <<< "$unlisted" >&2; exit 1; }
   exit 0
 fi
 

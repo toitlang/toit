@@ -509,7 +509,12 @@ in its evidence:
   verdict lines' positions in the committed renderings). Its self-tests: a
   family's only mutant removed, a rendering's mutants removed, a stale
   entry, an entry naming nothing, a missing group entry, an unattributable
-  mutant: each must fail.
+  mutant: each must fail. `run.sh --list` itself fails when a selected
+  model-checker check is not listed (a mutant whose text does not apply
+  once, inputs that can't be prepared: a checkout without the EC618 SDK or
+  the Toit packages can't be listed); a planted mutant whose text occurs
+  more than once tests that. The VeriFast mutants are listed as written; one
+  that does not apply fails only when it runs (`mutant.sh`).
 * The evidence file gains `mutation_check=passed`, the totals
   (`mutation_families`, `_with_mutants`, `mutation_groups`, `_guarded`,
   `mutation_renderings`, `_with_mutants`, the contracts and conjuncts) and

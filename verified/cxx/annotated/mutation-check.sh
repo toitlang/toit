@@ -41,7 +41,8 @@
 #   --self-test also: a family's only mutant removed fails; a rendering's
 #               mutants removed fail; a stale entry fails; a missing group
 #               entry fails; a mutant whose options match no job fails; no
-#               ledger fails.
+#               ledger fails; run.sh --list fails for a model-checker mutant
+#               whose text does not apply once.
 # Exit status: 0 when the coverage is complete (and the self-tests detect
 # what they must); 1 otherwise.
 
@@ -177,5 +178,34 @@ self_test unattributed-mutant "mutant $victim matches no model-checker job" "$CO
 # No ledger: no mutant has a recorded killed run.
 : > "$WORK/empty-ledger.tsv"
 LEDGERS="$WORK/empty-ledger.tsv" self_test no-ledger "has no recorded killed run of its current text" "$COVERAGE" "$LISTDIR"
+# A mutant whose text does not apply once must fail the listing by name (it
+# was dropped with exit status 0 once: two mutants of the collector glue whose
+# text had come to occur twice). Planted in a tree of links; one whose text
+# occurs once is listed. Its src/ is a real directory: cpp_violation removes
+# a file in its copy, which must never be a link to this checkout's src/.
+planted="$WORK/list-tree"
+mkdir -p "$planted/src" "$planted/verified/cxx"
+for e in "$REPO_ROOT"/* "$REPO_ROOT"/verified/* "$REPO_ROOT"/verified/cxx/*; do
+  r="${e#"$REPO_ROOT"/}"
+  case "$r" in src|build|verified|verified/cxx|verified/cxx/annotated) ;; *) ln -s "$e" "$planted/$r" ;; esac
+done
+cp -Rs "$REPO_ROOT/src/." "$planted/src/"
+cp -R "$ANNOTATED_DIR" "$planted/verified/cxx/annotated"
+list_self_test() {  # NAME FROM EXPECTED-STATUS EXPECTED-TEXT
+  local name="$1" s
+  printf 'spawn cpp_violation list-self-test LP64 64 fresh_stack program.h "planted" %q "" --unwind 1\n' "$2" \
+    > "$planted/verified/cxx/annotated/mc-mutants/zz-list-self-test.sh"
+  ACXX_WORK="$WORK/list-$name" "$planted/verified/cxx/annotated/run.sh" --list list-self-test > "$WORK/self-$name.log" 2>&1
+  s=$?
+  if [ $s -eq "$3" ] && grep -qE "$4" "$WORK/self-$name.log"; then
+    echo "self-test ok    mutation-coverage: $name"
+  else
+    echo "self-test FAIL  mutation-coverage: $name (exit status $s, expected $3 and: $4; see $WORK/self-$name.log)"
+    self_failures=$((self_failures + 1))
+  fi
+}
+list_self_test list-applies '#include "entry_points.h"' 0 "^list-self-test/LP64"$'\t'"fast"$'\t'"mutant"
+list_self_test list-dropped '#include "' 1 "^FAIL  run.sh --list: selected but not listed: list-self-test/LP64$"
+rm -rf "$planted"
 [ $self_failures -eq 0 ] || status=1
 exit $status
