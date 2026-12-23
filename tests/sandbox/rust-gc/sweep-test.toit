@@ -401,6 +401,8 @@ test-mark toit-run/string source/string -> none:
   // counts no tails, so the system process's heap keeps its exception and
   // compacts at the mark as with the default (since 2026-12-20: before,
   // the knob alone lifted the exception and no heap compacted there).
-  expect-equals (count new "compact reason=bound") (count tails "compact reason=bound")
+  // The two runs may differ by a collection or two: how often the system
+  // process collects depends on the scheduling (seen under load: 17 and 18).
+  expect ((count new "compact reason=bound") - (count tails "compact reason=bound")).abs <= 2
   expect (count tails "compact reason=bound") > 0
   expect (count tails "sweep") > 0

@@ -36,6 +36,7 @@ The same modes run with the sweep modes' full collections
 */
 
 import expect show *
+import host.os
 import monitor show Channel
 import system show process-stats STATS-INDEX-GC-COUNT STATS-INDEX-FULL-GC-COUNT
 
@@ -380,6 +381,15 @@ recurse depth/int tag/string [at-bottom] -> int:
   expect-equals (young-string tag depth) value
   return result + 1
 
+// The recursion depth of test-shrink: 300, scaled to TOIT_TEST_DEPTH_PERCENT
+// (tests/sandbox/CMakeLists.txt: 20 on the 32-bit host build with 4 kB
+// pages, whose stack, one page, holds about 140 frames).
+DEPTH ::= depth-from-env
+
+depth-from-env -> int:
+  percent := os.env.get "TOIT_TEST_DEPTH_PERCENT"
+  return 300 * (percent ? int.parse percent : 100) / 100
+
 test-shrink -> none:
   // Old stacks with room above their tops at a minor collection. Run with
   // -Xshrink_stacks_a_lot in a TOIT_DEBUG build in verify mode, the debug
@@ -400,11 +410,11 @@ test-shrink -> none:
       held := List 50: young-string "shrink-task$n" it
       // Deep: the stack grows; at the bottom the task waits while the main
       // task collects fully (its grown stack is old then).
-      depth := recurse 300 "task$n":
+      depth := recurse DEPTH "task$n":
         responses.send true
         requests.receive
         0
-      expect-equals 301 depth
+      expect-equals DEPTH + 1 depth
       // Back at the top: suspended in requests.receive with most of its
       // (old) stack free.
       held.size.repeat: expect-equals (young-string "shrink-task$n" it) held[it]
@@ -417,10 +427,10 @@ test-shrink -> none:
     responses.receive  // The task is back at the top.
     collect-young  // Its old stack, suspended: shrunk before the card scan.
     // The running stack: grown, old at the bottom, then most of it free.
-    depth := recurse 300 "main$round":
+    depth := recurse DEPTH "main$round":
       full-gc
       0
-    expect-equals 301 depth
+    expect-equals DEPTH + 1 depth
     collect-young  // The running stack, old: shrunk after the collection.
   requests.send -1
   responses.receive
