@@ -283,9 +283,11 @@ uncopied from-space object not of `Ctx::tomb_cid` nulled, and its fields go
 back (encoded for its copy's place: `weak::copy_scanned`); a dead map is
 reset. A zapped live map's node gets verdict QUEUE with its key kept (the
 C++ moves it to the queue). The statement names the hidden heap and the
-heap after this pass (`weak::hide_ok`, `weak::weak_ok`); a dead key is one
-the strong roots don't reach in the heap after the weak pass. What it adds
-to the trusted inputs:
+heap after this pass (`weak::hide_ok`, `weak::weak_ok`); a key treated as
+dead is one the strong roots don't reach in the heap after the weak pass.
+The converse, that every such key is treated as dead, is not part of the
+statement (`fin::fin_done`): it is the code's behaviour, tested. What the
+pass adds to the trusted inputs:
 
 - `weak::keys_ok`: the callback nodes' keys in from-space are distinct
   instances (`add_finalizer` refuses a key whose finalizer bit is set and
