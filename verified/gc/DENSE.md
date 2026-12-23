@@ -476,7 +476,7 @@ items (11 functions and 2 `nonlinear_arith` blocks) in each configuration, no
 `assume`, `admit`, `external_body` or trusted item, no existing statement or
 proof changed. Verified counts per configuration: see section 8.
 
-## 7. Proposed trusted-text changes (for an independent review; NOT in force)
+## 7. Trusted-text changes: the first draft (history; the text in force is GENERATIONAL.md section 9)
 
 The in-force texts are GENERATIONAL.md section 9 (T1, T2) as amended by
 SMALLHEAPS.md 5.2 (aging). Proposed wording (old -> new), applying only when
@@ -702,7 +702,8 @@ each; at 2e74761b0 (the cap at 50) with X = 25: 232/232 each, minor-test
 cleared) stops the VM in verify mode on the split test ("a card cleared that
 the remembered set needs").
 
-The trusted texts are not edited; the proposed wording (corrected against
+The trusted texts were not edited on the branch (in force since the merge
+into `integrate/round-4a`, GENERATIONAL.md section 9); the proposed wording (corrected against
 section 7: the knob name, the strict test, `tn >= 1`, the page clause, the
 slot buffer as a reviewed point, the order in `collect_minor`, the verify
 function) and the points a reviewer should attack are in
