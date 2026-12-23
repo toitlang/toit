@@ -1,0 +1,83 @@
+// Copyright (C) 2026 Toit contributors.
+// Use of this source code is governed by a Zero-Clause BSD license that can
+// be found in the tests/LICENSE file.
+
+import expect show *
+
+import font show *
+import system
+import system show process-stats
+
+FONT-COUNT ::= 50
+
+// A font block with the characters 'A' and 'B'.
+make-block -> ByteArray:
+  return #[
+    0x97, 0xf0, 0x17, 0x70,  // Magic.
+    145, 0, 0, 0,            // Size.
+    // No checksum.
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    // A comment, so that the block is big enough to be measured.
+    0x9d,
+    'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x',
+    'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x',
+    'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x',
+    'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x',
+    'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 0,
+    'f', 0x40, 0, 0,         // From.
+    't', 0x7f, 0, 0,         // To.
+    0,
+    // Two characters without pixels, that are 5 and 7 pixels wide.
+    5, 0, 0, 0, 0, 65, 0,
+    7, 0, 0, 0, 0, 66, 0,
+    0xff
+  ]
+
+main:
+  error := catch: Font [make-block]
+  // Some builds of the VM don't have font support.
+  if error == "UNIMPLEMENTED":
+    print "No font support"
+    return
+  else if error:
+    throw error
+
+  test-memory
+  test-modified
+
+allocated -> int:
+  return (process-stats --gc)[system.STATS-INDEX-BYTES-ALLOCATED-IN-OBJECT-HEAP]
+
+measure [create] -> int:
+  fonts := List FONT-COUNT
+  before := allocated
+  FONT-COUNT.repeat: fonts[it] = create.call
+  result := allocated - before
+  fonts.do: | font/Font |
+    expect-equals (5 + 7) (font.pixel-width "AB")
+    font.close
+  return result
+
+test-memory:
+  copy := make-block.copy
+  // The first measurement includes one-time allocations.
+  measure: Font [copy]
+  with-copy := measure: Font [copy]
+  // The data of a literal is in the program. The fonts must use it directly.
+  with-literal := measure: Font [make-block]
+  expect with-literal + FONT-COUNT * 100 < with-copy
+  with-page := measure: Font.from-page_ make-block
+  expect with-page + FONT-COUNT * 100 < with-copy
+
+test-modified:
+  // The literal is copied when it is modified.
+  block := make-block
+  font-1 := Font [block]
+  block[block.size - 15] = 6
+  font-2 := Font [block]
+  expect-equals (5 + 7) (font-1.pixel-width "AB")
+  expect-equals (6 + 7) (font-2.pixel-width "AB")
+  // The font has its own copy of data that can be modified.
+  block[block.size - 15] = 8
+  expect-equals (6 + 7) (font-2.pixel-width "AB")

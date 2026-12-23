@@ -23,6 +23,7 @@ class Font:
     // The primitive takes a small array (not a list) of byte arrays, so we
     // convert to that.
     array := Array_.from unicode-blocks
+    array.size.repeat: array[it] = unwrap-literal_ array[it]
     proxy_ = font-get-nonbuiltin_ resource-freeing-module_ array
     add-finalizer this:: this.finalize_
 
@@ -36,7 +37,7 @@ class Font:
   constructor.from-page_ glyph-byte-data/ByteArray:
     // The primitive takes a small array (not a list) of byte arrays, so we
     // convert to that.
-    array := create-array_ glyph-byte-data
+    array := create-array_ (unwrap-literal_ glyph-byte-data)
     proxy_ = font-get-nonbuiltin_ resource-freeing-module_ array
     add-finalizer this:: this.finalize_
 
@@ -72,6 +73,16 @@ class Font:
   finalize_:
     if proxy_:
       font-delete_ proxy_
+
+/**
+Returns the read-only data of a byte-array literal.
+
+A literal like `#[1, 2, 3, 4]` is a small object on the heap that points to the
+  data in the program image. The primitive uses the data of fonts directly if
+  it is given an object of the program image, and copies it otherwise.
+*/
+unwrap-literal_ bytes:
+  return bytes is CowByteArray_ ? (bytes as CowByteArray_).backing_ : bytes
 
 font-get_ module font-name:
   #primitive.font.get-font
