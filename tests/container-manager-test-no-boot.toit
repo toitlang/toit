@@ -5,6 +5,7 @@
 // Tests the bookkeeping of the system's container manager.
 
 import expect show *
+import system
 import uuid
 
 import ..system.containers
@@ -46,6 +47,7 @@ main:
   test-normal-exit manager
   test-failed-start manager
   test-uninstall manager
+  test-late-spawn manager
   exit 0  // The installed service providers keep the process alive.
 
 test-normal-exit manager/ContainerManager:
@@ -93,3 +95,29 @@ test-uninstall manager/ContainerManager:
   expect-null (manager.lookup-image image.id)
   expect-not (manager.containers-by-image_.contains image.id)
   expect-equals 1 manager.containers-by-id_.size
+
+/**
+A process that is spawned while its container is being stopped must not
+  survive.
+*/
+test-late-spawn manager/ContainerManager:
+  image := TestImage manager "late-spawn"
+  container := image.load
+  container.start
+  container.stop
+
+  // The process of this test is in group 0, and so are its children.
+  child := spawn:: sleep --ms=60_000
+  // The manager learns about the child after the container was stopped.
+  manager.on-message SYSTEM-SPAWNED_ container.id child.id null
+  with-timeout --ms=10_000:
+    while is-running child.id: sleep --ms=10
+
+  // Processes of the system itself aren't in any container.
+  system-child := spawn:: sleep --ms=60_000
+  manager.on-message SYSTEM-SPAWNED_ 0 system-child.id null
+  sleep --ms=100
+  expect (is-running system-child.id)
+
+is-running pid/int -> bool:
+  return (system.process-stats 0 pid) != null

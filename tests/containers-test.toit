@@ -17,6 +17,7 @@ main arguments:
   test-images
   test-start
   test-background-state-changed
+  test-stop
 
 test-images:
   images/List := containers.images
@@ -71,7 +72,28 @@ test-background-state-changed:
   expect-equals true channel.receive
   expect-equals false channel.receive
 
+test-stop:
+  sub := containers.start containers.current { "sleep": true }
+  expect-equals 0 sub.stop
+  // The container has already stopped.
+  expect-equals 0 sub.stop
+
+  sub = containers.start containers.current {:}
+  expect-equals 0 sub.wait
+  expect-equals 0 sub.stop
+
+  sub = containers.start containers.current { "sleep": true }
+  results := monitor.Channel 2
+  2.repeat: task:: results.send sub.stop
+  2.repeat: expect-equals 0 results.receive
+
+  sub = containers.start containers.current {:}
+  sub.close
+  expect-throw "CLOSED": sub.stop
+
 main-child arguments/Map:
+  if arguments.contains "sleep":
+    sleep --ms=60_000
   if arguments.contains "background-state-test":
     sleep --ms=10
     containers.notify-background-state-changed true

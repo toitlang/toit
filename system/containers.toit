@@ -301,6 +301,10 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
   containers-by-id_/Map ::= {:}     // Map<int, Container>
   containers-by-image_/Map ::= {:}  // Map<uuid.Uuid, Container>
 
+  // The processes of the system itself are in a group with a lower id than all
+  // containers.
+  first-gid_/int ::= container-next-gid_
+
   system-image_/ContainerImage? := null
   done_ ::= monitor.Latch
 
@@ -396,7 +400,12 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
         error/int := arguments
         container.on-process-stop_ pid error
     else if type == SYSTEM-SPAWNED_:
-      if container: container.on-process-start_ pid
+      if container:
+        container.on-process-start_ pid
+      else if gid >= first-gid_:
+        // The container was stopped before we learned about the new process.
+        // Nobody else knows that the process is still running.
+        container-kill-pid_ pid
     else if type == SYSTEM-TRACE_:
       // Any process can send trace messages; drop malformed ones.
       if arguments is not ByteArray: return
