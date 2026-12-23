@@ -2754,6 +2754,14 @@ for mode in YOUNG PROMOTED PROMOTION_FAILED; do
   spawn monitor_scavenge LP64 64 "$mode"
   spawn monitor_scavenge ILP32 32 "$mode"
 done
+# ready_queue_restated HEADER: Scheduler::ready_queue is the function that
+# the harness restates (cxxv_ready_queue), the whole body compared.
+ready_queue_restated() {
+  [ "$(awk '/ProcessListFromScheduler& ready_queue\(uint8 priority\) \{$/ { on=1 } on { print } on && /^  }$/ { exit }' "$1")" = \
+"  ProcessListFromScheduler& ready_queue(uint8 priority) {
+    return ready_queue_[compute_ready_queue_index(priority)];
+  }" ]
+}
 scheduler_notify() {
   local abi="$1" bits="$2" inc="$ACXX_WORK/scheduler-notify-$2"
   filtered_out scheduler-notify "$abi" && return 0
@@ -2765,7 +2773,15 @@ scheduler_notify() {
        END { if (notify != 1 || ready != 1 || active) exit 1 }' "$REPO_ROOT/src/scheduler.cc" > "$inc/scheduler_notify.raw" || return 1
   # The ready queue at a constant index in each of the harness's runs
   # (cxxv_ready_queue, scheduler_notify.cc).
-  [ "$(grep -cxF '    return ready_queue_[compute_ready_queue_index(priority)];' "$REPO_ROOT/src/scheduler.h")" = 1 ] || return 1
+  ready_queue_restated "$REPO_ROOT/src/scheduler.h" || return 1
+  # The check refuses a statement or an early return before it.
+  local plant
+  for plant in 'priority = 0;' 'if (priority == 0) return ready_queue_[0];'; do
+    PLANT="$plant" perl -pe 'print "    $ENV{PLANT}\n" if $_ eq "    return ready_queue_[compute_ready_queue_index(priority)];\n"' \
+      "$REPO_ROOT/src/scheduler.h" > "$inc/scheduler_plant.h" || return 1
+    [ "$(grep -cxF "    $plant" "$inc/scheduler_plant.h")" = 1 ] || return 1
+    ! ready_queue_restated "$inc/scheduler_plant.h" || return 1
+  done
   [ "$(grep -o 'ready_queue(' "$inc/scheduler_notify.raw" | wc -l)" = 1 ] || return 1
   sed 's/ready_queue(/cxxv_ready_queue(this, /' "$inc/scheduler_notify.raw" > "$inc/scheduler_notify.inc" || return 1
   cpp_equivalence scheduler-notify "$abi" "$bits" scheduler_notify "-I$inc" --unwind 3
