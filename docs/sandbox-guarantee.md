@@ -1267,8 +1267,11 @@ devices' 4 KB pages (the 32-bit host configuration TOIT_HOST_SMALL_PAGES;
 before, no job had 4 KB pages, although the slack below was stated for
 them); the two floor jobs also as ILP32-esp32, in the ESP32 configuration
 (since branch audit/device-config-coverage, 2026-12-02: the devices'
-TOIT_ESP32 and TOIT_FREERTOS branches of these files, the floor and the
-growth headroom from Kconfig, every value of their range 0 to 1024 KB
+TOIT_ESP32, TOIT_FREERTOS and TOIT_EMBEDDED branches of these files as an
+ESP32 build takes them (src/top.h defines TOIT_EMBEDDED with TOIT_FREERTOS or
+TOIT_ZEPHYR, upstream #3322; the TOIT_EMBEDDED branches of the floor settings,
+0 on devices other than the ESP32, are not compiled in these jobs), the floor
+and the growth headroom from Kconfig, every value of their range 0 to 1024 KB
 (hypothesis H-KCFG), the free system heap from `heap_caps_get_free_size`,
 any value at each call (H-CAPS), no simulated system heap; the property
 per step: each page and each external buffer leaves the floor plus the
