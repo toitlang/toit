@@ -337,6 +337,7 @@ MbedTlsSocket::MbedTlsSocket(MbedTlsResourceGroup* group)
 
 MbedTlsSocket::~MbedTlsSocket() {
   free(incoming_packet_);
+  free(outgoing_buffer_);
 }
 
 MODULE_IMPLEMENTATION(tls, MODULE_TLS)
@@ -447,8 +448,12 @@ PRIMITIVE(take_outgoing) {
   ByteArray* array = process->allocate_byte_array(socket->outgoing_fullness());
   if (array == null) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes data_bytes(array);
-  memcpy(data_bytes.address(), socket->outgoing_buffer(), data_bytes.length());
-  socket->set_outgoing_fullness(0);
+  if (data_bytes.length() != 0) {
+    memcpy(data_bytes.address(), socket->outgoing_buffer(), data_bytes.length());
+  }
+  // MbedTLS needs most memory while it verifies certificates and computes keys.
+  // At that time there is nothing to send, so don't keep the buffer.
+  socket->set_outgoing_buffer(null);
   return array;
 }
 
@@ -797,9 +802,16 @@ PRIMITIVE(add_certificate) {
 }
 
 static int toit_tls_send(void* ctx, const unsigned char* buf, size_t len) {
-  Locker locker(OS::tls_mutex());
-
   auto socket = unvoid_cast<MbedTlsSocket*>(ctx);
+  if (!socket->outgoing_buffer()) {
+    // This may trigger a GC, so it must happen without holding the mutex. That's
+    // fine, as only the thread that currently uses the socket sets the buffer.
+    uint8* buffer = unvoid_cast<uint8*>(tagging_mbedtls_calloc(1, MbedTlsSocket::OUTGOING_BUFFER_SIZE));
+    if (!buffer) return MBEDTLS_ERR_SSL_ALLOC_FAILED;
+    socket->set_outgoing_buffer(buffer);
+  }
+
+  Locker locker(OS::tls_mutex());
   size_t fullness = socket->outgoing_fullness();
   size_t result = Utils::min(len, MbedTlsSocket::OUTGOING_BUFFER_SIZE - fullness);
   if (result == 0) return MBEDTLS_ERR_SSL_WANT_WRITE;
@@ -820,7 +832,13 @@ static int toit_tls_recv(void* ctx, unsigned char * buf, size_t len) {
   }
   memcpy(buf, socket->incoming_packet() + from, result);
   from += result;
-  socket->set_from(from);
+  if (from == static_cast<int>(socket->incoming_length())) {
+    // MbedTLS has copied everything. Free the packet now, as the handshake needs
+    // most memory after it has received the certificates of the server.
+    socket->set_incoming(null, 0);
+  } else {
+    socket->set_from(from);
+  }
   return result;
 }
 

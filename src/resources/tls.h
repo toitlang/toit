@@ -100,9 +100,7 @@ class MbedTlsSocket : public BaseMbedTlsSocket {
   virtual bool init();
 
   void set_incoming(uint8* data, uword length) {
-    if (incoming_packet_) {
-      free(incoming_packet_);
-    }
+    free(incoming_packet_);
     incoming_packet_ = data;
     incoming_from_ = 0;
     incoming_length_ = length;
@@ -110,6 +108,13 @@ class MbedTlsSocket : public BaseMbedTlsSocket {
 
   int outgoing_fullness() const { return outgoing_fullness_; }
   void set_outgoing_fullness(int f) { outgoing_fullness_ = f; }
+  // The buffer only exists while there is outgoing data. Takes ownership of
+  // the given buffer and frees the previous one.
+  void set_outgoing_buffer(uint8* buffer) {
+    free(outgoing_buffer_);
+    outgoing_buffer_ = buffer;
+    outgoing_fullness_ = 0;
+  }
   int from() const { return incoming_from_; }
   void set_from(int f) { incoming_from_ = f; }
   uint8* outgoing_buffer() { return outgoing_buffer_; }
@@ -118,7 +123,7 @@ class MbedTlsSocket : public BaseMbedTlsSocket {
   static const int OUTGOING_BUFFER_SIZE = 1500;
 
  private:
-  uint8 outgoing_buffer_[OUTGOING_BUFFER_SIZE];
+  uint8* outgoing_buffer_ = null;
   int outgoing_fullness_ = 0;
   uint8* incoming_packet_ = null;
   uword incoming_length_ = 0;
