@@ -108,8 +108,8 @@ sched_mc_variants esp32 "scheduler_delivery {ABI} {BITS}" "scheduler-delivery-{B
 
 # ---------------------------------------------------------------- scheduler-notify
 # (send_notify_message, process_ready; harness/scheduler_notify.cc. Its
-# ILP32 jobs were slow (18 GB) until 2026-12-23: the second mutant runs in every
-# configuration, the others at LP64.)
+# ILP32 jobs were slow (18 GB) until 2026-12-23: the second and third mutant
+# run in every configuration, the others at LP64.)
 
 # A newly ready process is queued and announced at the priority it had
 # before its pending priority change is applied (the priority read before
@@ -124,9 +124,16 @@ spawn sched_mc_mutant "scheduler_notify LP64 64" scheduler-notify-64 scheduler-n
 # The worker condition is signaled for every new ready process, not only for
 # the first one (the transition test of the ready count weakened).
 fast_cap scheduler-notify-signal-nonempty/LP64 8
+fast_cap scheduler-notify-queue-out-of-range/LP64 8
 sched_mc_variants esp32 "scheduler_notify {ABI} {BITS}" "scheduler-notify-{BITS}" scheduler-notify-signal-nonempty \
   scheduler_notify scheduler.cc "signal the first ready entry after mailbox publication" \
   "  if (++ready_count_ == 1) {" "  if (++ready_count_ >= 1) {" --unwind 3
+# The idle priority's ready queue is past the end of the array (the
+# harness's runs assume an index in range, its main asserts one).
+sched_mc_variants esp32 "scheduler_notify {ABI} {BITS}" "scheduler-notify-{BITS}" scheduler-notify-queue-out-of-range \
+  scheduler_notify scheduler.h "every priority belongs to one of the ready queues" \
+  $'    if (priority != Process::PRIORITY_IDLE) return 3;\n    return 4;' \
+  $'    if (priority != Process::PRIORITY_IDLE) return 3;\n    return 5;' --unwind 3
 # A process suspended by a collector becomes SCHEDULED on a wakeup instead
 # of SUSPENDED_SCHEDULED (it would run while the collector scans it).
 fast_cap scheduler-notify-suspended-runs/LP64 8

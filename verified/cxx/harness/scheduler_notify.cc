@@ -169,7 +169,10 @@ static void run() {
 }
 
 int main() {
-  // Every priority belongs to one of the queues.
+  uint8 any = nondet_uchar();
+  CXXV_ASSERT(0 <= Scheduler::compute_ready_queue_index(any) &&
+              Scheduler::compute_ready_queue_index(any) < Scheduler::NUMBER_OF_READY_QUEUES,
+              "every priority belongs to one of the ready queues");
   static_assert(Scheduler::NUMBER_OF_READY_QUEUES == 5, "one run per ready queue");
   switch (nondet_uchar()) {
     case 0: bucket = 0; run(); break;
