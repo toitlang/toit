@@ -146,6 +146,9 @@ class FindReferencesHandler : public LspSelectionHandler {
   UnorderedMap<ir::CallVirtual*, ir::Class*> receiver_classes_;
 };
 
+// Returns whether the method is an unnamed constructor or factory.
+bool is_unnamed_constructor_or_factory(ir::Method* method);
+
 /// Finds all references to [target] in the program and emits them via
 /// the protocol's find_references channel.
 ///

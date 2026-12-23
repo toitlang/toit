@@ -139,7 +139,7 @@ static Source::Range class_reference_range(ast::Expression* expression) {
 // These use the class name at call sites (e.g., `MyObj 42`), so
 // when renaming the class, these methods' call sites must also be
 // updated.
-static bool is_unnamed_constructor_or_factory(ir::Method* method) {
+bool is_unnamed_constructor_or_factory(ir::Method* method) {
   return method != null &&
          (method->is_constructor() || method->is_factory()) &&
          method->holder() != null &&
@@ -1439,6 +1439,8 @@ void find_and_emit_all_references(
 
   // Operators cannot be meaningfully renamed.
   if (target->is_Method() && is_operator_name(target->as_Method()->name())) exit(0);
+  // Unnamed constructors only have the keyword.
+  if (target->is_Method() && is_unnamed_constructor_or_factory(target->as_Method())) exit(0);
 
   RenameTargets targets(program, source_manager, ir_to_ast);
   targets.add(target);

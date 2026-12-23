@@ -1445,6 +1445,8 @@ void PrepareRenamePipeline::emit_prepare_rename(ir::Node* target,
 
   // Operators cannot be meaningfully renamed.
   if (target->is_Method() && is_operator_name(target->as_Method()->name())) exit(0);
+  // Unnamed constructors only have the keyword.
+  if (target->is_Method() && is_unnamed_constructor_or_factory(target->as_Method())) exit(0);
 
   auto from = source_manager()->compute_location(range.from());
   auto to = source_manager()->compute_location(range.to());
