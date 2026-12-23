@@ -32,6 +32,7 @@ main:
     test-resume-silent-server
     test-close-during-handshake
     test-close-during-resume
+    test-close-during-handshake-in-canceled-task
     test-renewed-ticket
   network.close
 
@@ -144,6 +145,21 @@ test-close-during-handshake --state/ByteArray?=null:
 
 test-close-during-resume:
   test-close-during-handshake --state=(TestKeys.session-state #[1, 2, 3])
+
+test-close-during-handshake-in-canceled-task:
+  with-server (:: sleep --ms=20_000): | port |
+    socket := connect port --timeout=(Duration --s=30)
+    result := monitor.Latch
+    task:: result.set ((catch: socket.handshake) or "no error")
+    closer := task::
+      try:
+        sleep --ms=20_000
+      finally:
+        socket.close
+    sleep --ms=100
+    closer.cancel
+    with-timeout --ms=5_000: expect-not-equals "no error" result.get
+    expect-equals 0 tls-session.tls-group-client_.users_
 
 /**
 Resumes a session with a server that renews the ticket each time.

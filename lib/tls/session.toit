@@ -467,24 +467,26 @@ class Session:
   Closes the TLS session and releases any resources associated with it.
   */
   close -> none:
-    if tls_:
-      tls-close_ tls_
-      tls_ = null
-    // If another task is doing the handshake, it might be waiting for a
-    // notification that doesn't come anymore. It does the rest of the cleanup.
-    if handshake-state_: handshake-state_.dispose
-    if tls-group_:
-      tls-group_.unuse
-      tls-group_ = null
-      remove-finalizer this  // Added when tls-group_ is set.
-    if reader_:
-      reader_.clear
-      reader_.close
-      reader_ = null
-    if writer_:
-      writer_.close
-      writer_ = null
-    symmetric-session_ = null
+    // Some of the steps would throw in a canceled task.
+    critical-do:
+      if tls_:
+        tls-close_ tls_
+        tls_ = null
+      // If another task is doing the handshake, it might be waiting for a
+      // notification that doesn't come anymore. It does the rest of the cleanup.
+      if handshake-state_: handshake-state_.dispose
+      if tls-group_:
+        tls-group_.unuse
+        tls-group_ = null
+        remove-finalizer this  // Added when tls-group_ is set.
+      if reader_:
+        reader_.clear
+        reader_.close
+        reader_ = null
+      if writer_:
+        writer_.close
+        writer_ = null
+      symmetric-session_ = null
 
   ensure-handshaken_:
     // TODO(kasper): It is a bit unfortunate that the $tls_ field
