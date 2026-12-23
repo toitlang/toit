@@ -2550,9 +2550,9 @@ What is UNPROVED in these texts, each with its plan:
   hold for a tree is decided per round by comparing the jobs' programs. The
   last full run of the proved collector's slow jobs (2026-12-20 and
   2026-12-21, on 93a24ebd6;
-  `opentoit-sandbox-artifacts/collectors-3-slow/work/acxx-slow/logs/model-ch
-  eck-slow.tsv`) gave: 0 properties failed in `gc-rebuild` (LP64,
-  ILP32-esp32), `gc-rebuild-two` (LP64, ILP32, ILP32-abi, ILP32-esp32),
+  `opentoit-sandbox-artifacts/collectors-3-slow/work/acxx-slow/logs/model-check-slow.tsv`)
+  gave: 0 properties failed in `gc-rebuild` (LP64, ILP32-esp32),
+  `gc-rebuild-two` (LP64, ILP32, ILP32-abi, ILP32-esp32),
   `gc-rebuild-sweep/LP64`, `gc-rebuild-sweep-two` and `-sweep-three` (LP64,
   ILP32), `gc-rebuild-evac`, `-evac-target`, `-evac-two` (LP64, ILP32),
   `gc-rebuild-evac-slots/ILP32`, `heap-quota-rust-external` (ILP32,

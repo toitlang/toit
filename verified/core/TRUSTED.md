@@ -607,10 +607,11 @@ memory, the allocator is called exactly when the free internal memory read
 just before is at least the rounded size plus the system heap reserve
 (`CONFIG_TOIT_SYSTEM_HEAP_RESERVE`, 8 KB by default; checked with that default
 only); otherwise the result is null. With the heap in external memory the free
-memory is not read; that the allocator is then always called is reviewed, not
-checked. Not covered either: a rounded size within 8 KB of the 4 GB address
-space, for which size plus reserve wraps; such a request may be passed on or
-refused, and no device has that much internal memory (reviewed).
+memory is not read and the allocator is always called, for every such request.
+Not covered, with the heap in internal memory: a rounded size within 8 KB of
+the 4 GB address space, for which size plus reserve wraps; such a request may
+be passed on or refused, and no device has that much internal memory
+(reviewed).
 The tagged allocation path restores the prior thread tag on success and
 failure. On EC618 it also checks the allocation result and tag restoration
 when the caller has no task handle or the tag table is full. A missing tag
