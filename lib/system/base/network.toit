@@ -476,6 +476,9 @@ abstract class ProxyingNetworkServiceProviderBase extends ServiceProvider implem
     try:
       network := get-network.call module
       if not network or network.is-closed: throw "Network closed"
+      // The client may have been closed while the interface was opened. Nobody
+      // would release a resource that is registered for it now.
+      if (pid --client=client) == null: throw "Network closed"
       result := [null, proxy-mask | NetworkService.PROXY-QUARANTINE, network.name]
       result[0] = (ProxyingNetworkResource_ this client state network).serialize-for-rpc
       return result
