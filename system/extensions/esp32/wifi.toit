@@ -91,6 +91,9 @@ class WifiServiceProvider extends NetworkServiceProviderBase implements udp.Inte
 
     module ::= (state_.up: WifiModule.sta this ssid password) as WifiModule
     try:
+      // The connection can be lost before the resource exists. The client would
+      // never hear about it. Nothing yields between this check and the creation.
+      if module.is-closed: throw "NETWORK_CLOSED"
       if module.ap:
         throw "wifi already established in AP mode"
       if module.ssid != ssid or module.password != password:
@@ -126,6 +129,7 @@ class WifiServiceProvider extends NetworkServiceProviderBase implements udp.Inte
 
     module ::= (state_.up: WifiModule.ap this ssid password broadcast channel) as WifiModule
     try:
+      if module.is-closed: throw "NETWORK_CLOSED"
       if not module.ap:
         throw "wifi already connected in STA mode"
       if module.ssid != ssid or module.password != password:
