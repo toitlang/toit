@@ -24,7 +24,7 @@
 #include "printing.h"
 #include "resource.h"
 #if !defined(TOIT_EMBEDDED) || CONFIG_TOIT_CRYPTO
-#include "resources/tls.h"
+#include "mbedtls_common.h"
 #endif
 #include "scheduler.h"
 #include "vm.h"

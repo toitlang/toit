@@ -7,9 +7,9 @@ prefixes:
   foo: xxx
   gee: slash
 packages:
-  path-2:
+  path:
     path: /c:/some/abs/path
-  slash-2:
+  slash:
     path: /c:/some/other/abs/path/with/slash/
   xxx:
     path: xxx

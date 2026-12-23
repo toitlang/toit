@@ -311,8 +311,8 @@ abstract class ByteOrder:
   /**
   Reads a 32-bit floating point number from the $buffer at the $offset.
 
-  The $offset must satisfy: 0 <= $offset <= buffer.size - 8, allowing to read
-    8 bytes at index $offset.
+  The $offset must satisfy: 0 <= $offset <= buffer.size - 4, allowing to read
+    4 bytes at index $offset.
   */
   float32 buffer/ByteArray offset/int -> float:
     bits := uint32 buffer offset
@@ -322,8 +322,8 @@ abstract class ByteOrder:
   Writes the $f32 to the $buffer at the $offset.
   The $f32 is written as a 32-bit floating point number.
 
-  The $offset must satisfy: 0 <= $offset <= buffer.size - 8, allowing to write
-    8 bytes at index $offset.
+  The $offset must satisfy: 0 <= $offset <= buffer.size - 4, allowing to write
+    4 bytes at index $offset.
   */
   put-float32 buffer/ByteArray offset/int f32/float -> none:
     bits := f32.bits32
@@ -408,8 +408,8 @@ class LittleEndian extends ByteOrder:
   Writes the $f32 to the $buffer at the $offset.
   The $f32 is written as a 32-bit floating point number.
 
-  The $offset must satisfy: 0 <= $offset <= buffer.size - 8, allowing to write
-    8 bytes at index $offset.
+  The $offset must satisfy: 0 <= $offset <= buffer.size - 4, allowing to write
+    4 bytes at index $offset.
   */
   put-float32 buffer/ByteArray offset/int f32/float -> none:
     #primitive.core.put-float-32-little-endian:

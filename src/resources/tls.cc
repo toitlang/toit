@@ -15,7 +15,7 @@
 
 #include "../top.h"
 
-#if !defined(TOIT_EMBEDDED) || CONFIG_TOIT_CRYPTO
+#if !defined(TOIT_EMBEDDED) || defined(CONFIG_TOIT_TLS)
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
 #include <psa/crypto.h>
 #include <mbedtls/error.h>
@@ -45,6 +45,7 @@
 #include "../scheduler.h"
 #include "../vm.h"
 
+#include "../mbedtls_common.h"
 #include "tls.h"
 #include "x509.h"
 
@@ -141,36 +142,6 @@ uint32 BaseMbedTlsSocket::hash_subject(uint8* buffer, word length) {
   // all the 0x20 bits, since we are just doing a fuzzy match.
   for (word i = 0; i < length; i++) buffer[i] |= 0x20;
   return Utils::crc32(0xce77509, buffer, length);
-}
-
-static void* tagging_mbedtls_calloc(size_t nelem, size_t size) {
-  // Guard against multiplication overflow and unreasonably large single allocations.
-  if (nelem > 0 && size > SIZE_MAX / nelem) return null;
-  size_t total_size = nelem * size;
-  if (total_size > 256 * 1024) return null;
-  HeapTagScope scope(ITERATE_CUSTOM_TAGS + BIGNUM_MALLOC_TAG);
-  void* result = calloc(1, total_size);
-  if (!result && VM::current() != null && Thread::try_current() != null) {
-    VM::current()->scheduler()->gc(null, /* malloc_failed = */ true, /* try_hard = */ true);
-    result = calloc(1, total_size);
-  }
-  return result;
-}
-
-static void tagging_mbedtls_free(void* address) {
-  free(address);
-}
-
-psa_status_t ensure_psa_crypto_initialized() {
-  Locker locker(OS::tls_mutex());
-#if defined(MBEDTLS_PLATFORM_MEMORY) && !defined(MBEDTLS_PLATFORM_CALLOC_MACRO)
-  static bool allocator_installed = false;
-  if (!allocator_installed) {
-    mbedtls_platform_set_calloc_free(tagging_mbedtls_calloc, tagging_mbedtls_free);
-    allocator_installed = true;
-  }
-#endif
-  return psa_crypto_init();
 }
 
 // Use the unparsed certificates on the process to find the right one
@@ -375,21 +346,6 @@ MbedTlsSocket::~MbedTlsSocket() {
 
 MODULE_IMPLEMENTATION(tls, MODULE_TLS)
 
-bool is_tls_malloc_failure(int err) {
-  if (err == PSA_ERROR_INSUFFICIENT_MEMORY) return true;
-  // For some reason Mbedtls doesn't seem to export this mask.
-  static const int MBED_LOW_LEVEL_ERROR_MASK = 0x7f;
-  // Error codes are negative so we use or-not instead of and.
-  int lo_error = err | ~MBED_LOW_LEVEL_ERROR_MASK;
-  int hi_error = err & ~MBED_LOW_LEVEL_ERROR_MASK;
-  if (hi_error == MBEDTLS_ERR_X509_ALLOC_FAILED ||
-      lo_error == MBEDTLS_ERR_MPI_ALLOC_FAILED ||
-      hi_error == MBEDTLS_ERR_SSL_ALLOC_FAILED) {
-    return true;
-  }
-  return false;
-}
-
 // None of the below messages can be longer than this.
 static size_t MAX_CERT_ERROR_LENGTH = 20;
 
@@ -418,7 +374,7 @@ static const char* CERT_ERRORS[] = {
 };
 
 Object* tls_error(BaseMbedTlsSocket* socket, Process* process, int err) {
-  if (is_tls_malloc_failure(err)) {
+  if (is_mbedtls_malloc_failure(err)) {
     FAIL(MALLOC_FAILED);
   }
   static const size_t BUFFER_LEN = 400;
@@ -468,32 +424,7 @@ Object* tls_error(BaseMbedTlsSocket* socket, Process* process, int err) {
       return Primitive::mark_as_error(str);
     }
   }
-  if (((-err) & 0xff80) == -MBEDTLS_ERR_SSL_CA_CHAIN_REQUIRED) {
-    strncpy(buffer, "No root certificate provided.\n", BUFFER_LEN);
-  }
-#ifdef TOIT_EMBEDDED
-  // On small platforms we don't want to pay the 14k to have all the error
-  // messages from MbedTLS, so we just print the code and a link to the
-  // explanation.
-  else if (err <= -128 && err >= -255) {
-    snprintf(buffer, BUFFER_LEN, "PSA error %d", err);
-  } else if (err < 0) {
-    int major = (-err) & 0xff80;
-    int minor = (-err) & ~0xff80;
-    const char* gist = "https://gist.github.com/erikcorry/b25bdcacf3e0086f8a2afb688420678e";
-    if (minor == 0) {
-      snprintf(buffer, BUFFER_LEN, "Mbedtls high level error 0x%04x - see %s", major, gist);
-    } else {
-      snprintf(buffer, BUFFER_LEN, "Mbedtls high level error 0x%04x, low level error 0x%04x - see %s", major, minor, gist);
-    }
-  } else {
-    snprintf(buffer, BUFFER_LEN, "Unknown mbedtls error 0x%x", err);
-  }
-#else
-  else {
-    mbedtls_strerror(err, buffer, BUFFER_LEN);
-  }
-#endif
+  mbedtls_error_message(err, buffer, BUFFER_LEN);
   unsigned used = strlen(buffer);
   if (socket && socket->error_flags() != 0 && used < BUFFER_LEN - 30) {
     buffer[used] = ':';
@@ -951,7 +882,7 @@ PRIMITIVE(error) {
 
 bool MbedTlsSocket::init() {
   if (int ret = mbedtls_ssl_setup(&ssl, &conf_)) {
-    if (is_tls_malloc_failure(ret)) return false;
+    if (is_mbedtls_malloc_failure(ret)) return false;
     FATAL("mbedtls_ssl_setup returned %x", ret);
   }
 
@@ -1161,4 +1092,4 @@ PRIMITIVE(token_release) {
 
 } // namespace toit
 
-#endif // !defined(TOIT_EMBEDDED) || CONFIG_TOIT_CRYPTO
+#endif // !defined(TOIT_EMBEDDED) || defined(CONFIG_TOIT_TLS)

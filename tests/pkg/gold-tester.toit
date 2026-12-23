@@ -154,6 +154,10 @@ class GoldTester:
     str = str.replace --all "localhost_$port_" "localhost_<[*PORT*]>"
     // On Windows, disk paths in contents.json escape ':' as '#3A'.
     str = str.replace --all "localhost#3A$port_" "localhost:<[*PORT*]>"
+    if system.platform == system.PLATFORM-WINDOWS:
+      // Lock files store absolute Windows paths as '/C:/foo'.
+      slashed := working-dir_.replace --all "\\" "/"
+      str = str.replace --all "/$slashed" "<[*WORKING-DIR*]>"
     str = str.replace --all "$working-dir_" "<[*WORKING-DIR*]>"
     str = str.replace --all "\\" "/"
     // When printing tables, the width of the columns may vary.
