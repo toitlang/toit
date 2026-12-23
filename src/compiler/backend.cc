@@ -185,7 +185,12 @@ Program* Backend::emit(ir::Program* ir_program,
   DispatchTable dispatch_table = DispatchTable::build(ir_program);
 
   dispatch_table.for_each_selector_offset([&](DispatchSelector selector, word offset) {
-    source_mapper()->register_selector_offset(offset, selector.name().c_str());
+    const char* name = selector.name().c_str();
+    if (selector.shape().is_setter()) {
+      // The name of a setter includes the '=' in error messages.
+      name = Zone::current()->strdup((std::string(name) + "=").c_str());
+    }
+    source_mapper()->register_selector_offset(offset, name);
   });
 
   auto program = zone_new<CompilerProgram>();
