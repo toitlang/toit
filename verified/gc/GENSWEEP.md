@@ -630,9 +630,19 @@ and `kept`; the mutants are those named below, not one per property):
 - Of a minor collection after the `places` fix (large 8): `finish` (the
   fused slide and update over the young pages) 65 Minstr per run, the
   largest phase; `trace` 37, `gather` 32, `places` 46.
-- `cli/large-array-chain-snapshot` exceeds its 120 s limit in verify mode
-  in every mode with the minor collection (111-120 s alone on this
-  machine; it passes without verify mode); not a correctness failure.
+- `cli/large-array-chain-snapshot` is slow in verify mode in the modes with
+  the minor collection. Measured in `rust-minor-sweep-all` and
+  `rust-minor-evacuate-all`: 217 to 333 s in the sandbox ctests of
+  2026-12-23; 597 and 528 s on a machine at load 100, where the same modes
+  took 13 and 20 s without verify mode. Each minor collection's checks walk
+  the whole old space, and the number of minor collections grows with the
+  chain, so the time grows roughly with the square of its length. The test
+  passes in these runs: not a correctness failure. Its limit, 120 s before,
+  is 1800 s in builds with the proved collector or the C++ prototypes
+  (tests/sandbox/CMakeLists.txt). Its program now starts the untrusted
+  container with `run-time-ms` 0: on an overloaded machine in verify mode
+  the policy's 2 s run-time limit had ended it (exit code 241). So the test
+  says nothing about that limit (the `quota-run-time*` tests do).
 - The mutants of section 1 must be re-run and re-recorded by the owner.
 - Cycles were measured at load 54-81; a quiet machine would firm up the
   cycle ratios (the instruction ratios agree in sign everywhere but
