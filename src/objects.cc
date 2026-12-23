@@ -279,11 +279,11 @@ void Stack::roots_do(Program* program, RootCallback* cb) {
   // compiler kept track of the maximum space that any function could need, so
   // we can use that.
   word minimum_space = program->global_max_stack_height() + RESERVED_STACK_FOR_CALLS;
-  // Don't shrink the stack unless we can halve the size.  The growing algo
-  // grows it by 50%, to try to avoid too much churn.
-  if (top > minimum_space && (Flags::shrink_stacks_a_lot || (cb->shrink_stacks() && top > length() >> 1))) {
+  // Don't shrink the stack unless that frees at least a quarter of it.  The
+  // growing algo grows it by 50%, to try to avoid too much churn.
+  if (top > minimum_space && (Flags::shrink_stacks_a_lot || cb->shrink_stacks())) {
     word reduction = top - minimum_space;
-    if (Flags::shrink_stacks_a_lot || reduction >= 8) {
+    if (Flags::shrink_stacks_a_lot || (reduction >= 8 && reduction >= length() >> 2)) {
       auto destin = _array_address(0);
       auto source = _array_address(reduction);
       memmove(destin, source, (length() - reduction) << WORD_SIZE_LOG_2);
