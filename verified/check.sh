@@ -134,7 +134,7 @@ done
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
 BASE_SECTIONS=(pinned-tools verus verus32 verus-cargo verus-gc rlimit-margin audit heap-writers contracts trusted-quotes layout-table prim-arity no-python counter-access size-writers epoch)
-TEST_SECTIONS=(ieee audit-test heap-writers-self-test trusted-quotes-self-test core-store-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test cadical-pin-self-test pinned-tools-self-test prim-arity-self-test no-python-self-test counter-access-self-test size-writers-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test firmware-config-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+TEST_SECTIONS=(ieee audit-test heap-writers-self-test trusted-quotes-self-test core-store-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test cadical-pin-self-test pinned-tools-self-test prim-arity-self-test no-python-self-test counter-access-self-test size-writers-self-test contract-sweep-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test firmware-config-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox32 sandbox-4k sandbox-off
                redteam3-heap redteam3-asm
@@ -729,6 +729,16 @@ sec_size_writers_self_test() {
     skip "size writer self-test: clang-query not found"
   elif [ "$r" != 0 ]; then
     fail "size writer check self-test"
+  fi
+}
+
+# The search for contradictory assumed contracts finds the two planted ones
+# (the full sweep, about 25 minutes, is run by hand when an assumed contract
+# changes: verified/cxx/annotated/README.md, "The contract sweep").
+sec_contract_sweep_self_test() {
+  section "Contract sweep self-test (verified/cxx/annotated/contract-sweep.sh --self-test)"
+  if ! "$VERIFIED/cxx/annotated/contract-sweep.sh" --self-test; then
+    fail "contract sweep self-test"
   fi
 }
 

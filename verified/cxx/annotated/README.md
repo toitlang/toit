@@ -2613,6 +2613,44 @@ mark-table storage aligned for a 32-bit word. The harness varies the offset
 of the table relative to the heap page's mark bytes. The C++ build of the fast path
 with unaligned access uses little-endian words.
 
+### The contract sweep (`contract-sweep.sh`, 2026-12-23)
+
+An assumed contract that contradicts itself, or what its callers hold,
+makes everything after the call provable. `contract-sweep.sh` looks for
+such contracts among the functions and lemmas a unit only declares (some are
+proved in another unit; they are probed all the same). It asserts `false`
+
+* before and after a call made from the contract's own requires clause
+  (`bare`);
+* after every call in the rendered callers, in the state they really have
+  there (`sites`; where the contract tells `result == 0` apart, for each
+  case alone as well);
+* after a call made while holding what a receive path holds, a heap with an
+  external string or byte array over a lent block, with the ghost steps that
+  bring two owners of the same bytes or header together (`held`). A plain
+  `false` does not see such a contradiction: the chunks must be opened first.
+
+The contract `HeapObject::clear_has_active_finalizer` had until 2026-12-23
+("A failed decode leaves the heap", below) is found by `held`, and by `held`
+only (tried on commit d6bcc978d of branch core/alloc-union). The self-test
+(`--self-test`, section `contract-sweep-self-test` of `verified/check.sh`)
+plants it, and a contradictory postcondition for the other two kinds. Run
+the sweep when an assumed contract is new or changed.
+
+What may be accepted is meant: `fail` (`ensures false`: it does not
+return), and functions with `requires false`, whose calls are dead code
+that the proofs show unreachable (for example `ByteArray::neuter` and
+`HeapObject::clear_has_active_finalizer` in sender/external_send: the loop
+of `take_buffer` over the transferred arrays, which an external handler's
+encoder, without a process, never has); anything else needs a line in
+`contract-sweep.txt`.
+
+The sweep is a search, not a proof of consistency. It does not see a
+contradiction that needs other ghost steps, that only one path of a caller
+has, or that only one argument value has. `held` knows one kind of state:
+contracts of pages, finalizer nodes and the mailbox meet `bare` and `sites`
+only.
+
 ### The externals' ownership (wave 5, done)
 
 A message (`msg_whole(m)`) owns its malloced buffer and its out-of-line

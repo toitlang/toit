@@ -1,0 +1,3 @@
+# Probes contract-sweep.sh may accept: KIND, UNIT, FUNCTION, CALLER (* for
+# any), and why. Contracts with `requires false` or `ensures false` and dead
+# branches need no line.
