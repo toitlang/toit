@@ -14,6 +14,12 @@ Implementations must implement $read_ and may override $content-size.
 abstract class Reader implements old-reader.Reader:
   static UNEXPECTED-END-OF-READER ::= "UNEXPECTED_END_OF_READER"
 
+  // The $read-bytes method reads directly into its result if the number of missing
+  // bytes is at least the first constant. For less, it isn't worth it. The size of
+  // the result is limited, as it may come from an untrusted peer.
+  static MIN-DIRECT-READ-SIZE_ ::= 512
+  static MAX-DIRECT-READ-SIZE_ ::= 64 * 1024
+
   is-closed_/bool := false
 
   // An array of byte arrays that have arrived but are not yet processed.
@@ -279,6 +285,17 @@ abstract class Reader implements old-reader.Reader:
   Reads the rest of the data and returns it.
   */
   read-all -> ByteArray?:
+    size := content-size
+    if size and should-read-directly_ (size - processed):
+      size -= processed
+      result := read-directly_ size --allow-end
+      try:
+        // The data should end here, but only a call to $read_ can tell. Some
+        // readers also need this call to do their cleanup.
+        if buffered-size == 0 and not more_: return result
+      finally: | is-exception _ |
+        if is-exception: unget result --hand-over
+      unget result --hand-over
     buffer-all
     return read-bytes buffered-size
 
@@ -401,6 +418,12 @@ abstract class Reader implements old-reader.Reader:
   ```
   */
   read-string n/int -> string:
+    if should-read-directly_ n:
+      bytes := read-directly_ n
+      try:
+        return bytes.to-string
+      finally: | is-exception _ |
+        if is-exception: unget bytes --hand-over
     str := peek-string n
     skip n
     return str
@@ -522,9 +545,38 @@ abstract class Reader implements old-reader.Reader:
   ```
   */
   read-bytes n/int -> ByteArray:
+    if should-read-directly_ n: return read-directly_ n
     byte-array := peek-bytes n
     skip n
     return byte-array
+
+  should-read-directly_ n/int -> bool:
+    return n <= MAX-DIRECT-READ-SIZE_ and n - buffered-size >= MIN-DIRECT-READ-SIZE_
+
+  /**
+  Reads the first $n bytes from the reader without buffering all of them first.
+
+  Buffering the bytes needs twice as much memory, since the buffered byte arrays
+    can only be released after they have been copied to the result.
+
+  If there are fewer than $n bytes, returns them if $allow-end is true. Otherwise throws
+    without consuming anything.
+  */
+  read-directly_ n/int --allow-end/bool=false -> ByteArray:
+    result := ByteArray n
+    filled := 0
+    try:
+      while filled < n:
+        chunk := read --max-size=(n - filled)
+        if not chunk:
+          if allow-end: break
+          throw UNEXPECTED-END-OF-READER
+        result.replace filled chunk
+        filled += chunk.size
+    finally: | is-exception _ |
+      // Also after a timeout or a cancelation, a later read must get all bytes.
+      if is-exception: unget result[..filled] --hand-over
+    return filled == n ? result : result[..filled]
 
   /**
   Gets the first $n bytes and returns them as string.
