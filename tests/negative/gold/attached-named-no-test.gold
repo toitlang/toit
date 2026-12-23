@@ -1,0 +1,16 @@
+tests/negative/attached-named-no-test.toit:9:8: error: Missing space before named argument
+  foo x--no-flag
+       ^~~~~
+tests/negative/attached-named-no-test.toit:10:10: error: Missing space before named argument
+  foo (x)--no-flag
+         ^~~~~
+tests/negative/attached-named-no-test.toit:11:9: error: Missing space before named argument
+  y := x--no-flag
+        ^~~~~
+tests/negative/attached-named-no-test.toit:12:8: error: Missing space before named argument
+  foo x--no-
+       ^~~~~
+tests/negative/attached-named-no-test.toit:14:3: error: Unresolved identifier: 'unresolved'
+  unresolved
+  ^~~~~~~~~~
+Compilation failed

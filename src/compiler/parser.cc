@@ -1975,6 +1975,13 @@ Expression* Parser::parse_postfix_rest(Expression* head) {
   } else if (kind == Token::LBRACK) {
     bool had_errors;  // Ignored.
     return parse_postfix_index(head, &had_errors);
+  } else if (kind == Token::NAMED_NO) {
+    // For example: `foo x--no-y`.
+    // The scanner doesn't know whether a `--no-` is attached to an expression.
+    report_error("Missing space before named argument");
+    consume();
+    if (is_current_token_attached() && current_token() == Token::IDENTIFIER) consume();
+    return NEW_NODE(zone_new<Error>(), range);
   } else {
     ASSERT(kind == Token::INCREMENT || kind == Token::DECREMENT);
     consume();
