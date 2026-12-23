@@ -294,6 +294,8 @@ class Flight_ implements FrameReceipt:
   retransmissions/int := 0
   retransmitted/bool := false
   probe/bool := false
+  // Sent before a retransmission timeout and not sent again since.
+  lost/bool := false
   // Only an admitted transmission can supply evidence for an ICMP report.
   identification/int? := null
   total-length/int := 0
@@ -374,6 +376,7 @@ class TcpConnection:
   // repeatedly subtracting boxed sequence numbers on the send path.
   flight-bytes_/int := 0
   repair-tail_/bool := false
+  has-lost_/bool := false  // Whether a flight is marked as lost.
   send-una_/int := 0   // Sequence number of send-queue_ logical offset 0.
   send-next_/int := 0
   send-window_/int := 0
@@ -695,11 +698,40 @@ class TcpConnection:
     rto_.backoff --syn=((flight.flags & wire.FLAG-SYN) != 0)
     congestion_.timeout flight-bytes_ --reduce-threshold=first-timeout
     recovery-end_ = send-next_
+    // Everything else that is outstanding is probably lost as well. Send it
+    // again as the congestion window opens, instead of waiting for one timeout
+    // per segment.
+    if flights_.size > 1:
+      has-lost_ = true
+      flights_.do: | flight/Flight_ | flight.lost = true
     retransmit_ flight now-us
     retransmit-deadline-us_ = now-us + rto_.rto-us
 
-  /** Retransmits a prefix without splitting or copying the retained flight. */
-  retransmit_ flight/Flight_ now-us/int -> none:
+  /** Sends the segments that a timeout has marked as lost, as far as the windows allow. */
+  resend-lost_ now-us/int -> none:
+    in-flight := 0
+    flights_.do: | flight/Flight_ | if not flight.lost: in-flight += flight.payload-size
+    offset := 0
+    first := true
+    flights_.do: | flight/Flight_ |
+      size := flight.payload-size
+      if flight.lost:
+        // The first one can be sent in parts, and is always worth a segment.
+        if send-window_ == 0: return
+        if not first and (size > send-mss_ or offset + flight.length > send-window_): return
+        if in-flight > 0 and in-flight + size > congestion_.congestion-window: return
+        retransmit_ flight now-us --offset=offset
+        in-flight += size
+      first = false
+      offset += size
+    has-lost_ = false
+
+  /**
+  Retransmits a prefix without splitting or copying the retained flight.
+
+  The $offset is the position of the flight in the send queue.
+  */
+  retransmit_ flight/Flight_ now-us/int --offset/int=0 -> none:
     length := flight.length
     flags := flight.flags
     if flight.payload-size > 0:
@@ -707,7 +739,8 @@ class TcpConnection:
       if length < flight.length: flags &= ~(wire.FLAG-FIN | wire.FLAG-PSH)
     repair-tail_ = false
     flight.retransmitted = true
-    emit-segment_ flight length flags now-us
+    flight.lost = false
+    emit-segment_ flight length flags now-us --offset=offset
     flight.sent-us = now-us
     last-retransmit-us_ = now-us
 
@@ -1198,6 +1231,12 @@ class TcpConnection:
       return
     if repair-tail_ and send-window_ > 0 and flights_.size > 0:
       retransmit_ flights_.first now-us
+    if has-lost_:
+      resend-lost_ now-us
+      if has-lost_:
+        // New data has to wait for the repairs.
+        if ack-deadline-us_ and ack-deadline-us_ <= now-us: send-ack_
+        return
     pending := unsent-bytes_
     if pending == 0 and not pending-fin_:
       // Nothing to send; only a due acknowledgment.
@@ -1261,8 +1300,12 @@ class TcpConnection:
     if not retransmit-deadline-us_: retransmit-deadline-us_ = now-us + rto_.rto-us
     last-send-us_ = now-us
 
-  /** Sends the first $length bytes of sequence space covered by $flight. */
-  emit-segment_ flight/Flight_ length/int flags/int now-us/int -> none:
+  /**
+  Sends the first $length bytes of sequence space covered by $flight.
+
+  A repair has its data at $offset in the send queue.
+  */
+  emit-segment_ flight/Flight_ length/int flags/int now-us/int --offset/int=0 -> none:
     sequence := flight.sequence
     payload := length
     if (flags & wire.FLAG-SYN) != 0: payload--
@@ -1270,9 +1313,8 @@ class TcpConnection:
     segments-sent_++
     bytes-sent_ += payload
     if sequence != send-next_ and payload > 0: retransmits_++
-    // New payload is at the end of the outstanding queue. All repairs
-    // and probes retransmit its first unacknowledged range.
-    offset := sequence == send-next_ ? flight-bytes_ - payload : 0
+    // New payload is at the end of the outstanding queue.
+    if sequence == send-next_: offset = flight-bytes_ - payload
     syn := (flags & wire.FLAG-SYN) != 0
     size := build-segment_ sequence flags offset payload
         --acknowledgment=((flags & wire.FLAG-ACK) != 0 ? receive-next_ : 0)
@@ -1523,6 +1565,7 @@ class TcpConnection:
 
   release-buffers_ --keep-unread/bool -> none:
     flights_ = []
+    has-lost_ = false
     flight-bytes_ = 0
     send-queue_.clear
     out-of-order_ = []
