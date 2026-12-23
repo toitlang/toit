@@ -305,7 +305,11 @@ class DhcpClient:
     // Clamp degenerate timers instead of rejecting the lease.
     if rebinding-us >= lease-us: rebinding-us = lease-us * 7 / 8
     if renewal-us >= rebinding-us: renewal-us = rebinding-us / 2
-    candidate := Ipv4Configuration address prefix
+    // The constructor rejects the network and broadcast addresses of the prefix.
+    // Such an answer must not take down the reactor.
+    candidate/Ipv4Configuration? := null
+    catch: candidate = Ipv4Configuration address prefix
+    if not candidate: return null
     if routers:
       routers.do: | router/ByteArray |
         if gateways.size < MAX-GATEWAYS and candidate.is-on-link-unicast router: gateways.add router
@@ -313,9 +317,7 @@ class DhcpClient:
     if dns:
       dns.do: | server/ByteArray |
         if dns-servers.size < MAX-DNS-SERVERS and valid-unicast-ipv4-address server: dns-servers.add server
-    // The configuration constructor validates address/prefix combinations.
-    catch: return DhcpLease address prefix gateways dns-servers server lease-us renewal-us rebinding-us now-us
-    return null
+    return DhcpLease address prefix gateways dns-servers server lease-us renewal-us rebinding-us now-us
 
   static prefix-length-of_ mask/ByteArray -> int?:
     if mask.size != 4: return null
