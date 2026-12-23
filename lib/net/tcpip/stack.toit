@@ -1716,6 +1716,9 @@ class Stack:
     // 3.10.7.4). The final ACK and the first data can be lost or reordered.
     if ((segment.sequence-number - expected-sequence) & 0xffff_ffff) > entry.promised-window:
       return drop_ "tcp-unexpected-sequence"
+    // Keep the entry. The peer acknowledges the next SYN-ACK again, and by then
+    // the application may have accepted another connection.
+    if listener.accept-queue_.size >= listener.policy.backlog: return drop_ "tcp-listener-full"
     drop-syn-entry_ entry
     return promote_ entry segment now-us effects
 
