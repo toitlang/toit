@@ -983,6 +983,7 @@ class Registers extends serial.Registers:
 
   /** Deprecated. Use $Device.registers. */
   constructor .device_:
+    super --byte-size=1
 
   constructor.init_ .device_ --byte-size/int --byte-order/io.ByteOrder:
     super --byte-size=byte-size --byte-order=byte-order
@@ -1013,7 +1014,7 @@ class Registers extends serial.Registers:
     byte-order_.put-uint data register-size 0 register
     data[0] = mask-reg_ (not msb-write_) data[0]
     transfer_ data --read
-    return data.copy 1
+    return data.copy register-size
 
   /**
   See $super.
