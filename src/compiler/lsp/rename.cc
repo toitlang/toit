@@ -296,6 +296,7 @@ class FindReferencesVisitor : public ir::TraversingVisitor {
   void visit_CallStatic(ir::CallStatic* node) override;
   void visit_CallVirtual(ir::CallVirtual* node) override;
   void visit_Typecheck(ir::Typecheck* node) override;
+  void visit_Code(ir::Code* node) override;
   void visit_Lambda(ir::Lambda* node) override;
   void visit_AssignmentLocal(ir::AssignmentLocal* node) override;
   void visit_AssignmentGlobal(ir::AssignmentGlobal* node) override;
@@ -306,6 +307,9 @@ class FindReferencesVisitor : public ir::TraversingVisitor {
   // Emits the part of the range that contains the name of the target.
   // Does nothing if the text at the range is something else.
   void emit_range(const Source::Range& range);
+
+  // Emits the types of the parameters that are the target class.
+  void emit_parameter_types(List<ir::Parameter*> parameters);
 
  private:
   void emit_named_argument_reference(ir::Call* node);
@@ -1021,6 +1025,12 @@ void FindReferencesVisitor::visit_Reference(ir::Reference* node) {
   }
 }
 
+void FindReferencesVisitor::visit_Code(ir::Code* node) {
+  // The parameters of blocks and lambdas.
+  emit_parameter_types(node->parameters());
+  TraversingVisitor::visit_Code(node);
+}
+
 void FindReferencesVisitor::visit_Lambda(ir::Lambda* node) {
   // The captured arguments are compiler-generated references that have the
   // range of the whole lambda. Only the lambda's code has source references.
@@ -1214,6 +1224,17 @@ void FindReferencesVisitor::visit_Typecheck(ir::Typecheck* node) {
   TraversingVisitor::visit_Typecheck(node);
 }
 
+void FindReferencesVisitor::emit_parameter_types(List<ir::Parameter*> parameters) {
+  if (target_class_ == null) return;
+  for (auto* param : parameters) {
+    if (!param->type().is_class() || param->type().klass() != target_class_) continue;
+    auto* ast_param = ir_to_ast_map_.lookup(param);
+    if (ast_param == null || !ast_param->is_Parameter()) continue;
+    auto* ast_type = ast_param->as_Parameter()->type();
+    if (ast_type != null) emit_range(class_reference_range(ast_type));
+  }
+}
+
 // Helper functions for find_and_emit_all_references
 
 // Emits class hierarchy references (extends, implements, with clauses).
@@ -1261,15 +1282,7 @@ static void emit_type_annotation_references(
     UnorderedMap<ir::Node*, ast::Node*>& ir_to_ast,
     FindReferencesVisitor& visitor) {
   auto scan_method_types = [&](ir::Method* method) {
-    for (auto* param : method->parameters()) {
-      if (param->type().is_class() && param->type().klass() == target_class) {
-        auto* ast_param = ir_to_ast.lookup(param);
-        if (ast_param != null && ast_param->is_Parameter()) {
-          auto* ast_type = ast_param->as_Parameter()->type();
-          if (ast_type != null) visitor.emit_range(class_reference_range(ast_type));
-        }
-      }
-    }
+    visitor.emit_parameter_types(method->parameters());
     if (method->return_type().is_class() &&
         method->return_type().klass() == target_class) {
       auto* ast_method = ir_to_ast.lookup(method);
