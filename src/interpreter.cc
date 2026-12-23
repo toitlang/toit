@@ -105,7 +105,8 @@ void Interpreter::prepare_task(Method entry, Instance* code) {
 
 #ifdef TOIT_ESP32
 static const int MAX_SYSTEM_ALLOCATION_RETRIES = 50;
-static const int SYSTEM_ALLOCATION_RETRY_DELAY_US = 10 * 1000;
+static const int MAX_ALLOCATION_RETRIES = 20;
+static const int ALLOCATION_RETRY_DELAY_US = 10 * 1000;
 #endif
 
 Object** Interpreter::gc(
@@ -119,21 +120,23 @@ Object** Interpreter::gc(
   ASSERT(attempts >= 1 && attempts <= 3);  // Allocation attempts.
   if (attempts == 1) allocation_retries_ = 0;
 #ifdef TOIT_ESP32
-  // The collections didn't help. Try again with memory that is reserved for
-  // native code: half of it for most processes, and all of it for the system
-  // process. If that one doesn't get its memory, the whole device restarts.
-  // Often the memory is only missing for a few milliseconds, for example
-  // because network buffers wait for an acknowledgement, so the system process
-  // also tries for a while.
+  // The collections didn't help. Often the memory is only missing for a few
+  // milliseconds, for example because network buffers wait for an
+  // acknowledgement. An allocation failure can end the process, or, for the
+  // system process, restart the device. Try for a while, with memory that is
+  // reserved for native code: half of it for most processes, and all of it for
+  // the system process.
   if (attempts == 3) {
     bool is_system = VM::current()->scheduler()->is_boot_process(process_);
-    int max_retries = is_system ? MAX_SYSTEM_ALLOCATION_RETRIES : 1;
+    int max_retries = is_system ? MAX_SYSTEM_ALLOCATION_RETRIES : MAX_ALLOCATION_RETRIES;
+    // Waiting doesn't help if the process has reached its own limit.
+    if (process_->object_heap()->has_max_heap_size()) max_retries = 0;
     if (allocation_retries_ < max_retries) {
       bool is_first = allocation_retries_ == 0;
       allocation_retries_++;
       process_->object_heap()->set_reserve_use(is_system ? OS::USE_FULL_RESERVE : OS::USE_HALF_RESERVE);
       store_stack(sp);
-      if (!is_first) usleep(SYSTEM_ALLOCATION_RETRY_DELAY_US);
+      if (!is_first) usleep(ALLOCATION_RETRY_DELAY_US);
       // Once in a while also collect the garbage of the other processes.
       bool try_hard = allocation_retries_ % 10 == 0;
       VM::current()->scheduler()->gc(process_, malloc_failed, try_hard || force_cross_process);
