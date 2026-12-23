@@ -1164,11 +1164,12 @@ class TcpConnection:
       range/Range_ := out-of-order_.first
       if serial.less receive-next_ range.start: return
       out-of-order_.remove --at=0
+      // Don't report data as selectively acknowledged that is behind RCV.NXT.
+      if identical range last-range_: last-range_ = null
       if serial.less-equal range.end receive-next_: continue
       skip := serial.distance range.start receive-next_
       receive-queue_.append range.data skip range.data.size
       receive-next_ = range.end
-    if out-of-order_.size == 0: last-range_ = null
 
   receive-window_ -> int:
     // Out-of-order ranges occupy positions inside this sequence span.
