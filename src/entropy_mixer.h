@@ -75,6 +75,13 @@ class EntropyMixer {
     ASSERT(mutex_ != null);
     Locker locker(mutex_);
     int result = mbedtls_entropy_func(&context_, data, size);
+    if (result != 0) {
+      // If MbedTLS runs out of memory it leaves an unusable context behind, and
+      // the next use would crash. Start again. The hardware sources are always
+      // polled before the entropy is used.
+      mbedtls_entropy_free(&context_);
+      mbedtls_entropy_init(&context_);
+    }
     return result == 0;
   }
 

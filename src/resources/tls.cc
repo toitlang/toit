@@ -968,7 +968,11 @@ PRIMITIVE(get_internals) {
 
 PRIMITIVE(get_random) {
   ARGS(MutableBlob, destination);
-  EntropyMixer::instance()->get_entropy(destination.address(), destination.length());
+  MbedTlsAllocationCheck allocations;
+  if (!EntropyMixer::instance()->get_entropy(destination.address(), destination.length())) {
+    if (allocations.has_failed()) FAIL(MALLOC_FAILED);
+    FAIL(ERROR);
+  }
   return process->null_object();
 }
 

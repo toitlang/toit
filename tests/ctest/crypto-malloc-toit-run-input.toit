@@ -94,10 +94,13 @@ main:
   rsa.RsaKey.generate --bits=1024
 
   // The entropy pool is protected by a lock, which must allow the allocator to
-  // collect garbage.
-  fail-allocation 1
-  tls-get-random_ (ByteArray 16)
-  expect (fail-allocation 0)
+  // collect garbage. A failed allocation must not leave a broken pool behind.
+  2.repeat:
+    fail-allocation 1
+    random-bytes := ByteArray 16
+    tls-get-random_ random-bytes
+    expect (fail-allocation 0)
+    expect (random-bytes.any: it != 0)
 
   // Real errors are still reported as such.
   expect-not (key.verify "other" signature)
