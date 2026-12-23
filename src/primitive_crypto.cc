@@ -1278,7 +1278,7 @@ PRIMITIVE(rsa_verify) {
   ret = mbedtls_pk_verify(&pk, md_alg, digest.address(), digest.length(), signature.address(), signature.length());
   // A failed allocation says nothing about the signature. Failing lets the
   // VM collect garbage and retry instead of rejecting a valid signature.
-  if (is_tls_malloc_failure(ret)) FAIL(MALLOC_FAILED);
+  if (is_mbedtls_malloc_failure(ret)) FAIL(MALLOC_FAILED);
 
   return BOOL(ret == 0);
 }
@@ -1519,7 +1519,7 @@ PRIMITIVE(ec_verify) {
   ret = mbedtls_pk_verify(&pk, md_alg, digest.address(), digest.length(), signature.address(), signature.length());
   // A failed allocation says nothing about the signature. Failing lets the
   // VM collect garbage and retry instead of rejecting a valid signature.
-  if (is_tls_malloc_failure(ret)) FAIL(MALLOC_FAILED);
+  if (is_mbedtls_malloc_failure(ret)) FAIL(MALLOC_FAILED);
 
   return BOOL(ret == 0);
 }
