@@ -750,12 +750,13 @@ class ServiceManager_ implements SystemMessageHandler_:
       check-client-owner_ client pid
       handler/ServiceHandler ::= handlers-by-client_.get client --if-absent=(: throw "HANDLER_NOT_FOUND")
       result := handler.handle arguments[1] arguments[2] --gid=gid --client=client
-      request := broker_.current-request_
-      if not clients_.contains client and request.has-resources:
+      if not clients_.contains client:
         // The client was closed in the meantime. That closed its resources, but
         // not those that the handler created afterwards.
-        request.close-resources
-        throw "Client closed"
+        request := broker_.current-request_
+        if request.has-resources:
+          request.close-resources
+          throw "Client closed"
       result
     broker_.register-procedure RPC-SERVICES-CLOSE-RESOURCE_:: | arguments _ pid |
       client/int ::= arguments[0]
