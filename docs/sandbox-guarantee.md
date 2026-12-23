@@ -1882,10 +1882,15 @@ flash outside its image, or the hardware.
 * Build options of the model-checker jobs. Compiled with the proved
   collector (`TOIT_SANDBOX_RUST_GC`, `TOIT_SANDBOX_COPYING_HEAP`) are
   `gc-nodes*`, `gc-rebuild`, `-empty`, `-two` and `heap-quota-rust-grow`,
-  `-external`, `-step`; with `_SWEEP` too `gc-rebuild-sweep*`; with
-  `_SWEEP` and `_EVACUATE` too `gc-rebuild-evac*` and
-  `heap-quota-rust-evac-step`; with `_GEN` instead `gen-glue-*` and
-  `heap-quota-rust-gen-grow`; with all of them `gc-sweep-tails`. Each
+  `-external`, `-step`; with `_SWEEP` too `gc-rebuild-sweep*`; with `_SWEEP`
+  and `_EVACUATE` too `gc-rebuild-evac*`, `heap-quota-rust-evac-step` and its
+  finding `heap-quota-rust-evac-slack`; with `_GEN` instead `gen-glue-*` (but
+  `gen-glue-full-sweep`) and `heap-quota-rust-gen-grow`; with `_SWEEP` alone
+  also `heap-quota-swept-grow`; with `_SWEEP` and `_GEN`
+  `gc-rebuild-gen-empty`, `-sweep`, `-sweep-two` and `gen-glue-full-sweep`;
+  with all of them `gc-rebuild-gen-evac`, `-evac-target`,
+  `heap-quota-rust-comb-*`, `heap-quota-swept-comb-grow` and `gc-sweep-tails`.
+  Each
   result is of the options it is compiled with: `gc-rebuild*` runs
   functions (`SandboxRustCollector::collect`, `TwoSpaceHeap::collect`)
   whose text a further option changes, and so do `heap-quota-rust-grow`
