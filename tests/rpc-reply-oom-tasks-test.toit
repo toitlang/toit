@@ -77,6 +77,11 @@ release-ballast -> none:
   ooms++
   ballast.resize ballast.size / 2
 
+is-oom exception -> bool:
+  return exception == "OUT_OF_MEMORY"
+      or exception == "ALLOCATION_FAILED"
+      or exception == "MALLOC_FAILED"
+
 run-task client/TestClient index/int -> none:
   iterations := 0
   while running:
@@ -87,13 +92,13 @@ run-task client/TestClient index/int -> none:
       echoed := client.echo payload
       expect-equals payload.size echoed.size
       ballast.add (ByteArray 700)
-    if exception == "OUT_OF_MEMORY":
+    if is-oom exception:
       release-ballast
     else if exception:
       print "task $index: unexpected $exception"
       return
     if iterations % 10 == 0:
-      exception = catch --unwind=(: it != "OUT_OF_MEMORY"):
+      exception = catch --unwind=(: not is-oom it):
         client.report [index, iterations, ooms]
       if exception: release-ballast
   ballast = []
