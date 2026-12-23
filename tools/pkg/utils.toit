@@ -191,15 +191,23 @@ replace-file path/string contents/ByteArray -> none:
     permissions = (file.stat path)[file.ST-MODE]
 
   tmp-path := "$(path).tmp"
+  old-path/string? := null
   try:
     file.write-contents contents --path=tmp-path
     if permissions: file.chmod tmp-path permissions
     if system.platform == system.PLATFORM-WINDOWS and file.is-file path:
-      // On Windows, 'rename' doesn't replace existing files.
-      file.delete path
+      // On Windows, 'rename' doesn't replace existing files. Move the old file
+      // out of the way, so that it can be restored if the second 'rename' fails.
+      backup-path := "$(path).old"
+      if file.is-file backup-path: file.delete backup-path
+      file.rename path backup-path
+      old-path = backup-path
     file.rename tmp-path path
+    if old-path: catch: file.delete old-path
   finally: | is-exception _ |
-    if is-exception: catch: file.delete tmp-path
+    if is-exception:
+      if old-path: catch: file.rename old-path path
+      catch: file.delete tmp-path
 
 is-valid-toit-identifier str/string -> bool:
   last-was-dash := false
