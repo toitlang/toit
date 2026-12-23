@@ -107,14 +107,16 @@ test-standard-dns-retry:
   task::
     e := catch:
       // Do nothing, let client timeout. Returns null if the socket is closed.
-      while s1.receive: null
+      while true:
+        msg/udp.Datagram? := s1.receive
+        if not msg: break
     expect (e == null or e == "CLOSED" or e == "NOT_CONNECTED")
 
   // Responsive server logic.
   task::
     e := catch:
       while true:
-        msg := s2.receive
+        msg/udp.Datagram? := s2.receive
         if not msg: break  // The socket is closed.
         id := msg.data[0] << 8 | msg.data[1]
         questions := [dns.Question "retry.local" dns.RECORD-A]
