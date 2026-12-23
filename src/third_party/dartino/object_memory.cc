@@ -63,7 +63,10 @@ uword Space::size() const {
   for (auto chunk : chunk_list_) {
     result += chunk->size();
   }
-  ASSERT(used() <= result);
+  // A semispace's used() is defined for a single chunk (SemiSpace::used);
+  // the sandbox copying heap's space of pages (src/sandbox_gc.h) has any
+  // number of them, its used bytes are TwoSpaceHeap::new_space_used.
+  ASSERT((page_type_ == NEW_SPACE_PAGE && chunk_list_.first() != chunk_list_.last()) || used() <= result);
   return result;
 }
 

@@ -249,6 +249,30 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
         endforeach()
       endforeach()
     endforeach()
+    # Old stacks with room above their tops at minor and full collections,
+    # run with the VM flag -Xshrink_stacks_a_lot: in a TOIT_DEBUG build
+    # (CMAKE_BUILD_TYPE Debug or asan) the verify walks then shrink old
+    # stacks in place, the debug exception of T1's E6 (ii) (verified/gc/
+    # GENERATIONAL.md section 9); a release build ignores the flag. In the
+    # minor mode, with aging and in each combined mode.
+    set(shrink_modes "rust-inplace-minor-all" "rust-inplace-minor-all-aging" ${combined_modes})
+    foreach(combined ${shrink_modes})
+      set(name "${file}-shrink-${combined}")
+      add_test(
+        NAME "${name}"
+        COMMAND $<TARGET_FILE:toit.run> -Xshrink_stacks_a_lot ${file} shrink
+        WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+        )
+      if ("${combined}" STREQUAL "rust-inplace-minor-all")
+        set(env "${minor_env}")
+      elseif ("${combined}" STREQUAL "rust-inplace-minor-all-aging")
+        set(env "${minor_env};TOIT_SANDBOX_GC_AGE_PCT=50")
+      else()
+        string(REPLACE "rust-inplace-minor-all" "${combined}" env "${minor_env}")
+        set(env "${env};TOIT_SANDBOX_GC_SWEEP_MIN_KB=0;TOIT_SANDBOX_GC_SWEEP_FORCE=cycle;TOIT_SANDBOX_GC_GEN_FULL_EVERY=5")
+      endif()
+      set_tests_properties("${name}" PROPERTIES TIMEOUT 300 ENVIRONMENT "${env}")
+    endforeach()
   endif()
 endif()
 # The sweeping full collection (hosts, CMake TOIT_SANDBOX_RUST_GC_SWEEP;

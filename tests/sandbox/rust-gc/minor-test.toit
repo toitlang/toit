@@ -23,7 +23,9 @@ Run in verify mode (TOIT_SANDBOX_GC_VERIFY=1): before each minor collection
   ran), "split" (run with TOIT_SANDBOX_GC_SPLIT and a young space of
   several pages: survivors spanning more than two pages, the full kept
   pages promoted, the last one kept young, old objects referring to it
-  across later collections).
+  across later collections), "shrink" (old stacks with room above their tops
+  at minor and full collections; run with -Xshrink_stacks_a_lot, a
+  TOIT_DEBUG build's verify walks shrink them in place).
 
 The same modes run with the sweep modes' full collections
   (TOIT_SANDBOX_GC=rust-minor-sweep-all, rust-minor-evacuate-all;
@@ -130,6 +132,8 @@ main args:
     test-tail-skip
   else if mode == "split":
     test-split
+  else if mode == "shrink":
+    test-shrink
   else:
     throw "unknown mode $mode"
   print "minors=$minors fulls-instead=$fulls-instead"
@@ -363,3 +367,61 @@ test-split -> none:
   // Every fifth collection may be a full one (the combined modes' test
   // knob), and collections also run while a round allocates: the minor
   // ones are counted by the statistics (GCGEN2 split=), not here.
+
+/**
+Recurses $depth frames deep, each holding a young string, calls $at-bottom
+  at the bottom and checks every frame's string on the way back: the stack
+  grows (a new, larger stack object) and its slots are checked after the
+  collections at the bottom and after the return.
+*/
+recurse depth/int tag/string [at-bottom] -> int:
+  value := young-string tag depth
+  result := depth == 0 ? at-bottom.call : (recurse depth - 1 tag at-bottom)
+  expect-equals (young-string tag depth) value
+  return result + 1
+
+test-shrink -> none:
+  // Old stacks with room above their tops at a minor collection. Run with
+  // -Xshrink_stacks_a_lot in a TOIT_DEBUG build in verify mode, the debug
+  // exception of T1's E6 (ii) (verified/gc/GENERATIONAL.md section 9): the
+  // verify walks shrink old stacks in place, a suspended task's before the
+  // card scan (verify_minor_before) and the running one's after the
+  // collection (verify_minor_after); the words given up become one-word
+  // fillers and the old pages stay tiled. A release build ignores the flag
+  // (the same scenario without the in-place shrinks).
+  requests := Channel 1
+  responses := Channel 1
+  task::
+    while true:
+      n/int := requests.receive
+      if n < 0:
+        responses.send true
+        break
+      held := List 50: young-string "shrink-task$n" it
+      // Deep: the stack grows; at the bottom the task waits while the main
+      // task collects fully (its grown stack is old then).
+      depth := recurse 300 "task$n":
+        responses.send true
+        requests.receive
+        0
+      expect-equals 301 depth
+      // Back at the top: suspended in requests.receive with most of its
+      // (old) stack free.
+      held.size.repeat: expect-equals (young-string "shrink-task$n" it) held[it]
+      responses.send true
+  12.repeat: | round |
+    requests.send round
+    responses.receive  // The task is at the bottom.
+    full-gc
+    requests.send 0
+    responses.receive  // The task is back at the top.
+    collect-young  // Its old stack, suspended: shrunk before the card scan.
+    // The running stack: grown, old at the bottom, then most of it free.
+    depth := recurse 300 "main$round":
+      full-gc
+      0
+    expect-equals 301 depth
+    collect-young  // The running stack, old: shrunk after the collection.
+  requests.send -1
+  responses.receive
+  expect minors > 6

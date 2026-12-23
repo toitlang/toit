@@ -59,7 +59,8 @@ void SemiSpace_flush(SemiSpace *self)
 /*@ ensures self->top_ |-> top &*& (empty ? true : pointer((void **)top, 0)); @*/
 {
   if (!Space_is_empty(self)) {
-    // ASSERT(self->top_ < self->limit_): release build, not evaluated.
+    // ASSERT(self->top_ <= self->limit_): release build, not evaluated.
+    // ASSERT(self->top_ < self->limit_ || Space_includes(self, self->top_)): release build, not evaluated.
     write_sentinel_at(self->top_);
   }
 }

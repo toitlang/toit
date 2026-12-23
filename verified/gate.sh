@@ -28,6 +28,7 @@
 #     firmware-config-self-test,
 #     ieee, no-python, no-python-self-test,
 #     counter-access, counter-access-self-test,
+#     size-writers, size-writers-self-test,
 #     mc-verdict-self-test, spawner-self-test, pool-self-test,
 #     ctest-accept-self-test,
 #     epoch, epoch-self-test,
@@ -179,6 +180,9 @@ declare -A DEPS=(
   [audit-test]="host-sdk"
   [no-python-self-test]=""
   [counter-access-self-test]=""
+  # As counter-access: clang-query over the VM's units; no build.
+  [size-writers]=""
+  [size-writers-self-test]=""
   # ESBMC on a planted harness (verified/cxx/annotated/tests); no build.
   [mc-verdict-self-test]=""
   # Planted shell jobs through run.sh's spawner; no build.

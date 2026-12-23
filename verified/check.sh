@@ -110,8 +110,8 @@ done
 
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
-BASE_SECTIONS=(pinned-tools verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table prim-arity no-python counter-access epoch)
-TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test cadical-pin-self-test pinned-tools-self-test prim-arity-self-test no-python-self-test counter-access-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test firmware-config-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+BASE_SECTIONS=(pinned-tools verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table prim-arity no-python counter-access size-writers epoch)
+TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test cadical-pin-self-test pinned-tools-self-test prim-arity-self-test no-python-self-test counter-access-self-test size-writers-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test firmware-config-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox-off
                redteam3-heap redteam3-asm
@@ -600,6 +600,37 @@ sec_counter_access_self_test() {
     skip "counter access self-test: clang-query not found"
   elif [ "$r" != 0 ]; then
     fail "counter access check self-test"
+  fi
+}
+
+# The writers of the words an object's size depends on (header, array, byte
+# array and string length, stack length and top, one-word fillers) are
+# the functions the table lists, each with why it cannot change the size of
+# an old object in place, or that it is the debug exception of T1's E6 (ii)
+# (verified/gc/GENERATIONAL.md section 9; the engine of counter-access).
+# Its self-test (planted writers of each kind, a stale line) runs with
+# --tests.
+sec_size_writers() {
+  section "Writers of size words (verified/cxx/annotated/size-writer-check.sh)"
+  local r
+  "$VERIFIED/cxx/annotated/size-writer-check.sh"
+  r=$?
+  if [ "$r" = 3 ]; then
+    skip "size writers: clang-query not found"
+  elif [ "$r" != 0 ]; then
+    fail "size writers: a header, length, top or filler word is written where verified/cxx/annotated/size-writers.txt does not list it (see above)"
+  fi
+}
+
+sec_size_writers_self_test() {
+  section "Size writer check self-test (verified/cxx/annotated/size-writer-check.sh --self-test)"
+  local r
+  "$VERIFIED/cxx/annotated/size-writer-check.sh" --self-test
+  r=$?
+  if [ "$r" = 3 ]; then
+    skip "size writer self-test: clang-query not found"
+  elif [ "$r" != 0 ]; then
+    fail "size writer check self-test"
   fi
 }
 

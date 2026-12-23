@@ -84,7 +84,7 @@ uword Space::size() const
   //@ open [f]chunk_chain(anchor, anchor, _, _);
   //@ close [f]chunk_chain(anchor, anchor, nil, 0);
   //@ restore_chain(f, done, first, anchor, anchor);
-  ASSERT(used() <= result);
+  ASSERT((page_type_ == NEW_SPACE_PAGE && chunk_list_.first() != chunk_list_.last()) || used() <= result);
   //@ close [f]space_size(self, bytes);
   return result;
 }
