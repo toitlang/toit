@@ -631,7 +631,7 @@ class TcpConnection:
   abort reason/string now-us/int effects/Effects -> none:
     if state == STATE-CLOSED: return
     if state != STATE-SYN-SENT and state != STATE-LAST-ACK and state != STATE-CLOSING:
-      transmit_ (build-segment_ send-next_ wire.FLAG-RST 0 0)
+      transmit_ (build-segment_ acceptable-sequence_ wire.FLAG-RST 0 0)
     enter-closed_ reason effects
 
   // --- Timers ----------------------------------------------------------------
@@ -820,7 +820,8 @@ class TcpConnection:
         return
       challenge-ack_ now-us
       return
-    if not segment-acceptable_ segment:
+    acceptable := segment-acceptable_ segment
+    if not acceptable and not at-window-edge_ sequence:
       send-ack_
       return
     if (flags & wire.FLAG-ACK) == 0: return
@@ -847,6 +848,12 @@ class TcpConnection:
       return
     process-ack_ segment acknowledgment now-us effects
     if state == STATE-CLOSED: return
+    if not acceptable:
+      // Don't answer a plain acknowledgment at the edge. If both windows are
+      // full, the peer would answer ours as well, and so on.
+      if segment.sequence-length > 0 or not serial.less-equal sequence (serial.add receive-next_ receive-window_):
+        send-ack_
+      return
     if segment.payload-size > 0 or (flags & wire.FLAG-FIN) != 0:
       receive-text_ segment now-us effects
 
@@ -1152,6 +1159,19 @@ class TcpConnection:
     last := serial.add sequence (length - 1)
     return (in-receive-window_ sequence) or (in-receive-window_ last)
 
+  /**
+  Whether $sequence is just behind the receive window.
+
+  The text of such a segment is dropped, but its acknowledgment and window
+    are valid (RFC 9293 section 3.10.7.4). A peer that has filled our window
+    has no other sequence number for its acknowledgments. Some peers, like
+    lwIP, are one byte further after they have probed a closed window.
+  */
+  at-window-edge_ sequence/int -> bool:
+    window := receive-window_
+    offset := serial.distance receive-next_ sequence
+    return offset == window or (window == 0 and offset == 1)
+
   // --- Output ------------------------------------------------------------------
 
   request-ack_ now-us/int --immediate/bool=false --bytes/int=0 -> none:
@@ -1274,9 +1294,20 @@ class TcpConnection:
 
   send-ack_ --now-us/int=last-send-us_ -> none:
     acks-sent_++
-    size := build-segment_ send-next_ wire.FLAG-ACK 0 0 --acknowledgment=receive-next_
+    size := build-segment_ acceptable-sequence_ wire.FLAG-ACK 0 0 --acknowledgment=receive-next_
     stack_.tcp-transmit_ this size now-us effects_
     ack-emitted_
+
+  /**
+  The sequence number for a segment without data.
+
+  After a window probe SND.NXT is beyond the peer's window. The peer would
+    drop such a segment, together with its acknowledgment and window.
+  */
+  acceptable-sequence_ -> int:
+    if flights_.size == 0 or state == STATE-SYN-RECEIVED: return send-next_
+    if unacknowledged-bytes <= send-window_: return send-next_
+    return serial.add send-una_ send-window_
 
   ack-emitted_ -> none:
     ack-deadline-us_ = null
