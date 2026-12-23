@@ -48,9 +48,8 @@ enum {
   WIFI_SCAN_DONE    = 1 << 5,
 };
 
-// Once the WiFi driver is initialized it stays so (esp_wifi_init returns at
-// once afterwards); only the error paths of the init primitive deinitialize
-// it.
+// Whether the WiFi driver is initialized (esp_wifi_init returns at once then).
+// Closing the resource group deinitializes it.
 static bool wifi_driver_initialized = false;
 // Whether the driver was started since boot (its first start calibrates the
 // PHY).
@@ -66,7 +65,7 @@ static bool wifi_driver_started = false;
 // - The first start allocates the PHY calibration data in the WiFi task
 //   and ESP-IDF aborts if it can't ("phy_init: failed to allocate memory for
 //   RF calibration data").
-// So before the first initialization the RX buffers and room for the rest
+// So before an initialization the RX buffers and room for the rest
 // of the initialization and the first start, and before the first start the
 // room for the start, are allocated and freed: if that fails, the call fails
 // with MALLOC_FAILED (ESP_ERR_NO_MEM) before the driver has allocated
@@ -184,6 +183,7 @@ class WifiResourceGroup : public ResourceGroup {
       vTaskDelay(DEINIT_DELAY_MS / portTICK_PERIOD_MS);
     }
     FATAL_IF_NOT_ESP_OK(err);
+    wifi_driver_initialized = false;
     esp_netif_destroy_default_wifi(netif_);
     wifi_espnow_pool.put(id_);
   }
