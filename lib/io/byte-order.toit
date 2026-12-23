@@ -30,8 +30,11 @@ abstract class ByteOrder:
   Swaps the byte-order of all 16-bit integers in the $byte-array.
   If the integers were in little-endian order they then are in big-endian byte order
   If the integers were in big-endian order they then are in little-endian byte order.
+
+  The size of the $byte-array must be a multiple of 2.
   */
   static swap-16 byte-array/ByteArray -> none:
+    if byte-array.size % 2 != 0: throw "INVALID_ARGUMENT"
     if byte-array.size <= 8:
       for i := 0; i < byte-array.size; i += 2:
         value := LITTLE-ENDIAN.uint16 byte-array i
@@ -48,8 +51,11 @@ abstract class ByteOrder:
   Swaps the byte-order of all 32-bit integers in the $byte-array.
   If the integers were in little-endian order they then are in big-endian byte order
   If the integers were in big-endian order they then are in little-endian byte order.
+
+  The size of the $byte-array must be a multiple of 4.
   */
   static swap-32 byte-array/ByteArray -> none:
+    if byte-array.size % 4 != 0: throw "INVALID_ARGUMENT"
     tmp := ByteArray (max byte-array.size 512)
     List.chunk-up 0 byte-array.size 512: | from to size |
       quarter-size := size / 4

@@ -552,6 +552,7 @@ class BufferedReader implements Reader:
   Lines are terminated by a newline character (`'\n'`) except for the final
     line.
   Carriage returns (`'\r'`) are removed from lines terminated by `'\r\n'`.
+  If $keep-newlines is true, then the terminating characters are kept.
   */
   read-line keep-newlines=false -> string?:
     delimiter-pos := index-of '\n'
@@ -560,7 +561,7 @@ class BufferedReader implements Reader:
       if rest-size == 0: return null
       return read-string rest-size
 
-    if keep-newlines: return read-string delimiter-pos
+    if keep-newlines: return read-string delimiter-pos + 1
 
     result-size := delimiter-pos
     if delimiter-pos > 0 and (byte delimiter-pos - 1) == '\r':
