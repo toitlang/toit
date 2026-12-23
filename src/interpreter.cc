@@ -23,6 +23,7 @@
 #include "scheduler.h"
 #include "vm.h"
 
+#include <atomic>
 #include <cmath> // isnan, isinf
 #include <unistd.h>
 
@@ -107,6 +108,12 @@ void Interpreter::prepare_task(Method entry, Instance* code) {
 static const int MAX_SYSTEM_ALLOCATION_RETRIES = 50;
 static const int MAX_ALLOCATION_RETRIES = 20;
 static const int ALLOCATION_RETRY_DELAY_US = 10 * 1000;
+// The process stands still while it retries, and every retry runs a collection
+// and the primitive again. Some primitives take long, so the number of retries
+// isn't enough as a limit.
+static const int64 MAX_ALLOCATION_RETRY_US = 250 * 1000;
+// A heap report takes about 170 ms on the serial line.
+static const int64 MIN_HEAP_REPORT_INTERVAL_US = 10 * 1000 * 1000;
 #endif
 
 Object** Interpreter::gc(
@@ -116,9 +123,13 @@ Object** Interpreter::gc(
     bool force_cross_process,
     const char* reason,
     int parameter1,
-    int parameter2) {
+    int parameter2,
+    bool has_fallback) {
   ASSERT(attempts >= 1 && attempts <= 3);  // Allocation attempts.
-  if (attempts == 1) allocation_retries_ = 0;
+  if (attempts == 1) {
+    allocation_retries_ = 0;
+    allocation_retry_start_us_ = OS::get_monotonic_time();
+  }
 #ifdef TOIT_ESP32
   // The collections didn't help. Often the memory is only missing for a few
   // milliseconds, for example because network buffers wait for an
@@ -131,6 +142,10 @@ Object** Interpreter::gc(
     int max_retries = is_system ? MAX_SYSTEM_ALLOCATION_RETRIES : MAX_ALLOCATION_RETRIES;
     // Waiting doesn't help if the process has reached its own limit.
     if (process_->object_heap()->has_max_heap_size()) max_retries = 0;
+    if (!is_system) {
+      int64 elapsed = OS::get_monotonic_time() - allocation_retry_start_us_;
+      if (has_fallback || elapsed > MAX_ALLOCATION_RETRY_US) max_retries = 0;
+    }
     if (allocation_retries_ < max_retries) {
       bool is_first = allocation_retries_ == 0;
       allocation_retries_++;
@@ -150,8 +165,22 @@ Object** Interpreter::gc(
     char buffer[BUFFER_SIZE];
     snprintf(buffer, BUFFER_SIZE, "out of memory in %s %d:%d", reason, parameter1, parameter2);
     buffer[BUFFER_SIZE - 1] = '\0';
-    OS::heap_summary_report(0, buffer, process_);
-    if (VM::current()->scheduler()->is_boot_process(process_)) {
+    bool is_fatal = VM::current()->scheduler()->is_boot_process(process_) && !has_fallback;
+    bool print_report = true;
+#ifdef TOIT_ESP32
+    // Processes can run in parallel on the two cores, but the worst case is an
+    // additional report.
+    static std::atomic<int64> last_report_us(-MIN_HEAP_REPORT_INTERVAL_US);
+    int64 now = OS::get_monotonic_time();
+    if (!is_fatal && now - last_report_us < MIN_HEAP_REPORT_INTERVAL_US) {
+      print_report = false;
+      printf("[toit] %s\n", buffer);
+    } else {
+      last_report_us = now;
+    }
+#endif
+    if (print_report) OS::heap_summary_report(0, buffer, process_);
+    if (is_fatal) {
       OS::out_of_memory("Out of memory in system process");
     }
     return sp;
@@ -199,7 +228,7 @@ Object** Interpreter::push_error(Object** sp, Object* type, const char* message)
   Smi* class_id = process->program()->exception_class_id();
   Instance* instance = process->object_heap()->allocate_instance(class_id);
   for (int attempts = 1; instance == null && attempts < 4; attempts++) {
-    sp = gc(sp, false, attempts, false, "'pushing error'", Smi::value(class_id));
+    sp = gc(sp, false, attempts, false, "'pushing error'", Smi::value(class_id), 0, true);
     instance = process->object_heap()->allocate_instance(class_id);
   }
   process->object_heap()->leave_primitive();
@@ -217,7 +246,7 @@ Object** Interpreter::push_error(Object** sp, Object* type, const char* message)
 
   MallocedBuffer buffer(STACK_ENCODING_BUFFER_SIZE);
   for (int attempts = 1; !buffer.has_content() && attempts < 4; attempts++) {
-    sp = gc(sp, true, attempts, false, "'pushing error'", Smi::value(class_id));
+    sp = gc(sp, true, attempts, false, "'pushing error'", Smi::value(class_id), 0, true);
     buffer.allocate(STACK_ENCODING_BUFFER_SIZE);
   }
   process->object_heap()->leave_primitive();
@@ -235,7 +264,7 @@ Object** Interpreter::push_error(Object** sp, Object* type, const char* message)
   if (success) {
     ByteArray* trace = process->allocate_byte_array(buffer.size());
     for (int attempts = 1; trace == null && attempts < 4; attempts++) {
-      sp = gc(sp, false, attempts, false, "'pushing error'", Smi::value(class_id));
+      sp = gc(sp, false, attempts, false, "'pushing error'", Smi::value(class_id), 0, true);
       trace = process->allocate_byte_array(buffer.size());
     }
     process->object_heap()->leave_primitive();
