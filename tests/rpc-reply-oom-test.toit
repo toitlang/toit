@@ -60,6 +60,11 @@ STALL-MS ::= 4_000
 // 15th on x64 Linux).
 OOMS ::= 100
 
+is-oom exception -> bool:
+  return exception == "OUT_OF_MEMORY"
+      or exception == "ALLOCATION_FAILED"
+      or exception == "MALLOC_FAILED"
+
 run-client -> none:
   set-max-heap-size_ HEAP
   client := TestClient
@@ -74,7 +79,7 @@ run-client -> none:
       echoed := client.echo payload
       expect-equals payload.size echoed.size
       ballast.add (ByteArray 700)
-    if exception == "OUT_OF_MEMORY":
+    if is-oom exception:
       ooms++
       ballast = ballast[ballast.size / 2..].copy
     else if exception:
