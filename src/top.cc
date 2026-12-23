@@ -82,11 +82,23 @@ bool throwing_new_allowed = false;
 
 }
 
+#ifdef TOIT_ASAN
+// Used unless the environment variable ASAN_OPTIONS says otherwise.
+extern "C" const char* __asan_default_options() {
+  // Some resources are created with malloc and placement new, but released with
+  // delete. That is fine, since the operators of the VM use malloc and free.
+  // Running out of memory must be handled by the VM.
+  // The compiler never releases its memory, so leaks are only interesting for
+  // the VM. Use 'ASAN_OPTIONS=detect_leaks=1' to find them.
+  return "alloc_dealloc_mismatch=0:allocator_may_return_null=1:detect_leaks=0";
+}
+#endif
+
 // Sanitizers must see matching allocation and deallocation families. In an
 // ASAN build, use its new/delete interceptors instead of allocating with malloc
 // here and releasing through its delete interceptor. As with TSan, these builds
 // do not enforce throwing_new_allowed through the overrides below.
-#if !defined(__SANITIZE_THREAD__) && !defined(TOIT_ASAN)
+#if !defined(__SANITIZE_THREAD__) && !defined(TOIT_ASAN) && !defined(TOIT_TSAN)
 
 // Override new operator (normal version) so we can log allocations.
 void* operator new(size_t size) {
