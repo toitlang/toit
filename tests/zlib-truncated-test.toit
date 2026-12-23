@@ -23,6 +23,7 @@ main:
   if native:
     native.out.close
     test data zlib-data --footer-size=4: zlib.Decoder
+    test-consumed
 
   test-many-windows
 
@@ -65,6 +66,27 @@ decompress decoder/zlib.Coder_ compressed/ByteArray chunk-size/int -> ByteArray:
     writer-done.get
     return result
   unreachable
+
+/**
+Tests that the native decoder reports how many bytes belong to the stream.
+
+The entries of a Git pack are only separated that way.
+*/
+test-consumed:
+  [0, 1, 5_000, 16_383, 16_384, 16_385, 32_768, 100_000].do: | size/int |
+    data := ByteArray size: (it * it) >> 3
+    compressed := compress zlib.Encoder data
+    input := compressed + (ByteArray 1000: it)
+    decoder := zlib.Decoder
+    written := 0
+    result := io.Buffer
+    while true:
+      written += decoder.out.try-write input[written..]
+      result.write (decoder.in.read --no-wait)
+      if result.size >= size: break
+    expect-equals data result.bytes
+    expect-equals compressed.size written
+    decoder.out.close
 
 /** Tests looking back over many small blocks while old ones are dropped. */
 test-many-windows:

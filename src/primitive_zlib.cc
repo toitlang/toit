@@ -199,10 +199,9 @@ int Zlib::write(const uint8* data, word length, int* error_return) {
   stream_.avail_in = length;
   int result = deflate_ ? deflate(&stream_, Z_NO_FLUSH) : inflate(&stream_, Z_NO_FLUSH);
   *error_return = result;
-  if (!deflate_ && result == Z_STREAM_END) {
-    finished_ = true;
-    return length;
-  }
+  if (!deflate_ && result == Z_STREAM_END) finished_ = true;
+  // At the end of the stream this is the exact number of bytes that belong to
+  // it. Users that decompress several streams in a row rely on that.
   int written = length - stream_.avail_in;
   return written;
 }
