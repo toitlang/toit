@@ -665,8 +665,9 @@ static bool can_restart_with_deep_sleep() {
   // Fails if we are running from the factory partition.
   esp_err_t err = esp_ota_get_state_partition(running, &state);
   if (err == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY) return false;
-  const esp_partition_t* boot = esp_ota_get_boot_partition();
-  return boot == null || boot == running;
+  // The ESP-IDF needs memory to read the OTA data, and might not get any here. In
+  // that case we don't know the state, and must leave the choice to the bootloader.
+  return esp_ota_get_boot_partition() == running;
 }
 
 void OS::out_of_memory(const char* reason) {
