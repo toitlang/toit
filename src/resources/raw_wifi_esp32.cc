@@ -43,6 +43,7 @@
 #include "../primitive.h"
 #include "../process.h"
 #include "../resource.h"
+#include "../rtc_memory_esp32.h"
 
 namespace toit {
 
@@ -613,6 +614,8 @@ void RawWifiResource::handle_wifi_event(int32_t event_id, void* event_data) {
     esp_err_t error = esp_wifi_internal_reg_rxcb(interface_, raw_wifi_receive<WIFI_IF_STA>);
     if (error == ESP_OK) set_link(true, 0);
     else note_failure(error);
+    auto event = unvoid_cast<wifi_event_sta_connected_t*>(event_data);
+    if (event != null) RtcMemory::set_wifi_channel(event->channel);
   } else if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
     auto event = unvoid_cast<wifi_event_sta_disconnected_t*>(event_data);
     int reason = event == null ? static_cast<int>(WIFI_REASON_UNSPECIFIED) : event->reason;
@@ -655,6 +658,13 @@ Object* RawWifiResource::init(Process* process, const uint8* ssid, int ssid_leng
     memcpy(config.sta.ssid, ssid, ssid_length);
     // The driver doesn't need a terminating '\0' if the password fills the field.
     strncpy(char_cast(config.sta.password), password, sizeof(config.sta.password));
+    // Without a channel, start the scan at the one of the last connection. This
+    // saves more than two seconds if the access point is still there; otherwise
+    // the driver continues with the other channels.
+    if (channel == 0) {
+      channel = RtcMemory::wifi_channel();
+      if (channel > 13) channel = 0;
+    }
     config.sta.channel = channel;
     config.sta.scan_method = channel == 0 ? WIFI_ALL_CHANNEL_SCAN : WIFI_FAST_SCAN;
   }
