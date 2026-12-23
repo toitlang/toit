@@ -1090,7 +1090,14 @@ class BleRemoteDeviceResource : public ServiceContainer<BleRemoteDeviceResource>
     BleCallbackScope scope;
     // If the resource has been deleted ignore the callback.
     BleResource* resource = resource_for_token(arg);
-    if (resource == null) return BLE_ERR_OPERATION_CANCELLED;
+    if (resource == null) {
+      if (event->type == BLE_GAP_EVENT_CONNECT && event->connect.status == 0) {
+        // The device was closed while the connection was being established. Nobody
+        // else could end the connection, and the number of connections is limited.
+        ble_gap_terminate(event->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+      }
+      return BLE_ERR_OPERATION_CANCELLED;
+    }
     static_cast<BleRemoteDeviceResource*>(resource)->_on_event(scope, event);
     return BLE_ERR_SUCCESS;
   }
@@ -1145,6 +1152,15 @@ class BleRemoteDeviceResource : public ServiceContainer<BleRemoteDeviceResource>
   /// See 'delete_if_able'.
   void delete_or_mark_for_deletion() override {
     delete_token();  // From now on, callbacks can't reach this instance.
+    // Without callbacks the state doesn't change anymore. Don't leave a connection or
+    // an attempt to connect behind that nobody can end.
+    // Errors mean that NimBLE is already done with the connection, or that the
+    // callback for it is still coming. See 'on_event' for the latter.
+    if (state_ == CONNECTING) {
+      ble_gap_conn_cancel();
+    } else if (state_ == CONNECTED) {
+      ble_gap_terminate(handle_, BLE_ERR_REM_USER_CONN_TERM);
+    }
     state_ = DELETABLE;
     // Clears all services that haven't been given to the user yet.
     clear_pending_services();
@@ -2666,7 +2682,9 @@ PRIMITIVE(connect) {
 
   err = device->connect(own_addr_type, &addr);
   if (err != BLE_ERR_SUCCESS) {
-    delete device;
+    // Deleting the device takes the lock.
+    Unlocker unlocker(locker);
+    device->delete_or_mark_for_deletion();
     return nimble_stack_error(process, err);
   }
 
