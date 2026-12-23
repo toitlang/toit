@@ -123,6 +123,7 @@ void Emitter::bind(Label* label) {
   for (int i = 0; i < label->uses(); i++) {
     int use = label->use_at(i);
     int offset = position - use;
+    if (offset > MAX_USHORT_VALUE) has_branch_overflow_ = true;
     ASSERT(builder_[use + 1] == 0 && builder_[use + 2] == 0);
     emit_uint16_at(use + 1, offset);
   }
@@ -468,6 +469,9 @@ void Emitter::branch(Condition condition, Label* label) {
   if (label->is_bound()) {
     int offset = -(label->position() - position);
     ASSERT(offset >= 0);
+    // Backward branches also encode their own position, which is at least as
+    // big as the offset.
+    if (position > MAX_USHORT_VALUE) has_branch_overflow_ = true;
     emit_opcode(op);
     emit_uint16(offset);
     emit_uint16(position);

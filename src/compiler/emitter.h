@@ -91,6 +91,9 @@ class Emitter {
   // emitted bytecodes are then invalid and must not be used.
   bool has_operand_overflow() const { return has_operand_overflow_; }
 
+  // Whether the method is too big for the two-byte offset of one of its branches.
+  bool has_branch_overflow() const { return has_branch_overflow_; }
+
   void bind(Label* label);
 
   void load_integer(word value);
@@ -211,6 +214,7 @@ class Emitter {
 
   ExpressionStack stack_;
   bool has_operand_overflow_ = false;
+  bool has_branch_overflow_ = false;
 
   word extend(word value);
 
