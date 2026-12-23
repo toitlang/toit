@@ -1122,12 +1122,17 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 >   qualify; `gen-glue-split-set-cards` (LP64 0/245, ILP32 0/245): exactly the page's card bytes,
 >   each non-zero]. It learns the gathered slots from the slot buffer it zeroed before the call:
 >   entries `0 .. n - 1` up to the first zero word (at most the buffer's `room` entries), each the
->   address of a gathered slot on an old page [reviewed: `gscan::scan_obj` writes slot-buffer word
->   `cnt` and then counts it, and `gmin::minor_collect` passes the buffer only to `gather` and,
->   read-only, to `scatter`, so after `MINOR_DONE` words `0 .. n - 1` are the gathered slots'
->   addresses (`gscan::bufs_ok`), none of them 0 (a page start plus an offset), and the words from
->   `n` on are the zeros the glue wrote; neither is in `minor_collect`'s postcondition: UNPROVED,
->   docs/sandbox-guarantee.md 2.8]; it reads them right after the call returns, before the roots are
+>   address of a gathered slot on an old page [proved: `gmin::minor_collect`'s postcondition on
+>   `MINOR_DONE`, `gscan::sbuf_post` (asserted again in `entry::collect_minor`): the `n` gathered
+>   entries fit the slot buffer's `rcap - rlen` words, words `0 .. n - 1` are the gathered slots'
+>   addresses (`gscan::sbuf_ok`), none of them 0, and the words from `n` on are those the glue
+>   handed over; `gpart::lemma_split_keep_cards`: if those words were zero before the call, the
+>   words the keep test takes as entries (those before the first zero word, at most `rcap - rlen`)
+>   are exactly words `0 .. n - 1`, and if the card bytes satisfy the keep test page by page
+>   (`gpart::keep_cards_ok`), they satisfy `gpart::split_cards_ok`; that the C++ satisfies
+>   `keep_cards_ok` is what `gen-glue-split-keep` and `gen-glue-split` check together, within their
+>   bounds; reviewed: the glue zeroes the `rcap - rlen` words before every call when X > 0]; it
+>   reads them right after the call returns, before the roots are
 >   written back and before the verify walk, which may shrink an old stack in place (T1's E6 (ii))
 >   [reviewed: the order in `collect_minor`]; this drops no needed mark: without aging and the split
 >   rule because after the collection no object is young (every survivor is on a kept page, now
