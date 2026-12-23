@@ -9,6 +9,7 @@ import system
 import uuid
 
 import ..system.containers
+import ..system.flash.allocation
 import ..system.flash.registry
 import ..system.services
 
@@ -34,12 +35,25 @@ class TestImage extends ContainerImage:
     stop-all
     manager.unregister-image id
 
+class TestImageFlash extends ContainerImageFlash:
+  is-running/bool := true
+
+  constructor manager/ContainerManager allocation/FlashAllocation:
+    super manager allocation
+
+  spawn container/Container arguments/any -> int:
+    return TestImage.next-pid_++
+
 terminate manager/ContainerManager container/Container -> none:
   container.pids_.to-list.do: | pid/int |
     manager.on-message SYSTEM-TERMINATED_ container.id pid 0
 
 main:
-  manager := ContainerManager FlashRegistry.scan SystemServiceManager
+  registry := FlashRegistry.scan
+  id := uuid.Uuid.uuid5 "container-manager-test" "restart"
+  allocate-image registry id --data=1
+  allocate-image registry id --data=2
+  manager := ContainerManager registry SystemServiceManager
   system-image := TestImage manager "system"
   manager.register-system-image system-image
   system-image.load.start
@@ -48,6 +62,8 @@ main:
   test-failed-start manager
   test-uninstall manager
   test-late-spawn manager
+  test-reinstall manager
+  test-restart-with-replaced manager id
   exit 0  // The installed service providers keep the process alive.
 
 test-normal-exit manager/ContainerManager:
@@ -121,3 +137,64 @@ test-late-spawn manager/ContainerManager:
 
 is-running pid/int -> bool:
   return (system.process-stats 0 pid) != null
+
+/** Installing an image again must free the flash of the old one. */
+test-reinstall manager/ContainerManager:
+  id := uuid.Uuid.uuid5 "container-manager-test" "reinstall"
+  registry := manager.image-registry
+  install := : manager.add-flash-image (allocate-image registry id --data=it)
+
+  image/ContainerImage := install.call 1
+  manager.free-replaced-images_
+  expect-equals [1] (allocated-data registry id)
+  image = install.call 2
+  manager.free-replaced-images_
+  expect-equals [2] (allocated-data registry id)
+  // The scan looks at the flash.
+  expect-equals [2] (allocated-data FlashRegistry.scan id)
+  expect-equals 2 (manager.lookup-image id).data
+
+  // An image that is running can't be freed until it stops.
+  image.delete
+  running := TestImageFlash manager (allocate-image registry id --data=3)
+  manager.register-image running
+  container := running.load
+  container.start
+  install.call 4
+  manager.free-replaced-images_
+  expect-equals [3, 4] (allocated-data registry id)
+  expect-equals 4 (manager.lookup-image id).data
+  running.is-running = false
+  terminate manager container
+  expect-equals [4] (allocated-data registry id)
+  expect-equals 4 (manager.lookup-image id).data
+
+  image = manager.lookup-image id
+  image.delete
+  expect-null (manager.lookup-image id)
+  expect-equals [] (allocated-data manager.image-registry id)
+
+/**
+If the device restarts before the old image is freed, then the next start
+  frees one of them.
+*/
+test-restart-with-replaced manager/ContainerManager id/uuid.Uuid:
+  data := allocated-data FlashRegistry.scan id
+  expect-equals 1 data.size
+  image := manager.lookup-image id
+  expect-equals data.first image.data
+  image.delete
+  expect-equals [] (allocated-data FlashRegistry.scan id)
+
+allocate-image registry/FlashRegistry id/uuid.Uuid --data/int -> FlashAllocation:
+  return registry.allocate (registry.reserve FLASH-REGISTRY-PAGE-SIZE)
+      --type=FLASH-ALLOCATION-TYPE-PROGRAM
+      --id=id
+      --metadata=#[0, data, 0, 0, 0]
+
+/** The sorted data of all images with the given $id in the $registry. */
+allocated-data registry/FlashRegistry id/uuid.Uuid -> List:
+  result := []
+  registry.do: | allocation/FlashAllocation |
+    if allocation.id == id: result.add allocation.metadata[1]
+  return result.sort

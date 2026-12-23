@@ -72,6 +72,9 @@ class FlashRegistry:
 
   // Frees a previously allocated region in the flash.
   free allocation/FlashAllocation -> none:
+    // Images that are bundled with the firmware have an odd offset, which isn't
+    // relative to the registry.
+    if allocation.offset & 1 != 0: return
     allocations_.remove allocation.offset
     // Erasing the first page removes the full header. This is enough
     // to fully invalidate the allocation.
