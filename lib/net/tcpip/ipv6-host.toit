@@ -230,7 +230,10 @@ class Ipv6Host:
       if not entry.next-probe or entry.next-probe > now: continue.filter true
       if entry.probes >= stack_.neighbor-policy.max-requests:
         entry.fail effects
-        routers_ = routers_.filter: | router/Lifetime_ | router.address != entry.address
+        // Prefer the other routers, but keep this one for its lifetime. It may
+        // just be restarting, and doesn't have to advertise itself again soon.
+        unreachable := routers_.filter: | router/Lifetime_ | router.address == entry.address
+        routers_ = (routers_.filter: | router/Lifetime_ | router.address != entry.address) + unreachable
         continue.filter false
       probe_ entry now effects
       true
