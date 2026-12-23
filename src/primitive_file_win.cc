@@ -196,6 +196,10 @@ class Directory : public SimpleResource {
     snwprintf(path_, MAX_PATH, L"%ls\\*", path);
   }
 
+  ~Directory() override {
+    if (dir_handle_ != INVALID_HANDLE_VALUE) FindClose(dir_handle_);
+  }
+
   const wchar_t* path() { return path_; }
   WIN32_FIND_DATAW* find_file_data() { return &find_file_data_; }
   void set_dir_handle(HANDLE dir_handle) { dir_handle_ = dir_handle; }
@@ -269,8 +273,6 @@ PRIMITIVE(readdir) {
 
 PRIMITIVE(closedir) {
   ARGS(Directory, directory);
-
-  FindClose(directory->dir_handle());
 
   directory->resource_group()->unregister_resource(directory);
 
