@@ -41,6 +41,30 @@ bool gpio_pool_take(int num);
 // Resets the configuration of `num` and returns it to the shared pin pool.
 void gpio_pool_put(int num);
 
+// Whether nobody has reserved the pin.
+bool gpio_pool_is_available(int num);
+
+// The configuration of a pin that was opened as `gpio.Pin`.
+enum GpioConfigFlag {
+  GPIO_CONFIG_INPUT = 1,
+  GPIO_CONFIG_OUTPUT = 2,
+  GPIO_CONFIG_PULL_UP = 4,
+  GPIO_CONFIG_PULL_DOWN = 8,
+  GPIO_CONFIG_OPEN_DRAIN = 16,
+};
+
+// Prepares a pin that is open as `gpio.Pin` for being used by the ULP.
+// The `flags` are the new configuration of the pin. This function doesn't
+// change the pin itself.
+// Returns false if the pin isn't open, or if a task is waiting for an edge.
+bool gpio_share(int num, int flags, int* current_level);
+
+// Gives a pin that was used by the ULP back to the GPIO peripheral.
+// If it is still open as `gpio.Pin`, then it is configured the same way as
+// before, and keeps its level.
+// The caller must hold the global mutex.
+void gpio_restore_digital(const Locker& global_locker, int num);
+
 // Decodes an encoded pin value.
 // Returns the GPIO number, or -1 for "no pin".
 // Sets `*owned` to true when the caller must reserve the pin and release it

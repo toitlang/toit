@@ -82,8 +82,23 @@ namespace toit {
   M(bignum,  MODULE_BIGNUM)                  \
   M(unix_socket, MODULE_UNIX_SOCKET)         \
   M(one_wire, MODULE_ONE_WIRE)               \
+  M(ulp, MODULE_ULP)                         \
   M(watchdog, MODULE_WATCHDOG)               \
   M(zephyr, MODULE_ZEPHYR)                   \
+
+#define MODULE_ULP(PRIMITIVE)                \
+  PRIMITIVE(memory_size, 0)                  \
+  PRIMITIVE(stop, 0)                         \
+  PRIMITIVE(load, 1)                         \
+  PRIMITIVE(start, 1)                        \
+  PRIMITIVE(program_id, 0)                   \
+  PRIMITIVE(is_running, 0)                   \
+  PRIMITIVE(attach, 0)                       \
+  PRIMITIVE(read, 1)                         \
+  PRIMITIVE(write, 2)                        \
+  PRIMITIVE(configure_pin, 7)                \
+  PRIMITIVE(configure_adc, 2)                \
+  PRIMITIVE(enable_wakeup, 0)                \
 
 #define MODULE_WATCHDOG(PRIMITIVE)           \
   PRIMITIVE(start, 1)                        \
