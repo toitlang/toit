@@ -127,20 +127,33 @@ class EthernetIpEvents : public SystemResource {
   TAG(EthernetIpEvents);
   explicit EthernetIpEvents(EthernetResourceGroup* group)
       : SystemResource(group, IP_EVENT) {
-    ip_address_ = 0;
+    clear_ip_addresses();
   }
 
-  uint32 ip_address() {
-    return ip_address_;
+  // Keep in sync with the definitions in ethernet.toit.
+  enum {
+    OWN_ADDRESS,
+    MAIN_DNS_ADDRESS,
+    BACKUP_DNS_ADDRESS,
+    NUM_ADDRESSES,
+  };
+
+  // Returns 0 if there is no such address.
+  uint32 ip_address(int index) const {
+    return ip_addresses_[index];
   }
 
-  void update_ip_address(uint32 addr) {
-    ip_address_ = addr;
+  void set_ip_address(int index, uint32 addr) {
+    ip_addresses_[index] = addr;
+  }
+
+  void clear_ip_addresses() {
+    for (int i = 0; i < NUM_ADDRESSES; i++) ip_addresses_[i] = 0;
   }
 
  private:
   friend class EthernetResourceGroup;
-  uint32 ip_address_;
+  uint32 ip_addresses_[NUM_ADDRESSES];
 };
 
 uint32_t EthernetResourceGroup::on_event(Resource* resource, word data, uint32_t state) {
@@ -170,7 +183,16 @@ uint32_t EthernetResourceGroup::on_event(Resource* resource, word data, uint32_t
     switch (system_event->id) {
       case IP_EVENT_ETH_GOT_IP: {
         ip_event_got_ip_t* event = reinterpret_cast<ip_event_got_ip_t*>(system_event->event_data);
-        static_cast<EthernetIpEvents*>(resource)->update_ip_address(event->ip_info.ip.addr);
+        EthernetIpEvents* ip_events = static_cast<EthernetIpEvents*>(resource);
+        ip_events->clear_ip_addresses();
+        ip_events->set_ip_address(EthernetIpEvents::OWN_ADDRESS, event->ip_info.ip.addr);
+        esp_netif_dns_info_t dns_info;
+        if (esp_netif_get_dns_info(netif_, ESP_NETIF_DNS_MAIN, &dns_info) == ESP_OK) {
+          ip_events->set_ip_address(EthernetIpEvents::MAIN_DNS_ADDRESS, dns_info.ip.u_addr.ip4.addr);
+        }
+        if (esp_netif_get_dns_info(netif_, ESP_NETIF_DNS_BACKUP, &dns_info) == ESP_OK) {
+          ip_events->set_ip_address(EthernetIpEvents::BACKUP_DNS_ADDRESS, dns_info.ip.u_addr.ip4.addr);
+        }
         state |= ETHERNET_DHCP_SUCCESS;
         break;
       }
@@ -179,8 +201,8 @@ uint32_t EthernetResourceGroup::on_event(Resource* resource, word data, uint32_t
         EthernetIpEvents* ip_events = static_cast<EthernetIpEvents*>(resource);
         // The timer behind this event can be from before the connection was
         // closed and opened again. Nothing is lost before there is an address.
-        if (ip_events->ip_address() == 0) break;
-        ip_events->update_ip_address(0);
+        if (ip_events->ip_address(EthernetIpEvents::OWN_ADDRESS) == 0) break;
+        ip_events->clear_ip_addresses();
         state |= ETHERNET_IP_LOST;
         break;
       }
@@ -486,9 +508,10 @@ PRIMITIVE(disconnect) {
 }
 
 PRIMITIVE(get_ip) {
-  ARGS(EthernetIpEvents, ip);
+  ARGS(EthernetIpEvents, ip, int, index);
+  if (index < 0 || index >= EthernetIpEvents::NUM_ADDRESSES) FAIL(INVALID_ARGUMENT);
 
-  uint32 address = ip->ip_address();
+  uint32 address = ip->ip_address(index);
   if (address == 0) return process->null_object();
 
   ByteArray* result = process->object_heap()->allocate_internal_byte_array(4);

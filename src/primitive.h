@@ -379,7 +379,7 @@ namespace toit {
   PRIMITIVE(connect, 1)                      \
   PRIMITIVE(setup_ip, 1)                     \
   PRIMITIVE(disconnect, 2)                   \
-  PRIMITIVE(get_ip, 1)                       \
+  PRIMITIVE(get_ip, 2)                       \
   PRIMITIVE(set_hostname, 2)                 \
 
 #define MODULE_BLE(PRIMITIVE)                \
