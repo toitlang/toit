@@ -27,6 +27,9 @@ Pins 0, 2, 4, 12-15, 25-27 are ADC pins of channel 2. ADC channel 2 has
   restrictions and should be avoided if possible.
 Pins 0, 2, 4, 12-16, 25-39 are RTC pins. They can be used in deep sleep. For
   example, to wake up from deep sleep.
+The RTC pins (except for pin 16) can also be used by programs on the ULP
+  coprocessor. The main processor can use the same $Pin at the same time, but
+  with some restrictions. See the `esp32.ulp` library.
 
 # ESP32C3
 The ESP32C3 has 22 physical pins (0-21). Each pin can be used as
