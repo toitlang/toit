@@ -308,6 +308,8 @@ class BlockTemplate {
   bool is_invoked_from_try_block_ = false;
   bool is_invoked_from_finally_ = false;
   bool is_analyzing_ = false;
+  // The method whose analysis is currently analyzing this block.
+  MethodTemplate* analyzing_method_ = null;
 
   // All users of this block are various invocations of the same method.
   // These are the surrounding methods that load the block.
