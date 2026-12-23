@@ -435,7 +435,8 @@ for abi in LP64 ILP32; do
 done
 
 # --- ipc-byte-array-visit (../harness/ipc_byte_array_visit.cc) ---
-fast_cap ipc-byte-array-visit-misses-last-transfer/LP64 20
+# LP64: 692 s of CPU time (2026-12-23), above the fast tier's 600 s.
+slow ipc-byte-array-visit-misses-last-transfer/LP64 20 2400
 # The repeated-reference search skips the last transfer: a second
 # reference to the array transferred last is transferred again (two decoded
 # arrays would own the same allocation).
