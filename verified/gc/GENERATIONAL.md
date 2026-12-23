@@ -1070,7 +1070,7 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 >   [model-checked: `gen-glue-age` (LP64 0/470, ILP32 0/471; up to
 >   2 old and 3 young pages), groups `aging_when`, `aging_relink`, `aging_window`, `aging_old`];
 >   With the split rule (`TOIT_SANDBOX_GC_SPLIT` = X > 0), when aging does not keep the page and the
->   last kept page's new top is below X % of a page (X capped at 100; any `tn >= 1`), kept pages `0
+>   last kept page's new top is below X % of a page (X capped at 50; any `tn >= 1`), kept pages `0
 >   .. tn - 2` become old pages as without aging (appended to the old records after the old ones, in
 >   table order, with their new tops as used words, the old pages' byte total grown by those tops)
 >   and kept page `tn - 1` stays young as with aging: the page list is the old pages, unchanged and
@@ -1117,9 +1117,11 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 >   every promoted page to `NEW_SPACE_POINTERS` (1; `gpart::promo_cards` needs non-zero); it writes
 >   no card byte of the page kept young, of the freed pages or of any other page [model-checked:
 >   `gen-glue-split` (LP64 0/538, ILP32 0/546), groups `split_cards_ok` (with the keep bytes any),
->   `split_clear`, `promo_cards`, `split_frame`; `gen-glue-split-keep` (LP64 0/271, ILP32 0/271),
->   groups `keep_ok`, `keep_exact`: the keep bytes are set exactly for the pages of the entries that
->   qualify; `gen-glue-split-set-cards` (LP64 0/245, ILP32 0/245): exactly the page's card bytes,
+>   `split_clear`, `promo_cards`, `split_frame`; `gen-glue-split-keep` (LP64 0/279, ILP32 0/279; up
+>   to 2 old pages and 3 entries), groups `keep_ok`, `keep_exact`: the keep bytes are set exactly
+>   for the pages of the entries that qualify, and `keep_reads`: the keep test changes no word of
+>   the old pages, of the slot buffer or of the sorted page starts; `gen-glue-split-set-cards` (LP64
+>   0/245, ILP32 0/245): exactly the page's card bytes,
 >   each non-zero]. It learns the gathered slots from the slot buffer it zeroed before the call:
 >   entries `0 .. n - 1` up to the first zero word (at most the buffer's `room` entries), each the
 >   address of a gathered slot on an old page [proved: `gmin::minor_collect`'s postcondition on
