@@ -346,10 +346,11 @@ slow scheduler-spawn/LP64                        7  2580
 # fix/gc-handoff): ESBMC alone, LP64, at load about 30, a harness without
 # the steps after a release: no verdict after 1800 s (killed at that cap,
 # 2.4 to 3.1 GB resident). The fast families' shapes: 220 s
-# (scheduler-gc-handoff/LP64) and 70 s (-steps). Caps unmeasured: the
-# first slow run measures them.
-slow scheduler-gc-handoff-long/LP64             8  14400
-slow scheduler-gc-handoff-two/LP64              8  14400
+# (scheduler-gc-handoff/LP64) and 70 s (-steps). Measured on
+# integrate/round-4a (2026-12-23, load 10-30): -long 2088 s, 3.0 GB virtual;
+# -two 3025 s, 3.6 GB.
+slow scheduler-gc-handoff-long/LP64              5  14400
+slow scheduler-gc-handoff-two/LP64               5  14400
 slow snapshot-image-layout/LP64                  3  1800
 slow task-all-fields/ILP32                       3  1800
 slow task-all-fields/LP64                        3  1800
