@@ -473,6 +473,13 @@ PRIMITIVE(init) {
   return proxy;
 }
 
+static esp_err_t read_raw(AdcResource* resource, int* raw) {
+  // Resources of different processes may share the ADC unit. The driver doesn't
+  // wait for a unit that is in use by another thread, but returns an error.
+  Locker locker(OS::global_mutex());
+  return adc_oneshot_read(*resource->unit(), resource->channel(), raw);
+}
+
 PRIMITIVE(get) {
   ARGS(AdcResource, resource, int, samples);
 
@@ -485,7 +492,7 @@ PRIMITIVE(get) {
   // Multisampling.
   for (int i = 0; i < samples; i++) {
     int raw;
-    esp_err_t err = adc_oneshot_read(*resource->unit(), resource->channel(), &raw);
+    esp_err_t err = read_raw(resource, &raw);
     if (err != ESP_OK) return Primitive::os_error(err, process);
     adc_reading += raw;
   }
@@ -503,7 +510,7 @@ PRIMITIVE(get) {
 PRIMITIVE(get_raw) {
   ARGS(AdcResource, resource);
   int raw;
-  esp_err_t err = adc_oneshot_read(*resource->unit(), resource->channel(), &raw);
+  esp_err_t err = read_raw(resource, &raw);
   if (err != ESP_OK) return Primitive::os_error(err, process);
 
   return Smi::from(raw);
