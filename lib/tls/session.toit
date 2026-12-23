@@ -44,6 +44,7 @@ RECORD-HEADER-SIZE_ ::= 5
 CLIENT-RANDOM-SIZE_ ::= 32
 
 EXTENSION-SERVER-NAME_            ::= 0
+EXTENSION-MAX-FRAGMENT-LENGTH_    ::= 1
 EXTENSION-EXTENDED-MASTER-SECRET_ ::= 23
 EXTENSION-SESSION-TICKET_         ::= 35
 
@@ -141,6 +142,9 @@ class Session:
   reads-encrypted_ := false
   writes-encrypted_ := false
   symmetric-session_/SymmetricSession_? := null
+  // The code (RFC 6066) of the maximum fragment length that the server accepted.
+  // Zero if there is no agreement.
+  max-fragment-length-code_/int := 0
   state-bits_/int := ?
 
   static HANDSHAKE-ATTEMPTED_ ::= 1
@@ -346,7 +350,13 @@ class Session:
     if reads-encrypted_ and writes-encrypted_:
       key-data /List? := tls-get-internals_ tls_
       if key-data != null:
-        session-state = tison.encode key-data[5..9]
+        session-state = tison.encode [
+            key-data[5],
+            key-data[6],
+            key-data[7],
+            key-data[8],
+            max-fragment-length-code_,
+        ]
         write-key-data := KeyData_ --key=key-data[1] --iv=key-data[3] --algorithm=key-data[0]
         read-key-data := KeyData_ --key=key-data[2] --iv=key-data[4] --algorithm=key-data[0]
         write-key-data.sequence-number_ = outgoing-sequence-numbers-used_
@@ -359,11 +369,13 @@ class Session:
 
   The session can be read at any point after a handshake.
 
-  The session state is a Tison-encoded list of 3 byte arrays and an integer:
+  The session state is a Tison-encoded list of 3 byte arrays and two integers:
   The first byte array is the session ID, the second is the session ticket, and
     the third is the master secret.  The session ID and session ticket are
     mutually exclusive (only one of them has a non-zero length).  The fourth
-    item is an integer giving the ciphersuite used.
+    item is an integer giving the ciphersuite used.  The fifth item is the code
+    of the negotiated maximum fragment length, or 0. It is missing in states
+    from older versions.
   */
   session-state/ByteArray? := null
 
@@ -384,6 +396,7 @@ class Session:
     session-ticket /ByteArray := handshake-result[4]
     master-secret /ByteArray := handshake-result[5]
     cipher-suite-id /int := handshake-result[6]
+    max-fragment-length-code_ = handshake-result[7]
 
     // Get the server finished message.  This assumes we are the client.
     server-finished := symmetric-session_.read --expected-type=HANDSHAKE_
@@ -398,6 +411,7 @@ class Session:
         session-ticket,
         master-secret,
         cipher-suite-id,
+        max-fragment-length-code_,
     ]
 
   write data/io.Data from/int=0 to/int=data.byte-size:
@@ -640,6 +654,11 @@ class Session:
 
   read-handshake-message_ -> none:
     packet := extract-first-message_
+    if not is-server and not reads-encrypted_ and
+        packet[0] == HANDSHAKE_ and packet[5] == SERVER-HELLO_:
+      // MbedTLS checks the extension, but doesn't tell whether there was one.
+      extension := (ServerHello_ packet).extensions.get EXTENSION-MAX-FRAGMENT-LENGTH_
+      if extension and extension.size == 1: max-fragment-length-code_ = extension[0]
     tls-set-incoming_ tls_ packet 0
 
 class CipherSuite_:
@@ -682,10 +701,13 @@ class ToitHandshake_:
   session-ticket_ /ByteArray := ?
   master-secret_ /ByteArray
   cipher-suite_ /CipherSuite_
+  max-fragment-length-code_ /int
   client-random_ /ByteArray
 
   constructor .session_:
     list := tison.decode session_.session-state
+    // States from older versions only have 4 elements.
+    max-fragment-length-code_ = list.size > 4 ? list[4] : 0
     session-id_ = list[0]
     session-ticket_ = list[1]
     master-secret_ = list[2]
@@ -797,10 +819,11 @@ class ToitHandshake_:
         session-ticket_,
         master-secret_,
         cipher-suite_.id,
+        max-fragment-length-code_,
     ]
 
   client-hello-packet_ -> ByteArray:
-    enough-bytes := 150 + session-ticket_.size
+    enough-bytes := 155 + session-ticket_.size
     if session_.server-name_: enough-bytes += session_.server-name_.size
     client-hello := ByteArray enough-bytes
     client-hello.replace 0 CLIENT-HELLO-TEMPLATE-1_
@@ -820,6 +843,7 @@ class ToitHandshake_:
     // Build the extensions.
     extensions := []
     add-name-extension_ extensions
+    add-max-fragment-length-extension_ extensions
     add-algorithms-extensions_ extensions
     add-session-ticket-extension_ extensions
 
@@ -849,6 +873,12 @@ class ToitHandshake_:
       name-extension[8] = hostname.size
       name-extension.replace 9 hostname
       extensions.add name-extension
+
+  // The length is part of the session (RFC 6066 section 4). OpenSSL refuses to
+  // resume a session if the extension is missing or has a different value.
+  add-max-fragment-length-extension_ extensions/List -> none:
+    if max-fragment-length-code_ == 0: return
+    extensions.add #[0, EXTENSION-MAX-FRAGMENT-LENGTH_, 0, 1, max-fragment-length-code_]
 
   add-algorithms-extensions_ extensions/List -> none:
     // We don't actually have the ability to do elliptic curves in the pure
