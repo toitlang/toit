@@ -437,8 +437,10 @@ class Service:
   */
   send data/io.Data --address/Address -> none:
     send-mutex_.do:
-      if not resource_: throw "CLOSED"
       state_.clear-state SEND-DONE-STATE_
+      // Check after the call to 'clear-state', since it can yield to a task that
+      // closes the service.
+      if not resource_: throw "CLOSED"
       espnow-send_ resource_ address.mac data
       state_.wait-for-state SEND-DONE-STATE_
       if not resource_: throw "CLOSED"
@@ -453,10 +455,13 @@ class Service:
   Returns null if this service is closed.
   */
   receive -> Datagram?:
-    while resource_:
+    while true:
       // Always try to read directly. If there is no data available we
       // will wait for the state to change.
       state_.clear-state DATA-AVAILABLE-STATE_
+      // Check after the call to 'clear-state', since it can yield to a task that
+      // closes the service.
+      if not resource_: return null
       result := espnow-receive_ resource_
       if not result:
         state_.wait-for-state DATA-AVAILABLE-STATE_
@@ -464,7 +469,6 @@ class Service:
 
       address := Address result[0]
       return Datagram address result[1]
-    return null
 
   /**
   Adds a peer with the given $address, $key, $mode and $rate.
