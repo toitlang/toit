@@ -53,7 +53,7 @@ main:
 
   local7 := ?
   try:
-    local7 = 42
+    if (some-fun true): local7 = 42
   finally:
   use local7
 

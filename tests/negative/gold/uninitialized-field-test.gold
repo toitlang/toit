@@ -29,7 +29,7 @@ tests/negative/uninitialized-field-test.toit:42:3: error: Field 'field' not init
   constructor.lambda:
   ^~~~~~~~~~~
 tests/negative/uninitialized-field-test.toit:46:3: error: Field 'field' not initialized on all paths in constructor
-  constructor.try-finally:
+  constructor.try-finally arg:
   ^~~~~~~~~~~
 tests/negative/uninitialized-field-test.toit:51:3: error: Field 'field' not initialized on all paths in constructor
   constructor.logical-and arg:
