@@ -4101,7 +4101,20 @@ bool MethodResolver::_assign_identifier_resolve_left(ast::Binary* node,
     return false;
   }
 
-  if ((ir_first_node->is_Method() && !ir_first_node->is_Global()) ||
+  // Functions can have the same name as a global or static field. Assignments
+  // go to the global, unless there is a separate setter function.
+  bool has_global_setter = false;
+  for (auto candidate : candidates.nodes) {
+    if (candidate == ClassScope::SUPER_CLASS_SEPARATOR) break;
+    if (candidate->is_Global()) {
+      if (!ir_first_node->is_Global()) ir_first_node = candidate;
+    } else if (candidate->is_Method()) {
+      auto method = candidate->as_Method();
+      if (!method->is_instance() && method->resolution_shape().is_setter()) has_global_setter = true;
+    }
+  }
+
+  if ((ir_first_node->is_Method() && (!ir_first_node->is_Global() || has_global_setter)) ||
       ir_first_node->is_Field()) {
     bool is_instance = ir_first_node->as_Method()->is_instance();
     // Check that the available members support setting (and reading if compound).
@@ -4149,8 +4162,6 @@ bool MethodResolver::_assign_identifier_resolve_left(ast::Binary* node,
     return false;
   }
 
-  // If we have more than one candidate, we probably have duplicated globals.
-  ASSERT(candidates.nodes.length() == 1 || diagnostics()->encountered_error());
   ASSERT(ir_first_node->is_Local() || ir_first_node->is_Global());
 
   auto ir_node = ir_first_node;
@@ -4313,9 +4324,13 @@ ir::Expression* MethodResolver::_assign_identifier(ast::Binary* node,
     ASSERT(!ir_setter_node->as_Method()->is_instance() || is_super);
     ASSERT(!ir_setter_node->is_Global());  // Has been handled earlier.
     // Don't use locals here, as the closures in this block capture by reference.
-    create_get = [&]() {
+    create_get = [&]() -> ir::Expression* {
       ASSERT(ir_getter_node != null);
       auto getter_method = ir_getter_node->as_Method();
+      if (getter_method->is_Global()) {
+        // A global with a separate setter function.
+        return zone_new<ir::ReferenceGlobal>(getter_method->as_Global(), true, ast_left->selection_range());
+      }
       CallBuilder builder(range);
       if (is_super) builder.add_argument(_this_ref(range), Symbol::invalid());
       return builder.call_static(zone_new<ir::ReferenceMethod>(getter_method, range));
@@ -5038,7 +5053,7 @@ void MethodResolver::visit_call_main(ast::Call* node) {
         break;
       case ResolutionEntry::NODES:
         for (auto candidate : main_entry.nodes()) {
-          if (!candidate->is_Method()) continue;
+          if (!candidate->is_Method() || candidate->is_Global()) continue;
           auto method = candidate->as_Method();
           if (method->resolution_shape() == main_shape) {
             takes_args = (main_arity == 1);
