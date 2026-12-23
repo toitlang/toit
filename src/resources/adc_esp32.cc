@@ -223,10 +223,30 @@ static int get_adc2_channel(int pin) {
 
 #endif
 
+// The highest voltages, in millivolts, that can be measured with an attenuation
+// of 0dB, 2.5dB, and 6dB. Anything above needs 12dB.
+// Except for the ESP32, these are the limits of the "effective measurement range"
+// in the ADC calibration table of the datasheets.
+#if CONFIG_IDF_TARGET_ESP32
+static const int ATTENUATION_LIMITS[] = { 1100, 1500, 2200 };
+#elif CONFIG_IDF_TARGET_ESP32C3
+static const int ATTENUATION_LIMITS[] = { 750, 1050, 1300 };
+#elif CONFIG_IDF_TARGET_ESP32C6
+static const int ATTENUATION_LIMITS[] = { 1000, 1300, 1900 };
+#elif CONFIG_IDF_TARGET_ESP32P4
+static const int ATTENUATION_LIMITS[] = { 1000, 1300, 1900 };
+#elif CONFIG_IDF_TARGET_ESP32S2
+static const int ATTENUATION_LIMITS[] = { 700, 950, 1200 };
+#elif CONFIG_IDF_TARGET_ESP32S3
+static const int ATTENUATION_LIMITS[] = { 850, 1100, 1600 };
+#else
+#error "Unsupported target"
+#endif
+
 static adc_atten_t get_attenuation(int mv) {
-  if (mv <= 1100) return ADC_ATTEN_DB_0;
-  if (mv <= 1500) return ADC_ATTEN_DB_2_5;
-  if (mv <= 2200) return ADC_ATTEN_DB_6;
+  if (mv <= ATTENUATION_LIMITS[0]) return ADC_ATTEN_DB_0;
+  if (mv <= ATTENUATION_LIMITS[1]) return ADC_ATTEN_DB_2_5;
+  if (mv <= ATTENUATION_LIMITS[2]) return ADC_ATTEN_DB_6;
   return ADC_ATTEN_DB_12;
 }
 
