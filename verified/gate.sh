@@ -25,6 +25,7 @@
 #     verus-pin-self-test, cadical-pin-self-test,
 #     pinned-tools-self-test,
 #     hot-flash-self-test,
+#     firmware-config-self-test,
 #     ieee, no-python, no-python-self-test,
 #     counter-access, counter-access-self-test,
 #     mc-verdict-self-test, spawner-self-test, pool-self-test,
@@ -34,7 +35,7 @@
 #     xtensa-codegen
 #   host-tests-build, host32-build             host-sdk
 #   cxx, cxx-device, spec-tests, vmverify,     host-sdk
-#     contracts,
+#     contracts, prim-arity, prim-arity-self-test,
 #     layout-table, audit-test
 #   audit                                      host-sdk, verus
 #   rlimit-margin                              (after) verus, verus32,
@@ -159,11 +160,17 @@ declare -A DEPS=(
   # The self-test of the post-link check of the hot flash list (shell and
   # awk on planted inputs; no build).
   [hot-flash-self-test]=""
+  # The self-test of device_firmware.sh's check that a firmware is what its
+  # configuration's name promises (planted symbol tables; no build).
+  [firmware-config-self-test]=""
   # The audit reads the `verus --no-cheating` logs section verus writes
   # (also when a proof fails, as in a serial check.sh run).
   [audit]="~verus host-sdk"
   [contracts]="host-sdk"
   [layout-table]="host-sdk"
+  # The generator of the primitive table (Toit, the build's SDK).
+  [prim-arity]="host-sdk"
+  [prim-arity-self-test]="host-sdk"
   [no-python]=""
   # clang-query over the VM's units (host and esp32 flags); no build.
   [counter-access]=""

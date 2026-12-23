@@ -241,7 +241,7 @@ Chunk* ObjectMemory::take_spare_chunk(Locker& locker) {
   ASSERT(locker.mutex() == spare_chunk_mutex_ && spare_chunk_ != nullptr);
   Chunk* chunk = spare_chunk_;
   spare_chunk_ = nullptr;
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
   // Prefer a lower page for new space when the allocator can supply one.
   Chunk* candidate = allocate_chunk(null, TOIT_PAGE_SIZE);
   if (candidate) {
@@ -292,7 +292,7 @@ void Chunk::find(uword word, const char* name) {
 Chunk* ObjectMemory::allocate_chunk(Space* owner, uword size) {
   if (size == 0 || size > UINTPTR_MAX - (TOIT_PAGE_SIZE - 1)) return null;
   size = Utils::round_up(size, TOIT_PAGE_SIZE);
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
   static const int UNUSABLE_SIZE = 50;
   void* unusable_pages[UNUSABLE_SIZE];
   void* memory = null;

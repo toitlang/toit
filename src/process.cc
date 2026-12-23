@@ -217,7 +217,7 @@ void Process::set_spawn_arguments(uint8* arguments) {
   spawn_arguments_ = arguments;
 }
 
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
 void Process::set_main_arguments(char** argv) {
   ASSERT(main_arguments_ == null);
   int argc = 0;
@@ -357,7 +357,7 @@ word Process::sandbox_heap_floor() {
   if (!SANDBOX_SUPPORTED) return 0;
 #if defined(TOIT_ESP32)
   return static_cast<word>(CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB) * KB;
-#elif defined(TOIT_FREERTOS)
+#elif defined(TOIT_EMBEDDED)
   return 0;
 #else
   return Flags::sandbox_heap_floor > 0 ? Flags::sandbox_heap_floor : 0;
@@ -367,7 +367,7 @@ word Process::sandbox_heap_floor() {
 word Process::sandbox_growth_headroom() {
 #if defined(TOIT_ESP32)
   return static_cast<word>(CONFIG_TOIT_SANDBOX_GROWTH_HEADROOM_KB) * KB;
-#elif defined(TOIT_FREERTOS)
+#elif defined(TOIT_EMBEDDED)
   return 0;
 #else
   return Flags::sandbox_growth_headroom > 0 ? Flags::sandbox_growth_headroom : 0;
@@ -377,7 +377,7 @@ word Process::sandbox_growth_headroom() {
 word Process::sandbox_start_bytes() {
 #if defined(TOIT_ESP32)
   return static_cast<word>(CONFIG_TOIT_SANDBOX_START_KB) * KB;
-#elif defined(TOIT_FREERTOS)
+#elif defined(TOIT_EMBEDDED)
   return 0;
 #else
   return Flags::sandbox_start_bytes > 0 ? Flags::sandbox_start_bytes : 0;
@@ -446,7 +446,7 @@ Process::SandboxStart Process::sandbox_start_check(const uint8* program_id, bool
   }
   if (verdict == SANDBOX_START_ALLOWED) return verdict;
   if (verdict == SANDBOX_START_SHORT_OF_MEMORY && !report_short_of_memory) return verdict;
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
   FILE* out = stdout;
 #else
   FILE* out = stderr;
@@ -674,7 +674,7 @@ void Process::queue_reply_notice_locked(SystemMessage* refused) {
 
 void Process::lose_reply_locked(int id) {
   if (signals() & KILL) return;
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
   printf(
 #else
   fprintf(stderr,
@@ -754,9 +754,16 @@ void Process::_ensure_random_seeded() {
     memset(seed, 0x42, sizeof(seed));
   }
 #else
+#if defined(TOIT_ZEPHYR)
+  // Fail closed when the hardware entropy source is unavailable.
+  if (!EntropyMixer::instance()->get_entropy(seed, sizeof(seed))) {
+    FATAL("hardware entropy source unavailable");
+  }
+#else
   if (!EntropyMixer::instance()->get_entropy(seed, sizeof(seed))) {
     memset(seed, 0x42, sizeof(seed));
   }
+#endif
 #endif
   random_seed(seed, sizeof(seed));
   random_seeded_ = true;

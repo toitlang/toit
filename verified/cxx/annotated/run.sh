@@ -823,6 +823,9 @@ mutant scheduler-gc-workers-count heap/scheduler_workers.render src/scheduler.cc
   "running_process->signal(Process::PREEMPT);\n      count++;" "running_process->signal(Process::PREEMPT);\n      count--;"
 mutant scheduler-gc-workers-wrong-ack heap/scheduler_workers.render src/scheduler.cc 'Cannot prove|No matching heap chunks: notifications' "" \
   "if (worker->take_gc_preemption_request() && gc_waiting_for_preemption_ > 0)" "if (!worker->take_gc_preemption_request() && gc_waiting_for_preemption_ > 0)"
+# The calling thread's own process is asked to stop (#3460 missing).
+mutant scheduler-gc-workers-self heap/scheduler_workers.render src/scheduler.h 'Cannot prove' "" \
+  "running != requester && this != current;" "running != requester;"
 entry scheduler-gc-targets pass "" heap/scheduler_targets.gen.c
 mutant scheduler-gc-targets-scan heap/scheduler_targets.render src/scheduler.cc 'No matching heap chunks: scans' "" \
   "scan_gc_target(target, try_hard);" "scan_gc_target(target, !try_hard);"
@@ -1341,11 +1344,14 @@ device_page_backend() {
   fi
   awk -v esp="$platform" '
     /^bool OS::use_spiram_for_(heap|metadata)_ =|^static const int (EXTERNAL_CAPS|INTERNAL_CAPS) =/ { print; constants++ }
+    /^#ifdef CONFIG_TOIT_SYSTEM_HEAP_RESERVE$/ { reserve_block=1; reserve++ }
+    reserve_block { print }
+    reserve_block && /^#endif$/ { reserve_block=0 }
     /^(void\*|void|bool|int) OS::(allocate_pages|free_pages|grab_virtual_memory|ungrab_virtual_memory|use_virtual_memory|unuse_virtual_memory|toit_heap_caps_flags_for_heap|toit_heap_caps_flags_for_metadata)\(/ { active=1; n++ }
     /^(void|word) OS::(get_heap_tag|set_heap_tag)\(.*\) \{$/ { active=1; tags++ }
     active { print }
     active && (/^}/ || /^void OS::unuse_virtual_memory.*{}$/) { active=0 }
-    END { if (active || tags != 2 || n != (esp == "esp32" ? 8 : 6) || constants != (esp == "esp32" ? 4 : 0)) exit 1 }
+    END { if (active || reserve_block || tags != 2 || n != (esp == "esp32" ? 8 : 6) || constants != (esp == "esp32" ? 4 : 0) || reserve != (esp == "esp32" ? 1 : 0)) exit 1 }
   ' "$REPO_ROOT/src/os_$platform.cc" > "$inc/page_backend.inc" || return 1
   cpp_equivalence "$name" ILP32 32 device_page_backend "-I$inc" -DTOIT_FREERTOS "${flags[@]}"
 }
@@ -1914,19 +1920,19 @@ spawn cpp_equivalence encode-trace-error-body LP64 64 encode_trace_readonly -DCX
 spawn cpp_equivalence encode-trace-error-body ILP32 32 encode_trace_readonly -DCXXV_TRACE_ERROR_BODY --unwind 17
 spawn cpp_violation encode-trace-writes-instance LP64 64 encode_trace_readonly encoder_visitor.h \
   "trace_readonly: the array and the instance are unchanged" \
-  "      encoder_->write_header(1, 'I');" \
-  "      instance->at_put(0, class_id);
-      encoder_->write_header(1, 'I');" -DCXXV_TRACE_INSTANCE --unwind 11
+  "    encoder_->write_header(1, 'I');" \
+  "    Instance::cast(object)->at_put(0, object->class_id());
+    encoder_->write_header(1, 'I');" -DCXXV_TRACE_INSTANCE --unwind 11
 spawn cpp_violation encode-trace-writes-instance ILP32 32 encode_trace_readonly encoder_visitor.h \
   "trace_readonly: the array and the instance are unchanged" \
-  "      encoder_->write_header(1, 'I');" \
-  "      instance->at_put(0, class_id);
-      encoder_->write_header(1, 'I');" -DCXXV_TRACE_INSTANCE --unwind 11
+  "    encoder_->write_header(1, 'I');" \
+  "    Instance::cast(object)->at_put(0, object->class_id());
+    encoder_->write_header(1, 'I');" -DCXXV_TRACE_INSTANCE --unwind 11
 spawn cpp_violation encode-trace-writes-instance ILP32-esp32 32 encode_trace_readonly encoder_visitor.h \
   "trace_readonly: the array and the instance are unchanged" \
-  "      encoder_->write_header(1, 'I');" \
-  "      instance->at_put(0, class_id);
-      encoder_->write_header(1, 'I');" -DCXXV_TRACE_INSTANCE --unwind 11 "${ESP32_CONFIG[@]}"
+  "    encoder_->write_header(1, 'I');" \
+  "    Instance::cast(object)->at_put(0, object->class_id());
+    encoder_->write_header(1, 'I');" -DCXXV_TRACE_INSTANCE --unwind 11 "${ESP32_CONFIG[@]}"
 spawn cpp_equivalence encoder-frames LP64 64 encoder_frames --unwind 9
 spawn cpp_equivalence encoder-frames ILP32 32 encoder_frames --unwind 9
 spawn cpp_equivalence encoder-frames-freertos ILP32 32 encoder_frames --unwind 9 -DCXXV_FREERTOS_TRACE
@@ -2638,6 +2644,16 @@ process_send_oom_mutant_esp32() {
     "${ESP32_CONFIG[@]}"
 }
 spawn process_send_oom_mutant_esp32
+# The life-cycle notices sent (upstream #3398 missing): a process makes the
+# system process see a TERMINATED or SPAWNED notice it did not send.
+process_send_lifecycle_mutant() {
+  local inc="$ACXX_WORK/process-send-lifecycle-$2"
+  rm -rf "$inc"
+  MUTANT_PREPARE="process_send_model {SRC} $inc" cpp_violation process-send-lifecycle "$1" "$2" process_send primitive_core.cc \
+    "publish no life-cycle notice (TERMINATED, SPAWNED) from a sender" \
+    "  if (type == SystemMessage::TERMINATED || type == SystemMessage::SPAWNED) {" "  if (false) {" "-I$inc" --unwindsetname "$PROCESS_SEND_UNWIND"
+}
+spawn process_send_lifecycle_mutant LP64 64
 # The read-only clause's mutant (CONTRACTS.toml [prim_readonly]): the pid
 # argument marked with a finalizer before it is decoded (a program-heap
 # large integer would be written).
@@ -3826,7 +3842,7 @@ entry primitive-random      pass "" prims/random.gen.c -prover z3v4.5
 mutant primitive-random-seed-length prims/random.render src/process.cc "Cannot prove|No matching" "-prover z3v4.5" \
   "size -= sizeof(random_state0_);" ""
 mutant primitive-random-seed-failure prims/random.render src/process.cc "Cannot prove|No matching" "-prover z3v4.5" \
-  "if (!EntropyMixer::instance()->get_entropy(seed, sizeof(seed))) {@@    memset(seed, 0x42, sizeof(seed));" ""
+  "#else\n  if (!EntropyMixer::instance()->get_entropy(seed, sizeof(seed))) {@@    memset(seed, 0x42, sizeof(seed));" ""
 mutant primitive-random-state prims/random.render src/process.cc "Cannot prove" "-prover z3v4.5" \
   "random_state1_ = s1;" "random_state1_ = s0;"
 mutant primitive-random-mask prims/random.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \

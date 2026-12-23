@@ -41,7 +41,7 @@
 #include "program.h"
 #include "verifier_v2.h"
 
-#if !defined(TOIT_FREERTOS)
+#if !defined(TOIT_EMBEDDED)
 
 #include <algorithm>
 #include <stdarg.h>
@@ -2234,7 +2234,7 @@ bool Verifier::verify(Program* program, VerifierStats* stats, const VerifierOpti
 
 } // namespace toit
 
-#else  // !defined(TOIT_FREERTOS)
+#else  // !defined(TOIT_EMBEDDED)
 
 namespace toit {
 
@@ -2270,4 +2270,4 @@ void Verifier::set_coverage_for_testing(uint8* coverage) {}
 
 } // namespace toit
 
-#endif  // !defined(TOIT_FREERTOS)
+#endif  // !defined(TOIT_EMBEDDED)

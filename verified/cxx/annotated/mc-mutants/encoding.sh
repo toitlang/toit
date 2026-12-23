@@ -291,6 +291,12 @@ for abi in LP64 ILP32 ILP32-abi; do
     "skip exactly full buffers and depth-limited collections" \
     "    if (level_ >= MAX_NESTING_LEVEL) {" "    if (level_ > MAX_NESTING_LEVEL) {" \
     --unwind 11 "${ENCODING_FLAGS[@]}"
+  # The collection at the depth limit written as null, as this line did
+  # before upstream's form (#3374): not an opaque instance.
+  spawn cpp_violation encoder-collections-limit-null "$abi" "$bits" encoder_collections encoder_visitor.h \
+    "skip output on overflow and encode an opaque instance at the depth limit" \
+    "      write_opaque(collection);" "      encoder_->write_byte('Z');" \
+    --unwind 11 "${ENCODING_FLAGS[@]}"
 done
 
 # --- encoder-scalar (../harness/encoder_scalar.cc) ---

@@ -38,7 +38,7 @@ bool Program::has_valid_error_roots() const {
   return true;
 }
 
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
 
 void Program::write(SnapshotWriter* st) {
   st->write_external_list_uint16(class_bits);
@@ -117,7 +117,7 @@ void Program::read(SnapshotReader* st) {
   // kept as `null`.
 }
 
-#endif  // TOIT_FREERTOS
+#endif  // TOIT_EMBEDDED
 
 void Program::do_roots(RootCallback* callback) {
   callback->do_roots(roots_, ROOT_COUNT);

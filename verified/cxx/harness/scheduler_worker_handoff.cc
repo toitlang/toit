@@ -46,6 +46,15 @@ static uint8 initial_signals, kill_code;
 static int64 result_value;
 static unsigned waits, unlocks, clock_reads, preemptions, acknowledgments;
 static bool unrelated, peer_returned, finish_gc_during_run, in_collector, deadline_expired, owner_released;
+// The collection during the run is made by a primitive of the running process,
+// on the worker's own thread (as mbedTLS's allocation hook does), instead of
+// by a peer thread.
+static bool self_collect;
+// The thread that calls into the scheduler: a peer thread (never
+// dereferenced), or the worker for a self_collect collection.
+static char peer_thread[1];
+static Thread* current_thread = reinterpret_cast<Thread*>(peer_thread);
+Thread* Thread::current() { return current_thread; }
 static unsigned scans;
 static Locker* dispatch_lock;
 static int64 start_time, stop_time;
@@ -119,7 +128,7 @@ void OS::signal_all(ConditionVariable* cv) {
   if (in_collector) {
     CXXV_ASSERT(held && cv == &condition && !scheduler.gc_cross_processes_ && !owner_released &&
                 subject->state() == Process::RUNNING && subject->scheduler_thread() == &worker &&
-                worker.gc_preemption_requested_ == !external && scheduler.gc_waiting_for_preemption_ == 0,
+                worker.gc_preemption_requested_ == (!external && !self_collect) && scheduler.gc_waiting_for_preemption_ == 0,
                 "the collector releases its barrier with the running subject still bound");
     owner_released = true;
     return;
@@ -148,6 +157,7 @@ void Scheduler::gc_resume_process(Locker&, Process*) {
 }
 
 bool OS::wait_us(ConditionVariable* cv, int64 remaining) {
+  CXXV_ASSERT(!self_collect, "a collection on the running process's own thread never waits for that process to stop");
   CXXV_ASSERT(in_collector && held && !external && !deadline_expired && cv == &condition &&
               remaining > 0 && scheduler.gc_waiting_for_preemption_ == 1 && worker.gc_preemption_requested_,
               "the collector deadline expires before the active interpreter returns");
@@ -219,9 +229,11 @@ static Interpreter::Result execute() {
   executed = true;
   if (peer_gc && finish_gc_during_run) {
     in_collector = true;
+    if (self_collect) current_thread = &worker;
     scheduler.gc(nullptr, true, true);
+    current_thread = reinterpret_cast<Thread*>(peer_thread);
     in_collector = false;
-    CXXV_ASSERT(owner_released && deadline_expired == !external && !held &&
+    CXXV_ASSERT(owner_released && deadline_expired == (!external && !self_collect) && !held &&
                 worker.interpreter()->process() == (external ? nullptr : subject),
                 "a full peer collection skips this still-executing dispatch");
   }
@@ -367,6 +379,7 @@ int main() {
   subject->kill_exit_value_ = initial_signals & Process::KILL ? kill_code : 0;
   peer_gc = nondet_bool();
   finish_gc_during_run = nondet_bool();
+  self_collect = peer_gc && finish_gc_during_run && nondet_bool();
   kill_during = nondet_bool();
   messaged = nondet_bool();
   new (&subject->messages_) MessageFIFO();
@@ -405,7 +418,7 @@ int main() {
   bool device_request = ran && (outcome == Interpreter::Result::DEEP_SLEEP || outcome == Interpreter::Result::RESET);
   bool should_halt = external && device_request && !killed;
   bool exits = killed || (ran && outcome == Interpreter::Result::TERMINATED) || (!external && device_request);
-  bool yielded = ran && outcome == Interpreter::Result::YIELDED && !(peer_gc && !external);
+  bool yielded = ran && outcome == Interpreter::Result::YIELDED && !(peer_gc && !external && !self_collect);
   CXXV_ASSERT(held && unbound() && subject->run_timestamp_ == -1 && clock_reads == 2 &&
               subject->cpu_time_us_ == prior_cpu + (stop_time - start_time) && executed == ran && unlocks == ran,
               "retire both bindings and account for exactly one dispatch interval");
@@ -415,6 +428,6 @@ int main() {
               halted == should_halt && terminated == exits && ready == (!exits && !should_halt && (!yielded || messaged)) &&
               waits == initial_barrier + (ran && peer_gc && !finish_gc_during_run && !exits && !should_halt) &&
               acknowledgments == (ran && peer_gc && !finish_gc_during_run && !external) && !worker.gc_preemption_requested_ &&
-              preemptions == (ran ? kill_during + (peer_gc && !external) : 0),
+              preemptions == (ran ? kill_during + (peer_gc && !external && !self_collect) : 0),
               "route each result and wait for any intervening collection before requeue");
 }

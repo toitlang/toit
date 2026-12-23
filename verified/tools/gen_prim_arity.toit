@@ -16,10 +16,23 @@
 /**
 Generates verified/spec/src/v2/prim_arity.rs (the primitive table of the VM:
   module names, primitive names and arities, in the order of
-  src/primitive.h). verified/spec/tests/prim_table.rs checks that the
-  generated file is up to date.
+  src/primitive.h). verified/check.sh section prim-arity (--check below)
+  checks that the generated file is up to date, byte for byte;
+  verified/spec/tests/prim_table.rs (cargo test, not run by the gate) and
+  the layout check (the arities against the VM's) check its content.
+
+The tool needs the packages of the verified/tools project: `make
+  download-packages` (or `ninja download_packages` in a configured build)
+  installs them, as does `toit pkg install --project-root verified/tools`.
+  Without them `toit run` fails with "Package ... not found".
 
 Usage: toit run verified/tools/gen_prim_arity.toit [-- --print]
+       toit run verified/tools/gen_prim_arity.toit -- --check
+         [--header PATH] [--table PATH]
+  --check compares the table file with what the generator writes and exits
+  with 1 when they differ (verified/check.sh section prim-arity: the table
+  is stale; regenerate it). --header and --table replace src/primitive.h
+  and the table file (the section's self-test).
 */
 
 import cli
@@ -60,14 +73,43 @@ main args:
         """
       --options=[
         cli.Flag "print" --help="Print the table instead of writing the file.",
+        cli.Flag "check" --help="Exit with 1 when the table file is not what the generator writes.",
+        cli.Option "header" --help="The primitive header (default src/primitive.h).",
+        cli.Option "table" --help="The table file (default verified/spec/src/v2/prim_arity.rs).",
       ]
       --run=:: | invocation/cli.Invocation |
-        text := generate (parse (read-file (fs.join REPO "src/primitive.h")))
-        if invocation["print"]:
+        header := invocation["header"] or (fs.join REPO "src/primitive.h")
+        table := invocation["table"] or (fs.join SPEC-CRATE "src/v2/prim_arity.rs")
+        text := generate (parse (read-file header))
+        if invocation["check"]:
+          check text table
+        else if invocation["print"]:
           print_ text
         else:
-          write-file (fs.join SPEC-CRATE "src/v2/prim_arity.rs") text
+          write-file table text
   command.run args
+
+/**
+Exits with 1 when the file $path is not $expected: prints the first line
+  that differs.
+*/
+check expected/string path/string -> none:
+  actual := file.is-file path ? read-file path : null
+  if actual == expected:
+    print "prim_arity: $path is up to date ($((expected.split "\n").size) lines)"
+    return
+  if actual == null:
+    print "FAIL: prim_arity: $path does not exist"
+    exit 1
+  want := expected.split "\n"
+  have := actual.split "\n"
+  line := 0
+  while line < want.size and line < have.size and want[line] == have[line]: line++
+  print "FAIL: prim_arity: $path is stale: line $(line + 1) differs from the generator's output"
+  print "  file:      $(line < have.size ? have[line] : "(end of file)")"
+  print "  generated: $(line < want.size ? want[line] : "(end of file)")"
+  print "  Regenerate: toit run verified/tools/gen_prim_arity.toit"
+  exit 1
 
 /** Writes $text to stdout without an extra newline. */
 print_ text/string -> none:

@@ -29,7 +29,7 @@
 #ifndef TOIT_HOST_SMALL_PAGES
 #error "src/top_small_pages.h is only for builds with TOIT_HOST_SMALL_PAGES"
 #endif
-#if !defined(BUILD_32) || defined(TOIT_FREERTOS)
+#if !defined(BUILD_32) || defined(TOIT_EMBEDDED)
 #error "TOIT_HOST_SMALL_PAGES is for 32-bit host builds (toolchains/host32.cmake)"
 #endif
 

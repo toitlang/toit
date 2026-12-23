@@ -22,6 +22,7 @@
 #include "process.h"
 #include "process_group.h"
 #include "top.h"
+#include "uuid.h"
 
 namespace toit {
 
@@ -43,9 +44,14 @@ class SchedulerThread : public Thread, public SchedulerThreadList::Element {
   friend class Scheduler;
 
   // The scheduler lock protects this mark across GC requests and timeouts.
+  // The calling thread's own process is never asked: it can't stop at a
+  // preemption point while its thread waits for it in Scheduler::gc (a
+  // primitive that collects, like mbedTLS's allocation hook, on a scheduler
+  // thread); the wait would always time out.
   Process* mark_for_gc_preemption(Process* requester) {
     Process* running = interpreter()->process();
-    gc_preemption_requested_ = running != null && running != requester;
+    Thread* current = Thread::current();
+    gc_preemption_requested_ = running != null && running != requester && this != current;
     return gc_preemption_requested_ ? running : null;
   }
 
@@ -82,7 +88,7 @@ class Scheduler {
   Scheduler();
   ~Scheduler();
 
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
   // Run the boot program and wait for all processes to run to completion.
   ExitState run_boot_program(Program* program, int group_id);
 #else
@@ -313,7 +319,7 @@ class Scheduler {
   SystemMessage* new_process_message(SystemMessage::Type type, int gid);
 
   static const int TICK_PERIOD_US = 100 * 1000;          // 100 ms.
-#ifdef TOIT_FREERTOS
+#ifdef TOIT_EMBEDDED
   static const int TICK_PERIOD_PROFILING_US = 10 * 100;  // 10 ms.
 #else
   static const int TICK_PERIOD_PROFILING_US = 500;       // 0.5 ms.

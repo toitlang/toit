@@ -85,7 +85,7 @@ gc_rebuild_inc() {
          /^static std::atomic<uint32> rust_gc_collections\{0\};$/ { block=1; found++ }
          block && /^static bool atomic_max\(/ { inmax=1 }
          block { print; if (inmax && /^}$/) { block=0; inmax=0 }; next }
-         /^#if !defined\(TOIT_FREERTOS\) \|\| \(defined\(CONFIG_TOIT_HEARTBEAT_S\)/ { why=1; found++ }
+         /^#if !defined\(TOIT_EMBEDDED\) \|\| \(defined\(CONFIG_TOIT_HEARTBEAT_S\)/ { why=1; found++ }
          why && /^static void rust_gc_why_add\(/ { inwhy=1 }
          why { print; if (inwhy && /^}$/) { why=0; inwhy=0 }; next }
          /^class SandboxRustCollector \{$/ { cls=1; found++ }

@@ -6,6 +6,9 @@
 #undef TOIT_FREERTOS
 #include "mutex.h"
 #define TOIT_FREERTOS
+// src/top.h, included before, defines TOIT_EMBEDDED with TOIT_FREERTOS (upstream
+// #3322); the sources below test it.
+#define TOIT_EMBEDDED
 #endif
 #define private public
 #define protected public

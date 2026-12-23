@@ -178,7 +178,7 @@ class WifiResourceGroup : public ResourceGroup {
       // Similar to the disconnect and stop, we might get an error from the
       // esp-idf if a previous operation is still in process.
       // We will try to deinit the WiFi a few times before giving up.
-      esp_err_t err = esp_wifi_stop();
+      err = esp_wifi_stop();
       if (err == ESP_OK) break;
       // We couldn't stop. Wait a bit and try again.
       vTaskDelay(DEINIT_DELAY_MS / portTICK_PERIOD_MS);
@@ -426,6 +426,11 @@ uint32 WifiResourceGroup::on_event_ip(Resource* resource, word data, uint32 stat
     }
 
     case IP_EVENT_STA_LOST_IP: {
+      // ESP-IDF does not cancel the IP lost timer when a netif is destroyed.
+      // If the netif of the next connection gets the same address, the stale
+      // timer fires while it is still waiting for DHCP. Nothing can be lost
+      // before an address was assigned, so ignore the event then.
+      if (!has_ip_address(OWN_ADDRESS)) break;
       state |= WIFI_IP_LOST;
       clear_ip_addresses();
       break;

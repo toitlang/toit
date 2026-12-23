@@ -76,19 +76,23 @@ static void check_prefix() {
   CXXV_ASSUME(level >= 0 && level <= 16);
   child_level = level + 1;
   EncodeVisitor visitor(&encoder, level);
-  bool skip = visitor.skip_collection();
+  // The collection: an array of any class id (its header, a smi).
+  uword backing[12];
+  int class_id = nondet_int();
+  CXXV_ASSUME(class_id >= 0 && class_id < 64);
+  backing[0] = 2 * ((static_cast<uword>(class_id) << HeapObject::CLASS_ID_OFFSET) | ARRAY_TAG);
+  auto* collection = HeapObject::from_address(reinterpret_cast<uword>(backing));
+  bool skip = visitor.skip_collection(collection);
   CXXV_ASSERT(skip == (full || level == 16), "skip exactly full buffers and depth-limited collections");
   if (skip) {
-    CXXV_ASSERT(full ? tokens == 0 : (tokens == 1 && token(0, BYTE, 'Z')),
-                "skip output on overflow and encode null at the depth limit");
+    CXXV_ASSERT(full ? tokens == 0 : (tokens == 2 && token(0, HEADER, 1, 'I') && token(1, INTEGER, class_id)),
+                "skip output on overflow and encode an opaque instance at the depth limit");
     return;
   }
 
   word length = nondet_word();
   word size = nondet_word();
   CXXV_ASSUME(size >= 0 && size <= length);
-  uword backing[12];
-  backing[0] = 2 * ARRAY_TAG;
   backing[1] = length;
   auto* array = static_cast<Array*>(HeapObject::from_address(reinterpret_cast<uword>(backing)));
   witness = nondet_int();

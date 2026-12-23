@@ -311,9 +311,6 @@ bool Object_mutable_byte_content__Processp_uint8pp_wordp_Errorpp_int(Object *sel
     if (!inner_success) {
       return false;
     }
-    if (content == 0) {
-      return inner_success;
-    }
     if (0 <= from_value && from_value <= to_value && to_value <= *length) {
       //@ open [_]mutable_result(?objs2, ?H2, process, ?a1, ?l1, ?b);
       //@ blob_facts(b);

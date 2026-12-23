@@ -24,7 +24,11 @@
 #      the link matches it, or only discarded ones (the function is not in
 #      this firmware). Entries marked '?' may place nothing. An entry whose
 #      sections an earlier entry already placed (a glob before it), or that
-#      lives in IRAM, is reported, not failed.
+#      lives in IRAM, is reported, not failed. A function lives in IRAM when
+#      its .text section went to .iram0.* (a linker fragment) or, without
+#      such a section, when its symbol lies in an .iram0.* output section
+#      (IRAM_ATTR puts it in a .iram1.N section: ESP-IDF's allocator
+#      functions, HEAP_IRAM_ATTR, unless CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH).
 #   2. FAILS when a Rust entry names a crate hash ("Cs<hash>_"): those
 #      change between builds and toolchains. Rust functions are matched on
 #      the mangled path after the crate's hash (e.g. "*9toit_spec2v25check5x_fld":
@@ -77,6 +81,7 @@ toit_hot hot 0 *9toit_spec9exec_step12x_int_double
 toit_hot hot 1 *9toit_spec5check9x_dropped
 toit_hot_gc gc 0 iram_function
 toit_hot_gc gc 0 cmpct_get_option
+toit_hot_gc gc 0 iram_attr_function
 EOF
   cat > "$dir/map" <<'EOF'
 Discarded input sections
@@ -90,6 +95,7 @@ Linker script and memory map
  *(.text.iram_function)
  .text.iram_function
                 0x40080000       0x20 y.o
+ .iram1.5       0x40080020       0x10 h.o
 .flash.toit_hot
                 0x400d0020      0x200
                 0x400d0020                _toit_hot_flash_start = ABSOLUTE (.)
@@ -116,6 +122,7 @@ Linker script and memory map
  *(.text.cmpct_get_option .text.cmpct_get_option.* .text.cmpct_get_option$*)
  .text.cmpct_get_option
                 0x400d0220       0x14 h.o
+ *(.text.iram_attr_function .text.iram_attr_function.* .text.iram_attr_function$*)
 .flash.text     0x400d0260    0x10000
  .text.big_unpinned
                 0x400d1000      0x100 z.o
@@ -138,6 +145,7 @@ EOF
 EOF
   cat > "$dir/syms" <<'EOF'
 40080000 00000020 T iram_function
+40080020 00000010 T iram_attr_function
 400d0020 A _toit_hot_flash_start
 400d0028 00000040 T _ZN4toit3fooEv
 400d0068 00000020 t _ZN4toit3barEv$part$0
@@ -149,8 +157,10 @@ EOF
 400d0234 A _toit_hot_gc_flash_end
 400d1000 00000100 T big_unpinned
 400d1100 00000008 T small_unpinned
+400d1200 00000010 T flash_only_function
 EOF
   cat > "$dir/headers" <<'EOF'
+  1 .iram0.text   00001000  40080000  40080000  00001000  2**2
  17 .flash.toit_hot 00000200  400d0020  400d0020  0004d020  2**2
 18 .flash.toit_hot_gc 00000040  400d0220  400d0220  0004d220  2**2
  19 .flash.text   00010000  400d0260  400d0260  00059684  2**2
@@ -170,6 +180,11 @@ EOF
     || { echo "FAIL: the subsumed entry is not reported as such"; status=1; }
   grep -q 'iram_function: in IRAM' "$dir/report" \
     || { echo "FAIL: the IRAM entry is not reported as such"; status=1; }
+  # A function IRAM_ATTR put in IRAM (a .iram1.N section, only its symbol
+  # shows where it is), as ESP-IDF's allocator without
+  # CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH.
+  grep -q 'iram_attr_function: in IRAM' "$dir/report" \
+    || { cat "$dir/report"; echo "FAIL: the IRAM_ATTR entry is not reported as in IRAM"; status=1; }
   grep -q '^group hot .*size 216' "$dir/report" \
     || { cat "$dir/report"; echo "FAIL: the first section's size"; status=1; }
   grep -q '^group gc .*size 20' "$dir/report" \
@@ -178,10 +193,12 @@ EOF
   grep -q '^unpinned callee .* 4 sites .*gc,hot' "$dir/report" \
     || { grep '^unpinned' "$dir/report"; echo "FAIL: call sites or groups of the callee"; status=1; }
   # 2. An entry that matches nothing, one that matches only a discarded
-  #    section, one with a crate hash: each fails.
+  #    section, one whose function is only a symbol in unpinned flash (no
+  #    section of its name), one with a crate hash: each fails.
   #    (The bad entry goes last, in the second section, with its statement in the map.)
   local bad glob reason
   for bad in "_ZN4toit7renamedEv:places nothing (none)" "_ZN4toit6unusedEv:places nothing (discarded)" \
+             "flash_only_function:places nothing (symbol-only:.flash.text)" \
              "_RNvNtCs1234abcd_9toit_spec5check5x_fld:names a crate hash"; do
     glob="${bad%%:*}"; reason="${bad#*:}"
     { cat "$dir/entries"; echo "toit_hot_gc gc 0 $glob"; } > "$dir/entries-bad"
@@ -364,6 +381,51 @@ awk -v entries="$ENTRIES" -v hot="$(echo $HOT_SECTIONS)" '
       print "UNPLACED", k, esec[k], egrp[k], eopt[k], where, eglob[k]
     }
   }' "$MAP" > "$WORK/placed"
+
+# Entries that place nothing and have no section of their name anywhere:
+# where their function symbols are. A symbol in an .iram0.* output section
+# is a function IRAM_ATTR put in IRAM (a .iram1.N input section, not
+# .text.NAME): "iram", reported, not failed. A symbol elsewhere still
+# fails ("symbol-only:SECTION": not placed by the list).
+awk -v headers="$WORK/headers" -v syms="$WORK/syms" '
+  function glob_re(g,   r, i, c) {
+    r = ""
+    for (i = 1; i <= length(g); i++) {
+      c = substr(g, i, 1)
+      if (c == "*") r = r ".*"
+      else if (c == "?") r = r "."
+      else if (index(".$^+()|{}[]\\/", c)) r = r "\\" c
+      else r = r c
+    }
+    return "^" r "([.$].*)?$"
+  }
+  function hex(s,   n, i, c) {
+    sub(/^0x/, "", s); n = 0; s = tolower(s)
+    for (i = 1; i <= length(s); i++) { c = index("0123456789abcdef", substr(s, i, 1)); n = n * 16 + c - 1 }
+    return n
+  }
+  BEGIN {
+    while ((getline line < headers) > 0) {
+      if (split(line, f, " ") >= 4 && f[1] ~ /^[0-9]+$/ && f[2] ~ /^\./) {
+        nh++; hname[nh] = f[2]; hstart[nh] = hex(f[4]); hend[nh] = hstart[nh] + hex(f[3])
+      }
+    }
+    while ((getline line < syms) > 0) {
+      if (split(line, f, " ") == 4 && f[3] ~ /^[tTwW]$/) { ns++; saddr[ns] = hex(f[1]); sname[ns] = f[4] }
+    }
+  }
+  $1 == "UNPLACED" && $6 == "none" {
+    re = glob_re($7); where = ""
+    for (i = 1; i <= ns; i++) {
+      if (sname[i] !~ re) continue
+      sec = "?"
+      for (j = 1; j <= nh; j++) if (saddr[i] >= hstart[j] && saddr[i] < hend[j]) { sec = hname[j]; break }
+      w = (sec ~ /^\.iram0/) ? "iram" : "symbol-only:" sec
+      if (index("," where ",", "," w ",") == 0) where = where (where == "" ? "" : ",") w
+    }
+    if (where != "") $6 = where
+  }
+  { print }' "$WORK/placed" > "$WORK/placed2" && mv "$WORK/placed2" "$WORK/placed"
 
 fail=0
 : > "$WORK/report"

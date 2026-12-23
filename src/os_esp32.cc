@@ -527,8 +527,22 @@ void OS::signal(ConditionVariable* condition) { condition->signal(); }
 void OS::signal_all(ConditionVariable* condition) { condition->signal_all(); }
 void OS::dispose(ConditionVariable* condition) { delete condition; }
 
+#ifdef CONFIG_TOIT_SYSTEM_HEAP_RESERVE
+static const uword SYSTEM_HEAP_RESERVE = CONFIG_TOIT_SYSTEM_HEAP_RESERVE;
+#else
+static const uword SYSTEM_HEAP_RESERVE = 8 * KB;
+#endif
+
 void* OS::allocate_pages(uword size) {
   size = Utils::round_up(size, TOIT_PAGE_SIZE);
+  // Native code (WiFi, lwIP, Bluetooth) allocates internal memory on demand
+  // and its allocation failures don't make the Toit heap collect garbage.
+  // Refusing the page makes the caller collect garbage and retry, so the
+  // heap does not grow into the memory native code needs.
+  if (SYSTEM_HEAP_RESERVE != 0 && !use_spiram_for_heap()) {
+    uword free = heap_caps_get_free_size(toit_heap_caps_flags_for_heap());
+    if (free < size + SYSTEM_HEAP_RESERVE) return null;
+  }
   HeapTagScope scope(ITERATE_CUSTOM_TAGS + TOIT_HEAP_MALLOC_TAG);
   void* allocation = heap_caps_aligned_alloc(TOIT_PAGE_SIZE, size, toit_heap_caps_flags_for_heap());
   return allocation;
@@ -847,11 +861,8 @@ class HeapSummaryCollector {
   }
 
   // Attributes the Toit heap pages to their processes. The walk holds the
-  // scheduler lock and copies what the report prints (pid, program id,
-  // whether it is the system process): a process may terminate and be
-  // deleted as soon as the lock is released, so nothing here keeps a
-  // pointer to it (printing a process's program after the walk read freed
-  // memory: LoadProhibited on devices).
+  // scheduler lock. The report keeps copies of what it prints about the
+  // processes: a process may be deleted as soon as the lock is released.
   void identify_processes() {
     VM::current()->scheduler()->iterate_process_chunks(this, chunk_callback);
   }

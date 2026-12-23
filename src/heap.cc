@@ -746,7 +746,7 @@ void ObjectHeap::process_registered_finalizers_helper(FinalizerNodeFifo* list, R
   });
 }
 
-#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_FREERTOS)
+#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_EMBEDDED)
 void ObjectHeap::dump_finalizer_nodes(void* context, void (*f)(void* context, int list, int kind, void* node, Object* key, Object* lambda)) {
   for (auto node : registered_callback_finalizers_) {
     auto callable = static_cast<CallableFinalizerNode*>(node);

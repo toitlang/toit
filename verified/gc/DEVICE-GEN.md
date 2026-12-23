@@ -583,7 +583,7 @@ and its dl60 fails in half the rounds.
 ## 8. Verify mode [tested]
 
 The heap verify mode (`TOIT_SANDBOX_GC_VERIFY`) is host-only code
-(`#ifndef TOIT_FREERTOS` in the glue) and does not exist on devices, so the
+(`#ifndef TOIT_EMBEDDED` in the glue) and does not exist on devices, so the
 pass ran on the 32-bit host with 4 kB pages (`tools/host-small-pages.sh`'s
 configuration plus the four proved-collector options,
 `scripts/host32-build.sh`) with the device knobs (`GEN_ROOM=256`, aging 50

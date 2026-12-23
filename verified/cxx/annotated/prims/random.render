@@ -127,9 +127,16 @@ void Process::_ensure_random_seeded()
     memset(seed, 0x42, sizeof(seed));
   }
 #else
+#if defined(TOIT_ZEPHYR)
+  // Fail closed when the hardware entropy source is unavailable.
+  if (!EntropyMixer::instance()->get_entropy(seed, sizeof(seed))) {
+    FATAL("hardware entropy source unavailable");
+  }
+#else
   if (!EntropyMixer::instance()->get_entropy(seed, sizeof(seed))) {
     memset(seed, 0x42, sizeof(seed));
   }
+#endif
 #endif
   //@ uchars_to_chars(seed);
   //@ close random_state(self, false, a, b);

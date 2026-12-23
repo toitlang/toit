@@ -190,6 +190,15 @@ sched_mc_variants esp32 "scheduler_worker_handoff {ABI} {BITS}" "scheduler-worke
   scheduler_worker_handoff scheduler.cc "notify a peer only after detaching the selected process" \
   $'    ready_count_--;\n    return process;' $'    return process;' \
   --unwind 2 --unwindsetname N@toit@S@Scheduler@request_gc_preemption:0:3,N@toit@S@Scheduler@run_process:0:3
+# A collection on a scheduler thread asks the process running on that very
+# thread to stop (upstream #3460 missing): it can't stop while its thread
+# waits in Scheduler::gc, so the collection waits for its deadline (1 s).
+fast_cap scheduler-worker-handoff-self-preempt/LP64 6
+sched_mc_variants esp32 "scheduler_worker_handoff {ABI} {BITS}" "scheduler-worker-handoff-{BITS}" scheduler-worker-handoff-self-preempt \
+  scheduler_worker_handoff scheduler.h \
+  "a collection on the running process's own thread never waits for that process to stop" \
+  'running != null && running != requester && this != current;' 'running != null && running != requester;' \
+  --unwind 2 --unwindsetname N@toit@S@Scheduler@request_gc_preemption:0:3,N@toit@S@Scheduler@run_process:0:3
 
 # ---------------------------------------------------------------- scheduler-teardown
 # (terminate_process; harness/scheduler_teardown.cc)
