@@ -16,6 +16,8 @@ incoming-notifications := [
 ]
 
 main:
+  test-open-close
+
   clients := [
     external.Client.open EXTERNAL-ID0,
     external.Client.open EXTERNAL-ID1,
@@ -45,6 +47,17 @@ main:
   test-notification clients #[99, 99]
 
   clients.do: it.close
+
+test-open-close:
+  received := monitor.Channel 1
+  3.repeat:
+    client := external.Client.open EXTERNAL-ID0 --on-notify=:: received.send it
+    expect-throw "ALREADY_IN_USE": external.Client.open EXTERNAL-ID0
+    client.notify "foobar"
+    with-timeout --ms=10_000:
+      expect-equals "foobar".to-byte-array received.receive
+    client.close
+    expect client.is-closed
 
 test-id clients/List:
   clients.size.repeat: | i |
