@@ -1194,11 +1194,11 @@ scheduler-gc-scan-uncounted/LP64	fast	f52d6dc3764fbf06	2026-12-23T11:41:47+01:00
 scheduler-gc-scan-under-lock/ILP32	fast	55f84f89c25b8f41	2026-12-23T11:41:39+01:00	killed
 scheduler-gc-scan-under-lock/ILP32-esp32	fast	82a2bf4d0eaf9bd5	2026-12-23T11:41:47+01:00	killed
 scheduler-gc-scan-under-lock/LP64	fast	55f84f89c25b8f41	2026-12-23T11:41:35+01:00	killed
-scheduler-notify-signal-nonempty/ILP32	slow	20ae891e732323cc	2026-12-03T14:03:50+01:00	killed
-scheduler-notify-signal-nonempty/ILP32-esp32	slow	4842bc49b9c6f177	2026-12-03T14:07:09+01:00	killed
-scheduler-notify-signal-nonempty/LP64	fast	20ae891e732323cc	2026-12-23T11:41:16+01:00	killed
-scheduler-notify-stale-priority/LP64	fast	b2dac23a8e2b2c7e	2026-12-23T11:38:57+01:00	killed
-scheduler-notify-suspended-runs/LP64	fast	d9a6e4b8c371c018	2026-12-23T11:41:38+01:00	killed
+scheduler-notify-signal-nonempty/ILP32	fast	06555fe2ae443230	2026-12-23T20:18:36+01:00	killed
+scheduler-notify-signal-nonempty/ILP32-esp32	fast	c1c5e7434ec79faa	2026-12-23T20:19:16+01:00	killed
+scheduler-notify-signal-nonempty/LP64	fast	06555fe2ae443230	2026-12-23T20:18:44+01:00	killed
+scheduler-notify-stale-priority/LP64	fast	f8bd6bca01acf135	2026-12-23T20:18:31+01:00	killed
+scheduler-notify-suspended-runs/LP64	fast	59eb9884717e0243	2026-12-23T20:19:28+01:00	killed
 scheduler-spawn-quota-off-by-one/ILP32	fast	e5bfb6772b2ccc68	2026-12-23T11:50:51+01:00	killed
 scheduler-spawn-quota-off-by-one/ILP32-abi	fast	8425cc01fb0bb316	2026-12-23T11:51:20+01:00	killed
 scheduler-spawn-quota-off-by-one/LP64	slow	e5bfb6772b2ccc68	2026-12-03T14:17:07+01:00	killed
