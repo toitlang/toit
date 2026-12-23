@@ -52,13 +52,11 @@ test:
     // Expect that the pwm is stopped:
     expect-equals unit-value1 pulse-unit1.value
 
-    // TODO(florian): why do we see transitions to 0?
-    // pwm_channel1.set_duty_factor 1.0
-
-    // sleep --ms=5
-
-    // // We should see one transition (from 0 to 1).
-    // expect_equals (unit_value1 + 1) pulse_unit1.value
+    pwm-channel1.set-duty-factor 1.0
+    sleep --ms=5
+    // With a duty factor of 1 the output is constantly high. We should only see
+    // one transition (from 0 to 1).
+    expect-equals (unit-value1 + 1) pulse-unit1.value
 
     pwm-channel1.close
     // The pwm released OUT1. Drive it low ourselves so the floating line doesn't
