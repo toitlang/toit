@@ -31,7 +31,7 @@ import system.storage
 import system.api.wifi show WifiService
 import system.api.network show NetworkService
 import system.services show ServiceResource
-import system.base.network show NetworkModule NetworkResource NetworkState
+import system.base.network show ClosableNetworkModule NetworkResource NetworkState
 
 import ..shared.network-base
 
@@ -193,7 +193,7 @@ class WifiServiceProvider extends NetworkServiceProviderBase implements udp.Inte
   udp-open --port/int?=null -> udp.Socket:
     return udp-module.Socket this "0.0.0.0" (port ? port : 0)
 
-class WifiModule implements NetworkModule:
+class WifiModule implements ClosableNetworkModule:
   static WIFI-CONNECTED    ::= 1 << 0
   static WIFI-IP-ASSIGNED  ::= 1 << 1
   static WIFI-IP-LOST      ::= 1 << 2
@@ -204,6 +204,9 @@ class WifiModule implements NetworkModule:
   static WIFI-RETRY-DELAY_     ::= Duration --s=1
   static WIFI-CONNECT-TIMEOUT_ ::= Duration --s=24
   static WIFI-DHCP-TIMEOUT_    ::= Duration --s=16
+  // Added to the requested period of a scan. The driver needs time to switch
+  // channels, and it returns to the channel of the connection in between.
+  static WIFI-SCAN-MARGIN_     ::= Duration --s=5
 
   logger_/log.Logger ::= log.default.with-name "wifi"
   service/WifiServiceProvider
@@ -219,7 +222,11 @@ class WifiModule implements NetworkModule:
   resource-group_ := ?
   wifi-events_/monitor.ResourceState_? := null
   ip-events_/monitor.ResourceState_? := null
+  scan-events_/monitor.ResourceState_? := null
+  // The driver only does one scan at a time.
+  scan-mutex_/monitor.Mutex ::= monitor.Mutex
   address_/net.IpAddress? := null
+  is-closed_/bool := false
 
   constructor.sta .service .ssid .password:
     resource-group_ = wifi-init_ false
@@ -229,7 +236,11 @@ class WifiModule implements NetworkModule:
     resource-group_ = wifi-init_ true
     ap = true
 
+  is-closed -> bool:
+    return is-closed_
+
   address -> net.IpAddress:
+    if not address_: throw "NETWORK_CLOSED"
     return address_
 
   connect -> none:
@@ -260,10 +271,13 @@ class WifiModule implements NetworkModule:
         if ip-events_:
           ip-events_.dispose
           ip-events_ = null
+        // A scan would wait forever: its resource is closed with the group.
+        if scan-events_: scan-events_.dispose
         logger_.debug "closing"
     finally:
       // Without this the WiFi can't be used again until the next restart.
       wifi-close_ resource-group
+      is-closed_ = true
       address_ = null
       service.on-module-closed this
 
@@ -337,16 +351,21 @@ class WifiModule implements NetworkModule:
     return wifi-get-ap-info_ resource-group_
 
   scan channels/ByteArray passive/bool period/int -> List:
+    return scan-mutex_.do: scan_ channels passive period
+
+  scan_ channels/ByteArray passive/bool period/int -> List:
     if ap or not resource-group_:
       throw "wifi is AP mode or not initialized"
 
     resource := wifi-init-scan_ resource-group_
     scan-events := monitor.ResourceState_ resource-group_ resource
+    scan-events_ = scan-events
     try:
       result := []
       channels.do:
+        if not resource-group_: throw "WIFI_SCAN_ERROR"
         wifi-start-scan_ resource-group_ it passive period
-        state := scan-events.wait
+        state := with-timeout (WIFI-SCAN-MARGIN_ + (Duration --ms=period)): scan-events.wait
         if (state & WIFI-SCAN-DONE) == 0: throw "WIFI_SCAN_ERROR"
         scan-events.clear-state WIFI-SCAN-DONE
         array := wifi-read-scan_ resource-group_
@@ -354,6 +373,7 @@ class WifiModule implements NetworkModule:
       return result
     finally:
       critical-do: scan-events.dispose
+      scan-events_ = null
       // If the network was closed in the meantime, then the resource is gone.
       if resource-group_: wifi-disconnect_ resource-group_ resource
 
