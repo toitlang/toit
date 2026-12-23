@@ -108,7 +108,7 @@ sched_mc_variants esp32 "scheduler_delivery {ABI} {BITS}" "scheduler-delivery-{B
 
 # ---------------------------------------------------------------- scheduler-notify
 # (send_notify_message, process_ready; harness/scheduler_notify.cc. Its
-# ILP32 jobs are slow (18 GB): the second mutant runs in every
+# ILP32 jobs were slow (18 GB) until 2026-12-23: the second mutant runs in every
 # configuration, the others at LP64.)
 
 # A newly ready process is queued and announced at the priority it had
@@ -116,22 +116,20 @@ sched_mc_variants esp32 "scheduler_delivery {ABI} {BITS}" "scheduler-delivery-{B
 # update_priority). (Dropping the TERMINATING guard instead is killed too,
 # but by two properties on two paths, so its reported property depends on
 # the solver: not used.)
-fast_cap scheduler-notify-stale-priority/LP64 11
+fast_cap scheduler-notify-stale-priority/LP64 8
 spawn sched_mc_mutant "scheduler_notify LP64 64" scheduler-notify-64 scheduler-notify-stale-priority LP64 64 \
   scheduler_notify scheduler.cc "notify workers after publishing the receiver at its applied priority" \
   "  uint8 priority = process->update_priority();" \
   $'  uint8 priority = process->priority();\n  process->update_priority();' --unwind 3
 # The worker condition is signaled for every new ready process, not only for
 # the first one (the transition test of the ready count weakened).
-fast_cap scheduler-notify-signal-nonempty/LP64 11
-slow scheduler-notify-signal-nonempty/ILP32 24 1800
-slow scheduler-notify-signal-nonempty/ILP32-esp32 24 1800
+fast_cap scheduler-notify-signal-nonempty/LP64 8
 sched_mc_variants esp32 "scheduler_notify {ABI} {BITS}" "scheduler-notify-{BITS}" scheduler-notify-signal-nonempty \
   scheduler_notify scheduler.cc "signal the first ready entry after mailbox publication" \
   "  if (++ready_count_ == 1) {" "  if (++ready_count_ >= 1) {" --unwind 3
 # A process suspended by a collector becomes SCHEDULED on a wakeup instead
 # of SUSPENDED_SCHEDULED (it would run while the collector scans it).
-fast_cap scheduler-notify-suspended-runs/LP64 11
+fast_cap scheduler-notify-suspended-runs/LP64 8
 spawn sched_mc_mutant "scheduler_notify LP64 64" scheduler-notify-64 scheduler-notify-suspended-runs LP64 64 \
   scheduler_notify scheduler.cc "make only an idle receiver newly runnable" \
   $'      process->set_state(Process::SUSPENDED_SCHEDULED);\n    }\n    return;' \

@@ -2762,7 +2762,12 @@ scheduler_notify() {
        /^void Scheduler::process_ready\(Locker&/ { active=1; ready++ }
        active { print }
        active && /^}$/ { active=0 }
-       END { if (notify != 1 || ready != 1 || active) exit 1 }' "$REPO_ROOT/src/scheduler.cc" > "$inc/scheduler_notify.inc" || return 1
+       END { if (notify != 1 || ready != 1 || active) exit 1 }' "$REPO_ROOT/src/scheduler.cc" > "$inc/scheduler_notify.raw" || return 1
+  # The ready queue at a constant index in each of the harness's runs
+  # (cxxv_ready_queue, scheduler_notify.cc).
+  [ "$(grep -cxF '    return ready_queue_[compute_ready_queue_index(priority)];' "$REPO_ROOT/src/scheduler.h")" = 1 ] || return 1
+  [ "$(grep -o 'ready_queue(' "$inc/scheduler_notify.raw" | wc -l)" = 1 ] || return 1
+  sed 's/ready_queue(/cxxv_ready_queue(this, /' "$inc/scheduler_notify.raw" > "$inc/scheduler_notify.inc" || return 1
   cpp_equivalence scheduler-notify "$abi" "$bits" scheduler_notify "-I$inc" --unwind 3
 }
 spawn scheduler_notify LP64 64

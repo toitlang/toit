@@ -11,6 +11,18 @@
 #undef private
 
 namespace toit {
+// The number of the ready queue that the run uses, a constant in each of the
+// five runs that main chooses from. The extraction (run.sh) sends the calls
+// of Scheduler::ready_queue here, whose body
+// `ready_queue_[compute_ready_queue_index(priority)]` run.sh checks: a
+// queue at a symbolic index of the scheduler object made the formula too
+// large for 24 GB at 32 bits. Every call must ask for the run's queue.
+static int bucket;
+static ProcessListFromScheduler& cxxv_ready_queue(Scheduler* scheduler, uint8 priority) {
+  CXXV_ASSERT(Scheduler::compute_ready_queue_index(priority) == bucket,
+              "notify workers after publishing the receiver at its applied priority");
+  return scheduler->ready_queue_[bucket];
+}
 #include "scheduler_notify.inc"
 }
 
@@ -55,13 +67,13 @@ void OS::signal(ConditionVariable* cv) {
 }
 void Scheduler::wake_worker_for_ready_process(Locker& lock, uint8 priority) {
   CXXV_ASSERT(scheduler_held && !mailbox_held && lock.mutex() == &scheduling && !woke_worker &&
-              priority == receiver.priority() && ready_queue(priority).last() == &receiver &&
+              priority == receiver.priority() && cxxv_ready_queue(&scheduler, priority).last() == &receiver &&
               receiver.state() == Process::SCHEDULED && notification->is_queued(),
               "notify workers after publishing the receiver at its applied priority");
   woke_worker = true;
 }
 
-int main() {
+static void run() {
 #ifdef CXXV_ESP32_CONFIG
   // The ESP32 configuration (ILP32-esp32, device_esp32.h): the floor
   // settings are the Kconfig values (H-KCFG), the free system heap is
@@ -96,7 +108,8 @@ int main() {
   using ReadyLink = ProcessListFromScheduler::Element;
   new (static_cast<ReadyLink*>(&receiver)) ReadyLink();
   new (static_cast<ReadyLink*>(&ready_peer)) ReadyLink();
-  auto& queue = scheduler.ready_queue(initial == Process::IDLE ? target_priority : old_priority);
+  CXXV_ASSUME(Scheduler::compute_ready_queue_index(initial == Process::IDLE ? target_priority : old_priority) == bucket);
+  auto& queue = scheduler.ready_queue_[bucket];
   new (&queue) ProcessListFromScheduler();
   bool with_peer = nondet_bool();
   if (with_peer) queue.append(&ready_peer);
@@ -153,4 +166,16 @@ int main() {
               receiver.mailbox_count_ == messages && receiver.mailbox_bytes_ == bytes &&
               receiver.restricted_count_ == restricted && receiver.restricted_bytes_ == restricted_bytes,
               "release both locks and preserve all mailbox quota charges");
+}
+
+int main() {
+  // Every priority belongs to one of the queues.
+  static_assert(Scheduler::NUMBER_OF_READY_QUEUES == 5, "one run per ready queue");
+  switch (nondet_uchar()) {
+    case 0: bucket = 0; run(); break;
+    case 1: bucket = 1; run(); break;
+    case 2: bucket = 2; run(); break;
+    case 3: bucket = 3; run(); break;
+    case 4: bucket = 4; run(); break;
+  }
 }

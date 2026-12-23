@@ -194,7 +194,7 @@ device_esp32 encode-trace-string
 device_esp32 encode-trace-task
 
 fast_cap encoder-handoff/LP64 12
-fast_cap scheduler-notify/LP64 11
+fast_cap scheduler-notify/LP64 8
 fast_cap ipc-byte-array-visit/ILP32 6
 fast_cap scheduler-worker-handoff/LP64 6
 fast_cap scheduler-target-queue/LP64 5
@@ -339,7 +339,6 @@ slow monitor-scavenge-promoted/LP64              3  1800
 slow monitor-scavenge-promotion_failed/LP64      3  1800
 slow monitor-scavenge-young/LP64                 3  1800
 slow process-array-allocation/LP64 3 3600
-slow scheduler-notify/ILP32                       24  1800
 slow scheduler-spawn/ILP32                       4  1800
 slow scheduler-spawn/LP64                        7  2580
 # The collection hand-off with larger bounds (2026-12-20, branch
@@ -434,7 +433,6 @@ slow task-retry-fields/ILP32-4k                  3  1800
 # the variants of the families whose ILP32 jobs are slow, with their caps
 # (heap-quota-run with its ILP32-4k cap: ILP32-abi has 4 KB pages too).
 slow heap-quota-run/ILP32-abi                    6  1800
-slow scheduler-notify/ILP32-abi                  24  1800
 slow scheduler-spawn/ILP32-abi                   4  1800
 slow task-transfer/ILP32-abi                     3  1800
 
@@ -444,7 +442,6 @@ slow task-transfer/ILP32-abi                     3  1800
 # virtual), scheduler-notify 267 s (18.3 GB). The fast ones: 2 to 69 s
 # (encode-trace-instance 64 to 69 s, sandbox-start 49 to 69 s).
 slow heap-quota-run/ILP32-esp32                  6  1800
-slow scheduler-notify/ILP32-esp32                24  1800
 
 # The proved minor collection's glue (mc-mutants/gen.sh, hosts only): the
 # node array's job takes 191 s of CPU at LP64 (outside the queue, 4 GB, ESBMC
