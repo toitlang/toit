@@ -208,6 +208,9 @@ monitor RpcRequestQueue_:
     return count < RpcBroker.MAX-REQUESTS-PER-PROCESS
 
   may-process_ pid/int -> bool:
+    // Counting is only necessary if the process could be at its limit. This is
+    // called several times for each request.
+    if tasks_ < RpcBroker.MAX-TASKS-PER-PROCESS: return true
     return (processing-count_ pid) < RpcBroker.MAX-TASKS-PER-PROCESS
 
   processing-count_ pid/int -> int:
@@ -220,6 +223,7 @@ monitor RpcRequestQueue_:
   // their tasks have to wait. A new task would just be idle, terminate, and be replaced.
   needs-task_ -> bool:
     if unprocessed_ <= tasks_: return false
+    if tasks_ < RpcBroker.MAX-TASKS-PER-PROCESS: return true
     wanted := 0
     processing-requests_.do: if it: wanted++
     request := first_
