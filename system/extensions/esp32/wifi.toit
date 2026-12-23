@@ -268,7 +268,7 @@ class WifiModule implements ClosableNetworkModule:
     // are (potentially) monitor operations, so we have to be
     // extra careful around those.
     try:
-      critical-do:
+      critical-do --respect-deadline=false:
         if wifi-events_:
           wifi-events_.dispose
           wifi-events_ = null
@@ -296,8 +296,10 @@ class WifiModule implements ClosableNetworkModule:
         state := wifi-events_.wait
         if (state & WIFI-CONNECTED) != 0:
           wifi-events_.clear-state WIFI-CONNECTED
-          logger_.debug "connected"
+          // Install the callback before logging, which may yield. Otherwise
+          // we could miss a disconnect.
           wifi-events_.set-callback:: on-event_ it
+          logger_.debug "connected"
           return
         else if (state & WIFI-RETRY) != 0:
           // We will be creating a new ResourceState object on the next
@@ -323,11 +325,13 @@ class WifiModule implements ClosableNetworkModule:
     state := ip-events_.wait
     if (state & WIFI-IP-ASSIGNED) == 0: throw "IP_ASSIGN_FAILED"
     ip-events_.clear-state WIFI-IP-ASSIGNED
+    // Install the callback before anything that may yield. Otherwise we could
+    // miss a lost address.
+    ip-events_.set-callback:: on-event_ it
     ip ::= (wifi-get-ip_ resource-group_ OWN-ADDRESS-INDEX_) or #[0, 0, 0, 0]
     address_ = net.IpAddress ip
     logger_.info "network address dynamically assigned through dhcp" --tags={"ip": address_}
     configure-dns_ --from-dhcp
-    ip-events_.set-callback:: on-event_ it
 
   wait-for-static-ip-address_ -> none:
     ip ::= (wifi-get-ip_ resource-group_ OWN-ADDRESS-INDEX_) or #[0, 0, 0, 0]
