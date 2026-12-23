@@ -24,6 +24,13 @@ main:
   test-reserved
   test-indented-block
   test-implicit-key
+  test-escapes
+  test-bad-escapes
+  test-null-keys
+  test-not-a-number
+  test-block-scalars-are-strings
+  test-flow-scalar-with-leading-colon
+  test-key-with-leading-question-mark
 
 test-stringify:
   expect-equals "testing" (yaml.stringify "testing")
@@ -649,3 +656,50 @@ test-implicit-key:
   expect-structural-equals {
     "foo/{bar}": "the '{' and '}' is valid in an implicit key."
   } result
+
+test-escapes:
+  expect-equals #[0x1b] (yaml.parse "\"\\e\"").to-byte-array
+  expect-equals "\u{a0}" (yaml.parse "\"\\_\"")
+  expect-equals "\u{85}\u{2028}\u{2029}" (yaml.parse "\"\\N\\L\\P\"")
+  expect-equals "🙈" (yaml.parse "\"\\ud83d\\ude48\"")
+  expect-equals "🙈" (yaml.parse "\"\\U0001f648\"")
+
+/// Errors must be reported through the block.
+expect-parse-error expected/string str/string:
+  error := null
+  yaml.parse str --if-error=: error = it
+  expect-equals expected error
+
+test-bad-escapes:
+  expect-parse-error "INVALID_SURROGATE_PAIR" "\"\\udc00\""
+  expect-parse-error "INVALID_SURROGATE_PAIR" "\"\\ud800\\n\""
+  expect-parse-error "INVALID_YAML_DOCUMENT" "\"\\ud800x\""
+  expect-parse-error "INVALID_CODE_POINT" "\"\\U00110000\""
+  expect-parse-error "INVALID_CODE_POINT" "\"\\UFFFFFFFF\""
+  expect-parse-error "INVALID_CODE_POINT" "\"\\U0000d800\""
+
+test-null-keys:
+  ["{: a}", "{? }", "[: a]", "[? ]", "{null: a}", "{a: 1, ~: 2}", "null: a", ": a", "? \n: a"].do:
+    expect-parse-error "NULL_KEYS_UNSUPPORTED" it
+
+test-not-a-number:
+  ["nan", "NaN", "inf", "-inf", "+inf", "infinity", "Infinity"].do:
+    expect-equals [it] (yaml.parse "[$it]")
+  expect (yaml.parse ".nan").is-nan
+  expect-equals float.INFINITY (yaml.parse ".inf")
+  expect-equals -float.INFINITY (yaml.parse "-.inf")
+  expect-equals [0.5, -0.5, 1.5, 1e3] (yaml.parse "[.5, -.5, +1.5, 1e3]")
+
+test-block-scalars-are-strings:
+  expect-equals "12" (yaml.parse "|-\n  12")
+  expect-equals "null" (yaml.parse ">-\n  null")
+  expect-equals "" (yaml.parse "|\n")
+
+test-flow-scalar-with-leading-colon:
+  expect-equals [":a", "::b"] (yaml.parse "[:a, ::b]")
+
+test-key-with-leading-question-mark:
+  expect-structural-equals { "?a": "b" } (yaml.parse "?a: b")
+  expect-structural-equals { "a": "b" } (yaml.parse "? a\n: b")
+  expect-structural-equals { "a": "b" } (yaml.parse "?\n  a\n:\n  b")
+  expect-structural-equals { "a": null, ":b": "c" } (yaml.parse "? a\n:b: c")
