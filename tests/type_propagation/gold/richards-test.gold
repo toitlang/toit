@@ -687,10 +687,10 @@ WorkerTask.run tests/type_propagation/richards-test.toit
  28[013] - store field, pop 1
  30[016] - load local 2
  31[009] - load field local 20 // [{WorkerTask}] -> {Null_|SmallInteger_}
- 33[061] - invoke virtual set id // [{Packet}, {Null_|SmallInteger_}] -> {SmallInteger_}
+ 33[061] - invoke virtual set id= // [{Packet}, {Null_|SmallInteger_}] -> {SmallInteger_}
  36[002] - pop, load local S2
  38[023] - load smi 0
- 39[061] - invoke virtual set a1 // [{Packet}, {SmallInteger_}] -> {SmallInteger_}
+ 39[061] - invoke virtual set a1= // [{Packet}, {SmallInteger_}] -> {SmallInteger_}
  42[041] - pop 1
  43[023] - load smi 0
  44[014] - load local 0
@@ -778,12 +778,12 @@ HandlerTask.run tests/type_propagation/richards-test.toit
  71[060] - invoke virtual get a2 // [{Null_|Packet}] -> {Null_|List_}
  74[017] - load local 3
  75[078] - invoke at // [{Null_|List_}, {*}] -> {*}
- 76[061] - invoke virtual set a1 // [{Null_|Packet}, {*}] -> {*}
+ 76[061] - invoke virtual set a1= // [{Null_|Packet}, {*}] -> {*}
  79[010] - pop, load field local 21 // [{HandlerTask}] -> {Null_|Packet}
  81[016] - load local 2
  82[025] - load smi 1
  83[073] - invoke add // [{*}, {SmallInteger_}] -> {float|LargeInteger_|SmallInteger_}
- 84[061] - invoke virtual set a1 // [{Null_|Packet}, {float|LargeInteger_|SmallInteger_}] -> {float|LargeInteger_|SmallInteger_}
+ 84[061] - invoke virtual set a1= // [{Null_|Packet}, {float|LargeInteger_|SmallInteger_}] -> {float|LargeInteger_|SmallInteger_}
  87[010] - pop, load field local 5 // [{HandlerTask}] -> {Null_|Scheduler}
  89[015] - load local 1
  90[053] - invoke static Scheduler.queue tests/type_propagation/richards-test.toit // [{Null_|Scheduler}, {Null_|Packet}] -> {*}
@@ -907,6 +907,6 @@ Packet.add-to tests/type_propagation/richards-test.toit
  31[085] - branch back T15
  36[014] - load local 0
  37[019] - load local 5
- 38[061] - invoke virtual set link // [{Null_|Packet}, {Packet}] -> {Packet}
+ 38[061] - invoke virtual set link= // [{Null_|Packet}, {Packet}] -> {Packet}
  41[002] - pop, load local S3
  43[091] - return S2 2
