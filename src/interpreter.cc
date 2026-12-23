@@ -123,9 +123,9 @@ Object** Interpreter::gc(
   // The collections didn't help. Often the memory is only missing for a few
   // milliseconds, for example because network buffers wait for an
   // acknowledgement. An allocation failure can end the process, or, for the
-  // system process, restart the device. Try for a while, with memory that is
-  // reserved for native code: half of it for most processes, and all of it for
-  // the system process.
+  // system process, restart the device. Try for a while. The system process may
+  // also use the memory that is reserved for native code. The other processes
+  // may not: they would take the memory that the system process needs.
   if (attempts == 3) {
     bool is_system = VM::current()->scheduler()->is_boot_process(process_);
     int max_retries = is_system ? MAX_SYSTEM_ALLOCATION_RETRIES : MAX_ALLOCATION_RETRIES;
@@ -134,7 +134,7 @@ Object** Interpreter::gc(
     if (allocation_retries_ < max_retries) {
       bool is_first = allocation_retries_ == 0;
       allocation_retries_++;
-      process_->object_heap()->set_reserve_use(is_system ? OS::USE_FULL_RESERVE : OS::USE_HALF_RESERVE);
+      if (is_system) process_->object_heap()->use_native_reserve();
       store_stack(sp);
       if (!is_first) usleep(ALLOCATION_RETRY_DELAY_US);
       // Once in a while also collect the garbage of the other processes.

@@ -78,7 +78,7 @@ void OldSpace::use_whole_chunk(Chunk* chunk) {
 }
 
 Chunk* OldSpace::allocate_and_use_chunk(uword size) {
-  Chunk* chunk = ObjectMemory::allocate_chunk(this, size, heap_->reserve_use());
+  Chunk* chunk = ObjectMemory::allocate_chunk(this, size, heap_->may_use_native_reserve());
   if (chunk != null) {
     // Link it into the space.
     append(chunk);

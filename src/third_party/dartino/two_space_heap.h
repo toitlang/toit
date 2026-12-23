@@ -116,7 +116,7 @@ class TwoSpaceHeap {
   uint64 total_bytes_allocated() const;
 
   word max_external_allocation();
-  OS::ReserveUse reserve_use();
+  bool may_use_native_reserve();
 
  private:
   friend class ScavengeVisitor;
