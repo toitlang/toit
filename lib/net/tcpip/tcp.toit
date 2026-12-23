@@ -344,8 +344,7 @@ The connection is driven by a `Stack`: segments arrive through $handle,
   build segments in the stack's frame buffer for immediate transmission.
 */
 class TcpConnection:
-  static SEGMENT-OFFSET_ ::= 34  // Ethernet and IPv4 headers precede the segment in the stack's frame buffer.
-  static FRAME-HEADER-SIZE_ ::= 54  // Ethernet, IPv4 and option-free TCP headers.
+  static IPV4-SEGMENT-OFFSET_ ::= 34  // Ethernet and IPv4 headers precede the segment in the stack's frame buffer.
   header-template_/ByteArray? := null
   ip-sum-base_/int := 0
   tcp-sum-base_/int := 0
@@ -363,6 +362,8 @@ class TcpConnection:
   remote-address/ByteArray
   remote-port/int
   is-loopback/bool
+  /** The IPv6 addresses as they appear in received packets, or null for IPv4. */
+  ipv6-pair_/ByteArray? := null
   // Route cache, valid while the stack's configuration generation matches.
   route_/Ipv4RouteSelection? := null
   route-generation_/int := -1
@@ -441,6 +442,7 @@ class TcpConnection:
   constructor .stack_ .policy .local-address .local-port .remote-address .remote-port
       --local-mss/int --promised-window/int=0:
     is-loopback = local-address == remote-address
+    if local-address.size == 16: ipv6-pair_ = remote-address + local-address
     local-mss_ = local-mss
     challenge-tokens_ = policy.challenge-ack-burst
     send-queue_ = ChunkQueue_ (min policy.send-capacity stack_.tcp-buffer-limit_) stack_.chunk-pool_
@@ -1365,7 +1367,7 @@ class TcpConnection:
   */
   build-segment_ sequence/int flags/int payload-offset/int payload-size/int
       --acknowledgment/int=0 --syn/bool=false -> int:
-    if syn or local-address.size == 16 or
+    if syn or
         (sack-permitted_ and out-of-order_.size > 0 and (flags & wire.FLAG-RST) == 0):
       return build-segment-with-options_ sequence flags payload-offset payload-size
           --acknowledgment=acknowledgment
@@ -1375,35 +1377,44 @@ class TcpConnection:
     template := header-template_
     if not template: template = build-header-template_
     frame.replace 0 template
+    header-size := template.size
     if payload-size > 0:
-      send-queue_.copy-to frame FRAME-HEADER-SIZE_ payload-offset payload-size
-    // IPv4: total length, identification, header checksum.
-    total := 40 + payload-size
-    identification := stack_.next-identification_
-    frame[16] = total >> 8
-    frame[17] = total
-    frame[18] = identification >> 8
-    frame[19] = identification
-    sum := ip-sum-base_ + total + identification
-    while sum > 0xffff: sum = (sum & 0xffff) + (sum >> 16)
-    sum = 0xffff - sum
-    frame[24] = sum >> 8
-    frame[25] = sum
+      send-queue_.copy-to frame header-size payload-offset payload-size
+    at := header-size - wire.MINIMUM-HEADER-SIZE
+    sum := ?
+    if at == IPV4-SEGMENT-OFFSET_:
+      // IPv4: total length, identification, header checksum.
+      total := 40 + payload-size
+      identification := stack_.next-identification_
+      frame[16] = total >> 8
+      frame[17] = total
+      frame[18] = identification >> 8
+      frame[19] = identification
+      sum = ip-sum-base_ + total + identification
+      while sum > 0xffff: sum = (sum & 0xffff) + (sum >> 16)
+      sum = 0xffff - sum
+      frame[24] = sum >> 8
+      frame[25] = sum
+    else:
+      // IPv6: only the payload length changes.
+      size := wire.MINIMUM-HEADER-SIZE + payload-size
+      frame[18] = size >> 8
+      frame[19] = size
     // TCP: sequence, acknowledgment, flags, window, checksum.
-    BIG-ENDIAN.put-uint32 frame 38 sequence
-    BIG-ENDIAN.put-uint32 frame 42 acknowledgment
-    frame[47] = flags
+    BIG-ENDIAN.put-uint32 frame (at + 4) sequence
+    BIG-ENDIAN.put-uint32 frame (at + 8) acknowledgment
+    frame[at + 13] = flags
     window := (flags & wire.FLAG-RST) != 0 ? 0 : receive-window_
-    frame[48] = window >> 8
-    frame[49] = window
+    frame[at + 14] = window >> 8
+    frame[at + 15] = window
     sum = tcp-sum-base_ + 20 + payload-size
     while sum > 0xffff: sum = (sum & 0xffff) + (sum >> 16)
-    sum = 0xffff - (internet-checksum-sum_ frame SEGMENT-OFFSET_ (FRAME-HEADER-SIZE_ + payload-size) sum)
-    frame[50] = sum >> 8
-    frame[51] = sum
-    return FRAME-HEADER-SIZE_ + payload-size
+    sum = 0xffff - (internet-checksum-sum_ frame at (header-size + payload-size) sum)
+    frame[at + 16] = sum >> 8
+    frame[at + 17] = sum
+    return header-size + payload-size
 
-  /** Builds an IPv6 segment or an IPv4 segment with TCP options. */
+  /** Builds a segment with TCP options. */
   build-segment-with-options_ sequence/int flags/int payload-offset/int payload-size/int
       --acknowledgment/int --syn/bool=false -> int:
     edges/List? := null
@@ -1453,31 +1464,41 @@ class TcpConnection:
     return segment-offset + segment-size
 
   /**
-  Builds the constant Ethernet, IPv4 and TCP header bytes of this connection
+  Builds the constant Ethernet, IP and TCP header bytes of this connection
     and the partial checksums over their constant words.
   */
   build-header-template_ -> ByteArray:
-    template := ByteArray FRAME-HEADER-SIZE_
-    ethernet.write-header template BROADCAST-HARDWARE-ADDRESS stack_.hardware-address ethernet.ETHERTYPE-IPV4
-    ipv4.write-header template local-address remote-address wire.PROTOCOL-NUMBER
-        --at=ethernet.ETHERNET-HEADER-SIZE
-        --payload-size=20
-        --identification=0
-        --ttl=stack_.ttl
-        --dont-fragment
-    // Length, identification and checksum are patched per segment.
-    template[16] = 0
-    template[17] = 0
-    template[24] = 0
-    template[25] = 0
-    ip-sum-base_ = internet-checksum-sum_ template 14 34 0
-    template[34] = local-port >> 8
-    template[35] = local-port
-    template[36] = remote-port >> 8
-    template[37] = remote-port
-    template[46] = 0x50  // Data offset 5, no options.
+    is-ipv6 := local-address.size == 16
+    ip-at := ethernet.ETHERNET-HEADER-SIZE
+    at := ip-at + (is-ipv6 ? ipv6.MINIMUM-HEADER-SIZE : ipv4.MINIMUM-HEADER-SIZE)
+    template := ByteArray (at + wire.MINIMUM-HEADER-SIZE)
+    ethernet.write-header template BROADCAST-HARDWARE-ADDRESS stack_.hardware-address
+        is-ipv6 ? ethernet.ETHERTYPE-IPV6 : ethernet.ETHERTYPE-IPV4
+    if is-ipv6:
+      ipv6.write-header template local-address remote-address wire.PROTOCOL-NUMBER
+          --at=ip-at
+          --payload-size=wire.MINIMUM-HEADER-SIZE
+          --hop-limit=stack_.ttl
+    else:
+      ipv4.write-header template local-address remote-address wire.PROTOCOL-NUMBER
+          --at=ip-at
+          --payload-size=wire.MINIMUM-HEADER-SIZE
+          --identification=0
+          --ttl=stack_.ttl
+          --dont-fragment
+      // Length, identification and checksum are patched per segment.
+      template[16] = 0
+      template[17] = 0
+      template[24] = 0
+      template[25] = 0
+      ip-sum-base_ = internet-checksum-sum_ template ip-at at 0
+    template[at] = local-port >> 8
+    template[at + 1] = local-port
+    template[at + 2] = remote-port >> 8
+    template[at + 3] = remote-port
+    template[at + 12] = 0x50  // Data offset 5, no options.
     // Pseudo header: addresses and protocol; the length is added per segment.
-    tcp-sum-base_ = internet-checksum-sum_ template 26 34 wire.PROTOCOL-NUMBER
+    tcp-sum-base_ = internet-checksum-sum_ template (at - 2 * local-address.size) at wire.PROTOCOL-NUMBER
     header-template_ = template
     return template
 
