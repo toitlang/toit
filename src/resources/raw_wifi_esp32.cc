@@ -841,12 +841,15 @@ PRIMITIVE(write) {
     return BOOL(false);
   }
   if (error == ESP_ERR_NO_MEM || error == ESP_ERR_WIFI_POST || error == ESP_ERR_WIFI_NOT_STARTED ||
-      error == ESP_ERR_WIFI_NOT_CONNECT || error == ESP_ERR_WIFI_STATE) {
+      error == ESP_ERR_WIFI_NOT_CONNECT || error == ESP_ERR_WIFI_STATE ||
+      error == ESP_ERR_WIFI_NOT_ASSOC || error == ESP_ERR_WIFI_TX_DISALLOW) {
     return BOOL(false);
   }
   if (error != ESP_OK) {
+    // An exception here would close the whole network. Drop the frame instead;
+    // a link that stays broken is found by the disconnect event or the watchdog.
     ESP_LOGW("raw_wifi", "transmit failed: %s", esp_err_to_name(error));
-    return Primitive::os_error(error, process);
+    return BOOL(false);
   }
   return BOOL(true);
 }
