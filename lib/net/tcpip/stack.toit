@@ -645,7 +645,7 @@ class Stack:
       return handle-icmp-error_ message effects --loopback=(frame == null)
     if type != icmp4.TYPE-ECHO-REQUEST or message.code != 0:
       return drop_ "unsupported-icmp4-message"
-    if packet.payload.size > icmp-policy.max-echo-reply-bytes:
+    if packet.payload.size - icmp4.ECHO-HEADER-SIZE > icmp-policy.max-echo-reply-bytes:
       return drop_ "icmp4-echo-too-large"
     if not icmp-bucket_.take now-us: return FrameResult.accepted
     reply := icmp4.build-echo-reply message
