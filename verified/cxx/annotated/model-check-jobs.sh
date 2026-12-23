@@ -550,3 +550,30 @@ done
 slow gc-rebuild-evac-external/ILP32                12 21600
 slow gc-rebuild-evac-slots/ILP32                   12 10800
 slow gc-rebuild-evac-slots-want/ILP32              12 10800
+# The combined modes' handover with the VM's collection (mc-mutants/
+# gen-sweep.sh, harness gc_rebuild_gen.cc: gc_rebuild.cc with generations
+# compiled in), measured on mc/combined-handover (2026-12-20, load 30-40):
+# gc-rebuild-gen-sweep/ILP32 out of memory at 4 GB after 116 s and at 8 GB
+# after 393 s CPU (the records' set-up simplified since: again above 7.8 GB);
+# gc-rebuild-gen-empty and -sweep-two, -evac, -evac-target/ILP32 out of
+# memory at 4 GB after 125-165 s. Budgets: about twice the bases' (the same
+# families without generations, above), not yet measured to the end: the
+# first slow run sets them. The mutants as their families.
+for gen_sweep_job in gc-rebuild-gen-empty gc-rebuild-gen-empty-first; do
+  slow "$gen_sweep_job/LP64" 12 3600
+  slow "$gen_sweep_job/ILP32" 8 3600
+done
+for gen_sweep_job in gc-rebuild-gen-sweep gc-rebuild-gen-sweep-skip-pays gc-rebuild-gen-sweep-owed \
+                     gc-rebuild-gen-sweep-kept-tn gc-rebuild-gen-sweep-open; do
+  slow "$gen_sweep_job/LP64" 24 7200
+  slow "$gen_sweep_job/ILP32" 16 3600
+done
+for gen_sweep_job in gc-rebuild-gen-sweep-two gc-rebuild-gen-sweep-two-unmoved gc-rebuild-gen-sweep-two-tail; do
+  slow "$gen_sweep_job/ILP32" 24 14400
+done
+for gen_sweep_job in gc-rebuild-gen-evac gc-rebuild-gen-evac-owed; do
+  slow "$gen_sweep_job/ILP32" 16 7200
+done
+for gen_sweep_job in gc-rebuild-gen-evac-target gc-rebuild-gen-evac-target-young; do
+  slow "$gen_sweep_job/ILP32" 24 21600
+done
