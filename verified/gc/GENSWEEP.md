@@ -539,7 +539,7 @@ the sweep / evacuation texts (SWEEP.md 6.1/6.2, EVACUATE.md 9.8):
    old pages in table order with their new tops and their cards cleared;
    the page of top 0 that `apply_sweep` kept, if any, is the fresh page
    (its cards cleared); otherwise the window is closed at the last old
-   page's top" [model-checked: none yet, see 7.2; reviewed].
+   page's top" [model-checked, bounded: see 7.2; reviewed beyond].
 4. **SWEEP.md 6.1 scope** ("Not combined with the tail-nursery modes"):
    add "combined with the proved minor collection only in the
    `rust-minor-*` selections, where (S4) changes as in 5."; EVACUATE.md

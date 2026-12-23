@@ -680,19 +680,17 @@ the last.
 
 | clause | backing |
 |---|---|
-| S1 | *model-checked* (one and two pages at ILP32 and LP64, three pages at ILP32): group "results", the sweep branch's write-back loop; mutant `-roots`. *Proved*: the values written back are the ones read (`sw_done`: `hide_ok`, `weak_ok`, `fin_done` keep `addr`, and the placement is the identity). *Tested*: verify mode (every root a kept object). |
-| S2 | *model-checked* (one and two pages at ILP32 and LP64, three pages at ILP32): `rust_gc_apply_verdicts` called once, after the roots, with the arrays filled before (a stub there; the existing `gc-nodes*` jobs, approved, check what that function does with each verdict, whoever calls it). *Proved*: the verdicts are those of `fin_done` for the identity placement (`icollect::lemma_fate_ip`). *Reviewed*: FREE's address and size are read before the call (`rust_gc_fill_nodes`, shared by both entries). |
+| S1 | *model-checked* (one and two pages at ILP32 and LP64, three pages at ILP32 and, (e), LP64): group "results", the sweep branch's write-back loop; mutant `-roots`. *Proved*: the values written back are the ones read (`sw_done`: `hide_ok`, `weak_ok`, `fin_done` keep `addr`, and the placement is the identity). *Tested*: verify mode (every root a kept object). |
+| S2 | *model-checked* (one and two pages at ILP32 and LP64, three pages at ILP32 and, (e), LP64): `rust_gc_apply_verdicts` called once, after the roots, with the arrays filled before (a stub there; the existing `gc-nodes*` jobs, approved, check what that function does with each verdict, whoever calls it). *Proved*: the verdicts are those of `fin_done` for the identity placement (`icollect::lemma_fate_ip`). *Reviewed*: FREE's address and size are read before the call (`rust_gc_fill_nodes`, shared by both entries). |
 | S3 | *run-time checked*: `r == 0`, a top `>= pw` and live words above the tops' sum stop the VM (`FATAL`); the last two are *proved* never to happen (`swept` gives `e <= pw - 1`; `collect_sw` ensures `lw <= stops`). *Model-checked* on one page (ILP32 and LP64): a page with a non-zero top kept with its sentinel, a page of top 0 kept as the empty page when it is the only one; mutants `-keep`, `-sentinel`, `-live` (`-live` found the defect fixed by 7e38e622c). *Model-checked* on two pages (ILP32 and LP64): freeing and pooling, `keep_spare_page`, the spare page beside kept pages, the order of several kept pages; mutant `-two-spare` (ILP32 only). *Model-checked* on three pages (ILP32 and LP64, (e)): a page of top 0 between kept ones. *Tested* beyond: sandbox ctests 196/196 and the host suite 1300/1300 in the sweep mode with the verify mode, which checks the list's pages and their tops after every sweep. *Proved* (collector side): a page with top 0 holds no marked object; no word of a marked object changed (`swept_all`). |
 | S4 | *model-checked* on one page (ILP32 and LP64): the window at the last kept page's top, or at the empty page's start; mutant `-window` (it hits the branch without a spare page on one page). *Model-checked* on two pages (ILP32 and LP64): the window in a spare page beside kept pages and the reopenable tail (with tail reuse on); no mutant targets the tail property. *Proved*: the swept pages are tiled up to their tops (`lemma_swept_otiled`), so bumping from a top keeps them tiled. |
 | S5 | *model-checked* on one page (ILP32 and LP64): `Space::size`, used bytes = live bytes, waste = tops less live, no counter or limit changed by the page glue (the verdicts stubbed), `total_bytes_allocated`; mutant `-waste`. *Model-checked* on two pages (ILP32 and LP64): `Space::size` with the spare page, `copying_pages_since_gc_` = 1 with it. *Proved*: `lw == tlive` (the sum of the marked objects' sizes). *Reviewed* (review F6): the waste's lifetime and its readers; the quota and floor read pages and external memory only. |
-| S6 | *model-checked* on one and two pages (ILP32 and LP64) and three pages (ILP32): every page's mark bits cleared (exactly once outside the verify mode; the harness stubs `verify_sweep`, so the verify mode's second clear is *reviewed*). |
+| S6 | *model-checked* on one and two pages (ILP32 and LP64) and three pages (ILP32 and, (e), LP64): every page's mark bits cleared (exactly once outside the verify mode; the harness stubs `verify_sweep`, so the verify mode's second clear is *reviewed*). |
 
-Each "model-checked" above names (a)'s verdicts; where (b) has a
-verdict for the same configuration the tag holds on this branch's harness
-too; where (b) has none it rests on (a) on the earlier harness (the sweep
-mode's changes since: the table's page count `nf_t` for `nf_h`, equal in
-the sweep mode, and the evacuation's additions under its `#ifdef`;
-*reviewed*, not re-checked). (c) At entry into force (2026-12-19, branch
+Each "model-checked" above names (a)'s verdicts, which are of the earlier
+harness; the same configurations have verdicts on the later harnesses too: one
+page at ILP32 in (c) and (d), the others in (e). (c) At entry into force
+(2026-12-19, branch
 `integrate/collectors`, the code of `gc/consolidated-fixes` 6ae5f8189
 and d47f4ebe4): the fast tier's `gc-rebuild-sweep/ILP32` with its
 mutants: 0 of 1627 properties failed, and its eight mutants
@@ -847,16 +845,17 @@ regression" may claim):
   stack's slack without walking the stacks.
 
 **Not covered.** Heaps of more pages, roots or nodes than the jobs'
-(*reviewed*, as for the compacting jobs): more than two pages at LP64,
-more than three at ILP32; the generational glue (a minor
+(*reviewed*, as for the compacting jobs): more than three pages; the
+generational glue (a minor
 collection over swept pages; stage S3); devices (the CMake option does not
 exist there; default device builds unchanged, 9.6; the experimental device
 build, Kconfig `TOIT_SANDBOX_RUST_GC_EXPERIMENT`, is outside this text's
 scope); the knobs beyond the jobs'
 symbolic values; the diagnostics; allocation after the collection
 (`copying_allocate_slow`: it appends pages or reopens the tail of (S4), so
-nothing is allocated below a kept top: *reviewed*; the `heap-quota-rust-*`
-jobs run it for any tail, but not from a sweep's state). **Assumed**
+nothing is allocated below a kept top: *model-checked*, bounded, for one
+allocation step from a sweep's state, `heap-quota-swept-grow`; *reviewed*
+beyond). **Assumed**
 (named, unchanged): `entry::derive`'s postcondition; `sandbox_gc_roots`
 (with the scope change of 6.2); `sandbox_gc_verdicts` for the heap's
 compacting collections and for `rust_gc_apply_verdicts` itself.

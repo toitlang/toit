@@ -1164,8 +1164,9 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 >   word [model-checked: `gen-glue-age`: its pages have no memory behind them, ESBMC's pointer
 >   checks]) (with the split rule, the code that relinks the pages and writes the card bytes reads
 >   and writes no page word [model-checked: `gen-glue-split`: its pages have no memory behind them];
->   the keep test reads the gathered slots' words, and writes none [reviewed: `rust_gen_split_keep`
->   stores only into its keep bytes, a slice of the glue's tables]).
+>   the keep test reads the gathered slots' words, and writes none [model-checked:
+>   `gen-glue-split-keep`, group `keep_reads`: `rust_gen_split_keep` changes no word of the old
+>   pages, of the slot buffer or of the sorted starts]).
 >
 > On `MINOR_FULL` (the root buffer filled up) and `MINOR_BAD` (a table failed its run-time
 > check), and when the glue's tables or old-page arrays cannot grow or `collect_minor` refuses
@@ -1184,8 +1185,9 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 > sweep or an evacuation (`toit_gc_collect_sweep`, `toit_gc_collect_evacuate`), the pages with a
 > non-zero new top are the old pages in table order with their new tops and their cards cleared;
 > the page of top 0 that `apply_sweep` kept, if any, is the fresh page (its cards cleared);
-> otherwise the window is closed at the last old page's top [reviewed; model-checked: none yet,
-> GENSWEEP.md 7.2 lists the combined variants the jobs would need]; with generations off (the
+> otherwise the window is closed at the last old page's top [model-checked, bounded:
+> `gen-glue-full-sweep` (LP64, ILP32) and, with the VM's `TwoSpaceHeap::collect`, `gc-rebuild-gen-*`
+> (slow tier), GENSWEEP.md 7.2; reviewed beyond]; with generations off (the
 > old space under `TOIT_SANDBOX_GC_GEN_MIN_KB`) the window and the reopenable tail stay as the
 > proved collector left them; without room for the records generations go off for the heap
 > [model-checked: `gen-glue-full`, `rust_gen_after_full`'s recording branch over one or two kept

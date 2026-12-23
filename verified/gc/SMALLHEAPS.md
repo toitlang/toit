@@ -1172,7 +1172,8 @@ committed), (ii) `SemiSpace::used`'s single-chunk assertion, reached from
 (`primitive_task_has_messages`) for any multi-page copying heap. The debug
 configuration of the sandbox copying heap is not maintained; fixing it is
 outside this branch (dartino code shared with the devices'
-configurations; `logs/repro-*.txt`). The check that would have caught the
+configurations; `logs/repro-*.txt`). (Since branch fix/gen-debug-build it
+runs: section 7, item 8.) The check that would have caught the
 defect is now in every verify-mode run: `verify_minor_aged` checks the
 remembered-set invariant for the kept page after every aging collection,
 the running stack included (which `verify_minor_before` cannot: it skips

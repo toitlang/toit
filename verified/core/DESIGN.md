@@ -27,7 +27,8 @@ OBLIGATIONS.md. Trusted base: TRUSTED.md and verified/TRUSTED.toml.
   this section's `toit_v2_program` describes) and hand that table to the
   process group; a rejected program never runs (`VERIFICATION_FAILED`,
   the reason on stderr). Trusted format-2 programs are verified only with
-  `-Xverify`/`TOIT_VERIFY` (trusted rules) or in debug builds.
+  `-Xverify`/`TOIT_VERIFY` (trusted rules) or in debug builds whose verifier
+  infers (not with `-Xrequire_certificate`).
   Experiment (EXPERIMENT-trusted.md): unverified, they too run on the
   verified loop, with the trusted token (`TOIT_V2_TRUSTED`) and in the
   unchecked mode (`Program2::unchecked`). `TOIT_TRUSTED_CHECKED_LOOP=1`
