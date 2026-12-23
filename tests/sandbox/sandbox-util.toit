@@ -71,6 +71,47 @@ compile-snapshot compiler/string source/string out/string --untrusted/bool=false
   if result.exit-code != 0:
     throw "compilation failed: $result.output"
 
+/**
+The "verifier:" lines (TOIT_VERIFY_TIME=1: one per verification) of $output
+  that the $baseline output of a run of the same program in the same
+  configuration, which starts no untrusted program, does not have.
+
+A VM may verify the trusted programs it runs, whatever they do: debug builds
+  do (V2MethodTable::verify_trusted_by_default), release builds do not, so
+  a test that asks whether an untrusted program was verified compares with
+  the baseline instead of looking for any "verifier:" line. Lines are
+  compared up to their first ';' (the result and the program's size; the
+  timings that follow differ between runs), each baseline line taking away
+  one equal line.
+*/
+new-verifier-lines output/string baseline/string -> List:
+  key := : | line/string | (line.split ";")[0]
+  lines := : | text/string | (text.split "\n").filter: it.starts-with "verifier: "
+  counts := {:}
+  (lines.call baseline).do: | line/string |
+    k := key.call line
+    counts[k] = (counts.get k --if-absent=: 0) + 1
+  return (lines.call output).filter: | line/string |
+    k := key.call line
+    n := counts.get k --if-absent=: 0
+    if n > 0: counts[k] = n - 1
+    n == 0
+
+/**
+The output of the installer install-verdict-installer.toit run by $run with
+  $environment, its flash registry the new file $registry, asked to start an
+  image that is not installed: a baseline for $new-verifier-lines that
+  starts no untrusted program. Checks that the VM ran the installer.
+*/
+baseline-output run/string installer/string environment/Map registry/string -> string:
+  env := environment.copy
+  env["TOIT_FLASH_REGISTRY_FILE"] = registry
+  result := run-process ["setarch", "-R", run, installer, "start", "00000000-0000-0000-0000-000000000000"]
+      --environment=env
+      --timeout-ms=60_000
+  if not result.output.contains "listed: false": throw "baseline run failed: $result.output"
+  return result.output
+
 /** Writes $content to a new file $path. */
 write-file path/string content/string -> none:
   file.write-contents content --path=path

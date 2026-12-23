@@ -84,6 +84,18 @@ main args:
                "TOIT_REQUIRE_CERTIFICATE": "1"}
     installer := "tests/sandbox/install-verdict-installer.toit"
 
+    // The "verifier:" lines of a run that starts no untrusted program: the
+    // VM's own verifications of its trusted programs (debug builds), which
+    // the checks below for verifications of the image leave out
+    // (new-verifier-lines).
+    baseline := baseline-output run installer environment "$dir/baseline.registry"
+    // The device configuration verifies no trusted program: a trusted
+    // program run here has no certificate, and without the inference the
+    // verifier could only refuse it for that (a debug VM refused its own
+    // boot program, so it did not start at all).
+    device-baseline := baseline-output run installer device "$dir/device-baseline.registry"
+    expect-equals [] (new-verifier-lines device-baseline "")
+
     image := build-image toit compiler dir "program" PROGRAM bits
     image-bytes := file.read-contents image
     expect (contains image-bytes CERTIFICATE-MARKER)
@@ -113,7 +125,7 @@ main args:
     print result.output
     expect (result.output.contains "listed: true")
     // The recorded verdict is used: the program is not verified again.
-    expect-not (result.output.contains "verifier: ")
+    expect-equals [] (new-verifier-lines result.output baseline)
     expect (result.output.contains "exit: 0")
 
     // Corrupt the program's bytes in flash: the verdict no longer holds and
@@ -140,13 +152,13 @@ main args:
     result = run-process ["setarch", "-R", run, installer, "install", bare] --environment=environment --timeout-ms=120_000
     print result.output
     expect (result.output.contains "verified: 1")
-    expect (result.output.contains "verifier: accepted,")
+    expect ((new-verifier-lines result.output baseline).any: it.starts-with "verifier: accepted,")
     expect (result.output.contains "exit: 0")
 
     // ... a device rejects the image.
     result = run-process ["setarch", "-R", run, installer, "install", bare] --environment=device --timeout-ms=120_000
     print result.output
-    expect (result.output.contains "no certificate")
+    expect (result.output.contains "verifier: untrusted program rejected: no certificate")
     expect (result.output.contains "commit failed: VERIFICATION_FAILED")
 
     // With its certificate, the device accepts it and drops the block.
