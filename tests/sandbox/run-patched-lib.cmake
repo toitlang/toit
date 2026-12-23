@@ -6,7 +6,7 @@
 # library (LIB_DIR) in which the text PATCH_FROM of core/collections.toit is
 # replaced by PATCH_TO (a program's own core library is part of its image,
 # so an untrusted program can change it), runs the snapshot with
-# 'toit.run --untrusted' and ARGS, and checks the output against
+# ARGS (the program starts itself as an untrusted container), and checks the output against
 # EXPECTED_OUTPUT (exit code 0).
 
 file(REMOVE_RECURSE "${TMP}")
@@ -31,7 +31,7 @@ if(NOT result EQUAL 0)
 endif()
 
 execute_process(
-  COMMAND "${TOIT_RUN}" --untrusted "${SNAPSHOT}" ${ARGS}
+  COMMAND "${TOIT_RUN}" "${SNAPSHOT}" ${ARGS}
   RESULT_VARIABLE result
   OUTPUT_VARIABLE stdout
   ERROR_VARIABLE stderr

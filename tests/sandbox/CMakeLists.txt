@@ -501,6 +501,8 @@ set_tests_properties(tests/sandbox/cli/invalid-strings-snapshot PROPERTIES TIMEO
 # Interpreter::fast_at (native stack overflow); the Rust port bounds the
 # nesting (verified/core/src/prims/array.rs, large_slot), and so does
 # fast_at now (tests/large-array-depth-test.toit).
+# The program starts itself as the untrusted container without the policy's
+# 2 s run-time limit (wall clock), which loaded machines exceeded (exit 241).
 add_test(
   NAME tests/sandbox/cli/large-array-chain-snapshot
   COMMAND ${CMAKE_COMMAND}

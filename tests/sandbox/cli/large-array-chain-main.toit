@@ -13,8 +13,25 @@
 // with INVALID_ARGUMENT; the Toit code of List.add then recurses on the
 // program's own stack and ends in the program's STACK_OVERFLOW.
 
+import system.containers
+
+// The run-time limit. The untrusted policy ends a process after 2 s of wall-clock
+// time without a safepoint (exit code 241). That limit is not what this test
+// is about, and with a million live objects one collection can take that long
+// on an overloaded machine, above all in the collector's verify mode: so the
+// program starts itself as the untrusted container without a run-time limit
+// (0; every other quota as usual). The test's timeout ends a hang.
+QUOTAS ::= {"run-time-ms": 0}
+
 main args:
-  n := int.parse args[0]
+  if args is not Map:
+    container := containers.start containers.current {"n": int.parse args[0]}
+        --untrusted
+        --quotas=QUOTAS
+    exit container.wait
+  chain args["n"]
+
+chain n/int -> none:
   // An arraylet whose first element is itself: element 0 of every large
   // array of the chain is this arraylet.
   a := Array_ 500 null
