@@ -57,6 +57,7 @@ toit::PrimitivePolicy abi holds PolicyQuotas (above): every later member moves b
 toit::ProcessGroup abi its alignment only (a PolicyQuotas or int64 member at an 8-aligned offset already): no offset or size changes
 toit::Scheduler abi int64 members (next_tick_, the ExitState): the ILP32-abi variants of the scheduler jobs; reached by name
 toit::Scheduler::ExitState abi an int64 value: the ILP32-abi variants of the scheduler jobs (scheduler-teardown, -delivery, ...)
+toit::Scheduler::GcHandOff abi an int64 start: the ILP32-abi variants of scheduler-gc-handoff and scheduler-gc-handoff-steps; a local of gc_on_scheduler_thread, its members read by name
 toit::Interpreter::Result abi an int64 value: the ILP32-abi variants of core-entry, core-entry-checked
 toit::SandboxRestartDamper abi an array of Entry (below): its size; no job takes it
 toit::SandboxRestartDamper::Entry abi int64 time stamps: reached by name; no job takes its size
@@ -112,6 +113,7 @@ toit::Event unmeasured event_ec618.h's (EC618 only: an enum with the fixed type 
 toit::Ec618EventSource unmeasured event_sources/uart_ec618.h (EC618 only) and event_worker_start.cc's harness stand-in (whose own storage, sizeof of the stand-in, the harness places it in)
 toit::ObservedInstance unmeasured a harness type (event_worker_start.cc): the instance pointer of its Ec618EventSource stand-in, not compiled for any device
 toit::SpawnThread unmeasured a harness type (ec618_thread_spawn.cc): the thread object the job spawns, not compiled for any device
+toit::InnerScheduler unmeasured a harness type (scheduler_gc_handoff.cc): the class that Scheduler::run is compiled a second time as (the other threads' turns), not compiled for any device
 toit::SandboxRustCollector unmeasured src/sandbox_gc.cc, built only with TOIT_SANDBOX_RUST_GC (the probe builds without it): the glue's own class; the gc-rebuild jobs reach its members by name, nothing reads it as bytes
 toit::SandboxRustCollector unprobed its int64 members are the phase times (diagnostics, written and read by name); the gc-rebuild jobs run in the devices' layout too (ILP32-abi)
 toit::SandboxRustCollector::RootSlots unmeasured src/sandbox_gc.cc (TOIT_SANDBOX_RUST_GC only): a RootCallback with a pointer and a word, reached by name and through its virtual do_roots
