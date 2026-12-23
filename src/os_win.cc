@@ -62,7 +62,7 @@ static char* to_narrow_string(const wchar_t* string_w) {
 
 char* OS::get_executable_path() {
   const int BUFFER_SIZE = 32767 + 1;
-  wchar_t* buffer = unvoid_cast<wchar_t*>(malloc(BUFFER_SIZE));
+  wchar_t* buffer = unvoid_cast<wchar_t*>(malloc(BUFFER_SIZE * sizeof(wchar_t)));
   word length_w = GetModuleFileNameW(NULL, buffer, BUFFER_SIZE);
   // GetModuleFileNameW truncates the path to the buffer size.
   // If the returned length is equal to the BUFFER_SIZE we assume that the
@@ -300,7 +300,7 @@ char* OS::getenv(const char* variable) {
   wchar_t* variable_w = to_wide_string(variable);
 
   const int BUFFER_SIZE = 32767;
-  wchar_t* buffer = unvoid_cast<wchar_t*>(malloc(BUFFER_SIZE));
+  wchar_t* buffer = unvoid_cast<wchar_t*>(malloc(BUFFER_SIZE * sizeof(wchar_t)));
   int length_w = GetEnvironmentVariableW(variable_w, buffer, BUFFER_SIZE);
   free(variable_w);
   // The GetEnvironmentVariableW function returns the length the variable needs,
