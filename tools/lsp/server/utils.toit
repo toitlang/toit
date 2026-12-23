@@ -150,3 +150,21 @@ is-inside-dot-packages --uri/string -> bool:
       uri.contains "%5C.packages%5C" or
       uri.contains "%5c.packages%5c"
 
+RESERVED-IDENTIFIERS_ ::= {
+  "_", "abstract", "and", "as", "assert", "break", "class", "continue", "else",
+  "export", "false", "finally", "for", "if", "import", "is", "not", "null", "or",
+  "return", "static", "super", "this", "true", "try", "while",
+}
+
+/** Whether a variable, function or class can have the given $name. */
+is-valid-identifier name/string -> bool:
+  if RESERVED-IDENTIFIERS_.contains name: return false
+  previous/int? := null
+  name.do --runes: | c/int |
+    is-letter := 'a' <= c <= 'z' or 'A' <= c <= 'Z' or c == '_'
+    if not is-letter:
+      // Identifiers start with a letter, and each '-' must be followed by a letter or digit.
+      if not previous: return false
+      if not ('0' <= c <= '9' or (c == '-' and previous != '-')): return false
+    previous = c
+  return previous != null and previous != '-'
