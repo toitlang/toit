@@ -131,6 +131,7 @@ ObjectHeap::ObjectHeap(Program* program, Process* owner, Chunk* initial_chunk, O
     , global_variables_(global_variables)
     , mutex_(mutex) {
   if (!initial_chunk) return;
+  FaultInjection::Scope scope(false);  // The first page has enough space.
   task_ = allocate_task();
   ASSERT(task_);  // Should not fail, because a newly created heap has at least
                   // enough space for the task structure.

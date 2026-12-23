@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <time.h>
 
+#include "fault_injection.h"
 #include "utils.h"
 
 #ifdef TOIT_EC618
@@ -237,6 +238,7 @@ static void* find_free_area(const Locker& locker, uword size) {
 }
 
 void* OS::allocate_pages(uword size) {
+  if (FaultInjection::should_fail(FaultInjection::PAGES, size)) return null;
   Locker locker(OS::resource_mutex());
   ASSERT(Utils::is_aligned(size, TOIT_PAGE_SIZE));
   size >>= TOIT_PAGE_SIZE_LOG2;

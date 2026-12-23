@@ -17,6 +17,7 @@
 #include "flags.h"
 #include "memory.h"
 #include "process.h"
+#include "fault_injection.h"
 #include "flash_registry.h"
 #include "interpreter.h"
 #include "scheduler.h"
@@ -403,6 +404,7 @@ int main(int argc, char **argv) {
   free(boot_bundle_path);
 
   ObjectMemory::tear_down();
+  FaultInjection::report();
   OS::tear_down();
   FlashRegistry::tear_down();
   return exit_state;
