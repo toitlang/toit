@@ -56,6 +56,10 @@ static void* run_job(void* arg) {
     // Echo the request as a notification and as the reply.
     memcpy(buffer, job->data, job->length);
     uint8_t* copy = (uint8_t*)toit_malloc(job->length + 1);
+    if (copy == NULL) {
+      printf("copy allocation failed\n");
+      exit(1);
+    }
     memcpy(copy, job->data, job->length);
     if (toit_msg_notify(job->service->msg_context, job->sender, copy, job->length, true) != TOIT_OK) {
       printf("unable to notify\n");

@@ -87,7 +87,10 @@ class ExternalThreadScope {
   }
 
   ~ExternalThreadScope() {
-    if (attached_) Thread::set_current(null);
+    if (attached_) {
+      ASSERT(thread_.locker_ == null);
+      Thread::set_current(null);
+    }
   }
 
   ExternalThreadScope(const ExternalThreadScope&) = delete;
