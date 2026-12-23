@@ -752,12 +752,18 @@ regression" may claim):
   for the step: `tests/sandbox/rust-gc/sweep-refusal-test.toit` (object
   allocation, external allocation, stack growth, a received service
   reply; with the waste trigger and the minimum off, each run fits at
-  90 % of the step at which the compacting collector refuses it and is
-  refused at twice that step) and `sweep-test.toit`'s quota scenario found
-  the compacting collector's step in their scenarios; a measurement, not
-  this argument. The other compaction rules (the quota, the floor and the
-  growth mark, a refused page, the waste trigger) are optimizations. For a
-  trusted heap the bound rule (`TOIT_SANDBOX_GC_BOUND_RULE`, default 1;
+  90 % of the step at which the compacting collector refuses it and, run
+  to twice that step, is refused within 1 % of it) and `sweep-test.toit`'s
+  quota scenario (refused within 1 % of the step). Both also require a
+  try-hard compaction somewhere in the run's trace, not that it directly
+  precedes the refusal. In the recorded runs (2026-12-21) the step was the
+  compacting collector's on the 64-bit host; on the 32-bit host build with
+  32 KB pages it was one earlier on the object path and in the quota
+  scenario (2156 against 2157) and the same on the other three paths. A
+  measurement, not this argument. The other compaction rules (the quota, the
+  floor and the growth mark, a refused page, the waste trigger) are
+  optimizations. For a trusted heap the bound rule
+  (`TOIT_SANDBOX_GC_BOUND_RULE`, default 1;
   verified/gc/DEVICE-GEN.md stage 11) drops one of them: the system heap
   below the growth mark is no bound for a full collection of a trusted
   heap that neither tries hard nor is made for another process; the later

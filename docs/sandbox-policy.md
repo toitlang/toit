@@ -298,14 +298,23 @@ program. A value of 0 means unlimited. Defaults of the untrusted policy:
 
 An allocation that does not fit in the heap quota after the collections
 fails where it is made: the program gets `OUT_OF_MEMORY` (from an
-instruction, or when not even the exception object fits) or
-`ALLOCATION_FAILED` (from a primitive), a catchable exception thrown at the
-allocation. Uncaught, it ends the program like any uncaught exception (exit
-value 1); nothing else is affected (tests/sandbox/quota-heap-uncaught-test.toit).
+instruction, or when not even the exception object fits),
+`ALLOCATION_FAILED` or `MALLOC_FAILED` (from a primitive; the latter for
+example from `add_finalizer`), a catchable exception thrown at the
+allocation. Two cases differ, both in the receive table below: a received
+message that has no room fails in the task that processes the messages, or
+is dropped if it can never fit, and a program whose arguments can never fit
+does not start (`QUOTA_EXCEEDED`). Uncaught, the exception ends the program
+like any uncaught exception (exit value 1;
+tests/sandbox/quota-heap-uncaught-test.toit, on hosts). Other containers
+are not affected; with a heap floor (devices) the program's own next
+sandboxed start is delayed (`SandboxRestartDamper`, below).
 A program at its quota must therefore not allocate outside a `catch` until
 it has released memory: whether a small object still fits there depends on
-the word size and the page layout (a list literal after a fill to the quota
-failed on the 32-bit host build only, try-finally-resource-test).
+the word size, the page layout and the fill (in try-finally-resource-test a
+list literal after a fill to the quota failed on the 32-bit host build
+only; a probe of the same fill failed at 9 of 400 heap limits on the 64-bit
+host).
 
 The heap quota counts the heap's pages and the external memory charged to
 it: external strings and byte arrays, the finalizer nodes of `add_finalizer`
