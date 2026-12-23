@@ -115,6 +115,7 @@ class RpcRequest_:
   // Whether the client canceled this request, or is gone.
   is-canceled/bool := false
   // The resources that were created for the client while processing this request.
+  // They have a 'close' method.
   resources_/List? := null
 
   constructor .pid .gid .id .arguments .procedure:
@@ -152,7 +153,8 @@ class RpcRequest_:
       // The caller gets it instead, or no reply if that fails too.
       error := catch: process-send_ pid SYSTEM-RPC-REPLY_ reply
       if error: catch: process-send_ pid SYSTEM-RPC-REPLY_ [ id, true, error.stringify, null ]
-      if is-canceled: close-resources
+      // The client only knows about the resources if it got the result.
+      if is-canceled or is-exception or error: close-resources
       return  // Stops any unwinding.
 
 monitor RpcRequestQueue_:

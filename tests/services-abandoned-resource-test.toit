@@ -33,6 +33,12 @@ class Provider extends services.ServiceProvider implements services.ServiceHandl
   static BUSY ::= 1
   // Returns immediately, wrapped in a list.
   static FAST ::= 2
+  // Throws after creating the resource.
+  static THROW ::= 3
+  // Returns a value that can't be sent.
+  static UNSERIALIZABLE ::= 4
+
+  slow-open/bool := false
 
   constructor:
     super "test/abandoned-resource" --major=0 --minor=1
@@ -44,7 +50,18 @@ class Provider extends services.ServiceProvider implements services.ServiceHandl
       end := Time.monotonic-us + 100_000
       while Time.monotonic-us < end: yield
     resource := Resource this client
+    if index == THROW: throw "handler failed"
+    if index == UNSERIALIZABLE: return [resource.serialize-for-rpc, this]
     return [resource.serialize-for-rpc]
+
+  on-opened client/int -> none:
+    if slow-open: sleep --ms=100
+
+  wait-until-no-clients -> none:
+    with-timeout --ms=5_000:
+      while not _clients_.is-empty: sleep --ms=5
+    expect _manager_.clients_.is-empty
+    expect _manager_.open-requests_.is-empty
 
   wait-until-no-resources -> none:
     with-timeout --ms=5_000:
@@ -58,7 +75,12 @@ main:
     test-timeout provider index
     test-close provider index
   test-late-cancel provider
+  test-failure provider Provider.THROW
+  test-failure provider Provider.UNSERIALIZABLE
+  test-open-timeout provider
+  test-late-open-cancel provider
   test-delivered provider
+  provider.wait-until-no-clients
   provider.uninstall
 
 test-client-death provider/Provider index/int:
@@ -104,6 +126,40 @@ test-late-cancel provider/Provider:
       provider.resources-do: it.close
   expect gave-up > 0
   client.close
+
+/** The request fails after the resource was created. */
+test-failure provider/Provider index/int:
+  client := (Client).open as Client
+  expect-not-null (catch: client.op index)
+  sleep --ms=50
+  provider.wait-until-no-resources
+  client.close
+
+/** The client gives up while it is opened. */
+test-open-timeout provider/Provider:
+  provider.slow-open = true
+  client := Client
+  expect-throw DEADLINE-EXCEEDED-ERROR:
+    with-timeout --ms=30: client.open
+  sleep --ms=200
+  provider.wait-until-no-clients
+  provider.slow-open = false
+
+/** The client gives up while the reply with the id of the client is on its way. */
+test-late-open-cancel provider/Provider:
+  gave-up := 0
+  300.repeat: | i/int |
+    client := Client
+    exception := catch:
+      with-timeout (Duration --us=i * 5): client.open
+    if exception:
+      gave-up++
+      // The deadline can also strike when the client is already open.
+      client.close
+      provider.wait-until-no-clients
+    else:
+      client.close
+  expect gave-up > 0
 
 /** A resource that the client got stays open. */
 test-delivered provider/Provider:
