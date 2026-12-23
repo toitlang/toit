@@ -917,7 +917,7 @@ static Object* transmit(Process* process,
   if (pattern_encoder_resource != null) {
     // Must be in SRAM since it's used from within an interrupt.
     auto encoder_memory = heap_caps_malloc(sizeof(RmtActivePatternEncoder), SRAM_CAPS);
-    if (!encoder_memory) FAIL(ALLOCATION_FAILED);
+    if (!encoder_memory) FAIL(MALLOC_FAILED);
     auto active_encoder = new (encoder_memory) RmtActivePatternEncoder(bit_size, pattern_encoder_resource->encoder());
     // The minimal chunk size where the encoder can guarantee that it can make progress is the
     // maximum length of all possible sequences.
@@ -1058,7 +1058,9 @@ PRIMITIVE(receive) {
 
   auto bytes = in->buffer();
   int received = in->received();
-  bytes = unvoid_cast<uint8*>(realloc(bytes, received));
+  // A 'realloc' to 0 bytes frees the buffer and returns null. The resource would keep
+  // the freed buffer.
+  bytes = unvoid_cast<uint8*>(realloc(bytes, Utils::max(received, 1)));
   if (bytes == null) FAIL(MALLOC_FAILED);
   // In case we run out of memory for the external memory we need to store the
   // realloced buffer.
