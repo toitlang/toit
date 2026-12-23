@@ -570,24 +570,46 @@ the sweep / evacuation texts (SWEEP.md 6.1/6.2, EVACUATE.md 9.8):
    only by the rules the bound rule keeps. (Since the bound rule: in
    force since 2026-12-19 by independent review, `review-bound-rule/`.)
 
-### 7.2 Model-checker jobs that would need a combined variant
+### 7.2 The combined variants of the model-checker jobs
 
-- `gen-glue-full` (rust_gen_after_full's recording branch) with the
-  sweep's page list: kept pages not a table prefix, the compaction of the
-  tables in `apply_sweep`, `gen_kept()`, the spare page at the end.
-- `gc-rebuild-sweep*`, `gc-rebuild-evac*` with generations on (the
-  `#ifdef TOIT_SANDBOX_RUST_GC_GEN` block of `apply_sweep`; the closed
-  window instead of (S4)'s allocation at the last top).
-- `gen-glue-skipped` with the sweep policy (a skipped full collection
-  that would have swept).
-- `gen-glue-fresh` after a sweep (the spare page from `apply_sweep`).
-- `heap-quota-rust-*` (H-GC-R) in the combined mode: a full collection
-  keeps a non-empty subset and adds at most the evacuation's admitted
-  targets; a minor collection adds none.
-- The counter-access check has no configuration with both
-  `TOIT_SANDBOX_RUST_GC_GEN` and `_SWEEP` defined, so `apply_sweep`'s
-  generational block is parsed in none (it writes no counter field:
-  reviewed); a `host-rgc-all` configuration would close that.
+Written on branch `mc/combined-handover` (mc-mutants/gen-sweep.sh,
+heap-quota-swept.sh; harnesses gen_sweep_glue.cc, gc_rebuild_gen.cc,
+heap_quota_swept.cc; the new properties are in the groups `handover`
+and `kept`; the mutants are those named below, not one per property):
+
+- `gen-glue-full` with the sweep's page list: `gen-glue-full-sweep`
+  (the VM's `apply_sweep` and `rust_gen_after_full` on a sweep's result,
+  three pages, every position of a page of top 0, `gen_kept()`, the
+  spare page at the end of the list): LP64 0/734, ILP32 0/734; ten mutants
+  killed at both widths (20/20).
+- `gc-rebuild-sweep*`, `gc-rebuild-evac*` with generations on:
+  `gc-rebuild-gen-sweep` (one page; LP64, ILP32), `-sweep-two` (two
+  pages; ILP32), `-evac` and `-evac-target` (one page, without and with a
+  target page; ILP32), a minor collection stubbed to fall back,
+  with gc_rebuild.cc's groups and `handover` (the closed window checked,
+  then (S4)'s other clauses): slow tier,
+  0 properties failed in each (2004 to 2178 properties; 439 s to 2190 s). The
+  extraction sends the statistics counter `rust_gen_full_why_[gen_why]` to
+  an array beside the heap object (a write at a symbolic index into the
+  object made the formula too large for 24 GB).
+- `gen-glue-skipped` with the sweep policy: the `handover` property "a
+  skipped full collection changes no generational state" in
+  `gc-rebuild-gen-*` (the VM's `rust_sweep_decide` before it; mutant
+  `gc-rebuild-gen-sweep-skip-pays`): slow tier.
+- `gen-glue-fresh` after a sweep: the closed window and the young page
+  in `gen-glue-full-sweep` (mutants `-open`, `-young`) and
+  `gc-rebuild-gen-*`.
+- `heap-quota-rust-*` in the combined mode: `heap-quota-rust-comb-grow`
+  0/663 and `-comb-step` 0/544 at LP64, ILP32, ILP32-4k (H-GC-R's
+  evacuation variant: a minor collection keeps a subset, the
+  `kept <= N` disjunct); mutants `-comb-no-reopen`, `-comb-trusted-limit`
+  killed at all three.
+- The counter-access configuration with both options: `host-rgc-all`
+  (since dd550ea0b): `verified/check.sh --only counter-access` passes
+  (88 accesses in round 4a, all listed).
+- Added: "nothing is allocated below a kept top" from a sweep's state:
+  `heap-quota-swept-grow` and `heap-quota-swept-comb-grow`
+  (docs/sandbox-guarantee.md 2.8).
 
 ### 7.3 What remains of this stage's question
 
