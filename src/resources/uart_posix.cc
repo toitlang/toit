@@ -374,7 +374,9 @@ PRIMITIVE(write) {
   }
 
   int baud_rate = 0;
-  if (break_length > 0) {
+  // The break comes after the data. If there is data left, then the caller
+  // calls us again with the rest.
+  if (break_length > 0 && written == to - from) {
     // If we have a break, or need to wait we need the current baud_rate.
     struct termios tty;
     if (tcgetattr(fd, &tty) != 0) return Primitive::os_error(errno, process);
