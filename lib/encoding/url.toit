@@ -95,29 +95,32 @@ decode-lenient_ data/string -> string:
 decode-binary_ data/string [if-malformed] -> ByteArray:
   count := 0
   data.size.repeat: | i/int |
-    if (data.at --raw i) == '%': count++
+    if (data.at --raw i) == '%':
+      if escaped-byte_ data i: count++
+      else: if-malformed.call
 
   if count == 0: return data.to-byte-array
 
-  result := ByteArray data.size
+  result := ByteArray data.size - 2 * count
 
   j := 0
   for i := 0; i < data.size; i++:
     c := data.at --raw i
     if c == '%':
-      high := -1
-      low := -1
-      if i + 2 < data.size:
-        high = hex-char-to-value (data.at --raw i + 1) --if-error=: -1
-        low = hex-char-to-value (data.at --raw i + 2) --if-error=: -1
-      if high >= 0 and low >= 0:
-        c = (high << 4) | low
+      escaped := escaped-byte_ data i
+      if escaped:
+        c = escaped
         i += 2
-      else:
-        if-malformed.call
     result[j++] = c
-  // Don't keep the longer array alive.
-  return result.copy 0 j
+  return result
+
+// Returns the byte that is encoded by the percent sign at the given $index, or
+// null if the percent sign isn't followed by two hexadecimal digits.
+escaped-byte_ data/string index/int -> int?:
+  if index + 2 >= data.size: return null
+  high := hex-char-to-value (data.at --raw index + 1) --if-error=: return null
+  low := hex-char-to-value (data.at --raw index + 2) --if-error=: return null
+  return (high << 4) | low
 
 /**
 A $QueryString is a part of a uniform resource locator (URL) that assigns
