@@ -290,7 +290,6 @@ class DhcpClient:
     if not valid-unicast-ipv4-address server: return null
     lease-seconds := message.option-uint32 wire.OPTION-LEASE-TIME
     if not lease-seconds or lease-seconds == 0: return null
-    if lease-seconds > 0x7fff_ffff / 1_000_000: lease-seconds = 0x7fff_ffff / 1_000_000
     mask := message.option-address wire.OPTION-SUBNET-MASK
     prefix := mask ? (prefix-length-of_ mask) : (classful-prefix_ address)
     if not prefix: return null
