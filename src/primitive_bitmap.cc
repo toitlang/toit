@@ -437,6 +437,15 @@ static void SOMETIMES_UNUSED byte_draw_text_orientation_90_270(int x_base, int y
   });
 }
 
+// Returns the pixels of byte 'index' of a line in a bit-oriented source. The
+// bits after the end of the line are cleared: they are padding, or belong to
+// a part of the source that must not be drawn.
+static inline uint8 line_byte(const uint8* line, int index, int width) {
+  int remaining = width - (index << 3);
+  uint8 bits = line[index];
+  return remaining >= 8 ? bits : bits & (0xff00 >> remaining);
+}
+
 // Draws from a bit-oriented source to a byte-oriented destination.
 static void draw_orientation_90_helper(BitmapDecompresser& decompresser, const PixelBox& bit_box, const DrawData& capture) {
   uint8* contents = capture.contents;
@@ -452,13 +461,14 @@ static void draw_orientation_90_helper(BitmapDecompresser& decompresser, const P
       const uint8* uncompressed = decompresser.line();
       int x = capture.y_base - bit_box.box_xoffset();
       for (int i = 0; i < bytes_per_row; i++) {
+        uint8 d = line_byte(uncompressed, i, bit_box.box_width());
         if (x < capture.byte_array_height + 8 && x >= 0) {
           // Index of the leftmost pixel in the character.
           int index = y + ((x >> 3) * capture.byte_array_width);
           int low = x & 7;
           // Draw left-most pixel (and others in that byte of frame buffer.
           if (x < capture.byte_array_height) {
-            uint8 b = uncompressed[i] >> (7 - low);
+            uint8 b = d >> (7 - low);
             if (capture.color) {
               contents[index] |= b;
             } else {
@@ -467,7 +477,7 @@ static void draw_orientation_90_helper(BitmapDecompresser& decompresser, const P
           }
           // Draw right-most pixel (and others in that byte of frame buffer.
           if (low != 7 && x >= 8) {
-            uint8 b = uncompressed[i] << (1 + low);
+            uint8 b = d << (1 + low);
             if (capture.color) {
               contents[index - capture.byte_array_width] |= b;
             } else {
@@ -517,7 +527,7 @@ static void SOMETIMES_UNUSED draw_orientation_270_helper(BitmapDecompresser& dec
           // Index of the leftmost pixel in the character.
           int index = y + ((x >> 3) * capture.byte_array_width);
           int low = x & 7;
-          uint8 d = uncompressed[i];
+          uint8 d = line_byte(uncompressed, i, bit_box.box_width());
           d = Utils::reverse_8(d);
           // Draw left-most pixel (and others in that byte of frame buffer.
           if (x >= 0) {
