@@ -106,7 +106,9 @@ void StdinEventSource::entry() {
       BOOL success = input != INVALID_HANDLE_VALUE &&
           ReadFile(input, buffer_, BUFFER_SIZE, &count, NULL);
       if (!success) error = GetLastError();
-      read_count = success ? static_cast<int>(count) : -1;
+      // The end of a pipe, when all of its writers are closed, is an error on Windows.
+      if (error == ERROR_BROKEN_PIPE) error = 0;
+      read_count = error == 0 ? static_cast<int>(count) : -1;
 #else
       while (true) {
         do {

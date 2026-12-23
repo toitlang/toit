@@ -324,6 +324,18 @@ static DWORD __attribute__((stdcall)) copy_pipe_thread(void* data) {
   return result;
 }
 
+// The threads that copy data to stdout and stderr. At most one for each of the
+// two for each process that uses them.
+static std::vector<HANDLE> output_threads;
+
+// The writer only knows that its data is in the pipe to the copying thread. When
+// the program ends, that thread may still have to write it to the real output.
+static void wait_for_output_threads() {
+  // All resources are closed at this point, so the threads end once they have
+  // copied everything.
+  for (auto thread : output_threads) WaitForSingleObject(thread, INFINITE);
+}
+
 PRIMITIVE(fd_to_pipe) {
   ARGS(PipeResourceGroup, resource_group, int, fd);
 
@@ -417,8 +429,12 @@ PRIMITIVE(fd_to_pipe) {
     WINDOWS_ERROR;
   }
   if (for_writing) {
+    Locker locker(OS::global_mutex());
+    if (output_threads.empty()) atexit(wait_for_output_threads);
+    output_threads.push_back(thread);
     pipe_resource = _new WritePipeResource(resource_group, write, event);
   } else {
+    CloseHandle(thread);
     pipe_resource = _new ReadPipeResource(resource_group, read, event);
   }
 
