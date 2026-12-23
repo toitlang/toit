@@ -19,6 +19,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -562,6 +563,10 @@ static Object* fork_helper(
     }
     if (failed) break;
 
+    // The VM ignores SIGPIPE.  Ignored signals stay ignored when executing a
+    // program, but most programs rely on the default behavior.
+    signal(SIGPIPE, SIG_DFL);
+
     // Exec the actual program.  If this succeeds, then control_write is closed
     // automatically, and the parent is unblocked on its read.
     if (use_path) {
@@ -582,8 +587,9 @@ static Object* fork_helper(
   // because the program we tried to exec does not exist.  This is an anomalous
   // exit for the VM (but the parent process VM is still running).
   // Don't use exit() here, because it will check for memory leaks with address
-  // sanitizer, which is pointless.
-  abort();
+  // sanitizer, which is pointless.  Don't use abort() either, because it can
+  // leave a core dump.
+  _exit(127);
 
   return null;  // We never get here.
 }
