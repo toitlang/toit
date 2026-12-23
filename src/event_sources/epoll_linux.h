@@ -47,6 +47,7 @@ class EpollEventSourceBase : public EventSource, public Thread {
 
  private:
   void entry() override;
+  void send_command(Locker& locker, uint64_t cmd);
 
   int epoll_fd_ = -1;
   int control_read_ = -1;
