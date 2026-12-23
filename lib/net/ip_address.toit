@@ -16,7 +16,7 @@ class IpAddress:
     raw = ByteArray 4
     i := 0
     ip.split ".":
-      if i > 4: throw "BAD_FORMAT"
+      if i >= 4: throw "BAD_FORMAT"
       val := int.parse it
       if not 0 <= val <= 255: throw "BAD_FORMAT"
       raw[i] = val
@@ -26,6 +26,7 @@ class IpAddress:
   is-ipv6 -> bool: return raw.size == 16
 
   operator == other:
+    if other is not IpAddress: return false
     other-raw := other.raw
     if other-raw.size != raw.size: return false
     raw.size.repeat:
