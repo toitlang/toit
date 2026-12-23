@@ -36,6 +36,19 @@ set(TOOL_TESTS
 set(SLOW_TOOL_TESTS
   "tests/sandbox/verify-reject-test.toit|300"
 )
+# The devices' 4 kB pages (TOIT_HOST_SMALL_PAGES, the 32-bit host build):
+# a task's stack is at most one page, about 140 frames of a simple
+# recursion (about 1,300 with 32 kB pages on 32 bits, 650 on 64 bits), as on
+# a device. The tests that recurse deeper scale their depths to
+# SANDBOX_DEPTH_PERCENT: the drivers read TOIT_TEST_DEPTH_PERCENT (below),
+# the untrusted programs run here take it as --depth-percent=N.
+if (TOIT_HOST_SMALL_PAGES)
+  set(SANDBOX_DEPTH_PERCENT 20)
+else()
+  set(SANDBOX_DEPTH_PERCENT 100)
+endif()
+set(DEPTH_SCALED_RUN_TESTS finally-records try-tokens)
+
 file(GLOB SANDBOX_TESTS RELATIVE ${TOIT_SDK_SOURCE_DIR} "*-test.toit")
 
 foreach(file ${SANDBOX_TESTS})
@@ -390,6 +403,10 @@ foreach(entry ${UNTRUSTED_RUN_TESTS})
   if(field_count GREATER 4)
     list(GET fields 4 unexpected)
   endif()
+  set(program_args "")
+  if("${name}" IN_LIST DEPTH_SCALED_RUN_TESTS AND NOT SANDBOX_DEPTH_PERCENT EQUAL 100)
+    set(program_args --depth-percent=${SANDBOX_DEPTH_PERCENT})
+  endif()
   # Each program from source and from a snapshot, at the default level
   # (-O1) and at -O0 (the -O0 variants: same exit code and output).
   foreach(variant source snapshot source-O0 snapshot-O0)
@@ -411,6 +428,7 @@ foreach(entry ${UNTRUSTED_RUN_TESTS})
           "-DEXPECTED_OUTPUT=${output}"
           "-DUNEXPECTED_OUTPUT=${unexpected}"
           -DTMP=${CMAKE_CURRENT_BINARY_DIR}/cli-${name}-${variant}
+          -DPROGRAM_ARGS=${program_args}
           -P ${CMAKE_CURRENT_SOURCE_DIR}/run-untrusted.cmake
       )
     set_tests_properties(${test_name} PROPERTIES TIMEOUT 40)
@@ -547,3 +565,22 @@ add_test(
       -P ${TOIT_SDK_SOURCE_DIR}/verified/tools/verification-epoch-self-test.cmake
   )
 set_tests_properties(tests/sandbox/verification-epoch-gate PROPERTIES TIMEOUT 60)
+
+# The drivers whose programs recurse deeper than a 4 kB page's stack holds
+# (SANDBOX_DEPTH_PERCENT above), and the page size for evacuate-test's
+# floor scenario (TOIT_TEST_PAGE_KB; 32 by default).
+if (TOIT_HOST_SMALL_PAGES)
+  if (TEST tests/sandbox/rust-gc/evacuate-test.toit)
+    set_property(TEST tests/sandbox/rust-gc/evacuate-test.toit APPEND PROPERTY ENVIRONMENT "TOIT_TEST_PAGE_KB=4")
+  endif()
+endif()
+if (NOT SANDBOX_DEPTH_PERCENT EQUAL 100)
+  foreach(file
+      "tests/sandbox/scheduler-starvation-test.toit"
+      "tests/sandbox/rust-gc/sweep-test.toit"
+      "tests/sandbox/rust-gc/evacuate-test.toit")
+    if (TEST ${file})
+      set_property(TEST ${file} APPEND PROPERTY ENVIRONMENT "TOIT_TEST_DEPTH_PERCENT=${SANDBOX_DEPTH_PERCENT}")
+    endif()
+  endforeach()
+endif()

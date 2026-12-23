@@ -40,12 +40,20 @@ Registered only with TOIT_SANDBOX_RUST_GC_SWEEP.
 */
 
 import expect show *
+import host.os
 import ..sandbox-util show *
 
 PROGRAM ::= """
 import monitor
 import system
 import system.containers
+
+// The recursion depths in percent of their full depth (the third argument;
+// 100 by default).
+depth-percent_ := 100
+
+scaled n/int -> int:
+  return n * depth-percent_ / 100
 
 class Point:
   x/int
@@ -97,7 +105,7 @@ kinds rounds/int -> none:
   8.repeat: | t |
     latch := monitor.Latch
     latches.add latch
-    task:: results.add (recurse 50 + t * 20 latch)
+    task:: results.add (recurse (scaled 50 + t * 20) latch)
   rounds.repeat: | round |
     // Garbage interleaved with replacements of an eighth of the live set.
     live.size.repeat: | i |
@@ -161,7 +169,7 @@ stack rounds/int -> none:
     latch := monitor.Latch
     done := monitor.Latch
     task::
-      done.set (recurse 300 latch)
+      done.set (recurse (scaled 300) latch)
     3000.repeat: List 30
     latch.set 0
     depths += done.get
@@ -200,6 +208,7 @@ main args:
     return
   what := args[0]
   rounds := int.parse args[1]
+  if args.size > 2: depth-percent_ = int.parse args[2]
   if what == "kinds": kinds rounds
   if what == "weak": weak rounds
   if what == "stack": stack rounds
@@ -234,12 +243,25 @@ main args:
     test-mark toit-run source
   print "sweep-test OK"
 
+// The recursion depths of the program in percent of their full depth:
+// TOIT_TEST_DEPTH_PERCENT (tests/sandbox/CMakeLists.txt: 20 on the 32-bit
+// host build with 4 kB pages, whose stack, one page, holds about 140
+// frames), 100 by default.
+DEPTH-PERCENT ::= depth-percent-from-env
+
+depth-percent-from-env -> int:
+  percent := os.env.get "TOIT_TEST_DEPTH_PERCENT"
+  return percent ? int.parse percent : 100
+
+scaled n/int -> int:
+  return n * DEPTH-PERCENT / 100
+
 /// Runs the program with [what] [rounds] and the environment; returns the
 /// output's lines.
 run toit-run/string source/string what/string rounds/int env/Map --flags/List=[] -> List:
   environment := BASE-ENV.copy
   env.do: | key value | environment[key] = value
-  result := run-process [toit-run] + flags + [source, what, "$rounds"] --timeout-ms=300_000 --environment=environment
+  result := run-process [toit-run] + flags + [source, what, "$rounds", "$DEPTH-PERCENT"] --timeout-ms=300_000 --environment=environment
   if result.exit-code != 0: print result.output
   expect-equals 0 result.exit-code
   return result.output.split "\n"
@@ -277,7 +299,7 @@ test-stack toit-run/string source/string -> none:
     "TOIT_SANDBOX_GC_SWEEP_MIN_KB": "0",
     "TOIT_SANDBOX_GC_SWEEP_WASTE_DIV": "1000",
   }
-  expect (lines.any: it.starts-with "stack OK 1800")
+  expect (lines.any: it.starts-with "stack OK $(6 * (scaled 300))")
   print "stack: $(count lines "sweep") sweeps, $(count lines "compact") compactions"
   expect (count lines "sweep") > 0
   expect (count lines "compact") > 0
@@ -325,8 +347,24 @@ test-quota toit-run/string source/string -> none:
   refused-sweep := big-sweep.filter: it.starts-with "quota ALLOCATION_FAILED "
   refused-compact := big-compact.filter: it.starts-with "quota ALLOCATION_FAILED "
   expect-equals 1 refused-compact.size
-  // Refused at the same point: the sweep's waste costs no live data.
-  expect-equals refused-compact refused-sweep
+  expect-equals 1 refused-sweep.size
+  // Refused right after a try-hard compaction, so the sweep's waste costs
+  // no live data: refused at the compacting collector's step up to the
+  // pages' tails, which depend on the order the compaction packs the live
+  // objects in, and the sweeps changed it (SWEEP.md 6.1: the step may
+  // differ by page-tail packing; 64-bit hosts: the same step, the 32-bit
+  // host build: one step earlier, 2156 against 2157). 1 % as in
+  // evacuate-test's quota scenario. Sweeps instead of the compactions at
+  // the quota and when trying hard refuse far earlier (a mutant on the
+  // 32-bit build: the fit above fails; sweep-refusal-test's object path
+  // is refused at 1357 against 2157); sweeps instead of the try-hard
+  // compactions alone refuse at about the same step (the quota rule still
+  // compacts), which only the trace shows.
+  expect (count big-sweep "compact reason=hard") > 0
+  m := int.parse (refused-compact[0].split " ")[2]
+  at := int.parse (refused-sweep[0].split " ")[2]
+  expect (at - m).abs * 100 <= m
+  expect-equals (refused-compact[0].split " ")[3] (refused-sweep[0].split " ")[3]
 
 // The simulated system heap (1 MB) is below the growth mark (floor and
 // growth headroom 1 MB each) from the start, so every full collection of

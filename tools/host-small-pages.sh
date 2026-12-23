@@ -21,25 +21,26 @@
 # problems (heap shapes, stack growth, the sandbox heap floor) can be
 # reproduced with it on the host.
 #
-# Not part of the gate (opt-in: `verified/check.sh --only sandbox-4k` builds
-# build/host32-4k with this script and runs the sandbox tests without the
-# known failures below). A default build never defines TOIT_HOST_SMALL_PAGES,
+# verified/check.sh section sandbox-4k (in the gate) builds build/host32-4k
+# with this script and the four proved-collector options and runs the
+# sandbox tests there. A default build never defines TOIT_HOST_SMALL_PAGES,
 # so the proved and rendered sources are the same text with or without it.
 #
-# Known failures (2026-12-02, 180 of 185 sandbox tests pass): a stack in a
-# 4 kB page holds about 140 frames of a simple recursion (1,000 with 32 kB),
-# as on a device; tests that recurse deeper end with STACK_OVERFLOW:
-# scheduler-starvation-test (recurse 300), cli/finally-records-* (deep 300 in
-# finally code) and cli/try-tokens-* (non-local returns through 40 nested
-# blocks).
+# A stack in a 4 kB page holds about 140 frames of a simple recursion (about
+# 1,300 with 32 kB pages), as on a device: the sandbox tests that recurse
+# deeper scale their depths in this configuration (tests/sandbox/
+# CMakeLists.txt, SANDBOX_DEPTH_PERCENT).
 #
-# Usage: tools/host-small-pages.sh [--build-only] [--jobs N] [-- CTEST-ARGS...]
+# Usage: tools/host-small-pages.sh [--build-only] [--jobs N]
+#                                  [--cmake-option -DNAME=VALUE]... [-- CTEST-ARGS...]
 #   Builds in build/host32-4k (needs the host build, build/host, for its
 #   toit; `make sdk` first) and runs `ctest -R '^tests/sandbox/'` there,
 #   or with CTEST-ARGS instead of `-R '^tests/sandbox/'` (for example
 #   `-- -R scheduler-starvation --output-on-failure`).
 #   --build-only: configure and build, no tests. --jobs: for ninja and
-#   ctest (default: nproc).
+#   ctest (default: nproc). --cmake-option: a CMake option for the build
+#   directory (also applied to an existing one; repeatable), for example the
+#   proved collectors (`verified/check.sh --rust-gc-cmake-options`).
 # Environment: BUILD_DIR (default build/host32-4k).
 
 set -euo pipefail
@@ -47,10 +48,12 @@ set -euo pipefail
 BUILD_ONLY=0
 JOBS="$(nproc)"
 CTEST_ARGS=()
+CMAKE_OPTIONS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --build-only) BUILD_ONLY=1 ;;
     --jobs) JOBS="$2"; shift ;;
+    --cmake-option) CMAKE_OPTIONS+=("$2"); shift ;;
     -h|--help) sed -n '/^# Builds/,/^# Environment/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --) shift; CTEST_ARGS=("$@"); break ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
@@ -74,7 +77,10 @@ if [ ! -f "$BUILD/CMakeCache.txt" ]; then
       -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_TOOLCHAIN_FILE="$REPO/toolchains/host32.cmake" \
       -DTOIT_HOST_SMALL_PAGES=ON \
+      "${CMAKE_OPTIONS[@]}" \
       --no-warn-unused-cli
+elif [ ${#CMAKE_OPTIONS[@]} -gt 0 ]; then
+  cmake "${CMAKE_OPTIONS[@]}" "$BUILD" > /dev/null
 fi
 if ! grep -q '^TOIT_HOST_SMALL_PAGES:BOOL=ON' "$BUILD/CMakeCache.txt"; then
   echo "$BUILD is not configured with TOIT_HOST_SMALL_PAGES=ON." >&2

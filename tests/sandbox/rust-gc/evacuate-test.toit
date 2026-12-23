@@ -31,8 +31,9 @@ The scenarios, each a run of the program below:
             evacuated whole) while every collection evacuates;
   policy    the default policy on a growing fragmented heap: sweeps, and
             evacuations when the waste reaches 1/32 of the kept pages;
-  sequence  in a sandbox with a heap quota: a sweep, an evacuation, a sweep,
-            a compaction (at the quota or trying hard), in this order;
+  sequence  in a sandbox growing until its heap quota refuses it: a sweep,
+            an evacuation, a sweep, a compaction (at the quota or trying
+            hard), in this order;
   quota     a sandbox near its heap quota with fragmented pages, the
             waste compaction off: the program fits as with the compacting
             collector; one that does not fit is refused at the compacting
@@ -49,12 +50,20 @@ Registered only with TOIT_SANDBOX_RUST_GC_EVACUATE. The refusal paths one by
 */
 
 import expect show *
+import host.os
 import ..sandbox-util show *
 
 PROGRAM ::= """
 import monitor
 import system
 import system.containers
+
+// The recursion depths in percent of their full depth (the third argument;
+// 100 by default).
+depth-percent_ := 100
+
+scaled n/int -> int:
+  return n * depth-percent_ / 100
 
 class Point:
   x/int
@@ -109,7 +118,7 @@ kinds rounds/int -> none:
   8.repeat: | t |
     latch := monitor.Latch
     latches.add latch
-    task:: results.add (recurse 50 + t * 20 latch)
+    task:: results.add (recurse (scaled 50 + t * 20) latch)
   rounds.repeat: | round |
     live.size.repeat: | i |
       garbage := make (i + round) i
@@ -127,7 +136,7 @@ kinds rounds/int -> none:
   latches.do: | latch | if not latch.has-value: latch.set 0
   while results.size < 8: sleep --ms=1
   expected := 0
-  8.repeat: expected += 50 + it * 20
+  8.repeat: expected += scaled 50 + it * 20
   sum := 0
   results.do: sum += it
   if sum != expected: throw "depths \$sum"
@@ -178,7 +187,7 @@ deep rounds/int -> none:
       done := monitor.Latch
       latches.add latch
       dones.add done
-      task:: done.set (recurse 150 + 50 * t latch)
+      task:: done.set (recurse (scaled 150 + 50 * t) latch)
     3000.repeat: List 30
     latches.do: it.set 0
     dones.do: depths += it.get
@@ -223,6 +232,7 @@ main args:
     return
   what := args[0]
   rounds := int.parse args[1]
+  if args.size > 2: depth-percent_ = int.parse args[2]
   if what == "kinds": kinds rounds
   if what == "weak": weak rounds
   if what == "deep": deep rounds
@@ -264,10 +274,23 @@ main args:
     test-floor toit-run source
   print "evacuate-test OK"
 
+// The recursion depths of the program in percent of their full depth:
+// TOIT_TEST_DEPTH_PERCENT (tests/sandbox/CMakeLists.txt: 20 on the 32-bit
+// host build with 4 kB pages, whose stack, one page, holds about 140
+// frames), 100 by default.
+DEPTH-PERCENT ::= depth-percent-from-env
+
+depth-percent-from-env -> int:
+  percent := os.env.get "TOIT_TEST_DEPTH_PERCENT"
+  return percent ? int.parse percent : 100
+
+scaled n/int -> int:
+  return n * DEPTH-PERCENT / 100
+
 run toit-run/string source/string what/string rounds/int env/Map --flags/List=[] -> List:
   environment := BASE-ENV.copy
   env.do: | key value | environment[key] = value
-  result := run-process [toit-run] + flags + [source, what, "$rounds"] --timeout-ms=300_000 --environment=environment
+  result := run-process [toit-run] + flags + [source, what, "$rounds", "$DEPTH-PERCENT"] --timeout-ms=300_000 --environment=environment
   if result.exit-code != 0: print result.output
   expect-equals 0 result.exit-code
   return result.output.split "\n"
@@ -312,8 +335,10 @@ test-weak toit-run/string source/string -> none:
 
 test-deep toit-run/string source/string -> none:
   lines := run toit-run source "deep" 6 FORCED
-  // 6 rounds of 4 tasks recursing 150, 200, 250 and 300 deep.
-  expect (lines.any: it.starts-with "deep OK 5400")
+  // 6 rounds of 4 tasks recursing 150, 200, 250 and 300 deep (scaled).
+  expected := 0
+  4.repeat: expected += 6 * (scaled 150 + 50 * it)
+  expect (lines.any: it.starts-with "deep OK $expected")
   print "deep: $(summary lines "deep")"
   expect (moving lines) > 0
 
@@ -341,8 +366,12 @@ QUOTA-ENV ::= {
 }
 
 test-sequence toit-run/string source/string -> none:
-  lines := run toit-run source "quota" 2_000 QUOTA-ENV
-  expect (lines.any: it.starts-with "quota fits 2000")
+  // More chunks than fit (as test-quota's TOO-BIG), so that the heap
+  // reaches its quota on every word size and page size, where the policy
+  // compacts: 2,000 chunks reached it on 64-bit hosts only (the 32-bit
+  // build's heap stayed below it and never compacted).
+  lines := run toit-run source "quota" 4_000 QUOTA-ENV
+  refused-at lines
   // A sweep, an evacuation, a sweep, a compaction, in this order.
   state := 0
   (collections lines).do: | line/string |
@@ -407,7 +436,13 @@ FLOOR-SYSTEM ::= 4 * 1024 * 1024
 FLOOR-MARK ::= 1024 * 1024
 FLOOR-FLAGS ::= ["-Xsandbox_system_heap=$FLOOR-SYSTEM", "-Xsandbox_heap_floor=$(FLOOR-MARK / 2)",
     "-Xsandbox_growth_headroom=$(FLOOR-MARK / 2)"]
-PAGE ::= 32 * 1024  // TOIT_PAGE_SIZE on 64-bit hosts.
+// TOIT_PAGE_SIZE: 32 kB on hosts, 4 kB on the 32-bit host build with
+// TOIT_HOST_SMALL_PAGES (TOIT_TEST_PAGE_KB, tests/sandbox/CMakeLists.txt).
+PAGE ::= page-kb-from-env * 1024
+
+page-kb-from-env -> int:
+  kb := os.env.get "TOIT_TEST_PAGE_KB"
+  return kb ? int.parse kb : 32
 
 // The most pages a heap held with target pages added (the evacuations'
 // "pages=" before the collection: the heap's pages and its target pages).

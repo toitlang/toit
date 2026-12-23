@@ -18,7 +18,12 @@ Each scenario: an untrusted container with a 3 MB heap quota first leaves
   the test finds the step at which the path is refused, M; then it runs the
   sweep mode, with the waste trigger and the minimum heap size off (so only
   the try-hard and bound rules compact), to 90 % of M, which must succeed,
-  and to 2 M, which must be refused at step M too. Verify mode on.
+  and to 2 M, which must be refused right after a try-hard compaction (the
+  trace shows one) at step M up to the pages' tails: within 1 % of M
+  (SWEEP.md 6.1: the step may differ by page-tail packing, since the sweeps
+  change the order the compaction packs the live objects in; the same step
+  on 64-bit hosts, one step earlier on the 32-bit host build with 32 KB
+  pages for the object path, 2156 against 2157). Verify mode on.
 */
 
 import expect show *
@@ -117,17 +122,18 @@ main args:
         "TOIT_SANDBOX_GC_SWEEP_TRACE": "1",
       }
       steps-reached toit-run source path fits sweep-env --no-refused
-      big := steps-reached toit-run source path 2 * m sweep-env --refused
-      // Refused at the same step: the state after the try-hard compaction is
-      // the compacting collector's.
-      expect-equals m big
+      big := steps-reached toit-run source path 2 * m sweep-env --refused --hard
+      // Refused at the compacting collector's step up to the pages' tails:
+      // the state after the try-hard compaction holds the same live objects,
+      // packed in another order.
+      expect (big - m).abs * 100 <= m
       print "$path: compacting refused at $m; sweeping fits $fits, refused at $big"
   print "sweep-refusal-test OK"
 
 /// Runs the program on [path] for [steps] steps; returns the steps done.
 /// Expects the run refused (an exception, or the container stopped for
 /// want of memory) when [refused], else all steps done.
-steps-reached toit-run/string source/string path/string steps/int env/Map --refused/bool -> int:
+steps-reached toit-run/string source/string path/string steps/int env/Map --refused/bool --hard/bool=false -> int:
   environment := {"TOIT_BYTECODE_FORMAT": "2", "TOIT_V2_UNCHECKED": "0", "TOIT_SANDBOX_GC_VERIFY": "1"}
   env.do: | key value | environment[key] = value
   result := run-process [toit-run, source, path, "$steps"] --timeout-ms=300_000 --environment=environment
@@ -147,4 +153,7 @@ steps-reached toit-run/string source/string path/string steps/int env/Map --refu
     // Sweeps happened in the sandbox (the parent keeps the generational
     // collector with rust-sweep).
     expect (result.output.contains "[rust-sweep] sweep ")
+  if hard:
+    // The refusal came after a try-hard collection, which compacts.
+    expect (result.output.contains "[rust-sweep] compact reason=hard")
   return done

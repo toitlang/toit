@@ -52,6 +52,8 @@
 #     redteam4-{A,B,D,E,F}, redteam5-T,
 #     redteam6-L
 #   redteam4-C                                 host-sdk, host32-build
+#   sandbox32                                  host32-build, host-tests-build
+#   sandbox-4k (builds build/host32-4k)        host-sdk, host-tests-build
 #   ctest-host                                 host-tests-build, layout-check,
 #                                              sandbox-ctests
 #
@@ -62,10 +64,12 @@
 # The builds are those of the serial flow (`make sdk`; `make
 # download-packages`; `ninja -C build/host`; `ninja -C build/host
 # build_test_assets`; the ASan build's `build_tools`; `make TARGET=host32
-# sdk`), the checks are the sections of `verified/check.sh --tests`, each
-# run as `check.sh --only NAME` (check.sh stays the one place that says
-# what is checked: a section it lists that has no place in the graph here
-# stops the gate before anything runs), and `ctest` of the host build.
+# sdk` configured with `check.sh --rust-gc-cmake-options`, and its
+# `build_test_assets`), the checks are the sections of `verified/check.sh
+# --tests`, each run as `check.sh --only NAME` (check.sh stays the one
+# place that says what is checked: a section it lists that has no place in
+# the graph here stops the gate before anything runs), and `ctest` of the
+# host build.
 #
 # Each part logs to LOGS/NAME.log. The summary lists every part with its
 # result (passed, FAILED, skipped, not run: a part it depends on did not
@@ -210,6 +214,12 @@ declare -A DEPS=(
   [redteam4-A-cert]="host-sdk host-tests-build"
   [redteam4-B]="host-sdk asan-build"
   [redteam4-C]="host-sdk host32-build"
+  # The sandbox ctests on the 32-bit build (host32-build); its net tests
+  # need the packages host-tests-build downloads.
+  [sandbox32]="host32-build host-tests-build"
+  # Builds build/host32-4k itself (tools/host-small-pages.sh compiles with
+  # the host SDK).
+  [sandbox-4k]="host-sdk host-tests-build"
   [redteam4-D]="host-sdk asan-build"
   [redteam4-E]="host-sdk asan-build"
   [redteam4-F]="host-sdk asan-build"
@@ -263,13 +273,23 @@ part_asan-build() {
 }
 # `make TARGET=host32 sdk` without its `host-tools` step (ninja build_tools
 # in build/host: done by host-sdk, and it would run a second ninja there
-# beside host-tests-build): configure, `tools-no-cmake`, `version-file`.
+# beside host-tests-build): configure, `tools-no-cmake`, `version-file`;
+# configured with the four proved-collector options (check.sh's
+# RUST_GC_CMAKE_OPTIONS: linked, selected per run with TOIT_SANDBOX_GC;
+# without it the default collector runs, as redteam4-C needs) and with the
+# test assets, for check.sh section sandbox32 (the sandbox ctests on it).
+# The parts that read build/host32 (redteam4-C, sandbox32) write nothing
+# there but sandbox32's `cmake .`, which leaves the binaries alone.
 part_host32-build() {
-  if [ ! -f "$REPO/build/host32/CMakeCache.txt" ]; then
+  local dir="$REPO/build/host32" options
+  if [ ! -f "$dir/CMakeCache.txt" ]; then
     make TARGET=host32 build/host32/CMakeCache.txt || return 1
   fi
-  reconfigure "$REPO/build/host32" \
-    && ninja -C "$REPO/build/host32" build_tools && ninja -C "$REPO/build/host32" build_version_file
+  options="$("$VERIFIED/check.sh" --rust-gc-cmake-options)" || return 1
+  # shellcheck disable=SC2086 # The options are words without spaces.
+  cmake $options "$dir" > /dev/null \
+    && ninja -C "$dir" build_tools && ninja -C "$dir" build_version_file \
+    && ninja -C "$dir" build_test_assets
 }
 # The ctest verified_core_verify (`cargo verus verify` on verified/core) is
 # left out: check.sh section verus-cargo runs the same command (with JSON

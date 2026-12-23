@@ -50,7 +50,9 @@
 #      layout check, the VeriFast proofs of the residual C++
 #      (verified/cxx/annotated) and their device-configuration check, spec
 #      differential tests, the device
-#      library's no-panic check, the Xtensa code-generation check, sandbox ctests, the VM without sandboxes
+#      library's no-panic check, the Xtensa code-generation check, sandbox
+#      ctests (also on the 32-bit host build with the proved collectors, with
+#      32 kB pages and with the devices' 4 kB pages), the VM without sandboxes
 #      (built and tested next to the main build), and (optional, when a
 #      second build exists) the red-team batteries. The residual C++ matrix
 #      runs its fast tier.
@@ -61,8 +63,6 @@
 #      gate): `rust-gc-all`, the whole host ctest suite with the proved
 #      in-place collector for every process (TOIT_SANDBOX_GC=rust-inplace-all)
 #      on a build configured with TOIT_SANDBOX_RUST_GC (--build DIR);
-#      `sandbox-4k`, the sandbox ctests on the 32-bit host build with the
-#      devices' 4 kB pages (TOIT_HOST_SMALL_PAGES), known limits left out;
 #      `proof-stress`, the proofs under other Z3 seeds and crate names
 #      (verified/tools/proof_stress.sh; before the integration branch
 #      advances over core or collector proof changes, and weekly).
@@ -78,6 +78,9 @@
 #
 # Usage: verified/check.sh [--tests] [--slow] [--update-allowlist] [--build DIR]
 #                          [--list] [--only NAME[,NAME...]] [--logs DIR]
+#        verified/check.sh --rust-gc-cmake-options
+# (the last prints the CMake options that link the proved collectors, as
+# sections sandbox32 and sandbox-4k need them, and exits).
 # Exit code is non-zero on any failure. With --only, it is 3 when no
 # section failed but one was skipped (a tool or build it needs is missing).
 
@@ -92,6 +95,11 @@ AUDIT_ARGS=()
 LIST=0
 ONLY=""
 LOGS=""
+# The CMake options that link every proved collector of the hosts
+# (verified/CMakeLists.txt; each selected per run with TOIT_SANDBOX_GC):
+# sections sandbox32 and sandbox-4k run the sandbox ctests with them.
+RUST_GC_CMAKE_OPTIONS=(-DTOIT_SANDBOX_RUST_GC=ON -DTOIT_SANDBOX_RUST_GC_GEN=ON
+                       -DTOIT_SANDBOX_RUST_GC_SWEEP=ON -DTOIT_SANDBOX_RUST_GC_EVACUATE=ON)
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -102,6 +110,7 @@ while [ $# -gt 0 ]; do
     --list) LIST=1 ;;
     --only) shift; ONLY="$1" ;;
     --logs) shift; mkdir -p "$1" && LOGS="$(cd "$1" && pwd)" ;;
+    --rust-gc-cmake-options) echo "${RUST_GC_CMAKE_OPTIONS[*]}"; exit 0 ;;
     -h|--help) sed -n '/^# The gate/,/^# section failed/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -113,12 +122,12 @@ done
 BASE_SECTIONS=(pinned-tools verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table prim-arity no-python counter-access size-writers epoch)
 TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test cadical-pin-self-test pinned-tools-self-test prim-arity-self-test no-python-self-test counter-access-self-test size-writers-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test firmware-config-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
-               sandbox-ctests sandbox-off
+               sandbox-ctests sandbox32 sandbox-4k sandbox-off
                redteam3-heap redteam3-asm
                redteam4-A redteam4-A-cert redteam4-B redteam4-C redteam4-D redteam4-E redteam4-F
                redteam5-T redteam6-L)
 # Sections that run only when named with --only.
-OPT_IN_SECTIONS=(rust-gc-all sandbox-4k proof-stress)
+OPT_IN_SECTIONS=(rust-gc-all proof-stress)
 selected_sections() {
   printf '%s\n' "${BASE_SECTIONS[@]}"
   if [ "$RUN_TESTS" = 1 ]; then
@@ -1187,44 +1196,135 @@ sec_rust_gc_all() {
   fi
 }
 
-# Opt-in (--only sandbox-4k; not part of the gate): the sandbox ctests
-# (tests/sandbox/) on the 32-bit host build with the devices' 4 kB pages
+# Whether the build directory $1 links every proved collector of the hosts
+# (RUST_GC_CMAKE_OPTIONS).
+has_rust_gc_options() {
+  local cache="$1/CMakeCache.txt" v
+  for v in TOIT_SANDBOX_RUST_GC_ENABLED TOIT_SANDBOX_RUST_GC_GEN_ENABLED \
+           TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED; do
+    grep -q "^$v:INTERNAL=ON" "$cache" 2> /dev/null || return 1
+  done
+}
+
+# The sandbox ctests (tests/sandbox/) of the build directory $1, once per
+# collector mode $4...: `default` (no TOIT_SANDBOX_GC: the generational
+# collector for every heap; the rust-gc tests choose their own) or a
+# TOIT_SANDBOX_GC value, run in the verify mode (TOIT_SANDBOX_GC_VERIFY=1).
+# $2 names the section in messages and logs; $3 is a ctest -E regex of
+# tests left out (empty: none). As section sandbox-ctests, it first requires
+# one registered test per tests/sandbox/*-test.toit. Environment:
+# SANDBOX32_JOBS (ctest, default nproc), SANDBOX32_TIMEOUT (seconds for the
+# tests without their own, default 900).
+sandbox_ctests_modes() {
+  local dir="$1" name="$2" exclude="$3"
+  shift 3
+  local on_disk registered mode
+  on_disk=$(ls "$REPO"/tests/sandbox/*-test.toit | wc -l)
+  registered=$(ctest --test-dir "$dir" -N -R '^tests/sandbox/[^ /]*-test\.toit$' \
+    | sed -n 's/^Total Tests: //p')
+  if [ "$on_disk" != "$registered" ]; then
+    fail "$name: $registered registered in $dir, $on_disk tests/sandbox/*-test.toit files"
+  fi
+  for mode in "$@"; do
+    local env=() log="$LOGS/$name-$mode.log" start=$SECONDS
+    [ "$mode" = default ] || env=(TOIT_SANDBOX_GC="$mode" TOIT_SANDBOX_GC_VERIFY=1)
+    if env "${env[@]}" ctest --test-dir "$dir" -R '^tests/sandbox/' ${exclude:+-E "$exclude"} \
+           -j "${SANDBOX32_JOBS:-$(nproc)}" --timeout "${SANDBOX32_TIMEOUT:-900}" --output-on-failure \
+           > "$log" 2>&1; then
+      echo "$name, mode $mode: $(grep -E 'tests passed' "$log") ($((SECONDS - start)) s)"
+    else
+      grep -E '^[0-9]+% tests passed|^[[:space:]]+[0-9]+ - ' "$log"
+      fail "$name: sandbox ctests in $dir, mode $mode (log: $log)"
+    fi
+  done
+}
+
+# The sandbox ctests on the 32-bit host build (build/host32: the gate's
+# 32-bit build, configured with RUST_GC_CMAKE_OPTIONS and built with its
+# test assets by verified/gate.sh part host32-build; by hand: `make
+# TARGET=host32 sdk`, `cmake $(verified/check.sh --rust-gc-cmake-options)
+# build/host32`, `ninja -C build/host32 build_tools build_test_assets`), with
+# the hosts' 32 kB pages: the word size of the devices, every test. Two
+# collector modes, as on the 64-bit host build with these options: the
+# default (the generational collector) and every proved collector for every
+# process with the verify mode (rust-minor-evacuate-all: the proved minor
+# collection, the sweeping and evacuating full collections and the
+# compaction). The rust-gc tests and the other tests that set
+# TOIT_SANDBOX_GC themselves keep theirs. Environment: SANDBOX32_BUILD,
+# SANDBOX32_MODES (default "default rust-minor-evacuate-all"), and those of
+# sandbox_ctests_modes.
+sec_sandbox32() {
+  section "Sandbox ctests on the 32-bit host build with the proved collectors"
+  local dir="${SANDBOX32_BUILD:-$REPO/build/host32}"
+  if ! [ -f "$dir/CTestTestfile.cmake" ] || ! [ -x "$dir/sdk/bin/toit" ]; then
+    skip "no configured 32-bit build with an SDK in $dir (make TARGET=host32 sdk)"
+    return
+  fi
+  if ! has_rust_gc_options "$dir"; then
+    skip "$dir does not link the proved collectors (cmake $(echo "${RUST_GC_CMAKE_OPTIONS[*]}") $dir; verified/gate.sh part host32-build)"
+    return
+  fi
+  if ! grep -q '^CMAKE_TOOLCHAIN_FILE:.*host32\.cmake$' "$dir/CMakeCache.txt"; then
+    fail "$dir is not a 32-bit build (toolchains/host32.cmake)"
+    return
+  fi
+  # Registers tests added since the last configuration (file(GLOB)); the
+  # binaries stay as they are (section redteam4-C may run them meanwhile).
+  if ! (flock "$dir/.check-build.lock" cmake "$dir" > "$LOGS/sandbox32-cmake.log" 2>&1); then
+    tail -20 "$LOGS/sandbox32-cmake.log"
+    fail "sandbox32: reconfiguring $dir"
+    return
+  fi
+  local modes
+  read -r -a modes <<< "${SANDBOX32_MODES:-default rust-minor-evacuate-all}"
+  sandbox_ctests_modes "$dir" sandbox32 "" "${modes[@]}"
+}
+
+# The sandbox ctests on the 32-bit host build with the devices' 4 kB pages
 # (TOIT_HOST_SMALL_PAGES, tools/host-small-pages.sh), the host build closest
 # to a device: word width, page size, the largest heap object (byte arrays
 # above about 4 KB are external, and a send transfers their buffer), stack
-# growth. The build is SANDBOX_4K_BUILD (default build/host32-4k), configured
-# by tools/host-small-pages.sh (with or without TOIT_SANDBOX_RUST_GC; the
-# collector is selected at run time, TOIT_SANDBOX_GC); this section builds
-# it (needs the host SDK of $BUILD_DIR) and runs the tests. Known limits of
-# the configuration, left out (SANDBOX_4K_EXCLUDE replaces the list): a
-# stack in one 4 kB page holds about 140 frames of a simple recursion, as on
-# a device, and these tests recurse deeper (STACK_OVERFLOW): scheduler-
-# starvation-test (recursion 300), cli/finally-records-* (300 deep in
-# finally code), cli/try-tokens-* (non-local returns through 40 nested
-# blocks). Environment: SANDBOX_4K_JOBS (ninja and ctest, default nproc).
-SANDBOX_4K_EXCLUDE_DEFAULT='^tests/sandbox/(scheduler-starvation-test\.toit|cli/finally-records-(source|snapshot)|cli/try-tokens-(source|snapshot))$'
+# growth. The build is SANDBOX_4K_BUILD (default build/host32-4k); this
+# section configures it with RUST_GC_CMAKE_OPTIONS (also an existing one),
+# builds it (needs the host SDK of $BUILD_DIR) and runs the tests in the
+# devices' two collector modes: the default (the generational collector:
+# Kconfig TOIT_SANDBOX_RUST_GC off) and the proved in-place collector for
+# the sandboxed heaps (TOIT_SANDBOX_GC=rust-inplace: Kconfig
+# TOIT_SANDBOX_RUST_GC on), with the verify mode. A stack in one 4 kB page
+# holds about 140 frames of a simple recursion, as on a device: the tests
+# that recurse deeper scale their depths here (tests/sandbox/CMakeLists.txt,
+# SANDBOX_DEPTH_PERCENT), so no test is left out by default
+# (SANDBOX_4K_EXCLUDE: a ctest -E regex of tests to leave out). Environment:
+# SANDBOX_4K_JOBS (ninja, default nproc), SANDBOX_4K_MODES (default
+# "default rust-inplace"), and those of sandbox_ctests_modes.
+SANDBOX_4K_EXCLUDE_DEFAULT=''
 sec_sandbox_4k() {
   section "Sandbox ctests on the 32-bit host build with 4 kB pages (TOIT_HOST_SMALL_PAGES)"
   local dir="${SANDBOX_4K_BUILD:-$REPO/build/host32-4k}"
-  if ! [ -f "$dir/CMakeCache.txt" ] || ! grep -q '^TOIT_HOST_SMALL_PAGES:BOOL=ON' "$dir/CMakeCache.txt"; then
-    skip "no build configured with TOIT_HOST_SMALL_PAGES in $dir (BUILD_DIR=$dir tools/host-small-pages.sh --build-only)"
+  if [ -f "$dir/CMakeCache.txt" ] && ! grep -q '^TOIT_HOST_SMALL_PAGES:BOOL=ON' "$dir/CMakeCache.txt"; then
+    fail "$dir is configured without TOIT_HOST_SMALL_PAGES"
     return
   fi
   if ! [ -x "$BUILD_DIR/sdk/bin/toit" ]; then
     skip "no host SDK in $BUILD_DIR (tools/host-small-pages.sh compiles with it)"
     return
   fi
-  local jobs="${SANDBOX_4K_JOBS:-$(nproc)}"
-  if ! BUILD_DIR="$dir" flock "$dir/.check-build.lock" "$REPO/tools/host-small-pages.sh" --build-only --jobs "$jobs" \
-         > "$LOGS/sandbox-4k-build.log" 2>&1; then
+  local jobs="${SANDBOX_4K_JOBS:-$(nproc)}" options=() o
+  for o in "${RUST_GC_CMAKE_OPTIONS[@]}"; do options+=(--cmake-option "$o"); done
+  mkdir -p "$dir"
+  if ! BUILD_DIR="$dir" flock "$dir/.check-build.lock" "$REPO/tools/host-small-pages.sh" --build-only \
+         --jobs "$jobs" "${options[@]}" > "$LOGS/sandbox-4k-build.log" 2>&1; then
     grep -E 'error|FAILED' "$LOGS/sandbox-4k-build.log" | head -20
     fail "sandbox-4k: building $dir"
     return
   fi
-  if ! ctest --test-dir "$dir" -R '^tests/sandbox/' -E "${SANDBOX_4K_EXCLUDE:-$SANDBOX_4K_EXCLUDE_DEFAULT}" \
-         -j "$jobs" --output-on-failure; then
-    fail "sandbox ctests on $dir (4 kB pages)"
+  if ! has_rust_gc_options "$dir"; then
+    fail "sandbox-4k: $dir does not link the proved collectors after configuring"
+    return
   fi
+  local modes
+  read -r -a modes <<< "${SANDBOX_4K_MODES:-default rust-inplace}"
+  sandbox_ctests_modes "$dir" sandbox-4k "${SANDBOX_4K_EXCLUDE-$SANDBOX_4K_EXCLUDE_DEFAULT}" "${modes[@]}"
 }
 
 # The VM without sandboxes (CMake TOIT_SANDBOX=OFF: the configuration of a

@@ -15,7 +15,20 @@ import monitor
 
 log := []
 
-main:
+// The recursion depths of the deep cases, in percent of their full depth:
+// the argument --depth-percent=N, if any (100 by default; tests/
+// CMakeLists.txt gives the test "foo bar gee"). tests/sandbox/CMakeLists.txt
+// passes 20 on the 32-bit host build with 4 kB pages, whose stack (one
+// page) holds about 140 frames of a simple recursion.
+depth-percent_ /int := 100
+
+scaled n/int -> int:
+  return n * depth-percent_ / 100
+
+main args:
+  args.do: | arg/string |
+    if arg.starts-with "--depth-percent=":
+      depth-percent_ = int.parse arg[16..]
   test-normal-completion
   test-deep-exception
   test-deep-non-local-return
@@ -66,10 +79,11 @@ nest-throw n/int:
 
 test-deep-exception:
   log.clear
-  e := catch: nest-throw 50
+  n := scaled 50
+  e := catch: nest-throw n
   expect-equals "deep" e
-  expect-equals 51 log.size
-  51.repeat: expect-equals it log[it]
+  expect-equals n + 1 log.size
+  (n + 1).repeat: expect-equals it log[it]
 
 // --- A non-local return through many finally codes (nested blocks). ---
 
@@ -83,14 +97,14 @@ nest-return n/int [block] -> int:
   unreachable
 
 through-many -> int:
-  nest-return 40: return 99
+  nest-return (scaled 40): return 99
   return -1
 
 test-deep-non-local-return:
   log.clear
   expect-equals 99 through-many
-  expect-equals 41 log.size
-  41.repeat: expect-equals it log[it]
+  expect-equals (scaled 40) + 1 log.size
+  ((scaled 40) + 1).repeat: expect-equals it log[it]
 
 // --- A non-local branch (break out of a loop from a block) through finally. ---
 
@@ -273,9 +287,9 @@ heavy level/int -> int:
       if level > 0: return heavy level - 1
       return 100
     finally:
-      d := deep 500
+      d := deep (scaled 500)
       list := List 2000: it
-      if d != 500 or list.size != 2000: throw "bad"
+      if d != (scaled 500) or list.size != 2000: throw "bad"
   return -1
 
 test-heavy-finally:
@@ -286,7 +300,7 @@ test-heavy-finally:
     try:
       throw "kept"
     finally:
-      expect-equals 400 (deep 400)
+      expect-equals (scaled 400) (deep (scaled 400))
   expect-equals "kept" e
   // A stack overflow inside finally code unwinds from there: it replaces
   // the pending exception (as an exception the finally code throws).

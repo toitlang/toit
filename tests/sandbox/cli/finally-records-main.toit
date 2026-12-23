@@ -8,6 +8,15 @@
 // 17-finally-records.md): it must survive calls, stack growth, GC and task
 // switches, and nested try/finally inside finally code.
 
+// The recursion depths, in percent of their full depth: the argument
+// --depth-percent=N, if any (100 by default). tests/sandbox/CMakeLists.txt
+// passes 20 on the 32-bit host build with 4 kB pages, whose stack (one
+// page) holds about 140 frames of a simple recursion.
+depth-percent_ /int := 100
+
+scaled n/int -> int:
+  return n * depth-percent_ / 100
+
 deep n/int -> int:
   if n == 0: return 0
   return 1 + (deep n - 1)
@@ -21,10 +30,10 @@ nested level/int -> int:
         return nested level - 1
       return 100
     finally:
-      d := deep 300
+      d := deep (scaled 300)
       yield
       list := List 1000: it
-      if d != 300 or list.size != 1000: throw "bad"
+      if d != (scaled 300) or list.size != 1000: throw "bad"
   return -1
 
 thrower level/int:
@@ -33,7 +42,7 @@ thrower level/int:
     thrower level - 1
   finally:
     yield
-    deep 200
+    deep (scaled 200)
 
 log := []
 
@@ -63,7 +72,10 @@ loop-break-out-of-finally n/int -> int:
       continue
   return count
 
-main:
+main args:
+  args.do: | arg/string |
+    if arg.starts-with "--depth-percent=":
+      depth-percent_ = int.parse arg[16..]
   results := []
   done := 0
   3.repeat: | t |

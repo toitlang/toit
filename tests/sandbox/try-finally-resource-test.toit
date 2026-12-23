@@ -98,12 +98,18 @@ sweep-quota -> none:
   for n := 0; n <= 40; n++:
     for wide := 0; wide <= 24; wide += 3:
       // Fill the heap to the quota, so that the stack can't grow, then
-      // run the idiom.
-      filler := []
+      // run the idiom. Until the filler is released nothing may allocate
+      // outside a catch: at the quota an allocation throws OUT_OF_MEMORY,
+      // and outside a catch that ends the test. Whether a small object
+      // still fits after the fill depends on the word size and the page
+      // layout (the list literal `filler = []` that was here failed on the
+      // 32-bit host build with 32 KB pages), so the filler is released by
+      // storing null.
+      filler/List? := []
       [4_000, 256, 16].do: | size/int |
         catch:
           while true: filler.add (ByteArray size)
       exception := attempt n wide
-      filler = []
+      filler = null
       if exception != null: failed++
   expect failed > 0
