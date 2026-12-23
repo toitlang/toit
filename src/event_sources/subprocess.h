@@ -15,6 +15,8 @@
 
 #pragma once
 
+#include <pthread.h>
+
 #include "../resource.h"
 #include "../os.h"
 
@@ -68,6 +70,8 @@ class SubprocessEventSource : public EventSource, public Thread {
   ConditionVariable* subprocess_waits_changed_;
   bool running_;
   bool stop_;
+  bool stopped_;
+  pthread_t thread_;  // Valid once running_ is set.
 };
 
 } // namespace toit
