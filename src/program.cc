@@ -46,7 +46,8 @@ void Program::write(SnapshotWriter* st) {
   }
   st->write_cardinal(ENTRY_POINTS_COUNT);
   for (int i = 0; i < ENTRY_POINTS_COUNT; i++) {
-    st->write_cardinal(entry_point_indexes_[i]);
+    // The value might be one negative value -1 so we adjust it with +1 to make it a cardinal.
+    st->write_cardinal(entry_point_indexes_[i] + 1);
   }
   st->write_external_list_uint16(class_check_ids);
   st->write_external_list_uint16(interface_check_offsets);
@@ -91,7 +92,8 @@ void Program::read(SnapshotReader* st) {
   uword nof_entry_points = st->read_cardinal();
   if (nof_entry_points != ENTRY_POINTS_COUNT) st->fail("invalid entry point count");
   for (int i = 0; i < ENTRY_POINTS_COUNT; i++) {
-    entry_point_indexes_[i] = st->read_cardinal();
+    // The read value must be readjusted with -1.
+    entry_point_indexes_[i] = st->read_cardinal() - 1;
   }
   class_check_ids = st->read_external_list_uint16();
   interface_check_offsets = st->read_external_list_uint16();
