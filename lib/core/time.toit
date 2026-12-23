@@ -673,33 +673,29 @@ class TimeInfo:
     m += this.m
     s += this.s
     ns += this.ns
-    new-time := Time.local-or-utc_
-          years
-          months
-          days
-          h
-          m
-          s
-          --ms=ms
-          --us=us
-          --ns=ns
-          --is-utc=is-utc
-    return TimeInfo.__ new-time --is-utc=is-utc
+    return with_ years months days h m s --ms=ms --us=us --ns=ns --dst=null
 
-  /** Creates a new $TimeInfo with the given parameters updated. */
+  /**
+  Creates a new $TimeInfo with the given parameters updated.
+
+  If the new time is ambiguous, because the clock is set back at the end of
+    daylight saving, then $dst selects one of the two times. If $dst is null,
+    uses the time that has the same $is-dst as this instance. See
+    $(Time.local --year --month --day --h --m --s --ms --us --ns --dst).
+  */
   with --year/int=year --month/int=month --day/int=day --h/int=h --m/int=m --s/int=s --ns/int=ns --dst/bool?=null -> TimeInfo:
-    new-time := Time.local-or-utc_
-          year
-          month
-          day
-          h
-          m
-          s
-          --ms=0
-          --us=0
-          --ns=ns
-          --is-utc=is-utc
-          --dst=dst
+    return with_ year month day h m s --ms=0 --us=0 --ns=ns --dst=dst
+
+  with_ year/int month/int day/int h/int m/int s/int --ms/int --us/int --ns/int --dst/bool? -> TimeInfo:
+    if not is-utc and dst == null:
+      // Without a hint, the system is free to choose either time for an
+      // ambiguous time, which could move the time by an hour. Try to stay on the
+      // side of this instance. If the result isn't on that side, then the hint
+      // was wrong, and the time isn't ambiguous.
+      new-time := Time.local-or-utc_ year month day h m s --ms=ms --us=us --ns=ns --no-is-utc --dst=is-dst
+      result := TimeInfo.__ new-time --no-is-utc
+      if result.is-dst == is-dst: return result
+    new-time := Time.local-or-utc_ year month day h m s --ms=ms --us=us --ns=ns --is-utc=is-utc --dst=dst
     return TimeInfo.__ new-time --is-utc=is-utc
 
   /**
@@ -719,14 +715,14 @@ class TimeInfo:
         if fraction[i] != '0':
           fraction = fraction[..i + 1]
           break
-    return "$(year)-$(%02d month)-$(%02d day)T$(%02d h):$(%02d m):$(%02d s)$fraction$(is-utc ? "Z" : "")"
+    return "$(%04d year)-$(%02d month)-$(%02d day)T$(%02d h):$(%02d m):$(%02d s)$fraction$(is-utc ? "Z" : "")"
 
   /**
   Converts this instance to a date string of the form 'yyyy-mm-dd'.
   Hours, minutes and seconds are ignored.
   */
   to-iso-date-string -> string:
-    return "$year-$(%02d month)-$(%02d day)"
+    return "$(%04d year)-$(%02d month)-$(%02d day)"
 
   /** See $super. */
   stringify -> string:
