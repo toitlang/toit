@@ -61,6 +61,24 @@ static ResourcePool<int, kInvalidEthernet> ethernet_pool(
     0
 );
 
+// Releases everything that belongs to an installed driver.
+// Errors don't stop the clean-up, as nothing better can be done about them.
+static void uninstall_driver(int id, esp_eth_mac_t* mac, esp_eth_phy_t* phy,
+                             esp_netif_t* netif, esp_eth_handle_t eth_handle,
+                             esp_eth_netif_glue_handle_t netif_glue) {
+  // The driver counts the glue as a user, and can't be uninstalled before the
+  // glue is gone.
+  if (netif_glue) esp_eth_del_netif_glue(netif_glue);
+  esp_err_t err = esp_eth_driver_uninstall(eth_handle);
+  if (err != ESP_OK) {
+    ets_printf("[ethernet] uninstalling the driver failed: %s\n", esp_err_to_name(err));
+  }
+  esp_netif_destroy(netif);
+  ethernet_pool.put(id);
+  phy->del(phy);
+  mac->del(mac);
+}
+
 class EthernetResourceGroup : public ResourceGroup {
  public:
   TAG(EthernetResourceGroup);
@@ -81,13 +99,13 @@ class EthernetResourceGroup : public ResourceGroup {
   }
 
   ~EthernetResourceGroup() {
-    ESP_ERROR_CHECK(esp_eth_stop(eth_handle_));
-    ESP_ERROR_CHECK(esp_eth_del_netif_glue(netif_glue_));
-    ESP_ERROR_CHECK(esp_eth_driver_uninstall(eth_handle_));
-    esp_netif_destroy(netif_);
-    ethernet_pool.put(id_);
-    phy_->del(phy_);
-    mac_->del(mac_);
+    // Fails with ESP_ERR_INVALID_STATE if the driver was never started, for
+    // example because the task was canceled before it could connect.
+    esp_err_t err = esp_eth_stop(eth_handle_);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+      ets_printf("[ethernet] stopping the driver failed: %s\n", esp_err_to_name(err));
+    }
+    uninstall_driver(id_, mac_, phy_, netif_, eth_handle_, netif_glue_);
     owned_pins_.release();
   }
 
@@ -270,26 +288,21 @@ PRIMITIVE(init) {
   }
 
   esp_eth_netif_glue_handle_t netif_glue = esp_eth_new_netif_glue(eth_handle);
+  if (!netif_glue) {
+    uninstall_driver(id, mac, phy, netif, eth_handle, netif_glue);
+    FAIL(MALLOC_FAILED);
+  }
   // Attach Ethernet driver to TCP/IP stack.
   err = esp_netif_attach(netif, netif_glue);
   if (err != ESP_OK) {
-    ethernet_pool.put(id);
-    esp_netif_destroy(netif);
-    ESP_ERROR_CHECK(esp_eth_driver_uninstall(eth_handle));
-    phy->del(phy);
-    mac->del(mac);
+    uninstall_driver(id, mac, phy, netif, eth_handle, netif_glue);
     return Primitive::os_error(err, process);
   }
 
   EthernetResourceGroup* resource_group = _new EthernetResourceGroup(
     process, SystemEventSource::instance(), id, mac, phy, netif, eth_handle, netif_glue);
   if (!resource_group) {
-    ethernet_pool.put(id);
-    esp_netif_destroy(netif);
-    ESP_ERROR_CHECK(esp_eth_del_netif_glue(netif_glue));
-    ESP_ERROR_CHECK(esp_eth_driver_uninstall(eth_handle));
-    phy->del(phy);
-    mac->del(mac);
+    uninstall_driver(id, mac, phy, netif, eth_handle, netif_glue);
     FAIL(MALLOC_FAILED);
   }
 
@@ -389,30 +402,29 @@ PRIMITIVE(init_spi) {
   }
 
   uint8 mac_addr[6];
-  ESP_ERROR_CHECK(esp_read_mac(mac_addr, ESP_MAC_ETH));
-  ESP_ERROR_CHECK(esp_eth_ioctl(eth_handle, ETH_CMD_S_MAC_ADDR, mac_addr));
+  err = esp_read_mac(mac_addr, ESP_MAC_ETH);
+  if (err == ESP_OK) err = esp_eth_ioctl(eth_handle, ETH_CMD_S_MAC_ADDR, mac_addr);
+  if (err != ESP_OK) {
+    uninstall_driver(id, mac, phy, netif, eth_handle, null);
+    return Primitive::os_error(err, process);
+  }
 
   esp_eth_netif_glue_handle_t netif_glue = esp_eth_new_netif_glue(eth_handle);
+  if (!netif_glue) {
+    uninstall_driver(id, mac, phy, netif, eth_handle, netif_glue);
+    FAIL(MALLOC_FAILED);
+  }
   // Attach Ethernet driver to TCP/IP stack.
   err = esp_netif_attach(netif, netif_glue);
   if (err != ESP_OK) {
-    ethernet_pool.put(id);
-    esp_netif_destroy(netif);
-    ESP_ERROR_CHECK(esp_eth_driver_uninstall(eth_handle));
-    phy->del(phy);
-    mac->del(mac);
+    uninstall_driver(id, mac, phy, netif, eth_handle, netif_glue);
     return Primitive::os_error(err, process);
   }
 
   EthernetResourceGroup* resource_group = _new EthernetResourceGroup(
       process, SystemEventSource::instance(), id, mac, phy, netif, eth_handle, netif_glue);
   if (!resource_group) {
-    ethernet_pool.put(id);
-    esp_netif_destroy(netif);
-    ESP_ERROR_CHECK(esp_eth_del_netif_glue(netif_glue));
-    ESP_ERROR_CHECK(esp_eth_driver_uninstall(eth_handle));
-    phy->del(phy);
-    mac->del(mac);
+    uninstall_driver(id, mac, phy, netif, eth_handle, netif_glue);
     FAIL(MALLOC_FAILED);
   }
 
