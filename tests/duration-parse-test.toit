@@ -31,6 +31,15 @@ TESTS ::= [
   ["1m ", Duration --m=1],
   ["1 h 3 m 2 s ", Duration --h=1 --m=3 --s=2],
   [" - 1 us 1 0 ns", -(Duration --us=1 --ns=10)],
+  ["0.123456789s", Duration --ns=123_456_789],
+  ["1. 0 5 s", Duration --s=1 --ms=50],
+  // Digits below a nanosecond are ignored.
+  ["0.1234567899s", Duration --ns=123_456_789],
+  ["0.12345678901s", Duration --ns=123_456_789],
+  ["-2.12345678901234567890123456789s", -(Duration --s=2 --ns=123_456_789)],
+  ["1.00000000000000000000000000000000000000000000000000000000000000001s", Duration --s=1],
+  ["3.33333333333333333333ms", Duration --ns=3_333_333],
+  ["3.33333333333333333333us", Duration --ns=3_333],
 ]
 
 DUPLICATE-UNIT ::= "DUPLICATE_UNIT"
