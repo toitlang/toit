@@ -95,7 +95,9 @@ class Container extends ServiceResourceProxy:
   close -> none:
     // Make sure anyone waiting for the result now or in the future
     // knows that we got closed before getting an exit code.
-    if not result_.has-value: result_.set null
+    // Must also work in a canceled task, or the resource stays open.
+    critical-do --no-respect-deadline:
+      if not result_.has-value: result_.set null
     super
 
   stop -> int:

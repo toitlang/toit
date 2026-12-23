@@ -16,6 +16,7 @@ main arguments:
 
   test-images
   test-start
+  test-close-canceled
   test-background-state-changed
 
 test-images:
@@ -60,6 +61,18 @@ test-start:
   with-timeout --ms=5_000: while not lambda4-called: sleep --ms=50
   expect-equals 0 lambda4-value
   expect-equals 0 sub4.wait
+
+/** Closing a container must also work in a task that is canceled. */
+test-close-canceled:
+  sub := containers.start containers.current {:}
+  done := monitor.Latch
+  task::
+    Task.current.cancel
+    sub.close
+    critical-do: done.set true
+  with-timeout --ms=5_000: done.get
+  expect sub.is-closed
+  expect-throw "CLOSED": sub.wait
 
 test-background-state-changed:
   channel := monitor.Channel 1
