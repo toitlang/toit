@@ -282,8 +282,11 @@ class BleCallbackScope {
 
   // Requests a global GC.
   // A callback is on a different thread and is thus allowed to request a multi-process GC.
+  // The collection runs on a scheduler thread (the NimBLE host task's
+  // stack is small) while this thread waits, holding the BLE lock; the
+  // wait is bounded (Scheduler::gc_on_scheduler_thread).
   void gc() const {
-    VM::current()->scheduler()->gc(null, /* malloc_failed = */ true, /* try_hard = */ true);
+    VM::current()->scheduler()->gc_on_scheduler_thread();
   }
 
   Locker locker;
