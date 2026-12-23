@@ -642,11 +642,11 @@ review instead of his approval; reports under
 `opentoit-sandbox-artifacts/`: `trusted-review/`, `trusted-review-2/`,
 `trusted-review-3/`, `trusted-review-mutator/`, `trusted-review-package/`,
 `trusted-review-aging/` (aging), `review-consolidated-3/`,
-`review-pending-edits/`, `review-in-force/`). The wording below is that of the reviewed owner
-document (`trusted-texts-for-approval/README-current.md` sections 2 and 3,
-with PENDING-EDITS applied), its optional parts in force: the aging
-sentences (with `TOIT_SANDBOX_GC_AGE_PCT` > 0) and the combined modes'
-sentences (the `rust-minor-sweep[-all]` and `rust-minor-evacuate[-all]`
+`review-pending-edits/`, `review-in-force/`, `review-split-promotion/`). The wording below is that
+of the reviewed owner document (`trusted-texts-for-approval/README-current.md` sections 2 and 3,
+with PENDING-EDITS applied), its optional parts in force: the aging sentences (with
+`TOIT_SANDBOX_GC_AGE_PCT` > 0), the split sentences (with `TOIT_SANDBOX_GC_SPLIT` > 0) and the
+combined modes' sentences (the `rust-minor-sweep[-all]` and `rust-minor-evacuate[-all]`
 selections). T1 is the postcondition of the `external_body` function
 `entry::derive_minor` (the crate's second derivation point, its body
 `assume_new`s like `derive`'s) and its doc comment word for word
@@ -690,9 +690,10 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 > or `rust-minor-evacuate-all` selects every heap), which also
 > rests on the named hypotheses H-ROOTS-T (E1-E5, below) and H-CARDS-T (E7). It hands over a
 > process heap whose pages are split into the young pages (`ftab`, `nf >= 1` pages: the pages the
-> heap took since the last collection that ran, the fresh page that collection kept among them if
-> it kept one and, when the last collection that ran was a minor collection that kept
-> its page young, that page, in address order) and the old pages (`otab`, `no` pages, in the
+> heap took since the last collection that ran, the fresh page that collection kept among them if it
+> kept one and, when the last collection that ran was a minor collection that kept its page young
+> (with aging) or its last kept page young (with the split rule, `TOIT_SANDBOX_GC_SPLIT` > 0), that
+> page, in address order) and the old pages (`otab`, `no` pages, in the
 > protocol's order), and exclusive access to every word described below for the duration of the
 > call. Its postcondition is `gmin::minor_collect`'s precondition but for two parts that the
 > verified `entry::collect_minor` establishes before it calls `minor_collect` (Verus checks the
@@ -751,8 +752,13 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 >     their count or their byte total [model-checked: `gen-glue-age`, group `aging_old` (LP64
 >     0/470, ILP32 0/471, all six groups); reviewed: before `rust_gen_age`, `collect_minor` only
 >     grows the record arrays (`rust_gen_old_reserve` may move the two arrays, copying their
->     entries: `gen-glue-old-reserve`, LP64 0/300, ILP32 0/301), and it returns right after an
->     aging one] (T2; [model-checked: `gen-glue-relink` after a minor collection, `gen-glue-full`
+>     entries: `gen-glue-old-reserve`, LP64 0/300, ILP32 0/301), and it returns right after an aging
+>     one]; when it was a minor collection with the split rule, the old pages are those it was
+>     handed, unchanged and in their order, with their used words, then its kept pages `0 .. tn - 2`
+>     in table order with their new tops as used words [model-checked: `gen-glue-split`, group
+>     `split_old` (LP64 0/538, ILP32 0/546); reviewed: before `rust_gen_split`, `collect_minor` only
+>     grows the record arrays, and it returns right after a split one] (T2; [model-checked:
+>     `gen-glue-relink` after a minor collection, `gen-glue-full`
 >     after a full one]); since then allocation took young pages (the tail of a page kept
 >     young included), with two exceptions, in both of which no minor collection runs: (a)
 >     generations off (the last collection left the old space under `TOIT_SANDBOX_GC_GEN_MIN_KB`,
@@ -797,7 +803,9 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 >     pages alone, with their used words, objects, places and sizes, and the words between objects
 >     as after the write-back: `gage::theorem_old_tiled_aging` [proved]; in the debug configuration
 >     of (ii) the verify walk after the write-back may shrink the running stack; the tiling then
->     rests on (ii)'s argument, not on this theorem); `tiling::lemma_kept_otiled` after a
+>     rests on (ii)'s argument, not on this theorem) (after a minor collection with the split rule,
+>     the old pages then kept pages `0 .. tn - 2`: `gpart::lemma_split_after` (`split_old_all`)
+>     [proved]); `tiling::lemma_kept_otiled` after a
 >     compacting full one; after a sweeping full collection
 >     `gsweep::theorem_sw_next_minor`, after an evacuating one `gsweep::theorem_ev_next_minor`
 >     (the old pages any selection of the table's pages that contains every page with a non-zero
@@ -811,7 +819,8 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 >     theorems' tiling (`gmut::theorem_minor_chain` after a minor collection;
 >     `gnext::theorem_chain_after_compaction`, `theorem_chain_after_sweep`,
 >     `theorem_chain_after_evacuation` after a full one; `gmut::
->     theorem_minor_chain_aging` after an aging one); carried into this derivation's numbering
+>     theorem_minor_chain_aging` after an aging one, `gpart::theorem_minor_chain_split` after a
+>     split one); carried into this derivation's numbering
 >     of objects by `gnext::theorem_next_derivation`; reviewed: that the VM's steps are such steps,
 >     and that this derivation and the chain's last state describe the same memory
 >     (`gnext::embeds`)]. These change and the tiling does not read them: the header's finalizer
@@ -833,9 +842,12 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 >     freed words with one-word fillers and moves no header, and the derivation takes the stack as
 >     it is at the call [reviewed; that configuration cannot run today, so this exception is
 >     untested]. (iii) The C++ hands the old pages over in the protocol's order (the previous old
->     pages, then the kept young pages in table order (with aging: the previous old pages
->     only)) with the used words the collection returned (with aging: those it was
->     handed, unchanged [model-checked: `gen-glue-age`, group `aging_old`]) [model-checked:
+>     pages, then the kept young pages in table order (with aging: the previous old pages only; with
+>     the split rule: the previous old pages, then the kept young pages but the last)) with the used
+>     words the collection returned (with aging: those it was handed, unchanged [model-checked:
+>     `gen-glue-age`, group `aging_old`]; with the split rule: those it was handed, then the new
+>     tops of the promoted pages [model-checked: `gen-glue-split` (LP64 0/538, ILP32 0/546), group
+>     `split_old`]) [model-checked:
 >     `gen-glue-relink`, `gen-glue-full`, `gen-glue-old-tables`; checked: the old prefix].
 > - **E7, the remembered-set invariant** `rs_ok_but(h, rem_bytes(ol, cp), x)` for the running
 >   stack `x`: every old object other than `x` holding a reference to a young object in a
@@ -892,7 +904,20 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 >     `gmut::theorem_minor_chain_aging`, for runs of `gmut::vstep`; in this derivation's numbering
 >     by `gnext::theorem_next_derivation`]; [tested: the verify mode checks this invariant, the
 >     running stack included, after every minor collection that kept its page young
->     (`verify_minor_aged`)];
+>     (`verify_minor_aged`)]; or, after a minor collection with the split rule, the young objects
+>     were the survivors on the page kept young (and objects allocated since): the collection
+>     changes no old object's abstract words, so an old object that refers to one of them after the
+>     collection held a young reference at the card scan, in a slot the card scan gathered
+>     (`gage::theorem_aging_remembered`), and its header's card was non-zero in the card bytes the
+>     scan read; the glue left every card byte of that slot's page as it was (T2: the keep test); a
+>     promoted survivor that refers to one lies on a promoted page, all of whose card bytes the glue
+>     set (T2); the steps since kept the invariant, so that it holds at the next minor collection,
+>     and after `grun::mark_running` `minor_collect`'s `rs_ok` holds, and the old pages (the
+>     promoted ones included) stay tiled [proved: `gpart::theorem_minor_chain_split`, for runs of
+>     `gmut::vstep`; in this derivation's numbering `gpart::theorem_minor_chain_split_next`];
+>     [tested: the verify mode checks this invariant, the running stack included, the promoted
+>     pages' card bytes and the page list after every minor collection with the split rule
+>     (`verify_minor_split`; ctests `minor-test.toit-*-split-*`)];
 >   - objects allocated since are young, or lie in an old page's tail while no minor collection
 >     may run (E6, `old_ok`), so a new object needs no mark;
 >   - every store of a reference into an existing object since went through a barrier that marks
@@ -912,7 +937,8 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 >       (`gnext::lemma_cards01`, `gnext::lemma_vstep_ones`), and every writer of a card byte
 >       writes 0 or 1 [reviewed: the core's barrier and `set_word` write `NEW_SPACE_POINTERS`,
 >       which the layout check ties to the C++ constant; `GcMetadata::insert_into_remembered_set`
->       writes `NEW_SPACE_POINTERS`; `mark_running` writes 1; the clearing writes
+>       writes `NEW_SPACE_POINTERS`; `mark_running` writes 1; with the split rule
+>       `rust_gen_set_cards` writes `NEW_SPACE_POINTERS` on the promoted pages; the clearing writes
 >       `NO_NEW_SPACE_POINTERS` (0); a new card table is zero pages; also the default C++
 >       collectors' scavenge and mark-sweep (1 and 0), which never run on these heaps]; that the
 >       type invariant
@@ -1040,9 +1066,23 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 >   and no reopened tail (there is no fresh page; in the stress test mode,
 >   `TOIT_SANDBOX_GC_STRESS`, `copying_cut_window` may cut the limit within the page); the other
 >   young pages freed, each exactly once, the kept page not; otherwise nothing of this happens and
->   the text without aging applies [model-checked: `gen-glue-age` (LP64 0/470, ILP32 0/471; up to
+>   the split rule's sentence or, when it does not apply either, the text without aging applies
+>   [model-checked: `gen-glue-age` (LP64 0/470, ILP32 0/471; up to
 >   2 old and 3 young pages), groups `aging_when`, `aging_relink`, `aging_window`, `aging_old`];
->   the next sentence and its jobs apply without aging only; without a fresh page it closes
+>   With the split rule (`TOIT_SANDBOX_GC_SPLIT` = X > 0), when aging does not keep the page and the
+>   last kept page's new top is below X % of a page (X capped at 100; any `tn >= 1`), kept pages `0
+>   .. tn - 2` become old pages as without aging (appended to the old records after the old ones, in
+>   table order, with their new tops as used words, the old pages' byte total grown by those tops)
+>   and kept page `tn - 1` stays young as with aging: the page list is the old pages, unchanged and
+>   in their order, then kept pages `0 .. tn - 2` in table order, then kept page `tn - 1`; the
+>   allocation window over it from its new top to its end, with no current chunk and no reopened
+>   tail (there is no fresh page; in the stress test mode `copying_cut_window` may cut the limit
+>   within the page); the young pages from `tn` on are freed, each exactly once, no kept page; the
+>   heap gains no page [model-checked: `gen-glue-split` (LP64 0/538, ILP32 0/546, ILP32-4k 0/546; up
+>   to 2 old pages in either protocol order and 3 young pages), groups `split_when`, `split_relink`,
+>   `split_old`, `split_window`] [reviewed: `collect_minor` decides aging first, then the split,
+>   with the same predicates]; the next sentence and its jobs apply without aging and without the
+>   split rule only; without a fresh page it closes
 >   the allocation window at the last old page's top, so that the next allocation takes a new
 >   page in `copying_allocate_slow`, where the heap's limit and the sandbox floor apply; when
 >   that page is not taken (`max_external_allocation()` below a page (on hosts also the test
@@ -1055,27 +1095,57 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 >   `heap-quota-rust-gen-grow` (LP64, ILP32, ILP32-4k, ILP32-esp32, ILP32-abi; without
 >   `TOIT_SANDBOX_RUST_GC_EXPERIMENT`; from H-GEN-FRESH states), mutants
 >   `heap-quota-rust-gen-no-reopen`, `-tables-no-reopen` (four widths)];
-> - it clears card bytes of the heap's own pages only (no other heap's: the exclusivity argument
->   of TRUSTED.md section 8 extended to the remembered set): without aging, the old
->   pages that had a dirty card, the promoted pages, the fresh page [model-checked:
+> - it writes card bytes of the heap's own pages only (no other heap's: the exclusivity argument of
+>   TRUSTED.md section 8 extended to the remembered set), and only clears them except with the split
+>   rule: without aging and the split rule, it clears the old pages that had a dirty card, the
+>   promoted pages, the fresh page [model-checked:
 >   `gen-glue-cards` (LP64 0/252, ILP32 0/252), the clearing of one page (`rust_gen_clear_cards`
 >   writes exactly that page's card bytes); reviewed: `collect_minor` calls it for exactly these
 >   pages, all of them pages of the heap's list]; with aging: none, it writes no card
->   byte (a young page's card bytes are not read; they are cleared when the page becomes old, by
->   promotion or a full collection, or becomes the fresh page, and re-initialised when a freed page
+>   byte (a young page's card bytes are not read; they are cleared when the page becomes old by a
+>   promotion without the split rule or by a full collection, or becomes the fresh page, and set
+>   when the split rule promotes it, and re-initialised when a freed page
 >   is given to a space again) [model-checked: `gen-glue-age`, group `aging_cards`: `rust_gen_age`
 >   writes no card byte of the old pages, the kept page, the freed pages or their neighbours;
 >   reviewed: nothing else in `collect_minor` after the card scan clears a card byte (it marks one
->   only in the debug configuration of T1's E6 (ii): a stack the verify walk shrank)]; this drops
->   no needed mark: without aging because after the collection no object is young
->   (every survivor is on a kept page, now old); with aging because it clears none;
+>   only in the debug configuration of T1's E6 (ii): a stack the verify walk shrank)]; with the
+>   split rule: on each old page (the old records before the collection) it leaves every card byte
+>   as it is when a gathered slot of that page holds, after the write-back, a tagged word (`w % 4 ==
+>   1`) whose address `w - 1` lies on the page kept young below its new top, and otherwise clears
+>   that page's card bytes (a page clause, which implies `gpart::split_cards_ok`; that one only
+>   requires each non-zero card byte of such a page to stay non-zero); it sets every card byte of
+>   every promoted page to `NEW_SPACE_POINTERS` (1; `gpart::promo_cards` needs non-zero); it writes
+>   no card byte of the page kept young, of the freed pages or of any other page [model-checked:
+>   `gen-glue-split` (LP64 0/538, ILP32 0/546), groups `split_cards_ok` (with the keep bytes any),
+>   `split_clear`, `promo_cards`, `split_frame`; `gen-glue-split-keep` (LP64 0/271, ILP32 0/271),
+>   groups `keep_ok`, `keep_exact`: the keep bytes are set exactly for the pages of the entries that
+>   qualify; `gen-glue-split-set-cards` (LP64 0/245, ILP32 0/245): exactly the page's card bytes,
+>   each non-zero]. It learns the gathered slots from the slot buffer it zeroed before the call:
+>   entries `0 .. n - 1` up to the first zero word (at most the buffer's `room` entries), each the
+>   address of a gathered slot on an old page [reviewed: `gscan::scan_obj` writes slot-buffer word
+>   `cnt` and then counts it, and `gmin::minor_collect` passes the buffer only to `gather` and,
+>   read-only, to `scatter`, so after `MINOR_DONE` words `0 .. n - 1` are the gathered slots'
+>   addresses (`gscan::bufs_ok`), none of them 0 (a page start plus an offset), and the words from
+>   `n` on are the zeros the glue wrote; neither is in `minor_collect`'s postcondition: UNPROVED,
+>   docs/sandbox-guarantee.md 2.8]; it reads them right after the call returns, before the roots are
+>   written back and before the verify walk, which may shrink an old stack in place (T1's E6 (ii))
+>   [reviewed: the order in `collect_minor`]; this drops no needed mark: without aging and the split
+>   rule because after the collection no object is young (every survivor is on a kept page, now
+>   old); with aging because it clears none; with the split rule because the only young survivors
+>   are on the page kept young, an old object that refers to one held a young reference at the card
+>   scan in a slot that was gathered (`gage::theorem_aging_remembered`), so its page keeps its card
+>   bytes, and a promoted survivor's page has every card byte set [proved:
+>   `gpart::theorem_minor_chain_split` with `m = tn - 1`];
 > - it changes no word of an old page below its used words, except the debug shrink of T1's E6
 >   (ii), which `verify_minor_after`'s walks do too (one-word fillers, no header moves); at or above
 >   them it writes only chunk-end sentinels: at the kept pages' new tops, and `SemiSpace::flush`'s
 >   at the allocation top, which is the last old page's top when the window was closed there
 >   [reviewed] (with aging, the code that keeps the page young reads and writes no page
 >   word [model-checked: `gen-glue-age`: its pages have no memory behind them, ESBMC's pointer
->   checks]).
+>   checks]) (with the split rule, the code that relinks the pages and writes the card bytes reads
+>   and writes no page word [model-checked: `gen-glue-split`: its pages have no memory behind them];
+>   the keep test reads the gathered slots' words, and writes none [reviewed: `rust_gen_split_keep`
+>   stores only into its keep bytes, a slice of the glue's tables]).
 >
 > On `MINOR_FULL` (the root buffer filled up) and `MINOR_BAD` (a table failed its run-time
 > check), and when the glue's tables or old-page arrays cannot grow or `collect_minor` refuses
@@ -1135,7 +1205,9 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 > `gnext::theorem_chain_after_compaction`, `theorem_chain_after_sweep`,
 > `theorem_chain_after_evacuation` after a full one, `gmut::theorem_minor_chain_aging`
 > after a minor collection that kept its page young (the old pages alone tiled:
-> `gage::theorem_old_tiled_aging`), in the next collection's numbering of objects by
+> `gage::theorem_old_tiled_aging`), `gpart::theorem_minor_chain_split` after a minor collection with
+> the split rule (`m = tn - 1` pages promoted; the next old space tiled: `gpart::lemma_split_after`,
+> `split_old_all`), in the next collection's numbering of objects by
 > `gnext::theorem_next_derivation`; reviewed: that the VM's steps are such steps, and the
 > embedding `gnext::embeds`].
 

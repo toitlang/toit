@@ -361,9 +361,10 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 /// or `rust-minor-evacuate-all` selects every heap), which also
 /// rests on the named hypotheses H-ROOTS-T (E1-E5, below) and H-CARDS-T (E7). It hands over a
 /// process heap whose pages are split into the young pages (`ftab`, `nf >= 1` pages: the pages the
-/// heap took since the last collection that ran, the fresh page that collection kept among them if
-/// it kept one and, when the last collection that ran was a minor collection that kept
-/// its page young, that page, in address order) and the old pages (`otab`, `no` pages, in the
+/// heap took since the last collection that ran, the fresh page that collection kept among them if it
+/// kept one and, when the last collection that ran was a minor collection that kept its page young
+/// (with aging) or its last kept page young (with the split rule, `TOIT_SANDBOX_GC_SPLIT` > 0), that
+/// page, in address order) and the old pages (`otab`, `no` pages, in the
 /// protocol's order), and exclusive access to every word described below for the duration of the
 /// call. Its postcondition is `gmin::minor_collect`'s precondition but for two parts that the
 /// verified `entry::collect_minor` establishes before it calls `minor_collect` (Verus checks the
@@ -422,8 +423,13 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///     their count or their byte total [model-checked: `gen-glue-age`, group `aging_old` (LP64
 ///     0/470, ILP32 0/471, all six groups); reviewed: before `rust_gen_age`, `collect_minor` only
 ///     grows the record arrays (`rust_gen_old_reserve` may move the two arrays, copying their
-///     entries: `gen-glue-old-reserve`, LP64 0/300, ILP32 0/301), and it returns right after an
-///     aging one] (T2; [model-checked: `gen-glue-relink` after a minor collection, `gen-glue-full`
+///     entries: `gen-glue-old-reserve`, LP64 0/300, ILP32 0/301), and it returns right after an aging
+///     one]; when it was a minor collection with the split rule, the old pages are those it was
+///     handed, unchanged and in their order, with their used words, then its kept pages `0 .. tn - 2`
+///     in table order with their new tops as used words [model-checked: `gen-glue-split`, group
+///     `split_old` (LP64 0/538, ILP32 0/546); reviewed: before `rust_gen_split`, `collect_minor` only
+///     grows the record arrays, and it returns right after a split one] (T2; [model-checked:
+///     `gen-glue-relink` after a minor collection, `gen-glue-full`
 ///     after a full one]); since then allocation took young pages (the tail of a page kept
 ///     young included), with two exceptions, in both of which no minor collection runs: (a)
 ///     generations off (the last collection left the old space under `TOIT_SANDBOX_GC_GEN_MIN_KB`,
@@ -468,7 +474,9 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///     pages alone, with their used words, objects, places and sizes, and the words between objects
 ///     as after the write-back: `gage::theorem_old_tiled_aging` [proved]; in the debug configuration
 ///     of (ii) the verify walk after the write-back may shrink the running stack; the tiling then
-///     rests on (ii)'s argument, not on this theorem); `tiling::lemma_kept_otiled` after a
+///     rests on (ii)'s argument, not on this theorem) (after a minor collection with the split rule,
+///     the old pages then kept pages `0 .. tn - 2`: `gpart::lemma_split_after` (`split_old_all`)
+///     [proved]); `tiling::lemma_kept_otiled` after a
 ///     compacting full one; after a sweeping full collection
 ///     `gsweep::theorem_sw_next_minor`, after an evacuating one `gsweep::theorem_ev_next_minor`
 ///     (the old pages any selection of the table's pages that contains every page with a non-zero
@@ -482,7 +490,8 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///     theorems' tiling (`gmut::theorem_minor_chain` after a minor collection;
 ///     `gnext::theorem_chain_after_compaction`, `theorem_chain_after_sweep`,
 ///     `theorem_chain_after_evacuation` after a full one; `gmut::
-///     theorem_minor_chain_aging` after an aging one); carried into this derivation's numbering
+///     theorem_minor_chain_aging` after an aging one, `gpart::theorem_minor_chain_split` after a
+///     split one); carried into this derivation's numbering
 ///     of objects by `gnext::theorem_next_derivation`; reviewed: that the VM's steps are such steps,
 ///     and that this derivation and the chain's last state describe the same memory
 ///     (`gnext::embeds`)]. These change and the tiling does not read them: the header's finalizer
@@ -504,9 +513,12 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///     freed words with one-word fillers and moves no header, and the derivation takes the stack as
 ///     it is at the call [reviewed; that configuration cannot run today, so this exception is
 ///     untested]. (iii) The C++ hands the old pages over in the protocol's order (the previous old
-///     pages, then the kept young pages in table order (with aging: the previous old pages
-///     only)) with the used words the collection returned (with aging: those it was
-///     handed, unchanged [model-checked: `gen-glue-age`, group `aging_old`]) [model-checked:
+///     pages, then the kept young pages in table order (with aging: the previous old pages only; with
+///     the split rule: the previous old pages, then the kept young pages but the last)) with the used
+///     words the collection returned (with aging: those it was handed, unchanged [model-checked:
+///     `gen-glue-age`, group `aging_old`]; with the split rule: those it was handed, then the new
+///     tops of the promoted pages [model-checked: `gen-glue-split` (LP64 0/538, ILP32 0/546), group
+///     `split_old`]) [model-checked:
 ///     `gen-glue-relink`, `gen-glue-full`, `gen-glue-old-tables`; checked: the old prefix].
 /// - **E7, the remembered-set invariant** `rs_ok_but(h, rem_bytes(ol, cp), x)` for the running
 ///   stack `x`: every old object other than `x` holding a reference to a young object in a
@@ -563,7 +575,20 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///     `gmut::theorem_minor_chain_aging`, for runs of `gmut::vstep`; in this derivation's numbering
 ///     by `gnext::theorem_next_derivation`]; [tested: the verify mode checks this invariant, the
 ///     running stack included, after every minor collection that kept its page young
-///     (`verify_minor_aged`)];
+///     (`verify_minor_aged`)]; or, after a minor collection with the split rule, the young objects
+///     were the survivors on the page kept young (and objects allocated since): the collection
+///     changes no old object's abstract words, so an old object that refers to one of them after the
+///     collection held a young reference at the card scan, in a slot the card scan gathered
+///     (`gage::theorem_aging_remembered`), and its header's card was non-zero in the card bytes the
+///     scan read; the glue left every card byte of that slot's page as it was (T2: the keep test); a
+///     promoted survivor that refers to one lies on a promoted page, all of whose card bytes the glue
+///     set (T2); the steps since kept the invariant, so that it holds at the next minor collection,
+///     and after `grun::mark_running` `minor_collect`'s `rs_ok` holds, and the old pages (the
+///     promoted ones included) stay tiled [proved: `gpart::theorem_minor_chain_split`, for runs of
+///     `gmut::vstep`; in this derivation's numbering `gpart::theorem_minor_chain_split_next`];
+///     [tested: the verify mode checks this invariant, the running stack included, the promoted
+///     pages' card bytes and the page list after every minor collection with the split rule
+///     (`verify_minor_split`; ctests `minor-test.toit-*-split-*`)];
 ///   - objects allocated since are young, or lie in an old page's tail while no minor collection
 ///     may run (E6, `old_ok`), so a new object needs no mark;
 ///   - every store of a reference into an existing object since went through a barrier that marks
@@ -583,7 +608,8 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///       (`gnext::lemma_cards01`, `gnext::lemma_vstep_ones`), and every writer of a card byte
 ///       writes 0 or 1 [reviewed: the core's barrier and `set_word` write `NEW_SPACE_POINTERS`,
 ///       which the layout check ties to the C++ constant; `GcMetadata::insert_into_remembered_set`
-///       writes `NEW_SPACE_POINTERS`; `mark_running` writes 1; the clearing writes
+///       writes `NEW_SPACE_POINTERS`; `mark_running` writes 1; with the split rule
+///       `rust_gen_set_cards` writes `NEW_SPACE_POINTERS` on the promoted pages; the clearing writes
 ///       `NO_NEW_SPACE_POINTERS` (0); a new card table is zero pages; also the default C++
 ///       collectors' scavenge and mark-sweep (1 and 0), which never run on these heaps]; that the
 ///       type invariant

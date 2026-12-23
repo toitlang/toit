@@ -165,7 +165,8 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
       set_tests_properties("${file}-${mode}-aging" PROPERTIES TIMEOUT 300 ENVIRONMENT "${minor_env};TOIT_SANDBOX_GC_AGE_PCT=50")
     endforeach()
     # Split promotion (TOIT_SANDBOX_GC_SPLIT, off by default; verified/gc/
-    # DENSE.md, PROPOSED): with a young space of four pages the survivors
+    # DENSE.md; T1/T2 in force, GENERATIONAL.md section 9): with a young
+    # space of four pages the survivors
     # span more than two pages; the full kept pages are promoted, the last
     # one stays young; verify mode checks the page list, the promoted pages'
     # cards and the remembered set after every split. With and without aging

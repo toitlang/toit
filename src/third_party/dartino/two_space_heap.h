@@ -436,7 +436,7 @@ class TwoSpaceHeap {
   uword rust_gen_aged_ = 0;            // Minors that kept their survivors young.
   uint64 rust_gen_aged_bytes_ = 0;
   // Split promotion (TOIT_SANDBOX_GC_SPLIT, off by default; verified/gc/
-  // DENSE.md, PROPOSED: T1/T2 change with it, DENSE.md section 7): whether a
+  // DENSE.md; T1/T2's split sentences, in force, GENERATIONAL.md section 9): whether a
   // minor collection that kept [tn] young pages, the last with [used] words,
   // keeps that last page young and promotes the others; after such a
   // collection (the old pages' card bytes cleared as [keep] allows, the

@@ -2,8 +2,8 @@
 #
 # The model-checker jobs of the minor collection's split-promotion glue
 # (CMake TOIT_SANDBOX_RUST_GC_GEN; TOIT_SANDBOX_GC_SPLIT, off by default;
-# verified/gc/DENSE.md: the amended T1 and T2 are PROPOSED, awaiting an
-# independent review), their families and mutants in this one file (sourced
+# verified/gc/DENSE.md: the split sentences of T1 and T2, in force,
+# GENERATIONAL.md section 9), their families and mutants in this one file (sourced
 # by run.sh with the other areas: every helper of run.sh is defined; it sorts
 # after gen-age.sh and gen.sh, and defines its own). The harness is
 # ../harness/gen_split.cc (CXXV_SPLIT_JOB 1: the relinking, the window and

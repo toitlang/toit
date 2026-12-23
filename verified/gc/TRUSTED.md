@@ -650,8 +650,9 @@ section 9). It applies to a VM built with CMake TOIT_SANDBOX_RUST_GC_GEN
 (hosts only, default off); the experimental device build (Kconfig
 TOIT_SANDBOX_RUST_GC_EXPERIMENT, default off) is outside its scope. It is
 the integration of the generational minor collection (GENERATIONAL.md
-sections 9, 15 and 17), with aging (`TOIT_SANDBOX_GC_AGE_PCT`) and the
-combined modes (`rust-minor-sweep[-all]`, `rust-minor-evacuate[-all]`,
+sections 9, 15 and 17), with aging (`TOIT_SANDBOX_GC_AGE_PCT`), the split rule
+(`TOIT_SANDBOX_GC_SPLIT`) and the combined modes (`rust-minor-sweep[-all]`,
+`rust-minor-evacuate[-all]`,
 GENSWEEP.md 7.1) as T1 and T2 state them.
 
 | Kind | Items | Statement |
@@ -692,7 +693,8 @@ H-ROOTS-T (root completeness, well-formedness between collections,
 exclusivity: not proved, not argued beyond the untrusted case; evidence:
 the verify mode's whole-heap checks after every collection); E6's table
 contents and order are model-checked (`gen-glue-old-tables`,
-`gen-glue-relink`), its layout checked (`check_octx`, the old-prefix check), "no object beyond an old page's used
+`gen-glue-relink`, `gen-glue-split`), its layout checked (`check_octx`, the
+old-prefix check), "no object beyond an old page's used
 words" checked by `collect_minor`'s refusal (`rust_gen_minor_allowed`) and
 model-checked for a skipped full collection (`gen-glue-skipped`), the
 tiling a theorem at the last collection plus reviewed facts (sizes do not
@@ -714,7 +716,9 @@ pages' tiling; after it every reference slot of the runtime and of every
 object on every page (old and kept young) must be the start of an object
 below its page's used words, a reference into a freed young page is
 reported as dangling, and a reachability walk from the roots checks every
-object it reaches.
+object it reaches; after a minor collection with the split rule also the page
+list, the promoted pages' records and card bytes, and the invariant for the
+page kept young (`verify_minor_split`).
 
 ## 12. The sweeping and evacuating entries (TOIT_SANDBOX_RUST_GC_SWEEP, _EVACUATE)
 

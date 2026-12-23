@@ -15,8 +15,8 @@
 
 // The split-promotion glue of the proved minor collection (CMake
 // TOIT_SANDBOX_RUST_GC_GEN, hosts and the experimental device build;
-// TOIT_SANDBOX_GC_SPLIT, off by default; verified/gc/DENSE.md: the amended
-// T1 and T2 are PROPOSED, awaiting an independent review). The functions
+// TOIT_SANDBOX_GC_SPLIT, off by default; verified/gc/DENSE.md: the split
+// sentences of T1 and T2, in force, GENERATIONAL.md section 9). The functions
 // under test are the VM's, extracted from src/sandbox_gc.cc by run.sh
 // (gen_split_inc, mc-mutants/gen-split.sh) into gen_split.inc:
 // TwoSpaceHeap::{rust_gen_split_wanted, rust_gen_split, rust_gen_age_page},

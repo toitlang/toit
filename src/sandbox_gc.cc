@@ -4045,9 +4045,9 @@ bool TwoSpaceHeap::rust_gen_age(Chunk** young, const uword* tused, uword nf, uwo
   return true;
 }
 
-// Split promotion (verified/gc/DENSE.md; off by default; PROPOSED: with it
-// on, T1's E6/E7 and T2's relinking and card sentences read as DENSE.md
-// section 7 proposes, awaiting an independent review). The minor collection
+// Split promotion (verified/gc/DENSE.md; off by default; with it on, the
+// split rule's sentences of T1's E6/E7 and of T2 apply, in force by
+// independent review: GENERATIONAL.md section 9). The minor collection
 // compacts its survivors into a prefix of the young pages (places' next fit,
 // slide), so the kept pages 0 .. tn-2 are full up to the next-fit waste and
 // only the last kept page is partly filled. TOIT_SANDBOX_GC_SPLIT=X (0: off,
@@ -4544,7 +4544,8 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
   }
   if (result > nf_) FATAL("sandbox Rust GC (minor): %zu pages kept of %zu", static_cast<size_t>(result), static_cast<size_t>(nf_));
   tn_ = result;
-  // Split promotion (DENSE.md, PROPOSED): when aging does not keep the page
+  // Split promotion (DENSE.md; T2, in force, GENERATIONAL.md section 9): when
+  // aging does not keep the page
   // and the last kept page is filled below the split percentage, the other
   // kept pages are promoted and it stays young. Its card clause for the old
   // pages reads the gathered slots now, right after the write-back (the
@@ -4595,7 +4596,8 @@ SandboxRustCollector::MinorResult SandboxRustCollector::collect_minor() {
     t_end_ = OS::get_monotonic_time();
     return MINOR_DONE;
   }
-  // Split promotion (DENSE.md, PROPOSED): kept pages 0 .. tn-2 promoted with
+  // Split promotion (DENSE.md; T2, in force, GENERATIONAL.md section 9): kept
+  // pages 0 .. tn-2 promoted with
   // their card bytes set, page tn-1 young, the old pages' cards cleared but
   // where a gathered slot refers to that page.
   if (split) {
