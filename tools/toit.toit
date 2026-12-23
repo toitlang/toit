@@ -422,6 +422,10 @@ compile-or-analyze-or-run --command/string invocation/cli.Invocation:
     xflags.do:
       args.add "-X$it"
 
+  if invocation["project-root"]:
+    args.add "--project-root"
+    args.add invocation["project-root"]
+
   if invocation["show-package-warnings"]: args.add "--show-package-warnings"
   if invocation["Werror"]: args.add "-Werror"
 
@@ -485,11 +489,6 @@ compile-or-analyze-or-run --command/string invocation/cli.Invocation:
         ui.abort "Missing --dependency-format"
     else if invocation["dependency-format"]:
       ui.abort "Missing --dependency-file"
-
-  if is-snapshot:
-    assert: args.is-empty
-    // Just in case that's not true and we are running without asserts set the args to empty.
-    args = []
 
   args.add-all sources
   if command == "run":
