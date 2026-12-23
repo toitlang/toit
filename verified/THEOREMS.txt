@@ -494,7 +494,7 @@ pub proof fn theorem_initial(p: Program2, c: Cert, trusted: bool, heap0: Seq<Hea
         wf(p, c, initial_state(p, heap0, globals0)),
 
 ==============================================================================
-Top-level theorems: crate gc (51)
+Top-level theorems: crate gc (52)
 ==============================================================================
 
 --- lemma_roots_cover_live  (gc/src/bridge.rs)
@@ -972,6 +972,19 @@ pub proof fn lemma_age_split_cards(c: Ctx, st: St, m: int, tn: int, ol: Map<int,
                                    cp1: Map<(int, int), PointsTo<u8>>)
     requires 0 <= m, age_cards_ok(c, st, tn, ol, gk, op, cp0, cp1),
     ensures split_cards_ok(c, st, m, tn, ol, gk, op, cp0, cp1),
+
+--- lemma_split_keep_cards  (gc/src/gpart.rs)
+pub proof fn lemma_split_keep_cards(c: Ctx, oc: OCtx, st: St, m: int, tn: int, ol: Map<int, (int, int)>, gk: Seq<(int, int)>,
+                                    sp0: Map<int, PointsTo<usize>>, sp: Map<int, PointsTo<usize>>, sptr: *mut usize, room: int,
+                                    op: Map<(int, int), PointsTo<usize>>, cp0: Map<(int, int), PointsTo<u8>>,
+                                    cp1: Map<(int, int), PointsTo<u8>>)
+    requires
+        sbuf_post(c, oc, ol, gk, sp0, sp, sptr, room),
+        forall|i: int| 0 <= i < room ==> #[trigger] sp0[i].is_init() && sp0[i].value() == 0usize,
+        keep_cards_ok(c, oc, st, m, tn, sp, room, op, cp0, cp1),
+    ensures
+        forall|i: int| 0 <= i < room ==> (#[trigger] keep_entry(sp, room, i) <==> i < gk.len()),
+        split_cards_ok(c, st, m, tn, ol, gk, op, cp0, cp1),
 
 --- lemma_kept_age_cards  (gc/src/gpart.rs)
 pub proof fn lemma_kept_age_cards(c: Ctx, st: St, tn: int, ol: Map<int, (int, int)>, gk: Seq<(int, int)>,

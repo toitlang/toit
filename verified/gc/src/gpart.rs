@@ -417,6 +417,68 @@ pub proof fn lemma_age_split_cards(c: Ctx, st: St, m: int, tn: int, ol: Map<int,
     }
 }
 
+/// Word `i` of the slot buffer is one the glue's keep test reads
+/// (`rust_gen_split_keep`): below `room`, and no word up to it is 0.
+pub open spec fn keep_entry(sp: Map<int, PointsTo<usize>>, room: int, i: int) -> bool {
+    0 <= i < room && forall|i2: int| 0 <= i2 <= i ==> #[trigger] sp[i2].value() != 0usize
+}
+
+/// THE GLUE'S KEEP TEST WITH THE SPLIT RULE, PAGE-WIDE (`rust_gen_split_keep`,
+/// then the clearing of the old pages' card bytes): a card byte of old page
+/// `p` that was not zero when the card scan read the cards (`cp0`) is not
+/// zero afterwards (`cp1`) if a word of the slot buffer the test reads
+/// (`keep_entry`) is the address of a word of `p` that holds, after the
+/// write-back (`op`), a word of a page kept young below its new top
+/// (`young_word`).
+pub open spec fn keep_cards_ok(c: Ctx, oc: OCtx, st: St, m: int, tn: int, sp: Map<int, PointsTo<usize>>, room: int,
+                               op: Map<(int, int), PointsTo<usize>>, cp0: Map<(int, int), PointsTo<u8>>,
+                               cp1: Map<(int, int), PointsTo<u8>>) -> bool {
+    forall|i: int, p: int, o: int, b: int| #![trigger keep_entry(sp, room, i), op[(p, o)], cp1[(p, b)]]
+        keep_entry(sp, room, i) && 0 <= p < oc.no && 0 <= o < c.pw && 0 <= b < c.pw as int / (CARD_WORDS as int)
+        && sp[i].value() == oaddr(oc, p, o) && young_word(c, st, m, tn, op[(p, o)].value() as int)
+        && cp0[(p, b)].value() != 0u8
+        ==> cp1[(p, b)].value() != 0u8
+}
+
+/// THE KEEP TEST OVER THE SLOT BUFFER GIVES THE SPLIT CARD CLAUSE. After a
+/// minor collection the slot buffer is as `gmin::minor_collect` leaves it
+/// on `MINOR_DONE` (`gscan::sbuf_post`, for its entries `gk`); the glue
+/// zeroed its `room` words before the call (`sp0`). Then the words the
+/// keep test reads are exactly the first `gk.len()` (the gathered slots'
+/// addresses), and the page-wide keep test (`keep_cards_ok`) implies the
+/// card clause `split_cards_ok` that `theorem_minor_chain_split` takes.
+pub proof fn lemma_split_keep_cards(c: Ctx, oc: OCtx, st: St, m: int, tn: int, ol: Map<int, (int, int)>, gk: Seq<(int, int)>,
+                                    sp0: Map<int, PointsTo<usize>>, sp: Map<int, PointsTo<usize>>, sptr: *mut usize, room: int,
+                                    op: Map<(int, int), PointsTo<usize>>, cp0: Map<(int, int), PointsTo<u8>>,
+                                    cp1: Map<(int, int), PointsTo<u8>>)
+    requires
+        sbuf_post(c, oc, ol, gk, sp0, sp, sptr, room),
+        forall|i: int| 0 <= i < room ==> #[trigger] sp0[i].is_init() && sp0[i].value() == 0usize,
+        keep_cards_ok(c, oc, st, m, tn, sp, room, op, cp0, cp1),
+    ensures
+        forall|i: int| 0 <= i < room ==> (#[trigger] keep_entry(sp, room, i) <==> i < gk.len()),
+        split_cards_ok(c, st, m, tn, ol, gk, op, cp0, cp1),
+{
+    let n = gk.len() as int;
+    assert forall|i: int| 0 <= i < room implies (#[trigger] keep_entry(sp, room, i) <==> i < n) by {
+        if i >= n {
+            assert(sp[n] == sp0[n]);
+            assert(sp[n].value() == 0usize);
+        } else {
+            assert forall|i2: int| 0 <= i2 <= i implies #[trigger] sp[i2].value() != 0usize by {}
+        }
+    }
+    assert forall|q: int, b: int| 0 <= q < gk.len() && 0 <= b < c.pw as int / (CARD_WORDS as int)
+        && young_word(c, st, m, tn, op[gslot(ol, gk, q)].value() as int)
+        && cp0[(gslot(ol, gk, q).0, b)].value() != 0u8
+        implies #[trigger] cp1[(gslot(ol, gk, q).0, b)].value() != 0u8 by {
+        let (p, o) = gslot(ol, gk, q);
+        assert(wperm_ok(sp, q, sptr, q));
+        assert(keep_entry(sp, room, q));
+        assert(op[(p, o)] == op[gslot(ol, gk, q)]);
+    }
+}
+
 /// The old space after a split promotion as the glue hands it over (T2's
 /// relinking): `oc2` the old pages, then kept pages `0 .. m` with their new
 /// tops as used words; `ol2` the old objects at their places, then the

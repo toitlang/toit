@@ -309,8 +309,25 @@ proof fn lemma_ol_inj(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>)
 proof fn lemma_sbuf(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, rem: spec_fn(int) -> bool, rp: Map<int, PointsTo<usize>>,
                     rptr: *mut usize, rlen: int, sp: Map<int, PointsTo<usize>>, sptr: *mut usize, g: Seq<AVal>, gk: Seq<(int, int)>)
     requires mheap_ok(c, h), octx_ok(c, oc), old_ok(c, oc, h, ol), bufs_ok(c, oc, h, ol, rem, rp, rptr, rlen, sp, sptr, g, gk),
-    ensures sbuf_ok(c, oc, ol, gk, sp, sptr, g.len() as int),
+    ensures
+        sbuf_ok(c, oc, ol, gk, sp, sptr, g.len() as int),
+        // No slot's address is 0: a reference slot is not an object's
+        // first word (the header).
+        forall|i: int| 0 <= i < g.len() ==> #[trigger] sp[i].value() != 0usize,
 {
+    lemma_w();
+    assert forall|i: int| 0 <= i < g.len() implies #[trigger] sp[i].value() != 0usize by {
+        assert(wperm_ok(sp, i, sptr, i));
+        assert(gk[i] == gk[i]);
+        let j = gk[i].0;
+        let k = gk[i].1;
+        assert(ol.contains_key(j) && is_ref(obj(h, j), k));
+        assert(oobj_ok(c, oc, h, ol, j));
+        assert(obj_ok(obj(h, j)));
+        let o = ooff(ol, j) + k;
+        assert(o >= 1);
+        assert(o * W >= W) by (nonlinear_arith) requires o >= 1, W > 0;
+    }
     assert forall|i: int| 0 <= i < g.len() implies #[trigger] wperm_ok(sp, i, sptr, i) && sp[i].is_init()
         && 0 <= gslot(ol, gk, i).0 < oc.no && 0 <= gslot(ol, gk, i).1 < c.pw
         && sp[i].value() == oaddr(oc, gslot(ol, gk, i).0, gslot(ol, gk, i).1) by {
@@ -402,12 +419,17 @@ pub fn minor_collect(c: &Ctx, m: &MCtx, l: &LCtx, oc: &OCtx, rptr: *mut usize, r
                                           ncb as int, nn as int, tused, r.1 as int, *final(op)),
         // The write-back's frame: only the gathered slots changed.
         r.0 == MINOR_DONE ==> forall|key: (int, int)| !gslot_in(ol, r.4@, key) ==> #[trigger] final(op)[key] == old(op)[key],
+        // The slot buffer (the glue's keep test with the split rule reads
+        // it): the gathered slots' addresses, none 0, then the words as
+        // they were before the call.
+        r.0 == MINOR_DONE ==> sbuf_post(*c, *oc, ol, r.4@, *old(sp), *final(sp), sptr, rcap - rlen),
         r.0 != MINOR_DONE ==> final(st).fp == old(st).fp && *final(nm) == *old(nm) && *final(op) == *old(op)
             && (forall|i: int| 0 <= i < rlen ==> #[trigger] final(st).rp[i] == old(st).rp[i]),
         r.0 == MINOR_FULL ==> *final(tup) == *old(tup) && *final(lw) == *old(lw),
 {
     let ghost rem = rem_bytes(ol, *cp);
     let ghost op0 = *op;
+    let ghost sp0 = *sp;
     if !check_ftab(c, Tracked(&ro.ftp)) {
         return (MINOR_BAD, 0, Ghost(*st), Ghost(Seq::empty()), Ghost(Seq::empty()));
     }
@@ -515,6 +537,7 @@ pub fn minor_collect(c: &Ctx, m: &MCtx, l: &LCtx, oc: &OCtx, rptr: *mut usize, r
                 }
                 lemma_old_words(*c, *oc, h, ol, op0, *op, rem, g@, gk@, st.rp, rlen as int, sti.addr2);
                 assert(minor_done(*c, *oc, h, ol, rem, sti, rptr, rv, g@, gk@, nodes, *nm, ncb as int, nn as int, tused, tn as int, *op));
+                assert(sbuf_post(*c, *oc, ol, gk@, sp0, *sp, sptr, rcap - rlen));
             }
             (MINOR_DONE, tn, Ghost(sti), g, gk)
         },
