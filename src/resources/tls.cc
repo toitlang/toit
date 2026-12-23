@@ -1053,14 +1053,6 @@ PRIMITIVE(get_internals) {
   return result;
 }
 
-PRIMITIVE(get_random) {
-  ARGS(MutableBlob, destination);
-  if (!EntropyMixer::instance()->get_entropy(destination.address(), destination.length())) {
-    FAIL(ERROR);
-  }
-  return process->null_object();
-}
-
 #ifdef TOIT_EMBEDDED
 // On small platforms we disallow concurrent handshakes
 // to avoid running into memory issues.

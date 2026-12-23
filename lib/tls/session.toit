@@ -2,6 +2,7 @@
 // Use of this source code is governed by an MIT-style license that can be
 // found in the lib/LICENSE file.
 
+import crypto
 import crypto.aes show *
 import crypto.chacha20 show *
 import crypto.checksum
@@ -690,8 +691,7 @@ class ToitHandshake_:
     session-ticket_ = list[1]
     master-secret_ = list[2]
     cipher-suite_ = CipherSuite_ list[3]
-    client-random_ = ByteArray CLIENT-RANDOM-SIZE_
-    tls-get-random_ client-random_
+    client-random_ = crypto.random --size=CLIENT-RANDOM-SIZE_
 
   static CLIENT-HELLO-TEMPLATE-1_ ::= #[
       22,          // Record type: HANDSHAKE_
@@ -810,8 +810,7 @@ class ToitHandshake_:
     client-hello.replace index client-random_
     index += CLIENT-RANDOM-SIZE_
     if session-id_.size == 0:
-      session-id_ = ByteArray 32
-      tls-get-random_ session-id_
+      session-id_ = crypto.random --size=32
     client-hello[index++] = session-id_.size  // Session ID length.
     client-hello.replace index session-id_
     index += session-id_.size
@@ -1215,6 +1214,3 @@ tls-take-outgoing_ tls-socket -> ByteArray:
 
 tls-get-internals_ tls-socket -> List:
   #primitive.tls.get-internals
-
-tls-get-random_ destination/ByteArray -> none:
-  #primitive.tls.get-random

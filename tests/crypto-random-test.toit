@@ -15,3 +15,13 @@ main:
 
   bytes = crypto.random --size=10
   expect-equals 10 bytes.size
+
+  // Verify requests larger than MBEDTLS_ENTROPY_BLOCK_SIZE (64 bytes).
+  large-a := crypto.random --size=256
+  large-b := crypto.random --size=256
+  expect-equals 256 large-a.size
+  expect-equals 256 large-b.size
+  expect-not-equals large-a large-b
+  expect-not-equals (ByteArray 64) large-a[192..256]
+
+  expect-equals "INVALID_ARGUMENT" (catch: crypto.random --size=-1)
