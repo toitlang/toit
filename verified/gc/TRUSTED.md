@@ -751,6 +751,6 @@ to be spec collections (`sweepst::collect_sw`'s `sw_done` with
 bounds named in SWEEP.md 6.1 and EVACUATE.md 9.8) and reviewed beyond
 them; the policy is
 model-checked (`gc-sweep-tails`; the policy groups of `gc-rebuild-sweep*`;
-the bound rule's properties, with the system process's exception, by the
-fast tier only, SWEEP.md 6.1 (d); "no evacuation right after a refused
-page": no verdict) and measured.
+the bound rule's properties, with the system process's exception, SWEEP.md 6.1
+(d) and (e); "no evacuation right after a refused page": EVACUATE.md 9.8 (e))
+and measured.

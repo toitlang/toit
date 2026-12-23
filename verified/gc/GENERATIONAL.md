@@ -668,9 +668,11 @@ a full collection, or stops the VM where said); **[proved]** a Verus
 theorem (named), at 64-bit and 32-bit words; **[VeriFast]** a VeriFast
 proof of C++ code; **[model-checked]** a bounded check by ESBMC over the
 VM's real C++ functions (extracted from `src/`; section 16.2), with the job,
-the word widths and the verdict ("0/470": 0 of 470 properties failed), or
-"slow tier: verdict pending (run of 2026-12-18 on d47f4ebe4)" for a
-slow-tier job whose run has not finished; **[tested]** the test suites
+the word widths and the verdict ("0/470": 0 of 470 properties failed), the
+slow-tier jobs' from the run of 2026-12-20 and 2026-12-21 on 93a24ebd6; a
+count is that of the run that put its tag in force (later merges change it by
+a few: in the fast tier of 2026-12-23, round 4a, most jobs have one property
+more, 0 failed); **[tested]** the test suites
 with the verify mode `TOIT_SANDBOX_GC_VERIFY=1`; **[reviewed]** argued
 from the source only; **[assumed: H-...]** a named hypothesis of this
 text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
@@ -715,7 +717,7 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 > is an object on an old page is left out (the collector would DELETE it,
 > `gfin::theorem_old_key_delete` [proved]; its key does not move and it has no lambda)
 > [model-checked: `gen-glue-nodes`, the count and the array, with `is_old` a harness function of
-> the key (slow tier, LP64 and ILP32: verdict pending (run of 2026-12-18 on d47f4ebe4)); the VM's `rust_gen_is_old`
+> the key (slow tier: LP64 0/445, ILP32 0/445); the VM's `rust_gen_is_old`
 > answers exactly "on an old page" from the sorted old starts alone: `gen-glue-is-old` (LP64
 > 0/245, ILP32 0/245)]. New clauses:
 >
@@ -786,8 +788,10 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 >     `gen-glue-skipped` (LP64 0/354, ILP32 0/354), the skipped branch of `rust_gen_after_full`
 >     only; model-checked in the configuration without the option: `gc-rebuild-*`, a collection
 >     without its tables or without its first page changes nothing (on this line: `gc-rebuild-empty`
->     in four ABIs, `gc-rebuild/ILP32`, `gc-rebuild/ILP32-abi`; `gc-rebuild/LP64` 0/1218 (slow tier, run of 2026-12-18 on d47f4ebe4); the other
->     slow `gc-rebuild*` jobs: slow tier, verdict pending (run of 2026-12-18 on d47f4ebe4)) (on its skip paths
+>     in four ABIs, `gc-rebuild/ILP32`, `gc-rebuild/ILP32-abi`; slow tier: `gc-rebuild/LP64` 0/1218,
+>     `gc-rebuild/ILP32-esp32` 0/1209, `gc-rebuild-two` in four ABIs (LP64 0/1221, ILP32 0/1221,
+>     ILP32-abi 0/1221, ILP32-esp32 0/1212), and the `gc-rebuild-sweep*` and `-evac*` jobs of
+>     SWEEP.md 6.1 (e) and EVACUATE.md 9.8 (e)) (on its skip paths
 >     `SandboxRustCollector::collect` differs with the option only by the test knob's
 >     `|| rust_gen_take_test_skip()`; its other difference, storing `chunks_` and `tused_`, comes
 >     after both skip points); reviewed: `TwoSpaceHeap::collect`'s sequencing with the option (the
@@ -1050,8 +1054,8 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 >   whole-heap glue's loop];
 > - it acts on the node verdicts once each [model-checked: `gen-glue-apply`
 >   (`rust_gen_apply_verdicts_of`, bounded: one registered callback node (`CXXV_NC=1`), one queued
->   node and up to two VM nodes, keys old or young; ILP32 0/759 on this line; LP64: slow tier, verdict pending
->   (run of 2026-12-18 on d47f4ebe4); `is_old` there is a harness function of the key, and the VM's
+>   node and up to two VM nodes, keys old or young; ILP32 0/759; LP64 0/759, slow tier; `is_old`
+>   there is a harness function of the key, and the VM's
 >   `rust_gen_is_old` is one: it reads only the sorted old starts and answers exactly "on an old
 >   page", `gen-glue-is-old`) and, for the callback nodes' path it shares with the whole-heap
 >   collection (`rust_gc_apply_callback_verdicts`, the same for old and young keys), the

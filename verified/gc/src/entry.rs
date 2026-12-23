@@ -386,7 +386,7 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 /// is an object on an old page is left out (the collector would DELETE it,
 /// `gfin::theorem_old_key_delete` [proved]; its key does not move and it has no lambda)
 /// [model-checked: `gen-glue-nodes`, the count and the array, with `is_old` a harness function of
-/// the key (slow tier, LP64 and ILP32: verdict pending (run of 2026-12-18 on d47f4ebe4)); the VM's `rust_gen_is_old`
+/// the key (slow tier: LP64 0/445, ILP32 0/445); the VM's `rust_gen_is_old`
 /// answers exactly "on an old page" from the sorted old starts alone: `gen-glue-is-old` (LP64
 /// 0/245, ILP32 0/245)]. New clauses:
 ///
@@ -457,8 +457,10 @@ pub open spec fn entry_minor_ok(dm: DerivedMinor, rptr: *mut usize, rlen: usize,
 ///     `gen-glue-skipped` (LP64 0/354, ILP32 0/354), the skipped branch of `rust_gen_after_full`
 ///     only; model-checked in the configuration without the option: `gc-rebuild-*`, a collection
 ///     without its tables or without its first page changes nothing (on this line: `gc-rebuild-empty`
-///     in four ABIs, `gc-rebuild/ILP32`, `gc-rebuild/ILP32-abi`; `gc-rebuild/LP64` 0/1218 (slow tier, run of 2026-12-18 on d47f4ebe4); the other
-///     slow `gc-rebuild*` jobs: slow tier, verdict pending (run of 2026-12-18 on d47f4ebe4)) (on its skip paths
+///     in four ABIs, `gc-rebuild/ILP32`, `gc-rebuild/ILP32-abi`; slow tier: `gc-rebuild/LP64`
+///     0/1218, `gc-rebuild/ILP32-esp32` 0/1209, `gc-rebuild-two` in four ABIs (LP64 0/1221, ILP32
+///     0/1221, ILP32-abi 0/1221, ILP32-esp32 0/1212), and the `gc-rebuild-sweep*` and `-evac*` jobs
+///     of SWEEP.md 6.1 (e) and EVACUATE.md 9.8 (e)) (on its skip paths
 ///     `SandboxRustCollector::collect` differs with the option only by the test knob's
 ///     `|| rust_gen_take_test_skip()`; its other difference, storing `chunks_` and `tused_`, comes
 ///     after both skip points); reviewed: `TwoSpaceHeap::collect`'s sequencing with the option (the

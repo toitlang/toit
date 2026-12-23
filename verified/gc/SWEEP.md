@@ -669,8 +669,10 @@ page count `nf_h` became the table's `nf_t`; in the sweep mode the same
 pages), so (a) is not a verdict on this branch's harness. **(b)** At
 bb84c1a70 (this branch: the evacuation's harness, whose sweep mode is
 compiled without its `#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE` additions):
-no verdict yet: `gc-rebuild-sweep-two` at both widths, `-two-spare`, `gc-rebuild-sweep-three` at ILP32 and at LP64 (24 GB), `gc-rebuild-sweep/LP64` and the fast tier's `gc-rebuild-sweep/ILP32` with its mutants run detached (EVACUATE.md 9.11). A tag below names (a) for the configurations (b) has not yet
-reported. On one page the following never happen (review F1): a page
+no verdict at that commit; later harnesses have verdicts below: one page at
+ILP32 in (c) and (d) (the fast tier), the other configurations in (e). A tag
+below names (a) unless it says (e). On one page the following never happen
+(review F1): a page
 freed or pooled, `keep_spare_page` called, a spare page beside a kept page
 (the tail, `copying_pages_since_gc_ == 1`), two kept pages in order, a page
 of top 0 between kept ones; two pages cover all but the last, three pages
@@ -680,7 +682,7 @@ the last.
 |---|---|
 | S1 | *model-checked* (one and two pages at ILP32 and LP64, three pages at ILP32): group "results", the sweep branch's write-back loop; mutant `-roots`. *Proved*: the values written back are the ones read (`sw_done`: `hide_ok`, `weak_ok`, `fin_done` keep `addr`, and the placement is the identity). *Tested*: verify mode (every root a kept object). |
 | S2 | *model-checked* (one and two pages at ILP32 and LP64, three pages at ILP32): `rust_gc_apply_verdicts` called once, after the roots, with the arrays filled before (a stub there; the existing `gc-nodes*` jobs, approved, check what that function does with each verdict, whoever calls it). *Proved*: the verdicts are those of `fin_done` for the identity placement (`icollect::lemma_fate_ip`). *Reviewed*: FREE's address and size are read before the call (`rust_gc_fill_nodes`, shared by both entries). |
-| S3 | *run-time checked*: `r == 0`, a top `>= pw` and live words above the tops' sum stop the VM (`FATAL`); the last two are *proved* never to happen (`swept` gives `e <= pw - 1`; `collect_sw` ensures `lw <= stops`). *Model-checked* on one page (ILP32 and LP64): a page with a non-zero top kept with its sentinel, a page of top 0 kept as the empty page when it is the only one; mutants `-keep`, `-sentinel`, `-live` (`-live` found the defect fixed by 7e38e622c). *Model-checked* on two pages (ILP32 and LP64): freeing and pooling, `keep_spare_page`, the spare page beside kept pages, the order of several kept pages; mutant `-two-spare` (ILP32 only). *Model-checked* on three pages, ILP32 only (LP64: no verdict, *tested*): a page of top 0 between kept ones. *Tested* beyond: sandbox ctests 196/196 and the host suite 1300/1300 in the sweep mode with the verify mode, which checks the list's pages and their tops after every sweep. *Proved* (collector side): a page with top 0 holds no marked object; no word of a marked object changed (`swept_all`). |
+| S3 | *run-time checked*: `r == 0`, a top `>= pw` and live words above the tops' sum stop the VM (`FATAL`); the last two are *proved* never to happen (`swept` gives `e <= pw - 1`; `collect_sw` ensures `lw <= stops`). *Model-checked* on one page (ILP32 and LP64): a page with a non-zero top kept with its sentinel, a page of top 0 kept as the empty page when it is the only one; mutants `-keep`, `-sentinel`, `-live` (`-live` found the defect fixed by 7e38e622c). *Model-checked* on two pages (ILP32 and LP64): freeing and pooling, `keep_spare_page`, the spare page beside kept pages, the order of several kept pages; mutant `-two-spare` (ILP32 only). *Model-checked* on three pages (ILP32 and LP64, (e)): a page of top 0 between kept ones. *Tested* beyond: sandbox ctests 196/196 and the host suite 1300/1300 in the sweep mode with the verify mode, which checks the list's pages and their tops after every sweep. *Proved* (collector side): a page with top 0 holds no marked object; no word of a marked object changed (`swept_all`). |
 | S4 | *model-checked* on one page (ILP32 and LP64): the window at the last kept page's top, or at the empty page's start; mutant `-window` (it hits the branch without a spare page on one page). *Model-checked* on two pages (ILP32 and LP64): the window in a spare page beside kept pages and the reopenable tail (with tail reuse on); no mutant targets the tail property. *Proved*: the swept pages are tiled up to their tops (`lemma_swept_otiled`), so bumping from a top keeps them tiled. |
 | S5 | *model-checked* on one page (ILP32 and LP64): `Space::size`, used bytes = live bytes, waste = tops less live, no counter or limit changed by the page glue (the verdicts stubbed), `total_bytes_allocated`; mutant `-waste`. *Model-checked* on two pages (ILP32 and LP64): `Space::size` with the spare page, `copying_pages_since_gc_` = 1 with it. *Proved*: `lw == tlive` (the sum of the marked objects' sizes). *Reviewed* (review F6): the waste's lifetime and its readers; the quota and floor read pages and external memory only. |
 | S6 | *model-checked* on one and two pages (ILP32 and LP64) and three pages (ILP32): every page's mark bits cleared (exactly once outside the verify mode; the harness stubs `verify_sweep`, so the verify mode's second clear is *reviewed*). |
@@ -695,11 +697,8 @@ the sweep mode, and the evacuation's additions under its `#ifdef`;
 and d47f4ebe4): the fast tier's `gc-rebuild-sweep/ILP32` with its
 mutants: 0 of 1627 properties failed, and its eight mutants
 (`-window`, `-waste`, `-keep`, `-sentinel`, `-live`, `-hard`, `-nopage`,
-`-roots`) each violate their property; the slow `gc-rebuild-sweep*` jobs (`-sweep/LP64`,
-`-sweep-two` at both widths, `-two-spare`, `-sweep-three` at both widths)
-are in the slow-tier run of 2026-12-18 on d47f4ebe4: slow tier: verdict
-pending (run of 2026-12-18 on d47f4ebe4) for each, as of 2026-12-19 14:04. A tag
-above that names one of them rests on (a) until that run reports.
+`-roots`) each violate their property; the slow `gc-rebuild-sweep*` jobs have
+their verdicts in (e).
 (d) The bound rule (`gc/bound-rule`, checked at e425b506a): the fast
 tier's `gc-rebuild-sweep/ILP32` 0 of 1643 properties failed; its mutants
 `-hard`, `-other`, `-nopage`, `-mark-rule`, `-sandbox-rule` each violate
@@ -717,14 +716,16 @@ lifted by the knob alone, the code before) violate `tails_system_rule`
 at both widths; `gc-rebuild-sweep/ILP32` 0 of 1644, its 12 mutants
 killed;
 on this text's code (`integrate/collectors-3`, its harness and code since d81eb7d62): 0 of 1644
-failed, and each of its 12 mutants violates its property. The slow-tier
-verdicts of (c) are of the policy before the bound rule and cover none of
-its properties: `-sweep/LP64`, `-sweep-two`, `-two-spare`, `-sweep-three`
-and every `gc-rebuild-evac*` job, among them `gc-rebuild-evac-nopage` ("no
-evacuation right after a refused page") and `-evac-nopage-forced` (the
-forced evacuation's refused-page test removed), have no verdict on this
-code. (In force since 2026-12-19 by independent review,
-`review-bound-rule/`.)
+failed, and each of its 12 mutants violates its property. (In force since
+2026-12-19 by independent review, `review-bound-rule/`.) (e) The slow-tier run
+of 2026-12-20 and 2026-12-21 on 93a24ebd6 (harness and code with the bound
+rule and the system process's exception): `gc-rebuild-sweep/LP64` 0 of 1643
+properties failed, `-sweep-two` 0 of 1647 (ILP32) and 0 of 1646 (LP64),
+`-sweep-three` 0 of 1647 (ILP32) and 0 of 1646 (LP64; 12.7 GB); the mutant
+`-sweep-two-spare/ILP32` violates "pages: every other page freed exactly once,
+no kept page"; and the evacuation's jobs (EVACUATE.md 9.8 (e)), among them the
+mutants `gc-rebuild-evac-nopage` and `-evac-nopage-forced`, which violate
+"policy: no evacuation right after a refused page".
 
 **The policy and the heap quota** (not a clause; what "no out-of-memory
 regression" may claim):
