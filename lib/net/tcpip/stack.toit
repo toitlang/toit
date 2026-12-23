@@ -473,9 +473,13 @@ class Stack:
     for-us := target-protocol == config.address
     if not valid-unicast-ipv4-address sender-protocol or
         not config.is-on-link-unicast sender-protocol:
-      return for-us ? FrameResult.accepted : (drop_ "arp-not-for-us")
-    // Learn from any ARP naming us; refresh existing entries from any ARP.
-    neighbors_.learn sender-protocol sender-hardware now-us effects --create=for-us
+      if not for-us: return drop_ "arp-not-for-us"
+      // A host without an address checks whether it can take ours (RFC 5227).
+      // It has no address that we could learn, but needs the answer.
+      if sender-protocol != #[0, 0, 0, 0]: return FrameResult.accepted
+    else:
+      // Learn from any ARP naming us; refresh existing entries from any ARP.
+      neighbors_.learn sender-protocol sender-hardware now-us effects --create=for-us
     if operation == arp.OPERATION-REQUEST and for-us:
       reply := arp.build-reply packet hardware-address config.address
       effects.transmit (ethernet.build sender-hardware hardware-address \
