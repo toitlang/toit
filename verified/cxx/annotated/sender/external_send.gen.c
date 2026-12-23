@@ -107,7 +107,7 @@ typedef struct ExternalSystemMessageHandler ExternalSystemMessageHandler;
 
 /*@
 // The data of an external message, a malloced block: its caller says it has
-// l bytes and wrote them (the C API: toit_ext.h), and the receiver makes a
+// l bytes and wrote them (the C API: include/toit/toit.h), and the receiver makes a
 // byte array of l bytes over it (a message's block, ../model/message_format.h).
 predicate_ctor block(int l)(void *p;) = msg_block(p, l, false);
 // A malloced block or null, as free() takes it.

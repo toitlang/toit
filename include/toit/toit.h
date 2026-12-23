@@ -192,7 +192,8 @@ toit_err_t toit_msg_remove_handler(toit_msg_context_t* context);
  * *
  * @param context The context of the message handler.
  * @param target_pid The PID of the target process.
- * @param data The data to send.
+ * @param data The data to send: a block from `malloc` (or `toit_malloc`) of
+ *             at least `length` bytes, all of them written.
  * @param length The length of the data.
  * @param free_on_failure Whether to free the data if the message cannot be sent.
  * @return toit_err_t
@@ -216,7 +217,8 @@ toit_err_t toit_msg_notify(toit_msg_context_t* context,
  *
  * @param handle The handle to the request. This handle must have been received
  *              through the `on_rpc_request` callback.
- * @param data The data to send.
+ * @param data The data to send: a block from `malloc` (or `toit_malloc`) of
+ *             at least `length` bytes, all of them written.
  * @param length The length of the data.
  * @param free_on_failure Whether to free the data if the message cannot be sent.
  * @return toit_err_t
