@@ -310,6 +310,25 @@ abstract class PegParserBase_:
         : null
 
   /**
+  Variant of $repeat that only counts the (truthful) $block invocations.
+
+  Most productions only need the matched input, and not a list with an entry
+    for each character.
+  Returns null if $at-least-one is true and no invocation of $block is truthful.
+  */
+  count-repeated --at-least-one/bool=false [block] -> int?:
+    count := 0
+    while true:
+      rollback-mark := mark
+      if not block.call:
+        rollback rollback-mark
+        break
+      // Terminate the loop if there wasn't any progress.
+      if at-mark rollback-mark: break
+      count++
+    return at-least-one and count == 0 ? null : count
+
+  /**
   Calls $block and returns its value if it is truthful, consuming the input.
   If $block returns null or false, rolls back and returns either null if $or-null or
     the $EMPTY-NODE_.
@@ -350,10 +369,21 @@ abstract class PegParserBase_:
     return match-one: from <= it <= to
 
   match-buffer buf/ByteArray -> bool:
-    return match-many buf.size: (peek-slice buf.size) == buf
+    return match-bytes_ buf.size: buf[it]
 
   match-string str/string -> bool:
-    return match-buffer str.to-byte-array
+    return match-bytes_ str.size: str.at --raw it
+
+  /**
+  Matches $n bytes, where the $block is called with an index to get the expected byte.
+
+  This function is called for almost every character and must not allocate.
+  */
+  match-bytes_ n/int [block] -> bool:
+    if not can-read n: return false
+    n.repeat: if bytes_[offset_ + it] != (block.call it): return false
+    offset_ += n
+    return true
 
 
 // Used to signal a successful parse. Useful when on-error return should return an alternative value.
@@ -467,7 +497,7 @@ class Parser_ extends PegParserBase_:
   l-yaml-stream [--if-error] -> any:
     documents := []
     error/ParseError_? := catch --unwind=(: it is not ParseError_):
-      repeat: l-document-prefix
+      count-repeated: l-document-prefix
       if document := l-any-document: documents.add document
 
       // Modifies the documents list with any additional documents.
@@ -490,7 +520,7 @@ class Parser_ extends PegParserBase_:
     named-nodes.clear
     try-parse:
       if (repeat --at-least-one: l-document-suffix):
-        repeat: l-document-prefix
+        count-repeated: l-document-prefix
         if document := l-any-document: documents.add document
         return true
 
@@ -520,7 +550,7 @@ class Parser_ extends PegParserBase_:
 
   l-document-prefix -> bool:
     optional: c-byte-order-mark
-    repeat: l-comment
+    count-repeated: l-comment
     return true
 
   l-document-suffix -> bool:
@@ -553,9 +583,9 @@ class Parser_ extends PegParserBase_:
   ns-yaml-version -> bool:
     mark := mark
     return try-parse --as-bool:
-      if (repeat --at-least-one: ns-dec-digit) and
+      if (count-repeated --at-least-one: ns-dec-digit) and
           match-char '.' and
-         (repeat --at-least-one: ns-dec-digit):
+         (count-repeated --at-least-one: ns-dec-digit):
         version := string-since mark
         parts := version.split "."
         major := int.parse parts[0]
@@ -578,42 +608,42 @@ class Parser_ extends PegParserBase_:
   c-named-tag-handle -> bool:
     return try-parse --as-bool:
       match-char C-TAG_ and
-          (repeat --at-least-one : ns-word-char) and
+          (count-repeated --at-least-one : ns-word-char) and
           match-char C-TAG_
 
   ns-tag-prefix -> bool:
     return c-ns-local-tag-prefix or ns-global-tag-prefix
 
   c-ns-local-tag-prefix -> bool:
-    return try-parse --as-bool: match-char C-TAG_ and (repeat: ns-uri-char)
+    return try-parse --as-bool: match-char C-TAG_ and (count-repeated: ns-uri-char)
 
   ns-global-tag-prefix -> bool:
-    return try-parse --as-bool: ns-tag-char and (repeat: ns-uri-char)
+    return try-parse --as-bool: ns-tag-char and (count-repeated: ns-uri-char)
 
   ns-reserved-directive -> bool:
-    return try-parse --as-bool: ns-directive-name and (repeat: s-separate-in-line and ns-directive-parameter)
+    return try-parse --as-bool: ns-directive-name and (count-repeated: s-separate-in-line and ns-directive-parameter)
 
-  ns-directive-name -> List?:
-    return repeat --at-least-one: ns-char
+  ns-directive-name -> int?:
+    return count-repeated --at-least-one: ns-char
 
-  ns-directive-parameter -> List?:
-    return repeat --at-least-one: ns-char
+  ns-directive-parameter -> int?:
+    return count-repeated --at-least-one: ns-char
 
   // Comments.
   l-comment -> bool:
     return try-parse --as-bool: s-separate-in-line and (optional: c-nb-comment-text) and b-comment
 
   s-l-comments -> bool:
-    return try-parse --as-bool: (s-b-comment or start-of-line) and (repeat: l-comment)
+    return try-parse --as-bool: (s-b-comment or start-of-line) and (count-repeated: l-comment)
 
   s-b-comment -> bool:
     return try-parse --as-bool: (optional: s-separate-in-line and (optional: c-nb-comment-text)) and b-comment
 
   s-separate-in-line -> bool:
-    return try-parse --as-bool: (repeat --at-least-one: s-white) or start-of-line
+    return try-parse --as-bool: (count-repeated --at-least-one: s-white) or start-of-line
 
   c-nb-comment-text -> bool:
-    return as-bool (c-comment and (repeat: nb-char))
+    return as-bool (c-comment and (count-repeated: nb-char))
 
   b-comment -> bool:
     return b-non-content or l-eof
@@ -626,7 +656,7 @@ class Parser_ extends PegParserBase_:
       s-indent-less-than n and
           c-nb-comment-text and
           b-comment and
-          (repeat: l-comment)
+          (count-repeated: l-comment)
 
   // Data part.
   s-l-plus-block-node n/int c/int -> ValueNode_?:
@@ -975,7 +1005,7 @@ class Parser_ extends PegParserBase_:
 
   nb-ns-plain-in-line c/int -> string:
     mark := mark
-    repeat: (repeat: match-chars S-WHITESPACE_) and ns-plain-char c
+    count-repeated: (count-repeated: match-chars S-WHITESPACE_) and ns-plain-char c
     return string-since mark
 
   static NS-PLAIN-SEMI-SAFE_ ::= { C-MAPPING-KEY_, C-MAPPING-VALUE_, C-SEQUENCE-ENTRY_ }
@@ -1039,14 +1069,14 @@ class Parser_ extends PegParserBase_:
   c-verbatim-tag -> string?:
     mark := mark
     try-parse:
-      if match-string "!<" and (repeat --at-least-one: ns-uri-char) and match-char '>':
+      if match-string "!<" and (count-repeated --at-least-one: ns-uri-char) and match-char '>':
         return string-since mark
     return null
 
   c-ns-shorthand-tag -> string?:
     mark := mark
     try-parse:
-      if c-tag-handle and (repeat --at-least-one: ns-tag-char):
+      if c-tag-handle and (count-repeated --at-least-one: ns-tag-char):
         return string-since mark
     return null
 
@@ -1064,7 +1094,7 @@ class Parser_ extends PegParserBase_:
   ns-anchor-name -> string?:
     mark := mark
     try-parse:
-      if (repeat --at-least-one: ns-anchor-char):
+      if (count-repeated --at-least-one: ns-anchor-char):
         return string-since mark
     return null
 
@@ -1148,22 +1178,22 @@ class Parser_ extends PegParserBase_:
     return l-strip-empty n
 
   l-keep-empty n/int -> List:
-    empty-lines := repeat: l-empty n BLOCK-IN_
+    empty-lines := count-repeated: l-empty n BLOCK-IN_
     optional: l-trail-comments n
-    return List empty-lines.size --initial="\n"
+    return List empty-lines --initial="\n"
 
   l-strip-empty n/int -> List:
-    repeat: s-indent-less-or-equals n and (b-non-content or l-eof)
+    count-repeated: s-indent-less-or-equals n and (b-non-content or l-eof)
     optional: l-trail-comments n
     return []
 
   l-nb-literal-text n/int -> string?:
     try-parse:
-      empty-lines := repeat: l-empty n BLOCK-IN_
+      empty-lines := count-repeated: l-empty n BLOCK-IN_
       if s-indent n:
         mark := mark
-        if (repeat --at-least-one: nb-char):
-          prefix := string.from-runes (List empty-lines.size --initial='\n')
+        if (count-repeated --at-least-one: nb-char):
+          prefix := "\n" * empty-lines
           return "$prefix$(string-since mark)"
     return null
 
@@ -1187,9 +1217,9 @@ class Parser_ extends PegParserBase_:
 
   l-nb-same-lines n/int -> List?:
     try-parse:
-      empty-lines := repeat: l-empty n BLOCK-IN_
+      empty-lines := count-repeated: l-empty n BLOCK-IN_
       if lines := l-nb-folded-lines n or l-nb-spaced-lines n:
-        return flatten-list_ [List empty-lines.size --initial="\n", lines]
+        return flatten-list_ [List empty-lines --initial="\n", lines]
     return null
 
   l-nb-folded-lines n/int -> List?:
@@ -1208,12 +1238,12 @@ class Parser_ extends PegParserBase_:
     try-parse:
       if s-indent n:
         mark := mark
-        if ns-char and (repeat: nb-char):
+        if ns-char and (count-repeated: nb-char):
           return string-since mark
     return null
 
   b-l-folded n/int c/int -> string?:
-    if breaks := b-l-trimmed n c: return string.from-runes (List breaks --initial='\n')
+    if breaks := b-l-trimmed n c: return "\n" * breaks
     if b-as-space: return " "
     return null
 
@@ -1233,22 +1263,22 @@ class Parser_ extends PegParserBase_:
     try-parse:
       if s-indent n:
         mark := mark
-        if match-chars S-WHITESPACE_  and (repeat: nb-char):
+        if match-chars S-WHITESPACE_  and (count-repeated: nb-char):
           return string-since mark
     return null
 
   b-l-spaced n/int -> string?:
     try-parse:
       if b-as-line-feed:
-        empty-lines := (repeat: l-empty n BLOCK-IN_)
-        return string.from-runes (List (empty-lines.size + 1) --initial='\n')
+        empty-lines := count-repeated: l-empty n BLOCK-IN_
+        return "\n" * (empty-lines + 1)
     return null
 
   b-l-trimmed n/int c/int -> int?:
     try-parse:
       if b-non-content:
-        if empty-lines := (repeat --at-least-one: l-empty n c):
-          return empty-lines.size
+        if empty-lines := (count-repeated --at-least-one: l-empty n c):
+          return empty-lines
     return null
 
   // Escaped strings.
@@ -1283,13 +1313,13 @@ class Parser_ extends PegParserBase_:
         return "$first$(rest.join "")"
       else:
         mark := mark
-        repeat: match-chars S-WHITESPACE_
+        count-repeated: match-chars S-WHITESPACE_
         return "$first$(string-since mark)"
     return null
 
   nb-single-one-line n/int c/int -> string:
     mark := mark
-    repeat: nb-single-char
+    count-repeated: nb-single-char
     return string-since mark
 
   nb-double-multi-line n/int c/int -> List?:
@@ -1299,7 +1329,7 @@ class Parser_ extends PegParserBase_:
         return flatten-list_ [first,  rest]
       else:
         mark := mark
-        repeat: s-white
+        count-repeated: s-white
         return [first, string-since mark]
     return null
 
@@ -1309,7 +1339,7 @@ class Parser_ extends PegParserBase_:
 
   nb-ns-single-in-line -> string:
     mark := mark
-    repeat: (repeat: s-white) and ns-single-char
+    count-repeated: (count-repeated: s-white) and ns-single-char
     return string-since mark
 
 
@@ -1331,13 +1361,17 @@ class Parser_ extends PegParserBase_:
 
   nb-ns-double-in-line -> string:
     runes/List := []
-    repeat:
-      white := repeat: s-white
+    while true:
+      rollback-mark := mark
+      size := runes.size
+      while white := s-white: runes.add white
       rune := ns-double-char
-      if rune:
-        runes.add-all white
-        runes.add rune
-      rune
+      if not rune:
+        // Trailing white-space isn't part of the line.
+        rollback rollback-mark
+        runes.resize size
+        break
+      runes.add rune
     return string.from-runes runes
 
   s-double-next-line n/int -> List?:
@@ -1369,7 +1403,7 @@ class Parser_ extends PegParserBase_:
       white-spaces := repeat: s-white
       if match-char C-ESCAPE_ and
          b-non-content and
-         (repeat: l-empty n FLOW-IN_) and
+         (count-repeated: l-empty n FLOW-IN_) and
          s-flow-line-prefix n:
         return white-spaces
     return null
@@ -1488,7 +1522,7 @@ class Parser_ extends PegParserBase_:
     return eof or forbidden-mark != null and (bytes-since-mark forbidden-mark) >= 0
 
   b-break-helper -> bool:
-    return as-bool (match-buffer #[B-CARRIAGE-RETURN_, B-LINE-FEED_] or
+    return as-bool (match-string "\r\n" or
                     match-char B-CARRIAGE-RETURN_ or
                     match-char B-LINE-FEED_)
 
