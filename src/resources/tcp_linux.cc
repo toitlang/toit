@@ -43,12 +43,6 @@
 
 namespace toit {
 
-bool mark_non_blocking(int fd) {
-   int flags = fcntl(fd, F_GETFL, 0);
-   if (flags == -1) return false;
-   return fcntl(fd, F_SETFL, flags | O_NONBLOCK) != -1;
-}
-
 void close_keep_errno(int fd) {
   int err = errno;
   close(fd);
@@ -63,15 +57,11 @@ class SocketResourceGroup : public ResourceGroup {
   int create_socket() {
     // TODO: Get domain from address.
     int unix_domain = AF_INET;
-    int unix_type = SOCK_STREAM;
+    // Subprocesses must not inherit the socket.
+    int unix_type = SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC;
 
     int id = socket(unix_domain, unix_type, 0);
     if (id == -1) return -1;
-
-    if (!mark_non_blocking(id)) {
-      close_keep_errno(id);
-      return -1;
-    }
 
     int yes = 1;
     if (setsockopt(id, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes)) == -1) {
@@ -83,9 +73,8 @@ class SocketResourceGroup : public ResourceGroup {
   }
 
   int accept(int id) {
-    socklen_t size;
-    int fd = ::accept(id, null, &size);
-    return fd;
+    // Subprocesses must not inherit the socket.
+    return ::accept4(id, null, null, SOCK_NONBLOCK | SOCK_CLOEXEC);
   }
 
   void close_socket(int id) {
@@ -221,14 +210,8 @@ PRIMITIVE(accept) {
     close(fd);
     FAIL(MALLOC_FAILED);
   }
-  AutoUnregisteringResource<IntResource> resource_manager(resource_group, resource);
 
-  if (!mark_non_blocking(fd)) {
-    close_keep_errno(fd);
-    return Primitive::os_error(errno, process);
-  }
-
-  resource_manager.set_external_address(resource_proxy);
+  resource_proxy->set_external_address(resource);
   return resource_proxy;
 }
 

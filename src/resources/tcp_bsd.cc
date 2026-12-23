@@ -50,6 +50,13 @@ bool mark_non_blocking(int fd) {
    return fcntl(fd, F_SETFL, flags | O_NONBLOCK) != -1;
 }
 
+// Makes sure that subprocesses don't inherit the socket.
+static bool mark_close_on_exec(int fd) {
+  int flags = fcntl(fd, F_GETFD, 0);
+  if (flags == -1) return false;
+  return fcntl(fd, F_SETFD, flags | FD_CLOEXEC) != -1;
+}
+
 void close_keep_errno(int fd) {
   int err = errno;
   close(fd);
@@ -69,7 +76,7 @@ class TcpResourceGroup : public ResourceGroup {
     int id = socket(unix_domain, unix_type, 0);
     if (id == -1) return -1;
 
-    if (!mark_non_blocking(id)) {
+    if (!mark_non_blocking(id) || !mark_close_on_exec(id)) {
       close_keep_errno(id);
       return -1;
     }
@@ -230,19 +237,18 @@ PRIMITIVE(accept) {
     return Primitive::os_error(errno, process);
   }
 
+  if (!mark_non_blocking(fd) || !mark_close_on_exec(fd)) {
+    close_keep_errno(fd);
+    return Primitive::os_error(errno, process);
+  }
+
   IntResource* resource = resource_group->register_id(fd);
   if (!resource) {
     close(fd);
     FAIL(MALLOC_FAILED);
   }
-  AutoUnregisteringResource<IntResource> resource_manager(resource_group, resource);
 
-  if (!mark_non_blocking(fd)) {
-    close_keep_errno(fd);
-    return Primitive::os_error(errno, process);
-  }
-
-  resource_manager.set_external_address(resource_proxy);
+  resource_proxy->set_external_address(resource);
   return resource_proxy;
 }
 
