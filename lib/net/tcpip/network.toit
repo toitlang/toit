@@ -424,7 +424,15 @@ class Reactor_:
     finally:
       wakeup_.signal
 
-/** Readiness flags of one socket facade. */
+/**
+Readiness flags of one socket facade.
+
+Several tasks may wait for the same flag, and one notification can stand for
+  more than one datagram or connection. The wait methods therefore leave the
+  flags set, so that all waiting tasks try again. A task that finds nothing
+  clears the flag. It does so inside its reactor command: no notification
+  can come between the failed attempt and the clearing.
+*/
 monitor SocketSignal_:
   connected_/bool := false
   readable_/bool := false
@@ -439,6 +447,9 @@ monitor SocketSignal_:
     if closed: closed_ = closed
     if error: closed_ = error
 
+  clear-readable -> none: readable_ = false
+  clear-writable -> none: writable_ = false
+
   closed-reason -> string?: return closed_
 
   wait-connected -> none:
@@ -448,12 +459,10 @@ monitor SocketSignal_:
   /** Waits for readability. Returns false when the socket is closed. */
   wait-readable -> bool:
     await: readable_ or closed_
-    readable_ = false
     return closed_ == null
 
   wait-writable -> bool:
     await: writable_ or closed_
-    writable_ = false
     return closed_ == null
 
 class UdpSocket_ implements net-udp.MulticastSocket:
@@ -486,10 +495,13 @@ class UdpSocket_ implements net-udp.MulticastSocket:
       if not endpoint__: return null
       datagram := network_.reactor_.command --if-open: | stack/Stack _ |
         endpoint := endpoint__
-        endpoint and stack.udp-receive endpoint
+        received := endpoint and stack.udp-receive endpoint
+        if not received: signal_.clear-readable
+        received
       if datagram:
         return net-udp.Datagram datagram.data \
             (net.SocketAddress (net.IpAddress datagram.source-address) datagram.source-port)
+      if network_.reactor_.is-closed: return null
       if not signal_.wait-readable:
         reason := signal_.closed-reason
         if reason == "closed": return null
@@ -622,7 +634,9 @@ class TcpSocket_ extends Object with io.CloseableInMixin io.CloseableOutMixin
       connection := connection__
       if not connection: return null
       result := network_.reactor_.command: | stack/Stack now/int effects/Effects |
-        stack.tcp-read connection now effects --max-size=(min network_.read-chunk-size stack.tcp-buffer-limit_)
+        received := stack.tcp-read connection now effects --max-size=(min network_.read-chunk-size stack.tcp-buffer-limit_)
+        if not received: signal_.clear-readable
+        received
       if result: return result.size == 0 ? null : result
       if not signal_.wait-readable:
         reason := signal_.closed-reason
@@ -644,9 +658,11 @@ class TcpSocket_ extends Object with io.CloseableInMixin io.CloseableOutMixin
         // Check under the reactor lock on every wakeup. A full queue
         // registers the writer and may have room for the whole array later.
         free := connection.send-free-bytes
-        0 < free < data.size
+        accepted := 0 < free < data.size
             ? (stack.tcp-write connection data now effects --to=free)
             : ((stack.tcp-write-owned connection data now effects) ? data.size : 0)
+        if accepted == 0: signal_.clear-writable
+        accepted
       if written > 0: return written
       if not signal_.wait-writable:
         throw (signal_.closed-reason or "NOT_CONNECTED")
@@ -660,9 +676,11 @@ class TcpSocket_ extends Object with io.CloseableInMixin io.CloseableOutMixin
       // writer as blocked so a writable notification follows.
       count := min (to - from) (max 1 connection.send-free-bytes)
       written := network_.reactor_.command: | stack/Stack now/int effects/Effects |
-        stack.tcp-write connection data now effects
+        accepted := stack.tcp-write connection data now effects
             --from=from
             --to=(from + count)
+        if accepted == 0: signal_.clear-writable
+        accepted
       if written > 0: return written
       if not signal_.wait-writable:
         throw (signal_.closed-reason or "NOT_CONNECTED")
@@ -716,11 +734,13 @@ class TcpServerSocket_ implements net-tcp.ServerSocket:
         if not listener_: return null
         connection := stack.tcp-accept listener
         if connection: connection.owner = socket
+        else: signal_.clear-readable
         connection
       if connection:
         socket.connection__ = connection
         socket.signal_.notify --connected
         return socket
+      if network_.reactor_.is-closed: return null
       if not signal_.wait-readable: return null
 
   close -> none:
