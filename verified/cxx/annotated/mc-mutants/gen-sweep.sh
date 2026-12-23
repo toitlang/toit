@@ -68,12 +68,20 @@ GEN_FULL_SWEEP=("${GEN_SWEEP_CONFIG[@]}" -DCXXV_NF=3 --unwind 5)
 # gc_verify_enabled() (TOIT_SANDBOX_GC_VERIFY, a test mode whose checks only
 # stop the VM; the evacuation's add_targets keeps gc_rebuild.cc's stub) to
 # cxxv_gen_verify(), false (gen-glue's stub too).
+# The statistics counter rust_gen_full_why_[gen_why] (diagnostics; a member
+# array of the heap written at a symbolic index, which ESBMC turns into an
+# update of the whole heap object, its vtable pointers included: 422 s of
+# symbolic execution and out of memory at 24 GB for gc-rebuild-gen-empty,
+# 2026-12-23) goes to an array of its own of the same length,
+# cxxv_gen_full_why (the harness compares the lengths; the index is still
+# checked against them).
 gen_sweep_inc() {
   local src="$1" inc="$2"
   gc_rebuild_inc "$src" "$inc" || return 1
   awk '/^GcType TwoSpaceHeap::collect\(bool try_hard\) \{$/ { sub(/::collect\(/, "::collect_old_space("); found++ }
-       { tr += gsub(/Flags::tracegc/, "cxxv_tracegc"); print }
-       END { if (found != 1 || tr < 2) exit 1 }' "$inc/gc_rebuild.inc" > "$inc/gc_rebuild.inc.new" &&
+       { tr += gsub(/Flags::tracegc/, "cxxv_tracegc")
+         why += gsub(/rust_gen_full_why_\[gen_why\]/, "cxxv_gen_full_why[gen_why]"); print }
+       END { if (found != 1 || tr < 2 || why != 1) exit 1 }' "$inc/gc_rebuild.inc" > "$inc/gc_rebuild.inc.new" &&
   mv "$inc/gc_rebuild.inc.new" "$inc/gc_rebuild.inc" &&
   {
     echo "#ifdef TOIT_SANDBOX_RUST_GC_GEN"
@@ -88,6 +96,7 @@ gen_sweep_inc() {
     echo "static bool rust_sweep_waste_tails();"
     echo "static bool rust_sweep_tails_counted(Process* owner);"
     echo "static const bool cxxv_tracegc = false;"
+    echo "static uword cxxv_gen_full_why[7];"
     echo "static bool cxxv_gen_verify() { return false; }"
     echo "#endif"
   } >> "$inc/gc_rebuild_reasons.inc" &&

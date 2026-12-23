@@ -96,6 +96,10 @@
 
 namespace toit {
 
+// The statistics array the extraction puts in place of the heap's member
+// (mc-mutants/gen-sweep.sh, gen_sweep_inc).
+static_assert(sizeof(cxxv_gen_full_why) == sizeof(TwoSpaceHeap::rust_gen_full_why_), "the counter has one entry per reason");
+
 // The knobs (src/sandbox_gc.cc reads the environment once): fixed per run
 // where a property names them.
 static uword gen_min_h;
