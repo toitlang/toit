@@ -7,6 +7,7 @@ import crypto.rsa
 import expect show *
 import io show LITTLE-ENDIAN
 import system.external
+import tls.session show tls-get-random_
 
 EXTERNAL-ID ::= "toit.io/crypto-malloc-test"
 
@@ -91,6 +92,12 @@ main:
     expect-throw "MALLOC_FAILED": rsa.RsaKey.generate --bits=1024
     expect (fail-allocation 0)
   rsa.RsaKey.generate --bits=1024
+
+  // The entropy pool is protected by a lock, which must allow the allocator to
+  // collect garbage.
+  fail-allocation 1
+  tls-get-random_ (ByteArray 16)
+  expect (fail-allocation 0)
 
   // Real errors are still reported as such.
   expect-not (key.verify "other" signature)
