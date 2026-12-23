@@ -56,6 +56,13 @@ enum {
 
 const int kInvalidEthernet = -1;
 
+// Starting the driver waits this long for the negotiation of the link, and
+// blocks the thread of the process meanwhile. Without a cable there is never
+// a link, so only wait until the PHY has dropped the old one. The driver
+// notices the new link the next time it checks for it.
+const int kNegotiationTimeoutMs = 100;
+const int kCheckLinkPeriodMs = 500;
+
 // Only allow one instance of WiFi running.
 static ResourcePool<int, kInvalidEthernet> ethernet_pool(
     0
@@ -217,6 +224,7 @@ PRIMITIVE(init) {
 
   phy_config.phy_addr = phy_addr;
   phy_config.reset_gpio_num = phy_reset;
+  phy_config.autonego_timeout_ms = kNegotiationTimeoutMs;
 
   esp_eth_mac_t* mac;
   if (mac_chip == MAC_CHIP_ESP32) {
@@ -228,9 +236,10 @@ PRIMITIVE(init) {
   } else if (mac_chip == MAC_CHIP_OPENETH) {
     // Openeth is the network driver that is used with QEMU.
     mac = esp_eth_mac_new_openeth(&mac_config);
-    phy_config.autonego_timeout_ms = 100;
 #endif
   } else {
+    ethernet_pool.put(id);
+    esp_netif_destroy(netif);
     FAIL(INVALID_ARGUMENT);
   }
 
@@ -259,6 +268,7 @@ PRIMITIVE(init) {
   }
 
   esp_eth_config_t config = ETH_DEFAULT_CONFIG(mac, phy);
+  config.check_link_period_ms = kCheckLinkPeriodMs;
   esp_eth_handle_t eth_handle = NULL;
   esp_err_t err = esp_eth_driver_install(&config, &eth_handle);
   if (err != ESP_OK) {
@@ -378,6 +388,7 @@ PRIMITIVE(init_spi) {
   }
 
   esp_eth_config_t config = ETH_DEFAULT_CONFIG(mac, phy);
+  config.check_link_period_ms = kCheckLinkPeriodMs;
   esp_eth_handle_t eth_handle = NULL;
   esp_err_t err = esp_eth_driver_install(&config, &eth_handle);
   if (err != ESP_OK) {
