@@ -23,23 +23,19 @@ test-swap:
   [0, 4, 8, 12, 508, 512, 516, 1028].do: | size/int |
     check-swap size 4: io.ByteOrder.swap-32 it
 
-  // Must not change the bytes that don't form a complete integer.
+  // Must not change the bytes after the last complete integer.
   [1, 7, 9, 513].do: | size/int |
-    check-bad-size size: io.ByteOrder.swap-16 it
+    check-swap size 2: io.ByteOrder.swap-16 it
   [1, 2, 3, 6, 11, 514].do: | size/int |
-    check-bad-size size: io.ByteOrder.swap-32 it
+    check-swap size 4: io.ByteOrder.swap-32 it
 
 check-swap size/int width/int [swap]:
   bytes := ByteArray size: it * 7
   swap.call bytes
   size.repeat:
-    original := (round-down it width) + width - 1 - it % width
+    start := round-down it width
+    original := start + width <= size ? start + width - 1 - it % width : it
     expect-equals ((original * 7) & 0xff) bytes[it]
-
-check-bad-size size/int [swap]:
-  bytes := ByteArray size: it
-  expect-throw "INVALID_ARGUMENT": swap.call bytes
-  expect-equals (ByteArray size: it) bytes
 
 class TestReader implements Reader:
   chunks_/Deque
