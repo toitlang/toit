@@ -463,7 +463,7 @@ class TcpConnection:
     receive-queue_.capacity = target
     if state == STATE-ESTABLISHED or state == STATE-FIN-WAIT-1 or state == STATE-FIN-WAIT-2:
       effects_ = effects
-      send-ack_ --now-us=now-us
+      send-ack_ now-us
 
   // --- Opening ---------------------------------------------------------------
 
@@ -634,7 +634,7 @@ class TcpConnection:
   abort reason/string now-us/int effects/Effects -> none:
     if state == STATE-CLOSED: return
     if state != STATE-SYN-SENT and state != STATE-LAST-ACK and state != STATE-CLOSING:
-      transmit_ (build-segment_ acceptable-sequence_ wire.FLAG-RST 0 0)
+      transmit_ (build-segment_ acceptable-sequence_ wire.FLAG-RST 0 0) now-us
     enter-closed_ reason effects
 
   // --- Timers ----------------------------------------------------------------
@@ -657,7 +657,7 @@ class TcpConnection:
       sws-override_ = true
       send-pending_ now-us effects
     if ack-deadline-us_ and now-us >= ack-deadline-us_:
-      send-ack_
+      send-ack_ now-us
     if keepalive-deadline-us_ and now-us >= keepalive-deadline-us_:
       handle-keepalive-timeout_ now-us effects
 
@@ -676,7 +676,7 @@ class TcpConnection:
       return
     keepalive-probes-sent_++
     // RFC 1122 4.2.3.6: a segment below SND.NXT with no data elicits an ACK.
-    transmit_ (build-segment_ (serial.add send-next_ -1) wire.FLAG-ACK 0 0 --acknowledgment=receive-next_)
+    transmit_ (build-segment_ (serial.add send-next_ -1) wire.FLAG-ACK 0 0 --acknowledgment=receive-next_) now-us
     keepalive-deadline-us_ = now-us + policy.keepalive-interval-us
 
   handle-retransmit-timeout_ now-us/int effects/Effects -> none:
@@ -790,7 +790,7 @@ class TcpConnection:
       acknowledgment := segment.acknowledgment-number
       if not (serial.less send-una_ acknowledgment and serial.less-equal acknowledgment send-next_):
         if (flags & wire.FLAG-RST) == 0:
-          transmit_ (build-segment_ acknowledgment wire.FLAG-RST 0 0)
+          transmit_ (build-segment_ acknowledgment wire.FLAG-RST 0 0) now-us
         return
     if (flags & wire.FLAG-RST) != 0:
       if has-ack: enter-closed_ "connection-refused" effects
@@ -815,7 +815,7 @@ class TcpConnection:
       send-wl1_ = segment.sequence-number
       send-wl2_ = segment.acknowledgment-number
       state = STATE-ESTABLISHED
-      send-ack_
+      send-ack_ now-us
       effects.tcp-connected this
       if segment.payload-size > 0 or (flags & wire.FLAG-FIN) != 0:
         receive-text_ segment now-us effects
@@ -855,7 +855,7 @@ class TcpConnection:
       return
     acceptable := segment-acceptable_ segment
     if not acceptable and not at-window-edge_ sequence:
-      send-ack_
+      send-ack_ now-us
       return
     if (flags & wire.FLAG-ACK) == 0: return
     acknowledgment := segment.acknowledgment-number
@@ -865,7 +865,7 @@ class TcpConnection:
       return
     if state == STATE-SYN-RECEIVED:
       if acknowledgment != send-next_:
-        transmit_ (build-segment_ acknowledgment wire.FLAG-RST 0 0)
+        transmit_ (build-segment_ acknowledgment wire.FLAG-RST 0 0) now-us
         return
       flight/Flight_ := flights_.first
       if not flight.retransmitted: rto_.sample (max 1 (now-us - flight.sent-us))
@@ -877,7 +877,7 @@ class TcpConnection:
       effects.tcp-connected this
     if serial.less send-next_ acknowledgment:
       // Acknowledges data we have not sent yet.
-      send-ack_
+      send-ack_ now-us
       return
     process-ack_ segment acknowledgment now-us effects
     if state == STATE-CLOSED: return
@@ -885,7 +885,7 @@ class TcpConnection:
       // Don't answer a plain acknowledgment at the edge. If both windows are
       // full, the peer would answer ours as well, and so on.
       if segment.sequence-length > 0 or not serial.less-equal sequence (serial.add receive-next_ receive-window_):
-        send-ack_
+        send-ack_ now-us
       return
     if segment.payload-size > 0 or (flags & wire.FLAG-FIN) != 0:
       receive-text_ segment now-us effects
@@ -1115,7 +1115,7 @@ class TcpConnection:
       out-of-order_ = []
       // Send the final ACK before entering TIME-WAIT clears our timers.
       fin-in-window_ = true
-      send-ack_
+      send-ack_ now-us
       effects.tcp-eof this
       if state == STATE-ESTABLISHED: state = STATE-CLOSE-WAIT
       else if state == STATE-FIN-WAIT-1: state = STATE-CLOSING
@@ -1227,7 +1227,7 @@ class TcpConnection:
   send-pending_ now-us/int effects/Effects -> none:
     if state == STATE-CLOSED or state == STATE-SYN-SENT: return
     if state == STATE-SYN-RECEIVED:
-      if ack-deadline-us_ and ack-deadline-us_ <= now-us: send-ack_
+      if ack-deadline-us_ and ack-deadline-us_ <= now-us: send-ack_ now-us
       return
     if repair-tail_ and send-window_ > 0 and flights_.size > 0:
       retransmit_ flights_.first now-us
@@ -1235,12 +1235,12 @@ class TcpConnection:
       resend-lost_ now-us
       if has-lost_:
         // New data has to wait for the repairs.
-        if ack-deadline-us_ and ack-deadline-us_ <= now-us: send-ack_
+        if ack-deadline-us_ and ack-deadline-us_ <= now-us: send-ack_ now-us
         return
     pending := unsent-bytes_
     if pending == 0 and not pending-fin_:
       // Nothing to send; only a due acknowledgment.
-      if ack-deadline-us_ and ack-deadline-us_ <= now-us: send-ack_
+      if ack-deadline-us_ and ack-deadline-us_ <= now-us: send-ack_ now-us
       return
     if flights_.size == 0 and pending > 0 and last-send-us_ > 0 and
         now-us - last-send-us_ >= rto_.rto-us:
@@ -1283,7 +1283,7 @@ class TcpConnection:
         send-fin_ now-us
         sent++
     if send-window_ == 0 and has-send-work_ and flights_.size == 0: arm-persist_ now-us
-    if sent == 0 and ack-deadline-us_ and ack-deadline-us_ <= now-us: send-ack_
+    if sent == 0 and ack-deadline-us_ and ack-deadline-us_ <= now-us: send-ack_ now-us
 
   send-fin_ now-us/int -> none:
     pending-fin_ = false
@@ -1332,9 +1332,9 @@ class TcpConnection:
         challenge-refilled-us_ += refill * policy.challenge-ack-refill-us
     if challenge-tokens_ == 0: return
     challenge-tokens_--
-    send-ack_
+    send-ack_ now-us
 
-  send-ack_ --now-us/int=last-send-us_ -> none:
+  send-ack_ now-us/int -> none:
     acks-sent_++
     size := build-segment_ acceptable-sequence_ wire.FLAG-ACK 0 0 --acknowledgment=receive-next_
     stack_.tcp-transmit_ this size now-us effects_
@@ -1494,8 +1494,8 @@ class TcpConnection:
     return edges
 
   /** Hands the segment just built into the stack's frame buffer to the stack. */
-  transmit_ length/int -> none:
-    stack_.tcp-transmit_ this length last-send-us_ effects_
+  transmit_ length/int now-us/int -> none:
+    stack_.tcp-transmit_ this length now-us effects_
 
   /** Applies a smaller advertised link MTU to new segments and retransmissions. */
   limit-mss_ limit/int -> none:
