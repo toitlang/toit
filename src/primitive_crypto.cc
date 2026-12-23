@@ -606,6 +606,9 @@ PRIMITIVE(aead_start_message) {
 
   if (result != 0) {
     context->finish_message();
+    // The first message of a context encrypts a block to get the key for the
+    // authentication. The message starts from scratch, so it can be repeated.
+    if (context->cipher_id() == MBEDTLS_CIPHER_ID_AES && is_aes_malloc_failure(result)) FAIL(MALLOC_FAILED);
     return mbedtls_error(process, result);
   }
 
@@ -870,11 +873,13 @@ PRIMITIVE(aes_ecb_crypt) {
   ByteArray::Bytes output_bytes(result);
 
   for (word offset = 0; offset < input.length(); offset += AesContext::AES_BLOCK_SIZE) {
-    mbedtls_aes_crypt_ecb(
+    int err = mbedtls_aes_crypt_ecb(
         &context->context_,
         encrypt ? MBEDTLS_AES_ENCRYPT : MBEDTLS_AES_DECRYPT,
         input.address() + offset,
         output_bytes.address() + offset);
+    if (is_aes_malloc_failure(err)) FAIL(MALLOC_FAILED);
+    if (err != 0) return mbedtls_error(process, err);
   }
 
   return result;
