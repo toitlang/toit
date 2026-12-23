@@ -114,11 +114,15 @@ class CellularModule implements NetworkModule:
       while true:
         state := events_.wait
         if (state & CELLULAR-ATTACHED_) != 0:
-          events_.clear-state CELLULAR-ATTACHED_
-          ip := (cellular-get-ip_ resource-group_ 0) or #[0, 0, 0, 0]
+          events_.clear-state (CELLULAR-ATTACHED_ | CELLULAR-DETACHED_)
+          ip := cellular-get-ip_ resource-group_ 0
+          if not ip: continue  // Already detached again.
           address_ = net.IpAddress ip
-          logger_.info "connected" --tags={"ip": address_}
+          // Install the callback before anything that can yield.
           events_.set-callback:: on-event_ it
+          logger_.info "connected" --tags={"ip": address_}
+          // The connection may have been lost while logging.
+          if not resource-group_: throw "NETWORK_CLOSED"
           return
         if (state & CELLULAR-DETACHED_) != 0:
           events_.clear-state CELLULAR-DETACHED_
@@ -130,7 +134,7 @@ class CellularModule implements NetworkModule:
     // Claim the group before anything that can yield, so a concurrent
     // disconnect (from the event callback or a client) returns.
     resource-group_ = null
-    critical-do:
+    critical-do --respect-deadline=false:
       logger_.debug "closing"
       if events_:
         events_.dispose
