@@ -22,6 +22,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -39,18 +40,6 @@ enum {
   kAdd,
   kRemove,
 };
-
-bool write_full(int fd, uint8_t* data, word length) {
-  word offset = 0;
-  while (offset < length) {
-    word wrote = write(fd, data + offset, length - offset);
-    if (wrote < 0 && errno != EINTR) {
-      return false;
-    }
-    offset += wrote;
-  }
-  return true;
-}
 
 bool read_full(int fd, uint8_t* data, word length) {
   word offset = 0;
@@ -84,9 +73,14 @@ KQueueEventSource::KQueueEventSource()
 
   control_read_ = fds[0];
   control_write_ = fds[1];
+  if (fcntl(control_write_, F_SETFL, O_NONBLOCK) == -1) {
+    FATAL("failed to make the control pipe non-blocking: %d", errno);
+  }
 
   struct kevent event;
-  EV_SET(&event, control_read_, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, null);
+  // Without EV_CLEAR, as the thread reads one command for each event. With it,
+  // there is only one event if several commands are written at the same time.
+  EV_SET(&event, control_read_, EVFILT_READ, EV_ADD, 0, 0, null);
   int ret = kevent(kqueue_fd_, &event, 1, null, 0, null);
   if (ret != 0) FATAL("failed adding close fd: %d", ret);
 
@@ -101,14 +95,26 @@ KQueueEventSource::~KQueueEventSource() {
   instance_ = null;
 }
 
+// Must be the last thing the caller does with the lock.
+void KQueueEventSource::send_command(Locker& locker, uint64_t cmd) {
+  // Such a small write to a pipe writes everything or nothing.
+  while (write(control_write_, &cmd, sizeof(cmd)) != sizeof(cmd)) {
+    if (errno == EINTR) continue;
+    if (errno != EAGAIN) FATAL("failed to send 0x%llx to kqueue: %d", cmd, errno);
+    // The pipe is full. The thread that reads the commands also needs the lock,
+    // to dispatch events, so don't hold it while waiting for space.
+    Unlocker unlock(locker);
+    struct pollfd wait = { control_write_, POLLOUT, 0 };
+    poll(&wait, 1, -1);
+  }
+}
+
 void KQueueEventSource::on_register_resource(Locker& locker, Resource* r) {
   auto resource = static_cast<IntResource*>(r);
   uint64_t cmd = resource->id();
   cmd <<= 32;
   cmd |= kAdd;
-  if (!write_full(control_write_, reinterpret_cast<uint8_t*>(&cmd), sizeof(cmd))) {
-    FATAL("failed to send 0x%llx to kqueue: %d", cmd, errno);
-  }
+  send_command(locker, cmd);
 }
 
 void KQueueEventSource::on_unregister_resource(Locker& locker, Resource* r) {
@@ -116,9 +122,7 @@ void KQueueEventSource::on_unregister_resource(Locker& locker, Resource* r) {
   uint64_t cmd = resource->id();
   cmd <<= 32;
   cmd |= kRemove;
-  if (!write_full(control_write_, reinterpret_cast<uint8_t*>(&cmd), sizeof(cmd))) {
-    FATAL("failed to send 0x%llx to kqueue: %d", cmd, errno);
-  }
+  send_command(locker, cmd);
 }
 
 void KQueueEventSource::entry() {

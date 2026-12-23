@@ -32,6 +32,7 @@ class KQueueEventSource : public EventSource, public Thread {
 
  private:
   void entry() override;
+  void send_command(Locker& locker, uint64_t cmd);
 
   static KQueueEventSource* instance_;
 
