@@ -228,7 +228,14 @@ create-off-heap-byte-array size:
 
 /** Concatenates the strings in the given $array-of-strings. */
 concat-strings_ array-of-strings:
-  #primitive.core.concat-strings
+  #primitive.core.concat-strings:
+    if array-of-strings is not LargeArray_: throw it
+    // The primitive only works with small arrays. String interpolations with many
+    // expressions can be bigger than that.
+    arraylets := (array-of-strings as LargeArray_).vector_
+    strings := Array_ arraylets.size
+    arraylets.size.repeat: strings[it] = concat-strings_ arraylets[it]
+    return concat-strings_ strings
 
 /** Constructs interpolated strings. */
 interpolate-strings_ array:
