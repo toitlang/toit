@@ -551,7 +551,11 @@ abstract class Reader implements old-reader.Reader:
     return byte-array
 
   should-read-directly_ n/int -> bool:
-    return n <= MAX-DIRECT-READ-SIZE_ and n - buffered-size >= MIN-DIRECT-READ-SIZE_
+    if n > MAX-DIRECT-READ-SIZE_ or n - buffered-size < MIN-DIRECT-READ-SIZE_: return false
+    // A reader may provide all the bytes at once, for example if it was created from a
+    // byte array. The result can then be a slice, and doesn't need any new memory.
+    if buffered-size == 0 and not more_: return false
+    return n - buffered-size >= MIN-DIRECT-READ-SIZE_
 
   /**
   Reads the first $n bytes from the reader without buffering all of them first.

@@ -51,6 +51,7 @@ main:
   test-timeout
   test-invalid-utf-8
   test-buffering
+  test-single-chunk
 
 test-read-bytes size/int chunk-size/int -> none:
   reader := TestReader (size + 10) --chunk-size=chunk-size
@@ -112,3 +113,15 @@ test-buffering [block] -> none:
   reader := TestReader 20_000 --content-size=20_000
   expect-equals (expected 20_000) (block.call reader)
   expect reader.max-buffered <= 496
+
+// If the reader provides all the bytes at once, then they aren't copied.
+test-single-chunk -> none:
+  test-single-chunk: | reader/io.Reader size/int | reader.read-bytes size
+  test-single-chunk: | reader/io.Reader | reader.read-all
+
+test-single-chunk [block] -> none:
+  bytes := ByteArray 20_000
+  result := block.call (io.Reader bytes) bytes.size
+  expect-equals 20_000 result.size
+  bytes[1000] = 42
+  expect-equals 42 result[1000]
