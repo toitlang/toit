@@ -726,12 +726,6 @@ abstract class int extends num:
     else:
       return parse-generic-radix_ radix data from to --negative=negative --if-error=if-error
 
-  static char-to-int_ c/int -> int:
-    if '0' <= c <= '9': return c - '0'
-    else if 'A' <= c <= 'Z': return 10 + c - 'A'
-    else if 'a' <= c <= 'z': return 10 + c - 'a'
-    throw PARSE-ERR_
-
   static parse-generic-radix_ radix/int data/io.Data from/int to/int --negative/bool [--if-error] -> int?:
     if not 2 <= radix <= 36: throw "INVALID_RADIX"
 
@@ -746,16 +740,6 @@ abstract class int extends num:
 
     return generic-parser_ data from to --negative=negative --if-error=if-error: | char result is-last negative |
       value := 0
-
-      if result > max-int64-div-radix or (result == max-int64-div-radix and (char-to-int_ char) > max-last-char):
-        min-last-char := (max-last-char + 1) % radix
-        if negative and is-last and (char-to-int_ char) == min-last-char:
-          if result == max-int64-div-radix:
-            return int.MIN
-          else if result == max-int64-div-radix + 1:
-            return int.MIN
-        return if-error.call RANGE-ERR_
-
       if '0' <= char <= max-num:
         value = char - '0'
       else if radix > 10 and 'a' <= char <= max-char:
@@ -764,6 +748,16 @@ abstract class int extends num:
         value = 10 + char - 'A'
       else:
         return if-error.call PARSE-ERR_
+
+      if result > max-int64-div-radix or (result == max-int64-div-radix and value > max-last-char):
+        if negative and is-last:
+          // The magnitude of int.MIN is one more than MAX. The increment might
+          // carry over into the second to last digit.
+          if result == max-int64-div-radix and value == max-last-char + 1:
+            return int.MIN
+          if result == max-int64-div-radix + 1 and value == 0 and max-last-char == radix - 1:
+            return int.MIN
+        return if-error.call RANGE-ERR_
       result *= radix
       result += value
       continue.generic-parser_ result
