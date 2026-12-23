@@ -1211,7 +1211,7 @@ class ProgramSegment extends HeapSegment:
     roots_                     = List read-cardinal_: read-object_
     built-in-class-ids_        = List read-cardinal_: read-object_
     invoke-bytecode-offsets_   = List read-cardinal_: read-cardinal_ - 1
-    entry-point-indexes_       = List read-cardinal_: read-cardinal_
+    entry-point-indexes_       = List read-cardinal_: read-cardinal_ - 1
     class-check-ids_           = read-list-uint16_
     interface-check-selectors_ = read-list-uint16_
     dispatch-table_            = read-list-int32_
