@@ -1701,7 +1701,7 @@ class Stack:
       drop-syn-entry_ entry
       return FrameResult.accepted
     if (flags & tcp-wire.FLAG-ACK) == 0: return FrameResult.accepted
-    if segment.acknowledgment-number != expected-ack or segment.sequence-number != expected-sequence:
+    if segment.acknowledgment-number != expected-ack:
       if not reset-bucket_.take now-us: return FrameResult.accepted
       reset := tcp-wire.build entry.local-address source listener.local-port segment.source-port
           segment.acknowledgment-number
@@ -1712,6 +1712,10 @@ class Stack:
       send-tcp_ entry.local-address source reset now-us effects
       return FrameResult.replied
     if not entry.syn-ack-admitted: return drop_ "tcp-unadmitted-syn-ack"
+    // Any segment in the window completes the handshake (RFC 9293 section
+    // 3.10.7.4). The final ACK and the first data can be lost or reordered.
+    if ((segment.sequence-number - expected-sequence) & 0xffff_ffff) > entry.promised-window:
+      return drop_ "tcp-unexpected-sequence"
     drop-syn-entry_ entry
     return promote_ entry segment now-us effects
 
