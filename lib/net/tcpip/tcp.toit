@@ -660,7 +660,10 @@ class TcpConnection:
 
   handle-keepalive-timeout_ now-us/int effects/Effects -> none:
     keepalive-deadline-us_ = null
-    if not keepalive_ or (state != STATE-ESTABLISHED and state != STATE-CLOSE-WAIT): return
+    if not keepalive_: return
+    if state != STATE-ESTABLISHED and state != STATE-CLOSE-WAIT and
+        state != STATE-FIN-WAIT-1 and state != STATE-FIN-WAIT-2:
+      return
     if flights_.size > 0:
       // Data is outstanding; the retransmission timer covers liveness.
       keepalive-deadline-us_ = now-us + policy.keepalive-interval-us
@@ -1004,8 +1007,9 @@ class TcpConnection:
 
   fin-acknowledged_ now-us/int effects/Effects -> none:
     if state == STATE-FIN-WAIT-1:
+      // No timeout here: after a half-close the peer may send for as long
+      // as it likes. A full close has already armed the close deadline.
       state = STATE-FIN-WAIT-2
-      if not close-deadline-us_: close-deadline-us_ = now-us + policy.close-timeout-us
     else if state == STATE-CLOSING:
       enter-time-wait_ now-us effects
     else if state == STATE-LAST-ACK:
