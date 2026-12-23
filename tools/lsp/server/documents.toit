@@ -32,6 +32,14 @@ class Documents:
   opened-documents_ /Map/*<string, OpenedDocument>*/ ::= {:}
 
   /**
+  A map from document uri to the revision of its last change.
+
+  Contrary to $opened-documents_ this map also contains documents that have been
+    saved, but are still open in the editor.
+  */
+  content-revisions_ /Map/*<string, int>*/ ::= {:}
+
+  /**
   A map from a document URI to its project URI.
 
   The project URI is the root of the project where we can find the
@@ -100,22 +108,35 @@ class Documents:
       error-reporter_.call "Document $uri already open"
       // Treat it as an did-change.
       document.content = content
+      document.revision = revision
     if not document: document = OpenedDocument --uri=uri --content=content --revision=revision
     opened-documents_[uri] = document
+    content-revisions_[uri] = revision
 
   did-change --uri/string new-content/string revision/int-> none:
     document := get-existing-opened-document_ --uri=uri
     document.content = new-content
     document.revision = revision
+    content-revisions_[uri] = revision
+
+  /**
+  The revision of the last change of the document in the editor.
+
+  Returns -1 if the document isn't open in the editor.
+  */
+  content-revision --uri/string -> int:
+    return content-revisions_.get uri --if-absent=: -1
 
   did-save --uri/string -> none:
     opened-documents_.remove uri
 
   did-close --uri/string -> none:
     opened-documents_.remove uri
+    content-revisions_.remove uri
 
   delete --uri/string -> none:
     opened-documents_.remove uri
+    content-revisions_.remove uri
     analyzed-documents_.do: | _ documents/AnalyzedDocuments |
       documents.delete --uri=uri
 
@@ -174,10 +195,18 @@ class AnalyzedDocuments:
 
   delete --uri/string -> none:
     document := documents_.get uri
-    if document:
+    if not document: return
+    if document.summary:
       document.summary.dependencies.do:
         (get-existing --uri=it).reverse-deps.remove uri
-    documents_.remove uri
+    if document.reverse-deps.is-empty:
+      documents_.remove uri
+    else:
+      // Other documents still import this one. Keep their entries, so that they are
+      // analyzed again if the file comes back.
+      document.summary = null
+      document.analysis-revision = -1
+      document.has-errors = false
 
   /**
   Updates the $summary for the given $uri.
@@ -245,6 +274,12 @@ class AnalyzedDocuments:
   get --path/string -> AnalyzedDocument?: return get --uri=(translator.to-uri path)
 
   /**
+  The URIs of all documents for which the last analysis reported errors.
+  */
+  uris-with-errors -> List:
+    return documents_.keys.filter: | uri/string | documents_[uri].has-errors
+
+  /**
   Extracts the summaries of the documents.
   Returns a map from document URI to the summary (of type $Module).
   */
@@ -283,6 +318,9 @@ class AnalyzedDocument:
   // The revision of an analysis that requested to update the diagnostics of this document.
   // -1 if no request is pending.
   analysis-requested-by-revision / int := -1
+
+  // Whether the last analysis reported errors for this document.
+  has-errors / bool := false
 
   constructor
       --.summary=null

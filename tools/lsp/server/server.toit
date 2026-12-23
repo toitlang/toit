@@ -366,10 +366,40 @@ class LspServer:
 
   did-close params/DidCloseTextDocumentParams -> none:
     uri := translator.canonicalize params.text-document.uri
+    has-unsaved-changes := has-unsaved-changes_ uri
     documents_.did-close --uri=uri
     if not settings_.should-report-package-diagnostics and is-inside-dot-packages --uri=uri:
       // Emit an empty diagnostics for this file, in case it had diagnostics before.
       send-diagnostics (PushDiagnosticsParams --uri=uri --diagnostics=[])
+    if has-unsaved-changes:
+      // The unsaved content is gone. Go back to the content on disk.
+      scheduler_.run --id="analysis": analyze-discarded_ uri
+
+  has-unsaved-changes_ uri/string -> bool:
+    opened-document := documents_.get-opened --uri=uri
+    if not opened-document: return false
+    path := translator.to-path uri
+    if not file.is-file path: return true
+    return (file.read-contents path) != opened-document.content.to-byte-array
+
+  /**
+  Updates the diagnostics after the unsaved content of $uri was discarded.
+  */
+  analyze-discarded_ uri/string -> none:
+    // The document might have been opened again in the meantime.
+    if documents_.get-opened --uri=uri: return
+    if file.is-file (translator.to-path uri):
+      analyze [uri]
+      return
+    // The document was never saved.
+    importing := {}
+    documents_.all-project-uris.do: | project-uri/string |
+      document := (documents_.analyzed-documents-for --project-uri=project-uri).get --uri=uri
+      if document: importing.add-all document.reverse-deps
+    importing.remove uri
+    documents_.delete --uri=uri
+    send-diagnostics (PushDiagnosticsParams --uri=uri --diagnostics=[])
+    analyze (List.from importing)
 
   did-save params/DidSaveTextDocumentParams -> none:
     uri := translator.canonicalize params.text-document.uri
@@ -603,11 +633,12 @@ class LspServer:
     project-uri := documents_.project-uri-for --uri=uri --recompute
     analyzed-documents := documents_.analyzed-documents-for --project-uri=project-uri
     document := analyzed-documents.get --uri=uri
-    if not (document and document.summary):
-      scheduler_.run --id="document-symbol":
-        analyze --project-uri=project-uri [uri] next-analysis-revision_++
-      document = analyzed-documents.get-existing --uri=uri
-      if not document.summary: return []
+    // The positions of the summary are only correct for the content that was analyzed.
+    if not (document and document.summary) or
+        document.analysis-revision < (documents_.content-revision --uri=uri):
+      scheduler_.run --id="document-symbol": analyze [uri]
+      document = analyzed-documents.get --uri=uri
+      if not (document and document.summary): return []
     opened-document := documents_.get-opened --uri=uri
     content/string? := null
     if opened-document:
@@ -701,11 +732,16 @@ class LspServer:
     if summaries == null:
       // If the diagnostics without position isn't empty, and contains something for a uri, we
       // assume that there was a problem reading the file.
+      remaining := []
       uris.do: |uri|
         entry-path := translator.to-path uri
         probably-entry-problem := diagnostics-per-uri.is-empty and
             diagnostics-without-position.any: it.contains entry-path
         if probably-entry-problem:
+          if (documents_.content-revision --uri=uri) >= revision:
+            // The document was opened after this analysis had started. There is
+            // already another analysis for it, and its content must not be lost.
+            continue.do
           document := documents_.get-opened --uri=uri
           if document:
             // This should not happen.
@@ -714,8 +750,15 @@ class LspServer:
             // TODO(florian): report to client and log (potentially creating repro).
           // Either way: delete the entry.
           documents_.delete --uri=uri
-      // Don't use the analysis result.
-      return {}
+        else:
+          remaining.add uri
+      if remaining.is-empty or remaining.size == uris.size: return {}
+      // The compiler gives up if it can't read one of the files. Analyze the others.
+      return analyze remaining --project-uri=project-uri revision
+
+    has-new-document := uris.any: | uri/string |
+      document := analyzed-documents.get --uri=uri
+      summaries.contains uri and not (document and document.summary)
 
     // Documents for which the summary changed.
     changed-summary-documents := {}
@@ -761,6 +804,11 @@ class LspServer:
         if has-changed-summary or first-analysis-after-content-change:
           report-diagnostics-documents.add summary-uri
         dep-document := analyzed-documents.get-existing --uri=summary-uri
+        // Ignore outdated results.
+        if dep-document.analysis-revision == revision:
+          diagnostics/List := diagnostics-per-uri.get summary-uri --if-absent=: []
+          dep-document.has-errors = diagnostics.any: | diagnostic/Diagnostic |
+            diagnostic.severity == DiagnosticSeverity.error
         request-revision := dep-document.analysis-requested-by-revision
         if request-revision != -1 and request-revision < revision:
           report-diagnostics-documents.add summary-uri
@@ -787,6 +835,11 @@ class LspServer:
             --analyzed=analyzed-documents
             --start-uris=document.reverse-deps
             --result=report-diagnostics-documents
+
+      // The new document might be the target of an import that couldn't be resolved.
+      // These imports aren't in the dependencies.
+      if has-new-document:
+        report-diagnostics-documents.add-all analyzed-documents.uris-with-errors
 
       // Remove the documents that are not in the same project-root, or are in
       // .packages (assuming we don't want them).
