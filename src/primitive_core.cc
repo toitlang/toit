@@ -598,7 +598,7 @@ PRIMITIVE(put_float_32_little_endian) {
   // We don't need to check for <0 on unsigned values.  Can't have integer
   // overflow when they are both constrained in size (assuming the byte
   // array can't be close to 4Gbytes large).
-  if (unsigned_offset > length || unsigned_offset + 4 >= length) {
+  if (unsigned_offset > length || unsigned_offset + 4 > length) {
     FAIL(OUT_OF_BOUNDS);
   }
   float raw = value;
@@ -614,7 +614,7 @@ PRIMITIVE(put_float_64_little_endian) {
   // We don't need to check for <0 on unsigned values.  Can't have integer
   // overflow when they are both constrained in size (assuming the byte
   // array can't be close to 4Gbytes large).
-  if (unsigned_offset > length || unsigned_offset + 8 >= length) {
+  if (unsigned_offset > length || unsigned_offset + 8 > length) {
     FAIL(OUT_OF_BOUNDS);
   }
   memcpy(dest.address() + offset, &value, sizeof value);
@@ -1414,9 +1414,14 @@ PRIMITIVE(seconds_since_epoch_local) {
   } else {
     FAIL(WRONG_OBJECT_TYPE);
   }
+  // Some C libraries (ESP-IDF's newlib, macOS) fail for out-of-range years
+  // without setting errno. They set the weekday only on success, also when
+  // the timestamp itself is -1 (1969-12-31T23:59:59 UTC).
+  decomposed.tm_wday = -1;
   errno = 0;
   int64 result = mktime(&decomposed);
-  if (result == -1 && errno != 0) {
+  bool failed = result == -1 && (decomposed.tm_wday == -1 || errno != 0);
+  if (failed) {
     return process->null_object();
   }
   return Primitive::integer(result, process);

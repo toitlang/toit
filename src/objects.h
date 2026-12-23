@@ -838,6 +838,10 @@ class Method {
   uint8* entry() const { return &bytes_[ENTRY_OFFSET]; }
   int max_height() const { return (bytes_[KIND_HEIGHT_OFFSET] >> KIND_BITS) * 4; }
 
+  // The biggest arity and maximum stack height a method can have.
+  static int max_arity() { return ARITY_MASK; }
+  static int max_encodable_height() { return ((1 << HEIGHT_BITS) - 1) * 4; }
+
   uint8* bcp_from_bci(word bci) const { return &bytes_[ENTRY_OFFSET + bci]; }
   uint8* header_bcp() const { return bytes_; }
 
@@ -1465,7 +1469,8 @@ class Instance : public HeapObject {
 
 #ifndef TOIT_EMBEDDED
   void write_content(word instance_size, SnapshotWriter* st);
-  void read_content(SnapshotReader* st);
+  // The number of fields must match the allocated size.
+  void read_content(SnapshotReader* st, word expected_fields);
 #endif
 
   // Returns the number of fields in an instance of the given size.

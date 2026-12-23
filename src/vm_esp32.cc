@@ -38,7 +38,7 @@ void VM::load_platform_event_sources() {
 #if defined(CONFIG_TOIT_ENABLE_IP)
   event_manager()->add_event_source(_new LwipEventSource());
 #endif
-#if defined(CONFIG_TOIT_CRYPTO)
+#if defined(CONFIG_TOIT_TLS)
   event_manager()->add_event_source(_new TlsEventSource());
 #endif
 #ifdef CONFIG_BT_ENABLED

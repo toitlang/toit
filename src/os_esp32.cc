@@ -217,6 +217,9 @@ class ConditionVariable {
 
   bool wait_us(int64 us) {
     if (us <= 0LL) return false;
+    // The esp_timer computes an absolute alarm time from the delay, which
+    // must not overflow.
+    if (us > OS::MAX_WAIT_US) us = OS::MAX_WAIT_US;
 
     if (!mutex_->is_locked()) {
       FATAL("wait on unlocked mutex");
@@ -508,8 +511,22 @@ void OS::signal(ConditionVariable* condition) { condition->signal(); }
 void OS::signal_all(ConditionVariable* condition) { condition->signal_all(); }
 void OS::dispose(ConditionVariable* condition) { delete condition; }
 
+#ifdef CONFIG_TOIT_SYSTEM_HEAP_RESERVE
+static const uword SYSTEM_HEAP_RESERVE = CONFIG_TOIT_SYSTEM_HEAP_RESERVE;
+#else
+static const uword SYSTEM_HEAP_RESERVE = 8 * KB;
+#endif
+
 void* OS::allocate_pages(uword size) {
   size = Utils::round_up(size, TOIT_PAGE_SIZE);
+  // Native code (WiFi, lwIP, Bluetooth) allocates internal memory on demand
+  // and its allocation failures don't make the Toit heap collect garbage.
+  // Refusing the page makes the caller collect garbage and retry, so the
+  // heap does not grow into the memory native code needs.
+  if (SYSTEM_HEAP_RESERVE != 0 && !use_spiram_for_heap()) {
+    uword free = heap_caps_get_free_size(toit_heap_caps_flags_for_heap());
+    if (free < size + SYSTEM_HEAP_RESERVE) return null;
+  }
   HeapTagScope scope(ITERATE_CUSTOM_TAGS + TOIT_HEAP_MALLOC_TAG);
   void* allocation = heap_caps_aligned_alloc(TOIT_PAGE_SIZE, size, toit_heap_caps_flags_for_heap());
   return allocation;
