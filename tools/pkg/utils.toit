@@ -172,6 +172,35 @@ make-files-read-only_ path/string -> none:
   if (mode & write-bits) == 0: return
   file.chmod path (mode & ~write-bits)
 
+/**
+Replaces the contents of the file at $path with the given $contents.
+
+Does nothing if the file already has these contents.
+
+Never leaves a partially written file, even if the program is interrupted or if
+  the disk is full.
+*/
+replace-file path/string contents/ByteArray -> none:
+  permissions/int? := null
+  if file.is-file path:
+    if (file.read-contents path) == contents: return
+    // Renaming would also replace read-only files.
+    (file.Stream path file.WRONLY).close
+    // If it is a symbolic link, replace the file it points to.
+    path = directory.realpath path
+    permissions = (file.stat path)[file.ST-MODE]
+
+  tmp-path := "$(path).tmp"
+  try:
+    file.write-contents contents --path=tmp-path
+    if permissions: file.chmod tmp-path permissions
+    if system.platform == system.PLATFORM-WINDOWS and file.is-file path:
+      // On Windows, 'rename' doesn't replace existing files.
+      file.delete path
+    file.rename tmp-path path
+  finally: | is-exception _ |
+    if is-exception: catch: file.delete tmp-path
+
 is-valid-toit-identifier str/string -> bool:
   last-was-dash := false
   for i := 0; i < str.size; i++:
