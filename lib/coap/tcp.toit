@@ -47,6 +47,8 @@ class TcpTransport implements Transport:
   socket_ ::= ?
   reader_/io.Reader ::= ?
   writer_/io.Writer ::= ?
+  // Pongs are written by the task that reads.
+  write-lock_/monitor.Mutex ::= monitor.Mutex
 
   current-sized-reader_/SizedReader_? := null
 
@@ -61,8 +63,9 @@ class TcpTransport implements Transport:
       write csm-msg
 
   write msg/TcpMessage:
-    writer_.write msg.header
-    if msg.payload: writer_.write-from msg.payload
+    write-lock_.do:
+      writer_.write msg.header
+      if msg.payload: writer_.write-from msg.payload
 
   read -> Response?:
     while true:
@@ -71,12 +74,21 @@ class TcpTransport implements Transport:
         current-sized-reader_ = null
       msg := TcpMessage.parse this reader_
       if not msg: return null
-      if msg.code == CODE-CSM:
-        while msg.payload.read:
-        // TODO: Process values.
+      if msg.code-class == CODE-CLASS-SIGNALING-CODES:
+        msg.payload.drain
+        // TODO: Process the values of CSM messages.
+        if msg.code == CODE-PING: write-pong_ msg.token
       else:
         current-sized-reader_ = msg.payload as SizedReader_
         return Response.message msg
+
+  write-pong_ token/Token? -> none:
+    pong := TcpMessage
+    pong.code = CODE-PONG
+    pong.token = token
+    // Nothing is read while the pong is written. Don't wait forever for a peer
+    // that doesn't read either.
+    with-timeout Client.DEFAULT-MAX-DELAY: write pong
 
   close:
     // Be sure to abort any ongoing reading.
@@ -109,7 +121,9 @@ class TcpMessage extends Message:
     write-options_ optionsData
 
     size := optionsData.size
-    if payload: size += payload.content-size + 1
+    // A payload marker without a payload is a format error.
+    has-payload := payload and payload.content-size != 0
+    if has-payload: size += payload.content-size + 1
 
     header := io.Buffer
     // Reserve a byte for data0.
@@ -132,7 +146,7 @@ class TcpMessage extends Message:
 
     header.write optionsData.bytes 0 optionsData.size
 
-    if payload:
+    if has-payload:
       header.write-byte Message.PAYLOAD-MARKER_
 
     data := header.bytes

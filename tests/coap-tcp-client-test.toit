@@ -28,6 +28,11 @@ main:
   test-unread-payload
   test-unread-pending-response
   test-canceled-observe
+  test-observe-sequence-numbers
+  test-observe-not-supported
+  test-stop-observing
+  test-ping
+  test-empty-payload
 
 test-get:
   socket := TestSocket
@@ -214,6 +219,99 @@ test-canceled-observe:
   expect-usable client socket
   client.close
 
+/// Servers can start with any sequence number, and can skip some.
+test-observe-sequence-numbers:
+  socket := TestSocket
+  client := coap.Client
+    coap.TcpTransport socket --send-csm=false
+
+  socket.instruct
+    #[0b0001_0100, 1, 42, 43, 44, 45, 96]
+    #[0b0100_0100, 69, 42, 43, 44, 45, 97, 12, 0xff, 97,
+      0b0101_0100, 69, 42, 43, 44, 45, 98, 1, 0, 0xff, 98,
+      0b0011_0100, 69, 42, 43, 44, 45, 96, 0xff, 99,
+      0b0000_0100, coap.CODE-NOT-FOUND, 42, 43, 44, 45]
+
+  response := ""
+  expect-exception "COAP ERROR 132: ":
+    client.observe "/" --token-id=TOKEN-ID_:
+      response += it.read-payload.to-string
+  expect-equals "abc" response
+
+  client.close
+
+test-observe-not-supported:
+  socket := TestSocket
+  client := coap.Client
+    coap.TcpTransport socket --send-csm=false
+
+  socket.instruct
+    #[0b0001_0100, 1, 42, 43, 44, 45, 96]
+    #[0b0010_0100, 69, 42, 43, 44, 45, 0xff, 97]
+  expect-exception "OBSERVE_FAILED":
+    client.observe "/" --token-id=TOKEN-ID_: unreachable
+
+  expect-usable client socket
+  client.close
+
+/// The server finds the observation by its token.
+test-stop-observing:
+  socket := TestSocket
+  client := coap.Client
+    coap.TcpTransport socket --send-csm=false
+
+  socket.instruct
+    #[0b0001_0100, 1, 42, 43, 44, 45, 96]
+    #[0b0011_0100, 69, 42, 43, 44, 45, 96, 0xff, 97]
+  // A notification is on its way when the client unsubscribes.
+  task:: socket.instruct
+    #[0b0010_0100, 1, 42, 43, 44, 45, 97, 1]
+    #[0b0100_0100, 69, 42, 43, 44, 45, 97, 1, 0xff, 98,
+      0b0010_0100, 69, 42, 43, 44, 45, 0xff, 99]
+  with-timeout --ms=5_000:
+    expect-equals "a" (first-notification client)
+
+  expect-usable client socket
+  client.close
+
+first-notification client/coap.Client -> string:
+  client.observe "/" --token-id=TOKEN-ID_:
+    return it.read-payload.to-string
+  unreachable
+
+/// Servers close the connection if a ping isn't answered.
+test-ping:
+  socket := TestSocket
+  client := coap.Client
+    coap.TcpTransport socket --send-csm=false
+
+  socket.instruct
+    #[4, 1, 42, 43, 44, 45]
+    #[0b0000_0010, 0b1110_0010, 7, 8]
+  task:: socket.instruct
+    #[0b0000_0010, 0b1110_0011, 7, 8]
+    #[0b0010_0100, 69, 42, 43, 44, 45, 255, 72]
+  with-timeout --ms=5_000:
+    msg := client.get "/" --token-id=TOKEN-ID_
+    expect-equals "H" msg.read-payload.to-string
+
+  expect-usable client socket
+  client.close
+
+/// A payload marker must be followed by a payload.
+test-empty-payload:
+  socket := TestSocket
+  client := coap.Client
+    coap.TcpTransport socket --send-csm=false
+
+  socket.instruct
+    #[0b0010_0100, 2, 42, 43, 44, 45, 177, 97]
+    #[0b0000_0100, 68, 42, 43, 44, 45]
+  msg := client.post "/a" #[] --token-id=TOKEN-ID_
+  expect-equals 68 msg.code
+
+  client.close
+
 observe-message client/coap.Client -> coap.Message:
   msg := client.new-message
   msg.code = coap.CODE-GET
@@ -267,6 +365,8 @@ monitor TestSocketCoordinator_:
   close: closed_ = true
 
   write data from to:
+    if from == to: return 0
+    await: closed_ or expect_
     expect-bytes-equal
       expect_
       data.copy from to

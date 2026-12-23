@@ -118,32 +118,56 @@ class Client:
     // estimate.
     return transport_.mtu - 32
 
+  /**
+  Observes the resource at the given $path.
+
+  Calls $on-message with the current state of the resource, and then again with
+    each notification of the server. The observation ends when $on-message
+    throws or leaves the block with a non-local return. The method then tells
+    the server that the client isn't interested anymore.
+
+  Throws "OBSERVE_FAILED" if the server doesn't support observing the resource,
+    or if it ends the observation.
+  */
   observe path --token-id=null [on-message]:
-    observing := 0
+    msg := transport_.new-message
+    msg.code = CODE-GET
+    msg.options.add
+      Option.uint OPTION-OBSERVE 0
+    msg.add-path path
     unsubscribe := false
     try:
-      msg := transport_.new-message
-      msg.code = CODE-GET
-      msg.options.add
-        Option.uint OPTION-OBSERVE 0
-      msg.add-path path
       stream_ --token-id=token-id msg --no-use-max-progress-delay: | reply |
-        num := reply.options.reduce --initial=-1: | v o | o.number == OPTION-OBSERVE ? o.as-uint : v
+        // The sequence number can start anywhere. It is only needed to detect
+        // reordered notifications, which don't exist on reliable transports.
+        if not is-notification_ reply: throw "OBSERVE_FAILED"
         unsubscribe = true
-        // TODO: This is too strict by the spec.
-        if num != observing: throw "OBSERVE_FAILED"
-        observing++
         on-message.call reply
         unsubscribe = false
     finally:
       // Unsubscribe when done.
-      if unsubscribe and observing > 0:
-        msg := transport_.new-message
-        msg.code = CODE-GET
-        msg.options.add
-          Option.uint OPTION-OBSERVE 1
-        msg.add-path path
-        unary --token-id=token-id msg
+      if unsubscribe: unsubscribe_ path msg.token
+
+  /**
+  Ends the observation of the $path on the server.
+
+  The server finds the observation by its $token.
+  */
+  unsubscribe_ path/string token/Token -> none:
+    msg := transport_.new-message
+    msg.code = CODE-GET
+    msg.options.add
+      Option.uint OPTION-OBSERVE 1
+    msg.add-path path
+    stream_ --token-id=token.bytes msg: | reply |
+      // Notifications that were already on their way have the same token. They
+      // arrive before the response, which isn't a notification.
+      is-response := not is-notification_ reply
+      if reply.payload: reply.payload.drain
+      if is-response: return
+
+  static is-notification_ message/Message -> bool:
+    return message.options.any: it.number == OPTION-OBSERVE
 
   on-read-write-error_ error:
     // Always close the CoAP client, but allow timeout errors
