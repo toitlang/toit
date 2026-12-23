@@ -19,6 +19,7 @@ import host.file
 import host.directory
 import io
 import io show BIG-ENDIAN
+import system
 import zlib
 
 import ..file-system-view
@@ -77,12 +78,18 @@ class Pack:
   static TYPE-OFS-DELTA_ ::= 6
   static TYPE-REF-DELTA_ ::= 7
 
+  static TYPE-NAMES_ ::= {
+    TYPE-COMMIT_: "commit",
+    TYPE-TREE_: "tree",
+    TYPE-BLOB_: "blob",
+    TYPE-TAG_: "tag",
+  }
+
   static parse-binary-data_ binary-data/ByteArray ref-hash/string -> Map:
     num-entries := BIG-ENDIAN.uint32 binary-data 8
 
     offset := 12
     objects := {:}
-    top-tree/ByteArray? := null
     num-entries.repeat:
       uncompress-size := 0
       entry-type/int? := null
@@ -98,45 +105,48 @@ class Pack:
           header-shift += 7
         if header-byte& 0b1000_0000 == 0: break
 
-      if entry-type == TYPE-COMMIT_ or entry-type == TYPE-TREE_ or
-         entry-type == TYPE-BLOB_ or entry-type == TYPE-TAG_:
-         // Undeltified representation.
-        read := read-uncompressed_ uncompress-size binary-data[offset..]
-        offset += read[0]
-        entry-data := read[1]
-
-        if entry-type == TYPE-COMMIT_:
-          entry-hash := hash-entry "commit" uncompress-size entry-data
-          if (hex.encode entry-hash) == ref-hash:
-            top-tree = hex.decode entry-data[5..45].to-string
-
-        if entry-type == TYPE-TREE_:
-          entry-hash := hash-entry "tree" uncompress-size entry-data
-          objects[entry-hash] = TreeEntry_.parse entry-data
-
-        if entry-type == TYPE-BLOB_:
-          entry-hash := hash-entry "blob" uncompress-size entry-data
-          objects[entry-hash] = entry-data
-
-        if entry-type == TYPE-TAG_:
-          // Ignore.
-
-      // deltified representation
       if entry-type == TYPE-OFS-DELTA_:
-        throw "Unsurported delta type: ofs"
+        throw "Unsupported delta type: ofs"
 
+      base/PackObject_? := null
       if entry-type == TYPE-REF-DELTA_:
-        base-hash := binary-data[offset..offset+20]
-        offset = offset + 20
-        read := read-uncompressed_ uncompress-size binary-data[offset..]
-        offset += read[0]
-        delta-data := read[1]
+        base-hash := binary-data[offset..offset + 20]
+        offset += 20
+        base = objects.get base-hash
+        if not base: throw "Missing delta base $(hex.encode base-hash)"
+      else if not TYPE-NAMES_.contains entry-type:
+        throw "Unknown entry type: $entry-type"
 
-        blob := extract-refs_ objects[base-hash] delta-data
-        entry-hash := hash-entry "blob" blob.size blob
-        objects[entry-hash] = blob
+      read := read-uncompressed_ uncompress-size binary-data[offset..]
+      offset += read[0]
+      data/ByteArray := read[1]
 
-    return build-tree objects top-tree
+      type := entry-type
+      if base:
+        // A delta has the type of its base. Git also uses deltas for trees and
+        // commits.
+        type = base.type
+        data = extract-refs_ base.data data
+
+      objects[hash-entry TYPE-NAMES_[type] data.size data] = PackObject_ type data
+
+    return build-tree objects (find-top-tree_ objects ref-hash)
+
+  /**
+  Finds the hash of the tree that belongs to the given $ref-hash.
+  The $ref-hash is either the hash of a commit, or the one of an annotated tag.
+  */
+  static find-top-tree_ objects/Map ref-hash/string -> ByteArray:
+    hash := ref-hash
+    while true:
+      object/PackObject_? := objects.get (hex.decode hash)
+      if object and object.type == TYPE-COMMIT_:
+        // The commit starts with "tree <hash>".
+        return hex.decode object.data[5..45].to-string
+      if not object or object.type != TYPE-TAG_:
+        throw "Commit $ref-hash not found in pack file"
+      // The tag starts with "object <hash>".
+      hash = object.data[7..47].to-string
 
   static read-uncompressed_ uncompressed-size/int input/ByteArray -> List:
     decoder := zlib.Decoder
@@ -157,7 +167,7 @@ class Pack:
 
   static read-size-encoding_ data -> List:
     offset := 0
-    shift := 1
+    shift := 0
     size := 0
     while true:
       byte := data[offset++]
@@ -174,6 +184,7 @@ class Pack:
     read = read-size-encoding_ delta-data[offset..]
     offset += read[0]
     reconstructed-size := read[1]
+    if base-size != base-data.size: throw "Invalid delta base size"
 
     buffer := io.Buffer
     while offset < delta-data.size:
@@ -191,25 +202,33 @@ class Pack:
         3.repeat:
           if control & (0b1_0000 << it) != 0:
             size += delta-data[offset++] << 8 * it
+        // The format uses 0 for the most common large size.
+        if size == 0: size = 0x10000
         buffer.write base-data[base-offset..base-offset+size]
 
+    if buffer.size != reconstructed-size:
+      throw "Invalid delta, expected $reconstructed-size bytes, but got $buffer.size"
     return buffer.bytes
 
-  static build-tree objects/Map entry-hash/ByteArray -> any:
-      object := objects.get entry-hash
-      if not object:
-        // Missing hash references, would be to dangling commits in cloned/detached submodules.
-        // Interpret as empty dirs.
-        return {:}
-      if object is List:
-        node := Map
-        object.do: | entry/TreeEntry_ |
-          node[entry.name] = build-tree objects entry.hash
-        return node
-      else if object is ByteArray:
-        return object
+  static build-tree objects/Map tree-hash/ByteArray -> Map:
+    object/PackObject_? := objects.get tree-hash
+    if not object or object.type != TYPE-TREE_:
+      throw "Tree $(hex.encode tree-hash) not found in pack file"
+    node := {:}
+    (TreeEntry_.parse object.data).do: | entry/TreeEntry_ |
+      entry.check-name
+      if entry.is-submodule:
+        // The commit of a submodule is in a different repository.
+        // Interpret as empty dir.
+        node[entry.name] = {:}
+      else if entry.is-directory:
+        node[entry.name] = build-tree objects entry.hash
       else:
-        throw "Unknown type: $object"
+        file/PackObject_? := objects.get entry.hash
+        if not file or file.type != TYPE-BLOB_:
+          throw "File $entry.name ($(hex.encode entry.hash)) not found in pack file"
+        node[entry.name] = file.data
+    return node
 
   static hash-entry type/string size/int data/ByteArray -> ByteArray:
     s := sha1.Sha1
@@ -219,12 +238,31 @@ class Pack:
     return s.get
 
 
+/** An object of a pack file, after deltas have been applied. */
+class PackObject_:
+  type/int
+  data/ByteArray
+
+  constructor .type .data:
+
 class TreeEntry_:
   hash/ByteArray
   name/string
   permission/string
 
   constructor .permission .name .hash:
+
+  is-directory -> bool: return permission == "40000"
+
+  is-submodule -> bool: return permission == "160000"
+
+  /**
+  Checks that the entry stays inside the directory it is extracted to.
+  */
+  check-name -> none:
+    if name == "" or name == "." or name == ".." or name.contains "/" or
+        (system.platform == system.PLATFORM-WINDOWS and name.contains "\\"):
+      throw "Invalid file name in repository: '$name'"
 
   // https://stackoverflow.com/questions/14790681/what-is-the-internal-format-of-a-git-tree-object:
   //  (?<tree>  tree (?&SP) (?&decimal) \0 (?&entry)+ )
