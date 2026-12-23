@@ -5,12 +5,15 @@
 // TODO(4228): This monitor is used internally for resource managements and
 //             should not be part of the public interface.
 monitor ResourceState_:
-  constructor .group_ .resource_:
-    register-monitor-notifier_ this group_ resource_
-    add-finalizer this:: dispose
+  // These are fields, and not methods, since the methods of a monitor can yield.
+  // Users check that a resource is still open and must then be able to use the
+  // fields without another task closing the resource in the meantime.
+  group := ?
+  resource := ?
 
-  group: return group_
-  resource: return resource_
+  constructor .group .resource:
+    register-monitor-notifier_ this group resource
+    add-finalizer this:: dispose
 
   /**
   Sets the $callback that is called with the state when the resource is
@@ -40,10 +43,10 @@ monitor ResourceState_:
     state_ &= ~bits
 
   dispose:
-    if resource_:
-      unregister-monitor-notifier_ group_ resource_
-      resource_ = null
-      group_ = null
+    if resource:
+      unregister-monitor-notifier_ group resource
+      resource = null
+      group = null
       callback_ = null
       remove-finalizer this
 
@@ -55,15 +58,14 @@ monitor ResourceState_:
   */
   notify_:
     try:
-      resource := resource_
       if resource:
-        bits := read-state-if-open_ group_ resource
+        bits := read-state-if-open_ group resource
         if bits == null:
           // The resource was closed in the VM before this state was disposed
           // (a notification queued before the close arrived after it). Its
           // waiters see it as disposed. Throwing here instead would end the
           // process: the message processing runs in whatever task yields.
-          resource_ = null
+          resource = null
         else:
           state_ |= bits
           if callback_: schedule-callback_
@@ -92,17 +94,15 @@ monitor ResourceState_:
 
   wait-for-state_ bits:
     result := null
-    if not resource_: return 0
+    if not resource: return 0
     await:
       result = state_ & bits
       // Check if we got some of the right bits or if the resource
       // state was forcibly disposed through [dispose].
-      not resource_ or result != 0
-    if not resource_: return 0
+      not resource or result != 0
+    if not resource: return 0
     return result
 
-  group_ := ?
-  resource_ := ?
   callback_/Lambda? := null
   callback-pending_/bool := false
   callback-running_/bool := false
