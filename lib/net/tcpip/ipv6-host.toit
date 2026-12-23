@@ -370,7 +370,7 @@ class Ipv6Host:
         return stack_.drop_ "ethernet-not-for-us"
       if (frame.source-equals stack_.hardware-address) or frame.source[0] & 1 != 0:
         return stack_.drop_ "invalid-ethernet-source"
-      if destination == LOOPBACK_ or (source != UNSPECIFIED_ and not (unicast_ source)):
+      if destination == LOOPBACK_ or (owns source) or (source != UNSPECIFIED_ and not (unicast_ source)):
         return stack_.drop_ "invalid-ipv6-address"
     else if source != destination: return stack_.drop_ "invalid-ipv6-loopback"
     if multicast:
