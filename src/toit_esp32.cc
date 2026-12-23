@@ -33,6 +33,10 @@
 #include <soc/soc.h>
 #include <soc/rtc.h>
 
+#ifdef CONFIG_BTDM_CTRL_MODE_BLE_ONLY
+#include <esp_bt.h>
+#endif
+
 #include "driver/gpio.h"
 #include "driver/rtc_io.h"
 
@@ -90,6 +94,14 @@ static void start() {
   FlashRegistry::set_up();
   OS::set_up();
   ObjectMemory::set_up();
+#ifdef CONFIG_BTDM_CTRL_MODE_BLE_ONLY
+  // The linker script reserves memory for Bluetooth Classic, even if the
+  // controller only supports BLE. Give it to the heap right away, so programs
+  // that don't use BLE can use it too. Must be after the setup of the object
+  // memory, which derives the location of the object heap from the lowest heap
+  // address.
+  esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
+#endif
 
   // The Toit firmware only supports OTAs if we can find the OTA app partition.
   bool supports_ota = NULL != esp_partition_find_first(
