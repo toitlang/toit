@@ -380,7 +380,9 @@ queue and resumes exactly the entries outside the barrier-waiter state.
 The same proof follows all group and membership links under the lock. Given
 well-formed lists and the per-process claim contract, it constructs exactly
 the admitted subsequence in visitation order. The [worker-list proof](../cxx/annotated/heap/scheduler_workers.render)
-checks which running processes receive preemption requests and the count
+checks which running processes receive preemption requests (every running
+process but the requester's and the one bound to the collecting thread itself,
+which cannot stop while its thread collects: upstream #3460) and the count
 used to wait for acknowledgments. For a fixed worker list, induction over
 lock-serialized returns in any order proves that the count equals the number
 of outstanding worker marks until timeout. Only the return that clears the
@@ -388,8 +390,10 @@ last mark broadcasts. A timeout leaves the counter at zero as late workers
 return, and a new request replaces any remaining marks. The [worker handoff check](../cxx/harness/scheduler_worker_handoff.cc)
 follows a dequeued sandbox process through barrier entry, interpreter
 binding, execution outside the lock, unbinding and result routing.
-It includes a barrier waiting for a different worker and a preemption
-request during execution. In the checked timeout schedule, collection
+It includes a barrier waiting for a different worker, a preemption request
+during execution, and a collection on the worker's own thread while no other
+worker runs a process: it does not ask the process bound to that thread to
+stop, and does not wait. In the checked timeout schedule, collection
 finishes while the interpreter is still bound and skips its heap. In the
 waiter schedule, an eligible heap is visited with both worker bindings
 cleared and the process suspended. A dispatch skipped for pending signals consumes
@@ -597,7 +601,16 @@ fills are modeled.
 The [device page backend check](../cxx/harness/device_page_backend.cc)
 verifies the ESP32 and EC618 OS wrappers separately, using their production
 function bodies. For positive byte requests with representable rounded sizes,
-both pass 4 KiB alignment and the exact rounded size to their allocator.
+both pass 4 KiB alignment and the exact rounded size when they call their
+allocator. The EC618 always calls it. On ESP32 with the Toit heap in internal
+memory, the allocator is called exactly when the free internal memory read
+just before is at least the rounded size plus the system heap reserve
+(`CONFIG_TOIT_SYSTEM_HEAP_RESERVE`, 8 KB by default; checked with that default
+only); otherwise the result is null. With the heap in external memory the free
+memory is not read; that the allocator is then always called is reviewed, not
+checked. Not covered either: a rounded size within 8 KB of the 4 GB address
+space, for which size plus reserve wraps; such a request may be passed on or
+refused, and no device has that much internal memory (reviewed).
 The tagged allocation path restores the prior thread tag on success and
 failure. On EC618 it also checks the allocation result and tag restoration
 when the caller has no task handle or the tag table is full. A missing tag
