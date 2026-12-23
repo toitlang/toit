@@ -84,6 +84,8 @@ STANDARD-SEQ-TAG_  ::= "!!seq"
 STANDARD-INT-TAG_   ::= "!!int"
 class ValueNode_:
   static NULL-KEYS-UNSUPPORTED ::= "NULL_KEYS_UNSUPPORTED"
+  static FLOAT-KEYS-UNSUPPORTED ::= "FLOAT_KEYS_UNSUPPORTED"
+  static BOOL-KEYS-UNSUPPORTED ::= "BOOL_KEYS_UNSUPPORTED"
 
   tag/string? := null
   value/any
@@ -158,6 +160,9 @@ class ValueNode_:
         resolved-key := key.resolve
         // The key might be a "null" or "~".
         if resolved-key == null: throw (ParseError_ NULL-KEYS-UNSUPPORTED)
+        // Floats and booleans don't have a hash code.
+        if resolved-key is float: throw (ParseError_ FLOAT-KEYS-UNSUPPORTED)
+        if resolved-key is bool: throw (ParseError_ BOOL-KEYS-UNSUPPORTED)
         map[resolved-key] = value.resolve
       return map
 

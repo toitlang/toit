@@ -27,6 +27,7 @@ main:
   test-escapes
   test-bad-escapes
   test-null-keys
+  test-keys-without-hash-code
   test-not-a-number
   test-block-scalars-are-strings
   test-flow-scalar-with-leading-colon
@@ -681,6 +682,16 @@ test-bad-escapes:
 test-null-keys:
   ["{: a}", "{? }", "[: a]", "[? ]", "{null: a}", "{a: 1, ~: 2}", "null: a", ": a", "? \n: a"].do:
     expect-parse-error "NULL_KEYS_UNSUPPORTED" it
+
+test-keys-without-hash-code:
+  ["{1.5: a}", "1.5: a", "{.inf: a}", "? 1.5"].do:
+    expect-parse-error "FLOAT_KEYS_UNSUPPORTED" it
+  ["{true: a}", "false: a"].do:
+    expect-parse-error "BOOL_KEYS_UNSUPPORTED" it
+  expect-structural-equals { "1.5": "a", 1: "b" } (yaml.parse "{'1.5': a, 1: b}")
+  // The encoder uses the parser.
+  expect-equals "\"1.5: a\"" (yaml.stringify "1.5: a")
+  expect-equals "\"true: a\"" (yaml.stringify "true: a")
 
 test-not-a-number:
   ["nan", "NaN", "inf", "-inf", "+inf", "infinity", "Infinity"].do:
