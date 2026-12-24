@@ -42,6 +42,10 @@ on:
       - "floitsch/formatter.*"
   workflow_dispatch:
 
+concurrency:
+  group: ec618-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 jobs:
   build:
     strategy:
