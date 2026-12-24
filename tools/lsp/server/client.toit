@@ -462,6 +462,18 @@ class LspClient:
     if always-wait-for-idle: wait-for-idle
     return result
 
+  /**
+  Notifies the server that the configuration changed.
+
+  The $settings are sent with the notification. Servers that fetch their
+    configuration with a 'workspace/configuration' request ignore them.
+  */
+  send-did-change-configuration settings/Map? -> none:
+    connection_.send "workspace/didChangeConfiguration" {
+      "settings": settings,
+    }
+    if always-wait-for-idle: wait-for-idle
+
   send-workspace-symbol-request query/string -> any:
     result := connection_.request "workspace/symbol" {
       "query": query,

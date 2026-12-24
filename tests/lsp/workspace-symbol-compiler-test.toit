@@ -354,3 +354,37 @@ test client/LspClient:
   // The number of results is limited.
   response = client.send-workspace-symbol-request "a"
   expect-equals 256 response.size
+
+  test-pending-analysis client
+
+/**
+Tests that a request that arrives right after a change uses the positions
+  of the new content.
+*/
+test-pending-analysis client/LspClient:
+  // With a debounce delay, only the first change of a burst is analyzed
+  // right away. The following ones are analyzed once the burst is over.
+  client.configuration["analysisDebounceMs"] = 3_000
+  client.send-did-change-configuration null
+
+  client.always-wait-for-idle = false
+  client.send-did-change --path=MAIN-PATH """
+    wspending: return 0
+    main:
+    """
+  client.send-did-change --path=MAIN-PATH """
+    // A comment that moves the function.
+
+    wspending: return 0
+    wspending-new: return 0
+    main:
+    """
+  response := client.send-request "workspace/symbol" {"query": "wspending"}
+  expect-equals [
+    "wspending $KIND-FUNCTION null $MAIN-PATH:2:0-9",
+    "wspending-new $KIND-FUNCTION null $MAIN-PATH:3:0-13",
+  ] (simplify client response)
+
+  client.always-wait-for-idle = true
+  client.configuration["analysisDebounceMs"] = 0
+  client.send-did-change-configuration null

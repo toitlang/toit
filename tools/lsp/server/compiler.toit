@@ -162,7 +162,7 @@ class Compiler:
     // Work around small stack size.
     // TODO(1268): remove work-around
     latch := monitor.Latch
-    analysis-task := task:: catch --trace:
+    run-analysis := :: catch --trace:
       paths := uris.map: | uri |
         path := translator.to-path uri --to-compiler
         // There are multiple ways to encode URIs. Check that the uri is already
@@ -260,6 +260,13 @@ class Compiler:
             if on-error_: on-error_.call "LSP Server: unexpected line from compiler: $line"
           result = AnalysisResult diagnostics-per-uri diagnostics-without-position summary
       latch.set (completed-successfully ? result : null)
+    analysis-task := task::
+      try:
+        run-analysis.call
+      finally:
+        // If the compiler can't be started, or its output is incomplete, then the
+        // analysis throws. Without a value the caller would wait forever.
+        if not latch.has-value: critical-do: latch.set null
     try:
       return latch.get
     finally:
