@@ -642,7 +642,10 @@ PRIMITIVE(close) {
 
 static const int NEEDS_DELETE = 1;
 static const int IN_FLASH = 2;
-static const int IGNORE_UNSUPPORTED_HASH = 4;
+// Certificates that can't be parsed are skipped. A store of the operating
+// system can have certificates that MbedTLS doesn't support, and they must not
+// keep the others from being used.
+static const int SKIP_UNSUPPORTED = 4;
 
 static Object* add_global_root(const uint8* data, size_t length, Object* hash, Process* process, int flags);
 
@@ -655,13 +658,13 @@ static Object* add_roots_from_store(const HCERTSTORE store, Process* process) {
       // The certificate is in DER format.
       const uint8* data = cert_context->pbCertEncoded;
       size_t size = cert_context->cbCertEncoded;
-      Object* result = add_global_root(data, size, process->null_object(), process, IGNORE_UNSUPPORTED_HASH);
+      Object* result = add_global_root(data, size, process->null_object(), process, SKIP_UNSUPPORTED);
       // Normally the result is a hash, but we don't need that here, so just
       // check for errors.
-          if (Primitive::is_error(result)) {
-            CertFreeCertificateContext(cert_context);
-            return result;
-          }
+      if (Primitive::is_error(result)) {
+        CertFreeCertificateContext(cert_context);
+        return result;
+      }
     }
     cert_context = CertEnumCertificatesInStore(store, cert_context);
   }
@@ -757,16 +760,9 @@ static Object* add_global_root(const uint8* data, size_t length, Object* hash, P
     }
     if (ret != 0) {
       mbedtls_x509_crt_free(&cert);
-      int major_error = (-ret & 0xff80);
-      if ((flags & IGNORE_UNSUPPORTED_HASH) != 0 &&
-          (-major_error == MBEDTLS_ERR_X509_FEATURE_UNAVAILABLE ||
-           -major_error == MBEDTLS_ERR_X509_UNKNOWN_SIG_ALG ||
-           -major_error == MBEDTLS_ERR_X509_INVALID_ALG ||
-           -major_error == MBEDTLS_ERR_X509_INVALID_EXTENSIONS ||
-           -major_error == MBEDTLS_ERR_ASN1_UNEXPECTED_TAG ||
-           ret == MBEDTLS_ERR_PK_UNKNOWN_PK_ALG ||
-           ret == MBEDTLS_ERR_PK_UNKNOWN_NAMED_CURVE ||
-           ret == PSA_ERROR_NOT_SUPPORTED)) {
+      if ((flags & SKIP_UNSUPPORTED) != 0 && !is_mbedtls_malloc_failure(ret)) {
+        // The error code can't tell apart why a certificate isn't usable:
+        // MbedTLS 4 only returns the low-level code of a combined error.
         return process->null_object();
       } else {
         return tls_error(null, process, ret);
