@@ -758,7 +758,7 @@ processed the reply, and lost requests stayed lost). Now
 
 | Where | Out of memory in | What happens | What the caller observes |
 |---|---|---|---|
-| client | the reply handler | the reply is kept (`deferred-message_`) and handled again, first, by the next message processing; the task that processes the messages gets `OUT_OF_MEMORY` | its reply, once memory is back; if it is the processing task itself (it processes messages while it waits), the call fails with `OUT_OF_MEMORY` |
+| client | the reply handler | the reply is kept (`deferred-message_`) and handled again, first, by the next message processing; a task of the process gets `OUT_OF_MEMORY` (below) | its reply, once memory is back; if it gets the error itself (it processes messages while it waits; which task gets the error: below), the call fails with `OUT_OF_MEMORY` |
 | provider | the request handler, before the request is enqueued | an `OUT_OF_MEMORY` error reply, sent from a preallocated reply list (`RpcBroker.on-out-of-memory`); if even that message can't be allocated, the request is kept and handled again as above | the call fails with `OUT_OF_MEMORY` (or gets its reply) |
 | provider | the request handler, after the request was enqueued | nothing more: the request is processed (the broker records the last enqueued request, so a kept request is not enqueued twice) | its reply |
 | provider | building or sending the reply (processing task) | the full reply is retried with the backoff of a full mailbox for 5 s, then an `OUT_OF_MEMORY` error reply is retried (at most 1 s apart) for 10 s (`RpcBroker.send-out-of-memory-reply_`) | its reply, or `OUT_OF_MEMORY`; no reply only if the provider can't allocate a short message for 15 s |
@@ -766,22 +766,32 @@ processed the reply, and lost requests stayed lost). Now
 | either | the processing itself, before the handler ran (decode, the handler's first frame) | a message that can't be decoded stays in the mailbox (VM, unchanged); one that was taken is kept as above | as above |
 
 While a message is kept, the other messages stay in the mailbox (as behind
-one that can't be decoded), and every message processing ends with an
-out-of-memory error for the task that processes the messages, so a process
-with a kept message can't go to sleep: the message is either handled or the
-process's tasks learn that it is out of memory. A task that yields or
-suspends while other tasks of its process run leaves the error to them (it
-is not thrown into it): a task that caught the error and waited again would
-otherwise spin without letting the tasks run that may free memory. A
-suspending task takes the error after all when the others can't: handling
-the kept message again can resume the task itself (a reply handler that
-leaves the monitor in which the callers wait resumes them all). It then lets
-the other running tasks run first, and if it has to wait again after that
-and a message is still kept, it gets `OUT_OF_MEMORY` (`Task_.suspend_`,
-`__Monitor__.try-await_`). Before, it suspended again at once, so the tasks
-it had left the error to never ran, and when all of them waited like it,
-none would have got the error: the process spun, without freeing memory
-(tests/rpc-reply-oom-tasks-test.toit, tests/rpc-oom-liveness-test.toit).
+one that can't be decoded), also the ones of timers. A message processing
+that ends with a kept message is an out-of-memory error for the process. Which
+of its tasks gets it:
+
+- A task that processes the messages when no other task of the process runs
+  gets the error. So a process with a kept message can't go to sleep.
+- A task that yields or suspends while other tasks of its process run
+  leaves the error to them: a task that caught the error and waited again
+  would otherwise spin without letting the tasks run that may free memory.
+- A suspending task that the kept message itself resumes takes the error
+  after all. (A reply handler that leaves the monitor in which the callers
+  wait resumes them all, so the callers could leave the error to each other
+  forever.) It lets the other running tasks run first. If it has to wait
+  again after that and a message is still kept, its wait fails with
+  `OUT_OF_MEMORY`, also when another running task would free memory later
+  (`Task_.suspend_`, `__Monitor__.try-await_`;
+  tests/rpc-reply-oom-tasks-test.toit, tests/rpc-oom-liveness-test.toit).
+- A task that makes a call lets the other running tasks run, and gets the
+  error if the message is still kept after that (`Rpc.invoke`, below).
+
+No task gets the error while two or more tasks of the process run without
+ever waiting (they only yield) and none of the others calls or is resumed by
+the message. The message is then handled again at every yield, but until that
+succeeds the process receives nothing: its sleeps and timeouts don't end
+either. This concerns only the process itself.
+
 A task that ends while other tasks of its process run doesn't end the
 process with the error (`Task_.evaluate_`). A task that ends while all the others
 are suspended processes the messages for them until one of them runs
@@ -815,9 +825,9 @@ floor and the worker was ended with 244. Its restart started in the same
 shortage (the other worker had grown into the freed memory) and did the
 same within seconds: 11 to 25 deaths with 244 in 45 minutes in 5 of 18
 soaks, from the first such death to the end of the run. Now a call
-processes the pending messages first and, while that still runs out of
-memory, fails with `OUT_OF_MEMORY` before its request is sent (`Rpc.invoke`
-in `lib/rpc/rpc.toit`; tests/sandbox/kept-message-call-test.toit): the
+processes the pending messages first, lets the other running tasks run if
+that runs out of memory, and, while it still does after that, fails with
+`OUT_OF_MEMORY` before its request is sent (`Rpc.invoke` in `lib/rpc/rpc.toit`; tests/sandbox/kept-message-call-test.toit): the
 error is the same and retryable, but nothing piles up. In 12 soaks of 30
 minutes (the two boards alternating), without the change 27 workers were
 ended with 244 in 3 of 6 soaks, at 5,109 to 5,527 calls a minute; with it
