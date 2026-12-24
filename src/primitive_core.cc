@@ -2643,7 +2643,11 @@ PRIMITIVE(profiler_install) {
   ARGS(bool, profile_all_tasks);
   if (process->profiler() != null) FAIL(ALREADY_EXISTS);
   int result = process->install_profiler(profile_all_tasks ? -1 : process->task()->id());
-  if (result == -1) FAIL(MALLOC_FAILED);
+  if (result == -1) {
+    // Remove the profiler, so that the retry doesn't find it.
+    process->uninstall_profiler();
+    FAIL(MALLOC_FAILED);
+  }
   return Smi::from(result);
 }
 
@@ -2685,6 +2689,11 @@ PRIMITIVE(profiler_encode) {
 PRIMITIVE(profiler_uninstall) {
   Profiler* profiler = process->profiler();
   if (profiler == null) FAIL(ALREADY_CLOSED);
+  if (profiler->is_active()) {
+    // Otherwise the scheduler keeps ticking for the profiler forever.
+    profiler->stop();
+    VM::current()->scheduler()->deactivate_profiler(process);
+  }
   process->uninstall_profiler();
   return process->null_object();
 }
