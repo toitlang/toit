@@ -338,6 +338,8 @@ class Project:
   reusable-lock-file_ --recompute/bool -> LockFile?:
     candidate := lock-file
     if recompute or not candidate or candidate.has-local-packages: return null
+    // The user, or a merge, might have changed the constraints.
+    if not candidate.satisfies-specification: return null
     return candidate
 
   install --recompute/bool --registries/Registries -> none:

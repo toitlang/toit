@@ -206,6 +206,22 @@ class LockFile:
     return repository-packages.every: | package/RepositoryPackage |
       package.is-downloaded
 
+  /**
+  Whether the packages satisfy the dependencies of the project specification.
+
+  Only looks at the direct dependencies, as the ones of other packages can't change.
+  */
+  satisfies-specification -> bool:
+    if not specification.local-dependencies.is-empty: return false
+    specification.registry-dependencies.do: | prefix/string dependency/PackageDependency |
+      id := prefixes.get prefix
+      is-satisfied := packages.any: | package/Package |
+        package.name == id and package is RepositoryPackage and
+            (package as RepositoryPackage).url == dependency.url and
+            dependency.satisfies (package as RepositoryPackage).version
+      if not is-satisfied: return false
+    return true
+
   has-local-packages -> bool:
     return packages.any: it is LocalPackage
 

@@ -39,7 +39,9 @@ test tester/GoldTester:
     ]
     tag-line = tag-line.replace --all "\t" " "
     actual-hash := tag-line[..tag-line.index-of " "]
-    entry["version"] = "42.31.9"
+    // Keep the major version, so that the lock file still satisfies the constraints.
+    major := entry["version"][..entry["version"].index-of "."]
+    entry["version"] = "$(major).31.9"
     entry["hash"] = actual-hash.trim
     entry
 
