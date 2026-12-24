@@ -362,13 +362,22 @@ class ServiceClient:
     Nobody else would do that, and the resource would stay open.
   */
   static invoke-close_ pid/int name/int arguments/any -> none:
+    close-do_: invoke-until-accepted_ pid name arguments
+
+  /**
+  Calls the $block, which asks another process to release something.
+
+  The task can't be canceled in the $block. If the task has a deadline, then the
+    $block gets at least $CLOSE-TIMEOUT_, even if the deadline has passed.
+  */
+  static close-do_ [block] -> none:
     deadline := Task.current.deadline
     critical-do --no-respect-deadline:
       if deadline:
         remaining := Duration --us=(deadline - Time.monotonic-us)
-        with-timeout (max remaining CLOSE-TIMEOUT_): invoke-until-accepted_ pid name arguments
+        with-timeout (max remaining CLOSE-TIMEOUT_) block
       else:
-        invoke-until-accepted_ pid name arguments
+        block.call
 
   static invoke-until-accepted_ pid/int name/int arguments/any -> none:
     while true:
@@ -463,17 +472,24 @@ class ServiceProvider:
     if _manager_: throw "Already installed"
     _manager_ = ServiceManager_.instance
     _clients-closed_ = 0
-    // TODO(kasper): Handle the case where one of the calls
-    // to listen fails.
-    _ids_ = Array_ _services_.size: _manager_.listen _services_[it] this
+    _ids_ = []
+    try:
+      _services_.do: _ids_.add (_manager_.listen it this)
+    finally: | is-exception _ |
+      // Without this, some of the services stay registered, and nobody
+      // can install or uninstall the provider anymore.
+      if is-exception: critical-do: catch --trace: uninstall
 
   uninstall --wait/bool=false -> none:
     if wait:
       _clients-closed-signal_.wait:
         _clients-closed_ > 0 and _clients_.is-empty
     if not _manager_: return
-    _clients_.to-list.do: _manager_.close it  // A copy: $_close_ removes from the set.
-    if _manager_: _uninstall_
+    // This often happens in a canceled task, or after a timeout. If the services stay
+    // registered, then others still find them, and this process doesn't terminate.
+    ServiceClient.close-do_:
+      _clients_.to-list.do: _manager_.close it  // A copy: $_close_ removes from the set.
+      if _manager_: _uninstall_
 
   pid --client/int -> int?:
     if not _manager_: return null
@@ -744,9 +760,12 @@ class ServiceManager_ implements SystemMessageHandler_:
     TerminationObserver_.instance.manager = this
     broker_.register-procedure RPC-SERVICES-OPEN_:: | arguments _ pid |
       open pid arguments[0] arguments[1] arguments[2] arguments[3]
+    // The broker cancels the requests of a process that ends. Closing must finish
+    // nevertheless: the client or resource is already unregistered, so nobody
+    // else would close it.
     broker_.register-procedure RPC-SERVICES-CLOSE_:: | arguments _ pid |
       check-client-owner_ arguments pid
-      close arguments
+      critical-do: close arguments
     broker_.register-procedure RPC-SERVICES-INVOKE_:: | arguments gid pid |
       client/int ::= arguments[0]
       check-client-owner_ client pid
@@ -757,7 +776,7 @@ class ServiceManager_ implements SystemMessageHandler_:
       check-client-owner_ client pid
       providers-by-client_.get client --if-present=: | provider/ServiceProvider |
         resource/ServiceResource? := provider._find-resource_ client arguments[1]
-        if resource: resource.close
+        if resource: critical-do: resource.close
     broker_.install
     uninitialized = false
 
@@ -772,19 +791,24 @@ class ServiceManager_ implements SystemMessageHandler_:
 
   listen service/Service_ provider/ServiceProvider -> int:
     id := assign-id_ service.id providers_ provider
-    // TODO(kasper): Clean up in the services
-    // table if listen fails?
-    _client_.listen id service.selector.uuid
-        --name=provider.name
-        --major=provider.major
-        --minor=provider.minor
-        --priority=service.priority
-        --tags=service.tags
+    try:
+      _client_.listen id service.selector.uuid
+          --name=provider.name
+          --major=provider.major
+          --minor=provider.minor
+          --priority=service.priority
+          --tags=service.tags
+    finally: | is-exception _ |
+      // The service might be registered nevertheless, for example if the task has
+      // been canceled before the reply arrived.
+      if is-exception: ServiceClient.close-do_: unlisten id
     return id
 
   unlisten id/int -> none:
-    _client_.unlisten id
-    providers_.remove id
+    try:
+      _client_.unlisten id
+    finally:
+      providers_.remove id
 
   open pid/int id/int uuid/string major/int minor/int -> List:
     provider/ServiceProvider? ::= providers_.get id
