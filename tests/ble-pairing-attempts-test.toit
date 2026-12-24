@@ -30,10 +30,11 @@ main:
   policy = make-policy
   fail policy a 0
   fail policy b 0
-  expect-throw "SMP_PAIRING_HISTORY_FULL": succeed policy c 0
-  deny policy a 9
-  // Fully decayed histories may be reclaimed; never evict live penalties.
-  succeed policy c 160
+  // A full history forgets the oldest peer, so that it can't lock out new ones.
+  fail policy c 1
+  deny policy b 9
+  deny policy c 9
+  succeed policy a 9
 
   policy = make-policy
   policy.with-attempt a --clock=(: 0):

@@ -82,6 +82,7 @@ class Pairing implements Owner:
   peer-legacy_/legacy.LegacyKey? := null
   attempts_/retry.Attempts?
   attempt-identity_/ByteArray? := null
+  attempt_/any := null  // The running attempt of a peripheral.
   error_ := null
   verified-failure-reason_/int? := null
 
@@ -188,6 +189,18 @@ class Pairing implements Owner:
     if used_ or error_: throw "SMP_INVALID_STATE"
     if not attempts_:
       run-attempt_ display input confirm completed
+      return
+    if link_.info.role == 1:
+      // The attempt starts when the central asks to pair (see $receive). Many
+      // centrals never do, and merely connecting is no failure.
+      succeeded := false
+      try:
+        run-attempt_ display input confirm completed
+        succeeded = true
+      finally:
+        attempt := attempt_
+        attempt_ = null
+        if attempt: attempts_.end attempt --succeeded=succeeded
       return
     error := catch:
       attempts_.with-attempt attempt-identity_: run-attempt_ display input confirm completed
@@ -340,6 +353,13 @@ class Pairing implements Owner:
           peer-legacy_ = distribution_.peer-legacy-key
           progress_.changed
         else:
+          if attempts_ and link_.info.role == 1 and not attempt_ and engine_.is-idle and
+              not bytes.is-empty and bytes[0] == 1:
+            refusal := catch: attempt_ = attempts_.begin attempt-identity_
+            if refusal:
+              // Repeated Attempts. The central may use the link and try again later.
+              with-timeout timeouts.SEND: host_.send link_ 6 #[5, 0x09]
+              return
           send_ (engine_.receive bytes)
     if error:
       fail_ error

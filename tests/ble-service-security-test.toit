@@ -10,7 +10,6 @@ import ble.implementation_.bond-resume
 import ble.implementation_.central
 import ble.implementation_.encryption
 import ble.implementation_.hci
-import ble.implementation_.pairing-attempts as retry
 import ble.implementation_.privacy
 import ble.implementation_.security-owner show Owner
 import ble.implementation_.smp-identity
@@ -32,7 +31,6 @@ import .ble-receive-flow-fixture as flow
 
 main:
   with-timeout --ms=10_000:
-    retry-provider-guard
     [false, true].do: | receive-flow/bool |
       [false, true].do: | random-address/bool |
         [0, 1, 3].do: | capability/int | run capability --random-address=random-address --receive-flow=receive-flow
@@ -312,39 +310,3 @@ class Provider extends providers.Provider with pairing.Support:
       return true
     finally:
       confirmation-exited = true
-
-// Admission failures must reach the application through the service boundary,
-// before this fresh owner sends SMP or exposes an encrypted connection.
-retry-provider-guard:
-  provider := RetryProvider
-  expect-throw "PREVIOUS_PAIRING_FAILED":
-    provider.pairing-attempts_.with-attempt #[1, 1, 2, 3, 4, 5, 6]:
-      throw "PREVIOUS_PAIRING_FAILED"
-  system.process-stats --gc
-  responder := task::
-    flow.initialize provider.radio false
-    keys.establish provider.radio
-  provider.install
-  try:
-    expect-throw "SMP_REPEATED_ATTEMPTS": application
-    expect provider.radio.closed
-    expect-equals 0 provider.radio.smp-packets
-  finally:
-    responder.cancel
-    provider.uninstall
-
-class RetryProvider extends providers.Provider with pairing.Support:
-  radio/RetryRadio ::= RetryRadio
-  attempts/retry.Attempts ::= retry.Attempts --minimum=(Duration --s=10)
-  constructor: super
-  open-transport -> transport.Transport: return radio
-  pairing-io-capability -> int?: return 3
-  pairing-attempts_ -> retry.Attempts: return attempts
-
-class RetryRadio extends fixture.FakeTransport:
-  smp-packets/int := 0
-  constructor: super
-  send packet/ByteArray -> none:
-    if packet.size >= 9 and packet[0] == 2 and packet[7] == 6 and packet[8] == 0:
-      smp-packets++
-    super packet
