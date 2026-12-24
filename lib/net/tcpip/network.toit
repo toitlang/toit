@@ -729,7 +729,10 @@ class TcpSocket_ extends Object with io.CloseableInMixin io.CloseableOutMixin
 
   /** Answers the requests that can continue. Must run in a reactor command. */
   answer-waiters_ stack/Stack now/int effects/Effects -> none:
-    connection := connection_
+    // The notification of $signal_ yields. Another task might have started to
+    // close the socket. It then waits for the reactor, and answers the requests.
+    connection := connection__
+    if not connection: return
     closed := signal_.closed_
     waiter := waiters_
     while waiter:

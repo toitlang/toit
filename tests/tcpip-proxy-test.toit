@@ -109,6 +109,7 @@ main:
     ] provider.calls
     test-many-waiting-sockets network peer
     test-waiting-writers network peer
+    test-close-while-data-arrives (provider.network_ as StackNetwork) peer
     network.close
     client.close
   finally:
@@ -287,4 +288,29 @@ test-waiting-writers network/net.Interface peer/StackNetwork:
         expect-not-null result.get
     socket.close
     accepted.close
+  server.close
+
+/**
+The reactor yields between the notification of a socket and the answers to its
+  requests. Closing the socket at that time must not stop the reactor.
+*/
+test-close-while-data-arrives network/StackNetwork peer/StackNetwork:
+  server := peer.tcp-listen 8084
+  socket := (network.tcp-connect "10.0.0.2" 8084) as TcpSocket_
+  accepted := server.accept
+  request := RpcRequest_ -1 -1 0 null:: null
+  expect-identical request (socket.serve request)
+  closed := monitor.Latch
+  network.reactor_.command: | stack/Stack now/int effects/Effects |
+    task::
+      socket.close
+      closed.set true
+    // The task starts to close the socket, and waits for the reactor.
+    while socket.connection__: yield
+    socket.answer-waiters_ stack now effects
+    expect-not request.is-answered
+  with-timeout --ms=5_000: closed.get
+  expect request.is-answered
+  expect-null socket.waiters_
+  accepted.close
   server.close
