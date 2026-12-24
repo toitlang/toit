@@ -46,7 +46,8 @@ class GattServer:
 
   services -> List: return services_.copy
 
-  connections_ -> List: return peripheral_ ? peripheral_.links_ : []
+  // A copy, since links come and go while the callers wait for the provider.
+  connections_ -> List: return peripheral_ ? peripheral_.links_.copy : []
 
   /**
   The attributes the provider's database needs, its nine default ones
@@ -382,13 +383,19 @@ class Peripheral:
         continue
       session/rpc.Session? := null
       handles/Map? := null
-      error := catch:
-        built := build-session_
-        session = built.session
-        handles = built.handles
-        session.start advertisement_ --scan-response=scan-response_ --interval=interval_
+      error := null
+      started := false
+      try:
+        error = catch:
+          built := build-session_
+          session = built.session
+          handles = built.handles
+          session.start advertisement_ --scan-response=scan-response_ --interval=interval_
+          started = true
+      finally:
+        // Also when this task is canceled, as the session holds a provider slot.
+        if session and not started: critical-do --no-respect-deadline: catch: session.close
       if error:
-        if session: catch: session.close
         if error != "GATT_SERVICE_BUSY": throw error
         // Every slot serves a central; try again when one leaves.
         signal := ended-signal_
@@ -424,12 +431,13 @@ class Peripheral:
         --handler-timeout=handler-timeout_
         --attribute-limit=(max 64 server_.attribute-count_)
     handles := {:}
-    error := catch:
+    built := false
+    try:
       declarations := List server_.services_.size
       server_.services_.do: | service/Service | service.build_ session handles declarations
-    if error:
-      session.close
-      throw error
+      built = true
+    finally:
+      if not built: critical-do --no-respect-deadline: catch: session.close
     return BuiltSession_ session handles
 
   start-link_ session/rpc.Session handles/Map peer/Peer -> Connection:

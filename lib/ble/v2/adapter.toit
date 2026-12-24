@@ -33,6 +33,7 @@ class Adapter:
   provider-pid_/int?
   on-close_/Lambda? := null
   closed_/bool := false
+  connections_/List ::= []  // The open connections from $connect.
   info_/List? := null
 
   /**
@@ -171,6 +172,7 @@ class Adapter:
   */
   connect peer/Peer --timeout/Duration=(Duration --s=10) --mtu/int=247
       --security/int=SECURITY-NONE --phy/int?=null -> Connection:
+    if closed_: throw "BLE_CLOSED"
     if not 23 <= mtu <= 517: throw "INVALID_ARGUMENT"
     // The Toit host reaches every peer by its address; macOS by its identifier.
     bytes/ByteArray := ?
@@ -188,15 +190,27 @@ class Adapter:
     client := rpc.Client --provider-pid=provider-pid_
     client.open
     raw/rpc.Connection? := null
-    error := catch:
-      raw = client.connect bytes --address-type=type --timeout=timeout --mtu-limit=mtu
-          --require-encryption=(security >= SECURITY-ENCRYPTED)
-          --require-authentication=(security == SECURITY-AUTHENTICATED)
+    info/List? := null
+    error := null
+    try:
+      error = catch:
+        raw = client.connect bytes --address-type=type --timeout=timeout --mtu-limit=mtu
+            --require-encryption=(security >= SECURITY-ENCRYPTED)
+            --require-authentication=(security == SECURITY-AUTHENTICATED)
+        info = raw.info
+    finally:
+      if not info: critical-do --no-respect-deadline: client.close
     if error:
-      client.close
       if error == "GATT_CENTRAL_SECURITY_REQUIRED": throw "BLE_INSUFFICIENT_SECURITY"
       throw error
-    connection := Connection.central_ raw peer --mtu=raw.info[2] --client=client
+    connection/Connection? := null
+    connection = Connection.central_ raw peer --mtu=info[2] --client=client
+        --on-release=:: connections_.remove connection
+    connections_.add connection
+    if closed_:
+      // Closed while connecting.
+      connection.close
+      throw "BLE_CLOSED"
     if phy:
       succeeded := false
       try:
@@ -264,6 +278,7 @@ class Adapter:
     closed_ = true
     if on-close_: remove-finalizer this
     try:
+      connections_.copy.do: | connection/Connection | connection.close
       client_.close
     finally:
       if on-close_: on-close_.call
