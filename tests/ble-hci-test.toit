@@ -475,7 +475,7 @@ test-att-notification-overflow:
     link := host.connect #[1, 2, 3, 4, 5, 6] --address-type=1
     client = att.Client host link
     expect-equals #[1] (client.read 1)
-    expect-equals 8 client.dropped-notifications
+    expect-equals 32 client.dropped-notifications
     expect-throw "ATT_NOTIFICATION_OVERFLOW": client.receive-notification
     expect (not transport.closed)
   finally:
