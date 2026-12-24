@@ -25,8 +25,10 @@ main args:
       test-unreadable-file client
 
 test-incomplete-output client/LspClient mock-compiler/MockCompiler:
-  path := "$(directory.cwd)/protocol1.toit"
-  client.send-did-open --path=path
+  // The path of an unsaved document is the same in the server and the compiler,
+  // also on Windows.
+  path := client.to-path "untitled:Untitled-1"
+  client.send-did-open --path=path --text=""
 
   // The mock compiler exits normally after writing the incomplete output. If it
   // crashed, then its buffered output would be lost.
