@@ -198,6 +198,11 @@ free and a 24 KiB block. Returning to normal requires 68 KiB free and a
 48 KiB block. Two qualifying samples can take the provider directly from
 critical to normal. The GC targets leave the system heap ceiling intact.
 
+Up to three TCP connections of an interface can use the bytes in the table.
+More connections share the memory of three: with ten connections in the
+normal mode, each one has 1752 bytes per direction. The minimum is 536
+bytes. The limits grow again when connections close.
+
 TCP throttles new writes and preserves unacknowledged bytes. It retires
 previously advertised receive space as the application reads, keeping the
 right edge of the receive window valid. The Wi-Fi limit applies to new
