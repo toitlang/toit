@@ -134,6 +134,7 @@ test:
   test-raw-loopback
   test-multichunk-raw-loopback
   test-prime-and-state-transitions
+  test-close-in-canceled-task
   test-stride2-and-swap
 
   // Verify variable-length JPEG capture, corrupt/overflow drop, and grab-latest ring policy.
@@ -345,6 +346,35 @@ test-prime-and-state-transitions -> none:
     sleep --ms=10
     vsync.set 1
     edge-done.get
+
+test-close-in-canceled-task -> none:
+  open-port := ::
+    dvp.Port
+        --data=DATA-PINS
+        --pclk=PCLK-PIN
+        --vsync=VSYNC-PIN
+        --href=HREF-PIN
+        --buffer-size=64
+
+  waiting := monitor.Latch
+  done := monitor.Latch
+  reader := task::
+    port/dvp.Port := open-port.call
+    try:
+      port.start
+      waiting.set true
+      port.read-frame: null
+    finally:
+      port.close
+      critical-do: done.set true
+  with-timeout --ms=2000: waiting.get
+  sleep --ms=20
+  reader.cancel
+  with-timeout --ms=2000: done.get
+
+  // The pins and the peripheral must be free again.
+  port/dvp.Port := open-port.call
+  port.close
 
 test-stride2-and-swap -> none:
   with-loopback-pins: | data-pins pclk vsync href |

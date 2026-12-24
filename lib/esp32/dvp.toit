@@ -75,6 +75,7 @@ class Port:
   Each frame slot is allocated for up to $buffer-size output bytes (in PSRAM
     when available, falling back to internal RAM). On classic ESP32, the
     internal DMA bounce ring is only allocated between $start and $stop.
+    The $buffer-size must be at least 16.
 
   If $jpeg is true, $buffer-size is the maximum compressed frame size in bytes:
     frames are delimited by `VSYNC`, validated/trimmed to the JPEG `SOI`
@@ -87,7 +88,9 @@ class Port:
     $dropped-frames.
 
   When $grab-latest is true (the default), full ring buffers overwrite the oldest
-    unread frame instead of stalling incoming frames.
+    unread frame instead of stalling incoming frames. This needs a $buffer-count
+    of at least 2. With a single buffer, the first frame stays until it is read,
+    and all frames that arrive in the meantime are dropped.
 
   By default, pixel data is sampled on the rising edge of `PCLK`
     ($pclk-invert is false), active pixels are gated while `HREF` is high
@@ -310,6 +313,10 @@ class Port:
     is available while the camera is idle.
   */
   stop -> none:
+    // Taking the mutex would throw in a canceled task.
+    critical-do --no-respect-deadline: stop_
+
+  stop_ -> none:
     close-mutex_.do:
       if not resource_: throw "CLOSED"
       critical-do --no-respect-deadline:
@@ -379,6 +386,10 @@ class Port:
 
   /** Stops capture, neuters any active leased buffer, and releases pins and buffers. */
   close -> none:
+    // Taking the mutex would throw in a canceled task.
+    critical-do --no-respect-deadline: close_
+
+  close_ -> none:
     close-mutex_.do:
       if not resource_: return
       critical-do --no-respect-deadline:
