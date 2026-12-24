@@ -134,11 +134,24 @@ static uint8 sleep_vote_handle = 0;
 // Deep-sleep-path hooks into VM drivers (see the sleep path below).
 extern "C" bool toit_uart_sleep_vote_release_for_sleep();  // uart_ec618.cc.
 
+// The time after which the chip wakes up if the deep-sleep timer expired before
+// the chip was in hibernate.
+static const uint32 DEEP_SLEEP_RETRY_MS = 1000;
+
+// Whether the timer that ends the deep sleep has been started.
+static volatile bool is_deep_sleep_timer_started = false;
+
 // Callback for deep sleep timer expiration. Must be registered for
-// slpManDeepSlpTimerStart to work. The ID is ignored — the wake-up
-// itself is the important part.
+// slpManDeepSlpTimerStart to work.
+//
+// Normally, the timer expires in hibernate, and the chip starts again. If this
+// function is called while the chip is on its way to hibernate, then the timer
+// expired too early, for example because it took long to shut down the modem.
+// The SDK has already deleted the timer at this point. Start it again, as the
+// chip would otherwise hibernate without anything that wakes it up.
 static void deep_sleep_timer_cb(uint8_t id) {
-  (void)id;
+  if (!is_deep_sleep_timer_started) return;
+  slpManDeepSlpTimerStart(static_cast<slpManTimerID_e>(id), DEEP_SLEEP_RETRY_MS);
 }
 
 // On a HardFault, dump the exception frame + Cortex-M3 fault status
@@ -397,6 +410,7 @@ static uint32 prepare_deep_sleep(int64 sleep_ms) {
 
 [[noreturn]] static void enter_deep_sleep(uint32 timer_ms) {
   if (timer_ms != 0) {
+    is_deep_sleep_timer_started = true;
     slpManDeepSlpTimerStart(DEEPSLP_TIMER_ID0, timer_ms);
   }
 
