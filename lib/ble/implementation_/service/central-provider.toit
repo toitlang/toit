@@ -226,7 +226,7 @@ class ConnectionSession extends rpc.Session:
             if pool_:
               if link_:
                 failure := catch:
-                  with-timeout timeouts.CLEANUP: link_.wait-disconnected
+                  with-timeout link_.disconnect-timeout_: link_.wait-disconnected
                 // A latched controller failure is a completed link lifetime.
                 // Only an unfinished wait is a cleanup failure; the pool still
                 // joins the failed controller before releasing its last slot.
@@ -284,7 +284,10 @@ class ConnectionSession extends rpc.Session:
       finally:
         if worker_ and not ended_.has-value: worker_.cancel
         critical-do --no-respect-deadline:
-          with-timeout timeouts.WORKER: ended_.get
+          // The worker also waits for the end of the link.
+          bound := timeouts.WORKER
+          if link_: bound += link_.disconnect-timeout_
+          with-timeout bound: ended_.get
       if cleanup-error_: throw cleanup-error_.stringify
       if failure: throw failure.stringify
       return null

@@ -5,6 +5,7 @@
 import ..uuid show BleUuid
 import monitor
 
+import ..implementation_.timeouts as timeouts
 import ..service.client as rpc
 import .adapter show Adapter
 import .peripheral show Peripheral GattServer
@@ -253,7 +254,7 @@ class Connection:
       central_.disconnect
     else:
       session_.close
-    with-timeout --ms=5_000: ended_.get
+    with-timeout timeouts.DISCONNECT: ended_.get
 
   /** Disconnects if needed and releases the connection. */
   close -> none:
