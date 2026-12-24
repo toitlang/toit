@@ -46,7 +46,10 @@ handle-system-message system-message/SystemMessage snapshot-content -> none
         source = "snapshot bundle"
       pipe.print-to-stdout "** WARNING: the $source contains an unexpected snapshot, $bundle.uuid!"
       pipe.print-to-stdout "***********************************************************"
-    program = bundle.decode
+    if bundle.has-source-map:
+      program = bundle.decode
+    else:
+      pipe.print-to-stderr "The snapshot was compiled with '--strip' and can't be used to decode the message."
   m := mirror.decode system-message.payload program --if-error=:
     pipe.print-to-stdout it
     return
@@ -128,25 +131,35 @@ decode invocation/cli.Invocation -> none:
   if invocation["uuid"]:
     pipe.print-to-stdout "The --uuid flag is deprecated and will be removed in a future release."
 
+  ui := invocation.cli.ui
+
+  // Messages that are copied from a terminal often contain line breaks.
+  message/string := invocation["message"]
+  ["\r", "\n", " ", "\t"].do: message = message.replace --all it ""
+
   // The encoded-system-message is ubjson-encoded.
-  encoded-system-message := base64.decode invocation["message"]
+  encoded-system-message/ByteArray? := null
+  catch: encoded-system-message = base64.decode message
+  if not encoded-system-message:
+    ui.abort "The message is not valid base64. Make sure to copy all of it."
+
   // The decoded message still has its payload encoded in JSON.
   decoded-system-message := decode-system-message encoded-system-message --if-error=:
-    pipe.print-to-stderr it
-    exit 1
+    ui.abort "Failed to decode the message ($it). Make sure to copy all of it."
 
   snapshot-path := invocation["snapshot"]
   if not snapshot-path:
     // Try to find the snapshot based on the UUID.
     snapshot-path = find-snapshot decoded-system-message.program-uuid
+    if not snapshot-path:
+      pipe.print-to-stderr "No snapshot found for program $decoded-system-message.program-uuid. Use '--snapshot' to see stack traces."
 
   snapshot-content := null
   if snapshot-path:
-    snapshot-content = file.read-contents snapshot-path
-
-  if encoded-system-message.size < 1 or encoded-system-message[0] != '[':
-    pipe.print-to-stderr "\nNot a ubjson message: '$invocation["message"]'\n"
-    exit 1
+    exception := catch: snapshot-content = file.read-contents snapshot-path
+    if exception: ui.abort "Failed to open '$snapshot-path' for reading ($exception)."
+    if not SnapshotBundle.is-bundle-content snapshot-content:
+      ui.abort "Not a snapshot: '$snapshot-path'."
 
   handle-system-message decoded-system-message snapshot-content
       --filename=snapshot-path
