@@ -9,6 +9,7 @@ import expect show *
 import monitor
 import net
 import net.udp show Datagram
+import rpc.broker show RpcBroker RpcRequest_
 import net.tcpip show *
 import net.tcpip.network show TcpSocket_
 import net.tcpip.stack show Stack
@@ -30,11 +31,16 @@ class TestProvider extends ProxyingNetworkServiceProvider:
 
   handle index/int arguments/any --gid/int --client/int -> any:
     // Like the ESP32 provider: proxied writes hand their array to the stack.
+    if index == NetworkService.SOCKET-READ-INDEX:
+      request := RpcRequest_.current
+      socket := convert-to-socket_ client arguments
+      if socket is TcpSocket_: return (socket as TcpSocket_).serve request
     if index == NetworkService.SOCKET-WRITE-INDEX:
+      request := RpcRequest_.current
       socket := convert-to-socket_ client arguments[0]
       data := arguments[1]
-      if socket is TcpSocket_ and data is ByteArray:
-        return (socket as TcpSocket_).write-owned data
+      // The argument array belongs to this request and can move into the send buffer.
+      if socket is TcpSocket_ and data is ByteArray: return (socket as TcpSocket_).serve request --data=data
     return super index arguments --gid=gid --client=client
 
   open-network -> net.Interface:
@@ -55,11 +61,11 @@ class SocketHookProvider extends TestProvider:
   handle index/int arguments/any --gid/int --client/int -> any:
     if index == NetworkService.SOCKET-WRITE-INDEX:
       write-sizes.add arguments[1].size
-    result := super index arguments --gid=gid --client=client
-    // Keep the first reply to check the provider's ownership after the RPC.
     if index == NetworkService.SOCKET-READ-INDEX and not bulk-reply:
-      bulk-reply = result
-    return result
+      // Keep the first reply to check the provider's ownership after the RPC.
+      bulk-reply = (convert-to-socket_ client arguments).read
+      return bulk-reply
+    return super index arguments --gid=gid --client=client
 
   udp-open client/int port/int? -> ServiceResource:
     calls.add ["udp-open", port]
@@ -101,6 +107,8 @@ main:
       ["tcp-listen", 8081],
       ["udp-open", null],
     ] provider.calls
+    test-many-waiting-sockets network peer
+    test-waiting-writers network peer
     network.close
     client.close
   finally:
@@ -211,3 +219,72 @@ test-udp network/net.Interface peer/StackNetwork:
   expect-equals connected-payload receiver.receive.data
   sender.close
   receiver.close
+
+/** Sockets that wait for data must not block the service for others. */
+test-many-waiting-sockets network/net.Interface peer/StackNetwork:
+  server := peer.tcp-listen 8082
+  sockets := []
+  accepted := []
+  results := []
+  // More than the tasks of the broker.
+  count := RpcBroker.MAX-TASKS + 4
+  count.repeat: | index/int |
+    sockets.add (network.tcp-connect "10.0.0.2" 8082)
+    accepted.add server.accept
+    result := monitor.Latch
+    results.add result
+    task::
+      data := null
+      error := catch: data = sockets[index].in.read
+      result.set (error or [data])
+  sleep --ms=50
+  with-timeout --ms=5_000:
+    // Another request, and another read that times out.
+    network.udp-open.close
+    extra := network.tcp-connect "10.0.0.2" 8082
+    extra-accepted := server.accept
+    expect-throw DEADLINE-EXCEEDED-ERROR: with-timeout --ms=20: extra.in.read
+    // The canceled read doesn't take the data.
+    extra-accepted.out.write "late"
+    expect-equals "late" extra.in.read.to-string
+    extra.close
+    extra-accepted.close
+
+    count.repeat:
+      if it % 3 == 0: accepted[it].out.write #[it]
+      else if it % 3 == 1: accepted[it].close
+      else: sockets[it].close
+    count.repeat:
+      expected := it % 3 == 0 ? [#[it]] : [null]
+      expect-list-equals expected results[it].get
+  sockets.do: it.close
+  accepted.do: it.close
+  server.close
+
+/** A write that waits continues when the peer reads, and fails when the socket closes. */
+test-waiting-writers network/net.Interface peer/StackNetwork:
+  server := peer.tcp-listen 8083
+  2.repeat: | round/int |
+    socket := network.tcp-connect "10.0.0.2" 8083
+    accepted := server.accept
+    payload := ByteArray 40_000: (it * 3) & 0xff
+    result := monitor.Latch
+    task::
+      error := catch:
+        socket.out.write payload
+        socket.out.close
+      result.set error
+    sleep --ms=50
+    expect-not result.has-value
+    with-timeout --ms=5_000:
+      if round == 0:
+        received := #[]
+        while data := accepted.in.read: received += data
+        expect-equals payload received
+        expect-null result.get
+      else:
+        socket.close
+        expect-not-null result.get
+    socket.close
+    accepted.close
+  server.close
