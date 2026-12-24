@@ -5,6 +5,7 @@
 import expect show *
 import host.directory
 import host.file
+import system
 
 import .gold-tester
 
@@ -37,7 +38,10 @@ test tester/GoldTester:
   // The process was killed while it extracted the package.
   file.delete contents-path
   file.delete "$pkg-dir/.toit-git"
-  file.chmod source-path 0b110_100_100
+  writable := system.platform == system.PLATFORM-WINDOWS
+      ? file.WINDOWS-FILE-ATTRIBUTE-NORMAL
+      : 0b110_100_100
+  file.chmod source-path writable
   file.write-contents source[..source.size / 2] --path=source-path
   tester.gold "partial-package" [["pkg", "install"]]
   expect-equals source (file.read-contents source-path)
