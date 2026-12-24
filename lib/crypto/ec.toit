@@ -2,6 +2,7 @@
 // Use of this source code is governed by an MIT-style license that can be
 // found in the lib/LICENSE file.
 
+import .crypto as crypto
 import .sha
 import .sha1
 import .aes
@@ -230,8 +231,7 @@ class Ecies:
     aes-key := derived[0..16]
 
     // 4. Random nonce, travels in wire.
-    nonce := ByteArray 12
-    tls-get-random_ nonce
+    nonce := crypto.random --size=12
     
     // 5. AES-GCM Encryption
     gcm := AesGcm.encryptor aes-key nonce
@@ -301,6 +301,3 @@ ec-get-public-key-der_ key/io.Data -> ByteArray:
 
 ec-compute-shared-secret_ private-key-der/ByteArray public-key-der/ByteArray -> ByteArray:
   #primitive.crypto.ec-compute-shared-secret
-
-tls-get-random_ destination/ByteArray -> none:
-  #primitive.tls.get-random

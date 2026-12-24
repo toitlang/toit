@@ -5,6 +5,7 @@
 import expect show *
 
 import core
+import crypto
 import crypto show *
 import crypto.adler32 show *
 import crypto.aes show *
@@ -19,7 +20,6 @@ import crypto.crc show *
 import crypto.md5 show *
 import crypto.hamming
 import crypto.hmac show *
-import tls.session show tls-get-random_
 
 import encoding.hex
 import encoding.base64
@@ -520,13 +520,11 @@ hmac-test:
       hmac-sha512 --key=key data
 
 random-test:
-  tls-get-random_ #[]
+  expect-equals #[] (crypto.random --size=0)
 
-  eight-a := ByteArray 8
-  eight-b := ByteArray 8
+  eight-a := crypto.random --size=8
+  eight-b := crypto.random --size=8
 
-  tls-get-random_ eight-a
-  tls-get-random_ eight-b
   // Unlikely in the extreme to get the same random 8 bytes twice.
   expect-not-equals eight-a eight-b
   // Unlikely in the extreme to get eight zero bytes.
@@ -535,22 +533,19 @@ random-test:
 
   // Ensure we don't round down the size written - sooner or later we
   // must get a non-zero value there.
-  fifteen := ByteArray 15
+  fifteen := crypto.random --size=15
   while fifteen[14] == 0:
-    tls-get-random_ fifteen
+    fifteen = crypto.random --size=15
 
-  b32 := ByteArray 32
   10.repeat:
-    tls-get-random_ b32
+    b32 := crypto.random --size=32
     zeros := 0
     b32.do: if it == 0: zeros++
     expect-equals true (zeros < 8)
 
   // Ensure >64 byte entropy requests work across EntropyMixer chunks.
-  b96-a := ByteArray 96
-  b96-b := ByteArray 96
-  tls-get-random_ b96-a
-  tls-get-random_ b96-b
+  b96-a := crypto.random --size=96
+  b96-b := crypto.random --size=96
   expect-not-equals b96-a b96-b
   expect-not-equals (ByteArray 32) b96-a[64..96]
 

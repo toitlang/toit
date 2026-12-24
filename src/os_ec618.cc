@@ -175,23 +175,23 @@ static void set_current_thread(Thread* thread) {
   taskENTER_CRITICAL();
   // Look for existing entry or empty slot.
   int empty = -1;
+  bool found = false;
   for (int i = 0; i < CONFIG_TOIT_EC618_MAX_THREADS; i++) {
     if (thread_map[i].task == task) {
       thread_map[i].thread = thread;
       cached_thread_entry = &thread_map[i];
-      taskEXIT_CRITICAL();
-      return;
+      found = true;
+      break;
     }
     if (empty < 0 && thread_map[i].task == null) empty = i;
   }
-  if (empty < 0) {
-    taskEXIT_CRITICAL();
-    FATAL("too many threads");
+  if (!found && empty >= 0) {
+    thread_map[empty].task = task;
+    thread_map[empty].thread = thread;
+    cached_thread_entry = &thread_map[empty];
   }
-  thread_map[empty].task = task;
-  thread_map[empty].thread = thread;
-  cached_thread_entry = &thread_map[empty];
   taskEXIT_CRITICAL();
+  if (!found && empty < 0) FATAL("too many threads");
 }
 
 static void clear_current_thread() {
@@ -202,8 +202,7 @@ static void clear_current_thread() {
       thread_map[i].task = null;
       thread_map[i].thread = null;
       if (cached_thread_entry == &thread_map[i]) cached_thread_entry = null;
-      taskEXIT_CRITICAL();
-      return;
+      break;
     }
   }
   taskEXIT_CRITICAL();
@@ -303,6 +302,18 @@ Thread* Thread::current() {
   Thread* result = get_current_thread();
   if (result == null) FATAL("thread must be present");
   return result;
+}
+
+Thread* Thread::current_or_null() {
+  return get_current_thread();
+}
+
+void Thread::set_current(Thread* thread) {
+  if (thread == null) {
+    clear_current_thread();
+  } else {
+    set_current_thread(thread);
+  }
 }
 
 void OS::set_up() {
