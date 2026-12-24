@@ -33,6 +33,7 @@ main:
   test-stop-observing
   test-cancel-observing --in-callback
   test-cancel-observing --no-in-callback
+  test-cancel-observing-ignored
   test-ping
   test-empty-payload
 
@@ -306,6 +307,26 @@ test-cancel-observing --in-callback/bool:
   expect-usable client socket
   client.close
 
+/// The task must end, even if the server continues to send notifications.
+test-cancel-observing-ignored:
+  socket := NotifyingSocket
+  client := coap.Client --max-progress-delay=(Duration --ms=200)
+    coap.TcpTransport socket --send-csm=false
+
+  received := monitor.Latch
+  done := monitor.Latch
+  observe-task := task::
+    try:
+      client.observe "/" --token-id=TOKEN-ID_:
+        received.set it.read-payload.to-string
+    finally:
+      critical-do: done.set true
+  expect-equals "a" (with-timeout --ms=5_000: received.get)
+  observe-task.cancel
+  with-timeout --ms=5_000: done.get
+  expect-not client.is-closed
+  client.close
+
 first-notification client/coap.Client -> string:
   client.observe "/" --token-id=TOKEN-ID_:
     return it.read-payload.to-string
@@ -382,6 +403,20 @@ class TestSocket extends Object with io.CloseableInMixin io.CloseableOutMixin:
 
   close-reader_ -> none:
     coordinator_.close
+
+/// Ignores all requests, and sends notifications for ever.
+class NotifyingSocket extends TestSocket:
+  is-closed_ := false
+
+  read_ -> ByteArray?:
+    sleep --ms=20
+    return is-closed_ ? null : #[0b0011_0100, 69, 42, 43, 44, 45, 96, 0xff, 97]
+
+  try-write_ bytes/ByteArray? from/int to/int -> int:
+    return to - from
+
+  close -> none:
+    is-closed_ = true
 
 monitor TestSocketCoordinator_:
   expect_ := null

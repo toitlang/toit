@@ -150,7 +150,7 @@ class Client:
       // notifications. Without a token the request hasn't been sent.
       is-canceled := is-exception and exception.value == CANCELED-ERROR
       if msg.token and not is-closed and (unsubscribe or is-canceled):
-        // This has its own timeouts.
+        // This has its own timeouts, so it always ends.
         critical-do --no-respect-deadline:
           if is-exception: catch: unsubscribe_ path msg.token
           else: unsubscribe_ path msg.token
@@ -166,12 +166,16 @@ class Client:
     msg.options.add
       Option.uint OPTION-OBSERVE 1
     msg.add-path path
+    give-up-us := Time.monotonic-us + max-progress-delay.in-us
     stream_ --token-id=token.bytes msg: | reply |
       // Notifications that were already on their way have the same token. They
       // arrive before the response, which isn't a notification.
       is-response := not is-notification_ reply
       if reply.payload: reply.payload.drain
       if is-response: return
+      // Each notification counts as progress. Don't wait forever for a server that
+      // continues to send them and doesn't answer.
+      if Time.monotonic-us >= give-up-us: return
 
   static is-notification_ message/Message -> bool:
     return message.options.any: it.number == OPTION-OBSERVE
