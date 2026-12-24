@@ -26,6 +26,9 @@
 
 namespace toit {
 
+// Toit stores its Thread* in Zephyr's per-thread custom data slot. Foreign
+// Zephyr threads calling the Toit C API or mbedTLS must not store other
+// pointers in k_thread_custom_data.
 static Thread* current_thread() {
   return static_cast<Thread*>(k_thread_custom_data_get());
 }
@@ -71,14 +74,18 @@ void Thread::ensure_system_thread() {
   if (thread == null) FATAL("unable to allocate system thread");
   k_thread_custom_data_set(thread);
 }
-Thread* Thread::try_current() {
+Thread* Thread::current() {
+  auto thread = current_or_null();
+  if (thread == null) FATAL("thread must be present");
+  return thread;
+}
+
+Thread* Thread::current_or_null() {
   return current_thread();
 }
 
-Thread* Thread::current() {
-  auto thread = try_current();
-  if (thread == null) FATAL("thread must be present");
-  return thread;
+void Thread::set_current(Thread* thread) {
+  k_thread_custom_data_set(thread);
 }
 
 void OS::set_up() {

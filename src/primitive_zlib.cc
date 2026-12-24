@@ -146,12 +146,15 @@ class Zlib : public SimpleResource {
   void get_output(uint8* buffer, word length);
   void close() { closed_ = true; }
   bool closed() const { return closed_; }
+  // Whether the compressed data ended before the end of the stream.
+  bool is_truncated() const { return closed_ && !deflate_ && !finished_; }
 
  private:
   static const int ZLIB_BUFFER_SIZE = 16384;
-  z_stream stream_;
+  z_stream stream_ = {};
   bool deflate_;
   bool closed_ = false;
+  bool finished_ = false;  // Only used when inflating.
   uint8 output_buffer_[ZLIB_BUFFER_SIZE];
 };
 
@@ -186,10 +189,19 @@ Zlib::~Zlib() {
 }
 
 int Zlib::write(const uint8* data, word length, int* error_return) {
+  if (finished_) {
+    // Ignore data after the end of the stream. Without this, the writer would
+    // wait forever for room.
+    *error_return = Z_OK;
+    return length;
+  }
   stream_.next_in = const_cast<uint8*>(data);
   stream_.avail_in = length;
   int result = deflate_ ? deflate(&stream_, Z_NO_FLUSH) : inflate(&stream_, Z_NO_FLUSH);
   *error_return = result;
+  if (!deflate_ && result == Z_STREAM_END) finished_ = true;
+  // At the end of the stream this is the exact number of bytes that belong to
+  // it. Users that decompress several streams in a row rely on that.
   int written = length - stream_.avail_in;
   return written;
 }
@@ -200,7 +212,7 @@ int Zlib::output_available() {
     if (deflate_) {
       deflate(&stream_, Z_FINISH);
     } else {
-      inflate(&stream_, Z_FINISH);
+      if (inflate(&stream_, Z_FINISH) == Z_STREAM_END) finished_ = true;
     }
   }
   return ZLIB_BUFFER_SIZE - stream_.avail_out;
@@ -233,7 +245,7 @@ PRIMITIVE(zlib_init_deflate) {
   if (!zlib) FAIL(MALLOC_FAILED);
   int result = zlib->init_deflate(compression_level);
   if (result < 0) {
-    delete zlib;
+    group->unregister_resource(zlib);  // Deletes the resource.
     return zlib_error(process, result);
   }
   proxy->set_external_address(zlib);
@@ -252,7 +264,7 @@ PRIMITIVE(zlib_init_inflate) {
   if (!zlib) FAIL(MALLOC_FAILED);
   int result = zlib->init_inflate();
   if (result < 0) {
-    delete zlib;
+    group->unregister_resource(zlib);  // Deletes the resource.
     return zlib_error(process, result);
   }
   proxy->set_external_address(zlib);
@@ -278,6 +290,11 @@ PRIMITIVE(zlib_read) {
 #else
   ARGS(Zlib, zlib);
   word length = zlib->output_available();
+  if (length == 0 && zlib->is_truncated()) {
+    String* error = process->allocate_string("UNEXPECTED_END_OF_READER");
+    if (error == null) FAIL(ALLOCATION_FAILED);
+    return Primitive::mark_as_error(error);
+  }
   if (length == 0 && zlib->closed()) return process->null_object();
   ByteArray* result = process->allocate_byte_array(length);
   if (result == null) FAIL(ALLOCATION_FAILED);
