@@ -229,6 +229,10 @@ void GotoDefinitionHandler::call_static_named(ast::Node* name_node, ir::Node* ir
   if (!ir_call_target->is_ReferenceMethod()) exit(1);
   auto name = name_node->as_LspSelection()->data();
   auto ir_method = ir_call_target->as_ReferenceMethod()->target();
+  if (auto field = state_parameter_field(ir_method, name)) {
+    _print_range(field);
+    terminate();
+  }
   for (auto parameter : ir_method->parameters()) {
     if (parameter->name() == name) {
       _print_range(parameter->range());

@@ -225,6 +225,36 @@ enum Precedence {
   I(monitor)                                                             \
   IN(interface_, "interface")                                            \
   I(mixin)                                                               \
+  I(statemachine)                                                        \
+  I(state)                                                               \
+  I(initial)                                                             \
+  I(become)                                                              \
+  I(enter)                                                               \
+  I(leave)                                                               \
+  I(run)                                                                 \
+  I(await)                                                               \
+  I(__StateMachine__)                                                    \
+  I(__State__)                                                           \
+  IN(state__, "__state_")                                                \
+  IN(machine__, "__machine_")                                            \
+  IN(parent__, "__parent_")                                              \
+  IN(machine_param, "<machine>")                                         \
+  IN(parent_param, "<parent>")                                           \
+  IN(enter__, "__enter_")                                                \
+  IN(leave__, "__leave_")                                                \
+  IN(run__, "__run_")                                                    \
+  IN(run_task__, "__run-task_")                                          \
+  IN(has_run__, "__has-run_")                                            \
+  IN(start__, "__start_")                                                \
+  IN(become__, "__become_")                                              \
+  IN(become_from_run__, "__become-from-run_")                            \
+  IN(await_in__, "__await-in_")                                          \
+  IN(try_await, "try-await")                                             \
+  IN(try_await_in__, "__try-await-in_")                                  \
+  IN(event__, "__event_")                                                \
+  IN(event_in__, "__event-in_")                                          \
+  IN(protected__, "__protected_")                                        \
+  IN(no_inner_state__, "__no-inner-state_")                              \
   I(extends)                                                             \
   I(implements)                                                          \
   I(with)                                                                \

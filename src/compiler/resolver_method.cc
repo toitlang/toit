@@ -2418,6 +2418,12 @@ ir::Node* MethodResolver::_resolve_call_target(ast::Node* target_node,
           break;
 
         case CONSTRUCTOR_STATIC:
+          if (in_state_) {
+            // The machine and the outer states can be used.
+            if (method_node->holder() != holder_) break;
+            report_error(target_node, "Can't access '%s' before the state is entered", name.c_str());
+            return zone_new<ir::Error>(range);
+          }
           report_error(target_node, "Can't access instance members before `super` call");
           return zone_new<ir::Error>(range);
 
@@ -2495,6 +2501,170 @@ ir::Expression* MethodResolver::_this_ref(Source::Range range, bool ignore_resol
   return zone_new<ir::ReferenceLocal>(this_lookup.entry.single()->as_Local(),
                                  this_lookup.block_depth,
                                  range);
+}
+
+bool MethodResolver::_is_in_event() {
+  if (current_lambda_ != null) return false;
+  // The object of a state is created during an event.
+  if (in_state_ && method_->is_constructor()) return true;
+  switch (method_->statemachine_kind()) {
+    case StateMachineKind::EVENT:
+    case StateMachineKind::EVENT_DEFAULT:
+    case StateMachineKind::EVENT_OVERRIDE:
+    case StateMachineKind::STATE_LOCAL:
+    case StateMachineKind::STATE_DISPATCHED:
+    case StateMachineKind::HOOK:
+      return true;
+    case StateMachineKind::NONE:
+    case StateMachineKind::HOOK_RUN:
+    case StateMachineKind::GENERATED:
+      return false;
+  }
+  UNREACHABLE();
+}
+
+ir::Expression* MethodResolver::_machine_ref(Source::Range range) {
+  if (!in_state_) return _this_ref(range);
+  if (method_->is_constructor()) {
+    auto machine = lookup(Symbols::machine_param);
+    ASSERT(machine.entry.is_single());
+    return zone_new<ir::ReferenceLocal>(machine.entry.single()->as_Local(), machine.block_depth, range);
+  }
+  auto root = state_classes_->at(state_info_->machine->root);
+  return zone_new<ir::FieldLoad>(_this_ref(range, true), root->fields()[0], range);
+}
+
+ir::Expression* MethodResolver::_state_ref(ir::Class* klass, Source::Range range) {
+  ASSERT(in_state_);
+  auto info = state_info_;
+  auto current = holder_;
+  ir::Expression* result = null;
+  if (method_->is_constructor() && current != klass) {
+    auto parent = lookup(Symbols::parent_param);
+    ASSERT(parent.entry.is_single());
+    result = zone_new<ir::ReferenceLocal>(parent.entry.single()->as_Local(), parent.block_depth, range);
+    info = info->outer;
+    current = state_classes_->at(info->klass);
+  } else {
+    result = _this_ref(range, true);
+  }
+  while (current != klass) {
+    auto parent_field = current->fields()[0];
+    ASSERT(parent_field->name() == Symbols::parent__);
+    result = zone_new<ir::FieldLoad>(result, parent_field, range);
+    info = info->outer;
+    current = state_classes_->at(info->klass);
+  }
+  return result;
+}
+
+ir::Dot* MethodResolver::_member_dot(ir::Method* member, Source::Range range) {
+  auto name = member->name();
+  if (state_info_ == null) return zone_new<ir::Dot>(_this_ref(range), name);
+
+  bool in_event = _is_in_event();
+  auto mode = ir::Dot::PLAIN;
+  ir::Expression* receiver;
+  switch (member->statemachine_kind()) {
+    case StateMachineKind::STATE_LOCAL:
+      if (!in_event) mode = ir::Dot::NEW_EVENT;
+      receiver = _state_ref(member->holder(), range);
+      break;
+    case StateMachineKind::STATE_DISPATCHED:
+      if (in_event) {
+        // The innermost state decides which implementation is called.
+        receiver = zone_new<ir::CallVirtual>(zone_new<ir::Dot>(_machine_ref(range), Symbols::state__),
+                                        CallShape::for_instance_getter(),
+                                        List<ir::Expression*>(),
+                                        range);
+      } else {
+        mode = ir::Dot::NEW_EVENT;
+        receiver = _state_ref(member->holder(), range);
+      }
+      break;
+    default: {
+      bool is_state_field = member->is_FieldStub() &&
+          ir_to_ast_map_->at(member->holder())->as_Class()->is_state();
+      if (is_state_field) {
+        receiver = _state_ref(member->holder(), range);
+      } else {
+        receiver = _machine_ref(range);
+        if (in_event && member->statemachine_kind() == StateMachineKind::EVENT) mode = ir::Dot::IN_EVENT;
+      }
+      break;
+    }
+  }
+  auto result = zone_new<ir::Dot>(receiver, name);
+  result->set_event_mode(mode);
+  result->set_member(member);
+  return result;
+}
+
+ir::Expression* MethodResolver::_call_member(ir::Method* member,
+                                             CallBuilder& call_builder,
+                                             Source::Range range) {
+  auto name = member->name();
+  bool is_await = state_info_ != null &&
+      (name == Symbols::await || name == Symbols::try_await) &&
+      member->holder()->is_runtime_class();
+  if (is_await) {
+    bool is_hook = method_->statemachine_kind() == StateMachineKind::HOOK;
+    if (in_state_ && (is_hook || method_->is_constructor())) {
+      report_error(range, "Can't wait while the state changes. Use 'run' instead");
+      return zone_new<ir::Error>(range, call_builder.arguments());
+    }
+    if (state_info_->name.is_valid()) {
+      // The code can't continue if the state was left in the meantime.
+      call_builder.prefix_argument(_this_ref(range, true));
+      auto in_state_name = name == Symbols::await ? Symbols::await_in__ : Symbols::try_await_in__;
+      return call_builder.call_instance(zone_new<ir::Dot>(_machine_ref(range), in_state_name));
+    }
+  }
+  return call_builder.call_instance(_member_dot(member, range));
+}
+
+ir::Expression* MethodResolver::_call_super_in_state(ast::Node* ast_target, CallBuilder& call_builder) {
+  auto range = ast_target->selection_range();
+  auto fail = [&](const char* message) {
+    report_error(ast_target, message, method_->name().c_str());
+    return zone_new<ir::Error>(range, call_builder.arguments());
+  };
+  auto kind = method_->statemachine_kind();
+  bool is_event = kind == StateMachineKind::EVENT_OVERRIDE;
+  if (!is_event && kind != StateMachineKind::STATE_LOCAL && kind != StateMachineKind::STATE_DISPATCHED) {
+    return fail("Can't use 'super' here. The outer states are entered and left automatically");
+  }
+  if (current_lambda_ != null) return fail("Can't use 'super' in a lambda of a state");
+
+  auto shape = call_builder.shape().with_implicit_this();
+  auto matches = [&](ir::Method* candidate) {
+    return candidate->name() == method_->name() && candidate->resolution_shape().accepts(shape);
+  };
+  auto call = [&](ir::Method* target, ir::Expression* receiver) {
+    call_builder.prefix_argument(receiver);
+    return call_builder.call_static(zone_new<ir::ReferenceMethod>(target, range));
+  };
+  const char* abstract_message = "'%s' is abstract outside of the state";
+  for (auto outer = state_info_->outer; outer != null; outer = outer->outer) {
+    auto klass = state_classes_->at(outer->klass);
+    for (auto method : klass->methods()) {
+      // Skip methods that only forward to the outer states.
+      if (!matches(method) || method->statemachine_kind() == StateMachineKind::GENERATED) continue;
+      for (auto member : outer->source->members()) {
+        if (!member->is_Method() || !member->as_Method()->is_abstract()) continue;
+        if (member->as_Method()->selection_range() == method->range()) return fail(abstract_message);
+      }
+      return call(method, _state_ref(klass, range));
+    }
+  }
+  if (is_event) {
+    for (auto method : state_classes_->at(state_info_->machine->root)->methods()) {
+      if (!matches(method)) continue;
+      if (method->statemachine_kind() == StateMachineKind::GENERATED) return fail(abstract_message);
+      return call(method, _this_ref(range, true));
+    }
+  }
+  return fail("There is no matching '%s' outside of the state");
 }
 
 ir::Expression* MethodResolver::resolve_expression(ast::Node* node,
@@ -2770,8 +2940,7 @@ void MethodResolver::_visit_potential_call_identifier(ast::Node* ast_target,
       }
       push(call_builder.call_constructor(ref));
     } else if (ref->target()->is_instance()) {
-      auto ir_dot = zone_new<ir::Dot>(_this_ref(ast_target->selection_range()), ref->target()->name());
-      push(call_builder.call_instance(ir_dot));
+      push(_call_member(ref->target(), call_builder, ast_target->selection_range()));
     } else if (ast_target->is_Identifier() &&
                 ast_target->as_Identifier()->data() == Token::symbol(Token::AZZERT) &&
                 !Flags::enable_asserts) {
@@ -2805,6 +2974,7 @@ void MethodResolver::_visit_potential_call_dot(ast::Dot* ast_dot,
   // If this is for the LSP just follow the normal path.
   // We are only interested in `A.foo`/`prefix.A.foo` not `(A).foo`.
   if (!ast_dot->name()->is_LspSelection() &&
+      !(in_state_ && is_literal_super(ast_receiver)) &&
       (ast_receiver->is_Identifier() || scope()->is_prefixed_identifier(ast_receiver))) {
     auto candidates = _compute_target_candidates(ast_receiver, scope());
     if (!candidates.encountered_error && candidates.klass != null) {
@@ -2893,6 +3063,10 @@ void MethodResolver::_visit_potential_call_super(ast::Node* ast_target,
   switch (resolution_mode_) {
     case INSTANCE: {
       ASSERT(is_literal_super(ast_target));
+      if (in_state_ && method_->statemachine_kind() != StateMachineKind::EVENT_DEFAULT) {
+        push(_call_super_in_state(ast_target, call_builder));
+        break;
+      }
       // We are getting the static resolution of the call target.
       auto ir_target = _resolve_call_target(ast_target, shape_without_implicit_this);
       if (ast_target->is_LspSelection() || named_lsp_selection != null) {
@@ -3045,6 +3219,8 @@ void MethodResolver::_visit_potential_call(ast::Expression* potential_call,
         if (ast_target->is_Dot() && is_literal_this(ast_target->as_Dot()->receiver())) {
           name = ast_target->as_Dot()->name()->data();
           lookup_class_scope = true;
+          // In states `this` is the statemachine.
+          if (in_state_) break;
         } else if (ast_target->is_Identifier()) {
           name = ast_target->as_Identifier()->data();
           lookup_class_scope = false;
@@ -3304,6 +3480,8 @@ void MethodResolver::visit_labeled_break_continue(ast::BreakContinue* node) {
 void MethodResolver::visit_Return(ast::Return* node) {
   if (method_->is_field_initializer() ||
       resolution_mode_ == FIELD ||
+      // The constructor of a state only initializes the fields.
+      (in_state_ && method_->is_constructor()) ||
       method_->is_Global()) {
     const char* kind = method_->is_Global() ? "global" : "field";
     diagnostics()->report_error(node->selection_range(),
@@ -3350,6 +3528,223 @@ void MethodResolver::visit_Return(ast::Return* node) {
   }
 }
 
+ir::Expression* MethodResolver::_create_state(ast::StateInfo* target,
+                                              CallBuilder& call_builder,
+                                              ast::Node* error_node,
+                                              Source::Range range,
+                                              ast::Become* node) {
+  auto create = [&](ast::StateInfo* info, ir::Expression* parent, CallBuilder& builder) -> ir::Expression* {
+    auto constructor = state_classes_->at(info->klass)->unnamed_constructors()[0];
+    if (parent != null) builder.prefix_argument(parent);
+    builder.prefix_argument(_machine_ref(range));
+    return builder.call_constructor(zone_new<ir::ReferenceMethod>(constructor, range));
+  };
+
+  // Find the states that must be entered together with the target.
+  std::vector<ast::StateInfo*> outers;
+  ir::Expression* parent = null;
+  for (auto outer = target->outer; outer != null && parent == null; outer = outer->outer) {
+    bool is_active = false;
+    if (in_state_) {
+      for (auto current = state_info_; current != null; current = current->outer) {
+        if (current == outer) is_active = true;
+      }
+    }
+    if (is_active) {
+      parent = _state_ref(state_classes_->at(outer->klass), range);
+    } else if (outer->has_parameters) {
+      report_error(error_node,
+                   "State '%s' can only be entered from inside of '%s', as that state has parameters",
+                   target->name.c_str(),
+                   outer->name.c_str());
+      return null;
+    } else {
+      outers.push_back(outer);
+    }
+  }
+
+  auto shape = call_builder.shape();
+  // Without the hidden parameters. For error messages.
+  ast::Method declaration(target->source->name(), null, false, true, false,
+                          target->source->parameters(), null, Source::Range::invalid());
+  auto declared_shape = ResolutionShape::for_static_method(&declaration);
+  if (!declared_shape.accepts(shape)) {
+    auto fake = zone_new<ir::MethodStatic>(target->name, null, declared_shape, ir::Method::GLOBAL_FUN,
+                                      target->source->selection_range(),
+                                      target->source->outline_range());
+    Selector<CallShape> selector(target->name, shape);
+    report_no_such_static_method(ListBuilder<ir::Node*>::build(fake), selector,
+                                 error_node->selection_range(), diagnostics());
+    return null;
+  }
+
+  for (int i = outers.size() - 1; i >= 0; i--) {
+    CallBuilder outer_builder(range);
+    parent = create(outers[i], parent, outer_builder);
+  }
+  auto result = create(target, parent, call_builder);
+  if (node != null) {
+    // Named arguments might be evaluated before the call.
+    auto call = result->is_Sequence() ? result->as_Sequence()->expressions().last() : result;
+    (*ir_to_ast_map_)[call] = node;
+  }
+  auto innermost = target;
+  while (!innermost->source->states().is_empty()) {
+    if (innermost->initial == null) {
+      report_error(error_node, "State '%s' has no initial state", innermost->name.c_str());
+      return null;
+    }
+    innermost = innermost->initial;
+    CallBuilder inner_builder(range);
+    result = create(innermost, result, inner_builder);
+  }
+  return result;
+}
+
+void MethodResolver::visit_Become(ast::Become* node) {
+  auto range = node->selection_range();
+  auto block = [&](ir::Expression* body) {
+    return zone_new<ir::Code>(Symbol::synthetic("<block>"), List<ir::Parameter*>(), body, true, range);
+  };
+
+  if (node->state() == null) {
+    // The end of the statemachine's constructor.
+    auto machine = _this_ref(range);
+    if (state_info_->initial->has_parameters) {
+      // Already reported.
+      ASSERT(diagnostics()->encountered_error());
+      push(zone_new<ir::Error>(range));
+      return;
+    }
+    BlockScope block_scope(scope_);
+    scope_ = &block_scope;
+    CallBuilder create_builder(range);
+    auto state = _create_state(state_info_->initial, create_builder, node, range);
+    scope_ = block_scope.outer();
+    if (state == null) {
+      push(zone_new<ir::Error>(range));
+      return;
+    }
+    CallBuilder builder(range);
+    builder.add_argument(block(state), Symbol::invalid());
+    push(builder.call_instance(zone_new<ir::Dot>(machine, Symbols::start__)));
+    return;
+  }
+
+  // Evaluate the arguments first, so that they aren't mixed up with the initialization of
+  //   the state.
+  ListBuilder<ir::Expression*> expressions;
+  std::vector<std::pair<Symbol, ir::Local*>> arguments;
+  for (auto argument : node->arguments()) {
+    auto name = Symbol::invalid();
+    ir::Expression* value;
+    if (argument->is_NamedArgument()) {
+      auto named = argument->as_NamedArgument();
+      name = named->name()->data();
+      if (named->expression() == null) {
+        value = zone_new<ir::LiteralBoolean>(!named->inverted(), named->selection_range());
+      } else {
+        value = resolve_expression(named->expression(), "Can't pass a block to a state");
+      }
+    } else {
+      value = resolve_expression(argument, "Can't pass a block to a state");
+    }
+    auto temporary = zone_new<ir::Local>(Symbol::synthetic("<argument>"),
+                                    true,  // Final.
+                                    false, // Not a block.
+                                    Source::Range::invalid());
+    expressions.add(zone_new<ir::AssignmentDefine>(temporary, value, argument->selection_range()));
+    arguments.push_back(std::make_pair(name, temporary));
+  }
+  auto fail = [&]() { push(zone_new<ir::Error>(range, expressions.build())); };
+
+  ast::StateInfo* target = null;
+  for (auto state : state_info_->machine->states) {
+    if (state->name.is_valid() && state->name == node->state()->data()) target = state;
+  }
+  if (node->state()->is_LspSelection()) {
+    ir::Class* ir_target = target == null ? null : state_classes_->at(target->klass);
+    SimpleScope states(null);
+    for (auto state : state_info_->machine->states) {
+      if (state->name.is_valid()) states.add(state->name, ResolutionEntry(state_classes_->at(state->klass)));
+    }
+    bool needs_interface;
+    bool needs_mixin;
+    ir::Class* holder = null;  // Only used to avoid that a class extends itself.
+    lsp_->selection_handler()->class_interface_or_mixin(node->state(), &states, holder, ir_target,
+                                                        needs_interface = false,
+                                                        needs_mixin = false);
+  }
+
+  if (target != null) {
+    for (auto argument : node->arguments()) {
+      if (!argument->is_NamedArgument()) continue;
+      auto name = argument->as_NamedArgument()->name();
+      if (!name->is_LspSelection()) continue;
+      ir::Node* constructor = state_classes_->at(target->klass)->unnamed_constructors()[0];
+      auto ref = zone_new<ir::ReferenceMethod>(constructor->as_Method(), range);
+      lsp_->selection_handler()->call_static_named(name, ref, ListBuilder<ir::Node*>::build(constructor));
+    }
+  }
+
+  bool is_run = method_->statemachine_kind() == StateMachineKind::HOOK_RUN;
+  auto return_type = method_->return_type();
+  if (current_lambda_ != null) {
+    // The lambda might be called at any time.
+    report_error(node, "Can't use 'become' in a lambda. Call a method of the statemachine instead");
+    return fail();
+  } else if (method_->is_constructor() || (!is_run && !_is_in_event())) {
+    report_error(node, "'become' can only be used in methods of statemachines and in states");
+    return fail();
+  } else if (method_->statemachine_kind() == StateMachineKind::HOOK && method_->name() == Symbols::leave__) {
+    report_error(node, "Can't use 'become' in 'leave', as the state is already changing");
+    return fail();
+  } else if (return_type.is_class() && !return_type.is_nullable()) {
+    report_error(node, "Can't use 'become' in a method that returns a value");
+    return fail();
+  } else if (target == null) {
+    if (node->state()->data().is_valid()) {
+      report_error(node->state(), "Unknown state '%s'", node->state()->data().c_str());
+    } else {
+      ASSERT(diagnostics()->encountered_error());
+    }
+    return fail();
+  }
+
+  auto create_state = [&](int depth) {
+    CallBuilder builder(range);
+    for (auto& argument : arguments) {
+      builder.add_argument(zone_new<ir::ReferenceLocal>(argument.second, depth, argument.second->range()),
+                           argument.first);
+    }
+    return _create_state(target, builder, node->state(), range, node);
+  };
+
+  auto machine = _machine_ref(range);
+  CallBuilder builder(range);
+  ir::Expression* result;
+  if (is_run) {
+    // Waits until no other event is active, and then creates the state.
+    auto state = _this_ref(range, true);
+    BlockScope block_scope(scope_);
+    scope_ = &block_scope;
+    auto new_state = create_state(1);
+    scope_ = block_scope.outer();
+    if (new_state == null) return fail();
+    builder.add_argument(state, Symbol::invalid());
+    builder.add_argument(block(new_state), Symbol::invalid());
+    result = builder.call_instance(zone_new<ir::Dot>(machine, Symbols::become_from_run__));
+  } else {
+    auto new_state = create_state(0);
+    if (new_state == null) return fail();
+    builder.add_argument(new_state, Symbol::invalid());
+    result = builder.call_instance(zone_new<ir::Dot>(machine, Symbols::become__));
+  }
+  expressions.add(result);
+  expressions.add(zone_new<ir::Return>(zone_new<ir::LiteralNull>(range), false, range));
+  push(zone_new<ir::Sequence>(expressions.build(), range));
+}
+
 void MethodResolver::visit_Identifier(ast::Identifier* node) {
   if (is_literal_this(node)) {
     visit_literal_this(node);
@@ -3366,7 +3761,14 @@ void MethodResolver::visit_literal_this(ast::Identifier* node) {
   ASSERT(is_literal_this(node));
 
   if (node->is_LspSelection()) {
-    lsp_->selection_handler()->this_(node, holder_, scope(), method_);
+    // In states `this` is the statemachine.
+    auto klass = in_state_ ? state_classes_->at(state_info_->machine->klass) : holder_;
+    lsp_->selection_handler()->this_(node, klass, scope(), method_);
+  }
+
+  if (in_state_) {
+    push(_machine_ref(node->selection_range()));
+    return;
   }
 
   switch (resolution_mode_) {
@@ -3720,6 +4122,8 @@ ir::Expression* MethodResolver::_potentially_store_field(ast::Node* node,
     }
 
     auto field = candidate->as_FieldStub()->field();
+    // The field might be from the statemachine or from an outer state.
+    if (in_state_ && field->holder() != holder_) break;
     bool is_final = field->is_final();
 
     if (resolution_mode_ == CONSTRUCTOR_INSTANCE) {
@@ -3821,6 +4225,8 @@ ir::Expression* MethodResolver::_potentially_load_field(Symbol name,
     }
 
     auto field = candidate->as_FieldStub()->field();
+    // The field might be from the statemachine or from an outer state.
+    if (in_state_ && field->holder() != holder_) break;
     auto ir_this = _this_ref(range, true);  // Don't care for the resolution-mode.
     return zone_new<ir::FieldLoad>(ir_this, field, range);
   }
@@ -3840,6 +4246,8 @@ ir::Expression* MethodResolver::_assign_dot(ast::Binary* node,
   if (current_lambda_ == null &&
       block_has_direct_field_access_ &&
       is_literal_this(dot->receiver()) &&
+      // In states `this` is the statemachine.
+      !in_state_ &&
       // We prefer treating the `this.x` "normally" when handling
       // lsp selections.
       !dot->receiver()->is_LspSelection() &&
@@ -3984,18 +4392,19 @@ ir::Expression* MethodResolver::_assign_index(ast::Binary* node,
 }
 
 ir::Expression* MethodResolver::_assign_instance_member(ast::Binary* node,
-                                                        Symbol selector,
+                                                        ir::Method* setter,
+                                                        ir::Method* getter,
                                                         StoreOldValue& store_old) {
   bool is_compound = node->kind() != Token::ASSIGN;
 
-  auto create_receiver = [&]() {
-    return zone_new<ir::Dot>(_this_ref(node->left()->selection_range()), selector);
+  auto create_receiver = [&](ir::Method* member) {
+    return _member_dot(member, node->left()->selection_range());
   };
 
   ir::Expression* ir_value;
   if (is_compound) {
     auto no_args = List<ir::Expression*>();
-    auto getter_call = zone_new<ir::CallVirtual>(create_receiver(),
+    auto getter_call = zone_new<ir::CallVirtual>(create_receiver(getter),
                                              CallShape::for_instance_call_no_named(no_args),
                                              no_args,
                                              node->selection_range());
@@ -4010,7 +4419,7 @@ ir::Expression* MethodResolver::_assign_instance_member(ast::Binary* node,
     ir_value = resolve_expression(node->right(), "Can't assign block to instance member", true);
   }
   auto new_value_args = list_of(ir_value);
-  auto* setter_call = zone_new<ir::CallVirtual>(create_receiver(),
+  auto* setter_call = zone_new<ir::CallVirtual>(create_receiver(setter),
                               CallShape::for_instance_setter(),
                               new_value_args,
                               node->selection_range());
@@ -4068,6 +4477,10 @@ bool MethodResolver::_assign_identifier_resolve_left(ast::Binary* node,
         return false;
 
       case INSTANCE:
+        if (in_state_) {
+          report_error(error_position_node, "Can't assign to 'super' in a statemachine");
+          return false;
+        }
         // Do nothing.
         break;
     }
@@ -4248,6 +4661,14 @@ ir::Expression* MethodResolver::_assign_identifier(ast::Binary* node,
         break;
 
       case CONSTRUCTOR_STATIC:
+        if (in_state_) {
+          // The machine and the outer states can be used.
+          if (ir_setter_node->as_Method()->holder() != holder_) break;
+          report_error(ast_left,
+                       "Can't access '%s' before the state is entered",
+                       ir_setter_node->as_Method()->name().c_str());
+          return zone_new<ir::Error>(range, list_of(resolve_expression(ast_right, null, true)));
+        }
         report_error(ast_left, "Can't access instance members before `super` call");
         return zone_new<ir::Error>(range, list_of(resolve_expression(ast_right, null, true)));
 
@@ -4273,8 +4694,8 @@ ir::Expression* MethodResolver::_assign_identifier(ast::Binary* node,
     }
 
     ASSERT(!is_compound || ir_getter_node != null);
-    auto selector = ir_setter_node->as_Method()->name();
-    return _assign_instance_member(node, selector, store_old);
+    auto ir_getter = ir_getter_node == null ? null : ir_getter_node->as_Method();
+    return _assign_instance_member(node, ir_setter_node->as_Method(), ir_getter, store_old);
   }
 
   std::function<ir::Expression* ()> create_get;

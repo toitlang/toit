@@ -20,6 +20,7 @@
 #include "../resolver_toitdoc.h"
 #include "../resolver_primitive.h"
 #include "../set.h"
+#include "../statemachine.h"
 #include "../token.h"
 
 namespace toit {
@@ -420,6 +421,11 @@ void CompletionHandler::complete_entry(Symbol name,
   // TODO(florian): we should provide different entries, when there are
   //    different kinds or signatures.
   auto node = entry.nodes()[0];
+
+  if (node->is_Class() && node->as_Class()->name() == name && is_state_class(node->as_Class())) {
+    // The class for a state of a statemachine. It can't be used directly.
+    return;
+  }
 
   auto range = Source::Range::invalid();
   auto kind = CompletionKind::NONE;

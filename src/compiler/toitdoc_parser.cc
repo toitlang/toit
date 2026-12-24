@@ -1195,6 +1195,14 @@ Toitdoc<ast::Node*> ToitdocCommentsManager::make_ast_toitdoc(int index) {
 
 } // namespace anonymous
 
+static void attach_class_toitdoc(ast::Class* klass, ToitdocCommentsManager& comments_manager) {
+  klass->set_toitdoc(comments_manager.find_for(klass));
+  for (auto member : klass->members()) {
+    member->set_toitdoc(comments_manager.find_for(member));
+  }
+  for (auto state : klass->states()) attach_class_toitdoc(state, comments_manager);
+}
+
 void attach_toitdoc(ast::Unit* unit,
                     List<Scanner::Comment> scanner_comments,
                     Source* source,
@@ -1216,13 +1224,7 @@ void attach_toitdoc(ast::Unit* unit,
       declaration->as_Declaration()->set_toitdoc(toitdoc);
     } else {
       ASSERT(declaration->is_Class());
-      auto klass = declaration->as_Class();
-      auto toitdoc = comments_manager.find_for(klass);
-      klass->set_toitdoc(toitdoc);
-      for (auto member : klass->members()) {
-        auto member_toitdoc = comments_manager.find_for(member);
-        member->set_toitdoc(member_toitdoc);
-      }
+      attach_class_toitdoc(declaration->as_Class(), comments_manager);
     }
   }
 

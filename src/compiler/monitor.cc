@@ -28,6 +28,21 @@ class MonitorVisitor : public ReplacingVisitor {
  public:
   Method* visit_MonitorMethod(MonitorMethod* node) {
     if (!node->has_body()) return node;
+    // Call the `locked_` instance method:
+    //
+    //  return locked_: <blocked method-body>
+    wrap_body(node, [&](Code* code) {
+      auto this_reference = zone_new<ir::ReferenceLocal>(node->parameters()[0], 0, node->range());
+      CallBuilder call_builder(node->range());
+      call_builder.add_argument(code, Symbol::invalid());
+      auto dot = zone_new<ir::Dot>(this_reference, Symbols::locked_);
+      // The optimizer will make this a static call.
+      return call_builder.call_instance(dot);
+    });
+    return node;
+  }
+
+  void wrap_body(Method* node, const std::function<Expression* (Code*)>& create_call) {
     ASSERT(parameters_.empty());
     for (auto parameter : node->parameters()) {
       parameters_.insert(parameter);
@@ -52,17 +67,7 @@ class MonitorVisitor : public ReplacingVisitor {
                           true,  // It's a block.
                           node->range());
 
-    // Build call to `locked_` instance method:
-    //
-    //  return locked_: <blocked method-body>
-    auto this_reference = zone_new<ir::ReferenceLocal>(node->parameters()[0], 0, node->range());
-    CallBuilder call_builder(node->range());
-    call_builder.add_argument(code, Symbol::invalid());
-    auto dot = zone_new<ir::Dot>(this_reference, Symbols::locked_);
-    // The optimizer will make this a static call.
-    auto lock_call = call_builder.call_instance(dot);
-    node->replace_body(zone_new<Return>(lock_call, -1, node->range()));
-    return node;
+    node->replace_body(zone_new<Return>(create_call(code), -1, node->range()));
   }
 
   Node* visit_Code(Code* node) {
@@ -107,6 +112,12 @@ class MonitorVisitor : public ReplacingVisitor {
   UnorderedSet<Parameter*> parameters_;
   int code_depth_ = 0;
 };
+
+void wrap_body_in_block(ir::Method* method,
+                        const std::function<ir::Expression* (ir::Code*)>& create_call) {
+  MonitorVisitor visitor;
+  visitor.wrap_body(method, create_call);
+}
 
 void add_monitor_locks(ir::Program* program) {
   MonitorVisitor visitor;

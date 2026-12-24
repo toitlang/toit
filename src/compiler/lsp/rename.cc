@@ -47,13 +47,17 @@ static Source* source_for_range(const Source::Range& range,
 }
 
 // Returns whether the text of the range is exactly the expected name.
-// With allow_prefix, `prefix.Name` matches as well; the visitor trims
-// emitted ranges to the name's length, so such a range yields exactly
-// the name.
+// The visitor trims emitted ranges to the name's length. For such ranges, the
+// policy can allow that there is something in front of the name.
+enum PrefixPolicy {
+  NO_PREFIX,
+  LIBRARY_PREFIX,  // As in `prefix.Name`.
+  ANY_PREFIX,      // For example, the `--` of a parameter.
+};
 static bool range_matches_name(const Source::Range& range,
                                const char* expected,
                                SourceManager* source_manager,
-                               bool allow_prefix = false) {
+                               PrefixPolicy prefix_policy = NO_PREFIX) {
   if (!range.is_valid() || expected == null) return false;
   auto* source = source_manager->source_for_position(range.from());
   if (source == null) return false;
@@ -67,8 +71,8 @@ static bool range_matches_name(const Source::Range& range,
   int name_from = to - expected_len;
   if (name_from < from) return false;
   if (name_from != from) {
-    if (!allow_prefix) return false;
-    if (static_cast<char>(text[name_from - 1]) != '.') return false;
+    if (prefix_policy == NO_PREFIX) return false;
+    if (prefix_policy == LIBRARY_PREFIX && static_cast<char>(text[name_from - 1]) != '.') return false;
   }
 
   for (int i = 0; i < expected_len; i++) {
@@ -130,6 +134,7 @@ class VirtualCallFilter {
  public:
   static VirtualCallFilter build(ir::Node* target,
                                  ir::Program* program,
+                                 UnorderedMap<ir::Node*, ast::Node*>& ir_to_ast,
                                  SourceManager* source_manager);
 
   bool should_include(ir::CallVirtual* node) const;
@@ -149,7 +154,8 @@ class VirtualCallFilter {
       , target_source_(null)
       , source_manager_(null) {}
 
-  void compute_participating_classes(ir::Program* program);
+  void compute_participating_classes(ir::Program* program,
+                                     UnorderedMap<ir::Node*, ast::Node*>& ir_to_ast);
   void detect_ambiguity(ir::Program* program);
 
   ir::Method* method_;
@@ -167,7 +173,7 @@ class FindReferencesVisitor : public ir::TraversingVisitor {
  public:
   FindReferencesVisitor(ir::Node* target,
                         Source::Range definition_range,
-                        int target_name_len,
+                        const char* target_name,
                         SourceManager* source_manager,
                         UnorderedMap<ir::Node*, ast::Node*>& ir_to_ast_map,
                         LspProtocol* protocol,
@@ -191,6 +197,7 @@ class FindReferencesVisitor : public ir::TraversingVisitor {
   ir::Class* target_class_;
   Source::Range definition_range_;
   bool definition_emitted_ = false;
+  const char* target_name_;
   int target_name_len_;
   SourceManager* source_manager_;
   UnorderedMap<ir::Node*, ast::Node*>& ir_to_ast_map_;
@@ -331,6 +338,12 @@ void FindReferencesHandler::call_static_named(ast::Node* name_node,
   auto cursor_range = name_node->as_LspSelection()->selection_range();
   auto* ir_method = ir_call_target->as_ReferenceMethod()->target();
 
+  if (auto* field = state_parameter_field(ir_method, name)) {
+    target_ = field;
+    cursor_range_ = cursor_range;
+    return;
+  }
+
   // Try matching against the method's parameter list (available for
   // same-module methods that have already been resolved).
   for (auto parameter : ir_method->parameters()) {
@@ -410,6 +423,7 @@ void FindReferencesHandler::handle_show_or_export(ast::Node* node, ResolutionEnt
 
 VirtualCallFilter VirtualCallFilter::build(ir::Node* target,
                                            ir::Program* program,
+                                           UnorderedMap<ir::Node*, ast::Node*>& ir_to_ast,
                                            SourceManager* source_manager) {
   VirtualCallFilter filter;
   filter.source_manager_ = source_manager;
@@ -434,18 +448,56 @@ VirtualCallFilter VirtualCallFilter::build(ir::Node* target,
   filter.target_package_id_ = package_id_for_range(holder_range, source_manager);
   filter.target_source_ = source_for_range(holder_range, source_manager);
 
-  filter.compute_participating_classes(program);
+  filter.compute_participating_classes(program, ir_to_ast);
   filter.detect_ambiguity(program);
 
   return filter;
 }
 
-void VirtualCallFilter::compute_participating_classes(ir::Program* program) {
+void VirtualCallFilter::compute_participating_classes(ir::Program* program,
+                                                      UnorderedMap<ir::Node*, ast::Node*>& ir_to_ast) {
   auto* holder = method_->holder();
   Symbol name = method_->name();
   // Build the call shape from the method's resolution shape so we can
   // test compatibility with other methods' resolution shapes via `accepts`.
   auto method_shape = method_->resolution_shape().to_plain_shape().to_equivalent_call_shape();
+
+  // The classes of a statemachine belong together, although they don't extend
+  // each other: a state overrides the methods of the outer state, or of the machine.
+  // The states extend the class with the machine's implementations.
+  std::vector<std::pair<ir::Class*, ir::Class*>> state_links;
+  {
+    UnorderedMap<ast::Class*, ir::Class*> state_classes;
+    for (auto* klass : program->classes()) {
+      auto* ast_class = ir_to_ast.at(klass)->as_Class();
+      if (ast_class->state_info() != null) state_classes[ast_class] = klass;
+    }
+    for (auto* klass : program->classes()) {
+      auto* info = ir_to_ast.at(klass)->as_Class()->state_info();
+      if (info == null || info == info->machine) continue;
+      auto* outer_info = info->outer;
+      if (outer_info == null) {
+        // Outmost states are connected through their super class.
+        if (info->klass != info->machine->root && info->name.is_valid()) continue;
+        outer_info = info->machine;
+      }
+      auto* outer = state_classes.at(outer_info->klass);
+      if (class_has_matching_method(klass, name, method_shape) &&
+          class_has_matching_method(outer, name, method_shape)) {
+        state_links.push_back(std::make_pair(klass, outer));
+      }
+    }
+  }
+  auto add_linked = [&]() {
+    bool added = false;
+    for (auto& link : state_links) {
+      bool has_first = participating_classes_.contains(link.first);
+      if (has_first == participating_classes_.contains(link.second)) continue;
+      participating_classes_.insert(has_first ? link.second : link.first);
+      added = true;
+    }
+    return added;
+  };
 
   // Phase 1: Walk up from the holder through supers.
   // Add each ancestor that defines a method with the same name and
@@ -468,7 +520,7 @@ void VirtualCallFilter::compute_participating_classes(ir::Program* program) {
   {
     bool changed = true;
     while (changed) {
-      changed = false;
+      changed = add_linked();
       Set<ir::Class*> to_add;
       // Collect interfaces/mixins referenced by current participants.
       for (auto* participant : participating_classes_) {
@@ -520,7 +572,7 @@ void VirtualCallFilter::compute_participating_classes(ir::Program* program) {
   // adding a descendant may cause its own descendants to become reachable.
   bool changed = true;
   while (changed) {
-    changed = false;
+    changed = add_linked();
     for (auto* klass : program->classes()) {
       if (participating_classes_.contains(klass)) continue;
       // Check if any of klass's supers or interfaces/mixins are participating.
@@ -579,6 +631,11 @@ bool VirtualCallFilter::should_include(ir::CallVirtual* node) const {
   }
   if (!shape_ok) return false;
 
+  if (auto* member = node->target()->member()) {
+    // A call without receiver in a statemachine. No need to guess.
+    return participating_classes_.contains(member->holder());
+  }
+
   // Name and shape match. If the method is unambiguous across the entire
   // program, every matching virtual call must dispatch to our hierarchy.
   if (!is_ambiguous_) return true;
@@ -606,7 +663,7 @@ bool VirtualCallFilter::should_include(ir::CallVirtual* node) const {
 
 FindReferencesVisitor::FindReferencesVisitor(ir::Node* target,
                                              Source::Range definition_range,
-                                             int target_name_len,
+                                             const char* target_name,
                                              SourceManager* source_manager,
                                              UnorderedMap<ir::Node*, ast::Node*>& ir_to_ast_map,
                                              LspProtocol* protocol,
@@ -614,7 +671,8 @@ FindReferencesVisitor::FindReferencesVisitor(ir::Node* target,
     : target_(target)
     , target_class_(target != null && target->is_Class() ? target->as_Class() : null)
     , definition_range_(definition_range)
-    , target_name_len_(target_name_len)
+    , target_name_(target_name)
+    , target_name_len_(target_name == null ? 0 : static_cast<int>(strlen(target_name)))
     , source_manager_(source_manager)
     , ir_to_ast_map_(ir_to_ast_map)
     , protocol_(protocol)
@@ -622,6 +680,9 @@ FindReferencesVisitor::FindReferencesVisitor(ir::Node* target,
 
 void FindReferencesVisitor::emit_range(const Source::Range& range) {
   if (!range.is_valid()) return;
+  // The compiler generates calls and references that use the range of something else.
+  // Never change text that isn't the name.
+  if (target_name_ != null && !range_matches_name(range, target_name_, source_manager_, ANY_PREFIX)) return;
   // Skip duplicate emissions for the definition site. The compiler sometimes
   // generates ReferenceLocal nodes at the parameter definition position
   // (e.g., for typed parameter checks), which would cause a double emission
@@ -670,6 +731,15 @@ void FindReferencesVisitor::emit_range(const Source::Range& range) {
 
 void FindReferencesVisitor::visit_Reference(ir::Reference* node) {
   bool matches = (node->target() == target_);
+
+  if (!matches && target_ != null && target_->is_Parameter() &&
+      node->is_ReferenceLocal() && node->as_ReferenceLocal()->target()->is_Parameter()) {
+    // The implementation of a statemachine's method is in a different class than its
+    // declaration. Both have a node for the same parameter.
+    auto* parameter = node->as_ReferenceLocal()->target()->as_Parameter();
+    matches = parameter->name() == target_->as_Parameter()->name() &&
+        parameter->range() == target_->as_Parameter()->range();
+  }
 
   // When renaming a class, match references to the class's unnamed
   // constructors and factories. In the IR, constructor call sites use
@@ -782,8 +852,16 @@ void FindReferencesVisitor::visit_CallVirtual(ir::CallVirtual* node) {
 
 void FindReferencesVisitor::visit_CallStatic(ir::CallStatic* node) {
   auto* method = node->target()->target();
-  if (target_class_ != null && method->holder() == target_class_ && !method->is_instance()) {
-    auto* ast_node = ir_to_ast_map_.lookup(node);
+  auto* ast_call = ir_to_ast_map_.lookup(node);
+  if (ast_call != null && ast_call->is_Become()) {
+    // `become state --parameter`.
+    if (target_class_ != null && method->holder() == target_class_) {
+      emit_range(ast_call->as_Become()->state()->selection_range());
+    } else if (target_ != null && target_->is_Field() && target_->as_Field()->holder() == method->holder()) {
+      emit_named_argument_reference(node, target_->as_Field()->name());
+    }
+  } else if (target_class_ != null && method->holder() == target_class_ && !method->is_instance()) {
+    auto* ast_node = ast_call;
     auto* ast_target = ast_node;
     bool emitted = false;
     if (ast_target != null && ast_target->is_Call()) {
@@ -826,7 +904,7 @@ void FindReferencesVisitor::visit_CallStatic(ir::CallStatic* node) {
       // call, so it is not in the ir_to_ast map; its range ends with the
       // class name.
       if (range_matches_name(node->range(), target_class_->name().c_str(), source_manager_,
-                             /*allow_prefix=*/true)) {
+                             LIBRARY_PREFIX)) {
         emit_range(node->range());
       }
     }
@@ -853,9 +931,12 @@ void FindReferencesVisitor::emit_named_argument_reference(
     ir::Call* node, Symbol param_name) {
   // Look up the AST call expression stored during resolution.
   auto* ast_node = ir_to_ast_map_.lookup(node);
-  if (ast_node == null || !ast_node->is_Call()) return;
+  if (ast_node == null || !(ast_node->is_Call() || ast_node->is_Become())) return;
 
-  for (auto* arg : ast_node->as_Call()->arguments()) {
+  auto arguments = ast_node->is_Call()
+      ? ast_node->as_Call()->arguments()
+      : ast_node->as_Become()->arguments();
+  for (auto* arg : arguments) {
     if (!arg->is_NamedArgument()) continue;
     auto* named = arg->as_NamedArgument();
     if (named->name()->data() == param_name) {
@@ -1158,9 +1239,8 @@ void find_and_emit_all_references(
     }
   }
 
-  // Determine the target's name and its length for range trimming.
+  // The name is used to trim the ranges.
   const char* name = target_name(target);
-  int name_len = (name != null) ? static_cast<int>(strlen(name)) : 0;
 
   // When the target is a field, bridge to the getter and setter FieldStubs
   // for virtual call matching. Field access like `obj.my-field` compiles to
@@ -1188,7 +1268,7 @@ void find_and_emit_all_references(
   auto filter_target = field_getter != null
       ? static_cast<ir::Node*>(field_getter) : target;
   auto virtual_call_filter = VirtualCallFilter::build(
-      filter_target, program, source_manager);
+      filter_target, program, ir_to_ast, source_manager);
 
   // For field targets, also register the setter so that assignment sites
   // (e.g., `obj.field = value`) are matched by the filter.
@@ -1229,7 +1309,7 @@ void find_and_emit_all_references(
   }
 
   FindReferencesVisitor visitor(
-      target, definition_range, name_len, source_manager, ir_to_ast,
+      target, definition_range, name, source_manager, ir_to_ast,
       protocol, virtual_call_filter);
 
   // Emit the definition's own location.

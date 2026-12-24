@@ -1,0 +1,86 @@
+tests/negative/statemachine-syntax-test.toit:5:10: error: Statemachines can't be abstract
+abstract statemachine AbstractMachine:
+         ^~~~~~~~~~~~
+tests/negative/statemachine-syntax-test.toit:13:17: error: Expected the name of a state
+      become two.three
+                ^~~~~~
+tests/negative/statemachine-syntax-test.toit:19:3: error: States can't be abstract
+  abstract state two:
+  ^~~~~~~~
+tests/negative/statemachine-syntax-test.toit:20:17: error: Missing colon to end the declaration of the state
+  state no-colon
+                ^
+tests/negative/statemachine-syntax-test.toit:22:21: error: Missing colon to end the declaration of the state
+  state return-type -> int:
+                    ^~
+tests/negative/statemachine-syntax-test.toit:28:5: warning: Unusual indentation for parameter
+    go: become
+    ^~
+tests/negative/statemachine-syntax-test.toit:21:43: error: 'foo' has different parameters than its declaration outside of the state
+  state three x/int y/string --flag=true: foo
+                                          ^~~
+tests/negative/statemachine-syntax-test.toit:23:3: note: Declaration
+  foo x -> none:
+  ^~~
+tests/negative/statemachine-syntax-test.toit:20:9: warning: State 'no-colon' is never entered
+  state no-colon
+        ^~~~~~~~
+tests/negative/statemachine-syntax-test.toit:21:9: warning: State 'three' is never entered
+  state three x/int y/string --flag=true: foo
+        ^~~~~
+tests/negative/statemachine-syntax-test.toit:22:9: warning: State 'return-type' is never entered
+  state return-type -> int:
+        ^~~~~~~~~~~
+tests/negative/statemachine-syntax-test.toit:27:17: error: The statemachine already has a state 'one'
+  initial state one two three
+                ^~~
+tests/negative/statemachine-syntax-test.toit:26:17: note: Other state with this name
+  initial state one:
+                ^~~
+tests/negative/statemachine-syntax-test.toit:27:21: error: The initial state 'one' can't have parameters without default value
+  initial state one two three
+                    ^~~
+tests/negative/statemachine-syntax-test.toit:27:17: error: There can only be one initial state
+  initial state one two three
+                ^~~
+tests/negative/statemachine-syntax-test.toit:26:17: note: Other initial state
+  initial state one:
+                ^~~
+tests/negative/statemachine-syntax-test.toit:27:17: warning: State 'one' is never entered
+  initial state one two three
+                ^~~
+tests/negative/statemachine-syntax-test.toit:28:9: error: Missing body
+    go: become
+        ^~~~~~
+tests/negative/statemachine-syntax-test.toit:39:10: error: Unresolved identifier: 'foo'
+  become foo
+         ^~~
+tests/negative/statemachine-syntax-test.toit:39:3: error: Unresolved identifier: 'become'
+  become foo
+  ^~~~~~
+tests/negative/statemachine-syntax-test.toit:12:7: error: Unresolved identifier: 'become'
+      become 3
+      ^~~~~~
+tests/negative/statemachine-syntax-test.toit:14:15: error: Unresolved identifier: 'two'
+      become (two)
+              ^~~
+tests/negative/statemachine-syntax-test.toit:14:7: error: Unresolved identifier: 'become'
+      become (two)
+      ^~~~~~
+tests/negative/statemachine-syntax-test.toit:17:17: error: Unexpected block
+      become two:
+                ^
+tests/negative/statemachine-syntax-test.toit:17:17: error: Can't pass a block to a state
+      become two:
+                ^
+tests/negative/statemachine-syntax-test.toit:17:14: error: Argument mismatch for 'two'
+Method does not take any arguments, but one was provided
+      become two:
+             ^~~
+tests/negative/statemachine-syntax-test.toit:34:5: error: Unresolved identifier: 'become'
+    become x
+    ^~~~~~
+tests/negative/statemachine-syntax-test.toit:15:12: error: Variable can't be initialized with 'none'
+      x := become two
+           ^~~~~~
+Compilation failed

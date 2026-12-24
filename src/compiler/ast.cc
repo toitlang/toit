@@ -49,7 +49,14 @@ void TraversingVisitor::visit_Export(Export* node) {
 void TraversingVisitor::visit_Class(Class* node) {
   node->name()->accept(this);
   if (node->has_super()) node->super()->accept(this);
+  for (auto parameter : node->parameters()) parameter->accept(this);
   for (auto member : node->members()) member->accept(this);
+  for (auto state : node->states()) state->accept(this);
+}
+
+void TraversingVisitor::visit_Become(Become* node) {
+  if (node->state() != null) node->state()->accept(this);
+  for (auto argument : node->arguments()) argument->accept(this);
 }
 
 void TraversingVisitor::visit_Declaration(Declaration* node) {
@@ -410,6 +417,18 @@ class AstPrinter : public Visitor {
     node->handler()->accept(this);
   }
 
+  void visit_Become(Become* node) {
+    printf("become");
+    if (node->state() != null) {
+      printf(" ");
+      visit(node->state());
+    }
+    for (auto argument : node->arguments()) {
+      printf(" ");
+      visit(argument);
+    }
+  }
+
   void visit_Return(Return* node) {
     if (node->value() == null) {
       printf("return");
@@ -653,8 +672,25 @@ Source::Range Class::full_range() const {
   if (!mixins_.is_empty()) {
     result = result.extend(mixins_.last()->full_range());
   }
+  if (!parameters_.is_empty()) {
+    result = result.extend(parameters_.last()->full_range());
+  }
   if (!members_.is_empty()) {
     result = result.extend(members_.last()->full_range());
+  }
+  if (!states_.is_empty()) {
+    result = result.extend(states_.last()->full_range());
+  }
+  return result;
+}
+
+Source::Range Become::full_range() const {
+  auto result = selection_range();
+  if (state_ != null) {
+    result = result.extend(state_->full_range());
+  }
+  if (!arguments_.is_empty()) {
+    result = result.extend(arguments_.last()->full_range());
   }
   return result;
 }

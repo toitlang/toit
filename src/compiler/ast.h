@@ -19,6 +19,7 @@
 
 #include "list.h"
 #include "sources.h"
+#include "statemachine_kind.h"
 #include "symbol.h"
 #include "token.h"
 #include "toitdoc.h"
@@ -52,6 +53,7 @@ class Node;
   V(For)                        \
   V(TryFinally)                 \
   V(Return)                     \
+  V(Become)                     \
   V(Unary)                      \
   V(Binary)                     \
   V(Call)                       \
@@ -265,6 +267,23 @@ class Export : public Node {
   Source::Range export_all_range_;
 };
 
+class Parameter;
+
+/// How the classes of a translated statemachine belong together.
+///
+/// See `statemachine.cc`.
+struct StateInfo {
+  Symbol name = Symbol::invalid();  // The name of the state. Invalid for the machine.
+  Class* klass = null;              // The class of the state or machine.
+  Class* source = null;             // The state, as it was written.
+  Class* root = null;               // The super class of all states of the machine.
+  StateInfo* machine = null;
+  StateInfo* outer = null;          // Null for the outmost states.
+  StateInfo* initial = null;        // The initial state inside of this one.
+  List<StateInfo*> states;          // All states, including inner ones. Only set for the machine.
+  bool has_parameters = false;
+};
+
 class Class : public Node {
  public:
   enum Kind {
@@ -272,6 +291,8 @@ class Class : public Node {
     INTERFACE,
     MONITOR,
     MIXIN,
+    STATEMACHINE,
+    STATE,  // Only inside of a statemachine.
   };
 
   // Super is either an identifier or a prefixed identifier (that is, a Dot).
@@ -306,6 +327,24 @@ class Class : public Node {
   bool is_monitor() const { return kind_ == MONITOR; }
   bool is_interface() const { return kind_ == INTERFACE; }
   bool is_mixin() const { return kind_ == MIXIN; }
+  bool is_statemachine() const { return kind_ == STATEMACHINE; }
+  bool is_state() const { return kind_ == STATE; }
+
+  // The states of a statemachine, or the inner states of a state.
+  List<Class*> states() const { return states_; }
+  void set_states(List<Class*> states) { states_ = states; }
+
+  // The parameters of a state.
+  List<Parameter*> parameters() const { return parameters_; }
+  void set_parameters(List<Parameter*> parameters) { parameters_ = parameters; }
+
+  // Whether this is a state that is entered automatically.
+  bool is_initial() const { return is_initial_; }
+  void set_is_initial(bool value) { is_initial_ = value; }
+
+  // Only set for the classes that a statemachine is translated to.
+  StateInfo* state_info() const { return state_info_; }
+  void set_state_info(StateInfo* info) { state_info_ = info; }
 
   // Whether this class was marked with "abstract".
   // We use this name instead of `is_abstract`, as the latter has a different
@@ -335,6 +374,10 @@ class Class : public Node {
   Toitdoc<ast::Node*> toitdoc_ = Toitdoc<ast::Node*>::invalid();
   Source::Range keywords_range_;
   Source::Range outline_range_ = Source::Range::invalid();
+  List<Class*> states_;
+  List<Parameter*> parameters_;
+  bool is_initial_ = false;
+  StateInfo* state_info_ = null;
 };
 
 class Expression : public Node {
@@ -513,9 +556,13 @@ class Method : public Declaration {
     return name_or_dot()->as_Identifier();
   }
 
+  StateMachineKind statemachine_kind() const { return statemachine_kind_; }
+  void set_statemachine_kind(StateMachineKind kind) { statemachine_kind_ = kind; }
+
   Source::Range full_range() const override;
 
  private:
+  StateMachineKind statemachine_kind_ = StateMachineKind::NONE;
   Expression* return_type_;
   bool is_setter_;
   bool is_static_;
@@ -740,6 +787,26 @@ class Return : public Expression {
 
  private:
   Expression* value_;
+};
+
+/// Changes the state of a statemachine, and leaves the method.
+class Become : public Expression {
+ public:
+  Become(Identifier* state, List<Expression*> arguments)
+      : state_(state)
+      , arguments_(arguments) {}
+  IMPLEMENTS(Become)
+
+  /// The name of the new state.
+  /// Null, if this is the start of the machine in its initial state.
+  Identifier* state() const { return state_; }
+  List<Expression*> arguments() const { return arguments_; }
+
+  Source::Range full_range() const override;
+
+ private:
+  Identifier* state_;
+  List<Expression*> arguments_;
 };
 
 class Unary : public Expression {

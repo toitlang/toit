@@ -1,0 +1,222 @@
+// Copyright (C) 2026 Toit contributors.
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License as published by the Free Software Foundation; version
+// 2.1 only.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// The license can be found in the file `LICENSE` in the top level
+// directory of this repository.
+#include "statemachine.h"
+
+#include "map.h"
+#include "monitor.h"
+#include "selector.h"
+#include "set.h"
+#include "zone.h"
+
+namespace toit {
+namespace compiler {
+
+// Synchronization of statemachines
+// --------------------------------
+//
+// A statemachine handles one event at a time. Every call from the outside is an event,
+// also if the method is private. Calls inside of an event are part of it.
+//
+// The resolver knows for most calls whether they are in an event, and marks them
+// (see [ir::Dot::EventMode]). This pass splits the methods accordingly:
+//
+//     foo x: return __event_: foo' x   // For calls from the outside.
+//     foo' x: <body>                   // For calls inside of an event.
+//
+// If there are no calls of the second kind, then the body stays in the block.
+//
+// Methods that only exist in a state are normally called inside of an event. If they are
+// also called from `run`, or from a lambda, then there is an additional method that
+// checks that the machine is still in that state.
+//
+// Calls that the resolver doesn't know about, like `machine.foo`, or a block that is
+// called inside of an event, call the first variant. `__event_` notices if the task
+// already owns the machine.
+
+using namespace ir;
+
+namespace {  // Anonymous.
+
+/// Collects the calls, and switches them to the correct variant.
+class CallVisitor : public TraversingVisitor {
+ public:
+  void visit_CallVirtual(CallVirtual* node) {
+    TraversingVisitor::visit_CallVirtual(node);
+    auto dot = node->target();
+    if (dot->event_mode() == Dot::PLAIN) return;
+    dot->replace_selector(variant_for(dot->selector()));
+    dot->set_event_mode(Dot::PLAIN);
+  }
+
+  /// The name of the variant of the given method. Invalid, if there aren't any calls.
+  Symbol existing_variant(Symbol name) {
+    auto probe = variants_.find(name);
+    return probe == variants_.end() ? Symbol::invalid() : probe->second;
+  }
+
+ private:
+  // Machine and state methods use the same map. If a method in a state has the same
+  //   name as a method of another statemachine, then this only leads to unused methods,
+  //   which are removed by the tree-shaker.
+  UnorderedMap<Symbol, Symbol> variants_;
+
+  Symbol variant_for(Symbol name) {
+    auto probe = variants_.find(name);
+    if (probe != variants_.end()) return probe->second;
+    // Different symbol, but the same text, so that stack traces are readable.
+    auto fresh = Symbol::fresh(name);
+    variants_.add(name, fresh);
+    return fresh;
+  }
+};
+
+List<Parameter*> copy_parameters(List<Parameter*> parameters) {
+  auto result = ListBuilder<Parameter*>::allocate(parameters.length());
+  for (int i = 0; i < parameters.length(); i++) {
+    auto parameter = parameters[i];
+    result[i] = zone_new<Parameter>(parameter->name(),
+                               parameter->type(),
+                               parameter->is_block(),
+                               parameter->index(),
+                               parameter->has_default_value(),
+                               Source::Range::invalid(),
+                               parameter->range());
+  }
+  return result;
+}
+
+/// Creates a method that has the same signature, but no body yet.
+MethodInstance* create_variant(MethodInstance* method, Symbol name) {
+  bool is_abstract;
+  auto result = zone_new<MethodInstance>(name,
+                                    method->holder(),
+                                    method->resolution_shape(),
+                                    is_abstract = false,
+                                    method->range(),
+                                    method->outline_range());
+  result->set_return_type(method->return_type());
+  return result;
+}
+
+/// Calls the target with the parameters of the current method.
+///
+/// The missing optional parameters are `null`. The target replaces them.
+Expression* forward(MethodInstance* target, List<Parameter*> parameters) {
+  auto range = target->range();
+  auto arguments = ListBuilder<Expression*>::allocate(parameters.length());
+  for (int i = 0; i < arguments.length(); i++) {
+    arguments[i] = zone_new<ReferenceLocal>(parameters[i], 0, range);
+  }
+  auto shape = target->resolution_shape().to_plain_shape().to_equivalent_call_shape();
+  return zone_new<CallStatic>(zone_new<ReferenceMethod>(target, range), shape, arguments, range);
+}
+
+Expression* call_with_block(Expression* receiver, Symbol name, Expression* argument, Code* code) {
+  CallBuilder builder(code->range());
+  if (argument != null) builder.add_argument(argument, Symbol::invalid());
+  builder.add_argument(code, Symbol::invalid());
+  return builder.call_instance(zone_new<Dot>(receiver, name));
+}
+
+}  // Anonymous namespace.
+
+void add_statemachine_events(Program* program) {
+  CallVisitor calls;
+  program->accept(&calls);
+
+  for (auto klass : program->classes()) {
+    ListBuilder<MethodInstance*> new_methods;
+    for (auto method : klass->methods()) {
+      if (!method->has_body()) continue;
+      auto range = method->range();
+      auto variant_name = calls.existing_variant(method->name());
+
+      switch (method->statemachine_kind()) {
+        case StateMachineKind::NONE:
+        case StateMachineKind::GENERATED:
+        case StateMachineKind::EVENT_DEFAULT:
+        case StateMachineKind::EVENT_OVERRIDE:
+        case StateMachineKind::HOOK_RUN:
+          break;
+
+        case StateMachineKind::EVENT: {
+          if (variant_name.is_valid()) {
+            auto body = create_variant(method, variant_name);
+            body->set_parameters(method->parameters());
+            body->set_body(method->body());
+            new_methods.add(body);
+            auto parameters = copy_parameters(method->parameters());
+            method->replace_parameters(parameters);
+            method->replace_body(zone_new<Return>(forward(body, parameters), false, range));
+          }
+          wrap_body_in_block(method, [&](Code* code) {
+            auto self = zone_new<ReferenceLocal>(method->parameters()[0], 0, range);
+            return call_with_block(self, Symbols::event__, null, code);
+          });
+          break;
+        }
+
+        case StateMachineKind::STATE_LOCAL:
+        case StateMachineKind::STATE_DISPATCHED: {
+          if (!variant_name.is_valid()) break;
+          auto event = create_variant(method, variant_name);
+          auto parameters = copy_parameters(method->parameters());
+          event->set_parameters(parameters);
+          // The class of a state extends the class with the field for the machine.
+          auto machine_field = klass->super()->fields()[0];
+          ASSERT(machine_field->name() == Symbols::machine__);
+          auto self = [&](int depth) { return zone_new<ReferenceLocal>(parameters[0], depth, range); };
+          auto call = forward(method, parameters);
+          if (method->statemachine_kind() == StateMachineKind::STATE_DISPATCHED) {
+            // The innermost state decides which implementation is called.
+            auto static_call = call->as_CallStatic();
+            auto arguments = static_call->arguments();
+            auto machine = zone_new<FieldLoad>(self(0), machine_field, range);
+            auto innermost = zone_new<CallVirtual>(zone_new<Dot>(machine, Symbols::state__),
+                                              CallShape::for_instance_getter(),
+                                              List<Expression*>(),
+                                              range);
+            call = zone_new<CallVirtual>(zone_new<Dot>(innermost, method->name()),
+                                    static_call->shape(),
+                                    arguments.sublist(1, arguments.length()),
+                                    range);
+          }
+          event->set_body(zone_new<Return>(call, false, range));
+          wrap_body_in_block(event, [&](Code* code) {
+            auto machine = zone_new<FieldLoad>(self(0), machine_field, range);
+            return call_with_block(machine, Symbols::event_in__, self(0), code);
+          });
+          new_methods.add(event);
+          break;
+        }
+
+        case StateMachineKind::HOOK: {
+          if (method->name() != Symbols::leave__) break;
+          wrap_body_in_block(method, [&](Code* code) {
+            auto self = zone_new<ReferenceLocal>(method->parameters()[0], 0, range);
+            return call_with_block(self, Symbols::protected__, null, code);
+          });
+          break;
+        }
+      }
+    }
+    if (new_methods.is_empty()) continue;
+    new_methods.add(klass->methods());
+    klass->replace_methods(new_methods.build());
+  }
+}
+
+} // namespace toit::compiler
+} // namespace toit

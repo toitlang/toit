@@ -1,0 +1,272 @@
+tests/negative/statemachine-test.toit:5:14: error: The statemachine 'NoStates' has no initial state
+statemachine NoStates:
+             ^~~~~~~~
+tests/negative/statemachine-test.toit:7:14: error: The statemachine 'NoInitial' has no initial state
+statemachine NoInitial:
+             ^~~~~~~~~
+tests/negative/statemachine-test.toit:8:9: warning: State 'one' is never entered
+  state one:
+        ^~~
+tests/negative/statemachine-test.toit:12:17: error: There can only be one initial state
+  initial state two:
+                ^~~
+tests/negative/statemachine-test.toit:11:17: note: Other initial state
+  initial state one:
+                ^~~
+tests/negative/statemachine-test.toit:12:17: warning: State 'two' is never entered
+  initial state two:
+                ^~~
+tests/negative/statemachine-test.toit:15:21: error: The initial state 'one' can't have parameters without default value
+  initial state one x y=2:
+                    ^
+tests/negative/statemachine-test.toit:20:9: error: The statemachine already has a state 'two'
+  state two:
+        ^~~
+tests/negative/statemachine-test.toit:19:9: note: Other state with this name
+  state two:
+        ^~~
+tests/negative/statemachine-test.toit:25:9: warning: State 'two' is never entered
+  state two:
+        ^~~
+tests/negative/statemachine-test.toit:56:11: warning: State 'deep' is never entered
+    state deep:
+          ^~~~
+tests/negative/statemachine-test.toit:62:3: error: Statemachines can't have a member called 'enter', as it has a special meaning in states
+  enter -> none:
+  ^~~~~
+tests/negative/statemachine-test.toit:63:3: error: Statemachines can't have a member called 'run', as it has a special meaning in states
+  run := 1
+  ^~~
+tests/negative/statemachine-test.toit:66:5: error: States can't have constructors. Use 'enter' instead
+    constructor:
+    ^~~~~~~~~~~
+tests/negative/statemachine-test.toit:67:12: error: States can't have static members
+    static foo:
+           ^~~
+tests/negative/statemachine-test.toit:68:12: error: States can't have static members
+    static FOO ::= 1
+           ^~~
+tests/negative/statemachine-test.toit:69:5: error: States can't have operators. Call a normal method in the operator of the statemachine
+    operator + other: return other
+    ^~~~~~~~~~
+tests/negative/statemachine-test.toit:70:5: error: 'field' has the same name as a field of the statemachine
+    field := 2
+    ^~~~~
+tests/negative/statemachine-test.toit:59:3: note: Field of the statemachine
+  field := 1
+  ^~~~~
+tests/negative/statemachine-test.toit:71:5: error: Fields of states must have an initial value. Use a parameter instead
+    uninitialized/int
+    ^~~~~~~~~~~~~
+tests/negative/statemachine-test.toit:72:5: error: Fields of states must have an initial value. Use a parameter instead
+    no-value := ?
+    ^~~~~~~~
+tests/negative/statemachine-test.toit:73:5: error: 'method' has different parameters than its declaration outside of the state
+    method x: return x
+    ^~~~~~
+tests/negative/statemachine-test.toit:60:3: note: Declaration
+  method x/int y/string="" -> int: return x
+  ^~~~~~
+tests/negative/statemachine-test.toit:74:14: error: The default value of 'y' belongs to the declaration outside of the state
+    method x y=3: return x
+             ^
+tests/negative/statemachine-test.toit:77:5: error: The state already has 'enter'
+    enter:
+    ^~~~~
+tests/negative/statemachine-test.toit:76:5: note: Other declaration
+    enter: return 1
+    ^~~~~
+tests/negative/statemachine-test.toit:78:5: error: 'leave' can't have parameters
+    leave x:
+    ^~~~~
+tests/negative/statemachine-test.toit:79:14: error: 'run' can't be abstract
+    abstract run
+             ^~~
+tests/negative/statemachine-test.toit:80:16: error: Field-storing parameters aren't allowed in states
+    with-field .field:
+               ^~~~~~
+tests/negative/statemachine-test.toit:82:13: error: Parameters of states can't be blocks
+  state two [block] .x:
+            ^~~~~~~
+tests/negative/statemachine-test.toit:82:21: error: Parameters of states are fields. The '.' isn't necessary
+  state two [block] .x:
+                    ^~
+tests/negative/statemachine-test.toit:84:5: error: The state already has a member 'twice'
+    twice:
+    ^~~~~
+tests/negative/statemachine-test.toit:83:5: note: Other declaration
+    twice:
+    ^~~~~
+tests/negative/statemachine-test.toit:87:7: error: 'x' has the same name as a field of the outer state 'two'
+      x := 1
+      ^
+tests/negative/statemachine-test.toit:82:22: note: Field of the outer state
+  state two [block] .x:
+                     ^
+tests/negative/statemachine-test.toit:86:11: error: State 'three' is missing implementations
+    state three:
+          ^~~~~
+tests/negative/statemachine-test.toit:61:12: note: Missing implementation for 'required'
+  abstract required -> none
+           ^~~~~~~~
+tests/negative/statemachine-test.toit:86:11: warning: State 'three' is never entered
+    state three:
+          ^~~~~
+tests/negative/statemachine-test.toit:95:19: error: State 'inner' is missing implementations
+    initial state inner:
+                  ^~~~~
+tests/negative/statemachine-test.toit:94:14: note: Missing implementation for 'local'
+    abstract local -> int
+             ^~~~~
+tests/negative/statemachine-test.toit:92:12: note: Missing implementation for 'value'
+  abstract value -> int
+           ^~~~~
+tests/negative/statemachine-test.toit:145:9: error: State 'two' is missing implementations
+  state two:
+        ^~~
+tests/negative/statemachine-test.toit:123:12: note: Missing implementation for 'bar'
+  abstract bar -> none
+           ^~~
+tests/negative/statemachine-test.toit:104:30: error: Statemachines may not have a super class
+statemachine Extends extends Super:
+                             ^~~~~
+tests/negative/statemachine-test.toit:107:28: error: Statemachines may not have a super class
+statemachine Mixed extends Object with Mix:
+                           ^~~~~~
+tests/negative/statemachine-test.toit:107:40: error: Statemachines may not have mixins
+statemachine Mixed extends Object with Mix:
+                                       ^~~
+tests/negative/statemachine-test.toit:113:35: error: Cannot extend a statemachine
+class ExtendsStatemachine extends Good:
+                                  ^~~~
+tests/negative/statemachine-test.toit:116:3: error: '__state_' is already used by the implementation of statemachines
+  __state_ := null
+  ^~~~~~~~
+tests/negative/statemachine-test.toit:117:3: error: 'await' is already used by the implementation of statemachines
+  await x: return x
+  ^~~~~
+tests/negative/statemachine-test.toit:118:3: error: 'try-await' is already used by the implementation of statemachines
+  try-await:
+  ^~~~~~~~~
+tests/negative/statemachine-test.toit:152:14: error: Missing implementations for interface methods
+statemachine NotImplemented implements HasFoo:
+             ^~~~~~~~~~~~~~
+tests/negative/statemachine-test.toit:150:3: note: Missing implementation for 'foo'
+  foo -> none
+  ^~~
+tests/negative/statemachine-test.toit:159:7: error: Class 'Good' does not have any static member or constructor with name 'one'
+  Good.one
+      ^~~~
+tests/negative/statemachine-test.toit:160:7: error: Class 'Good' does not have any static member or constructor with name 'become'
+  Good.become
+      ^~~~~~~
+tests/negative/statemachine-test.toit:36:13: error: Unexpected block
+  field := (: become two 1)
+            ^~~~~~~~~~~~~~
+tests/negative/statemachine-test.toit:36:15: error: 'become' can only be used in methods of statemachines and in states
+  field := (: become two 1)
+              ^~~~~~
+tests/negative/statemachine-test.toit:36:12: error: Can't initialize field with a block
+  field := (: become two 1)
+           ^
+tests/negative/statemachine-test.toit:34:5: error: 'become' can only be used in methods of statemachines and in states
+    become two 1
+    ^~~~~~
+tests/negative/statemachine-test.toit:32:18: error: 'become' can only be used in methods of statemachines and in states
+  static helper: become two 1
+                 ^~~~~~
+tests/negative/statemachine-test.toit:49:12: error: Can't use 'become' in 'leave', as the state is already changing
+    leave: become two 1
+           ^~~~~~
+tests/negative/statemachine-test.toit:40:25: error: Unknown state 'unknown'
+      if x == 0: become unknown
+                        ^~~~~~~
+tests/negative/statemachine-test.toit:41:25: error: Argument mismatch for 'two'
+Too few arguments provided
+      if x == 1: become two
+                        ^~~
+tests/negative/statemachine-test.toit:42:25: error: Argument mismatch for 'two'
+Too many arguments provided
+      if x == 2: become two 1 2
+                        ^~~
+tests/negative/statemachine-test.toit:43:25: error: Argument mismatch for 'two'
+No argument named '--named'
+      if x == 3: become two 1 --named=2
+                        ^~~
+tests/negative/statemachine-test.toit:44:30: error: Unexpected block
+      if x == 4: become two (: 3)
+                             ^~~
+tests/negative/statemachine-test.toit:44:29: error: Can't pass a block to a state
+      if x == 4: become two (: 3)
+                            ^
+tests/negative/statemachine-test.toit:45:25: error: State 'inner' can only be entered from inside of 'two', as that state has parameters
+      if x == 5: become inner
+                        ^~~~~
+tests/negative/statemachine-test.toit:46:25: error: State 'no-initial' has no initial state
+      if x == 6: become no-initial
+                        ^~~~~~~~~~
+tests/negative/statemachine-test.toit:47:20: error: Can't use 'become' in a lambda. Call a method of the statemachine instead
+      lambda := :: become two 1
+                   ^~~~~~
+tests/negative/statemachine-test.toit:48:12: error: Can't use 'become' in a method that returns a value
+    value: become two 1
+           ^~~~~~
+tests/negative/statemachine-test.toit:52:14: error: Unexpected block
+    copy := (: become one)
+             ^~~~~~~~~~~~
+tests/negative/statemachine-test.toit:52:16: error: 'become' can only be used in methods of statemachines and in states
+    copy := (: become one)
+               ^~~~~~
+tests/negative/statemachine-test.toit:52:13: error: Can't store a block in a field
+    copy := (: become one)
+            ^
+tests/negative/statemachine-test.toit:89:14: error: Argument mismatch for 'two'
+Too few arguments provided
+  go: become two
+             ^~~
+tests/negative/statemachine-test.toit:76:12: warning: Return type of function is 'none'. Can't return a value
+    enter: return 1
+           ^~~~~~
+tests/negative/statemachine-test.toit:140:20: error: Can't access 'own' before the state is entered
+    initialized := own
+                   ^~~
+tests/negative/statemachine-test.toit:141:18: error: Can't access 'count' before the state is entered
+    lambda := :: count
+                 ^~~~~
+tests/negative/statemachine-test.toit:142:16: error: Can't wait while the state changes. Use 'run' instead
+    waiting := await: true
+               ^~~~~
+tests/negative/statemachine-test.toit:139:12: error: Can't use 'super' here. The outer states are entered and left automatically
+    enter: super
+           ^~~~~
+tests/negative/statemachine-test.toit:143:12: error: Can't wait while the state changes. Use 'run' instead
+    leave: await: true
+           ^~~~~
+tests/negative/statemachine-test.toit:128:7: error: 'bar' is abstract outside of the state
+      super
+      ^~~~~
+tests/negative/statemachine-test.toit:129:7: error: Unresolved identifier: 'own-of-two'
+      own-of-two
+      ^~~~~~~~~~
+tests/negative/statemachine-test.toit:130:7: error: Unresolved identifier: 'count-of-two'
+      count-of-two
+      ^~~~~~~~~~~~
+tests/negative/statemachine-test.toit:131:12: error: Class 'Names' does not have any static member or constructor with name 'one'
+      Names.one
+           ^~~~
+tests/negative/statemachine-test.toit:132:7: error: Unresolved identifier: 'run'
+      run
+      ^~~
+tests/negative/statemachine-test.toit:136:7: error: There is no matching 'foo' outside of the state
+      super 1
+      ^~~~~
+tests/negative/statemachine-test.toit:138:7: error: There is no matching 'own-of-one' outside of the state
+      super
+      ^~~~~
+tests/negative/statemachine-test.toit:133:12: error: Class 'Names' does not have any method 'own'
+      this.own
+           ^~~
+tests/negative/statemachine-test.toit:48:5: error: Method doesn't return a value
+    value: become two 1
+    ^~~~~
+Compilation failed

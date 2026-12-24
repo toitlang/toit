@@ -30,6 +30,7 @@
 #include "resolver_method.h"
 #include "resolver_scope.h"
 #include "resolver_toitdoc.h"
+#include "statemachine.h"
 #include "util.h"
 
 #include "../entry_points.h"
@@ -221,8 +222,17 @@ std::vector<Module*> Resolver::build_modules(const std::vector<ast::Unit*>& unit
     ListBuilder<ir::Class*> classes;
     ListBuilder<ir::Method*> methods;
     ListBuilder<ir::Global*> globals;
-    List<ast::Node*> declarations = unit->declarations();
-    for (auto declaration : declarations) {
+    ListBuilder<ast::Node*> declarations;
+    for (auto declaration : unit->declarations()) {
+      if (declaration->is_Class() && declaration->as_Class()->is_statemachine()) {
+        for (auto klass : translate_statemachine(declaration->as_Class(), diagnostics())) {
+          declarations.add(klass);
+        }
+      } else {
+        declarations.add(declaration);
+      }
+    }
+    for (auto declaration : declarations.build()) {
       if (auto method = declaration->as_Method()) {
         Symbol name = Symbol::invalid();
         ir::Method::MethodKind kind;
@@ -266,10 +276,13 @@ std::vector<Module*> Resolver::build_modules(const std::vector<ast::Unit*>& unit
           case ast::Class::INTERFACE: kind = ir::Class::INTERFACE; break;
           case ast::Class::MONITOR: kind = ir::Class::MONITOR; break;
           case ast::Class::MIXIN: kind = ir::Class::MIXIN; break;
+          case ast::Class::STATEMACHINE: kind = ir::Class::CLASS; break;
+          case ast::Class::STATE: kind = ir::Class::CLASS; break;
         }
         bool is_abstract = kind == ir::Class::INTERFACE || klass->has_abstract_modifier();
         ir::Class* ir = zone_new<ir::Class>(name, kind, is_abstract, position, klass->outline_range());
         ir_to_ast_map_[ir] = klass;
+        if (klass->state_info() != null) state_classes_[klass] = ir;
         if (klass->name()->is_LspSelection()) {
           lsp_->selection_handler()->definition(ir, klass->name()->selection_range());
         }
@@ -1244,6 +1257,10 @@ void Resolver::setup_inheritance(const std::vector<Module*>& modules, int core_m
 
   ir::Class* monitor = core_scope->lookup_shallow(Symbols::__Monitor__).klass();
   ASSERT(monitor != null);
+  ir::Class* statemachine = core_scope->lookup_shallow(Symbols::__StateMachine__).klass();
+  ASSERT(statemachine != null);
+  ir::Class* state = core_scope->lookup_shallow(Symbols::__State__).klass();
+  ASSERT(state != null);
 
   for (auto module : modules) {
     Scope* scope = module->scope();
@@ -1267,6 +1284,12 @@ void Resolver::setup_inheritance(const std::vector<Module*>& modules, int core_m
         case ast::Class::MIXIN:
           default_super = mixin_top;
           break;
+        case ast::Class::STATEMACHINE:
+          default_super = statemachine;
+          break;
+        case ast::Class::STATE:
+          default_super = state;
+          break;
       }
 
       if (!ast_class->has_super() || ast_class->super()->is_Error()) {
@@ -1285,6 +1308,9 @@ void Resolver::setup_inheritance(const std::vector<Module*>& modules, int core_m
         if (ast_class->is_monitor()) {
           report_error(ast_class->super(), "Monitors may not have a super class");
           detected_error = true;
+        } else if (ast_class->is_statemachine()) {
+          report_error(ast_class->super(), "Statemachines may not have a super class");
+          detected_error = true;
         }
         if (ir_super_class != null) {
           bool super_matches_kind =
@@ -1302,6 +1328,9 @@ void Resolver::setup_inheritance(const std::vector<Module*>& modules, int core_m
           } else if (ir_super_class == monitor) {
             detected_error = true;
             report_error(ast_class->super(), "Cannot extend builtin Monitor class");
+          } else if (ast_for(ir_super_class)->is_statemachine()) {
+            detected_error = true;
+            report_error(ast_class->super(), "Cannot extend a statemachine");
           } else if (!detected_error) {
             klass->set_super(ir_super_class);
           }
@@ -1311,6 +1340,8 @@ void Resolver::setup_inheritance(const std::vector<Module*>& modules, int core_m
           switch (ast_class->kind()) {
             case ast::Class::CLASS:
             case ast::Class::MONITOR:
+            case ast::Class::STATEMACHINE:
+            case ast::Class::STATE:
               class_type = "class";
               break;
             case ast::Class::INTERFACE:
@@ -1330,6 +1361,10 @@ void Resolver::setup_inheritance(const std::vector<Module*>& modules, int core_m
       auto ast_mixins = ast_class->mixins();
       if (klass->is_interface() && !ast_mixins.is_empty()) {
         report_error(ast_mixins[0], "Interfaces may not have mixins");
+      }
+      if (ast_class->is_statemachine() && !ast_mixins.is_empty()) {
+        // The methods of the mixin would not be events.
+        report_error(ast_mixins[0], "Statemachines may not have mixins");
       }
       ListBuilder<ir::Class*> ir_mixins;
       for (int i = 0; i < ast_mixins.length(); i++) {
@@ -1595,7 +1630,10 @@ void Resolver::check_method(ast::Method* method, ir::Class* holder,
                  name->c_str(),
                  is_named_constructor_or_factory ? "constructor" : "method");
   }
-  if (Symbols::is_future_reserved(*name)) {
+  // Avoid duplicated warnings for the methods that states get from the statemachine.
+  bool is_copy = method->statemachine_kind() == StateMachineKind::EVENT_DEFAULT ||
+      method->statemachine_kind() == StateMachineKind::GENERATED;
+  if (Symbols::is_future_reserved(*name) && !is_copy) {
     // Some core methods are allowed to have the reserved identifier for now.
     if (!is_toplevel || !allow_future_reserved) {
       diagnostics()->report_warning(ast_name_node,
@@ -1670,7 +1708,10 @@ void Resolver::check_method(ast::Method* method, ir::Class* holder,
 
       HasExplicitReturnVisitor visitor;
       visitor.visit(method);
-      bool has_explicit_return = visitor.result();
+      // The constructor of a state contains the initializers of its fields. They can't
+      //   return, which is reported later.
+      bool has_explicit_return = visitor.result() &&
+          method->statemachine_kind() != StateMachineKind::GENERATED;
 
       if (!has_explicit_return) {
         if (class_is_interface) {
@@ -1853,6 +1894,7 @@ void Resolver::fill_classes_with_skeletons(const std::vector<Module*>& modules) 
             case ir::Method::FIELD_INITIALIZER:
               UNREACHABLE();
           }
+          ir_method->set_statemachine_kind(method->statemachine_kind());
           ir_to_ast_map_[ir_method] = member;
           if (member->name_or_dot()->is_LspSelection()) {
             lsp_->selection_handler()->definition(ir_method, member->name_or_dot()->selection_range());
@@ -1927,6 +1969,31 @@ void Resolver::fill_classes_with_skeletons(const std::vector<Module*>& modules) 
       auto scope = zone_new<StaticsScope>();
       statics_scope_filler.fill(scope);
       ir_class->set_statics(scope);
+    }
+  }
+
+  // The implementation of statemachines is in a super class. Accidental overrides would
+  // lead to errors that are hard to understand.
+  for (auto module : modules) {
+    for (auto ir_class : module->classes()) {
+      if (!ast_for(ir_class)->is_statemachine()) continue;
+      Set<Symbol> implementation;
+      for (auto super = ir_class->super(); super != null && super->has_super(); super = super->super()) {
+        for (auto method : super->methods()) implementation.insert(method->name());
+      }
+      ir::Field* last_field = null;
+      for (auto method : ir_class->methods()) {
+        if (!method->name().is_valid() || !implementation.contains(method->name())) continue;
+        if (method->is_FieldStub()) {
+          // There are two stubs for each field.
+          auto field = method->as_FieldStub()->field();
+          if (field == last_field) continue;
+          last_field = field;
+        }
+        report_error(method,
+                     "'%s' is already used by the implementation of statemachines",
+                     method->name().c_str());
+      }
     }
   }
 }
@@ -2347,7 +2414,7 @@ void Resolver::resolve_fill_method(ir::Method* method,
     return;
   }
 
-  MethodResolver resolver(method, holder, scope, &ir_to_ast_map_, entry_module, core_module,
+  MethodResolver resolver(method, holder, scope, &ir_to_ast_map_, &state_classes_, entry_module, core_module,
                           lsp_, source_manager_, diagnostics_);
   resolver.resolve_fill();
   auto& new_assignments = resolver.global_assignments();
@@ -2388,7 +2455,7 @@ void Resolver::resolve_field(ir::Field* field,
                                  false,
                                  field->range(),
                                  field->outline_range());
-  MethodResolver resolver(&fake_method, holder, scope, &ir_to_ast_map_, entry_module, core_module,
+  MethodResolver resolver(&fake_method, holder, scope, &ir_to_ast_map_, &state_classes_, entry_module, core_module,
                           lsp_, source_manager_, diagnostics_);
   resolver.resolve_field(field);
 
@@ -2520,11 +2587,9 @@ void Resolver::resolve_fill_classes(Module* module,
   }
 }
 
-void Resolver::resolve_fill_class(ir::Class* klass,
-                                  ModuleScope* module_scope,
-                                  Module* entry_module,
-                                  Module* core_module) {
-  auto ast_node = ir_to_ast_map_.at(klass)->as_Class();
+/// Fills the scope with the members that are visible in the class.
+static void fill_class_scope(ClassScope* class_scope) {
+  auto klass = class_scope->klass();
 
   // Note that we build up the super-chain multiple times. That is, we
   // visit a super class as often as the super class is present.
@@ -2568,8 +2633,6 @@ void Resolver::resolve_fill_class(ir::Class* klass,
     }
   }
 
-  ClassScope class_scope(klass, module_scope);
-
   for (auto name : declarations.keys()) {
     auto& vector = declarations[name];
     // Note that overridden members are multiple times in the vector.
@@ -2580,8 +2643,61 @@ void Resolver::resolve_fill_class(ir::Class* klass,
     // Either way they won't matter, unless we search for them in the super
     // resolution.
     auto list = ListBuilder<ir::Node*>::build_from_vector(vector);
-    class_scope.add(name, ResolutionEntry(list));
+    class_scope->add(name, ResolutionEntry(list));
   }
+}
+
+/// Fills the scope of a state.
+///
+/// It only contains what was declared in the state. The methods that override
+///   those of the machine are not in there, as they are found in the scope of the machine.
+static void fill_state_scope(ClassScope* class_scope) {
+  Map<Symbol, std::vector<ir::Node*>> declarations;
+  for (auto method : class_scope->klass()->methods()) {
+    if (!method->name().is_valid()) continue;
+    if (method->is_FieldStub() ||
+        method->statemachine_kind() == StateMachineKind::STATE_LOCAL ||
+        method->statemachine_kind() == StateMachineKind::STATE_DISPATCHED) {
+      declarations[method->name()].push_back(method);
+    }
+  }
+  for (auto name : declarations.keys()) {
+    auto& vector = declarations[name];
+    vector.push_back(ClassScope::SUPER_CLASS_SEPARATOR);
+    class_scope->add(name, ResolutionEntry(ListBuilder<ir::Node*>::build_from_vector(vector)));
+  }
+}
+
+ClassScope* Resolver::create_class_scope(ir::Class* klass,
+                                         ModuleScope* module_scope,
+                                         std::deque<ClassScope>* scopes) {
+  auto ast_class = ast_for(klass);
+  if (!ast_class->is_state()) {
+    scopes->emplace_back(klass, module_scope);
+    fill_class_scope(&scopes->back());
+    return &scopes->back();
+  }
+  // The names are searched in the state, then in the outer states, and then in the machine.
+  auto info = ast_class->state_info();
+  if (klass == state_classes_.at(info->machine->root)) {
+    // Contains the machine's implementations.
+    return create_class_scope(state_classes_.at(info->machine->klass), module_scope, scopes);
+  }
+  auto outer = info->outer == null ? info->machine : info->outer;
+  auto outer_scope = create_class_scope(state_classes_.at(outer->klass), module_scope, scopes);
+  scopes->emplace_back(klass, outer_scope);
+  fill_state_scope(&scopes->back());
+  return &scopes->back();
+}
+
+void Resolver::resolve_fill_class(ir::Class* klass,
+                                  ModuleScope* module_scope,
+                                  Module* entry_module,
+                                  Module* core_module) {
+  auto ast_node = ir_to_ast_map_.at(klass)->as_Class();
+  // Owns the scopes.
+  std::deque<ClassScope> scopes;
+  auto& class_scope = *create_class_scope(klass, module_scope, &scopes);
 
   if (ast_node->toitdoc().is_valid()) {
     auto toitdoc = resolve_toitdoc(ast_node->toitdoc(),
