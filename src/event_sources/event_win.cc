@@ -65,6 +65,7 @@ class WindowsEventThread: public Thread {
   }
 
   ~WindowsEventThread() override {
+    OS::dispose(recalculated_);
     CloseHandle(control_event_);
   }
 
