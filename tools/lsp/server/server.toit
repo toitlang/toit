@@ -734,7 +734,8 @@ class LspServer:
       // assume that there was a problem reading the file.
       remaining := []
       uris.do: |uri|
-        entry-path := translator.to-path uri
+        // The compiler reports its own form of the path, which is different on Windows.
+        entry-path := translator.to-path uri --to-compiler
         probably-entry-problem := diagnostics-per-uri.is-empty and
             diagnostics-without-position.any: it.contains entry-path
         if probably-entry-problem:
@@ -746,7 +747,7 @@ class LspServer:
           if document:
             // This should not happen.
             // TODO(florian): report to client and log (potentially creating repro).
-          if file.is-file entry-path:
+          if file.is-file (translator.to-path uri):
             // TODO(florian): report to client and log (potentially creating repro).
           // Either way: delete the entry.
           documents_.delete --uri=uri
