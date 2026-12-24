@@ -35,6 +35,27 @@ static constexpr word kEventWriteReady = 2;
 static constexpr word kEventReadWriteReady = kEventReadReady | kEventWriteReady;
 static constexpr unsigned kHciMaxPacket = ble_hci::Esp32PacketQueue::kMaxPacket;
 
+// Without enough internal memory, the controller doesn't return an error when it
+// is opened, but aborts or uses a null pointer. The limits are what an opened
+// controller takes, plus a margin of 10KB to 18KB for the PHY calibration, the
+// packets that follow, and the host itself. The largest block must fit the largest allocation of the controller
+// and the ones that precede it, since they might come from the same block.
+static constexpr uint32_t kControllerMemoryCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA;
+#if CONFIG_IDF_TARGET_ESP32
+// Measured: 18KB in total, the largest allocation is 5KB.
+static constexpr size_t kControllerMinFree = 36 * KB;
+static constexpr size_t kControllerMinBlock = 10 * KB;
+#else
+// Measured on the ESP32-C3: 38KB in total, the largest allocation is 11KB.
+static constexpr size_t kControllerMinFree = 48 * KB;
+static constexpr size_t kControllerMinBlock = 20 * KB;
+#endif
+
+static bool has_memory_for_controller() {
+  return heap_caps_get_free_size(kControllerMemoryCaps) >= kControllerMinFree &&
+      heap_caps_get_largest_free_block(kControllerMemoryCaps) >= kControllerMinBlock;
+}
+
 class BleHciResource : public EventQueueResource {
  public:
   TAG(BleHciResource);
@@ -104,12 +125,6 @@ class BleHciResource : public EventQueueResource {
       status = esp_bt_controller_get_status();
     }
     if (status != ESP_BT_CONTROLLER_STATUS_IDLE) return ESP_ERR_INVALID_STATE;
-#if CONFIG_IDF_TARGET_ESP32
-    // The dual-mode controller reserves BR/EDR memory even in BLE-only mode;
-    // release it to the heap once. It can only be released before the first
-    // initialization, and a later failure to release (already done) is fine.
-    esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
-#endif
     esp_bt_controller_config_t config = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
     esp_err_t error = esp_bt_controller_init(&config);
     if (error != ESP_OK) return error;
@@ -205,6 +220,10 @@ class BleHciResourceGroup : public ResourceGroup {
     if (resource_) resource_->detach_callbacks();
     ResourceGroup::tear_down();
   }
+
+  // Whether the last attempt to open the controller asked for a garbage collection.
+  bool collected_garbage = false;
+
  private:
   void on_register_resource(Resource* resource) override {
     resource_ = static_cast<BleHciResource*>(resource);
@@ -255,6 +274,24 @@ PRIMITIVE(open) {
     delete resource;
     FAIL(ALREADY_IN_USE);
   }
+#if CONFIG_IDF_TARGET_ESP32
+  // The dual-mode controller reserves BR/EDR memory even in BLE-only mode;
+  // release it to the heap once. It can only be released before the first
+  // initialization, and a later failure to release (already done) is fine.
+  esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
+#endif
+  if (!has_memory_for_controller()) {
+    delete resource;
+    // Other processes might hold garbage. If collecting it doesn't help, throw a
+    // normal error: MALLOC_FAILED would restart the device when the provider
+    // runs in the system process.
+    group->collected_garbage = !group->collected_garbage;
+    if (group->collected_garbage) FAIL(CROSS_PROCESS_GC);
+    String* error = process->allocate_string("BLE_LOW_MEMORY");
+    if (!error) FAIL(ALLOCATION_FAILED);
+    return Error::from(error);
+  }
+  group->collected_garbage = false;
   // Register the still-empty wake queue before enabling controller callbacks.
   group->register_resource(resource);
   esp_err_t error = resource->initialize();

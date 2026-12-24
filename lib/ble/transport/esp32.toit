@@ -28,6 +28,9 @@ Requires firmware configured with the controller-only Bluetooth host option.
 Explicit close reports HARDWARE_ERROR if controller disable or deinitialization
   fails, after releasing the native resource. Exact controller errors are logged.
   A caller must not treat an idempotent subsequent close as proof of recovery.
+
+Opening throws BLE_LOW_MEMORY if there isn't enough internal memory for the
+  controller. This leaves everything as it was, so a caller can try again.
 */
 /**
 Whether this firmware has the controller-only transport: its primitives are
