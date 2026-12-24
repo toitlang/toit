@@ -91,10 +91,16 @@ test-owned-write-after-wakeup:
       sleep --ms=1
     networks.a.stack-do: | stack now effects |
       stack.set-tcp-buffer-limits now effects --bytes=1460
-    expect-equals 1460 (client.write-owned (ByteArray 2048))
+    write := :: | data/ByteArray |
+      networks.a.stack-do: | stack now effects | stack.tcp-write-owned connection data now effects
+    expect-equals 1460 (write.call (ByteArray 2048))
     payload := ByteArray.external 1024
     done := monitor.Latch
-    task:: done.set (client.write-owned payload)
+    task::
+      while (write.call payload) == 0:
+        client.signal_.clear-writable
+        client.signal_.wait-writable
+      done.set payload.size
     while not connection.blocked-write-size_ > 0: sleep --ms=1
     networks.a.stack-do: | stack now effects |
       stack.set-tcp-buffer-limits now effects --bytes=2920

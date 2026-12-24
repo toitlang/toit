@@ -3,7 +3,7 @@
 // be found in the tests/LICENSE file.
 
 import rpc
-import rpc.broker show RpcBroker RpcRequest_ RpcRequestQueue_
+import rpc.broker show RpcAnswerer_ RpcBroker RpcRequest_ RpcRequestQueue_
 import expect
 import monitor
 
@@ -56,6 +56,9 @@ main:
   test-timeouts myself broker --no-cancel
   test-ensure-processing-task myself broker
   test-terminate myself broker
+  test-deferred myself broker
+  test-deferred-cancel myself broker
+  test-deferred-limit myself broker
 
 test-simple myself/int -> none:
   // Test simple types.
@@ -583,3 +586,102 @@ test-chain myself/int arguments/any -> List:
 
 class MyClass:
   // Empty.
+
+class TestAnswerer implements RpcAnswerer_:
+  canceled := 0
+  on-canceled request/RpcRequest_ -> none: canceled++
+
+/** Requests that wait for their answer don't need the tasks of the broker. */
+test-deferred myself/int broker/TestBroker -> none:
+  name ::= 804
+  broker.reset-terminated
+  requests := {:}
+  broker.register-procedure name:: | index |
+    request := RpcRequest_.current
+    requests[index] = request
+    request
+  n := RpcBroker.MAX-TASKS * 2
+  results := List n
+  done := monitor.Semaphore
+  n.repeat: | index/int | task::
+    error := catch: results[index] = rpc.invoke myself name index
+    if error: results[index] = "error: $error"
+    done.up
+  with-timeout --ms=5_000:
+    while requests.size < n: sleep --ms=1
+    // Other requests still work.
+    expect.expect-equals 42 (rpc.invoke myself PROCEDURE-ECHO 42)
+    // The order of the answers is arbitrary.
+    n.repeat:
+      index := (it * 7) % n
+      if index == 3: requests[index].fail "not $index"
+      else: requests[index].answer [index]
+      requests[index].answer "ignored"
+    n.repeat: done.down
+  n.repeat:
+    if it == 3: expect.expect-equals "error: not 3" results[it]
+    else: expect.expect-equals [it] results[it]
+  expect.expect-null broker.queue_.deferred_
+  expect.expect-equals 0 broker.queue_.deferred-count_
+
+  // A handler can answer before it returns.
+  broker.register-procedure name:: | index |
+    RpcRequest_.current.answer index + 1
+    null
+  expect.expect-equals 8 (rpc.invoke myself name 7)
+  // The broker doesn't keep the last request and its arguments.
+  expect.expect-null RpcRequest_.current
+
+/** Canceled requests are reported to the answerer, and aren't answered. */
+test-deferred-cancel myself/int broker/TestBroker -> none:
+  name ::= 805
+  answerer := TestAnswerer
+  requests := []
+  broker.register-procedure name:: | index |
+    request := RpcRequest_.current
+    request.answerer = answerer
+    requests.add request
+    request
+  3.repeat:
+    expect.expect-throw DEADLINE-EXCEEDED-ERROR:
+      with-timeout --ms=20: rpc.invoke myself name it
+  sleep --ms=20
+  expect.expect-equals 3 answerer.canceled
+  expect.expect-null broker.queue_.deferred_
+  requests.do: it.answer 42
+  expect.expect-equals 3 answerer.canceled
+
+  // The process of the caller has terminated.
+  done := monitor.Latch
+  task::
+    catch: with-timeout --ms=200: rpc.invoke myself name 3
+    done.set true
+  while requests.size < 4: sleep --ms=1
+  sleep --ms=5
+  broker.terminate myself
+  expect.expect-equals 4 answerer.canceled
+  expect.expect-null broker.queue_.deferred_
+  done.get
+  broker.reset-terminated
+
+test-deferred-limit myself/int broker/TestBroker -> none:
+  name ::= 806
+  answerer := TestAnswerer
+  requests := []
+  broker.register-procedure name:: | index |
+    request := RpcRequest_.current
+    request.answerer = answerer
+    requests.add request
+    request
+  n := RpcBroker.MAX-REQUESTS
+  done := monitor.Semaphore
+  n.repeat: | index/int |
+    task::
+      expect.expect-equals index (rpc.invoke myself name index)
+      done.up
+    while requests.size <= index: sleep --ms=1
+  expect.expect-throw "Cannot enqueue more requests": rpc.invoke myself name n
+  expect.expect-equals 1 answerer.canceled
+  n.repeat: requests[it].answer it
+  n.repeat: done.down
+  expect.expect-equals 0 broker.queue_.deferred-count_
