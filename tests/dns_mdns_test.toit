@@ -9,6 +9,7 @@ import net.modules.dns
 
 main:
   test-custom-mdns
+  test-default-client
 
 test-custom-mdns:
   print "Custom mDNS test..."
@@ -141,3 +142,37 @@ test-custom-mdns:
 
   server.close
 
+/** A client that records the names it is asked for. */
+class RecordingClient implements dns.DnsClient:
+  names/List := []
+
+  get name -> List
+      --record-types/List
+      --network/udp.Interface
+      --timeout/Duration=dns.DNS-DEFAULT-TIMEOUT:
+    names.add name
+    return [net.IpAddress.parse "1.2.3.4"]
+
+  get name -> net.IpAddress
+      --network/udp.Interface
+      --accept-ipv4/bool=true
+      --accept-ipv6/bool=false
+      --timeout/Duration=dns.DNS-DEFAULT-TIMEOUT:
+    names.add name
+    return net.IpAddress.parse "1.2.3.4"
+
+test-default-client:
+  network := net.open
+  mdns := RecordingClient
+  regular := RecordingClient
+  dns.default-mdns-client = mdns
+  dns.default-client = regular
+  try:
+    local-names := ["toit.local", "toit.LOCAL", "Toit.Local"]
+    regular-names := ["toit.io", "local", "toit.local.example.com"]
+    (local-names + regular-names).do: dns.dns-lookup it --network=network
+    if mdns.names != local-names: throw "Wrong names for mDNS: $mdns.names"
+    if regular.names != regular-names: throw "Wrong names for DNS: $regular.names"
+  finally:
+    dns.default-client = null
+  print "Default mDNS client: OK"

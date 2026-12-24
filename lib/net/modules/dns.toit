@@ -79,7 +79,9 @@ dns-lookup-multi -> List
     --accept-ipv6/bool=false:
   if server and client: throw "INVALID_ARGUMENT"
   if not client:
-    if host.ends-with ".local":
+    // Names are case-insensitive. Without the conversion, a lookup of "x.LOCAL"
+    // would go to the regular DNS servers.
+    if host.to-ascii-lower.ends-with ".local":
       client = default-mdns-client
     else if not server:
       client = default-client
