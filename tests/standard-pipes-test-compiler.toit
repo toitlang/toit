@@ -10,21 +10,35 @@ import system
 
 // Marked as compiler test so we get the toit.run path.
 main args:
-  if system.platform != system.PLATFORM-LINUX: return
-
   if args[0] == "SHARED":
     child-shared
   else if args[0] == "ENDED":
     child-ended
   else if args[0] == "CLOSED":
     child-closed
+  else if args[0] == "FULL-CLOSE":
+    child-full-close
   else:
     test args[0]
 
 test toit-run/string:
   expect-equals "0:line\n1:end\n" (run toit-run "SHARED")
-  expect-equals "spawned\nprint\nmain\n" (run toit-run "ENDED")
+  print-newline := system.platform == system.PLATFORM-WINDOWS ? "\r\n" : "\n"
+  expect-equals "spawned\nprint$(print-newline)main\n" (run toit-run "ENDED")
   expect-equals "before\n" (run toit-run "CLOSED")
+  test-full-close toit-run
+
+test-full-close toit-run/string:
+  process := pipe.fork
+      --create-stdout
+      --create-stderr
+      toit-run
+      [toit-run, system.program-path, "FULL-CLOSE"]
+  // Do not read stdout yet; closing a full stdout pipe must not deadlock the
+  // child VM.
+  expect-equals "closed" process.stderr.in.read-line
+  process.stdout.in.read-all
+  expect-equals 0 (pipe.exit-code process.wait)
 
 run toit-run/string name/string -> string:
   process := pipe.fork
@@ -65,3 +79,13 @@ child-closed:
   // The parent only closes our stdin once it has seen the end of the output.
   pipe.stdin.in.read-line
   expect-null pipe.stdin.in.read
+
+/** Closing a full stdout pipe must not deadlock the VM. */
+child-full-close:
+  // Larger than the pipe buffers on Linux, macOS, and Windows.
+  payload := ByteArray 256 * 1024
+  task::
+    catch: pipe.stdout.out.write payload
+  sleep --ms=150
+  pipe.stdout.close
+  pipe.stderr.out.write "closed\n"
