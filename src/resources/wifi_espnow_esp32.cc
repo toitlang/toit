@@ -47,36 +47,67 @@ static bool wifi_driver_started = false;
 // - The first start allocates the PHY calibration data in the WiFi task
 //   and ESP-IDF aborts if it can't ("phy_init: failed to allocate memory for
 //   RF calibration data").
-// So before an initialization the RX buffers and room for the rest
-// of the initialization and the first start, and before the first start the
-// room for the start, are allocated and freed: if that fails, the call fails
-// with MALLOC_FAILED (ESP_ERR_NO_MEM) before the driver has allocated
-// anything, and a later call can try again. The block counts are estimates.
+// So before an initialization the memory for it and for the first start, and
+// before the first start the memory for the start, are allocated and freed: if
+// that fails, the call fails with MALLOC_FAILED (ESP_ERR_NO_MEM) before the
+// driver has allocated anything, and a later call can try again.
+#ifdef CONFIG_IDF_TARGET_ESP32
+// The blocks that the driver of ESP-IDF 5.4 allocates, in the same order. When
+// memory is short, there is often enough of it, but not in whole pages. So
+// asking for larger blocks than necessary would keep the WiFi off for no reason.
+static const uint16 WIFI_INIT_PROBE_SIZES[] = {
+  1692,
+  6656,  // The stack of the WiFi task. Needs two pages next to each other.
+  3900,
+  1024,  // Only temporary.
+  596, 596, 596, 596, 596,
+  // About 2.2 KB in up to 33 blocks of at most 364 bytes, and a reserve.
+  364, 364, 364, 364, 364, 364, 364, 364,
+};
+static const uint16 WIFI_START_PROBE_SIZES[] = {
+  1904,  // The calibration data.
+  952, 588,
+  // Small blocks, and a reserve.
+  512, 512, 512, 512,
+};
+static const int WIFI_RX_BUFFER_PROBE_SIZE = 1604;
+#else
+// Estimates.
+static const uint16 WIFI_INIT_PROBE_SIZES[] = { 4096, 4096, 4096 };
+static const uint16 WIFI_START_PROBE_SIZES[] = { 4096, 4096, 4096 };
 static const int WIFI_RX_BUFFER_PROBE_SIZE = 1664;
-static const int WIFI_PROBE_BLOCK_SIZE = 4096;
-static const int WIFI_INIT_PROBE_BLOCKS = 6;
-static const int WIFI_START_PROBE_BLOCKS = 3;
+#endif
 
-static bool wifi_memory_available(int rx_buffers, int blocks) {
-  void* allocations[CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM + WIFI_INIT_PROBE_BLOCKS];
-  const int count = rx_buffers + blocks;
-  bool ok = true;
-  for (int i = 0; i < count; i++) {
-    int size = i < rx_buffers ? WIFI_RX_BUFFER_PROBE_SIZE : WIFI_PROBE_BLOCK_SIZE;
-    allocations[i] = ok ? heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : null;
-    if (allocations[i] == null) ok = false;
+static bool wifi_memory_available(bool for_init) {
+  const int init_count = for_init ? ARRAY_SIZE(WIFI_INIT_PROBE_SIZES) : 0;
+  const int rx_end = init_count + (for_init ? CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM : 0);
+  const int count = rx_end + ARRAY_SIZE(WIFI_START_PROBE_SIZES);
+  void* allocations[ARRAY_SIZE(WIFI_INIT_PROBE_SIZES) + CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM +
+                    ARRAY_SIZE(WIFI_START_PROBE_SIZES)];
+  int allocated = 0;
+  while (allocated < count) {
+    int size;
+    if (allocated < init_count) {
+      size = WIFI_INIT_PROBE_SIZES[allocated];
+    } else if (allocated < rx_end) {
+      size = WIFI_RX_BUFFER_PROBE_SIZE;
+    } else {
+      size = WIFI_START_PROBE_SIZES[allocated - rx_end];
+    }
+    void* allocation = heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (allocation == null) break;
+    allocations[allocated++] = allocation;
   }
-  for (int i = 0; i < count; i++) heap_caps_free(allocations[i]);
-  return ok;
+  for (int i = 0; i < allocated; i++) heap_caps_free(allocations[i]);
+  return allocated == count;
 }
 
 static bool wifi_driver_init_memory_available() {
-  return wifi_driver_initialized ||
-      wifi_memory_available(CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM, WIFI_INIT_PROBE_BLOCKS);
+  return wifi_driver_initialized || wifi_memory_available(true);
 }
 
 bool wifi_driver_start_memory_available() {
-  return wifi_driver_started || wifi_memory_available(0, WIFI_START_PROBE_BLOCKS);
+  return wifi_driver_started || wifi_memory_available(false);
 }
 
 esp_err_t wifi_driver_init(const wifi_init_config_t* config) {
