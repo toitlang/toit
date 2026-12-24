@@ -15,6 +15,7 @@ SELECTOR ::= services.ServiceSelector
 class Provider extends services.ServiceProvider implements services.ServiceHandler:
   static OPEN ::= 0
   static WAIT ::= 1
+  static OPEN-SLOW ::= 2
 
   release/monitor.Latch ::= monitor.Latch
   closed-resources/int := 0
@@ -27,6 +28,7 @@ class Provider extends services.ServiceProvider implements services.ServiceHandl
   handle index/int arguments/any --gid/int --client/int -> any:
     if index == OPEN: return Resource this client
     if index == WAIT: return release.get
+    if index == OPEN-SLOW: return SlowResource this client
     unreachable
 
   on-closed client/int -> none:
@@ -37,13 +39,20 @@ class Resource extends services.ServiceResource:
   constructor .provider_ client/int: super provider_ client
   on-closed -> none: provider_.closed-resources++
 
+class SlowResource extends Resource:
+  constructor provider/Provider client/int: super provider client
+  on-closed -> none:
+    // Longer than the time that a task waits after its deadline.
+    sleep --ms=5_500
+    super
+
 class Client extends services.ServiceClient:
   constructor: super SELECTOR
-  open-resource -> int: return invoke_ Provider.OPEN null
+  open-resource index/int -> int: return invoke_ index null
   wait -> none: invoke_ Provider.WAIT null
 
 class Proxy extends services.ServiceResourceProxy:
-  constructor client/Client: super client client.open-resource
+  constructor client/Client index/int=Provider.OPEN: super client (client.open-resource index)
 
 main:
   provider := Provider
@@ -80,6 +89,11 @@ main:
   with-timeout --ms=10_000: (RpcBroker.MAX-REQUESTS + 2).repeat: finished.down
   expect-equals 1 provider.closed-resources
   expect-equals 1 provider.closed-clients
+
+  // A task with a deadline that is very far away waits as long as necessary.
+  slow := Proxy client Provider.OPEN-SLOW
+  with-timeout --us=(int.MAX / 2): slow.close
+  expect-equals 2 provider.closed-resources
 
   client.close
   provider.uninstall

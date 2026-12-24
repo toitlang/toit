@@ -365,8 +365,9 @@ class ServiceClient:
     deadline := Task.current.deadline
     critical-do --no-respect-deadline:
       if deadline:
-        remaining := Duration --us=(deadline - Time.monotonic-us)
-        with-timeout (max remaining CLOSE-TIMEOUT_): invoke-until-accepted_ pid name arguments
+        // Not a duration, since that would overflow if the deadline is very far away.
+        remaining-us := max (deadline - Time.monotonic-us) CLOSE-TIMEOUT_.in-us
+        with-timeout --us=remaining-us: invoke-until-accepted_ pid name arguments
       else:
         invoke-until-accepted_ pid name arguments
 
