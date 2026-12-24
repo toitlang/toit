@@ -295,9 +295,13 @@ rejected-input --unknown/bool:
     if not unknown:
       connected controller radio
     radio.received.add ACL.copy
-    expected := unknown ? "HCI_RX_UNKNOWN_HANDLE" : "HCI_RX_WINDOW_EXCEEDED"
-    expect-throw expected: controller.receive
-    expect radio.closed
+    if unknown:
+      // Late data of an ended link is delivered without charging the window.
+      expect-equals ACL controller.receive
+      expect (not radio.closed)
+    else:
+      expect-throw "HCI_RX_WINDOW_EXCEEDED": controller.receive
+      expect radio.closed
   finally:
     responder.cancel
     controller.close

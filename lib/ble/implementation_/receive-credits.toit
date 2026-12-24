@@ -44,6 +44,9 @@ class ReceiveCredits:
     if accounts_.size >= 16: throw "HCI_RX_CONNECTION_LIMIT"
     accounts_[handle] = Account_ handle
 
+  /** Tests whether $handle belongs to a registered lifetime. */
+  tracks handle/int -> bool: return accounts_.contains handle
+
   /** Charges one owned H4 ACL packet without copying its payload. */
   received packet/ByteArray -> Receipt:
     check-open_

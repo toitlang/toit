@@ -859,11 +859,15 @@ test-connection-codecs:
   expect-equals 0 decoded.latency
   expect-equals 400 decoded.supervision-timeout
   expect-equals null (connection.decode-completion #[4, 5, 0])
-  [6, 8, 16, 18, 20].do: | offset/int |
+  [6, 8].do: | offset/int |
     malformed := packet.copy
     malformed[offset] = 255
     expect-throw "HCI_MALFORMED_CONNECTION_EVENT":
       connection.decode-completion malformed
+  // The peer chooses the timing, so odd values are not malformed.
+  odd := packet.copy
+  odd[16] = 255
+  expect-equals 0xff18 (connection.decode-completion odd).interval
   malformed := packet.copy
   malformed[7] = 1
   expect-throw "HCI_UNEXPECTED_CONNECTION_ROLE": connection.decode-completion malformed

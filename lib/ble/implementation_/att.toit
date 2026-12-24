@@ -584,7 +584,8 @@ class Client:
         response := signaling.security-response packet.payload
         if response: host_.send link_ 6 response
         continue
-      if packet.channel != 4: throw "ATT_UNHANDLED_L2CAP_CHANNEL"
+      // The peer may use channels that this host does not know.
+      if packet.channel != 4: continue
       handle-att_ packet.payload
 
   /**
