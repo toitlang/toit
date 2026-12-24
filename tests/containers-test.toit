@@ -18,6 +18,7 @@ main arguments:
   test-start
   test-background-state-changed
   test-stop
+  test-stop-in-several-tasks
 
 test-images:
   images/List := containers.images
@@ -90,6 +91,20 @@ test-stop:
   sub = containers.start containers.current {:}
   sub.close
   expect-throw "CLOSED": sub.stop
+
+/** The container stops while other tasks are about to stop it as well. */
+test-stop-in-several-tasks:
+  is-done := false
+  // More tasks that are ready to run make unfortunate switches likely.
+  3.repeat: task --background:: while not is-done: yield
+  300.repeat:
+    sub := containers.start containers.current { "sleep": true }
+    results := monitor.Channel 4
+    4.repeat: | i/int | task::
+      i.repeat: yield
+      results.send (catch: sub.stop)
+    4.repeat: expect-null results.receive
+  is-done = true
 
 main-child arguments/Map:
   if arguments.contains "sleep":
