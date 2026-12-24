@@ -410,6 +410,26 @@ class LspClient:
     if always-wait-for-idle: wait-for-idle
     return result
 
+  /**
+  Requests the code actions for the given $diagnostics (as received from
+    the server) of the document at the given $path.
+  */
+  send-code-action-request --path/string diagnostics/List -> any:
+    range := diagnostics.is-empty
+        ? { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }
+        : diagnostics.first["range"]
+    result := connection_.request "textDocument/codeAction" {
+      "textDocument": {
+        "uri": to-uri path
+      },
+      "range": range,
+      "context": {
+        "diagnostics": diagnostics,
+      },
+    }
+    if always-wait-for-idle: wait-for-idle
+    return result
+
   send-type-definition-request --path/string line column -> any:
     return send-position-request_ "textDocument/typeDefinition" --uri=(to-uri path) line column
 

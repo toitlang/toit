@@ -53,6 +53,8 @@ import .workspace-symbols show WorkspaceSymbolFinder
 import .signature show SignatureRenderer
 import .summary show Class Field Lines Method Module Parameter ToplevelRef Type
 import .implementations show Implementation ImplementationFinder
+import .code-actions show CodeActionProvider
+import .protocol.code-action show CodeActionKind
 import .toitdoc-markdown show ToitdocMarkdownVisitor
 import .toitdoc-node show Contents
 
@@ -310,6 +312,7 @@ class LspServer:
         "textDocument/documentHighlight": (:: document-highlight (TextDocumentPositionParams it)),
         "textDocument/hover":      (:: hover      (TextDocumentPositionParams  it)),
         "completionItem/resolve":  (:: completion-resolve it),
+        "textDocument/codeAction": (:: code-action it),
         "textDocument/signatureHelp": (:: signature-help (TextDocumentPositionParams it)),
         "textDocument/documentSymbol": (:: document-symbol (DocumentSymbolParams it)),
         "workspace/symbol":        (:: workspace-symbol (WorkspaceSymbolParams it)),
@@ -382,6 +385,7 @@ class LspServer:
             --resolve-provider
             --trigger-characters=[".", "-", "\$"]
         --definition-provider
+        --code-action-provider=CodeActionOptions [CodeActionKind.quick-fix]
         --type-definition-provider
         --implementation-provider
         --hover-provider
@@ -949,6 +953,36 @@ class LspServer:
       range/Range := element.range.to-lsp-range lines
       return [Location --uri=uri --range=range]
     return []
+
+  /**
+  Computes the quick fixes for the diagnostics of the given $params.
+
+  See $CodeActionProvider for the supported fixes.
+  */
+  code-action params/Map -> List:
+    context := params.get "context"
+    diagnostics := context is Map ? (context.get "diagnostics") : null
+    if diagnostics is not List or diagnostics.is-empty: return []
+    only := context.get "only"
+    if only is List and not (only.any: | kind/string | CodeActionKind.quick-fix.starts-with kind):
+      return []
+
+    text-document := params.get "textDocument"
+    document-uri := text-document is Map ? (text-document.get "uri") : null
+    if document-uri is not string: return []
+    uri := translator.canonicalize document-uri
+    content := content-for_ --uri=uri
+    if not content: return []
+    project-uri := documents_.project-uri-for --uri=uri
+    analyzed-documents := documents_.analyzed-documents-for --project-uri=project-uri
+    provider := CodeActionProvider
+        --uri=uri
+        --content=content
+        --summaries=analyzed-documents.summaries
+        // This is where the compiler looks for the libraries of the SDK.
+        --sdk-lib-path="$sdk-path_/lib/toit/lib"
+        --project-path=(translator.to-path project-uri)
+    return provider.compute diagnostics
 
   rename params/RenameParams -> any:
     uri := translator.canonicalize params.text-document.uri
