@@ -338,7 +338,9 @@ class Port extends Object with io.InMixin implements reader.Reader:
     state_.clear-state BREAK-STATE_
     while true:
       if not uart_: throw "CLOSED"
-      state-bits := state_.wait-for-state BREAK-STATE_ | ERROR-STATE_
+      // Don't wait for errors. Nothing here clears their state, so after a parity
+      // error or an overflow the wait would return immediately, again and again.
+      state-bits := state_.wait-for-state BREAK-STATE_
       if (state-bits & BREAK-STATE_) != 0: return
 
 /**
