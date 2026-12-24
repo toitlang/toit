@@ -113,14 +113,23 @@ class HoverHandler : public LspSelectionHandler {
   /// case, the node is cached and `finalize` retries the lookup.
   void finalize();
 
+  /// Emits the hover for a local variable or parameter.
+  ///
+  /// Must be called after the type check, as the types of locals are
+  /// only inferred then.
+  void finalize_local();
+
  private:
   SourceManager* source_manager_;
   ToitdocRegistry* toitdocs_;
   bool accepts_unresolved_calls_;
   ir::Node* deferred_node_ = null;
+  ir::Local* deferred_local_ = null;
 
   void emit_hover(ir::Node* node, const char* name);
   void emit_hover_for_entry(ResolutionEntry entry);
+  /// Whether the type of the given $local was written in the source.
+  bool has_declared_type(ir::Local* local);
 };
 
 } // namespace toit::compiler
