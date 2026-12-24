@@ -478,6 +478,22 @@ class LspClient:
     if always-wait-for-idle: wait-for-idle
     return result
 
+  send-signature-help-request --path/string line column -> any:
+    return send-signature-help-request --uri=(to-uri path) line column
+
+  send-signature-help-request --uri/string line column -> any:
+    result := connection_.request "textDocument/signatureHelp" {
+      "textDocument": {
+        "uri": uri,
+      },
+      "position": {
+        "line": line,
+        "character": column,
+      },
+    }
+    if always-wait-for-idle: wait-for-idle
+    return result
+
   send-hover-request --path/string line column -> any:
     return send-hover-request --uri=(to-uri path) line column
 

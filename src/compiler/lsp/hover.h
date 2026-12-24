@@ -23,12 +23,16 @@ namespace compiler {
 
 class HoverHandler : public LspSelectionHandler {
  public:
+  /// If [accepts_unresolved_calls] is true, then a virtual call that doesn't
+  /// resolve to any method yields a method with the same name.
   HoverHandler(SourceManager* source_manager,
                ToitdocRegistry* toitdocs,
-               LspProtocol* protocol)
+               LspProtocol* protocol,
+               bool accepts_unresolved_calls = false)
       : LspSelectionHandler(protocol)
       , source_manager_(source_manager)
-      , toitdocs_(toitdocs) {}
+      , toitdocs_(toitdocs)
+      , accepts_unresolved_calls_(accepts_unresolved_calls) {}
 
   void import_path(const char* path,
                    const char* segment,
@@ -112,6 +116,7 @@ class HoverHandler : public LspSelectionHandler {
  private:
   SourceManager* source_manager_;
   ToitdocRegistry* toitdocs_;
+  bool accepts_unresolved_calls_;
   ir::Node* deferred_node_ = null;
 
   void emit_hover(ir::Node* node, const char* name);

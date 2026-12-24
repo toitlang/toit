@@ -321,6 +321,15 @@ class SignatureInformationCapabilities extends MapWrapper:
   parameter-information -> ParameterInformationCapabilities?:
     return lookup_ "parameterInformation": ParameterInformationCapabilities it
 
+  /**
+  Whether the client supports an `activeParameter` that is `null`, which
+    means that no parameter is active.
+
+  Since LSP 3.18.
+  */
+  no-active-parameter-support -> bool?:
+    return lookup_ "noActiveParameterSupport"
+
 class SignatureHelpCapabilities extends DynamicRegistrationCapability:
   constructor json-map/Map: super json-map
 

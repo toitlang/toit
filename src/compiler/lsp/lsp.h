@@ -54,9 +54,10 @@ class Lsp {
   }
 
   void setup_hover_handler(SourceManager* source_manager,
-                           ToitdocRegistry* toitdocs) {
+                           ToitdocRegistry* toitdocs,
+                           bool accepts_unresolved_calls) {
     ASSERT(selection_handler_ == null);
-    selection_handler_ = _new HoverHandler(source_manager, toitdocs, protocol());
+    selection_handler_ = _new HoverHandler(source_manager, toitdocs, protocol(), accepts_unresolved_calls);
   }
 
   void setup_find_references_handler(SourceManager* source_manager) {

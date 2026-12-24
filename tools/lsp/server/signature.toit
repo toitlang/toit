@@ -136,8 +136,13 @@ class SignatureRenderer:
 
   If the $method is a member of a class, then the $holder must be the class
     that contains it.
+
+  If $parameter-ranges is given, it is filled with the ranges of the
+    parameters in the returned string. For each parameter (in the order
+    of $source-ordered-parameters) it receives a list with the offset where
+    the parameter starts, and the offset where it ends (exclusive).
   */
-  render-method method/Method --holder/Class?=null -> string:
+  render-method method/Method --holder/Class?=null --parameter-ranges/List?=null -> string:
     is-static := holder != null
         and (method.kind == Method.GLOBAL-FUN-KIND or method.kind == Method.GLOBAL-KIND)
     static-prefix := is-static ? "static " : ""
@@ -151,14 +156,15 @@ class SignatureRenderer:
     is-constructor := method.kind == Method.CONSTRUCTOR-KIND or method.kind == Method.FACTORY-KIND
     if is-constructor and name != "constructor": name = "constructor.$name"
 
-    parts := []
-    parts.add name
-    (source-ordered-parameters method).do: parts.add (render-parameter it)
-
     prefix := static-prefix
     // The methods of interfaces are implicitly abstract.
     if method.is-abstract and not (holder and holder.is-interface): prefix = "abstract "
-    result := "$prefix$(parts.join " ")"
+
+    result := "$prefix$name"
+    (source-ordered-parameters method).do: | parameter/Parameter |
+      rendered := render-parameter parameter
+      if parameter-ranges: parameter-ranges.add [result.size + 1, result.size + 1 + rendered.size]
+      result = "$result $rendered"
     // Setters never return a value.
     is-setter := name.ends-with "=" and not name.starts-with "operator "
     if not is-constructor and not is-setter:
