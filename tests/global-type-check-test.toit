@@ -7,7 +7,6 @@ import expect show *
 /**
 Tests that the initializers of typed globals and static fields are checked.
 
-This test is also run with -O2 (see tests/toit).
 The optimizations rely on the types: without the check they access fields that
   the object doesn't have.
 */
