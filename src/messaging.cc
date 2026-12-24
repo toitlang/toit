@@ -177,7 +177,11 @@ bool MessageEncoder::encode_any(Object* object) {
   if (is_instance(object)) {
     Instance* instance = Instance::cast(object);
     Smi* class_id = instance->class_id();
-    if (class_id == program->list_class_id()) {
+    if (class_id == program->large_array_class_id()) {
+      Object* size = instance->at(Instance::LARGE_ARRAY_SIZE_INDEX);
+      if (!is_smi(size)) return false;
+      return encode_array(instance, 0, Smi::value(size));
+    } else if (class_id == program->list_class_id()) {
       Object* size = instance->at(Instance::LIST_SIZE_INDEX);
       if (!is_smi(size)) return false;
       return encode_list(instance, 0, Smi::value(size));
@@ -194,6 +198,9 @@ bool MessageEncoder::encode_any(Object* object) {
       } else if (is_instance(backing_object)) {
         Instance* backing = Instance::cast(backing_object);
         Smi* backing_class_id = backing->class_id();
+        if (backing_class_id == program->large_array_class_id()) {
+          return encode_array(backing, from, to);
+        }
         if (backing_class_id != program->list_class_id()) {
           problematic_class_id_ = Smi::value(backing_class_id);
           return false;
@@ -247,14 +254,52 @@ bool MessageEncoder::encode_any(Object* object) {
   return false;
 }
 
-bool MessageEncoder::encode_array(Array* object, word from, word to) {
+// Returns the length of an array or large array, or -1 for any other object.
+static word array_length(Program* program, Object* array) {
+  if (is_array(array)) return Array::cast(array)->length();
+  if (!is_instance(array)) return -1;
+  Instance* instance = Instance::cast(array);
+  if (instance->class_id() != program->large_array_class_id()) return -1;
+  Object* size = instance->at(Instance::LARGE_ARRAY_SIZE_INDEX);
+  return is_smi(size) ? Smi::value(size) : -1;
+}
+
+// The number of small arrays that make up a large array.
+static word arraylet_count(word length) {
+  return (length - 1) / Array::ARRAYLET_SIZE + 1;
+}
+
+// Reads an element of an array or large array.
+// Large arrays are made of smaller ones. If there are more than ARRAYLET_SIZE
+// of them, then the vector with the small arrays is a large array as well.
+// The fields of large arrays are ordinary instance fields, which Toit code can
+// set to anything. Since the length of the vector is checked, there are only
+// a few levels.
+// Returns false if the index isn't in the array, or if the array is malformed.
+static bool array_at(Program* program, Object* array, word index, Object** result) {
+  word length = array_length(program, array);
+  if (index < 0 || index >= length) return false;
+  if (is_array(array)) {
+    *result = Array::cast(array)->at(index);
+    return true;
+  }
+  Object* vector = Instance::cast(array)->at(Instance::LARGE_ARRAY_VECTOR_INDEX);
+  if (array_length(program, vector) != arraylet_count(length)) return false;
+  Object* arraylet;
+  if (!array_at(program, vector, index / Array::ARRAYLET_SIZE, &arraylet)) return false;
+  if (!is_array(arraylet)) return false;
+  return array_at(program, arraylet, index % Array::ARRAYLET_SIZE, result);
+}
+
+bool MessageEncoder::encode_array(Object* object, word from, word to) {
   // The range comes from the fields of lists and list slices, which Toit
   // code can set to anything.
-  if (from < 0 || from > to || to > object->length()) return false;
+  if (from < 0 || from > to || to > array_length(program_, object)) return false;
   write_uint8(TAG_ARRAY);
   write_cardinal(to - from);
   for (word i = from; i < to; i++) {
-    if (!encode_any(object->at(i))) return false;
+    Object* element;
+    if (!array_at(program_, object, i, &element) || !encode_any(element)) return false;
   }
   return true;
 }
@@ -265,28 +310,13 @@ bool MessageEncoder::encode_list(Instance* instance, word from, word to) {
   // checks that.
   Object* size = instance->at(Instance::LIST_SIZE_INDEX);
   if (!is_smi(size) || to > Smi::value(size)) return false;
-  Object* backing = instance->at(Instance::LIST_ARRAY_INDEX);
-  if (is_smi(backing)) return false;
-  Smi* class_id = HeapObject::cast(backing)->class_id();
-  if (class_id == program_->array_class_id()) {
-    Array* array = Array::cast(backing);
-    return encode_array(array, from, to);
-  } else if (class_id == program_->large_array_class_id()) {
-    if (!encoding_tison()) {
-      printf("[message encoder: cannot encode large array]\n");
-    }
-  }
-  return false;
+  return encode_array(instance->at(Instance::LIST_ARRAY_INDEX), from, to);
 }
 
 bool MessageEncoder::encode_map(Instance* instance) {
   write_uint8(TAG_MAP);
 
-  Object* object = instance->at(Instance::MAP_BACKING_INDEX);
-  if (is_smi(object)) return false;
-  HeapObject* backing = HeapObject::cast(object);
-
-  object = instance->at(Instance::MAP_SIZE_INDEX);
+  Object* object = instance->at(Instance::MAP_SIZE_INDEX);
   if (!is_smi(object)) return false;
   word size = Smi::value(object);
   if (size < 0) return false;
@@ -296,35 +326,29 @@ bool MessageEncoder::encode_map(Instance* instance) {
   // The number of used slots in the backing. The size and the backing are
   // ordinary instance fields, which Toit code can set to anything, so the
   // entries are bounded by the backing, not by the size.
+  Object* backing = instance->at(Instance::MAP_BACKING_INDEX);
   word limit = -1;
-  Smi* class_id = backing->class_id();
-  if (class_id == program_->list_class_id()) {
+  if (is_instance(backing) && Instance::cast(backing)->class_id() == program_->list_class_id()) {
     Instance* list = Instance::cast(backing);
     object = list->at(Instance::LIST_SIZE_INDEX);
     if (!is_smi(object)) return false;
     limit = Smi::value(object);
     if (limit < 0) return false;
-    object = list->at(Instance::LIST_ARRAY_INDEX);
-    if (is_smi(object)) return false;
-    backing = HeapObject::cast(object);
+    backing = list->at(Instance::LIST_ARRAY_INDEX);
   }
-  class_id = backing->class_id();
-  if (class_id != program_->array_class_id()) {
-    if (class_id == program_->large_array_class_id()) {
-      printf("[message encoder: cannot encode large map]\n");
-    }
-    return false;
-  }
-  Array* array = Array::cast(backing);
+  word length = array_length(program_, backing);
+  if (length < 0) return false;
   if (limit < 0) {
-    limit = array->length();
-  } else if (limit > array->length()) {
+    limit = length;
+  } else if (limit > length) {
     return false;
   }
   word count = 0;
   for (word i = 0; count < size && i + 1 < limit; i += 2) {
-    Object* key = array->at(i);
-    Object* value = array->at(i + 1);
+    Object* key;
+    Object* value;
+    if (!array_at(program_, backing, i, &key)) return false;
+    if (!array_at(program_, backing, i + 1, &value)) return false;
     if (is_smi(key) || HeapObject::cast(key)->class_id() != program_->tombstone_class_id()) {
       if (!encode_any(key)) return false;
       if (!encode_any(value)) return false;
@@ -710,19 +734,54 @@ Object* MessageDecoder::decode_string(bool inlined) {
   return result;
 }
 
+// Allocates an array with the given number of elements, which are all zero.
+// As in the core library, arrays with more than ARRAYLET_SIZE elements are
+// large arrays: a vector of smaller arrays.
+// Returns null if there isn't enough memory.
+HeapObject* MessageDecoder::allocate_array(word length) {
+  ObjectHeap* heap = process_->object_heap();
+  if (length <= Array::ARRAYLET_SIZE) return heap->allocate_array(length, Smi::zero());
+  word arraylets = arraylet_count(length);
+  HeapObject* vector = allocate_array(arraylets);
+  if (vector == null) return null;
+  for (word i = 0; i < arraylets; i++) {
+    word remaining = length - i * Array::ARRAYLET_SIZE;
+    word size = remaining < Array::ARRAYLET_SIZE ? remaining : Array::ARRAYLET_SIZE;
+    Array* arraylet = heap->allocate_array(size, Smi::zero());
+    if (arraylet == null) return null;
+    array_at_put(vector, i, arraylet);
+  }
+  Instance* result = heap->allocate_instance(program_->large_array_class_id());
+  if (result == null) return null;
+  result->at_put(Instance::LARGE_ARRAY_SIZE_INDEX, Smi::from(length));
+  result->at_put(Instance::LARGE_ARRAY_VECTOR_INDEX, vector);
+  return result;
+}
+
+// Sets an element of an array that was allocated by $allocate_array.
+void MessageDecoder::array_at_put(HeapObject* array, word index, Object* value) {
+  Object* target = array;
+  if (!is_array(array)) {
+    Object* vector = Instance::cast(array)->at(Instance::LARGE_ARRAY_VECTOR_INDEX);
+    bool success = array_at(program_, vector, index / Array::ARRAYLET_SIZE, &target);
+    USE(success);
+    ASSERT(success);
+    index %= Array::ARRAYLET_SIZE;
+  }
+  Array::cast(target)->at_put(index, value);
+}
+
 Object* MessageDecoder::decode_array() {
   word length = read_cardinal();
   if (length == 0 && overflown()) return mark_malformed();
   // Every element needs at least one byte.
-  if (length < 0 || length > remaining() || length > Array::max_length_in_process()) {
-    return mark_malformed();
-  }
-  Array* result = process_->object_heap()->allocate_array(length, Smi::zero());
+  if (length < 0 || length > remaining()) return mark_malformed();
+  HeapObject* result = allocate_array(length);
   if (result == null) return mark_allocation_failed();
   for (word i = 0; i < length; i++) {
     Object* inner = decode_any();
     if (!success()) return inner;
-    result->at_put(i, inner);
+    array_at_put(result, i, inner);
   }
   return result;
 }
@@ -731,9 +790,7 @@ Object* MessageDecoder::decode_map() {
   word size = read_cardinal();
   if (size == 0 && overflown()) return mark_malformed();
   // Every key and every value needs at least one byte.
-  if (size < 0 || size > remaining() / 2 || size > Array::max_length_in_process() / 2) {
-    return mark_malformed();
-  }
+  if (size < 0 || size > remaining() / 2) return mark_malformed();
   Instance* result = process_->object_heap()->allocate_instance(program_->map_class_id());
   if (result == null) return mark_allocation_failed();
   if (size == 0) {
@@ -743,7 +800,7 @@ Object* MessageDecoder::decode_map() {
     result->at_put(Instance::MAP_BACKING_INDEX, program_->null_object());
     return result;
   }
-  Array* array = process_->object_heap()->allocate_array(size * 2, Smi::zero());
+  HeapObject* array = allocate_array(size * 2);
   if (array == null) return mark_allocation_failed();
   // The backing is a list, as in maps made by Toit code, so that the map can
   // grow and compact its backing.
@@ -754,7 +811,7 @@ Object* MessageDecoder::decode_map() {
   for (word i = 0; i < size * 2; i++) {
     Object* inner = decode_any();
     if (!success()) return inner;
-    array->at_put(i, inner);
+    array_at_put(array, i, inner);
   }
   result->at_put(Instance::MAP_SIZE_INDEX, Smi::from(size));
   result->at_put(Instance::MAP_SPACES_LEFT_INDEX, Smi::from(0));

@@ -268,7 +268,7 @@ class MessageEncoder {
   unsigned transferred_count_ = 0;
   ByteArray* transferred_[MESSAGING_ENCODING_MAX_EXTERNALS];
 
-  bool encode_array(Array* object, word from, word to);
+  bool encode_array(Object* object, word from, word to);
   bool encode_byte_array(ByteArray* object);
   bool reserve_external();
   bool encode_copy(Object* object, int tag);
@@ -374,6 +374,9 @@ class MessageDecoder {
   void register_external(HeapObject* object, word length);
 
   Object* decode_string(bool inlined);
+  HeapObject* allocate_array(word length);
+  void array_at_put(HeapObject* array, word index, Object* value);
+
   Object* decode_array();
   Object* decode_map();
   Object* decode_byte_array(bool inlined);

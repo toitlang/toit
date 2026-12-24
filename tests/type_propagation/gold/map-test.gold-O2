@@ -7,11 +7,11 @@ test-simple tests/type_propagation/map-test.toit
   2[053] - invoke static Map <sdk>/core/collections.toit // [{Map}] -> {Map}
   5[014] - load local 0
   6[004] - store local, pop S1
-  8[009] - load field local 48 // [{Map}] -> {Null_|List_|SmallArray_}
- 10[053] - invoke static id tests/type_propagation/map-test.toit // [{Null_|List_|SmallArray_}] -> {Null_|List_|SmallArray_}
+  8[009] - load field local 48 // [{Map}] -> {Null_|List_}
+ 10[053] - invoke static id tests/type_propagation/map-test.toit // [{Null_|List_}] -> {Null_|List_}
  13[092] - return null S2 0
 
 id tests/type_propagation/map-test.toit
- - argument 0: {Null_|List_|SmallArray_}
+ - argument 0: {Null_|List_}
   0[016] - load local 2
   1[091] - return S1 1

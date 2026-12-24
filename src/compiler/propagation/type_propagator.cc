@@ -281,6 +281,8 @@ void TypePropagator::initialize_allocated() {
   allocated_[Smi::value(program->task_class_id())] = true;
   allocated_[Smi::value(program->exception_class_id())] = true;
   allocated_[Smi::value(program->map_class_id())] = true;
+  allocated_[Smi::value(program->list_class_id())] = true;
+  allocated_[Smi::value(program->large_array_class_id())] = true;
   allocated_[Smi::value(program->lazy_initializer_class_id())] = true;
   allocated_[Smi::value(program->null_class_id())] = true;
   allocated_[Smi::value(program->true_class_id())] = true;
@@ -342,8 +344,25 @@ void TypePropagator::propagate(TypeDatabase* types) {
   field(Smi::value(program()->map_class_id()), Instance::MAP_INDEX_INDEX)->merge(this, stack.local(0));
   field(Smi::value(program()->map_class_id()), Instance::MAP_BACKING_INDEX)->merge(this, stack.local(0));
   stack.pop();
-  stack.push_array(program());
+  int list_class_id = Smi::value(program()->list_class_id());
+  int large_array_class_id = Smi::value(program()->large_array_class_id());
+  stack.push_instance(list_class_id);
   field(Smi::value(program()->map_class_id()), Instance::MAP_BACKING_INDEX)->merge(this, stack.local(0));
+  stack.pop();
+
+  // Initialize the fields of lists and large arrays. The VM allocates them
+  // for the decoded maps and for decoded lists with many elements.
+  stack.push_smi(program());
+  field(list_class_id, Instance::LIST_SIZE_INDEX)->merge(this, stack.local(0));
+  field(large_array_class_id, Instance::LARGE_ARRAY_SIZE_INDEX)->merge(this, stack.local(0));
+  stack.pop();
+  stack.push_array(program());
+  field(list_class_id, Instance::LIST_ARRAY_INDEX)->merge(this, stack.local(0));
+  field(large_array_class_id, Instance::LARGE_ARRAY_VECTOR_INDEX)->merge(this, stack.local(0));
+  stack.pop();
+  stack.push_instance(large_array_class_id);
+  field(list_class_id, Instance::LIST_ARRAY_INDEX)->merge(this, stack.local(0));
+  field(large_array_class_id, Instance::LARGE_ARRAY_VECTOR_INDEX)->merge(this, stack.local(0));
   stack.pop();
 
   ensure_entry_main();

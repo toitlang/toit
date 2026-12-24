@@ -67,13 +67,8 @@ test-lists -> none:
   x := [0, 1, 2, 3, 4, 5, 6, 7, 8]
   10.repeat:
     x += x + [x.size]
-    // TODO(kasper): encoding.tison deals incorrectly with large lists.
-    if x is List_ and (x as List_).array_ is LargeArray_:
-      expect-throw "WRONG_OBJECT_TYPE": test-round-trip x
-      expect-throw "WRONG_OBJECT_TYPE": test-round-trip x[0..x.size / 2]
-    else:
-      test-round-trip x
-      test-round-trip x[0..x.size / 2]
+    test-round-trip x
+    test-round-trip x[0..x.size / 2]
   // TISON decodes lists to simpler arrays. Make sure
   // we deal correctly with slices of those too.
   array := tison.decode (tison.encode [0, 1, 2, 3])
