@@ -102,7 +102,12 @@ class Stack:
   /** Compact records of closed connections still in TIME-WAIT, oldest first. */
   time-waits_/List := []
   chunk-pool_/ChunkPool_ := ChunkPool_
+  /** The current limit of every TCP queue; see $share-tcp-buffers_. */
   tcp-buffer-limit_/int := 0xffff
+  tcp-buffer-maximum_/int := 0xffff
+  /** The number of connections that can have full buffers at the same time. */
+  static TCP-FULL-CONNECTIONS_ ::= 3
+  static TCP-MINIMUM-BUFFER_ ::= 536
   static MAX-TIME-WAITS_ ::= 16
   // Bumped whenever the IPv4 configuration changes; invalidates route caches.
   configuration-generation_/int := 0
@@ -206,6 +211,7 @@ class Stack:
         connection.effects_ = effects
         connection.abort reason now-us effects
       deadlines_.cancel connection.deadline
+    share-tcp-buffers_ tcp-connections_.size now-us effects
     tcp-listeners_.do: | listener/TcpListener |
       listener.half-open_ = listener.half-open_.filter: | entry/TcpSynEntry_ |
         if keep.call entry.local-address entry.remote-address: continue.filter true
@@ -1299,17 +1305,42 @@ class Stack:
   Caps each TCP send and receive queue at $bytes and keeps at most
     $cached-chunks spare buffers on this interface. The connection's own
     policy remains an upper bound. Omit both arguments to restore it.
+
+  The queues are smaller when there are many connections; see
+    $share-tcp-buffers_.
   */
   set-tcp-buffer-limits now-us/int effects/Effects
       --bytes/int=0xffff --cached-chunks/int=ChunkPool_.MAX-FREE -> none:
     if not 0 < bytes <= 0xffff or not 0 <= cached-chunks <= ChunkPool_.MAX-FREE:
       throw "INVALID_ARGUMENT"
     chunk-pool_.set-limit cached-chunks
-    if bytes == tcp-buffer-limit_: return
-    tcp-buffer-limit_ = bytes
+    tcp-buffer-maximum_ = bytes
+    share-tcp-buffers_ tcp-connections_.size now-us effects
+
+  /**
+  Divides the TCP buffer memory among $count connections.
+
+  A connection can fill its queues, if the application or the peer is slow.
+    The memory for that would otherwise grow with the number of connections,
+    until the system runs out of memory. Up to $TCP-FULL-CONNECTIONS_
+    connections have buffers of the full size. More connections share the
+    memory of these.
+
+  A peer can still use a window that it got when there were fewer
+    connections. The window shrinks when the application reads the data.
+  */
+  share-tcp-buffers_ count/int now-us/int effects/Effects -> none:
+    limit := tcp-buffer-share_ count
+    if limit == tcp-buffer-limit_: return
+    tcp-buffer-limit_ = limit
     tcp-connections_.do: | connection/TcpConnection |
       connection.update-buffer-limits_ now-us effects
       finish-tcp_ connection now-us effects
+
+  tcp-buffer-share_ count/int -> int:
+    if count <= TCP-FULL-CONNECTIONS_: return tcp-buffer-maximum_
+    full := min tcp-buffer-maximum_ (max tcp-policy.send-capacity tcp-policy.receive-capacity)
+    return min full (max TCP-MINIMUM-BUFFER_ (full * TCP-FULL-CONNECTIONS_ / count))
 
   tcp-connection-count -> int: return tcp-connections_.size
   tcp-listener-count -> int: return tcp-listeners_.size
@@ -1455,6 +1486,7 @@ class Stack:
       local-port = select-ephemeral-port_: | candidate | not tcp-port-in-use_ candidate
     else if find-tcp-connection_ address port local-port --local-address=local-address:
       throw "ADDRESS_IN_USE"
+    share-tcp-buffers_ (tcp-connections_.size + 1) now-us effects
     connection := TcpConnection this policy local-address local-port address.copy port --local-mss=(local-mss_ address)
     iss := tcp-initial-sequence local-address local-port address port now-us
     tcp-connections_.add connection
@@ -1547,6 +1579,7 @@ class Stack:
       deadlines_.cancel connection.deadline
       tcp-connections_.remove connection
       if tcp-connections_.is-empty: chunk-pool_.trim
+      share-tcp-buffers_ tcp-connections_.size now-us effects
       return
     deadline := connection.next-deadline
     if deadline: deadlines_.arm connection.deadline deadline 0
@@ -1629,7 +1662,9 @@ class Stack:
         (segment.maximum-segment-size or (source.size == 16 ? DEFAULT-IPV6-MSS : DEFAULT-IPV4-MSS))
         segment.sack-permitted
     entry.window = segment.window
-    entry.promised-window = min listener.connection-policy.receive-capacity tcp-buffer-limit_
+    // Several peers can connect before the first handshake is complete.
+    entry.promised-window = min listener.connection-policy.receive-capacity
+        tcp-buffer-share_ (tcp-connections_.size + listener.half-open-count + 1)
     listener.half-open_.add entry
     send-syn-ack_ entry now-us effects
     return FrameResult.replied
@@ -1769,6 +1804,7 @@ class Stack:
     flags := segment.flags
     if listener.accept-queue_.size >= listener.policy.backlog:
       return drop_ "tcp-listener-full"
+    share-tcp-buffers_ (tcp-connections_.size + 1) now-us effects
     connection := TcpConnection this listener.connection-policy entry.local-address listener.local-port
         entry.remote-address
         entry.remote-port
