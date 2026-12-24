@@ -529,7 +529,18 @@ void* OS::allocate_pages(uword size, bool use_reserve) {
     if (free < size + SYSTEM_HEAP_RESERVE) return null;
   }
   HeapTagScope scope(ITERATE_CUSTOM_TAGS + TOIT_HEAP_MALLOC_TAG);
-  void* allocation = heap_caps_aligned_alloc(TOIT_PAGE_SIZE, size, toit_heap_caps_flags_for_heap());
+  int caps = toit_heap_caps_flags_for_heap();
+  void* allocation = heap_caps_aligned_alloc(TOIT_PAGE_SIZE, size, caps);
+  if (allocation != null && !use_reserve && SYSTEM_HEAP_RESERVE != 0 && !use_spiram_for_heap()) {
+    // The heap only grows by whole pages, but the last free bytes are often
+    // only fragments. Make sure that there is still a page for the system process.
+    void* page = heap_caps_aligned_alloc(TOIT_PAGE_SIZE, TOIT_PAGE_SIZE, caps);
+    if (page == null) {
+      heap_caps_free(allocation);
+      return null;
+    }
+    heap_caps_free(page);
+  }
   return allocation;
 }
 
