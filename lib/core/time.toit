@@ -274,8 +274,15 @@ class Duration implements Comparable:
   This function may drift. If the start of the block is delayed
     (because of imprecision, or because the system was busy), then the
     subsequent executions will never catch up with the original schedule.
+  If this duration is zero or negative, calls the block again immediately, but
+    lets other tasks run in between.
   */
   periodic [block] -> none:
+    if ns_ <= 0:
+      // There is nothing to wait for, but other tasks must be able to run.
+      while true:
+        block.call
+        yield
     while true:
       run-time := Duration.of block
       // If runtime passes period we skip to start of period.
