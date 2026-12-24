@@ -411,6 +411,15 @@ class Session:
     // Another task might have closed the session in the meantime.
     if symmetric-session_: return symmetric-session_.write data from to
     if not tls_: throw "TLS_SOCKET_NOT_CONNECTED"
+    try:
+      return write-mbedtls_ data from to
+    finally: | is-exception _ |
+      // A part of a record might be lost. Everything that is sent after it would
+      // be garbage for the peer, so another write must not succeed.
+      // The error of the write is more important than one of the close.
+      if is-exception: critical-do: catch: close
+
+  write-mbedtls_ data/io.Data from/int to/int -> int:
     sent := 0
     while true:
       if from == to:
@@ -478,7 +487,8 @@ class Session:
     // is set while we're doing the handshaking. Because of that
     // we have to check that $handshake-in-progress_ is null
     // before we can conclude that we're already handshaken.
-    if symmetric-session_ or (tls_ and not handshake-in-progress_): return
+    // The same is true for $symmetric-session_ when a session is resumed.
+    if not handshake-in-progress_ and (symmetric-session_ or tls_): return
     handshake
 
   // This takes any data that the MbedTLS callback has deposited in the
