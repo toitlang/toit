@@ -57,9 +57,21 @@ class ConditionVariable {
  public:
   explicit ConditionVariable(Mutex* mutex)
       : mutex_(mutex) {
-    if (pthread_cond_init(&cond_, NULL) != 0) {
+    pthread_condattr_t attributes;
+    if (pthread_condattr_init(&attributes) != 0) {
+      FATAL("pthread_condattr_init() error");
+    }
+#ifndef TOIT_DARWIN
+    // The default is the real-time clock. If it is set back, for example by NTP,
+    // a wait takes that much longer.
+    if (pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC) != 0) {
+      FATAL("pthread_condattr_setclock() error");
+    }
+#endif
+    if (pthread_cond_init(&cond_, &attributes) != 0) {
       FATAL("pthread_cond_init() error");
     }
+    pthread_condattr_destroy(&attributes);
   }
 
   ~ConditionVariable() {
@@ -78,13 +90,19 @@ class ConditionVariable {
     // come from user code (for example a timer deadline of int.MAX).
     if (us > OS::MAX_WAIT_US) us = OS::MAX_WAIT_US;
 
-    // TODO: We really should use monotonic time here.
+#ifdef TOIT_DARWIN
+    // There is no way to select the clock, but waits can be relative.
+    struct timespec delay = { 0, };
+    OS::timespec_increment(&delay, us * 1000LL);
+    int error = pthread_cond_timedwait_relative_np(&cond_, &mutex_->mutex_, &delay);
+#else
     struct timespec deadline = { 0, };
-    if (!OS::get_real_time(&deadline)) {
+    if (clock_gettime(CLOCK_MONOTONIC, &deadline) != 0) {
       FATAL("cannot get time for deadline");
     }
     OS::timespec_increment(&deadline, us * 1000LL);
     int error = pthread_cond_timedwait(&cond_, &mutex_->mutex_, &deadline);
+#endif
     if (error == 0) return true;
     if (error == ETIMEDOUT) return false;
     FATAL("pthread_cond_timedwait() error: %d", error);
