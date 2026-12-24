@@ -584,7 +584,7 @@ class Bus:
   close -> none:
     // Taking the mutex would throw in a canceled task, or when another task uses the
     // peripheral and the deadline has expired. Nobody would close it then.
-    critical-do --no-respect-deadline: close-locked_
+    critical-close-do_: close-locked_
 
   close-locked_ -> none:
     mutex_.do:
@@ -934,7 +934,7 @@ class Device implements serial.Device:
     if not bus: return
     // Taking the mutex would throw in a canceled task, or when another task uses the
     // peripheral and the deadline has expired. Nobody would close it then.
-    critical-do --no-respect-deadline:
+    critical-close-do_:
       bus.mutex_.do:
         critical-do --no-respect-deadline: close-native_
 

@@ -258,7 +258,7 @@ class Target:
   close -> none:
     // Taking the mutex would throw in a canceled task, or when another task uses the
     // peripheral and the deadline has expired. Nobody would close it then.
-    critical-do --no-respect-deadline: close_
+    critical-close-do_: close_
 
   close_ -> none:
     close-mutex_.do:
@@ -483,7 +483,7 @@ class BufferTarget:
   close -> none:
     // Taking the mutex would throw in a canceled task, or when another task uses the
     // peripheral and the deadline has expired. Nobody would close it then.
-    critical-do --no-respect-deadline: close_
+    critical-close-do_: close_
 
   close_ -> none:
     close-mutex_.do:
@@ -550,7 +550,7 @@ class Bus:
     if reservation-active_: throw "INVALID_STATE"
     // Taking the mutexes would throw in a canceled task, or when another task uses the
     // peripheral and the deadline has expired. Nobody would close it then.
-    critical-do --no-respect-deadline: close_
+    critical-close-do_: close_
 
   close_ -> none:
     reservation-mutex_.do:
@@ -859,7 +859,7 @@ class Device_ extends DeviceBase_:
     if identical bus.reservation-owner_ Task.current: throw "INVALID_STATE"
     // Taking the mutexes would throw in a canceled task, or when another task uses the
     // peripheral and the deadline has expired. Nobody would close it then.
-    critical-do --no-respect-deadline:
+    critical-close-do_:
       bus.reservation-mutex_.do:
         close-under-reservation_
 

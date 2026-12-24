@@ -221,7 +221,7 @@ class Adc:
   close:
     // Taking the mutex would throw in a canceled task, or when another task uses the
     // peripheral and the deadline has expired. Nobody would close it then.
-    critical-do --no-respect-deadline:
+    critical-close-do_:
       mutex_.do:
         if resource_:
           if events_:
