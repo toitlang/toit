@@ -37,7 +37,7 @@ main args:
         "  print sum",
       ]
       expect-equals 0 result.exit-code
-      expect-equals "499999500000\ndone" result.stdout.trim
+      expect-equals "499999500000\ndone" (result.stdout.trim.replace --all "\r\n" "\n")
 
 expect-too-big result/ForkResult:
   expect-equals 1 result.exit-code
