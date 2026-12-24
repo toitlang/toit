@@ -235,6 +235,8 @@ monitor RpcRequestQueue_:
         if not next:
           last_ = previous
         unprocessed_--
+        // The client might wait for the answer.
+        catch: process-send_ current.pid SYSTEM-RPC-REPLY_ [ current.id, true, CANCELED-ERROR, null ]
       else:
         previous = current
       current = next

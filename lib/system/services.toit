@@ -340,6 +340,20 @@ class ServiceClient:
     if not id: throw "Client closed"
     return rpc.invoke _pid_ RPC-SERVICES-INVOKE_ [id, index, arguments]
 
+  /**
+  Variant of $(invoke_ index arguments) for calls that take something, for example
+    data from a socket.
+
+  If the call is interrupted by a timeout or a cancelation, calls $if-interrupted
+    with true and the result if there was one, and with false and null if that
+    can't be found out.
+  */
+  invoke_ index/int arguments/any [--if-interrupted] -> any:
+    id := _id_
+    if not id: throw "Client closed"
+    return rpc.invoke _pid_ RPC-SERVICES-INVOKE_ [id, index, arguments]
+        --if-interrupted=if-interrupted
+
   _close-resource_ handle/int -> none:
     // If this client is closed, we've already closed all its resources.
     id := _id_
