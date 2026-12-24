@@ -61,6 +61,9 @@ class Peripheral extends Resource_:
       --scan-response/Advertisement?=null
       --interval/Duration=DEFAULT-INTERVAL
       --connection-mode/int=BLE-CONNECT-MODE-NONE:
+    start-events := ADVERTISE-START-SUCEEDED-EVENT_ | ADVERTISE-START-FAILED-EVENT_
+    // Don't take the result of an earlier call for the result of this one.
+    resource-state_.clear-state start-events
     if system.platform == system.PLATFORM-MACOS:
       if scan-response: throw "UNSUPPORTED"
       data.data-blocks.do: | block/DataBlock |
@@ -95,7 +98,7 @@ class Peripheral extends Resource_:
           interval.in-us
           connection-mode
 
-    state := resource-state_.wait-for-state ADVERTISE-START-SUCEEDED-EVENT_ | ADVERTISE-START-FAILED-EVENT_
+    state := resource-state_.wait-for-state start-events
     if state & ADVERTISE-START-FAILED-EVENT_ != 0: throw "Failed to start advertising"
 
   /**
