@@ -79,7 +79,7 @@ dns-lookup-multi -> List
     --accept-ipv6/bool=false:
   if server and client: throw "INVALID_ARGUMENT"
   if not client:
-    if host.ends-with ".local":
+    if host.ends-with ".local" or host.ends-with ".local.":
       client = default-mdns-client
     else if not server:
       client = default-client
@@ -299,6 +299,10 @@ abstract class DnsClientBase_ implements DnsClient:
       --timeout/Duration=DNS-DEFAULT-TIMEOUT:
 
     if record-types.is-empty: return []
+
+    // A trailing dot marks a name as complete, which all our names are. Servers
+    // respond without the dot.
+    if name.size > 1 and name.ends-with ".": name = name[..name.size - 1]
 
     if net.IpAddress.is-valid name
         --accept-ipv4 = record-types.contains RECORD-A
@@ -649,20 +653,20 @@ decode-packet packet/ByteArray --error-name/string?=null --mdns/bool=false -> De
         Question q-name q-type --unicast-ok=unicast-ok
 
   response-count.repeat:
-    resource := decode-resource_ reader response
+    resource := decode-resource_ reader response --mdns=mdns
     if resource: result.resources.add resource
 
   auth-count.repeat:
-    resource := decode-resource_ reader response
+    resource := decode-resource_ reader response --mdns=mdns
     if resource: result.authorities.add resource
 
   add-count.repeat:
-    resource := decode-resource_ reader response
+    resource := decode-resource_ reader response --mdns=mdns
     if resource: result.additionals.add resource
 
   return result
 
-decode-resource_ reader/io.Reader response/ByteArray -> Resource?:
+decode-resource_ reader/io.Reader response/ByteArray --mdns/bool -> Resource?:
   r-name := decode-name reader response
   type := reader.big-endian.read-uint16
   clas := reader.big-endian.read-uint16
@@ -687,20 +691,19 @@ decode-resource_ reader/io.Reader response/ByteArray -> Resource?:
     result = StringResource r-name type ttl flush
         decode-name reader response
   else if type == RECORD-TXT:
-    length := 0
-    // Check if we have at least one byte for the length.
-    // If rd-length is 0, we can't read a length byte.
-    value := ""
-    if rd-length > 0:
-      length = reader.read-byte
-      // The length byte is included in rd-length, so the total size of string data
-      // plus the length byte must match or be within bounds.
-      // In TXT records, the format is a sequence of <character-string>.
-      // <character-string> is a single length octet followed by that many octets.
-      // So if rd-length is 6, we might have length=5, then 5 bytes. 1+5=6.
-      if rd-length < length + 1: protocol-error_  // Unexpected TXT length.
-      // The strings can contain arbitrary bytes.
-      value = (reader.read-bytes length).to-string-non-throwing
+    // The data is a sequence of strings, each with its length in the first byte.
+    // Values with more than 255 bytes consist of several strings, which must be put
+    // together. For mDNS the strings are independent. We only return the first one.
+    data := io.Buffer
+    remaining := rd-length
+    while remaining > 0:
+      length := reader.read-byte
+      remaining -= length + 1
+      if remaining < 0: protocol-error_  // Unexpected TXT length.
+      data.write (reader.read-bytes length)
+      if mdns: break
+    // The strings can contain arbitrary bytes.
+    value := data.bytes.to-string-non-throwing
     result = StringResource r-name type ttl flush value
   else if type == RECORD-SRV:
     priority := reader.big-endian.read-uint16

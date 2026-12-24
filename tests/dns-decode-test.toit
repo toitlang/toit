@@ -17,9 +17,11 @@ IP ::= net.IpAddress.parse "1.2.3.4"
 main:
   test-edns
   test-binary-txt
+  test-long-txt
   network := net.open
   test-ignored-flags network
   test-truncated network
+  test-trailing-dot network
   network.close
 
 // Many clients add an OPT record to their queries. Its class is the size of
@@ -57,8 +59,29 @@ test-binary-txt:
   expect ((decoded.resources[0] as dns.StringResource).value.starts-with "k=")
   expect-equals IP (decoded.resources[1] as dns.AResource).address
 
+test-long-txt:
+  // A character that is split between the two strings.
+  strings := [("x" * 253) + "€", "y" * 20]
+  strings = [strings[0].to-byte-array[..255], strings[0].to-byte-array[255..] + strings[1].to-byte-array]
+  packet := io.Buffer
+  packet.write (dns.create-dns-packet [] [dns.TxtResource "a.b" 120 false strings] --id=0 --is-response)
+  packet.write (dns.create-dns-packet [] [dns.AResource "a.b" 120 IP] --id=0 --is-response)[12..]
+  bytes := packet.bytes
+  io.BIG-ENDIAN.put-uint16 bytes 6 2  // Two records.
+  decoded := dns.decode-packet bytes
+  expect-equals (("x" * 253) + "€" + ("y" * 20)) (decoded.resources[0] as dns.StringResource).value
+  expect-equals IP (decoded.resources[1] as dns.AResource).address
+  // For mDNS the strings are independent.
+  decoded = dns.decode-packet bytes --mdns
+  expect ((decoded.resources[0] as dns.StringResource).value.starts-with ("x" * 253))
+  expect-not ((decoded.resources[0] as dns.StringResource).value.contains "y")
+  expect-equals IP (decoded.resources[1] as dns.AResource).address
+
+test-trailing-dot network/net.Client:
+  expect-equals [IP] (lookup network 0 [dns.AResource "a.test" 120 IP] --name="a.test.")
+
 /// Looks up a name at a server that sets additional $flags in its response.
-lookup network/net.Client flags/int records/List -> List:
+lookup network/net.Client flags/int records/List --name/string="a.test" -> List:
   server := network.udp-open
   task::
     message := server.receive
@@ -70,7 +93,7 @@ lookup network/net.Client flags/int records/List -> List:
   address := net.SocketAddress (net.IpAddress.parse "127.0.0.1") server.local-address.port
   client := dns.DnsClient [address]
   try:
-    return client.get "a.test" --record-types=[dns.RECORD-A] --network=network
+    return client.get name --record-types=[dns.RECORD-A] --network=network
         --timeout=(Duration --s=5)
   finally:
     server.close
