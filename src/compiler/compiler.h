@@ -184,9 +184,17 @@ class Compiler {
   void lsp_snapshot(const char* source_path,
                     const PipelineConfiguration& configuration);
 
-  /// Emits semantic tokens for the given source_path.
+  /// Emits how the libraries with the given [target_paths] can be imported
+  /// from the file at [from_path].
+  void lsp_import_paths(const char* from_path,
+                        const std::vector<const char*>& target_paths,
+                        const PipelineConfiguration& configuration);
+
+  /// Emits the inlay hints for the given [source_path].
   void lsp_inlay_hints(const char* source_path,
                        const PipelineConfiguration& configuration);
+
+  /// Emits semantic tokens for the given source_path.
   void lsp_semantic_tokens(const char* source_path,
                            const PipelineConfiguration& configuration);
 
