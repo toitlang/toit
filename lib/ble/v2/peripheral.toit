@@ -111,6 +111,11 @@ class Service:
     given the connection and the proposed value, runs before a write is
     applied; throwing an $AttError refuses it. $on-write, given the connection
     and the new value, runs after a write was applied.
+
+  The handlers of one central run one after the other. While $on-write runs, its
+    central's next requests wait, and those that need $on-read or $validate fail
+    after the `--handler-timeout` of $Adapter.peripheral. The link ends if a
+    request has to wait for more than ten seconds.
   */
   add-characteristic uuid/BleUuid
       --read/bool=false

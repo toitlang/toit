@@ -50,16 +50,28 @@ class Requests:
     if response[0] != 0: request.reject response[0]
     else: request.accept
 
-  /** Waits for an accepted-write hook within the configured handler budget. */
+  /**
+  Waits for an accepted-write hook within the configured handler budget.
+
+  The budget starts when the application takes the record. Before that, only the
+    caller's deadline counts: the write is committed, so an application that is
+    still busy with the last one must get it late rather than not at all.
+  */
   written handle/int value/ByteArray -> none:
-    response := exchange WRITTEN handle 0 value (Time.monotonic-us + written-timeout.in-us)
+    check-record_ handle 0 value
+    token := mailbox_.offer WRITTEN handle 0 value null --budget=written-timeout
+    response/List := []
+    try:
+      mailbox_.wait-delivered token
+      response = with-timeout written-timeout: mailbox_.response token
+    finally:
+      critical-do --no-respect-deadline: mailbox_.discard token
     if response[0] != 0: throw "GATT_REMOTE_HANDLER_FAILED"
 
   /** Exchanges one bounded record; overlapping producers are rejected. */
   exchange kind/int handle/int opcode/int value/ByteArray deadline/int -> List:
     if kind != READ and kind != VALIDATE-WRITE and kind != WRITTEN: throw "INVALID_ARGUMENT"
-    if not 1 <= handle <= 0xffff or not 0 <= opcode <= 255 or value.size > value-limit_:
-      throw "INVALID_ARGUMENT"
+    check-record_ handle opcode value
     if deadline <= Time.monotonic-us: throw "GATT_REQUEST_EXPIRED"
     token := mailbox_.offer kind handle opcode value deadline
     try:
@@ -67,6 +79,10 @@ class Requests:
         mailbox_.response token
     finally:
       critical-do --no-respect-deadline: mailbox_.discard token
+
+  check-record_ handle/int opcode/int value/ByteArray -> none:
+    if not 1 <= handle <= 0xffff or not 0 <= opcode <= 255 or value.size > value-limit_:
+      throw "INVALID_ARGUMENT"
 
   /** Pulls the next record once; a second concurrent pull is rejected. */
   next -> List: return mailbox_.next
@@ -86,20 +102,28 @@ class Requests:
 monitor Mailbox_:
   packet_/List? := null
   response_/List? := null
+  budget_/Duration? := null
   sequence_/int := 0
   delivered_/bool := false
   pulling_/bool := false
   closed_/bool := false
   error_/string := "GATT_REQUESTS_CLOSED"
 
-  offer kind/int handle/int opcode/int value/ByteArray deadline/int -> int:
+  /** Offers a record; without a $deadline, its $budget starts with the delivery. */
+  offer kind/int handle/int opcode/int value/ByteArray deadline/int? --budget/Duration?=null -> int:
     check-open_
     if packet_: throw "GATT_REQUEST_BUSY"
     sequence_++
     packet_ = [sequence_, kind, handle, opcode, deadline, value.copy]
+    budget_ = budget
     delivered_ = false
     response_ = null
     return sequence_
+
+  wait-delivered token/int -> none:
+    await: closed_ or delivered_
+    check-open_
+    if not packet_ or packet_[0] != token: throw "GATT_REQUEST_EXPIRED"
 
   next -> List:
     check-open_
@@ -108,6 +132,7 @@ monitor Mailbox_:
     try:
       await: closed_ or (packet_ and not delivered_)
       check-open_
+      if not packet_[4]: packet_[4] = Time.monotonic-us + budget_.in-us
       if Time.monotonic-us >= packet_[4]: throw "GATT_REQUEST_EXPIRED"
       result := List.from packet_
       empty := #[]
