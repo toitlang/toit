@@ -507,6 +507,9 @@ class Compiler:
     "interface",
     "parameter",
     "variable",
+    "property",
+    "method",
+    "function",
   ]
   static SEMANTIC-TOKEN-MODIFIERS ::= [
     "definition",

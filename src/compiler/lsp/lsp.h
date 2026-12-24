@@ -93,8 +93,11 @@ class Lsp {
 
   bool should_emit_semantic_tokens() const { return should_emit_semantic_tokens_; }
   void set_should_emit_semantic_tokens(bool value) { should_emit_semantic_tokens_ = value; }
-  void emit_semantic_tokens(Module* module, const char* path, SourceManager* manager) {
-    emit_tokens(module, path, manager, protocol());
+  void emit_semantic_tokens(Module* module,
+                            const char* path,
+                            SourceManager* manager,
+                            UnorderedMap<ir::Node*, ast::Node*>* ir_to_ast_map) {
+    emit_tokens(module, path, manager, ir_to_ast_map, protocol());
   }
 
  private:
