@@ -4,10 +4,10 @@ As check failed: null is not a ServiceResource.
   2: ServiceManager_.<lambda>  <sdk>/system/services.toit:728:15
   3: RpcRequest_.call.<block>  <sdk>/rpc/broker.toit:117:27
   4: RpcRequest_.call          <sdk>/rpc/broker.toit:115:3
-  5: RpcRequestQueue_.ensure-processing-task_.<lambda>.<block>.<block>.<block>.<block> <sdk>/rpc/broker.toit:276:29
+  5: RpcRequestQueue_.ensure-processing-task_.<lambda>.<block>.<block>.<block>.<block> <sdk>/rpc/broker.toit:278:29
   6: catch.<block>             <sdk>/core/exceptions.toit:78:10
   7: catch                     <sdk>/core/exceptions.toit:72:1
-  8: RpcRequestQueue_.ensure-processing-task_.<lambda>.<block>.<block>.<block> <sdk>/rpc/broker.toit:276:17
+  8: RpcRequestQueue_.ensure-processing-task_.<lambda>.<block>.<block>.<block> <sdk>/rpc/broker.toit:278:17
   9: RpcRequestQueue_.ensure-processing-task_.<lambda>.<block>.<block> <sdk>/rpc/broker.toit:261:11
  10: RpcRequestQueue_.ensure-processing-task_.<lambda>.<block> <sdk>/rpc/broker.toit:260:9
  11: RpcRequestQueue_.ensure-processing-task_.<lambda> <sdk>/rpc/broker.toit:255:85
