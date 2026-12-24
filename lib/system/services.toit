@@ -488,9 +488,14 @@ class ServiceProvider:
     if not _manager_: return
     // This often happens in a canceled task, or after a timeout. If the services stay
     // registered, then others still find them, and this process doesn't terminate.
-    ServiceClient.close-do_:
-      _clients_.to-list.do: _manager_.close it  // A copy: $_close_ removes from the set.
-      if _manager_: _uninstall_
+    try:
+      ServiceClient.close-do_:
+        _clients_.to-list.do: _manager_.close it  // A copy: $_close_ removes from the set.
+    finally:
+      // Closing the clients might have used up the time, for example because a modem
+      // has to be powered off.
+      ServiceClient.close-do_:
+        if _manager_: _uninstall_
 
   pid --client/int -> int?:
     if not _manager_: return null

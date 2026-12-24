@@ -24,6 +24,8 @@ SELECTOR-2 ::= services.ServiceSelector
 class Provider extends services.ServiceProvider implements services.ServiceHandler:
   client-count/int := 0
   resource-count/int := 0
+  /** The time it takes to close a resource. For example a network that has to say goodbye. */
+  close-ms/int := 100
 
   constructor:
     super "test/interrupted-cleanup" --major=0 --minor=1
@@ -44,8 +46,7 @@ class Resource extends services.ServiceResource:
     super provider_ client
 
   on-closed -> none:
-    // For example a network that has to say goodbye.
-    sleep --ms=100
+    sleep --ms=provider_.close-ms
     provider_.resource-count--
 
 class Client extends services.ServiceClient:
@@ -58,6 +59,7 @@ class Proxy extends services.ServiceResourceProxy:
 main:
   test-uninstall-in-canceled-task
   test-uninstall-after-timeout
+  test-uninstall-with-slow-close
   test-interrupted-install
   test-client-death --close-client
   test-client-death --no-close-client
@@ -98,6 +100,21 @@ test-uninstall-after-timeout:
   exception := catch:
     with-timeout --ms=20:
       provider.install
+      try:
+        sleep --ms=10_000
+      finally:
+        provider.uninstall
+  expect-equals DEADLINE-EXCEEDED-ERROR exception
+  expect-installable provider
+
+/** Closing the resources takes longer than the time that is left after a timeout. */
+test-uninstall-with-slow-close:
+  provider := Provider
+  provider.close-ms = 5_500
+  exception := catch:
+    with-timeout --ms=100:
+      provider.install
+      ((Client).open as Client).create
       try:
         sleep --ms=10_000
       finally:
