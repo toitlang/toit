@@ -598,7 +598,17 @@ class Session:
         // Unencrypted, so we use the message header to determine size, which
         // enables us to reassemble messages fragmented across multiple
         // records, something MbedTLS can't do alone.
-        reader_.ensure-buffered 4  // 4 byte handshake message header.
+        // The 4 byte handshake message header can be fragmented as well. Move
+        // its first bytes into the next record until it is complete.
+        while header.length < 4:
+          start := reader_.read-bytes header.length
+          next := RecordHeader_ (reader_.read-bytes RECORD-HEADER-SIZE_)
+          if next.type != content-type: throw "Unexpected content type in continued record"
+          if next.length > 0x4000: throw "PROTOCOL_ERROR"
+          next.length += start.size
+          reader_.unget start
+          header = next
+        reader_.ensure-buffered 4
         // Big endian 24 bit handshake message size.
         remaining-message-bytes = (reader_.peek-byte 1) << 16
         remaining-message-bytes += (reader_.peek-byte 2) << 8
