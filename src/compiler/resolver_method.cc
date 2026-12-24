@@ -3995,11 +3995,13 @@ ir::Expression* MethodResolver::_assign_instance_member(ast::Binary* node,
   ir::Expression* ir_value;
   if (is_compound) {
     auto no_args = List<ir::Expression*>();
-    auto old_value = store_old(
-        zone_new<ir::CallVirtual>(create_receiver(),
-                             CallShape::for_instance_call_no_named(no_args),
-                             no_args,
-                             node->selection_range()));
+    auto getter_call = zone_new<ir::CallVirtual>(create_receiver(),
+                                             CallShape::for_instance_call_no_named(no_args),
+                                             no_args,
+                                             node->selection_range());
+    // Same as for the setter below.
+    (*ir_to_ast_map_)[getter_call] = node->left();
+    auto old_value = store_old(getter_call);
     ir_value = _binary_operator(node, old_value);
     if (ir_value->is_block()) {
       report_error(node->right(), "Can't assign block to instance member");

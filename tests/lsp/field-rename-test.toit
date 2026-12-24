@@ -8,7 +8,7 @@ class Container:
 /*
   @ def
   ^
-  [def, getter, call]
+  [def, getter, increment, call]
 */
 
   read-it -> int:
@@ -16,8 +16,12 @@ class Container:
 /*
            @ getter
            ^
-  [def, getter, call]
+  [def, getter, increment, call]
 */
+
+  increment:
+    my-field++
+/*  @ increment */
 
 main:
   c := Container
