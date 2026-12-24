@@ -140,7 +140,7 @@ class ChunkPool_:
     return Chunk_ (ByteArray CHUNK-SIZE)
 
   give chunk/Chunk_ -> none:
-    if not chunk.pooled or free-count_ >= limit_: return
+    if free-count_ >= limit_: return
     chunk.next = free_
     free_ = chunk
     free-count_++
@@ -158,17 +158,28 @@ Only buffered bytes occupy chunks, so an idle connection holds no buffer
   memory and nothing is preallocated per connection.
 */
 class ChunkQueue_:
+  /** The approximate size of the objects around an owned array. */
+  static OWNED-OVERHEAD ::= 32
+
   capacity/int := ?
   pool_/ChunkPool_
   head-chunk_/Chunk_? := null
   tail-chunk_/Chunk_? := null
   head_/int := 0  // Bytes of the first chunk already consumed.
   size/int := 0
+  owned-overhead_/int := 0
 
   constructor .capacity .pool_:
 
-  // A lower send limit can temporarily leave more bytes queued than fit.
-  free -> int: return max 0 (capacity - size)
+  /**
+  The number of bytes that fit.
+
+  The overhead of owned arrays counts as well. Otherwise, thousands of
+    writes of a few bytes would fit, and need many times $capacity.
+  */
+  free -> int:
+    // A lower send limit can temporarily leave more bytes queued than fit.
+    return max 0 (capacity - size - owned-overhead_)
 
   /** Returns a chunk with room at the tail, appending a fresh one if needed. */
   tail_ -> Chunk_:
@@ -215,6 +226,7 @@ class ChunkQueue_:
     else: head-chunk_ = chunk
     tail-chunk_ = chunk
     size += bytes.size
+    owned-overhead_ += OWNED-OVERHEAD
 
   /** Drops $count bytes from the front. */
   consume count/int -> none:
@@ -236,7 +248,8 @@ class ChunkQueue_:
     if not head-chunk_: tail-chunk_ = null
     head_ = 0
     first.next = null
-    pool_.give first
+    if first.pooled: pool_.give first
+    else: owned-overhead_ -= OWNED-OVERHEAD
 
   /** Copies $count bytes from logical $offset into $target at $at. */
   copy-to target/ByteArray at/int offset/int count/int -> none:
@@ -268,7 +281,7 @@ class ChunkQueue_:
   take max-size/int --transfer/bool=false -> ByteArray:
     count := size < max-size ? size : max-size
     first := head-chunk_
-    if not transfer and first and head_ == 0 and count == first.bytes.size:
+    if not transfer and first and first.pooled and head_ == 0 and count == first.bytes.size:
       // Hand a whole segment directly to the reader. Do not recycle it.
       head-chunk_ = first.next
       if not head-chunk_: tail-chunk_ = null
@@ -392,7 +405,8 @@ class TcpConnection:
   pending-fin_/bool := false
   fin-sequence_/int? := null
   no-delay_/bool := false
-  writer-blocked_/bool := false
+  // The size of the smallest write that waits for space; 0 when no writer waits.
+  blocked-write-size_/int := 0
   recovery-end_/int := 0
   retransmit-deadline-us_/int? := null
   persist-deadline-us_/int? := null
@@ -457,9 +471,7 @@ class TcpConnection:
   update-buffer-limits_ now-us/int effects/Effects -> none:
     old := send-queue_.capacity
     send-queue_.capacity = min policy.send-capacity stack_.tcp-buffer-limit_
-    if writer-blocked_ and send-queue_.capacity > old and send-free-bytes > 0:
-      writer-blocked_ = false
-      effects.tcp-writable this
+    if send-queue_.capacity > old: wake-writer_ effects
     target := receive-target_
     if target <= receive-queue_.capacity: return
     receive-queue_.capacity = target
@@ -568,26 +580,47 @@ class TcpConnection:
     free := send-queue_.free
     if free < count: count = free
     if count == 0:
-      writer-blocked_ = true
+      block-writer_ 1
       return 0
     send-queue_.append data from (from + count)
     send-pending_ now-us effects
     return count
 
   /**
-  Queues all of $data without copying when it fits the send buffer and
-    returns true; the caller must not touch $data afterwards. Returns false,
-    registering the writer as blocked, when it does not fit.
+  Queues $data without copying and returns its size; the caller must not
+    touch $data afterwards. Returns 0, registering the writer as blocked,
+    when there is not enough space.
+
+  Filling a small gap with a prefix would cost a copy, a small segment, and
+    another call for the rest. The writer waits instead until all of $data
+    fits, or until half of the buffer is free. In the latter case the queue
+    exceeds its capacity by at most half: $data exists anyway while its
+    writer waits. Only data that is larger than the whole buffer is split.
   */
-  write-owned data/ByteArray now-us/int effects/Effects -> bool:
+  write-owned data/ByteArray now-us/int effects/Effects -> int:
     if state != STATE-ESTABLISHED and state != STATE-CLOSE-WAIT: throw "NOT_CONNECTED"
     if pending-fin_ or fin-sequence_: throw "WRITE_CLOSED"
-    if send-queue_.free < data.size:
-      writer-blocked_ = true
-      return false
+    count := data.size
+    if not has-space-for_ count:
+      block-writer_ count
+      return 0
+    if count > send-queue_.capacity: return write data 0 count now-us effects
     send-queue_.append-owned data
     send-pending_ now-us effects
-    return true
+    return count
+
+  has-space-for_ count/int -> bool:
+    free := send-queue_.free
+    return free >= count or 2 * free >= send-queue_.capacity
+
+  block-writer_ count/int -> none:
+    if blocked-write-size_ == 0 or count < blocked-write-size_: blocked-write-size_ = count
+
+  /** Wakes the blocked writers when one of them can continue. */
+  wake-writer_ effects/Effects -> none:
+    if blocked-write-size_ == 0 or not has-space-for_ blocked-write-size_: return
+    blocked-write-size_ = 0
+    effects.tcp-writable this
 
   /** Returns up to $max-size unread bytes, an empty array at EOF, or null when nothing is available. */
   read --max-size/int=1460 now-us/int effects/Effects -> ByteArray?:
@@ -931,10 +964,12 @@ class TcpConnection:
         retransmit_ flight now-us
     else:
       congestion_.acknowledge payload-acknowledged
-    if payload-acknowledged > 0 and (writer-blocked_ or effects.notify-write-progress):
-      writable := send-free-bytes > 0
-      if writable: writer-blocked_ = false
-      if writable or effects.notify-write-progress: effects.tcp-writable this
+    if payload-acknowledged > 0:
+      if effects.notify-write-progress:
+        blocked-write-size_ = 0
+        effects.tcp-writable this
+      else:
+        wake-writer_ effects
     retransmit-deadline-us_ = flights_.size == 0 ? null : now-us + rto_.rto-us
     if fin-sequence_ and serial.less fin-sequence_ acknowledgment:
       fin-acknowledged_ now-us effects

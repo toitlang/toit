@@ -1501,12 +1501,12 @@ class Stack:
     finish-tcp_ connection now-us effects
     return count
 
-  /** Queues $data without copying; see $TcpConnection.write-owned. */
-  tcp-write-owned connection/TcpConnection data/ByteArray now-us/int effects/Effects -> bool:
+  /** Queues $data without copying if possible; see $TcpConnection.write-owned. */
+  tcp-write-owned connection/TcpConnection data/ByteArray now-us/int effects/Effects -> int:
     connection.effects_ = effects
-    result := connection.write-owned data now-us effects
+    count := connection.write-owned data now-us effects
     finish-tcp_ connection now-us effects
-    return result
+    return count
 
   tcp-read connection/TcpConnection now-us/int effects/Effects --max-size/int=1460 -> ByteArray?:
     connection.effects_ = effects

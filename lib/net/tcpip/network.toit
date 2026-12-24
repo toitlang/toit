@@ -654,20 +654,16 @@ class TcpSocket_ extends Object with io.CloseableInMixin io.CloseableOutMixin
     return try-write_ data from to
 
   /**
-  Writes an RPC argument owned by the socket. Keeps the array until the
-    bytes are acknowledged when it fits, or copies a prefix for a partial write.
+  Writes an RPC argument owned by the socket. Waits until the connection
+    can keep the whole array. Only an array that is larger than the send
+    buffer is written partially.
   */
   write-owned data/ByteArray -> int:
     if data.size == 0: return 0
     while true:
       connection := connection_
       written := network_.reactor_.command: | stack/Stack now/int effects/Effects |
-        // Check under the reactor lock on every wakeup. A full queue
-        // registers the writer and may have room for the whole array later.
-        free := connection.send-free-bytes
-        accepted := 0 < free < data.size
-            ? (stack.tcp-write connection data now effects --to=free)
-            : ((stack.tcp-write-owned connection data now effects) ? data.size : 0)
+        accepted := stack.tcp-write-owned connection data now effects
         if accepted == 0: signal_.clear-writable
         accepted
       if written > 0: return written
