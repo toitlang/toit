@@ -385,8 +385,19 @@ PRIMITIVE(stat) {
   success = GetFileInformationByHandleEx(handle, FileStandardInfo, &standard_info, sizeof(standard_info));
   if (!success) WINDOWS_ERROR;
 
-  int type;
+  bool is_link = false;
   if (!follow_links && (file_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+    // Not every reparse point is a link. For example, OneDrive uses them for
+    // normal files and directories. The tag says whether the entry stands for
+    // another one, like symbolic links and junctions do.
+    FILE_ATTRIBUTE_TAG_INFO tag_info;
+    success = GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag_info, sizeof(tag_info));
+    if (!success) WINDOWS_ERROR;
+    is_link = IsReparseTagNameSurrogate(tag_info.ReparseTag);
+  }
+
+  int type;
+  if (is_link) {
     if (standard_info.Directory) {
       type = UNIX_DIRECTORY_SYMBOLIC_LINK;
     } else {
