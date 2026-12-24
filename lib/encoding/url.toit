@@ -115,6 +115,7 @@ class QueryString:
   /**
   The resource of the input given to $QueryString.parse.
   The resource is the part of the URL that is before the first '?' character.
+  It is decoded. For example, a '%20' is replaced by a space.
   May be the empty string if the input starts with a '?'.
   */
   resource/string
@@ -139,7 +140,7 @@ class QueryString:
     the resource parts and the fragment part as part of the parsing.
 
   The resource parts (scheme, authority, and path) and the fragment part
-    are left unparsed, so $QueryString.parse supports partial URLs, like
+    are decoded, but not parsed any further, so $QueryString.parse supports partial URLs, like
     the ones where the the scheme and authority have been stripped.
   */
   static parse input/string -> QueryString:

@@ -609,6 +609,10 @@ abstract class ServiceResourceProxy:
   /**
   The $on-notified_ method is called asynchronously when the remote resource
     has been notified through a call to $ServiceResource.notify_.
+
+  Each notification is handled in its own task. If this method waits for something
+    that doesn't happen, like a free slot in a full channel, then the tasks of
+    later notifications pile up and use more and more memory.
   */
   on-notified_ notification/any -> none:
     // Override in subclasses.
