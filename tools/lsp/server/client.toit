@@ -413,19 +413,23 @@ class LspClient:
   /**
   Requests the code actions for the given $diagnostics (as received from
     the server) of the document at the given $path.
+
+  If $only is given, it is the list of action kinds the client is
+    interested in.
   */
-  send-code-action-request --path/string diagnostics/List -> any:
+  send-code-action-request --path/string diagnostics/List --only/List?=null -> any:
     range := diagnostics.is-empty
         ? { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }
         : diagnostics.first["range"]
+    context := { "diagnostics": diagnostics }
+    // An empty list is sent as such.
+    if only != null: context["only"] = only
     result := connection_.request "textDocument/codeAction" {
       "textDocument": {
         "uri": to-uri path
       },
       "range": range,
-      "context": {
-        "diagnostics": diagnostics,
-      },
+      "context": context,
     }
     if always-wait-for-idle: wait-for-idle
     return result
