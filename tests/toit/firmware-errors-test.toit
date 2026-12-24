@@ -62,6 +62,30 @@ main args:
     expect-error.call "Failed to open" (to-image + [missing])
     expect-error.call "Failed to open" (to-image + ["--assets", missing, snapshot])
 
+    // Incomplete snapshots, for example after an aborted copy.
+    content := file.read-contents snapshot
+    cut := "$tmp-dir/cut.snapshot"
+    [100, content.size / 2, content.size - 1].do: | size/int |
+      file.write-contents --path=cut content[..size]
+      expect-error.call "is damaged" (firmware + ["container", "install", "app", cut])
+      expect-error.call "is damaged" (to-image + [cut])
+
+    ["list", "get", "remove"].do: | command/string |
+      arguments := command == "list" ? [] : (command == "get" ? ["-o", out, "x"] : ["x"])
+      expect-error.call "Not a valid assets file" (["assets", "-e", garbage, command] + arguments)
+
+    expect-warning := : | text/string arguments/List |
+      result/ForkResult := toit-exe.fork (["tool"] + arguments)
+      output := result.stdout + result.stderr
+      if result.exit-code != 0 or not output.contains text:
+        throw "Expected '$text' for $arguments, but got exit code $result.exit-code and:\n$output"
+
+    expect-warning.call "doesn't have a container 'nope'"
+        firmware + ["container", "uninstall", "nope"]
+    assets := "$tmp-dir/assets"
+    toit-exe.backticks ["tool", "assets", "-e", assets, "create"]
+    expect-warning.call "No such asset" ["assets", "-e", assets, "remove", "nope"]
+
     // The envelope is still usable.
     toit-exe.backticks (["tool"] + firmware + ["container", "install", "app", snapshot])
     expect ((toit-exe.backticks (["tool"] + firmware + ["show"])).contains "app")

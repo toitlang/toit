@@ -131,6 +131,15 @@ is-snapshot-bundle bits/ByteArray -> bool:
   catch: return SnapshotBundle.is-bundle-content bits
   return false
 
+/**
+Decodes the snapshot $content of the file $path.
+Aborts if the file is damaged, for example because it is incomplete.
+*/
+decode-snapshot-bundle content/ByteArray --path/string --ui/cli.Ui -> SnapshotBundle:
+  exception := catch: return SnapshotBundle path content
+  ui.abort "The snapshot '$path' is damaged ($exception)."
+  unreachable
+
 pad bits/ByteArray alignment/int -> ByteArray:
   size := bits.size
   padded-size := round-up size alignment
@@ -548,7 +557,7 @@ container-install invocation/cli.Invocation -> none:
 
   update-envelope invocation: | envelope/Envelope |
     if is-snapshot:
-      bundle := SnapshotBundle name image-data
+      bundle := decode-snapshot-bundle image-data --path=image-path --ui=ui
       if not bundle.has-source-map:
         ui.abort "Cannot install '$image-path', because it was compiled with '--strip'."
       if bundle.sdk-version != envelope.sdk-version:
@@ -590,8 +599,11 @@ container-extract invocation/cli.Invocation -> none:
   write-file invocation["output"] --ui=ui: it.write entry
 
 container-uninstall invocation/cli.Invocation -> none:
+  ui := invocation.cli.ui
   name := get-container-name invocation
   update-envelope invocation: | envelope/Envelope |
+    if not envelope.entries.contains name:
+      ui.emit --warning "The envelope doesn't have a container '$name'."
     envelope.entries.remove name
     envelope.entries.remove "+$name"
 
@@ -1390,6 +1402,14 @@ build-esp32-image invocation/cli.Invocation envelope/Envelope --config-encoded/B
   if firmware-bin.size > app-partition.size:
     ui.abort "Firmware is too big to fit in designated partition ($firmware-bin.size > $app-partition.size)"
   partitions[app-partition-offset] = firmware-bin
+
+  // The device alternates between the OTA partitions when it is updated.
+  partition-table.partitions.do: | partition/Partition |
+    is-ota := partition.type == Partition.TYPE-APP and
+        PartitionTable.PARTITION-SUBTYPE-APP-OTA-0 <= partition.subtype < PartitionTable.PARTITION-SUBTYPE-APP-TEST
+    if is-ota and firmware-bin.size > partition.size:
+      ui.emit --warning
+          "Partition '$partition.name' is too small for this firmware ($firmware-bin.size > $partition.size). The device can't be updated to a firmware of this size."
 
   chip := binary.chip-name
   write.call partitions chip flashing

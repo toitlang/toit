@@ -168,8 +168,11 @@ remove-cmd -> cli.Command:
       --run=:: remove-asset it
 
 remove-asset invocation/cli.Invocation -> none:
+  ui := invocation.cli.ui
   name := invocation["name"]
   update-assets invocation: | entries/Map |
+    if not entries.contains name:
+      ui.emit --warning "No such asset: $name"
     entries.remove name
 
 list-cmd -> cli.Command:
@@ -213,7 +216,9 @@ update-assets invocation/cli.Invocation [block] -> none:
 
 load-assets path/string --ui/cli.Ui -> Map:
   bytes := read-file path --ui=ui
-  return assets.decode bytes
+  exception := catch: return assets.decode bytes
+  ui.abort "Not a valid assets file: '$path' ($exception)."
+  unreachable
 
 store-assets path/string entries/Map --ui/cli.Ui -> none:
   bytes := assets.encode entries
