@@ -386,8 +386,7 @@ PRIMITIVE(receive) {
 
   memcpy(ByteArray::Bytes(array).address(), udp_resource->read_buffer(), udp_resource->read_count());
 
-  if (!udp_resource->issue_read_request()) WINDOWS_ERROR;
-
+  Object* result = array;
   if (is_array(output)) {
     Array* out = Array::cast(output);
     if (out->length() != 3) FAIL(INVALID_ARGUMENT);
@@ -396,10 +395,14 @@ PRIMITIVE(receive) {
     memcpy(ByteArray::Bytes(address).address(), read_peer_address.address(), read_peer_address.address_length());
     out->at_put(1, address);
     out->at_put(2, Smi::from(read_peer_address.port()));
-    return out;
+    result = out;
   }
 
-  return array;
+  // The next datagram replaces the data and the address of this one. It may
+  // already have arrived, so everything must be copied before we ask for it.
+  if (!udp_resource->issue_read_request()) WINDOWS_ERROR;
+
+  return result;
 }
 
 static Object* get_address_or_error(SOCKET socket, Process* process) {
