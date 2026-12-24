@@ -366,7 +366,13 @@ class Task_ implements Task:
 
   // Suspends this task, which must be the running one, and returns when it
   // has been resumed and runs again.
-  suspend_ -> none:
+  //
+  // Returns whether this task was resumed by its own message processing while
+  // that kept a message (deferred-message_) and left the out-of-memory error
+  // to the other running tasks. The other tasks have then run once. A caller
+  // that has to wait again must take the error if a message is still kept,
+  // see __Monitor__.try-await_.
+  suspend_ -> bool:
     state_ = STATE-SUSPENDING
     while true:
       // With other running tasks, an out-of-memory error of the message
@@ -377,14 +383,23 @@ class Task_ implements Task:
       // catches it and waits again spin without letting them run.
       process-messages_ --out-of-memory-error=(identical this previous-running_)
       // Check if we got resumed through the message processing.
-      if state_ == STATE-RUNNING: return
+      if state_ == STATE-RUNNING:
+        if not deferred-message_ or identical this next-running_: return false
+        // Handling a message can resume tasks and still run out of memory:
+        // an RPC reply handler that leaves the monitor all callers wait in
+        // resumes them all, whether or not their replies have come. If this
+        // task returned without a transfer and had to wait again, the kept
+        // message would resume it again, and the tasks the error was left
+        // to would never run.
+        task-transfer-to_ next-running_ false
+        return true
       // If this task not the only task left, we unlink it from
       // the linked list of running tasks, mark it suspended and
       // transfer to the next running task.
       if not identical this previous-running_:
         state_ = STATE-SUSPENDED
         task-transfer-to_ unlink_ false
-        return
+        return false
       // This task is the only task left. We keep it in the
       // suspending state and tell the system to wake us up when
       // new messages arrive.

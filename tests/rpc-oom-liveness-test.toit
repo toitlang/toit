@@ -30,6 +30,10 @@ Cases:
 - a reply handled by another task than the caller, which gets the error;
 - a reply handled by a task that is ending (its error used to end the
   process);
+- a reply that several waiting tasks handle again and again (each attempt
+  resumes them all): one of them gets the error;
+- a reply that is kept while a task yields: the yield lets the task run that
+  brings the memory back;
 - a request lost at the provider, a process of its own whose task that
   processes the messages gets the error;
 - a request that ran out of memory after it was enqueued is answered once
@@ -120,6 +124,8 @@ client-main coordinator/int provider/int -> none:
 
   test-reply-other-task provider replies
   test-reply-ending-task provider replies
+  test-reply-waiting-tasks provider replies
+  test-reply-yielding-task provider replies
   test-request-provider provider
   test-request-after-enqueue provider
   rpc.invoke coordinator PROCEDURE-RESULT ["ok"]
@@ -177,6 +183,60 @@ test-reply-ending-task provider/int replies/FailingHandler -> none:
     while not task-has-messages_: null
   expect-equals "ending task" (call provider "ending task" --procedure=PROCEDURE-HELD-ECHO)
   expect-equals 1 replies.thrown
+  replies.thrown = 0
+
+/**
+All tasks wait for replies, and the handler of the first reply keeps running
+  out of memory after it left the monitor that the callers wait in, which
+  resumes them all. The memory only comes back when one of the tasks gets the
+  OUT_OF_MEMORY error.
+
+Each task used to leave the error to the others because they were running,
+  but they had only been resumed by the kept reply and waited like it. The
+  first of them handled the reply again forever. (Letting the others run is
+  not enough: they leave the error to each other, too.)
+*/
+test-reply-waiting-tasks provider/int replies/FailingHandler -> none:
+  CALLERS ::= 4
+  // Until a task gets the error.
+  replies.after = int.MAX
+  errors := 0
+  finished := monitor.Semaphore
+  CALLERS.repeat: | index |
+    task::
+      exception := catch:
+        expect-equals index (call provider index --procedure=PROCEDURE-HELD-ECHO)
+      if exception:
+        expect-equals "OUT_OF_MEMORY" exception
+        errors++
+        replies.after = 0
+      finished.up
+  // Runs when the callers have suspended. It ends when a reply has arrived, so
+  // it handles the first reply without getting the error, and leaves only
+  // tasks that wait.
+  task::
+    CALLERS.repeat: release provider
+    while not task-has-messages_: null
+  CALLERS.repeat: finished.down
+  expect errors >= 1
+  replies.thrown = 0
+
+/**
+A task yields while a reply is kept, and only another task can bring the
+  memory back. The yield must let that task run: an error thrown from it
+  instead would make a task that catches errors and goes on spin forever.
+*/
+test-reply-yielding-task provider/int replies/FailingHandler -> none:
+  replies.before = int.MAX
+  task::
+    release provider
+    while replies.thrown == 0: catch: yield
+    // Only runs if the yields below transfer to it.
+    task:: replies.before = 0
+    deadline := Time.monotonic-us + DEADLINE-MS * 1_000
+    while replies.before != 0 and Time.monotonic-us < deadline: catch: yield
+    expect-equals 0 replies.before
+  expect-equals "yield" (call provider "yield" --procedure=PROCEDURE-HELD-ECHO)
   replies.thrown = 0
 
 /**

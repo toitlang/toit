@@ -772,9 +772,18 @@ with a kept message can't go to sleep: the message is either handled or the
 process's tasks learn that it is out of memory. A task that yields or
 suspends while other tasks of its process run leaves the error to them (it
 is not thrown into it): a task that caught the error and waited again would
-otherwise spin without letting the tasks run that may free memory. A task
-that ends while other tasks of its process run doesn't end the process
-with the error (`Task_.evaluate_`). A task that ends while all the others
+otherwise spin without letting the tasks run that may free memory. A
+suspending task takes the error after all when the others can't: handling
+the kept message again can resume the task itself (a reply handler that
+leaves the monitor in which the callers wait resumes them all). It then lets
+the other running tasks run first, and if it has to wait again after that
+and a message is still kept, it gets `OUT_OF_MEMORY` (`Task_.suspend_`,
+`__Monitor__.try-await_`). Before, it suspended again at once, so the tasks
+it had left the error to never ran, and when all of them waited like it,
+none would have got the error: the process spun, without freeing memory
+(tests/rpc-reply-oom-tasks-test.toit, tests/rpc-oom-liveness-test.toit).
+A task that ends while other tasks of its process run doesn't end the
+process with the error (`Task_.evaluate_`). A task that ends while all the others
 are suspended processes the messages for them until one of them runs
 again; if a message is kept there, the error ends the process as an
 uncaught exception does (exit value 1, the trace names

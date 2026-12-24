@@ -143,7 +143,9 @@ A message that can't be handled for lack of memory is kept in
 
 Without $out-of-memory-error, it returns instead of throwing these errors
   (also the error of a message that can't be decoded): the task that yields
-  or suspends while other tasks run leaves them to those.
+  or suspends while other tasks run leaves them to those. A task that waits in
+  a monitor takes the error after all if the others have run and the message
+  is still kept, see Task_.suspend_.
 */
 process-messages_ --out-of-memory-error/bool=true:
   if is-processing-messages_: return

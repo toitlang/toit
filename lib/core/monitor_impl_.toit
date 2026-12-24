@@ -75,6 +75,9 @@ class __Monitor__:
     try:
       is-non-critical ::= self.critical-count_ == 0
       first := true
+      // Whether this task left an out-of-memory error of the message
+      // processing to the other running tasks (Task_.suspend_).
+      left-error := false
       while true:
         // Check for task cancelation and timeout.
         if is-non-critical and self.is-canceled_: throw CANCELED-ERROR
@@ -104,10 +107,15 @@ class __Monitor__:
           // to just block and wait for the next notification.
           if is-non-critical and self.is-canceled_: throw CANCELED-ERROR
           if deadline and Time.monotonic-us >= deadline: break
+          // The other tasks have run, but the message is still kept and this
+          // task has to wait again. The others may all be waiting like this
+          // one, resumed again and again by the kept message: then none of
+          // them would free memory, unless one gets the error.
+          if left-error and deferred-message_: throw "OUT_OF_MEMORY"
         // Wait until notified. When we get back the monitor might be owned by
         // someone else.
         if timer: timer.arm deadline
-        await_ self
+        left-error = await_ self
     finally:
       if timer: self.release-timer_ timer
       // After a timeout or a cancelation we don't own the monitor, and another
@@ -187,7 +195,8 @@ class __Monitor__:
       waiters-head_ = waiters-tail_ = self
     suspend_ self
 
-  await_ self:
+  // Returns the result of Task_.suspend_.
+  await_ self -> bool:
     // Add self to end of awaiters list.
     tail := await-tail_
     if tail:
@@ -195,7 +204,7 @@ class __Monitor__:
       await-tail_ = self
     else:
       await-head_ = await-tail_ = self
-    suspend_ self
+    return suspend_ self
 
   resume_ --state-changed/bool:
     // If the state changed, we first resume the tasks waiting to
@@ -221,12 +230,16 @@ class __Monitor__:
       waiter.next-blocked_ = null
       waiter = next
 
-  suspend_ self:
+  suspend_ self -> bool:
+    // Kept in a local, so that the try block completes without a non-local
+    // return.
+    left-error := false
     try:
       self.monitor_ = this
-      self.suspend_
+      left-error = self.suspend_
     finally:
       self.monitor_ = null
+    return left-error
 
   // The monitor object may have been registered as the 'object notifier'
   // for a timer operation. In that case, the $notify_ method will be called
