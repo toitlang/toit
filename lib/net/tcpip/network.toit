@@ -301,6 +301,7 @@ class Reactor_:
 
   start_ on-failure/Lambda -> none:
     link_.attach-wakeup wakeup_
+    stack_.memory.use-process-memory
     effects_.transmitter = :: | frame/ByteArray length/int |
       link_.try-transmit frame --length=length --generation=link-generation_
     task --background::

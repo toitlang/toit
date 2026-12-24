@@ -94,9 +94,11 @@ and TCP recovery after an ICMPv6 Packet Too Big message.
 
 ## Design rules
 
-- The core never allocates defensively against out-of-memory. A provider
-  that runs out of memory fails like any other process; the system restarts
-  it. Every transition is "allocate, then mutate, then emit effects".
+- The core doesn't handle failed allocations. A provider that runs out of
+  memory fails like any other process; the system restarts it. Every
+  transition is "allocate, then mutate, then emit effects". The core
+  therefore asks a guard (`memory-guard.toit`) before it takes memory that
+  it can do without, see "Many connections" below.
 - The raw Wi-Fi link lends one receive buffer at a time to the reactor.
   Parsing and checksums read that buffer directly. The reactor releases it
   after each frame, and the stack copies only the bytes it retains. Link
@@ -248,6 +250,24 @@ adaptive policy. Across both boards, the minimum sampled free memory was
 48.9 KiB and the smallest observed largest free block was 40 KiB. Both
 links transferred 256 KiB with checksum verification. The original link
 continued to work after closing the additional interfaces.
+
+### Many connections
+
+A new connection is refused if the memory doesn't suffice for it: `connect`
+throws `RESOURCE_EXHAUSTED`, and the SYN of a peer is dropped, so that the
+peer tries again. Beyond the first three, a connection needs 4 KiB for itself,
+4 KiB for each open connection (less what it has already buffered), and 12 KiB
+that stay free for garbage and the driver. The first three need 4, 8 and
+12 KiB of free memory. Before a connection is refused, garbage is collected,
+and connections are dropped that the application has closed but that still
+wait for the peer. The memory below the limit for the heap of the system
+process counts with 8 KiB more, because that limit already leaves memory for
+the driver and the applications.
+
+Data that the stack can do without isn't kept if less than 8 KiB would remain:
+TCP segments out of order or beyond the current share, fragments, looped-back
+packets, and all but the first datagram of a UDP socket and all but the first
+frame for an unresolved neighbor.
 
 ## VM pool for external buffers (classic ESP32, 2026-12-16)
 

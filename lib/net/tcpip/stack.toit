@@ -15,6 +15,7 @@ import .effects
 import .igmp show IgmpHost
 import .ipv4-reassembly show Ipv4Reassembler Ipv4ReassemblyPolicy
 import .ipv6-host show Ipv6Host
+import .memory-guard show MemoryGuard
 import .neighbors
 import .packet show PacketView
 import .tcp
@@ -90,6 +91,8 @@ class Stack:
   ipv4_/Ipv4Configuration? := null
   link-up_/bool := false
   deadlines_/DeadlineQueue := DeadlineQueue
+  /** Asked before the stack keeps more data or connections. */
+  memory/MemoryGuard ::= MemoryGuard
   neighbors_/NeighborCache
   reassembler_/Ipv4Reassembler
   reassembly-deadline_/DeadlineEntry := DeadlineEntry null
@@ -108,6 +111,16 @@ class Stack:
   /** The number of connections that can have full buffers at the same time. */
   static TCP-FULL-CONNECTIONS_ ::= 3
   static TCP-MINIMUM-BUFFER_ ::= 536
+  /**
+  The memory that a connection can still need after it is open: a segment and
+    a write that waits, the smallest queues, and the data of the application.
+  */
+  static TCP-CONNECTION-MEMORY_ ::= 4 * 1024
+  /**
+  Memory that must remain free besides that of the connections, for garbage of
+    all processes and for the frames of the driver.
+  */
+  static TCP-MEMORY-RESERVE_ ::= 12 * 1024
   static MAX-TIME-WAITS_ ::= 16
   // Bumped whenever the IPv4 configuration changes; invalidates route caches.
   configuration-generation_/int := 0
@@ -169,6 +182,7 @@ class Stack:
     tx-frame_ = ByteArray (mtu + ethernet.ETHERNET-HEADER-SIZE)
     ipv4_ = ipv4
     neighbors_ = NeighborCache neighbor-policy --hardware-address=this.hardware-address --deadlines=deadlines_
+        --memory=memory
     reassembler_ = Ipv4Reassembler --policy=reassembly-policy
     reassembly-deadline_.owner = this
     link-down-deadline_.owner = this
@@ -587,6 +601,7 @@ class Stack:
 
     quote/PacketView? := null
     if fragmented:
+      if not memory.take packet.payload.size now-us: return drop_ "out-of-memory"
       result := reassembler_.accept frame.payload now-us
       arm-reassembly-deadline_
       if result.status == "dropped": return drop_ (result.reason or "invalid-fragment")
@@ -777,7 +792,7 @@ class Stack:
           null
         if not endpoint.accepts source source-port: continue.do
         matched = true
-        if not endpoint.can-enqueue payload.size: continue.do
+        if not can-enqueue-udp_ endpoint payload.size now-us: continue.do
         received := UdpDatagram source.copy source-port destination.copy destination-port payload.copy
         deliver-udp_ endpoint received effects
         delivered = true
@@ -793,9 +808,14 @@ class Stack:
       message := icmp4.build-destination-unreachable (quote or packet.quote-for-error) --code=3
       reply-ipv4_ frame packet ipv4.PROTOCOL-ICMP message now-us effects
       return FrameResult.replied
-    if not endpoint.can-enqueue payload.size: return drop_ "udp-receive-queue-full"
+    if not can-enqueue-udp_ endpoint payload.size now-us: return drop_ "udp-receive-queue-full"
     deliver-udp_ endpoint (UdpDatagram source source-port destination destination-port payload.copy) effects
     return FrameResult.accepted
+
+  /** An endpoint can always keep one datagram. More need enough free memory. */
+  can-enqueue-udp_ endpoint/UdpEndpoint size/int now-us/int -> bool:
+    if not endpoint.can-enqueue size: return false
+    return endpoint.queued-datagrams == 0 or memory.take size now-us
 
   deliver-udp_ endpoint/UdpEndpoint datagram/UdpDatagram effects/Effects -> none:
     if endpoint.enqueue datagram: effects.udp-readable endpoint
@@ -827,12 +847,14 @@ class Stack:
     config := ipv4_
     return config and config.address
 
-  can-enqueue-loopback_ size/int -> bool:
-    return loopback-packets_.size < MAX-LOOPBACK-PACKETS_ and
-        size <= MAX-LOOPBACK-BYTES_ - loopback-bytes_
+  can-enqueue-loopback_ size/int now-us/int -> bool:
+    if loopback-packets_.size >= MAX-LOOPBACK-PACKETS_ or
+        size > MAX-LOOPBACK-BYTES_ - loopback-bytes_:
+      return false
+    return loopback-packets_.is-empty or memory.take size now-us
 
   enqueue-loopback_ packet/PacketView now-us/int -> bool:
-    if not (can-enqueue-loopback_ packet.size): return false
+    if not (can-enqueue-loopback_ packet.size now-us): return false
     queue-loopback_ packet.copy now-us
     return true
 
@@ -894,7 +916,7 @@ class Stack:
       if source and source != destination: return SendResult.rejected "no-route"
       size := payload.size + ipv4.MINIMUM-HEADER-SIZE
       if size > 0xffff: return SendResult.rejected "message-too-long"
-      if not (can-enqueue-loopback_ size): return SendResult.rejected "loopback-queue-full"
+      if not (can-enqueue-loopback_ size now-us): return SendResult.rejected "loopback-queue-full"
       packet := ipv4.build destination destination protocol (PacketView payload)
           --identification=next-identification_
           --ttl=ttl
@@ -1199,14 +1221,14 @@ class Stack:
     hops := ttl
     if igmp-wire.is-group key:
       hops = endpoint.multicast-ttl
-      if endpoint.multicast-loopback: loop-back-multicast_ endpoint address port data effects
+      if endpoint.multicast-loopback: loop-back-multicast_ endpoint address port data now-us effects
       if hops == 0: return SendResult.sent
     if not local and size > mtu:
       datagram := udp-wire.build source address endpoint.local-port port (PacketView data)
       return send-fragments_ source address ipv4.PROTOCOL-UDP datagram now-us effects --token=token --ttl=hops
     // Build directly in the reusable frame, or in the one packet that the
     // loopback queue will own. Never retain the caller's data.
-    if local and not (can-enqueue-loopback_ size): return SendResult.rejected "loopback-queue-full"
+    if local and not (can-enqueue-loopback_ size now-us): return SendResult.rejected "loopback-queue-full"
     buffer := local ? (ByteArray size) : tx-frame_
     offset := local ? 0 : IP-OFFSET_
     udp-wire.write buffer source address endpoint.local-port port (PacketView data)
@@ -1221,13 +1243,13 @@ class Stack:
       return SendResult.sent
     return transmit-frame_ address (TRANSPORT-OFFSET_ + length) now-us effects --token=token
 
-  loop-back-multicast_ sender/UdpEndpoint address/ByteArray port/int data/ByteArray effects/Effects -> none:
+  loop-back-multicast_ sender/UdpEndpoint address/ByteArray port/int data/ByteArray now-us/int effects/Effects -> none:
     group := address.size == 16 ? address : (ipv4-key address)
     source := address.size == 16 ? (ipv6_.source-for address) : ipv4_.address
     udp-endpoints_.do: | endpoint/UdpEndpoint |
       if endpoint.local-port != port or not endpoint.memberships_.contains group: continue.do
       if not endpoint.accepts source sender.local-port: continue.do
-      if not endpoint.can-enqueue data.size: continue.do
+      if not can-enqueue-udp_ endpoint data.size now-us: continue.do
       received := UdpDatagram source.copy sender.local-port address.copy port data.copy
       deliver-udp_ endpoint received effects
 
@@ -1341,6 +1363,40 @@ class Stack:
     if count <= TCP-FULL-CONNECTIONS_: return tcp-buffer-maximum_
     full := min tcp-buffer-maximum_ (max tcp-policy.send-capacity tcp-policy.receive-capacity)
     return min full (max TCP-MINIMUM-BUFFER_ (full * TCP-FULL-CONNECTIONS_ / count))
+
+  /**
+  Whether the memory suffices for another connection.
+
+  Connections are often opened long before they need their memory. The
+    memory that the others can still need is therefore subtracted. The first
+    $TCP-FULL-CONNECTIONS_ connections need less, so that small programs can
+    use almost all memory.
+  */
+  has-memory-for-connection_ now-us/int effects/Effects -> bool:
+    if not memory.probe: return true
+    count := 0
+    missing := 0
+    tcp-connections_.do: | connection/TcpConnection |
+      if not connection.reader-closed_:
+        count++
+        missing += max 0 (TCP-CONNECTION-MEMORY_ - connection.buffered-bytes_)
+    tcp-listeners_.do: | listener/TcpListener |
+      count += listener.half-open-count
+      missing += listener.half-open-count * TCP-CONNECTION-MEMORY_
+    size := count < TCP-FULL-CONNECTIONS_
+        ? (count + 1) * MemoryGuard.REQUIRED-RESERVE
+        : TCP-CONNECTION-MEMORY_ + missing + TCP-MEMORY-RESERVE_
+    return memory.has size now-us: release-closed-connections_ now-us effects
+
+  /**
+  Drops connections that the application has closed, and that only wait for a
+    peer that doesn't close its side, or doesn't accept the last data.
+  */
+  release-closed-connections_ now-us/int effects/Effects -> none:
+    stuck := tcp-connections_.filter: | connection/TcpConnection | connection.is-closed-and-stuck_
+    stuck.do: | connection/TcpConnection |
+      connection.enter-closed_ "closed" effects
+      finish-tcp_ connection now-us effects
 
   tcp-connection-count -> int: return tcp-connections_.size
   tcp-listener-count -> int: return tcp-listeners_.size
@@ -1486,6 +1542,7 @@ class Stack:
       local-port = select-ephemeral-port_: | candidate | not tcp-port-in-use_ candidate
     else if find-tcp-connection_ address port local-port --local-address=local-address:
       throw "ADDRESS_IN_USE"
+    if not has-memory-for-connection_ now-us effects: throw "RESOURCE_EXHAUSTED"
     share-tcp-buffers_ (tcp-connections_.size + 1) now-us effects
     connection := TcpConnection this policy local-address local-port address.copy port --local-mss=(local-mss_ address)
     iss := tcp-initial-sequence local-address local-port address port now-us
@@ -1655,6 +1712,8 @@ class Stack:
       if not ipv6_.source-for source: return drop_ "tcp-no-return-route"
     else if not (is-local-address_ source) and not (config.select-route source mtu):
       return drop_ "tcp-no-return-route"
+    // The peer sends its request again after a second.
+    if not has-memory-for-connection_ now-us effects: return drop_ "out-of-memory"
     if not listener.can-admit:
       return send-cookie_ listener local-address source source-hardware segment now-us effects
     iss := tcp-initial-sequence local-address listener.local-port source segment.source-port now-us
@@ -1726,6 +1785,7 @@ class Stack:
         now-us
     if not validation.valid: return drop_ "tcp-cookie-invalid"
     if listener.pending-count >= listener.policy.backlog: return drop_ "tcp-listener-full"
+    if not has-memory-for-connection_ now-us effects: return drop_ "out-of-memory"
     entry := TcpSynEntry_ listener local remote segment.source-port
         validation.initial-sequence
         validation.remote-initial-sequence

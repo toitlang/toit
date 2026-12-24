@@ -6,6 +6,7 @@
 // of lwIP. Select it with CONFIG_TOIT_SYSTEM_SOURCE; see
 // toolchains/idf/sdkconfig.tcpip.defaults.
 
+import net.tcpip.memory-guard show heap-limit_
 import system
 
 import .boot show SystemImage
@@ -42,6 +43,7 @@ main:
 boot-system [install-providers]:
   limit := system-heap-limit
   set-max-heap-size_ limit
+  heap-limit_ = limit
   set-gc-target_ WifiBudget_.NORMAL.gc-target
   registry ::= FlashRegistry.scan
   service-manager ::= SystemServiceManager
