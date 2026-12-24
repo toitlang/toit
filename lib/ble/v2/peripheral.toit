@@ -374,9 +374,19 @@ class Peripheral:
     this waits for one of them to leave first.
   */
   accept -> Connection:
+    return accept_: null
+
+  /**
+  Variant of $accept.
+
+  Calls $on-waiting whenever the setup is done, and only a central is missing:
+    one that connects, or one that leaves and frees its slot.
+  */
+  accept_ [on-waiting] -> Connection:
     while true:
       if closed_: throw "BLE_CLOSED"
       if max-connections_ and links_.size >= max-connections_:
+        on-waiting.call
         signal := ended-signal_
         catch: with-timeout --ms=1_000: signal.get
         continue
@@ -391,12 +401,14 @@ class Peripheral:
         if session: catch: session.close
         if error != "GATT_SERVICE_BUSY": throw error
         // Every slot serves a central; try again when one leaves.
+        on-waiting.call
         signal := ended-signal_
         catch: with-timeout --ms=1_000: signal.get
         continue
       peer/List? := null
       waiting_ = session
       try:
+        on-waiting.call
         error = catch: peer = session.peer
       finally:
         waiting_ = null
