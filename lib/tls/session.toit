@@ -280,6 +280,11 @@ class Session:
       tls_ = tls
       handshake_ tls-state --session-state=session-state
 
+      // Without a symmetric session we need the resources until $close is called.
+      // Adding the finalizer allocates. If that failed during the cleanup below, then
+      // the tasks that wait for the handshake would never be notified.
+      if not symmetric-session_: add-finalizer this:: close
+
     finally: | is-exception exception |
       // If the task that is doing the handshake gets canceled,
       // we have to be careful and clean up anyway.
@@ -305,7 +310,6 @@ class Session:
           // Delay the closing of the TLS group and resource
           // until $close is called.
           tls-group_ = tls-group
-          add-finalizer this:: close
 
         // Mark the handshake as no longer in progress and
         // send back any exception to whoever may be waiting
