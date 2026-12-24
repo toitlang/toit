@@ -462,6 +462,13 @@ class LspClient:
     if always-wait-for-idle: wait-for-idle
     return result
 
+  send-workspace-symbol-request query/string -> any:
+    result := connection_.request "workspace/symbol" {
+      "query": query,
+    }
+    if always-wait-for-idle: wait-for-idle
+    return result
+
   send-semantic-tokens-request --path/string -> any:
     return send-semantic-tokens-request --uri=(to-uri path)
 

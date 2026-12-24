@@ -124,6 +124,10 @@ test-projects client/LspClient:
     client.send-did-change --path=b-path "// Comment.\n$files["b/src/b.toit"]"
     hover := client.send-hover-request --path=main-path 2 5
     expect (hover["contents"]["value"].contains "first x/int")
+    symbols := client.send-workspace-symbol-request "second"
+    symbols = symbols.filter: it["location"]["uri"] == (client.to-uri b-path)
+    expect-equals 1 symbols.size
+    expect-equals 3 symbols[0]["location"]["range"]["start"]["line"]
 
 /** Tests that files that don't exist anymore don't block a rename. */
 test-deleted client/LspClient:

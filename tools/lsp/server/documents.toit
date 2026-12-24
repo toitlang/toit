@@ -247,6 +247,10 @@ class AnalyzedDocuments:
   get --uri/string -> AnalyzedDocument?: return documents_.get uri
   get --path/string -> AnalyzedDocument?: return get --uri=(translator.to-uri path)
 
+  /** Calls the given $block with the URI and the $AnalyzedDocument of each document. */
+  do [block] -> none:
+    documents_.do block
+
   /**
   Extracts the summaries of the documents.
   Returns a map from document URI to the summary (of type $Module).

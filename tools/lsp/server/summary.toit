@@ -308,6 +308,11 @@ class Class implements ToplevelElement:
   is-interface -> bool: return kind == KIND-INTERFACE
   is-mixin -> bool: return kind == KIND-MIXIN
 
+  /** The $lsp.SymbolKind of this class. */
+  lsp-symbol-kind -> int:
+    // Mixins count as class.
+    return kind == KIND-INTERFACE ? lsp.SymbolKind.INTERFACE : lsp.SymbolKind.CLASS
+
   to-lsp-document-symbol lines/Lines -> lsp.DocumentSymbol:
     children := []
 
@@ -322,7 +327,7 @@ class Class implements ToplevelElement:
     fields.do: children.add (it.to-lsp-document-symbol lines)
     return lsp.DocumentSymbol
         --name=safe-name_ name
-        --kind= kind == KIND-INTERFACE ? lsp.SymbolKind.INTERFACE : lsp.SymbolKind.CLASS  // Mixins count as class.
+        --kind=lsp-symbol-kind
         --range=outline-range.to-lsp-range lines
         --selection-range=range.to-lsp-range lines
         --children=children
@@ -357,15 +362,16 @@ class Method implements ClassMember ToplevelElement:
   constructor --.name --.range --.outline-range --.toplevel-id --.kind --.parameters
       --.return-type --.is-abstract --.is-synthetic --.is-deprecated --.toitdoc:
 
-  to-lsp-document-symbol lines/Lines -> lsp.DocumentSymbol:
-    lsp-kind := -1
-    if kind == INSTANCE-KIND:         lsp-kind = lsp.SymbolKind.METHOD
-    else if kind == GLOBAL-FUN-KIND:  lsp-kind = lsp.SymbolKind.FUNCTION
-    else if kind == GLOBAL-KIND:      lsp-kind = lsp.SymbolKind.VARIABLE
-    else if kind == CONSTRUCTOR-KIND: lsp-kind = lsp.SymbolKind.CONSTRUCTOR
-    else if kind == FACTORY-KIND:     lsp-kind = lsp.SymbolKind.CONSTRUCTOR
-    else: throw "Unexpected method kind: $kind"
+  /** The $lsp.SymbolKind of this method. */
+  lsp-symbol-kind -> int:
+    if kind == INSTANCE-KIND:    return lsp.SymbolKind.METHOD
+    if kind == GLOBAL-FUN-KIND:  return lsp.SymbolKind.FUNCTION
+    if kind == GLOBAL-KIND:      return lsp.SymbolKind.VARIABLE
+    if kind == CONSTRUCTOR-KIND: return lsp.SymbolKind.CONSTRUCTOR
+    if kind == FACTORY-KIND:     return lsp.SymbolKind.CONSTRUCTOR
+    throw "Unexpected method kind: $kind"
 
+  to-lsp-document-symbol lines/Lines -> lsp.DocumentSymbol:
     details := ""
     if kind != GLOBAL-KIND:
       parameter-details := parameters.map:
@@ -379,7 +385,7 @@ class Method implements ClassMember ToplevelElement:
     return lsp.DocumentSymbol
         --name=safe-name_ name
         --detail=details
-        --kind=lsp-kind
+        --kind=lsp-symbol-kind
         --range=outline-range.to-lsp-range lines
         --selection-range=range.to-lsp-range lines
 
@@ -794,9 +800,15 @@ class Lines:
 
   constructor text/string:
     offsets_.add 0
-    text.size.repeat:
-      c := text.at it --raw
-      if c == '\n': offsets_.add (it + 1)
+    // Searching with the primitive of the byte array is much faster than
+    // looking at each character. Requests like the workspace-symbol search
+    // need the lines of many big files.
+    bytes := text.to-byte-array
+    index := 0
+    while true:
+      index = bytes.index-of '\n' --from=index
+      if index < 0: break
+      offsets_.add ++index
     offsets_.add text.size
 
   lsp-position-for-offset offset/int -> lsp.Position:
