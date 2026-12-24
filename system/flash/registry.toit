@@ -39,6 +39,9 @@ class FlashRegistry:
   // Reserves a region in the flash.
   reserve size/int --attempt-rescan=true -> FlashReservation?:
     size = (size + FLASH-REGISTRY-PAGE-SIZE - 1) & (-FLASH-REGISTRY-PAGE-SIZE)
+    // A negative size would match any hole and make it grow into the allocation
+    // in front of it. Rounding up can overflow, so check the rounded size.
+    if size <= 0: throw "INVALID_ARGUMENT"
     holes := holes_.filter: it.size >= size
     if holes.is-empty:
       if not attempt-rescan: return null
