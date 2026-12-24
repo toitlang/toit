@@ -118,12 +118,14 @@ monitor RpcSynchronizer_:
         if is-exception and is-sent:
           // Set first, since telling the other side can run out of memory, too.
           if interruptible-call: call.is-interrupted = true
-          if not interruptible-call or identical EMPTY call.result:
-            process-send_ pid SYSTEM-RPC-CANCEL_ [ id ]
-          if interruptible-call:
+          if interruptible-call and identical EMPTY call.result:
+            // Tell the other side that we still take the result.
+            process-send_ pid SYSTEM-RPC-CANCEL_ [ id, true ]
             deadline := Time.monotonic-us + CANCEL-TIMEOUT-US_
             critical-do --no-respect-deadline:
               try-await --deadline=deadline: not identical EMPTY call.result
+          if not interruptible-call or identical EMPTY call.result:
+            process-send_ pid SYSTEM-RPC-CANCEL_ [ id ]
       finally:
         calls.remove id
 

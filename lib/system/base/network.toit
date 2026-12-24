@@ -673,6 +673,11 @@ class TcpSocketResourceProxy_ extends SocketResourceProxy_ implements tcp.Socket
     client.socket-set-option handle_ NetworkService.SOCKET-OPTION-TCP-NO-DELAY value
 
 class TcpServerSocketResourceProxy_ extends ServiceResourceProxy implements tcp.ServerSocket:
+  // Makes an accept wait until an interrupted one knows whether it has got a connection.
+  accept-mutex_/monitor.Mutex ::= monitor.Mutex
+  // The connection that an interrupted accept has got. The next one returns it.
+  unclaimed_/TcpSocketResourceProxy_? := null
+
   constructor client/NetworkServiceClientBase handle/int:
     super client handle
 
@@ -680,10 +685,36 @@ class TcpServerSocketResourceProxy_ extends ServiceResourceProxy implements tcp.
     client ::= client_ as NetworkServiceClientBase
     return convert-to-socket-address_ (client.socket-local-address handle_)
 
+  /**
+  Accepts a connection.
+
+  The provider might already have accepted one when a timeout or a cancelation
+    interrupts the call. The next call returns this connection then.
+  */
   accept -> tcp.Socket?:
     client ::= client_ as NetworkServiceClientBase
-    socket ::= client.tcp-accept handle_
-    return TcpSocketResourceProxy_ client socket
+    return accept-mutex_.do:
+      handle := handle_
+      socket := unclaimed_
+      if socket:
+        unclaimed_ = null
+      else:
+        accepted := client.invoke_ NetworkService.TCP-ACCEPT-INDEX handle --if-interrupted=: | is-known/bool late |
+          if is-known:
+            unclaimed_ = TcpSocketResourceProxy_ client late
+            // Another task might have closed this server in the meantime.
+            if is-closed: close-unclaimed_
+        socket = TcpSocketResourceProxy_ client accepted
+      socket
+
+  close -> none:
+    super
+    close-unclaimed_
+
+  close-unclaimed_ -> none:
+    socket := unclaimed_
+    unclaimed_ = null
+    if socket: socket.close
 
 class ProxyingSocketResource_ extends ServiceResource:
   socket/any ::= ?
