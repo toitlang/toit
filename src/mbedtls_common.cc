@@ -38,9 +38,10 @@ namespace toit {
 bool is_mbedtls_malloc_failure(int err) {
   // For some reason Mbedtls doesn't seem to export this mask.
   static const int MBED_LOW_LEVEL_ERROR_MASK = 0x7f;
-  // Error codes are negative so we use or-not instead of and.
-  int lo_error = err | ~MBED_LOW_LEVEL_ERROR_MASK;
-  int hi_error = err & ~MBED_LOW_LEVEL_ERROR_MASK;
+  // An error code is the negated sum of a high-level and a low-level code, so
+  // negate it before splitting it.
+  int lo_error = -(-err & MBED_LOW_LEVEL_ERROR_MASK);
+  int hi_error = -(-err & ~MBED_LOW_LEVEL_ERROR_MASK);
   return hi_error == MBEDTLS_ERR_CIPHER_ALLOC_FAILED ||
       hi_error == MBEDTLS_ERR_ECP_ALLOC_FAILED ||
       hi_error == MBEDTLS_ERR_MD_ALLOC_FAILED ||
