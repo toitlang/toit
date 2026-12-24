@@ -569,14 +569,14 @@ IRAM_ATTR static void *allocation_tail(cmpct_heap_t *heap, free_t *head, size_t 
     void *result =
         create_allocation_header(block, block_size, get_left_size(block), tag);
     heap->allocated_blocks++;
-    for (int i = 0; i < rounded_up - sizeof(header_t); i += sizeof(int)) {
-        ((int *)(result))[i >> 2] = 0;
-    }
+    unlock(heap);
+    // The memory belongs to the caller now, so clear it without the lock, which
+    // suspends the task scheduler.
+    memset(result, 0, rounded_up - sizeof(header_t));
 #ifdef CMPCT_DEBUG
     memset(result, ALLOC_FILL, size);
     memset(((char *)result) + size, PADDING_FILL, (rounded_up - size) - sizeof(header_t));
 #endif
-    unlock(heap);
     return result;
 }
 
@@ -799,8 +799,10 @@ IRAM_ATTR void *cmpct_malloc_impl(cmpct_heap_t *heap, size_t size)
     // Size is (almost) a multiple of page size or just big.
     lock(heap);
     void *tag = GET_THREAD_LOCAL_TAG;
-    void *result = page_alloc(heap, PAGES_FOR_BYTES(size), PAGE_SIZE, tag, /* for_malloc = */ false);
+    size_t pages = PAGES_FOR_BYTES(size);
+    void *result = page_alloc(heap, pages, PAGE_SIZE, tag, /* for_malloc = */ false);
     unlock(heap);
+    if (result != NULL) memset(result, 0, pages << PAGE_SIZE_SHIFT);
     return result;
 }
 
@@ -816,8 +818,10 @@ IRAM_ATTR void *cmpct_aligned_alloc_impl(cmpct_heap_t *heap, size_t size, size_t
         // actually wastes even more.
         lock(heap);
         void *tag = GET_THREAD_LOCAL_TAG;
-        void *result = page_alloc(heap, PAGES_FOR_BYTES(size), alignment, tag, /* for_malloc = */ false);
+        size_t pages = PAGES_FOR_BYTES(size);
+        void *result = page_alloc(heap, pages, alignment, tag, /* for_malloc = */ false);
         unlock(heap);
+        if (result != NULL) memset(result, 0, pages << PAGE_SIZE_SHIFT);
         return result;
     }
 
@@ -930,7 +934,8 @@ IRAM_ATTR size_t cmpct_get_allocated_size_impl(cmpct_heap_t *heap, void *p)
 }
 
 /* Effectuates a page-based realloc when we have found an overlapping new area
-   big enough for the allocation.
+   big enough for the allocation.  Returns the new location.  The caller must
+   move the data after it has released the lock.
    Called with the lock.  */
 IRAM_ATTR static void *page_grow_allocation(cmpct_heap_t *heap, void *p, size_t old_page, size_t old_pages, size_t new_page, size_t new_pages) {
     heap->pages[new_page].status = PAGE_IN_USE;
@@ -947,12 +952,8 @@ IRAM_ATTR static void *page_grow_allocation(cmpct_heap_t *heap, void *p, size_t 
         heap->free_blocks--;
     }
     heap->remaining -= (new_pages - old_pages) << PAGE_SIZE_SHIFT;
-    /* Move the data to the new location.  */
     size_t distance = (old_page - new_page) << PAGE_SIZE_SHIFT;
-    if (distance == 0) return p;
-    uint8_t *destination = (uint8_t *)p - distance;
-    memmove(destination, p, old_pages << PAGE_SIZE_SHIFT);
-    return destination;
+    return (uint8_t *)p - distance;
 }
 
 /* Attempts to grow the current page-based allocation into adjacent pages
@@ -1002,16 +1003,42 @@ IRAM_ATTR static void *realloc_page_allocation(cmpct_heap_t *heap, void *p, size
     if (result == NULL) return NULL;
     // On a successful realloc, set the accounting tag to the current value.
     void *tag = GET_THREAD_LOCAL_TAG;
-    heap->pages[page_number(heap, p)].tag = tag;
+    // The allocation may have grown backwards, so use its new first page.
+    heap->pages[page_number(heap, result)].tag = tag;
     return result;
+}
+
+/* Shrinks an allocation on the cmpct heap without moving it.  The end of the
+   allocation is freed if it is big enough to be a free area.
+   Takes the lock.  */
+IRAM_ATTR static void shrink_allocation(cmpct_heap_t *heap, void *p, size_t size)
+{
+    size = MAX(ROUND_UP(size, NATURAL_ALIGNMENT), sizeof(free_t) - sizeof(header_t));
+    header_t *header = (header_t *)p - 1;
+    size_t new_size = size + sizeof(header_t);
+    lock(heap);
+    size_t rest = get_size(header) - new_size;
+    // The size was rounded up, so the rest can be negative.
+    if ((ssize_t)rest >= (ssize_t)sizeof(free_t)) {
+        // Make the rest an allocation of its own, so that freeing it
+        // coalesces it with a free area on the right.
+        header_t *right = right_header(header);
+        header_t *rest_header = (header_t *)((char *)header + new_size);
+        set_size(header, new_size);
+        create_allocation_header(rest_header, rest, new_size, NULL);
+        fix_left_size(right, rest_header);
+        heap->allocated_blocks++;
+        cmpct_free_already_locked(heap, rest_header + 1);
+    }
+    unlock(heap);
 }
 
 /* This realloc implementation always first tries to create a new allocation
    and copy the data.  There are so few chances to defragment a malloc heap
    that we will try to move the data when we can.
 
-   If this fails we may just return the original area if the size is close
-   enough.
+   If this fails and the allocation doesn't get bigger we shrink the original
+   area in place.
 
    For large (page-based) failing reallocations we attempt a new allocation
    that overlaps with the old one.
@@ -1042,16 +1069,15 @@ IRAM_ATTR void *cmpct_realloc_impl(cmpct_heap_t *heap, void *p, size_t size)
         // the original page-based allocation.
         void *result = realloc_page_allocation(heap, p, size, old_size);
         unlock(heap);
+        // The allocation only moves if it grows into the pages before it.
+        if (result != NULL && result != p) memmove(result, p, old_size);
         return result;
     } else {
-        /* We know the old area was not page allocated, which puts an
-           upper bound on how large it could be.  Therefore it can't
-           overflow the calculation below.  */
-        if (size <= old_size && size + sizeof(free_t) > (old_size * 4) / 3) {
-            /* We are already in roughly the correct bucket, do nothing.
-               Since the old_size is often larger than the original requested
-               allocation we may hit this case even when growing the
-               allocation.  */
+        /* Since the old_size is often larger than the original requested
+           allocation we may hit this case even when growing the
+           allocation.  */
+        if (size <= old_size) {
+            shrink_allocation(heap, p, size);
             set_tag(p, GET_THREAD_LOCAL_TAG);
             return p;
         }
@@ -1152,7 +1178,8 @@ size_t cmpct_minimum_free_size_impl(cmpct_heap_t *heap)
     return info.minimum_free_bytes;
 }
 
-// Called with the lock.
+// Called with the lock.  Doesn't clear the pages, because that takes long, and
+// the lock suspends the task scheduler.
 IRAM_ATTR static void *page_alloc(cmpct_heap_t *heap, intptr_t pages, uintptr_t alignment, void *tag, bool for_malloc)
 {
     // If pages == 0, then we assume that the caller ran into an integer
@@ -1175,10 +1202,6 @@ IRAM_ATTR static void *page_alloc(cmpct_heap_t *heap, intptr_t pages, uintptr_t 
                 heap->pages[i].tag = tag;
                 for (int j = 1; j < pages; j++) {
                     heap->pages[i + j].status = PAGE_CONTINUED;
-                }
-                void *result = heap->page_base + i * PAGE_SIZE;
-                for (int i = 0; i < pages << PAGE_SIZE_SHIFT; i += sizeof(int)) {
-                    ((int *)(result))[i >> 2] = 0;
                 }
                 if (heap->pages[i + pages].status != PAGE_FREE) {
                   // We used up a whole contiguous sequence of free pages so
