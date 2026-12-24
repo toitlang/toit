@@ -352,6 +352,8 @@ class Session:
         write-key-data.sequence-number_ = outgoing-sequence-numbers-used_
         read-key-data.sequence-number_ = incoming-sequence-numbers-used_
         symmetric-session_ = SymmetricSession_ this writer_ reader_ write-key-data read-key-data
+        // Without a session ID or a ticket the session can't be resumed.
+        if key-data[5].size == 0 and key-data[6].size == 0: session-state = null
 
   /**
   Gets the session state, a ByteArray that can be used to resume
