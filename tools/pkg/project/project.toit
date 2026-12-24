@@ -77,6 +77,11 @@ class Project:
   static CONTENTS-JSON ::= "contents.json"
   static README-MD ::= "README.md"
 
+  // Contains the hash of the package. Written once the package is complete.
+  static HASH-FILE_ ::= ".toit-git"
+  // Tests use this hash for packages that are identified by their version tag.
+  static TESTING-HASH_ ::= "deadbeef1234567890abcdef1234567890abcdef"
+
   /**
   The time after which the lock of another process is considered stale.
 
@@ -508,11 +513,28 @@ class Project:
 
   is-downloaded url/string version/SemanticVersion --hash/string -> bool:
     // TODO(floitsch): don't read the contents every time.
-    cached-contents := cached-repository-contents_
-    version-string := version.to-string
-    return cached-contents.contains url and
-        cached-contents[url].contains version-string and
-        file.is-directory "$packages-cache-dir/$cached-contents[url][version-string]"
+    return is-in-cache_ url version --contents=cached-repository-contents_ --hash=hash
+
+  /**
+  Whether the given $contents of the cache contain the package with the given $hash.
+  */
+  is-in-cache_ url/string version/SemanticVersion --contents/Map --hash/string -> bool:
+    versions/Map? := contents.get url
+    relative-dir/string? := versions and versions.get version.to-string
+    if not relative-dir: return false
+    return is-complete-package_ "$packages-cache-dir/$relative-dir" --hash=hash
+
+  /**
+  Whether the directory $dir contains a complete package with the given $hash.
+
+  The hash of a version normally never changes. However, a developer might have
+    moved the tag, or the version was published again.
+  */
+  static is-complete-package_ dir/string --hash/string -> bool:
+    hash-path := "$dir/$HASH-FILE_"
+    if not file.is-file hash-path: return false
+    if hash == TESTING-HASH_: return true
+    return (file.read-contents hash-path).to-string.trim == hash
 
   ensure-downloaded url/string version/SemanticVersion -> Map
       --cached-contents/Map?=null
@@ -543,17 +565,13 @@ class Project:
       --fs-lock-token/Object:
     if not cached-contents: cached-contents = cached-repository-contents_
     version-string := version.to-string
-    if cached-contents.contains url and
-        cached-contents[url].contains version-string and
-        file.is-directory "$packages-cache-dir/$cached-contents[url][version-string]":
-      return cached-contents
+    if is-in-cache_ url version --contents=cached-contents --hash=hash: return cached-contents
     cached-repository-dir := cached-repository-dir_ url version
     relative-dir := relative-cached-repository-dir_ url version
     assert: cached-repository-dir.ends-with relative-dir
-    repo-toit-git-path := "$cached-repository-dir/.toit-git"
-    if not file.is-file repo-toit-git-path:
+    if not is-complete-package_ cached-repository-dir --hash=hash:
       // Replace the testing hash with the hash of the version tag.
-      if hash == "deadbeef1234567890abcdef1234567890abcdef":
+      if hash == TESTING-HASH_:
         // Use the version instead.
         version-tag := "refs/tags/v$version"
         repository := Repository url
@@ -561,15 +579,11 @@ class Project:
         if not version-hash:
           throw "Tag v$version not found for package '$url'"
         hash = version-hash
-      // An earlier download might have been interrupted. Its files can be
-      // incomplete, and must not be used.
-      if file.is-directory cached-repository-dir:
-        directory.rmdir --recursive --force cached-repository-dir
       download_ url version
           --destination=cached-repository-dir
           --hash=hash
           --fs-lock-token=fs-lock-token
-      file.write-contents hash --path=repo-toit-git-path
+      file.write-contents hash --path="$cached-repository-dir/$HASH-FILE_"
       make-files-read-only_ cached-repository-dir
     (cached-contents.get url --init=:{:})[version-string] = relative-dir
     write-cached-repository-contents_ cached-contents --fs-lock-token=fs-lock-token
@@ -583,9 +597,14 @@ class Project:
       --fs-lock-token/Object:
     ui_.emit --verbose "Downloading package $url@$version."
     ensure-packages-cache-dir_
-    directory.mkdir --recursive destination
     repository := Repository url
     pack := repository.clone hash
+    // The files of an interrupted download can be incomplete, and the ones of
+    // another hash can be different. They must not be used.
+    // Only delete them once we have the replacement.
+    if file.is-directory destination:
+      directory.rmdir --recursive --force destination
+    directory.mkdir --recursive destination
     pack.expand destination
 
   load-package-specification url/string version/SemanticVersion -> ExternalSpecification:
