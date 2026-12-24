@@ -374,8 +374,9 @@ class ServiceClient:
     deadline := Task.current.deadline
     critical-do --no-respect-deadline:
       if deadline:
-        remaining := Duration --us=(deadline - Time.monotonic-us)
-        with-timeout (max remaining CLOSE-TIMEOUT_) block
+        // Not a duration, since that would overflow if the deadline is very far away.
+        remaining-us := max (deadline - Time.monotonic-us) CLOSE-TIMEOUT_.in-us
+        with-timeout --us=remaining-us block
       else:
         block.call
 
