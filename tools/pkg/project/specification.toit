@@ -265,6 +265,8 @@ abstract class Specification:
         decoded = {:}
     if decoded is not Map:
       ui.abort "Invalid specification file content: not a map."
+    // Treat an entry without a value, like 'dependencies:', as if it was missing.
+    (decoded as Map).filter --in-place: | _ value | value != null
     return decoded
 
   // The absolute path to the directory holding the package.yaml file.
