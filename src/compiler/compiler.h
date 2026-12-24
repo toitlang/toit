@@ -185,6 +185,8 @@ class Compiler {
                     const PipelineConfiguration& configuration);
 
   /// Emits semantic tokens for the given source_path.
+  void lsp_inlay_hints(const char* source_path,
+                       const PipelineConfiguration& configuration);
   void lsp_semantic_tokens(const char* source_path,
                            const PipelineConfiguration& configuration);
 
