@@ -36,6 +36,8 @@ Cases:
   brings the memory back;
 - a reply that is kept while a task waits for another task of its process:
   the wait does not fail;
+- a reply that is kept while a task calls again and again: the calls let the
+  task run that brings the memory back;
 - a request lost at the provider, a process of its own whose task that
   processes the messages gets the error;
 - a request that ran out of memory after it was enqueued is answered once
@@ -129,6 +131,7 @@ client-main coordinator/int provider/int -> none:
   test-reply-waiting-tasks provider replies
   test-reply-yielding-task provider replies
   test-reply-local-wait provider replies
+  test-reply-calling-task provider replies
   test-request-provider provider
   test-request-after-enqueue provider
   rpc.invoke coordinator PROCEDURE-RESULT ["ok"]
@@ -282,6 +285,27 @@ test-reply-local-wait provider/int replies/FailingHandler -> none:
   latch.set 42
   3.repeat: finished.down
   expect-null value
+  replies.thrown = 0
+
+/**
+A task that catches the error of a call and calls again lets the other tasks
+  run, which may bring the memory back.
+*/
+test-reply-calling-task provider/int replies/FailingHandler -> none:
+  replies.before = int.MAX
+  done := monitor.Semaphore
+  task::
+    release provider
+    while replies.thrown == 0: catch: yield
+    // Only runs if the calls below transfer to it.
+    task:: replies.before = 0
+    deadline := Time.monotonic-us + DEADLINE-MS * 1_000
+    while replies.before != 0 and Time.monotonic-us < deadline:
+      catch: call provider "again"
+    expect-equals 0 replies.before
+    done.up
+  expect-equals "calling" (call provider "calling" --procedure=PROCEDURE-HELD-ECHO)
+  done.down
   replies.thrown = 0
 
 /**
