@@ -131,6 +131,19 @@ test-projects client/LspClient:
     expect-equals 1 symbols.size
     expect-equals 3 symbols[0]["location"]["range"]["start"]["line"]
 
+    // The analysis for the type definition must not hide the change from the
+    // other project.
+    expect-equals 0 (client.diagnostics-for --path=main-path).size
+    client.always-wait-for-idle = false
+    // The first change of a burst is analyzed immediately. The second one has
+    // to wait.
+    client.send-did-change --path=b-path "first x/int: return x\n"
+    client.send-did-change --path=b-path "first x/string: return x\n"
+    client.send-type-definition-request --path=b-path 0 1
+    client.always-wait-for-idle = true
+    client.wait-for-idle
+    expect-equals 1 (client.diagnostics-for --path=main-path).size
+
 /** Tests that files that don't exist anymore don't block a rename. */
 test-deleted client/LspClient:
   files := {

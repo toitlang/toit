@@ -307,8 +307,21 @@ void HoverHandler::finalize_local() {
 
   // The payload has the same shape as a reference to a declaration: path,
   // start and end, followed by the text. Locals don't have a declaration
-  // that the server could look up.
-  std::string payload = "\n0\n0\n" + declaration;
+  // that the server could look up. Instead, the reference points to the
+  // class of the local's type (if there is one), so that the server can
+  // find the definition of the type.
+  std::string payload = "\n0\n0\n";
+  auto type = local->type();
+  if (!local->is_block() && type.is_class() && type.klass()->range().is_valid()) {
+    auto class_range = type.klass()->range();
+    auto location = source_manager_->compute_location(class_range.from());
+    if (location.source != null) {
+      payload = std::string(location.source->absolute_path()) + "\n" +
+          std::to_string(location.source->offset_in_source(class_range.from())) + "\n" +
+          std::to_string(location.source->offset_in_source(class_range.to())) + "\n";
+    }
+  }
+  payload += declaration;
   protocol()->hover()->emit_string(payload.c_str());
   exit(0);
 }
