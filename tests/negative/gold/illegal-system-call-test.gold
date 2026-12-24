@@ -1,9 +1,9 @@
 As check failed: null is not a ServiceResource.
-  0: ServiceProvider.resource  <sdk>/system/services.toit:457:5
+  0: ServiceProvider.resource  <sdk>/system/services.toit:471:5
   1: ContainerServiceProvider.handle <...>/system/containers.toit:212:19
-  2: ServiceManager_.<lambda>  <sdk>/system/services.toit:752:25
+  2: ServiceManager_.<lambda>  <sdk>/system/services.toit:766:25
   3: RpcRequest_.process.<block> <sdk>/rpc/broker.toit:143:26
   4: RpcRequest_.process       <sdk>/rpc/broker.toit:140:3
-  5: RpcRequestQueue_.ensure-processing-task_.<lambda>.<block>.<block> <sdk>/rpc/broker.toit:266:20
-  6: RpcRequestQueue_.ensure-processing-task_.<lambda>.<block> <sdk>/rpc/broker.toit:261:9
-  7: RpcRequestQueue_.ensure-processing-task_.<lambda> <sdk>/rpc/broker.toit:256:85
+  5: RpcRequestQueue_.ensure-processing-task_.<lambda>.<block>.<block> <sdk>/rpc/broker.toit:268:20
+  6: RpcRequestQueue_.ensure-processing-task_.<lambda>.<block> <sdk>/rpc/broker.toit:263:9
+  7: RpcRequestQueue_.ensure-processing-task_.<lambda> <sdk>/rpc/broker.toit:258:85
