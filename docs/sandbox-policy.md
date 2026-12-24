@@ -779,18 +779,23 @@ of its tasks gets it:
   after all. (A reply handler that leaves the monitor in which the callers
   wait resumes them all, so the callers could leave the error to each other
   forever.) It lets the other running tasks run first. If it has to wait
-  again after that and a message is still kept, its wait fails with
+  again after that and the message is still kept, its wait fails with
   `OUT_OF_MEMORY`, also when another running task would free memory later
   (`Task_.suspend_`, `__Monitor__.try-await_`;
-  tests/rpc-reply-oom-tasks-test.toit, tests/rpc-oom-liveness-test.toit).
+  tests/rpc-reply-oom-tasks-test.toit, tests/rpc-oom-liveness-test.toit,
+  tests/kept-message-wait-test.toit).
 - A task that makes a call lets the other running tasks run, and gets the
-  error if the message is still kept after that (`Rpc.invoke`, below).
+  error if a message is still kept after that (`Rpc.invoke`, below).
+
+The first, second and last of these rules also hold for a message that can't
+be decoded for lack of memory.
 
 No task gets the error while two or more tasks of the process run without
 ever waiting (they only yield) and none of the others calls or is resumed by
 the message. The message is then handled again at every yield, but until that
 succeeds the process receives nothing: its sleeps and timeouts don't end
-either. This concerns only the process itself.
+either. Other processes notice it only as they notice any process that is
+busy and at its heap quota (its CPU time and its collections).
 
 A task that ends while other tasks of its process run doesn't end the
 process with the error (`Task_.evaluate_`). A task that ends while all the others
@@ -827,7 +832,8 @@ same within seconds: 11 to 25 deaths with 244 in 45 minutes in 5 of 18
 soaks, from the first such death to the end of the run. Now a call
 processes the pending messages first, lets the other running tasks run if
 that runs out of memory, and, while it still does after that, fails with
-`OUT_OF_MEMORY` before its request is sent (`Rpc.invoke` in `lib/rpc/rpc.toit`; tests/sandbox/kept-message-call-test.toit): the
+`OUT_OF_MEMORY` before its request is sent (`Rpc.invoke` in
+`lib/rpc/rpc.toit`; tests/sandbox/kept-message-call-test.toit): the
 error is the same and retryable, but nothing piles up. In 12 soaks of 30
 minutes (the two boards alternating), without the change 27 workers were
 ended with 244 in 3 of 6 soaks, at 5,109 to 5,527 calls a minute; with it
