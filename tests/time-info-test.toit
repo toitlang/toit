@@ -3,6 +3,7 @@
 // be found in the tests/LICENSE file.
 
 import expect show *
+import system
 
 main:
   test-ambiguous-hour
@@ -34,6 +35,9 @@ test-ambiguous-hour:
 
 /** The other side of the change is still reachable. */
 test-end-of-daylight-saving:
+  // Windows ignores the dates in the rules and uses the ones of the USA.
+  if system.platform == system.PLATFORM-WINDOWS: return
+
   set-timezone "CET-1CEST,M3.5.0,M10.5.0/3"
 
   // 2024-10-27 at 02:30, before and after the change.
