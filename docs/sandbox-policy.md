@@ -784,6 +784,10 @@ of its tasks gets it:
   (`Task_.suspend_`, `__Monitor__.try-await_`;
   tests/rpc-reply-oom-tasks-test.toit, tests/rpc-oom-liveness-test.toit,
   tests/kept-message-wait-test.toit).
+  This concerns a wait for a condition in a monitor that no other task
+  holds. A wait to enter a monitor, or in one that a suspended task holds,
+  goes on without the error; the message handlers of the RPC library only
+  enter monitors that are never held by a suspended task.
 - A task that makes a call lets the other running tasks run, and gets the
   error if a message is still kept after that (`Rpc.invoke`, below).
 
