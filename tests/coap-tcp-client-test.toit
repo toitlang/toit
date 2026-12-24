@@ -31,6 +31,8 @@ main:
   test-observe-sequence-numbers
   test-observe-not-supported
   test-stop-observing
+  test-cancel-observing --in-callback
+  test-cancel-observing --no-in-callback
   test-ping
   test-empty-payload
 
@@ -270,6 +272,36 @@ test-stop-observing:
       0b0010_0100, 69, 42, 43, 44, 45, 0xff, 99]
   with-timeout --ms=5_000:
     expect-equals "a" (first-notification client)
+
+  expect-usable client socket
+  client.close
+
+/// The server must stop sending notifications if the task is canceled.
+test-cancel-observing --in-callback/bool:
+  socket := TestSocket
+  client := coap.Client
+    coap.TcpTransport socket --send-csm=false
+
+  socket.instruct
+    #[0b0001_0100, 1, 42, 43, 44, 45, 96]
+    #[0b0011_0100, 69, 42, 43, 44, 45, 96, 0xff, 97]
+  received := monitor.Latch
+  done := monitor.Latch
+  observe-task := task::
+    try:
+      client.observe "/" --token-id=TOKEN-ID_:
+        received.set it.read-payload.to-string
+        if in-callback: sleep --ms=10_000
+    finally:
+      critical-do: done.set true
+  expect-equals "a" (with-timeout --ms=5_000: received.get)
+  sleep --ms=10
+  observe-task.cancel
+  with-timeout --ms=5_000:
+    socket.instruct
+      #[0b0010_0100, 1, 42, 43, 44, 45, 97, 1]
+      #[0b0010_0100, 69, 42, 43, 44, 45, 0xff, 99]
+    done.get
 
   expect-usable client socket
   client.close

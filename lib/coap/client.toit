@@ -123,8 +123,9 @@ class Client:
 
   Calls $on-message with the current state of the resource, and then again with
     each notification of the server. The observation ends when $on-message
-    throws or leaves the block with a non-local return. The method then tells
-    the server that the client isn't interested anymore.
+    throws or leaves the block with a non-local return, or when the task is
+    canceled. The method then tells the server that the client isn't interested
+    anymore.
 
   Throws "OBSERVE_FAILED" if the server doesn't support observing the resource,
     or if it ends the observation.
@@ -144,9 +145,15 @@ class Client:
         unsubscribe = true
         on-message.call reply
         unsubscribe = false
-    finally:
-      // Unsubscribe when done.
-      if unsubscribe: unsubscribe_ path msg.token
+    finally: | is-exception exception |
+      // Canceling the task is the usual way to stop, and mostly happens between two
+      // notifications. Without a token the request hasn't been sent.
+      is-canceled := is-exception and exception.value == CANCELED-ERROR
+      if msg.token and not is-closed and (unsubscribe or is-canceled):
+        // This has its own timeouts.
+        critical-do --no-respect-deadline:
+          if is-exception: catch: unsubscribe_ path msg.token
+          else: unsubscribe_ path msg.token
 
   /**
   Ends the observation of the $path on the server.
