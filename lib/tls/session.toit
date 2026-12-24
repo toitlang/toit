@@ -606,9 +606,7 @@ class Session:
         remaining-message-bytes += 4  // Encoded size does not include the 4 byte handshake header.
 
     // The protocol requires that records are less than 16k large, so if there is
-    // a single message that doesn't fit in a record we can't defragment.  MbedTLS
-    // has a lower limit, currently configured to 6000 bytes, so this isn't actually
-    // limiting us.
+    // a single message that doesn't fit in a record we can't defragment.
     if remaining-message-bytes >= 0x4000: throw "TLS handshake message too large to defragment"
     // Make a synthetic record that was not on the wire.
     // External, so tls-set-incoming_ can take the buffer instead of copying it.
