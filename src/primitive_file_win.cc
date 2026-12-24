@@ -503,8 +503,10 @@ PRIMITIVE(update_times) {
 
   HANDLE handle = CreateFileW(
       path,
-      GENERIC_WRITE | FILE_WRITE_ATTRIBUTES,
-      0,
+      // The right to write data would exclude read-only files. Without sharing it
+      // would fail for all files that are open.
+      FILE_WRITE_ATTRIBUTES,
+      FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
       NULL,
       OPEN_EXISTING,
       FILE_FLAG_BACKUP_SEMANTICS,  // Required for directories.
