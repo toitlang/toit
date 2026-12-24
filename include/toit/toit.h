@@ -257,13 +257,12 @@ toit_err_t toit_msg_request_fail(toit_msg_request_handle_t handle, const char* e
  * hands the collection off to a scheduler thread using a bounded wait, so it
  * does not run the collector on the calling thread's stack. The hand-off is
  * best-effort: if it times out (for example, if a scheduler thread is
- * synchronously waiting on the calling thread) or the VM is shutting down, it
- * returns without running the collection. Only under extreme out-of-memory
- * conditions where the timed-wait resources for the hand-off cannot be
- * allocated does it fall back to collecting non-running processes in place on
- * the calling thread's stack. The same holds for the allocation wrappers when
- * the allocation fails, and for `toit_msg_notify`, `toit_msg_request_reply`,
- * and `toit_msg_request_fail` when they run out of memory.
+ * synchronously waiting on the calling thread), the VM is shutting down, or
+ * under extreme out-of-memory conditions the timed-wait resources for the
+ * hand-off cannot be allocated, it returns without running the collection. The
+ * same holds for the allocation wrappers when the allocation fails, and for
+ * `toit_msg_notify`, `toit_msg_request_reply`, and `toit_msg_request_fail`
+ * when they run out of memory.
  *
  * On Zephyr, Toit stores its `Thread*` in `k_thread_custom_data`, so foreign
  * Zephyr threads calling the Toit C API or mbedTLS must not store other

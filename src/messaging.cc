@@ -1336,13 +1336,12 @@ toit_err_t toit_gc() {
   // The caller may be a task the VM did not create (an external service's
   // own task). Hand the collection off to a scheduler thread when we can wait
   // for it (this also runs in place if already on a scheduler thread). If the
-  // memory for the timed wait is not available, fall back to collecting only
-  // the non-running processes in place without waiting.
+  // memory for the timed wait is not available under extreme OOM, skip the
+  // collection best-effort rather than running an unsafe in-place collection
+  // on the calling thread's stack.
   toit::ExternalThreadScope thread_scope;
   if (toit::OS::prepare_timed_wait()) {
     toit::VM::current()->scheduler()->gc_on_scheduler_thread();
-  } else {
-    toit::VM::current()->scheduler()->gc(NULL, true, false);
   }
   return TOIT_OK;
 }
