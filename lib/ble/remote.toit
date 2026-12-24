@@ -550,12 +550,15 @@ class RemoteDevice extends Resource_:
     super device-resource
     state := 0
     try:
-      state = resource-state_.wait-for-state CONNECTED-EVENT_ | CONNECT-FAILED-EVENT_
+      // The connection can end again before it is ready to be used. For example,
+      // because the other device didn't receive our request.
+      state = resource-state_.wait-for-state
+          CONNECTED-EVENT_ | CONNECT-FAILED-EVENT_ | DISCONNECTED-EVENT_
     finally: | is-exception _ |
       // For example a timeout. Give up on the connection now, and not when the
       // garbage collector finds this object.
       if is-exception: close_
-    if state & CONNECT-FAILED-EVENT_ != 0:
+    if state & (CONNECT-FAILED-EVENT_ | DISCONNECTED-EVENT_) != 0:
       close_
       throw "BLE connection failed"
 
