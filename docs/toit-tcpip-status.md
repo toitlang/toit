@@ -210,6 +210,11 @@ frame admissions. Existing frames drain normally. The driver can drop
 arrivals when the queue is full. Tightening frees spare chunks and requests
 collection. The system heap ceiling and Wi-Fi driver pools stay unchanged.
 
+The ceiling leaves 64 KiB of the memory that is free at boot to the driver
+and the applications, or half of it on small targets. It only has to hold
+live data: the device restarts when the system process needs more. The GC
+target keeps the garbage of the stack small.
+
 In the [pressure benchmark](../examples/tcpip/pressure.md) the station
 held 1 KiB external arrays while uploading to a second ESP32 running the
 stock SoftAP. The same application snapshot ran once on the previous
