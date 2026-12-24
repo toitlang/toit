@@ -256,8 +256,9 @@ class Target:
     this method from that transfer's `when-armed` block is invalid.
   */
   close -> none:
-    // Taking the mutex would throw in a canceled task.
-    critical-do: close_
+    // Taking the mutex would throw in a canceled task, or when another task uses the
+    // peripheral and the deadline has expired. Nobody would close it then.
+    critical-do --no-respect-deadline: close_
 
   close_ -> none:
     close-mutex_.do:
@@ -480,8 +481,9 @@ class BufferTarget:
 
   /** Stops the target and releases its peripheral, pins, and native buffers. */
   close -> none:
-    // Taking the mutex would throw in a canceled task.
-    critical-do: close_
+    // Taking the mutex would throw in a canceled task, or when another task uses the
+    // peripheral and the deadline has expired. Nobody would close it then.
+    critical-do --no-respect-deadline: close_
 
   close_ -> none:
     close-mutex_.do:
@@ -546,8 +548,9 @@ class Bus:
   /** Closes this SPI bus and frees the associated resources. */
   close:
     if reservation-active_: throw "INVALID_STATE"
-    // Taking the mutexes would throw in a canceled task.
-    critical-do: close_
+    // Taking the mutexes would throw in a canceled task, or when another task uses the
+    // peripheral and the deadline has expired. Nobody would close it then.
+    critical-do --no-respect-deadline: close_
 
   close_ -> none:
     reservation-mutex_.do:
@@ -854,8 +857,9 @@ class Device_ extends DeviceBase_:
     bus := spi_
     if not bus: return
     if identical bus.reservation-owner_ Task.current: throw "INVALID_STATE"
-    // Taking the mutexes would throw in a canceled task.
-    critical-do:
+    // Taking the mutexes would throw in a canceled task, or when another task uses the
+    // peripheral and the deadline has expired. Nobody would close it then.
+    critical-do --no-respect-deadline:
       bus.reservation-mutex_.do:
         close-under-reservation_
 

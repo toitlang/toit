@@ -219,8 +219,9 @@ class Adc:
   Closes the ADC unit and releases the associated resources.
   */
   close:
-    // Taking the mutex would throw in a canceled task.
-    critical-do:
+    // Taking the mutex would throw in a canceled task, or when another task uses the
+    // peripheral and the deadline has expired. Nobody would close it then.
+    critical-do --no-respect-deadline:
       mutex_.do:
         if resource_:
           if events_:

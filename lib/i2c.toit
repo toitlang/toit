@@ -582,8 +582,9 @@ class Bus:
   Releases the resources associated with this bus.
   */
   close -> none:
-    // Taking the mutex would throw in a canceled task.
-    critical-do: close-locked_
+    // Taking the mutex would throw in a canceled task, or when another task uses the
+    // peripheral and the deadline has expired. Nobody would close it then.
+    critical-do --no-respect-deadline: close-locked_
 
   close-locked_ -> none:
     mutex_.do:
@@ -931,8 +932,9 @@ class Device implements serial.Device:
   close -> none:
     bus := bus_
     if not bus: return
-    // Taking the mutex would throw in a canceled task.
-    critical-do:
+    // Taking the mutex would throw in a canceled task, or when another task uses the
+    // peripheral and the deadline has expired. Nobody would close it then.
+    critical-do --no-respect-deadline:
       bus.mutex_.do:
         critical-do --no-respect-deadline: close-native_
 
