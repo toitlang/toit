@@ -348,6 +348,10 @@ class Session:
       // confirm; the responder answers a confirm with its own confirm,
       // which needs the passkey.
       if initiator_:
+        // Both sides compute their confirm the same way. A peer that sends ours
+        // back, and then our random, would pass the check without the passkey.
+        if sc.verify-check (legacy-confirm_ legacy-random_) legacy-peer-confirm_:
+          throw (features.PairingError 4)
         state_ = STATE-LEGACY-RANDOM_
         return [#[4] + legacy-random_]
       if not legacy-tk-known_:

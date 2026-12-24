@@ -23,6 +23,7 @@ main:
   as-initiator
   as-responder
   wrong-confirm
+  reflected-confirm
   refused
 
 as-initiator:
@@ -106,3 +107,19 @@ refused:
       --local-address=LOCAL
       --peer-address=PEER
   expect-equals [#[5, 6]] (session.receive #[1, 3, 0, 0, 7, 0, 0] --now=0)
+
+// A responder that doesn't know the passkey sends the initiator's own values back.
+reflected-confirm:
+  session := smp.Session --initiator --io-capability=2 --require-authentication
+      --local-address=LOCAL
+      --peer-address=PEER
+      --bond
+  session.start --now=0
+  expect-equals [] (session.receive #[2, 0, 0, 5, 16, 1, 1] --now=1)
+  confirm-packet := (session.enter-passkey 123456 --now=2)[0]
+  expect-equals 3 confirm-packet[0]
+  // Confirm Value Failed, without revealing the random.
+  expect-equals [#[5, 4]] (session.receive confirm-packet --now=3)
+  expect session.is-failed
+  expect-equals 4 session.failure
+  expect (not session.verified)
