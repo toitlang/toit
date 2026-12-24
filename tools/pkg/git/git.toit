@@ -28,37 +28,51 @@ open-repository url/string -> Repository:
 
 class Repository:
   url/string
+  // The URL that the server redirected us to. Equal to $url if it didn't.
+  location_/string
   capabilities/Map
 
   constructor .url:
     if not url.contains "://":
       url = url.starts-with "localhost" ? "http://$url" : "https://$url"
-    capabilities = protocol_.load-capabilities url
+    server-info := protocol_.load-server-info url
+    location_ = server-info.location
+    capabilities = server-info.capabilities
 
   clone --binary ref-hash/string -> ByteArray:
     if not binary: throw "INVALID_ARGUMENT"
-    return protocol_.load-pack capabilities url ref-hash
+    return protocol_.load-pack capabilities location_ ref-hash
 
   clone ref-hash/string -> Pack:
     return Pack (clone --binary ref-hash) ref-hash
 
   head -> string:
-    refs := protocol_.load-refs url
+    refs := protocol_.load-refs location_
     return refs[HEAD-INDICATOR_]
 
   refs -> Map:
-    return protocol_.load-refs url
+    return protocol_.load-refs location_
 
 protocol_ ::= GitProtocol_
 UPLOAD-PACK-REQUEST-CONTENT-TYPE_ ::= "application/x-git-upload-pack-request"
 HEAD-INDICATOR_ ::= "HEAD"
 
+class ServerInfo_:
+  location/string
+  capabilities/Map
+
+  constructor --.location --.capabilities:
+
 // See: git help protocol-v2
 //      git help protocol-http
 class GitProtocol_:
+  static INFO-REFS-SUFFIX_ ::= "/info/refs?service=git-upload-pack"
+  static REDIRECT-STATUS-CODES_ ::= {301, 302, 303, 307, 308}
+  static MAX-REDIRECTS_ ::= 10
+
   network_/net.Client? := ?
   client_/http.Client? := ?
-  server-capabilities-cache_/Map
+  server-info-cache_/Map  // From URL to $ServerInfo_.
   version-2-header_/http.Headers
 
   constructor:
@@ -68,7 +82,7 @@ class GitProtocol_:
     certificate-roots.install-all-trusted-roots
     network_ = net.open
     client_ = http.Client network_
-    server-capabilities-cache_ = {:}
+    server-info-cache_ = {:}
     version-2-header_ = http.Headers.from-map {"Git-Protocol": "version=2"}
 
   close -> none:
@@ -81,31 +95,55 @@ class GitProtocol_:
       network_ = null
 
 
-  load-capabilities url/string:
-    // The key has to include the host, and not just the scheme of the URL.
-    host-start := (url.index-of "://") + 3
-    host := url[0..url.index-of "/" host-start --if-absent=: url.size]
-    return server-capabilities-cache_.get host
-        --init=:
-            capabilities-response :=
-                client_.get
-                    --uri="$(url)/info/refs?service=git-upload-pack"
-                    --headers=version-2-header_
+  /**
+  Loads the information about the repository at the given $url.
 
-            if capabilities-response.status-code != 200:
-              throw "Invalid repository $url, $capabilities-response.status-message"
+  Servers may redirect this request. For example, because the repository was
+    moved, or because the canonical URL ends with ".git". As described in
+    'git help protocol-http', all later requests must go to the new location.
+    Servers don't necessarily redirect these.
+  */
+  load-server-info url/string -> ServerInfo_:
+    return server-info-cache_.get url --init=:
+      response/http.Response? := null
+      request-url := "$url$INFO-REFS-SUFFIX_"
+      redirects := 0
+      while true:
+        response = client_.get
+            --uri=request-url
+            --headers=version-2-header_
+            --no-follow-redirects
+        if not REDIRECT-STATUS-CODES_.contains response.status-code: break
+        if redirects++ == MAX-REDIRECTS_: throw "Too many redirects for $url"
+        request-url = redirected-url_ request-url (response.headers.single "Location")
 
-            lines := parse-response_ capabilities-response
-            capabilities := {:}
-            lines.do:
-              if it is ByteArray:
-                capability/string := it.to-string
-                // The value may contain "=" as well.
-                equals := capability.index-of "="
-                if equals > 0:
-                  capabilities[capability[..equals]] = capability[equals + 1..]
+      if response.status-code != 200:
+        throw "Invalid repository $url, $response.status-message"
 
-            capabilities
+      lines := parse-response_ response
+      capabilities := {:}
+      lines.do:
+        if it is ByteArray:
+          capability/string := it.to-string
+          // The value may contain "=" as well.
+          equals := capability.index-of "="
+          if equals > 0:
+            capabilities[capability[..equals]] = capability[equals + 1..]
+
+      location := request-url.trim --right INFO-REFS-SUFFIX_
+      ServerInfo_ --location=location --capabilities=capabilities
+
+  static redirected-url_ url/string location/string? -> string:
+    if location and location.starts-with "/" and not location.starts-with "//":
+      // Relative to the current host.
+      host-start := (url.index-of "://") + 3
+      location = "$url[..url.index-of "/" host-start]$location"
+    if not location or not location.ends-with INFO-REFS-SUFFIX_ or
+        not location.contains "://":
+      throw "Invalid redirect of $url to $location"
+    if url.starts-with "https:" and not location.starts-with "https:":
+      throw "Insecure redirect of $url to $location"
+    return location
 
   load-refs url/string -> Map:
     refs-response := client_.post (pack-command_ "ls-refs" [] [])
