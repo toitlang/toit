@@ -176,7 +176,12 @@ class __Monitor__:
       owner_ = self  // Take lock.
       result = block.call
     finally:
-      owner_ = null
+      // Only released by the owner. A wait in the block that failed while it
+      // waited to take the monitor back (try-await_: the message processing
+      // of the suspending task can throw, for example OUT_OF_MEMORY) unwinds
+      // to here without the monitor. Another task is inside then, and must
+      // keep it.
+      if identical self owner_: owner_ = null
       // State may have changed as part of running the locked method.
       resume_ --state-changed
       // To guarantee some level of fairness, we yield to avoid letting
