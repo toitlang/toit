@@ -21,6 +21,7 @@ import monitor
 import .protocol.completion
 import .protocol.document
 import .protocol.diagnostic
+import .protocol.inlay-hint
 import .file-server
 import .summary show SummaryReader
 import .uri-path-translator as translator
@@ -644,6 +645,40 @@ class Compiler:
       result := List element-count: int.parse reader.read-line
       return result
     unreachable
+
+  /**
+  Computes the inlay hints of the given $uri.
+
+  Returns a list of $InlayHint objects, sorted by position.
+  */
+  inlay-hints --project-uri/string? uri/string -> List:
+    path := translator.to-path uri --to-compiler
+    run --project-uri=project-uri
+        --compiler-input="INLAY HINTS\n$path\n":
+      |reader /io.Reader|
+      count-line := reader.read-line
+      // The compiler doesn't emit anything if it couldn't find the document.
+      if not count-line: return []
+      result := List (int.parse count-line):
+        line := int.parse reader.read-line
+        column := int.parse reader.read-line
+        kind := int.parse reader.read-line
+        label := reader.read-line
+        // A parameter name is followed by its argument. A type directly
+        // follows the name of the variable ('x/int').
+        position := Position line column
+        // Accepting a type hint inserts the type into the source.
+        text-edits := kind == InlayHintKind.type
+            ? [TextEdit --range=(Range position position) --new-text=label]
+            : null
+        InlayHint
+            --position=position
+            --label=label
+            --kind=kind
+            --padding-right=(kind == InlayHintKind.parameter)
+            --text-edits=text-edits
+      return result
+    return []
 
   static read-range reader/io.Reader -> Range:
     from-line-number := int.parse reader.read-line

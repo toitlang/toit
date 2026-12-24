@@ -45,6 +45,7 @@
 #include "lsp/goto_definition.h"
 #include "lsp/rename.h"
 #include "lsp/selection_range.h"
+#include "lsp/inlay_hints.h"
 #include "lsp/signature_help.h"
 #include "lsp/fs_connection_socket.h"
 #include "lsp/fs_protocol.h"
@@ -369,6 +370,7 @@ class LanguageServerPipeline : public Pipeline {
     semantic_tokens,
     selection_range,
     signature_help,
+    inlay_hints,
     completion,
     goto_definition,
     find_references,
@@ -611,6 +613,46 @@ class SignatureHelpPipeline : public LanguageServerPipeline {
   int column_number_;
 };
 
+class InlayHintsPipeline : public LanguageServerPipeline {
+ public:
+  InlayHintsPipeline(const char* path, const PipelineConfiguration& configuration)
+      : LanguageServerPipeline(LanguageServerPipeline::Kind::inlay_hints, configuration)
+      , path_(path) {}
+
+ protected:
+  void parsed_units(const std::vector<ast::Unit*>& units) override {
+    for (auto* unit : units) {
+      if (unit->is_error_unit()) continue;
+      if (strcmp(unit->absolute_path(), path_) == 0) {
+        unit_ = unit;
+        break;
+      }
+    }
+  }
+
+  void post_resolve(Resolver* resolver, ir::Program* program) override {
+    program_ = program;
+  }
+
+  void post_type_check() override {
+    // The hints need the inferred types of the locals, and the targets of
+    // the virtual calls. Both are only available after the type check.
+    if (unit_ != null && program_ != null) {
+      compiler::emit_inlay_hints(unit_,
+                                 program_,
+                                 lsp()->virtual_targets(),
+                                 source_manager(),
+                                 lsp()->protocol());
+    }
+    exit(0);
+  }
+
+ private:
+  const char* path_;
+  ast::Unit* unit_ = null;
+  ir::Program* program_ = null;
+};
+
 class SelectionRangePipeline : public LanguageServerPipeline {
  public:
   SelectionRangePipeline(const char* path,
@@ -792,6 +834,12 @@ void Compiler::language_server(const Compiler::Configuration& compiler_config) {
     configuration.diagnostics = &diagnostics;
     configuration.is_for_analysis = true;
     lsp_semantic_tokens(path, configuration);
+  } else if (strcmp("INLAY HINTS", mode) == 0) {
+    const char* path = reader.next("path");
+    NullDiagnostics diagnostics(&source_manager);
+    configuration.diagnostics = &diagnostics;
+    configuration.is_for_analysis = true;
+    lsp_inlay_hints(path, configuration);
   } else if (strcmp("SELECTION RANGE", mode) == 0) {
     const char* path = reader.next("path");
     int position_count = reader.next_int("position count");
@@ -926,6 +974,14 @@ void Compiler::lsp_semantic_tokens(const char* source_path,
   configuration.lsp->set_should_emit_semantic_tokens(true);
   ASSERT(configuration.diagnostics != null);
   LanguageServerPipeline pipeline(LanguageServerPipeline::Kind::semantic_tokens, configuration);
+  pipeline.run(ListBuilder<const char*>::build(source_path), false);
+}
+
+void Compiler::lsp_inlay_hints(const char* source_path,
+                               const PipelineConfiguration& configuration) {
+  configuration.lsp->set_should_collect_virtual_targets(true);
+  ASSERT(configuration.diagnostics != null);
+  InlayHintsPipeline pipeline(source_path, configuration);
   pipeline.run(ListBuilder<const char*>::build(source_path), false);
 }
 

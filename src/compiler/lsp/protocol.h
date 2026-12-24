@@ -243,6 +243,19 @@ class LspSignatureHelpProtocol : public LspProtocolBase {
             const std::vector<const char*>& names);
 };
 
+class LspInlayHintsProtocol : public LspProtocolBase {
+ public:
+  // Inherit constructor.
+  using LspProtocolBase::LspProtocolBase;
+
+  /// Emits the number of hints that follow.
+  void emit_size(int size);
+  /// Emits a single hint.
+  ///
+  /// The [line] and [column] are 0-based. The column is in UTF-16 code units.
+  void emit_hint(int line, int column, int kind, const char* label);
+};
+
 /// The protocol with which the compiler talks to the LSP server.
 ///
 /// *Note*: this protocol is not the same as the one between an LSP client and
@@ -264,7 +277,8 @@ class LspProtocol {
       , find_references_(writer)
       , prepare_rename_(writer)
       , selection_range_(writer)
-      , signature_help_(writer) {}
+      , signature_help_(writer)
+      , inlay_hints_(writer) {}
 
   LspDiagnosticsProtocol* diagnostics() { return &diagnostics_; }
   LspGotoDefinitionProtocol* goto_definition() { return &goto_definition_; }
@@ -277,6 +291,7 @@ class LspProtocol {
   LspPrepareRenameProtocol* prepare_rename() { return &prepare_rename_; }
   LspSelectionRangeProtocol* selection_range() { return &selection_range_; }
   LspSignatureHelpProtocol* signature_help() { return &signature_help_; }
+  LspInlayHintsProtocol* inlay_hints() { return &inlay_hints_; }
 
  private:
   LspDiagnosticsProtocol diagnostics_;
@@ -290,6 +305,7 @@ class LspProtocol {
   LspPrepareRenameProtocol prepare_rename_;
   LspSelectionRangeProtocol selection_range_;
   LspSignatureHelpProtocol signature_help_;
+  LspInlayHintsProtocol inlay_hints_;
 };
 
 } // namespace toit::compiler

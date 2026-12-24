@@ -35,6 +35,7 @@ import .protocol.message
 import .protocol.server-capabilities
 import .protocol.semantic-tokens
 import .protocol.hover
+import .protocol.inlay-hint
 import .protocol.reference
 import .protocol.signature-help
 import .protocol-toit
@@ -302,6 +303,7 @@ class LspServer:
         "workspace/symbol":        (:: workspace-symbol (WorkspaceSymbolParams it)),
         "textDocument/semanticTokens/full": (:: semantic-tokens (SemanticTokensParams it)),
         "textDocument/selectionRange": (:: selection-range it),
+        "textDocument/inlayHint":  (:: inlay-hint (InlayHintParams it)),
         "shutdown":                (:: shutdown),
         "exit":                    (:: exit),
         "toit/reportIdle":         (:: report-idle),
@@ -395,6 +397,7 @@ class LspServer:
         --experimental=Experimental --ubjson-rpc
         --rename-provider=RenameOptions true
         --selection-range-provider
+        --inlay-hint-provider
 
     return InitializationResult server-capabilities
 
@@ -1373,6 +1376,28 @@ class LspServer:
     tokens := scheduler_.run --id="semantic-tokens":
       compiler_.semantic-tokens --project-uri=project-uri uri
     return SemanticTokens --data=tokens
+
+  /**
+  Computes the inlay hints for the requested range of a document.
+
+  There are two kinds of hints:
+  - the inferred types of local variables that were declared without a type, and
+  - the names of the parameters that receive positional arguments.
+  */
+  inlay-hint params/InlayHintParams -> List:
+    uri := translator.canonicalize params.text-document.uri
+    project-uri := documents_.project-uri-for --uri=uri --recompute
+    hints/List := scheduler_.run --id="inlay-hint":
+      compiler_.inlay-hints --project-uri=project-uri uri
+    range := params.range
+    if not range: return hints
+    return hints.filter: | hint/InlayHint |
+      position := hint.position
+      not is-before_ position range.start and not is-before_ range.end position
+
+  /** Whether position $a is strictly before position $b. */
+  static is-before_ a/Position b/Position -> bool:
+    return a.line < b.line or (a.line == b.line and a.character < b.character)
 
   shutdown:
     // Do nothing yet.

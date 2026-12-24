@@ -242,5 +242,13 @@ void LspSignatureHelpProtocol::emit(int target_line,
   for (auto name : names) this->printf("%s\n", name);
 }
 
+void LspInlayHintsProtocol::emit_size(int size) {
+  this->printf("%d\n", size);
+}
+
+void LspInlayHintsProtocol::emit_hint(int line, int column, int kind, const char* label) {
+  this->printf("%d\n%d\n%d\n%s\n", line, column, kind, label);
+}
+
 } // namespace toit::compiler
 } // namespace toit

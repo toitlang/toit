@@ -552,6 +552,20 @@ class LspClient:
     if always-wait-for-idle: wait-for-idle
     return result
 
+  send-inlay-hint-request --path/string --range/Map?=null -> any:
+    return send-inlay-hint-request --uri=(to-uri path) --range=range
+
+  send-inlay-hint-request --uri/string --range/Map?=null -> any:
+    params := {
+      "textDocument": {
+        "uri": uri
+      },
+    }
+    if range: params["range"] = range
+    result := connection_.request "textDocument/inlayHint" params
+    if always-wait-for-idle: wait-for-idle
+    return result
+
   send-selection-range-request --path/string positions/List -> any:
     return send-selection-range-request --uri=(to-uri path) positions
 
