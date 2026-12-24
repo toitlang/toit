@@ -548,8 +548,20 @@ class SocketResourceProxy_ extends ServiceResourceProxy with io.CloseableInMixin
       else:
         result = client_.invoke_ index handle --if-interrupted=: | is-known/bool late |
           if is-known: unread_ = late
-          else: close
+          else: abandon_
       result
+
+  /**
+  Closes this socket without waiting for the provider.
+
+  The provider hasn't answered for a while. It might not answer the request to close
+    the socket either, so a different task waits for that.
+  */
+  abandon_ -> none:
+    handle := close-handle_
+    if not handle: return
+    task --background --name="Close socket"::
+      catch --trace: client_._close-resource_ handle
 
   write data/io.Data from/int=0 to/int=data.byte-size -> int:
     return try-write_ data from to

@@ -37,6 +37,8 @@ main:
   network.close
   service.uninstall
 
+  test-busy-provider-process
+
 /**
 Runs the $action in a task that is interrupted while the provider has the data,
   but hasn't answered yet.
@@ -124,6 +126,57 @@ test-stuck-provider network/net.Client service/ProxyService:
     expect-not-null (catch: with-timeout --ms=5_000: socket.read)
     with-timeout --ms=10_000: is-done.get
 
+/**
+The process of the provider doesn't run any other task either, so it doesn't answer
+  the request to close the socket. The canceled task must not wait for that.
+*/
+test-busy-provider-process:
+  // The tag is random, so the other process must get it from here.
+  tag := TAG
+  spawn::
+    service := ProxyService --tag=tag
+    service.when-received = ::
+      // Block the whole process.
+      end := Time.monotonic-us + 7_000_000
+      while Time.monotonic-us < end: null
+    service.install
+    sleep --ms=12_000
+    service.uninstall
+
+  client := NetworkServiceClient (NetworkService.SELECTOR.restrict.allow --tag=TAG)
+  client.open --timeout=(Duration --s=10)
+  network := net.open --service=client
+  // The peer must not depend on the provider.
+  server-network := net.open
+  server := server-network.tcp-listen 0
+  accepted := monitor.Latch
+  task:: accepted.set server.accept
+  socket := network.tcp-connect "127.0.0.1" server.local-address.port
+  peer/tcp.Socket := with-timeout --ms=10_000: accepted.get
+
+  peer.out.write "first"
+  done := monitor.Latch
+  reader := task::
+    try:
+      socket.in.read
+    finally:
+      critical-do: done.set true
+  // The provider only starts to block after a moment.
+  sleep --ms=100
+  start := Time.monotonic-us
+  reader.cancel
+  with-timeout --ms=10_000: done.get
+  duration := Duration --us=(Time.monotonic-us - start)
+  expect (Duration --s=4) < duration < (Duration --s=6)
+  expect-not-null (catch: socket.in.read)
+  // The provider closes its socket when it runs again.
+  expect-null (with-timeout --ms=10_000: peer.in.read)
+
+  peer.close
+  server.close
+  server-network.close
+  network.close
+
 with-connection network/net.Client [block] -> none:
   server := network.tcp-listen 0
   accepted := monitor.Latch
@@ -142,12 +195,12 @@ class ProxyService extends ProxyingNetworkServiceProvider:
   /** Is called after a socket has received something, before the client gets it. */
   when-received/Lambda? := null
 
-  constructor:
+  constructor --tag/string=TAG:
     super "system/network/interrupted-read-test" --major=1 --minor=0
     provides NetworkService.SELECTOR
         --handler=this
         --priority=ServiceProvider.PRIORITY-UNPREFERRED
-        --tags=[TAG]
+        --tags=[tag]
 
   proxy-mask -> int:
     return NetworkService.PROXY-TCP | NetworkService.PROXY-UDP
