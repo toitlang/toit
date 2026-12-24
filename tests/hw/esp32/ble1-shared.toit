@@ -23,6 +23,7 @@ SERVICE-TEST2 ::= BleUuid Variant.CURRENT.ble1-service2
 CHARACTERISTIC-READ-ONLY ::= BleUuid "77d0b04e-bf49-4048-a4cd-fb46be32ebd0"
 CHARACTERISTIC-READ-ONLY-CALLBACK ::= BleUuid "9e9f578c-745b-41ec-b0f6-7773157bb5a9"
 CHARACTERISTIC-READ-ONLY-LATE ::= BleUuid "4b0c5a2e-6d0b-4f0e-9a37-0f6f5f3c8d11"
+CHARACTERISTIC-READ-ONLY-SLOW ::= BleUuid "0c1d5a53-2f0a-4c3e-8a56-5f8d2c1b7e90"
 CHARACTERISTIC-NOTIFY ::= BleUuid "f9f9815f-62a5-49d5-8361-c4c309cee612"
 CHARACTERISTIC-NOTIFY2 ::= BleUuid "a2aef737-c09f-4f8f-bd6c-f80b993300ef"
 CHARACTERISTIC-INDICATE ::= BleUuid "01dc8c2f-038d-4f75-b836-b6c4245b23ad"
@@ -83,6 +84,14 @@ run-peripheral-test --iteration/int:
           is-first = false
           sleep --ms=500
         #[42]
+
+  read-only-slow := service1.add-read-only-characteristic CHARACTERISTIC-READ-ONLY-SLOW --value=null
+  task --background=is-background::
+    count := 0
+    catch: read-only-slow.handle-read-request:
+      index := count++
+      if index % 2 == 0: sleep --ms=300
+      #[index]
 
   stored-values := List STORED-VALUE-COUNT:
     service1.add-read-only-characteristic (stored-value-uuid it) --value=#[it]
@@ -229,6 +238,7 @@ run-central-test --iteration/int:
   read-only/RemoteCharacteristic? := null
   read-only-callback/RemoteCharacteristic? := null
   read-only-late/RemoteCharacteristic? := null
+  read-only-slow/RemoteCharacteristic? := null
   notify/RemoteCharacteristic? := null
   notify2/RemoteCharacteristic? := null
   indicate/RemoteCharacteristic? := null
@@ -243,6 +253,7 @@ run-central-test --iteration/int:
       if characteristic.uuid == CHARACTERISTIC-READ-ONLY: read-only = characteristic
       if characteristic.uuid == CHARACTERISTIC-READ-ONLY-CALLBACK: read-only-callback = characteristic
       if characteristic.uuid == CHARACTERISTIC-READ-ONLY-LATE: read-only-late = characteristic
+      if characteristic.uuid == CHARACTERISTIC-READ-ONLY-SLOW: read-only-slow = characteristic
       if characteristic.uuid == CHARACTERISTIC-NOTIFY: notify = characteristic
       if characteristic.uuid == CHARACTERISTIC-NOTIFY2: notify2 = characteristic
       if characteristic.uuid == CHARACTERISTIC-INDICATE: indicate = characteristic
@@ -286,6 +297,13 @@ run-central-test --iteration/int:
   expect-not-null (catch: read-only-late.read)
   sleep --ms=500
   expect-equals #[42] read-only-late.read
+
+  // The program gives up on a read. A later read must not get the answer of the first one,
+  // neither if the answer arrives during the later read, nor if it arrives before.
+  [0, 500].do: | pause-ms/int |
+    expect-equals DEADLINE-EXCEEDED-ERROR (catch: with-timeout --ms=100: read-only-slow.read)
+    sleep --ms=pause-ms
+    expect-equals #[pause-ms == 0 ? 1 : 3] read-only-slow.read
 
   STORED-VALUE-COUNT.repeat:
     expected := it == 0
