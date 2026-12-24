@@ -40,6 +40,7 @@ LE-SET-DEFAULT-PHY ::= 0x2031
 LE-SET-PHY ::= 0x2032
 SET-CONTROLLER-TO-HOST-FLOW-CONTROL ::= 0x0c31
 HOST-BUFFER-SIZE ::= 0x0c33
+HOST-NUMBER-OF-COMPLETED-PACKETS ::= 0x0c35
 
 /** Encodes an HCI command packet, including its packet-type byte. */
 command-packet opcode/int parameters/ByteArray -> ByteArray:
@@ -101,6 +102,8 @@ class Controller:
   timer-ended_/monitor.Latch ::= monitor.Latch
   event-owner_ := null
   receive-credits_/receive-credits.ReceiveCredits? := null
+  // The credits of ended links that must still be returned, by handle.
+  ended-credits_/Map ::= {:}
 
   constructor .transport_:
     reader_ = task --background --name="HCI receive"::
@@ -198,6 +201,11 @@ class Controller:
     its own bounded deadline, including when the consuming task is canceled.
     A failed credit return closes the controller; if $body also fails, its
     original error is preserved for the caller.
+
+  A link can end while its data still waits in the host. This also returns the
+    credits of such data if the controller doesn't take them back itself; see
+    $ReceiveBounds.keeps-credits-of-ended-links. Otherwise it would never
+    deliver data again after a few such links.
   */
   consume packet/ByteArray --owner=null [body]:
     check-open_
@@ -216,6 +224,20 @@ class Controller:
           // Cleanup still fails the controller if accounting is uncertain,
           // but must not replace the packet-processing error or cancellation.
           catch: return-receipt_ receipt
+      if not ended-credits_.is-empty: catch: return-ended-credits_
+
+  owe-credits_ handle/int count/int -> none:
+    bounds := transport_ is ReceiveBounds ? (transport_ as ReceiveBounds) : null
+    if not (bounds and bounds.keeps-credits-of-ended-links): return
+    ended-credits_.update handle --if-absent=count: it + count
+
+  return-ended-credits_ -> none:
+    critical-do --no-respect-deadline:
+      ended-credits_.keys.do: | handle/int |
+        count := ended-credits_[handle]
+        ended-credits_.remove handle
+        with-timeout timeouts.CLEANUP:
+          transport_.send-if (receive-credits.completed-command handle count): not error_
 
   return-receipt_ receipt/receive-credits.Receipt -> none:
     error := catch:
@@ -248,12 +270,15 @@ class Controller:
     credits := receive-credits_
     if not credits: return
     if packet[0] == 2:
-      credits.received packet
+      handle := (io.LITTLE-ENDIAN.uint16 packet 1) & 0x0fff
+      if credits.tracks handle: credits.received packet
+      else: owe-credits_ handle 1
     else if packet[1] == 5:
       if packet.size != 7 or packet[3] != 0: throw "HCI_RX_INVALID_DISCONNECTION"
       handle := io.LITTLE-ENDIAN.uint16 packet 4
       if handle > 0x0eff: throw "HCI_RX_INVALID_DISCONNECTION"
-      credits.disconnected handle
+      unreturned := credits.disconnected handle
+      if unreturned > 0: owe-credits_ handle unreturned
     else if packet[1] == 0x3e and packet.size >= 4:
       kind := packet[3]
       if kind != 1 and kind != 0x0a: return
@@ -433,6 +458,9 @@ monitor Engine_:
   settle opcode/int status-event/bool result/ByteArray credits/int -> none:
     credits_ = credits
     if opcode == 0: return
+    // Sent outside the command slot and only answered to report an error (Vol 4
+    // Part E, 7.3.40), for example when the link ended before the credit arrived.
+    if opcode == HOST-NUMBER-OF-COMPLETED-PACKETS: return
     pending := pending_
     if not pending or opcode != opcode_: throw "HCI_UNEXPECTED_COMMAND_RESPONSE"
     if result.is-empty: throw "HCI_MALFORMED_RESPONSE"

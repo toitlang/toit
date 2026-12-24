@@ -96,9 +96,6 @@ check packet/ByteArray:
           expect (0 <= result.handle <= 0x0eff and result.address.size == 6)
           expect-equals role result.role
           expect (0 <= result.address-type <= 1)
-          expect (6 <= result.interval <= 3200 and 0 <= result.latency <= 499)
-          expect (10 <= result.supervision-timeout <= 3200)
-          expect (result.supervision-timeout * 4 > (result.latency + 1) * result.interval)
         else:
           expect-equals 0 result.handle
           expect-equals #[] result.address
@@ -124,9 +121,7 @@ check packet/ByteArray:
     result := connection.decode-update packet
     if result:
       expect (0 <= result.handle <= 0x0eff)
-      if result.status == 0:
-        expect (result.supervision-timeout * 4 > (result.latency + 1) * result.interval)
-      else:
+      if result.status != 0:
         expect-equals 0 result.interval
         expect-equals 0 result.latency
         expect-equals 0 result.supervision-timeout

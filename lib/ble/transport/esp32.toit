@@ -46,6 +46,9 @@ class Esp32Transport extends native.NativeTransport implements transport.TxPower
   constructor:
     super 0 --packet-limit=MAX-PACKET-SIZE
 
+  // ESP-IDF's NimBLE port also returns them (BT_NIMBLE_HS_FLOW_CTRL_TX_ON_DISCONNECT).
+  keeps-credits-of-ended-links -> bool: return true
+
   /**
   Returns the advertising transmit power in dBm, or null while the controller is off.
 

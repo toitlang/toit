@@ -15,3 +15,12 @@ interface ReceiveBounds:
 
   /** Native packet-slot capacity, or null when the OS kernel owns queuing. */
   receive-queue-capacity -> int?
+
+  /**
+  Whether the controller keeps the receive credits of a link that has ended.
+
+  According to the specification, a controller takes back the credits of packets
+    that the host hasn't acknowledged when a link ends. If it doesn't,
+    the host has to return them.
+  */
+  keeps-credits-of-ended-links -> bool

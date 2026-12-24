@@ -246,7 +246,7 @@ class Central extends Object with LinkSecurity_ LinkControl_ LinkEstablishment_:
           if tracked: cleanup_.done
           close
 
-  /** Waits for other control events for the upper protocol layer. */
+  /** Waits for other control events. Events that nobody receives are dropped once 32 wait. */
   receive -> ByteArray: return events_.take
 
   /** Waits for reader cleanup after close or failure, with a three-second bound. */
@@ -324,6 +324,13 @@ class Central extends Object with LinkSecurity_ LinkControl_ LinkEstablishment_:
       critical-do --no-respect-deadline:
         controller_.consume packet --owner=this: process-packet_ packet
 
+  /**
+  Dispatches one packet from the controller.
+
+  A controller can report on a link that just ended: events and data come from
+    different queues. Such packets carry no information and are ignored. They
+    must not close the owner, which would end all other links.
+  */
   process-packet_ packet/ByteArray -> none:
     if packet[0] == 2:
       link := find-link_ ((io.LITTLE-ENDIAN.uint16 packet 1) & 0x0fff)
@@ -408,13 +415,14 @@ class Central extends Object with LinkSecurity_ LinkControl_ LinkEstablishment_:
     key-request := encryption.decode-key-request packet
     if key-request:
       link := find-link_ key-request.handle
-      if not link or link.info.role != 1: throw "HCI_UNEXPECTED_KEY_REQUEST"
+      if not link: return
+      if link.info.role != 1: throw "HCI_UNEXPECTED_KEY_REQUEST"
       if link.connected: reply-key_ link key-request
       return
     encryption-change := encryption.decode-change packet
     if encryption-change:
       link := find-link_ encryption-change.handle
-      if not link: throw "HCI_UNEXPECTED_ENCRYPTION_EVENT"
+      if not link: return
       link.encryption_ = encryption-change
       if link.encryption-required_ and not link.encrypted:
         if link.connected: abort link --error="HCI_ENCRYPTION_LOST"
@@ -429,7 +437,7 @@ class Central extends Object with LinkSecurity_ LinkControl_ LinkEstablishment_:
     update := connection.decode-update packet
     if update:
       link := find-link_ update.handle
-      if not link: throw "HCI_UNEXPECTED_PARAMETER_UPDATE"
+      if not link: return
       if update.status == 0: link.parameters_ = update
       pending := link.parameter-pending_
       link.parameter-pending_ = null
@@ -444,11 +452,18 @@ class Central extends Object with LinkSecurity_ LinkControl_ LinkEstablishment_:
       links_.remove disconnected.handle
       link.end_ disconnected.reason
       return
-    events_.add packet
+    // Nothing in the host needs the remaining events, so they must not be able
+    // to fill the queue and thereby close the owner.
+    events_.add packet --drop-if-full
 
+  /**
+  Holds an ACL packet that arrived without a link.
 
+  Outside a connection setup that allows early data, such a packet is the tail
+    of a link that already ended, and is dropped.
+  */
   hold-early-acl_ packet/ByteArray -> none:
-    if not early-acl-timeout_ or not busy_ or not pending_: throw "HCI_UNEXPECTED_ACL"
+    if not early-acl-timeout_ or not busy_ or not pending_: return
     if early-acl_.size >= 4 or early-acl-bytes_ + packet.size > 512:
       throw "HCI_EARLY_ACL_OVERFLOW"
     if early-acl_.is-empty:
