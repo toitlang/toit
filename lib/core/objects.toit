@@ -248,25 +248,25 @@ class LazyInitializer_:
     return (id-or-tasks_ as LazyInitializerBlockedTasks_).initializing
 
   suspend-blocked blocked/Task_:
-    if id-or-tasks_ is Task_:
-      // First blocked task.
-      id-or-tasks_ = LazyInitializerBlockedTasks_ id-or-tasks_ blocked
-    else:
-      // Add to the blocked queue.
-      (id-or-tasks_ as LazyInitializerBlockedTasks_).add blocked
-
-    // Suspend the task. Task_.suspend_ transfers to the next running task
-    // and returns when this task runs again.
-    resumed := false
+    is-waiting := false
     try:
+      if id-or-tasks_ is Task_:
+        // First blocked task.
+        id-or-tasks_ = LazyInitializerBlockedTasks_ id-or-tasks_ blocked
+      else:
+        // Add to the blocked queue.
+        (id-or-tasks_ as LazyInitializerBlockedTasks_).add blocked
+      is-waiting = true
+
+      // Suspend the task. Task_.suspend_ transfers to the next running task
+      // and returns when this task runs again.
       blocked.suspend_
-      resumed = true
+      is-waiting = false
     finally:
-      // The message processing of the suspending task threw (for example
-      // OUT_OF_MEMORY). The task must not stay in the list: when it waits in
-      // a monitor next, the shared next-blocked_ field would link the two
-      // lists, and tasks behind it would never be resumed.
-      if not resumed: (id-or-tasks_ as LazyInitializerBlockedTasks_).remove blocked
+      // An error, for example OUT_OF_MEMORY from the message processing of the
+      // suspending task. The task must not stay in the list, see
+      // __Monitor__.await_.
+      if is-waiting: (id-or-tasks_ as LazyInitializerBlockedTasks_).remove blocked
 
   /**
   Resumes all blocked tasks and removes them from the linked list.

@@ -72,6 +72,7 @@ class __Monitor__:
     // The loop ends with `break`, not `return`, so the try block completes
     // without a non-local return through the finally code.
     result := false
+    is-waiting := false
     try:
       is-non-critical ::= self.critical-count_ == 0
       first := true
@@ -115,8 +116,12 @@ class __Monitor__:
         // Wait until notified. When we get back the monitor might be owned by
         // someone else.
         if timer: timer.arm deadline
+        is-waiting = true
         left-error = await_ self
+        is-waiting = false
     finally:
+      // See await_.
+      if is-waiting: remove-blocked_ self
       if timer: self.release-timer_ timer
       // After a timeout or a cancelation we don't own the monitor, and another
       // task might. The rest of the locked method must run with the monitor,
@@ -125,7 +130,12 @@ class __Monitor__:
       // without checking for cancelation. The task stays canceled.
       while not identical self owner_:
         if owner_:
-          wait_ self
+          is-waiting = true
+          try:
+            wait_ self
+            is-waiting = false
+          finally:
+            if is-waiting: remove-blocked_ self
         else:
           owner_ = self
     return result
@@ -146,6 +156,7 @@ class __Monitor__:
       // is no deadline and no timer), so it needs no try.
       if is-non-critical and self.is-canceled_: throw CANCELED-ERROR
     else:
+      is-waiting := false
       try:
         while true:
           // Check for task cancelation and timeout.
@@ -157,8 +168,12 @@ class __Monitor__:
           // Wait until notified. When we get back the monitor might be owned by
           // someone else.
           if timer: timer.arm deadline
+          is-waiting = true
           wait_ self
+          is-waiting = false
       finally:
+        // See await_.
+        if is-waiting: remove-blocked_ self
         if timer: self.release-timer_ timer
 
     // The block's value is the monitor method's result (the compiler turns
@@ -190,6 +205,8 @@ class __Monitor__:
         yield
     return result
 
+  // As for await_, the caller must remove the task from the list if this
+  // throws.
   wait_ self:
     // Add self to end of waiters list.
     tail := waiters-tail_
@@ -201,6 +218,18 @@ class __Monitor__:
     suspend_ self
 
   // Returns the result of Task_.suspend_.
+  //
+  // The caller must call remove-blocked_ in a finally clause if this throws,
+  // and only then: a suspending task runs message handlers while it is in the
+  // list, and they enter this monitor again (Rpc.on-message). An error there
+  // must not remove the task, or nobody resumes it.
+  // The message processing of the suspending task can throw (for example
+  // OUT_OF_MEMORY). The task was not resumed then and is still in the list. If
+  // it stayed there and waited in another monitor next, the shared
+  // next-blocked_ field would link the two lists, and tasks behind it would
+  // never be resumed. It isn't done here, because an error can also come from
+  // the call of suspend_, when the stack can't grow, and because waits that are
+  // resumed then don't pay for a try.
   await_ self -> bool:
     // Add self to end of awaiters list.
     tail := await-tail_
@@ -236,26 +265,16 @@ class __Monitor__:
       waiter = next
 
   suspend_ self -> bool:
-    // Kept in a local, so that the try block completes without a non-local
-    // return.
-    left-error := false
-    resumed := false
-    try:
-      self.monitor_ = this
-      left-error = self.suspend_
-      resumed = true
-    finally:
-      self.monitor_ = null
-      // The message processing of the suspending task threw (for example
-      // OUT_OF_MEMORY): the task was not resumed, so it is still in the list
-      // of this monitor. It must not stay there: when it waits in another
-      // monitor, the shared next-blocked_ field would link the two lists, and
-      // tasks behind it would never be resumed.
-      if not resumed: remove-blocked_ self
+    self.monitor_ = this
+    // If this throws, remove-blocked_ clears the field, see await_.
+    left-error := self.suspend_
+    self.monitor_ = null
     return left-error
 
-  // Removes the task from the list of awaiters or waiters it is in, if any.
+  // Ends the wait of a task that was not resumed: removes it from the list of
+  // awaiters or waiters it is in, if any.
   remove-blocked_ self -> none:
+    self.monitor_ = null
     previous := null
     current := await-head_
     while current and not identical current self:

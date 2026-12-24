@@ -37,6 +37,7 @@ monitor Sleeper_:
     // Acquire a suitable timer. These are often reused, so this is
     // unlikely to allocate.
     timer ::= self.acquire-timer_ this
+    is-waiting := false
     try:
       is-non-critical ::= self.critical-count_ == 0
       while true:
@@ -49,8 +50,12 @@ monitor Sleeper_:
         // Arm the timer and wait until we're notified. We might be notified
         // too early (spurious wakeup), so we arm the timer on every iteration.
         timer.arm wakeup
+        is-waiting = true
         await_ self
+        is-waiting = false
     finally:
+      // See __Monitor__.await_.
+      if is-waiting: remove-blocked_ self
       self.release-timer_ timer
 
 /**
