@@ -261,7 +261,10 @@ static word array_length(Program* program, Object* array) {
   Instance* instance = Instance::cast(array);
   if (instance->class_id() != program->large_array_class_id()) return -1;
   Object* size = instance->at(Instance::LARGE_ARRAY_SIZE_INDEX);
-  return is_smi(size) ? Smi::value(size) : -1;
+  // Smaller large arrays don't exist. A chain of arrays with a single arraylet
+  // could use up the stack in $array_at.
+  if (!is_smi(size) || Smi::value(size) <= Array::ARRAYLET_SIZE) return -1;
+  return Smi::value(size);
 }
 
 // The number of small arrays that make up a large array.
@@ -273,8 +276,8 @@ static word arraylet_count(word length) {
 // Large arrays are made of smaller ones. If there are more than ARRAYLET_SIZE
 // of them, then the vector with the small arrays is a large array as well.
 // The fields of large arrays are ordinary instance fields, which Toit code can
-// set to anything. Since the length of the vector is checked, there are only
-// a few levels.
+// set to anything. Since each vector must have the right length, and is thus
+// shorter than its array, there are only a few levels.
 // Returns false if the index isn't in the array, or if the array is malformed.
 static bool array_at(Program* program, Object* array, word index, Object** result) {
   word length = array_length(program, array);

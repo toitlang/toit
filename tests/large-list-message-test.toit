@@ -112,6 +112,12 @@ test-malformed:
   vector[1] = valid
   expect-encoding-fails valid
 
+  // Large arrays with a single arraylet don't exist. Otherwise, a chain of them
+  // could use up the native stack.
+  chain/Array_ := Array_ 1
+  200_000.repeat: chain = LargeArray_.internal_ chain 1
+  expect-encoding-fails chain
+
 expect-encoding-fails object:
   expect-throw "WRONG_OBJECT_TYPE": tison.encode object
 
