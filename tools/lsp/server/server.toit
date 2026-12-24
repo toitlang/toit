@@ -54,11 +54,60 @@ import .toitdoc-markdown show ToitdocMarkdownVisitor
 import .toitdoc-node show Contents
 
 DEFAULT-SETTINGS /Map ::= {:}
+/// The section of the client's configuration that contains the settings of this server.
+SETTINGS-SECTION ::= "toitLanguageServer"
 DEFAULT-TIMEOUT-MS ::= 10_000
 DEFAULT-MAX-CONCURRENT-COMPILERS ::= 4
 DEFAULT-ANALYSIS-DEBOUNCE-MS ::= 250
 DEFAULT-REPRO-DIR ::= "/tmp/lsp_repros"
 CRASH-REPORT-RATE-LIMIT-MS ::= 30_000
+
+/**
+The types of the settings this server knows.
+
+Used to reject values of the wrong type, before they reach the typed getters
+  of the $Settings.
+*/
+SETTINGS-TYPES ::= {
+  "verbose": "bool",
+  "reproDir": "string",
+  "toitPath": "string",
+  "sdkPath": "string",
+  "timeoutMs": "int",
+  "analysisDebounceMs": "int",
+  "maxConcurrentCompilers": "int",
+  "shouldWriteReproOnCrash": "bool",
+  "reportPackageDiagnostics": "bool",
+}
+
+/// The settings that name an executable or a path the server works with.
+PATH-SETTINGS ::= ["toitPath", "sdkPath", "reproDir"]
+
+/**
+Returns a copy of the given $settings without the values the server can't use.
+
+A `null` value is the same as an absent one. A value of the wrong type is
+  dropped, so that the server falls back to the default. In that case the
+  $on-invalid block is called with the key, the value and the expected type.
+Settings the server doesn't know are kept as they are.
+*/
+sanitize-settings settings/Map [on-invalid] -> Map:
+  result := {:}
+  settings.do: | key value |
+    if value == null: continue.do
+    type := SETTINGS-TYPES.get key
+    if type == "int" and value is float and value.abs < 1e15 and value == value.to-int:
+      // Some clients send all numbers as floating-point numbers.
+      value = value.to-int
+    is-valid := true
+    if type == "bool": is-valid = value is bool
+    else if type == "string": is-valid = value is string
+    else if type == "int": is-valid = value is int
+    if is-valid:
+      result[key] = value
+    else:
+      on-invalid.call key value type
+  return result
 
 /**
 The settings for this server.
@@ -68,18 +117,35 @@ This class is a monitor so that the $replace function blocks other method access
 */
 monitor Settings:
   map_ /Map := DEFAULT-SETTINGS
+  /// Whether the settings can be read.
+  is-ready_ /bool := true
 
   get_ key [--if-absent]:
+    // Requests that arrive before the first settings of the client must not
+    // use the default values.
+    await: is-ready_
     return map_.get key --if-absent=if-absent
 
-  // While the new values are fetched, all other requests to the settings are blocked.
-  replace [b] -> none:
-    replacement-map := b.call map_
-    // The client is allowed to return `null` if it doesn't have
-    // any configuration for the settings we requested.
-    if replacement-map: map_ = replacement-map
+  /**
+  Blocks all reads of the settings until they are replaced or $mark-ready
+    is called.
+  */
+  mark-pending -> none: is-ready_ = false
 
-  replace new-map/Map -> none: map_ = new-map
+  mark-ready -> none: is-ready_ = true
+
+  /**
+  Replaces the settings with the result of calling the given block $b.
+
+  All other accesses to the settings are blocked while the block runs. It
+    must thus not wait for the client.
+  */
+  replace [b] -> none:
+    map_ = b.call map_
+
+  replace new-map/Map -> none:
+    map_ = new-map
+    is-ready_ = true
 
   is-verbose -> bool:
     return (get_ "verbose" --if-absent=: false) == true
@@ -125,10 +191,20 @@ class LspServer:
   next-analysis-revision_ := 0
 
   client-supports-configuration_ := false
+  /// Whether the client allows to register for configuration changes.
+  client-supports-configuration-registration_ := false
+  /// Whether verbose output was requested when the server was started.
+  verbose-by-command-line_ /bool ::= is-verbose
   client-supports-completion-range_ := false
 
   /// The settings from the client (or, if not supported, default settings).
   settings_ /Settings := Settings
+  /// The number of settings updates that were started.
+  settings-generation_ := 0
+  /// The generation of the update that provided the current settings.
+  applied-settings-generation_ := 0
+  /// The invalid settings the user was already told about. From key to value.
+  reported-invalid-settings_ /Map ::= {:}
 
   /// Decides when compiler actions run. All compiler work goes through it.
   scheduler_ /CompilerScheduler
@@ -206,6 +282,7 @@ class LspServer:
         "initialize":              (:: initialize (InitializeParams it)),
         "initialized":             (:: initialized),
         "\$/cancelRequest":        (:: cancel     (CancelParams it)),
+        "workspace/didChangeConfiguration": (:: did-change-configuration it),
         "textDocument/didOpen":    (:: did-open   (DidOpenTextDocumentParams   it)),
         "textDocument/didChange":  (:: did-change (DidChangeTextDocumentParams it)),
         "textDocument/didSave":    (:: did-save   (DidSaveTextDocumentParams   it)),
@@ -262,6 +339,12 @@ class LspServer:
   initialize params/InitializeParams -> InitializationResult:
     capabilities := params.capabilities
     client-supports-configuration_ = capabilities.workspace != null and capabilities.workspace.configuration
+    // The settings are fetched when the client is initialized. Requests that
+    // arrive before that must wait for them.
+    if client-supports-configuration_: settings_.mark-pending
+    client-supports-configuration-registration_ = capabilities.workspace != null
+        and capabilities.workspace.did-change-configuration != null
+        and capabilities.workspace.did-change-configuration.dynamic-registration == true
     client-supports-completion-range_ = capabilities.text-document and
         capabilities.text-document.completion and
         capabilities.text-document.completion.completion-list and
@@ -299,16 +382,109 @@ class LspServer:
     return InitializationResult server-capabilities
 
   initialized -> none:
+    // Register before fetching the settings. This way no change is lost, and
+    // the client can still tell us about a fixed configuration if the first
+    // one can't be used.
+    if client-supports-configuration-registration_:
+      // Ask the client to notify us when the settings change.
+      connection_.request "client/registerCapability" {
+        "registrations": [{
+          "id": "toit-did-change-configuration",
+          "method": "workspace/didChangeConfiguration",
+          "registerOptions": {"section": SETTINGS-SECTION},
+        }],
+      }
     // Get the settings, in case the client supports configuration. (Otherwise they are already filled
     //   with default values).
     if client-supports-configuration_:
-      settings_.replace: request-settings
-      // Client configurations can only make the output verbose, but not disable it,
-      //   if it was given by command-line.
-      is-verbose = is-verbose or settings_.is-verbose
-      scheduler_.max-concurrent = settings_.max-concurrent-compilers
-      scheduler_.debounce-ms = settings_.analysis-debounce-ms
-    // TODO(florian): register DidChangeConfigurationNotification.type
+      try:
+        update-settings_ --pushed=null
+      finally:
+        // Use the default values if the client didn't provide any settings.
+        settings_.mark-ready
+
+  /**
+  Handles a change of the client's configuration.
+
+  Clients that support the 'workspace/configuration' request are asked for
+    the new settings. For other clients the settings must be part of the
+    $params.
+  */
+  did-change-configuration params/Map? -> none:
+    update-settings_ --pushed=(params and (params.get "settings"))
+
+  /**
+  Updates the settings.
+
+  The $pushed value is the 'settings' entry of a configuration-change
+    notification, if there was one.
+
+  A configuration without a section for this server resets the settings to
+    their defaults. If the configuration can't be determined (the client
+    replied with an error, or the values are malformed), then the current
+    settings are kept.
+  */
+  update-settings_ --pushed/any -> none:
+    generation := ++settings-generation_
+    pushed-section := pushed is Map ? (pushed.get SETTINGS-SECTION) : null
+    new-settings/Map? := null
+    if client-supports-configuration_:
+      // The settings are not locked while we wait for the client. Otherwise a
+      // slow client would block every request that needs a setting.
+      new-settings = request-settings
+      // Some clients announce the 'workspace/configuration' request, but then
+      // don't answer it properly. Use the settings they sent, if there are any.
+      if not new-settings and pushed-section is Map: new-settings = pushed-section
+    else if pushed-section is Map:
+      new-settings = pushed-section
+    else if pushed is Map and pushed-section == null:
+      // The client doesn't have any settings for this server (anymore).
+      new-settings = {:}
+    if not new-settings: return
+
+    // The client might have answered a later request before this one.
+    if generation < applied-settings-generation_: return
+    applied-settings-generation_ = generation
+
+    invalid := {:}
+    new-settings = sanitize-settings new-settings: | key value type |
+      invalid[key] = "$value"
+      if (reported-invalid-settings_.get key) != "$value":
+        send-show-message --type=2
+            "Ignoring the setting '$SETTINGS-SECTION.$key': expected a value of type '$type', but got '$value'"
+    // Only remember the settings that are still invalid, so that the user is
+    // told again when they break a setting they had fixed.
+    reported-invalid-settings_.clear
+    invalid.do: | key value | reported-invalid-settings_[key] = value
+
+    old-settings/Map := settings_.map_
+    settings_.replace new-settings
+    // These settings decide which executable is run and where the server
+    // reads and writes files. Make it visible when they change, as the
+    // configuration can come from a workspace.
+    PATH-SETTINGS.do: | key/string |
+      old-value := old-settings.get key
+      new-value := new-settings.get key
+      if old-value != new-value:
+        description := new-value ? "changed to '$new-value'" : "reset to its default"
+        connection_.send "window/logMessage" {
+          "type": 3,
+          "message": "The setting '$SETTINGS-SECTION.$key' was $description",
+        }
+    apply-settings_
+
+  /**
+  Applies the settings that aren't read on demand.
+
+  Most settings are read from the $settings_ whenever they are needed. The
+    ones here are cached in other objects.
+  */
+  apply-settings_ -> none:
+    // Client configurations can only make the output verbose, but not disable it,
+    //   if it was given by command-line.
+    is-verbose = verbose-by-command-line_ or settings_.is-verbose
+    scheduler_.max-concurrent = settings_.max-concurrent-compilers
+    scheduler_.debounce-ms = settings_.analysis-debounce-ms
 
   cancel params/CancelParams -> none:
     id := params.id
@@ -1045,18 +1221,30 @@ class LspServer:
   send-diagnostics params/PushDiagnosticsParams -> none:
     connection_.send "textDocument/publishDiagnostics" params
 
+  /**
+  Asks the client for the settings of this server.
+
+  Returns an empty map if the client doesn't have any settings for this
+    server.
+  Returns null if the client didn't answer with a configuration.
+  */
   request-settings -> Map?:
-    params := ConfigurationParams --items= [ConfigurationItem --section="toitLanguageServer"]
+    params := ConfigurationParams --items= [ConfigurationItem --section=SETTINGS-SECTION]
     configuration := connection_.request "workspace/configuration" params
-    // If the client doesn't have the the requested section, the content of the
-    // configuration might be `null`.
-    return configuration[0]  // We only requested one configuration, but it still comes in a list.
+    // We only requested one configuration, but it still comes in a list.
+    // An error response is a map.
+    if configuration is not List or configuration.is-empty: return null
+    settings := configuration[0]
+    // If the client doesn't have the requested section, the content of the
+    // configuration is `null`.
+    if settings == null: return {:}
+    return settings is Map ? settings : null
 
   send-log-message msg/string -> none:
     connection_.send "window/logMessage" {"type": 4, "message": msg}
 
-  send-show-message msg -> none:
-    connection_.send "window/showMessage" {"type": 3, "message": msg}
+  send-show-message msg --type/int=3 -> none:
+    connection_.send "window/showMessage" {"type": type, "message": msg}
 
   static repro-counter_ := 0
   compute-repro-path_ -> string:
