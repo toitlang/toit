@@ -136,8 +136,24 @@ void LspCompletionProtocol::emit_prefix_range(const LspRange& range) {
 }
 
 void LspCompletionProtocol::emit(const std::string& name,
-                                 CompletionKind kind) {
-  this->printf("%s\n%d\n", name.c_str(), static_cast<int>(kind));
+                                 CompletionKind kind,
+                                 const char* definition_path,
+                                 int definition_start,
+                                 int definition_end) {
+  // The protocol is line based. A path with a newline would shift all
+  // following lines. Such paths are rare enough that it is fine to just drop
+  // the reference to the declaration.
+  if (strchr(definition_path, '\n') != null || strchr(definition_path, '\r') != null) {
+    definition_path = "";
+    definition_start = -1;
+    definition_end = -1;
+  }
+  this->printf("%s\n%d\n%s\n%d\n%d\n",
+               name.c_str(),
+               static_cast<int>(kind),
+               definition_path,
+               definition_start,
+               definition_end);
 }
 
 void LspSnapshotProtocol::fail() {
