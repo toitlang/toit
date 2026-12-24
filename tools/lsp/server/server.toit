@@ -367,8 +367,8 @@ class LspServer:
         --workspace-symbol-provider
         --text-document-sync= TextDocumentSyncOptions
             --open-close
-            --change=TextDocumentSyncKind.full
-            --save=SaveOptions --no-include-text
+            --change=TextDocumentSyncKind.incremental
+            --save=SaveOptions --include-text
         --semantic-tokens-provider=SemanticTokensOptions
             --legend=SemanticTokensLegend
                 --token-types=Compiler.SEMANTIC-TOKEN-TYPES
@@ -561,18 +561,72 @@ class LspServer:
     uri := translator.canonicalize params.text-document.uri
     // No need to validate, since we should have gotten a `did_change` before
     //   any save (if the document was dirty).
-    documents_.did-save --uri=uri
+    // We ask the editor to include the text. It is the only reliable source:
+    // the file on disk can differ from the text the editor has (encoding,
+    // byte-order marks, line-ending conversions, ...), and the changes the
+    // editor sends are relative to its own text.
+    saved-content := params.text
+    opened := documents_.get-opened --uri=uri
+    if not saved-content or not opened or opened.content == saved-content: return
+    // We missed a change. Resynchronize.
+    // As for changes, the next analysis is the first one that sees the
+    // saved content.
+    documents_.did-save --uri=uri --saved-content=saved-content next-analysis-revision_
+    scheduler_.schedule --id="analysis" --arg=uri:: | uris/List |
+      analyze uris
 
   did-change params/DidChangeTextDocumentParams -> none:
     document := params.text-document
     changes  := params.content-changes
     uri := translator.canonicalize document.uri
-    changes.do:
-      assert: it.range == null  // We only support full-file updates for now.
-      // We are calling `analyze` just after updating the document.
-      // The next analysis-revision is thus the one where the new content has been
-      //   taken into account.
-      documents_.did-change --uri=uri it.text next-analysis-revision_
+    // We are calling `analyze` just after updating the document.
+    // The next analysis-revision is thus the one where the new content has been
+    //   taken into account.
+    revision := next-analysis-revision_
+    // The changes build on each other and must be applied in order. The
+    // document is only updated once all of them are applied, so that
+    // concurrent requests never see a state the editor never had.
+    opened := documents_.get-opened --uri=uri
+    content/string? := opened ? opened.content : null
+    // Editors can send thousands of ranged changes in one notification.
+    // They are applied to a buffer, which is much cheaper than building a
+    // new string for each of them. The handler must not yield while it
+    // applies them: the handler of the next notification could otherwise
+    // run in between, and its changes would get lost.
+    buffer/TextChangeBuffer? := null
+    failure := catch:
+      changes.do: | change/TextDocumentContentChangeEvent |
+        range := change.range
+        if not range:
+          // Without range, the text is the full content of the document.
+          content = change.text
+          buffer = null
+        else if content:
+          if not buffer: buffer = TextChangeBuffer content
+          buffer.replace
+              --start-line=range.start.line
+              --start-character=range.start.character
+              --end-line=range.end.line
+              --end-character=range.end.character
+              --new-text=change.text
+      if buffer: content = buffer.to-string
+    if failure:
+      // A malformed change. None of the changes of the notification are
+      // applied, and our copy of the document is now out of sync with the
+      // editor. There is no way to ask the editor for its text, so later
+      // ranged changes are applied to the stale text. The document
+      // resynchronizes at the next change that has the full text, or when it
+      // is saved (see $did-save).
+      message := "Couldn't apply change to $uri: $failure"
+      documents_.report-error message
+      send-log-message message
+      return
+    if not content:
+      // An incremental change to a document that isn't open. There is no
+      // text it could be applied to.
+      if not changes.is-empty: documents_.report-error "Document $uri doesn't exist yet"
+      return
+    documents_.did-change --uri=uri content revision
     // Editors send a change for every keystroke. Let the scheduler decide
     // when to analyze and batch the changed documents into one run.
     scheduler_.schedule --id="analysis" --arg=uri:: | uris/List |

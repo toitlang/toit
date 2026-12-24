@@ -18,7 +18,7 @@ import .uri-path-translator
 import .protocol.document-symbol as lsp
 import .protocol.document as lsp
 import .toitdoc-node
-import .utils show interval-binary-search
+import .utils show interval-binary-search utf-16-size
 
 ERROR-NAME ::= "<Error>"
 safe-name_ name/string -> string:
@@ -795,10 +795,12 @@ class ModuleReader extends ReaderBase:
     return Range read-int read-int
 
 class Lines:
+  text_ / string
   offsets_ ::= []
   last-hit_ := 0
 
   constructor text/string:
+    text_ = text
     offsets_.add 0
     // Searching with the primitive of the byte array is much faster than
     // looking at each character. Requests like the workspace-symbol search
@@ -819,4 +821,5 @@ class Lines:
       return lsp.Position 0 0
 
     last-hit_ = interval-binary-search offsets_ offset --try-first=last-hit_
-    return lsp.Position last-hit_ (offset - offsets_[last-hit_])
+    // LSP positions count UTF-16 code units.
+    return lsp.Position last-hit_ (utf-16-size text_ offsets_[last-hit_] offset)

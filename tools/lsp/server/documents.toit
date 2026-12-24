@@ -108,8 +108,35 @@ class Documents:
     document.content = new-content
     document.revision = revision
 
-  did-save --uri/string -> none:
-    opened-documents_.remove uri
+  /**
+  Handles the save of the document with the given $uri.
+
+  The document stays open: the editor still owns it until it is closed, and
+    later changes are relative to its content.
+
+  The $saved-content is the content that was written to disk, or null if
+    it isn't known. It replaces the content of the document, which makes sure
+    that the document can't get out of sync with the editor for long.
+
+  The $revision is the revision of the first analysis that sees the
+    $saved-content.
+  */
+  did-save --uri/string --saved-content/string? revision/int -> none:
+    if not saved-content: return
+    document/OpenedDocument? := opened-documents_.get uri
+    if not document: return
+    document.content = saved-content
+    // Without a new revision, an analysis that started before the save would
+    // be taken as up to date for the saved content.
+    document.revision = revision
+
+  /**
+  Reports the given $message to the error reporter.
+
+  Used for notifications that can't be applied to the documents.
+  */
+  report-error message/string -> none:
+    error-reporter_.call message
 
   did-close --uri/string -> none:
     opened-documents_.remove uri
