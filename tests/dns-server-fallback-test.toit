@@ -33,7 +33,7 @@ closed-address network/net.Client -> net.SocketAddress:
 start-server network/net.Client -> udp.Socket:
   server := network.udp-open
   task::
-    catch --unwind=(: it != "NOT_CONNECTED"):
+    catch --unwind=(: it != "NOT_CONNECTED" and it != "ALREADY_CLOSED"):
       while true:
         message/udp.Datagram? := server.receive
         if not message: break
