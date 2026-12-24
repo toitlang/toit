@@ -9,6 +9,8 @@ The tasks of the SDK that run finalizers and message handlers don't end the
 
 The same is true for a task that has ended: it handles messages until another
   task can do that.
+
+A handler that fails for other reasons isn't called again.
 */
 
 import core.message_ show *
@@ -48,6 +50,7 @@ main:
   // If one of the processes ends because of an exception, then this program ends with
   // an error, too.
   CASES.repeat: | case/int | spawn:: run case
+  test-other-exception
 
 run case/int -> none:
   handler := FailingHandler
@@ -66,3 +69,19 @@ run case/int -> none:
       catch --unwind=(: it != "OUT_OF_MEMORY"): sleep --ms=1
   // The message was handled, although that failed at first.
   expect-equals 1 handler.handled
+
+/** A handler that ends the task that runs it. */
+class CancelingHandler implements SystemMessageHandler_:
+  calls := 0
+
+  on-message type/int gid/int pid/int message/any -> none:
+    calls++
+    Task.current.cancel
+    throw CANCELED-ERROR
+
+test-other-exception -> none:
+  handler := CancelingHandler
+  set-system-message-handler_ SYSTEM-EXTERNAL-NOTIFICATION_ handler
+  process-send_ Process.current.id SYSTEM-EXTERNAL-NOTIFICATION_ []
+  3.repeat: sleep --ms=5
+  expect-equals 1 handler.calls

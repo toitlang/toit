@@ -197,7 +197,10 @@ monitor MessageProcessor_:
         // called above. Only end this task then, and not the process. If the message hasn't
         // been handled, then $detach-if-not-done_ notices it. This must not call anything;
         // 'identical' compares the contents of strings and isn't a call.
-        if is-exception and identical exception.value "OUT_OF_MEMORY": continue.task
+        if is-exception:
+          if identical exception.value "OUT_OF_MEMORY": continue.task
+          // The handler was called. Calling it again would lead to the same exception.
+          message_ = null
 
   static invoke-handler type/int message/Array_ -> none:
     handler ::= system-message-handlers_.get type --if-absent=:
