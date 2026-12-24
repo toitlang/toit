@@ -31,6 +31,8 @@ foreach(CASE enabled disabled unsupported)
         message(FATAL_ERROR "Failed to compile system with providers ${CASE}")
     endif()
     file(READ "${OUTPUT_DIR}/${CASE}.deps" DEPENDENCIES)
+    # On Windows the paths contain backslashes.
+    string(REPLACE "\\" "/" DEPENDENCIES "${DEPENDENCIES}")
     if(CASE STREQUAL "enabled")
         if(NOT DEPENDENCIES MATCHES "/ble/implementation_/service/gatt-provider.toit")
             message(FATAL_ERROR "BLE provider missing from enabled system")
