@@ -479,6 +479,21 @@ Thread* Thread::current() {
   return result;
 }
 
+Thread* Thread::current_or_null() {
+  return current_thread_;
+}
+
+void Thread::set_current(Thread* thread) {
+  if (thread == null && prepared_condition_wait_timer_ == null) {
+    // A task the VM did not create leaves its ExternalThreadScope. Without a
+    // Thread it cannot have waited before the scope, so the timed-wait
+    // resources it has were allocated in the scope: release them, so that
+    // they are not lost when the task is deleted.
+    condition_wait_timer_.dispose();
+  }
+  current_thread_ = thread;
+}
+
 void OS::set_up() {
   Thread::ensure_system_thread();
   set_up_mutexes();
@@ -514,6 +529,7 @@ void OS::unlock(Mutex* mutex) { mutex->unlock(); }
 ConditionVariable* OS::allocate_condition_variable(Mutex* mutex) { return _new ConditionVariable(mutex); }
 void OS::wait(ConditionVariable* condition) { condition->wait(); }
 bool OS::wait_us(ConditionVariable* condition, int64 us) { return condition->wait_us(us); }
+bool OS::prepare_timed_wait() { return condition_wait_resources()->initialize(condition_wait_timeout); }
 void OS::signal(ConditionVariable* condition) { condition->signal(); }
 void OS::signal_all(ConditionVariable* condition) { condition->signal_all(); }
 void OS::dispose(ConditionVariable* condition) { delete condition; }
