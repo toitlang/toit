@@ -24,11 +24,11 @@ increment str/string radix/int -> string:
   digits := "0$str".to-byte-array
   for i := digits.size - 1; true; i--:
     digit := (int.parse digits[i..i + 1] --radix=radix) + 1
-    digits[i] = ((digit % radix).stringify radix)[0]
+    digits[i] = ((digit % radix).to-string --radix=radix)[0]
     if digit != radix: return digits.to-string
 
 test-limits radix/int:
-  max := int.MAX.stringify radix
+  max := int.MAX.to-string --radix=radix
   expect-equals int.MAX (parse max radix)
   expect-equals -int.MAX (parse "-$max" radix)
 
@@ -41,7 +41,7 @@ test-limits radix/int:
     expect-equals "OUT_OF_RANGE" (parse "-$too-big" radix)
 
 test-invalid-character radix/int:
-  digits := int.MAX.stringify radix
+  digits := int.MAX.to-string --radix=radix
   // Replace the characters one by one.
   digits.size.repeat: | i/int |
     ["!", "/", ":", "@", "[", "`", "{"].do: | invalid/string |
