@@ -85,10 +85,20 @@ void* tagging_mbedtls_calloc(size_t nelem, size_t size) {
   if (total_size > 256 * 1024) return null;
   HeapTagScope scope(ITERATE_CUSTOM_TAGS + BIGNUM_MALLOC_TAG);
   void* result = calloc(1, total_size);
+  // The allocation functions of mbedTLS are global: other users of mbedTLS
+  // allocate through this function too, on their own tasks (on the ESP32,
+  // the WiFi supplicant with CONFIG_ESP_WIFI_MBEDTLS_CRYPTO). A thread the
+  // VM did not create does not collect: it gets null, as from mbedTLS's own
+  // calloc, and mbedTLS reports the failure to its caller.
   // On a thread of the VM that is not a scheduler thread (the TLS thread,
   // the NimBLE host under LE Secure Connections pairing) the collection
   // runs on a scheduler thread while this one waits (bounded).
-  if (!result && VM::current() != null && Thread::try_current() != null) {
+  // Also guard with OS::prepare_timed_wait(): platform threads such as
+  // app_main, lwip, and sys_evt call Thread::ensure_system_thread() without
+  // a pre-allocated timed-wait timer, so a first timed wait under OOM would
+  // otherwise fail fatally. On spawned VM threads prepare_timed_wait() is a
+  // fast O(1) null check.
+  if (!result && Thread::current_or_null() != null && OS::prepare_timed_wait()) {
     VM::current()->scheduler()->gc_on_scheduler_thread();
     result = calloc(1, total_size);
   }
