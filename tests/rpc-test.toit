@@ -629,6 +629,8 @@ test-deferred myself/int broker/TestBroker -> none:
     RpcRequest_.current.answer index + 1
     null
   expect.expect-equals 8 (rpc.invoke myself name 7)
+  // The broker doesn't keep the last request and its arguments.
+  expect.expect-null RpcRequest_.current
 
 /** Canceled requests are reported to the answerer, and aren't answered. */
 test-deferred-cancel myself/int broker/TestBroker -> none:

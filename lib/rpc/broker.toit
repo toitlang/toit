@@ -155,6 +155,8 @@ class RpcRequest_:
       result = procedure.call arguments gid pid
       if result is RpcSerializable: result = result.serialize-for-rpc
     finally: | is-exception exception |
+      // Don't keep the arguments alive, for example the data of a write.
+      current = null
       if is-answered or (not is-exception and identical result this): return
       // If we get an exception, we send back a string representation of
       // it to avoid running into issues with unserializable exceptions.
