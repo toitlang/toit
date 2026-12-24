@@ -570,6 +570,8 @@ class HoverPipeline : public LocationLanguageServerPipeline {
     // Final attempt: type checking may have resolved ranges that were
     // still unavailable after resolution (e.g., mixin forwarding stubs).
     handler->finalize();
+    // The types of locals are only inferred during type checking.
+    handler->finalize_local();
   }
 
   bool is_lsp_selection_identifier() override { return false; }

@@ -1219,7 +1219,8 @@ class LspServer:
     if not definition: return null
 
     if definition.text:
-      return Hover --contents=definition.text
+      // The declaration of a local variable or parameter.
+      return Hover --contents="```toit\n$definition.text\n```"
 
     analyzed-documents := documents_.analyzed-documents-for --project-uri=project-uri
     resolve-definition_ definition --analyzed-documents=analyzed-documents: | element module/Module |
@@ -1247,6 +1248,8 @@ class LspServer:
   Does nothing if the element can't be found.
   */
   resolve-definition_ definition/HoverDefinition --analyzed-documents/AnalyzedDocuments [block] -> none:
+    // Not every hover refers to a declaration.
+    if definition.path == "": return
     element-uri := translator.to-uri definition.path --from-compiler
     // The compiler computed the definition with the current content. The
     // summary must be of the same content, as its positions are otherwise
