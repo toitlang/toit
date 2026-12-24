@@ -104,8 +104,11 @@ class Container extends ServiceResourceProxy:
   If the container has already stopped, just returns the exit code.
   */
   stop -> int:
-    // Once we have the exit code, the resource is closed.
-    if not result_.has-value: _client_.stop-container handle_
+    // Once we have the exit code, the resource is closed. That can also happen in
+    // another task while we ask for the value.
+    if not result_.has-value:
+      handle := _handle_
+      if handle: _client_.stop-container handle
     return wait
 
   // Containers with a blocked $wait. The exit-code notification that wakes a
