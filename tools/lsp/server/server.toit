@@ -46,8 +46,10 @@ import .rpc
 import .uri-path-translator as translator
 import .utils
 import .verbose
-import .summary show Class Method Module
+import .signature show SignatureRenderer
+import .summary show Class Method Module ToplevelRef
 import .toitdoc-markdown show ToitdocMarkdownVisitor
+import .toitdoc-node show Contents
 
 DEFAULT-SETTINGS /Map ::= {:}
 DEFAULT-TIMEOUT-MS ::= 10_000
@@ -544,6 +546,24 @@ class LspServer:
     if roots.is-empty: return [ target-uri ]
     return roots
 
+  /**
+  Analyzes the document with the given $uri, if it has been edited since
+    its last analysis.
+
+  Editors send requests right after a change, when the analysis of the new
+    content is still pending. The positions in the summary are only valid
+    for the content that was analyzed.
+
+  Must not be called from within a $CompilerScheduler.run action.
+  */
+  ensure-analyzed_ --uri/string --analyzed-documents/AnalyzedDocuments -> none:
+    opened := documents_.get-opened --uri=uri
+    // The content of documents that aren't open is the one on disk.
+    if not opened: return
+    document := analyzed-documents.get --uri=uri
+    if document and document.summary and document.analysis-revision >= opened.revision: return
+    scheduler_.run --id="ensure-analyzed": analyze [uri]
+
   hover params/TextDocumentPositionParams -> Hover?:
     uri := translator.canonicalize params.text-document.uri
     project-uri := documents_.project-uri-for --uri=uri --recompute
@@ -557,6 +577,10 @@ class LspServer:
 
     analyzed-documents := documents_.analyzed-documents-for --project-uri=project-uri
     element-uri := translator.to-uri definition.path --from-compiler
+    // The compiler computed the definition with the current content. The
+    // summary must be of the same content, as its positions are otherwise
+    // the ones of a different element.
+    ensure-analyzed_ --uri=element-uri --analyzed-documents=analyzed-documents
 
     document := analyzed-documents.get --uri=element-uri
     if not document or not document.summary: return null
@@ -568,35 +592,45 @@ class LspServer:
       element = document.summary.element-at --start=definition.start --end=definition.end
     if not element: return null
 
-    toitdoc := element.toitdoc
-    if not toitdoc and is-constructor_ element:
-      // Undocumented constructors show the documentation of their class.
-      klass := class-of_ element --module=document.summary
-      if klass: toitdoc = klass.toitdoc
-    if not toitdoc: return null
+    if element is Module:
+      // Modules (reached through imports) only show their documentation.
+      return hover-for_ --signature=null --toitdoc=element.toitdoc
 
-    visitor := ToitdocMarkdownVisitor
-    visitor.visit-Contents toitdoc
-    return Hover --contents=visitor.build
+    holder/Class? := element is Class ? null : document.summary.holder-of element
+    renderer := SignatureRenderer:: | ref/ToplevelRef |
+      ref-document := analyzed-documents.get --uri=ref.module-uri
+      (ref-document and ref-document.summary)
+          ? ref-document.summary.toplevel-element-with-id ref.id --if-absent=: null
+          : null
+    signature := renderer.render element --holder=holder
+
+    toitdoc := element.toitdoc
+    if not toitdoc and holder and is-constructor_ element:
+      // Undocumented constructors show the documentation of their class.
+      toitdoc = holder.toitdoc
+    return hover-for_ --signature=signature --toitdoc=toitdoc
+
+  /**
+  Builds the hover response for an element with the given $signature and
+    $toitdoc.
+
+  Returns null if there is nothing to show.
+  */
+  static hover-for_ --signature/string? --toitdoc/Contents? -> Hover?:
+    chunks := []
+    if signature: chunks.add "```toit\n$signature\n```"
+    if toitdoc:
+      visitor := ToitdocMarkdownVisitor
+      visitor.visit-Contents toitdoc
+      documentation := visitor.build
+      if documentation != "": chunks.add documentation
+    if chunks.is-empty: return null
+    return Hover --contents=(chunks.join "\n\n")
 
   static is-constructor_ element/any -> bool:
     if element is not Method: return false
     kind := (element as Method).kind
     return kind == Method.CONSTRUCTOR-KIND or kind == Method.FACTORY-KIND
-
-  /**
-  Returns the class of the $module that declares the given constructor or
-    factory $element.
-
-  Named constructors and factories are in the statics of the class.
-  */
-  static class-of_ element/Method --module/Module -> Class?:
-    module.classes.do: | klass/Class |
-      if klass.constructors.contains element
-          or klass.factories.contains element
-          or klass.statics.contains element:
-        return klass
-    return null
 
   document-symbol params/DocumentSymbolParams -> List/*<DocumentSymbol>*/:
     uri := translator.canonicalize params.text-document.uri

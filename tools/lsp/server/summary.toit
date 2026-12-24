@@ -127,6 +127,17 @@ class Module:
   Finds the toplevel element with the given $id.
   Returns either a class or a method.
   */
+  /**
+  Variant of $(toplevel-element-with-id id) that returns null if there is no
+    element with the given $id.
+
+  References from other modules can be out of date, if this module was
+    analyzed more recently than the module that refers to it.
+  */
+  toplevel-element-with-id id/int [--if-absent] -> ToplevelElement?:
+    if not 0 <= id < classes.size + functions.size + globals.size: return if-absent.call
+    return toplevel-element-with-id id
+
   toplevel-element-with-id id/int -> ToplevelElement:
     if id < classes.size: return classes[id]
     id -= classes.size
@@ -170,6 +181,22 @@ class Module:
       c.methods.do check
 
     return best-match
+
+  /**
+  Returns the class that declares the given $member.
+
+  The $member must be a $Method or a $Field. Returns null if the $member
+    is not a member of any class in this module.
+  */
+  holder-of member/any -> Class?:
+    classes.do: | klass/Class |
+      if klass.statics.contains member
+          or klass.constructors.contains member
+          or klass.factories.contains member
+          or klass.fields.contains member
+          or klass.methods.contains member:
+        return klass
+    return null
 
   parse_ -> none:
     reader := ModuleReader summary-bytes_
@@ -224,8 +251,13 @@ class Type:
 
   kind / int ::= 0
   class-ref / ToplevelRef? ::= ?
+  /**
+  Whether this type was declared as nullable (as in `int?`).
+  Only class types can be nullable.
+  */
+  is-nullable / bool ::= false
 
-  constructor .class-ref: kind = 0
+  constructor .class-ref --.is-nullable=false: kind = 0
   constructor.internal_ .kind .class-ref:
 
   is-block -> bool: return kind == BLOCK-KIND
@@ -744,11 +776,14 @@ class ModuleReader extends ReaderBase:
   read-type -> Type:
     line := read-line
     if line == "[block]": return Type.BLOCK
+    // Nullable class types are prefixed with a line that only contains a '?'.
+    is-nullable := line == "?"
+    if is-nullable: line = read-line
 
     id := int.parse line
     if id == -1: return Type.ANY
     if id == -2: return Type.NONE
-    return Type (toplevel-ref-from-global-id id)
+    return Type (toplevel-ref-from-global-id id) --is-nullable=is-nullable
 
   read-range -> Range:
     return Range read-int read-int
