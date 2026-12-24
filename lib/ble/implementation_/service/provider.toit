@@ -31,6 +31,20 @@ abstract class Provider extends services.ServiceProvider implements services.Ser
   // eight peripheral sessions); admission never uses more than configured.
   sessions_/List ::= List 8
   opening_/bool := false
+
+  /**
+  Limits for calls that wait for an event for an unbounded time.
+
+  Each of them occupies one of the 16 workers that all services in the
+    process share. Without a limit, waiting applications could block every
+    other call, including the ones that would end the wait.
+  Subscriptions have the lower limit, since one link may have many. This
+    leaves room for the calls that observe the end of a session.
+  */
+  static MAX-WAITING_ ::= 14
+  static MAX-WAITING-SUBSCRIPTION_ ::= 12
+  waiting_/int := 0
+
   open-clients_/int := 0
 
   on-opened client/int -> none:
@@ -146,9 +160,10 @@ abstract class Provider extends services.ServiceProvider implements services.Ser
       session/Session? := sessions_[slot]
       if session and session.is-released: sessions_[slot] = null
       else if session: throw "GATT_SERVICE_BUSY"
-    flush-idle-controller_
+    // Closing the idle controller can suspend this task.
     opening_ = true
     try:
+      flush-idle-controller_
       return block.call
     finally:
       opening_ = false
@@ -215,9 +230,10 @@ abstract class Provider extends services.ServiceProvider implements services.Ser
         if peripherals >= peripheral-limit or (centrals > 0 and not mixed): throw "GATT_SERVICE_BUSY"
       else if centrals > 0 or peripherals > 0:
         throw "GATT_SERVICE_BUSY"
-      if not central and not peripheral: flush-idle-controller_
+      // Closing the idle controller can suspend this task.
       opening_ = true
       try:
+        if not central and not peripheral: flush-idle-controller_
         session/Session := ?
         if index == api.OPEN-ADVERTISING:
           session = create-advertising_ client arguments
@@ -238,6 +254,22 @@ abstract class Provider extends services.ServiceProvider implements services.Ser
         opening_ = false
     if arguments is not List or arguments.is-empty: throw "INVALID_ARGUMENT"
     session := (resource client arguments[0]) as Session
+    if not is-waiting_ index: return handle-session_ session index arguments
+    limit := index == api.CENTRAL-SUBSCRIPTION-NEXT ? MAX-WAITING-SUBSCRIPTION_ : MAX-WAITING_
+    if waiting_ >= limit: throw "GATT_SERVICE_WAIT_LIMIT"
+    waiting_++
+    try:
+      return handle-session_ session index arguments
+    finally:
+      waiting_--
+
+  /** Whether the operation may wait for an event for an unbounded time. */
+  static is-waiting_ index/int -> bool:
+    return index == api.NEXT or index == api.WAIT-CLOSED or index == api.PEER or
+        index == api.WAIT-INDICATION or index == api.SCAN-NEXT or
+        index == api.CENTRAL-SUBSCRIPTION-NEXT or index == api.WAIT-DISCONNECTED
+
+  handle-session_ session/Session index/int arguments/List -> any:
     if index == api.NEXT:
       if arguments.size != 1: throw "INVALID_ARGUMENT"
       session.check-serving

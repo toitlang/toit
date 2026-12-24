@@ -110,6 +110,11 @@ in [measurements.md](measurements.md).
    fits eleven. The next step is in the host's transmit path (more packets
    in flight per credit round), not in the service layer.
 
+A behavior change of the `ble` package: with the built-in provider, scanning
+or connecting while a peripheral session exists throws `GATT_SERVICE_BUSY`.
+NimBLE allowed the combination. A provider of the deployment's own can allow
+connections next to a peripheral (`mixed-role-sessions`), but not scans.
+
 ## Where it stands (end of 2026-09-30)
 
 | | NimBLE (was) | Toit host (now) |
