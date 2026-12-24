@@ -19,6 +19,9 @@ class RpcBroker implements SystemMessageHandler_:
   static MAX-TASKS/int     ::= 16
   static MAX-REQUESTS/int? ::= 64
 
+  /** The exception a caller gets if there are already too many unfinished requests. */
+  static TOO-MANY-REQUESTS-ERROR ::= "Cannot enqueue more requests"
+
   procedures_/Map ::= {:}
   queue_/RpcRequestQueue_ ::= RpcRequestQueue_ MAX-TASKS
 
@@ -83,7 +86,7 @@ class RpcBroker implements SystemMessageHandler_:
     procedure := procedures_.get name
     if not procedure: send-exception-reply.call "No such procedure registered: $name"
     request := RpcRequest_ pid gid id arguments procedure
-    if not queue_.add request: send-exception-reply.call "Cannot enqueue more requests"
+    if not queue_.add request: send-exception-reply.call TOO-MANY-REQUESTS-ERROR
 
 class RpcRequest_:
   next/RpcRequest_? := null

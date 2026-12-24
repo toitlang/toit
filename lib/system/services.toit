@@ -357,15 +357,25 @@ class ServiceClient:
     has then already passed, and the provider must be told nevertheless. A task
     with a deadline doesn't want to wait forever, though, so such a call
     gets at least $CLOSE-TIMEOUT_.
+
+  Tries again if the provider refuses the request because it has too many of them.
+    Nobody else would do that, and the resource would stay open.
   */
   static invoke-close_ pid/int name/int arguments/any -> none:
     deadline := Task.current.deadline
     critical-do --no-respect-deadline:
       if deadline:
         remaining := Duration --us=(deadline - Time.monotonic-us)
-        with-timeout (max remaining CLOSE-TIMEOUT_): rpc.invoke pid name arguments
+        with-timeout (max remaining CLOSE-TIMEOUT_): invoke-until-accepted_ pid name arguments
       else:
+        invoke-until-accepted_ pid name arguments
+
+  static invoke-until-accepted_ pid/int name/int arguments/any -> none:
+    while true:
+      catch --unwind=(: it != broker.RpcBroker.TOO-MANY-REQUESTS-ERROR):
         rpc.invoke pid name arguments
+        return
+      sleep --ms=50
 
 /**
 A handler for requests from clients.
