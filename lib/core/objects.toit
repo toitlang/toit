@@ -188,18 +188,34 @@ Uses a tasks $Task_.next-blocked_ to maintain the list of blocked tasks.
 */
 class LazyInitializerBlockedTasks_:
   initializing /Task_
-  blocked-first /Task_ := ?
-  blocked-last /Task_ := ?
+  blocked-first /Task_? := ?
+  blocked-last /Task_? := ?
 
   constructor .initializing first-blocked/Task_:
     blocked-first = first-blocked
     blocked-last = first-blocked
 
   add waiting/Task_:
-    assert: blocked-last.next-blocked_ == null
     assert: waiting.next-blocked_ == null
-    blocked-last.next-blocked_ = waiting
+    last := blocked-last
+    if last:
+      assert: last.next-blocked_ == null
+      last.next-blocked_ = waiting
+    else:
+      blocked-first = waiting
     blocked-last = waiting
+
+  remove waiting/Task_ -> none:
+    previous /Task_? := null
+    current /Task_? := blocked-first
+    while current and not identical current waiting:
+      previous = current
+      current = current.next-blocked_
+    if not current: return
+    if previous: previous.next-blocked_ = waiting.next-blocked_
+    else: blocked-first = waiting.next-blocked_
+    if identical waiting blocked-last: blocked-last = previous
+    waiting.next-blocked_ = null
 
   do-and-clear [block]:
     current /Task_? := blocked-first
@@ -241,7 +257,16 @@ class LazyInitializer_:
 
     // Suspend the task. Task_.suspend_ transfers to the next running task
     // and returns when this task runs again.
-    blocked.suspend_
+    resumed := false
+    try:
+      blocked.suspend_
+      resumed = true
+    finally:
+      // The message processing of the suspending task threw (for example
+      // OUT_OF_MEMORY). The task must not stay in the list: when it waits in
+      // a monitor next, the shared next-blocked_ field would link the two
+      // lists, and tasks behind it would never be resumed.
+      if not resumed: (id-or-tasks_ as LazyInitializerBlockedTasks_).remove blocked
 
   /**
   Resumes all blocked tasks and removes them from the linked list.
