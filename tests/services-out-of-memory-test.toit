@@ -83,7 +83,9 @@ run-client -> none:
   while ooms < OOMS:
     handle/int? := null
     exception := catch:
-      ballast.add (ByteArray 700)
+      // More than the stack grows by. Otherwise it could always be the closing below
+      // that runs out of memory, and never the opening.
+      ballast.add (ByteArray 3_000)
       handle = client.open-resource
     if exception: ooms++
     while exception or handle:
