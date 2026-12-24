@@ -9,7 +9,8 @@
 #define MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS 1
 
 // Trim unused legacy/storage/self-test modules enabled by upstream defaults.
-#undef PSA_WANT_ALG_MD5
+// MD5 must stay: the key derivation of encrypted PEM keys in the traditional
+// format ("DEK-Info") needs it.
 #undef PSA_WANT_ALG_RIPEMD160
 #undef MBEDTLS_PSA_CRYPTO_STORAGE_C
 #undef MBEDTLS_PSA_ITS_FILE_C
