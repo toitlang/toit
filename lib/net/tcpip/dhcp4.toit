@@ -32,6 +32,8 @@ class DhcpClientPolicy:
   probe-wait-us/int
   /** Restart delay after a DECLINE. */
   decline-delay-us/int
+  /** Restart delay after a server has refused the address that it had offered. */
+  nak-delay-us/int
   /** Minimum interval between renewal retransmissions. */
   minimum-renewal-retry-us/int
 
@@ -40,9 +42,10 @@ class DhcpClientPolicy:
       --.maximum-retry-us=64_000_000
       --.probe-wait-us=500_000
       --.decline-delay-us=10_000_000
+      --.nak-delay-us=2_000_000
       --.minimum-renewal-retry-us=60_000_000:
     if initial-retry-us < 100_000 or maximum-retry-us < initial-retry-us or
-        probe-wait-us < 0 or decline-delay-us < 0 or minimum-renewal-retry-us < 1_000_000:
+        probe-wait-us < 0 or decline-delay-us < 0 or nak-delay-us < 0 or minimum-renewal-retry-us < 1_000_000:
       throw "INVALID_ARGUMENT"
 
 /** The lease currently held or being acquired. */
@@ -172,8 +175,15 @@ class DhcpClient:
       arm-retransmit_ now-us
     else if state == DHCP-REQUESTING or state == DHCP-RENEWING or state == DHCP-REBINDING:
       if type == wire.MESSAGE-NAK:
-        unbind_ now-us effects --reason="dhcp-nak"
-        discover_ now-us effects
+        if state != DHCP-REQUESTING:
+          unbind_ now-us effects --reason="dhcp-nak"
+          discover_ now-us effects
+          return
+        // The server refused the address it had just offered. It might do so each time,
+        // so don't repeat this as fast as the network allows.
+        offer_ = null
+        state = DHCP-INIT
+        stack_.deadlines_.arm deadline (now-us + policy.nak-delay-us) DEADLINE-RESTART_
         return
       if type != wire.MESSAGE-ACK: return
       lease := lease-from_ message now-us

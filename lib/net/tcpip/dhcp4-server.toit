@@ -21,6 +21,8 @@ class DhcpServerConfig:
   constructor --.pool-first=null --.pool-size=8 --.lease-seconds=7200
       --.gateways=null --.dns-servers=null:
     if not 1 <= pool-size <= 64 or lease-seconds < 60: throw "INVALID_ARGUMENT"
+    if gateways and gateways.size > MAX-GATEWAYS: throw "INVALID_ARGUMENT"
+    if dns-servers and dns-servers.size > MAX-DNS-SERVERS: throw "INVALID_ARGUMENT"
 
 /** One address of the pool and its current holder. */
 class DhcpServerLease:
