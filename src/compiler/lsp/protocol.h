@@ -131,8 +131,16 @@ class LspCompletionProtocol : public LspProtocolBase {
 
   void emit_prefix(const char* prefix);
   void emit_prefix_range(const LspRange& range);
+  /// Emits a completion.
+  ///
+  /// The [definition_path], [definition_start] and [definition_end] identify
+  /// the declaration the completion refers to. The start and end are offsets
+  /// in the source. If there is no such declaration, the path is empty.
   void emit(const std::string& name,
-            CompletionKind kind);
+            CompletionKind kind,
+            const char* definition_path,
+            int definition_start,
+            int definition_end);
 };
 
 class LspSummaryProtocol : public LspProtocolBase {

@@ -323,12 +323,18 @@ class Compiler:
 
   /**
   Gets all the completion from the compiler and calls the given $block
-    with a prefix, a prefix-range and a list of completions.
+    with a prefix, a prefix-range, a list of completions, and a list of
+    paths.
   If not completions are found, the block is called with the empty string and
     and empty list.
+
+  Completions that refer to a declaration have a $CompletionItemData with
+    the given $response-id. The path-index of the data is an index into the
+    list of paths (in the format of the compiler).
   */
   complete -> none
       --project-uri/string?
+      --response-id/int
       uri/string
       line-number/int
       column-number/int
@@ -341,18 +347,43 @@ class Compiler:
       |reader /io.Reader|
       prefix := reader.read-line
       if not prefix:
-        block.call "" null []
+        block.call "" null [] []
         return
       edit-range := read-range reader
 
       suggestions := []
+      // The files of the declarations. Many completions refer to the same file.
+      paths := []
+      path-indexes := {:}
       while true:
         line := reader.read-line
         if line == null: break
-        kind := int.parse reader.read-line
-        suggestions.add (CompletionItem --label=line --kind=kind)
+        kind-line := reader.read-line
+        definition-path := reader.read-line
+        definition-start-line := reader.read-line
+        definition-end-line := reader.read-line
+        // The compiler might have crashed in the middle of a completion.
+        if not definition-end-line: break
+        // The output can also be cut in the middle of a line. Keep the
+        // completions that are complete.
+        kind := int.parse kind-line --if-error=: break
+        definition-start := int.parse definition-start-line --if-error=: break
+        definition-end := int.parse definition-end-line --if-error=: break
+        item := CompletionItem --label=line --kind=kind
+        if definition-path != "" and definition-start >= 0 and definition-end >= 0:
+          // Remember where the declaration is, so that the signature and the
+          // documentation can be provided when the client asks for them.
+          path-index := path-indexes.get definition-path --init=:
+            paths.add definition-path
+            paths.size - 1
+          item.data = CompletionItemData
+              --response-id=response-id
+              --path-index=path-index
+              --start=definition-start
+              --end=definition-end
+        suggestions.add item
 
-      block.call prefix edit-range suggestions
+      block.call prefix edit-range suggestions paths
       return
     unreachable
 

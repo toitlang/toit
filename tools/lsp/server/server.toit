@@ -201,6 +201,14 @@ class LspServer:
   // Whether the client accepts null as active parameter of a signature.
   client-supports-no-active-parameter_ := false
 
+  /**
+  The tables of the most recent completion responses, by response id.
+
+  The data of a completion item refers to its table. See $CompletionItemData.
+  */
+  completion-tables_ /Map ::= {:}
+  next-completion-response-id_ := 0
+
   /// The settings from the client (or, if not supported, default settings).
   settings_ /Settings := Settings
   /// The number of settings updates that were started.
@@ -298,6 +306,7 @@ class LspServer:
         "textDocument/references": (:: references (ReferenceParams it)),
         "textDocument/documentHighlight": (:: document-highlight (TextDocumentPositionParams it)),
         "textDocument/hover":      (:: hover      (TextDocumentPositionParams  it)),
+        "completionItem/resolve":  (:: completion-resolve it),
         "textDocument/signatureHelp": (:: signature-help (TextDocumentPositionParams it)),
         "textDocument/documentSymbol": (:: document-symbol (DocumentSymbolParams it)),
         "workspace/symbol":        (:: workspace-symbol (WorkspaceSymbolParams it)),
@@ -367,7 +376,7 @@ class LspServer:
 
     server-capabilities := ServerCapabilities
         --completion-provider=CompletionOptions
-            --no-resolve-provider
+            --resolve-provider
             --trigger-characters=[".", "-", "\$"]
         --definition-provider
         --hover-provider
@@ -655,9 +664,20 @@ class LspServer:
   completion params/CompletionParams -> any: // Either a List/*<CompletionItem>*/ or a $CompletionList.
     uri := translator.canonicalize params.text-document.uri
     project-uri := documents_.project-uri-for --uri=uri --recompute
+    response-id := next-completion-response-id_++
     scheduler_.run --id="completion":
-      compiler_.complete --project-uri=project-uri uri params.position.line params.position.character:
-        | prefix/string edit-range/Range? completions/List |
+      compiler_.complete
+          --project-uri=project-uri
+          --response-id=response-id
+          uri
+          params.position.line
+          params.position.character:
+        | prefix/string edit-range/Range? completions/List paths/List |
+        if project-uri and not paths.is-empty:
+          completion-tables_[response-id] = CompletionTable_ --project-uri=project-uri --paths=paths
+          // Clients only resolve items of the lists they currently show. The
+          // ids are consecutive, so this drops the oldest table.
+          completion-tables_.remove (response-id - MAX-COMPLETION-TABLES_)
         if completions.is-empty: return completions
         if not prefix.ends-with "-": return completions
         // The prefix ends with a '-'. VS Code doesn't like that and assumes that any completion we
@@ -674,6 +694,139 @@ class LspServer:
           item.set-text-edit text-edit
         return completions
     unreachable
+
+  /**
+  The number of completion responses for which the server remembers where
+    the declarations of the items are.
+
+  Editors resolve the items of the list they show, which is the one of the
+    most recent response. A few more are kept for requests that overlap.
+  */
+  static MAX-COMPLETION-TABLES_ ::= 4
+
+  /**
+  Adds the signature and the documentation to the completion item in the
+    given $params.
+
+  Completion lists can be big, and only a few entries are ever looked at.
+    Clients therefore ask for the details of an item when they need them.
+
+  Returns the item unchanged if the details can't be provided.
+  */
+  completion-resolve params/any -> any:
+    // The item comes back from the client. Don't trust it.
+    if params is not Map or (params.get "label") is not string: return params
+    item := CompletionItem.from-map params
+    // The client waits for the response. The details are optional and the
+    // unchanged item is always a valid response. Never fail to send it.
+    catch --unwind=(: it == CANCELED-ERROR):
+      add-completion-details_ item
+    return item
+
+  /**
+  Adds the signature (as detail) and the documentation to the given
+    completion $item.
+
+  Does nothing if the declaration of the $item can't be found.
+  */
+  add-completion-details_ item/CompletionItem -> none:
+    data := item.data
+    if not data: return
+    table/CompletionTable_? := completion-tables_.get data.response-id
+    // A table that was replaced by the ones of newer responses is gone.
+    if not table or data.path-index >= table.paths.size: return
+    path/string := table.paths[data.path-index]
+    if path == "": return
+    project-uri := table.project-uri
+    // Don't create an entry for a project that doesn't exist anymore.
+    if not documents_.all-project-uris.contains project-uri: return
+    analyzed-documents := documents_.analyzed-documents-for --project-uri=project-uri
+
+    element-uri := translator.to-uri path --from-compiler
+    // The compiler computed the position of the declaration with the
+    // content the document had at the time of the completion. The positions
+    // in the summary are only valid for the content that was analyzed.
+    ensure-analyzed_ --uri=element-uri --analyzed-documents=analyzed-documents
+    document := analyzed-documents.get --uri=element-uri
+    if not document or not document.summary: return
+    module/Module := document.summary
+
+    // The document may have changed since the completion, in which case the
+    // position can be the one of a different declaration by now. The name
+    // of the declaration must be the label of the item. If it isn't, look
+    // for the closest declaration with that name.
+    label := item.label
+    element := module.element-at --start=data.start --end=data.end
+    if not element or not (completion-name-matches_ element --label=label --allow-setter):
+      element = closest-element-named_ label --module=module --start=data.start
+    if not element: return
+
+    holder/Class? := element is Class ? null : module.holder-of element
+    renderer := signature-renderer_ analyzed-documents
+    // The detail is shown on a single line. Don't show the holder there.
+    detail/string := ?
+    if element is Class:
+      detail = renderer.render-class element
+    else if element is Field:
+      detail = renderer.render-field element
+    else:
+      detail = renderer.render-method element --holder=holder
+      // Only one of the functions with the same name is shown. Tell the
+      // user that there are more. Setters have a different name (with a
+      // trailing '=') and thus don't count.
+      overloads := overloads-of_ element --holder=holder --module=module
+      others := (overloads.filter: it != element).size
+      if others == 1: detail = "$detail (+1 overload)"
+      else if others > 1: detail = "$detail (+$others overloads)"
+    item.detail = detail
+
+    toitdoc := element.toitdoc
+    if not toitdoc and holder and is-constructor_ element:
+      // Undocumented constructors show the documentation of their class.
+      toitdoc = holder.toitdoc
+    documentation := toitdoc-markdown_ toitdoc
+    if documentation: item.set-documentation --markdown=documentation
+
+  /**
+  Whether the given $element (a $Class, $Method or $Field) is proposed with
+    the given $label in completions.
+
+  If $allow-setter is true, then setters match the name of their property.
+  */
+  static completion-name-matches_ element/any --label/string --allow-setter/bool -> bool:
+    name/string := element.name
+    if name == label or name == "operator $label": return true
+    return allow-setter and name == "$label="
+
+  /**
+  Finds the element of the given $module that has the given $name and
+    starts closest to the given $start offset.
+
+  Setters are only considered if no other element has the $name.
+
+  Returns null if there is no such element.
+  */
+  static closest-element-named_ name/string --module/Module --start/int -> any:
+    [false, true].do: | allow-setter/bool |
+      best := null
+      best-distance := -1
+      check := : | element |
+        if completion-name-matches_ element --label=name --allow-setter=allow-setter:
+          distance := (element.range.start - start).abs
+          if not best or distance < best-distance:
+            best = element
+            best-distance = distance
+      module.functions.do check
+      module.globals.do check
+      module.classes.do: | klass/Class |
+        check.call klass
+        klass.statics.do check
+        klass.constructors.do check
+        klass.factories.do check
+        klass.fields.do check
+        klass.methods.do check
+      if best: return best
+    return null
 
   // TODO(florian): The specification supports a list of locations, or Locationlinks..
   // For now just returns one location.
@@ -1778,6 +1931,17 @@ class Overload_:
   holder / Class?
 
   constructor .method .holder:
+
+/**
+The files of the declarations that the items of a completion response
+  refer to.
+*/
+class CompletionTable_:
+  project-uri / string
+  /** The paths of the files, in the format of the compiler. */
+  paths / List
+
+  constructor --.project-uri --.paths:
 
 compute-summaries --uris/List --toit/string --sdk-path -> Documents:
   sdk-uri := translator.to-uri sdk-path

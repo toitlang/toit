@@ -478,6 +478,12 @@ class LspClient:
     if always-wait-for-idle: wait-for-idle
     return result
 
+  /** Resolves the given completion $item, as returned by a completion request. */
+  send-completion-resolve-request item/Map -> any:
+    result := connection_.request "completionItem/resolve" item
+    if always-wait-for-idle: wait-for-idle
+    return result
+
   send-signature-help-request --path/string line column -> any:
     return send-signature-help-request --uri=(to-uri path) line column
 
