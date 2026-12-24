@@ -494,7 +494,7 @@ class RemoteService extends Resource_ implements Attribute:
   */
   // TODO(florian): only add the characteristics that are not already in the list.
   discover-characteristics characteristic-uuids/List=[] -> List:
-    resource-state_.clear-state CHARACTERISTIS-DISCOVERED-EVENT_
+    resource-state_.clear-state CHARACTERISTIS-DISCOVERED-EVENT_ | DISCOVERY-OPERATION-FAILED_
     raw-characteristics-uuids := characteristic-uuids.map: | uuid/BleUuid | uuid.encode-for-platform_
     ble-discover-characteristics_ resource_ (Array_.ensure raw-characteristics-uuids)
     state := wait-for-state-with-oom_ CHARACTERISTIS-DISCOVERED-EVENT_
@@ -580,7 +580,7 @@ class RemoteDevice extends Resource_:
     one element.
   */
   discover-services service-uuids/List=[] -> List:
-    resource-state_.clear-state SERVICES-DISCOVERED-EVENT_
+    resource-state_.clear-state SERVICES-DISCOVERED-EVENT_ | DISCOVERY-OPERATION-FAILED_
     raw-service-uuids := service-uuids.map: | uuid/BleUuid | uuid.encode-for-platform_
     ble-discover-services_ resource_ (Array_.ensure raw-service-uuids)
     state := wait-for-state-with-oom_ SERVICES-DISCOVERED-EVENT_

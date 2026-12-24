@@ -1667,11 +1667,16 @@ BleServiceResource::_on_characteristic_discovered(const BleCallbackScope& scope,
         clear_pending_characteristics();
         BleEventSource::instance()->on_event(this, kBleMallocFailed);
       } else {
-        ble_gattc_disc_all_dscs(device()->handle(),
-                                start_handle(),
-                                end_handle(),
-                                BleServiceResource::on_descriptor_discovered,
-                                token());
+        int err = ble_gattc_disc_all_dscs(device()->handle(),
+                                          start_handle(),
+                                          end_handle(),
+                                          BleServiceResource::on_descriptor_discovered,
+                                          token());
+        if (err != BLE_ERR_SUCCESS) {
+          // There won't be any callback.
+          set_error(err);
+          BleEventSource::instance()->on_event(this, kBleDiscoverOperationFailed);
+        }
       }
       break;
     default:
@@ -2240,7 +2245,8 @@ BleServiceResource::_on_descriptor_discovered(const BleCallbackScope& scope,
         if (called_from_notify) {
           BleEventSource::instance()->on_event(this, kBleSubscriptionOperationFailed);
         } else {
-          BleEventSource::instance()->on_event(this, kBleDescriptorsDiscovered);
+          // The descriptors are discovered as part of the discovery of the characteristics.
+          BleEventSource::instance()->on_event(this, kBleDiscoverOperationFailed);
         }
         break;
       }
