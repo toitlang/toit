@@ -135,6 +135,9 @@ class Session:
   bytes-before-next-record-header_ := 0
   outgoing-partial-header_ := #[]
   closed-for-write_ := false
+  // Several tasks may write at the same time, but the parts of a record must
+  // reach the transport together and in order.
+  write-mutex_/monitor.Mutex ::= monitor.Mutex
   outgoing-sequence-numbers-used_ := 0
   incoming-sequence-numbers-used_ := 0
 
@@ -402,6 +405,10 @@ class Session:
 
   write data/io.Data from/int=0 to/int=data.byte-size:
     ensure-handshaken_
+    return write-mutex_.do: write-locked_ data from to
+
+  write-locked_ data/io.Data from/int to/int -> int:
+    // Another task might have closed the session in the meantime.
     if symmetric-session_: return symmetric-session_.write data from to
     if not tls_: throw "TLS_SOCKET_NOT_CONNECTED"
     sent := 0
