@@ -311,6 +311,12 @@ run-central-test --iteration/int:
         : #[it + 1]
     expect-equals expected stored-values[it].read
 
+  // The same for a value that needs more than one packet.
+  // The first answer can't arrive within a millisecond.
+  5.repeat:
+    expect-equals DEADLINE-EXCEEDED-ERROR (catch: with-timeout --ms=1: stored-values[0].read)
+    expect-equals (ByteArray 512 --initial=STORED-VALUE-UPDATE-COUNT - 1) stored-values[0].read
+
   5.repeat:
     write-only.write #[it]
 

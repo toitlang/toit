@@ -472,8 +472,11 @@ class BleReadWriteElement : public BleCallbackResource {
     value_to_send_length_ = length;
   }
 
-  // A read of the remote attribute was requested.
-  void increase_pending_reads() { pending_reads_++; }
+  // Starts reading the remote attribute.
+  // If NimBLE is still busy with an abandoned read of this attribute, then the
+  // new read starts when that one is complete.
+  // Returns a NimBLE error if the read can't start. There is no event then.
+  int request_read();
 
   // Callback for when we receive a response from a remote device.
   // We requested to read an attribute, and are now getting called back.
@@ -520,10 +523,14 @@ class BleReadWriteElement : public BleCallbackResource {
   os_mbuf* mbuf_received_;
   uint8* value_to_send_;
   uint16 value_to_send_length_;
-  // The number of requested reads that NimBLE hasn't completed yet.
-  // There is more than one if the program gave up on a read, for example because of
-  // a timeout, and then started another one. NimBLE can't cancel a read.
-  uint8 pending_reads_ = 0;
+  // Whether NimBLE is reading the attribute.
+  bool is_reading_ = false;
+  // Whether the program gave up on that read, for example because of a timeout, and
+  // requested another one. NimBLE can't cancel a read. It also doesn't wait for the
+  // first one: if a value needs more than one packet, then the parts of both answers
+  // arrive in turns, and the two can't be told apart. Therefore we start the second
+  // read when the first one is complete.
+  bool should_read_again_ = false;
   ToitCallback* read_handler_;
   ToitCallback* write_handler_;
 };
@@ -2096,7 +2103,7 @@ int BleReadWriteElement::_on_attribute_read(const BleCallbackScope& scope,
   switch (error->status) {
     case 0: {
       // The program is waiting for the answer of a later read.
-      if (pending_reads_ > 1) break;
+      if (should_read_again_) break;
       // Drop the answer of an earlier read that nobody has picked up.
       if (attr->offset == 0) set_mbuf_received(null);
       if (mbuf_received_ == null) {
@@ -2129,9 +2136,31 @@ int BleReadWriteElement::_on_attribute_read(const BleCallbackScope& scope,
   return BLE_ERR_SUCCESS;
 }
 
+int BleReadWriteElement::request_read() {
+  if (is_reading_) {
+    should_read_again_ = true;
+    return BLE_ERR_SUCCESS;
+  }
+  int err = ble_gattc_read_long(service()->device()->handle(),
+                                handle(),
+                                0,
+                                BleReadWriteElement::on_attribute_read,
+                                token());
+  // A rejected request (for example after disconnect) has no completion callback.
+  if (err == BLE_ERR_SUCCESS) is_reading_ = true;
+  return err;
+}
+
 void BleReadWriteElement::_on_attribute_read_done(int error) {
-  // NimBLE handles the reads one after the other. Only the last one is of interest.
-  if (--pending_reads_ != 0) return;
+  is_reading_ = false;
+  if (should_read_again_) {
+    should_read_again_ = false;
+    // While NimBLE takes down a connection it still accepts requests, but forgets them.
+    if (error != BLE_HS_ENOTCONN && error != BLE_HS_ETIMEOUT) {
+      error = request_read();
+      if (error == BLE_ERR_SUCCESS) return;
+    }
+  }
   if (error == BLE_ERR_SUCCESS) {
     BleEventSource::instance()->on_event(this, kBleValueDataReady);
   } else {
@@ -2916,15 +2945,9 @@ PRIMITIVE(request_read) {
 
   if (!element->service()->device()) FAIL(INVALID_ARGUMENT);
   if (!element->ensure_token()) FAIL(ALLOCATION_FAILED);
-  int err = ble_gattc_read_long(element->service()->device()->handle(),
-                              element->handle(),
-                              0,
-                              BleReadWriteElement::on_attribute_read,
-                              element->token());
-  // A rejected request (for example after disconnect) has no completion
-  // callback. Report it here instead of leaving the caller waiting forever.
+  int err = element->request_read();
+  // Report a rejected request here instead of leaving the caller waiting forever.
   if (err != BLE_ERR_SUCCESS) return nimble_stack_error(process, err);
-  element->increase_pending_reads();
 
   return process->null_object();
 }
