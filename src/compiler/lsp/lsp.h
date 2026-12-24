@@ -80,6 +80,17 @@ class Lsp {
     protocol()->summary()->emit(modules, core_index, toitdocs);
   }
 
+  /// Whether the type checker should report the targets of virtual calls.
+  bool should_collect_virtual_targets() const { return should_collect_virtual_targets_; }
+  void set_should_collect_virtual_targets(bool value) { should_collect_virtual_targets_ = value; }
+  /// Registers the [target] that the type checker found for the given [node].
+  void register_virtual_target(ir::CallVirtual* node, ir::Method* target) {
+    virtual_targets_.push_back({ node, target });
+  }
+  const std::vector<std::pair<ir::CallVirtual*, ir::Method*>>& virtual_targets() const {
+    return virtual_targets_;
+  }
+
   bool should_emit_semantic_tokens() const { return should_emit_semantic_tokens_; }
   void set_should_emit_semantic_tokens(bool value) { should_emit_semantic_tokens_ = value; }
   void emit_semantic_tokens(Module* module, const char* path, SourceManager* manager) {
@@ -91,6 +102,8 @@ class Lsp {
   LspSelectionHandler* selection_handler_ = null;
   bool needs_summary_ = false;
   bool should_emit_semantic_tokens_ = false;
+  bool should_collect_virtual_targets_ = false;
+  std::vector<std::pair<ir::CallVirtual*, ir::Method*>> virtual_targets_;
 };
 
 } // namespace toit::compiler

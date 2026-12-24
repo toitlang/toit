@@ -410,6 +410,9 @@ class TypeChecker : public ReturningVisitor<Type> {
     }
 
     check_deprecated(node->range(), method);
+    if (lsp_ != null && lsp_->should_collect_virtual_targets()) {
+      lsp_->register_virtual_target(node, method);
+    }
 
     auto parameters = method->parameters();
     int argument_offset = 1;  // For the receiver, which is given as first argument.
