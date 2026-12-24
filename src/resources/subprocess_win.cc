@@ -41,11 +41,14 @@ uint32_t SubprocessResourceGroup::on_event(Resource* resource, word data, uint32
 }
 
 void SubprocessResource::do_close() {
+  if (handle_ == null) return;
   CloseHandle(handle_);
+  handle_ = null;
 }
 
 uint32_t SubprocessResource::on_event(HANDLE event, uint32_t state) {
   if (stopped_state_ != 0) return stopped_state_; // This is a one off event.
+  if (handle_ == null) return state;  // Closed before the process has ended.
 
   DWORD exit_code;
   GetExitCodeProcess(handle_, &exit_code);
@@ -97,6 +100,8 @@ PRIMITIVE(kill) {
 
   // The event thread must not cache the exit status before killed_ is set.
   Locker locker(WindowsEventSource::instance()->mutex());
+  // Windows doesn't allow to terminate a process that has already ended.
+  if (subprocess->handle() == null) FAIL(PERMISSION_DENIED);
   if (!TerminateProcess(subprocess->handle(), signal)) WINDOWS_ERROR;
   subprocess->set_killed();
   return process->null_object();

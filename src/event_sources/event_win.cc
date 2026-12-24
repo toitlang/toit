@@ -106,11 +106,14 @@ class WindowsEventThread: public Thread {
         recalculate_handles(locker);
       } else if (result != WAIT_FAILED) {
         size_t index = result - WAIT_OBJECT_0;
-        ResetEvent(handles_[index]);
-        if (resources_[index]->is_event_enabled(handles_[index])) {
-          event_source_->on_event(locker, resources_[index], handles_[index]);
-        } else {
-          recalculate_handles(locker);
+        WindowsResource* resource = resources_[index];
+        HANDLE event = handles_[index];
+        ResetEvent(event);
+        if (resource->is_event_enabled(event)) {
+          event_source_->on_event(locker, resource, event);
+        }
+        if (!resource->is_event_enabled(event)) {
+          remove_disabled_event(locker, resource, event);
         }
       } else if (GetLastError() == ERROR_INVALID_HANDLE) {
         recalculate_handles(locker);  // This happens on Wine, but not on real Windows.
@@ -121,6 +124,20 @@ class WindowsEventThread: public Thread {
   }
 
  private:
+  // Makes room for the event of another resource. Otherwise the events of all
+  // subprocesses that have ever been started would need more and more threads.
+  void remove_disabled_event(Locker& locker, WindowsResource* resource, HANDLE event) {
+    for (auto resource_event : resource_events_) {
+      if (resource_event->resource() == resource && resource_event->event() == event) {
+        resource_events_.erase(resource_event);
+        event_source_->delete_resource_event(locker, resource_event);
+        break;
+      }
+    }
+    recalculate_handles(locker);
+    resource->on_event_removed(event);
+  }
+
   void recalculate_handles(Locker& locker) {
     int index = 1;
     for (auto resource_event : resource_events_) {
@@ -191,17 +208,31 @@ void WindowsEventSource::on_register_resource(Locker& locker, Resource* r) {
 
 void WindowsEventSource::on_unregister_resource(Locker& locker, Resource* r) {
   auto windows_resource = reinterpret_cast<WindowsResource*>(r);
-  auto range = resource_events_.equal_range(windows_resource);
-  for (auto it = range.first; it != range.second; ++it) {
+  while (true) {
+    // Removing the event releases the lock. Other threads can change the map in
+    // that time, so we can't keep an iterator.
+    auto it = resource_events_.find(windows_resource);
+    if (it == resource_events_.end()) break;
     WindowsResourceEvent* resource_event = it->second;
+    resource_events_.erase(it);
     resource_event->thread()->remove_resource_event(locker, resource_event);
     delete resource_event;
   }
-  resource_events_.erase(windows_resource);
 
   windows_resource->do_close();
   // Sending an event to let the resource update its state, typically to a CLOSE state.
   dispatch(locker, windows_resource, reinterpret_cast<word>(INVALID_HANDLE_VALUE));
+}
+
+void WindowsEventSource::delete_resource_event(Locker& locker, WindowsResourceEvent* resource_event) {
+  auto range = resource_events_.equal_range(resource_event->resource());
+  for (auto it = range.first; it != range.second; ++it) {
+    if (it->second == resource_event) {
+      resource_events_.erase(it);
+      break;
+    }
+  }
+  delete resource_event;
 }
 
 void WindowsEventSource::on_event(Locker& locker, WindowsResource* r, HANDLE event) {

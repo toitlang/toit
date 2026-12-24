@@ -32,7 +32,10 @@ class WindowsResource : public Resource {
   virtual std::vector<HANDLE> events() = 0;
   virtual uint32_t on_event(HANDLE event, uint32_t state) = 0;
   virtual void do_close() = 0;
+  // Once an event is disabled it must stay disabled.
   virtual bool is_event_enabled(HANDLE event) { return true; }
+  // Called when nobody waits for the disabled event anymore.
+  virtual void on_event_removed(HANDLE event) {}
 };
 
 // An OVERLAPPED structure, and whether the last operation issued with it was
@@ -77,6 +80,9 @@ class WindowsEventSource :  public LazyEventSource {
   ~WindowsEventSource() override;
 
   void on_event(Locker& locker, WindowsResource* r, HANDLE event);
+
+  // Forgets an event that its thread has already removed.
+  void delete_resource_event(Locker& locker, WindowsResourceEvent* resource_event);
 
  protected:
   bool start() override;
