@@ -22,6 +22,7 @@
 #include <sys/ioctl.h>
 #include <sys/time.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #ifdef TOIT_LINUX
@@ -373,7 +374,7 @@ static Object* fork_helper(
       bool is_key = (i & 1) == 0;
       if (!is_key && element == process->null_object()) continue;
       if (!element->byte_content(process->program(), &blob, STRINGS_ONLY)) FAIL(WRONG_OBJECT_TYPE);
-      if (blob.length() == 0) FAIL(INVALID_ARGUMENT);
+      if (is_key && blob.length() == 0) FAIL(INVALID_ARGUMENT);
       const uint8* str = blob.address();
       if (is_key && memchr(str, '=', blob.length()) != null) FAIL(INVALID_ARGUMENT);  // Key can't contain "=".
     }
@@ -403,6 +404,10 @@ static Object* fork_helper(
       }
       word len = blob.length();
       char* c_string = unvoid_cast<char*>(malloc(len + 1));
+      if (c_string == null) {
+        free_args(argv, args);
+        FAIL(MALLOC_FAILED);
+      }
       memcpy(c_string, blob.address(), len);
       c_string[len] = '\0';
       argv[i] = c_string;
@@ -474,6 +479,9 @@ static Object* fork_helper(
     }
     // Child failed to exec its program, and sent us the errno through the
     // control pipe.  Report the error as our own.
+    // Nobody else knows about the child, so remove it from the process table.
+    // This fails if the event source for subprocesses was faster.
+    while (waitpid(child_pid, null, 0) == -1 && errno == EINTR) {}
     return Primitive::os_error(child_errno, process);
   }
 
