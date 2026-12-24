@@ -6,6 +6,7 @@ import ble.implementation_.attribute-server as attributes
 import ble.implementation_.central
 import ble.implementation_.gatt-server
 import ble.implementation_.hci
+import ble.implementation_.security-owner
 import expect show *
 import monitor
 import .ble-fixture as fixture
@@ -15,6 +16,19 @@ main:
   with-timeout --ms=10_000:
     configuration
     ["confirmed", "timeout", "disconnect", "malformed"].do: connected it
+    connected "timeout" --owner=FailingOwner
+    // Give the timeout task time to report an uncaught error.
+    sleep --ms=100
+
+/** A security hook that fails when the server closes it. */
+class FailingOwner implements security-owner.Owner:
+  matches host/central.Central link/central.Link -> bool: return true
+  paired -> bool: return false
+  encrypted -> bool: return false
+  authenticated -> bool: return false
+  receive bytes/ByteArray -> none:
+  request-security -> none:
+  close -> none: throw "OWNER_CLOSE_FAILED"
 
 configuration:
   [false, true].do: | notify/bool |
@@ -50,7 +64,7 @@ configuration:
     session.close
     expect-throw "ATT_SERVER_CLOSED": session.indication value
 
-connected mode/string:
+connected mode/string --owner/FailingOwner?=null:
   database := attributes.Database
   database.add-service #[0xf0, 0xff]
   database.add-characteristic #[0xf1, 0xff] --read --notify --indicate --value=#[7]
@@ -109,7 +123,7 @@ connected mode/string:
       transport.received.add #[4, 5, 4, 0, 0x34, 2, 0x13]
   try:
     link := host.connect #[1, 2, 3, 4, 5, 6] --address-type=1
-    server = gatt-server.Server host link database
+    server = gatt-server.Server host link database --pairing=owner
     expect-throw "GATT_NOT_SERVING": server.indicate 3
     error := catch:
       server.serve: | handle/int value/ByteArray |

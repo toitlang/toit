@@ -303,7 +303,9 @@ class Server:
         sleep timeout
         indication-timer_ = null
         finish-indication_ "GATT_INDICATION_TIMEOUT"
-        close
+        // A failing security hook must not end the program. The link is closed
+        // nevertheless, which ends the serving task.
+        catch --trace: close
       host_.send link_ L2CAP-ATT_ packet
       submitted = true
     finally:
