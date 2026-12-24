@@ -1,0 +1,3 @@
+tests/spi-registers-test.toit:44:19: warning: Deprecated constructor of 'Registers'. Use 'Device.registers'
+  test device (spi.Registers device)
+                  ^~~~~~~~~~
