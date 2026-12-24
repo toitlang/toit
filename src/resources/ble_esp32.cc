@@ -1666,6 +1666,10 @@ BleServiceResource::_on_characteristic_discovered(const BleCallbackScope& scope,
       if (has_malloc_error()) {
         clear_pending_characteristics();
         BleEventSource::instance()->on_event(this, kBleMallocFailed);
+      } else if (start_handle() == end_handle()) {
+        // The service is empty. NimBLE refuses to look for descriptors then.
+        set_characteristics_discovered(true);
+        BleEventSource::instance()->on_event(this, kBleCharacteristicsDiscovered);
       } else {
         int err = ble_gattc_disc_all_dscs(device()->handle(),
                                           start_handle(),
