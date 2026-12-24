@@ -148,13 +148,13 @@ class RawWifiLink extends ReactorLink:
     if wakeup_: throw "LINK_ALREADY_OWNED"
     wakeup_ = wakeup
     observed-generation_ = -1
-    state.set-callback:: wakeup.signal
+    state.set-callback --inline:: wakeup.signal_
 
   detach-wakeup wakeup/ReactorWakeup_ -> none:
     if not wakeup_ or not identical wakeup_ wakeup: return
     wakeup_ = null
     state := state_
-    if state: state.set-callback:: null
+    if state: state.set-callback --inline:: null
 
   next-deadline -> int?:
     if not watchdog-armed_: return retry-deadline-us_
@@ -183,8 +183,7 @@ class RawWifiLink extends ReactorLink:
     state := state_
     if not resource or not state: return null
     // The scan task owns the scan bit, even while the reactor is running.
-    bits := state.state & (RAW-WIFI-DATA_ | RAW-WIFI-LINK_ | RAW-WIFI-ERROR_)
-    if bits != 0: state.clear-state bits
+    bits := state.take-state_ (RAW-WIFI-DATA_ | RAW-WIFI-LINK_ | RAW-WIFI-ERROR_)
     if observed-generation_ < 0 or (bits & (RAW-WIFI-LINK_ | RAW-WIFI-ERROR_)) != 0:
       status := raw-wifi-status_ resource
       connected_ = status[0]

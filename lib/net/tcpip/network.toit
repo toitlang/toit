@@ -317,14 +317,11 @@ class Reactor_:
         if if-open: return null
         throw "NETWORK_CLOSED"
       now := Time.monotonic-us
-      before := next-deadline_
       result := block.call stack_ now effects_
       dispatch_ now
-
-      // The reactor sleeps until the deadline it last saw; wake it only
-      // when the command armed an earlier one.
-      after := next-deadline_
-      if after and (not before or after < before): wakeup_.signal
+      // The reactor might sleep past a deadline that the command has set.
+      deadline := next-deadline_
+      if deadline: wakeup_.arm_ deadline
       result
 
   /** Services link events and timers; returns the next deadline. */
@@ -421,6 +418,7 @@ class Reactor_:
           dispatch_ now
         finally:
           link_.detach-wakeup wakeup_
+          wakeup_.close
     finally:
       wakeup_.signal
 
