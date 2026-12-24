@@ -42,9 +42,8 @@ with-server handler/Lambda [block] -> none:
   accept-task := task --background::
     while true:
       client := server.accept
-      if client:
-        task --background::
-          catch: handler.call client
+      task --background::
+        catch: handler.call client
   try:
     block.call server.local-address.port
   finally:
