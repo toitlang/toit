@@ -14,6 +14,7 @@ import .sandbox
 QUOTA ::= 150_000
 BLOCK ::= 3_000
 MESSAGES ::= 30
+STRINGS ::= 5
 
 string-block seed/int -> string: return "$(%03d seed)" * (BLOCK / 3)
 
@@ -25,17 +26,22 @@ check message/any seq/int -> none:
     bytes/ByteArray := content[1][i]
     if bytes.size != BLOCK: throw "NOT WHOLE: $seq"
     bytes.do: if it != (seq + i) & 0xff: throw "WRONG BYTES: $seq"
-    if content[2][i] != (string-block seq + i): throw "WRONG STRING: $seq"
+    if content[2][i] != (string-block (seq + i) % STRINGS): throw "WRONG STRING: $seq"
 
 main args:
   sandbox-test args --quotas={"heap": QUOTA} --error="RECEIVED": | arguments/Map |
+    // The sources stay: a send copies them (the arrays are heap objects with
+    // every page size), so only a receive needs more room.
+    arrays := List 4: ByteArray BLOCK
+    strings := List STRINGS: string-block it
     kept := []
     failures := 0
     MESSAGES.repeat: | seq |
+      4.repeat: arrays[it].fill (seq + it) & 0xff
       process-send_ Process.current.id USER-MESSAGE-TYPE [
         seq,
-        List 4: ByteArray BLOCK --initial=(seq + it) & 0xff,
-        List 4: string-block seq + it,
+        arrays,
+        List 4: strings[(seq + it) % STRINGS],
       ]
       while true:
         message := null
