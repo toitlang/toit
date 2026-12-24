@@ -266,8 +266,10 @@ monitor RpcRequestQueue_:
               // and it would end the process.
               exception := catch: next = remove-first task-index
               if not next:
-                if not first_: break
-                if exception: wait-for-memory_
+                // Without an exception this task was idle or is canceled. If a request has
+                // arrived since, then $ensure-processing-task_ below starts a new task.
+                if not exception or not first_: break
+                wait-for-memory_
                 continue
               try:
                 // An exception would end the process, and without a reply the client
