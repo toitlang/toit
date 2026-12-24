@@ -205,10 +205,13 @@ class Ipv6Host:
         error_ (PacketView expiry.quote) 3 1 0 now effects
     addresses_ = addresses_.filter: | entry/Address_ |
       if entry.valid-until <= now:
+        effects.connectivity-changed_ = true
         leave (solicited_ entry.ip) effects
         stack_.abort-tcp-connections_ "address-changed" now effects: | local _ | local != entry.ip
         continue.filter false
-      if entry.tentative-until and entry.tentative-until <= now: entry.tentative-until = null
+      if entry.tentative-until and entry.tentative-until <= now:
+        entry.tentative-until = null
+        effects.connectivity-changed_ = true
       if entry.preferred-until <= now: entry.preferred-until = 0
       true
     prefixes_ = prefixes_.filter: | entry/Lifetime_ | entry.until > now

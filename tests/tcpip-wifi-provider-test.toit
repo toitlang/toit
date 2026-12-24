@@ -97,13 +97,24 @@ test-scan-records:
 
 class FailingLink extends VirtualLink:
   failed_/bool := false
+  topology_/LinkEvent? := null
+  generation_/int := 0
 
   fail -> none:
     failed_ = true
     wakeup_.signal
 
+  set-link-up up/bool -> none:
+    critical-do --respect-deadline=false:
+      wakeup_.signal
+      topology_ = LinkEvent LinkEvent.LINK-STATE null 0 up ++generation_ 0
+
   poll-event -> LinkEvent?:
     if failed_: throw "LINK_FAILURE"
+    if topology_:
+      event := topology_
+      topology_ = null
+      return event
     return super
 
   try-transmit frame/ByteArray --length/int=frame.size --generation/int?=null -> bool:
@@ -232,13 +243,7 @@ test-dual-provider --ap-first/bool:
         test-interface station station-peer
       else:
         additional-station := wifi.Client other-client --name=null (other-client.connect station-config)
-        station-closed := monitor.Latch
-        additional-closed := monitor.Latch
-        station.on-closed:: station-closed.set true
-        additional-station.on-closed:: additional-closed.set true
-        provider.station-link.fail
-        expect station-closed.get
-        expect additional-closed.get
+        test-station-connectivity provider station additional-station ap
         expect-null provider.station-state_.module
         expect-not ap.is-closed
         test-interface ap ap-peer
@@ -252,6 +257,70 @@ test-dual-provider --ap-first/bool:
     provider.uninstall
     station-peer.close
     ap-peer.close
+
+test-station-connectivity provider/VirtualWifiProvider station/wifi.Client
+    additional-station/wifi.Client ap/wifi.Client:
+  station-events := monitor.Channel 4
+  additional-events := monitor.Channel 4
+  ap-events := monitor.Channel 4
+  station-closed := monitor.Latch
+  additional-closed := monitor.Latch
+  station.on-closed:: station-closed.set true
+  additional-station.on-closed:: additional-closed.set true
+
+  registering-task := Task.current
+  station.on-connectivity-changed:: | state/net.Connectivity |
+    expect-not-identical registering-task Task.current
+    expect (station-events.try-send state)
+  expect-throw "ALREADY_IN_USE": station.on-connectivity-changed:: | _ | null
+  additional-station.on-connectivity-changed:: | state/net.Connectivity |
+    expect (additional-events.try-send state)
+  ap.on-connectivity-changed:: | state/net.Connectivity |
+    expect (ap-events.try-send state)
+  expect-connectivity station-events STATION-ADDRESS --link-up
+  expect-connectivity additional-events STATION-ADDRESS --link-up
+  expect-connectivity ap-events AP-ADDRESS --link-up
+
+  provider.station-link.set-link-up false
+  expect-connectivity station-events STATION-ADDRESS --no-link-up
+  expect-connectivity additional-events STATION-ADDRESS --no-link-up
+  expect-not station-closed.has-value
+  expect-not additional-closed.has-value
+
+  provider.station-link.set-link-up true
+  expect-connectivity station-events STATION-ADDRESS --link-up
+  expect-connectivity additional-events STATION-ADDRESS --link-up
+  expect-null (ap-events.receive --no-blocking)
+
+  additional-station.on-connectivity-changed null
+  provider.station-link.set-link-up false
+  expect-connectivity station-events STATION-ADDRESS --no-link-up
+  provider.station-link.set-link-up true
+  expect-connectivity station-events STATION-ADDRESS --link-up
+  expect-throw DEADLINE-EXCEEDED-ERROR:
+    with-timeout --ms=50: additional-events.receive
+  expect-not station.is-closed
+  expect-not additional-station.is-closed
+  expect-not station-closed.has-value
+  expect-not additional-closed.has-value
+
+  provider.station-link.fail
+  expect station-closed.get
+  expect additional-closed.get
+  expect station.is-closed
+  expect additional-station.is-closed
+
+  provider.ap-link.set-link-up false
+  expect-connectivity ap-events AP-ADDRESS --no-link-up
+  provider.ap-link.set-link-up true
+  expect-connectivity ap-events AP-ADDRESS --link-up
+  expect-null (station-events.receive --no-blocking)
+
+expect-connectivity events/monitor.Channel address/ByteArray --link-up/bool:
+  state/net.Connectivity := events.receive
+  expect-equals link-up state.link-up
+  expect-equals (net.IpAddress address) state.address
+  expect-equals link-up state.is-connected
 
 open-peer link/VirtualLink address/ByteArray mac/ByteArray -> StackNetwork:
   peer-link := VirtualLink

@@ -36,6 +36,8 @@ main:
   test-udp
   test-multicast
   test-dhcp
+  with-timeout --ms=5000: test-connectivity
+  with-timeout --ms=2000: test-busy-connectivity-listener
   test-close-wakes-readers
   print "OK"
 
@@ -168,10 +170,15 @@ test-multicast:
 test-dhcp:
   networks := Networks --dhcp
   try:
+    events := monitor.Channel 4
+    expect (networks.b.wait-for-link --timeout=(Duration --s=2))
+    networks.b.on-connectivity-changed:: | state/net.Connectivity | events.send state
+    with-timeout --ms=2000: expect-connectivity events --link-up null
     networks.a.start-dhcp-server --config=(DhcpServerConfig --pool-size=2)
     networks.b.start-dhcp --hostname="b"
     expect (networks.b.wait-for-ipv4 --timeout=(Duration --s=10))
     expect-equals #[10, 0, 0, 2] networks.b.address.raw
+    with-timeout --ms=2000: expect-connectivity events --link-up networks.b.address
     expect-equals "bound" networks.b.dhcp-state
     expect-equals ["10.0.0.1"] networks.b.dns-servers
     // Sockets work on the acquired address.
@@ -183,6 +190,124 @@ test-dhcp:
     client.close
     accepted.close
     server.close
+    networks.b.stop-dhcp
+    with-timeout --ms=2000: expect-connectivity events --link-up null
+    expect-not networks.b.is-closed
+  finally:
+    networks.close
+
+/** A virtual link with controllable carrier. */
+class ConnectivityLink extends VirtualLink:
+  up_/bool := false
+  changed_/bool := true
+  generation_/int := 0
+
+  set-up up/bool -> none:
+    up_ = up
+    generation_++
+    changed_ = true
+    wakeup_.signal
+
+  poll-event -> LinkEvent?:
+    if not changed_: return null
+    changed_ = false
+    return LinkEvent LinkEvent.LINK-STATE null 0 up_ generation_ 0
+
+test-connectivity:
+  link := ConnectivityLink
+  link.connect VirtualLink
+  mac := #[2, 0, 0, 0, 0, 1]
+  original := net.IpAddress.parse "10.0.0.1"
+  replacement := net.IpAddress.parse "10.0.0.2"
+  network := StackNetwork "connectivity" link (InterfaceConfig mac original.raw)
+  events := monitor.Channel 8
+  closed := monitor.Latch
+  caller := Task.current
+  try:
+    network.on-closed:: closed.set true
+    network.on-connectivity-changed:: | state/net.Connectivity |
+      expect-not-identical caller Task.current
+      expect-equals state.link-up network.is-link-up
+      events.send state
+    expect-throw "ALREADY_IN_USE": network.on-connectivity-changed:: | _ | null
+    expect-connectivity events --no-link-up original
+
+    link.set-up true
+    expect-connectivity events --link-up original
+    link.set-up false
+    expect-connectivity events --no-link-up original
+    link.set-up true
+    expect-connectivity events --link-up original
+
+    network.set-ipv4-configuration (Ipv4Configuration replacement.raw 24)
+    expect-connectivity events --link-up replacement
+    network.set-ipv4-configuration (Ipv4Configuration replacement.raw 16)
+    expect-no-connectivity-event events
+    network.clear-ipv4-configuration
+    expect-connectivity events --link-up null
+
+    ipv6 := net.IpAddress.parse "fd00::1"
+    network.enable-ipv6 --address=ipv6
+    expect-connectivity events --link-up ipv6
+    network.set-ipv4-configuration (Ipv4Configuration original.raw 24)
+    expect-connectivity events --link-up original
+    network.clear-ipv4-configuration
+    expect-connectivity events --link-up ipv6
+
+    network.on-connectivity-changed null
+    network.set-ipv4-configuration (Ipv4Configuration replacement.raw 24)
+    expect-no-connectivity-event events
+    network.on-connectivity-changed:: | state/net.Connectivity | events.send state
+    expect-connectivity events --link-up replacement
+
+    expect-not closed.has-value
+    network.close
+    expect closed.get
+    expect-no-connectivity-event events
+  finally:
+    network.close
+
+expect-connectivity events/monitor.Channel --link-up/bool address/net.IpAddress?:
+  state/net.Connectivity := events.receive
+  expect-equals link-up state.link-up
+  expect-equals address state.address
+  expect-equals (link-up and address != null) state.is-connected
+
+expect-no-connectivity-event events/monitor.Channel:
+  expect-throw DEADLINE-EXCEEDED-ERROR:
+    with-timeout --ms=25: events.receive
+
+test-busy-connectivity-listener:
+  networks := Networks
+  network := networks.a
+  try:
+    expect (network.wait-for-link --timeout=(Duration --s=1))
+    entered := monitor.Latch
+    resume := monitor.Latch
+    finish := monitor.Latch
+    events := monitor.Channel 4
+    network.on-connectivity-changed:: | state/net.Connectivity |
+      if not entered.has-value:
+        entered.set true
+        resume.get
+      else:
+        events.send state
+        finish.get
+    entered.get
+    // A blocked callback must not hold up the reactor or create concurrent deliveries.
+    network.clear-ipv4-configuration
+    latest := net.IpAddress.parse "10.0.0.7"
+    network.set-ipv4-configuration (Ipv4Configuration latest.raw 24)
+    yield
+    expect-null (events.receive --no-blocking)
+    resume.set true
+    expect-connectivity events --link-up latest
+    // Keep the second invocation blocked so the next change stays pending
+    // even if the configuration command yields before it returns.
+    network.clear-ipv4-configuration
+    network.on-connectivity-changed null
+    finish.set true
+    expect-no-connectivity-event events
   finally:
     networks.close
 
