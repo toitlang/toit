@@ -239,12 +239,43 @@ class __Monitor__:
     // Kept in a local, so that the try block completes without a non-local
     // return.
     left-error := false
+    resumed := false
     try:
       self.monitor_ = this
       left-error = self.suspend_
+      resumed = true
     finally:
       self.monitor_ = null
+      // The message processing of the suspending task threw (for example
+      // OUT_OF_MEMORY): the task was not resumed, so it is still in the list
+      // of this monitor. It must not stay there: when it waits in another
+      // monitor, the shared next-blocked_ field would link the two lists, and
+      // tasks behind it would never be resumed.
+      if not resumed: remove-blocked_ self
     return left-error
+
+  // Removes the task from the list of awaiters or waiters it is in, if any.
+  remove-blocked_ self -> none:
+    previous := null
+    current := await-head_
+    while current and not identical current self:
+      previous = current
+      current = current.next-blocked_
+    if current:
+      if previous: previous.next-blocked_ = self.next-blocked_
+      else: await-head_ = self.next-blocked_
+      if identical self await-tail_: await-tail_ = previous
+    else:
+      previous = null
+      current = waiters-head_
+      while current and not identical current self:
+        previous = current
+        current = current.next-blocked_
+      if not current: return
+      if previous: previous.next-blocked_ = self.next-blocked_
+      else: waiters-head_ = self.next-blocked_
+      if identical self waiters-tail_: waiters-tail_ = previous
+    self.next-blocked_ = null
 
   // The monitor object may have been registered as the 'object notifier'
   // for a timer operation. In that case, the $notify_ method will be called
