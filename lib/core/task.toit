@@ -330,10 +330,6 @@ class Task_ implements Task:
     finally:
       __exit__ 1
 
-  // How often a task that has ended tries to handle a message for which there
-  // isn't enough memory.
-  static MESSAGE-ATTEMPTS_ ::= 20
-
   /**
   Handles messages for a task that has ended.
 
@@ -341,7 +337,7 @@ class Task_ implements Task:
     messages, so that it can release memory. This task has no code left that
     could do that, and the exception would end the process. The message isn't
     lost, so leave it to the other tasks. If all of them are waiting, try again:
-    the garbage collector or other processes might release memory.
+    one of them might wake up, or other processes might release memory.
   */
   process-remaining-messages_ -> none:
     attempts := 0
@@ -350,7 +346,7 @@ class Task_ implements Task:
         process-messages_
         return
       finally: | is-exception exception |
-        if is-exception and attempts < MESSAGE-ATTEMPTS_:
+        if is-exception and attempts < MEMORY-ATTEMPTS_:
           // If there is no stack for $process-messages_, then there is none for any other
           // call either. 'identical' compares the contents of strings and isn't a call.
           value := exception.value
@@ -359,8 +355,9 @@ class Task_ implements Task:
               or identical value "MALLOC_FAILED":
             attempts++
             if not identical this previous-running_: return
+            task-block-process_
             continue
-        if is-exception: evaluate-and-trace_: throw exception.value
+        if is-exception: evaluate-and-trace_: rethrow exception.value exception.trace
 
   /**
   Evaluates the $block and safely traces any exceptions.
@@ -514,10 +511,22 @@ task-new_ lambda/Lambda -> Task_:
   #primitive.core.task-new
 
 /**
+How often a task of the SDK tries again if there isn't even enough memory to sleep.
+Each time takes about 20ms, so this is about 10 seconds.
+*/
+MEMORY-ATTEMPTS_ ::= 500
+
+/** How often sleeping has failed in $wait-for-memory_ since it last worked. */
+memory-attempts_ := 0
+
+/**
 Waits a moment, so that other tasks can release memory.
 
 For tasks that must not give up when there isn't enough memory, and that would
   otherwise try again without ever letting other tasks run.
+
+Ends the process if it is stuck: if there hasn't been enough memory to sleep
+  for $MEMORY-ATTEMPTS_ attempts. It would otherwise only try again forever.
 
 Works for canceled tasks, too.
 */
@@ -525,14 +534,28 @@ wait-for-memory_ -> none:
   // Doesn't use 'catch', as that needs more stack.
   try:
     critical-do --no-respect-deadline: sleep --ms=20
+    memory-attempts_ = 0
   finally: | is-exception _ |
     if is-exception:
-      // There isn't even enough memory to sleep. Switching tasks only needs the stack
-      // for a single small call.
-      self := Task_.current
-      next := self.next-running_
-      if not identical self next: task-transfer-to_ next false
-      return
+      if ++memory-attempts_ >= MEMORY-ATTEMPTS_: __exit__ 1
+      // There isn't even enough memory to sleep. Don't try again at full speed. Blocking
+      // the process and switching tasks only need the stack for a single small call.
+      task-block-process_
+      try:
+        // Sleeping might have failed before it got to that.
+        deliver-notifications_
+      finally:
+        self := Task_.current
+        next := self.next-running_
+        if not identical self next: task-transfer-to_ next false
+        return
+
+/**
+Stops the whole process for about 20ms.
+Doesn't need any memory.
+*/
+task-block-process_ -> none:
+  #primitive.core.task-block-process
 
 task-transfer-to_ to/Task_ detach-stack:
   #primitive.core.task-transfer: | task |

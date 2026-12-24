@@ -83,9 +83,9 @@ monitor FinalizationStack_:
           else:
             next = lambdas_.remove-last
           // A finalizer that ran out of memory hasn't released its resource, and nobody
-          // else does.
+          // else does. Only print the first trace.
           attempts := 0
-          while is-out-of-memory_ (catch --trace: next.call):
+          while is-out-of-memory_ (catch --trace=(attempts == 0): next.call):
             if ++attempts >= FINALIZER-ATTEMPTS: break
             wait-for-memory_
       finally:

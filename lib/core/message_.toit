@@ -156,11 +156,25 @@ process-messages_:
         // Only a lack of memory is temporary. Other exceptions would occur again.
         pending-message_ = null
       else:
+        // Timers and other notifications might wait behind this message.
+        deliver-notifications_
         // Let other tasks run first. They might release memory. A task that just tries
         // again, for example to sleep, would never let them run.
         self := Task_.current
         next := self.next-running_
         if not identical self next: task-transfer-to_ next false
+
+/**
+Handles the notifications that have arrived, also those behind other messages.
+
+Used if there isn't enough memory for other messages. Notifications, for example from
+  timers, don't need any, and the tasks that they wake might release some.
+*/
+deliver-notifications_ -> none:
+  while notification := task-first-notification_ false:
+    notification.notify_
+    // Not earlier, as the call above might need a larger stack and fail.
+    task-first-notification_ true
 
 monitor MessageProcessor_:
   static IDLE-TIME-MS /int ::= 100
@@ -265,3 +279,11 @@ task-might-have-messages_ -> bool:
 
 task-receive-message_:
   #primitive.core.task-receive-message
+
+/**
+Returns the monitor of the first notification, or null if there is none.
+
+Skips other messages. Removes the notification if $remove is true.
+*/
+task-first-notification_ remove/bool:
+  #primitive.core.task-first-notification

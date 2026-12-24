@@ -465,6 +465,11 @@ bool Scheduler::kill(const Program* program) {
   return false;
 }
 
+void Scheduler::wait_for_gc(int64 us) {
+  Locker locker(mutex_);
+  OS::wait_us(gc_condition_, us);
+}
+
 void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
   bool doing_idle_process_gc = try_hard || malloc_failed || (process && process->system_refused_memory());
   bool doing_cross_process_gc = false;

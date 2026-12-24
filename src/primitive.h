@@ -216,6 +216,8 @@ namespace toit {
   PRIMITIVE(process_set_priority, 2)         \
   PRIMITIVE(task_has_messages, 0)            \
   PRIMITIVE(task_receive_message, 0)         \
+  PRIMITIVE(task_first_notification, 1)      \
+  PRIMITIVE(task_block_process, 0)           \
   PRIMITIVE(concat_strings, 1)               \
   PRIMITIVE(task_new, 1)                     \
   PRIMITIVE(task_transfer, 2)                \
