@@ -219,6 +219,8 @@ typedef struct arena_struct {
 struct multi_heap_info {
     size_t size;
     size_t remaining;
+    // The free areas in the free lists. Runs of free pages are only counted when
+    // somebody asks for the info.
     size_t free_blocks;
     size_t allocated_blocks;
     // Includes the array of struct Pages after this struct and some rounding.
@@ -706,7 +708,7 @@ void cmpct_init(cmpct_heap_t *heap)
     heap->ignore_free = NULL;
     heap->size = heap->number_of_pages * PAGE_SIZE;
     heap->remaining = heap->size;
-    heap->free_blocks = 1;  // All the free pages make up one free block.
+    heap->free_blocks = 0;
     heap->allocated_blocks = 0;
     // Empty doubly linked list points to itself.
     heap->arenas.previous = &heap->arenas;
@@ -942,15 +944,6 @@ IRAM_ATTR static void *page_grow_allocation(cmpct_heap_t *heap, void *p, size_t 
     for (size_t j = new_page + 1; j < new_page + new_pages; j++) {
         heap->pages[j].status = PAGE_CONTINUED;
     }
-    /* Adjust the heap accounting for number of contiguous blocks.  */
-    if (new_page != old_page &&
-        (new_page == 0 || heap->pages[new_page - 1].status != PAGE_FREE)) {
-        heap->free_blocks--;
-    }
-    if (new_page + new_pages != old_page + old_pages &&
-        heap->pages[new_page + new_pages].status != PAGE_FREE) {
-        heap->free_blocks--;
-    }
     heap->remaining -= (new_pages - old_pages) << PAGE_SIZE_SHIFT;
     size_t distance = (old_page - new_page) << PAGE_SIZE_SHIFT;
     return (uint8_t *)p - distance;
@@ -985,9 +978,6 @@ IRAM_ATTR static void *realloc_page_allocation_helper(cmpct_heap_t *heap, void *
         /* Shrinking a page allocation. */
         for (size_t i = page + new_pages; i < page + old_pages; i++) {
             heap->pages[i].status = PAGE_FREE;
-        }
-        if (heap->pages[page + old_pages].status != PAGE_FREE) {
-            heap->free_blocks++;
         }
         heap->remaining += (old_pages - new_pages) << PAGE_SIZE_SHIFT;
         return p;
@@ -1203,11 +1193,6 @@ IRAM_ATTR static void *page_alloc(cmpct_heap_t *heap, intptr_t pages, uintptr_t 
                 for (int j = 1; j < pages; j++) {
                     heap->pages[i + j].status = PAGE_CONTINUED;
                 }
-                if (heap->pages[i + pages].status != PAGE_FREE) {
-                  // We used up a whole contiguous sequence of free pages so
-                  // this reduced the number of free blocks.
-                  heap->free_blocks--;
-                }
                 // If the pages are being allocated for an arena for small
                 // allocations then most of this reduction in heap->remaining
                 // will be re-added in create_free_area.
@@ -1267,7 +1252,6 @@ IRAM_ATTR static void page_iterate(cmpct_heap_t *heap, void *user_data, void *ta
 IRAM_ATTR static void page_free(cmpct_heap_t *heap, void *address, int page_count_unused, bool for_malloc)
 {
     size_t page = page_number(heap, address);
-    bool previous_is_free = page != 0 && heap->pages[page - 1].status == PAGE_FREE;
     int expected_status = for_malloc ? PAGE_IN_USE_FOR_MALLOCS : PAGE_IN_USE;
     if (page >= heap->number_of_pages || heap->pages[page].status != expected_status) {
         FATAL("Invalid free");
@@ -1278,12 +1262,6 @@ IRAM_ATTR static void page_free(cmpct_heap_t *heap, void *address, int page_coun
         pages_freed = j + 1 - page;
     }
     heap->remaining += pages_freed * PAGE_SIZE;
-    bool next_is_free = heap->pages[page + pages_freed].status == PAGE_FREE;
-    if (!previous_is_free && !next_is_free) {
-      heap->free_blocks++;
-    } else if (previous_is_free && next_is_free) {
-      heap->free_blocks--;
-    }
     heap->pages[page].status = PAGE_FREE;
 }
 
