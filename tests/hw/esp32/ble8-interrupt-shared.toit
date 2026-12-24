@@ -70,7 +70,7 @@ test-central:
   test-scan central
   test-close central identifier
 
-  device := central.connect identifier
+  device := connect central identifier
   characteristics := (device.discover-services [TEST-SERVICE])[0].discover-characteristics
   find := : | uuid/BleUuid | (characteristics.filter: it.uuid == uuid)[0]
   test-write (find.call SLOW-CHARACTERISTIC)
@@ -108,7 +108,13 @@ test-close central/Central identifier:
     is-closed.get
     expect central.remotes-devices_.is-empty
 
-/** The peripheral might not advertise yet after the last connection. */
+/**
+Connects to the peripheral.
+
+The peripheral might not advertise yet after the last connection. Also, NimBLE refuses a
+  new connection while an earlier one to the same device is still ending. This can happen
+  when the earlier one was closed in a canceled task, since that doesn't wait.
+*/
 connect central/Central identifier -> RemoteDevice:
   4.repeat:
     catch: return central.connect identifier
