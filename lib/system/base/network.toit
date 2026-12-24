@@ -554,8 +554,9 @@ class SocketResourceProxy_ extends ServiceResourceProxy with io.CloseableInMixin
   /**
   Closes this socket without waiting for the provider.
 
-  The provider hasn't answered for a while. It might not answer the request to close
-    the socket either, so a different task waits for that.
+  The provider might not have answered for a while, or the deadline of this task has
+    passed. A different task sends the request to close the socket, and waits for the
+    answer.
   */
   abandon_ -> none:
     handle := close-handle_
@@ -708,13 +709,16 @@ class TcpServerSocketResourceProxy_ extends ServiceResourceProxy implements tcp.
       socket
 
   close -> none:
-    super
-    close-unclaimed_
+    try:
+      super
+    finally:
+      close-unclaimed_
 
   close-unclaimed_ -> none:
     socket := unclaimed_
     unclaimed_ = null
-    if socket: socket.close
+    // Often runs after a timeout, when a request to the provider would fail at once.
+    if socket: socket.abandon_
 
 class ProxyingSocketResource_ extends ServiceResource:
   socket/any ::= ?

@@ -32,6 +32,7 @@ main:
   test-cancel network peer-network service
   test-close-unclaimed network peer-network service
   test-close-while-interrupted network peer-network service
+  test-close-after-timeout network peer-network service
   test-nothing-accepted network peer-network
   test-stuck-provider network peer-network service
 
@@ -86,6 +87,20 @@ test-close-while-interrupted network/net.Client peer-network/net.Client service/
     sleep --ms=150
     server.close
   peer := interrupted-accept server peer-network service
+  expect-closed peer
+
+/** Tests that the connection is closed if the deadline has passed when the server is closed. */
+test-close-after-timeout network/net.Client peer-network/net.Client service/ProxyService:
+  server := network.tcp-listen 0
+  service.when-accepted = :: critical-do --no-respect-deadline: sleep --ms=200
+  peer := peer-network.tcp-connect "127.0.0.1" server.local-address.port
+  expect-throw DEADLINE-EXCEEDED-ERROR:
+    with-timeout --ms=100:
+      try:
+        server.accept
+      finally:
+        server.close
+  service.when-accepted = null
   expect-closed peer
 
 /** Tests that an accept can be interrupted when there is no connection. */
