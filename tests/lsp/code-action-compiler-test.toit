@@ -4,6 +4,7 @@
 
 import .lsp-client show LspClient run-client-test
 import expect show *
+import host.directory
 import system
 import system show platform
 
@@ -196,3 +197,61 @@ test client/LspClient:
 
   // No diagnostics, no actions.
   expect-equals 0 (client.send-code-action-request --path=MAIN-PATH []).size
+
+  test-packages client
+
+/**
+Returns the titles of the quick fixes for the document at the given $path.
+*/
+titles-for client/LspClient --path/string -> List:
+  diagnostics := client.diagnostics-for --path=path
+  actions/List := client.send-code-action-request --path=path diagnostics
+  return actions.map: it["title"]
+
+/**
+Tests the imports of libraries that are in packages.
+
+Uses the 'pkg' directory, which has a package.lock file that maps the
+  prefix 'target' to the package in 'pkg/target'.
+*/
+test-packages client/LspClient:
+  pkg-dir := "$directory.cwd/pkg"
+  package-src := "$pkg-dir/target/src"
+  // Make the server aware of the libraries of the package.
+  client.send-did-open --path="$package-src/target.toit"
+  client.send-did-open --path="$package-src/sub/helper.toit" --text="sub-fun: return 1\n"
+  client.send-did-open --path="$package-src/nested/nested.toit" --text="nested-fun: return 2\n"
+
+  // Libraries of a package are imported through the prefix of the package.
+  app-path := "$pkg-dir/zz-code-action-app.toit"
+  client.send-did-open --path=app-path --text="""
+    main:
+      target-global
+      sub-fun
+      nested-fun
+      target-global_
+    """
+  expect-equals
+      [
+        "Import 'target-global' from 'target'",
+        "Import 'sub-fun' from 'target.sub.helper'",
+        "Import 'nested-fun' from 'target.nested'",
+        // Private identifiers of other packages aren't visible.
+      ]
+      titles-for client --path=app-path
+
+  // Inside a package the libraries are imported with relative paths.
+  user-path := "$package-src/sub/user.toit"
+  client.send-did-open --path=user-path --text="""
+    main:
+      target-global_
+      nested-fun
+      sub-fun
+    """
+  expect-equals
+      [
+        "Import 'target-global_' from '..target'",
+        "Import 'nested-fun' from '..nested.nested'",
+        "Import 'sub-fun' from '.helper'",
+      ]
+      titles-for client --path=user-path

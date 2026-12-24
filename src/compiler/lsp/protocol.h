@@ -264,6 +264,17 @@ class LspInlayHintsProtocol : public LspProtocolBase {
   void emit_hint(int line, int column, int kind, const char* label);
 };
 
+class LspImportPathsProtocol : public LspProtocolBase {
+ public:
+  // Inherit constructor.
+  using LspProtocolBase::LspProtocolBase;
+
+  /// Emits the import path for one of the requested libraries.
+  ///
+  /// The path is empty if the library can't be imported.
+  void emit(const char* import_path);
+};
+
 /// The protocol with which the compiler talks to the LSP server.
 ///
 /// *Note*: this protocol is not the same as the one between an LSP client and
@@ -286,7 +297,8 @@ class LspProtocol {
       , prepare_rename_(writer)
       , selection_range_(writer)
       , signature_help_(writer)
-      , inlay_hints_(writer) {}
+      , inlay_hints_(writer)
+      , import_paths_(writer) {}
 
   LspDiagnosticsProtocol* diagnostics() { return &diagnostics_; }
   LspGotoDefinitionProtocol* goto_definition() { return &goto_definition_; }
@@ -300,6 +312,7 @@ class LspProtocol {
   LspSelectionRangeProtocol* selection_range() { return &selection_range_; }
   LspSignatureHelpProtocol* signature_help() { return &signature_help_; }
   LspInlayHintsProtocol* inlay_hints() { return &inlay_hints_; }
+  LspImportPathsProtocol* import_paths() { return &import_paths_; }
 
  private:
   LspDiagnosticsProtocol diagnostics_;
@@ -314,6 +327,7 @@ class LspProtocol {
   LspSelectionRangeProtocol selection_range_;
   LspSignatureHelpProtocol signature_help_;
   LspInlayHintsProtocol inlay_hints_;
+  LspImportPathsProtocol import_paths_;
 };
 
 } // namespace toit::compiler

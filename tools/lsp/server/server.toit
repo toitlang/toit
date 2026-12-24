@@ -979,9 +979,11 @@ class LspServer:
         --uri=uri
         --content=content
         --summaries=analyzed-documents.summaries
-        // This is where the compiler looks for the libraries of the SDK.
-        --sdk-lib-path="$sdk-path_/lib/toit/lib"
-        --project-path=(translator.to-path project-uri)
+        --import-paths-for=:: | target-uris/List |
+          // The compiler knows the packages of the project and can thus tell
+          // how a library must be imported.
+          scheduler_.run --id="import-paths":
+            compiler_.import-paths --project-uri=project-uri uri target-uris
     return provider.compute diagnostics
 
   rename params/RenameParams -> any:

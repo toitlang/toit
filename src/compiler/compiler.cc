@@ -45,6 +45,7 @@
 #include "lsp/goto_definition.h"
 #include "lsp/rename.h"
 #include "lsp/selection_range.h"
+#include "lsp/import_paths.h"
 #include "lsp/inlay_hints.h"
 #include "lsp/signature_help.h"
 #include "lsp/fs_connection_socket.h"
@@ -836,6 +837,17 @@ void Compiler::language_server(const Compiler::Configuration& compiler_config) {
     configuration.diagnostics = &diagnostics;
     configuration.is_for_analysis = true;
     lsp_semantic_tokens(path, configuration);
+  } else if (strcmp("IMPORT PATHS", mode) == 0) {
+    const char* from_path = reader.next("path");
+    int target_count = reader.next_int("target count");
+    std::vector<const char*> target_paths;
+    target_paths.reserve(target_count);
+    for (int i = 0; i < target_count; i++) {
+      target_paths.push_back(reader.next("target path"));
+    }
+    NullDiagnostics diagnostics(&source_manager);
+    configuration.diagnostics = &diagnostics;
+    lsp_import_paths(from_path, target_paths, configuration);
   } else if (strcmp("INLAY HINTS", mode) == 0) {
     const char* path = reader.next("path");
     NullDiagnostics diagnostics(&source_manager);
@@ -977,6 +989,31 @@ void Compiler::lsp_semantic_tokens(const char* source_path,
   ASSERT(configuration.diagnostics != null);
   LanguageServerPipeline pipeline(LanguageServerPipeline::Kind::semantic_tokens, configuration);
   pipeline.run(ListBuilder<const char*>::build(source_path), false);
+}
+
+void Compiler::lsp_import_paths(const char* from_path,
+                                const std::vector<const char*>& target_paths,
+                                const PipelineConfiguration& configuration) {
+  ASSERT(configuration.diagnostics != null);
+  // The import paths only depend on the package lock file. There is no need
+  // to parse any source.
+  auto fs = configuration.filesystem;
+  fs->initialize(configuration.diagnostics);
+  std::string lock_file;
+  if (configuration.project_root != null) {
+    lock_file = find_lock_file_at(configuration.project_root, fs);
+  } else {
+    lock_file = find_lock_file(from_path, fs);
+  }
+  auto package_lock = PackageLock::read(lock_file,
+                                        from_path,
+                                        configuration.source_manager,
+                                        fs,
+                                        configuration.diagnostics);
+  for (auto target_path : target_paths) {
+    auto import_path = compute_import_path(from_path, target_path, package_lock, fs);
+    configuration.lsp->protocol()->import_paths()->emit(import_path.c_str());
+  }
 }
 
 void Compiler::lsp_inlay_hints(const char* source_path,

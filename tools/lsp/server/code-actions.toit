@@ -15,7 +15,6 @@
 
 import .protocol.code-action show CodeActionKind
 import .summary
-import .uri-path-translator as translator
 import .utils
 
 /**
@@ -43,36 +42,32 @@ class CodeActionProvider:
   content_ / string
   /** A map from URI to $Module (or null). */
   summaries_ / Map
-  /** The path of the document. */
-  path_ / string
-  /** The path of the 'lib' directory of the SDK. Ends with a '/'. */
-  sdk-lib-path_ / string
-  /** The path of the directory that contains all local sources. Ends with a '/'. */
-  project-path_ / string?
+  /**
+  A lambda that computes how libraries can be imported from the document.
+
+  It takes a list of URIs and returns a list with the import path for
+    each of them. An entry is null if the library can't be imported.
+  */
+  import-paths-for_ / Lambda
+
+  /** A cache from the URI of a library to its import path (or null). */
+  import-paths_ / Map ::= {:}
 
   /**
   Creates a provider for the document with the given $uri and $content.
 
   The $summaries is a map from URI to $Module. It is used to find the
-    libraries that declare an unresolved identifier. Only libraries in the
-    SDK (below $sdk-lib-path), and local libraries (below $project-path) are
-    suggested.
+    libraries that declare an unresolved identifier.
+
+  The $import-paths-for lambda is called with a list of URIs and must return
+    a list with the import path for each of them (like `encoding.json`
+    or `..foo`), or null if a library can't be imported.
   */
-  constructor --uri/string --content/string --summaries/Map --sdk-lib-path/string --project-path/string?:
+  constructor --uri/string --content/string --summaries/Map --import-paths-for/Lambda:
     uri_ = uri
     content_ = content
     summaries_ = summaries
-    path_ = normalized-path_ (translator.to-path uri)
-    sdk-lib-path_ = directory-path_ sdk-lib-path
-    project-path_ = project-path ? directory-path_ project-path : null
-
-  /** Uses '/' as separator, independent of the platform. */
-  static normalized-path_ path/string -> string:
-    return path.replace --all "\\" "/"
-
-  static directory-path_ path/string -> string:
-    path = normalized-path_ path
-    return path.ends-with "/" ? path : "$path/"
+    import-paths-for_ = import-paths-for
 
   /**
   Computes the fixes for the given $diagnostics.
@@ -128,13 +123,15 @@ class CodeActionProvider:
     name = canonical_ name
 
     current-imports := existing-imports_
-    import-paths := []
+    candidates := []
     summaries_.do: | module-uri/string module/Module? |
-      if module and module-uri != uri_ and (declares_ module name):
-        path := import-path-for_ module-uri
-        // Private identifiers are only visible to libraries of the same package.
-        is-visible := not name.ends-with "_" or path and path.starts-with "."
-        if path and is-visible and not current-imports.contains path: import-paths.add path
+      if module and module-uri != uri_ and (declares_ module name): candidates.add module-uri
+    import-paths := []
+    (resolve-import-paths_ candidates).do: | path/string? |
+      // Private identifiers are only visible to libraries of the same package.
+      is-visible := not name.ends-with "_" or path and path.starts-with "."
+      if path and is-visible and not current-imports.contains path and not import-paths.contains path:
+        import-paths.add path
 
     // Suggest local libraries first; the closest ones at the top.
     import-paths.sort --in-place: | a/string b/string |
@@ -216,64 +213,16 @@ class CodeActionProvider:
     return (name[..name.size - 1].replace --all "_" "-") + name[name.size - 1..]
 
   /**
-  Computes the path with which the library at the given $module-uri can be
-    imported from the current document.
+  Returns the import paths for the given $uris.
 
-  Returns null if the library can't be imported, or isn't supported.
+  Only asks for the paths that aren't known yet.
   */
-  import-path-for_ module-uri/string -> string?:
-    module-path := normalized-path_ (translator.to-path module-uri)
-    if not module-path.ends-with ".toit": return null
-    if module-path.starts-with sdk-lib-path_:
-      segments := segments_ module-path[sdk-lib-path_.size..]
-      if not segments: return null
-      // The core library is imported implicitly.
-      if segments[0] == "core": return null
-      return segments.join "."
-
-    if not project-path_ or not module-path.starts-with project-path_ or not path_.starts-with project-path_:
-      return null
-    relative := module-path[project-path_.size..]
-    // Libraries of packages have to be imported through their package prefix.
-    if relative.starts-with ".packages/" or relative.contains "/.packages/": return null
-    module-parts := relative.split "/"
-    current-parts := path_[project-path_.size..].split "/"
-    // Drop the file name of the current document.
-    current-parts = current-parts[..current-parts.size - 1]
-    common := 0
-    while common < current-parts.size and common < module-parts.size - 1
-        and current-parts[common] == module-parts[common]:
-      common++
-    segments := segments_ (module-parts[common..].join "/") --no-shorten
-    if not segments: return null
-    // One dot for the current directory, and one for each directory up.
-    dots := "." * (1 + current-parts.size - common)
-    return "$dots$(segments.join ".")"
-
-  /**
-  Converts the relative path of a library into the segments of an import.
-
-  Returns null if the path can't be used in an import.
-  */
-  static segments_ relative-path/string --shorten/bool=true -> List?:
-    parts := relative-path[..relative-path.size - ".toit".size].split "/"
-    segments := parts.map: | part/string |
-      if not is-identifier_ part: return null
-      part.replace --all "_" "-"
-    // A library 'foo/foo.toit' can be imported as 'foo'.
-    if shorten and segments.size >= 2 and segments[segments.size - 1] == segments[segments.size - 2]:
-      segments = segments[..segments.size - 1]
-    return segments
-
-  static is-identifier_ str/string -> bool:
-    if str == "": return false
-    str.do: | c/int? |
-      if not c: return false
-      is-letter := 'a' <= c <= 'z' or 'A' <= c <= 'Z'
-      is-digit := '0' <= c <= '9'
-      if not (is-letter or is-digit or c == '_' or c == '-'): return false
-    first := str[0]
-    return not ('0' <= first <= '9') and first != '-'
+  resolve-import-paths_ uris/List -> List:
+    unknown := uris.filter: not import-paths_.contains it
+    if not unknown.is-empty:
+      paths/List := import-paths-for_.call unknown
+      unknown.size.repeat: import-paths_[unknown[it]] = it < paths.size ? paths[it] : null
+    return uris.map: import-paths_[it]
 
   /** Returns the set of paths that the document already imports. */
   existing-imports_ -> Set:

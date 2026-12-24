@@ -258,6 +258,10 @@ void LspSignatureHelpProtocol::emit(int target_line,
   for (auto name : names) this->printf("%s\n", name);
 }
 
+void LspImportPathsProtocol::emit(const char* import_path) {
+  this->printf("%s\n", import_path);
+}
+
 void LspInlayHintsProtocol::emit_size(int size) {
   this->printf("%d\n", size);
 }

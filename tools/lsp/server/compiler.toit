@@ -678,6 +678,27 @@ class Compiler:
     unreachable
 
   /**
+  Computes how the libraries with the given $target-uris can be imported
+    from the library with the given $uri.
+
+  Returns a list with one entry for each target. The entry is the import path
+    (like `encoding.json`, `..foo.bar`, or `pkg-prefix.foo`), or null if the
+    library can't be imported.
+  */
+  import-paths --project-uri/string? uri/string target-uris/List -> List:
+    if target-uris.is-empty: return []
+    path := translator.to-path uri --to-compiler
+    target-paths := target-uris.map: translator.to-path it --to-compiler
+    run --project-uri=project-uri
+        --compiler-input="IMPORT PATHS\n$path\n$target-paths.size\n$(target-paths.join "\n")\n":
+      |reader /io.Reader|
+      result := List target-uris.size:
+        line := reader.read-line
+        (line and line != "") ? line : null
+      return result
+    return List target-uris.size: null
+
+  /**
   Computes the inlay hints of the given $uri.
 
   Returns a list of $InlayHint objects, sorted by position.
