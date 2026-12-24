@@ -70,6 +70,7 @@ class Bignum:
     return basic-operator_ BIGNUM-MOD_ other
 
   operator == other -> bool:
+    if other is not int and other is not Bignum: return false
     other = trans-other_ other
 
     if negative_ != other.negative_:
