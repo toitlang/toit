@@ -8,6 +8,7 @@ import .smp-legacy show LegacyKey
 import .connection as connection
 import .encryption as encryption
 import .acl as acl
+import .hci as hci
 
 /**
 One LE connection lifetime as seen by its owner (`central.Central`).
@@ -22,6 +23,9 @@ A $Link is created by the owner's receive task on Connection Complete and
   claim a link's PDU stream through $Link.claim-receive and read it with
   $Link.receive.
 */
+
+/** The number of unread PDUs above which a link keeps the credits of its data. */
+HOLD-CREDITS-ABOVE_ ::= 16
 
 /** A controller-reported failure to establish a connection. */
 class ConnectionError:
@@ -61,6 +65,10 @@ class Link:
   credits_/acl.Credits
   reassembler_/acl.Reassembler
   inbox_/acl.Inbox ::= acl.Inbox
+  // Controller credits of the newest data in the inbox, oldest first. Without them,
+  // the controller stops the peer from sending faster than the application reads.
+  held-credits_/List := []
+  controller_/hci.Controller? := null
   send-mutex_/monitor.Mutex ::= monitor.Mutex
   encryption-key_/ByteArray? := null
   legacy-key_/LegacyKey? := null
@@ -190,7 +198,25 @@ class Link:
   /** Waits for a complete L2CAP PDU, or throws when the link ends. */
   receive --owner=null -> acl.Packet:
     if connected and owner != receive-owner_: throw "L2CAP_RECEIVE_OWNED"
-    return inbox_.take
+    packet := inbox_.take
+    if not held-credits_.is-empty:
+      credit := held-credits_.first
+      held-credits_.remove --at=0
+      controller_.return-credit credit
+    return packet
+
+  /** Queues a complete $pdu whose last fragment came in the ACL $packet. */
+  deliver_ pdu/acl.Packet packet/ByteArray -> none:
+    inbox_.add pdu
+    if controller_ and inbox_.size > HOLD-CREDITS-ABOVE_:
+      credit := controller_.hold-credit packet
+      if credit: held-credits_.add credit
+
+  /** Returns all held credits, for data that nobody will read. */
+  release-held-credits_ -> none:
+    held := held-credits_
+    held-credits_ = []
+    held.do: controller_.return-credit it
 
   /** Reserves the PDU stream for one upper-layer dispatcher. */
   claim-receive owner -> none:

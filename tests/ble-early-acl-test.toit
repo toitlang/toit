@@ -16,8 +16,8 @@ main:
     test-failure "handle" "HCI_INVALID_ACL_HANDLE"
     test-failure "packets" "HCI_EARLY_ACL_OVERFLOW"
     test-failure "bytes" "HCI_EARLY_ACL_OVERFLOW"
-    test-failure "strict" "HCI_UNEXPECTED_ACL"
-    test-idle
+    test-ignored --early-acl
+    test-ignored --no-early-acl
 
 test-success --as-central/bool=false:
   radio := fixture.FakeTransport
@@ -51,7 +51,7 @@ test-success --as-central/bool=false:
 test-failure mode/string expected/string:
   radio := fixture.FakeTransport
   host := central.Central (hci.Controller radio)
-      --early-acl-timeout=(mode == "strict" ? null : (Duration --ms=20))
+      --early-acl-timeout=(Duration --ms=20)
   responder := task::
     peripheral.setup radio
     packet := fixture.att-event #[2, 23, 0]
@@ -74,14 +74,27 @@ test-failure mode/string expected/string:
     host.wait-closed
     responder.cancel
 
-test-idle:
+// Without a setup that could own the data, it belongs to an ended link.
+test-ignored --early-acl/bool:
   radio := fixture.FakeTransport
-  host := central.Central (hci.Controller radio) --early-acl-timeout=(Duration --ms=20)
+  host := central.Central (hci.Controller radio)
+      --early-acl-timeout=(early-acl ? (Duration --ms=20) : null)
+  responder := task::
+    peripheral.setup radio
+    if not early-acl: radio.received.add (fixture.att-event #[2, 23, 0])
+    event := fixture.connection-event.copy
+    event[7] = 1
+    radio.received.add event
+    peripheral.reply radio 0x200a #[0]
+    radio.received.add (fixture.att-event #[0x0a, 1, 0])
   try:
-    radio.received.add (fixture.att-event #[2, 23, 0])
-    with-timeout --ms=200:
-      expect-throw "HCI_UNEXPECTED_ACL": host.receive
-    expect radio.closed
+    if early-acl: 6.repeat: radio.received.add (fixture.att-event #[2, 23, 0])
+    sleep --ms=30
+    link := host.accept #[2, 1, 6]
+    expect-equals #[0x0a, 1, 0] link.receive.payload
+    expect-equals 0 host.early-acl-recovered
+    expect (not radio.closed)
   finally:
     host.close
     host.wait-closed
+    responder.cancel

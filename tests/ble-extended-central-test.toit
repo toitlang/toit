@@ -57,15 +57,12 @@ decoding:
   expect-throw "INVALID_ARGUMENT": extended.decode-completion packet --role=2
   // An unresolved peer (types 0, 1) with a peer RPA is malformed; resolved
   // peers are covered by ble-resolving-list-test.
-  [5, 8, 26, 27, 29, 31].do: | offset/int |
+  [5, 8, 26].do: | offset/int |
     malformed := isolation.completed-connection 1 0x234
     expected := "HCI_MALFORMED_CONNECTION_EVENT"
     if offset == 5: io.LITTLE-ENDIAN.put-uint16 malformed offset 0x0f00
     if offset == 8: malformed[offset] = 4
     if offset == 26: malformed[offset] = 1
-    if offset == 27: io.LITTLE-ENDIAN.put-uint16 malformed offset 5
-    if offset == 29: io.LITTLE-ENDIAN.put-uint16 malformed offset 500
-    if offset == 31: io.LITTLE-ENDIAN.put-uint16 malformed offset 9
     expect-throw expected: extended.decode-completion malformed
     // Failed completions have no meaningful handle, role, timing or addresses.
     malformed[4] = 2
@@ -73,6 +70,15 @@ decoding:
     expect-equals 2 failed.status
     expect-equals 0 failed.handle
     expect-equals #[] failed.address
+  // The peer chooses the timing, so odd values are not malformed.
+  odd := isolation.completed-connection 1 0x234
+  io.LITTLE-ENDIAN.put-uint16 odd 27 5
+  io.LITTLE-ENDIAN.put-uint16 odd 29 500
+  io.LITTLE-ENDIAN.put-uint16 odd 31 9
+  result = extended.decode-completion odd
+  expect-equals 5 result.interval
+  expect-equals 500 result.latency
+  expect-equals 9 result.supervision-timeout
   short := packet[..33].copy
   short[2] = 30
   expect-throw "HCI_MALFORMED_CONNECTION_EVENT": extended.decode-completion short

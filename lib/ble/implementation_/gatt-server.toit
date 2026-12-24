@@ -375,7 +375,8 @@ class Server:
         response := signaling.security-response packet.payload
         if response: host_.send link_ L2CAP-SMP_ response
         continue
-      if packet.channel != L2CAP-ATT_: throw "ATT_UNHANDLED_L2CAP_CHANNEL"
+      // The peer may use channels that this host does not know.
+      if packet.channel != L2CAP-ATT_: continue
       if not packet.payload.is-empty and (att.client-bound packet.payload[0]):
         // Without a client, responses are unsolicited and the peer's
         // notifications unsubscribed: both are dropped.

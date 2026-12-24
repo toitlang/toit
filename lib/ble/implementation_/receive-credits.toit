@@ -26,6 +26,8 @@ Does not enable flow control or send commands. The caller records connection
 class ReceiveCredits:
   capacity/int
   outstanding_/int := 0
+  /** The number of credits that were returned, or invalidated by a disconnection. */
+  returned/int := 0
   accounts_/Map := {:}
   receipts_/List := []
   closed_/bool := false
@@ -44,6 +46,9 @@ class ReceiveCredits:
     if accounts_.size >= 16: throw "HCI_RX_CONNECTION_LIMIT"
     accounts_[handle] = Account_ handle
 
+  /** Tests whether $handle belongs to a registered lifetime. */
+  tracks handle/int -> bool: return accounts_.contains handle
+
   /** Charges one owned H4 ACL packet without copying its payload. */
   received packet/ByteArray -> Receipt:
     check-open_
@@ -61,20 +66,41 @@ class ReceiveCredits:
     account.outstanding++
     return receipt
 
+  /**
+  Keeps the credit of $packet beyond its processing, until the caller returns it.
+
+  Returns null if there is no such credit.
+  */
+  hold packet/ByteArray -> Receipt?:
+    receipt := find packet
+    if receipt: receipt.is-held = true
+    return receipt
+
+  /** Whether the controller has no credit left, because all are held. */
+  is-stalled -> bool:
+    if receipts_.size < capacity: return false
+    return receipts_.every: | receipt/Receipt | receipt.is-held
+
   /** Finds a currently charged packet by identity, not byte equality. */
   find packet/ByteArray -> Receipt?:
     receipts_.do: | receipt/Receipt |
       if identical receipt.packet_ packet: return receipt
     return null
 
-  /** Invalidates outstanding receipts before this numeric handle can be reused. */
-  disconnected handle/int -> none:
+  /**
+  Invalidates outstanding receipts before this numeric handle can be reused.
+
+  Returns how many there were. See `Controller.consume` for what happens to them.
+  */
+  disconnected handle/int -> int:
     check-open_
     account/Account_? := accounts_.get handle
     if not account: throw "HCI_RX_UNKNOWN_HANDLE"
     accounts_.remove handle
     account.active = false
-    outstanding_ -= account.outstanding
+    unreturned := account.outstanding
+    outstanding_ -= unreturned
+    returned += unreturned
     account.outstanding = 0
     size := receipts_.size
     size.repeat: | i/int |
@@ -84,6 +110,7 @@ class ReceiveCredits:
       if identical receipt.account_ account:
         receipt.packet_ = null
         receipts_.remove --at=index
+    return unreturned
 
   /** Invalidates all receipts and drops packet references without sending credits. */
   close -> none:
@@ -105,6 +132,7 @@ class ReceiveCredits:
       receipts_.remove receipt
       receipt.account_.outstanding--
       outstanding_--
+      returned++
 
   check-open_ -> none:
     if closed_: throw "HCI_RX_CREDITS_CLOSED"
@@ -115,6 +143,8 @@ class Receipt:
   account_/Account_
   packet_/ByteArray? := ?
   finished_/bool := false
+  /** Whether a consumer returns this credit later; see $ReceiveCredits.hold. */
+  is-held/bool := false
 
   constructor.create_ .owner_ .account_ packet/ByteArray:
     packet_ = packet
@@ -122,12 +152,10 @@ class Receipt:
   /** Tests permission immediately before transport acceptance, without waiting. */
   can-submit -> bool: return not finished_ and not owner_.closed_ and account_.active
 
-  /** Builds one Host Number Of Completed Packets command, including H4 framing. */
+  /** Builds the command that returns this credit; see $completed-command. */
   command -> ByteArray:
     if not can-submit: throw "HCI_RX_STALE_RECEIPT"
-    result := #[1, 0x35, 0x0c, 5, 1, 0, 0, 1, 0]
-    io.LITTLE-ENDIAN.put-uint16 result 5 account_.handle
-    return result
+    return completed-command account_.handle 1
 
   /**
   Settles a guarded transport submission exactly once.
@@ -137,6 +165,13 @@ class Receipt:
     A live credit that was not submitted remains outstanding and raises an error.
   */
   finish --submitted/bool -> none: owner_.finish_ this --submitted=submitted
+
+/** Builds one Host Number Of Completed Packets command, including H4 framing. */
+completed-command handle/int count/int -> ByteArray:
+  result := #[1, 0x35, 0x0c, 5, 1, 0, 0, 0, 0]
+  io.LITTLE-ENDIAN.put-uint16 result 5 handle
+  io.LITTLE-ENDIAN.put-uint16 result 7 count
+  return result
 
 class Account_:
   handle/int
