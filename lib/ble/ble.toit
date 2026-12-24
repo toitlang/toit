@@ -1344,6 +1344,10 @@ ble-callback-init_ resource timeout-ms for-read:
 ble-callback-deinit_ resource for-read:
   #primitive.ble.toit-callback-deinit
 
+/** Whether a request is still waiting. The next reply is for this request. */
+ble-callback-start_ resource for-read -> bool:
+  #primitive.ble.toit-callback-start
+
 ble-callback-reply_ resource value for-read:
   ble-run-with-quota-backoff_ :
     ble-callback-reply__ resource value for-read
