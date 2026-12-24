@@ -410,6 +410,25 @@ class LspClient:
     if always-wait-for-idle: wait-for-idle
     return result
 
+  send-type-definition-request --path/string line column -> any:
+    return send-position-request_ "textDocument/typeDefinition" --uri=(to-uri path) line column
+
+  send-implementation-request --path/string line column -> any:
+    return send-position-request_ "textDocument/implementation" --uri=(to-uri path) line column
+
+  send-position-request_ method/string --uri/string line column -> any:
+    result := connection_.request method {
+      "textDocument": {
+        "uri": uri
+      },
+      "position": {
+        "line": line,
+        "character": column,
+      }
+    }
+    if always-wait-for-idle: wait-for-idle
+    return result
+
   send-rename-request --path/string line column new-name/string -> any:
     return send-rename-request --uri=(to-uri path) line column new-name
 

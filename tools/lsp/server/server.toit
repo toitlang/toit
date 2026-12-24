@@ -51,7 +51,8 @@ import .utils
 import .verbose
 import .workspace-symbols show WorkspaceSymbolFinder
 import .signature show SignatureRenderer
-import .summary show Class Field Method Module Parameter ToplevelRef
+import .summary show Class Field Lines Method Module Parameter ToplevelRef Type
+import .implementations show Implementation ImplementationFinder
 import .toitdoc-markdown show ToitdocMarkdownVisitor
 import .toitdoc-node show Contents
 
@@ -301,6 +302,8 @@ class LspServer:
         "textDocument/didClose":   (:: did-close  (DidCloseTextDocumentParams  it)),
         "textDocument/completion": (:: completion (CompletionParams it )),
         "textDocument/definition": (:: goto-definition (TextDocumentPositionParams it)),
+        "textDocument/typeDefinition": (:: type-definition (TextDocumentPositionParams it)),
+        "textDocument/implementation": (:: implementation (TextDocumentPositionParams it)),
         "textDocument/rename":     (:: rename (RenameParams it)),
         "textDocument/prepareRename": (:: prepare-rename (TextDocumentPositionParams it)),
         "textDocument/references": (:: references (ReferenceParams it)),
@@ -379,6 +382,8 @@ class LspServer:
             --resolve-provider
             --trigger-characters=[".", "-", "\$"]
         --definition-provider
+        --type-definition-provider
+        --implementation-provider
         --hover-provider
         // Toit calls don't have parentheses: the arguments start after a
         // space. Once the signatures are shown, they must follow edits that
@@ -836,6 +841,115 @@ class LspServer:
     return scheduler_.run --id="goto-definition":
       compiler_.goto-definition --project-uri=project-uri uri params.position.line params.position.character
 
+  /**
+  Finds the declaration of the type of the element at the position of the
+    given $params.
+
+  For a variable, parameter or field this is the class of its type. For a
+    function it is the class of its return type.
+
+  Only locals use their inferred type. Globals, fields and functions without
+    a type annotation don't have a type definition.
+  */
+  type-definition params/TextDocumentPositionParams -> List/*<Location>*/:
+    uri := translator.canonicalize params.text-document.uri
+    project-uri := documents_.project-uri-for --uri=uri --recompute
+
+    definition := scheduler_.run --id="type-definition":
+      compiler_.hover --project-uri=project-uri uri params.position.line params.position.character
+    if not definition or definition.path == "": return []
+
+    analyzed-documents := documents_.analyzed-documents-for --project-uri=project-uri
+    // The class of the type can be in a different document than the element.
+    ensure-opened-analyzed_ --project-uri=project-uri --analyzed-documents=analyzed-documents
+    resolve-definition_ definition --analyzed-documents=analyzed-documents: | element module/Module |
+      if definition.text:
+        // A local. The compiler already resolved the class of its type.
+        return element is Class ? (locations-of_ element --uri=module.uri) : []
+
+      if element is Class: return locations-of_ element --uri=module.uri
+      type/Type? := null
+      if element is Field:
+        type = (element as Field).type
+      else if element is Method:
+        if is-constructor_ element:
+          holder := module.holder-of element
+          return holder ? (locations-of_ holder --uri=module.uri) : []
+        type = (element as Method).return-type
+      if not type or not type.class-ref: return []
+      ref := type.class-ref
+      ref-document := analyzed-documents.get --uri=ref.module-uri
+      if not ref-document or not ref-document.summary: return []
+      // The summaries of different documents can be from different analyses.
+      klass := ref-document.summary.toplevel-element-with-id ref.id --if-absent=: null
+      return klass is Class ? (locations-of_ klass --uri=ref.module-uri) : []
+    return []
+
+  /**
+  Finds the implementations of the element at the position of the given $params.
+
+  For a class, interface or mixin these are all classes that extend,
+    implement or mix it in (directly or indirectly). For a method these are
+    the members with the same name in these classes, or the ones these
+    classes inherit from elsewhere. An element that isn't abstract is its own
+    implementation, and comes first.
+
+  Only finds implementations in documents that have been analyzed. Returns
+    at most $MAX-IMPLEMENTATIONS_ locations.
+  */
+  implementation params/TextDocumentPositionParams -> List/*<Location>*/:
+    uri := translator.canonicalize params.text-document.uri
+    project-uri := documents_.project-uri-for --uri=uri --recompute
+
+    definition := scheduler_.run --id="implementation":
+      compiler_.hover --project-uri=project-uri uri params.position.line params.position.character
+    if not definition or definition.text or definition.path == "": return []
+
+    analyzed-documents := documents_.analyzed-documents-for --project-uri=project-uri
+    // The implementations can be in any document of the project.
+    ensure-opened-analyzed_ --project-uri=project-uri --analyzed-documents=analyzed-documents
+    resolve-definition_ definition --analyzed-documents=analyzed-documents: | element module/Module |
+      if element is not Class and element is not Method and element is not Field: return []
+      finder := ImplementationFinder analyzed-documents.summaries
+      implementations/List := finder.implementations-of element --module=module
+      result := []
+      // Classes often have many implementations in the same file.
+      lines-cache := {:}
+      last-uri/string? := null
+      implementations.do: | implementation/Implementation |
+        // A class like 'Object' has every class as implementation. Editors
+        // can't do anything useful with that many locations.
+        if result.size >= MAX-IMPLEMENTATIONS_: return result
+        if implementation.uri != last-uri:
+          // Reading a file and splitting it into lines takes time. Give
+          // other requests a chance to run.
+          if last-uri: yield
+          last-uri = implementation.uri
+        result.add-all
+            locations-of_ implementation.element --uri=implementation.uri --lines-cache=lines-cache
+      return result
+    return []
+
+  /** The maximum number of locations that $implementation returns. */
+  static MAX-IMPLEMENTATIONS_ ::= 1000
+
+  /**
+  Returns a list with the location of the given summary $element.
+
+  The list is empty if the content of the document isn't available.
+  */
+  locations-of_ element/any --uri/string --lines-cache/Map={:} -> List/*<Location>*/:
+    lines/Lines? := lines-cache.get uri --init=:
+      content := content-for_ --uri=uri
+      content ? Lines content : null
+    if not lines: return []
+    // The summary might be older than the content, in which case the
+    // offsets can be outside of the document.
+    catch:
+      range/Range := element.range.to-lsp-range lines
+      return [Location --uri=uri --range=range]
+    return []
+
   rename params/RenameParams -> any:
     uri := translator.canonicalize params.text-document.uri
     project-uri := documents_.project-uri-for --uri=uri --recompute
@@ -1114,6 +1228,33 @@ class LspServer:
     return null
 
   /**
+  Analyzes the opened documents of the project with the given $project-uri
+    that have been edited since their last analysis.
+
+  This is the variant of $ensure-analyzed_ for requests that combine the
+    summaries of several documents. All stale documents are analyzed
+    together, in one run of the compiler.
+
+  Must not be called from within a $CompilerScheduler.run action.
+  */
+  ensure-opened-analyzed_ --project-uri/string --analyzed-documents/AnalyzedDocuments -> none:
+    stale-uris := :
+      uris := []
+      documents_.do-opened: | opened/OpenedDocument |
+        // Opened documents that aren't known to the project don't have a
+        // summary that could be out of date.
+        document := analyzed-documents.get --uri=opened.uri
+        if document and not (document.summary and document.analysis-revision >= opened.revision):
+          uris.add opened.uri
+      uris
+    if stale-uris.call.is-empty: return
+    scheduler_.run --id="ensure-analyzed":
+      // The analysis that was scheduled by the change might have run while
+      // we were waiting for the compiler.
+      uris/List := stale-uris.call
+      if not uris.is-empty: analyze --project-uri=project-uri uris next-analysis-revision_++
+
+  /**
   Finds the summary element that the given $definition refers to.
 
   Calls the $block with the element, and the $Module that contains it. The
@@ -1170,6 +1311,9 @@ class LspServer:
           ? compiler_.hover --project-uri=project-uri --is-call-target uri call.target-line call.target-column
           : null
     if not definition: return null
+    // Locals and parameters aren't called with arguments. Their definition
+    // would lead to the class of their type.
+    if definition.text: return null
 
     analyzed-documents := documents_.analyzed-documents-for --project-uri=project-uri
     resolve-definition_ definition --analyzed-documents=analyzed-documents: | element module/Module |
