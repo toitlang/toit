@@ -33,9 +33,13 @@ class HostSerial:
     input_ = process_.stdout
     output_ = process_.stdin
 
-  /** Reads one line, with the trailing newline removed. */
+  /**
+  Reads one line, with the trailing newline removed.
+
+  See $read-console-line.
+  */
   read-line -> string?:
-    return input_.in.read-line
+    return read-console-line input_.in
 
   /** Discards bytes received before the next exchange. */
   discard-input -> none:
@@ -64,3 +68,23 @@ class HostSerial:
         if exception:
           catch: process_.kill --hard
           process_.wait
+
+/**
+Reads one line from the console $reader, with the trailing newline removed.
+
+Returns null if there is no more data.
+
+A device that is reset while it sends produces arbitrary bytes, which are not
+  necessarily valid UTF-8. These are replaced with the Unicode replacement
+  character, so that the rest of the output can still be used.
+*/
+read-console-line reader/io.Reader -> string?:
+  size := reader.index-of '\n'
+  is-terminated := size >= 0
+  if not is-terminated:
+    size = reader.buffered-size
+    if size == 0: return null
+  bytes := reader.read-bytes size
+  if is-terminated: reader.skip 1
+  if size > 0 and bytes[size - 1] == '\r': size--
+  return bytes.to-string-non-throwing 0 size
