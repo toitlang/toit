@@ -402,6 +402,13 @@ class Task_ implements Task:
       // the linked list of running tasks, mark it suspended and
       // transfer to the next running task.
       if not identical this previous-running_:
+        // Once unlinked, the task must not fail to transfer: it would run on
+        // alone, and the others never again. The call needs stack. Usually
+        // the message processing above needed more, but it returns at once
+        // if messages are being processed already (a message handler
+        // suspends). Then the same call, to this task and without effect,
+        // checks that there is room while the task is still linked.
+        if is-processing-messages_: task-transfer-to_ this false
         state_ = STATE-SUSPENDED
         task-transfer-to_ unlink_ false
         return null
