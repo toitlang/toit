@@ -298,16 +298,20 @@ void OS::out_of_memory(const char* reason) {
 
 char* OS::getenv(const char* variable) {
   wchar_t* variable_w = to_wide_string(variable);
+  // The function below only sets the error if it fails.
+  SetLastError(ERROR_SUCCESS);
 
   const int BUFFER_SIZE = 32767;
   wchar_t* buffer = unvoid_cast<wchar_t*>(malloc(BUFFER_SIZE));
   int length_w = GetEnvironmentVariableW(variable_w, buffer, BUFFER_SIZE);
+  // The length is also 0 if the variable exists, but is empty.
+  bool is_missing = length_w == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND;
   free(variable_w);
   // The GetEnvironmentVariableW function returns the length the variable needs,
   // which could be bigger than the buffer.
   // If the returned length is equal to the BUFFER_SIZE then no `\0` was written
   // but we pass the length to `to_narrow_string` so that's fine.
-  if (length_w == 0 || length_w > BUFFER_SIZE) {
+  if (is_missing || length_w > BUFFER_SIZE) {
     free(buffer);
     return null;
   }
