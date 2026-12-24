@@ -122,7 +122,14 @@ class UdpSocketResource : public WindowsResource {
                                      read_peer_address_.as_socket_address(),
                                      read_peer_address_.size_pointer(),
                                      read_overlapped_.get(), NULL);
-    return read_overlapped_.issued(receive_result == 0, WSAGetLastError());
+    needs_read_request_ = !read_overlapped_.issued(receive_result == 0, WSAGetLastError());
+    return !needs_read_request_;
+  }
+
+  // Tries again if the last read request couldn't be issued. Otherwise nobody
+  // would wait for the next datagram.
+  bool ensure_read_request() {
+    return !needs_read_request_ || issue_read_request();
   }
 
   bool receive_read_response() {
@@ -171,6 +178,7 @@ class UdpSocketResource : public WindowsResource {
   DWORD read_count_ = 0;
   ToitSocketAddress read_peer_address_;
   bool read_ready_ = false;
+  bool needs_read_request_ = false;
 
   WSABUF write_buffer_{};
   WindowsOverlapped write_overlapped_;
@@ -361,7 +369,10 @@ PRIMITIVE(receive) {
   ARGS(ByteArray, proxy, UdpSocketResource, udp_resource, Object, output);
   USE(proxy);
 
-  if (!udp_resource->ready_for_read()) return Smi::from(-1);
+  if (!udp_resource->ready_for_read()) {
+    if (!udp_resource->ensure_read_request()) WINDOWS_ERROR;
+    return Smi::from(-1);
+  }
 
   // TODO: Support IPv6.
   ByteArray* address = null;
@@ -378,6 +389,8 @@ PRIMITIVE(receive) {
       if (!udp_resource->issue_read_request()) WINDOWS_ERROR;
       return Smi::from(-1);
     }
+    // Ask for the next datagram. Otherwise every call would return this error.
+    udp_resource->issue_read_request();
     return windows_error(process, error);
   }
 
@@ -400,7 +413,9 @@ PRIMITIVE(receive) {
 
   // The next datagram replaces the data and the address of this one. It may
   // already have arrived, so everything must be copied before we ask for it.
-  if (!udp_resource->issue_read_request()) WINDOWS_ERROR;
+  // The current one is valid even if that fails. The next call tries again and
+  // reports the error.
+  udp_resource->issue_read_request();
 
   return result;
 }
