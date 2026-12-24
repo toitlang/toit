@@ -28,6 +28,7 @@
 #include <freertos/task.h>
 #include <hal/efuse_hal.h>
 #include <malloc.h>
+#include <sdkconfig.h>
 #include <sys/time.h>
 #include <sys/queue.h>
 
@@ -60,6 +61,12 @@
   #include <esp32s3/rtc.h>
 #else
   #error "Unknown target"
+#endif
+
+#if defined(CONFIG_ESP32_ECO3_CACHE_LOCK_FIX) && !defined(CONFIG_ESP_INT_WDT)
+  // ESP-IDF's runtime check in freertos/app_startup.c uses assert(), which is
+  // compiled out when CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE=y.
+  #error "CONFIG_ESP32_ECO3_CACHE_LOCK_FIX requires CONFIG_ESP_INT_WDT"
 #endif
 
 #include "uuid.h"
