@@ -1,0 +1,8 @@
+# The interrupt handler of the UART driver stays enabled while the flash cache
+# is off (CONFIG_UART_ISR_IN_IRAM). Our extension of the driver, which reports
+# the end of a transmission, calls this function from there. ESP-IDF only
+# places the "FromISR" functions of the ring buffer in IRAM.
+[mapping:toit_esp_ringbuf]
+archive: libesp_ringbuf.a
+entries:
+    ringbuf: vRingbufferGetInfo (noflash_text)

@@ -16,6 +16,7 @@ set(TOIT_COMPONENT_REQUIRES
 
 # Register without sources, this will create an INTERFACE lib and we can then specify link options later
 idf_component_register(INCLUDE_DIRS "${TOIT_BASE_DIR}/src" "${TOIT_BASE_DIR}/include"
+        LDFRAGMENTS linker.lf
         REQUIRES ${TOIT_COMPONENT_REQUIRES})
 
 cmake_policy(SET CMP0079 NEW)
