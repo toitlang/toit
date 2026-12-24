@@ -598,17 +598,26 @@ PRIMITIVE(readlink) {
   if (!success) WINDOWS_ERROR;
 
   auto reparse_data = reinterpret_cast<REPARSE_DATA_BUFFER*>(buffer);
-  if (reparse_data->ReparseTag != IO_REPARSE_TAG_SYMLINK) FAIL(INVALID_ARGUMENT);
+  const wchar_t* path_buffer;
+  USHORT link_name_offset;
+  USHORT link_name_bytes;
+  if (reparse_data->ReparseTag == IO_REPARSE_TAG_SYMLINK) {
+    path_buffer = reparse_data->SymbolicLinkReparseBuffer.PathBuffer;
+    link_name_offset = reparse_data->SymbolicLinkReparseBuffer.SubstituteNameOffset;
+    link_name_bytes = reparse_data->SymbolicLinkReparseBuffer.SubstituteNameLength;
+  } else if (reparse_data->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT) {
+    // A junction: a link to a directory that everybody is allowed to create.
+    path_buffer = reparse_data->MountPointReparseBuffer.PathBuffer;
+    link_name_offset = reparse_data->MountPointReparseBuffer.SubstituteNameOffset;
+    link_name_bytes = reparse_data->MountPointReparseBuffer.SubstituteNameLength;
+  } else {
+    FAIL(INVALID_ARGUMENT);
+  }
 
   WideCharAllocationManager allocation(process);
-  USHORT link_name_bytes = reparse_data->SymbolicLinkReparseBuffer.SubstituteNameLength;
-
   word string_length = static_cast<word>(link_name_bytes / sizeof(wchar_t) + 1); // including null termination
   wchar_t* w_result = allocation.wcs_alloc(string_length);
-  memcpy(w_result,
-         reparse_data->SymbolicLinkReparseBuffer.PathBuffer +
-            reparse_data->SymbolicLinkReparseBuffer.SubstituteNameOffset / sizeof(WCHAR),
-         link_name_bytes);
+  memcpy(w_result, path_buffer + link_name_offset / sizeof(WCHAR), link_name_bytes);
   w_result[string_length - 1] = 0;
 
   // Windows stores absolute targets as paths of the NT object manager, which
