@@ -35,6 +35,7 @@ import .protocol.message
 import .protocol.server-capabilities
 import .protocol.semantic-tokens
 import .protocol.hover
+import .protocol.reference
 import .protocol-toit
 
 import .compiler
@@ -212,6 +213,8 @@ class LspServer:
         "textDocument/definition": (:: goto-definition (TextDocumentPositionParams it)),
         "textDocument/rename":     (:: rename (RenameParams it)),
         "textDocument/prepareRename": (:: prepare-rename (TextDocumentPositionParams it)),
+        "textDocument/references": (:: references (ReferenceParams it)),
+        "textDocument/documentHighlight": (:: document-highlight (TextDocumentPositionParams it)),
         "textDocument/hover":      (:: hover      (TextDocumentPositionParams  it)),
         "textDocument/documentSymbol": (:: document-symbol (DocumentSymbolParams it)),
         "textDocument/semanticTokens/full": (:: semantic-tokens (SemanticTokensParams it)),
@@ -273,6 +276,8 @@ class LspServer:
             --trigger-characters=[".", "-", "\$"]
         --definition-provider
         --hover-provider
+        --references-provider
+        --document-highlight-provider
         --document-symbol-provider
         --text-document-sync= TextDocumentSyncOptions
             --open-close
@@ -430,30 +435,12 @@ class LspServer:
     project-uri := documents_.project-uri-for --uri=uri --recompute
     new-name := params.new-name
 
-    // Find all compilation entry points that include this file in their
-    // import graph. This is necessary for cross-file rename: when the
-    // cursor is in a dependency file, we must compile from the importing
-    // ("root") files to discover references in those files.
-    entry-uris := compilation-entry-points-for_ --project-uri=project-uri --target-uri=uri
-
-    // Collect references from all entry points, deduplicating locations
-    // that appear in multiple compilations (e.g., the definition in
-    // a shared dependency file).
-    all-references := []
-    seen := {}
-    scheduler_.run --id="rename":
-      entry-uris.do: | entry-uri |
-        references := compiler_.find-references
-            --project-uri=project-uri
-            --entry-uri=entry-uri
-            uri
-            params.position.line
-            params.position.character
-        references.do: | location/Location |
-          key := "$location.uri:$(location.range.start.line):$(location.range.start.character):$(location.range.end.line):$(location.range.end.character)"
-          if not seen.contains key:
-            seen.add key
-            all-references.add location
+    all-references := scheduler_.run --id="rename":
+      find-references_
+          --project-uri=project-uri
+          --only-editable
+          uri
+          params.position
 
     if all-references.is-empty: return null
     // Group TextEdits by URI.
@@ -462,6 +449,132 @@ class LspServer:
       edits := changes.get location.uri --init=: []
       edits.add (TextEdit --range=location.range --new-text=new-name)
     return WorkspaceEdit --changes=changes
+
+  /**
+  The maximal number of programs that are analyzed when looking for
+    references, in addition to the document the request is for.
+
+  Every program is a full run of the compiler. The declaration of an
+    identifier of the SDK is imported by every program of the project.
+  */
+  static MAX-REFERENCE-ENTRY-POINTS_ ::= 20
+
+  /**
+  Finds all references to the identifier at the given $position of the
+    document with the given $uri.
+
+  If $include-declarations is true, the returned locations include the
+    declaration of the identifier, and the declarations that override it.
+
+  If $only-editable is true, only returns locations the user can edit. See
+    $Compiler.find-references. In this mode all programs that import the
+    declaration are analyzed, as a rename must not miss a location.
+    Otherwise, at most $MAX-REFERENCE-ENTRY-POINTS_ of them are.
+
+  If $only-in-document is true, only looks for references in the document
+    itself. This is significantly faster, as it doesn't need to analyze the
+    programs that import the document.
+
+  Must be called from within the compiler scheduler.
+  */
+  find-references_ -> List/*<Location>*/
+      --project-uri/string?
+      --only-editable/bool
+      --only-in-document/bool=false
+      --include-declarations/bool=true
+      uri/string
+      position/Position:
+    // The coordinates are sent to the compiler, which reads its input line
+    // by line.
+    if position.line is not int or position.character is not int: return []
+
+    // Collect references from all entry points, deduplicating locations
+    // that appear in multiple compilations (e.g., the definition in
+    // a shared dependency file).
+    all-references := []
+    seen := {}
+    declaration-uris := {}
+    first-declaration/Location? := null
+    find-from := : | entry-uri/string cursor-uri/string cursor/Position |
+      compiler_.find-references cursor-uri cursor.line cursor.character
+          --project-uri=project-uri
+          --entry-uri=entry-uri
+          --only-editable=only-editable:
+        | location/Location is-declaration/bool |
+        // The compiler knows which locations are declarations (the target
+        // itself and its overrides). It reports the target first.
+        if is-declaration:
+          declaration-uris.add location.uri
+          if not first-declaration: first-declaration = location
+        range := location.range
+        // Identifiers are never empty. When the cursor isn't on an identifier
+        // the compiler may report an empty range at the cursor position.
+        is-empty := range.start.line == range.end.line and range.start.character == range.end.character
+        is-wanted := not is-empty
+            and (include-declarations or not is-declaration)
+            and (not only-in-document or location.uri == uri)
+        key := "$location.uri:$range.start.line:$range.start.character:$range.end.line:$range.end.character"
+        if is-wanted and not seen.contains key:
+          seen.add key
+          all-references.add location
+
+    // The program that starts at the document contains the declaration of
+    // the identifier, but not necessarily all of its references.
+    find-from.call uri uri position
+    if only-in-document or not first-declaration: return all-references
+
+    // The references can be in any file that (transitively) imports a
+    // declaration, and not just in the files that import the document of the
+    // request: a call in one file must also find the calls in unrelated
+    // files. Analyze the programs ("roots") that cover all these files.
+    entry-uris := compilation-entry-points-for_ --project-uri=project-uri --target-uris=declaration-uris
+    // The compiler only finds the identifier under the cursor if the document
+    // is part of the program.
+    analyzed := documents_.analyzed-documents-for --project-uri=project-uri
+    importers := {}
+    add-transitive-reverse-deps_ --analyzed=analyzed --start-uris=[uri] --result=importers
+    count := 0
+    entry-uris.do: | entry-uri/string |
+      if entry-uri == uri: continue.do
+      // Renames must be complete.
+      if not only-editable and count >= MAX-REFERENCE-ENTRY-POINTS_: continue.do
+      count++
+      if importers.contains entry-uri:
+        find-from.call entry-uri uri position
+      else:
+        // Every root contains the declaration. Search from there.
+        find-from.call entry-uri first-declaration.uri first-declaration.range.start
+    return all-references
+
+  references params/ReferenceParams -> List?/*<Location>*/:
+    uri := translator.canonicalize params.text-document.uri
+    project-uri := documents_.project-uri-for --uri=uri --recompute
+    position := params.position
+    context := params.context
+    include-declaration := context != null and context.include-declaration
+
+    result := scheduler_.run --id="references":
+      find-references_
+          --project-uri=project-uri
+          --no-only-editable
+          --include-declarations=include-declaration
+          uri
+          position
+    return result.is-empty ? null : result
+
+  document-highlight params/TextDocumentPositionParams -> List?/*<DocumentHighlight>*/:
+    uri := translator.canonicalize params.text-document.uri
+    project-uri := documents_.project-uri-for --uri=uri --recompute
+    locations := scheduler_.run --id="document-highlight":
+      find-references_
+          --project-uri=project-uri
+          --no-only-editable
+          --only-in-document
+          uri
+          params.position
+    if locations.is-empty: return null
+    return locations.map: | location/Location |
+      DocumentHighlight --range=location.range --kind=DocumentHighlightKind.text
 
   prepare-rename params/TextDocumentPositionParams -> any:
     uri := translator.canonicalize params.text-document.uri
@@ -510,23 +623,24 @@ class LspServer:
 
   /**
   Finds the minimal set of compilation entry points that together cover all
-    files which transitively import $target-uri.
+    files which transitively import one of the $target-uris.
 
-  When the cursor is in a dependency file, the compiler must be invoked from
-    the importing ("root") files to discover call-site references in those
-    files. This method uses $add-transitive-reverse-deps_ to walk the
-    reverse-dependency graph upward from $target-uri to find those roots.
+  When a declaration is in a dependency file, the compiler must be invoked
+    from the importing ("root") files to discover call-site references in
+    those files. This method uses $add-transitive-reverse-deps_ to walk the
+    reverse-dependency graph upward from the $target-uris to find those
+    roots.
 
-  If $target-uri has no reverse dependencies (i.e., it is itself a top-level
-    entry point), the result is a list containing just $target-uri.
+  A target that has no reverse dependencies (i.e., it is itself a top-level
+    entry point) is its own root.
   */
-  compilation-entry-points-for_ --project-uri/string --target-uri/string -> List:
+  compilation-entry-points-for_ --project-uri/string --target-uris/Collection -> List:
     analyzed := documents_.analyzed-documents-for --project-uri=project-uri
 
-    // Collect the transitive closure of files that import the target, walking
+    // Collect the transitive closure of files that import the targets, walking
     // up through reverse dependencies.
     closure := {}
-    add-transitive-reverse-deps_ --analyzed=analyzed --start-uris=[target-uri] --result=closure
+    add-transitive-reverse-deps_ --analyzed=analyzed --start-uris=target-uris --result=closure
 
     // Among the closure, find roots — files not imported by any other file
     // in the closure. These are the minimal compilation entry points.
@@ -543,7 +657,7 @@ class LspServer:
       if not imported.contains closure-uri:
         roots.add closure-uri
 
-    if roots.is-empty: return [ target-uri ]
+    if roots.is-empty: return List.from target-uris
     return roots
 
   /**
