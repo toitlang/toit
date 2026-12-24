@@ -57,12 +57,25 @@ yield:
   if not identical self self.next-running_:
     task-transfer-to_ self.next-running_ false
 
-// Like $yield, for a caller that has just seen another running task. It
-// transfers without checking: the next running task is another task, unless
-// the messages changed that, and then the transfer does nothing.
-yield-to-next_ -> none:
-  process-messages_
-  task-transfer-to_ Task_.current.next-running_ false
+// Like $yield, for a monitor method that has done its work. An exception would
+// lose the result of the method, for example a value that it took from a
+// channel. If there isn't enough memory for a message, then the message stays
+// pending, and the next call that handles messages throws the exception.
+yield-after-method_ -> none:
+  try:
+    process-messages_
+    self := Task_.current
+    next := self.next-running_
+    if not identical self next: task-transfer-to_ next false
+  finally: | is-exception exception |
+    if is-exception:
+      // This must not call anything: there might not be enough stack. 'identical'
+      // compares the contents of strings and isn't a call.
+      value := exception.value
+      if identical value "OUT_OF_MEMORY"
+          or identical value "ALLOCATION_FAILED"
+          or identical value "MALLOC_FAILED":
+        return
 
 // ----------------------------------------------------------------------------
 

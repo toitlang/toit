@@ -8,6 +8,9 @@ A task that runs out of memory while it waits for a monitor must not stay in the
 
 When the task later waited for something else, the list lost the tasks behind
   it. They then waited forever for a monitor that was free.
+
+A monitor method that has done its work must not throw either, just because it handles
+  a message at its end. Its result would be lost.
 */
 
 import core.message_ show *
@@ -26,7 +29,23 @@ class FailingHandler implements SystemMessageHandler_:
 main:
   handler := FailingHandler
   set-system-message-handler_ SYSTEM-RPC-REPLY_ handler
+  test-result handler
+  test-waiting handler
+  // Also ends tasks that hang.
+  exit 0
 
+test-result handler/FailingHandler -> none:
+  channel := monitor.Channel 1
+  channel.send 42
+  handler.fail = true
+  process-send_ Process.current.id SYSTEM-RPC-REPLY_ [0, false, 0]
+  // Handles the message when it already has the value.
+  expect-equals 42 channel.receive
+  expect-not handler.fail
+  // The message is handled again.
+  sleep --ms=1
+
+test-waiting handler/FailingHandler -> none:
   mutex := monitor.Mutex
   release := monitor.Latch
   other := monitor.Latch
@@ -56,5 +75,3 @@ main:
   release.set null
   sleep --ms=200
   expect is-woken
-  // Also ends tasks that hang.
-  exit 0

@@ -100,7 +100,7 @@ If we're already processing messages in another task, there is
 process-messages_:
   if is-processing-messages_: return
   // Without messages the loop below would do nothing (and need no try).
-  if not pending-message_ and not task-has-messages_: return
+  if not pending-message_ and not task-might-have-messages_: return
   is-processing-messages_ = true
 
   try:
@@ -257,6 +257,11 @@ monitor MessageProcessor_:
 
 task-has-messages_ -> bool:
   #primitive.core.task-has-messages
+
+/** Variant of $task-has-messages_ that doesn't throw if there isn't enough memory. */
+task-might-have-messages_ -> bool:
+  #primitive.core.task-has-messages:
+    return true
 
 task-receive-message_:
   #primitive.core.task-receive-message

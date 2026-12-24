@@ -168,10 +168,8 @@ class __Monitor__:
       // To guarantee some level of fairness, we yield to avoid letting
       // the calling task starve the others.
       if is-non-critical:
-        if not identical self self.next-running_:
-          yield-to-next_
-        else if task-has-messages_:
-          yield
+        if not identical self self.next-running_ or task-might-have-messages_:
+          yield-after-method_
     return result
 
   wait_ self:
