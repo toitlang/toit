@@ -272,14 +272,16 @@ bounded-transport-limits:
   radio := BoundedRadio
   controller := hci.Controller radio
   responder := task::
-    fixture.initialize-replies radio --receive-flow
+    // The controller takes longer packets than the transport.
+    fixture.initialize-replies radio --receive-flow --acl-length=517
     // HOST_BUFFER_SIZE clamps ACL length to 264 - 5 = 259 (0x0103).
     fixture.reply radio #[1, 0x33, 0x0c, 7, 0x03, 0x01, 0, 6, 0, 0, 0] #[]
     fixture.reply radio #[1, 0x31, 0x0c, 1, 1] #[]
   try:
     expect-throw "INVALID_ARGUMENT": hci.initialize controller --receive-acl-packets=16
     expect-throw "INVALID_ARGUMENT": hci.initialize controller --receive-acl-packets=6 --receive-acl-length=260
-    hci.initialize controller --receive-acl-packets=6
+    info := hci.initialize controller --receive-acl-packets=6
+    expect-equals 259 info.acl-length
     expect controller.receive-flow-control
   finally:
     responder.cancel

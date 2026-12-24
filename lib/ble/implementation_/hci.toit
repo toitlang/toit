@@ -529,6 +529,8 @@ initialize controller/Controller --receive-acl-packets/int=0 --receive-acl-lengt
     acl-length = io.LITTLE-ENDIAN.uint16 shared 0
     acl-count = io.LITTLE-ENDIAN.uint16 shared 3
   if acl-length == 0 or acl-count == 0: throw "HCI_INVALID_BUFFER_LIMITS"
+  // The controller may take longer packets than the transport.
+  acl-length = min acl-length max-acl-length
   // Disconnect, encryption change/refresh, hardware error, completed packets, LE meta.
   controller.command SET-EVENT-MASK #[0x90, 0x80, 0x04, 0, 0, 0x80, 0, 0x20]
   checkpoint
