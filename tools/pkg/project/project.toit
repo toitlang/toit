@@ -418,7 +418,8 @@ class Project:
     if file.is-directory dir: return
     if file.stat dir:
       ui_.abort "Expected '$dir' to be a directory, but it is a file."
-    directory.mkdir --recursive dir
+    // Another process might create the directory at the same time.
+    catch --unwind=(: not file.is-directory dir): directory.mkdir --recursive dir
     readme-path := fs.join dir README-MD
     file.write-contents --path=readme-path """
     # Package Cache Directory

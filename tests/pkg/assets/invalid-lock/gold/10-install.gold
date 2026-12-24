@@ -1,0 +1,19 @@
+OK
+[pkg, init]
+==================
+OK
+[pkg, registry, add, test-reg, --local, registry]
+==================
+OK
+[pkg, install, foo]
+Package 'localhost:<[*PORT*]>/pkg/foo@1.2.3' installed with prefix 'foo'.
+==================
+== package.lock
+sdk: ^0.1.30
+prefixes:
+  foo: localhost_<[*PORT*]>/pkg/foo-1
+packages:
+  localhost_<[*PORT*]>/pkg/foo-1:
+    hash: <[*HASH*]>
+    url: localhost:<[*PORT*]>/pkg/foo
+    version: 1.2.3
