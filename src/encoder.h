@@ -101,6 +101,29 @@ class MallocedBuffer : public Buffer {
   word pos_;
 };
 
+/// A buffer for memory that somebody else owns.
+/// Without memory, it only computes the size.
+class UnownedBuffer : public Buffer {
+ public:
+  /// Only computes the size. The buffer overflows if the size is greater than max.
+  explicit UnownedBuffer(word max) : UnownedBuffer(null, max) {}
+  UnownedBuffer(uint8* buffer, word length) : buffer_(buffer), length_(length), pos_(0) {}
+
+  virtual void put_byte(uint8 c) {
+    if (buffer_ != null && pos_ < length_) buffer_[pos_] = c;
+    pos_++;
+  }
+
+  virtual bool has_overflow() { return pos_ > length_; }
+
+  word size() const { return pos_; }
+
+ private:
+  uint8* buffer_;
+  word length_;
+  word pos_;
+};
+
 class Encoder {
  public:
   Encoder(Buffer* buffer) : buffer_(buffer) {}
@@ -132,6 +155,13 @@ class ProgramOrientedEncoder : public Encoder {
 
   bool encode_error(Object* type, Object* message, Stack* stack);
   bool encode_error(Object* type, const char* message, Stack* stack);
+
+  /// Errors that need more bytes are not encoded.
+#ifdef TOIT_EMBEDDED
+  static const word MAX_ERROR_SIZE = 2 * KB;
+#else
+  static const word MAX_ERROR_SIZE = 16 * KB;
+#endif
 
   bool encode_profile(Profiler* profile, String* title, int cutoff);
 
