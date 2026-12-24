@@ -416,6 +416,8 @@ PRIMITIVE(aead_init) {
   }
 
   if (key.length() != 16 && key.length() != 24 && key.length() != 32) FAIL(INVALID_ARGUMENT);
+  // Only AES has different key sizes.
+  if (algorithm == ALGORITHM_CHACHA20_POLY1305 && key.length() != 32) FAIL(INVALID_ARGUMENT);
 
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);

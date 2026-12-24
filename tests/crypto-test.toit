@@ -276,6 +276,11 @@ chacha-test:
   expect-equals (EXPECTED-CIPHERTEXT + EXPECTED-TAG) encrypted
   expect-equals EXPECTED-PLAINTEXT.to-byte-array decrypted
 
+  // The key always has 32 bytes.
+  [0, 16, 24, 31, 33].do: | size/int |
+    expect-throw "INVALID_ARGUMENT": ChaCha20Poly1305.encryptor (ByteArray size) IV
+    expect-throw "INVALID_ARGUMENT": ChaCha20Poly1305.decryptor (ByteArray size) IV
+
 sip-test:
   key := ByteArray 16: it
 
