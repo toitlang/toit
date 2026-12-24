@@ -36,6 +36,7 @@ import .protocol.server-capabilities
 import .protocol.semantic-tokens
 import .protocol.hover
 import .protocol.reference
+import .protocol.signature-help
 import .protocol-toit
 
 import .compiler
@@ -49,7 +50,7 @@ import .utils
 import .verbose
 import .workspace-symbols show WorkspaceSymbolFinder
 import .signature show SignatureRenderer
-import .summary show Class Method Module ToplevelRef
+import .summary show Class Field Method Module Parameter ToplevelRef
 import .toitdoc-markdown show ToitdocMarkdownVisitor
 import .toitdoc-node show Contents
 
@@ -196,6 +197,8 @@ class LspServer:
   /// Whether verbose output was requested when the server was started.
   verbose-by-command-line_ /bool ::= is-verbose
   client-supports-completion-range_ := false
+  // Whether the client accepts null as active parameter of a signature.
+  client-supports-no-active-parameter_ := false
 
   /// The settings from the client (or, if not supported, default settings).
   settings_ /Settings := Settings
@@ -294,6 +297,7 @@ class LspServer:
         "textDocument/references": (:: references (ReferenceParams it)),
         "textDocument/documentHighlight": (:: document-highlight (TextDocumentPositionParams it)),
         "textDocument/hover":      (:: hover      (TextDocumentPositionParams  it)),
+        "textDocument/signatureHelp": (:: signature-help (TextDocumentPositionParams it)),
         "textDocument/documentSymbol": (:: document-symbol (DocumentSymbolParams it)),
         "workspace/symbol":        (:: workspace-symbol (WorkspaceSymbolParams it)),
         "textDocument/semanticTokens/full": (:: semantic-tokens (SemanticTokensParams it)),
@@ -352,6 +356,10 @@ class LspServer:
         capabilities.text-document.completion.completion-list.item-defaults.contains "editRange"
     root-uri_ = params.root-uri
     // Process experimental features, some implemented by us.
+    client-supports-no-active-parameter_ = capabilities.text-document != null
+        and capabilities.text-document.signature-help != null
+        and capabilities.text-document.signature-help.signature-information != null
+        and capabilities.text-document.signature-help.signature-information.no-active-parameter-support == true
     if params.capabilities.experimental:
       if params.capabilities.experimental.ubjson-rpc: connection_.enable-ubjson
 
@@ -361,6 +369,15 @@ class LspServer:
             --trigger-characters=[".", "-", "\$"]
         --definition-provider
         --hover-provider
+        // Toit calls don't have parentheses: the arguments start after a
+        // space. Once the signatures are shown, they must follow edits that
+        // change the active argument or call without a space: the value of
+        // a named argument, the parentheses of nested calls, the start of a
+        // block, and continuation lines. These characters are too common
+        // (assignments, declarations, ...) to open the signature help on
+        // their own, as every request runs the compiler.
+        --signature-help-provider=SignatureHelpOptions [" "]
+            --retrigger-characters=["=", "(", ")", ":", "\n"]
         --references-provider
         --document-highlight-provider
         --document-symbol-provider
@@ -923,39 +940,342 @@ class LspServer:
       return Hover --contents=definition.text
 
     analyzed-documents := documents_.analyzed-documents-for --project-uri=project-uri
+    resolve-definition_ definition --analyzed-documents=analyzed-documents: | element module/Module |
+      if element is Module:
+        // Modules (reached through imports) only show their documentation.
+        return hover-for_ --signature=null --toitdoc=element.toitdoc
+
+      holder/Class? := element is Class ? null : module.holder-of element
+      renderer := signature-renderer_ analyzed-documents
+      signature := renderer.render element --holder=holder
+
+      toitdoc := element.toitdoc
+      if not toitdoc and holder and is-constructor_ element:
+        // Undocumented constructors show the documentation of their class.
+        toitdoc = holder.toitdoc
+      return hover-for_ --signature=signature --toitdoc=toitdoc
+    return null
+
+  /**
+  Finds the summary element that the given $definition refers to.
+
+  Calls the $block with the element, and the $Module that contains it. The
+    element is a $Module, $Class, $Method, or $Field.
+
+  Does nothing if the element can't be found.
+  */
+  resolve-definition_ definition/HoverDefinition --analyzed-documents/AnalyzedDocuments [block] -> none:
     element-uri := translator.to-uri definition.path --from-compiler
     // The compiler computed the definition with the current content. The
     // summary must be of the same content, as its positions are otherwise
     // the ones of a different element.
     ensure-analyzed_ --uri=element-uri --analyzed-documents=analyzed-documents
-
     document := analyzed-documents.get --uri=element-uri
-    if not document or not document.summary: return null
+    if not document or not document.summary: return
 
     element := ?
     if definition.start == 0 and definition.end == 0:
       element = document.summary
     else:
       element = document.summary.element-at --start=definition.start --end=definition.end
-    if not element: return null
+    if not element: return
+    block.call element document.summary
 
-    if element is Module:
-      // Modules (reached through imports) only show their documentation.
-      return hover-for_ --signature=null --toitdoc=element.toitdoc
-
-    holder/Class? := element is Class ? null : document.summary.holder-of element
-    renderer := SignatureRenderer:: | ref/ToplevelRef |
+  /**
+  Returns a renderer that resolves references to other elements with the
+    given $analyzed-documents.
+  */
+  static signature-renderer_ analyzed-documents/AnalyzedDocuments -> SignatureRenderer:
+    return SignatureRenderer:: | ref/ToplevelRef |
       ref-document := analyzed-documents.get --uri=ref.module-uri
       (ref-document and ref-document.summary)
           ? ref-document.summary.toplevel-element-with-id ref.id --if-absent=: null
           : null
-    signature := renderer.render element --holder=holder
 
-    toitdoc := element.toitdoc
-    if not toitdoc and holder and is-constructor_ element:
-      // Undocumented constructors show the documentation of their class.
-      toitdoc = holder.toitdoc
-    return hover-for_ --signature=signature --toitdoc=toitdoc
+  /**
+  Shows the signatures of the function that is called at the position of the
+    given $params.
+
+  If the function is overloaded, all overloads are returned. The one that
+    fits the arguments that are already written best is the active one.
+  */
+  signature-help params/TextDocumentPositionParams -> SignatureHelp?:
+    uri := translator.canonicalize params.text-document.uri
+    project-uri := documents_.project-uri-for --uri=uri --recompute
+
+    call/EnclosingCall? := null
+    definition := scheduler_.run --id="signature-help":
+      // The first compiler run is cheap, as it only needs to parse the document.
+      call = compiler_.enclosing-call --project-uri=project-uri uri params.position.line params.position.character
+      call
+          ? compiler_.hover --project-uri=project-uri --is-call-target uri call.target-line call.target-column
+          : null
+    if not definition: return null
+
+    analyzed-documents := documents_.analyzed-documents-for --project-uri=project-uri
+    resolve-definition_ definition --analyzed-documents=analyzed-documents: | element module/Module |
+      overloads/List/*<Overload_>*/ := ?
+      if element is Class:
+        // A class without explicit constructor.
+        klass := element as Class
+        overloads = (klass.constructors + klass.factories).map: Overload_ it klass
+      else if element is Method and element.kind != Method.GLOBAL-KIND:
+        overloads = call-overloads_ element
+            --holder=(module.holder-of element)
+            --module=module
+            --analyzed-documents=analyzed-documents
+      else:
+        // Fields and globals can't be called with arguments.
+        return null
+      if overloads.is-empty: return null
+
+      renderer := signature-renderer_ analyzed-documents
+      active-overload := active-overload_ overloads call --resolved=(element is Method ? element : null)
+      active-signature := 0
+      active-parameter/int? := null
+      // LSP 3.18 clients accept null for "no parameter is active". Without
+      // that capability, signatures without active parameter don't get the
+      // field at all, and use the one of the response.
+      no-parameter := client-supports-no-active-parameter_ ? JSON-NULL : null
+      max-parameter-count := 0
+      signatures := []
+      overloads.size.repeat: | i/int |
+        overload/Overload_ := overloads[i]
+        method := overload.method
+        parameter-ranges := []
+        label := renderer.render-method method --holder=overload.holder --parameter-ranges=parameter-ranges
+        parameters := parameter-ranges.map: | range/List |
+          ParameterInformation
+              --from=(utf-16-size label 0 range[0])
+              --to=(utf-16-size label 0 range[1])
+        max-parameter-count = max max-parameter-count parameters.size
+        parameter-index := active-parameter-index_ method call
+        if overload == active-overload:
+          active-signature = i
+          active-parameter = parameter-index
+        toitdoc := method.toitdoc
+        if not toitdoc and overload.holder and is-constructor_ method: toitdoc = overload.holder.toitdoc
+        signatures.add
+            SignatureInformation
+                --label=label
+                --documentation=toitdoc-markdown_ toitdoc
+                --parameters=parameters
+                --active-parameter=(parameter-index or no-parameter)
+      // The active parameter of the response is the one of the active
+      // signature. If that signature doesn't have one (for example, because
+      // all its parameters already have an argument), and the client doesn't
+      // accept null, there is no value that every client treats as "none":
+      // the specification (3.17) lets clients fall back to the first
+      // parameter if the index is out of range. In practice, clients (like
+      // VS Code) don't highlight any parameter then, whereas an omitted
+      // value or a valid index always highlights a wrong parameter. Use an
+      // index that is out of range for all signatures, so that the ones
+      // without their own active parameter are treated the same way.
+      // The limitation that remains: if the active signature has an active
+      // parameter, the other signatures that don't have one fall back to its
+      // index.
+      return SignatureHelp
+          --signatures=signatures
+          --active-signature=active-signature
+          --active-parameter=(active-parameter or no-parameter or max-parameter-count)
+    return null
+
+  /**
+  Returns all methods that can be called the same way as the given $method.
+
+  These are the methods with the same name that are declared next to it.
+  */
+  static overloads-of_ method/Method --holder/Class? --module/Module -> List:
+    candidates/List := ?
+    if not holder:
+      candidates = module.functions
+    else if holder.constructors.contains method or holder.factories.contains method:
+      // Unnamed constructors and factories.
+      candidates = holder.constructors + holder.factories
+    else if holder.statics.contains method:
+      candidates = holder.statics
+    else:
+      candidates = holder.methods
+    return candidates.filter: | candidate/Method |
+      candidate == method or (candidate.name == method.name and not candidate.is-synthetic)
+
+  /**
+  Returns the overloads that a call of the given $method could refer to.
+
+  These are the $overloads-of_ the $method. For instance methods, the
+    methods that are inherited from superclasses and mixins are included,
+    unless they are overridden.
+  */
+  static call-overloads_ method/Method -> List/*<Overload_>*/
+      --holder/Class?
+      --module/Module
+      --analyzed-documents/AnalyzedDocuments:
+    if holder and holder.methods.contains method:
+      result := []
+      add-instance-overloads_ method holder
+          --analyzed-documents=analyzed-documents
+          --shapes={}
+          --visited={holder}
+          --result=result
+      return result
+    return (overloads-of_ method --holder=holder --module=module).map: Overload_ it holder
+
+  /**
+  Adds the instance methods of the $klass that have the same name as the
+    $method to the $result. Continues with the mixins and the superclass of
+    the $klass.
+
+  Methods with a shape that is in $shapes are overridden and are skipped.
+    Classes in $visited are skipped.
+  */
+  static add-instance-overloads_ method/Method klass/Class -> none
+      --analyzed-documents/AnalyzedDocuments
+      --shapes/Set
+      --visited/Set
+      --result/List:
+    klass.methods.do: | candidate/Method |
+      if candidate == method or (candidate.name == method.name and not candidate.is-synthetic):
+        shape := parameter-shape_ candidate
+        if not shapes.contains shape:
+          shapes.add shape
+          result.add (Overload_ candidate klass)
+    // Mixins are applied on top of the superclass, and each mixin on top of
+    // the ones before it.
+    refs := []
+    klass.mixins.do --reversed: refs.add it
+    if klass.superclass: refs.add klass.superclass
+    // Interfaces inherit from all their interfaces.
+    if klass.is-interface: refs.add-all klass.interfaces
+    refs.do: | ref/ToplevelRef |
+      document := analyzed-documents.get --uri=ref.module-uri
+      // The summaries of different modules can be from different analyses.
+      // Only use references that still refer to a class.
+      ancestor := (document and document.summary)
+          ? document.summary.toplevel-element-with-id ref.id --if-absent=: null
+          : null
+      // Broken code can have cyclic hierarchies.
+      if ancestor is Class and not visited.contains ancestor:
+        visited.add ancestor
+        add-instance-overloads_ method ancestor
+            --analyzed-documents=analyzed-documents
+            --shapes=shapes
+            --visited=visited
+            --result=result
+
+  /**
+  Returns a string that is the same for all methods that take the same
+    parameters as the given $method.
+
+  A method overrides the methods of its superclasses that have the same
+    shape. Optional parameters aren't taken into account: a method that
+    overrides several shapes at once only hides the one with all its
+    parameters.
+  */
+  static parameter-shape_ method/Method -> string:
+    positional-count := 0
+    block-count := 0
+    names := []
+    method.parameters.do: | parameter/Parameter |
+      if parameter.is-named:
+        names.add (parameter.is-block ? "[$parameter.name]" : parameter.name)
+      else if parameter.is-block:
+        block-count++
+      else:
+        positional-count++
+    names.sort --in-place
+    return "$positional-count $block-count $(names.join " ")"
+
+  /**
+  Returns the overload that fits the given $call best.
+
+  The most important criterion is that the overload can take the arguments
+    that are already written. Among those, the ones that have a parameter
+    for the active argument are preferred, then the ones for which the call
+    is complete, and finally the $resolved one, which is the method the
+    compiler reported for the call.
+  */
+  static active-overload_ overloads/List call/EnclosingCall --resolved/Method? -> Overload_:
+    best/Overload_ := overloads.first
+    best-score := -1
+    overloads.do: | overload/Overload_ |
+      method := overload.method
+      score := 0
+      if accepts-written-arguments_ method call:
+        score += 8
+        if is-complete-call_ method call: score += 2
+      if active-parameter-index_ method call: score += 4
+      if method == resolved: score += 1
+      if score > best-score:
+        best = overload
+        best-score = score
+    return best
+
+  /**
+  Whether the given $method has parameters for all arguments of the $call.
+  */
+  static accepts-written-arguments_ method/Method call/EnclosingCall -> bool:
+    positional-count := 0
+    block-count := 0
+    names := {}
+    method.parameters.do: | parameter/Parameter |
+      if parameter.is-named:
+        names.add parameter.name
+      else if parameter.is-block:
+        block-count++
+      else:
+        positional-count++
+    return call.positional-count <= positional-count
+        and call.block-count <= block-count
+        and (call.written-names.every: names.contains it)
+
+  /**
+  Whether the arguments of the $call are sufficient to call the $method.
+  */
+  static is-complete-call_ method/Method call/EnclosingCall -> bool:
+    positional-count := 0
+    block-count := 0
+    method.parameters.do: | parameter/Parameter |
+      if parameter.is-required:
+        if parameter.is-named:
+          is-active := call.argument-kind == EnclosingCall.ARGUMENT-NAMED
+              and call.argument-name == parameter.name
+          if not is-active and not call.written-names.contains parameter.name: return false
+        else if parameter.is-block:
+          block-count++
+        else:
+          positional-count++
+    return positional-count <= call.positional-count and block-count <= call.block-count
+
+  /**
+  Returns the index of the parameter that receives the active argument of
+    the given $call.
+
+  The index is for the parameters in the order they were declared. See
+    $SignatureRenderer.source-ordered-parameters.
+
+  Returns null if the $method doesn't have a parameter for the argument.
+  */
+  static active-parameter-index_ method/Method call/EnclosingCall -> int?:
+    candidates/List := ?
+    index := 0
+    if call.argument-kind == EnclosingCall.ARGUMENT-NAMED:
+      named := method.parameters.filter: | parameter/Parameter | parameter.is-named
+      candidates = named.filter: | parameter/Parameter | parameter.name == call.argument-name
+      if candidates.is-empty:
+        // The user might still be typing the name. Take the parameter that
+        // starts with what is already there, if there is only one that
+        // doesn't have an argument yet.
+        candidates = named.filter: | parameter/Parameter |
+          (parameter.name.starts-with call.argument-name)
+              and not call.written-names.contains parameter.name
+        if candidates.size != 1: return null
+    else:
+      is-block := call.argument-kind == EnclosingCall.ARGUMENT-BLOCK
+      candidates = method.parameters.filter: | parameter/Parameter |
+        not parameter.is-named and (is-block ? parameter.is-block : not parameter.is-block)
+      index = call.argument-index
+    if index >= candidates.size: return null
+    return (SignatureRenderer.source-ordered-parameters method).index-of candidates[index]
 
   /**
   Builds the hover response for an element with the given $signature and
@@ -966,13 +1286,22 @@ class LspServer:
   static hover-for_ --signature/string? --toitdoc/Contents? -> Hover?:
     chunks := []
     if signature: chunks.add "```toit\n$signature\n```"
-    if toitdoc:
-      visitor := ToitdocMarkdownVisitor
-      visitor.visit-Contents toitdoc
-      documentation := visitor.build
-      if documentation != "": chunks.add documentation
+    documentation := toitdoc-markdown_ toitdoc
+    if documentation: chunks.add documentation
     if chunks.is-empty: return null
     return Hover --contents=(chunks.join "\n\n")
+
+  /**
+  Converts the given $toitdoc to markdown.
+
+  Returns null if there is no documentation.
+  */
+  static toitdoc-markdown_ toitdoc/Contents? -> string?:
+    if not toitdoc: return null
+    visitor := ToitdocMarkdownVisitor
+    visitor.visit-Contents toitdoc
+    documentation := visitor.build
+    return documentation == "" ? null : documentation
 
   static is-constructor_ element/any -> bool:
     if element is not Method: return false
@@ -1414,6 +1743,16 @@ main --toit-path-override/string?:
 
   server := LspServer rpc-connection toit-path-override
   server.run
+
+/**
+A method that is shown as one of the signatures of a call.
+*/
+class Overload_:
+  method / Method
+  /** The class that contains the $method, or null if it is a toplevel function. */
+  holder / Class?
+
+  constructor .method .holder:
 
 compute-summaries --uris/List --toit/string --sdk-path -> Documents:
   sdk-uri := translator.to-uri sdk-path

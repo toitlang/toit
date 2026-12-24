@@ -45,6 +45,7 @@
 #include "lsp/goto_definition.h"
 #include "lsp/rename.h"
 #include "lsp/selection_range.h"
+#include "lsp/signature_help.h"
 #include "lsp/fs_connection_socket.h"
 #include "lsp/fs_protocol.h"
 #include "lsp/multiplex_stdout.h"
@@ -367,6 +368,7 @@ class LanguageServerPipeline : public Pipeline {
     analyze,
     semantic_tokens,
     selection_range,
+    signature_help,
     completion,
     goto_definition,
     find_references,
@@ -538,16 +540,18 @@ class HoverPipeline : public LocationLanguageServerPipeline {
   HoverPipeline(const char* hover_path,
                 int line_number,    // 1-based.
                 int column_number,  // 1-based.
+                bool accepts_unresolved_calls,
                 const PipelineConfiguration& configuration)
       : LocationLanguageServerPipeline(LanguageServerPipeline::Kind::hover,
                                        hover_path,
                                        line_number,
                                        column_number,
-                                       configuration) {}
+                                       configuration)
+      , accepts_unresolved_calls_(accepts_unresolved_calls) {}
 
  protected:
   void setup_lsp_selection_handler() override {
-    lsp()->setup_hover_handler(source_manager(), toitdocs());
+    lsp()->setup_hover_handler(source_manager(), toitdocs(), accepts_unresolved_calls_);
   }
 
   void post_resolve(Resolver* resolver, ir::Program* program) override {
@@ -567,6 +571,44 @@ class HoverPipeline : public LocationLanguageServerPipeline {
   }
 
   bool is_lsp_selection_identifier() override { return false; }
+
+ private:
+  bool accepts_unresolved_calls_;
+};
+
+class SignatureHelpPipeline : public LanguageServerPipeline {
+ public:
+  SignatureHelpPipeline(const char* path,
+                        int line_number,    // 1-based.
+                        int column_number,  // 1-based.
+                        const PipelineConfiguration& configuration)
+      : LanguageServerPipeline(LanguageServerPipeline::Kind::signature_help, configuration)
+      , path_(path)
+      , line_number_(line_number)
+      , column_number_(column_number) {}
+
+ protected:
+  void parsed_units(const std::vector<ast::Unit*>& units) override {
+    // The call is found by just looking at the AST. There is no need to
+    // resolve the program.
+    for (auto* unit : units) {
+      if (unit->is_error_unit()) continue;
+      if (strcmp(unit->absolute_path(), path_) == 0) {
+        compiler::emit_enclosing_call(unit,
+                                      line_number_,
+                                      column_number_,
+                                      source_manager(),
+                                      lsp()->protocol());
+        break;
+      }
+    }
+    exit(0);
+  }
+
+ private:
+  const char* path_;
+  int line_number_;
+  int column_number_;
 };
 
 class SelectionRangePipeline : public LanguageServerPipeline {
@@ -777,7 +819,13 @@ void Compiler::language_server(const Compiler::Configuration& compiler_config) {
     } else if (strcmp("GOTO DEFINITION", mode) == 0) {
       lsp_goto_definition(path, line_number, column_number, configuration);
     } else if (strcmp("HOVER", mode) == 0) {
-      lsp_hover(path, line_number, column_number, configuration);
+      lsp_hover(path, line_number, column_number, false, configuration);
+    } else if (strcmp("HOVER CALL TARGET", mode) == 0) {
+      // The hover of a function for which signature help is requested. The
+      // call is typically incomplete.
+      lsp_hover(path, line_number, column_number, true, configuration);
+    } else if (strcmp("SIGNATURE HELP", mode) == 0) {
+      lsp_signature_help(path, line_number, column_number, configuration);
     } else if (strcmp("REFERENCES", mode) == 0) {
       // Only finds references that can be renamed.
       const char* entry_path = reader.next("entry path");
@@ -846,9 +894,10 @@ void Compiler::lsp_prepare_rename(const char* source_path,
 void Compiler::lsp_hover(const char* source_path,
                          int line_number,
                          int column_number,
+                         bool accepts_unresolved_calls,
                          const PipelineConfiguration& configuration) {
   ASSERT(configuration.diagnostics != null);
-  HoverPipeline pipeline(source_path, line_number, column_number, configuration);
+  HoverPipeline pipeline(source_path, line_number, column_number, accepts_unresolved_calls, configuration);
 
   pipeline.run(ListBuilder<const char*>::build(source_path), false);
 }
@@ -877,6 +926,15 @@ void Compiler::lsp_semantic_tokens(const char* source_path,
   configuration.lsp->set_should_emit_semantic_tokens(true);
   ASSERT(configuration.diagnostics != null);
   LanguageServerPipeline pipeline(LanguageServerPipeline::Kind::semantic_tokens, configuration);
+  pipeline.run(ListBuilder<const char*>::build(source_path), false);
+}
+
+void Compiler::lsp_signature_help(const char* source_path,
+                                  int line_number,
+                                  int column_number,
+                                  const PipelineConfiguration& configuration) {
+  ASSERT(configuration.diagnostics != null);
+  SignatureHelpPipeline pipeline(source_path, line_number, column_number, configuration);
   pipeline.run(ListBuilder<const char*>::build(source_path), false);
 }
 

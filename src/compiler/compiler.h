@@ -135,10 +135,24 @@ class Compiler {
   ///
   /// This mode does not run the program or generates any snapshots. It simply
   /// prints out the found information.
+  ///
+  /// If [accepts_unresolved_calls] is true, a virtual call that doesn't
+  /// resolve yields one of the methods with the same name. Signature help
+  /// uses this to find the overloads of calls that are still being written.
   void lsp_hover(const char* source_path,
                  int line_number,
                  int column_number,
+                 bool accepts_unresolved_calls,
                  const PipelineConfiguration& configuration);
+
+  /// Finds the call that surrounds the given location.
+  ///
+  /// The language server uses this information to show the signature of the
+  /// function that is called.
+  void lsp_signature_help(const char* source_path,
+                          int line_number,
+                          int column_number,
+                          const PipelineConfiguration& configuration);
 
   /// Finds all references for the identifier at the given location.
   ///

@@ -222,5 +222,25 @@ void LspSelectionRangeProtocol::emit_range(const LspRange& range) {
   write_range(range);
 }
 
+void LspSignatureHelpProtocol::emit(int target_line,
+                                    int target_column,
+                                    const char* argument_kind,
+                                    int argument_index,
+                                    const char* argument_name,
+                                    int positional_count,
+                                    int block_count,
+                                    const std::vector<const char*>& names) {
+  this->printf("%d\n%d\n%s\n%d\n%s\n",
+               target_line,
+               target_column,
+               argument_kind,
+               argument_index,
+               argument_name);
+  // The arguments that are already written. The server uses them to pick
+  // the overload that fits best.
+  this->printf("%d\n%d\n%d\n", positional_count, block_count, static_cast<int>(names.size()));
+  for (auto name : names) this->printf("%s\n", name);
+}
+
 } // namespace toit::compiler
 } // namespace toit

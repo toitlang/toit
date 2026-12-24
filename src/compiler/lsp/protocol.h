@@ -215,6 +215,34 @@ class LspSelectionRangeProtocol : public LspProtocolBase {
   void emit_range(const LspRange& range);
 };
 
+class LspSignatureHelpProtocol : public LspProtocolBase {
+ public:
+  // Inherit constructor.
+  using LspProtocolBase::LspProtocolBase;
+
+  /// Emits the call that surrounds the cursor.
+  ///
+  /// The [target_line] and [target_column] (both 0-based) are the position
+  /// of the name of the function that is called.
+  /// The [argument_kind] is one of "positional", "block", or "named". For
+  /// the first two, the [argument_index] is the index of the active argument
+  /// among the arguments of the same kind. For named arguments, the
+  /// [argument_name] is the name of the active argument.
+  ///
+  /// The [positional_count] and [block_count] are the numbers of positional
+  /// and block arguments of the call, including the ones after the cursor.
+  /// The [names] are the names of its named arguments, without the active
+  /// one, as the user might still be typing its name.
+  void emit(int target_line,
+            int target_column,
+            const char* argument_kind,
+            int argument_index,
+            const char* argument_name,
+            int positional_count,
+            int block_count,
+            const std::vector<const char*>& names);
+};
+
 /// The protocol with which the compiler talks to the LSP server.
 ///
 /// *Note*: this protocol is not the same as the one between an LSP client and
@@ -235,7 +263,8 @@ class LspProtocol {
       , hover_(writer)
       , find_references_(writer)
       , prepare_rename_(writer)
-      , selection_range_(writer) {}
+      , selection_range_(writer)
+      , signature_help_(writer) {}
 
   LspDiagnosticsProtocol* diagnostics() { return &diagnostics_; }
   LspGotoDefinitionProtocol* goto_definition() { return &goto_definition_; }
@@ -247,6 +276,7 @@ class LspProtocol {
   LspFindReferencesProtocol* find_references() { return &find_references_; }
   LspPrepareRenameProtocol* prepare_rename() { return &prepare_rename_; }
   LspSelectionRangeProtocol* selection_range() { return &selection_range_; }
+  LspSignatureHelpProtocol* signature_help() { return &signature_help_; }
 
  private:
   LspDiagnosticsProtocol diagnostics_;
@@ -259,6 +289,7 @@ class LspProtocol {
   LspFindReferencesProtocol find_references_;
   LspPrepareRenameProtocol prepare_rename_;
   LspSelectionRangeProtocol selection_range_;
+  LspSignatureHelpProtocol signature_help_;
 };
 
 } // namespace toit::compiler
