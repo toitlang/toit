@@ -36,10 +36,11 @@ class Rpc implements SystemMessageHandler_:
     // The other running tasks run before the call fails: they may free
     // memory, and a task that catches the error and calls again must not
     // keep them from running.
-    process-messages_ --out-of-memory-error=false
     if deferred-message_ or task-has-messages_:
-      yield
-      process-messages_
+      process-messages_ --out-of-memory-error=false
+      if deferred-message_ or task-has-messages_:
+        yield
+        process-messages_
     if arguments is RpcSerializable: arguments = arguments.serialize-for-rpc
     send ::= :
       synchronizer_.send pid: | id pid |
