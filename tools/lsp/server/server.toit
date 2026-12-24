@@ -47,6 +47,7 @@ import .rpc
 import .uri-path-translator as translator
 import .utils
 import .verbose
+import .workspace-symbols show WorkspaceSymbolFinder
 import .signature show SignatureRenderer
 import .summary show Class Method Module ToplevelRef
 import .toitdoc-markdown show ToitdocMarkdownVisitor
@@ -217,6 +218,7 @@ class LspServer:
         "textDocument/documentHighlight": (:: document-highlight (TextDocumentPositionParams it)),
         "textDocument/hover":      (:: hover      (TextDocumentPositionParams  it)),
         "textDocument/documentSymbol": (:: document-symbol (DocumentSymbolParams it)),
+        "workspace/symbol":        (:: workspace-symbol (WorkspaceSymbolParams it)),
         "textDocument/semanticTokens/full": (:: semantic-tokens (SemanticTokensParams it)),
         "textDocument/selectionRange": (:: selection-range it),
         "shutdown":                (:: shutdown),
@@ -279,6 +281,7 @@ class LspServer:
         --references-provider
         --document-highlight-provider
         --document-symbol-provider
+        --workspace-symbol-provider
         --text-document-sync= TextDocumentSyncOptions
             --open-close
             --change=TextDocumentSyncKind.full
@@ -756,16 +759,54 @@ class LspServer:
         analyze --project-uri=project-uri [uri] next-analysis-revision_++
       document = analyzed-documents.get-existing --uri=uri
       if not document.summary: return []
-    opened-document := documents_.get-opened --uri=uri
-    content/string? := null
-    if opened-document:
-      content = opened-document.content
-    else:
-      path := translator.to-path uri
-      if file.is-file path:
-        content = (file.read-contents path).to-string
+    content := content-for_ --uri=uri
     if not content: return []
     return document.summary.to-lsp-document-symbol content
+
+  /**
+  Returns the current content of the document with the given $uri.
+
+  Uses the content of the editor if the document is open, and reads the file
+    otherwise. Returns null, if the document doesn't exist.
+  */
+  content-for_ --uri/string -> string?:
+    opened-document := documents_.get-opened --uri=uri
+    if opened-document: return opened-document.content
+    path := translator.to-path uri
+    // The file might have been removed, be unreadable, or contain invalid
+    // UTF-8 since it was analyzed.
+    catch:
+      if not file.is-file path: return null
+      return (file.read-contents path).to-string
+    return null
+
+  /**
+  Finds the symbols that match the query of the given $params.
+
+  Only finds symbols in documents that have been analyzed. See
+    $WorkspaceSymbolFinder.
+  */
+  workspace-symbol params/WorkspaceSymbolParams -> List/*<SymbolInformation>*/:
+    // Editors send the request while the user is typing. The positions of a
+    // summary are only valid for the content that was analyzed, so documents
+    // with a pending analysis must be analyzed first.
+    opened-uris := []
+    documents_.do-opened: | opened/OpenedDocument | opened-uris.add opened.uri
+    opened-uris.do: | uri/string |
+      project-uri := documents_.project-uri-for --uri=uri
+      analyzed := documents_.analyzed-documents-for --project-uri=project-uri
+      ensure-analyzed_ --uri=uri --analyzed-documents=analyzed
+    // A document can be in multiple projects. Each document is only searched
+    // once.
+    summaries := {:}
+    documents_.all-project-uris.do: | project-uri/string |
+      analyzed := documents_.analyzed-documents-for --project-uri=project-uri
+      analyzed.summaries.do: | uri/string summary/Module? |
+        if summary: summaries[uri] = summary
+    sdk-uri/string? := null
+    catch: sdk-uri = translator.to-uri sdk-path_
+    return WorkspaceSymbolFinder.find params.query --summaries=summaries --sdk-uri=sdk-uri: | uri/string |
+      content-for_ --uri=uri
 
   semantic-tokens params/SemanticTokensParams -> SemanticTokens:
     uri := translator.canonicalize params.text-document.uri
