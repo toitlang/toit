@@ -19,6 +19,7 @@
 #if defined(CONFIG_TOIT_ENABLE_WIFI) || defined(CONFIG_TOIT_ENABLE_ESPNOW)
 
 #include <esp_heap_caps.h>
+#include <esp_idf_version.h>
 
 #include "wifi_espnow_esp32.h"
 #include "../resource_pool.h"
@@ -51,16 +52,20 @@ static bool wifi_driver_started = false;
 // before the first start the memory for the start, are allocated and freed: if
 // that fails, the call fails with MALLOC_FAILED (ESP_ERR_NO_MEM) before the
 // driver has allocated anything, and a later call can try again.
-#ifdef CONFIG_IDF_TARGET_ESP32
+#if defined(CONFIG_IDF_TARGET_ESP32) && \
+    ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 0) && ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 5, 0) && \
+    CONFIG_ESP_WIFI_RX_MGMT_BUF_NUM_DEF <= 5 && !defined(CONFIG_ESP_WIFI_STATIC_TX_BUFFER)
 // The blocks that the driver of ESP-IDF 5.4 allocates, in the same order. When
 // memory is short, there is often enough of it, but not in whole pages. So
 // asking for larger blocks than necessary would keep the WiFi off for no reason.
+// Asking for too little would leak buffers. So these sizes are only used for the
+// version and the kinds of buffers they were measured with.
 static const uint16 WIFI_INIT_PROBE_SIZES[] = {
   1692,
   6656,  // The stack of the WiFi task. Needs two pages next to each other.
   3900,
   1024,  // Only temporary.
-  596, 596, 596, 596, 596,
+  596, 596, 596, 596, 596,  // The buffers for management frames.
   // About 2.2 KB in up to 33 blocks of at most 364 bytes, and a reserve.
   364, 364, 364, 364, 364, 364, 364, 364,
 };
