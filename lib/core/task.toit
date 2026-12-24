@@ -367,14 +367,16 @@ class Task_ implements Task:
   // Suspends this task, which must be the running one, and returns when it
   // has been resumed and runs again.
   //
-  // Returns whether this task was resumed by its own message processing while
-  // that kept a message (deferred-message_) and left the out-of-memory error
-  // to the other running tasks. The other tasks have then run once. A caller
-  // that has to wait again must take the error if a message is still kept,
-  // see __Monitor__.try-await_.
+  // Returns whether this task was resumed by handling a kept message
+  // (deferred-message_) again, which ran out of memory again and left the
+  // error to the other running tasks. The other tasks have then run once. A
+  // caller that has to wait again must take the error if a message is still
+  // kept, see __Monitor__.try-await_: the message would resume it again and
+  // again.
   suspend_ -> bool:
     state_ = STATE-SUSPENDING
     while true:
+      kept := deferred-message_
       // With other running tasks, an out-of-memory error of the message
       // processing (a message that can't be decoded or handled for lack of
       // memory stays in the mailbox or is kept) is left to them: they
@@ -391,8 +393,12 @@ class Task_ implements Task:
         // task returned without a transfer and had to wait again, the kept
         // message would resume it again, and the tasks the error was left
         // to would never run.
+        // If the message was kept only now, another message (say, a timer's)
+        // might have resumed this task: a wait that has nothing to do with
+        // the kept message shouldn't fail for that.
+        is-resumed-by-kept := identical kept deferred-message_
         task-transfer-to_ next-running_ false
-        return true
+        return is-resumed-by-kept
       // If this task not the only task left, we unlink it from
       // the linked list of running tasks, mark it suspended and
       // transfer to the next running task.

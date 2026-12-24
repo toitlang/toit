@@ -34,6 +34,8 @@ Cases:
   resumes them all): one of them gets the error;
 - a reply that is kept while a task yields: the yield lets the task run that
   brings the memory back;
+- a reply that is kept while a task waits for another task of its process:
+  the wait does not fail;
 - a request lost at the provider, a process of its own whose task that
   processes the messages gets the error;
 - a request that ran out of memory after it was enqueued is answered once
@@ -126,6 +128,7 @@ client-main coordinator/int provider/int -> none:
   test-reply-ending-task provider replies
   test-reply-waiting-tasks provider replies
   test-reply-yielding-task provider replies
+  test-reply-local-wait provider replies
   test-request-provider provider
   test-request-after-enqueue provider
   rpc.invoke coordinator PROCEDURE-RESULT ["ok"]
@@ -237,6 +240,48 @@ test-reply-yielding-task provider/int replies/FailingHandler -> none:
     while replies.before != 0 and Time.monotonic-us < deadline: catch: yield
     expect-equals 0 replies.before
   expect-equals "yield" (call provider "yield" --procedure=PROCEDURE-HELD-ECHO)
+  replies.thrown = 0
+
+/**
+A task that waits for another task of its process doesn't get the error of a
+  reply that is kept meanwhile, also when the message processing resumed it:
+  here by the timer of another waiting task, right before the reply. (It would
+  get it if the kept reply itself resumed it.)
+*/
+test-reply-local-wait provider/int replies/FailingHandler -> none:
+  replies.before = int.MAX
+  latch := monitor.Latch
+  start := false
+  finished := monitor.Semaphore
+  value := null
+  task::
+    expect-equals "local" (call provider "local" --procedure=PROCEDURE-HELD-ECHO)
+    finished.up
+  task::
+    expect-equals DEADLINE-EXCEEDED-ERROR (catch: with-timeout --ms=10: latch.get)
+    finished.up
+  task::
+    while not start: yield
+    value = catch: latch.get
+    finished.up
+  // Lets the first two tasks wait.
+  yield
+  // First the message of the timer arrives, then the reply.
+  while not task-has-messages_: null
+  release provider
+  deadline := Time.monotonic-us + 100_000
+  while Time.monotonic-us < deadline: null
+  start = true
+  // Lets the last task wait: it processes both messages. This task yields
+  // without processing them.
+  task-transfer-to_ Task_.current.next-running_ false
+  expect-equals 1 replies.thrown
+  // (This task gets the error when it is the only one that runs.)
+  5.repeat: catch: yield
+  replies.before = 0
+  latch.set 42
+  3.repeat: finished.down
+  expect-null value
   replies.thrown = 0
 
 /**

@@ -75,8 +75,8 @@ class __Monitor__:
     try:
       is-non-critical ::= self.critical-count_ == 0
       first := true
-      // Whether this task left an out-of-memory error of the message
-      // processing to the other running tasks (Task_.suspend_).
+      // Whether a kept message resumed this task and left its out-of-memory
+      // error to the other running tasks (Task_.suspend_).
       left-error := false
       while true:
         // Check for task cancelation and timeout.
