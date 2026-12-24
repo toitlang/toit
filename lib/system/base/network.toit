@@ -64,7 +64,7 @@ abstract class NetworkServiceClientBase extends ServiceClient implements Network
   udp-connect handle/int ip/ByteArray port/int -> none:
     invoke_ NetworkService.UDP-CONNECT-INDEX [handle, ip, port]
 
-  udp-receive handle/int -> List:
+  udp-receive handle/int -> List?:
     return invoke_ NetworkService.UDP-RECEIVE-INDEX handle
 
   udp-send handle/int data/ByteArray ip/ByteArray port/int -> none:
@@ -345,6 +345,8 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
     if index == NetworkService.UDP-RECEIVE-INDEX:
       socket ::= convert-to-socket_ client arguments
       datagram ::= socket.receive
+      // The socket was closed while it was waiting.
+      if not datagram: return null
       address ::= datagram.address
       return [datagram.data, address.ip.to-byte-array, address.port]
     if index == NetworkService.UDP-SEND-INDEX:
@@ -448,8 +450,9 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
     unreachable
 
   convert-to-socket_ client/int handle/int -> any: /* udp.Socket | tcp.Socket | tcp.ServerSocket */
-    resource ::= (resource client handle) as ProxyingSocketResource_
-    return resource.socket
+    resource ::= _find-resource_ client handle
+    if not resource: throw "NOT_CONNECTED"  // Already closed.
+    return (resource as ProxyingSocketResource_).socket
 
   connect client/int -> List:
     // We use 'this' service definition as the network module, so we get told
@@ -511,6 +514,10 @@ class SocketResourceProxy_ extends ServiceResourceProxy with io.CloseableInMixin
   constructor client/NetworkServiceClientBase handle/int:
     super client handle
 
+  handle_ -> int:
+    if is-closed: throw "NOT_CONNECTED"
+    return super
+
   local-address -> net.SocketAddress:
     client ::= client_ as NetworkServiceClientBase
     return convert-to-socket-address_ (client.socket-local-address handle_)
@@ -543,6 +550,7 @@ class SocketResourceProxy_ extends ServiceResourceProxy with io.CloseableInMixin
     out.close
 
   close-writer_ -> none:
+    if is-closed: return
     (client_ as NetworkServiceClientBase).tcp-close-write handle_
 
   close-reader_:
@@ -552,8 +560,14 @@ class UdpSocketResourceProxy_ extends SocketResourceProxy_ implements udp.Socket
   constructor client/NetworkServiceClientBase handle/int:
     super client handle
 
-  receive -> udp.Datagram:
+  /**
+  Receives a datagram.
+
+  Returns null if the socket is closed while this method waits.
+  */
+  receive -> udp.Datagram?:
     result ::= (client_ as NetworkServiceClientBase).udp-receive handle_
+    if not result: return null
     return udp.Datagram result[0] (convert-to-socket-address_ result 1)
 
   send datagram/udp.Datagram -> none:
@@ -637,6 +651,10 @@ class TcpSocketResourceProxy_ extends SocketResourceProxy_ implements tcp.Socket
 class TcpServerSocketResourceProxy_ extends ServiceResourceProxy implements tcp.ServerSocket:
   constructor client/NetworkServiceClientBase handle/int:
     super client handle
+
+  handle_ -> int:
+    if is-closed: throw "NOT_CONNECTED"
+    return super
 
   local-address -> net.SocketAddress:
     client ::= client_ as NetworkServiceClientBase
