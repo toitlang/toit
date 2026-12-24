@@ -70,10 +70,32 @@ If an exception is thrown during the $block call, then unwinding continues if
   the $unwind is true.
 */
 catch --trace/bool=false --unwind/bool=false [block]:
-  return catch
-    --trace=: trace
-    --unwind=: unwind
-    block
+  // This doesn't use the variant with blocks. If the exception is OUT_OF_MEMORY
+  // because the stack can't grow, then there isn't enough stack to call anything
+  // here, and a new exception would escape from this function. Reading fields
+  // doesn't need any stack.
+  try:
+    block.call
+    return null
+  finally: | is-exception exception |
+    if is-exception:
+      value ::= exception.value
+      self := Task_.current
+      // Don't catch the exception of a cancelation.
+      if not (self.is-canceled_ and value == CANCELED-ERROR):
+        if trace:
+          stack ::= exception.trace
+          if stack:
+            exception.trace = null  // Avoid reporting the same stack trace multiple times.
+            try:
+              send-trace-message stack
+            finally: | is-send-exception _ |
+              // Printing the trace can run out of memory, too.
+              if is-send-exception and not unwind and not self.is-canceled_: return value
+        if not unwind:
+          deadline := self.deadline_
+          if deadline and Time.monotonic-us >= deadline: throw DEADLINE-EXCEEDED-ERROR
+          return value
 
 /**
 Variant of $(catch [--trace] [--unwind] [block]).
@@ -141,6 +163,16 @@ catch [--trace] [--unwind] [block]:
           deadline := self.deadline
           if deadline and Time.monotonic-us >= deadline: throw DEADLINE-EXCEEDED-ERROR
           return value
+
+/**
+Whether the $exception is one that is thrown when there isn't enough memory.
+
+Doesn't allocate.
+*/
+is-out-of-memory_ exception/any -> bool:
+  return exception == "OUT_OF_MEMORY"
+      or exception == "ALLOCATION_FAILED"
+      or exception == "MALLOC_FAILED"
 
 // ----------------------------------------------------------------------------
 // ----------------------------------------------------------------------------

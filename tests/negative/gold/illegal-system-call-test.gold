@@ -2,8 +2,12 @@ As check failed: null is not a ServiceResource.
   0: ServiceProvider.resource  <sdk>/system/services.toit:457:5
   1: ContainerServiceProvider.handle <...>/system/containers.toit:212:19
   2: ServiceManager_.<lambda>  <sdk>/system/services.toit:728:15
-  3: RpcRequest_.process.<block> <sdk>/rpc/broker.toit:102:26
-  4: RpcRequest_.process       <sdk>/rpc/broker.toit:99:3
-  5: RpcRequestQueue_.ensure-processing-task_.<lambda>.<block>.<block> <sdk>/rpc/broker.toit:222:20
-  6: RpcRequestQueue_.ensure-processing-task_.<lambda>.<block> <sdk>/rpc/broker.toit:217:9
-  7: RpcRequestQueue_.ensure-processing-task_.<lambda> <sdk>/rpc/broker.toit:212:85
+  3: RpcRequest_.call.<block>  <sdk>/rpc/broker.toit:117:27
+  4: RpcRequest_.call          <sdk>/rpc/broker.toit:115:3
+  5: RpcRequestQueue_.ensure-processing-task_.<lambda>.<block>.<block>.<block>.<block> <sdk>/rpc/broker.toit:276:29
+  6: catch.<block>             <sdk>/core/exceptions.toit:78:10
+  7: catch                     <sdk>/core/exceptions.toit:72:1
+  8: RpcRequestQueue_.ensure-processing-task_.<lambda>.<block>.<block>.<block> <sdk>/rpc/broker.toit:276:17
+  9: RpcRequestQueue_.ensure-processing-task_.<lambda>.<block>.<block> <sdk>/rpc/broker.toit:261:11
+ 10: RpcRequestQueue_.ensure-processing-task_.<lambda>.<block> <sdk>/rpc/broker.toit:260:9
+ 11: RpcRequestQueue_.ensure-processing-task_.<lambda> <sdk>/rpc/broker.toit:255:85

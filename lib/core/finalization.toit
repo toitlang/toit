@@ -44,12 +44,18 @@ pending-finalizers_ ::= FinalizationStack_
 
 monitor FinalizationStack_:
   static IDLE-TIME-MS ::= 50
+  static FINALIZER-ATTEMPTS ::= 20
   lambdas_ ::= []
   task_ := null
 
   add lambda/Lambda -> none:
     lambdas_.add lambda
-    ensure-finalization-task_
+    try:
+      ensure-finalization-task_
+    finally: | is-exception _ |
+      // There isn't enough memory for the task. The caller keeps the lambda
+      // and adds it again later.
+      if is-exception: lambdas_.remove-last
 
   wait-for-next -> Lambda?:
     deadline := Time.monotonic-us + IDLE-TIME-MS * 1_000
@@ -68,11 +74,21 @@ monitor FinalizationStack_:
         while not self.is-canceled:
           next/Lambda? := null
           if lambdas_.is-empty:
-            next = wait-for-next
-            if not next: break
+            // Waiting handles messages and needs a timer. If there isn't enough
+            // memory for that, end the task: nobody could catch the exception.
+            catch: next = wait-for-next
+            if not next:
+              if lambdas_.is-empty: break
+              continue
           else:
             next = lambdas_.remove-last
-          catch --trace: next.call
+          // A finalizer that ran out of memory hasn't released its resource, and nobody
+          // else does.
+          attempts := 0
+          while is-out-of-memory_ (catch --trace: next.call):
+            if ++attempts >= FINALIZER-ATTEMPTS: break
+            wait-for-memory_
       finally:
         task_ = null
-        ensure-finalization-task_
+        // An exception would end the process.
+        while (catch: ensure-finalization-task_): wait-for-memory_

@@ -286,7 +286,7 @@ class Task_ implements Task:
       // Process messages now. We do this before we determine
       // if the process is done to allow new tasks to spin
       // up as part of the processing and impact the decision.
-      evaluate-and-trace_: process-messages_
+      process-remaining-messages_
 
       // If no services are defined and only background tasks are
       // alive at this point, we terminate the process gracefully.
@@ -303,7 +303,10 @@ class Task_ implements Task:
       task-background_ = task-background
       while identical this previous-running_:
         __yield__
-        evaluate-and-trace_: process-messages_
+        process-remaining-messages_
+
+      // Try again, in case there wasn't enough memory before.
+      close-timer_
 
       // Mark this task as terminated and unlink it from the
       // list of running tasks.
@@ -313,6 +316,38 @@ class Task_ implements Task:
 
     finally:
       __exit__ 1
+
+  // How often a task that has ended tries to handle a message for which there
+  // isn't enough memory.
+  static MESSAGE-ATTEMPTS_ ::= 20
+
+  /**
+  Handles messages for a task that has ended.
+
+  Usually an exception from a lack of memory goes to the task that handles the
+    messages, so that it can release memory. This task has no code left that
+    could do that, and the exception would end the process. The message isn't
+    lost, so leave it to the other tasks. If all of them are waiting, try again:
+    the garbage collector or other processes might release memory.
+  */
+  process-remaining-messages_ -> none:
+    attempts := 0
+    while true:
+      try:
+        process-messages_
+        return
+      finally: | is-exception exception |
+        if is-exception and attempts < MESSAGE-ATTEMPTS_:
+          // If there is no stack for $process-messages_, then there is none for any other
+          // call either. 'identical' compares the contents of strings and isn't a call.
+          value := exception.value
+          if identical value "OUT_OF_MEMORY"
+              or identical value "ALLOCATION_FAILED"
+              or identical value "MALLOC_FAILED":
+            attempts++
+            if not identical this previous-running_: return
+            continue
+        if is-exception: evaluate-and-trace_: throw exception.value
 
   /**
   Evaluates the $block and safely traces any exceptions.
@@ -338,10 +373,7 @@ class Task_ implements Task:
       // Release any acquired timer resource. We
       // probably do not need it going forward and
       // it will be re-acquired on demand.
-      timer := timer_
-      if timer:
-        timer.close
-        timer_ = null
+      close-timer_
       // Check if we need to consume any cancelation
       // errors and try to print a helpful message
       // if we failed to trace the exception in the
@@ -394,6 +426,21 @@ class Task_ implements Task:
     next.previous-running_ = previous
     next-running_ = previous-running_ = this
     return next
+
+  /**
+  Closes the timer of this task, if there is one.
+
+  Doesn't throw if there isn't enough memory for the calls, as that would end the
+    process. The timer then stays, and can be closed later.
+  */
+  close-timer_ -> none:
+    timer := timer_
+    if not timer: return
+    try:
+      timer.close
+      timer_ = null
+    finally: | is-exception _ |
+      if is-exception: return
 
   // Acquiring a timer will reuse the first previously released timer if
   // available. We use a single element cache to avoid creating timer objects
@@ -452,6 +499,27 @@ class Task_ implements Task:
 
 task-new_ lambda/Lambda -> Task_:
   #primitive.core.task-new
+
+/**
+Waits a moment, so that other tasks can release memory.
+
+For tasks that must not give up when there isn't enough memory, and that would
+  otherwise try again without ever letting other tasks run.
+
+Works for canceled tasks, too.
+*/
+wait-for-memory_ -> none:
+  // Doesn't use 'catch', as that needs more stack.
+  try:
+    critical-do --no-respect-deadline: sleep --ms=20
+  finally: | is-exception _ |
+    if is-exception:
+      // There isn't even enough memory to sleep. Switching tasks only needs the stack
+      // for a single small call.
+      self := Task_.current
+      next := self.next-running_
+      if not identical self next: task-transfer-to_ next false
+      return
 
 task-transfer-to_ to/Task_ detach-stack:
   #primitive.core.task-transfer: | task |

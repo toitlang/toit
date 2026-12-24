@@ -71,16 +71,21 @@ clear-system-message-handler_ type/int:
 is-processing-messages_ := false
 
 /**
-The RPC reply that is being handled, until its handler has finished.
+The message that is being handled: until its handler has finished, or until
+  another task has taken it over.
 
-A reply handler that runs out of memory (it could not grow its stack or
-  allocate) would lose the reply: it was already taken from the mailbox,
-  and its caller, which is not necessarily the task that processes the
-  messages, would wait forever. The next call of $process-messages_ handles
-  a reply that is still here again, before any other message. Handling a
-  reply twice is harmless: the second time, no call waits for it.
+If there isn't enough memory to handle the message (the stack can't grow, or
+  there is no space for the task that should handle it) then the message would
+  be lost: it was already taken from the mailbox. Without an RPC reply, the
+  caller would wait forever; without the notification of a resource, the tasks
+  that use it would; and without the message for a finalizer, the resources of
+  the object would leak. The next call of $process-messages_ handles a message
+  that is still here again, before any other message.
+
+Handling a message twice is harmless. For an RPC reply, no call waits for it
+  the second time. Monitors only check their conditions again.
 */
-pending-rpc-reply_/Array_? := null
+pending-message_/any := null
 
 // We cache a message processor, so we don't have to keep allocating
 // new tasks for processing messages all the time.
@@ -95,28 +100,24 @@ If we're already processing messages in another task, there is
 process-messages_:
   if is-processing-messages_: return
   // Without messages the loop below would do nothing (and need no try).
-  if not pending-rpc-reply_ and not task-has-messages_: return
+  if not pending-message_ and not task-has-messages_: return
   is-processing-messages_ = true
 
   try:
-    pending := pending-rpc-reply_
-    if pending:
-      critical-do --no-respect-deadline:
-        MessageProcessor_.invoke-handler SYSTEM-RPC-REPLY_ pending
-      pending-rpc-reply_ = null
-    while task-has-messages_:
-      message := task-receive-message_
-      // Recorded before anything else that can run out of memory.
-      if message is Array_ and message[0] == SYSTEM-RPC-REPLY_:
-        pending-rpc-reply_ = message
+    while pending-message_ or task-has-messages_:
+      message := pending-message_
+      if not message:
+        message = task-receive-message_
+        // Under certain conditions messages can be canceled while
+        // enqueued. Such messages are returned as null. Skip them.
+        if not message: continue
+        // Recorded before anything else that can run out of memory.
+        pending-message_ = message
       if message is __Monitor__:
         // Runs inline and must not block: this loop is the only reader
         // of the messages, including the ones that would unblock it.
         message.notify_
-        continue
-      else if not message:
-        // Under certain conditions messages can be canceled while
-        // enqueued. Such messages are returned as null. Skip them.
+        pending-message_ = null
         continue
 
       // The message processing can be called on a canceled task
@@ -127,21 +128,39 @@ process-messages_:
       critical-do --no-respect-deadline:
         if message is Array_:
           type := message[0]
-          if type == SYSTEM-RPC-REQUEST_ or type == SYSTEM-RPC-REPLY_:
+          if type == SYSTEM-RPC-REQUEST_
+              or type == SYSTEM-RPC-REPLY_
+              or type == SYSTEM-RPC-CANCEL_:
+            // These handlers never block, so they don't need another task.
             MessageProcessor_.invoke-handler type message
-            pending-rpc-reply_ = null
           else:
             processor := message-processor_
             if not processor.run message:
               processor = MessageProcessor_ message
               message-processor_ = processor
-            processor.detach-if-not-done_
+            // The other task has the message now.
+            pending-message_ = null
+            if not processor.detach-if-not-done_:
+              pending-message_ = message
+              throw "OUT_OF_MEMORY"
         else if message is Lambda:
           pending-finalizers_.add message
         else:
           assert: false
-  finally:
+      pending-message_ = null
+  finally: | is-exception exception |
+    // First, as the call below could run out of memory, too.
     is-processing-messages_ = false
+    if is-exception:
+      if not is-out-of-memory_ exception.value:
+        // Only a lack of memory is temporary. Other exceptions would occur again.
+        pending-message_ = null
+      else:
+        // Let other tasks run first. They might release memory. A task that just tries
+        // again, for example to sleep, would never let them run.
+        self := Task_.current
+        next := self.next-running_
+        if not identical self next: task-transfer-to_ next false
 
 monitor MessageProcessor_:
   static IDLE-TIME-MS /int ::= 100
@@ -162,14 +181,23 @@ monitor MessageProcessor_:
           while true:
             next := message_
             if not next:
-              next = wait-for-next
-              if not next: break
-            try:
-              invoke-handler next[0] next
-            finally:
-              message_ = null
-      finally:
+              // Waiting handles messages and needs a timer. If there isn't enough
+              // memory for that, end the task: nobody could catch the exception.
+              catch: next = wait-for-next
+              if not next:
+                if not message_: break
+                continue
+            // Handlers don't throw. An exception means that there isn't enough memory
+            // to call the handler. It would end the process here, so try again.
+            while (catch: invoke-handler next[0] next): wait-for-memory_
+            message_ = null
+      finally: | is-exception exception |
         task_ = null
+        // The stack of a new task is small. If it can't grow, then not even 'catch' can be
+        // called above. Only end this task then, and not the process. If the message hasn't
+        // been handled, then $detach-if-not-done_ notices it. This must not call anything;
+        // 'identical' compares the contents of strings and isn't a call.
+        if is-exception and identical exception.value "OUT_OF_MEMORY": continue.task
 
   static invoke-handler type/int message/Array_ -> none:
     handler ::= system-message-handlers_.get type --if-absent=:
@@ -184,17 +212,17 @@ monitor MessageProcessor_:
     // with it this process).
     exception := catch --trace: handler.on-message type gid pid arguments
     // A reply handler that ran out of memory (it could not grow its stack or
-    // allocate) did not deliver the reply. It stays in $pending-rpc-reply_,
+    // allocate) did not deliver the reply. It stays in $pending-message_,
     // and the next round of message processing handles it again. The
     // exception goes to the task that processes the messages, as the
     // OUT_OF_MEMORY of a message that can't be decoded does: it gives that
     // task the chance to release memory (and fails the call, if that task is
     // the caller). The reply handler drops malformed replies without
     // throwing, so it only fails when this process is out of memory.
-    if type == SYSTEM-RPC-REPLY_
-        and (exception == "OUT_OF_MEMORY"
-            or exception == "ALLOCATION_FAILED"
-            or exception == "MALLOC_FAILED"):
+    // The same is true for a cancelation. If it was lost, then the resources of the
+    // canceled call would leak.
+    if (type == SYSTEM-RPC-REPLY_ or type == SYSTEM-RPC-CANCEL_)
+        and is-out-of-memory_ exception:
       throw exception
 
   run message/Array_ -> bool:
@@ -202,13 +230,21 @@ monitor MessageProcessor_:
     message_ = message
     return true
 
-  detach-if-not-done_ -> none:
+  /**
+  Runs the task of this processor, and detaches it if it needs more time.
+
+  Returns false if the task has ended without handling the message, because there
+    isn't enough memory.
+  */
+  detach-if-not-done_ -> bool:
     task/any := task_
     if task: task-transfer-to_ task false
+    if message_ and not task_: return false
     // If we come back here and the message hasn't been cleared out,
     // we detach this message processor by clearing out the task
     // field. This forces it to stop when it is done with the message.
     if message_: task_ = null
+    return true
 
   wait-for-next -> Array_?:
     deadline ::= Time.monotonic-us + IDLE-TIME-MS * 1_000

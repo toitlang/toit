@@ -39,9 +39,14 @@ class Rpc implements SystemMessageHandler_:
     assert: type == SYSTEM-RPC-REPLY_
     if reply is not List or reply.size < 3 or reply[0] is not int: return
     id/int := reply[0]
-    if not (synchronizer_.expects id pid): return
     if reply[1] is not bool: return
     is-exception/bool := reply[1]
+    if not (synchronizer_.expects id pid):
+      // The caller gave up. If it ran out of memory, then it might not have been able
+      // to tell the other side, which would keep the resources it created for the
+      // call. Being told twice is harmless.
+      if not is-exception: process-send_ pid SYSTEM-RPC-CANCEL_ [ id ]
+      return
     if is-exception and reply.size < 4: return
     result/any := reply[2]
     if is-exception: result = RpcException_ result reply[3]
@@ -109,6 +114,9 @@ monitor RpcSynchronizer_:
     // Unless the existing value indicates that we are ready to receive
     // the result of the RPC call, we discard it.
     if identical EMPTY call.result: call.result = value
+    // The caller has the reply now. If something fails after this, then the message
+    // must not be handled again: the caller might already be gone.
+    pending-message_ = null
 
 /**
 Objects that are RPC-serializable can be serialized to a RPC-compatible

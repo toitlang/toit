@@ -98,25 +98,56 @@ class RpcRequest_:
   arguments/any
   procedure/Lambda
 
+  // The outcome of the call.
+  has-result_/bool := false
+  result_/any := null
+  error_/any := "OUT_OF_MEMORY"  // Unless we get to know something better.
+  trace_/any := null
+
   constructor .pid .gid .id .arguments .procedure:
 
-  process -> none:
-    result/any := null
+  /**
+  Calls the procedure.
+
+  Exceptions from the procedure are kept for $send-reply. Only a lack of memory
+    can lead to an exception here.
+  */
+  call -> none:
     try:
-      result = procedure.call arguments gid pid
+      result := procedure.call arguments gid pid
       if result is RpcSerializable: result = result.serialize-for-rpc
+      result_ = result
+      has-result_ = true
     finally: | is-exception exception |
-      // If we get an exception, we send back a string representation of
-      // it to avoid running into issues with unserializable exceptions.
-      reply := is-exception
-          ? [ id, true, exception.value.stringify, exception.trace ]
-          : [ id, false, result ]
-      // An exception from sending the reply (for example a result that
-      // can't be serialized) must not escape: it would kill the process.
-      // The caller gets it instead, or no reply if that fails too.
-      error := catch: process-send_ pid SYSTEM-RPC-REPLY_ reply
-      if error: catch: process-send_ pid SYSTEM-RPC-REPLY_ [ id, true, error.stringify, null ]
+      if is-exception:
+        error_ = exception.value
+        trace_ = exception.trace
       return  // Stops any unwinding.
+
+  /**
+  Sends the result or the error to the client.
+
+  Throws if that fails, usually because there isn't enough memory. The next call
+    then sends a shorter reply.
+  */
+  send-reply -> none:
+    if has-result_:
+      result := result_
+      // If sending the result fails (for example because it can't be serialized)
+      // then the client gets the error instead.
+      has-result_ = false
+      result_ = null
+      exception := catch: process-send_ pid SYSTEM-RPC-REPLY_ [ id, false, result ]
+      if not exception: return
+      error_ = exception
+    error := error_
+    trace := trace_
+    error_ = "OUT_OF_MEMORY"
+    trace_ = null
+    // We send a string representation of the error to avoid running into
+    // issues with unserializable exceptions.
+    process-send_ pid SYSTEM-RPC-REPLY_
+        [ id, true, error.stringify, trace ]
 
 monitor RpcRequestQueue_:
   static IDLE-TIME-MS ::= 1_000
@@ -227,20 +258,41 @@ monitor RpcRequestQueue_:
         // locked when the requests are being dequeued.
         assert: identical processing-tasks_[task-index] Task.current
         try:
-          while not Task.current.is-canceled:
-            next := remove-first task-index
-            if not next: break
-            try:
-              next.process
-            finally:
-              // This doesn't have to be in a finally-block because the call
-              // to 'next.process' never unwinds, but being a little bit
-              // defensive feels right.
-              processing-requests_[task-index] = null
-              unprocessed_--
-        finally:
-          processing-tasks_[task-index] = null
-          tasks_--
-          ensure-processing-task_
+          try:
+            while not Task.current.is-canceled:
+              next/RpcRequest_? := null
+              // Waiting handles messages and needs a timer. If there isn't enough
+              // memory for that, end the task: nobody could catch the exception,
+              // and it would end the process.
+              exception := catch: next = remove-first task-index
+              if not next:
+                if not first_: break
+                if exception: wait-for-memory_
+                continue
+              try:
+                // An exception would end the process, and without a reply the client
+                // would wait forever. Catch the exceptions here, and not deeper in the
+                // stack, where calling 'catch' could need a larger stack.
+                catch: next.call
+                while true:
+                  error := catch: next.send-reply
+                  if not error or Task.current.is-canceled: break
+                  wait-for-memory_
+              finally:
+                // Only a canceled task unwinds.
+                processing-requests_[task-index] = null
+                unprocessed_--
+          finally:
+            processing-tasks_[task-index] = null
+            tasks_--
+            // An exception would end the process. Without a task the requests that are
+            // still waiting would never be handled.
+            while (catch: ensure-processing-task_): wait-for-memory_
+        finally: | is-exception exception |
+          // The stack of a new task is small. If it can't grow, then not even 'catch' can be
+          // called above. Only end this task then, and not the process. The next request
+          // starts a new task. This must not call anything; 'identical' compares the
+          // contents of strings and isn't a call.
+          if is-exception and identical exception.value "OUT_OF_MEMORY": continue.task
       // Creating the task fails if there isn't enough memory. Don't count it then.
       tasks_++
