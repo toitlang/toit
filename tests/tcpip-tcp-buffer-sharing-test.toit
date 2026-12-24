@@ -19,6 +19,7 @@ main:
   test-unread-data
   test-buffers-grow-again
   test-pressure-limit
+  test-small-queue-memory
   print "OK"
 
 /** Opens $count connections and returns the clients and the servers. */
@@ -131,3 +132,30 @@ test-pressure-limit:
   expect-equals 730 (fill pair clients[1])
   pair.a.set-tcp-buffer-limits pair.now pair.a-effects
   expect-equals 2920 (fill pair clients[2])
+
+/** The memory of a queue with a small capacity depends on the capacity. */
+test-small-queue-memory:
+  [536, 1095, 1752, 2919].do: | capacity/int |
+    pool := ChunkPool_
+    queue := ChunkQueue_ capacity pool
+    written := 0
+    read := 0
+    append := : | count/int |
+      queue.append (ByteArray count: (written + it) & 0xff) 0 count
+      written += count
+    largest := 0
+    // A full queue whose oldest and newest bytes are in different chunks.
+    append.call capacity
+    200.repeat:
+      count := 1 + it % (min capacity 1460)
+      taken := queue.take count --transfer
+      taken.size.repeat: expect-equals ((read + it) & 0xff) taken[it]
+      read += taken.size
+      while queue.free > 0: append.call (min queue.free 100)
+      held := 0
+      for chunk := queue.head-chunk_; chunk; chunk = chunk.next: held += chunk.bytes.size
+      largest = max largest held
+    expect largest <= 2 * capacity
+    // Only chunks of the full size are kept.
+    queue.clear
+    while pool.free-count_ > 0: expect-equals ChunkPool_.CHUNK-SIZE pool.take.bytes.size

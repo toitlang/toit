@@ -113,7 +113,8 @@ Recycles chunk buffers so that steady-state traffic allocates nothing.
 
 Chunks are in-heap byte arrays of $CHUNK-SIZE bytes. The pool keeps at most
   $MAX-FREE idle chunks, so its slack is bounded while buffered data only
-  costs what it occupies. Foreign (owned) arrays are never pooled.
+  costs what it occupies. Foreign (owned) arrays are never pooled, and neither
+  are the shorter chunks of queues with a small capacity.
 */
 class ChunkPool_:
   static CHUNK-SIZE ::= 1460
@@ -129,7 +130,9 @@ class ChunkPool_:
       free_ = free_.next
       free-count_--
 
-  take -> Chunk_:
+  /** Returns an empty chunk with space for at most $size bytes. */
+  take --size/int=CHUNK-SIZE -> Chunk_:
+    if size < CHUNK-SIZE: return Chunk_ (ByteArray size)
     chunk := free_
     if chunk:
       free_ = chunk.next
@@ -140,7 +143,7 @@ class ChunkPool_:
     return Chunk_ (ByteArray CHUNK-SIZE)
 
   give chunk/Chunk_ -> none:
-    if free-count_ >= limit_: return
+    if free-count_ >= limit_ or chunk.bytes.size != CHUNK-SIZE: return
     chunk.next = free_
     free_ = chunk
     free-count_++
@@ -185,7 +188,12 @@ class ChunkQueue_:
   tail_ -> Chunk_:
     last := tail-chunk_
     if last and last.free > 0: return last
-    chunk := pool_.take
+    // A small queue would otherwise need a multiple of its capacity: up to two
+    // full chunks. Larger queues use full chunks, so that they are recycled.
+    room := capacity - size
+    chunk := capacity < 2 * ChunkPool_.CHUNK-SIZE and 0 < room
+        ? pool_.take --size=room
+        : pool_.take
     if last: last.next = chunk
     else: head-chunk_ = chunk
     tail-chunk_ = chunk
