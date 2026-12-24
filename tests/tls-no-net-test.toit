@@ -2,9 +2,12 @@
 // Use of this source code is governed by a Zero-Clause BSD license that can
 // be found in the tests/LICENSE file.
 
+import expect show *
 import tls
 import tls.session as tls
+import tls.session show tls-init_ tls-deinit_ tls-create_ tls-add-root-certificate_ tls-add-certificate_ tls-close_
 import net.x509 as net
+import net.x509 show x509-close
 import io
 
 PACKS := 20
@@ -42,6 +45,60 @@ main:
     c.write b
     i += b.size
 
+  c.close
+  s.close
+
+  // Verify ByteArray PEM private key handshake and mid-handshake x509 resource close
+  // (after both sides attach certificates, before certificate verification completes).
+  s3 := Socket
+  s4 := Socket
+  s3.peer_ = s4
+  s4.peer_ = s3
+
+  fresh-root := net.Certificate.parse TEST-ROOT-CERT-PEM
+  fresh-server-cert := net.Certificate.parse TEST-LOCALHOST-CERT-PEM
+  fresh-client-cert := net.Certificate.parse TEST-CLIENT-CERT-PEM
+  closed-mid-handshake := false
+  s3.on-first-write_ = ::
+    x509-close fresh-root.res_
+    x509-close fresh-server-cert.res_
+    x509-close fresh-client-cert.res_
+    closed-mid-handshake = true
+
+  s2-srv := tls.Session.server s3.in s3.out
+    --root-certificates=[fresh-root]
+    --certificate=tls.Certificate fresh-server-cert TEST-LOCALHOST-KEY-DIRECTLY-SIGNED.to-byte-array
+  task::
+    b := s2-srv.read
+    s2-srv.write b
+
+  c2 := tls.Session.client s4.in s4.out
+    --root-certificates=[fresh-root]
+    --certificate=tls.Certificate fresh-client-cert TEST-CLIENT-KEY-DIRECTLY-SIGNED.to-byte-array
+  c2.write #[1, 2, 3, 4]
+  expect-equals #[1, 2, 3, 4] c2.read
+  expect closed-mid-handshake
+  c2.close
+  s2-srv.close
+
+  // Verify low-level cert/key cloning survives early x509 resource close and
+  // multiple `tls-add-certificate_` calls on one socket.
+  group := tls-init_ false
+  sock := tls-create_ group "localhost"
+  low-root := net.Certificate.parse TEST-ROOT-CERT-PEM
+  low-cert1 := net.Certificate.parse TEST-CLIENT-CERT-PEM
+  low-cert2 := net.Certificate.parse TEST-LOCALHOST-CERT-PEM
+  try:
+    tls-add-root-certificate_ sock low-root.res_
+    x509-close low-root.res_
+    tls-add-certificate_ sock low-cert1.res_ TEST-CLIENT-KEY-DIRECTLY-SIGNED.to-byte-array ""
+    x509-close low-cert1.res_
+    tls-add-certificate_ sock low-cert2.res_ TEST-LOCALHOST-KEY-DIRECTLY-SIGNED.to-byte-array ""
+    x509-close low-cert2.res_
+  finally:
+    tls-close_ sock
+    tls-deinit_ group
+
 class Writer extends io.CloseableWriter:
   socket_/Socket
 
@@ -67,6 +124,7 @@ class Reader extends io.CloseableReader:
 monitor Socket:
   peer_ := null
   queue_ := []
+  on-first-write_/Lambda? := null
 
   in_/Reader? := null
   out_/Writer? := null
@@ -83,6 +141,10 @@ monitor Socket:
     queue_.add data
 
   write data from=0 to=data.size:
+    cb := on-first-write_
+    if cb:
+      on-first-write_ = null
+      cb.call
     peer_.put
       data.copy from to
     return to - from
@@ -113,7 +175,7 @@ ZcqXiThVrKOEZg2Lxs/StYugs3xVyk0=
 // Valid until Oct 25 2046.  Serial number
 // d2:3f:60:08:69:ff:db:b3:02:df:1d:fb:90:d1:13:7a (localhost)
 // Uses the secp384r1 curve.
-TEST-LOCALHOST-CERT-DIRECTLY-SIGNED ::= net.Certificate.parse """\
+TEST-LOCALHOST-CERT-PEM ::= """\
 -----BEGIN CERTIFICATE-----
 MIICMjCCAbegAwIBAgIRANI/YAhp/9uzAt8d+5DRE3owCgYIKoZIzj0EAwIwVzEL
 MAkGA1UEBhMCREsxETAPBgNVBAoMCFRvaXR3YXJlMRUwEwYDVQQLDAxUZXN0IFJv
@@ -129,10 +191,12 @@ Uq88oqpJB5hc2gYPIn6ClkJ/0fSfdwnW79nsXR88TgmQpVMCMQDbDPzSj97e3ir0
 Ov8WPwNpToYAlB6wWUXbamEINGfq2GPwg+8PECg3gJbZ/Im4Vco=
 -----END CERTIFICATE-----"""
 
+TEST-LOCALHOST-CERT-DIRECTLY-SIGNED ::= net.Certificate.parse TEST-LOCALHOST-CERT-PEM
+
 // Trusted test CA root that has signed the intermediate cert and the directly
 // signed localhost cert. Valid until 2221.  Uses the secp384r1 curve.
 // Serial 0d:dc:a1:43:7d:65:d7:e8:91:4a:ae:10:2e:62:be:60:ba:ee:fe:3b
-TEST-ROOT-CERT ::= net.Certificate.parse """\
+TEST-ROOT-CERT-PEM ::= """\
 -----BEGIN CERTIFICATE-----
 MIICQjCCAcigAwIBAgIUDdyhQ31l1+iRSq4QLmK+YLru/jswCgYIKoZIzj0EAwIw
 VzELMAkGA1UEBhMCREsxETAPBgNVBAoMCFRvaXR3YXJlMRUwEwYDVQQLDAxUZXN0
@@ -149,7 +213,9 @@ nbfZAjEAhm5O1+WZUYXNXxgUO1LTzdo3ceNIW0nOrU6VYg6c5olPojD8tlbBISvO
 HtNDoMEE
 -----END CERTIFICATE-----"""
 
-TEST-CLIENT-CERT-DIRECTLY-SIGNED ::= net.Certificate.parse """\
+TEST-ROOT-CERT ::= net.Certificate.parse TEST-ROOT-CERT-PEM
+
+TEST-CLIENT-CERT-PEM ::= """\
 -----BEGIN CERTIFICATE-----
 MIICWDCCAd6gAwIBAgIQfgIPOmVIp8dc8uEfUbjakDAKBggqhkjOPQQDAjBXMQsw
 CQYDVQQGEwJESzERMA8GA1UECgwIVG9pdHdhcmUxFTATBgNVBAsMDFRlc3QgUm9v
@@ -165,6 +231,8 @@ cmUuY29tMAoGCCqGSM49BAMCA2gAMGUCMBBYIY2DGn3yTy3L8qo8wip1AAxZus0H
 0nbgIs2vNEXoR5QEPffSN9hajy5XGx97KwIxAO9o6I1/0Zy9hpJNgvIEkynQQ6Ka
 s9it46UU4HsqjqMnjzMDmPgJxMvUtei8ffbrPg==
 -----END CERTIFICATE-----"""
+
+TEST-CLIENT-CERT-DIRECTLY-SIGNED ::= net.Certificate.parse TEST-CLIENT-CERT-PEM
 
 TEST-CLIENT-KEY-DIRECTLY-SIGNED ::= """\
 -----BEGIN EC PARAMETERS-----

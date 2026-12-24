@@ -564,7 +564,7 @@ PRIMITIVE(mkdtemp) {
   if (!process->should_allow_external_allocation(total_len + 1)) FAIL(ALLOCATION_FAILED);
   char* mutable_buffer = unvoid_cast<char*>(malloc(total_len + 1));
   if (mutable_buffer == null) FAIL(MALLOC_FAILED);
-  AllocationManager allocation(process, mutable_buffer, total_len);
+  AllocationManager allocation(process, mutable_buffer, total_len + 1);
 
   memset(mutable_buffer, 'X', total_len);
   mutable_buffer[total_len] = '\0';
