@@ -964,7 +964,11 @@ class LspServer:
     diagnostics := context is Map ? (context.get "diagnostics") : null
     if diagnostics is not List or diagnostics.is-empty: return []
     only := context.get "only"
-    if only is List and not (only.any: | kind/string | CodeActionKind.quick-fix.starts-with kind):
+    // A requested kind also covers its sub-kinds: 'quickfix' is requested
+    // with '' and 'quickfix', but not with 'quick' or 'quickfix.foo'.
+    quick-fix := CodeActionKind.quick-fix
+    // An empty list doesn't restrict the kinds.
+    if only is List and not only.is-empty and not (only.any: it is string and (it == "" or it == quick-fix)):
       return []
 
     text-document := params.get "textDocument"

@@ -15,6 +15,7 @@
 
 import .protocol.code-action show CodeActionKind
 import .summary
+import .uri-path-translator as translator
 import .utils
 
 /**
@@ -22,16 +23,24 @@ Computes quick fixes for diagnostics.
 
 Supported fixes:
 - Importing a library that declares an unresolved identifier or type.
+- Importing a library with the name of an unresolved prefix.
 - Replacing deprecated operators (like '&&') with their replacement.
 */
 class CodeActionProvider:
   static UNRESOLVED-PREFIXES_ ::= ["Unresolved identifier: '", "Unresolved type: '"]
 
-  /** A map from the deprecated operators to their replacements. */
+  /**
+  The deprecated operators.
+
+  A map from the text in the range of the diagnostic to a list with the
+    operator, its replacement, and the new text for the range.
+  */
   static DEPRECATED-OPERATORS_ ::= {
-    "!": "not ",
-    "&&": "and",
-    "||": "or",
+    "!": ["!", "not", "not"],
+    "&&": ["&&", "and", "and"],
+    "||": ["||", "or", "or"],
+    // The diagnostic of 'is!' only covers its last two characters.
+    "s!": ["is!", "is not", "s not"],
   }
 
   /** The maximum number of libraries that are suggested for an identifier. */
@@ -91,25 +100,62 @@ class CodeActionProvider:
     diagnostics.do: | diagnostic/Map |
       message := diagnostic.get "message"
       range := diagnostic.get "range"
-      if message is string and range is Map:
+      if message is string and is-valid-range_ range:
         result.add-all (import-actions_ diagnostic message)
         action := deprecated-operator-action_ diagnostic message range
         if action: result.add action
     return result
+
+  /** Whether the $range, which comes from the client, is well-formed. */
+  static is-valid-range_ range/any -> bool:
+    if range is not Map: return false
+    ["start", "end"].do: | key/string |
+      position := range.get key
+      if position is not Map: return false
+      if (position.get "line") is not int or (position.get "character") is not int: return false
+    return true
 
   deprecated-operator-action_ diagnostic/Map message/string range/Map -> Map?:
     if not message.contains "has been deprecated for": return null
     start := offset-for-position content_ --line=range["start"]["line"] --character=range["start"]["character"]
     end := offset-for-position content_ --line=range["end"]["line"] --character=range["end"]["character"]
     if start >= end: return null
-    operator := content_[start..end]
-    replacement := DEPRECATED-OPERATORS_.get operator
-    if not replacement: return null
+    entry := DEPRECATED-OPERATORS_.get content_[start..end]
+    if not entry: return null
+    operator/string := entry[0]
+    // The document might have changed since the diagnostic was reported, in
+    // which case the range could cover a part of a different operator.
+    // The range of 'is!' doesn't cover the whole operator.
+    uncovered := operator.size - (end - start)
+    if start < uncovered: return null
+    uncovered.repeat:
+      if (content_.at --raw start - uncovered + it) != (operator.at --raw it): return null
+    if operator == "!" and end < content_.size and (content_.at --raw end) == '=': return null
+    // In contrast to the old operators, the new ones are words and must be
+    // separated from their operands: 'a&&b' becomes 'a and b'.
+    new-text/string := entry[2]
+    // The bytes around the range can be part of multi-byte characters.
+    if uncovered == 0 and start > 0 and is-identifier-part_ (content_.at --raw start - 1):
+      new-text = " $new-text"
+    if end < content_.size and not is-space_ (content_.at --raw end): new-text = "$new-text "
     return action_
-        --title="Replace '$operator' with '$replacement.trim'"
+        --title="Replace '$operator' with '$entry[1]'"
         --diagnostic=diagnostic
         --is-preferred
-        --edit=(edit_ range replacement)
+        --edit=(edit_ range new-text)
+
+  static is-space_ c/int -> bool:
+    return c == ' ' or c == '\t' or c == '\n' or c == '\r'
+
+  /**
+  Whether the byte $c could be part of an identifier or literal.
+
+  Operators like ')' don't need to be separated from a word that follows.
+    Bytes of multi-byte characters are conservatively treated as part of an
+    identifier.
+  */
+  static is-identifier-part_ c/int -> bool:
+    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_' or c == '"' or c == '\'' or c >= 0x80
 
   import-actions_ diagnostic/Map message/string -> List:
     // An identifier that is qualified ('prefix.foo') is looked up in the
@@ -120,36 +166,107 @@ class CodeActionProvider:
       if message.starts-with prefix and message.ends-with "'":
         name = message[prefix.size..message.size - 1]
     if not name or name == "": return []
-    name = canonical_ name
+    // The edit uses the name as it was written. The canonical name is only
+    // used to find the declarations.
+    canonical-name := canonical_ name
 
-    current-imports := existing-imports_
-    candidates := []
+    imports := ImportScanner_ content_
+    // The libraries that declare the identifier. A map from their URI to
+    // whether they declare it themselves (and don't just re-export it).
+    candidates := {:}
     summaries_.do: | module-uri/string module/Module? |
-      if module and module-uri != uri_ and (declares_ module name): candidates.add module-uri
-    import-paths := []
-    (resolve-import-paths_ candidates).do: | path/string? |
+      if module and module-uri != uri_ and (declares_ module canonical-name):
+        candidates[module-uri] = declares-directly_ module canonical-name
+    // A map from the import path to its rank. See $sorted-paths_.
+    ranks := {:}
+    candidate-uris := candidates.keys
+    paths := resolve-import-paths_ candidate-uris
+    paths.size.repeat: | index/int |
+      path/string? := paths[index]
+      uri/string := candidate-uris[index]
       // Private identifiers are only visible to libraries of the same package.
       is-visible := not name.ends-with "_" or path and path.starts-with "."
-      if path and is-visible and not current-imports.contains path and not import-paths.contains path:
-        import-paths.add path
+      // A library that is already imported can only be used, if it is
+      // imported with a 'show' clause.
+      is-usable := path and (not imports.paths.contains (canonical-path_ path)
+          or imports.shows.contains (canonical-path_ path))
+      if is-visible and is-usable and not ranks.contains path:
+        // A library that re-exports the identifier is the public entry point
+        // of the library that declares it.
+        ranks[path] = (rank_ uri) + (candidates[uri] ? 1 : 0)
+    import-paths := sorted-paths_ ranks
 
-    // Suggest local libraries first; the closest ones at the top.
-    import-paths.sort --in-place: | a/string b/string |
-      a-distance := distance_ a
-      b-distance := distance_ b
-      a-distance.compare-to b-distance --if-equal=: a.compare-to b
+    // A map from the import path to its rank.
+    prefix-ranks := {:}
+    if is-prefix_ diagnostic:
+      // The identifier might be the prefix of a library that isn't imported
+      // yet: 'json.encode' without 'import encoding.json'. The prefix of
+      // a library is the last segment of its import path, which is the name
+      // of its file.
+      prefix-uris := summaries_.keys.filter: | module-uri/string |
+        // The separator depends on the platform.
+        module-path := (translator.to-path module-uri).replace --all "\\" "/"
+        file-name := module-path[(module-path.index-of --last "/") + 1..].trim --right ".toit"
+        summaries_[module-uri] and module-uri != uri_ and (canonical-path_ file-name) == (canonical-path_ name)
+      paths = resolve-import-paths_ prefix-uris
+      paths.size.repeat: | index/int |
+        path/string? := paths[index]
+        if path and (canonical-path_ (path.split ".").last) == (canonical-path_ name)
+            and not imports.paths.contains (canonical-path_ path):
+          prefix-ranks[path] = rank_ prefix-uris[index]
+    prefix-paths := sorted-paths_ prefix-ranks
+
     if import-paths.size > MAX-IMPORT-SUGGESTIONS: import-paths = import-paths[..MAX-IMPORT-SUGGESTIONS]
+    remaining := MAX-IMPORT-SUGGESTIONS - import-paths.size
+    if prefix-paths.size > remaining: prefix-paths = prefix-paths[..remaining]
+    is-preferred := import-paths.size + prefix-paths.size == 1
 
-    insertion-line := import-insertion-line_
-    // The first import of a document is separated from the code that follows.
-    separator := current-imports.is-empty ? "\n" : ""
-    return import-paths.map: | path/string |
-      position := { "line": insertion-line, "character": 0 }
+    result := import-paths.map: | path/string |
+      edit/Map := ?
+      show-position/Map? := imports.extensible-shows.get (canonical-path_ path)
+      if show-position:
+        // Add the name to the existing 'show' clause.
+        edit = edit_ { "start": show-position, "end": show-position } " $name"
+      else:
+        edit = edit_ imports.insertion-range (imports.insertion-text "import $path show $name")
       action_
           --title="Import '$name' from '$path'"
           --diagnostic=diagnostic
-          --is-preferred=(import-paths.size == 1)
-          --edit=(edit_ { "start": position, "end": position } "import $path show $name\n$separator")
+          --is-preferred=is-preferred
+          --edit=edit
+    prefix-paths.do: | path/string |
+      result.add
+          action_
+              --title="Import '$path'"
+              --diagnostic=diagnostic
+              --is-preferred=is-preferred
+              --edit=(edit_ imports.insertion-range (imports.insertion-text "import $path"))
+    return result
+
+  /**
+  Returns the rank of the library with the given $uri.
+
+  Libraries with a lower rank are suggested first.
+  */
+  rank_ uri/string -> int:
+    module/Module? := summaries_.get uri
+    // Deprecated libraries are only suggested after all other libraries.
+    // Reading the summary of a library can fail. See $declares_.
+    catch: return (module and module.is-deprecated) ? 2 : 0
+    return 0
+
+  /**
+  Returns the import paths of the given $ranks sorted by relevance.
+
+  The $ranks map from import path to rank. Libraries with a lower rank
+    come first. Among these, local libraries come first; the closest ones
+    at the top.
+  */
+  static sorted-paths_ ranks/Map -> List:
+    return ranks.keys.sort: | a/string b/string |
+      (ranks[a] / 2).compare-to (ranks[b] / 2) --if-equal=:
+        (distance_ a).compare-to (distance_ b) --if-equal=:
+          ranks[a].compare-to ranks[b] --if-equal=: a.compare-to b
 
   /**
   Returns how far away the library with the given import $path is.
@@ -175,6 +292,17 @@ class CodeActionProvider:
     if offset == 0 or (content_.at --raw offset - 1) != '.': return false
     // The '..' of a slice ('list[..foo]') doesn't qualify the identifier.
     return offset == 1 or (content_.at --raw offset - 2) != '.'
+
+  /**
+  Whether the identifier of the given $diagnostic is followed by a '.', as
+    in 'prefix.foo'.
+  */
+  is-prefix_ diagnostic/Map -> bool:
+    end := diagnostic["range"]["end"]
+    offset := offset-for-position content_ --line=end["line"] --character=end["character"]
+    if offset >= content_.size or (content_.at --raw offset) != '.': return false
+    // The '..' of a slice ('list[foo..]') doesn't make the identifier a prefix.
+    return offset + 1 >= content_.size or (content_.at --raw offset + 1) != '.'
 
   /**
   Whether the $module declares or exports a toplevel element with the given $name.
@@ -206,6 +334,14 @@ class CodeActionProvider:
     module.exports.do: | exported/Export | if (canonical_ exported.name) == name: return true
     return false
 
+  /**
+  The segments of an import path can be written with '_' or '-'.
+
+  The canonical path is only used to compare paths.
+  */
+  static canonical-path_ path/string -> string:
+    return path.replace --all "_" "-"
+
   /** Identifiers can be written with '_' or '-'. */
   static canonical_ name/string -> string:
     if name.size <= 1: return name
@@ -224,43 +360,6 @@ class CodeActionProvider:
       unknown.size.repeat: import-paths_[unknown[it]] = it < paths.size ? paths[it] : null
     return uris.map: import-paths_[it]
 
-  /** Returns the set of paths that the document already imports. */
-  existing-imports_ -> Set:
-    result := {}
-    (content_.split "\n").do: | line/string |
-      if line.starts-with "import ":
-        parts := (line.trim.split " ").filter: it != ""
-        if parts.size >= 2: result.add parts[1]
-    return result
-
-  /**
-  Returns the line at which a new import should be inserted.
-
-  This is the line after the last import. If there is none, it's the first
-    line after the comments at the top of the document.
-  */
-  import-insertion-line_ -> int:
-    lines := content_.split "\n"
-    last-import := -1
-    lines.size.repeat: if lines[it].starts-with "import ": last-import = it
-    if last-import >= 0: return last-import + 1
-    index := 0
-    in-comment := false
-    while index < lines.size:
-      line/string := lines[index].trim
-      if in-comment:
-        if line.contains "*/": in-comment = false
-      else if line.starts-with "/*":
-        // A comment that is followed by a declaration is its documentation.
-        if not line.contains "*/": in-comment = true
-      else if line != "" and not line.starts-with "//":
-        break
-      index++
-    if index >= lines.size: return 0
-    // Toitdoc comments belong to the declaration that follows them.
-    while index > 0 and lines[index - 1].trim != "" and not lines[index - 1].starts-with "//": index--
-    return index
-
   edit_ range/Map new-text/string -> Map:
     return {
       "changes": {
@@ -277,3 +376,158 @@ class CodeActionProvider:
     }
     if is-preferred: result["isPreferred"] = true
     return result
+
+/**
+Finds the imports of a document, and the place where a new import should
+  be inserted.
+
+This is a line-based approximation of the parser. It is good enough for
+  documents that are formatted the usual way, and works for documents that
+  can't be parsed.
+*/
+class ImportScanner_:
+  lines / List
+  /** The canonical paths that the document imports. */
+  paths / Set ::= {}
+  /** The canonical paths that are imported with a 'show' clause. */
+  shows / Set ::= {}
+  /**
+  The imports with a 'show' clause to which an identifier can be appended.
+
+  A map from the canonical import path to the position at which the
+    identifier must be inserted.
+  */
+  extensible-shows / Map ::= {:}
+  /** The (empty) range at which a new import is inserted. */
+  insertion-range / Map := {:}
+  /** The text that must be inserted before a new import. */
+  insertion-prefix / string := ""
+  /** The text that must be inserted after a new import. */
+  insertion-suffix / string := ""
+  /** The line terminator of the document. */
+  newline / string
+
+  constructor content/string:
+    lines = content.split "\n"
+    newline = (lines.size > 1 and lines[0].ends-with "\r") ? "\r\n" : "\n"
+    // The line after the last import, including its continuation lines.
+    after-imports := -1
+    // The first line that is neither a comment nor empty.
+    first-code := -1
+    // The first line of the multi-line comment we are in. -1 if we aren't
+    // in a comment.
+    comment-start := -1
+    // A map from the lines of multi-line comments to the first line of
+    // their comment.
+    comment-starts := {:}
+    in-string := false
+    in-import := false
+    last-import-path/string? := null
+    // A shebang must stay on the first line.
+    has-shebang := content.starts-with "#!"
+    lines.size.repeat: | index/int |
+      line/string := lines[index]
+      trimmed := line.trim
+      if comment-start >= 0:
+        comment-starts[index] = comment-start
+        if trimmed.contains "*/": comment-start = -1
+      else if in-string:
+        // The lines of a multi-line string aren't code, even if they look
+        // like imports.
+        if has-unbalanced-string_ line: in-string = false
+      else if index == 0 and has-shebang:
+        // Neither code nor a comment.
+      else if line.starts-with "import ":
+        in-import = true
+        after-imports = index + 1
+        last-import-path = add-import_ trimmed index
+      else if in-import and trimmed != "" and (line.starts-with " " or line.starts-with "\t"):
+        // An import that spans multiple lines: 'import foo\n    show bar'.
+        after-imports = index + 1
+        if last-import-path:
+          // Only single-line imports are extended.
+          extensible-shows.remove last-import-path
+          if trimmed.starts-with "show " and not trimmed.contains "*": shows.add last-import-path
+      else:
+        if trimmed != "": in-import = false
+        if trimmed.starts-with "/*":
+          if not (trimmed[2..].contains "*/"):
+            comment-start = index
+            comment-starts[index] = index
+        else if trimmed != "" and not trimmed.starts-with "//":
+          if first-code == -1: first-code = index
+          if has-unbalanced-string_ line: in-string = true
+
+    first-line := has-shebang ? 1 : 0
+    insertion-line/int := ?
+    if after-imports >= 0:
+      insertion-line = after-imports
+    else:
+      // The first import of a document is separated from the code that follows.
+      insertion-suffix = newline
+      if first-code == -1:
+        // There is no code. Insert after everything else.
+        insertion-line = lines.size
+      else:
+        insertion-line = first-code
+        // Comments directly above a declaration are its documentation. The
+        // license header is separated by an empty line.
+        while insertion-line > first-line:
+          previous := insertion-line - 1
+          start/int? := comment-starts.get previous
+          if start:
+            // Multi-line comments can contain empty lines.
+            insertion-line = max start first-line
+          else if lines[previous].trim != "":
+            insertion-line--
+          else:
+            break
+    if insertion-line >= lines.size:
+      // The last line doesn't end with a newline.
+      insertion-line = lines.size - 1
+      last/string := lines[insertion-line]
+      position := { "line": insertion-line, "character": utf-16-size last 0 last.size }
+      insertion-range = { "start": position, "end": position }
+      if last != "": insertion-prefix = newline
+      // Don't add empty lines at the end of the document.
+      if first-code == -1: insertion-suffix = ""
+    else:
+      position := { "line": insertion-line, "character": 0 }
+      insertion-range = { "start": position, "end": position }
+
+  /** Returns the text that inserts the given $import-clause at the $insertion-range. */
+  insertion-text import-clause/string -> string:
+    return "$insertion-prefix$import-clause$newline$insertion-suffix"
+
+  /**
+  Whether the given $line has an odd number of multi-line string
+    delimiters. Such a line starts or ends a multi-line string.
+  */
+  static has-unbalanced-string_ line/string -> bool:
+    return (line.split "\"\"\"").size % 2 == 0
+
+  /**
+  Records the import of the given $line.
+
+  Returns the canonical path of the import, or null if the line couldn't
+    be understood.
+  */
+  add-import_ line/string index/int -> string?:
+    // Drop comments at the end of the line.
+    comment := line.index-of "//"
+    if comment >= 0: line = line[..comment]
+    parts := (line.split " ").filter: it != ""
+    if parts.size < 2: return null
+    path := CodeActionProvider.canonical-path_ parts[1]
+    paths.add path
+    // 'import foo show a b' can be extended, but 'import foo show *' already
+    // shows everything.
+    if parts.size > 3 and parts[2] == "show" and not parts.contains "*":
+      shows.add path
+      // A '/*' comment could be anywhere in the clause. Such an import isn't
+      // extended. Instead, the library is imported a second time.
+      if not line.contains "/*":
+        // The identifier is inserted in front of a trailing comment.
+        line = line.trim --right
+        extensible-shows[path] = { "line": index, "character": utf-16-size line 0 line.size }
+    return path

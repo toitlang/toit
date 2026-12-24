@@ -20,14 +20,25 @@
 #include "../package.h"
 #include "../scanner.h"
 #include "../sources.h"
+#include "../token.h"
 
 namespace toit {
 namespace compiler {
 
 namespace {
 
+/// Whether the given [str] is a keyword, and can thus not be used as
+/// segment of an import path.
+static bool is_keyword(const std::string& str) {
+#define T(n, s, p) if (str == s) return true;
+  KEYWORDS(T)
+#undef T
+  return false;
+}
+
 static bool is_identifier(const std::string& str) {
   if (str.empty()) return false;
+  if (is_keyword(str)) return false;
   for (size_t i = 0; i < str.size(); i++) {
     char c = str[i];
     bool is_letter = ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || c == '_';

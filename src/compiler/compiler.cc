@@ -840,6 +840,7 @@ void Compiler::language_server(const Compiler::Configuration& compiler_config) {
   } else if (strcmp("IMPORT PATHS", mode) == 0) {
     const char* from_path = reader.next("path");
     int target_count = reader.next_int("target count");
+    if (target_count < 0) FATAL("Invalid target count");
     std::vector<const char*> target_paths;
     target_paths.reserve(target_count);
     for (int i = 0; i < target_count; i++) {
