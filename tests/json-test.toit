@@ -24,6 +24,7 @@ main:
   test-stream-errors
   test-stream-reads-only-one-value
   test-stream-long-string
+  test-truncated
 
 test-stringify:
   expect-equals "\"testing\"" (json.stringify "testing")
@@ -359,6 +360,19 @@ expect-throw-parse-number error/string str/string -> none:
   expect-throw error: json.parse "{\"foo\":$str]"
   expect-throw error: json.parse "{\"foo\": $str ]"
 
+/** Data that is cut off must not lead to an internal error. */
+test-truncated -> none:
+  COMPLETE ::= """ {"a": [true, null, {"b": "c"}], "d": 15} """.trim
+  for i := 0; i < COMPLETE.size; i++:
+    truncated := COMPLETE[..i]
+    // The number of unescaped quotes tells whether the data ends in a string.
+    in-string := ((truncated.split "\"").size & 1) == 0
+    expected := in-string ? "UNTERMINATED_JSON_STRING" : "UNEXPECTED_END_OF_JSON"
+    expect-throw expected: json.parse truncated
+    expect-throw expected: json.decode truncated.to-byte-array
+    if i == 0: expected = "EMPTY_READER"
+    expect-throw expected: json.decode-stream (io.Reader truncated.to-byte-array)
+
 class TestReader implements Reader:
   pos := 0
   list := ?
@@ -519,7 +533,7 @@ test-stream-errors:
     expect-equals chunks.size reader.reads
 
   ["[", "[1", "[1,", "{", "{\"a\"", "{\"a\":", "{\"a\": 1", "[tru"].do: | chunk/string |
-    expect-throw "OUT_OF_BOUNDS": json.decode-stream (io-reader-for [chunk])
+    expect-throw "UNEXPECTED_END_OF_JSON": json.decode-stream (io-reader-for [chunk])
   ["\"", "[\"a", "[\"a\\", "[\"\\u12"].do: | chunk/string |
     expect-throw "UNTERMINATED_JSON_STRING": json.decode-stream (io-reader-for [chunk])
 

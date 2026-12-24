@@ -8,6 +8,8 @@ import .json-like-encoder_
 
 MAX-BUFFER-GROWTH_ ::= 1024
 
+UNEXPECTED-END_ ::= "UNEXPECTED_END_OF_JSON"
+
 /**
 Variant of $(encode obj).
 If the $obj is or contains a non-supported type, then the converter
@@ -80,6 +82,9 @@ encode-stream --writer/io.Writer obj -> none:
 Decodes the $bytes, which is a ByteArray in JSON format.
 The result is null, or an instance of int, bool, float, string, List, or Map.
   The list elements and map values will also be one of these types.
+
+Throws "UNEXPECTED_END_OF_JSON" if the $bytes are empty or end too early. This
+  often means that the data was cut off.
 */
 decode bytes/ByteArray -> any:
   d := Decoder
@@ -123,6 +128,8 @@ stringify obj/any -> string:
 Decodes the $str, which is a string in JSON format.
 The result is null, or an instance of of int, bool, float, string, List, or Map.
   The list elements and map values will also be one of these types.
+
+Throws "UNEXPECTED_END_OF_JSON" if the $str is empty or ends too early.
 */
 parse str/string:
   d := Decoder
@@ -134,7 +141,11 @@ parse str/string:
   return d.decode (StringView_ str)
 
 /// $reader can be either an io.Reader, $Reader or a $BufferedReader.
-/// Supportfor $Reader and $BufferedReader will be removed in the future.
+/// Support for $Reader and $BufferedReader will be removed in the future.
+///
+/// Throws "EMPTY_READER" if the $reader doesn't have any data, for example if the
+///   body of an HTTP response is empty.
+/// Throws "UNEXPECTED_END_OF_JSON" if the data ends too early.
 decode-stream reader:
   d := StreamingDecoder
   return d.decode-stream reader
@@ -403,7 +414,7 @@ class Decoder:
     while true:
       offset_ = skip-whitespaces_ bytes_ offset_
       if offset_ < bytes_.size: return bytes_[offset_]
-      if not get-more_: throw "OUT_OF_BOUNDS"
+      if not get-more_: throw UNEXPECTED-END_
 
   /**
   Ensures that the next $count bytes are available.
@@ -460,7 +471,7 @@ class Decoder:
     return null
 
   expect_ byte:
-    if offset_ == bytes_.size and not get-more_: throw "OUT_OF_BOUNDS"
+    if offset_ == bytes_.size and not get-more_: throw UNEXPECTED-END_
     if bytes_[offset_++] != byte: throw "INVALID_JSON_CHARACTER"
 
   static skip-whitespaces_ bytes offset -> int:
