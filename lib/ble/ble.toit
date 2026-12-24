@@ -1059,17 +1059,21 @@ class Adapter extends Resource_:
 
   constructor.private_ .adapter-metadata:
     super (ble-create-adapter_ resource-group_)
-    resource-state_.wait-for-state STARTED-EVENT_
+    wait-until-started_
 
   close -> none:
     if is-closed: return
-    if central_:
-      central_.close
+    try:
+      if central_: central_.close
+    finally:
+      // If the task is canceled, then closing the central throws, but only after it has
+      // released everything.
       central_ = null
-    if peripheral_:
-      peripheral_.close
-      peripheral_ = null
-    close_
+      try:
+        if peripheral_: peripheral_.close
+      finally:
+        peripheral_ = null
+        close_
 
   /**
   The central manager handles connections to remote peripherals.
@@ -1153,6 +1157,9 @@ DATA-WRITE-REQUEST-EVENT_             ::= 1 << 24
 class Resource_:
   resource_/any? := null
   resource-state_/ResourceState_
+  // The events of operations that the program has given up on, for example because of
+  // a timeout. BLE operations can't be canceled, so these events still arrive.
+  abandoned-events_/int := 0
 
   constructor .resource_:
     resource-state_ = ResourceState_ resource-group_ resource_
@@ -1181,12 +1188,53 @@ class Resource_:
 
   wait-for-state-with-oom_ bits -> int:
     state := resource-state_.wait-for-state bits | MALLOC-FAILED_
-    if state & MALLOC-FAILED_ == 0: return state
+    throw-if-out-of-memory_ state
+    return state
+
+  throw-if-out-of-memory_ state/int -> none:
+    if state & MALLOC-FAILED_ == 0: return
     // We encountered an OOM.
     resource-state_.clear-state MALLOC-FAILED_
     // Use 'throw-error_' to throw the error and clear it from the resource.
     throw-error_ --is-oom
-    unreachable
+
+  /** Waits until this resource has started. Closes it if the task is interrupted. */
+  wait-until-started_ -> none:
+    is-started := false
+    try:
+      resource-state_.wait-for-state STARTED-EVENT_
+      is-started = true
+    finally:
+      if not is-started: close_
+
+  /**
+  Prepares this resource for an operation that ends with one of the $events.
+
+  If the program has given up on an earlier operation of the same kind, waits for its
+    end. Otherwise its event would be taken for the end of the new operation.
+  */
+  prepare-operation_ events/int -> none:
+    abandoned := abandoned-events_ & events
+    if abandoned != 0:
+      resource-state_.wait-for-state abandoned | DISCONNECTED-EVENT_
+      abandoned-events_ &= ~events
+    resource-state_.clear-state events
+
+  /**
+  Waits for the end of an operation that has been started after a call to
+    $prepare-operation_ with the same $events.
+
+  Returns the state of the resource, which contains at least one of the $events.
+  */
+  wait-for-operation_ events/int -> int:
+    state := 0
+    try:
+      state = resource-state_.wait-for-state events | DISCONNECTED-EVENT_
+    finally:
+      if state == 0: abandoned-events_ |= events
+    throw-if-out-of-memory_ state
+    if state & events == 0: throw "BLE disconnected"
+    return state
 
 resource-group_ := ble-init_
 
