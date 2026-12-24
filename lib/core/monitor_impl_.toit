@@ -76,9 +76,9 @@ class __Monitor__:
     try:
       is-non-critical ::= self.critical-count_ == 0
       first := true
-      // Whether a kept message resumed this task and left its out-of-memory
-      // error to the other running tasks (Task_.suspend_).
-      left-error := false
+      // The kept message that resumed this task and whose out-of-memory error
+      // was left to the other running tasks (Task_.suspend_).
+      resumed-by := null
       while true:
         // Check for task cancelation and timeout.
         if is-non-critical and self.is-canceled_: throw CANCELED-ERROR
@@ -112,12 +112,15 @@ class __Monitor__:
           // task has to wait again. The others may all be waiting like this
           // one, resumed again and again by the kept message: then none of
           // them would free memory, unless one gets the error.
-          if left-error and deferred-message_: throw "OUT_OF_MEMORY"
+          if resumed-by:
+            if identical resumed-by deferred-message_: throw "OUT_OF_MEMORY"
+            // Handled since. The memory isn't needed while this task waits.
+            resumed-by = null
         // Wait until notified. When we get back the monitor might be owned by
         // someone else.
         if timer: timer.arm deadline
         is-waiting = true
-        left-error = await_ self
+        resumed-by = await_ self
         is-waiting = false
     finally:
       // See await_.
@@ -230,7 +233,7 @@ class __Monitor__:
   // never be resumed. It isn't done here, because an error can also come from
   // the call of suspend_, when the stack can't grow, and because waits that are
   // resumed then don't pay for a try.
-  await_ self -> bool:
+  await_ self -> any:
     // Add self to end of awaiters list.
     tail := await-tail_
     if tail:
@@ -264,12 +267,12 @@ class __Monitor__:
       waiter.next-blocked_ = null
       waiter = next
 
-  suspend_ self -> bool:
+  suspend_ self -> any:
     self.monitor_ = this
     // If this throws, remove-blocked_ clears the field, see await_.
-    left-error := self.suspend_
+    resumed-by := self.suspend_
     self.monitor_ = null
-    return left-error
+    return resumed-by
 
   // Ends the wait of a task that was not resumed: removes it from the list of
   // awaiters or waiters it is in, if any.

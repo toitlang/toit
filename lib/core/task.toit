@@ -367,16 +367,15 @@ class Task_ implements Task:
   // Suspends this task, which must be the running one, and returns when it
   // has been resumed and runs again.
   //
-  // Returns whether this task was resumed by handling a kept message
-  // (deferred-message_) again, which ran out of memory again and left the
-  // error to the other running tasks. The other tasks have then run once. A
-  // caller that has to wait again must take the error if a message is still
-  // kept, see __Monitor__.try-await_: the message would resume it again and
-  // again.
-  suspend_ -> bool:
+  // Returns the kept message (deferred-message_) if handling it again resumed
+  // this task, but ran out of memory again and left the error to the other
+  // running tasks. The other tasks have then run once. A caller that has to
+  // wait again must take the error if the message is still kept, see
+  // __Monitor__.try-await_: the message would resume it again and again.
+  // Returns null otherwise.
+  suspend_ -> any:
     state_ = STATE-SUSPENDING
     while true:
-      kept := deferred-message_
       // With other running tasks, an out-of-memory error of the message
       // processing (a message that can't be decoded or handled for lack of
       // memory stays in the mailbox or is kept) is left to them: they
@@ -386,7 +385,7 @@ class Task_ implements Task:
       process-messages_ --out-of-memory-error=(identical this previous-running_)
       // Check if we got resumed through the message processing.
       if state_ == STATE-RUNNING:
-        if not deferred-message_ or identical this next-running_: return false
+        if not deferred-message_ or identical this next-running_: return null
         // Handling a message can resume tasks and still run out of memory:
         // an RPC reply handler that leaves the monitor all callers wait in
         // resumes them all, whether or not their replies have come. If this
@@ -396,16 +395,16 @@ class Task_ implements Task:
         // If the message was kept only now, another message (say, a timer's)
         // might have resumed this task: a wait that has nothing to do with
         // the kept message shouldn't fail for that.
-        is-resumed-by-kept := identical kept deferred-message_
+        resumed-by := is-deferred-again_ ? deferred-message_ : null
         task-transfer-to_ next-running_ false
-        return is-resumed-by-kept
+        return resumed-by
       // If this task not the only task left, we unlink it from
       // the linked list of running tasks, mark it suspended and
       // transfer to the next running task.
       if not identical this previous-running_:
         state_ = STATE-SUSPENDED
         task-transfer-to_ unlink_ false
-        return false
+        return null
       // This task is the only task left. We keep it in the
       // suspending state and tell the system to wake us up when
       // new messages arrive.

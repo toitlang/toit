@@ -102,6 +102,12 @@ Messages are taken from the mailbox before they are handled, so without it
 deferred-message_ := null
 
 /**
+Whether the last message processing handled $deferred-message_ again, without
+  success. It then handled no other message.
+*/
+is-deferred-again_ := false
+
+/**
 The message $process-messages_ is handing over to its handler. Kept as
   $deferred-message_ if the processing is unwound before that is done.
 */
@@ -171,7 +177,9 @@ process-messages_ --out-of-memory-error/bool=true:
         handled = dispatch-message_ message
       is-retrying-rpc-message_ = false
       received-message_ = null
-      if not handled: deferred-message_ = message
+      if not handled:
+        deferred-message_ = message
+        is-deferred-again_ = true
     // While a message is kept, the others stay in the mailbox, as behind a
     // message that can't be decoded: none is lost.
     while not deferred-message_ and task-has-messages_:
@@ -191,7 +199,9 @@ process-messages_ --out-of-memory-error/bool=true:
       catch --unwind=(: not is-out-of-memory-error_ it):
         handled = dispatch-message_ message
       received-message_ = null
-      if not handled: deferred-message_ = message
+      if not handled:
+        deferred-message_ = message
+        is-deferred-again_ = false
     if deferred-message_ and out-of-memory-error: throw "OUT_OF_MEMORY"
   finally:
     received := received-message_
