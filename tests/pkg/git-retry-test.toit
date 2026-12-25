@@ -23,14 +23,21 @@ response status/string body/string -> string:
 
 INFO ::= response "200 OK" "$(packet-line "version 2\n")$(packet-line "ls-refs\n")0000"
 REFS ::= response "200 OK" "$(packet-line "$HASH HEAD\n")0000"
+// The connection ends in the middle of a chunk.
+INCOMPLETE-CHUNK ::= "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1e\r\n000eversion 2\n"
+// The server doesn't send the announced body, and keeps the connection open.
+STALLED ::= "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 100\r\n\r\n"
 UNAVAILABLE ::= response "503 Service Unavailable" ""
 NOT-FOUND ::= response "404 Not Found" ""
 
 /**
 Sends the given $responses, one for each connection.
-An empty response only closes the connection.
+An empty response only closes the connection. The server doesn't close the
+  connection after the response $STALLED.
 */
 serve server/tcp.ServerSocket responses/List -> none:
+  // Keeps the sockets alive, so that they aren't closed by a garbage collection.
+  open-sockets := []
   while not responses.is-empty:
     socket := server.accept
     data := responses.first
@@ -42,7 +49,8 @@ serve server/tcp.ServerSocket responses/List -> none:
       while not request.contains "\r\n0\r\n" and not request.ends-with "0000":
         request += socket.in.read.to-string
     if data != "": socket.out.write data
-    socket.close
+    if data == STALLED: open-sockets.add socket
+    else: socket.close
 
 with-server responses/List [block]:
   network := net.open
@@ -65,6 +73,14 @@ main:
   // The response is incomplete.
   with-server [INFO[..INFO.size - 6], INFO, REFS]: | url/string |
     expect-equals HASH (open-repository url).head
+
+  with-server [INCOMPLETE-CHUNK, INCOMPLETE-CHUNK, INFO, REFS]: | url/string |
+    expect-equals HASH (open-repository url).head
+
+  // The rest of a failed response never comes.
+  with-server [STALLED, INFO, REFS]: | url/string |
+    with-timeout --ms=10_000:
+      expect-equals HASH (open-repository url).head
 
   // The server is overloaded.
   with-server [UNAVAILABLE, UNAVAILABLE, INFO, UNAVAILABLE, REFS]: | url/string |

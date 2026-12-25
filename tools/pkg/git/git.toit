@@ -168,6 +168,9 @@ class GitProtocol_:
         is-server-error := response.status-code >= http.STATUS-INTERNAL-SERVER-ERROR
         if not is-server-error or (is-last-attempt_ attempt start):
           throw "Invalid repository $url, $response.status-message"
+      // Use a new connection. Otherwise the client first waits for the rest of the
+      // failed response, which fails again or never comes.
+      client_.close
       sleep --ms=RETRY-DELAY-MS_ * attempt
 
   static is-last-attempt_ attempt/int start/int -> bool:
