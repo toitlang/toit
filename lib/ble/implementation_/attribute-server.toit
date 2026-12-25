@@ -1125,7 +1125,6 @@ class Session:
 
   execute_ queued/List [validate] -> ByteArray:
     staged := {:}
-    writes := []
     subscriptions := subscriptions_.copy
     features := client-features_
     queued.do: | pdu/ByteArray |
@@ -1150,8 +1149,9 @@ class Session:
         if next.is-empty or client-features_ & ~next[0] != 0:
           return error_ ATT-EXECUTE-WRITE-REQUEST_ handle ERR-VALUE-NOT-ALLOWED_
         features = client-features_ | (next[0] & Database.ROBUST-CACHING)
+      // Only the latest state counts: a value can come in 29 fragments, and
+      // keeping the state after each of them would take several kilobytes.
       staged[handle] = next
-      writes.add (AcceptedWrite_ handle next)
     committed := []
     staged.do: | handle/int value/ByteArray | committed.add (AcceptedWrite_ handle value)
     committed.do: | entry/AcceptedWrite_ |
@@ -1173,14 +1173,14 @@ class Session:
     // called while committing the transaction, including repeated handles.
     response := #[ATT-EXECUTE-WRITE-RESPONSE_]
     if cccd-store_ and (features != client-features_ or
-        (writes.any: | entry/AcceptedWrite_ | (database_.attribute_ entry.handle).notifies != 0)):
+        (committed.any: | entry/AcceptedWrite_ | (database_.attribute_ entry.handle).notifies != 0)):
       save-cccd_ subscriptions service-changed-pending_ --features=features
       committed.do: | entry/AcceptedWrite_ |
         if (security-error_ (database_.attribute_ entry.handle)) != 0:
           close
           throw "GATT_INSUFFICIENT_SECURITY"
     critical-do --no-respect-deadline:
-      writes.do: | entry/AcceptedWrite_ |
+      committed.do: | entry/AcceptedWrite_ |
         attribute := database_.attribute_ entry.handle
         if attribute.notifies == 0 and entry.handle != database_.client-features_: attribute.value = entry.value
       subscriptions_ = subscriptions
