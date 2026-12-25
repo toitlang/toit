@@ -477,6 +477,11 @@ class I2cBusResource : public EventQueueResource, public DeviceList {
 
   void finish_operation();
 
+  // Retires the operation that is in flight, so that ESP-IDF doesn't access the
+  // Toit-owned buffers anymore, and frees the buffers.
+  // Does nothing if there is no operation in flight.
+  void abort_operation();
+
   GpioPins& owned_pins() { return owned_pins_; }
 
   I2cResourceGroup* resource_group() const {
@@ -497,14 +502,19 @@ class I2cBusResource : public EventQueueResource, public DeviceList {
 
 I2cDeviceResource::~I2cDeviceResource() {
   if (bus_ != null && handle_ != null) {
+    // When a process is torn down, its operation may still be in flight.
+    // ESP-IDF refuses to remove devices while the bus is active, and the
+    // devices are deleted before their bus.
+    bus_->abort_operation();
     bus_->remove_device(this);
   }
 }
 
 I2cBusResource::~I2cBusResource() {
-  // Bus.close is serialized with controller operations. Any canceled operation
-  // has been aborted and its native buffers released before teardown gets here.
-  ASSERT(!operation_in_flight_);
+  // Bus.close is serialized with controller operations, but a process can be
+  // torn down in the middle of one. A probe also owns an ESP-IDF device, which
+  // must be removed before the bus can be deleted.
+  abort_operation();
   while (!DeviceList::is_empty()) {
     // Removing the device doesn't delete the `I2cDeviceResource`, but only modifies
     // it so it doesn't have any handle anymore. The `I2cDeviceResource` still needs to
@@ -541,6 +551,21 @@ void I2cBusResource::finish_operation() {
   free(tx_buffer_);
   free(rx_buffer_);
   cancel_prepared_operation();
+}
+
+void I2cBusResource::abort_operation() {
+  if (!operation_in_flight_) return;
+
+  // ESP_ERR_INVALID_STATE means that completion won the race. The abort API
+  // still synchronizes with the ISR before reporting that there was no active
+  // transaction. First retire it so IDF can no longer access the Toit-owned
+  // buffers, then make a bounded best-effort attempt to recover the physical
+  // bus. Recovery failure must not hide the deadline or cancellation that
+  // brought us here; the next operation reports a bus that remains stuck.
+  esp_err_t err = i2c_master_bus_abort_transaction(handle());
+  if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) FATAL_IF_NOT_ESP_OK(err);
+  if (err == ESP_OK) i2c_master_bus_reset(handle());
+  finish_operation();
 }
 
 
@@ -1116,17 +1141,8 @@ PRIMITIVE(bus_abort_controller_operation) {
   ARGS(I2cBusResource, resource);
   if (!resource->operation_in_flight()) return process->null_object();
 
-  // ESP_ERR_INVALID_STATE means that completion won the race. The abort API
-  // still synchronizes with the ISR before reporting that there was no active
-  // transaction. First retire it so IDF can no longer access the Toit-owned
-  // buffers, then make a bounded best-effort attempt to recover the physical
-  // bus. Recovery failure must not hide the deadline or cancellation that
-  // brought us here; the next operation reports a bus that remains stuck.
-  esp_err_t err = i2c_master_bus_abort_transaction(resource->handle());
-  if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) FATAL_IF_NOT_ESP_OK(err);
-  if (err == ESP_OK) i2c_master_bus_reset(resource->handle());
+  resource->abort_operation();
   resource->discard_completion();
-  resource->finish_operation();
   return process->null_object();
 }
 
