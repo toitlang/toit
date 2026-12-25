@@ -79,6 +79,12 @@ main args:
   img-file = "$test-dir/test.img"
 
   try:
+    // Compile the tool only once. Compiling it for every image takes more time
+    // than everything else in this test.
+    snapshot-to-image-snap := "$test-dir/snapshot_to_image.snap"
+    pipe.run-program [toitrun, "-w", snapshot-to-image-snap, snapshot-to-image]
+    snapshot-to-image = snapshot-to-image-snap
+
     small-string-size := 1
     starting-size := compile 0 small-string-size
     // Fill the program with floats, until it needs a new page.
