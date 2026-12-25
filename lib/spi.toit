@@ -495,6 +495,8 @@ Each device on the bus is enabled with its own chip-select pin. See $Bus.device.
 class Bus:
   spi_ := ?
   devices_ := []
+  // The file systems that are mounted on devices of this bus.
+  mounts_ := []
   closing_/bool := false
   reservation-active_/bool := false
   reservation-owner_/Task? := null
@@ -535,19 +537,49 @@ class Bus:
       gpio.to-pin-num_ miso
       gpio.to-pin-num_ clock
 
-  /** Closes this SPI bus and frees the associated resources. */
+  /**
+  Closes this SPI bus and frees the associated resources.
+
+  Closes all devices, and unmounts all flash chips and SD-cards that were mounted
+    with this bus.
+
+  Throws "INVALID_STATE" if the bus is still in use, for example by an Ethernet driver.
+  */
   close:
     if reservation-active_: throw "INVALID_STATE"
     reservation-mutex_.do:
       if not spi_: return
       closing_ = true
-      // Closing a device removes it from this bounded list. Avoid allocating a
-      // snapshot here: close must remain usable when the heap is exhausted.
-      while not devices_.is-empty:
-        devices_.last.close-under-reservation_
-      critical-do --no-respect-deadline:
-        spi-close_ spi_
-        spi_ = null
+      try:
+        // Closing a mount or device removes it from these bounded lists. Avoid allocating
+        // a snapshot here: close must remain usable when the heap is exhausted.
+        while not mounts_.is-empty:
+          mounts_.last.close-under-reservation_
+        while not devices_.is-empty:
+          devices_.last.close-under-reservation_
+        critical-do --no-respect-deadline:
+          spi-close_ spi_
+          spi_ = null
+      finally:
+        closing_ = false
+
+  /**
+  Registers the $mount with this bus.
+
+  Calls the $block to do the actual mounting. When this bus is closed, it calls
+    `close-under-reservation_` on the $mount.
+  */
+  add-mount_ mount [block] -> none:
+    if identical reservation-owner_ Task.current: throw "INVALID_STATE"
+    reservation-mutex_.do:
+      if not spi_ or closing_: throw "CLOSED"
+      mounts_.add mount
+      mounted := false
+      try:
+        block.call
+        mounted = true
+      finally:
+        if not mounted: mounts_.remove mount
 
   /**
   Configures a device on this SPI bus.

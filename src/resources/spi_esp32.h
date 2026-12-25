@@ -48,6 +48,11 @@ class SpiResourceGroup : public ResourceGroup {
   spi_host_device_t host_device() { return host_device_; }
   bool half_duplex() const { return half_duplex_; }
 
+  // Frees the ESP-IDF bus, so that the destructor doesn't need to do it.
+  // Fails with ESP_ERR_INVALID_STATE if there are still devices on the bus. These
+  // could be devices that aren't resources of this group, like a mounted flash.
+  esp_err_t free_bus();
+
   // GPIO pins reserved by this bus (mosi/miso/clock).
   GpioPins& owned_pins() { return owned_pins_; }
 
@@ -62,6 +67,7 @@ class SpiResourceGroup : public ResourceGroup {
  private:
   spi_host_device_t host_device_;
   const bool half_duplex_;
+  bool is_bus_freed_ = false;
   int device_count_ = 0;
   GpioPins owned_pins_;
 };
