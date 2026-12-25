@@ -5,6 +5,7 @@
 import io
 import monitor
 import net
+import net.connectivity show ConnectivitySource_ ConnectivityListener_
 import net.tcp as net-tcp
 import net.udp as net-udp
 import net.modules.dns as dns
@@ -30,12 +31,13 @@ One reactor task owns the stack. It delivers link events and timers, and
   reactor's lock. Socket facades block on their own monitors until the
   reactor reports readiness through effects.
 */
-class StackNetwork implements net.Interface net-udp.MulticastInterface:
+class StackNetwork implements net.ConnectivityInterface net-udp.MulticastInterface ConnectivitySource_:
   name/string
   link_/ReactorLink
   reactor_/Reactor_
   state_/NetworkState_ := NetworkState_
   on-closed_/Lambda? := null
+  listener_/ConnectivityListener_? := null
   closed_/bool := false
   /** Largest byte array a socket read returns; see $READ-CHUNK-SIZE-DEFAULT_. */
   read-chunk-size/int
@@ -240,6 +242,35 @@ class StackNetwork implements net.Interface net-udp.MulticastInterface:
     socket.listener_ = listener
     return socket
 
+  supports-connectivity-events -> bool: return true
+
+  on-connectivity-changed lambda/Lambda? -> none:
+    if not lambda:
+      if listener_: remove-connectivity-listener_ listener_
+      listener_ = null
+      return
+    if is-closed: throw "NETWORK_CLOSED"
+    if listener_: throw "ALREADY_IN_USE"
+    listener := ConnectivityListener_ lambda
+    listener_ = listener
+    try:
+      add-connectivity-listener_ listener
+    finally: | failed _ |
+      if failed and identical listener listener_:
+        remove-connectivity-listener_ listener
+        listener_ = null
+
+  add-connectivity-listener_ listener/ConnectivityListener_ -> none:
+    reactor_.command: | stack/Stack _ |
+      if listener.is-cancelled: return
+      if not reactor_.listeners_: reactor_.listeners_ = []
+      reactor_.listeners_.add listener
+      listener.update stack.link-up (preferred-address_ stack)
+
+  remove-connectivity-listener_ listener/ConnectivityListener_ -> none:
+    listener.cancel
+    if reactor_.listeners_: reactor_.listeners_.remove listener
+
   on-closed lambda/Lambda? -> none:
     if not lambda:
       on-closed_ = null
@@ -252,6 +283,7 @@ class StackNetwork implements net.Interface net-udp.MulticastInterface:
     if closed_: return
     critical-do --respect-deadline=false:
       closed_ = true
+      listener_ = null
       callback := on-closed_
       on-closed_ = null
       try:
@@ -293,6 +325,7 @@ class Reactor_:
   closed_/bool := false
   failed_/bool := false
   link-generation_/int := 0
+  listeners_/List? := null
 
   constructor .stack_ .link_ .state_:
 
@@ -388,6 +421,13 @@ class Reactor_:
         owner := effect.listener.owner
         if owner: (owner as TcpServerSocket_).signal_.notify --closed=effect.reason
 
+    if effects_.connectivity-changed_:
+      effects_.connectivity-changed_ = false
+      if listeners_ and not listeners_.is-empty:
+        address := StackNetwork.preferred-address_ stack_
+        listeners_.do: | listener/ConnectivityListener_ |
+          listener.update stack_.link-up address
+
   notify-tcp_ connection/TcpConnection --connected/bool=false --readable/bool=false
       --writable/bool=false --closed/string?=null -> none:
     owner := connection.owner
@@ -412,6 +452,9 @@ class Reactor_:
       mutex_.do:
         if closed_: return
         closed_ = true
+        if listeners_:
+          listeners_.do: | listener/ConnectivityListener_ | listener.cancel
+          listeners_ = null
         now := Time.monotonic-us
         try:
           stack_.discard-all now effects_ --send-resets=(not failed_ and not link_.is-closed)
@@ -732,13 +775,13 @@ class TcpServerSocket_ implements net-tcp.ServerSocket:
     return network_.reactor_.command: | stack/Stack _ |
       net.SocketAddress (StackNetwork.bound-address_ stack) listener.local-port
 
-  accept -> net-tcp.Socket?:
+  accept -> net-tcp.Socket:
     while true:
       listener := listener_
-      if not listener: return null
+      if not listener: throw "NOT_CONNECTED"
       socket := TcpSocket_ network_
       connection := network_.reactor_.command --if-open: | stack/Stack _ |
-        if not listener_: return null
+        if not listener_: throw "NOT_CONNECTED"
         connection := stack.tcp-accept listener
         if connection: connection.owner = socket
         else: signal_.clear-readable
@@ -747,8 +790,8 @@ class TcpServerSocket_ implements net-tcp.ServerSocket:
         socket.connection__ = connection
         socket.signal_.notify --connected
         return socket
-      if network_.reactor_.is-closed: return null
-      if not signal_.wait-readable: return null
+      if network_.reactor_.is-closed: throw "NOT_CONNECTED"
+      if not signal_.wait-readable: throw "NOT_CONNECTED"
 
   close -> none:
     listener := listener_

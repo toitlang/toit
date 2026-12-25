@@ -94,6 +94,7 @@ main:
       expect-not-null (catch: other-client.udp-open network.handle_ null)
       expect-not-null (catch: other-client.tcp-connect network.handle_ #[10, 0, 0, 2] 8080)
       expect-not-null (catch: other-client.tcp-listen network.handle_ 8081)
+      expect-not-null (catch: other-client.watch-connectivity_ network.handle_ 1)
     finally:
       other-client.close
     expect-list-equals [
@@ -101,12 +102,38 @@ main:
       ["tcp-listen", 8081],
       ["udp-open", null],
     ] provider.calls
+    with-timeout --ms=2000:
+      test-connectivity network (provider.network_ as StackNetwork)
     network.close
+    expect-throw "NETWORK_CLOSED": network.on-connectivity-changed:: | _ | null
     client.close
   finally:
     provider.uninstall
     peer.close
   print "OK"
+
+test-connectivity network/net.Client stack/StackNetwork:
+  events := monitor.Channel 4
+  expect network.supports-connectivity-events
+  network.on-connectivity-changed:: | state/net.Connectivity | events.send state
+  initial/net.Connectivity := events.receive
+  expect initial.is-connected
+  expect-equals network.address initial.address
+  // The application's copy must not affect duplicate detection in either process.
+  initial.address.raw[3] = 77
+  expect-equals network.address initial.address
+  stack.clear-ipv4-configuration
+  lost/net.Connectivity := events.receive
+  expect lost.link-up
+  expect-null lost.address
+  expect-not lost.is-connected
+  expect-not network.is-closed
+  next := net.IpAddress.parse "10.0.0.7"
+  stack.set-ipv4-configuration (Ipv4Configuration next.raw 24)
+  restored/net.Connectivity := events.receive
+  expect-equals next restored.address
+  expect restored.is-connected
+  network.on-connectivity-changed null
 
 test-echo-and-close network/net.Interface peer/StackNetwork provider/SocketHookProvider:
   server := peer.tcp-listen 8080
