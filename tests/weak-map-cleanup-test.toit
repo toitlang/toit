@@ -26,6 +26,7 @@ class TraceCounter extends ServiceProvider
 main:
   test-emptied
   test-new-keys
+  test-same-keys
   test-iteration
   test-emptied-iteration
   test-emptied-update
@@ -82,6 +83,25 @@ test-new-keys:
       alive.repeat: expect-equals keep-alive[it] weak[-it - 1]
     // Two positions for each entry.
     expect (not weak.backing_ or weak.backing_.size <= 1000)
+
+/**
+Tests that a weak map doesn't grow when the same keys are added again and again.
+*/
+test-same-keys:
+  // Without and with entries that stay alive.
+  [0, 10].do: | alive/int |
+    weak := Map.weak
+    keep-alive := List alive: "alive $it"
+    alive.repeat: weak[-it - 1] = keep-alive[it]
+    20.repeat:
+      100.repeat: weak[it] = "value $it"
+      100.repeat: expect-equals "value $it" weak[it]
+      collect-garbage
+      wait-for-cleanup
+      expect-equals alive weak.size
+      alive.repeat: expect-equals keep-alive[it] weak[-it - 1]
+    // Two positions for each entry.
+    expect weak.backing_.size <= 1000
 
 /**
 Tests that the cleanup doesn't disturb the iteration of another task.
@@ -142,3 +162,9 @@ test-emptied-update:
   expect-equals "updated initial" value
   expect-equals 1 weak.size
   expect-equals value weak["key"]
+  // The next key squeezes out the deleted positions.
+  weak["key2"] = value
+  expect-equals 2 weak.size
+  expect-equals value weak["key"]
+  expect-equals value weak["key2"]
+  expect weak.backing_.size <= 20

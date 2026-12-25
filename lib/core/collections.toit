@@ -2401,7 +2401,9 @@ abstract class HashedInsertionOrderedCollection_:
             // Found free slot.
             if not append-position: append-position = not-found.call  // May not return.
             // State NOT-FOUND.
-            if index-spaces-left_ == 0:
+            // The cleanup of a weak map can run during the call to not-found, and set
+            // this to 0. The new entry then makes it negative.
+            if index-spaces-left_ <= 0:
               // State REBUILD.
               rebuild.call old-size
               // Go to state START.
@@ -2930,7 +2932,9 @@ class Map extends HashedInsertionOrderedCollection_:
       // Don't squeeze out the deleted positions here, and don't release the
       // backing of a map that is empty now: another task might be iterating
       // over the map, or adding a key.  $grow-index_ does it when the index is
-      // full.
+      // full.  Keys that are added again reuse their slots in the index, so
+      // it might never get full by itself.  Treat it as full instead.
+      if (length >> 1) - size_ > size_ + 4: index-spaces-left_ = 0
 
   /**
   Constructs a Map with a given $size.
