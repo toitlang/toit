@@ -173,8 +173,11 @@ rename-files invocation/cli.Invocation:
   git := invocation["git"]
   sources := invocation["source"]
 
+  // Check all paths before renaming anything. Renaming directories works, too.
   sources.do: | path/string |
-    check-file-exists path --ui=invocation.cli.ui
+    if not file.stat path: invocation.cli.ui.abort "File not found: '$path'."
+
+  sources.do: | path/string |
     new-path := build-kebab-path path
     if new-path == path: continue.do
     if git:

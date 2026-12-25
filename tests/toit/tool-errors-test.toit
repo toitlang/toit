@@ -3,6 +3,7 @@
 // be found in the tests/LICENSE file.
 
 import expect show *
+import host.directory
 import host.file
 
 import .utils
@@ -66,6 +67,14 @@ main args:
     // Migration.
     expect-error.call "File not found" ["tool", "kebabify", "code", missing]
     expect-error.call "File not found" ["tool", "kebabify", "files", missing]
+    // Nothing is renamed if one of the paths is wrong. Directories can be renamed, too.
+    old-dir := "$tmp-dir/old_dir"
+    new-dir := "$tmp-dir/old-dir"
+    directory.mkdir old-dir
+    expect-error.call "File not found" ["tool", "kebabify", "files", old-dir, missing]
+    expect (file.is-directory old-dir)
+    toit-exe.backticks ["tool", "kebabify", "files", old-dir]
+    expect (file.is-directory new-dir)
 
     // Stack traces of the ESP32.
     expect-error.call "File not found" ["tool", "esp", "stacktrace", missing]
